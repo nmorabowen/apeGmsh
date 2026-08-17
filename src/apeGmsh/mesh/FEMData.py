@@ -2252,20 +2252,25 @@ class FEMData:
             f"{type(record).__name__!r} — expected MassRecord."
         )
 
-    def assess(self, *, figures: bool = False) -> "AssessmentReport":
-        """Compile a v1 :class:`~apeGmsh.assess.AssessmentReport` (ADR 0094 S2).
+    def assess(
+        self,
+        *,
+        figures: bool = False,
+        out_dir: "str | Path | None" = None,
+    ) -> "AssessmentReport":
+        """Compile a v1 :class:`~apeGmsh.assess.AssessmentReport` (ADR 0094).
 
-        Findings only. ``figures=True`` ships in S3 and raises
-        :class:`NotImplementedError` here.
+        ``figures=True`` writes one undeformed mesh still via
+        :meth:`render`. Default is ``False``.
         """
         from apeGmsh.assess import assess_fem
-        return assess_fem(self, figures=figures)
+        return assess_fem(self, figures=figures, out_dir=out_dir)
 
     def render(
         self,
         path: "str | Path",
         *,
-        camera: str = "iso",
+        camera: "str | None" = None,
         window_size: tuple[int, int] = (1280, 720),
     ) -> "Path | None":
         """Write one undeformed mesh still (ADR 0094 S1).
@@ -2274,6 +2279,10 @@ class FEMData:
         written :class:`~pathlib.Path`, or ``None`` (and prints the
         ``[skip viewer]`` notice) under ``APEGMSH_SKIP_VIEWER=1`` or
         with no GL.
+
+        ``camera=`` defaults to ``xy`` for a planar model, ``iso``
+        otherwise (ADR 0094 Amendment 3); pass it explicitly to
+        override.
         """
         from apeGmsh.viewers.render import render_fem
         return render_fem(

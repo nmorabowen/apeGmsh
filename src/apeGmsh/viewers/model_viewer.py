@@ -12,7 +12,7 @@ Provides the same public API as the old ``SelectionPicker``:
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 import gmsh
 import numpy as np
@@ -93,6 +93,13 @@ class ModelViewer:
         Which entity dimensions to show (default: ``[0, 1, 2, 3]``).
     point_size, line_width, surface_opacity, show_surface_edges
         Visual properties forwarded to the scene builder.
+    on_selection_changed : callable, optional
+        ``callback(SelectionState)`` fired on every pick change
+        (ADR 0095 studio host). Dispatcher-legal owner mutator.
+    annotate : bool
+        If True, turn on part + entity name labels with overall
+        sizes (cotas) at open. Studio host sets this; the View tab
+        still toggles them.
     """
 
     def __init__(
@@ -108,6 +115,8 @@ class ModelViewer:
         show_surface_edges: bool | None = None,
         origin_markers: list[tuple[float, float, float]] | None = None,
         origin_marker_show_coords: bool | None = None,
+        on_selection_changed: Callable[["SelectionState"], None] | None = None,
+        annotate: bool = False,
     ) -> None:
         from .ui.preferences_manager import PREFERENCES
         p = PREFERENCES.current
@@ -144,6 +153,10 @@ class ModelViewer:
         # Populated during show()
         self._selection_state: "SelectionState | None" = None
         self._registry: "EntityRegistry | None" = None
+        # ADR 0095 S2: host publishes a SelectionEnvelope on pick.
+        # Dispatcher-legal (owner mutator callback); not Outline puppeteering.
+        self._on_selection_changed = on_selection_changed
+        self._annotate = annotate
 
         # Plan 04 step 4 — per-viewer ActiveObjects coordinator.
         # Constructed once a QApplication / window exists (in show()).
@@ -206,6 +219,8 @@ class ModelViewer:
         # these.
         _on_sel_changed = _cb_sel_tree = _cb_outline = _cb_parts_tree = None
         _cb_active = _cb_theme_sel = _cb_theme_tn = None
+        _cb_theme_origin = _cb_theme_measure = None
+        _studio_sel = None
 
         def _on_close():
             # Remove sel.on_changed subscribers registered by this viewer.
@@ -215,6 +230,7 @@ class ModelViewer:
                 _cb_outline,
                 _cb_parts_tree,
                 _cb_active,
+                _studio_sel,
             ):
                 if _cb is not None:
                     try:
@@ -223,7 +239,10 @@ class ModelViewer:
                         pass
             # Remove win._theme_callbacks subscribers registered by this viewer.
             # ViewerWindow has no off_theme_changed(), so we remove directly.
-            for _cb in (_cb_theme_sel, _cb_theme_tn):
+            for _cb in (
+                _cb_theme_sel, _cb_theme_tn,
+                _cb_theme_origin, _cb_theme_measure,
+            ):
                 try:
                     win._theme_callbacks.remove(_cb)
                 except ValueError:
@@ -518,6 +537,7 @@ class ModelViewer:
             # pass-through (ADR 0045 S5): with only volumes active, a
             # click on a volume's (coincident, ghosted) boundary surface
             # resolves to the volume, not the surface.
+            from .overlays.pref_helpers import filter_dim_opacity
             for dim in registry.dims:
                 in_active = dim in active_dims
                 registry.set_dim_pickable(dim, in_active)
@@ -525,11 +545,23 @@ class ModelViewer:
                 if actor is None:
                     continue
                 actor.GetProperty().SetOpacity(
-                    (self._surface_opacity if dim >= 2 else 1.0)
-                    if in_active else 0.1
+                    filter_dim_opacity(
+                        registry, dim,
+                        active=in_active,
+                        fallback=self._surface_opacity,
+                    )
                 )
             plotter.render()
             filter_tab.sync_active(active_dims)  # key→panel two-way sync
+            if not active_dims:
+                win.set_status("Dim filter: none")
+            elif set(active_dims) == set(self._dims):
+                win.set_status("Dim filter: all")
+            else:
+                win.set_status(
+                    "Dim filter: "
+                    + ", ".join(str(d) for d in sorted(active_dims))
+                )
 
         self._filter = FilterController(self._dims, on_change=_apply_filter)
         filter_tab = FilterTab(
@@ -545,6 +577,7 @@ class ModelViewer:
             show_parts=False, show_entity_labels=False,
         ):
             from apeGmsh.core.Labels import is_label_pg, strip_prefix
+            from .ui._filter_view_tabs import quotation_text
 
             # Remove existing labels
             for a in _label_actors:
@@ -622,12 +655,13 @@ class ModelViewer:
                 for label, inst in parts_reg_local.instances.items():
                     # Use highest-dim entity centroid for placement
                     placed = False
+                    quoted = quotation_text(label, inst.bbox)
                     for d in (3, 2, 1, 0):
                         for t in inst.entities.get(d, []):
                             c = registry.centroid((d, t))
                             if c is not None:
                                 part_points.append(c)
-                                part_labels.append(label)
+                                part_labels.append(quoted)
                                 placed = True
                                 break
                         if placed:
@@ -639,7 +673,7 @@ class ModelViewer:
                             (bb[1] + bb[4]) * 0.5 - registry.origin_shift[1],
                             (bb[2] + bb[5]) * 0.5 - registry.origin_shift[2],
                         ])
-                        part_labels.append(label)
+                        part_labels.append(quoted)
 
                 if part_points:
                     try:
@@ -681,7 +715,11 @@ class ModelViewer:
                                 label_points.append(ctr.tolist())
                             except Exception:
                                 continue
-                        label_texts.append(display_name)
+                        try:
+                            bb = gmsh.model.getBoundingBox(pg_dim, int(tag))
+                        except Exception:
+                            bb = None
+                        label_texts.append(quotation_text(display_name, bb))
 
                 if label_points:
                     try:
@@ -950,25 +988,29 @@ class ModelViewer:
             plotter.render()
 
         _pref_line_width = make_line_width_cb(registry, plotter)
-        _pref_opacity = make_opacity_cb(registry, plotter)
+        _pref_opacity_inner = make_opacity_cb(registry, plotter)
+
+        def _pref_opacity(v: float):
+            # Keep the owner field in sync so scene rebuilds don't
+            # snap back to the constructor default. Then re-apply the
+            # dim filter so ghosted (inactive) dims stay ghosted —
+            # the inner callback writes every dim>=2 actor to ``v``.
+            self._surface_opacity = float(v)
+            _pref_opacity_inner(v)
+            _apply_filter(self._filter.active)
+
         _pref_edges = make_edges_cb(registry, plotter)
 
         def _pref_pick_color(hex_str: str):
             h = hex_str.lstrip("#")
             try:
-                rgb = np.array(
-                    [int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)],
-                    dtype=np.uint8,
+                rgb = (
+                    int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16),
                 )
             except ValueError:
                 return
-            color_mgr.set_pick_color(rgb)
-            color_mgr.recolor_all(
-                picks=set(sel.picks),
-                hidden=vis_mgr.hidden,
-                hover=pick_engine.hover_entity,
-            )
-            plotter.render()
+            from .ui.theme import THEME as _THEME
+            _THEME.update_current(pick_rgb=rgb)
 
         from .ui.theme import THEME
         prefs = PreferencesTab(
@@ -1004,6 +1046,9 @@ class ModelViewer:
             lambda: open_theme_editor(win.window)
         )
         prefs.widget.layout().addWidget(_btn_theme)
+        _btn_gfx = _QtW.QPushButton("Graphics colors…")
+        _btn_gfx.clicked.connect(win._open_graphics_colors)
+        prefs.widget.layout().addWidget(_btn_gfx)
         # Wrap in a scroll area so the (tall) Session panel never
         # forces a minimum size on the shared right-side tab group —
         # it scrolls instead of stretching its neighbours.
@@ -1115,7 +1160,8 @@ class ModelViewer:
         # View per ADR 0087 Appendix B (one-item menus are banned).
         win.add_view_menu_action("Model info…", _open_model_info)
 
-        # ── View → Camera / Theme submenus (ADR 0087 Appendix B) ────
+        # ── View → Navigation / Camera / Theme submenus (ADR 0087) ──
+        win.install_navigation_menu()
         win.install_camera_menu()
         win.install_theme_menu()
 
@@ -1447,7 +1493,15 @@ class ModelViewer:
             cam.SetFocalPoint(*cam_fp)
             cam.SetViewUp(*cam_up)
             cam.SetClippingRange(*cam_clip)
+            # Fresh actors come in at the live slider opacity; re-ghost
+            # whatever the pick filter currently has inactive.
+            _apply_filter(self._filter.active)
             plotter.render()
+
+        # Exposed for external callers that need to force a rebuild
+        # after mutating Gmsh state out-of-band (ADR 0095 S6a: studio
+        # host refresh calls this after a successful script replay).
+        self._rebuild_scene = _rebuild_scene
 
         parts_tree = None
         if parts_reg is not None:
@@ -1572,11 +1626,20 @@ class ModelViewer:
             win.set_status(f"{n} picked | group: {grp}")
 
         sel.on_changed.append(_on_sel_changed)
+        if self._on_selection_changed is not None:
+            def _studio_sel():
+                self._on_selection_changed(sel)
+            sel.on_changed.append(_studio_sel)
+            _studio_sel()
         # Repaint idle colors when the theme palette changes
         _cb_theme_sel = lambda _p: _on_sel_changed()
         win.on_theme_changed(_cb_theme_sel)
         _cb_theme_tn = lambda _p: tn_overlay.refresh_theme()
         win.on_theme_changed(_cb_theme_tn)
+        _cb_theme_origin = lambda _p: origin_overlay.refresh_theme()
+        win.on_theme_changed(_cb_theme_origin)
+        _cb_theme_measure = lambda _p: measure_overlay.refresh_theme()
+        win.on_theme_changed(_cb_theme_measure)
         _cb_sel_tree = lambda: sel_tree.update(sel.picks)
         sel.on_changed.append(_cb_sel_tree)
         _cb_outline = lambda: outline.update_active()
@@ -1853,13 +1916,15 @@ class ModelViewer:
         # Dim filters: 0=points, 1=curves, 2=surfaces, 3=volumes.
         # Ratified multi-select semantics (ADR 0045): a bare key TOGGLES
         # that dim in/out of the active set; 4 = all.
+        # ApplicationShortcut: VTK's QtInteractor swallows plotter
+        # add_key_event digit keys (same law as ResultsViewer Esc).
         for key, dim in [("0", 0), ("1", 1), ("2", 2), ("3", 3)]:
-            plotter.add_key_event(
-                key,
-                lambda d=dim: self._filter.toggle(d),
+            win.add_shortcut(
+                key, lambda d=dim: self._filter.toggle(d), application=True,
             )
-        # 4 = all dims
-        plotter.add_key_event("4", lambda: self._filter.select_all())
+        win.add_shortcut(
+            "4", lambda: self._filter.select_all(), application=True,
+        )
 
         # Window-level (work regardless of focus / mouse position)
         win.add_shortcut("Escape", lambda: sel.clear())
@@ -1887,6 +1952,9 @@ class ModelViewer:
         # ── Pre-load group if specified ─────────────────────────────
         if self._physical_group is not None and sel.picks:
             _on_sel_changed()
+
+        if self._annotate:
+            view_tab.apply_quotations()
 
         # ── Run ─────────────────────────────────────────────────────
         win.exec()

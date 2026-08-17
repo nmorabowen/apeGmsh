@@ -7,12 +7,14 @@ description: >
   import apeGmsh`` / ``Part`` / ``FEMData`` / ``Results``) or touches the
   apeGmsh project at ``C:\Users\nmora\Github\apeGmsh``. Trigger for:
   building an ``apeGmsh`` session, composing geometry via
-  ``g.model.geometry/boolean/transforms/io/queries``, meshing via
-  ``g.mesh.generation/sizing/field/structured/editing/queries/
+  ``g.model.geometry/boolean/transforms/io/queries`` (including
+  ``as_void`` / ``add_polyline`` / ``add_void_sweep`` / ``apply_voids``),
+  meshing via ``g.mesh.generation/sizing/field/structured/editing/queries/
   partitioning``, labels, physical groups, FEMData broker
   (``g.mesh.queries.get_fem_data``), multi-part assemblies (``Part`` +
   ``g.parts``), loads / masses / constraints (``g.loads``, ``g.masses``,
-  ``g.constraints``), per-node ndf (inferred + ``ops.ndf``), the ``apeSees(fem)``
+  ``g.constraints`` — labelled ``g.decouple_node`` as RBE2/RBE3 master),
+  per-node ndf (inferred + ``ops.ndf``), the ``apeSees(fem)``
   OpenSees bridge with typed primitives, post-processing OpenSees output
   via ``Results`` (``from_native`` / ``from_mpco`` / ``from_recorders``)
   and the web/Qt viewers, native ``model.h5`` persistence
@@ -27,7 +29,7 @@ description: >
 ---
 
 # apeGmsh — structural FEM wrapper around Gmsh
-<!-- skill-freshness: verified against apeGmsh main@56cd64ec (2026-08-04) · if weeks old, re-verify signatures in src/apeGmsh/ before trusting exact tags/signatures -->
+<!-- skill-freshness: verified against apeGmsh main@5c92ca92 (2026-08-15) · signatures live in the references; src/ is not the authoring lookup (ADR 0096) -->
 
 apeGmsh is the user's in-house Gmsh wrapper. It lives at
 `C:\Users\nmora\Github\apeGmsh`, and the *core idea* is:
@@ -43,122 +45,50 @@ apeGmsh, prefer the apeGmsh API over raw `gmsh.*` calls. Raw `gmsh` calls
 still work (you're holding the same session), but the whole point of the
 wrapper is that you don't have to write them.
 
-## Using this skill with any model (Claude or local)
+## Lookup (ADR 0096)
 
-This skill works whether or not you can inspect the source:
+Pick **one** row, read that file (or that heading), then write code.
+Do not slurp this whole skill. Do not grep `src/apeGmsh/` to author a
+model script. Prefer labels / physical-group names over tags.
 
-- **If you can run shell/grep** (Claude Code, capable agents): use the
-  references as a map, but **verify exact signatures in `src/apeGmsh/`**
-  before relying on them — apeGmsh moves fast. Each reference's
-  `skill-freshness` stamp says which commit it was last checked against.
-- **If you can't** (limited tools/context): trust the freshness-stamped
-  snapshot, but **prefer labels / physical-group names over exact tags or
-  numeric IDs** (names are stable; tags drift), and treat an exact signature
-  as "try it; if a keyword errors, the arg names moved." Read one reference
-  at a time — each is self-contained.
+`src/` read/grep is an **index miss**: allowed only when the reference
+has no hit **and** you are changing apeGmsh itself.
 
-## Before writing code: read the right reference
+| Task | Read only |
+|---|---|
+| First script / session skeleton | `references/workflows.md` |
+| Public composite signature | MCP `lookup(symbol)` or `python -m apeGmsh.studio.lookup SYMBOL` |
+| Public API map (headings) | `references/api-cheatsheet.md` (matching heading) |
+| FEMData / `model.h5` | `references/fem-broker.md` |
+| `apeSees` / stages / emit | `references/opensees-bridge.md` |
+| After mesh or solve check | `references/assess.md` |
+| Results / plot / stills | `references/results.md` |
+| `compose` / `from_h5` / Assembly | `references/compose.md` |
+| Rebar cages | `references/rebar.md` |
+| ETABS / analytical import | `references/interop.md` |
+| Section properties / fiber section | `references/section-properties.md` |
+| Ladruno fork-only | `references/ladruno.md` |
+| Build failed / anti-pattern | `references/gotchas.md` |
+| Studio / MCP / picks | this file, **Studio** paragraph |
+| Promote a miss / skill lie | `python -m apeGmsh.studio.profile --promote` (MCP `kind=miss` only; writes nothing) |
 
-The library is big. Don't try to remember every composite — read the
-reference file that matches the task, *then* write the code. The
-references are tight; reading them is cheap. **New to apeGmsh? Read
-`api-cheatsheet.md` then `workflows.md` first.**
+What each file contains (do not read them all):
 
-- **`references/api-cheatsheet.md`** — one-page map of every session
-  composite (`g.model.*`, `g.mesh.*` incl. `g.mesh.recipe` one-call meshing,
-  `g.parts`, `g.loads`, `g.displacements`, `g.masses`, `g.constraints` incl.
-  RBE2/RBE3 coupling knobs + fork `contact()`/`contact_plane()` + `enforce=` tie routes,
-  `g.embed`, `g.rebar`, `g.decouple_node`, `g.physical`, `g.labels`,
-  `g.mesh_selection`) plus the post-session `apeSees(fem)` bridge and the
-  standalone modules `apeGmsh.hpc` / `apeGmsh.sensitivity` / `apeGmsh.interop`,
-  and the methods on each. **Read this first** for any non-trivial apeGmsh task
-  — it saves you from guessing signatures.
-- **`references/fem-broker.md`** — deep dive on `FEMData`, the broker
-  returned by `g.mesh.queries.get_fem_data(dim=...)`, **plus native
-  persistence** (`FEMData.to_h5` / `from_h5`, `save_to=` / `g.save()`,
-  schema constants, integrity checks). Read when the task touches nodes,
-  elements, iteration, solver hand-off, or saving/reloading a model.
-- **`references/opensees-bridge.md`** — the `apeSees(fem)` bridge:
-  typed-primitive materials/sections/elements, explicit `ops.fix`/`ops.mass`/
-  `ops.pattern`, **automatic MP-constraint emission** (incl. `enforce=` tie
-  routes + fork contact/embed, ADR 0068/0073), **damping**
-  (`ops.damping`), the **moment-tensor seismic source** (`p.moment_tensor` /
-  `ops.fault.from_shakermaker` + `MomentStep`/`Yoffe` S(t) helpers, ADR 0062),
-  **staged analysis** (`ops.stage(...)` + `s.*` verbs), **per-node ndf** wiring,
-  `ops.tcl/py/h5/run` (incl. `per_rank=` partitioned decks, ADR 0061, and
-  `stream=` constant-memory write-through emit, ADR 0065),
-  **remote SLURM runs** (`ops.run_remote` / `apeGmsh.hpc`, ADR 0060), and
-  **which OpenSees runs** (`OpenSeesTarget` / `ops.capabilities()`). Read this
-  for any OpenSees generation task.
-- **`references/results.md`** — `Results` post-processing of OpenSees output
-  (`from_native` / `from_mpco` / `from_recorders`, all of which now
-  **require `model=` / `model_h5=`**), the `results.model.fem` broker chain,
-  `results.lineage`, the **after-solve inspect check**
-  (`fem.inspect`, `results.inspect.summary()` / `components()` /
-  `diagnose()`, not Qt), **user-defined scalar expressions**
-  (`results.nodes.define` / `results.elements.gauss.define`, `mag(...)`,
-  ADR 0076 — custom fields like `"von_mises_stress/250"` that show in the
-  viewer picker), the **web viewers** (`show_web` / `serve_web`,
-  kernel-safe; humans who asked to look), **headless video/GIF export**
-  (`results.export_animation`), and the desktop-viewer **concurrent
-  geometries** API (`director.geometries`, ADR 0058 — multiple deform
-  states / offsets / stage pins side-by-side). Read for anything reading
-  back solver results or plotting.
-- **`references/compose.md`** — model composition: `g.compose(...)`,
-  `apeGmsh.from_h5(...)` chain-phase sessions, anchors vs translate, nested
-  compose, and the string-keyed `'Module'` viewer color modes. Read when
-  assembling several saved `model.h5` modules into one model.
-- **`references/rebar.md`** — `g.rebar` RC reinforcement-cage authoring (ADR
-  0066/0067): `column` / `beam` / `circular_column` / `wall` generators, ACI-318
-  detailing standards, hand-authored bars/stirrups/bundles, and `place(...)`
-  (conformal vs embedded coupling to the host continuum). Read when the user
-  detail's reinforcement / asks for rebar cages.
-- **`references/interop.md`** — `apeGmsh.interop`: import an analytical model
-  (apeETABS `*.sm.json`) into a conformal beam+shell mesh and an `apeSees` deck
-  (`import_structural_model` / `apply_subgrade_springs` / `build_opensees` /
-  `solve_and_extract`, ADR 0009). Read when the user brings an ETABS / analytical
-  model into apeGmsh. (ADR 0072's `emit_elements(skip=)` decomposition is
-  *Proposed*, not shipped — the ref flags it.)
-- **`references/section-properties.md`** — the `SectionProperties`
-  cross-section analyzer (ADR 0078): geometric / warping / plastic / stress on
-  any meshed 2-D face, the **rigidity-form naming law** (`EIxx_c` always valid;
-  `Ixx_c` raises on composites → `transformed(e_ref=)`), composite authoring
-  (PGs must **partition** the face — cut-then-fragment, shared-line law),
-  `disconnected="raise"|"sum"`, the flat-face builders (`W_face`, …), the
-  OpenSees handoff (`ops.section.ComputedSection(analysis=)` /
-  `to_elastic_section` — one lowering owns `Ixx_c→Iz` / `As_y/A→alphaY`,
-  `ndm=` form selection, composite reference-moduli rules), and the Qt
-  inspector (`sec.viewer(blocking=False)` in notebooks). Read for any
-  section-property, torsion-constant, shear-area, or "compute my custom
-  section" task.
-- **`references/workflows.md`** — end-to-end patterns: single-session,
-  multi-part assembly, solid–frame coupling, pushover, staged SSI. Read when
-  the user asks for a complete example or a workflow they haven't built.
-- **`references/gotchas.md`** — the ❌→✅ anti-patterns list plus the subtle
-  pitfalls that aren't obvious from the API (unit-dependent `remove_duplicates`
-  tolerance, half-open `in_box`, Selection-v2 ADR-0017 gaps, and the **silent
-  analysis-chain substitutions** — a static integrator under
-  `analysis Transient` is discarded for `Newmark`, ADR 0082). Read when a build
-  "should work" but doesn't, when a run converges to a *plausible but wrong*
-  answer, or before writing constraint/selection/Results code from memory.
-- **`references/ladruno.md`** — targeting the **Ladruno fork** of OpenSees
-  (`nmorabowen/OpenSees@ladruno`): `OpenSeesTarget` (pin which build runs)
-  vs `ops.capabilities()` (what it can do), the live backend resolver (now
-  fork-preferring), fork-only Bézier elements, ExplicitBathe + SMS integrators,
-  the Ladruno material / beam-column / analysis clusters, contact/embed handlers,
-  EnergyBalance + `.ladruno` recorder, the `≥33000` class-tag band. Read **only**
-  when wiring fork-specific emit/read or pinning a build; stock `openseespy`
-  stays first-class.
+- `api-cheatsheet.md` — public `g.*` / `apeSees` map (matching heading; signatures via MCP `lookup` / lookup CLI)
+- `fem-broker.md` — `FEMData`, `model.h5`
+- `opensees-bridge.md` — `apeSees`, stages, emit, ndf, remote
+- `assess.md` — verdict + stills after mesh/solve (not Qt)
+- `results.md` — `Results.from_*`, plot, render, lineage
+- `compose.md` — `g.compose`, `from_h5`, Assembly
+- `rebar.md` — `g.rebar` cages
+- `interop.md` — ETABS / analytical import
+- `section-properties.md` — `SectionProperties`, fiber handoff
+- `workflows.md` — end-to-end patterns (not a forced pipeline)
+- `gotchas.md` — anti-patterns
+- `ladruno.md` — fork-only emit/read
 
-The published docs site is <https://nmorabowen.github.io/apeGmsh/> (built
-from `docs/` — ADR 0079): concept pages at `concepts/<page>/` (session,
-geometry-and-cad, meshing, gmsh-under-the-hood, selection,
-parts-and-assembly, sections, constraints, loads-and-masses, fem-broker,
-opensees-bridge, results) and internals at `design/<page>/` (architecture,
-principles, broker, parts-assembly, results). `internal_docs/` is
-unpublished working notes — don't cite it as user-facing docs. When in
-doubt, the `CHANGELOG.md` v2.0.0 section + Unreleased block is the source
-of truth.
+Published docs: <https://nmorabowen.github.io/apeGmsh/> (`docs/`, ADR 0079).
+`internal_docs/` is unpublished. Changelog Unreleased is the moving truth.
 
 ## Mental model
 
@@ -212,7 +142,11 @@ carries multi-point constraints (`fem.nodes.constraints`,
 `equalDOF` / `rigidLink` / `rigidDiaphragm` / `ASDEmbeddedNodeElement` deck
 lines (and an `ops.constraints.Transformation()` handler when present); per-node
 ndf is inferred from element classes and wired in too. **Do not hand-emit
-these** — it double-constrains the model. (Shipped v2.0.0, ADR 0022.)
+these** — it double-constrains the model. (Shipped v2.0.0, ADR 0022.) The
+same is true of the side-lists that emit *elements* rather than MP equations:
+`fem.elements.contacts` and `fem.elements.interfaces`
+(`g.constraints.interface()`, the unilateral + slip-capped coincident-pair
+`zeroLength` bed — ADR 0093).
 
 ## Core workflow
 
@@ -259,6 +193,110 @@ This is the **happy path**. For anything more involved (multi-part assembly,
 coupled shell + frame, pushover, staged SSI, reading results back), read the
 matching reference — don't improvise.
 
+**Studio (ADR 0095).** `python -m apeGmsh.studio script.py` replays
+up to `--phase` (default `model`: **stops before** `generate()`;
+`--phase mesh` stops before `apeSees` / `Results`). The session stays
+open. MeshViewer if the replay produced elements, otherwise
+ModelViewer. Picks write `.apegmsh/selection.json` under the resolved project root
+(`root=` / `--root` / `APEGMSH_ROOT` / nearest `.apegmsh/` / cwd —
+ADR 0095 INV-15). A successful
+stop writes `.apegmsh/names.json` — labels / PGs / counts / bboxes of
+what exists, not what was clicked — and appends `.apegmsh/runs.jsonl`
+(timestamp, hash, phase, counts). `python -m apeGmsh.studio --status`
+reads those files without replaying. The host window refreshes itself
+(ADR 0095 Amendment 4): a Refresh toolbar action / F5 replays the
+entry script, and a file watch replays it automatically when the
+saved file's mtime settles (`--no-watch` or the Watch toggle turn it
+off) — both honor the `busy.json` lock and append `runs.jsonl` with
+`trigger: "refresh"` / `"watch"`, so after editing the script the
+human's window follows the save; the agent does not need to reopen
+the host, and must not treat a `BUSY` `run_until` as an error while
+the host is replaying. Before a spatial edit, read the
+envelope, `names.json`, and `--status` — identity is
+`labels` / `physical_groups` / `phase`, not dimtags.
+An unnamed pick's first script edit is `.to_label()` / `.to_physical()`.
+After solve, still `assess()` + `render()`, not `viewer()`.
+When the agent must look, write visors under `.apegmsh/visors/`
+(`results.render` / labeled matplotlib) and read those PNGs — never
+capture the OS desktop or the human Qt window.
+`python -m apeGmsh.studio init --name <habitat> --model <model_id>`
+stamps a fresh APE Studio habitat from the packaged template (ADR 0095
+Amendment 6) — playbook, lifecycle scripts, checker, model lineage —
+and leaves it under local git: a repo on `main` with one initial
+commit; `--no-git` opts out, and a machine without git gets a WARN
+and a valid habitat (Amendment 8). Habitat git follows the
+**checkpoint contract** (`APE/instructions/checkpoints.md`): `main`
+holds checkpoints only, work happens on `work/<model>/<slug>`
+branches, a `--no-ff` merge + `checkpoint/<model>/<slug>` tag is
+acceptance, and each case's `run.json` carries `model_sha` /
+`git_dirty` via the habitat's own
+`scripts/_habitat.py::git_provenance()`. Results never enter git (the
+shipped `.gitignore`); lifecycle scripts print git state but never
+write it; forges are optional — a PR is only the review surface.
+Before building a covered shape from scratch, check
+`python -m apeGmsh.studio example list [--tag <domain>]` — the
+oracle-bearing example library (ADR 0095 Amendment 7): `show <name>`
+prints the manifest + README, `copy <name> [--dest DIR]` lands a
+runnable directory (script + `manifest.json` + `README.md` +
+`verify.py`) anywhere apeGmsh is installed, refusing to overwrite.
+Every example's metrics were produced by an actual run (INV-22) —
+discovery displaces src-grep, same as ADR 0096's lookup discipline
+but for recipes, not symbols. CLI only, not an MCP tool.
+Read-only MCP (ADR 0095 S4a–S4e / S5a / 0096 S3): `python -m apeGmsh.studio.mcp` (needs
+`pip install mcp`). Tools: `status`, `get_selection`, `lookup`, `run_until`,
+`assess`, `render`, `animate(kind=history|yield)`, `results_pin`,
+`emit_report(format=markdown|html|canvas)`, `highlight`,
+`promote_selection` — names first, no Qt, no `setup=`. Every tool
+accepts optional `root=` (INV-15). `status(mode=brief|full)` defaults
+to **brief** (root / last-run / labels / PGs / counts / pick + `text`);
+use `mode=full` only for debugging. **Root check → brief; entity
+hunting → `lookup` / `names.json`, not a full status dump.**
+`lookup(symbol)`
+is See-family inspect of the generated index (~20 lines); not CAD;
+does not grep `src/`. `kind=yield`
+is a von Mises contour of `von_mises_stress` on auto-scaled deform
+(0.12 of diagonal; not an iso-clip; π-plane later). `highlight`
+writes `.apegmsh/highlight.json` only (host file-poll + `select_batch`;
+does not write `selection.json`). `promote_selection` suggests
+`g.model.select(None, dim=).in_box(lo, hi).to_label()` /
+`.to_physical()` and does not write the `.py`. `emit_report`:
+markdown is the archive (`docs/`); html is a print skin there;
+canvas is a live Cursor projection (IDE `canvases/`, not
+git-portable) and still writes the markdown chapter.
+Run `assess` any time before `emit_report` — it writes
+`.apegmsh/assess.json` and the chapter's Assess section picks up that
+snapshot's verdict, findings, and skipped list automatically (`--pin`
+copies it, ADR 0095 Amendment 5); do not paste `assess` output into
+the chapter by hand.
+`kind=formation` is later. Do not invent MCP tools for
+`g.model.*` / `apeSees` primitives. Token-budget profiler is
+`python -m apeGmsh.studio.profile` (sidecar; not an MCP tool).
+Studio generation order (CAD then
+mesh, quotations on, parallel processes) is a **recommendation** for
+a given script, not a required path (ADR 0096 INV-14). Authored
+chapters go in `docs/`;
+visors stay under `.apegmsh/visors/`. Cursor config is
+`.cursor/mcp.json` → `scripts/studio-mcp.ps1` (quiet env only; do not
+pin cwd to the library repo — pass `root=` or set `APEGMSH_ROOT`). Set
+`LADRUNO_OPENSEES_QUIET=1` before Python starts (the office venv
+`.pth` banner goes to stdout and would break JSON-RPC)::
+
+    {
+      "mcpServers": {
+        "apegmsh-studio": {
+          "command": "powershell.exe",
+          "args": [
+            "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-File", "scripts/studio-mcp.ps1"
+          ],
+          "env": {
+            "LADRUNO_OPENSEES_QUIET": "1",
+            "APEGMSH_QUIET": "1"
+          }
+        }
+      }
+    }
+
 ## When things go wrong: the usual suspects
 
 1. **`RuntimeError: session is already open`** — `begin()` called twice, or a
@@ -280,18 +318,23 @@ matching reference — don't improvise.
 6. **`Results.from_native(...)` raises `TypeError`** — the constructor now
    *requires* `model=` (`from_mpco` requires `model_h5=`). See
    `references/results.md`.
-7. **Don't open Qt to check a solve.** After `get_fem_data` /
-   `Results.from_*`, print `fem.inspect.summary()`,
-   `results.inspect.summary()` / `components()` / `diagnose(...)`, and
-   `results.lineage.warnings`. Qt / web viewers are for humans who
-   asked to look. `results.viewer()` default is `blocking=None` (auto:
-   scripts block, a Jupyter kernel spawns a subprocess or falls back
-   to `show_web()` for in-memory Results). An explicit `blocking=True`
-   still kills a Jupyter kernel. See `references/results.md`.
+7. **Don't open Qt to check a solve — and don't capture the human's
+   screen.** After `get_fem_data` / `Results.from_*`,
+   `report = fem.assess()` / `results.assess(figures=True)`; print
+   `report.text`; `read_file` each PNG in `report.figures`; act on
+   `severity="error"`. Inspect is inventory, not the verdict. Extra
+   stills go under `.apegmsh/visors/` via `results.render` / labeled
+   `results.plot.*` — never OS-screenshot the desktop or the live
+   viewer. Qt / web viewers are for humans who asked to look.
+   `results.viewer()` default is `blocking=None` (auto: scripts block,
+   a Jupyter kernel spawns a subprocess or falls back to `show_web()`
+   for in-memory Results). An explicit `blocking=True` still kills a
+   Jupyter kernel. See `references/assess.md`.
 
 Which reference covers a given failure: `BridgeError` / staged / ndf →
 `opensees-bridge.md`; `MalformedH5Error` / `SchemaVersionError` →
-`fem-broker.md`; `LineageError` / viewer crash → `results.md`;
+`fem-broker.md`; finding codes / after-solve check → `assess.md`;
+`LineageError` / viewer crash → `results.md`;
 `MeshRecipeError` / selection → `api-cheatsheet.md`; `GeometryValidationError`
 → `gotchas.md`; `SectionMeshError` / `CompositeSectionError` /
 `SectionAnalysisError` → `section-properties.md`.
@@ -300,7 +343,7 @@ Which reference covers a given failure: `BridgeError` / staged / ndf →
 
 These are the anti-hallucination guardrails — the removed/renamed surfaces an
 agent most often gets wrong. Everything quantitative (schema integers, full
-signatures) lives in the references, which the file tells you to re-verify.
+signatures) lives in the references.
 
 - **Version is v2.0.0** (`pyproject.toml`). A stale editable install may print
   `v1.6.0` in the banner — trust the source, not the banner. Anything claiming
@@ -313,13 +356,30 @@ signatures) lives in the references, which the file tells you to re-verify.
   0048/0049, see `opensees-bridge.md`); flat v0.x forms (`g.add_point`,
   `g.model.fuse`, `g.initialize`) → sub-composite forms; `apeGmshViewer` →
   `results.show_web()` / `ResultsViewer`.
-- **Two standalone modules** (separate imports, NOT session composites):
+- **Sidecar modules** (separate imports, NOT session composites):
   `from apeGmsh.hpc import Cluster, Job` (remote SLURM, pairs with
-  `ops.run_remote`) and `from apeGmsh.sensitivity import Sensitivity` (FD
-  gradient/calibration). Details in `api-cheatsheet.md`.
+  `ops.run_remote`), `from apeGmsh.sensitivity import Sensitivity` (FD
+  gradient/calibration), `from apeGmsh.studio import SelectionEnvelope`
+  (`python -m apeGmsh.studio script.py --phase model` — stops before
+  `generate()`; `.apegmsh/selection.json` + `names.json` + `runs.jsonl`;
+  `--status` inspects them, ADR 0095). Details in `api-cheatsheet.md`.
 - **Schema constants** live in `fem-broker.md` (neutral + bridge zones, ADR
   0023) and the viewer session schema in `results.md` — they drift, so read the
   number from there, not from memory.
 
-Before claiming a method or signature exists, confirm it in `src/apeGmsh/`;
-`references/api-cheatsheet.md` indexes the public surface.
+Before claiming a method or signature exists, call MCP `lookup(symbol)`
+or run `python -m apeGmsh.studio.lookup SYMBOL` (ADR 0096). If that
+misses, read `references/api-cheatsheet.md` (the matching heading).
+Do not `Read` `src/apeGmsh/studio/_api_index.json`.
+`src/apeGmsh/` is for maintaining the library, not for writing a
+model script.
+
+Promotion (ADR 0096 S5): a MCP `lookup` **miss** (`kind=miss`, not
+ambiguous) that repeats ≥3 times in the **model-cwd**
+`.apegmsh/mcp_calls.jsonl` is eligible for a reviewed index/router
+PR. `--promote` prints that list and writes nothing. A skill error
+(skill vs index) owes a PR after one confirmation. Working ImageMage
+steps stay comments in *that* `.py` and/or a Recommendation in
+`workflows.md` — never a required pipeline. Propose a PR; do not
+write `skills/apegmsh/` or run `sync_skill.py` in-session; do not
+edit `.claude/skills/apegmsh-helper/`.

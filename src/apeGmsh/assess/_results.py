@@ -1,14 +1,15 @@
 """Results catalog: RES.* (+ bound-FEM mesh checks)."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from ._catalog import CATALOG_SEVERITY, EVIDENCE_CAP
-from ._fem import _refuse_figures, collect_fem
-from ._report import render_text
-from ._types import AssessmentReport, Finding
+from ._catalog import CATALOG_SEVERITY, ENERGY_ERR_WARN_PCT, EVIDENCE_CAP
+from ._fem import collect_fem, resolve_out_dir
+from ._report import NO_STILLS, render_text
+from ._types import AssessmentReport, Finding, Severity
 
 if TYPE_CHECKING:
     from apeGmsh.results.Results import Results
@@ -29,10 +30,13 @@ _LEVEL_GETTERS = (
 )
 
 
-def assess_results(results: Results, *, figures: bool = False) -> AssessmentReport:
-    """Run the v1 Results catalog. ``figures=True`` is S3."""
-    _refuse_figures(figures)
-
+def assess_results(
+    results: Results,
+    *,
+    figures: bool = False,
+    out_dir: str | Path | None = None,
+) -> AssessmentReport:
+    """Run the v1 Results catalog. ``figures=True`` calls ``render_pack``."""
     findings: list[Finding] = []
     skipped: list[tuple[str, str]] = []
 
@@ -42,6 +46,7 @@ def assess_results(results: Results, *, figures: bool = False) -> AssessmentRepo
             "RES.UNBOUND_FEM",
             "Results has no bound FEMData",
         ))
+        skipped.append(("MESH.*", "no bound FEMData"))
     else:
         fem_findings, fem_skipped = collect_fem(fem)
         findings.extend(fem_findings)
@@ -63,26 +68,57 @@ def assess_results(results: Results, *, figures: bool = False) -> AssessmentRepo
             "RES.NO_STAGE",
             "Results file has no stages",
         ))
+        skipped.append(("RES.NAN", "no stages"))
+        skipped.append(("RES.INF", "no stages"))
         skipped.append(("RES.U_VS_DIAG", "no stages"))
         skipped.append(("RES.ENERGY_ERR", "no stages"))
+        skipped.append(("RES.ENERGY_NONFINITE", "no stages"))
     else:
-        _check_nonfinite(results, stages, findings)
+        _check_nonfinite(results, stages, findings, skipped)
         _check_u_vs_diag(results, stages, findings, skipped)
         _check_energy(results, stages, findings, skipped)
 
     packed = tuple(findings)
+    skipped_t = tuple(skipped)
+    fig_paths, fig_note = _results_figures(results, figures, out_dir)
     return AssessmentReport(
         findings=packed,
-        text=render_text(packed, tuple(skipped), source="Results"),
-        figures=(),
+        text=render_text(
+            packed, skipped_t, source="Results",
+            figures=fig_paths, figure_note=fig_note,
+        ),
+        figures=fig_paths,
         lineage=lineage,
+        skipped=skipped_t,
     )
 
 
-def _finding(code: str, message: str, detail: dict[str, object] | None = None) -> Finding:
+def _results_figures(
+    results: Results,
+    figures: bool,
+    out_dir: str | Path | None,
+) -> tuple[tuple[Path, ...], str | None]:
+    if not figures:
+        return (), None
+    if results.fem is None:
+        return (), NO_STILLS
+    # Broker method — lazy-imports viewers.render (INV-1).
+    written = results.render_pack(resolve_out_dir(out_dir))
+    if not written:
+        return (), NO_STILLS
+    return written, None
+
+
+def _finding(
+    code: str,
+    message: str,
+    detail: dict[str, object] | None = None,
+    *,
+    severity: Severity | None = None,
+) -> Finding:
     return Finding(
         code=code,
-        severity=CATALOG_SEVERITY[code],
+        severity=severity if severity is not None else CATALOG_SEVERITY[code],
         message=message,
         detail=detail,
     )
@@ -92,12 +128,30 @@ def _check_nonfinite(
     results: Results,
     stages: list[Any],
     findings: list[Finding],
+    skipped: list[tuple[str, str]],
 ) -> None:
-    """Judge ``slab.values`` at ``time=-1`` as returned. Do not scatter."""
+    """Judge last-step ``slab.values``. Node-level NaN uses the union-merge
+    fill rule (ADR 0094 Amendment 1): a NaN where any other node-level
+    component is finite is fill, not ``RES.NAN``.
+    """
     getters = dict(_LEVEL_GETTERS)
     for stage in stages:
         comps = results.inspect.components(stage=stage.id)
+        node_names = list(comps.get("nodes") or [])
+        node_slabs: dict[str, Any] = {}
+        if node_names:
+            get_nodes = getters["nodes"]
+            for name in node_names:
+                node_slabs[name] = get_nodes(results, name, stage.id)
+            any_finite = _node_any_finite(node_slabs)
+            for name, slab in node_slabs.items():
+                _emit_node_nonfinite(
+                    slab, name, stage.id, any_finite, findings, skipped,
+                )
+
         for level, names in comps.items():
+            if level == "nodes":
+                continue
             get = getters.get(level)
             if get is None:
                 continue
@@ -126,6 +180,86 @@ def _check_nonfinite(
                     ))
 
 
+def _last_row(slab: Any) -> Any:
+    values = np.asarray(slab.values)
+    if values.size == 0:
+        return np.array([], dtype=np.float64)
+    row = values[-1] if values.ndim >= 2 else values
+    return np.asarray(row, dtype=np.float64).reshape(-1)
+
+
+def _node_any_finite(slabs: dict[str, Any]) -> dict[int, bool]:
+    """Per node id: True if any node-level component is finite at last step."""
+    any_finite: dict[int, bool] = {}
+    for slab in slabs.values():
+        ids = np.asarray(getattr(slab, "node_ids", []))
+        row = _last_row(slab)
+        if ids.size == 0 or row.size == 0:
+            continue
+        n = min(int(ids.size), int(row.size))
+        for i in range(n):
+            nid = int(ids[i])
+            if np.isfinite(row[i]):
+                any_finite[nid] = True
+            else:
+                any_finite.setdefault(nid, False)
+    return any_finite
+
+
+def _emit_node_nonfinite(
+    slab: Any,
+    name: str,
+    stage_id: str,
+    any_finite: dict[int, bool],
+    findings: list[Finding],
+    skipped: list[tuple[str, str]],
+) -> None:
+    values = np.asarray(slab.values)
+    if values.size == 0:
+        return
+    ids = np.asarray(getattr(slab, "node_ids", []))
+    row = _last_row(slab)
+    if np.isinf(row).any():
+        findings.append(_finding(
+            "RES.INF",
+            f"Inf in {name!r} (nodes) stage={stage_id!r} at last step",
+            _nonfinite_detail(slab, stage_id, "inf"),
+        ))
+    nan = np.isnan(row)
+    if not nan.any():
+        return
+    n = min(int(ids.size), int(row.size)) if ids.size else 0
+    fill_n = 0
+    unexplained: list[int] = []
+    for i in range(n):
+        if not nan[i]:
+            continue
+        nid = int(ids[i])
+        if any_finite.get(nid, False):
+            fill_n += 1
+        else:
+            unexplained.append(nid)
+    if unexplained:
+        findings.append(_finding(
+            "RES.NAN",
+            f"NaN in {name!r} (nodes) stage={stage_id!r} at last step",
+            {
+                "component": name,
+                "stage": stage_id,
+                "n": len(unexplained),
+                "ids": tuple(unexplained[:EVIDENCE_CAP]),
+            },
+        ))
+    if fill_n:
+        skipped.append((
+            "RES.NAN",
+            (
+                f"union-merge fill in {name!r} "
+                f"({fill_n} slot(s), stage={stage_id!r})"
+            ),
+        ))
+
+
 def _nonfinite_detail(slab: Any, stage_id: str, kind: str) -> dict[str, object]:
     values = np.asarray(slab.values)
     if kind == "nan":
@@ -137,6 +271,8 @@ def _nonfinite_detail(slab: Any, stage_id: str, kind: str) -> dict[str, object]:
     ids_attr = getattr(slab, "node_ids", None)
     if ids_attr is None:
         ids_attr = getattr(slab, "element_ids", None)
+    if ids_attr is None:
+        ids_attr = getattr(slab, "element_index", None)
     sample: list[int] = []
     if ids_attr is not None and values.ndim >= 2:
         hit = np.where(mask[0].reshape(mask[0].shape[0], -1).any(axis=1))[0]
@@ -221,8 +357,8 @@ def _check_u_vs_diag(
     findings.append(_finding(
         "RES.U_VS_DIAG",
         (
-            f"‖u‖_max / model_diagonal = {ratio:.4g} "
-            f"(‖u‖={best_mag:.4g}, diag={diag:.4g}) "
+            f"|u|_max / model_diagonal = {ratio:.4g} "
+            f"(|u|={best_mag:.4g}, diag={diag:.4g}) "
             f"at node {top['id']} xyz={top['xyz']} step={top['step']}"
         ),
         {
@@ -258,14 +394,29 @@ def _displacement_mags(
     return np.sqrt(acc), common, step
 
 
+_ENERGY_FRAME_COLUMNS = ("KE", "IE", "DW", "ULW", "RES", "ERR")
+
+
+def _last_step_all_zero(df: Any) -> bool:
+    """True when every closure column is present and exactly 0 at the
+    last step. Ladruno **static** runs record the ``-G energy``
+    channel with every component zero — the accumulator populates on
+    transients only (ADR 0094 Amendment 4).
+    """
+    columns = getattr(df, "columns", ())
+    if not all(c in columns for c in _ENERGY_FRAME_COLUMNS):
+        return False
+    return all(float(df[c].iloc[-1]) == 0.0 for c in _ENERGY_FRAME_COLUMNS)
+
+
 def _check_energy(
     results: Results,
     stages: list[Any],
     findings: list[Finding],
     skipped: list[tuple[str, str]],
 ) -> None:
-    # TypeError: native / MPCO have no energy channel → skip.
-    # ValueError: Ladruno file but energy was not recorded → skip.
+    # TypeError is reader-wide (native / MPCO). ValueError is
+    # per-stage (channel absent on this stage) — keep walking.
     try:
         results.energy(stage=stages[0].id)
     except TypeError:
@@ -273,32 +424,82 @@ def _check_energy(
             "RES.ENERGY_ERR",
             "no energy channel (Results.energy() raised TypeError)",
         ))
-        return
-    except ValueError:
         skipped.append((
-            "RES.ENERGY_ERR",
-            "energy channel absent (Results.energy() raised ValueError)",
+            "RES.ENERGY_NONFINITE",
+            "no energy channel (Results.energy() raised TypeError)",
         ))
         return
+    except ValueError:
+        pass
 
+    saw_table = False
     for stage in stages:
         if stage.kind == "mode":
             continue
         try:
             df = results.energy(stage=stage.id)
-        except (TypeError, ValueError):
+        except TypeError:
+            skipped.append((
+                "RES.ENERGY_ERR",
+                "no energy channel (Results.energy() raised TypeError)",
+            ))
+            skipped.append((
+                "RES.ENERGY_NONFINITE",
+                "no energy channel (Results.energy() raised TypeError)",
+            ))
+            return
+        except ValueError:
             continue
+        saw_table = True
         if "ERR" not in getattr(df, "columns", ()):
             skipped.append((
                 "RES.ENERGY_ERR",
                 f"energy table has no ERR column (stage={stage.id!r})",
             ))
+            skipped.append((
+                "RES.ENERGY_NONFINITE",
+                f"energy table has no ERR column (stage={stage.id!r})",
+            ))
+            continue
+        if _last_step_all_zero(df):
+            skipped.append((
+                "RES.ENERGY_ERR",
+                (
+                    "energy channel recorded but unpopulated (static "
+                    f"run) — not evidence of balance (stage={stage.id!r})"
+                ),
+            ))
             continue
         err = float(df["ERR"].iloc[-1])
-        if not np.isfinite(err) or np.isclose(err, 0.0):
+        if not np.isfinite(err):
+            findings.append(_finding(
+                "RES.ENERGY_NONFINITE",
+                (
+                    f"energy balance ERR is non-finite "
+                    f"at last step (stage={stage.id!r})"
+                ),
+                {"ERR": err, "stage": stage.id},
+            ))
             continue
+        abs_err = abs(err)
+        severity: Severity = (
+            "warning" if abs_err > ENERGY_ERR_WARN_PCT else "info"
+        )
         findings.append(_finding(
             "RES.ENERGY_ERR",
-            f"energy balance |ERR| = {err:.4g} at last step (stage={stage.id!r})",
+            (
+                f"energy balance |ERR| = {abs_err:.4g}% "
+                f"at last step (stage={stage.id!r})"
+            ),
             {"ERR": err, "stage": stage.id},
+            severity=severity,
+        ))
+    if not saw_table:
+        skipped.append((
+            "RES.ENERGY_ERR",
+            "energy channel absent on all stages",
+        ))
+        skipped.append((
+            "RES.ENERGY_NONFINITE",
+            "energy channel absent on all stages",
         ))

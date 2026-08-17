@@ -118,6 +118,9 @@ deformable, with `weighting="area"` for a traction-like spread. Reach for RBE2
 when the region must move rigidly (a loading platen); RBE3 when you want to
 *introduce a load* without stiffening anything. Both emit dedicated Ladruno
 fork elements: the deck is written on any build, but running it needs the fork.
+A labelled `g.decouple_node` (or its handle) is a valid reference for either —
+pass it as `master_label` so essential (`ops.fix`) or natural (`p.load`) BCs
+land on the `ndf=6` work point without a post-mesh retarget.
 
 ## Non-matching meshes: ties
 
@@ -235,6 +238,29 @@ the fork.
 One historical note, since older material mentions it: `g.constraints.mortar()`
 still exists but is a deprecated alias that delegates to
 `contact(formulation="mortar", tie=True)` and warns. Call `contact()` directly.
+
+Between a bond and full contact sits a third thing, and the model that paid for
+it is a tunnel liner in squeezing rock. `g.constraints.interface(...)` puts one
+spring per coincident node pair across a 2D continuum boundary — unilateral in
+the normal direction, capped at a bond strength in the tangential one. It needs
+no contact search and no exclusive handler, because the pairing is plain
+co-location, the same matching `equal_dof` does. What separates it from
+`equal_dof`, `tie` and `embedded` is that it is not a bond at all: the normal
+law carries compression and nothing else, and the tangential law stops carrying
+shear once `τ_b × A_trib` is reached.
+
+That distinction is mechanical, not cosmetic. With a bilateral bond the model
+cannot reproduce demand saturation — the ground converges, the tie transmits
+whatever force that convergence implies, and the liner's demand grows without
+bound, while the field record shows metre-class convergence coexisting with
+damaged-but-standing arches. Capping the bond puts a ceiling on what the ground
+can hand the structure, and letting the interface open means it carries nothing
+where the two sides have parted. The surface, including the sign convention you
+should check once per model, is in
+[the constraints API](../api/constraints.md#tier-6-interface-springs); the two
+things to get right at declaration are the out-of-plane `thickness` (required,
+never guessed) and `slave_ndf=` when the coincident wire will be meshed as a
+beam.
 
 ## Reading back what you declared
 

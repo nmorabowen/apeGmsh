@@ -1,5 +1,5 @@
 # OpenSees bridge — `apeSees(fem)`
-<!-- skill-freshness: verified against apeGmsh main@1d542ff6 (2026-08-04) · if weeks old, re-verify signatures in src/apeGmsh/ before trusting exact tags/signatures -->
+<!-- skill-freshness: verified against apeGmsh main@5c92ca92 (2026-08-15) · signatures: python -m apeGmsh.studio.lookup SYMBOL (ADR 0096); src/ is not the authoring lookup -->
 
 The OpenSees surface is a single class, constructed **after** the
 session from a `FEMData` snapshot. The legacy in-session
@@ -401,11 +401,51 @@ explicit one — and fails loud under `Transformation`/`Auto`). An
 persists its enforce route + projection weights, and the H5 deck emitter no
 longer raises `H5EquationConstraintDeviationWarning` (ADR 0068 item 4, #753).
 The fork contact generator `g.constraints.contact(...)` (NTS/mortar,
-plus `contact_plane(...)` rigid planes) auto-emits a
-`LadrunoContact` handler; `g.embed(host, nodes, ...)` emits a
+plus `contact_plane(...)` rigid planes) **auto-emits**
+`constraints LadrunoContact` whenever contacts are present — keep that
+force; do **not** also call `ops.constraints.LadrunoContact()` on a flat
+deck or you get a duplicate handler line. (Staged contact is different:
+each stage must declare its own effective `LadrunoContact` — see ADR
+0092.) `g.embed(host, nodes, ...)` emits a
 `LadrunoEmbeddedNode` tie. All of these **emit on any build but run only on
 the Ladruno fork**. Signatures + persistence schemas are in
 `api-cheatsheet.md` (constraints) and `ladruno.md`.
+
+**`ops.system.Pardiso` / `Mumps` always emit `-matrixType`.** Including
+`0` for `matrix_type="unsymmetric"` (the default). A prior `if code:`
+trap dropped that flag because Python treats `0` as false — decks looked
+like bare `system Pardiso` even when you asked for unsymmetric. Contact /
+friction / `-geomtan` / `LadrunoUP` need unsymmetric storage; prefer
+`Pardiso(matrix_type="unsymmetric")` (now explicit in the Tcl) or
+`UmfPack`. Do **not** use `"symmetric"` / `"spd"` on those tangents —
+half-storage silently solves a different system.
+
+**Interface springs are the third auto-emit lane (ADR 0093) — and stock
+OpenSees.** `g.constraints.interface(...)` resolves onto the
+`fem.elements.interfaces` side-list; the bridge's `emit_interfaces` pass
+writes each pair's atomic unit in a fixed order: the mixed-ndf phantom
+`node(..., ndf=<phantom_ndf>)` (NOT the shared phantom helper's hardcoded
+6) → the nested `equalDOF(retained=beam, constrained=phantom, 1 2)` → the
+two tributary-scaled uniaxials → `element zeroLength ... -mat mN mT -dir
+1 2 -orient <6-tuple>`, with `iNode` always the real continuum master
+(INV-1). Unlike contact it needs **no exclusive handler**, so interfaces
+coexist with `enforce="equation"` ties and every MP constraint — though a
+mixed-ndf model does add an ordinary identity `equalDOF`, so it wants a
+real handler like any MP model. `infer_node_ndf` deliberately skips the
+zeroLength family, so both real endpoints must get their ndf from the
+structural elements they belong to; if the declared `slave_ndf=`
+disagrees with the ndf the deck actually carries, emit refuses
+(`BridgeError`) naming both — that gate is the reason a mixed-ndf
+interface cannot silently emit a `zeroLength` the engine would reject.
+Partitioned emit puts each pair's whole unit on the single rank owning
+the master node's **backing continuum element** (co-located pairs make
+node-tally ownership undecidable); a foreign slave ghosts as `node` +
+replayed SP with its home ndf explicit, and a **pattern-borne `sp`** or an
+ADR 0052 `s.support` HOLD on a node the plan would ghost is refused at
+plan time (neither is mirrored onto a ghost — use `uncuttable_elements=`,
+`ops.fix`/`s.fix`, or serial emit). Read back per pair through MPCO:
+`results.elements.springs`, `spring_force_0`/`spring_deformation_0` =
+normal, `_1` = tangential (the native `.out` springs path is a stub).
 
 ## Per-node ndf — inferred from elements + `ops.ndf` (ADR 0048/0049)
 
@@ -430,14 +470,18 @@ never a shared node (see the shell-on-solid idiom / ADR 0046).
 **`ops.ndf` — the one explicit channel (element-less decoupled nodes only).**
 A node inference cannot reach — an SSI spring/dashpot **ground**, a control
 node, a mass anchor created via `g.decouple_node(...)` that no element touches —
-has its `ndf` stated on the bridge:
+has its `ndf` stated on the bridge. The same labelled handle is a valid
+`kinematic_coupling` / `distributing_coupling` `master_label` (ADR 0049 OQ2);
+state `ndf=6` before essential/natural BCs on that work point:
 
 ```python
-gnd = g.decouple_node(coords=(x, y, z), label="pile_ground")  # session: identity
+h = g.decouple_node(coords=(x, y, z), label="work_pt")  # session: identity
+g.constraints.kinematic_coupling(h, "end_face", ...)    # or master_label="work_pt"
 ...
-ops.ndf(gnd, ndf=3)          # bridge: DOF count (handle or int tag)
+ops.ndf(h, ndf=6)          # bridge: DOF count (handle or int tag)
+ops.fix(nodes=[h.tag], dofs=(1, 1, 1, 1, 1, 1))  # after get_fem_data
 ```
-<!-- verified: tests/opensees/unit/test_ops_ndf.py::test_ops_ndf_emits_stated_ndf_on_decoupled_node -->
+<!-- verified: tests/test_decoupled_constraint_master.py -->
 
 `ops.ndf` targets a `g.decouple_node` handle or its int tag (a `label=`/`pg=`
 grammar is deferred). It **fails loud** on a mesh node or any element-touched
@@ -505,7 +549,10 @@ The three semantics are distinct (don't confuse them):
   `s.equal_dof(name=)`, `s.rigid_link(name=)`,
   `s.rigid_diaphragm(name=)`, `s.kinematic_coupling(name=)`,
   `s.node_to_surface(name=)`, `s.node_to_surface_spring(name=)`,
-  `s.tied_contact(name=)`. A
+  `s.tied_contact(name=)`, and — the only side-list with a claim path —
+  `s.interface(name=)` (ADR 0093, the liner-install pattern: the whole
+  per-pair unit emits inside the stage block, so the springs are born
+  strain-free on the ground the earlier stages equilibrated). A
   typo / missing `name=` → `ValueError`; double-claim across stages
   → `ValueError`.
 

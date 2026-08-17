@@ -1,12 +1,16 @@
 # apeGmsh API cheatsheet
-<!-- skill-freshness: verified against apeGmsh main@56cd64ec (2026-08-04) · if weeks old, re-verify signatures in src/apeGmsh/ before trusting exact tags/signatures -->
+<!-- skill-freshness: verified against apeGmsh main@5c92ca92 (2026-08-15) · signatures live here; src/ is not the authoring lookup (ADR 0096) -->
 
 One-page map of the public apeGmsh surface. Every entry is a concrete
 composite attribute on a live session `g = apeGmsh(...)` (after
 `g.begin()` or inside a `with` block). Signatures reflect **v2.0.0**
 (`pyproject.toml` + the latest tagged `CHANGELOG.md` section agree; a
-stale editable install may still print `v1.6.0` in the banner). When in
-doubt, grep `src/apeGmsh/`.
+stale editable install may still print `v1.6.0` in the banner). Read
+the matching heading. Do not grep `src/apeGmsh/` to author a model;
+`src/` is for maintaining the library (ADR 0096). Signatures: MCP
+`lookup(symbol)` or `python -m apeGmsh.studio.lookup SYMBOL`
+(~20 lines; never a module dump). Do not `Read`
+`src/apeGmsh/studio/_api_index.json`.
 
 Idiomatic apeGmsh is **verbose-by-name**: target geometry by label /
 physical-group name / part label, never by raw tags or `[1]`-style edge
@@ -57,7 +61,7 @@ Optional extras (pip): `matplotlib` (plots), `openseespy` (analysis),
 | `g.rebar`          | `RebarComposite`       | RC reinforcement-cage authoring (ADR 0066/0067 — see `rebar.md`) |
 | `g.loads`          | `LoadsComposite`       | Load patterns & defs |
 | `g.masses`         | `MassesComposite`      | Mass defs (NOTE: `g.masses`, not `g.mass`) |
-| `g.decouple_node`  | `DecoupledNodesComposite` | Element-less analysis nodes (spring ground / master); ndf via `ops.ndf` (ADR 0048/0049) |
+| `g.decouple_node`  | `DecoupledNodesComposite` | Element-less analysis nodes (spring ground / RBE2·RBE3 work-point master); ndf via `ops.ndf` (ADR 0048/0049) |
 | `g.mesh`           | `Mesh`                 | Meshing (7 sub-composites) |
 | `g.loader`         | `MshLoader`            | Load `.msh` files |
 | `g.physical`       | `PhysicalGroups`       | Solver-facing named groups |
@@ -93,10 +97,21 @@ Each `add_*` accepts `label=` for auto-PG (especially inside a `Part`):
 add_point(x, y, z, *, lc=0.0, label=None)      add_line(p1, p2, *, label=None)
 add_arc(p1, p_center, p2, *, label=None)        add_circle(xc, yc, zc, r, *, label=None)
 add_ellipse(xc, yc, zc, r1, r2, *, label=None)  add_spline / add_bspline / add_bezier(points, *, label=None)
+add_polyline(points, *, closed=False, fillet=None, chamfer=None, label=None)  # → list[curve Tag]; ADR 0097
 add_wire(curves, *, label=None)                 add_curve_loop(curves, *, label=None)
-add_plane_surface(loop, *, holes=None, label=None)   add_rectangle(x, y, z, dx, dy, *, label=None)
-add_box(x, y, z, dx, dy, dz, *, label=None)     add_sphere / add_cylinder / add_cone / add_torus / add_wedge(...)
+add_plane_surface(loop, *, holes=None, label=None, as_void=False)
+add_rectangle(x, y, z, dx, dy, *, label=None, as_void=False)
+add_box(x, y, z, dx, dy, dz, *, label=None, as_void=False)
+add_sphere / add_cylinder / add_cone / add_torus / add_wedge(..., *, as_void=False)
+add_void_sweep(profile, path, *, label=None)    # pipe → role=void solid (ADR 0097)
+add_void_loft(sections, *, make_solid=True, make_ruled=False, label=None)
 ```
+`as_void=True` stamps `role="void"` on an ordinary OCC volume/face — there is
+no Void solid type. Subtract before mesh via `boolean.cut` or
+`boolean.apply_voids`; leftover void tools fail loud at `generate()`.
+Open polylines whose untreated corners turn >30° emit
+`WarnGeomSharpPolylineCorner` (OCC pipe kink); closed profiles do not warn.
+`# src/apeGmsh/core/_model_geometry.py:1147 (add_polyline), :3197 (add_void_sweep), :3286 (add_void_loft)`
 
 Cutting / slicing (auto-sweep dangling orphans internally — see sweep below):
 
@@ -124,27 +139,31 @@ g.model.geometry.validate_pre_mesh(*, strict=False) -> None  # raises GeometryVa
 `# verified: tests/test_geometry_topology.py::TestFindOrphansDryRun::test_sweep_dangling_dry_run_does_not_modify`
 
 `validate_pre_mesh()` default `strict=False` is **closed-world**
-(stale-metadata only) and is **auto-invoked by `g.mesh.generation.generate()`**.
+(stale-metadata only) **plus** an unapplied-void check (ADR 0097), and
+is **auto-invoked by `g.mesh.generation.generate()`**.
 `strict=True` is **open-world** (`find_orphans`) — opt-in only; never
 auto-wired (it broke 63 raw-gmsh tests). Slivers in raw `gmsh.model.*`
 geometry are legitimate, so open-world checks would false-positive.
 Typed warnings/errors:
-`from apeGmsh.core._geometry_errors import GeometryValidationError, WarnGeomCoincidentFace, WarnGeomOneSidedCut`
-(both warnings subclass `UserWarning`; silence with `warnings.simplefilter('ignore', ...)`).
+`from apeGmsh.core._geometry_errors import GeometryValidationError, WarnGeomCoincidentFace, WarnGeomOneSidedCut, WarnGeomSharpPolylineCorner`
+(warnings subclass `UserWarning`; silence with `warnings.simplefilter('ignore', ...)`).
 `# verified: tests/test_geometry_topology.py::TestValidatePreMesh::test_validate_pre_mesh_default_passes_on_clean_model`
 `# verified: tests/test_geometry_topology.py::TestFindStaleMetadata::test_clean_model_has_no_stale_metadata`
+`# verified: tests/test_void_cut.py`
 
 ### `g.model.boolean` — boolean ops (`_Boolean`)
 
 ```
 fuse(objects, tools=None, *, remove_objects=True, remove_tools=True)
 cut(objects, tools, *, remove_objects=True, remove_tools=True)
+apply_voids(host, *, remove_object=True, remove_tool=True, sync=True, label=None, tolerance=None)
+#   subtract every unapplied role=void tool at the host's dim (ADR 0097)
 intersect(objects, tools, *, remove_objects=True, remove_tools=True)
 fragment(objects, tools, *, dim=3, remove_object=True, remove_tool=True, cleanup_free=True, sync=True, tolerance=None)
 conformal(*, dims=None, tolerance=None, sync=True)
 ```
 `fragment`'s `cleanup_free=True` runs the topology sweep when volumes
-exist (skipped in 2D-only models). `# src/apeGmsh/core/_model_boolean.py:323`
+exist (skipped in 2D-only models). `# src/apeGmsh/core/_model_boolean.py:264 (cut), :296 (apply_voids)`
 `conformal` is a convenience alias delegating to
 `g.model.queries.make_conformal` — fragments *all* entities against each
 other (whole-model weld) rather than one object/tool pair.
@@ -429,6 +448,33 @@ on composites — use `transformed(e_ref=...)`. Ratio quantities
 (`rx/ry/r11/r22`, `alpha_x/alpha_y`) are reference-free, valid always.
 Omit `materials=` entirely for geometric-only mode (classic numbers).
 
+## `SectionDocument` — declarative sections + builder (ADR 0080)
+
+Versioned JSON describing one section; `launch_builder()` is an editor
+for it (parity law: every GUI action is a document mutation).
+
+```python
+from apeGmsh.sections import (
+    SectionDocument, launch_builder, moment_curvature, handoff_snippet,
+)
+doc = SectionDocument.new(name="col500", kind="fiber")   # or "continuum"
+doc.set_material("bars", uniaxial=("Steel01", {"fy": 420.0, "E": 200e3, "b": 0.01}))
+doc.add_template("rc_rect_column", materials={"concrete": "c", "bars": "bars"},
+                 b=500.0, h=500.0, cover=40.0, bars_x=4, bars_y=4, bar_area=491.0)
+doc.save("col500.section.json"); doc.build()      # -> FiberRecipe / SectionProperties
+sec = doc.to_section(ops)                          # bridge handoff
+mc = moment_curvature(doc, axis="z", kappa_max=8e-5, n_steps=60, axial=-1500e3)
+```
+
+Continuum lane: `add_shape/add_polygon` + **`add_embed(outer, inner)`**
+(the composite primitive — cut-then-fragment in one step, so the
+double-cover trap above is unrepresentable) + `set_mesh(lc=, order=2)`
++ `add_bar`/`add_bar_line` overlay. Fiber lane: patches / layers /
+points / RC templates (`cover` is to the BAR CENTRE; `bars_x`/`bars_y`
+INCLUDE corners → 4/4 is 12 bars). `moment_curvature` wipes the global
+OpenSees domain and must stay on the calling thread. Full contract:
+`section-properties.md` §10.
+
 OpenSees handoff (single lowering owns authoring x≡local z, y≡local y →
 `Ixx_c→Iz`, `Iyy_c→Iy`, `As_y/A→alphaY`, `As_x/A→alphaZ`):
 
@@ -499,6 +545,14 @@ contact(master, slave, *, formulation="nts"|"mortar", kn=None, kt=None, mu=None,
     master_entities=None, slave_entities=None, name=None)
 contact_plane(slave, *, normal, point, kn, visc=None, soft=None,   # rigid analytical plane (fork contactPlane)
     slave_entities=None, name=None)               # frictionless, no master mesh; kn REQUIRED (no "auto")
+
+# Coincident-pair interface springs (ADR 0093) — stock OpenSees zeroLength, no fork needed;
+# resolves to fem.elements.interfaces. Bare master/slave (NOT master_label/slave_label):
+interface(master, slave, *, normal, tangential, thickness, tolerance=1e-6, slave_ndf=None,
+    master_entities=None, slave_entities=None, name=None)
+#   normal=NormalLaw(kind="ent"|"epp_gap"|"elastic", k_per_area, tau_b_n=None, gap=None)
+#   tangential=TangentialLaw(kind="epp"|"elastic", k_per_area, tau_b=None)
+#   from apeGmsh import NormalLaw, TangentialLaw
 mortar(master_label, slave_label, *, eps_n="auto", outward, ...)   # DEPRECATED alias → contact(formulation="mortar", tie=True)
 
 # Fork coupling elements (RBE2 / RBE3) — shared control knobs:
@@ -508,9 +562,12 @@ kinematic_coupling(master_label, slave_label, *, master_point=(0,0,0), dofs=None
 distributing_coupling(master_label, slave_label, *, master_point=(0,0,0),  # RBE3 → LadrunoDistributingCoupling (tag 33011)
     weighting="uniform"|"area", k=None|"auto", k_alpha=None, host=None, kr=None,
     enforce="penalty"|"al", bipenalty_dtcr=None, bipenalty_wcap=None, absolute=False, name=None)
+#   master_label / slave_label may be a labelled g.decouple_node (string label=
+#   or the handle) — resolve binds the singleton tag; no post-mesh retarget.
+#   Other constraint kinds refuse a decoupled role at declare (ADR 0049 OQ2).
 list_defs() / list_records() / clear()
 ```
-`# src/apeGmsh/core/ConstraintsComposite.py:1192 (kinematic_coupling), :1413 (distributing_coupling)`
+`# src/apeGmsh/core/ConstraintsComposite.py:1595 (kinematic_coupling), :1878 (distributing_coupling)`
 
 **RBE2 vs RBE3.** `kinematic_coupling` (RBE2) rigidly drives the slave set from
 the reference node with correct moment-arm transport (`u_i = u_R + θ_R × d_i`).
@@ -524,7 +581,10 @@ is the **FEM element id** (the bridge translates to the ops tag at emit);
 with `bipenalty_dtcr`). Both elements are **Ladruno-fork-only** — stock OpenSees
 fails loud at the element line. Under partitioned/MPI emit, RBE2 routes to a
 single canonical rank owning all slaves (raises if no rank owns the full set);
-RBE3 can distribute across ranks.
+RBE3 can distribute across ranks. Work-point BCs: `h = g.decouple_node(...,
+label="work_pt")` → `kinematic_coupling(h, "end_face", ...)` (or
+`master_label="work_pt"`) → `ops.ndf(h, ndf=6)` → `ops.fix` / loads on
+`h.tag` after `get_fem_data`.
 
 **Tied-interface `enforce=` routes (ADR 0068).** `tie` / `tied_contact` pick
 how the interface is enforced:
@@ -575,6 +635,48 @@ the neutral `model.h5` (`/contacts`, base schema 2.21.0; `cell` 2.23.0,
 edge-edge fields 2.25.0); contact planes to `/contact_planes` (2.24.0); embed
 ties to `/embed_ties` (2.22.0).
 `# src/apeGmsh/core/ConstraintsComposite.py:298 (contact), :497 (contact_plane), :1835 (mortar); EmbedmentsComposite.py:129 (embed)`
+
+**Interface springs (ADR 0093) — the only NON-BOND in `g.constraints`.**
+`interface()` emits one **stock-OpenSees** `zeroLength` per coincident
+(master, slave) node pair: unilateral normal (`ent` = compression only,
+separation free) + slip-capped tangential (`epp`, yield at `tau_b·A_trib`).
+Use it for a soil/rock–structure bond where a bilateral `tie`/`equal_dof`
+would let the liner's demand grow without bound as the ground converges.
+The laws are declarative per-**area** kernel dataclasses (`[F/L³]`),
+translated to typed uniaxials scaled by each pair's tributary area at emit
+(`ent → ENT(E=k·A)`; `epp → ElasticPP(E=k·A, epsyP=tau_b/k)` — `ElasticPP`
+takes a yield STRAIN, so the yield force is the emergent `E × epsyP`;
+`epp_gap → ElasticPPGap(E=k·A, Fy=−tau_b_n·A, gap≤0)`). **INV-1 sign
+convention:** `iNode` is always the real continuum master node and local-x
+is the **master face's outward normal**, derived per pair (a curved master's
+frame follows the arc), so `x̂·(u_j − u_i)` makes separation a positive
+elongation carrying zero force. Never pass signs yourself — the emit-time
+translation forces them; a flipped convention gives a tension-only interface
+that converges fine and is wrong everywhere. **`slave_ndf=` is explicit, not
+inferred** (`None`/`2` = direct pair; `3` = beam wire, so each pair gets a
+2-dof phantom + `equalDOF(retained=beam, constrained=phantom, 1 2)` and the
+spring runs master→phantom, beam rotation untouched): element classes are
+assigned at `ops.element` time, *after* resolve, so apeGmsh cannot tell a
+truss wire from a beam wire. Staged claim with `s.interface(name=)` (the
+liner-install pattern — the springs are born strain-free on the equilibrated
+ground); partitioned/MPI supported, each pair's whole unit on the single rank
+owning the master node's backing continuum element. Per-pair read-back via
+MPCO `results.elements.springs`: `spring_force_0`/`spring_deformation_0` =
+normal, `_1` = tangential. Records persist to `/interfaces` (schema 2.29.0).
+
+```python
+# verified: tests/opensees/integration/test_interface_acceptance_battery.py::test_curved_master_orientation_swings_with_the_face
+from apeGmsh import NormalLaw, TangentialLaw
+
+g.constraints.interface(
+    "face", "wire",                                    # master = rock rim (a FREE boundary curve of the continuum)
+    normal=NormalLaw(kind="ent", k_per_area=1.0e9),
+    tangential=TangentialLaw(kind="epp", k_per_area=1.0e8, tau_b=2.5e5),
+    thickness=0.5,                                     # REQUIRED, no default
+    name="RockLiner",                                  # the handle for s.interface(name=)
+)
+```
+`# src/apeGmsh/core/ConstraintsComposite.py:610 (interface); _kernel/resolvers/_interface_resolver.py; opensees/_internal/build.py (emit_interfaces)`
 
 ## `g.loads` — load patterns & definitions
 
@@ -779,14 +881,29 @@ result = import_structural_model(g, model, *, self_mass=True)   # geometry+PGs+l
 apply_subgrade_springs(g, model, result)                        # after mesh, before fem
 ops    = build_opensees(fem, model, result, *, ndm=3, ndf=6, shell_element="ASDShellT3")
 solve_and_extract(model, *, case=None, global_size=1.0, ...) -> SolveResult  # all-in-one static
+
+# apeGmsh.studio — agent + script + viewer habitat (ADR 0095 S1–S2).
+# Not a composite. python -m apeGmsh.studio script.py --phase model
+# stops BEFORE generate(); --phase mesh stops before apeSees/Results.
+from apeGmsh.studio import read_envelope, envelope_path, names_path, ledger_path, last_run, collect_status
+# Before a spatial edit, read both (names first, not dimtags):
+env = read_envelope(envelope_path())          # what was clicked
+# cwd/.apegmsh/names.json — what exists (labels / PGs / counts / bboxes)
+# cwd/.apegmsh/runs.jsonl — append-only run_until history; last_run() is where we left it
+# python -m apeGmsh.studio --status  — same facts, no replay
+# MCP status(mode="brief") default — root check; mode="full" for names.entities
+env.labels / env.physical_groups / env.phase / env.unnamed
 ```
-`# src/apeGmsh/hpc/_cluster.py, _job.py ; src/apeGmsh/sensitivity/driver.py, spec.py ; src/apeGmsh/interop/__init__.py`
+`# src/apeGmsh/hpc/_cluster.py, _job.py ; src/apeGmsh/sensitivity/driver.py, spec.py ; src/apeGmsh/interop/__init__.py ; src/apeGmsh/studio/_envelope.py`
 
 ## FEMData & persistence (see `fem-broker.md`, `results.md`)
 
 ```
 fem = g.mesh.queries.get_fem_data(dim=3)
 fem.info / fem.nodes / fem.elements / fem.inspect / fem.mesh_selection
+fem.assess() / fem.render("mesh.png")     # verdict + mesh still; see assess.md
+results.assess(figures=True)              # + render_pack; closed view= set
+results.render("uz.png", view="contour")  # mesh|contour|deformed|reactions
 
 FEMData.from_gmsh(dim=3, session=g, ndf=6, remove_orphans=False)
 FEMData.from_msh("bridge.msh", dim=2)

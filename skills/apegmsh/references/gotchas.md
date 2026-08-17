@@ -1,5 +1,5 @@
 # Gotchas — anti-patterns & easily-missed pitfalls
-<!-- skill-freshness: verified against apeGmsh main@56cd64ec (2026-08-04) · if weeks old, re-verify signatures in src/apeGmsh/ before trusting exact tags/signatures -->
+<!-- skill-freshness: verified against apeGmsh main@5c92ca92 (2026-08-15) · signatures: python -m apeGmsh.studio.lookup SYMBOL (ADR 0096); src/ is not the authoring lookup -->
 
 Read this when a build "should work" but doesn't, or before writing
 constraint / selection / Results code from memory. The other references
@@ -7,6 +7,36 @@ cover the happy path; this file is the ❌→✅ list and the subtle traps
 that aren't obvious from the API surface.
 
 ## Anti-patterns (❌ → ✅)
+
+### ❌ `ops.constraints.LadrunoContact()` on a flat contact deck → ✅ let auto-emit do it
+`g.constraints.contact(...)` already forces `constraints LadrunoContact`.
+Calling the typed handler yourself on a non-staged deck doubles the line.
+(Staged contact is the exception — each stage must declare it.)
+
+### ❌ Assume bare `system Pardiso` hid your `matrix_type=` → ✅ read `-matrixType N`
+`Pardiso` / `Mumps` always emit `-matrixType` now, including `0` for
+unsymmetric. Contact needs that mode; `"symmetric"` / `"spd"` on a
+contact tangent silently solve the wrong system.
+
+### ❌ Retargeting RBE masters after `get_fem_data` → ✅ declare the decoupled label
+A labelled `g.decouple_node` (string `label=` or the handle) is a valid
+`kinematic_coupling` / `distributing_coupling` `master_label` at declare —
+resolve binds the singleton tag. Do not declare against a face then rewrite
+masters post-mesh. Other constraint kinds refuse a decoupled role at declare;
+`ops.ndf` still sizes the work point (`ndf=6` for 3-D RBE masters).
+
+### ❌ Leaving `as_void` tools unapplied → ✅ `boolean.apply_voids` / `cut` before mesh
+`as_void=True` (or `add_void_sweep` / `add_void_loft`) marks an ordinary OCC
+body as a boolean tool — it is not a separate solid type. Unapplied
+`role="void"` tools fail loud at `generate()` (they would otherwise mesh as
+solids). Subtract with `g.model.boolean.apply_voids(host)` or
+`g.model.boolean.cut(host, tool)`. Do **not** use `cut_by_surface` /
+`cut_by_plane` for openings — those *split* and keep pieces.
+
+### ❌ Sharp open polyline path without fillet → ✅ `fillet={i: R}`
+Open `add_polyline` vertices turning >30° with no fillet/chamfer emit
+`WarnGeomSharpPolylineCorner` — OCC `addPipe` kinks. Closed profiles do
+not warn. Same-vertex fillet+chamfer, or setback longer than a leg, raise.
 
 ### ❌ `equal_dof` for non-matching meshes → ✅ use `tie`
 `equal_dof` needs co-located nodes. `tie` uses shape-function
@@ -77,6 +107,13 @@ loud-fail via `results.lineage.assert_clean()`. See `results.md`.
 pattern: `Results.from_native(path, model=OpenSeesModel.from_h5(path, fem_root="/model"))`.
 Same for `Results.from_mpco(model_h5=)` and `Results.from_recorders(model=)`.
 See `results.md`.
+
+### ❌ OS-capturing the human's desktop to "look" → ✅ visors
+Agents do not screenshot monitors or the live Qt window (that is the
+human's desk: other apps, secrets, the wrong display). ✅ Write
+`.apegmsh/visors/*.png` with `results.render` / `fem.render` (ADR 0094
+offscreen stills) and labeled `results.plot.*`, then read those files.
+`viewer()` stays the human surface.
 
 ### ❌ `Results.viewer(model_h5=...)`
 The kwarg was removed — the viewer reads `results.model` directly. CLI:
@@ -206,3 +243,29 @@ facets straddle master face boundaries.
 dim-2 element groups — a part saved from `get_fem_data(dim=3)` has none and
 the chain-phase router raises `ValueError("re-extract with dim=None")`.
 ✅ Always `get_fem_data(dim=None)` before `g.save()` on tie-bearing parts.
+
+## Interface springs (ADR 0093) — the two that bite first
+
+### ❌ `interface(...)` without `thickness=` → ✅ pass it, always
+`thickness` is a **required kwarg with no default** — `A_trib = ell_trib ×
+thickness`, and every spring stiffness and slip force in the interface is
+scaled by it. The verb refuses to guess an out-of-plane dimension (a wrong
+guess would rescale the whole interface and say nothing), so a missing
+`thickness` is a `ValueError` at declaration, never a silent 1.0. Same
+fail-loud class: master and slave node sets must be disjoint (a shared node
+would spring against itself), every slave must find a master inside
+`tolerance`, and a master edge with material on **both** sides — an interior
+edge, so no outward direction exists — raises at resolve. Nothing degrades
+to a guess.
+
+### ❌ `interface()` on a 3D model / a surface master → ✅ 2D line masters only
+v1 implements 2D line masters. A 3D model raises `NotImplementedError` at the
+`g.constraints.interface(...)` call (and again at resolve, plus per-edge for
+an out-of-plane master edge) naming ADR 0093 D2 — a surface master needs
+per-facet frames and a surface tributary model, both deferred. For a 3D
+interface use `g.constraints.contact()` (unilateral, fork-only) or `tie()`
+(bonded). Related: `slave_ndf=` is **explicit, never inferred** — leave it
+`None`/`2` for a slave matching the 2D continuum, pass `3` for a beam wire.
+apeGmsh cannot know which, because element classes are assigned at
+`ops.element` time, *after* resolve; get it wrong and emit refuses with a
+`BridgeError` naming the ndf it actually found.

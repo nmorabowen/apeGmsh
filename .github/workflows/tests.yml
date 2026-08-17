@@ -65,7 +65,8 @@ jobs:
             tests/test_resolution_contract.py \
             tests/test_constraint_emission.py \
             tests/test_constraint_mpc_math.py \
-            tests/test_skill_docs_drift.py
+            tests/test_skill_docs_drift.py \
+            tests/studio/test_lookup.py
 
   # Emit-cost regression tripwire for the ADR 0038 10k x 4 gate cell.
   #
@@ -230,6 +231,9 @@ jobs:
   # skip cleanly.
   suite:
     runs-on: ubuntu-latest
+    env:
+      # Mesa is installed; live VTK offscreen must produce a Path.
+      APEGMSH_EXPECT_GL: "1"
     # A test that blocks (a real Qt window with no display, a lost
     # close path) otherwise eats the 6 h job limit and reports nothing
     # — the job stays "in progress" and its logs are unreadable until

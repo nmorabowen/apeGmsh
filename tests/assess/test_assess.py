@@ -6,7 +6,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from apeGmsh.assess import CATALOG_SEVERITY, AssessmentReport, Finding
+from apeGmsh.assess import (
+    CATALOG_SEVERITY,
+    CONDITIONAL_SEVERITY,
+    ENERGY_ERR_WARN_PCT,
+    AssessmentReport,
+    Finding,
+)
 from apeGmsh.mesh._element_types import ElementGroup, make_type_info
 from apeGmsh.mesh._group_set import LabelSet, PhysicalGroupSet
 from apeGmsh.mesh.FEMData import (
@@ -92,7 +98,15 @@ def _tet10_info(*, count: int = 1):
 def _assert_catalog_severities(report: AssessmentReport) -> None:
     for finding in report.findings:
         assert finding.code in CATALOG_SEVERITY, finding
-        assert finding.severity == CATALOG_SEVERITY[finding.code], finding
+        # ADR 0094 Amendment 4: a handful of codes (currently only
+        # RES.ENERGY_ERR) have runtime-conditional severity.
+        # CATALOG_SEVERITY holds their BASE severity; CONDITIONAL_SEVERITY
+        # names the full legal set so this assertion stays strict for
+        # every other code instead of being weakened globally.
+        allowed = CONDITIONAL_SEVERITY.get(
+            finding.code, frozenset({CATALOG_SEVERITY[finding.code]}),
+        )
+        assert finding.severity in allowed, finding
         if finding.code == "RES.U_VS_DIAG":
             assert finding.severity == "info"
             assert finding.severity != "error"
@@ -149,6 +163,10 @@ def test_bridged_coincident_pair_is_not_a_finding() -> None:
     )
     report = fem.assess()
     assert "MESH.COINCIDENT_UNBRIDGED" not in _codes(report)
+    assert any(
+        code == "MESH.INVERTED" and "line2" in reason
+        for code, reason in report.skipped
+    )
 
 
 def test_inverted_tet4_is_mesh_inverted() -> None:
@@ -178,6 +196,225 @@ def test_inverted_tet4_is_mesh_inverted() -> None:
     assert finding.severity == "error"
     assert 7 in finding.detail["ids"]
     _assert_catalog_severities(report)
+
+
+def _hex8_info(*, count: int = 1):
+    return make_type_info(
+        code=5, gmsh_name="Hexahedron 8", dim=3, order=1, npe=8, count=count,
+    )
+
+
+def _tri3_info(*, count: int = 1):
+    return make_type_info(
+        code=2, gmsh_name="Triangle 3", dim=2, order=1, npe=3, count=count,
+    )
+
+
+def _quad4_info(*, count: int = 1):
+    return make_type_info(
+        code=3, gmsh_name="Quadrangle 4", dim=2, order=1, npe=4, count=count,
+    )
+
+
+def _prism6_info(*, count: int = 1):
+    return make_type_info(
+        code=6, gmsh_name="Prism 6", dim=3, order=1, npe=6, count=count,
+    )
+
+
+_VALID_SKEWED_HEX8 = [
+    ( 0.258, -0.357, -0.363),
+    ( 1.087, -0.350, -0.320),
+    ( 0.588,  1.381, -0.319),
+    ( 0.260,  1.254,  0.224),
+    (-0.369,  0.155,  0.888),
+    ( 0.855, -0.028,  0.712),
+    ( 1.416,  1.030,  0.805),
+    (-0.392,  0.747,  0.764),
+]
+
+
+def test_partial_coverage_does_not_claim_unevaluated() -> None:
+    """Dogfood pass #2 (steel-connection): a mesh whose tet4 solids WERE
+    judged, with an unjudgeable side type (prism6 stands in for the
+    Ladruno coupling elements), must not put MESH.INVERTED in the
+    verdict's "Not evaluated" line — the skip entry is coverage
+    disclosure, not an unevaluated check (Amendment 1)."""
+    from apeGmsh.assess._report import fail_reserved_unevaluated
+
+    tet = _tet4_info()
+    prism = _prism6_info()
+    fem = _make_fem(
+        node_ids=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        coords=[
+            (0.0, 0.0, 0.0), (1.0, 0.0, 0.0),
+            (0.0, 1.0, 0.0), (0.0, 0.0, 1.0),
+            (2.0, 0.0, 0.0), (3.0, 0.0, 0.0), (2.0, 1.0, 0.0),
+            (2.0, 0.0, 1.0), (3.0, 0.0, 1.0), (2.0, 1.0, 1.0),
+        ],
+        groups=[
+            (tet, [1], [[1, 2, 3, 4]]),
+            (prism, [2], [[5, 6, 7, 8, 9, 10]]),
+        ],
+    )
+    report = fem.assess()
+    assert "MESH.INVERTED" not in _codes(report)
+    reasons = [r for c, r in report.skipped if c == "MESH.INVERTED"]
+    assert reasons and all(r.startswith("partial coverage") for r in reasons)
+    assert "MESH.INVERTED" not in fail_reserved_unevaluated(report.skipped)
+    assert "Not evaluated" not in report.text
+
+
+def test_nothing_judged_still_claims_unevaluated() -> None:
+    """A mesh with ONLY unjudgeable types keeps the honest
+    "Not evaluated" header exactly as Amendment 1 requires."""
+    from apeGmsh.assess._report import fail_reserved_unevaluated
+
+    prism = _prism6_info()
+    fem = _make_fem(
+        node_ids=[1, 2, 3, 4, 5, 6],
+        coords=[
+            (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0),
+            (0.0, 0.0, 1.0), (1.0, 0.0, 1.0), (0.0, 1.0, 1.0),
+        ],
+        groups=[(prism, [1], [[1, 2, 3, 4, 5, 6]])],
+    )
+    report = fem.assess()
+    assert "MESH.INVERTED" in fail_reserved_unevaluated(report.skipped)
+    assert "Not evaluated" in report.text
+
+
+def test_unit_cube_hex8_is_not_inverted() -> None:
+    info = _hex8_info()
+    fem = _make_fem(
+        node_ids=[1, 2, 3, 4, 5, 6, 7, 8],
+        coords=[
+            (0.0, 0.0, 0.0), (1.0, 0.0, 0.0),
+            (1.0, 1.0, 0.0), (0.0, 1.0, 0.0),
+            (0.0, 0.0, 1.0), (1.0, 0.0, 1.0),
+            (1.0, 1.0, 1.0), (0.0, 1.0, 1.0),
+        ],
+        groups=[(info, [1], [[1, 2, 3, 4, 5, 6, 7, 8]])],
+    )
+    assert "MESH.INVERTED" not in _codes(fem.assess())
+
+
+def test_valid_skewed_hex8_is_not_inverted() -> None:
+    info = _hex8_info()
+    fem = _make_fem(
+        node_ids=list(range(1, 9)),
+        coords=_VALID_SKEWED_HEX8,
+        groups=[(info, [1], [[1, 2, 3, 4, 5, 6, 7, 8]])],
+    )
+    assert "MESH.INVERTED" not in _codes(fem.assess())
+
+
+def test_inverted_skewed_hex8_is_mesh_inverted() -> None:
+    # Swap corners 0/2 (1-based nodes 1/3). A 6/7 swap stays positive
+    # under the corrected tet split; 0/2 does not.
+    info = _hex8_info()
+    conn = [3, 2, 1, 4, 5, 6, 7, 8]
+    fem = _make_fem(
+        node_ids=list(range(1, 9)),
+        coords=_VALID_SKEWED_HEX8,
+        groups=[(info, [3], [conn])],
+    )
+    report = fem.assess()
+    assert "MESH.INVERTED" in _codes(report)
+    finding = next(f for f in report.findings if f.code == "MESH.INVERTED")
+    assert 3 in finding.detail["ids"]
+    _assert_catalog_severities(report)
+
+
+def test_planar_inclined_tri3_is_judged() -> None:
+    info = _tri3_info()
+    # Right-handed on the plane z = x (all nodes coplanar).
+    fem = _make_fem(
+        node_ids=[1, 2, 3],
+        coords=[(0.0, 0.0, 0.0), (0.0, 1.0, 0.0), (1.0, 0.0, 1.0)],
+        groups=[(info, [1], [[1, 2, 3]])],
+    )
+    report = fem.assess()
+    assert "MESH.INVERTED" not in _codes(report)
+    assert "non-planar" not in report.text
+
+
+def test_tri3_in_nonplanar_mesh_is_skipped_not_judged() -> None:
+    info = _tri3_info()
+    fem = _make_fem(
+        node_ids=[1, 2, 3, 4],
+        coords=[
+            (0.0, 0.0, 0.0), (1.0, 0.0, 1.0), (0.0, 1.0, 0.0),
+            (0.0, 0.0, 2.0),
+        ],
+        groups=[(info, [1], [[1, 2, 3]])],
+    )
+    report = fem.assess()
+    assert "MESH.INVERTED" not in _codes(report)
+    assert "2D cells in non-planar 3D space" in report.text
+
+
+def test_clockwise_planar_quad4_is_not_inverted() -> None:
+    info = _quad4_info()
+    fem = _make_fem(
+        node_ids=[1, 2, 3, 4],
+        coords=[
+            (0.0, 0.0, 0.0), (0.0, 1.0, 0.0),
+            (1.0, 1.0, 0.0), (1.0, 0.0, 0.0),
+        ],
+        groups=[(info, [1], [[1, 2, 3, 4]])],
+    )
+    report = fem.assess()
+    assert "MESH.INVERTED" not in _codes(report)
+
+
+def test_zero_area_tri3_is_mesh_inverted() -> None:
+    info = _tri3_info()
+    fem = _make_fem(
+        node_ids=[1, 2, 3],
+        coords=[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (2.0, 0.0, 0.0)],
+        groups=[(info, [9], [[1, 2, 3]])],
+    )
+    report = fem.assess()
+    assert "MESH.INVERTED" in _codes(report)
+    assert 9 in next(
+        f for f in report.findings if f.code == "MESH.INVERTED"
+    ).detail["ids"]
+
+
+def test_bowtie_quad4_is_mesh_inverted() -> None:
+    info = _quad4_info()
+    fem = _make_fem(
+        node_ids=[1, 2, 3, 4],
+        coords=[
+            (0.0, 0.0, 0.0), (1.0, 1.0, 0.0),
+            (1.0, 0.0, 0.0), (0.0, 1.0, 0.0),
+        ],
+        groups=[(info, [4], [[1, 2, 3, 4]])],
+    )
+    report = fem.assess()
+    assert "MESH.INVERTED" in _codes(report)
+    assert 4 in next(
+        f for f in report.findings if f.code == "MESH.INVERTED"
+    ).detail["ids"]
+
+
+def test_prism6_is_skipped_and_named_on_verdict() -> None:
+    info = _prism6_info()
+    fem = _make_fem(
+        node_ids=list(range(1, 7)),
+        coords=[(float(i), 0.0, 0.0) for i in range(6)],
+        groups=[(info, [1], [list(range(1, 7))])],
+    )
+    report = fem.assess()
+    assert "MESH.INVERTED" not in _codes(report)
+    assert any(c == "MESH.INVERTED" for c, _ in report.skipped)
+    assert "last recorded step" in report.text
+    uneval = next(
+        line for line in report.text.splitlines()
+        if "Not evaluated (FAIL-reserved)" in line
+    )
+    assert "`MESH.INVERTED`" in uneval
 
 
 def test_quadratic_cells_are_skipped_not_judged() -> None:
@@ -214,10 +451,19 @@ def test_empty_named_pg() -> None:
     assert "EmptyFace" in finding.detail["names"]
 
 
-def test_figures_true_raises_on_fem() -> None:
-    fem = _make_fem(node_ids=[1], coords=[(0.0, 0.0, 0.0)])
-    with pytest.raises(NotImplementedError, match="S3"):
-        fem.assess(figures=True)
+def test_figures_true_skip_viewer_keeps_findings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("APEGMSH_SKIP_VIEWER", "1")
+    fem = _make_fem(node_ids=[], coords=[])
+    dest = tmp_path / "figs"
+    report = fem.assess(figures=True, out_dir=dest)
+    assert "MODEL.EMPTY" in _codes(report)
+    assert report.figures == ()
+    assert "no stills; numbers only" in report.text
+    assert "[skip viewer] APEGMSH_SKIP_VIEWER set" in capsys.readouterr().out
+    assert not dest.exists()
 
 
 # ---------------------------------------------------------------------------
@@ -296,6 +542,13 @@ def test_unbound_fem_and_no_stage(tmp_path: Path) -> None:
     codes = _codes(report)
     assert "RES.UNBOUND_FEM" in codes
     assert "RES.NO_STAGE" in codes
+    assert "MESH.*" in report.text
+    assert "no bound FEMData" in report.text
+    assert "`RES.NAN` — no stages" in report.text
+    assert "last recorded step" in report.text
+    assert "Not evaluated (FAIL-reserved):" in report.text
+    assert "`MESH.INVERTED`" in report.text
+    assert report.skipped
     _assert_catalog_severities(report)
 
 
@@ -311,6 +564,274 @@ def test_energy_err_skip_is_not_pass(tmp_path: Path) -> None:
     assert "RES.ENERGY_ERR" not in _codes(report)
     assert "RES.ENERGY_ERR" in report.text
     assert "Skipped" in report.text
+
+
+def test_nonfinite_energy_err_is_finding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pandas as pd
+
+    path = _write_nodes(
+        tmp_path,
+        node_ids=np.array([1], dtype=np.int64),
+        components={"displacement_x": np.zeros((1, 1))},
+    )
+
+    def _nan_energy(self, *, region=None, stage=None):
+        return pd.DataFrame({"ERR": [np.nan]}, index=[0.0])
+
+    monkeypatch.setattr(Results, "energy", _nan_energy)
+    with Results.from_native(path, model=_open_model_from_h5(path)) as r:
+        report = r.assess()
+    finding = next(f for f in report.findings if f.code == "RES.ENERGY_NONFINITE")
+    assert finding.severity == "warning"
+    assert "non-finite" in finding.message
+    _assert_catalog_severities(report)
+
+
+def test_energy_valueerror_on_first_stage_tries_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pandas as pd
+
+    path = tmp_path / "two_stages.h5"
+    node_ids = np.array([1], dtype=np.int64)
+    ux = np.zeros((1, 1))
+    time = np.array([0.0])
+    with NativeWriter(path) as w:
+        w.open(source_type="domain_capture")
+        s0 = w.begin_stage(name="a", kind="static", time=time, stage_id="a")
+        w.write_nodes(s0, "partition_0", node_ids=node_ids, components={"displacement_x": ux})
+        w.end_stage()
+        s1 = w.begin_stage(name="b", kind="static", time=time, stage_id="b")
+        w.write_nodes(s1, "partition_0", node_ids=node_ids, components={"displacement_x": ux})
+        w.end_stage()
+
+    def _energy(self, *, region=None, stage=None):
+        if stage == "a":
+            raise ValueError("channel absent")
+        return pd.DataFrame({"ERR": [0.05]}, index=[0.0])
+
+    monkeypatch.setattr(Results, "energy", _energy)
+    with Results.from_native(path, model=_open_model_from_h5(path)) as r:
+        report = r.assess()
+    finding = next(f for f in report.findings if f.code == "RES.ENERGY_ERR")
+    assert finding.severity == "info"
+    assert finding.detail["stage"] == "b"
+    assert "0.05" in finding.message
+    assert "%" in finding.message
+
+
+# ---------------------------------------------------------------------------
+# ADR 0094 Amendment 4 — energy thresholds from dogfood numbers
+# ---------------------------------------------------------------------------
+
+
+def test_energy_all_zero_frame_is_skipped_not_a_finding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ladruno static runs record ``-G energy`` with every component
+    zero — the accumulator populates on transients only. That must not
+    read as a verified balance (skip, not info)."""
+    import pandas as pd
+
+    path = _write_nodes(
+        tmp_path,
+        node_ids=np.array([1], dtype=np.int64),
+        components={"displacement_x": np.zeros((1, 1))},
+    )
+
+    def _zero_energy(self, *, region=None, stage=None):
+        return pd.DataFrame(
+            {
+                "KE": [0.0], "IE": [0.0], "DW": [0.0],
+                "ULW": [0.0], "RES": [0.0], "ERR": [0.0],
+            },
+            index=[0.0],
+        )
+
+    monkeypatch.setattr(Results, "energy", _zero_energy)
+    with Results.from_native(path, model=_open_model_from_h5(path)) as r:
+        report = r.assess()
+    assert "RES.ENERGY_ERR" not in _codes(report)
+    reason = next(
+        reason for code, reason in report.skipped if code == "RES.ENERGY_ERR"
+    )
+    assert "unpopulated" in reason
+    assert "not evidence" in reason
+    _assert_catalog_severities(report)
+
+
+def test_energy_err_above_5pct_is_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pandas as pd
+
+    path = _write_nodes(
+        tmp_path,
+        node_ids=np.array([1], dtype=np.int64),
+        components={"displacement_x": np.zeros((1, 1))},
+    )
+
+    def _energy(self, *, region=None, stage=None):
+        return pd.DataFrame({"ERR": [6.0]}, index=[0.0])
+
+    monkeypatch.setattr(Results, "energy", _energy)
+    with Results.from_native(path, model=_open_model_from_h5(path)) as r:
+        report = r.assess()
+    finding = next(f for f in report.findings if f.code == "RES.ENERGY_ERR")
+    assert finding.severity == "warning"
+    _assert_catalog_severities(report)
+
+
+def test_energy_err_exactly_5pct_stays_info(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Contract: promotion fires only *above* 5%, not at it."""
+    import pandas as pd
+
+    path = _write_nodes(
+        tmp_path,
+        node_ids=np.array([1], dtype=np.int64),
+        components={"displacement_x": np.zeros((1, 1))},
+    )
+
+    def _energy(self, *, region=None, stage=None):
+        return pd.DataFrame({"ERR": [ENERGY_ERR_WARN_PCT]}, index=[0.0])
+
+    monkeypatch.setattr(Results, "energy", _energy)
+    with Results.from_native(path, model=_open_model_from_h5(path)) as r:
+        report = r.assess()
+    finding = next(f for f in report.findings if f.code == "RES.ENERGY_ERR")
+    assert finding.severity == "info"
+    _assert_catalog_severities(report)
+
+
+def test_energy_err_negative_above_5pct_magnitude_is_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Severity is judged on |ERR|, not the signed value."""
+    import pandas as pd
+
+    path = _write_nodes(
+        tmp_path,
+        node_ids=np.array([1], dtype=np.int64),
+        components={"displacement_x": np.zeros((1, 1))},
+    )
+
+    def _energy(self, *, region=None, stage=None):
+        return pd.DataFrame({"ERR": [-6.0]}, index=[0.0])
+
+    monkeypatch.setattr(Results, "energy", _energy)
+    with Results.from_native(path, model=_open_model_from_h5(path)) as r:
+        report = r.assess()
+    finding = next(f for f in report.findings if f.code == "RES.ENERGY_ERR")
+    assert finding.severity == "warning"
+    assert finding.detail["ERR"] == -6.0
+    _assert_catalog_severities(report)
+
+
+def test_energy_err_healthy_transient_stays_info(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The dogfood healthy-transient datapoint (0.141%) stays info."""
+    import pandas as pd
+
+    path = _write_nodes(
+        tmp_path,
+        node_ids=np.array([1], dtype=np.int64),
+        components={"displacement_x": np.zeros((1, 1))},
+    )
+
+    def _energy(self, *, region=None, stage=None):
+        return pd.DataFrame({"ERR": [0.141]}, index=[0.0])
+
+    monkeypatch.setattr(Results, "energy", _energy)
+    with Results.from_native(path, model=_open_model_from_h5(path)) as r:
+        report = r.assess()
+    finding = next(f for f in report.findings if f.code == "RES.ENERGY_ERR")
+    assert finding.severity == "info"
+    _assert_catalog_severities(report)
+
+
+def test_conditional_severity_covers_only_energy_err() -> None:
+    """The exception list itself is covered: RES.ENERGY_ERR is the only
+    conditional code, and its legal set is exactly {info, warning}
+    (never error — FAIL-reserved is untouched, ADR 0094 Amendment 1)."""
+    assert set(CONDITIONAL_SEVERITY) == {"RES.ENERGY_ERR"}
+    assert CONDITIONAL_SEVERITY["RES.ENERGY_ERR"] == {"info", "warning"}
+    assert CATALOG_SEVERITY["RES.ENERGY_ERR"] == "info"
+
+
+def test_u_vs_diag_no_threshold_at_0_12_stays_info(tmp_path: Path) -> None:
+    """ADR 0094 Amendment 4 Decision 1: promotion is permanently
+    **declined** — legitimate, converged, intended runs span 5.3e-4 to
+    0.1245 in the dogfood data (nearly three orders of magnitude), so
+    no fixed ratio can separate a heavily-driven contact test from a
+    diverging model. This is a contract, not an omission: do not add a
+    threshold here even at ratios this high.
+    """
+    fem = build_simple_frame_fem()
+    node_ids = np.asarray(fem.nodes.ids, dtype=np.int64)
+    # diag of [(0,0,0), (0,0,1)] is 1.0; ratio = 0.12
+    uz = np.array([[0.0, 0.12]])
+    path = _write_nodes(
+        tmp_path, node_ids=node_ids, components={"displacement_z": uz},
+    )
+    with Results.from_native(
+        path, model=_open_model_from_h5(path), fem=fem,
+    ) as r:
+        report = r.assess()
+    finding = next(f for f in report.findings if f.code == "RES.U_VS_DIAG")
+    assert finding.severity == "info"
+    assert finding.detail["ratio"] == pytest.approx(0.12)
+    _assert_catalog_severities(report)
+
+
+def test_union_merge_fill_is_not_res_nan(tmp_path: Path) -> None:
+    node_ids = np.array([1, 2, 3], dtype=np.int64)
+    path = _write_nodes(
+        tmp_path,
+        node_ids=node_ids,
+        components={
+            "displacement_x": np.array([[1.0, 2.0, 3.0]]),
+            "reaction_x": np.array([[np.nan, 0.5, np.nan]]),
+        },
+    )
+    with Results.from_native(path, model=_open_model_from_h5(path)) as r:
+        report = r.assess()
+    assert "RES.NAN" not in _codes(report)
+    assert any(
+        code == "RES.NAN" and "union-merge fill" in reason and "reaction_x" in reason
+        for code, reason in report.skipped
+    )
+    uneval = next(
+        (line for line in report.text.splitlines()
+         if "Not evaluated (FAIL-reserved)" in line),
+        "",
+    )
+    assert "`RES.NAN`" not in uneval
+
+
+def test_all_components_nan_at_one_id_is_res_nan(tmp_path: Path) -> None:
+    node_ids = np.array([1, 2, 3], dtype=np.int64)
+    path = _write_nodes(
+        tmp_path,
+        node_ids=node_ids,
+        components={
+            "displacement_x": np.array([[1.0, np.nan, 3.0]]),
+            "displacement_y": np.array([[0.0, np.nan, 0.0]]),
+        },
+    )
+    with Results.from_native(path, model=_open_model_from_h5(path)) as r:
+        report = r.assess()
+    nans = [f for f in report.findings if f.code == "RES.NAN"]
+    assert nans
+    ids: set[int] = set()
+    for f in nans:
+        ids.update(f.detail["ids"])
+    assert 2 in ids
+    _assert_catalog_severities(report)
 
 
 def test_u_vs_diag_is_always_info(tmp_path: Path) -> None:
@@ -373,15 +894,36 @@ def test_results_assess_sees_planted_coincident_pair(tmp_path: Path) -> None:
     assert "MESH.COINCIDENT_UNBRIDGED" in _codes(report)
 
 
-def test_figures_true_raises_on_results(tmp_path: Path) -> None:
+def test_figures_true_skip_viewer_keeps_results_findings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("APEGMSH_SKIP_VIEWER", "1")
+    fem = _make_fem(
+        node_ids=[1, 2],
+        coords=[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)],
+    )
     path = _write_nodes(
         tmp_path,
-        node_ids=np.array([1], dtype=np.int64),
-        components={"displacement_x": np.zeros((1, 1))},
+        node_ids=np.array([1, 2], dtype=np.int64),
+        components={"displacement_x": np.zeros((1, 2))},
     )
-    with Results.from_native(path, model=_open_model_from_h5(path)) as r:
-        with pytest.raises(NotImplementedError, match="S3"):
-            r.assess(figures=True)
+    dest = tmp_path / "figs"
+    with Results.from_native(
+        path, model=_open_model_from_h5(path), fem=fem,
+    ) as r:
+        report = r.assess(figures=True, out_dir=dest)
+    assert report.findings  # catalog still ran
+    assert report.figures == ()
+    assert "no stills; numbers only" in report.text
+    assert "[skip viewer] APEGMSH_SKIP_VIEWER set" in capsys.readouterr().out
+
+
+def test_figures_false_is_still_the_default() -> None:
+    fem = _make_fem(node_ids=[], coords=[])
+    report = fem.assess()
+    assert report.figures == ()
+    assert "Figures" not in report.text
 
 
 def test_report_is_frozen() -> None:

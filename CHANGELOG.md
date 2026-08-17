@@ -2,6 +2,16 @@
 
 ## Unreleased — shell-on-solid conformity (S1a + S1b + S2 + S5) · Phase SSI-2.D stage-bound BCs and recorders · embedded-element pipeline hardening (#329 / #331) · ASDEmbeddedNodeElement option exposure (ADR 0035) · stage-bound constraints + `s.initial_stress` PUSH (Phase SSI-2.D extension) · **Phase SSI-2.E between-stage Domain mutators** · topology safety nets (P1/P3) + arc-line wire docs · embedded-host decomposition (ADR 0036) · **higher-order line broker split (ADR 0037)** · RecorderDeclaration element fan-out fix · **orphan-geometry sweep unification + `g.model.geometry` validation API** · **split-sweep auto-validation (closed-world / open-world)** · **raw-PG channel for `_user_intentional`** · **`g.model.geometry.add_arch` (apex-as-vertex two-arc arch)** · **damping definition `ops.damping` / `s.damping` (ADR 0053, D1–D5)** · **Ladruno J2 plasticity materials (`LadrunoJ2` / `LadrunoUniaxialJ2` / `LadrunoJ2Finite`)** · **Ladruno material wrappers (`LogStrain` / `InitDefGrad` / `StagedStrain` / `LadrunoRebarBuckling`)** · **Ladruno live Monitor recorder (`ops.recorder.Monitor` + `read_monitor` / `tail_monitor`)** · **`LadrunoBrick` fail-loud on a finite-strain material under `geom != "finite"`** · **`add_rectangle(plane=…)` canonical-plane rectangles** · **`ops.ndf` for element-less decoupled nodes + per-node ndf gates G1–G3 (ADR 0049 DOF half)** · **node-pair `ops.element.ZeroLength/CoupledZeroLength/TwoNodeLink(nodes=…)` springs to a decoupled ground (ADR 0049)** · **`g.parts.add_plane_wave_box` — soil box + ASDAbsorbingBoundary skin (ADR 0054, AB-1a)** · **`ASDAbsorbingBoundary3D` bridge element + `ops.element.absorbing_boundary` (ADR 0054, AB-2)** · **`s.activate_absorbing()` staged absorbing-boundary flip (ADR 0054, AB-3)** · **plane-wave SSI worked example (ADR 0054, AB-4)** · **`g.parts.add_absorbing_shell` — bring-your-own-box absorbing skin (ADR 0054, AB-1b)** · **loads / masses fit the per-node `ndf` not the model envelope (mixed-`ndf` `from_model` silent-drop fix)** · **layered (stratified) absorbing boxes + per-layer material (ADR 0054, AB-1c layered slice)** · **absorbing-skin aspect-ratio warning + centred-box mesh fix; rotation documented as unsupported (ADR 0054, AB-1c close-out)** · **staged-model H5 archival — write + read (ADR 0055 Phase 2, P2.1 + P2.2, schema 2.18.0)** · **results-viewer event/state Phase 1 — composition gate revived for backend-routed diagrams + outline eye-toggle dispatcher routing + deformed-ghost runtime state** · **REMOVED — deprecated standalone `apeGmshViewer/` app** · **viewer state-contract V1 — dispatcher-always + owner-fired events + `gesture_batch` (ADR 0056)** · **ActiveObjects initial-state seed + `qt`-marked window tests runnable per-file** · **viewer state-contract V2 — AST guard `test_viewer_state_contract.py` (ADR 0056 INV-5)** · **viewer state-contract V3 — mesh viewer joins the dispatcher (owner-fired VisibilityManager/OverlayVisibilityModel + owned overlay scales + widened guard)** · **viewer state-contract V4 — model viewer joins (double-render retired; ActiveObjects kept as focus-state owner, OQ3 resolved)** · **viewer state-contract V5 — projection audit (Session tab rebuilds from owners; never-worked "Load arrows" scale slider fixed); ADR 0056 Accepted (runway V0–V5 complete)** · **`LadrunoQuad` fork plane element (`ops.element.LadrunoQuad`, tag 33007)** · **`LadrunoCST` fork plane triangle (`ops.element.LadrunoCST`, tag 33008)** · **solution-strategy ladder + established profiles (ADR 0057 Phase A)** · **partitioned-H5 baseline fixes — capture dedupe + partitions restore + INV-5 fallback round-trip (ADR 0055 Phase 5 / P5.0)** · **fiber diagrams sit at the beam's TRUE integration stations (`FiberSlab.station_natural_coord` from MPCO GP_X / .ladruno GP_PARAM / live integrationPoints)** · **`g.constraints.kinematic_coupling` now emits the fork `LadrunoKinematicCoupling` (RBE2, tag 33012) — BREAKING, replaces the `equalDOF` expansion** · **`g.constraints.distributing_coupling` (RBE3) ships — emits the fork `LadrunoDistributingCoupling` (tag 33011), replacing the `NotImplementedError` stub** · **degraded GP world-coordinate reconstructions are loud (`WarnGaussCoordsApproximate`)** · **diagram scalar-state consolidation — `ScalarColorSupport` mixin + base `_scoped_results` (a `set_fmt` now survives colormap changes on every diagram)** · **viewers consume the remaining recorder channels — diagrams orient from `.ladruno` LOCAL_AXES + `plot.energy` / `plot.node_envelope` + dim-based plot facets** · **static gauss contours (`plot.contour(topology="gauss", averaging="averaged"|"discrete")`) + `plot.fibers` dot cloud** · **local-axes overlay triads resolve recorder-first (parity with the diagram frames)** · **partitioned-deck `getPID` shim guards with `info commands` (every MPI rank built rank 0's submodel)** · **partitioned emit: shared-node `mass` / pattern `load` lines dedup to the node's primary rank (OpenSeesMP sums them — interface nodes carried 2–3× mass)** · **Ladruno recorder whole-model energy channel (`ops.recorder.Ladruno(energy=True)` → `-G energy`, emitted last)** · **deform-follow regression fixed — contour / fiber-section / layer-stack / spring-force diagrams ride the deformed substrate again (dead `_sync_layer_grids` walk removed)** · **declarative diagram-kind registry (ADR 0058 S0) — four drifting per-kind tables collapse into `@register_diagram_kind`; loads/reactions survive session restore + presets; reactions catalog options un-shadowed** · **geometry→scene resolution seam (ADR 0058 S1) — `director.scene_for(geometry)` + registry `scene_resolver`, per-geometry DEFORM pump + scoped fan-out, `reference_points` moves onto `FEMSceneData`; copy cost measured (~7 MB / 2 ms at 124k cells → plain copies for S2, no COW)** · **absorbing-boundary guide (`internal_docs/guide_absorbing_boundary.md`)** · **remote HPC job submission (`apeGmsh.hpc` — `Cluster.submit`/`Job` over SSH + SLURM, ADR 0060)** · **`ops.run_remote` one-call remote analysis + `Job.wait` (ADR 0060 sugar)** · **coupling control knobs — `g.constraints.kinematic_coupling` / `distributing_coupling` accept `k` / `kr` / `enforce` / `bipenalty_dtcr` / `absolute` (`CouplingControl`, neutral schema 2.12.0)** · **coupling-knob H5 schema completion — `sr_cpl_*` mirror lane on `surface_coupling` + dtype/parity test reconciliation (post-#630 main fix)** · **partitioned staged H5 archival — last staged guard lifted, rank-agnostic stage capture (ADR 0055 Phase 5 / P5.1, schema 2.19.0)** · **staged `domainChange` is unconditional — pure-loading stages no longer merge into the previous `MODEL_STAGE` in the MPCO/Ladruno recorders (+ numeric stage-stamp ordering in the readers + viewer positional stage pairing)** · **RBE3 tributary-area weighting — `distributing_coupling(weighting="area")` computes per-independent areas and emits `-w`** · **RBE2 partitioned (OpenSeesMP) emit — single-canonical-rank routing for `kinematic_coupling` (was fail-loud)** · **docs: `guide_constraints.md` coupling sections reconciled (fork RBE2/RBE3 emit targets, knobs, area weighting, mortar refusal)** · **per-rank Tcl deck emission — driver + `ranks/rank<K>_<seq>.tcl` sourced fragments (`apeSees.tcl(per_rank=True)`, ADR 0061)** · **ADR 0055 ACCEPTED — compose filtered-audit (`compose_inspect`['filtered']) + real-staged-archive FILTER verification (Phase 3); staged-H5 runway complete** · **partitioned staged flat replay + domain-capture gate retired (ADR 0055 Phase 5 / P5.2 + P5.3)** · **coupling host auto-scalers (`k="auto"` / `k_alpha` / `host` / `bipenalty_wcap`)** · **concurrent geometry rendering — per-geometry `visible` flag (ADR 0058 S2b)**
 
+### FIXED — ``Pardiso`` / ``Mumps`` always emit ``-matrixType`` (incl. 0)
+
+``Pardiso(matrix_type="unsymmetric")`` mapped to code ``0`` then
+``if code:`` treated that as false, so decks showed bare
+``system Pardiso`` even when the caller asked for unsymmetric storage.
+Same trap on typed ``Mumps``. Both now always emit ``-matrixType N``
+as an int (fork ``OPS_GetIntInput``). Unit expectations updated. Skill
+refs (`opensees-bridge` / `ladruno` / `gotchas`) document the explicit
+flag and the flat-deck ``LadrunoContact`` auto-emit (do not double-declare).
+
 <!-- ⚓ NEW ENTRIES GO DIRECTLY BELOW THIS COMMENT (newest first).
      Insert ONE contiguous "### ADDED/FIXED/CHANGED — ..." section per PR.
      Do NOT edit any existing line — in particular the single-line
@@ -11,6 +21,1087 @@
      existing line instead of conflicting — duplicated-header mangling is
      guarded by tests/test_changelog_structure.py.
      Workflow + rationale: internal_docs/changelog_workflow.md -->
+
+### ADDED — ADR 0095 Amendment 7 S8a+S8b: oracle-bearing example library
+
+`src/apeGmsh/studio/examples/<name>/**` ships three curated, package-data
+examples — `arch-pushover` (adapted from `examples/shoebuckle_arch.py`,
+requires `openseespy`), `step-load-transient` (a new generic minimal
+cantilever carrying the density + step-load + Newmark + Ladruno
+`-G energy` transient pattern, requires `ladruno`), and
+`partitioned-frame` (adapted from `examples/partition_frame.py`,
+emit-only, `mesh-only`). Each directory carries the runnable script, a
+`manifest.json` (schema 1: tags, `teaches`, `requires`, provenance, and
+named oracle metrics with tolerances), a short `README.md`, and a
+`verify.py` printing one PASS/FAIL line per metric (INV-22 — every
+oracle number was produced by an actual run, not invented; INV-23 —
+each manifest's provenance names its dogfood source). New
+`python -m apeGmsh.studio example list [--tag T] | show <name> |
+copy <name> [--dest DIR]` verb (`apeGmsh.studio._examples`, same
+`importlib.resources` + raw-argv `__main__` pattern as `init`, CLI
+only — no MCP tool). The mesh-smoke lane
+(`tests/studio/test_example_library.py`) replays all three packaged
+copies to the `mesh` phase gate on CI; full-solve `verify.py` needs
+openseespy / the Ladruno classic exe and is not CI-run — see the
+implementing PR for the local verify transcripts. `docs/how-to/studio-habitat.md`
+gains "Use the example library"; the `apegmsh` skill's Studio
+paragraph and `workflows.md` name the door.
+### ADDED — habitat template: visual-talk convention + apeCAD/apeSketch requisites
+
+apeCAD and apeSketch (spatial-intent CAD scratchpad and hand-ink bridge)
+are now public and pip-installable, so the habitat template gains a
+requisite check + protocol for the visual conversation the tools already
+ship launchers for. `scripts/start_session.py` import-checks `apeCAD` and
+`apeSketch` after the existing Studio check — missing is a WARN (not
+session-fatal; a post-processing-only session doesn't need either
+client) with the `pip install git+https://github.com/nmorabowen/...`
+hint, factored into `_check_visual_talk_requisite` for unit testing.
+`APE/instructions/socratic-geometry.md` gains an "Asking for a draft or
+ink" section defining the ask protocol: what the agent asks for, where
+artifacts land (`tools/apeSketch/human_sketches/` for human ink,
+`agentic_sketches/` for agent references, or `models/<id>/` for a
+lineage), and that the agent consumes `Document.to_json()`/`to_frame()`
+or the apeSketch session export by name, not pixel. `ape.project.yaml`
+gains an informational `requires:` block listing apeGmsh/apeCAD/apeSketch
+install hints. Mirrored into the `steel-connection` worked example.
+
+### ADDED — ADR 0095 Amendment 6: template improvement-workflow v2
+
+`APE/instructions/continuous-improvement.md` gains a "Promotion lanes"
+section naming Lane A (habitat memory, immediate), Lane B (template —
+edit the habitat's `APE/` copy, prove it, then PR into
+`src/apeGmsh/studio/template/**`), Lane C (upstream ADR/issue cadence),
+and a deferred cross-habitat rollup; the existing "promote patterns"
+bullet now points at Lane B. `APE/instructions/session-postmortem.md`'s
+procedure gains a step verifying the *previous* session's
+promoted/closed backlog items against their declared next-postmortem
+proof — an unverified proof reopens the item in `backlog/open.md`
+(skip ≠ pass). New `scripts/template_drift.py` (package data, stdlib +
+`_habitat.py` only) diffs a habitat's `APE/`+`scripts/` trees against
+the installed template via `importlib.resources`, reporting MODIFIED
+(Lane B candidates) / HABITAT-ONLY / TEMPLATE-ONLY, with memory files
+called out as expected drift rather than candidates; exits 2 with a
+clear message if apeGmsh isn't importable. `scripts/start_session.py`
+now prints a `backlog: N open P0/P1 — …` burn-down line parsed
+tolerantly from `postmortem/backlog/open.md`, never failing session
+start over a missing or malformed file.
+
+### ADDED — ADR 0095 Amendment 6 S7a+S7b: habitat template ships with studio
+
+`apeGmsh.studio.template` now ships the APE Studio habitat tree as
+package data (playbook, memory stubs, skill/library doors + harvest
+tooling, session lifecycle scripts, soft-contract checker, postmortem
+/ reports skeletons, `ape.project.yaml`) — lifted byte-identical
+(INV-21) from the curated `ape-studio-template@bab594c` extraction.
+`python -m apeGmsh.studio init --name <habitat> --model <model_id>
+[--root DIR]` copies the packaged template into a target directory,
+substitutes `__HABITAT_NAME__` / `__MODEL_ID__`, aligns
+`.cursor/mcp.json`, scaffolds `models/<model_id>/{src,cases}`, and
+runs the new habitat's own `scripts/check_template.py --strict`;
+refuses (nonzero, no side effects) an already-initialized or
+conflicting non-empty target. The copier walks the packaged tree via
+`importlib.resources`, not `__file__`, so it works from an installed
+wheel. The template's own `.gitignore` and `.cursor/mcp.json` ship
+under safe names (`dot.gitignore`, `cursor/mcp.json` — package-data
+globs drop dot-prefixed entries) and are restored to their real
+dotfile paths by `init`. INV-20: the author's personal skill suites
+are named only in `APE/skills/README.md`'s optional-use guidance,
+never required; a grep gate pins this over the packaged tree. Habitats
+stay self-contained — `init` copies the lifecycle scripts and checker
+in, so an initialized habitat survives apeGmsh version drift. Docs:
+`docs/how-to/studio-habitat.md` gains a "Create a habitat" section;
+the apegmsh skill's Studio paragraph names `init`. No `contract_version`
+bump — `init` writes project files, not habitat-state files.
+
+### ADDED — ADR 0095 Amendment 5: assess snapshot reaches the report
+
+`--assess` (CLI and MCP, which shells to the CLI) now writes
+`.apegmsh/assess.json` — schema, timestamp, target paths, findings,
+skipped checks, figures, and the agent-facing markdown — via the same
+temp + `os.replace` discipline as `names.json` (INV-16); a torn file
+degrades to `assess=None` + a reason in `ReportBundle` instead of
+raising. `emit_report`'s Assess section now quotes that snapshot's
+verdict, findings, skipped list, and target/timestamp instead of
+always printing "(none — run assess first)". `--pin` copies the live
+snapshot into `.apegmsh/pins/<id>/assess.json` so a later re-emit
+against that pin keeps the verdict current at pin time even after the
+live file changes or is deleted; the ledger's reserved `pin.assess`
+field stays untouched. Published `assess.schema.json` + golden
+fixture; `contract_version` is `1.6.0`.
+
+### ADDED — ADR 0095 Amendment 4 S6a: manual host refresh
+
+Toolbar action + F5 re-run the entry script (`.apegmsh/project.json`,
+else the script the host opened with) at the current phase through
+`ReplayRunner.run_until` in the host process. A live `busy.json` claim
+reports busy and does nothing (INV-18, no steal); an unchanged
+`(hash, phase)` is a skip-hash no-op ("Up to date"); success rebuilds
+the `ModelViewer` scene preserving camera (`_rebuild_scene`, now
+exposed as `self._rebuild_scene`); a failed replay keeps the previous
+frame (INV-4). Ledger records gain an additive `trigger` field
+(`open` / `refresh` / `watch`, S6b will emit the last). `contract_version`
+is `1.5.0`.
+
+### ADDED — ADR 0095 F-status-1: MCP status brief mode
+
+MCP ``status(mode="brief"|"full")`` defaults to ``brief`` (root, last-run
+intent, labels/PGs, counts summary, pick summary, CLI-shaped ``text``) so
+session-start root checks stay under ~2 KB. ``mode="full"`` keeps the
+previous ``collect_status`` dump. ``contract_version`` is ``1.4.0``.
+
+### FIXED — ADR 0095 S5j: Opus harden (S5g–S5i)
+
+Torn ``busy.json`` grace before steal; Windows ``pid_alive`` treats
+ACCESS_DENIED as alive; CLI ``project.json`` fallback + root-relative
+script args; ``write_project`` only with a live session; own-PID
+``clear_host`` / ``release_busy``; ``OUTSIDE_ROOT`` for out-of-root
+project defaults; MCP ``assess`` / ``render`` / ``animate`` path fields
+via ``display_path``. ``contract_version`` is ``1.3.1``.
+
+### ADDED — ADR 0095 S5i: root-relative habitat paths
+
+Ledger ``script`` / ``cwd`` and MCP path fields under the project root
+are stored as root-relative posix paths; ``root`` stays absolute.
+``contract_version`` is ``1.3.0``.
+
+### ADDED — ADR 0095 S5h: habitat BUSY lock
+
+``run_until`` / replay acquires ``.apegmsh/busy.json`` (``O_EXCL``);
+a concurrent claim returns ``error.code == "BUSY"`` (CLI exit 3).
+Stale locks (dead PID) are stolen. ``status.busy`` reports lock
+state; ``contract_version`` is ``1.2.0``.
+
+### ADDED — ADR 0095 S5g: status.host + project.json
+
+Qt host claims ``.apegmsh/host.json`` for the duration of ``show()``;
+``status.host`` reports ``{running, pid, phase, stale}`` and treats a
+dead PID as stale. Successful replay writes ``.apegmsh/project.json``;
+``run_until`` may omit ``script=`` and use that entry. Habitat
+``contract_version`` is ``1.1.0``.
+
+### FIXED — ADR 0095 S5f follow-up (Opus review)
+
+``logged`` test accepts forwarded ``root=``. Ledger reads decode UTF-8
+with ``errors='replace'`` so a multibyte tear keeps earlier rows.
+CLI ``--root`` is ``str`` so blank does not become ``Path('.')``.
+``promote_selection`` returns ``UNREADABLE`` on torn picks;
+subprocess verbs return ``BAD_ROOT`` when the root is not a directory.
+``studio-mcp.ps1`` probes ``opensees_env`` then ``opensees_venv`` and
+warns when falling back to PATH ``python``.
+
+### ADDED — ADR 0095 S5f: ledger degrade + empty-root safety
+
+``read_runs`` / ``status`` skip torn ``runs.jsonl`` lines and surface
+``ledger_error`` (parity with ``names_error``). Empty / whitespace
+``root=`` and ``APEGMSH_ROOT`` are treated as unset. Habitat how-to
+clarifies atomic replace for snapshot JSON vs append-best-effort JSONL.
+
+### ADDED — ADR 0095 S5e: studio habitat how-to (spawn / poll)
+
+``docs/how-to/studio-habitat.md`` documents MCP + Qt spawn, INV-15 root,
+file ownership, poll contract, cold start, and the local
+``run_until`` trust boundary for out-of-process consumers.
+
+### ADDED — ADR 0095 S5d: published schemas + contract_version (INV-17)
+
+``apeGmsh.studio.schemas`` ships JSON Schema + golden fixtures for
+selection / names / ledger / highlight / status. ``status`` includes
+``contract_version`` (``1.0.0``). ``validate_contract`` refuses unknown
+majors; additive fields stay compatible.
+
+### ADDED — ADR 0095 S5c: MCP error envelope + subprocess timeout
+
+Habitat verbs return ``{"ok": false, "error": {"code", "message"}}`` for
+validation failures (no raise into the adapter). ``_shell`` times out via
+``APEGMSH_STUDIO_TIMEOUT`` (default 600s) → ``TIMEOUT``.
+``viewers render --json`` and ``studio --animate --json`` emit
+``{"ok", "written"}``; MCP prefers that over path-line scrape.
+
+### ADDED — ADR 0095 S5b: atomic habitat writes + torn-read status (INV-16)
+
+``atomic_write_text`` (temp + ``os.replace``) for ``selection.json``,
+``names.json``, and ``highlight.json``. ``collect_status`` degrades on
+unparseable ``names.json`` via ``names_error`` (parity with
+``selection_error``) and never raises for a torn poll.
+
+### ADDED — ADR 0095 Amendment 3 / S5a: explicit studio project root (INV-15)
+
+``apeGmsh.studio.resolve_root``: ``root=`` / ``--root`` → ``APEGMSH_ROOT``
+→ nearest ancestor with ``.apegmsh/`` → cwd. Every MCP tool accepts
+optional ``root=``; ``run_until`` passes ``--root`` to the CLI so habitat
+files land under the project root even when script exec ``chdir``s to
+``script.parent``. Ledger records may carry additive ``root`` / ``cwd``.
+``scripts/studio-mcp.ps1`` no longer ``Set-Location``s the library repo.
+
+### ADDED — DomainCapture gauss catalog covers ``LadrunoBrick20`` (std)
+
+``LadrunoBrick20`` (fork H20, tag 33018) was emit/run-ready but missing
+from ``RESPONSE_CATALOG``, so DomainCapture skipped hex20 continuum
+stress/strain with an empty dataset. Catalog now registers the std
+27-GP ``Hex_GL_3`` layout (same brcshl walk as ``Twenty_Node_Brick`` /
+``LadrunoHex20Shape.h`` ``GP27[]``, live-probed identical).
+``formulation="uri"`` returns a genuine ``Vector(48)`` (no slot-0
+mirror, unlike ``LadrunoBrick``) — a second non-Custom rule would make
+``_class_int_rule`` return ``None`` and drop *all* LadrunoBrick20
+elements, so uri stays out of the catalog and DomainCapture fails loud
+with a message that names ``-formulation uri`` (use the ``.ladruno``
+recorder for uri gauss). MPCO still writes rule ``0`` for Ladruno-band
+tags (pre-existing; same as ``LadrunoBrick``) — not fixed here.
+
+### ADDED — ADR 0096 index harvest: Part / Results / Cluster / fluent select
+
+MCP `lookup` missed sidecar constructors and `g.model.select.in_box`
+/ `.to_label` because the S2 harvester only walked session composites
+and `apeSees`. Those symbols now land in `_api_index.json` (no new
+MCP verb; Part nested composites are not walked so `add_box` stays
+unique). Closes the named S5 `src/`-grep gap.
+
+### FIXED — canvas slug test is platform-absolute
+
+`test_cursor_project_slug_matches_cursor_convention` was a Windows
+path resolved against the Linux CI cwd. Assert POSIX slugs on POSIX
+and the Cursor Windows mapping on nt.
+
+### FIXED — ``sync_skill.py --check`` stays stdlib before gmsh
+
+lock-tests runs the skill-mirror check before pip install. Live
+index drift still runs when apeGmsh/gmsh import, and in
+`tests/studio/test_lookup.py`.
+
+### FIXED — ADR 0096 S5 red/blue closeout
+
+`--promote` counts MCP `lookup` `kind=miss` only (ambiguous is not
+a miss). Closeout is MCP-lookup-miss eligibility, observe-only —
+not a closed Budget A loop. Agent-facing text: propose a PR; do
+not write `skills/` or run `sync_skill.py` in-session.
+
+### ADDED — ADR 0096 S5: promotion bar (observe only)
+
+`python -m apeGmsh.studio.profile --promote` lists lookup-miss
+classes that hit 3 repeats. Skill errors still owe a PR after one
+confirmation. Working ImageMage steps: script comments and/or a
+non-normative Recommendation in `workflows.md`. Writes nothing; no
+`fix_skill` / `remember_steps`.
+
+### ADDED — ADR 0096 S4: sidecar token profiler
+
+`python -m apeGmsh.studio.profile` reads `.apegmsh/mcp_calls.jsonl`
+(tool name + payload bytes, appended by the MCP adapter) and/or a
+transcript JSONL. Heuristic tokens = chars/4. Defect metric is
+`src_search_rate`. `--skill-budget` gates skill file size. Not an
+MCP tool.
+
+### ADDED — ADR 0096 S3: MCP `lookup(symbol)`
+
+See-family inspect of the generated API index. Same ~20-line payload
+as `python -m apeGmsh.studio.lookup`. Miss points at the skill
+reference; the adapter does not grep `src/` and does not wrap
+`g.model.*`. Profiler remains S4.
+
+### FIXED — ADR 0096 S2 red/blue closeout
+
+`--check` and a test now fail when the committed API index drifts
+from a live harvest. Lookup no longer emits a stub `symbol(...)`.
+Ambiguous hits print bounded signatures. Remaining skill-freshness
+stamps point at `python -m apeGmsh.studio.lookup`, not `src/` grep.
+
+### ADDED — ADR 0096 S2: generated API index + lookup CLI
+
+`python -m apeGmsh.studio.lookup SYMBOL` returns ~20 lines
+(signature, skill pointer, one-line doc) from
+`src/apeGmsh/studio/_api_index.json`. Rebuild with `--build` or
+`scripts/sync_skill.py`. `src/` grep stays an index miss. MCP
+`lookup` is S3, not this slice.
+
+### ADDED — ADR 0096 S1: skill router, no grep-`src/` lookup
+
+Canonical `skills/apegmsh/SKILL.md` now routes one task → one
+reference. Authoring a model script must not grep `src/apeGmsh/`;
+that path is an index miss for library maintenance only. Cheatsheet
+opening matches. Derive remains `scripts/sync_skill.py`.
+
+### ADDED — ADR 0096 (Proposed): agent token budget
+
+Lookup vs judgment. API spelling is a catalog (skill router + later
+generated index), not grep `src/`. Engineering criteria stay the
+spend. Observe open / mutate closed: skill errors and working
+ImageMage steps promote by reviewed PR or script comments, not by
+session residue writing `SKILL.md` or new CAD MCP verbs. 0095 INV-10
+stands. S0 is the ADR only (S1–S5 named, not shipped).
+### ADDED — studio CAD quotations (name + overall size)
+
+Studio ModelViewer opens with part and entity labels on, each showing
+the AABB size in metres (cotas). Toggle still lives on the View tab.
+`--phase model` and `--phase mesh` remain separate processes so the
+CAD window can stay up while the mesh generates.
+### ADDED — Cursor MCP config; quiet the Ladruno stdout banner
+
+S4a leftover: `.cursor/mcp.json` launches `scripts/studio-mcp.ps1` →
+`python -m apeGmsh.studio.mcp`. The office venv `.pth` prints the
+Ladruno splash to stdout at interpreter start, which corrupts
+stdio JSON-RPC; the launcher and config set
+`LADRUNO_OPENSEES_QUIET=1` (and `APEGMSH_QUIET=1`) before Python
+runs. Needs `apeGmsh[mcp]`.
+
+### ADDED — ADR 0095 S4e: emit_report HTML and canvas skins
+
+Same ReportBundle, no new MCP verb. `format=html` writes
+`docs/studio-report.html` (print/share). `format=canvas` writes a
+Cursor `.canvas.tsx` to the IDE `canvases/` directory (`output=` /
+`CURSOR_CANVAS_DIR` / `~/.cursor/projects/<slug>/canvases/`) — not
+git-portable, not the archive. Both skins still write the markdown
+chapter under `docs/`. Labels are HTML-escaped. Canvas does not embed
+visor PNGs. `kind=formation` stays later.
+
+### FIXED — ADR 0095 S4d adversarial closeout
+
+`promote_selection` snippets match
+`g.model.select(None, dim=).in_box(lo, hi).to_label()` /
+`.to_physical()`; unnamed picks without a bbox do not author tags.
+`kind=yield` is a von Mises contour on stills-style auto-scaled deform
+(0.12 of the model diagonal), not scale 1.0 and not an iso-clip.
+`highlight` writes `highlight.json` only; the host ignores a leftover
+file at open and applies names via live resolve + `select_batch`
+(INV-3 / INV-7). File poll is the INV-5 S3 adapter, not a Qt
+`viewer.highlight(names)` mutator.
+
+### ADDED — ADR 0095 Amendment 1 + S4a–S4d studio MCP
+
+S4 restated: MCP wraps habitat verbs, not the apeGmsh public API. One
+ReportBundle (schema 1); Markdown is the canonical record; HTML and
+Canvas are later skins. `animate(kind=)` is a closed catalog.
+Read-only MCP (S4a) does not wait on `highlight` (S3).
+
+`python -m apeGmsh.studio.mcp` is the Cursor stdio adapter. S4a:
+`status`, `get_selection`, `run_until`. S4b: `assess`, `render`,
+`animate(kind=history)`. S4c: `results_pin`, `emit_report(format=markdown)`
+writes `docs/` (INV-12). S4d: `animate(kind=yield)` is a mesh iso of
+`von_mises_stress` (not a π-plane); `highlight` writes
+`.apegmsh/highlight.json`; `promote_selection` suggests `.to_label()` /
+`.to_physical()` and does not write the `.py`. Tool bodies read
+`.apegmsh/` JSON or shell to `--no-viewer` / `--assess` / `--animate` /
+`python -m apeGmsh.viewers render` (INV-5). Visors under
+`.apegmsh/visors/`. Optional extra `apeGmsh[mcp]`. No `g.model.*`
+tools, no `setup=` on `animate`.
+
+### ADDED — studio `--status` inspects `.apegmsh/` without replay
+
+`python -m apeGmsh.studio --status` prints the last ledger line, names,
+counts, and pick from cwd `.apegmsh/` — no exec, no Qt. `--json` dumps
+the same payload. Empty state exits 2. PoC script:
+`tests/studio/fixtures/box.py`.
+
+### ADDED — studio run ledger (`.apegmsh/runs.jsonl`)
+
+Each `run_until` stop appends one JSONL line (timestamp, script hash,
+phase, stopped_at, labels / PGs / counts). Skip-remesh does not write a
+line. A failed exec writes `ok: false` and the traceback. `names.json`
+stays the current snapshot; the ledger is the history. `assess` and
+`visors` are reserved empty keys until those artifacts exist.
+
+### ADDED — studio `run_until(phase)` is a real gate + `names.json`
+
+`python -m apeGmsh.studio script.py` defaults to `--phase model` and
+**stops before** `g.mesh.generation.generate()` (a `StopAtPhase`
+sentinel, not a failed exec). `--phase mesh` allows the mesh and stops
+before `apeSees` / `Results`. A successful stop writes
+`.apegmsh/names.json` (labels / physical groups / entity bboxes /
+element counts) — what exists, not what was clicked. Skip-remesh keys
+on `(source hash, phase)` so a model preview is not reused as a mesh
+preview. Geometry preview of a solving script no longer runs the solve.
+### FIXED — assess closeout (ADR 0094 Amendment 1)
+
+Planar 2-D winding is degeneracy-only (clockwise slabs are not
+inverted). Native union-merge NaN fill is skip, not FAIL.
+`RES.ENERGY_ERR` is info in `%`; `RES.ENERGY_NONFINITE` is the
+warning. `AssessmentReport.skipped` is branchable; the Verdict names
+unevaluated FAIL-reserved checks and last-step scope. Unbound
+`results.render` / `render_pack` raise under `APEGMSH_SKIP_VIEWER`.
+
+### CHANGED — ADR 0094 Amendment 1: catalog honesty
+
+Assess closeout contract after adversarial review: 2-D cells judged
+for degeneracy only (winding is a convention), `RES.NAN` union-merge
+fill is skip not FAIL, `RES.ENERGY_ERR` is info in `%`, new
+`RES.ENERGY_NONFINITE` warning, `AssessmentReport.skipped` is
+branchable. Code in the follow-up PR. Does not reopen S0–S5.
+
+### FIXED — Graphics colors G-HEX + model-viewer G-RENDER ratchet
+
+Okabe–Ito preset and swatch contrast no longer carry hex string
+literals (ADR 0087). Model-viewer G-RENDER budget ratchets 9→8.
+
+### CHANGED — skill: agent eyes are visors, not the OS desktop
+
+After a solve the agent looks at `.apegmsh/visors/` stills
+(`results.render` / labeled `results.plot`), not a screenshot of the
+human's monitors or the live Qt window (ADR 0094).
+
+### FIXED — studio replay sets an absolute ``__file__``
+
+``run_until`` ``chdir``s into the script directory, then exec'd with a
+relative ``__file__``. ``Path(__file__).resolve()`` then doubled the
+folder (``.apegmsh/.apegmsh/...``). The replayed path is now resolved
+before exec.
+
+### ADDED — studio opens MeshViewer when the replayed script has a mesh
+
+`python -m apeGmsh.studio` gates the host on live Gmsh elements (INV-8):
+MeshViewer if the script called `generate()`, otherwise ModelViewer.
+Picks still write the names-first envelope (`phase="mesh"` or `"model"`).
+`MeshViewer` accepts `on_selection_changed` the same way `ModelViewer` does.
+
+### ADDED — ADR 0095 Part 6 / INV-9: host projects the script, does not own it
+
+Studio may show a read-only text view of the replayed `.py` (syntax +
+optional name colors matching the viewport) and a later PG→apeSees
+binding graph. Click highlights; the host does not write the file.
+Cursor remains the author. Live refresh and these projections stay
+in the Later slice.
+
+### FIXED — dim-filter toggles reset Display-panel surface opacity
+
+The 0/1/2/3 pick-filter rewrote actor opacity from the constructor
+default (0.35) instead of the live Display slider. Inactive dims still
+ghost to 0.1; turning a dim back on restores the slider value stored on
+the registry. The slider re-applies the filter so ghosted dims stay
+ghosted.
+
+### ADDED — View → Theme → Graphics colors… (live, non-modal)
+
+Non-modal Tool window for viewport roles (hover / pick / idle / origin /
+measure). Edits apply immediately via ``THEME.update_current`` so they
+can be tried while hovering and picking. Includes an Okabe–Ito
+(protanopia) preset: yellow hover, blue pick, sky-blue overlays.
+Session-only until Save as theme. Measure probe now reads
+``Palette.measure_color`` instead of hardcoded yellow.
+
+### FIXED — dim-filter keys 0/1/2/3/4 swallowed by VTK QtInteractor
+
+`0`/`1`/`2`/`3` (toggle point/curve/surface/volume) and `4` (all) were
+bound with `plotter.add_key_event`. The Qt interactor never delivered
+those digit keys, so the Help → Shortcuts contract was a no-op. They
+are now `QShortcut` with `ApplicationShortcut` — the same law as
+ResultsViewer Esc — on the model, mesh, and results viewers. Status bar
+reports the active dim set.
+
+### ADDED — ADR 0095 S1+S2: `python -m apeGmsh.studio` + names-first pick envelope
+
+Basic working studio habitat to test ADR 0095. `SelectionEnvelope` projects
+`SelectionState` to JSON whose identity is labels / physical groups / phase
+(not dimtags). `python -m apeGmsh.studio script.py` replays the script with
+the session held open, opens the Qt model viewer, and writes
+`.apegmsh/selection.json` on pick. Failed replay keeps the last good frame
+(INV-4, unit-tested on the runner). Sidecar: not a composite, not re-exported.
+No Electron, no MCP, no statement-step.
+
+### FIXED — Gmsh from two threads aborts the process (ADR 0080 B6 follow-up)
+
+`_session.py` grows a process-wide **re-entrant runtime lock**, held from
+`_gmsh_acquire` to the matching `_gmsh_release`. `_GMSH_INIT_LOCK` only
+ever guarded the init **refcount** — never the `gmsh.model.*` calls
+between acquire and release — so two threads could each hold a valid
+session and interleave their model calls on what is one process-global,
+non-thread-safe, non-reentrant C++ runtime. The result is a C-level
+`abort()`: no Python traceback, no catchable exception, no `FAILED`
+line. It was found when a full Windows suite run died inside the ADR
+0080 B6 live-properties worker, and it is a **product** bug — a user
+toggling Live while a session is open in the same interpreter can lose
+the app with no diagnostic.
+
+Putting the lock inside the existing acquire/release pair covers every
+call site (sessions plus the standalone `_fem_factory` helper) with no
+new plumbing, and re-entrancy keeps nested sessions — a `Part` opened
+inside an `apeGmsh` session — from self-blocking. The deadlock rule is
+**never wait on another thread's gmsh work while holding it**; a session
+must also begin and end on the same thread, and releasing from another
+now says so instead of raising a bare "cannot release un-acquired lock".
+`gmsh_runtime_lock(timeout=…)` is the bounded-wait form for callers that
+cannot block forever.
+
+**The properties worker does not use the lock — it meshes in a child
+process** (`sections/_mesh_proc.py` + `_mesh_worker.py`). Serializing
+would have been *safe* but not *useful* there: a session the user left
+open holds the lock for its whole lifetime, so the worker would never
+get a turn and the panel would stay grey until they closed it. Moving
+the meshing out removes the contention instead of managing it. Only the
+mesh crosses the boundary — `FEMData` pickles in ~90 KB — and the
+analyzer is rebuilt and solved back in the worker thread, which is both
+the expensive half (0.1–1.0 s vs 330–580 ms of meshing on an SRC
+composite) and pure NumPy, so it needs no protection. Rebuilding it in
+the parent also keeps a **live** `SectionProperties` for the inspector
+to drive interactively with user-entered loads, which a "return the
+numbers" split would have lost. `SectionDocument` grows the seam:
+`build_fem()` (the gmsh half) and `analysis_from_fem(fem)`.
+
+Every child failure arrives as a message, never a hang: a document error
+carries the child's own diagnosis, a wedged mesh is stopped
+(`MESH_SUBPROCESS_TIMEOUT`), and a child that dies without writing its
+envelope — the abort case — becomes "the mesh process failed without
+reporting".
+
+`tests/test_gmsh_runtime_lock.py` asserts the invariant itself — eight
+threads opening real sessions, an occupancy counter never above 1 — plus
+re-entrancy, the bounded wait, that the worker builds *while another
+thread holds the runtime*, and that it takes zero acquires. The
+threading assertions run in **child interpreters**, because the
+invariant is a property of a process and the shared suite process has
+sessions of its own open; that is also what makes the **positive
+control automatic**: with the lock stubbed out and nothing else changed,
+the workload kills the interpreter outright.
+`tests/sections/test_mesh_subprocess.py` gates the relocation — the
+child's mesh reproduces an in-process build's area, `EIxx_c`, `GJ` and
+`Mp_xx`, and the rebuilt analyzer still solves stress on demand. The
+three B6 worker tests pass **unchanged**.
+### CHANGED — ADR 0094 Accepted: skill teaches `assess()`, Q1–Q3 closed
+
+After-solve check is `fem.assess()` / `results.assess(figures=True)` then
+`read_file` on `report.figures` — not `inspect` as the verdict, not Qt.
+New `skills/apegmsh/references/assess.md` (and the helper copy) owns the
+v1 catalog and code → next action. Happy path / gotcha 7 / `results.md`
+§3b / `workflows.md` §6 point there. Open questions closed: coarse BRep
+tessellation (Q1), ladder 1+3 only — no hidden-window fallback (Q2),
+`stills.py` stays a poster script (Q3). No new finding codes, no
+`g.assess`, no `OpenSeesModel.assess()`.
+
+### ADDED — `python -m apeGmsh.viewers render` (ADR 0094 S5)
+
+Off-kernel stills CLI next to the existing interactive
+``python -m apeGmsh.viewers <path>``. First token ``render`` dispatches
+to ``results.render`` / ``results.render_pack`` / ``fem.render``;
+anything else (including a file named ``render.h5``) still opens the
+Qt viewer. Skip (``APEGMSH_SKIP_VIEWER`` / no GL) is exit 0 with the
+existing ``[skip viewer]`` notice. Bad flags, missing files, and
+``ValueError`` (bad view, out-of-range step, deformed with no ``u``)
+are non-zero on stderr. A standalone ``model.h5`` calls ``fem.render``.
+No live-session door for ``g.model.render`` / ``g.mesh.render``.
+
+### ADDED — `g.model.render` / `g.mesh.render` live stills (ADR 0094 S4)
+
+Offscreen BRep and undeformed-mesh stills on a live session, same VTK
+path as `fem.render` / `results.render` (`pv.Plotter(off_screen=True)`,
+theme, `camera=` / `window_size=`, `.partial.png` then replace).
+`g.model.render` uses `build_brep_scene` (ModelViewer's tessellation,
+including a throwaway coarse 2-D mesh when none exists).
+`g.mesh.render` uses `build_mesh_scene` (MeshViewer's live Gmsh scene),
+not `get_fem_data` + `build_fem_scene`. A `from_h5` / closed session
+raises `RuntimeError` — no faked BRep still from FEMData. `APEGMSH_SKIP_VIEWER=1`
+or no GL returns `None` and prints the existing `[skip viewer]` notice.
+
+### ADDED — `results.render_pack` + `assess(figures=True)` (ADR 0094 S3)
+
+Canned report pack of Qt-look stills (`mesh` / last-step primary contour /
+same deformed at the S1 0.12 auto-scale / static reactions if recorded /
+optional matplotlib history at the extrema node, labeled `[matplotlib]`).
+Public door is `results.render_pack(out_dir) -> tuple[Path, ...]`. There
+is no `fem.render_pack` — a mesh-only pack would be one still, and that
+is already `fem.render`. `assess(figures=True)` (default still `False`)
+calls those broker methods; `apeGmsh.assess` still does not import
+viewers or gmsh. `APEGMSH_SKIP_VIEWER=1` or no GL returns `()` / empty
+`figures`, prints the existing `[skip viewer]` notice, and the report
+says "no stills; numbers only."
+
+### FIXED — 2-D out-of-plane recovery: `LadrunoLST` was invisible to it, and the miss was silent
+
+A plane-strain model built from `LadrunoLST` — the fork's recommended
+quadratic triangle for near-incompressible plane-strain plasticity, i.e.
+exactly where σ_zz carries the most weight — rendered wrong von Mises,
+principal, and mean stresses with no warning. `_plane_recovery` recognised
+only `LadrunoQuad` and `LadrunoCST`, so `plane="auto"` failed to classify the
+model, σ_zz fell back to 0 instead of ν(σ_xx+σ_yy), and the contour path
+offered no way to say otherwise. Reported from the Cerro Lindo SSI program
+(ADR-0005 rung M4), whose `m4_render.py` had to compute plane-strain von Mises
+by hand.
+
+- **The missing tokens.** `LadrunoLST` joins the flag-style 2-D set. Audit of
+  the rest: `tri6n` / `SixNodeTri` and `BezierTri6` were already covered by
+  the positional set, and `SSPquad` has no typed primitive to emit it. One
+  more real gap closed — `LadrunoUP`, whose 2-D shapes are plane strain by
+  construction; the token spans both dimensions, so the per-axis permeability
+  count (`-perm` / `-permH`) is read as its dimensional witness.
+- **Silence was the actual defect.** An element the recovery cannot classify —
+  or one whose material Poisson's ratio it cannot read — now raises
+  `OutOfPlaneRecoveryWarning` (exported from `apeGmsh.results`, so it is
+  filterable) naming the offending `type_token` and the fix. An element
+  correctly recovered as zero (plane stress for σ, plane strain for ε) is not
+  reported: that zero is exact. Deduped per situation, because the viewer
+  re-reads every frame.
+- **Auto-detection is no longer the only word.** `ContourStyle` gains
+  `plane=` / `nu=` (honored on `topology="gauss"`, mirroring
+  `PrincipalGlyphStyle`), and `results.plot.contour(...)` gains the same pair
+  — both already existed on `results.elements.gauss.get`. A contour that
+  overrides the recovery bypasses the shared visual store (its float16 cache
+  and global colour range hold default-recovery values) and re-reads per step.
+### ADDED — labelled `g.decouple_node` as RBE2/RBE3 master (ADR 0049 OQ2 slice)
+
+`g.constraints.kinematic_coupling` and `g.constraints.distributing_coupling`
+accept a labelled `g.decouple_node` (string `label=` or the handle) as
+`master_label` / `slave_label`. Resolve binds the singleton decoupled tag —
+no post-`get_fem_data` retarget. Other constraint kinds refuse a decoupled
+role at declare. `ops.ndf(label=/pg=)` and broad FEM label registration
+remain open; OQ4 (partitioned MP master) stays deferred.
+
+### ADDED — `g.constraints.interface()`: a coincident-pair interface that can let go (ADR 0093)
+
+The constraints roster gains its first non-bond. `g.constraints.interface(
+master, slave, *, normal=, tangential=, thickness=, tolerance=1e-6,
+slave_ndf=None, master_entities=None, slave_entities=None, name=None)` emits
+one `zeroLength` per coincident node pair between a 2D continuum boundary and
+a node-for-node coincident wire: **unilateral** in the normal direction
+(compression only, separation free) and **strength-capped** in the tangential
+one. That is the soil/rock-to-structure bond the Cerro Lindo SSI campaign
+needs — with a bilateral tie the ground converges and the liner's demand grows
+without a ceiling, which the field record (metre-class convergence, arches
+damaged but standing) falsifies. Everything below ships together; the
+`ElasticPP` / `ElasticPPGap` primitives (S2) and the partitioned emit (S8)
+already have their own entries above.
+
+- **Laws are declarative, translated only at emit.** `NormalLaw(kind="ent" |
+  "epp_gap" | "elastic", k_per_area, tau_b_n=, gap=)` and
+  `TangentialLaw(kind="epp" | "elastic", k_per_area, tau_b=)` are flat-scalar
+  kernel dataclasses carrying stiffness **per unit area**; `build.py`'s
+  translation table turns each into a typed uniaxial scaled by that pair's
+  `A_trib` (`ent → ENT(E=k·A)`, `epp → ElasticPP(E=k·A, epsyP=tau_b/k)` — the
+  yield force `tau_b·A` is the emergent `E × epsyP` — `epp_gap →
+  ElasticPPGap(E=k·A, Fy=−tau_b_n·A, gap≤0)`). The first `g.*` verb carrying
+  material data, and `core`/`_kernel` still import nothing from
+  `apeGmsh.opensees`.
+- **The signs are the library's, and they are the point.** Local-x is the
+  master face's **outward normal**, derived per pair from the master's own
+  boundary edges — a curved master's frame follows the arc instead of
+  collapsing to one average direction, and the sign is fixed against the
+  adjacent domain element's centroid, never the mesh's edge winding. With
+  `iNode` always the real continuum node, `x̂·(u_j − u_i)` makes separation a
+  positive elongation, so an `ent` normal carries zero force open and
+  compression closed; `epp_gap` gets `Fy < 0` **and** `gap ≤ 0` forced by
+  `-abs(...)` at emit. Flipping either half yields a tension-only interface
+  that converges beautifully and is wrong everywhere — the whole silent-error
+  class this verb exists to kill, gated on a curved master for both normal
+  law kinds.
+- **Tributary bookkeeping is not the user's.** `A_trib = ell_trib ×
+  thickness` from a `0.5 × edge_length` accumulation along the master
+  polyline, with closure on `face length × thickness` asserted at resolve
+  time and a zero share raised, not skipped. `thickness` is required with no
+  default (the verb refuses to guess an out-of-plane dimension).
+- **Mixed ndf via an explicit `slave_ndf=`.** `ZeroLength::setDomain` refuses
+  `dofNd1 != dofNd2`, so `slave_ndf=3` (a beam wire) mints a 2-dof phantom at
+  the slave's coordinates plus `equalDOF(retained=beam, constrained=phantom,
+  1 2)` and runs the spring master → phantom, leaving the beam's rotation
+  free. Explicit because element classes are assigned at `ops.element` time,
+  *after* resolution — apeGmsh cannot know whether a wire becomes a truss or
+  a beam. A mismatch between the declaration and the ndf the deck actually
+  carries is refused at emit, naming both.
+- **Scope is loud.** 3D models and surface masters raise
+  `NotImplementedError` at the call and again at resolve (ADR 0093 D2); an
+  interior master edge (material both sides, no outward direction), a
+  reentrant corner, overlapping master/slave node sets, an unmatched slave
+  and an out-of-plane master edge each raise by name.
+- **The full record lifecycle**, not a half one: `InterfaceRecord` on
+  `fem.elements.interfaces`, h5 persistence (neutral schema 2.29.0) with
+  orient rotation and phantom transform under `g.compose` (INV-2, rotation
+  case gated), stage claim via `s.interface(name=)` so the unit installs on
+  ground the earlier stages equilibrated (measured born strain-free:
+  install-stage `deformation` exactly 0.0 against a raw relative
+  displacement of 2.3e−4), and partitioned + staged together — the
+  campaign's actual scenario — at worst relative delta **3.6e−15** serial vs
+  2-rank OpenSeesMP.
+- **Acceptance battery**, split deck-level / engine-level across
+  `tests/opensees/integration/test_interface_acceptance_battery.py` and
+  `tests/opensees/subprocess/test_interface_acceptance_engine.py`:
+  the bonded limit converges 1/k on
+  `equal_dof` (max nodal error 1.79e−07 at `k_per_area=1e14`, 1.79e−09 at
+  1e16 — ratio 99.9999 over the 100× step, against a bound that includes the
+  spring bed's rotational compliance; an axial-only bound predicts 8e−8 and
+  would have passed a wrong implementation), zero-tension with free
+  separation on the curved master in both signs and both normal kinds, slip
+  saturation at `tau_b × L × t`, INV-3 closure read back off the *emitted
+  material lines*, h5 round-trip → emit byte-identity, compose invariance,
+  and per-pair MPCO `springs` channels (`spring_force_0` / `_1`,
+  `spring_deformation_0` / `_1`) read back against the engine. The ADR's
+  bonded-limit reference was amended from `tie` to `equal_dof` during S10:
+  `tie` takes only dim-2 surfaces / dim-3 volumes while `interface()` is
+  2D-line-masters-only, so no mesh exists that both verbs accept — and
+  `equal_dof` is the stronger reference anyway, being exact where `tie`'s
+  default enforcement is itself a penalty.
+- Docs: `docs/api/constraints.md` gains a Tier 6 section,
+  `docs/concepts/constraints.md` places interface springs against tie /
+  contact / embedded, and `skills/apegmsh/` carries the verb.
+### FIXED — partitioned-contact review fixes: displacement-driven decks refuse instead of freeing the ghost DOF, and the cut-master backstop no longer disengages on a partial facet map (ADR 0092 review F1–F8)
+
+The 2026-08-13 adversarial review of the landed partitioned-contact emit
+lane (PR #927 + follow-ups #944/#945/#948) audited the refusal lattice
+and found two silent-wrong holes, both closed here, plus smaller
+diagnostic drift:
+
+- **F1 (HIGH)** — a pattern-borne `sp` on a contact-ghosted node was
+  neither mirrored nor refused: pattern sp lines fan out on a node's
+  NATIVE ranks only, so a displacement-driven contact deck (prescribed
+  motion on the slave surface — ordinary authoring) constrained the DOF
+  on the home rank while the owner rank's ghost copy stayed FREE — the
+  ADR 0027 INV-2 measured singular-matrix class. The contact planner now
+  runs the same plan-time sweep the interface lane already had
+  (`_refuse_pattern_sp_on_interface_ghosts`, `lane="contact"`), with a
+  contact-named error. Refusal, not mirroring — mirroring pattern sp
+  onto ghosts correctly (including under staging) is its own project,
+  and the error says so. Load-driven decks (the S5 shape) are
+  unaffected; the same model still emits serially.
+- **F2 (MEDIUM)** — the INV-4 cut-master + auto-sizing backstop silently
+  disengaged when the facet→element map was unresolvable, and the map
+  was all-or-nothing: ONE ambiguous facet anywhere dropped the WHOLE
+  surface to the node tally, so a genuinely cut master + `kn="auto"`
+  emitted a deck whose off-rank auto-kn facets the fork silently skips
+  (fork ADR-78 D5.2) — a silently partial interface.
+  `master_backing_element_ids` is now per-facet; the straddle check
+  runs on the resolved subset; and a partial map + a live auto knob + a
+  multi-rank master (node view, `master_node_rank_span`) refuses with a
+  named error. A cut master with a fully explicit penalty stays
+  permitted (documented).
+- **F3** — a backing element absent from every `PartitionRecord` now
+  warns loudly (and refuses under an auto knob, same shape as F2)
+  instead of silently degrading the exact owner pick to the node tally.
+- **F4** — the undecidable-tie refusal for `contact_plane` no longer
+  tells the user to disambiguate via master-element ownership (a plane
+  has no master surface and ownership is never consulted for it): the
+  plane lane names the slave tally and the fixes that actually apply.
+- **F5** — `soft_family_knobs` now mirrors `contact_args`' `edge_edge`
+  gate: `edge_soft` alongside `edge_edge=False` emits no `-edgeSoft`
+  token and is no longer refused under partitioning (a live `edge_soft`
+  still refuses, INV-3).
+- **F6** — the `suppress_analysis_chain_auto_emit` seam's
+  partitioned-only contract is documented at its producer (the
+  flat/split auto-emit sites never consult it; its sole producer
+  requires partitions, so it is unreachable on those lanes today).
+- **F7** — the partitioned-vs-serial tag-stream ordering difference is
+  recorded in the ADR as a known, accepted cosmetic divergence
+  (each deck is self-consistent; twins compare content).
+- **F8** — `ContactRecord` / `ContactPlaneRecord` docstrings no longer
+  claim "Serial-only" (false since S4).
+
+Full findings table + dispositions: ADR 0092 §Review-findings log.
+Tests:
+`tests/opensees/integration/test_contact_partitioned_review_fixes.py`
+(11) + per-facet / rank-span / plane-message / edge-gate units in
+`tests/_kernel/resolvers/`.
+
+### FIXED — a STAGED contact model no longer runs with the contact handler silently overridden (ADR 0092)
+
+The staged **partitioned** contact refusal (S4) names its own reason: the
+staged pipeline skips the analysis-chain auto-emit, "so the forced
+`LadrunoContact` handler would never be emitted and the interaction would
+be silently unenforced". That reasoning was never partition-specific —
+the **serial** staged path had the same hole, and it hid better, because
+the global auto-emit *does* emit `constraints LadrunoContact`, so the
+deck looks covered. It isn't: a stage re-declares the entire analysis
+chain, so its own `constraints` line lands after the global one and
+before the stage's `analysis`, and OpenSees builds the analysis with
+whatever is current at that moment. Measured on a staged two-block
+contact deck whose stage declared `Transformation`:
+
+```
+contact 1 1 2 …             ← the interaction
+constraints LadrunoContact  ← global auto-emit
+constraints Transformation  ← the stage's handler
+analysis Static             ← constructed with Transformation
+```
+
+The contact FE adapters are never injected — the interaction does
+nothing, and nothing says so. Since `s.analysis()` *requires*
+`constraints=`, the wrong handler was always reachable; there was no
+"just don't declare one" escape.
+
+`BuiltModel._validate_staged_contact_handlers` (the contact twin of the
+ADR 0068 Open-item-5 EQ guard, called from both staged emit paths) now
+requires every stage of a contact model to declare
+`s.constraints.LadrunoContact()`, else a `BridgeError` naming the stage,
+the handler it declared, and the consequence. Non-contact staged models
+are untouched.
+
+Also fixed the warning that was crying wolf next door: the contact
+auto-emit warned "a constraint handler was declared … overriding your
+handler" for **any** declaration — including `LadrunoContact` itself,
+i.e. on every correct staged contact model, and while claiming an
+override that actually runs the other way. It now fires only on a
+genuinely conflicting handler, names it, and says that emit ORDER
+decides which handler the analysis is built with.
+
+### ADDED — ADR 0092 S6: the partitioned-contact read-back, and the cross-library filename contract nobody had executed
+
+`tests/opensees/subprocess/test_contact_partitioned_results_stitch.py` —
+the S5 model recorded (`ops.recorder.Ladruno`, unfiltered) and read back
+through `Results`. INV-6 predicted "work reduces to a regression test";
+writing it found the contract rests on three things, only one pinned:
+
+- **The `.part-<K>` filename is a cross-library contract, and each side
+  had only tested its own half.** apeGmsh emits the recorder line ONCE,
+  globally, with the filename verbatim — there is no `part-` anywhere in
+  `src/` outside the two *reader* modules. The suffix that
+  `discover_partition_files` matches is written by the FORK
+  (`SRC/recorder/LadrunoRecorder.cpp`, gated on `send_self_count` or an
+  MPI launcher's `PMI_*`/`OMPI_*`/`SLURM_NTASKS`). If the fork's
+  spelling drifted, every partitioned read would silently return ONE
+  rank's slice — a wrong answer shaped like a small model. Now asserted
+  against real 2-rank output.
+- **The node stitch dedupes first-write-wins, and the contact ghost is
+  that duplicate.** Measured: rank 0 recorded **12** nodes for the 8 it
+  owns — the 4 extra are exactly the slave-face ghosts — while rank 1
+  recorded its 8. `_merge_node_slabs` keeps the first copy and drops the
+  rest *without comparing them*, so the stitch is correct only because
+  ghost == native; the suite asserts that equality survives to the
+  recorder (not just the solver, where ADR-78 P0/S5 measured it) and
+  pins the stitched answer against the serial twin: 16 unique node ids,
+  no NaN, max relative Δ **1.997e−14** (gate 1e−10).
+- **The element stitch does NOT dedupe** — `_concat_element_slabs`
+  concatenates, assuming rank-disjoint elements, so an INV-7 violation
+  (a ghost carrying elements) would double-count in every partitioned
+  read with no error. Pinned: rank 0 {2}, rank 1 {3}, empty
+  intersection, union == the serial element set.
+
+Plus INV-6 proper on real contact output rather than a synthesized
+manifest (strip `ON_ELEMENTS` from one rank → the stitch still answers;
+from both → loud). The decks deliberately declare no constraint
+handler, riding the auto-emit, so the suite is also a live consumer of
+the S5 open-item fix below. Recorded in ADR 0092 for whoever extends
+this: `_per_partition`'s missing-rank tolerance does not wrap
+`read_layers`/`read_springs` (harmless only while both are
+always-empty stubs), and `opensees_model()` reads partition 0 only.
+Gated `subprocess` + `slow` with loud env skips, so CI skips it.
+### FIXED — `split="parts"` silently dropped `g.constraints.interface()` (ADR 0093)
+
+`BuiltModel._emit_split` ran every other additive side-list pass
+(`emit_mp_constraints`, `emit_reinforce_ties`, `emit_embed_ties`,
+`emit_contacts`, `emit_contact_planes`, `emit_rebar_elements`) but never
+`emit_interfaces`, so a model carrying `g.constraints.interface()`
+exported with `split="parts"` lost the ENTIRE interface — no
+`zeroLength`, no tributary-scaled uniaxials, no mixed-ndf phantom — and
+the deck still loaded and ran, as a fully bonded model where the user
+asked for a unilateral one. Found by the ADR 0093 S8 adversarial review
+(refuter A, finding 5). The pass now runs at the flat path's position
+(after `emit_contact_planes`, before `emit_rebar_elements`), driver-side
+with the MP constraints: an interface is cross-module by construction, so
+its unit must land after every fragment has declared its nodes. The
+constraint-handler auto-emit already saw mixed-ndf interfaces through
+`_fem_has_interface_equal_dofs`, so the split deck's handler was never
+wrong — only its interface was missing. Regression:
+`tests/opensees/unit/test_split_emit.py` (the driver carries the block
+and the fragments do not; the split driver's interface lines equal the
+single-file deck's, same order, same tags).
+
+### FIXED — analysis-chain auto-emits now precede a user-declared `analysis` directive (ADR 0092 S5 open item)
+
+The bridge's auto-emitted chain components — `constraints LadrunoContact`
+(contact) / `Transformation` (MP constraints), and under partitioning the
+ADR 0027 INV-5 runtime-conditional `numberer ParallelPlain` / `system
+Mumps` — used to land AFTER a user-declared `ops.analysis.Static()` line.
+OpenSees constructs the analysis object AT the `analysis` command, and
+`constraints` / `numberer` do not retro-propagate into it (the engine
+back-propagates only `system` / `algorithm`), so the auto-emits were
+silently inert: measured in the ADR 0092 S5 harness, a contact deck
+relying on the auto-emit ran PlainHandler — the serial twin diverged and
+the 2-rank twin converged to a plausible-WRONG answer (w_top −5.714e−4
+vs the true −5.625e−3) with base reactions still balancing. All three
+emit paths (`_emit_flat`, `_emit_split`, `_emit_partitioned`) now hoist
+the auto-emits to immediately before the first user-declared `Analysis`
+primitive and skip the original post-topology site; decks with no user
+`analysis` primitive keep the original position byte-identically, and
+the `suppress_analysis_chain_auto_emit` seam (ADR 0077) is honored at
+both sites. The live (in-process) lane shares the same pass, so it is
+fixed too. Regression: deck-shape pins in
+`tests/opensees/integration/test_emit_partitioned_contact.py` + the
+numeric `*_auto_chain` twins in
+`tests/opensees/subprocess/test_contact_partitioned_numeric_twin.py`
+(the exact pre-fix hazard decks now match the explicit-chain twin to
+≤ 1e−10).
+
+### ADDED — partitioned (MPI) emit for `g.constraints.interface()` (ADR 0093 S8)
+
+- The S5 blanket refusal is lifted: an interface model now emits under
+  partitioned (MPI) emit. Each pair is an ATOMIC unit — mixed-ndf phantom +
+  nested `equalDOF` + two tributary-scaled uniaxials + one `zeroLength` —
+  landing inside **exactly one** rank's block: the rank owning the pair's
+  stamped backing continuum element (INV-5). Element-side ownership is the
+  point: the pair's nodes are co-located, so a cut hugging the interface
+  replicates both onto both ranks and node-tally ownership is undecidable
+  *by construction*; duplicate emission is the measured ADR 0092 failure
+  class (double stiffness, half penetration, base reactions still balance).
+  Two loud preconditions make the pick exact: the backing element must
+  appear in exactly ONE partition's element set (counted directly — never
+  the first-seen dedup), and the master node must be native to the owner.
+- A foreign slave/beam node ghosts as `node` + the owner's replayed SP
+  stream (ADR 0027 machinery) with its **home ndf** explicit (a mixed-ndf
+  beam slave ghosts as `-ndf 3` under an ndf=2 envelope) — geometry + SP
+  only, never mass/elements/loads (ADR 0092 INV-7). The nested `equalDOF`
+  emits owner-only: the phantom exists on exactly one rank.
+- Tag determinism (ADR 0027): every record's material + element tags are
+  pre-allocated in flat side-list order before the rank fan-out; the flat
+  and stage passes consume the same pre-pass (flat decks byte-identical to
+  before). Flat↔partitioned tag identity is **conditional** — it holds
+  when no other element-minting MP pass coexists (rigid-body / kinematic-
+  coupling / ASDEmbeddedNodeElement tags are minted inside the per-rank
+  loop; measured drift 21–24 vs 25–28 with a coexisting
+  `g.constraints.embedded`) — recorded as an INV-5 amendment and pinned by
+  a mixed-model regression. Exactly-once emission, global tag uniqueness
+  and cross-rank determinism hold unconditionally.
+- Two refuter-driven refusals (adversarial review, same day): a
+  pattern-borne `sp` targeting a node the plan would ghost refuses at plan
+  time (pattern `sp` fans out on native ranks only and is never mirrored
+  onto a ghost — the ADR 0027 INV-2 measured singular-matrix case; use
+  `uncuttable_elements=`, `ops.fix`, or serial emit), and an UNCLAIMED
+  interface whose endpoint is a stage-bound node refuses on both the flat
+  and partitioned paths (the base pass would reference a node that only
+  exists inside the stage block; the fix is `s.interface(name=)`).
+  Stage-claimed interfaces under MPI stay refused, naming ADR 0093 S9.
+- Tests: `tests/opensees/unit/test_interface_partitioned_emit.py` (owner
+  resolution, INV-5 violations, tag pre-pass) +
+  `tests/opensees/integration/test_interface_partitioned_emit.py` (1-vs-N
+  byte identity against the flat deck, the all-shared-cut degenerate
+  fixture, foreign-slave ghosting with ndf parity + SP replay + INV-7,
+  the new refusals, determinism).
+### ADDED — ADR 0092 S5: the partitioned-contact numeric twin actually runs (serial vs 2-rank MPI, ≤ 2e−14)
+
+`tests/opensees/subprocess/test_contact_partitioned_numeric_twin.py` — the
+run lane S4 still owed. One model definition (the fork ADR-78 P0 geometry
+through the real API: two stacked single-hex blocks, 1e-3 initial
+penetration, `g.constraints.contact(kn="auto", outward=(0,0,1))`,
+`partition(2)`) emits both twins — serial `flat=True` and the S4
+partitioned deck — and both are EXECUTED: `OpenSees.exe` vs
+`mpiexec -n 2 OpenSeesMP.exe`. Measured serial-vs-2-rank relative deltas:
+w_top 1.8e−14, w_slave 2.0e−14, w_master 2.2e−16, ΣR_base 1.8e−16 (gate
+≤ 1e−10); the owner rank's ghost printed bit-identical to the slave
+rank's native displacement. Three negative controls prove the comparison
+detects a wrong deck (no-contact diverges; stripped ghost `fix` replay →
+Mumps numerically singular; the ADR-78 P0.d duplicated contact verb →
+the fork's P1 all-rank teardown). Gated on `subprocess` + loud env-var
+skips (`APEGMSH_OPENSEES_BIN`, Intel MPI) so CI is untouched. Also
+recorded in ADR 0092: an auto-emit ordering defect surfaced by the
+harness (auto-emitted `constraints LadrunoContact` / parallel
+numberer / system land after a user-declared `analysis Static`, where
+the engine ignores the handler — silently wrong under contact;
+workaround: declare the chain explicitly).
+
+### ADDED — section-builder extras: catalog picker, moment–curvature, handoff snippet (ADR 0080 B7 + close-out)
+
+- **`moment_curvature(doc, *, axis="z", kappa_max, n_steps=40, axial=0.0,
+  tol=1e-8, max_iter=25)`** (exported from `apeGmsh.sections`) — the
+  in-process `zeroLengthSection` M–κ harness that gates G-D/G-E proved,
+  productized for **fiber-lane** `SectionDocument`s. Returns a frozen
+  `MomentCurvature` (`curvature` / `moment` tuples starting at `(0, 0)`,
+  `EI0`, `M_max`, `axial`, `complete`). `axis="z"` is DOF 6 (elastic slope
+  = `EIxx_c`), `"y"` is DOF 5 (`EIyy_c`); `kappa_max` is **signed**;
+  `axial` follows the OpenSees convention (compression negative), applied
+  first and held with `loadConst`. A step that fails to converge ends the
+  curve with `complete=False` rather than raising — a fully-plastified
+  section IS the end of its curve.
+- The section is lowered through **exactly** the bridge handoff's
+  construction: `SectionDocument.to_section`'s typed-item building was
+  extracted to `_document.py::typed_fiber_items`, and both paths now call
+  it, then emit through each primitive's own `_emit` on a `LiveOpsEmitter`.
+  An M–κ curve and a deck built from one document therefore integrate the
+  same fibers with the same material tags — nothing is re-derived.
+- **Two hard contracts, both documented and both deliberate**: the harness
+  `wipe()`s the process-global OpenSees domain (do not call it with a live
+  analysis open), and it runs **synchronously on the calling thread**.
+  openseespy is a non-reentrant process-global C++ runtime, so putting it
+  on a worker would abort the interpreter below Python's reach; the ADR
+  0080 B6 properties worker is threaded only because it drives Gmsh.
+  Documents declaring no `GJ` get an inert placeholder — OpenSees refuses a
+  3-D fiber section with no torsion at all, and the harness fixes the
+  torsional DOF at both nodes, so the value provably cannot reach the
+  answer.
+- Gate: the elastic slope equals the **exact fiber sum** `ΣE·A·r²` on both
+  axes (a points/layer section where the two differ by 4×, so an axis swap
+  cannot pass both), and a rect patch reproduces its own midpoint-rule
+  discretization `(b·h³/12)(1 − 1/ny²)` — not the continuum value.
+  Keystone: `ElasticPP` fibers pushed to 20·κ_y plateau at `fy·b·h²/4` in
+  **both signs**, and a constant axial pre-load reduces that plateau by the
+  closed-form `(1 − n²)` (`tests/sections/test_mc_b7.py`, 13 tests).
+- **`handoff_snippet(doc, *, path=None)`** — the paste-ready bridge lines
+  the builder's new **Copy handoff** toolbar action copies. Fiber lane:
+  literal `ops.uniaxialMaterial.<Type>` + `ops.section.Fiber(...)`
+  construction with template provenance comments. Continuum lane: a
+  `SectionDocument.open(path)` that lowers **late** —
+  `ComputedSection(analysis=doc.build())`, or `doc.to_section(ops)` when a
+  `bars` overlay exists (the elastic lowering would silently drop it), so
+  numbers are never hand-copied out of a GUI. `_script_export.py`'s fiber
+  renderers were extracted (`fiber_material_lines` /
+  `fiber_template_comments` / `fiber_collection_lines`) and are now shared,
+  so a snippet and an export cannot disagree. Gate: the snippet exec'd on
+  one bridge emits a deck **byte-identical** to `doc.to_section` on another
+  (`tests/sections/test_b7_extras.py`).
+- **apeSteel catalog picker** (`sections/_catalog.py`, fail-soft) — an
+  editable designation box in the builder's shape group that prefills the
+  `W_face` form from any AISC v16 or EN doubly-symmetric I shape.
+  Millimetres (apeSteel's base), and `h` is mapped from
+  `web_clear_height_hw` — the **clear web height**, not the catalog depth
+  `d`, which is the one-line error the picker exists to prevent. apeSteel
+  absent → the picker is not built at all and the builder is otherwise
+  unchanged. Label enumeration reads a private apeSteel table and is
+  **best-effort by contract**: if that shape ever changes, `catalog_labels()`
+  returns `()` and the box degrades to free text while resolution keeps
+  working.
+- Parity reaches the picker: prefill-then-add writes the same document as
+  `add_shape("W_face", **catalog_shape_params(...))`, and a prefill alone
+  mutates nothing (it fills GUI fields, so it stays off the undo stack).
+  M–κ controls are fiber-lane only and grey with install guidance when no
+  backend is importable (`tests/sections/test_builder_gui_b7.py`).
+- **Order of operations**: `moment_curvature` resolves the *document*
+  before it imports a backend, so a material with no uniaxial spec (or an
+  unknown primitive type) reports its own problem whether or not a solver
+  is installed — those are errors the user fixes in their editor. The
+  backend `ImportError` comes second.
+- The backend probe does not answer for a **package**. apeGmsh's own
+  `tests/opensees/` directory registers as a top-level `opensees` module
+  whenever pytest imports in importlib mode — the same impostor
+  `emitter/live.py::_resolve_ops` already rejects after importing it — so
+  a bare `find_spec("opensees")` claimed a backend that cannot be
+  imported. A real backend is an extension module, never a package;
+  `backend_available()` now checks that, which is what keeps the builder's
+  M–κ button honest (and the backend-gated tests skipping) inside any
+  pytest process. Those tests also carry the house `live` marker, so
+  native OpenSees stays out of the curated suite's shared process even
+  where a backend is installed.
+- Close-out: new how-to page **Author a section document**, a fourth
+  "Sections you author" section in `concepts/sections.md`, the API page,
+  `internal_docs/guide_sections.md`, and skill reference §10
+  (`references/section-properties.md`) + cheatsheet entry. **ADR 0080 is
+  Accepted** — B1–B7 shipped as #840–#847 plus this slice.
+### FIXED — offscreen render: GL skip, step range, deform field (ADR 0094 S1)
+
+`results.render` / `fem.render` no longer treat every exception as
+`[skip viewer] no GL context` — only `RuntimeError` / `OSError` from
+plotter creation or screenshot. A failed still writes to a temp name
+and never unlinks a pre-existing file. Out-of-range `step=` raises
+(Python negatives still work). `view="deformed"` with no recorded
+displacement raises instead of writing an undeformed PNG. Deform
+vectors come from a shared vectorized reader in `_pump_set`. CI suite
+sets `APEGMSH_EXPECT_GL=1` so a silent VTK death fails the live-render
+test.
+
+### ADDED — ADR 0095 (Proposed): `apeGmsh.studio` agent + script + viewer habitat
+
+Sidecar `apeGmsh.studio` (same administrative shape as `hpc` / `assess`:
+not a session composite, not re-exported from `apeGmsh/__init__.py`).
+Cursor stays the IDE; a Python daemon owns refresh / last-good
+tessellation / assess / render / a names-first `SelectionEnvelope`; the
+existing Qt `ViewerWindow` is the v1 host. JSON-on-disk is the v0
+transport; MCP is a later wrap (the consumer ADR 0094 deferred). Electron
+is a skin, not the architecture. This PR is the ADR + index only (S0);
+no library yet.
+
+Amends ADR 0094 only in the disposition of “Later: optional MCP wrapping
+S5”. Assess, stills, and “agents do not drive Qt for diagnosis” stay in
+force.
+
+### FIXED — `MESH.INVERTED` hex8 sign + 2D/skip/energy assess gaps (ADR 0094 S2)
+
+The signed hex8 6-tet split copied MassResolver's connectivity, including
+one negatively oriented tet. MassResolver takes `abs()` so it never
+saw it; assess used the signed sum and false-failed valid hexes
+(`MESH.INVERTED` is FAIL-reserved). That tet is now `(0, 2, 7, 6)`.
+2D `tri3`/`quad4` are judged only on a planar mesh; otherwise they are
+skip-listed (orientation is not inversion). Unbound Results skip-list
+`MESH.*`; no-stage skip-lists `RES.NAN`. A non-finite last-step energy
+`ERR` is a finding. Energy `ValueError` on stage 0 no longer aborts the
+rest of the stages.
 
 ### ADDED — `fem.assess()` / `results.assess()` finding compiler (ADR 0094 S2)
 
