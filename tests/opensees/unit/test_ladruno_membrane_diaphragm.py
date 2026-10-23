@@ -150,3 +150,27 @@ class TestEmit:
         assert len(direct) == 1 and "-diaphragmNodes 2 8" in direct[0]
         assert "-f11 0.6" in direct[0] and "-f12 0.4" in direct[0]
         assert replay == direct
+
+
+def test_interior_diaphragm_node_is_emitted() -> None:
+    """A ``pg=`` panel's interior mesh node is skipped from the deck unless
+    the membrane names it; ``diaphragm_nodes=`` names it."""
+    from apeGmsh.opensees.emitter.tcl import TclEmitter as _Tcl
+
+    def deck(**kw: object) -> list[str]:
+        ops = apeSees(_2x2_slab_fem())
+        ops.model(ndm=3, ndf=6)
+        ops.element.LadrunoMembrane(
+            pg="Slab", support_nodes="Corners", stiff=_STIFF, **kw)
+        ops.fix(pg="Corners", dofs=(1, 1, 1, 1, 1, 1))
+        tcl = _Tcl()
+        ops.build().emit(tcl)
+        return tcl.lines()
+
+    def has_node_5(lines: list[str]) -> bool:
+        return any(ln.strip().startswith("node 5 ") for ln in lines)
+
+    assert not has_node_5(deck())
+    lines = deck(diaphragm_nodes=(5,))
+    assert has_node_5(lines)
+    assert any("-diaphragmNodes 5" in ln for ln in lines)

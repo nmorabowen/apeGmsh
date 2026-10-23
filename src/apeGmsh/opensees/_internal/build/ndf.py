@@ -457,7 +457,10 @@ def membrane_interior_nodes(
             _fr, supp, holes = resolve_ladruno_membrane_context(
                 fem, spec, include_frames=False,
             )
-            extra = [*supp, *(n for h in holes for n in h)]
+            extra = [
+                *supp, *(n for h in holes for n in h),
+                *resolve_ladruno_membrane_diaphragm_nodes(fem, spec),
+            ]
             if extra:
                 keep_blocks.append(np.asarray([extra], dtype=np.int64))
             continue
