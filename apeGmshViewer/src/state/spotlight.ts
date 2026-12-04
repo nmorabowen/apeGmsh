@@ -18,7 +18,7 @@ import { springCountOf } from "./springs.ts";
 import { tensorFields } from "./tensor.ts";
 import { crackFieldOf } from "./cracks.ts";
 import { vectorFieldOf } from "./vectors.ts";
-import { CMAP_NAMES, elementContourFields, fieldsOf, rangeKindOf, rangeOptionsOf } from "./contour.ts";
+import { CMAP_NAMES, cmapLabel, elementContourFields, fieldsOf, rangeKindOf, rangeOptionsOf } from "./contour.ts";
 import { clauseLabel, indexOfModel, parseSearchText, runSearchTerms, type ParsedTerm } from "./search.ts";
 import {
   WINDOW_KINDS,
@@ -186,6 +186,7 @@ export const SPOTLIGHT_EVENT_LEDGER: { readonly [K in EventType]: EventLedgerEnt
   setContourGauss: { kind: "expose", command: "set-contour-gauss", description: "Set the element (Gauss) contour topology mode" },
   setContourRange: { kind: "expose", command: "set-contour-range", description: "Set the contour colour range mode (history, step, or fixed)" },
   setContourCmap: { kind: "expose", command: "set-contour-cmap", description: "Set the contour colormap (viridis, coolwarm, turbo, etc.)" },
+  setContourLevels: { kind: "expose", command: "set-contour-levels", description: "Band the contour into levels (0 for a continuous ramp)" },
   setContourUnits: { kind: "expose", command: "set-contour-units", description: "Set the contour native or display unit system (baseUnits)" },
   setDeform: { kind: "expose", command: "toggle-deform", description: "Toggle the deformed shape on or off" },
   setDeformScale: { kind: "expose", command: "set-deform-scale", description: "Set the deformation scale factor" },
@@ -902,7 +903,7 @@ function buildRootCommands(s: State): { item: SpotlightItem; keywords: string }[
       item: drillDownItem(
         "cmd:contour-cmap",
         "contour",
-        `Set Contour Colormap… (currently ${s.contour.cmap})`,
+        `Set Contour Colormap… (currently ${cmapLabel(s.contour.cmap)})`,
         `Switch between ${CMAP_NAMES.length} colormaps (viridis, coolwarm, turbo, inferno, magma, plasma, jet…)`,
         "contourCmap",
       ),
