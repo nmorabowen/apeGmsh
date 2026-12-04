@@ -16,13 +16,12 @@ import { runOfTag } from "../model/tagRuns.ts";
 import type { Param } from "../model/types.ts";
 import type { LadrunoLineStationStep, LadrunoProvenance, LineStationComponent } from "../reader/ladruno.ts";
 import type { ResultsPairing } from "./results.ts";
+import { evaluatePatternFactor, resolvePatternSeries } from "./timeSeries.ts";
 import type {
   AnalysisDef,
   Decl,
-  DeclParams,
   DeclPath,
   DeclRecord,
-  DeclValue,
   Definitions,
   DefObject,
   ResultsStage,
@@ -504,276 +503,12 @@ export function parseEleLoadBeamUniform(
   return { eleTags: res.eleTags, load: res.load, tokenOrder: res.tokenOrder };
 }
 
-// -- 2. Time-series factor `\lambda(t)` evaluation ----------------------------
-
-export type TimeSeriesEvalResult =
-  | { readonly ok: true; readonly factor: number }
-  | { readonly ok: false; readonly reason: string };
-
-function asFiniteNumber(v: unknown): number | null {
-  return typeof v === "number" && Number.isFinite(v) ? v : null;
-}
-
-function asFiniteNumberArray(v: unknown): number[] | null {
-  if (!Array.isArray(v)) return null;
-  const out: number[] = [];
-  for (const item of v) {
-    if (typeof item !== "number" || !Number.isFinite(item)) return null;
-    out.push(item);
-  }
-  return out;
-}
-
-function flattenTableNumbers(t: Table | undefined): number[] | null {
-  if (!t || t.rows.length === 0) return null;
-  const out: number[] = [];
-  const visit = (x: unknown): boolean => {
-    if (Array.isArray(x)) {
-      for (const item of x) {
-        if (!visit(item)) return false;
-      }
-      return true;
-    }
-    if (typeof x === "number" && Number.isFinite(x)) {
-      out.push(x);
-      return true;
-    }
-    return false;
-  };
-  for (const r of t.rows) {
-    if (!visit(r)) return null;
-  }
-  return out.length > 0 ? out : null;
-}
-
-function interpolatePathSeries(
-  time: number,
-  knotsT: readonly number[],
-  knotsV: readonly number[],
-  factor: number,
-  useLast: boolean,
-): TimeSeriesEvalResult {
-  const n = knotsT.length;
-  if (n === 0 || knotsV.length !== n) {
-    return { ok: false, reason: "Path timeSeries has empty or mismatched time/values arrays" };
-  }
-  for (let i = 1; i < n; i++) {
-    if (!(knotsT[i]! > knotsT[i - 1]!)) {
-      return { ok: false, reason: "Path timeSeries time vector is not strictly increasing" };
-    }
-  }
-  const tFirst = knotsT[0]!;
-  const tLast = knotsT[n - 1]!;
-  const eps = 1e-12 * Math.max(1.0, Math.abs(tLast - tFirst));
-
-  if (time < tFirst - eps) return { ok: true, factor: 0.0 };
-  if (time <= tFirst + eps) return { ok: true, factor: factor * knotsV[0]! };
-  if (time > tLast + eps) return { ok: true, factor: useLast ? factor * knotsV[n - 1]! : 0.0 };
-  if (time >= tLast - eps) return { ok: true, factor: factor * knotsV[n - 1]! };
-
-  let lo = 0;
-  let hi = n - 1;
-  while (hi - lo > 1) {
-    const mid = (lo + hi) >> 1;
-    if (knotsT[mid]! <= time) lo = mid;
-    else hi = mid;
-  }
-  const t0 = knotsT[lo]!;
-  const t1 = knotsT[hi]!;
-  const v0 = knotsV[lo]!;
-  const v1 = knotsV[hi]!;
-  return { ok: true, factor: factor * (v0 + ((time - t0) / (t1 - t0)) * (v1 - v0)) };
-}
-
-function evalTrigSeries(
-  time: number,
-  tStart: number | null,
-  tFinish: number | null,
-  period: number | null,
-  factor: number,
-  shift: number,
-  zeroShift: number,
-): TimeSeriesEvalResult {
-  if (tStart === null || tFinish === null || period === null || !(period > 0) || !(tFinish > tStart)) {
-    return { ok: false, reason: "Trig timeSeries has invalid or missing t_start, t_end/t_finish, or period" };
-  }
-  if (!Number.isFinite(factor) || !Number.isFinite(shift) || !Number.isFinite(zeroShift)) {
-    return { ok: false, reason: "Trig timeSeries has non-finite factor, shift, or zero_shift" };
-  }
-  const ratio = zeroShift === 0.0 ? 0.0 : zeroShift / factor;
-  if (!Number.isFinite(ratio) || !(Math.abs(ratio) <= 1.0)) {
-    return { ok: false, reason: `Trig timeSeries has invalid zero_shift/factor ratio (${String(zeroShift)} / ${String(factor)})` };
-  }
-  const eps = 1e-12 * Math.max(1.0, Math.abs(tFinish - tStart));
-  if (time < tStart - eps || time > tFinish + eps) return { ok: true, factor: 0.0 };
-  const clampedT = Math.min(Math.max(time, tStart), tFinish);
-  const phi = shift - (period / (2.0 * Math.PI)) * Math.asin(ratio);
-  return { ok: true, factor: factor * Math.sin(((2.0 * Math.PI * (clampedT - tStart)) / period) + phi) + zeroShift };
-}
-
-function evalTimeSeriesFromDeclParams(rec: DeclParams, tables: Readonly<Record<string, Table>> | undefined, time: number): TimeSeriesEvalResult {
-  const type = rec.type;
-  const p = rec.params;
-  if (type === "Constant") return { ok: true, factor: asFiniteNumber(p["factor"]) ?? 1.0 };
-  if (type === "Linear") {
-    const factor = asFiniteNumber(p["factor"]) ?? 1.0;
-    const tStart = asFiniteNumber(p["t_start"] ?? p["tStart"]) ?? 0.0;
-    return { ok: true, factor: time < tStart - 1e-12 ? 0.0 : factor * time };
-  }
-  if (type === "Trig" || type === "Sine") {
-    return evalTrigSeries(
-      time,
-      asFiniteNumber(p["t_start"] ?? p["tStart"]),
-      asFiniteNumber(p["t_end"] ?? p["tEnd"] ?? p["t_finish"] ?? p["tFinish"]),
-      asFiniteNumber(p["period"]),
-      asFiniteNumber(p["factor"]) ?? 1.0,
-      asFiniteNumber(p["shift"]) ?? 0.0,
-      asFiniteNumber(p["zero_shift"] ?? p["zeroShift"]) ?? 0.0,
-    );
-  }
-  if (type === "Path") {
-    const filePath = p["file"] ?? p["file_path"] ?? p["filePath"];
-    const fileTime = p["file_time"] ?? p["fileTime"];
-    const values = asFiniteNumberArray(p["values"]) ?? flattenTableNumbers(tables?.["values"]);
-    if (!values || values.length === 0) {
-      if (typeof filePath === "string" && filePath !== "") {
-        return { ok: false, reason: `Path timeSeries references external file '${filePath}' without inline values` };
-      }
-      if (typeof fileTime === "string" && fileTime !== "") {
-        return { ok: false, reason: `Path timeSeries references external time file '${fileTime}' without inline values` };
-      }
-      return { ok: false, reason: "Path timeSeries has no inline values" };
-    }
-    const factor = asFiniteNumber(p["factor"]) ?? 1.0;
-    const useLast = p["use_last"] === true || p["useLast"] === true;
-    const prependZero = p["prepend_zero"] === true || p["prependZero"] === true;
-    const startTime = asFiniteNumber(p["start_time"] ?? p["startTime"]) ?? 0.0;
-    const explicitTime = asFiniteNumberArray(p["time"]) ?? flattenTableNumbers(tables?.["time"]);
-    const dt = asFiniteNumber(p["dt"]);
-
-    if (explicitTime !== null) {
-      if (prependZero) return { ok: false, reason: "Path timeSeries cannot combine prepend_zero with an explicit time vector" };
-      if (explicitTime.length !== values.length) {
-        return { ok: false, reason: `Path timeSeries time (${explicitTime.length}) and values (${values.length}) lengths differ` };
-      }
-      return interpolatePathSeries(time, explicitTime, values, factor, useLast);
-    }
-    if (dt === null || !(dt > 0)) {
-      return { ok: false, reason: `Path timeSeries requires a positive dt or explicit time vector, got dt=${String(dt)}` };
-    }
-    const knotsV = prependZero ? [0.0, ...values] : [...values];
-    const knotsT = knotsV.map((_, i) => startTime + i * dt);
-    return interpolatePathSeries(time, knotsT, knotsV, factor, useLast);
-  }
-  return { ok: false, reason: `unsupported timeSeries type '${type}'` };
-}
-
-function evalTimeSeriesFromDefObject(ts: DefObject, time: number): TimeSeriesEvalResult {
-  const type = ts.type;
-  const params = ts.params;
-  const findFlagNumber = (flag: string): number | null => {
-    const idx = params.indexOf(flag);
-    if (idx >= 0 && idx + 1 < params.length) {
-      const n = Number(params[idx + 1]);
-      return Number.isFinite(n) ? n : null;
-    }
-    return null;
-  };
-
-  if (type === "Constant") {
-    const byFlag = findFlagNumber("-factor");
-    if (byFlag !== null) return { ok: true, factor: byFlag };
-    if (params.length > 0 && typeof params[0] === "number" && Number.isFinite(params[0])) return { ok: true, factor: params[0] };
-    return { ok: true, factor: 1.0 };
-  }
-  if (type === "Linear") {
-    const byFlag = findFlagNumber("-factor");
-    const tStart = findFlagNumber("-tStart") ?? 0.0;
-    const factor = byFlag ?? (params.length > 0 && typeof params[0] === "number" && Number.isFinite(params[0]) ? params[0] : 1.0);
-    return { ok: true, factor: time < tStart - 1e-12 ? 0.0 : factor * time };
-  }
-  if (type === "Trig" || type === "Sine") {
-    if (params.length < 3) {
-      return { ok: false, reason: "Trig timeSeries has fewer than 3 positional parameters (tStart, tFinish, period)" };
-    }
-    return evalTrigSeries(
-      time,
-      asFiniteNumber(params[0]),
-      asFiniteNumber(params[1]),
-      asFiniteNumber(params[2]),
-      findFlagNumber("-factor") ?? asFiniteNumber(ts.attrs["factor"]) ?? 1.0,
-      findFlagNumber("-shift") ?? asFiniteNumber(ts.attrs["shift"]) ?? 0.0,
-      findFlagNumber("-zeroShift") ?? asFiniteNumber(ts.attrs["zero_shift"] ?? ts.attrs["zeroShift"]) ?? 0.0,
-    );
-  }
-  if (type === "Path") {
-    if ((params.includes("-filePath") || params.includes("-fileTime")) && !flattenTableNumbers(ts.tables["values"])) {
-      return { ok: false, reason: "Path timeSeries uses external -filePath/-fileTime without archived table values" };
-    }
-    const readNumberRunAfterFlag = (flag: string): number[] | null => {
-      const idx = params.indexOf(flag);
-      if (idx < 0) return null;
-      const out: number[] = [];
-      for (let i = idx + 1; i < params.length; i++) {
-        const tok = params[i]!;
-        if (typeof tok === "string" && tok.startsWith("-") && Number.isNaN(Number(tok))) break;
-        const v = Number(tok);
-        if (!Number.isFinite(v)) break;
-        out.push(v);
-      }
-      return out.length > 0 ? out : null;
-    };
-    const values = flattenTableNumbers(ts.tables["values"]) ?? asFiniteNumberArray(ts.attrs["values"]) ?? readNumberRunAfterFlag("-values");
-    if (!values || values.length === 0) return { ok: false, reason: "Path timeSeries has no inline or archived values" };
-    const explicitTime = flattenTableNumbers(ts.tables["time"]) ?? asFiniteNumberArray(ts.attrs["time"]) ?? readNumberRunAfterFlag("-time");
-    const dt = findFlagNumber("-dt") ?? asFiniteNumber(ts.attrs["dt"]);
-    const factor = findFlagNumber("-factor") ?? asFiniteNumber(ts.attrs["factor"]) ?? 1.0;
-    const startTime = findFlagNumber("-startTime") ?? asFiniteNumber(ts.attrs["start_time"] ?? ts.attrs["startTime"]) ?? 0.0;
-    const useLast = params.includes("-useLast") || ts.attrs["use_last"] === 1 || ts.attrs["use_last"] === "true";
-    const prependZero = params.includes("-prependZero") || ts.attrs["prepend_zero"] === 1 || ts.attrs["prepend_zero"] === "true";
-
-    if (explicitTime !== null) {
-      if (prependZero) return { ok: false, reason: "Path timeSeries cannot combine -prependZero with an explicit -time vector" };
-      if (explicitTime.length !== values.length) {
-        return { ok: false, reason: `Path timeSeries time (${explicitTime.length}) and values (${values.length}) lengths differ` };
-      }
-      return interpolatePathSeries(time, explicitTime, values, factor, useLast);
-    }
-    if (dt === null || !(dt > 0)) {
-      return { ok: false, reason: `Path timeSeries requires a positive -dt or explicit -time vector, got dt=${String(dt)}` };
-    }
-    const knotsV = prependZero ? [0.0, ...values] : [...values];
-    const knotsT = knotsV.map((_, i) => startTime + i * dt);
-    return interpolatePathSeries(time, knotsT, knotsV, factor, useLast);
-  }
-  return { ok: false, reason: `unsupported timeSeries type '${type}'` };
-}
+// -- 2. Time-series factor `\lambda(t)`: state/timeSeries.ts (VR1-a #3160) ---
 
 function findDeclRecordByTag(defs: Definitions | null | undefined, kind: string, tag: number | null): DeclRecord | null {
   if (!defs?.decls || tag === null) return null;
   const run = runOfTag(defs.decls.tags, kind, tag);
   return run ? (defs.decls.records[run.decl] ?? null) : null;
-}
-
-const PRIMITIVE_TIME_SERIES_TYPES: ReadonlySet<string> = new Set(["Constant", "Linear", "Trig", "Sine", "Path"]);
-
-/** Evaluate an OpenSees `timeSeries` at pseudo-time / step time `time`. */
-export function evaluateTimeSeriesFactor(
-  ts: DefObject | DeclParams,
-  time: number,
-  defs?: Definitions | null,
-): TimeSeriesEvalResult {
-  if (!Number.isFinite(time)) return { ok: false, reason: `step time is non-finite (${String(time)})` };
-  if ("groupName" in ts) {
-    const declRec = findDeclRecordByTag(defs, "timeSeries", ts.tag);
-    const declParams = declRec?.params[0];
-    if (declParams) {
-      const fromDecl = evalTimeSeriesFromDeclParams(declParams, ts.tables, time);
-      if (fromDecl.ok || PRIMITIVE_TIME_SERIES_TYPES.has(declParams.type)) return fromDecl;
-    }
-    return evalTimeSeriesFromDefObject(ts, time);
-  }
-  return evalTimeSeriesFromDeclParams(ts, undefined, time);
 }
 
 // -- 3. Exact analytical integration & zero-shear root finding ----------------
@@ -1199,55 +934,6 @@ export function resolveElementBeamIntegrationType(
   return null;
 }
 
-function resolvePatternFactor(pattern: DefObject, defs: Definitions | null | undefined): number {
-  const declRec = findDeclRecordByTag(defs, "pattern", pattern.tag);
-  const p = declRec?.params[0]?.params;
-  if (p && typeof p["factor"] === "number" && Number.isFinite(p["factor"])) return p["factor"];
-  const idx = pattern.params.indexOf("-factor");
-  if (idx >= 0 && idx + 1 < pattern.params.length) {
-    const v = Number(pattern.params[idx + 1]);
-    if (Number.isFinite(v)) return v;
-  }
-  if (typeof pattern.attrs["factor"] === "number" && Number.isFinite(pattern.attrs["factor"])) {
-    return pattern.attrs["factor"];
-  }
-  return 1.0;
-}
-
-function resolvePatternTimeSeries(
-  pattern: DefObject,
-  defs: Definitions,
-): { ok: true; series: DefObject | DeclParams } | { ok: false; reason: string } {
-  const seriesRef = pattern.attrs["series_ref"];
-  if (typeof seriesRef === "string" && seriesRef !== "") {
-    const byPath = defs.timeSeries.find((ts) => ts.path === seriesRef);
-    if (byPath) return { ok: true, series: byPath };
-  }
-  const declRec = findDeclRecordByTag(defs, "pattern", pattern.tag);
-  const seriesVal: DeclValue | undefined =
-    declRec?.params[0]?.params["series"] ?? declRec?.params[0]?.params["time_series"];
-  if (typeof seriesVal === "object" && seriesVal !== null && !Array.isArray(seriesVal) && typeof seriesVal["$decl"] === "string") {
-    const key = seriesVal["$decl"];
-    const tsDecl = defs.decls?.records.find((r) => r.key === key);
-    if (tsDecl) {
-      const tagRun = defs.decls?.tags.find((t) => t.kind === "timeSeries" && t.decl === tsDecl.row);
-      if (tagRun) {
-        const byTag = defs.timeSeries.find((ts) => ts.tag !== null && ts.tag >= tagRun.first && ts.tag < tagRun.first + tagRun.count);
-        if (byTag) return { ok: true, series: byTag };
-      }
-      if (tsDecl.params[0]) return { ok: true, series: tsDecl.params[0] };
-    }
-  }
-  if (pattern.params.length > 0 && typeof pattern.params[0] === "number" && Number.isInteger(pattern.params[0])) {
-    const tsTag = pattern.params[0];
-    const byTag = defs.timeSeries.find((ts) => ts.tag === tsTag);
-    if (byTag) return { ok: true, series: byTag };
-    const tsDecl = findDeclRecordByTag(defs, "timeSeries", tsTag);
-    if (tsDecl?.params[0]) return { ok: true, series: tsDecl.params[0] };
-  }
-  return { ok: false, reason: `pattern '${pattern.groupName}' (tag ${String(pattern.tag)}) has no resolvable timeSeries` };
-}
-
 export type ResolvedStageSpanLoads =
   | {
       readonly ok: true;
@@ -1294,16 +980,10 @@ export function resolveStageSpanLoads(opts: ResolveStageSpanLoadsOptions): Resol
   let activeAnalysis: AnalysisDef | null = defs.analysis;
   const activePatterns: DefObject[] = [...defs.patterns];
 
+  // The emitted command token: what OpenSees ran (state/timeSeries.ts).
   const isConstantPatternTimeSeries = (pat: DefObject): boolean => {
-    const tsRes = resolvePatternTimeSeries(pat, defs);
-    if (!tsRes.ok) return false;
-    if ("groupName" in tsRes.series) {
-      const declRec = findDeclRecordByTag(defs, "timeSeries", tsRes.series.tag);
-      const declType = declRec?.params[0]?.type;
-      if (declType) return declType === "Constant";
-      return tsRes.series.type === "Constant";
-    }
-    return tsRes.series.type === "Constant";
+    const tsRes = resolvePatternSeries(defs, pat);
+    return tsRes.ok && tsRes.series.type === "Constant";
   };
 
   if (defs.stages.length > 0) {
@@ -1408,16 +1088,10 @@ export function resolveStageSpanLoads(opts: ResolveStageSpanLoadsOptions): Resol
     if (pat.type !== "Plain") {
       return { ok: false, reason: `pattern '${pat.groupName}' with element_loads has type '${pat.type}' (requires 'Plain')` };
     }
-    const tsRes = resolvePatternTimeSeries(pat, defs);
-    if (!tsRes.ok) return tsRes;
-    const factorRes = evaluateTimeSeriesFactor(tsRes.series, opts.time, defs);
-    if (!factorRes.ok) {
-      return {
-        ok: false,
-        reason: `pattern '${pat.groupName}' timeSeries cannot be evaluated at t=${opts.time}: ${factorRes.reason}`,
-      };
-    }
-    const totalFactor = factorRes.factor * resolvePatternFactor(pat, defs);
+    // series(t) * the pattern's -fact, once (state/timeSeries.ts).
+    const factorRes = evaluatePatternFactor(defs, pat, opts.time);
+    if (!factorRes.ok) return factorRes;
+    const totalFactor = factorRes.factor;
 
     for (const row of rows) {
       const parsed = parseEleLoadRow(row, ndm);
