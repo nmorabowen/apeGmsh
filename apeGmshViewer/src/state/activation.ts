@@ -26,8 +26,15 @@
 // that a viewer convention, not a stored reference, so anything but one
 // exact match is a typed state that draws every element and says why.
 // Pure: tested in Node (test/results/activation.test.ts).
+//
+// VR1-c (#3162): the one place a stage is matched by name (`stageByName`, for
+// /sequence and /opensees/stages alike), and the one `activationNow` /
+// `inactiveElements` the viewport, the panels (through selectors.ts, which
+// re-exports them) and the loads overlay (state/loads.ts, which cannot import
+// selectors.ts) all read.
 
-import type { Definitions, SequenceZone, StageElements } from "./types.ts";
+import { pairResults, type ResultsPairing } from "./results.ts";
+import type { Definitions, SequenceZone, StageElements, State } from "./types.ts";
 
 export type Activation =
   /** a unique name match: the tags of the elements that do not exist at that stage */
@@ -43,7 +50,7 @@ export type Activation =
   /**
    * the results pair with this model by fem_hash only: the mesh matches, the
    * OpenSees program is not proven to be the one that ran, so no `/sequence`
-   * stage is joined to them (selectors.activationNow decides it)
+   * stage is joined to them (activationNow, below, decides it)
    */
   | { state: "unbound"; reason: string };
 
@@ -60,6 +67,37 @@ function columns(t: { columns: string[] }, want: readonly string[], where: strin
   const at = want.map((c) => t.columns.indexOf(c));
   const missing = want.filter((_, i) => at[i] === -1);
   return missing.length ? `${where} has no ${missing.map((c) => `'${c}'`).join(", ")} column` : at;
+}
+
+/** A stage name looked up in a list of stage names: one exact match, or why there is none. */
+export type StageMatch =
+  | { state: "match"; at: number }
+  /** the name is empty: it never pairs, not even with an unnamed first stage */
+  | { state: "unnamed"; reason: string }
+  | { state: "none"; reason: string }
+  /** two or more stages carry the name: it pairs with none of them, never the first */
+  | { state: "ambiguous"; reason: string };
+
+/**
+ * The one stage-by-name rule (VR1-c #3162): `name` pairs with the stage of
+ * `names` that carries exactly that name, and with nothing when no stage or
+ * more than one does, or when it is empty. Activation (/sequence), the loads
+ * overlay and the span loads (/opensees/stages) all match through it, so a
+ * name that appears twice is refused the same way in all three. `zone` names
+ * the list in the reason (`/sequence`, `/opensees`).
+ */
+export function stageByName(names: readonly unknown[], name: string, zone: string): StageMatch {
+  if (name === "") {
+    return { state: "unnamed", reason: `the results stage has no name, so it pairs with no ${zone} stage (never with the first one)` };
+  }
+  const hits = names.flatMap((n, i) => (n === name ? [i] : []));
+  if (hits.length === 0) {
+    return { state: "none", reason: `no ${zone} stage is named ${JSON.stringify(name)}, so the results stage pairs with none` };
+  }
+  if (hits.length > 1) {
+    return { state: "ambiguous", reason: `${hits.length} ${zone} stages are named ${JSON.stringify(name)} (rows ${hits.join(", ")}), so the results stage pairs with none of them` };
+  }
+  return { state: "match", at: hits[0]! };
 }
 
 /**
@@ -84,20 +122,13 @@ export function activationOf(
   const staged = seq.attrs["staged"];
   if (staged === 0 || seq.stages.rows.length === 0) return { state: "unstaged" };
   if (staged !== 1) return { state: "absent", reason: `stage activation is not applied: /sequence@staged is ${JSON.stringify(staged)}, not 0 or 1` };
-  if (name === "") {
-    return { state: "ambiguous", reason: "the results stage has no name, so it pairs with no /sequence stage (never with the first one)" };
-  }
   const sc = columns(seq.stages, ["order", "name"], "/sequence/stages");
   if (typeof sc === "string") return { state: "absent", reason: `stage activation is not applied: ${sc}` };
   const [oc, nc] = sc as [number, number];
-  const hits = seq.stages.rows.flatMap((r, i) => (r[nc] === name ? [i] : []));
-  if (hits.length === 0) {
-    return { state: "absent", reason: `no /sequence stage is named ${JSON.stringify(name)}, so the results stage pairs with none` };
-  }
-  if (hits.length > 1) {
-    return { state: "ambiguous", reason: `${hits.length} /sequence stages are named ${JSON.stringify(name)} (rows ${hits.join(", ")}), so the results stage pairs with none of them` };
-  }
-  const row = hits[0]!;
+  const hit = stageByName(seq.stages.rows.map((r) => r[nc]), name, "/sequence");
+  if (hit.state === "none") return { state: "absent", reason: hit.reason };
+  if (hit.state !== "match") return { state: "ambiguous", reason: hit.reason };
+  const row = hit.at;
   const order = seq.stages.rows[row]![oc];
   if (typeof order !== "number" || !Number.isInteger(order)) {
     return { state: "absent", reason: `stage activation is not applied: /sequence/stages order[${row}] is ${JSON.stringify(order)}, not an integer` };
@@ -171,4 +202,160 @@ export function activationNotice(a: Activation, resultsStage: string): string | 
       throw new Error(`activationNotice: unknown activation ${JSON.stringify(unknown)}`);
     }
   }
+}
+
+// -- the stage on screen (VR1-c #3162: moved from selectors.ts and loads.ts) ----
+
+/** Whether the read results file pairs with the loaded model by content (state/results.ts). */
+export function resultsPairing(s: State): ResultsPairing {
+  const m = s.artifacts.model;
+  const ops = m?.zones["opensees"];
+  const zone = ops?.status === "ready";
+  // No decls group in a ready opensees zone reads as "absent" (h5-schema.md): the joins are not recorded.
+  const programDecl = zone ? (s.definitions?.decls ? (s.definitions.decls.programDecl ?? "absent") : "absent") : null;
+  const program = zone ? (s.definitions?.program ?? null) : null;
+  return pairResults(m?.status === "ready" ? { lineage: s.lineage, openseesVersion: zone ? ops.version : null, programDecl, program } : null, s.results);
+}
+
+let activationMemo: { key: readonly unknown[]; value: { activation: Activation; stageName: string } | null } | null = null;
+
+/**
+ * The stage activation of the stage on screen, or null when there is none.
+ *
+ * On a results phase it is the results stage's, matched to `/sequence` by its
+ * program name; results paired by fem_hash only are `unbound` (never joined
+ * to a `/sequence` stage name), and hide nothing.
+ *
+ * Off the results phases the viewport draws every element, so the default is
+ * null. `selected` is the loads overlay's variant (state/loads.ts): it also
+ * reads the `/sequence` stage of a stage phase, else the one picked in the
+ * stage list (`State.stage`), by that row's name through the same matcher.
+ */
+export function activationNow(s: State, selected = false): { activation: Activation; stageName: string } | null {
+  const at = s.phase.at;
+  let matchName: string;
+  let stageName: string;
+  let byFem = false;
+  if (at?.kind === "results") {
+    const st = s.results?.stages[at.stage];
+    if (!st) return null;
+    // A fem_hash pairing proves the mesh, not the program: joining /sequence
+    // stage names to these results would be a guess, so it is not made.
+    const p = resultsPairing(s);
+    byFem = p.state === "paired" && p.by === "fem_hash";
+    // W4d #2843: matched by the program name; `stageName` is the label shown (a display name may differ).
+    matchName = st.programName;
+    stageName = st.name;
+  } else {
+    if (!selected) return null;
+    const row = at?.kind === "stage" ? at.index : s.stage;
+    if (row === null || s.sequence.status !== "ready") return null;
+    const nc = s.sequence.stages.columns.indexOf("name");
+    const r = s.sequence.stages.rows[row];
+    if (nc < 0 || !r) return null;
+    matchName = stageName = String(r[nc] ?? "");
+  }
+  const key = [s.sequence, s.stageElements, s.definitions, matchName, stageName, byFem];
+  if (activationMemo && activationMemo.key.every((k, i) => k === key[i])) return activationMemo.value;
+  // An unstaged model has no activation to bind, so its pairing does not matter (#1754).
+  const own = activationOf(s.sequence, s.stageElements, s.definitions, matchName);
+  const activation: Activation =
+    byFem && own.state !== "unstaged"
+      ? {
+          state: "unbound",
+          reason: "the results pair with this model by fem_hash only (the mesh matches; they carry no model_hash), so they are not tied to this model's /sequence program",
+        }
+      : own;
+  const value = { activation, stageName };
+  activationMemo = { key, value };
+  return value;
+}
+
+let inactiveMemo: { key: readonly unknown[]; value: { mask: Uint8Array; hidden: number; inactive: number } } | null = null;
+
+/**
+ * The elements a `filtered` activation hides, as a mask over `mesh.elements`
+ * (1 = not drawn); `hidden` counts the drawn elements it masks and
+ * `inactive` the elements the stage does not have (a solid's interior
+ * elements draw no face, so `hidden` can be the smaller). Null when the
+ * phase shown has no `filtered` activation. The viewport draws through
+ * renderer/visible.ts with it, the one visibility path; `selected` is
+ * `activationNow`'s loads-overlay variant.
+ */
+export function inactiveElements(s: State, selected = false): { mask: Uint8Array; hidden: number; inactive: number } | null {
+  const a = activationNow(s, selected);
+  if (!a || a.activation.state !== "filtered" || !s.mesh) return null;
+  const key = [a.activation, s.mesh, s.decls];
+  if (inactiveMemo && inactiveMemo.key.every((k, i) => k === key[i])) return inactiveMemo.value;
+  const tags = a.activation.inactiveTags;
+  const mask = new Uint8Array(s.mesh.elements.length);
+  s.mesh.elements.forEach((p, i) => {
+    for (const m of s.decls[p]?.element?.metas ?? []) if (tags.has(m.tag)) mask[i] = 1;
+  });
+  const value = { mask, hidden: mask.reduce((n, v) => n + v, 0), inactive: tags.size };
+  inactiveMemo = { key, value };
+  return value;
+}
+
+/**
+ * The inactive mask read over `count` elements. A mask of any other length
+ * is refused (a RangeError naming both lengths), never clipped or padded: an
+ * element past its end would be drawn as if it existed.
+ */
+export function inactiveMaskOver(inactive: { mask: Uint8Array } | null, count: number): Uint8Array | null {
+  if (!inactive) return null;
+  if (inactive.mask.length !== count) {
+    throw new RangeError(`stage activation mask covers ${inactive.mask.length} elements and the mesh has ${count}: refused, not clipped`);
+  }
+  return inactive.mask;
+}
+
+/**
+ * The `/opensees` stage whose patterns the loads overlay draws (its `index`,
+ * or null for the global patterns), its label, and the results time. A
+ * results stage is matched by its program name through `stageByName`, first
+ * against /opensees/stages, then /sequence/stages; a name that list carries
+ * twice pairs with no stage, and the label says why.
+ */
+export function resolveActiveStage(s: State): { index: number | null; label: string; time: number | null } {
+  const at = s.phase.at;
+  if (at?.kind === "results" && s.results) {
+    const resSt = s.results.stages[at.stage];
+    const time = resSt && resSt.kind !== "mode" && resSt.time[at.step] !== undefined ? resSt.time[at.step]! : null;
+    let refused: string | null = null;
+    // W4d #2843: matched by the program name; the label shows the stage's own (display) name.
+    if (resSt && resSt.programName) {
+      const defs = s.definitions?.stages ?? [];
+      const d = stageByName(defs.map((st) => st.name), resSt.programName, "/opensees");
+      if (d.state === "match") {
+        const defMatch = defs[d.at]!;
+        return { index: defMatch.index, label: `stage ${defMatch.index} · ${resSt.name || defMatch.name}`, time };
+      }
+      if (d.state === "ambiguous") refused = d.reason;
+      else if (s.sequence.status === "ready") {
+        const nameCol = s.sequence.stages.columns.indexOf("name");
+        const orderCol = s.sequence.stages.columns.indexOf("order");
+        if (nameCol >= 0) {
+          const q = stageByName(s.sequence.stages.rows.map((r) => String(r[nameCol] ?? "")), resSt.programName, "/sequence");
+          if (q.state === "match") {
+            const ordCell = orderCol >= 0 ? s.sequence.stages.rows[q.at]![orderCol] : undefined;
+            const ord = typeof ordCell === "number" ? ordCell : q.at;
+            return { index: ord, label: `stage ${ord} · ${resSt.name || resSt.programName}`, time };
+          }
+          if (q.state === "ambiguous") refused = q.reason;
+        }
+      }
+      if (refused !== null) return { index: null, label: `results · ${resSt.name || resSt.id} (refused: ${refused})`, time };
+    }
+    if (s.stage !== null) {
+      return { index: s.stage, label: `stage ${s.stage}`, time };
+    }
+    return { index: null, label: resSt ? `results · ${resSt.name || resSt.id}` : "global patterns", time };
+  }
+  if (s.stage !== null) {
+    const defSt = s.definitions?.stages.find((st) => st.index === s.stage);
+    const label = defSt ? `stage ${defSt.index} · ${defSt.name}` : `stage ${s.stage}`;
+    return { index: s.stage, label, time: null };
+  }
+  return { index: null, label: "global patterns", time: null };
 }
