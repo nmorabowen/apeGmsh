@@ -4,11 +4,11 @@
   "files": {
     "src/reader/ladruno.ts": 2744,
     "src/state/loads.ts": 2591,
-    "src/state/selectors.ts": 2286,
+    "src/state/selectors.ts": 2294,
     "src/effects.ts": 2118,
     "src/renderer/viewport.ts": 2188,
     "src/state/lineDiagram.ts": 2104,
-    "src/state/spotlight.ts": 2082,
+    "src/state/spotlight.ts": 2083,
     "src/reader/read.ts": 2070
   }
 }

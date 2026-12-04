@@ -65,6 +65,8 @@ export const BASE_EVENTS: readonly Event[] = [
   { type: "setColourBy", by: "group" },
   { type: "setContourRange", range: "history" },
   { type: "setContourCmap", cmap: "jet" },
+  // apegmsh-view/1 has no levels key: a shot draws the continuous ramp, whatever the human banded (ADR 0128 INV-2).
+  { type: "setContourLevels", levels: 0 },
   { type: "setContourGauss", mode: "cell" },
   { type: "setLineDiagram", on: false },
   // A plane's gizmo is a handle for the hand; a still shows the cut, not the handle.
