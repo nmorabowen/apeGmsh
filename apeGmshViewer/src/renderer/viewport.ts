@@ -19,7 +19,7 @@ import type { BlobStore } from "../state/blobs.ts";
 import type { DisplacementData } from "../effects.ts";
 import type { LadrunoLineStationStep } from "../reader/ladruno.ts";
 import { contourView, geometryPairing, gizmoPlanes, legendEntryColour, selectedElementsOf } from "../state/selectors.ts";
-import { colormapTexture, NO_DATA_U, rampUv } from "./colormapTexture.ts";
+import { colormapTexture, NO_DATA_U, rampUv, setLineRamp } from "./colormapTexture.ts";
 import { combinationColours, contourColours, contourShownKey, differenceColours, elementColours, noDataShades, toLinear, userResultColours, type CombinationColumnOf, type ContourShades, type StepValues } from "./contour.ts";
 import { CapLayer, releaseAware } from "./caps.ts";
 import { SectionClip, sliderBox } from "./clip.ts";
@@ -1375,17 +1375,18 @@ export class Viewport {
     return out;
   }
 
-  private subsetLineColours(info: MeshInfo, drawnLineMap: Int32Array, subLineMap: Int32Array, lineColours: Float32Array): Float32Array {
-    if (subLineMap.length === drawnLineMap.length) return lineColours;
+  /** The drawn segments' (start, end) ramp coordinates (`lineU`) on the plain lines only (`subLineMap`: no extruded ones). */
+  private subsetLineU(info: MeshInfo, drawnLineMap: Int32Array, subLineMap: Int32Array, lineU: Float32Array): Float32Array {
+    if (subLineMap.length === drawnLineMap.length) return lineU;
     const nSegs = info.linePositions.shape[0]!;
     const segToDrawn = new Int32Array(nSegs).fill(-1);
     drawnLineMap.forEach((seg, d) => {
       segToDrawn[seg] = d;
     });
-    const out = new Float32Array(subLineMap.length * 6);
+    const out = new Float32Array(subLineMap.length * 2).fill(NO_DATA_U);
     for (let i = 0; i < subLineMap.length; i++) {
       const d = segToDrawn[subLineMap[i]!]!;
-      if (d >= 0) out.set(lineColours.subarray(6 * d, 6 * d + 6), 6 * i);
+      if (d >= 0) out.set(lineU.subarray(2 * d, 2 * d + 2), 2 * i);
     }
     return out;
   }
@@ -1403,12 +1404,8 @@ export class Viewport {
     if (this.faces) this.setRamp(this.faces, c.triU, c);
     if (this.shellSlab && this.slabTopo) this.setRamp(this.shellSlab, slabAttribute(this.slabTopo, c.triU, 1), c);
     if (this.frameFaces && this.frameTriMap) this.setRamp(this.frameFaces, this.frameTriContourU(info, this.drawn.lineMap, c.lineU, this.frameTriMap), c);
-    if (this.lines) {
-      // LineSegmentsGeometry keeps the colours as one interleaved buffer, 6 floats per segment (start rgb, end rgb).
-      const attr = this.lines.geometry.getAttribute("instanceColorStart") as THREE.InterleavedBufferAttribute;
-      (attr.data.array as Float32Array).set(this.subsetLineColours(info, this.drawn.lineMap, this.drawnLineMap ?? this.drawn.lineMap, c.line));
-      attr.data.needsUpdate = true;
-    }
+    // #3195: the plain lines too, from (start, end) ramp coordinates per segment.
+    if (this.lines) setLineRamp(this.lines, this.subsetLineU(info, this.drawn.lineMap, this.drawnLineMap ?? this.drawn.lineMap, c.lineU), c.cmap);
     this.contourApplied = c.key;
     this.requestRender();
   }
@@ -1779,10 +1776,8 @@ export class Viewport {
     const lineSrc = s.visibility.showOffsets && full.clearLine ? full.clearLine : full.line;
     const line = gatherInto(lineSrc, drawnLineMap, 6);
     if (line.length) {
-      const lineCol = cc
-        ? this.subsetLineColours(info, drawn.lineMap, drawnLineMap, cc.line)
-        : this.colours(source.legend, source.line, drawnLineMap, 2);
-      this.lines = this.makeLines(line, lineCol, 3);
+      this.lines = this.makeLines(line, cc ? null : this.colours(source.legend, source.line, drawnLineMap, 2), 3);
+      if (cc) setLineRamp(this.lines, this.subsetLineU(info, drawn.lineMap, drawnLineMap, cc.lineU), cc.cmap);
       this.content.add(this.lines);
     }
 
