@@ -38,7 +38,7 @@
 // Browser-safe: no Node import, and no import of reader/ladruno.ts (it imports this).
 
 import type { UnitSystemId } from "../state/types.ts";
-import { UNIT_SYSTEMS } from "../state/units.ts";
+import { UNIT_SYSTEMS } from "../schema/units.ts";
 import { H5ReadError, readRows, type H5ReadModule, type H5RowsDataset } from "./h5open.ts";
 
 /** HDF5 type classes, as h5wasm reports `metadata.type`. */
