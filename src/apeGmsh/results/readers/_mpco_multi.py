@@ -25,7 +25,9 @@ that wraps N :class:`MPCOReader` instances and implements the same
 - **Slab reads** — node reads merge by ID, keeping the first copy of
   kinematics and summing the copies of reactions and unbalanced loads
   (see :func:`_merge_node_slabs`); element/gauss/line-station/
-  fiber/layer reads concatenate along the spatial axis.
+  fiber/layer/spring reads concatenate along the spatial axis, then
+  sort by element id (see :func:`_id_order`), so a stitched read is in
+  the serial read's order rather than grouped by rank.
 
 Per the existing protocol, ``partitions(stage_id)`` returns one
 ``"partition_<i>"`` per wrapped reader. Callers that want
@@ -503,6 +505,10 @@ def _merge_node_slabs(
 ) -> NodeSlab:
     """Union node IDs across partitions, one column per unique ID.
 
+    The columns come back in ascending node-id order (``np.unique``),
+    the order a serial file lists its nodes in; never grouped by rank,
+    and never in the order of a requested ``node_ids=`` list.
+
     A node on a partition interface is in several partitions.
     ``reduction`` says how its copies combine (Ladruno schema §7.1):
 
@@ -600,6 +606,31 @@ def _refuse_element_in_two_partitions(
     )
 
 
+def _id_order(ids: ndarray) -> Optional[ndarray]:
+    """The stable permutation that puts the stitched rows in ascending
+    element-id order, or ``None`` when they already are.
+
+    The stitch reads each partition in turn, so its raw concatenation is
+    grouped by rank: rank 0's elements, then rank 1's, whatever ids each
+    rank holds. A serial (single-file) read returns the file's order,
+    which the recorders write ascending by element id within each bucket,
+    and the readers never reorder to the order of a requested ``ids=``
+    list. Sorting the stitch by element id makes a partitioned read
+    return what the serial read of the same model returns (exactly so
+    when the token has one bucket, or its buckets hold ascending,
+    non-interleaved id ranges, the common case), instead of an order
+    that depends on how the partitioner dealt out the elements.
+
+    The sort is stable, so the several rows one element owns (Gauss
+    points, stations, fibers, layers) keep their order; each element
+    lives on one rank, so its rows stay contiguous.
+    """
+    ids = np.asarray(ids)
+    if ids.size < 2 or bool((ids[1:] >= ids[:-1]).all()):
+        return None
+    return np.argsort(ids, kind="stable")
+
+
 def _concat_element_slabs(
     slabs: list[ElementSlab], component: str, sources: Sequence[str],
 ) -> ElementSlab:
@@ -619,11 +650,14 @@ def _concat_element_slabs(
             element_ids=np.array([], dtype=np.int64),
             time=time,
         )
+    values = np.concatenate([s.values for s in nonempty], axis=1)
+    element_ids = np.concatenate([s.element_ids for s in nonempty])
+    order = _id_order(element_ids)
+    if order is not None:
+        values, element_ids = values[:, order], element_ids[order]
     return ElementSlab(
-        component=component,
-        values=np.concatenate([s.values for s in nonempty], axis=1),
-        element_ids=np.concatenate([s.element_ids for s in nonempty]),
-        time=time,
+        component=component, values=values,
+        element_ids=element_ids, time=time,
     )
 
 
@@ -657,13 +691,20 @@ def _concat_line_station_slabs(
             else:
                 parts.append(np.full((s.element_index.size, 4), np.nan))
         quats = np.concatenate(parts, axis=0)
+    values = np.concatenate([s.values for s in nonempty], axis=1)
+    element_index = np.concatenate([s.element_index for s in nonempty])
+    station = np.concatenate([s.station_natural_coord for s in nonempty])
+    order = _id_order(element_index)
+    if order is not None:
+        values, element_index = values[:, order], element_index[order]
+        station = station[order]
+        if quats is not None:
+            quats = quats[order]
     return LineStationSlab(
         component=component,
-        values=np.concatenate([s.values for s in nonempty], axis=1),
-        element_index=np.concatenate([s.element_index for s in nonempty]),
-        station_natural_coord=np.concatenate(
-            [s.station_natural_coord for s in nonempty],
-        ),
+        values=values,
+        element_index=element_index,
+        station_natural_coord=station,
         time=time,
         local_axes_quaternion=quats,
     )
@@ -716,11 +757,18 @@ def _concat_gauss_slabs(
         else np.full((s.natural_coords.shape[0], max_dim), np.nan)
         for s in nonempty
     ]
+    values = np.concatenate([s.values for s in nonempty], axis=1)
+    element_index = np.concatenate([s.element_index for s in nonempty])
+    natural = np.concatenate(coords, axis=0)
+    order = _id_order(element_index)
+    if order is not None:
+        values, element_index = values[:, order], element_index[order]
+        natural = natural[order]
     return GaussSlab(
         component=component,
-        values=np.concatenate([s.values for s in nonempty], axis=1),
-        element_index=np.concatenate([s.element_index for s in nonempty]),
-        natural_coords=np.concatenate(coords, axis=0),
+        values=values,
+        element_index=element_index,
+        natural_coords=natural,
         local_axes_quaternion=None,
         time=time,
     )
@@ -758,15 +806,23 @@ def _concat_fiber_slabs(
         ])
     else:
         station = None
+    values = np.concatenate([s.values for s in nonempty], axis=1)
+    rows = {
+        name: np.concatenate([getattr(s, name) for s in nonempty])
+        for name in (
+            "element_index", "gp_index", "y", "z", "area", "material_tag",
+        )
+    }
+    order = _id_order(rows["element_index"])
+    if order is not None:
+        values = values[:, order]
+        rows = {name: arr[order] for name, arr in rows.items()}
+        if station is not None:
+            station = station[order]
     return FiberSlab(
         component=component,
-        values=np.concatenate([s.values for s in nonempty], axis=1),
-        element_index=np.concatenate([s.element_index for s in nonempty]),
-        gp_index=np.concatenate([s.gp_index for s in nonempty]),
-        y=np.concatenate([s.y for s in nonempty]),
-        z=np.concatenate([s.z for s in nonempty]),
-        area=np.concatenate([s.area for s in nonempty]),
-        material_tag=np.concatenate([s.material_tag for s in nonempty]),
+        values=values,
+        **rows,
         time=time,
         station_natural_coord=station,
     )
@@ -793,17 +849,22 @@ def _concat_layer_slabs(
             local_axes_quaternion=np.zeros((0, 4), dtype=np.float64),
             time=time,
         )
+    values = np.concatenate([s.values for s in nonempty], axis=1)
+    rows = {
+        name: np.concatenate([getattr(s, name) for s in nonempty], axis=0)
+        for name in (
+            "element_index", "gp_index", "layer_index", "sub_gp_index",
+            "thickness", "local_axes_quaternion",
+        )
+    }
+    order = _id_order(rows["element_index"])
+    if order is not None:
+        values = values[:, order]
+        rows = {name: arr[order] for name, arr in rows.items()}
     return LayerSlab(
         component=component,
-        values=np.concatenate([s.values for s in nonempty], axis=1),
-        element_index=np.concatenate([s.element_index for s in nonempty]),
-        gp_index=np.concatenate([s.gp_index for s in nonempty]),
-        layer_index=np.concatenate([s.layer_index for s in nonempty]),
-        sub_gp_index=np.concatenate([s.sub_gp_index for s in nonempty]),
-        thickness=np.concatenate([s.thickness for s in nonempty]),
-        local_axes_quaternion=np.concatenate(
-            [s.local_axes_quaternion for s in nonempty], axis=0,
-        ),
+        values=values,
+        **rows,
         time=time,
     )
 
@@ -824,10 +885,15 @@ def _concat_spring_slabs(
             element_index=np.array([], dtype=np.int64),
             time=time,
         )
+    values = np.concatenate([s.values for s in nonempty], axis=1)
+    element_index = np.concatenate([s.element_index for s in nonempty])
+    order = _id_order(element_index)
+    if order is not None:
+        values, element_index = values[:, order], element_index[order]
     return SpringSlab(
         component=component,
-        values=np.concatenate([s.values for s in nonempty], axis=1),
-        element_index=np.concatenate([s.element_index for s in nonempty]),
+        values=values,
+        element_index=element_index,
         time=time,
     )
 
