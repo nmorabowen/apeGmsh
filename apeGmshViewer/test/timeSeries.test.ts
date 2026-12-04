@@ -183,8 +183,9 @@ test("a pattern with no series, or an unknown series tag, is refused, never a si
   refused(resolvePatternSeries(defs, pattern("Plain", 1, [])), /names no timeSeries/);
   refused(resolvePatternSeries(defs, pattern("Plain", 1, [7])), /timeSeries tag 7, which is not in/);
   refused(resolvePatternSeries(defs, pattern("Plain", 1, [1], { series_ref: "/opensees/time_series/Path_9" })), /names no \/opensees\/time_series member/);
-  refused(resolvePatternSeries(defs, pattern("Plain", 1, [7], { series_ref: lin.path })), /args name timeSeries tag 7/);
-  // By the writer's series_ref (_h5_write_model.py:659-680), else by the tag in the args.
+  refused(resolvePatternSeries(defs, pattern("Plain", 1, [1], { series_ref: 3 })), /not a path/);
+  // By the writer's series_ref, which it resolves from the args (_h5_write_model.py:659-680), else by the tag in the args.
+  assert.equal((resolvePatternSeries(defs, pattern("Plain", 1, [7], { series_ref: lin.path })) as { series: DefObject }).series, lin);
   assert.equal((resolvePatternSeries(defs, pattern("Plain", 1, [1], { series_ref: lin.path })) as { series: DefObject }).series, lin);
   assert.equal((resolvePatternSeries(defs, pattern("Plain", 1, [1])) as { series: DefObject }).series, lin);
   assert.equal((resolvePatternSeries(defs, pattern("UniformExcitation", 2, [1, "-accel", 1])) as { series: DefObject }).series, lin);

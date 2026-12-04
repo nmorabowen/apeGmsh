@@ -1140,9 +1140,14 @@ test("VR1-a #3160: span loads take λ(t) from state/timeSeries.ts, series(t) × 
   const res = resolveStageSpanLoads({ definitions: makeSyntheticBeamSetup({ seriesParams: ["-tStart", 1] }).definitions, ndm: 2, time: 0.5 });
   assert.equal(res.ok, false);
   if (!res.ok) assert.match(res.reason, /pattern 'Plain_1' timeSeries cannot be evaluated at t=0.5: .*-tStart/);
-  // A pattern whose args name another series than its series_ref is refused (_h5_write_model.py:659-680).
-  const mismatch = resolveStageSpanLoads({ definitions: makeSyntheticBeamSetup({ patternParams: [7] }).definitions, ndm: 2, time: 0.5 });
-  assert.equal(mismatch.ok, false);
-  if (!mismatch.ok) assert.match(mismatch.reason, /args name timeSeries tag 7/);
+  // A pattern with no series is refused, never scaled by a silent 1 (pattern.py:328: Plain requires one).
+  const setup = makeSyntheticBeamSetup({ patternParams: [] });
+  const noSeries = resolveStageSpanLoads({
+    definitions: { ...setup.definitions, patterns: setup.definitions.patterns.map((p) => ({ ...p, attrs: {} })) },
+    ndm: 2,
+    time: 0.5,
+  });
+  assert.equal(noSeries.ok, false);
+  if (!noSeries.ok) assert.match(noSeries.reason, /pattern 'Plain_1' \(type 'Plain'\) names no timeSeries/);
 });
 

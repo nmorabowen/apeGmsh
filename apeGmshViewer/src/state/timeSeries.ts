@@ -245,24 +245,20 @@ function seriesTagOfArgs(pat: DefObject): number | null {
 
 /**
  * The `/opensees/time_series` member a pattern runs on: by the `series_ref` the
- * writer stores (`_pattern_series_ref`, _h5_write_model.py:659-680), else by
- * the tag in the pattern's args. Both present must agree. A pattern with
- * neither, or whose reference names no member, is refused: OpenSees has no
- * load pattern without a series.
+ * writer stores, which it resolves from the pattern's args
+ * (`_pattern_series_ref`, _h5_write_model.py:659-680), else by the tag in the
+ * args. A pattern with neither, or whose reference names no member, is
+ * refused: OpenSees has no load pattern without a series.
  */
 export function resolvePatternSeries(defs: Definitions, pat: DefObject): PatternSeries {
   const who = `pattern '${pat.groupName}'`;
   const ref = pat.attrs["series_ref"];
-  const argTag = seriesTagOfArgs(pat);
   if (ref !== undefined) {
     if (typeof ref !== "string" || ref === "") return refuse(`${who} has a series_ref that is not a path (${JSON.stringify(ref)})`);
     const series = defs.timeSeries.find((ts) => ts.path === ref);
-    if (!series) return refuse(`${who} has series_ref '${ref}', which names no /opensees/time_series member`);
-    if (argTag !== null && series.tag !== argTag) {
-      return refuse(`${who} has series_ref '${ref}' (tag ${String(series.tag)}) but its args name timeSeries tag ${argTag}`);
-    }
-    return { ok: true, series };
+    return series ? { ok: true, series } : refuse(`${who} has series_ref '${ref}', which names no /opensees/time_series member`);
   }
+  const argTag = seriesTagOfArgs(pat);
   if (argTag !== null) {
     const series = defs.timeSeries.find((ts) => ts.tag === argTag);
     return series ? { ok: true, series } : refuse(`${who} names timeSeries tag ${argTag}, which is not in /opensees/time_series`);
