@@ -48,7 +48,7 @@
 import { uniqueElementIds, type IdList } from "./ladrunoChecks.ts";
 import { parseVariantGroup, variantGroupsOf } from "./layerVariants.ts";
 import type { ElementIndexVerdict } from "./ladrunoElements.ts";
-import { LadrunoError, openLadruno, type LadrunoFile, type LadrunoIndex, type LadrunoLineage, type LadrunoLineStationSlab, type LadrunoLineStationStep, type LadrunoMode, type LineStationComponent } from "./ladruno.ts";
+import { LadrunoError, openLadruno, partFileOf, type LadrunoFile, type LadrunoIndex, type LadrunoLineage, type LadrunoLineStationSlab, type LadrunoLineStationStep, type LadrunoMode, type LineStationComponent } from "./ladruno.ts";
 import type { ElementIds, LayerGroupInfo, NodalInfo, ResultsH5, StageInfo } from "./results.ts";
 
 /** Arrays end to end. */
@@ -62,9 +62,6 @@ function concat(parts: readonly Float64Array[]): Float64Array {
   return out;
 }
 
-/** A partitioned run's part file name (schema "File identity", D5); the suffix in any case. */
-const PART_NAME = /^(?<stem>.+?)\.part-(?<idx>\d+)\.ladruno$/i;
-
 /** The §7.1 values a stitch combines; UNSUPPORTED is in the table, and refused. */
 export const PARTITION_REDUCTIONS = ["NONE", "SUM", "UNSUPPORTED"] as const;
 type Reduction = "NONE" | "SUM";
@@ -77,11 +74,11 @@ const splitPath = (path: string): { dir: string; base: string } => {
   return { dir: cut < 0 ? "" : path.slice(0, cut + 1), base: path.slice(cut + 1) };
 };
 
-/** The stem and index of a part file's name, or null when `path` is not one. */
+/** The stem and index of a part file's name (reader/ladruno.ts `partFileOf`, the one rule), or null when `path` is not one. */
 export function partOf(path: string): { dir: string; stem: string; index: number } | null {
   const { dir, base } = splitPath(path);
-  const m = PART_NAME.exec(base);
-  return m ? { dir, stem: m.groups!.stem!, index: Number(m.groups!.idx) } : null;
+  const m = partFileOf(base);
+  return m ? { dir, stem: m.stem, index: m.index } : null;
 }
 
 /** Every `<stem>.part-<N>.ladruno` beside `path` (the same stem), by index. `list(dir)` names the directory's files. */
@@ -90,8 +87,8 @@ export function partSiblings(path: string, list: (dir: string) => readonly strin
   if (!me) throw new LadrunoError("argument", `${path} is not a <stem>.part-<N>.ladruno file`);
   const found: { index: number; path: string }[] = [];
   for (const name of list(me.dir === "" ? "." : me.dir)) {
-    const m = PART_NAME.exec(name);
-    if (m && m.groups!.stem === me.stem) found.push({ index: Number(m.groups!.idx), path: `${me.dir}${name}` });
+    const m = partFileOf(name);
+    if (m && m.stem === me.stem) found.push({ index: m.index, path: `${me.dir}${name}` });
   }
   found.sort((a, b) => a.index - b.index);
   for (let i = 1; i < found.length; i++) {
