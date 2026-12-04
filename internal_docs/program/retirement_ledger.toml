@@ -143,16 +143,6 @@ expires = 2026-12-12
 basis = "ruling"
 source = "#1199 X4 ruling 5: X4-a landed 2026-10-13 (6e14c894), so landing date + 60 days = 2026-12-12 (coordinator amendment on #1807)"
 
-# --- Prototypes folder -----------------------------------------------------
-
-[[row]]
-id = "program-prototypes"
-kind = "prototypes"
-paths = ["internal_docs/program/prototypes/"]
-expires = 2026-11-30
-basis = "ruling"
-source = "PROGRAM.md section 11"
-
 # --- Facades and deprecated aliases ----------------------------------------
 
 [[row]]
