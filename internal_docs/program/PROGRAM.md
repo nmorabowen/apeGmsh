@@ -292,4 +292,4 @@ Ledger: chain issue #<n>; board #1203; charter internal_docs/program/PROGRAM.md.
 
 The program closes when chains A, B, C, N, X, S1–S3 and K0–K2 are done, the KPIs are on target (the close-target column of §8; maintainer, 2026-10-19), and the structural targets in §8 are met. F3 and later, K3 and K4 then continue as normal gated work. Chain V (apeGmshViewer: V0–V5 and its VA, VU and VH links) is product work, not a close criterion; it uses T's landing machinery (hub locks, review, the landing token) and continues as normal gated work (maintainer, 2026-11-10).
 
-`internal_docs/program/prototypes/` **expires on 2026-11-30**. Delete each prototype when the link that productionizes it lands; X4's retirement ledger tracks this.
+The panel prototypes folder expired on 2026-11-30 and was deleted on 2026-12-03 (maintainer). Its two unproductionized scripts, `closures.py` (S3) and `prstats2.py` (T's weekly KPIs), stay in git history for those links.
