@@ -771,6 +771,34 @@ test("VR1-a #3160: a λ(t) the evaluator refuses draws no loads and names the ca
   assert.doesNotMatch(nominal3D(seriesScaledState((p, ts) => ({ pat: { ...p, attrs: { ...p.attrs, series_ref: "/opensees/time_series/Path_99" } }, ts }), false), defBlobs).notice ?? "", /λ/);
 });
 
+test("VR1-a #3160 review: a step-load Path -time draws its arrows, and LoadPatternEntry.seriesRefusal tells a refusal from a real λ = 0", () => {
+  const nominal = nominal3D(seriesScaledState((pat, ts) => ({ pat, ts }), false), defBlobs).maxForceMag;
+  // Plain_1 re-pointed at `Path -values 0 0 1 1 -time 0 j j 1`, read at the state's step time t = 0.25.
+  const onStep = (j: number) =>
+    seriesScaledState((pat, ts) => {
+      const path: DefObject = { path: "/opensees/time_series/Path_7", groupName: "Path_7", type: "Path", tag: 7, params: ["-values", 0, 0, 1, 1, "-time", 0, j, j, 1], attrs: {}, tables: {} };
+      return { pat: { ...pat, attrs: { ...pat.attrs, series_ref: path.path } }, ts: [...ts, path] };
+    });
+  const entryOf = (s: State) => loadsSummaryOf(s).patterns.find((p) => p.id === "/opensees/patterns/Plain_1")!;
+  // Past the jump (j = 0.2): λ = 1 (path_factor and OpenSees agree), so the arrows are drawn at full size.
+  const after = onStep(0.2);
+  close(nominal3D(after, defBlobs).maxForceMag, nominal);
+  assert.deepEqual([entryOf(after).seriesFactor, entryOf(after).seriesRefusal], [1, null]);
+  // At the jump (j = 0.25): OpenSees reads the first point, λ = 0 (numpy would read 1; PathTimeSeries.cpp:375-381).
+  // A real λ = 0: no arrows, no refusal, no notice.
+  const atJump = onStep(0.25);
+  assert.equal(nominal3D(atJump, defBlobs).maxForceMag, 0);
+  assert.deepEqual([entryOf(atJump).seriesFactor, entryOf(atJump).seriesRefusal], [0, null]);
+  assert.doesNotMatch(loadsSummaryOf(atJump).notice ?? "", /λ/);
+  // A refused λ is also drawn as 0, but its entry carries the cause.
+  const refusedState = seriesScaledState((pat, ts) => ({ pat: { ...pat, attrs: { ...pat.attrs, series_ref: "/opensees/time_series/Path_99" } }, ts }));
+  const refusedEntry = entryOf(refusedState);
+  assert.equal(refusedEntry.seriesFactor, 0);
+  assert.match(refusedEntry.seriesRefusal ?? "", /Path_99/);
+  // Nominal and neutral entries are never refused.
+  assert.equal(entryOf(seriesScaledState((pat, ts) => ({ pat, ts }), false)).seriesRefusal, null);
+});
+
 test("unit awareness: loadsUnitsOf and buildLoads3D convert load magnitudes via baseUnits, and Spotlight exposes cmd:contour-units & cmd:toggle-loads on mesh", () => {
   let s = reduce(shoeState, { type: "setLoads", on: true });
   const geomRaw = nominal3D(s, shoeBlobs);

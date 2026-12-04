@@ -89,8 +89,13 @@ export interface LoadPatternEntry {
   readonly tag: number | null;
   readonly role: string | null;
   readonly synth: boolean;
-  /** Evaluated pattern factor λ(t) at current step time (1 when nominal or off results; 0 when refused, and the notice names why). */
+  /** Evaluated pattern factor λ(t) at current step time (1 when nominal or off results; 0 when refused, and `seriesRefusal` names why). */
   readonly seriesFactor: number;
+  /**
+   * Why λ(t) could not be evaluated at the step shown (state/timeSeries.ts), or `null` when it was. A
+   * refused pattern's `seriesFactor` is 0 and its loads are not drawn; this tells it from a real λ = 0.
+   */
+  readonly seriesRefusal: string | null;
   readonly seriesLabel: string | null;
   readonly active: boolean;
   readonly counts: LoadPatternCounts;
@@ -909,8 +914,6 @@ interface ResolvedPatternData {
   readonly excitationDirection: number | null;
   /** Neutral element loads not drawn, `kind -> count` (empty for OpenSees patterns). */
   readonly undrawn: ReadonlyMap<string, number>;
-  /** Why λ(t) could not be evaluated at the step shown (state/timeSeries.ts); its loads are then not drawn (`seriesFactor` 0) and the notice says so. */
-  readonly seriesRefusal: string | null;
 }
 
 /** A pattern as parsed from the model: all but its series factor, which `factorAt` gives for a time. */
@@ -920,7 +923,7 @@ interface ParsedPattern extends ResolvedPatternData {
 
 /** The notice for active patterns whose λ(t) the viewer refused at the step shown; `null` when none. */
 function seriesNotice(patterns: readonly ResolvedPatternData[]): string | null {
-  const parts = patterns.filter((p) => p.seriesRefusal !== null).map((p) => `${p.entry.title}: ${p.seriesRefusal}`);
+  const parts = patterns.filter((p) => p.entry.seriesRefusal !== null).map((p) => `${p.entry.title}: ${p.entry.seriesRefusal}`);
   return parts.length > 0 ? `Loads not drawn, λ(t) not evaluated: ${parts.join("; ")}.` : null;
 }
 
@@ -952,7 +955,7 @@ function collectResolvedPatterns(s: State): {
     const res = p.factorAt(time);
     const seriesFactor = res.ok ? res.factor : 0;
     const seriesRefusal = res.ok ? null : res.reason;
-    return seriesFactor === p.entry.seriesFactor && seriesRefusal === p.seriesRefusal ? p : { ...p, seriesRefusal, entry: { ...p.entry, seriesFactor } };
+    return seriesFactor === p.entry.seriesFactor && seriesRefusal === p.entry.seriesRefusal ? p : { ...p, entry: { ...p.entry, seriesFactor, seriesRefusal } };
   });
   return { patterns, activeStageIndex, activeStageLabel, time, units };
 }
@@ -1037,6 +1040,7 @@ function parsePatterns(s: State, activeStageIndex: number | null): readonly Pars
         role,
         synth,
         seriesFactor: 1,
+        seriesRefusal: null,
         seriesLabel,
         active,
         counts: {
@@ -1053,7 +1057,6 @@ function parsePatterns(s: State, activeStageIndex: number | null): readonly Pars
       sps,
       excitationDirection,
       undrawn,
-      seriesRefusal: null,
       factorAt,
     });
   };
@@ -1107,6 +1110,7 @@ function parsePatterns(s: State, activeStageIndex: number | null): readonly Pars
           role: null,
           synth: false,
           seriesFactor: 1,
+          seriesRefusal: null,
           seriesLabel: null,
           active,
           counts: {
@@ -1123,7 +1127,6 @@ function parsePatterns(s: State, activeStageIndex: number | null): readonly Pars
         sps,
         excitationDirection: null,
         undrawn,
-        seriesRefusal: null,
         // A neutral case carries no timeSeries: it is drawn as declared.
         factorAt: () => ({ ok: true, factor: 1 }),
       });
@@ -1142,7 +1145,7 @@ export function loadsSummaryOf(s: State): LoadsSummary {
   const resolved = collectResolvedPatterns(s);
   const { contour: c } = s;
   // A step that leaves every series factor alone leaves the summary alone, but for its time.
-  const key = [parsedMemo!.patterns, resolved.activeStageLabel, c.declaredUnits, c.sourceUnits, c.targetUnits, ...resolved.patterns.flatMap((p) => [p.entry.seriesFactor, p.seriesRefusal])];
+  const key = [parsedMemo!.patterns, resolved.activeStageLabel, c.declaredUnits, c.sourceUnits, c.targetUnits, ...resolved.patterns.flatMap((p) => [p.entry.seriesFactor, p.entry.seriesRefusal])];
   if (!summaryMemo || !sameKey(summaryMemo.key, key)) summaryMemo = { key, summary: summarize(s, resolved) };
   return { ...summaryMemo.summary, time: resolved.time };
 }

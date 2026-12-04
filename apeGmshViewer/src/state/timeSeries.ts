@@ -112,26 +112,38 @@ function evalPathDt(time: number, values: readonly number[], dt: number, factor:
  * (stage_window.py:151-153): linear between the points, closed at both ends,
  * 0 outside them. The Python `Path` refuses `use_last` on this route
  * (time_series.py:301-311), so no tail value arises here.
+ *
+ * `times` may repeat a time (a step load, `time=(0, 1, 1, 2)`); the Python
+ * `Path` accepts it. Off the repeated time numpy and OpenSees agree. AT it they
+ * disagree: `np.interp` returns the value of the LAST point with that time,
+ * while OpenSees, marching forward, stops its interval search at the first
+ * `time2 >= t` (PathTimeSeries.cpp:375-381, `pseudoTime > time2`) and returns
+ * the value of the FIRST such point. By D1 the viewer follows OpenSees, which
+ * is what the analysis ran: `(0,0,1,1)` over `(0,1,1,2)` reads 0 at t=1
+ * (numpy: 1). Times that decrease are refused.
  */
 function interpolatePathSeries(time: number, times: readonly number[], values: readonly number[], factor: number): SeriesFactor {
   const n = times.length;
   for (let i = 1; i < n; i++) {
-    if (!(times[i]! > times[i - 1]!)) {
-      return refuse(`Path -time is not strictly increasing at point ${i} (${String(times[i - 1])}, ${String(times[i])})`);
+    if (times[i]! < times[i - 1]!) {
+      return refuse(`Path -time decreases at point ${i} (${String(times[i - 1])}, ${String(times[i])})`);
     }
   }
   if (time < times[0]! || time > times[n - 1]!) return value(0);
-  if (time === times[n - 1]!) return value(factor * values[n - 1]!);
+  // k: the first point whose time is >= t (lower bound), so times[k-1] < t when k > 0.
   let lo = 0;
   let hi = n - 1;
-  while (hi - lo > 1) {
+  while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if (times[mid]! <= time) lo = mid;
+    if (times[mid]! < time) lo = mid + 1;
     else hi = mid;
   }
-  const t0 = times[lo]!;
-  const v0 = values[lo]!;
-  return value(factor * (v0 + ((values[hi]! - v0) * (time - t0)) / (times[hi]! - t0)));
+  const k = lo;
+  // At a point's time, the first point with that time (OpenSees, not numpy: see above).
+  if (times[k] === time) return value(factor * values[k]!);
+  const t0 = times[k - 1]!;
+  const v0 = values[k - 1]!;
+  return value(factor * (v0 + ((values[k]! - v0) * (time - t0)) / (times[k]! - t0)));
 }
 
 function evalPath(ts: DefObject, time: number): SeriesFactor {

@@ -108,6 +108,34 @@ test("Path -time: interpolated × factor, closed at both ends, 0 outside (stage_
   assert.equal(at(p, 3.0000001), 0);
 });
 
+test("Path -time with a repeated time (a step load) is evaluated: off the jump as path_factor, at it as OpenSees (PathTimeSeries.cpp:375-381)", () => {
+  // The Python Path accepts non-decreasing times (time_series.py:253-276 checks only counts and lengths).
+  // Off the jump, path_factor (np.interp, stage_window.py:151-153) and OpenSees agree: t = 0.5, 1.5, 2 -> 0, 1, 1.
+  // AT the repeated time they disagree: np.interp reads the LAST point with that time (1), while OpenSees, marching
+  // forward, stops at the first `time2 >= t` and reads the FIRST (0). D1: the viewer follows OpenSees, which the
+  // analysis ran. Expected values below are the fork openseespy's getLoadFactor in a forward LoadControl march
+  // (build 79e0623670, probe in PR #3173); path_factor's are given beside them where they differ.
+  const step = series("Path", 1, ["-values", 0, 0, 1, 1, "-time", 0, 1, 1, 2]);
+  assert.equal(at(step, 0.5), 0);
+  assert.equal(at(step, 1), 0); // path_factor: 1
+  assert.equal(at(step, 1.5), 1);
+  assert.equal(at(step, 2), 1);
+  assert.equal(at(step, 2.5), 0);
+  const scaled = series("Path", 2, ["-values", 0, 0, 1, 1, "-time", 0, 1, 1, 2, "-factor", 2]);
+  assert.deepEqual([0.5, 1, 1.5, 2].map((t) => at(scaled, t)), [0, 0, 2, 2]); // path_factor: 0, 2, 2, 2
+  // Three points at one time: the first one's value (OpenSees 0; path_factor 1).
+  const triple = series("Path", 3, ["-values", 0, 0, 5, 1, 1, "-time", 0, 1, 1, 1, 2]);
+  assert.deepEqual([0.5, 1, 1.5].map((t) => at(triple, t)), [0, 0, 1]);
+  // Repeated at the end: the first of them (OpenSees 2; path_factor 9), 0 past it.
+  const end = series("Path", 4, ["-values", 0, 2, 9, "-time", 0, 1, 1]);
+  assert.deepEqual([0.5, 1, 1.5].map((t) => at(end, t)), [1, 2, 0]);
+  // Repeated at the start: the first of them (OpenSees 3; path_factor 7), 0 before it.
+  const start = series("Path", 5, ["-values", 3, 7, 7, "-time", 1, 1, 2]);
+  assert.deepEqual([0.5, 1, 1.5].map((t) => at(start, t)), [0, 3, 7]);
+  // A time that goes back is no history OpenSees can search; it is refused by name.
+  refused(evaluateTimeSeries(series("Path", 6, ["-values", 0, 1, 2, "-time", 0, 2, 1]), 0.5), /-time decreases at point 2/);
+});
+
 test("Path past its last point: last value × factor under -useLast, else 0 (stage_window.py:149-150, 171-185)", () => {
   const args: P = ["-values", 1, 4, "-dt", 1, "-factor", 2];
   assert.equal(at(series("Path", 1, args), 5), 0);
