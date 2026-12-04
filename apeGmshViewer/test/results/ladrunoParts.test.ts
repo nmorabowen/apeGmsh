@@ -19,11 +19,11 @@
 import assert from "node:assert/strict";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
-import { pairSet } from "../../src/main/pairing.ts";
+import { classify, pairSet } from "../../src/main/pairing.ts";
 import { ResultsHost } from "../../src/main/results.ts";
 import { LadrunoError, openLadruno, type LadrunoFile } from "../../src/reader/ladruno.ts";
 import { LadrunoPartSet, openLadrunoSet, partOf, partSiblings, PART_SET_ELEMENTS_UNREAD } from "../../src/reader/ladrunoParts.ts";
@@ -376,6 +376,59 @@ test("discovery: the siblings of the opened part's stem, by index; another stem 
   assert.deepEqual(partOf(part(1)), { dir: `${dir}${dir.includes("\\") ? "\\" : "/"}`, stem: "run", index: 1 });
   assert.deepEqual(partSiblings(part(1), list).map((x) => x.index), [0, 1]);
   assert.equal(partOf(join(dir, "run.ladruno")), null);
+  rmSync(dir, { recursive: true });
+});
+
+// #3163 (VR1-d): one part-name rule, the fork schema's "File identity" regex, case-sensitive
+// (owner ruling 2026-12-03). The oracle is that regex, as Python's `_ladruno_multi` applies it:
+// each name is a part (stem, index) or not, and the reader's partOf, pairing's classify and
+// openLadruno's by-name refusal all say the same. Before the fix partOf and classify took
+// any case (`/i`) while openLadruno did not.
+test("#3163: the part-name rule's damage cases, the same in partOf, classify and openLadruno", () => {
+  const dir = resolve("/runs/frame 1");
+  const sep = dir.includes("\\") ? "\\" : "/";
+  const cases: [string, { stem: string; index: number } | null][] = [
+    ["model.part-0.ladruno", { stem: "model", index: 0 }],
+    ["model.part-12.ladruno", { stem: "model", index: 12 }],
+    ["MODEL.PART-0.LADRUNO", null],
+    ["model.Part-0.ladruno", null],
+    ["model.part-0.LADRUNO", null],
+    ["model.part-x.ladruno", null],
+    ["model.part-.ladruno", null],
+    ["a.part-1.b.part-2.ladruno", { stem: "a.part-1.b", index: 2 }],
+    ["model.ladruno", null],
+    [".part-0.ladruno", null],
+  ];
+  for (const [name, want] of cases) {
+    const path = join(dir, name);
+    assert.deepEqual(partOf(path), want && { dir: `${dir}${sep}`, ...want }, `partOf(${name})`);
+    // Every case ends in .ladruno in some case: a part is its stem's results, else the name less `.ladruno` is the stem.
+    assert.deepEqual(classify(path), { kind: "results", stem: join(dir, want ? want.stem : name.slice(0, -".ladruno".length)) }, `classify(${name})`);
+    // The name is checked before the file is opened, so a path that does not exist shows the name rule alone.
+    assert.throws(
+      () => openLadruno(H5, path),
+      (e: unknown) => {
+        const byName = e instanceof LadrunoError && /is part \d+ of the partitioned set/.test(e.message);
+        return byName === (want !== null);
+      },
+      `openLadruno(${name}) refuses by name iff it is a part`,
+    );
+  }
+  // Discovery reads the same rule: an upper-case sibling is not part of the set.
+  const names = ["run.part-0.ladruno", "run.PART-1.ladruno", "run.part-2.LADRUNO", "run.part-3.ladruno"];
+  assert.deepEqual(partSiblings(join(dir, "run.part-0.ladruno"), () => names).map((x) => x.index), [0, 3]);
+});
+
+test("#3163: main opens an upper-case part name as one file, so the file's INFO refuses it; it is never read as a set", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agv-parts-case-"));
+  const upper = [join(dir, "RUN.PART-0.LADRUNO"), join(dir, "RUN.PART-1.LADRUNO")];
+  copyFileSync(PART[0]!, upper[0]!);
+  copyFileSync(PART[1]!, upper[1]!);
+  const host = new ResultsHost(H5, h5wasm.ready, { idleMs: 20 });
+  const opened = await host.open(upper[0]!);
+  assert.ok(!opened.ok, "an upper-case part name is not opened as a part set");
+  if (!opened.ok) assert.match(opened.error, /INFO says this file is one part of a partitioned run/);
+  host.close();
   rmSync(dir, { recursive: true });
 });
 

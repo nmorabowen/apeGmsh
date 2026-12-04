@@ -129,10 +129,25 @@ test("classify: <stem>.ladruno is the results kind, case-insensitively", () => {
 
 // -- V8-b (#2188): a part set is the results of its stem (ADR 0122 slice 8) --
 
-test("classify: a <stem>.part-<N>.ladruno is the results kind of <stem>, case-insensitively", () => {
+// #3163 (VR1-d): the part suffix is the fork schema's rule, case-sensitive (owner ruling
+// 2026-12-03). The upper-case line below pinned the old `/i` copy, which disagreed with
+// reader/ladruno.ts: an upper-case name is a `.ladruno` of its own stem, never a part.
+test("classify: a <stem>.part-<N>.ladruno is the results kind of <stem>; the part suffix is case-sensitive", () => {
   assert.deepEqual(classify(p("m.part-0.ladruno")), { kind: "results", stem: p("m") });
-  assert.deepEqual(classify(p("m.PART-12.LADRUNO")), { kind: "results", stem: p("m") });
+  assert.deepEqual(classify(p("m.PART-12.LADRUNO")), { kind: "results", stem: p("m.PART-12") });
   assert.deepEqual(classify(p("a.b.part-3.ladruno")), { kind: "results", stem: p("a.b") });
+});
+
+test("#3163: the part rule's damage cases, one stem everywhere in pairing", () => {
+  assert.deepEqual(classify(p("a.part-1.b.part-2.ladruno")), { kind: "results", stem: p("a.part-1.b") });
+  assert.deepEqual(classify(p("m.part-x.ladruno")), { kind: "results", stem: p("m.part-x") });
+  assert.deepEqual(classify(p("m.part-.ladruno")), { kind: "results", stem: p("m.part-") });
+  assert.deepEqual(classify(p("m.ladruno")), { kind: "results", stem: p("m") });
+  // An upper-case "part" is not found from the model, and a part opened in upper case is no part.
+  const names = ["run.h5", "run.PART-0.LADRUNO", "run.Part-1.ladruno"];
+  assert.equal(pairSet(p("run.h5"), disk(...names), () => names).results, null);
+  assert.equal(pairSet(p("RUN.PART-0.LADRUNO"), disk("RUN.PART-0.LADRUNO", "RUN.h5")).model, null, "stem RUN.PART-0, not RUN");
+  assert.equal(unopenedSibling(p("run.ladruno"), disk("run.ladruno", "run.Part-1.ladruno"), () => ["run.ladruno", "run.Part-1.ladruno"]), null);
 });
 
 test("opening any part opens the set under the stem; the results slot keeps the opened part", () => {
