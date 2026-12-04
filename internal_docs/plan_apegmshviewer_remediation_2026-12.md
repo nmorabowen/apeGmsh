@@ -67,7 +67,7 @@ Gate: none. VR0-a gates VR4; VR0-b gates VR2; VR0-c gates VR3.
 | VR1-a | One evaluator `src/state/timeSeries.ts`; `loads.ts` and `spanLoads.ts` call it and lose their copies | Python `time_series` primitives and OpenSees: `Constant`, `Linear` with and without `t_start`, `Path` with `dt`/`time`, `prepend_zero`, `use_last`, archived tables × `factor`, `Trig`/`Sine` with the `t_finish` alias and `zero_shift`, the pattern `-factor`, a missing or unknown series (refuse by name, not `1`) |
 | VR1-b | One eleLoad decoder `src/state/eleLoad.ts` returning a rich row; arrows and `BeamSpanSegmentLoad` project from it | `-ele`/`-range`/`-type` walk; 2-D and 3-D value counts; the 3-D 8-value Tcl/C++ order; non-numeric token (refuse the row by name); the `-range` cap stated once. Golden: the line-diagram oracle fixtures (#2471) where available |
 | VR1-c | `inactiveElements` / `activationNow` move from `selectors.ts` to `state/activation.ts` (selectors re-exports them; `loads.ts` cannot import selectors, which imports loads); `loads.ts` calls them; one stage-by-name matcher. Queued behind PR #3155 (selectors.ts) | a pairing proved by fem_hash only (unbound: nothing hidden); a stage named twice; no stages |
-| VR1-d | One part-file rule, `src/reader/ladrunoParts.ts::partOf`, used by `reader/ladruno.ts` and `main/pairing.ts` | upper-case `.PART-0.LADRUNO`, a stem containing `.part-`, a non-numeric index |
+| VR1-d | One part-file rule, **case-sensitive** like the fork schema and the Python reader (maintainer ruling on #3163), defined in `src/reader/ladruno.ts` and used by `reader/ladrunoParts.ts` and `main/pairing.ts` (defining it in `ladrunoParts.ts` would form an import cycle) | upper-case `.PART-0.LADRUNO` is not a part anywhere (the `pairing.test.ts` case that accepted it flips), a stem containing `.part-`, a non-numeric index |
 
 R4 (contour feeds) moves to VR3-d, because it is the same code as A4 and PR #3155 has `renderer/contour.ts` open.
 
@@ -113,6 +113,7 @@ Kill rule (PROGRAM.md §8): a split that needs more than 2 fixes within 7 days i
 | VR5-a | semantic | `reader/h5util.ts`: the `H5T_*` constants, `isGroup`/`has` (with the #2835 listing cache, which `reader/geometry.ts` lacks), `oneValue`, `toFloat64`, `checkStep`, and the NUL/space trim rules **named**, since some differences mirror different Python readers |
 | VR5-b | semantic | `main/partialWrite.ts`: `shown`, held codes, partial name + unlink; decide whether `release(file)` before rename applies to both saves |
 | VR5-c | semantic, D7 | `ui/dom.ts` (`button`, card, ref link) and `ui/format.ts` (named formatters per intent, not one formatter); stills for every panel whose numbers change |
+| VR5-g | semantic | Found by VR1-d: a fourth copy of the part-file rule, `state/reduce/user.ts::SET_SUFFIX`, moves onto VR1-d's rule; two file-name stem comparisons that treat case differently on Windows get one rule |
 | VR5-d | mechanical | Small maths into `src/mesh/` (binary search, `signedArea2D`, rect/circle loops, typed-array concat) |
 | VR5-e | semantic | `memoSelector(inputs, fn)` generalising `state/loads.ts::LOADS_SUMMARY_INPUTS`; renderer memos move onto instances |
 | VR5-f | mechanical | Un-export the in-file-only symbols, one directory per PR, when no lock or freeze is open there; tests for A7's four modules |
