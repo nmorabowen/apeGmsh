@@ -64,6 +64,9 @@ test("Constant with and without -factor: factor, or 1 (time_series.py:169-182; C
   assert.equal(at(series("Constant", 1, []), 99), 1);
   assert.equal(at(series("Constant", 2, ["-factor", 2.5]), 0), 2.5);
   assert.equal(at(series("Constant", 2, ["-factor", 2.5]), 99), 2.5);
+  // A lone trailing number is the factor to the OpenSees parser too (ConstantSeries.cpp:58-80), though the bridge never writes it.
+  assert.equal(at(series("Constant", 3, [4]), 7), 4);
+  assert.equal(at(series("Linear", 3, [4]), 0.5), 2);
 });
 
 test("Linear is factor*t and has no start time: a -tStart is refused before and after it (LinearSeries.cpp:112-115; time_series.py:144-158)", () => {

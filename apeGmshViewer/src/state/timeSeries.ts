@@ -213,6 +213,10 @@ export function evaluateTimeSeries(ts: DefObject, time: number): SeriesFactor {
   switch (ts.type) {
     case "Constant":
     case "Linear": {
+      // `timeSeries Linear tag f`: the parser reads the trailing double as cFactor whatever precedes it
+      // (LinearSeries.cpp:58-79, ConstantSeries.cpp:58-80). The bridge emits `-factor f` (h5-schema.md).
+      const [lone] = ts.params;
+      if (ts.params.length === 1 && finite(lone)) return value(ts.type === "Constant" ? lone : lone * time);
       const r = readFlags(`${ts.type} timeSeries '${ts.groupName}'`, ts.params, FACTOR_ONLY);
       if (!r.ok) return r;
       const factor = r.scalars.get("factor") ?? 1;
