@@ -10,14 +10,12 @@
 
 import { evaluateDraft } from "./combination/author.ts";
 import { CombinationRefused, evaluate, type CombinationTable, type Source } from "./combination/evaluate.ts";
-import type { AppConfig, ParticleHarnessJob } from "./main/ipc.ts";
+import type { Invoke, ParticleHarnessJob, PreloadApi } from "./main/ipc.ts";
 import type { ModelFile } from "./model/types.ts";
-import type { GeometryZone } from "./reader/geometry.ts";
-import type { LadrunoHingeHistory, LadrunoHingeStep, LadrunoLineStationStep, LadrunoSpringStep } from "./reader/ladruno.ts";
-import type { ProvenanceZone } from "./reader/provenance.ts";
+import type { LadrunoHingeStep, LadrunoLineStationStep, LadrunoSpringStep } from "./reader/ladruno.ts";
 import { GEOMETRY_TARGET, NEUTRAL_TARGET, OPENSEES_TARGET, PROVENANCE_TARGET, ZONE_FLOOR } from "./reader/read.ts";
 import type { UserColumnRead } from "./reader/userFile.ts";
-import { spectrumSource, type CaseQuantityName, type CaseRead, type SpectraStaleness, type SpectrumTarget } from "./reader/userSpectra.ts";
+import { spectrumSource, type CaseQuantityName, type CaseRead, type SpectraStaleness } from "./reader/userSpectra.ts";
 import type { BlobStore } from "./state/blobs.ts";
 import { loadGeometry } from "./state/geometry.ts";
 import { loadModel } from "./state/load.ts";
@@ -32,7 +30,7 @@ import { smartNodeSize } from "./state/nodes.ts";
 import { componentOf, particleRange, type ParticleFrame } from "./renderer/particles.ts";
 import { materialTestJobOf } from "./state/materialTest.ts";
 import { materialTestCsvName, materialTestCsvOf, materialTestPointsOf } from "./state/materialTestForm.ts";
-import type { MaterialTestJob, MaterialTestRun, MemoryStatus } from "./state/types.ts";
+import type { MaterialTestRun } from "./state/types.ts";
 import { contourView, crackFieldOf, shellCrackFieldOf, deformView, draftJudgedOf, elementJoinKey, hingeHistoryWanted, lineDiagramClimOf, lineDiagramKeysOf, principalFieldOf, resultsPairing, sourceFor, spectrumCasesOf, summarizeDrawnBeams } from "./state/selectors.ts";
 import type { Store } from "./state/store.ts";
 import { focusOf, type Focus } from "./renderer/selection.ts";
@@ -70,134 +68,54 @@ export interface OpenSet {
 /** ADR 0134 D5: a measure or capture run of the particle layer (main/ipc.ts, where main's answer is typed). */
 export type { ParticleHarnessJob } from "./main/ipc.ts";
 
-/** `window.viewer`, as preload.ts exposes it; the optional members arrive with V2f. */
-export interface Bridge {
-  /** How the page starts (main/ipc.ts `AppConfig`: every mode main runs in, the agent modes included). */
-  config(): Promise<AppConfig>;
-  /** V2f: a successful answer also carries the model file's /provenance (absent from older builds); V4b its /meta/lineage and /sequence element tags. */
-  openModel(path: string): Promise<
-    | {
-        ok: true;
-        model: ModelFile;
-        provenance?: { ok: true; zone: ProvenanceZone | null } | { ok: false; error: string };
-        lineage?: { ok: true; lineage: Lineage | null } | { ok: false; error: string };
-        stageElements?: { ok: true; sets: Record<string, number[]> } | { ok: false; error: string };
-      }
-    | { ok: false; error: string }
-  >;
-  /** V4b: read a results.h5's index in main (src/main/results.ts); V4c1 adds each stage's nodal `_ids`. */
-  openResults?(path: string): Promise<
-    | {
-        ok: true;
-        meta: ResultsInfo;
-        nodeIds?: Record<string, Float64Array>;
-        /** V4c2a: each gauss group's `_element_index` by stage and group id, a verified file only */
-        elementIds?: Record<string, Record<string, Float64Array>>;
-        /** each layer group's element rows, frames and thickness by stage and group id, a verified `.ladruno` only */
-        layers?: Record<string, Record<string, { elementIds: Float64Array; quaternions: Float64Array; recorded: Uint8Array; thickness: Float64Array | null }>>;
-        warnings: string[];
-        sizeBytes: number;
-        readMs: number;
-      }
-    | { ok: false; error: string }
-  >;
-  /** V4c1: the history range of a contour field (main/results.ts `ResultsHost.scan`); the reply echoes `scanId`. V4c2a: `source: "element"`. */
-  scanResults?(req: { path: string; stage: string; components: string[]; magnitude: boolean; scanId: number; source?: "element" | "line"; plan?: ExtrapPlan }): Promise<
-    | { ok: true; scanId: number; min: number | null; max: number | null; steps: number; ms: number }
-    | { ok: false; scanId: number; error: string; cancelled?: true; changed?: true }
-  >;
-  /** V4c1: stop scan `scanId` (it answers `cancelled`). */
-  cancelResultsScan?(scanId: number): Promise<unknown>;
-  /** V4c1, measure mode: the machine's CPU load (%) since the last call, and the main and renderer working sets (MB). */
-  measureCpu?(): Promise<number>;
-  measureMemory?(): Promise<{ main: number; renderer: number }>;
-  /** ADR 0137 D4 (#3057): main's memory reading for a model load (view mode); returns the unsubscribe. */
-  onMemoryStatus?(cb: (m: MemoryStatus) => void): (() => void) | void;
-  /** V4c1: the progress of the running scans; returns the unsubscribe. */
-  onScanProgress?(cb: (p: { scanId: number; done: number; total: number }) => void): (() => void) | void;
-  /** V4b: one step of the open results file; the reply echoes `seq`. V4c2a: `element` reads one Gauss component too (`gauss`, by group); `tensor` several (by component, then group). */
-  readResultsStep?(req: {
-    path: string;
-    stage: string;
-    step: number;
-    seq: number;
-    element?: string;
-    lineDiagram?: LineStationComponent;
-    tensor?: string[];
-    layers?: { components: string[]; pick: "faces" | "all" };
-    springs?: boolean;
-    hinges?: boolean;
-  }): Promise<
-    | {
-        ok: true;
-        seq: number;
-        stage: string;
-        step: number;
-        nodal: Record<string, Float64Array>;
-        gauss?: Record<string, Float64Array>;
-        tensor?: Record<string, Record<string, Float64Array>>;
-        layers?: Record<string, { values: Float64Array; layers: number[] }>;
-        lineDiagram?: LadrunoLineStationStep | null;
-        lineDiagramError?: string;
-        springs?: LadrunoSpringStep | null;
-        springsError?: string;
-        hinges?: LadrunoHingeStep | null;
-        hingesError?: string;
-      }
-    | { ok: false; seq: number; error: string; changed?: true }
-  >;
-  /** One element's `hingeSummary` over a stage; the reply echoes `seq`. */
-  readHingeHistory?(req: { path: string; stage: string; element: number; seq: number }): Promise<({ ok: true; seq: number; stage: string } & LadrunoHingeHistory) | { ok: false; seq: number; error: string; changed?: true }>;
-  /** V2f: read a /geometry sibling (null: the file has no such zone). */
-  openGeometry?(path: string): Promise<{ ok: true; geometry: GeometryZone | null; sizeBytes: number; readMs: number } | { ok: false; error: string }>;
-  pathForFile(f: File): string;
-  metrics(): Promise<{ mainMB: number; rendererMB: number; gpuProcessMB: number; gpuDevices: unknown[] }>;
-  measureDone(result: unknown): Promise<void>;
-  captureStill(suffix: string): Promise<string | null>;
-  captureDone(): Promise<void>;
-  /** V4b, capture mode: resize the page for a still at another window width. */
-  captureResize?(width: number, height: number): Promise<void>;
-  fail(message: string): Promise<void>;
-  /** V2f: replays the set already open at subscription, then every later open; the page must not also load `config().file`. Returns the unsubscribe. */
-  onOpen?(cb: (set: OpenSet) => void): (() => void) | void;
-  onFileChanged?(cb: (path: string) => void): (() => void) | void;
-  /** V2f: ask main to open a dropped File (VU12: the File, never a path); main answers through `onOpen` */
-  requestOpen?(file: File): Promise<unknown>;
-  goToSource?(file: string, line: number): Promise<{ ok: boolean; reason?: string }>;
-  /** VU7b-1 (ADR 0130 D5): one result of one `/spectra` case, with its values (main's `user:readCase`); VU7b-2 exposes it in preload.ts. */
-  readUserCase?(req: { path: string; case: string; target: SpectrumTarget; label: string }): Promise<CaseRead>;
-  /** VU16 (ADR 0130 D7): one component of a state-free ON_NODES user result, as a contour column (main's `user:readResult`). */
-  readUserResult?(req: { path: string; name: string; component: string }): Promise<UserColumnRead>;
-  /** VU9a (ADR 0132): the window set's `<stem>.workspace.h5` as main reads it (main's `workspace:read`; it takes no path) */
-  workspaceRead?(): Promise<WorkspaceIn>;
-  /** VU9a: one edit into that file (main's `workspace:save`; never a path) */
-  workspaceSave?(edit: WorkspaceEdit): Promise<WorkspaceSaveIn>;
-  /** VU9b (ADR 0130 A4): one combination edit into the window set's `.user.h5` (main's `combinations:save`; never a path) */
-  combinationsSave?(edit: CombinationEdit): Promise<CombinationSaveIn>;
-  /** ADR 0134 D5: the particle stages of the open results file (main's `particles:index`; main/results.ts `ParticleIndexAnswer`) */
-  particleIndex?(path: string): Promise<{ ok: true; path: string; stages: ParticleStageInfo[]; unread: { stage: string; reason: string }[] } | { ok: false; error: string; changed?: true }>;
-  /** ADR 0134 D5: one output of one particle stage (main's `particles:readOutput`; main/results.ts `ParticleOutputAnswer`) */
-  readParticleOutput?(req: { path: string; stage: string; output: number; field: string | null; seq: number }): Promise<
-    | { ok: true; seq: number; stage: string; output: number; step: number; time: number; ids: Float64Array; positions: Float64Array; values: Float64Array | null; nComp: number }
-    | { ok: false; seq: number; error: string; changed?: true }
-  >;
-  /** ADR 0134 D5: the window set's `<stem>.particles.h5`, read whole (main's `particles:set`; it takes no path) */
-  particleSet?(): Promise<{ ok: true; path: string; stage: ParticleStageInfo; ids: Float64Array; positions: Float64Array; values: Record<string, Float64Array> } | { ok: false; error: string }>;
-  /** ADR 0134 D5: main's particle measure or capture run, or null (every other run) */
-  particleHarness?(): Promise<ParticleHarnessJob | null>;
-  /** the capture run's still of the window as it shows now; main writes it to `--out` */
-  particleHarnessStill?(): Promise<string>;
-  /** the run's result (measure) or its end (capture); main writes it and exits */
-  particleHarnessDone?(result: unknown): Promise<void>;
-  /** ADR 0135: run the fork's uniaxial tester on one material (main's `materialTest:run`; main/materialTest.ts) */
-  materialTestRun?(job: MaterialTestJob, seq: number): Promise<
-    | { ok: true; seq: number; build: string; strain: Float64Array; stress: Float64Array; tangent: Float64Array; stopped?: string }
-    | { ok: false; seq: number; build: string | null; error: string; superseded?: true }
-  >;
-  materialTestCancel?(): Promise<void>;
-  /** ADR 0135 D7: save a run's CSV where the user picks in main's save dialog; the answer says where, or why not (main's `materialTest:saveCsv`) */
-  materialTestSaveCsv?(text: string, name: string): Promise<{ ok: true; path: string } | { ok: false; cancelled?: true; error: string }>;
-}
+/** The doors every page has: preload.ts exposes them, and effects calls them unchecked. */
+type PageDoors = "config" | "pathForFile" | "metrics" | "measureDone" | "captureStill" | "captureDone" | "fail";
+
+/**
+ * The doors effects feature-detects: a test double, or a bridge from before the door, may lack
+ * one, and effects answers without it (V2f, V4b, V4c1, VU7b, VU9a, VU9b, VU16, ADR 0134, ADR 0135).
+ */
+type DetectedDoors =
+  | "openResults"
+  | "scanResults"
+  | "cancelResultsScan"
+  | "measureCpu"
+  | "measureMemory"
+  | "onMemoryStatus"
+  | "onScanProgress"
+  | "readResultsStep"
+  | "readHingeHistory"
+  | "openGeometry"
+  | "captureResize"
+  | "onOpen"
+  | "onFileChanged"
+  | "requestOpen"
+  | "goToSource"
+  | "readUserCase"
+  | "readUserResult"
+  | "workspaceRead"
+  | "workspaceSave"
+  | "combinationsSave"
+  | "particleIndex"
+  | "readParticleOutput"
+  | "particleSet"
+  | "particleHarness"
+  | "particleHarnessStill"
+  | "particleHarnessDone"
+  | "materialTestRun"
+  | "materialTestCancel"
+  | "materialTestSaveCsv";
+
+/**
+ * `window.viewer` as effects calls it: the preload's own doors (main/ipc.ts `PreloadApi`, which
+ * preload.ts `satisfies`), so a door renamed or retyped there fails the typecheck here (VR3-a).
+ * One door differs: #3130's preload `openModel` answers the id of a bulk answer (../bulk.ts),
+ * which renderer/app.ts takes, so effects gets main's `model:open` answer itself.
+ */
+export type Bridge = Pick<PreloadApi, PageDoors> &
+  Partial<Pick<PreloadApi, DetectedDoors>> & {
+    openModel(...args: Invoke["model:open"]["req"]): Promise<Invoke["model:open"]["res"]>;
+  };
 
 /**
  * VU9b (ADR 0130 A3; #2693): the check of a draft User Combination before it is
