@@ -780,6 +780,7 @@ class _NDMaterialNS(_BridgeNamespace):
         implex: bool = False,
         tangent: str = "secant",
         units: str = "MPa-mm-N",
+        implex_report: Literal["implicit", "explicit"] = "implicit",
         name: str | None = None,
     ) -> ASDConcrete3D:
         """Register a Petracca plastic-damage :class:`ASDConcrete3D` from physics.
@@ -795,7 +796,7 @@ class _NDMaterialNS(_BridgeNamespace):
             ASDConcrete3D.from_fc(
                 E=E, v=v, fc=fc, ft=ft, Gf=Gf, Gc=Gc, lch_ref=lch_ref,
                 rho=rho, Kc=Kc, eta=eta, cdf=cdf, implex=implex,
-                tangent=tangent, units=units,
+                tangent=tangent, units=units, implex_report=implex_report,
             ),
             name=name,
         )
@@ -821,6 +822,7 @@ class _NDMaterialNS(_BridgeNamespace):
         implex: bool = False,
         implex_alpha: float = 1.0,
         tangent: str = "secant",
+        implex_report: Literal["implicit", "explicit"] = "implicit",
         name: str | None = None,
     ) -> _ASDConcrete3DCls:
         """Register an :class:`ASDConcrete3D` from the STKO preset parameters.
@@ -836,6 +838,7 @@ class _NDMaterialNS(_BridgeNamespace):
                 Gt=Gt, Gc=Gc, pscale_t=pscale_t, pscale_c=pscale_c,
                 rho=rho, Kc=Kc, eta=eta, cdf=cdf, implex=implex,
                 implex_alpha=implex_alpha, tangent=tangent,
+                implex_report=implex_report,
             ),
             name=name,
         )

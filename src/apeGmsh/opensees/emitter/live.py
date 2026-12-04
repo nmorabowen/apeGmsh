@@ -53,6 +53,10 @@ from .._internal.build.stage_emit import (
     is_membrane_wp208,
 )
 from .._internal.build.stage_validate import StageZeroLedger
+from .._asd_implex_report import (
+    implex_report_flag,
+    implex_report_live_refusal,
+)
 from .._rc_c2_flags import rc_c2_flags, rc_c2_live_refusal
 from .._target import BackendInfo, backend_info_of
 from .base import DroppedAxisGuard, StrategySpec, command_row, plain_scalar
@@ -1420,6 +1424,13 @@ class LiveOpsEmitter:
         # discards them (no error), so refuse before the call.
         if rc_c2_flags(mat_type, params):
             refusal = rc_c2_live_refusal(
+                mat_type, params, self._backend().build,
+            )
+            if refusal is not None:
+                raise RuntimeError(refusal)
+        # ASDConcrete3D -implexReport: the same silent discard.
+        if implex_report_flag(mat_type, params):
+            refusal = implex_report_live_refusal(
                 mat_type, params, self._backend().build,
             )
             if refusal is not None:
