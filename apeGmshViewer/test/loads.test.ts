@@ -711,6 +711,66 @@ test("timeSeries scaling λ(t): Constant, Linear, Path, Trig, and scaleBySeries 
   assert.equal(evaluatePatternSeriesFactor(defState.definitions, pat, null), 1);
 });
 
+const close = (a: number, b: number): void => assert.ok(Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(b)), `${a} != ${b}`);
+
+/** definitions.h5 on a results step at t = 0.25, Plain_1 selected, λ scaling on, with its pattern and series replaced by `edit`. */
+function seriesScaledState(edit: (pat: DefObject, ts: DefObject[]) => { pat: DefObject; ts: DefObject[] }, scaleBySeries = true): State {
+  const defs = defState.definitions!;
+  const i = defs.patterns.findIndex((p) => p.path === "/opensees/patterns/Plain_1");
+  const { pat, ts } = edit(defs.patterns[i]!, defs.timeSeries);
+  const lineage = { modelHash: "a1", femHash: "b2", resultsHash: "c3" };
+  const s: State = {
+    ...defState,
+    definitions: { ...defs, timeSeries: ts, patterns: defs.patterns.map((p, k) => (k === i ? pat : p)) },
+    lineage,
+    results: {
+      path: "defs.results.h5",
+      version: "1.1.0",
+      sourceType: "domain_capture",
+      lineage,
+      partial: null,
+      stages: [{ id: "stage_000", name: "gravity", programName: "gravity", kind: "static", time: [0.25], nodal: ["displacement_x"], refusedNodal: [], gauss: [], unread: [] }],
+      unavailableZones: [],
+      openseesVersion: null,
+      programDecl: null,
+    },
+    phase: { axis: [{ kind: "mesh" }, { kind: "results", stage: 0, step: 0 }], at: { kind: "results", stage: 0, step: 0 } },
+  };
+  return reduce(s, { type: "setLoads", on: true, scaleBySeries, selectedPatterns: ["/opensees/patterns/Plain_1"] });
+}
+
+test("VR1-a #3160: arrows take λ(t) from state/timeSeries.ts: series(t) × the pattern's -fact, applied once", () => {
+  const same = (pat: DefObject, ts: DefObject[]) => ({ pat, ts });
+  const nominal = nominal3D(seriesScaledState(same, false), defBlobs).maxForceMag;
+  assert.ok(nominal > 0);
+  // definitions.h5's Plain_1 runs on Linear (factor 1): λ(0.25) = 0.25 (LinearSeries.cpp:112-115).
+  close(nominal3D(seriesScaledState(same), defBlobs).maxForceMag, 0.25 * nominal);
+  // `pattern Plain 1 tsTag -fact 2` (LoadPattern.cpp:76, 405-411): 0.25 * 2, once, and the panel's λ says the same.
+  const withFact = seriesScaledState((pat, ts) => ({ pat: { ...pat, params: [...pat.params, "-fact", 2] }, ts }));
+  close(nominal3D(withFact, defBlobs).maxForceMag, 0.5 * nominal);
+  assert.equal(loadsSummaryOf(withFact).patterns.find((p) => p.id === "/opensees/patterns/Plain_1")!.seriesFactor, 0.5);
+});
+
+test("VR1-a #3160: a λ(t) the evaluator refuses draws no loads and names the cause; it is never a silent 1", () => {
+  // The series_ref names a series that is not in /opensees/time_series (an unknown series).
+  const dangling = seriesScaledState((pat, ts) => ({ pat: { ...pat, attrs: { ...pat.attrs, series_ref: "/opensees/time_series/Path_99" } }, ts }));
+  const geom = nominal3D(dangling, defBlobs);
+  assert.equal(geom.maxForceMag, 0);
+  assert.equal(geom.nodalForceArrows, 0);
+  assert.match(geom.notice ?? "", /λ\(t\) not evaluated: .*Path_99/);
+  const sum = loadsSummaryOf(dangling);
+  assert.match(sum.notice ?? "", /λ\(t\) not evaluated: .*Path_99/);
+  assert.equal(sum.patterns.find((p) => p.id === "/opensees/patterns/Plain_1")!.seriesFactor, 0);
+  // The exported wrapper keeps its signature and throws the same cause instead of returning 1.
+  const pat = dangling.definitions!.patterns.find((p) => p.path === "/opensees/patterns/Plain_1")!;
+  assert.throws(() => evaluatePatternSeriesFactor(dangling.definitions, pat, 0.25), /Path_99/);
+  assert.throws(() => evaluatePatternSeriesFactor(dangling.definitions, defState.definitions!.patterns[0]!, Number.NaN), /non-finite/);
+  // Off a results step the loads are nominal (time null), as before.
+  assert.equal(evaluatePatternSeriesFactor(dangling.definitions, pat, null), 1);
+  // With λ scaling off nothing is evaluated, so nothing is refused.
+  assert.doesNotMatch(nominal3D(seriesScaledState((p, ts) => ({ pat: { ...p, attrs: { ...p.attrs, series_ref: "/opensees/time_series/Path_99" } }, ts }), false), defBlobs).notice ?? "", /λ/);
+});
+
 test("unit awareness: loadsUnitsOf and buildLoads3D convert load magnitudes via baseUnits, and Spotlight exposes cmd:contour-units & cmd:toggle-loads on mesh", () => {
   let s = reduce(shoeState, { type: "setLoads", on: true });
   const geomRaw = nominal3D(s, shoeBlobs);
