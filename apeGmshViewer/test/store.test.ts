@@ -687,10 +687,10 @@ test("a registered name keys the object and lands in the names index", () => {
 
 // ---- golden: the selector's chain == the retired V1 resolver's ---------------
 //
-// Until VR2-a (#3182) a second engine, src/chain/resolve.ts::resolveChain, was
-// held against chainOf here field for field. It was deleted as dead code; its
-// answers stay as goldens. Each digest is sha256(stable(flat(chain))) of
-// resolveChain's chain at c76c13f68, where chainOf agreed with it on every
+// Until VR2-a (#3182) a second engine, the V1 resolver in src/chain/resolve.ts,
+// was held against chainOf here field for field. It was deleted as dead code;
+// its answers stay as goldens. Each digest is sha256(stable(flat(chain))) of
+// the V1 resolver's chain at c76c13f68, where chainOf agreed with it on every
 // case below and on all 123 fixture elements.
 
 /** The chain depth-first, each node with its depth. */
