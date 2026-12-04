@@ -100,31 +100,7 @@ import {
 
 export type { Clim, ElementComponent, ElementField, FieldComponent, NodalField } from "./contour.ts";
 export { GHOST_OPACITY, scaleLabel } from "./deform.ts";
-export {
-  bandOf,
-  cmapLabel,
-  CMAP_NAMES,
-  CMAPS,
-  customCmapId,
-  customCmapProblem,
-  fmtValue,
-  isBuiltinCmap,
-  isContourCmap,
-  isLevels,
-  MAGNITUDE,
-  MAX_CMAP_NAME,
-  MAX_LEVELS,
-  MAX_STOPS,
-  NO_DATA_RGB,
-  parseCustomCmap,
-  rampCss,
-  rampParts,
-  RANGE_MODES,
-  sampleCmap,
-  stopsOf,
-  withLevels,
-  type Stops,
-} from "./contour.ts";
+export { bandOf, cmapLabel, CMAP_NAMES, CMAPS, customCmapId, customCmapProblem, fmtValue, isBuiltinCmap, isContourCmap, isLevels, MAGNITUDE, MAX_CMAP_NAME, MAX_LEVELS, MAX_STOPS, NO_DATA_RGB, parseCustomCmap, rampCss, rampParts, RANGE_MODES, sampleCmap, stopsOf, withLevels, type Stops } from "./contour.ts";
 // VF2-d (#2956): the one range rule the legend's scale and the command palette both offer.
 export { rangeKindOf, rangeOptionsOf, type RangeKind, type RangeOption } from "./contour.ts";
 export { NODE_SIZE_MAX, NODE_SIZE_MIN } from "./nodes.ts";

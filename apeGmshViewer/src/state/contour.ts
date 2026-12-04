@@ -544,6 +544,16 @@ function parseRamp(ramp: string): { cmap: ContourCmap; levels: number } {
   throw new RangeError(`unknown colormap ${JSON.stringify(ramp)}`);
 }
 
+/**
+ * The colormap apegmsh-view/1 names for a ramp: the built-in map without its
+ * levels, and jet for a custom map. The spec has no word for either, so a
+ * snapshot's `outside` names the difference (spec/snapshot.ts `viewShotOf`).
+ */
+export function specCmapOf(ramp: RampId): BuiltinCmap {
+  const { cmap } = rampParts(ramp);
+  return isBuiltinCmap(cmap) ? cmap : "jet";
+}
+
 /** A colormap's stops: the built-in table, or the custom id's own. */
 export function stopsOf(cmap: ContourCmap): Stops {
   if (isBuiltinCmap(cmap)) return CMAPS[cmap];

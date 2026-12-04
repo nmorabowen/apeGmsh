@@ -18,7 +18,7 @@ import { springCountOf } from "./springs.ts";
 import { tensorFields } from "./tensor.ts";
 import { crackFieldOf } from "./cracks.ts";
 import { vectorFieldOf } from "./vectors.ts";
-import { CMAP_NAMES, elementContourFields, fieldsOf, rangeKindOf, rangeOptionsOf } from "./contour.ts";
+import { CMAP_NAMES, cmapLabel, elementContourFields, fieldsOf, rangeKindOf, rangeOptionsOf } from "./contour.ts";
 import { clauseLabel, indexOfModel, parseSearchText, runSearchTerms, type ParsedTerm } from "./search.ts";
 import {
   WINDOW_KINDS,
@@ -903,7 +903,7 @@ function buildRootCommands(s: State): { item: SpotlightItem; keywords: string }[
       item: drillDownItem(
         "cmd:contour-cmap",
         "contour",
-        `Set Contour Colormap… (currently ${s.contour.cmap})`,
+        `Set Contour Colormap… (currently ${cmapLabel(s.contour.cmap)})`,
         `Switch between ${CMAP_NAMES.length} colormaps (viridis, coolwarm, turbo, inferno, magma, plasma, jet…)`,
         "contourCmap",
       ),

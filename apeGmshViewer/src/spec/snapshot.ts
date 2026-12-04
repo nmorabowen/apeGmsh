@@ -25,7 +25,7 @@
 import type { ResolvedFiles } from "./files.ts";
 import { defaultOpacity } from "../state/reduce.ts";
 import type { BlobStore } from "../state/blobs.ts";
-import { cmapLabel, isBuiltinCmap, MAGNITUDE } from "../state/contour.ts";
+import { cmapLabel, isBuiltinCmap, MAGNITUDE, specCmapOf } from "../state/contour.ts";
 import { compareUserPickOf, compareUserRequestOf } from "../state/selectors.ts";
 import type { Store } from "../state/store.ts";
 import type { CameraPose, DeclPath, Event, Offer, OfferIn, State, Vec3, ViewMemo } from "../state/types.ts";
@@ -409,7 +409,7 @@ export function viewShotOf(s: State, pose: CameraPose): { shot: SpecShot; outsid
         component: c.component === MAGNITUDE ? SPEC_MAGNITUDE : c.component!,
         source: c.source,
         range: c.range === "fixed" && c.fixed ? { mode: "fixed", min: c.fixed.min, max: c.fixed.max } : { mode: c.range === "fixed" ? "history" : c.range },
-        cmap: isBuiltinCmap(c.cmap) ? c.cmap : "jet",
+        cmap: specCmapOf(c.cmap),
         gauss: c.gauss,
       }
     : null;

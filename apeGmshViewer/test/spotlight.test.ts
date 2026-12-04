@@ -32,6 +32,7 @@ import {
   windowContentOf,
 } from "../src/state/selectors.ts";
 import { FIXED_NOTHING_TO_START, spotlightViewOf as spotlightViewWith } from "../src/state/spotlight.ts";
+import { customCmapId } from "../src/state/contour.ts";
 import { initialState, reduce, Store, type State } from "../src/state/store.ts";
 import type { EventType } from "../src/state/types.ts";
 import { harness, opened } from "./contour/harness.ts";
@@ -746,6 +747,20 @@ test("VA6d (#2766): the contour-field palette lists a derived scalar from the pi
     assert.equal(vm.detail, "Element Gauss contour, derived from stress_xx, stress_yy, stress_xy");
     const next = vm.action.events.reduce((st, e) => reduce(st, e), s);
     assert.deepEqual([next.contour.source, next.contour.field, next.contour.component], ["element", "stress", "von_mises_stress"]);
+  } finally {
+    h.effects.dispose();
+    h.host.close();
+  }
+});
+
+test("the colormap entry names a custom map by its name, never by its id", async () => {
+  const h = await opened();
+  try {
+    const entryOf = (s: State) => spotlightViewOf(reduce(s, { type: "openSpotlight", mode: "root", query: "contour colormap" })).items.find((i) => i.id === "cmd:contour-cmap");
+    const s = h.store.get();
+    assert.equal(entryOf(s)?.title, "Set Contour Colormap… (currently jet)");
+    const custom = reduce(s, { type: "setContourCmap", cmap: customCmapId("greys", [[0, 0, 0, 0], [1, 1, 1, 1]]) });
+    assert.equal(entryOf(custom)?.title, "Set Contour Colormap… (currently greys)");
   } finally {
     h.effects.dispose();
     h.host.close();
