@@ -109,7 +109,7 @@ type DetectedDoors =
 /**
  * `window.viewer` as effects calls it: the preload's own doors (main/ipc.ts `PreloadApi`, which
  * preload.ts `satisfies`), so a door renamed or retyped there fails the typecheck here (VR3-a).
- * One door differs: #3130's preload `openModel` answers the id of a bulk answer (../bulk.ts),
+ * One door differs: the preload's `openModel` answers the id of a bulk answer (PR 3130, ../bulk.ts),
  * which renderer/app.ts takes, so effects gets main's `model:open` answer itself.
  */
 export type Bridge = Pick<PreloadApi, PageDoors> &
