@@ -16,7 +16,6 @@ import * as readerProvenance from "../../src/reader/provenance.ts";
 import * as meshProfile from "../../src/mesh/sectionProfile.ts";
 import * as meshEquivalent from "../../src/mesh/equivalentSection.ts";
 import * as readerRead from "../../src/reader/read.ts";
-import * as readerEquivalent from "../../src/reader/equivalentSection.ts";
 import type { OpsObject } from "../../src/model/types.ts";
 
 test("state/units.ts re-exports src/schema/units.ts name for name", () => {
@@ -48,11 +47,10 @@ test("reader/provenance.ts re-exports the pure provenance lookup from src/schema
   for (const k of Object.keys(schemaProvenance)) assert.equal((readerProvenance as Record<string, unknown>)[k], (schemaProvenance as Record<string, unknown>)[k], k);
 });
 
-test("reader/read.ts and reader/equivalentSection.ts re-export the section geometry from src/mesh/", () => {
+test("reader/read.ts re-exports the section geometry from src/mesh/; equivalentRectProfile lives in src/mesh/ only", () => {
   assert.equal(readerRead.sectionProfileOf, meshProfile.sectionProfileOf);
   assert.equal(readerRead.transformVecxzOf, meshProfile.transformVecxzOf);
   assert.equal(readerRead.transformJntOffsetOf, meshProfile.transformJntOffsetOf);
-  assert.equal(readerEquivalent.equivalentRectProfile, meshEquivalent.equivalentRectProfile);
 });
 
 const section = (type: string, params: OpsObject["params"], tables: OpsObject["tables"] = {}): OpsObject =>
@@ -70,7 +68,7 @@ test("a section with no profile, or a shape the geometry cannot draw exactly, ha
   // A drawable one still draws: the 2-D equivalent rectangle keeps A and Iz.
   const rect = of(section("Elastic", [200e9, 0.12, 0.0016]))!;
   assert.equal(rect.source, "elastic");
-  const [[a, b, c]] = rect.loops as [number, number][][];
-  const h = c![0] - a![0], w = c![1] - b![1];
+  const loop = rect.loops[0]!;
+  const h = loop[2]![0] - loop[0]![0], w = loop[2]![1] - loop[1]![1];
   assert.ok(Math.abs(h * w - 0.12) < 1e-12 && Math.abs((w * h ** 3) / 12 - 0.0016) < 1e-12);
 });

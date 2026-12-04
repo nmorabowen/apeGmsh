@@ -73,7 +73,7 @@ test("quaternionToZRec: row 2 of R(q) for the identity, 180 degrees about each a
   close(q(2, 0, 0, 0), [0, 0, 1], "non-unit identity");
   close(q(2 * c, 2 * c, 0, 0), [0, 1, 0], "non-unit 90 about x");
   close(q(-1, 0, 0, 0), [0, 0, 1], "-q is the same rotation");
-  for (const bad of [[0, 0, 0, 0], [1e-16, 0, 0, 0], [Number.NaN, 0, 0, 0], [Number.POSITIVE_INFINITY, 0, 0, 0]] as const) {
+  for (const bad of [[0, 0, 0, 0], [1e-16, 0, 0, 0], [Number.NaN, 0, 0, 0], [Number.POSITIVE_INFINITY, 0, 0, 0]] as [number, number, number, number][]) {
     assert.ok(q(...bad).every(Number.isNaN), `[${bad.join(", ")}] reads as no frame`);
   }
 });
