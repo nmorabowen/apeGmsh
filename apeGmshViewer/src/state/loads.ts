@@ -12,6 +12,7 @@ import { activationOf } from "./activation.ts";
 import { declOfTag } from "./declTags.ts";
 import { nodalFields, sampleCmap } from "./contour.ts";
 import type { BlobStore } from "./blobs.ts";
+import { decodeEleLoadRow, eleLoadTokenRows, isBeamElementDecl, type EleLoadRow } from "./eleLoad.ts";
 import { beamLocalAxes, elementTransformVecxzFromState } from "./lineDiagram.ts";
 import { evaluatePatternFactor, resolvePatternSeries, type SeriesFactor } from "./timeSeries.ts";
 import type {
@@ -537,251 +538,51 @@ function parsePatternSps(
   return out;
 }
 
-function decodeEleLoadParams(
-  rawKind: string,
-  params: readonly number[],
-  elementIds: readonly number[],
-  idSpace: "ops_tag" | "fem",
-  pgName: string | null,
-  is2D: boolean,
-): ParsedElementLoad | string | null {
-  const cleanKind = rawKind.replace(/^-/, "");
-  if (cleanKind === "beamUniform" || cleanKind === "line_uniform" || cleanKind === "lineUniform") {
-    // The emitter's forms (`_beam_uniform_args`, opensees/pattern/pattern.py), in local axes:
-    //   2-D: wy wx | wy wx aL bL | wy wx aL bL wy_b wx_b
-    //   3-D: wy wz wx | wy wz wx aL bL | wy wz wx aL bL wy_b wz_b wx_b
-    // plus OpenSees' shorter `wy` and 3-D `wy wz`. Any other count is not guessed.
-    const v = params.map(finiteOrZero);
-    const n = v.length;
-    // [wy, wz, wx] at aL, at bL (a trapezoid), and the span.
-    let a: [number, number, number];
-    let b: [number, number, number] | null = null;
-    let span: [number, number] = [0, 1];
-    if (is2D) {
-      if (n === 1) a = [v[0]!, 0, 0];
-      else if (n === 2 || n === 4 || n === 6) a = [v[0]!, 0, v[1]!];
-      else return "beamUniform with an unknown parameter count";
-      if (n >= 4) span = [v[2]!, v[3]!];
-      if (n === 6) b = [v[4]!, 0, v[5]!];
-    } else {
-      if (n === 1) a = [v[0]!, 0, 0];
-      else if (n === 2) a = [v[0]!, v[1]!, 0];
-      else if (n === 3 || n === 5 || n === 8) a = [v[0]!, v[1]!, v[2]!];
-      else return "beamUniform with an unknown parameter count";
-      if (n >= 5) span = [v[3]!, v[4]!];
-      if (n === 8) b = [v[5]!, v[6]!, v[7]!];
-    }
-    if (!(span[0] >= 0 && span[0] < span[1] && span[1] <= 1)) return "beamUniform with an invalid aL/bL";
+/**
+ * The arrow for one decoded `eleLoad` row (`state/eleLoad.ts` decodes it, for the
+ * span diagrams too): a load to draw, the reason it is not drawn (a notice), or
+ * `null` for a zero load.
+ */
+function arrowOfEleLoad(row: EleLoadRow): ParsedElementLoad | string | null {
+  const base = { elementIds: row.eleTags, idSpace: "ops_tag" as const, pgName: null, globalVector: null, globalVectorEnd: null };
+  if (row.kind === "refused") return row.reason;
+  if (row.kind === "beamUniform") {
+    const g = row.segment;
+    // [wy, wz, wx] at aL, and at bL for a trapezoid.
+    const a: [number, number, number] = [g.wya, g.wza, g.wxa];
+    const b: [number, number, number] | null = row.trapezoid ? [g.wyb, g.wzb, g.wxb] : null;
     if (Math.hypot(...a) === 0 && (b === null || Math.hypot(...b) === 0)) return null;
-    return {
-      elementIds,
-      idSpace,
-      pgName,
-      kind: "beamUniform",
-      wy: a[0],
-      wz: a[1],
-      wx: a[2],
-      xL: 0.5,
-      pressure: 0,
-      globalVector: null,
-      globalVectorEnd: null,
-      localEnd: b,
-      span,
-    };
+    return { ...base, kind: "beamUniform", wy: a[0], wz: a[1], wx: a[2], xL: 0.5, pressure: 0, localEnd: b, span: [g.aL, g.bL] };
   }
-  if (cleanKind === "beamPoint") {
-    let Py = 0, Pz = 0, xL = 0.5, Px = 0;
-    if (is2D) {
-      Py = finiteOrZero(params[0]);
-      xL = params[1] !== undefined && Number.isFinite(params[1]) ? params[1]! : 0.5;
-      Px = finiteOrZero(params[2]);
-    } else if (params.length === 2) {
-      Py = finiteOrZero(params[0]);
-      xL = params[1] !== undefined && Number.isFinite(params[1]) ? params[1]! : 0.5;
-    } else if (params.length >= 3) {
-      Py = finiteOrZero(params[0]);
-      Pz = finiteOrZero(params[1]);
-      xL = params[2] !== undefined && Number.isFinite(params[2]) ? params[2]! : 0.5;
-      Px = finiteOrZero(params[3]);
-    }
-    if (Py === 0 && Pz === 0 && Px === 0) return null;
-    return {
-      elementIds,
-      idSpace,
-      pgName,
-      kind: "beamPoint",
-      wy: Py,
-      wz: Pz,
-      wx: Px,
-      xL: Math.min(1, Math.max(0, xL)),
-      pressure: 0,
-      globalVector: null,
-      globalVectorEnd: null,
-      span: [0, 1],
-    };
+  if (row.kind === "beamPoint") {
+    if (row.Py === 0 && row.Pz === 0 && row.Px === 0) return null;
+    return { ...base, kind: "beamPoint", wy: row.Py, wz: row.Pz, wx: row.Px, xL: row.xL, pressure: 0, span: [0, 1] };
   }
-  if (cleanKind === "surfaceLoad" || cleanKind === "surfacePressure" || cleanKind === "surface_pressure") {
+  const params = row.values;
+  if (row.type === "surfaceLoad" || row.type === "surfacePressure" || row.type === "surface_pressure") {
     // The bridge writes a bare `-surfaceLoad`: the pressure is a parameter of the
     // SurfaceLoad element, not of this row, so the row has nothing to draw.
     if (params.length === 0) return "surfaceLoad (its pressure is on the SurfaceLoad element)";
-    const p = finiteOrZero(params[0]);
+    const p = params[0]!;
     if (p === 0) return null;
-    return {
-      elementIds,
-      idSpace,
-      pgName,
-      kind: "surfacePressure",
-      wy: 0,
-      wz: 0,
-      wx: 0,
-      xL: 0.5,
-      pressure: p,
-      globalVector: null,
-      globalVectorEnd: null,
-      span: [0, 1],
-    };
+    return { ...base, kind: "surfacePressure", wy: 0, wz: 0, wx: 0, xL: 0.5, pressure: p, span: [0, 1] };
   }
-  if (cleanKind === "brickW" || cleanKind === "selfWeight") {
-    const bx = finiteOrZero(params[0]);
-    const by = finiteOrZero(params[1]);
-    const bz = finiteOrZero(params[2]);
-    if (bx === 0 && by === 0 && bz === 0) return null;
-    return {
-      elementIds,
-      idSpace,
-      pgName,
-      kind: "bodyForce",
-      wy: 0,
-      wz: 0,
-      wx: 0,
-      xL: 0.5,
-      pressure: 0,
-      globalVector: [bx, by, bz],
-      globalVectorEnd: null,
-      span: [0, 1],
-    };
+  if (row.type === "brickW" || row.type === "selfWeight") {
+    const v: [number, number, number] = [params[0] ?? 0, params[1] ?? 0, params[2] ?? 0];
+    if (v[0] === 0 && v[1] === 0 && v[2] === 0) return null;
+    return { ...base, kind: "bodyForce", wy: 0, wz: 0, wx: 0, xL: 0.5, pressure: 0, globalVector: v, span: [0, 1] };
   }
-  return cleanKind || "untyped";
+  return row.type || "untyped";
 }
 
-/** An OpenSees pattern's element loads: the drawn ones, and the rest counted by kind (each reaches a notice). */
+/** An OpenSees pattern's element loads: the drawn ones, and the rest counted by reason (each reaches a notice). */
 function parseOpsPatternElementLoads(table: Table | undefined, is2D: boolean): NeutralElementLoads {
   const loads: ParsedElementLoad[] = [];
   const undrawn = new Map<string, number>();
-  if (!table || table.rows.length === 0) return { loads, undrawn };
-  const out = {
-    push(parsed: ParsedElementLoad | string): void {
-      if (typeof parsed === "string") undrawn.set(parsed, (undrawn.get(parsed) ?? 0) + 1);
-      else loads.push(parsed);
-    },
-  };
-  const cols = table.columns;
-  const kindIdx = cols.indexOf("kind");
-
-  if (kindIdx >= 0) {
-    // Structured table: `["element_tags", "kind", "params", "target_kind", "target"]`
-    const tagsIdx = cols.indexOf("element_tags");
-    const paramsIdx = cols.indexOf("params");
-    const tkIdx = cols.indexOf("target_kind");
-    const tIdx = cols.indexOf("target");
-    for (const row of table.rows) {
-      const kind = String(row[kindIdx] ?? "");
-      const rawTags = tagsIdx >= 0 ? row[tagsIdx] : undefined;
-      const eids: number[] = Array.isArray(rawTags)
-        ? rawTags.map(Number).filter(Number.isInteger)
-        : typeof rawTags === "number" && Number.isInteger(rawTags)
-          ? [rawTags]
-          : [];
-      const tk = tkIdx >= 0 ? String(row[tkIdx] ?? "") : "";
-      const targetStr = tIdx >= 0 ? String(row[tIdx] ?? "") : "";
-      if (eids.length === 0 && (tk === "element" || tk === "")) {
-        const n = Number(targetStr);
-        if (Number.isInteger(n)) eids.push(n);
-      }
-      const pgName = tk === "pg" || tk === "group" ? targetStr : null;
-      const rawParams = paramsIdx >= 0 ? row[paramsIdx] : [];
-      const pArr = Array.isArray(rawParams) ? rawParams.map(Number) : [Number(rawParams)];
-      if (eids.length === 0 && !pgName) {
-        out.push("element load with no element id");
-        continue;
-      }
-      const parsed = decodeEleLoadParams(kind, pArr, eids, "ops_tag", pgName, is2D);
-      if (parsed) out.push(parsed);
-    }
-    return { loads, undrawn };
-  }
-
-  // Raw OpenSees token rows (`["-ele", "1", "2", "-type", "-beamUniform", "-10.0"]`)
-  // or positional rows (`[eleTag, "-beamUniform", -10, 0, NaN, NaN]`)
-  for (const row of table.rows) {
-    if (
-      row.length >= 3 &&
-      (typeof row[0] === "number" || Array.isArray(row[0])) &&
-      typeof row[1] === "string" &&
-      row[1] !== "-ele" &&
-      row[1] !== "-range" &&
-      row[1] !== "-eleRange"
-    ) {
-      const eids = Array.isArray(row[0])
-        ? row[0].map(Number).filter(Number.isInteger)
-        : Number.isInteger(row[0])
-          ? [row[0] as number]
-          : [];
-      const kind = row[1];
-      const params: number[] = [];
-      for (let j = 2; j < row.length; j++) {
-        const v = Number(row[j]);
-        if (Number.isFinite(v)) params.push(v);
-      }
-      if (kind && eids.length > 0) {
-        const parsed = decodeEleLoadParams(kind, params, eids, "ops_tag", null, is2D);
-        if (parsed) out.push(parsed);
-      } else {
-        out.push("element load with no element id");
-      }
-      continue;
-    }
-
-    const tokens = row.map((x) => String(x ?? "").trim()).filter((x) => x.length > 0);
-    if (tokens.length === 0) continue;
-    const eids: number[] = [];
-    let kind = "";
-    const params: number[] = [];
-    let i = 0;
-    while (i < tokens.length) {
-      const tok = tokens[i]!;
-      if (tok === "-ele") {
-        i++;
-        while (i < tokens.length && !tokens[i]!.startsWith("-")) {
-          const id = Number(tokens[i]);
-          if (Number.isInteger(id)) eids.push(id);
-          i++;
-        }
-      } else if (tok === "-range" || tok === "-eleRange") {
-        const start = Number(tokens[i + 1]);
-        const end = Number(tokens[i + 2]);
-        if (Number.isInteger(start) && Number.isInteger(end) && end >= start && end - start <= 100000) {
-          for (let e = start; e <= end; e++) eids.push(e);
-        }
-        i += 3;
-      } else if (tok === "-type" && i + 1 < tokens.length) {
-        kind = tokens[i + 1]!;
-        i += 2;
-        while (i < tokens.length) {
-          const val = Number(tokens[i]);
-          if (Number.isFinite(val)) params.push(val);
-          i++;
-        }
-      } else {
-        i++;
-      }
-    }
-    if (kind && eids.length > 0) {
-      const parsed = decodeEleLoadParams(kind, params, eids, "ops_tag", null, is2D);
-      if (parsed) out.push(parsed);
-    } else {
-      out.push(kind ? "element load with no element id" : "element load row without -type");
-    }
+  for (const tokens of eleLoadTokenRows(table)) {
+    const parsed = arrowOfEleLoad(decodeEleLoadRow(tokens, is2D ? 2 : 3));
+    if (typeof parsed === "string") undrawn.set(parsed, (undrawn.get(parsed) ?? 0) + 1);
+    else if (parsed) loads.push(parsed);
   }
   return { loads, undrawn };
 }
@@ -870,6 +671,17 @@ function parseNeutralElementLoads(table: Table | undefined): NeutralElementLoads
     }
   }
   return { loads, undrawn };
+}
+
+/**
+ * An `eleLoad` beam load (`-beamUniform`, `-beamPoint`) on an element that is no
+ * beam-column: OpenSees has no beam to put it on, so it is not drawn but named.
+ * The span diagrams refuse the same element by the same rule (`isBeamElementDecl`).
+ */
+function isNonBeamTarget(s: State, el: ParsedElementLoad, path: DeclPath): boolean {
+  if (el.idSpace !== "ops_tag" || (el.kind !== "beamUniform" && el.kind !== "beamPoint")) return false;
+  const d = s.decls[path];
+  return d !== undefined && !isBeamElementDecl(d);
 }
 
 /** Nodes of an element decl, from its inline nodes or its block's `npe` (no blob read). */
@@ -1268,7 +1080,12 @@ function summarize(s: State, resolved: ReturnType<typeof collectResolvedPatterns
           targetDecls.push(...(byPgName.get(el.pgName) ?? []));
         }
         // What the drawing cannot place is named here, the notice the panel shows.
-        if (targetDecls.length === 0) {
+        if (targetDecls.some((dp) => isNonBeamTarget(s, el, dp))) {
+          skipTarget(p.title, `${el.kind} on an element that is not a beam-column`);
+          const beams = targetDecls.filter((dp) => !isNonBeamTarget(s, el, dp));
+          targetDecls.length = 0;
+          targetDecls.push(...beams);
+        } else if (targetDecls.length === 0) {
           skipTarget(p.title, "element load on no element in the mesh");
         } else if (el.kind === "bodyForce" && targetDecls.some((dp) => nodesPerElement(s, dp) < 3)) {
           skipTarget(p.title, "bodyForce on a line element");
@@ -1943,6 +1760,7 @@ export function buildLoads3D(
 
         for (const decl of targetDecls) {
           if (!isElementVisible(s, decl, hiddenSet, inact?.mask ?? null, elemIndexMap)) continue;
+          if (isNonBeamTarget(s, elLoad, decl)) continue;
           const d = s.decls[decl];
           if (!d) continue;
 

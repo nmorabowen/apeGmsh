@@ -15,6 +15,7 @@ import { ELEMENT_SYNTAX } from "../chain/signatures.ts";
 import { runOfTag } from "../model/tagRuns.ts";
 import type { Param } from "../model/types.ts";
 import type { LadrunoLineStationStep, LadrunoProvenance, LineStationComponent } from "../reader/ladruno.ts";
+import { decodeEleLoadRow, eleLoadTokenRows, isBeamElementDecl } from "./eleLoad.ts";
 import type { ResultsPairing } from "./results.ts";
 import { evaluatePatternFactor, resolvePatternSeries } from "./timeSeries.ts";
 import type {
@@ -230,19 +231,15 @@ export function scaleBeamSpanLoad(load: BeamSpanSegmentLoad, factor: number): Be
   };
 }
 
-// -- 1. Parsing `eleLoad` rows (`-beamUniform` and unsupported load types) -----
+// -- 1. `eleLoad` rows: decoded once in state/eleLoad.ts (VR1-b #3161) --------
 
 export type ParsedEleLoad =
   | {
       readonly kind: "beamUniform";
       readonly eleTags: number[];
       readonly load: BeamSpanSegmentLoad;
-      /**
-       * `"canonical"` when parsed from the `h5-schema.md` / `pattern.py` /
-       * `_beam_diagrams.py` token order; `"tcl_cpp_3d8"` when 3-D 8-arg tokens
-       * had `aL, bL` at indices `[2, 3]` (`Wya Wzb aL bL Wyb Wza Wxa Wxb`).
-       */
-      readonly tokenOrder: "canonical" | "tcl_cpp_3d8";
+      /** The token layout OpenSees read the values in (`EleLoadRow.layout`), e.g. `"wya wza wxa aL bL wyb wzb wxb"`. */
+      readonly layout: string;
     }
   | {
       readonly kind: "unsupported_load";
@@ -251,242 +248,22 @@ export type ParsedEleLoad =
       readonly reason: string;
     };
 
-function normalizeEleLoadTokens(tokens: readonly unknown[]): string[] {
-  const cleaned: string[] = [];
-  for (const t of tokens) {
-    if (t === null || t === undefined) continue;
-    const s = String(t).trim();
-    if (s !== "") cleaned.push(s);
-  }
-  return cleaned;
-}
-
 /**
- * Unpack an `element_loads` `Table` from `DefObject.tables["element_loads"]`
- * into individual token rows. Handles both flat row arrays (`string[][]`) and
- * `h5wasm`'s nested 2-D string dataset representation (`string[][][]`).
- */
-export function extractElementLoadRows(table: Table | undefined | null): string[][] {
-  if (!table || table.rows.length === 0) return [];
-  const out: string[][] = [];
-  for (const row of table.rows) {
-    if (!Array.isArray(row) || row.length === 0) continue;
-    if (row.every((cell) => Array.isArray(cell))) {
-      for (const sub of row) {
-        const toks = normalizeEleLoadTokens(sub as readonly unknown[]);
-        if (toks.length > 0) out.push(toks);
-      }
-    } else {
-      const toks = normalizeEleLoadTokens(row);
-      if (toks.length > 0) out.push(toks);
-    }
-  }
-  return out;
-}
-
-/**
- * Parse a single `eleLoad` argv row into either a `beamUniform` segment load
- * or an `unsupported_load` record (for `-beamPoint`, `-beamThermal`,
- * `-selfWeight`, malformed rows, etc.) without throwing.
+ * One `eleLoad` row as the span diagrams read it: a `-beamUniform` segment
+ * load, or an `unsupported_load` naming why not (`-beamPoint`, `-selfWeight`,
+ * any other type, or a row `decodeEleLoadRow` refuses). Never throws.
  */
 export function parseEleLoadRow(tokens: readonly (string | number)[], ndm: 2 | 3): ParsedEleLoad {
-  const cleaned = normalizeEleLoadTokens(tokens);
-  if (cleaned.length === 0) {
-    return { kind: "unsupported_load", loadType: "empty", eleTags: [], reason: "empty eleLoad token sequence" };
-  }
-
-  const eleTags: number[] = [];
-  let i = 0;
-  const n = cleaned.length;
-  let loadType: string | null = null;
-
-  while (i < n) {
-    const tok = cleaned[i]!;
-    if (tok === "-ele") {
-      i += 1;
-      while (i < n && !cleaned[i]!.startsWith("-")) {
-        const tag = Number(cleaned[i]!);
-        if (!Number.isInteger(tag)) {
-          return {
-            kind: "unsupported_load",
-            loadType: "malformed",
-            eleTags,
-            reason: `invalid integer element tag '${cleaned[i]!}' in eleLoad -ele`,
-          };
-        }
-        eleTags.push(tag);
-        i += 1;
-      }
-    } else if (tok === "-range" || tok === "-eleRange") {
-      if (i + 2 >= n) {
-        return {
-          kind: "unsupported_load",
-          loadType: "malformed",
-          eleTags,
-          reason: `eleLoad '${tok}' requires start and end element tags`,
-        };
-      }
-      const start = Number(cleaned[i + 1]!);
-      const end = Number(cleaned[i + 2]!);
-      if (!Number.isInteger(start) || !Number.isInteger(end) || end < start) {
-        return {
-          kind: "unsupported_load",
-          loadType: "malformed",
-          eleTags,
-          reason: `invalid eleLoad ${tok} [${cleaned[i + 1]!}, ${cleaned[i + 2]!}]`,
-        };
-      }
-      for (let tag = start; tag <= end; tag++) eleTags.push(tag);
-      i += 3;
-    } else if (tok === "-type") {
-      if (i + 1 >= n) {
-        return {
-          kind: "unsupported_load",
-          loadType: "missing",
-          eleTags,
-          reason: "eleLoad '-type' missing load type token",
-        };
-      }
-      loadType = cleaned[i + 1]!;
-      i += 2;
-      break;
-    } else {
-      return {
-        kind: "unsupported_load",
-        loadType: "unknown",
-        eleTags,
-        reason: `unexpected token '${tok}' in eleLoad before '-type'`,
-      };
-    }
-  }
-
-  if (loadType === null) {
-    return {
-      kind: "unsupported_load",
-      loadType: "missing",
-      eleTags,
-      reason: "eleLoad missing '-type' specification",
-    };
-  }
-
-  if (loadType !== "-beamUniform") {
-    return {
-      kind: "unsupported_load",
-      loadType,
-      eleTags,
-      reason: `element has '${loadType}' load (exact span reconstruction requires '-beamUniform' only)`,
-    };
-  }
-
-  const vals: number[] = [];
-  for (let k = i; k < n; k++) {
-    const v = Number(cleaned[k]!);
-    if (!Number.isFinite(v)) {
-      return {
-        kind: "unsupported_load",
-        loadType,
-        eleTags,
-        reason: `non-numeric -beamUniform parameter '${cleaned[k]!}'`,
-      };
-    }
-    vals.push(v);
-  }
-
-  let aL = 0.0;
-  let bL = 1.0;
-  let wya = 0.0;
-  let wyb = 0.0;
-  let wza = 0.0;
-  let wzb = 0.0;
-  let wxa = 0.0;
-  let wxb = 0.0;
-  let tokenOrder: "canonical" | "tcl_cpp_3d8" = "canonical";
-
-  if (ndm === 2) {
-    if (vals.length === 1) {
-      wya = wyb = vals[0]!;
-    } else if (vals.length === 2) {
-      wya = wyb = vals[0]!;
-      wxa = wxb = vals[1]!;
-    } else if (vals.length === 4) {
-      wya = wyb = vals[0]!;
-      wxa = wxb = vals[1]!;
-      aL = vals[2]!;
-      bL = vals[3]!;
-    } else if (vals.length === 6) {
-      wya = vals[0]!;
-      wxa = vals[1]!;
-      aL = vals[2]!;
-      bL = vals[3]!;
-      wyb = vals[4]!;
-      wxb = vals[5]!;
-    } else {
-      return {
-        kind: "unsupported_load",
-        loadType,
-        eleTags,
-        reason: `unsupported 2D -beamUniform value count ${vals.length} (expected 1, 2, 4, or 6)`,
-      };
-    }
-  } else if (ndm === 3) {
-    if (vals.length === 2) {
-      wya = wyb = vals[0]!;
-      wza = wzb = vals[1]!;
-    } else if (vals.length === 3) {
-      wya = wyb = vals[0]!;
-      wza = wzb = vals[1]!;
-      wxa = wxb = vals[2]!;
-    } else if (vals.length === 5) {
-      wya = wyb = vals[0]!;
-      wza = wzb = vals[1]!;
-      wxa = wxb = vals[2]!;
-      aL = vals[3]!;
-      bL = vals[4]!;
-    } else if (vals.length === 8) {
-      const canonicalValid = 0.0 <= vals[3]! && vals[3]! < vals[4]! && vals[4]! <= 1.0;
-      const tclCppValid = 0.0 <= vals[2]! && vals[2]! < vals[3]! && vals[3]! <= 1.0;
-      if (!canonicalValid && tclCppValid) {
-        wya = vals[0]!;
-        wzb = vals[1]!;
-        aL = vals[2]!;
-        bL = vals[3]!;
-        wyb = vals[4]!;
-        wza = vals[5]!;
-        wxa = vals[6]!;
-        wxb = vals[7]!;
-        tokenOrder = "tcl_cpp_3d8";
-      } else {
-        wya = vals[0]!;
-        wza = vals[1]!;
-        wxa = vals[2]!;
-        aL = vals[3]!;
-        bL = vals[4]!;
-        wyb = vals[5]!;
-        wzb = vals[6]!;
-        wxb = vals[7]!;
-      }
-    } else {
-      return {
-        kind: "unsupported_load",
-        loadType,
-        eleTags,
-        reason: `unsupported 3D -beamUniform value count ${vals.length} (expected 2, 3, 5, or 8)`,
-      };
-    }
-  } else {
-    return { kind: "unsupported_load", loadType, eleTags, reason: `ndm must be 2 or 3, got ${String(ndm)}` };
-  }
-
-  if (!(0.0 <= aL && aL < bL && bL <= 1.0)) {
-    return {
-      kind: "unsupported_load",
-      loadType,
-      eleTags,
-      reason: `invalid -beamUniform segment bounds aL=${aL}, bL=${bL} (must satisfy 0 <= aL < bL <= 1)`,
-    };
-  }
-
-  return { kind: "beamUniform", eleTags, load: { aL, bL, wya, wyb, wza, wzb, wxa, wxb }, tokenOrder };
+  const row = decodeEleLoadRow(tokens, ndm);
+  const eleTags = [...row.eleTags];
+  if (row.kind === "beamUniform") return { kind: "beamUniform", eleTags, load: { ...row.segment }, layout: row.layout };
+  if (row.kind === "refused") return { kind: "unsupported_load", loadType: row.type === null ? "malformed" : `-${row.type}`, eleTags, reason: row.reason };
+  return {
+    kind: "unsupported_load",
+    loadType: `-${row.type}`,
+    eleTags,
+    reason: `element has '-${row.type}' load (exact span reconstruction requires '-beamUniform' only)`,
+  };
 }
 
 /**
@@ -497,10 +274,10 @@ export function parseEleLoadRow(tokens: readonly (string | number)[], ndm: 2 | 3
 export function parseEleLoadBeamUniform(
   tokens: readonly (string | number)[],
   ndm: 2 | 3,
-): { eleTags: number[]; load: BeamSpanSegmentLoad; tokenOrder: "canonical" | "tcl_cpp_3d8" } {
+): { eleTags: number[]; load: BeamSpanSegmentLoad; layout: string } {
   const res = parseEleLoadRow(tokens, ndm);
   if (res.kind !== "beamUniform") throw new RangeError(res.reason);
-  return { eleTags: res.eleTags, load: res.load, tokenOrder: res.tokenOrder };
+  return { eleTags: res.eleTags, load: res.load, layout: res.layout };
 }
 
 // -- 2. Time-series factor `\lambda(t)`: state/timeSeries.ts (VR1-a #3160) ---
@@ -1007,7 +784,7 @@ export function resolveStageSpanLoads(opts: ResolveStageSpanLoadsOptions): Resol
 
     if (resolvedIdx > 0) {
       for (const rootPat of defs.patterns) {
-        const rootRows = extractElementLoadRows(rootPat.tables["element_loads"]);
+        const rootRows = eleLoadTokenRows(rootPat.tables["element_loads"]);
         if (rootRows.length > 0 && !isConstantPatternTimeSeries(rootPat)) {
           return {
             ok: false,
@@ -1036,7 +813,7 @@ export function resolveStageSpanLoads(opts: ResolveStageSpanLoadsOptions): Resol
       }
       if (sIdx < resolvedIdx && st.patterns.length > 0) {
         for (const priorPat of st.patterns) {
-          const priorRows = extractElementLoadRows(priorPat.tables["element_loads"]);
+          const priorRows = eleLoadTokenRows(priorPat.tables["element_loads"]);
           if (priorRows.length > 0 && !isConstantPatternTimeSeries(priorPat)) {
             return {
               ok: false,
@@ -1078,7 +855,7 @@ export function resolveStageSpanLoads(opts: ResolveStageSpanLoadsOptions): Resol
   const unsupportedByElementTag = new Map<number, string>();
 
   for (const pat of activePatterns) {
-    const rows = extractElementLoadRows(pat.tables["element_loads"]);
+    const rows = eleLoadTokenRows(pat.tables["element_loads"]);
     if (rows.length === 0) {
       if (pat.type !== "Plain") {
         return { ok: false, reason: `active pattern '${pat.groupName}' has type '${pat.type}' (requires 'Plain')` };
@@ -1290,6 +1067,12 @@ export function reconstructSpanDiagramsForStep(
     const elemDecl = declPath && opts.decls ? opts.decls[declPath] : undefined;
     if (!elemDecl) {
       setInterpolated(declPath, `element ${elementId} has no matching declaration in model.h5`);
+      continue;
+    }
+
+    // The arrows skip a beam eleLoad on such an element by the same rule (state/loads.ts).
+    if (!isBeamElementDecl(elemDecl)) {
+      setInterpolated(declPath, `element ${elementId} (${declPath}) is not a beam-column (it names no geomTransf), so no eleLoad is applied to it`);
       continue;
     }
 

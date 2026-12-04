@@ -19,11 +19,11 @@ import { openModel } from "../../src/reader/node.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
 import { joinLadrunoElements } from "../../src/state/lineDiagram.ts";
+import { eleLoadTokenRows } from "../../src/state/eleLoad.ts";
 import { loadModel } from "../../src/state/load.ts";
 import {
   BEAM_FORCE_COMPONENTS,
   checkBeamSpanClosure,
-  extractElementLoadRows,
   findZeroShearRoots,
   integrateSegmentLoadDouble,
   integrateSegmentLoadSingle,
@@ -131,7 +131,7 @@ test("parseEleLoadBeamUniform and parseEleLoadRow parse all 2-D and 3-D -beamUni
     ["-ele", "7", "-type", "-beamUniform", "-2.0", "-3.0", "0.5", "0.1", "0.9", "-6.0", "-9.0", "1.5"],
     3,
   );
-  assert.equal(r3d8Canon.tokenOrder, "canonical");
+  assert.equal(r3d8Canon.layout, "wya wza wxa aL bL wyb wzb wxb");
   assert.equal(r3d8Canon.load.aL, 0.1);
   assert.equal(r3d8Canon.load.bL, 0.9);
   assert.equal(r3d8Canon.load.wya, -2.0);
@@ -141,20 +141,11 @@ test("parseEleLoadBeamUniform and parseEleLoadRow parse all 2-D and 3-D -beamUni
   assert.equal(r3d8Canon.load.wxa, 0.5);
   assert.equal(r3d8Canon.load.wxb, 1.5);
 
-  // 3-D 8-value Tcl C++ order: (Wya, Wzb, aL, bL, Wyb, Wza, Wxa, Wxb) where aL=0.1, bL=0.9 are at indices [2, 3]
-  const r3d8Tcl = parseEleLoadBeamUniform(
-    ["-ele", "7", "-type", "-beamUniform", "-2.0", "-9.0", "0.1", "0.9", "-6.0", "-3.0", "0.5", "1.5"],
-    3,
-  );
-  assert.equal(r3d8Tcl.tokenOrder, "tcl_cpp_3d8");
-  assert.equal(r3d8Tcl.load.aL, 0.1);
-  assert.equal(r3d8Tcl.load.bL, 0.9);
-  assert.equal(r3d8Tcl.load.wya, -2.0);
-  assert.equal(r3d8Tcl.load.wyb, -6.0);
-  assert.equal(r3d8Tcl.load.wza, -3.0);
-  assert.equal(r3d8Tcl.load.wzb, -9.0);
-  assert.equal(r3d8Tcl.load.wxa, 0.5);
-  assert.equal(r3d8Tcl.load.wxb, 1.5);
+  // The "Tcl/C++ order" (Wya Wzb aL bL Wyb Wza Wxa Wxb) the viewer used to guess is no OpenSees order:
+  // OpenSees reads these 8 values as wya wza wxa aL bL ..., so aL=0.9, bL=-6 (fork probe, #3161). Refused by name.
+  const r3d8Tcl = parseEleLoadRow(["-ele", "7", "-type", "-beamUniform", "-2.0", "-9.0", "0.1", "0.9", "-6.0", "-3.0", "0.5", "1.5"], 3);
+  assert.equal(r3d8Tcl.kind, "unsupported_load");
+  if (r3d8Tcl.kind === "unsupported_load") assert.match(r3d8Tcl.reason, /beamUniform span aL=0.9, bL=-6/);
 
   // Unsupported load types (-beamPoint, -beamThermal, -selfWeight) and invalid segment bounds
   const ptLoad = parseEleLoadRow(["-ele", "1", "-type", "-beamPoint", "-10.0", "0.5"], 2);
@@ -171,7 +162,7 @@ test("parseEleLoadBeamUniform and parseEleLoadRow parse all 2-D and 3-D -beamUni
   );
 });
 
-test("extractElementLoadRows handles both flat 2-D rows and h5wasm nested 2-D string dataset rows", () => {
+test("eleLoadTokenRows handles both flat 2-D rows and h5wasm nested 2-D string dataset rows", () => {
   const flatTable = {
     path: "/opensees/patterns/Plain_1/element_loads",
     columns: ["[0]", "[1]", "[2]", "[3]", "[4]", "[5]"],
@@ -190,11 +181,11 @@ test("extractElementLoadRows handles both flat 2-D rows and h5wasm nested 2-D st
       ],
     ],
   };
-  assert.deepEqual(extractElementLoadRows(flatTable), [
+  assert.deepEqual(eleLoadTokenRows(flatTable), [
     ["-ele", "1", "-type", "-beamUniform", "-10"],
     ["-ele", "2", "-type", "-beamUniform", "-20"],
   ]);
-  assert.deepEqual(extractElementLoadRows(nestedTable), [
+  assert.deepEqual(eleLoadTokenRows(nestedTable), [
     ["-ele", "1", "-type", "-beamUniform", "-10"],
     ["-ele", "2", "-type", "-beamUniform", "-20"],
   ]);
@@ -1149,5 +1140,63 @@ test("VR1-a #3160: span loads take λ(t) from state/timeSeries.ts, series(t) × 
   });
   assert.equal(noSeries.ok, false);
   if (!noSeries.ok) assert.match(noSeries.reason, /pattern 'Plain_1' \(type 'Plain'\) names no timeSeries/);
+});
+
+test("VR1-b #3161: the span diagrams decode eleLoad rows as OpenSees does, and refuse by name what OpenSees refuses", () => {
+  const seg = (tokens: string[], ndm: 2 | 3) => {
+    const r = parseEleLoadRow(tokens, ndm);
+    assert.equal(r.kind, "beamUniform", r.kind === "unsupported_load" ? r.reason : "");
+    return (r as Extract<typeof r, { kind: "beamUniform" }>).load;
+  };
+  const reason = (tokens: string[], ndm: 2 | 3): string => {
+    const r = parseEleLoadRow(tokens, ndm);
+    assert.equal(r.kind, "unsupported_load", tokens.join(" "));
+    return (r as Extract<typeof r, { kind: "unsupported_load" }>).reason;
+  };
+  const bu = (...v: string[]) => ["-ele", "1", "-type", "-beamUniform", ...v];
+
+  // 2-D 1, 2, 3, 4 values (OpenSees: a missing bL is 1, a missing end value is the start value).
+  assert.deepEqual(seg(bu("-10"), 2), { aL: 0, bL: 1, wya: -10, wyb: -10, wza: 0, wzb: 0, wxa: 0, wxb: 0 });
+  assert.deepEqual(seg(bu("-10", "1"), 2), { aL: 0, bL: 1, wya: -10, wyb: -10, wza: 0, wzb: 0, wxa: 1, wxb: 1 });
+  assert.deepEqual(seg(bu("-10", "1", "0.5"), 2), { aL: 0.5, bL: 1, wya: -10, wyb: -10, wza: 0, wzb: 0, wxa: 1, wxb: 1 });
+  assert.deepEqual(seg(bu("-10", "1", "0.25", "0.75"), 2), { aL: 0.25, bL: 0.75, wya: -10, wyb: -10, wza: 0, wzb: 0, wxa: 1, wxb: 1 });
+  // 3-D 2, 3, 4 values.
+  assert.deepEqual(seg(bu("-10", "-4"), 3), { aL: 0, bL: 1, wya: -10, wyb: -10, wza: -4, wzb: -4, wxa: 0, wxb: 0 });
+  assert.deepEqual(seg(bu("-10", "-4", "1"), 3), { aL: 0, bL: 1, wya: -10, wyb: -10, wza: -4, wzb: -4, wxa: 1, wxb: 1 });
+  assert.deepEqual(seg(bu("-10", "-4", "1", "0.5"), 3), { aL: 0.5, bL: 1, wya: -10, wyb: -10, wza: -4, wzb: -4, wxa: 1, wxb: 1 });
+
+  // The old "Tcl/C++ order" is no OpenSees order (fork probe: OpenSees reads aL=0.9, bL=-6 from this row).
+  assert.equal(reason(bu("-2.0", "-9.0", "0.1", "0.9", "-6.0", "-3.0", "0.5", "1.5"), 3), "beamUniform span aL=0.9, bL=-6 (OpenSees needs 0 <= aL < bL <= 1)");
+  assert.equal(reason(bu("-10"), 3), "3-D beamUniform with 1 value (OpenSees needs wy wz)");
+  assert.equal(reason(bu("-10", "abc"), 2), "beamUniform value 'abc' is not a number");
+  assert.equal(reason(["-range", "5", "3", "-type", "-beamUniform", "-10"], 2), "eleLoad -range 5 3 names no element (start > end)");
+  // A range over the cap is refused, not expanded tag by tag.
+  assert.equal(reason(["-range", "1", "200000", "-type", "-beamUniform", "-10"], 2), "eleLoad -range 1 200000 names 200000 elements (over the viewer's cap of 100000)");
+  assert.match(reason(["-ele", "1", "-type", "-beamPoint", "-20", "0.5"], 2), /'-beamPoint' load/);
+  assert.match(reason(["-ele", "1", "-type", "-beamThermal", "1", "2"], 2), /'-beamThermal' load/);
+
+  // A beam load on an element that is no beam-column: no diagram, and the reason says so, as the arrows say it.
+  const setup = makeSyntheticBeamSetup();
+  const trussDecl: Decl = {
+    ...setup.elemDecl,
+    type: "Truss",
+    refs: {},
+    element: { ...setup.elemDecl.element!, metas: [{ ...setup.elemDecl.element!.metas[0]!, type: "Truss", args: [1.0, 1] }] },
+  };
+  const decls = { ...setup.decls, "mesh/element/1": trussDecl };
+  const res = reconstructSpanDiagramsForStep({
+    component: "Mz",
+    stepByComponent: { Vy: makeStep("Vy", [-1, 1], [30, -30]), Mz: makeStep("Mz", [-1, 1], [0, 0]) },
+    elementLengths: new Map([[1, 6.0]]),
+    join: joinLadrunoElements(decls, { state: "paired", by: "model_hash" }, null),
+    decls,
+    definitions: setup.definitions,
+    sequence: setup.sequence,
+    ndm: 2,
+    time: 1.0,
+  });
+  const e1 = res.get(1)!;
+  assert.equal(e1.mode, "interpolated");
+  if (e1.mode === "interpolated") assert.match(e1.reason, /is not a beam-column \(it names no geomTransf\)/);
 });
 
