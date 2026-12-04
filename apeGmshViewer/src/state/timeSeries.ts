@@ -225,15 +225,10 @@ export function evaluateTimeSeries(ts: DefObject, time: number): SeriesFactor {
   switch (ts.type) {
     case "Constant":
     case "Linear": {
-      // `timeSeries Linear tag f` (a lone number after the tag) is not a factor OpenSees honours: with two
-      // args left the parser skips the tag, reads the tag as a flag and `f` as cFactor, and registers the
-      // series under tag 0 (LinearSeries.cpp:58-79, ConstantSeries.cpp:58-80), so a pattern on `tag`
-      // finds none. The bridge emits `-factor f` (h5-schema.md); the lone form is refused, never guessed.
-      if (ts.params.length === 1 && !isFlag(ts.params[0])) {
-        return refuse(
-          `${ts.type} timeSeries '${ts.groupName}' has a lone number ${String(ts.params[0])} after its tag, which OpenSees does not read as a factor (it registers the series under tag 0, LinearSeries.cpp:58-79); write -factor`,
-        );
-      }
+      // `timeSeries Linear tag f`: the parser reads the trailing double as cFactor whatever precedes it
+      // (LinearSeries.cpp:58-79, ConstantSeries.cpp:58-80). The bridge emits `-factor f` (h5-schema.md).
+      const [lone] = ts.params;
+      if (ts.params.length === 1 && finite(lone)) return value(ts.type === "Constant" ? lone : lone * time);
       const r = readFlags(`${ts.type} timeSeries '${ts.groupName}'`, ts.params, FACTOR_ONLY);
       if (!r.ok) return r;
       const factor = r.scalars.get("factor") ?? 1;
