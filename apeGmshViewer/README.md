@@ -172,9 +172,7 @@ Then:
   seismic, BrBG or Spectral); its menu shows each map as its ramp. **levels**
   beside it bands the contour into 2 to 64 bands of equal width, each one
   colour (the lowest band the map's first colour, the highest its last), with
-  a tick on the band edges; 0 is the continuous ramp. Surfaces, extruded
-  frames and section caps are banded; plain line elements (frame extrusion
-  off) still blend between bands along their length. **new from current**
+  a tick on the band edges; 0 is the continuous ramp. **new from current**
   copies the map shown into an editor: its name, its stops (a position from 0
   to 1 and a colour each; the end stops stay at 0 and 1), add stop, reverse.
   The model draws the map as you edit it. **save** keeps it under **Yours** in
