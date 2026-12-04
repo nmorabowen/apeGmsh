@@ -1,8 +1,10 @@
 # ADR 0136 — Adaptive mesh convergence: error estimate, size field, fresh-session rebuild
 
-**Status:** Proposed (2026-11-18). Design only, no code. Drafted on 2026-09-02
-after a red/blue adversarial review, left uncommitted, and re-verified against
-`origin/main` `f1789a06` on 2026-11-18 before filing (see "Review log").
+**Status:** Accepted (2026-12-04, owner), with Amendment 1 (R1–R6 from the
+fork's ADR 237) folded in. Proposed on 2026-11-18. Design only, no code.
+Drafted on 2026-09-02 after a red/blue adversarial review, left uncommitted,
+and re-verified against `origin/main` `f1789a06` on 2026-11-18 before filing
+(see "Review log").
 
 **Owner:** nmora
 
@@ -144,14 +146,39 @@ The user writes two callables:
 
 - `build(g, size_field=None)` authors geometry, labels, sizing,
   declarations and the mesh on the session it is given;
-- `run(fem, k)` emits and runs the deck and returns a `Results` (through
-  `ops.results(path)`, ADR 0115 D3). Its analysis may use
-  `ops.strategy.Substep` (ADR 0104).
+- `run(fem, k)` emits and runs the deck and returns a product. When it is a
+  `Results` (through `ops.results(path)`, ADR 0115 D3), D3's estimators can
+  read it. Otherwise it is opaque: the driver passes it to the estimator and
+  to the stop predicate, and writes nothing from it beyond what D6 already
+  records. A failed run returns a product the predicate can recognise, and
+  the driver neither raises nor counts the iteration as converged. Its
+  analysis may use `ops.strategy.Substep` (ADR 0104).
 
 The driver opens a new `apeGmsh` session per iteration, calls `build`, takes
 the broker, calls `run`, estimates, and builds the next size field. No
 session is remeshed, so ADR 0041 is untouched and every declaration
 re-resolves. Nothing is added to Studio or the Qt viewers (ADR 0112 D8).
+
+If the study asks for second-order tetrahedra, `build` produces them with
+straight edges (mid-edge nodes at edge midpoints, `Mesh.HighOrderOptimize = 0`,
+no curving to the geometry), and the driver verifies straightness after each
+rebuild. If it cannot, it refuses instead of returning curved elements.
+
+**The estimator is a callable.** The driver does not call an estimator by
+name. It takes `estimate(product, fem, k) -> eta`, where `eta` is a float
+array with one non-negative value per element of the mesh of iteration `k`,
+in the broker's element order. `results.error.zz` and
+`results.error.indicator` keep their D3 signatures; a thin adapter wraps each
+into this contract, so they are two such callables. A study may pass its own.
+The driver checks the array's length and sign and nothing else. INV-6 binds
+the D3 estimators, not a user callable.
+
+**The stop is a predicate.** The driver stops when `stop(history) -> bool`
+returns true, or at a required iteration limit. `history` holds, per
+iteration, the product, the element count, the global estimate and the wall
+time. The default predicate is D2's error target. A study may stop on a
+quantity of its own, computed from its products, on an element budget, or on
+stagnation.
 
 ### D2 — The size field is a list-data view, folded into the recipe's Min
 
@@ -169,8 +196,22 @@ region would replace the Min field instead of joining it. The helper
 triggers the refresh itself.
 
 The sizing law is `h_new = h_old · (η_target / η_e)^(1/p)`, clamped to
-`[h_min, h_max]`, under a total element budget. It refines only; coarsening
-is not in this ADR.
+`[h_min, h_max]`, under a total element budget.
+
+In 3D, the size `h_e` of a tetrahedron is its equivalent regular-tet edge,
+`(6√2 V_e)^(1/3)`. The budget is met by choosing `η_target` so that the
+predicted count, `f · Σ_e V_e / (c h_new,e³)` with `c = 1/(6√2)`, equals the
+budget. `f` is gmsh's tets per regular-tet volume for the chosen algorithm.
+After meshing, if the count misses the budget by more than a tolerance, the
+driver rescales the field once, by `(count / budget)^(1/3)`, and remeshes.
+Element targets go to vertices as a volume-weighted mean, graded so that
+neighbouring vertex sizes differ by at most a factor `grade`. The vertex
+field is written as list-data scalar tetrahedra (`"SS"`).
+
+The per-step ratio `h_new / h_old` is clamped to `[r_min, r_max]`, two
+required arguments. With `r_max = 1` the driver refines only. With
+`r_max > 1` an element whose estimate is below target may grow. Grown
+elements are bounded by `h_max` and by the grading.
 
 ### D3 — The estimator runs on `Results`
 
@@ -289,7 +330,14 @@ attribute is added.
    refresh.
    Gates: a prescribed size halves the element size in a region within
    20 %; the model-data path raises; the tensor path gives a median aspect
-   ratio above 5 in the prescribed band.
+   ratio above 5 in the prescribed band. On a 3D box with an embedded
+   surface, a prescribed per-element field produces a tet4 mesh within
+   ±20 % of the budget after at most one rescale, for budgets from 500 to
+   16,000 (above the `h_max` floor `f · V_box / (c h_max³)`, or the driver
+   reports the floor); the embedded surface stays conforming, and the mesh
+   is regenerated identically under a fixed seed and one thread. On the same
+   box, every tet10 node sits at its edge midpoint to 1e-12 of the edge
+   length, and a curved request raises.
 4. **S3 — the driver, Level A.** This is the first slice a user can use.
    Gates: Kirsch reaches the target in at most 4 iterations; the L-shaped
    domain converges near `N^-0.5`, against `N^-0.27` uniform; a plane-strain
@@ -300,6 +348,19 @@ attribute is added.
    (`tests/opensees/integration_ladruno/test_tims_strip_footing_gate.py`) and
    the `ssi_frame_wall` viewer bench are not reusable: one reads an external
    mesh bundle, the other is a gmsh-direct bench.
+   Added gates (Amendment 1):
+   - a driver run whose callable returns a prescribed array reproduces the
+     size field that `g.mesh.adapt.size_field` builds from the same array; a
+     wrong length or a negative entry raises before meshing;
+   - a `run` that returns a plain dict passes it unchanged to `estimate` and
+     to `stop`; a `run` that returns a failure marker leads to one more
+     iteration, not an exception;
+   - a predicate over a recorded history stops the loop at the iteration it
+     names; a predicate that never fires stops at the iteration limit, with
+     the reason recorded in the D6 row;
+   - with `r_max = 1`, no element of iteration `k + 1` exceeds the size of
+     the iteration-`k` element containing it, beyond the grading tolerance;
+     with `r_max > 1`, the S3 convergence gates still pass.
 5. **S4 — fork ADR 236 S1–S2** (not this repo), then a `FORK_PIN` bump.
 6. **S5 — `results.transfer.to` and the `"domain"` rows.**
    Gate: a J2 notched bar remeshed at 60 % of its history ends within 2 %
@@ -308,7 +369,8 @@ attribute is added.
    Gate: on an elastic bar wave the energy jump across the remesh is under
    1 % and the arrival time is unchanged.
 8. **Later, each under its own decision:** footing uplift at Level B,
-   coarsening, concrete state, contact slip history.
+   concrete state, contact slip history. (Coarsening moved into D2 as the
+   opt-in `[r_min, r_max]` bound, Amendment 1.)
 
 ## Alternatives rejected
 
@@ -367,6 +429,49 @@ attribute is added.
 - The governance note was rewritten: the draft argued against ADR 0102 D2,
   which ADR 0121 D4 has since replaced.
 - The soil scope was rewritten against fork ADR 90 and the MPM program.
+
+**2026-12-04, Amendment 1 and acceptance.**
+
+- **The source.** The fork's ADR 237 (limit analysis) asked for R1–R6 in its
+  §17.1, closing its open item O7.
+- **The proposal.** It was filed on this ADR's PR (#3052, comment
+  7416610697 of 2026-12-04) and is folded in above:
+  - R1, the estimator callable (D1);
+  - R2, `run` returning an opaque product (D1);
+  - R3, the stop predicate (D1);
+  - R4, the 3D size-field budget and gate (D2, S2);
+  - R5, straight tet10 or a refusal (D1, S2);
+  - R6, the opt-in ratio bound (D2, S3).
+- **Owner decision (O14, 2026-12-04):** "accept ADR 0136 as proposed, use an
+  adapter for D3". D3 keeps `zz(step)` and `indicator(field, kind=...)`, and
+  an adapter wraps them into R1's contract. An estimator that needs a
+  product other than `Results` is a native R1 callable.
+- **The evidence.** It comes from a prototype outside this repository: 31
+  adaptive 3D meshes, from 243 to 14,707 tets, across five footing cases.
+  Each bound was certified by the fork's independent checker. Only facts and
+  formulas crossed over, with no code.
+  - **R4** (gmsh 4.15, `Algorithm3D = 1`, `"SS"` list-data background, fixed
+    seed, one thread):
+    - `f ≈ 0.45` (0.44–0.47);
+    - 29 of 31 meshes landed within ±20 % of budget, 8 of them after the
+      one rescale;
+    - the 2 misses (1.34 and 1.36) were 500-tet budgets below the `h_max`
+      floor;
+    - remeshing took at most 1.8 s.
+  - **R6:** global gap at about equal tet counts, `r_max` 4 against 1:
+
+    | Tets | φ 0, 4 | φ 0, 1 | φ 10, 4 | φ 10, 1 |
+    |---|---|---|---|---|
+    | 1,000 | 0.658 | 0.661 | 0.844 | 0.867 |
+    | 2,000 | 0.438 | 0.500 | 0.600 | 0.655 |
+    | 4,000 | 0.331 | 0.347 | 0.442 | 0.458 |
+    | 7,000 | 0.258 | 0.275 | 0.315 | 0.322 |
+
+    Refine-only is 10–15 % worse at 1,000–2,000 tets, and the two are level
+    from about 3,500 tets. That is a modest win, so R6 is opt-in and the
+    default is unchanged.
+- **What it did not change:** the invariants, the governance, Level B, the
+  2D S3 gates, and no fork dependency in S1–S3.
 
 ## Open questions
 

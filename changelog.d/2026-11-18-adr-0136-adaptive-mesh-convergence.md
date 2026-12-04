@@ -1,4 +1,4 @@
-### ADDED — ADR 0136 (Proposed): adaptive mesh convergence. No code changes.
+### ADDED — ADR 0136 (Accepted): adaptive mesh convergence. No code changes.
 
 - Design only: an error estimator on `Results` (`results.error.zz`,
   `results.error.indicator`), a size field as a list-data gmsh view folded
@@ -8,3 +8,11 @@
   injected state and depends on the fork's ADR 236.
 - A session is still never remeshed (ADR 0041 stays). Each iteration is a
   row in the ADR 0132 variants manifest.
+- Amendment 1, from the fork's limit-analysis ADR 237:
+  - the driver takes an estimator callable, with an adapter for the D3
+    estimators;
+  - `run` may return an opaque product;
+  - a stop predicate;
+  - a 3D size-field budget;
+  - straight tet10 or a refusal;
+  - opt-in coarsening through an `[r_min, r_max]` ratio bound.
