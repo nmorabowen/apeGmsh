@@ -89,7 +89,7 @@ export interface LoadPatternEntry {
   readonly tag: number | null;
   readonly role: string | null;
   readonly synth: boolean;
-  /** Evaluated timeSeries factor λ(t) at current step time (1 when nominal or off results). */
+  /** Evaluated pattern factor λ(t) at current step time (1 when nominal or off results; 0 when refused, and the notice names why). */
   readonly seriesFactor: number;
   readonly seriesLabel: string | null;
   readonly active: boolean;
