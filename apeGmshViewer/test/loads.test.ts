@@ -263,12 +263,13 @@ test("distributed element loads: beamUniform (2D and 3D with vecxz vs fail-close
 
   const elemLoadsTable: Table = {
     path: "/opensees/patterns/Plain_1/element_loads",
-    columns: ["col_0", "col_1", "col_2", "col_3", "col_4", "col_5"],
+    columns: ["col_0", "col_1", "col_2", "col_3", "col_4", "col_5", "col_6"],
+    // As `_write_pattern_ele_loads` writes them (h5-schema.md): string tokens, ""-padded.
     // Row 0: -beamUniform wy=-10, wx=0 on element firstOpsTag
     // Row 1: -beamPoint Py=-25, xL=0.5, Px=0 on element firstOpsTag
     rows: [
-      [firstOpsTag, "-beamUniform", -10, 0, Number.NaN, Number.NaN],
-      [firstOpsTag, "-beamPoint", -25, 0.5, 0, Number.NaN],
+      ["-ele", `${firstOpsTag}`, "-type", "-beamUniform", "-10.0", "0.0", ""],
+      ["-ele", `${firstOpsTag}`, "-type", "-beamPoint", "-25.0", "0.5", "0.0"],
     ],
   };
 
@@ -617,9 +618,9 @@ test("OpenSees-pattern beamUniform: the emitter's aL/bL and end values are decod
   const endOnly = opsElementLoadsState(shoeState, 3, [["-ele", tag, "-type", "-beamUniform", "0.0", "0.0", "1.0", "0.0", "1.0", "-5.0", "0.0", "1.0"]]);
   assert.match(loadsSummaryOf(endOnly).notice ?? "", /missing geomTransf vecxz/);
 
-  // A count the emitter never writes is named, not guessed.
-  const bad = opsElementLoadsState(shoeState, 2, [["-ele", tag, "-type", "-beamUniform", "-10.0", "0.0", "0.25"]]);
-  assert.match(loadsSummaryOf(bad).notice ?? "", /beamUniform with an unknown parameter count/);
+  // A count OpenSees' two interpreters read differently is named, not guessed (state/eleLoad.ts).
+  const bad = opsElementLoadsState(shoeState, 2, [["-ele", tag, "-type", "-beamUniform", "-10.0", "0.0", "0.25", "0.75", "-20.0"]]);
+  assert.match(loadsSummaryOf(bad).notice ?? "", /2-D beamUniform with 5 values \(OpenSees\.exe and openseespy read its missing end values differently\)/);
 });
 
 test("OpenSees-pattern element loads the drawing cannot place are named: selfWeight on a beam, an element not in the mesh, an unknown -type (#2385 review 3)", () => {
@@ -951,11 +952,11 @@ test("LoadsLayer (Three.js), renderLoads (#loads panel), and Patterns window 'sh
               },
               element_loads: {
                 path: "/opensees/patterns/Plain_All/element_loads",
-                columns: ["col_0", "col_1", "col_2", "col_3", "col_4"],
+                columns: ["col_0", "col_1", "col_2", "col_3", "col_4", "col_5", "col_6"],
                 rows: [
-                  [firstOpsTag, "-beamUniform", -8000, 0, Number.NaN], // |q| = 8000 N/m = 8 kN/m
-                  [firstOpsTag, "-beamPoint", -15000, 0.5, 0], // |P| = 15000 N = 15 kN
-                  [firstOpsTag, "-surfaceLoad", -25000, Number.NaN, Number.NaN], // |p| = 25000 Pa = 25 kPa
+                  ["-ele", `${firstOpsTag}`, "-type", "-beamUniform", "-8000.0", "0.0", ""], // |q| = 8000 N/m = 8 kN/m
+                  ["-ele", `${firstOpsTag}`, "-type", "-beamPoint", "-15000.0", "0.5", "0.0"], // |P| = 15000 N = 15 kN
+                  ["-ele", `${firstOpsTag}`, "-type", "-surfaceLoad", "-25000.0", "", ""], // |p| = 25000 Pa = 25 kPa
                 ],
               },
               sps: {
@@ -1182,8 +1183,8 @@ test("3-D beam with nearly-parallel vecxz (||vecxz - (vecxz · xLocal) xLocal|| 
             tables: {
               element_loads: {
                 path: "/opensees/patterns/Plain_1/element_loads",
-                columns: ["col_0", "col_1", "col_2", "col_3", "col_4"],
-                rows: [[firstOpsTag, "-beamUniform", -10, 0, Number.NaN]],
+                columns: ["col_0", "col_1", "col_2", "col_3", "col_4", "col_5", "col_6"],
+                rows: [["-ele", `${firstOpsTag}`, "-type", "-beamUniform", "-10.0", "0.0", ""]],
               },
             },
           },
