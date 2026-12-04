@@ -208,6 +208,28 @@ def test_two_stages_of_one_material_without_an_analyze_between_refuse(
                                  r"between them")
 
 
+def test_a_stage_before_only_a_zero_step_analyze_refuses(tmp_path: Path) -> None:
+    """An analyze of 0 steps runs nothing at the stage before it (#3131 review)."""
+    ops = _bridge()
+    _staged(ops)
+    ops.mpm.stage("weak", 0)
+    ops.mpm.analyze(0, 1.0e-4)
+    _emit_refuses(tmp_path, ops, r"mpm stage \(DruckerPrager -> 0\) is declared "
+                                 r"after the last ops\.mpm\.analyze.*an analyze "
+                                 r"of 0 steps runs none")
+
+
+def test_a_zero_step_analyze_does_not_separate_two_stages(tmp_path: Path) -> None:
+    ops = _bridge()
+    ops.mpm.stage("weak", 0)
+    ops.mpm.analyze(0, 1.0e-4)
+    ops.mpm.stage("weak", 2)
+    ops.mpm.analyze(10, 1.0e-4)
+    _emit_refuses(tmp_path, ops, r"two mpm stages of one DruckerPrager material "
+                                 r"\(0, then 2\) with no ops\.mpm\.analyze "
+                                 r"between them.*an analyze of 0 steps runs none")
+
+
 def test_the_same_material_staged_again_after_an_analyze_emits(tmp_path: Path) -> None:
     ops = _bridge()
     _staged(ops)

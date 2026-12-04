@@ -1022,11 +1022,17 @@ FORK_SANISAND_BASIS_REFUSAL = (
 
 
 def _refuse_stages(rest: Sequence[MPM], bodies: Sequence[Body]) -> None:
-    """The :class:`Stage` refusals of :func:`mpm_block`, in declaration order."""
-    pending: list[Stage] = []          # the stages since the last analyze
+    """The :class:`Stage` refusals of :func:`mpm_block`, in declaration order.
+
+    Only an :class:`Analyze` that runs a step closes a stage: one of 0 steps
+    runs nothing at it, so it neither ends the "after the last analyze" span
+    nor separates two stages of one material.
+    """
+    pending: list[Stage] = []          # the stages since the last stepping analyze
     for m in rest:
         if isinstance(m, Analyze):
-            pending = []
+            if m.steps > 0:
+                pending = []
             continue
         if not isinstance(m, Stage):
             continue
@@ -1041,7 +1047,7 @@ def _refuse_stages(rest: Sequence[MPM], bodies: Sequence[Body]) -> None:
                 raise MPMError(
                     f"two mpm stages of one {cls} material ({prev.stage}, then "
                     f"{m.stage}) with no ops.mpm.analyze between them: the "
-                    f"first stages no step")
+                    f"first stages no step (an analyze of 0 steps runs none)")
             if (type(prev.material) is LadrunoSANISAND
                     and type(m.material) is LadrunoSANISAND
                     and prev.stage != m.stage):
@@ -1058,7 +1064,8 @@ def _refuse_stages(rest: Sequence[MPM], bodies: Sequence[Body]) -> None:
         raise MPMError(
             f"mpm stage ({what}) is declared after the last ops.mpm.analyze: "
             f"no step would run at that stage. Declare each ops.mpm.stage "
-            f"before the analyze it applies to (ADR 0134 Amendment 4)")
+            f"before the analyze it applies to; an analyze of 0 steps runs "
+            f"none (ADR 0134 Amendment 4)")
 
 
 def host_tag(
