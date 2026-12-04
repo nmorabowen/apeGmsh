@@ -465,7 +465,6 @@ def test_live_manzari_flip_switches_ladruno_sanisand(
 ) -> None:
     """Fork: both plastic, then ``-stage 0`` on tag 1 only.  Quad 2, of the
     other class, goes elastic exactly as if it had been named: one static."""
-    pytest.importorskip("openseespy.opensees")
     _assert_bridge_refuses(cls_a, cls_b, 0)
     code_1, ux_1, uy_1 = _run(cls_a, cls_b, (1,), start=1, flip=0, dev=8.0)
     code_b, ux_b, uy_b = _run(cls_a, cls_b, (1, 2), start=1, flip=0, dev=8.0)
@@ -754,7 +753,25 @@ _MD_STATIC_FIX = MD_STATIC_FIX_COMMIT
 #: capability.  It stays the live reset test's record of what each build
 #: does, for the v0 builds that carry the fix but cannot say so.
 _FORK_BUILD_HAS_MD_STATIC_FIX: "dict[str, bool]" = {
-    # FORK_PIN ladruno-v20261118b (cfe478254): 43b235bbb is its ancestor
+    # FORK_PIN ladruno-v20261123b (3eb195bbc): 43b235bbb is its ancestor
+    # (GitHub compare: ahead 603, behind 0). It is 23e0f0002 plus 121
+    # commits: MPM two-phase particles (WP-232l), the RC add-ons and the
+    # LadrunoNDFiber section (WP-241, WP-243, WP-245), the MPM footing
+    # track (WP-244), `model testNDMaterial` (WP-248) and the mpm usage
+    # line (OpenSees#1144). Measured on a Windows build at 3eb195bbc:
+    # test_live_reset_follows_the_fork_build keeps the static.
+    "3eb195bbccb8b78a8982267179a8a0b2b7e03977": True,
+    # ladruno-v20261120 (23e0f0002): 43b235bbb is its ancestor
+    # (GitHub compare: ahead 482, behind 0). It is f9864cfec plus
+    # 4 commits: WP-242, ASDShellQ4/T3 answer localAxes so
+    # `recorder ladruno` writes their frames (OpenSees#1133).
+    "23e0f000283675b935bfd1c00a4533550fa053e0": True,
+    # ladruno-v20261119 (f9864cfec): 43b235bbb is its ancestor
+    # (GitHub compare: ahead 478, behind 0). It is cfe478254 plus
+    # 4 commits: WP-235 `hingeStatus` beam response (OpenSees#1113)
+    # and the LadrunoBondSlip reversal friction slider (OpenSees#1115).
+    "f9864cfec04c92a4a602d202ffe3237e01004858": True,
+    # ladruno-v20261118b (cfe478254): 43b235bbb is its ancestor
     # (GitHub compare: ahead 474, behind 0); its ladrunoSchema is v1 and
     # lists mdStageFlagPreserved (fork LadrunoSchema.h kCapabilities).
     "cfe47825407f2918081eb8083d5865206ddbfd69": True,
@@ -1054,5 +1071,4 @@ def test_live_shared_manzari_flip_misses_the_second_element() -> None:
 @pytest.mark.live
 @pytest.mark.ladruno_fork
 def test_live_shared_ladruno_sanisand_flip_misses_the_second_element() -> None:
-    pytest.importorskip("openseespy.opensees")
     _assert_first_element_only("LadrunoSANISAND", 4.0)

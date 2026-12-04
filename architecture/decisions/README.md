@@ -140,6 +140,8 @@ An ADR over 40 KB has a decision summary of at most 60 lines in `summaries/` und
 | [0122](0122-ladruno-canonical-results-format.md) | `.ladruno` is the canonical results format | Accepted |
 | [0123](0123-native-results-single-partition.md) | Native results stay single-partition; no native PARTITION_REDUCTION | Accepted |
 | [0124](0124-gravity-preloaded-modal-and-per-mode-rsa.md) | Gravity-preloaded modal analysis and per-mode response spectrum on one live domain | Proposed |
+| [0125](0125-discrete-mesh-import.md) | Discrete mesh import: a ready-made mesh into a live session, then the normal `get_fem_data` route | Accepted |
+| [0126](0126-structured-panel-mesher.md) | Structured panel mesher: rectangular wall panels and line members meshed as shared quad grids, without fragment | Accepted |
 | [0127](0127-modal-basis-primitive-family.md) | Admit the `ModalBasis` primitive family for the fork's mode-set commands | Accepted |
 | [0128](0128-agent-views-in-apegmshviewer.md) | Agent views in apeGmshViewer: a view spec, headless stills with a manifest, and offers the human applies | Accepted |
 | [0129](0129-crack-band-snapback-fork-reports-apegmsh-predicts.md) | Crack-band snap-back: the fork reports it, apeGmsh predicts it, a live test reconciles them | Proposed |
@@ -151,3 +153,4 @@ An ADR over 40 KB has a decision summary of at most 60 lines in `summaries/` und
 | [0135](0135-material-tester-runs-the-fork.md) | The material tester: apeGmshViewer runs the fork's `OpenSees.exe` on one declared material | Accepted |
 | [0136](0136-adaptive-mesh-convergence.md) | Adaptive mesh convergence: error estimate, size field, fresh-session rebuild | Proposed |
 | [0137](0137-apegmshviewer-large-models-and-tool-hosting.md) | apeGmshViewer: memory sets the supported model size, and tools run under one host with several placements | Accepted |
+| [0138](0138-apegmshviewer-selection.md) | apeGmshViewer selection: one selection per target kind, picked from an ID image | Accepted |

@@ -1,11 +1,14 @@
 // Selectors: pure reads of the state that panels and the viewport render
 // from. A panel imports this module and store.ts, nothing else of the app.
 
+import { memoryNotice } from "./memory.ts";
+import { toolNotices } from "./tools.ts";
 import type { Chain, ChainNode, Field } from "../chain/resolve.ts";
 import { judgeDraft } from "../combination/author.ts";
 import { CombinationRefused, CombinationTable, isSigned } from "../combination/evaluate.ts";
 import { REASONS, type Refusal as RuleRefusal } from "../reader/userRules.ts";
 import type { OpsFamily, Param } from "../model/types.ts";
+import { declOfTag } from "./declTags.ts";
 import { elementFields, elementLinks, type Lookup } from "./decls.ts";
 import { pairSessions } from "../reader/geometry.ts";
 import { PROVENANCE_ORIGIN_FROM } from "../reader/provenance.ts";
@@ -39,9 +42,13 @@ import {
 import { meanFallbackGroups, usesMatrix } from "./extrapolation.ts";
 import { planeStatementOf, planeWarning, tensorFields, type PlaneStatement, type TensorField } from "./tensor.ts";
 import { crackFieldOf as stageCrackField, type CrackField } from "./cracks.ts";
+import { shellCrackFieldOf as stageShellCrackField, type ShellCrackField } from "./shellCracks.ts";
 export type { CrackField } from "./cracks.ts";
+export type { ShellCrackField } from "./shellCracks.ts";
+export { CRACK_FACE } from "../theme/tokens.ts";
 import type { BlobRef, ContourCmap, ContourState, StaleMark, UserRefusalIn, UserResult } from "./types.ts";
 import { displacementAxes } from "./deform.ts";
+import { hingeCapacityOf, hingeCurveOf, hingeMaterialDecl, hingeSitesOf, type HingeCurve, type HingeSite } from "./hinges.ts";
 import {
   beamLocalAxes,
   buildBeamChains,
@@ -162,6 +169,7 @@ export {
 } from "./lineDiagramChainSvg.ts";
 
 export type { Activation } from "./activation.ts";
+export { MATERIAL_TEST_ND_MODES, MATERIAL_TEST_ND_VIEWS, materialTestAxesOf, materialTestFormFor, materialTestOverridesOf, materialTestOverrideText, materialTestProtocolOf, materialTestProtocolText, materialTestStepsOf } from "./materialTestForm.ts";
 export type { ResultsPairing } from "./results.ts";
 export {
   buildLoads3D,
@@ -180,8 +188,9 @@ export {
   type LoadsUnitLabels,
 } from "./loads.ts";
 export { springCountOf } from "./springs.ts";
+export { HINGE_COLUMN_NAMES, hingeSitesOf, smartHingeSize } from "./hinges.ts";
 // VU9a (ADR 0132): what the sets panel reads of the workspace slice.
-export { pickSummaryOf } from "./workspace.ts";
+export { pickSummaryOf, savedSets, setKindOf, setTargets } from "./workspace.ts";
 export { cannotSave as workspaceCannotSave } from "./reduce/workspace.ts";
 export { vectorComponentOf, vectorFieldOf, vectorFieldsOf, type VectorField } from "./vectors.ts";
 import type {
@@ -575,6 +584,11 @@ export function noticesOf(s: State): string[] {
   if (d) out.push(d);
   // ADR 0134 D5: the particles drawn, how they are coloured, and what of them is not drawn.
   out.push(...particleNotices(s));
+  // ADR 0137 D4 (#3057): memory short for the model on screen or being loaded.
+  const mem = s.memory !== null && s.memory.path === s.artifacts.model?.path ? memoryNotice(s.memory) : null;
+  if (mem) out.push(mem);
+  // ADR 0137 H1: tool windows that stopped, were refused or are paused.
+  out.push(...toolNotices(s));
   return out;
 }
 
@@ -790,6 +804,14 @@ export function principalFieldOf(s: State): TensorField | null {
   return fields.find((f) => f.name === s.principal.field) ?? drawable.find((f) => f.family === "stress") ?? drawable[0] ?? fields[0] ?? null;
 }
 
+/** The Cracks card's layered shells: the shell crack pattern of a verified file's results stage on screen; null when it records none. */
+export function shellCrackFieldOf(s: State): ShellCrackField | null {
+  const at = s.phase.at;
+  if (at?.kind !== "results" || !s.results || !s.mesh || !elementVerdictOf(s.results).verified) return null;
+  const st = s.results.stages[at.stage];
+  return st?.layers ? stageShellCrackField(st.layers) : null;
+}
+
 /** The Cracks card's field: the crack pattern of a verified file's results stage on screen; null when the stage records none. */
 export function crackFieldOf(s: State): CrackField | null {
   const at = s.phase.at;
@@ -843,7 +865,8 @@ function elementView(s: State, st: ResultsStage, label: string): ContourView {
   if (!j.ok) return { state: "refused", code: j.code, reason: `element field ${c.field}: ${j.reason}` };
   // V4c2b: a node-located topology the field's types or natural coordinates cannot carry reads "unsupported", never a guess.
   // VF (#2940, the owner's rulings on #2924 item 2): the groups of a gauss_node field refused only because they have no
-  // natural coordinates (a BezierTet10's barycentric points) draw their element means (cell_averaged), per group; every
+  // natural coordinates (a .ladruno group with no GP_PARAM, or a domain or "bary" frame the reader cannot convert) draw
+  // their element means (cell_averaged), per group; every
   // other group is still extrapolated, and the banner and the manifest name the groups that were not.
   const meanGroups = topology === "gauss_node" ? meanFallbackGroups(groups, j.extrapolation) : null;
   const fallback = meanGroups ? { asked: "gauss_node" as const, drawn: "cell_averaged" as const, groups: meanGroups, reason: j.extrapolation.matrix! } : null;
@@ -1322,12 +1345,8 @@ export function namedParams(d: DeclRecord | null): string {
   return Object.entries(p.params).map(([k, v]) => `${k}=${shortValue(v)}`).join(" · ");
 }
 
-/** The `/opensees/decls` row that owns tag `tag` of allocator kind `kind`, or null. */
-export function declOfTag(defs: Definitions, kind: string, tag: number | null): DeclRecord | null {
-  if (!defs.decls || tag === null) return null;
-  const run = defs.decls.tags.find((t) => t.kind === kind && tag >= t.first && tag < t.first + t.count);
-  return run ? (defs.decls.records[run.decl] ?? null) : null;
-}
+export { declOfTag, elementsOwned } from "./declTags.ts";
+export { materialTestSlotsOf } from "./materialTest.ts";
 
 /**
  * The declaration of each recorder group, from `rows/<store>`: "one per
@@ -2161,4 +2180,107 @@ function differenceContour(s: State): ContourView {
   const clim: Clim =
     c.range === "fixed" ? climOf(c, null, null, "") : { min: r.range?.min ?? null, max: r.range?.max ?? null, mode: c.range, label: "range: this difference (the step shown)" };
   return { state: "difference", window: p.window, compare: p.compare, field: p.field, component: p.component, stageName: p.stageName, key: p.key, clim, cmap: c.cmap, nodes: r.nodes, missing: r.missing };
+}
+
+// -- the Hinges card ---------------------------------------------------------
+
+/** How the results file's element rows join the model's elements, for the hinge reads. */
+export function hingeJoinOf(s: State): LadrunoElementJoin {
+  // Asked at every step and store event while the card is on, and it walks every declaration: kept until its inputs change.
+  const m = hingeJoinMemo.get(s.decls);
+  if (m && m.results === s.results && m.model === s.artifacts.model && m.lineage === s.lineage && m.definitions === s.definitions) return m.join;
+  const join = joinLadrunoElements(s.decls, resultsPairing(s), s.results?.elementIndexSpace ?? null);
+  hingeJoinMemo.set(s.decls, { results: s.results, model: s.artifacts.model, lineage: s.lineage, definitions: s.definitions, join });
+  return join;
+}
+const hingeJoinMemo = new WeakMap<object, { results: unknown; model: unknown; lineage: unknown; definitions: unknown; join: LadrunoElementJoin }>();
+
+/** The element the card plots: the last hinged element picked, the menu's, else the first hinged one. */
+export function hingeFocusOf(s: State): DeclPath | null {
+  const { sites, byDecl } = hingeSitesOf(s.decls);
+  for (let i = s.selection.decls.length - 1; i >= 0; i--) if (byDecl.has(s.selection.decls[i]!)) return s.selection.decls[i]!;
+  for (let i = s.selection.picks.length - 1; i >= 0; i--) if (byDecl.has(s.selection.picks[i]!.decl)) return s.selection.picks[i]!.decl;
+  if (s.hinges.element !== null && byDecl.has(s.hinges.element)) return s.hinges.element;
+  return sites[0]?.decl ?? null;
+}
+
+/** What the effects must read for the card's plot, or null; or why nothing can be read. */
+export function hingeHistoryWanted(s: State): { path: string; stage: number; stageId: string; element: number } | { refused: string } | null {
+  const at = s.phase.at;
+  if (!s.hinges.on || at?.kind !== "results" || !s.results) return null;
+  const stage = s.results.stages[at.stage];
+  const focus = hingeFocusOf(s);
+  if (!stage || !focus || (stage.hinges ?? 0) === 0) return null;
+  const join = hingeJoinOf(s);
+  if (!join.ok) return { refused: join.reason };
+  const element = join.byDeclPath.get(focus);
+  if (element === undefined) return { refused: `${focus} has no element id in the results file's id space` };
+  return { path: s.results.path, stage: at.stage, stageId: stage.id, element };
+}
+
+export interface HingeChart {
+  readonly curve: HingeCurve;
+  /** the step on screen, an index into the curve */
+  readonly step: number;
+  /** the moment capacity `model.h5` names for this hinge and axis, or null */
+  readonly capacity: number | null;
+}
+
+export interface HingeView {
+  readonly count: number;
+  readonly refused: readonly string[];
+  readonly elements: readonly { readonly decl: DeclPath; readonly label: string }[];
+  readonly focus: DeclPath | null;
+  readonly ends: readonly ("i" | "j")[];
+  readonly end: "i" | "j" | null;
+  readonly axes: readonly ("z" | "y")[];
+  readonly axis: "z" | "y" | null;
+  readonly site: HingeSite | null;
+  readonly siteText: string | null;
+  /** how the marker colours are scaled, in words; null off a results step */
+  readonly scale: string | null;
+  readonly chart: HingeChart | null;
+  /** what is missing, by name */
+  readonly notes: readonly string[];
+}
+
+/** Everything the Hinges card shows. */
+export function hingeViewOf(s: State): HingeView {
+  const { sites, byDecl, refused } = hingeSitesOf(s.decls);
+  const elements = [...byDecl].map(([decl, list]) => ({ decl, label: `${list[0]!.type} ${list[0]!.tag}` }));
+  const focus = hingeFocusOf(s);
+  const here = (focus !== null ? byDecl.get(focus) : undefined) ?? [];
+  const ends = (["i", "j"] as const).filter((e) => here.some((h) => h.end === e));
+  const end = ends.includes(s.hinges.end) ? s.hinges.end : (ends[0] ?? null);
+  const site = here.find((h) => h.end === end) ?? null;
+  const axes = site ? (["z", "y"] as const).filter((a) => (a === "z" ? site.z : site.y) !== null) : [];
+  const axis = axes.includes(s.hinges.axis) ? s.hinges.axis : (axes[0] ?? null);
+  const notes: string[] = [];
+  const capacity = site && axis ? hingeCapacityOf(s.decls, site, axis) : null;
+  let siteText: string | null = null;
+  if (site) {
+    const where = site.xi !== null ? `at xi = ${Number(site.xi.toPrecision(4))}` : site.offset > 0 ? `${Number(site.offset.toPrecision(4))} from node ${site.end}` : `at node ${site.end}`;
+    const mat = axis === "y" ? site.y : site.z;
+    const d = mat ? hingeMaterialDecl(s.decls, mat) : undefined;
+    siteText = `${site.biaxial ? "coupled biaxial hinge" : "hinge"} ${where}${d ? `, ${d.type} ${mat!.tag}` : ""}${capacity && "value" in capacity ? `, capacity ${Number(capacity.value.toPrecision(4))}` : ""}`;
+  }
+  if (capacity && "missing" in capacity) notes.push(`Capacity: ${capacity.missing}.`);
+  const at = s.phase.at;
+  let chart: HingeChart | null = null;
+  let scale: string | null = null;
+  if (at?.kind === "results" && s.results) {
+    const stage = s.results.stages[at.stage];
+    if ((stage?.hinges ?? 0) === 0) notes.push("This stage does not record hingeSummary, so the hinges have no output here.");
+    else {
+      scale = s.hinges.colorBy === "capacity" ? "colour: 0 to 1 x capacity" : `colour: 0 to the ${s.hinges.colorBy === "rotation" ? "largest rotation" : "largest moment"} of the ${stage!.hingeStageRange ? "stage" : "step on screen (this stage is too large to scan)"}`;
+      const wanted = hingeHistoryWanted(s);
+      if (wanted && "refused" in wanted) notes.push(`Hinge output is not joined to the model: ${wanted.refused}.`);
+      const h = s.hinges.history;
+      if (wanted && !("refused" in wanted) && h && h.stage === wanted.stage && h.element === wanted.element && end && axis) {
+        chart = { curve: hingeCurveOf(h, end, axis), step: Math.min(at.step, h.time.length - 1), capacity: capacity && "value" in capacity ? capacity.value : null };
+      }
+    }
+    if (s.hinges.notice) notes.push(s.hinges.notice);
+  }
+  return { count: sites.length, refused, elements, focus, ends, end, axes, axis, site, siteText, scale, chart, notes };
 }

@@ -324,6 +324,8 @@ It needs a fork release that carries `mpm` (`ladruno-v20261114`, build
 | `ops.mpm.body(pg, material=, density=, ppc=, name=)` | none: the body is seeded into the particle set | lattice seeding of the physical group's `tri3` / `quad4` / `tet4` / `hex8` elements; every body shares one `ppc` |
 | `ops.mpm.fix(face, components)` | `mpm fix <face> <components>` | |
 | `ops.mpm.wall(face, mu)` | `mpm wall <face> <mu>` | |
+| `ops.mpm.gridvel(name, box, v, start=, translate=, profile=)` | `mpm gridvel <name> box <lo..> <hi..> v <v..> [start ..] [translate ..] [profile <t0> <Tr> <t1>]` | prescribes the grid velocity on the nodes inside `box = (lo, hi)`, a component of `v` may be `"free"`; needs `ladruno-v20261118b` or later, which applies it in mode F (earlier releases ignore it); `translate` needs `start` or `profile`; no `track` |
+| `ops.mpm.gridvelAffine(name, box, L, ref=)` | `mpm gridvel <name> box <lo..> <hi..> affine <L> [ref ..]` | prescribes `L (x - ref)`, `L` given by rows; same release; no `setAffine` |
 | `ops.mpm.gravity(*g)` | `mpm gravity <g..>` | |
 | `ops.mpm.timeSeries(series)` | `mpm timeSeries <tsTag>` | |
 | `ops.mpm.damping(alpha)` | `mpm damping local <alpha>` | |
@@ -332,6 +334,7 @@ It needs a fork release that carries `mpm` (`ladruno-v20261114`, build
 | `ops.mpm.safety(s)` | `mpm safety <s>` | |
 | `ops.mpm.units(L, F, T, system=)` | `mpm units <L> <F> <T> [-system ..]` | without it the particle set takes the bridge's `units=`; each symbol, and `system`, is one word |
 | `ops.mpm.output(path, ...)` | `mpm output <path> ...` | the particle results, a `.ladruno` file |
+| `ops.mpm.stage(material, stage)` | `mpm stage <matTag> <s>` | stages every particle of `material` for the analyses declared after it: `DruckerPrager` 0 / 1 / 2, `LadrunoSANISAND` 0 / 1 (class-wide: it stages every SANISAND particle); a stage needs an `analyze` of at least one step after it and a body that uses the material. A `LadrunoSANISAND` body is refused, because the fork runs SANISAND particles in mode F on a B-spline grid only and `grid` admits gimp and linear |
 | `ops.mpm.analyze(steps, dt)` | `mpm analyze <n> <dt>` | |
 
 MPM is **deck-only**. `ops.tcl(path)` and `ops.py(path)` seed the bodies

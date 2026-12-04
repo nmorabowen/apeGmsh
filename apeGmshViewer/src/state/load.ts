@@ -7,10 +7,12 @@ import type { ElementRef } from "../chain/resolve.ts";
 import { buildMesh, colourGroups, type MeshBuffers } from "../mesh/build.ts";
 import { opsOnlyNodes } from "../mesh/membrane.ts";
 import type { Group, ModelFile, OpsFamily, OpsObject, Param, SequenceZone } from "../model/types.ts";
+import { runOfTag } from "../model/tagRuns.ts";
 import { sourceOfRow, type ProvenanceZone } from "../reader/provenance.ts";
 import type { BlobStore } from "./blobs.ts";
 import { cellPath, elementLinks, objectDecl, objectPaths, opsRowPath, type Lookup } from "./decls.ts";
 import { buildFrameExtrusion } from "./frameExtrusion.ts";
+import { shellThicknessOf } from "./shellThickness.ts";
 import { groupAdjacency } from "./adjacency.ts";
 import { assignSlots, NO_GROUP, OPS_ONLY, slotColour } from "./palette.ts";
 import { emptyRecord } from "./reduce.ts";
@@ -47,7 +49,7 @@ function archiveKeys(model: ModelFile, ids: ObjectIds): ObjectIds {
   const out: ObjectIds = new Map();
   const taken = new Set<DeclPath>();
   for (const [obj, id] of ids) {
-    const run = table.tags.find((t) => t.kind === obj.family && obj.tag >= t.first && obj.tag < t.first + t.count);
+    const run = runOfTag(table.tags, obj.family, obj.tag);
     if (!run) throw new Error(`${obj.path}: /opensees/decls/tags has no run for ${obj.family} ${obj.tag}`);
     const key = table.records[run.decl]!.key;
     const path = taken.has(key) ? `${key}@${obj.tag}` : key;
@@ -284,6 +286,7 @@ export function meshInfoOf(
   });
   const frameTriElement = Int32Array.from(ext.frameTriSegments, (s) => lines.element[s]!);
   const frameTriGroup = Int32Array.from(ext.frameTriSegments, (s) => lines.group[s]!);
+  const shells = shellThicknessOf(model, mesh.triRefs, decls);
 
   return {
     linePositions: blobs.put("model/mesh/linePositions", mesh.linePositions, [mesh.lineRefs.length, 6]),
@@ -322,6 +325,7 @@ export function meshInfoOf(
       hasJointOffsets: ext.hasJointOffsets,
       extrusionSkippedUnoriented: ext.skippedUnorientedCount,
     },
+    ...(shells.count > 0 ? { shellThickness: { tri: blobs.put("model/mesh/shellTriThickness", shells.triThickness), count: shells.count } } : {}),
     elements,
     legend,
     adjacency,

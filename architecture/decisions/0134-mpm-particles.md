@@ -1,6 +1,6 @@
 # ADR 0134 — MPM in apeGmsh: the particle set beside the deck, particle results in `.ladruno`, a three.js points layer
 
-**Status:** Accepted, with Amendments 1 and 2 (2026-11-15). Accepted 2026-11-13 (drafted by the fork's MPM program (WP-232a), ratified by the
+**Status:** Accepted, with Amendments 1–3 (2026-11-15, 2026-11-19). Accepted 2026-11-13 (drafted by the fork's MPM program (WP-232a), ratified by the
 owner on #2976, "Yes, ratify"). Merging the PR that flips this Status (`human-gate`) is the
 acceptance. The pointers in ADRs 0112, 0023 and 0113 land with it (ADR 0121 D5).
 
@@ -453,3 +453,134 @@ non-conformingly, also seeds instead of being refused, because that face counts 
 sides (for example, A made of two hex blocks that share no node at x = 0.375, with B a sliver inside
 A on that face; a conforming A refuses it). A model in which no two bodies claim a point seeds
 exactly as before.
+
+## Amendment 3 (2026-11-19): `Gridvel` and `GridvelAffine` members; `track` and `Stage` deferred
+
+**Status:** Accepted (ratified by the maintainer on 2026-11-19, on #3064: "as recommended"). This
+amendment adds two members under D8 ("may add members only, named after the fork guide's `mpm`
+sub-commands"). It changes no other decision.
+
+**Why now.** Before `ladruno-v20261118b` (fork #1109, interface D18), the explicit engine (mode F)
+accepted `mpm gridvel` and ignored it. From that release on, mode F applies every gridvel form in
+both projections, so a member can be proven against the fork. `FORK_PIN` names that release
+(cfe478254).
+
+**The members.** Both emit the fork's `gridvel` sub-command (`OPS_LadrunoMPM.cpp::cmdGridVel` at the
+pin), and both are deck-only like every other member (D1, D7):
+
+| Member | Fork line |
+|---|---|
+| `mpm.Gridvel(name, box, v, *, start=None, translate=None, profile=None)`, declared with `ops.mpm.gridvel(...)` | `mpm gridvel <name> box <lo..> <hi..> v <num\|free ×ndm> [start <t0>] [translate <axis>] [profile <t0> <Tr> <t1>]` |
+| `mpm.GridvelAffine(name, box, L, *, ref=None)`, declared with `ops.mpm.gridvelAffine(...)` | `mpm gridvel <name> box <lo..> <hi..> affine <L ndm×ndm, row-major> [ref <x..>]` |
+
+`box` is `(lo, hi)`. Values are in the model's units, and times are domain time; there is no
+timeSeries binding. `L` is given by rows and written row-major.
+
+**Refused by apeGmsh, by name, before the fork sees the deck.** At construction:
+
+- a box whose corners differ in length, or are not 2 or 3 long, or have `lo > hi` on an axis;
+- a `v` of the wrong length, a token other than a number or `"free"`, or every component `"free"`;
+- `profile` together with `start`; a profile with `Tr < 0` or `t1 < t0 + 2 Tr`;
+- a `translate` axis outside the box's dimension, or on a `"free"` component (the box would never
+  move: the fork moves it by that component, which a free component leaves at 0);
+- `translate` without `start` or `profile`. The fork moves the box by `v (t − start)`, and its
+  default start is `-1e300`, so the box leaves the grid at the first step and the gridvel silently
+  prescribes nothing (`OPS_LadrunoMPM.cpp` default, `GridVel::displacementFactor`). A gridvel
+  without `translate` needs neither;
+- an `L` that is not ndm × ndm, or a `ref` of the wrong length;
+- a string where a number or a sequence of numbers belongs (`"12"` is not the row `(1, 2)`);
+- a name that is not one bare Tcl word: whitespace, or one of `$ [ ] ; " \ { }`. The name is the
+  first user string a Tcl deck writes as a live word, so `g$x` would reach the fork as another name
+  than the py deck passes.
+
+At the call, and again when the block is emitted (`mpm_block`): a second gridvel of one name.
+`Gridvel` and `GridvelAffine` share the fork's names. At emit, a box of another dimension than the
+grid's is also refused.
+
+**Left to the fork, documented.** On a B-spline grid, the fork refuses a box that reaches the ghost
+layer behind a `fix` face (WP-232i B10). No apeGmsh deck reaches that case, because `Grid` admits
+only the `gimp` and `linear` bases. A test fails when a B-spline basis is admitted, so the static
+check is added together with the basis. At `mpm analyze`, the fork also refuses a gridvel and a
+`fix` face, or two gridvels, that prescribe different values on one node component.
+
+**Mode F only.** apeGmsh emits the explicit engine and has no `mode` member. Mode A's gridvel rules
+do not apply to an apeGmsh deck: the `constraints` handler that a non-zero value needs under `Plain`,
+and `condForce`.
+
+**Deferred.**
+
+- **`track`.** The fork's fix #1112, queued after WP-232l, may change it, so no member offers it.
+- **`setAffine`.** It changes `L` between `mpm analyze` calls. An apeGmsh deck declares one `L`.
+- **`Stage` (`mpm stage`).** WP-232l (fork #1116) may give it pore-pressure semantics. It is added
+  once that interface freezes. Until then it stays a `NOT_OFFERED` row of the fork-surface gate
+  (`tests/opensees/parity/mpm_fork_surface.py`), with the reason "after WP-232l".
+
+**Oracles.** The parity test (D8) gains the members' fork lines on all five emitters. The fork-surface
+gate moves `gridvel` from a `NOT_OFFERED` row to a member. Each member has a warrant row (D7). The
+fork tests (`tests/opensees/integration_ladruno/test_mpm_gridvel_live.py`) run a mode-F deck on the
+pinned fork and check closed forms. Under `Gridvel`, every particle inside the box moves at `v` and
+is displaced by `v T`, and a body outside the box stays at rest, as both bodies do in a control deck
+without the gridvel. With `translate` and `profile`, the displacement is `v Φ(T)`. Under
+`GridvelAffine`, the particle velocity is `L (x − ref)`.
+
+## Amendment 4 (2026-11-23): the `Stage` member; Amendment 3's deferral is lifted
+
+**Status:** Proposed (#3120). It is accepted when the owner OKs the PR that adds it (`human-gate`).
+It adds one member under D8 and changes no other decision.
+
+**Why now.** Amendment 3 held `mpm stage` back in case WP-232l (fork #1116) gave it pore-pressure
+semantics. It did not. The pin (`ladruno-v20261123b`, 3eb195bbc) contains #1116 (`ae3e57ad6`), and
+there the `stage` branch of `OPS_LadrunoMPM.cpp::OPS_LadrunoMPM` and
+`LadrunoMPMSoil.cpp::LadrunoMPMPattern::stageWalk` are still WP-232k's walk. WP-232l adds one line to
+the walk, `pencilDt = -1`, which resets route S's cached pencil. The fork's
+`tests/mpm_twophase_interface.md` has no stage row.
+
+**The member.** `mpm.Stage(material, stage)`, declared with `ops.mpm.stage(material, stage)`,
+emits `mpm stage <matTag> <s>` on all five emitters; the fork answers the number of particles it
+reached. The walk reaches every particle whose material has the tag, through that material's own
+`materialState` parameter, and passes `s` through unchanged. `material` is a handle or a registered
+name, and its tag is resolved at emit, as `Body` resolves it (D6). The row is written in declaration
+order among the `Analyze` rows, and that order is the staging. `stage` leaves the fork-surface
+gate's `NOT_OFFERED` rows.
+
+**Admitted (owner ruling 1 on #3120).** `DruckerPrager` stages 0, 1 and 2 (0 elastic, 1 elastic
+with updated moduli, 2 elastoplastic, its default), and `LadrunoSANISAND` stages 0 and 1. The table
+is `mpm.STAGES`, keyed by the class itself. The fork also stages `LadrunoHS`, which has no apeGmsh
+class.
+
+**Refused by apeGmsh, by name.** At construction:
+
+- a material that is not an `NDMaterial`, or whose class (a subclass included) is not in `STAGES`;
+- a `stage` that is a bool, a float or a string, or outside its class's values.
+
+At emit (`mpm_block`):
+
+- a `Stage` whose material no `Body` uses (the fork refuses it: "no particle material has tag");
+- a `Stage` with no `Analyze` of at least one step after it (owner ruling 2 on #3120: refused, not warned);
+- two `Stage`s of one material with no `Analyze` of at least one step between them, since the first stages no step;
+- two `LadrunoSANISAND` materials staged to different values with no `Analyze` of at least one step between them. The
+  fork's SANISAND flag is class-wide: staging one SANISAND tag stages every SANISAND particle.
+- a `LadrunoSANISAND` body. At `mpm analyze`, the fork refuses SANISAND particles in explicit mode F
+  on a gimp or linear grid ("... at particles in explicit mode F needs a B-spline basis", rule K0).
+  apeGmsh emits mode F only, and `Grid` admits gimp and linear only, so no apeGmsh deck can run one.
+  A test fails when a B-spline basis is admitted (Amendment 3's B10 pattern); the refusal is then
+  narrowed to gimp and linear in the same PR.
+
+A model with `ops.stage` blocks is still refused, unchanged (Amendment 1's `loadPattern` route
+stays a follow-up).
+
+**Oracles.** The parity test (D8) gains `Stage`'s fork line on all five emitters. The fork-surface
+gate moves `stage` to the members. A warrant row pairs the stock refusal with
+`tests/opensees/integration_ladruno/test_mpm_stage_live.py`, which runs a 2-D mode-F column on gimp
+on the pinned fork: a weak `DruckerPrager` body, its sides fixed, under gravity and local damping,
+staged 0, analyzed, staged 2 and analyzed. Each `mpm stage` reaches all 160 particles. At the end
+of stage 0 the deep particles hold `σxx/σyy = ν/(1−ν)` to 0.02 and lie outside the yield surface.
+After stage 2 every particle is on or inside it. A control deck with no `Stage` is elastoplastic
+from its first step, because `DruckerPrager`'s default stage is 2: at the end of each analyze it
+is inside the surface, with a lateral ratio above `ν/(1−ν) + 0.05` at depth.
+
+So the control ends in another state than the stage-0 run. It also ends in another state than
+the staged run, by its path rather than in closed form: a level, laterally confined column has
+one static state on the cone, and the two runs differ because the control yields under the
+dynamic overshoot of its suddenly applied weight and then unloads. At the pin the final stresses
+differ by up to 1.4 kPa, and the test asserts more than 1 % of the base stress.

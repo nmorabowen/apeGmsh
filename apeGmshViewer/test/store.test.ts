@@ -119,6 +119,11 @@ const EVERY: Record<EventType, Event> = {
   fileFailed: { type: "fileFailed", artifact: "results", path: "x.results.h5", error: "no reader" },
   fileClosed: { type: "fileClosed", artifact: "results" },
   fileChanged: { type: "fileChanged", path: model.path },
+  openTool: { type: "openTool", tool: "step" },
+  toolStatus: { type: "toolStatus", status: { window: "w1", title: "Tool window 1", status: "stopped", reason: "its renderer crashed" } },
+  toolsPaused: { type: "toolsPaused", paused: true },
+  setPlaying: { type: "setPlaying", on: true },
+  memoryStatus: { type: "memoryStatus", status: { path: "/m.h5", phase: "before", cells: 1000, estimateMB: 910, availableMB: 1500, commitHeadroomMB: 4000, reasons: ["1.5 GB of RAM is available, under 2.0 GB"] } },
   zoneRefused: { type: "zoneRefused", artifact: "model", zone: "neutral", version: "1.9.0", accepted: "2.10 and any later 2.x", newer: false, reason: "major 2 only" },
   select: { type: "select", pick: pick(archPath) },
   selectAdd: { type: "selectAdd", pick: pick(loaded.mesh!.elements[0]!) },
@@ -193,11 +198,14 @@ const EVERY: Record<EventType, Event> = {
   addSearchClause: { type: "addSearchClause", clause: { join: "and", negate: false, field: "group", op: ":", value: "Arch" } },
   removeSearchClause: { type: "removeSearchClause", id: "q-1" },
   clearSearch: { type: "clearSearch" },
+  setMaterialsFilter: { type: "setMaterialsFilter", text: "spring" },
+  showMoreMaterials: { type: "showMoreMaterials", kind: "uniaxialMaterial" },
   setReactions: { type: "setReactions", on: true, component: "xyz" },
   setVectors: { type: "setVectors", on: true, component: "xyz" },
   setPrincipal: { type: "setPrincipal", on: true, show: [true, false, true], head: "arrow" },
   setCracks: { type: "setCracks", on: true, minOpening: 1e-4 },
   setSprings: { type: "setSprings", on: true, component: "x" },
+  setHinges: { type: "setHinges", on: true, colorBy: "moment" },
   setSupports: { type: "setSupports", on: true },
   setLoads: { type: "setLoads", on: true, scale: 1.5 },
   toggleExtrudeFrames: { type: "toggleExtrudeFrames" },
@@ -218,8 +226,12 @@ const EVERY: Record<EventType, Event> = {
   offerRefused: { type: "offerRefused", id: 1, reason: "no" },
   offerBackDone: { type: "offerBackDone", notice: null },
   materialTestRequested: { type: "materialTestRequested", decl: "nope", protocol: { kind: "monotonic", peak: 0.01, steps: 2 } },
-  materialTestFinished: { type: "materialTestFinished", id: 1, build: null, curves: null, error: "no" },
+  materialTestFinished: { type: "materialTestFinished", id: 1, build: null, curves: null, points: null, error: "no" },
   materialTestCleared: { type: "materialTestCleared" },
+  materialTestFormSet: { type: "materialTestFormSet", form: null },
+  materialTestRemoved: { type: "materialTestRemoved", id: 1 },
+  materialTestSaveRequested: { type: "materialTestSaveRequested", id: 1 },
+  materialTestSaved: { type: "materialTestSaved", id: 1, notice: "saved" },
   userOpened: { type: "userOpened", path: "x.user.h5" },
   userRead: { type: "userRead", path: "x.user.h5", read: { ok: false, error: "no such file: x.user.h5" } },
   userClosed: { type: "userClosed" },
@@ -239,6 +251,12 @@ const EVERY: Record<EventType, Event> = {
   workspaceReading: { type: "workspaceReading" },
   workspaceRead: { type: "workspaceRead", read: { status: "absent", file: "x.workspace.h5", token: "absent" } },
   setWorkspaceKind: { type: "setWorkspaceKind", kind: "elements" },
+  selectNodes: { type: "selectNodes", tags: [1], mode: "replace" },
+  undoSelection: { type: "undoSelection" },
+  selectSet: { type: "selectSet", row: 0, mode: "replace" },
+  setSelectThrough: { type: "setSelectThrough", on: true },
+  setSelectLasso: { type: "setSelectLasso", on: true },
+  redoSelection: { type: "redoSelection" },
   workspaceSave: { type: "workspaceSave", edit: { op: "create", name: "roof" } },
   workspaceSaved: { type: "workspaceSaved", seq: 1, answer: { ok: false, reason: "held", detail: "held", file: "x.workspace.h5", held: true } },
   workspacePreview: { type: "workspacePreview", preview: { kind: "nodes", ids: [1], notes: [] } },
@@ -270,8 +288,8 @@ test("reducer purity: every event leaves a frozen state untouched and returns pl
   }
   assert.equal(
     Object.keys(EVERY).length,
-    134,
-    "decision 17's 20 events plus selectAdd, fileClosed, requestSource, sourceResult, setLoaded (V2f), frameSelection, setColourBy, selectStage (V4f), resultsLoaded and resultStep (V4b), the five contour events (V4c1), setContourUnits (baseUnits), the four deformed-shape events (V4d), setContourGauss and contourElementJoin (V4c2a), the seven section-plane events (V4e1), the three gizmo events (V4e2: setClipPose, setShowGizmos, setClipGizmo), setCutFace (V4e3), the ten line-diagram events, the 12 Spotlight/Search/selectDecls events, setLoads, setReactions (the Reactions card), setVectors (the Vectors card), setSprings (the Springs card), setSupports (the Display card's BC), toggleExtrudeFrames, toggleShowOffsets, setCamera, cameraMoved and setTheme (VA1), and the seven offer events (VA5), setNodes and setNodeSize (node markers), and setGaussPoints, setGaussSize and gaussMeasured (Gauss markers), and userOpened, userRead and userClosed (ADR 0130, the .user.h5), and combinationRead (VU7b-2, the User Combination shown), and userResultRead (VU16, the user result picked), and setPrincipal (the Principal card), and setCracks (the Cracks card), and the seven variant events (VU10: variantsRead, variantSwitch, variantSwitched, variantCompare, compareOpened, setDifference, differenceRead), and the four compare-door events (VU19: compareModelRead, compareUserRead, showCompareUser, compareUserResultRead), and the seven workspace events (VU9a: workspaceReading, workspaceRead, setWorkspaceKind, workspaceSave, workspaceSaved, workspacePreview, dismissWorkspaceAside), and the ten particle events (M2-S4: particlesOpened, particlesLoaded, particlesFailed, particlesClosed, setParticleStage, setParticleOutput, setParticleColour, setParticleGrid, setParticlesOn, particleFrame)",
+    152,
+    "decision 17's 20 events plus setHinges, selectAdd, fileClosed, requestSource, sourceResult, setLoaded (V2f), frameSelection, setColourBy, selectStage (V4f), resultsLoaded and resultStep (V4b), the five contour events (V4c1), setContourUnits (baseUnits), the four deformed-shape events (V4d), setContourGauss and contourElementJoin (V4c2a), the seven section-plane events (V4e1), the three gizmo events (V4e2: setClipPose, setShowGizmos, setClipGizmo), setCutFace (V4e3), the ten line-diagram events, the 12 Spotlight/Search/selectDecls events, setLoads, setReactions (the Reactions card), setVectors (the Vectors card), setSprings (the Springs card), setSupports (the Display card's BC), toggleExtrudeFrames, toggleShowOffsets, setCamera, cameraMoved and setTheme (VA1), and the seven offer events (VA5), setNodes and setNodeSize (node markers), and setGaussPoints, setGaussSize and gaussMeasured (Gauss markers), and userOpened, userRead and userClosed (ADR 0130, the .user.h5), and combinationRead (VU7b-2, the User Combination shown), and userResultRead (VU16, the user result picked), and setPrincipal (the Principal card), and setCracks (the Cracks card), and the seven variant events (VU10: variantsRead, variantSwitch, variantSwitched, variantCompare, compareOpened, setDifference, differenceRead), and the four compare-door events (VU19: compareModelRead, compareUserRead, showCompareUser, compareUserResultRead), and the seven workspace events (VU9a: workspaceReading, workspaceRead, setWorkspaceKind, workspaceSave, workspaceSaved, workspacePreview, dismissWorkspaceAside), and the ten particle events (M2-S4: particlesOpened, particlesLoaded, particlesFailed, particlesClosed, setParticleStage, setParticleOutput, setParticleColour, setParticleGrid, setParticlesOn, particleFrame), and undoSelection and redoSelection (ADR 0138 D6, the selection's own undo), and selectSet (ADR 0138 D12), and setSelectThrough and setSelectLasso (ADR 0138 D7), and materialTestFormSet (ADR 0135 Amendment 1, the tester form), and materialTestRemoved, materialTestSaveRequested and materialTestSaved (A2: overlays and the CSV save), and memoryStatus (ADR 0137 D4, the memory warning), and openTool, toolStatus, toolsPaused and setPlaying (ADR 0137 H1, the tool windows), and setMaterialsFilter and showMoreMaterials (#3133, a Materials group of many rows)",
   );
 });
 
@@ -377,7 +395,7 @@ test("select, selectAdd (add and toggle-remove), clearSelection, pins; an undecl
   assert.deepEqual(toggled.selection.picks.map((p) => p.decl), [secondPath]);
   // Toggling the remaining element leaves an empty selection.
   const emptied = reduce(toggled, EVERY.selectAdd);
-  assert.deepEqual(emptied.selection, { decls: [], picks: [] });
+  assert.deepEqual(emptied.selection, { active: "element", decls: [], picks: [], nodes: [], through: false, lasso: false });
   assert.throws(() => reduce(s, { type: "select", pick: pick("mesh/element/999999") }), /not a declaration/);
   assert.throws(() => reduce(s, { type: "selectAdd", pick: pick("mesh/element/999999") }), /not a declaration/);
   s = reduce(s, EVERY.inspectorPin);

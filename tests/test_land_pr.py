@@ -573,13 +573,74 @@ def test_human_gate_does_not_lift_the_accepted_refusal():
     "@@ -1,3 +1,3 @@\n # ADR 0121 — x\n \n-**Status:** Accepted (2026-10-11).\n+**Status:** Accepted (2026-10-11; errata below).\n",
     # a body edit that never touches the Status line (#1689's errata)
     "@@ -449,3 +449,5 @@ them\n   its scope\n+\n+## Errata (2026-10-11)\n",
-    # a Status line quoted below the 30-line header parse_adr reads
-    "@@ -40,2 +40,3 @@\n text\n+**Status:** Accepted is what the maintainer sets.\n text\n",
     # a new ADR born Proposed
     "@@ -0,0 +1,3 @@\n+# ADR 0199 — x\n+\n+**Status:** Proposed (2026-10-11).\n",
 ])
 def test_status_edits_that_do_not_accept_pass(patch):
     gh, git = _d4([_row("architecture/decisions/0121-charter-v2-b-with-amendments.md", patch=patch)])
+    assert _run(1218, gh, git) == 0
+
+
+# --- amendment notes: a body `**Status:** Accepted` below the header ---------------------------------
+#
+# #3078 added an amendment note to ADR 0138 with its own Status line, Accepted, at line 160:
+# below the 30-line header `parse_adr` reads, so check 7 let it through (the maintainer did
+# accept it in chat; #3031, "ADR 0114: mark the 2026-11-13 amendment note Accepted", was
+# treated as the maintainer's act). The patch is `pulls/3078/files`, trimmed after the note's
+# first paragraph line.
+ADR_0138 = "architecture/decisions/0138-apegmshviewer-selection.md"
+PATCH_3078 = (
+    "@@ -157,3 +157,9 @@ Each slice with a screen change carries the maintainer's approval stills (ADR 01\n"
+    " - **Ray casting only.** It has no answer for a box that must respect what is visible, and it tests every triangle per click.\n"
+    " - **A bounding-volume tree or a worker for picking.** Not needed at the sizes measured: every region update fit in one frame\n"
+    "   on the page thread.\n"
+    "+\n"
+    "+## Amendment note — 2026-11-19 — D5: clicks read the ID image\n"
+    "+\n"
+    "+**Status:** Accepted (2026-11-19; the maintainer chose to move clicks after the diagnostic). Lands with SEL-2's first PR.\n"
+    "+\n"
+    "+D5 kept the ray cast for clicks until each difference with the ID image was explained. A diagnostic launch on the slab\n"
+)
+PATCH_3078_PROPOSED = PATCH_3078.replace(
+    "**Status:** Accepted (2026-11-19; the maintainer chose to move clicks after the diagnostic).",
+    "**Status:** Proposed (2026-11-19); the maintainer accepts it.",
+)
+
+
+def test_amendment_note_added_accepted_is_refused_3078():
+    gh, git = _d4([_row(ADR_0138, patch=PATCH_3078)])
+    with pytest.raises(land_pr.LandError, match=r"check 7: .*0138-apegmshviewer-selection\.md sets Status Accepted"):
+        _run(1218, gh, git)
+    assert not _merged(gh)
+
+
+@pytest.mark.parametrize("patch", [
+    # a body line formatted as a Status line is one, wherever it sits
+    "@@ -40,2 +40,3 @@\n text\n+**Status:** Accepted is what the maintainer sets.\n text\n",
+    # one amendment re-wrapped, and a second amendment added Accepted in the same diff
+    "@@ -300,2 +300,6 @@\n-**Status:** Accepted. The maintainer ruled (a)\n+**Status:** Accepted. The maintainer\n+ruled (a)\n"
+    " text\n+\n+## Amendment 2 (2026-11-19)\n+\n+**Status:** Accepted (2026-11-19).\n",
+    # an amendment's Status flipped from Proposed (the #3031 shape)
+    "@@ -381,1 +381,1 @@\n-**Status:** Proposed (2026-11-13).\n+**Status:** Accepted (ratified 2026-11-13).\n",
+])
+def test_body_status_set_accepted_is_refused(patch):
+    assert land_pr._sets_accepted(patch) is True
+
+
+@pytest.mark.parametrize("patch", [
+    # #3078's note as an agent should have written it: Proposed
+    PATCH_3078_PROPOSED,
+    # an Accepted amendment's Status line re-wrapped in place
+    "@@ -302,2 +302,2 @@\n-**Status:** Accepted. The maintainer ruled (a) on #2447 and approved this\n"
+    "+**Status:** Accepted. The maintainer ruled (a) on #2447\n-amendment.\n+and approved this amendment.\n",
+    # an Accepted amendment moved down the file, Status line and all
+    "@@ -100,4 +100,0 @@\n-## Amendment 1\n-\n-**Status:** Accepted (2026-10-21).\n-\n"
+    "@@ -200,0 +196,4 @@\n+## Amendment 1\n+\n+**Status:** Accepted (2026-10-21).\n+\n",
+    # an Accepted amendment demoted to Superseded
+    "@@ -267,1 +267,1 @@\n-**Status:** Accepted (2026-10-21).\n+**Status:** Superseded by Amendment 2.\n",
+])
+def test_body_status_edits_that_do_not_accept_pass(patch):
+    gh, git = _d4([_row(ADR_0138, patch=patch)])
     assert _run(1218, gh, git) == 0
 
 
@@ -1345,7 +1406,7 @@ def test_a_bom_and_crlf_body_is_read_1891(bom):
     without `_text`, the PR case finds no Slice line, the card case no Owned section, and the
     amendment case does not add `src/c.py`."""
     def mark(text, where):
-        return ("﻿" if bom == where else "") + text.replace("\n", "\r\n")
+        return ("\ufeff" if bom == where else "") + text.replace("\n", "\r\n")
     pr = {**PROGRAM_PR, "body": mark("Slice: #1801\nClass: semantic\n", "pr")}
     card = mark("### Owned files\n- `src/a.py`\n", "card")
     amendment = mark("**Card amendment (T):** add:\n- `src/c.py`\n", "amendment")
@@ -1366,7 +1427,7 @@ def test_a_lone_cr_still_ends_a_line_1891():
     _b_not_owned("### Owned files\n- `src/a.py`\r**Read-only:** `src/b.py`\n")
 
 
-@pytest.mark.parametrize("mark", [pytest.param("﻿", id="bom"), pytest.param("​", id="zero-width-space")])
+@pytest.mark.parametrize("mark", [pytest.param("\ufeff", id="bom"), pytest.param("\u200b", id="zero-width-space")])
 @pytest.mark.parametrize("end", [pytest.param("### Read-only\n- `src/b.py`\n", id="heading"),
                                  pytest.param("**Read-only:** `src/b.py`\n", id="bold-label")])
 def test_an_invisible_mark_does_not_hide_the_end_of_an_owned_section_1891(mark, end):
@@ -1377,9 +1438,9 @@ def test_an_invisible_mark_does_not_hide_the_end_of_an_owned_section_1891(mark, 
 
 
 @pytest.mark.parametrize("line", [
-    pytest.param("- `src/c.py`; Do​not touch `src/b.py`", id="zwsp-glued-not"),
-    pytest.param("`do​not` `src/b.py`", id="zwsp-in-a-ticked-phrase"),
-    pytest.param("- `src/c.py` x﻿never `src/b.py`", id="bom-glued-never"),
+    pytest.param("- `src/c.py`; Do\u200bnot touch `src/b.py`", id="zwsp-glued-not"),
+    pytest.param("`do\u200bnot` `src/b.py`", id="zwsp-in-a-ticked-phrase"),
+    pytest.param("- `src/c.py` x\ufeffnever `src/b.py`", id="bom-glued-never"),
 ])
 def test_a_mid_line_invisible_mark_does_not_hide_an_owned_negation_1891(line):
     """Delta review of #1917: deleting a mid-line mark glued "Do" and "not" into "Donot",
@@ -1391,18 +1452,22 @@ def test_a_mid_line_invisible_mark_does_not_hide_an_owned_negation_1891(line):
 
 
 @pytest.mark.parametrize("line", [
-    pytest.param("Do​not touch `src/b.py`.", id="zwsp-glued-not"),
-    pytest.param("- all​except `src/b.py`", id="zwsp-glued-except"),
+    pytest.param("Do\u200bnot touch these:\n- `src/b.py`", id="zwsp-glued-not"),
+    pytest.param("- all\u200bexcept these:\n- `src/b.py`", id="zwsp-glued-except"),
 ])
 def test_a_mid_line_invisible_mark_does_not_hide_an_amendment_negation_1891(line):
-    """Delta review of #1917, as above for a card amendment. Fails on 91c91fe9."""
+    """Delta review of #1917, as above for a card amendment. Fails on 91c91fe9. The negated
+    lead-in drops the bullet after it, so `src/b.py` is refused only while `_text` turns a
+    mid-line mark into a space. Revert-proof: `_INVISIBLE.sub("", text)` glues "Donot" and
+    "allexcept", the lead-in goes unseen, and `b.py` is owned. (An amendment never adds a
+    mid-bullet path, so the old same-line shapes passed under that mutation, #3106.)"""
     _refused_b(f"**Card amendment (T):** also edit:\n- `src/a.py`\n{line}\n")
 
 
 def test_a_bom_prefixed_body_still_holds_a_freeze_1891():
     """Review of #1917, finding 2: check 5 reads `Slice:` too. Revert-proof: without `_text`
     in `_check_freeze`, the BOM hides the line and the freeze refuses."""
-    pr = {**PR_1218, "body": "﻿" + BODY_1702.replace("\n", "\r\n"), "labels": [{"name": "program"}]}
+    pr = {**PR_1218, "body": "\ufeff" + BODY_1702.replace("\n", "\r\n"), "labels": [{"name": "program"}]}
     gh, git = _recording(1218, pr, SQUASH_1218, [BUILD], labels=FREEZE_BUILD,
                          issues={1696: ["program", "slice", f"freeze:{BUILD}"]},
                          cards={1696: {"body": f"### Owned files\n- `{BUILD}`\n", "comments": []}})
@@ -2509,6 +2574,67 @@ def test_an_unreadable_test_file_refuses_3023():
 
     with pytest.raises(land_pr.LandError, match=r"check 12: tests/a/test_s\.py could not be read .*refusing"):
         _run(1218, gh, git_fails_on_show)
+
+
+# --- #3105: check 12 reads the marker from the AST, so strings and comments stop counting ----------
+#: #3102's shape: the marker only inside a string literal and a docstring (as in MARKED above).
+STRING_ONLY = (
+    'import pytest\n\nSRC = "@pytest.mark.ladruno_fork"\n\n\n'
+    'def test_names_it():\n    """Checks ``pytest.mark.ladruno_fork`` in a fixture."""\n    assert SRC\n'
+)
+COMMENT_ONLY = "import pytest\n\n\n# @pytest.mark.ladruno_fork lives in the fork suite\ndef test_stock():\n    pass\n"
+MULTILINE_PYTESTMARK = "import pytest\n\npytestmark = [\n    pytest.mark.live,\n    pytest.mark.ladruno_fork,\n]\n"
+PARAM_MARKED = (
+    "import pytest\n\n\n@pytest.mark.parametrize('x', [1, pytest.param(2, marks=pytest.mark.ladruno_fork)])\n"
+    "def test_x(x):\n    pass\n"
+)
+FROM_IMPORT_MARK = "from pytest import mark\n\n\n@mark.ladruno_fork\ndef test_fork():\n    pass\n"
+ALIASED = "import pytest\n\nFORK = pytest.mark.ladruno_fork\n\n\n@FORK\ndef test_fork():\n    pass\n"
+UNPARSEABLE = "import pytest\n\n\ndef test_broken(:\n    pass\n"
+MARK_PROBE = "tests/a/test_m.py"
+
+
+@pytest.mark.parametrize("rows, shows, base_shows", [
+    pytest.param([_row(MARK_PROBE)], {MARK_PROBE: MULTILINE_PYTESTMARK}, None, id="pytestmark-over-lines"),
+    pytest.param([_row(MARK_PROBE)], {MARK_PROBE: PARAM_MARKED}, None, id="pytest-param-marks"),
+    pytest.param([_row(MARK_PROBE)], {MARK_PROBE: FROM_IMPORT_MARK}, None, id="from-pytest-import-mark"),
+    pytest.param([_row(MARK_PROBE)], {MARK_PROBE: ALIASED}, None, id="aliased-mark"),
+    pytest.param([_row(MARK_PROBE)], {MARK_PROBE: "\ufeff" + MARKED}, None, id="leading-bom"),
+    pytest.param([_row("tests/b/test_new.py", "renamed", MARK_PROBE)], None, {MARK_PROBE: ALIASED}, id="renamed-away-reads-main"),
+])
+def test_a_marker_the_code_applies_is_fork_only_3105(rows, shows, base_shows):
+    gh, git = _fork_pr(rows, shows, base_shows, runs=[])
+    with pytest.raises(land_pr.LandError, match=rf"check 12: #1218 changes fork-only files \({MARK_PROBE}\) but no live-fork"):
+        _run(1218, gh, git)
+    assert not _merged(gh)
+
+
+@pytest.mark.parametrize("rows, shows, base_shows", [
+    pytest.param([_row(MARK_PROBE)], {MARK_PROBE: STRING_ONLY}, None, id="string-and-docstring"),
+    pytest.param([_row(MARK_PROBE)], {MARK_PROBE: COMMENT_ONLY}, None, id="comment"),
+    pytest.param([_row(MARK_PROBE, "removed")], None, {MARK_PROBE: STRING_ONLY}, id="deleted-string-only"),
+    pytest.param([_row("tests/test_land_pr.py")], {"tests/test_land_pr.py": Path(__file__).read_text(encoding="utf-8")},
+                 None, id="this-file-3102"),
+])
+def test_a_marker_only_in_strings_or_comments_is_not_fork_only_3105(rows, shows, base_shows, capsys):
+    """Revert-proof: with main's `FORK_MARK.search(text)` text match, every case asks for a dispatch."""
+    gh, git = _fork_pr(rows, shows, base_shows)
+    assert _run(1218, gh, git, dry_run=True) == 0
+    assert "does not change FORK_PIN; no live-fork dispatch is required." in capsys.readouterr().out
+    assert not any(call.startswith("run list") for call in gh.calls)
+
+
+@pytest.mark.parametrize("rows, shows, base_shows, rev", [
+    pytest.param([_row(MARK_PROBE)], {MARK_PROBE: UNPARSEABLE}, None, HEAD_2138[:12], id="at-head"),
+    pytest.param([_row(MARK_PROBE, "removed")], None, {MARK_PROBE: UNPARSEABLE}, "origin/main", id="deleted-at-main"),
+    pytest.param([_row(MARK_PROBE)], {MARK_PROBE: "x = 1\x00\n"}, None, HEAD_2138[:12], id="null-byte"),
+])
+def test_a_test_file_that_does_not_parse_refuses_3105(rows, shows, base_shows, rev):
+    """Fail closed: a file whose marker cannot be read is not treated as stock."""
+    gh, git = _fork_pr(rows, shows, base_shows)
+    with pytest.raises(land_pr.LandError, match=rf"check 12: {re.escape(MARK_PROBE)} does not parse at {re.escape(rev)} .*refusing"):
+        _run(1218, gh, git)
+    assert not any(call.startswith("run list") for call in gh.calls)
 
 
 # --- #2326: check 9 scopes a negation to its own line -------------------------------------

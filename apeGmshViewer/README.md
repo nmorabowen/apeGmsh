@@ -61,9 +61,31 @@ Then:
   it uses VS Code (`code -g file:line`) when `code` is on PATH, and otherwise
   the OS text editor, without the line (Notepad on Windows). It never uses
   the OS default opener, because on Windows that runs a `.py` file.
-- **Material tester** (ADR 0135; no screen yet). It runs the Ladruno fork's
-  `OpenSees.exe` from `$APEGMSH_OPENSEES` (a full path), or else from the
-  default install. The executable is never taken from a model.
+- **Material tester** (ADR 0135 and its Amendment 1). In the Materials &
+  sections window, **Test** on a uniaxial material opens a form under its row:
+  a monotonic, cyclic or pasted strain history, or stress control (target
+  stresses; the fork's driver finds each step's strain, and a target beyond the
+  material's peak stops the run there, saying why), then **Run**. The Ladruno
+  fork's `OpenSees.exe` runs the declared material with its dependencies, and
+  the window draws the response with the fork's build id. Up to six runs are
+  kept: a material's runs overlay (the newest in the accent, older ones dashed),
+  a second plot shows the imposed history, the tangent or the work done (the
+  app's trapezoidal integral, labelled so) against the step, and **CSV** saves
+  a run's full arrays where you choose in a save dialog. Under the protocol,
+  each numeric argument of the material can be changed for the test only (a
+  slot holding a dependency's tag is locked); the model is never changed, and
+  the changed values show as text to copy into the script. **Test** on an nD
+  material (S5) adds the view (3D or plane stress) and the loading: uniaxial
+  stress, triaxial at a confining pressure p, uniaxial strain (oedometer) or
+  simple shear. One strain component is driven and the others are held by the
+  fork's `ndTest mixed` (WP-248); the plot shows the driven component's strain and
+  stress, and the tangent is the fork's with the held components condensed out.
+  Stress control stays uniaxial. A material using `-autoRegularization` is
+  regularized to an element of length 1 here, since the tester has no element,
+  and the window says so. The executable comes
+  from `$APEGMSH_OPENSEES` (a full path), or else from the default install,
+  never from a model; without one, a run says so and the rest of the app is
+  unaffected. nD runs need a fork build with `model testNDMaterial`.
 - **Results.** A `<stem>.results.h5` opens like the model: "Open with", a
   drop, `npm start -- x.results.h5`, or beside an opened model. It is drawn
   on the model only when its `/meta/lineage/model_hash` equals the model's
@@ -219,7 +241,7 @@ through Node's type stripping; nothing is compiled for the tests).
 | `npm test` | reader, chain resolution, mesh and navigation tests, on the fixture and on synthetic files |
 | `npm start -- <model.h5>` | open the app on a file; without a file, drop one on the window |
 | `npm run measure -- <model.h5> [--uncapped]` | print one [MEASUREMENTS.md](MEASUREMENTS.md) row; `--uncapped` lifts the vsync cap and prints the throughput row; with a `<stem>.results.h5` beside the model, also the contour scrub row (V4c1) and the same scrub with the deformed shape on (V4d); the deformed scrub with six section planes cutting and their gizmos drawn (V4e1, V4e2) goes to the result JSON as `clip`, and the same scrub with the six planes capped (V4e3) as `caps` (no row is printed for either); with a `<stem>.ladruno` beside the model, also the `.ladruno` read row: index time and one-step read time with the dataset's chunks and filters, and the same for `<stem>.results.h5` of the same run when it exists (V4L-c) |
-| `npm run capture -- <model.h5> <out.png> [--pick=<OpenSees type>]` | write a still from a hidden window, with a beam selected (or an element of the `--pick` type); a second still `<out>.chain-end.png` when the chain is taller than the window; `<out>.framed.png`, `<out>.groups.png` and `<out>.role.png`; one `<out>.window-<kind>.png` per model-definition window; and, when the model has a `<stem>.results.h5` beside it, one `<out>.results-<i>-<stage>.png` per results stage at its last step, then the contour stills `<out>.contour-<n>-<what>.png` (the scan running, its first and last step, one component, and 1280 px), then the deformed-shape stills `<out>.deform-<n>-<what>.png` (scale 1 and 10 with the ghost, with a contour, two staged views, and 1280 px), then the element-contour stills, then the section-plane stills `<out>.clip-<n>-<what>.png` (before, one plane cutting a solid hollow, a corner cut, flip, an offset, Custom, six planes, a 7th refused, a click that misses cut-away geometry and the same click with the cuts off, the deformed contoured model cut at two steps, and 1280 px), then the plane-gizmo stills `<out>.gizmo-<n>-<what>.png` (one plane, three planes, mid-drag, rotated, and a legend over a gizmo taking the press), and the cut-face stills `<out>.caps-<n>-<what>.png`, taken before the section-plane stills (a flat-fill cap, the cap carrying the contour, two planes trimming each other's caps, a deformed step, and the caps off; on a mesh with no volumetric cell, one still of the panel saying it gets no cap), then, on a stage that records a crack pattern, the crack stills `<out>.cracks-<n>-<what>.png` (every crack, iso; the side view, edge-on, faces hidden; a minimum opening; and deformed) |
+| `npm run capture -- <model.h5> <out.png> [--pick=<OpenSees type>]` | write a still from a hidden window, with a beam selected (or an element of the `--pick` type); a second still `<out>.chain-end.png` when the chain is taller than the window; `<out>.framed.png`, `<out>.groups.png` and `<out>.role.png`; one `<out>.window-<kind>.png` per model-definition window; and, when the model has a `<stem>.results.h5` beside it, one `<out>.results-<i>-<stage>.png` per results stage at its last step, then the contour stills `<out>.contour-<n>-<what>.png` (the scan running, its first and last step, one component, and 1280 px), then the deformed-shape stills `<out>.deform-<n>-<what>.png` (scale 1 and 10 with the ghost, with a contour, two staged views, and 1280 px), then the element-contour stills, then the section-plane stills `<out>.clip-<n>-<what>.png` (before, one plane cutting a solid hollow, a corner cut, flip, an offset, Custom, six planes, a 7th refused, a click that misses cut-away geometry and the same click with the cuts off, the deformed contoured model cut at two steps, and 1280 px), then the plane-gizmo stills `<out>.gizmo-<n>-<what>.png` (one plane, three planes, mid-drag, rotated, and a legend over a gizmo taking the press), and the cut-face stills `<out>.caps-<n>-<what>.png`, taken before the section-plane stills (a flat-fill cap, the cap carrying the contour, two planes trimming each other's caps, a deformed step, and the caps off; on a mesh with no volumetric cell, one still of the panel saying it gets no cap), then, on a stage that records a crack pattern, the crack stills `<out>.cracks-<n>-<what>.png` (every crack, iso; the side view, edge-on, faces hidden; a minimum opening; and deformed), and, on a model that declares beam hinges, the hinge stills `<out>.hinges-<n>-<what>.png` (the markers on the model; then, when a stage records `hingeSummary`, by rotation, by moment/capacity, and at the middle step) |
 | `npm run profile -- <model.h5> [--scenarios=a,b] [--reps=5] [--out=<dir>]` | drive a real window over the DevTools protocol through named scenarios (load, orbit, store events, results, contour, scrub, field switches, deformed, frame-by-frame play and slider drag, hover) and write `result.json` and a ranked `summary.md`: per scenario its time, fps, renderer and main CPU profiles with the top functions by self and inclusive time, the GC share and the machine's load, and the cost of one store event per subscriber. A scenario that changed nothing fails the run. Method and findings: [MEASUREMENTS.md](MEASUREMENTS.md#profiler-npm-run-profile) |
 | `npm run dist` | build the Windows installer into `out/installer/` (see [Install](#install-windows)) |
 

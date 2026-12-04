@@ -10,9 +10,10 @@
 
 import { evaluateDraft } from "./combination/author.ts";
 import { CombinationRefused, evaluate, type CombinationTable, type Source } from "./combination/evaluate.ts";
+import type { AppConfig, ParticleHarnessJob } from "./main/ipc.ts";
 import type { ModelFile } from "./model/types.ts";
 import type { GeometryZone } from "./reader/geometry.ts";
-import type { LadrunoLineStationStep, LadrunoSpringStep } from "./reader/ladruno.ts";
+import type { LadrunoHingeHistory, LadrunoHingeStep, LadrunoLineStationStep, LadrunoSpringStep } from "./reader/ladruno.ts";
 import type { ProvenanceZone } from "./reader/provenance.ts";
 import { GEOMETRY_TARGET, NEUTRAL_TARGET, OPENSEES_TARGET, PROVENANCE_TARGET, ZONE_FLOOR } from "./reader/read.ts";
 import type { UserColumnRead } from "./reader/userFile.ts";
@@ -26,16 +27,18 @@ import { applyPlan, cellLookup, extrapolationVerdict, planFor, planRange, type E
 import { missingDrawnNodes, spatialNdm, vertexDisplacements, type VertexDisplacement } from "./state/deform.ts";
 import { buildLineDiagram3D, joinLadrunoElements, stateObjectDigest, visibleLineDigest } from "./state/lineDiagram.ts";
 import type { StationPoints } from "./state/gaussPoints.ts";
+import { buildHinges3D, smartHingeSize } from "./state/hinges.ts";
 import { smartNodeSize } from "./state/nodes.ts";
 import { componentOf, particleRange, type ParticleFrame } from "./renderer/particles.ts";
 import { materialTestJobOf } from "./state/materialTest.ts";
-import type { MaterialTestJob, MaterialTestRun } from "./state/types.ts";
-import { contourView, crackFieldOf, deformView, draftJudgedOf, elementJoinKey, lineDiagramClimOf, lineDiagramKeysOf, principalFieldOf, resultsPairing, sourceFor, spectrumCasesOf, summarizeDrawnBeams } from "./state/selectors.ts";
+import { materialTestCsvName, materialTestCsvOf, materialTestPointsOf } from "./state/materialTestForm.ts";
+import type { MaterialTestJob, MaterialTestRun, MemoryStatus } from "./state/types.ts";
+import { contourView, crackFieldOf, shellCrackFieldOf, deformView, draftJudgedOf, elementJoinKey, hingeHistoryWanted, lineDiagramClimOf, lineDiagramKeysOf, principalFieldOf, resultsPairing, sourceFor, spectrumCasesOf, summarizeDrawnBeams } from "./state/selectors.ts";
 import type { Store } from "./state/store.ts";
 import { focusOf, type Focus } from "./renderer/selection.ts";
 import { elementMaskOf, visibleMaps } from "./renderer/visible.ts";
 import { applyTheme } from "./theme/tokens.ts";
-import { membersOf } from "./state/workspace.ts";
+import { membersOf, setKindOf } from "./state/workspace.ts";
 import type { CombinationDraft, CombinationEdit, CombinationSaveIn, DraftCheck } from "./state/types.ts";
 import type { ArtifactKind, BlobRef, ContourScan, ElementJoinVerdict, Lineage, LineDiagramBeamSummary, LineStationComponent, ParticleStageInfo, ResultsInfo, ResultsStage, StageElements, State, WorkspaceEdit, WorkspaceIn, WorkspacePageEdit, WorkspaceSaveIn, ZoneStatus } from "./state/types.ts";
 
@@ -64,34 +67,13 @@ export interface OpenSet {
   particles?: string | null;
 }
 
-/** ADR 0134 D5: a measure or capture run of the particle layer, as main hands it (main/modes/measure.ts `particleHarnessJob`). */
-export interface ParticleHarnessJob {
-  op: "measure" | "capture";
-  set: OpenSet;
-  /** the colour to show, or null for the default (POSITION's vertical component) */
-  colour: { field: string; component: number } | null;
-  /** the output to show, or null for the default (the last) */
-  output: number | null;
-  /** draw the grid's wire box (capture) */
-  grid: boolean;
-  /** when the launcher started the app (Date.now()), for the time to first frame */
-  t0: number;
-  /** how long the scrub of outputs runs (measure) */
-  scrubMs: number;
-}
+/** ADR 0134 D5: a measure or capture run of the particle layer (main/ipc.ts, where main's answer is typed). */
+export type { ParticleHarnessJob } from "./main/ipc.ts";
 
 /** `window.viewer`, as preload.ts exposes it; the optional members arrive with V2f. */
 export interface Bridge {
-  config(): Promise<{
-    mode: "view" | "measure" | "capture";
-    file: string | null;
-    t0: number;
-    appReadyMs: number;
-    configMs: number;
-    pick: string | null;
-    /** V4b, capture mode: the results sibling of the captured model, or null */
-    results?: string | null;
-  }>;
+  /** How the page starts (main/ipc.ts `AppConfig`: every mode main runs in, the agent modes included). */
+  config(): Promise<AppConfig>;
   /** V2f: a successful answer also carries the model file's /provenance (absent from older builds); V4b its /meta/lineage and /sequence element tags. */
   openModel(path: string): Promise<
     | {
@@ -111,6 +93,8 @@ export interface Bridge {
         nodeIds?: Record<string, Float64Array>;
         /** V4c2a: each gauss group's `_element_index` by stage and group id, a verified file only */
         elementIds?: Record<string, Record<string, Float64Array>>;
+        /** each layer group's element rows, frames and thickness by stage and group id, a verified `.ladruno` only */
+        layers?: Record<string, Record<string, { elementIds: Float64Array; quaternions: Float64Array; recorded: Uint8Array; thickness: Float64Array | null }>>;
         warnings: string[];
         sizeBytes: number;
         readMs: number;
@@ -127,10 +111,23 @@ export interface Bridge {
   /** V4c1, measure mode: the machine's CPU load (%) since the last call, and the main and renderer working sets (MB). */
   measureCpu?(): Promise<number>;
   measureMemory?(): Promise<{ main: number; renderer: number }>;
+  /** ADR 0137 D4 (#3057): main's memory reading for a model load (view mode); returns the unsubscribe. */
+  onMemoryStatus?(cb: (m: MemoryStatus) => void): (() => void) | void;
   /** V4c1: the progress of the running scans; returns the unsubscribe. */
   onScanProgress?(cb: (p: { scanId: number; done: number; total: number }) => void): (() => void) | void;
   /** V4b: one step of the open results file; the reply echoes `seq`. V4c2a: `element` reads one Gauss component too (`gauss`, by group); `tensor` several (by component, then group). */
-  readResultsStep?(req: { path: string; stage: string; step: number; seq: number; element?: string; lineDiagram?: LineStationComponent; tensor?: string[]; springs?: boolean }): Promise<
+  readResultsStep?(req: {
+    path: string;
+    stage: string;
+    step: number;
+    seq: number;
+    element?: string;
+    lineDiagram?: LineStationComponent;
+    tensor?: string[];
+    layers?: { components: string[]; pick: "faces" | "all" };
+    springs?: boolean;
+    hinges?: boolean;
+  }): Promise<
     | {
         ok: true;
         seq: number;
@@ -139,13 +136,18 @@ export interface Bridge {
         nodal: Record<string, Float64Array>;
         gauss?: Record<string, Float64Array>;
         tensor?: Record<string, Record<string, Float64Array>>;
+        layers?: Record<string, { values: Float64Array; layers: number[] }>;
         lineDiagram?: LadrunoLineStationStep | null;
         lineDiagramError?: string;
         springs?: LadrunoSpringStep | null;
         springsError?: string;
+        hinges?: LadrunoHingeStep | null;
+        hingesError?: string;
       }
     | { ok: false; seq: number; error: string; changed?: true }
   >;
+  /** One element's `hingeSummary` over a stage; the reply echoes `seq`. */
+  readHingeHistory?(req: { path: string; stage: string; element: number; seq: number }): Promise<({ ok: true; seq: number; stage: string } & LadrunoHingeHistory) | { ok: false; seq: number; error: string; changed?: true }>;
   /** V2f: read a /geometry sibling (null: the file has no such zone). */
   openGeometry?(path: string): Promise<{ ok: true; geometry: GeometryZone | null; sizeBytes: number; readMs: number } | { ok: false; error: string }>;
   pathForFile(f: File): string;
@@ -189,10 +191,12 @@ export interface Bridge {
   particleHarnessDone?(result: unknown): Promise<void>;
   /** ADR 0135: run the fork's uniaxial tester on one material (main's `materialTest:run`; main/materialTest.ts) */
   materialTestRun?(job: MaterialTestJob, seq: number): Promise<
-    | { ok: true; seq: number; build: string; strain: Float64Array; stress: Float64Array; tangent: Float64Array }
+    | { ok: true; seq: number; build: string; strain: Float64Array; stress: Float64Array; tangent: Float64Array; stopped?: string }
     | { ok: false; seq: number; build: string | null; error: string; superseded?: true }
   >;
   materialTestCancel?(): Promise<void>;
+  /** ADR 0135 D7: save a run's CSV where the user picks in main's save dialog; the answer says where, or why not (main's `materialTest:saveCsv`) */
+  materialTestSaveCsv?(text: string, name: string): Promise<{ ok: true; path: string } | { ok: false; cancelled?: true; error: string }>;
 }
 
 /**
@@ -306,8 +310,7 @@ export function parseRefusal(error: string): { zone: string; version: string; ac
 /** Every BlobRef the state holds (what the BlobStore keeps after a load). */
 export function blobRefsOf(s: State): BlobRef[] {
   const out: BlobRef[] = [];
-  const tested = s.materialTest.run?.curves;
-  if (tested) out.push(tested.strain, tested.stress, tested.tangent);
+  for (const r of s.materialTest.runs) if (r.curves) out.push(r.curves.strain, r.curves.stress, r.curves.tangent);
   if (s.mesh) {
     const m = s.mesh;
     out.push(m.linePositions, m.triPositions, m.edgePositions, m.lineElement, m.triElement, m.lineGroup, m.triGroup);
@@ -333,6 +336,7 @@ export function blobRefsOf(s: State): BlobRef[] {
         f.offsetJointSegments,
       );
     }
+    if (m.shellThickness) out.push(m.shellThickness.tri);
   }
   for (const d of Object.values(s.decls)) if (d.group) out.push(d.group.ids);
   for (const b of s.blocks) out.push(b.connectivity);
@@ -342,6 +346,7 @@ export function blobRefsOf(s: State): BlobRef[] {
   for (const st of s.results?.stages ?? []) if (st.nodeIds) out.push(st.nodeIds);
   // V4c2a: each gauss group's element ids (a verified file only).
   for (const st of s.results?.stages ?? []) for (const g of st.gauss) if (g.elementIds) out.push(g.elementIds);
+  for (const st of s.results?.stages ?? []) for (const g of st.layers ?? []) for (const r of [g.elementIds, g.quaternions, g.recorded, g.thickness]) if (r) out.push(r);
   // V4e3: every node, interior ones too (the cut face's points).
   if (s.mesh?.nodes) out.push(s.mesh.nodes.ids, s.mesh.nodes.xyz);
   return out;
@@ -429,6 +434,8 @@ export interface StepData {
   gauss: Record<string, Float64Array>;
   /** The Principal card's tensor components fetched with the step, by component then group; absent with none asked */
   tensor?: Record<string, Record<string, Float64Array>>;
+  /** The Cracks card's layered-shell values fetched with the step, by group (main/results.ts `StepAnswer.layers`) */
+  layers?: Record<string, { values: Float64Array; layers: number[] }>;
   /** Line diagram component fetched with the step, or null */
   lineDiagram?: LadrunoLineStationStep | null;
   /** Refusal message when the step's line-station read failed while nodal/gauss succeeded */
@@ -437,6 +444,9 @@ export interface StepData {
   springs?: LadrunoSpringStep | null;
   /** Why the springs' read failed */
   springsError?: string | null;
+  /** The beams' `hingeSummary`, fetched while the Hinges card is on (absent: not asked; null: the read failed) */
+  hinges?: LadrunoHingeStep | null;
+  hingesError?: string | null;
 }
 
 /**
@@ -553,6 +563,15 @@ export class Effects {
     });
   }
 
+  private syncHingeSize(s: State): void {
+    if (!s.hinges.on || s.hinges.size !== null || !s.mesh) return;
+    const viewportPx = typeof window === "undefined" ? 900 : Math.min(window.innerWidth, window.innerHeight);
+    const size = smartHingeSize(buildHinges3D(s, this.blobs, null, null).positions, s.mesh.radius, viewportPx);
+    queueMicrotask(() => {
+      if (this.store.get().hinges.size === null) this.store.dispatch({ type: "setHinges", size, auto: true });
+    });
+  }
+
   private syncNodeSize(s: State): void {
     const { on, size: chosen } = s.nodes;
     if (!on || chosen !== null || !s.mesh) return;
@@ -610,6 +629,7 @@ export class Effects {
         void this.openResults(r.path);
       }),
       this.store.subscribe((s) => this.syncStep(s)),
+      this.store.subscribe((s) => this.syncHingeHistory(s)),
       // V4c1: the contour's step range and history scan follow what is shown.
       this.store.subscribe((s) => this.syncContour(s)),
       // V4c2a: the picked element field's rows joined to the mesh.
@@ -620,13 +640,19 @@ export class Effects {
       this.store.subscribe((s) => this.syncLineDiagram(s)),
       // The node markers' size, chosen when they turn on and the size is automatic.
       this.store.subscribe((s) => this.syncNodeSize(s)),
+      this.store.subscribe((s) => this.syncHingeSize(s)),
       this.store.subscribe((s) => this.syncGaussSize(s)),
       // ADR 0134 D5: the particle index the set calls for, then the frame the state names.
       this.store.subscribe((s) => this.syncParticles(s)),
       this.store.subscribe((s) => this.syncParticleFrame(s)),
       // ADR 0135: the material tester run the state calls for.
       this.store.subscribe((s) => this.syncMaterialTest(s)),
+      this.store.subscribe((s) => this.syncMaterialTestSave(s)),
     );
+    if (typeof this.bridge.onMemoryStatus === "function") {
+      const off = this.bridge.onMemoryStatus((m) => this.store.dispatch({ type: "memoryStatus", status: m }));
+      if (typeof off === "function") this.off.push(off);
+    }
     if (typeof this.bridge.onScanProgress === "function") {
       const off = this.bridge.onScanProgress((p) => {
         const run = this.scanRun;
@@ -682,6 +708,9 @@ export class Effects {
   private stepSeq = 0;
   /** What the latest fetch asked for: `<path>|<stage id>|<step>`. */
   private stepKey: string | null = null;
+  private hingeKey: string | null = null;
+  private hingeResults: State["results"] = null;
+  private hingeSeq = 0;
   private step: StepData | null = null;
 
   /** The current step's data, or null; never a step other than the one the store shows. */
@@ -1252,7 +1281,23 @@ export class Effects {
           const e = eids?.[g.id];
           return e ? { ...g, elementIds: this.blobs.put(`results/${st.id}/gauss/${g.id}/elementIds`, e) } : g;
         });
-        return ids ? { ...st, gauss, nodeIds: this.blobs.put(`results/${st.id}/nodeIds`, ids) } : { ...st, gauss };
+        // Layer groups: their element rows, frames and thickness (a verified .ladruno's only).
+        const larr = res.layers?.[st.id];
+        const layers = st.layers?.map((g) => {
+          const a = larr?.[g.id];
+          if (!a) return g;
+          const at = `results/${st.id}/layers/${g.id}`;
+          return {
+            ...g,
+            elementIds: this.blobs.put(`${at}/elementIds`, a.elementIds),
+            quaternions: this.blobs.put(`${at}/quaternions`, a.quaternions),
+            recorded: this.blobs.put(`${at}/recorded`, a.recorded),
+            unframed: a.recorded.reduce((n, r) => n + (r ? 0 : 1), 0),
+            ...(a.thickness ? { thickness: this.blobs.put(`${at}/thickness`, a.thickness) } : {}),
+          };
+        });
+        const withLayers = layers ? { gauss, layers } : { gauss };
+        return ids ? { ...st, ...withLayers, nodeIds: this.blobs.put(`results/${st.id}/nodeIds`, ids) } : { ...st, ...withLayers };
       });
       this.store.dispatch({ type: "resultsLoaded", info: { ...res.meta, stages }, sizeBytes: res.sizeBytes, readMs: res.readMs, warnings: res.warnings });
       this.blobs.retain(blobRefsOf(this.store.get()));
@@ -1301,18 +1346,23 @@ export class Effects {
       ...new Set([...((s.principal.on ? principalFieldOf(s)?.components : undefined) ?? []), ...((s.cracks.on ? crackFieldOf(s)?.components : undefined) ?? []), ...(derived?.components ?? [])]),
     ];
     const tensor = components.length ? components : null;
+    // The Cracks card's layered shells: their crack-vector components at the two outer layers.
+    const shellField = s.cracks.on ? shellCrackFieldOf(s) : null;
+    const layers = shellField && shellField.groups.length ? { components: shellField.components, pick: "faces" as const } : null;
     const springs = s.springs.on && (st.springs ?? 0) > 0;
     // VA6d: a derived scalar's step also names the model's plane map, so a model re-read that changes it is fetched again.
     const plane = derived !== null ? `|plane:${planeDigestOf(s.decls)}` : "";
-    const base = `${info.path}|${st.id}|${at.step}|${element ?? ""}${plane}|${lineDiagram ?? ""}|${tensor?.join(",") ?? ""}`;
-    const key = `${base}|${springs ? "springs" : ""}`;
-    // The card turned off keeps the step fetched with its springs: they are only not drawn, and nothing is re-read.
-    if (key === this.stepKey || (!springs && this.stepKey === `${base}|springs`)) return;
+    const base = `${info.path}|${st.id}|${at.step}|${element ?? ""}${plane}|${lineDiagram ?? ""}|${tensor?.join(",") ?? ""}|${layers ? `layers:${layers.components.join(",")}` : ""}`;
+    const hinges = s.hinges.on && (st.hinges ?? 0) > 0;
+    const key = `${base}|${springs ? "springs" : ""}|${hinges ? "hinges" : ""}`;
+    // A card turned off keeps the step fetched with its data: it is only not drawn, and nothing is re-read.
+    const held = this.stepKey?.startsWith(`${base}|`) ? this.stepKey.slice(base.length + 1).split("|") : null;
+    if (key === this.stepKey || (held?.length === 2 && (!springs || held[0] === "springs") && (!hinges || held[1] === "hinges"))) return;
     this.stepKey = key;
     const seq = ++this.stepSeq;
     this.step = null;
     // Not from inside this listener: the other listeners have not seen `s` yet.
-    queueMicrotask(() => void this.fetchStep(info.path, at.stage, st.id, at.step, seq, element, lineDiagram, tensor, springs, derived));
+    queueMicrotask(() => void this.fetchStep(info.path, at.stage, st.id, at.step, seq, element, lineDiagram, tensor, springs, derived, hinges, layers));
   }
 
   private async fetchStep(
@@ -1326,6 +1376,8 @@ export class Effects {
     tensor: string[] | null = null,
     springs = false,
     derived: DerivedRead | null = null,
+    hinges = false,
+    layers: { components: string[]; pick: "faces" | "all" } | null = null,
   ): Promise<void> {
     if (seq !== this.stepSeq) return;
     this.store.dispatch({ type: "resultStep", status: { stage, step, status: "loading", error: null } });
@@ -1343,7 +1395,9 @@ export class Effects {
         ...(element !== null && derived === null ? { element } : {}),
         ...(lineDiagram !== null ? { lineDiagram } : {}),
         ...(tensor !== null ? { tensor } : {}),
+        ...(layers !== null ? { layers } : {}),
         ...(springs ? { springs } : {}),
+        ...(hinges ? { hinges } : {}),
       })
       .catch((err: unknown) => ({ ok: false as const, seq, error: err instanceof Error ? err.message : String(err) }));
     // Latest wins: a slow reply for an older request never paints over a newer step.
@@ -1371,9 +1425,11 @@ export class Effects {
       element,
       gauss,
       ...(res.tensor ? { tensor: res.tensor } : {}),
+      ...(res.layers ? { layers: res.layers } : {}),
       lineDiagram: res.lineDiagram ?? null,
       lineDiagramError: res.lineDiagramError ?? null,
       ...(springs ? { springs: res.springs ?? null, springsError: res.springsError ?? null } : {}),
+      ...(hinges ? { hinges: res.hinges ?? null, hingesError: res.hingesError ?? null } : {}),
     };
     this.store.dispatch({ type: "resultStep", status: { stage, step, status: "ready", error: null } });
     // A failed springs read says why on the card; the next good one clears it.
@@ -1381,6 +1437,34 @@ export class Effects {
       const notice = res.springs ? null : (res.springsError ?? "the step's spring forces were not read");
       if (this.store.get().springs.notice !== notice) this.store.dispatch({ type: "setSprings", notice });
     }
+    if (hinges) {
+      const notice = res.hinges ? null : `The step's hingeSummary was not read: ${res.hingesError ?? "no reason given"}`;
+      if (this.store.get().hinges.notice !== notice) this.store.dispatch({ type: "setHinges", notice });
+    }
+  }
+
+  /** Keep the Hinges card's history on the element and stage it plots. */
+  private syncHingeHistory(s: State): void {
+    const wanted = hingeHistoryWanted(s);
+    const target = wanted && !("refused" in wanted) ? wanted : null;
+    const key = target ? `${target.path}|${target.stageId}|${target.element}` : null;
+    // Another results object is another read of the file: its history is read again.
+    if (key === this.hingeKey && s.results === this.hingeResults) return;
+    this.hingeKey = key;
+    this.hingeResults = s.results;
+    const seq = ++this.hingeSeq;
+    if (s.hinges.history !== null) queueMicrotask(() => this.store.dispatch({ type: "setHinges", history: null }));
+    if (target && typeof this.bridge.readHingeHistory === "function") queueMicrotask(() => void this.fetchHingeHistory(target, seq));
+  }
+
+  private async fetchHingeHistory(t: { path: string; stage: number; stageId: string; element: number }, seq: number): Promise<void> {
+    const res = await this.bridge.readHingeHistory!({ path: t.path, stage: t.stageId, element: t.element, seq }).catch((err: unknown) => ({ ok: false as const, seq, error: err instanceof Error ? err.message : String(err) }));
+    if (seq !== this.hingeSeq) return;
+    if (!res.ok) {
+      this.store.dispatch({ type: "setHinges", history: null, notice: `The hinge history was not read: ${res.error}` });
+      return;
+    }
+    this.store.dispatch({ type: "setHinges", history: { stage: t.stage, element: t.element, time: Array.from(res.time), values: Array.from(res.values) } });
   }
 
   /** A loaded model with a loaded geometry sibling: their rewrites reload as one set. */
@@ -1589,32 +1673,56 @@ export class Effects {
 
   /** Start the run the state calls for, cancel one it no longer does, and put the answer back as an event. */
   private syncMaterialTest(s: State): void {
-    const run = s.materialTest.run;
-    const going = run?.status === "running" ? run.id : null;
+    const run = s.materialTest.runs.find((r) => r.status === "running") ?? null;
+    const going = run ? run.id : null;
     const had = this.materialTestGoing;
     if (going === had) return;
     this.materialTestGoing = going;
     if (going === null) {
-      if (had !== null && run?.id !== had) void this.bridge.materialTestCancel?.();
+      // The run that was going left the list (removed or cleared), not finished: stop its process.
+      if (had !== null && !s.materialTest.runs.some((r) => r.id === had)) void this.bridge.materialTestCancel?.();
       return;
     }
     const id = going;
-    const finish = (build: string | null, curves: MaterialTestRun["curves"], error: string | null): void => {
-      this.store.dispatch({ type: "materialTestFinished", id, build, curves, error });
+    const finish = (build: string | null, curves: MaterialTestRun["curves"], error: string | null, points: MaterialTestRun["points"] = null, stopped?: string): void => {
+      this.store.dispatch({ type: "materialTestFinished", id, build, curves, points, error, ...(stopped === undefined ? {} : { stopped }) });
       this.blobs.retain(blobRefsOf(this.store.get()));
     };
-    const answer = materialTestJobOf(s, run!.decl, run!.protocol);
+    const answer = materialTestJobOf(s, run!.decl, run!.protocol, run!.overrides);
     const asked = "error" in answer
       ? Promise.reject(new Error(answer.error))
       : (this.bridge.materialTestRun?.(answer.job, id) ?? Promise.reject(new Error("this window cannot run the material tester")));
     asked.then(
       (a) => {
-        if (this.store.get().materialTest.run?.id !== id) return;
+        // The answer is this run's by the seq main echoes, and only while the run is still going.
+        if (a.seq !== id || !this.store.get().materialTest.runs.some((r) => r.id === id && r.status === "running")) return;
         if (!a.ok) return finish(a.build, null, a.error);
         const at = `materialTest/${id}`;
-        finish(a.build, { strain: this.blobs.put(`${at}/strain`, a.strain), stress: this.blobs.put(`${at}/stress`, a.stress), tangent: this.blobs.put(`${at}/tangent`, a.tangent) }, null);
+        finish(a.build, { strain: this.blobs.put(`${at}/strain`, a.strain), stress: this.blobs.put(`${at}/stress`, a.stress), tangent: this.blobs.put(`${at}/tangent`, a.tangent) }, null, materialTestPointsOf(a.strain, a.stress, a.tangent), a.stopped);
       },
       (e: unknown) => finish(null, null, e instanceof Error ? e.message : String(e)),
+    );
+  }
+
+  private materialTestSaving: number | null = null;
+
+  /** ADR 0135 D7: save the run the state asks for as CSV, from the full arrays in the BlobStore, through main's save dialog. */
+  private syncMaterialTestSave(s: State): void {
+    const id = s.materialTest.saving;
+    if (id === this.materialTestSaving) return;
+    this.materialTestSaving = id;
+    if (id === null) return;
+    const run = s.materialTest.runs.find((r) => r.id === id);
+    // Answered after this notification returns, never from inside it.
+    const answer = (notice: string): void => void Promise.resolve().then(() => this.store.dispatch({ type: "materialTestSaved", id, notice }));
+    if (!run?.curves) return answer("this run has no curve to save");
+    const save = this.bridge.materialTestSaveCsv;
+    if (!save) return answer("this window cannot save files");
+    const c = run.curves;
+    const text = materialTestCsvOf(run, this.blobs.get(c.strain), this.blobs.get(c.stress), this.blobs.get(c.tangent));
+    save(text, materialTestCsvName(run.decl, run.id)).then(
+      (a) => answer(a.ok ? `saved run ${id} to ${a.path}` : a.cancelled ? "the save was cancelled" : `run ${id} was not saved: ${a.error}`),
+      (e: unknown) => answer(`run ${id} was not saved: ${e instanceof Error ? e.message : String(e)}`),
     );
   }
 
@@ -1960,7 +2068,7 @@ export class Effects {
   /** The edit main is sent for a page edit: a create takes its members from the selection now (state/workspace.ts). */
   private workspaceEditOf(s: State, edit: WorkspacePageEdit, expect: string): WorkspaceEdit | string {
     if (edit.op !== "create") return { ...edit, expect };
-    const kind = s.workspace.kind;
+    const kind = setKindOf(s);
     const m = membersOf(s, kind, this.nodeTable(s));
     if (!m.ok) return m.reason;
     for (const n of m.notes) console.warn(`apeGmshViewer: ${n}`);
@@ -2024,10 +2132,10 @@ export class Effects {
   private previewWorkspace(): void {
     this.off.push(
       this.store.subscribe((s, prev) => {
-        if (s.selection === prev.selection && s.workspace.kind === prev.workspace.kind && s.mesh === prev.mesh && s.decls === prev.decls && s.deform.on === prev.deform.on && s.workspace.deformedPicks === prev.workspace.deformedPicks) return;
+        if (s.selection === prev.selection && s.mesh === prev.mesh && s.decls === prev.decls) return;
         queueMicrotask(() => {
           const now = this.store.get();
-          const kind = now.workspace.kind;
+          const kind = setKindOf(now);
           const m = membersOf(now, kind, this.nodeTable(now));
           this.store.dispatch({ type: "workspacePreview", preview: m.ok ? { kind, ids: m.ids, notes: m.notes } : { kind, reason: m.reason } });
         });

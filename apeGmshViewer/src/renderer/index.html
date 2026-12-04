@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
   <title>apeGmshViewer</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -26,6 +26,7 @@
     <aside id="principal" hidden data-collapsed="true"></aside>
     <aside id="cracks" hidden data-collapsed="true"></aside>
     <aside id="springs" hidden data-collapsed="true"></aside>
+    <aside id="hinges" hidden data-collapsed="true"></aside>
     <aside id="legend" hidden data-collapsed="true"></aside>
   </div>
   <div id="rail">

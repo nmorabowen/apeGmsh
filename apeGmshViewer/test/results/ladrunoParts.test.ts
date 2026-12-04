@@ -19,11 +19,11 @@
 import assert from "node:assert/strict";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
-import { pairSet } from "../../src/main/pairing.ts";
+import { classify, pairSet } from "../../src/main/pairing.ts";
 import { ResultsHost } from "../../src/main/results.ts";
 import { LadrunoError, openLadruno, type LadrunoFile } from "../../src/reader/ladruno.ts";
 import { LadrunoPartSet, openLadrunoSet, partOf, partSiblings, PART_SET_ELEMENTS_UNREAD } from "../../src/reader/ladrunoParts.ts";
@@ -347,16 +347,25 @@ test("#2297: every component is checked before any part is read; the range check
   }
 });
 
-test("element results of a part set are listed unread, and the element verdict is unverified", () => {
+test("Gauss and line-station results of a part set are listed unread; the element verdict is every part's", () => {
   withSet(PART[1]!, (s) => {
     const st = s.index.stages[0]!;
     assert.deepEqual(st.gauss, []);
     // A one-file truss serves basicForce as the line station N; the set says why it does not.
     assert.ok(st.unread.includes(`line stations N (${PART_SET_ELEMENTS_UNREAD})`), st.unread.join("; "));
-    assert.deepEqual(s.elementIndexVerdict(), { verified: false, reason: PART_SET_ELEMENTS_UNREAD });
+    // Both parts are stamped element_index_space "fem", so the set is (its layer groups' rows are FEM ids).
+    assert.deepEqual(s.elementIndexVerdict(), { verified: true });
     assert.deepEqual(s.availableLineStations(st.id), []);
     assert.throws(() => s.readLineStationStep(st.id, "N"), /not stitched/);
   });
+  // One unstamped part leaves the set unverified, naming that part.
+  const one = scratchSet(PART, { 1: (f) => setAttr(f.get("INFO/PROVENANCE") as unknown as AttrNode, "element_index_space", null) });
+  withSet(one.part(0), (s) => {
+    const v = s.elementIndexVerdict();
+    assert.equal(v.verified, false);
+    assert.match(v.verified ? "" : v.reason, /^run\.part-1\.ladruno: INFO\/PROVENANCE has no @element_index_space = "fem"/);
+  });
+  rmSync(one.dir, { recursive: true });
 });
 
 // -- the open set -----------------------------------------------------------------
@@ -367,6 +376,59 @@ test("discovery: the siblings of the opened part's stem, by index; another stem 
   assert.deepEqual(partOf(part(1)), { dir: `${dir}${dir.includes("\\") ? "\\" : "/"}`, stem: "run", index: 1 });
   assert.deepEqual(partSiblings(part(1), list).map((x) => x.index), [0, 1]);
   assert.equal(partOf(join(dir, "run.ladruno")), null);
+  rmSync(dir, { recursive: true });
+});
+
+// #3163 (VR1-d): one part-name rule, the fork schema's "File identity" regex, case-sensitive
+// (owner ruling 2026-12-03). The oracle is that regex, as Python's `_ladruno_multi` applies it:
+// each name is a part (stem, index) or not, and the reader's partOf, pairing's classify and
+// openLadruno's by-name refusal all say the same. Before the fix partOf and classify took
+// any case (`/i`) while openLadruno did not.
+test("#3163: the part-name rule's damage cases, the same in partOf, classify and openLadruno", () => {
+  const dir = resolve("/runs/frame 1");
+  const sep = dir.includes("\\") ? "\\" : "/";
+  const cases: [string, { stem: string; index: number } | null][] = [
+    ["model.part-0.ladruno", { stem: "model", index: 0 }],
+    ["model.part-12.ladruno", { stem: "model", index: 12 }],
+    ["MODEL.PART-0.LADRUNO", null],
+    ["model.Part-0.ladruno", null],
+    ["model.part-0.LADRUNO", null],
+    ["model.part-x.ladruno", null],
+    ["model.part-.ladruno", null],
+    ["a.part-1.b.part-2.ladruno", { stem: "a.part-1.b", index: 2 }],
+    ["model.ladruno", null],
+    [".part-0.ladruno", null],
+  ];
+  for (const [name, want] of cases) {
+    const path = join(dir, name);
+    assert.deepEqual(partOf(path), want && { dir: `${dir}${sep}`, ...want }, `partOf(${name})`);
+    // Every case ends in .ladruno in some case: a part is its stem's results, else the name less `.ladruno` is the stem.
+    assert.deepEqual(classify(path), { kind: "results", stem: join(dir, want ? want.stem : name.slice(0, -".ladruno".length)) }, `classify(${name})`);
+    // The name is checked before the file is opened, so a path that does not exist shows the name rule alone.
+    assert.throws(
+      () => openLadruno(H5, path),
+      (e: unknown) => {
+        const byName = e instanceof LadrunoError && /is part \d+ of the partitioned set/.test(e.message);
+        return byName === (want !== null);
+      },
+      `openLadruno(${name}) refuses by name iff it is a part`,
+    );
+  }
+  // Discovery reads the same rule: an upper-case sibling is not part of the set.
+  const names = ["run.part-0.ladruno", "run.PART-1.ladruno", "run.part-2.LADRUNO", "run.part-3.ladruno"];
+  assert.deepEqual(partSiblings(join(dir, "run.part-0.ladruno"), () => names).map((x) => x.index), [0, 3]);
+});
+
+test("#3163: main opens an upper-case part name as one file, so the file's INFO refuses it; it is never read as a set", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agv-parts-case-"));
+  const upper = [join(dir, "RUN.PART-0.LADRUNO"), join(dir, "RUN.PART-1.LADRUNO")];
+  copyFileSync(PART[0]!, upper[0]!);
+  copyFileSync(PART[1]!, upper[1]!);
+  const host = new ResultsHost(H5, h5wasm.ready, { idleMs: 20 });
+  const opened = await host.open(upper[0]!);
+  assert.ok(!opened.ok, "an upper-case part name is not opened as a part set");
+  if (!opened.ok) assert.match(opened.error, /INFO says this file is one part of a partitioned run/);
+  host.close();
   rmSync(dir, { recursive: true });
 });
 
@@ -639,8 +701,9 @@ test("ResultsHost opens a part as the set, serves stitched steps, and refuses a 
   assert.equal(opened.meta.path, part(1));
   assert.deepEqual(opened.meta.lineage, { femHash: "fedcba9876543210fedcba9876543210", modelHash: MODEL_HASH, resultsHash: null });
   assert.deepEqual(Array.from(opened.nodeIds["stage_0"]!), [1, 2, 3]);
-  assert.deepEqual(opened.elementIds, {}, "no element row of a part set leaves main");
-  assert.equal(opened.meta.elementIndex.verified, false);
+  // Both parts are stamped "fem", so the set is verified; it has no Gauss group (not stitched), so no Gauss row leaves main.
+  assert.deepEqual(opened.elementIds, { stage_0: {} }, "no Gauss row of a part set leaves main");
+  assert.equal(opened.meta.elementIndex.verified, true);
   const step = host.readStep({ path: part(1), stage: "stage_0", step: 1, seq: 1 });
   assert.ok(step.ok);
   if (!step.ok) return;

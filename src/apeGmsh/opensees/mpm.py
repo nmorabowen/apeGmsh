@@ -16,6 +16,11 @@ member                    fork line
                           set (``mpm particles -file``), see below
 :class:`Fix`              ``mpm fix <face> <components>``
 :class:`Wall`             ``mpm wall <face> <mu>``
+:class:`Gridvel`          ``mpm gridvel <name> box <lo..> <hi..> v <v|free..>
+                          [start <t0>] [translate <axis>]
+                          [profile <t0> <Tr> <t1>]``
+:class:`GridvelAffine`    ``mpm gridvel <name> box <lo..> <hi..> affine <L>
+                          [ref <x..>]``
 :class:`Gravity`          ``mpm gravity <g..>``
 :class:`TimeSeries`       ``mpm timeSeries <tsTag>``
 :class:`Damping`          ``mpm damping local <alpha>``
@@ -25,6 +30,7 @@ member                    fork line
 :class:`Units`            ``mpm units <L> <F> <T> [-system <id>]``
 :class:`Output`           ``mpm output <path> [-every N | -dt dt] [-fields ..]
                           [-compress k] [-flush s]``
+:class:`Stage`            ``mpm stage <matTag> <s>``
 :class:`Analyze`          ``mpm analyze <n> <dt>``
 ========================  ===================================================
 
@@ -50,11 +56,12 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 from ._internal.tag_resolution import resolve_tag
 from ._internal.types import MPM, NDMaterial, Primitive
 from ._internal.types import TimeSeries as _TimeSeriesPrimitive
+from .material.nd import DruckerPrager, LadrunoSANISAND
 
 if TYPE_CHECKING:
     from ..mesh.FEMData import FEMData
@@ -74,14 +81,18 @@ __all__ = [
     "Flip",
     "Gravity",
     "Grid",
+    "Gridvel",
+    "GridvelAffine",
     "MassCutoff",
     "Output",
     "Safety",
+    "Stage",
     "TimeSeries",
     "Units",
     "Wall",
     "MPMError",
     "OUTPUT_FIELDS",
+    "STAGES",
 ]
 
 #: Grid faces, per spatial dimension, in the fork's ``faceIndex`` order.
@@ -94,6 +105,16 @@ BASES = ("gimp", "linear")
 #: "Commands"); no ``STATE_*`` token is admitted.
 OUTPUT_FIELDS = ("POSITION", "VELOCITY", "STRESS", "STRAIN", "VOLUME",
                  "GIMP_HALF_LENGTH", "DEFORMATION_GRADIENT")
+#: The nDMaterial classes :class:`Stage` admits, each with the stage values
+#: it reads (ADR 0134 Amendment 4). The fork's walk
+#: (``LadrunoMPMSoil.cpp::stageWalk``) passes the value through unchanged:
+#: DruckerPrager reads 0 (elastic), 1 (elastic with its moduli updated) and
+#: 2 (elastoplastic, its default); LadrunoSANISAND reads 0 and 1. Keyed by
+#: the class itself, so a subclass is refused rather than assumed to stage.
+STAGES: dict[type[NDMaterial], tuple[int, ...]] = {
+    DruckerPrager: (0, 1, 2),
+    LadrunoSANISAND: (0, 1),
+}
 
 
 class MPMError(ValueError):
@@ -101,7 +122,9 @@ class MPMError(ValueError):
 
 
 def _finite(name: str, value: float) -> float:
-    if isinstance(value, bool):
+    # ``float("12")`` is 12.0: a string is refused here, not converted, so a
+    # numeric string never passes for a number.
+    if isinstance(value, (bool, str, bytes)):
         raise MPMError(f"{name} must be a number, got {value!r}")
     try:
         out = float(value)
@@ -293,6 +316,261 @@ class Wall(MPM):
 
     def args(self) -> tuple[int | float | str, ...]:
         return ("wall", self.face, self.mu)
+
+    def _emit(self, emitter: "Emitter", tag: int) -> None:
+        _ = tag
+        emitter.command("mpm", *self.args())
+
+    def dependencies(self) -> tuple[Primitive, ...]:
+        return ()
+
+
+#: The token that leaves a :class:`Gridvel` component unprescribed.
+FREE = "free"
+_AXES = "xyz"
+#: Characters a bare Tcl word cannot carry literally (``$`` substitutes a
+#: variable, ``[ ]`` a command, ``;`` ends the command, ``"`` and ``{ }``
+#: quote, ``\`` escapes).
+_TCL_META = frozenset('$[];"\\{}')
+
+
+def _tcl_word(name: str, value: str) -> str:
+    """A token the Tcl deck writes bare and live: one word, no Tcl
+    metacharacter, so the Tcl and py decks pass the fork the same string."""
+    _word(name, value)
+    bad = sorted({ch for ch in value if ch in _TCL_META})
+    if bad:
+        raise MPMError(f"{name} {value!r} carries {bad}, which a bare Tcl word "
+                       f"substitutes or splits: the Tcl deck would pass the "
+                       f"fork another name than the py deck")
+    return value
+
+
+def _seq(name: str, value: object) -> tuple[Any, ...]:
+    """``value`` as a tuple; a string is refused, never iterated as
+    characters (``"00"`` is not the point ``(0, 0)``)."""
+    if isinstance(value, (str, bytes)):
+        raise MPMError(f"{name} must be a sequence of numbers, not a string: "
+                       f"got {value!r}")
+    try:
+        return tuple(cast(Any, value))
+    except TypeError:
+        raise MPMError(f"{name} must be a sequence, got {value!r}") from None
+
+
+def _box(cls: str, box: object) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """``(lo, hi)``: two corners of one length, 2 or 3, ``lo <= hi`` per axis."""
+    pair = _seq(f"{cls}.box", box)
+    if len(pair) != 2:
+        raise MPMError(f"{cls}.box must be a pair (lo, hi) of corner "
+                       f"coordinates, got {box!r}")
+    lo = tuple(_finite(f"{cls}.box lo", v) for v in _seq(f"{cls}.box lo", pair[0]))
+    hi = tuple(_finite(f"{cls}.box hi", v) for v in _seq(f"{cls}.box hi", pair[1]))
+    if len(lo) not in (2, 3) or len(hi) != len(lo):
+        raise MPMError(f"{cls}.box corners need 2 or 3 coordinates each, one "
+                       f"per grid axis, and the same count: got lo={lo}, "
+                       f"hi={hi}")
+    bad = [_AXES[d] for d in range(len(lo)) if lo[d] > hi[d]]
+    if bad:
+        raise MPMError(f"{cls}.box has lo > hi on axis {', '.join(bad)}: "
+                       f"lo={lo}, hi={hi}")
+    return lo, hi
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Gridvel(MPM):
+    """``mpm gridvel <name> box <lo..> <hi..> v <num|free ..> [start <t0>]
+    [translate <axis>] [profile <t0> <Tr> <t1>]``: a prescribed grid velocity.
+
+    Every live grid node inside the closed box ``box = (lo, hi)`` has the
+    velocity components of ``v`` prescribed, one per grid axis; a component
+    given as ``"free"`` is left to the engine, but not all of them. Values
+    are in the model's units and ``start``/``profile`` times are domain
+    time; there is no timeSeries binding (fork WP-232k, D17).
+
+    * ``start=t0``: the condition acts from domain time ``t0`` on.
+    * ``translate="x"|"y"|"z"``: both box bounds move along that axis by
+      ``v[axis] * Phi(t)`` (``Phi`` the integral of the velocity factor), so
+      the box rides with the material it drives. That component of ``v``
+      cannot be ``"free"``, and ``translate`` needs ``start`` or ``profile``:
+      without either, the fork's start is -1e300, the box is moved off the
+      grid at once and the gridvel silently prescribes nothing.
+    * ``profile=(t0, Tr, t1)``: the velocity is ``v * phi(t)``, a trapezoid
+      rising from 0 at ``t0`` over ``Tr``, 1 until ``t1 - Tr``, 0 at
+      ``t1``; it needs ``Tr >= 0`` and ``t1 >= t0 + 2 Tr``, and it replaces
+      ``start`` (the condition is present from ``t = 0``).
+
+    The fork's ``track`` option is not offered: its semantics may change
+    with fork #1112 (ADR 0134 Amendment 3). Neither is ``setAffine``.
+
+    **Mode F only.** apeGmsh emits the fork's explicit engine (mode F),
+    which applies every form in both projections since
+    ``ladruno-v20261118b`` (fork #1109, D18). Mode A's rules (the
+    ``constraints`` handler a non-zero value needs, ``condForce``) do not
+    apply to an apeGmsh deck.
+
+    Refused here, by name: a name that is not one bare Tcl word (whitespace
+    or one of ``$ [ ] ; " \\ { }``), a box whose corners disagree in length
+    or have ``lo > hi``, a ``v`` of the wrong length or all ``"free"``,
+    ``profile`` with ``start``, a bad trapezoid, a ``translate`` axis outside
+    the box's dimension or on a free component, ``translate`` without
+    ``start`` or ``profile``, and a string where a number or a sequence of
+    numbers belongs.
+    At emit, :func:`mpm_block` refuses a box of another dimension than the
+    grid's and a second gridvel of one name. The fork refuses at
+    ``mpm analyze``, and apeGmsh does not pre-check: a gridvel and a ``fix``
+    face, or two gridvels, prescribing different values on one node
+    component.
+    """
+
+    name: str
+    box: tuple[tuple[float, ...], tuple[float, ...]]
+    v: tuple[float | str, ...]
+    start: float | None = None
+    translate: str | None = None
+    profile: tuple[float, float, float] | None = None
+
+    def __post_init__(self) -> None:
+        _tcl_word("Gridvel.name", self.name)
+        lo, hi = _box("Gridvel", self.box)
+        ndm = len(lo)
+        v_in = _seq("Gridvel.v", self.v)
+        if len(v_in) != ndm:
+            raise MPMError(f"Gridvel.v needs {ndm} components (one per axis of "
+                           f"box), got {len(v_in)}: {v_in!r}")
+        v: list[float | str] = []
+        for c in v_in:
+            if isinstance(c, str):
+                if c != FREE:
+                    raise MPMError(f"Gridvel.v components are numbers or "
+                                   f"{FREE!r}, got {c!r}")
+                v.append(FREE)
+            else:
+                v.append(_finite("Gridvel.v", c))
+        if all(c == FREE for c in v):
+            raise MPMError(f"Gridvel.v is {FREE!r} on every component, so the "
+                           f"gridvel prescribes nothing: give at least one "
+                           f"value")
+        if self.start is not None:
+            object.__setattr__(self, "start", _finite("Gridvel.start", self.start))
+        if self.translate is not None:
+            if self.translate not in tuple(_AXES[:ndm]):
+                raise MPMError(f"Gridvel.translate must be one of "
+                               f"{tuple(_AXES[:ndm])} for a {ndm}-D box, got "
+                               f"{self.translate!r}")
+            if self.start is None and self.profile is None:
+                raise MPMError(
+                    f"Gridvel.translate={self.translate!r} needs start= or "
+                    f"profile=: the fork moves the box by v * (t - start), "
+                    f"and without either its start is -1e300, so the box "
+                    f"leaves the grid at once and the gridvel prescribes "
+                    f"nothing, silently")
+            if v[_AXES.index(self.translate)] == FREE:
+                raise MPMError(f"Gridvel.translate={self.translate!r} moves the "
+                               f"box by v[{self.translate}], which is "
+                               f"{FREE!r}: the box would never move")
+        if self.profile is not None:
+            if self.start is not None:
+                raise MPMError("Gridvel: profile= replaces start= (a profiled "
+                               "condition is present from t = 0); give one")
+            prof = _seq("Gridvel.profile", self.profile)
+            if len(prof) != 3:
+                raise MPMError(f"Gridvel.profile must be (t0, Tr, t1), got "
+                               f"{self.profile!r}")
+            t0, tr, t1 = (_finite("Gridvel.profile", p) for p in prof)
+            if tr < 0.0 or t1 < t0 + 2.0 * tr:
+                raise MPMError(f"Gridvel.profile (t0, Tr, t1) = {(t0, tr, t1)} "
+                               f"needs Tr >= 0 and t1 >= t0 + 2 Tr")
+            object.__setattr__(self, "profile", (t0, tr, t1))
+        object.__setattr__(self, "box", (lo, hi))
+        object.__setattr__(self, "v", tuple(v))
+
+    @property
+    def ndm(self) -> int:
+        return len(self.box[0])
+
+    def args(self) -> tuple[int | float | str, ...]:
+        lo, hi = self.box
+        out: list[int | float | str] = [
+            "gridvel", self.name, "box", *lo, *hi, "v", *self.v]
+        if self.start is not None:
+            out += ["start", self.start]
+        if self.translate is not None:
+            out += ["translate", self.translate]
+        if self.profile is not None:
+            out += ["profile", *self.profile]
+        return tuple(out)
+
+    def _emit(self, emitter: "Emitter", tag: int) -> None:
+        _ = tag
+        emitter.command("mpm", *self.args())
+
+    def dependencies(self) -> tuple[Primitive, ...]:
+        return ()
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class GridvelAffine(MPM):
+    """``mpm gridvel <name> box <lo..> <hi..> affine <L> [ref <x..>]``: an
+    affine grid velocity, ``v = L (x - ref)`` on every component.
+
+    Every live grid node inside the closed box ``box = (lo, hi)`` has its
+    velocity prescribed from its coordinates ``x``. ``L`` is the ndm x ndm
+    velocity gradient, given as its rows and written row-major; ``ref``
+    (default the origin) is the point of zero velocity. Units are the
+    model's (fork WP-232k, S1). The fork's ``setAffine`` (``L`` changed
+    between ``mpm analyze`` calls) is not offered: an apeGmsh deck declares
+    one ``L``.
+
+    **Mode F only**, as :class:`Gridvel`. Refused here, by name: a name that
+    is not one bare Tcl word (as :class:`Gridvel`), a bad box, an ``L`` that
+    is not ndm x ndm for the box's ndm, a ``ref`` of the wrong length, and a
+    string where a number or a sequence of numbers belongs. At emit,
+    :func:`mpm_block` refuses a box of another dimension than the grid's
+    and a second gridvel of one name (a :class:`Gridvel` and a
+    :class:`GridvelAffine` share the fork's gridvel names).
+    """
+
+    name: str
+    box: tuple[tuple[float, ...], tuple[float, ...]]
+    L: tuple[tuple[float, ...], ...]
+    ref: tuple[float, ...] | None = None
+
+    def __post_init__(self) -> None:
+        _tcl_word("GridvelAffine.name", self.name)
+        lo, hi = _box("GridvelAffine", self.box)
+        ndm = len(lo)
+        rows = tuple(
+            tuple(_finite("GridvelAffine.L", x)
+                  for x in _seq("GridvelAffine.L row", row))
+            for row in _seq("GridvelAffine.L", self.L))
+        if len(rows) != ndm or any(len(r) != ndm for r in rows):
+            raise MPMError(f"GridvelAffine.L must be {ndm}x{ndm} for a "
+                           f"{ndm}-D box (given as its rows), got "
+                           f"{[len(r) for r in rows]} row lengths over "
+                           f"{len(rows)} rows")
+        if self.ref is not None:
+            ref = tuple(_finite("GridvelAffine.ref", x)
+                        for x in _seq("GridvelAffine.ref", self.ref))
+            if len(ref) != ndm:
+                raise MPMError(f"GridvelAffine.ref needs {ndm} coordinates (one "
+                               f"per axis of box), got {ref}")
+            object.__setattr__(self, "ref", ref)
+        object.__setattr__(self, "box", (lo, hi))
+        object.__setattr__(self, "L", rows)
+
+    @property
+    def ndm(self) -> int:
+        return len(self.box[0])
+
+    def args(self) -> tuple[int | float | str, ...]:
+        lo, hi = self.box
+        out: list[int | float | str] = [
+            "gridvel", self.name, "box", *lo, *hi, "affine",
+            *(x for row in self.L for x in row)]
+        if self.ref is not None:
+            out += ["ref", *self.ref]
+        return tuple(out)
 
     def _emit(self, emitter: "Emitter", tag: int) -> None:
         _ = tag
@@ -550,6 +828,63 @@ class Output(MPM):
         return ()
 
 
+def _staged_classes() -> str:
+    return ", ".join(f"{cls.__name__} {'/'.join(map(str, s))}"
+                     for cls, s in STAGES.items())
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Stage(MPM):
+    """``mpm stage <matTag> <s>``: the fork's stage walk over every particle
+    whose material is ``material`` (fork WP-232k, D7-D9).
+
+    The walk reaches each such particle through the material's own
+    ``materialState`` parameter and hands it ``stage`` unchanged; the fork
+    answers the number of particles it reached. ``material`` is a
+    :data:`STAGES` class, and ``stage`` one of the values that class reads.
+    The tag is the material's allocated ``nDMaterial`` tag, resolved at emit
+    as :class:`Body` resolves it (ADR 0134 D6).
+
+    The row is written in declaration order among the :class:`Analyze` rows,
+    and that order is the staging: a stage applies to the analyses declared
+    after it. LadrunoSANISAND's stage flag is class-wide, so staging one
+    SANISAND material stages every SANISAND particle. :func:`mpm_block`
+    refuses, by name, a stage with no analyze after it, a material no body
+    uses, a second stage of one material with no analyze between the two,
+    and two SANISAND materials staged to different values between two
+    analyzes.
+    """
+
+    material: NDMaterial
+    stage: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.material, NDMaterial):
+            raise MPMError(f"Stage.material must be an nDMaterial, got "
+                           f"{type(self.material).__name__}")
+        stages = STAGES.get(type(self.material))
+        if stages is None:
+            raise MPMError(f"Stage.material: {type(self.material).__name__} has "
+                           f"no stage the fork's mpm stage walk reaches; it "
+                           f"stages {_staged_classes()} (ADR 0134 Amendment 4)")
+        if isinstance(self.stage, bool) or not isinstance(self.stage, int):
+            raise MPMError(f"Stage.stage must be an integer, got {self.stage!r}")
+        if self.stage not in stages:
+            raise MPMError(f"Stage.stage: {type(self.material).__name__} reads "
+                           f"stages {stages}, got {self.stage!r}")
+        object.__setattr__(self, "stage", int(self.stage))
+
+    def args(self, material_tag: int) -> tuple[int | float | str, ...]:
+        return ("stage", int(material_tag), self.stage)
+
+    def _emit(self, emitter: "Emitter", tag: int) -> None:
+        _ = tag
+        emitter.command("mpm", *self.args(resolve_tag(emitter, self.material)))
+
+    def dependencies(self) -> tuple[Primitive, ...]:
+        return (self.material,)
+
+
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Analyze(MPM):
     """``mpm analyze <n> <dt>``: ``n`` explicit steps of size ``dt``."""
@@ -577,8 +912,8 @@ class Analyze(MPM):
 
 #: The family's contract list (``tests/families.py``).
 ALL_MPM: tuple[type[MPM], ...] = (
-    Grid, Body, Fix, Wall, Gravity, TimeSeries, Damping, Flip, MassCutoff,
-    Safety, Units, Output, Analyze,
+    Grid, Body, Fix, Wall, Gridvel, GridvelAffine, Gravity, TimeSeries,
+    Damping, Flip, MassCutoff, Safety, Units, Output, Stage, Analyze,
 )
 
 
@@ -594,7 +929,28 @@ def mpm_block(members: Sequence[MPM], *, ndm: int) -> tuple[MPM, ...]:
     declaration order. Refused, by name: no grid or two grids, no body, a
     grid whose dimension is not the model's ``ndm``, bodies that disagree on
     ``ppc`` (one particle set has one lattice), a repeated body name, a
-    z face or a gravity of the wrong length for the grid, two ``Units``.
+    z face or a gravity of the wrong length for the grid, two ``Units``,
+    a gridvel box of another dimension than the grid's, and two gridvels
+    (:class:`Gridvel` or :class:`GridvelAffine`) of one name.
+
+    A :class:`Stage` is refused, by name, when no body uses its material,
+    when no analyze follows it (ADR 0134 Amendment 4), when a stage of the
+    same material precedes it with no analyze between the two, and when a
+    LadrunoSANISAND stage of another value precedes it with no analyze
+    between (the fork's SANISAND flag is class-wide).
+
+    A LadrunoSANISAND body is refused, by name: the fork refuses SANISAND
+    particles in explicit mode F on a gimp or linear grid at ``mpm analyze``
+    (WP-232k, rule K0; :data:`FORK_SANISAND_BASIS_REFUSAL`), and those are
+    the only bases :class:`Grid` admits. ``tests/opensees/mpm/
+    test_mpm_stage.py`` fails when a B-spline basis is admitted, so the
+    refusal is narrowed to gimp and linear with it.
+
+    The fork also refuses, on a B-spline grid, a gridvel box that reaches
+    the ghost layer behind a ``fix`` face (fork WP-232i B10). No apeGmsh
+    deck reaches it: :class:`Grid` admits only the ``gimp`` and ``linear``
+    bases (:data:`BASES`), and ``tests/opensees/mpm/test_mpm_gridvel.py``
+    fails when that changes, so the refusal is added here with the basis.
     """
     grids = [m for m in members if isinstance(m, Grid)]
     bodies = [m for m in members if isinstance(m, Body)]
@@ -638,7 +994,79 @@ def mpm_block(members: Sequence[MPM], *, ndm: int) -> tuple[MPM, ...]:
         if isinstance(m, Gravity) and len(m.g) != grid.ndm:
             raise MPMError(f"mpm gravity {m.g}: a {grid.ndm}-D grid takes "
                            f"{grid.ndm} components")
+        if isinstance(m, (Gridvel, GridvelAffine)) and m.ndm != grid.ndm:
+            raise MPMError(f"mpm gridvel {m.name!r}: its box {m.box} is "
+                           f"{m.ndm}-D and the grid is {grid.ndm}-D")
+    gv_names = [m.name for m in rest if isinstance(m, (Gridvel, GridvelAffine))]
+    gv_dup = sorted({n for n in gv_names if gv_names.count(n) > 1})
+    if gv_dup:
+        raise MPMError(f"mpm gridvel names must be unique (the fork refuses a "
+                       f"second gridvel of one name); repeated: {gv_dup}")
+    _refuse_stages(rest, bodies)
+    for b in bodies:
+        if type(b.material) is LadrunoSANISAND:
+            # Every basis Grid admits (BASES) is one the fork refuses here.
+            raise MPMError(
+                f"mpm body {b.name!r} is LadrunoSANISAND, and the fork refuses "
+                f"SANISAND particles in explicit mode F on a gimp or linear "
+                f"grid at mpm analyze ({FORK_SANISAND_BASIS_REFUSAL!r}; "
+                f"WP-232k rule K0). apeGmsh emits mode F and its Grid admits "
+                f"{BASES} only, so no apeGmsh deck can run it")
     return (grid, *bodies, *rest)
+
+
+#: The fork's refusal of SANISAND particles in mode F off a B-spline grid
+#: (``LadrunoMPMPattern::analyze`` at ``ladruno-v20261123b``, 3eb195bbc).
+FORK_SANISAND_BASIS_REFUSAL = (
+    "at particles in explicit mode F needs a B-spline basis")
+
+
+def _refuse_stages(rest: Sequence[MPM], bodies: Sequence[Body]) -> None:
+    """The :class:`Stage` refusals of :func:`mpm_block`, in declaration order.
+
+    Only an :class:`Analyze` that runs a step closes a stage: one of 0 steps
+    runs nothing at it, so it neither ends the "after the last analyze" span
+    nor separates two stages of one material.
+    """
+    pending: list[Stage] = []          # the stages since the last stepping analyze
+    for m in rest:
+        if isinstance(m, Analyze):
+            if m.steps > 0:
+                pending = []
+            continue
+        if not isinstance(m, Stage):
+            continue
+        cls = type(m.material).__name__
+        if not any(b.material is m.material for b in bodies):
+            raise MPMError(
+                f"mpm stage {cls} -> {m.stage}: no ops.mpm.body uses that "
+                f"material, so the fork's walk finds no particle and refuses "
+                f"the deck ('no particle material has tag')")
+        for prev in pending:
+            if prev.material is m.material:
+                raise MPMError(
+                    f"two mpm stages of one {cls} material ({prev.stage}, then "
+                    f"{m.stage}) with no ops.mpm.analyze between them: the "
+                    f"first stages no step (an analyze of 0 steps runs none)")
+            if (type(prev.material) is LadrunoSANISAND
+                    and type(m.material) is LadrunoSANISAND
+                    and prev.stage != m.stage):
+                raise MPMError(
+                    f"two LadrunoSANISAND materials staged to different values "
+                    f"({prev.stage}, then {m.stage}) with no ops.mpm.analyze "
+                    f"between them: the fork's SANISAND stage flag is "
+                    f"class-wide, so the second walk restages every SANISAND "
+                    f"particle and the first value stages no step (an analyze "
+                    f"of 0 steps runs none)")
+        pending.append(m)
+    if pending:
+        what = ", ".join(f"{type(s.material).__name__} -> {s.stage}"
+                         for s in pending)
+        raise MPMError(
+            f"mpm stage ({what}) is declared after the last ops.mpm.analyze: "
+            f"no step would run at that stage. Declare each ops.mpm.stage "
+            f"before the analyze it applies to; an analyze of 0 steps runs "
+            f"none (ADR 0134 Amendment 4)")
 
 
 def host_tag(
@@ -782,6 +1210,45 @@ class _MPMNS:
         self._add(prim)
         return prim
 
+    def _refuse_gridvel_name(self, name: str) -> None:
+        for p in self._bridge._primitives:
+            if isinstance(p, (Gridvel, GridvelAffine)) and p.name == name:
+                raise MPMError(f"apeSees.mpm: a gridvel named {name!r} is "
+                               "already declared (the fork refuses a second "
+                               "gridvel of one name)")
+
+    def gridvel(
+        self, name: str, box: Sequence[Sequence[float]],
+        v: Sequence[float | str], *, start: float | None = None,
+        translate: str | None = None,
+        profile: Sequence[float] | None = None,
+    ) -> Gridvel:
+        """``mpm gridvel ... v``: a prescribed grid velocity in a box.
+
+        ``box = (lo, hi)``; ``v`` holds a number or ``"free"`` per
+        component. Mode F only; see :class:`Gridvel`."""
+        # The member normalises (and refuses) each argument by name.
+        prim = Gridvel(name=name, box=cast(Any, box), v=cast(Any, v),
+                       start=start, translate=translate,
+                       profile=cast(Any, profile))
+        self._refuse_gridvel_name(prim.name)
+        self._add(prim)
+        return prim
+
+    def gridvelAffine(
+        self, name: str, box: Sequence[Sequence[float]],
+        L: Sequence[Sequence[float]], *, ref: Sequence[float] | None = None,
+    ) -> GridvelAffine:
+        """``mpm gridvel ... affine``: grid velocity ``L (x - ref)`` in a box.
+
+        ``box = (lo, hi)``; ``L`` by rows. Mode F only; see
+        :class:`GridvelAffine`."""
+        prim = GridvelAffine(name=name, box=cast(Any, box), L=cast(Any, L),
+                             ref=cast(Any, ref))
+        self._refuse_gridvel_name(prim.name)
+        self._add(prim)
+        return prim
+
     def gravity(self, *g: float) -> Gravity:
         """``mpm gravity``: the body force per unit mass."""
         prim = Gravity(g=tuple(g))
@@ -839,6 +1306,15 @@ class _MPMNS:
         prim = Output(path=path, every=every, dt=dt,
                       fields=None if fields is None else tuple(fields),
                       compress=compress, flush=flush)
+        self._add(prim)
+        return prim
+
+    def stage(self, material: "NDMaterial | str", stage: int) -> Stage:
+        """``mpm stage``: stage every particle of the nDMaterial ``material``
+        (a handle or its registered name) for the analyses declared after
+        it. See :class:`Stage` for the classes and values it admits."""
+        mat = self._bridge._resolve(material, base=NDMaterial)
+        prim = Stage(material=mat, stage=stage)
         self._add(prim)
         return prim
 

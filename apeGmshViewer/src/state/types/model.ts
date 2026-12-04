@@ -139,6 +139,28 @@ export type ZoneStatus =
   /** the zone's version is fine but its content is broken (the reader's message names the HDF5 path) */
   | { status: "malformed"; reason: string };
 
+/**
+ * ADR 0137 D4 stage 1 (#3057): the memory main read for a model load, before it and every second
+ * while it runs (src/main/memory.ts), and why it is short (state/memory.ts `memoryReasons`).
+ * View mode only: an agent's still never carries it.
+ */
+export interface MemoryStatus {
+  /** the model being loaded */
+  path: string;
+  /** "before": read before the model is read; "during": while it is; "after": when the read ended */
+  phase: "before" | "during" | "after";
+  /** the model's cells, or null when they could not be counted */
+  cells: number | null;
+  /** the whole app's estimated load peak, MB (state/memory.ts `estimatePeakMB`), or null with no cell count */
+  estimateMB: number | null;
+  /** available RAM, MB */
+  availableMB: number;
+  /** commit headroom, MB; null where the platform does not report it (only Windows does) */
+  commitHeadroomMB: number | null;
+  /** one per threshold crossed; empty: not short */
+  reasons: string[];
+}
+
 export interface ArtifactInfo {
   path: string;
   /** opened: the path is known and nothing has been read yet (a sibling V2f names, or a file being loaded) */
@@ -236,6 +258,14 @@ export interface MeshInfo {
   nodes?: { ids: BlobRef; xyz: BlobRef };
   /** 3-D cross-section prism extrusion and rigid joint-offset geometry blobs for 1-D frame elements. */
   frameExtrusion?: FrameExtrusionBlobs;
+  /**
+   * The section thickness of each drawn face triangle (f32, `triPositions`
+   * order; 0 where it is not a shell or a membrane), read by
+   * state/shellThickness.ts. Absent when no triangle has one, so a model
+   * without shells pays nothing; the slab itself is built by the renderer only
+   * while the extrude toggle is on.
+   */
+  shellThickness?: { readonly tri: BlobRef; readonly count: number };
 }
 
 /** The render derivation of the geometry artifact (the `/geometry` sibling, V2a spec). */
@@ -304,6 +334,41 @@ export type UnitSystemId = "kN_m_s" | "tf_m_s" | "kgf_m_s" | "N_mm_s" | "N_m_s" 
  * older file): then nothing is taken to be 2-D.
  */
 export type SpatialNdm = { ndm: 2 | 3; source: string } | { ndm: null; reason: string };
+
+/** ADR 0138 D1: the target kinds a click picks so far (Gauss points, hinges and fibres follow). */
+export const TARGET_KINDS = ["element", "node"] as const;
+export type TargetKind = (typeof TARGET_KINDS)[number];
+
+/**
+ * ADR 0138 D2: one selection per target kind, and the kind clicks act on.
+ * Switching kinds keeps the other kind's selection. Each kind's current
+ * target is its last member.
+ */
+export interface SelectionState {
+  /** the kind a click, a key and the sets panel act on */
+  active: TargetKind;
+  /** element kind: what is selected, in pick order (an element, or a group, label or material by name) */
+  decls: DeclPath[];
+  /** element kind: the pick behind each of `decls`, in the same order (`at` null for one chosen from a list) */
+  picks: Pick[];
+  /** node kind: node tags (FEM ids), in pick order */
+  nodes: number[];
+  /** ADR 0138 D7: a box selects through the model (every drawn target in it), not only what is visible */
+  through: boolean;
+  /** ADR 0138 D7: a left drag draws a lasso, not a box (a mode of the selection bar) */
+  lasso: boolean;
+}
+
+/**
+ * ADR 0138 D6: one selection edit, as the members it replaced (both kinds) and
+ * the kind it changed. Undo puts the members back and makes that kind active.
+ */
+export interface SelectionStep {
+  kind: TargetKind;
+  decls: DeclPath[];
+  picks: Pick[];
+  nodes: number[];
+}
 
 /** What the user clicked: the declaration, the hit point, and the cell's node tags as the viewport read them from the connectivity blob. */
 export interface Pick {

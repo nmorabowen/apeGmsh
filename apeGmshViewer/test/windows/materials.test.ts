@@ -24,6 +24,8 @@ import { WINDOWS } from "../../src/panels/windows/registry.ts";
 import { openModel } from "../../src/reader/node.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
 import { loadModel } from "../../src/state/load.ts";
+import { materialTestFormFor } from "../../src/state/materialTestForm.ts";
+import { materialTestSlotsOf } from "../../src/state/materialTest.ts";
 import { initialState, reduce } from "../../src/state/reduce.ts";
 import type { Event, State } from "../../src/state/types.ts";
 
@@ -452,4 +454,265 @@ test("V4m: a uniaxial material with no tag, in a file with bonded ties, is 'user
   ]);
   assert.match(detailOf(s, B1), /^users unknown: referenced by embeddedRebar ties/);
   assert.doesNotMatch(detailOf(s, B1), /used by nothing/);
+});
+
+// ---- ADR 0135 Amendment 1: the material tester under a uniaxial row ----------
+
+const testButtonOf = (row: FakeNode) => row.all((n) => n.className.split(" ").includes("window-test") && n.textContent === "Test")[0];
+const testerOf = (root: FakeNode) => root.all((n) => n.className === "mt")[0];
+const withForm = (patch: Record<string, string> = {}): State => reduce(state, { type: "materialTestFormSet", form: { ...materialTestFormFor(M), ...patch } });
+
+test("a uniaxial row has a Test button, and only a uniaxial row; it opens the form without selecting the row", () => {
+  const { root, events } = render(state);
+  const [mat, sec, bi] = rowsOf(root);
+  assert.ok(testButtonOf(mat!), "the material row has Test");
+  assert.equal(testButtonOf(sec!), undefined);
+  assert.equal(testButtonOf(bi!), undefined);
+  assert.equal(testerOf(root), undefined, "no form is open");
+  assert.equal(testButtonOf(mat!)!.click(), true, "the click stops at the button");
+  assert.deepEqual(events, [{ type: "materialTestFormSet", form: materialTestFormFor(M) }]);
+});
+
+test("the open form: the protocol, its step count, and Run dispatching the protocol for this material", () => {
+  const { root, events } = render(withForm());
+  const tester = testerOf(root)!;
+  assert.equal(tester.dataset["materialTest"], M);
+  assert.match(tester.textContent, /amplitudes \(strain\)/);
+  assert.match(tester.textContent, /600 steps · values in the model's units/);
+  assert.ok(testButtonOf(rowsOf(root)[0]!)!.className.includes("on"), "Test shows the form is open");
+  const run = tester.all((n) => n.textContent === "Run")[0]! as FakeNode & { disabled?: boolean };
+  assert.equal(run.disabled, false);
+  assert.equal(run.click(), true);
+  assert.deepEqual(events, [{ type: "materialTestRequested", decl: M, protocol: { kind: "cyclic", amplitudes: [0.002, 0.005, 0.01], stepsPerRamp: 50 }, overrides: [] }]);
+  assert.equal(tester.click(), true, "a click in the form does not select the row");
+});
+
+test("a field that does not parse disables Run and says why", () => {
+  const { root, events } = render(withForm({ kind: "monotonic", peak: "x" }));
+  const tester = testerOf(root)!;
+  const run = tester.all((n) => n.textContent === "Run")[0]! as FakeNode & { disabled?: boolean };
+  assert.equal(run.disabled, true);
+  assert.match(tester.textContent, /the peak strain must be a number/);
+  run.click();
+  assert.deepEqual(events, [], "a disabled Run dispatches nothing");
+});
+
+type Run = State["materialTest"]["runs"][number];
+const pts = (stress: number[]) => ({ step: stress.map((_, i) => i), strain: stress.map((_, i) => i / 100), stress, tangent: stress.map(() => 1), energy: stress.map(() => 0) });
+const aRun = (r: Partial<Run>): Run =>
+  ({ id: 1, decl: M, type: "ASDSteel1D", protocol: { kind: "monotonic", peak: 0.01, steps: 2 }, overrides: [], status: "ready", error: null, build: "8b5e0593f8de", curves: null, points: pts([0, 300, 380]), ...r }) as Run;
+const withRuns = (runs: Run[], patch: Partial<State["materialTest"]> = {}): State => {
+  const s = withForm();
+  return { ...s, materialTest: { ...s.materialTest, runs, ...patch } };
+};
+/** The shared chart's canvases (ui/chart.ts), each with how many curves it draws (`data-curves`). */
+const plotsOf = (n: FakeNode) => n.all((x) => x.tagName === "CANVAS" && Number(x.dataset["curves"]) > 0);
+const curvesOf = (n: FakeNode) => Number(n.dataset["curves"]);
+const buttonsOf = (n: FakeNode, text: string) => n.all((x) => x.tagName === "BUTTON" && x.textContent === text) as (FakeNode & { disabled?: boolean })[];
+
+test("a run of this material: running, then its curves and the fork build, or the solver's message", () => {
+  assert.match(testerOf(render(withRuns([aRun({ status: "running", build: null, points: null })])).root)!.textContent, /running on the fork/);
+  const ready = testerOf(render(withRuns([aRun({})])).root)!;
+  assert.equal(plotsOf(ready).length, 2, "the response, and the second plot against the step");
+  assert.match(ready.textContent, /run 1 · monotonic to 0.01 in 2 steps · declared · fork build 8b5e0593 · peak stress 380/);
+  assert.match(ready.textContent, /imposed strain/, "the second plot shows the history by default");
+  const failed = testerOf(render(withRuns([aRun({ status: "failed", build: "8b5e0593", points: null, error: "the run stopped after 0 of 3 steps. The solver said: unknown material" })])).root)!;
+  assert.match(failed.textContent, /The solver said: unknown material/);
+  assert.equal(plotsOf(failed).length, 0, "no curve");
+  const other = testerOf(render(withRuns([aRun({ decl: S })])).root)!;
+  assert.equal(plotsOf(other).length, 0, "another material's run is not drawn here");
+});
+
+test("A2: the material's ready runs overlay in both plots, newest last; the legend lists every run, newest first", () => {
+  const runs = [aRun({ id: 1 }), aRun({ id: 2, decl: S }), aRun({ id: 3, points: pts([0, 200, 250, 260]) }), aRun({ id: 4, status: "failed", points: null, error: "no" })];
+  const t = testerOf(render(withRuns(runs)).root)!;
+  const [main, second] = plotsOf(t);
+  assert.equal(curvesOf(main!), 2, "runs 1 and 3 of this material, not run 2 of the section");
+  assert.equal(curvesOf(second!), 2);
+  const lines = t.all((x) => x.className === "mt-legend-text").map((x) => x.textContent);
+  assert.deepEqual(lines.map((x) => x.split(" · ")[0]), ["run 4", "run 3", "run 1"]);
+  assert.match(t.textContent, /peak stress 260/);
+  assert.equal(buttonsOf(t, "CSV").length, 2, "a ready run can be saved; a failed one cannot");
+  assert.equal(buttonsOf(t, "Clear runs").length, 1);
+});
+
+test("A2: the second plot follows the form's choice; the work is labelled as the app's", () => {
+  for (const [second, label] of [["tangent", /tangent/], ["energy", /work done \(app, trapezoid\)/]] as const) {
+    const s = withRuns([aRun({})]);
+    const t = testerOf(render({ ...s, materialTest: { ...s.materialTest, form: { ...s.materialTest.form!, second } } }).root)!;
+    assert.match(t.textContent, label);
+  }
+});
+
+test("A2: CSV asks for a save, × removes a run, Clear runs clears; none selects the row", () => {
+  const { root, events } = render(withRuns([aRun({ id: 1 }), aRun({ id: 3 })]));
+  const t = testerOf(root)!;
+  assert.equal(buttonsOf(t, "CSV")[0]!.click(), true);
+  assert.equal(buttonsOf(t, "×")[1]!.click(), true);
+  assert.equal(buttonsOf(t, "Clear runs")[0]!.click(), true);
+  assert.deepEqual(events, [{ type: "materialTestSaveRequested", id: 3 }, { type: "materialTestRemoved", id: 1 }, { type: "materialTestCleared" }]);
+});
+
+test("A2: while a save is open, the CSV buttons wait and the window says so; then the notice", () => {
+  const saving = testerOf(render(withRuns([aRun({})], { saving: 1 })).root)!;
+  assert.equal(buttonsOf(saving, "CSV")[0]!.disabled, true);
+  assert.match(saving.textContent, /choose where in the dialog/);
+  assert.match(testerOf(render(withRuns([aRun({})], { notice: "saved run 1 to D:/x.csv" })).root)!.textContent, /saved run 1 to D:\/x\.csv/);
+});
+
+test("A3: the form lists the material's numeric slots with their declared values; a change shows the text to copy and Run carries it", () => {
+  const slots = materialTestSlotsOf(state, M);
+  assert.ok(slots.length > 0, "ASDSteel1D has numeric slots");
+  const plain = testerOf(render(withForm()).root)!;
+  const inputs = plain.all((n) => n.tagName === "INPUT" && (n.dataset["focusKey"] ?? "").startsWith("mt-o-")) as (FakeNode & { value?: string })[];
+  assert.deepEqual(inputs.map((n) => n.value), slots.map((x) => String(x.value)), "each box holds the declared value");
+  assert.equal(plain.all((n) => n.className === "mt-copy-text").length, 0, "nothing changed, nothing to copy");
+  const first = slots.find((x) => x.locked === null)!;
+  const s = withForm();
+  const changed: State = { ...s, materialTest: { ...s.materialTest, form: { ...s.materialTest.form!, overrides: { [String(first.slot)]: String(first.value * 2) } } } };
+  const { root, events } = render(changed);
+  const t = testerOf(root)!;
+  const copy = t.all((n) => n.className === "mt-copy-text")[0]!.textContent;
+  assert.ok(copy.endsWith(`(ASDSteel1D): ${first.label} ${first.value} -> ${first.value * 2}`), copy);
+  assert.ok(t.all((n) => n.className.includes("mt-changed")).length === 1, "the changed slot is marked");
+  t.all((n) => n.textContent === "Run")[0]!.click();
+  const asked = events.at(-1) as Extract<Event, { type: "materialTestRequested" }>;
+  assert.deepEqual(asked.overrides, [{ slot: first.slot, label: first.label, declared: first.value, value: first.value * 2 }]);
+  t.all((n) => n.tagName === "BUTTON" && n.textContent === "Reset")[0]!.click();
+  assert.deepEqual((events.at(-1) as Extract<Event, { type: "materialTestFormSet" }>).form!.overrides, {});
+});
+
+test("A3: a run with overrides says which in the legend; a declared run says declared", () => {
+  const t = testerOf(render(withRuns([aRun({ id: 1 }), aRun({ id: 2, overrides: [{ slot: 1, label: "fy", declared: 3.75e8, value: 4e8 }] })])).root)!;
+  const lines = t.all((x) => x.className === "mt-legend-text").map((x) => x.textContent);
+  assert.match(lines[0]!, /^run 2 · monotonic to 0.01 in 2 steps · fy 375000000→400000000/);
+  assert.match(lines[1]!, /^run 1 · monotonic to 0.01 in 2 steps · declared/);
+});
+
+// ---- ADR 0135 D9, S5: the tester under an nD row (fixtures/materials_nd.h5) ----------
+
+const ndState = load(await openModel(join(fixtures, "materials_nd.h5")));
+const ND = "opensees/nDMaterial/concrete", NS = "opensees/nDMaterial/solid";
+const ndForm = (path: string, patch: Partial<State["materialTest"]["form"] & object> = {}): State => reduce(ndState, { type: "materialTestFormSet", form: { ...materialTestFormFor(path), ...patch } });
+
+test("S5: an nD row has a Test button; its form offers the view and the loading, no stress control, and labels the driven component", () => {
+  const { root } = render(ndState);
+  assert.ok(rowsOf(root).every((r) => testButtonOf(r)), "both nD rows have Test");
+  const t = testerOf(render(ndForm(NS)).root)!;
+  const options = (cls: string) => t.all((n) => n.className === cls)[0]!.all((n) => n.tagName === "OPTION").map((n) => n.textContent);
+  assert.deepEqual(options("mt-view"), ["3D", "plane stress"]);
+  assert.deepEqual(options("mt-mode"), ["uniaxial stress", "triaxial", "uniaxial strain (oedometer)", "simple shear"]);
+  assert.deepEqual(options("mt-kind"), ["monotonic", "cyclic", "values"]);
+  assert.match(t.textContent, /amplitudes \(ε11\)/);
+  assert.doesNotMatch(t.textContent, /confinement p/, "an unconfined mode has no p field");
+  assert.match(testerOf(render(ndForm(NS, { mode: "triaxial" })).root)!.textContent, /confinement p/);
+  assert.match(testerOf(render(ndForm(NS, { mode: "simpleShear" })).root)!.textContent, /amplitudes \(γ12\)/);
+});
+
+test("S5: Run dispatches the protocol with its nD loading; a loading the view lacks disables Run and says why", () => {
+  const { root, events } = render(ndForm(NS, { kind: "monotonic", peak: "0.001", steps: "4", mode: "triaxial", confinement: "5" }));
+  testerOf(root)!.all((n) => n.textContent === "Run")[0]!.click();
+  assert.deepEqual(events, [{ type: "materialTestRequested", decl: NS, protocol: { kind: "monotonic", peak: 0.001, steps: 4, nd: { view: "ThreeDimensional", mode: "triaxial", confinement: 5 } }, overrides: [] }]);
+  const t = testerOf(render(ndForm(NS, { mode: "triaxial", view: "PlaneStress" })).root)!;
+  assert.equal((t.all((n) => n.textContent === "Run")[0] as FakeNode & { disabled?: boolean }).disabled, true);
+  assert.match(t.textContent, /triaxial needs the 3D view/);
+});
+
+test("S5: a material with many slots opens with its parameters folded; the fold toggles through the form", () => {
+  assert.ok(materialTestSlotsOf(ndState, ND).length > 12, "ASDConcrete3D has many numeric slots");
+  const { root, events } = render(ndForm(ND));
+  const t = testerOf(root)!;
+  assert.equal(t.all((n) => n.className === "mt-slots").length, 0, "folded");
+  const fold = t.all((n) => n.className.includes("mt-fold"))[0]!;
+  assert.match(fold.textContent, /^▸ parameters \(\d+; this test only/);
+  fold.click();
+  assert.equal((events[0] as { form: { showSlots: boolean } }).form.showSlots, true);
+  assert.equal(testerOf(render(ndForm(ND, { showSlots: true })).root)!.all((n) => n.className === "mt-slots").length, 1);
+  assert.equal(testerOf(render(ndForm(NS)).root)!.all((n) => n.className === "mt-slots").length, 1, "three slots: shown");
+});
+
+test("S5: the plot and legend name the drawn run's axes, not the form's; the regularization note shows for -autoRegularization only", () => {
+  const shear = { id: 1, decl: NS, type: "ElasticIsotropic", protocol: { kind: "monotonic", peak: 0.001, steps: 2, nd: { view: "ThreeDimensional", mode: "simpleShear", confinement: 0 } }, overrides: [], stopped: null, status: "ready", error: null, build: "abc", curves: null, points: { step: [0, 1], strain: [0, 1e-3], stress: [0, 12.5], tangent: [12500, 12500], energy: [0, 0] } } as unknown as State["materialTest"]["runs"][number];
+  const s = ndForm(NS, { mode: "uniaxialStress" });
+  const t = testerOf(render({ ...s, materialTest: { ...s.materialTest, runs: [shear] } }).root)!;
+  const [plot] = plotsOf(t);
+  assert.deepEqual([plot!.dataset["x"], plot!.dataset["y"]], ["γ12", "τ12"], "the axis labels are the shear run's");
+  assert.match(t.textContent, /imposed γ12/, "and the second plot's choice names the imposed γ12");
+  assert.match(t.textContent, /peak τ12 12\.5/);
+  assert.doesNotMatch(t.textContent, /-autoRegularization scales/);
+  assert.match(testerOf(render(ndForm(ND)).root)!.textContent, /no element, so -autoRegularization scales this material's softening/);
+});
+
+// ---- #3133: a group of many rows (one material per soil spring) ----------------
+
+/** `state` with `n` more Elastic uniaxial materials (tags 1001..), each its own declaration with E = 10·k, as a spring model writes them. */
+function withSprings(n: number): State {
+  const defs = state.definitions!;
+  const table = defs.decls!;
+  const base = state.decls[M]!;
+  const decls = { ...state.decls };
+  const records = [...table.records];
+  const tags = [...table.tags];
+  for (let k = 1; k <= n; k++) {
+    const key = `opensees/uniaxialMaterial/spring_${k}`;
+    const row = records.length;
+    records.push({ row, key, family: "uniaxialMaterial", name: `spring_${k}`, synth: false, params: [{ row: 1000 + k, type: "Elastic", params: { E: 10 * k, eta: 0 }, paramsNames: null, refs: { transf: [], integration: [], section: [] } }] });
+    tags.push({ kind: "uniaxialMaterial", first: 1000 + k, count: 1, decl: row });
+    decls[key] = { ...base, path: key, type: "Elastic", tag: 1000 + k, name: `spring_${k}`, h5: `/opensees/materials/uniaxial/Elastic_${k}` };
+  }
+  return { ...state, decls, definitions: { ...defs, decls: { ...table, records, tags } } };
+}
+
+const springs = withSprings(250);
+const sectionOf = (root: FakeNode, title: string) => root.all((n) => n.className === "window-section" && n.textContent.startsWith(title))[0]?.textContent;
+
+test("#3133: a group of more than a page shows a summary by type, a filter and its first page of rows", () => {
+  const d = materialsOf(springs);
+  const uni = d.groups[0]!;
+  assert.equal(uni.rows.length, 251);
+  assert.deepEqual(uni.summary, [
+    { type: "Elastic", count: 250, ranges: [{ field: "E", min: 10, max: 2500 }, { field: "eta", min: 0, max: 0 }] },
+    { type: "ASDSteel1D", count: 1, ranges: [{ field: "E", min: 2e11, max: 2e11 }, { field: "fy", min: 3.75e8, max: 3.75e8 }, { field: "fu", min: 4.8e8, max: 4.8e8 }, { field: "eu", min: 0.2, max: 0.2 }] },
+  ]);
+  const { root, events } = render(springs);
+  assert.equal(root.all((n) => n.dataset["focusKey"] === "materials-filter").length, 1, "a filter, since a group is larger than a page");
+  assert.match(root.textContent, /Elastic × 250 · E 10 … 2500 · eta 0; ASDSteel1D × 1/);
+  const uniRows = rowsOf(root).filter((r) => r.dataset["decl"]!.startsWith("opensees/uniaxialMaterial/"));
+  assert.equal(uniRows.length, 100, "one page of the 251 materials");
+  assert.equal(rowsOf(root).length, 102, "the small groups (one section, one integration) show whole");
+  const more = root.all((n) => n.tagName === "BUTTON" && n.textContent.startsWith("show 100 more"))[0]!;
+  assert.match(more.textContent, /\(151 not shown\)/);
+  more.click();
+  assert.deepEqual(events, [{ type: "showMoreMaterials", kind: "uniaxialMaterial" }]);
+});
+
+test("#3133: show more adds a page; a filter matches handle, tag, key, type or HDF5 name and starts again at the first page", () => {
+  let s = reduce(springs, { type: "showMoreMaterials", kind: "uniaxialMaterial" });
+  const uni = (st: State) => rowsOf(render(st).root).filter((r) => r.dataset["decl"]!.startsWith("opensees/uniaxialMaterial/"));
+  assert.equal(uni(s).length, 200);
+  s = reduce(s, { type: "showMoreMaterials", kind: "uniaxialMaterial" });
+  assert.equal(uni(s).length, 251);
+  assert.equal(render(s).root.all((n) => n.tagName === "BUTTON" && n.textContent.startsWith("show")).length, 0, "nothing left to show");
+  s = reduce(s, { type: "setMaterialsFilter", text: "spring_12" });
+  assert.deepEqual(s.windows.materials, { filter: "spring_12", shown: {} });
+  assert.deepEqual(uni(s).map((r) => r.dataset["decl"]).sort(), ["opensees/uniaxialMaterial/spring_12", ...Array.from({ length: 10 }, (_, i) => `opensees/uniaxialMaterial/spring_12${i}`)].sort());
+  assert.equal(sectionOf(render(s).root, "uniaxial"), "uniaxial materials (11 of 251)");
+  assert.equal(uni(reduce(s, { type: "setMaterialsFilter", text: "1250" })).length, 1, "by tag");
+  assert.equal(uni(reduce(s, { type: "setMaterialsFilter", text: "asdsteel" })).length, 1, "by type, case-insensitively");
+  assert.equal(uni(reduce(s, { type: "setMaterialsFilter", text: "Elastic_250" })).length, 1, "by the HDF5 group name, as the file names it");
+  assert.equal(reduce(s, { type: "setMaterialsFilter", text: "spring_12" }), s, "the same filter changes nothing");
+});
+
+test("#3133: a small model shows no filter, no summary and every row, as before", () => {
+  const { root } = render(state);
+  assert.equal(root.all((n) => n.dataset["focusKey"] === "materials-filter").length, 0);
+  assert.doesNotMatch(root.textContent, / × /);
+  assert.equal(sectionOf(root, "uniaxial"), "uniaxial materials (1)");
+});
+
+test("#3133: the list is kept per read: a selection rebuilds the window from the same rows", () => {
+  const a = materialsOf(springs);
+  const selected = reduce(springs, { type: "select", pick: { decl: M, at: null, nodes: null } });
+  assert.notEqual(selected, springs);
+  assert.equal(materialsOf(selected), a, "same decls, definitions and model: the same list, not a rebuild");
 });

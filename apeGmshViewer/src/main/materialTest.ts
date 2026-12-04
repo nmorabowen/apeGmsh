@@ -1,5 +1,6 @@
 // The material tester's runner (ADR 0135 D1 to D3): the one module besides
 // source.ts that starts a process, and it only ever starts the fork's OpenSees.
+// Also the CSV save (D7): main writes only where the user picked in a save dialog.
 //
 // The executable comes from $APEGMSH_OPENSEES or the default install, never from
 // a model or the page. Each run gets a fresh temporary directory, no shell, a
@@ -12,7 +13,7 @@ import { existsSync, statSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
-import { MaterialTestRefused, parseRun, scriptOf } from "./materialTestScript.ts";
+import { MaterialTestRefused, parseNdRun, parseRun, parseStressRun, scriptOf } from "./materialTestScript.ts";
 
 export const DEFAULT_SOLVER = "C:\\Program Files\\Ladruno\\OpenSees\\bin\\OpenSees.exe";
 const TIME_LIMIT_MS = 10_000;
@@ -28,7 +29,7 @@ export interface SolverLaunch {
 export type SolverAnswer = { ok: true; launch: SolverLaunch } | { ok: false; error: string };
 
 export type MaterialTestAnswer =
-  | { ok: true; seq: number; build: string; strain: Float64Array; stress: Float64Array; tangent: Float64Array }
+  | { ok: true; seq: number; build: string; strain: Float64Array; stress: Float64Array; tangent: Float64Array; stopped?: string }
   | { ok: false; seq: number; build: string | null; error: string; superseded?: true };
 
 const isFile = (p: string): boolean => existsSync(p) && statSync(p).isFile();
@@ -58,6 +59,37 @@ export function resolveSolver(env: NodeJS.ProcessEnv = process.env, fallback: st
 
 interface Active {
   stop(reason: "superseded" | "cancelled"): void;
+}
+
+/** The largest CSV main will write: a run is capped at MAX_STEPS rows, well under this. */
+export const MAX_CSV_BYTES = 64 * 1024 * 1024;
+const CSV_NAME = /^[A-Za-z0-9_-]{1,80}\.csv$/;
+
+export type SaveCsvAnswer = { ok: true; path: string } | { ok: false; cancelled?: true; error: string };
+
+/**
+ * Save a run's CSV (ADR 0135 D7). The page sends the text and a suggested name; the
+ * path is whatever `choose` returns (main's save dialog), never a string from the
+ * page. A malformed request is refused before any dialog opens.
+ */
+export async function saveCsv(
+  text: unknown,
+  name: unknown,
+  choose: (suggested: string) => Promise<string | null>,
+  write: (path: string, text: string) => Promise<void> = (p, t) => writeFile(p, t, "utf8"),
+): Promise<SaveCsvAnswer> {
+  if (typeof text !== "string" || text.length === 0) return { ok: false, error: "there is no CSV text to save" };
+  if (Buffer.byteLength(text, "utf8") > MAX_CSV_BYTES) return { ok: false, error: `the CSV is larger than ${MAX_CSV_BYTES / (1024 * 1024)} MB` };
+  const suggested = typeof name === "string" && CSV_NAME.test(name) ? name : "material-test.csv";
+  const path = await choose(suggested);
+  if (path === null) return { ok: false, cancelled: true, error: "cancelled" };
+  if (!isAbsolute(path)) return { ok: false, error: `the save dialog returned a path that is not absolute: ${path}` };
+  try {
+    await write(path, text);
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+  return { ok: true, path };
 }
 
 export class MaterialTestRunner {
@@ -104,7 +136,13 @@ export class MaterialTestRunner {
         if (out.stopped === "superseded") return overtaken;
         return failed(out.stopped === "cancelled" ? "the run was cancelled" : out.stopped);
       }
-      const parsed = parseRun(out.stderr, built.strain.length);
+      if (built.strain === null) {
+        const found = built.nd ? parseNdRun(out.stderr, built.rows, built.nd.kinds, built.nd.drive) : parseStressRun(out.stderr, built.rows);
+        if (!found.ok) return failed(found.error, found.build);
+        const answer = { ok: true as const, seq, build: found.build, strain: found.strain, stress: found.stress, tangent: found.tangent };
+        return found.stopped === null ? answer : { ...answer, stopped: found.stopped };
+      }
+      const parsed = parseRun(out.stderr, built.rows);
       if (!parsed.ok) return failed(parsed.error, parsed.build);
       return { ok: true, seq, build: parsed.build, strain: Float64Array.from(built.strain), stress: parsed.stress, tangent: parsed.tangent };
     } finally {

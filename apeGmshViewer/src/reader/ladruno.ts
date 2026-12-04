@@ -60,6 +60,8 @@
 import { PARTICLES_UNREAD } from "../state/results.ts";
 import type { UnitSystemId } from "../state/types.ts";
 import { parseDeclaredUnits, UNIT_SYSTEM_IDS } from "../state/units.ts";
+import { LadrunoLayers } from "./ladrunoLayers.ts";
+import { layerComponentOf, parseVariantGroup, plusLayersOf, reduceLayers, variantGroupsOf } from "./layerVariants.ts";
 import { elementIndexVerdictOf, intOf, LadrunoGauss, modelGroupFor, oneValue, parseCompNames, type ElementIndexVerdict } from "./ladrunoElements.ts";
 import { evenlySpacedXi, lineGpParamXi, sectionStationXi } from "./ladrunoGauss.ts";
 import { uniqueNodeIds } from "./ladrunoChecks.ts";
@@ -79,8 +81,22 @@ export const LADRUNO_PARTICLES_MINOR = 2;
 /** The `INFO@FORMAT_VERSION` values this reader opens; equal to Python's `LADRUNO_SUPPORTED_FORMAT_VERSIONS`. */
 export const LADRUNO_SUPPORTED_FORMAT_VERSIONS: readonly number[] = [1] as const;
 
-/** A partitioned run's part file (schema "File identity", D5). */
+/**
+ * A partitioned run's part file (fork schema "File identity", D5): the schema's regex
+ * exactly, case-sensitive (owner ruling 2026-12-03, #3163), as Python's
+ * `_ladruno_multi` reads it; the fork writes the suffix in lower case. The viewer's
+ * one copy: reader/ladrunoParts.ts and main/pairing.ts read it through `partFileOf`.
+ */
 const PART_FILE = /^(?<stem>.+?)\.part-(?<idx>\d+)\.ladruno$/;
+
+/** The stem and index of a part file's base name (no directory), or null when `base` is not one. */
+export function partFileOf(base: string): { stem: string; index: number } | null {
+  const m = PART_FILE.exec(base);
+  return m ? { stem: m.groups!.stem!, index: Number(m.groups!.idx) } : null;
+}
+
+/** The name of part `index` of `stem`'s set, as the fork writes it. */
+export const partFileName = (stem: string, index: number): string => `${stem}.part-${index}.ladruno`;
 const STAGE_PREFIX = "MODEL_STAGE[";
 const STAGE_NAME = /^MODEL_STAGE\[(\d+)\]$/;
 /** Ladruno `KIND` → stage kind; `eigen` is static (see the header). */
@@ -319,6 +335,51 @@ export interface LadrunoSpringStep {
   time: number;
 }
 
+/** The `.ladruno` token of the Ladruno beams' hinge rotations and moments. */
+export const HINGE_TOKEN = "hingeSummary";
+/** The columns every hinge read returns, in this order; a 2-D file fills the first four. */
+export const HINGE_COLUMNS = ["thetaZ_i", "Mz_i", "thetaZ_j", "Mz_j", "thetaY_i", "My_i", "thetaY_j", "My_j"] as const;
+const HINGE_2D_NAMES: Readonly<Record<string, string>> = { theta_i: "thetaZ_i", M_i: "Mz_i", theta_j: "thetaZ_j", M_j: "Mz_j" };
+/** A stage holding more `hingeSummary` values than this is not scanned for its colour range. */
+const HINGE_RANGE_MAX_VALUES = 4_000_000;
+
+/** Each `HINGE_COLUMNS` entry's column in a bucket with `names` (-1: not recorded), or null when a name is not a hinge column. */
+export function hingeColumnsOf(names: readonly string[]): Int32Array | null {
+  const out = new Int32Array(HINGE_COLUMNS.length).fill(-1);
+  for (let c = 0; c < names.length; c++) {
+    const at = (HINGE_COLUMNS as readonly string[]).indexOf(HINGE_2D_NAMES[names[c]!] ?? names[c]!);
+    if (at < 0 || out[at] !== -1) return null;
+    out[at] = c;
+  }
+  return out[0] === -1 || out[1] === -1 || out[2] === -1 || out[3] === -1 ? null : out;
+}
+
+/** One step of a stage's `hingeSummary`, every element that records it. */
+export interface LadrunoHingeStep {
+  /** (n,) element ids, as the file writes them */
+  elementIds: Float64Array;
+  /** (n * 8,) in `HINGE_COLUMNS` order; NaN for a column the file does not record */
+  values: Float64Array;
+  /** the largest |rotation| and |moment| over the stage, or null for a stage too large to scan */
+  range: { rotation: number; moment: number } | null;
+  time: number;
+}
+
+/** One element's `hingeSummary` over its stage. */
+export interface LadrunoHingeHistory {
+  element: number;
+  time: Float64Array;
+  /** (nSteps * 8,) step-major, in `HINGE_COLUMNS` order */
+  values: Float64Array;
+}
+
+/** A `hingeSummary` bucket: its DATA, element ids, and where each `HINGE_COLUMNS` entry sits. */
+interface HingeBucket {
+  dataDs: LDataset;
+  ids: Float64Array;
+  cols: Int32Array;
+}
+
 /** A `force` bucket's springs: its DATA, the bucket rows that are springs, and node j's translation columns (-1: none). */
 interface SpringBucket {
   dataDs: LDataset;
@@ -397,11 +458,11 @@ export function committedSteps(stage: LGroup, h5: ResultsH5): { n: number | null
 
 export function openLadruno(h5: ResultsH5, path: string, opts: { part?: boolean } = {}): LadrunoFile {
   const base = path.split(/[\\/]/).pop() ?? path;
-  const part = PART_FILE.exec(base);
+  const part = partFileOf(base);
   if (part && !opts.part) {
     throw new LadrunoError(
       "unsupported",
-      `${path} is part ${part.groups!.idx} of the partitioned set ${part.groups!.stem}.part-<N>.ladruno; this reader reads one file, not a part set`,
+      `${path} is part ${part.index} of the partitioned set ${part.stem}.part-<N>.ladruno; this reader reads one file, not a part set`,
     );
   }
   // The reader rule's open (232a §2.5, M2-S7 #2991): plain, else SWMR-read (flags 0x05),
@@ -425,8 +486,12 @@ export class LadrunoFile {
   private readonly columns = new Map<string, Map<string, Column>>();
   private readonly nodeColumn = new Map<string, Map<number, number>>();
   private readonly gauss: LadrunoGauss;
+  private readonly layers: LadrunoLayers;
+  private readonly plusLayerCache = new Map<string, Int32Array>();
   /** Each stage's spring buckets, found once (`springBuckets`). */
   private readonly springs = new Map<string, SpringBucket[]>();
+  private readonly hinges = new Map<string, HingeBucket[]>();
+  private readonly hingeRanges = new Map<string, { rotation: number; moment: number } | null>();
   /**
    * The particle stages (ADR 0134 D3; reader/ladrunoParticles.ts), indexed at open
    * and read by output on request; null below FORMAT_MINOR_VERSION 2, where a
@@ -448,6 +513,7 @@ export class LadrunoFile {
     this.opened = { step: opened.step, repaired: opened.repaired, flags: opened.flags ?? null };
     this.killed = this.opened.flags !== null && this.opened.flags !== 0x00;
     this.gauss = new LadrunoGauss(h5, f, (kind, message) => new LadrunoError(kind, message));
+    this.layers = new LadrunoLayers(h5, f, (kind, message) => new LadrunoError(kind, message));
     const warnings: string[] = [];
     if (opened.step === 2) {
       warnings.push(`${path}: a killed run (a plain open refuses it: superblock flags 0x05, or a stored end-of-allocation past the file's end), opened ${opened.repaired ? "through a repaired copy because SWMR-read refused it" : "SWMR-read"} (the reader rule's step 2, 232a §2.5); the file is not changed`);
@@ -674,16 +740,65 @@ export class LadrunoFile {
   /** One Gauss-group component at `step`: (E * G,), element-major (reader/results.ts `readGaussStep`). */
   readGaussStep(stageId: string, groupId: string, component: string, step: number): Float64Array {
     checkStep(this.stage(stageId), step);
-    return this.gauss.read(this.stage(stageId), groupId, component, step, step + 1);
+    return this.readGaussRows(stageId, groupId, component, step, step + 1);
   }
 
   /** Steps `k0` to `k1` (exclusive) of one Gauss-group component: ((k1 - k0) * E * G,), step-major then element-major. */
   readGaussRows(stageId: string, groupId: string, component: string, k0: number, k1: number): Float64Array {
-    return this.gauss.read(this.stage(stageId), groupId, component, k0, k1);
+    const v = parseVariantGroup(groupId);
+    if (!v) return this.gauss.read(this.stage(stageId), groupId, component, k0, k1);
+    // A layer group's variant (reader/layerVariants.ts): every layer of the component, reduced.
+    const st = this.stage(stageId);
+    const lg = st.layers?.find((g) => g.id === v.layerGroupId);
+    if (!lg) throw new LadrunoError("argument", `stage ${stageId} has no layer group ${JSON.stringify(v.layerGroupId)}`);
+    const raw = this.layers.read(st, lg.id, [layerComponentOf(component)], null, k0, k1);
+    return reduceLayers(raw, k1 - k0, lg.nElements, lg.nGauss, lg.nLayers, v.variant, v.variant === "max" ? null : this.plusLayers(stageId, lg.id, lg.nLayers));
+  }
+
+  /** Each element's + face layer of a layer group (reader/layerVariants.ts `plusLayersOf`), read once. */
+  plusLayers(stageId: string, groupId: string, nLayers: number): Int32Array {
+    const key = `${stageId}|${groupId}`;
+    let p = this.plusLayerCache.get(key);
+    if (!p) {
+      const f = this.layerFrames(stageId, groupId);
+      p = plusLayersOf(f.quaternions, f.recorded, nLayers);
+      this.plusLayerCache.set(key, p);
+    }
+    return p;
+  }
+
+  /**
+   * One step of a layer group (reader/ladrunoLayers.ts): `components` at the responding
+   * layers `layers` (all when null), (E * G * nLayers * nComponents,), element-major, then
+   * Gauss point, layer and component in the order asked.
+   */
+  readLayerStep(stageId: string, groupId: string, components: readonly string[], layers: readonly number[] | null, step: number): Float64Array {
+    checkStep(this.stage(stageId), step);
+    return this.layers.read(this.stage(stageId), groupId, components, layers, step, step + 1);
+  }
+
+  /**
+   * A layer group's shell frames, one per element in read order (`MODEL/LOCAL_AXES`, which the fork writes for
+   * ASDShellQ4 / ASDShellT3 from nmorabowen/OpenSees#1133): the scalar-first quaternion taking global to element-local
+   * (its rotation's rows are e1, e2, e3), and 1 where the file recorded one. An element with none keeps [1, 0, 0, 0]
+   * and 0: never a frame to draw with.
+   */
+  layerFrames(stageId: string, groupId: string): { quaternions: Float64Array; recorded: Uint8Array } {
+    const la = this.readLocalAxes(stageId, { elementIds: this.layers.elementRows(this.stage(stageId).id, groupId) });
+    return { quaternions: la.quaternions, recorded: la.hasRecorded };
+  }
+
+  /** A layer group's element rows: FEM ids only under a well-formed element_index_space = "fem" (#2079 Q6). */
+  layerElementIds(stageId: string, groupId: string): ElementIds {
+    const ids = this.layers.elementRows(this.stage(stageId).id, groupId);
+    const v = this.elementIndexVerdict();
+    return v.verified ? { mapping: "fem_eid", sourceType: "ladruno", ids } : { mapping: "unverified", sourceType: "ladruno", reason: v.reason, rawIndex: ids };
   }
 
   /** A Gauss group's element rows: FEM ids only under a well-formed element_index_space = "fem" (#2079 Q6). */
   elementIds(stageId: string, groupId: string): ElementIds {
+    const v = parseVariantGroup(groupId);
+    if (v) return this.layerElementIds(stageId, v.layerGroupId);
     return this.gauss.elementIds(this.stage(stageId).id, groupId, this.elementIndexVerdict());
   }
 
@@ -1180,6 +1295,118 @@ export class LadrunoFile {
     return found;
   }
 
+  // -- beam hinges ----------------------------------------------------------
+
+  /** How many elements record `hingeSummary` in `stageId`; 0 on a mode stage. */
+  hingeCount(stageId: string, warningsOut?: string[]): number {
+    return this.hingeBuckets(stageId, warningsOut).reduce((n, b) => n + b.ids.length, 0);
+  }
+
+  /** Whether the stage is small enough for its colour range to be scanned (`LadrunoHingeStep.range`). */
+  hingeRangeScanned(stageId: string): boolean {
+    const s = this.stage(stageId);
+    return this.hingeBuckets(stageId).reduce((n, b) => n + s.nSteps * b.ids.length * b.dataDs.shape![2]!, 0) <= HINGE_RANGE_MAX_VALUES;
+  }
+
+  /** `hingeSummary` at `step` of `stageId`, bucket by bucket in file order. */
+  readHingeStep(stageId: string, step: number): LadrunoHingeStep {
+    const s = this.stage(stageId);
+    checkStep(s, step);
+    const buckets = this.hingeBuckets(stageId);
+    const n = buckets.reduce((k, b) => k + b.ids.length, 0);
+    const width = HINGE_COLUMNS.length;
+    const out: LadrunoHingeStep = { elementIds: new Float64Array(n), values: new Float64Array(n * width), range: this.hingeRange(stageId), time: s.time[step]! };
+    let k = 0;
+    for (const b of buckets) {
+      const w = b.dataDs.shape![2]!;
+      const raw = toFloat64(b.dataDs.slice([[step, step + 1], [], []]), b.dataDs.path);
+      for (let r = 0; r < b.ids.length; r++, k++) {
+        out.elementIds[k] = b.ids[r]!;
+        for (let c = 0; c < width; c++) out.values[k * width + c] = b.cols[c]! >= 0 ? raw[r * w + b.cols[c]!]! : Number.NaN;
+      }
+    }
+    return out;
+  }
+
+  /** One element's `hingeSummary` over the whole of `stageId`; an element that records none is refused by name. */
+  readHingeHistory(stageId: string, element: number): LadrunoHingeHistory {
+    const s = this.stage(stageId);
+    const width = HINGE_COLUMNS.length;
+    for (const b of this.hingeBuckets(stageId)) {
+      const r = b.ids.indexOf(element);
+      if (r < 0) continue;
+      const raw = toFloat64(b.dataDs.slice([[0, s.nSteps], [r, r + 1], []]), b.dataDs.path);
+      const w = b.dataDs.shape![2]!;
+      const values = new Float64Array(s.nSteps * width);
+      for (let k = 0; k < s.nSteps; k++) for (let c = 0; c < width; c++) values[k * width + c] = b.cols[c]! >= 0 ? raw[k * w + b.cols[c]!]! : Number.NaN;
+      return { element, time: Float64Array.from(s.time), values };
+    }
+    throw new LadrunoError("argument", `element ${element} records no ${HINGE_TOKEN} in stage ${stageId}`);
+  }
+
+  /** The stage's largest |rotation| and |moment|, so a marker's colour means the same at every step. */
+  private hingeRange(stageId: string): { rotation: number; moment: number } | null {
+    if (this.hingeRanges.has(stageId)) return this.hingeRanges.get(stageId)!;
+    const s = this.stage(stageId);
+    const buckets = this.hingeBuckets(stageId);
+    let range: { rotation: number; moment: number } | null = null;
+    if (this.hingeRangeScanned(stageId)) {
+      range = { rotation: 0, moment: 0 };
+      for (const b of buckets) {
+        const w = b.dataDs.shape![2]!;
+        const raw = toFloat64(b.dataDs.slice([[0, s.nSteps], [], []]), b.dataDs.path);
+        for (let c = 0; c < HINGE_COLUMNS.length; c++) {
+          const col = b.cols[c]!;
+          if (col < 0) continue;
+          const key = c % 2 === 0 ? "rotation" : "moment";
+          for (let at = col; at < raw.length; at += w) {
+            const v = Math.abs(raw[at]!);
+            if (v > range[key]) range[key] = v;
+          }
+        }
+      }
+    }
+    this.hingeRanges.set(stageId, range);
+    return range;
+  }
+
+  /** The stage's readable `hingeSummary` buckets. One the rule cannot read warns once, at open, and is left out. */
+  private hingeBuckets(stageId: string, warningsOut?: string[]): HingeBucket[] {
+    const memo = this.hinges.get(stageId);
+    if (memo) return memo;
+    const found: HingeBucket[] = [];
+    this.hinges.set(stageId, found);
+    const s = this.stage(stageId);
+    if (s.kind === "mode") return found;
+    const grp = this.optionalSubgroup(this.group(this.f, s.name), ["RESULTS", "ON_ELEMENTS", HINGE_TOKEN]);
+    if (!grp) return found;
+    for (const key of grp.keys()) {
+      const leftOut = (why: string) => warningsOut?.push(`${HINGE_TOKEN} bucket ${JSON.stringify(key)} is left out: ${why}`);
+      const bucket = this.optionalGroup(grp, key);
+      if (!bucket) {
+        leftOut("it is not a group");
+        continue;
+      }
+      const parsed = this.parseBucketBlocks(bucket);
+      if ("reason" in parsed) {
+        leftOut(parsed.reason);
+        continue;
+      }
+      const block = parsed.blocks.length === 1 && parsed.blocks[0]!.level === 0 && parsed.blocks[0]!.multiplicity === 1 ? parsed.blocks[0]! : null;
+      const cols = block ? hingeColumnsOf(block.compNames) : null;
+      if (!block || !cols) {
+        leftOut(`its columns (${block ? block.compNames.join(",") : "not one element-level block"}) are not the hinge columns`);
+        continue;
+      }
+      if (parsed.dataDs.shape![0]! < s.nSteps) {
+        leftOut(`it holds ${parsed.dataDs.shape![0]} steps and the stage ${s.nSteps}`);
+        continue;
+      }
+      found.push({ dataDs: parsed.dataDs, ids: parsed.ids, cols: cols.map((c) => (c < 0 ? -1 : block.colStart + c)) });
+    }
+    return found;
+  }
+
   /**
    * Per-element local frames from `RESULTS/ON_ELEMENTS/LOCAL_AXES` (at `step`, when
    * `options?.step !== undefined`) and `MODEL/LOCAL_AXES/<class>/{ID, FRAME}` (reference).
@@ -1306,7 +1533,9 @@ export class LadrunoFile {
         cols.set(comp, { path: `${a.group.path}/DATA`, col: c, modal: false });
       });
     }
-    const elements = onElements ? this.gauss.indexStage(id, onElements, this.optionalSubgroup(g, ["MODEL", "ELEMENTS"]), time, warnings) : null;
+    const model = this.optionalSubgroup(g, ["MODEL"]);
+    const layered = onElements ? this.layers.indexStage(id, onElements, model, time, warnings) : null;
+    const elements = onElements ? this.gauss.indexStage(id, onElements, this.optionalSubgroup(g, ["MODEL", "ELEMENTS"]), time, warnings, layered?.claimed) : null;
     unread.splice(elementsAt, 0, ...(elements?.unread ?? []));
     const hasNodal = onNodes !== null && onNodes.keys().some((k) => !MODAL_GROUPS.includes(k));
     const nodes: NodalInfo | null = hasNodal ? { path: onNodes!.path, ids, components, refused } : null;
@@ -1319,7 +1548,16 @@ export class LadrunoFile {
       nSteps: time.length,
       partition: "partition_0",
       nodes,
-      gauss: elements?.gauss ?? [],
+      // Layer groups also as element fields (+ face, - face, max over layers; reader/layerVariants.ts). The face
+      // variants need the shells' frames: offered when MODEL/LOCAL_AXES has a group of the element class.
+      gauss: [
+        ...(elements?.gauss ?? []),
+        ...variantGroupsOf(layered?.layers ?? [], (lg) => {
+          const la = model ? this.optionalSubgroup(model, ["LOCAL_AXES"]) : null;
+          return !!la && la.keys().some((k) => k.startsWith(`${lg.classTag}-`));
+        }),
+      ],
+      ...(layered?.layers.length ? { layers: layered.layers } : {}),
       unread,
     };
     return { stage, fileKind: kind, onNodes };

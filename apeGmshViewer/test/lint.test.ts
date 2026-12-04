@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -53,7 +53,7 @@ test("dependency-cruiser fails on each planted import outside the panel allow-li
     assert.match(r.out, new RegExp(`panel-allow-list: src/panels/planted.ts → ${target.replace(/[.]/g, "\\.")}`), spec);
   }
   assert.doesNotMatch(r.out, /src\/state\/store\.ts|src\/ui\/dom\.ts/, "allowed imports are not reported");
-  assert.match(r.out, new RegExp(`${PLANTED.length} dependency violations`));
+  assert.equal(r.out.match(/error panel-allow-list:/g)?.length, PLANTED.length);
 });
 
 test("dependency-cruiser fails on a ui/ module that re-exports what a panel may not reach", () => {
@@ -76,5 +76,96 @@ test("dependency-cruiser fails on a ui/ module that re-exports what a panel may 
   assert.match(r.out, /ui-allow-list: src\/ui\/leak\.ts → src\/effects\.ts/);
   assert.match(r.out, /ui-allow-list: src\/ui\/leak\.ts → src\/state\/blobs\.ts/);
   assert.doesNotMatch(r.out, /leak\.ts → src\/state\/types\.ts|leak\.ts → src\/ui\/dom\.ts/);
+  assert.equal(r.out.match(/error ui-allow-list:/g)?.length, 2);
+  assert.match(r.out, /panels-not-reaching-reader: src\/panels\/launder\.ts → src\/reader\/userFile\.ts/, "the laundering panel also reaches the reader through the leak");
+});
+
+test("dependency-cruiser fails when main reads a model outside the loader process (ADR 0137 D2, #3058)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agv-lint-loader-"));
+  cpSync(join(app, "src"), join(dir, "src"), { recursive: true });
+  cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
+  writeFileSync(join(dir, "src", "main", "planted.ts"), 'import { openModel } from "../reader/node.ts";\nexport const x = openModel;\n');
+  writeFileSync(join(dir, "src", "main", "modes", "planted.ts"), 'import { openModel } from "../../reader/node.ts";\nexport const x = openModel;\n');
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /model-read-in-loader: src\/main\/planted\.ts → src\/reader\/node\.ts/);
+  assert.match(r.out, /model-read-in-loader: src\/main\/modes\/planted\.ts → src\/reader\/node\.ts/);
+  assert.doesNotMatch(r.out, /src\/main\/loader\/process\.ts → src\/reader\/node\.ts/, "the loader process may read a model");
   assert.match(r.out, /2 dependency violations/);
+});
+
+test("dependency-cruiser fails when a tool imports outside src/tools/ (ADR 0137 D10, H1)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agv-lint-tools-"));
+  cpSync(join(app, "src"), join(dir, "src"), { recursive: true });
+  cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
+  writeFileSync(
+    join(dir, "src", "tools", "planted.ts"),
+    ['import { Store } from "../state/store.ts";', 'import { Effects } from "../effects.ts";', 'import { stepTool } from "./step.ts";', "export const x = [Store, Effects, stepTool];", ""].join("\n"),
+  );
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /tool-isolation: src\/tools\/planted\.ts → src\/state\/store\.ts/);
+  assert.match(r.out, /tool-isolation: src\/tools\/planted\.ts → src\/effects\.ts/);
+  assert.doesNotMatch(r.out, /planted\.ts → src\/tools\/step\.ts/, "a tool may import another tools/ module");
+});
+
+function plant(prefix: string, files: Record<string, string>, appends: Record<string, string> = {}): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  cpSync(join(app, "src"), join(dir, "src"), { recursive: true });
+  cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
+  for (const [rel, text] of Object.entries(files)) writeFileSync(join(dir, rel), text);
+  for (const [rel, text] of Object.entries(appends)) appendFileSync(join(dir, rel), text);
+  return dir;
+}
+
+test("dependency-cruiser fails on a new reader -> state value edge, and exempts import type (VR0 A2)", () => {
+  const dir = plant(
+    "agv-lint-r2s-",
+    { "src/reader/planted.ts": 'import { Store } from "../state/store.ts";\nimport type { State } from "../state/types.ts";\nexport const x = [Store, null as unknown as State];\n' },
+    { "src/reader/read.ts": '\nimport { UNIT_SYSTEMS as PLANTED_UNITS } from "../state/units.ts";\nexport const plantedUnits = PLANTED_UNITS;\n' },
+  );
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /no-reader-to-state: src\/reader\/planted\.ts → src\/state\/store\.ts/);
+  assert.match(r.out, /no-reader-to-state: src\/reader\/read\.ts → src\/state\/units\.ts/, "a listed file may not add an edge");
+  assert.doesNotMatch(r.out, /no-reader-to-state: src\/reader\/planted\.ts → src\/state\/types\.ts/, "import type is exempt");
+  assert.doesNotMatch(r.out, /no-reader-to-state: src\/reader\/read\.ts → src\/state\/results\.ts/, "a pinned edge passes");
+});
+
+test("dependency-cruiser fails on a new state -> reader value edge, and exempts import type (VR0 A3)", () => {
+  const dir = plant(
+    "agv-lint-s2r-",
+    { "src/state/planted.ts": 'import { openModel } from "../reader/node.ts";\nimport type { Refusal } from "../reader/userRules.ts";\nexport const x = [openModel, null as unknown as Refusal];\n' },
+    { "src/state/load.ts": '\nimport { pairSessions as plantedPair } from "../reader/geometry.ts";\nexport const plantedPairs = plantedPair;\n' },
+  );
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /no-state-to-reader: src\/state\/planted\.ts → src\/reader\/node\.ts/);
+  assert.match(r.out, /no-state-to-reader: src\/state\/load\.ts → src\/reader\/geometry\.ts/, "a listed file may not add an edge");
+  assert.doesNotMatch(r.out, /no-state-to-reader: src\/state\/planted\.ts → src\/reader\/userRules\.ts/, "import type is exempt");
+  assert.doesNotMatch(r.out, /no-state-to-reader: src\/state\/load\.ts → src\/reader\/provenance\.ts/, "a pinned edge passes");
+});
+
+test("dependency-cruiser fails when a main file outside the pinned five imports h5wasm (VR0 A5)", () => {
+  const dir = plant("agv-lint-h5-", {
+    "src/main/planted.ts": 'import * as h5wasm from "h5wasm/node";\nexport const x = h5wasm;\n',
+    "src/main/loader/planted.ts": 'import * as h5wasm from "h5wasm/node";\nexport const x = h5wasm;\n',
+  });
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /h5-off-main: src\/main\/planted\.ts → h5wasm\/node/);
+  assert.doesNotMatch(r.out, /loader\/planted\.ts/, "the loader may import h5wasm");
+  assert.doesNotMatch(r.out, /h5-off-main: src\/main\/(main|zones)\.ts/, "a pinned file passes");
+});
+
+test("dependency-cruiser fails when a panel newly reaches a reader module transitively (VR0 A5)", () => {
+  const dir = plant(
+    "agv-lint-reach-",
+    { "src/reader/planted.ts": "export const plantedReader = 1;\n" },
+    { "src/state/selectors.ts": '\nimport { plantedReader } from "../reader/planted.ts";\nexport const plantedViaSelectors = plantedReader;\n' },
+  );
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /panels-not-reaching-reader: src\/panels\/\S+ → src\/reader\/planted\.ts/);
+  assert.match(r.out, /src\/state\/selectors\.ts →/, "the report names the path through the selectors");
 });

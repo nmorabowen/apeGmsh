@@ -177,7 +177,7 @@ function makeSingleSpanUdlModel(wy: number): {
         groupName: "Linear_1",
         type: "Linear",
         tag: 1,
-        params: [1.0],
+        params: [],
         attrs: {},
         tables: {},
       },

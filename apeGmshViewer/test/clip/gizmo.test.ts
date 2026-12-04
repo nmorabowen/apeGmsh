@@ -38,6 +38,7 @@ const proto = Viewport.prototype as unknown as {
   selectAt: unknown;
   pickAt: unknown;
   pickOf: unknown;
+  hitAt: unknown;
 };
 
 const W = 800;
@@ -169,6 +170,13 @@ function rig(s0: State, camPos: readonly number[], box: Box = BOX, chrome: ((x: 
     },
     pointAt: () => null,
     requestRender: () => {},
+    // ADR 0138 D6: the hover mark (renderer/viewport.ts); this rig has no mesh, so there is nothing to mark.
+    scheduleHoverTarget: () => {},
+    clearHoverTarget: () => {},
+    // ADR 0138 D7: a left drag off every gizmo is a selection box now.
+    boxAt: () => null,
+    boxEnd: () => {},
+    boxCancel: () => {},
     // The box syncGizmos reads (the viewport's is the reference mesh's, renderer/clip.ts sliderBox).
     sliderBox: () => box,
   };
@@ -598,7 +606,9 @@ test("G-PICK: a click through the quad picks the model under it; no scene raycas
   Object.assign(r.receiver, {
     blobs, faces, lines: null, clip,
     drawn: { lineMap: new Int32Array(0), triMap: Int32Array.from([0, 1]), edgeMask: null },
-    pickAt: proto.pickAt, pickOf: proto.pickOf,
+    pickAt: proto.pickAt, pickOf: proto.pickOf, hitAt: proto.hitAt,
+    // The click's ID image (ADR 0138 D5) needs WebGL; this stands in for it and names the face.
+    idAt: (x: number, y: number) => ({ element: 0, x, y }),
   });
   const g = r.geom();
   const target = add(g.centre, g.u, 0.5);

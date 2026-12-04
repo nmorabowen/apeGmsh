@@ -3,15 +3,16 @@
 
 import type { Definitions, NeutralLoads, SequenceZone } from "../../model/types.ts";
 import type { ThemeMode } from "../../theme/tokens.ts";
+import type { ToolsState } from "./tools.ts";
 import type { CameraState } from "./camera.ts";
 import type { ClipState } from "./clip.ts";
 import type { ContourState } from "./contour.ts";
 import type { DeformState } from "./deform.ts";
 import type { LineDiagramState } from "./lineDiagram.ts";
-import type { ArtifactInfo, ArtifactKind, BlockInfo, Decl, DeclPath, GeometryInfo, Lineage, MeshInfo, PhaseKey, Pick, ProvenanceEntry, SpatialNdm, StageElements, UnitSystemId } from "./model.ts";
+import type { ArtifactInfo, ArtifactKind, BlockInfo, Decl, DeclPath, GeometryInfo, Lineage, MemoryStatus, MeshInfo, PhaseKey, Pick, ProvenanceEntry, SelectionState, SelectionStep, SpatialNdm, StageElements, UnitSystemId } from "./model.ts";
 import type { MaterialTestState } from "./materialTest.ts";
 import type { OffersState } from "./offers.ts";
-import type { CracksState, LoadsState, PrincipalState, ReactionsState, SpringsState, SupportsState, VectorsState } from "./overlays.ts";
+import type { CracksState, HingesState, LoadsState, PrincipalState, ReactionsState, SpringsState, SupportsState, VectorsState } from "./overlays.ts";
 import type { ResultStepStatus, ResultsInfo } from "./results.ts";
 import type { CombinationRead, UserFileState, UserResultRead } from "./user.ts";
 import type { VariantsState } from "./variants.ts";
@@ -106,7 +107,9 @@ export interface State {
   blocks: BlockInfo[];
   mesh: MeshInfo | null;
   phase: { axis: PhaseKey[]; at: PhaseKey | null };
-  selection: { decls: DeclPath[]; picks: Pick[] };
+  selection: SelectionState;
+  /** ADR 0138 D6: the selection's own undo, edits oldest first; a new edit clears `future`. A model load or close empties both. */
+  selectionUndo: { past: SelectionStep[]; future: SelectionStep[] };
   hover: Pick | DeclPath | null;
   visibility: Visibility;
   /** The node markers, apart from `visibility`: what watches that (the hidden set, the banner) need not wake for a size. */
@@ -202,6 +205,7 @@ export interface State {
   cracks: CracksState;
   vectors: VectorsState;
   springs: SpringsState;
+  hinges: HingesState;
   supports: SupportsState;
   /** Spotlight (`Ctrl+K`) command and search palette */
   spotlight: SpotlightState;
@@ -215,4 +219,10 @@ export interface State {
   offers: OffersState;
   /** ADR 0134 D5: the particles the points layer draws; null when the set has none */
   particles: ParticlesState | null;
+  /** ADR 0137 D4 (#3057): the last memory reading for a model load, or null (view mode only) */
+  memory: MemoryStatus | null;
+  /** ADR 0137 H1: the tool windows the model window shows the status of */
+  tools: ToolsState;
+  /** the step bar's playback is running (a tool's context carries it, ADR 0137 D10) */
+  playing: boolean;
 }

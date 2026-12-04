@@ -412,6 +412,25 @@ Fork-written `.ladruno` files for `src/reader/ladruno.ts`, made by
   elements pulled along x. The third has cracked from step 0, and the first two
   never crack. It records `material.crackPattern` (9 columns per Gauss point)
   and `material.crackWidth`. `test/cracks.test.ts` draws its crack discs.
+- `ladruno_shells3d.ladruno`, `ladruno_shells3d.noframes.ladruno` and
+  `ladruno_shells3d.h5` (`--shells`) are a fork run, its copy without
+  `MODEL/LOCAL_AXES`, and its model, written by hand. The run needs a fork build
+  whose ASDShellQ4 answers `localAxes` (nmorabowen/OpenSees#1133, build
+  `2b2116b9`), passed as `LADRUNO_FORK_BIN`. It is a wall in the x-z plane of
+  3 x 2 ASDShellQ4 (1000 mm, `-local 1 0 0`) with two LayeredShell sections of
+  ASDConcrete3D and PlateRebar layers: 6 concrete and 4 rebar layers (elements
+  1, 2, 4, 5) and 4 and 4 (elements 3, 6). It is pushed in plane, and a little
+  out of plane, until it cracks, and records `section.fiber.crackPattern` and
+  `section.fiber.damage`. Rebar does not answer either token, so each bucket is
+  a layer run per Gauss point, and the two sections land in two header buckets,
+  as in the research pushover. `test/results/ladrunoLayers.test.ts` reads it.
+- `ladruno_shellparts.part-0.ladruno` and `ladruno_shellparts.part-1.ladruno`
+  (`--shellparts`) are the same wall over two OpenSeesMP ranks (the #1133 build's
+  `OpenSeesMP.exe`, launched as `--parts` is), pushed under
+  `ParallelDisplacementControl` until both ranks crack, and stamped. Rank 0 holds
+  elements 1 and 4 and rank 1 elements 2, 3, 5 and 6, so the 6-layer bucket
+  `[201:0:0]` is in both parts and the 4-layer `[201:0:1]` in part 1 only. Their
+  model is `ladruno_shells3d.h5`. `test/results/ladrunoLayers.test.ts` stitches them.
 - `ladruno_parts2d.part-0.ladruno`, `ladruno_parts2d.part-1.ladruno` and
   `ladruno_parts2d.h5` (#2188) are a 2-rank OpenSeesMP run (fork build
   `80dd3f13d`, which writes `PARTITION_REDUCTION`, WP-126) and its model,
@@ -434,6 +453,15 @@ Fork-written `.ladruno` files for `src/reader/ladruno.ts`, made by
   `LOCAL_AXES` for them. The script checks the closed forms (node j's `force` is
   the load times the load factor) and stamps the file; the model is written by
   hand. `test/springs.test.ts` reads it for the Springs card.
+- `ladruno_hinges3d.*` and `ladruno_hinges2d.*` are real fork runs through the bridge,
+  written by `tests/fixtures/ladruno/make_viewer_hinge_fixtures.py` (outside the app,
+  ADR 0112 D4): `<stem>.h5` is the model, `<stem>.ladruno` the stamped recorder file
+  (`hingeSummary`, `localForce`, `displacement`), and `<stem>.oracle.json` the live
+  `eleResponse(tag, "hingeSummary")` of every hinged element at every step, keyed by
+  OpenSees tag. The 3-D model has an IMK beam (Steel01, end zones, one weak-axis
+  hinge), a force beam (cohesive, both ends, `-hingeLoc`), a displacement beam
+  (coupled biaxial) and an unhinged elastic beam, all meeting at a pushed tip. The
+  2-D model has one-ended hinges. `test/hinges.test.ts` reads them for the Hinges card.
 
 The test, `test/results/ladruno.test.ts`, edits scratch copies through h5wasm
 for every refusal: another `GENERATOR`, `FORMAT_VERSION = 2`, a part-file name,
@@ -552,3 +580,76 @@ $env:LADRUNO_OPENSEES_QUIET = "1"
 & C:\Users\nmora\venv\opensees_venv\Scripts\python.exe tests/fixtures/ladruno/make_line_diagram_oracle.py --check
 ```
 
+## `materials_tester.h5` (ADR 0135 Amendment 1)
+
+A `model.h5` written by the bridge (`apeSees.h5`) that declares the material
+tester's six first materials: Steel02 (tag 1), `LadrunoRebarBuckling` over it
+(2), Concrete02 (3), `LadrunoUniaxialJ2` (4), `LadrunoRebarBuckling` over the
+J2 (5), `LadrunoBondSlip` (6) and `LadrunoCohesiveHinge` (7). The tetrahedral
+box and its elastic solid are only there because the bridge needs a mesh; the
+uniaxial materials are unused, and the file still records them. The generator
+below is the whole script, run as `materials_tester.py` from an empty directory
+with `PYTHONPATH` set to the repository's `src` and the opensees venv
+interpreter. It writes `model.h5`, which is copied here. As with
+`bridge_provenance.h5`, it imports apeGmsh, so it is kept as text and never as
+a `.py` file of the app (ADR 0112 D4).
+
+```python
+from apeGmsh import apeGmsh
+from apeGmsh.opensees import apeSees
+
+with apeGmsh(model_name="materials_tester", verbose=False) as g:
+    g.model.geometry.add_box(0, 0, 0, 1, 1, 1, label="block")
+    g.physical.add_volume("block", name="Block")
+    g.mesh.sizing.set_global_size(1.0)
+    g.mesh.generation.generate(dim=3)
+    fem = g.mesh.queries.get_fem_data(dim=3)
+
+ops = apeSees(fem)
+ops.model(ndm=3, ndf=3)
+solid = ops.nDMaterial.ElasticIsotropic(E=30e3, nu=0.2, rho=0.0, name="solid")
+ops.element.FourNodeTetrahedron(pg="Block", material=solid)
+steel = ops.uniaxialMaterial.Steel02(fy=420.0, E=200000.0, b=0.01, R0=18.0, name="steel")
+ops.uniaxialMaterial.LadrunoRebarBuckling(material=steel, lsr=8.0, fy=420.0, E=200000.0, name="buckled_steel")
+ops.uniaxialMaterial.Concrete02(fpc=-30.0, epsc0=-0.002, fpcu=-6.0, epsU=-0.006, lambda_val=0.1, ft=3.0, Ets=300.0, name="concrete")
+j2 = ops.uniaxialMaterial.LadrunoUniaxialJ2(E=200000.0, sig0=420.0, Qinf=100.0, b=10.0, backstresses=[(5000.0, 50.0)], name="j2")
+ops.uniaxialMaterial.LadrunoRebarBuckling(material=j2, lsr=8.0, fy=420.0, E=200000.0, name="buckled_j2")
+ops.uniaxialMaterial.LadrunoBondSlip(tau_max=10.0, s1=1.0, s2=2.0, s3=5.0, tau_f=2.0, alpha=0.4, name="bond")
+ops.uniaxialMaterial.LadrunoCohesiveHinge(Mc=100.0, Gf=1.0, name="hinge")
+ops.h5("model.h5")
+```
+
+`test/materialTest/fixture.test.ts` checks every material's job against the
+script's arguments and, where `$APEGMSH_OPENSEES` names the fork, runs all
+seven.
+
+## `materials_nd.h5` (ADR 0135 D9, S5)
+
+A `model.h5` written by the bridge with two nD materials: `ElasticIsotropic`
+"solid" (tag 1, E 30000, nu 0.2), which the tetrahedra use, and the owner's
+first nD material for the tester, `ASDConcrete3D` "concrete" (tag 2, E 30000,
+v 0.2, fc 30 in MPa-mm-N, `lch_ref` 100, so its command carries
+`-autoRegularization 100`). The generator is run like the one above:
+
+```python
+from apeGmsh import apeGmsh
+from apeGmsh.opensees import apeSees
+
+with apeGmsh(model_name="materials_nd", verbose=False) as g:
+    g.model.geometry.add_box(0, 0, 0, 1, 1, 1, label="block")
+    g.physical.add_volume("block", name="Block")
+    g.mesh.sizing.set_global_size(1.0)
+    g.mesh.generation.generate(dim=3)
+    fem = g.mesh.queries.get_fem_data(dim=3)
+
+ops = apeSees(fem)
+ops.model(ndm=3, ndf=3)
+solid = ops.nDMaterial.ElasticIsotropic(E=30000.0, nu=0.2, rho=0.0, name="solid")
+ops.element.FourNodeTetrahedron(pg="Block", material=solid)
+ops.nDMaterial.ASDConcrete3D(E=30000.0, v=0.2, fc=30.0, lch_ref=100.0, name="concrete")
+ops.h5("model.h5")
+```
+
+`test/materialTest/nd.test.ts` builds both jobs from it and, where
+`$APEGMSH_OPENSEES` names a fork build with `ndTest` (WP-248), runs the S5
+acceptance.

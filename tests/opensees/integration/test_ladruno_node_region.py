@@ -41,7 +41,7 @@ from tests.opensees.fixtures.fem_stub import (
 )
 from tests.opensees.integration.test_deck_md_static_guard import schema_json
 
-_SHA = "cfe47825407f2918081eb8083d5865206ddbfd69"
+_SHA = "3eb195bbccb8b78a8982267179a8a0b2b7e03977"
 
 
 def _fem() -> FEMStub:

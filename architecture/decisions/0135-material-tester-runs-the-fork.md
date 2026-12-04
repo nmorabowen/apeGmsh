@@ -210,3 +210,58 @@ executable. A run against the real fork belongs in the nightly `live-fork` lane.
 - Better names for unnamed argument slots, written by the bridge into the file.
   This is a schema change with its own decision, and D6 does not wait for it.
 - The nD stress-control and confinement design (S4, S5).
+
+## Amendment 1 (2026-11-22): an interim surface in the materials window
+
+**Ruling:** the owner, in the assessment session of 2026-11-22. ADR 0137 orders the tool host
+(H1) after #3056, #3057 and #3058, so S1b would wait behind work unrelated to the tester. The
+owner chose a screen now over waiting, and chose the materials window over a card in the
+right rail.
+
+**Amends D5.** Until the tool host of ADR 0137 exists, the tester's surface is mounted in the
+materials and sections window (ADR 0112 D7): each uniaxial row has a **Test** button that opens
+a form under the row. Where D5 says "No host, layout or plot component is built for the tester
+alone", read: none is built *for the tester*. The surface lives in a window that already
+exists, and the curve is drawn by the Hinges card's x-y plot, moved unchanged into
+`src/ui/xyPlot.ts` so both use it until ADR 0137 H2's shared chart replaces it.
+
+The rest of D5 stands. The surface dispatches events and draws the state (ADR 0112 D6); what
+is typed lives in the store, because the window rebuilds on every state change. When H1
+lands, the surface moves onto the host as a remount, not a rewrite, in a slice of its own.
+
+**What the window draws.** A run's curve reaches the state twice. The full arrays stay in the
+BlobStore as S1 put them, for S2's export. A thinned copy (every stride-th point, the last
+point, and every strain reversal; at most 4,000 points besides the reversals) goes into the run
+for drawing, because a panel may not read the BlobStore. This is the exception ADR 0137 D6
+allows: the reduced values a tool draws.
+
+**What this changes in the slices.** S1b is delivered by this amendment's slice, A1. It also
+adds `fixtures/materials_tester.h5`, written by the bridge, which turns S1's "from a real
+`model.h5`" into a test. S2 to S5 stand unchanged, now mounted in the window until H1.
+
+## Amendment 2 (2026-11-23): the nD command and loadings (S4, S5)
+
+**Ruling:** the owner, 2026-11-23, choosing the first nD material (ASDConcrete3D) and all four
+loadings offered below. This records what D9 left to the slice.
+
+**The command (S4).** nmorabowen/OpenSees WP-248 adds `model testNDMaterial` and one Tcl command,
+`ndTest`: `material $tag $view` (a `getCopy($view)`), `strain`, `mixed $kinds v…` (one letter per
+component, `e` for a given strain and `s` for a given stress; Newton on the stress-held block of
+the tangent), `getStrain`, `getStress`, `getTangent`, `commit` and `revert`. Nothing commits
+unless asked, so D6's trial budget does not apply to nD.
+
+**Held components (D9's open question).** One strain component is driven; the others are held
+at a stress or a strain, named by a loading: uniaxial stress (`esssss`), triaxial at a confining
+pressure p (`esssss` with σ22 = σ33 = −p, reached in ten all-stress steps before the drive),
+uniaxial strain (`eeeeee`) and simple shear (`sssess`, normal stresses −p). Plane stress offers
+the same less triaxial. The script carries only the app's numbers and these letters, so D3 holds.
+
+**What is shown.** The driven component's strain and stress. The tangent is the fork's n-by-n
+tangent condensed onto the driven component by the app, `K_dd − K_ds K_ss⁻¹ K_sd`: linear
+algebra on the fork's numbers, not a material law, so D1 holds. Stress control (D6) stays
+uniaxial.
+
+**Found on the way.** With no element, `ops_TheActiveElement` is null and ASDConcrete3D keeps
+`lch = 1`, so `-autoRegularization $lch_ref` scales its fracture energy by `lch_ref`: the tester
+shows the softening of an element of length 1. The window says so; setting that slot to 1 shows
+the curve as declared.

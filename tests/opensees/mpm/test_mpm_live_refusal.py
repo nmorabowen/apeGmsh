@@ -59,6 +59,21 @@ def test_live_refuses_mpm_wall_naming_the_fork() -> None:
         ops.run()
 
 
+def test_live_refuses_mpm_gridvel_naming_the_fork() -> None:
+    ops = _with(lambda ops: ops.mpm.gridvel(
+        "push", ((0.4, -0.1), (1.6, 0.5)), (0.1, 0.0)))
+    with pytest.raises(RuntimeError, match="Gridvel.*the Ladruno fork's mpm engine"):
+        ops.run()
+
+
+def test_live_refuses_mpm_gridvel_affine_naming_the_fork() -> None:
+    ops = _with(lambda ops: ops.mpm.gridvelAffine(
+        "shear", ((0.4, -0.1), (1.6, 0.5)), ((0.0, 0.5), (0.0, 0.0))))
+    with pytest.raises(RuntimeError,
+                       match="GridvelAffine.*the Ladruno fork's mpm engine"):
+        ops.run()
+
+
 def test_live_refuses_mpm_gravity_naming_the_fork() -> None:
     ops = _with(lambda ops: ops.mpm.gravity(0.0, -9.81))
     with pytest.raises(RuntimeError, match="Gravity.*the Ladruno fork's mpm engine"):
@@ -104,6 +119,21 @@ def test_live_refuses_mpm_units_naming_the_fork() -> None:
 def test_live_refuses_mpm_output_naming_the_fork() -> None:
     ops = _with(lambda ops: ops.mpm.output("run.ladruno", every=10))
     with pytest.raises(RuntimeError, match="Output.*the Ladruno fork's mpm engine"):
+        ops.run()
+
+
+def test_live_refuses_mpm_stage_naming_the_fork() -> None:
+    def stage(ops: apeSees) -> None:
+        ops.nDMaterial.DruckerPrager(
+            K=1.0e7, G=5.0e6, sigmaY=1.0e3, rho=0.1, rhoBar=0.1, Kinf=0.0,
+            Ko=0.0, delta1=0.0, delta2=0.0, H=0.0, theta=1.0, name="weak")
+        ops.mpm.body("Soil", material="weak", density=1000.0, ppc=2,
+                     name="weak_soil")
+        ops.mpm.stage("weak", 0)
+        ops.mpm.analyze(10, 1.0e-4)
+
+    ops = _with(stage)
+    with pytest.raises(RuntimeError, match="Stage.*the Ladruno fork's mpm engine"):
         ops.run()
 
 

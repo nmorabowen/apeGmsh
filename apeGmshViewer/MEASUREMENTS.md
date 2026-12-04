@@ -1277,3 +1277,250 @@ thread is late, so fps and p95 frame times above can read better than the truth.
 Scenario times, steps drawn, flicker counts and CPU profiles do not use it. The
 probe now uses the time the callback ran. `src/renderer/harness/measure.ts`
 (`npm run measure`) still uses the timestamp for its orbit.
+
+## Load memory after the load fixes (#3056, ADR 0137)
+
+ADR 0137 states its supported size, about 130k cells with up to 8 light tiles on
+a 24 GB machine, from one load of `yoo_building_SLE_T2`. That load peaked at
+5,289 MB of page private memory over 128,923 cells, about 42 KB per cell. Its
+build predated #3047, #3048 and #3049. This section re-measures load time and
+peak memory with all three on `main`, to check whether 42 KB per cell holds.
+
+### Machine and method
+
+- Commit `e997c10b` (`main` with #3047, #3048 and #3049). Ryzen AI 7 PRO 350,
+  Radeon 860M, 23.6 GB RAM, commit limit 95.6 GB, canvas 1584 x 961 at 1x.
+- `npm run profile -- <model.h5> --scenarios=load,enter-results,contour-on --reps=1`
+  (`--scenarios=load` for the meshes without results). One run per model.
+- A PowerShell sampler beside it, every 1.0 to 1.9 s (slower when the machine
+  is busy). It finds the app by process tree: the root `electron.exe` whose
+  command line holds the checkout's path, and every descendant by parent PID,
+  so other sessions' Electron processes are not counted. Each sample has the
+  private bytes and working set of each process (page = the renderer, main,
+  GPU, the rest), and the machine's available RAM, commit charge, commit limit
+  and CPU.
+- **Gate.** A launch waited until mean CPU over 10 s was at or under 55%, no
+  other apeGmshViewer process was running, and enough memory was free for the
+  model. Other sessions loaded the machine throughout: over about 25 h of
+  polling every 3 min, available RAM never rose above 3.3 GB and was mostly
+  0.5 to 1.7 GB, and commit headroom was 6 to 15 GB. The memory gate was
+  therefore set from the models' measured cost: 2.0 to 3.0 GB available for
+  the two maintainer models, 2.5 GB available and 8 GB commit headroom for the
+  synthetics. The gate holds only at the moment of launch, so each row gives
+  the CPU at the gate and during the run.
+
+### Rows
+
+| model | cells | nodes | load (ms) | page private peak (MB) | whole app private peak (MB) | page KB per cell | CPU at gate / during | available RAM at gate → lowest (MB) |
+|---|---|---|---|---|---|---|---|---|
+| `yoo_slab_N56_75` (shells, `.ladruno` results, 4 steps) | 24,424 | 11,245 | 3,691 | 244 | 817 | 10.2 | 28% / 84 to 100% | 3,319 → 1,298 |
+| `tims_c3b` (Bezier tri6, `.ladruno`, 51 steps) | 26,970 | 54,279 | 913 | 211 | 689 | 8.0 | 43% / 10 to 80% | 2,875 → 2,585 |
+| synthetic quad plate `synth_quad_386` | 151,321 | 150,544 | 1,833 | 342 | 848 | 2.3 | 12% / 13 to 57% | 2,692 → 2,602 |
+| synthetic tet box `synth_tet_0.27` | 268,445 | 44,670 | 2,874 | 334 | 789 | 1.3 | 9% / 15 to 57% | 3,102 → 1,463 |
+| synthetic quad plate `synth_quad_547` | 301,401 | 300,304 | 3,148 | 535 | 1,145 | 1.8 | 12% / 18 to 57% | 2,925 → 1,636 |
+| `yoo_building_SLE_T2` | 128,923 | 76,753 | not measured | not measured | not measured | | the gate never opened | |
+
+- **load** is the profiler's `load` scenario: the file handed to the waiting
+  window, to the first painted frame of the mesh. The slab's 3.7 s ran at 84
+  to 100% CPU; its 2026-11-18 baseline was 2.3 to 2.4 s.
+- **whole app** is the sum over the process tree: page, main (144 to 223 MB),
+  GPU (267 to 419 MB) and the utility processes (12 MB).
+- On the slab and `tims_c3b`, `enter-results` and `contour-on` did not raise
+  the page above its load peak.
+- The synthetics are meshes written by `FEMData.to_h5` from a gmsh box or a
+  transfinite plate, with no `/opensees` zone and no results. They are not
+  committed. The quad plates draw every cell; the tet box draws only its
+  20,164 boundary triangles.
+
+### What the page memory depends on
+
+- **42 KB per cell does not hold on any of these five models.** The page
+  peaked at 1.3 to 10.2 KB per cell, the whole app at 3.0 to 34 KB per cell.
+  The highest per-cell figures are on the smallest models, where the fixed
+  cost dominates.
+- **A fixed cost, then a small cost per drawn cell.** The two quad plates give
+  1.29 KB per added cell (193 MB over 150,080 cells) on a base of about
+  152 MB. Over that base the slab costs 3.9 KB per cell and `tims_c3b`
+  2.2 KB: results, the OpenSees zone and the panels add per-cell cost, in
+  single KB, not tens of KB.
+- **Cells that are not drawn cost little.** The tet box has 1.8 times the
+  151k plate's cells and 0.3 times its nodes, and the same page peak: about
+  0.7 KB per volume cell over the base.
+- **Estimate for warnings (#3057):** page peak ≈ 250 MB + 10 KB per cell,
+  whole app ≈ page + 650 MB. It bounds every measured row with margin (488 MB
+  for the slab, 3.2 GB for the 301k plate). It rests on these five models and
+  on no building with a full OpenSees zone, so it should warn, not refuse.
+- **Error.** One run per model. The peaks are sampled, so a spike shorter
+  than one interval (1 to 2 s) can be missed. The loads took 0.9 to 3.7 s and
+  gave 3 to 8 samples each, so read every peak as a lower bound. The times ran
+  on a busy machine (see the CPU column).
+
+### Electron's `process.getSystemMemoryInfo()` on Windows
+
+It reports commit headroom, under the swap names. These are the values on this
+machine (Electron 44.5.1), read beside the OS counters, in KB:
+
+| `getSystemMemoryInfo()` | value | OS counter | value |
+|---|---|---|---|
+| `total` | 24,794,800 | `Win32_OperatingSystem.TotalVisibleMemorySize` | 24,794,800 |
+| `free` | 425,740 | perf `AvailableBytes` (available RAM, standby included) | 427,292 |
+| `swapTotal` | 100,292,272 | `TotalVirtualMemorySize` (= perf `CommitLimit`) | 100,292,272 |
+| `swapFree` | 9,621,592 | `FreeVirtualMemory` (commit limit minus commit charge) | 9,556,000 |
+
+`free` is available RAM, not free RAM (`FreePhysicalMemory` read 393,288).
+`swapTotal` is the commit limit and `swapFree` the commit still available, not
+the paging file (`SizeStoredInPagingFiles` read 75,497,472). The small gaps
+come from the two reads being taken a moment apart. On Windows, then, ADR 0137 D4's
+commit headroom is `swapFree` and its available RAM is `free`. On Linux and
+macOS the same fields mean swap.
+
+### Not measured
+
+- **`yoo_building_SLE_T2`.** Its first gate was 9 GB available, from the old
+  5.3 GB peak. The coordinator relaxed it to 3 GB available and 10 GB commit
+  headroom, with a watchdog that would stop only this run's processes if the
+  page passed 7 GB, commit headroom fell under 2 GB or available RAM under
+  1 GB. In 5 h of polling under that gate, none of 54 polls met it: available
+  RAM peaked at 2.66 GB and was mostly 0.5 to 1.7 GB, so a load would likely
+  have run into the 1 GB floor.
+  No launch was made.
+- **Building loads under memory pressure, and the hang.** Not run, for the
+  same reason. The slab ran with available RAM falling to 1.3 GB and CPU at 84
+  to 100% and did not hang, which is mild pressure only.
+
+### Reading for ADR 0137
+
+The supported size ADR 0137 states cannot change on this evidence, because the
+model it rests on was not re-measured. What has changed is the per-cell figure
+behind it. Three meshes above 130k cells (151k, 268k and 301k) loaded in 1.8 to
+3.1 s, with at most 535 MB in the page and 1.15 GB in the whole app, against the
+5.3 GB page the building took before the fixes. Once the building is
+re-measured, the stated size can be set from it and from these rows.
+
+## The loader process, model opens (#3058, first slice, ADR 0137 D2)
+
+The first slice of #3058 moves `model:open` (the model, `/provenance`, `/meta/lineage` and the
+`/sequence` element tags), `geometry:open`, `compare:model` and the `source:goto` provenance read
+into an Electron utility process (`src/main/loader/`). `results:open`, `results:scan`, step reads,
+particles and the `.user.h5` reads stay in main until the second slice.
+
+### Machine and method
+
+- Same machine as above (Ryzen AI 7 PRO 350, 23.6 GB RAM). Before: `main` at `58be85a0`. After:
+  that commit plus this slice. Available RAM at each launch 1.9 to 3.0 GB, CPU 10 to 40%.
+- **Main stall.** The build's `dist/main.mjs` run under a small Electron entry that enables
+  `perf_hooks.monitorEventLoopDelay` (5 ms resolution) and a 20 ms interval timer before it imports
+  main; a stall is an interval that fired more than 50 ms late. The app ran
+  `--mode=describe --file=<model>`, which opens the set, draws it, writes `describe.json` and quits
+  (about 1.5 s on `tims_c3b`, 2.5 s on the slab). Stalls in the first 250 ms are Electron's start,
+  present in both builds, and are left out of the column.
+- **Load and main busy.** `npm run profile -- <model> --scenarios=load --reps=1`: the profiler's
+  load time (file handed to the window, to the first painted frame) and the main process's CPU-busy
+  time during it.
+
+### Rows
+
+| model | build | runs | longest main stall during the load (ms) | load (ms) | main busy in the load (ms) |
+|---|---|---|---|---|---|
+| `tims_c3b` (26,970 cells, 11.4 MB) | before | 3 | 125, 141, 135 | 756 | 265 |
+| `tims_c3b` | after | 3 (stall), 2 (load) | 53, 72, 59 | 720, 765 | 159, 134 |
+| `yoo_slab_N56_75` (24,424 cells, 25.8 MB) | before | 2 | 843, 779 | 1,634 | 1,033 |
+| `yoo_slab_N56_75` | after | 2 | 97, 100 | 1,678 | 258 |
+
+- **The model read leaves main.** The before builds stall once during the load, for the time the
+  model read takes (about 130 ms on `tims_c3b`, about 800 ms on the slab). After, that stall is gone;
+  what remains (50 to 100 ms) is the results file's open and index, which this slice leaves in main.
+- **The hop costs no measurable load time.** Load time is within one run's noise of the before
+  build on both models (720 to 765 ms against 756; 1,678 against 1,634). The model crosses one more
+  structured clone (loader to main) before the IPC to the page.
+- **The loader starts with the window.** Started on the first open instead, the first `tims_c3b`
+  load took 866 ms, about 100 ms more: the process start and h5wasm's module compile. Starting it
+  with the window moves that cost off the first open.
+- **The loader's memory.** After a `tims_c3b` open in view mode, the loader process held 93 MB
+  private (122 MB working set), one reading. h5wasm's heap grows to the largest read and does not
+  shrink, so the figure follows the largest model opened; main's own h5wasm heap no longer grows for
+  model reads. The whole app's peak was not re-measured for this slice.
+- **Error.** One to three runs per row on a shared machine; read the load column as equal within
+  noise, not as a speed-up or a slow-down. The stall is a lower bound when a stall overlaps the
+  timer's 20 ms period.
+
+## The loader process, results reads (#3058, second slice, ADR 0137 D2 and D3)
+
+The second slice moves both results hosts (the window set's and the compare set's) into the
+loader process: `results:open`, `results:scan` and `results:scanCancel`, `results:readStep`,
+`results:hingeHistory`, `particles:*` and `compare:readStep`. ADR 0137 D3 kept step reads in main
+until this slice measured the hop. The `.user.h5` reads and the measure mode's own read row stay
+in main.
+
+### Machine and method
+
+- Same machine as above. Before: `main` at `5c0f5b5a` (#3123). After: that commit plus this slice.
+  Each launch waited for 10 s of mean CPU at or under 55% and 2.0 GB available RAM; the slab's
+  3.0 GB gate never opened, so these rows are `tims_c3b` only.
+- **The hop.** A Node script (not committed) opened `tims_c3b.ladruno` in a `ResultsHost` in its
+  own process, read every step of its 51-step stage three times, then did the same through
+  `Loader.results("window")` over a forked loader (`serialization: "advanced"`, the structured
+  clone Electron's port also uses). One step is 1.74 MB of nodal arrays.
+- **The app.** `npm run profile -- tims_c3b.h5 --scenarios=load,enter-results,contour-on,scrub,play --reps=1`
+  on each build, and the main stall wrapper of the first slice (`--mode=describe`, three runs).
+
+### Rows
+
+| measure (`tims_c3b`) | before | after |
+|---|---|---|
+| step read, in-process vs through the loader, median / p95 (ms) | 9.1 / 12.9 | 12.3 / 15.4 |
+| scrub, per step change, click to drawn (ms) | 48.1 | 51.6 |
+| scrub, main busy (ms) | 119 | 48 |
+| play at x1: steps drawn, steps/s | 51 of 51, 9.6 | 51 of 51, 9.5 |
+| play, main busy (ms) | 673 | 177 |
+| contour-on (opens the scan), per op (ms) / main busy (ms) | 403 / 337 | 267 / 37 |
+| enter-results, per op (ms) / main busy (ms) | 142 / 80 | 99 / 29 |
+| load, per op (ms) / main busy (ms) | 853 / 174 | 871 / 66 |
+
+- **Step reads stay in the loader (D3).** The hop costs about 3 ms on a 1.7 MB step (1.8 ms per
+  MB, the copy ADR 0137 D10 measured), and a step change costs 3.5 ms more end to end, inside one
+  run's noise. Playback still draws every step at the same rate. In exchange the main process no
+  longer reads HDF5 for a step: its busy time while scrubbing or playing falls by 60 to 75%.
+- **Scans leave main.** Turning the contour on runs the history scan; main's busy time in it falls
+  from 337 to 37 ms.
+- **The describe stall rows did not separate the builds this time.** On `tims_c3b` both builds now
+  stall only in Electron's first 250 ms, besides one 146 ms and one 65 ms stall in two of the three
+  before runs. The results open of a 51-step file is short here; a model with a larger index is
+  where the difference shows, and none was measured.
+- **Error.** One profile run per build, three stall runs; read the per-op times as equal within
+  noise, and the main-busy column as the effect.
+
+## One step read for the viewport and a tool (ADR 0137 D5, H3, #3059)
+
+The tool-host spike measured a second reader of each step costing the viewport 1.17x, and a
+4-entry cache in main bringing it to 0.98x. H3 builds that cache in the results host (now in the
+loader process, #3058): the last four step answers, keyed by the file's on-disk signature and
+identity, the stage, the step and each optional part of the request. A tool's step range (Step
+readout's "At step k" line) reads through it.
+
+### Method
+
+- `tims_c3b` (26,970 cells, 51 steps), branch at `5a451258` (main `0fdff512` plus H3), dev build.
+- `npm run profile -- tims_c3b.h5 --scenarios=load,enter-results,scrub --reps=12`, with and without
+  the new `--tool=step`, which opens the Step readout tool window once the model is drawn. With it,
+  every step the scrub walks is read twice: by the viewport, and by the tool's step range. Runs
+  alternated, each after at least 2.0 GB of RAM was available.
+- Checked apart: with the model window brought to the front (as the profiler does), the tool window
+  stays `visible` and reads each step (its range line follows the step).
+
+### Rows
+
+| run | tool window | scrub, per step (ms), 50 steps | machine CPU during |
+|---|---|---|---|
+| 1 | none | 54.7 | 82% |
+| 2 | none | 48.2 | 66% |
+| 3 | none | 42.7 | 47% |
+| 4 | Step readout | 44.0 | 54% |
+| 5 | Step readout | 44.8 | 45% |
+
+- **The second reader costs the viewport nothing measurable.** With the tool, 44.0 and 44.8 ms per
+  step; without, 42.7 to 54.7 ms, falling with the machine's load. Against the run with the closest
+  load (42.7 ms at 47%), the tool's runs are 1.03x and 1.05x, inside the spread of the runs without
+  it. The spike's uncached second reader cost 1.17x.
+- **Error.** One run per row on a shared machine, CPU 45 to 82% during the runs; read the per-step
+  times as equal within noise, not as a ranking.

@@ -23,12 +23,14 @@ import { colormapTexture, NO_DATA_U, rampUv } from "./colormapTexture.ts";
 import { combinationColours, contourColours, contourShownKey, differenceColours, elementColours, noDataShades, toLinear, userResultColours, type CombinationColumnOf, type ContourShades, type StepValues } from "./contour.ts";
 import { CapLayer, releaseAware } from "./caps.ts";
 import { SectionClip, sliderBox } from "./clip.ts";
+import { cornerNormals, slabAttribute, slabLinePositions, slabPositions, slabTopology, type SlabTopology } from "./shellSlab.ts";
 import { GizmoInteractor, PlaneGizmos } from "./gizmo.ts";
-import { applyGhostVisibility, basePositions, drawnPositions, edgesShown, frameFocus, gatherInto, ghostObjects, missingMarkerObjects, positionsFor, selectionOutline, writePositions, type FullPositions } from "./deform.ts";
+import { applyGhostVisibility, basePositions, drawnPositions, edgesShown, frameFocus, gatherInto, ghostObjects, missingMarkerObjects, positionsFor, writePositions, type FullPositions } from "./deform.ts";
 import { LineDiagramLayer } from "./lineDiagram.ts";
 import { EntitiesLayer } from "./entities.ts";
 import { CracksLayer } from "./cracks.ts";
 import { LoadsLayer, PrincipalLayer, ReactionsLayer, SupportsLayer, VectorsLayer } from "./loads.ts";
+import { HingesLayer } from "./hinges.ts";
 import { SpringsLayer } from "./springs.ts";
 import { makeNodePoints, nodePositions, setNodeSize, uniqueNodeVertices, type NodeVertices } from "./nodes.ts";
 import { particleBounds, ParticleLayer, type ParticleFrame, type ParticleLook } from "./particles.ts";
@@ -53,7 +55,9 @@ import {
   type ProjectionMode,
   type ViewCamera,
 } from "./navigation.ts";
-import { fitDistance, focusOf, type Focus, hitElement, SELECTION_COLOUR, SelectionHalo } from "./selection.ts";
+import { BoxPicker, boxOf, ClickPicker, type Box as PickBox, type PickSource } from "./picking.ts";
+import type { SelectMode } from "./bindings.ts";
+import { fitDistance, focusOf, type Focus, type Hit, elementOutlines, HALO_COLOUR, highlightObjects, hitElement, nearestNodeOf, nodeVertexPositions, SELECTION_COLOUR, selectedPrims, SelectionHalo } from "./selection.ts";
 import { edgeMask, elementMaskOf, sameDrawn, visibleMaps, type Drawn } from "./visible.ts";
 
 /** The right rail's width plus its margins (style.css #rail: the inspector above the sources). */
@@ -114,6 +118,13 @@ function onlyCameraChanged(s: State, prev: State | null): boolean {
   return true;
 }
 
+/** ADR 0138 D7: what a box or lasso would take, as its label says while it is dragged. */
+export function regionLabel(count: number, kind: "element" | "node", mode: SelectMode, crossing: boolean, through: boolean): string {
+  const noun = kind === "node" ? (count === 1 ? "node" : "nodes") : count === 1 ? "element" : "elements";
+  const sign = mode === "add" ? "+ " : mode === "remove" ? "− " : "";
+  return `${sign}${count.toLocaleString()} ${noun}${kind === "element" ? (crossing ? " touching" : " inside") : ""}${through ? " · through" : ""}`;
+}
+
 export class Viewport {
   readonly renderer: THREE.WebGLRenderer;
   readonly perspCamera: THREE.PerspectiveCamera;
@@ -144,6 +155,10 @@ export class Viewport {
   private frameEdges: THREE.LineSegments | null = null;
   private frameTriMap: Int32Array | null = null;
   private frameEdgeMap: Int32Array | null = null;
+  /** The thickness slab of the drawn shell and membrane faces (built only while the extrude toggle is on), its rims and topology. */
+  private shellSlab: THREE.Mesh | null = null;
+  private shellSlabEdges: THREE.LineSegments | null = null;
+  private slabTopo: SlabTopology | null = null;
   private offsetLines: LineSegments2 | null = null;
   private offsetLineMap: Int32Array | null = null;
   private offsetJoints: THREE.Points | null = null;
@@ -184,6 +199,8 @@ export class Viewport {
   readonly cracks = new CracksLayer();
   /** The Springs card: one force arrow per zero-length spring of the results step. */
   readonly springs = new SpringsLayer();
+  /** The Hinges card: one marker per moment hinge of the Ladruno beams. */
+  readonly hinges = new HingesLayer();
   /** The Display card's BC toggle: restraint glyphs at the supports. */
   readonly supports = new SupportsLayer();
   /** VU8: the `/entities` of the set's `.user.h5` (renderer/entities.ts). */
@@ -245,11 +262,11 @@ export class Viewport {
     this.keyLight.position.set(0.5, 0.8, 1);
     this.perspCamera.add(this.keyLight);
     this.lineDiagram = new LineDiagramLayer(this.camera);
-    this.scene.add(this.content, this.highlight, this.geometryLayer, this.lineDiagram.root, this.loads.root, this.reactions.root, this.vectors.root, this.principal.root, this.cracks.root, this.springs.root, this.supports.root, this.entities.root);
+    this.scene.add(this.content, this.highlight, this.geometryLayer, this.lineDiagram.root, this.loads.root, this.reactions.root, this.vectors.root, this.principal.root, this.cracks.root, this.springs.root, this.hinges.root, this.supports.root, this.entities.root);
     // ADR 0134 D5: after the node layer's group (`content`), as the card asks.
     this.scene.add(this.particles.root);
     // V4d: the ghost and the missing-displacement markers (shown with the mesh, never on the geometry phase).
-    this.scene.add(this.ghost, this.markers, this.gaussGroup);
+    this.scene.add(this.ghost, this.markers, this.gaussGroup, this.hoverGroup);
     // V4e2: the gizmos (renderer/gizmo.ts): skipped by the clip stamping, never a raycast target.
     this.scene.add(this.gizmos.root);
     // V4e3: the caps, likewise skipped by the clip stamping (each is trimmed by the other planes itself).
@@ -320,6 +337,7 @@ export class Viewport {
     this.vectors.setTheme(mode);
     this.principal.setTheme(mode);
     this.springs.setTheme(mode);
+    this.hinges.setTheme(mode);
     this.supports.setTheme(mode);
     this.entities.setTheme(mode);
     if (this.particleFrame) this.particles.show({ ...this.particleFrame, fit: false }, this.particleLook());
@@ -331,7 +349,7 @@ export class Viewport {
     }
     if (s.mesh) {
       this.rebuild(s, s.mesh);
-      if (s.selection.decls.length) this.setHighlight(s, false);
+      if (s.selection.decls.length || s.selection.nodes.length) this.setHighlight(s, false);
       this.syncLineDiagram(s);
       this.syncLoads(s);
     }
@@ -434,6 +452,20 @@ export class Viewport {
    * anywhere else (`selectAt`).
    */
   private hoverCleanup: (() => void) | null = null;
+  /** ADR 0138 D7: the press's ID image while a box is dragged, and the box drawn over the canvas */
+  private boxPicker: BoxPicker | null = null;
+  /** ADR 0138 D5: the element ID image clicks and the hover mark read, kept while the view and what is drawn hold */
+  private clickPicker: ClickPicker | null = null;
+  private boxEl: HTMLDivElement | null = null;
+  /** ADR 0138 D7: in Lasso mode, the drag's path (canvas CSS pixels, x y pairs) and its outline over the canvas */
+  private lassoPath: number[] = [];
+  private lassoEl: SVGSVGElement | null = null;
+  private lassoLabel: HTMLSpanElement | null = null;
+  /** ADR 0138 D6: the hovered target's mark, its key, its name by the cursor, and the pointer waiting for the next frame */
+  private readonly hoverGroup = new THREE.Group();
+  private hoverKey: string | null = null;
+  private hoverTag: HTMLDivElement | null = null;
+  private hoverPending: { x: number; y: number } | null = null;
 
   private wireInput(): { gizmo: GizmoInteractor; nav: Navigator } {
     const element = this.renderer.domElement;
@@ -455,7 +487,7 @@ export class Viewport {
         const top = typeof document === "undefined" ? element : document.elementFromPoint(x, y);
         return top !== null && top !== element;
       },
-      select: (x, y, add) => this.selectAt(x, y, add),
+      select: (x, y, mode) => this.selectAt(x, y, mode),
     });
     const nav = new Navigator({
       get camera(): ViewCamera {
@@ -472,7 +504,13 @@ export class Viewport {
         this.aim(x, y);
         return this.raycaster.ray.clone();
       },
-      select: (x, y, add) => this.selectAt(x, y, add),
+      select: (x, y, mode) => this.selectAt(x, y, mode),
+      box: (ax, ay, bx, by, mode) => void this.boxAt(ax, ay, bx, by, mode),
+      boxEnd: (ax, ay, bx, by, mode) => this.boxEnd(ax, ay, bx, by, mode),
+      boxCancel: () => this.boxCancel(),
+      setKind: (kind) => this.store.dispatch({ type: "setWorkspaceKind", kind: kind === "node" ? "nodes" : "elements" }),
+      undoSelection: () => this.store.dispatch({ type: "undoSelection" }),
+      redoSelection: () => this.store.dispatch({ type: "redoSelection" }),
       fit: () => {
         const s = this.store.get();
         // On the geometry phase (or with no mesh), F fits the geometry; else the frame effect
@@ -497,16 +535,22 @@ export class Viewport {
       },
     });
     const onPointerMove = (ev: PointerEvent) => {
-      if (ev.buttons !== 0 || this.gizmoInput?.dragging || this.sliding) return;
+      if (ev.buttons !== 0 || this.gizmoInput?.dragging || this.sliding) {
+        this.clearHoverTarget();
+        return;
+      }
       const top = typeof document === "undefined" ? element : document.elementFromPoint(ev.clientX, ev.clientY);
       if (top !== null && top !== element) {
         if (this.store.get().hover !== null) this.store.dispatch({ type: "hover", at: null });
+        this.clearHoverTarget();
         return;
       }
       this.hoverAt(ev.clientX, ev.clientY);
+      this.scheduleHoverTarget(ev.clientX, ev.clientY);
     };
     const onPointerLeave = () => {
       if (this.store.get().hover !== null) this.store.dispatch({ type: "hover", at: null });
+      this.clearHoverTarget();
     };
     element.addEventListener("pointermove", onPointerMove);
     element.addEventListener("pointerleave", onPointerLeave);
@@ -541,14 +585,264 @@ export class Viewport {
     this.store.dispatch({ type: "hover", at: pick });
   }
 
-  /** A click at a client point: select (or toggle in the selection when `add` is true) what it picks; on a plain miss, clear the selection. */
-  private selectAt(x: number, y: number, add = false): void {
-    const pick = this.pickAt(x, y);
-    if (add) {
-      if (pick) this.store.dispatch({ type: "selectAdd", pick });
+  /**
+   * A click at a client point (ADR 0138 D6), on the active kind: replace selects
+   * what it picks, add adds it, remove takes it out. A plain click on empty
+   * space clears that kind.
+   */
+  private selectAt(x: number, y: number, mode: SelectMode = "replace"): void {
+    const s = this.store.get();
+    if (s.selection.active === "node") {
+      const tag = this.nodeAt(x, y);
+      if (tag !== null) this.store.dispatch({ type: "selectNodes", tags: [tag], mode });
+      else if (mode === "replace") this.store.dispatch({ type: "clearSelection", kind: "node" });
       return;
     }
-    this.store.dispatch(pick ? { type: "select", pick } : { type: "clearSelection" });
+    const pick = this.pickAt(x, y);
+    if (!pick) {
+      if (mode === "replace") this.store.dispatch({ type: "clearSelection", kind: "element" });
+      return;
+    }
+    if (mode === "replace") return this.store.dispatch({ type: "select", pick });
+    const on = selectedElementsOf(s).includes(pick.decl);
+    if (mode === "add" && !on) this.store.dispatch({ type: "selectAdd", pick });
+    else if (mode === "remove" && on) this.store.dispatch({ type: "selectDecls", decls: [pick.decl], remove: true });
+  }
+
+  /**
+   * What the pickers draw: the drawn faces, frame faces, lines and (with
+   * `nodes`) nodes, at their drawn positions. Where two lines coincide the one
+   * drawn last shows, so the OpenSees-only elements go last: they would be
+   * unreachable behind a cell drawn on the same nodes (as `hitElement` chose).
+   */
+  private pickSource(s: State, withNodes = s.selection.active === "node"): PickSource | null {
+    const info = s.mesh, drawn = this.drawn;
+    if (!info || !drawn) return null;
+    const triElement = this.blobs.i32(info.triElement), lineElement = this.blobs.i32(info.lineElement);
+    const faces = this.faces && this.faces.visible
+      ? { positions: this.faces.geometry.getAttribute("position") as THREE.BufferAttribute, element: Int32Array.from(drawn.triMap, (t) => triElement[t]!) }
+      : null;
+    const fe = info.frameExtrusion;
+    const frameFaces = this.frameFaces && this.frameFaces.visible && this.frameTriMap && fe
+      ? (() => {
+          const fEl = this.blobs.i32(fe.triElement);
+          return { positions: this.frameFaces!.geometry.getAttribute("position") as THREE.BufferAttribute, element: Int32Array.from(this.frameTriMap!, (t) => fEl[t]!) };
+        })()
+      : null;
+    const pos = drawnPositions(this.full, info, this.blobs);
+    const lineMap = this.drawnLineMap ?? drawn.lineMap;
+    const linePos = s.visibility.showOffsets && pos.clearLine ? pos.clearLine : pos.line;
+    let lines: PickSource["lines"] = null;
+    if (this.lines && this.lines.visible && lineMap.length) {
+      const opsOnly = (l: number) => info.elements[lineElement[l]!]!.startsWith("opensees/element/");
+      const order = Int32Array.from([...lineMap.filter((l) => !opsOnly(l)), ...lineMap.filter(opsOnly)]);
+      lines = { positions: gatherInto(linePos, order, 6), element: Int32Array.from(order, (l) => lineElement[l]!) };
+    }
+    let nodes: PickSource["nodes"] = null;
+    if (withNodes) {
+      const vn = { line: this.blobs.get(info.vertexNodes.line) as Float64Array, tri: this.blobs.get(info.vertexNodes.tri) as Float64Array };
+      const nv = uniqueNodeVertices(vn.line, vn.tri, drawn.lineMap, drawn.triMap);
+      const tags = new Float64Array(nv.line.length + nv.tri.length);
+      nv.line.forEach((o, i) => (tags[i] = vn.line[o / 3]!));
+      nv.tri.forEach((o, i) => (tags[nv.line.length + i] = vn.tri[o / 3]!));
+      nodes = { positions: nodePositions(nv, pos.line, pos.tri), tags };
+    }
+    return { faces, frameFaces, lines, nodes, elements: info.elements.length, planes: this.clip.planes };
+  }
+
+  /** ADR 0138 D7: the box from the press to the pointer, drawn over the canvas with the count it would take. */
+  boxAt(ax: number, ay: number, bx: number, by: number, mode: SelectMode): number[] | null {
+    const s = this.store.get();
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (!this.boxPicker) {
+      const src = this.pickSource(s);
+      if (!src) return null;
+      this.clearHoverTarget();
+      this.boxPicker = new BoxPicker(this.renderer, this.camera, s.selection.active, src, rect.width, rect.height, s.selection.through);
+    }
+    if (s.selection.lasso) {
+      const px = bx - rect.left, py = by - rect.top;
+      if (this.lassoPath.length === 0) this.lassoPath.push(ax - rect.left, ay - rect.top);
+      const n = this.lassoPath.length;
+      if (Math.hypot(px - this.lassoPath[n - 2]!, py - this.lassoPath[n - 1]!) >= 2) this.lassoPath.push(px, py);
+      const path = Float32Array.from(this.lassoPath);
+      const { found, crossing } = this.boxPicker.queryLasso(path);
+      this.showLasso(rect, path, regionLabel(found.length, s.selection.active, mode, crossing, s.selection.through), crossing);
+      return found;
+    }
+    const box = boxOf(ax - rect.left, ay - rect.top, bx - rect.left, by - rect.top);
+    const found = this.boxPicker.query(box);
+    this.showBox(rect, box, regionLabel(found.length, s.selection.active, mode, box.crossing, s.selection.through));
+    return found;
+  }
+
+  /** ADR 0138 D7: the box released: the active kind takes what it holds (replace, add or remove). */
+  boxEnd(ax: number, ay: number, bx: number, by: number, mode: SelectMode): void {
+    const found = this.boxAt(ax, ay, bx, by, mode);
+    const s = this.store.get();
+    this.boxCancel();
+    if (found === null || !s.mesh) return;
+    if (s.selection.active === "node") {
+      this.store.dispatch({ type: "selectNodes", tags: found, mode });
+      return;
+    }
+    const decls = found.map((e) => s.mesh!.elements[e]!);
+    if (mode === "replace" && decls.length === 0) this.store.dispatch({ type: "clearSelection", kind: "element" });
+    else if (mode === "remove") this.store.dispatch({ type: "selectDecls", decls, remove: true });
+    else this.store.dispatch({ type: "selectDecls", decls, add: mode === "add" });
+  }
+
+  /** The box or lasso dropped: its overlay, its path and its ID image go. */
+  boxCancel(): void {
+    this.boxPicker?.dispose();
+    this.boxPicker = null;
+    this.boxEl?.remove();
+    this.boxEl = null;
+    this.lassoPath = [];
+    this.lassoEl?.remove();
+    this.lassoEl = null;
+    this.lassoLabel?.remove();
+    this.lassoLabel = null;
+  }
+
+  /** ADR 0138 D7: the lasso drawn so far, closed back to the press, with the count it would take by the press. */
+  private showLasso(rect: DOMRect, path: Float32Array, label: string, crossing: boolean): void {
+    if (!this.lassoEl) {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "lasso-select");
+      svg.append(document.createElementNS("http://www.w3.org/2000/svg", "polygon"));
+      document.body.append(svg);
+      this.lassoEl = svg;
+      this.lassoLabel = document.createElement("span");
+      this.lassoLabel.className = "lasso-count";
+      document.body.append(this.lassoLabel);
+    }
+    const svg = this.lassoEl;
+    svg.dataset["crossing"] = String(crossing);
+    svg.style.left = `${rect.left}px`;
+    svg.style.top = `${rect.top}px`;
+    svg.setAttribute("width", String(rect.width));
+    svg.setAttribute("height", String(rect.height));
+    const points: string[] = [];
+    for (let i = 0; i < path.length; i += 2) points.push(`${path[i]},${path[i + 1]}`);
+    svg.firstElementChild!.setAttribute("points", points.join(" "));
+    const tag = this.lassoLabel!;
+    tag.textContent = label;
+    tag.style.left = `${rect.left + path[0]!}px`;
+    tag.style.top = `${rect.top + path[1]! - 22}px`;
+  }
+
+  private showBox(rect: DOMRect, box: PickBox, label: string): void {
+    if (!this.boxEl) {
+      this.boxEl = document.createElement("div");
+      this.boxEl.className = "box-select";
+      this.boxEl.append(document.createElement("span"));
+      document.body.append(this.boxEl);
+    }
+    const el = this.boxEl;
+    el.dataset["crossing"] = String(box.crossing);
+    el.style.left = `${rect.left + box.x0}px`;
+    el.style.top = `${rect.top + box.y0}px`;
+    el.style.width = `${box.x1 - box.x0}px`;
+    el.style.height = `${box.y1 - box.y0}px`;
+    (el.firstChild as HTMLElement).textContent = label;
+  }
+
+  /** ADR 0138 D6: the target under a client point is marked and named, at most once a frame. */
+  private scheduleHoverTarget(x: number, y: number): void {
+    const first = this.hoverPending === null;
+    this.hoverPending = { x, y };
+    if (!first) return;
+    requestAnimationFrame(() => {
+      const p = this.hoverPending;
+      this.hoverPending = null;
+      if (p) this.hoverTarget(p.x, p.y);
+    });
+  }
+
+  private hoverTarget(x: number, y: number): void {
+    const s = this.store.get();
+    const info = s.mesh;
+    if (!info || !this.drawn || this.boxPicker) return this.clearHoverTarget();
+    let key: string | null = null, label = "";
+    let mark: () => THREE.Object3D[] = () => [];
+    const pos = drawnPositions(this.full, info, this.blobs);
+    if (s.selection.active === "node") {
+      const tag = this.nodeAt(x, y);
+      if (tag !== null) {
+        key = `n${tag}`;
+        label = `node ${tag}`;
+        mark = () => {
+          const vn = { line: this.blobs.get(info.vertexNodes.line) as Float64Array, tri: this.blobs.get(info.vertexNodes.tri) as Float64Array };
+          const p = nodeVertexPositions([tag], vn, this.drawn!, pos);
+          const t = themeTokens(this.activeTheme);
+          return p.length ? [makeNodePoints(p, Math.max(14, 2 * (s.nodes.size ?? NODE_SIZE_FALLBACK) + 2), toHexNumber(t.bg0), HALO_COLOUR)] : [];
+        };
+      }
+    } else {
+      const hit = this.hitAt(x, y);
+      if (hit) {
+        const decl = info.elements[hit.element]!;
+        const d = s.decls[decl];
+        key = `e${hit.element}`;
+        label = d ? `${d.name}${d.type ? ` · ${d.type}` : ""}` : decl;
+        mark = () => {
+          const prims = this.indexOf(info).prims.get(hit.element);
+          if (!prims) return [];
+          const out: THREE.Object3D[] = [];
+          const linePos = s.visibility.showOffsets && pos.clearLine ? pos.clearLine : pos.line;
+          if (prims.lines.length) {
+            const segs = new Float32Array(6 * prims.lines.length);
+            prims.lines.forEach((l, k) => segs.set(linePos.subarray(6 * l, 6 * l + 6), 6 * k));
+            out.push(this.makeLines(segs, null, 5, HALO_COLOUR));
+          }
+          if (prims.tris.length) {
+            const tri = new Float32Array(9 * prims.tris.length);
+            prims.tris.forEach((t, k) => tri.set(pos.tri.subarray(9 * t, 9 * t + 9), 9 * k));
+            const g = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(tri, 3));
+            out.push(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: HALO_COLOUR, transparent: true, opacity: 0.22, side: THREE.DoubleSide })));
+          }
+          return out;
+        };
+      }
+    }
+    this.showHoverTag(x, y, label);
+    if (key === this.hoverKey) return;
+    this.hoverKey = key;
+    this.clear(this.hoverGroup);
+    for (const o of mark()) {
+      o.renderOrder = 12;
+      const m = (o as THREE.Mesh).material as THREE.Material | undefined;
+      if (m) m.depthTest = false;
+      this.hoverGroup.add(o);
+    }
+    this.requestRender();
+  }
+
+  private showHoverTag(x: number, y: number, label: string): void {
+    if (!label) {
+      this.hoverTag?.remove();
+      this.hoverTag = null;
+      return;
+    }
+    if (!this.hoverTag) {
+      this.hoverTag = document.createElement("div");
+      this.hoverTag.className = "hover-tag";
+      document.body.append(this.hoverTag);
+    }
+    this.hoverTag.textContent = label;
+    this.hoverTag.style.left = `${x + 14}px`;
+    this.hoverTag.style.top = `${y + 14}px`;
+  }
+
+  /** No target under the pointer: the mark and its name go. */
+  private clearHoverTarget(): void {
+    this.hoverPending = null;
+    this.showHoverTag(0, 0, "");
+    if (this.hoverKey === null) return;
+    this.hoverKey = null;
+    this.clear(this.hoverGroup);
+    this.requestRender();
   }
 
   /** Release the listeners, the observer, the subscription and the GPU objects. */
@@ -557,6 +851,10 @@ export class Viewport {
     this.observer.disconnect();
     this.hoverCleanup?.();
     this.hoverCleanup = null;
+    this.boxCancel();
+    this.clearHoverTarget();
+    this.clickPicker?.dispose();
+    this.clickPicker = null;
     this.nav.dispose();
     this.gizmoInput.dispose();
     this.gizmos.dispose();
@@ -568,6 +866,7 @@ export class Viewport {
     this.principal.dispose();
     this.cracks.dispose();
     this.springs.dispose();
+    this.hinges.dispose();
     this.supports.dispose();
     this.entities.dispose();
     this.particles.dispose();
@@ -602,6 +901,7 @@ export class Viewport {
         this.principal.setClippingPlanes(this.clip.planes);
         this.cracks.setClippingPlanes(this.clip.planes);
         this.springs.setClippingPlanes(this.clip.planes);
+        this.hinges.setClippingPlanes(this.clip.planes);
         this.supports.setClippingPlanes(this.clip.planes);
         this.requestRender();
       }
@@ -815,7 +1115,8 @@ export class Viewport {
     const principal = this.principal.sync(s, this.blobs, this.full, this.stepSource());
     const cracks = this.cracks.sync(s, this.blobs, this.full, this.stepSource());
     const springs = this.springs.sync(s, this.blobs, this.full, this.stepSource());
-    if (this.reactions.sync(s, this.blobs, this.full, this.stepSource()) || loads || supports || vectors || principal || cracks || springs) {
+    const hinges = this.hinges.sync(s, this.blobs, this.full, this.stepSource());
+    if (this.reactions.sync(s, this.blobs, this.full, this.stepSource()) || loads || supports || vectors || principal || cracks || springs || hinges) {
       this.requestRender();
     }
   }
@@ -885,6 +1186,7 @@ export class Viewport {
         drawnLines,
         this.edges && this.edgeMap ? { object: this.edges, map: this.edgeMap } : null,
       );
+      this.moveShellSlab();
       if (this.frameFaces && this.frameTriMap && next.frameTri) {
         const a = this.frameFaces.geometry.getAttribute("position") as THREE.BufferAttribute;
         gatherInto(next.frameTri, this.frameTriMap, 9, a.array as Float32Array);
@@ -921,9 +1223,10 @@ export class Viewport {
       this.setMarkers(info);
       if (this.edges) this.edges.visible = edgesShown(s.visibility.edges, next, s.visibility.opacity);
       if (this.frameEdges) this.frameEdges.visible = edgesShown(s.visibility.edges, next, s.visibility.opacity);
+      if (this.shellSlabEdges) this.shellSlabEdges.visible = edgesShown(s.visibility.edges, next, s.visibility.opacity);
       if (this.ghost) applyGhostVisibility(this.ghost, s.visibility.edges, next, s.visibility.opacity);
       // The selection outline follows the moved vertices (no pulse: the selection did not change).
-      if (selectedElementsOf(s).length) this.setHighlight(s, false);
+      if (selectedElementsOf(s).length || s.selection.nodes.length) this.setHighlight(s, false);
       changed = true;
     }
     const ghost = this.ghostWanted(s) && s.phase.at?.kind !== "geometry";
@@ -932,6 +1235,77 @@ export class Viewport {
       changed = true;
     }
     if (changed) this.requestRender();
+  }
+
+  /**
+   * The thickness slab of the drawn shell and membrane faces, from the faces
+   * as drawn (deformed while the deformed shape shows). Its colours are the
+   * faces' own, copied corner by corner, so a contour, a group or a role
+   * colouring reads the same on the slab. The mid-surface faces stay drawn
+   * inside it, where picking and the selection outline keep reading them.
+   */
+  private buildShellSlab(info: MeshInfo, drawn: Drawn, edgeColour: number): void {
+    const fg = this.faces!.geometry;
+    const pos = fg.getAttribute("position").array as Float32Array;
+    const vn = this.blobs.get(info.vertexNodes.tri) as Float64Array;
+    // The outline edges drawn on the faces, by their node tags: the slab draws them on its top and bottom faces.
+    const edgeNodes = this.blobs.get(info.vertexNodes.edge) as Float64Array;
+    const edgeMap = this.edgeMap ?? new Int32Array(0);
+    const outlineTags = new Float64Array(2 * edgeMap.length);
+    edgeMap.forEach((e, i) => {
+      outlineTags[2 * i] = edgeNodes[2 * e]!;
+      outlineTags[2 * i + 1] = edgeNodes[2 * e + 1]!;
+    });
+    const thick = this.blobs.f32(info.shellThickness!.tri);
+    const cornerTags = new Float64Array(3 * drawn.triMap.length);
+    const drawnThick = new Float32Array(drawn.triMap.length);
+    drawn.triMap.forEach((t, d) => {
+      drawnThick[d] = thick[t]!;
+      for (let k = 0; k < 3; k++) cornerTags[3 * d + k] = vn[3 * t + k]!;
+    });
+    const topo = slabTopology(pos, cornerTags, drawnThick, outlineTags);
+    if (!topo) return;
+    this.slabTopo = topo;
+    const g = new THREE.BufferGeometry();
+    const normals = cornerNormals(topo, pos);
+    const slab = slabPositions(topo, pos, undefined, normals);
+    g.setAttribute("position", new THREE.BufferAttribute(slab, 3));
+    const uv = fg.getAttribute("uv");
+    const colour = fg.getAttribute("color");
+    if (uv) g.setAttribute("uv", new THREE.BufferAttribute(slabAttribute(topo, uv.array as Float32Array, 2), 2));
+    if (colour) g.setAttribute("color", new THREE.BufferAttribute(slabAttribute(topo, colour.array as Float32Array, 3), 3));
+    g.computeVertexNormals();
+    const fm = this.faces!.material as THREE.MeshStandardMaterial;
+    // No polygon offset: the mid-surface faces (offset back) never show through a face of the slab.
+    const m = new THREE.MeshStandardMaterial({ vertexColors: fm.vertexColors, map: fm.map, side: THREE.DoubleSide, flatShading: true, roughness: 0.75, metalness: 0.0 });
+    this.shellSlab = new THREE.Mesh(g, m);
+    this.content.add(this.shellSlab);
+    if (topo.lineSrc.length) {
+      const eg = new THREE.BufferGeometry();
+      eg.setAttribute("position", new THREE.BufferAttribute(slabLinePositions(topo, pos, undefined, normals), 3));
+      const em = new THREE.LineBasicMaterial({ color: edgeColour, transparent: true, opacity: this.activeTheme === "light" ? 0.72 : 0.45 });
+      this.shellSlabEdges = new THREE.LineSegments(eg, em);
+      this.content.add(this.shellSlabEdges);
+    }
+  }
+
+  /** Move the slab and its rims with the drawn faces (after writePositions moved them in place). */
+  private moveShellSlab(): void {
+    if (!this.shellSlab || !this.slabTopo || !this.faces) return;
+    const pos = this.faces.geometry.getAttribute("position").array as Float32Array;
+    const a = this.shellSlab.geometry.getAttribute("position") as THREE.BufferAttribute;
+    const normals = cornerNormals(this.slabTopo, pos);
+    slabPositions(this.slabTopo, pos, a.array as Float32Array, normals);
+    a.needsUpdate = true;
+    this.shellSlab.geometry.computeVertexNormals();
+    this.shellSlab.geometry.computeBoundingBox();
+    this.shellSlab.geometry.computeBoundingSphere();
+    if (this.shellSlabEdges) {
+      const e = this.shellSlabEdges.geometry.getAttribute("position") as THREE.BufferAttribute;
+      slabLinePositions(this.slabTopo, pos, e.array as Float32Array, normals);
+      e.needsUpdate = true;
+      this.shellSlabEdges.geometry.computeBoundingSphere();
+    }
   }
 
   /** The markers of drawn nodes with no displacement at the step shown (none when undeformed). */
@@ -1027,6 +1401,7 @@ export class Viewport {
     if (!c || c.key === this.contourApplied) return;
     // VF-a: the surfaces take the ramp coordinates and sample the colormap per fragment.
     if (this.faces) this.setRamp(this.faces, c.triU, c);
+    if (this.shellSlab && this.slabTopo) this.setRamp(this.shellSlab, slabAttribute(this.slabTopo, c.triU, 1), c);
     if (this.frameFaces && this.frameTriMap) this.setRamp(this.frameFaces, this.frameTriContourU(info, this.drawn.lineMap, c.lineU, this.frameTriMap), c);
     if (this.lines) {
       // LineSegmentsGeometry keeps the colours as one interleaved buffer, 6 floats per segment (start rgb, end rgb).
@@ -1223,6 +1598,7 @@ export class Viewport {
   }
 
   private setMesh(info: MeshInfo | null): void {
+    this.clearHoverTarget();
     this.clear(this.content);
     this.clear(this.highlight);
     this.lineMaterials = [];
@@ -1235,6 +1611,9 @@ export class Viewport {
     this.frameEdges = null;
     this.frameTriMap = null;
     this.frameEdgeMap = null;
+    this.shellSlab = null;
+    this.shellSlabEdges = null;
+    this.slabTopo = null;
     this.offsetLines = null;
     this.offsetLineMap = null;
     this.offsetJoints = null;
@@ -1269,6 +1648,9 @@ export class Viewport {
     this.frameEdges = null;
     this.frameTriMap = null;
     this.frameEdgeMap = null;
+    this.shellSlab = null;
+    this.shellSlabEdges = null;
+    this.slabTopo = null;
     this.offsetLines = null;
     this.offsetLineMap = null;
     this.offsetJoints = null;
@@ -1330,6 +1712,8 @@ export class Viewport {
         this.content.add(this.edges);
       }
     }
+
+    if (s.visibility.extrudeFrames && info.shellThickness && this.faces) this.buildShellSlab(info, drawn, source.edge);
 
     const fe = info.frameExtrusion;
     const visibleSegSet = new Set<number>(drawn.lineMap);
@@ -1465,11 +1849,13 @@ export class Viewport {
     }
     if (this.edges) this.edges.visible = edgesShown(s.visibility.edges, this.full, s.visibility.opacity);
     if (this.frameEdges) this.frameEdges.visible = edgesShown(s.visibility.edges, this.full, s.visibility.opacity);
+    if (this.shellSlabEdges) this.shellSlabEdges.visible = edgesShown(s.visibility.edges, this.full, s.visibility.opacity);
     if (this.ghost) applyGhostVisibility(this.ghost, s.visibility.edges, this.full, s.visibility.opacity);
-    if (this.faces) {
+    for (const mesh of [this.faces, this.shellSlab]) {
+      if (!mesh) continue;
       const opacity = s.visibility.opacity;
-      this.faces.visible = opacity > 0;
-      const m = this.faces.material as THREE.MeshStandardMaterial;
+      mesh.visible = opacity > 0;
+      const m = mesh.material as THREE.MeshStandardMaterial;
       m.transparent = opacity < 1;
       m.opacity = opacity;
       m.depthWrite = opacity >= 1;
@@ -1493,12 +1879,14 @@ export class Viewport {
     const k = on ? DIM : 1;
     if (this.faces) (this.faces.material as THREE.MeshStandardMaterial).color.setScalar(k);
     if (this.frameFaces) (this.frameFaces.material as THREE.MeshStandardMaterial).color.setScalar(k);
+    if (this.shellSlab) (this.shellSlab.material as THREE.MeshStandardMaterial).color.setScalar(k);
     if (this.lines) (this.lines.material as LineMaterial).color.setScalar(k);
     if (this.offsetLines) (this.offsetLines.material as LineMaterial).color.setScalar(k);
     if (this.offsetJoints) (this.offsetJoints.material as THREE.PointsMaterial).color.setScalar(k);
     const restOpacity = this.activeTheme === "light" ? 0.72 : 0.45;
     if (this.edges) (this.edges.material as THREE.LineBasicMaterial).opacity = on ? 0.2 : restOpacity;
     if (this.frameEdges) (this.frameEdges.material as THREE.LineBasicMaterial).opacity = on ? 0.2 : restOpacity;
+    if (this.shellSlabEdges) (this.shellSlabEdges.material as THREE.LineBasicMaterial).opacity = on ? 0.2 : restOpacity;
     this.caps.setDim(k);
   }
 
@@ -1585,35 +1973,86 @@ export class Viewport {
     this.lineMaterials = this.lineMaterials.filter((m) => this.lines?.material === m || this.offsetLines?.material === m);
     const info = s.mesh;
     const selected = selectedElementsOf(s);
-    this.applyDim(selected.length > 0);
-    if (!info || selected.length === 0) {
+    const nodes = s.selection.nodes;
+    this.applyDim(selected.length > 0 || nodes.length > 0);
+    if (!info || !this.drawn || (selected.length === 0 && nodes.length === 0)) {
       this.halo.release();
       return this.requestRender();
     }
+    // ADR 0138 D8: an index over what is drawn. The fill shares the faces' position buffer, so it follows the deformed shape.
     const idx = this.indexOf(info);
-    const prims = selected.flatMap((path) => {
+    const mask = new Uint8Array(info.elements.length);
+    for (const path of selected) {
       const e = idx.byPath.get(path);
-      const p = e === undefined ? undefined : idx.prims.get(e);
-      return p ? [p] : [];
-    });
-    // V4d: the outline follows the drawn (possibly deformed) positions.
-    for (const o of selectionOutline(this.full, info, this.blobs, prims, (pos, width) => this.makeLines(pos, null, width, SELECTION_COLOUR), s.visibility.showOffsets)) this.highlight.add(o);
+      if (e !== undefined) mask[e] = 1;
+    }
+    const prims = selectedPrims(this.drawn, this.blobs.i32(info.lineElement), this.blobs.i32(info.triElement), mask);
+    const pos = drawnPositions(this.full, info, this.blobs);
+    const linePos = s.visibility.showOffsets && pos.clearLine ? pos.clearLine : pos.line;
+    const segs = new Float32Array(6 * prims.segments.length);
+    prims.segments.forEach((seg, k) => segs.set(linePos.subarray(6 * seg, 6 * seg + 6), 6 * k));
+    const vertexNodes = { line: this.blobs.get(info.vertexNodes.line) as Float64Array, tri: this.blobs.get(info.vertexNodes.tri) as Float64Array };
+    const faces = this.faces ? (this.faces.geometry.getAttribute("position") as THREE.BufferAttribute) : null;
+    const nodePos = nodes.length ? nodeVertexPositions(nodes, vertexNodes, this.drawn, pos) : new Float32Array(0);
+    const outline = this.faces ? elementOutlines(this.drawn.triMap, this.blobs.i32(info.triElement), mask, vertexNodes.tri, faces!.array as Float32Array) : new Float32Array(0);
+    const rim = toHexNumber(themeTokens(this.activeTheme).bg0);
+    // Twice a marker, so a selected node reads at a glance among the markers.
+    const size = Math.max(14, 2 * (s.nodes.size ?? NODE_SIZE_FALLBACK) + 2);
+    const objects = highlightObjects(
+      faces,
+      prims.triIndex,
+      segs,
+      outline,
+      nodePos,
+      (p, width) => this.makeLines(p, null, width, SELECTION_COLOUR),
+      (p) => makeNodePoints(p, size, SELECTION_COLOUR, rim),
+      s.selection.active !== "element",
+    );
+    for (const o of objects) this.highlight.add(o);
     if (pulse) this.halo.pulse();
     this.requestRender();
   }
 
   /** The element under a client-space point, or null. Lines win over faces. */
   pickAt(clientX: number, clientY: number): Pick | null {
+    const hit = this.hitAt(clientX, clientY);
+    if (!hit) return null;
+    const decl = this.store.get().mesh!.elements[hit.element];
+    if (decl === undefined) throw new Error(`viewport: element index ${hit.element} is not in the mesh`);
+    return this.pickOf(decl, [hit.point.x, hit.point.y, hit.point.z]);
+  }
+
+  /**
+   * The element a click at a client point takes (ADR 0138 D5): read from the
+   * element ID image of what is drawn, a line within CLICK_LINE_PX winning
+   * over the face under the cursor; with the point moved to the centre of the
+   * device pixel the image sampled. Null on nothing.
+   */
+  private idAt(clientX: number, clientY: number): { element: number; x: number; y: number } | null {
+    const s = this.store.get(), info = s.mesh;
+    if (!info || !this.drawn) return null;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.clickPicker ??= new ClickPicker(this.renderer);
+    // What the image holds is rebuilt when any of these is replaced; deformation replaces `full`.
+    const key = [info, this.drawn, this.full, this.drawnLineMap, s.visibility.showOffsets, this.faces, this.faces?.visible, this.frameFaces, this.frameFaces?.visible, this.lines, this.lines?.visible];
+    const at = this.clickPicker.elementAt(this.camera, key, () => this.pickSource(s, false), clientX - rect.left, clientY - rect.top, rect.width);
+    return at && { element: at.element, x: at.x + rect.left, y: at.y + rect.top };
+  }
+
+  /** The drawn primitive under a client-space point: the element from the ID image (`idAt`), where the ray meets it (`hitElement`); or null. */
+  private hitAt(clientX: number, clientY: number): Hit | null {
     const info = this.store.get().mesh;
     const drawn = this.drawn;
     if (!info || !drawn) return null;
+    const at = this.idAt(clientX, clientY);
+    if (!at) return null;
     const lineElement = this.blobs.i32(info.lineElement), triElement = this.blobs.i32(info.triElement);
     const drawnForPick = { lineMap: this.drawnLineMap ?? drawn.lineMap, triMap: drawn.triMap };
     const frameTriElement = info.frameExtrusion ? this.blobs.i32(info.frameExtrusion.triElement) : null;
-    this.aim(clientX, clientY);
+    this.aim(at.x, at.y);
     // The objects hold the drawn positions (deformed when the deformed shape shows, V4d).
     // V4e1: a hit the section planes cut away is a miss (C-PICK).
-    const hit = hitElement(
+    return hitElement(
       this.raycaster,
       this.lines,
       this.faces,
@@ -1626,11 +2065,25 @@ export class Viewport {
       this.frameFaces,
       this.frameTriMap,
       frameTriElement,
+      at.element,
     );
-    if (!hit) return null;
-    const decl = info.elements[hit.element];
-    if (decl === undefined) throw new Error(`viewport: element index ${hit.element} is not in the mesh`);
-    return this.pickOf(decl, [hit.point.x, hit.point.y, hit.point.z]);
+  }
+
+  /**
+   * The node a click at a client-space point picks (ADR 0138 D2): the vertex
+   * of the hit primitive nearest the hit, where it is drawn. A frame face
+   * answers through its segment. Null on a miss.
+   */
+  nodeAt(clientX: number, clientY: number): number | null {
+    const info = this.store.get().mesh;
+    const hit = this.hitAt(clientX, clientY);
+    if (!info || !hit) return null;
+    const prim =
+      hit.prim.kind === "frame"
+        ? { kind: "line" as const, index: this.blobs.i32(info.frameExtrusion!.triSegments)[hit.prim.index]! }
+        : { kind: hit.prim.kind, index: hit.prim.index };
+    const vertexNodes = { line: this.blobs.get(info.vertexNodes.line) as Float64Array, tri: this.blobs.get(info.vertexNodes.tri) as Float64Array };
+    return nearestNodeOf(prim, [hit.point.x, hit.point.y, hit.point.z], vertexNodes, drawnPositions(this.full, info, this.blobs));
   }
 
   /**

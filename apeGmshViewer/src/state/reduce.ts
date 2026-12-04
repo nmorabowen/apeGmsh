@@ -28,6 +28,7 @@ import { reduceUser } from "./reduce/user.ts";
 import { reduceVariants } from "./reduce/variants.ts";
 import { reduceWindows } from "./reduce/windows.ts";
 import { reduceWorkspace, workspaceForAnotherModel } from "./reduce/workspace.ts";
+import { savedSets, setTargets } from "./workspace.ts";
 import { elementsOfDecl, selectedElementsOf } from "./search.ts";
 import {
   combinationFieldsOf,
@@ -46,13 +47,14 @@ import {
 } from "./selectors.ts";
 import { initialSearch, initialSpotlight } from "./spotlight.ts";
 import { THEME_MODES } from "../theme/tokens.ts";
-import type { ArtifactInfo, ArtifactKind, ContourState, DeclPath, Event, MeshInfo, PhaseKey, State, UnitSystemId } from "./types.ts";
+import { SET_KINDS, TARGET_KINDS } from "./types.ts";
+import type { ArtifactInfo, ArtifactKind, ContourState, DeclPath, Event, MeshInfo, PhaseKey, Pick, State, UnitSystemId } from "./types.ts";
 import { UNIT_SYSTEM_IDS } from "./units.ts";
 
 export { canonicalPose, initialCamera, ROLL_TOLERANCE } from "./reduce/camera.ts";
 export { emptyRecord, initialContour, initialDeform, initialLineDiagram, initialState } from "./reduce/initial.ts";
 export { initialOffers, MAX_OFFERS } from "./reduce/offers.ts";
-export { initialCracks, initialLoads, initialPrincipal, initialReactions, initialSprings, initialSupports, initialVectors } from "./reduce/overlays.ts";
+export { initialCracks, initialHinges, initialLoads, initialPrincipal, initialReactions, initialSprings, initialSupports, initialVectors } from "./reduce/overlays.ts";
 export { NO_USER_FILE, userEventOf, userInfoOf, userPathOf, userReadable } from "./reduce/user.ts";
 export { initialVariants } from "./reduce/variants.ts";
 export { initialWorkspace } from "./reduce/workspace.ts";
@@ -89,7 +91,61 @@ function syncContourUnits(c: ContourState, declaredUnits: UnitSystemId | null, k
   return { ...c, declaredUnits: null };
 }
 
-const NO_SELECTION: State["selection"] = { decls: [], picks: [] };
+/** The element kind emptied; the active kind and the node kind stay (ADR 0138 D2). */
+const noElements = (sel: State["selection"]): State["selection"] => ({ ...sel, decls: [], picks: [] });
+
+/** A node tag as a selection holds it: a non-negative integer (a FEM id). */
+function nodeTag(t: unknown, where: string): number {
+  if (typeof t !== "number" || !Number.isInteger(t) || t < 0) throw new RangeError(`${where}: ${JSON.stringify(t)} is not a node tag`);
+  return t;
+}
+
+/**
+ * The node kind's tags after one edit, in pick order (ADR 0138 D2, D9). One
+ * pass over each list, through a set, so an edit costs what its lists hold.
+ */
+export function editNodes(now: readonly number[], tags: readonly number[], mode: "replace" | "add" | "toggle" | "remove"): number[] {
+  for (const t of tags) nodeTag(t, "selectNodes");
+  if (mode === "replace") return [...new Set(tags)];
+  if (mode === "remove") {
+    const drop = new Set(tags);
+    return now.filter((t) => !drop.has(t));
+  }
+  const have = new Set(now);
+  if (mode === "add") return [...now, ...[...new Set(tags)].filter((t) => !have.has(t))];
+  const flip = new Set(tags);
+  return [...now.filter((t) => !flip.has(t)), ...[...flip].filter((t) => !have.has(t))];
+}
+
+/**
+ * The element kind without the elements of `decls` (ADR 0138 D6). A selected
+ * group, label or material that holds one of them gives way to its other
+ * elements, so taking one element out of a selected group works. One pass over
+ * the selection and the groups it names.
+ */
+function withoutElements(s: State, decls: readonly DeclPath[]): State["selection"] {
+  const out = new Set<DeclPath>();
+  for (const d of decls) for (const m of elementsOfDecl(s, d)) out.add(m);
+  const sel = s.selection;
+  const have = new Set(sel.decls);
+  const next: DeclPath[] = [], picks: Pick[] = [];
+  sel.decls.forEach((d, i) => {
+    if (out.has(d)) return;
+    const members = s.decls[d]?.kind === "element" ? null : elementsOfDecl(s, d);
+    if (members === null || !members.some((m) => out.has(m))) {
+      next.push(d);
+      picks.push(sel.picks[i]!);
+      return;
+    }
+    for (const m of members) {
+      if (out.has(m) || have.has(m)) continue;
+      have.add(m);
+      next.push(m);
+      picks.push({ decl: m, at: null, nodes: null });
+    }
+  });
+  return { ...sel, decls: next, picks };
+}
 
 function opened(path: string): ArtifactInfo {
   return {
@@ -233,8 +289,40 @@ function withLineDiagramPick(s: State, preserveNotice = false): State {
 }
 
 export function reduce(s: State, e: Event): State {
-  const next = reduceEvent(s, e);
-  return withPickFrame(s, e, e.type === "setContourField" ? withoutCompareUser(next) : next);
+  let next = reduceEvent(s, e);
+  if (SELECTION_EDITS.has(e.type)) next = withSelectionStep(s, next);
+  return e.type === "setContourField" ? withoutCompareUser(next) : next;
+}
+
+/** ADR 0138 D6: the events that edit a selection, each one step of its undo. */
+const SELECTION_EDITS: ReadonlySet<Event["type"]> = new Set(["select", "selectAdd", "selectDecls", "clearSelection", "selectNodes", "selectSet"]);
+
+/** How many selection edits undo keeps. Steps share the store's immutable arrays, so a step costs a few references. */
+export const SELECTION_UNDO_LIMIT = 100;
+
+const sameList = <T>(a: readonly T[], b: readonly T[]) => a === b || (a.length === b.length && a.every((x, i) => x === b[i]));
+
+/** `next` with the members `prev` held pushed onto the selection's undo, when the edit changed them; redo is cleared. */
+function withSelectionStep(prev: State, next: State): State {
+  const a = prev.selection, b = next.selection;
+  const elements = !sameList(a.decls, b.decls), nodes = !sameList(a.nodes, b.nodes);
+  if (!elements && !nodes) return next;
+  const step = { kind: elements ? ("element" as const) : ("node" as const), decls: a.decls, picks: a.picks, nodes: a.nodes };
+  return { ...next, selectionUndo: { past: [...prev.selectionUndo.past, step].slice(-SELECTION_UNDO_LIMIT), future: [] } };
+}
+
+/** Undo (`from` past, `to` future) or redo (the reverse): the members put back, the current ones kept for the other way. */
+function stepSelection(s: State, from: "past" | "future"): State {
+  const to = from === "past" ? "future" : "past";
+  const list = s.selectionUndo[from], step = list.at(-1);
+  if (!step) return s;
+  const sel = s.selection;
+  const back = { kind: step.kind, decls: sel.decls, picks: sel.picks, nodes: sel.nodes };
+  return syncLineDiagramDerived({
+    ...s,
+    selection: { ...sel, active: step.kind, decls: step.decls, picks: step.picks, nodes: step.nodes },
+    selectionUndo: { ...s.selectionUndo, [from]: list.slice(0, -1), [to]: [...s.selectionUndo[to], back] } as State["selectionUndo"],
+  });
 }
 
 /** The variants reducer's inputs for a Hide: `showCompareUser` with no pick reads none of them. */
@@ -257,18 +345,6 @@ const HIDE_INPUTS = {
 function withoutCompareUser(s: State): State {
   if (s.variants.shown === null) return s;
   return { ...s, variants: reduceVariants(s.variants, { type: "showCompareUser", pick: null }, HIDE_INPUTS) };
-}
-
-/**
- * VU9a (#2890 delta review): whether the selection holds a click made while
- * the deformed shape showed (`WorkspaceState.deformedPicks`). A click's point is
- * where the cell was drawn; Nodes compares it with undeformed node positions,
- * so such a selection is refused for a node set until it is clicked again.
- */
-function withPickFrame(s: State, e: Event, next: State): State {
-  if (next.selection === s.selection || !["select", "selectAdd", "selectDecls", "clearSelection"].includes(e.type)) return next;
-  const deformed = next.selection.picks.length === 0 ? false : e.type === "select" ? s.deform.on : s.workspace.deformedPicks || (e.type === "selectAdd" && s.deform.on);
-  return deformed === next.workspace.deformedPicks ? next : { ...next, workspace: { ...next.workspace, deformedPicks: deformed } };
 }
 
 function reduceEvent(s: State, e: Event): State {
@@ -337,11 +413,14 @@ function reduceEvent(s: State, e: Event): State {
         contour: syncContourUnits(s.contour, declaredUnits, reread || s.results !== null),
         loads: reread ? s.loads : { ...s.loads, selectedPatterns: null },
         stage: keep ? s.stage : null,
-        selection: NO_SELECTION,
+        selection: { ...s.selection, decls: [], picks: [], nodes: [] },
+        // A step could name a declaration the new read no longer has.
+        selectionUndo: { past: [], future: [] },
         hover: null,
         visibility: { ...s.visibility, hidden: [], opacity, extrudeFrames, showOffsets },
         // A chosen size belongs to the model it was chosen for; the user's own stays.
         nodes: { ...s.nodes, on: reread ? s.nodes.on : false, size: s.nodes.auto ? null : s.nodes.size },
+        hinges: { ...s.hinges, on: reread ? s.hinges.on : false, size: s.hinges.auto ? null : s.hinges.size, element: reread ? s.hinges.element : null, history: null, notice: null },
         gaussPoints: { ...s.gaussPoints, on: reread ? s.gaussPoints.on : false, size: s.gaussPoints.auto ? null : s.gaussPoints.size, measured: null },
         inspector: { pinned: [] },
         spotlight: reread ? s.spotlight : { ...initialSpotlight, seq: s.spotlight.seq },
@@ -390,6 +469,12 @@ function reduceEvent(s: State, e: Event): State {
         user: s.user,
         // ADR 0134 D5: the particles are the set's, not the model's (a particle set draws with no model).
         particles: s.particles,
+        // ADR 0137 D4: the memory warning of the load stays with its path (selectors.ts `noticesOf` matches it).
+        memory: s.memory,
+        // ADR 0137 H1: tool windows are the window's, not the model's.
+        tools: s.tools,
+        // The runs leave with the model, the ids go on: a late answer of a run the switch cancelled cannot finish a new run (architecture review 2026-11-24, finding 8).
+        materialTest: materialTestForAnotherModel(s.materialTest),
         contour: syncContourUnits(initialState.contour, s.results?.units ?? particleSystemOf(s.particles), false),
         spotlight: { ...initialSpotlight, seq: s.spotlight.seq },
         search: { ...initialSearch, seq: s.search.seq },
@@ -435,6 +520,12 @@ function reduceEvent(s: State, e: Event): State {
         results: s.results,
         user: s.user,
         particles: s.particles,
+        // ADR 0137 D4: the memory warning of the load stays with its path (selectors.ts `noticesOf` matches it).
+        memory: s.memory,
+        // ADR 0137 H1: tool windows are the window's, not the model's.
+        tools: s.tools,
+        // The runs leave with the model, the ids go on: a late answer of a run the switch cancelled cannot finish a new run (architecture review 2026-11-24, finding 8).
+        materialTest: materialTestForAnotherModel(s.materialTest),
         contour: syncContourUnits(initialState.contour, s.results?.units ?? particleSystemOf(s.particles), false),
         spotlight: { ...initialSpotlight, seq: s.spotlight.seq },
         search: { ...initialSearch, seq: s.search.seq },
@@ -464,6 +555,17 @@ function reduceEvent(s: State, e: Event): State {
       // keeps it only if that row still names the same stage).
       return { ...s, artifacts: { ...s.artifacts, [k]: { ...s.artifacts[k]!, stale: true } } };
     }
+    case "memoryStatus":
+      return { ...s, memory: e.status };
+    // ADR 0137 H1: the tool windows. The request is the effect's (renderer/tools.ts); the statuses and the pause are main's.
+    case "openTool":
+      return { ...s, tools: { ...s.tools, request: { tool: e.tool, seq: (s.tools.request?.seq ?? 0) + 1, newWindow: e.newWindow === true } } };
+    case "toolStatus":
+      return { ...s, tools: { ...s.tools, windows: { ...s.tools.windows, [e.status.window]: e.status } } };
+    case "toolsPaused":
+      return e.paused === s.tools.paused ? s : { ...s, tools: { ...s.tools, paused: e.paused } };
+    case "setPlaying":
+      return e.on === s.playing ? s : { ...s, playing: e.on };
     case "zoneRefused": {
       const prev = s.artifacts[e.artifact];
       if (!prev) throw new Error(`zoneRefused for ${e.artifact} before fileOpened`);
@@ -475,31 +577,73 @@ function reduceEvent(s: State, e: Event): State {
     }
     case "select":
       if (!(e.pick.decl in s.decls)) throw new Error(`select: ${e.pick.decl} is not a declaration of the loaded model`);
-      return syncLineDiagramDerived({ ...s, selection: { decls: [e.pick.decl], picks: [e.pick] } });
+      return syncLineDiagramDerived({ ...s, selection: { ...s.selection, decls: [e.pick.decl], picks: [e.pick] } });
     case "selectAdd": {
       if (!(e.pick.decl in s.decls)) throw new Error(`selectAdd: ${e.pick.decl} is not a declaration of the loaded model`);
-      if (s.selection.decls.includes(e.pick.decl)) {
-        const decls = s.selection.decls.filter((d) => d !== e.pick.decl);
-        const picks = s.selection.picks.filter((p) => p.decl !== e.pick.decl);
-        return syncLineDiagramDerived(
-          decls.length === 0 ? { ...s, selection: NO_SELECTION } : { ...s, selection: { decls, picks } },
-        );
+      const sel = s.selection;
+      if (sel.decls.includes(e.pick.decl)) {
+        const decls = sel.decls.filter((d) => d !== e.pick.decl);
+        const picks = sel.picks.filter((p) => p.decl !== e.pick.decl);
+        return syncLineDiagramDerived({ ...s, selection: { ...sel, decls, picks } });
       }
+      // An element selected through a group, label or material it belongs to: Shift+click takes it out, and
+      // each such declaration is replaced by its other elements (ADR 0138 Context: the group stayed selected).
+      if (selectedElementsOf(s).includes(e.pick.decl)) return syncLineDiagramDerived({ ...s, selection: withoutElements(s, [e.pick.decl]) });
       return syncLineDiagramDerived({
         ...s,
-        selection: { decls: [...s.selection.decls, e.pick.decl], picks: [...s.selection.picks, e.pick] },
+        selection: { ...sel, decls: [...sel.decls, e.pick.decl], picks: [...sel.picks, e.pick] },
       });
     }
     case "selectDecls": {
       for (const d of e.decls) {
         if (!(d in s.decls)) throw new Error(`selectDecls: ${d} is not a declaration of the loaded model`);
       }
+      // ADR 0138 D6: Ctrl takes the declarations' elements out, wherever they were selected from.
+      if (e.remove) return syncLineDiagramDerived({ ...s, selection: withoutElements(s, e.decls) });
       const next = uniq(e.add ? [...s.selection.decls, ...e.decls] : e.decls);
-      const picks = next.map((decl) => s.selection.picks.find((p) => p.decl === decl) ?? { decl, at: null, nodes: null });
-      return syncLineDiagramDerived({ ...s, selection: { decls: next, picks } });
+      // One map of the picks already held: a lookup per declaration made adding to a large selection quadratic.
+      const held = new Map(s.selection.picks.map((p) => [p.decl, p] as const));
+      const picks = next.map((decl) => held.get(decl) ?? { decl, at: null, nodes: null });
+      return syncLineDiagramDerived({ ...s, selection: { ...s.selection, decls: next, picks } });
     }
-    case "clearSelection":
-      return s.selection.decls.length === 0 ? s : syncLineDiagramDerived({ ...s, selection: NO_SELECTION });
+    case "clearSelection": {
+      const kind = e.kind ?? s.selection.active;
+      if (!(TARGET_KINDS as readonly string[]).includes(kind)) throw new RangeError(`clearSelection: ${JSON.stringify(kind)} is not a target kind`);
+      if (kind === "node") return s.selection.nodes.length === 0 ? s : { ...s, selection: { ...s.selection, nodes: [] } };
+      return s.selection.decls.length === 0 ? s : syncLineDiagramDerived({ ...s, selection: noElements(s.selection) });
+    }
+    case "selectNodes": {
+      if (!["replace", "add", "toggle", "remove"].includes(e.mode)) throw new RangeError(`selectNodes: ${JSON.stringify(e.mode)} is not replace, add, toggle or remove`);
+      const nodes = editNodes(s.selection.nodes, e.tags, e.mode);
+      const same = nodes.length === s.selection.nodes.length && nodes.every((t, i) => t === s.selection.nodes[i]);
+      return same ? s : { ...s, selection: { ...s.selection, nodes } };
+    }
+    case "setSelectThrough":
+      if (typeof (e as { on: unknown }).on !== "boolean") throw new TypeError(`setSelectThrough: ${JSON.stringify((e as { on: unknown }).on)} is not a boolean`);
+      return s.selection.through === e.on ? s : { ...s, selection: { ...s.selection, through: e.on } };
+    case "setSelectLasso":
+      if (typeof (e as { on: unknown }).on !== "boolean") throw new TypeError(`setSelectLasso: ${JSON.stringify((e as { on: unknown }).on)} is not a boolean`);
+      return s.selection.lasso === e.on ? s : { ...s, selection: { ...s.selection, lasso: e.on } };
+    case "selectSet": {
+      if (!["replace", "add", "remove"].includes(e.mode)) throw new RangeError(`selectSet: ${JSON.stringify(e.mode)} is not replace, add or remove`);
+      const set = savedSets(s).find((x) => x.row === e.row);
+      if (!set) throw new Error(`selectSet: the workspace read holds no set at row ${e.row}`);
+      const t = setTargets(s, set);
+      const active = { ...s, selection: { ...s.selection, active: t.kind } };
+      if (t.kind === "node") return reduceEvent(active, { type: "selectNodes", tags: t.nodes, mode: e.mode });
+      if (e.mode === "replace" && t.decls.length === 0) return reduceEvent(active, { type: "clearSelection", kind: "element" });
+      return reduceEvent(active, { type: "selectDecls", decls: t.decls, add: e.mode === "add", remove: e.mode === "remove" });
+    }
+    case "undoSelection":
+      return stepSelection(s, "past");
+    case "redoSelection":
+      return stepSelection(s, "future");
+    case "setWorkspaceKind": {
+      // The sets panel's toggle is the active kind (ADR 0138 D2): one value, read by the click and by a new set.
+      if (!(SET_KINDS as readonly string[]).includes(e.kind)) throw new RangeError(`setWorkspaceKind: ${JSON.stringify(e.kind)} is not nodes or elements`);
+      const active = e.kind === "nodes" ? "node" : "element";
+      return s.selection.active === active ? s : { ...s, selection: { ...s.selection, active } };
+    }
     case "hover":
       return syncLineDiagramDerived({ ...s, hover: e.at });
     case "setHidden": {
@@ -852,9 +996,10 @@ function reduceEvent(s: State, e: Event): State {
     case "setCracks":
     case "setReactions":
     case "setSprings":
+    case "setHinges":
     case "setVectors":
     case "setLoads": {
-      const cur = { supports: s.supports, principal: s.principal, cracks: s.cracks, reactions: s.reactions, springs: s.springs, vectors: s.vectors, loads: s.loads };
+      const cur = { supports: s.supports, principal: s.principal, cracks: s.cracks, reactions: s.reactions, springs: s.springs, hinges: s.hinges, vectors: s.vectors, loads: s.loads };
       const next = reduceOverlays(cur, e);
       return next === cur ? s : { ...s, ...next };
     }
@@ -870,14 +1015,20 @@ function reduceEvent(s: State, e: Event): State {
     case "setSearchText":
     case "addSearchClause":
     case "removeSearchClause":
-    case "clearSearch": {
+    case "clearSearch":
+    case "setMaterialsFilter":
+    case "showMoreMaterials": {
       const cur = { windows: s.windows, spotlight: s.spotlight, search: s.search };
       const next = reduceWindows(cur, e);
       return next === cur ? s : { ...s, ...next };
     }
     case "materialTestRequested":
     case "materialTestFinished":
-    case "materialTestCleared": {
+    case "materialTestCleared":
+    case "materialTestRemoved":
+    case "materialTestSaveRequested":
+    case "materialTestSaved":
+    case "materialTestFormSet": {
       const materialTest = reduceMaterialTest(s, e);
       return materialTest === s.materialTest ? s : { ...s, materialTest };
     }
@@ -942,7 +1093,6 @@ function reduceEvent(s: State, e: Event): State {
     }
     case "workspaceReading":
     case "workspaceRead":
-    case "setWorkspaceKind":
     case "workspaceSave":
     case "workspaceSaved":
     case "workspacePreview":

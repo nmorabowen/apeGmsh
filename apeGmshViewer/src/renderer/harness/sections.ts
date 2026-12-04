@@ -1,7 +1,7 @@
 // The capture harness (VH1, #2865): the section-plane stills (D7): cut-face caps, clip planes and plane gizmos.
 
 import * as THREE from "three";
-import { contourView, deformOf } from "../../state/selectors.ts";
+import { contourFieldsOf, contourView, deformOf } from "../../state/selectors.ts";
 import { tipPoint } from "../gizmo.ts";
 import { zoomToward } from "../navigation.ts";
 import { painted, until, type HarnessContext } from "./context.ts";
@@ -9,6 +9,7 @@ import { addAt, placeAt, removePlanes } from "./planes.ts";
 import { clipMissTarget, marker, pointerAt, screenOf } from "./pointer.ts";
 import { contourShown, deformShown } from "./shown.ts";
 import { capsStillProblem } from "./verdicts.ts";
+import { pickStageDefault } from "./reset.ts";
 
 /**
  * The V4e3 cut-face stills (D7), by a fixed rule. On a model with volumetric
@@ -37,20 +38,18 @@ export async function captureCaps(ctx: HarnessContext, settle: (ms?: number) => 
   store.dispatch({ type: "clearSelection" });
   const still = async (name: string, caps: number) => {
     const ok = () => deformShown(ctx) && (store.get().visibility.colourBy !== "contour" || contourShown(ctx)) && viewport.capsSettled() && viewport.capCount === caps;
-    if (!(await until(ok))) {
+    await until(() => {
       const v = contourView(store.get());
-      throw new Error(
-        capsStillProblem(name, {
-          caps: viewport.capCount,
-          want: caps,
-          settled: viewport.capsSettled(),
-          deformShown: deformShown(ctx),
-          contourWanted: store.get().visibility.colourBy === "contour",
-          contourShown: contourShown(ctx),
-          contour: "reason" in v ? `${v.state}: ${v.reason}` : v.state,
-        }),
-      );
-    }
+      return capsStillProblem(name, {
+        caps: viewport.capCount,
+        want: caps,
+        settled: viewport.capsSettled(),
+        deformShown: deformShown(ctx),
+        contourWanted: store.get().visibility.colourBy === "contour",
+        contourShown: contourShown(ctx),
+        contour: "reason" in v ? `${v.state}: ${v.reason}` : v.state,
+      });
+    }, ok);
     await settle(150);
     viewport.renderNow();
     await painted();
@@ -81,6 +80,7 @@ export async function captureCaps(ctx: HarnessContext, settle: (ms?: number) => 
   store.dispatch({ type: "setClipFlipped", id: z, flipped: true });
   await still("caps-1-flat-fill", 1);
   store.dispatch({ type: "setColourBy", by: "contour" });
+  pickStageDefault(store);
   await still("caps-2-contour", 1);
   addAt(ctx, [1, 0, 0], 0.3);
   await still("caps-3-two-planes-trimmed", 2);
@@ -152,7 +152,7 @@ export async function captureClip(ctx: HarnessContext, settle: (ms?: number) => 
   if (last > 0) store.dispatch({ type: "setResultStep", step: last });
   store.dispatch({ type: "frameSelection" });
   const still = async (name: string) => {
-    if (!(await until(() => deformShown(ctx) && (store.get().visibility.colourBy !== "contour" || contourShown(ctx))))) throw new Error(`capture ${name}: the step did not show`);
+    await until(`capture ${name}: the step to show`, () => deformShown(ctx) && (store.get().visibility.colourBy !== "contour" || contourShown(ctx)));
     await settle(150);
     viewport.renderNow();
     await painted();
@@ -224,6 +224,7 @@ export async function captureClip(ctx: HarnessContext, settle: (ms?: number) => 
   store.dispatch({ type: "setReferenceGhost", on: true });
   store.dispatch({ type: "setDeformScale", scale: 10 });
   store.dispatch({ type: "setColourBy", by: "contour" });
+  pickNodalContour(store);
   addAt(ctx, [0, 1, 0], 0.5);
   addAt(ctx, [1, 0, 0], 0.45);
   await still("clip-11-deformed-contour-step1");
@@ -239,6 +240,18 @@ export async function captureClip(ctx: HarnessContext, settle: (ms?: number) => 
   store.dispatch({ type: "setDeform", on: false });
   store.dispatch({ type: "setColourBy", by: "group" });
   store.dispatch({ type: "setCutFace", on: true });
+}
+
+/**
+ * #3079: colour by the first nodal field of the stage on screen (its first component), not by the pick the
+ * sequence before left. captureElements leaves its element field, which an unverified file refuses, and a refused
+ * contour never shows a step, so a still that waits for one fails. False when the stage has no nodal field.
+ */
+export function pickNodalContour(store: HarnessContext["store"]): boolean {
+  const nf = contourFieldsOf(store.get())?.fields[0];
+  if (!nf?.components[0]) return false;
+  store.dispatch({ type: "setContourField", source: "nodal", field: nf.name, component: nf.components[0].key });
+  return true;
 }
 
 /**

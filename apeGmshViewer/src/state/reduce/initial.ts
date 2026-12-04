@@ -8,8 +8,9 @@ import { initialSearch, initialSpotlight } from "../spotlight.ts";
 import type { ContourState, DeformState, LineDiagramState, SpatialNdm, State } from "../types.ts";
 import { initialCamera } from "./camera.ts";
 import { initialMaterialTest } from "./materialTest.ts";
+import { initialTools } from "../tools.ts";
 import { initialOffers } from "./offers.ts";
-import { initialCracks, initialLoads, initialPrincipal, initialReactions, initialSprings, initialSupports, initialVectors } from "./overlays.ts";
+import { initialCracks, initialHinges, initialLoads, initialPrincipal, initialReactions, initialSprings, initialSupports, initialVectors } from "./overlays.ts";
 import { initialVariants } from "./variants.ts";
 import { initialWorkspace } from "./workspace.ts";
 
@@ -50,7 +51,8 @@ export const initialState: State = {
   blocks: [],
   mesh: null,
   phase: { axis: [], at: null },
-  selection: { decls: [], picks: [] },
+  selection: { active: "element", decls: [], picks: [], nodes: [], through: false, lasso: false },
+  selectionUndo: { past: [], future: [] },
   hover: null,
   visibility: { hidden: [], edges: true, opacity: 1, colourBy: "group", extrudeFrames: false, showOffsets: false },
   nodes: { on: false, size: null, auto: true },
@@ -86,6 +88,7 @@ export const initialState: State = {
   loads: initialLoads,
   reactions: initialReactions,
   springs: initialSprings,
+  hinges: initialHinges,
   principal: initialPrincipal,
   cracks: initialCracks,
   vectors: initialVectors,
@@ -96,4 +99,7 @@ export const initialState: State = {
   theme: "dark",
   offers: initialOffers,
   particles: null,
+  memory: null,
+  tools: initialTools,
+  playing: false,
 };

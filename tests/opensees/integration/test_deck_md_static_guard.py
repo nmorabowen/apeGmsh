@@ -78,7 +78,7 @@ _CAP = "mdStageFlagPreserved"
 
 def schema_json(
     version: int = 1, caps: "tuple[str, ...] | None" = (_CAP,),
-    build: str = "cfe47825407f2918081eb8083d5865206ddbfd69", *,
+    build: str = "3eb195bbccb8b78a8982267179a8a0b2b7e03977", *,
     indent: "int | None" = None,
 ) -> str:
     """A ``ladrunoSchema()`` answer as the fork renders it: one JSON
@@ -273,7 +273,7 @@ def _tcl_interp() -> Any:
 
 
 def tcl_guard_passes(tkinter: Any, guard: str, schema: "str | None", *,
-                     build: str = "cfe47825407f2918081eb8083d5865206ddbfd69",
+                     build: str = "3eb195bbccb8b78a8982267179a8a0b2b7e03977",
                      raises: bool = False) -> bool:
     """Run the Tcl ``guard`` in a fresh interpreter whose stub fork answers
     ``ladrunoBuild`` with ``build`` and ``ladrunoSchema`` with ``schema``

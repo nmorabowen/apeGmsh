@@ -1,0 +1,75 @@
+// The dead-code ratchet (VR0-b): scripts/deadcode.mjs counts unreachable files,
+// zero-reference exports and test-only exports over src/, and scripts/deadcode-baseline.json
+// pins the counts and the frozen name sets. Each count may fall, never rise, and no new name
+// may appear. Lowering the baseline is allowed in any later PR that removes dead code; raising
+// it is a maintainer gate (PROGRAM.md section 4).
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const app = fileURLToPath(new URL("..", import.meta.url));
+const KINDS = ["unreachable", "zeroRef", "testOnly"] as const;
+type Kind = (typeof KINDS)[number];
+type Scan = Record<Kind, string[]>;
+
+function scan(root: string): Scan {
+  const r = spawnSync(process.execPath, [join(app, "scripts", "deadcode.mjs"), "--root", root, "--json"], {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout) as Scan;
+}
+
+const baseline = JSON.parse(readFileSync(join(app, "scripts", "deadcode-baseline.json"), "utf8")) as {
+  counts: Record<Kind, number>;
+  names: Scan;
+};
+
+/** What the ratchet refuses: a count above its baseline, or a name the baseline does not hold. */
+function violations(current: Scan): string[] {
+  const out: string[] = [];
+  for (const k of KINDS) {
+    if (current[k].length > baseline.counts[k]) out.push(`${k}: ${current[k].length} > baseline ${baseline.counts[k]}`);
+    for (const n of current[k]) if (!baseline.names[k].includes(n)) out.push(`${k}: new ${n}`);
+  }
+  return out;
+}
+
+test("the baseline's counts are the lengths of its name sets", () => {
+  for (const k of KINDS) assert.equal(baseline.names[k].length, baseline.counts[k], k);
+});
+
+test("dead code does not exceed the baseline, and no new name appears", () => {
+  const cur = scan(app);
+  assert.deepEqual(violations(cur), [], "new dead code: delete it, or use it (raising the baseline is a maintainer gate)");
+});
+
+test("a planted unreachable file, zero-reference export and test-only export each fail the ratchet", () => {
+  // Inside the app directory so the copy resolves node_modules by walking up; removed in finally.
+  const dir = mkdtempSync(join(app, ".deadcode-"));
+  try {
+    for (const d of ["src", "test", "scripts"]) cpSync(join(app, d), join(dir, d), { recursive: true });
+    cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
+    mkdirSync(join(dir, "src", "planted"));
+    writeFileSync(join(dir, "src", "planted", "orphan.ts"), "export const plantedZeroRef = 1;\n");
+    writeFileSync(join(dir, "src", "planted", "viaTest.ts"), "export const plantedTestOnly = 2;\n");
+    writeFileSync(
+      join(dir, "test", "plantedUse.ts"),
+      'import { plantedTestOnly } from "../src/planted/viaTest.ts";\nexport const used = plantedTestOnly;\n',
+    );
+    const cur = scan(dir);
+    assert.ok(cur.unreachable.includes("src/planted/orphan.ts"), "unreachable file not reported");
+    assert.ok(cur.zeroRef.includes("src/planted/orphan.ts:plantedZeroRef"), "zero-reference export not reported");
+    assert.ok(cur.testOnly.includes("src/planted/viaTest.ts:plantedTestOnly"), "test-only export not reported");
+    const v = violations(cur);
+    for (const k of KINDS) assert.ok(v.some((s) => s.startsWith(`${k}: `)), `the ratchet did not fail on ${k}: ${v.join("; ")}`);
+    assert.ok(v.some((s) => s.includes(" > baseline ")), "a count above its baseline is not reported");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

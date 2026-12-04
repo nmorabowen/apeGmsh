@@ -10,7 +10,8 @@ The checks run in order and the first failure refuses, naming the check and
 the lesson. Check 6 requires the five required checks green on the head, and
 ``app-tests`` too when the PR changes a path that lane's filter names (APP_PATHS:
 ``apeGmshViewer/`` and the pairing oracle's inputs, #2864); it is not in the ruleset. Checks 7 and 8 are ADR 0121 D4 (invariant 8): a diff that sets an
-ADR's Status to Accepted is refused outright, and an edit to a baseline file
+ADR's Status to Accepted, in its header or in an amendment note's own Status
+line, is refused outright, and an edit to a baseline file
 (the freeze census, the retirement ledger) needs the ``human-gate`` label. The maintainer's web merge is the
 exception path for both, by design. Check 9 (lesson #1788) refuses a ``program``
 PR whose changed files fall outside its slice card's Owned list; the ``scope-ok``
@@ -62,6 +63,7 @@ those seams with neither ``gh`` nor a network. Stdlib only.
 from __future__ import annotations
 
 import argparse
+import ast
 import fnmatch
 import json
 import os
@@ -70,6 +72,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import warnings
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
@@ -323,25 +326,37 @@ def _accepted(line: str) -> bool:
 
 
 def _sets_accepted(patch: str) -> bool:
-    """Whether one ADR's unified-diff patch sets its Status to Accepted: an added
-    header Status line reads Accepted and no removed header Status line did."""
+    """Whether one ADR's unified-diff patch sets a Status to Accepted: an added
+    header Status line reads Accepted and no removed header Status line did, or the
+    body gains more Accepted Status lines than it loses. The body clause is an
+    amendment's own `**Status:** Accepted`, below the header `parse_adr` reads
+    (#3078's D5 note on ADR 0138); counting keeps a moved or re-wrapped one passing."""
     old = new = 0
     removed = added = False
+    body = 0  # body Accepted Status lines added minus removed
     for line in patch.splitlines():
         hunk = _HUNK.match(line)
         if hunk:
             old, new = int(hunk.group(1)), int(hunk.group(2))
             continue
         if line.startswith("-"):
-            removed |= old <= ADR_HEADER_LINES and _accepted(line[1:])
+            if _accepted(line[1:]):
+                if old <= ADR_HEADER_LINES:
+                    removed = True
+                else:
+                    body -= 1
             old += 1
         elif line.startswith("+"):
-            added |= new <= ADR_HEADER_LINES and _accepted(line[1:])
+            if _accepted(line[1:]):
+                if new <= ADR_HEADER_LINES:
+                    added = True
+                else:
+                    body += 1
             new += 1
         elif not line.startswith("\\"):  # "\ No newline at end of file" is not a line
             old += 1
             new += 1
-    return added and not removed
+    return (added and not removed) or body > 0
 
 
 def _text(body: str | None) -> str:
@@ -1081,16 +1096,36 @@ def check_fresh_base(number: int, rows: list[FileRow], gh: Runner, bases: Bases)
 PIN_FILE = "FORK_PIN"
 LIVE_FORK_RUNS_JSON = "databaseId,status,conclusion,headSha,url"
 #: #3023 (#2889 -> #2907): fork-only changes, which the stock required lanes skip. A file under
-#: FORK_TESTS, a `.py` under tests/ whose content applies the `ladruno_fork` marker, or a src/
+#: FORK_TESTS, a `.py` under tests/ whose code applies the `ladruno_fork` marker, or a src/
 #: path containing "ladruno" (any case) needs the same green dispatch as a pin bump.
 FORK_TESTS = "tests/opensees/integration_ladruno/"
-FORK_MARK = re.compile(r"\bmark\.ladruno_fork\b")
+FORK_MARKER = "ladruno_fork"
+
+
+def _applies_fork_mark(text: str) -> bool:
+    """Whether the module's code holds the attribute ``<x>.mark.ladruno_fork`` or ``mark.ladruno_fork``
+    (#3105). It reads the AST, so a string, a docstring or a comment that names the marker does
+    not count (`tests/test_land_pr.py` holds it only in fixtures). One leading BOM is dropped, as
+    the interpreter drops it. Raises SyntaxError (or ValueError) on a file that does not parse; a
+    SyntaxWarning (an invalid escape) is silenced, since only the tree is read."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        tree = ast.parse(text.removeprefix("\ufeff"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == FORK_MARKER:
+            owner = node.value
+            if (isinstance(owner, ast.Attribute) and owner.attr == "mark") or (
+                isinstance(owner, ast.Name) and owner.id == "mark"
+            ):
+                return True
+    return False
 
 
 def _fork_only(rows: list[FileRow], head: str, git: Runner) -> list[str]:
     """The changed paths only the fork lane exercises. Either name of a rename triggers. A test's
     content is read at the head, or on origin/main (fetched by `main`) for a name the PR deletes
-    or renames away. The reads are local `git show`s; one that fails refuses."""
+    or renames away. The reads are local `git show`s; one that fails, or a file that does not
+    parse (`_applies_fork_mark`), refuses."""
     hits: list[str] = []
     for path, status, previous, _changes, _patch in rows:
         for name in (path, previous):
@@ -1109,7 +1144,14 @@ def _fork_only(rows: list[FileRow], head: str, git: Runner) -> list[str]:
                     f"check 12: {name} could not be read at {rev[:12]} ({exc!r}), so whether it applies "
                     f"the ladruno_fork marker is unknown; refusing."
                 ) from exc
-            if FORK_MARK.search(text):
+            try:
+                marked = _applies_fork_mark(text)
+            except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
+                raise LandError(
+                    f"check 12: {name} does not parse at {rev[:12]} ({exc!r}), so whether it applies "
+                    f"the ladruno_fork marker is unknown; refusing."
+                ) from exc
+            if marked:
                 hits.append(name)
     return hits
 
