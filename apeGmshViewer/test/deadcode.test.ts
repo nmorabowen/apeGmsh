@@ -92,14 +92,11 @@ test("a marked test-only export lands in testHook, not testOnly; the marker does
         "export const plantedMarkedZeroRef = 3;",
         "export const plantedUnmarked = 4;",
         "",
-      ].join("
-"),
+      ].join("\n"),
     );
     writeFileSync(
       join(dir, "test", "plantedUse.ts"),
-      'import { plantedHook, plantedBareHook, plantedUnmarked } from "../src/planted/hooks.ts";
-export const used = [plantedHook, plantedBareHook(), plantedUnmarked];
-',
+      'import { plantedHook, plantedBareHook, plantedUnmarked } from "../src/planted/hooks.ts";\nexport const used = [plantedHook, plantedBareHook(), plantedUnmarked];\n',
     );
     const cur = scan(dir);
     assert.ok(cur.testHook.includes("src/planted/hooks.ts:plantedHook"), "marked export not in testHook");
