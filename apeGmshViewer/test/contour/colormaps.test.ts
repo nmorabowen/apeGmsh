@@ -706,3 +706,19 @@ test("#3195: setLineRamp patches LineMaterial's own shader once, writes in place
   moved.material.fragmentShader = moved.material.fragmentShader.replace("#include <color_fragment>", "");
   assert.throws(() => setLineRamp(moved, new Float32Array(2), "jet"), /no single "#include <color_fragment>"/);
 });
+
+test("#3195: with some frames extruded, the plain lines take their own segments' (start, end) coordinates, and a segment not drawn is no data", () => {
+  // The viewport's subsetLineU on a bare receiver (it reads only `info.linePositions.shape`).
+  const subset = (Viewport.prototype as unknown as Record<string, (...a: unknown[]) => Float32Array>)["subsetLineU"]!;
+  const info = { linePositions: { shape: [6, 6] } };
+  // Drawn segments 0, 2, 3, 5 (segment d's ends at u = 0.1 d + 0.01, 0.1 d + 0.02); 0 and 3 are extruded.
+  const drawn = Int32Array.from([0, 2, 3, 5]);
+  const lineU = Float32Array.from([0.01, 0.02, 0.11, 0.12, 0.21, 0.22, 0.31, 0.32]);
+  const at = (d: number) => [lineU[2 * d]!, lineU[2 * d + 1]!];
+  // A subset that is not a prefix of the drawn segments: 2 and 5 are drawn indices 1 and 3.
+  assert.deepEqual(Array.from(subset.call({}, info, drawn, Int32Array.from([2, 5]), lineU)), [...at(1), ...at(3)]);
+  // Segment 4 is not drawn: its pair is no data, and its neighbours keep their own pairs.
+  assert.deepEqual(Array.from(subset.call({}, info, drawn, Int32Array.from([5, 4, 2]), lineU)), [...at(3), Math.fround(NO_DATA_U), Math.fround(NO_DATA_U), ...at(1)]);
+  // Every segment plain: the contour's own coordinates, unchanged.
+  assert.equal(subset.call({}, info, drawn, drawn, lineU), lineU);
+});
