@@ -71,6 +71,10 @@ export const SPOTLIGHT_EVENT_LEDGER: { readonly [K in EventType]: EventLedgerEnt
   fileChanged: { kind: "system", reason: "dispatched by the file watcher when an artifact changes on disk" },
   zoneRefused: { kind: "system", reason: "dispatched by the loader when a schema zone version is refused" },
   memoryStatus: { kind: "system", reason: "dispatched by effects with main's memory reading for a model load (ADR 0137 D4)" },
+  openTool: { kind: "expose", command: "open-tool", description: "Open a tool window beside the model window (ADR 0137)" },
+  toolStatus: { kind: "system", reason: "dispatched by the tool links with main's report of a tool window's status" },
+  toolsPaused: { kind: "system", reason: "dispatched by the tool links when main pauses tool updates for memory (ADR 0137 D4)" },
+  setPlaying: { kind: "gesture", reason: "the step bar's play and pause button; playback itself is the step bar's clock" },
   sourceResult: { kind: "system", reason: "dispatched by effects with the outcome of a go-to-source request" },
   resultsLoaded: { kind: "system", reason: "dispatched by effects when results metadata finishes reading" },
   // ADR 0134 D5 (M2-S4 #2983): the particle points layer. The effects read the index and push each frame; the
@@ -155,6 +159,8 @@ export const SPOTLIGHT_EVENT_LEDGER: { readonly [K in EventType]: EventLedgerEnt
   addSearchClause: { kind: "gesture", reason: "adding a filter chip in the Search window" },
   removeSearchClause: { kind: "gesture", reason: "removing a filter chip in the Search window" },
   clearSearch: { kind: "gesture", reason: "resetting the Search window filters" },
+  setMaterialsFilter: { kind: "gesture", reason: "typing into the Materials window filter" },
+  showMoreMaterials: { kind: "gesture", reason: "showing the next page of a Materials window group" },
 
   // Exposed user commands & viewer properties
   select: { kind: "expose", command: "select-decl", description: "Select a declaration in the 3D viewport and inspector" },
@@ -508,6 +514,22 @@ function buildRootCommands(s: State): { item: SpotlightItem; keywords: string }[
       s.windows.open.includes("search"),
     ),
     keywords: "search find query filter builder window",
+  });
+  // ADR 0137 H1: the tool host's first tool, in a window of its own beside the model window.
+  // ADR 0137 H4: tiles of the registered tools in a tool window; a tile goes to the newest window, or opens one.
+  const anyOpen = Object.values(s.tools.windows).some((w) => w.status === "open" || w.status === "opening" || w.status === "unresponsive");
+  for (const [tool, label, detail] of [
+    ["step", "Step Readout", "The results stage, step and playback, previous and next step, and a component's range over the nodes"],
+    ["history", "Node History", "The picked node's history of a nodal component over the stage, the step on screen marked"],
+  ] as const) {
+    out.push({
+      item: commandItem(`cmd:tool-${tool}`, "tool", anyOpen ? `Add Tile: ${label}` : `Open Tool Window: ${label}`, anyOpen ? `${detail}, as a tile in the newest tool window` : `${detail}, in a separate window`, [{ type: "openTool", tool }]),
+      keywords: `tool tile window ${label.toLowerCase()} separate monitor second screen`,
+    });
+  }
+  out.push({
+    item: commandItem("cmd:tool-new-window", "tool", "New Tool Window", "Another tool window (for another monitor), starting with a Step Readout tile", [{ type: "openTool", tool: "step", newWindow: true }]),
+    keywords: "tool window new another second monitor screen tiles",
   });
   out.push({
     item: drillDownItem(

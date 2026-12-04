@@ -468,7 +468,11 @@ jobs:
     # spent 140 s each in a quadratic emit-index join (fixed in
     # opensees_model._emit_indices). "Runner hardware" below logs the CPU,
     # and --durations lists any test over 5 s, so the next drift is visible.
-    timeout-minutes: 40
+    # 55, not 40 (2026-11-24): the slow mode drifted up. Of 18 finished
+    # runs (2026-11-23/24), 11 took 34-39 min and two PRs (#3129, #3136)
+    # were cancelled at 40 min with no test failing. 55 leaves ~15 min over
+    # the slowest green run and still stops a hang well short of 6 h.
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
@@ -510,8 +514,9 @@ jobs:
           # enough — `viewer.show()` never returns), which is what
           # hung the job for 6 h after ADR 0089 landed the first
           # blocking one. They belong to the qt lane, which gives each
-          # file its own X server and a 300 s cap.
-          pytest tests -q -p no:cacheprovider \
+          # file its own X server and a 300 s cap. `-rs` prints every
+          # skip reason, so a test that stops running shows in the log.
+          pytest tests -q -rs -p no:cacheprovider \
             -m "not live and not subprocess and not bench and not qt" \
             --durations=30 --durations-min=5
 

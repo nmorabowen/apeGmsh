@@ -10,6 +10,10 @@ import type { ModelFile } from "../../model/types.ts";
 import type {
   HingeHistoryAnswer,
   HingeHistoryRequest,
+  NodeHistoryAnswer,
+  NodeHistoryRequest,
+  StepRangeAnswer,
+  StepRangeRequest,
   ParticleIndexAnswer,
   ParticleOutputAnswer,
   ParticleOutputRequest,
@@ -57,6 +61,9 @@ export interface ResultsCalls {
   open: { args: [path: string]; answer: ResultsOpenAnswer };
   readStep: { args: [req: StepRequest]; answer: StepAnswer };
   readHingeHistory: { args: [req: HingeHistoryRequest]; answer: HingeHistoryAnswer };
+  readNodeHistory: { args: [req: NodeHistoryRequest]; answer: NodeHistoryAnswer };
+  stepRange: { args: [req: StepRangeRequest]; answer: StepRangeAnswer };
+  stepCounts: { args: []; answer: { hits: number; reads: number } };
   scan: { args: [req: ScanRequest, opts: ScanOptions]; answer: ScanAnswer };
   cancelScan: { args: [scanId: number]; answer: void };
   particleIndex: { args: [path: string]; answer: ParticleIndexAnswer };
@@ -73,9 +80,10 @@ export interface ScanOptions {
   progressMs?: number;
 }
 
-export type LoaderRequest =
-  | { id: number; op: LoaderOp; path: string }
-  | { id: number; op: "results"; host: ResultsHostName; call: ResultsCall; args: unknown[] };
+/** A call on a results host: a union keyed by `call`, so each call's arguments are typed (finding 9 of the 2026-11-24 review). */
+export type ResultsRequest = { [K in ResultsCall]: { id: number; op: "results"; host: ResultsHostName; call: K; args: ResultsCalls[K]["args"] } }[ResultsCall];
+
+export type LoaderRequest = { id: number; op: LoaderOp; path: string } | ResultsRequest;
 
 /** A failure is the reader's message, which main hands the page unchanged (a refusal names its zone). */
 export type LoaderReply = { id: number; ok: true; value: unknown } | { id: number; ok: false; error: string };

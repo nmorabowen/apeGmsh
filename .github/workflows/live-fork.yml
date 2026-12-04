@@ -110,6 +110,19 @@ jobs:
           echo "TCL_LIBRARY=$RUNNER_TEMP/fork/tcl8.6" >> "$GITHUB_ENV"
           # _resolve_fork_exe (test_solver_stats_live.py) finds the exe here.
           echo "APEGMSH_OPENSEES_BIN=$purelib" >> "$GITHUB_ENV"
+          # An emitted py deck runs `import openseespy.opensees as ops`, and this
+          # lane has no openseespy, so a fork test that runs a py deck could not.
+          # The shim binds that name to the fork's module itself (one domain).
+          mkdir -p "$purelib/openseespy"
+          : > "$purelib/openseespy/__init__.py"
+          printf '%s\n' \
+            '"""live-fork shim: openseespy.opensees is the fork module."""' \
+            'import sys' \
+            '' \
+            'import opensees' \
+            '' \
+            'sys.modules[__name__] = opensees' \
+            > "$purelib/openseespy/opensees.py"
 
       - name: Assert the installed build is the pinned one
         working-directory: ${{ runner.temp }}
@@ -121,6 +134,8 @@ jobs:
           got=$(python -c "import opensees; print(opensees.ladrunoBuild())" | tail -n1)
           echo "pin=$want build=$got"
           [ "$got" = "$want" ] || { echo "::error::build $got != pin $want"; exit 1; }
+          python -c "import openseespy.opensees as o, opensees; assert o is opensees, o" \
+            || { echo "::error::the openseespy shim does not bind the fork module"; exit 1; }
 
       # The Tcl exe is the pinned build too, and its Tcl initialises from the
       # shipped tcl8.6/. OpenSees can exit 0 on a Tcl error, and a missing
@@ -183,6 +198,54 @@ jobs:
           ok = [c for c in cases if not any(c.find(t) is not None for t in ("failure", "error", "skipped"))]
           if len(cases) != 1 or len(ok) != 1:
               raise SystemExit(f"::error::corbel step: expected 1 passing case, got {len(ok)} of {len(cases)}")
+          PY
+
+      # The viewer's material-tester tests (apeGmshViewer/test/materialTest)
+      # drive the fork's Tcl OpenSees and skip unless $APEGMSH_OPENSEES names
+      # it, which no other lane does. The child inherits this job's
+      # TCL_LIBRARY and the MKL LD_LIBRARY_PATH set above.
+      - uses: actions/setup-node@v4
+        if: ${{ !cancelled() }}
+        with:
+          node-version: '22.18'
+          cache: npm
+          cache-dependency-path: apeGmshViewer/package-lock.json
+
+      - name: npm ci (viewer)
+        if: ${{ !cancelled() }}
+        working-directory: apeGmshViewer
+        run: npm ci --no-audit --no-fund
+
+      - name: Viewer tests on the fork (npm test)
+        if: ${{ !cancelled() }}
+        working-directory: apeGmshViewer
+        run: |
+          set -euo pipefail
+          export APEGMSH_OPENSEES="$APEGMSH_OPENSEES_BIN/OpenSees"
+          # The npm script ignores reporter flags after its glob; NODE_OPTIONS
+          # adds a JUnit report beside the usual output.
+          export NODE_OPTIONS="--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=$RUNNER_TEMP/viewer-fork.xml"
+          npm test
+          # A skip is not a pass: a fork test that skipped for want of
+          # $APEGMSH_OPENSEES means this step tested nothing it exists for.
+          python - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          path = os.path.join(os.environ["RUNNER_TEMP"], "viewer-fork.xml")
+          cases = list(ET.parse(path).getroot().iter("testcase"))
+          # Node 22's JUnit writes no `file` attribute, so cases are told
+          # apart by the gate's skip message and by name.
+          gated = [
+              c.get("name") for c in cases
+              if (sk := c.find("skipped")) is not None and "APEGMSH_OPENSEES" in sk.get("message", "")
+          ]
+          # live.test.ts: one "the fork runs <material>" case per material.
+          ran = [
+              c for c in cases
+              if (c.get("name") or "").startswith("the fork runs") and c.find("skipped") is None
+          ]
+          print(f"viewer: {len(cases)} cases, {len(ran)} 'the fork runs' cases ran, {len(gated)} skipped on the gate")
+          if gated or not ran:
+              raise SystemExit(f"::error::fork tests skipped on $APEGMSH_OPENSEES: {gated}; ran {len(ran)}")
           PY
 
       # The pinned build carries MKL, so a `ladruno_mkl:` skip here means the

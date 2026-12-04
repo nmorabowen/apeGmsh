@@ -471,6 +471,10 @@ function reduceEvent(s: State, e: Event): State {
         particles: s.particles,
         // ADR 0137 D4: the memory warning of the load stays with its path (selectors.ts `noticesOf` matches it).
         memory: s.memory,
+        // ADR 0137 H1: tool windows are the window's, not the model's.
+        tools: s.tools,
+        // The runs leave with the model, the ids go on: a late answer of a run the switch cancelled cannot finish a new run (architecture review 2026-11-24, finding 8).
+        materialTest: materialTestForAnotherModel(s.materialTest),
         contour: syncContourUnits(initialState.contour, s.results?.units ?? particleSystemOf(s.particles), false),
         spotlight: { ...initialSpotlight, seq: s.spotlight.seq },
         search: { ...initialSearch, seq: s.search.seq },
@@ -518,6 +522,10 @@ function reduceEvent(s: State, e: Event): State {
         particles: s.particles,
         // ADR 0137 D4: the memory warning of the load stays with its path (selectors.ts `noticesOf` matches it).
         memory: s.memory,
+        // ADR 0137 H1: tool windows are the window's, not the model's.
+        tools: s.tools,
+        // The runs leave with the model, the ids go on: a late answer of a run the switch cancelled cannot finish a new run (architecture review 2026-11-24, finding 8).
+        materialTest: materialTestForAnotherModel(s.materialTest),
         contour: syncContourUnits(initialState.contour, s.results?.units ?? particleSystemOf(s.particles), false),
         spotlight: { ...initialSpotlight, seq: s.spotlight.seq },
         search: { ...initialSearch, seq: s.search.seq },
@@ -549,6 +557,15 @@ function reduceEvent(s: State, e: Event): State {
     }
     case "memoryStatus":
       return { ...s, memory: e.status };
+    // ADR 0137 H1: the tool windows. The request is the effect's (renderer/tools.ts); the statuses and the pause are main's.
+    case "openTool":
+      return { ...s, tools: { ...s.tools, request: { tool: e.tool, seq: (s.tools.request?.seq ?? 0) + 1, newWindow: e.newWindow === true } } };
+    case "toolStatus":
+      return { ...s, tools: { ...s.tools, windows: { ...s.tools.windows, [e.status.window]: e.status } } };
+    case "toolsPaused":
+      return e.paused === s.tools.paused ? s : { ...s, tools: { ...s.tools, paused: e.paused } };
+    case "setPlaying":
+      return e.on === s.playing ? s : { ...s, playing: e.on };
     case "zoneRefused": {
       const prev = s.artifacts[e.artifact];
       if (!prev) throw new Error(`zoneRefused for ${e.artifact} before fileOpened`);
@@ -998,7 +1015,9 @@ function reduceEvent(s: State, e: Event): State {
     case "setSearchText":
     case "addSearchClause":
     case "removeSearchClause":
-    case "clearSearch": {
+    case "clearSearch":
+    case "setMaterialsFilter":
+    case "showMoreMaterials": {
       const cur = { windows: s.windows, spotlight: s.spotlight, search: s.search };
       const next = reduceWindows(cur, e);
       return next === cur ? s : { ...s, ...next };
