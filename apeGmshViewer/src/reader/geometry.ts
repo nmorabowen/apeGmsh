@@ -367,6 +367,7 @@ export type GeometryPairing = { paired: true } | { paired: false; reason: string
  * and the two are equal. Otherwise the reason, for the stale-geometry notice;
  * such a sibling must not be drawn as this model's geometry.
  */
+// test hook: the geometry-zone tests pin the session_id pairing verdict
 export function pairGeometry(modelMeta: Record<string, Param | Param[]>, geometry: GeometryZone): GeometryPairing {
   return pairSessions(modelMeta["session_id"], geometry.sessionId, geometry.path);
 }

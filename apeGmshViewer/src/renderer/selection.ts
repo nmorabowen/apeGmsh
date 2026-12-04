@@ -381,6 +381,7 @@ export function fitDistance(radius: number, fovDeg: number, freePx: number, heig
 }
 
 /** Bytes a mask target of a canvas takes (RGBA8, one texel per device pixel). */
+// test hook: the selection test pins the mask target size
 export function maskBytes(widthPx: number, heightPx: number, pixelRatio: number): number {
   return Math.round(widthPx * pixelRatio) * Math.round(heightPx * pixelRatio) * 4;
 }

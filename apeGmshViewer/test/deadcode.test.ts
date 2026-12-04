@@ -1,5 +1,5 @@
 // The dead-code ratchet (VR0-b): scripts/deadcode.mjs counts unreachable files,
-// zero-reference exports and test-only exports over src/, and scripts/deadcode-baseline.json
+// zero-reference exports, test-only exports and marked test hooks over src/, and scripts/deadcode-baseline.json
 // pins the counts and the frozen name sets. Each count may fall, never rise, and no new name
 // may appear. Lowering the baseline is allowed in any later PR that removes dead code; raising
 // it is a maintainer gate (PROGRAM.md section 4).
@@ -12,7 +12,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const app = fileURLToPath(new URL("..", import.meta.url));
-const KINDS = ["unreachable", "zeroRef", "testOnly"] as const;
+const KINDS = ["unreachable", "zeroRef", "testOnly", "testHook"] as const;
 type Kind = (typeof KINDS)[number];
 type Scan = Record<Kind, string[]>;
 
@@ -69,6 +69,44 @@ test("a planted unreachable file, zero-reference export and test-only export eac
     const v = violations(cur);
     for (const k of KINDS) assert.ok(v.some((s) => s.startsWith(`${k}: `)), `the ratchet did not fail on ${k}: ${v.join("; ")}`);
     assert.ok(v.some((s) => s.includes(" > baseline ")), "a count above its baseline is not reported");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a marked test-only export lands in testHook, not testOnly; the marker does not hide a zero-reference export", () => {
+  const dir = mkdtempSync(join(app, ".deadcode-"));
+  try {
+    for (const d of ["src", "test", "scripts"]) cpSync(join(app, d), join(dir, d), { recursive: true });
+    cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
+    mkdirSync(join(dir, "src", "planted"));
+    writeFileSync(
+      join(dir, "src", "planted", "hooks.ts"),
+      [
+        "/** Doc. */",
+        "// test hook: the test needs this seam",
+        "export const plantedHook = 1;",
+        "// test hook",
+        "export function plantedBareHook(): number { return 2; }",
+        "// test hook: nothing uses it at all",
+        "export const plantedMarkedZeroRef = 3;",
+        "export const plantedUnmarked = 4;",
+        "",
+      ].join("
+"),
+    );
+    writeFileSync(
+      join(dir, "test", "plantedUse.ts"),
+      'import { plantedHook, plantedBareHook, plantedUnmarked } from "../src/planted/hooks.ts";
+export const used = [plantedHook, plantedBareHook(), plantedUnmarked];
+',
+    );
+    const cur = scan(dir);
+    assert.ok(cur.testHook.includes("src/planted/hooks.ts:plantedHook"), "marked export not in testHook");
+    assert.ok(cur.testHook.includes("src/planted/hooks.ts:plantedBareHook"), "bare marker not honoured");
+    assert.ok(!cur.testOnly.includes("src/planted/hooks.ts:plantedHook"), "marked export still in testOnly");
+    assert.ok(cur.testOnly.includes("src/planted/hooks.ts:plantedUnmarked"), "unmarked export left testOnly");
+    assert.ok(cur.zeroRef.includes("src/planted/hooks.ts:plantedMarkedZeroRef"), "the marker hid a zero-reference export");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
