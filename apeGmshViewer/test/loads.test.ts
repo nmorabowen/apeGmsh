@@ -1543,11 +1543,49 @@ test("VR1-c: no stages, or one stage, hides nothing", () => {
 test("VR1-c: a reload with the same fem_hash and a new stage list is read afresh, never from the memo", () => {
   const before = vr1cOnResults(vr1cStaged(["a", "b"], 1), "a");
   assert.equal(vr1cDrawn(before), 0);
-  // The model re-read: the same mesh and lineage, a /sequence where stage "a" itself activates the element.
-  const reloaded = vr1cOnResults(vr1cStaged(["a"], 0), "a");
+  // The model re-read: only `sequence` is new (the same stageElements, definitions, mesh and lineage); the stages
+  // are now ordered b, a, so stage "a" is order 1, which activates the element. The memo must key on s.sequence.
+  const reloaded: State = { ...before, sequence: vr1cStaged(["b", "a"], 1).sequence };
+  assert.equal(reloaded.stageElements, before.stageElements);
+  assert.equal(reloaded.definitions, before.definitions);
+  assert.notEqual(reloaded.sequence, before.sequence);
   assert.equal(inactiveElements(reloaded)!.hidden, 0);
   assert.equal(vr1cDrawn(reloaded), 10);
   assert.equal(vr1cDrawn(before), 0, "and the first stage list again hides it");
+});
+
+test("VR1-c: the loads layer redraws when a results re-read re-pairs the same file by model_hash or by fem_hash only (#3201 review)", () => {
+  // Element 0 (-10, activated at stage "b") and element 1 (-3, never staged); the results are on stage "a".
+  const tag1 = shoeState.decls[shoeState.mesh!.elements[1]!]!.element!.metas[0]!.tag;
+  const staged = vr1cStaged(["a", "b"], 1);
+  const loaded = opsElementLoadsState(shoeState, 2, [
+    ["-ele", vr1cTag, "-type", "-beamUniform", "-10.0", "0.0"],
+    ["-ele", tag1, "-type", "-beamUniform", "-3.0", "0.0"],
+  ]);
+  const byFem = vr1cOnResults({ ...loaded, sequence: staged.sequence, stageElements: staged.stageElements }, "a", true);
+  const lineage = { femHash: "f".repeat(64), modelHash: "m".repeat(64), resultsHash: null };
+  const byModel: State = { ...byFem, lineage, results: { ...byFem.results!, lineage } };
+  // Preconditions: only the pairing differs, and it changes what the overlay must draw.
+  assert.deepEqual(resultsPairing(byModel), { state: "paired", by: "model_hash" });
+  assert.deepEqual(resultsPairing(byFem), { state: "paired", by: "fem_hash" });
+  assert.equal(inactiveElements(byModel, true)!.hidden, 1);
+  assert.equal(inactiveElements(byFem, true), null);
+  assert.equal(nominal3D(byModel, shoeBlobs).maxElementLoadMag, 3);
+  assert.equal(nominal3D(byFem, shoeBlobs).maxElementLoadMag, 10);
+  const combs = (st: State) => buildLoads3D(st, shoeBlobs).combs.length / COMB_STRIDE;
+  assert.notEqual(combs(byModel), combs(byFem));
+  const drawn = (l: LoadsLayer) => (l.combs.geometry as THREE.InstancedBufferGeometry).instanceCount;
+  for (const [first, second] of [
+    [byModel, byFem],
+    [byFem, byModel],
+  ] as const) {
+    const layer = new LoadsLayer();
+    assert.equal(layer.sync(first, shoeBlobs), true);
+    assert.equal(drawn(layer), combs(first));
+    assert.equal(layer.sync(second, shoeBlobs), true, "the re-paired state is rebuilt, never kept from the cache");
+    assert.equal(drawn(layer), combs(second));
+    layer.dispose();
+  }
 });
 
 test("VR1-c: on a stage picked in the stage list the overlay hides the loads of elements not yet active (the selected variant); the viewport draws them", () => {
