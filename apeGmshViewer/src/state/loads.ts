@@ -12,12 +12,13 @@ import { activationOf } from "./activation.ts";
 import { declOfTag } from "./declTags.ts";
 import { nodalFields, sampleCmap } from "./contour.ts";
 import type { BlobStore } from "./blobs.ts";
+import { decodeEleLoadRow, eleLoadTokenRows, isBeamElementDecl, type EleLoadRow } from "./eleLoad.ts";
 import { beamLocalAxes, elementTransformVecxzFromState } from "./lineDiagram.ts";
+import { evaluatePatternFactor, resolvePatternSeries, type SeriesFactor } from "./timeSeries.ts";
 import type {
   Decl,
   DeclPath,
   DeclRecord,
-  DeclValue,
   Definitions,
   DefObject,
   State,
@@ -89,8 +90,13 @@ export interface LoadPatternEntry {
   readonly tag: number | null;
   readonly role: string | null;
   readonly synth: boolean;
-  /** Evaluated timeSeries factor λ(t) at current step time (1 when nominal or off results). */
+  /** Evaluated pattern factor λ(t) at current step time (1 when nominal or off results; 0 when refused, and `seriesRefusal` names why). */
   readonly seriesFactor: number;
+  /**
+   * Why λ(t) could not be evaluated at the step shown (state/timeSeries.ts), or `null` when it was. A
+   * refused pattern's `seriesFactor` is 0 and its loads are not drawn; this tells it from a real λ = 0.
+   */
+  readonly seriesRefusal: string | null;
   readonly seriesLabel: string | null;
   readonly active: boolean;
   readonly counts: LoadPatternCounts;
@@ -227,145 +233,20 @@ export function loadsUnitsOf(s: State): LoadsUnitLabels {
 
 // ---- Time Series Evaluation λ(t) --------------------------------------------
 
-function interpolateLinear(ts: readonly number[], vs: readonly number[], t: number): number {
-  const n = ts.length;
-  if (n === 0) return 0;
-  if (t < ts[0]! - 1e-12 || t > ts[n - 1]! + 1e-12) return 0;
-  if (n === 1 || t <= ts[0]!) return vs[0]!;
-  if (t >= ts[n - 1]!) return vs[n - 1]!;
-  for (let i = 0; i + 1 < n; i++) {
-    const t0 = ts[i]!;
-    const t1 = ts[i + 1]!;
-    if (t >= t0 && t <= t1) {
-      const dt = t1 - t0;
-      const alpha = dt > 1e-15 ? (t - t0) / dt : 0;
-      return vs[i]! + alpha * (vs[i + 1]! - vs[i]!);
-    }
-  }
-  return vs[n - 1]!;
-}
-
-function evalSeriesParams(type: string, p: Record<string, DeclValue>, t: number): number | null {
-  const getNum = (k: string, fb?: number): number | null => {
-    const v = p[k];
-    if (v === undefined || v === null) return fb ?? null;
-    return typeof v === "number" && Number.isFinite(v) ? v : null;
-  };
-  switch (type) {
-    case "Constant": {
-      const f = getNum("factor", 1);
-      return f ?? 1;
-    }
-    case "Linear": {
-      const f = getNum("factor", 1);
-      return (f ?? 1) * t;
-    }
-    case "Trig": {
-      const t0 = getNum("t_start");
-      const t1 = getNum("t_end");
-      const T = getNum("period");
-      const f = getNum("factor", 1);
-      const shift = getNum("shift", 0) ?? 0;
-      const zs = getNum("zero_shift", 0) ?? 0;
-      if (t0 === null || t1 === null || T === null || f === null || !(t1 > t0) || !(T > 0)) return null;
-      if (t < t0 || t > t1) return 0;
-      const ratio = zs === 0 ? 0 : zs / f;
-      if (Math.abs(ratio) > 1) return null;
-      const phi = shift - (T / (2 * Math.PI)) * Math.asin(ratio);
-      return f * Math.sin((2 * Math.PI * (t - t0)) / T + phi) + zs;
-    }
-    case "Path": {
-      const valsRaw = p["values"];
-      if (!Array.isArray(valsRaw) || !valsRaw.every((x) => typeof x === "number" && Number.isFinite(x))) return null;
-      const values = valsRaw as number[];
-      if (values.length === 0) return null;
-      const f = getNum("factor", 1) ?? 1;
-      const prepend = p["prepend_zero"] === true;
-      const timeRaw = p["time"];
-      let tsArr: number[];
-      let vsArr = values.map((x) => f * x);
-      if (Array.isArray(timeRaw) && timeRaw.every((x) => typeof x === "number" && Number.isFinite(x))) {
-        if (prepend || timeRaw.length !== values.length) return null;
-        tsArr = timeRaw as number[];
-      } else {
-        const dt = getNum("dt");
-        if (dt === null || !(dt > 0)) return null;
-        const t0 = getNum("start_time", 0) ?? 0;
-        if (prepend) vsArr = [0, ...vsArr];
-        tsArr = vsArr.map((_, i) => t0 + i * dt);
-      }
-      return interpolateLinear(tsArr, vsArr, t);
-    }
-    default:
-      return null;
-  }
-}
-
-function findPatternSeries(defs: Definitions, pat: DefObject): { ts: DefObject | null; label: string | null } {
-  const patDecl = declOfTag(defs, "pattern", pat.tag);
-  const rec = patDecl?.params[0] ?? null;
-  const seriesV = rec?.params["series"];
-  if (typeof seriesV === "object" && seriesV !== null && !Array.isArray(seriesV) && typeof seriesV["$decl"] === "string") {
-    const key = seriesV["$decl"];
-    for (const ts of defs.timeSeries) {
-      const d = declOfTag(defs, "timeSeries", ts.tag);
-      if (d?.key === key) return { ts, label: d.name || ts.groupName };
-    }
-  }
-  const seriesRef = pat.attrs["series_ref"];
-  if (typeof seriesRef === "string") {
-    const ts = defs.timeSeries.find((x) => x.path === seriesRef) ?? null;
-    if (ts) {
-      const d = declOfTag(defs, "timeSeries", ts.tag);
-      return { ts, label: d?.name || ts.groupName };
-    }
-    return { ts: null, label: seriesRef.slice(seriesRef.lastIndexOf("/") + 1) };
-  }
-  if (pat.type === "Plain" && typeof pat.params[0] === "number") {
-    const tsTag = pat.params[0];
-    const ts = defs.timeSeries.find((x) => x.tag === tsTag) ?? null;
-    if (ts) {
-      const d = declOfTag(defs, "timeSeries", ts.tag);
-      return { ts, label: d?.name || ts.groupName };
-    }
-  }
-  return { ts: null, label: null };
-}
-
 /**
- * Evaluate the `timeSeries` multiplier λ(t) for `pat` at time `time`.
- * Falls back to `1` when `time === null` or when the series cannot be sampled.
+ * The factor OpenSees applies to `pat`'s loads at step time `time`, `series(t)
+ * * scaleFactor`, from the one evaluator (state/timeSeries.ts). `1` when `time`
+ * is `null`: off a results step the loads are drawn at their nominal size.
+ * Throws, naming the cause, when the factor cannot be evaluated: no model
+ * definitions, no resolvable series, a series the viewer does not evaluate,
+ * or a non-finite `time`. It never falls back to 1 there.
  */
 export function evaluatePatternSeriesFactor(defs: Definitions | null, pat: DefObject, time: number | null): number {
-  if (!defs || time === null || !Number.isFinite(time)) return 1;
-  const { ts } = findPatternSeries(defs, pat);
-  if (!ts) return 1;
-  const col = (x: Table | undefined): number[] | null =>
-    x && x.columns.length === 1 && x.rows.every((r) => typeof r[0] === "number" && Number.isFinite(r[0]))
-      ? x.rows.map((r) => r[0] as number)
-      : null;
-  const archT = col(ts.tables["time"]);
-  const archV = col(ts.tables["values"]);
-  if (archT && archV && archT.length === archV.length && archT.length > 0) {
-    return interpolateLinear(archT, archV, time);
-  }
-  const d = declOfTag(defs, "timeSeries", ts.tag);
-  const rec = d?.params[0] ?? null;
-  if (rec) {
-    const val = evalSeriesParams(rec.type, rec.params, time);
-    if (val !== null && Number.isFinite(val)) return val;
-  }
-  // Fallback to positional params on `ts` (`Constant` / `Linear`)
-  let factor = 1;
-  const fIdx = ts.params.indexOf("-factor");
-  if (fIdx >= 0 && typeof ts.params[fIdx + 1] === "number" && Number.isFinite(ts.params[fIdx + 1] as number)) {
-    factor = ts.params[fIdx + 1] as number;
-  } else if (typeof ts.params[0] === "number" && Number.isFinite(ts.params[0])) {
-    factor = ts.params[0];
-  }
-  if (ts.type === "Constant") return factor;
-  if (ts.type === "Linear") return factor * time;
-  return 1;
+  if (time === null) return 1;
+  if (!defs) throw new Error(`pattern '${pat.groupName}' has no /opensees definitions to evaluate its timeSeries against`);
+  const res = evaluatePatternFactor(defs, pat, time);
+  if (!res.ok) throw new Error(res.reason);
+  return res.factor;
 }
 
 // ---- Stage & Pattern Resolution ---------------------------------------------
@@ -657,251 +538,51 @@ function parsePatternSps(
   return out;
 }
 
-function decodeEleLoadParams(
-  rawKind: string,
-  params: readonly number[],
-  elementIds: readonly number[],
-  idSpace: "ops_tag" | "fem",
-  pgName: string | null,
-  is2D: boolean,
-): ParsedElementLoad | string | null {
-  const cleanKind = rawKind.replace(/^-/, "");
-  if (cleanKind === "beamUniform" || cleanKind === "line_uniform" || cleanKind === "lineUniform") {
-    // The emitter's forms (`_beam_uniform_args`, opensees/pattern/pattern.py), in local axes:
-    //   2-D: wy wx | wy wx aL bL | wy wx aL bL wy_b wx_b
-    //   3-D: wy wz wx | wy wz wx aL bL | wy wz wx aL bL wy_b wz_b wx_b
-    // plus OpenSees' shorter `wy` and 3-D `wy wz`. Any other count is not guessed.
-    const v = params.map(finiteOrZero);
-    const n = v.length;
-    // [wy, wz, wx] at aL, at bL (a trapezoid), and the span.
-    let a: [number, number, number];
-    let b: [number, number, number] | null = null;
-    let span: [number, number] = [0, 1];
-    if (is2D) {
-      if (n === 1) a = [v[0]!, 0, 0];
-      else if (n === 2 || n === 4 || n === 6) a = [v[0]!, 0, v[1]!];
-      else return "beamUniform with an unknown parameter count";
-      if (n >= 4) span = [v[2]!, v[3]!];
-      if (n === 6) b = [v[4]!, 0, v[5]!];
-    } else {
-      if (n === 1) a = [v[0]!, 0, 0];
-      else if (n === 2) a = [v[0]!, v[1]!, 0];
-      else if (n === 3 || n === 5 || n === 8) a = [v[0]!, v[1]!, v[2]!];
-      else return "beamUniform with an unknown parameter count";
-      if (n >= 5) span = [v[3]!, v[4]!];
-      if (n === 8) b = [v[5]!, v[6]!, v[7]!];
-    }
-    if (!(span[0] >= 0 && span[0] < span[1] && span[1] <= 1)) return "beamUniform with an invalid aL/bL";
+/**
+ * The arrow for one decoded `eleLoad` row (`state/eleLoad.ts` decodes it, for the
+ * span diagrams too): a load to draw, the reason it is not drawn (a notice), or
+ * `null` for a zero load.
+ */
+function arrowOfEleLoad(row: EleLoadRow): ParsedElementLoad | string | null {
+  const base = { elementIds: row.eleTags, idSpace: "ops_tag" as const, pgName: null, globalVector: null, globalVectorEnd: null };
+  if (row.kind === "refused") return row.reason;
+  if (row.kind === "beamUniform") {
+    const g = row.segment;
+    // [wy, wz, wx] at aL, and at bL for a trapezoid.
+    const a: [number, number, number] = [g.wya, g.wza, g.wxa];
+    const b: [number, number, number] | null = row.trapezoid ? [g.wyb, g.wzb, g.wxb] : null;
     if (Math.hypot(...a) === 0 && (b === null || Math.hypot(...b) === 0)) return null;
-    return {
-      elementIds,
-      idSpace,
-      pgName,
-      kind: "beamUniform",
-      wy: a[0],
-      wz: a[1],
-      wx: a[2],
-      xL: 0.5,
-      pressure: 0,
-      globalVector: null,
-      globalVectorEnd: null,
-      localEnd: b,
-      span,
-    };
+    return { ...base, kind: "beamUniform", wy: a[0], wz: a[1], wx: a[2], xL: 0.5, pressure: 0, localEnd: b, span: [g.aL, g.bL] };
   }
-  if (cleanKind === "beamPoint") {
-    let Py = 0, Pz = 0, xL = 0.5, Px = 0;
-    if (is2D) {
-      Py = finiteOrZero(params[0]);
-      xL = params[1] !== undefined && Number.isFinite(params[1]) ? params[1]! : 0.5;
-      Px = finiteOrZero(params[2]);
-    } else if (params.length === 2) {
-      Py = finiteOrZero(params[0]);
-      xL = params[1] !== undefined && Number.isFinite(params[1]) ? params[1]! : 0.5;
-    } else if (params.length >= 3) {
-      Py = finiteOrZero(params[0]);
-      Pz = finiteOrZero(params[1]);
-      xL = params[2] !== undefined && Number.isFinite(params[2]) ? params[2]! : 0.5;
-      Px = finiteOrZero(params[3]);
-    }
-    if (Py === 0 && Pz === 0 && Px === 0) return null;
-    return {
-      elementIds,
-      idSpace,
-      pgName,
-      kind: "beamPoint",
-      wy: Py,
-      wz: Pz,
-      wx: Px,
-      xL: Math.min(1, Math.max(0, xL)),
-      pressure: 0,
-      globalVector: null,
-      globalVectorEnd: null,
-      span: [0, 1],
-    };
+  if (row.kind === "beamPoint") {
+    if (row.Py === 0 && row.Pz === 0 && row.Px === 0) return null;
+    return { ...base, kind: "beamPoint", wy: row.Py, wz: row.Pz, wx: row.Px, xL: row.xL, pressure: 0, span: [0, 1] };
   }
-  if (cleanKind === "surfaceLoad" || cleanKind === "surfacePressure" || cleanKind === "surface_pressure") {
+  const params = row.values;
+  if (row.type === "surfaceLoad" || row.type === "surfacePressure" || row.type === "surface_pressure") {
     // The bridge writes a bare `-surfaceLoad`: the pressure is a parameter of the
     // SurfaceLoad element, not of this row, so the row has nothing to draw.
     if (params.length === 0) return "surfaceLoad (its pressure is on the SurfaceLoad element)";
-    const p = finiteOrZero(params[0]);
+    const p = params[0]!;
     if (p === 0) return null;
-    return {
-      elementIds,
-      idSpace,
-      pgName,
-      kind: "surfacePressure",
-      wy: 0,
-      wz: 0,
-      wx: 0,
-      xL: 0.5,
-      pressure: p,
-      globalVector: null,
-      globalVectorEnd: null,
-      span: [0, 1],
-    };
+    return { ...base, kind: "surfacePressure", wy: 0, wz: 0, wx: 0, xL: 0.5, pressure: p, span: [0, 1] };
   }
-  if (cleanKind === "brickW" || cleanKind === "selfWeight") {
-    const bx = finiteOrZero(params[0]);
-    const by = finiteOrZero(params[1]);
-    const bz = finiteOrZero(params[2]);
-    if (bx === 0 && by === 0 && bz === 0) return null;
-    return {
-      elementIds,
-      idSpace,
-      pgName,
-      kind: "bodyForce",
-      wy: 0,
-      wz: 0,
-      wx: 0,
-      xL: 0.5,
-      pressure: 0,
-      globalVector: [bx, by, bz],
-      globalVectorEnd: null,
-      span: [0, 1],
-    };
+  if (row.type === "brickW" || row.type === "selfWeight") {
+    const v: [number, number, number] = [params[0] ?? 0, params[1] ?? 0, params[2] ?? 0];
+    if (v[0] === 0 && v[1] === 0 && v[2] === 0) return null;
+    return { ...base, kind: "bodyForce", wy: 0, wz: 0, wx: 0, xL: 0.5, pressure: 0, globalVector: v, span: [0, 1] };
   }
-  return cleanKind || "untyped";
+  return row.type || "untyped";
 }
 
-/** An OpenSees pattern's element loads: the drawn ones, and the rest counted by kind (each reaches a notice). */
+/** An OpenSees pattern's element loads: the drawn ones, and the rest counted by reason (each reaches a notice). */
 function parseOpsPatternElementLoads(table: Table | undefined, is2D: boolean): NeutralElementLoads {
   const loads: ParsedElementLoad[] = [];
   const undrawn = new Map<string, number>();
-  if (!table || table.rows.length === 0) return { loads, undrawn };
-  const out = {
-    push(parsed: ParsedElementLoad | string): void {
-      if (typeof parsed === "string") undrawn.set(parsed, (undrawn.get(parsed) ?? 0) + 1);
-      else loads.push(parsed);
-    },
-  };
-  const cols = table.columns;
-  const kindIdx = cols.indexOf("kind");
-
-  if (kindIdx >= 0) {
-    // Structured table: `["element_tags", "kind", "params", "target_kind", "target"]`
-    const tagsIdx = cols.indexOf("element_tags");
-    const paramsIdx = cols.indexOf("params");
-    const tkIdx = cols.indexOf("target_kind");
-    const tIdx = cols.indexOf("target");
-    for (const row of table.rows) {
-      const kind = String(row[kindIdx] ?? "");
-      const rawTags = tagsIdx >= 0 ? row[tagsIdx] : undefined;
-      const eids: number[] = Array.isArray(rawTags)
-        ? rawTags.map(Number).filter(Number.isInteger)
-        : typeof rawTags === "number" && Number.isInteger(rawTags)
-          ? [rawTags]
-          : [];
-      const tk = tkIdx >= 0 ? String(row[tkIdx] ?? "") : "";
-      const targetStr = tIdx >= 0 ? String(row[tIdx] ?? "") : "";
-      if (eids.length === 0 && (tk === "element" || tk === "")) {
-        const n = Number(targetStr);
-        if (Number.isInteger(n)) eids.push(n);
-      }
-      const pgName = tk === "pg" || tk === "group" ? targetStr : null;
-      const rawParams = paramsIdx >= 0 ? row[paramsIdx] : [];
-      const pArr = Array.isArray(rawParams) ? rawParams.map(Number) : [Number(rawParams)];
-      if (eids.length === 0 && !pgName) {
-        out.push("element load with no element id");
-        continue;
-      }
-      const parsed = decodeEleLoadParams(kind, pArr, eids, "ops_tag", pgName, is2D);
-      if (parsed) out.push(parsed);
-    }
-    return { loads, undrawn };
-  }
-
-  // Raw OpenSees token rows (`["-ele", "1", "2", "-type", "-beamUniform", "-10.0"]`)
-  // or positional rows (`[eleTag, "-beamUniform", -10, 0, NaN, NaN]`)
-  for (const row of table.rows) {
-    if (
-      row.length >= 3 &&
-      (typeof row[0] === "number" || Array.isArray(row[0])) &&
-      typeof row[1] === "string" &&
-      row[1] !== "-ele" &&
-      row[1] !== "-range" &&
-      row[1] !== "-eleRange"
-    ) {
-      const eids = Array.isArray(row[0])
-        ? row[0].map(Number).filter(Number.isInteger)
-        : Number.isInteger(row[0])
-          ? [row[0] as number]
-          : [];
-      const kind = row[1];
-      const params: number[] = [];
-      for (let j = 2; j < row.length; j++) {
-        const v = Number(row[j]);
-        if (Number.isFinite(v)) params.push(v);
-      }
-      if (kind && eids.length > 0) {
-        const parsed = decodeEleLoadParams(kind, params, eids, "ops_tag", null, is2D);
-        if (parsed) out.push(parsed);
-      } else {
-        out.push("element load with no element id");
-      }
-      continue;
-    }
-
-    const tokens = row.map((x) => String(x ?? "").trim()).filter((x) => x.length > 0);
-    if (tokens.length === 0) continue;
-    const eids: number[] = [];
-    let kind = "";
-    const params: number[] = [];
-    let i = 0;
-    while (i < tokens.length) {
-      const tok = tokens[i]!;
-      if (tok === "-ele") {
-        i++;
-        while (i < tokens.length && !tokens[i]!.startsWith("-")) {
-          const id = Number(tokens[i]);
-          if (Number.isInteger(id)) eids.push(id);
-          i++;
-        }
-      } else if (tok === "-range" || tok === "-eleRange") {
-        const start = Number(tokens[i + 1]);
-        const end = Number(tokens[i + 2]);
-        if (Number.isInteger(start) && Number.isInteger(end) && end >= start && end - start <= 100000) {
-          for (let e = start; e <= end; e++) eids.push(e);
-        }
-        i += 3;
-      } else if (tok === "-type" && i + 1 < tokens.length) {
-        kind = tokens[i + 1]!;
-        i += 2;
-        while (i < tokens.length) {
-          const val = Number(tokens[i]);
-          if (Number.isFinite(val)) params.push(val);
-          i++;
-        }
-      } else {
-        i++;
-      }
-    }
-    if (kind && eids.length > 0) {
-      const parsed = decodeEleLoadParams(kind, params, eids, "ops_tag", null, is2D);
-      if (parsed) out.push(parsed);
-    } else {
-      out.push(kind ? "element load with no element id" : "element load row without -type");
-    }
+  for (const tokens of eleLoadTokenRows(table)) {
+    const parsed = arrowOfEleLoad(decodeEleLoadRow(tokens, is2D ? 2 : 3));
+    if (typeof parsed === "string") undrawn.set(parsed, (undrawn.get(parsed) ?? 0) + 1);
+    else if (parsed) loads.push(parsed);
   }
   return { loads, undrawn };
 }
@@ -992,6 +673,17 @@ function parseNeutralElementLoads(table: Table | undefined): NeutralElementLoads
   return { loads, undrawn };
 }
 
+/**
+ * An `eleLoad` beam load (`-beamUniform`, `-beamPoint`) on an element that is no
+ * beam-column: OpenSees has no beam to put it on, so it is not drawn but named.
+ * The span diagrams refuse the same element by the same rule (`isBeamElementDecl`).
+ */
+function isNonBeamTarget(s: State, el: ParsedElementLoad, path: DeclPath): boolean {
+  if (el.idSpace !== "ops_tag" || (el.kind !== "beamUniform" && el.kind !== "beamPoint")) return false;
+  const d = s.decls[path];
+  return d !== undefined && !isBeamElementDecl(d);
+}
+
 /** Nodes of an element decl, from its inline nodes or its block's `npe` (no blob read). */
 function nodesPerElement(s: State, path: DeclPath): number {
   const e = s.decls[path]?.element;
@@ -1038,7 +730,13 @@ interface ResolvedPatternData {
 
 /** A pattern as parsed from the model: all but its series factor, which `factorAt` gives for a time. */
 interface ParsedPattern extends ResolvedPatternData {
-  readonly factorAt: (time: number | null) => number;
+  readonly factorAt: (time: number | null) => SeriesFactor;
+}
+
+/** The notice for active patterns whose λ(t) the viewer refused at the step shown; `null` when none. */
+function seriesNotice(patterns: readonly ResolvedPatternData[]): string | null {
+  const parts = patterns.filter((p) => p.entry.seriesRefusal !== null).map((p) => `${p.entry.title}: ${p.entry.seriesRefusal}`);
+  return parts.length > 0 ? `Loads not drawn, λ(t) not evaluated: ${parts.join("; ")}.` : null;
 }
 
 /**
@@ -1066,8 +764,10 @@ function collectResolvedPatterns(s: State): {
   const key = [s.definitions, s.neutralLoads, s.decls, s.blocks, s.ndm, s.loads, activeStageIndex];
   if (!parsedMemo || !sameKey(parsedMemo.key, key)) parsedMemo = { key, patterns: parsePatterns(s, activeStageIndex) };
   const patterns = parsedMemo.patterns.map((p): ResolvedPatternData => {
-    const seriesFactor = p.factorAt(time);
-    return seriesFactor === p.entry.seriesFactor ? p : { ...p, entry: { ...p.entry, seriesFactor } };
+    const res = p.factorAt(time);
+    const seriesFactor = res.ok ? res.factor : 0;
+    const seriesRefusal = res.ok ? null : res.reason;
+    return seriesFactor === p.entry.seriesFactor && seriesRefusal === p.entry.seriesRefusal ? p : { ...p, entry: { ...p.entry, seriesFactor, seriesRefusal } };
   });
   return { patterns, activeStageIndex, activeStageLabel, time, units };
 }
@@ -1120,8 +820,13 @@ function parsePatterns(s: State, activeStageIndex: number | null): readonly Pars
     const total = nodalForcesCount + nodalMomentsCount + elemCount + spCount + (s.loads.includeSupportReactions ? spHoldsCount : 0);
 
     const isSupportReaction = role === "support_reaction" || (nodalForcesCount === 0 && nodalMomentsCount === 0 && elemCount === 0 && spCount === 0 && spHoldsCount > 0);
-    const seriesInfo = defs ? findPatternSeries(defs, pat) : { ts: null, label: null };
-    const factorAt = (t: number | null): number => (scaleBySeries ? evaluatePatternSeriesFactor(defs, pat, t) : 1);
+    const series = defs ? resolvePatternSeries(defs, pat) : null;
+    const seriesLabel = defs && series?.ok ? declOfTag(defs, "timeSeries", series.series.tag)?.name || series.series.groupName : null;
+    // Off a results step (t null), or with series scaling off, the loads are drawn nominal (1x).
+    const factorAt = (t: number | null): SeriesFactor => {
+      if (!scaleBySeries || t === null) return { ok: true, factor: 1 };
+      return defs ? evaluatePatternFactor(defs, pat, t) : { ok: false, reason: "the model has no /opensees definitions" };
+    };
 
     let active: boolean;
     if (selected !== null) {
@@ -1147,7 +852,8 @@ function parsePatterns(s: State, activeStageIndex: number | null): readonly Pars
         role,
         synth,
         seriesFactor: 1,
-        seriesLabel: seriesInfo.label,
+        seriesRefusal: null,
+        seriesLabel,
         active,
         counts: {
           nodalForces: nodalForcesCount,
@@ -1216,6 +922,7 @@ function parsePatterns(s: State, activeStageIndex: number | null): readonly Pars
           role: null,
           synth: false,
           seriesFactor: 1,
+          seriesRefusal: null,
           seriesLabel: null,
           active,
           counts: {
@@ -1232,7 +939,8 @@ function parsePatterns(s: State, activeStageIndex: number | null): readonly Pars
         sps,
         excitationDirection: null,
         undrawn,
-        factorAt: () => 1,
+        // A neutral case carries no timeSeries: it is drawn as declared.
+        factorAt: () => ({ ok: true, factor: 1 }),
       });
     }
   }
@@ -1249,7 +957,7 @@ export function loadsSummaryOf(s: State): LoadsSummary {
   const resolved = collectResolvedPatterns(s);
   const { contour: c } = s;
   // A step that leaves every series factor alone leaves the summary alone, but for its time.
-  const key = [parsedMemo!.patterns, resolved.activeStageLabel, c.declaredUnits, c.sourceUnits, c.targetUnits, ...resolved.patterns.map((p) => p.entry.seriesFactor)];
+  const key = [parsedMemo!.patterns, resolved.activeStageLabel, c.declaredUnits, c.sourceUnits, c.targetUnits, ...resolved.patterns.flatMap((p) => [p.entry.seriesFactor, p.entry.seriesRefusal])];
   if (!summaryMemo || !sameKey(summaryMemo.key, key)) summaryMemo = { key, summary: summarize(s, resolved) };
   return { ...summaryMemo.summary, time: resolved.time };
 }
@@ -1372,7 +1080,12 @@ function summarize(s: State, resolved: ReturnType<typeof collectResolvedPatterns
           targetDecls.push(...(byPgName.get(el.pgName) ?? []));
         }
         // What the drawing cannot place is named here, the notice the panel shows.
-        if (targetDecls.length === 0) {
+        if (targetDecls.some((dp) => isNonBeamTarget(s, el, dp))) {
+          skipTarget(p.title, `${el.kind} on an element that is not a beam-column`);
+          const beams = targetDecls.filter((dp) => !isNonBeamTarget(s, el, dp));
+          targetDecls.length = 0;
+          targetDecls.push(...beams);
+        } else if (targetDecls.length === 0) {
           skipTarget(p.title, "element load on no element in the mesh");
         } else if (el.kind === "bodyForce" && targetDecls.some((dp) => nodesPerElement(s, dp) < 3)) {
           skipTarget(p.title, "bodyForce on a line element");
@@ -1439,6 +1152,7 @@ function summarize(s: State, resolved: ReturnType<typeof collectResolvedPatterns
 
   const skippedCount = skippedBeamSet.size;
   const notice = joinNotices(
+    seriesNotice(activeResolved),
     skippedBeamNotice(skippedCount),
     s.loads.showElementLoads ? undrawnNotice(activeResolved, [...targetSkips].map(([k, n]) => `${n} ${k}`)) : null,
   );
@@ -2046,6 +1760,7 @@ export function buildLoads3D(
 
         for (const decl of targetDecls) {
           if (!isElementVisible(s, decl, hiddenSet, inact?.mask ?? null, elemIndexMap)) continue;
+          if (isNonBeamTarget(s, elLoad, decl)) continue;
           const d = s.decls[decl];
           if (!d) continue;
 
@@ -2309,7 +2024,7 @@ export function buildLoads3D(
   const maxElementLoadMag = Math.max(maxBeamUniformMag, maxBeamPointMag, maxSurfacePressureMag);
   const skippedBeamDecls = [...skippedBeamSet];
   const skippedCount = skippedBeamDecls.length;
-  const notice = joinNotices(skippedBeamNotice(skippedCount), s.loads.showElementLoads ? undrawnNotice(activePatterns) : null);
+  const notice = joinNotices(seriesNotice(activePatterns), skippedBeamNotice(skippedCount), s.loads.showElementLoads ? undrawnNotice(activePatterns) : null);
 
   const arrows = new Float32Array(g.arrows);
   thinningLevels(arrows, radius);

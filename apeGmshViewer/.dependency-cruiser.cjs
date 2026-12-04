@@ -12,9 +12,77 @@
 
 const PANEL_ALLOW = ["^src/state/(store|selectors|types)\\.ts$", "^src/ui/"];
 
+// Layer ratchets (VR0-c, plan_apegmshviewer_remediation_2026-12 section 1).
+// Each allow-list is pinned at the edges that exist today (value imports only;
+// `import type` is exempt). An allow-list may shrink; growing one is a
+// maintainer gate (PROGRAM.md section 4).
+const READER_TO_STATE = {
+  "src/reader/ladruno.ts": ["src/state/results.ts", "src/state/units.ts"],
+  "src/reader/results.ts": ["src/state/results.ts", "src/state/types.ts", "src/state/units.ts"],
+  "src/reader/read.ts": ["src/state/results.ts"],
+  "src/reader/ladrunoParticles.ts": ["src/state/units.ts"],
+};
+const STATE_TO_READER = {
+  "src/state/lineDiagram.ts": ["src/reader/ladruno.ts"],
+  "src/state/decls.ts": ["src/reader/read.ts"],
+  "src/state/selectors.ts": ["src/reader/geometry.ts", "src/reader/provenance.ts", "src/reader/userRules.ts"],
+  "src/state/load.ts": ["src/reader/provenance.ts"],
+  "src/state/frameExtrusion.ts": ["src/reader/equivalentSection.ts"],
+};
+// Files in src/main/ outside loader/ that name h5wasm. combinations.ts and
+// workspace.ts reach it through reader/h5open.ts and reader/workspace.ts; their
+// writes stay allowed (ADR 0137 D2), the reads leave in VR3-c.
+const H5_IN_MAIN = ["src/main/main.ts", "src/main/combinations.ts", "src/main/workspace.ts", "src/main/zones.ts", "src/main/modes/measure.ts"];
+// Reader modules a panel reaches transitively today (every panel, through
+// state/store -> reduce and state/selectors).
+const PANEL_REACHES_READER = [
+  "equivalentSection", "geometry", "h5open", "ladruno", "ladrunoChecks", "ladrunoElements", "ladrunoGauss",
+  "ladrunoInfo", "ladrunoLayers", "ladrunoLocalAxes", "ladrunoNodal", "ladrunoParticles", "ladrunoParts",
+  "layerVariants", "legacySimplex", "provenance", "read", "results", "rf1", "userRules",
+].map((m) => `^src/reader/${m}\.ts$`);
+
+const exact = (f) => `^${f.replace(/[.]/g, "\.")}$`;
+
+/** One rule for every file outside `edges`, one per listed file that allows only its pinned targets. */
+function edgeRatchet(name, comment, fromDir, toDir, edges) {
+  const value = ["type-only"];
+  return [
+    {
+      name,
+      severity: "error",
+      comment,
+      from: { path: fromDir, pathNot: Object.keys(edges).map(exact) },
+      to: { path: toDir, dependencyTypesNot: value },
+    },
+    ...Object.entries(edges).map(([from, targets]) => ({
+      name,
+      severity: "error",
+      comment,
+      from: { path: exact(from) },
+      to: { path: toDir, pathNot: targets.map(exact), dependencyTypesNot: value },
+    })),
+  ];
+}
+
 /** @type {import('dependency-cruiser').IConfiguration} */
 module.exports = {
   forbidden: [
+    ...edgeRatchet("no-reader-to-state", "VR0 A2: reader/ reaches state/ only through the 7 value edges pinned today", "^src/reader/", "^src/state/", READER_TO_STATE),
+    ...edgeRatchet("no-state-to-reader", "VR0 A3: state/ reaches reader/ only through the 7 value edges pinned today", "^src/state/", "^src/reader/", STATE_TO_READER),
+    {
+      name: "h5-off-main",
+      severity: "error",
+      comment: "VR0 A5 / ADR 0137 D2: h5wasm is imported in src/main/ only by the loader process and the 5 files pinned today",
+      from: { path: "^src/main/", pathNot: ["^src/main/loader/", ...H5_IN_MAIN.map(exact)] },
+      to: { path: "^h5wasm(/|$)" },
+    },
+    {
+      name: "panels-not-reaching-reader",
+      severity: "error",
+      comment: "VR0 A5: a panel reaches src/reader/ transitively only at the modules it reaches today (through state/store and state/selectors)",
+      from: { path: "^src/panels/" },
+      to: { path: "^src/reader/", pathNot: PANEL_REACHES_READER, reachable: true },
+    },
     {
       name: "panel-allow-list",
       severity: "error",

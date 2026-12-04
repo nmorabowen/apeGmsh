@@ -30,7 +30,10 @@
 // lowest-indexed part when part 0 is missing, so the set reader names it), else
 // `<stem>.results.h5`.
 //
-// The suffix is matched case-insensitively. The opened file keeps its own
+// The suffixes are matched case-insensitively, except the part suffix: a part
+// file is named by reader/ladruno.ts `partFileOf`, the fork schema's rule,
+// which is case-sensitive (#3163), so `<stem>.PART-0.LADRUNO` is a `.ladruno`
+// of the stem `<stem>.PART-0`, never a part. The opened file keeps its own
 // spelling in the set; the siblings are probed under the conventional
 // (lower-case) suffixes the writers use. Paths compare case-insensitively
 // where the file system does (Windows, macOS): `samePath`.
@@ -41,6 +44,7 @@
 
 import { readdirSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { partFileName, partFileOf } from "../reader/ladruno.ts";
 
 export type Kind = "model" | "geometry" | "results" | "user" | "workspace" | "particles";
 
@@ -80,16 +84,18 @@ export function samePath(a: string | null, b: string | null, fold: boolean = FOL
   return fold ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
-/** A partitioned run's part file (fork schema "File identity"); the same rule as reader/ladrunoParts.ts. */
-const PART_FILE = /\.part-(\d+)\.ladruno$/i;
+/** The stem (with its directory) and index of a part file's path, or null when it is not one (reader/ladruno.ts `partFileOf`). */
+function partPath(path: string): { stem: string; index: number } | null {
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
+  const part = partFileOf(path.slice(cut));
+  return part ? { stem: path.slice(0, cut) + part.stem, index: part.index } : null;
+}
 
 /** The path's kind and stem; throws on a file the app does not open. A part file is the results of its stem. */
 export function classify(path: string): { kind: Kind; stem: string } {
   const low = path.toLowerCase();
-  const part = PART_FILE.exec(path);
-  if (part && part.index > 0 && !/[\\/]$/.test(path.slice(0, part.index))) {
-    return { kind: "results", stem: path.slice(0, part.index) };
-  }
+  const part = partPath(path);
+  if (part) return { kind: "results", stem: part.stem };
   for (const [suffix, kind] of SUFFIXES) {
     if (low.endsWith(suffix) && low.length > suffix.length) {
       return { kind, stem: path.slice(0, path.length - suffix.length) };
@@ -131,16 +137,16 @@ export function listDir(dir: string): string[] {
  * index 0), else the part-0 name (absent).
  */
 function partSlot(stem: string, exists: (p: string) => boolean, list: (dir: string) => readonly string[]): string {
-  const part0 = `${stem}.part-0.ladruno`;
+  const part0 = partFileName(stem, 0);
   if (exists(part0)) return part0;
   const dir = dirname(stem);
   const base = basename(stem);
   let best: { index: number; path: string } | null = null;
   for (const name of list(dir)) {
-    const m = PART_FILE.exec(name);
-    if (!m || !samePath(name.slice(0, m.index), base)) continue;
+    const m = partFileOf(name);
+    if (!m || !samePath(m.stem, base)) continue;
     const p = join(dir, name);
-    if (exists(p) && (best === null || Number(m[1]) < best.index)) best = { index: Number(m[1]), path: p };
+    if (exists(p) && (best === null || m.index < best.index)) best = { index: m.index, path: p };
   }
   return best?.path ?? part0;
 }
@@ -148,7 +154,7 @@ function partSlot(stem: string, exists: (p: string) => boolean, list: (dir: stri
 /** The stem's results files other than `results`, in slot order: `.ladruno`, the part set, `.results.h5`. */
 function otherResults(results: string, exists: (p: string) => boolean, list: (dir: string) => readonly string[]): string[] {
   // A part file stands for its whole set: the set's other parts are not "other results".
-  const own = PART_FILE.test(results) ? 1 : /\.ladruno$/i.test(results) ? 0 : /\.results\.h5$/i.test(results) ? 2 : -1;
+  const own = partPath(results) ? 1 : /\.ladruno$/i.test(results) ? 0 : /\.results\.h5$/i.test(results) ? 2 : -1;
   if (own < 0) throw new Error(`not a results file: ${results}`);
   const { stem } = classify(results);
   return [`${stem}.ladruno`, own === 1 ? "" : partSlot(stem, exists, list), `${stem}.results.h5`].filter((_, i) => i !== own);
