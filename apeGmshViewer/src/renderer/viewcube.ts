@@ -435,7 +435,6 @@ export function mountViewCube(host: ViewCubeHost): () => void {
 }
 
 /** Default 3-D isometric heading (`ISO_FORWARD`). */
-// test hook: the viewcube test projects the home heading
 export function homeHeading(): Heading {
   return headingOf(ISO_FORWARD.clone());
 }

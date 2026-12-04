@@ -76,7 +76,6 @@ export const NODE_DEPTH_GLSL = `
   }`;
 
 /** The normalised depth a marker at view-space `mv` is drawn at under `projection` (column-major, as three.js stores it). */
-// test hook: the JS copy of the marker shader pull, tested against face depth
 export function nodeClipZ(projection: ArrayLike<number>, mv: readonly [number, number, number]): number {
   const p = projection;
   const clip = (x: number, y: number, z: number): [number, number] => [p[2]! * x + p[6]! * y + p[10]! * z + p[14]!, p[3]! * x + p[7]! * y + p[11]! * z + p[15]!];

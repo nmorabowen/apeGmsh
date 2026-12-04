@@ -189,7 +189,6 @@ export class NotADeformedShape extends Error {}
  * result (a modal rule, an envelope, or a `linear` over one) is shown as a
  * contour only: it has lost the signs a shape needs, so it is refused here.
  */
-// test hook: the combination tests pin the unsigned refusal through this guard; no production caller yet
 export function deformedShape(c: Combined): Field {
   if (!c.signed) {
     throw new NotADeformedShape(`${JSON.stringify(c.name)} is unsigned, so it is shown as a contour only, never as a deformed shape (ADR 0130 D4, A3)`);
@@ -458,7 +457,6 @@ export function evaluate(table: CombinationTable, name: string, source: Source):
  * A recorded or user result at one stage, mode or increment is signed. A whole
  * case (`spectrum`, mode 0) is many states, so it is refused here.
  */
-// test hook: the conformance test reads one state alone through it; no production caller yet
 export function readState(address: StateAddress, source: Source): Combined {
   const name = `<${address.kind} ${address.source}>`;
   let problem = addressProblem(address);

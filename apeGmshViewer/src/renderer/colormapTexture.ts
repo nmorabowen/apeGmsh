@@ -85,7 +85,6 @@ export function rampTexels(cmap: ContourCmap): Float32Array {
  * GPU's NEAREST lookup returns (texel floor(u * width), clamped to the edge).
  * The tests read the drawn colours through it.
  */
-// test hook: the contour and cap tests sample the texture as the shader would
 export function shownAt(texture: THREE.DataTexture, u: number): [number, number, number] {
   const data = texture.image.data as Float32Array;
   const w = texture.image.width;

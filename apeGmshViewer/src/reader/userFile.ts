@@ -1111,7 +1111,6 @@ export class EntityValuesRefused extends Error {}
  * `path`, read on request (never by the index). It must stand in the index,
  * which binds every row it names to `/entities`; otherwise it refuses with why.
  */
-// test hook: the user-entity tests read ON_ENTITIES values through it
 export function readEntityValues(h5: UserH5, path: string, name: string): EntityValues {
   const user = readUserFile(h5, path, null);
   if (!user.results.ok) throw new EntityValuesRefused(`${path}: /results ${user.results.reason}`);

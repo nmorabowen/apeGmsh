@@ -91,18 +91,26 @@ test("a marked test-only export lands in testHook, not testOnly; the marker does
         "// test hook: nothing uses it at all",
         "export const plantedMarkedZeroRef = 3;",
         "export const plantedUnmarked = 4;",
+        "/**",
+        " * // test hook: inside a doc block",
+        " */",
+        "export const plantedInJsdoc = 5;",
+        "export const plantedPrev = 6; // test hook: trailing comment of the line above",
+        "export const plantedTrailing = 7;",
         "",
       ].join("\n"),
     );
     writeFileSync(
       join(dir, "test", "plantedUse.ts"),
-      'import { plantedHook, plantedBareHook, plantedUnmarked } from "../src/planted/hooks.ts";\nexport const used = [plantedHook, plantedBareHook(), plantedUnmarked];\n',
+      'import { plantedHook, plantedBareHook, plantedUnmarked, plantedInJsdoc, plantedTrailing } from "../src/planted/hooks.ts";\nexport const used = [plantedHook, plantedBareHook(), plantedUnmarked, plantedInJsdoc, plantedTrailing];\n',
     );
     const cur = scan(dir);
     assert.ok(cur.testHook.includes("src/planted/hooks.ts:plantedHook"), "marked export not in testHook");
     assert.ok(cur.testHook.includes("src/planted/hooks.ts:plantedBareHook"), "bare marker not honoured");
     assert.ok(!cur.testOnly.includes("src/planted/hooks.ts:plantedHook"), "marked export still in testOnly");
     assert.ok(cur.testOnly.includes("src/planted/hooks.ts:plantedUnmarked"), "unmarked export left testOnly");
+    assert.ok(cur.testOnly.includes("src/planted/hooks.ts:plantedInJsdoc"), "a test hook inside a JSDoc block was honoured");
+    assert.ok(cur.testOnly.includes("src/planted/hooks.ts:plantedTrailing"), "a trailing comment on the line above was honoured");
     assert.ok(cur.zeroRef.includes("src/planted/hooks.ts:plantedMarkedZeroRef"), "the marker hid a zero-reference export");
     assert.ok(violations(cur).includes("testHook: new src/planted/hooks.ts:plantedHook"), "a new test hook does not fail the ratchet");
   } finally {

@@ -450,7 +450,6 @@ function readSuperblock(path: string): Uint8Array {
 }
 
 /** The consistency flags of a version-2/3 superblock (0x00 after a clean close), or null for any other superblock. */
-// test hook: the ladruno-particle tests read the on-disk consistency flags directly
 export function superblockFlags(path: string): number | null {
   const sb = readSuperblock(path);
   return isV23(sb) ? sb[11]! : null;

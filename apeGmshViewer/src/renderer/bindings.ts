@@ -39,9 +39,6 @@ export const POINTER_BINDINGS: readonly PointerBinding[] = [
   { button: "right", shift: true, click: null, drag: "pan" },
 ];
 
-// test hook: the navigation test pins the wheel binding
-export const WHEEL_ACTION = "zoom-to-cursor" as const;
-
 export const KEY_BINDINGS: readonly { readonly key: string; readonly action: KeyAction }[] = [
   { key: "f", action: "fit" },
   { key: "escape", action: "clearSelection" },
