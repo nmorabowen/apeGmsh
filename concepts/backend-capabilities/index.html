@@ -4213,6 +4213,11 @@ It needs a fork release that carries <code>mpm</code> (<code>ladruno-v20261114</
 <td>the particle results, a <code>.ladruno</code> file</td>
 </tr>
 <tr>
+<td><code>ops.mpm.stage(material, stage)</code></td>
+<td><code>mpm stage &lt;matTag&gt; &lt;s&gt;</code></td>
+<td>stages every particle of <code>material</code> for the analyses declared after it: <code>DruckerPrager</code> 0 / 1 / 2, <code>LadrunoSANISAND</code> 0 / 1 (class-wide: it stages every SANISAND particle); a stage needs an <code>analyze</code> of at least one step after it and a body that uses the material. A <code>LadrunoSANISAND</code> body is refused, because the fork runs SANISAND particles in mode F on a B-spline grid only and <code>grid</code> admits gimp and linear</td>
+</tr>
+<tr>
 <td><code>ops.mpm.analyze(steps, dt)</code></td>
 <td><code>mpm analyze &lt;n&gt; &lt;dt&gt;</code></td>
 <td></td>
