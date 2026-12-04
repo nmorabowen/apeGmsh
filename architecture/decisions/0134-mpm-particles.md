@@ -556,9 +556,9 @@ class.
 At emit (`mpm_block`):
 
 - a `Stage` whose material no `Body` uses (the fork refuses it: "no particle material has tag");
-- a `Stage` with no `Analyze` after it (owner ruling 2 on #3120: refused, not warned);
-- two `Stage`s of one material with no `Analyze` between them, since the first stages no step;
-- two `LadrunoSANISAND` materials staged to different values with no `Analyze` between them. The
+- a `Stage` with no `Analyze` of at least one step after it (owner ruling 2 on #3120: refused, not warned);
+- two `Stage`s of one material with no `Analyze` of at least one step between them, since the first stages no step;
+- two `LadrunoSANISAND` materials staged to different values with no `Analyze` of at least one step between them. The
   fork's SANISAND flag is class-wide: staging one SANISAND tag stages every SANISAND particle.
 - a `LadrunoSANISAND` body. At `mpm analyze`, the fork refuses SANISAND particles in explicit mode F
   on a gimp or linear grid ("... at particles in explicit mode F needs a B-spline basis", rule K0).

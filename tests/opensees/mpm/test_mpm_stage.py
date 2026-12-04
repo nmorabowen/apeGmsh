@@ -268,6 +268,16 @@ def test_two_sanisand_tags_staged_to_different_values_at_one_point_refuse() -> N
         mpm_mod.mpm_block([grid, *bodies, *rest], ndm=2)
 
 
+def test_a_zero_step_analyze_does_not_separate_two_sanisand_values() -> None:
+    zero = lambda a, b: mpm_mod.Analyze(steps=0, dt=1.0e-4)  # noqa: E731
+    grid, bodies, rest = _sand_block(_st("a", 0), zero, _st("b", 1), _an())
+    with pytest.raises(mpm_mod.MPMError,
+                       match=r"two LadrunoSANISAND materials staged to different "
+                             r"values \(0, then 1\) .*an analyze of 0 steps "
+                             r"runs none"):
+        mpm_mod.mpm_block([grid, *bodies, *rest], ndm=2)
+
+
 @pytest.mark.parametrize("rest", [
     (_st("a", 1), _st("b", 1), _an()),               # same value: redundant
     (_st("a", 0), _an(), _st("b", 1), _an()),        # an analyze between

@@ -1056,7 +1056,8 @@ def _refuse_stages(rest: Sequence[MPM], bodies: Sequence[Body]) -> None:
                     f"({prev.stage}, then {m.stage}) with no ops.mpm.analyze "
                     f"between them: the fork's SANISAND stage flag is "
                     f"class-wide, so the second walk restages every SANISAND "
-                    f"particle and the first value stages no step")
+                    f"particle and the first value stages no step (an analyze "
+                    f"of 0 steps runs none)")
         pending.append(m)
     if pending:
         what = ", ".join(f"{type(s.material).__name__} -> {s.stage}"

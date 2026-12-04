@@ -20,10 +20,10 @@ apeGmsh refuses each of these by name before the deck is written:
 - a stage that is a bool, a float or a string, or that its class does not
   read;
 - a stage whose material no body uses (the fork would refuse the deck);
-- a stage with no `ops.mpm.analyze` after it;
-- two stages of one material with no analyze between them;
-- two SANISAND materials staged to different values with no analyze between
-  them.
+- a stage with no `ops.mpm.analyze` of at least one step after it;
+- two stages of one material with no stepping analyze between them;
+- two SANISAND materials staged to different values with no stepping analyze
+  between them.
 
 It also refuses a `LadrunoSANISAND` body. The fork runs SANISAND particles
 in its explicit mode F only on a B-spline grid, and `ops.mpm.grid` admits
