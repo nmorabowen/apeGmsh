@@ -67,7 +67,7 @@ test("a planted unreachable file, zero-reference export and test-only export eac
     assert.ok(cur.zeroRef.includes("src/planted/orphan.ts:plantedZeroRef"), "zero-reference export not reported");
     assert.ok(cur.testOnly.includes("src/planted/viaTest.ts:plantedTestOnly"), "test-only export not reported");
     const v = violations(cur);
-    for (const k of KINDS) assert.ok(v.some((s) => s.startsWith(`${k}: `)), `the ratchet did not fail on ${k}: ${v.join("; ")}`);
+    for (const k of ["unreachable", "zeroRef", "testOnly"] as const) assert.ok(v.some((s) => s.startsWith(`${k}: `)), `the ratchet did not fail on ${k}: ${v.join("; ")}`);
     assert.ok(v.some((s) => s.includes(" > baseline ")), "a count above its baseline is not reported");
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -104,6 +104,7 @@ test("a marked test-only export lands in testHook, not testOnly; the marker does
     assert.ok(!cur.testOnly.includes("src/planted/hooks.ts:plantedHook"), "marked export still in testOnly");
     assert.ok(cur.testOnly.includes("src/planted/hooks.ts:plantedUnmarked"), "unmarked export left testOnly");
     assert.ok(cur.zeroRef.includes("src/planted/hooks.ts:plantedMarkedZeroRef"), "the marker hid a zero-reference export");
+    assert.ok(violations(cur).includes("testHook: new src/planted/hooks.ts:plantedHook"), "a new test hook does not fail the ratchet");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
