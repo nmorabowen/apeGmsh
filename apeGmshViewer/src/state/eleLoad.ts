@@ -117,8 +117,6 @@ export function eleLoadTokenRows(table: Table | undefined | null): string[][] {
   return out;
 }
 
-const TARGET_FLAGS: ReadonlySet<string> = new Set(["-ele", "-range", "-eleRange", "-type"]);
-
 /** 2-D `-beamUniform` layouts by value count; `null` where OpenSees refuses or its interpreters disagree. */
 const BEAM_UNIFORM_2D: readonly (string | null)[] = [null, "wy", "wy wx", "wy wx aL", "wy wx aL bL", null, "wya wxa aL bL wyb wxb"];
 /** 3-D `-beamUniform` layouts by value count. */
@@ -202,7 +200,8 @@ export function decodeEleLoadRow(tokens: readonly unknown[], ndm: number): EleLo
     if (tok === "-ele") {
       i++;
       const first = i;
-      while (i < toks.length && !TARGET_FLAGS.has(toks[i]!)) {
+      // Tags run to the next flag, as `_beam_diagrams.py` reads them (an OpenSees tag is never negative).
+      while (i < toks.length && !toks[i]!.startsWith("-")) {
         const tag = Number(toks[i]);
         if (!Number.isInteger(tag)) return refuse(`eleLoad -ele tag '${toks[i]!}' is not an integer`);
         eleTags.push(tag);

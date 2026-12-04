@@ -639,6 +639,59 @@ test("OpenSees-pattern element loads the drawing cannot place are named: selfWei
   assert.equal(uSum.patterns[0]!.counts.elementLoads, 1);
 });
 
+test("VR1-b #3161: the arrows decode eleLoad rows as OpenSees does, and name every row they refuse", () => {
+  const decl = shoeState.decls[shoeState.mesh!.elements[0]!]!;
+  const tag = decl.element!.metas[0]!.tag;
+  const one = (ndm: 2 | 3, ...rest: (string | number)[]) => opsElementLoadsState(shoeState, ndm, [["-ele", tag, "-type", ...rest]]);
+  const drawn = (s: State, peak: number, what: string) => {
+    const sum = loadsSummaryOf(s);
+    assert.equal(sum.counts.beamUniform, 1, `${what}: ${sum.notice}`);
+    assert.ok(Math.abs(sum.peaks.beamUniform - peak) < 1e-9, `${what}: peak ${sum.peaks.beamUniform}, not ${peak}`);
+    assert.equal(sum.notice, null, what);
+  };
+  const named = (s: State, re: RegExp, what: string) => {
+    const sum = loadsSummaryOf(s);
+    assert.equal(sum.counts.beamUniform + sum.counts.beamPoint, 0, `${what} is not drawn`);
+    assert.match(sum.notice ?? "", re, what);
+  };
+
+  // 2-D with 1, 2, 3 and 4 values: wy | wy wx | wy wx aL | wy wx aL bL.
+  drawn(one(2, "-beamUniform", "-10.0"), 10, "2-D wy");
+  drawn(one(2, "-beamUniform", "-10.0", "2.0"), Math.hypot(10, 2), "2-D wy wx");
+  drawn(one(2, "-beamUniform", "-10.0", "2.0", "0.5"), Math.hypot(10, 2), "2-D wy wx aL");
+  drawn(one(2, "-beamUniform", "-10.0", "2.0", "0.25", "0.75"), Math.hypot(10, 2), "2-D wy wx aL bL");
+  // 3-D with 2, 3, 4, 5 and 8 values.
+  drawn(withVecxz(one(3, "-beamUniform", "-10.0", "-4.0")), Math.hypot(10, 4), "3-D wy wz");
+  drawn(withVecxz(one(3, "-beamUniform", "-10.0", "-4.0", "1.0")), Math.hypot(10, 4, 1), "3-D wy wz wx");
+  drawn(withVecxz(one(3, "-beamUniform", "-10.0", "-4.0", "1.0", "0.1", "0.9")), Math.hypot(10, 4, 1), "3-D wy wz wx aL bL");
+  drawn(withVecxz(one(3, "-beamUniform", "-10.0", "-4.0", "1.0", "0.5")), Math.hypot(10, 4, 1), "3-D wy wz wx aL");
+  drawn(withVecxz(one(3, "-beamUniform", "-2.0", "-3.0", "0.5", "0.1", "0.9", "-6.0", "-9.0", "1.5")), Math.hypot(6, 9, 1.5), "3-D 8 values");
+
+  // OpenSees reads 8 values in one order: the old "Tcl/C++ order" row has aL=0.9, bL=-6 there.
+  named(one(3, "-beamUniform", "-2.0", "-9.0", "0.1", "0.9", "-6.0", "-3.0", "0.5", "1.5"), /1 beamUniform span aL=0\.9, bL=-6 \(OpenSees needs 0 <= aL < bL <= 1\) in Plain_1/, "Tcl-order row");
+  // OpenSees refuses a 3-D row with only wy.
+  named(one(3, "-beamUniform", "-10.0"), /1 3-D beamUniform with 1 value \(OpenSees needs wy wz\) in Plain_1/, "3-D wy only");
+  // A non-numeric token refuses the row; it was dropped before, and -10 drawn.
+  named(one(2, "-beamUniform", "-10.0", "abc"), /1 beamUniform value 'abc' is not a number in Plain_1/, "non-numeric");
+  // -range a > b, and a range over the cap.
+  named(opsElementLoadsState(shoeState, 2, [["-range", 5, 3, "-type", "-beamUniform", "-10.0"]]), /eleLoad -range 5 3 names no element \(start > end\)/, "a > b");
+  named(opsElementLoadsState(shoeState, 2, [["-range", 1, 200000, "-type", "-beamUniform", "-10.0"]]), /eleLoad -range 1 200000 names 200000 elements \(over the viewer's cap of 100000\)/, "wide range");
+  // -beamPoint outside the span is refused as OpenSees refuses it (it was clamped to the end before).
+  named(one(2, "-beamPoint", "-25.0", "1.5"), /beamPoint at xL=1\.5/, "beamPoint xL > 1");
+  named(one(3, "-beamPoint", "-25.0", "0.5"), /3-D beamPoint with 2 values/, "3-D beamPoint without Pz");
+
+  // A beam load on an element that is no beam-column: skipped, with a notice, as the diagrams skip it.
+  const path = shoeState.mesh!.elements[0]!;
+  const truss = (s: State): State => ({
+    ...s,
+    decls: { ...s.decls, [path]: { ...decl, type: "Truss", refs: {}, element: { ...decl.element!, metas: [{ ...decl.element!.metas[0]!, type: "Truss", args: [1.0, 1] }] } } },
+  });
+  const onTruss = truss(one(2, "-beamUniform", "-10.0"));
+  assert.match(loadsSummaryOf(onTruss).notice ?? "", /1 beamUniform on an element that is not a beam-column in Plain_1/);
+  assert.equal(nominal3D(onTruss, shoeBlobs).maxElementLoadMag, 0, "no arrow on the truss");
+  assert.equal(nominal3D(one(2, "-beamUniform", "-10.0"), shoeBlobs).maxElementLoadMag, 10, "the same row on the beam is drawn");
+});
+
 test("OpenSees-pattern bare -surfaceLoad (the bridge's form) is listed with a notice, not dropped (#2385 review 2)", () => {
   const tag = shoeState.decls[shoeState.mesh!.elements[0]!]!.element!.metas[0]!.tag;
   const s = opsElementLoadsState(shoeState, 3, [["-ele", tag, "-type", "-surfaceLoad"]]);
