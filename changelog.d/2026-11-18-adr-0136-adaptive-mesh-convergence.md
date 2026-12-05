@@ -16,3 +16,7 @@
   - a 3D size-field budget;
   - straight tet10 or a refusal;
   - opt-in coarsening through an `[r_min, r_max]` ratio bound.
+- Amendment 2 (owner, 2026-12-05): INV-2 compares the geometric entities
+  each interface, tie and load resolves to, and conserves the total
+  distributed load within a discretisation bound, instead of comparing pair
+  counts; the driver package is pinned at `apeGmsh.adapt`.

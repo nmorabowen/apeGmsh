@@ -1,7 +1,8 @@
 # ADR 0136 — Adaptive mesh convergence: error estimate, size field, fresh-session rebuild
 
 **Status:** Accepted (2026-12-04, owner), with Amendment 1 (R1–R6 from the
-fork's ADR 237) folded in. Proposed on 2026-11-18. Design only, no code.
+fork's ADR 237) and Amendment 2 (INV-2 entity-level, package pinned; owner,
+2026-12-05) folded in. Proposed on 2026-11-18. Design only, no code.
 Drafted on 2026-09-02 after a red/blue adversarial review, left uncommitted,
 and re-verified against `origin/main` `f1789a06` on 2026-11-18 before filing
 (see "Review log").
@@ -284,10 +285,14 @@ attribute is added.
 
 - **INV-1 — one mesh per session.** The driver never calls a mesh verb on a
   session that has a broker. `ChainPhaseError` stays the guard.
-- **INV-2 — the driver proves the declarations re-resolved.** After each
-  iteration it compares, against the previous one, the pair count of every
-  interface and tie and the tributary sum of every distributed load. A
-  change fails. A `g.mesh_selection` in `build` is refused, and a
+- **INV-2 — the driver proves the declarations re-resolved.** In every
+  iteration, every interface, tie and load must resolve to a non-empty set
+  on the same geometric entities as in the previous iteration, and the total
+  of every distributed load must match the previous iteration within a
+  relative tolerance. That tolerance bounds the discretisation error of the
+  tributary sum; it is not a coincidence tolerance. Pair and node counts are
+  not compared, because refinement changes them. Any other difference fails
+  (Amendment 2). A `g.mesh_selection` in `build` is refused, and a
   `g.decouple_node` tag may not be carried across iterations.
 - **INV-3 — list data only.** A model-data view handed to D2 raises before
   gmsh does, and the recipe's Min field is never replaced.
@@ -473,11 +478,27 @@ attribute is added.
 - **What it did not change:** the invariants, the governance, Level B, the
   2D S3 gates, and no fork dependency in S1–S3.
 
+**2026-12-05, Amendment 2 (owner rulings from S3, #3052 comment 7432418107).**
+
+- **INV-2, "Entity-level":** S3's fixture showed that INV-2 as written, a
+  pair count compared across iterations, fails under any real refinement:
+  the count went from 9 to 16, so a real study would stop after iteration 1.
+  The invariant now compares the geometric entities each declaration
+  resolves to, and conserves the total distributed load within a
+  discretisation bound.
+- **Package, "Pin 'adapt'":** open question 2 is closed. The driver stays at
+  `apeGmsh.adapt`, and `'adapt'` is added to the package ratchet baseline
+  (PR #3222, `human-gate`).
+- **What it did not change:** INV-1 and INV-3 to INV-7, the slices and
+  their gates other than the reading of INV-2.
+
 ## Open questions
 
 1. Is Level A alone worth S1 to S3 before the fork work starts? The
    proposal says yes: it is the convergence gate TIMs decks lack today.
-2. Should the driver live in `apeGmsh.adapt` or under `results/`? Proposed:
-   its own package, because it owns sessions.
+2. Should the driver live in `apeGmsh.adapt` or under `results/`? Resolved
+   (Amendment 2): in `apeGmsh.adapt`, its own package, because it owns
+   sessions. `'adapt'` joins `PACKAGES_BASELINE` in
+   `tests/test_loc_ratchet_escapes.py`.
 3. Does the Kirsch gate hold on the fork's Bézier elements, whose Gauss
    coordinates use a different basis? Not measured.
