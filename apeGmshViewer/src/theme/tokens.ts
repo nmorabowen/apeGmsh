@@ -93,18 +93,6 @@ export const toHexNumber = (hex: string): number => parseInt(hex.slice(1), 16);
 const toLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 const toGamma = (c: number) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
 
-/** WCAG 2 relative luminance of an sRGB colour. */
-export function luminance(rgb: RGB): number {
-  const [r, g, b] = rgb.map(toLinear) as [number, number, number];
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-
-/** WCAG 2 contrast ratio between two sRGB colours (1 to 21). */
-export function contrastRatio(a: RGB, b: RGB): number {
-  const la = luminance(a), lb = luminance(b);
-  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
-}
-
 /** sRGB (0..1) to OKLCH {L, C, h in degrees}. */
 export function srgbToOklch(rgb: RGB): { L: number; C: number; h: number } {
   const [r, g, b] = rgb.map(toLinear) as [number, number, number];
@@ -160,9 +148,6 @@ export function simulateCvd(kind: Cvd, rgb: RGB): [number, number, number] {
   const [r, g, b] = rgb.map(toLinear) as [number, number, number];
   return CVD_MATRIX[kind].map((row) => toGamma(Math.min(1, Math.max(0, row[0] * r + row[1] * g + row[2] * b)))) as [number, number, number];
 }
-
-/** Protanopia simulation: what a protanope sees of a colour. */
-export const protanopia = (rgb: RGB): [number, number, number] => simulateCvd("protanopia", rgb);
 
 /** Perceptual distance in OKLab (0 = identical; about 0.02 is just noticeable). */
 export function oklabDistance(a: RGB, b: RGB): number {
