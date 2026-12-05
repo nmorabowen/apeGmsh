@@ -34,6 +34,9 @@ from apeGmsh._kernel.payloads import ElementGroup
 from apeGmsh.core._compose_errors import ChainPhaseError
 from apeGmsh.mesh._element_types import make_type_info
 from apeGmsh.mesh._mesh_adapt import (
+    _COUNT_NOISE,
+    _OTHER_SIZE_SOURCES,
+    BUDGET_TOLERANCE,
     DEFAULT_QUALITY_FLOOR,
     AdaptBudgetWarning,
     MeshAdaptError,
@@ -90,7 +93,11 @@ _PINNED = {
     "Mesh.HighOrderOptimize": 0.0, "Mesh.SecondOrderLinear": 0.0,
     "Mesh.SecondOrderIncomplete": 0.0, "Mesh.MeshSizeExtendFromBoundary": 1.0,
     "Mesh.MeshSizeFromPoints": 1.0, "Mesh.MeshSizeFromCurvature": 0.0,
+    "Mesh.MeshSizeFactor": 1.0,
 }
+
+#: A miss as AdaptBudgetWarning defines it (gate minus gmsh count noise).
+REPORT_TOL = BUDGET_TOLERANCE - _COUNT_NOISE
 
 
 @contextmanager
@@ -402,14 +409,29 @@ class TestLaw:
             sf = g.mesh.adapt.size_field(_eta_peak(fem, (0.8, 0.8, 0.5)),
                                          budget=500, **LAW)
         assert f"{floor:.0f}" in str(rec[0].message)
+        assert rec[0].message.expected_count == pytest.approx(floor, rel=1e-9)
+        assert rec[0].message.budget == 500
         assert sf.predicted_count == pytest.approx(floor, rel=1e-9)
         assert sf.budget == 500
 
+    def test_floor_within_the_report_tolerance_is_silent(self, box_session):
+        """Floor 1131 for budget 1000 (+13 %) is not a miss: no warning."""
+        g, fem = box_session
+        floor = 0.45 / (C3 * LAW["h_max"] ** 3)
+        assert 1.0 < floor / 1000 < 1.0 + REPORT_TOL
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", AdaptBudgetWarning)
+            sf = g.mesh.adapt.size_field(_eta_peak(fem, (0.8, 0.8, 0.5)),
+                                         budget=1000, **LAW)
+        assert sf.predicted_count == pytest.approx(floor, rel=1e-9)
+
     def test_budget_above_ceiling_warns(self, box_session):
         g, fem = box_session
-        with pytest.warns(AdaptBudgetWarning, match="above what the bounds allow"):
-            g.mesh.adapt.size_field(_eta_peak(fem, (0.8, 0.8, 0.5)),
-                                    budget=10**9, **LAW)
+        with pytest.warns(AdaptBudgetWarning, match="above what the bounds allow") as rec:
+            sf = g.mesh.adapt.size_field(_eta_peak(fem, (0.8, 0.8, 0.5)),
+                                         budget=10**9, **LAW)
+        assert rec[0].message.expected_count == pytest.approx(sf.predicted_count)
+        assert rec[0].message.budget == 10**9
 
     def test_eta_target_is_capped_by_the_budget(self, box_session):
         g, fem = box_session
@@ -532,7 +554,8 @@ class TestSizeField:
         g, fem = box_session
         sf = g.mesh.adapt.size_field(_eta_peak(fem, (0.8, 0.8, 0.5)),
                                      budget=3000, **LAW)
-        with pytest.warns(AdaptBudgetWarning, match="saturates at h_max"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", AdaptBudgetWarning)
             r = sf.rescaled(3600)
         k = (3600 / 3000) ** (1.0 / 3.0)
         np.testing.assert_allclose(
@@ -564,8 +587,32 @@ class TestSizeField:
             r = sf.rescaled(1500)
         assert "Expected count after the rescale: 1500 (+50% of budget)" in str(
             rec[0].message)
+        assert rec[0].message.expected_count == pytest.approx(1500, rel=1e-12)
+        assert rec[0].message.budget == 1000
         np.testing.assert_allclose(r.sizes, sf.sizes, rtol=1e-12)
         assert r.predicted_count == pytest.approx(sf.predicted_count, rel=1e-12)
+
+    def test_saturated_rescale_that_lands_on_budget_is_silent(self, box_session):
+        """Clipped at ``h_max`` but expected within the report tolerance:
+        no warning (Fable delta review of a8397c25, finding 3)."""
+        g, fem = box_session
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", AdaptBudgetWarning)   # the floor
+            sf = g.mesh.adapt.size_field(np.zeros(len(fem.elements)),
+                                         budget=1000, **LAW)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", AdaptBudgetWarning)
+            r = sf.rescaled(1100)                 # expected 1100: +10 %
+        np.testing.assert_allclose(r.sizes, sf.sizes, rtol=1e-12)   # the clip bound
+        miss = int(math.ceil(1000 * (1.0 + REPORT_TOL))) + 1
+        with pytest.warns(AdaptBudgetWarning) as rec:
+            sf.rescaled(miss)
+        assert rec[0].message.expected_count == pytest.approx(miss, rel=1e-12)
+
+    def test_budget_warning_pickles_with_its_count(self):
+        w = AdaptBudgetWarning("m", 1234.5, 1000)
+        back = pickle.loads(pickle.dumps(w))
+        assert (str(back), back.expected_count, back.budget) == ("m", 1234.5, 1000)
 
     def test_rescale_saturated_at_h_min_is_reported(self, box_session):
         g, fem = box_session
@@ -575,6 +622,7 @@ class TestSizeField:
             sf.rescaled(1000)
         assert "Expected count after the rescale: 1000 (-67% of budget)" in str(
             rec[0].message)
+        assert rec[0].message.expected_count == pytest.approx(1000, rel=1e-12)
 
     @pytest.mark.parametrize("bad, exc", [(0, ValueError), (-1, ValueError),
                                           (1.5, TypeError), (True, TypeError)])
@@ -598,6 +646,7 @@ def _field_state(g):
         dirs=len(g.mesh._directives),
         folded=list(g.mesh.recipe._folded_external_tags),
         min=g.mesh.recipe._min_field_tag,
+        sources={k: gmsh.option.getNumber(k) for k in _OTHER_SIZE_SOURCES},
     )
 
 
@@ -698,7 +747,9 @@ class TestApply:
         with _session("adapt_rollback") as g:
             _box_plate()
             g.mesh.recipe.unstructured((3, 1), max_size=0.05)
+            gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 12)
             before = _field_state(g)
+            assert before["sources"]["Mesh.MeshSizeFromPoints"] == 1
             members = _min_members(g)
 
             def boom():
@@ -762,6 +813,55 @@ class TestApply:
                 assert _field_state(g) == before
             assert g.mesh._background_field_tag == ftag
             assert g.mesh.recipe._min_field_tag is None
+
+    @pytest.mark.parametrize("tracked", ["user", "apply"])
+    def test_tensor_refuses_a_tracked_scalar_background(self, tracked):
+        """``apply(TT)`` never replaces a tracked background, scalar or not
+        (Fable delta review of a8397c25, finding 2)."""
+        with _session("adapt_tensor_after_scalar") as g:
+            _square(g)
+            P = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], float)
+            T = np.array([[0, 1, 2], [1, 3, 2]])
+            vt = g.view.add_list_tensor("m", P, T, np.tile(np.diag([100.0, 1e4, 1.0]), (4, 1, 1)))
+            gmsh.option.setNumber("Mesh.Algorithm", 7)
+            if tracked == "user":
+                g.mesh.field.set_background(g.mesh.field.math_eval("0.2"))
+            else:
+                g.mesh.adapt.apply(g.view.add_list_scalar("h", P, T, np.full(4, 0.05)))
+            bg = g.mesh._background_field_tag
+            assert bg is not None
+            before = _field_state(g)
+            with pytest.raises(MeshAdaptError, match="must be the only background"):
+                g.mesh.adapt.apply(vt)
+            assert _field_state(g) == before
+            assert g.mesh._background_field_tag == bg
+
+    def test_apply_switches_the_other_size_sources_off(self, small_field):
+        """Points, curvature and boundary extension cannot cap the field
+        (Fable delta review of a8397c25, finding 1); the directive keeps
+        the values it found."""
+        with _session("adapt_sources") as g:
+            _box_plate()
+            gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 12)
+            found = {k: gmsh.option.getNumber(k) for k in _OTHER_SIZE_SOURCES}
+            assert found == {"Mesh.MeshSizeFromPoints": 1.0,
+                             "Mesh.MeshSizeFromCurvature": 12.0,
+                             "Mesh.MeshSizeExtendFromBoundary": 1.0}
+            g.mesh.adapt.apply(small_field)
+            assert {k: gmsh.option.getNumber(k) for k in _OTHER_SIZE_SOURCES} == dict.fromkeys(
+                _OTHER_SIZE_SOURCES, 0.0)
+            assert g.mesh._directives[-1]["size_sources_off"] == found
+
+    def test_size_factor_check_runs_before_any_write(self, small_field):
+        with _session("adapt_factor") as g:
+            _box_plate()
+            gmsh.option.setNumber("Mesh.MeshSizeFactor", 0.5)
+            before = _field_state(g)
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", UserWarning)
+                with pytest.raises(UserWarning, match="MeshSizeFactor = 0.5"):
+                    g.mesh.adapt.apply(small_field)
+            assert _field_state(g) == before
 
     def test_clamp_check_runs_before_any_write(self, small_field):
         """The clamp warning is a check: raised as an error, nothing is written."""
@@ -906,41 +1006,45 @@ class TestGates2D:
 
 
 class TestGates3D:
-    @pytest.mark.parametrize("budget", [500, 1000, 1200, 1600, 2000, 4000, 8000, 16000])
-    def test_budget_within_20pct_after_one_rescale(self, budget):
+    @pytest.mark.parametrize("h_max, budget", [
+        (0.15, 500), (0.15, 1000), (0.15, 1200), (0.15, 1600), (0.15, 2000),
+        (0.15, 4000), (0.15, 8000), (0.15, 16000), (10.0, 500), (10.0, 1200),
+    ])
+    def test_budget_within_20pct_after_one_rescale(self, h_max, budget):
         """Within ±20 % after at most one rescale, or the miss is reported.
 
-        1200 and 1600 sit above the formula floor (1131) but miss by
-        +57 % and +32 %; the rescale saturates at ``h_max`` and must say
-        so (Fable review of 18568614, finding 1).
+        A report is an :class:`AdaptBudgetWarning` whose ``expected_count``
+        itself misses (by more than the gate minus gmsh's count noise),
+        from ``size_field`` (the floor) or from ``rescaled`` (saturation).
+        ``h_max = 0.15`` saturates from 500 to about 2000 (Fable review of
+        18568614, finding 1); ``h_max = 10`` never binds, so only gmsh's
+        other size sources could cap the field (Fable delta review of
+        a8397c25, finding 1: 500 ended at +170 % and 1200 at +47 %, silent).
         """
-        floor = 0.45 / (C3 * LAW["h_max"] ** 3)
+        reports: list = []
         with warnings.catch_warnings(record=True) as rec:
             warnings.simplefilter("always", AdaptBudgetWarning)
-            sf = _box_field(budget, name=f"adapt_b{budget}_src")
-        reported = [w for w in rec if issubclass(w.category, AdaptBudgetWarning)]
+            sf = _box_field(budget, name=f"adapt_b{budget}_src", h_max=h_max)
+        reports += [w.message for w in rec if issubclass(w.category, AdaptBudgetWarning)]
+        floor = 0.45 / (C3 * h_max ** 3)
         if budget < floor:
-            # below the h_max floor: the floor is reported, never missed silently
-            assert reported and "below the floor" in str(reported[0].message)
             assert sf.predicted_count == pytest.approx(floor, rel=1e-9)
-            return
-        assert not reported
-        out = _remesh_box(sf, name=f"adapt_b{budget}_k1")
-        n = out["n"]
-        rescale_reports: list = []
-        if abs(n / budget - 1.0) > 0.2:
+        n0 = n = _remesh_box(sf, name=f"adapt_b{budget}_k1")["n"]
+        if abs(n / budget - 1.0) > BUDGET_TOLERANCE:
             with warnings.catch_warnings(record=True) as rec:
                 warnings.simplefilter("always", AdaptBudgetWarning)
                 r = sf.rescaled(n)
-            rescale_reports = [w for w in rec
-                               if issubclass(w.category, AdaptBudgetWarning)]
+            reports += [w.message for w in rec
+                        if issubclass(w.category, AdaptBudgetWarning)]
             n = _remesh_box(r, name=f"adapt_b{budget}_k1r")["n"]
-        if abs(n / budget - 1.0) > 0.2:
-            # a miss after the rescale is never silent
-            assert rescale_reports and "saturates at h_max" in str(
-                rescale_reports[0].message), (budget, out["n"], n)
+        if abs(n / budget - 1.0) > BUDGET_TOLERANCE:
+            # a miss after the rescale is never silent: the report's own
+            # count misses too
+            assert any(abs(w.expected_count / budget - 1.0) > REPORT_TOL
+                       for w in reports), (budget, n0, n,
+                                           [w.expected_count for w in reports])
             return
-        assert abs(n / budget - 1.0) <= 0.2, (budget, out["n"], n)
+        assert abs(n / budget - 1.0) <= BUDGET_TOLERANCE, (budget, n0, n)
 
     def test_embedded_surface_conforms_and_quality_holds(self):
         sf = _box_field(4000, name="adapt_conf_src")

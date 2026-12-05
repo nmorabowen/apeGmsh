@@ -90,9 +90,16 @@ DEFAULT_QUALITY_FLOOR = 0.1
 _STRAIGHT_REL = 1e-12
 
 #: The budget gate of ADR 0136 S2: an element count within ±20 % of the
-#: budget meets it.  :class:`AdaptBudgetWarning` fires only when the
-#: expected count misses the budget by more than this fraction.
+#: budget meets it.
 BUDGET_TOLERANCE = 0.20
+
+#: gmsh's element count scatters about any estimate by this fraction:
+#: over 40 remeshes of uniformly rescaled box fields (budgets 1200-4000,
+#: ``h_max`` 0.15 and 10, see the A136-S2 PR body) the count missed
+#: ``count₀ · N(rescaled) / N`` by at most 5.8 %.  An expected count
+#: within ``BUDGET_TOLERANCE - _COUNT_NOISE`` of the budget is a hit;
+#: beyond it, the gate can miss and :class:`AdaptBudgetWarning` fires.
+_COUNT_NOISE = 0.06
 
 #: Bisection on ``log η_target``: relative count tolerance and step cap.
 _BUDGET_RTOL = 1e-6
@@ -131,8 +138,13 @@ class MeshQualityError(MeshAdaptError):
 
 
 class AdaptBudgetWarning(UserWarning):
-    """The expected element count misses the budget by more than
-    :data:`BUDGET_TOLERANCE`, because a size bound saturates.
+    """The expected element count misses the budget, because a size
+    bound saturates.
+
+    "Misses" means more than ``BUDGET_TOLERANCE - _COUNT_NOISE`` (0.14)
+    away: gmsh's count scatters about the estimate by up to
+    ``_COUNT_NOISE``, so beyond that the ±``BUDGET_TOLERANCE`` gate can
+    miss.  A saturated rescale that still lands on budget is silent.
 
     The field is still returned, clipped at the bound it hit, so a driver
     reports the miss instead of making it silently.
@@ -155,8 +167,8 @@ class AdaptBudgetWarning(UserWarning):
 
 
 def _misses_budget(expected: float, budget: int) -> bool:
-    """True when *expected* is outside ``budget · (1 ± BUDGET_TOLERANCE)``."""
-    return abs(expected / budget - 1.0) > BUDGET_TOLERANCE
+    """True when *expected* can miss the ±``BUDGET_TOLERANCE`` gate."""
+    return abs(expected / budget - 1.0) > BUDGET_TOLERANCE - _COUNT_NOISE
 
 
 # =====================================================================
@@ -261,12 +273,14 @@ class SizeField:
         -----
         AdaptBudgetWarning
             When the ``[h_min, h_max]`` clip absorbs enough of the rescale
-            that the expected count, ``count · predicted_count(rescaled) /
-            predicted_count``, misses ``budget`` by more than
-            :data:`BUDGET_TOLERANCE`.  The warning carries it as
-            ``expected_count``: with ``h_max`` saturated a coarsening
-            rescale moves little, and the miss is reported instead of
-            made silently.
+            that the expected count misses ``budget`` (see
+            :class:`AdaptBudgetWarning`).  The expected count is
+            ``count · N(rescaled) / N``, with ``N = Σ_s V_s · mean_v
+            h_v^-dim`` the count integral of the vertex sizes the view
+            carries; without a clip it is ``budget``.  The warning
+            carries it as ``expected_count``: with ``h_max`` saturated a
+            coarsening rescale moves little, and the miss is reported
+            instead of made silently.
         """
         if isinstance(count, bool) or not isinstance(count, (int, np.integer)):
             raise TypeError(
@@ -280,9 +294,11 @@ class SizeField:
         elem = np.clip(self.element_sizes * factor, self.h_min, self.h_max)
         measures = _simplex_measures(self.points, self.simplices, self.dim)
         pred = _element_count(measures, elem, self.dim, self.f)
-        # The count this field measured, carried through the rescale:
-        # without a clip it is exactly ``budget``.
-        expected = float(count) * pred / self.predicted_count
+        # The count this field measured, carried through the rescale on
+        # the vertex sizes gmsh meshes to: without a clip it is ``budget``.
+        expected = float(count) * (
+            _vertex_count(measures, self.simplices, sizes, self.dim)
+            / _vertex_count(measures, self.simplices, self.sizes, self.dim))
         if _misses_budget(expected, self.budget):
             bound, value, side = (
                 ("h_max", self.h_max, "coarsen") if expected > self.budget
@@ -336,6 +352,13 @@ def _simplex_measures(points: ndarray, simplices: ndarray, dim: int) -> ndarray:
 def _element_count(measures: ndarray, h: ndarray, dim: int, f: float) -> float:
     """Predicted element count, ``f · Σ V / (c_d h^d)`` (ADR 0136 R4)."""
     return float(f * np.sum(measures / h ** float(dim)) / _C_BY_DIM[dim])
+
+
+def _vertex_count(measures: ndarray, simplices: ndarray, sizes: ndarray,
+                  dim: int) -> float:
+    """``Σ_s V_s · mean_v h_v^-dim``: the count integral of a vertex field,
+    up to the constant ``f / c_d`` (used only as a ratio)."""
+    return float(np.sum(measures * np.mean(sizes[simplices] ** -float(dim), axis=1)))
 
 
 def _list_rows(points: ndarray, simplices: ndarray, values: ndarray) -> list[float]:
@@ -632,8 +655,9 @@ class _Adapt:
         -----
         AdaptBudgetWarning
             When ``budget`` is outside what ``[h_min, h_max]`` and
-            ``[r_min, r_max]`` can reach by more than
-            :data:`BUDGET_TOLERANCE`; the field is clipped at that bound,
+            ``[r_min, r_max]`` can reach (a miss, as
+            :class:`AdaptBudgetWarning` defines it); the field is clipped
+            at that bound,
             and both ``predicted_count`` and the warning's
             ``expected_count`` report it.
         """
@@ -867,7 +891,8 @@ class _Adapt:
                     "g.mesh.adapt.apply: an anisotropic (\"TT\") field cannot "
                     "join the recipe's Min combiner, which keeps only the "
                     "smallest size and drops the anisotropy. v1 refuses a "
-                    "tensor field next to recipe region fields."
+                    "tensor field next to recipe region fields: it must be "
+                    "the only background."
                 )
             if self._mesh._background_field_tag is not None:
                 # A tensor field becomes the background directly (a Min
