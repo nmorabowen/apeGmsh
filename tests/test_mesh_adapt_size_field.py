@@ -678,6 +678,26 @@ class TestSizeField:
             sf.rescaled(count)
         assert rec[0].message.expected_count == pytest.approx(want, rel=1e-12)
 
+    @pytest.mark.parametrize("sizes, elem, n_vert, n_elem", [
+        ([0.15, 0.15, 0.15, 0.05], 0.05, 3, 0),     # the vertex clip alone binds
+        ([0.05, 0.05, 0.05, 0.05], 0.15, 0, 1),     # the element clip alone binds
+    ])
+    def test_either_clip_alone_warns(self, sizes, elem, n_vert, n_elem):
+        """The vertex sizes (the view) and the element sizes (the predicted
+        count) are clipped separately; either clip binding warns (Fable
+        review of 59c21f39, nit 4: dropping either check left the suite
+        green).  Rescale by 2^(1/3): 0.15 clips at h_max, 0.05 does not."""
+        pts = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], float)
+        sf = SizeField(dim=3, points=pts, simplices=np.array([[0, 1, 2, 3]]),
+                       sizes=np.array(sizes), element_sizes=np.array([elem]),
+                       budget=1000, predicted_count=1000.0, f=0.45, h_min=0.01,
+                       h_max=0.15, grade=3.0, eta_target=1.0)
+        with pytest.warns(AdaptBudgetWarning, match="saturates at h_max") as rec:
+            sf.rescaled(2000)
+        assert len(rec) == 1
+        assert (f"on {n_vert} of 4 vertices ({n_elem} of 1 elements)"
+                in str(rec[0].message))
+
     def test_budget_warning_pickles_with_its_count(self):
         w = AdaptBudgetWarning("m", 1234.5, 1000)
         back = pickle.loads(pickle.dumps(w))
@@ -933,6 +953,13 @@ class TestApply:
                 with pytest.raises(UserWarning, match="MeshSizeFactor = 0.5"):
                     g.mesh.adapt.apply(small_field)
             assert _field_state(g) == before
+            with pytest.warns(AdaptBudgetWarning, match="MeshSizeFactor") as rec:
+                g.mesh.adapt.apply(small_field)
+        # every size halves, so the count is 2^3 times the field's (nit 4)
+        (w,) = [w.message for w in rec if "MeshSizeFactor" in str(w.message)]
+        assert w.expected_count == pytest.approx(
+            small_field.predicted_count * 8.0, rel=1e-12)
+        assert w.budget == small_field.budget
 
     def test_clamp_check_runs_before_any_write(self, small_field):
         """The clamp warning is a check: raised as an error, nothing is written."""
@@ -956,6 +983,39 @@ class TestApply:
             / np.sum(m * np.mean(s[small_field.simplices] ** -3.0, axis=1)))
         assert rec[0].message.expected_count == pytest.approx(want, rel=1e-12)
         assert rec[0].message.budget == small_field.budget
+
+    @pytest.mark.parametrize("option, value, match", [
+        ("Mesh.MeshSizeFactor", 0.5, "MeshSizeFactor = 0.5 scales every size of the view"),
+        ("Mesh.MeshSizeMax", 0.05, r"global clamp .* cuts the view's sizes"),
+        ("Mesh.MeshSizeMin", 0.05, r"global clamp .* cuts the view's sizes"),
+    ])
+    def test_view_tag_warns_clamp_and_factor_before_any_write(
+            self, small_field, option, value, match):
+        """A view tag carries no budget, but the clamp and the factor still
+        bind: ``MeshSizeFactor = 0.5`` gave 9387 tets against 1452 with no
+        warning (Fable review of 59c21f39, nit 2).  ``UserWarning``, with
+        no count."""
+        assert small_field.sizes.min() < 0.05 < small_field.sizes.max()
+        with _session("adapt_view_checks") as g:
+            _box_plate()
+            v = gmsh.view.add("mine")
+            gmsh.view.addListData(v, *small_field.list_data())
+            gmsh.option.setNumber(option, value)
+            w = self._warned_before_write(g, v, UserWarning, match)
+        assert not isinstance(w, AdaptBudgetWarning)
+
+    def test_view_tag_inside_the_clamp_is_silent(self, small_field):
+        """The clamp check reads the view's own values: a clamp that holds
+        all of them binds nothing."""
+        with _session("adapt_view_clamp_quiet") as g:
+            _box_plate()
+            v = gmsh.view.add("mine")
+            gmsh.view.addListData(v, *small_field.list_data())
+            gmsh.option.setNumber("Mesh.MeshSizeMin", float(small_field.sizes.min()))
+            gmsh.option.setNumber("Mesh.MeshSizeMax", float(small_field.sizes.max()))
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                g.mesh.adapt.apply(v)
 
     # -- size sources apply cannot neutralise (card amendment 3) ----------
 
@@ -1024,6 +1084,43 @@ class TestApply:
             self._warned_before_write(g, small_field, AdaptBudgetWarning,
                                       "'transfinite_curve'")
 
+    @pytest.mark.parametrize("kind", [
+        "set_size_callback", "recipe_region_field", "field_background",
+        "adapt_apply", "recipe_structured", "transfinite_curve",
+        "transfinite_surface", "transfinite_volume", "transfinite_automatic",
+        "recombine",
+    ])
+    def test_every_capping_kind_warns(self, small_field, kind):
+        """Each directive kind that caps or overrides the field warns as one
+        apply cannot neutralise, not as an unknown kind (Fable review of
+        59c21f39, nit 4: silencing six of them left the suite green).  The
+        list is written out here, not read from the module's table."""
+        with _session("adapt_capping_kind") as g:
+            _box_plate()
+            # a user background's tag, not one apply or the recipe set
+            g.mesh._directives.append({"kind": kind, "field_tag": -1})
+            self._warned_before_write(
+                g, small_field, AdaptBudgetWarning,
+                f"'{kind}' directive\\(s\\): .*apply cannot neutralise")
+
+    def test_own_backgrounds_are_not_a_user_background(self, small_field):
+        """The recipe's Min and an earlier apply's field are logged as
+        'field_background' too; they report as their own kinds, never as a
+        user background (nit 4: dropping that skip left the suite green)."""
+        with _session("adapt_own_bg") as g:
+            _box_plate()
+            g.mesh.recipe.unstructured((3, 1), max_size=0.05)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", AdaptBudgetWarning)
+                g.mesh.adapt.apply(small_field)
+            assert "field_background" in {d["kind"] for d in g.mesh._directives}
+            with warnings.catch_warnings(record=True) as rec:
+                warnings.simplefilter("always")
+                g.mesh.adapt.apply(small_field)
+        kinds = sorted(re.findall(r"has \d+ '(\w+)' directive",
+                                  " ".join(str(w.message) for w in rec)))
+        assert kinds == ["adapt_apply", "recipe_region_field"], kinds
+
     def test_unknown_directive_kind_warns(self, small_field):
         """Fail closed: apply does not guess whether a new kind caps."""
         with _session("adapt_unknown_kind") as g:
@@ -1048,6 +1145,29 @@ class TestApply:
                 _box_plate()
                 self._warned_before_write(inner, small_field, UserWarning,
                                           "process-wide")
+
+    @pytest.mark.parametrize("left_behind", ["ended_session", "inline_part"])
+    def test_ended_session_leaves_no_overlap_warning(self, small_field, left_behind):
+        """A nested session or an inline ``with Part`` that has ended leaves
+        its gmsh model behind but no longer holds gmsh: no overlap warning
+        (Fable review of 59c21f39, nit 1: the model-list check warned, and
+        under ``-W error`` refused the apply)."""
+        from apeGmsh import Part
+        other = f"adapt_left_{left_behind}"
+        with _session("adapt_outer_alone") as outer:
+            if left_behind == "ended_session":
+                with _session(other):
+                    pass
+            else:
+                with Part(other, auto_persist=False):
+                    gmsh.model.occ.addBox(0, 0, 0, 1, 1, 1)
+                    gmsh.model.occ.synchronize()
+            gmsh.model.setCurrent("adapt_outer_alone")
+            _box_plate()
+            assert other in gmsh.model.list()     # what the old check saw
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", UserWarning)
+                outer.mesh.adapt.apply(small_field)
 
     def test_field_crosses_sessions_by_value(self, small_field):
         """No gmsh tag in the SizeField: apply twice, two sessions, same view data."""
@@ -1153,6 +1273,29 @@ class TestGates2D:
             gmsh.option.setNumber("Mesh.Algorithm", 7)
             g.mesh.recipe.unstructured((2, 1), max_size=0.2)
             with pytest.raises(MeshAdaptError, match="cannot join the recipe"):
+                g.mesh.adapt.apply(v)
+
+    def test_tensor_view_warns_whenever_a_clamp_is_set(self):
+        """apply reads no sizes from a metric, so any clamp that is set
+        warns before the first write (probed: ``MeshSizeMax = 0.05`` gives
+        1636 triangles against 660 on the band metric); gmsh's defaults
+        warn nothing (Fable review of 59c21f39, nit 2)."""
+        with _session("adapt_tensor_clamp") as g:
+            _square(g)
+            P = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], float)
+            T = np.array([[0, 1, 2], [1, 3, 2]])
+            v = g.view.add_list_tensor("m", P, T, np.tile(np.eye(3), (4, 1, 1)))
+            gmsh.option.setNumber("Mesh.Algorithm", 7)
+            gmsh.option.setNumber("Mesh.MeshSizeMax", 0.5)
+            before = _field_state(g)
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", UserWarning)
+                with pytest.raises(UserWarning, match="does not read sizes from a tensor view"):
+                    g.mesh.adapt.apply(v)
+            assert _field_state(g) == before
+            gmsh.option.setNumber("Mesh.MeshSizeMax", 1e22)
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
                 g.mesh.adapt.apply(v)
 
     def test_size_field_from_eta_meets_2d_budget(self):

@@ -99,6 +99,9 @@ _TENSOR_LIST_TYPES = {"TT": 2}
 #: gmsh's BAMG 2-D algorithm number (``Mesh.Algorithm``).
 _BAMG = 7
 
+#: gmsh's default ``Mesh.MeshSizeMax``: below it, a clamp is set.
+_GMSH_SIZE_MAX_DEFAULT = 1e22
+
 #: gmsh size sources besides the background field.  Each takes part in
 #: the minimum gmsh meshes to, so each can cap the adapted field and miss
 #: the budget with no report (Fable delta review of a8397c25, finding 1).
@@ -622,6 +625,24 @@ def _check_eta(eta, n_total: int) -> ndarray:
     return arr
 
 
+def _scalar_view_range(view_tag: int) -> "tuple[float, float] | None":
+    """``(min, max)`` of a scalar list view's first-step values; ``None``
+    for a tensor view.  The view is one :meth:`_Adapt._check_list_view`
+    accepted: list data of one kind, rows laid out as all x, all y, all z,
+    then the values step by step (as :func:`_list_rows` writes them)."""
+    types, counts, data = gmsh.view.getListData(view_tag)
+    lo, hi = math.inf, -math.inf
+    for t, n, d in zip(types, counts, data):
+        if int(n) == 0:
+            continue
+        if t not in _SCALAR_LIST_TYPES:
+            return None
+        nv = _SCALAR_LIST_TYPES[t] + 1
+        vals = np.asarray(d, dtype=np.float64).reshape(int(n), -1)[:, 3 * nv:4 * nv]
+        lo, hi = min(lo, float(vals.min())), max(hi, float(vals.max()))
+    return lo, hi
+
+
 # =====================================================================
 # The composite
 # =====================================================================
@@ -890,13 +911,16 @@ class _Adapt:
             cannot neutralise is present: the global clamp cuts the
             field, ``Mesh.MeshSizeFactor ≠ 1``, or a directive that caps
             or overrides it (or one of a kind ``apply`` does not know).
-            For a view tag the same cases warn ``UserWarning``.
+            For a view tag the same cases warn ``UserWarning`` (a view
+            carries no budget).  A scalar view's clamp check reads the
+            view's values; ``apply`` does not read sizes from a tensor
+            view, so there any clamp that is set warns.
         UserWarning
             Per-point sizes (``g.mesh.sizing.set_size`` /
             ``set_size_all_points``), which the switch-off drops; and
-            gmsh models besides this session's, meaning another session
-            may hold gmsh.  Every warning fires before anything is
-            written.
+            another open session holding gmsh (an enclosing or nested
+            session that has not ended).  Every warning fires before
+            anything is written.
         """
         parent = self._mesh._parent
         from apeGmsh.core._compose_errors import (
@@ -1096,9 +1120,10 @@ class _Adapt:
             else:
                 warnings.warn(message, UserWarning, stacklevel=4)
 
+        lo = gmsh.option.getNumber("Mesh.MeshSizeMin")
+        hi = gmsh.option.getNumber("Mesh.MeshSizeMax")
+        factor = gmsh.option.getNumber("Mesh.MeshSizeFactor")
         if isinstance(field, SizeField):
-            lo = gmsh.option.getNumber("Mesh.MeshSizeMin")
-            hi = gmsh.option.getNumber("Mesh.MeshSizeMax")
             if lo > float(field.sizes.min()) or hi < float(field.sizes.max()):
                 measures = _simplex_measures(field.points, field.simplices, field.dim)
                 expected = field.predicted_count * (
@@ -1111,7 +1136,6 @@ class _Adapt:
                     f"[{field.sizes.min()}, {field.sizes.max()}]; the clamp "
                     f"wins. Expected count {expected:.0f} for budget "
                     f"{field.budget}.", expected)
-            factor = gmsh.option.getNumber("Mesh.MeshSizeFactor")
             if factor != 1.0:
                 expected = field.predicted_count * factor ** -field.dim
                 budget_warning(
@@ -1120,6 +1144,28 @@ class _Adapt:
                     f"scales by about {factor ** -field.dim:.3g}. Expected "
                     f"count {expected:.0f} for budget {field.budget}.",
                     expected)
+        else:
+            # A view tag has no budget, so no count: the same two checks
+            # warn UserWarning (through budget_warning).
+            rng = _scalar_view_range(int(field))
+            if rng is None:
+                if lo > 0.0 or hi < _GMSH_SIZE_MAX_DEFAULT:
+                    budget_warning(
+                        f"g.mesh.adapt.apply: the global clamp "
+                        f"[Mesh.MeshSizeMin, Mesh.MeshSizeMax] = [{lo}, {hi}] "
+                        f"is set, and apply does not read sizes from a "
+                        f"tensor view, so it cannot tell whether the clamp "
+                        f"cuts the field; where it does, the clamp wins.")
+            elif lo > rng[0] or hi < rng[1]:
+                budget_warning(
+                    f"g.mesh.adapt.apply: the global clamp [Mesh.MeshSizeMin, "
+                    f"Mesh.MeshSizeMax] = [{lo}, {hi}] cuts the view's sizes "
+                    f"[{rng[0]}, {rng[1]}]; the clamp wins.")
+            if factor != 1.0:
+                budget_warning(
+                    f"g.mesh.adapt.apply: Mesh.MeshSizeFactor = {factor} "
+                    f"scales every size of the view, so the element count "
+                    f"is not the view's.")
 
         # The recipe's own Min and an earlier apply's field become the
         # background too; they are reported as their region fields and as
@@ -1154,18 +1200,16 @@ class _Adapt:
                     f"or override the field, so the count is not promised.")
 
         # gmsh's options are process-wide: with another session holding
-        # gmsh, the switch-off below outlives this session.  Every session
-        # adds a model and none removes one, so a model besides this
-        # session's own (and gmsh's unnamed default) means gmsh has not
-        # been finalized since another session began.
-        others = list(gmsh.model.list())
-        for own in ("", gmsh.model.getCurrent()):
-            if own in others:
-                others.remove(own)
-        if others:
+        # gmsh, the switch-off below outlives this session.  The session
+        # refcount counts the sessions open now; the models gmsh lists do
+        # not (an ended nested session or an inline Part leaves its model
+        # behind; Fable review of 59c21f39, nit 1).
+        from apeGmsh import _session
+        holders = _session._GMSH_INIT_COUNT
+        if holders > 1:
             warnings.warn(
-                f"g.mesh.adapt.apply: gmsh holds other models ({others}), so "
-                f"another session may hold gmsh. apply switches "
+                f"g.mesh.adapt.apply: {holders - 1} other open session(s) "
+                f"hold gmsh. apply switches "
                 f"{', '.join(_OTHER_SIZE_SOURCES)} off process-wide: the "
                 f"switch-off reaches every session that shares gmsh until "
                 f"gmsh is finalized. Restore them before ending this "
