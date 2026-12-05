@@ -399,24 +399,25 @@ def _wip_pr(n, gate=False):
     return pr
 
 
-def test_wip_over_cap_fires_at_nine_counted_and_not_at_eight():
-    assert "wip-over-cap" in _kinds([_wip_pr(n) for n in range(9)])
-    assert "wip-over-cap" not in _kinds([_wip_pr(n) for n in range(8)])
+def test_wip_over_cap_fires_above_the_cap_and_not_at_it():
+    assert pp.WIP_CAP == 12  # maintainer ruling 2026-12-05
+    assert "wip-over-cap" in _kinds([_wip_pr(n) for n in range(pp.WIP_CAP + 1)])
+    assert "wip-over-cap" not in _kinds([_wip_pr(n) for n in range(pp.WIP_CAP)])
 
 
 def test_wip_gated_approved_green_does_not_count():
     gated = _pr(99, comments=[_verdict(1)], checks=_checks(1))
     gated["labels"] = [{"name": "human-gate"}]
-    assert "wip-over-cap" not in _kinds([_wip_pr(n) for n in range(8)] + [gated])
+    assert "wip-over-cap" not in _kinds([_wip_pr(n) for n in range(pp.WIP_CAP)] + [gated])
 
 
 def test_wip_draft_does_not_count_and_ready_does():
-    base = [_wip_pr(n) for n in range(8)]
+    base = [_wip_pr(n) for n in range(pp.WIP_CAP)]
     draft = _wip_pr(98)
     draft["isDraft"] = True
     ready = _wip_pr(99)
     counted, excluded = pp.wip_count(base + [draft])
-    assert len(counted) == 8 and [p["number"] for p, _ in excluded] == [98]
+    assert len(counted) == pp.WIP_CAP and [p["number"] for p, _ in excluded] == [98]
     assert "wip-over-cap" not in _kinds(base + [draft])
     assert "wip-over-cap" in _kinds(base + [ready])
 
@@ -433,22 +434,22 @@ def _peak_kinds(history):
 
 
 def test_wip_peak_reconstructed_from_24h_history():
-    # nine overlap for two hours, then all close: the open set now is empty
-    hist = [_hist(n, 10, closed=8) for n in range(9)]
+    # cap + 1 overlap for two hours, then all close: the open set now is empty
+    hist = [_hist(n, 10, closed=8) for n in range(pp.WIP_CAP + 1)]
     found = _peak_kinds(hist)
-    assert len(found) == 1 and "peak 9" in found[0]["title"]
+    assert len(found) == 1 and f"peak {pp.WIP_CAP + 1}" in found[0]["title"]
     assert "approximate" in found[0]["detail"]
 
 
-def test_wip_peak_silent_at_eight_and_when_not_overlapping():
-    assert _peak_kinds([_hist(n, 10, closed=8) for n in range(8)]) == []
+def test_wip_peak_silent_at_the_cap_and_when_not_overlapping():
+    assert _peak_kinds([_hist(n, 10, closed=8) for n in range(pp.WIP_CAP)]) == []
     assert _peak_kinds([_hist(n, 20 - 2 * n, closed=19 - 2 * n) for n in range(9)]) == []
 
 
 def test_wip_peak_drops_human_gate_now_and_old_prs_count_from_window_start():
-    assert _peak_kinds([_hist(n, 10, closed=8, gate=(n == 0)) for n in range(9)]) == []
+    assert _peak_kinds([_hist(n, 10, closed=8, gate=(n == 0)) for n in range(pp.WIP_CAP + 1)]) == []
     # opened 3 days ago, still open: present at the window start
-    assert len(_peak_kinds([_hist(n, 72) for n in range(9)])) == 1
+    assert len(_peak_kinds([_hist(n, 72) for n in range(pp.WIP_CAP + 1)])) == 1
 
 
 # 8. one issue per red lane (lesson #2556) ---------------------------------------

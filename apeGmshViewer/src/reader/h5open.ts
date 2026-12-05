@@ -211,6 +211,7 @@ function pathKey(path: string): string {
 }
 
 /** How many `openH5` handles on `path` are open now. */
+// test hook: the save test asserts the app closes its own handle
 export function openHandlesOn(path: string): number {
   const k = pathKey(path);
   let n = 0;

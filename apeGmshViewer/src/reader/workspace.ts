@@ -34,7 +34,6 @@ import type { DefRowIn, RowRefusalIn, SetKind, SetVerdictIn, SetVerdictName, Wor
 export const WORKSPACE_SCHEMA_VERSION = "1.0.0";
 export const WORKSPACE_SCHEMA_FLOOR = "1.0.0";
 export const VERSION_KEY = "workspace_schema_version";
-export const SUFFIX = ".workspace.h5";
 export const PLOT_GRAMMAR = "apegmsh-plot/1";
 export const VIEW_GRAMMAR = "apegmsh-view/1";
 export const ID_SPACE = "opensees";

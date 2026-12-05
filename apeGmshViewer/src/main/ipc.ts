@@ -3,18 +3,23 @@
 // `on`, `PreloadApi`) and the page (effects.ts `Bridge`, the doors in renderer/) all read. A renamed
 // field or a changed answer then fails the typecheck on both sides instead of at run time.
 //
-// - `Invoke`: the page asks (`ipcRenderer.invoke`) and main answers (`ipcMain.handle`). Main takes
-//   the arguments as `unknown` and checks them by hand, as before: a request is the page's, and is
-//   never trusted. What main answers is checked against `res`.
+// - `Invoke`: the page asks (`ipcRenderer.invoke`) and main answers (`ipcMain.handle`). A request is
+//   the page's, and is never trusted: `handle` checks its arguments by the channel's row of
+//   `REQUEST_GUARDS` before the handler runs, so a handler receives typed arguments, and a request of
+//   the wrong shape gets the channel's refusal (VR3-b). What main answers is checked against `res`.
 // - `Send`: the page tells main and waits for nothing (`ipcRenderer.send` / `sendSync`).
 // - `Push`: main tells the page (`webContents.send`).
 //
-// Types only, from neutral modules (state/, reader/, model/, spec/, and main's own answer types), so
-// main, the preload and the page import it without importing each other. The tool windows' port
-// envelopes are in src/tools/contract.ts.
+// Types from neutral modules (state/, reader/, model/, spec/, and main's own answer types), so main,
+// the preload and the page import it without importing each other. The guard table's few value
+// imports are main's; the sandboxed preload bundle leaves them out (test/main/requestGuard.test.ts
+// holds it to `electron`). The tool windows' port envelopes are in src/tools/contract.ts.
 
 import type { IpcMainEvent, IpcMainInvokeEvent, IpcRendererEvent } from "electron";
-import type { CaseRead, SpectrumTarget } from "../reader/userSpectra.ts";
+import { inspect } from "node:util";
+import { SPECTRA_FAMILIES, type CaseRead, type SpectrumTarget } from "../reader/userSpectra.ts";
+import { checkPlan } from "../state/extrapolation.ts";
+import { checkToolRequest } from "./toolBroker.ts";
 import type { UserColumnRead } from "../reader/userFile.ts";
 import type { SpecVariant, ViewSpec } from "../spec/spec.ts";
 import type { ExtrapPlan } from "../state/extrapolation.ts";
@@ -207,16 +212,282 @@ export interface MainIpc {
   on(channel: string, fn: (e: IpcMainEvent, ...args: unknown[]) => void): unknown;
 }
 
+/** A channel main answers: the page's (`Invoke`) or a tool window's (`ToolInvoke`). */
+export type Channel = keyof Invoke | keyof ToolInvoke;
+
 /**
  * Answer `channel`: `handle(ipcMain, "results:open")((e, path) => …)`. The channel is settled
  * first, so the handler is checked against that channel's answer with its literals kept (an
- * early `return { ok: false, … }` stays `false`). The arguments arrive as `unknown`: main checks them.
+ * early `return { ok: false, … }` stays `false`). The arguments are checked by the channel's row of
+ * `REQUEST_GUARDS` before `fn` runs, so `fn` receives them typed (`Args`); a row that leaves them
+ * to the handler (`unchecked`) hands them over as `unknown`.
  */
-export function handle<C extends keyof Invoke | keyof ToolInvoke>(ipc: MainIpc, channel: C) {
-  return (fn: (e: IpcMainInvokeEvent, ...args: unknown[]) => Res<C> | Promise<Res<C>>): void => {
-    ipc.handle(channel, fn);
+export function handle<C extends Channel>(ipc: MainIpc, channel: C) {
+  return (fn: (e: IpcMainInvokeEvent, ...args: Args<C>) => Res<C> | Promise<Res<C>>): void => {
+    ipc.handle(channel, guarded(channel, REQUEST_GUARDS[channel] as AnyGuard, fn as (e: IpcMainInvokeEvent, ...args: unknown[]) => unknown));
   };
 }
+
+/**
+ * `fn` behind `guard`. A request the guard refuses is answered with the channel's refusal and never
+ * reaches `fn`; a guard that throws answers the refusal too (with why), so a request never rejects
+ * the invoke for its shape. Arguments past the ones a channel takes are ignored, as Electron hands them.
+ */
+export function guarded(channel: string, guard: AnyGuard, fn: (e: IpcMainInvokeEvent, ...args: unknown[]) => unknown): (e: IpcMainInvokeEvent, ...args: unknown[]) => unknown {
+  if ("unchecked" in guard) return fn;
+  return (e, ...args) => {
+    let v: Verdict<unknown[]>;
+    try {
+      v = guard.check(args);
+    } catch (err) {
+      return guard.refuse(`${channel}: the request cannot be checked (${err instanceof Error ? err.message : String(err)}); got ${args.map(shown).join(", ")}`);
+    }
+    return "why" in v ? guard.refuse(v.why) : fn(e, ...v.args);
+  };
+}
+
+/** A request as a log line, whatever the IPC carried (a BigInt, a cycle): never throws, unlike `JSON.stringify` (VU11, #2750). */
+export function shown(req: unknown): string {
+  try {
+    return inspect(req, { depth: 3, breakLength: Infinity, maxArrayLength: 10, maxStringLength: 300 });
+  } catch {
+    return Object.prototype.toString.call(req);
+  }
+}
+
+/** A guard's verdict: the arguments the handler takes, or the refusal's whole line. */
+type Verdict<A extends unknown[]> = { args: A } | { why: string };
+
+/**
+ * How `handle` checks a channel's arguments: `check` answers the arguments the handler takes, or why
+ * not, and `refuse` makes that why the channel's refusal, in the shape the page reads (`error` or
+ * `reason`, the echoed `seq` as -1, …). `unchecked` leaves the arguments to the handler, and says
+ * who checks them.
+ */
+type Guard<C extends Channel> = { check(args: readonly unknown[]): Verdict<unknown[]>; refuse(why: string): Res<C> } | { unchecked: string };
+type AnyGuard = { check(args: readonly unknown[]): Verdict<unknown[]>; refuse(why: string): unknown } | { unchecked: string };
+
+/** The arguments `fn` receives on `channel`: what its row's `check` answers, else `unknown`. */
+type Args<C extends Channel> = (typeof REQUEST_GUARDS)[C] extends { check(args: readonly unknown[]): infer V } ? Extract<V, { args: unknown[] }>["args"] : unknown[];
+
+const pass = <A extends unknown[]>(...args: A): { args: A } => ({ args });
+const no = (why: string): { why: string } => ({ why });
+/** A request object's fields, to test before trusting: every one `unknown`. */
+type Loose<T> = { [K in keyof T]?: unknown };
+const isString = (x: unknown): x is string => typeof x === "string";
+/** Every element a string. `Array.from` reads a hole as `undefined`, so a sparse array is refused (`every` skips holes). */
+const allStrings = (a: readonly unknown[]): boolean => Array.from(a).every(isString);
+const stringOrNull = (x: unknown): x is string | null => x === null || typeof x === "string";
+
+/** One path argument: `<door> needs a path; got …` otherwise. */
+const onePath = (door: string, path: unknown) => (isString(path) ? pass(path) : no(`${door} needs a path; got ${shown(path)}`));
+
+/** A compare door's request: an object with exactly `keys` (a path, or any other key, is refused), or why not. */
+function exactKeys(door: string, req: unknown, keys: readonly string[]): string | null {
+  const got = req !== null && typeof req === "object" && !Array.isArray(req) ? Object.keys(req).sort() : null;
+  if (got === null || got.join(",") !== [...keys].sort().join(",")) return `${door} takes ${keys.length ? `{ ${keys.join(", ")} }` : "{}"} and never a path; got ${shown(req)}`;
+  return null;
+}
+
+/**
+ * VR3-b: every channel's argument check, applied by `handle` before the handler runs. The table is
+ * exhaustive (a channel added to `Invoke` or `ToolInvoke` without a row fails the typecheck), and
+ * each refusal keeps the answer its channel gave when the handler checked inline. Checks that are
+ * not about the arguments' shape (the sender, the gesture, the open set) stay in the handlers.
+ *
+ * Keep it a pure literal, with every call inside a row's `check` and none at load: the sandboxed
+ * preload imports this module, and a call here would keep the table, and `node:util` with it, in
+ * the preload's bundle (test/main/requestGuard.test.ts builds it and fails).
+ */
+export const REQUEST_GUARDS = {
+  "app:config": { unchecked: "takes no argument" },
+  "app:fail": { unchecked: "any value: main.ts shows String(message)" },
+  "model:open": { check: ([path]) => onePath("model:open", path), refuse: (why) => ({ ok: false, error: why }) },
+  "geometry:open": { check: ([path]) => onePath("geometry:open", path), refuse: (why) => ({ ok: false, error: why }) },
+  "results:open": { check: ([path]) => onePath("results:open", path), refuse: (why) => ({ ok: false, error: why }) },
+  "results:readStep": {
+    check: ([req]) => {
+      const r = req as Loose<StepRequestIn> | null;
+      const layers = r?.layers as Loose<NonNullable<StepRequestIn["layers"]>> | null | undefined;
+      if (
+        !r ||
+        typeof r.path !== "string" ||
+        typeof r.stage !== "string" ||
+        typeof r.step !== "number" ||
+        typeof r.seq !== "number" ||
+        (r.element !== undefined && typeof r.element !== "string") ||
+        (r.lineDiagram !== undefined && typeof r.lineDiagram !== "string") ||
+        (r.tensor !== undefined && !(Array.isArray(r.tensor) && allStrings(r.tensor))) ||
+        (layers !== undefined &&
+          !(typeof layers === "object" && layers !== null && Array.isArray(layers.components) && allStrings(layers.components) && (layers.pick === "faces" || layers.pick === "all")))
+      ) {
+        return no(`results:readStep: malformed request ${shown(req)}`);
+      }
+      return pass(r as StepRequestIn);
+    },
+    refuse: (why) => ({ ok: false, seq: -1, error: why }),
+  },
+  "results:hingeHistory": {
+    check: ([req]) => {
+      const r = req as Loose<Invoke["results:hingeHistory"]["req"][0]> | null;
+      if (!r || typeof r.path !== "string" || typeof r.stage !== "string" || typeof r.element !== "number" || typeof r.seq !== "number") {
+        return no(`results:hingeHistory: malformed request ${shown(req)}`);
+      }
+      return pass(r as Invoke["results:hingeHistory"]["req"][0]);
+    },
+    refuse: (why) => ({ ok: false, seq: -1, error: why }),
+  },
+  "results:scan": {
+    check: ([req]) => {
+      const r = req as Loose<Invoke["results:scan"]["req"][0]> | null;
+      if (
+        !r ||
+        typeof r.path !== "string" ||
+        typeof r.stage !== "string" ||
+        !Array.isArray(r.components) ||
+        typeof r.magnitude !== "boolean" ||
+        typeof r.scanId !== "number" ||
+        (r.source !== undefined && r.source !== "element" && r.source !== "line") ||
+        // V4c2b: a plan only with an element scan, and only one that checks (state/extrapolation.ts `checkPlan`).
+        (r.plan !== undefined && (r.source !== "element" || !checkPlan(r.plan)))
+      ) {
+        return no(`results:scan: malformed request ${shown(req)}`);
+      }
+      return pass(r as Invoke["results:scan"]["req"][0]);
+    },
+    refuse: (why) => ({ ok: false, scanId: -1, error: why }),
+  },
+  // A scan id that is not a number cancels nothing, and answers nothing, as before.
+  "results:scanCancel": { check: ([scanId]) => (typeof scanId === "number" ? pass(scanId) : no("")), refuse: () => undefined },
+  "results:close": { unchecked: "takes no argument" },
+  "results:step": { unchecked: "checked by its handler in main/modes/measure.ts (a follow-up moves it here)" },
+  "particles:index": { check: ([path]) => onePath("particles:index", path), refuse: (why) => ({ ok: false, error: why }) },
+  "particles:readOutput": {
+    check: ([req]) => {
+      const r = req as Loose<Invoke["particles:readOutput"]["req"][0]> | null;
+      if (!r || typeof r.path !== "string" || typeof r.stage !== "string" || typeof r.output !== "number" || typeof r.seq !== "number" || (r.field !== null && typeof r.field !== "string")) {
+        return no(`particles:readOutput: malformed request ${shown(req)}`);
+      }
+      return pass(r as Invoke["particles:readOutput"]["req"][0]);
+    },
+    refuse: (why) => ({ ok: false, seq: -1, error: why }),
+  },
+  "particles:set": { unchecked: "takes no argument" },
+  "particles:harness": { unchecked: "takes no argument" },
+  "particles:harnessStill": { unchecked: "takes no argument" },
+  "particles:harnessDone": { unchecked: "checked by its handler in main/modes/measure.ts (a follow-up moves it here)" },
+  "source:goto": { unchecked: "checked by main/source.ts goToSource, which answers its own refusal" },
+  "user:read": {
+    check: ([req]) => {
+      const r = req as Loose<Invoke["user:read"]["req"][0]> | null;
+      if (!r || typeof r.path !== "string" || !stringOrNull(r.model) || !stringOrNull(r.results)) return no(`user:read needs { path, model, results }; got ${shown(req)}`);
+      return pass(r as Invoke["user:read"]["req"][0]);
+    },
+    refuse: (why) => ({ ok: false, error: why }),
+  },
+  "user:readCase": {
+    check: ([req]) => {
+      const r = req as Loose<Invoke["user:readCase"]["req"][0]> | null;
+      if (!r || typeof r.path !== "string" || typeof r.case !== "string" || typeof r.label !== "string" || typeof r.target !== "string" || !Object.hasOwn(SPECTRA_FAMILIES, r.target)) {
+        return no(`user:readCase needs { path, case, target: ${Object.keys(SPECTRA_FAMILIES).join(" | ")}, label }; got ${shown(req)}`);
+      }
+      return pass(r as Invoke["user:readCase"]["req"][0]);
+    },
+    refuse: (why) => ({ ok: false, reason: "refused", detail: why }),
+  },
+  "user:readResult": {
+    check: ([req]) => {
+      const r = req as Loose<Invoke["user:readResult"]["req"][0]> | null;
+      if (!r || typeof r.path !== "string" || typeof r.name !== "string" || typeof r.component !== "string") return no(`user:readResult needs { path, name, component }; got ${shown(req)}`);
+      return pass(r as Invoke["user:readResult"]["req"][0]);
+    },
+    refuse: (why) => ({ ok: false, reason: "refused", detail: why }),
+  },
+  "workspace:read": { unchecked: "registered by main/workspace.ts through its own ipc parameter, and checked there" },
+  "workspace:save": { unchecked: "registered by main/workspace.ts through its own ipc parameter, and checked there" },
+  "combinations:save": { unchecked: "registered by main/combinations.ts through its own ipc parameter, and checked there" },
+  "variants:current": { unchecked: "takes no argument" },
+  "variants:switch": { unchecked: "index and label are checked by main/session.ts Study.row, which answers its own refusal" },
+  "variants:compare": { unchecked: "index and label are checked by main/session.ts Study.row, which answers its own refusal" },
+  "compare:readStep": {
+    check: ([req]) => {
+      const r = req as Loose<Invoke["compare:readStep"]["req"][0]> | null;
+      const keys = r !== null && typeof r === "object" ? Object.keys(r).sort().join(",") : "";
+      if (!r || keys !== "seq,stage,step" || typeof r.stage !== "string" || typeof r.step !== "number" || typeof r.seq !== "number") {
+        return no(`compare:readStep takes { stage, step, seq } and never a path; got ${shown(req)}`);
+      }
+      return pass(r as Invoke["compare:readStep"]["req"][0]);
+    },
+    refuse: (why) => ({ ok: false, seq: -1, error: why }),
+  },
+  "compare:close": { unchecked: "takes no argument" },
+  "compare:model": {
+    check: ([req]) => {
+      const bad = exactKeys("compare:model", req, []);
+      return bad === null ? pass(req as Record<string, never>) : no(bad);
+    },
+    refuse: (why) => ({ ok: false, slot: null, reason: why }),
+  },
+  "compare:userRead": {
+    check: ([req]) => {
+      const bad = exactKeys("compare:userRead", req, []);
+      return bad === null ? pass(req as Record<string, never>) : no(bad);
+    },
+    refuse: (why) => ({ slot: null, path: null, read: { ok: false, error: why } }),
+  },
+  "compare:userReadResult": {
+    check: ([req]) => {
+      const bad = exactKeys("compare:userReadResult", req, ["name", "component"]);
+      if (bad !== null) return no(bad);
+      const r = req as Loose<Invoke["compare:userReadResult"]["req"][0]>;
+      if (typeof r.name !== "string" || typeof r.component !== "string") return no(`compare:userReadResult takes { name, component } as strings; got ${shown(req)}`);
+      return pass(r as Invoke["compare:userReadResult"]["req"][0]);
+    },
+    refuse: (why) => ({ slot: null, read: { ok: false, reason: "refused", detail: why } }),
+  },
+  "viewer:currentSet": { unchecked: "takes no argument" },
+  "viewer:requestOpen": { check: ([path]) => onePath("requestOpen", path), refuse: (why) => ({ ok: false, reason: why }) },
+  "viewer:offerOpen": {
+    // `needs` is passed on as a dense copy: a hole is read as `undefined` and refused, never handed to the handler.
+    check: ([path, needs]) => {
+      const list = Array.isArray(needs) ? Array.from(needs as unknown[]) : null;
+      return typeof path === "string" && list !== null && list.length > 0 && list.every(isString)
+        ? pass(path, list)
+        : no(`offerOpen needs a path and the files it needs; got ${shown(path)}, ${shown(needs)}`);
+    },
+    refuse: (why) => ({ ok: false, reason: why }),
+  },
+  "viewer:snapshotReply": { unchecked: "checked by its handler in main/modes/reach.ts (a follow-up moves it here)" },
+  "render:job": { unchecked: "takes no argument" },
+  "render:variant": { unchecked: "checked by its handler in main/modes/render.ts (a follow-up moves it here)" },
+  "render:png": { unchecked: "checked by its handler in main/modes/render.ts (a follow-up moves it here)" },
+  "render:capture": { unchecked: "checked by its handler in main/modes/render.ts (a follow-up moves it here)" },
+  "render:done": { unchecked: "checked by its handler in main/modes/render.ts (a follow-up moves it here)" },
+  "capture:still": { unchecked: "checked by its handler in main/modes/render.ts (a follow-up moves it here)" },
+  "capture:done": { unchecked: "takes no argument" },
+  "capture:resize": { unchecked: "checked by its handler in main/modes/render.ts (a follow-up moves it here)" },
+  "measure:metrics": { unchecked: "takes no argument" },
+  "measure:done": { unchecked: "checked by its handler in main/modes/measure.ts (a follow-up moves it here)" },
+  "measure:cpu": { unchecked: "takes no argument" },
+  "measure:memory": { unchecked: "takes no argument" },
+  "materialTest:run": {
+    // The job is checked by main/materialTest.ts (MaterialTestRunner.run), which answers its own refusal.
+    check: ([job, seq]) => (typeof seq === "number" ? pass(job, seq) : no(`materialTest:run: malformed request ${shown(seq)}`)),
+    refuse: (why) => ({ ok: false, seq: -1, build: null, error: why }),
+  },
+  "materialTest:cancel": { unchecked: "takes no argument" },
+  "materialTest:saveCsv": { unchecked: "checked by main/materialTest.ts saveCsv before any dialog opens" },
+  "tool:open": { unchecked: "checked by main/toolWindows.ts ToolWindows.openTool, which answers its own refusal" },
+  "tool:request": {
+    check: ([q, seq, tile]) => {
+      if (typeof seq !== "number") return no(`tool:request: malformed request number ${shown(seq)}`);
+      if (typeof tile !== "number" || !Number.isInteger(tile)) return no(`tool:request: malformed tile ${shown(tile)}`);
+      const c = checkToolRequest(q);
+      return c.ok ? pass(c.q, seq, tile) : no(c.error);
+    },
+    refuse: (why) => ({ ok: false, error: why }),
+  },
+} satisfies { [C in Channel]: Guard<C> };
 
 /** Hear `channel`. The arguments arrive as `unknown` (main checks them). */
 export function listen<C extends keyof Send | "tool:ready">(ipc: MainIpc, channel: C, fn: (e: IpcMainEvent, ...args: unknown[]) => void): void {

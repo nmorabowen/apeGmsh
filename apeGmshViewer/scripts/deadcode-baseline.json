@@ -2,51 +2,42 @@
   "_comment": "Shrink-only dead-code baseline on a7fe1c8f5 (VR0-b). Lower it by deleting dead code; raising it is a maintainer gate (PROGRAM.md section 4). userSource.ts is kept by maintainer decision D3.",
   "counts": {
     "unreachable": 1,
-    "zeroRef": 7,
-    "testOnly": 28
+    "zeroRef": 1,
+    "testOnly": 21,
+    "testHook": 1
   },
   "names": {
     "unreachable": [
       "src/combination/userSource.ts"
     ],
     "zeroRef": [
-      "src/reader/workspace.ts:SUFFIX",
-      "src/renderer/deform.ts:MISSING_RING",
-      "src/renderer/gizmo.ts:shaftEnd",
-      "src/state/shellCracks.ts:SHELL_FACES",
-      "src/state/spanLoads.ts:StepSectionForceMap",
-      "src/state/tensor.ts:isDerivedName",
-      "src/theme/tokens.ts:OFFICE_BANDS"
+      "src/state/spanLoads.ts:StepSectionForceMap"
     ],
     "testOnly": [
-      "src/chain/resolve.ts:resolveChain",
       "src/combination/evaluate.ts:deformedShape",
       "src/combination/evaluate.ts:readState",
       "src/combination/userSource.ts:userResultSource",
-      "src/panels/windows/view.ts:placeholderList",
       "src/reader/geometry.ts:pairGeometry",
-      "src/reader/h5open.ts:openHandlesOn",
       "src/reader/h5open.ts:superblockFlags",
       "src/reader/read.ts:emptyDefinitions",
       "src/reader/read.ts:modelTransformVecxz",
       "src/reader/userFile.ts:readEntityValues",
-      "src/renderer/bindings.ts:WHEEL_ACTION",
       "src/renderer/colormapTexture.ts:shownAt",
       "src/renderer/loads.ts:arrowShaderSource",
       "src/renderer/loads.ts:screenArrow",
       "src/renderer/nodes.ts:nodeClipZ",
       "src/renderer/selection.ts:maskBytes",
       "src/renderer/viewcube.ts:homeHeading",
-      "src/state/lineDiagram.ts:getLineDiagram3DBuildCount",
-      "src/state/lineDiagram.ts:resetLineDiagram3DBuildCount",
       "src/state/loads.ts:LOADS_SUMMARY_INPUTS",
-      "src/state/loads.ts:expandArrows",
       "src/state/selectors.ts:windowContentOf",
       "src/state/spanLoads.ts:BEAM_FORCE_COMPONENTS",
       "src/state/spanLoads.ts:parseEleLoadBeamUniform",
       "src/state/spanLoads.ts:reconstructSpanDiagramsFromState",
       "src/theme/tokens.ts:contrastRatio",
       "src/theme/tokens.ts:protanopia"
+    ],
+    "testHook": [
+      "src/reader/h5open.ts:openHandlesOn"
     ]
   }
 }

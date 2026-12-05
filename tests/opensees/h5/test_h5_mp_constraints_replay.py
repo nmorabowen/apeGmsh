@@ -162,6 +162,10 @@ _KINDS: "dict[str, dict[str, list[Any]]]" = {
     "named_equal_dof": {"node_constraints": [NodePairRecord(
         kind="equal_dof", name="tops", master_node=2, slave_node=4,
         dofs=[1, 2])]},
+    # #2970: up column A (nodes 1 and 2), which only rank 1 holds, so a
+    # partitioned emit writes it on one rank, not on two.
+    "local_equal_dof": {"node_constraints": [NodePairRecord(
+        kind="equal_dof", master_node=1, slave_node=2, dofs=[1, 2, 3])]},
     # #2416: the equation route writes one equationConstraint line per tied
     # DOF and no element. Three weighted masters, so each line carries three
     # retained terms; the tie is named, so its comment line rides along.
@@ -265,6 +269,69 @@ def test_to_h5_rewrite_keeps_the_rows(tmp_path):
         assert (a["opensees/constraints/rigidLink"][()].tolist()
                 == b["opensees/constraints/rigidLink"][()].tolist())
     assert _mp_lines(_replay(rewrite)) == _mp_lines(fwd)
+
+
+#: The :meth:`mp_constraints` slot (equalDOF, rigidLink, rigidDiaphragm) and
+#: the deck token of each FEMData kind the twin tests double (#2970).
+_TWIN_STORE: "dict[str, tuple[int, str]]" = {
+    "equal_dof": (0, "equalDOF"), "named_equal_dof": (0, "equalDOF"),
+    "local_equal_dof": (0, "equalDOF"), "rigid_beam": (1, "rigidLink"),
+    "rigid_rod": (1, "rigidLink"), "rigid_body": (1, "rigidLink"),
+    "rigid_diaphragm": (2, "rigidDiaphragm"),
+}
+
+
+@pytest.mark.parametrize("copies", [1, 2], ids=["one", "twins"])
+@pytest.mark.parametrize("partitioned", [False, True],
+                         ids=["flat", "partitioned"])
+@pytest.mark.parametrize("kind", sorted(_TWIN_STORE))
+def test_equal_records_store_a_row_per_line(kind, partitioned, copies,
+                                            tmp_path):
+    # ``copies`` equal records write ``copies`` lines on every rank holding
+    # them. The capture keeps a replica on another rank once (one record:
+    # one row, ADR 0027 INV-1), but a rank's second equal line is a row of
+    # its own (#2970), as on the flat emit; the replay is the bridge deck.
+    from apeGmsh.opensees.emitter.h5_reader import open as open_h5
+
+    slot, token = _TWIN_STORE[kind]
+    fwd, path = _archive(
+        _fem(partitioned=partitioned, **_streams(",".join([kind] * copies))),
+        tmp_path)
+    lines = [ln for ln in _mp_lines(fwd) if ln.startswith(token)]
+    assert len(lines) == copies
+    with open_h5(str(path)) as model:
+        rows = model.mp_constraints()
+    assert [len(r) for r in rows] == [
+        copies if i == slot else 0 for i in range(4)]
+    assert _replay(path) == fwd
+
+
+@pytest.mark.parametrize("staged", [False, True], ids=["global", "stage"])
+def test_a_pre_fix_equal_record_archive_warns_by_name(staged, tmp_path,
+                                                      monkeypatch):
+    # The writer before #2970 kept one row of two equal equalDOF lines (its
+    # key had no occurrence): such an archive still replays, one line short,
+    # and says so by name.
+    from apeGmsh.opensees.emitter._h5_verbs_model import _H5ModelVerbsMixin
+
+    monkeypatch.setattr(_H5ModelVerbsMixin, "_rank_occurrence",
+                        lambda self, line: 0)
+    if staged:
+        _fwd, path = _staged_archive("rot_equal_dof,rot_equal_dof", True,
+                                     tmp_path, "Penalty")
+        assert _stage_mp_rows(path) == [(1, 0, 0)]
+    else:
+        _fwd, path = _archive(
+            _fem(partitioned=True, **_streams("equal_dof,equal_dof")),
+            tmp_path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        warnings.simplefilter("always", ReplaySkippedStreamWarning)
+        with pytest.warns(ReplaySkippedStreamWarning,
+                          match=r"fem\.nodes\.constraints \(equal_dof: 1\)"):
+            deck = OpenSeesModel.from_h5(str(path)).build("tcl", flat=True)
+    assert len([ln for ln in _mp_lines(deck)
+                if ln.startswith("equalDOF")]) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -874,6 +941,20 @@ _STAGE_CLAIMS: "dict[str, tuple[str, str, Any]]" = {
     "tie_local": ("tie", "surface_constraints", InterpolationRecord(
         kind="tie", name="st_loc", slave_node=2, master_nodes=[1],
         weights=np.array([1.0]), dofs=[1, 2, 3], enforce="equation")),
+    # #2970: a rigid link and a diaphragm between the column tops, which
+    # both ranks write, and the same two up column A, which only rank 1
+    # writes (``rot_equal_dof`` is its equalDOF), for the twin rows.
+    "tops_rigid_link": ("rigid_link", "node_constraints", NodePairRecord(
+        kind="rigid_beam", name="st_rl", master_node=2, slave_node=4)),
+    "tops_diaphragm": ("rigid_diaphragm", "node_constraints", NodeGroupRecord(
+        kind="rigid_diaphragm", name="st_rd", master_node=2, slave_nodes=[4],
+        plane_normal=np.array([0.0, 0.0, 1.0]))),
+    "local_rigid_link": ("rigid_link", "node_constraints", NodePairRecord(
+        kind="rigid_beam", name="st_rl_a", master_node=1, slave_node=2)),
+    "local_diaphragm": ("rigid_diaphragm", "node_constraints",
+                        NodeGroupRecord(
+        kind="rigid_diaphragm", name="st_rd_a", master_node=1,
+        slave_nodes=[2], plane_normal=np.array([1.0, 0.0, 0.0]))),
 }
 
 #: The keyword arguments of a ``handler`` that takes some.
@@ -989,6 +1070,51 @@ def test_a_stage_stores_both_of_two_equal_ties(partitioned, tmp_path):
     eq = [ln for ln in _mp_lines(fwd) if ln.startswith("equationConstraint")]
     assert len(eq) == 6
     assert _stage_rows(path) == [6]
+    assert _replay(path) == fwd
+
+
+def _stage_mp_rows(path: Path) -> "list[tuple[int, int, int]]":
+    """The stored stage (equalDOF, rigidLink, rigidDiaphragm) rows, per
+    stage."""
+    from apeGmsh.opensees.emitter.h5_reader import open as open_h5
+
+    with open_h5(str(path)) as model:
+        return [(len(s.equal_dofs), len(s.rigid_links),
+                 len(s.rigid_diaphragms)) for s in model.stages()]
+
+
+#: Stage claims of two equal records (#2970), the stage rows each stage
+#: must store, and the stage handler: across the ranks under Transformation
+#: (the handler a partitioned emit accepts for a copied record, #1625), and
+#: on rank 1 only. The last plan runs a twin pair in each of two stages, so
+#: each rank block resumes once per stage while its occurrences count over
+#: every bracket.
+_STAGE_TWINS: "dict[str, tuple[list[tuple[int, int, int]], str]]" = {
+    "fixed_equal_dof,fixed_equal_dof": ([(2, 0, 0)], "Transformation"),
+    "tops_rigid_link,tops_rigid_link": ([(0, 2, 0)], "Transformation"),
+    "tops_diaphragm,tops_diaphragm": ([(0, 0, 2)], "Transformation"),
+    "rot_equal_dof,rot_equal_dof": ([(2, 0, 0)], "Penalty"),
+    "local_rigid_link,local_rigid_link": ([(0, 2, 0)], "Penalty"),
+    "local_diaphragm,local_diaphragm": ([(0, 0, 2)], "Penalty"),
+    "tops_rigid_link,tops_rigid_link;rot_equal_dof,rot_equal_dof":
+        ([(0, 2, 0), (2, 0, 0)], "Transformation"),
+}
+
+
+@pytest.mark.parametrize("partitioned", [False, True],
+                         ids=["flat", "partitioned"])
+@pytest.mark.parametrize("stages", sorted(_STAGE_TWINS))
+def test_a_stage_stores_both_of_two_equal_records(stages, partitioned,
+                                                  tmp_path):
+    # One claim by name takes two equal records: the stage writes both on
+    # each rank holding them and stores each once per record, not once per
+    # pair (#2970), as the flat emit does; the replay is the bridge deck.
+    rows, handler = _STAGE_TWINS[stages]
+    fwd, path = _staged_archive(stages, partitioned, tmp_path, handler)
+    assert _stage_mp_rows(path) == rows
+    assert len([ln for ln in _mp_lines(fwd)
+                if not ln.startswith("equationConstraint")]) == 2 * len(
+                    stages.split(";"))
     assert _replay(path) == fwd
 
 
