@@ -85,6 +85,7 @@ from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
 from apeGmsh.core.MassesComposite import _DISPATCH as _MASS_DISPATCH
 from apeGmsh.core._helpers import resolve_to_dimtags
 from apeGmsh.core._resolution import resolve_target
+from apeGmsh.fem._hrz import surface_code, volume_code
 
 __all__ = [
     "AdaptError",
@@ -397,6 +398,94 @@ def _refuse_unchecked(g: Any) -> None:
 #: order.
 _MASS_SUM_RTOL = 1e-9
 
+#: How far, relative to an element's extent, a node may sit from the affine
+#: image of its reference position and the element still count as affine
+#: (round-off of the mesher's coordinates, not a modelling tolerance).
+_AFFINE_RTOL = 1e-9
+
+
+class _CensusResolver(MassResolver):
+    """:class:`MassResolver` that also keeps the cells its last consistent
+    surface or volume resolution integrated: ``cells`` is a list of
+    ``(gmsh code, node ids)``, the code the resolver infers from the node
+    count (``None`` for a count it has no element for). ``cells`` stays
+    ``None`` when the composite resolved a def without either method."""
+
+    cells: Optional[list[tuple[Optional[int], Sequence[int]]]] = None
+
+    def resolve_surface_consistent(self, defn: Any, faces: Any) -> Any:
+        self.cells = [(surface_code(len(f)), f) for f in faces]
+        return super().resolve_surface_consistent(defn, faces)
+
+    def resolve_volume_consistent(self, defn: Any, elements: Any) -> Any:
+        self.cells = [(volume_code(len(e)), e) for e in elements]
+        return super().resolve_volume_consistent(defn, elements)
+
+
+def _non_affine(cells: Sequence[tuple[Optional[int], Sequence[int]]],
+                resolver: MassResolver) -> Counter[str]:
+    """The cells whose geometric map is not affine, counted per element name.
+
+    A cell is affine when every node is the affine image of its reference
+    position (gmsh's ``localNodeCoord``): the least-squares affine fit of
+    the nodes leaves no residual beyond :data:`_AFFINE_RTOL` of the cell's
+    extent. Every simplex is; a quadrilateral or hexahedron only as a
+    parallelogram or parallelepiped; an order-2 cell only with straight
+    edges and centred mid-nodes. A cell of a node count the resolver has no
+    element for is counted too.
+    """
+    groups: dict[Optional[int], list[Sequence[int]]] = {}
+    for code, conn in cells:
+        groups.setdefault(code, []).append(conn)
+    bad: Counter[str] = Counter()
+    for code, conns in groups.items():
+        if code is None:
+            bad["element of no known type"] += len(conns)
+            continue
+        name, dim, _, n, ref, _ = gmsh.model.mesh.getElementProperties(code)
+        basis = np.column_stack((np.ones(n), np.reshape(ref, (n, dim))))
+        xyz = np.array([[resolver.coords_of(int(t)) for t in conn] for conn in conns],
+                       dtype=np.float64).reshape(-1, n, 3)
+        xyz -= xyz.mean(axis=1, keepdims=True)
+        fit = np.einsum("nk,kj,ejd->end", basis, np.linalg.pinv(basis), xyz)
+        resid = np.abs(xyz - fit).max(axis=(1, 2))
+        extent = np.ptp(xyz, axis=1).max(axis=1)
+        if (count := int(np.count_nonzero(resid > _AFFINE_RTOL * extent))):
+            bad[name] += count
+    return bad
+
+
+def _refuse_non_affine(mdef: Any, cells: Any, resolver: MassResolver) -> None:
+    """Refuse a ``derive_rotational=True`` mass on a non-affine element.
+
+    The resolver's derived nodal inertia is a parallel-axis correction
+    about the global origin. Taken about another point it is exact only
+    when the lumped first moment ``sum M_I r_I`` equals the element's
+    ``rho * integral(r)``, which holds for affine cells (simplices,
+    parallelograms, parallelepipeds) and not for a general quadrilateral,
+    hexahedron or curved order-2 cell. There :func:`compare`'s total about
+    iteration 0's centroid would depend on where the origin is, so the
+    census refuses the mass by name until the resolver is fixed (#3245).
+    """
+    if cells is None:
+        raise AdaptRefused(
+            "unchecked-declaration",
+            f"mass {mdef.name!r} ({mdef.kind}) derives its rotary inertia "
+            f"(derive_rotational=True), but the census did not see the "
+            f"elements it was integrated on, so INV-2 cannot prove its "
+            f"inertia independent of the origin; the driver refuses it")
+    bad = _non_affine(cells, resolver)
+    if bad:
+        kinds = ", ".join(f"{count} {name}" for name, count in sorted(bad.items()))
+        raise AdaptRefused(
+            "unchecked-declaration",
+            f"mass {mdef.name!r} ({mdef.kind}) derives its rotary inertia "
+            f"(derive_rotational=True) on elements that are not affine "
+            f"({kinds} of {len(cells)}): there the resolver's derived inertia "
+            f"is exact only about the global origin (#3245), so INV-2 cannot "
+            f"hold it independent of the origin. Mesh it with simplices or "
+            f"parallelograms / parallelepipeds, or give a fixed rotational=")
+
 
 def _mass_terms(g: Any, fem: Any
                 ) -> dict[DeclKey, tuple[int, list[float], Optional[np.ndarray]]]:
@@ -418,7 +507,7 @@ def _mass_terms(g: Any, fem: Any
     if mdefs:
         ids = np.asarray(fem.nodes.ids, dtype=np.int64)
         coords = np.asarray(fem.nodes.coords, dtype=np.float64)
-        resolver = MassResolver(ids, coords)
+        resolver = _CensusResolver(ids, coords)
         node_map = g.parts.build_node_map(ids, coords) if g.parts.instances else None
         all_nodes = {int(t) for t in ids}
     for mdef in mdefs:
@@ -437,6 +526,7 @@ def _mass_terms(g: Any, fem: Any
                 f"{mdef.name!r}, so INV-2 cannot tell their totals apart. "
                 f"Give each its own name=")
         cols: list[list[float]] = [[] for _ in range(8)]
+        resolver.cells = None
         recs = getattr(g.masses, method)(resolver, mdef, node_map, all_nodes)
         for rec in recs:
             m = [float(v) for v in rec.mass]
@@ -444,6 +534,7 @@ def _mass_terms(g: Any, fem: Any
                 cols[i].append(v)
         derived: Optional[np.ndarray] = None
         if isinstance(mdef, (SurfaceMassDef, VolumeMassDef)) and mdef.derive_rotational:
+            _refuse_non_affine(mdef, resolver.cells, resolver)
             # The resolver's parallel-axis term uses the node's scalar share,
             # which every translational DOF the def keeps carries.
             derived = np.array(
