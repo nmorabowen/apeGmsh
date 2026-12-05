@@ -52,7 +52,11 @@
 // group, dataset and dtype reads, as reader/ladrunoNodal.ts does, so this module
 // imports nothing from ladruno.ts.
 
+import { quaternionToZRec } from "../schema/lineStation.ts";
 import { uniqueElementIds } from "./ladrunoChecks.ts";
+
+// The quaternion's z row is src/schema/lineStation.ts (VR3-e, #3190); this path keeps the name.
+export { quaternionToZRec };
 
 /** Where an element's frame was read: `RESULTS/ON_ELEMENTS/LOCAL_AXES` at a step, or `MODEL/LOCAL_AXES`. */
 export type LocalAxesSource = "step_local_axes" | "model_local_axes";
@@ -354,26 +358,6 @@ export function stationLocalAxes(
     sources[i] = recorded.sources[idx] ?? "model_local_axes";
   }
   return { localAxesQuaternion: quats, localAxesZRec: zRec, localAxesSources: sources };
-}
-
-/**
- * Convert a scalar-first unit quaternion `(w, x, y, z)` (global -> local,
- * schema §5, where rows `(0, 1, 2)` of the 3x3 matrix are `(x_local, y_local, z_local)`)
- * into row 2 (`z_local` in global coords), matching Python `LocalAxes.matrices`
- * (`src/apeGmsh/results/_slabs.py`) and `axes_from_quaternion` (`_beam_geometry.py`).
- */
-export function quaternionToZRec(w: number, x: number, y: number, z: number): [number, number, number] {
-  const norm = Math.hypot(w, x, y, z);
-  if (!Number.isFinite(norm) || norm < 1e-15) return [Number.NaN, Number.NaN, Number.NaN];
-  const wn = w / norm;
-  const xn = x / norm;
-  const yn = y / norm;
-  const zn = z / norm;
-  return [
-    2 * (xn * zn - yn * wn),
-    2 * (yn * zn + xn * wn),
-    1 - 2 * (xn * xn + yn * yn),
-  ];
 }
 
 export function decodeLocalAxesRow(
