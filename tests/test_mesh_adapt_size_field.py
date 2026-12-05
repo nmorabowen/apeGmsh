@@ -984,8 +984,9 @@ class TestApply:
             _box_plate()
             g.mesh.sizing.set_size_callback(lambda dim, tag, x, y, z, lc: min(lc, 0.08))
             try:
-                w = self._warned_before_write(g, small_field, AdaptBudgetWarning,
-                                              "'set_size_callback'")
+                w = self._warned_before_write(
+                    g, small_field, AdaptBudgetWarning,
+                    "'set_size_callback'.*returns the size gmsh meshes to")
             finally:
                 gmsh.model.mesh.removeSizeCallback()
         assert (w.expected_count, w.budget) == (small_field.predicted_count,

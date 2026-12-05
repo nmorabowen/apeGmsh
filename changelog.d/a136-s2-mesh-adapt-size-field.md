@@ -14,14 +14,14 @@ session by value. `h_min`, `h_max` and `budget` have no default.
 - Element sizes go to the vertices as a volume-weighted mean and are then
   graded: neighbouring vertex sizes differ by at most `grade`, and the
   bound is measured after grading.
-- A budget the size bounds cannot reach warns with `AdaptBudgetWarning`,
-  naming the floor, instead of missing silently.
+- A budget below the floor or above the ceiling that the bounds allow
+  warns with `AdaptBudgetWarning`, however small the gap.
 - `SizeField.rescaled(count)` is the one rescale, `(count / budget)^(1/3)`.
-  When the `[h_min, h_max]` clip absorbs enough of it that the expected
-  count misses the budget, it warns with `AdaptBudgetWarning`.
-- The warning carries `expected_count` and `budget`. It fires only when the
-  expected count is more than 14 % off: the ±20 % gate (`BUDGET_TOLERANCE`)
-  less the 6 % that gmsh's count scatters about the estimate.
+  When the `[h_min, h_max]` clip binds on any size, it warns with
+  `AdaptBudgetWarning`.
+- The warning carries `expected_count` and `budget`, and fires whenever a
+  bound binds, with no threshold. `g.mesh.adapt` does not promise the
+  element count; the driver measures it.
 
 `g.mesh.adapt.apply(field)` runs on a fresh session before generation. It
 writes a **list-data** view (`"SS"` tetrahedra in 3-D, `"ST"` triangles in
@@ -29,9 +29,14 @@ writes a **list-data** view (`"SS"` tetrahedra in 3-D, `"ST"` triangles in
 recipe's `Min` combiner, so recipe regions declared before or after it keep
 their sizes. It switches off gmsh's other size sources
 (`Mesh.MeshSizeFromPoints`, `Mesh.MeshSizeFromCurvature` and
-`Mesh.MeshSizeExtendFromBoundary`), which would otherwise cap the field, and
-warns when `Mesh.MeshSizeFactor` or the global size clamp cuts it. It also
-takes the tag of a list-data view, including a 2-D `"TT"` tensor view for
+`Mesh.MeshSizeExtendFromBoundary`), which would otherwise cap the field.
+It warns with `AdaptBudgetWarning` about each size source it cannot switch
+off: `Mesh.MeshSizeFactor`, the global size clamp, a size callback, recipe
+region fields, a background already set, and transfinite or recombine
+settings made through `g.mesh`; a directive kind it does not know warns too.
+Per-point sizes set through `g.mesh.sizing`, which the switch-off drops, and
+another session that holds gmsh (the switch-off is process-wide) warn with a
+`UserWarning`. It also takes the tag of a list-data view, including a 2-D `"TT"` tensor view for
 BAMG, which must be the only background: it raises when the session already
 has one, and a later `apply` in that session raises. A model-data view
 raises: gmsh refuses one as a background once the mesh is cleared. Every
