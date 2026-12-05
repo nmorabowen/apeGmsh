@@ -274,11 +274,13 @@ let lastLineDiagram3DCache: LineDiagram3DCacheEntry | null = null;
 let lineDiagram3DBuildCount = 0;
 
 /** Total number of non-cached `buildLineDiagram3D` geometry builds executed. */
+// test hook: reads the counter that buildLineDiagram3D increments at `lineDiagram3DBuildCount++` (non-cached build path)
 export function getLineDiagram3DBuildCount(): number {
   return lineDiagram3DBuildCount;
 }
 
 /** Reset the `buildLineDiagram3D` build counter and memoization cache (for tests). */
+// test hook: zeroes the counter that buildLineDiagram3D increments at `lineDiagram3DBuildCount++`, and clears its cache
 export function resetLineDiagram3DBuildCount(): void {
   lineDiagram3DBuildCount = 0;
   lastLineDiagram3DCache = null;
