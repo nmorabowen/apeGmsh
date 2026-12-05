@@ -277,7 +277,7 @@ type Loose<T> = { [K in keyof T]?: unknown };
 const isString = (x: unknown): x is string => typeof x === "string";
 const stringOrNull = (x: unknown): x is string | null => x === null || typeof x === "string";
 
-/** One path argument: `<door> needs a path; got …` otherwise. (Called inside each row's check, never at load, so the table stays a pure literal the preload bundle drops.) */
+/** One path argument: `<door> needs a path; got …` otherwise. */
 const onePath = (door: string, path: unknown) => (isString(path) ? pass(path) : no(`${door} needs a path; got ${shown(path)}`));
 
 /** A compare door's request: an object with exactly `keys` (a path, or any other key, is refused), or why not. */
@@ -292,6 +292,10 @@ function exactKeys(door: string, req: unknown, keys: readonly string[]): string 
  * exhaustive (a channel added to `Invoke` or `ToolInvoke` without a row fails the typecheck), and
  * each refusal keeps the answer its channel gave when the handler checked inline. Checks that are
  * not about the arguments' shape (the sender, the gesture, the open set) stay in the handlers.
+ *
+ * Keep it a pure literal, with every call inside a row's `check` and none at load: the sandboxed
+ * preload imports this module, and a call here would keep the table, and `node:util` with it, in
+ * the preload's bundle (test/main/requestGuard.test.ts builds it and fails).
  */
 export const REQUEST_GUARDS = {
   "app:config": { unchecked: "takes no argument" },
