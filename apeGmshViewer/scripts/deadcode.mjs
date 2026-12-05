@@ -1,8 +1,11 @@
-﻿// Dead-code scan over src/ (VR0-b). Three counts, each with its names:
+﻿// Dead-code scan over src/ (VR0-b). Four counts, each with its names:
 //   unreachable   src files not reachable from the entry points of scripts/build.mjs
 //   zeroRef       exported declarations with no reference outside their declaration
 //   testOnly      exported declarations referenced from test/ but from no other src file
 //                 and not inside their own file
+//   testHook      the same, but marked by a leading `// test hook` comment line (optionally
+//                 `// test hook: <reason>`): a seam the tests need into production behaviour.
+//                 The marker changes nothing for a zero-reference export or one src uses.
 // Reachability uses `depcruise --output-type json` (type-only imports count, so a
 // types-only module an entry point imports is reachable). References come from one
 // pass of the TypeScript checker over every identifier of src/ and test/, which gives
@@ -51,6 +54,18 @@ export function unreachableFiles(root) {
     for (const d of deps.get(f) ?? []) if (deps.has(d) && !seen.has(d)) stack.push(d);
   }
   return [...deps.keys()].filter((f) => !seen.has(f)).sort();
+}
+
+/** True when the statement holding `decl` has a leading comment line `// test hook` (or `// test hook: reason`). */
+function hasTestHookMarker(decl, sf) {
+  let stmt = decl;
+  while (stmt.parent && !ts.isSourceFile(stmt.parent) && !ts.isModuleBlock(stmt.parent)) stmt = stmt.parent;
+  const text = sf.text;
+  for (const r of ts.getLeadingCommentRanges(text, stmt.getFullStart()) ?? []) {
+    if (r.kind !== ts.SyntaxKind.SingleLineCommentTrivia) continue;
+    if (/^\/\/\s*test hook(?::.*)?\s*$/.test(text.slice(r.pos, r.end))) return true;
+  }
+  return false;
 }
 
 export function exportReferences(root) {
@@ -109,6 +124,7 @@ export function exportReferences(root) {
   }
   const zeroRef = [];
   const testOnly = [];
+  const testHook = [];
   for (const sf of program.getSourceFiles()) {
     const file = rel(sf.fileName);
     if (!file.startsWith("src/")) continue;
@@ -124,15 +140,15 @@ export function exportReferences(root) {
       const inTest = [...files].some((f) => f.startsWith("test/"));
       const name = `${file}:${exp.getName()}`;
       if (!inSame && !inSrc && !inTest) zeroRef.push(name);
-      else if (!inSame && !inSrc && inTest) testOnly.push(name);
+      else if (!inSame && !inSrc && inTest) (hasTestHookMarker(decl, sf) ? testHook : testOnly).push(name);
     }
   }
-  return { zeroRef: zeroRef.sort(), testOnly: testOnly.sort() };
+  return { zeroRef: zeroRef.sort(), testOnly: testOnly.sort(), testHook: testHook.sort() };
 }
 
 export function scan(root) {
-  const { zeroRef, testOnly } = exportReferences(root);
-  return { unreachable: unreachableFiles(root), zeroRef, testOnly };
+  const { zeroRef, testOnly, testHook } = exportReferences(root);
+  return { unreachable: unreachableFiles(root), zeroRef, testOnly, testHook };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

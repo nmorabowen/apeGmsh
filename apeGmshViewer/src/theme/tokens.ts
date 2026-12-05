@@ -52,8 +52,6 @@ export const OFFICE = {
   ok: "#56B4E9",
 } as const satisfies Record<string, Hex>;
 
-/** apeGraphStyle `band_shades`, light to dark, all neutral. */
-export const OFFICE_BANDS: readonly Hex[] = ["#ECEFF1", "#CFD8DC", "#B0BEC5", "#90A4AE", "#78909C"];
 
 /** Structural roles the colour-by-role mode knows, with the office colour of each. */
 /**

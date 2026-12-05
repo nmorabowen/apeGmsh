@@ -59,7 +59,8 @@ export function harness(opts: { scanOpts?: { chunkSteps?: number; paceMs?: numbe
     config: async () => ({ mode: "view", file: null, t0: 0, appReadyMs: 0, configMs: 0, pick: null }),
     openModel: async (path: string) => {
       const model = await openModel(path);
-      return { ok: true, model, lineage: await openLineage(path), stageElements: await openStageElements(path, model.sequence) };
+      // A model with no /provenance, as main answers it (`zone: null`).
+      return { ok: true, model, provenance: { ok: true, zone: null }, lineage: await openLineage(path), stageElements: await openStageElements(path, model.sequence) };
     },
     openResults: (path: string) => host.open(path),
     readResultsStep: async (req) => host.readStep(req),
