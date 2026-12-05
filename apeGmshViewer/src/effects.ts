@@ -28,6 +28,8 @@ import type { StationPoints } from "./state/gaussPoints.ts";
 import { buildHinges3D, smartHingeSize } from "./state/hinges.ts";
 import { smartNodeSize } from "./state/nodes.ts";
 import { componentOf, particleRange, type ParticleFrame } from "./renderer/particles.ts";
+import type { CombinationFetch, UserResultFetch, VariantDoor } from "./renderer/contour.ts";
+import { userEventOf, userPathOf, userReadable } from "./state/reduce.ts";
 import { materialTestJobOf } from "./state/materialTest.ts";
 import { materialTestCsvName, materialTestCsvOf, materialTestPointsOf } from "./state/materialTestForm.ts";
 import type { MaterialTestRun } from "./state/types.ts";
@@ -37,7 +39,7 @@ import { focusOf, type Focus } from "./renderer/selection.ts";
 import { elementMaskOf, visibleMaps } from "./renderer/visible.ts";
 import { applyTheme } from "./theme/tokens.ts";
 import { membersOf, setKindOf } from "./state/workspace.ts";
-import type { CombinationDraft, CombinationEdit, CombinationSaveIn, DraftCheck } from "./state/types.ts";
+import type { CombinationDraft, CombinationEdit, CombinationSaveIn, DraftCheck, UserReadIn } from "./state/types.ts";
 import type { ArtifactKind, BlobRef, ContourScan, ElementJoinVerdict, Lineage, LineDiagramBeamSummary, LineStationComponent, ParticleStageInfo, ResultsInfo, ResultsStage, StageElements, State, WorkspaceEdit, WorkspaceIn, WorkspacePageEdit, WorkspaceSaveIn, ZoneStatus } from "./state/types.ts";
 
 const TARGET = { neutral: NEUTRAL_TARGET, opensees: OPENSEES_TARGET, geometry: GEOMETRY_TARGET, provenance: PROVENANCE_TARGET } as const;
@@ -106,6 +108,21 @@ type DetectedDoors =
   | "materialTestCancel"
   | "materialTestSaveCsv";
 
+/** VR3-d: the doors of the user-file and variant feeds; this build's preload has them, so a feed started without one fails closed. */
+type FeedDoors = "readUser" | "variants" | "onVariants" | "variantsSwitch" | "variantsCompare" | "readCompareStep" | "compareClose" | "compareModel" | "compareUserRead" | "compareUserReadResult";
+/** The variant doors renderer/app.ts has always required (the VU19 compare doors are VariantRunner's own check). */
+const VARIANT_DOORS = ["variants", "onVariants", "variantsSwitch", "variantsCompare", "readCompareStep", "compareClose"] as const;
+type StudyFeed = Pick<PreloadApi, "variants" | "onVariants">;
+
+/** One `.user.h5` read: the file and the set's model and results files its staleness is judged against (A6). */
+export interface UserTarget {
+  path: string;
+  model: string | null;
+  results: string | null;
+  /** main named the file in the set (`OpenSet.user`); otherwise `path` is where one would be, and may hold nothing */
+  known: boolean;
+}
+
 /**
  * `window.viewer` as effects calls it: the preload's own doors (main/ipc.ts `PreloadApi`, which
  * preload.ts `satisfies`), so a door renamed or retyped there fails the typecheck here (VR3-a).
@@ -113,7 +130,7 @@ type DetectedDoors =
  * which renderer/app.ts takes, so effects gets main's `model:open` answer itself.
  */
 export type Bridge = Pick<PreloadApi, PageDoors> &
-  Partial<Pick<PreloadApi, DetectedDoors>> & {
+  Partial<Pick<PreloadApi, DetectedDoors | FeedDoors>> & {
     openModel(...args: Invoke["model:open"]["req"]): Promise<Invoke["model:open"]["res"]>;
   };
 
@@ -2069,6 +2086,114 @@ export class Effects {
         if (!r || r.seq === this.workspaceRequest) return;
         this.workspaceRequest = r.seq;
         void this.saveWorkspace(r.seq, r.edit, r.expect);
+      }),
+    );
+  }
+
+  // -- VR3-d: the renderer's feeds reach main only through these -----------------
+
+  /** VU7b-2: the fetch of renderer/contour.ts `CombinationFeed` (main's `user:readCase`, then VU4's evaluator). */
+  readonly combinationColumn: CombinationFetch = (req) => userCombinationColumn(this.bridge, req);
+  /** VU16: the fetch of renderer/contour.ts `UserResultFeed` (main's `user:readResult`). */
+  readonly userResultColumn: UserResultFetch = (req) => userResultColumn(this.bridge, req);
+
+  /** VU10 (ADR 0132 D9): main's variant doors, for renderer/contour.ts `VariantRunner` and the study. A build without them fails closed, never "no study". */
+  variantDoor(): VariantDoor & StudyFeed {
+    const b = this.bridge;
+    if (!VARIANT_DOORS.every((k) => typeof b[k] === "function")) throw new Error(`apeGmshViewer: the preload has no variant doors (${VARIANT_DOORS.join(", ")})`);
+    return b as VariantDoor & StudyFeed;
+  }
+
+  /** VU10: the study main holds now, then each change; awaited before any shot compiles (a spec's `compare` names a row of it). */
+  async followStudy(): Promise<void> {
+    const door = this.variantDoor();
+    this.off.push(door.onVariants((study) => this.store.dispatch({ type: "variantsRead", study })));
+    this.store.dispatch({ type: "variantsRead", study: await door.variants() });
+  }
+
+  /** Counts `user:read` requests: an answer that is not the latest request's is dropped. */
+  private userSeq = 0;
+
+  /**
+   * ADR 0130 (VU3b): read the set's `.user.h5` into the store through main's
+   * `user:read`; resolves once the answer is there. No file there closes it
+   * (`userEventOf`); an answer the app cannot take (an unknown target, a
+   * malformed reply, a bridge with no door) is a refusal with the reason, never
+   * a partial listing. The read is announced (`userOpened`, the "reading"
+   * badge) only for a file the set has: main named it, or it was read before.
+   * A look where no file is known says nothing until a file answers (#2737
+   * delta review, item 2).
+   */
+  async readUser(t: UserTarget): Promise<void> {
+    const seq = ++this.userSeq;
+    const announced = t.known || this.store.get().user?.path === t.path;
+    if (announced) this.store.dispatch({ type: "userOpened", path: t.path });
+    let read: UserReadIn;
+    try {
+      if (typeof this.bridge.readUser !== "function") throw new Error("this build's bridge has no readUser (main's user:read)");
+      read = await this.bridge.readUser(t);
+    } catch (err) {
+      read = { ok: false, error: `user:read failed: ${err instanceof Error ? err.message : String(err)}` };
+    }
+    if (seq !== this.userSeq) return;
+    const event = userEventOf(t.path, read);
+    if (!announced) {
+      if (event.type === "userClosed") return;
+      this.store.dispatch({ type: "userOpened", path: t.path });
+    }
+    try {
+      this.store.dispatch(event);
+    } catch (err) {
+      this.store.dispatch({ type: "userRead", path: t.path, read: { ok: false, error: `the app cannot take user:read's answer: ${err instanceof Error ? err.message : String(err)}` } });
+    }
+  }
+
+  /**
+   * ADR 0130, view mode (moved from renderer/app.ts, VR3-d): each open set's
+   * `.user.h5` (main's `user` slot, else `<stem>.user.h5`, which may appear
+   * later), read once the model's first read has landed, so the first frame
+   * never waits on it; and again whenever the user file, the model or the
+   * results change, because A6's staleness depends on all three (#2729). The
+   * file appearing, being replaced or being deleted arrives as `fileChanged` of
+   * its path, never as a reopen. Call it after `attach`, so a set's model read
+   * has started before this looks at it. A bridge with no `onOpen` or
+   * `onFileChanged` fails closed: this build's preload has both.
+   */
+  followUser(): void {
+    const b = this.bridge;
+    if (typeof b.onOpen !== "function" || typeof b.onFileChanged !== "function") throw new Error("followUser: this build's bridge has no onOpen or onFileChanged");
+    let target: UserTarget | null = null;
+    let pending = false;
+    const go = () => {
+      if (!pending || !target || !userReadable(this.store.get(), target.model)) return;
+      pending = false;
+      void this.readUser(target);
+    };
+    this.off.push(this.store.subscribe(go));
+    this.off.push(
+      b.onOpen((set) => {
+        const path = set.user ?? userPathOf(set);
+        const moved = path !== target?.path;
+        target = path === null ? null : { path, model: set.model, results: set.results, known: set.user !== null && set.user !== undefined };
+        if (target === null) {
+          this.userSeq++;
+          pending = false;
+          this.store.dispatch({ type: "userClosed" });
+          return;
+        }
+        // Another set's user file: the last one's families leave at once, and an answer still on its way for it is dropped
+        // (#2737 review, F1). Only the read itself waits for the model's first read; the same file again keeps waiting as before.
+        if (moved) {
+          this.userSeq++;
+          this.store.dispatch(target.known ? { type: "userOpened", path: target.path } : { type: "userClosed" });
+        }
+        pending = true;
+        go();
+      }),
+      b.onFileChanged((path) => {
+        if (!target || ![target.path, target.model, target.results].includes(path)) return;
+        pending = true;
+        go();
       }),
     );
   }
