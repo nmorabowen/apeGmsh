@@ -2,15 +2,17 @@
 
 INV-2 is entity-level (owner ruling 2, #3211). After each iteration the driver
 takes a :class:`DeclarationCensus` of the session and its broker: for every
-interface, tie and nodal-load declaration, the geometric entities it resolves
-to, the number of records it produced, and, for a load, its total force and
-moment. :func:`compare` raises :class:`InvariantBroken`, naming the
+constraint (each ``g.constraints`` kind: interfaces, ties, ``bc`` and the
+rest), prescribed displacement and nodal load, the geometric entities it
+resolves to, the number of records it produced, and, for a load, its total
+force and moment. :func:`compare` raises :class:`InvariantBroken`, naming the
 declaration, when
 
 - a declaration resolves to no geometric entity or to no record (empty);
 - a declaration appears or disappears between two iterations;
 - its entities differ from the previous iteration's;
-- a load's total moves from iteration 0's by more than ``load_rtol``.
+- a load's total moves from iteration 0's by more than ``load_rtol`` times
+  iteration 0's gross magnitude ``sum |f_i|``.
 
 A pair or record count may change: refining an interface surface turns 9
 pairs into 16, and that is the point of refining it. The entities are
@@ -18,7 +20,15 @@ pairs into 16, and that is the point of refining it. The entities are
 compares no coordinates and adds no point-coincidence tolerance.
 ``load_rtol`` bounds how far a mesh may change a total: it is a
 discretisation bound (a chord on a curved loaded boundary is shorter than the
-arc), not a coincidence tolerance.
+arc), not a coincidence tolerance. It is relative to the gross magnitude,
+never to the net total, so a load whose net is near zero by construction (a
+pressure on a closed surface) is held to its own scale.
+
+The census covers every declaration store of a session (:data:`STORES`).
+A store INV-2 cannot check (contact, ``g.embed``, ``g.reinforce``,
+``g.rebar``) is refused when it holds a declaration, and so is a constraint
+type the census does not know: nothing is skipped silently. Masses are
+outside INV-2.
 
 Two ``build`` habits are refused before the broker exists: a
 ``g.mesh_selection`` set (it names mesh tags, which no rebuild re-resolves),
@@ -37,6 +47,22 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 
 import gmsh
 
+from apeGmsh._kernel.defs.constraints import (
+    DistributingCouplingDef,
+    EmbeddedDef,
+    EqualDOFDef,
+    EqualDOFMixedDef,
+    InterfaceDef,
+    KinematicCouplingDef,
+    NodeToSurfaceDef,
+    NodeToSurfaceSpringDef,
+    PenaltyDef,
+    RigidBodyDef,
+    RigidDiaphragmDef,
+    RigidLinkDef,
+    TieDef,
+    TiedContactDef,
+)
 from apeGmsh._kernel.records._kinds import ConstraintKind, NodalLoadSource
 from apeGmsh.core._helpers import resolve_to_dimtags
 from apeGmsh.core._resolution import resolve_target
@@ -47,23 +73,74 @@ __all__ = [
     "Declaration",
     "DeclarationCensus",
     "InvariantBroken",
+    "STORES",
     "census",
     "compare",
     "refuse_build_state",
 ]
 
-#: Summation round-off, relative to a load's gross magnitude (the sum of the
-#: nodal force magnitudes). It only matters for a load whose total is zero by
-#: construction (a moment-only ``face_load``); it is not a tolerance on the
-#: physics and compares no coordinates. ``load_rtol`` is the bound a user sets.
-ROUND_OFF = 1e-12
-
-#: The key of a declaration: ``(kind, pattern, name)``. ``kind`` is
-#: ``"interface"``, ``"tie"`` or the load's source; ``pattern`` is ``None``
-#: for an interface or a tie.
+#: The key of a declaration: ``(kind, pattern, name)``. ``kind`` is the
+#: constraint's kind (``"interface"``, ``"tie"``, ``"bc"``, ...), the
+#: displacement's or the load's; ``pattern`` is ``None`` for a constraint.
 DeclKey = tuple[str, Optional[str], Optional[str]]
 
-_CONSTRAINT_KINDS = (ConstraintKind.INTERFACE, ConstraintKind.TIE)
+#: Every declaration store of a session (the keys of
+#: ``core/_declarations.py``'s ``_PROVENANCE_FAMILY``; a test holds the two
+#: equal) -> ``(composite, policy)``. ``checked``: in the census;
+#: ``counted``: the decoupled-node counts; ``refused``: INV-2 cannot check
+#: it, so a declaration there is refused; ``outside``: not an INV-2 quantity.
+STORES: dict[str, tuple[str, str]] = {
+    "constraint_defs": ("constraints", "checked"),
+    "_bc_defs": ("constraints", "checked"),
+    "interface_defs": ("constraints", "checked"),
+    "contact_defs": ("constraints", "refused"),
+    "contact_plane_defs": ("constraints", "refused"),
+    "load_defs": ("loads", "checked"),
+    "disp_defs": ("displacements", "checked"),
+    "node_defs": ("decoupled_nodes", "counted"),
+    "node_set_defs": ("decoupled_nodes", "counted"),
+    "embed_defs": ("embed", "refused"),
+    "reinforce_defs": ("reinforce", "refused"),
+    "placements": ("rebar", "refused"),
+    "_emit_members": ("rebar", "refused"),
+    "mass_defs": ("masses", "outside"),
+}
+
+#: Per constraint def type, how its resolver names the two roles:
+#: ``(master explicit-entities field, slave field, lookup)``; a ``None``
+#: field is one the type does not have. ``lookup`` follows the resolver
+#: (``core/ConstraintsComposite.py``):
+#:   ``label``: a ``g.decouple_node`` label, else a ``g.parts`` instance,
+#:              else the shared label -> physical-group resolver
+#:              (``_resolve_nodes`` / ``_resolve_faces``);
+#:   ``pg``:    a ``g.parts`` instance, else a physical group by name
+#:              (``_entities_for_label``);
+#:   ``tags``:  the master is a point-entity tag, the slave a comma list of
+#:              surface tags (``_resolve_node_to_surface``).
+#: A def type missing here is refused (``constraint-kind``).
+_ROLES: dict[type, tuple[Optional[str], Optional[str], str]] = {
+    EqualDOFDef: ("master_entities", "slave_entities", "label"),
+    EqualDOFMixedDef: ("master_entities", "slave_entities", "label"),
+    RigidLinkDef: (None, "slave_entities", "label"),
+    PenaltyDef: ("master_entities", "slave_entities", "label"),
+    RigidDiaphragmDef: (None, None, "label"),
+    RigidBodyDef: (None, "slave_entities", "label"),
+    KinematicCouplingDef: (None, "slave_entities", "label"),
+    TieDef: ("master_entities", "slave_entities", "label"),
+    DistributingCouplingDef: (None, "slave_entities", "label"),
+    TiedContactDef: ("master_entities", "slave_entities", "label"),
+    EmbeddedDef: ("host_entities", "embedded_entities", "pg"),
+    NodeToSurfaceDef: (None, None, "tags"),
+    NodeToSurfaceSpringDef: (None, None, "tags"),
+    InterfaceDef: ("master_entities", "slave_entities", "pg"),
+}
+
+#: A record kind whose def has another kind: ``rigid_link`` resolves to a
+#: ``rigid_beam`` or a ``rigid_rod`` record. Every other kind is the def's.
+_DEF_KIND_OF_RECORD = {
+    ConstraintKind.RIGID_BEAM: "rigid_link",
+    ConstraintKind.RIGID_ROD: "rigid_link",
+}
 
 
 class AdaptError(RuntimeError):
@@ -89,28 +166,29 @@ class InvariantBroken(AdaptError):
     def __init__(self, k: int, changes: Sequence[str]) -> None:
         listed = "; ".join(changes)
         super().__init__(
-            f"INV-2 broken at iteration {k}: every interface, tie and load must "
-            f"resolve, on every iteration, to a non-empty set on the same "
-            f"geometric entities: {listed}")
+            f"INV-2 broken at iteration {k}: every constraint, displacement "
+            f"and load must resolve, on every iteration, to a non-empty set "
+            f"on the same geometric entities: {listed}")
         self.k = k
         self.changes = tuple(changes)
 
 
 @dataclass(frozen=True)
 class Declaration:
-    """One interface, tie or nodal-load declaration as one iteration resolved it.
+    """One declaration as one iteration resolved it.
 
     - ``entities``: ``(role, dim, tag)`` for every geometric entity the
-      declaration names; the role is ``master`` / ``slave`` for an interface
-      or a tie and ``target`` / ``within`` for a load. A ``force_closest`` /
-      ``moment_closest`` load also holds ``("xyz", x, y, z)``, its declared
-      point;
-    - ``records``: the interface pairs, tie interpolations or nodal load
-      records it produced (informative; may change between iterations);
-    - ``force``, ``moment``: a load's summed nodal force and moment (zero for
-      an interface or a tie);
-    - ``gross``: the sums of the nodal force and moment magnitudes, the scale
-      of the summation round-off;
+      declaration names; the role is ``master`` / ``slave`` for a
+      constraint with two sides and ``target`` / ``within`` otherwise. A
+      ``g.decouple_node`` side is ``(role, "decoupled", label)``, and a
+      ``force_closest`` / ``moment_closest`` load also holds
+      ``("xyz", x, y, z)``, its declared point;
+    - ``records``: the records it produced (informative; may change
+      between iterations);
+    - ``force``, ``moment``: a load's summed nodal force and moment (zero
+      for anything else);
+    - ``gross``: the sums of the nodal force and moment magnitudes, the
+      scale ``load_rtol`` is relative to;
     - ``declared``: ``False`` for a record group of the broker that no
       declaration of the session owns.
     """
@@ -126,11 +204,17 @@ class Declaration:
     declared: bool = True
 
     @property
+    def is_load(self) -> bool:
+        return self.kind in NodalLoadSource.ALL
+
+    @property
     def label(self) -> str:
         """How a message names the declaration."""
-        if self.kind in _CONSTRAINT_KINDS:
-            return f"{self.kind} {self.name!r}"
-        return f"load {self.name!r} ({self.kind}, pattern {self.pattern!r})"
+        if self.is_load:
+            return f"load {self.name!r} ({self.kind}, pattern {self.pattern!r})"
+        if self.pattern is not None:
+            return f"{self.kind} {self.name!r} (pattern {self.pattern!r})"
+        return f"{self.kind} {self.name!r}"
 
 
 @dataclass(frozen=True)
@@ -138,10 +222,10 @@ class DeclarationCensus:
     """What INV-2 compares between two iterations.
 
     - ``declarations``: ``(kind, pattern, name) -> Declaration`` for every
-      interface (``g.constraints.interface_defs``), tie
-      (``g.constraints.constraint_defs`` of kind ``"tie"``) and nodal load
-      (``g.loads.load_defs``), and for any record group of the broker that no
-      declaration owns (it holds no entity, so it fails as empty);
+      constraint (``g.constraints``: ``constraint_defs``, ``bc``,
+      ``interface_defs``), prescribed displacement (``g.displacements``)
+      and nodal load (``g.loads``), and for any record group of the broker
+      that no declaration owns (it holds no entity, so it fails as empty);
     - ``decoupled``: ``(source, label) -> count`` of the session's
       ``g.decouple_node`` (source ``""``) and ``g.decouple_node_set``
       declarations.
@@ -176,15 +260,6 @@ def refuse_build_state(g: Any, k: int, seen_decoupled: Sequence[Any]) -> None:
 
 
 # -- entity resolution --------------------------------------------------------
-#
-# Each lookup follows the resolver that turned the declaration into records,
-# so the census names the entities the records were built on:
-#   interface: ``{role}_entities``, else a g.parts instance, else a physical
-#              group by name (ConstraintsComposite._entities_for_label);
-#   tie:       ``{role}_entities``, else a g.parts instance, else the shared
-#              label -> physical-group resolver (``_resolve_faces`` /
-#              ``_resolve_nodes``);
-#   load:      the shared target resolver the loads composite delegates to.
 
 def _tagged(role: str, dimtags: Iterable[Sequence[Any]]) -> set[tuple[Any, ...]]:
     return {(role,) + tuple(int(v) for v in dt) for dt in dimtags}
@@ -207,24 +282,35 @@ def _physical_group_entities(name: str) -> list[tuple[int, int]]:
     return found
 
 
-def _constraint_entities(g: Any, defn: Any) -> frozenset[tuple[Any, ...]]:
-    out: set[tuple[Any, ...]] = set()
-    for role, explicit, label in (("master", defn.master_entities, defn.master_label),
-                                  ("slave", defn.slave_entities, defn.slave_label)):
+def _role_entities(g: Any, defn: Any, role: str, explicit_field: Optional[str],
+                   lookup: str) -> set[tuple[Any, ...]]:
+    if explicit_field is not None:
+        explicit = getattr(defn, explicit_field)
         if explicit:
-            out |= _tagged(role, explicit)
-            continue
-        part = _part_entities(g, label)
-        if part is not None:
-            out |= _tagged(role, part)
-        elif defn.kind == ConstraintKind.INTERFACE:
-            out |= _tagged(role, _physical_group_entities(label))
-        else:
-            out |= _tagged(role, resolve_to_dimtags(label, default_dim=2, session=g))
-    return frozenset(out)
+            return _tagged(role, explicit)
+    label = defn.master_label if role == "master" else defn.slave_label
+    if lookup == "tags":
+        if role == "master":
+            return {(role, 0, int(label))}
+        return {(role, 2, int(t)) for t in str(label).split(",") if t}
+    if lookup == "label" and label in {d.label for d in g.decoupled_nodes.node_defs}:
+        return {(role, "decoupled", label)}
+    part = _part_entities(g, label)
+    if part is not None:
+        return _tagged(role, part)
+    if lookup == "pg":
+        return _tagged(role, _physical_group_entities(label))
+    return _tagged(role, resolve_to_dimtags(label, default_dim=2, session=g))
 
 
-def _load_entities(g: Any, defn: Any) -> frozenset[tuple[Any, ...]]:
+def _constraint_entities(g: Any, defn: Any) -> frozenset[tuple[Any, ...]]:
+    master_field, slave_field, lookup = _ROLES[type(defn)]
+    return frozenset(_role_entities(g, defn, "master", master_field, lookup)
+                     | _role_entities(g, defn, "slave", slave_field, lookup))
+
+
+def _target_entities(g: Any, defn: Any) -> frozenset[tuple[Any, ...]]:
+    """A load's, a displacement's or a ``bc``'s entities (the shared target resolver)."""
     def resolve(target: Any, source: str) -> list:
         return resolve_target(g, target, source, not_found_prefix="Target", noun="load")
 
@@ -248,8 +334,24 @@ def _declare(found: dict[DeclKey, Any], key: DeclKey, defn: Any, what: str) -> N
     found[key] = defn
 
 
+def _refuse_unchecked(g: Any) -> None:
+    """A declaration in a store INV-2 cannot check is refused, never skipped."""
+    for store, (composite, policy) in STORES.items():
+        if policy != "refused":
+            continue
+        held = getattr(getattr(g, composite), store)
+        if len(held):
+            kinds = sorted({type(d).__name__ for d in held})
+            raise AdaptRefused(
+                "unchecked-declaration",
+                f"g.{composite} holds {len(held)} declaration(s) "
+                f"({', '.join(kinds)}) that INV-2 cannot prove re-resolved on "
+                f"a new mesh, so the driver refuses them rather than skip them")
+
+
 def census(g: Any, fem: Any) -> DeclarationCensus:
     """Take the INV-2 census of session ``g`` and its broker ``fem``."""
+    _refuse_unchecked(g)
     if len(fem.elements.loads):
         kinds = sorted({str(r.load_type) for r in fem.elements.loads})
         raise AdaptRefused(
@@ -260,11 +362,30 @@ def census(g: Any, fem: Any) -> DeclarationCensus:
             f"target_form='nodal'")
 
     defs: dict[DeclKey, Any] = {}
-    for idef in g.constraints.interface_defs:
-        _declare(defs, (ConstraintKind.INTERFACE, None, idef.name), idef, "interface")
-    for cdef in g.constraints.constraint_defs:
-        if cdef.kind == ConstraintKind.TIE:
-            _declare(defs, (ConstraintKind.TIE, None, cdef.name), cdef, "tie")
+    for cdef in [*g.constraints.interface_defs, *g.constraints.constraint_defs]:
+        if type(cdef) not in _ROLES:
+            raise AdaptRefused(
+                "constraint-kind",
+                f"constraint {cdef.name!r} is a {type(cdef).__name__} "
+                f"({cdef.kind!r}), which the INV-2 census does not know how to "
+                f"resolve; the driver refuses it rather than skip it")
+        _declare(defs, (cdef.kind, None, cdef.name), cdef, "constraint")
+    bcs: dict[Optional[str], DeclKey] = {}
+    for bdef in g.constraints._bc_defs:
+        key = (bdef.kind, None, bdef.name)
+        _declare(defs, key, bdef, "constraint")
+        bcs[bdef.name] = key
+    sps: dict[tuple[Optional[str], Optional[str]], DeclKey] = {}
+    for ddef in g.displacements.disp_defs:
+        key = (ddef.kind, ddef.pattern, ddef.name)
+        if ddef.name in bcs:
+            raise AdaptRefused(
+                "ambiguous-declaration",
+                f"a g.constraints.bc and a g.displacements declaration share "
+                f"the name {ddef.name!r}, so INV-2 cannot tell their records "
+                f"apart. Give each its own name=")
+        _declare(defs, key, ddef, "displacement")
+        sps[(ddef.pattern, ddef.name)] = key
     for ldef in g.loads.load_defs:
         if ldef.kind not in NodalLoadSource.ALL:
             raise AdaptRefused(
@@ -276,8 +397,11 @@ def census(g: Any, fem: Any) -> DeclarationCensus:
     counts: Counter[DeclKey] = Counter()
     for irec in fem.elements.interfaces:
         counts[(ConstraintKind.INTERFACE, None, irec.name)] += 1
-    for trec in fem.elements.constraints.by_kind(ConstraintKind.TIE):
-        counts[(ConstraintKind.TIE, None, trec.name)] += 1
+    for crec in [*fem.nodes.constraints, *fem.elements.constraints]:
+        counts[(_DEF_KIND_OF_RECORD.get(crec.kind, crec.kind), None, crec.name)] += 1
+    for sp in fem.nodes.sp:
+        owner = sps.get((sp.pattern, sp.name)) or bcs.get(sp.name)
+        counts[owner if owner is not None else (sp.kind, sp.pattern, sp.name)] += 1
     terms: dict[DeclKey, list[list[float]]] = {}
     for rec in fem.nodes.loads:
         if rec.source not in NodalLoadSource.ALL:
@@ -298,10 +422,10 @@ def census(g: Any, fem: Any) -> DeclarationCensus:
         defn = defs.get(key)
         if defn is None:
             entities: frozenset[tuple[Any, ...]] = frozenset()
-        elif key[0] in _CONSTRAINT_KINDS:
+        elif type(defn) in _ROLES:
             entities = _constraint_entities(g, defn)
         else:
-            entities = _load_entities(g, defn)
+            entities = _target_entities(g, defn)
         s = [math.fsum(c) for c in terms[key]] if key in terms else [0.0] * 8
         declarations[key] = Declaration(
             kind=key[0], pattern=key[1], name=key[2], entities=entities,
@@ -325,13 +449,18 @@ def _entity_list(ents: Iterable[tuple[Any, ...]]) -> str:
 
 def _total_moved(what: str, a: tuple[float, ...], b: tuple[float, ...],
                  gross: float, load_rtol: float, at: int) -> Optional[str]:
+    """``None`` when total ``b`` is within ``load_rtol * gross`` of ``a``.
+
+    ``gross`` is the reference iteration's ``sum |f_i|``, never the net
+    total: a pressure on a closed surface nets about zero, and a bound on
+    the net would refuse every mesh change of it.
+    """
     delta = math.dist(a, b)
-    size = max(math.hypot(*a), math.hypot(*b))
-    if delta <= load_rtol * size + ROUND_OFF * gross:
+    if delta <= load_rtol * gross:
         return None
-    rel = delta / size if size else math.inf
-    return (f"total {what} {a} at iteration {at}, now {b} (relative change "
-            f"{rel:.3g} > load_rtol {load_rtol:g})")
+    rel = delta / gross if gross else math.inf
+    return (f"total {what} {a} at iteration {at}, now {b} (change {rel:.3g} "
+            f"of the gross {gross:.6g} > load_rtol {load_rtol:g})")
 
 
 def compare(prev: Optional[DeclarationCensus], cur: DeclarationCensus, k: int, *,
@@ -341,7 +470,8 @@ def compare(prev: Optional[DeclarationCensus], cur: DeclarationCensus, k: int, *
     ``prev`` is iteration ``k - 1``'s census (``None`` at ``k = 0``, where
     only emptiness is checked). Entities are compared with ``prev``; load
     totals with ``base``, iteration 0's census (``prev`` when omitted), so a
-    total cannot drift by ``load_rtol`` per iteration.
+    total cannot drift by ``load_rtol`` per iteration, and relative to the
+    reference's gross magnitude.
     """
     changes: list[str] = []
     for key in sorted(cur.declarations, key=repr):
@@ -372,11 +502,10 @@ def compare(prev: Optional[DeclarationCensus], cur: DeclarationCensus, k: int, *
         ref, at = (prev, k - 1) if base is None else (base, 0)
         for key in sorted(set(ref.declarations) & set(cur.declarations), key=repr):
             first, now = ref.declarations[key], cur.declarations[key]
-            if now.kind in _CONSTRAINT_KINDS:
+            if not now.is_load:
                 continue
-            for what, a, b, gross in (
-                    ("force", first.force, now.force, max(first.gross[0], now.gross[0])),
-                    ("moment", first.moment, now.moment, max(first.gross[1], now.gross[1]))):
+            for what, a, b, gross in (("force", first.force, now.force, first.gross[0]),
+                                      ("moment", first.moment, now.moment, first.gross[1])):
                 moved = _total_moved(what, a, b, gross, load_rtol, at)
                 if moved is not None:
                     changes.append(f"{now.label}: {moved}")
