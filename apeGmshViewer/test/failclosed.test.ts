@@ -9,8 +9,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import * as h5wasm from "h5wasm/node";
-import { MESH_ONLY_FIELD, resolveChain } from "../src/chain/resolve.ts";
-import { elementFields, elementLinks } from "../src/state/decls.ts";
+import { MESH_ONLY_FIELD, type Chain } from "../src/chain/resolve.ts";
+import { BlobStore } from "../src/state/blobs.ts";
+import { cellPath, elementFields, elementLinks } from "../src/state/decls.ts";
+import { loadModel } from "../src/state/load.ts";
+import { chainOf } from "../src/state/selectors.ts";
+import { initialState, reduce } from "../src/state/store.ts";
 import { buildMesh } from "../src/mesh/build.ts";
 import type { ElementMeta, ModelFile, OpsObject, Param } from "../src/model/types.ts";
 import { parseRefusal } from "../src/effects.ts";
@@ -64,7 +68,11 @@ function model(objects: OpsObject[], elementMeta: ElementMeta[]): ModelFile {
 }
 
 const T = "/opensees/transforms", BI = "/opensees/beam_integration", S = "/opensees/sections", U = "/opensees/materials/uniaxial";
-const ref = { kind: "fem", blockIndex: 0, row: 0 } as const;
+/** The chain the inspector shows for the model's one line cell (FEM id 1): loaded into the store, read through the selector. */
+function chainFor(m: ModelFile): Chain {
+  const s = reduce(initialState, { type: "fileLoaded", artifact: "model", load: loadModel(m, new BlobStore()) });
+  return chainOf(s, cellPath(1), [1, 2])!;
+}
 
 const fiber = (matPath: string) =>
   obj("section", S, "Fiber", 1, [], {
@@ -79,7 +87,7 @@ const complete = () => [
 ];
 
 test("a complete synthetic chain resolves with no problems", () => {
-  const c = resolveChain(model(complete(), [meta("forceBeamColumn", [1, 1])]), ref);
+  const c = chainFor(model(complete(), [meta("forceBeamColumn", [1, 1])]));
   assert.deepEqual(c.problems, []);
   assert.equal(c.root.children.length, 2);
 });
@@ -88,13 +96,13 @@ test("LadrunoQuad (kr3pb's element): `matTag -formulation ssp -thick t` resolves
   // kr3pb.h5 /opensees/element_meta/LadrunoQuad row 0, verbatim: args
   // [1, NaN, NaN, NaN, 0.1] with args_str ['', '-formulation', 'ssp', '-thick', ''].
   const nd = obj("nDMaterial", "/opensees/materials/nd", "LadrunoConcrete3D", 1, [2e10, 0.2]);
-  const c = resolveChain(model([nd], [meta("LadrunoQuad", [1, "-formulation", "ssp", "-thick", 0.1])]), ref);
+  const c = chainFor(model([nd], [meta("LadrunoQuad", [1, "-formulation", "ssp", "-thick", 0.1])]));
   assert.deepEqual(c.problems, []);
   assert.deepEqual(c.root.children.map((n) => [n.role, n.path, n.via?.label, n.via?.interpreted]), [["nDMaterial", "/opensees/materials/nd/LadrunoConcrete3D_1", "matTag", true]]);
 });
 
 test("an element type outside the syntax table is reported, not guessed", () => {
-  const c = resolveChain(model(complete(), [meta("FooBeam", [1, 1])]), ref);
+  const c = chainFor(model(complete(), [meta("FooBeam", [1, 1])]));
   assert.deepEqual(c.root.children, []);
   assert.deepEqual(c.problems, [
     "/opensees/element_meta/FooBeam[0]: FooBeam args not decoded: element type FooBeam is not in the syntax table",
@@ -102,28 +110,28 @@ test("an element type outside the syntax table is reported, not guessed", () => 
 });
 
 test("a tag that matches no object, or two, is reported", () => {
-  const none = resolveChain(model(complete(), [meta("forceBeamColumn", [9, 1])]), ref);
+  const none = chainFor(model(complete(), [meta("forceBeamColumn", [9, 1])]));
   assert.ok(none.problems.some((p) => p.includes("transfTag 9 matches 0 objects in /opensees/transforms")));
-  const two = resolveChain(model([...complete(), obj("geomTransf", T, "PDelta", 1)], [meta("forceBeamColumn", [1, 1])]), ref);
+  const two = chainFor(model([...complete(), obj("geomTransf", T, "PDelta", 1)], [meta("forceBeamColumn", [1, 1])]));
   assert.ok(two.problems.some((p) => p.includes("transfTag 1 matches 2 objects")));
 });
 
 test("an unknown beamIntegration type is reported", () => {
   const objs = complete();
   objs[1] = obj("beamIntegration", BI, "UserHinge", 1, [1, 2, 3]);
-  const c = resolveChain(model(objs, [meta("forceBeamColumn", [1, 1])]), ref);
+  const c = chainFor(model(objs, [meta("forceBeamColumn", [1, 1])]));
   assert.ok(c.problems.some((p) => p.includes("beamIntegration type UserHinge is not in the syntax table")));
 });
 
 test("a dangling material_ref is reported", () => {
   const objs = complete();
   objs[2] = fiber(`${U}/Missing_9`);
-  const c = resolveChain(model(objs, [meta("forceBeamColumn", [1, 1])]), ref);
+  const c = chainFor(model(objs, [meta("forceBeamColumn", [1, 1])]));
   assert.ok(c.problems.some((p) => p.includes(`material_ref ${U}/Missing_9 does not exist`)));
 });
 
 test("a mesh cell without an element_meta row is shown as mesh only, not as a problem (#2672)", () => {
-  const c = resolveChain(model(complete(), []), ref);
+  const c = chainFor(model(complete(), []));
   assert.deepEqual(c.problems, []);
   assert.equal(c.root.type, "(mesh only)");
   assert.deepEqual(c.root.fields.find((f) => f.label === "OpenSees element"), MESH_ONLY_FIELD);
