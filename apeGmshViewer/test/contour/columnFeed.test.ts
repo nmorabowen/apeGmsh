@@ -15,19 +15,23 @@
 // was. The user-file feed's late answer for another set is dropped (#2737 F1).
 
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
-import { test } from "node:test";
+import { copyFileSync, cpSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
 import { Effects, userCombinationColumn, type Bridge } from "../../src/effects.ts";
 import { compareStagesOf, ResultsHost } from "../../src/main/results.ts";
+import { openLineage } from "../../src/main/zones.ts";
+import { openModel } from "../../src/reader/node.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
 import { readUserFile, readUserResultColumn, readUserSet, type UserH5 } from "../../src/reader/userFile.ts";
 import { readCaseValues } from "../../src/reader/userSpectra.ts";
 import { CombinationFeed, differenceHeld, UserResultFeed, userResultHeld, VariantRunner, type CombinationFetch, type StepValues, type UserResultFetch, type VariantDoor } from "../../src/renderer/contour.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
 import { initialState, reduce, userEventOf } from "../../src/state/reduce.ts";
-import { combinationRequestOf, differencePlanOf, userResultRequestOf } from "../../src/state/selectors.ts";
+import { combinationRequestOf, compareUserRequestOf, contourView, differencePlanOf, userResultRequestOf } from "../../src/state/selectors.ts";
 import { Store } from "../../src/state/store.ts";
 import type { CompareIn, Event, MeshInfo, State, VariantsIn } from "../../src/state/types.ts";
 import { harness, until } from "./harness.ts";
@@ -382,3 +386,158 @@ test("the user-file feed in the effects: a missing door is named, and a late ans
   assert.ok(user?.status === "ready" && user.path === PLATE_USER, `the first set's late answer replaced the second's: ${JSON.stringify(user?.path)}`);
   effects.dispose();
 });
+
+// ---- review of 1ae20832 (Fable): a card's re-fetch keeps the difference; a read the store refuses ---------------
+
+test("a card that re-fetches the window step keeps the difference shown: no compare read, never `being read`", async () => {
+  // The springs fixture compared with itself: turning Springs or Gauss points on re-reads the window step (the
+  // effects drop it for that), while the difference's plan, and so its key, stays the same.
+  const MODEL = fileURLToPath(new URL("../../fixtures/ladruno_springs3d.h5", import.meta.url));
+  const RESULTS = fileURLToPath(new URL("../../fixtures/ladruno_springs3d.ladruno", import.meta.url));
+  const h = harness();
+  if (!(await h.effects.open(MODEL))) throw new Error("the springs model did not load");
+  if (!(await h.effects.openResults(RESULTS))) throw new Error("the springs results did not load");
+  const host = new ResultsHost(h5wasm as unknown as ResultsH5, h5wasm.ready, { idleMs: 50 });
+  let compareReads = 0;
+  const door: VariantDoor = {
+    variantsSwitch: async () => ({ ok: false, reason: "not in this test" }),
+    variantsCompare: async (index, label) => {
+      const a = await host.open(RESULTS);
+      if (!a.ok) return { ok: false, reason: a.error };
+      return { ok: true, compare: { index, label, results: RESULTS, femHash: a.meta.lineage?.femHash ?? null, stages: compareStagesOf(a.meta) }, nodeIds: a.nodeIds };
+    },
+    compareClose: async () => host.close(),
+    readCompareStep: async (req) => {
+      compareReads++;
+      const r = host.readStep({ ...req, path: RESULTS });
+      return r.ok ? { ok: true, seq: r.seq, nodal: r.nodal } : { ok: false, seq: r.seq, error: r.error };
+    },
+    compareModel: async () => ({ ok: false, slot: null, reason: "not in this test" }),
+    compareUserRead: async () => ({ slot: null, path: null, read: { ok: false, error: "not in this test" } }),
+    compareUserReadResult: async () => ({ slot: null, read: { ok: false, reason: "refused", detail: "not in this test" } }),
+  };
+  const off = new VariantRunner(h.store, h.blobs, door, () => h.effects.currentStep()).start();
+  const ds = h.store.get().results!.stages[0]!.nodal.find((d) => /^DISPLACEMENT\/U[xyz]$/.test(d))!;
+  h.store.dispatch({ type: "variantsRead", study: { ...STUDY, rows: [{ index: 0, label: "A", path: "a.h5", params: {} }, { index: 1, label: "B", path: "b/a.h5", params: {} }] } });
+  h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
+  h.store.dispatch({ type: "setColourBy", by: "contour" });
+  h.store.dispatch({ type: "setContourField", field: ds.split("/")[0]!, component: ds });
+  h.store.dispatch({ type: "variantCompare", row: { index: 1, label: "B" } });
+  await until(() => h.store.get().variants.compare?.status === "open", "the compare set");
+  h.store.dispatch({ type: "setDifference", on: true });
+  await until(() => h.store.get().variants.read?.status === "ready", "the difference");
+  assert.equal(compareReads, 1);
+  const drops: boolean[] = [];
+  for (const e of [{ type: "setSprings", on: true }, { type: "setGaussPoints", on: true }, { type: "setSprings", on: false }] as Event[]) {
+    const key = (differencePlanOf(h.store.get()) as { key: string }).key;
+    const seen = new Set<string>();
+    const watch = h.store.subscribe((s) => void seen.add(`${s.variants.read?.status}/${contourView(s).state}`));
+    h.store.dispatch(e);
+    const dropped = h.effects.currentStep() === null;
+    drops.push(dropped);
+    await new Promise((r) => setTimeout(r, 150));
+    watch();
+    assert.equal((differencePlanOf(h.store.get()) as { key: string }).key, key, `${e.type}: the plan's key is unchanged`);
+    assert.equal(compareReads, 1, `${e.type}: no compare step is read again (window step dropped: ${dropped})`);
+    assert.deepEqual([...seen], ["ready/difference"], `${e.type}: the difference stays on screen`);
+    assert.equal(heldDifference()?.key, key);
+  }
+  assert.ok(drops[0], "precondition: turning Springs on drops the window step while it is read again");
+  off();
+  h.effects.dispose();
+});
+
+test("a read the store refuses to take (an unknown refusal reason) is the failed read, never a stuck `loading`", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (e: unknown) => unhandled.push(e);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const u = await plate();
+    const gone = (async () => ({ ok: false, reason: "gone", detail: "the door of another build" })) as unknown as UserResultFetch;
+    const off = new UserResultFeed(u.store, gone).start();
+    await until(() => u.store.get().userResult?.status === "failed", "the user result's failed read");
+    off();
+    assert.deepEqual(u.store.get().userResult, { key: userResultRequestOf(u.store.get())!.key, status: "failed", error: 'userResultRead: refusal reason "gone" is not refused or stale' });
+    const c = await compareUser(async () => ({ slot: COMPARE_SLOT, read: { ok: false, reason: "gone", detail: "the door of another build" } }) as unknown as Awaited<ReturnType<VariantDoor["compareUserReadResult"]>>);
+    const offC = c.runner.start();
+    await until(() => c.h.store.get().variants.shownRead?.status === "failed", "the compare user result's failed read");
+    offC();
+    assert.deepEqual(c.h.store.get().variants.shownRead, { key: compareUserRequestOf(c.h.store.get())!.key, status: "failed", error: 'compareUserResultRead: refusal reason "gone" is not refused or stale' });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(unhandled.map(why), [], "no rejection escaped a feed");
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("the compare user result: a door that throws at once, or rejects, is the failed read", async () => {
+  for (const [what, door] of [
+    ["throws at once", () => {
+      throw new Error("this build's bridge has no door");
+    }],
+    ["rejects", async () => {
+      throw new Error("this build's bridge has no door");
+    }],
+  ] as const) {
+    const c = await compareUser(door as VariantDoor["compareUserReadResult"]);
+    let running: Promise<void>[] = [];
+    assert.doesNotThrow(() => (running = c.runner.check()), `${what}: check() never throws the door's error`);
+    await Promise.all(running);
+    assert.deepEqual(c.h.store.get().variants.shownRead, { key: compareUserRequestOf(c.h.store.get())!.key, status: "failed", error: "this build's bridge has no door" }, what);
+  }
+});
+
+// ---- the compare user result: vu10's pair with vu19's user files ------------------------------------------------
+
+const COMPARE_SLOT = { index: 1, label: "Cracked" };
+const copies: string[] = [];
+after(() => copies.forEach((d) => rmSync(d, { recursive: true, force: true })));
+
+/**
+ * The window set (Uncracked) open, the compare set (Cracked) open with its model and `.user.h5` read through the
+ * compare doors (as test/variants/compareUser.test.ts reads them, main's readers on a copy of vu10 with vu19's user
+ * files), and the compare file's footfall ratio picked. `readResult` stands in for `compare:userReadResult`; the
+ * runner is driven by `check()` alone once the compare set is read.
+ */
+async function compareUser(readResult: VariantDoor["compareUserReadResult"]) {
+  const dir = mkdtempSync(join(tmpdir(), "vr3d-compare-user-"));
+  copies.push(dir);
+  cpSync(fixture("vu10"), dir, { recursive: true, filter: (src) => !src.endsWith(".py") });
+  copyFileSync(fixture("vu19/plate_cracked.user.h5"), join(dir, "cracked", "plate_cracked.user.h5"));
+  const window = { model: join(dir, "plate_uncracked.h5"), results: join(dir, "plate_uncracked.ladruno") };
+  const cracked = { model: join(dir, "cracked", "plate_cracked.h5"), results: join(dir, "cracked", "plate_cracked.ladruno"), user: join(dir, "cracked", "plate_cracked.user.h5") };
+  const h = harness();
+  if (!(await h.effects.open(window.model))) throw new Error("the window model did not load");
+  if (!(await h.effects.openResults(window.results))) throw new Error("the window results did not load");
+  const host = new ResultsHost(h5wasm as unknown as ResultsH5, h5wasm.ready, { idleMs: 50 });
+  const none = () => [] as string[];
+  const door: VariantDoor = {
+    variantsSwitch: async () => ({ ok: false, reason: "not in this test" }),
+    variantsCompare: async (index, label) => {
+      const a = await host.open(cracked.results);
+      if (!a.ok) return { ok: false, reason: a.error };
+      return { ok: true, compare: { index, label, results: cracked.results, femHash: a.meta.lineage?.femHash ?? null, stages: compareStagesOf(a.meta) }, nodeIds: a.nodeIds };
+    },
+    compareClose: async () => host.close(),
+    readCompareStep: async (req) => ({ ok: false, seq: req.seq, error: "not in this test" }),
+    compareModel: async () => {
+      const m = await openModel(cracked.model);
+      const l = await openLineage(cracked.model);
+      if (!l.ok || !l.lineage?.femHash || !l.lineage.modelHash) return { ok: false, slot: COMPARE_SLOT, reason: "no lineage" };
+      return { ok: true, slot: COMPARE_SLOT, femHash: l.lineage.femHash, modelHash: l.lineage.modelHash, nodes: m.nodeIds.length, elements: m.blocks.reduce((n, b) => n + b.ids.length, 0) };
+    },
+    compareUserRead: async () => ({ slot: COMPARE_SLOT, path: cracked.user, read: readUserSet(H5, cracked.user, cracked.model, cracked.results, none) }),
+    compareUserReadResult: readResult,
+  };
+  const runner = new VariantRunner(h.store, h.blobs, door, () => h.effects.currentStep());
+  const off = runner.start();
+  h.store.dispatch({ type: "variantsRead", study: STUDY });
+  h.store.dispatch({ type: "variantCompare", row: COMPARE_SLOT });
+  await until(() => h.store.get().variants.compareUser?.status === "ready" && h.store.get().variants.compareModel?.status === "ready", "the compare set's model and user file");
+  off();
+  await Promise.all(runner.check());
+  h.store.dispatch({ type: "setColourBy", by: "contour" });
+  h.store.dispatch({ type: "showCompareUser", pick: { name: "footfall", component: "ratio" } });
+  assert.notEqual(compareUserRequestOf(h.store.get()), null, "precondition: the state asks for the compare user result");
+  return { h, runner };
+}

@@ -236,6 +236,8 @@ type Loading = { key: string; status: "loading" };
 export interface ColumnSpec<W extends { key: string }, A, R extends { key: string }, H> {
   /** the request the state asks for; null when it asks for none (a read still on its way then answers nothing) */
   want(s: State): W | null;
+  /** the key of a request the state asks for while `want` cannot make it yet (the difference before the window's step is read), else null */
+  waiting(s: State): string | null;
   /** whether the store holds the read of `key` */
   holds(s: State, key: string): boolean;
   /** a refusal of the request before any fetch (no loading is reported), or null */
@@ -300,7 +302,9 @@ export class ColumnFeed<W extends { key: string }, A, R extends { key: string },
     const s = this.store.get();
     const want = this.spec.want(s);
     if (want === null) {
-      // Nothing is asked for: a read still on its way answers nothing.
+      // A request the state asks for but cannot make yet keeps the read of its key, on its way or held;
+      // anything else (another key, or nothing asked) drops it: a read still on its way answers nothing.
+      if (this.asked !== null && this.spec.waiting(s) === this.asked) return null;
       if (this.asked !== null) this.seq++;
       this.asked = null;
       return null;
@@ -322,12 +326,13 @@ export class ColumnFeed<W extends { key: string }, A, R extends { key: string },
     // Through a promise, so a fetch that throws at once (a bridge with no door) is the failed read too, never an escape.
     return Promise.resolve()
       .then(() => this.fetch(want, mine))
-      .then((a) => this.spec.answer(want, a, mine))
-      .then(
-        (r) => report(r.read, r.column),
-        // What the fetch or the answer raised (a case that repeats a node id raises in Python too) is stated, never a blank view.
-        (err: unknown) => report(this.spec.failed(want.key, err instanceof Error ? err.message : String(err))),
-      );
+      .then((a) => {
+        const r = this.spec.answer(want, a, mine);
+        report(r.read, r.column);
+      })
+      // What the fetch or the answer raised (a case that repeats a node id raises in Python too), or a read the
+      // store refused to take (a refusal reason it does not know), is stated, never a blank view or a stuck `loading`.
+      .catch((err: unknown) => report(this.spec.failed(want.key, err instanceof Error ? err.message : String(err))));
   }
 }
 
@@ -366,6 +371,7 @@ export const CombinationFeed = columnFeedOf(
       if (table === null) throw new Error(`combination feed: ${want.name} is asked for, and the state holds no combination table`);
       return { ...want, table };
     },
+    waiting: () => null,
     holds: (s, key) => s.combination?.key === key,
     refuse: () => null,
     answer({ key }, r) {
@@ -451,6 +457,7 @@ export interface UserResultFetch {
 export const UserResultFeed = columnFeedOf(
   (): ColumnSpec<NonNullable<ReturnType<typeof userResultRequestOf>>, UserColumnRead, UserResultRead, UserResultColumnOf> => ({
     want: userResultRequestOf,
+    waiting: () => null,
     holds: (s, key) => s.userResult?.key === key,
     refuse: () => null,
     answer: ({ key }, r, read) => userColumnAnswer("user:readResult", key, read, r),
@@ -708,6 +715,11 @@ export class VariantRunner {
         if (!(winIds instanceof Float64Array)) throw new TypeError(`difference: ${plan.nodeIds.id} is not f64`);
         return { key: plan.key, stageId: plan.stageId, step: plan.step, dataset: plan.dataset, winIds, winValues: step.nodal[plan.dataset]!, cmpIds: slot.nodeIds[plan.stageId] };
       },
+      // The plan stands but the window's step is being read again (a card turned on re-fetches it): the read of its key is kept.
+      waiting: (s) => {
+        const plan = differencePlanOf(s);
+        return plan?.ok ? plan.key : null;
+      },
       holds: (s, key) => s.variants.read?.key === key,
       refuse: (w) => (w.cmpIds instanceof Float64Array ? null : { key: w.key, status: "refused", reason: `main sent no node ids of stage ${w.stageId} of the compare set` }),
       answer: (w, r) => {
@@ -755,6 +767,7 @@ const COMPARE_USER: ColumnSpec<CompareUserWant, Awaited<ReturnType<VariantDoor["
     const c = s.variants.compare as Extract<NonNullable<State["variants"]["compare"]>, { status: "open" }>;
     return { ...want, slot: { index: c.index, label: c.label } };
   },
+  waiting: () => null,
   holds: (s, key) => s.variants.shownRead?.key === key,
   refuse: () => null,
   answer({ key, slot }, a, read) {
