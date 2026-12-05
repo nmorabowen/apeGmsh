@@ -635,6 +635,8 @@ const REPLAY_COMMITTED = 4;
 const REPLAY_IDS = [3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610];
 const REPLAY_FIELDS = [["POSITION", 2], ["VELOCITY", 2], ["STRESS", 3], ["VOLUME", 1]] as const;
 const RULE_H5 = h5wasm as unknown as H5RuleOpenable<h5wasm.File>;
+/** The flags of the file at `path`, as the reader rule reads them: `superblockFlags` on the head `openH5ByRule` reads. */
+const flagsOf = (path: string): number | null => superblockFlags(superblockIo.readHead(path));
 
 const sha = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 const repairDirs = () => readdirSync(tmpdir()).filter((x) => x.startsWith("apegmsh-ladruno-repair-")).length;
@@ -683,10 +685,10 @@ test("lookup3 is Bob Jenkins' hashlittle (lookup3.c's own vectors) and HDF5's su
     const sb = readFileSync(p).subarray(0, 48);
     assert.equal(lookup3(sb.subarray(0, 44)), sb.readUInt32LE(44), p);
   }
-  assert.equal(superblockFlags(KILLED), 0x05);
-  assert.equal(superblockFlags(TORN_LAST), 0x00);
-  assert.equal(superblockFlags(ALL), null, "a version-0 superblock has no flags");
-  assert.equal(superblockFlags(HALF_LAST), 0x00, "h5wasm's libver latest writes a version-3 superblock");
+  assert.equal(flagsOf(KILLED), 0x05);
+  assert.equal(flagsOf(TORN_LAST), 0x00);
+  assert.equal(flagsOf(ALL), null, "a version-0 superblock has no flags");
+  assert.equal(flagsOf(HALF_LAST), 0x00, "h5wasm's libver latest writes a version-3 superblock");
   const sb = readFileSync(HALF_LAST).subarray(0, 48);
   assert.equal(lookup3(sb.subarray(0, 44)), sb.readUInt32LE(44), "and its checksum is lookup3's");
 });
@@ -711,7 +713,7 @@ test("the h5wasm question (#2991): h5wasm opens the fork's killed run SWMR-read,
   // (2) the repair on a copy, opened plainly.
   const copy = join(tmp, "killed_repaired.h5");
   repairCopy(KILLED, copy);
-  assert.equal(superblockFlags(copy), 0x00);
+  assert.equal(flagsOf(copy), 0x00);
   const rep = new h5wasm.File(copy, "r");
   try {
     assert.ok(Number(rep.file_id) >= 0);
@@ -737,6 +739,19 @@ test("openH5ByRule: the killed run opens by step 2 (SWMR-read), and the file is 
     o.file.close();
   }
   assert.equal(sha(KILLED), before);
+});
+
+test("openH5ByRule: a version-0 superblock has no flags, and opens plainly by step 1 (the rule reports what superblockFlags reads)", () => {
+  const before = sha(ALL);
+  assert.equal(flagsOf(ALL), null);
+  const o = openH5ByRule(RULE_H5, ALL);
+  try {
+    assert.deepEqual({ step: o.step, flags: o.flags, repaired: o.repaired }, { step: 1, flags: null, repaired: false });
+    assert.equal(o.file.filename, ALL);
+  } finally {
+    o.file.close();
+  }
+  assert.equal(sha(ALL), before);
 });
 
 test("openH5ByRule: when SWMR-read refuses a flags-0x05 file, a repaired copy reads it, still as step 2, and the copy goes at close", () => {
@@ -772,7 +787,7 @@ test("openH5ByRule: flags 0x01 (killed in a layout) opens a repaired copy by ste
   const o = openH5ByRule(RULE_H5, path);
   try {
     assert.deepEqual({ step: o.step, flags: o.flags, repaired: o.repaired }, { step: 3, flags: 0x01, repaired: true });
-    assert.equal(superblockFlags(o.file.filename), 0x00);
+    assert.equal(flagsOf(o.file.filename), 0x00);
   } finally {
     o.file.close();
   }
@@ -987,7 +1002,7 @@ for (const [label, src, stage] of [
       g.delete_attribute("KIND");
       g.create_attribute("KIND", "bogus");
     });
-    assert.equal(superblockFlags(path) ?? 0, 0x00, "a clean, closed file");
+    assert.equal(flagsOf(path) ?? 0, 0x00, "a clean, closed file");
     assert.throws(
       () => openLadruno(H5, path),
       (e: unknown) => e instanceof LadrunoError && !(e instanceof LadrunoMissingError) && e.kind === "layout" && /@KIND = "bogus"; expected static, transient or eigen \(schema §2a\)/.test(e.message),
