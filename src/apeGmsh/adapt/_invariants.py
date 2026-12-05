@@ -16,7 +16,13 @@ as a load, its total mass and rotary inertia in place of the force and moment
 - a load's or a mass's total moves from iteration 0's by more than
   ``load_rtol`` times iteration 0's gross magnitude ``sum |f_i|``. A point
   load or a point mass on a target whose node count grows with the mesh
-  fails here: its total scales with the node count.
+  fails here: its total scales with the node count. The rotary inertia of a
+  mass with ``derive_rotational=True`` is compared about a fixed point,
+  iteration 0's centroid of that mass: ``sum (I_i + m_i r_i^2)``. Its
+  per-node values are parallel-axis corrections whose raw sum shrinks with
+  the element size, so only the total about a fixed point survives a
+  refinement; taken about iteration 0's centroid, the verdict does not
+  depend on where the origin is. A fixed ``rotational=`` keeps the raw sum.
 
 A pair or record count may change: refining an interface surface turns 9
 pairs into 16, and that is the point of refining it. The entities are
@@ -49,7 +55,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
 import gmsh
@@ -71,7 +77,7 @@ from apeGmsh._kernel.defs.constraints import (
     TieDef,
     TiedContactDef,
 )
-from apeGmsh._kernel.defs.masses import MassDef
+from apeGmsh._kernel.defs.masses import MassDef, SurfaceMassDef, VolumeMassDef
 from apeGmsh._kernel.records._kinds import ConstraintKind, NodalLoadSource
 from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
 from apeGmsh.core.MassesComposite import _DISPATCH as _MASS_DISPATCH
@@ -209,7 +215,12 @@ class Declaration:
     - ``gross``: the sums of the per-node magnitudes of those two, the
       scale ``load_rtol`` is relative to;
     - ``declared``: ``False`` for a record group of the broker that no
-      declaration of the session owns.
+      declaration of the session owns;
+    - ``derived``: for a mass with ``derive_rotational=True``, one row per
+      record, ``(m, x, y, z, Ixx, Iyy, Izz)`` (``m`` the node's
+      translational share, ``x, y, z`` its coordinates), from which
+      :func:`compare` takes the rotary inertia about a fixed point;
+      ``None`` for anything else.
     """
 
     kind: str
@@ -221,6 +232,7 @@ class Declaration:
     moment: tuple[float, float, float] = (0.0, 0.0, 0.0)
     gross: tuple[float, float] = (0.0, 0.0)
     declared: bool = True
+    derived: Optional[np.ndarray] = field(default=None, compare=False, repr=False)
 
     @property
     def is_load(self) -> bool:
@@ -384,18 +396,22 @@ def _refuse_unchecked(g: Any) -> None:
 _MASS_SUM_RTOL = 1e-9
 
 
-def _mass_terms(g: Any, fem: Any) -> dict[DeclKey, tuple[int, list[float]]]:
-    """Each mass declaration's records and totals, ``key -> (records, sums)``.
+def _mass_terms(g: Any, fem: Any
+                ) -> dict[DeclKey, tuple[int, list[float], Optional[np.ndarray]]]:
+    """Each mass declaration's records and totals,
+    ``key -> (records, sums, derived)``.
 
     The broker sums the masses of every declaration per node, so a record
     no longer names its declaration. The census resolves each declaration
     on its own through the composite's dispatch (``core/MassesComposite``),
     the code ``MassesComposite.resolve`` runs for it, on the broker's node
-    pool. ``sums`` is ``(mx, my, mz, Ixx, Iyy, Izz, sum |m|, sum |I|)``.
+    pool. ``sums`` is ``(mx, my, mz, Ixx, Iyy, Izz, sum |m|, sum |I|)``;
+    ``derived`` is :attr:`Declaration.derived` (``None`` unless the def
+    derives its rotary inertia).
     The per-declaration totals must add up to the broker's (refused as
     ``mass-census`` otherwise), so the split cannot drift from the broker.
     """
-    out: dict[DeclKey, tuple[int, list[float]]] = {}
+    out: dict[DeclKey, tuple[int, list[float], Optional[np.ndarray]]] = {}
     mdefs = list(g.masses.mass_defs)
     if mdefs:
         ids = np.asarray(fem.nodes.ids, dtype=np.int64)
@@ -424,7 +440,15 @@ def _mass_terms(g: Any, fem: Any) -> dict[DeclKey, tuple[int, list[float]]]:
             m = [float(v) for v in rec.mass]
             for i, v in enumerate(m + [math.hypot(*m[:3]), math.hypot(*m[3:])]):
                 cols[i].append(v)
-        out[key] = (len(recs), [math.fsum(c) for c in cols])
+        derived: Optional[np.ndarray] = None
+        if isinstance(mdef, (SurfaceMassDef, VolumeMassDef)) and mdef.derive_rotational:
+            # The resolver's parallel-axis term uses the node's scalar share,
+            # which every translational DOF the def keeps carries.
+            derived = np.array(
+                [[max(rec.mass[:3]), *resolver.coords_of(rec.node_id), *rec.mass[3:]]
+                 for rec in recs], dtype=np.float64).reshape(-1, 7)
+            derived.setflags(write=False)
+        out[key] = (len(recs), [math.fsum(c) for c in cols], derived)
 
     broker = np.zeros(6)
     gross = 0.0
@@ -432,7 +456,7 @@ def _mass_terms(g: Any, fem: Any) -> dict[DeclKey, tuple[int, list[float]]]:
         vec = np.asarray(rec.mass, dtype=float)
         broker += vec
         gross += float(np.abs(vec).sum())
-    split = [math.fsum(s[i] for _, s in out.values()) for i in range(6)]
+    split = [math.fsum(s[i] for _, s, _ in out.values()) for i in range(6)]
     if not np.allclose(split, broker, rtol=0.0, atol=_MASS_SUM_RTOL * gross):
         raise AdaptRefused(
             "mass-census",
@@ -513,7 +537,7 @@ def census(g: Any, fem: Any) -> DeclarationCensus:
         for i, v in enumerate(f + m + (math.hypot(*f), math.hypot(*m))):
             cols[i].append(v)
 
-    for key, (records, _) in masses.items():
+    for key, (records, _, _) in masses.items():
         counts[key] += records
 
     declarations: dict[DeclKey, Declaration] = {}
@@ -534,7 +558,8 @@ def census(g: Any, fem: Any) -> DeclarationCensus:
         declarations[key] = Declaration(
             kind=key[0], pattern=key[1], name=key[2], entities=entities,
             records=counts.get(key, 0), force=(s[0], s[1], s[2]),
-            moment=(s[3], s[4], s[5]), gross=(s[6], s[7]), declared=defn is not None)
+            moment=(s[3], s[4], s[5]), gross=(s[6], s[7]), declared=defn is not None,
+            derived=masses[key][2] if key in masses else None)
 
     decoupled: Counter[tuple[str, Optional[str]]] = Counter()
     for ndef in g.decoupled_nodes.node_defs:
@@ -565,6 +590,51 @@ def _total_moved(what: str, a: tuple[float, ...], b: tuple[float, ...],
     rel = delta / gross if gross else math.inf
     return (f"total {what} {a} at iteration {at}, now {b} (change {rel:.3g} "
             f"of the gross {gross:.6g} > load_rtol {load_rtol:g})")
+
+
+def _centroid(rows: np.ndarray) -> np.ndarray:
+    """The mass-weighted centroid of ``rows`` (:attr:`Declaration.derived`);
+    the plain mean of the nodes when the mass is zero, where any fixed point
+    gives the same total."""
+    if not len(rows):
+        return np.zeros(3)
+    m = rows[:, 0]
+    total = math.fsum(m)
+    if total > 0.0:
+        return np.array([math.fsum(m * rows[:, i]) / total for i in (1, 2, 3)])
+    return rows[:, 1:4].mean(axis=0)
+
+
+def _inertia_about(rows: np.ndarray, point: np.ndarray
+                   ) -> tuple[tuple[float, float, float], float]:
+    """``sum (I_i + m_i r_i^2)`` about ``point``, per axis, and its gross
+    ``sum |I_i + m_i r_i^2|`` (the per-node vector magnitude)."""
+    d = rows[:, 1:4] - point
+    sq = d * d
+    about = rows[:, 4:7] + rows[:, :1] * np.column_stack(
+        (sq[:, 1] + sq[:, 2], sq[:, 0] + sq[:, 2], sq[:, 0] + sq[:, 1]))
+    total = tuple(math.fsum(about[:, i]) for i in range(3))
+    return (total[0], total[1], total[2]), math.fsum(np.sqrt((about * about).sum(axis=1)))
+
+
+def _rotary_moved(first: Declaration, now: Declaration, load_rtol: float,
+                  at: int) -> Optional[str]:
+    """A mass's rotary inertia check: the raw nodal sum for a fixed
+    ``rotational=``; the total about iteration ``at``'s centroid for a
+    ``derive_rotational=True`` mass."""
+    if first.derived is None and now.derived is None:
+        return _total_moved("rotary inertia", first.moment, now.moment,
+                            first.gross[1], load_rtol, at)
+    if first.derived is None or now.derived is None:
+        how = ("derived (derive_rotational=True)", "not derived")
+        was, is_ = how if first.derived is not None else how[::-1]
+        return f"rotary inertia {was} at iteration {at}, {is_} now"
+    point = _centroid(first.derived)
+    a, gross = _inertia_about(first.derived, point)
+    b, _ = _inertia_about(now.derived, point)
+    where = ", ".join(f"{float(c):.6g}" for c in point)
+    return _total_moved(f"rotary inertia about iteration {at}'s centroid ({where})",
+                        a, b, gross, load_rtol, at)
 
 
 def compare(prev: Optional[DeclarationCensus], cur: DeclarationCensus, k: int, *,
@@ -608,12 +678,16 @@ def compare(prev: Optional[DeclarationCensus], cur: DeclarationCensus, k: int, *
             first, now = ref.declarations[key], cur.declarations[key]
             if not (now.is_load or now.is_mass):
                 continue
-            linear, angular = ("mass", "rotary inertia") if now.is_mass else ("force", "moment")
-            for what, a, b, gross in ((linear, first.force, now.force, first.gross[0]),
-                                      (angular, first.moment, now.moment, first.gross[1])):
-                moved = _total_moved(what, a, b, gross, load_rtol, at)
-                if moved is not None:
-                    changes.append(f"{now.label}: {moved}")
+            if now.is_mass:
+                found = [_total_moved("mass", first.force, now.force, first.gross[0],
+                                      load_rtol, at),
+                         _rotary_moved(first, now, load_rtol, at)]
+            else:
+                found = [_total_moved(what, a, b, gross, load_rtol, at)
+                         for what, a, b, gross in (
+                             ("force", first.force, now.force, first.gross[0]),
+                             ("moment", first.moment, now.moment, first.gross[1]))]
+            changes += [f"{now.label}: {moved}" for moved in found if moved is not None]
         for dkey in sorted(set(prev.decoupled) | set(cur.decoupled), key=repr):
             da, db = prev.decoupled.get(dkey, 0), cur.decoupled.get(dkey, 0)
             if da != db:
