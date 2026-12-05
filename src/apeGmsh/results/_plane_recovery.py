@@ -125,8 +125,6 @@ def _cache_key(model: Any) -> tuple:
         tracked = weakref.finalize(model, _purge, key)
     except TypeError:
         return _UNCACHED
-    # At interpreter exit there is nothing worth purging.
-    tracked.atexit = False
     # First sight: nothing filed under this id can belong to this model.
     _purge(key)
     _FINALIZERS[key] = tracked
