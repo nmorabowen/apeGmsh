@@ -39,13 +39,6 @@ export function evaluatePatternSeriesFactor(defs: Definitions | null, pat: DefOb
   return res.factor;
 }
 
-/**
- * Every part of the state `loadsSummaryOf` reads. The memos below compare these
- * and nothing else, so a selector that starts reading another part must name it
- * here (test/loadsMemo.test.ts reads the summary through a recording proxy).
- */
-export const LOADS_SUMMARY_INPUTS = ["blocks", "contour", "decls", "definitions", "loads", "ndm", "neutralLoads", "phase", "results", "sequence", "stage"] as const satisfies readonly (keyof State)[];
-
 let summaryMemo: { key: readonly unknown[]; summary: Omit<LoadsSummary, "time"> } | null = null;
 
 /**

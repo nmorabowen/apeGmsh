@@ -1,0 +1,3 @@
+### CHANGED — apeGmshViewer: test-only exports in the loads files settled (#3232)
+
+`LOADS_SUMMARY_INPUTS` is no longer exported from `state/loads.ts`: the list moved into `test/loadsMemo.test.ts`, which still fails when `loadsSummaryOf` reads a part of the state outside it. `renderer/loads.ts::arrowShaderSource`, `renderer/loads.ts::screenArrow` and `state/loadArrows.ts::expandArrows` stay test-only, unmarked, as follow-ups for #3196: each is a test-side copy or twin of what production runs, not a seam into it (`expandArrows` is hidden from the scan by its re-export blind spot, #3214). The dead-code baseline drops from 23 to 22 test-only names. No behaviour changes.
