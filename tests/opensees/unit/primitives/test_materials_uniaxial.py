@@ -1597,6 +1597,83 @@ class TestLadrunoBondSlip:
         with pytest.raises(ValueError, match="s0 must satisfy 0 < s0 < s1"):
             self._valid(s0=1.0)  # s0 == s1
 
+    # -- cyclic / IMPL-EX options (jaabell ladruño 74657f85e) -------------
+
+    def test_cyclic_options_default_off_and_emit_nothing(self) -> None:
+        m = self._valid()
+        assert (m.cyclic, m.cyc_fric, m.cyc_E0, m.implex, m.cap_tangent) == (
+            None, None, None, None, None)
+        rec = RecordingEmitter()
+        m._emit(rec, tag=1)
+        assert len(rec.calls[0][1]) == 8
+
+    def test_emit_all_cyclic_options(self) -> None:
+        rec = RecordingEmitter()
+        LadrunoBondSlip(
+            tau_max=12.0, s1=1.0, s2=3.0, s3=10.0, tau_f=2.0, alpha=0.4,
+            Gf=0.5, cyclic=True, cyc_fric=0.5, cyc_E0=20.0, implex=True,
+            cap_tangent=0.01,
+        )._emit(rec, tag=2)
+        assert rec.calls[0][1] == (
+            "LadrunoBondSlip", 2, 12.0, 1.0, 3.0, 10.0, 2.0, 0.4, "-Gf", 0.5,
+            "-cyclic", "-cycFric", 0.5, "-cycE0", 20.0,
+            "-implex", "-capTangent", 0.01,
+        )
+
+    def test_false_flags_emit_nothing(self) -> None:
+        rec = RecordingEmitter()
+        self._valid(cyclic=False, implex=False)._emit(rec, tag=1)
+        assert len(rec.calls[0][1]) == 8
+
+    def test_emit_implex_alone_with_cap_tangent(self) -> None:
+        rec = RecordingEmitter()
+        LadrunoBondSlip(
+            tau_max=12.0, s1=1.0, s2=3.0, s3=10.0, tau_f=2.0, alpha=0.4,
+            implex=True, cap_tangent=0.1,
+        )._emit(rec, tag=1)
+        assert rec.calls[0][1][8:] == ("-implex", "-capTangent", 0.1)
+
+    def test_cyc_fric_zero_is_accepted(self) -> None:
+        m = LadrunoBondSlip(tau_max=12.0, s1=1.0, s2=3.0, s3=10.0, tau_f=2.0,
+                            alpha=0.4, cyclic=True, cyc_fric=0.0)
+        rec = RecordingEmitter()
+        m._emit(rec, tag=1)
+        assert rec.calls[0][1][-2:] == ("-cycFric", 0.0)
+
+    @pytest.mark.parametrize("kw", [{"cyc_fric": 0.5}, {"cyc_E0": 1.0}])
+    def test_cyclic_companions_require_cyclic(self, kw: dict) -> None:
+        with pytest.raises(ValueError, match="requires cyclic=True"):
+            LadrunoBondSlip(tau_max=12.0, s1=1.0, s2=3.0, s3=10.0, tau_f=2.0,
+                            alpha=0.4, implex=True, **kw)
+
+    def test_cap_tangent_requires_cyclic_or_implex(self) -> None:
+        with pytest.raises(ValueError, match="cyclic=True or implex=True"):
+            self._valid(cap_tangent=0.1)
+
+    @pytest.mark.parametrize("kw, msg", [
+        ({"cyc_fric": -0.1}, "cyc_fric must be >= 0"),
+        ({"cyc_E0": 0.0}, "cyc_E0 must be > 0"),
+        ({"cap_tangent": 0.0}, "cap_tangent must be > 0"),
+    ])
+    def test_cyclic_option_ranges(self, kw: dict, msg: str) -> None:
+        with pytest.raises(ValueError, match=msg):
+            LadrunoBondSlip(tau_max=12.0, s1=1.0, s2=3.0, s3=10.0, tau_f=2.0,
+                            alpha=0.4, cyclic=True, **kw)
+
+    def test_bridge_namespace_forwards_cyclic_options(self) -> None:
+        from typing import cast
+        from unittest.mock import MagicMock
+
+        from apeGmsh.opensees import apeSees
+        ops = apeSees(cast("object", MagicMock(name="FEMData")))
+        m = ops.uniaxialMaterial.LadrunoBondSlip(
+            tau_max=12.0, s1=1.0, s2=3.0, s3=10.0, tau_f=2.0, alpha=0.4,
+            cyclic=True, cyc_fric=0.5, cyc_E0=20.0, implex=True,
+            cap_tangent=0.01,
+        )
+        assert (m.cyclic, m.cyc_fric, m.cyc_E0, m.implex, m.cap_tangent) == (
+            True, 0.5, 20.0, True, 0.01)
+
 
 # ---------------------------------------------------------------------------
 # LadrunoUniaxialJ2 (Ladruno fork — 1D combined-hardening J2, MAT 33000)
