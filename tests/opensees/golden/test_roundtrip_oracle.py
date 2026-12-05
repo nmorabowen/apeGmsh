@@ -272,6 +272,20 @@ CORPUS: tuple[Model, ...] = (
     *(_m("test_h5_mp_constraints_replay", "_staged_mp_bridge",
          stages="tie_local,tie_local", partitioned=p, handler="Penalty")
       for p in _B),
+    # #2970: the same for two equal equalDOF, rigidLink and rigidDiaphragm
+    # records: global pairs across the ranks (no analyze), and a stage that
+    # claims a pair of each up column A, rank-local under Penalty, and
+    # solves. The partitioned capture once kept one row of each pair.
+    *(_m("test_h5_mp_constraints_replay", "_mp_bridge", kinds=f"{k},{k}",
+         partitioned=p)
+      for k in ("equal_dof", "named_equal_dof", "rigid_beam",
+                "rigid_diaphragm")
+      for p in _B),
+    *(_m("test_h5_mp_constraints_replay", "_staged_mp_bridge",
+         stages="rot_equal_dof,rot_equal_dof,local_rigid_link,"
+                "local_rigid_link,local_diaphragm,local_diaphragm",
+         partitioned=p, handler="Penalty")
+      for p in _B),
     # #2440: the ManzariDafalias ``-stage 0`` line is the deck emitter's, so
     # the archive stores none of it and the replay writes it back: before
     # the analyze of the stage that adds the upper quad, then the user's 1.
