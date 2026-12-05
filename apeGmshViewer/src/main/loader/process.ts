@@ -58,6 +58,12 @@ function parentPort(): Port {
 const h5 = h5wasm as unknown as ResultsH5;
 const userH5 = h5wasm as unknown as UserH5;
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+/**
+ * A refusal that names the file it read. Some reader errors do not (h5wasm's own, for a file that
+ * is not HDF5: "error - name not defined!"); those get the path in front. One that already names it
+ * ("no such file: <path>") is the answer main gave before, unchanged.
+ */
+const naming = (path: string, why: string) => (why.includes(path) ? why : `${path}: ${why}`);
 
 /**
  * Each op, by name: the mapped type makes it name every op of protocol.ts `LoaderOps` with that
@@ -81,11 +87,14 @@ const reads: { [K in LoaderOp]: (path: string, ...args: LoaderOpArgs[K]) => Prom
   // VR3-c: the `.user.h5` reads main made itself (main.ts `user:*` and `compare:user*` doors).
   userSet: async (path, model, results) => {
     await h5wasm.ready;
-    return readUserSet(userH5, path, model, results, listDir);
+    const read = readUserSet(userH5, path, model, results, listDir);
+    return read.ok ? read : { ok: false, error: naming(path, read.error) };
   },
   userResult: async (path, model, results, name, component) => {
     await h5wasm.ready;
-    return readUserResultColumn(userH5, path, model, results, listDir, name, component);
+    const read = readUserResultColumn(userH5, path, model, results, listDir, name, component);
+    // A `stale` entry's A6 reason is about the entry, not the file: unchanged.
+    return read.ok || read.reason === "stale" ? read : { ...read, detail: naming(path, read.detail) };
   },
   userCase: async (path, name, target, label) => {
     await h5wasm.ready;
