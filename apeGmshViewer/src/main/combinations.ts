@@ -45,6 +45,7 @@ import { appendH5, closeHandlesOn } from "../reader/h5open.ts";
 import { modelCombinationRows, readForWrite, readRevision, readUserSet, UserWriteRefused, type UserH5, type UserWriteBase } from "../reader/userFile.ts";
 import { resolve as resolveRows, type Combination } from "../reader/userRules.ts";
 import type { CombinationEdit, CombinationSaveIn, UserCombinationIn, UserReadIn } from "../state/types/user.ts";
+import { samePath } from "./pairing.ts";
 import { hostToken, pidAlive, sweepDeadPartials, tokenOf } from "./workspace.ts";
 
 export { combinationHeldRefusal };
@@ -483,11 +484,44 @@ export async function saveCombination(deps: CombinationDeps, target: Combination
   return { ok: true, op: edit.op, file, generation, revision, read: answer };
 }
 
-/** What main.ts gives the door: the window's set's user file now, and why this mode may not write (null in the human's window). */
+/**
+ * VR3-c (#3188 review): the combination saves in flight, by file. The `.user.h5` is read in the
+ * loader process, so a read main sent there after a save's `release` could hold the file when
+ * the save replaces it, and the user's own save would be refused `held`. main.ts's `.user.h5`
+ * read doors wait here (`settled`) for every save of the same file to settle first, then read
+ * the revision it put in place. A read of another file never waits.
+ */
+export class SaveGate {
+  private readonly inflight = new Set<{ file: string; done: Promise<unknown> }>();
+
+  /** Run `save` of `file`; it counts as in flight from now until it settles. */
+  run<T>(file: string, save: () => Promise<T>): Promise<T> {
+    const done = save();
+    const entry = { file, done };
+    this.inflight.add(entry);
+    done.then(
+      () => this.inflight.delete(entry),
+      () => this.inflight.delete(entry),
+    );
+    return done;
+  }
+
+  /** Resolves once no save of `file` is in flight (one that starts meanwhile is waited for too); at once when none is. */
+  async settled(file: string): Promise<void> {
+    for (;;) {
+      const mine = [...this.inflight].filter((e) => samePath(e.file, file)).map((e) => e.done);
+      if (mine.length === 0) return;
+      await Promise.allSettled(mine);
+    }
+  }
+}
+
+/** What main.ts gives the door: the window's set's user file now, why this mode may not write (null in the human's window), and the gate its read doors wait at. */
 export interface CombinationDoors {
   target(): CombinationTarget;
   cannotWrite(): string | null;
   deps: CombinationDeps;
+  gate: SaveGate;
 }
 
 /** Register `combinations:save` on `ipc` (main.ts passes `ipcMain`). */
@@ -496,7 +530,9 @@ export function registerCombinations(ipc: { handle(channel: string, fn: (event: 
     if (args.length !== 1) return { ok: false, reason: "bad-request", detail: `combinations:save takes one edit and never a path; refused ${shown(args)}`, file: null, held: false };
     const why = doors.cannotWrite();
     if (why !== null) return { ok: false, reason: "read-only", detail: why, file: null, held: false };
-    return saveCombination(doors.deps, doors.target(), args[0]);
+    const target = doors.target();
+    const save = () => saveCombination(doors.deps, target, args[0]);
+    return "reason" in target ? save() : doors.gate.run(target.user, save);
   });
 }
 

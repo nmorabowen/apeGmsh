@@ -80,7 +80,7 @@ import { ToolBroker } from "./toolBroker.ts";
 import type { ToolAnswer } from "../tools/contract.ts";
 import { TOOLS } from "../tools/registry.ts";
 import { nodeDeps, registerWorkspace } from "./workspace.ts";
-import { combinationToken, nodeCombinationDeps, registerCombinations, sweepOnOpen } from "./combinations.ts";
+import { combinationToken, nodeCombinationDeps, registerCombinations, SaveGate, sweepOnOpen } from "./combinations.ts";
 import { agentMode, arg, argvSkip, badArgs, file, headless, mode, out, reachMode, t0 } from "./args.ts";
 import { measureResultsMode, PARTICLE_WINDOW, particleRun, registerMeasure, registerParticleHarness } from "./modes/measure.ts";
 import { heardFromAgent, listedOffers, offersPageLoading, pageCommitted, reachWindow, registerReach, type Reach } from "./modes/reach.ts";
@@ -99,6 +99,8 @@ const preload = join(here, "preload.cjs");
  */
 const loaderEntry = import.meta.url.endsWith(".ts") ? join(here, "loader", "process.ts") : join(here, "loader.mjs");
 const loader = new Loader(() => forkLoader(loaderEntry));
+// VR3-c: the `.user.h5` read doors wait here while a combination save of the same file is in flight (./combinations.ts `SaveGate`).
+const saveGate = new SaveGate();
 
 // The command line is read in ./args.ts (VH2, #2866); a refused one exits here, before anything starts.
 if (badArgs !== null) {
@@ -925,6 +927,7 @@ handle(ipcMain, "compare:model")(async () => {
 handle(ipcMain, "compare:userRead")(async () => {
   const u = compareUser("compare:userRead");
   if (!u.ok) return { slot: null, path: null, read: { ok: false, error: u.reason } };
+  await saveGate.settled(u.user);
   return { slot: slotOf(u.c), path: u.user, read: await loader.userSet(u.user, u.c.set.model, u.c.set.results) };
 });
 
@@ -933,6 +936,7 @@ handle(ipcMain, "compare:userRead")(async () => {
 handle(ipcMain, "compare:userReadResult")(async (_e, r) => {
   const u = compareUser("compare:userReadResult");
   if (!u.ok) return { slot: null, read: { ok: false, reason: "refused", detail: u.reason } };
+  await saveGate.settled(u.user);
   return { slot: slotOf(u.c), read: await loader.userResult(u.user, u.c.set.model, u.c.set.results, r.name, r.component) };
 });
 
@@ -1001,6 +1005,7 @@ registerCombinations(ipcMain, {
   },
   cannotWrite: () => (mode === "view" ? null : `--mode=${mode} never writes the user file: only the human's window saves (ADR 0128 INV-1)`),
   deps: combinationDeps,
+  gate: saveGate,
 });
 
 // ADR 0130 slice VU3a: the set's `<stem>.user.h5`, read only when the renderer
@@ -1017,6 +1022,8 @@ handle(ipcMain, "user:read")(async (_e, r) => {
   // VU9b, HG9 rule 4: the human's window sweeps this host's dead combination partials when it opens the file.
   if (mode === "view") sweepOnOpen(combinationDeps, p.user);
   // VR3-c: read in the loader process; a stopped loader is an `ok: false` answer with why.
+  // A read posted while this window saves the same file waits for the save, then reads its revision (`SaveGate`).
+  await saveGate.settled(p.user);
   const read = await loader.userSet(p.user, p.model, p.results);
   // VU9b: the token a combination save made on this read sends back (`combinations:save` refuses `stale` on another).
   return read.ok ? { ...read, token: combinationToken(p.user, read.user.revision) } : read;
@@ -1034,6 +1041,7 @@ handle(ipcMain, "user:readCase")(async (_e, r): Promise<CaseRead> => {
   const p = confined("user:readCase", { path: r.path });
   if (!p.ok) return { ok: false, reason: "refused", detail: p.reason };
   // VR3-c: read in the loader process (`userCase`), which answers a throw as this door did.
+  await saveGate.settled(p.user);
   return loader.userCase(p.user, r.case, r.target, r.label);
 });
 
@@ -1048,6 +1056,7 @@ handle(ipcMain, "user:readResult")(async (_e, r): Promise<UserColumnRead> => {
   const p = confined("user:readResult", { path: r.path });
   if (!p.ok) return { ok: false, reason: "refused", detail: p.reason };
   // VR3-c: read in the loader process (`userResult`).
+  await saveGate.settled(p.user);
   return loader.userResult(p.user, p.model, p.results, r.name, r.component);
 });
 

@@ -237,8 +237,11 @@ export async function measureResultsMode(path: string, outPath: string): Promise
     app.quit();
     return;
   }
+  // Opened before the `try`, as the in-main open was: a file the loader cannot read rejects
+  // out of here to main.ts's `headlessEnd` (exit 1), never through the `finally`'s `app.quit()`
+  // (exit 0). The `finally` closes only a file the loader holds open.
+  const read = await loader.measureResults(path);
   try {
-    const read = await loader.measureResults(path);
     mem.sample();
     const result = await measureScrub(read, loader, mem, preload);
     writeFileSync(outPath, JSON.stringify(result, null, 2));
@@ -411,7 +414,7 @@ function printResultsRow(r: Awaited<ReturnType<typeof measureScrub>>): void {
       `${(r.transfer.nodalBytes / 1024).toFixed(0)} KB in ${f2(r.transfer.nodalTransferMs)} ms | ${f2(r.apply.colourMs)} + ${f2(r.apply.uploadDrawMs)} | ${f1(r.scrub.stepsPerSecond)} | ` +
       `${f0(r.peakMemory.sumMB)} (${f0(r.peakMemory.mainMB)} + ${f0(r.peakMemory.rendererMB)}) | ${MB(r.eagerBytes.total)} |\n\n` +
       `detail: element step = ${r.elementStep.values} values; history = ${r.nodeHistory.values} values (warm ${f2(r.nodeHistory.warmMs)} ms); ` +
-      `scrub round trip ${f2(r.transfer.nodalRoundTripMs)} ms (read in the loader ${f2(r.transfer.nodalReadInLoaderMs)} ms);` +
+      `scrub round trip ${f2(r.transfer.nodalRoundTripMs)} ms (read in the loader ${f2(r.transfer.nodalReadInLoaderMs)} ms); ` +
       `gauss step transfer ${(r.transfer.gaussBytes / 1024).toFixed(0)} KB in ${f2(r.transfer.gaussTransferMs)} ms; ` +
       `eager nodal ${MB(r.eagerBytes.nodal)} MB + gauss ${MB(r.eagerBytes.gauss)} MB; GPU "${r.gpu}"\n`,
   );

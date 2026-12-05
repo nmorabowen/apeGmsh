@@ -34,6 +34,7 @@ import {
   parseCombinationEdit,
   registerCombinations,
   saveCombination,
+  SaveGate,
   sweepOnOpen,
   type CombinationDeps,
   type CombinationDisk,
@@ -539,7 +540,7 @@ test("the door: one edit with closed keys, never a path; an agent mode is refuse
   const f = folder();
   const handlers = new Map<string, (e: unknown, ...a: unknown[]) => unknown>();
   let mode = "view";
-  registerCombinations({ handle: (c, fn) => void handlers.set(c, fn) }, { target: () => f.target, cannotWrite: () => (mode === "view" ? null : `--mode=${mode} never writes`), deps: deps() });
+  registerCombinations({ handle: (c, fn) => void handlers.set(c, fn) }, { target: () => f.target, cannotWrite: () => (mode === "view" ? null : `--mode=${mode} never writes`), deps: deps(), gate: new SaveGate() });
   const door = handlers.get("combinations:save")!;
   const bytes = readFileSync(f.file);
   const expect = tokenNow(f.file);
