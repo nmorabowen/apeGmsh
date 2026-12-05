@@ -8,6 +8,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+
+import * as selectors from "../src/state/selectors.ts";
+import * as schemaCombinations from "../src/schema/combinations.ts";
+import * as readerRules from "../src/reader/userRules.ts";
+import * as schemaGeometry from "../src/schema/geometry.ts";
+import * as readerGeometry from "../src/reader/geometry.ts";
+import * as schemaProvenance from "../src/schema/provenance.ts";
+import * as readerProvenance from "../src/reader/provenance.ts";
 
 const app = fileURLToPath(new URL("..", import.meta.url));
 const depcruise = join(app, "node_modules", "dependency-cruiser", "bin", "dependency-cruiser.mjs");
@@ -136,7 +145,7 @@ test("dependency-cruiser fails on every reader -> state value edge, passes reade
   assert.doesNotMatch(r.out, /src\/reader\/planted\.ts → src\/(schema|mesh)\//, "the reader reads src/schema/ and src/mesh/");
 });
 
-test("dependency-cruiser fails on a state -> reader value edge outside the selectors.ts pin, passes state -> schema/mesh, and exempts import type (VR0 A3, VR3-e)", () => {
+test("dependency-cruiser fails on every state -> reader value edge, passes state -> schema/mesh, and exempts import type (VR0 A3, VR3-e, VR3-f)", () => {
   const dir = plant(
     "agv-lint-s2r-",
     {
@@ -146,18 +155,42 @@ test("dependency-cruiser fails on a state -> reader value edge outside the selec
     {
       // An edge VR3-e removed: load.ts is no longer listed.
       "src/state/load.ts": '\nimport { sourceOfRow as plantedSource } from "../reader/provenance.ts";\nexport const plantedSourceOfRow = plantedSource;\n',
-      // The one listed file may not add an edge.
-      "src/state/selectors.ts": '\nimport { openModel as plantedOpen } from "../reader/node.ts";\nexport const plantedOpenModel = plantedOpen;\n',
+      // Edges VR3-f removed: STATE_TO_READER is empty, so selectors.ts is no exception.
+      "src/state/selectors.ts":
+        '\nimport { pairSessions as plantedPair } from "../reader/geometry.ts";\nimport { PROVENANCE_ORIGIN_FROM as plantedFrom } from "../reader/provenance.ts";\nexport const plantedPairing = [plantedPair, plantedFrom];\n',
     },
   );
   const r = cruise(dir);
   assert.notEqual(r.status, 0);
   assert.match(r.out, /no-state-to-reader: src\/state\/planted\.ts → src\/reader\/node\.ts/);
   assert.match(r.out, /no-state-to-reader: src\/state\/load\.ts → src\/reader\/provenance\.ts/, "a removed edge may not come back");
-  assert.match(r.out, /no-state-to-reader: src\/state\/selectors\.ts → src\/reader\/node\.ts/, "a listed file may not add an edge");
+  assert.match(r.out, /no-state-to-reader: src\/state\/selectors\.ts → src\/reader\/geometry\.ts/, "a VR3-f edge may not come back");
+  assert.match(r.out, /no-state-to-reader: src\/state\/selectors\.ts → src\/reader\/provenance\.ts/, "a VR3-f edge may not come back");
+  // PANEL_REACHES_READER lost geometry and provenance with those edges.
+  assert.match(r.out, /panels-not-reaching-reader: src\/panels\/\S+ → src\/reader\/geometry\.ts/, "a panel may not reach reader/geometry.ts again");
   assert.doesNotMatch(r.out, /no-state-to-reader: src\/state\/planted\.ts → src\/reader\/userRules\.ts/, "import type is exempt");
-  assert.doesNotMatch(r.out, /no-state-to-reader: src\/state\/selectors\.ts → src\/reader\/provenance\.ts/, "a pinned edge passes");
-  assert.doesNotMatch(r.out, /src\/state\/planted\.ts → src\/(schema|mesh)\//, "the state reads src/schema/ and src/mesh/");
+  assert.doesNotMatch(r.out, /no-state-to-reader: src\/state\/selectors\.ts → src\/reader\/userRules\.ts/, "selectors.ts keeps an import type of reader/userRules.ts");
+  assert.doesNotMatch(r.out, /src\/state\/(planted|selectors)\.ts → src\/(schema|mesh)\//, "the state reads src/schema/ and src/mesh/");
+});
+
+test("both layer maps are empty: one no-state-to-reader and one no-reader-to-state rule, so no file is pinned (VR3-e, VR3-f)", () => {
+  // edgeRatchet adds one rule per pinned file on top of the catch-all, so a
+  // pin that comes back (any file, any target) shows here as a second rule.
+  const config = createRequire(import.meta.url)(join(app, ".dependency-cruiser.cjs")) as { forbidden: { name: string }[] };
+  const count = (name: string) => config.forbidden.filter((r) => r.name === name).length;
+  assert.equal(count("no-state-to-reader"), 1, "STATE_TO_READER is {}");
+  assert.equal(count("no-reader-to-state"), 1, "READER_TO_STATE is {}");
+});
+
+test("each value VR3-f moved has one definition in src/schema/; the reader and the selectors hand back that object (VR3-f)", () => {
+  assert.equal(selectors.COMBINATION_RULES, schemaCombinations.RULES);
+  assert.equal(selectors.COMBINATION_ENVELOPES, schemaCombinations.ENVELOPES);
+  assert.equal(selectors.TERM_KINDS, schemaCombinations.KINDS);
+  for (const k of Object.keys(schemaCombinations)) assert.equal((readerRules as Record<string, unknown>)[k], (schemaCombinations as Record<string, unknown>)[k], k);
+  for (const k of Object.keys(schemaGeometry)) assert.equal((readerGeometry as Record<string, unknown>)[k], (schemaGeometry as Record<string, unknown>)[k], k);
+  assert.equal(readerProvenance.PROVENANCE_ORIGIN_FROM, schemaProvenance.PROVENANCE_ORIGIN_FROM);
+  assert.deepEqual(Object.keys(schemaCombinations).sort(), ["ENVELOPES", "KINDS", "REASONS", "RULES"]);
+  assert.deepEqual(Object.keys(schemaGeometry), ["pairSessions"]);
 });
 
 test("dependency-cruiser fails when a main file outside the pinned five imports h5wasm (VR0 A5)", () => {
