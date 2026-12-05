@@ -34,7 +34,7 @@ import { PROVENANCE_ORIGIN_FROM, type Origin, type ProvenanceZone } from "../sch
 // The zone's shape, the go-to-source lookup (VR3-e, #3190) and the origin column's
 // first version (VR3-f, #3191) are src/schema/provenance.ts, which the state
 // imports too; this path keeps every name.
-export { filePath, isPseudoFile, isRecorded, PROVENANCE_ORIGIN_FROM, sourceOf, sourceOfRow, type Origin, type ProvenanceZone, type SourceOf, type SourceSite } from "../schema/provenance.ts";
+export { filePath, isPseudoFile, isRecorded, PROVENANCE_ORIGIN_FROM, sourceOfRow, type Origin, type ProvenanceZone, type SourceOf, type SourceSite } from "../schema/provenance.ts";
 
 // The target and the floor live in read.ts's one version table (#1303).
 export { PROVENANCE_TARGET } from "./read.ts";

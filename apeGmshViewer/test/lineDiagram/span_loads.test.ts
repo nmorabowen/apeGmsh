@@ -28,7 +28,6 @@ import {
   integrateSegmentLoadDouble,
   integrateSegmentLoadSingle,
   isBeamForceComponent,
-  parseEleLoadBeamUniform,
   parseEleLoadRow,
   reconstructBeamElementDiagram,
   reconstructSpanDiagramsForStep,
@@ -61,6 +60,13 @@ function interpAtXi(xi: Float64Array, values: Float64Array, targetXi: number): n
 }
 
 // -- 1. Parsing `-beamUniform` & unsupported `eleLoad` rows -------------------
+
+/** Python's `parse_ele_load_beam_uniform` over `parseEleLoadRow`: `-beamUniform` rows only, `RangeError` otherwise. */
+function parseEleLoadBeamUniform(tokens: readonly (string | number)[], ndm: 2 | 3) {
+  const res = parseEleLoadRow(tokens, ndm);
+  if (res.kind !== "beamUniform") throw new RangeError(res.reason);
+  return { eleTags: res.eleTags, load: res.load, layout: res.layout };
+}
 
 test("parseEleLoadBeamUniform and parseEleLoadRow parse all 2-D and 3-D -beamUniform variants and reject unsupported loads", () => {
   assert.deepEqual(BEAM_FORCE_COMPONENTS, ["N", "Vy", "Vz", "T", "My", "Mz"]);

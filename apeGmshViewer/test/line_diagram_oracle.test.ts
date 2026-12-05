@@ -1,6 +1,6 @@
 // Oracle & contract tests for Escalón 2:
 // - reader/ladruno.ts (LOCAL_FORCE_STATION_SIGNS, quaternionToZRec)
-// - reader/read.ts (transformVecxzOf, modelTransformVecxz)
+// - reader/read.ts (transformVecxzOf)
 // - state/lineDiagram.ts (beamLocalAxes, defaultVecxz, screenExtrusionDirection,
 //   lineDiagramFieldsOf, defaultFlipSignFor, joinLadrunoElements,
 //   declTransformVecxz, elementTransformVecxzFromState,
@@ -13,10 +13,10 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
-import type { ModelFile, OpsObject } from "../src/model/types.ts";
+import type { OpsObject } from "../src/model/types.ts";
 import { LOCAL_FORCE_STATION_SIGNS, openLadruno, quaternionToZRec } from "../src/reader/ladruno.ts";
 import { openModel } from "../src/reader/node.ts";
-import { modelTransformVecxz, transformVecxzOf } from "../src/reader/read.ts";
+import { transformVecxzOf } from "../src/reader/read.ts";
 import type { ResultsH5 } from "../src/reader/results.ts";
 import { BlobStore } from "../src/state/blobs.ts";
 import { loadModel } from "../src/state/load.ts";
@@ -128,9 +128,8 @@ test("read.ts and lineDiagram.ts extract per_element_vecxz and per_element_emitt
   assert.deepEqual(single[0], { tag: 101, vecxz: [0, 0, 1] });
   assert.deepEqual(single[1], { tag: 102, vecxz: [-1, 0, 0] });
 
-  const map = modelTransformVecxz({
-    opensees: { objects: [transfObj] },
-  } as unknown as ModelFile);
+  const map = new Map<number, [number, number, number]>();
+  for (const { tag, vecxz } of transformVecxzOf(transfObj)) map.set(tag, vecxz);
   assert.equal(map.size, 2);
   assert.ok(closeVec(map.get(101)!, [0, 0, 1]));
   assert.ok(closeVec(map.get(102)!, [-1, 0, 0]));
