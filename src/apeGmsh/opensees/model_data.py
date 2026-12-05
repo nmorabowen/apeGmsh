@@ -682,6 +682,16 @@ class ModelData:
                         type_token = str(type_attr)
 
                     from ._internal.typed_records import ElementRecord as _ElementRecord  # local
+                    from ._element_capabilities import (  # local
+                        _ELEM_REGISTRY,
+                        _transf_arg_tail_index,
+                    )
+
+                    # The tail index of this type's geomTransf slot at the
+                    # archive's ndm (the same helper the writer and the
+                    # reader join use), or None for a type without one.
+                    transf_idx = _transf_arg_tail_index(
+                        type_token, ndm, _ELEM_REGISTRY)
 
                     n_rows = min(len(ids), len(fem_eids))
                     for i in range(n_rows):
@@ -740,6 +750,23 @@ class ModelData:
                         # file-internal (an older ModelData) keeps them on a
                         # re-write; a later ``oriented_elements`` whose
                         # deck tag one of them holds refuses by name.
+                        #
+                        # The row's transf slot DOES move it: a transform
+                        # whose group the archive lacks (a 2-D bridge
+                        # archive re-written by ModelData.write, #3244)
+                        # still holds its tag there, so a later
+                        # oriented_elements must not reuse it and join
+                        # these rows to its own vecxz.  NaN (an orientation
+                        # placeholder) and string cells hold no tag.
+                        if transf_idx is not None and transf_idx < len(row_args):
+                            held_t = row_args[transf_idx]
+                            if (
+                                isinstance(held_t, float)
+                                and np.isfinite(held_t)
+                                and held_t > 0
+                                and int(held_t) > md._em._orientation_tag_counter
+                            ):
+                                md._em._orientation_tag_counter = int(held_t)
 
             return md
 
