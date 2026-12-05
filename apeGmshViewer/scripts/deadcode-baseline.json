@@ -3,7 +3,7 @@
   "counts": {
     "unreachable": 1,
     "zeroRef": 7,
-    "testOnly": 31
+    "testOnly": 30
   },
   "names": {
     "unreachable": [
@@ -41,7 +41,6 @@
       "src/state/lineDiagram.ts:getLineDiagram3DBuildCount",
       "src/state/lineDiagram.ts:resetLineDiagram3DBuildCount",
       "src/state/loads.ts:LOADS_SUMMARY_INPUTS",
-      "src/state/loads.ts:expandArrows",
       "src/state/results.ts:SIDE_CHANNEL_DECL_FROM",
       "src/state/results.ts:SIDE_CHANNEL_HASH_CAUSE",
       "src/state/selectors.ts:windowContentOf",
