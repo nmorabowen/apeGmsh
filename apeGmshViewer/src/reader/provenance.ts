@@ -29,17 +29,15 @@
 import { PROVENANCE_TARGET, readAttrs, SchemaError, ZONE_FLOOR, type H5File, type H5Module } from "./read.ts";
 import { dataset, group, has, int32s, sameLength, strs, zoneVersion } from "./geometry.ts";
 import { openH5 } from "./h5open.ts";
-import type { Origin, ProvenanceZone } from "../schema/provenance.ts";
+import { PROVENANCE_ORIGIN_FROM, type Origin, type ProvenanceZone } from "../schema/provenance.ts";
 
-// The zone's shape and the go-to-source lookup are src/schema/provenance.ts (VR3-e,
-// #3190), which the state imports too; this path keeps every name.
-export { filePath, isPseudoFile, isRecorded, sourceOf, sourceOfRow, type Origin, type ProvenanceZone, type SourceOf, type SourceSite } from "../schema/provenance.ts";
+// The zone's shape, the go-to-source lookup (VR3-e, #3190) and the origin column's
+// first version (VR3-f, #3191) are src/schema/provenance.ts, which the state
+// imports too; this path keeps every name.
+export { filePath, isPseudoFile, isRecorded, PROVENANCE_ORIGIN_FROM, sourceOf, sourceOfRow, type Origin, type ProvenanceZone, type SourceOf, type SourceSite } from "../schema/provenance.ts";
 
 // The target and the floor live in read.ts's one version table (#1303).
 export { PROVENANCE_TARGET } from "./read.ts";
-
-/** The first version whose `records` carry `origin` (= Python's `PROVENANCE_ORIGIN_FROM`, 1.1.0). */
-export const PROVENANCE_ORIGIN_FROM = { major: 1, minor: 1, patch: 0 } as const;
 
 const ORIGINS: readonly Origin[] = ["user", "synthesised"];
 

@@ -1,10 +1,14 @@
 // The /provenance zone as read (architecture/h5-schema.md, "/provenance") and
 // the go-to-source lookup over it: pure, no HDF5. reader/provenance.ts reads the
 // zone into a `ProvenanceZone` and re-exports every name here; the state looks a
-// declaration's source up through this file (VR3-e, #3190), so it imports no
-// value from the reader.
+// declaration's source up (VR3-e, #3190) and names the origin column's first
+// version (VR3-f, #3191) through this file, so it imports no value from the
+// reader.
 //
 // Browser-safe: no Node import.
+
+/** The first version whose `records` carry `origin` (= Python's `PROVENANCE_ORIGIN_FROM`, 1.1.0). */
+export const PROVENANCE_ORIGIN_FROM = { major: 1, minor: 1, patch: 0 } as const;
 
 /** `user`: a declaration the user made; `synthesised`: an object apeGmsh made inside a verb the user called. */
 export type Origin = "user" | "synthesised";

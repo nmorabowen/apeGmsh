@@ -19,6 +19,7 @@
 import { checkZoneVersion, GEOMETRY_TARGET, readAttrs, SchemaError, ZONE_FLOOR, type H5Dataset, type H5File, type H5Group, type H5Module } from "./read.ts";
 import type { Param } from "../model/types.ts";
 import { openH5 } from "./h5open.ts";
+import { pairSessions, type GeometryPairing } from "../schema/geometry.ts";
 
 // The target and the floor live in read.ts's one version table (#1303).
 export { GEOMETRY_TARGET } from "./read.ts";
@@ -360,7 +361,9 @@ function checkOffsets(where: string, offsets: Int32Array, rows: number, total: n
 // Pairing with the model
 // ---------------------------------------------------------------------------
 
-export type GeometryPairing = { paired: true } | { paired: false; reason: string };
+// The rule on the two ids is src/schema/geometry.ts (VR3-f, #3191), which the
+// state imports too; this path keeps every name.
+export { pairSessions, type GeometryPairing } from "../schema/geometry.ts";
 
 /**
  * Whether `geometry` is this model's geometry: both carry `/meta/session_id`
@@ -369,20 +372,4 @@ export type GeometryPairing = { paired: true } | { paired: false; reason: string
  */
 export function pairGeometry(modelMeta: Record<string, Param | Param[]>, geometry: GeometryZone): GeometryPairing {
   return pairSessions(modelMeta["session_id"], geometry.sessionId, geometry.path);
-}
-
-/** The pairing rule on the two ids alone (the store keeps the ids, not the files). */
-export function pairSessions(modelSid: unknown, geometrySid: string | null, geometryPath: string): GeometryPairing {
-  if (modelSid === undefined || modelSid === null) {
-    return { paired: false, reason: "the model file has no session_id (written before apeGmsh stamped one), so no geometry pairs with it" };
-  }
-  if (typeof modelSid !== "string") return { paired: false, reason: "the model file's session_id is not a string" };
-  if (geometrySid === null) return { paired: false, reason: `${geometryPath} has no session_id` };
-  if (geometrySid !== modelSid) {
-    return {
-      paired: false,
-      reason: `${geometryPath} is stale or foreign: it was written by session ${geometrySid}, the model by session ${modelSid}`,
-    };
-  }
-  return { paired: true };
 }
