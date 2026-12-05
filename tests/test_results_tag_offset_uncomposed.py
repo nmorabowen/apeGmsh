@@ -50,6 +50,44 @@ from tests.test_results_mpco_element_mock import (
 FEM_EID_A = 501
 FEM_EID_B = 502
 
+#: The ops tag the unpaired stub's one element is moved to: no mock or
+#: fixture result file records it.
+UNPAIRED_STUB_OPS_TAG = 987_654_321
+
+
+def _unpaired_stub_model_h5_path() -> Path:
+    """The session stub ``model.h5`` with its one element moved to ops tag
+    :data:`UNPAIRED_STUB_OPS_TAG`, so it pairs none of a file's recorded
+    ops tags (#2925).
+
+    ``tests.conftest._stub_model_h5_path`` pairs fem 1 with ops tag 2. A
+    file that records tag 2 beside others meets an archive that knows
+    some of its elements, not all, and every element read refuses
+    (:class:`ElementArchivePartial`). This stub knows none of them, so
+    reads pass through untranslated, the unrelated-stub contract the
+    tests that use it assert. Built once beside the session stub.
+    """
+    import os
+    import shutil
+
+    from tests.conftest import _stub_model_h5_path
+
+    src = _stub_model_h5_path()
+    path = src.with_name(f"stub_model_unpaired_{UNPAIRED_STUB_OPS_TAG}.h5")
+    if path.is_file():
+        return path
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp")
+    shutil.copy(src, tmp)
+    with h5py.File(tmp, "r+") as f:
+        meta = f["/opensees/element_meta"]
+        assert sum(len(g["ids"]) for g in meta.values()) == 1, (
+            "the session stub is expected to emit one element"
+        )
+        for grp in meta.values():
+            grp["ids"][...] = UNPAIRED_STUB_OPS_TAG
+    os.replace(tmp, path)
+    return path
+
 
 def _build_offset_uncomposed_model_h5(
     tmp_path: Path,
@@ -286,12 +324,14 @@ class TestAttachedButNonCoveringPairingWarns:
     )
 
     def _open(self) -> Results:
-        from tests.conftest import _stub_model_h5_path
         if not self._MPCO.exists():
             pytest.skip(f"Missing fixture: {self._MPCO}")
-        # The session stub's one element pairs fem 1 <-> ops 2 — a
-        # non-empty pairing that covers none of elasticFrame's ids.
-        return Results.from_mpco(self._MPCO, model_h5=_stub_model_h5_path())
+        # The unpaired stub's one element pairs fem 1 <-> ops
+        # UNPAIRED_STUB_OPS_TAG — a non-empty pairing that covers none
+        # of elasticFrame's ids.
+        return Results.from_mpco(
+            self._MPCO, model_h5=_unpaired_stub_model_h5_path(),
+        )
 
     def test_element_read_with_external_fem_warns(self) -> None:
         r = self._open().bind(_external_stub_fem())

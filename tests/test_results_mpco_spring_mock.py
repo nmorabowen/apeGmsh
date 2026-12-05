@@ -32,7 +32,7 @@ from apeGmsh.results.readers._buckets import MPCOBucketSkippedWarning
 from apeGmsh.results.readers._protocol import ResultLevel
 from apeGmsh.results import Results
 
-from tests.conftest import _stub_model_h5_path
+from tests.test_results_tag_offset_uncomposed import _unpaired_stub_model_h5_path
 
 
 # =====================================================================
@@ -425,7 +425,7 @@ class TestResultsAPI:
             element_ids=[1, 2], n_springs=n_sp,
             force_values=np.zeros((n_steps, n_el, n_sp)),
         )
-        r = Results.from_mpco(str(path), model_h5=_stub_model_h5_path())
+        r = Results.from_mpco(str(path), model_h5=_unpaired_stub_model_h5_path())
         sid = r._reader.stages()[0].id
         comps = r._reader.available_components(sid, ResultLevel.SPRINGS)
         r._reader.close()
@@ -442,7 +442,7 @@ class TestResultsAPI:
             tmp_path / "s.mpco",
             element_ids=[1, 2, 3], n_springs=n_sp, force_values=vals,
         )
-        r = Results.from_mpco(str(path), model_h5=_stub_model_h5_path())
+        r = Results.from_mpco(str(path), model_h5=_unpaired_stub_model_h5_path())
         slab = r.elements.springs.get(component="spring_force_0")
         r._reader.close()
         assert slab.values.shape == (n_steps, n_el)
@@ -456,7 +456,7 @@ class TestResultsAPI:
             tmp_path / "s.mpco",
             element_ids=[1, 2], n_springs=n_sp, force_values=vals,
         )
-        r = Results.from_mpco(str(path), model_h5=_stub_model_h5_path())
+        r = Results.from_mpco(str(path), model_h5=_unpaired_stub_model_h5_path())
         slab = r.elements.springs.get(component="spring_force_1")
         r._reader.close()
         np.testing.assert_array_almost_equal(slab.values, vals[:, :, 1])
@@ -469,7 +469,7 @@ class TestResultsAPI:
             tmp_path / "s.mpco",
             element_ids=[1, 2], n_springs=n_sp, force_values=vals,
         )
-        r = Results.from_mpco(str(path), model_h5=_stub_model_h5_path())
+        r = Results.from_mpco(str(path), model_h5=_unpaired_stub_model_h5_path())
         slab = r.elements.springs.get(component="spring_force")
         r._reader.close()
         assert slab.values.shape == (n_steps, n_el)
@@ -483,7 +483,7 @@ class TestResultsAPI:
             element_ids=[1, 2], n_springs=n_sp,
             force_values=np.zeros((n_steps, n_el, n_sp)),
         )
-        r = Results.from_mpco(str(path), model_h5=_stub_model_h5_path())
+        r = Results.from_mpco(str(path), model_h5=_unpaired_stub_model_h5_path())
         slab = r.elements.springs.get(component="spring_force_5")
         r._reader.close()
         assert slab.values.shape == (n_steps, 0)
@@ -537,7 +537,7 @@ class TestCustomRuleSpring:
 
     def test_custom_rule_bucket_is_named_and_unread(self, tmp_path) -> None:
         r = Results.from_mpco(str(self._file(tmp_path)),
-                              model_h5=_stub_model_h5_path())
+                              model_h5=_unpaired_stub_model_h5_path())
         try:
             with pytest.warns(MPCOBucketSkippedWarning) as rec:
                 slab = r.elements.springs.get(component="spring_force")
@@ -553,7 +553,7 @@ class TestCustomRuleSpring:
 
     def test_listing_names_the_custom_rule_bucket(self, tmp_path) -> None:
         r = Results.from_mpco(str(self._file(tmp_path)),
-                              model_h5=_stub_model_h5_path())
+                              model_h5=_unpaired_stub_model_h5_path())
         try:
             with pytest.warns(MPCOBucketSkippedWarning) as rec:
                 comps = r._reader.available_components(
@@ -573,7 +573,7 @@ class TestCustomRuleSpring:
         )
         _add_bucket(path, "basicForce", "74-ForceBeamColumn3d[1000:1:0]",
                     element_ids=[5], values=np.zeros((2, 1, 6)))
-        r = Results.from_mpco(str(path), model_h5=_stub_model_h5_path())
+        r = Results.from_mpco(str(path), model_h5=_unpaired_stub_model_h5_path())
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("error", MPCOBucketSkippedWarning)
