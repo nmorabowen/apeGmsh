@@ -20,12 +20,16 @@ import { sampleCmap } from "../src/state/contour.ts";
 import { loadModel } from "../src/state/load.ts";
 import { ARROW, ARROW_STRIDE, COMB_STRIDE, expandArrows, loadsColourPalette, THIN_LEVELS, thinningLevels } from "../src/state/loads.ts";
 import {
+  activationNow,
   buildLoads3D,
   evaluatePatternSeriesFactor,
+  inactiveElements,
   loadsSummaryOf,
   loadsUnitsOf,
+  resultsPairing,
   spotlightViewOf,
 } from "../src/state/selectors.ts";
+import { resolveStageSpanLoads } from "../src/state/spanLoads.ts";
 import { initialState, reduce, type State } from "../src/state/store.ts";
 import type { DefObject, Event, NeutralLoads, Table } from "../src/state/types.ts";
 
@@ -1409,4 +1413,186 @@ test("each glyph shader compiles to its own program: the comb bars and the arrow
   assert.notEqual(key(layer.lines), key(layer.combs), "shafts and comb bars: two programs");
   assert.equal(key(layer.lines), key(layer.cones), "shafts and heads share the custom key (one shader source); three still keys the double-sided heads apart");
   layer.dispose();
+});
+
+// -- VR1-c #3162: the loads overlay hides what the viewport hides -----------------
+//
+// One `inactiveElements` and one stage-by-name rule (state/activation.ts): the
+// overlay hides an element's load exactly when the viewport does not draw the
+// element, and a stage name is refused the same way by activation, the overlay's
+// pattern stage and the span loads. The oracle is the viewport's own selector
+// (selectors.inactiveElements, which renderer/visible.ts draws through).
+
+const vr1cTag = shoeState.decls[shoeState.mesh!.elements[0]!]!.element!.metas[0]!.tag;
+
+/** A -10 beamUniform load on the first element, which the /sequence stage `owner` of `names` activates (null: no change rows). */
+function vr1cStaged(names: readonly string[], owner: number | null, staged = 1): State {
+  const loaded = opsElementLoadsState(shoeState, 2, [["-ele", vr1cTag, "-type", "-beamUniform", "-10.0", "0.0"]]);
+  const src = (i: number) => `/opensees/stages/stage_${String(i).padStart(3, "0")}`;
+  const owned = owner === null ? null : `${src(owner)}/owned_element_ids`;
+  return {
+    ...loaded,
+    sequence: {
+      status: "ready",
+      version: "1.0.0",
+      attrs: { staged },
+      stages: { path: "/sequence/stages", columns: ["order", "name", "source"], rows: names.map((n, i) => [i, n, src(i)]) },
+      changes: { path: "/sequence/changes", columns: ["stage", "op", "what", "name", "count", "source"], rows: owned ? [[owner, "activate", "element", "", 1, owned]] : [] },
+    },
+    stageElements: owned ? { status: "ready", sets: { [owned]: [vr1cTag] } } : { status: "none" },
+  };
+}
+
+/** `s` on its one results stage (program name `programName`); `fem` pairs the results with the model by fem_hash only. */
+function vr1cOnResults(s: State, programName: string, fem = false): State {
+  const lineage = { femHash: "f".repeat(64), modelHash: null, resultsHash: null };
+  return {
+    ...s,
+    lineage: fem ? lineage : s.lineage,
+    results: {
+      path: fem ? "staged.results.h5" : "staged.ladruno",
+      version: "1.0.0",
+      sourceType: fem ? "native" : "ladruno",
+      lineage: fem ? lineage : null,
+      partial: null,
+      stages: [{ id: "stage_0", name: programName, programName, kind: "static", time: [1], nodal: [], refusedNodal: [], gauss: [], unread: [] }],
+      unavailableZones: [],
+      openseesVersion: null,
+      programDecl: null,
+    },
+    phase: { axis: [{ kind: "mesh" }, { kind: "results", stage: 0, step: 0 }], at: { kind: "results", stage: 0, step: 0 } },
+  };
+}
+
+const vr1cStageDef = (index: number, name: string) => ({
+  index,
+  path: `/opensees/stages/stage_${String(index).padStart(3, "0")}`,
+  name,
+  attrs: { name },
+  analysis: null,
+  patterns: [],
+  recorders: [],
+  bcs: { fix: null, mass: null },
+  other: [],
+});
+
+/** The element load's drawn size: 10 drawn, 0 hidden. */
+const vr1cDrawn = (s: State) => nominal3D(s, shoeBlobs).maxElementLoadMag;
+
+test("VR1-c: results paired by fem_hash only (unbound) hide no element load, as the viewport draws the element", () => {
+  const s = vr1cStaged(["a", "b"], 1);
+  // Precondition, not vacuous: proved by program name, stage "a" lacks the element and both hide it.
+  const proved = vr1cOnResults(s, "a");
+  assert.equal(activationNow(proved)!.activation.state, "filtered");
+  assert.equal(inactiveElements(proved)!.hidden, 1, "the viewport hides the element");
+  assert.equal(vr1cDrawn(proved), 0, "and the overlay hides its load");
+  // The same mesh, paired by fem_hash only: no /sequence stage is joined, so nothing is hidden.
+  const fem = vr1cOnResults(s, "a", true);
+  assert.deepEqual(resultsPairing(fem), { state: "paired", by: "fem_hash" });
+  assert.equal(activationNow(fem)!.activation.state, "unbound");
+  assert.equal(inactiveElements(fem), null, "the viewport draws the element");
+  assert.equal(vr1cDrawn(fem), 10, "so the overlay draws its load (the copy in loads.ts skipped the unbound guard and hid it)");
+});
+
+test("VR1-c: a stage name that appears twice is refused the same way by activation, the loads overlay and the span loads", () => {
+  // /sequence names "a" twice: activation is ambiguous; neither the viewport nor the overlay hides anything.
+  const dup = vr1cOnResults(vr1cStaged(["a", "a"], 1), "a");
+  assert.equal(activationNow(dup)!.activation.state, "ambiguous");
+  assert.equal(inactiveElements(dup), null);
+  assert.equal(vr1cDrawn(dup), 10, "the overlay no longer hides by the first \"a\"");
+  const seqSum = loadsSummaryOf(dup);
+  assert.equal(seqSum.activeStageIndex, null, "no /sequence stage's patterns are picked");
+  assert.match(seqSum.activeStageLabel, /refused: 2 \/sequence stages are named "a"/);
+  // /opensees/stages names "a" twice: the overlay's pattern stage and the span loads both refuse it by name.
+  const definitions = { ...dup.definitions!, stages: [vr1cStageDef(0, "a"), vr1cStageDef(1, "a")] };
+  const defSum = loadsSummaryOf({ ...dup, definitions });
+  assert.equal(defSum.activeStageIndex, null, "never the first stage named \"a\"");
+  assert.match(defSum.activeStageLabel, /refused: 2 \/opensees stages are named "a"/);
+  const span = resolveStageSpanLoads({ definitions, ndm: 2, resultsStage: dup.results!.stages[0]!, time: 1 });
+  assert.equal(span.ok, false);
+  if (!span.ok) assert.match(span.reason, /2 \/opensees stages are named "a" \(rows 0, 1\), so the results stage pairs with none of them/);
+  // A stage picked in the stage list whose name appears twice: the same rule, nothing hidden.
+  const picked: State = { ...vr1cStaged(["a", "a"], 1), stage: 0 };
+  assert.equal(activationNow(picked, true)!.activation.state, "ambiguous");
+  assert.equal(vr1cDrawn(picked), 10);
+});
+
+test("VR1-c: an empty stage name pairs with no stage, never the unnamed first one", () => {
+  const t = vr1cOnResults(vr1cStaged(["", "b"], 1), "");
+  assert.equal(activationNow(t)!.activation.state, "ambiguous");
+  assert.equal(inactiveElements(t), null);
+  assert.equal(vr1cDrawn(t), 10);
+  const definitions = { ...t.definitions!, stages: [vr1cStageDef(0, ""), vr1cStageDef(1, "b")] };
+  const span = resolveStageSpanLoads({ definitions, ndm: 2, resultsStage: t.results!.stages[0]!, time: 1 });
+  assert.equal(span.ok, false, "the span loads refuse it too, never the stage at its position");
+  if (!span.ok) assert.match(span.reason, /has no name, so it pairs with no \/opensees stage/);
+});
+
+test("VR1-c: no stages, or one stage, hides nothing", () => {
+  const none = vr1cOnResults(vr1cStaged([], null, 0), "a");
+  assert.deepEqual(activationNow(none)!.activation, { state: "unstaged" });
+  assert.equal(inactiveElements(none), null);
+  assert.equal(vr1cDrawn(none), 10);
+  // One stage, which activates the element: it exists at that stage.
+  const one = vr1cOnResults(vr1cStaged(["a"], 0), "a");
+  assert.equal(activationNow(one)!.activation.state, "filtered");
+  assert.equal(inactiveElements(one)!.hidden, 0);
+  assert.equal(vr1cDrawn(one), 10);
+});
+
+test("VR1-c: a reload with the same fem_hash and a new stage list is read afresh, never from the memo", () => {
+  const before = vr1cOnResults(vr1cStaged(["a", "b"], 1), "a");
+  assert.equal(vr1cDrawn(before), 0);
+  // The model re-read: only `sequence` is new (the same stageElements, definitions, mesh and lineage); the stages
+  // are now ordered b, a, so stage "a" is order 1, which activates the element. The memo must key on s.sequence.
+  const reloaded: State = { ...before, sequence: vr1cStaged(["b", "a"], 1).sequence };
+  assert.equal(reloaded.stageElements, before.stageElements);
+  assert.equal(reloaded.definitions, before.definitions);
+  assert.notEqual(reloaded.sequence, before.sequence);
+  assert.equal(inactiveElements(reloaded)!.hidden, 0);
+  assert.equal(vr1cDrawn(reloaded), 10);
+  assert.equal(vr1cDrawn(before), 0, "and the first stage list again hides it");
+});
+
+test("VR1-c: the loads layer redraws when a results re-read re-pairs the same file by model_hash or by fem_hash only (#3201 review)", () => {
+  // Element 0 (-10, activated at stage "b") and element 1 (-3, never staged); the results are on stage "a".
+  const tag1 = shoeState.decls[shoeState.mesh!.elements[1]!]!.element!.metas[0]!.tag;
+  const staged = vr1cStaged(["a", "b"], 1);
+  const loaded = opsElementLoadsState(shoeState, 2, [
+    ["-ele", vr1cTag, "-type", "-beamUniform", "-10.0", "0.0"],
+    ["-ele", tag1, "-type", "-beamUniform", "-3.0", "0.0"],
+  ]);
+  const byFem = vr1cOnResults({ ...loaded, sequence: staged.sequence, stageElements: staged.stageElements }, "a", true);
+  const lineage = { femHash: "f".repeat(64), modelHash: "m".repeat(64), resultsHash: null };
+  const byModel: State = { ...byFem, lineage, results: { ...byFem.results!, lineage } };
+  // Preconditions: only the pairing differs, and it changes what the overlay must draw.
+  assert.deepEqual(resultsPairing(byModel), { state: "paired", by: "model_hash" });
+  assert.deepEqual(resultsPairing(byFem), { state: "paired", by: "fem_hash" });
+  assert.equal(inactiveElements(byModel, true)!.hidden, 1);
+  assert.equal(inactiveElements(byFem, true), null);
+  assert.equal(nominal3D(byModel, shoeBlobs).maxElementLoadMag, 3);
+  assert.equal(nominal3D(byFem, shoeBlobs).maxElementLoadMag, 10);
+  const combs = (st: State) => buildLoads3D(st, shoeBlobs).combs.length / COMB_STRIDE;
+  assert.notEqual(combs(byModel), combs(byFem));
+  const drawn = (l: LoadsLayer) => (l.combs.geometry as THREE.InstancedBufferGeometry).instanceCount;
+  for (const [first, second] of [
+    [byModel, byFem],
+    [byFem, byModel],
+  ] as const) {
+    const layer = new LoadsLayer();
+    assert.equal(layer.sync(first, shoeBlobs), true);
+    assert.equal(drawn(layer), combs(first));
+    assert.equal(layer.sync(second, shoeBlobs), true, "the re-paired state is rebuilt, never kept from the cache");
+    assert.equal(drawn(layer), combs(second));
+    layer.dispose();
+  }
+});
+
+test("VR1-c: on a stage picked in the stage list the overlay hides the loads of elements not yet active (the selected variant); the viewport draws them", () => {
+  const picked: State = { ...vr1cStaged(["a", "b"], 1), stage: 0 };
+  assert.equal(activationNow(picked), null, "off the results phases the viewport has no activation");
+  assert.equal(inactiveElements(picked), null);
+  assert.equal(activationNow(picked, true)!.activation.state, "filtered");
+  assert.equal(vr1cDrawn(picked), 0);
+  assert.equal(vr1cDrawn({ ...picked, stage: 1 }), 10, "active at stage b");
 });
