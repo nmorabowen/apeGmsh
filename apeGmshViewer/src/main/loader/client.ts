@@ -26,7 +26,18 @@ import type {
   StepAnswer,
   StepRequest,
 } from "../results.ts";
-import type { LoaderMessage, LoaderOp, LoaderOps, LoaderRequest, ResultsCall, ResultsCalls, ResultsHostName, ScanOptions } from "./protocol.ts";
+import type {
+  LoaderMessage,
+  LoaderOp,
+  LoaderOps,
+  LoaderReply,
+  LoaderRequest,
+  LoaderValue,
+  ResultsAsk,
+  ResultsCalls,
+  ResultsHostName,
+  ScanOptions,
+} from "./protocol.ts";
 
 /** What the loader needs of a started process: Electron's `UtilityProcess`, or a test's stand-in. */
 export interface LoaderChild {
@@ -56,8 +67,10 @@ export interface RemoteResults {
 
 interface Pending {
   child: LoaderChild;
-  resolve(v: unknown): void;
-  reject(err: Error): void;
+  /** Settle the read with its reply: the value of the read's op, or the reader's message. */
+  settle(m: LoaderReply): void;
+  /** Fail the read: its process stopped. */
+  fail(err: Error): void;
 }
 
 const stopped = (code: number) => `the loader process stopped (exit code ${code}) before it finished reading`;
@@ -111,36 +124,36 @@ export class Loader {
 
   /** One of the loader's two results hosts. */
   results(host: ResultsHostName): RemoteResults {
-    const r = <K extends ResultsCall>(call: K, ...args: ResultsCalls[K]["args"]) => this.resultsCall(host, call, args);
+    const r = <A extends ResultsAsk>(ask: A) => this.resultsCall(host, ask);
     return {
       open: (path) => {
         // Recorded after the call has started a process (if none ran), so that process's replay does not open it twice.
-        const answer = r("open", path);
+        const answer = r({ call: "open", args: [path] });
         this.opened.set(host, path);
         return answer.catch((err) => ({ ok: false as const, error: why(err) }));
       },
-      readStep: (req) => r("readStep", req).catch((err) => ({ ok: false as const, seq: req.seq, error: why(err) })),
-      readHingeHistory: (req) => r("readHingeHistory", req).catch((err) => ({ ok: false as const, seq: req.seq, error: why(err) })),
-      readNodeHistory: (req) => r("readNodeHistory", req).catch((err) => ({ ok: false as const, error: why(err) })),
-      stepRange: (req) => r("stepRange", req).catch((err) => ({ ok: false as const, error: why(err) })),
-      stepCounts: () => r("stepCounts").catch(() => null),
+      readStep: (req) => r({ call: "readStep", args: [req] }).catch((err) => ({ ok: false as const, seq: req.seq, error: why(err) })),
+      readHingeHistory: (req) => r({ call: "readHingeHistory", args: [req] }).catch((err) => ({ ok: false as const, seq: req.seq, error: why(err) })),
+      readNodeHistory: (req) => r({ call: "readNodeHistory", args: [req] }).catch((err) => ({ ok: false as const, error: why(err) })),
+      stepRange: (req) => r({ call: "stepRange", args: [req] }).catch((err) => ({ ok: false as const, error: why(err) })),
+      stepCounts: () => r({ call: "stepCounts", args: [] }).catch(() => null),
       scan: (req, progress, opts = {}) => {
         const key = `${host}:${req.scanId}`;
         this.progress.set(key, progress);
-        return r("scan", req, opts)
+        return r({ call: "scan", args: [req, opts] })
           .catch((err) => ({ ok: false as const, scanId: req.scanId, error: why(err) }))
           .finally(() => {
             if (this.progress.get(key) === progress) this.progress.delete(key);
           });
       },
       // A cancel of a scan in a stopped process has nothing left to stop.
-      cancelScan: (scanId) => void r("cancelScan", scanId).catch(() => undefined),
-      particleIndex: (path) => r("particleIndex", path).catch((err) => ({ ok: false as const, error: why(err) })),
-      readParticleOutput: (req) => r("readParticleOutput", req).catch((err) => ({ ok: false as const, seq: req.seq, error: why(err) })),
+      cancelScan: (scanId) => void r({ call: "cancelScan", args: [scanId] }).catch(() => undefined),
+      particleIndex: (path) => r({ call: "particleIndex", args: [path] }).catch((err) => ({ ok: false as const, error: why(err) })),
+      readParticleOutput: (req) => r({ call: "readParticleOutput", args: [req] }).catch((err) => ({ ok: false as const, seq: req.seq, error: why(err) })),
       close: () => {
         this.opened.delete(host);
         // No process, nothing open: a new one opens only what it is asked to.
-        if (this.child !== null) void r("close").catch(() => undefined);
+        if (this.child !== null) void r({ call: "close", args: [] }).catch(() => undefined);
       },
     };
   }
@@ -156,22 +169,33 @@ export class Loader {
   }
 
   private call<K extends LoaderOp>(op: K, path: string): Promise<LoaderOps[K]> {
-    return this.send(this.child ?? this.start(), { op, path }) as Promise<LoaderOps[K]>;
+    return this.send<LoaderOps[K]>(this.child ?? this.start(), (id) => ({ id, op, path }));
   }
 
-  private async resultsCall<K extends ResultsCall>(host: ResultsHostName, call: K, args: unknown[]): Promise<ResultsCalls[K]["answer"]> {
+  private async resultsCall<A extends ResultsAsk>(host: ResultsHostName, ask: A): Promise<ResultsCalls[A["call"]]["answer"]> {
     const child = this.child ?? this.start();
     // An `open` replaces what a replay opens; any other call waits for the replay to finish.
-    if (call !== "open" && this.replay?.child === child) await this.replay.done;
-    return this.send(child, { op: "results", host, call, args }) as Promise<ResultsCalls[K]["answer"]>;
+    if (ask.call !== "open" && this.replay?.child === child) await this.replay.done;
+    return this.send<ResultsCalls[A["call"]]["answer"]>(child, (id) => ({ id, op: "results", host, ...ask }));
   }
 
-  private send(child: LoaderChild, req: { op: LoaderOp; path: string } | { op: "results"; host: ResultsHostName; call: ResultsCall; args: unknown[] }): Promise<unknown> {
+  /**
+   * Post the request `request` builds with its id, and answer its reply's value. `V` is what the
+   * request's op or call answers: `call` and `resultsCall` name it from the same op or call they
+   * build the request from.
+   */
+  private send<V extends LoaderValue>(child: LoaderChild, request: (id: number) => LoaderRequest): Promise<V> {
     const id = this.next++;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { child, resolve, reject });
-      // The call's arguments were typed where they were given (`results`'s ResultsCalls[K]["args"]).
-      child.postMessage({ ...req, id } as LoaderRequest);
+    return new Promise<V>((resolve, reject) => {
+      this.pending.set(id, {
+        child,
+        // The id is all that links a reply to its request, and only here is the request's op known:
+        // the loader answers each request with its op's value (process.ts posts a `LoaderReply`), so
+        // the value this id's reply carries is `V`. A reply to another id never reaches this read.
+        settle: (m) => (m.ok ? resolve(m.value as V) : reject(new Error(m.error))),
+        fail: reject,
+      });
+      child.postMessage(request(id));
     });
   }
 
@@ -186,8 +210,7 @@ export class Loader {
       const p = this.pending.get(m.id);
       if (p === undefined || p.child !== child) return;
       this.pending.delete(m.id);
-      if (m.ok) p.resolve(m.value);
-      else p.reject(new Error(m.error));
+      p.settle(m);
     });
     child.onExit((code) => {
       if (this.child === child) this.child = null;
@@ -195,11 +218,13 @@ export class Loader {
       for (const [id, p] of this.pending) {
         if (p.child !== child) continue;
         this.pending.delete(id);
-        p.reject(new Error(stopped(code)));
+        p.fail(new Error(stopped(code)));
       }
     });
     // A new process after a stopped one: open again the results files the old one had open.
-    const again = [...this.opened].map(([host, path]) => this.send(child, { op: "results", host, call: "open", args: [path] }).catch(() => undefined));
+    const again = [...this.opened].map(([host, path]) =>
+      this.send<ResultsCalls["open"]["answer"]>(child, (id) => ({ id, op: "results", host, call: "open", args: [path] })).catch(() => undefined),
+    );
     this.replay = again.length ? { child, done: Promise.all(again) } : null;
     return child;
   }
