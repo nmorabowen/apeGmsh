@@ -161,7 +161,7 @@ def _section_force_without(
 
 def _warn_mixed_station_sources(
     mixed: "dict[tuple[str, tuple[str, ...], int], tuple[set[tuple[str, int]], set[int]]]",
-    *, component: str, source: str, index_to_fem: Any,
+    *, component: str, source: str, index_to_fem: Any, n_steps: int,
 ) -> None:
     """One :class:`MPCOLineStationSourcesMixed` for a line-stations read.
 
@@ -170,9 +170,10 @@ def _warn_mixed_station_sources(
     elements read ``component`` from instead, and those elements' file
     tags (``index_to_fem`` names them as the read returns them). An
     empty map warns nothing. ``stacklevel`` points at the reader
-    method's caller.
+    method's caller. A read of ``n_steps == 0`` (an empty time slice)
+    returns no values, so it mixes nothing and warns nothing (#2932).
     """
-    if not mixed:
+    if not mixed or n_steps == 0:
         return
     parts = []
     for (cls, comps, n_sec), (sources, tags) in sorted(mixed.items()):
@@ -1380,7 +1381,7 @@ class MPCOReader:
         )
         _warn_mixed_station_sources(
             mixed, component=component, source=self._path.name,
-            index_to_fem=index_to_fem,
+            index_to_fem=index_to_fem, n_steps=int(np.size(t_idx)),
         )
 
         if not values_parts:
