@@ -20,3 +20,6 @@
   each interface, tie and load resolves to, and conserves the total
   distributed load within a discretisation bound, instead of comparing pair
   counts; the driver package is pinned at `apeGmsh.adapt`.
+- Amendment 3 (owner, 2026-12-05): INV-2 also checks masses: each mass
+  re-resolves to the same entities and keeps iteration 0's total within
+  `load_rtol`; a mass whose total scales with the node count is refused.

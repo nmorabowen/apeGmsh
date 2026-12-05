@@ -1,8 +1,9 @@
 # ADR 0136 — Adaptive mesh convergence: error estimate, size field, fresh-session rebuild
 
 **Status:** Accepted (2026-12-04, owner), with Amendment 1 (R1–R6 from the
-fork's ADR 237) and Amendment 2 (INV-2 entity-level, package pinned; owner,
-2026-12-05) folded in. Proposed on 2026-11-18. Design only, no code.
+fork's ADR 237) Amendment 2 (INV-2 entity-level, package pinned; owner,
+2026-12-05) and Amendment 3 (INV-2 checks masses; owner, 2026-12-05)
+folded in. Proposed on 2026-11-18. Design only, no code.
 Drafted on 2026-09-02 after a red/blue adversarial review, left uncommitted,
 and re-verified against `origin/main` `f1789a06` on 2026-11-18 before filing
 (see "Review log").
@@ -289,14 +290,17 @@ attribute is added.
   session that has a broker. `ChainPhaseError` stays the guard.
 - **INV-2 — the driver proves the declarations re-resolved.** In every
   iteration, every entity-resolved declaration (`tie`, `tied_contact`,
-  `equal_dof`, `bc`, and every load) must resolve to a non-empty set on the
+  `equal_dof`, `bc`, every load and every mass) must resolve to a non-empty set on the
   same geometric entities as in iteration 0. The nodal total of every load,
   point kinds included, must match iteration 0 within a relative tolerance
   `load_rtol` taken on the gross total `Σ|fᵢ|`, not the net (a pressure on a
   closed surface nets to about zero). Comparing with iteration 0, not the
   previous one, keeps the total from drifting by `load_rtol` per step. The
   tolerance bounds the discretisation error of the tributary sum; it is not
-  a coincidence tolerance. Pair and node counts are not compared, because
+  a coincidence tolerance. The same holds for masses: the total of every
+  mass declaration must match iteration 0 within `load_rtol`, and a mass
+  whose total scales with the node count is refused, as a point load is
+  (Amendment 3). Pair and node counts are not compared, because
   refinement changes them. Any other difference fails (Amendment 2). A `g.mesh_selection` in `build` is refused, and a
   `g.decouple_node` tag may not be carried across iterations.
 - **INV-3 — list data only.** A model-data view handed to D2 raises before
@@ -503,6 +507,15 @@ attribute is added.
   (PR #3222, `human-gate`).
 - **What it did not change:** INV-1 and INV-3 to INV-7, the slices and
   their gates other than the reading of INV-2.
+
+**2026-12-05, Amendment 3 (owner ruling from S2/S3, #3052 comment 7438649883).**
+
+- **INV-2, "Check masses":** masses join the census. Each mass declaration
+  resolves to a non-empty set on the same entities as in iteration 0, and
+  its total stays within `load_rtol` of iteration 0's total. A mass whose
+  total scales with the node count is refused, as a point load is.
+- **What it did not change:** everything else in INV-2, and the other
+  invariants, slices and gates.
 
 ## Open questions
 
