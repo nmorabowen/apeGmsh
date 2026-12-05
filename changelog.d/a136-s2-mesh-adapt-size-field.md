@@ -35,10 +35,13 @@ off: `Mesh.MeshSizeFactor`, the global size clamp, a size callback, recipe
 region fields, a background already set, and transfinite or recombine
 settings made through `g.mesh`; a directive kind it does not know warns too.
 Per-point sizes set through `g.mesh.sizing`, which the switch-off drops, and
-another session that holds gmsh (the switch-off is process-wide) warn with a
-`UserWarning`. It also takes the tag of a list-data view, including a 2-D `"TT"` tensor view for
+another open session that holds gmsh (the switch-off is process-wide) warn
+with a `UserWarning`. It also takes the tag of a list-data view, including a 2-D `"TT"` tensor view for
 BAMG, which must be the only background: it raises when the session already
-has one, and a later `apply` in that session raises. A model-data view
+has one, and a later `apply` in that session raises. A view carries no
+budget, so for a view tag the size sources above warn with a `UserWarning`;
+a tensor view warns whenever the global clamp is set, because `apply` does
+not read sizes from a metric. A model-data view
 raises: gmsh refuses one as a background once the mesh is cleared. Every
 check runs before the first write, and a failure part-way leaves no view,
 field, background or option change behind.
