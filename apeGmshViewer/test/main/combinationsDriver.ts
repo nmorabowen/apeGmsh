@@ -28,7 +28,8 @@ await h5wasm.ready;
 const H5 = h5wasm as unknown as CombinationH5;
 const killAt = arg("kill-at");
 const block = arg("block");
-const base = nodeCombinationDeps(H5, h5wasm.ready, "apeGmshViewer driver", listDir);
+// No loader process here: nothing but this process holds the file, so the release elsewhere closes none.
+const base = nodeCombinationDeps("apeGmshViewer driver", listDir, async () => 0);
 const deps: CombinationDeps = {
   ...base,
   disk: block

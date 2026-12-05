@@ -16,14 +16,13 @@ import { handle, listen, push } from "../ipc.ts";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { cpus } from "node:os";
 import { dirname, resolve } from "node:path";
-import * as h5wasm from "h5wasm/node";
-import { openH5, type H5Openable } from "../../reader/h5open.ts";
-import { LadrunoFile, openLadruno } from "../../reader/ladruno.ts";
-import { openResults, type ResultsFile, type ResultsH5 } from "../../reader/results.ts";
 import { arg, file, mode, out, t0 } from "../args.ts";
 import { pairSet, type OpenSet } from "../pairing.ts";
-import type { RemoteResults } from "../loader/client.ts";
-import { DISPLACEMENT, readRowStage } from "./readRow.ts";
+import type { Loader, RemoteResults } from "../loader/client.ts";
+import type { MeasureReadRow, MeasureResults } from "../loader/protocol.ts";
+
+/** The loader's measure reads (VR3-c: the harness reads every file in the loader process, as the app does). */
+export type MeasureLoader = Pick<Loader, "measureReadRow" | "measureMpco" | "measureResults" | "measureStep" | "measureClose">;
 
 /** What the measurement harness takes from main.ts, handed over once (`registerMeasure`). */
 export interface MeasureHost {
@@ -33,17 +32,19 @@ export interface MeasureHost {
   errText: (err: unknown) => string;
   /** The window set's results host, closed before the .ladruno read row. */
   resultsHost: RemoteResults;
+  /** The loader process, which times each read the harness prints. */
+  loader: MeasureLoader;
   /** The preload script every window of the app loads (main.ts's, beside dist/main.mjs). */
   preload: string;
 }
 
-/** The preload path `registerMeasure` was handed; `measureResultsMode` refuses to run without it. */
-let preloadPath: string | null = null;
+/** The preload path and the loader `registerMeasure` was handed; `measureResultsMode` refuses to run without them. */
+let registered: { preload: string; loader: MeasureLoader } | null = null;
 
 /** Register the `measure:*` handlers, each once. */
 export function registerMeasure(host: MeasureHost): void {
-  const { headlessEnd, errText, resultsHost, preload } = host;
-  preloadPath = preload;
+  const { headlessEnd, errText, resultsHost, loader, preload } = host;
+  registered = { preload, loader };
 
   handle(ipcMain, "measure:metrics")(async () => {
     const metrics = app.getAppMetrics();
@@ -58,7 +59,7 @@ export function registerMeasure(host: MeasureHost): void {
     };
   });
 
-  handle(ipcMain, "measure:done")((_e, result) => {
+  handle(ipcMain, "measure:done")(async (_e, result) => {
     writeFileSync(out!, JSON.stringify(result, null, 2));
     // V4c1: the contour scrub (a model with a results sibling) prints its own ledger row.
     const contour = (result as { contour?: ContourMeasure | null } | null)?.contour;
@@ -77,7 +78,7 @@ export function registerMeasure(host: MeasureHost): void {
     // ADR 0122 slice 4 (#2129): a `<stem>.ladruno` beside the model gets its read row.
     if (mode === "measure" && file) {
       try {
-        measureLadrunoRead(resolve(file), resultsHost);
+        await measureLadrunoRead(resolve(file), resultsHost, loader);
       } catch (err) {
         // headlessEnd, not exitCode + app.quit(): app.quit() exits 0 whatever process.exitCode says.
         headlessEnd(`the .ladruno read row: ${errText(err)}`);
@@ -106,39 +107,29 @@ export function registerMeasure(host: MeasureHost): void {
 
 // ---------------------------------------------------------------------------
 // The .ladruno read row (ADR 0122 slice 4, #2129). With a `<stem>.ladruno`
-// beside the measured model, main times the .ladruno's index and one nodal
-// step, and the same for `<stem>.results.h5` of the same run when one exists,
-// then prints one MEASUREMENTS row per file. It runs after the orbit, so it
-// shares no clock with the first frame; the renderer's handle on the file is
-// closed first, so the index is a fresh open. The `layout` column names the
+// beside the measured model, the loader process times the .ladruno's index
+// and one nodal step (VR3-c: main read them itself before), and the same for
+// `<stem>.results.h5` of the same run when one exists, then main prints one
+// MEASUREMENTS row per file. It runs after the orbit, so it shares no clock
+// with the first frame; the window's results host in the loader is closed
+// first, so the index is a fresh open. The `layout` column names the
 // displacement dataset's chunk shape and filters: the fork writes chunked,
 // deflated datasets and NativeWriter contiguous ones, and that is what the
 // two read columns compare.
 // ---------------------------------------------------------------------------
 
-const WARM_REPEATS = 21;
-
-interface ReadRow {
-  file: string;
-  sizeBytes: number;
-  stage: string;
-  steps: number;
-  nodes: number;
-  components: string[];
-  layout: string;
-  indexMs: number;
-  stepColdMs: number;
-  stepWarmMs: number;
-}
-
-function measureLadrunoRead(model: string, resultsHost: RemoteResults): void {
+async function measureLadrunoRead(model: string, resultsHost: RemoteResults, loader: MeasureLoader): Promise<void> {
   const results = pairSet(model, existsSync).results;
   if (results === null || !/\.ladruno$/i.test(results)) return;
   resultsHost.close();
-  const rows = [timeRead(results, openLadruno)];
+  const rows = [await loader.measureReadRow(results, "ladruno")];
   const native = results.replace(/\.ladruno$/i, ".results.h5");
-  if (existsSync(native)) rows.push(timeRead(native, openResults));
-  const measured = rows.filter((r) => r !== null);
+  if (existsSync(native)) rows.push(await loader.measureReadRow(native, "native"));
+  const measured: MeasureReadRow[] = [];
+  for (const r of rows) {
+    if ("skip" in r) printSkip(r.skip);
+    else measured.push(r);
+  }
   if (measured.length) printReadRows(measured);
 }
 
@@ -146,49 +137,7 @@ function printSkip(why: string): void {
   process.stdout.write(`measure: skipped: ${why}\n`);
 }
 
-/** The index (open to a full index) and the middle step of the displacement components, cold then warm. */
-function timeRead(path: string, open: (h5: ResultsH5, path: string) => ResultsFile | LadrunoFile): ReadRow | null {
-  const sizeBytes = statSync(path).size;
-  const [rf, indexMs] = timed(() => open(h5wasm as unknown as ResultsH5, path));
-  let row: Omit<ReadRow, "layout">;
-  let dataset: string;
-  try {
-    const pick = readRowStage(path, rf.index.stages);
-    if ("skip" in pick) {
-      printSkip(pick.skip);
-      return null;
-    }
-    const s = pick.stage;
-    const nodes = s.nodes!;
-    const comps = nodes.components.filter((c) => DISPLACEMENT.test(c));
-    const mid = Math.floor(s.nSteps / 2);
-    const [, stepColdMs] = timed(() => rf.readNodalStep(s.id, comps, mid));
-    const warm = Array.from({ length: WARM_REPEATS }, () => timed(() => rf.readNodalStep(s.id, comps, mid))[1]);
-    // The .ladruno keeps one (T, N, C) DATA per response; the native file one (T, N) dataset per component.
-    dataset = rf instanceof LadrunoFile ? `${nodes.path}/DISPLACEMENT/DATA` : `${nodes.path}/${comps[0]!}`;
-    row = { file: path, sizeBytes, stage: s.name, steps: s.nSteps, nodes: nodes.ids.length, components: comps, indexMs, stepColdMs, stepWarmMs: median(warm) };
-  } finally {
-    rf.close();
-  }
-  return { ...row, layout: layoutOf(path, dataset) };
-}
-
-/** `chunks [a, b, c], deflate` or `contiguous`, of one dataset (read after the timed handle is closed). */
-function layoutOf(path: string, dataset: string): string {
-  const f = openH5(h5wasm as unknown as H5Openable<h5wasm.File>, path);
-  try {
-    if (Number(f.file_id) < 0) throw new Error(`HDF5 could not open ${path}`);
-    const ds = f.get(dataset);
-    if (!(ds instanceof h5wasm.Dataset)) throw new Error(`${path}: ${dataset} is not a dataset`);
-    const chunks = ds.metadata.chunks;
-    const filters = ds.filters.map((x) => x.name || `filter ${x.id}`);
-    return [chunks ? `chunks [${chunks.join(", ")}]` : "contiguous", ...filters].join(", ");
-  } finally {
-    f.close();
-  }
-}
-
-function printReadRows(rows: ReadRow[]): void {
+function printReadRows(rows: MeasureReadRow[]): void {
   process.stdout.write(
     "| file | size (MB) | stage | steps | nodes | components | layout | index (ms) | one step cold / warm (ms) |\n" +
       "|---|---|---|---|---|---|---|---|---|\n" +
@@ -238,9 +187,12 @@ function cpuTicks(): { idle: number; total: number } {
 
 // ---------------------------------------------------------------------------
 // V4a measurement mode (#1707): the results.h5 read path, timed end to end.
-// Main reads with reader/results.ts; the renderer gets each step over this
-// app's IPC (ipcRenderer.invoke, preload `resultsStep`) and applies it to a
-// colour buffer. The renderer page is a blank hidden page: the app's own page
+// The loader process reads with reader/results.ts and times each read there
+// (VR3-c: main reads no HDF5 itself); the renderer gets each step over this
+// app's IPC (ipcRenderer.invoke, preload `resultsStep`), which main answers
+// from the loader, and applies it to a colour buffer. So a scrub step's
+// transfer is the loader → main → renderer hops, and its read is the loader's.
+// The renderer page is a blank hidden page: the app's own page
 // would start its view/measure flow on the file. Its apply is the WebGL work
 // three.js r186 does for a `needsUpdate` colour attribute (one bufferSubData
 // of the whole Float32Array, then a draw), written as raw WebGL2 calls
@@ -248,17 +200,8 @@ function cpuTicks(): { idle: number; total: number } {
 // Nothing here runs outside --mode=measure-results.
 // ---------------------------------------------------------------------------
 
-const median = (xs: number[]) => {
-  const s = [...xs].sort((a, b) => a - b);
-  return s.length ? s[Math.floor((s.length - 1) / 2)]! : NaN;
-};
 /** Scrub columns are means over the steps: the renderer's clock is coarsened to 0.1 ms. */
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN);
-const timed = <T>(f: () => T): [T, number] => {
-  const t = performance.now();
-  const v = f();
-  return [v, performance.now() - t];
-};
 
 /** Peak working sets of the main and renderer processes, sampled every 20 ms. */
 function memorySampler() {
@@ -276,39 +219,16 @@ function memorySampler() {
   return { peak, sample, stop: () => clearInterval(id) };
 }
 
-async function measureMpco(path: string, dataset: string) {
-  await h5wasm.ready;
-  const size = statSync(path).size;
-  let f: h5wasm.File | null = null;
-  const t = performance.now();
-  try {
-    f = openH5(h5wasm as unknown as H5Openable<h5wasm.File>, path);
-    // h5wasm returns a negative id instead of throwing when HDF5 refuses the file.
-    if (Number(f.file_id) < 0) throw new Error("HDF5 could not open the file (truncated, or not HDF5)");
-  } catch (err) {
-    return { kind: "mpco", file: path, sizeBytes: size, openMs: performance.now() - t, openError: err instanceof Error ? err.message : String(err) };
-  }
-  const openMs = performance.now() - t;
-  try {
-    const ds = f.get(dataset);
-    if (!(ds instanceof h5wasm.Dataset)) throw new Error(`${dataset} is not a dataset in ${path}`);
-    const [v, readMs] = timed(() => ds.value as ArrayBufferView);
-    return { kind: "mpco", file: path, sizeBytes: size, openMs, dataset, shape: ds.shape, readMs, bytes: v.byteLength };
-  } finally {
-    f.close();
-  }
-}
-
 /** `--mode=measure-results`, once the app is ready: time the read path of `path`, write the JSON to `outPath`, print the row, quit. */
 export async function measureResultsMode(path: string, outPath: string): Promise<void> {
-  if (preloadPath === null) throw new Error("measure-results: registerMeasure has not run, so the preload path is unknown");
-  const preload = preloadPath;
+  if (registered === null) throw new Error("measure-results: registerMeasure has not run, so the preload path and the loader are unknown");
+  const { preload, loader } = registered;
   const mem = memorySampler();
   mem.sample();
   if (/\.mpco$/i.test(path)) {
     const dataset = arg("dataset");
     if (!dataset) throw new Error("an .mpco file needs --dataset=<path>");
-    const r = await measureMpco(path, dataset);
+    const r = await loader.measureMpco(path, dataset);
     mem.sample();
     mem.stop();
     const result = { ...r, peakMemory: mem.peak };
@@ -317,51 +237,36 @@ export async function measureResultsMode(path: string, outPath: string): Promise
     app.quit();
     return;
   }
-  await h5wasm.ready;
-  const sizeBytes = statSync(path).size;
-  const [rf, openMs] = timed(() => openResults(h5wasm as unknown as ResultsH5, path));
+  // A failure anywhere rejects out of here to main.ts's `headlessEnd` (exit 1), and only a run
+  // that measured reaches `app.quit()` (exit 0, whatever process.exitCode says): opened before
+  // the `try`, so the `finally` closes only a file the loader holds open.
+  let read: MeasureResults;
   try {
-    const result = await measureOpen(rf, path, sizeBytes, openMs, mem, preload);
-    writeFileSync(outPath, JSON.stringify(result, null, 2));
-    printResultsRow(result);
-  } finally {
-    rf.close();
+    read = await loader.measureResults(path);
+  } catch (err) {
     mem.stop();
-    app.quit();
+    throw err;
   }
+  let result: Awaited<ReturnType<typeof measureScrub>>;
+  try {
+    mem.sample();
+    result = await measureScrub(read, loader, mem, preload);
+  } finally {
+    await loader.measureClose(path);
+    mem.stop();
+  }
+  writeFileSync(outPath, JSON.stringify(result, null, 2));
+  printResultsRow(result);
+  app.quit();
 }
 
-async function measureOpen(rf: ResultsFile, path: string, sizeBytes: number, openMs: number, mem: ReturnType<typeof memorySampler>, preload: string) {
-  const s = rf.index.stages[0];
-  if (!s?.nodes || s.gauss.length === 0) throw new Error(`${path}: the measurement needs a stage with nodal results and a gauss group`);
-  const nodes = s.nodes;
-  const vec = ["displacement_x", "displacement_y", "displacement_z"].filter((c) => nodes.components.includes(c));
-  const g = s.gauss[0]!;
-  const comp = g.components[0]!;
-  const T = s.nSteps;
-  const mid = Math.floor(T / 2);
-  const rep = 21;
-
-  // Cold: the first read of this step in this process. Warm: the same read again (median of 21).
-  const [, nodalColdMs] = timed(() => rf.readNodalStep(s.id, vec, mid));
-  const nodalWarm = Array.from({ length: rep }, () => timed(() => rf.readNodalStep(s.id, vec, mid))[1]);
-  const [, elemColdMs] = timed(() => rf.readGaussStep(s.id, g.id, comp, mid));
-  const elemWarm = Array.from({ length: rep }, () => timed(() => rf.readGaussStep(s.id, g.id, comp, mid))[1]);
-  const node = nodes.ids[Math.floor(nodes.ids.length / 2)]!;
-  const [hist, historyColdMs] = timed(() => rf.readNodeHistory(s.id, vec[0]!, node));
-  const historyWarm = Array.from({ length: rep }, () => timed(() => rf.readNodeHistory(s.id, vec[0]!, node))[1]);
-  mem.sample();
-
-  const nodalEager = nodes.components.length * T * nodes.ids.length * 8;
-  const gaussEager = s.gauss.reduce((a, x) => a + x.components.length * T * x.nElements * x.nGauss * 8, 0);
-
-  // Main → renderer → apply, 100 consecutive steps from step 0 (or all, if fewer).
+async function measureScrub(read: MeasureResults, loader: MeasureLoader, mem: ReturnType<typeof memorySampler>, preload: string) {
+  const T = read.steps;
+  // Loader → main → renderer → apply, 100 consecutive steps from step 0 (or all, if fewer).
   const SCRUB = Math.min(100, T);
   handle(ipcMain, "results:step")((_e, req) => {
     const r = req as { kind: "nodal" | "gauss"; step: number };
-    const [values, readMs] =
-      r.kind === "gauss" ? timed(() => [rf.readGaussStep(s.id, g.id, comp, r.step)]) : timed(() => rf.readNodalStep(s.id, vec, r.step));
-    return { values, readMs };
+    return loader.measureStep(read.file, r.kind, r.step);
   });
   const w = new BrowserWindow({
     width: 1600,
@@ -371,7 +276,7 @@ async function measureOpen(rf: ResultsFile, path: string, sizeBytes: number, ope
   });
   await w.loadURL("data:text/html,<!doctype html><title>measure-results</title><body></body>");
   mem.sample();
-  const rr = (await w.webContents.executeJavaScript(`(${rendererHarness.toString()})(${nodes.ids.length}, ${SCRUB}, ${mid})`)) as Awaited<
+  const rr = (await w.webContents.executeJavaScript(`(${rendererHarness.toString()})(${read.nodes}, ${SCRUB}, ${read.mid})`)) as Awaited<
     ReturnType<typeof rendererHarness>
   >;
   mem.sample();
@@ -381,21 +286,21 @@ async function measureOpen(rf: ResultsFile, path: string, sizeBytes: number, ope
   const steps = rr.steps;
   return {
     kind: "results",
-    file: path,
-    sizeBytes,
-    nodes: nodes.ids.length,
-    elements: s.gauss.reduce((a, x) => a + x.nElements, 0),
+    file: read.file,
+    sizeBytes: read.sizeBytes,
+    nodes: read.nodes,
+    elements: read.elements,
     steps: T,
-    fields: { nodal: nodes.components, gauss: s.gauss.map((x) => ({ group: x.id, nGauss: x.nGauss, components: x.components })) },
-    sourceType: rf.index.sourceType,
-    openMs,
-    nodalStep: { components: vec, coldMs: nodalColdMs, warmMs: median(nodalWarm) },
-    elementStep: { component: `${g.id}/${comp}`, values: g.nElements * g.nGauss, coldMs: elemColdMs, warmMs: median(elemWarm) },
-    nodeHistory: { node, values: hist.length, coldMs: historyColdMs, warmMs: median(historyWarm) },
+    fields: read.fields,
+    sourceType: read.sourceType,
+    openMs: read.openMs,
+    nodalStep: read.nodalStep,
+    elementStep: read.elementStep,
+    nodeHistory: read.nodeHistory,
     transfer: {
       nodalBytes: steps[0]?.bytes ?? 0,
       nodalRoundTripMs: mean(steps.map((x) => x.roundTripMs)),
-      nodalReadInMainMs: mean(steps.map((x) => x.readMs)),
+      nodalReadInLoaderMs: mean(steps.map((x) => x.readMs)),
       nodalTransferMs: mean(steps.map((x) => x.roundTripMs - x.readMs)),
       gaussBytes: rr.gauss.bytes,
       gaussTransferMs: rr.gauss.transferMs,
@@ -403,7 +308,7 @@ async function measureOpen(rf: ResultsFile, path: string, sizeBytes: number, ope
     apply: { colourMs: mean(steps.map((x) => x.colourMs)), uploadDrawMs: mean(steps.map((x) => x.uploadDrawMs)) },
     scrub: { steps: SCRUB, totalMs: rr.totalMs, stepsPerSecond: (1000 * SCRUB) / rr.totalMs },
     peakMemory: mem.peak,
-    eagerBytes: { nodal: nodalEager, gauss: gaussEager, total: nodalEager + gaussEager },
+    eagerBytes: read.eagerBytes,
     gpu: rr.gpu,
   };
 }
@@ -502,7 +407,7 @@ async function rendererHarness(n: number, scrub: number, gaussStep: number) {
   };
 }
 
-function printResultsRow(r: Awaited<ReturnType<typeof measureOpen>>): void {
+function printResultsRow(r: Awaited<ReturnType<typeof measureScrub>>): void {
   const f0 = (x: number) => x.toFixed(0);
   const f1 = (x: number) => x.toFixed(1);
   const f2 = (x: number) => x.toFixed(2);
@@ -516,7 +421,7 @@ function printResultsRow(r: Awaited<ReturnType<typeof measureOpen>>): void {
       `${(r.transfer.nodalBytes / 1024).toFixed(0)} KB in ${f2(r.transfer.nodalTransferMs)} ms | ${f2(r.apply.colourMs)} + ${f2(r.apply.uploadDrawMs)} | ${f1(r.scrub.stepsPerSecond)} | ` +
       `${f0(r.peakMemory.sumMB)} (${f0(r.peakMemory.mainMB)} + ${f0(r.peakMemory.rendererMB)}) | ${MB(r.eagerBytes.total)} |\n\n` +
       `detail: element step = ${r.elementStep.values} values; history = ${r.nodeHistory.values} values (warm ${f2(r.nodeHistory.warmMs)} ms); ` +
-      `scrub round trip ${f2(r.transfer.nodalRoundTripMs)} ms (read in main ${f2(r.transfer.nodalReadInMainMs)} ms); ` +
+      `scrub round trip ${f2(r.transfer.nodalRoundTripMs)} ms (read in the loader ${f2(r.transfer.nodalReadInLoaderMs)} ms); ` +
       `gauss step transfer ${(r.transfer.gaussBytes / 1024).toFixed(0)} KB in ${f2(r.transfer.gaussTransferMs)} ms; ` +
       `eager nodal ${MB(r.eagerBytes.nodal)} MB + gauss ${MB(r.eagerBytes.gauss)} MB; GPU "${r.gpu}"\n`,
   );

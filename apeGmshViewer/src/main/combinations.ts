@@ -39,11 +39,13 @@ import { randomBytes } from "node:crypto";
 import { closeSync, constants as fsConstants, fsyncSync, openSync, readdirSync, readSync, renameSync, statfsSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { inspect } from "node:util";
+import * as h5wasm from "h5wasm/node";
 import { combinationHeldRefusal } from "../combination/author.ts";
 import { appendH5, closeHandlesOn } from "../reader/h5open.ts";
 import { modelCombinationRows, readForWrite, readRevision, readUserSet, UserWriteRefused, type UserH5, type UserWriteBase } from "../reader/userFile.ts";
 import { resolve as resolveRows, type Combination } from "../reader/userRules.ts";
 import type { CombinationEdit, CombinationSaveIn, UserCombinationIn, UserReadIn } from "../state/types/user.ts";
+import { samePath } from "./pairing.ts";
 import { hostToken, pidAlive, sweepDeadPartials, tokenOf } from "./workspace.ts";
 
 export { combinationHeldRefusal };
@@ -147,8 +149,12 @@ export interface CombinationDeps {
   token(): string;
   /** `/meta@writer`, e.g. "apeGmshViewer 0.0.1" */
   writer: string;
-  /** close this app's own handles on `file` before the replace (rule 2); the count it closed */
-  release(file: string): number;
+  /**
+   * close this app's own handles on `file` before the replace (rule 2), main's and the loader
+   * process's (VR3-c: the `.user.h5` is read there); the count it closed. A rejection refuses the
+   * save: nothing is replaced while a handle may still hold the file.
+   */
+  release(file: string): number | Promise<number>;
   /** a directory listing for A6's staleness read after the save */
   listDir(dir: string): readonly string[];
   /**
@@ -162,17 +168,22 @@ export interface CombinationDeps {
   step?(name: string): void;
 }
 
-export function nodeCombinationDeps(h5: CombinationH5, ready: Promise<unknown>, writer: string, listDir: (dir: string) => readonly string[]): CombinationDeps {
+/**
+ * The deps of the app's combination door: h5wasm bound here, the writer's own module (VR3-c:
+ * main.ts imports no h5wasm). `elsewhere` closes the loader process's handles on the file
+ * (main.ts: `Loader.release`); this process's own are closed here.
+ */
+export function nodeCombinationDeps(writer: string, listDir: (dir: string) => readonly string[], elsewhere: (file: string) => Promise<number>): CombinationDeps {
   return {
-    h5,
-    ready,
+    h5: h5wasm as unknown as CombinationH5,
+    ready: h5wasm.ready,
     disk: nodeCombinationDisk,
     host: hostToken(),
     pid: process.pid,
     alive: pidAlive,
     token: () => randomBytes(4).toString("hex"),
     writer,
-    release: closeHandlesOn,
+    release: async (file) => closeHandlesOn(file) + (await elsewhere(file)),
     listDir,
     session: { last: null },
   };
@@ -434,6 +445,10 @@ export async function saveCombination(deps: CombinationDeps, target: Combination
     verifyPartial(deps, partial, plan, base);
     deps.disk.fsync(partial);
     deps.step?.("verified");
+    // Rule 2: this app's own handles on the file never block, nor outlive, the replace. VR3-c: the
+    // release waits on the loader process, so it comes before the revision check below: from that
+    // check to the replace nothing yields, and a second save of this window cannot land in between.
+    await deps.release(file);
     // The second of two writers refuses here: the revision on disk must still be the one this save read.
     let now: number | string;
     try {
@@ -442,8 +457,6 @@ export async function saveCombination(deps: CombinationDeps, target: Combination
       now = `unreadable (${err instanceof Error ? err.message : String(err)})`;
     }
     if (now !== base.revision) throw new SaveRefused("revision-moved", `${file} changed while this save ran (revision ${base.revision} is now ${now}); nothing was replaced. Save again.`);
-    // Rule 2: this app's own handles on the file never block, nor outlive, the replace.
-    deps.release(file);
     deps.step?.("before-replace");
     deps.disk.rename(partial, file);
     partial = null;
@@ -471,11 +484,44 @@ export async function saveCombination(deps: CombinationDeps, target: Combination
   return { ok: true, op: edit.op, file, generation, revision, read: answer };
 }
 
-/** What main.ts gives the door: the window's set's user file now, and why this mode may not write (null in the human's window). */
+/**
+ * VR3-c (#3188 review): the combination saves in flight, by file. The `.user.h5` is read in the
+ * loader process, so a read main sent there after a save's `release` could hold the file when
+ * the save replaces it, and the user's own save would be refused `held`. main.ts's `.user.h5`
+ * read doors wait here (`settled`) for every save of the same file to settle first, then read
+ * the revision it put in place. A read of another file never waits.
+ */
+export class SaveGate {
+  private readonly inflight = new Set<{ file: string; done: Promise<unknown> }>();
+
+  /** Run `save` of `file`; it counts as in flight from now until it settles. */
+  run<T>(file: string, save: () => Promise<T>): Promise<T> {
+    const done = save();
+    const entry = { file, done };
+    this.inflight.add(entry);
+    done.then(
+      () => this.inflight.delete(entry),
+      () => this.inflight.delete(entry),
+    );
+    return done;
+  }
+
+  /** Resolves once no save of `file` is in flight (one that starts meanwhile is waited for too); at once when none is. */
+  async settled(file: string): Promise<void> {
+    for (;;) {
+      const mine = [...this.inflight].filter((e) => samePath(e.file, file)).map((e) => e.done);
+      if (mine.length === 0) return;
+      await Promise.allSettled(mine);
+    }
+  }
+}
+
+/** What main.ts gives the door: the window's set's user file now, why this mode may not write (null in the human's window), and the gate its read doors wait at. */
 export interface CombinationDoors {
   target(): CombinationTarget;
   cannotWrite(): string | null;
   deps: CombinationDeps;
+  gate: SaveGate;
 }
 
 /** Register `combinations:save` on `ipc` (main.ts passes `ipcMain`). */
@@ -484,7 +530,9 @@ export function registerCombinations(ipc: { handle(channel: string, fn: (event: 
     if (args.length !== 1) return { ok: false, reason: "bad-request", detail: `combinations:save takes one edit and never a path; refused ${shown(args)}`, file: null, held: false };
     const why = doors.cannotWrite();
     if (why !== null) return { ok: false, reason: "read-only", detail: why, file: null, held: false };
-    return saveCombination(doors.deps, doors.target(), args[0]);
+    const target = doors.target();
+    const save = () => saveCombination(doors.deps, target, args[0]);
+    return "reason" in target ? save() : doors.gate.run(target.user, save);
   });
 }
 

@@ -46,7 +46,7 @@ function folder(withWorkspace = false): { dir: string; set: OpenSet; ws: string 
   return { dir, set: { model: join(dir, "frame.h5"), geometry: null, results: null, user: null, workspace: null, particles: null }, ws: join(dir, "frame.workspace.h5") };
 }
 
-const deps = (over: Partial<WorkspaceDeps> = {}): WorkspaceDeps => ({ ...nodeDeps(H5, h5wasm.ready, "apeGmshViewer test"), ...over });
+const deps = (over: Partial<WorkspaceDeps> = {}): WorkspaceDeps => ({ ...nodeDeps("apeGmshViewer test"), ...over });
 /** The token main hands the page for the file as it is now (the bytes' sha256, or "absent"), computed here on its own. */
 const tokenNow = (file: string) => {
   const bytes = existsSync(file) ? createHash("sha256").update(readFileSync(file)).digest("hex") : "absent";

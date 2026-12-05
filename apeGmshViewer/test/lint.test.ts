@@ -193,16 +193,48 @@ test("each value VR3-f moved has one definition in src/schema/; the reader and t
   assert.deepEqual(Object.keys(schemaGeometry), ["pairSessions"]);
 });
 
-test("dependency-cruiser fails when a main file outside the pinned five imports h5wasm (VR0 A5)", () => {
-  const dir = plant("agv-lint-h5-", {
-    "src/main/planted.ts": 'import * as h5wasm from "h5wasm/node";\nexport const x = h5wasm;\n',
-    "src/main/loader/planted.ts": 'import * as h5wasm from "h5wasm/node";\nexport const x = h5wasm;\n',
-  });
+test("dependency-cruiser fails when a main file other than the two writers imports h5wasm (VR0 A5, VR3-c)", () => {
+  const plantedH5 = '\nimport * as plantedH5 from "h5wasm/node";\nexport const plantedMainH5 = plantedH5;\n';
+  const dir = plant(
+    "agv-lint-h5-",
+    {
+      "src/main/planted.ts": 'import * as h5wasm from "h5wasm/node";\nexport const x = h5wasm;\n',
+      "src/main/loader/planted.ts": 'import * as h5wasm from "h5wasm/node";\nexport const x = h5wasm;\n',
+    },
+    // VR3-c unpinned main.ts, zones.ts and modes/measure.ts: their reads are loader ops now.
+    { "src/main/main.ts": plantedH5, "src/main/zones.ts": plantedH5, "src/main/modes/measure.ts": plantedH5 },
+  );
   const r = cruise(dir);
   assert.notEqual(r.status, 0);
-  assert.match(r.out, /h5-off-main: src\/main\/planted\.ts → h5wasm\/node/);
+  for (const f of ["planted", "main", "zones", "modes/measure"]) assert.match(r.out, new RegExp(`h5-off-main: src/main/${f}\\.ts → h5wasm/node`), `${f}.ts is not pinned`);
   assert.doesNotMatch(r.out, /loader\/planted\.ts/, "the loader may import h5wasm");
-  assert.doesNotMatch(r.out, /h5-off-main: src\/main\/(main|zones)\.ts/, "a pinned file passes");
+  assert.doesNotMatch(r.out, /h5-off-main: src\/main\/(combinations|workspace)\.ts/, "the two writers are pinned");
+  const config = createRequire(import.meta.url)(join(app, ".dependency-cruiser.cjs")) as { forbidden: { name: string; from: { pathNot?: string[] } }[] };
+  const pinned = config.forbidden.find((x) => x.name === "h5-off-main")!.from.pathNot!.filter((p) => p !== "^src/main/loader/");
+  // `exact()` in the config writes "\." in a JS string, which is ".": the pins match as written here.
+  assert.deepEqual(pinned, ["^src/main/combinations.ts$", "^src/main/workspace.ts$"], "H5_IN_MAIN is the two writers (VR3-c)");
+});
+
+test("dependency-cruiser fails when main.ts or a mode imports a reader the loader runs, and exempts import type (VR3-c)", () => {
+  const dir = plant(
+    "agv-lint-main-reads-",
+    { "src/main/modes/planted.ts": 'import { openLineage } from "../loader/zones.ts";\nimport type { UserRead } from "../../reader/userFile.ts";\nexport const x = [openLineage, null as unknown as UserRead];\n' },
+    {
+      "src/main/main.ts":
+        '\nimport { readUserSet as plantedUserSet } from "../reader/userFile.ts";\nimport { readCaseValues as plantedCase } from "../reader/userSpectra.ts";\nimport { closeHandlesOn as plantedClose } from "../reader/h5open.ts";\n' +
+        'import { readGeometry as plantedGeometry } from "../reader/geometry.ts";\nimport { readWorkspaceFile as plantedWorkspace } from "../reader/workspace.ts";\n' +
+        "export const plantedReads = [plantedUserSet, plantedCase, plantedClose, plantedGeometry, plantedWorkspace];\n",
+    },
+  );
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  // Review finding 4: any reader module, not a list of them (geometry, workspace were missed).
+  for (const target of ["reader/userFile", "reader/userSpectra", "reader/h5open", "reader/geometry", "reader/workspace"]) assert.match(r.out, new RegExp(`main-reads-in-loader: src/main/main\\.ts → src/${target}\\.ts`), target);
+  assert.doesNotMatch(r.out, /main-reads-in-loader: src\/main\/main\.ts → src\/reader\/variants\.ts/, "variants.ts reads a JSON manifest, no HDF5");
+  assert.match(r.out, /main-reads-in-loader: src\/main\/modes\/planted\.ts → src\/main\/loader\/zones\.ts/);
+  assert.doesNotMatch(r.out, /main-reads-in-loader: src\/main\/modes\/planted\.ts → src\/reader\/userFile\.ts/, "import type is exempt");
+  assert.doesNotMatch(r.out, /main-reads-in-loader: src\/main\/(combinations|loader\/)/, "the writer and the loader read");
+  assert.equal(r.out.match(/error main-reads-in-loader:/g)?.length, 6);
 });
 
 test("dependency-cruiser fails when a panel newly reaches a reader module transitively (VR0 A5)", () => {

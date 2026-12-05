@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
 import { Effects, userCombinationColumn, type Bridge } from "../../src/effects.ts";
 import { compareStagesOf, ResultsHost } from "../../src/main/results.ts";
-import { openLineage } from "../../src/main/zones.ts";
+import { openLineage } from "../../src/main/loader/zones.ts";
 import { openModel } from "../../src/reader/node.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
 import { readUserFile, readUserResultColumn, readUserSet, type UserH5 } from "../../src/reader/userFile.ts";

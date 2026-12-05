@@ -1,7 +1,7 @@
 // The V4c1 contour fixtures (fixtures/contour_staged.* and contour_nodata.*,
 // written by the repository's scripts/make_viewer_results_fixtures.py
 // --contour) read through the app's own code in Node: the real Effects over a
-// bridge that calls main's readers directly (main/results.ts, main/zones.ts,
+// bridge that calls main's readers directly (main/results.ts, main/loader/zones.ts,
 // reader/node.ts), so a test drives the whole renderer-side path without
 // Electron. The closed form is the generator's, restated here (not copied
 // from the app): s = 0.01 (stage + 1) (k + 1) / T, displacement_x = s z,
@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
 import { Effects, type Bridge } from "../../src/effects.ts";
 import { ResultsHost, type ScanProgress } from "../../src/main/results.ts";
-import { openLineage, openStageElements } from "../../src/main/zones.ts";
+import { openLineage, openStageElements } from "../../src/main/loader/zones.ts";
 import { openModel } from "../../src/reader/node.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
 import { BlobStore } from "../../src/state/blobs.ts";

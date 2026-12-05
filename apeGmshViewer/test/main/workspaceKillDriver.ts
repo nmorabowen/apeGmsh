@@ -20,7 +20,7 @@ if (!dir) throw new Error("workspaceKillDriver needs --dir=<dir>");
 await h5wasm.ready;
 const killAt = arg("kill-at");
 const deps = {
-  ...nodeDeps(h5wasm as unknown as WorkspaceH5, h5wasm.ready, "kill driver"),
+  ...nodeDeps("kill driver"),
   step: (name: string) => {
     if (name === killAt) process.kill(process.pid, "SIGKILL");
   },
