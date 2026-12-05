@@ -25,8 +25,11 @@ const READER_TO_STATE = {};
 const STATE_TO_READER = {};
 // Files in src/main/ outside loader/ that name h5wasm. combinations.ts and
 // workspace.ts reach it through reader/h5open.ts and reader/workspace.ts; their
-// writes stay allowed (ADR 0137 D2), the reads leave in VR3-c.
-const H5_IN_MAIN = ["src/main/main.ts", "src/main/combinations.ts", "src/main/workspace.ts", "src/main/zones.ts", "src/main/modes/measure.ts"];
+// writes stay allowed (ADR 0137 D2, plan D2: reads only). VR3-c (#3188) moved
+// every read out: main.ts still imports h5wasm only to hand it to those two
+// writers' deps (rule `main-reads-in-loader` holds it to that), and zones.ts is
+// the loader's zone reader, which main imports types of only.
+const H5_IN_MAIN = ["src/main/main.ts", "src/main/combinations.ts", "src/main/workspace.ts", "src/main/zones.ts"];
 // Reader modules a panel reaches transitively today (every panel, through
 // state/store -> reduce and state/selectors). VR3-f (#3191) dropped geometry
 // and provenance, which a panel reached only through selectors.ts.
@@ -67,7 +70,7 @@ module.exports = {
     {
       name: "h5-off-main",
       severity: "error",
-      comment: "VR0 A5 / ADR 0137 D2: h5wasm is imported in src/main/ only by the loader process and the 5 files pinned today",
+      comment: "VR0 A5 / ADR 0137 D2: h5wasm is imported in src/main/ only by the loader process and the 4 files pinned today",
       from: { path: "^src/main/", pathNot: ["^src/main/loader/", ...H5_IN_MAIN.map(exact)] },
       to: { path: "^h5wasm(/|$)" },
     },
@@ -105,6 +108,13 @@ module.exports = {
       comment: "ADR 0137 D2 (#3058): main reads a model only through the loader process (src/main/loader/), never on the thread that owns the windows",
       from: { path: "^src/main/", pathNot: "^src/main/loader/" },
       to: { path: "^src/reader/node\.ts$" },
+    },
+    {
+      name: "main-reads-in-loader",
+      severity: "error",
+      comment: "VR3-c (#3188): main.ts and the modes read no HDF5 file themselves (.user.h5, /meta/lineage, the measure reads are loader ops); they import types only from the readers and from zones.ts (reader/node.ts is model-read-in-loader's)",
+      from: { path: "^src/main/(main\.ts$|modes/)" },
+      to: { path: "^src/(reader/(userFile|userSpectra|h5open|results|ladruno)|main/zones)\.ts$", dependencyTypesNot: ["type-only"] },
     },
     {
       name: "tool-isolation",

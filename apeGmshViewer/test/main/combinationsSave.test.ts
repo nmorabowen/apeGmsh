@@ -64,7 +64,8 @@ function folder(): { dir: string; file: string; model: string; target: { user: s
   return { dir, file, model: join(dir, "plate.h5"), target: { user: file, model: join(dir, "plate.h5"), results: null } };
 }
 
-const deps = (over: Partial<CombinationDeps> = {}): CombinationDeps => ({ ...nodeCombinationDeps(H5, h5wasm.ready, "apeGmshViewer test", listDir), ...over });
+// No loader process here (test/main/userLoader.test.ts saves with one): the release elsewhere closes none.
+const deps = (over: Partial<CombinationDeps> = {}): CombinationDeps => ({ ...nodeCombinationDeps(H5, h5wasm.ready, "apeGmshViewer test", listDir, async () => 0), ...over });
 /** The token main hands the page for the file as it is now. */
 const tokenNow = (file: string) => combinationToken(file, readRevision(UH5, file));
 const ROW: UserCombinationIn = { name: "SRSS Ex modes 1-2", rule: "srss", envelope: "", fraction: null, damping: null, terms: [1, 2].map((k) => ({ kind: "spectrum", source: "Ex (synthetic)", step: -1, mode: k, factor: 1 })) };

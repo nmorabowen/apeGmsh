@@ -63,8 +63,8 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unwatchFil
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
-import { readUserFile, readUserResultColumn, readUserSet, type UserColumnRead, type UserH5 } from "../reader/userFile.ts";
-import { readCaseValues, type CaseRead } from "../reader/userSpectra.ts";
+import type { UserColumnRead } from "../reader/userFile.ts";
+import type { CaseRead } from "../reader/userSpectra.ts";
 import { candidates, classify, FOLD_CASE, fileFromArgv, listDir, pairSet, samePath, type Kind, type OpenSet } from "./pairing.ts";
 import { compareStagesOf } from "./results.ts";
 import { MaterialTestRunner, saveCsv } from "./materialTest.ts";
@@ -73,7 +73,6 @@ import { confinedToStudy, isManifestPath, readVariants, resolveRow, type Variant
 import { goToSource, provenanceSources, type SourceScope } from "./source.ts";
 import { SetWatcher } from "./watch.ts";
 import { guardContents } from "./windowPolicy.ts";
-import { openLineage } from "./zones.ts";
 import { Loader } from "./loader/client.ts";
 import { forkLoader } from "./loader/fork.ts";
 import { readMemory, watchLoad } from "./memory.ts";
@@ -764,7 +763,8 @@ handle(ipcMain, "variants:switch")((_e, index, label) => {
 
 /** The model file's lineage hashes, or why it has none (the compare set's results must pair with its own model). */
 async function modelHashes(path: string): Promise<{ femHash: string; modelHash: string } | string> {
-  const a = await openLineage(path);
+  // VR3-c: read in the loader process; a stopped loader is "cannot be read" with why.
+  const a = await loader.lineage(path);
   if (!a.ok) return `its model ${path} cannot be read (${a.error})`;
   if (!a.lineage?.femHash || !a.lineage.modelHash) return `its model ${path} stamps no fem_hash and model_hash in /meta/lineage`;
   return { femHash: a.lineage.femHash, modelHash: a.lineage.modelHash };
@@ -923,20 +923,19 @@ handle(ipcMain, "compare:model")(async () => {
 
 // The compare set's `.user.h5` index, each zone and entry judged by A6 against the compare
 // set's own model and results; `path` is shown only, never sent back.
+// VR3-c: read in the loader process (`userSet`), as every `.user.h5` read of main's doors is.
 handle(ipcMain, "compare:userRead")(async () => {
-  await h5wasm.ready;
   const u = compareUser("compare:userRead");
   if (!u.ok) return { slot: null, path: null, read: { ok: false, error: u.reason } };
-  return { slot: slotOf(u.c), path: u.user, read: readUserSet(h5wasm as unknown as UserH5, u.user, u.c.set.model, u.c.set.results, listDir) };
+  return { slot: slotOf(u.c), path: u.user, read: await loader.userSet(u.user, u.c.set.model, u.c.set.results) };
 });
 
 // One component of a state-free ON_NODES user result of the compare set's `.user.h5`, judged
 // against the compare set's own model and results (A6) before its DATA is read.
 handle(ipcMain, "compare:userReadResult")(async (_e, r) => {
-  await h5wasm.ready;
   const u = compareUser("compare:userReadResult");
   if (!u.ok) return { slot: null, read: { ok: false, reason: "refused", detail: u.reason } };
-  return { slot: slotOf(u.c), read: readUserResultColumn(h5wasm as unknown as UserH5, u.user, u.c.set.model, u.c.set.results, listDir, r.name, r.component) };
+  return { slot: slotOf(u.c), read: await loader.userResult(u.user, u.c.set.model, u.c.set.results, r.name, r.component) };
 });
 
 // A /geometry sibling (./zones.ts): only the window's set's (`setFile`, VU12).
@@ -995,7 +994,8 @@ function confined(door: string, asked: { path: string; model?: string | null; re
 // VU9b (ADR 0130 A4, A7.3; HG9 on #2693): the combination door writes the
 // window set's `<stem>.user.h5` (`pairedUser`), never a path the page names;
 // only the human's window saves, and every agent mode's save is refused.
-const combinationDeps = nodeCombinationDeps(h5wasm as unknown as CombinationH5, h5wasm.ready, `apeGmshViewer ${app.getVersion()}`, listDir);
+// VR3-c: the `.user.h5` is read in the loader process, so a save closes the loader's handles on it too (rule 2).
+const combinationDeps = nodeCombinationDeps(h5wasm as unknown as CombinationH5, h5wasm.ready, `apeGmshViewer ${app.getVersion()}`, listDir, (f) => loader.release(f));
 registerCombinations(ipcMain, {
   target: () => {
     const p = pairedUser();
@@ -1016,10 +1016,10 @@ registerCombinations(ipcMain, {
 handle(ipcMain, "user:read")(async (_e, r) => {
   const p = confined("user:read", { path: r.path, model: r.model, results: r.results });
   if (!p.ok) return { ok: false, error: p.reason };
-  await h5wasm.ready;
   // VU9b, HG9 rule 4: the human's window sweeps this host's dead combination partials when it opens the file.
   if (mode === "view") sweepOnOpen(combinationDeps, p.user);
-  const read = readUserSet(h5wasm as unknown as UserH5, p.user, p.model, p.results, listDir);
+  // VR3-c: read in the loader process; a stopped loader is an `ok: false` answer with why.
+  const read = await loader.userSet(p.user, p.model, p.results);
   // VU9b: the token a combination save made on this read sends back (`combinations:save` refuses `stale` on another).
   return read.ok ? { ...read, token: combinationToken(p.user, read.user.revision) } : read;
 });
@@ -1035,13 +1035,8 @@ handle(ipcMain, "user:read")(async (_e, r) => {
 handle(ipcMain, "user:readCase")(async (_e, r): Promise<CaseRead> => {
   const p = confined("user:readCase", { path: r.path });
   if (!p.ok) return { ok: false, reason: "refused", detail: p.reason };
-  await h5wasm.ready;
-  const h5 = h5wasm as unknown as UserH5;
-  try {
-    return readCaseValues(h5, p.user, readUserFile(h5, p.user, null).spectra, r.case, r.target, r.label);
-  } catch (err) {
-    return { ok: false, reason: "refused", detail: `${p.user}: ${err instanceof Error ? err.message : String(err)}` };
-  }
+  // VR3-c: read in the loader process (`userCase`), which answers a throw as this door did.
+  return loader.userCase(p.user, r.case, r.target, r.label);
 });
 
 // VU16 (#2800): one component of a state-free `ON_NODES` user result of the
@@ -1054,8 +1049,8 @@ handle(ipcMain, "user:readCase")(async (_e, r): Promise<CaseRead> => {
 handle(ipcMain, "user:readResult")(async (_e, r): Promise<UserColumnRead> => {
   const p = confined("user:readResult", { path: r.path });
   if (!p.ok) return { ok: false, reason: "refused", detail: p.reason };
-  await h5wasm.ready;
-  return readUserResultColumn(h5wasm as unknown as UserH5, p.user, p.model, p.results, listDir, r.name, r.component);
+  // VR3-c: read in the loader process (`userResult`).
+  return loader.userResult(p.user, p.model, p.results, r.name, r.component);
 });
 
 // VU9a (ADR 0132 D6, D7; HG9 on #2803): the window set's `<stem>.workspace.h5`,
@@ -1135,7 +1130,7 @@ async function setSources(): Promise<SourceScope> {
 }
 
 // The `measure:*` handlers and the .ladruno read row (./modes/measure.ts, VH2 #2866).
-registerMeasure({ headlessEnd, errText, resultsHost, preload });
+registerMeasure({ headlessEnd, errText, resultsHost, loader, preload });
 registerParticleHarness({ headlessEnd, errText, set: windowSet });
 
 // The `capture:*` and `render:*` handlers (./modes/render.ts, VH3 #2868).

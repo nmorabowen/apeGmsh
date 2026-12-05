@@ -193,16 +193,40 @@ test("each value VR3-f moved has one definition in src/schema/; the reader and t
   assert.deepEqual(Object.keys(schemaGeometry), ["pairSessions"]);
 });
 
-test("dependency-cruiser fails when a main file outside the pinned five imports h5wasm (VR0 A5)", () => {
-  const dir = plant("agv-lint-h5-", {
-    "src/main/planted.ts": 'import * as h5wasm from "h5wasm/node";\nexport const x = h5wasm;\n',
-    "src/main/loader/planted.ts": 'import * as h5wasm from "h5wasm/node";\nexport const x = h5wasm;\n',
-  });
+test("dependency-cruiser fails when a main file outside the pinned four imports h5wasm (VR0 A5, VR3-c)", () => {
+  const dir = plant(
+    "agv-lint-h5-",
+    {
+      "src/main/planted.ts": 'import * as h5wasm from "h5wasm/node";\nexport const x = h5wasm;\n',
+      "src/main/loader/planted.ts": 'import * as h5wasm from "h5wasm/node";\nexport const x = h5wasm;\n',
+    },
+    // VR3-c unpinned modes/measure.ts: its reads are loader ops now.
+    { "src/main/modes/measure.ts": '\nimport * as plantedH5 from "h5wasm/node";\nexport const plantedMeasureH5 = plantedH5;\n' },
+  );
   const r = cruise(dir);
   assert.notEqual(r.status, 0);
   assert.match(r.out, /h5-off-main: src\/main\/planted\.ts → h5wasm\/node/);
+  assert.match(r.out, /h5-off-main: src\/main\/modes\/measure\.ts → h5wasm\/node/, "measure.ts is no longer pinned");
   assert.doesNotMatch(r.out, /loader\/planted\.ts/, "the loader may import h5wasm");
   assert.doesNotMatch(r.out, /h5-off-main: src\/main\/(main|zones)\.ts/, "a pinned file passes");
+});
+
+test("dependency-cruiser fails when main.ts or a mode imports a reader the loader runs, and exempts import type (VR3-c)", () => {
+  const dir = plant(
+    "agv-lint-main-reads-",
+    { "src/main/modes/planted.ts": 'import { openLineage } from "../zones.ts";\nimport type { UserRead } from "../../reader/userFile.ts";\nexport const x = [openLineage, null as unknown as UserRead];\n' },
+    {
+      "src/main/main.ts":
+        '\nimport { readUserSet as plantedUserSet } from "../reader/userFile.ts";\nimport { readCaseValues as plantedCase } from "../reader/userSpectra.ts";\nimport { closeHandlesOn as plantedClose } from "../reader/h5open.ts";\nexport const plantedReads = [plantedUserSet, plantedCase, plantedClose];\n',
+    },
+  );
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  for (const target of ["reader/userFile", "reader/userSpectra", "reader/h5open"]) assert.match(r.out, new RegExp(`main-reads-in-loader: src/main/main\\.ts → src/${target}\\.ts`), target);
+  assert.match(r.out, /main-reads-in-loader: src\/main\/modes\/planted\.ts → src\/main\/zones\.ts/);
+  assert.doesNotMatch(r.out, /main-reads-in-loader: src\/main\/modes\/planted\.ts → src\/reader\/userFile\.ts/, "import type is exempt");
+  assert.doesNotMatch(r.out, /main-reads-in-loader: src\/main\/(combinations|loader\/)/, "the writer and the loader read");
+  assert.equal(r.out.match(/error main-reads-in-loader:/g)?.length, 4);
 });
 
 test("dependency-cruiser fails when a panel newly reaches a reader module transitively (VR0 A5)", () => {

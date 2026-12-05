@@ -147,8 +147,12 @@ export interface CombinationDeps {
   token(): string;
   /** `/meta@writer`, e.g. "apeGmshViewer 0.0.1" */
   writer: string;
-  /** close this app's own handles on `file` before the replace (rule 2); the count it closed */
-  release(file: string): number;
+  /**
+   * close this app's own handles on `file` before the replace (rule 2), main's and the loader
+   * process's (VR3-c: the `.user.h5` is read there); the count it closed. A rejection refuses the
+   * save: nothing is replaced while a handle may still hold the file.
+   */
+  release(file: string): number | Promise<number>;
   /** a directory listing for A6's staleness read after the save */
   listDir(dir: string): readonly string[];
   /**
@@ -162,7 +166,8 @@ export interface CombinationDeps {
   step?(name: string): void;
 }
 
-export function nodeCombinationDeps(h5: CombinationH5, ready: Promise<unknown>, writer: string, listDir: (dir: string) => readonly string[]): CombinationDeps {
+/** `elsewhere` closes the loader process's handles on the file (main.ts: `Loader.release`); this process's own are closed here. */
+export function nodeCombinationDeps(h5: CombinationH5, ready: Promise<unknown>, writer: string, listDir: (dir: string) => readonly string[], elsewhere: (file: string) => Promise<number>): CombinationDeps {
   return {
     h5,
     ready,
@@ -172,7 +177,7 @@ export function nodeCombinationDeps(h5: CombinationH5, ready: Promise<unknown>, 
     alive: pidAlive,
     token: () => randomBytes(4).toString("hex"),
     writer,
-    release: closeHandlesOn,
+    release: async (file) => closeHandlesOn(file) + (await elsewhere(file)),
     listDir,
     session: { last: null },
   };
@@ -434,6 +439,10 @@ export async function saveCombination(deps: CombinationDeps, target: Combination
     verifyPartial(deps, partial, plan, base);
     deps.disk.fsync(partial);
     deps.step?.("verified");
+    // Rule 2: this app's own handles on the file never block, nor outlive, the replace. VR3-c: the
+    // release waits on the loader process, so it comes before the revision check below: from that
+    // check to the replace nothing yields, and a second save of this window cannot land in between.
+    await deps.release(file);
     // The second of two writers refuses here: the revision on disk must still be the one this save read.
     let now: number | string;
     try {
@@ -442,8 +451,6 @@ export async function saveCombination(deps: CombinationDeps, target: Combination
       now = `unreadable (${err instanceof Error ? err.message : String(err)})`;
     }
     if (now !== base.revision) throw new SaveRefused("revision-moved", `${file} changed while this save ran (revision ${base.revision} is now ${now}); nothing was replaced. Save again.`);
-    // Rule 2: this app's own handles on the file never block, nor outlive, the replace.
-    deps.release(file);
     deps.step?.("before-replace");
     deps.disk.rename(partial, file);
     partial = null;
