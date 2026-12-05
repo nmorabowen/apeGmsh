@@ -36,7 +36,7 @@ import type {
   Table,
 } from "../model/types.ts";
 import { SIDE_CHANNEL_DECL_VERBS } from "../schema/results.ts";
-import { flattenNumericRows, transformVecxzOf } from "../mesh/sectionProfile.ts";
+import { flattenNumericRows } from "../mesh/sectionProfile.ts";
 import { openH5, type H5FS } from "./h5open.ts";
 import { runOfTag } from "../model/tagRuns.ts";
 
@@ -1399,21 +1399,6 @@ export function readTable(ds: H5Dataset): Table {
   const rows: unknown[][] = [];
   for (let i = 0; i < flat.length; i += width) rows.push(flat.slice(i, i + width));
   return { path: ds.path, columns: width === 1 ? ["value"] : Array.from({ length: width }, (_, j) => `[${j}]`), rows };
-}
-
-/**
- * Map every emitted 3-D `geomTransf` tag in `model` to its `vecxz` `(3,)`
- * reference vector from `/opensees/transforms/<name>/{per_element_vecxz, per_element_emitted_tag}`.
- */
-export function modelTransformVecxz(model: ModelFile): Map<number, [number, number, number]> {
-  const out = new Map<number, [number, number, number]>();
-  for (const obj of model.opensees?.objects ?? []) {
-    if (obj.family !== "geomTransf") continue;
-    for (const { tag, vecxz } of transformVecxzOf(obj)) {
-      out.set(tag, vecxz);
-    }
-  }
-  return out;
 }
 
 /** `outline_yz` as loops of finite `(y, z)` points, or `null` when any part is malformed. */

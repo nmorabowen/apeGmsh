@@ -111,14 +111,7 @@ export type BeamForceComponent = "N" | "Vy" | "Vz" | "T" | "My" | "Mz";
 export const BEAM_FORCE_COMPONENTS: readonly BeamForceComponent[] = ["N", "Vy", "Vz", "T", "My", "Mz"];
 
 export function isBeamForceComponent(comp: LineStationComponent | string): comp is BeamForceComponent {
-  return (
-    comp === "N" ||
-    comp === "Vy" ||
-    comp === "Vz" ||
-    comp === "T" ||
-    comp === "My" ||
-    comp === "Mz"
-  );
+  return (BEAM_FORCE_COMPONENTS as readonly string[]).includes(comp);
 }
 
 /** Normalize `2 | 3 | null | undefined | SpatialNdm` into `2 | 3 | null`. */
@@ -265,20 +258,6 @@ export function parseEleLoadRow(tokens: readonly (string | number)[], ndm: 2 | 3
     eleTags,
     reason: `element has '-${row.type}' load (exact span reconstruction requires '-beamUniform' only)`,
   };
-}
-
-/**
- * Direct parity wrapper for Python's `parse_ele_load_beam_uniform(tokens, ndm)`:
- * returns `{ eleTags, load }` for `-beamUniform` rows and throws `RangeError`
- * if the row is malformed or names a non-`-beamUniform` load type.
- */
-export function parseEleLoadBeamUniform(
-  tokens: readonly (string | number)[],
-  ndm: 2 | 3,
-): { eleTags: number[]; load: BeamSpanSegmentLoad; layout: string } {
-  const res = parseEleLoadRow(tokens, ndm);
-  if (res.kind !== "beamUniform") throw new RangeError(res.reason);
-  return { eleTags: res.eleTags, load: res.load, layout: res.layout };
 }
 
 // -- 2. Time-series factor `\lambda(t)`: state/timeSeries.ts (VR1-a #3160) ---
@@ -914,15 +893,6 @@ export type ElementSpanDiagramReconstruction =
       readonly xi: Float64Array;
       readonly values: Float64Array;
     };
-
-export interface StepSectionForceMap {
-  readonly N?: LadrunoLineStationStep;
-  readonly Vy?: LadrunoLineStationStep;
-  readonly Vz?: LadrunoLineStationStep;
-  readonly T?: LadrunoLineStationStep;
-  readonly My?: LadrunoLineStationStep;
-  readonly Mz?: LadrunoLineStationStep;
-}
 
 function extractElementStations(
   step: LadrunoLineStationStep | undefined,
