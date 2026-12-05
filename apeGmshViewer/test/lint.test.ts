@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 
 import * as selectors from "../src/state/selectors.ts";
 import * as schemaCombinations from "../src/schema/combinations.ts";
@@ -170,6 +171,15 @@ test("dependency-cruiser fails on every state -> reader value edge, passes state
   assert.doesNotMatch(r.out, /no-state-to-reader: src\/state\/planted\.ts → src\/reader\/userRules\.ts/, "import type is exempt");
   assert.doesNotMatch(r.out, /no-state-to-reader: src\/state\/selectors\.ts → src\/reader\/userRules\.ts/, "selectors.ts keeps an import type of reader/userRules.ts");
   assert.doesNotMatch(r.out, /src\/state\/(planted|selectors)\.ts → src\/(schema|mesh)\//, "the state reads src/schema/ and src/mesh/");
+});
+
+test("both layer maps are empty: one no-state-to-reader and one no-reader-to-state rule, so no file is pinned (VR3-e, VR3-f)", () => {
+  // edgeRatchet adds one rule per pinned file on top of the catch-all, so a
+  // pin that comes back (any file, any target) shows here as a second rule.
+  const config = createRequire(import.meta.url)(join(app, ".dependency-cruiser.cjs")) as { forbidden: { name: string }[] };
+  const count = (name: string) => config.forbidden.filter((r) => r.name === name).length;
+  assert.equal(count("no-state-to-reader"), 1, "STATE_TO_READER is {}");
+  assert.equal(count("no-reader-to-state"), 1, "READER_TO_STATE is {}");
 });
 
 test("each value VR3-f moved has one definition in src/schema/; the reader and the selectors hand back that object (VR3-f)", () => {
