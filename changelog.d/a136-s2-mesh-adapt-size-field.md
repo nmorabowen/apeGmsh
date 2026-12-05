@@ -14,21 +14,29 @@ session by value. `h_min`, `h_max` and `budget` have no default.
 - Element sizes go to the vertices as a volume-weighted mean and are then
   graded: neighbouring vertex sizes differ by at most `grade`, and the
   bound is measured after grading.
-- A budget below the floor that `h_max` allows warns with
-  `AdaptBudgetWarning`, naming the floor, instead of missing silently.
+- A budget the size bounds cannot reach warns with `AdaptBudgetWarning`,
+  naming the floor, instead of missing silently.
 - `SizeField.rescaled(count)` is the one rescale, `(count / budget)^(1/3)`.
-  When the `[h_min, h_max]` clip absorbs part of it, it warns with
-  `AdaptBudgetWarning` and names the expected count.
+  When the `[h_min, h_max]` clip absorbs enough of it that the expected
+  count misses the budget, it warns with `AdaptBudgetWarning`.
+- The warning carries `expected_count` and `budget`. It fires only when the
+  expected count is more than 14 % off: the ±20 % gate (`BUDGET_TOLERANCE`)
+  less the 6 % that gmsh's count scatters about the estimate.
 
 `g.mesh.adapt.apply(field)` runs on a fresh session before generation. It
 writes a **list-data** view (`"SS"` tetrahedra in 3-D, `"ST"` triangles in
 2-D), adds a `PostView` field, sets it as background and folds it into the
 recipe's `Min` combiner, so recipe regions declared before or after it keep
-their sizes. It also takes the tag of a list-data view, including a 2-D
-`"TT"` tensor view for BAMG, which becomes the background directly; a
-later `apply` in that session raises. A model-data view raises: gmsh refuses one as a
-background once the mesh is cleared. Every check runs before the first
-write, and a failure part-way leaves no view, field or background behind.
+their sizes. It switches off gmsh's other size sources
+(`Mesh.MeshSizeFromPoints`, `Mesh.MeshSizeFromCurvature` and
+`Mesh.MeshSizeExtendFromBoundary`), which would otherwise cap the field, and
+warns when `Mesh.MeshSizeFactor` or the global size clamp cuts it. It also
+takes the tag of a list-data view, including a 2-D `"TT"` tensor view for
+BAMG, which must be the only background: it raises when the session already
+has one, and a later `apply` in that session raises. A model-data view
+raises: gmsh refuses one as a background once the mesh is cleared. Every
+check runs before the first write, and a failure part-way leaves no view,
+field, background or option change behind.
 
 `g.mesh.adapt.optimize_slivers()`, `check_quality(floor=0.1)` (gmsh's
 `minSICN`, naming the worst element) and `check_straight_order2()` (every
