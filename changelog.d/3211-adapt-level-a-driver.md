@@ -47,7 +47,9 @@ remeshed, so every load, constraint and label resolves again on each mesh.
   inertias plus `m r²`: its nodal values are parallel-axis corrections whose
   plain sum shrinks as the mesh refines. That verdict does not depend on
   where the origin is only on simplices and parallelograms
-  (parallelepipeds); on any other quadrilateral, hexahedron or curved
+  (parallelepipeds), and only up to round-off that grows as the square of
+  the body's distance from the origin over its size (5e-4 at 1e4 sizes);
+  on any other quadrilateral, hexahedron or curved
   order-2 element such a mass is refused by name until the mass resolver's
   derived inertia is fixed there (#3245). A point load
   or a point mass whose node count grows with the mesh fails this check.

@@ -24,8 +24,16 @@ as a load, its total mass and rotary inertia in place of the force and moment
   refinement. Its bound is ``load_rtol`` times that total's magnitude at
   iteration 0 (the nodal values have no gross of their own: they move with
   the origin). On affine elements (simplices, parallelograms,
-  parallelepipeds) the verdict does not depend on where the origin is. On
-  any other element (a general quadrilateral or hexahedron, a curved
+  parallelepipeds) the verdict does not depend on where the origin is, up
+  to round-off, which grows with the body's distance ``d`` from the origin:
+  the nodal values are corrections about the global origin, so the total
+  about the centroid is a difference of terms of size ``m d^2`` and loses
+  digits as ``(d / L)^2`` for a body of size ``L`` (#3245). On a box of
+  hexahedra its relative error is below 1e-9 at ``d / L = 100``, 3e-7 at
+  1e3, 5e-4 at 1e4 and 0.1 to 0.3 at 1e5. A body farther than about 1e3 times its
+  size can then be refused at a tight ``load_rtol``, and beyond about 1e4
+  times its size the error reaches the usual ``load_rtol`` and the verdict
+  is not reliable. On any other element (a general quadrilateral or hexahedron, a curved
   order-2 cell) the resolver's nodal values are exact only about the
   global origin (#3245), so such a mass is refused by name
   (``unchecked-declaration``) instead of compared. A fixed ``rotational=``
@@ -410,20 +418,26 @@ _AFFINE_RTOL = 1e-9
 
 
 class _CensusResolver(MassResolver):
-    """:class:`MassResolver` that also keeps the cells its last consistent
-    surface or volume resolution integrated: ``cells`` is a list of
+    """:class:`MassResolver` that also keeps the cells its consistent
+    surface and volume resolutions integrated, every call's, since the
+    census last reset ``cells`` to ``None``: ``cells`` is a list of
     ``(gmsh code, node ids)``, the code the resolver infers from the node
     count (``None`` for a count it has no element for). ``cells`` stays
     ``None`` when the composite resolved a def without either method."""
 
     cells: Optional[list[tuple[Optional[int], Sequence[int]]]] = None
 
+    def _keep(self, code: Any, conns: Any) -> None:
+        if self.cells is None:
+            self.cells = []
+        self.cells.extend((code(len(c)), c) for c in conns)
+
     def resolve_surface_consistent(self, defn: Any, faces: Any) -> Any:
-        self.cells = [(surface_code(len(f)), f) for f in faces]
+        self._keep(surface_code, faces)
         return super().resolve_surface_consistent(defn, faces)
 
     def resolve_volume_consistent(self, defn: Any, elements: Any) -> Any:
-        self.cells = [(volume_code(len(e)), e) for e in elements]
+        self._keep(volume_code, elements)
         return super().resolve_volume_consistent(defn, elements)
 
 

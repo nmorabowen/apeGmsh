@@ -1003,7 +1003,9 @@ def affine_build(shape: str, origin: tuple[float, float, float], *,
     - ``tri``: a 1 x 2 plate of triangles, areal 3 (6);
     - ``pgram``: the parallelogram above in parallelograms, areal 3 (6);
     - ``trapezoid``: (0, 0), (2, 0), (1.5, 1), (0.5, 1) in quadrilaterals
-      that are not parallelograms (refused).
+      that are not parallelograms (refused);
+    - ``frustum``: that trapezoid in xz, 1 deep in y, in hexahedra that are
+      not parallelepipeds, density 2 (refused).
     """
     state = {"k": -1}
     x0, y0, z0 = origin
@@ -1018,6 +1020,27 @@ def affine_build(shape: str, origin: tuple[float, float, float], *,
     def build(g: Any, field: Any) -> None:
         state["k"] += 1
         n = 3 if state["k"] == 0 else 5
+        if shape == "frustum":
+            loops = []
+            for z, (xa, xb) in ((0.0, (0.0, 2.0)), (1.0, (0.5, 1.5))):
+                pts = [gmsh.model.occ.addPoint(x0 + x, y0 + y, z0 + z)
+                       for x, y in ((xa, 0), (xb, 0), (xb, 1), (xa, 1))]
+                loops.append(gmsh.model.occ.addCurveLoop(
+                    [gmsh.model.occ.addLine(pts[i], pts[(i + 1) % 4]) for i in range(4)]))
+            (_, vol), = gmsh.model.occ.addThruSections(loops, makeRuled=True)
+            g.model.sync()
+            # set_transfinite wants three edge directions; a frustum has four.
+            for _, curve in gmsh.model.getEntities(1):
+                gmsh.model.mesh.setTransfiniteCurve(curve, n)
+            for _, surf in gmsh.model.getEntities(2):
+                gmsh.model.mesh.setTransfiniteSurface(surf)
+                gmsh.model.mesh.setRecombine(2, surf)
+            gmsh.model.mesh.setTransfiniteVolume(vol)
+            g.mesh.generation.generate(3)
+            g.physical.add(3, [vol], name="body")
+            g.masses.volume("body", density=2.0, reduction="consistent",
+                            derive_rotational=True, dofs=dofs, name="M")
+            return
         if shape in ("box", "face"):
             box = g.model.geometry.add_box(x0, y0, z0, 1, 2, 3)
             g.model.sync()
@@ -1096,17 +1119,22 @@ def test_a_derived_inertia_takes_the_share_of_whichever_dof_the_mass_keeps(
 
 
 @pytest.mark.parametrize("origin", [(0.0, 0.0, 0.0), FAR])
-def test_a_derived_inertia_on_quadrilaterals_that_are_not_parallelograms_is_refused(
-        tmp_path, origin) -> None:
+@pytest.mark.parametrize("shape, kind, cells", [
+    ("trapezoid", "surface", "4 Quadrilateral 4 of 4"),
+    ("frustum", "volume", "8 Hexahedron 8 of 8"),
+])
+def test_a_derived_inertia_on_elements_that_are_not_affine_is_refused(
+        tmp_path, origin, shape, kind, cells) -> None:
     """Card amendment 5 (Fable review of 8b1a2ad5): on a non-affine element
     the resolver's derived inertia is exact only about the global origin
     (#3245), so the verdict would depend on where the body is. The census
-    refuses the mass by name at iteration 0, wherever the body is."""
+    refuses the mass by name at iteration 0, wherever the body is, for a
+    surface of quadrilaterals and a volume of hexahedra alike."""
     with pytest.raises(AdaptRefused) as info:
-        drive(tmp_path, affine_build("trapezoid", origin), max_iter=2, study="mass")
+        drive(tmp_path, affine_build(shape, origin), max_iter=2, study="mass")
     assert info.value.reason == "unchecked-declaration"
-    assert ("mass 'M' (surface) derives its rotary inertia (derive_rotational=True) "
-            "on elements that are not affine (4 Quadrilateral 4 of 4)") in str(info.value)
+    assert (f"mass 'M' ({kind}) derives its rotary inertia (derive_rotational=True) "
+            f"on elements that are not affine ({cells})") in str(info.value)
     assert "#3245" in str(info.value)
 
 
@@ -1150,6 +1178,81 @@ def test_a_cell_of_no_known_element_counts_as_non_affine(session) -> None:
 
     cells, resolver = _cells(session, _HEX[:5], 0)
     assert _non_affine([(None, cells[0][1])], resolver) == {"element of no known type": 1}
+
+
+# A parallelogram whose coordinates are not binary fractions, so each one
+# carries its own rounding: far from the origin the cell is affine only to
+# round-off (about 1e-11 of its extent at 1e6).
+_PGRAM = [(0.1, 0.2, 0), (2.3, 0.2, 0), (2.97, 1.13, 0), (0.77, 1.13, 0)]
+_TRAPEZOID = [(0, 0, 0), (2, 0, 0), (1.5, 1, 0), (0.5, 1, 0)]
+
+
+@pytest.mark.parametrize("label, points, affine", [
+    ("parallelogram 1e6 from the origin", np.add(_PGRAM, 1e6), True),
+    ("parallelogram 1e10 in size", np.multiply(_PGRAM, 1e10), True),
+    ("trapezoid 1e-12 in size", np.multiply(_TRAPEZOID, 1e-12), False),
+    ("parallelogram off by 2e-7 of its size",
+     _PGRAM[:2] + [(2.97 + 2.5e-6, 1.13, 0)] + _PGRAM[3:], False),
+])
+def test_the_affine_tolerance_is_relative_to_the_cell_and_above_round_off(
+        session, label, points, affine) -> None:
+    """``_AFFINE_RTOL`` is a fraction of the cell's own extent, so the test
+    is unit-free (a cell 1e10 or 1e-12 in size gets the same verdict as at
+    size 1); it sits above round-off (1e-11 at 1e6 from the origin) and far
+    below a real departure from a parallelogram (2e-7 of the extent)."""
+    from apeGmsh.adapt._invariants import _non_affine
+
+    cells, resolver = _cells(session, list(points), 3)
+    assert (not _non_affine(cells, resolver)) == affine, label
+
+
+_FRUSTUM = [(x if z == 0 else 0.25 + 0.5 * x, y, z) for x, y, z in _HEX]
+
+
+@pytest.mark.parametrize("calls", [
+    [[1], [2]],        # the frustum, then the box, in two calls
+    [[2, 1]],          # one call, the box first
+], ids=["two calls", "one call, box first"])
+def test_the_census_resolver_keeps_the_cells_of_every_call(session, calls) -> None:
+    """A def the composite resolves in several calls is tested on every
+    call's cells, not the last call's only: a frustum resolved before a box
+    is refused."""
+    from apeGmsh._kernel.defs.masses import VolumeMassDef
+    from apeGmsh.adapt._invariants import _CensusResolver, _refuse_non_affine
+
+    xyz = np.array(_FRUSTUM + [(x + 5, y, z) for x, y, z in _HEX], dtype=float)
+    resolver = _CensusResolver(np.arange(1, 17), xyz)
+    conn = {1: list(range(1, 9)), 2: list(range(9, 17))}
+    mdef = VolumeMassDef(target="body", density=2.0, reduction="consistent",
+                         derive_rotational=True, name="M")
+    for call in calls:
+        resolver.resolve_volume_consistent(mdef, [conn[c] for c in call])
+    with pytest.raises(AdaptRefused) as info:
+        _refuse_non_affine(mdef, resolver.cells, resolver)
+    assert "(1 Hexahedron 8 of 2)" in str(info.value)
+
+
+def test_each_mass_is_tested_on_its_own_cells_only(session, monkeypatch) -> None:
+    """The census resets the recorded cells before each def: a derived mass
+    whose cells it did not see is refused even after another def recorded
+    cells of its own."""
+    from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
+    from apeGmsh.adapt import _invariants
+
+    monkeypatch.setattr(_invariants._CensusResolver, "resolve_volume_consistent",
+                        MassResolver.resolve_volume_consistent)
+    _two_boxes(session)
+    session.physical.add(2, [_face(1, 2, 0.0)], name="base")
+    session.physical.add(3, [1], name="soil")
+    session.masses.surface("base", areal_density=3.0, reduction="consistent",
+                           derive_rotational=True, name="slab")
+    session.masses.volume("soil", density=2.0, reduction="consistent",
+                          derive_rotational=True, name="rho")
+    with pytest.raises(AdaptRefused) as info:
+        census(session, session.mesh.queries.get_fem_data())
+    assert info.value.reason == "unchecked-declaration"
+    assert "mass 'rho' (volume)" in str(info.value)
+    assert "did not see the elements" in str(info.value)
 
 
 def test_a_derived_mass_whose_elements_the_census_did_not_see_is_refused(
