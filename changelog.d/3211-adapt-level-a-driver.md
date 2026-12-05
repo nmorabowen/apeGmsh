@@ -22,18 +22,26 @@ remeshed, so every load, constraint and label resolves again on each mesh.
 - After every rebuild it optimises slivers, checks the shape-quality floor,
   and checks straight edges on a second-order mesh. When the element count
   misses the budget it rebuilds once with the rescaled field and never again.
-  The rescale is reported once: when the field's own `rescaled()` warns (S2
-  warns `AdaptBudgetWarning` when its size clip absorbs the rescale), the
-  measured count is appended to that warning; otherwise a second miss warns
-  `AdaptBudgetWarning`.
+  Whatever `rescaled()` warns (S2's `AdaptBudgetWarning` when a size bound
+  binds, with its `expected_count` and `budget`) reaches you unchanged, also
+  when the rebuild raises. When the rebuild's measured count still misses the
+  budget by more than `budget_tol`, the driver always warns its own
+  `AdaptBudgetWarning(message, expected_count, budget)`, with the measured
+  count, whether or not the field warned. The gmsh options
+  `Mesh.MeshSizeFromPoints`, `MeshSizeFromCurvature` and
+  `MeshSizeExtendFromBoundary`, which S2's `apply` switches off, are restored
+  before each session ends.
 - On every iteration each constraint (every `g.constraints` kind: interface,
   tie, `tied_contact`, `equal_dof`, `bc` and the rest), prescribed
-  displacement and nodal load must resolve to a non-empty set on the same
-  geometric entities as on the previous iteration, and each load's total force
-  and moment must stay within `load_rtol` times iteration 0's gross magnitude
+  displacement, nodal load and mass (`g.masses`) must resolve to a non-empty
+  set on the same geometric entities as on the previous iteration, and each
+  load's total force and moment, and each mass's total mass and rotary
+  inertia, must stay within `load_rtol` times iteration 0's gross magnitude
   (the sum of the nodal force magnitudes, so a pressure on a closed surface,
   whose net is about zero, is held to its own scale) of iteration 0's total
-  (INV-2); otherwise `InvariantBroken` names the declaration. Contact,
+  (INV-2); otherwise `InvariantBroken` names the declaration. A point load
+  or a point mass whose node count grows with the mesh fails this check.
+  Contact,
   `g.embed`, `g.reinforce` and `g.rebar` declarations, which INV-2 cannot
   check, are refused by name.
   A pair count may change: refining an interface surface is allowed.

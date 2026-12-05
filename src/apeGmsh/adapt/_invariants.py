@@ -119,8 +119,10 @@ STORES: dict[str, tuple[str, str]] = {
     "mass_defs": ("masses", "checked"),
 }
 
-#: The kind of a mass declaration's key, per mass def type.
-_MASS_KINDS: frozenset[str] = frozenset(f"{cls.kind}_mass" for cls in _MASS_DISPATCH)
+#: The kind of a mass declaration's key, per mass def type (a dataclass
+#: field default, so the class attribute holds it).
+_MASS_KINDS: frozenset[str] = frozenset(
+    f"{getattr(cls, 'kind')}_mass" for cls in _MASS_DISPATCH)
 
 #: Per constraint def type, how its resolver names the two roles:
 #: ``(master explicit-entities field, slave field, lookup)``; a ``None``
