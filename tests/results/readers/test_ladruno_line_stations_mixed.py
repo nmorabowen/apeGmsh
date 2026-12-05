@@ -198,8 +198,7 @@ def test_an_element_another_section_bucket_serves_is_silent(
 ) -> None:
     """Element 11 sits in the no-shear bucket and in a second section
     bucket that records ``Vy``: the read takes ``shear_y`` at the second
-    bucket's sections, so nothing mixes (the ``served`` guard; the Fable
-    review of #3233 found no test failing without it)."""
+    bucket's sections, so nothing mixes (the ``served`` guard)."""
     f = _mixed_file(tmp_path)
     _section_bucket(f, "ForceBeamColumn3d", [11], "P,Vy,Vz,T,My,Mz")
     with f.reader() as r:

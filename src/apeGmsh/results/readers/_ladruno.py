@@ -1945,8 +1945,8 @@ class LadrunoReader:
                                  tuple(comps), len(gauss)), ids))
         if not without:
             return
-        # Vectorised over the read's tags: a Python walk of every bucket's
-        # ids cost 20 ms per read on a 200k-beam file (#3233 review).
+        # Vectorised over the read's tags: a per-id Python walk of every
+        # bucket would cost each read the whole file's element count.
         pending = (~np.isin(tags, np.concatenate(served)) if served
                    else np.ones(tags.size, dtype=bool))
         mixed: dict[tuple[str, tuple[str, ...], int],
