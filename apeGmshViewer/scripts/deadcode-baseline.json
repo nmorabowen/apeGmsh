@@ -2,7 +2,7 @@
   "_comment": "Shrink-only dead-code baseline on a7fe1c8f5 (VR0-b). Lower it by deleting dead code; raising it is a maintainer gate (PROGRAM.md section 4). userSource.ts is kept by maintainer decision D3.",
   "counts": {
     "unreachable": 1,
-    "zeroRef": 7,
+    "zeroRef": 1,
     "testOnly": 27
   },
   "names": {
@@ -10,13 +10,7 @@
       "src/combination/userSource.ts"
     ],
     "zeroRef": [
-      "src/reader/workspace.ts:SUFFIX",
-      "src/renderer/deform.ts:MISSING_RING",
-      "src/renderer/gizmo.ts:shaftEnd",
-      "src/state/shellCracks.ts:SHELL_FACES",
-      "src/state/spanLoads.ts:StepSectionForceMap",
-      "src/state/tensor.ts:isDerivedName",
-      "src/theme/tokens.ts:OFFICE_BANDS"
+      "src/state/spanLoads.ts:StepSectionForceMap"
     ],
     "testOnly": [
       "src/combination/evaluate.ts:deformedShape",
