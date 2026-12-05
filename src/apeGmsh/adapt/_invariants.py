@@ -21,8 +21,10 @@ as a load, its total mass and rotary inertia in place of the force and moment
   iteration 0's centroid of that mass: ``sum (I_i + m_i r_i^2)``. Its
   per-node values are parallel-axis corrections whose raw sum shrinks with
   the element size, so only the total about a fixed point survives a
-  refinement; taken about iteration 0's centroid, the verdict does not
-  depend on where the origin is. A fixed ``rotational=`` keeps the raw sum.
+  refinement. Its bound is ``load_rtol`` times that total's magnitude at
+  iteration 0 (the nodal values have no gross of their own: they move with
+  the origin), so the verdict does not depend on where the origin is. A
+  fixed ``rotational=`` keeps the raw sum and its gross.
 
 A pair or record count may change: refining an interface surface turns 9
 pairs into 16, and that is the point of refining it. The entities are
@@ -577,19 +579,21 @@ def _entity_list(ents: Iterable[tuple[Any, ...]]) -> str:
 
 
 def _total_moved(what: str, a: tuple[float, ...], b: tuple[float, ...],
-                 gross: float, load_rtol: float, at: int) -> Optional[str]:
+                 gross: float, load_rtol: float, at: int,
+                 scale: str = "the gross") -> Optional[str]:
     """``None`` when total ``b`` is within ``load_rtol * gross`` of ``a``.
 
     ``gross`` is the reference iteration's ``sum |f_i|``, never the net
     total: a pressure on a closed surface nets about zero, and a bound on
-    the net would refuse every mesh change of it.
+    the net would refuse every mesh change of it. ``scale`` names it in the
+    message.
     """
     delta = math.dist(a, b)
     if delta <= load_rtol * gross:
         return None
     rel = delta / gross if gross else math.inf
     return (f"total {what} {a} at iteration {at}, now {b} (change {rel:.3g} "
-            f"of the gross {gross:.6g} > load_rtol {load_rtol:g})")
+            f"of {scale} {gross:.6g} > load_rtol {load_rtol:g})")
 
 
 def _centroid(rows: np.ndarray) -> np.ndarray:
@@ -605,23 +609,30 @@ def _centroid(rows: np.ndarray) -> np.ndarray:
     return rows[:, 1:4].mean(axis=0)
 
 
-def _inertia_about(rows: np.ndarray, point: np.ndarray
-                   ) -> tuple[tuple[float, float, float], float]:
-    """``sum (I_i + m_i r_i^2)`` about ``point``, per axis, and its gross
-    ``sum |I_i + m_i r_i^2|`` (the per-node vector magnitude)."""
+def _inertia_about(rows: np.ndarray, point: np.ndarray) -> tuple[float, float, float]:
+    """``sum (I_i + m_i r_i^2)`` about ``point``, per axis (``r_i`` the
+    distance of node ``i`` from the axis through ``point``)."""
     d = rows[:, 1:4] - point
     sq = d * d
     about = rows[:, 4:7] + rows[:, :1] * np.column_stack(
         (sq[:, 1] + sq[:, 2], sq[:, 0] + sq[:, 2], sq[:, 0] + sq[:, 1]))
-    total = tuple(math.fsum(about[:, i]) for i in range(3))
-    return (total[0], total[1], total[2]), math.fsum(np.sqrt((about * about).sum(axis=1)))
+    return (math.fsum(about[:, 0]), math.fsum(about[:, 1]), math.fsum(about[:, 2]))
 
 
 def _rotary_moved(first: Declaration, now: Declaration, load_rtol: float,
                   at: int) -> Optional[str]:
     """A mass's rotary inertia check: the raw nodal sum for a fixed
     ``rotational=``; the total about iteration ``at``'s centroid for a
-    ``derive_rotational=True`` mass."""
+    ``derive_rotational=True`` mass.
+
+    A derived nodal value is a parallel-axis correction, not an inertia,
+    and it depends on where the origin is, so no per-node gross is fit to
+    scale the bound. The total about the centroid is the body's
+    ``rho * integral(r^2)`` per axis: non-negative, with no cancelling
+    terms, so its magnitude at iteration ``at`` is the scale, and the total,
+    the centroid and the scale all move with the body, never with the
+    origin.
+    """
     if first.derived is None and now.derived is None:
         return _total_moved("rotary inertia", first.moment, now.moment,
                             first.gross[1], load_rtol, at)
@@ -630,11 +641,11 @@ def _rotary_moved(first: Declaration, now: Declaration, load_rtol: float,
         was, is_ = how if first.derived is not None else how[::-1]
         return f"rotary inertia {was} at iteration {at}, {is_} now"
     point = _centroid(first.derived)
-    a, gross = _inertia_about(first.derived, point)
-    b, _ = _inertia_about(now.derived, point)
+    a = _inertia_about(first.derived, point)
+    b = _inertia_about(now.derived, point)
     where = ", ".join(f"{float(c):.6g}" for c in point)
     return _total_moved(f"rotary inertia about iteration {at}'s centroid ({where})",
-                        a, b, gross, load_rtol, at)
+                        a, b, math.hypot(*a), load_rtol, at, scale="its magnitude")
 
 
 def compare(prev: Optional[DeclarationCensus], cur: DeclarationCensus, k: int, *,

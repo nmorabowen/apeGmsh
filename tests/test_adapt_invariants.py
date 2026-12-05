@@ -751,6 +751,10 @@ def test_a_mass_whose_total_is_fixed_passes_a_refinement(tmp_path, taken) -> Non
         slab = c.declarations[_key("surface_mass", "slab")]
         assert rho.force == pytest.approx((2.0, 2.0, 2.0))
         assert slab.force == pytest.approx((3.0, 3.0, 3.0))
+        # The gross is sum |m_i| of the nodal mass vectors (mx, my, mz):
+        # sqrt(3) times the scalar total, never one component of the net.
+        assert rho.gross[0] == pytest.approx(2.0 * math.sqrt(3.0))
+        assert slab.gross[0] == pytest.approx(3.0 * math.sqrt(3.0))
         assert rho.entities == {("target", 3, 1)}
     # 3 x 3 x 3 nodes, then 5 x 5 x 5; the face 3 x 3, then 5 x 5.
     assert [c.declarations[_key("volume_mass", "rho")].records for c in taken] == [27, 125]
@@ -769,18 +773,23 @@ def test_a_point_mass_whose_total_scales_with_the_node_count_is_refused(tmp_path
                             "now (25.0, 25.0, 25.0)"), named
 
 
-@pytest.mark.parametrize("density, fails", [(2.02, False), (2.2, True)])
-def test_a_mass_total_is_held_to_load_rtol_of_iteration_0(tmp_path, density, fails) -> None:
-    """1 % of the gross passes at load_rtol = 5 %, 10 % fails."""
+@pytest.mark.parametrize("density, rtol, fails", [
+    (2.02, 0.05, False), (2.2, 0.05, True), (2.2, 0.12, False)])
+def test_a_mass_total_is_held_to_load_rtol_of_iteration_0(
+        tmp_path, density, rtol, fails) -> None:
+    """1 % of the gross passes at load_rtol = 5 %, 10 % fails, and passes
+    at 12 %: the change |d(mx, my, mz)| = 0.2 sqrt(3) over the gross
+    sum |m_i| = 2 sqrt(3) is 10 %. A gross taken from one component (2)
+    would read 17 % and refuse it (Fable review of 4f95e0cd)."""
     def declare(g: Any, k: int) -> None:
         g.masses.volume("soil", density=2.0 if k == 0 else density, name="rho")
 
     build = _masses(declare)
     if not fails:
-        drive(tmp_path, build, max_iter=2, load_rtol=0.05, study="mass")
+        drive(tmp_path, build, max_iter=2, load_rtol=rtol, study="mass")
         return
     with pytest.raises(InvariantBroken) as info:
-        drive(tmp_path, build, max_iter=2, load_rtol=0.05, study="mass")
+        drive(tmp_path, build, max_iter=2, load_rtol=rtol, study="mass")
     (named,) = info.value.changes
     assert named.startswith("mass 'rho' (volume): total mass"), named
 
@@ -799,6 +808,142 @@ def test_a_mass_dropped_or_moved_breaks_inv2(tmp_path, damage, expected) -> None
         drive(tmp_path, _masses(declare), max_iter=2, study="mass")
     (named,) = info.value.changes
     assert named.startswith(expected), named
+
+
+def test_a_fixed_rotary_inertia_is_held_as_its_nodal_sum(tmp_path) -> None:
+    """A point mass on a free vertex with rotational=(1, 1, 1), then (1.2,
+    1.2, 1.2): the mass is unchanged and the rotary inertia moves 20 %."""
+    state = {"k": -1}
+
+    def build(g: Any, field: Any) -> None:
+        state["k"] += 1
+        box = g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+        pt = gmsh.model.occ.addPoint(3.0, 0.5, 0.5)
+        g.model.sync()
+        g.mesh.structured.set_transfinite([(3, box)], n=3)
+        g.mesh.generation.generate(3)
+        g.physical.add(0, [pt], name="ref")
+        g.masses.point("ref", mass=3.0, name="M",
+                       rotational=(1.0,) * 3 if state["k"] == 0 else (1.2,) * 3)
+
+    with pytest.raises(InvariantBroken) as info:
+        drive(tmp_path, build, max_iter=2, load_rtol=0.05, study="mass")
+    (named,) = info.value.changes
+    assert named.startswith("mass 'M' (point): total rotary inertia (1.0, 1.0, 1.0) at "
+                            "iteration 0, now (1.2, 1.2, 1.2)"), named
+
+
+# -- derive_rotational: the inertia about iteration 0's centroid ----------------
+#
+# The closed forms: a unit cube of density 2 has mass 2 and, about its
+# centroid, I = 2 (1 + 1) / 12 = 1/3 about each axis, at any mesh of affine
+# hexahedra. Its nodal values are parallel-axis corrections: their plain sum
+# is -1/6 on a 3 x 3 x 3 grid and -1/24 on a 5 x 5 x 5 one.
+
+def derived_build(origin: tuple[float, float, float], density: Any = lambda k: 2.0):
+    """A unit cube at ``origin``, 3 then 5 nodes an edge, holding a
+    consistent volume mass with ``derive_rotational=True``."""
+    state = {"k": -1}
+
+    def build(g: Any, field: Any) -> None:
+        state["k"] += 1
+        k = state["k"]
+        box = g.model.geometry.add_box(*origin, 1, 1, 1)
+        g.model.sync()
+        g.mesh.structured.set_transfinite([(3, box)], n=3 if k == 0 else 5)
+        g.mesh.generation.generate(3)
+        g.physical.add(3, [box], name="soil")
+        g.masses.volume("soil", density=density(k), reduction="consistent",
+                        derive_rotational=True, name="rho")
+
+    return build
+
+
+FAR = (100.0, -50.0, 30.0)
+
+
+@pytest.mark.parametrize("origin", [(0.0, 0.0, 0.0), FAR])
+def test_a_derived_rotary_inertia_passes_a_refinement_at_any_origin(
+        tmp_path, taken, origin) -> None:
+    """Fable review of 4f95e0cd: the raw nodal sum moves from -1/6 to -1/24
+    under refinement, and the census refused the mass; about iteration 0's
+    centroid the total is 1/3 on both meshes, wherever the cube is."""
+    from apeGmsh.adapt._invariants import _centroid, _inertia_about
+
+    drive(tmp_path, derived_build(origin), max_iter=2, load_rtol=1e-9, study="mass")
+    decls = [c.declarations[_key("volume_mass", "rho")] for c in taken]
+    assert decls[0].moment == pytest.approx((-1 / 6,) * 3, abs=1e-6)
+    assert decls[1].moment == pytest.approx((-1 / 24,) * 3, abs=1e-6)
+    centre = _centroid(decls[0].derived)
+    assert centre == pytest.approx(np.add(origin, 0.5))
+    for decl in decls:
+        assert _inertia_about(decl.derived, centre) == pytest.approx((1 / 3,) * 3)
+
+
+@pytest.mark.parametrize("origin", [(0.0, 0.0, 0.0), FAR])
+def test_a_derived_rotary_inertia_change_fails_at_any_origin(tmp_path, origin) -> None:
+    """Density 2 -> 3 moves the mass and the inertia by half: refused at
+    load_rtol 5 %, by the same two checks at the origin and far from it."""
+    build = derived_build(origin, density=lambda k: 2.0 if k == 0 else 3.0)
+    with pytest.raises(InvariantBroken) as info:
+        drive(tmp_path, build, max_iter=2, load_rtol=0.05, study="mass")
+    mass, inertia = info.value.changes
+    assert mass.startswith("mass 'rho' (volume): total mass"), mass
+    centre = ", ".join(f"{c + 0.5:.6g}" for c in origin)
+    assert inertia.startswith(
+        f"mass 'rho' (volume): total rotary inertia about iteration 0's centroid "
+        f"({centre})"), inertia
+
+
+def _derived(rows: list, *, shift: float = 0.0) -> Declaration:
+    """A derive_rotational mass from rows ``(m, x, y, z, Ixx, Iyy, Izz)``,
+    moved ``shift`` along x."""
+    arr = np.array(rows, dtype=float)
+    arr[:, 1] += shift
+    return Declaration(kind="volume_mass", pattern=None, name="D", entities=ENTS,
+                       records=len(arr), force=(math.fsum(arr[:, 0]),) * 3,
+                       moment=tuple(math.fsum(arr[:, i]) for i in (4, 5, 6)),
+                       gross=(math.sqrt(3.0) * math.fsum(arr[:, 0]),
+                              math.fsum(np.linalg.norm(arr[:, 4:7], axis=1))),
+                       derived=arr)
+
+
+#: A rod of mass 2 along x in [-1, 1]: about its centroid I_yy = I_zz =
+#: m L^2 / 12 = 2/3. Two nodes (1 at x = -1 and 1): sum m x^2 = 2, so the
+#: nodal corrections sum to -4/3. Three nodes (1/2, 1, 1/2 at -1, 0, 1):
+#: sum m x^2 = 1, corrections -1/3. The raw sums differ by 1, the totals not.
+ROD_2 = [[1.0, -1.0, 0, 0, 0, -2 / 3, -2 / 3], [1.0, 1.0, 0, 0, 0, -2 / 3, -2 / 3]]
+ROD_3 = [[0.5, -1.0, 0, 0, 0, -1 / 9, -1 / 9], [1.0, 0.0, 0, 0, 0, -1 / 9, -1 / 9],
+         [0.5, 1.0, 0, 0, 0, -1 / 9, -1 / 9]]
+
+
+@pytest.mark.parametrize("shift", [0.0, 1000.0])
+def test_a_derived_inertia_is_compared_about_iteration_0s_centroid(shift) -> None:
+    compare(_census(_derived(ROD_2, shift=shift)), _census(_derived(ROD_3, shift=shift)),
+            1, load_rtol=1e-12)
+
+
+@pytest.mark.parametrize("shift", [0.0, 1000.0])
+def test_a_derived_inertia_change_is_refused_wherever_the_body_is(shift) -> None:
+    """Two unit masses at x = -1 and 1, then at -1.01 and 1.01: I_yy = I_zz
+    goes from 2 to 2.0402 about the centroid, 2 % of its magnitude 2 sqrt(2),
+    and is refused at 1 %. About the origin, 1000 away, the total would be
+    10^6 times larger and let it pass."""
+    near = [[1.0, -1.0, 0, 0, 0, 0, 0], [1.0, 1.0, 0, 0, 0, 0, 0]]
+    far = [[1.0, -1.01, 0, 0, 0, 0, 0], [1.0, 1.01, 0, 0, 0, 0, 0]]
+    with pytest.raises(InvariantBroken) as info:
+        compare(_census(_derived(near, shift=shift)), _census(_derived(far, shift=shift)),
+                1, load_rtol=0.01)
+    (named,) = info.value.changes
+    assert "total rotary inertia about iteration 0's centroid" in named, named
+    assert "(change 0.0201 of its magnitude 2.82843 > load_rtol 0.01)" in named, named
+
+
+def test_a_mass_that_stops_deriving_its_inertia_is_refused() -> None:
+    plain = dataclasses.replace(_derived(ROD_2), derived=None)
+    with pytest.raises(InvariantBroken, match="rotary inertia derived .* at iteration 0, "
+                                              "not derived now"):
+        compare(_census(_derived(ROD_2)), _census(plain), 1, load_rtol=0.5)
 
 
 def test_the_census_splits_the_brokers_masses_by_declaration(session) -> None:

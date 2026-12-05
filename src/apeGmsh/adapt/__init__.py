@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from ._driver import (
     AdaptBudgetWarning,
+    AdaptMeasuredBudgetWarning,
     AdaptError,
     AdaptRefused,
     Iteration,
@@ -28,6 +29,7 @@ from ._invariants import Declaration, DeclarationCensus, InvariantBroken
 
 __all__ = [
     "AdaptBudgetWarning",
+    "AdaptMeasuredBudgetWarning",
     "AdaptError",
     "AdaptRefused",
     "Declaration",

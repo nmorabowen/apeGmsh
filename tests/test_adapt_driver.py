@@ -24,6 +24,7 @@ import pytest
 
 from apeGmsh.adapt import (
     AdaptBudgetWarning,
+    AdaptMeasuredBudgetWarning,
     AdaptRefused,
     Iteration,
     MeshAdaptHook,
@@ -433,8 +434,23 @@ def test_s2s_budget_warning_passes_unchanged_and_the_measured_miss_is_warned(tmp
     assert (first.expected_count, first.budget) == (40.0, 27)
     again = pickle.loads(pickle.dumps(first))
     assert (str(again), again.expected_count, again.budget) == (CLIP, 40.0, 27)
-    assert type(second) is AdaptBudgetWarning and str(second) == MISS_125
-    assert (second.expected_count, second.budget) == (125.0, 27)
+    assert type(second) is AdaptMeasuredBudgetWarning and str(second) == MISS_125
+    assert (second.measured_count, second.expected_count, second.budget) == (125, 125.0, 27)
+
+
+def test_the_measured_miss_is_told_apart_from_s2s_expected_count(tmp_path) -> None:
+    """Card amendment 4: both reports of a missed rescale are
+    AdaptBudgetWarnings, so one filter catches both, but only the driver's
+    is an AdaptMeasuredBudgetWarning with a ``measured_count``; S2's carries
+    the count it expects (here a stand-in that is S2's own class)."""
+    def s2_own() -> AdaptBudgetWarning:
+        return AdaptBudgetWarning(CLIP, 40.0, 27)
+
+    expected, measured = caught(tmp_path, SayingHook(s2_own, next_n=5, rescale_n=6))
+    assert isinstance(expected, AdaptBudgetWarning) and isinstance(measured, AdaptBudgetWarning)
+    assert not isinstance(expected, AdaptMeasuredBudgetWarning)
+    assert not hasattr(expected, "measured_count") and expected.expected_count == 40.0
+    assert isinstance(measured, AdaptMeasuredBudgetWarning) and measured.measured_count == 125
 
 
 def test_s2s_budget_warning_alone_when_the_rebuild_hits(tmp_path) -> None:
@@ -449,7 +465,7 @@ def test_an_unrelated_warning_keeps_its_category_and_does_not_carry_the_miss(
     is the driver's own AdaptBudgetWarning (Fable review of c96c6eff)."""
     assert said(tmp_path, SayingHook(lambda: category("units are not set"),
                                      next_n=5, rescale_n=6)) == [
-        (category, "units are not set"), (AdaptBudgetWarning, MISS_125)]
+        (category, "units are not set"), (AdaptMeasuredBudgetWarning, MISS_125)]
 
 
 def test_a_rebuild_that_raises_keeps_the_fields_warning(tmp_path) -> None:
@@ -473,6 +489,9 @@ def test_the_drivers_budget_warning_has_s2s_signature_and_pickles() -> None:
     again = pickle.loads(pickle.dumps(warning))
     assert (type(again), str(again), again.expected_count, again.budget) == (
         AdaptBudgetWarning, "missed", 125.0, 27)
+    measured = pickle.loads(pickle.dumps(AdaptMeasuredBudgetWarning("missed", 125, 27)))
+    assert (type(measured), str(measured), measured.measured_count, measured.budget) == (
+        AdaptMeasuredBudgetWarning, "missed", 125, 27)
 
 
 def test_a_silent_rescale_that_hits_reports_nothing(tmp_path) -> None:
@@ -520,6 +539,53 @@ def test_the_sizing_options_are_restored_before_each_session_ends(tmp_path, monk
                       stop=lambda h: False, target=None))
     assert len(opened) == len(ended) == 3  # k0, k1, k1 rescaled
     assert changed and all(c != opened[0] for c in changed)
+    assert ended == opened
+
+
+@pytest.mark.parametrize("fails", ["build", "quality"])
+def test_the_sizing_options_are_restored_when_the_rebuild_raises(
+        tmp_path, monkeypatch, fails) -> None:
+    """Fable review of 4f95e0cd: a build that raises after apply, or a
+    rebuilt mesh that fails its quality check, still ends the session with
+    the sizing options as they were when it opened."""
+    import gmsh
+
+    from apeGmsh._core import apeGmsh as Session
+    from apeGmsh.adapt._driver import SIZING_OPTIONS
+
+    def options() -> tuple:
+        return tuple(gmsh.option.getNumber(o) for o in SIZING_OPTIONS)
+
+    opened, ended = [], []
+    begin, end = Session.begin, Session.end
+
+    def recording_begin(self: Any, *a: Any, **kw: Any) -> Any:
+        out = begin(self, *a, **kw)
+        opened.append(options())
+        return out
+
+    def recording_end(self: Any, *a: Any, **kw: Any) -> Any:
+        if self.is_active:
+            ended.append(options())
+        return end(self, *a, **kw)
+
+    monkeypatch.setattr(Session, "begin", recording_begin)
+    monkeypatch.setattr(Session, "end", recording_end)
+    inner = box_build([])
+
+    def build(g: Any, field: Optional[StubField]) -> None:
+        inner(g, field)
+        if field is not None:  # what apply does
+            for option, value in zip(SIZING_OPTIONS, (0, 12, 0)):
+                gmsh.option.setNumber(option, value)
+            if fails == "build":
+                raise RuntimeError("build failed after apply")
+
+    hook = StubHook(next_n=4, quality_fails_at=1 if fails == "quality" else None)
+    with pytest.raises(RuntimeError if fails == "build" else AdaptRefused):
+        converge(build, lambda fem, k: k, ones,
+                 **kwargs(tmp_path, hook, max_iter=2, stop=lambda h: False, target=None))
+    assert len(opened) == len(ended) == 2  # k0, then k1, which raised
     assert ended == opened
 
 

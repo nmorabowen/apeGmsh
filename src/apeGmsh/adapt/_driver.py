@@ -13,7 +13,7 @@ Per iteration ``k`` the driver
    session with ``size_field.rescaled(count)``, never rescaled again.
    What the rescale warned is passed on unchanged (the same instance),
    also when the rebuild raises, and a measured count that still misses
-   the budget is always warned as :class:`AdaptBudgetWarning`;
+   the budget is always warned as :class:`AdaptMeasuredBudgetWarning`;
 5. checks INV-2 (every constraint, displacement, load and mass resolves to
    a non-empty set on the same geometric entities as at ``k - 1``, and
    every load and mass total stays within ``load_rtol`` of iteration 0's
@@ -69,6 +69,7 @@ from ._invariants import (
 
 __all__ = [
     "AdaptBudgetWarning",
+    "AdaptMeasuredBudgetWarning",
     "AdaptError",
     "AdaptRefused",
     "Iteration",
@@ -95,16 +96,13 @@ SIZING_OPTIONS = (
 
 
 class AdaptBudgetWarning(UserWarning):
-    """The element count still misses the budget after the one rescale.
+    """A budget warning of the adapt loop.
 
     It has the signature of S2's ``AdaptBudgetWarning`` (``message,
     expected_count, budget``; it pickles with them), so the driver can take
-    S2's class in its place. Here ``expected_count`` is the count the
-    rebuild measured.
-
-    Warned whenever the rebuild on the rescaled field measures a count off
-    the budget by more than ``budget_tol``, whether or not the field warned:
-    S2's own warning carries the count it expects, not a measured one.
+    S2's class in its place: S2 warns it from ``SizeField.rescaled`` with
+    the count it *expects*. The driver itself warns only the subclass
+    :class:`AdaptMeasuredBudgetWarning`.
     """
 
     def __init__(self, message: str, expected_count: float, budget: int) -> None:
@@ -114,6 +112,24 @@ class AdaptBudgetWarning(UserWarning):
 
     def __reduce__(self) -> tuple[Any, ...]:
         return (type(self), (str(self), self.expected_count, self.budget))
+
+
+class AdaptMeasuredBudgetWarning(AdaptBudgetWarning):
+    """The rebuild's *measured* element count still misses the budget after
+    the one rescale.
+
+    Warned whenever the rebuild on the rescaled field measures a count off
+    the budget by more than ``budget_tol``, whether or not the field warned.
+    S2's :class:`AdaptBudgetWarning` carries the count it expects; this
+    subclass carries the count gmsh gave, as ``measured_count`` (and, for
+    code that reads S2's attribute, as ``expected_count`` too). A filter on
+    :class:`AdaptBudgetWarning` catches both; the class, or the
+    ``measured_count`` attribute, tells them apart.
+    """
+
+    def __init__(self, message: str, measured_count: float, budget: int) -> None:
+        super().__init__(message, measured_count, budget)
+        self.measured_count = int(measured_count)
 
 
 @dataclass(frozen=True)
@@ -564,13 +580,13 @@ def _report_rescale(said: Sequence[warnings.WarningMessage], k: int, n: int,
     there says a size bound binds and carries the count S2 *expects*; S2
     promises nothing about the count gmsh gives. The rebuild's *measured*
     count is the guarantee: whenever it misses the budget by more than
-    ``budget_tol``, the driver warns :class:`AdaptBudgetWarning` with it,
-    whether or not the field warned.
+    ``budget_tol``, the driver warns :class:`AdaptMeasuredBudgetWarning`
+    with it, whether or not the field warned.
     """
     _pass_on(said)
     ratio = n / budget
     if abs(ratio - 1.0) > budget_tol:
-        warnings.warn(AdaptBudgetWarning(
+        warnings.warn(AdaptMeasuredBudgetWarning(
             f"apeGmsh.adapt iteration {k}: the rebuild on the rescaled field "
             f"has {n} elements against a budget of {budget} (ratio {ratio:.3f}, "
             f"tolerance {budget_tol}); it misses the budget after the one "

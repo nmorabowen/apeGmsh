@@ -25,9 +25,11 @@ remeshed, so every load, constraint and label resolves again on each mesh.
   Whatever `rescaled()` warns (S2's `AdaptBudgetWarning` when a size bound
   binds, with its `expected_count` and `budget`) reaches you unchanged, also
   when the rebuild raises. When the rebuild's measured count still misses the
-  budget by more than `budget_tol`, the driver always warns its own
-  `AdaptBudgetWarning(message, expected_count, budget)`, with the measured
-  count, whether or not the field warned. The gmsh options
+  budget by more than `budget_tol`, the driver always warns
+  `AdaptMeasuredBudgetWarning(message, measured_count, budget)`, a subclass
+  of `AdaptBudgetWarning` that carries the measured count as
+  `measured_count`, whether or not the field warned: the class tells the
+  measured miss from S2's expected one. The gmsh options
   `Mesh.MeshSizeFromPoints`, `MeshSizeFromCurvature` and
   `MeshSizeExtendFromBoundary`, which S2's `apply` switches off, are restored
   before each session ends.
@@ -39,7 +41,11 @@ remeshed, so every load, constraint and label resolves again on each mesh.
   inertia, must stay within `load_rtol` times iteration 0's gross magnitude
   (the sum of the nodal force magnitudes, so a pressure on a closed surface,
   whose net is about zero, is held to its own scale) of iteration 0's total
-  (INV-2); otherwise `InvariantBroken` names the declaration. A point load
+  (INV-2); otherwise `InvariantBroken` names the declaration. The rotary
+  inertia of a mass with `derive_rotational=True` is compared about a fixed
+  point, iteration 0's centroid of that mass, as the sum of the nodal
+  inertias plus `m r²`: its nodal values are parallel-axis corrections whose
+  plain sum shrinks as the mesh refines. A point load
   or a point mass whose node count grows with the mesh fails this check.
   Contact,
   `g.embed`, `g.reinforce` and `g.rebar` declarations, which INV-2 cannot
