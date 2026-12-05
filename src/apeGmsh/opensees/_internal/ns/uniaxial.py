@@ -503,6 +503,11 @@ class _UniaxialMaterialNS(_BridgeNamespace):
         alpha:   float,
         Gf:      float | None = None,
         s0:      float | None = None,
+        cyclic:  bool | None = None,
+        cyc_fric: float | None = None,
+        cyc_E0:  float | None = None,
+        implex:  bool | None = None,
+        cap_tangent: float | None = None,
         name: str | None = None,
     ) -> LadrunoBondSlip:
         r"""``uniaxialMaterial LadrunoBondSlip`` — 1D bond-slip
@@ -516,6 +521,8 @@ class _UniaxialMaterialNS(_BridgeNamespace):
             LadrunoBondSlip(
                 tau_max=tau_max, s1=s1, s2=s2, s3=s3,
                 tau_f=tau_f, alpha=alpha, Gf=Gf, s0=s0,
+                cyclic=cyclic, cyc_fric=cyc_fric, cyc_E0=cyc_E0,
+                implex=implex, cap_tangent=cap_tangent,
             ),
             name=name,
         )

@@ -237,6 +237,12 @@ same `1334d1e24` commit changed the defaults (bilinear tension law, `Gc` read
 as a compressive fracture energy), so a deck that sets none of them means
 different things on either side of it; pin `tension_law` when that matters.
 
+`LadrunoBondSlip`'s `cyclic=`, `cyc_fric=`, `cyc_E0=`, `implex=` and
+`cap_tangent=` (`-cyclic`, `-cycFric`, `-cycE0`, `-implex`, `-capTangent`)
+need a jaabell/OpenSees `ladruño` build at or after `74657f85e`; the
+nmorabowen/OpenSees `ladruno` line does not carry them. An older build
+refuses the material (`unknown option`) rather than ignoring them.
+
 `LadrunoRCConcrete` / `LadrunoRCFiniteStrain`'s `beta_c=` and `cracked_nu=`
 (`-betaC` / `-crackedNu`) are **not on any build of the fork's `ladruno`
 branch yet**. Fork PR #873 was closed unmerged, and fork PR #877 re-lands
