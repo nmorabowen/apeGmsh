@@ -986,8 +986,8 @@ class TestApply:
 
     @pytest.mark.parametrize("option, value, match", [
         ("Mesh.MeshSizeFactor", 0.5, "MeshSizeFactor = 0.5 scales every size of the view"),
-        ("Mesh.MeshSizeMax", 0.05, r"global clamp .* cuts the view's sizes"),
-        ("Mesh.MeshSizeMin", 0.05, r"global clamp .* cuts the view's sizes"),
+        ("Mesh.MeshSizeMax", 0.1, r"global clamp .* cuts the view's sizes"),
+        ("Mesh.MeshSizeMin", 0.1, r"global clamp .* cuts the view's sizes"),
     ])
     def test_view_tag_warns_clamp_and_factor_before_any_write(
             self, small_field, option, value, match):
@@ -995,7 +995,7 @@ class TestApply:
         bind: ``MeshSizeFactor = 0.5`` gave 9387 tets against 1452 with no
         warning (Fable review of 59c21f39, nit 2).  ``UserWarning``, with
         no count."""
-        assert small_field.sizes.min() < 0.05 < small_field.sizes.max()
+        assert small_field.sizes.min() < 0.1 < small_field.sizes.max()
         with _session("adapt_view_checks") as g:
             _box_plate()
             v = gmsh.view.add("mine")
