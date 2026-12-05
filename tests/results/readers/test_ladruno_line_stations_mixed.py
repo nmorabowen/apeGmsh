@@ -46,14 +46,15 @@ MIXED: dict[str, type[Warning]] = {
 }
 
 
-def _section_bucket(f: _File, cls: str, ids: list[int], names: str) -> None:
+def _section_bucket(f: _File, cls: str, ids: list[int], names: str, *,
+                    token: str = "section.force") -> None:
     """A three-station ``.ladruno`` section-level bucket of class ``cls``."""
     n = len(names.split(","))
     data = np.arange(LAMBDA.size * len(ids) * 3 * n, dtype=np.float64)
     data = data.reshape(LAMBDA.size, len(ids), 3 * n)
     with h5py.File(f.path, "r+") as h5:
         grp = h5["MODEL_STAGE[1]/RESULTS/ON_ELEMENTS"].require_group(
-            "section.force").create_group(f"74-{cls}[1000:1:0]")
+            token).create_group(f"74-{cls}[1000:1:0]")
         _File._ladruno_column_map(grp, [names] * 3, level=2)
         _File._ladruno_data(grp, ids, data)
 
@@ -190,6 +191,35 @@ def test_sections_that_answer_every_component_are_silent(
     with f.reader() as r:
         slab = _read_silent(r, "shear_y", LadrunoLineStationSourcesMixed)
     assert _stations(slab, 11) == 3
+
+
+def test_an_element_another_section_bucket_serves_is_silent(
+    tmp_path: Path,
+) -> None:
+    """Element 11 sits in the no-shear bucket and in a second section
+    bucket that records ``Vy``: the read takes ``shear_y`` at the second
+    bucket's sections, so nothing mixes (the ``served`` guard; the Fable
+    review of #3233 found no test failing without it)."""
+    f = _mixed_file(tmp_path)
+    _section_bucket(f, "ForceBeamColumn3d", [11], "P,Vy,Vz,T,My,Mz")
+    with f.reader() as r:
+        slab = _read_silent(r, "shear_y", LadrunoLineStationSourcesMixed)
+    assert _stations(slab, 11) == 3
+
+
+def test_a_force_read_is_not_mixed_by_a_deformation_bucket(
+    tmp_path: Path,
+) -> None:
+    """A ``section.deformation`` bucket records no force family: a
+    ``shear_y`` read from ``localForce`` has no force station set to mix
+    with (the family guard; a ``force | deform`` family warns here)."""
+    f = _File("ladruno", tmp_path / "deform.ladruno")
+    _section_bucket(f, "ForceBeamColumn3d", [11], "eps,kappaZ",
+                    token="section.deformation")
+    f.add("localForce", [11])
+    with f.reader() as r:
+        slab = _read_silent(r, "shear_y", LadrunoLineStationSourcesMixed)
+    assert _stations(slab, 11) == 2
 
 
 def test_local_force_only_is_silent(tmp_path: Path) -> None:
