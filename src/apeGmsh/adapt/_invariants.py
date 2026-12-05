@@ -23,8 +23,13 @@ as a load, its total mass and rotary inertia in place of the force and moment
   the element size, so only the total about a fixed point survives a
   refinement. Its bound is ``load_rtol`` times that total's magnitude at
   iteration 0 (the nodal values have no gross of their own: they move with
-  the origin), so the verdict does not depend on where the origin is. A
-  fixed ``rotational=`` keeps the raw sum and its gross.
+  the origin). On affine elements (simplices, parallelograms,
+  parallelepipeds) the verdict does not depend on where the origin is. On
+  any other element (a general quadrilateral or hexahedron, a curved
+  order-2 cell) the resolver's nodal values are exact only about the
+  global origin (#3245), so such a mass is refused by name
+  (``unchecked-declaration``) instead of compared. A fixed ``rotational=``
+  keeps the raw sum and its gross.
 
 A pair or record count may change: refining an interface surface turns 9
 pairs into 16, and that is the point of refining it. The entities are
@@ -722,7 +727,8 @@ def _rotary_moved(first: Declaration, now: Declaration, load_rtol: float,
     ``rho * integral(r^2)`` per axis: non-negative, with no cancelling
     terms, so its magnitude at iteration ``at`` is the scale, and the total,
     the centroid and the scale all move with the body, never with the
-    origin.
+    origin. That holds on affine elements only, the ones the census lets
+    through (:func:`_refuse_non_affine`).
     """
     if first.derived is None and now.derived is None:
         return _total_moved("rotary inertia", first.moment, now.moment,

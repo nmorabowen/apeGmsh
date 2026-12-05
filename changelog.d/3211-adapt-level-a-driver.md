@@ -45,7 +45,11 @@ remeshed, so every load, constraint and label resolves again on each mesh.
   inertia of a mass with `derive_rotational=True` is compared about a fixed
   point, iteration 0's centroid of that mass, as the sum of the nodal
   inertias plus `m r²`: its nodal values are parallel-axis corrections whose
-  plain sum shrinks as the mesh refines. A point load
+  plain sum shrinks as the mesh refines. That verdict does not depend on
+  where the origin is only on simplices and parallelograms
+  (parallelepipeds); on any other quadrilateral, hexahedron or curved
+  order-2 element such a mass is refused by name until the mass resolver's
+  derived inertia is fixed there (#3245). A point load
   or a point mass whose node count grows with the mesh fails this check.
   Contact,
   `g.embed`, `g.reinforce` and `g.rebar` declarations, which INV-2 cannot

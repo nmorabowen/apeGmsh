@@ -939,6 +939,221 @@ def test_a_derived_inertia_change_is_refused_wherever_the_body_is(shift) -> None
     assert "(change 0.0201 of its magnitude 2.82843 > load_rtol 0.01)" in named, named
 
 
+def test_a_derived_body_that_moves_is_refused() -> None:
+    """Card amendment 5: ROD_2 carried 0.5 along x, the same mass and shape.
+    Its nodal corrections are -2/3 each again (they do not change under a
+    translation of an affine body), but about iteration 0's centroid (x = 0)
+    I_yy = I_zz go from 2/3 to 2/3 + 2 (0.5)^2 = 7/6, 75 % of the magnitude
+    2/3 sqrt(2). Each total about its own centroid would read 2/3 twice."""
+    with pytest.raises(InvariantBroken) as info:
+        compare(_census(_derived(ROD_2)), _census(_derived(ROD_2, shift=0.5)), 1,
+                load_rtol=0.5)
+    (named,) = info.value.changes
+    assert "rotary inertia about iteration 0's centroid (0, 0, 0)" in named, named
+    assert "(change 0.75 of its magnitude 0.942809" in named, named
+
+
+def test_the_reference_point_is_the_mass_weighted_centroid() -> None:
+    """Card amendment 5: masses 3 at x = 0 and 1 at x = 4 sit about x = 1,
+    while the plain mean of the nodes is x = 2. The second mass moves to
+    4.04: about x = 1, I_yy = I_zz go 12 -> 12.2416, 2.01 % of the
+    magnitude 12 sqrt(2), refused at 1.5 %; about x = 2 the same move reads
+    1.01 % and would pass."""
+    before = [[3.0, 0.0, 0, 0, 0, 0, 0], [1.0, 4.0, 0, 0, 0, 0, 0]]
+    after = [[3.0, 0.0, 0, 0, 0, 0, 0], [1.0, 4.04, 0, 0, 0, 0, 0]]
+    with pytest.raises(InvariantBroken) as info:
+        compare(_census(_derived(before)), _census(_derived(after)), 1, load_rtol=0.015)
+    (named,) = info.value.changes
+    assert "about iteration 0's centroid (1, 0, 0)" in named, named
+    assert "(change 0.0201 of its magnitude 16.9706" in named, named
+
+
+# The closed forms about the centroid, for mass m: a box a x b x c,
+# (m (b^2 + c^2), m (a^2 + c^2), m (a^2 + b^2)) / 12; a plate a x b in z,
+# (m b^2, m a^2, m (a^2 + b^2)) / 12; the parallelogram (0, 0), (2, 0),
+# (2.5, 1), (0.5, 1), area 2, per unit areal density
+# (h^3 b / 12, b^3 h / 12 + s^2 b h^3 / 12, their sum) = (1/6, 17/24, 7/8)
+# with base b = 2, height h = 1 and shear s = 1/2.
+
+def affine_build(shape: str, origin: tuple[float, float, float], *,
+                 dofs: Optional[list] = None):
+    """A body at ``origin`` meshed twice (coarse, then fine) with affine
+    elements, holding a consistent mass with ``derive_rotational=True``:
+
+    - ``box``: a 1 x 2 x 3 box of hexahedra, density 2 (mass 12);
+    - ``face``: the base (z = 0) of that box, quadrilaterals, areal 3 (6);
+    - ``tri``: a 1 x 2 plate of triangles, areal 3 (6);
+    - ``pgram``: the parallelogram above in parallelograms, areal 3 (6);
+    - ``trapezoid``: (0, 0), (2, 0), (1.5, 1), (0.5, 1) in quadrilaterals
+      that are not parallelograms (refused).
+    """
+    state = {"k": -1}
+    x0, y0, z0 = origin
+
+    def plane(corners: list) -> int:
+        pts = [gmsh.model.occ.addPoint(x0 + x, y0 + y, z0) for x, y in corners]
+        lines = [gmsh.model.occ.addLine(pts[i], pts[(i + 1) % 4]) for i in range(4)]
+        tag = gmsh.model.occ.addPlaneSurface([gmsh.model.occ.addCurveLoop(lines)])
+        gmsh.model.occ.synchronize()
+        return tag
+
+    def build(g: Any, field: Any) -> None:
+        state["k"] += 1
+        n = 3 if state["k"] == 0 else 5
+        if shape in ("box", "face"):
+            box = g.model.geometry.add_box(x0, y0, z0, 1, 2, 3)
+            g.model.sync()
+            g.mesh.structured.set_transfinite([(3, box)], n=n)
+            g.mesh.generation.generate(3)
+            if shape == "box":
+                g.physical.add(3, [box], name="body")
+                g.masses.volume("body", density=2.0, reduction="consistent",
+                                derive_rotational=True, dofs=dofs, name="M")
+                return
+            g.physical.add(2, [_face(box, 2, z0)], name="body")
+        elif shape == "tri":
+            tag = plane([(0, 0), (1, 0), (1, 2), (0, 2)])
+            gmsh.model.mesh.setSize(gmsh.model.getEntities(0), 0.5 if state["k"] == 0 else 0.2)
+            g.mesh.generation.generate(2)
+            g.physical.add(2, [tag], name="body")
+        else:
+            corners = {"pgram": [(0, 0), (2, 0), (2.5, 1), (0.5, 1)],
+                       "trapezoid": [(0, 0), (2, 0), (1.5, 1), (0.5, 1)]}[shape]
+            tag = plane(corners)
+            for _, curve in gmsh.model.getBoundary([(2, tag)], oriented=False):
+                gmsh.model.mesh.setTransfiniteCurve(abs(curve), n)
+            gmsh.model.mesh.setTransfiniteSurface(tag)
+            gmsh.model.mesh.setRecombine(2, tag)
+            g.mesh.generation.generate(2)
+            g.physical.add(2, [tag], name="body")
+        g.masses.surface("body", areal_density=3.0, reduction="consistent",
+                         derive_rotational=True, dofs=dofs, name="M")
+
+    return build
+
+
+AFFINE = {
+    "box": ("volume", (0.5, 1.0, 1.5), (13.0, 10.0, 5.0)),
+    "face": ("surface", (0.5, 1.0, 0.0), (2.0, 0.5, 2.5)),
+    "tri": ("surface", (0.5, 1.0, 0.0), (2.0, 0.5, 2.5)),
+    "pgram": ("surface", (1.25, 0.5, 0.0), (0.5, 2.125, 2.625)),
+}
+
+
+@pytest.mark.parametrize("origin", [(0.0, 0.0, 0.0), FAR])
+@pytest.mark.parametrize("shape", sorted(AFFINE))
+def test_a_derived_inertia_on_affine_elements_is_its_closed_form_at_any_origin(
+        tmp_path, taken, shape, origin) -> None:
+    """Card amendment 5: on simplices and parallelograms the total about
+    iteration 0's centroid is the body's closed form on both meshes, per
+    axis (each arm its own), at the origin and far from it, and passes a
+    refinement at load_rtol 1e-9."""
+    from apeGmsh.adapt._invariants import _centroid, _inertia_about
+
+    kind, centre, inertia = AFFINE[shape]
+    drive(tmp_path, affine_build(shape, origin), max_iter=2, load_rtol=1e-9, study="mass")
+    decls = [c.declarations[_key(f"{kind}_mass", "M")] for c in taken]
+    assert len(decls) == 2 and decls[0].records < decls[1].records
+    assert _centroid(decls[0].derived) == pytest.approx(np.add(origin, centre))
+    for decl in decls:
+        assert _inertia_about(decl.derived, np.add(origin, centre)) == pytest.approx(
+            inertia, rel=1e-9)
+
+
+@pytest.mark.parametrize("dofs", [[3], [2, 3]])
+def test_a_derived_inertia_takes_the_share_of_whichever_dof_the_mass_keeps(
+        tmp_path, taken, dofs) -> None:
+    """The resolver's parallel-axis term uses the node's whole share, which
+    sits in each kept translational DOF; with ``dofs=[3]`` the x slot is 0
+    and the inertia about the centroid would read the raw corrections."""
+    from apeGmsh.adapt._invariants import _inertia_about
+
+    drive(tmp_path, affine_build("box", (0.0, 0.0, 0.0), dofs=dofs), max_iter=2,
+          load_rtol=1e-9, study="mass")
+    for c in taken:
+        decl = c.declarations[_key("volume_mass", "M")]
+        assert decl.force[0] == 0.0 and decl.force[2] == pytest.approx(12.0)
+        assert _inertia_about(decl.derived, np.array((0.5, 1.0, 1.5))) == pytest.approx(
+            (13.0, 10.0, 5.0), rel=1e-9)
+
+
+@pytest.mark.parametrize("origin", [(0.0, 0.0, 0.0), FAR])
+def test_a_derived_inertia_on_quadrilaterals_that_are_not_parallelograms_is_refused(
+        tmp_path, origin) -> None:
+    """Card amendment 5 (Fable review of 8b1a2ad5): on a non-affine element
+    the resolver's derived inertia is exact only about the global origin
+    (#3245), so the verdict would depend on where the body is. The census
+    refuses the mass by name at iteration 0, wherever the body is."""
+    with pytest.raises(AdaptRefused) as info:
+        drive(tmp_path, affine_build("trapezoid", origin), max_iter=2, study="mass")
+    assert info.value.reason == "unchecked-declaration"
+    assert ("mass 'M' (surface) derives its rotary inertia (derive_rotational=True) "
+            "on elements that are not affine (4 Quadrilateral 4 of 4)") in str(info.value)
+    assert "#3245" in str(info.value)
+
+
+def _cells(session: Any, points: list, code: int, shift: float = 0.0):
+    from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
+
+    xyz = np.asarray(points, dtype=float) + shift
+    resolver = MassResolver(np.arange(1, len(xyz) + 1), xyz)
+    return [(code, list(range(1, len(xyz) + 1)))], resolver
+
+
+_HEX = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1),
+        (0, 1, 1)]
+_TET10 = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (0.5, 0, 0), (0.5, 0.5, 0),
+          (0, 0.5, 0), (0, 0, 0.5), (0, 0.5, 0.5), (0.5, 0, 0.5)]
+
+
+@pytest.mark.parametrize("label, points, code, affine", [
+    ("tri3", [(0, 0, 0), (3, 1, 0), (0.2, 2, 0)], 2, True),
+    ("quad4 parallelogram", [(0, 0, 0), (2, 0, 0), (2.5, 1, 0), (0.5, 1, 0)], 3, True),
+    ("quad4 trapezoid", [(0, 0, 0), (2, 0, 0), (1.5, 1, 0), (0.5, 1, 0)], 3, False),
+    ("hex8 sheared parallelepiped",
+     [(x + 0.3 * z, y, z) for x, y, z in _HEX], 5, True),
+    ("hex8 top face shrunk",
+     [(x if z == 0 else 0.25 + 0.5 * x, y, z) for x, y, z in _HEX], 5, False),
+    ("tet10 straight", _TET10, 11, True),
+    ("tet10 curved edge", _TET10[:4] + [(0.5, -0.1, 0)] + _TET10[5:], 11, False),
+])
+@pytest.mark.parametrize("shift", [0.0, 1e4])
+def test_the_affine_test_takes_simplices_and_parallelograms_only(
+        session, label, points, code, affine, shift) -> None:
+    from apeGmsh.adapt._invariants import _non_affine
+
+    cells, resolver = _cells(session, points, code, shift)
+    bad = _non_affine(cells, resolver)
+    assert (not bad) == affine, (label, bad)
+
+
+def test_a_cell_of_no_known_element_counts_as_non_affine(session) -> None:
+    from apeGmsh.adapt._invariants import _non_affine
+
+    cells, resolver = _cells(session, _HEX[:5], 0)
+    assert _non_affine([(None, cells[0][1])], resolver) == {"element of no known type": 1}
+
+
+def test_a_derived_mass_whose_elements_the_census_did_not_see_is_refused(
+        session, monkeypatch) -> None:
+    """Fail closed: if the composite stops resolving a derived mass through
+    the consistent surface / volume methods, the census cannot test its
+    elements and refuses it instead of comparing it."""
+    from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
+    from apeGmsh.adapt import _invariants
+
+    monkeypatch.setattr(_invariants._CensusResolver, "resolve_volume_consistent",
+                        MassResolver.resolve_volume_consistent)
+    _two_boxes(session)
+    session.physical.add(3, [1], name="soil")
+    session.masses.volume("soil", density=2.0, reduction="consistent",
+                          derive_rotational=True, name="rho")
+    with pytest.raises(AdaptRefused) as info:
+        census(session, session.mesh.queries.get_fem_data())
+    assert info.value.reason == "unchecked-declaration"
+    assert "did not see the elements" in str(info.value)
+
+
 def test_a_mass_that_stops_deriving_its_inertia_is_refused() -> None:
     plain = dataclasses.replace(_derived(ROD_2), derived=None)
     with pytest.raises(InvariantBroken, match="rotary inertia derived .* at iteration 0, "
