@@ -636,6 +636,22 @@ def _strain_bucket_ids(
     return out
 
 
+class LadrunoLineStationSourcesMixed(UserWarning):
+    """One element reads different station sets for different components
+    (#2932, the ``.ladruno`` twin of the MPCO reader's
+    ``MPCOLineStationSourcesMixed``, #2070).
+
+    A beam whose sections answer no shear (``add_section`` over an
+    ``Elastic`` section without ``-alpha``, beside ``add("localForce")``)
+    records a section-level bucket of ``P, Mz`` only. Its ``shear_y``
+    falls to the next-ranked source, the ``localForce`` end stations,
+    while its axial force and moment read at every section. Each value is
+    right, so the read answers; the warning names, by element class, the
+    elements, the station count they read the component at, and the
+    components the section bucket does carry with its station count.
+    """
+
+
 class LadrunoReader:
     """Reads one ``.ladruno`` file into the ``ResultsReader`` protocol."""
 
@@ -1859,6 +1875,10 @@ class LadrunoReader:
         if result is None:
             return _empty_line_station_slab(component, time, t_idx)
         values, element_index, station_coord = result
+        if np.size(t_idx):
+            self._warn_mixed_station_sources(
+                on_e, component, element_index, index_to_fem,
+            )
         fem_index = index_to_fem(element_index)
         return LineStationSlab(
             component=component, values=values,
@@ -1867,6 +1887,90 @@ class LadrunoReader:
             local_axes_quaternion=self._line_station_quaternions(
                 stage_id, element_index,
             ),
+        )
+
+    def _warn_mixed_station_sources(
+        self, on_e: "h5py.Group", component: str, element_index: ndarray,
+        index_to_fem: Any,
+    ) -> None:
+        """One :class:`LadrunoLineStationSourcesMixed` for a line-stations
+        read whose elements took ``component`` from a lower-ranked source
+        while their section-level bucket records the component's siblings.
+
+        A section-level bucket (``LEVELS==2``) that records components of
+        ``component``'s family (section forces, or section deformations)
+        but not ``component`` itself leaves its elements to
+        ``localForce``/``basicForce``. Those in ``element_index`` (the
+        file's tags the read returns) are grouped by ``(class, components,
+        section station count)``; an element some other section bucket
+        serves ``component`` for read at its sections and is not mixed.
+        An unparseable bucket is passed over: the slab read already named
+        it.
+        """
+        force = set(_eio._SECTION_FORCE_TO_CANONICAL.values())
+        deform = set(_eio._SECTION_DEFORM_TO_CANONICAL.values())
+        family = (force if component in force
+                  else deform if component in deform else None)
+        if family is None or element_index.size == 0:
+            return
+        served: set[int] = set()
+        # id -> (class, components, section station count)
+        without: dict[int, tuple[str, tuple[str, ...], int]] = {}
+        for token in on_e:
+            for key in on_e[token]:
+                bucket = on_e[token][key]
+                try:
+                    blocks = _eio.parse_blocks(bucket)
+                except (KeyError, ValueError):
+                    continue
+                comps: list[str] = []
+                gauss: set[int] = set()
+                for b in blocks:
+                    if b.level != 2:
+                        continue
+                    for name in b.comp_names:
+                        canon = _eio.section_canonical(name)
+                        if canon in family:
+                            gauss.add(b.gauss_id)
+                            if canon not in comps:
+                                comps.append(canon)
+                if not comps or "ID" not in bucket:
+                    continue
+                ids = np.asarray(bucket["ID"][...], dtype=np.int64).ravel()
+                if component in comps:
+                    served.update(int(e) for e in ids)
+                    continue
+                entry = (_eio._class_name(key) or "<unparsed>",
+                         tuple(comps), len(gauss))
+                without.update((int(e), entry) for e in ids)
+        tags, counts = np.unique(element_index, return_counts=True)
+        mixed: dict[tuple[str, tuple[str, ...], int],
+                    tuple[set[int], list[int]]] = {}
+        for tag, n in zip(tags.tolist(), counts.tolist()):
+            if tag in without and tag not in served:
+                n_set, group = mixed.setdefault(without[tag], (set(), []))
+                n_set.add(int(n))
+                group.append(int(tag))
+        if not mixed:
+            return
+        parts = []
+        for (cls, comps_t, n_sec), (n_set, group) in sorted(mixed.items()):
+            eids = sorted(int(e) for e in index_to_fem(
+                np.array(group, dtype=np.int64)))
+            n_read = " or ".join(str(n) for n in sorted(n_set))
+            parts.append(
+                f"{cls} element(s) {eids[:10]}"
+                f"{' ...' if len(eids) > 10 else ''} read {component!r} at "
+                f"{n_read} station(s) from localForce/basicForce, but "
+                f"{list(comps_t)} at {n_sec} section station(s), whose "
+                f"section bucket records no {component!r}")
+        warnings.warn(
+            f".ladruno line-stations read of {component!r} in "
+            f"{self._path.name} mixes station sets: " + "; ".join(parts)
+            + f". Each value is right, but the element's components do not "
+            f"share stations. A section that answers {component!r} reads "
+            f"every component at the sections.",
+            LadrunoLineStationSourcesMixed, stacklevel=3,
         )
 
     def _line_station_quaternions(
