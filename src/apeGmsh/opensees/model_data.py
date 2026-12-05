@@ -753,8 +753,8 @@ class ModelData:
                         #
                         # The row's transf slot DOES move it: a transform
                         # whose group the archive lacks (a 2-D bridge
-                        # archive re-written by ModelData.write, #3244)
-                        # still holds its tag there, so a later
+                        # archive re-written by ModelData.write) still
+                        # holds its tag there, so a later
                         # oriented_elements must not reuse it and join
                         # these rows to its own vecxz.  NaN (an orientation
                         # placeholder) and string cells hold no tag.

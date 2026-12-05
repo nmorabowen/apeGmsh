@@ -427,6 +427,78 @@ def test_enrich_bridge_archive_orients_only_the_new_elements(
     assert join == expected
 
 
+@pytest.mark.parametrize("ndm, ndf, strip", [
+    (2, 3, False),  # ModelData.write drops a 2-D line's group (#3244)
+    (3, 6, False),  # a 3-D group survives the rewrite
+    (3, 6, True),   # a 3-D archive with its transforms zone removed
+])
+def test_enrich_laundered_bridge_archive_keeps_clear_of_row_transf_tags(
+    tmp_path: Path, ndm: int, ndf: int, strip: bool,
+) -> None:
+    """Bridge archive -> ``from_h5`` -> ``write`` -> ``from_h5`` ->
+    ``oriented_elements``: the bridge rows still hold transform tag 1 in
+    their transf slot even when the rewrite carries no transform group
+    for it, so the new transform must not take tag 1.  Before the fix
+    the reload counter was 0, the new transform was ``Linear_1``, and the
+    join oriented the bridge's elements 10 and 20 with the new vector
+    (review of #3237, round 2)."""
+    from apeGmsh.opensees import apeSees
+    from apeGmsh.opensees._element_capabilities import (
+        _ELEM_REGISTRY, _transf_arg_tail_index,
+    )
+
+    fem = _line_fem([10, 20, 35, 40], {"Cols": [10, 20], "Beams": [35, 40]})
+    ops = apeSees(fem)
+    ops.model(ndm=ndm, ndf=ndf)
+    if ndm == 3:
+        tr = ops.geomTransf.Linear(vecxz=(1.0, 0.0, 0.0))
+        ops.element.elasticBeamColumn(
+            pg="Cols", transf=tr, A=0.01, E=200e9, Iz=1e-4, Iy=1e-4,
+            G=80e9, J=1e-4)
+    else:
+        tr = ops.geomTransf.Linear()
+        ops.element.elasticBeamColumn(
+            pg="Cols", transf=tr, A=0.01, E=200e9, Iz=1e-4)
+    p = tmp_path / "bridge.h5"
+    ops.h5(str(p))
+
+    q = tmp_path / "rewritten.h5"
+    ModelData.from_h5(str(p)).write(str(q))
+    idx = _transf_arg_tail_index("elasticBeamColumn", ndm, _ELEM_REGISTRY)
+    assert idx is not None
+    with h5py.File(q, "r+") as f:
+        if strip:
+            del f["/opensees/transforms"]
+        rows = f["/opensees/element_meta/elasticBeamColumn"]
+        held = {int(v) for v in np.asarray(rows["args"][...])[:, idx]}
+        has_group = "transforms" in f["/opensees"]
+    assert held == {1}
+    assert has_group == (ndm == 3 and not strip)
+
+    md = ModelData.from_h5(str(q))
+    md.oriented_elements(
+        pg="Beams", ele_type="elasticBeamColumn", vecxz=(0.0, 1.0, 0.0))
+    r = tmp_path / "enriched.h5"
+    md.write(str(r))
+
+    with h5py.File(r, "r") as f:
+        rows = f["/opensees/element_meta/elasticBeamColumn"]
+        by_eid = dict(zip(
+            (int(e) for e in rows["fem_eids"][...]),
+            (int(v) for v in np.asarray(rows["args"][...])[:, idx])))
+    assert by_eid[10] == by_eid[20] == 1
+    assert by_eid[35] == by_eid[40] and by_eid[35] not in held, by_eid
+
+    with h5_reader.open(str(r)) as m:
+        join = {
+            k: tuple(np.asarray(v).tolist())
+            for k, v in m.element_local_axes_vecxz().items()}
+    expected = {35: (0.0, 1.0, 0.0), 40: (0.0, 1.0, 0.0)}
+    if ndm == 3 and not strip:
+        expected.update({10: (1.0, 0.0, 0.0), 20: (1.0, 0.0, 0.0)})
+    assert join == expected
+
+
 def test_from_h5_transform_tag_from_attr_alone_and_tagless_refuses(
     tmp_path: Path, two_pg_loader,
 ) -> None:
