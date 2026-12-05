@@ -11,11 +11,14 @@ Per iteration ``k`` the driver
 4. takes the broker and, when a size field was applied and the element count
    misses ``budget`` by more than ``budget_tol``, rebuilds **once** on a fresh
    session with ``size_field.rescaled(count)``; the rescale is reported
-   once (the field's own warning, with the measured count appended, else
-   :class:`AdaptBudgetWarning` on a second miss), never rescaled again;
-5. checks INV-2 (every constraint, displacement and load resolves to a
-   non-empty set on the same geometric entities as at ``k - 1``, and every
-   load total stays within ``load_rtol`` of iteration 0's gross magnitude)
+   once (the field's own budget warning, the same instance with the
+   measured count appended, else :class:`AdaptBudgetWarning` on a second
+   miss), never rescaled again. Whatever else the rescale warned is passed
+   on unchanged, also when the rebuild raises;
+5. checks INV-2 (every constraint, displacement, load and mass resolves to
+   a non-empty set on the same geometric entities as at ``k - 1``, and
+   every load and mass total stays within ``load_rtol`` of iteration 0's
+   gross magnitude)
    and writes the model archive ``<study>-k<k>.h5``;
 6. calls ``run(fem, k)``. An exception propagates;
 7. unless the run returned :class:`RunFailed`, calls
@@ -83,10 +86,23 @@ MAX_ITER = "max_iter"
 class AdaptBudgetWarning(UserWarning):
     """The element count still misses the budget after the one rescale.
 
-    Raised only when the rescaled field itself warned nothing: a field's
-    own budget warning (S2's ``SizeField.rescaled``) carries the measured
-    count instead, so one rescale is reported once.
+    It has the signature of S2's ``AdaptBudgetWarning`` (``message,
+    expected_count, budget``; it pickles with them), so the driver can take
+    S2's class in its place. Here ``expected_count`` is the count the
+    rebuild measured.
+
+    Warned only when the rescale gave no budget report of its own: a field's
+    budget report (S2's ``SizeField.rescaled``) carries the measured count
+    instead, so one rescale is reported once.
     """
+
+    def __init__(self, message: str, expected_count: float, budget: int) -> None:
+        super().__init__(message)
+        self.expected_count = float(expected_count)
+        self.budget = int(budget)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (type(self), (str(self), self.expected_count, self.budget))
 
 
 @dataclass(frozen=True)
@@ -439,10 +455,15 @@ def converge(
                 ratio = n / budget
                 if abs(ratio - 1.0) > budget_tol:
                     g.end()
-                    with warnings.catch_warnings(record=True) as said:
-                        warnings.simplefilter("always")
-                        field = size_field.rescaled(n)
-                    g, fem = loop.rebuild(k, field)
+                    said: list[warnings.WarningMessage] = []
+                    try:
+                        with warnings.catch_warnings(record=True) as said:
+                            warnings.simplefilter("always")
+                            field = size_field.rescaled(n)
+                        g, fem = loop.rebuild(k, field)
+                    except BaseException:
+                        _pass_on(said)  # a failed rebuild keeps the field's report
+                        raise
                     n, rescaled = _domain_count(fem), True
                     ratio = n / budget
                     _report_rescale(said, k, n, budget, budget_tol)
@@ -497,18 +518,35 @@ def converge(
     return Study(history=tuple(history), stop_reason=reason, manifest=manifest)
 
 
+def _is_budget_report(message: Warning | str) -> bool:
+    """A field's budget report: a :class:`UserWarning` carrying S2's
+    ``expected_count`` and ``budget`` (S2's ``AdaptBudgetWarning``, or this
+    module's, which has its signature)."""
+    return (isinstance(message, UserWarning)
+            and hasattr(message, "expected_count") and hasattr(message, "budget"))
+
+
+def _pass_on(said: Sequence[warnings.WarningMessage]) -> None:
+    """Re-warn recorded warnings unchanged: the same instance and category."""
+    for w in said:
+        warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
+
+
 def _report_rescale(said: Sequence[warnings.WarningMessage], k: int, n: int,
                     budget: int, budget_tol: float) -> None:
     """Report the one rescale once, after its rebuild.
 
-    ``said`` holds what ``size_field.rescaled(count)`` warned. A
-    :class:`UserWarning` there is the field's own budget report (S2's
-    ``SizeField.rescaled`` warns ``AdaptBudgetWarning`` when the
-    ``[h_min, h_max]`` clip absorbs the rescale): the measured count is
-    appended to the first one, which is re-raised in its own category, so it
-    is neither swallowed nor doubled by a second warning of the driver's.
-    Any other warning is re-raised unchanged. When the field said nothing
-    and the rebuild still misses, the driver warns :class:`AdaptBudgetWarning`.
+    ``said`` holds what ``size_field.rescaled(count)`` warned. A budget
+    report there (:func:`_is_budget_report`; S2's ``SizeField.rescaled``
+    warns ``AdaptBudgetWarning`` when the ``[h_min, h_max]`` clip absorbs
+    the rescale) is the field's own report of this rescale: the measured
+    count is appended to the first one, and that same instance is warned
+    again, so its class and its ``expected_count`` and ``budget`` reach the
+    caller, and the miss is neither swallowed nor doubled by a second
+    warning of the driver's. Every other warning, an unrelated
+    :class:`UserWarning` included, is warned again unchanged. When the
+    field gave no budget report and the rebuild still misses, the driver
+    warns :class:`AdaptBudgetWarning`.
     """
     ratio = n / budget
     missed = abs(ratio - 1.0) > budget_tol
@@ -519,13 +557,16 @@ def _report_rescale(said: Sequence[warnings.WarningMessage], k: int, n: int,
                   "rescaled again" if missed else ", within the tolerance"))
     reported = False
     for w in said:
-        if not reported and issubclass(w.category, UserWarning):
-            warnings.warn(w.category(f"{w.message} -- {outcome}"), stacklevel=3)
+        if not reported and _is_budget_report(w.message):
+            report = w.message
+            assert isinstance(report, UserWarning)
+            report.args = (f"{report} -- {outcome}",)
+            warnings.warn(report, stacklevel=3)
             reported = True
         else:
-            warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
+            _pass_on([w])
     if missed and not reported:
-        warnings.warn(AdaptBudgetWarning(outcome), stacklevel=3)
+        warnings.warn(AdaptBudgetWarning(outcome, n, budget), stacklevel=3)
 
 
 def _write_row(manifest: Path, rec: Iteration, archive: str, reason: str,

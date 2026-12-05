@@ -5,14 +5,18 @@ takes a :class:`DeclarationCensus` of the session and its broker: for every
 constraint (each ``g.constraints`` kind: interfaces, ties, ``bc`` and the
 rest), prescribed displacement and nodal load, the geometric entities it
 resolves to, the number of records it produced, and, for a load, its total
-force and moment. :func:`compare` raises :class:`InvariantBroken`, naming the
-declaration, when
+force and moment. Each mass declaration (``g.masses``) is held the same way
+as a load, its total mass and rotary inertia in place of the force and moment
+(owner ruling on masses, #3211). :func:`compare` raises
+:class:`InvariantBroken`, naming the declaration, when
 
 - a declaration resolves to no geometric entity or to no record (empty);
 - a declaration appears or disappears between two iterations;
 - its entities differ from the previous iteration's;
-- a load's total moves from iteration 0's by more than ``load_rtol`` times
-  iteration 0's gross magnitude ``sum |f_i|``.
+- a load's or a mass's total moves from iteration 0's by more than
+  ``load_rtol`` times iteration 0's gross magnitude ``sum |f_i|``. A point
+  load or a point mass on a target whose node count grows with the mesh
+  fails here: its total scales with the node count.
 
 A pair or record count may change: refining an interface surface turns 9
 pairs into 16, and that is the point of refining it. The entities are
@@ -27,8 +31,11 @@ pressure on a closed surface) is held to its own scale.
 The census covers every declaration store of a session (:data:`STORES`).
 A store INV-2 cannot check (contact, ``g.embed``, ``g.reinforce``,
 ``g.rebar``) is refused when it holds a declaration, and so is a constraint
-type the census does not know: nothing is skipped silently. Masses are
-outside INV-2.
+type the census does not know: nothing is skipped silently.
+
+The broker merges masses per node, so the census resolves each mass
+declaration on its own, through the composite's own per-def resolution, and
+refuses (``mass-census``) unless those totals add up to the broker's.
 
 Two ``build`` habits are refused before the broker exists: a
 ``g.mesh_selection`` set (it names mesh tags, which no rebuild re-resolves),
@@ -46,6 +53,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
 import gmsh
+import numpy as np
 
 from apeGmsh._kernel.defs.constraints import (
     DistributingCouplingDef,
@@ -63,7 +71,10 @@ from apeGmsh._kernel.defs.constraints import (
     TieDef,
     TiedContactDef,
 )
+from apeGmsh._kernel.defs.masses import MassDef
 from apeGmsh._kernel.records._kinds import ConstraintKind, NodalLoadSource
+from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
+from apeGmsh.core.MassesComposite import _DISPATCH as _MASS_DISPATCH
 from apeGmsh.core._helpers import resolve_to_dimtags
 from apeGmsh.core._resolution import resolve_target
 
@@ -81,7 +92,9 @@ __all__ = [
 
 #: The key of a declaration: ``(kind, pattern, name)``. ``kind`` is the
 #: constraint's kind (``"interface"``, ``"tie"``, ``"bc"``, ...), the
-#: displacement's or the load's; ``pattern`` is ``None`` for a constraint.
+#: displacement's, the load's, or ``"<kind>_mass"`` for a mass (a load kind
+#: is also called ``"point"``); ``pattern`` is ``None`` for a constraint and
+#: a mass.
 DeclKey = tuple[str, Optional[str], Optional[str]]
 
 #: Every declaration store of a session (the keys of
@@ -103,8 +116,11 @@ STORES: dict[str, tuple[str, str]] = {
     "reinforce_defs": ("reinforce", "refused"),
     "placements": ("rebar", "refused"),
     "_emit_members": ("rebar", "refused"),
-    "mass_defs": ("masses", "outside"),
+    "mass_defs": ("masses", "checked"),
 }
+
+#: The kind of a mass declaration's key, per mass def type.
+_MASS_KINDS: frozenset[str] = frozenset(f"{cls.kind}_mass" for cls in _MASS_DISPATCH)
 
 #: Per constraint def type, how its resolver names the two roles:
 #: ``(master explicit-entities field, slave field, lookup)``; a ``None``
@@ -166,9 +182,9 @@ class InvariantBroken(AdaptError):
     def __init__(self, k: int, changes: Sequence[str]) -> None:
         listed = "; ".join(changes)
         super().__init__(
-            f"INV-2 broken at iteration {k}: every constraint, displacement "
-            f"and load must resolve, on every iteration, to a non-empty set "
-            f"on the same geometric entities: {listed}")
+            f"INV-2 broken at iteration {k}: every constraint, displacement, "
+            f"load and mass must resolve, on every iteration, to a non-empty "
+            f"set on the same geometric entities: {listed}")
         self.k = k
         self.changes = tuple(changes)
 
@@ -185,9 +201,10 @@ class Declaration:
       ``("xyz", x, y, z)``, its declared point;
     - ``records``: the records it produced (informative; may change
       between iterations);
-    - ``force``, ``moment``: a load's summed nodal force and moment (zero
-      for anything else);
-    - ``gross``: the sums of the nodal force and moment magnitudes, the
+    - ``force``, ``moment``: a load's summed nodal force and moment; for a
+      mass, its summed translational mass ``(mx, my, mz)`` and rotary
+      inertia ``(Ixx, Iyy, Izz)`` (zero for anything else);
+    - ``gross``: the sums of the per-node magnitudes of those two, the
       scale ``load_rtol`` is relative to;
     - ``declared``: ``False`` for a record group of the broker that no
       declaration of the session owns.
@@ -208,8 +225,14 @@ class Declaration:
         return self.kind in NodalLoadSource.ALL
 
     @property
+    def is_mass(self) -> bool:
+        return self.kind in _MASS_KINDS
+
+    @property
     def label(self) -> str:
         """How a message names the declaration."""
+        if self.is_mass:
+            return f"mass {self.name!r} ({self.kind.removesuffix('_mass')})"
         if self.is_load:
             return f"load {self.name!r} ({self.kind}, pattern {self.pattern!r})"
         if self.pattern is not None:
@@ -223,8 +246,9 @@ class DeclarationCensus:
 
     - ``declarations``: ``(kind, pattern, name) -> Declaration`` for every
       constraint (``g.constraints``: ``constraint_defs``, ``bc``,
-      ``interface_defs``), prescribed displacement (``g.displacements``)
-      and nodal load (``g.loads``), and for any record group of the broker
+      ``interface_defs``), prescribed displacement (``g.displacements``),
+      nodal load (``g.loads``) and mass (``g.masses``), and for any record
+      group of the broker
       that no declaration owns (it holds no entity, so it fails as empty);
     - ``decoupled``: ``(source, label) -> count`` of the session's
       ``g.decouple_node`` (source ``""``) and ``g.decouple_node_set``
@@ -310,10 +334,13 @@ def _constraint_entities(g: Any, defn: Any) -> frozenset[tuple[Any, ...]]:
 
 
 def _target_entities(g: Any, defn: Any) -> frozenset[tuple[Any, ...]]:
-    """A load's, a displacement's or a ``bc``'s entities (the shared target resolver)."""
+    """A load's, a displacement's, a ``bc``'s or a mass's entities (the
+    shared target resolver)."""
     def resolve(target: Any, source: str) -> list:
         return resolve_target(g, target, source, not_found_prefix="Target", noun="load")
 
+    if isinstance(defn, MassDef):
+        return frozenset(_tagged("target", resolve(defn.target, defn.target_source)))
     if defn.kind == NodalLoadSource.POINT_CLOSEST:
         out = {("xyz",) + tuple(float(c) for c in defn.xyz_request)}
         if defn.within is not None:
@@ -347,6 +374,70 @@ def _refuse_unchecked(g: Any) -> None:
                 f"g.{composite} holds {len(held)} declaration(s) "
                 f"({', '.join(kinds)}) that INV-2 cannot prove re-resolved on "
                 f"a new mesh, so the driver refuses them rather than skip them")
+
+
+#: Relative round-off allowed between the census's per-declaration mass
+#: totals and the broker's per-node sum: the same terms, added in another
+#: order.
+_MASS_SUM_RTOL = 1e-9
+
+
+def _mass_terms(g: Any, fem: Any) -> dict[DeclKey, tuple[int, list[float]]]:
+    """Each mass declaration's records and totals, ``key -> (records, sums)``.
+
+    The broker sums the masses of every declaration per node, so a record
+    no longer names its declaration. The census resolves each declaration
+    on its own through the composite's dispatch (``core/MassesComposite``),
+    the code ``MassesComposite.resolve`` runs for it, on the broker's node
+    pool. ``sums`` is ``(mx, my, mz, Ixx, Iyy, Izz, sum |m|, sum |I|)``.
+    The per-declaration totals must add up to the broker's (refused as
+    ``mass-census`` otherwise), so the split cannot drift from the broker.
+    """
+    out: dict[DeclKey, tuple[int, list[float]]] = {}
+    mdefs = list(g.masses.mass_defs)
+    if mdefs:
+        ids = np.asarray(fem.nodes.ids, dtype=np.int64)
+        coords = np.asarray(fem.nodes.coords, dtype=np.float64)
+        resolver = MassResolver(ids, coords)
+        node_map = g.parts.build_node_map(ids, coords) if g.parts.instances else None
+        all_nodes = {int(t) for t in ids}
+    for mdef in mdefs:
+        method = _MASS_DISPATCH.get(type(mdef), {}).get(mdef.reduction)
+        if method is None:
+            raise AdaptRefused(
+                "mass-kind",
+                f"mass {mdef.name!r} is a {type(mdef).__name__} with reduction "
+                f"{mdef.reduction!r}, which the INV-2 census does not know how "
+                f"to resolve; the driver refuses it rather than skip it")
+        key: DeclKey = (f"{mdef.kind}_mass", None, mdef.name)
+        if key in out:
+            raise AdaptRefused(
+                "ambiguous-declaration",
+                f"two mass declarations share kind {mdef.kind!r} and name "
+                f"{mdef.name!r}, so INV-2 cannot tell their totals apart. "
+                f"Give each its own name=")
+        cols: list[list[float]] = [[] for _ in range(8)]
+        recs = getattr(g.masses, method)(resolver, mdef, node_map, all_nodes)
+        for rec in recs:
+            m = [float(v) for v in rec.mass]
+            for i, v in enumerate(m + [math.hypot(*m[:3]), math.hypot(*m[3:])]):
+                cols[i].append(v)
+        out[key] = (len(recs), [math.fsum(c) for c in cols])
+
+    broker = np.zeros(6)
+    gross = 0.0
+    for rec in fem.nodes.masses:
+        vec = np.asarray(rec.mass, dtype=float)
+        broker += vec
+        gross += float(np.abs(vec).sum())
+    split = [math.fsum(s[i] for _, s in out.values()) for i in range(6)]
+    if not np.allclose(split, broker, rtol=0.0, atol=_MASS_SUM_RTOL * gross):
+        raise AdaptRefused(
+            "mass-census",
+            f"the mass declarations resolved one by one total {tuple(split)}, "
+            f"but the broker's nodal masses total {tuple(broker.tolist())}: the "
+            f"census cannot attribute the broker's masses to their declarations")
+    return out
 
 
 def census(g: Any, fem: Any) -> DeclarationCensus:
@@ -393,6 +484,9 @@ def census(g: Any, fem: Any) -> DeclarationCensus:
                 f"load {ldef.name!r} is a {ldef.kind!r} declaration, not one of "
                 f"{sorted(NodalLoadSource.ALL)}: INV-2 cannot check it")
         _declare(defs, (ldef.kind, ldef.pattern, ldef.name), ldef, "load")
+    masses = _mass_terms(g, fem)
+    for mdef in g.masses.mass_defs:
+        defs[(f"{mdef.kind}_mass", None, mdef.name)] = mdef
 
     counts: Counter[DeclKey] = Counter()
     for irec in fem.elements.interfaces:
@@ -417,6 +511,9 @@ def census(g: Any, fem: Any) -> DeclarationCensus:
         for i, v in enumerate(f + m + (math.hypot(*f), math.hypot(*m))):
             cols[i].append(v)
 
+    for key, (records, _) in masses.items():
+        counts[key] += records
+
     declarations: dict[DeclKey, Declaration] = {}
     for key in set(defs) | set(counts):
         defn = defs.get(key)
@@ -426,7 +523,12 @@ def census(g: Any, fem: Any) -> DeclarationCensus:
             entities = _constraint_entities(g, defn)
         else:
             entities = _target_entities(g, defn)
-        s = [math.fsum(c) for c in terms[key]] if key in terms else [0.0] * 8
+        if key in masses:
+            s = masses[key][1]
+        elif key in terms:
+            s = [math.fsum(c) for c in terms[key]]
+        else:
+            s = [0.0] * 8
         declarations[key] = Declaration(
             kind=key[0], pattern=key[1], name=key[2], entities=entities,
             records=counts.get(key, 0), force=(s[0], s[1], s[2]),
@@ -502,10 +604,11 @@ def compare(prev: Optional[DeclarationCensus], cur: DeclarationCensus, k: int, *
         ref, at = (prev, k - 1) if base is None else (base, 0)
         for key in sorted(set(ref.declarations) & set(cur.declarations), key=repr):
             first, now = ref.declarations[key], cur.declarations[key]
-            if not now.is_load:
+            if not (now.is_load or now.is_mass):
                 continue
-            for what, a, b, gross in (("force", first.force, now.force, first.gross[0]),
-                                      ("moment", first.moment, now.moment, first.gross[1])):
+            linear, angular = ("mass", "rotary inertia") if now.is_mass else ("force", "moment")
+            for what, a, b, gross in ((linear, first.force, now.force, first.gross[0]),
+                                      (angular, first.moment, now.moment, first.gross[1])):
                 moved = _total_moved(what, a, b, gross, load_rtol, at)
                 if moved is not None:
                     changes.append(f"{now.label}: {moved}")
