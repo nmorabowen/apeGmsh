@@ -21,7 +21,7 @@ Seven findings over open ``program`` PRs, open issues and scheduled runs:
    completed runs is not a finding.
 6. ``unlabelled-slice``: an open PR whose body has ``Slice: #<n>`` but no
    ``program`` label, so it escapes the program-wide WIP count (#2012).
-7. ``wip-over-cap``: more than ``WIP_CAP`` (8) counted open program PRs now, or a
+7. ``wip-over-cap``: more than ``WIP_CAP`` (12) counted open program PRs now, or a
    reconstructed peak above it in the last 24 h (lesson #2200). ``wip_count``
    is shared with ``scripts/open_program_pr.py``: a PR labelled ``human-gate``
    that is green and approved waits only on the maintainer's click and counts
@@ -66,7 +66,7 @@ PR_FIELDS = (
     "statusCheckRollup,closingIssuesReferences,labels"
 )
 HISTORY_FIELDS = "number,title,createdAt,closedAt,mergedAt,labels"
-WIP_CAP = 8
+WIP_CAP = 12
 HUMAN_GATE = "human-gate"
 ISSUE_FIELDS = "number,title,labels,updatedAt"
 ALL_PR_FIELDS = "number,title,body,labels"

@@ -80,13 +80,26 @@ export interface ScanOptions {
   progressMs?: number;
 }
 
-/** A call on a results host: a union keyed by `call`, so each call's arguments are typed (finding 9 of the 2026-11-24 review). */
-export type ResultsRequest = { [K in ResultsCall]: { id: number; op: "results"; host: ResultsHostName; call: K; args: ResultsCalls[K]["args"] } }[ResultsCall];
+/** One results call with its arguments, before main addresses it: a union keyed by `call`. */
+export type ResultsAsk = { [K in ResultsCall]: { call: K; args: ResultsCalls[K]["args"] } }[ResultsCall];
+
+/**
+ * A call on a results host: a union keyed by `call`, so each call's arguments are typed (finding 9 of
+ * the 2026-11-24 review). `ResultsRequest<K>` is call `K`'s, as a function generic in `K` reads it.
+ */
+export type ResultsRequest<K extends ResultsCall = ResultsCall> = { [C in ResultsCall]: { id: number; op: "results"; host: ResultsHostName; call: C; args: ResultsCalls[C]["args"] } }[K];
 
 export type LoaderRequest = { id: number; op: LoaderOp; path: string } | ResultsRequest;
 
-/** A failure is the reader's message, which main hands the page unchanged (a refusal names its zone). */
-export type LoaderReply = { id: number; ok: true; value: unknown } | { id: number; ok: false; error: string };
+/** What a success answers: an op's value (`LoaderOps`) or a results call's answer (`ResultsCalls`). */
+export type LoaderValue = LoaderOps[LoaderOp] | ResultsCalls[ResultsCall]["answer"];
+
+/**
+ * The answer to one request, matched to it by id. `LoaderReply<V>` answers a request whose op or
+ * call answers `V` (`LoaderReply<LoaderOps["model"]>`, `LoaderReply<ResultsCalls["readStep"]["answer"]>`).
+ * A failure is the reader's message, which main hands the page unchanged (a refusal names its zone).
+ */
+export type LoaderReply<V extends LoaderValue = LoaderValue> = { id: number; ok: true; value: V } | { id: number; ok: false; error: string };
 
 /** A running scan's progress, sent between its chunks. */
 export interface ScanProgressEvent {
