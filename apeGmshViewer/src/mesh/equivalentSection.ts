@@ -1,7 +1,8 @@
 /**
  * Tier-3 stand-in cross-sections: a section known only by its stiffness
- * properties. A leaf module, so both the reader and the frame-extrusion state
- * can use it without an import cycle.
+ * properties. A leaf module, so both the section-profile geometry
+ * (./sectionProfile.ts) and the frame-extrusion state can use it without an
+ * import cycle (moved from reader/ in VR3-e, #3190).
  */
 
 import type { SectionProfile } from "../model/types.ts";

@@ -18,7 +18,7 @@ export { reactionComponentsOf, reactionMomentComponentsOf, REACTION_FLOOR, build
 export type { Reactions3D } from "./reactions.ts";
 export { supportedNodesOf, supportsOf, buildSupports3D } from "./supports.ts";
 export type { Supports3D } from "./supports.ts";
-export { loadsColourPalette, loadsUnitsOf, resolveTargetNodes, isNonBeamTarget, skippedBeamNotice, joinNotices, undrawnNotice, seriesNotice, collectResolvedPatterns } from "./loadsCore.ts";
+export { loadsColourPalette, loadsUnitsOf } from "./loadsCore.ts";
 export type { ResolvedUnits, LoadsUnitLabels, LoadPatternCounts, LoadPatternEntry, LoadsPeaks, LoadsSummary } from "./loadsCore.ts";
 
 // ---- Time Series Evaluation λ(t) --------------------------------------------

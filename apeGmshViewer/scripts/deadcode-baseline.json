@@ -3,7 +3,7 @@
   "counts": {
     "unreachable": 1,
     "zeroRef": 7,
-    "testOnly": 30
+    "testOnly": 27
   },
   "names": {
     "unreachable": [
@@ -27,7 +27,6 @@
       "src/reader/geometry.ts:pairGeometry",
       "src/reader/h5open.ts:openHandlesOn",
       "src/reader/h5open.ts:superblockFlags",
-      "src/reader/provenance.ts:sourceOf",
       "src/reader/read.ts:emptyDefinitions",
       "src/reader/read.ts:modelTransformVecxz",
       "src/reader/userFile.ts:readEntityValues",
@@ -41,8 +40,6 @@
       "src/state/lineDiagram.ts:getLineDiagram3DBuildCount",
       "src/state/lineDiagram.ts:resetLineDiagram3DBuildCount",
       "src/state/loads.ts:LOADS_SUMMARY_INPUTS",
-      "src/state/results.ts:SIDE_CHANNEL_DECL_FROM",
-      "src/state/results.ts:SIDE_CHANNEL_HASH_CAUSE",
       "src/state/selectors.ts:windowContentOf",
       "src/state/spanLoads.ts:BEAM_FORCE_COMPONENTS",
       "src/state/spanLoads.ts:parseEleLoadBeamUniform",
