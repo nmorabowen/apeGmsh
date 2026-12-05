@@ -3,7 +3,7 @@
   "counts": {
     "unreachable": 1,
     "zeroRef": 0,
-    "testOnly": 19,
+    "testOnly": 16,
     "testHook": 1
   },
   "names": {
@@ -25,10 +25,7 @@
       "src/renderer/nodes.ts:nodeClipZ",
       "src/renderer/selection.ts:maskBytes",
       "src/renderer/viewcube.ts:homeHeading",
-      "src/state/lineDiagram.ts:getLineDiagram3DBuildCount",
-      "src/state/lineDiagram.ts:resetLineDiagram3DBuildCount",
       "src/state/loads.ts:LOADS_SUMMARY_INPUTS",
-      "src/state/loads.ts:expandArrows",
       "src/state/selectors.ts:windowContentOf",
       "src/state/spanLoads.ts:reconstructSpanDiagramsFromState"
     ],

@@ -32,7 +32,7 @@ const H5_IN_MAIN = ["src/main/main.ts", "src/main/combinations.ts", "src/main/wo
 // and provenance, which a panel reached only through selectors.ts.
 const PANEL_REACHES_READER = [
   "h5open", "ladruno", "ladrunoChecks", "ladrunoElements", "ladrunoGauss",
-  "ladrunoInfo", "ladrunoLayers", "ladrunoLocalAxes", "ladrunoNodal", "ladrunoParticles", "ladrunoParts",
+  "ladrunoHinges", "ladrunoInfo", "ladrunoLayers", "ladrunoLineStations", "ladrunoLocalAxes", "ladrunoNodal", "ladrunoParticles", "ladrunoParts", "ladrunoProvenance", "ladrunoTypes",
   "layerVariants", "legacySimplex", "read", "results", "rf1", "userRules",
 ].map((m) => `^src/reader/${m}\.ts$`);
 
