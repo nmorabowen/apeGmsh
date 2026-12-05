@@ -20,7 +20,7 @@ import { combinationRequestOf, combinationTableOf, compareUserRequestOf, differe
 import type { Store } from "../state/store.ts";
 import type { HingeStepData } from "../state/hinges.ts";
 import type { SpringStepData } from "../state/springs.ts";
-import type { CombinationRead, CompareIn, CompareModelAnswer, CompareSlotIn, CompareUserAnswer, DifferenceRead, MeshInfo, State, UserResultRead } from "../state/types.ts";
+import type { CombinationRead, CompareIn, CompareModelAnswer, CompareSlotIn, CompareUserAnswer, DifferenceRead, Event, MeshInfo, State, UserResultRead } from "../state/types.ts";
 
 /** One step's nodal values, as the effects hold them (effects.ts `StepData`). */
 export interface StepValues {
@@ -223,35 +223,62 @@ export function combinationColours(
   return shades(lineValues, triValues, lineMap, triMap, clim, view.cmap, combinationContourKey(view));
 }
 
-/** What the feed asks for one read: `userCombinationColumn`'s request (effects.ts), without the bridge. */
-export interface CombinationFetch {
-  (req: { path: string; table: CombinationTable; name: string; quantity: { label: string; component: string }; staleness: { stale: boolean; reason: string } }): Promise<
-    { ok: true; column: CombinedColumn } | { ok: false; refusal: { reason: string; detail: string } }
-  >;
+// -- VR3-d (R4): one column feed for the combination, the user results and the difference --
+
+/** The read a feed reports while its fetch is on its way; every column read has it. */
+type Loading = { key: string; status: "loading" };
+
+/**
+ * What one column feed is: the request the state asks it for, whether the store
+ * holds that read, the read an answer is, and where the column is kept. The
+ * rule of the feed is ColumnFeed's, once.
+ */
+export interface ColumnSpec<W extends { key: string }, A, R extends { key: string }, H> {
+  /** the request the state asks for; null when it asks for none (a read still on its way then answers nothing) */
+  want(s: State): W | null;
+  /** the key of a request the state asks for while `want` cannot make it yet (the difference before the window's step is read), else null */
+  waiting(s: State): string | null;
+  /** whether the store holds the read of `key` */
+  holds(s: State, key: string): boolean;
+  /** a refusal of the request before any fetch (no loading is reported), or null */
+  refuse(want: W): R | null;
+  /** the answer as the read to report and the column to keep (null: none); a throw is the failed read */
+  answer(want: W, answer: A, read: number): { read: R; column: H | null };
+  /** what a fetch that throws, at once or later, or an answer that raises, reports */
+  failed(key: string, error: string): R;
+  /** the store event of one read */
+  event(read: R | Loading): Event;
+  /** where the column of the latest answer is kept (the viewport, the caps and the manifest read it) */
+  holder: { current: H | null };
 }
 
 /**
- * VU7b-2: the feed of the User Combination shown. It reads the combination's
- * column for the quantity picked whenever the state asks for one it does not
- * hold (selectors `combinationRequestOf`), holds the values (`held`, read by
- * the viewport and the manifest, as a results step's values stay in the
- * effects), and reports each read to the store (`combinationRead`): loading,
- * then the value's range and sign, the evaluator's refusal, or what it raised.
- * An answer for a request no longer wanted is dropped. Each check runs in a
- * microtask, so a dispatch never happens inside another's listeners.
+ * VR3-d (R4): one column feed. It fetches whenever the state asks for a read
+ * it does not hold, reports each read (loading, then the answer, or what the
+ * fetch raised: a throw at once and a rejection are the same failed read) and
+ * keeps the column of the latest answer. An answer for a request no longer
+ * wanted is dropped: another request, or none, was asked since. Each check
+ * runs in a microtask, so a dispatch never happens inside another's
+ * listeners. The fetch is the effects' (effects.ts); this module calls no
+ * bridge.
  */
-export class CombinationFeed {
-  /** the column of the latest read that answered, under its key */
-  held: CombinationColumnOf | null = null;
+export class ColumnFeed<W extends { key: string }, A, R extends { key: string }, H> {
   private seq = 0;
   private asked: string | null = null;
   private queued = false;
   private readonly store: Store;
-  private readonly fetch: CombinationFetch;
+  private readonly spec: ColumnSpec<W, A, R, H>;
+  private readonly fetch: (want: W, read: number) => Promise<A>;
 
-  constructor(store: Store, fetch: CombinationFetch) {
+  constructor(store: Store, spec: ColumnSpec<W, A, R, H>, fetch: (want: W, read: number) => Promise<A>) {
     this.store = store;
+    this.spec = spec;
     this.fetch = fetch;
+  }
+
+  /** the column of the latest read that answered, under its key */
+  get held(): H | null {
+    return this.spec.holder.current;
   }
 
   /** Follow the store; returns the unsubscribe. */
@@ -270,38 +297,96 @@ export class CombinationFeed {
     });
   }
 
-  /** Start the read the state asks for, if it is not running or answered; exposed for the tests. */
+  /** Start the read the state asks for, if it is not running or answered; exposed for the tests, which await it. */
   check(): Promise<void> | null {
     const s = this.store.get();
-    const want = combinationRequestOf(s);
+    const want = this.spec.want(s);
     if (want === null) {
-      // Nothing is asked for: a read still on its way answers nothing.
+      // A request the state asks for but cannot make yet keeps the read of its key, on its way or held;
+      // anything else (another key, or nothing asked) drops it: a read still on its way answers nothing.
+      if (this.asked !== null && this.spec.waiting(s) === this.asked) return null;
       if (this.asked !== null) this.seq++;
       this.asked = null;
       return null;
     }
-    if (this.asked === want.key && s.combination?.key === want.key) return null;
-    const table = combinationTableOf(s);
-    if (table === null) throw new Error(`combination feed: ${want.name} is asked for, and the state holds no combination table`);
+    if (this.asked === want.key && this.spec.holds(s, want.key)) return null;
     const mine = ++this.seq;
     this.asked = want.key;
-    this.store.dispatch({ type: "combinationRead", read: { key: want.key, status: "loading" } });
-    const answered = (read: CombinationRead, column: CombinedColumn | null) => {
+    const report = (read: R | Loading, column: H | null = null) => {
       if (mine !== this.seq) return;
-      if (column) this.held = { key: want.key, column };
-      this.store.dispatch({ type: "combinationRead", read });
+      if (column !== null) this.spec.holder.current = column;
+      this.store.dispatch(this.spec.event(read));
     };
-    return this.fetch({ path: want.path, table, name: want.name, quantity: want.quantity, staleness: want.staleness }).then(
-      (r) => {
-        if (!r.ok) return answered({ key: want.key, status: "refused", reason: r.refusal.reason, detail: r.refusal.detail }, null);
-        const c = r.column;
-        answered({ key: want.key, status: "ready", label: c.label, range: c.range, nodes: c.ids.length, signed: c.signed }, c);
-      },
-      // What the evaluator raised (a case that repeats a node id raises in Python too) is stated, never a blank view.
-      (err: unknown) => answered({ key: want.key, status: "failed", error: err instanceof Error ? err.message : String(err) }, null),
-    );
+    const refused = this.spec.refuse(want);
+    if (refused !== null) {
+      report(refused);
+      return null;
+    }
+    report({ key: want.key, status: "loading" });
+    // Through a promise, so a fetch that throws at once (a bridge with no door) is the failed read too, never an escape.
+    return Promise.resolve()
+      .then(() => this.fetch(want, mine))
+      .then((a) => {
+        const r = this.spec.answer(want, a, mine);
+        report(r.read, r.column);
+      })
+      // What the fetch or the answer raised (a case that repeats a node id raises in Python too), or a read the
+      // store refused to take (a refusal reason it does not know), is stated, never a blank view or a stuck `loading`.
+      .catch((err: unknown) => report(this.spec.failed(want.key, err instanceof Error ? err.message : String(err))));
   }
 }
+
+/** A ColumnFeed of one kind: `new Feed(store, fetch)`, a spec of its own per feed, the fetch called with the request alone. */
+function columnFeedOf<W extends { key: string }, A, R extends { key: string }, H, F>(spec: () => ColumnSpec<W, A, R, H>, call: (fetch: F) => (want: W) => Promise<A>) {
+  return class extends ColumnFeed<W, A, R, H> {
+    constructor(store: Store, fetch: F) {
+      super(store, spec(), call(fetch));
+    }
+  };
+}
+
+/** What the feed asks for one read: `userCombinationColumn`'s request (effects.ts), without the bridge. */
+export interface CombinationFetch {
+  (req: { path: string; table: CombinationTable; name: string; quantity: { label: string; component: string }; staleness: { stale: boolean; reason: string } }): Promise<
+    { ok: true; column: CombinedColumn } | { ok: false; refusal: { reason: string; detail: string } }
+  >;
+}
+
+type CombinationWant = NonNullable<ReturnType<typeof combinationRequestOf>> & { table: CombinationTable };
+
+/**
+ * VU7b-2: the feed of the User Combination shown (a ColumnFeed). It reads the
+ * combination's column for the quantity picked whenever the state asks for one
+ * it does not hold (selectors `combinationRequestOf`), holds the values
+ * (`held`, read by the viewport and the manifest, as a results step's values
+ * stay in the effects), and reports each read (`combinationRead`): loading,
+ * then the value's range and sign, the evaluator's refusal, or what it raised.
+ */
+export const CombinationFeed = columnFeedOf(
+  (): ColumnSpec<CombinationWant, Awaited<ReturnType<CombinationFetch>>, CombinationRead, CombinationColumnOf> => ({
+    want(s) {
+      const want = combinationRequestOf(s);
+      if (want === null) return null;
+      const table = combinationTableOf(s);
+      if (table === null) throw new Error(`combination feed: ${want.name} is asked for, and the state holds no combination table`);
+      return { ...want, table };
+    },
+    waiting: () => null,
+    holds: (s, key) => s.combination?.key === key,
+    refuse: () => null,
+    answer({ key }, r) {
+      if (!r.ok) return { read: { key, status: "refused", reason: r.refusal.reason, detail: r.refusal.detail }, column: null };
+      const c = r.column;
+      return { read: { key, status: "ready", label: c.label, range: c.range, nodes: c.ids.length, signed: c.signed }, column: { key, column: c } };
+    },
+    failed: (key, error) => ({ key, status: "failed", error }),
+    event: (read) => ({ type: "combinationRead", read }),
+    // One holder per feed: `held` is the feed's own.
+    holder: { current: null },
+  }),
+  (fetch: CombinationFetch) => (w) => fetch({ path: w.path, table: w.table, name: w.name, quantity: w.quantity, staleness: w.staleness }),
+);
+export type CombinationFeed = InstanceType<typeof CombinationFeed>;
 
 // -- VU16: a state-free user result's nodal value (ADR 0130 D7) --------------------
 
@@ -362,72 +447,27 @@ export interface UserResultFetch {
 }
 
 /**
- * VU16: the feed of the user result picked. It reads the column whenever the
- * state asks for one it does not hold (selectors `userResultRequestOf`), keeps
- * the values in `userResultHeld`, and reports each read to the store
- * (`userResultRead`): loading, then the column's range, main's refusal (a
- * stale entry is refused there with A6's reason), or what the read raised. An
- * answer for a request no longer wanted is dropped. Each check runs in a
- * microtask, so a dispatch never happens inside another's listeners.
+ * VU16: the feed of the user result picked (a ColumnFeed). It reads the column
+ * whenever the state asks for one it does not hold (selectors
+ * `userResultRequestOf`), keeps the values in `userResultHeld`, and reports
+ * each read (`userResultRead`): loading, then the column's range, main's
+ * refusal (a stale entry is refused there with A6's reason), or what the read
+ * raised (a broken door, a malformed answer).
  */
-export class UserResultFeed {
-  private seq = 0;
-  private asked: string | null = null;
-  private queued = false;
-  private readonly store: Store;
-  private readonly fetch: UserResultFetch;
-
-  constructor(store: Store, fetch: UserResultFetch) {
-    this.store = store;
-    this.fetch = fetch;
-  }
-
-  /** Follow the store; returns the unsubscribe. */
-  start(): () => void {
-    const off = this.store.subscribe(() => this.schedule());
-    this.schedule();
-    return off;
-  }
-
-  private schedule(): void {
-    if (this.queued) return;
-    this.queued = true;
-    queueMicrotask(() => {
-      this.queued = false;
-      this.check();
-    });
-  }
-
-  /** Start the read the state asks for, if it is not running or answered; exposed for the tests. */
-  check(): Promise<void> | null {
-    const s = this.store.get();
-    const want = userResultRequestOf(s);
-    if (want === null) {
-      // Nothing is asked for: a read still on its way answers nothing.
-      if (this.asked !== null) this.seq++;
-      this.asked = null;
-      return null;
-    }
-    if (this.asked === want.key && s.userResult?.key === want.key) return null;
-    const mine = ++this.seq;
-    this.asked = want.key;
-    this.store.dispatch({ type: "userResultRead", read: { key: want.key, status: "loading" } });
-    const answered = (read: UserResultRead, column: { ids: Float64Array; values: Float64Array } | null) => {
-      if (mine !== this.seq) return;
-      if (column) userResultHeld.current = { key: want.key, read: mine, ...column };
-      this.store.dispatch({ type: "userResultRead", read });
-    };
-    // Through a promise, so a fetch that throws at once (a bridge with no door) is stated as a failed read too.
-    return Promise.resolve()
-      .then(() => this.fetch({ path: want.path, name: want.name, component: want.component }))
-      .then((r) => {
-        const a = userColumnAnswer("user:readResult", want.key, mine, r);
-        answered(a.read, a.column);
-      })
-      // What the read raised (a broken door, a malformed answer) is stated, never a blank view.
-      .catch((err: unknown) => answered({ key: want.key, status: "failed", error: err instanceof Error ? err.message : String(err) }, null));
-  }
-}
+export const UserResultFeed = columnFeedOf(
+  (): ColumnSpec<NonNullable<ReturnType<typeof userResultRequestOf>>, UserColumnRead, UserResultRead, UserResultColumnOf> => ({
+    want: userResultRequestOf,
+    waiting: () => null,
+    holds: (s, key) => s.userResult?.key === key,
+    refuse: () => null,
+    answer: ({ key }, r, read) => userColumnAnswer("user:readResult", key, read, r),
+    failed: (key, error) => ({ key, status: "failed", error }),
+    event: (read) => ({ type: "userResultRead", read }),
+    holder: userResultHeld,
+  }),
+  (fetch: UserResultFetch) => (w) => fetch({ path: w.path, name: w.name, component: w.component }),
+);
+export type UserResultFeed = InstanceType<typeof UserResultFeed>;
 
 /**
  * A user-result column door's answer as a read under `key` and the feed's
@@ -435,7 +475,7 @@ export class UserResultFeed {
  * Ids and values that are not two f64 columns of one length raise, so the
  * caller states a failed read, never a blank view.
  */
-function userColumnAnswer(door: string, key: string, mine: number, r: UserColumnRead): { read: UserResultRead; column: { ids: Float64Array; values: Float64Array } | null } {
+function userColumnAnswer(door: string, key: string, mine: number, r: UserColumnRead): { read: UserResultRead; column: UserResultColumnOf | null } {
   if (!r.ok) return { read: { key, status: "refused", reason: r.reason, detail: r.detail }, column: null };
   const { ids, values } = r.value;
   if (!(ids instanceof Float64Array) || !(values instanceof Float64Array) || ids.length !== values.length) {
@@ -448,7 +488,7 @@ function userColumnAnswer(door: string, key: string, mine: number, r: UserColumn
     if (v < min) min = v;
     if (v > max) max = v;
   }
-  return { read: { key, status: "ready", read: mine, range: finite ? { min, max } : null, nodes: ids.length, finite }, column: { ids, values } };
+  return { read: { key, status: "ready", read: mine, range: finite ? { min, max } : null, nodes: ids.length, finite }, column: { key, read: mine, ids, values } };
 }
 
 // -- VU10: the difference of two variants (ADR 0132 D9.5) ---------------------------
@@ -532,13 +572,12 @@ export class VariantRunner {
   private compareAsked: string | null = null;
   /** the compare row main holds for this page, and its stages' node ids */
   private slot: { index: number; label: string; nodeIds: Record<string, Float64Array> } | null = null;
-  private seq = 0;
-  private asked: string | null = null;
   /** VU19: the open compare slot whose model and user file this runner asked main for */
   private slotRead: string | null = null;
-  /** VU19: the compare user result read, as `seq` and `asked` for the difference */
-  private shownSeq = 0;
-  private shownAsked: string | null = null;
+  /** VU10: the difference shown, a ColumnFeed (VR3-d) */
+  private readonly difference: ColumnFeed<DifferenceWant, Awaited<ReturnType<VariantDoor["readCompareStep"]>>, DifferenceRead, DifferenceColumnOf>;
+  /** VU19: the compare user result shown, a ColumnFeed (VR3-d) */
+  private readonly shown: ColumnFeed<CompareUserWant, Awaited<ReturnType<VariantDoor["compareUserReadResult"]>>, UserResultRead, UserResultColumnOf>;
 
   constructor(store: Store, blobs: BlobStore, door: VariantDoor, windowStep: () => StepValues | null) {
     // Fail closed: a door without the compare doors is a broken build, never a compare set with no user file.
@@ -548,6 +587,8 @@ export class VariantRunner {
     this.blobs = blobs;
     this.door = door;
     this.windowStep = windowStep;
+    this.difference = new ColumnFeed(store, this.differenceSpec(), (w, read) => door.readCompareStep({ stage: w.stageId, step: w.step, seq: read }));
+    this.shown = new ColumnFeed(store, COMPARE_USER, (w) => door.compareUserReadResult({ name: w.name, component: w.component }));
   }
 
   /** Follow the store; returns the unsubscribe. */
@@ -602,9 +643,9 @@ export class VariantRunner {
       running.push(this.door.compareClose().then(() => undefined));
     }
     running.push(...this.compareReads(s));
-    const d = this.difference(s);
+    const d = this.difference.check();
     if (d) running.push(d);
-    const u = this.compareUserResult(s);
+    const u = this.shown.check();
     if (u) running.push(u);
     return running;
   }
@@ -652,91 +693,94 @@ export class VariantRunner {
   }
 
   /**
-   * VU19: the compare user result shown, read through `compare:userReadResult`
-   * whenever the state asks for one it does not hold (selectors
-   * `compareUserRequestOf`), kept in `userResultHeld` under its own key (the
-   * viewport draws it as any user result, by node id on the window's mesh,
-   * which the selector has checked is the compare set's mesh too), and reported
-   * (`compareUserResultRead`). An answer for a request no longer wanted, or one
-   * main read from another slot, answers nothing of it.
+   * VU10: the difference the state asks for (selectors `differencePlanOf`), at
+   * the window's own step (the one the effects read for the phase shown) and
+   * the compare slot's stage: none until both are here, so an answer still on
+   * its way for another step is dropped. Main's compare step is subtracted from
+   * the window's by node id (state/contour.ts `differenceColumn`), held in
+   * `differenceHeld` and reported (`differenceRead`); what cannot be
+   * subtracted is a refusal with the reason.
    */
-  private compareUserResult(s: State): Promise<void> | null {
-    const want = compareUserRequestOf(s);
-    if (want === null) {
-      if (this.shownAsked !== null) this.shownSeq++;
-      this.shownAsked = null;
-      return null;
-    }
-    if (this.shownAsked === want.key && s.variants.shownRead?.key === want.key) return null;
-    const c = s.variants.compare as Extract<NonNullable<State["variants"]["compare"]>, { status: "open" }>;
-    const mine = ++this.shownSeq;
-    this.shownAsked = want.key;
-    this.store.dispatch({ type: "compareUserResultRead", read: { key: want.key, status: "loading" } });
-    const answered = (read: UserResultRead, column: { ids: Float64Array; values: Float64Array } | null) => {
-      if (mine !== this.shownSeq) return;
-      if (column) userResultHeld.current = { key: want.key, read: mine, ...column };
-      this.store.dispatch({ type: "compareUserResultRead", read });
-    };
-    return Promise.resolve()
-      .then(() => this.door.compareUserReadResult({ name: want.name, component: want.component }))
-      .then((a) => {
-        if (a.slot === null || a.slot.index !== c.index || a.slot.label !== c.label) {
-          const detail = a.slot === null ? (a.read.ok ? "main holds no compare set" : a.read.detail) : `main read the compare variant ${JSON.stringify(a.slot.label)}, not ${JSON.stringify(c.label)}`;
-          return answered({ key: want.key, status: "refused", reason: "refused", detail }, null);
-        }
-        const r = userColumnAnswer("compare:userReadResult", want.key, mine, a.read);
-        answered(r.read, r.column);
-      })
-      .catch((err: unknown) => answered({ key: want.key, status: "failed", error: err instanceof Error ? err.message : String(err) }, null));
-  }
-
-  private difference(s: ReturnType<Store["get"]>): Promise<void> | null {
-    const plan = differencePlanOf(s);
-    if (plan === null || !plan.ok) {
-      if (this.asked !== null) this.seq++;
-      this.asked = null;
-      return null;
-    }
-    if (this.asked === plan.key && s.variants.read?.key === plan.key) return null;
-    const at = s.phase.at;
-    const step = this.windowStep();
-    // The window's own step first: it is the one the effects read for the phase shown.
-    if (at?.kind !== "results" || !step || step.stage !== at.stage || step.step !== at.step || !(step.nodal[plan.dataset] instanceof Float64Array)) return null;
-    const slot = this.slot;
-    if (!slot || slot.index !== plan.row.index || slot.label !== plan.row.label) return null;
-    const cmpIds = slot.nodeIds[plan.stageId];
-    const mine = ++this.seq;
-    this.asked = plan.key;
-    const key = plan.key;
-    const answered = (read: DifferenceRead, column: DifferenceColumnOf | null) => {
-      if (mine !== this.seq) return;
-      if (column) differenceHeld.current = column;
-      this.store.dispatch({ type: "differenceRead", read });
-    };
-    if (!(cmpIds instanceof Float64Array)) {
-      answered({ key, status: "refused", reason: `main sent no node ids of stage ${plan.stageId} of the compare set` }, null);
-      return null;
-    }
-    this.store.dispatch({ type: "differenceRead", read: { key, status: "loading" } });
-    const winIds = this.blobs.get(plan.nodeIds);
-    if (!(winIds instanceof Float64Array)) throw new TypeError(`difference: ${plan.nodeIds.id} is not f64`);
-    const winValues = step.nodal[plan.dataset]!;
-    return this.door.readCompareStep({ stage: plan.stageId, step: plan.step, seq: mine }).then(
-      (r) => {
-        if (!r.ok) return answered({ key, status: "refused", reason: `the compare variant's step could not be read: ${r.error}` }, null);
-        const values = r.nodal[plan.dataset];
-        if (!(values instanceof Float64Array)) return answered({ key, status: "refused", reason: `the compare variant's step holds no ${plan.dataset}` }, null);
-        try {
-          const col = differenceColumn(winIds, winValues, cmpIds, values);
-          answered({ key, status: "ready", range: col.range, nodes: col.ids.length, missing: col.missing }, { key, ids: col.ids, values: col.values });
-        } catch (err) {
-          answered({ key, status: "refused", reason: err instanceof Error ? err.message : String(err) }, null);
-        }
+  private differenceSpec(): ColumnSpec<DifferenceWant, Awaited<ReturnType<VariantDoor["readCompareStep"]>>, DifferenceRead, DifferenceColumnOf> {
+    return {
+      want: (s) => {
+        const plan = differencePlanOf(s);
+        if (plan === null || !plan.ok) return null;
+        const at = s.phase.at;
+        const step = this.windowStep();
+        if (at?.kind !== "results" || !step || step.stage !== at.stage || step.step !== at.step || !(step.nodal[plan.dataset] instanceof Float64Array)) return null;
+        const slot = this.slot;
+        if (!slot || slot.index !== plan.row.index || slot.label !== plan.row.label) return null;
+        const winIds = this.blobs.get(plan.nodeIds);
+        if (!(winIds instanceof Float64Array)) throw new TypeError(`difference: ${plan.nodeIds.id} is not f64`);
+        return { key: plan.key, stageId: plan.stageId, step: plan.step, dataset: plan.dataset, winIds, winValues: step.nodal[plan.dataset]!, cmpIds: slot.nodeIds[plan.stageId] };
       },
-      (err: unknown) => answered({ key, status: "refused", reason: err instanceof Error ? err.message : String(err) }, null),
-    );
+      // The plan stands but the window's step is being read again (a card turned on re-fetches it): the read of its key is kept.
+      waiting: (s) => {
+        const plan = differencePlanOf(s);
+        return plan?.ok ? plan.key : null;
+      },
+      holds: (s, key) => s.variants.read?.key === key,
+      refuse: (w) => (w.cmpIds instanceof Float64Array ? null : { key: w.key, status: "refused", reason: `main sent no node ids of stage ${w.stageId} of the compare set` }),
+      answer: (w, r) => {
+        if (!r.ok) return { read: { key: w.key, status: "refused", reason: `the compare variant's step could not be read: ${r.error}` }, column: null };
+        const values = r.nodal[w.dataset];
+        if (!(values instanceof Float64Array)) return { read: { key: w.key, status: "refused", reason: `the compare variant's step holds no ${w.dataset}` }, column: null };
+        // A difference that cannot be taken raises; the feed states it as a refusal with the reason.
+        const col = differenceColumn(w.winIds, w.winValues, w.cmpIds!, values);
+        return { read: { key: w.key, status: "ready", range: col.range, nodes: col.ids.length, missing: col.missing }, column: { key: w.key, ids: col.ids, values: col.values } };
+      },
+      failed: (key, reason) => ({ key, status: "refused", reason }),
+      event: (read) => ({ type: "differenceRead", read }),
+      holder: differenceHeld,
+    };
   }
 }
+
+/** The difference asked for: its key, the compare step to read, and the window's ids and values it is subtracted from. */
+interface DifferenceWant {
+  key: string;
+  stageId: string;
+  step: number;
+  dataset: string;
+  winIds: Float64Array;
+  winValues: Float64Array;
+  /** the compare slot's node ids of the stage; absent is refused before any read */
+  cmpIds: Float64Array | undefined;
+}
+
+/** The compare user result asked for, and the slot open when it was asked: an answer main read from another slot is refused. */
+type CompareUserWant = NonNullable<ReturnType<typeof compareUserRequestOf>> & { slot: CompareSlotIn };
+
+/**
+ * VU19: the compare user result shown, read through `compare:userReadResult`
+ * whenever the state asks for one it does not hold (selectors
+ * `compareUserRequestOf`), kept in `userResultHeld` under its own key (the
+ * viewport draws it as any user result, by node id on the window's mesh,
+ * which the selector has checked is the compare set's mesh too), and reported
+ * (`compareUserResultRead`). One main read from another slot is refused.
+ */
+const COMPARE_USER: ColumnSpec<CompareUserWant, Awaited<ReturnType<VariantDoor["compareUserReadResult"]>>, UserResultRead, UserResultColumnOf> = {
+  want(s) {
+    const want = compareUserRequestOf(s);
+    if (want === null) return null;
+    const c = s.variants.compare as Extract<NonNullable<State["variants"]["compare"]>, { status: "open" }>;
+    return { ...want, slot: { index: c.index, label: c.label } };
+  },
+  waiting: () => null,
+  holds: (s, key) => s.variants.shownRead?.key === key,
+  refuse: () => null,
+  answer({ key, slot }, a, read) {
+    if (a.slot === null || a.slot.index !== slot.index || a.slot.label !== slot.label) {
+      const detail = a.slot === null ? (a.read.ok ? "main holds no compare set" : a.read.detail) : `main read the compare variant ${JSON.stringify(a.slot.label)}, not ${JSON.stringify(slot.label)}`;
+      return { read: { key, status: "refused", reason: "refused", detail }, column: null };
+    }
+    return userColumnAnswer("compare:userReadResult", key, read, a.read);
+  },
+  failed: (key, error) => ({ key, status: "failed", error }),
+  event: (read) => ({ type: "compareUserResultRead", read }),
+  holder: userResultHeld,
+};
 
 let joinMemo:{ key: string; at: Map<number, { group: number; row: number }> } | null = null;
 
