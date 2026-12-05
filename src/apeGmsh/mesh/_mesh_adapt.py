@@ -800,8 +800,8 @@ class _Adapt:
                 f"anisotropic (\"TT\") field (field "
                 f"{self._mesh._background_field_tag}). Another field can "
                 f"neither join it (a Min keeps only the smallest size and "
-                f"drops the anisotropy) nor replace it; v1 applies one "
-                f"field per session after a tensor field."
+                f"drops the anisotropy) nor replace it; v1 allows no "
+                f"further apply once a tensor field is the background."
             )
         if anisotropic:
             if recipe._region_field_tags or recipe._folded_external_tags:
