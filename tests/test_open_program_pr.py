@@ -95,7 +95,7 @@ def _open(gh, body, *extra, git=None):
                    git=git or fake_git())
 
 
-def test_seven_counted_opens(body):
+def test_one_below_the_cap_opens(body):
     gh = FakeGh([_pr(n) for n in range(op.WIP_CAP - 1)])
     assert _open(gh, body) == 0
     cmd = gh.created[0]
@@ -104,13 +104,14 @@ def test_seven_counted_opens(body):
 
 
 def test_cap_counted_refuses(body, capsys):
+    assert op.WIP_CAP is pp.WIP_CAP == 12  # maintainer ruling 2026-12-05; one constant
     gh = FakeGh([_pr(n) for n in range(op.WIP_CAP)])
     assert _open(gh, body) == 1
     assert gh.created == []
     assert "WIP is full" in capsys.readouterr().err
 
 
-def test_eight_open_one_gated_approved_green_opens(body):
+def test_one_below_the_cap_plus_one_gated_approved_green_opens(body):
     gh = FakeGh([_pr(n) for n in range(op.WIP_CAP - 1)] + [_pr(99, gate=True, green=True, approved=True)])
     assert _open(gh, body) == 0
 
