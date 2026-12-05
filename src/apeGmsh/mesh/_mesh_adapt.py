@@ -64,6 +64,7 @@ __all__ = [
     "MeshAdaptError",
     "MeshQualityError",
     "AdaptBudgetWarning",
+    "BUDGET_TOLERANCE",
     "DEFAULT_QUALITY_FLOOR",
 ]
 
@@ -88,6 +89,11 @@ DEFAULT_QUALITY_FLOOR = 0.1
 #: It is not a point-coincidence tolerance (no absolute length).
 _STRAIGHT_REL = 1e-12
 
+#: The budget gate of ADR 0136 S2: an element count within ±20 % of the
+#: budget meets it.  :class:`AdaptBudgetWarning` fires only when the
+#: expected count misses the budget by more than this fraction.
+BUDGET_TOLERANCE = 0.20
+
 #: Bisection on ``log η_target``: relative count tolerance and step cap.
 _BUDGET_RTOL = 1e-6
 _BUDGET_MAX_ITER = 200
@@ -98,6 +104,16 @@ _TENSOR_LIST_TYPES = {"TT": 2}
 
 #: gmsh's BAMG 2-D algorithm number (``Mesh.Algorithm``).
 _BAMG = 7
+
+#: gmsh size sources besides the background field.  Each takes part in
+#: the minimum gmsh meshes to, so each can cap the adapted field and miss
+#: the budget with no report (Fable delta review of a8397c25, finding 1).
+#: :meth:`_Adapt.apply` switches them off for the adapted mesh.
+_OTHER_SIZE_SOURCES = (
+    "Mesh.MeshSizeFromPoints",
+    "Mesh.MeshSizeFromCurvature",
+    "Mesh.MeshSizeExtendFromBoundary",
+)
 
 
 class MeshAdaptError(RuntimeError):
@@ -115,12 +131,32 @@ class MeshQualityError(MeshAdaptError):
 
 
 class AdaptBudgetWarning(UserWarning):
-    """The element budget is outside what the size bounds can reach.
+    """The expected element count misses the budget by more than
+    :data:`BUDGET_TOLERANCE`, because a size bound saturates.
 
-    The field is still returned, clipped at the bound it hit; its
-    ``predicted_count`` names the count that bound gives, so a driver
-    can report the floor instead of missing the budget silently.
+    The field is still returned, clipped at the bound it hit, so a driver
+    reports the miss instead of making it silently.
+
+    Attributes
+    ----------
+    expected_count : float
+        The element count the field is expected to give.
+    budget : int
+        The budget it misses.
     """
+
+    def __init__(self, message: str, expected_count: float, budget: int) -> None:
+        super().__init__(message)
+        self.expected_count = float(expected_count)
+        self.budget = int(budget)
+
+    def __reduce__(self):
+        return (type(self), (str(self), self.expected_count, self.budget))
+
+
+def _misses_budget(expected: float, budget: int) -> bool:
+    """True when *expected* is outside ``budget · (1 ± BUDGET_TOLERANCE)``."""
+    return abs(expected / budget - 1.0) > BUDGET_TOLERANCE
 
 
 # =====================================================================
@@ -224,11 +260,13 @@ class SizeField:
         Warns
         -----
         AdaptBudgetWarning
-            When the ``[h_min, h_max]`` clip absorbs part of the rescale, so
-            the new field cannot reach ``budget``.  The expected count,
-            ``count · predicted_count(rescaled) / predicted_count``, is
-            named: with ``h_max`` saturated a coarsening rescale moves
-            little, and the miss is reported instead of made silently.
+            When the ``[h_min, h_max]`` clip absorbs enough of the rescale
+            that the expected count, ``count · predicted_count(rescaled) /
+            predicted_count``, misses ``budget`` by more than
+            :data:`BUDGET_TOLERANCE`.  The warning carries it as
+            ``expected_count``: with ``h_max`` saturated a coarsening
+            rescale moves little, and the miss is reported instead of
+            made silently.
         """
         if isinstance(count, bool) or not isinstance(count, (int, np.integer)):
             raise TypeError(
@@ -245,19 +283,19 @@ class SizeField:
         # The count this field measured, carried through the rescale:
         # without a clip it is exactly ``budget``.
         expected = float(count) * pred / self.predicted_count
-        if abs(expected - self.budget) > _BUDGET_RTOL * self.budget:
+        if _misses_budget(expected, self.budget):
             bound, value, side = (
                 ("h_max", self.h_max, "coarsen") if expected > self.budget
                 else ("h_min", self.h_min, "refine"))
-            warnings.warn(
+            warnings.warn(AdaptBudgetWarning(
                 f"SizeField.rescaled: the field produced {count} elements "
                 f"for budget {self.budget}, and the rescale by "
                 f"{factor:.4g} saturates at {bound} ({value}): it cannot "
                 f"{side} far enough. "
                 f"Expected count after the rescale: {expected:.0f} "
                 f"({expected / self.budget - 1.0:+.0%} of budget).",
-                AdaptBudgetWarning, stacklevel=2,
-            )
+                expected, self.budget,
+            ), stacklevel=2)
         return SizeField(
             dim=self.dim, points=self.points, simplices=self.simplices,
             sizes=sizes, element_sizes=elem,
@@ -594,8 +632,10 @@ class _Adapt:
         -----
         AdaptBudgetWarning
             When ``budget`` is outside what ``[h_min, h_max]`` and
-            ``[r_min, r_max]`` can reach; the field is clipped at that
-            bound and ``predicted_count`` reports it.
+            ``[r_min, r_max]`` can reach by more than
+            :data:`BUDGET_TOLERANCE`; the field is clipped at that bound,
+            and both ``predicted_count`` and the warning's
+            ``expected_count`` report it.
         """
         # ── arguments, before any read ───────────────────────────────
         p_ = _positive_finite("p", p)
@@ -703,23 +743,23 @@ class _Adapt:
                 f"g.mesh.adapt.size_field: grading left a neighbouring "
                 f"vertex ratio of {ratio!r} > grade {g_!r}."
             )
-        if predicted > budget * (1.0 + _BUDGET_RTOL):
-            floor = predicted
-            warnings.warn(
+        if (predicted > budget * (1.0 + _BUDGET_RTOL)
+                and _misses_budget(predicted, budget)):
+            warnings.warn(AdaptBudgetWarning(
                 f"g.mesh.adapt.size_field: budget {budget} is below the "
                 f"floor the bounds allow: the coarsest field (h_max={h_hi}, "
-                f"r_max={r_hi}, grade={g_}) predicts {floor:.0f} elements "
+                f"r_max={r_hi}, grade={g_}) predicts {predicted:.0f} elements "
                 f"(f={f_}). The field is returned at that floor.",
-                AdaptBudgetWarning, stacklevel=2,
-            )
-        elif ceiling_hit:
-            warnings.warn(
+                predicted, budget,
+            ), stacklevel=2)
+        elif ceiling_hit and _misses_budget(predicted, budget):
+            warnings.warn(AdaptBudgetWarning(
                 f"g.mesh.adapt.size_field: budget {budget} is above what the "
                 f"bounds allow: the finest field (h_min={h_lo}, r_min={r_lo}) "
                 f"predicts {predicted:.0f} elements (f={f_}). The field is "
                 f"returned at that ceiling.",
-                AdaptBudgetWarning, stacklevel=2,
-            )
+                predicted, budget,
+            ), stacklevel=2)
 
         sf = SizeField(
             dim=dim, points=src.points, simplices=src.simplices, sizes=sizes,
@@ -744,6 +784,17 @@ class _Adapt:
         never replaces it).  Every check runs before the first gmsh write,
         and a failure part-way removes what was written.
 
+        gmsh meshes to the smallest of its size sources, so a source
+        other than the background can cap the field and miss the budget
+        with no report.  ``apply`` switches those sources off for the
+        adapted mesh: ``Mesh.MeshSizeFromPoints``,
+        ``Mesh.MeshSizeFromCurvature`` and
+        ``Mesh.MeshSizeExtendFromBoundary`` are set to 0 (BRep point
+        sizes no longer count).  Turning one back on before generation
+        brings the cap back.  The global clamp
+        (``Mesh.MeshSizeMin/Max``) and ``Mesh.MeshSizeFactor`` stay the
+        user's; a value that cuts or scales the field warns.
+
         Parameters
         ----------
         field : SizeField or int
@@ -763,7 +814,14 @@ class _Adapt:
             The session already has a broker (INV-1).
         MeshAdaptError
             A model-data or unknown view, a field whose dimension is not
-            the model's, or a tensor field that cannot be honoured.
+            the model's, or a tensor field that cannot be honoured (a
+            tensor field must be the only background).
+
+        Warns
+        -----
+        UserWarning
+            The global clamp or ``Mesh.MeshSizeFactor`` cuts or scales a
+            :class:`SizeField` (before anything is written).
         """
         parent = self._mesh._parent
         from apeGmsh.core._compose_errors import (
@@ -811,6 +869,18 @@ class _Adapt:
                     "smallest size and drops the anisotropy. v1 refuses a "
                     "tensor field next to recipe region fields."
                 )
+            if self._mesh._background_field_tag is not None:
+                # A tensor field becomes the background directly (a Min
+                # would drop its anisotropy), so it would replace the
+                # tracked background, which apply never does.
+                raise MeshAdaptError(
+                    f"g.mesh.adapt.apply: an anisotropic (\"TT\") field "
+                    f"must be the only background, and this session "
+                    f"already has one (field "
+                    f"{self._mesh._background_field_tag}). It can neither "
+                    f"replace it nor join it in a Min (which drops the "
+                    f"anisotropy)."
+                )
             if gmsh.option.getNumber("Mesh.Algorithm") != _BAMG:
                 raise MeshAdaptError(
                     "g.mesh.adapt.apply: a tensor (\"TT\") field needs the "
@@ -833,7 +903,10 @@ class _Adapt:
             None if snap_min is None
             else list(gmsh.model.mesh.field.getNumbers(snap_min, "FieldsList"))
         )
+        snap_sources = {k: gmsh.option.getNumber(k) for k in _OTHER_SIZE_SOURCES}
         try:
+            for k in _OTHER_SIZE_SOURCES:
+                gmsh.option.setNumber(k, 0)
             if view_tag is None:
                 assert isinstance(field, SizeField)
                 dtype, n_el, data = field.list_data()
@@ -869,11 +942,14 @@ class _Adapt:
             recipe._min_field_tag = snap_min
             recipe._anisotropic_tags.clear()
             recipe._anisotropic_tags.update(snap_aniso)
+            for k, v in snap_sources.items():
+                gmsh.option.setNumber(k, v)
             raise
 
         self._mesh._directives.append({
             'kind': 'adapt_apply', 'view_tag': view_tag, 'field_tag': ftag,
             'anisotropic': anisotropic,
+            'size_sources_off': dict(snap_sources),
         })
         self._mesh._log(
             f"adapt.apply(view={view_tag}) -> PostView field {ftag}"
@@ -933,6 +1009,14 @@ class _Adapt:
                 f"Mesh.MeshSizeMax] = [{lo}, {hi}] cuts the field's sizes "
                 f"[{field.sizes.min()}, {field.sizes.max()}]; the clamp wins "
                 f"and the budget will miss.",
+                UserWarning, stacklevel=3,
+            )
+        factor = gmsh.option.getNumber("Mesh.MeshSizeFactor")
+        if factor != 1.0:
+            warnings.warn(
+                f"g.mesh.adapt.apply: Mesh.MeshSizeFactor = {factor} scales "
+                f"every size of the field, so the element count scales by "
+                f"about {factor ** -field.dim:.3g} and the budget will miss.",
                 UserWarning, stacklevel=3,
             )
 
