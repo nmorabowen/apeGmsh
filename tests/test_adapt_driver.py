@@ -213,13 +213,44 @@ def test_run_failed_leads_to_one_more_iteration_on_the_same_field(tmp_path) -> N
     assert [h.k for h in study.history] == [0, 1, 2]
     assert study.history[1].failed == RunFailed("no convergence at step 7")
     assert study.history[1].global_estimate is None
-    assert stop_calls == [1, 3]  # never asked on the failed iteration
+    assert stop_calls == [1, 2, 3]  # asked on the failed iteration too
     assert log[2][1] is log[1][1] is hook.fields[0]  # same field, one more try
     assert study.stop_reason == "predicate" and study.converged
     written = rows(tmp_path)
     assert written[1]["params"]["run_failed"] == "no convergence at step 7"
     assert written[1]["params"]["stop"] == "continue"
     assert "error" not in written[1]["params"]
+
+
+def test_the_predicate_sees_a_failed_run_and_can_stop_on_it(tmp_path) -> None:
+    """ADR 0136 D1: a failed run is a product the predicate can recognise.
+    The reviewer's reproducer: the same field fails every time, and a
+    predicate that stops after two failures ends the loop there, by
+    predicate, unconverged, instead of rebuilding the same mesh to max_iter."""
+    hook, log, histories = StubHook(), [], []
+
+    def stop(history: Any) -> bool:
+        histories.append(history)
+        return sum(h.failed is not None for h in history) >= 2
+
+    study = converge(box_build(log), lambda fem, k: RunFailed("diverged at step 3"), ones,
+                     **kwargs(tmp_path, hook, max_iter=6, stop=stop, target=None))
+    assert [h.k for h in study.history] == [0, 1] and len(log) == 2
+    assert [len(h) for h in histories] == [1, 2]
+    assert histories[-1][-1].failed == RunFailed("diverged at step 3")
+    assert study.stop_reason == "predicate" and not study.converged
+    assert hook.size_field_args == []  # no estimate, so no new field after a failure
+    assert [r["params"]["stop"] for r in rows(tmp_path)] == ["continue", "predicate"]
+
+
+def test_the_error_target_never_counts_a_failed_run(tmp_path) -> None:
+    """The default predicate: a failed run has no estimate and continues; the
+    next run that succeeds is held to the target as usual."""
+    study = converge(box_build([]),
+                     lambda fem, k: RunFailed("diverged") if k == 0 else k, ones,
+                     **kwargs(tmp_path, StubHook(), max_iter=3, target=1e9))
+    assert [h.failed is not None for h in study.history] == [True, False]
+    assert study.stop_reason == "target" and study.converged
 
 
 def test_run_failed_at_the_limit_stops_unconverged(tmp_path) -> None:
@@ -331,6 +362,76 @@ def test_a_second_miss_is_reported_not_rescaled_again(tmp_path) -> None:
     assert rows(tmp_path)[1]["params"]["budget_ratio"] == pytest.approx(125 / 27)
 
 
+class StubBudgetWarning(UserWarning):
+    """Stands in for S2's ``AdaptBudgetWarning`` from ``SizeField.rescaled``."""
+
+
+@dataclass(frozen=True)
+class SayingField(StubField):
+    """A field whose ``rescaled`` warns ``says`` first, as S2's does when the
+    ``[h_min, h_max]`` clip absorbs the rescale."""
+
+    says: type = UserWarning
+
+    def rescaled(self, count: int) -> StubField:
+        import warnings
+        warnings.warn(self.says("the clip at h_max absorbs the rescale"), stacklevel=2)
+        return super().rescaled(count)
+
+
+class SayingHook(StubHook):
+    def __init__(self, says: type, **kw: Any) -> None:
+        super().__init__(**kw)
+        self.says = says
+
+    def size_field(self, g: Any, eta: np.ndarray, **kwargs: Any) -> StubField:
+        return SayingField(self.next_n, kwargs["budget"], rescale_n=self.rescale_n,
+                           says=self.says)
+
+
+def said(tmp_path, hook: StubHook) -> list:
+    import warnings
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        converge(box_build([]), lambda fem, k: k, ones, **kwargs(tmp_path, hook, max_iter=2))
+    return [(w.category, str(w.message)) for w in caught]
+
+
+def test_the_fields_own_budget_warning_carries_the_second_miss_once(tmp_path) -> None:
+    """S2's rescale warns when its clip absorbs the rescale; the driver's
+    second miss is appended to that warning, in its category, not reported
+    again, and not swallowed."""
+    (only,) = said(tmp_path, SayingHook(StubBudgetWarning, next_n=5, rescale_n=6))
+    category, message = only
+    assert category is StubBudgetWarning
+    assert message.startswith("the clip at h_max absorbs the rescale -- ")
+    assert "has 125 elements against a budget of 27" in message
+    assert "after the one rescale and is not rescaled again" in message
+
+
+def test_the_fields_own_budget_warning_is_kept_when_the_rebuild_hits(tmp_path) -> None:
+    (only,) = said(tmp_path, SayingHook(StubBudgetWarning, next_n=5, rescale_n=4))
+    category, message = only
+    assert category is StubBudgetWarning
+    assert message.startswith("the clip at h_max absorbs the rescale -- ")
+    assert "has 27 elements" in message and "within the tolerance" in message
+
+
+def test_a_second_miss_the_field_said_nothing_about_is_the_drivers_warning(tmp_path) -> None:
+    """A rescale that warns something else (not a UserWarning) is passed on
+    unchanged, and the second miss is the driver's AdaptBudgetWarning."""
+    assert said(tmp_path, SayingHook(RuntimeWarning, next_n=5, rescale_n=6)) == [
+        (RuntimeWarning, "the clip at h_max absorbs the rescale"),
+        (AdaptBudgetWarning,
+         "apeGmsh.adapt iteration 1: the rebuild on the rescaled field has 125 "
+         "elements against a budget of 27 (ratio 4.630, tolerance 0.2); it misses "
+         "the budget after the one rescale and is not rescaled again")]
+
+
+def test_a_silent_rescale_that_hits_reports_nothing(tmp_path) -> None:
+    assert said(tmp_path, StubHook(next_n=5, rescale_n=4)) == []
+
+
 # ── after every rebuild ──────────────────────────────────────────────
 
 def test_the_checks_run_after_every_rebuild(tmp_path) -> None:
@@ -433,11 +534,14 @@ def test_bad_arguments_are_refused_before_any_build(tmp_path, over, reason) -> N
     assert log == []
 
 
-def test_an_existing_study_is_never_overwritten(tmp_path) -> None:
-    (tmp_path / "box-k1.h5").write_bytes(b"")
+@pytest.mark.parametrize("existing", ["box-k1.h5", "box.variants.json"])
+def test_an_existing_study_is_never_overwritten(tmp_path, existing) -> None:
+    """An archive or the manifest alone is enough to refuse the study label."""
+    (tmp_path / existing).write_bytes(b"")
     log: list = []
-    with pytest.raises(AdaptRefused, match="study-exists"):
+    with pytest.raises(AdaptRefused, match="study-exists") as info:
         converge(box_build(log), lambda fem, k: k, ones, **kwargs(tmp_path, StubHook()))
+    assert existing in str(info.value)
     assert log == []
 
 

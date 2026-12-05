@@ -7,9 +7,12 @@ entities as the previous iteration, and every load total stays within
 
 The S3 gate model: a soil box with a footing box on it, joined by one
 interface (coincident pairs, ADR 0093), a cap box beside the soil joined by
-one tie, a pressure on the footing, the soil's self-weight, and a decoupled
+one tie, a pressure on the footing, the soil's self-weight, a moment on a
+footing corner, a force snapped to another footing-top corner, and a decoupled
 anchor node. The loop runs through a stub size-field hook whose field leaves
 the mesh as it was; each damage case changes one declaration at iteration 1.
+Every other ``g.constraints`` kind, ``bc`` and a prescribed displacement are
+damaged the same way on a two-box model.
 
 The expected counts are closed forms of the transfinite grids: an n-node
 edge gives n x n interface pairs on the shared face, and m x m tie slave
@@ -21,15 +24,25 @@ radius R: total q * 2nR sin(pi / n).
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
 from typing import Any, Optional
 
 import gmsh
 import numpy as np
 import pytest
 
+from apeGmsh._core import apeGmsh as Session
+from apeGmsh._kernel.defs.constraints import EqualDOFDef
 from apeGmsh._kernel.records._constraints import NormalLaw, TangentialLaw
 from apeGmsh.adapt import AdaptRefused, InvariantBroken, converge
-from apeGmsh.adapt._invariants import Declaration, DeclarationCensus, census, compare
+from apeGmsh.adapt._invariants import (
+    _ROLES,
+    STORES,
+    Declaration,
+    DeclarationCensus,
+    census,
+    compare,
+)
 
 
 class KeepHook:
@@ -61,6 +74,12 @@ def _face(volume: int, axis: int, value: float, tol: float = 1e-6) -> int:
     raise AssertionError(f"no face of volume {volume} at axis {axis} = {value}")
 
 
+def _point(x: float, y: float, z: float, eps: float = 1e-6) -> int:
+    (found,) = gmsh.model.getEntitiesInBoundingBox(x - eps, y - eps, z - eps,
+                                                  x + eps, y + eps, z + eps, dim=0)
+    return int(found[1])
+
+
 def gate_build(damage: Optional[str] = None):
     """The gate model; ``damage`` changes one declaration from iteration 1."""
     state = {"k": -1, "anchor": None}
@@ -84,6 +103,7 @@ def gate_build(damage: Optional[str] = None):
         g.physical.add(2, [_face(soil, 0, 1.0)], name="soil_side")
         g.physical.add(2, [_face(cap, 0, 1.0)], name="cap_side")
         g.physical.add(2, [_face(footing, 2, 2.0)], name="footing_top")
+        g.physical.add(0, [_point(1, 1, 2)], name="corner")
         g.constraints.interface(
             "face", "skin", normal=NormalLaw(kind="ent", k_per_area=1e9),
             tangential=TangentialLaw(kind="epp", k_per_area=1e8, tau_b=2.5e5),
@@ -100,6 +120,13 @@ def gate_build(damage: Optional[str] = None):
             g.loads.gravity(body, density=2.0, g=(0, 0, -10), name="W")
             if hurt == "load-twin":
                 g.loads.gravity("footing", density=2.0, g=(0, 0, -10), name="W")
+            m = 3.0 if hurt == "moment-sum" else 2.0
+            g.loads.point.moment("corner", moment=(0.0, 0.0, m), name="M")
+            # A corner node of the footing top, at every mesh; within "skin"
+            # (the footing's base) the snap finds the corner under it.
+            within = "skin" if hurt == "within-moved" else "footing_top"
+            g.loads.point.force_closest((0.0, 0.0, 2.0), (0.0, 0.0, -5.0),
+                                        within=within, name="F")
         if hurt == "carried-def":
             # The def object of session 0, pushed into this session's store.
             g.decoupled_nodes._declare(state["anchor"])
@@ -159,6 +186,11 @@ def test_inv2_gate_one_interface_and_one_tie_pass(tmp_path, taken) -> None:
     w = first[_key("gravity", "W", "dead")]
     assert q.force[2] == pytest.approx(-10.0) and w.force[2] == pytest.approx(-20.0)
     assert [e[:2] for e in w.entities] == [("target", 3)]
+    moment = first[_key("point", "M", "dead")]
+    assert moment.moment == pytest.approx((0.0, 0.0, 2.0)) and moment.gross[1] == 2.0
+    snapped = first[_key("point_closest", "F", "dead")]
+    assert snapped.records == 1 and snapped.force == pytest.approx((0.0, 0.0, -5.0))
+    assert sorted(e[0] for e in snapped.entities) == ["within", "xyz"]
     assert counts[0].decoupled == {("", "anchor"): 1}
     assert all(c == counts[0] for c in counts[1:])
 
@@ -179,6 +211,8 @@ def test_a_refined_interface_whose_pair_count_changes_passes(tmp_path, taken) ->
     ("tie-swapped", "tie 'CapTie': resolves on different entities than at iteration 0"),
     ("load-moved", "load 'W' (gravity, pattern 'dead'): resolves on different entities"),
     ("load-sum", "load 'Q' (surface, pattern 'dead'): total force"),
+    ("moment-sum", "load 'M' (point, pattern 'dead'): total moment"),
+    ("within-moved", "load 'F' (point_closest, pattern 'dead'): resolves on different"),
     ("anchor-kept", "g.decouple_node labelled 'anchor': 1 declared, now 0"),
 ])
 def test_a_declaration_that_resolves_differently_breaks_inv2(tmp_path, damage, named) -> None:
@@ -265,8 +299,10 @@ def polygon_total(n: int) -> float:
 
 def test_a_curved_load_total_inside_the_bound_passes_and_outside_fails(tmp_path, taken) -> None:
     """The chords of an 8-gon against a 16-gon move the rim load's total by
-    1.9 % (closed form): load_rtol 5 % holds it, 1 % refuses it by name."""
-    change = 1 - polygon_total(8) / polygon_total(16)
+    2.0 % of iteration 0's gross (closed form; every nodal force points down,
+    so the gross is the 8-gon total): load_rtol 5 % holds it, 1 % refuses it
+    by name."""
+    change = polygon_total(16) / polygon_total(8) - 1
     assert 0.01 < change < 0.05
 
     drive(tmp_path, rim_build((8, 16)), max_iter=2, load_rtol=0.05, study="rim")
@@ -283,7 +319,7 @@ def test_a_curved_load_total_inside_the_bound_passes_and_outside_fails(tmp_path,
     assert info.value.k == 1
     (named,) = info.value.changes
     assert named.startswith("load 'R' (line, pattern 'default'): total force")
-    assert f"relative change {change:.3g} > load_rtol 0.01" in named
+    assert f"(change {change:.3g} of the gross {polygon_total(8):.6g} > load_rtol 0.01)" in named
 
 
 # -- compare on hand-made censuses ---------------------------------------------
@@ -350,17 +386,254 @@ def test_a_load_total_is_held_to_iteration_0_not_to_the_last() -> None:
         compare(c1, c2, 2, load_rtol=rtol, base=c0)  # ... but not of iteration 0
 
 
-def test_compare_absorbs_summation_round_off_only() -> None:
-    compare(_census(_decl(force=(0.0, 0.0, -20.0))),
-            _census(_decl(force=(1e-15, 0.0, -20.0 * (1 + 1e-13)))), 1, load_rtol=1e-12)
-    # A zero-net load (a moment-only face_load) totals zero only to the
-    # round-off of its gross magnitude, and passes; a real drift does not.
+def test_load_rtol_is_relative_to_the_gross_not_the_net() -> None:
+    """A load whose net is zero by construction (a pressure on a closed
+    surface, a moment-only face_load) is held to load_rtol times iteration
+    0's gross sum |f_i|: a net of 0.4 on a gross of 10 is inside 5 %, 0.6 is
+    not. A bound on the net would refuse any change of a zero net."""
     def zero_net(fx: float) -> Declaration:
-        return Declaration(kind="face_load", pattern="p", name="M", entities=ENTS,
+        return Declaration(kind="surface", pattern="p", name="P", entities=ENTS,
                            records=4, force=(fx, 0.0, 0.0), gross=(10.0, 0.0))
-    compare(_census(zero_net(1e-15)), _census(zero_net(-1e-15)), 1, load_rtol=1e-6)
-    with pytest.raises(InvariantBroken, match="load 'M'"):
-        compare(_census(zero_net(1e-15)), _census(zero_net(1e-3)), 1, load_rtol=1e-6)
+    compare(_census(zero_net(1e-15)), _census(zero_net(0.4)), 1, load_rtol=0.05)
+    with pytest.raises(InvariantBroken) as info:
+        compare(_census(zero_net(1e-15)), _census(zero_net(0.6)), 1, load_rtol=0.05)
+    (named,) = info.value.changes
+    assert "(change 0.06 of the gross 10 > load_rtol 0.05)" in named
+
+
+def test_a_moment_total_is_held_to_its_gross() -> None:
+    def moment(mz: float) -> Declaration:
+        return Declaration(kind="point", pattern="p", name="M", entities=ENTS,
+                           records=1, moment=(0.0, 0.0, mz), gross=(0.0, abs(mz)))
+    compare(_census(moment(2.0)), _census(moment(2.0 * (1 + 1e-7))), 1, load_rtol=1e-6)
+    with pytest.raises(InvariantBroken, match="load 'M' .*: total moment"):
+        compare(_census(moment(2.0)), _census(moment(2.1)), 1, load_rtol=1e-6)
+
+
+# -- a pressure on a closed surface: net about zero, gross p x area ------------
+
+def hole_build(grades: tuple[float, ...]):
+    """A block with a cylindrical hole (radius 1, height 2) along z, pressure
+    100 on the hole wall. Iteration k meshes with a size graded in z from 0.5
+    at the bottom to ``grades[k]`` at the top, as an adaptive field does."""
+    state = {"k": -1}
+
+    def build(g: Any, field: Any) -> None:
+        state["k"] += 1
+        top = grades[min(state["k"], len(grades) - 1)]  # the budget rescale rebuilds k
+        box = gmsh.model.occ.addBox(-2, -2, 0, 4, 4, 2)
+        hole = gmsh.model.occ.addCylinder(0, 0, 0, 0, 0, 2, 1.0)
+        (vol,), _ = gmsh.model.occ.cut([(3, box)], [(3, hole)])
+        g.model.sync()
+        wall = [abs(t) for _, t in gmsh.model.getBoundary([vol], oriented=False)
+                if gmsh.model.getType(2, abs(t)) == "Cylinder"]
+        size = gmsh.model.mesh.field.add("MathEval")
+        gmsh.model.mesh.field.setString(size, "F", f"0.5 + ({top} - 0.5) * z / 2")
+        gmsh.model.mesh.field.setAsBackgroundMesh(size)
+        for option in ("MeshSizeExtendFromBoundary", "MeshSizeFromPoints",
+                       "MeshSizeFromCurvature"):
+            gmsh.option.setNumber(f"Mesh.{option}", 0)
+        g.mesh.generation.generate(3)
+        g.physical.add(3, [vol[1]], name="rock")
+        g.physical.add(2, wall, name="wall")
+        g.loads.surface.pressure("wall", magnitude=100.0, name="P")
+
+    return build
+
+
+def test_a_pressure_on_a_closed_surface_passes_a_mesh_change(tmp_path, taken) -> None:
+    """The reviewer's reproducer (#3222): grading the mesh moves the net of a
+    hole-wall pressure from round-off to about 1 % of the gross, so a bound
+    of any legal load_rtol (< 1) times the net refuses it, while 5 % of the
+    gross, p x the chordal wall area (about 100 x 4 pi), holds it."""
+    drive(tmp_path, hole_build((0.5, 0.2)), max_iter=2, load_rtol=0.05, study="hole")
+    first, graded = (c.declarations[_key("surface", "P", "default")] for c in taken)
+    assert first.gross[0] == pytest.approx(100 * 4 * math.pi, rel=0.05)
+    assert math.hypot(*first.force) < 1e-9 * first.gross[0]
+    moved = math.dist(first.force, graded.force)
+    assert moved > 0.99 * max(math.hypot(*first.force), math.hypot(*graded.force))
+    assert 1e-3 * first.gross[0] < moved < 0.05 * first.gross[0]
+
+
+# -- every g.constraints kind, bc and a displacement ---------------------------
+
+def kinds_build(declare):
+    """Two unit boxes side by side (soil x in [0, 1], cap x in [1, 2]), each a
+    3-node transfinite grid; ``declare(g, k)`` adds the declarations."""
+    state = {"k": -1}
+
+    def build(g: Any, field: Any) -> None:
+        state["k"] += 1
+        soil = g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+        cap = g.model.geometry.add_box(1, 0, 0, 1, 1, 1)
+        g.model.sync()
+        g.mesh.structured.set_transfinite([(3, soil), (3, cap)], n=3)
+        g.mesh.generation.generate(3)
+        g.physical.add(3, [soil], name="soil")
+        g.physical.add(3, [cap], name="cap")
+        g.physical.add(2, [_face(soil, 0, 1.0)], name="soil_side")
+        g.physical.add(2, [_face(cap, 0, 1.0)], name="cap_side")
+        g.physical.add(2, [_face(soil, 2, 0.0)], name="base")
+        g.physical.add(2, [_face(cap, 2, 0.0)], name="cap_base")
+        g.physical.add(2, [_face(cap, 0, 2.0)], name="cap_end")
+        declare(g, state["k"])
+
+    return build
+
+
+def _pair(verb: str, *, swap: tuple[str, str] = ("soil_side", "cap_side"), **kw: Any):
+    """``declare(g, moved)``: ``g.constraints.<verb>(master, slave, name="C")``;
+    ``moved`` swaps master and slave, so both sides change entities."""
+    def declare(g: Any, moved: bool) -> None:
+        master, slave = swap[::-1] if moved else swap
+        getattr(g.constraints, verb)(master, slave, name="C", **kw)
+    return declare
+
+
+#: label -> declare(g, moved); ``moved`` puts the declaration on other entities.
+KINDS: dict[str, Any] = {
+    "tie 'C'": _pair("tie", dofs=[1, 2, 3]),
+    "tied_contact 'C'": _pair("tied_contact"),
+    "equal_dof 'C'": _pair("equal_dof", dofs=[1, 2, 3]),
+    "penalty 'C'": _pair("penalty"),
+    "rigid_link 'C'": _pair("rigid_link"),
+    "rigid_body 'C'": _pair("rigid_body"),
+    "kinematic_coupling 'C'": _pair("kinematic_coupling"),
+    "distributing 'C'": _pair("distributing_coupling"),
+    "embedded 'C'": lambda g, moved: g.constraints.embedded(
+        "cap" if moved else "soil", "soil_side" if moved else "cap_side", name="C"),
+    "bc 'C'": lambda g, moved: g.constraints.bc(
+        "cap_base" if moved else "base", dofs=[1, 1, 1], name="C"),
+    "face_sp 'C' (pattern 'default')": lambda g, moved: g.displacements.surface(
+        "cap_end" if moved else "cap_side", dofs=[1, 0, 0], disp_xyz=(0.01, 0.0, 0.0),
+        name="C"),
+}
+
+
+@pytest.mark.parametrize("label", sorted(KINDS))
+def test_every_constraint_kind_passes_unchanged(tmp_path, taken, label) -> None:
+    drive(tmp_path, kinds_build(lambda g, k: KINDS[label](g, False)), max_iter=2,
+          study="kinds")
+    (decl,) = [d for d in taken[0].declarations.values() if d.label == label]
+    assert decl.records > 0 and decl.entities
+    assert taken[0] == taken[1]
+
+
+@pytest.mark.parametrize("label", sorted(KINDS))
+@pytest.mark.parametrize("damage", ["dropped", "moved"])
+def test_every_constraint_kind_dropped_or_moved_breaks_inv2(tmp_path, label, damage) -> None:
+    """Card amendment (Fable review of 43c4c049): each kind in the census
+    fails by name when dropped at iteration 1 or moved to other entities."""
+    def declarations(g: Any, k: int) -> None:
+        if k == 0 or damage == "moved":
+            KINDS[label](g, k > 0)
+
+    with pytest.raises(InvariantBroken) as info:
+        drive(tmp_path, kinds_build(declarations), max_iter=2, study="kinds")
+    expected = ("declared at iteration 0, not declared now" if damage == "dropped"
+                else "resolves on different entities than at iteration 0")
+    (named,) = info.value.changes
+    assert named.startswith(f"{label}: {expected}"), named
+
+
+def test_every_declaration_store_has_an_inv2_policy() -> None:
+    """The census reads, refuses, or names as outside INV-2 every store a
+    session declares into, and knows every constraint def type; a new store
+    or type fails here until it is placed."""
+    from apeGmsh.core._declarations import _PROVENANCE_FAMILY
+    from apeGmsh.core.ConstraintsComposite import ConstraintsComposite
+    assert set(STORES) == set(_PROVENANCE_FAMILY)
+    stores = ConstraintsComposite._DECLARATION_STORES
+    assert set(_ROLES) == set(stores["constraint_defs"]) | set(stores["interface_defs"])
+
+
+@pytest.fixture
+def session():
+    g = Session(model_name="census", verbose=False, _artifacts=False)
+    g.begin()
+    try:
+        yield g
+    finally:
+        g.end()
+
+
+NO_ELEMENT_LOADS = SimpleNamespace(elements=SimpleNamespace(loads=()))
+
+
+@pytest.mark.parametrize("store", sorted(s for s, (_, policy) in STORES.items()
+                                         if policy == "refused"))
+def test_a_declaration_inv2_cannot_check_is_refused(session, store) -> None:
+    composite = STORES[store][0]
+    getattr(getattr(session, composite), store).append(SimpleNamespace())
+    with pytest.raises(AdaptRefused) as info:
+        census(session, NO_ELEMENT_LOADS)
+    assert info.value.reason == "unchecked-declaration"
+    assert f"g.{composite} holds 1 declaration(s)" in str(info.value)
+
+
+def test_a_constraint_type_the_census_does_not_know_is_refused(session) -> None:
+    class Foreign(EqualDOFDef):
+        pass
+
+    session.constraints.constraint_defs.append(
+        Foreign(master_label="a", slave_label="b", name="X"))
+    with pytest.raises(AdaptRefused) as info:
+        census(session, NO_ELEMENT_LOADS)
+    assert info.value.reason == "constraint-kind" and "Foreign" in str(info.value)
+
+
+def _two_boxes(g: Any) -> tuple[int, int]:
+    soil = g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    cap = g.model.geometry.add_box(1, 0, 0, 1, 1, 1)
+    g.model.sync()
+    g.mesh.structured.set_transfinite([(3, soil), (3, cap)], n=3)
+    g.mesh.generation.generate(3)
+    return soil, cap
+
+
+def test_a_constraint_on_parts_names_the_part_entities(session) -> None:
+    """A part label resolves to the part's entities (the resolver's node_map),
+    not through the label/physical-group resolver, which has no such name."""
+    soil, cap = _two_boxes(session)
+    session.parts.register("soilpart", [(3, soil)])
+    session.parts.register("cappart", [(3, cap)])
+    session.constraints.equal_dof("soilpart", "cappart", dofs=[1, 2, 3], name="EQ")
+    decl = census(session, session.mesh.queries.get_fem_data()).declarations[
+        _key("equal_dof", "EQ")]
+    assert decl.entities == {("master", 3, soil), ("slave", 3, cap)}
+    assert decl.records == 9  # the 3 x 3 co-located nodes of the shared face
+
+
+def test_an_interface_names_its_physical_group_not_a_label_of_that_name(session) -> None:
+    """An interface resolves a name as a part, else a physical group
+    (_entities_for_label); a g.labels label of the same name on another face
+    is not what its pairs were built on."""
+    soil, cap = _two_boxes(session)
+    side, far = _face(soil, 0, 1.0), _face(soil, 0, 0.0)
+    session.physical.add(2, [side], name="face")
+    session.labels.add(2, [far], name="face")
+    session.physical.add(2, [_face(cap, 0, 1.0)], name="skin")
+    session.constraints.interface(
+        "face", "skin", normal=NormalLaw(kind="ent", k_per_area=1e9),
+        tangential=TangentialLaw(kind="epp", k_per_area=1e8, tau_b=2.5e5), name="I")
+    decl = census(session, session.mesh.queries.get_fem_data()).declarations[
+        _key("interface", "I")]
+    assert ("master", 2, side) in decl.entities and ("master", 2, far) not in decl.entities
+    assert decl.records == 9
+
+
+def test_a_declaration_empty_at_iteration_0_stops_the_driver(tmp_path, monkeypatch) -> None:
+    """Emptiness is checked by the driver at k = 0 too, before the archive."""
+    from apeGmsh.adapt import _driver
+
+    def empty(g: Any, fem: Any) -> DeclarationCensus:
+        return _census(_decl(records=0))
+
+    monkeypatch.setattr(_driver, "census", empty)
+    with pytest.raises(InvariantBroken) as info:
+        drive(tmp_path, kinds_build(lambda g, k: None), max_iter=2, study="kinds")
+    assert info.value.k == 0 and "resolves empty" in info.value.changes[0]
+    assert not (tmp_path / "kinds-k0.h5").exists()
 
 
 def test_compare_lists_every_change() -> None:

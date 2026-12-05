@@ -10,19 +10,22 @@ Per iteration ``k`` the driver
    floor, and straight edges when the mesh is second order;
 4. takes the broker and, when a size field was applied and the element count
    misses ``budget`` by more than ``budget_tol``, rebuilds **once** on a fresh
-   session with ``size_field.rescaled(count)``; a second miss is reported
-   (:class:`AdaptBudgetWarning`), never rescaled again;
-5. checks INV-2 (every interface, tie and load resolves to a non-empty set
-   on the same geometric entities as at ``k - 1``, and every load total
-   stays within ``load_rtol`` of iteration 0's) and writes the model archive
-   ``<study>-k<k>.h5``;
-6. calls ``run(fem, k)``. A :class:`RunFailed` product is recorded and leads
-   to one more iteration on the same size field; an exception propagates;
-7. calls ``estimate(product, fem, k)`` and checks ``eta`` (length, finite,
+   session with ``size_field.rescaled(count)``; the rescale is reported
+   once (the field's own warning, with the measured count appended, else
+   :class:`AdaptBudgetWarning` on a second miss), never rescaled again;
+5. checks INV-2 (every constraint, displacement and load resolves to a
+   non-empty set on the same geometric entities as at ``k - 1``, and every
+   load total stays within ``load_rtol`` of iteration 0's gross magnitude)
+   and writes the model archive ``<study>-k<k>.h5``;
+6. calls ``run(fem, k)``. An exception propagates;
+7. unless the run returned :class:`RunFailed`, calls
+   ``estimate(product, fem, k)`` and checks ``eta`` (length, finite,
    non-negative) before anything is meshed again;
-8. asks the stop predicate, writes the iteration's row of
-   ``<study>.variants.json``, and, unless it stopped, builds the next size
-   field on session ``k`` (a read; the session is closed after it).
+8. asks the stop predicate (a failed run included: ``history[-1].failed``
+   marks it), writes the iteration's row of ``<study>.variants.json``, and,
+   unless it stopped, builds the next size field on session ``k`` (a read;
+   the session is closed after it). After a failed run that did not stop,
+   the next iteration reuses the same size field.
 
 Only the size field crosses from session ``k`` to ``k + 1``: session ``k``
 ends, and gmsh is finalized with it, before session ``k + 1`` begins, so no
@@ -78,15 +81,22 @@ MAX_ITER = "max_iter"
 
 
 class AdaptBudgetWarning(UserWarning):
-    """The element count still misses the budget after the one rescale."""
+    """The element count still misses the budget after the one rescale.
+
+    Raised only when the rescaled field itself warned nothing: a field's
+    own budget warning (S2's ``SizeField.rescaled``) carries the measured
+    count instead, so one rescale is reported once.
+    """
 
 
 @dataclass(frozen=True)
 class RunFailed:
     """The product a ``run`` returns when its analysis failed (R2).
 
-    The driver records it, never counts the iteration as converged, and runs
-    one more iteration on the same size field.
+    The driver records it (``Iteration.failed``), asks the stop predicate
+    with it in the history, and, unless the predicate stops, runs one more
+    iteration on the same size field. The error target never counts a failed
+    run, and :attr:`Study.converged` is ``False`` when the last run failed.
     """
 
     reason: str
@@ -320,7 +330,8 @@ def converge(
         the last mesh is the one checked and extracted.
     run
         ``run(fem, k)`` runs the analysis and returns any product (R2), or a
-        :class:`RunFailed`. An exception propagates and writes no row.
+        :class:`RunFailed`, which ``stop`` sees in the history. An exception
+        propagates and writes no row.
     estimate
         ``estimate(product, fem, k) -> eta``, one non-negative float per
         element of ``fem`` in broker order (R1). :func:`~apeGmsh.adapt.zz` and
@@ -334,7 +345,9 @@ def converge(
         Passed to ``size_field`` (INV-5, R6). ``r_max = 1`` refines only.
     load_rtol
         INV-2's bound on how far a load's total force (and moment) may move
-        from iteration 0's, relative to its magnitude; required, in ``(0, 1)``.
+        from iteration 0's, relative to iteration 0's gross magnitude
+        ``sum |f_i|`` (never the net total, which a pressure on a closed
+        surface makes about zero); required, in ``(0, 1)``.
         It is a **discretisation bound**, not a coincidence tolerance: a
         load on a straight or flat boundary, or a body load on a volume the
         mesh fills exactly, keeps its total to round-off at any mesh, while a
@@ -342,10 +355,12 @@ def converge(
         shrinks as the mesh refines. Set it to the change you accept between
         the coarsest and the finest mesh. A point load spread over every node
         of a curve or a surface grows with the node count, and fails INV-2 by
-        design. Every interface, tie and load must also resolve, on every
-        iteration, to a non-empty set on the same geometric entities as the
-        previous one (:class:`~apeGmsh.adapt.InvariantBroken`); its pair or
-        record count may change.
+        design. Every constraint (each ``g.constraints`` kind), prescribed
+        displacement and load must also resolve, on every iteration, to a
+        non-empty set on the same geometric entities as the previous one
+        (:class:`~apeGmsh.adapt.InvariantBroken`); its pair or record count
+        may change. Contact, ``g.embed``, ``g.reinforce`` and ``g.rebar``
+        declarations are refused (``unchecked-declaration``).
     target, stop
         ``stop(history) -> bool`` ends the loop (R3). Without ``stop`` the
         loop ends when the global estimate reaches ``target``. One of the two
@@ -424,14 +439,13 @@ def converge(
                 ratio = n / budget
                 if abs(ratio - 1.0) > budget_tol:
                     g.end()
-                    g, fem = loop.rebuild(k, size_field.rescaled(n))
+                    with warnings.catch_warnings(record=True) as said:
+                        warnings.simplefilter("always")
+                        field = size_field.rescaled(n)
+                    g, fem = loop.rebuild(k, field)
                     n, rescaled = _domain_count(fem), True
                     ratio = n / budget
-                    if abs(ratio - 1.0) > budget_tol:
-                        warnings.warn(AdaptBudgetWarning(
-                            f"apeGmsh.adapt iteration {k}: {n} elements against a budget "
-                            f"of {budget} after the one rescale (ratio {ratio:.3f}, "
-                            f"tolerance {budget_tol}); not rescaled again"), stacklevel=2)
+                    _report_rescale(said, k, n, budget, budget_tol)
 
             current = census(g, fem)
             compare(previous, current, k, load_rtol=load_rtol, base=first)
@@ -442,37 +456,38 @@ def converge(
             g.save(root / archive)
             product = run(fem, k)
 
-            if isinstance(product, RunFailed):
-                rec = Iteration(k=k, product=product, n_elements=n, global_estimate=None,
-                                wall_time=time.perf_counter() - started,
-                                archive=root / archive, failed=product,
-                                budget_ratio=ratio, rescaled=rescaled)
-                history.append(rec)
-                reason = MAX_ITER if k == max_iter - 1 else CONTINUE
-                _write_row(manifest, rec, archive, reason, target, study)
-                continue  # one more iteration, on the same size field
-
-            eta = _checked_eta(estimate(product, fem, k), len(fem.elements), k)
+            failed = product if isinstance(product, RunFailed) else None
+            eta: Optional[np.ndarray] = None
+            if failed is None:
+                eta = _checked_eta(estimate(product, fem, k), len(fem.elements), k)
             rec = Iteration(k=k, product=product, n_elements=n,
-                            global_estimate=float(np.sqrt(np.sum(eta * eta))),
+                            global_estimate=(None if eta is None
+                                             else float(np.sqrt(np.sum(eta * eta)))),
                             wall_time=time.perf_counter() - started,
-                            archive=root / archive, budget_ratio=ratio, rescaled=rescaled)
+                            archive=root / archive, failed=failed,
+                            budget_ratio=ratio, rescaled=rescaled)
             history.append(rec)
             if stop is not None:
+                # Asked on a failed run too: history[-1].failed marks it, and
+                # Study.converged is False whenever the last run failed.
                 fired = stop(tuple(history))
                 if not isinstance(fired, (bool, np.bool_)):
                     raise AdaptRefused(
                         "bad-stop", f"iteration {k}: stop(history) returned "
                                     f"{type(fired).__name__}, not a bool")
                 reason = PREDICATE if fired else CONTINUE
+            elif rec.global_estimate is None:
+                reason = CONTINUE  # the error target never counts a failed run
             else:
-                assert target is not None and rec.global_estimate is not None
+                assert target is not None
                 reason = TARGET if rec.global_estimate <= target else CONTINUE
             if reason == CONTINUE and k == max_iter - 1:
                 reason = MAX_ITER
             _write_row(manifest, rec, archive, reason, target, study)
             if reason != CONTINUE:
                 break
+            if eta is None:
+                continue  # a failed run: one more iteration, on the same size field
             size_field = hook.size_field(
                 g, eta, p=p, budget=budget, h_min=h_min, h_max=h_max,
                 r_min=r_min, r_max=r_max, grade=grade)
@@ -480,6 +495,37 @@ def converge(
             g.end()
 
     return Study(history=tuple(history), stop_reason=reason, manifest=manifest)
+
+
+def _report_rescale(said: Sequence[warnings.WarningMessage], k: int, n: int,
+                    budget: int, budget_tol: float) -> None:
+    """Report the one rescale once, after its rebuild.
+
+    ``said`` holds what ``size_field.rescaled(count)`` warned. A
+    :class:`UserWarning` there is the field's own budget report (S2's
+    ``SizeField.rescaled`` warns ``AdaptBudgetWarning`` when the
+    ``[h_min, h_max]`` clip absorbs the rescale): the measured count is
+    appended to the first one, which is re-raised in its own category, so it
+    is neither swallowed nor doubled by a second warning of the driver's.
+    Any other warning is re-raised unchanged. When the field said nothing
+    and the rebuild still misses, the driver warns :class:`AdaptBudgetWarning`.
+    """
+    ratio = n / budget
+    missed = abs(ratio - 1.0) > budget_tol
+    outcome = (f"apeGmsh.adapt iteration {k}: the rebuild on the rescaled field "
+               f"has {n} elements against a budget of {budget} (ratio {ratio:.3f}, "
+               f"tolerance {budget_tol})"
+               + ("; it misses the budget after the one rescale and is not "
+                  "rescaled again" if missed else ", within the tolerance"))
+    reported = False
+    for w in said:
+        if not reported and issubclass(w.category, UserWarning):
+            warnings.warn(w.category(f"{w.message} -- {outcome}"), stacklevel=3)
+            reported = True
+        else:
+            warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
+    if missed and not reported:
+        warnings.warn(AdaptBudgetWarning(outcome), stacklevel=3)
 
 
 def _write_row(manifest: Path, rec: Iteration, archive: str, reason: str,
