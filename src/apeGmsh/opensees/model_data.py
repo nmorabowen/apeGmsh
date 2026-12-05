@@ -216,7 +216,7 @@ class ModelData:
         Each element is written with its ``fem_eid`` as its tag
         (``element_meta/ids``), the deck tag under the ``tag == fem_eid``
         convention, so a results read through the archive lands on the
-        right rows (#3230).  Transform tags are numbered separately.
+        right rows.  Transform tags are numbered separately.
 
         Parameters
         ----------
@@ -238,7 +238,7 @@ class ModelData:
             ``pg`` resolves to no elements; ``ele_type`` is unknown /
             has no transf slot; ``vecxz`` is not three components; an
             element of ``pg`` is already oriented, or its tag is held by
-            another record (an archive written before #3230).
+            another record (an archive an older ModelData wrote).
         """
         # selection-unification v2: delegate PG → (eid, conn) expansion
         # to the bridge's canonical helper, which uses
@@ -714,8 +714,8 @@ class ModelData:
                         )
                         # Element tags are carried verbatim and do not move
                         # the transform counter: the two are separate
-                        # OpenSees namespaces (#3230).  An archive written
-                        # before #3230 keeps its file-internal ids on a
+                        # OpenSees namespaces.  An archive whose ids are
+                        # file-internal (an older ModelData) keeps them on a
                         # re-write; a later ``oriented_elements`` whose
                         # deck tag one of them holds refuses by name.
 

@@ -753,7 +753,7 @@ class _H5ModelVerbsMixin(_H5Host):
         Each element's tag (``element_meta/ids``) is its ``fem_eid``,
         the deck tag under ADR 0018's ``tag == fem_eid`` contract: a
         results read through this archive translates the recorder's ops
-        tags with these ids (#3230).  The transform tag is file-internal,
+        tags with these ids.  The transform tag is file-internal,
         numbered by ``_orientation_tag_counter`` in the transform
         namespace only; it need only match the value stored at the
         registry-defined slot of each element's ``args``.
@@ -821,7 +821,7 @@ class _H5ModelVerbsMixin(_H5Host):
                 )
 
         # The element tag is the deck's tag, which ADR 0018 fixes as
-        # ``tag == fem_eid`` (#3230): a results read through this archive
+        # ``tag == fem_eid``: a results read through this archive
         # translates the recorder's ops tags with ``element_meta/ids``.
         # One element carries one orientation record, and no other record
         # may already hold its tag; both refuse by name.
@@ -842,10 +842,10 @@ class _H5ModelVerbsMixin(_H5Host):
                     f"H5Emitter.add_oriented_elements: element tag {eid} "
                     f"(the deck tag of fem_eid {eid}, ADR 0018 tag == "
                     f"fem_eid) is already held by the record of fem_eid "
-                    f"{tag_owner[eid]}. An archive ModelData wrote before "
-                    f"#3230 stamps file-internal tags; rebuild it with "
-                    f"ModelData(fem).oriented_elements(...) instead of "
-                    f"enriching it."
+                    f"{tag_owner[eid]}. An archive an older ModelData "
+                    f"wrote numbers its elements with file-internal tags; "
+                    f"rebuild it with ModelData(fem).oriented_elements(...) "
+                    f"instead of enriching it."
                 )
             seen.add(eid)
 
