@@ -3,7 +3,7 @@
 import { nodalFields, sampleCmap } from "./contour.ts";
 import type { BlobStore } from "./blobs.ts";
 import type { State } from "./types.ts";
-import { loadsColourPalette, loadsUnitsOf } from "./loads.ts";
+import { loadsColourPalette, loadsUnitsOf } from "./loadsCore.ts";
 import { ARROW, ARROW_STRIDE, BAR, buildNodeCoordsMap, pushArrowToPoint, thinningLevelsByNode, type BuildLoads3DOptions, type GlyphBuffers, type Vec3 } from "./loadArrows.ts";
 import { supportedNodesOf } from "./supports.ts";
 

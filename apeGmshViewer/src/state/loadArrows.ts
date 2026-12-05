@@ -6,7 +6,7 @@ import { sampleCmap } from "./contour.ts";
 import type { BlobStore } from "./blobs.ts";
 import { beamLocalAxes, elementTransformVecxzFromState } from "./lineDiagram.ts";
 import type { Decl, DeclPath, State } from "./types.ts";
-import { collectResolvedPatterns, isNonBeamTarget, joinNotices, loadsColourPalette, loadsUnitsOf, seriesNotice, skippedBeamNotice, undrawnNotice, type LoadsUnitLabels } from "./loads.ts";
+import { collectResolvedPatterns, isNonBeamTarget, joinNotices, loadsColourPalette, loadsUnitsOf, seriesNotice, skippedBeamNotice, undrawnNotice, type LoadsUnitLabels } from "./loadsCore.ts";
 
 export interface Loads3DGeometry {
   /** One record per arrow, `ARROW_STRIDE` floats (see `ARROW`): drawn as instances by renderer/loads.ts. */
