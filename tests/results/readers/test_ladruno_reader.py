@@ -2942,3 +2942,21 @@ def test_local_axes_stub_archive_passes_through(tmp_path) -> None:
         np.testing.assert_array_equal(la.quaternions[1], _QB)
         np.testing.assert_array_equal(la.quaternions[2], _IDENTITY)
         assert sorted(whole) == [1, 5, 6]
+
+
+def test_local_axes_id_that_is_no_element_warns_and_falls_back(
+    tmp_path,
+) -> None:
+    """Id 77 is no element of the archive: like every element read it
+    warns by name instead of being read as an ops tag, and keeps the
+    identity frame."""
+    from apeGmsh.results.readers._tag_translation import (
+        WarnElementFilterUnread,
+    )
+
+    with _collision_reader(tmp_path, sentinel=4) as r:
+        with pytest.warns(WarnElementFilterUnread, match=r"77"):
+            la = r.read_local_axes("stage_0", element_ids=np.array([2, 77]))
+        assert la.element_ids.tolist() == [2, 77]
+        np.testing.assert_array_equal(la.quaternions[0], _QC)
+        np.testing.assert_array_equal(la.quaternions[1], _IDENTITY)
