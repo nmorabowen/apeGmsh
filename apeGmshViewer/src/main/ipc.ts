@@ -240,7 +240,7 @@ export function guarded(channel: string, guard: AnyGuard, fn: (e: IpcMainInvokeE
     try {
       v = guard.check(args);
     } catch (err) {
-      return guard.refuse(`${channel}: the request cannot be checked (${err instanceof Error ? err.message : String(err)}); got ${shown(args)}`);
+      return guard.refuse(`${channel}: the request cannot be checked (${err instanceof Error ? err.message : String(err)}); got ${args.map(shown).join(", ")}`);
     }
     return "why" in v ? guard.refuse(v.why) : fn(e, ...v.args);
   };

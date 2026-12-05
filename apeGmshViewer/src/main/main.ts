@@ -344,7 +344,8 @@ handle(ipcMain, "tool:open")((e, tool) => {
 // D13 item 5: honoured only from a window main made for a tool (ToolWindows.ready checks the sender).
 listen(ipcMain, "tool:ready", (e) => void toolWindows.ready(e.sender));
 // ADR 0137 D10 (H2b): a tool's data, through the broker (./toolBroker.ts), from the window set's
-// results file only, read in the loader process. The sender and the request are checked first.
+// results file only, read in the loader process. The request is checked by
+// its row of ipc.ts `REQUEST_GUARDS` (handle), then the sender here, before anything is read.
 const toolBroker = new ToolBroker(async (path, q): Promise<ToolAnswer> => {
   if (q.kind === "nodeHistory") {
     const a = await resultsHost.readNodeHistory({ path, stage: q.stage, node: q.node, component: q.component });
