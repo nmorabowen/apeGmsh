@@ -30,7 +30,7 @@ const H5_IN_MAIN = ["src/main/main.ts", "src/main/combinations.ts", "src/main/wo
 // Reader modules a panel reaches transitively today (every panel, through
 // state/store -> reduce and state/selectors).
 const PANEL_REACHES_READER = [
-  "equivalentSection", "geometry", "h5open", "ladruno", "ladrunoChecks", "ladrunoElements", "ladrunoGauss",
+  "geometry", "h5open", "ladruno", "ladrunoChecks", "ladrunoElements", "ladrunoGauss",
   "ladrunoHinges", "ladrunoInfo", "ladrunoLayers", "ladrunoLineStations", "ladrunoLocalAxes", "ladrunoNodal", "ladrunoParticles", "ladrunoParts", "ladrunoProvenance", "ladrunoTypes",
   "layerVariants", "legacySimplex", "provenance", "read", "results", "rf1", "userRules",
 ].map((m) => `^src/reader/${m}\.ts$`);
