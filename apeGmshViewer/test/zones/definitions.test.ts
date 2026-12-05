@@ -22,7 +22,7 @@ import * as h5wasm from "h5wasm/node";
 import type { ModelFile } from "../../src/model/types.ts";
 import { WINDOWS } from "../../src/panels/windows/registry.ts";
 import { openModel } from "../../src/reader/node.ts";
-import { readModel, SchemaError, type H5Module } from "../../src/reader/read.ts";
+import { emptyDefinitions, readModel, SchemaError, type H5Module } from "../../src/reader/read.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
 import { loadModel } from "../../src/state/load.ts";
 import { initialState, reduce } from "../../src/state/reduce.ts";
@@ -260,6 +260,22 @@ const read = (p: string) => readModel(h5, p, 0);
 test("the synthetic base file reads (so each case below fails on its one defect)", () => {
   const m = read(file("ok.h5", { decls: decls(), decl_params: params() }));
   assert.deepEqual(m.opensees!.definitions.decls!.records.map((r) => r.params.length), [1, 1]);
+});
+
+test("an /opensees zone with none of the optional groups reads as emptyDefinitions(), and a group the file holds changes its own field only", () => {
+  const none = { decls: null, analysis: null, timeSeries: [], patterns: [], recorders: [], bcs: { fix: null, mass: null }, stages: [], embeddedRebar: null, program: null };
+  // The reader starts from emptyDefinitions(): what a synthetic model declares is what a file with a bare zone reads as.
+  assert.deepEqual(read(file("bare.h5", {})).opensees!.definitions, none);
+  assert.deepEqual(emptyDefinitions(), none);
+  // Its own object each call: one model's read does not fill another's in.
+  assert.notEqual(emptyDefinitions().bcs, emptyDefinitions().bcs);
+  assert.notEqual(emptyDefinitions().stages, emptyDefinitions().stages);
+  const one = read(file("one-recorder.h5", { recorders: { Node_1: { attrs: { type: "Node", kind: "typed" } } } })).opensees!.definitions;
+  assert.deepEqual(one.recorders.map((r) => [r.groupName, r.type]), [["Node_1", "Node"]]);
+  assert.deepEqual({ ...one, recorders: [] }, none);
+  const staged = read(file("one-stage.h5", { stages: { stage_000: { attrs: { name: "a" } } } })).opensees!.definitions;
+  assert.deepEqual(staged.stages.map((s) => s.name), ["a"]);
+  assert.deepEqual({ ...staged, stages: [] }, none);
 });
 
 const MALFORMED: [string, Tree, RegExp][] = [

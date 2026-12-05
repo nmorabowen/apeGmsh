@@ -5,7 +5,7 @@ import { memoryNotice } from "./memory.ts";
 import { toolNotices } from "./tools.ts";
 import type { Chain, ChainNode, Field } from "../chain/resolve.ts";
 import { judgeDraft } from "../combination/author.ts";
-import { CombinationRefused, CombinationTable, isSigned } from "../combination/evaluate.ts";
+import { CombinationRefused, CombinationTable, isSigned, unsignedShapeRefusal } from "../combination/evaluate.ts";
 import type { Refusal as RuleRefusal } from "../reader/userRules.ts";
 import { REASONS } from "../schema/combinations.ts";
 import type { OpsFamily, Param } from "../model/types.ts";
@@ -1788,10 +1788,8 @@ function combinationContour(s: State, name: string): ContourView {
 function combinationDeform(s: State, name: string): { ok: false; state: "unavailable" | "refused"; reason: string } {
   const sign = combinationSign(s, name);
   if (sign.signed === null) return { ok: false, state: "unavailable", reason: sign.why };
-  if (!sign.signed) {
-    const rule = combinationTableOf(s)!.row(name, name).rule;
-    return { ok: false, state: "refused", reason: `User Combination ${quoted(name)} (${rule}) is unsigned, so it is shown as a contour only, never as a deformed shape (ADR 0130 D4, A3)` };
-  }
+  const refusal = unsignedShapeRefusal(name, combinationTableOf(s)!.row(name, name).rule, sign.signed);
+  if (refusal !== null) return { ok: false, state: "refused", reason: refusal };
   return { ok: false, state: "unavailable", reason: `User Combination ${quoted(name)} is signed; this app draws the deformed shape of a results step only` };
 }
 

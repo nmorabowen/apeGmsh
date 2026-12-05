@@ -53,6 +53,8 @@ export type HeadingView = Exclude<NamedView, "fit" | "fit-selection" | "home">;
  * from the +X side (the ViewCube's RIGHT face, looking along -X with Z up),
  * `-y` the FRONT face, `top` looks down -Z with +Y up the screen (the plan a
  * planar model opens on) and `bottom` looks up +Z with -Y up the screen.
+ * `iso` looks along `ISO_FORWARD`: the one isometric heading, which a 3-D
+ * model also opens on and the home view returns to (renderer/viewport.ts `fit`).
  */
 export const VIEW_HEADINGS: Readonly<Record<HeadingView, Heading>> = {
   iso: headingOf(ISO_FORWARD.clone()),

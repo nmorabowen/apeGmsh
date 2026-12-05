@@ -19,7 +19,6 @@
 import { checkZoneVersion, GEOMETRY_TARGET, readAttrs, SchemaError, ZONE_FLOOR, type H5Dataset, type H5File, type H5Group, type H5Module } from "./read.ts";
 import type { Param } from "../model/types.ts";
 import { openH5 } from "./h5open.ts";
-import { pairSessions, type GeometryPairing } from "../schema/geometry.ts";
 
 // The target and the floor live in read.ts's one version table (#1303).
 export { GEOMETRY_TARGET } from "./read.ts";
@@ -361,15 +360,9 @@ function checkOffsets(where: string, offsets: Int32Array, rows: number, total: n
 // Pairing with the model
 // ---------------------------------------------------------------------------
 
-// The rule on the two ids is src/schema/geometry.ts (VR3-f, #3191), which the
-// state imports too; this path keeps every name.
+// Whether a `GeometryZone` is its model's geometry is the rule on the two ids,
+// src/schema/geometry.ts `pairSessions` (VR3-f, #3191): the state applies it
+// to the ids the store keeps (state/selectors.ts `geometryPairing`), and a
+// sibling it refuses must not be drawn as this model's geometry. This path
+// keeps every name.
 export { pairSessions, type GeometryPairing } from "../schema/geometry.ts";
-
-/**
- * Whether `geometry` is this model's geometry: both carry `/meta/session_id`
- * and the two are equal. Otherwise the reason, for the stale-geometry notice;
- * such a sibling must not be drawn as this model's geometry.
- */
-export function pairGeometry(modelMeta: Record<string, Param | Param[]>, geometry: GeometryZone): GeometryPairing {
-  return pairSessions(modelMeta["session_id"], geometry.sessionId, geometry.path);
-}

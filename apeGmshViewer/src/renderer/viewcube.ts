@@ -16,7 +16,6 @@ import { el } from "../ui/dom.ts";
 import { CLICK_SLOP_PX } from "./bindings.ts";
 import {
   headingOf,
-  ISO_FORWARD,
   orientationOf,
   PROJECTION_MODES,
   type Heading,
@@ -432,9 +431,4 @@ export function mountViewCube(host: ViewCubeHost): () => void {
     root.replaceChildren();
     root.hidden = true;
   };
-}
-
-/** Default 3-D isometric heading (`ISO_FORWARD`). */
-export function homeHeading(): Heading {
-  return headingOf(ISO_FORWARD.clone());
 }

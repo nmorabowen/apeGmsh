@@ -14,7 +14,8 @@ import { withNodes } from "../src/effects.ts";
 import { renderLoads } from "../src/panels/loads.ts";
 import { view as patternsView } from "../src/panels/windows/patterns.ts";
 import { openModel } from "../src/reader/node.ts";
-import { arrowShaderSource, LoadsLayer, screenArrow, SHAFT_MAX_PX, SHAFT_MIN_PX, SIZING_EXPR } from "../src/renderer/loads.ts";
+import { LoadsLayer, screenArrow, SHAFT_MAX_PX, SHAFT_MIN_PX, SIZING_EXPR, SPACING_PER_HEAD } from "../src/renderer/loads.ts";
+import { compiledShader } from "./compiledShader.ts";
 import { BlobStore } from "../src/state/blobs.ts";
 import { sampleCmap } from "../src/state/contour.ts";
 import { loadModel } from "../src/state/load.ts";
@@ -1394,12 +1395,41 @@ test("LoadsLayer: one instance per arrow and per comb bar; head size and thinnin
 });
 
 test("the sizing is written once: the arrow shader embeds each SIZING_EXPR verbatim, and screenArrow evaluates the same strings", () => {
-  const glsl = arrowShaderSource();
+  // The shader as three compiles it: the layer's own patch on three's shader for a line (and for the heads, a basic mesh).
+  const layer = new LoadsLayer();
+  const compiled = compiledShader(layer.lines);
+  const glsl = compiled.vertexShader;
+  assert.equal(compiledShader(layer.cones).vertexShader, glsl, "the heads compile the shafts' source");
   for (const [name, expr] of Object.entries(SIZING_EXPR)) {
     assert.ok(glsl.includes(expr), `the shader embeds the ${name} expression`);
     // GLSL has no int-to-float promotion: a bare integer literal is valid JavaScript but a shader compile error.
     assert.doesNotMatch(expr, /(?<![\w.])\d+(?![\d.])/, `${name}: every number literal is a float (12.0, not 12)`);
   }
+  // The patch declares the sizing before main() and replaces three's projection with the arrow body: neither chunk survives, and each lands once.
+  assert.doesNotMatch(glsl, /#include <project_vertex>/, "the arrow body replaces three's projection");
+  assert.match(glsl, /#include <common>\nattribute vec3 aTip;[\s\S]*\nuniform float uHeadPx;[\s\S]*void main\(\) \{[\s\S]*\nvec4 mvAt = /, "attributes and sizing before main(), the body inside it");
+  assert.equal(glsl.split(`float shaftLength(float len, float wpp) {\n  return ${SIZING_EXPR.shaft};\n}`).length, 2, "shaftLength is SIZING_EXPR.shaft, declared once");
+  // screenArrow's order is the shader's: L from the shaft expression, H from L, then the level the zoom needs, hidden below it when thinning.
+  for (const line of [
+    "float L = shaftLength( aLen, wpp );",
+    `float H = ${SIZING_EXPR.head};`,
+    `float need = ${SIZING_EXPR.need};`,
+    "( uThin > 0.5 && aLevel < need )",
+    "gl_Position = hidden ? vec4( 2.0, 2.0, 2.0, 1.0 ) : projectionMatrix * mvPosition;",
+  ]) {
+    assert.equal(glsl.split(line).length, 2, `the compiled shader holds, once: ${line}`);
+  }
+  // The comb bars end at their arrows' drawn tails by the same shaft expression.
+  const comb = compiledShader(layer.combs).vertexShader;
+  assert.ok(comb.includes(SIZING_EXPR.shaft) && comb.includes("float L = shaftLength( len, worldPerPixel( mvTip ) );"));
+  // The program gets the layer's own uniform objects, and the spacing screenArrow assumes: SPACING_PER_HEAD head lengths.
+  for (const o of [layer.lines, layer.cones, layer.combs]) {
+    const u = compiledShader(o).uniforms;
+    for (const [k, v] of Object.entries(layer.uniforms)) assert.equal(u[k], v, `uniform ${k}`);
+  }
+  layer.sync(reduce(reduce(defState, { type: "setLoads", on: true }), { type: "setLoads", headSize: 20 }), defBlobs);
+  assert.equal(layer.uniforms.uSpacingPx.value, 20 * SPACING_PER_HEAD);
+  layer.dispose();
   // The twin is the expressions: a shaft at 1 px per mm, under, inside and over the [15, 80] px band.
   const u = { headPx: 10, minPx: 15, maxPx: 80, radius: 1, thin: true };
   assert.deepEqual([0.005, 0.04, 2].map((len) => Math.round(screenArrow(len, 0, 0.001, u).L / 0.001)), [15, 40, 80]);
