@@ -24,7 +24,10 @@ Per iteration ``k`` the driver
    ``<study>.variants.json``, and, unless it stopped, builds the next size
    field on session ``k`` (a read; the session is closed after it).
 
-Only the size field crosses from session ``k`` to ``k + 1``. The size-field
+Only the size field crosses from session ``k`` to ``k + 1``: session ``k``
+ends, and gmsh is finalized with it, before session ``k + 1`` begins, so no
+gmsh option or view carries over. A gmsh held by another session would keep
+them, and is refused (``gmsh-held``) before every build. The size-field
 operations go through a hook (:class:`MeshAdaptHook`, which calls
 ``g.mesh.adapt``, ADR 0136 S2); a study or a test may pass its own.
 """
@@ -231,7 +234,20 @@ class _Loop:
         """A fresh session for iteration ``k``, built, checked and extracted.
 
         The session is returned open; on any raise it is closed first.
+
+        gmsh must be finalized when the session opens: options and views are
+        process-wide, and ``g.end()`` resets them only when no other session
+        holds gmsh. A held gmsh would carry iteration ``k``'s options and
+        views (a size field's, a ``build``'s) into ``k + 1``, so it is refused.
         """
+        if gmsh.isInitialized():
+            raise AdaptRefused(
+                "gmsh-held",
+                f"iteration {k}: gmsh is still initialized before the fresh "
+                f"session opens (another apeGmsh session, or a gmsh.initialize(), "
+                f"holds it), so gmsh options and views would carry over from the "
+                f"previous session. Close every other session, and any session "
+                f"build(g) opens, before calling converge")
         g = apeGmsh(model_name=f"{self.study}-k{k}", units=self.units, verbose=False,
                     overwrite=False, _artifacts=False)
         g.begin()

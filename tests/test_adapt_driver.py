@@ -517,3 +517,86 @@ class warnings_as_errors:
 
     def __exit__(self, *exc: Any) -> None:
         self._cm.__exit__(*exc)
+
+
+# -- session k ends before session k + 1 begins ---------------------------------
+
+#: A gmsh option the leak tests set, its gmsh default, and the value they write.
+LEAK_OPTION, LEAK_DEFAULT, LEAK_VALUE = "Mesh.MeshSizeMax", 1e22, 0.123
+
+
+class LeakyHook(StubHook):
+    """``size_field`` writes a gmsh option and a view on session k, as an
+    ``apply`` or a field's own view may."""
+
+    def size_field(self, g: Any, eta: np.ndarray, **kwargs: Any) -> StubField:
+        import gmsh
+
+        gmsh.option.setNumber(LEAK_OPTION, LEAK_VALUE)
+        gmsh.view.add("eta")
+        return super().size_field(g, eta, **kwargs)
+
+
+def test_no_gmsh_option_or_view_leaks_into_the_next_iteration(tmp_path) -> None:
+    """Iteration k's size field and build write a gmsh option and a view; the
+    build of k + 1 opens on gmsh defaults and no view, and session k is
+    closed by then."""
+    import gmsh
+
+    seen: list[tuple[float, list, bool]] = []
+    log: list = []
+    inner = box_build(log)
+
+    def build(g: Any, field: Optional[StubField]) -> None:
+        seen.append((gmsh.option.getNumber(LEAK_OPTION), list(gmsh.view.getTags()),
+                     len(log) > 0 and log[-1][0].is_active))
+        inner(g, field)
+        gmsh.option.setNumber(LEAK_OPTION, LEAK_VALUE)
+        gmsh.view.add("build")
+
+    hook = LeakyHook()
+    converge(build, lambda fem, k: k, ones,
+             **kwargs(tmp_path, hook, max_iter=3, stop=lambda h: False, target=None))
+    assert len(hook.size_field_args) == 2
+    assert seen == [(LEAK_DEFAULT, [], False)] * 3
+    assert not gmsh.isInitialized()
+
+
+def test_a_gmsh_held_by_another_session_is_refused(tmp_path) -> None:
+    """With gmsh held, g.end() would not reset it and k's options and views
+    would reach k + 1: the driver refuses before any build."""
+    from apeGmsh import apeGmsh
+
+    log: list = []
+    outer = apeGmsh(model_name="outer", verbose=False, _artifacts=False)
+    outer.begin()
+    try:
+        with pytest.raises(AdaptRefused) as info:
+            converge(box_build(log), lambda fem, k: k, ones, **kwargs(tmp_path, StubHook()))
+    finally:
+        outer.end()
+    assert info.value.reason == "gmsh-held" and "iteration 0" in str(info.value)
+    assert log == []
+
+
+def test_a_session_left_open_during_iteration_k_is_refused_at_the_next(tmp_path) -> None:
+    """A session that ``run`` opens and keeps holds gmsh past session k."""
+    from apeGmsh import apeGmsh
+
+    log: list = []
+    kept: list = []
+
+    def run(fem: Any, k: int) -> int:
+        if not kept:
+            kept.append(apeGmsh(model_name="side", verbose=False, _artifacts=False).begin())
+        return k
+
+    try:
+        with pytest.raises(AdaptRefused) as info:
+            converge(box_build(log), run, ones,
+                     **kwargs(tmp_path, StubHook(), stop=lambda h: False, target=None))
+    finally:
+        for side in kept:
+            side.end()
+    assert info.value.reason == "gmsh-held" and "iteration 1" in str(info.value)
+    assert len(log) == 1
