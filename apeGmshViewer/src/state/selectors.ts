@@ -6,12 +6,13 @@ import { toolNotices } from "./tools.ts";
 import type { Chain, ChainNode, Field } from "../chain/resolve.ts";
 import { judgeDraft } from "../combination/author.ts";
 import { CombinationRefused, CombinationTable, isSigned } from "../combination/evaluate.ts";
-import { REASONS, type Refusal as RuleRefusal } from "../reader/userRules.ts";
+import type { Refusal as RuleRefusal } from "../reader/userRules.ts";
+import { REASONS } from "../schema/combinations.ts";
 import type { OpsFamily, Param } from "../model/types.ts";
 import { declOfTag } from "./declTags.ts";
 import { elementFields, elementLinks, type Lookup } from "./decls.ts";
-import { pairSessions } from "../reader/geometry.ts";
-import { PROVENANCE_ORIGIN_FROM } from "../reader/provenance.ts";
+import { pairSessions } from "../schema/geometry.ts";
+import { PROVENANCE_ORIGIN_FROM } from "../schema/provenance.ts";
 import { roleColouring } from "./roles.ts";
 import { solidShapeOf } from "./slice.ts";
 import { activationNotice, activationNow, resultsPairing, type Activation } from "./activation.ts";
@@ -1657,8 +1658,8 @@ export function draftKeyOf(s: State, draft: CombinationDraft): string | null {
   return JSON.stringify([u.path, u.token ?? null, draft]);
 }
 
-/** VU9b: what the authoring panel offers (reader/userRules.ts: the rules, the envelopes and the term kinds A3 names). */
-export { RULES as COMBINATION_RULES, ENVELOPES as COMBINATION_ENVELOPES, KINDS as TERM_KINDS } from "../reader/userRules.ts";
+/** VU9b: what the authoring panel offers (schema/combinations.ts: the rules, the envelopes and the term kinds A3 names). */
+export { RULES as COMBINATION_RULES, ENVELOPES as COMBINATION_ENVELOPES, KINDS as TERM_KINDS } from "../schema/combinations.ts";
 
 /** VU9b: an empty draft, a linear combination of one stage term at the last step. */
 export const EMPTY_DRAFT: CombinationDraft = { name: "", rule: "linear", envelope: "", fraction: null, damping: null, terms: [{ kind: "stage", source: "", step: -1, mode: 0, factor: 1 }] };

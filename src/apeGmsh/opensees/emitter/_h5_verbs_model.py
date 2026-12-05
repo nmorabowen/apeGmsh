@@ -256,22 +256,24 @@ class _H5ModelVerbsMixin(_H5Host):
             dofs=tuple(int(d) for d in dofs),
             name=name,
         )
+        # The dedupe keys of the MP verbs carry the line's occurrence on
+        # its rank (:meth:`_rank_occurrence`): a replica on another rank
+        # repeats ``(line, n)``, a rank's second equal line does not.
         if self._stage_current is not None:
             blk = self._stage_current
             # P5.1: stage-claimed constraint replicated per rank —
             # capture once, and skip the emit_index stamp with it.
-            if self._partition_dup(
-                ("stage_equalDOF", blk.name,
-                 rec.master, rec.slave, rec.dofs, rec.name),
-            ):
+            line: "tuple[Any, ...]" = (
+                "stage_equalDOF", blk.name,
+                rec.master, rec.slave, rec.dofs, rec.name)
+            if self._partition_dup((*line, self._rank_occurrence(line))):
                 return
             blk.equal_dof_seq.append(blk.next_emit_index())
             blk.equal_dofs.append(rec)
         else:
             # P5.0a: cross-rank replication (ADR 0027 INV-1) captures once.
-            if self._partition_dup(
-                ("equalDOF", rec.master, rec.slave, rec.dofs, rec.name),
-            ):
+            line = ("equalDOF", rec.master, rec.slave, rec.dofs, rec.name)
+            if self._partition_dup((*line, self._rank_occurrence(line))):
                 return
             self._equal_dofs.append(rec)
 
@@ -305,18 +307,17 @@ class _H5ModelVerbsMixin(_H5Host):
         )
         if self._stage_current is not None:
             blk = self._stage_current
-            if self._partition_dup(
-                ("stage_rigidLink", blk.name,
-                 rec.kind, rec.master, rec.slave, rec.name),
-            ):
+            line: "tuple[Any, ...]" = (
+                "stage_rigidLink", blk.name,
+                rec.kind, rec.master, rec.slave, rec.name)
+            if self._partition_dup((*line, self._rank_occurrence(line))):
                 return
             blk.rigid_link_seq.append(blk.next_emit_index())
             blk.rigid_links.append(rec)
         else:
             # P5.0a: cross-rank replication (ADR 0027 INV-1) captures once.
-            if self._partition_dup(
-                ("rigidLink", rec.kind, rec.master, rec.slave, rec.name),
-            ):
+            line = ("rigidLink", rec.kind, rec.master, rec.slave, rec.name)
+            if self._partition_dup((*line, self._rank_occurrence(line))):
                 return
             self._rigid_links.append(rec)
 
@@ -332,22 +333,19 @@ class _H5ModelVerbsMixin(_H5Host):
         )
         if self._stage_current is not None:
             blk = self._stage_current
-            if self._partition_dup(
-                ("stage_rigidDiaphragm", blk.name,
-                 rec.perp_dir, rec.master, rec.slaves, rec.name),
-            ):
+            line: "tuple[Any, ...]" = (
+                "stage_rigidDiaphragm", blk.name,
+                rec.perp_dir, rec.master, rec.slaves, rec.name)
+            if self._partition_dup((*line, self._rank_occurrence(line))):
                 return
             blk.rigid_diaphragm_seq.append(blk.next_emit_index())
             blk.rigid_diaphragms.append(rec)
         else:
             # P5.0a: a diaphragm replicates on every rank owning any
             # slave node (ADR 0027); capture the full line once.
-            if self._partition_dup(
-                (
-                    "rigidDiaphragm", rec.perp_dir, rec.master,
-                    rec.slaves, rec.name,
-                ),
-            ):
+            line = ("rigidDiaphragm", rec.perp_dir, rec.master,
+                    rec.slaves, rec.name)
+            if self._partition_dup((*line, self._rank_occurrence(line))):
                 return
             self._rigid_diaphragms.append(rec)
 
