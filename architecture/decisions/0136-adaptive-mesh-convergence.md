@@ -152,7 +152,9 @@ The user writes two callables:
   read it. Otherwise it is opaque: the driver passes it to the estimator and
   to the stop predicate, and writes nothing from it beyond what D6 already
   records. A failed run returns a product the predicate can recognise, and
-  the driver neither raises nor counts the iteration as converged. Its
+  the driver neither raises nor counts the iteration as converged. The
+  history marks the failed iteration, and `stop` is asked after it as after
+  any other. Its
   analysis may use `ops.strategy.Substep` (ADR 0104).
 
 The driver opens a new `apeGmsh` session per iteration, calls `build`, takes
@@ -286,13 +288,16 @@ attribute is added.
 - **INV-1 — one mesh per session.** The driver never calls a mesh verb on a
   session that has a broker. `ChainPhaseError` stays the guard.
 - **INV-2 — the driver proves the declarations re-resolved.** In every
-  iteration, every interface, tie and load must resolve to a non-empty set
-  on the same geometric entities as in the previous iteration, and the total
-  of every distributed load must match the previous iteration within a
-  relative tolerance. That tolerance bounds the discretisation error of the
-  tributary sum; it is not a coincidence tolerance. Pair and node counts are
-  not compared, because refinement changes them. Any other difference fails
-  (Amendment 2). A `g.mesh_selection` in `build` is refused, and a
+  iteration, every entity-resolved declaration (`tie`, `tied_contact`,
+  `equal_dof`, `bc`, and every load) must resolve to a non-empty set on the
+  same geometric entities as in iteration 0. The nodal total of every load,
+  point kinds included, must match iteration 0 within a relative tolerance
+  `load_rtol` taken on the gross total `Σ|fᵢ|`, not the net (a pressure on a
+  closed surface nets to about zero). Comparing with iteration 0, not the
+  previous one, keeps the total from drifting by `load_rtol` per step. The
+  tolerance bounds the discretisation error of the tributary sum; it is not
+  a coincidence tolerance. Pair and node counts are not compared, because
+  refinement changes them. Any other difference fails (Amendment 2). A `g.mesh_selection` in `build` is refused, and a
   `g.decouple_node` tag may not be carried across iterations.
 - **INV-3 — list data only.** A model-data view handed to D2 raises before
   gmsh does, and the recipe's Min field is never replaced.
@@ -486,6 +491,13 @@ attribute is added.
   The invariant now compares the geometric entities each declaration
   resolves to, and conserves the total distributed load within a
   discretisation bound.
+- **INV-2 wording, from S3's review (#3222, finding 5):** the text first
+  said "previous iteration" and "distributed load". The driver compares with
+  iteration 0, covers every nodal load kind (a `force_closest` that went
+  from 7 to 42 nodes under refinement is a defect only this check catches),
+  takes the tolerance on the gross total, and censuses every entity-resolved
+  constraint kind. D1 now also says a failed iteration is marked in the
+  history and still reaches `stop`.
 - **Package, "Pin 'adapt'":** open question 2 is closed. The driver stays at
   `apeGmsh.adapt`, and `'adapt'` is added to the package ratchet baseline
   (PR #3222, `human-gate`).
