@@ -12,6 +12,11 @@
 // set's and the compare set's, each with its open file, index, idle close and running scans.
 // Requests are not queued: a scan yields between chunks, and a step read or a cancel that
 // arrives meanwhile is served then, as it was in main.
+//
+// VR3-c (#3188): it also makes the `.user.h5` reads, the /meta/lineage read and the measure
+// harness's reads main made itself, so main opens no HDF5 file to read it (its two writers,
+// main/combinations.ts and main/workspace.ts, still write in main). Before a combination save
+// replaces the `.user.h5`, main asks `release` to close every handle this process holds on it.
 
 import { statSync } from "node:fs";
 import * as h5wasm from "h5wasm/node";
