@@ -148,9 +148,12 @@ class ElementArchivePartial(ValueError):
     an archive from another run of a similar model. Its pairing cannot
     be trusted for any element, and passing the ids through untranslated
     reads one element's rows under another's id. Pass the ``model.h5``
-    that the run which wrote these files emitted. An archive that knows
-    none of the recorded tags (an unrelated stub) is not refused: its
-    reads pass through, and :class:`WarnElementTagPairingMissing` says so.
+    that the run which wrote these files emitted. An archive that
+    ``ModelData`` wrote before #3230 stamped file-internal element ids,
+    not the deck's ops tags, and refuses here: rebuild it with
+    ``ModelData(fem)...write()``. An archive that knows none of the
+    recorded tags (an unrelated stub) is not refused: its reads pass
+    through, and :class:`WarnElementTagPairingMissing` says so.
     """
 
 
@@ -308,7 +311,10 @@ class ElementTagTranslator:
             "it. An archive from another run pairs fem ids with the wrong "
             "ops tags, and reading the ids untranslated returns other "
             "elements' rows, so the read is refused. Pass the model.h5 "
-            "that the run which wrote these files emitted."
+            "that the run which wrote these files emitted. An archive "
+            "that ModelData wrote before #3230 stamped file-internal "
+            "element ids, not the deck's ops tags: rebuild it with "
+            "ModelData(fem)...write()."
         )
 
     def read_translation(

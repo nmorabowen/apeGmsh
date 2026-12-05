@@ -85,8 +85,54 @@ def _unpaired_stub_model_h5_path() -> Path:
         )
         for grp in meta.values():
             grp["ids"][...] = UNPAIRED_STUB_OPS_TAG
-    os.replace(tmp, path)
+    try:
+        os.replace(tmp, path)
+    except OSError:
+        # Cold cache, two pytest processes: the other one published the
+        # stub first and holds it open, and Windows refuses to replace an
+        # open file (WinError 5). Its copy is the same stub; use it.
+        if not path.is_file():
+            raise
+        tmp.unlink()
     return path
+
+
+def test_unpaired_stub_tolerates_a_rival_holding_the_target_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#2925 review F2: on a cold cache another pytest process can
+    publish the unpaired stub while this one builds it, and hold it open
+    in an h5py reader; ``os.replace`` onto an open file then raises
+    ``PermissionError`` (WinError 5) on Windows. The helper must return
+    the rival's stub and drop its own temp copy."""
+    import shutil
+
+    import tests.conftest as conftest
+
+    src = tmp_path / "stub_model.h5"
+    shutil.copy(conftest._stub_model_h5_path(), src)
+    monkeypatch.setattr(conftest, "_stub_model_h5_path", lambda: src)
+    target = src.with_name(f"stub_model_unpaired_{UNPAIRED_STUB_OPS_TAG}.h5")
+    rival: list[h5py.File] = []
+    real_copy = shutil.copy
+
+    def copy_while_a_rival_publishes(a, b, *args, **kwargs):
+        # The rival wins the race: it publishes the stub between this
+        # process's is_file() check and its os.replace, and keeps it open.
+        out = real_copy(a, b, *args, **kwargs)
+        real_copy(a, target)
+        rival.append(h5py.File(target, "r"))
+        return out
+
+    monkeypatch.setattr(shutil, "copy", copy_while_a_rival_publishes)
+    try:
+        got = _unpaired_stub_model_h5_path()
+    finally:
+        for f in rival:
+            f.close()
+    assert rival, "the race was not staged"
+    assert got == target and target.is_file()
+    assert not list(tmp_path.glob("*.tmp")), "the temp copy was left behind"
 
 
 def _build_offset_uncomposed_model_h5(

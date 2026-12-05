@@ -136,6 +136,22 @@ class TestReadTranslation:
         ):
             t.read_translation(flt)
 
+    def test_the_refusal_tells_a_pre_3230_modeldata_archive_to_rebuild(
+        self,
+    ) -> None:
+        """#2925 round 3: an archive ModelData wrote before #3230 stamped
+        file-internal element ids and lands here; the message says to
+        rebuild it, beside its N-of-M count and the unknown tags."""
+        t = _translator()
+        t.declare_recorded(np.array([2, 50]))
+        with pytest.raises(ElementArchivePartial) as info:
+            t.read_translation(None)
+        msg = str(info.value)
+        assert "describes 1 of the 2 elements" in msg
+        assert "ops tags [50] are no element of it" in msg
+        assert "ModelData wrote before #3230" in msg
+        assert "rebuild it with ModelData(fem)...write()" in msg
+
     def test_a_sentinel_element_counts_as_known(self) -> None:
         """A recorded tag the archive emitted without a mesh id is known:
         with it, one unknown tag makes the archive partial."""
