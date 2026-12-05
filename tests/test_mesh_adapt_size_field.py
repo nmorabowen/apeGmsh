@@ -314,17 +314,86 @@ class TestLaw:
         assert sf.predicted_count == pytest.approx(
             0.45 / (C3 * LAW["h_max"] ** 3), rel=1e-12)
 
-    def test_all_zero_eta_respects_r_max(self, box_session):
-        """Refine-only (r_max = 1): zero error keeps the old size."""
+    @pytest.mark.parametrize("r_max", [1.0, 1.5])
+    def test_all_zero_eta_respects_r_max(self, box_session, r_max):
+        """All-zero η: ``min(r_max · h_old, h_max)``, not ``h_max`` (R6).
+
+        ``r_max = 1`` (refine-only) keeps the old size.
+        """
         g, fem = box_session
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", AdaptBudgetWarning)
             sf = g.mesh.adapt.size_field(np.zeros(len(fem.elements)),
-                                         budget=10_000, **dict(LAW, r_max=1.0))
+                                         budget=10_000, **dict(LAW, r_max=r_max, h_max=1.0))
         src = _SourceMesh(fem)
-        np.testing.assert_allclose(
-            sf.element_sizes, np.clip(src.h_old, LAW["h_min"], LAW["h_max"])[src.owner],
-            rtol=0)
+        want = np.clip(r_max * src.h_old, LAW["h_min"], 1.0)
+        assert np.all(want < 1.0)          # the r_max side binds, not h_max
+        np.testing.assert_allclose(sf.element_sizes, want[src.owner], rtol=1e-12)
+
+    # -- the law element by element, with every clip binding ------------
+    # Wide size bounds and a huge grade leave only the [r_min, r_max] clip
+    # and the vertex mean to shape the field, so each is checked against
+    # its closed form (finding 5 of the Fable review of 18568614).
+
+    WIDE = dict(p=1.0, h_min=1e-4, h_max=10.0, r_min=0.5, r_max=2.0, grade=1e6)
+
+    def _wide_field(self, g, fem, eta_all, t=None, **over):
+        src = _SourceMesh(fem)
+        args = dict(self.WIDE, **over)
+        if t is None:
+            t = float(np.median(eta_all[src.elem_rows]))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", AdaptBudgetWarning)
+            sf = g.mesh.adapt.size_field(eta_all, budget=10**9, eta_target=t, **args)
+        assert sf.eta_target == pytest.approx(t, rel=1e-12)
+        return sf, src, args
+
+    def test_law_clips_the_ratio_to_r_bounds(self, box_session):
+        g, fem = box_session
+        eta = _eta_peak(fem, (0.8, 0.8, 0.5))
+        sf, src, a = self._wide_field(g, fem, eta)
+        ratio = (sf.eta_target / eta[src.elem_rows]) ** (1.0 / a["p"])
+        # both ends of the clip bind somewhere
+        assert ratio.min() < a["r_min"] and ratio.max() > a["r_max"]
+        want = np.clip(src.h_old * np.clip(ratio, a["r_min"], a["r_max"]),
+                       a["h_min"], a["h_max"])
+        np.testing.assert_allclose(sf.element_sizes, want[src.owner], rtol=1e-12)
+
+    def test_vertex_size_is_the_volume_weighted_mean(self, box_session):
+        g, fem = box_session
+        sf, src, _ = self._wide_field(g, fem, _eta_peak(fem, (0.8, 0.8, 0.5)))
+        vol = _tet_volumes(sf.points, sf.simplices)
+        n = sf.n_vertices
+        idx = sf.simplices.ravel()
+        h4 = np.repeat(sf.element_sizes, 4)
+        weighted = (np.bincount(idx, np.repeat(vol, 4) * h4, n)
+                    / np.bincount(idx, np.repeat(vol, 4), n))
+        plain = np.bincount(idx, h4, n) / np.bincount(idx, minlength=n)
+        # the oracle discriminates: the plain mean is measurably different
+        assert np.max(np.abs(plain / weighted - 1.0)) > 1e-2
+        np.testing.assert_allclose(sf.sizes, weighted, rtol=1e-12)
+
+    @pytest.mark.parametrize("r_max", [2.0, 1.0])
+    def test_zero_eta_elements_take_r_max(self, box_session, r_max):
+        """Mixed η: a zero-η element gets ``min(r_max · h_old, h_max)``.
+
+        Not the law at ``η = 1``: with ``η_target`` inside ``(r_min, r_max)``
+        that would give ``η_target · h_old``.
+        """
+        g, fem = box_session
+        src = _SourceMesh(fem)
+        eta = _eta_peak(fem, (0.8, 0.8, 0.5))
+        zero = src.elem_rows[::5]
+        eta[zero] = 0.0
+        # η_target = 1.5 sits strictly inside (r_min, r_max = 2): a zero
+        # treated as η = 1 would get 1.5 · h_old, not 2 · h_old.
+        sf, _, a = self._wide_field(g, fem, eta, t=1.5, r_min=0.1, r_max=r_max)
+        is_zero = eta[src.elem_rows] == 0.0
+        assert is_zero.sum() == len(zero)
+        want = np.minimum(r_max * src.h_old[is_zero], a["h_max"])
+        per_elem = np.empty(src.n_elem)
+        per_elem[src.owner] = sf.element_sizes
+        np.testing.assert_allclose(per_elem[is_zero], want, rtol=1e-12)
 
     def test_budget_below_floor_reports_the_floor(self, box_session):
         g, fem = box_session
@@ -463,16 +532,49 @@ class TestSizeField:
         g, fem = box_session
         sf = g.mesh.adapt.size_field(_eta_peak(fem, (0.8, 0.8, 0.5)),
                                      budget=3000, **LAW)
-        r = sf.rescaled(3600)
+        with pytest.warns(AdaptBudgetWarning, match="saturates at h_max"):
+            r = sf.rescaled(3600)
         k = (3600 / 3000) ** (1.0 / 3.0)
         np.testing.assert_allclose(
             r.sizes, np.clip(sf.sizes * k, sf.h_min, sf.h_max), rtol=0)
         assert r.budget == 3000
         assert _max_neighbour_ratio(r) <= sf.grade * (1.0 + 1e-12)
-        unclipped = sf.element_sizes * k <= sf.h_max
-        if np.all(unclipped):
-            assert r.predicted_count == pytest.approx(3000 / k ** 3, rel=1e-12)
         assert r.predicted_count < sf.predicted_count
+
+    def test_unclipped_rescale_is_silent_and_exact(self, box_session):
+        g, fem = box_session
+        sf = g.mesh.adapt.size_field(_eta_peak(fem, (0.8, 0.8, 0.5)),
+                                     budget=3000, **LAW)
+        k = (2400 / 3000) ** (1.0 / 3.0)
+        assert np.all(sf.element_sizes * k >= sf.h_min)     # no clip binds
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", AdaptBudgetWarning)
+            r = sf.rescaled(2400)
+        assert r.predicted_count == pytest.approx(sf.predicted_count * 3000 / 2400, rel=1e-12)
+
+    def test_rescale_saturated_at_h_max_is_reported(self, box_session):
+        """A field held at ``h_max`` cannot coarsen: the expected count is ``count``."""
+        g, fem = box_session
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", AdaptBudgetWarning)   # the floor
+            sf = g.mesh.adapt.size_field(np.zeros(len(fem.elements)),
+                                         budget=1000, **LAW)
+        assert np.all(sf.element_sizes == LAW["h_max"])
+        with pytest.warns(AdaptBudgetWarning, match=r"saturates at h_max \(0.15\)") as rec:
+            r = sf.rescaled(1500)
+        assert "Expected count after the rescale: 1500 (+50% of budget)" in str(
+            rec[0].message)
+        np.testing.assert_allclose(r.sizes, sf.sizes, rtol=1e-12)
+        assert r.predicted_count == pytest.approx(sf.predicted_count, rel=1e-12)
+
+    def test_rescale_saturated_at_h_min_is_reported(self, box_session):
+        g, fem = box_session
+        sf = g.mesh.adapt.size_field(np.zeros(len(fem.elements)), budget=3000,
+                                     **dict(LAW, h_min=0.15))
+        with pytest.warns(AdaptBudgetWarning, match=r"saturates at h_min \(0.15\)") as rec:
+            sf.rescaled(1000)
+        assert "Expected count after the rescale: 1000 (-67% of budget)" in str(
+            rec[0].message)
 
     @pytest.mark.parametrize("bad, exc", [(0, ValueError), (-1, ValueError),
                                           (1.5, TypeError), (True, TypeError)])
@@ -609,6 +711,73 @@ class TestApply:
             assert _field_state(g) == before
             assert _min_members(g) == members
 
+    @staticmethod
+    def _surface_tris(small_field, *, fail: bool) -> int:
+        """Surface-mesh a coarse box after an optional failed apply, then a
+        fine field that is never set as background reuses the freed tag."""
+        with _session("adapt_rollback_nobg") as g:
+            _box_plate()
+            gmsh.option.setNumber("Mesh.MeshSizeMax", 0.3)
+            if fail:
+                orig = g.mesh.recipe._refresh_min_field
+
+                def boom():
+                    raise RuntimeError("injected")
+
+                g.mesh.recipe._refresh_min_field = boom
+                try:
+                    with pytest.raises(RuntimeError, match="injected"):
+                        g.mesh.adapt.apply(small_field)
+                finally:
+                    g.mesh.recipe._refresh_min_field = orig
+                assert g.mesh._background_field_tag is None
+            g.mesh.field.math_eval("0.05")
+            g.mesh.generation.generate(2)
+            return sum(len(t) for t in gmsh.model.mesh.getElements(2)[1])
+
+    def test_failure_without_prior_background_clears_it(self, small_field):
+        """Rollback with no prior background clears gmsh's background id.
+
+        Otherwise the next field that reuses the removed tag silently
+        becomes the background (Fable review of 18568614, finding 2).
+        """
+        clean = self._surface_tris(small_field, fail=False)
+        after = self._surface_tris(small_field, fail=True)
+        assert after == clean, (clean, after)
+
+    def test_tensor_background_refuses_any_later_apply(self):
+        """``apply(TT)`` then ``apply(scalar)`` refuses, like the opposite order."""
+        with _session("adapt_tensor_first") as g:
+            _square(g)
+            P = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], float)
+            T = np.array([[0, 1, 2], [1, 3, 2]])
+            vt = g.view.add_list_tensor("m", P, T, np.tile(np.diag([100.0, 1e4, 1.0]), (4, 1, 1)))
+            vs = g.view.add_list_scalar("h", P, T, np.full(4, 0.05))
+            gmsh.option.setNumber("Mesh.Algorithm", 7)
+            ftag = g.mesh.adapt.apply(vt)
+            before = _field_state(g)
+            for v in (vs, vt):
+                with pytest.raises(MeshAdaptError, match="already an anisotropic"):
+                    g.mesh.adapt.apply(v)
+                assert _field_state(g) == before
+            assert g.mesh._background_field_tag == ftag
+            assert g.mesh.recipe._min_field_tag is None
+
+    def test_clamp_check_runs_before_any_write(self, small_field):
+        """The clamp warning is a check: raised as an error, nothing is written."""
+        with _session("adapt_clamp") as g:
+            _box_plate()
+            gmsh.option.setNumber("Mesh.MeshSizeMax", 0.05)
+            before = _field_state(g)
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", UserWarning)
+                with pytest.raises(UserWarning, match="global clamp"):
+                    g.mesh.adapt.apply(small_field)
+            assert _field_state(g) == before
+            with pytest.warns(UserWarning, match="global clamp"):
+                ftag = g.mesh.adapt.apply(small_field)
+            assert ftag in _min_members(g)
+
     def test_field_crosses_sessions_by_value(self, small_field):
         """No gmsh tag in the SizeField: apply twice, two sessions, same view data."""
         datas = []
@@ -737,8 +906,14 @@ class TestGates2D:
 
 
 class TestGates3D:
-    @pytest.mark.parametrize("budget", [500, 1000, 2000, 4000, 8000, 16000])
+    @pytest.mark.parametrize("budget", [500, 1000, 1200, 1600, 2000, 4000, 8000, 16000])
     def test_budget_within_20pct_after_one_rescale(self, budget):
+        """Within ±20 % after at most one rescale, or the miss is reported.
+
+        1200 and 1600 sit above the formula floor (1131) but miss by
+        +57 % and +32 %; the rescale saturates at ``h_max`` and must say
+        so (Fable review of 18568614, finding 1).
+        """
         floor = 0.45 / (C3 * LAW["h_max"] ** 3)
         with warnings.catch_warnings(record=True) as rec:
             warnings.simplefilter("always", AdaptBudgetWarning)
@@ -752,8 +927,19 @@ class TestGates3D:
         assert not reported
         out = _remesh_box(sf, name=f"adapt_b{budget}_k1")
         n = out["n"]
+        rescale_reports: list = []
         if abs(n / budget - 1.0) > 0.2:
-            n = _remesh_box(sf.rescaled(n), name=f"adapt_b{budget}_k1r")["n"]
+            with warnings.catch_warnings(record=True) as rec:
+                warnings.simplefilter("always", AdaptBudgetWarning)
+                r = sf.rescaled(n)
+            rescale_reports = [w for w in rec
+                               if issubclass(w.category, AdaptBudgetWarning)]
+            n = _remesh_box(r, name=f"adapt_b{budget}_k1r")["n"]
+        if abs(n / budget - 1.0) > 0.2:
+            # a miss after the rescale is never silent
+            assert rescale_reports and "saturates at h_max" in str(
+                rescale_reports[0].message), (budget, out["n"], n)
+            return
         assert abs(n / budget - 1.0) <= 0.2, (budget, out["n"], n)
 
     def test_embedded_surface_conforms_and_quality_holds(self):
