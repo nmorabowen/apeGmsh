@@ -3,7 +3,7 @@
   "counts": {
     "unreachable": 1,
     "zeroRef": 1,
-    "testOnly": 24,
+    "testOnly": 23,
     "testHook": 1
   },
   "names": {
@@ -31,7 +31,6 @@
       "src/state/lineDiagram.ts:getLineDiagram3DBuildCount",
       "src/state/lineDiagram.ts:resetLineDiagram3DBuildCount",
       "src/state/loads.ts:LOADS_SUMMARY_INPUTS",
-      "src/state/loads.ts:expandArrows",
       "src/state/selectors.ts:windowContentOf",
       "src/state/spanLoads.ts:BEAM_FORCE_COMPONENTS",
       "src/state/spanLoads.ts:parseEleLoadBeamUniform",
