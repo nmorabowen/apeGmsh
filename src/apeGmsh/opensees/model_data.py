@@ -238,7 +238,8 @@ class ModelData:
             ``pg`` resolves to no elements; ``ele_type`` is unknown /
             has no transf slot; ``vecxz`` is not three components; an
             element of ``pg`` is already oriented, or its tag is held by
-            another record (an archive an older ModelData wrote).
+            another element's record (an archive whose element tags are
+            not the fem ids).
         """
         # selection-unification v2: delegate PG → (eid, conn) expansion
         # to the bridge's canonical helper, which uses
@@ -505,6 +506,9 @@ class ModelData:
             reader.
         MalformedH5Error
             ``/opensees`` exists but ``/meta`` stamps no opensees version.
+        ValueError
+            A ``/opensees/transforms`` group carries no tag (neither
+            ``per_element_emitted_tag`` nor attr ``tag``).
         """
         import h5py
         import numpy as np
@@ -594,6 +598,29 @@ class ModelData:
                 t_grp = ops_grp["transforms"]
                 for tname in t_grp:
                     g = t_grp[tname]
+                    # Every transform group's tag moves the transform
+                    # counter, before any skip below: a group this reader
+                    # does not carry (a 2-D line's (1, 0) vecxz) still
+                    # holds its tag in the elements' transf slot, so a
+                    # later oriented_elements must not take it.
+                    held = [
+                        int(t) for t in (
+                            np.asarray(g["per_element_emitted_tag"][...])
+                            .reshape(-1)
+                            if "per_element_emitted_tag" in g else ())
+                    ]
+                    if "tag" in g.attrs:
+                        held.append(int(g.attrs["tag"]))
+                    if not held:
+                        raise ValueError(
+                            f"ModelData.from_h5: /opensees/transforms/"
+                            f"{tname} carries no tag (neither "
+                            f"per_element_emitted_tag nor attr 'tag'), so a "
+                            f"later oriented_elements cannot keep its "
+                            f"transform tag clear of it."
+                        )
+                    if max(held) > md._em._orientation_tag_counter:
+                        md._em._orientation_tag_counter = max(held)
                     if "per_element_vecxz" not in g:
                         continue
                     if "per_element_emitted_tag" not in g:
@@ -628,11 +655,6 @@ class ModelData:
                             jnt_offset=jnt,
                         )
                     )
-                    # Keep the transform tag counter ahead of any
-                    # transform tag we observed, so a subsequent enrich
-                    # (md.oriented_elements(...)) cannot collide.
-                    if ttag > md._em._orientation_tag_counter:
-                        md._em._orientation_tag_counter = ttag
 
             # /opensees/element_meta — one group per OpenSees type.
             if "element_meta" in ops_grp:

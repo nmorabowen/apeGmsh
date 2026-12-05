@@ -55,6 +55,16 @@ class _H5ModelVerbsMixin(_H5Host):
         # ``H5Emitter.__init__`` makes it (opensees 2.35.0).
         _equation_constraints: list[EquationConstraintRecordRO]
 
+    #: The element-record index ``add_oriented_elements`` refuses against,
+    #: made on its first call: ``(records, n_read, oriented fem_eids,
+    #: tag -> (fem_eid, type_token))``.  Each call reads only the records
+    #: appended since the last one; a replaced or shortened ``_elements``
+    #: rebuilds it.
+    _oriented_index: (
+        "tuple[list[_ElementRecord], int, set[int], dict[int, tuple[int, str]]]"
+        " | None"
+    ) = None
+
     # =====================================================================
     # Protocol — Model
     # =====================================================================
@@ -825,8 +835,16 @@ class _H5ModelVerbsMixin(_H5Host):
         # translates the recorder's ops tags with ``element_meta/ids``.
         # One element carries one orientation record, and no other record
         # may already hold its tag; both refuse by name.
-        oriented = {int(r.fem_eid) for r in self._elements if int(r.fem_eid) > 0}
-        tag_owner = {int(r.tag): int(r.fem_eid) for r in self._elements}
+        records = self._elements
+        index = self._oriented_index
+        if index is None or index[0] is not records or index[1] > len(records):
+            index = (records, 0, set(), {})
+        _, n_read, oriented, tag_owner = index
+        for r in records[n_read:]:
+            if int(r.fem_eid) > 0:
+                oriented.add(int(r.fem_eid))
+            tag_owner[int(r.tag)] = (int(r.fem_eid), str(r.type_token))
+        self._oriented_index = (records, len(records), oriented, tag_owner)
         seen: set[int] = set()
         for fem_eid, _ in items:
             eid = int(fem_eid)
@@ -838,14 +856,16 @@ class _H5ModelVerbsMixin(_H5Host):
                     f"or listed twice in one physical group)."
                 )
             if eid in tag_owner:
+                owner_eid, owner_type = tag_owner[eid]
                 raise ValueError(
                     f"H5Emitter.add_oriented_elements: element tag {eid} "
                     f"(the deck tag of fem_eid {eid}, ADR 0018 tag == "
-                    f"fem_eid) is already held by the record of fem_eid "
-                    f"{tag_owner[eid]}. An archive an older ModelData "
-                    f"wrote numbers its elements with file-internal tags; "
-                    f"rebuild it with ModelData(fem).oriented_elements(...) "
-                    f"instead of enriching it."
+                    f"fem_eid) is already held by the {owner_type} record "
+                    f"of fem_eid {owner_eid}: this archive numbers that "
+                    f"element with a tag other than its fem_eid. Orient "
+                    f"fem_eid {eid} in an archive whose element tags are "
+                    f"the deck tags, e.g. a fresh "
+                    f"ModelData(fem).oriented_elements(...)."
                 )
             seen.add(eid)
 

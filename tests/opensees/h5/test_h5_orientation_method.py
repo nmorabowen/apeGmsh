@@ -261,9 +261,47 @@ def test_raises_when_another_record_holds_the_tag() -> None:
     ))
     em._element_ranks.append(-1)
     with pytest.raises(
-        ValueError, match="element tag 4 .* held by the record of fem_eid 3",
+        ValueError,
+        match="element tag 4 .* held by the forceBeamColumn record of fem_eid 3",
     ):
         em.add_oriented_elements(
             type_token="forceBeamColumn", vecxz=(0.0, 0.0, 1.0),
             elements=[(4, (1, 2))], ndm=3,
+        )
+
+
+def test_refusals_see_records_appended_between_calls() -> None:
+    """The refusal index is kept across calls, reading only new records:
+    a record appended after the first call (as ``ModelData.from_h5`` or a
+    bridge ``element()`` does) still refuses the second call."""
+    from apeGmsh.opensees._internal.typed_records import ElementRecord
+
+    em = H5Emitter(model_name="t", snapshot_id="")
+    em.model(ndm=3, ndf=6)
+    em.add_oriented_elements(
+        type_token="forceBeamColumn", vecxz=(0.0, 0.0, 1.0),
+        elements=[(1, (1, 2))], ndm=3,
+    )
+    em._elements.append(ElementRecord(
+        type_token="elasticBeamColumn", tag=7, args=(1.0,),
+        connectivity=(), fem_eid=9,
+    ))
+    em._element_ranks.append(-1)
+    with pytest.raises(
+        ValueError,
+        match="element tag 7 .* held by the elasticBeamColumn record of fem_eid 9",
+    ):
+        em.add_oriented_elements(
+            type_token="forceBeamColumn", vecxz=(0.0, 1.0, 0.0),
+            elements=[(7, (2, 3))], ndm=3,
+        )
+    with pytest.raises(ValueError, match="fem_eid 9 already has"):
+        em.add_oriented_elements(
+            type_token="forceBeamColumn", vecxz=(0.0, 1.0, 0.0),
+            elements=[(9, (2, 3))], ndm=3,
+        )
+    with pytest.raises(ValueError, match="fem_eid 1 already has"):
+        em.add_oriented_elements(
+            type_token="forceBeamColumn", vecxz=(0.0, 1.0, 0.0),
+            elements=[(1, (2, 3))], ndm=3,
         )

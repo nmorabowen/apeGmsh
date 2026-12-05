@@ -301,7 +301,8 @@ def test_pre_3230_archive_enrich_onto_a_held_tag_refuses_by_name(
     tag 2 would write two rows for ops tag 2: refused, naming both."""
     md = ModelData.from_h5(str(_pre_3230_archive(tmp_path)))
     with pytest.raises(
-        ValueError, match="element tag 2 .* held by the record of fem_eid 1",
+        ValueError,
+        match="element tag 2 .* held by the forceBeamColumn record of fem_eid 1",
     ):
         md.oriented_elements(
             pg="Col_B", ele_type="forceBeamColumn", vecxz=(0.0, 1.0, 0.0),
@@ -330,3 +331,121 @@ def test_from_h5_tolerates_missing_opensees_zone(
     md = ModelData.from_h5(str(p))
     assert md._em._transforms == []
     assert md._em._elements == []
+
+
+# ---------------------------------------------------------------------------
+# Enriching a bridge archive (review of #3237, F1)
+# ---------------------------------------------------------------------------
+
+def _line_fem(eids: "list[int]", pgs: "dict[str, list[int]]"):
+    """A real FEMData: one Line-2 chain with element ids ``eids``."""
+    from apeGmsh.mesh._element_types import ElementGroup, make_type_info
+    from apeGmsh.mesh._group_set import LabelSet, PhysicalGroupSet
+    from apeGmsh.mesh.FEMData import (
+        ElementComposite, FEMData, MeshInfo, NodeComposite,
+    )
+
+    eid = np.asarray(eids, dtype=np.int64)
+    n = len(eid)
+    nid = np.arange(1, n + 2, dtype=np.int64)
+    xyz = np.c_[np.arange(n + 1.0), np.zeros(n + 1), np.zeros(n + 1)]
+    conn = np.c_[nid[:-1], nid[1:]]
+    t = make_type_info(
+        code=1, gmsh_name="Line 2", dim=1, order=1, npe=2, count=n)
+    pg = {}
+    for k, (name, members) in enumerate(pgs.items()):
+        m = np.asarray(members, dtype=np.int64)
+        nodes = np.unique(conn[np.isin(eid, m)].ravel())
+        pg[(1, 100 + k)] = {
+            "name": name, "node_ids": nodes,
+            "node_coords": xyz[np.searchsorted(nid, nodes)],
+            "element_ids": m,
+        }
+    return FEMData(
+        nodes=NodeComposite(
+            node_ids=nid, node_coords=xyz,
+            physical=PhysicalGroupSet(pg), labels=LabelSet({})),
+        elements=ElementComposite(
+            groups={1: ElementGroup(element_type=t, ids=eid, connectivity=conn)},
+            physical=PhysicalGroupSet(pg), labels=LabelSet({})),
+        info=MeshInfo(n_nodes=len(nid), n_elems=n, bandwidth=2, types=[t]),
+    )
+
+
+@pytest.mark.parametrize("ndm, ndf", [(2, 3), (3, 6)])
+def test_enrich_bridge_archive_orients_only_the_new_elements(
+    tmp_path: Path, ndm: int, ndf: int,
+) -> None:
+    """``ModelData.from_h5`` of a bridge archive, then ``oriented_elements``
+    on another PG: the new transform tag stays clear of every transform
+    tag the archive holds, including a 2-D line's, whose ``(1, 0)`` vecxz
+    ModelData does not carry.  Before the fix a 2-D archive left the
+    counter at 0, the new transform took tag 1, and the join oriented the
+    bridge's elements 10 and 20 with the new vector."""
+    from apeGmsh.opensees import apeSees
+
+    fem = _line_fem([10, 20, 35, 40], {"Cols": [10, 20], "Beams": [35, 40]})
+    ops = apeSees(fem)
+    ops.model(ndm=ndm, ndf=ndf)
+    if ndm == 3:
+        tr = ops.geomTransf.Linear(vecxz=(1.0, 0.0, 0.0))
+        ops.element.elasticBeamColumn(
+            pg="Cols", transf=tr, A=0.01, E=200e9, Iz=1e-4, Iy=1e-4,
+            G=80e9, J=1e-4)
+    else:
+        tr = ops.geomTransf.Linear()
+        ops.element.elasticBeamColumn(
+            pg="Cols", transf=tr, A=0.01, E=200e9, Iz=1e-4)
+    p = tmp_path / "bridge.h5"
+    ops.h5(str(p))
+    with h5py.File(p, "r") as f:
+        held = {
+            int(np.asarray(t["per_element_emitted_tag"][...]).ravel()[0])
+            for t in f["/opensees/transforms"].values()}
+
+    md = ModelData.from_h5(str(p))
+    md.oriented_elements(
+        pg="Beams", ele_type="elasticBeamColumn", vecxz=(0.0, 1.0, 0.0))
+    q = tmp_path / "enriched.h5"
+    md.write(str(q))
+
+    with h5py.File(q, "r") as f:
+        new = {
+            int(np.asarray(t["per_element_emitted_tag"][...]).ravel()[0])
+            for t in f["/opensees/transforms"].values()
+            if np.asarray(t["per_element_vecxz"][...]).ravel().tolist()
+            == [0.0, 1.0, 0.0]}
+    assert len(new) == 1 and not new & held, (new, held)
+
+    with h5_reader.open(str(q)) as m:
+        join = {
+            k: tuple(np.asarray(v).tolist())
+            for k, v in m.element_local_axes_vecxz().items()}
+    expected = {35: (0.0, 1.0, 0.0), 40: (0.0, 1.0, 0.0)}
+    if ndm == 3:  # a 3-D bridge line carries its vecxz; 2-D carries none
+        expected.update({10: (1.0, 0.0, 0.0), 20: (1.0, 0.0, 0.0)})
+    assert join == expected
+
+
+def test_from_h5_transform_tag_from_attr_alone_and_tagless_refuses(
+    tmp_path: Path, two_pg_loader,
+) -> None:
+    """A transform group's attr ``tag`` alone still moves the counter; a
+    group with no tag at all refuses by name instead of being skipped."""
+    md1 = ModelData(cast("object", _two_pg_fem()), ndm=3, ndf=6)
+    md1.oriented_elements(
+        pg="Col_A", ele_type="forceBeamColumn", vecxz=(1.0, 0.0, 0.0),
+    )
+    p = tmp_path / "v1.h5"
+    md1.write(str(p))
+    with h5py.File(p, "r+") as f:
+        (t,) = f["/opensees/transforms"].values()
+        del t["per_element_emitted_tag"]
+        t.attrs["tag"] = 7
+        name = t.name.rsplit("/", 1)[-1]
+    assert ModelData.from_h5(str(p))._em._orientation_tag_counter == 7
+
+    with h5py.File(p, "r+") as f:
+        del f["/opensees/transforms"][name].attrs["tag"]
+    with pytest.raises(ValueError, match=f"transforms/{name} carries no tag"):
+        ModelData.from_h5(str(p))
