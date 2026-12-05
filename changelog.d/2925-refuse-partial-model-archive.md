@@ -13,4 +13,6 @@ know. A multi-partition set is judged once, on the union of every
 partition's tags. An archive that knows none of the recorded tags (an
 unrelated stub `model_h5=`) still passes reads through with the warning,
 and one that knows all of them translates as before (#2066). Pass the
-`model.h5` that the run which wrote the files emitted.
+`model.h5` that the run which wrote the files emitted. A `model.h5` that
+`ModelData` wrote before #3230 stamped file-internal element ids, so it
+refuses; the message says to rebuild it with `ModelData(fem)...write()`.
