@@ -174,12 +174,13 @@ def test_snapshot_id_opaque_carry_through(
 # Enrich-in-place after from_h5
 # ---------------------------------------------------------------------------
 
-def test_enrich_after_from_h5_overrides_for_same_eid(
+def test_reorienting_after_from_h5_refuses_by_name(
     tmp_path: Path, stub_fem_h5_loader,
 ) -> None:
-    """Reload + add a new oriented_elements for the same fem_eid: the
-    new vecxz wins in the join (last-write-wins per fem_eid, since
-    the reader iterates element_meta rows in disk order)."""
+    """Reload + orient the same fem_eid again refuses (#3230): one
+    element, one orientation record. This test pinned last-write-wins
+    before #3230, which wrote two element_meta rows for one element; with
+    ids the deck tags, that is two rows for one ops tag."""
     fem = make_two_node_beam()
     md1 = ModelData(cast("object", fem), ndm=3, ndf=6)
     md1.oriented_elements(
@@ -189,16 +190,122 @@ def test_enrich_after_from_h5_overrides_for_same_eid(
     md1.write(str(p1))
 
     md2 = ModelData.from_h5(str(p1))
+    with pytest.raises(ValueError, match="fem_eid 1 already has an element record"):
+        md2.oriented_elements(
+            pg="Cols", ele_type="forceBeamColumn", vecxz=(0.0, 1.0, 0.0),
+        )
+
+
+def _two_pg_fem():
+    from tests.opensees.fixtures.fem_stub import (
+        FEMStub,
+        _ElementGroupView,
+        _ElementsStub,
+        _NodesStub,
+    )
+
+    return FEMStub(
+        nodes=_NodesStub(
+            ids=[1, 2, 3, 4],
+            coords=[(0.0, 0.0, 0.0), (0.0, 0.0, 1.0),
+                    (1.0, 0.0, 0.0), (1.0, 0.0, 1.0)],
+            node_pgs={"Base": [1, 3]},
+        ),
+        elements=_ElementsStub(elem_pgs={
+            "Col_A": _ElementGroupView(ids=(1,), connectivity=((1, 2),)),
+            "Col_B": _ElementGroupView(ids=(2,), connectivity=((3, 4),)),
+        }),
+    )
+
+
+@pytest.fixture()
+def two_pg_loader(monkeypatch):
+    from apeGmsh.mesh.FEMData import FEMData as _FEMData
+
+    monkeypatch.setattr(
+        _FEMData, "from_h5", classmethod(lambda cls, path: _two_pg_fem()))
+
+
+def _ids_and_transforms(path: Path) -> "tuple[list[int], list[int], list[int]]":
+    with h5py.File(path, "r") as f:
+        (g,) = f["/opensees/element_meta"].values()
+        ids = g["ids"][...].tolist()
+        fem_eids = g["fem_eids"][...].tolist()
+        ttags = sorted(
+            int(np.asarray(t["per_element_emitted_tag"][...]).ravel()[0])
+            for t in f["/opensees/transforms"].values())
+    return ids, fem_eids, ttags
+
+
+def test_enrich_after_from_h5_other_pg_takes_fem_ids(
+    tmp_path: Path, two_pg_loader,
+) -> None:
+    """Reload a #3230 archive, orient another PG: ids stay the fem ids,
+    the new transform tag does not collide with the loaded one."""
+    md1 = ModelData(cast("object", _two_pg_fem()), ndm=3, ndf=6)
+    md1.oriented_elements(
+        pg="Col_A", ele_type="forceBeamColumn", vecxz=(1.0, 0.0, 0.0),
+    )
+    p1 = tmp_path / "v1.h5"
+    md1.write(str(p1))
+
+    md2 = ModelData.from_h5(str(p1))
     md2.oriented_elements(
-        pg="Cols", ele_type="forceBeamColumn", vecxz=(0.0, 1.0, 0.0),
+        pg="Col_B", ele_type="forceBeamColumn", vecxz=(0.0, 1.0, 0.0),
     )
     p2 = tmp_path / "v2.h5"
     md2.write(str(p2))
 
+    assert _ids_and_transforms(p2) == ([1, 2], [1, 2], [1, 2])
     with h5_reader.open(str(p2)) as m:
         join = m.element_local_axes_vecxz()
-    assert set(join.keys()) == {1}
-    np.testing.assert_array_equal(join[1], (0.0, 1.0, 0.0))
+    np.testing.assert_array_equal(join[1], (1.0, 0.0, 0.0))
+    np.testing.assert_array_equal(join[2], (0.0, 1.0, 0.0))
+
+
+def _pre_3230_archive(tmp_path: Path) -> Path:
+    """Col_A oriented as the writer before #3230 stamped it: one counter
+    for both namespaces, so transform 1 and element tag 2 for fem_eid 1."""
+    md = ModelData(cast("object", _two_pg_fem()), ndm=3, ndf=6)
+    md.oriented_elements(
+        pg="Col_A", ele_type="forceBeamColumn", vecxz=(1.0, 0.0, 0.0),
+    )
+    p = tmp_path / "old.h5"
+    md.write(str(p))
+    with h5py.File(p, "r+") as f:
+        (g,) = f["/opensees/element_meta"].values()
+        g["ids"][...] = [2]
+    assert _ids_and_transforms(p) == ([2], [1], [1])
+    return p
+
+
+def test_pre_3230_archive_reloads_and_rewrites_verbatim(
+    tmp_path: Path, two_pg_loader,
+) -> None:
+    """An archive written before #3230 reloads, and a re-write carries its
+    file-internal ids verbatim: it does not stamp fem ids, because
+    ``from_h5`` also loads bridge archives whose tags are not fem ids."""
+    md = ModelData.from_h5(str(_pre_3230_archive(tmp_path)))
+    p2 = tmp_path / "rewrite.h5"
+    md.write(str(p2))
+    assert _ids_and_transforms(p2) == ([2], [1], [1])
+    with h5_reader.open(str(p2)) as m:
+        join = m.element_local_axes_vecxz()
+    np.testing.assert_array_equal(join[1], (1.0, 0.0, 0.0))
+
+
+def test_pre_3230_archive_enrich_onto_a_held_tag_refuses_by_name(
+    tmp_path: Path, two_pg_loader,
+) -> None:
+    """Orienting fem_eid 2 (deck tag 2) on an archive whose fem_eid 1 holds
+    tag 2 would write two rows for ops tag 2: refused, naming both."""
+    md = ModelData.from_h5(str(_pre_3230_archive(tmp_path)))
+    with pytest.raises(
+        ValueError, match="element tag 2 .* held by the record of fem_eid 1",
+    ):
+        md.oriented_elements(
+            pg="Col_B", ele_type="forceBeamColumn", vecxz=(0.0, 1.0, 0.0),
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -213,6 +213,11 @@ class ModelData:
         produces one ``/opensees/transforms/{type}_{tag}/`` group and
         appends to ``/opensees/element_meta/{type_token}/``.
 
+        Each element is written with its ``fem_eid`` as its tag
+        (``element_meta/ids``), the deck tag under the ``tag == fem_eid``
+        convention, so a results read through the archive lands on the
+        right rows (#3230).  Transform tags are numbered separately.
+
         Parameters
         ----------
         pg
@@ -231,7 +236,9 @@ class ModelData:
         ------
         ValueError
             ``pg`` resolves to no elements; ``ele_type`` is unknown /
-            has no transf slot; ``vecxz`` is not three components.
+            has no transf slot; ``vecxz`` is not three components; an
+            element of ``pg`` is already oriented, or its tag is held by
+            another record (an archive written before #3230).
         """
         # selection-unification v2: delegate PG → (eid, conn) expansion
         # to the bridge's canonical helper, which uses
@@ -621,8 +628,8 @@ class ModelData:
                             jnt_offset=jnt,
                         )
                     )
-                    # Keep the orientation tag counter ahead of any
-                    # tag we observed, so a subsequent enrich
+                    # Keep the transform tag counter ahead of any
+                    # transform tag we observed, so a subsequent enrich
                     # (md.oriented_elements(...)) cannot collide.
                     if ttag > md._em._orientation_tag_counter:
                         md._em._orientation_tag_counter = ttag
@@ -705,8 +712,12 @@ class ModelData:
                                 fem_eid=int(fem_eids[i]),
                             )
                         )
-                        if int(ids[i]) > md._em._orientation_tag_counter:
-                            md._em._orientation_tag_counter = int(ids[i])
+                        # Element tags are carried verbatim and do not move
+                        # the transform counter: the two are separate
+                        # OpenSees namespaces (#3230).  An archive written
+                        # before #3230 keeps its file-internal ids on a
+                        # re-write; a later ``oriented_elements`` whose
+                        # deck tag one of them holds refuses by name.
 
             return md
 
