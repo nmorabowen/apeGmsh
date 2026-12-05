@@ -1913,9 +1913,10 @@ class LadrunoReader:
                   else deform if component in deform else None)
         if family is None or element_index.size == 0:
             return
-        served: set[int] = set()
-        # id -> (class, components, section station count)
-        without: dict[int, tuple[str, tuple[str, ...], int]] = {}
+        tags, counts = np.unique(element_index, return_counts=True)
+        served: list[ndarray] = []
+        # (class, components, section station count), the bucket's ids
+        without: list[tuple[tuple[str, tuple[str, ...], int], ndarray]] = []
         for token in on_e:
             for key in on_e[token]:
                 bucket = on_e[token][key]
@@ -1938,29 +1939,37 @@ class LadrunoReader:
                     continue
                 ids = np.asarray(bucket["ID"][...], dtype=np.int64).ravel()
                 if component in comps:
-                    served.update(int(e) for e in ids)
+                    served.append(ids)
                     continue
-                entry = (_eio._class_name(key) or "<unparsed>",
-                         tuple(comps), len(gauss))
-                without.update((int(e), entry) for e in ids)
-        tags, counts = np.unique(element_index, return_counts=True)
+                without.append(((_eio._class_name(key) or "<unparsed>",
+                                 tuple(comps), len(gauss)), ids))
+        if not without:
+            return
+        # Vectorised over the read's tags: a Python walk of every bucket's
+        # ids cost 20 ms per read on a 200k-beam file (#3233 review).
+        pending = (~np.isin(tags, np.concatenate(served)) if served
+                   else np.ones(tags.size, dtype=bool))
         mixed: dict[tuple[str, tuple[str, ...], int],
-                    tuple[set[int], list[int]]] = {}
-        for tag, n in zip(tags.tolist(), counts.tolist()):
-            if tag in without and tag not in served:
-                n_set, group = mixed.setdefault(without[tag], (set(), []))
-                n_set.add(int(n))
-                group.append(int(tag))
+                    tuple[set[int], list[ndarray]]] = {}
+        # The last bucket that lists a tag names its entry.
+        for entry, ids in reversed(without):
+            hit = pending & np.isin(tags, ids)
+            if not hit.any():
+                continue
+            pending &= ~hit
+            n_set, group = mixed.setdefault(entry, (set(), []))
+            n_set.update(counts[hit].tolist())
+            group.append(tags[hit])
         if not mixed:
             return
         parts = []
         for (cls, comps_t, n_sec), (n_set, group) in sorted(mixed.items()):
-            eids = sorted(int(e) for e in index_to_fem(
-                np.array(group, dtype=np.int64)))
+            eids = np.sort(np.asarray(
+                index_to_fem(np.concatenate(group)), dtype=np.int64))
             n_read = " or ".join(str(n) for n in sorted(n_set))
             parts.append(
-                f"{cls} element(s) {eids[:10]}"
-                f"{' ...' if len(eids) > 10 else ''} read {component!r} at "
+                f"{cls} element(s) {eids[:10].tolist()}"
+                f"{' ...' if eids.size > 10 else ''} read {component!r} at "
                 f"{n_read} station(s) from localForce/basicForce, but "
                 f"{list(comps_t)} at {n_sec} section station(s), whose "
                 f"section bucket records no {component!r}")
