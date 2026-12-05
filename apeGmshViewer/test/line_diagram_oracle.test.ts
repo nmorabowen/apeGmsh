@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
-import type { ModelFile, OpsObject } from "../src/model/types.ts";
+import type { OpsObject } from "../src/model/types.ts";
 import { LOCAL_FORCE_STATION_SIGNS, openLadruno, quaternionToZRec } from "../src/reader/ladruno.ts";
 import { openModel } from "../src/reader/node.ts";
 import { transformVecxzOf } from "../src/reader/read.ts";

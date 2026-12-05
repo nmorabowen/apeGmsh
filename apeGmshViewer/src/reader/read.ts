@@ -36,7 +36,7 @@ import type {
   Table,
 } from "../model/types.ts";
 import { SIDE_CHANNEL_DECL_VERBS } from "../schema/results.ts";
-import { flattenNumericRows, transformVecxzOf } from "../mesh/sectionProfile.ts";
+import { flattenNumericRows } from "../mesh/sectionProfile.ts";
 import { openH5, type H5FS } from "./h5open.ts";
 import { runOfTag } from "../model/tagRuns.ts";
 
