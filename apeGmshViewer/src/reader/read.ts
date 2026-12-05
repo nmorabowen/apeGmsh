@@ -282,7 +282,11 @@ export function checkZoneVersion(
 
 export class SchemaError extends Error {}
 
-/** The definitions of an `/opensees` zone that holds none (a synthetic model in the tests). */
+/**
+ * The definitions of an `/opensees` zone that holds none of the optional
+ * groups: what `readDefinitions` starts from and leaves where the file has no
+ * group, and what a synthetic model in the tests declares.
+ */
 export const emptyDefinitions = (): Definitions => ({
   decls: null,
   analysis: null,
@@ -596,24 +600,24 @@ class Reader {
    */
   private readDefinitions(g: H5Group): Definitions {
     const members = (key: string, tagged: boolean): DefObject[] => {
-      if (!has(g, key)) return [];
       const fg = this.group(g, key);
       return fg.keys().map((name) => this.readDef(this.group(fg, name), tagged));
     };
     if (has(g, "decl_params") && !has(g, "decls")) {
       throw new SchemaError(`${joinPath(g.path, "decl_params")} is present but ${joinPath(g.path, "decls")}, the rows it indexes, is missing`);
     }
-    return {
-      decls: has(g, "decls") ? this.readDecls(g) : null,
-      analysis: has(g, "analysis") ? this.readAnalysis(this.group(g, "analysis")) : null,
-      timeSeries: members("time_series", true),
-      patterns: members("patterns", true),
-      recorders: members("recorders", false),
-      bcs: has(g, "bcs") ? this.readBcs(this.group(g, "bcs")) : { fix: null, mass: null },
-      stages: has(g, "stages") ? this.readStages(this.group(g, "stages")) : [],
-      embeddedRebar: this.readEmbeddedRebar(g),
-      program: this.readProgram(g),
-    };
+    // A group the file does not hold stays as `emptyDefinitions` gives it; the last two readers say themselves when there is nothing to read.
+    const d = emptyDefinitions();
+    if (has(g, "decls")) d.decls = this.readDecls(g);
+    if (has(g, "analysis")) d.analysis = this.readAnalysis(this.group(g, "analysis"));
+    if (has(g, "time_series")) d.timeSeries = members("time_series", true);
+    if (has(g, "patterns")) d.patterns = members("patterns", true);
+    if (has(g, "recorders")) d.recorders = members("recorders", false);
+    if (has(g, "bcs")) d.bcs = this.readBcs(this.group(g, "bcs"));
+    if (has(g, "stages")) d.stages = this.readStages(this.group(g, "stages"));
+    d.embeddedRebar = this.readEmbeddedRebar(g);
+    d.program = this.readProgram(g);
+    return d;
   }
 
   /**

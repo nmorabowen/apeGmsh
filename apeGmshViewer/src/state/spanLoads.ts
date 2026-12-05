@@ -29,7 +29,6 @@ import type {
   ResultsStage,
   SequenceZone,
   SpatialNdm,
-  State,
   Table,
 } from "./types.ts";
 
@@ -1179,60 +1178,4 @@ export function reconstructSpanDiagramsForStep(
   }
 
   return out;
-}
-
-export interface StateForSpanReconstruction {
-  readonly decls: Readonly<Record<DeclPath, Decl>>;
-  readonly definitions: Definitions | null;
-  readonly sequence: SequenceZone;
-  readonly ndm?: SpatialNdm | 2 | 3 | null;
-  readonly results?: {
-    readonly path: string;
-    readonly elementIndexSpace?: string | null;
-    readonly stages: readonly (Pick<ResultsStage, "id" | "name" | "kind"> & {
-      readonly time: ArrayLike<number>;
-      readonly elementIndexSpace?: string | null;
-    })[];
-  } | null;
-  readonly phase: State["phase"];
-}
-
-/** Convenience helper to reconstruct span diagrams directly from a `State` snapshot and a map of `.ladruno` step data. */
-export function reconstructSpanDiagramsFromState(
-  state: StateForSpanReconstruction,
-  stepByComponent: Readonly<Partial<Record<LineStationComponent, LadrunoLineStationStep>>>,
-  elementLengths: ReadonlyMap<number, number>,
-  pairing: Parameters<typeof joinLadrunoElements>[1],
-  component: LineStationComponent,
-  opts?: {
-    nSub?: number;
-    closureTolerance?: BeamClosureCheckOptions;
-    stageIndex?: number;
-    time?: number;
-    provenance?: LadrunoProvenance | string | null;
-  },
-): Map<number, ElementSpanDiagramReconstruction> {
-  const at = state.phase.at;
-  const stageIdx = opts?.stageIndex ?? (at?.kind === "results" ? at.stage : 0);
-  const resultsStage = state.results?.stages[stageIdx] ?? null;
-  const stepIdx = at?.kind === "results" ? at.step : 0;
-  const time = opts?.time ?? resultsStage?.time[stepIdx] ?? Number.NaN;
-  const prov = opts?.provenance ?? resultsStage?.elementIndexSpace ?? state.results?.elementIndexSpace ?? null;
-  const join = joinLadrunoElements(state.decls, pairing, prov);
-
-  return reconstructSpanDiagramsForStep({
-    component,
-    stepByComponent,
-    elementLengths,
-    join,
-    decls: state.decls,
-    definitions: state.definitions,
-    sequence: state.sequence,
-    ndm: state.ndm,
-    resultsStage,
-    stageIndex: stageIdx,
-    time,
-    ...(opts?.nSub !== undefined ? { nSub: opts.nSub } : {}),
-    ...(opts?.closureTolerance !== undefined ? { closureTolerance: opts.closureTolerance } : {}),
-  });
 }
