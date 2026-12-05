@@ -3,7 +3,7 @@
   "counts": {
     "unreachable": 1,
     "zeroRef": 7,
-    "testOnly": 28
+    "testOnly": 26
   },
   "names": {
     "unreachable": [
@@ -37,8 +37,6 @@
       "src/renderer/nodes.ts:nodeClipZ",
       "src/renderer/selection.ts:maskBytes",
       "src/renderer/viewcube.ts:homeHeading",
-      "src/state/lineDiagram.ts:getLineDiagram3DBuildCount",
-      "src/state/lineDiagram.ts:resetLineDiagram3DBuildCount",
       "src/state/loads.ts:LOADS_SUMMARY_INPUTS",
       "src/state/loads.ts:expandArrows",
       "src/state/selectors.ts:windowContentOf",
