@@ -549,7 +549,54 @@ def test_unweakrefable_model_is_rebuilt_and_never_filed():
     assert ("id", id(model)) not in pr._FINALIZERS
 
 
-_FIXTURES = Path(__file__).resolve().parents[1] / "apeGmshViewer" / "fixtures"
+class _CyclicOwner:
+    """Holds a model in a reference cycle, like a Results <-> composite
+    pair: only the cycle collector frees it, so its model's finalizer runs
+    at whatever allocation starts a collection."""
+
+    def __init__(self, model):
+        self.model, self.me = model, self
+
+
+def test_purge_survives_a_finalizer_firing_mid_snapshot():
+    """#2931 review F1: a collection that starts inside ``_purge``'s scan of
+    ``_WARNED`` runs other models' finalizers, which shrink ``_WARNED``.
+    The scan must not raise ``Set changed size during iteration``.
+
+    The collection is forced: the gen-0 threshold is set ``offset``
+    allocations ahead, swept so it lands inside the scan. The bare
+    ``tuple(_WARNED)`` snapshot fails here on CPython 3.10.11 and 3.11.15
+    (CI's interpreter) at offset 3. From 3.12, collections run only at
+    eval-breaker points, never inside a C-level iteration, so there this
+    test can only pass.
+    """
+    old_threshold = gc.get_threshold()
+    was_enabled = gc.isenabled()
+    try:
+        for offset in range(40):
+            gc.collect()
+            pr._WARNED.clear()
+            gc.disable()
+            for _ in range(6):
+                model = _Stub()
+                pr._WARNED.add((pr._cache_key(model), "stress", 1, 0, ()))
+                _CyclicOwner(model)
+            del model
+            gc.set_threshold(gc.get_count()[0] + offset, 1000, 1000)
+            gc.enable()
+            pr._purge(("id", -1))  # no model has id -1: a pure scan
+            gc.set_threshold(*old_threshold)
+            gc.collect()
+            assert not pr._WARNED, offset  # every finalizer purged its own
+    finally:
+        gc.set_threshold(*old_threshold)
+        if was_enabled:
+            gc.enable()
+        else:
+            gc.disable()
+
+
+_FIXTURES =Path(__file__).resolve().parents[1] / "apeGmshViewer" / "fixtures"
 
 
 def _von_mises_max(stem):

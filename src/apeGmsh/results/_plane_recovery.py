@@ -135,12 +135,18 @@ def _purge(key: tuple) -> None:
     """Drop every cache, warning and finalizer entry filed under ``key``.
 
     Also a ``weakref.finalize`` callback, so it can run at any garbage
-    collection, even one triggered inside another ``_purge``: it iterates
-    a snapshot of ``_WARNED``, never the live set.
+    collection, including one an allocation triggers inside another
+    ``_purge``. It iterates ``_WARNED.copy()``, never the live set:
+    ``set.copy`` copies the table in C with no allocation that can start
+    a collection mid-copy. ``tuple(_WARNED)`` is not that: on CPython
+    3.10/3.11 it can grow its result mid-iteration, the collection that
+    growth starts runs a finalizer that shrinks ``_WARNED``, and the copy
+    raises ``RuntimeError: Set changed size during iteration`` (#2931).
+    ``_CACHE`` and ``_FINALIZERS`` are only ever indexed, never iterated.
     """
     _CACHE.pop(key, None)
     _FINALIZERS.pop(key, None)
-    _WARNED.difference_update([w for w in tuple(_WARNED) if w[0] == key])
+    _WARNED.difference_update([w for w in _WARNED.copy() if w[0] == key])
 
 
 def _first_warning(situation: tuple) -> bool:
