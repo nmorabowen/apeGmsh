@@ -44,8 +44,6 @@ import { DARK, themeTokens, toHexNumber, type ThemeMode } from "../theme/tokens.
 import {
   DEFAULT_FOV_DEG,
   depthOf,
-  headingOf,
-  ISO_FORWARD,
   Navigator,
   nearestHit,
   poseOf,
@@ -1914,8 +1912,8 @@ export class Viewport {
         }
       }
       const planar = z1 - z0 <= 1e-6 * r;
-      // Plan: looking down -Z with +Y up the screen. Isometric: from (1, -1.3, 0.9).
-      heading = planar ? { yaw: 0, tilt: 0 } : headingOf(ISO_FORWARD.clone());
+      // Plan: looking down -Z with +Y up the screen. Isometric: from (1, -1.3, 0.9), the `iso` named view.
+      heading = planar ? { yaw: 0, tilt: 0 } : VIEW_HEADINGS.iso;
     }
     this.nav.setHeading(heading);
     // Fit the bounding sphere in the free area, vertically and horizontally.
