@@ -237,20 +237,27 @@ export async function measureResultsMode(path: string, outPath: string): Promise
     app.quit();
     return;
   }
-  // Opened before the `try`, as the in-main open was: a file the loader cannot read rejects
-  // out of here to main.ts's `headlessEnd` (exit 1), never through the `finally`'s `app.quit()`
-  // (exit 0). The `finally` closes only a file the loader holds open.
-  const read = await loader.measureResults(path);
+  // A failure anywhere rejects out of here to main.ts's `headlessEnd` (exit 1), and only a run
+  // that measured reaches `app.quit()` (exit 0, whatever process.exitCode says): opened before
+  // the `try`, so the `finally` closes only a file the loader holds open.
+  let read: MeasureResults;
+  try {
+    read = await loader.measureResults(path);
+  } catch (err) {
+    mem.stop();
+    throw err;
+  }
+  let result: Awaited<ReturnType<typeof measureScrub>>;
   try {
     mem.sample();
-    const result = await measureScrub(read, loader, mem, preload);
-    writeFileSync(outPath, JSON.stringify(result, null, 2));
-    printResultsRow(result);
+    result = await measureScrub(read, loader, mem, preload);
   } finally {
     await loader.measureClose(path);
     mem.stop();
-    app.quit();
   }
+  writeFileSync(outPath, JSON.stringify(result, null, 2));
+  printResultsRow(result);
+  app.quit();
 }
 
 async function measureScrub(read: MeasureResults, loader: MeasureLoader, mem: ReturnType<typeof memorySampler>, preload: string) {

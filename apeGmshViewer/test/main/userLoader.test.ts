@@ -10,18 +10,22 @@
 //     rule 2) and lands, and the next read through the loader sees the new revision. Reverted
 //     (the release reaching only this process), Windows refuses the replace (`held`), and on any
 //     platform the loader still holds the handle afterwards: both fail the first test below;
+//   - a read main posts while this window saves the same file (review finding 2): main.ts's user
+//     doors wait on the save (`SaveGate`), so the save lands and the read sees its revision.
+//     Without the gate the read reaches the loader inside the save window and either reads the old
+//     revision or holds the file as the save replaces it (`held` on Windows): the driver test fails;
 //   - a truncated or non-HDF5 file is an `ok: false` answer naming the file, and the loader that
 //     answered it serves the next read: no crash.
 
 import assert from "node:assert/strict";
-import { fork } from "node:child_process";
+import { execFileSync, fork } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
-import { combinationToken, nodeCombinationDeps, saveCombination, type CombinationH5 } from "../../src/main/combinations.ts";
+import { combinationToken, nodeCombinationDeps, saveCombination, SaveGate, type CombinationH5 } from "../../src/main/combinations.ts";
 import { Loader, type LoaderChild } from "../../src/main/loader/client.ts";
 import type { LoaderMessage } from "../../src/main/loader/protocol.ts";
 import { listDir } from "../../src/main/pairing.ts";
@@ -34,6 +38,7 @@ const H5 = h5wasm as unknown as CombinationH5;
 const UH5 = h5wasm as unknown as UserH5;
 const PROCESS = fileURLToPath(new URL("../../src/main/loader/process.ts", import.meta.url));
 const HOLDING = fileURLToPath(new URL("./holdingLoader.ts", import.meta.url));
+const DRIVER = fileURLToPath(new URL("./saveReadDriver.ts", import.meta.url));
 const VU9B = (p: string) => fileURLToPath(new URL(`../fixtures/vu9b/${p}`, import.meta.url));
 const VU16 = (p: string) => fileURLToPath(new URL(`../fixtures/vu16/${p}`, import.meta.url));
 const SANRAMON = fileURLToPath(new URL("../fixtures/vu7b/sanramon_case.user.h5", import.meta.url));
@@ -112,24 +117,76 @@ test("Windows: a save whose release does not reach the loader is refused held wh
   assert.ok(again.ok, JSON.stringify(again));
 });
 
-test("a read through the loader racing saves sees the old or the new revision, never a torn file", async () => {
+test("reads through the gate racing saves: every save lands, a read posted before a save sees the old revision, one posted during it the new", async () => {
   const f = folder();
   const { loader } = loaderOf(PROCESS);
-  const start = seen(await loader.userSet(f.file, f.model, null)).revision;
+  let revision = seen(await loader.userSet(f.file, f.model, null)).revision;
   const deps = nodeCombinationDeps("apeGmshViewer test", listDir, (p) => loader.release(p));
-  const reads: Promise<Awaited<ReturnType<Loader["userSet"]>>>[] = [];
+  const gate = new SaveGate();
+  // main.ts's user doors: wait for this window's save of the same file, then read in the loader.
+  const read = () => gate.settled(f.file).then(() => loader.userSet(f.file, f.model, null));
   for (let i = 0; i < 4; i++) {
-    reads.push(loader.userSet(f.file, f.model, null));
-    const r = await saveCombination(deps, f.target, addEdit(f.file, `race ${i}`));
-    // A read the loader serves between the release and the replace may hold the file at that instant: `held`, nothing replaced.
-    assert.ok(r.ok || r.reason === "held", JSON.stringify(r));
-    reads.push(loader.userSet(f.file, f.model, null));
+    // Posted to the loader before the save starts: the loader answers it before the release (one queue).
+    const before = loader.userSet(f.file, f.model, null);
+    const saving = gate.run(f.file, () => saveCombination(deps, f.target, addEdit(f.file, `race ${i}`)));
+    const during = [read()];
+    await new Promise((res) => setTimeout(res, 0));
+    during.push(read());
+    const r = await saving;
+    assert.ok(r.ok, `save ${i} must land, never held by this window's own read: ${JSON.stringify(r)}`);
+    assert.equal(seen(await before).revision, revision);
+    revision++;
+    for (const d of during) assert.equal(seen(await d).revision, revision, `round ${i}: a read posted inside the save window reads the save's revision`);
   }
-  const end = readRevision(UH5, f.file);
-  for (const read of await Promise.all(reads)) {
-    const s = seen(read);
-    assert.ok(s.revision >= start && s.revision <= end, `revision ${s.revision} outside ${start}..${end}`);
+});
+
+test("SaveGate: a read of another file never waits; one of the file being saved waits for the save, failed or not; the path compares as the file system does", async () => {
+  const gate = new SaveGate();
+  const a = join(root, "gate", "a.user.h5");
+  const b = join(root, "gate", "b.user.h5");
+  let finish!: (v: string) => void;
+  let fail!: (e: Error) => void;
+  const saving = gate.run(a, () => new Promise<string>((res) => (finish = res)));
+  const failing = gate.run(a, () => new Promise<string>((_res, rej) => (fail = rej)));
+  let aSettled = false;
+  const waitA = gate.settled(process.platform === "win32" ? a.toUpperCase() : a).then(() => (aSettled = true));
+  // b is not being saved: it settles at once, while a's saves hang.
+  await gate.settled(b);
+  await new Promise((res) => setTimeout(res, 10));
+  assert.equal(aSettled, false, "a read of the file being saved waits");
+  finish("landed");
+  assert.equal(await saving, "landed");
+  await new Promise((res) => setTimeout(res, 10));
+  assert.equal(aSettled, false, "it waits for every save of that file in flight");
+  fail(new Error("refused"));
+  await assert.rejects(failing, /refused/);
+  await waitA;
+  assert.equal(aSettled, true);
+  await gate.settled(a);
+});
+
+test("main.ts's user:read posted inside a combinations:save window waits for the save, which lands, and reads its revision (review finding 2)", () => {
+  const f = folder();
+  const stdout = execFileSync(process.execPath, [DRIVER, `--file=${f.model}`, "--rounds=4"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120_000 });
+  const line = stdout.split(/\r?\n/).find((l) => l.startsWith("SAVE_READ "));
+  assert.ok(line, `the driver printed no answer:\n${stdout}`);
+  type Read = { ok: boolean; revision: number | null; names: string[] | null; postedWhileSaving?: boolean };
+  const out = JSON.parse(line.slice("SAVE_READ ".length)) as { before: Read; rounds: { name: string; saved: { ok: boolean; reason?: string; detail?: string; revision?: number }; reads: Read[]; after: Read }[] };
+  assert.ok(out.before.ok && out.before.revision !== null, JSON.stringify(out.before));
+  let revision = out.before.revision;
+  for (const r of out.rounds) {
+    revision++;
+    assert.ok(r.saved.ok, `${r.name}: the save lands, never held by a read of this window: ${JSON.stringify(r.saved)}`);
+    assert.equal(r.saved.revision, revision);
+    assert.ok(r.reads.some((x) => x.postedWhileSaving), `${r.name}: a read was posted inside the save window`);
+    for (const x of r.reads) {
+      assert.ok(x.ok, JSON.stringify(x));
+      assert.equal(x.revision, revision, `${r.name}: a read posted ${x.postedWhileSaving ? "inside" : "after"} the save window reads the save's revision`);
+      assert.ok(x.names?.includes(r.name), JSON.stringify(x.names));
+    }
+    assert.equal(r.after.revision, revision);
   }
+  assert.equal(readRevision(UH5, f.file), revision);
 });
 
 // ---------------------------------------------------------------------------
