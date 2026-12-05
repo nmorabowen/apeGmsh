@@ -694,8 +694,9 @@ def _total_moved(what: str, a: tuple[float, ...], b: tuple[float, ...],
 
 def _centroid(rows: np.ndarray) -> np.ndarray:
     """The mass-weighted centroid of ``rows`` (:attr:`Declaration.derived`);
-    the plain mean of the nodes when the mass is zero, where any fixed point
-    gives the same total."""
+    the plain mean of the nodes when the total mass is not positive (zero,
+    where any fixed point gives the same total, or negative); both move with
+    the body."""
     if not len(rows):
         return np.zeros(3)
     m = rows[:, 0]

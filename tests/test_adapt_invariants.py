@@ -968,6 +968,24 @@ def test_the_reference_point_is_the_mass_weighted_centroid() -> None:
     assert "(change 0.0201 of its magnitude 16.9706" in named, named
 
 
+def test_a_derived_mass_without_positive_total_is_taken_about_its_nodes_mean() -> None:
+    """A negative mass (-1 at x = 1000 and 1002) has no mass-weighted
+    centroid; the reference is the nodes' mean, x = 1001, which moves with
+    the body. The second node moves to 1002.02: I_yy = I_zz go -2 ->
+    -2.0404 about x = 1001, 2.02 % of the magnitude 2 sqrt(2), refused at
+    1 %; about the origin the same move would read 2e-5 and pass."""
+    before = [[-1.0, 1000.0, 0, 0, 0, 0, 0], [-1.0, 1002.0, 0, 0, 0, 0, 0]]
+    after = [[-1.0, 1000.0, 0, 0, 0, 0, 0], [-1.0, 1002.02, 0, 0, 0, 0, 0]]
+    # The census's gross is sum |m_i|, positive whatever the sign of the mass.
+    a, b = (dataclasses.replace(_derived(rows), gross=(2.0 * math.sqrt(3.0), 0.0))
+            for rows in (before, after))
+    with pytest.raises(InvariantBroken) as info:
+        compare(_census(a), _census(b), 1, load_rtol=0.01)
+    (named,) = info.value.changes
+    assert "about iteration 0's centroid (1001, 0, 0)" in named, named
+    assert "(change 0.0202 of its magnitude 2.82843" in named, named
+
+
 # The closed forms about the centroid, for mass m: a box a x b x c,
 # (m (b^2 + c^2), m (a^2 + c^2), m (a^2 + b^2)) / 12; a plate a x b in z,
 # (m b^2, m a^2, m (a^2 + b^2)) / 12; the parallelogram (0, 0), (2, 0),
