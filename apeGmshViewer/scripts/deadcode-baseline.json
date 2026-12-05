@@ -3,8 +3,8 @@
   "counts": {
     "unreachable": 1,
     "zeroRef": 1,
-    "testOnly": 21,
-    "testHook": 2
+    "testOnly": 22,
+    "testHook": 1
   },
   "names": {
     "unreachable": [
@@ -23,6 +23,7 @@
       "src/reader/read.ts:modelTransformVecxz",
       "src/reader/userFile.ts:readEntityValues",
       "src/renderer/colormapTexture.ts:shownAt",
+      "src/renderer/loads.ts:arrowShaderSource",
       "src/renderer/loads.ts:screenArrow",
       "src/renderer/nodes.ts:nodeClipZ",
       "src/renderer/selection.ts:maskBytes",
@@ -37,8 +38,7 @@
       "src/theme/tokens.ts:protanopia"
     ],
     "testHook": [
-      "src/reader/h5open.ts:openHandlesOn",
-      "src/renderer/loads.ts:arrowShaderSource"
+      "src/reader/h5open.ts:openHandlesOn"
     ]
   }
 }

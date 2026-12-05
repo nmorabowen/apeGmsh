@@ -111,7 +111,6 @@ gl_Position = hidden ? vec4( 2.0, 2.0, 2.0, 1.0 ) : projectionMatrix * mvPositio
 `;
 
 /** The arrow instances' vertex source as compiled (sizing functions and body), for the test that it embeds `SIZING_EXPR`. */
-// test hook: exposes the SIZING and ARROW_VERTEX text that ArrowLayer compiles through instanced() (lines and cones), so arrowAnchor.test.ts and vectors.test.ts assert on the real shader source
 export const arrowShaderSource = (): string => SIZING + ARROW_VERTEX;
 
 /** Comb bars: each end at its arrow's drawn tail, `aEnd` 0 or 1. */
