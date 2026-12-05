@@ -23,6 +23,7 @@ radius R: total q * 2nR sin(pi / n).
 """
 from __future__ import annotations
 
+import dataclasses
 import math
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -130,6 +131,13 @@ def gate_build(damage: Optional[str] = None):
         if hurt == "carried-def":
             # The def object of session 0, pushed into this session's store.
             g.decoupled_nodes._declare(state["anchor"])
+        elif hurt == "carried-copy":
+            # A copy of it: another object, but session 0's tag.
+            g.decoupled_nodes._declare(dataclasses.replace(state["anchor"]))
+        elif hurt == "carried-untagged":
+            # The same object with its tag wiped: no tag, but session 0's def.
+            state["anchor"].tag = None
+            g.decoupled_nodes._declare(state["anchor"])
         elif hurt != "anchor-kept":
             state["anchor"] = g.decouple_node(coords=(5, 5, 0), label="anchor")
 
@@ -236,9 +244,12 @@ def test_two_declarations_inv2_cannot_tell_apart_are_refused(tmp_path) -> None:
     assert "'gravity'" in str(info.value) and "'W'" in str(info.value)
 
 
-def test_a_carried_decouple_node_def_is_refused(tmp_path) -> None:
+@pytest.mark.parametrize("damage", ["carried-def", "carried-copy", "carried-untagged"])
+def test_a_carried_decouple_node_def_is_refused(tmp_path, damage) -> None:
+    """Either sign refuses it: the def object of an earlier session, or a tag
+    already set before this session's broker exists."""
     with pytest.raises(AdaptRefused) as info:
-        drive(tmp_path, gate_build("carried-def"))
+        drive(tmp_path, gate_build(damage))
     assert info.value.reason == "carried-decoupled"
     assert "iteration 1" in str(info.value) and "'anchor'" in str(info.value)
 
@@ -592,16 +603,63 @@ def _two_boxes(g: Any) -> tuple[int, int]:
 
 
 def test_a_constraint_on_parts_names_the_part_entities(session) -> None:
-    """A part label resolves to the part's entities (the resolver's node_map),
-    not through the label/physical-group resolver, which has no such name."""
+    """A part name resolves to the part's entities (the resolver's node_map
+    comes first), even when a physical group of the same name holds another
+    face, which the shared label/PG resolver would return instead."""
     soil, cap = _two_boxes(session)
     session.parts.register("soilpart", [(3, soil)])
     session.parts.register("cappart", [(3, cap)])
+    session.physical.add(2, [_face(soil, 0, 0.0)], name="soilpart")
     session.constraints.equal_dof("soilpart", "cappart", dofs=[1, 2, 3], name="EQ")
     decl = census(session, session.mesh.queries.get_fem_data()).declarations[
         _key("equal_dof", "EQ")]
     assert decl.entities == {("master", 3, soil), ("slave", 3, cap)}
     assert decl.records == 9  # the 3 x 3 co-located nodes of the shared face
+
+
+def test_explicit_entities_win_over_the_label(session) -> None:
+    soil, cap = _two_boxes(session)
+    side = _face(soil, 0, 1.0)
+    session.physical.add(3, [soil], name="soil")
+    session.physical.add(2, [_face(cap, 0, 1.0)], name="cap_side")
+    session.constraints.tie("soil", "cap_side", master_entities=[(2, side)],
+                            dofs=[1, 2, 3], name="T")
+    decl = census(session, session.mesh.queries.get_fem_data()).declarations[
+        _key("tie", "T")]
+    assert ("master", 2, side) in decl.entities
+    assert not any(e[:2] == ("master", 3) for e in decl.entities)
+
+
+def test_a_decoupled_node_side_is_named_by_its_label(session) -> None:
+    """A g.decouple_node label is no geometric entity: the census names it,
+    as the resolver binds that node before any part or label lookup."""
+    soil, cap = _two_boxes(session)
+    session.physical.add(2, [_face(cap, 0, 2.0)], name="cap_end")
+    session.decouple_node(coords=(3, 0.5, 0.5), label="anchor")
+    session.constraints.kinematic_coupling("anchor", "cap_end", name="K")
+    decl = census(session, session.mesh.queries.get_fem_data()).declarations[
+        _key("kinematic_coupling", "K")]
+    assert ("master", "decoupled", "anchor") in decl.entities and decl.records == 1
+
+
+def test_broker_records_no_declaration_owns_fail_by_name(session) -> None:
+    soil, cap = _two_boxes(session)
+    session.physical.add(2, [_face(soil, 0, 1.0)], name="soil_side")
+    session.physical.add(2, [_face(cap, 0, 1.0)], name="cap_side")
+    session.constraints.equal_dof("soil_side", "cap_side", dofs=[1, 2, 3], name="EQ")
+    fem = session.mesh.queries.get_fem_data()
+    session.constraints.constraint_defs.clear()
+    taken = census(session, fem)
+    assert not taken.declarations[_key("equal_dof", "EQ")].declared
+    with pytest.raises(InvariantBroken, match=r"equal_dof 'EQ': 9 record\(s\) in the broker"):
+        compare(None, taken, 0, load_rtol=1e-6)
+
+
+def test_a_load_kind_inv2_cannot_sum_is_refused(session) -> None:
+    session.loads.load_defs.append(SimpleNamespace(kind="thermal", pattern="p", name="T"))
+    with pytest.raises(AdaptRefused) as info:
+        census(session, NO_ELEMENT_LOADS)
+    assert info.value.reason == "load-kind" and "'thermal'" in str(info.value)
 
 
 def test_an_interface_names_its_physical_group_not_a_label_of_that_name(session) -> None:
