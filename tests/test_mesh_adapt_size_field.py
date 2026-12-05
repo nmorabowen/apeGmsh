@@ -1248,7 +1248,9 @@ class TestGates2D:
             gmsh.model.mesh.clear()
             v = g.view.add_list_tensor("metric", P, tris, M)
             gmsh.option.setNumber("Mesh.Algorithm", 7)
-            ftag = g.mesh.adapt.apply(v)
+            # the source mesh's clamp is still set: apply cannot read a metric
+            with pytest.warns(UserWarning, match="tensor view"):
+                ftag = g.mesh.adapt.apply(v)
             assert g.mesh._background_field_tag == ftag
             g.mesh.generation.generate(2)
             x, _ = _tri_sizes()
