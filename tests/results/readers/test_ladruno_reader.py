@@ -2960,3 +2960,14 @@ def test_local_axes_id_that_is_no_element_warns_and_falls_back(
         assert la.element_ids.tolist() == [2, 77]
         np.testing.assert_array_equal(la.quaternions[0], _QC)
         np.testing.assert_array_equal(la.quaternions[1], _IDENTITY)
+
+
+def test_local_axes_ids_do_not_alias_the_callers_array(tmp_path) -> None:
+    """The returned ``element_ids`` is a copy: writing into the caller's
+    array after the read leaves the result unchanged (review F2 on
+    #2933, where a ``.ravel()`` returned a view of an int64 input)."""
+    with _collision_reader(tmp_path, sentinel=4) as r:
+        ids = np.array([2, 3], dtype=np.int64)
+        la = r.read_local_axes("stage_0", element_ids=ids)
+        ids[0] = 99
+        assert la.element_ids.tolist() == [2, 3]

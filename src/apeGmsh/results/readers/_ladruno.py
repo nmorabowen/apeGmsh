@@ -1581,7 +1581,8 @@ class LadrunoReader:
         from .._slabs import LocalAxes
 
         if element_ids is not None:
-            element_ids = np.asarray(element_ids, dtype=np.int64).ravel()
+            # A copy: the returned ids must not alias the caller's array.
+            element_ids = np.asarray(element_ids, dtype=np.int64).flatten()
         bucket, index_to_fem = self._element_read_translation(element_ids)
         raw = self._raw_local_axes(stage_id)
         if raw:
