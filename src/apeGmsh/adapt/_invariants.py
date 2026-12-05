@@ -372,7 +372,7 @@ def census(g: Any, fem: Any) -> DeclarationCensus:
         _declare(defs, (cdef.kind, None, cdef.name), cdef, "constraint")
     bcs: dict[Optional[str], DeclKey] = {}
     for bdef in g.constraints._bc_defs:
-        key = (bdef.kind, None, bdef.name)
+        key: DeclKey = (bdef.kind, None, bdef.name)
         _declare(defs, key, bdef, "constraint")
         bcs[bdef.name] = key
     sps: dict[tuple[Optional[str], Optional[str]], DeclKey] = {}

@@ -13,18 +13,29 @@ remeshed, so every load, constraint and label resolves again on each mesh.
   anything is meshed again. `adapt.zz(step)` and `adapt.indicator(field,
   kind=...)` wrap `results.error`, and refuse by name until that lands (S1).
 - `run` may return anything; it reaches `estimate` and `stop` unchanged. A run
-  that returns `adapt.RunFailed(reason)` is recorded and followed by one more
-  iteration on the same size field. It never counts as converged.
+  that returns `adapt.RunFailed(reason)` is recorded, shown to `stop` in the
+  history (`history[-1].failed`), and, unless `stop` ends the loop, followed
+  by one more iteration on the same size field. The error target never counts
+  a failed run, and `Study.converged` is false when the last run failed.
 - The loop stops when `stop(history)` returns true, or when the global
   estimate reaches `target`, or at `max_iter`.
 - After every rebuild it optimises slivers, checks the shape-quality floor,
   and checks straight edges on a second-order mesh. When the element count
-  misses the budget it rebuilds once with the rescaled field and never again;
-  a second miss warns `AdaptBudgetWarning`.
-- On every iteration each interface, tie and nodal load must resolve to a
-  non-empty set on the same geometric entities as on the previous iteration,
-  and each load's total force and moment must stay within `load_rtol` of
-  iteration 0's (INV-2); otherwise `InvariantBroken` names the declaration.
+  misses the budget it rebuilds once with the rescaled field and never again.
+  The rescale is reported once: when the field's own `rescaled()` warns (S2
+  warns `AdaptBudgetWarning` when its size clip absorbs the rescale), the
+  measured count is appended to that warning; otherwise a second miss warns
+  `AdaptBudgetWarning`.
+- On every iteration each constraint (every `g.constraints` kind: interface,
+  tie, `tied_contact`, `equal_dof`, `bc` and the rest), prescribed
+  displacement and nodal load must resolve to a non-empty set on the same
+  geometric entities as on the previous iteration, and each load's total force
+  and moment must stay within `load_rtol` times iteration 0's gross magnitude
+  (the sum of the nodal force magnitudes, so a pressure on a closed surface,
+  whose net is about zero, is held to its own scale) of iteration 0's total
+  (INV-2); otherwise `InvariantBroken` names the declaration. Contact,
+  `g.embed`, `g.reinforce` and `g.rebar` declarations, which INV-2 cannot
+  check, are refused by name.
   A pair count may change: refining an interface surface is allowed.
   `load_rtol` is required and bounds the discretisation error of a total (a
   load on a curved boundary changes with the chord length); it is not a
