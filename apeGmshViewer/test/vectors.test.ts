@@ -14,7 +14,8 @@ import type * as THREE from "three";
 import { withNodes } from "../src/effects.ts";
 import { renderVectors } from "../src/panels/vectors.ts";
 import { openModel } from "../src/reader/node.ts";
-import { arrowShaderSource, ReactionsLayer, VectorsLayer } from "../src/renderer/loads.ts";
+import { ReactionsLayer, VectorsLayer } from "../src/renderer/loads.ts";
+import { compiledShader } from "./compiledShader.ts";
 import { BlobStore } from "../src/state/blobs.ts";
 import { sampleCmap } from "../src/state/contour.ts";
 import { loadModel } from "../src/state/load.ts";
@@ -109,8 +110,10 @@ test("the tail anchor puts the tip ahead of the node, in the CPU twin and in the
   const tipRec = new Float32Array(r.arrows);
   tipRec[ARROW.anchor] = ANCHOR.tip;
   assert.ok(near(Array.from(expandArrows({ arrows: tipRec, combs: new Float32Array(0) }, len / 4).conePositions.subarray(0, 3)), node));
-  const src = arrowShaderSource();
-  assert.match(src, /vec4 mvTip = vec4\( mvAt\.xyz \+ dV \* \( aAnchor \* L \), 1\.0 \);/, "the shader moves the tip by the drawn shaft L, the SIZING_EXPR length");
+  const vectors = new VectorsLayer();
+  const src = compiledShader(vectors.lines).vertexShader;
+  vectors.dispose();
+  assert.match(src, /vec4 mvTip = vec4\( mvAt\.xyz \+ dV \* \( aAnchor \* L \), 1\.0 \);/, "the vectors' shader moves the tip by the drawn shaft L, the SIZING_EXPR length");
 });
 
 test("components: xyz draws one arrow per recorded non-zero axis; one axis draws that axis; z of a 2-D field falls back to the resultant", () => {

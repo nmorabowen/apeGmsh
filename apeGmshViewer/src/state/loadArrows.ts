@@ -189,11 +189,18 @@ export function thinningLevelsByNode(records: readonly Float32Array[], nodes: re
   records.forEach((r, i) => (r[ARROW.level] = levelOf.get(nodes[i]!)!));
 }
 
+/** Half a reaction tick, in head lengths, along and across the shaft (renderer/loads.ts `TICK`). */
+const TICK = Math.SQRT1_2 / 3;
+
 /**
  * The arrows at their nominal size as plain segments and head triangles, a
  * head `headLen` long and lying in a fixed plane: the CPU twin of the
  * renderer's instance shader without its pixel sizing, for tests and probes.
+ * The placement itself runs on the GPU (renderer/loads.ts `ARROW_VERTEX` over
+ * its shaft and head templates): test/arrowAnchor.test.ts places the layer's
+ * own template vertices by the compiled shader's formula and holds this to it.
  */
+// test hook: GPU mirror of the arrow instance shader at nominal size
 export function expandArrows(geom: Pick<Loads3DGeometry, "arrows" | "combs">, headLen: number): { linePositions: Float32Array; conePositions: Float32Array } {
   const lines: number[] = [];
   const cones: number[] = [];
@@ -215,7 +222,9 @@ export function expandArrows(geom: Pick<Loads3DGeometry, "arrows" | "combs">, he
       const b = at(tip, dir, (1 + k * 0.72) * h);
       cones.push(...t, ...across(b, -h / 4), ...across(b, h / 4));
     }
-    if (a[o + ARROW.bar]) lines.push(...across(tip, -h / 2), ...across(tip, h / 2));
+    if (a[o + ARROW.bar] === BAR.sp) lines.push(...across(tip, -h / 2), ...across(tip, h / 2));
+    // A reaction's tick: a fifth of the shaft in from its tail, at 45 degrees, 2/3 of a head long.
+    if (a[o + ARROW.bar] === BAR.tick) lines.push(...across(at(tip, dir, 0.8 * len - TICK * h), -TICK * h), ...across(at(tip, dir, 0.8 * len + TICK * h), TICK * h));
   }
   for (let o = 0; o < geom.combs.length; o += COMB_STRIDE) {
     const c = geom.combs;
