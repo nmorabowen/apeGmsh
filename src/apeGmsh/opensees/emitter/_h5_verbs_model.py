@@ -750,11 +750,13 @@ class _H5ModelVerbsMixin(_H5Host):
         per-element ``_ElementRecord`` instances directly, stamping a
         real positive ``fem_eid`` (ADR 0018 INV-6).
 
-        Tag values are file-internal — ``model.h5`` only needs the
-        transf record's ``tag`` to match the value stored at the
-        registry-defined slot of each element's ``args``.  The reader
-        join (h5_reader.py:336-363) never cross-checks against a live
-        OpenSees domain.
+        Each element's tag (``element_meta/ids``) is its ``fem_eid``,
+        the deck tag under ADR 0018's ``tag == fem_eid`` contract: a
+        results read through this archive translates the recorder's ops
+        tags with these ids.  The transform tag is file-internal,
+        numbered by ``_orientation_tag_counter`` in the transform
+        namespace only; it need only match the value stored at the
+        registry-defined slot of each element's ``args``.
 
         Parameters
         ----------
@@ -778,7 +780,9 @@ class _H5ModelVerbsMixin(_H5Host):
         ValueError
             If ``ndm`` is not in ``{2, 3}``, ``vecxz`` lacks 3
             components, ``type_token`` is unknown / has no transf
-            slot, or any ``fem_eid`` is ``<= 0``.
+            slot, or any ``fem_eid`` is ``<= 0``; a ``fem_eid`` already
+            carries an orientation record (here or in an earlier call);
+            or its tag is already held by another element record.
         """
         import math
 
@@ -816,9 +820,37 @@ class _H5ModelVerbsMixin(_H5Host):
                     f"for a declarative inject), got {fem_eid!r}."
                 )
 
-        # Allocate file-internal tags.  Counter is monotonic on this
-        # emitter; do not mix with bridge-driven ``element()`` calls
-        # on the same instance.
+        # The element tag is the deck's tag, which ADR 0018 fixes as
+        # ``tag == fem_eid``: a results read through this archive
+        # translates the recorder's ops tags with ``element_meta/ids``.
+        # One element carries one orientation record, and no other record
+        # may already hold its tag; both refuse by name.
+        oriented = {int(r.fem_eid) for r in self._elements if int(r.fem_eid) > 0}
+        tag_owner = {int(r.tag): int(r.fem_eid) for r in self._elements}
+        seen: set[int] = set()
+        for fem_eid, _ in items:
+            eid = int(fem_eid)
+            if eid in oriented or eid in seen:
+                raise ValueError(
+                    f"H5Emitter.add_oriented_elements: fem_eid {eid} "
+                    f"already has an element record in this archive; one "
+                    f"element takes one orientation record (oriented twice, "
+                    f"or listed twice in one physical group)."
+                )
+            if eid in tag_owner:
+                raise ValueError(
+                    f"H5Emitter.add_oriented_elements: element tag {eid} "
+                    f"(the deck tag of fem_eid {eid}, ADR 0018 tag == "
+                    f"fem_eid) is already held by the record of fem_eid "
+                    f"{tag_owner[eid]}. An archive an older ModelData "
+                    f"wrote numbers its elements with file-internal tags; "
+                    f"rebuild it with ModelData(fem).oriented_elements(...) "
+                    f"instead of enriching it."
+                )
+            seen.add(eid)
+
+        # Transform tags are their own OpenSees namespace: the counter
+        # numbers transforms only, never elements.
         self._orientation_tag_counter += 1
         transf_tag = self._orientation_tag_counter
         self._transforms.append(
@@ -841,8 +873,7 @@ class _H5ModelVerbsMixin(_H5Host):
         # tail = args[arity:].
         for fem_eid, conn in items:
             conn_t = tuple(int(c) for c in conn)
-            self._orientation_tag_counter += 1
-            ops_tag = self._orientation_tag_counter
+            ops_tag = int(fem_eid)
             tail: list[float] = [math.nan] * (idx + 1)
             tail[idx] = float(transf_tag)
             self._elements.append(
