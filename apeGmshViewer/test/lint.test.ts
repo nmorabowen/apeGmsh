@@ -118,32 +118,46 @@ function plant(prefix: string, files: Record<string, string>, appends: Record<st
   return dir;
 }
 
-test("dependency-cruiser fails on a new reader -> state value edge, and exempts import type (VR0 A2)", () => {
+test("dependency-cruiser fails on every reader -> state value edge, passes reader -> schema/mesh, and exempts import type (VR0 A2, VR3-e)", () => {
   const dir = plant(
     "agv-lint-r2s-",
-    { "src/reader/planted.ts": 'import { Store } from "../state/store.ts";\nimport type { State } from "../state/types.ts";\nexport const x = [Store, null as unknown as State];\n' },
-    { "src/reader/read.ts": '\nimport { UNIT_SYSTEMS as PLANTED_UNITS } from "../state/units.ts";\nexport const plantedUnits = PLANTED_UNITS;\n' },
+    {
+      "src/reader/planted.ts":
+        'import { Store } from "../state/store.ts";\nimport type { State } from "../state/types.ts";\nimport { UNIT_SYSTEMS } from "../schema/units.ts";\nimport { sectionProfileOf } from "../mesh/sectionProfile.ts";\nexport const x = [Store, null as unknown as State, UNIT_SYSTEMS, sectionProfileOf];\n',
+    },
+    // An edge VR3-e removed: READER_TO_STATE is empty, so it fails again.
+    { "src/reader/read.ts": '\nimport { SIDE_CHANNEL_DECL_VERBS as PLANTED_VERBS } from "../state/results.ts";\nexport const plantedVerbs = PLANTED_VERBS;\n' },
   );
   const r = cruise(dir);
   assert.notEqual(r.status, 0);
   assert.match(r.out, /no-reader-to-state: src\/reader\/planted\.ts → src\/state\/store\.ts/);
-  assert.match(r.out, /no-reader-to-state: src\/reader\/read\.ts → src\/state\/units\.ts/, "a listed file may not add an edge");
+  assert.match(r.out, /no-reader-to-state: src\/reader\/read\.ts → src\/state\/results\.ts/, "a removed edge may not come back");
   assert.doesNotMatch(r.out, /no-reader-to-state: src\/reader\/planted\.ts → src\/state\/types\.ts/, "import type is exempt");
-  assert.doesNotMatch(r.out, /no-reader-to-state: src\/reader\/read\.ts → src\/state\/results\.ts/, "a pinned edge passes");
+  assert.doesNotMatch(r.out, /src\/reader\/planted\.ts → src\/(schema|mesh)\//, "the reader reads src/schema/ and src/mesh/");
 });
 
-test("dependency-cruiser fails on a new state -> reader value edge, and exempts import type (VR0 A3)", () => {
+test("dependency-cruiser fails on a state -> reader value edge outside the selectors.ts pin, passes state -> schema/mesh, and exempts import type (VR0 A3, VR3-e)", () => {
   const dir = plant(
     "agv-lint-s2r-",
-    { "src/state/planted.ts": 'import { openModel } from "../reader/node.ts";\nimport type { Refusal } from "../reader/userRules.ts";\nexport const x = [openModel, null as unknown as Refusal];\n' },
-    { "src/state/load.ts": '\nimport { pairSessions as plantedPair } from "../reader/geometry.ts";\nexport const plantedPairs = plantedPair;\n' },
+    {
+      "src/state/planted.ts":
+        'import { openModel } from "../reader/node.ts";\nimport type { Refusal } from "../reader/userRules.ts";\nimport { sourceOfRow } from "../schema/provenance.ts";\nimport { equivalentRectProfile } from "../mesh/equivalentSection.ts";\nexport const x = [openModel, null as unknown as Refusal, sourceOfRow, equivalentRectProfile];\n',
+    },
+    {
+      // An edge VR3-e removed: load.ts is no longer listed.
+      "src/state/load.ts": '\nimport { sourceOfRow as plantedSource } from "../reader/provenance.ts";\nexport const plantedSourceOfRow = plantedSource;\n',
+      // The one listed file may not add an edge.
+      "src/state/selectors.ts": '\nimport { openModel as plantedOpen } from "../reader/node.ts";\nexport const plantedOpenModel = plantedOpen;\n',
+    },
   );
   const r = cruise(dir);
   assert.notEqual(r.status, 0);
   assert.match(r.out, /no-state-to-reader: src\/state\/planted\.ts → src\/reader\/node\.ts/);
-  assert.match(r.out, /no-state-to-reader: src\/state\/load\.ts → src\/reader\/geometry\.ts/, "a listed file may not add an edge");
+  assert.match(r.out, /no-state-to-reader: src\/state\/load\.ts → src\/reader\/provenance\.ts/, "a removed edge may not come back");
+  assert.match(r.out, /no-state-to-reader: src\/state\/selectors\.ts → src\/reader\/node\.ts/, "a listed file may not add an edge");
   assert.doesNotMatch(r.out, /no-state-to-reader: src\/state\/planted\.ts → src\/reader\/userRules\.ts/, "import type is exempt");
-  assert.doesNotMatch(r.out, /no-state-to-reader: src\/state\/load\.ts → src\/reader\/provenance\.ts/, "a pinned edge passes");
+  assert.doesNotMatch(r.out, /no-state-to-reader: src\/state\/selectors\.ts → src\/reader\/provenance\.ts/, "a pinned edge passes");
+  assert.doesNotMatch(r.out, /src\/state\/planted\.ts → src\/(schema|mesh)\//, "the state reads src/schema/ and src/mesh/");
 });
 
 test("dependency-cruiser fails when a main file outside the pinned five imports h5wasm (VR0 A5)", () => {

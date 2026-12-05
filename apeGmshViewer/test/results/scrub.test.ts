@@ -73,7 +73,7 @@ function harness() {
   const effects = new Effects(store, new BlobStore(), bridge);
   const reply = (i: number) => {
     const p = pending[i]!;
-    p.resolve({ ok: true, seq: p.req.seq, stage: p.req.stage, step: p.req.step, nodal: { displacement_x: Float64Array.of(p.req.step) } });
+    p.resolve({ ok: true, seq: p.req.seq, stage: p.req.stage, step: p.req.step, nodal: { displacement_x: Float64Array.of(p.req.step) }, gauss: {} });
   };
   return { store, effects, pending, reply, opens: () => opens };
 }

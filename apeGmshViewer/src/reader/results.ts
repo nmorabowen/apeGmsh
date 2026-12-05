@@ -32,11 +32,12 @@
 // never merged (ADR 0123 D6): native carries no partition-reduction rule,
 // and a partitioned run is read as a .ladruno or MPCO part set.
 
-import { LINE_STATION_COMPONENTS, type LineStationComponent, type UnitSystemId } from "../state/types.ts";
-import { parseDeclaredUnits } from "../state/units.ts";
+import type { UnitSystemId } from "../state/types.ts";
+import { LINE_STATION_COMPONENTS, normalizeLineStationComponent, quaternionToZRec, type LineStationComponent } from "../schema/lineStation.ts";
+import { parseDeclaredUnits } from "../schema/units.ts";
 import { NEUTRAL_TARGET, OPENSEES_TARGET, programDecls, ZONE_FLOOR } from "./read.ts";
 import type { ProgramDecls } from "../model/types.ts";
-import { SIDE_CHANNEL_DECL_VERBS } from "../state/results.ts";
+import { SIDE_CHANNEL_DECL_VERBS } from "../schema/results.ts";
 import { openH5, type H5FS } from "./h5open.ts";
 import { gmshSimplexRows } from "./legacySimplex.ts";
 
@@ -1156,54 +1157,5 @@ function intAttr(g: RGroup, key: string): number {
   throw new ResultsError("layout", `${g.path} has no integer @${key}`);
 }
 
-const CANONICAL_COMPONENT_ALIASES: Readonly<Record<string, LineStationComponent>> = {
-  N: "N",
-  axial_force: "N",
-  Vy: "Vy",
-  shear_y: "Vy",
-  Vz: "Vz",
-  shear_z: "Vz",
-  T: "T",
-  torsion: "T",
-  My: "My",
-  bending_moment_y: "My",
-  Mz: "Mz",
-  bending_moment_z: "Mz",
-  eps: "eps",
-  axial_strain: "eps",
-  gammaY: "gammaY",
-  shear_strain_y: "gammaY",
-  gammaZ: "gammaZ",
-  shear_strain_z: "gammaZ",
-  theta: "theta",
-  torsional_strain: "theta",
-  kappaY: "kappaY",
-  curvature_y: "kappaY",
-  kappaZ: "kappaZ",
-  curvature_z: "kappaZ",
-};
-
-/** Normalize a short (`"Mz"`) or canonical (`"bending_moment_z"`) line-station component name. */
-export function normalizeLineStationComponent(raw: string): LineStationComponent | null {
-  return CANONICAL_COMPONENT_ALIASES[raw.trim()] ?? null;
-}
-
-/**
- * Convert a scalar-first unit quaternion `(w, x, y, z)` (global -> local,
- * schema §5, where rows `(0, 1, 2)` of the 3x3 matrix are `(x_local, y_local, z_local)`)
- * into row 2 (`z_local` in global coords), matching Python `LocalAxes.matrices`
- * (`src/apeGmsh/results/_slabs.py`) and `axes_from_quaternion` (`_beam_geometry.py`).
- */
-export function quaternionToZRec(w: number, x: number, y: number, z: number): [number, number, number] {
-  const norm = Math.hypot(w, x, y, z);
-  if (!Number.isFinite(norm) || norm < 1e-15) return [Number.NaN, Number.NaN, Number.NaN];
-  const wn = w / norm;
-  const xn = x / norm;
-  const yn = y / norm;
-  const zn = z / norm;
-  return [
-    2 * (xn * zn - yn * wn),
-    2 * (yn * zn + xn * wn),
-    1 - 2 * (xn * xn + yn * yn),
-  ];
-}
+// The line-station helpers are src/schema/lineStation.ts (VR3-e, #3190); this path keeps their names.
+export { normalizeLineStationComponent, quaternionToZRec };

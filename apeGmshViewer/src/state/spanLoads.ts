@@ -15,6 +15,7 @@ import { ELEMENT_SYNTAX } from "../chain/signatures.ts";
 import { runOfTag } from "../model/tagRuns.ts";
 import type { Param } from "../model/types.ts";
 import type { LadrunoLineStationStep, LadrunoProvenance, LineStationComponent } from "../reader/ladruno.ts";
+import { stageByName } from "./activation.ts";
 import { decodeEleLoadRow, eleLoadTokenRows, isBeamElementDecl } from "./eleLoad.ts";
 import type { ResultsPairing } from "./results.ts";
 import { evaluatePatternFactor, resolvePatternSeries } from "./timeSeries.ts";
@@ -766,20 +767,23 @@ export function resolveStageSpanLoads(opts: ResolveStageSpanLoadsOptions): Resol
   if (defs.stages.length > 0) {
     // W4d #2843: matched by the program name, never the display name (`name`). A stage that carries none is refused.
     const rs = opts.resultsStage;
-    if (rs && typeof rs.programName !== "string") {
-      return { ok: false, reason: `results stage '${rs.name || rs.id}' carries no program name, so it is not matched to /opensees/stages` };
+    // VR1-c #3162: the one stage-by-name rule (state/activation.ts). An empty
+    // program name, a name no stage carries, or one two stages carry pairs with
+    // none, never with the stage at the results stage's position.
+    let resolvedIdx = opts.stageIndex ?? 0;
+    if (rs) {
+      if (typeof rs.programName !== "string") {
+        return { ok: false, reason: `results stage '${rs.name || rs.id}' carries no program name, so it is not matched to /opensees/stages` };
+      }
+      const hit = stageByName(defs.stages.map((s) => s.name), rs.programName, "/opensees");
+      if (hit.state !== "match") {
+        return { ok: false, reason: `results stage '${rs.name || rs.id}' could not be matched to /opensees/stages: ${hit.reason}` };
+      }
+      resolvedIdx = hit.at;
     }
-    const stageIdx =
-      rs?.programName
-        ? defs.stages.findIndex((s) => s.name === rs.programName)
-        : (opts.stageIndex ?? 0);
-    const resolvedIdx = stageIdx >= 0 ? stageIdx : (opts.stageIndex ?? -1);
     const stage = defs.stages[resolvedIdx];
     if (!stage) {
-      return {
-        ok: false,
-        reason: `results stage '${opts.resultsStage?.name ?? String(opts.stageIndex ?? 0)}' could not be matched to /opensees/stages`,
-      };
+      return { ok: false, reason: `stage index ${resolvedIdx} could not be matched to /opensees/stages` };
     }
 
     if (resolvedIdx > 0) {

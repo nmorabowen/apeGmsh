@@ -8,7 +8,7 @@
 // conversion (`resolveFieldUnits`).
 
 import { DARK_MAIN, hexToRgb, LIGHT_MAIN, themeTokens, type ThemeMode } from "../theme/tokens.ts";
-import { activationOf } from "./activation.ts";
+import { inactiveElements, inactiveMaskOver, resolveActiveStage } from "./activation.ts";
 import { declOfTag } from "./declTags.ts";
 import { nodalFields, sampleCmap } from "./contour.ts";
 import type { BlobStore } from "./blobs.ts";
@@ -30,33 +30,6 @@ export interface ResolvedUnits {
   readonly factor: number;
   readonly unit: string | null;
   readonly note: string;
-}
-
-function inactiveElements(s: State): { mask: Uint8Array } | null {
-  if (s.sequence.status !== "ready" || !s.mesh) return null;
-  const at = s.phase.at;
-  let stageName: string | null = null;
-  if (at?.kind === "stage") {
-    const nameCol = s.sequence.stages.columns.indexOf("name");
-    const row = s.sequence.stages.rows[at.index];
-    stageName = row && nameCol >= 0 ? String(row[nameCol] ?? "") : null;
-  } else if (at?.kind === "results" && s.results) {
-    // W4d #2843: /sequence is matched by the program name, never the display name.
-    stageName = s.results.stages[at.stage]?.programName ?? null;
-  } else if (s.stage !== null) {
-    const nameCol = s.sequence.stages.columns.indexOf("name");
-    const row = s.sequence.stages.rows[s.stage];
-    stageName = row && nameCol >= 0 ? String(row[nameCol] ?? "") : null;
-  }
-  if (!stageName) return null;
-  const act = activationOf(s.sequence, s.stageElements, s.definitions, stageName);
-  if (act.state !== "filtered") return null;
-  const tags = act.inactiveTags;
-  const mask = new Uint8Array(s.mesh.elements.length);
-  s.mesh.elements.forEach((p, i) => {
-    for (const m of s.decls[p]?.element?.metas ?? []) if (tags.has(m.tag)) mask[i] = 1;
-  });
-  return { mask };
 }
 
 export interface LoadsUnitLabels {
@@ -250,44 +223,6 @@ export function evaluatePatternSeriesFactor(defs: Definitions | null, pat: DefOb
 }
 
 // ---- Stage & Pattern Resolution ---------------------------------------------
-
-function resolveActiveStage(s: State): { index: number | null; label: string; time: number | null } {
-  const at = s.phase.at;
-  if (at?.kind === "results" && s.results) {
-    const resSt = s.results.stages[at.stage];
-    const time = resSt && resSt.kind !== "mode" && resSt.time[at.step] !== undefined ? resSt.time[at.step]! : null;
-    // W4d #2843: matched by the program name; the label shows the stage's own (display) name.
-    if (resSt && resSt.programName) {
-      const defMatch = s.definitions?.stages.find((st) => st.name === resSt.programName);
-      if (defMatch) {
-        return { index: defMatch.index, label: `stage ${defMatch.index} · ${resSt.name || defMatch.name}`, time };
-      }
-      if (s.sequence.status === "ready") {
-        const nameCol = s.sequence.stages.columns.indexOf("name");
-        const orderCol = s.sequence.stages.columns.indexOf("order");
-        if (nameCol >= 0) {
-          const rowIdx = s.sequence.stages.rows.findIndex((r) => String(r[nameCol] ?? "") === resSt.programName);
-          if (rowIdx >= 0) {
-            const ord = orderCol >= 0 && typeof s.sequence.stages.rows[rowIdx]![orderCol] === "number"
-              ? (s.sequence.stages.rows[rowIdx]![orderCol] as number)
-              : rowIdx;
-            return { index: ord, label: `stage ${ord} · ${resSt.name || resSt.programName}`, time };
-          }
-        }
-      }
-    }
-    if (s.stage !== null) {
-      return { index: s.stage, label: `stage ${s.stage}`, time };
-    }
-    return { index: null, label: resSt ? `results · ${resSt.name || resSt.id}` : "global patterns", time };
-  }
-  if (s.stage !== null) {
-    const defSt = s.definitions?.stages.find((st) => st.index === s.stage);
-    const label = defSt ? `stage ${defSt.index} · ${defSt.name}` : `stage ${s.stage}`;
-    return { index: s.stage, label, time: null };
-  }
-  return { index: null, label: "global patterns", time: null };
-}
 
 function removedSpStageMapUpTo(s: State, maxStage: number | null): Map<string, number> {
   const out = new Map<string, number>();
@@ -1482,7 +1417,9 @@ export function buildLoads3D(
   const palette = loadsColourPalette(opts?.theme ?? "dark");
   const nodeCoords = buildNodeCoordsMap(s, blobs, opts);
   const hiddenSet = new Set(s.visibility.hidden);
-  const inact = inactiveElements(s);
+  // The stage on screen's inactive elements (state/activation.ts, the viewport's own), and on a picked
+  // /sequence stage too: their loads are not drawn. A mask of another length than the mesh is refused.
+  const inactiveMask = inactiveMaskOver(inactiveElements(s, true), s.mesh.elements.length);
   const elemIndexMap = new Map<DeclPath, number>();
   s.mesh.elements.forEach((p, idx) => elemIndexMap.set(p, idx));
 
@@ -1759,7 +1696,7 @@ export function buildLoads3D(
         }
 
         for (const decl of targetDecls) {
-          if (!isElementVisible(s, decl, hiddenSet, inact?.mask ?? null, elemIndexMap)) continue;
+          if (!isElementVisible(s, decl, hiddenSet, inactiveMask, elemIndexMap)) continue;
           if (isNonBeamTarget(s, elLoad, decl)) continue;
           const d = s.decls[decl];
           if (!d) continue;
