@@ -2800,7 +2800,9 @@ def _collision_reader(tmp_path: Path, *, sentinel: int, stub: bool = False):
     """``beam3d.ladruno`` rewritten to record ops ``sentinel``, 5, 6, 9, with
     frames at ``sentinel`` (qA), 5 (qB) and 6 (qC), and a translator
     attached. ``stub`` attaches a pairing that does not describe the
-    file (an unrelated ``model_h5=``), so it passes through."""
+    file (an unrelated ``model_h5=``): it pairs none of the file's
+    recorded tags, so it passes through. A stub naming even one of
+    them is a partial archive and is refused (#2925)."""
     import shutil
 
     import h5py
@@ -2825,9 +2827,7 @@ def _collision_reader(tmp_path: Path, *, sentinel: int, stub: bool = False):
           "5-ElasticBeam3d[1:0:0]/ID"][...] = sentinel
     reader = LadrunoReader(path)
     if stub:
-        translator = ElementTagTranslator(
-            {1: 50, 2: 60}, {50: 1, 60: 2}, ops_only=(sentinel,),
-        )
+        translator = ElementTagTranslator({1: 50, 2: 60}, {50: 1, 60: 2})
     else:
         translator = ElementTagTranslator(
             {1: 5, 2: 6, 3: 9}, {5: 1, 6: 2, 9: 3}, ops_only=(sentinel,),

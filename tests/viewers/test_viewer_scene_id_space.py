@@ -120,9 +120,9 @@ def test_stub_paired_open_keeps_the_embedded_snapshot_scene():
     fixture = Path("tests/fixtures/results/elasticFrame.mpco")
     if not fixture.exists():
         pytest.skip(f"Missing fixture: {fixture}")
-    from tests.conftest import _stub_model_h5_path
+    from tests.test_results_tag_offset_uncomposed import _unpaired_stub_model_h5_path
 
-    with Results.from_mpco(fixture, model_h5=_stub_model_h5_path()) as r:
+    with Results.from_mpco(fixture, model_h5=_unpaired_stub_model_h5_path()) as r:
         assert resolve_orientation_source(r) is None, (
             "a stub pairing that cannot cover the file's element ids "
             "must not promote the stub model.h5 to scene source"

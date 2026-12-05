@@ -41,7 +41,10 @@ from apeGmsh.opensees import apeSees
 from apeGmsh.opensees._response_catalog import _LOCAL_FORCE_END_I_SIGN
 from apeGmsh.results import Results
 from apeGmsh.results.readers._ladruno import LadrunoReader
-from apeGmsh.results.readers._tag_translation import ElementTagTranslator
+from apeGmsh.results.readers._tag_translation import (
+    ElementArchivePartial,
+    ElementTagTranslator,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURES = REPO / "apeGmshViewer" / "fixtures"
@@ -451,9 +454,16 @@ def test_ladruno_line_station_quaternions_disjoint_and_offset_tag_maps(tmp_path:
         del f["MODEL_STAGE[1]/MODEL/ELEMENTS"]
         del f["MODEL_STAGE[1]/RESULTS/ON_ELEMENTS"]
     with LadrunoReader(axes_only_path) as reader:
-        reader.attach_tag_map(ElementTagTranslator({10: 101}, {101: 10}))
+        reader.attach_tag_map(ElementTagTranslator({10: 999}, {999: 10}))
         la_axes_only = reader.read_local_axes(reader.stages()[0].id)
         assert la_axes_only.element_ids.tolist() == [101, 102, 103, 104]
+    # A translator pairing one of the LOCAL_AXES tags knows some recorded
+    # elements, not all, so the read refuses (#2925): the LOCAL_AXES ids
+    # are declared recorded (an undeclared, empty set would translate).
+    with LadrunoReader(axes_only_path) as reader:
+        reader.attach_tag_map(ElementTagTranslator({10: 101}, {101: 10}))
+        with pytest.raises(ElementArchivePartial, match="1 of the 4"):
+            reader.read_local_axes(reader.stages()[0].id)
 
     # 4. Partial LOCAL_AXES (element 104 / fem_id 4 has no recorded frame):
     # its station rows get NaN quaternions and read_local_axes(element_ids=[1, 4]) pads identity.
