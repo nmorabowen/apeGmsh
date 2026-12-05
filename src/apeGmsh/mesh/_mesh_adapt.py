@@ -481,14 +481,14 @@ def _check_eta(eta, n_total: int) -> ndarray:
     if nonfinite.size:
         i = int(nonfinite[0])
         raise ValueError(
-            f"g.mesh.adapt.size_field: eta[{i}] = {arr[i]!r} is not finite "
+            f"g.mesh.adapt.size_field: eta[{i}] = {float(arr[i])!r} is not finite "
             f"({nonfinite.size} non-finite value(s))."
         )
     negative = np.flatnonzero(arr < 0.0)
     if negative.size:
         i = int(negative[0])
         raise ValueError(
-            f"g.mesh.adapt.size_field: eta[{i}] = {arr[i]!r} is negative "
+            f"g.mesh.adapt.size_field: eta[{i}] = {float(arr[i])!r} is negative "
             f"({negative.size} negative value(s)); an error estimate is "
             f"non-negative."
         )
