@@ -1380,6 +1380,36 @@
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.masses.volume"
     },
+    "g.mesh.adapt.apply": {
+      "doc": "Make *field* the background size of this session's next mesh.",
+      "signature": "apply(field: 'Union[SizeField, int]') -> 'int'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.mesh.adapt.apply"
+    },
+    "g.mesh.adapt.check_quality": {
+      "doc": "Raise if any mesh-dimension element is below ``floor`` (``minSICN``).",
+      "signature": "check_quality(floor: 'float' = 0.1) -> 'float'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.mesh.adapt.check_quality"
+    },
+    "g.mesh.adapt.check_straight_order2": {
+      "doc": "Verify an order-2 simplex mesh is straight-sided (ADR 0136 R5).",
+      "signature": "check_straight_order2() -> 'int'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.mesh.adapt.check_straight_order2"
+    },
+    "g.mesh.adapt.optimize_slivers": {
+      "doc": "Optimise flat tetrahedra away before a field is read.",
+      "signature": "optimize_slivers(*, niter: 'int' = 5) -> \"'_Adapt'\"",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.mesh.adapt.optimize_slivers"
+    },
+    "g.mesh.adapt.size_field": {
+      "doc": "Build the next mesh's size field from per-element estimates.",
+      "signature": "size_field(eta, *, p: 'float', budget: 'int', h_min: 'float', h_max: 'float', r_min: 'float', r_max: 'float', grade: 'float', eta_target: 'float | None' = None, f: 'float' = 0.45) -> 'SizeField'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.mesh.adapt.size_field"
+    },
     "g.mesh.editing.affine_transform": {
       "doc": "Apply an affine transformation to mesh nodes (12 coefficients,",
       "signature": "affine_transform(matrix: 'list[float]', dim_tags=None) -> \"'_Editing'\"",
@@ -1493,6 +1523,12 @@
       "signature": "minimum(field_tags: 'list[int]') -> 'int'",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.mesh.field.minimum"
+    },
+    "g.mesh.field.post_view": {
+      "doc": "Create a ``PostView`` field that sizes from a gmsh view.",
+      "signature": "post_view(view_tag: 'int') -> 'int'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.mesh.field.post_view"
     },
     "g.mesh.field.set_background": {
       "doc": "Register a field as the global background mesh size.",
@@ -3149,6 +3185,18 @@
       "signature": "add_element_vector(name: 'str', elem_tags: 'list[int] | ndarray', vectors: 'ndarray', *, step: 'int' = 0, time: 'float' = 0.0) -> 'Tag'",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.view.add_element_vector"
+    },
+    "g.view.add_list_scalar": {
+      "doc": "Add a list-data scalar view on simplices.",
+      "signature": "add_list_scalar(name: 'str', points: 'ndarray', simplices: 'ndarray', values: 'ndarray') -> 'Tag'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.view.add_list_scalar"
+    },
+    "g.view.add_list_tensor": {
+      "doc": "Add a list-data tensor view (``\"TT\"``) on triangles.",
+      "signature": "add_list_tensor(name: 'str', points: 'ndarray', triangles: 'ndarray', tensors: 'ndarray') -> 'Tag'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.view.add_list_tensor"
     },
     "g.view.add_node_scalar": {
       "doc": "Add a scalar field with one value per node.",
