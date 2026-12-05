@@ -64,7 +64,6 @@ __all__ = [
     "MeshAdaptError",
     "MeshQualityError",
     "AdaptBudgetWarning",
-    "BUDGET_TOLERANCE",
     "DEFAULT_QUALITY_FLOOR",
 ]
 
@@ -89,18 +88,6 @@ DEFAULT_QUALITY_FLOOR = 0.1
 #: It is not a point-coincidence tolerance (no absolute length).
 _STRAIGHT_REL = 1e-12
 
-#: The budget gate of ADR 0136 S2: an element count within ±20 % of the
-#: budget meets it.
-BUDGET_TOLERANCE = 0.20
-
-#: gmsh's element count scatters about any estimate by this fraction:
-#: over 40 remeshes of uniformly rescaled box fields (budgets 1200-4000,
-#: ``h_max`` 0.15 and 10, see the A136-S2 PR body) the count missed
-#: ``count₀ · N(rescaled) / N`` by at most 5.8 %.  An expected count
-#: within ``BUDGET_TOLERANCE - _COUNT_NOISE`` of the budget is a hit;
-#: beyond it, the gate can miss and :class:`AdaptBudgetWarning` fires.
-_COUNT_NOISE = 0.06
-
 #: Bisection on ``log η_target``: relative count tolerance and step cap.
 _BUDGET_RTOL = 1e-6
 _BUDGET_MAX_ITER = 200
@@ -122,6 +109,46 @@ _OTHER_SIZE_SOURCES = (
     "Mesh.MeshSizeExtendFromBoundary",
 )
 
+#: ``g.mesh`` directive kinds that :meth:`_Adapt.apply` cannot neutralise
+#: and that can cap or override the adapted field.  Each warns
+#: :class:`AdaptBudgetWarning` before anything is written (card amendment 3
+#: of A136-S2); the value says how it binds.
+_CAPPING_DIRECTIVES: dict[str, str] = {
+    "set_size_callback": (
+        "a size callback (g.mesh.sizing.set_size_callback) returns the size "
+        "gmsh meshes to, whatever the background says"),
+    "recipe_region_field": (
+        "a recipe region field joins the background Min and caps the field "
+        "wherever it is smaller"),
+    "field_background": (
+        "a background field set through g.mesh.field joins the Min and caps "
+        "the field wherever it is smaller"),
+    "adapt_apply": (
+        "the field of an earlier apply stays in the Min and caps this one "
+        "wherever it is smaller"),
+    "recipe_structured": (
+        "a structured recipe prescribes node counts, not sizes"),
+    "transfinite_curve": "a transfinite curve prescribes its node count",
+    "transfinite_surface": "a transfinite surface prescribes its node counts",
+    "transfinite_volume": "a transfinite volume prescribes its node counts",
+    "transfinite_automatic": "automatic transfinite meshing prescribes node counts",
+    "recombine": "recombination changes the element shapes the count is made of",
+}
+
+#: Directive kinds whose sizes ``apply`` switches off
+#: (``Mesh.MeshSizeFromPoints = 0``): they warn that they no longer count.
+_DROPPED_DIRECTIVES = frozenset({"set_size", "set_size_all_points"})
+
+#: Directive kinds that do not touch the size gmsh meshes to.  A kind in
+#: none of these three tables warns: ``apply`` does not guess.
+_NEUTRAL_DIRECTIVES = frozenset({
+    "field_add",               # a field that is not the background
+    "algorithm",               # the mesher (f is measured for Algorithm3D = 1)
+    "smoothing",
+    "recipe_unstructured",     # its sizes are a region field or the clamp
+    "adapt_optimize_slivers",
+})
+
 
 class MeshAdaptError(RuntimeError):
     """``g.mesh.adapt`` cannot proceed (ADR 0136 D2).
@@ -138,23 +165,32 @@ class MeshQualityError(MeshAdaptError):
 
 
 class AdaptBudgetWarning(UserWarning):
-    """The expected element count misses the budget, because a size
-    bound saturates.
+    """A size bound binds, so the element count may miss the budget.
 
-    "Misses" means more than ``BUDGET_TOLERANCE - _COUNT_NOISE`` (0.14)
-    away: gmsh's count scatters about the estimate by up to
-    ``_COUNT_NOISE``, so beyond that the ±``BUDGET_TOLERANCE`` gate can
-    miss.  A saturated rescale that still lands on budget is silent.
+    It fires whenever a bound binds, with no threshold on the size of the
+    miss: ``size_field`` when the budget is below the floor or above the
+    ceiling that ``[h_min, h_max]`` and ``[r_min, r_max]`` allow;
+    ``SizeField.rescaled`` when the ``[h_min, h_max]`` clip absorbs part
+    of the rescale; ``apply`` for a size source it cannot neutralise (the
+    global clamp, ``Mesh.MeshSizeFactor``, a size callback, recipe region
+    fields, a background already set, a transfinite prescription).
+    ``g.mesh.adapt`` does not promise the count: the driver measures it
+    (ADR 0136 S3).
 
-    The field is still returned, clipped at the bound it hit, so a driver
-    reports the miss instead of making it silently.
+    The field is still returned (clipped at the bound it hit) or applied.
 
     Attributes
     ----------
     expected_count : float
-        The element count the field is expected to give.
+        The element count the field is expected to give, as far as the
+        warning site can tell: the predicted count at the floor or the
+        ceiling, the measured count carried through the rescale, or the
+        field's own prediction corrected for the clamp or the size factor.
+        For a callback, a region field or a transfinite prescription the
+        effect is not known to ``apply``, and this is the field's own
+        ``predicted_count``.
     budget : int
-        The budget it misses.
+        The budget.
     """
 
     def __init__(self, message: str, expected_count: float, budget: int) -> None:
@@ -164,11 +200,6 @@ class AdaptBudgetWarning(UserWarning):
 
     def __reduce__(self):
         return (type(self), (str(self), self.expected_count, self.budget))
-
-
-def _misses_budget(expected: float, budget: int) -> bool:
-    """True when *expected* can miss the ±``BUDGET_TOLERANCE`` gate."""
-    return abs(expected / budget - 1.0) > BUDGET_TOLERANCE - _COUNT_NOISE
 
 
 # =====================================================================
@@ -272,15 +303,13 @@ class SizeField:
         Warns
         -----
         AdaptBudgetWarning
-            When the ``[h_min, h_max]`` clip absorbs enough of the rescale
-            that the expected count misses ``budget`` (see
-            :class:`AdaptBudgetWarning`).  The expected count is
-            ``count · N(rescaled) / N``, with ``N = Σ_s V_s · mean_v
-            h_v^-dim`` the count integral of the vertex sizes the view
-            carries; without a clip it is ``budget``.  The warning
-            carries it as ``expected_count``: with ``h_max`` saturated a
-            coarsening rescale moves little, and the miss is reported
-            instead of made silently.
+            Whenever the ``[h_min, h_max]`` clip binds on any vertex or
+            element size, however little: the uniform rescale is then
+            not uniform, and the count is not promised.  The warning's
+            ``expected_count`` is ``count · N(rescaled) / N``, with
+            ``N = Σ_s V_s · mean_v h_v^-dim`` the count integral of the
+            vertex sizes the view carries (without a clip it would be
+            ``budget``).
         """
         if isinstance(count, bool) or not isinstance(count, (int, np.integer)):
             raise TypeError(
@@ -290,26 +319,35 @@ class SizeField:
         if count <= 0:
             raise ValueError(f"SizeField.rescaled: count must be > 0, got {count}.")
         factor = (float(count) / float(self.budget)) ** (1.0 / self.dim)
-        sizes = np.clip(self.sizes * factor, self.h_min, self.h_max)
-        elem = np.clip(self.element_sizes * factor, self.h_min, self.h_max)
+        scaled = self.sizes * factor
+        scaled_elem = self.element_sizes * factor
+        sizes = np.clip(scaled, self.h_min, self.h_max)
+        elem = np.clip(scaled_elem, self.h_min, self.h_max)
         measures = _simplex_measures(self.points, self.simplices, self.dim)
         pred = _element_count(measures, elem, self.dim, self.f)
-        # The count this field measured, carried through the rescale on
-        # the vertex sizes gmsh meshes to: without a clip it is ``budget``.
-        expected = float(count) * (
-            _vertex_count(measures, self.simplices, sizes, self.dim)
-            / _vertex_count(measures, self.simplices, self.sizes, self.dim))
-        if _misses_budget(expected, self.budget):
+        # Where the clip binds, the rescale is not the uniform factor the
+        # count law assumes (card amendment 3: no threshold).
+        clipped = (scaled < self.h_min) | (scaled > self.h_max)
+        clipped_elem = (scaled_elem < self.h_min) | (scaled_elem > self.h_max)
+        if np.any(clipped) or np.any(clipped_elem):
+            # The count this field measured, carried through the rescale
+            # on the vertex sizes gmsh meshes to.
+            expected = float(count) * (
+                _vertex_count(measures, self.simplices, sizes, self.dim)
+                / _vertex_count(measures, self.simplices, self.sizes, self.dim))
             bound, value, side = (
-                ("h_max", self.h_max, "coarsen") if expected > self.budget
+                ("h_max", self.h_max, "coarsen") if factor > 1.0
                 else ("h_min", self.h_min, "refine"))
             warnings.warn(AdaptBudgetWarning(
                 f"SizeField.rescaled: the field produced {count} elements "
                 f"for budget {self.budget}, and the rescale by "
-                f"{factor:.4g} saturates at {bound} ({value}): it cannot "
-                f"{side} far enough. "
+                f"{factor:.4g} saturates at {bound} ({value}) on "
+                f"{int(clipped.sum())} of {clipped.size} vertices "
+                f"({int(clipped_elem.sum())} of {clipped_elem.size} "
+                f"elements): it cannot {side} them by the full factor. "
                 f"Expected count after the rescale: {expected:.0f} "
-                f"({expected / self.budget - 1.0:+.0%} of budget).",
+                f"({expected / self.budget - 1.0:+.0%} of budget); the "
+                f"count is not promised.",
                 expected, self.budget,
             ), stacklevel=2)
         return SizeField(
@@ -654,12 +692,11 @@ class _Adapt:
         Warns
         -----
         AdaptBudgetWarning
-            When ``budget`` is outside what ``[h_min, h_max]`` and
-            ``[r_min, r_max]`` can reach (a miss, as
-            :class:`AdaptBudgetWarning` defines it); the field is clipped
-            at that bound,
-            and both ``predicted_count`` and the warning's
-            ``expected_count`` report it.
+            Whenever ``budget`` is outside what ``[h_min, h_max]`` and
+            ``[r_min, r_max]`` can reach, however little (no threshold):
+            the field is clipped at that floor or ceiling, and both
+            ``predicted_count`` and the warning's ``expected_count``
+            report it.
         """
         # ── arguments, before any read ───────────────────────────────
         p_ = _positive_finite("p", p)
@@ -767,8 +804,8 @@ class _Adapt:
                 f"g.mesh.adapt.size_field: grading left a neighbouring "
                 f"vertex ratio of {ratio!r} > grade {g_!r}."
             )
-        if (predicted > budget * (1.0 + _BUDGET_RTOL)
-                and _misses_budget(predicted, budget)):
+        # Card amendment 3: a bound that binds always warns; no threshold.
+        if predicted > budget * (1.0 + _BUDGET_RTOL):
             warnings.warn(AdaptBudgetWarning(
                 f"g.mesh.adapt.size_field: budget {budget} is below the "
                 f"floor the bounds allow: the coarsest field (h_max={h_hi}, "
@@ -776,7 +813,7 @@ class _Adapt:
                 f"(f={f_}). The field is returned at that floor.",
                 predicted, budget,
             ), stacklevel=2)
-        elif ceiling_hit and _misses_budget(predicted, budget):
+        elif ceiling_hit:
             warnings.warn(AdaptBudgetWarning(
                 f"g.mesh.adapt.size_field: budget {budget} is above what the "
                 f"bounds allow: the finest field (h_min={h_lo}, r_min={r_lo}) "
@@ -815,9 +852,14 @@ class _Adapt:
         ``Mesh.MeshSizeFromCurvature`` and
         ``Mesh.MeshSizeExtendFromBoundary`` are set to 0 (BRep point
         sizes no longer count).  Turning one back on before generation
-        brings the cap back.  The global clamp
-        (``Mesh.MeshSizeMin/Max``) and ``Mesh.MeshSizeFactor`` stay the
-        user's; a value that cuts or scales the field warns.
+        brings the cap back.  The switch-off is process-wide gmsh state:
+        when another session holds gmsh it reaches that session too, and
+        ``apply`` warns.  The global clamp (``Mesh.MeshSizeMin/Max``),
+        ``Mesh.MeshSizeFactor`` and every size source recorded in
+        ``g.mesh``'s directives (a size callback, recipe region fields, a
+        background already set, transfinite or recombine prescriptions)
+        stay the user's; each one present warns before anything is
+        written.  Raw gmsh calls are not recorded and are not seen.
 
         Parameters
         ----------
@@ -843,9 +885,18 @@ class _Adapt:
 
         Warns
         -----
+        AdaptBudgetWarning
+            For a :class:`SizeField`, whenever a size source ``apply``
+            cannot neutralise is present: the global clamp cuts the
+            field, ``Mesh.MeshSizeFactor ≠ 1``, or a directive that caps
+            or overrides it (or one of a kind ``apply`` does not know).
+            For a view tag the same cases warn ``UserWarning``.
         UserWarning
-            The global clamp or ``Mesh.MeshSizeFactor`` cuts or scales a
-            :class:`SizeField` (before anything is written).
+            Per-point sizes (``g.mesh.sizing.set_size`` /
+            ``set_size_all_points``), which the switch-off drops; and
+            gmsh models besides this session's, meaning another session
+            may hold gmsh.  Every warning fires before anything is
+            written.
         """
         parent = self._mesh._parent
         from apeGmsh.core._compose_errors import (
@@ -912,9 +963,9 @@ class _Adapt:
                     "BAMG 2-D algorithm; set Mesh.Algorithm = 7 "
                     "(g.mesh.generation.set_algorithm) before apply."
                 )
-        # The clamp warning is a check too: under ``-W error`` it raises,
-        # so it runs before the first write (nothing half-registered).
-        self._warn_if_clamped(field)
+        # The warnings are checks too: under ``-W error`` they raise, so
+        # they run before the first write (nothing half-registered).
+        self._warn_before_write(field)
 
         # ── writes, with rollback ────────────────────────────────────
         snap_views = set(gmsh.view.getTags())
@@ -1023,27 +1074,103 @@ class _Adapt:
             )
         return kinds == {True}
 
-    def _warn_if_clamped(self, field) -> None:
-        if not isinstance(field, SizeField):
-            return
-        lo = gmsh.option.getNumber("Mesh.MeshSizeMin")
-        hi = gmsh.option.getNumber("Mesh.MeshSizeMax")
-        if lo > float(field.sizes.min()) or hi < float(field.sizes.max()):
+    def _warn_before_write(self, field) -> None:
+        """Every warning of :meth:`apply`, before its first write.
+
+        Size sources ``apply`` cannot neutralise warn
+        :class:`AdaptBudgetWarning` (a :class:`SizeField` carries the
+        budget) or ``UserWarning`` (a view tag has none): the global
+        clamp, ``Mesh.MeshSizeFactor``, and every ``g.mesh`` directive in
+        ``_CAPPING_DIRECTIVES``.  Per-point sizes, which ``apply``
+        switches off, and a gmsh held by another session warn
+        ``UserWarning``.  Raw gmsh calls are not recorded, so they are
+        not seen.
+        """
+        def budget_warning(message: str, expected: float | None = None) -> None:
+            if isinstance(field, SizeField):
+                warnings.warn(AdaptBudgetWarning(
+                    message,
+                    field.predicted_count if expected is None else expected,
+                    field.budget,
+                ), stacklevel=4)
+            else:
+                warnings.warn(message, UserWarning, stacklevel=4)
+
+        if isinstance(field, SizeField):
+            lo = gmsh.option.getNumber("Mesh.MeshSizeMin")
+            hi = gmsh.option.getNumber("Mesh.MeshSizeMax")
+            if lo > float(field.sizes.min()) or hi < float(field.sizes.max()):
+                measures = _simplex_measures(field.points, field.simplices, field.dim)
+                expected = field.predicted_count * (
+                    _vertex_count(measures, field.simplices,
+                                  np.clip(field.sizes, lo, hi), field.dim)
+                    / _vertex_count(measures, field.simplices, field.sizes, field.dim))
+                budget_warning(
+                    f"g.mesh.adapt.apply: the global clamp [Mesh.MeshSizeMin, "
+                    f"Mesh.MeshSizeMax] = [{lo}, {hi}] cuts the field's sizes "
+                    f"[{field.sizes.min()}, {field.sizes.max()}]; the clamp "
+                    f"wins. Expected count {expected:.0f} for budget "
+                    f"{field.budget}.", expected)
+            factor = gmsh.option.getNumber("Mesh.MeshSizeFactor")
+            if factor != 1.0:
+                expected = field.predicted_count * factor ** -field.dim
+                budget_warning(
+                    f"g.mesh.adapt.apply: Mesh.MeshSizeFactor = {factor} "
+                    f"scales every size of the field, so the element count "
+                    f"scales by about {factor ** -field.dim:.3g}. Expected "
+                    f"count {expected:.0f} for budget {field.budget}.",
+                    expected)
+
+        # The recipe's own Min and an earlier apply's field become the
+        # background too; they are reported as their region fields and as
+        # 'adapt_apply', so only a user's background counts here.
+        reported = {self._mesh.recipe._min_field_tag} | {
+            d.get("field_tag") for d in self._mesh._directives
+            if d.get("kind") == "adapt_apply"}
+        kinds: dict[str, int] = {}
+        for d in self._mesh._directives:
+            k = str(d.get("kind"))
+            if k == "field_background" and d.get("field_tag") in reported:
+                continue
+            kinds[k] = kinds.get(k, 0) + 1
+        for k, n in kinds.items():
+            if k in _CAPPING_DIRECTIVES:
+                budget_warning(
+                    f"g.mesh.adapt.apply: this session has {n} '{k}' "
+                    f"directive(s): {_CAPPING_DIRECTIVES[k]}. apply cannot "
+                    f"neutralise it, so the element count is not the "
+                    f"field's; the count is not promised.")
+            elif k in _DROPPED_DIRECTIVES:
+                warnings.warn(
+                    f"g.mesh.adapt.apply: this session has {n} '{k}' "
+                    f"directive(s), per-point sizes. apply switches "
+                    f"Mesh.MeshSizeFromPoints off, so they no longer count; "
+                    f"turning it back on before generation lets them cap "
+                    f"the field.", UserWarning, stacklevel=3)
+            elif k not in _NEUTRAL_DIRECTIVES:
+                budget_warning(
+                    f"g.mesh.adapt.apply: this session has {n} '{k}' "
+                    f"directive(s), a kind apply does not know; it may cap "
+                    f"or override the field, so the count is not promised.")
+
+        # gmsh's options are process-wide: with another session holding
+        # gmsh, the switch-off below outlives this session.  Every session
+        # adds a model and none removes one, so a model besides this
+        # session's own (and gmsh's unnamed default) means gmsh has not
+        # been finalized since another session began.
+        others = list(gmsh.model.list())
+        for own in ("", gmsh.model.getCurrent()):
+            if own in others:
+                others.remove(own)
+        if others:
             warnings.warn(
-                f"g.mesh.adapt.apply: the global clamp [Mesh.MeshSizeMin, "
-                f"Mesh.MeshSizeMax] = [{lo}, {hi}] cuts the field's sizes "
-                f"[{field.sizes.min()}, {field.sizes.max()}]; the clamp wins "
-                f"and the budget will miss.",
-                UserWarning, stacklevel=3,
-            )
-        factor = gmsh.option.getNumber("Mesh.MeshSizeFactor")
-        if factor != 1.0:
-            warnings.warn(
-                f"g.mesh.adapt.apply: Mesh.MeshSizeFactor = {factor} scales "
-                f"every size of the field, so the element count scales by "
-                f"about {factor ** -field.dim:.3g} and the budget will miss.",
-                UserWarning, stacklevel=3,
-            )
+                f"g.mesh.adapt.apply: gmsh holds other models ({others}), so "
+                f"another session may hold gmsh. apply switches "
+                f"{', '.join(_OTHER_SIZE_SOURCES)} off process-wide: the "
+                f"switch-off reaches every session that shares gmsh until "
+                f"gmsh is finalized. Restore them before ending this "
+                f"session, or end the other sessions first.",
+                UserWarning, stacklevel=3)
 
     # ------------------------------------------------------------------
     # After every rebuild (S3 calls these)
