@@ -73,19 +73,7 @@ export function isRecorded(zone: Pick<ProvenanceZone, "files" | "present">, fi: 
   return zone.files.sha256[fi] !== "" || zone.present[fi] === true;
 }
 
-/**
- * Where the declaration at `declPath` (`<zone>/<family>/<name|#k>`) was
- * made: its `site` (the first frame outside apeGmsh) and its `script` line
- * (the outermost `__main__` frame); either is null when the record has -1.
- * A synthesised object's site is the user's call of the verb that made it.
- */
-export function sourceOf(zone: ProvenanceZone, declPath: string): SourceOf {
-  const i = zone.records.path.indexOf(declPath);
-  if (i < 0) return { ok: false, reason: `no provenance record for ${declPath}` };
-  return sourceOfRow(zone, i);
-}
-
-/** `sourceOf` for `records` row `i`: a loop over the records has the row, and a search per record is quadratic (#2837). */
+/** Where `records` row `i` was declared: its `site` (the first frame outside apeGmsh) and its `script` line (the outermost `__main__` frame), either null when the record has -1. A synthesised object's site is the user's call of the verb that made it. A loop over the records has the row; a search per record is quadratic (#2837). */
 export function sourceOfRow(zone: ProvenanceZone, i: number): SourceOf {
   const at = (row: number): SourceSite | null => {
     if (row === -1) return null;
