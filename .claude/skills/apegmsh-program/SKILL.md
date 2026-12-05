@@ -188,8 +188,8 @@ from that comment (2026-11-10, c6786353968).
 the builder with the probe that would refute it, and states its scope limits
 (#2591; #2578's tolerance, #2587's exemption).
 
-**WIP slots.** The 8-PR cap is program-wide: every worker opens its PR with
-`python scripts/open_program_pr.py` (it refuses at 8 counted; `--count` shows
+**WIP slots.** The 12-PR cap is program-wide: every worker opens its PR with
+`python scripts/open_program_pr.py` (it refuses at 12 counted; `--count` shows
 the count), not its own session's count. A `human-gate` PR that is approved
 and green does not count (ruling on #2200) (the program reached 9 of 8 once; X handoff on #1202). At 8, work stays pushed on its
 branch. The coordinator may reserve the next free slot for a lock holder, so
