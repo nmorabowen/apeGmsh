@@ -78,8 +78,8 @@ const CALLS: { [K in ResultsCall]: (h: ResultsHost, host: ResultsHostName, ...ar
   close: (h) => h.close(),
 };
 
-function call(r: ResultsRequest): unknown {
-  const run = CALLS[r.call] as (h: ResultsHost, host: ResultsHostName, ...args: unknown[]) => unknown;
+function call<K extends ResultsCall>(r: ResultsRequest<K>): ResultsCalls[K]["answer"] | Promise<ResultsCalls[K]["answer"]> {
+  const run: (h: ResultsHost, host: ResultsHostName, ...args: ResultsCalls[K]["args"]) => ResultsCalls[K]["answer"] | Promise<ResultsCalls[K]["answer"]> = CALLS[r.call];
   return run(hosts[r.host], r.host, ...r.args);
 }
 

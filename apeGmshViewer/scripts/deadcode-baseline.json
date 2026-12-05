@@ -3,7 +3,7 @@
   "counts": {
     "unreachable": 1,
     "zeroRef": 7,
-    "testOnly": 28
+    "testOnly": 27
   },
   "names": {
     "unreachable": [
@@ -19,7 +19,6 @@
       "src/theme/tokens.ts:OFFICE_BANDS"
     ],
     "testOnly": [
-      "src/chain/resolve.ts:resolveChain",
       "src/combination/evaluate.ts:deformedShape",
       "src/combination/evaluate.ts:readState",
       "src/combination/userSource.ts:userResultSource",

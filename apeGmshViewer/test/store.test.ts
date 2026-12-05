@@ -1,12 +1,13 @@
 // The D6 store: the reducer is pure (no mutation, plain data only), the
 // event union is exhaustive, and the chain the selector derives from the
-// state equals the V1 resolver's chain on the fixture and on the synthetic
-// fail-closed models (a cross-engine oracle).
+// state equals, field for field, the goldens the retired V1 resolver gave on
+// the fixture and on the synthetic fail-closed models.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { resolveChain, walk, type Chain, type ChainNode, type ElementRef } from "../src/chain/resolve.ts";
+import type { Chain, ChainNode, ElementRef } from "../src/chain/resolve.ts";
 import { buildMesh } from "../src/mesh/build.ts";
 import type { ElementMeta, ModelFile, OpsObject, Param } from "../src/model/types.ts";
 import { openModel } from "../src/reader/node.ts";
@@ -685,29 +686,50 @@ test("a registered name keys the object and lands in the names index", () => {
   assert.equal(chainOf(s, archPath)!.root.children[1]!.children[0]!.name, "deck");
 });
 
-// ---- cross-engine oracle: selector chain == V1 resolver chain ----------------
+// ---- golden: the selector's chain == the retired V1 resolver's ---------------
+//
+// Until VR2-a (#3182) a second engine, the V1 resolver in src/chain/resolve.ts,
+// was held against chainOf here field for field. It was deleted as dead code;
+// its answers stay as goldens. Each digest is sha256(stable(flat(chain))) of
+// the V1 resolver's chain at c76c13f68, where chainOf agreed with it on every
+// case below and on all 123 fixture elements.
+
+/** The chain depth-first, each node with its depth. */
+function walkChain(n: ChainNode, depth = 0, out: { node: ChainNode; depth: number }[] = []) {
+  out.push({ node: n, depth });
+  for (const c of n.children) walkChain(c, depth + 1, out);
+  return out;
+}
 
 function flat(c: Chain) {
   const node = (n: ChainNode) => ({
     role: n.role, name: n.name, nameSource: n.nameSource, type: n.type, path: n.path,
     via: n.via, fields: n.fields,
   });
-  return { nodes: walk(c.root).map(({ node: n, depth }) => ({ depth, ...node(n) })), problems: [...c.problems].sort() };
+  return { nodes: walkChain(c.root).map(({ node: n, depth }) => ({ depth, ...node(n) })), problems: [...c.problems].sort() };
 }
+
+/** JSON with sorted keys and undefined members dropped: the digest's input. */
+function stable(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stable).join(",")}]`;
+  if (v !== null && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    return `{${Object.keys(o).sort().filter((k) => o[k] !== undefined).map((k) => `${JSON.stringify(k)}:${stable(o[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(v);
+}
+const digest = (v: unknown): string => createHash("sha256").update(stable(v)).digest("hex");
 
 function pathOf(m: ModelFile, r: ElementRef): string {
   return r.kind === "fem" ? cellPath(m.blocks[r.blockIndex]!.ids[r.row]!) : opsRowPath(m.opensees!.elementMeta[r.metaIndex]!.type, r.row);
 }
 
-test("oracle: on the fixture, every drawn element's chain from the state equals resolveChain's", () => {
+test("golden: on the fixture, every drawn element's chain from the state equals the V1 resolver's", () => {
   const mesh = buildMesh(model);
   const refs = [...mesh.lineRefs, ...mesh.triRefs];
-  assert.ok(refs.length > 100);
-  for (const r of refs) {
-    const expected = flat(resolveChain(model, r));
-    const got = flat(chainOf(loaded, pathOf(model, r), nodesOf(model, r))!);
-    assert.deepEqual(got, expected, JSON.stringify(r));
-  }
+  assert.equal(refs.length, 123);
+  const got = refs.map((r) => flat(chainOf(loaded, pathOf(model, r), nodesOf(model, r))!));
+  assert.equal(digest(got), "3f2025aae553a7af99e7925f48c152d62a6e23a3a2ec146b7fad27edd5ee356c");
 });
 
 test("without a pick (a pinned element) the nodes row names the source and the count", () => {
@@ -720,7 +742,7 @@ test("without a pick (a pinned element) the nodes row names the source and the c
 });
 
 // Synthetic models (the failclosed and decoders test helpers), including the
-// fail-closed cases: each problem text must match the resolver's.
+// fail-closed cases: each problem text is the one the V1 resolver gave.
 function obj(family: OpsObject["family"], dir: string, type: string, tag: number, params: Param[] = [], tables: OpsObject["tables"] = {}): OpsObject {
   const groupName = `${type}_${tag}`;
   return { family, path: `${dir}/${groupName}`, groupName, type, tag, params, attrs: {}, tables };
@@ -744,29 +766,109 @@ const T = "/opensees/transforms", BI = "/opensees/beam_integration", S = "/opens
 const fiber = (matPath: string) => obj("section", S, "Fiber", 1, [], { patches: { path: `${S}/Fiber_1/patches`, columns: ["kind", "material_ref"], rows: [["rect", matPath]] } });
 const complete = () => [obj("geomTransf", T, "Linear", 1), obj("beamIntegration", BI, "Lobatto", 1, [1, 5]), fiber(`${U}/Steel02_1`), obj("uniaxialMaterial", U, "Steel02", 1, [420e6, 2e11, 0.01])];
 
-const CASES: [string, ModelFile, ElementRef][] = [
-  ["complete", synthetic(complete(), [meta("forceBeamColumn", [1, 1])]), { kind: "fem", blockIndex: 0, row: 0 }],
-  ["unknown element type", synthetic(complete(), [meta("FooBeam", [1, 1])]), { kind: "fem", blockIndex: 0, row: 0 }],
-  ["tag matches none", synthetic(complete(), [meta("forceBeamColumn", [9, 1])]), { kind: "fem", blockIndex: 0, row: 0 }],
-  ["tag matches two", synthetic([...complete(), obj("geomTransf", T, "PDelta", 1)], [meta("forceBeamColumn", [1, 1])]), { kind: "fem", blockIndex: 0, row: 0 }],
-  ["unknown integration", synthetic([complete()[0]!, obj("beamIntegration", BI, "UserHinge", 1, [1, 2, 3]), complete()[2]!, complete()[3]!], [meta("forceBeamColumn", [1, 1])]), { kind: "fem", blockIndex: 0, row: 0 }],
-  ["dangling material_ref", synthetic([complete()[0]!, complete()[1]!, fiber(`${U}/Missing_9`), complete()[3]!], [meta("forceBeamColumn", [1, 1])]), { kind: "fem", blockIndex: 0, row: 0 }],
-  ["no element_meta row", synthetic(complete(), []), { kind: "fem", blockIndex: 0, row: 0 }],
-  ["no /opensees zone", synthetic([], [], false), { kind: "fem", blockIndex: 0, row: 0 }],
-  ["old-style beam refused", synthetic(complete(), [meta("forceBeamColumn", [5, 1, 1])]), { kind: "fem", blockIndex: 0, row: 0 }],
-  ["missing slot", synthetic(complete(), [meta("forceBeamColumn", [1, NaN])]), { kind: "fem", blockIndex: 0, row: 0 }],
-  ["section without materials", synthetic([obj("geomTransf", T, "Linear", 4), obj("section", S, "ElasticMembranePlateSection", 9, [1, 2, 3, 4])], [meta("ASDShellQ4", [9, "-corotational"])]), { kind: "fem", blockIndex: 0, row: 0 }],
-  ["section links not decoded", synthetic([obj("section", S, "Aggregator", 9)], [meta("ASDShellQ4", [9])]), { kind: "fem", blockIndex: 0, row: 0 }],
-  ["solid matTag", synthetic([obj("nDMaterial", ND, "ElasticIsotropic", 3)], [meta("LadrunoBrick", [3, "-formulation", "bbar"])]), { kind: "fem", blockIndex: 0, row: 0 }],
-  ["OpenSees-only truss row", synthetic([obj("uniaxialMaterial", U, "Elastic", 1)], [meta("CorotTruss", [2.8e-4, 1], -1)]), { kind: "ops", metaIndex: 0, row: 0 }],
+/** A chain's expected shape ([depth, role, type, via label] depth-first), sorted problems, and full-chain digest. */
+interface Golden {
+  shape: [number, string, string, string | null][];
+  problems: string[];
+  digest: string;
+}
+const fem: ElementRef = { kind: "fem", blockIndex: 0, row: 0 };
+const EM = "/opensees/element_meta";
+const beam: Golden["shape"] = [
+  [0, "element", "forceBeamColumn", null],
+  [1, "geomTransf", "Linear", "transfTag"],
+  [1, "beamIntegration", "Lobatto", "integrationTag"],
+  [2, "section", "Fiber", "secTag"],
+  [3, "uniaxialMaterial", "Steel02", "material_ref"],
+];
+const noTransf = beam.filter((n) => n[1] !== "geomTransf");
+
+const CASES: [string, ModelFile, ElementRef, Golden][] = [
+  ["complete", synthetic(complete(), [meta("forceBeamColumn", [1, 1])]), fem,
+    { shape: beam, problems: [], digest: "089f855fc4a5ec170d5a1264ab9bc8def480154f23c9bbe74d7491e54819dfa1" }],
+  ["unknown element type", synthetic(complete(), [meta("FooBeam", [1, 1])]), fem,
+    {
+      shape: [[0, "element", "FooBeam", null]],
+      problems: [`${EM}/FooBeam[0]: FooBeam args not decoded: element type FooBeam is not in the syntax table`],
+      digest: "94b9be4429a5b4b88546811c09f8fc21f3e26f102eb403b1fdc4b385e068a2ab",
+    }],
+  ["tag matches none", synthetic(complete(), [meta("forceBeamColumn", [9, 1])]), fem,
+    {
+      shape: noTransf,
+      problems: [`${EM}/forceBeamColumn[0]: transfTag 9 matches 0 objects in ${T}`],
+      digest: "1663713c879e6d28069ad4b0a563c1597a378f8ad6f62535e3c7387f6431ff6b",
+    }],
+  ["tag matches two", synthetic([...complete(), obj("geomTransf", T, "PDelta", 1)], [meta("forceBeamColumn", [1, 1])]), fem,
+    {
+      shape: noTransf,
+      problems: [`${EM}/forceBeamColumn[0]: transfTag 1 matches 2 objects in ${T}`],
+      digest: "15de46ce4b5bf37227b7b60177e0931a7ad6d510793182ff51f6e190317ed025",
+    }],
+  ["unknown integration", synthetic([complete()[0]!, obj("beamIntegration", BI, "UserHinge", 1, [1, 2, 3]), complete()[2]!, complete()[3]!], [meta("forceBeamColumn", [1, 1])]), fem,
+    {
+      shape: [[0, "element", "forceBeamColumn", null], [1, "geomTransf", "Linear", "transfTag"], [1, "beamIntegration", "UserHinge", "integrationTag"]],
+      problems: [`${BI}/UserHinge_1: beamIntegration UserHinge args not decoded: beamIntegration type UserHinge is not in the syntax table`],
+      digest: "5a6bd1da7dc1196ea19fffb367d007a7e961d5ab60eff3d927bdf7fe9a718e34",
+    }],
+  ["dangling material_ref", synthetic([complete()[0]!, complete()[1]!, fiber(`${U}/Missing_9`), complete()[3]!], [meta("forceBeamColumn", [1, 1])]), fem,
+    {
+      shape: beam.slice(0, 4),
+      problems: [`${S}/Fiber_1: material_ref ${U}/Missing_9 does not exist in the file`],
+      digest: "cd9dc1274ed9ff959bd93d0b7664a357c2b068c0db392b4af3eb7bc1c51381cf",
+    }],
+  ["no element_meta row", synthetic(complete(), []), fem,
+    { shape: [[0, "element", "(mesh only)", null]], problems: [], digest: "aac11da06b33dd4ed9282b0c1d0f3de16a16cfab7f971f8e0906af134c1a6f03" }],
+  ["no /opensees zone", synthetic([], [], false), fem,
+    {
+      shape: [[0, "element", "(no OpenSees type)", null]],
+      problems: ["the file has no /opensees zone: there is no definition chain"],
+      digest: "8735481a03c2cec2a63d5c031c90d5e9b1df66232a3b81c98173db92bb75c379",
+    }],
+  ["old-style beam refused", synthetic(complete(), [meta("forceBeamColumn", [5, 1, 1])]), fem,
+    {
+      shape: [[0, "element", "forceBeamColumn", null]],
+      problems: [`${EM}/forceBeamColumn[0]: forceBeamColumn args not decoded: 3 leading numeric args; only the 2-tag form 'transfTag integrationTag' is decoded (old-style syntax is not)`],
+      digest: "742bf4f2c49a001663498964d3d8787cfae9d2d8f5c4f8c286f3904754ad99f7",
+    }],
+  ["missing slot", synthetic(complete(), [meta("forceBeamColumn", [1, NaN])]), fem,
+    {
+      shape: [[0, "element", "forceBeamColumn", null]],
+      problems: [`${EM}/forceBeamColumn[0]: forceBeamColumn args not decoded: 1 leading numeric args; only the 2-tag form 'transfTag integrationTag' is decoded (old-style syntax is not)`],
+      digest: "658629012219e6558278f320af11db4f2a46fa7b5d0724fada6302ea1e0903c2",
+    }],
+  ["section without materials", synthetic([obj("geomTransf", T, "Linear", 4), obj("section", S, "ElasticMembranePlateSection", 9, [1, 2, 3, 4])], [meta("ASDShellQ4", [9, "-corotational"])]), fem,
+    {
+      shape: [[0, "element", "ASDShellQ4", null], [1, "section", "ElasticMembranePlateSection", "secTag"]],
+      problems: [],
+      digest: "c459c162fa1a18d4756568c4a08eee5561454350a60df54d6fb1d451e697e45e",
+    }],
+  ["section links not decoded", synthetic([obj("section", S, "Aggregator", 9)], [meta("ASDShellQ4", [9])]), fem,
+    {
+      shape: [[0, "element", "ASDShellQ4", null], [1, "section", "Aggregator", "secTag"]],
+      problems: [`${S}/Aggregator_9: section Aggregator args not decoded: Aggregator has no slots`],
+      digest: "665b4977f2b8e81b5bd02abf9095c0c59e6d1c89ad2877e581616efe5d07ab38",
+    }],
+  ["solid matTag", synthetic([obj("nDMaterial", ND, "ElasticIsotropic", 3)], [meta("LadrunoBrick", [3, "-formulation", "bbar"])]), fem,
+    {
+      shape: [[0, "element", "LadrunoBrick", null], [1, "nDMaterial", "ElasticIsotropic", "matTag"]],
+      problems: [],
+      digest: "f48118088cc8082e048c7807d914578bf40af638aec18d9de9f17c57992b7743",
+    }],
+  ["OpenSees-only truss row", synthetic([obj("uniaxialMaterial", U, "Elastic", 1)], [meta("CorotTruss", [2.8e-4, 1], -1)]), { kind: "ops", metaIndex: 0, row: 0 },
+    {
+      shape: [[0, "element", "CorotTruss", null], [1, "uniaxialMaterial", "Elastic", "matTag"]],
+      problems: [],
+      digest: "9e582deb156f5d34ee041d48017c3c324b3653546c4b64600a44dc5befe6d2af",
+    }],
 ];
 
-for (const [name, m, ref] of CASES) {
-  test(`oracle (synthetic): ${name}`, () => {
+for (const [name, m, ref, want] of CASES) {
+  test(`golden (synthetic): ${name}`, () => {
     const s = reduce(initialState, { type: "fileLoaded", artifact: "model", load: loadModel(m, new BlobStore()) });
-    const expected = flat(resolveChain(m, ref));
     const got = flat(chainOf(s, pathOf(m, ref), nodesOf(m, ref))!);
-    assert.deepEqual(got, expected);
+    assert.deepEqual(got.nodes.map((n) => [n.depth, n.role, n.type, n.via?.label ?? null]), want.shape);
+    assert.deepEqual(got.problems, want.problems);
+    assert.equal(digest(got), want.digest);
   });
 }
 
