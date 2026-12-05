@@ -1,0 +1,544 @@
+"""The Level-A driver of ADR 0136: one fresh session per iteration (D1, D6).
+
+Per iteration ``k`` the driver
+
+1. opens a new ``apeGmsh`` session and calls ``build(g, size_field)``
+   (``size_field`` is ``None`` at ``k = 0``);
+2. refuses a ``g.mesh_selection`` set, a carried ``g.decouple_node`` def and a
+   broker taken inside ``build`` (INV-1, INV-2);
+3. runs the after-rebuild checks: sliver optimisation, the shape-quality
+   floor, and straight edges when the mesh is second order;
+4. takes the broker and, when a size field was applied and the element count
+   misses ``budget`` by more than ``budget_tol``, rebuilds **once** on a fresh
+   session with ``size_field.rescaled(count)``; the rescale is reported
+   once (the field's own warning, with the measured count appended, else
+   :class:`AdaptBudgetWarning` on a second miss), never rescaled again;
+5. checks INV-2 (every constraint, displacement and load resolves to a
+   non-empty set on the same geometric entities as at ``k - 1``, and every
+   load total stays within ``load_rtol`` of iteration 0's gross magnitude)
+   and writes the model archive ``<study>-k<k>.h5``;
+6. calls ``run(fem, k)``. An exception propagates;
+7. unless the run returned :class:`RunFailed`, calls
+   ``estimate(product, fem, k)`` and checks ``eta`` (length, finite,
+   non-negative) before anything is meshed again;
+8. asks the stop predicate (a failed run included: ``history[-1].failed``
+   marks it), writes the iteration's row of ``<study>.variants.json``, and,
+   unless it stopped, builds the next size field on session ``k`` (a read;
+   the session is closed after it). After a failed run that did not stop,
+   the next iteration reuses the same size field.
+
+Only the size field crosses from session ``k`` to ``k + 1``: session ``k``
+ends, and gmsh is finalized with it, before session ``k + 1`` begins, so no
+gmsh option or view carries over. A gmsh held by another session would keep
+them, and is refused (``gmsh-held``) before every build. The size-field
+operations go through a hook (:class:`MeshAdaptHook`, which calls
+``g.mesh.adapt``, ADR 0136 S2); a study or a test may pass its own.
+"""
+from __future__ import annotations
+
+import math
+import time
+import warnings
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Optional, Sequence
+
+import gmsh
+import numpy as np
+
+from apeGmsh._core import apeGmsh
+from apeGmsh.core._compose_errors import chain_phase_guard
+from apeGmsh.results.user import VariantDef, write_variants
+from apeGmsh.results.user._names import name_problem
+from apeGmsh.results.user._variants import path_problem
+
+from ._estimators import Estimator
+from ._invariants import (
+    AdaptError,
+    AdaptRefused,
+    DeclarationCensus,
+    census,
+    compare,
+    refuse_build_state,
+)
+
+__all__ = [
+    "AdaptBudgetWarning",
+    "AdaptError",
+    "AdaptRefused",
+    "Iteration",
+    "MeshAdaptHook",
+    "RunFailed",
+    "Study",
+    "converge",
+]
+
+#: Stop reasons written to the ``stop`` param of a D6 row.
+CONTINUE = "continue"
+TARGET = "target"
+PREDICATE = "predicate"
+MAX_ITER = "max_iter"
+
+
+class AdaptBudgetWarning(UserWarning):
+    """The element count still misses the budget after the one rescale.
+
+    Raised only when the rescaled field itself warned nothing: a field's
+    own budget warning (S2's ``SizeField.rescaled``) carries the measured
+    count instead, so one rescale is reported once.
+    """
+
+
+@dataclass(frozen=True)
+class RunFailed:
+    """The product a ``run`` returns when its analysis failed (R2).
+
+    The driver records it (``Iteration.failed``), asks the stop predicate
+    with it in the history, and, unless the predicate stops, runs one more
+    iteration on the same size field. The error target never counts a failed
+    run, and :attr:`Study.converged` is ``False`` when the last run failed.
+    """
+
+    reason: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.reason, str) or not self.reason.strip():
+            raise ValueError(
+                f"RunFailed(reason=...) needs a non-empty string; got {self.reason!r}")
+
+
+@dataclass(frozen=True)
+class Iteration:
+    """One iteration as the stop predicate sees it (R3).
+
+    ``product`` is what ``run`` returned, unchanged. ``n_elements`` counts the
+    broker's elements of the highest dimension (the count the budget refers
+    to); ``eta`` covers every broker element. ``global_estimate`` is
+    ``sqrt(sum(eta**2))``, ``None`` for a failed run. ``budget_ratio`` is
+    ``n_elements / budget`` when a size field was applied, else ``None``.
+    """
+
+    k: int
+    product: Any
+    n_elements: int
+    global_estimate: Optional[float]
+    wall_time: float
+    archive: Path
+    failed: Optional[RunFailed] = None
+    budget_ratio: Optional[float] = None
+    rescaled: bool = False
+
+
+@dataclass(frozen=True)
+class Study:
+    """The finished loop: its history, why it stopped, and its manifest."""
+
+    history: tuple[Iteration, ...]
+    stop_reason: str
+    manifest: Path
+
+    @property
+    def converged(self) -> bool:
+        """The predicate (or the target) fired on a run that did not fail."""
+        return (self.stop_reason in (TARGET, PREDICATE)
+                and self.history[-1].failed is None)
+
+
+def _mesh_adapt(g: Any) -> Any:
+    try:
+        return g.mesh.adapt
+    except AttributeError:
+        raise AdaptRefused(
+            "no-size-field",
+            "g.mesh.adapt (ADR 0136 S2) is not in this build; pass "
+            "size_field_hook= with size_field, optimize_slivers, "
+            "check_quality and check_straight_order2") from None
+
+
+class MeshAdaptHook:
+    """The size-field operations the driver calls, on ``g.mesh.adapt``.
+
+    A replacement implements the same four methods; each takes the session
+    ``g`` of the iteration first.
+    """
+
+    def size_field(self, g: Any, eta: np.ndarray, **kwargs: Any) -> Any:
+        """``g.mesh.adapt.size_field(eta, **kwargs)`` on iteration k's session."""
+        return _mesh_adapt(g).size_field(eta, **kwargs)
+
+    def optimize_slivers(self, g: Any) -> None:
+        _mesh_adapt(g).optimize_slivers()
+
+    def check_quality(self, g: Any, floor: Optional[float]) -> None:
+        """``check_quality(floor)``; ``None`` takes S2's measured default."""
+        adapt = _mesh_adapt(g)
+        if floor is None:
+            adapt.check_quality()
+        else:
+            adapt.check_quality(floor)
+
+    def check_straight_order2(self, g: Any) -> None:
+        _mesh_adapt(g).check_straight_order2()
+
+
+def _mesh_order() -> int:
+    """The highest element order in the current gmsh model's mesh."""
+    return max((int(gmsh.model.mesh.getElementProperties(t)[2])
+                for t in gmsh.model.mesh.getElementTypes()), default=0)
+
+
+def _domain_count(fem: Any) -> int:
+    """Broker elements of the highest dimension present."""
+    groups = list(fem.elements)
+    top = max(grp.dim for grp in groups)
+    return sum(len(grp) for grp in groups if grp.dim == top)
+
+
+def _checked_eta(eta: Any, n: int, k: int) -> np.ndarray:
+    """R1: one finite, non-negative float per broker element, else raise."""
+    try:
+        arr = np.array(eta, dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise AdaptRefused(
+            "eta-type", f"iteration {k}: estimate returned {type(eta).__name__}, "
+                        f"not an array of floats ({exc})") from exc
+    if arr.ndim != 1 or arr.shape[0] != n:
+        raise AdaptRefused(
+            "eta-length", f"iteration {k}: estimate returned shape {arr.shape}; the "
+                          f"broker has {n} elements, so eta needs shape ({n},)")
+    bad = np.flatnonzero(~np.isfinite(arr))
+    if bad.size:
+        raise AdaptRefused(
+            "eta-not-finite", f"iteration {k}: eta[{bad[0]}] = {arr[bad[0]]} "
+                              f"({bad.size} non-finite entries)")
+    neg = np.flatnonzero(arr < 0)
+    if neg.size:
+        raise AdaptRefused(
+            "eta-negative", f"iteration {k}: eta[{neg[0]}] = {arr[neg[0]]} "
+                            f"({neg.size} negative entries)")
+    arr.setflags(write=False)
+    return arr
+
+
+def _positive(name: str, value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value) or value <= 0:
+        raise AdaptRefused("bad-argument", f"{name}={value!r} must be a positive finite number")
+    return float(value)
+
+
+class _Loop:
+    """One call of :func:`converge`: its arguments and its running state."""
+
+    def __init__(self, build: Callable[[Any, Any], Any], hook: Any, *, study: str,
+                 units: Any, quality_floor: Optional[float]) -> None:
+        self.build = build
+        self.hook = hook
+        self.study = study
+        self.units = units
+        self.quality_floor = quality_floor
+        #: Decoupled-node defs of every session so far (identity, INV-2).
+        self.seen_decoupled: list[Any] = []
+
+    def rebuild(self, k: int, size_field: Any) -> tuple[Any, Any]:
+        """A fresh session for iteration ``k``, built, checked and extracted.
+
+        The session is returned open; on any raise it is closed first.
+
+        gmsh must be finalized when the session opens: options and views are
+        process-wide, and ``g.end()`` resets them only when no other session
+        holds gmsh. A held gmsh would carry iteration ``k``'s options and
+        views (a size field's, a ``build``'s) into ``k + 1``, so it is refused.
+        """
+        if gmsh.isInitialized():
+            raise AdaptRefused(
+                "gmsh-held",
+                f"iteration {k}: gmsh is still initialized before the fresh "
+                f"session opens (another apeGmsh session, or a gmsh.initialize(), "
+                f"holds it), so gmsh options and views would carry over from the "
+                f"previous session. Close every other session, and any session "
+                f"build(g) opens, before calling converge")
+        g = apeGmsh(model_name=f"{self.study}-k{k}", units=self.units, verbose=False,
+                    overwrite=False, _artifacts=False)
+        g.begin()
+        try:
+            self.build(g, size_field)
+            # INV-1: a broker taken inside build() would make every mesh verb
+            # below raise; ChainPhaseError stays the guard, named here.
+            chain_phase_guard(
+                g, f"apeGmsh.adapt iteration {k}: build(g) called get_fem_data(), "
+                   f"but the driver must check the mesh before the broker exists")
+            refuse_build_state(g, k, self.seen_decoupled)
+            self.hook.optimize_slivers(g)
+            self._check(k, "quality", lambda: self.hook.check_quality(g, self.quality_floor))
+            if _mesh_order() >= 2:
+                self._check(k, "straightness", lambda: self.hook.check_straight_order2(g))
+            fem = g.mesh.queries.get_fem_data()
+            self.seen_decoupled.extend(g.decoupled_nodes.node_defs)
+            if len(fem.elements) == 0:
+                raise AdaptRefused("empty-mesh", f"iteration {k}: build(g) left no elements")
+            return g, fem
+        except BaseException:
+            g.end()
+            raise
+
+    @staticmethod
+    def _check(k: int, what: str, check: Callable[[], None]) -> None:
+        try:
+            check()
+        except AdaptError:
+            raise
+        except Exception as exc:
+            raise AdaptRefused(
+                what, f"iteration {k}: the mesh failed the {what} check after "
+                      f"the rebuild: {type(exc).__name__}: {exc}") from exc
+
+
+def converge(
+    build: Callable[[Any, Any], Any],
+    run: Callable[[Any, int], Any],
+    estimate: Estimator,
+    *,
+    study: str,
+    folder: "str | Path",
+    max_iter: int,
+    budget: int,
+    h_min: float,
+    h_max: float,
+    r_min: float,
+    r_max: float,
+    p: float,
+    grade: float,
+    load_rtol: float,
+    target: Optional[float] = None,
+    stop: Optional[Callable[[Sequence[Iteration]], bool]] = None,
+    budget_tol: float = 0.2,
+    quality_floor: Optional[float] = None,
+    units: Any = None,
+    size_field_hook: Any = None,
+) -> Study:
+    """Run a Level-A mesh-convergence study (ADR 0136 D1, D6).
+
+    Parameters
+    ----------
+    build
+        ``build(g, size_field)`` authors geometry, labels, sizing,
+        declarations and the mesh on the fresh session ``g``; it applies a
+        non-``None`` ``size_field`` with ``g.mesh.adapt.apply(size_field)``.
+        It must not call ``get_fem_data`` (refused, INV-1) nor create
+        ``g.mesh_selection`` sets (refused, INV-2). Meshing twice is harmless:
+        the last mesh is the one checked and extracted.
+    run
+        ``run(fem, k)`` runs the analysis and returns any product (R2), or a
+        :class:`RunFailed`, which ``stop`` sees in the history. An exception
+        propagates and writes no row.
+    estimate
+        ``estimate(product, fem, k) -> eta``, one non-negative float per
+        element of ``fem`` in broker order (R1). :func:`~apeGmsh.adapt.zz` and
+        :func:`~apeGmsh.adapt.indicator` adapt ``results.error``.
+    study, folder
+        The manifest is ``<folder>/<study>.variants.json`` and iteration
+        ``k``'s archive ``<folder>/<study>-k<k>.h5``. None of them may exist.
+    max_iter
+        The iteration limit (``>= 1``), required.
+    budget, h_min, h_max, r_min, r_max, p, grade
+        Passed to ``size_field`` (INV-5, R6). ``r_max = 1`` refines only.
+    load_rtol
+        INV-2's bound on how far a load's total force (and moment) may move
+        from iteration 0's, relative to iteration 0's gross magnitude
+        ``sum |f_i|`` (never the net total, which a pressure on a closed
+        surface makes about zero); required, in ``(0, 1)``.
+        It is a **discretisation bound**, not a coincidence tolerance: a
+        load on a straight or flat boundary, or a body load on a volume the
+        mesh fills exactly, keeps its total to round-off at any mesh, while a
+        load on a curved boundary changes it with the chord error, which
+        shrinks as the mesh refines. Set it to the change you accept between
+        the coarsest and the finest mesh. A point load spread over every node
+        of a curve or a surface grows with the node count, and fails INV-2 by
+        design. Every constraint (each ``g.constraints`` kind), prescribed
+        displacement and load must also resolve, on every iteration, to a
+        non-empty set on the same geometric entities as the previous one
+        (:class:`~apeGmsh.adapt.InvariantBroken`); its pair or record count
+        may change. Contact, ``g.embed``, ``g.reinforce`` and ``g.rebar``
+        declarations are refused (``unchecked-declaration``).
+    target, stop
+        ``stop(history) -> bool`` ends the loop (R3). Without ``stop`` the
+        loop ends when the global estimate reaches ``target``. One of the two
+        is required; ``target`` is written to every row when given.
+    budget_tol
+        The relative miss of the budget that triggers the one rescale.
+    quality_floor
+        Passed to ``check_quality``; ``None`` takes S2's default floor.
+    units
+        The sessions' unit system, written to each archive.
+    size_field_hook
+        Replaces :class:`MeshAdaptHook` (the calls on ``g.mesh.adapt``).
+    """
+    for name, fn in (("build", build), ("run", run), ("estimate", estimate)):
+        if not callable(fn):
+            raise AdaptRefused("bad-argument", f"{name}={fn!r} is not callable")
+    if stop is not None and not callable(stop):
+        raise AdaptRefused("bad-argument", f"stop={stop!r} is not callable")
+    if not isinstance(max_iter, int) or isinstance(max_iter, bool) or max_iter < 1:
+        raise AdaptRefused("bad-argument", f"max_iter={max_iter!r} must be an int >= 1")
+    if not isinstance(budget, int) or isinstance(budget, bool) or budget < 1:
+        raise AdaptRefused("bad-argument", f"budget={budget!r} must be an int >= 1")
+    h_lo, h_hi = _positive("h_min", h_min), _positive("h_max", h_max)
+    r_lo, r_hi = _positive("r_min", r_min), _positive("r_max", r_max)
+    _positive("p", p)
+    if h_lo > h_hi or r_lo > r_hi or _positive("grade", grade) < 1:
+        raise AdaptRefused(
+            "bad-argument", f"need h_min <= h_max, r_min <= r_max and grade >= 1; got "
+                            f"h=[{h_min}, {h_max}], r=[{r_min}, {r_max}], grade={grade}")
+    if not 0 < _positive("budget_tol", budget_tol) < 1:
+        raise AdaptRefused("bad-argument", f"budget_tol={budget_tol!r} must lie in (0, 1)")
+    if not 0 < _positive("load_rtol", load_rtol) < 1:
+        raise AdaptRefused("bad-argument", f"load_rtol={load_rtol!r} must lie in (0, 1)")
+    if stop is None and target is None:
+        raise AdaptRefused("no-stop", "give stop=<predicate> or target=<global error>")
+    if target is not None:
+        if isinstance(target, bool) or not isinstance(target, (int, float)) \
+                or not math.isfinite(target) or target < 0:
+            raise AdaptRefused("bad-argument", f"target={target!r} must be a finite number >= 0")
+
+    if not isinstance(study, str) or name_problem(study) is not None or "/" in study:
+        raise AdaptRefused(
+            "bad-study", f"study={study!r}: a study label is a non-empty name with no "
+                         f"'/' ({name_problem(study) if isinstance(study, str) else 'not a string'})")
+    problem = path_problem(f"{study}-k0.h5")
+    if problem is not None:
+        raise AdaptRefused("bad-study", f"study={study!r}: its archive name {study}-k0.h5 is refused: {problem}")
+    root = Path(folder)
+    if not root.is_dir():
+        raise AdaptRefused("bad-folder", f"folder={str(root)!r} is not a directory")
+    manifest = root / f"{study}.variants.json"
+    taken = [manifest] if manifest.exists() else []
+    taken += [root / f"{study}-k{k}.h5" for k in range(max_iter)
+              if (root / f"{study}-k{k}.h5").exists()]
+    if taken:
+        raise AdaptRefused(
+            "study-exists", f"{', '.join(str(t) for t in taken)} already exist(s); the "
+                            f"driver never overwrites a study. Use a new study label or folder")
+
+    hook = MeshAdaptHook() if size_field_hook is None else size_field_hook
+    loop = _Loop(build, hook, study=study, units=units, quality_floor=quality_floor)
+    history: list[Iteration] = []
+    size_field: Any = None
+    previous: Optional[DeclarationCensus] = None
+    first: Optional[DeclarationCensus] = None
+    reason = MAX_ITER
+
+    for k in range(max_iter):
+        started = time.perf_counter()
+        g, fem = loop.rebuild(k, size_field)
+        try:
+            n = _domain_count(fem)
+            ratio: Optional[float] = None
+            rescaled = False
+            if size_field is not None:
+                ratio = n / budget
+                if abs(ratio - 1.0) > budget_tol:
+                    g.end()
+                    with warnings.catch_warnings(record=True) as said:
+                        warnings.simplefilter("always")
+                        field = size_field.rescaled(n)
+                    g, fem = loop.rebuild(k, field)
+                    n, rescaled = _domain_count(fem), True
+                    ratio = n / budget
+                    _report_rescale(said, k, n, budget, budget_tol)
+
+            current = census(g, fem)
+            compare(previous, current, k, load_rtol=load_rtol, base=first)
+            first = current if first is None else first
+            previous = current
+
+            archive = f"{study}-k{k}.h5"
+            g.save(root / archive)
+            product = run(fem, k)
+
+            failed = product if isinstance(product, RunFailed) else None
+            eta: Optional[np.ndarray] = None
+            if failed is None:
+                eta = _checked_eta(estimate(product, fem, k), len(fem.elements), k)
+            rec = Iteration(k=k, product=product, n_elements=n,
+                            global_estimate=(None if eta is None
+                                             else float(np.sqrt(np.sum(eta * eta)))),
+                            wall_time=time.perf_counter() - started,
+                            archive=root / archive, failed=failed,
+                            budget_ratio=ratio, rescaled=rescaled)
+            history.append(rec)
+            if stop is not None:
+                # Asked on a failed run too: history[-1].failed marks it, and
+                # Study.converged is False whenever the last run failed.
+                fired = stop(tuple(history))
+                if not isinstance(fired, (bool, np.bool_)):
+                    raise AdaptRefused(
+                        "bad-stop", f"iteration {k}: stop(history) returned "
+                                    f"{type(fired).__name__}, not a bool")
+                reason = PREDICATE if fired else CONTINUE
+            elif rec.global_estimate is None:
+                reason = CONTINUE  # the error target never counts a failed run
+            else:
+                assert target is not None
+                reason = TARGET if rec.global_estimate <= target else CONTINUE
+            if reason == CONTINUE and k == max_iter - 1:
+                reason = MAX_ITER
+            _write_row(manifest, rec, archive, reason, target, study)
+            if reason != CONTINUE:
+                break
+            if eta is None:
+                continue  # a failed run: one more iteration, on the same size field
+            size_field = hook.size_field(
+                g, eta, p=p, budget=budget, h_min=h_min, h_max=h_max,
+                r_min=r_min, r_max=r_max, grade=grade)
+        finally:
+            g.end()
+
+    return Study(history=tuple(history), stop_reason=reason, manifest=manifest)
+
+
+def _report_rescale(said: Sequence[warnings.WarningMessage], k: int, n: int,
+                    budget: int, budget_tol: float) -> None:
+    """Report the one rescale once, after its rebuild.
+
+    ``said`` holds what ``size_field.rescaled(count)`` warned. A
+    :class:`UserWarning` there is the field's own budget report (S2's
+    ``SizeField.rescaled`` warns ``AdaptBudgetWarning`` when the
+    ``[h_min, h_max]`` clip absorbs the rescale): the measured count is
+    appended to the first one, which is re-raised in its own category, so it
+    is neither swallowed nor doubled by a second warning of the driver's.
+    Any other warning is re-raised unchanged. When the field said nothing
+    and the rebuild still misses, the driver warns :class:`AdaptBudgetWarning`.
+    """
+    ratio = n / budget
+    missed = abs(ratio - 1.0) > budget_tol
+    outcome = (f"apeGmsh.adapt iteration {k}: the rebuild on the rescaled field "
+               f"has {n} elements against a budget of {budget} (ratio {ratio:.3f}, "
+               f"tolerance {budget_tol})"
+               + ("; it misses the budget after the one rescale and is not "
+                  "rescaled again" if missed else ", within the tolerance"))
+    reported = False
+    for w in said:
+        if not reported and issubclass(w.category, UserWarning):
+            warnings.warn(w.category(f"{w.message} -- {outcome}"), stacklevel=3)
+            reported = True
+        else:
+            warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
+    if missed and not reported:
+        warnings.warn(AdaptBudgetWarning(outcome), stacklevel=3)
+
+
+def _write_row(manifest: Path, rec: Iteration, archive: str, reason: str,
+               target: Optional[float], study: str) -> None:
+    """D6: one row per iteration, after its archive exists."""
+    params: dict[str, Any] = {"k": rec.k, "elements": rec.n_elements, "stop": reason}
+    if rec.global_estimate is not None:
+        params["error"] = rec.global_estimate
+    if target is not None:
+        params["target"] = float(target)
+    if rec.failed is not None:
+        params["run_failed"] = rec.failed.reason
+    if rec.budget_ratio is not None:
+        params["budget_ratio"] = rec.budget_ratio
+        params["rescaled"] = rec.rescaled
+    write_variants(manifest, [VariantDef(label=f"{study}-k{rec.k}", path=archive, params=params)])
