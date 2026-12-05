@@ -34,6 +34,7 @@ import {
   parseCombinationEdit,
   registerCombinations,
   saveCombination,
+  SaveGate,
   sweepOnOpen,
   type CombinationDeps,
   type CombinationDisk,
@@ -64,7 +65,8 @@ function folder(): { dir: string; file: string; model: string; target: { user: s
   return { dir, file, model: join(dir, "plate.h5"), target: { user: file, model: join(dir, "plate.h5"), results: null } };
 }
 
-const deps = (over: Partial<CombinationDeps> = {}): CombinationDeps => ({ ...nodeCombinationDeps(H5, h5wasm.ready, "apeGmshViewer test", listDir), ...over });
+// No loader process here (test/main/userLoader.test.ts saves with one): the release elsewhere closes none.
+const deps = (over: Partial<CombinationDeps> = {}): CombinationDeps => ({ ...nodeCombinationDeps("apeGmshViewer test", listDir, async () => 0), ...over });
 /** The token main hands the page for the file as it is now. */
 const tokenNow = (file: string) => combinationToken(file, readRevision(UH5, file));
 const ROW: UserCombinationIn = { name: "SRSS Ex modes 1-2", rule: "srss", envelope: "", fraction: null, damping: null, terms: [1, 2].map((k) => ({ kind: "spectrum", source: "Ex (synthetic)", step: -1, mode: k, factor: 1 })) };
@@ -538,7 +540,7 @@ test("the door: one edit with closed keys, never a path; an agent mode is refuse
   const f = folder();
   const handlers = new Map<string, (e: unknown, ...a: unknown[]) => unknown>();
   let mode = "view";
-  registerCombinations({ handle: (c, fn) => void handlers.set(c, fn) }, { target: () => f.target, cannotWrite: () => (mode === "view" ? null : `--mode=${mode} never writes`), deps: deps() });
+  registerCombinations({ handle: (c, fn) => void handlers.set(c, fn) }, { target: () => f.target, cannotWrite: () => (mode === "view" ? null : `--mode=${mode} never writes`), deps: deps(), gate: new SaveGate() });
   const door = handlers.get("combinations:save")!;
   const bytes = readFileSync(f.file);
   const expect = tokenNow(f.file);

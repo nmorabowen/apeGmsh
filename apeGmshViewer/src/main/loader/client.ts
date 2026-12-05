@@ -26,9 +26,10 @@ import type {
   StepAnswer,
   StepRequest,
 } from "../results.ts";
+import type { SpectrumTarget } from "../../reader/userSpectra.ts";
 import type {
   LoaderMessage,
-  LoaderOp,
+  LoaderOpAsk,
   LoaderOps,
   LoaderReply,
   LoaderRequest,
@@ -94,32 +95,87 @@ export class Loader {
 
   /** The model and its zones. Rejects with the reader's message when the model cannot be read. */
   model(path: string): Promise<LoaderOps["model"]> {
-    return this.call("model", path);
+    return this.call({ op: "model", path, args: [] });
   }
 
   /** The model's node and element counts. Rejects with the reader's message. */
   modelCounts(path: string): Promise<LoaderOps["modelCounts"]> {
-    return this.call("modelCounts", path);
+    return this.call({ op: "modelCounts", path, args: [] });
   }
 
   /** The model's cell count, read from dataset shapes only. Rejects with the reader's message. */
   cells(path: string): Promise<number> {
-    return this.call("cells", path);
+    return this.call({ op: "cells", path, args: [] });
   }
 
   /** A /geometry sibling. A stopped loader is an `ok: false` answer, as a reader error is. */
   geometry(path: string): Promise<LoaderOps["geometry"]> {
-    return this.call("geometry", path).catch((err: Error) => ({ ok: false as const, error: err.message }));
+    return this.call({ op: "geometry", path, args: [] }).catch((err: Error) => ({ ok: false as const, error: err.message }));
   }
 
   /** A model's /provenance. A stopped loader is an `ok: false` answer, as a reader error is. */
   provenance(path: string): Promise<LoaderOps["provenance"]> {
-    return this.call("provenance", path).catch((err: Error) => ({ ok: false as const, error: err.message }));
+    return this.call({ op: "provenance", path, args: [] }).catch((err: Error) => ({ ok: false as const, error: err.message }));
   }
 
   /** A `<stem>.particles.h5`. A stopped loader is an `ok: false` answer, as a reader error is. */
   particleSet(path: string): Promise<LoaderOps["particleSet"]> {
-    return this.call("particleSet", path).catch((err: Error) => ({ ok: false as const, error: err.message }));
+    return this.call({ op: "particleSet", path, args: [] }).catch((err: Error) => ({ ok: false as const, error: err.message }));
+  }
+
+  /** VR3-c: a `.user.h5` index and its staleness. A stopped loader is an `ok: false` answer, as a reader error is. */
+  userSet(path: string, model: string | null, results: string | null): Promise<LoaderOps["userSet"]> {
+    return this.call({ op: "userSet", path, args: [model, results] }).catch((err: Error) => ({ ok: false as const, error: `${path}: ${err.message}` }));
+  }
+
+  /** VR3-c: one user result's column. A stopped loader is a `refused` answer naming the file, as a reader error is. */
+  userResult(path: string, model: string | null, results: string | null, name: string, component: string): Promise<LoaderOps["userResult"]> {
+    return this.call({ op: "userResult", path, args: [model, results, name, component] }).catch((err: Error) => ({ ok: false as const, reason: "refused" as const, detail: `${path}: ${err.message}` }));
+  }
+
+  /** VR3-c: one `/spectra` case's values. A stopped loader is a `refused` answer naming the file, as a reader error is. */
+  userCase(path: string, name: string, target: SpectrumTarget, label: string): Promise<LoaderOps["userCase"]> {
+    return this.call({ op: "userCase", path, args: [name, target, label] }).catch((err: Error) => ({ ok: false as const, reason: "refused" as const, detail: `${path}: ${err.message}` }));
+  }
+
+  /** VR3-c: a model's /meta/lineage. A stopped loader is an `ok: false` answer, as a reader error is. */
+  lineage(path: string): Promise<LoaderOps["lineage"]> {
+    return this.call({ op: "lineage", path, args: [] }).catch((err: Error) => ({ ok: false as const, error: err.message }));
+  }
+
+  /**
+   * VR3-c: close the loader's handles on `path`, before a writer replaces the file; how many it
+   * closed. No process running holds nothing, so none is started for this. Any failure rejects,
+   * so the writer refuses rather than replace a file the loader may still hold.
+   */
+  release(path: string): Promise<number> {
+    if (this.child === null) return Promise.resolve(0);
+    return this.call({ op: "release", path, args: [] });
+  }
+
+  /** VR3-c: the measure harness's read row of one results file. Rejects with the reader's message. */
+  measureReadRow(path: string, kind: "ladruno" | "native"): Promise<LoaderOps["measureReadRow"]> {
+    return this.call({ op: "measureReadRow", path, args: [kind] });
+  }
+
+  /** VR3-c: `--mode=measure-results` on an `.mpco`. Rejects with the reader's message. */
+  measureMpco(path: string, dataset: string): Promise<LoaderOps["measureMpco"]> {
+    return this.call({ op: "measureMpco", path, args: [dataset] });
+  }
+
+  /** VR3-c: `--mode=measure-results` on a results.h5; the loader holds it open until `measureClose`. Rejects with the reader's message. */
+  measureResults(path: string): Promise<LoaderOps["measureResults"]> {
+    return this.call({ op: "measureResults", path, args: [] });
+  }
+
+  /** VR3-c: one step of the file `measureResults` holds open. Rejects with the reader's message. */
+  measureStep(path: string, kind: "nodal" | "gauss", step: number): Promise<LoaderOps["measureStep"]> {
+    return this.call({ op: "measureStep", path, args: [kind, step] });
+  }
+
+  /** VR3-c: close the file `measureResults` holds open. A stopped loader held nothing: `false`. */
+  measureClose(path: string): Promise<boolean> {
+    return this.call({ op: "measureClose", path, args: [] }).catch(() => false);
   }
 
   /** One of the loader's two results hosts. */
@@ -168,8 +224,8 @@ export class Loader {
     return this.pending.size;
   }
 
-  private call<K extends LoaderOp>(op: K, path: string): Promise<LoaderOps[K]> {
-    return this.send<LoaderOps[K]>(this.child ?? this.start(), (id) => ({ id, op, path }));
+  private call<A extends LoaderOpAsk>(ask: A): Promise<LoaderOps[A["op"]]> {
+    return this.send<LoaderOps[A["op"]]>(this.child ?? this.start(), (id) => ({ id, ...ask }));
   }
 
   private async resultsCall<A extends ResultsAsk>(host: ResultsHostName, ask: A): Promise<ResultsCalls[A["call"]]["answer"]> {

@@ -137,6 +137,56 @@ test("VR3-a: a stopped loader answers every op and every results call as before,
   assert.equal(loader.waiting(), 0);
 });
 
+test("VR3-c: a stopped loader answers each new op with why: the user reads and lineage as ok: false, the release and measure reads reject", async () => {
+  const { spawned, loader } = standIn();
+  const userSet = loader.userSet("s.user.h5", "s.h5", null);
+  const userResult = loader.userResult("s.user.h5", "s.h5", null, "footfall", "footfall_ratio");
+  const userCase = loader.userCase("s.user.h5", "Ex", "nodes", "DISPLACEMENT");
+  const lineage = loader.lineage("s.h5");
+  const release = loader.release("s.user.h5");
+  const rejecting = [loader.measureReadRow("r.ladruno", "ladruno"), loader.measureMpco("r.mpco", "d"), loader.measureResults("r.results.h5"), loader.measureStep("r.results.h5", "nodal", 0)];
+  const close = loader.measureClose("r.results.h5");
+  assert.equal(spawned.length, 1);
+  assert.deepEqual(
+    spawned[0]!.sent.map((r) => (r.op === "results" ? null : [r.op, r.path, r.args])),
+    [
+      ["userSet", "s.user.h5", ["s.h5", null]],
+      ["userResult", "s.user.h5", ["s.h5", null, "footfall", "footfall_ratio"]],
+      ["userCase", "s.user.h5", ["Ex", "nodes", "DISPLACEMENT"]],
+      ["lineage", "s.h5", []],
+      ["release", "s.user.h5", []],
+      ["measureReadRow", "r.ladruno", ["ladruno"]],
+      ["measureMpco", "r.mpco", ["d"]],
+      ["measureResults", "r.results.h5", []],
+      ["measureStep", "r.results.h5", ["nodal", 0]],
+      ["measureClose", "r.results.h5", []],
+    ],
+    "each op carries its path and its arguments",
+  );
+  spawned[0]!.exit(9);
+  const error = "the loader process stopped (exit code 9) before it finished reading";
+  assert.deepEqual(await userSet, { ok: false, error: `s.user.h5: ${error}` });
+  assert.deepEqual(await userResult, { ok: false, reason: "refused", detail: `s.user.h5: ${error}` });
+  assert.deepEqual(await userCase, { ok: false, reason: "refused", detail: `s.user.h5: ${error}` });
+  assert.deepEqual(await lineage, { ok: false, error });
+  // A release that may not have closed the loader's handle refuses the save (main/combinations.ts), never answers 0.
+  await assert.rejects(release, { message: error });
+  for (const p of rejecting) await assert.rejects(p, { message: error });
+  assert.equal(await close, false);
+  assert.equal(loader.waiting(), 0);
+  // The next read starts a new process.
+  const next = loader.userSet("s.user.h5", null, null);
+  assert.equal(spawned.length, 2);
+  spawned[1]!.reply({ id: spawned[1]!.sent[0]!.id, ok: false, error: "loader: not this one" });
+  assert.deepEqual(await next, { ok: false, error: "s.user.h5: loader: not this one" });
+});
+
+test("VR3-c: a release with no loader running answers 0 and starts none (nothing holds the file there)", async () => {
+  const { spawned, loader } = standIn();
+  assert.equal(await loader.release("s.user.h5"), 0);
+  assert.equal(spawned.length, 0);
+});
+
 // ---------------------------------------------------------------------------
 // main.ts, with the real loader process.
 

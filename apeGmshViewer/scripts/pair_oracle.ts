@@ -3,7 +3,7 @@
 //   node scripts/pair_oracle.ts <model.h5> <run.ladruno>
 //
 // It opens the two files the way the app does and prints one JSON line: the
-// model's /meta/lineage (main/zones.ts `openLineage`), the results index as
+// model's /meta/lineage (main/loader/zones.ts `openLineage`), the results index as
 // main answers it to the renderer (main/results.ts `ResultsHost.open`, which
 // reads a `.ladruno` with reader/ladruno.ts), and the verdict of the real
 // state/results.ts `pairResults` on them. The model side is projected the way
@@ -17,7 +17,7 @@
 
 import * as h5wasm from "h5wasm/node";
 import { ResultsHost } from "../src/main/results.ts";
-import { openLineage } from "../src/main/zones.ts";
+import { openLineage } from "../src/main/loader/zones.ts";
 import { openModel } from "../src/reader/node.ts";
 import type { ResultsH5 } from "../src/reader/results.ts";
 import { pairResults } from "../src/state/results.ts";

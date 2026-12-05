@@ -39,6 +39,7 @@ import { closeSync, fsyncSync, linkSync, openSync, readdirSync, readFileSync, re
 import { hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { inspect } from "node:util";
+import * as h5wasm from "h5wasm/node";
 import { buildWrite, ModelSide, readWorkspaceFile, setsIn, UNREADABLE, verdictsOf, verifyPartial, WorkspaceRefusal, writePartial, WriteRefusal, type Change, type WorkspaceData, type WorkspaceH5 } from "../reader/workspace.ts";
 import { SET_KINDS, type WorkspaceEdit, type WorkspaceIn, type WorkspaceSaveIn } from "../state/types/workspace.ts";
 import { resolve } from "node:path";
@@ -139,10 +140,11 @@ export function pidAlive(pid: number): boolean {
   }
 }
 
-export function nodeDeps(h5: WorkspaceH5, ready: Promise<unknown>, writer: string): WorkspaceDeps {
+/** The deps of the app's workspace door: h5wasm bound here, the writer's own module (VR3-c: main.ts imports no h5wasm). */
+export function nodeDeps(writer: string): WorkspaceDeps {
   return {
-    h5,
-    ready,
+    h5: h5wasm as unknown as WorkspaceH5,
+    ready: h5wasm.ready,
     disk: nodeDisk,
     host: hostToken(),
     pid: process.pid,
