@@ -363,24 +363,36 @@ def test_a_second_miss_is_reported_not_rescaled_again(tmp_path) -> None:
 
 
 class StubBudgetWarning(UserWarning):
-    """Stands in for S2's ``AdaptBudgetWarning`` from ``SizeField.rescaled``."""
+    """S2's ``AdaptBudgetWarning`` (``SizeField.rescaled``, da75e411): three
+    arguments, which it pickles with. A one-argument rebuild of it raises."""
+
+    def __init__(self, message: str, expected_count: float, budget: int) -> None:
+        super().__init__(message)
+        self.expected_count = float(expected_count)
+        self.budget = int(budget)
+
+    def __reduce__(self) -> tuple:
+        return (type(self), (str(self), self.expected_count, self.budget))
+
+
+CLIP = "the clip at h_max binds"
 
 
 @dataclass(frozen=True)
 class SayingField(StubField):
-    """A field whose ``rescaled`` warns ``says`` first, as S2's does when the
-    ``[h_min, h_max]`` clip absorbs the rescale."""
+    """A field whose ``rescaled`` warns ``says()`` first, as S2's does when a
+    size bound binds."""
 
-    says: type = UserWarning
+    says: Any = None
 
     def rescaled(self, count: int) -> StubField:
         import warnings
-        warnings.warn(self.says("the clip at h_max absorbs the rescale"), stacklevel=2)
+        warnings.warn(self.says(), stacklevel=2)
         return super().rescaled(count)
 
 
 class SayingHook(StubHook):
-    def __init__(self, says: type, **kw: Any) -> None:
+    def __init__(self, says: Any, **kw: Any) -> None:
         super().__init__(**kw)
         self.says = says
 
@@ -389,47 +401,126 @@ class SayingHook(StubHook):
                            says=self.says)
 
 
-def said(tmp_path, hook: StubHook) -> list:
+def s2_says() -> StubBudgetWarning:
+    return StubBudgetWarning(CLIP, 40.0, 27)
+
+
+def caught(tmp_path, hook: StubHook) -> list:
     import warnings
-    with warnings.catch_warnings(record=True) as caught:
+    with warnings.catch_warnings(record=True) as got:
         warnings.simplefilter("always")
         converge(box_build([]), lambda fem, k: k, ones, **kwargs(tmp_path, hook, max_iter=2))
-    return [(w.category, str(w.message)) for w in caught]
+    return [w.message for w in got]
 
 
-def test_the_fields_own_budget_warning_carries_the_second_miss_once(tmp_path) -> None:
-    """S2's rescale warns when its clip absorbs the rescale; the driver's
-    second miss is appended to that warning, in its category, not reported
-    again, and not swallowed."""
-    (only,) = said(tmp_path, SayingHook(StubBudgetWarning, next_n=5, rescale_n=6))
-    category, message = only
-    assert category is StubBudgetWarning
-    assert message.startswith("the clip at h_max absorbs the rescale -- ")
-    assert "has 125 elements against a budget of 27" in message
-    assert "after the one rescale and is not rescaled again" in message
+def said(tmp_path, hook: StubHook) -> list:
+    return [(type(m), str(m)) for m in caught(tmp_path, hook)]
 
 
-def test_the_fields_own_budget_warning_is_kept_when_the_rebuild_hits(tmp_path) -> None:
-    (only,) = said(tmp_path, SayingHook(StubBudgetWarning, next_n=5, rescale_n=4))
-    category, message = only
-    assert category is StubBudgetWarning
-    assert message.startswith("the clip at h_max absorbs the rescale -- ")
-    assert "has 27 elements" in message and "within the tolerance" in message
+MISS_125 = ("apeGmsh.adapt iteration 1: the rebuild on the rescaled field has 125 "
+            "elements against a budget of 27 (ratio 4.630, tolerance 0.2); it misses "
+            "the budget after the one rescale and is not rescaled again")
 
 
-def test_a_second_miss_the_field_said_nothing_about_is_the_drivers_warning(tmp_path) -> None:
-    """A rescale that warns something else (not a UserWarning) is passed on
-    unchanged, and the second miss is the driver's AdaptBudgetWarning."""
-    assert said(tmp_path, SayingHook(RuntimeWarning, next_n=5, rescale_n=6)) == [
-        (RuntimeWarning, "the clip at h_max absorbs the rescale"),
-        (AdaptBudgetWarning,
-         "apeGmsh.adapt iteration 1: the rebuild on the rescaled field has 125 "
-         "elements against a budget of 27 (ratio 4.630, tolerance 0.2); it misses "
-         "the budget after the one rescale and is not rescaled again")]
+def test_s2s_budget_warning_passes_unchanged_and_the_measured_miss_is_warned(tmp_path) -> None:
+    """S2's warning (a bound binds; the count it expects) reaches the caller
+    as the same instance, its attributes kept, never rebuilt from one
+    argument; the rebuild's measured miss is the driver's own warning, as S2
+    promises nothing about the count gmsh gives (S2's third review)."""
+    import pickle
+    first, second = caught(tmp_path, SayingHook(s2_says, next_n=5, rescale_n=6))
+    assert type(first) is StubBudgetWarning and str(first) == CLIP
+    assert (first.expected_count, first.budget) == (40.0, 27)
+    again = pickle.loads(pickle.dumps(first))
+    assert (str(again), again.expected_count, again.budget) == (CLIP, 40.0, 27)
+    assert type(second) is AdaptBudgetWarning and str(second) == MISS_125
+    assert (second.expected_count, second.budget) == (125.0, 27)
+
+
+def test_s2s_budget_warning_alone_when_the_rebuild_hits(tmp_path) -> None:
+    assert said(tmp_path, SayingHook(s2_says, next_n=5, rescale_n=4)) == [
+        (StubBudgetWarning, CLIP)]
+
+
+@pytest.mark.parametrize("category", [UserWarning, RuntimeWarning])
+def test_an_unrelated_warning_keeps_its_category_and_does_not_carry_the_miss(
+        tmp_path, category) -> None:
+    """A UserWarning with no budget in it is passed on as it was; the miss
+    is the driver's own AdaptBudgetWarning (Fable review of c96c6eff)."""
+    assert said(tmp_path, SayingHook(lambda: category("units are not set"),
+                                     next_n=5, rescale_n=6)) == [
+        (category, "units are not set"), (AdaptBudgetWarning, MISS_125)]
+
+
+def test_a_rebuild_that_raises_keeps_the_fields_warning(tmp_path) -> None:
+    """The rescaled rebuild fails its quality check: the error propagates,
+    and what the rescale warned still reaches the caller."""
+    import warnings
+    hook = SayingHook(s2_says, next_n=5, rescale_n=4, quality_fails_at=2)
+    with warnings.catch_warnings(record=True) as got:
+        warnings.simplefilter("always")
+        with pytest.raises(AdaptRefused) as info:
+            converge(box_build([]), lambda fem, k: k, ones,
+                     **kwargs(tmp_path, hook, max_iter=2))
+    assert info.value.reason == "quality" and "iteration 1" in str(info.value)
+    (only,) = [w.message for w in got]
+    assert type(only) is StubBudgetWarning and only.expected_count == 40.0
+
+
+def test_the_drivers_budget_warning_has_s2s_signature_and_pickles() -> None:
+    import pickle
+    warning = AdaptBudgetWarning("missed", 125, 27)
+    again = pickle.loads(pickle.dumps(warning))
+    assert (type(again), str(again), again.expected_count, again.budget) == (
+        AdaptBudgetWarning, "missed", 125.0, 27)
 
 
 def test_a_silent_rescale_that_hits_reports_nothing(tmp_path) -> None:
     assert said(tmp_path, StubHook(next_n=5, rescale_n=4)) == []
+
+
+def test_the_sizing_options_are_restored_before_each_session_ends(tmp_path, monkeypatch) -> None:
+    """S2's apply switches off gmsh's sizing options process-wide; a build
+    here does the same. Every session, the rescaled one included, ends with
+    them as they were when it opened (S2's third review)."""
+    import gmsh
+
+    from apeGmsh._core import apeGmsh as Session
+    from apeGmsh.adapt._driver import SIZING_OPTIONS
+
+    def options() -> tuple:
+        return tuple(gmsh.option.getNumber(o) for o in SIZING_OPTIONS)
+
+    opened, ended, changed = [], [], []
+    begin, end = Session.begin, Session.end
+
+    def recording_begin(self: Any, *a: Any, **kw: Any) -> Any:
+        out = begin(self, *a, **kw)
+        opened.append(options())
+        return out
+
+    def recording_end(self: Any, *a: Any, **kw: Any) -> Any:
+        if self.is_active:
+            ended.append(options())
+        return end(self, *a, **kw)
+
+    monkeypatch.setattr(Session, "begin", recording_begin)
+    monkeypatch.setattr(Session, "end", recording_end)
+    inner = box_build([])
+
+    def build(g: Any, field: Optional[StubField]) -> None:
+        inner(g, field)
+        if field is not None:  # what apply does
+            for option, value in zip(SIZING_OPTIONS, (0, 12, 0)):
+                gmsh.option.setNumber(option, value)
+            changed.append(options())
+
+    converge(build, lambda fem, k: k, ones,
+             **kwargs(tmp_path, StubHook(next_n=5, rescale_n=4), max_iter=2,
+                      stop=lambda h: False, target=None))
+    assert len(opened) == len(ended) == 3  # k0, k1, k1 rescaled
+    assert changed and all(c != opened[0] for c in changed)
+    assert ended == opened
 
 
 # ── after every rebuild ──────────────────────────────────────────────

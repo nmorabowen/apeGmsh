@@ -468,9 +468,10 @@ def test_a_pressure_on_a_closed_surface_passes_a_mesh_change(tmp_path, taken) ->
 
 # -- every g.constraints kind, bc and a displacement ---------------------------
 
-def kinds_build(declare):
-    """Two unit boxes side by side (soil x in [0, 1], cap x in [1, 2]), each a
-    3-node transfinite grid; ``declare(g, k)`` adds the declarations."""
+def kinds_build(declare, n: Any = lambda k: 3):
+    """Two unit boxes side by side (soil x in [0, 1], cap x in [1, 2]), each an
+    ``n(k)``-node transfinite grid (3 by default); ``declare(g, k)`` adds the
+    declarations."""
     state = {"k": -1}
 
     def build(g: Any, field: Any) -> None:
@@ -478,7 +479,7 @@ def kinds_build(declare):
         soil = g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
         cap = g.model.geometry.add_box(1, 0, 0, 1, 1, 1)
         g.model.sync()
-        g.mesh.structured.set_transfinite([(3, soil), (3, cap)], n=3)
+        g.mesh.structured.set_transfinite([(3, soil), (3, cap)], n=n(state["k"]))
         g.mesh.generation.generate(3)
         g.physical.add(3, [soil], name="soil")
         g.physical.add(3, [cap], name="cap")
@@ -548,7 +549,7 @@ def test_every_constraint_kind_dropped_or_moved_breaks_inv2(tmp_path, label, dam
 
 
 def test_every_declaration_store_has_an_inv2_policy() -> None:
-    """The census reads, refuses, or names as outside INV-2 every store a
+    """The census reads, refuses, or counts every store a
     session declares into, and knows every constraint def type; a new store
     or type fails here until it is placed."""
     from apeGmsh.core._declarations import _PROVENANCE_FAMILY
@@ -556,6 +557,29 @@ def test_every_declaration_store_has_an_inv2_policy() -> None:
     assert set(STORES) == set(_PROVENANCE_FAMILY)
     stores = ConstraintsComposite._DECLARATION_STORES
     assert set(_ROLES) == set(stores["constraint_defs"]) | set(stores["interface_defs"])
+
+
+def test_each_store_keeps_its_inv2_policy() -> None:
+    """The ratchet pins each store's composite and policy, not only the key
+    set (Fable review of c96c6eff): a refused store flipped to checked would
+    read as if the census resolved it. Masses are checked (owner ruling,
+    #3211); contact, embed, reinforce and rebar are refused (D5)."""
+    assert STORES == {
+        "constraint_defs": ("constraints", "checked"),
+        "_bc_defs": ("constraints", "checked"),
+        "interface_defs": ("constraints", "checked"),
+        "contact_defs": ("constraints", "refused"),
+        "contact_plane_defs": ("constraints", "refused"),
+        "load_defs": ("loads", "checked"),
+        "disp_defs": ("displacements", "checked"),
+        "node_defs": ("decoupled_nodes", "counted"),
+        "node_set_defs": ("decoupled_nodes", "counted"),
+        "embed_defs": ("embed", "refused"),
+        "reinforce_defs": ("reinforce", "refused"),
+        "placements": ("rebar", "refused"),
+        "_emit_members": ("rebar", "refused"),
+        "mass_defs": ("masses", "checked"),
+    }
 
 
 @pytest.fixture
@@ -701,6 +725,202 @@ def test_compare_lists_every_change() -> None:
                               entities=frozenset({("master", 2, 2)}))), 3, load_rtol=1e-6)
     assert info.value.k == 3 and len(info.value.changes) == 2
     assert "at iteration 2" in str(info.value)
+
+
+# -- masses (owner ruling, #3211: "Check masses") -------------------------------
+#
+# The closed forms: a unit cube of density 2 holds mass 2, and a unit face of
+# areal density 3 holds 3, at any mesh; a point mass of 1 on a face of an
+# n-node transfinite grid is n x n nodes of 1.
+
+def _masses(declare, n: Any = lambda k: 3):
+    def declarations(g: Any, k: int) -> None:
+        declare(g, k)
+    return kinds_build(declarations, n)
+
+
+def test_a_mass_whose_total_is_fixed_passes_a_refinement(tmp_path, taken) -> None:
+    def declare(g: Any, k: int) -> None:
+        g.masses.volume("soil", density=2.0, name="rho")
+        g.masses.surface("base", areal_density=3.0, name="slab")
+
+    drive(tmp_path, _masses(declare, lambda k: 3 if k == 0 else 5), max_iter=2,
+          study="mass")
+    for c in taken:
+        rho = c.declarations[_key("volume_mass", "rho")]
+        slab = c.declarations[_key("surface_mass", "slab")]
+        assert rho.force == pytest.approx((2.0, 2.0, 2.0))
+        assert slab.force == pytest.approx((3.0, 3.0, 3.0))
+        assert rho.entities == {("target", 3, 1)}
+    # 3 x 3 x 3 nodes, then 5 x 5 x 5; the face 3 x 3, then 5 x 5.
+    assert [c.declarations[_key("volume_mass", "rho")].records for c in taken] == [27, 125]
+    assert [c.declarations[_key("surface_mass", "slab")].records for c in taken] == [9, 25]
+
+
+def test_a_point_mass_whose_total_scales_with_the_node_count_is_refused(tmp_path) -> None:
+    """A point mass is per node: on a face it grows from 9 to 25 under
+    refinement (Fable review of c96c6eff), and fails as a point load does."""
+    with pytest.raises(InvariantBroken) as info:
+        drive(tmp_path, _masses(lambda g, k: g.masses.point("base", mass=1.0, name="M"),
+                                lambda k: 3 if k == 0 else 5),
+              max_iter=2, load_rtol=0.5, study="mass")
+    (named,) = info.value.changes
+    assert named.startswith("mass 'M' (point): total mass (9.0, 9.0, 9.0) at iteration 0, "
+                            "now (25.0, 25.0, 25.0)"), named
+
+
+@pytest.mark.parametrize("density, fails", [(2.02, False), (2.2, True)])
+def test_a_mass_total_is_held_to_load_rtol_of_iteration_0(tmp_path, density, fails) -> None:
+    """1 % of the gross passes at load_rtol = 5 %, 10 % fails."""
+    def declare(g: Any, k: int) -> None:
+        g.masses.volume("soil", density=2.0 if k == 0 else density, name="rho")
+
+    build = _masses(declare)
+    if not fails:
+        drive(tmp_path, build, max_iter=2, load_rtol=0.05, study="mass")
+        return
+    with pytest.raises(InvariantBroken) as info:
+        drive(tmp_path, build, max_iter=2, load_rtol=0.05, study="mass")
+    (named,) = info.value.changes
+    assert named.startswith("mass 'rho' (volume): total mass"), named
+
+
+@pytest.mark.parametrize("damage, expected", [
+    ("dropped", "mass 'rho' (volume): declared at iteration 0, not declared now"),
+    ("moved", "mass 'rho' (volume): resolves on different entities than at iteration 0"),
+])
+def test_a_mass_dropped_or_moved_breaks_inv2(tmp_path, damage, expected) -> None:
+    """Moved to the cap, a unit cube too: the same total on other entities."""
+    def declare(g: Any, k: int) -> None:
+        if k == 0 or damage == "moved":
+            g.masses.volume("soil" if k == 0 else "cap", density=2.0, name="rho")
+
+    with pytest.raises(InvariantBroken) as info:
+        drive(tmp_path, _masses(declare), max_iter=2, study="mass")
+    (named,) = info.value.changes
+    assert named.startswith(expected), named
+
+
+def test_the_census_splits_the_brokers_masses_by_declaration(session) -> None:
+    """Two masses on shared nodes merge per node in the broker; the census
+    resolves each on its own, and their totals add up to the broker's."""
+    _two_boxes(session)
+    session.physical.add(3, [1], name="soil")
+    session.physical.add(2, [_face(1, 2, 0.0)], name="base")
+    session.masses.volume("soil", density=2.0, name="rho")
+    session.masses.surface("base", areal_density=3.0, name="slab")
+    fem = session.mesh.queries.get_fem_data()
+    taken = census(session, fem)
+    assert taken.declarations[_key("volume_mass", "rho")].force == pytest.approx((2.0,) * 3)
+    assert taken.declarations[_key("surface_mass", "slab")].force == pytest.approx((3.0,) * 3)
+    broker = np.sum([r.mass for r in fem.nodes.masses], axis=0)
+    assert broker[:3] == pytest.approx((5.0,) * 3)
+
+
+def test_masses_the_census_cannot_attribute_to_the_broker_are_refused(session) -> None:
+    """A mass declared after the broker was built is not in its totals: the
+    per-declaration split no longer adds up, and the census refuses it."""
+    _two_boxes(session)
+    session.physical.add(3, [1], name="soil")
+    session.physical.add(2, [_face(1, 2, 0.0)], name="base")
+    session.masses.volume("soil", density=2.0, name="rho")
+    fem = session.mesh.queries.get_fem_data()
+    session.masses.surface("base", areal_density=3.0, name="slab")
+    with pytest.raises(AdaptRefused) as info:
+        census(session, fem)
+    assert info.value.reason == "mass-census"
+
+
+def test_a_mass_type_the_census_does_not_know_is_refused(session) -> None:
+    from apeGmsh._kernel.defs.masses import PointMassDef
+
+    class Foreign(PointMassDef):
+        pass
+
+    _two_boxes(session)
+    fem = session.mesh.queries.get_fem_data()
+    session.masses.mass_defs.append(Foreign(target="soil", mass=1.0, name="X"))
+    with pytest.raises(AdaptRefused) as info:
+        census(session, fem)
+    assert info.value.reason == "mass-kind" and "Foreign" in str(info.value)
+
+
+def test_two_masses_inv2_cannot_tell_apart_are_refused(session) -> None:
+    _two_boxes(session)
+    session.physical.add(3, [1], name="soil")
+    session.physical.add(3, [2], name="cap")
+    session.masses.volume("soil", density=2.0)
+    session.masses.volume("cap", density=2.0)
+    with pytest.raises(AdaptRefused) as info:
+        census(session, session.mesh.queries.get_fem_data())
+    assert info.value.reason == "ambiguous-declaration"
+
+
+# -- the lookups the census copies from the resolvers ---------------------------
+
+def test_a_rigid_diaphragm_names_the_label_its_resolver_uses(session) -> None:
+    """A rigid diaphragm resolves a name through the shared label resolver,
+    which takes a g.labels label before a physical group of the same name:
+    its slave nodes lie on the label's face, and so does the census."""
+    soil, _ = _two_boxes(session)
+    top, bottom = _face(soil, 2, 1.0), _face(soil, 2, 0.0)
+    session.physical.add(2, [top], name="slab")
+    session.labels.add(2, [bottom], name="slab")
+    session.constraints.rigid_diaphragm("slab", "slab", master_point=(0.5, 0.5, 0.0),
+                                        name="D")
+    fem = session.mesh.queries.get_fem_data()
+    (rec,) = [c for c in fem.nodes.constraints if c.name == "D"]
+    z = {float(fem.nodes.coords[list(fem.nodes.ids).index(n)][2]) for n in rec.slave_nodes}
+    assert z == {0.0}  # the records sit on the label's face, the bottom
+    decl = census(session, fem).declarations[_key("rigid_diaphragm", "D")]
+    assert decl.entities == {("master", 2, bottom), ("slave", 2, bottom)}
+
+
+@pytest.mark.parametrize("verb", ["node_to_surface", "node_to_surface_spring"])
+def test_a_node_to_surface_names_its_point_and_its_faces(session, verb) -> None:
+    """The def holds the master point's tag and the slave faces' tags as
+    text; the census reads them as tags, not as labels."""
+    cap = session.model.geometry.add_box(1, 0, 0, 1, 1, 1)
+    pt = gmsh.model.occ.addPoint(3.0, 0.5, 0.5)
+    session.model.sync()
+    session.mesh.structured.set_transfinite([(3, cap)], n=3)
+    session.mesh.generation.generate(3)
+    end = _face(cap, 0, 2.0)
+    session.physical.add(0, [pt], name="ref")
+    session.physical.add(2, [end], name="cap_end")
+    getattr(session.constraints, verb)("ref", "cap_end", name="N")
+    fem = session.mesh.queries.get_fem_data()
+    decl = census(session, fem).declarations[_key(verb, "N")]
+    assert decl.entities == {("master", 0, pt), ("slave", 2, end)}
+    assert decl.records == 1
+
+
+def test_equal_dof_mixed_explicit_entities_win_over_the_label(session) -> None:
+    soil, cap = _two_boxes(session)
+    side, far = _face(soil, 0, 1.0), _face(cap, 0, 1.0)
+    session.physical.add(3, [soil], name="soil")
+    session.physical.add(3, [cap], name="cap")
+    session.constraints.equal_dof_mixed("soil", "cap", dof_pairs=[(1, 2)],
+                                        master_entities=[(2, side)],
+                                        slave_entities=[(2, far)], name="X")
+    decl = census(session, session.mesh.queries.get_fem_data()).declarations[
+        _key("equal_dof_mixed", "X")]
+    assert decl.entities == {("master", 2, side), ("slave", 2, far)}
+    assert decl.records == 9
+
+
+def test_a_bc_and_a_displacement_of_one_name_are_refused(session) -> None:
+    """A bc's and a displacement's SP records are told apart by name only."""
+    soil, cap = _two_boxes(session)
+    session.physical.add(2, [_face(soil, 2, 0.0)], name="base")
+    session.physical.add(2, [_face(cap, 0, 2.0)], name="cap_end")
+    session.constraints.bc("base", dofs=[1, 1, 1], name="C")
+    session.displacements.surface("cap_end", dofs=[1, 0, 0], disp_xyz=(0.01, 0.0, 0.0),
+                                  name="C")
+    with pytest.raises(AdaptRefused) as info:
+        census(session, session.mesh.queries.get_fem_data())
+    assert info.value.reason == "ambiguous-declaration"
+    assert "g.constraints.bc and a g.displacements declaration share" in str(info.value)
 
 
 def _rows(tmp_path) -> list:

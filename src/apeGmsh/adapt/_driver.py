@@ -10,11 +10,10 @@ Per iteration ``k`` the driver
    floor, and straight edges when the mesh is second order;
 4. takes the broker and, when a size field was applied and the element count
    misses ``budget`` by more than ``budget_tol``, rebuilds **once** on a fresh
-   session with ``size_field.rescaled(count)``; the rescale is reported
-   once (the field's own budget warning, the same instance with the
-   measured count appended, else :class:`AdaptBudgetWarning` on a second
-   miss), never rescaled again. Whatever else the rescale warned is passed
-   on unchanged, also when the rebuild raises;
+   session with ``size_field.rescaled(count)``, never rescaled again.
+   What the rescale warned is passed on unchanged (the same instance),
+   also when the rebuild raises, and a measured count that still misses
+   the budget is always warned as :class:`AdaptBudgetWarning`;
 5. checks INV-2 (every constraint, displacement, load and mass resolves to
    a non-empty set on the same geometric entities as at ``k - 1``, and
    every load and mass total stays within ``load_rtol`` of iteration 0's
@@ -33,7 +32,10 @@ Per iteration ``k`` the driver
 Only the size field crosses from session ``k`` to ``k + 1``: session ``k``
 ends, and gmsh is finalized with it, before session ``k + 1`` begins, so no
 gmsh option or view carries over. A gmsh held by another session would keep
-them, and is refused (``gmsh-held``) before every build. The size-field
+them, and is refused (``gmsh-held``) before every build. Besides, S2's
+``apply`` switches off the gmsh sizing options of :data:`SIZING_OPTIONS`
+process-wide; the driver snapshots them when each session opens and
+restores them before it ends. The size-field
 operations go through a hook (:class:`MeshAdaptHook`, which calls
 ``g.mesh.adapt``, ADR 0136 S2); a study or a test may pass its own.
 """
@@ -82,6 +84,15 @@ TARGET = "target"
 PREDICATE = "predicate"
 MAX_ITER = "max_iter"
 
+#: The gmsh options S2's ``g.mesh.adapt.apply`` switches off for the whole
+#: process. The driver snapshots them when a session opens, before
+#: ``build``, and restores them before that session ends.
+SIZING_OPTIONS = (
+    "Mesh.MeshSizeFromPoints",
+    "Mesh.MeshSizeFromCurvature",
+    "Mesh.MeshSizeExtendFromBoundary",
+)
+
 
 class AdaptBudgetWarning(UserWarning):
     """The element count still misses the budget after the one rescale.
@@ -91,9 +102,9 @@ class AdaptBudgetWarning(UserWarning):
     S2's class in its place. Here ``expected_count`` is the count the
     rebuild measured.
 
-    Warned only when the rescale gave no budget report of its own: a field's
-    budget report (S2's ``SizeField.rescaled``) carries the measured count
-    instead, so one rescale is reported once.
+    Warned whenever the rebuild on the rescaled field measures a count off
+    the budget by more than ``budget_tol``, whether or not the field warned:
+    S2's own warning carries the count it expects, not a measured one.
     """
 
     def __init__(self, message: str, expected_count: float, budget: int) -> None:
@@ -255,6 +266,22 @@ class _Loop:
         self.quality_floor = quality_floor
         #: Decoupled-node defs of every session so far (identity, INV-2).
         self.seen_decoupled: list[Any] = []
+        #: The open session and its sizing options as they were when it opened.
+        self._open: Optional[tuple[Any, dict[str, float]]] = None
+
+    def end(self, g: Any) -> None:
+        """End session ``g``, its :data:`SIZING_OPTIONS` restored first.
+
+        Ending a session that already ended (or never opened here) only
+        calls ``g.end()``.
+        """
+        if self._open is not None and self._open[0] is g:
+            saved = self._open[1]
+            self._open = None
+            if gmsh.isInitialized():
+                for option, value in saved.items():
+                    gmsh.option.setNumber(option, value)
+        g.end()
 
     def rebuild(self, k: int, size_field: Any) -> tuple[Any, Any]:
         """A fresh session for iteration ``k``, built, checked and extracted.
@@ -277,6 +304,8 @@ class _Loop:
         g = apeGmsh(model_name=f"{self.study}-k{k}", units=self.units, verbose=False,
                     overwrite=False, _artifacts=False)
         g.begin()
+        self._open = (g, {option: gmsh.option.getNumber(option)
+                          for option in SIZING_OPTIONS})
         try:
             self.build(g, size_field)
             # INV-1: a broker taken inside build() would make every mesh verb
@@ -295,7 +324,7 @@ class _Loop:
                 raise AdaptRefused("empty-mesh", f"iteration {k}: build(g) left no elements")
             return g, fem
         except BaseException:
-            g.end()
+            self.end(g)
             raise
 
     @staticmethod
@@ -454,7 +483,7 @@ def converge(
             if size_field is not None:
                 ratio = n / budget
                 if abs(ratio - 1.0) > budget_tol:
-                    g.end()
+                    loop.end(g)
                     said: list[warnings.WarningMessage] = []
                     try:
                         with warnings.catch_warnings(record=True) as said:
@@ -513,60 +542,39 @@ def converge(
                 g, eta, p=p, budget=budget, h_min=h_min, h_max=h_max,
                 r_min=r_min, r_max=r_max, grade=grade)
         finally:
-            g.end()
+            loop.end(g)
 
     return Study(history=tuple(history), stop_reason=reason, manifest=manifest)
 
 
-def _is_budget_report(message: Warning | str) -> bool:
-    """A field's budget report: a :class:`UserWarning` carrying S2's
-    ``expected_count`` and ``budget`` (S2's ``AdaptBudgetWarning``, or this
-    module's, which has its signature)."""
-    return (isinstance(message, UserWarning)
-            and hasattr(message, "expected_count") and hasattr(message, "budget"))
-
-
 def _pass_on(said: Sequence[warnings.WarningMessage]) -> None:
-    """Re-warn recorded warnings unchanged: the same instance and category."""
+    """Warn recorded warnings again unchanged: the same instance, so its
+    class and attributes (S2's ``expected_count`` and ``budget``) reach the
+    caller."""
     for w in said:
         warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
 
 
 def _report_rescale(said: Sequence[warnings.WarningMessage], k: int, n: int,
                     budget: int, budget_tol: float) -> None:
-    """Report the one rescale once, after its rebuild.
+    """Report the one rescale after its rebuild.
 
-    ``said`` holds what ``size_field.rescaled(count)`` warned. A budget
-    report there (:func:`_is_budget_report`; S2's ``SizeField.rescaled``
-    warns ``AdaptBudgetWarning`` when the ``[h_min, h_max]`` clip absorbs
-    the rescale) is the field's own report of this rescale: the measured
-    count is appended to the first one, and that same instance is warned
-    again, so its class and its ``expected_count`` and ``budget`` reach the
-    caller, and the miss is neither swallowed nor doubled by a second
-    warning of the driver's. Every other warning, an unrelated
-    :class:`UserWarning` included, is warned again unchanged. When the
-    field gave no budget report and the rebuild still misses, the driver
-    warns :class:`AdaptBudgetWarning`.
+    ``said`` holds what ``size_field.rescaled(count)`` warned; each is
+    warned again unchanged (:func:`_pass_on`). S2's ``AdaptBudgetWarning``
+    there says a size bound binds and carries the count S2 *expects*; S2
+    promises nothing about the count gmsh gives. The rebuild's *measured*
+    count is the guarantee: whenever it misses the budget by more than
+    ``budget_tol``, the driver warns :class:`AdaptBudgetWarning` with it,
+    whether or not the field warned.
     """
+    _pass_on(said)
     ratio = n / budget
-    missed = abs(ratio - 1.0) > budget_tol
-    outcome = (f"apeGmsh.adapt iteration {k}: the rebuild on the rescaled field "
-               f"has {n} elements against a budget of {budget} (ratio {ratio:.3f}, "
-               f"tolerance {budget_tol})"
-               + ("; it misses the budget after the one rescale and is not "
-                  "rescaled again" if missed else ", within the tolerance"))
-    reported = False
-    for w in said:
-        if not reported and _is_budget_report(w.message):
-            report = w.message
-            assert isinstance(report, UserWarning)
-            report.args = (f"{report} -- {outcome}",)
-            warnings.warn(report, stacklevel=3)
-            reported = True
-        else:
-            _pass_on([w])
-    if missed and not reported:
-        warnings.warn(AdaptBudgetWarning(outcome, n, budget), stacklevel=3)
+    if abs(ratio - 1.0) > budget_tol:
+        warnings.warn(AdaptBudgetWarning(
+            f"apeGmsh.adapt iteration {k}: the rebuild on the rescaled field "
+            f"has {n} elements against a budget of {budget} (ratio {ratio:.3f}, "
+            f"tolerance {budget_tol}); it misses the budget after the one "
+            f"rescale and is not rescaled again", n, budget), stacklevel=3)
 
 
 def _write_row(manifest: Path, rec: Iteration, archive: str, reason: str,

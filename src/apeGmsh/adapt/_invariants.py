@@ -99,9 +99,9 @@ DeclKey = tuple[str, Optional[str], Optional[str]]
 
 #: Every declaration store of a session (the keys of
 #: ``core/_declarations.py``'s ``_PROVENANCE_FAMILY``; a test holds the two
-#: equal) -> ``(composite, policy)``. ``checked``: in the census;
-#: ``counted``: the decoupled-node counts; ``refused``: INV-2 cannot check
-#: it, so a declaration there is refused; ``outside``: not an INV-2 quantity.
+#: equal, and another pins each policy) -> ``(composite, policy)``.
+#: ``checked``: in the census; ``counted``: the decoupled-node counts;
+#: ``refused``: INV-2 cannot check it, so a declaration there is refused.
 STORES: dict[str, tuple[str, str]] = {
     "constraint_defs": ("constraints", "checked"),
     "_bc_defs": ("constraints", "checked"),
