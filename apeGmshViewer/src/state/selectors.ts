@@ -14,8 +14,8 @@ import { pairSessions } from "../reader/geometry.ts";
 import { PROVENANCE_ORIGIN_FROM } from "../reader/provenance.ts";
 import { roleColouring } from "./roles.ts";
 import { solidShapeOf } from "./slice.ts";
-import { activationNotice, activationOf, type Activation } from "./activation.ts";
-import { pairingNotice, pairResults, particleNotices, type ResultsPairing } from "./results.ts";
+import { activationNotice, activationNow, resultsPairing, type Activation } from "./activation.ts";
+import { pairingNotice, particleNotices } from "./results.ts";
 // ADR 0134 D5 (owner D7 on #2992): the particles' colour scale, which panels/particleScale.ts draws.
 export { PLAY_SPEEDS, playMove, type PlayClock, type PlaySpeed } from "./playback.ts";
 export { particleScaleOf, type ParticleScale } from "./results.ts";
@@ -170,6 +170,8 @@ export {
   type BuildBeamChainPlotOptions,
 } from "./lineDiagramChainSvg.ts";
 
+// VR1-c (#3162): these live in state/activation.ts, so state/loads.ts reads the same ones; panels keep importing them from here.
+export { activationNow, inactiveElements, resultsPairing } from "./activation.ts";
 export type { Activation } from "./activation.ts";
 export { MATERIAL_TEST_ND_MODES, MATERIAL_TEST_ND_VIEWS, materialTestAxesOf, materialTestFormFor, materialTestOverridesOf, materialTestOverrideText, materialTestProtocolOf, materialTestProtocolText, materialTestStepsOf } from "./materialTestForm.ts";
 export type { ResultsPairing } from "./results.ts";
@@ -1082,17 +1084,6 @@ export function deformNotice(s: State): string | null {
 
 // -- V4b: results pairing, the time axis and stage activation ---------------------
 
-/** Whether the read results file pairs with the loaded model by content (state/results.ts). */
-export function resultsPairing(s: State): ResultsPairing {
-  const m = s.artifacts.model;
-  const ops = m?.zones["opensees"];
-  const zone = ops?.status === "ready";
-  // No decls group in a ready opensees zone reads as "absent" (h5-schema.md): the joins are not recorded.
-  const programDecl = zone ? (s.definitions?.decls ? (s.definitions.decls.programDecl ?? "absent") : "absent") : null;
-  const program = zone ? (s.definitions?.program ?? null) : null;
-  return pairResults(m?.status === "ready" ? { lineage: s.lineage, openseesVersion: zone ? ops.version : null, programDecl, program } : null, s.results);
-}
-
 /**
  * Whether the phase bar carries the results scrubber (results are on the axis).
  * Then it takes its own row under the header, and the banner moves below it
@@ -1135,59 +1126,6 @@ export function timelineOf(s: State): Timeline | null {
   };
 }
 
-let activationMemo: { key: readonly unknown[]; value: { activation: Activation; stageName: string } | null } | null = null;
-
-/** The stage activation of the results stage on screen (state/activation.ts), or null off the results phases. */
-export function activationNow(s: State): { activation: Activation; stageName: string } | null {
-  const at = s.phase.at;
-  if (at?.kind !== "results" || !s.results) return null;
-  const st = s.results.stages[at.stage];
-  if (!st) return null;
-  // A fem_hash pairing proves the mesh, not the program: joining /sequence
-  // stage names to these results would be a guess, so it is not made.
-  const p = resultsPairing(s);
-  const byFem = p.state === "paired" && p.by === "fem_hash";
-  // W4d #2843: matched by the program name; `stageName` is the label shown (a display name may differ).
-  const key = [s.sequence, s.stageElements, s.definitions, st.programName, st.name, byFem];
-  if (activationMemo && activationMemo.key.every((k, i) => k === key[i])) return activationMemo.value;
-  // An unstaged model has no activation to bind, so its pairing does not matter (#1754).
-  const own = activationOf(s.sequence, s.stageElements, s.definitions, st.programName);
-  const activation: Activation =
-    byFem && own.state !== "unstaged"
-      ? {
-          state: "unbound",
-          reason: "the results pair with this model by fem_hash only (the mesh matches; they carry no model_hash), so they are not tied to this model's /sequence program",
-        }
-      : own;
-  const value = { activation, stageName: st.name };
-  activationMemo = { key, value };
-  return value;
-}
-
-let inactiveMemo: { key: readonly unknown[]; value: { mask: Uint8Array; hidden: number; inactive: number } } | null = null;
-
-/**
- * The elements a `filtered` activation hides, as a mask over `mesh.elements`
- * (1 = not drawn); `hidden` counts the drawn elements it masks and
- * `inactive` the elements the stage does not have (a solid's interior
- * elements draw no face, so `hidden` can be the smaller). Null when the
- * phase shown has no `filtered` activation. The viewport draws through
- * renderer/visible.ts with it, the one visibility path.
- */
-export function inactiveElements(s: State): { mask: Uint8Array; hidden: number; inactive: number } | null {
-  const a = activationNow(s);
-  if (!a || a.activation.state !== "filtered" || !s.mesh) return null;
-  const key = [a.activation, s.mesh, s.decls];
-  if (inactiveMemo && inactiveMemo.key.every((k, i) => k === key[i])) return inactiveMemo.value;
-  const tags = a.activation.inactiveTags;
-  const mask = new Uint8Array(s.mesh.elements.length);
-  s.mesh.elements.forEach((p, i) => {
-    for (const m of s.decls[p]?.element?.metas ?? []) if (tags.has(m.tag)) mask[i] = 1;
-  });
-  const value = { mask, hidden: mask.reduce((n, v) => n + v, 0), inactive: tags.size };
-  inactiveMemo = { key, value };
-  return value;
-}
 
 /**
  * The jump to a recorded source. A source with no digest (a pseudo-file, or a

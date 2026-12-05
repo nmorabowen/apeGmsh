@@ -15,7 +15,7 @@ import { ARROW, ARROW_STRIDE, buildLoads3D, buildReactions3D, buildSupports3D, C
 import { deformedPositions } from "../state/deform.ts";
 import { gaussBasePositions, gaussDisplacements } from "../state/gaussPoints.ts";
 import { buildPrincipal3D, principalPointsOf, principalTensors, type PrincipalPoints } from "../state/principal.ts";
-import { principalFieldOf } from "../state/selectors.ts";
+import { principalFieldOf, resultsPairing } from "../state/selectors.ts";
 import type { State } from "../state/types.ts";
 import { buildVectors3D, vectorFieldOf } from "../state/vectors.ts";
 import type { ThemeMode } from "../theme/tokens.ts";
@@ -333,10 +333,14 @@ export class LoadsLayer extends ArrowLayer {
           ? `stage:${s.phase.at.index}`
           : s.phase.at.kind
       : "none";
+    // The overlay hides the loads of inactive elements through inactiveElements(s, true), which a
+    // fem_hash-only pairing leaves unbound: a re-read that re-pairs the same file must rebuild (#3201).
+    const pairing = resultsPairing(s);
     const nextKey = [
       s.mesh.linePositions.id,
       s.mesh.triPositions.id,
       phaseKey,
+      pairing.state === "paired" ? `paired:${pairing.by}` : pairing.state,
       s.stage ?? "",
       full ? full.key : "base",
       s.visibility.hidden.join(","),
