@@ -275,6 +275,8 @@ const no = (why: string): { why: string } => ({ why });
 /** A request object's fields, to test before trusting: every one `unknown`. */
 type Loose<T> = { [K in keyof T]?: unknown };
 const isString = (x: unknown): x is string => typeof x === "string";
+/** Every element a string. `Array.from` reads a hole as `undefined`, so a sparse array is refused (`every` skips holes). */
+const allStrings = (a: readonly unknown[]): boolean => Array.from(a).every(isString);
 const stringOrNull = (x: unknown): x is string | null => x === null || typeof x === "string";
 
 /** One path argument: `<door> needs a path; got …` otherwise. */
@@ -315,9 +317,9 @@ export const REQUEST_GUARDS = {
         typeof r.seq !== "number" ||
         (r.element !== undefined && typeof r.element !== "string") ||
         (r.lineDiagram !== undefined && typeof r.lineDiagram !== "string") ||
-        (r.tensor !== undefined && !(Array.isArray(r.tensor) && r.tensor.every(isString))) ||
+        (r.tensor !== undefined && !(Array.isArray(r.tensor) && allStrings(r.tensor))) ||
         (layers !== undefined &&
-          !(typeof layers === "object" && layers !== null && Array.isArray(layers.components) && layers.components.every(isString) && (layers.pick === "faces" || layers.pick === "all")))
+          !(typeof layers === "object" && layers !== null && Array.isArray(layers.components) && allStrings(layers.components) && (layers.pick === "faces" || layers.pick === "all")))
       ) {
         return no(`results:readStep: malformed request ${shown(req)}`);
       }
@@ -446,10 +448,13 @@ export const REQUEST_GUARDS = {
   "viewer:currentSet": { unchecked: "takes no argument" },
   "viewer:requestOpen": { check: ([path]) => onePath("requestOpen", path), refuse: (why) => ({ ok: false, reason: why }) },
   "viewer:offerOpen": {
-    check: ([path, needs]) =>
-      typeof path === "string" && Array.isArray(needs) && needs.length > 0 && needs.every(isString)
-        ? pass(path, needs as string[])
-        : no(`offerOpen needs a path and the files it needs; got ${shown(path)}, ${shown(needs)}`),
+    // `needs` is passed on as a dense copy: a hole is read as `undefined` and refused, never handed to the handler.
+    check: ([path, needs]) => {
+      const list = Array.isArray(needs) ? Array.from(needs as unknown[]) : null;
+      return typeof path === "string" && list !== null && list.length > 0 && list.every(isString)
+        ? pass(path, list)
+        : no(`offerOpen needs a path and the files it needs; got ${shown(path)}, ${shown(needs)}`);
+    },
     refuse: (why) => ({ ok: false, reason: why }),
   },
   "viewer:snapshotReply": { unchecked: "checked by its handler in main/modes/reach.ts (a follow-up moves it here)" },

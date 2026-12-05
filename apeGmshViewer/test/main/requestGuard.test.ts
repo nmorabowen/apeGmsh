@@ -136,6 +136,13 @@ test("each refusal keeps its channel's answer shape: error vs reason, slot, read
   // a need that is not a string is now refused by the guard, in the same shape (it was refused as an un-offered file)
   assert.deepEqual(resolved("viewer:offerOpen a need a number"), { ok: false, reason: `offerOpen needs a path and the files it needs; got '${P}', [ 5 ]` });
   assert.match(String(resolved("viewer:offerOpen extra args").reason), /^offerOpen opens only the files of a set main offered/);
+  // a sparse list of needs is refused by the guard: the hole never reaches the handler's samePath (review of #3227)
+  assert.deepEqual(resolved("viewer:offerOpen a sparse need"), { ok: false, reason: `offerOpen needs a path and the files it needs; got '${P}', [ <1 empty item> ]` });
+  for (const k of ["sparse tensor", "sparse layer components"]) {
+    const { error, ...rest } = resolved(`results:readStep ${k}`);
+    assert.deepEqual(rest, { ok: false, seq: -1 }, k);
+    assert.match(String(error), /^results:readStep: malformed request .*<1 empty item>/, k);
+  }
   // a scan id that is not a number cancels nothing and answers nothing, as before
   for (const k of ["string", "missing"]) assert.deepEqual(answers[`results:scanCancel ${k}`], { resolved: null }, k);
 });
@@ -178,6 +185,23 @@ test("tool:request (a tool window's): seq, an integer tile and the request are c
   // a good request reaches the handler with the checked request and no trailing argument
   assert.equal(ask(q, 1, 0, "extra"), "ran");
   assert.deepEqual(ran, [[q, 1, 0]]);
+});
+
+test("a sparse array never reaches a handler: offerOpen's needs and readStep's tensor and layer components are refused", () => {
+  const ran: unknown[][] = [];
+  const record = (_e: unknown, ...args: unknown[]) => ran.push(args);
+  const offer = guarded("viewer:offerOpen", REQUEST_GUARDS["viewer:offerOpen"], record);
+  assert.equal((offer({} as never, P, new Array(1)) as Answer).ok, false);
+  const holed: unknown[] = [P, P];
+  delete holed[0];
+  assert.equal((offer({} as never, P, holed) as Answer).ok, false);
+  const step = guarded("results:readStep", REQUEST_GUARDS["results:readStep"], record);
+  assert.equal((step({} as never, { path: P, stage: "s", step: 0, seq: 1, tensor: new Array(1) }) as Answer).ok, false);
+  assert.equal((step({} as never, { path: P, stage: "s", step: 0, seq: 1, layers: { components: new Array(2), pick: "faces" } }) as Answer).ok, false);
+  assert.equal(ran.length, 0, "the handler never runs");
+  // a dense list is handed over as a dense copy
+  offer({} as never, P, [P]);
+  assert.deepEqual(ran, [[P, [P]]]);
 });
 
 test("a handler receives exactly the checked arguments; an unchecked row hands the raw ones over", () => {

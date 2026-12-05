@@ -110,6 +110,10 @@ const requests: [string, string, unknown[]][] = [
   ["viewer:offerOpen needs a string", "viewer:offerOpen", [P, P]],
   ["viewer:offerOpen empty needs", "viewer:offerOpen", [P, []]],
   ["viewer:offerOpen a need a number", "viewer:offerOpen", [P, [5]]],
+  // a sparse list: `every` skips the hole, so a check by `every` alone would hand it to the handler
+  ["viewer:offerOpen a sparse need", "viewer:offerOpen", [P, new Array(1)]],
+  ["results:readStep sparse tensor", "results:readStep", [{ ...step, tensor: new Array(1) }]],
+  ["results:readStep sparse layer components", "results:readStep", [{ ...step, layers: { components: new Array(1), pick: "all" } }]],
   ["viewer:offerOpen extra args", "viewer:offerOpen", [P, [P], "extra"]],
 ];
 for (const [name, channel, args] of requests) await call(name, channel, ...args);
