@@ -60,6 +60,9 @@ test("TOP and BOTTOM faces snap yaw to the nearest 90-degree cardinal step", () 
 test("projectCube: back-face culling leaves 1..3 visible faces, each with 9 patches (1 face + 4 edges + 4 corners)", () => {
   // The isometric home view (the heading the viewport's default fit opens a 3-D model on) sees 3 faces (TOP, FRONT, RIGHT).
   const iso = projectCube(VIEW_HEADINGS.iso);
+  // That heading in numbers: the eye at (1, -1.3, 0.9) of the target.
+  close(VIEW_HEADINGS.iso.yaw, Math.atan2(1, 1.3), 1e-15, "iso yaw");
+  close(VIEW_HEADINGS.iso.tilt, Math.acos(0.9 / Math.sqrt(3.5)), 1e-15, "iso tilt");
   assert.equal(iso.length, 3);
   const faceIds = new Set(iso.map((f) => f.face.id));
   assert.deepEqual(faceIds, new Set(["top", "front", "right"]));
