@@ -25,13 +25,32 @@ _TET10_EDGES = {4: (0, 1), 5: (1, 2), 6: (0, 2), 7: (0, 3), 8: (2, 3), 9: (1, 3)
 _TRI6_EDGES = {3: (0, 1), 4: (1, 2), 5: (0, 2)}
 
 
+#: gmsh defaults of every option these tests set.  gmsh options are
+#: process-wide and outlive a session whenever another holder keeps gmsh
+#: initialized, so each session pins them on entry and restores the
+#: values it found on exit (no leak in, none out).
+_PINNED = {
+    "General.NumThreads": 1.0, "Mesh.RandomSeed": 1.0,
+    "Mesh.Algorithm": 6.0, "Mesh.Algorithm3D": 1.0, "Mesh.Optimize": 1.0,
+    "Mesh.MeshSizeMax": 1e22, "Mesh.MeshSizeMin": 0.0,
+    "Mesh.HighOrderOptimize": 0.0, "Mesh.SecondOrderLinear": 0.0,
+    "Mesh.SecondOrderIncomplete": 0.0, "Mesh.MeshSizeExtendFromBoundary": 1.0,
+    "Mesh.MeshSizeFromPoints": 1.0, "Mesh.MeshSizeFromCurvature": 0.0,
+}
+
+
 @contextmanager
 def _session(name: str):
     g = apeGmsh(model_name=name, verbose=False)
     g.begin()
+    found = {k: gmsh.option.getNumber(k) for k in _PINNED}
+    for k, v in _PINNED.items():
+        gmsh.option.setNumber(k, v)
     try:
         yield g
     finally:
+        for k, v in found.items():
+            gmsh.option.setNumber(k, v)
         g.end()
 
 

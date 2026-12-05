@@ -79,13 +79,32 @@ def _deterministic() -> None:
     gmsh.option.setNumber("Mesh.Algorithm3D", 1)
 
 
+#: gmsh defaults of every option these tests set.  gmsh options are
+#: process-wide and outlive a session whenever another holder keeps gmsh
+#: initialized, so each session pins them on entry and restores the
+#: values it found on exit (no leak in, none out).
+_PINNED = {
+    "General.NumThreads": 1.0, "Mesh.RandomSeed": 1.0,
+    "Mesh.Algorithm": 6.0, "Mesh.Algorithm3D": 1.0, "Mesh.Optimize": 1.0,
+    "Mesh.MeshSizeMax": 1e22, "Mesh.MeshSizeMin": 0.0,
+    "Mesh.HighOrderOptimize": 0.0, "Mesh.SecondOrderLinear": 0.0,
+    "Mesh.SecondOrderIncomplete": 0.0, "Mesh.MeshSizeExtendFromBoundary": 1.0,
+    "Mesh.MeshSizeFromPoints": 1.0, "Mesh.MeshSizeFromCurvature": 0.0,
+}
+
+
 @contextmanager
 def _session(name: str):
     g = apeGmsh(model_name=name, verbose=False)
     g.begin()
+    found = {k: gmsh.option.getNumber(k) for k in _PINNED}
+    for k, v in _PINNED.items():
+        gmsh.option.setNumber(k, v)
     try:
         yield g
     finally:
+        for k, v in found.items():
+            gmsh.option.setNumber(k, v)
         g.end()
 
 
@@ -170,14 +189,12 @@ def box_session():
     across tests would leak ``Mesh.MeshSizeMax`` (and views) into every
     later fresh session.
     """
-    g = apeGmsh(model_name="adapt_args", verbose=False)
-    g.begin()
-    _box_plate()
-    gmsh.option.setNumber("Mesh.MeshSizeMax", 0.25)
-    g.mesh.generation.generate(3)
-    fem = g.mesh.queries.get_fem_data()
-    yield g, fem
-    g.end()
+    with _session("adapt_args") as g:
+        _box_plate()
+        gmsh.option.setNumber("Mesh.MeshSizeMax", 0.25)
+        g.mesh.generation.generate(3)
+        fem = g.mesh.queries.get_fem_data()
+        yield g, fem
 
 
 def _ok_eta(fem):
@@ -598,8 +615,9 @@ class TestApply:
         for name in ("adapt_cross_a", "adapt_cross_b"):
             with _session(name) as g:
                 _box_plate()
+                before = set(gmsh.view.getTags())
                 g.mesh.adapt.apply(small_field)
-                (vtag,) = [t for t in gmsh.view.getTags()]
+                (vtag,) = set(gmsh.view.getTags()) - before
                 types, counts, data = gmsh.view.getListData(vtag)
                 datas.append((list(types), [int(c) for c in counts], data))
         assert datas[0][0] == ["SS"] and datas[0][1] == [small_field.simplices.shape[0]]
