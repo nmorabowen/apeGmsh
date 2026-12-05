@@ -11,7 +11,7 @@ import type { ElementRef } from "../chain/resolve.ts";
 import { ELEMENT_SYNTAX, INTEGRATION_SYNTAX } from "../chain/signatures.ts";
 import type { ElementMeta, Param, SectionProfile } from "../model/types.ts";
 import { triangulateSectionProfile } from "../mesh/polygon.ts";
-import { equivalentRectProfile } from "../reader/equivalentSection.ts";
+import { equivalentRectProfile } from "../mesh/equivalentSection.ts";
 import { cellPath, opsRowPath } from "./decls.ts";
 import {
   beamLocalAxes,

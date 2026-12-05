@@ -57,9 +57,10 @@
 //
 // Browser-safe: no Node import.
 
-import { PARTICLES_UNREAD } from "../state/results.ts";
+import { PARTICLES_UNREAD } from "../schema/results.ts";
+import { LINE_STATION_COMPONENTS, normalizeLineStationComponent, type LineStationComponent } from "../schema/lineStation.ts";
+import { parseDeclaredUnits, UNIT_SYSTEM_IDS } from "../schema/units.ts";
 import type { UnitSystemId } from "../state/types.ts";
-import { parseDeclaredUnits, UNIT_SYSTEM_IDS } from "../state/units.ts";
 import { LadrunoLayers } from "./ladrunoLayers.ts";
 import { layerComponentOf, parseVariantGroup, plusLayersOf, reduceLayers, variantGroupsOf } from "./layerVariants.ts";
 import { elementIndexVerdictOf, intOf, LadrunoGauss, modelGroupFor, oneValue, parseCompNames, type ElementIndexVerdict } from "./ladrunoElements.ts";
@@ -72,7 +73,9 @@ import { isH5Error, LadrunoParticles, particleEvidence, type PCtors, type PGroup
 import type { ElementIds, NodalInfo, ResultsH5, StageInfo } from "./results.ts";
 import { openH5ByRule, type H5RuleOpenable, type OpenStep } from "./h5open.ts";
 
-export { quaternionToZRec, type LocalAxesSource } from "./ladrunoLocalAxes.ts";
+export { type LocalAxesSource } from "./ladrunoLocalAxes.ts";
+// The line-station vocabulary is src/schema/lineStation.ts (VR3-e, #3190); this path keeps its names.
+export { LINE_STATION_COMPONENTS, normalizeLineStationComponent, quaternionToZRec, type LineStationComponent } from "../schema/lineStation.ts";
 
 /** `INFO@GENERATOR` of every file this reader opens (schema §2, "reader branch key"). */
 export const LADRUNO_GENERATOR = "Ladruno";
@@ -240,24 +243,6 @@ export interface LadrunoIndex {
   partition: { id: number; count: number; runId: string | null; runIdScope: string | null } | null;
   warnings: string[];
 }
-
-/** Canonical line-station components (force resultants and generalized section deformations). */
-export const LINE_STATION_COMPONENTS = [
-  "N",
-  "Vy",
-  "Vz",
-  "T",
-  "My",
-  "Mz",
-  "eps",
-  "gammaY",
-  "gammaZ",
-  "theta",
-  "kappaY",
-  "kappaZ",
-] as const;
-
-export type LineStationComponent = (typeof LINE_STATION_COMPONENTS)[number];
 
 /** One stage's multi-step (or single-step) line-station slab from `.ladruno`. */
 export interface LadrunoLineStationSlab {
@@ -2493,38 +2478,6 @@ export const LOCAL_FORCE_STATION_SIGNS: Readonly<Record<string, readonly [number
   My: [-1, 1],
   Mz: [-1, 1],
 };
-
-const CANONICAL_COMPONENT_ALIASES: Readonly<Record<string, LineStationComponent>> = {
-  N: "N",
-  axial_force: "N",
-  Vy: "Vy",
-  shear_y: "Vy",
-  Vz: "Vz",
-  shear_z: "Vz",
-  T: "T",
-  torsion: "T",
-  My: "My",
-  bending_moment_y: "My",
-  Mz: "Mz",
-  bending_moment_z: "Mz",
-  eps: "eps",
-  axial_strain: "eps",
-  gammaY: "gammaY",
-  shear_strain_y: "gammaY",
-  gammaZ: "gammaZ",
-  shear_strain_z: "gammaZ",
-  theta: "theta",
-  torsional_strain: "theta",
-  kappaY: "kappaY",
-  curvature_y: "kappaY",
-  kappaZ: "kappaZ",
-  curvature_z: "kappaZ",
-};
-
-/** Normalize a short (`"Mz"`) or canonical (`"bending_moment_z"`) line-station component name. */
-export function normalizeLineStationComponent(raw: string): LineStationComponent | null {
-  return CANONICAL_COMPONENT_ALIASES[raw.trim()] ?? null;
-}
 
 /**
  * Source rank of an `ON_ELEMENTS` token:
