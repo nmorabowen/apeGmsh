@@ -282,7 +282,7 @@ async function main() {
       // ADR 0130: the spec's set has a `.user.h5` when one is beside its model; it is read before the shots, so every still states it.
       const job = await renderBridge.renderJob();
       const path = job.mode === "render" ? userPathOf(job) : null;
-      if (job.mode === "render" && path !== null) await effects.readUser({ path, model: job.model, results: job.results, known: false });
+      if (job.mode === "render" && path !== null) await effects.user.read({ path, model: job.model, results: job.results, known: false });
       // VU9a: the job's `<stem>.workspace.h5`, read (never written) before the shots, so a still shows its sets and verdicts.
       if (job.mode === "render") await effects.readWorkspace();
     }
@@ -309,7 +309,7 @@ async function main() {
   else {
     // VU9b: a capture reads the set's `.user.h5` (main reads it for capture too, and never writes it), so its stills state it.
     const user = userPathOf({ model: cfg.file, results: cfg.results ?? null });
-    if (user !== null) await effects.readUser({ path: user, model: cfg.file, results: cfg.results ?? null, known: false });
+    if (user !== null) await effects.user.read({ path: user, model: cfg.file, results: cfg.results ?? null, known: false });
     await runCapture(harness, cfg, cfg.file);
   }
 }

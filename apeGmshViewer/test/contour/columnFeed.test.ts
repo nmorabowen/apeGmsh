@@ -353,7 +353,7 @@ test("the user-file feed in the effects: a missing door is named, and a late ans
   // No `user:read` door: the read is a failed one with the reason, never a throw.
   const bareStore = new Store();
   const bare = new Effects(bareStore, new BlobStore(), bridgeWith({}));
-  await bare.readUser({ path: USER, model: null, results: null, known: true });
+  await bare.user.read({ path: USER, model: null, results: null, known: true });
   assert.deepEqual(bareStore.get().user, { status: "failed", path: USER, error: "user:read failed: this build's bridge has no readUser (main's user:read)" });
   assert.throws(() => bare.followUser(), /^Error: followUser: this build's bridge has no onOpen or onFileChanged$/);
   // Two sets in turn; the first set's file answers last.
