@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import * as h5wasm from "h5wasm/node";
 import { IDLE_CLOSE_MS, ResultsHost } from "../../src/main/results.ts";
-import { openLineage, openStageElements } from "../../src/main/zones.ts";
+import { openLineage, openStageElements } from "../../src/main/loader/zones.ts";
 import { openModel } from "../../src/reader/node.ts";
 import { partialOf, type ResultsH5 } from "../../src/reader/results.ts";
 import { MODEL, RESULTS } from "../results/staged.ts";

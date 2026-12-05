@@ -29,7 +29,7 @@ import { readCaseValues } from "../../reader/userSpectra.ts";
 import { DISPLACEMENT, readRowStage } from "../modes/readRow.ts";
 import { listDir, samePath } from "../pairing.ts";
 import { readParticleSet, ResultsHost } from "../results.ts";
-import { openCellCount, openGeometry, openLineage, openProvenance, openStageElements } from "../zones.ts";
+import { openCellCount, openGeometry, openLineage, openProvenance, openStageElements } from "./zones.ts";
 import type {
   LoaderMessage,
   LoaderOp,

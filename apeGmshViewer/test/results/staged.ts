@@ -1,14 +1,14 @@
 // The V4b staged pair (fixtures/staged_activation.h5 and .results.h5, written
 // by the repository's scripts/make_viewer_results_fixtures.py --staged) read
 // the way the app reads it: the model through reader/node.ts, its lineage and
-// /sequence element tags through main/zones.ts, the results through
+// /sequence element tags through main/loader/zones.ts, the results through
 // main/results.ts, all into one store state. Shared by the V4b tests.
 
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
 import { modelExtras } from "../../src/effects.ts";
 import { ResultsHost } from "../../src/main/results.ts";
-import { openLineage, openStageElements } from "../../src/main/zones.ts";
+import { openLineage, openStageElements } from "../../src/main/loader/zones.ts";
 import { openModel } from "../../src/reader/node.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
 import { BlobStore } from "../../src/state/blobs.ts";

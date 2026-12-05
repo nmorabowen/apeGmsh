@@ -39,6 +39,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, constants as fsConstants, fsyncSync, openSync, readdirSync, readSync, renameSync, statfsSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { inspect } from "node:util";
+import * as h5wasm from "h5wasm/node";
 import { combinationHeldRefusal } from "../combination/author.ts";
 import { appendH5, closeHandlesOn } from "../reader/h5open.ts";
 import { modelCombinationRows, readForWrite, readRevision, readUserSet, UserWriteRefused, type UserH5, type UserWriteBase } from "../reader/userFile.ts";
@@ -166,11 +167,15 @@ export interface CombinationDeps {
   step?(name: string): void;
 }
 
-/** `elsewhere` closes the loader process's handles on the file (main.ts: `Loader.release`); this process's own are closed here. */
-export function nodeCombinationDeps(h5: CombinationH5, ready: Promise<unknown>, writer: string, listDir: (dir: string) => readonly string[], elsewhere: (file: string) => Promise<number>): CombinationDeps {
+/**
+ * The deps of the app's combination door: h5wasm bound here, the writer's own module (VR3-c:
+ * main.ts imports no h5wasm). `elsewhere` closes the loader process's handles on the file
+ * (main.ts: `Loader.release`); this process's own are closed here.
+ */
+export function nodeCombinationDeps(writer: string, listDir: (dir: string) => readonly string[], elsewhere: (file: string) => Promise<number>): CombinationDeps {
   return {
-    h5,
-    ready,
+    h5: h5wasm as unknown as CombinationH5,
+    ready: h5wasm.ready,
     disk: nodeCombinationDisk,
     host: hostToken(),
     pid: process.pid,

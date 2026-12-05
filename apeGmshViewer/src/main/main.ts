@@ -62,7 +62,6 @@ import { handle, listen, push, shown, type PageFeed } from "./ipc.ts";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import * as h5wasm from "h5wasm/node";
 import type { UserColumnRead } from "../reader/userFile.ts";
 import type { CaseRead } from "../reader/userSpectra.ts";
 import { candidates, classify, FOLD_CASE, fileFromArgv, listDir, pairSet, samePath, type Kind, type OpenSet } from "./pairing.ts";
@@ -81,8 +80,7 @@ import { ToolBroker } from "./toolBroker.ts";
 import type { ToolAnswer } from "../tools/contract.ts";
 import { TOOLS } from "../tools/registry.ts";
 import { nodeDeps, registerWorkspace } from "./workspace.ts";
-import { combinationToken, nodeCombinationDeps, registerCombinations, sweepOnOpen, type CombinationH5 } from "./combinations.ts";
-import type { WorkspaceH5 } from "../reader/workspace.ts";
+import { combinationToken, nodeCombinationDeps, registerCombinations, sweepOnOpen } from "./combinations.ts";
 import { agentMode, arg, argvSkip, badArgs, file, headless, mode, out, reachMode, t0 } from "./args.ts";
 import { measureResultsMode, PARTICLE_WINDOW, particleRun, registerMeasure, registerParticleHarness } from "./modes/measure.ts";
 import { heardFromAgent, listedOffers, offersPageLoading, pageCommitted, reachWindow, registerReach, type Reach } from "./modes/reach.ts";
@@ -938,7 +936,7 @@ handle(ipcMain, "compare:userReadResult")(async (_e, r) => {
   return { slot: slotOf(u.c), read: await loader.userResult(u.user, u.c.set.model, u.c.set.results, r.name, r.component) };
 });
 
-// A /geometry sibling (./zones.ts): only the window's set's (`setFile`, VU12).
+// A /geometry sibling (./loader/zones.ts, in the loader): only the window's set's (`setFile`, VU12).
 handle(ipcMain, "geometry:open")((_e, path) => {
   const f = setFile("geometry:open", "geometry", path);
   if (!f.ok) return f;
@@ -995,7 +993,7 @@ function confined(door: string, asked: { path: string; model?: string | null; re
 // window set's `<stem>.user.h5` (`pairedUser`), never a path the page names;
 // only the human's window saves, and every agent mode's save is refused.
 // VR3-c: the `.user.h5` is read in the loader process, so a save closes the loader's handles on it too (rule 2).
-const combinationDeps = nodeCombinationDeps(h5wasm as unknown as CombinationH5, h5wasm.ready, `apeGmshViewer ${app.getVersion()}`, listDir, (f) => loader.release(f));
+const combinationDeps = nodeCombinationDeps(`apeGmshViewer ${app.getVersion()}`, listDir, (f) => loader.release(f));
 registerCombinations(ipcMain, {
   target: () => {
     const p = pairedUser();
@@ -1060,7 +1058,7 @@ handle(ipcMain, "user:readResult")(async (_e, r): Promise<UserColumnRead> => {
 registerWorkspace(ipcMain, {
   set: windowSet,
   cannotWrite: () => (mode === "view" ? null : `--mode=${mode} never writes the workspace: only the human's window saves (ADR 0128 INV-1, ADR 0132)`),
-  deps: nodeDeps(h5wasm as unknown as WorkspaceH5, h5wasm.ready, `apeGmshViewer ${app.getVersion()}`),
+  deps: nodeDeps(`apeGmshViewer ${app.getVersion()}`),
 });
 
 for (const verb of ["subscribe", "unsubscribe"] as const) {
@@ -1166,7 +1164,7 @@ app.whenReady().then(() => {
   }
   if (badArgs !== null || reachMode || outBusy || (mode === "render" && !renderJob)) return;
   if (agentMode) mkdirSync(resolve(out!), { recursive: true });
-  // The loader starts with the window, so the first open does not wait for a process and h5wasm to start (#3058).
+  // The loader starts with the window, so the first open does not wait for a process and its HDF5 library to start (#3058).
   loader.warm();
   const w = new BrowserWindow({
     // ADR 0128 D9: a render window's page is the spec's size (at device scale 1, above).

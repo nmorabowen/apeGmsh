@@ -23,13 +23,12 @@ const PANEL_ALLOW = ["^src/state/(store|selectors|types)\\.ts$", "^src/ui/"];
 // are empty: neither side imports a value from the other.
 const READER_TO_STATE = {};
 const STATE_TO_READER = {};
-// Files in src/main/ outside loader/ that name h5wasm. combinations.ts and
-// workspace.ts reach it through reader/h5open.ts and reader/workspace.ts; their
-// writes stay allowed (ADR 0137 D2, plan D2: reads only). VR3-c (#3188) moved
-// every read out: main.ts still imports h5wasm only to hand it to those two
-// writers' deps (rule `main-reads-in-loader` holds it to that), and zones.ts is
-// the loader's zone reader, which main imports types of only.
-const H5_IN_MAIN = ["src/main/main.ts", "src/main/combinations.ts", "src/main/workspace.ts", "src/main/zones.ts"];
+// Files in src/main/ outside loader/ that import h5wasm: the two writers, which
+// bind it in their own deps (`nodeCombinationDeps`, `nodeDeps`). Their writes
+// stay in main (ADR 0137 D2, plan D2: reads only). VR3-c (#3188) moved every
+// read into the loader process: the `.user.h5`, /meta/lineage and measure reads
+// are loader ops, and the zone readers are src/main/loader/zones.ts.
+const H5_IN_MAIN = ["src/main/combinations.ts", "src/main/workspace.ts"];
 // Reader modules a panel reaches transitively today (every panel, through
 // state/store -> reduce and state/selectors). VR3-f (#3191) dropped geometry
 // and provenance, which a panel reached only through selectors.ts.
@@ -70,7 +69,7 @@ module.exports = {
     {
       name: "h5-off-main",
       severity: "error",
-      comment: "VR0 A5 / ADR 0137 D2: h5wasm is imported in src/main/ only by the loader process and the 4 files pinned today",
+      comment: "VR0 A5 / ADR 0137 D2: h5wasm is imported in src/main/ only by the loader process and the 2 writers pinned (VR3-c)",
       from: { path: "^src/main/", pathNot: ["^src/main/loader/", ...H5_IN_MAIN.map(exact)] },
       to: { path: "^h5wasm(/|$)" },
     },
@@ -112,9 +111,9 @@ module.exports = {
     {
       name: "main-reads-in-loader",
       severity: "error",
-      comment: "VR3-c (#3188): main.ts and the modes read no HDF5 file themselves (.user.h5, /meta/lineage, the measure reads are loader ops); they import types only from the readers and from zones.ts (reader/node.ts is model-read-in-loader's)",
+      comment: "VR3-c (#3188): main.ts and the modes read no HDF5 file themselves (.user.h5, /meta/lineage, the measure reads are loader ops); they import types only from the readers and from loader/zones.ts (reader/node.ts is model-read-in-loader's)",
       from: { path: "^src/main/(main\.ts$|modes/)" },
-      to: { path: "^src/(reader/(userFile|userSpectra|h5open|results|ladruno)|main/zones)\.ts$", dependencyTypesNot: ["type-only"] },
+      to: { path: "^src/(reader/(userFile|userSpectra|h5open|results|ladruno)|main/loader/zones)\.ts$", dependencyTypesNot: ["type-only"] },
     },
     {
       name: "tool-isolation",

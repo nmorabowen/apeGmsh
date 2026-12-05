@@ -25,7 +25,7 @@ import { combinationToken, nodeCombinationDeps, saveCombination, type Combinatio
 import { Loader, type LoaderChild } from "../../src/main/loader/client.ts";
 import type { LoaderMessage } from "../../src/main/loader/protocol.ts";
 import { listDir } from "../../src/main/pairing.ts";
-import { openLineage } from "../../src/main/zones.ts";
+import { openLineage } from "../../src/main/loader/zones.ts";
 import { readRevision, readUserResultColumn, readUserSet, type UserH5 } from "../../src/reader/userFile.ts";
 import { tree, writeTree } from "../zones/tree.ts";
 
@@ -91,7 +91,7 @@ test("a combination save releases the loader's handle on the .user.h5, lands, an
   const f = folder();
   const { loader } = loaderOf(HOLDING, [`--hold=${f.file}`]);
   const before = seen(await loader.userSet(f.file, f.model, null));
-  const deps = nodeCombinationDeps(H5, h5wasm.ready, "apeGmshViewer test", listDir, (p) => loader.release(p));
+  const deps = nodeCombinationDeps("apeGmshViewer test", listDir, (p) => loader.release(p));
   const r = await saveCombination(deps, f.target, addEdit(f.file, "saved over a held handle"));
   assert.ok(r.ok, `the save must land: ${JSON.stringify(r)}`);
   const now = seen(await loader.userSet(f.file, f.model, null));
@@ -104,10 +104,10 @@ test("Windows: a save whose release does not reach the loader is refused held wh
   const f = folder();
   const { loader } = loaderOf(HOLDING, [`--hold=${f.file}`]);
   seen(await loader.userSet(f.file, f.model, null));
-  const here = nodeCombinationDeps(H5, h5wasm.ready, "apeGmshViewer test", listDir, async () => 0);
+  const here = nodeCombinationDeps("apeGmshViewer test", listDir, async () => 0);
   const r = await saveCombination(here, f.target, addEdit(f.file, "never lands"));
   assert.ok(!r.ok && r.reason === "held", JSON.stringify(r));
-  const deps = nodeCombinationDeps(H5, h5wasm.ready, "apeGmshViewer test", listDir, (p) => loader.release(p));
+  const deps = nodeCombinationDeps("apeGmshViewer test", listDir, (p) => loader.release(p));
   const again = await saveCombination(deps, f.target, addEdit(f.file, "lands"));
   assert.ok(again.ok, JSON.stringify(again));
 });
@@ -116,7 +116,7 @@ test("a read through the loader racing saves sees the old or the new revision, n
   const f = folder();
   const { loader } = loaderOf(PROCESS);
   const start = seen(await loader.userSet(f.file, f.model, null)).revision;
-  const deps = nodeCombinationDeps(H5, h5wasm.ready, "apeGmshViewer test", listDir, (p) => loader.release(p));
+  const deps = nodeCombinationDeps("apeGmshViewer test", listDir, (p) => loader.release(p));
   const reads: Promise<Awaited<ReturnType<Loader["userSet"]>>>[] = [];
   for (let i = 0; i < 4; i++) {
     reads.push(loader.userSet(f.file, f.model, null));
