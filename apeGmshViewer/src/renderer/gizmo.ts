@@ -87,8 +87,6 @@ const unit = (a: readonly number[]): Vec3 => {
 
 /** The tip of the arrow (the rotate handle's centre). */
 export const tipPoint = (g: GizmoGeometry): Vec3 => along(g.centre, g.direction, g.arrowLen);
-/** Where the shaft ends and the cone begins. */
-export const shaftEnd = (g: GizmoGeometry): Vec3 => along(g.centre, g.direction, g.arrowLen - g.tipLen);
 
 /** The gizmo of `plane` against the reference box (the one the offset slider maps). */
 export function gizmoGeometry(plane: ClipPlane, box: Box): GizmoGeometry {

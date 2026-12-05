@@ -16,29 +16,24 @@ const PANEL_ALLOW = ["^src/state/(store|selectors|types)\\.ts$", "^src/ui/"];
 // Each allow-list is pinned at the edges that exist today (value imports only;
 // `import type` is exempt). An allow-list may shrink; growing one is a
 // maintainer gate (PROGRAM.md section 4).
-const READER_TO_STATE = {
-  "src/reader/ladruno.ts": ["src/state/results.ts", "src/state/units.ts"],
-  "src/reader/results.ts": ["src/state/results.ts", "src/state/types.ts", "src/state/units.ts"],
-  "src/reader/read.ts": ["src/state/results.ts"],
-  "src/reader/ladrunoParticles.ts": ["src/state/units.ts"],
-};
-const STATE_TO_READER = {
-  "src/state/lineDiagram.ts": ["src/reader/ladruno.ts"],
-  "src/state/decls.ts": ["src/reader/read.ts"],
-  "src/state/selectors.ts": ["src/reader/geometry.ts", "src/reader/provenance.ts", "src/reader/userRules.ts"],
-  "src/state/load.ts": ["src/reader/provenance.ts"],
-  "src/state/frameExtrusion.ts": ["src/reader/equivalentSection.ts"],
-};
+// VR3-e (#3190): the shared vocabulary moved to src/schema/ and the section-profile
+// geometry to src/mesh/, which both sides import. VR3-f (#3191) moved the values
+// selectors.ts took from the reader (the combination vocabulary, the geometry
+// pairing rule, the provenance origin floor) to src/schema/ too, so both maps
+// are empty: neither side imports a value from the other.
+const READER_TO_STATE = {};
+const STATE_TO_READER = {};
 // Files in src/main/ outside loader/ that name h5wasm. combinations.ts and
 // workspace.ts reach it through reader/h5open.ts and reader/workspace.ts; their
 // writes stay allowed (ADR 0137 D2), the reads leave in VR3-c.
 const H5_IN_MAIN = ["src/main/main.ts", "src/main/combinations.ts", "src/main/workspace.ts", "src/main/zones.ts", "src/main/modes/measure.ts"];
 // Reader modules a panel reaches transitively today (every panel, through
-// state/store -> reduce and state/selectors).
+// state/store -> reduce and state/selectors). VR3-f (#3191) dropped geometry
+// and provenance, which a panel reached only through selectors.ts.
 const PANEL_REACHES_READER = [
-  "equivalentSection", "geometry", "h5open", "ladruno", "ladrunoChecks", "ladrunoElements", "ladrunoGauss",
-  "ladrunoInfo", "ladrunoLayers", "ladrunoLocalAxes", "ladrunoNodal", "ladrunoParticles", "ladrunoParts",
-  "layerVariants", "legacySimplex", "provenance", "read", "results", "rf1", "userRules",
+  "h5open", "ladruno", "ladrunoChecks", "ladrunoElements", "ladrunoGauss",
+  "ladrunoHinges", "ladrunoInfo", "ladrunoLayers", "ladrunoLineStations", "ladrunoLocalAxes", "ladrunoNodal", "ladrunoParticles", "ladrunoParts", "ladrunoProvenance", "ladrunoTypes",
+  "layerVariants", "legacySimplex", "read", "results", "rf1", "userRules",
 ].map((m) => `^src/reader/${m}\.ts$`);
 
 const exact = (f) => `^${f.replace(/[.]/g, "\.")}$`;
@@ -67,8 +62,8 @@ function edgeRatchet(name, comment, fromDir, toDir, edges) {
 /** @type {import('dependency-cruiser').IConfiguration} */
 module.exports = {
   forbidden: [
-    ...edgeRatchet("no-reader-to-state", "VR0 A2: reader/ reaches state/ only through the 7 value edges pinned today", "^src/reader/", "^src/state/", READER_TO_STATE),
-    ...edgeRatchet("no-state-to-reader", "VR0 A3: state/ reaches reader/ only through the 7 value edges pinned today", "^src/state/", "^src/reader/", STATE_TO_READER),
+    ...edgeRatchet("no-reader-to-state", "VR0 A2 / VR3-e: reader/ imports no value from state/; the shared vocabulary is src/schema/", "^src/reader/", "^src/state/", READER_TO_STATE),
+    ...edgeRatchet("no-state-to-reader", "VR0 A3 / VR3-e / VR3-f: state/ imports no value from reader/; the shared vocabulary is src/schema/", "^src/state/", "^src/reader/", STATE_TO_READER),
     {
       name: "h5-off-main",
       severity: "error",

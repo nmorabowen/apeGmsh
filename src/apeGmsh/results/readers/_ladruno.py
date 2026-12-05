@@ -1572,13 +1572,23 @@ class LadrunoReader:
         optional ``STEP[T]`` and ``TIME[T]`` (the fork writes 4-wide
         quaternions), fork schema §7.0, not §5's ``DATA/STEP_<k>``; the
         viewer's ``reader/ladrunoLocalAxes.ts`` reads it.
+
+        An explicit list translates like every element read (#2933): an
+        id that names two elements of the model archive is refused, and
+        only the requested elements' frames are relabelled, so two frames
+        never fold into one id.
         """
         from .._slabs import LocalAxes
 
-        _, index_to_fem = self._element_read_translation(None)
+        if element_ids is not None:
+            # A copy: the returned ids must not alias the caller's array.
+            element_ids = np.asarray(element_ids, dtype=np.int64).flatten()
+        bucket, index_to_fem = self._element_read_translation(element_ids)
         raw = self._raw_local_axes(stage_id)
         if raw:
             raw_ids = np.fromiter(raw.keys(), dtype=np.int64, count=len(raw))
+            if bucket is not None:
+                raw_ids = raw_ids[np.isin(raw_ids, bucket)]
             fem_ids = index_to_fem(raw_ids)
             id_to_quat = {
                 int(fid): raw[int(oid)]
@@ -1589,7 +1599,7 @@ class LadrunoReader:
         if element_ids is None:
             out_ids = np.array(sorted(id_to_quat), dtype=np.int64)
         else:
-            out_ids = np.asarray(element_ids, dtype=np.int64).flatten()
+            out_ids = element_ids
         quats = np.tile(
             np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64),
             (out_ids.size, 1),

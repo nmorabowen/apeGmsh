@@ -18,7 +18,6 @@ import type { LayerGroup } from "./types.ts";
 
 /** Which faces the ticks are drawn on. */
 export type ShellFace = "both" | "plus" | "minus";
-export const SHELL_FACES: readonly ShellFace[] = ["both", "plus", "minus"];
 
 /** sRGB 0..1: the face toward the positive axis and the other (theme/tokens.ts `CRACK_FACE`, CRACK_PLOTS_SPEC.md §3.4). */
 export const FACE_RGB = { plus: hexToRgb(CRACK_FACE.plus), minus: hexToRgb(CRACK_FACE.minus) } as const;

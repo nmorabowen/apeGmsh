@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as THREE from "three";
-import { bindingFor, buttonOf, isSelectAdd, keyAction, POINTER_BINDINGS, selectionUndoKey, WHEEL_ACTION, type Button } from "../src/renderer/bindings.ts";
+import { bindingFor, buttonOf, isSelectAdd, keyAction, POINTER_BINDINGS, selectionUndoKey, type Button } from "../src/renderer/bindings.ts";
 import {
   clampZoom, headingOf, Navigator, nearestHit, orbitAbout, orientationOf, panBy, pivotFor, snapAbout,
   syncOrthoFrustum, zoomToward, ZOOM_MAX, ZOOM_MIN, type Heading, type ListenTarget, type NavHost, type ViewCamera,
@@ -68,7 +68,6 @@ test("CAD convention: left selects and drags a box, never orbits; right orbits; 
   assert.equal(bindingFor("right", false).drag, "orbit");
   assert.equal(bindingFor("right", true).drag, "pan");
   assert.equal(POINTER_BINDINGS.filter((b) => b.drag === "orbit").length, 1, "one way to orbit");
-  assert.equal(WHEEL_ACTION, "zoom-to-cursor");
 });
 
 test("DOM buttons map to the table; back/forward are unbound; F fits, Escape clears selection, E toggles edges", () => {
