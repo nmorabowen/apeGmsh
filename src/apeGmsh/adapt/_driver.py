@@ -12,8 +12,10 @@ Per iteration ``k`` the driver
    misses ``budget`` by more than ``budget_tol``, rebuilds **once** on a fresh
    session with ``size_field.rescaled(count)``; a second miss is reported
    (:class:`AdaptBudgetWarning`), never rescaled again;
-5. compares the INV-2 census with iteration ``k - 1`` and writes the model
-   archive ``<study>-k<k>.h5``;
+5. checks INV-2 (every interface, tie and load resolves to a non-empty set
+   on the same geometric entities as at ``k - 1``, and every load total
+   stays within ``load_rtol`` of iteration 0's) and writes the model archive
+   ``<study>-k<k>.h5``;
 6. calls ``run(fem, k)``. A :class:`RunFailed` product is recorded and leads
    to one more iteration on the same size field; an exception propagates;
 7. calls ``estimate(product, fem, k)`` and checks ``eta`` (length, finite,
@@ -281,6 +283,7 @@ def converge(
     r_max: float,
     p: float,
     grade: float,
+    load_rtol: float,
     target: Optional[float] = None,
     stop: Optional[Callable[[Sequence[Iteration]], bool]] = None,
     budget_tol: float = 0.2,
@@ -313,6 +316,20 @@ def converge(
         The iteration limit (``>= 1``), required.
     budget, h_min, h_max, r_min, r_max, p, grade
         Passed to ``size_field`` (INV-5, R6). ``r_max = 1`` refines only.
+    load_rtol
+        INV-2's bound on how far a load's total force (and moment) may move
+        from iteration 0's, relative to its magnitude; required, in ``(0, 1)``.
+        It is a **discretisation bound**, not a coincidence tolerance: a
+        load on a straight or flat boundary, or a body load on a volume the
+        mesh fills exactly, keeps its total to round-off at any mesh, while a
+        load on a curved boundary changes it with the chord error, which
+        shrinks as the mesh refines. Set it to the change you accept between
+        the coarsest and the finest mesh. A point load spread over every node
+        of a curve or a surface grows with the node count, and fails INV-2 by
+        design. Every interface, tie and load must also resolve, on every
+        iteration, to a non-empty set on the same geometric entities as the
+        previous one (:class:`~apeGmsh.adapt.InvariantBroken`); its pair or
+        record count may change.
     target, stop
         ``stop(history) -> bool`` ends the loop (R3). Without ``stop`` the
         loop ends when the global estimate reaches ``target``. One of the two
@@ -344,6 +361,8 @@ def converge(
                             f"h=[{h_min}, {h_max}], r=[{r_min}, {r_max}], grade={grade}")
     if not 0 < _positive("budget_tol", budget_tol) < 1:
         raise AdaptRefused("bad-argument", f"budget_tol={budget_tol!r} must lie in (0, 1)")
+    if not 0 < _positive("load_rtol", load_rtol) < 1:
+        raise AdaptRefused("bad-argument", f"load_rtol={load_rtol!r} must lie in (0, 1)")
     if stop is None and target is None:
         raise AdaptRefused("no-stop", "give stop=<predicate> or target=<global error>")
     if target is not None:
@@ -375,6 +394,7 @@ def converge(
     history: list[Iteration] = []
     size_field: Any = None
     previous: Optional[DeclarationCensus] = None
+    first: Optional[DeclarationCensus] = None
     reason = MAX_ITER
 
     for k in range(max_iter):
@@ -398,8 +418,8 @@ def converge(
                             f"tolerance {budget_tol}); not rescaled again"), stacklevel=2)
 
             current = census(g, fem)
-            if previous is not None:
-                compare(previous, current, k)
+            compare(previous, current, k, load_rtol=load_rtol, base=first)
+            first = current if first is None else first
             previous = current
 
             archive = f"{study}-k{k}.h5"

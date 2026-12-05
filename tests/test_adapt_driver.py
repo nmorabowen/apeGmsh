@@ -106,7 +106,7 @@ def ones(product: Any, fem: Any, k: int) -> np.ndarray:
 def kwargs(tmp_path, hook, **over: Any) -> dict:
     base = dict(study="box", folder=tmp_path, max_iter=3, budget=27,
                 h_min=0.01, h_max=1.0, r_min=0.25, r_max=1.0, p=1.0, grade=1.5,
-                target=0.0, size_field_hook=hook)
+                load_rtol=1e-6, target=0.0, size_field_hook=hook)
     base.update(over)
     return base
 
@@ -414,6 +414,10 @@ def test_an_empty_mesh_is_refused(tmp_path) -> None:
     ({"grade": 0.5}, "bad-argument"),
     ({"p": 0.0}, "bad-argument"),
     ({"budget_tol": 1.0}, "bad-argument"),
+    ({"load_rtol": 0.0}, "bad-argument"),
+    ({"load_rtol": 1.0}, "bad-argument"),
+    ({"load_rtol": float("nan")}, "bad-argument"),
+    ({"load_rtol": True}, "bad-argument"),
     ({"target": None}, "no-stop"),
     ({"target": float("nan")}, "bad-argument"),
     ({"study": ""}, "bad-study"),

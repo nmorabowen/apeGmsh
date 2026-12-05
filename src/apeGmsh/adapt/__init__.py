@@ -24,12 +24,13 @@ from ._driver import (
     converge,
 )
 from ._estimators import indicator, zz
-from ._invariants import DeclarationCensus, InvariantBroken
+from ._invariants import Declaration, DeclarationCensus, InvariantBroken
 
 __all__ = [
     "AdaptBudgetWarning",
     "AdaptError",
     "AdaptRefused",
+    "Declaration",
     "DeclarationCensus",
     "InvariantBroken",
     "Iteration",
