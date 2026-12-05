@@ -28,11 +28,12 @@ const STATE_TO_READER = {};
 // writes stay allowed (ADR 0137 D2), the reads leave in VR3-c.
 const H5_IN_MAIN = ["src/main/main.ts", "src/main/combinations.ts", "src/main/workspace.ts", "src/main/zones.ts", "src/main/modes/measure.ts"];
 // Reader modules a panel reaches transitively today (every panel, through
-// state/store -> reduce and state/selectors).
+// state/store -> reduce and state/selectors). VR3-f (#3191) dropped geometry
+// and provenance, which a panel reached only through selectors.ts.
 const PANEL_REACHES_READER = [
-  "geometry", "h5open", "ladruno", "ladrunoChecks", "ladrunoElements", "ladrunoGauss",
+  "h5open", "ladruno", "ladrunoChecks", "ladrunoElements", "ladrunoGauss",
   "ladrunoInfo", "ladrunoLayers", "ladrunoLocalAxes", "ladrunoNodal", "ladrunoParticles", "ladrunoParts",
-  "layerVariants", "legacySimplex", "provenance", "read", "results", "rf1", "userRules",
+  "layerVariants", "legacySimplex", "read", "results", "rf1", "userRules",
 ].map((m) => `^src/reader/${m}\.ts$`);
 
 const exact = (f) => `^${f.replace(/[.]/g, "\.")}$`;
