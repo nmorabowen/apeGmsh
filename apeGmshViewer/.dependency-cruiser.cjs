@@ -111,9 +111,10 @@ module.exports = {
     {
       name: "main-reads-in-loader",
       severity: "error",
-      comment: "VR3-c (#3188): main.ts and the modes read no HDF5 file themselves (.user.h5, /meta/lineage, the measure reads are loader ops); they import types only from the readers and from loader/zones.ts (reader/node.ts is model-read-in-loader's)",
+      comment:
+        "VR3-c (#3188): main.ts and the modes read no HDF5 file themselves (.user.h5, /meta/lineage, the measure reads are loader ops); they import types only from src/reader/ and from loader/zones.ts. Exempt: reader/variants.ts (a JSON manifest, no HDF5) and reader/node.ts (model-read-in-loader's). Module-granular: a value of a main/ module that wraps a reader (main/results.ts ResultsHost, beside the compareStagesOf main.ts imports) is not seen here",
       from: { path: "^src/main/(main\.ts$|modes/)" },
-      to: { path: "^src/(reader/(userFile|userSpectra|h5open|results|ladruno)|main/loader/zones)\.ts$", dependencyTypesNot: ["type-only"] },
+      to: { path: "^src/(reader/|main/loader/zones\.ts$)", pathNot: ["^src/reader/variants\.ts$", "^src/reader/node\.ts$"], dependencyTypesNot: ["type-only"] },
     },
     {
       name: "tool-isolation",

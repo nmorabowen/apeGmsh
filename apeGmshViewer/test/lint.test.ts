@@ -221,16 +221,20 @@ test("dependency-cruiser fails when main.ts or a mode imports a reader the loade
     { "src/main/modes/planted.ts": 'import { openLineage } from "../loader/zones.ts";\nimport type { UserRead } from "../../reader/userFile.ts";\nexport const x = [openLineage, null as unknown as UserRead];\n' },
     {
       "src/main/main.ts":
-        '\nimport { readUserSet as plantedUserSet } from "../reader/userFile.ts";\nimport { readCaseValues as plantedCase } from "../reader/userSpectra.ts";\nimport { closeHandlesOn as plantedClose } from "../reader/h5open.ts";\nexport const plantedReads = [plantedUserSet, plantedCase, plantedClose];\n',
+        '\nimport { readUserSet as plantedUserSet } from "../reader/userFile.ts";\nimport { readCaseValues as plantedCase } from "../reader/userSpectra.ts";\nimport { closeHandlesOn as plantedClose } from "../reader/h5open.ts";\n' +
+        'import { readGeometry as plantedGeometry } from "../reader/geometry.ts";\nimport { readWorkspaceFile as plantedWorkspace } from "../reader/workspace.ts";\n' +
+        "export const plantedReads = [plantedUserSet, plantedCase, plantedClose, plantedGeometry, plantedWorkspace];\n",
     },
   );
   const r = cruise(dir);
   assert.notEqual(r.status, 0);
-  for (const target of ["reader/userFile", "reader/userSpectra", "reader/h5open"]) assert.match(r.out, new RegExp(`main-reads-in-loader: src/main/main\\.ts → src/${target}\\.ts`), target);
+  // Review finding 4: any reader module, not a list of them (geometry, workspace were missed).
+  for (const target of ["reader/userFile", "reader/userSpectra", "reader/h5open", "reader/geometry", "reader/workspace"]) assert.match(r.out, new RegExp(`main-reads-in-loader: src/main/main\\.ts → src/${target}\\.ts`), target);
+  assert.doesNotMatch(r.out, /main-reads-in-loader: src\/main\/main\.ts → src\/reader\/variants\.ts/, "variants.ts reads a JSON manifest, no HDF5");
   assert.match(r.out, /main-reads-in-loader: src\/main\/modes\/planted\.ts → src\/main\/loader\/zones\.ts/);
   assert.doesNotMatch(r.out, /main-reads-in-loader: src\/main\/modes\/planted\.ts → src\/reader\/userFile\.ts/, "import type is exempt");
   assert.doesNotMatch(r.out, /main-reads-in-loader: src\/main\/(combinations|loader\/)/, "the writer and the loader read");
-  assert.equal(r.out.match(/error main-reads-in-loader:/g)?.length, 4);
+  assert.equal(r.out.match(/error main-reads-in-loader:/g)?.length, 6);
 });
 
 test("dependency-cruiser fails when a panel newly reaches a reader module transitively (VR0 A5)", () => {
