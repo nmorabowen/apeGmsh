@@ -7,7 +7,6 @@
     "src/state/selectors.ts": 2294,
     "src/effects.ts": 2118,
     "src/renderer/viewport.ts": 2183,
-    "src/state/lineDiagram.ts": 2104,
-    "src/state/spotlight.ts": 2083
+    "src/state/lineDiagram.ts": 2104
   }
 }
