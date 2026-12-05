@@ -10,13 +10,13 @@
 
 import { ELEMENT_SYNTAX } from "../chain/signatures.ts";
 import type { Param } from "../model/types.ts";
+import type { LadrunoLineStationStep } from "../reader/ladruno.ts";
 import {
   LINE_STATION_COMPONENTS,
   normalizeLineStationComponent,
   quaternionToZRec,
-  type LadrunoLineStationStep,
   type LineStationComponent,
-} from "../reader/ladruno.ts";
+} from "../schema/lineStation.ts";
 import { DARK, hexToRgb, themeTokens, type ThemeMode } from "../theme/tokens.ts";
 import { CMAP_NAMES, climOf, rampT, sampleCmap, type Clim } from "./contour.ts";
 import {
