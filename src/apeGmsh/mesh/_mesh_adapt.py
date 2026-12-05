@@ -39,8 +39,8 @@ Element sizes go to the vertices as a volume-weighted mean, then are
 graded so that neighbouring vertex sizes differ by at most a factor
 ``grade`` (a Lipschitz bound in ``log h``, verified after grading).
 ``η_target`` is chosen so that the predicted count of the new mesh,
-``f · Σ_s V_s · mean_v(h_v^-d) / c_d`` over the source simplices,
-equals ``budget`` (``c_3 = 1/(6√2)``, ``c_2 = √3/4``).
+``f · Σ_e V_e / (c_d h_new,e^d)`` over the source elements, equals
+``budget`` (``c_3 = 1/(6√2)``, ``c_2 = √3/4``).
 """
 from __future__ import annotations
 
@@ -213,10 +213,22 @@ class SizeField:
         (a uniform factor and a clip both keep the grading) and
         ``predicted_count`` is recomputed from the rescaled element sizes.
 
+        ``predicted_count`` stays in this field's ``f``: without a clip it
+        is ``predicted_count · budget / count``.
+
         Parameters
         ----------
         count : int
             The element count the field actually produced.
+
+        Warns
+        -----
+        AdaptBudgetWarning
+            When the ``[h_min, h_max]`` clip absorbs part of the rescale, so
+            the new field cannot reach ``budget``.  The expected count,
+            ``count · predicted_count(rescaled) / predicted_count``, is
+            named: with ``h_max`` saturated a coarsening rescale moves
+            little, and the miss is reported instead of made silently.
         """
         if isinstance(count, bool) or not isinstance(count, (int, np.integer)):
             raise TypeError(
@@ -230,6 +242,22 @@ class SizeField:
         elem = np.clip(self.element_sizes * factor, self.h_min, self.h_max)
         measures = _simplex_measures(self.points, self.simplices, self.dim)
         pred = _element_count(measures, elem, self.dim, self.f)
+        # The count this field measured, carried through the rescale:
+        # without a clip it is exactly ``budget``.
+        expected = float(count) * pred / self.predicted_count
+        if abs(expected - self.budget) > _BUDGET_RTOL * self.budget:
+            bound, value, side = (
+                ("h_max", self.h_max, "coarsen") if expected > self.budget
+                else ("h_min", self.h_min, "refine"))
+            warnings.warn(
+                f"SizeField.rescaled: the field produced {count} elements "
+                f"for budget {self.budget}, and the rescale by "
+                f"{factor:.4g} saturates at {bound} ({value}): it cannot "
+                f"{side} far enough. "
+                f"Expected count after the rescale: {expected:.0f} "
+                f"({expected / self.budget - 1.0:+.0%} of budget).",
+                AdaptBudgetWarning, stacklevel=2,
+            )
         return SizeField(
             dim=self.dim, points=self.points, simplices=self.simplices,
             sizes=sizes, element_sizes=elem,
@@ -534,7 +562,10 @@ class _Adapt:
             One non-negative, finite value per element of the broker, in
             broker element order (``fem.elements.ids``).  Values on
             elements below the mesh dimension (boundary lines and faces,
-            points) are checked and not used.
+            points) are checked and not used.  An element with
+            ``η_e = 0`` takes the ratio ``r_max``: its size becomes
+            ``min(r_max · h_old, h_max)`` (``r_max = 1`` keeps it, so a
+            refine-only study stays refine-only).
         p : float
             Convergence rate of the estimate in ``h`` (``η ∝ h^p``).
         budget : int
@@ -760,6 +791,18 @@ class _Adapt:
                 f"g.mesh.adapt.apply: field must be a SizeField or a view "
                 f"tag, got {type(field).__name__}."
             )
+        if self._mesh._background_field_tag in recipe._anisotropic_tags:
+            # The mirror of the refusal below: a scalar field would fold
+            # the tensor background into the Min (dropping its
+            # anisotropy), and a second tensor field would replace it.
+            raise MeshAdaptError(
+                f"g.mesh.adapt.apply: the background is already an "
+                f"anisotropic (\"TT\") field (field "
+                f"{self._mesh._background_field_tag}). Another field can "
+                f"neither join it (a Min keeps only the smallest size and "
+                f"drops the anisotropy) nor replace it; v1 applies one "
+                f"field per session after a tensor field."
+            )
         if anisotropic:
             if recipe._region_field_tags or recipe._folded_external_tags:
                 raise MeshAdaptError(
@@ -774,6 +817,9 @@ class _Adapt:
                     "BAMG 2-D algorithm; set Mesh.Algorithm = 7 "
                     "(g.mesh.generation.set_algorithm) before apply."
                 )
+        # The clamp warning is a check too: under ``-W error`` it raises,
+        # so it runs before the first write (nothing half-registered).
+        self._warn_if_clamped(field)
 
         # ── writes, with rollback ────────────────────────────────────
         snap_views = set(gmsh.view.getTags())
@@ -812,8 +858,11 @@ class _Adapt:
                 gmsh.view.remove(t)
             if snap_min is not None and snap_min_list is not None:
                 gmsh.model.mesh.field.setNumbers(snap_min, "FieldsList", snap_min_list)
-            if snap_bg is not None:
-                gmsh.model.mesh.field.setAsBackgroundMesh(snap_bg)
+            # gmsh keeps the background as a bare field id: with no prior
+            # background, clear it (-1), or a later field that reuses the
+            # removed tag would silently become the background.
+            gmsh.model.mesh.field.setAsBackgroundMesh(
+                -1 if snap_bg is None else snap_bg)
             self._mesh._background_field_tag = snap_bg
             del self._mesh._directives[snap_dirs:]
             recipe._folded_external_tags[:] = snap_folded
@@ -826,7 +875,6 @@ class _Adapt:
             'kind': 'adapt_apply', 'view_tag': view_tag, 'field_tag': ftag,
             'anisotropic': anisotropic,
         })
-        self._warn_if_clamped(field)
         self._mesh._log(
             f"adapt.apply(view={view_tag}) -> PostView field {ftag}"
             + (" (anisotropic background)" if anisotropic else " (in recipe Min)")
