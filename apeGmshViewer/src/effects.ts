@@ -8,18 +8,14 @@
 // `goToSource` to the bridge; each is feature-detected here, so this module
 // works before and after that PR.
 
-import { evaluateDraft } from "./combination/author.ts";
-import { CombinationRefused, evaluate, type CombinationTable, type Source } from "./combination/evaluate.ts";
 import type { Invoke, ParticleHarnessJob, PreloadApi } from "./main/ipc.ts";
 import type { ModelFile } from "./model/types.ts";
 import type { LadrunoHingeStep, LadrunoLineStationStep, LadrunoSpringStep } from "./reader/ladruno.ts";
 import { GEOMETRY_TARGET, NEUTRAL_TARGET, OPENSEES_TARGET, PROVENANCE_TARGET, ZONE_FLOOR } from "./reader/read.ts";
-import type { UserColumnRead } from "./reader/userFile.ts";
-import { spectrumSource, type CaseQuantityName, type CaseRead, type SpectraStaleness } from "./reader/userSpectra.ts";
 import type { BlobStore } from "./state/blobs.ts";
 import { loadGeometry } from "./state/geometry.ts";
 import { loadModel } from "./state/load.ts";
-import { columnOf, combinedColumn, finiteRange, finiteRangeOf, gaussCellValues, gaussFields, isNodeTopology, joinElements, type CombinedColumn, type ElementComponent } from "./state/contour.ts";
+import { columnOf, finiteRange, finiteRangeOf, gaussCellValues, gaussFields, isNodeTopology, joinElements, type ElementComponent } from "./state/contour.ts";
 import { derivedGroupValues, planeDigestOf, planeMapOf, type DerivedName, type PlaneRecovery, type TensorGroup } from "./state/tensor.ts";
 import { applyPlan, cellLookup, extrapolationVerdict, planFor, planRange, type ExtrapPlan } from "./state/extrapolation.ts";
 import { missingDrawnNodes, spatialNdm, vertexDisplacements, type VertexDisplacement } from "./state/deform.ts";
@@ -28,16 +24,17 @@ import type { StationPoints } from "./state/gaussPoints.ts";
 import { buildHinges3D, smartHingeSize } from "./state/hinges.ts";
 import { smartNodeSize } from "./state/nodes.ts";
 import { componentOf, particleRange, type ParticleFrame } from "./renderer/particles.ts";
+import type { CombinationFetch, UserResultFetch, VariantDoor } from "./renderer/contour.ts";
+import { UserFileFeed, userCombinationColumn, userResultColumn } from "./effects/user.ts";
 import { materialTestJobOf } from "./state/materialTest.ts";
 import { materialTestCsvName, materialTestCsvOf, materialTestPointsOf } from "./state/materialTestForm.ts";
 import type { MaterialTestRun } from "./state/types.ts";
-import { contourView, crackFieldOf, shellCrackFieldOf, deformView, draftJudgedOf, elementJoinKey, hingeHistoryWanted, lineDiagramClimOf, lineDiagramKeysOf, principalFieldOf, resultsPairing, sourceFor, spectrumCasesOf, summarizeDrawnBeams } from "./state/selectors.ts";
+import { contourView, crackFieldOf, shellCrackFieldOf, deformView, elementJoinKey, hingeHistoryWanted, lineDiagramClimOf, lineDiagramKeysOf, principalFieldOf, resultsPairing, sourceFor, summarizeDrawnBeams } from "./state/selectors.ts";
 import type { Store } from "./state/store.ts";
 import { focusOf, type Focus } from "./renderer/selection.ts";
 import { elementMaskOf, visibleMaps } from "./renderer/visible.ts";
 import { applyTheme } from "./theme/tokens.ts";
 import { membersOf, setKindOf } from "./state/workspace.ts";
-import type { CombinationDraft, CombinationEdit, CombinationSaveIn, DraftCheck } from "./state/types.ts";
 import type { ArtifactKind, BlobRef, ContourScan, ElementJoinVerdict, Lineage, LineDiagramBeamSummary, LineStationComponent, ParticleStageInfo, ResultsInfo, ResultsStage, StageElements, State, WorkspaceEdit, WorkspaceIn, WorkspacePageEdit, WorkspaceSaveIn, ZoneStatus } from "./state/types.ts";
 
 const TARGET = { neutral: NEUTRAL_TARGET, opensees: OPENSEES_TARGET, geometry: GEOMETRY_TARGET, provenance: PROVENANCE_TARGET } as const;
@@ -106,6 +103,12 @@ type DetectedDoors =
   | "materialTestCancel"
   | "materialTestSaveCsv";
 
+/** VR3-d: the doors of the user-file and variant feeds; this build's preload has them, so a feed started without one fails closed. */
+type FeedDoors = "readUser" | "variants" | "onVariants" | "variantsSwitch" | "variantsCompare" | "readCompareStep" | "compareClose" | "compareModel" | "compareUserRead" | "compareUserReadResult";
+/** The variant doors renderer/app.ts has always required (the VU19 compare doors are VariantRunner's own check). */
+const VARIANT_DOORS = ["variants", "onVariants", "variantsSwitch", "variantsCompare", "readCompareStep", "compareClose"] as const;
+type StudyFeed = Pick<PreloadApi, "variants" | "onVariants">;
+
 /**
  * `window.viewer` as effects calls it: the preload's own doors (main/ipc.ts `PreloadApi`, which
  * preload.ts `satisfies`), so a door renamed or retyped there fails the typecheck here (VR3-a).
@@ -113,97 +116,12 @@ type DetectedDoors =
  * which renderer/app.ts takes, so effects gets main's `model:open` answer itself.
  */
 export type Bridge = Pick<PreloadApi, PageDoors> &
-  Partial<Pick<PreloadApi, DetectedDoors>> & {
+  Partial<Pick<PreloadApi, DetectedDoors | FeedDoors>> & {
     openModel(...args: Invoke["model:open"]["req"]): Promise<Invoke["model:open"]["res"]>;
   };
 
-/**
- * VU9b (ADR 0130 A3; #2693): the check of a draft User Combination before it is
- * offered for save. The readers' rules judge it beside the file's rows
- * (selectors `draftJudgedOf`); then VU4's evaluator evaluates it for the first
- * nodal quantity of the `/spectra` cases it reaches, read through main's
- * `user:readCase` (combination/author.ts `evaluateDraft`). A stale `/spectra`
- * is read for the check, and the preview says so. Null when there is no draft
- * to check (no user file read). A bridge with no `readUserCase` throws.
- */
-export async function checkCombinationDraft(bridge: Pick<Bridge, "readUserCase">, s: State, draft: CombinationDraft): Promise<DraftCheck | null> {
-  const j = draftJudgedOf(s, draft);
-  if (j === null) return null;
-  if (!j.ok) return { key: j.key, status: "refused", reason: j.reason, detail: j.detail };
-  let inner: Source | null = null;
-  if (j.cases.length) {
-    if (j.quantity === null) return { key: j.key, status: "ok", preview: null, note: `not evaluated here: the /spectra cases it reaches (${j.cases.join(", ")}) hold no nodal result` };
-    if (typeof bridge.readUserCase !== "function") throw new Error("this build's bridge has no readUserCase (main's user:readCase)");
-    const reads = new Map<string, CaseRead>();
-    for (const name of j.cases) reads.set(name, await bridge.readUserCase({ path: j.path, case: name, target: "nodes", label: j.quantity.label }));
-    inner = spectrumSource(reads, j.quantity, j.staleness, true);
-  }
-  const v = evaluateDraft(j.table, j.name, inner);
-  if (v.ok === "not-here") return { key: j.key, status: "ok", preview: null, note: v.note };
-  if (!v.ok) return { key: j.key, status: "refused", reason: v.refused.reason, detail: v.refused.detail };
-  const values = v.combined.field.values;
-  let min = Infinity;
-  let max = -Infinity;
-  for (const x of values) {
-    if (!Number.isFinite(x)) continue;
-    if (x < min) min = x;
-    if (x > max) max = x;
-  }
-  const q = j.quantity!;
-  return {
-    key: j.key,
-    status: "ok",
-    preview: { label: `${q.label}/${q.component}`, nodes: v.combined.field.keys.length, range: min <= max ? { min, max } : null, signed: v.combined.signed },
-    note: j.staleness.stale ? `/spectra is stale (${j.staleness.reason || "no reason given"}): the value is shown, and the file lists the combination as stale` : null,
-  };
-}
-
-/** VU9b: carry one combination edit to main's door. A bridge with no `combinationsSave` throws: this build's preload has it. */
-export function saveCombinationEdit(bridge: Pick<Bridge, "combinationsSave">, edit: CombinationEdit): Promise<CombinationSaveIn> {
-  if (typeof bridge.combinationsSave !== "function") throw new Error("this build's bridge has no combinationsSave (main's combinations:save)");
-  return bridge.combinationsSave(edit);
-}
-
-/**
- * VU16: the column of user result `name`'s `component` in the `.user.h5` at
- * `path`, through main's `user:readResult` (which refuses a stale entry with
- * A6's reason). A bridge with no `readUserResult` throws: this build's
- * preload always has it, so its absence is a broken build, never "no result".
- */
-export function userResultColumn(bridge: Pick<Bridge, "readUserResult">, req: { path: string; name: string; component: string }): Promise<UserColumnRead> {
-  if (typeof bridge.readUserResult !== "function") throw new Error("this build's bridge has no readUserResult (main's user:readResult)");
-  return bridge.readUserResult(req);
-}
-
-/** What `userCombinationColumn` answers: the contour column, or the evaluator's refusal. */
-export type CombinationColumnRead = { ok: true; column: CombinedColumn } | { ok: false; refusal: CombinationRefused };
-
-/**
- * VU7b-1 (#2740): User Combination `name` of `table` for one nodal quantity of
- * the `/spectra` cases in the `.user.h5` at `path`, as a contour column. Every
- * case the combination reaches is read first (`readUserCase`), then VU4's
- * evaluator combines them (combination/evaluate.ts; no rule is evaluated
- * here). `staleness` is `/spectra`'s A6 verdict from `user:read`; a stale zone
- * refuses unless `allowStale`. A refusal answers `ok: false`; a bridge with no
- * `readUserCase`, or a field that is no nodal contour, throws.
- */
-export async function userCombinationColumn(
-  bridge: Pick<Bridge, "readUserCase">,
-  req: { path: string; table: CombinationTable; name: string; quantity: CaseQuantityName; staleness: SpectraStaleness; allowStale?: boolean },
-): Promise<CombinationColumnRead> {
-  if (typeof bridge.readUserCase !== "function") throw new Error("this build's bridge has no readUserCase (main's user:readCase)");
-  try {
-    const reads = new Map<string, CaseRead>();
-    for (const name of spectrumCasesOf(req.table, req.name)) {
-      reads.set(name, await bridge.readUserCase({ path: req.path, case: name, target: "nodes", label: req.quantity.label }));
-    }
-    const combined = evaluate(req.table, req.name, spectrumSource(reads, req.quantity, req.staleness, req.allowStale ?? false));
-    return { ok: true, column: combinedColumn(combined) };
-  } catch (err) {
-    if (err instanceof CombinationRefused) return { ok: false, refusal: err };
-    throw err;
-  }
-}
+// VR3-d: the `.user.h5` effects live in effects/user.ts; these names stay importable from here.
+export { checkCombinationDraft, saveCombinationEdit, userCombinationColumn, userResultColumn, type CombinationColumnRead, type UserTarget } from "./effects/user.ts";
 
 /**
  * A reader refusal, from the message the reader throws (`<zone>_schema_version
@@ -506,6 +424,7 @@ export class Effects {
     this.store = store;
     this.blobs = blobs;
     this.bridge = bridge;
+    this.user = new UserFileFeed(store, bridge);
     this.setWindowMs = opts.setWindowMs ?? 1000;
     // VU9a: the sets panel's saves reach main in every mode; main writes only from the human's window and refuses the rest.
     this.carryWorkspaceSaves();
@@ -2071,6 +1990,34 @@ export class Effects {
         void this.saveWorkspace(r.seq, r.edit, r.expect);
       }),
     );
+  }
+
+  // -- VR3-d: the renderer's feeds reach main only through these -----------------
+
+  /** VU7b-2: the fetch of renderer/contour.ts `CombinationFeed` (main's `user:readCase`, then VU4's evaluator). */
+  readonly combinationColumn: CombinationFetch = (req) => userCombinationColumn(this.bridge, req);
+  /** VU16: the fetch of renderer/contour.ts `UserResultFeed` (main's `user:readResult`). */
+  readonly userResultColumn: UserResultFetch = (req) => userResultColumn(this.bridge, req);
+  /** ADR 0130: the set's `.user.h5` (effects/user.ts): `user.read` before a render's or a capture's shots, `followUser` in view mode. */
+  readonly user: UserFileFeed;
+
+  /** VU10 (ADR 0132 D9): main's variant doors, for renderer/contour.ts `VariantRunner` and the study. A build without them fails closed, never "no study". */
+  variantDoor(): VariantDoor & StudyFeed {
+    const b = this.bridge;
+    if (!VARIANT_DOORS.every((k) => typeof b[k] === "function")) throw new Error(`apeGmshViewer: the preload has no variant doors (${VARIANT_DOORS.join(", ")})`);
+    return b as VariantDoor & StudyFeed;
+  }
+
+  /** VU10: the study main holds now, then each change; awaited before any shot compiles (a spec's `compare` names a row of it). */
+  async followStudy(): Promise<void> {
+    const door = this.variantDoor();
+    this.off.push(door.onVariants((study) => this.store.dispatch({ type: "variantsRead", study })));
+    this.store.dispatch({ type: "variantsRead", study: await door.variants() });
+  }
+
+  /** ADR 0130, view mode: effects/user.ts `UserFileFeed.follow`. Call it after `attach`, so a set's model read has started first. */
+  followUser(): void {
+    this.off.push(...this.user.follow());
   }
 
   /** Attach the window and bridge listeners; the returned function detaches them. */

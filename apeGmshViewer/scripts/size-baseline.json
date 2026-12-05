@@ -4,7 +4,7 @@
   "files": {
     "src/reader/ladruno.ts": 2147,
     "src/state/selectors.ts": 2233,
-    "src/effects.ts": 2118,
+    "src/effects.ts": 2065,
     "src/renderer/viewport.ts": 2183
   }
 }
