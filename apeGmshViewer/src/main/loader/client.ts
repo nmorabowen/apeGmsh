@@ -259,9 +259,9 @@ export class Loader {
         // Settled already: its process stopped while the read waited, so there is nothing to post it to.
         if (this.pending.get(id)?.child !== child) return;
         try {
-          if (!("call" in ask)) child.postMessage({ id, ...ask });
+          if (!("call" in ask)) child.postMessage({ ...ask, id });
           else if (host === undefined) throw new Error(`the results call ${ask.call} names no host`);
-          else child.postMessage({ id, op: "results", host, ...ask });
+          else child.postMessage({ ...ask, id, op: "results", host });
         } catch (err) {
           this.pending.delete(id);
           reject(err);
