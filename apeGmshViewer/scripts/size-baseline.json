@@ -3,7 +3,6 @@
   "limit": 2000,
   "files": {
     "src/reader/ladruno.ts": 2147,
-    "src/effects.ts": 2065,
     "src/renderer/viewport.ts": 2183
   }
 }
