@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import * as pairing from "../../src/main/pairing.ts";
 import { candidates, classify, fileFromArgv, inSet, pairSet, samePath, sameSet, stemSet, unopenedSibling } from "../../src/main/pairing.ts";
+import { partSiblings } from "../../src/reader/ladrunoParts.ts";
 
 const dir = resolve("/runs/frame 1");
 const p = (name: string) => join(dir, name);
@@ -148,6 +150,40 @@ test("#3163: the part rule's damage cases, one stem everywhere in pairing", () =
   assert.equal(pairSet(p("run.h5"), disk(...names), () => names).results, null);
   assert.equal(pairSet(p("RUN.PART-0.LADRUNO"), disk("RUN.PART-0.LADRUNO", "RUN.h5")).model, null, "stem RUN.PART-0, not RUN");
   assert.equal(unopenedSibling(p("run.ladruno"), disk("run.ladruno", "run.Part-1.ladruno"), () => ["run.ladruno", "run.Part-1.ladruno"]), null);
+});
+
+/**
+ * pairing.ts as main loads it on win32, where FOLD_CASE is on, whatever platform runs the test:
+ * a second instance of the module (the query), evaluated while `process.platform` reads "win32".
+ */
+async function foldingPairing(): Promise<typeof pairing> {
+  const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...real, value: "win32" });
+  try {
+    return (await import(new URL("../../src/main/pairing.ts?fold-case", import.meta.url).href)) as typeof pairing;
+  } finally {
+    Object.defineProperty(process, "platform", real);
+  }
+}
+
+// #3171 (owner ruling 2026-12-06): a part's stem compares exactly on every platform, in pairing
+// as in the set reader. The oracle is the reader's `partSiblings`: the slot pairing fills is the
+// lowest part of the set the reader reads, so the two name the same parts. Before the fix
+// pairing folded the stem where FOLD_CASE is on, put `Model.part-1.ladruno` in `model`'s slot,
+// and the reader then read the set of the stem `Model`, a different set.
+test("#3171: the mixed-case folder; pairing's part slot is partSiblings' set, folding or not", async () => {
+  const names = ["model.h5", "Model.part-1.ladruno", "model.part-2.ladruno"];
+  const list = (d: string) => (d === dir ? names : []);
+  const folding = await foldingPairing();
+  assert.equal(folding.FOLD_CASE, true, "the second instance folds case");
+  assert.equal(folding.samePath(p("Model.h5"), p("model.h5")), true, "and its samePath folds, so only the stem rule keeps the parts apart");
+  const sibs = partSiblings(p("model.part-2.ladruno"), list);
+  assert.deepEqual(sibs, [{ index: 2, path: p("model.part-2.ladruno") }], "the reader's set of the stem model");
+  assert.deepEqual(partSiblings(p("Model.part-1.ladruno"), list), [{ index: 1, path: p("Model.part-1.ladruno") }], "and of the stem Model");
+  for (const [how, m] of [["this platform", pairing], ["folding", folding]] as const) {
+    assert.equal(m.pairSet(p("model.h5"), disk(...names), list).results, sibs[0]!.path, `${how}: the model's slot is the lowest part of its set`);
+    assert.equal(m.unopenedSibling(p("model.ladruno"), disk("model.ladruno", ...names), list), sibs[0]!.path, `${how}: and the part set the banner names`);
+  }
 });
 
 test("opening any part opens the set under the stem; the results slot keeps the opened part", () => {

@@ -81,15 +81,26 @@ export function partOf(path: string): { dir: string; stem: string; index: number
   return m ? { dir, stem: m.stem, index: m.index } : null;
 }
 
-/** Every `<stem>.part-<N>.ladruno` beside `path` (the same stem), by index. `list(dir)` names the directory's files. */
+/**
+ * The part files of `stem` among the base `names`, in listing order: `partFileOf`, and the
+ * stem compared exactly on every platform (owner ruling on #3171, 2026-12-06), so
+ * `Model.part-1.ladruno` is no part of `model` even where the file system folds case.
+ * `partSiblings` and main/pairing.ts `partSlot` both find a set's parts through this.
+ */
+export function partsOfStem(names: readonly string[], stem: string): { index: number; name: string }[] {
+  const out: { index: number; name: string }[] = [];
+  for (const name of names) {
+    const m = partFileOf(name);
+    if (m && m.stem === stem) out.push({ index: m.index, name });
+  }
+  return out;
+}
+
+/** Every `<stem>.part-<N>.ladruno` beside `path` (the same stem, `partsOfStem`), by index. `list(dir)` names the directory's files. */
 export function partSiblings(path: string, list: (dir: string) => readonly string[]): { index: number; path: string }[] {
   const me = partOf(path);
   if (!me) throw new LadrunoError("argument", `${path} is not a <stem>.part-<N>.ladruno file`);
-  const found: { index: number; path: string }[] = [];
-  for (const name of list(me.dir === "" ? "." : me.dir)) {
-    const m = partFileOf(name);
-    if (m && m.stem === me.stem) found.push({ index: m.index, path: `${me.dir}${name}` });
-  }
+  const found = partsOfStem(list(me.dir === "" ? "." : me.dir), me.stem).map(({ index, name }) => ({ index, path: `${me.dir}${name}` }));
   found.sort((a, b) => a.index - b.index);
   for (let i = 1; i < found.length; i++) {
     if (found[i]!.index === found[i - 1]!.index) {

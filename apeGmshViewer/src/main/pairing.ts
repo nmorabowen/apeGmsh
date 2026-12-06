@@ -36,7 +36,10 @@
 // of the stem `<stem>.PART-0`, never a part. The opened file keeps its own
 // spelling in the set; the siblings are probed under the conventional
 // (lower-case) suffixes the writers use. Paths compare case-insensitively
-// where the file system does (Windows, macOS): `samePath`.
+// where the file system does (Windows, macOS): `samePath`. A part's stem does
+// not: `partSlot` finds the parts through reader/ladrunoParts.ts `partsOfStem`,
+// as the set reader does, which compares stems exactly on every platform (owner
+// ruling on #3171), so the slot and the set read are the same parts.
 //
 // Pure apart from the `exists` probe and the directory `list` (default: the
 // disk's), which a caller can pass in, so the rules are tested without a disk.
@@ -45,6 +48,7 @@
 import { readdirSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { partFileName, partFileOf } from "../reader/ladruno.ts";
+import { partsOfStem } from "../reader/ladrunoParts.ts";
 
 export type Kind = "model" | "geometry" | "results" | "user" | "workspace" | "particles";
 
@@ -142,11 +146,9 @@ function partSlot(stem: string, exists: (p: string) => boolean, list: (dir: stri
   const dir = dirname(stem);
   const base = basename(stem);
   let best: { index: number; path: string } | null = null;
-  for (const name of list(dir)) {
-    const m = partFileOf(name);
-    if (!m || !samePath(m.stem, base)) continue;
+  for (const { index, name } of partsOfStem(list(dir), base)) {
     const p = join(dir, name);
-    if (exists(p) && (best === null || m.index < best.index)) best = { index: m.index, path: p };
+    if (exists(p) && (best === null || index < best.index)) best = { index, path: p };
   }
   return best?.path ?? part0;
 }
