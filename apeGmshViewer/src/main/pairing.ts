@@ -36,7 +36,12 @@
 // of the stem `<stem>.PART-0`, never a part. The opened file keeps its own
 // spelling in the set; the siblings are probed under the conventional
 // (lower-case) suffixes the writers use. Paths compare case-insensitively
-// where the file system does (Windows, macOS): `samePath`.
+// where the file system does (Windows, macOS): `samePath`. A part's stem does
+// not: `partSlot` finds the parts through reader/ladrunoParts.ts `partsOfStem`,
+// as the set reader does, which compares stems exactly on every platform (owner
+// ruling on #3171), so the slot and the set read are the same parts; a stem
+// typed in another case than the disk's is refused by the set reader, naming
+// the spelling on disk, never folded to recover.
 //
 // Pure apart from the `exists` probe and the directory `list` (default: the
 // disk's), which a caller can pass in, so the rules are tested without a disk.
@@ -45,6 +50,7 @@
 import { readdirSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { partFileName, partFileOf } from "../reader/ladruno.ts";
+import { partsOfOtherCase, partsOfStem } from "../reader/ladrunoParts.ts";
 
 export type Kind = "model" | "geometry" | "results" | "user" | "workspace" | "particles";
 
@@ -135,18 +141,28 @@ export function listDir(dir: string): string[] {
  * when it exists, else the lowest-indexed part the directory holds (so a set
  * that lost part 0 is still opened, and the set reader refuses it, naming
  * index 0), else the part-0 name (absent).
+ *
+ * The stem compares exactly (#3171). With no part under this spelling, a disk
+ * that folds case still opens another case's parts under it: that path (the
+ * stem as given) goes in the slot, and the set reader refuses it naming the
+ * spelling on disk (reader/ladrunoParts.ts `partSiblings`), so the set never
+ * drops out without a word. A case-sensitive disk holds no such file.
  */
 function partSlot(stem: string, exists: (p: string) => boolean, list: (dir: string) => readonly string[]): string {
   const part0 = partFileName(stem, 0);
   if (exists(part0)) return part0;
   const dir = dirname(stem);
   const base = basename(stem);
+  const names = list(dir);
   let best: { index: number; path: string } | null = null;
-  for (const name of list(dir)) {
-    const m = partFileOf(name);
-    if (!m || !samePath(m.stem, base)) continue;
+  for (const { index, name } of partsOfStem(names, base)) {
     const p = join(dir, name);
-    if (exists(p) && (best === null || m.index < best.index)) best = { index: m.index, path: p };
+    if (exists(p) && (best === null || index < best.index)) best = { index, path: p };
+  }
+  if (best !== null) return best.path;
+  for (const { index } of partsOfOtherCase(names, base)) {
+    const p = partFileName(stem, index);
+    if (exists(p) && (best === null || index < best.index)) best = { index, path: p };
   }
   return best?.path ?? part0;
 }

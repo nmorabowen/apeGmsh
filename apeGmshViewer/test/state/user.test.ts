@@ -233,6 +233,21 @@ test("userPathOf is main/pairing.ts candidates' user slot for every file the app
   assert.throws(() => userPathOf({ model: "C:/w/run.txt", results: null }), /is not a <stem>\.h5/);
 });
 
+// #3170: the part branch is reader/ladruno.ts `partFileOf`'s rule, case-sensitive (#3163). The
+// oracle is main/pairing.ts `candidates`, which reads `partFileOf`: for each damage case of
+// test/results/ladrunoParts.test.ts the user file is the one pairing names. Before the fix the
+// branch took any case (`/i`) and put `RUN.PART-0.LADRUNO`'s user file at `RUN.user.h5`.
+test("#3170: userPathOf's part rule is partFileOf's, case-sensitive", () => {
+  assert.equal(userPathOf({ model: null, results: "C:/w/RUN.PART-0.LADRUNO" }), "C:/w/RUN.PART-0.user.h5", "an upper-case part name is no part");
+  const names = [
+    "run.part-0.ladruno", "run.part-12.ladruno", "RUN.PART-0.LADRUNO", "run.Part-1.ladruno", "run.part-2.LADRUNO",
+    "run.part-x.ladruno", "run.part-.ladruno", "a.part-1.b.part-2.ladruno", ".part-0.ladruno", "RUN.LADRUNO",
+  ];
+  for (const dir of ["C:/w/", "C:\\w\\", "/w/x.part-1.ladruno/"]) {
+    for (const name of names) assert.equal(userPathOf({ model: null, results: dir + name }), candidates(dir + name).user, dir + name);
+  }
+});
+
 test("no file there is no user file (userClosed), pinned to the reader's own refusal", () => {
   const d = mkdtempSync(join(tmpdir(), "agv-vu3b-"));
   const missing = join(d, "run.user.h5");
