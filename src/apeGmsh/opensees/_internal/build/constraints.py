@@ -596,6 +596,9 @@ def _write_reinforce_ties(
             enforce=rec.enforce,
             bipenalty=rec.bipenalty,
             dtcr=rec.dtcr,
+            yield_pen=rec.yield_pen,
+            bar_nodes=(list(rec.bar_nodes)
+                       if rec.yield_pen is not None else None),
         )
         ele_tag = tag_of(mp_element_entry("reinforce_tie", rec))
         emitter.embedded_rebar(ele_tag, *args)

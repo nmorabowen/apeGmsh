@@ -380,7 +380,9 @@ def reinforce_tie_payload_dtype() -> np.dtype:
     fixed-shape geometric fields.  The co-rotated bar-axis columns
     (``corot`` + ``shape_b`` / ``has_shape_b``, ADR 20 §10.5, additive in
     neutral 2.26.0) carry the ``-corot -shapeB`` point-B weights (parallel to
-    ``host_nodes``).  Stored in a dedicated ``/reinforce_ties`` group (NOT
+    ``host_nodes``).  The yield-penetration columns (``yield_pen`` +
+    ``bar_nodes``, additive in neutral 2.37.0) carry ``-yieldPen epsY epsSu
+    -barNodes n1 [n2]``.  Stored in a dedicated ``/reinforce_ties`` group (NOT
     under ``/constraints/``, whose subset-match reader dispatch would
     mis-route it).
     """
@@ -405,6 +407,8 @@ def reinforce_tie_payload_dtype() -> np.dtype:
         ("excess", np.float64),              # inverse-map diag (NaN ⇒ None)
         ("in_bounds", np.uint8),             # 0/1
         ("name", _utf8()),                   # pre-mesh declaration ("" ⇒ None)
+        ("yield_pen", np.float64, (2,)),     # (eps_y, eps_su) (NaN ⇒ None)
+        ("bar_nodes", _vlen(np.int64)),      # -barNodes (empty when off)
     ])
 
 

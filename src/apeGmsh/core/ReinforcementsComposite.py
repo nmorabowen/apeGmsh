@@ -108,7 +108,7 @@ class ReinforcementsComposite(_DeclarationsMixin):
         bar_diameter=None, bar_area=None,
         kt=None, kt_alpha=None,
         enforce="penalty", bipenalty=False, dtcr=None, corot=False,
-        tolerance=1.0e-6, snap=False,
+        yield_pen=None, tolerance=1.0e-6, snap=False,
         host_entities=None, bars_entities=None,
         name=None,
     ) -> ReinforceDef:
@@ -156,6 +156,11 @@ class ReinforcementsComposite(_DeclarationsMixin):
             frame-objective under large host rotation. ``False`` (default) ⇒
             the frozen reference ``-dir``. The generator computes the
             host-element-tag-free ``-shapeB`` point-B weights automatically.
+        yield_pen : (float, float), optional
+            ``(eps_y, eps_su)`` of the bar steel: yield penetration
+            (``-yieldPen epsY epsSu -barNodes …``, MC2010 Ω_y) on every tie.
+            The generator gives each tie its rebar node's neighbours along
+            the bar. Needs ``bond``. ``None`` (default) ⇒ off.
         tolerance : float
             Inverse-map acceptance threshold on the parametric excess
             (ADR 20 D3).
@@ -181,7 +186,7 @@ class ReinforcementsComposite(_DeclarationsMixin):
             bar_diameter=bar_diameter, bar_area=bar_area,
             kt=kt, kt_alpha=kt_alpha,
             enforce=enforce, bipenalty=bipenalty, dtcr=dtcr, corot=corot,
-            tolerance=tolerance, snap=snap,
+            yield_pen=yield_pen, tolerance=tolerance, snap=snap,
             name=name,
         )
         return self._declare(defn)
@@ -244,6 +249,7 @@ class ReinforcementsComposite(_DeclarationsMixin):
                 bipenalty=defn.bipenalty,
                 dtcr=defn.dtcr,
                 corot=defn.corot,
+                yield_pen=defn.yield_pen,
                 tolerance=defn.tolerance,
                 snap=defn.snap,
                 name=defn.name,

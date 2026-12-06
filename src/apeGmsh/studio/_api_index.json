@@ -2948,7 +2948,7 @@
     },
     "g.rebar.place": {
       "doc": "Emit the cage geometry and couple each member to host ``into``.",
-      "signature": "place(cage: 'Cage', into: 'str', *, coupling: 'str' = 'conformal', per_member_coupling: 'dict[str, str] | None' = None, bond: 'str | None' = None, perfect: 'float | None' = None, kt=None, kt_alpha=None, enforce: 'str' = 'penalty', bipenalty: 'bool' = False, dtcr=None, tolerance: 'float' = 1e-06, snap: 'bool' = False, host_dim: 'int | None' = None, true_arc: 'bool' = False, on_conformal_infeasible: 'str' = 'fail', twin_tail: 'bool' = True, emit_elements: 'bool' = False, name: 'str | None' = None) -> 'RebarPlacement'",
+      "signature": "place(cage: 'Cage', into: 'str', *, coupling: 'str' = 'conformal', per_member_coupling: 'dict[str, str] | None' = None, bond: 'str | None' = None, perfect: 'float | None' = None, kt=None, kt_alpha=None, enforce: 'str' = 'penalty', bipenalty: 'bool' = False, dtcr=None, tolerance: 'float' = 1e-06, snap: 'bool' = False, host_dim: 'int | None' = None, true_arc: 'bool' = False, on_conformal_infeasible: 'str' = 'fail', twin_tail: 'bool' = True, emit_elements: 'bool' = False, yield_pen=None, name: 'str | None' = None) -> 'RebarPlacement'",
       "skill": "references/rebar.md",
       "symbol": "g.rebar.place"
     },
@@ -3002,7 +3002,7 @@
     },
     "g.reinforce.reinforce": {
       "doc": "Declare an embedded-reinforcement tie.",
-      "signature": "reinforce(host, bars, *, bond=None, perfect=None, bar_diameter=None, bar_area=None, kt=None, kt_alpha=None, enforce='penalty', bipenalty=False, dtcr=None, corot=False, tolerance=1e-06, snap=False, host_entities=None, bars_entities=None, name=None) -> 'ReinforceDef'",
+      "signature": "reinforce(host, bars, *, bond=None, perfect=None, bar_diameter=None, bar_area=None, kt=None, kt_alpha=None, enforce='penalty', bipenalty=False, dtcr=None, corot=False, yield_pen=None, tolerance=1e-06, snap=False, host_entities=None, bars_entities=None, name=None) -> 'ReinforceDef'",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.reinforce.reinforce"
     },

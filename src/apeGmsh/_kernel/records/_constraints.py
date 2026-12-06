@@ -356,6 +356,11 @@ class ReinforceTieRecord(ConstraintRecord):
         Transverse-penalty + enforcement pass-throughs.
     excess, in_bounds
         Inverse-map diagnostics (excess > tol with ``snap`` ⇒ extrapolated).
+    yield_pen, bar_nodes
+        Yield penetration (``-yieldPen epsY epsSu -barNodes n1 [n2]``):
+        ``(eps_y, eps_su)`` of the bar steel, and the 1 or 2 bar nodes
+        adjacent to ``rebar_node`` along the bar, whose segments' axial
+        strain the fork reads. ``None`` / empty when off (bond law only).
     """
 
     rebar_node: int = 0
@@ -374,10 +379,12 @@ class ReinforceTieRecord(ConstraintRecord):
     dtcr: float | None = None
     excess: float | None = None
     in_bounds: bool = True
+    yield_pen: "tuple[float, float] | None" = None
+    bar_nodes: list[int] = field(default_factory=list)
 
     tag_rewrite_spec: ClassVar[dict] = {
         "tag_fields_scalar": ("rebar_node",),
-        "tag_fields_array": ("host_nodes",),
+        "tag_fields_array": ("host_nodes", "bar_nodes"),
         "name_fields": ("name", "bond"),
     }
 

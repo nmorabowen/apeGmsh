@@ -806,6 +806,11 @@ class ReinforceDef(ConstraintDef):
         emits ``-shapeB`` (the host-element-tag-free corot path); the fork
         forms ``d̂ = normalize(Σ NshapeB·x − Σ Nshape·x)`` from current host
         node positions.
+    yield_pen
+        ``(eps_y, eps_su)`` of the bar steel ⇒ yield penetration on every
+        tie (``-yieldPen epsY epsSu -barNodes …``): the fork reduces the bond
+        by MC2010 Ω_y from the axial strain of the bar segments at the tie.
+        Bond law only; ``None`` (default) ⇒ off.
     tolerance
         Acceptance threshold on the inverse-map barycentric/parametric
         excess (ADR 20 D3).
@@ -827,6 +832,7 @@ class ReinforceDef(ConstraintDef):
     bipenalty: bool = False
     dtcr: float | None = None
     corot: bool = False
+    yield_pen: "tuple[float, float] | None" = None
     tolerance: float = 1.0e-6
     snap: bool = False
 
@@ -836,6 +842,25 @@ class ReinforceDef(ConstraintDef):
                 "ReinforceDef: supply exactly one axial law — bond (a "
                 "LadrunoBondSlip material name) or perfect (a kAxial value)"
             )
+        if self.yield_pen is not None:
+            if self.bond is None:
+                raise ValueError(
+                    "ReinforceDef: yield_pen needs the bond law (-yieldPen is "
+                    "valid only with -bond), not perfect."
+                )
+            try:
+                eps_y, eps_su = (float(v) for v in self.yield_pen)
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"ReinforceDef: yield_pen must be (eps_y, eps_su), got "
+                    f"{self.yield_pen!r}"
+                ) from None
+            if not 0.0 < eps_y < eps_su:
+                raise ValueError(
+                    f"ReinforceDef: yield_pen needs 0 < eps_y < eps_su, got "
+                    f"({eps_y!r}, {eps_su!r})"
+                )
+            self.yield_pen = (eps_y, eps_su)
         if self.enforce not in ("penalty", "al"):
             raise ValueError(
                 f"ReinforceDef: enforce must be 'penalty' or 'al', got "

@@ -3375,7 +3375,7 @@ call `validate_zone_version(...)` for each zone before reading it.
 
 | Zone | `/meta` key | Root paths | Writer constant (source of truth) | Current | Floor |
 |---|---|---|---|---|---|
-| neutral (broker) | `neutral_schema_version` | `/nodes`, `/elements`, `/physical_groups`, `/labels`, `/mesh_selections`, `/partitions`, `/parts`, `/constraints`, `/reinforce_ties`, `/embed_ties`, `/rebar_elements`, `/contacts`, `/contact_planes`, `/interfaces`, `/loads`, `/masses`, `/composed_from` | [`mesh/_femdata_h5_io.py`](../src/apeGmsh/mesh/_femdata_h5_io.py) `NEUTRAL_SCHEMA_VERSION` | **2.36.0** | **2.10.0** |
+| neutral (broker) | `neutral_schema_version` | `/nodes`, `/elements`, `/physical_groups`, `/labels`, `/mesh_selections`, `/partitions`, `/parts`, `/constraints`, `/reinforce_ties`, `/embed_ties`, `/rebar_elements`, `/contacts`, `/contact_planes`, `/interfaces`, `/loads`, `/masses`, `/composed_from` | [`mesh/_femdata_h5_io.py`](../src/apeGmsh/mesh/_femdata_h5_io.py) `NEUTRAL_SCHEMA_VERSION` | **2.37.0** | **2.10.0** |
 | opensees (bridge) | `opensees_schema_version` | `/opensees/*` | [`opensees/emitter/h5.py`](../src/apeGmsh/opensees/emitter/h5.py) `SCHEMA_VERSION` | **2.40.0** | **2.12.0** |
 | results | `results_schema_version` | `/stages/*` (composed `results.h5`, at file root; layout in [`results.h5`](#resultsh5-the-native-results-file)) | [`results/schema/_versions.py`](../src/apeGmsh/results/schema/_versions.py) `RESULTS_SCHEMA_VERSION` | **1.2.0** | **1.0.0** |
 | cuts (sub-zone of opensees) | — (no own key; rides the opensees zone) | `/opensees/cuts`, `/opensees/sweeps` | [`cuts/_h5_io.py`](../src/apeGmsh/cuts/_h5_io.py) `V4_SCHEMA_VERSION` | 2.5.0 | none of its own: it rides the opensees floor |
@@ -3496,7 +3496,7 @@ our own output is held by
 The list below is the **neutral-zone** lineage, condensed from the
 canonical log — the `NEUTRAL_SCHEMA_VERSION` docstring in
 [`mesh/_femdata_h5_io.py`](../src/apeGmsh/mesh/_femdata_h5_io.py), current
-through **2.36.0**. The opensees zone's per-version history is
+through **2.37.0**. The opensees zone's per-version history is
 maintained inline in [`opensees/emitter/h5.py`](../src/apeGmsh/opensees/emitter/h5.py)
 (`SCHEMA_VERSION` docstring), current through **2.20.0**; its post-2.10
 additions are summarized after this list.
@@ -3702,6 +3702,14 @@ full "why" and the exact affected dtype columns:
   unknown. Written on every group iff the snapshot carries the stream;
   a 2.10–2.35 file reads as no stream. Not in `snapshot_id`. Additive,
   presence-probed on read; the minor bumps per ADR 0113 D5.
+- `2.37.0` — g.reinforce yield penetration: adds the `yield_pen`
+  (float64 `(2,)`, `(eps_y, eps_su)`, NaN when off) and `bar_nodes`
+  (vlen int64) columns to `reinforce_tie_payload_dtype`, for
+  `LadrunoEmbeddedRebar -yieldPen epsY epsSu -barNodes n1 [n2]`:
+  `bar_nodes` are the tie's 1 or 2 neighbours along the bar, whose
+  segments' axial strain the fork reads. A 2.10–2.36 file decodes with
+  yield penetration off. Additive, presence-probed on read; the minor
+  bumps per ADR 0113 D5.
 
 ### OpenSees-zone history (post-2.10)
 
