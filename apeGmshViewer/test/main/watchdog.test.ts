@@ -173,7 +173,7 @@ test("a render leaves its --out to abandonRender; a capture whose --out cannot b
   capture.wd.end("boom");
   assert.equal(capture.lines.length, 2);
   assert.equal(capture.lines[0], "apeGmshViewer: capture failed: boom\n");
-  assert.match(capture.lines[1], /^apeGmshViewer: capture: the failure could not be recorded in --out: /);
+  assert.match(capture.lines[1] ?? "", /^apeGmshViewer: capture: the failure could not be recorded in --out: /);
   await seconds(t, 1);
   assert.equal(render.exits(), 1);
   assert.equal(capture.exits(), 1);
