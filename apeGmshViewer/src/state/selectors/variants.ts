@@ -1,9 +1,8 @@
 // Split from state/selectors.ts (VR4-f): a pure move; the barrel re-exports every name.
 import { type BlobRef, type State, type UserResult } from "../types.ts";
-import { type Clim, type FieldComponent, climOf, componentName, componentOf } from "../contour.ts";
+import { type FieldComponent, componentName, componentOf } from "../contour.ts";
 import { resultsPairing } from "../activation.ts";
-import { type ContourView, baseName } from "./base.ts";
-import { quoted } from "./combination.ts";
+import { baseName, quoted } from "./base.ts";
 
 // -- VU16: a state-free user result as a contour (ADR 0130 D7) ---------------------
 
@@ -47,43 +46,6 @@ export function userResultRequestOf(s: State): { key: string; path: string; name
   if (!p.ok || p.entry.stale.stale || !p.entry.components.includes(c.component)) return null;
   const path = s.user!.path;
   return { key: JSON.stringify([path, c.field, c.component]), path, name: c.field, component: c.component };
-}
-
-/** `contourView` on a user result: what its read gave, or why it draws nothing. */
-export function userResultContour(s: State): ContourView {
-  if (!s.mesh) return { state: "unavailable", reason: "no mesh is loaded" };
-  const c = s.contour;
-  if (c.field === null || c.component === null) return { state: "unavailable", reason: "pick a field" };
-  const label = `user result ${quoted(c.field)}`;
-  if (s.user?.status === "reading") return { state: "unavailable", reason: `${label}: ${baseName(s.user.path)} is being read` };
-  const p = userResultPickOf(s, c.field);
-  if (!p.ok) return { state: "refused", code: "user", reason: p.reason };
-  if (p.entry.stale.stale) return { state: "refused", code: "user", reason: `${label} is stale (A6): ${p.entry.stale.reason || "no reason given"}` };
-  if (!p.entry.components.includes(c.component)) {
-    return { state: "refused", code: "user", reason: `${label} has no component ${quoted(c.component)}; its components are ${p.entry.components.join(", ")}` };
-  }
-  const want = userResultRequestOf(s)!;
-  const r = s.userResult;
-  if (!r || r.key !== want.key || r.status === "loading") return { state: "unavailable", reason: `${label} is being read` };
-  if (r.status === "refused") return { state: "refused", code: "user", reason: `${label} is refused: ${r.detail}` };
-  if (r.status === "failed") return { state: "refused", code: "user", reason: `${label} could not be read: ${r.error}` };
-  // One state: the user's range when fixed, else the column's own (there is no history to scan).
-  const clim: Clim =
-    c.range === "fixed" ? climOf(c, null, null, "") : { min: r.range?.min ?? null, max: r.range?.max ?? null, mode: c.range, label: "range: this user result (one state, no history)" };
-  return {
-    state: "user",
-    name: c.field,
-    field: c.field,
-    compare: null,
-    component: { key: c.component, label: c.component, datasets: [c.component], magnitude: false },
-    key: r.key,
-    read: r.read,
-    basis: p.entry.basis,
-    clim,
-    cmap: c.cmap,
-    nodes: r.nodes,
-    finite: r.finite,
-  };
 }
 
 // -- VU10: the difference of two variants (ADR 0132 D9.5) -------------------------
@@ -279,62 +241,4 @@ export function compareUserRequestOf(s: State): { key: string; name: string; com
  */
 export function compareUserName(variant: string, entry: string): string {
   return `${variant}: ${entry}`;
-}
-
-/** `contourView` on a compare user result: what its read gave, or why it draws nothing. */
-export function compareUserContour(s: State, pick: { name: string; component: string }): ContourView {
-  if (!s.mesh) return { state: "unavailable", reason: "no mesh is loaded" };
-  const cmp = s.variants.compare;
-  if (cmp?.status === "opening") return { state: "unavailable", reason: `the compare variant ${quoted(cmp.label)} is being opened` };
-  const label = `user result ${quoted(pick.name)} of the compare variant ${quoted(cmp?.label ?? "")}`;
-  const mesh = compareMeshOf(s);
-  if (!mesh.ok) return mesh.reading ? { state: "unavailable", reason: mesh.reason } : { state: "refused", code: "user", reason: `${label} is not drawn: ${mesh.reason}` };
-  if (s.variants.compareUser?.status === "reading") return { state: "unavailable", reason: `the user file of the compare variant ${quoted(cmp!.label)} is being read` };
-  const p = compareUserPickOf(s, pick.name);
-  if (!p.ok) return { state: "refused", code: "user", reason: p.reason };
-  if (p.entry.stale.stale) return { state: "refused", code: "user", reason: `${label} is stale (A6, against its own model and results): ${p.entry.stale.reason || "no reason given"}` };
-  if (!p.entry.components.includes(pick.component)) {
-    return { state: "refused", code: "user", reason: `${label} has no component ${quoted(pick.component)}; its components are ${p.entry.components.join(", ")}` };
-  }
-  const want = compareUserRequestOf(s)!;
-  const r = s.variants.shownRead;
-  if (!r || r.key !== want.key || r.status === "loading") return { state: "unavailable", reason: `${label} is being read` };
-  if (r.status === "refused") return { state: "refused", code: "user", reason: `${label} is refused: ${r.detail}` };
-  if (r.status === "failed") return { state: "refused", code: "user", reason: `${label} could not be read: ${r.error}` };
-  const c = s.contour;
-  const clim: Clim =
-    c.range === "fixed" ? climOf(c, null, null, "") : { min: r.range?.min ?? null, max: r.range?.max ?? null, mode: c.range, label: "range: this user result (one state, no history)" };
-  // The legend and the manifest name the compare variant with the entry: it is not the window set's file.
-  // VF2-d (#2956): the variant and the entry also stand apart, since the display string can equal a window entry's name.
-  const shownName = compareUserName(p.label, pick.name);
-  return {
-    state: "user",
-    name: shownName,
-    field: shownName,
-    compare: { variant: p.label, entry: pick.name },
-    component: { key: pick.component, label: pick.component, datasets: [pick.component], magnitude: false },
-    key: r.key,
-    read: r.read,
-    basis: p.entry.basis,
-    clim,
-    cmap: c.cmap,
-    nodes: r.nodes,
-    finite: r.finite,
-  };
-}
-
-/** `contourView` with the difference on: what its read gave, or why it draws nothing. */
-export function differenceContour(s: State): ContourView {
-  if (!s.mesh) return { state: "unavailable", reason: "no mesh is loaded" };
-  const cmp = s.variants.compare;
-  if (cmp?.status === "opening") return { state: "unavailable", reason: `the compare variant ${quoted(cmp.label)} is being opened` };
-  const p = differencePlanOf(s)!;
-  if (!p.ok) return { state: "refused", code: "difference", reason: `the difference is refused: ${p.reason}` };
-  const r = s.variants.read;
-  if (!r || r.key !== p.key || r.status === "loading") return { state: "unavailable", reason: `the difference ${p.window} − ${p.compare} is being read` };
-  if (r.status === "refused") return { state: "refused", code: "difference", reason: `the difference is refused: ${r.reason}` };
-  const c = s.contour;
-  const clim: Clim =
-    c.range === "fixed" ? climOf(c, null, null, "") : { min: r.range?.min ?? null, max: r.range?.max ?? null, mode: c.range, label: "range: this difference (the step shown)" };
-  return { state: "difference", window: p.window, compare: p.compare, field: p.field, component: p.component, stageName: p.stageName, key: p.key, clim, cmap: c.cmap, nodes: r.nodes, missing: r.missing };
 }

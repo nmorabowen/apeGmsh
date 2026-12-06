@@ -1,6 +1,5 @@
 // Split from state/selectors.ts (VR4-f): a pure move; the barrel re-exports every name.
-import { type DeclSource, type State } from "../types.ts";
-import { baseName } from "./base.ts";
+import { type State } from "../types.ts";
 
 // -- V4b: results pairing, the time axis and stage activation ---------------------
 
@@ -44,16 +43,4 @@ export function timelineOf(s: State): Timeline | null {
     kind: st.kind,
     fetch,
   };
-}
-
-
-/**
- * The jump to a recorded source. A source with no digest (a pseudo-file, or a
- * file the writer could not read) opens only when main found its path on
- * disk; otherwise it is "source not recorded" and the button is off. There is
- * no edit check: with no digest there is nothing to compare.
- */
-export function jumpOf(src: DeclSource): { ok: true; source: DeclSource; label: string } | { ok: false; reason: string } {
-  if (!src.recorded) return { ok: false, reason: `source not recorded (${src.file})` };
-  return { ok: true, source: src, label: `${baseName(src.file)}:${src.line}` };
 }

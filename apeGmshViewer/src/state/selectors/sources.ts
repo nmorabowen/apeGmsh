@@ -3,7 +3,7 @@ import { type DeclPath, type DeclRecord, type DeclSource, type DeclValue, type D
 import { PROVENANCE_ORIGIN_FROM } from "../../schema/provenance.ts";
 import { type Param } from "../../model/types.ts";
 import { indexOf } from "../search.ts";
-import { jumpOf } from "./timeline.ts";
+import { jumpOf } from "./internal.ts";
 
 /** The listing's entries by key, built once per listing: `sourcesOf` asks for every record, so a search each is quadratic (#2837). */
 const provenanceIndex = new WeakMap<State["provenance"], ReadonlyMap<DeclPath, State["provenance"][number]>>();
