@@ -983,8 +983,7 @@ class RebarComposite(_DeclarationsMixin):
               bipenalty: bool = False, dtcr=None, tolerance: float = 1.0e-6,
               snap: bool = False, host_dim: int | None = None,
               true_arc: bool = False, on_conformal_infeasible: str = "fail",
-              twin_tail: bool = True, emit_elements: bool = False,
-              yield_pen=None,
+              twin_tail: bool = True, emit_elements: bool = False, yield_pen=None,
               name: str | None = None) -> RebarPlacement:
         """Emit the cage geometry and couple each member to host ``into``.
 
@@ -1013,14 +1012,7 @@ class RebarComposite(_DeclarationsMixin):
         be registered on the bridge (resolved at emit, Option B). The
         coupling (embedded ties / conformal shared nodes) is emitted
         regardless — ``LadrunoEmbeddedRebar`` carries no axial stiffness.
-
-        ``yield_pen=(eps_y, eps_su)`` turns on yield penetration
-        (``-yieldPen … -barNodes …``, MC2010 Ω_y) on every embedded tie; it
-        needs ``bond=``. Pass a mapping keyed by bar designation (each
-        member's ``db``) when bar sizes differ, e.g.
-        ``{"#3": (434/200e3, 0.12), "#2": (448/200e3, 0.12)}``; every
-        embedded member's ``db`` must then be a key. Conformal members take
-        no tie and ignore it.
+        ``yield_pen`` is :meth:`ReinforcementsComposite.yield_pen_for`'s (bond only).
         """
         chain_phase_guard(self._parent, "g.rebar.place")
         if not isinstance(cage, Cage):
@@ -1042,11 +1034,6 @@ class RebarComposite(_DeclarationsMixin):
         rein_kw = dict(bond=bond, perfect=perfect, kt=kt, kt_alpha=kt_alpha,
                        enforce=enforce, bipenalty=bipenalty, dtcr=dtcr,
                        tolerance=tolerance, snap=snap, yield_pen=yield_pen)
-        if yield_pen is not None and bond is None:
-            raise ValueError(
-                "g.rebar.place: yield_pen needs bond=<LadrunoBondSlip name> "
-                "(-yieldPen is valid only with -bond)."
-            )
         # Pass 0 — validate EVERYTHING (cage + host) before mutating gmsh, so a
         # bad cage never leaves the model half-emitted.
         plan = self._plan(cage, into, default_coupling=coupling,
@@ -1191,11 +1178,8 @@ class RebarComposite(_DeclarationsMixin):
                             f"distinct corners, got {len(set(distinct))}."
                         )
                 if eff == "embedded":
-                    self._check_embedded_args(rein_kw["bond"], rein_kw["perfect"],
-                                              member=key)
+                    self._check_embedded_args(rein_kw, member=key, db=m.db)
                     has_emb = True
-                if eff == "embedded" or on_conformal_infeasible == "embedded":
-                    self._yield_pen_for(rein_kw["yield_pen"], m.db, member=key)
                 else:
                     has_conf = True
                 dia = self._dia(std, m.db)
@@ -1245,8 +1229,7 @@ class RebarComposite(_DeclarationsMixin):
                 )
             self._reject_foreign_part(into)
             if on_conformal_infeasible == "embedded":
-                self._check_embedded_args(rein_kw["bond"], rein_kw["perfect"],
-                                          member="conformal-fallback")
+                self._check_embedded_args(rein_kw, member="conformal-fallback")
         if has_emb:
             if not self._is_physical_group(into):
                 raise ValueError(
@@ -1356,8 +1339,7 @@ class RebarComposite(_DeclarationsMixin):
                 conformal_tags.extend(lts)
                 conformal_specs.append((member, dia, area))
             else:
-                self._register_embedded(into, pg, dia, area, db=m.db,
-                                        **rein_kw)
+                self._register_embedded(into, pg, dia, area, db=m.db, **rein_kw)
 
         if conformal_tags:
             try:
@@ -1374,8 +1356,7 @@ class RebarComposite(_DeclarationsMixin):
                            else replace(mm, coupling="embedded")
                            for mm in members]
                 for member, dia, area in conformal_specs:
-                    self._register_embedded(into, member.pg, dia, area,
-                                            db=member.db, **rein_kw)
+                    self._register_embedded(into, member.pg, dia, area, db=member.db, **rein_kw)
 
         couplings = {mm.coupling for mm in members}
         placement = RebarPlacement(
@@ -1387,33 +1368,19 @@ class RebarComposite(_DeclarationsMixin):
 
     def _register_embedded(self, into: str, pg: str, diameter: float,
                            area: float, *, db, bond, perfect, kt, kt_alpha,
-                           enforce, bipenalty, dtcr, tolerance, snap,
-                           yield_pen) -> None:
+                           enforce, bipenalty, dtcr, tolerance, snap, yield_pen) -> None:
         """Forward one embedded member to ``g.reinforce``."""
         self._parent.reinforce.reinforce(
             host=into, bars=pg, bond=bond, perfect=perfect,
             bar_diameter=diameter, bar_area=area,
             kt=kt, kt_alpha=kt_alpha, enforce=enforce, bipenalty=bipenalty,
             dtcr=dtcr, tolerance=tolerance, snap=snap, name=pg,
-            yield_pen=self._yield_pen_for(yield_pen, db, member=pg),
-        )
-
-    @staticmethod
-    def _yield_pen_for(yield_pen, db, *, member: str):
-        """The ``(eps_y, eps_su)`` for one member: ``yield_pen`` itself, or
-        its entry for the member's ``db`` when it is a mapping."""
-        if yield_pen is None or not isinstance(yield_pen, dict):
-            return yield_pen
-        if db not in yield_pen:
-            raise ValueError(
-                f"g.rebar.place: yield_pen has no entry for member "
-                f"{member!r} (db={db!r}); keys: {sorted(map(str, yield_pen))}."
-            )
-        return yield_pen[db]
+            yield_pen=self._parent.reinforce.yield_pen_for(yield_pen, db, pg, bond))
 
     # ---- small resolvers / host checks ------------------------------
-    @staticmethod
-    def _check_embedded_args(bond, perfect, *, member: str) -> None:
+    def _check_embedded_args(self, rein_kw: dict, *, member: str, db=None) -> None:
+        self._parent.reinforce.yield_pen_for(rein_kw["yield_pen"], db, member, rein_kw["bond"])
+        bond, perfect = rein_kw["bond"], rein_kw["perfect"]
         if (bond is None) == (perfect is None):
             raise ValueError(
                 f"g.rebar.place: embedded coupling for {member!r} needs "

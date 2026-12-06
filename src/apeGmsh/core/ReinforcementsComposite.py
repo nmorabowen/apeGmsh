@@ -30,6 +30,7 @@ resolution happens at bridge emit time.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -190,6 +191,37 @@ class ReinforcementsComposite(_DeclarationsMixin):
             name=name,
         )
         return self._declare(defn)
+
+    @staticmethod
+    def yield_pen_for(yield_pen, db, member, bond):
+        """The ``(eps_y, eps_su)`` that ``g.rebar.place(yield_pen=...)``
+        gives one member, or ``None``.
+
+        ``yield_pen`` is ``None``, one ``(eps_y, eps_su)`` for every embedded
+        member, or a mapping keyed by bar designation (each member's ``db``,
+        exactly as the bar declared it) when bar sizes differ, e.g.
+        ``{"#3": (434/200e3, 0.12), "#2": (448/200e3, 0.12)}``. It needs the
+        bond law (``-yieldPen`` is valid only with ``-bond``), and a mapping
+        must name every embedded member's ``db``. ``db=None`` checks the bond
+        only. Conformal members take no tie and ignore it.
+        """
+        if yield_pen is None:
+            return None
+        if bond is None:
+            raise ValueError(
+                f"g.rebar.place: yield_pen needs bond=<LadrunoBondSlip name> "
+                f"(-yieldPen is valid only with -bond); member {member!r}."
+            )
+        if not isinstance(yield_pen, Mapping):
+            return yield_pen
+        if db is None:
+            return None
+        if db not in yield_pen:
+            raise ValueError(
+                f"g.rebar.place: yield_pen has no entry for member "
+                f"{member!r} (db={db!r}); keys: {sorted(map(str, yield_pen))}."
+            )
+        return yield_pen[db]
 
     def validate_pre_mesh(self) -> None:
         """No-op — reinforcement resolves at ``get_fem_data`` time."""

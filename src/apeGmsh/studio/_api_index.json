@@ -3018,6 +3018,12 @@
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.reinforce.validate_pre_mesh"
     },
+    "g.reinforce.yield_pen_for": {
+      "doc": "The ``(eps_y, eps_su)`` that ``g.rebar.place(yield_pen=...)``",
+      "signature": "yield_pen_for(yield_pen, db, member, bond)",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.reinforce.yield_pen_for"
+    },
     "g.save": {
       "doc": "Write the neutral-zone ``model.h5`` for this session.",
       "signature": "save(path: 'str | Path | None' = None) -> 'Path'",

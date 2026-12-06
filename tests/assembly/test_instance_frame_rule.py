@@ -165,6 +165,8 @@ FRAME_FREE = {
     "master_nodes": "node tags",
     "host_nodes": "node tags",
     "phantom_nodes": "node tags",
+    "bar_nodes": "node tags",
+    "yield_pen": "steel strains (eps_y, eps_su)",
     "dofs": "DOF indices (a general R cannot map them; #1597)",
     "master_dofs": "DOF indices (a general R cannot map them; #1597)",
 }
