@@ -53,16 +53,17 @@ import {
   type ProjectionMode,
   type ViewCamera,
 } from "./navigation.ts";
-import { BoxPicker, boxOf, ClickPicker, type Box as PickBox, type PickSource } from "./picking.ts";
 import type { SelectMode } from "./bindings.ts";
-import { fitDistance, focusOf, type Focus, type Hit, elementOutlines, HALO_COLOUR, highlightObjects, hitElement, nearestNodeOf, nodeVertexPositions, SELECTION_COLOUR, selectedPrims, SelectionHalo } from "./selection.ts";
+import { fitDistance, type Focus, type Hit, elementOutlines, highlightObjects, hitElement, nodeVertexPositions, SELECTION_COLOUR, selectedPrims, SelectionHalo } from "./selection.ts";
 import { edgeMask, elementMaskOf, sameDrawn, visibleMaps, type Drawn } from "./visible.ts";
+import { NODE_SIZE_FALLBACK, ViewportPicker, type PickContext } from "./viewportPick.ts";
+import { ViewportCamera, type CameraContext } from "./viewportCamera.ts";
+
+export { regionLabel } from "./viewportPick.ts";
 
 /** The right rail's width plus its margins (style.css #rail: the inspector above the sources). */
 const INSPECTOR_PX = 470 + 28;
 
-/** The markers' size for the instant before the effects choose one. */
-const NODE_SIZE_FALLBACK = 5;
 /** ADR 0134 D5: the particles are framed in a sphere this much larger than their own, so an open banner leaves them in view. */
 const PARTICLE_FIT_MARGIN = 1.3;
 
@@ -114,13 +115,6 @@ function onlyCameraChanged(s: State, prev: State | null): boolean {
   if (!prev || s.camera === prev.camera) return false;
   for (const k of Object.keys(s) as (keyof State)[]) if (k !== "camera" && s[k] !== prev[k]) return false;
   return true;
-}
-
-/** ADR 0138 D7: what a box or lasso would take, as its label says while it is dragged. */
-export function regionLabel(count: number, kind: "element" | "node", mode: SelectMode, crossing: boolean, through: boolean): string {
-  const noun = kind === "node" ? (count === 1 ? "node" : "nodes") : count === 1 ? "element" : "elements";
-  const sign = mode === "add" ? "+ " : mode === "remove" ? "− " : "";
-  return `${sign}${count.toLocaleString()} ${noun}${kind === "element" ? (crossing ? " touching" : " inside") : ""}${through ? " · through" : ""}`;
 }
 
 export class Viewport {
@@ -247,6 +241,8 @@ export class Viewport {
     // V4e1: the section planes are per material (renderer/clip.ts), never the renderer's global ones.
     this.renderer.localClippingEnabled = true;
     host.appendChild(this.renderer.domElement);
+    this.picker = new ViewportPicker(this.pickContext());
+    this.cameraRequests = new ViewportCamera(this.cameraContext());
 
     this.perspCamera = new THREE.PerspectiveCamera(DEFAULT_FOV_DEG, 1, 0.01, 1000);
     this.orthoCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, -1000, 1000);
@@ -264,7 +260,7 @@ export class Viewport {
     // ADR 0134 D5: after the node layer's group (`content`), as the card asks.
     this.scene.add(this.particles.root);
     // V4d: the ghost and the missing-displacement markers (shown with the mesh, never on the geometry phase).
-    this.scene.add(this.ghost, this.markers, this.gaussGroup, this.hoverGroup);
+    this.scene.add(this.ghost, this.markers, this.gaussGroup, this.picker.hoverGroup);
     // V4e2: the gizmos (renderer/gizmo.ts): skipped by the clip stamping, never a raycast target.
     this.scene.add(this.gizmos.root);
     // V4e3: the caps, likewise skipped by the clip stamping (each is trimmed by the other planes itself).
@@ -356,78 +352,27 @@ export class Viewport {
     this.requestRender();
   }
 
-  /** Reset the view to the default isometric (or 2-D plan) orientation and fit the whole model (the `home` view). */
-  private home(): void {
-    const s = this.store.get();
-    if (this.geometryInfo && (s.phase.at?.kind === "geometry" || !s.mesh)) this.frameGeometry(this.geometryInfo, null);
-    else if (s.mesh) this.frame(s.mesh, null, null);
-    else this.fitParticles(null);
-  }
-
-  /**
-   * VA1: fit the whole drawn scene at `heading` (the `fit` view and the fixed
-   * named views): the geometry on the geometry phase or with no mesh, as `F`
-   * does there; else the whole drawn (deformed) model, as `F` with nothing
-   * selected does (`frameTo(null)`).
-   */
-  private fitScene(heading: Heading): void {
-    const s = this.store.get();
-    if (this.geometryInfo && (s.phase.at?.kind === "geometry" || !s.mesh)) this.frameGeometry(this.geometryInfo, heading);
-    else if (s.mesh) this.frame(s.mesh, heading, frameFocus(this.full, s.mesh, this.blobs, this.drawn, null, null));
-    else this.fitParticles(heading);
-  }
-
-  /**
-   * VA1: apply a `setCamera` request (ADR 0128 D1). The reducer has checked
-   * it; the camera moves only here, and the move is written back to the
-   * store as `cameraMoved` with the next frame.
-   */
+  /** VA1: apply a `setCamera` request (ADR 0128 D1; viewportCamera.ts). */
   private applyCamera(s: State, to: CameraRequest): void {
-    if (typeof to === "string") {
-      if (to === "home") this.home();
-      else if (to === "fit") this.fitScene(this.nav.heading);
-      else if (to === "fit-selection") {
-        const focus = s.mesh ? focusOf(s, this.blobs) : null;
-        // Nothing of the selection drawn: a defined no-op, as for an empty selection.
-        if (focus) this.frameTo(focus);
-      } else this.fitScene(VIEW_HEADINGS[to]);
-    } else if ("eye" in to) this.nav.place(to);
-    else this.nav.snapTo({ yaw: to.yaw, tilt: to.tilt });
+    this.cameraRequests.applyCamera(s, to);
   }
 
-  /** VA1: camera moves so far (`changed` counts them), and the count last written back. */
-  private cameraMoves = 0;
-  private cameraWritten = 0;
-  private cameraWritePending = false;
-
-  /**
-   * VA1: write the camera back to the store once it has held still for a
-   * whole frame: the move count is read at one animation frame and must be
-   * the same at the next. A drag or the scripted orbit (one move a frame)
-   * writes once, when it stops, not every frame: each dispatch runs every
-   * panel's listener, and a write per frame cost the measured orbit about
-   * 15 MB of renderer working set and about a fifth of its uncapped frame
-   * rate. The write runs from an animation frame, so never inside a dispatch.
-   */
-  private scheduleCameraWrite(): void {
-    if (this.cameraWritePending || this.cameraMoves === this.cameraWritten) return;
-    this.cameraWritePending = true;
-    let seen = -1;
-    const tick = () => {
-      // Moved since the last look (or this is the first): look again next frame.
-      if (this.cameraMoves !== seen) {
-        seen = this.cameraMoves;
-        requestAnimationFrame(tick);
-        return;
-      }
-      this.cameraWritePending = false;
-      const pose = this.currentPose();
-      // A refused write raises (loudly, from this frame) and stays unwritten:
-      // the count advances only once the store holds the pose, so the next move writes again.
-      this.store.dispatch({ type: "cameraMoved", pose });
-      this.cameraWritten = seen;
+  /** What the camera requests read from the viewport, each read when it is used (viewportCamera.ts `CameraContext`). */
+  private cameraContext(): CameraContext {
+    const self = this;
+    return {
+      store: this.store,
+      blobs: this.blobs,
+      get nav() { return self.nav; },
+      get geometryInfo() { return self.geometryInfo; },
+      get full() { return self.full; },
+      get drawn() { return self.drawn; },
+      frame: (info, heading, focus) => this.frame(info, heading, focus),
+      frameGeometry: (g, heading) => this.frameGeometry(g, heading),
+      fitParticles: (heading) => this.fitParticles(heading),
+      frameTo: (focus) => this.frameTo(focus),
+      currentPose: () => this.currentPose(),
     };
-    requestAnimationFrame(tick);
   }
 
   /**
@@ -450,20 +395,10 @@ export class Viewport {
    * anywhere else (`selectAt`).
    */
   private hoverCleanup: (() => void) | null = null;
-  /** ADR 0138 D7: the press's ID image while a box is dragged, and the box drawn over the canvas */
-  private boxPicker: BoxPicker | null = null;
-  /** ADR 0138 D5: the element ID image clicks and the hover mark read, kept while the view and what is drawn hold */
-  private clickPicker: ClickPicker | null = null;
-  private boxEl: HTMLDivElement | null = null;
-  /** ADR 0138 D7: in Lasso mode, the drag's path (canvas CSS pixels, x y pairs) and its outline over the canvas */
-  private lassoPath: number[] = [];
-  private lassoEl: SVGSVGElement | null = null;
-  private lassoLabel: HTMLSpanElement | null = null;
-  /** ADR 0138 D6: the hovered target's mark, its key, its name by the cursor, and the pointer waiting for the next frame */
-  private readonly hoverGroup = new THREE.Group();
-  private hoverKey: string | null = null;
-  private hoverTag: HTMLDivElement | null = null;
-  private hoverPending: { x: number; y: number } | null = null;
+  /** ADR 0138 D5-D7: the click's ID image, the box or lasso and the hover mark (renderer/viewportPick.ts). */
+  private readonly picker: ViewportPicker;
+  /** VA1: the `setCamera` requests and the camera write-back (renderer/viewportCamera.ts). */
+  private readonly cameraRequests: ViewportCamera;
 
   private wireInput(): { gizmo: GizmoInteractor; nav: Navigator } {
     const element = this.renderer.domElement;
@@ -524,8 +459,7 @@ export class Viewport {
         }
       },
       changed: () => {
-        this.cameraMoves++;
-        this.scheduleCameraWrite();
+        this.cameraRequests.moved();
         this.syncCameraFrustum();
         this.notifyView();
         this.lineDiagram.onCameraChange();
@@ -559,28 +493,9 @@ export class Viewport {
     return { gizmo, nav };
   }
 
-  /** Project a hover raycast at a client point when line diagrams are active and update `s.hover`. */
+  /** Project a hover raycast at a client point when line diagrams are active and update `s.hover` (viewportPick.ts). */
   hoverAt(x: number, y: number): void {
-    const s = this.store.get();
-    if (!s.lineDiagram.on) {
-      if (s.hover !== null) this.store.dispatch({ type: "hover", at: null });
-      return;
-    }
-    const pick = this.pickAt(x, y);
-    const prev = s.hover;
-    if (pick === null && prev === null) return;
-    if (
-      pick !== null &&
-      prev !== null &&
-      typeof prev !== "string" &&
-      prev.decl === pick.decl &&
-      prev.at?.[0] === pick.at?.[0] &&
-      prev.at?.[1] === pick.at?.[1] &&
-      prev.at?.[2] === pick.at?.[2]
-    ) {
-      return;
-    }
-    this.store.dispatch({ type: "hover", at: pick });
+    this.picker.hoverAt(x, y);
   }
 
   /**
@@ -607,240 +522,55 @@ export class Viewport {
     else if (mode === "remove" && on) this.store.dispatch({ type: "selectDecls", decls: [pick.decl], remove: true });
   }
 
-  /**
-   * What the pickers draw: the drawn faces, frame faces, lines and (with
-   * `nodes`) nodes, at their drawn positions. Where two lines coincide the one
-   * drawn last shows, so the OpenSees-only elements go last: they would be
-   * unreachable behind a cell drawn on the same nodes (as `hitElement` chose).
-   */
-  private pickSource(s: State, withNodes = s.selection.active === "node"): PickSource | null {
-    const info = s.mesh, drawn = this.drawn;
-    if (!info || !drawn) return null;
-    const triElement = this.blobs.i32(info.triElement), lineElement = this.blobs.i32(info.lineElement);
-    const faces = this.faces && this.faces.visible
-      ? { positions: this.faces.geometry.getAttribute("position") as THREE.BufferAttribute, element: Int32Array.from(drawn.triMap, (t) => triElement[t]!) }
-      : null;
-    const fe = info.frameExtrusion;
-    const frameFaces = this.frameFaces && this.frameFaces.visible && this.frameTriMap && fe
-      ? (() => {
-          const fEl = this.blobs.i32(fe.triElement);
-          return { positions: this.frameFaces!.geometry.getAttribute("position") as THREE.BufferAttribute, element: Int32Array.from(this.frameTriMap!, (t) => fEl[t]!) };
-        })()
-      : null;
-    const pos = drawnPositions(this.full, info, this.blobs);
-    const lineMap = this.drawnLineMap ?? drawn.lineMap;
-    const linePos = s.visibility.showOffsets && pos.clearLine ? pos.clearLine : pos.line;
-    let lines: PickSource["lines"] = null;
-    if (this.lines && this.lines.visible && lineMap.length) {
-      const opsOnly = (l: number) => info.elements[lineElement[l]!]!.startsWith("opensees/element/");
-      const order = Int32Array.from([...lineMap.filter((l) => !opsOnly(l)), ...lineMap.filter(opsOnly)]);
-      lines = { positions: gatherInto(linePos, order, 6), element: Int32Array.from(order, (l) => lineElement[l]!) };
-    }
-    let nodes: PickSource["nodes"] = null;
-    if (withNodes) {
-      const vn = { line: this.blobs.get(info.vertexNodes.line) as Float64Array, tri: this.blobs.get(info.vertexNodes.tri) as Float64Array };
-      const nv = uniqueNodeVertices(vn.line, vn.tri, drawn.lineMap, drawn.triMap);
-      const tags = new Float64Array(nv.line.length + nv.tri.length);
-      nv.line.forEach((o, i) => (tags[i] = vn.line[o / 3]!));
-      nv.tri.forEach((o, i) => (tags[nv.line.length + i] = vn.tri[o / 3]!));
-      nodes = { positions: nodePositions(nv, pos.line, pos.tri), tags };
-    }
-    return { faces, frameFaces, lines, nodes, elements: info.elements.length, planes: this.clip.planes };
-  }
-
-  /** ADR 0138 D7: the box from the press to the pointer, drawn over the canvas with the count it would take. */
+  /** ADR 0138 D7: the box from the press to the pointer, drawn over the canvas with the count it would take (viewportPick.ts). */
   boxAt(ax: number, ay: number, bx: number, by: number, mode: SelectMode): number[] | null {
-    const s = this.store.get();
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    if (!this.boxPicker) {
-      const src = this.pickSource(s);
-      if (!src) return null;
-      this.clearHoverTarget();
-      this.boxPicker = new BoxPicker(this.renderer, this.camera, s.selection.active, src, rect.width, rect.height, s.selection.through);
-    }
-    if (s.selection.lasso) {
-      const px = bx - rect.left, py = by - rect.top;
-      if (this.lassoPath.length === 0) this.lassoPath.push(ax - rect.left, ay - rect.top);
-      const n = this.lassoPath.length;
-      if (Math.hypot(px - this.lassoPath[n - 2]!, py - this.lassoPath[n - 1]!) >= 2) this.lassoPath.push(px, py);
-      const path = Float32Array.from(this.lassoPath);
-      const { found, crossing } = this.boxPicker.queryLasso(path);
-      this.showLasso(rect, path, regionLabel(found.length, s.selection.active, mode, crossing, s.selection.through), crossing);
-      return found;
-    }
-    const box = boxOf(ax - rect.left, ay - rect.top, bx - rect.left, by - rect.top);
-    const found = this.boxPicker.query(box);
-    this.showBox(rect, box, regionLabel(found.length, s.selection.active, mode, box.crossing, s.selection.through));
-    return found;
+    return this.picker.boxAt(ax, ay, bx, by, mode);
   }
 
-  /** ADR 0138 D7: the box released: the active kind takes what it holds (replace, add or remove). */
+  /** ADR 0138 D7: the box released: the active kind takes what it holds (viewportPick.ts). */
   boxEnd(ax: number, ay: number, bx: number, by: number, mode: SelectMode): void {
-    const found = this.boxAt(ax, ay, bx, by, mode);
-    const s = this.store.get();
-    this.boxCancel();
-    if (found === null || !s.mesh) return;
-    if (s.selection.active === "node") {
-      this.store.dispatch({ type: "selectNodes", tags: found, mode });
-      return;
-    }
-    const decls = found.map((e) => s.mesh!.elements[e]!);
-    if (mode === "replace" && decls.length === 0) this.store.dispatch({ type: "clearSelection", kind: "element" });
-    else if (mode === "remove") this.store.dispatch({ type: "selectDecls", decls, remove: true });
-    else this.store.dispatch({ type: "selectDecls", decls, add: mode === "add" });
+    this.picker.boxEnd(ax, ay, bx, by, mode);
   }
 
-  /** The box or lasso dropped: its overlay, its path and its ID image go. */
+  /** The box or lasso dropped: its overlay, its path and its ID image go (viewportPick.ts). */
   boxCancel(): void {
-    this.boxPicker?.dispose();
-    this.boxPicker = null;
-    this.boxEl?.remove();
-    this.boxEl = null;
-    this.lassoPath = [];
-    this.lassoEl?.remove();
-    this.lassoEl = null;
-    this.lassoLabel?.remove();
-    this.lassoLabel = null;
+    this.picker.boxCancel();
   }
 
-  /** ADR 0138 D7: the lasso drawn so far, closed back to the press, with the count it would take by the press. */
-  private showLasso(rect: DOMRect, path: Float32Array, label: string, crossing: boolean): void {
-    if (!this.lassoEl) {
-      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-      svg.setAttribute("class", "lasso-select");
-      svg.append(document.createElementNS("http://www.w3.org/2000/svg", "polygon"));
-      document.body.append(svg);
-      this.lassoEl = svg;
-      this.lassoLabel = document.createElement("span");
-      this.lassoLabel.className = "lasso-count";
-      document.body.append(this.lassoLabel);
-    }
-    const svg = this.lassoEl;
-    svg.dataset["crossing"] = String(crossing);
-    svg.style.left = `${rect.left}px`;
-    svg.style.top = `${rect.top}px`;
-    svg.setAttribute("width", String(rect.width));
-    svg.setAttribute("height", String(rect.height));
-    const points: string[] = [];
-    for (let i = 0; i < path.length; i += 2) points.push(`${path[i]},${path[i + 1]}`);
-    svg.firstElementChild!.setAttribute("points", points.join(" "));
-    const tag = this.lassoLabel!;
-    tag.textContent = label;
-    tag.style.left = `${rect.left + path[0]!}px`;
-    tag.style.top = `${rect.top + path[1]! - 22}px`;
-  }
-
-  private showBox(rect: DOMRect, box: PickBox, label: string): void {
-    if (!this.boxEl) {
-      this.boxEl = document.createElement("div");
-      this.boxEl.className = "box-select";
-      this.boxEl.append(document.createElement("span"));
-      document.body.append(this.boxEl);
-    }
-    const el = this.boxEl;
-    el.dataset["crossing"] = String(box.crossing);
-    el.style.left = `${rect.left + box.x0}px`;
-    el.style.top = `${rect.top + box.y0}px`;
-    el.style.width = `${box.x1 - box.x0}px`;
-    el.style.height = `${box.y1 - box.y0}px`;
-    (el.firstChild as HTMLElement).textContent = label;
-  }
-
-  /** ADR 0138 D6: the target under a client point is marked and named, at most once a frame. */
+  /** ADR 0138 D6: the target under a client point is marked and named, at most once a frame (viewportPick.ts). */
   private scheduleHoverTarget(x: number, y: number): void {
-    const first = this.hoverPending === null;
-    this.hoverPending = { x, y };
-    if (!first) return;
-    requestAnimationFrame(() => {
-      const p = this.hoverPending;
-      this.hoverPending = null;
-      if (p) this.hoverTarget(p.x, p.y);
-    });
+    this.picker.scheduleHoverTarget(x, y);
   }
 
-  private hoverTarget(x: number, y: number): void {
-    const s = this.store.get();
-    const info = s.mesh;
-    if (!info || !this.drawn || this.boxPicker) return this.clearHoverTarget();
-    let key: string | null = null, label = "";
-    let mark: () => THREE.Object3D[] = () => [];
-    const pos = drawnPositions(this.full, info, this.blobs);
-    if (s.selection.active === "node") {
-      const tag = this.nodeAt(x, y);
-      if (tag !== null) {
-        key = `n${tag}`;
-        label = `node ${tag}`;
-        mark = () => {
-          const vn = { line: this.blobs.get(info.vertexNodes.line) as Float64Array, tri: this.blobs.get(info.vertexNodes.tri) as Float64Array };
-          const p = nodeVertexPositions([tag], vn, this.drawn!, pos);
-          const t = themeTokens(this.activeTheme);
-          return p.length ? [makeNodePoints(p, Math.max(14, 2 * (s.nodes.size ?? NODE_SIZE_FALLBACK) + 2), toHexNumber(t.bg0), HALO_COLOUR)] : [];
-        };
-      }
-    } else {
-      const hit = this.hitAt(x, y);
-      if (hit) {
-        const decl = info.elements[hit.element]!;
-        const d = s.decls[decl];
-        key = `e${hit.element}`;
-        label = d ? `${d.name}${d.type ? ` · ${d.type}` : ""}` : decl;
-        mark = () => {
-          const prims = this.indexOf(info).prims.get(hit.element);
-          if (!prims) return [];
-          const out: THREE.Object3D[] = [];
-          const linePos = s.visibility.showOffsets && pos.clearLine ? pos.clearLine : pos.line;
-          if (prims.lines.length) {
-            const segs = new Float32Array(6 * prims.lines.length);
-            prims.lines.forEach((l, k) => segs.set(linePos.subarray(6 * l, 6 * l + 6), 6 * k));
-            out.push(this.makeLines(segs, null, 5, HALO_COLOUR));
-          }
-          if (prims.tris.length) {
-            const tri = new Float32Array(9 * prims.tris.length);
-            prims.tris.forEach((t, k) => tri.set(pos.tri.subarray(9 * t, 9 * t + 9), 9 * k));
-            const g = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(tri, 3));
-            out.push(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: HALO_COLOUR, transparent: true, opacity: 0.22, side: THREE.DoubleSide })));
-          }
-          return out;
-        };
-      }
-    }
-    this.showHoverTag(x, y, label);
-    if (key === this.hoverKey) return;
-    this.hoverKey = key;
-    this.clear(this.hoverGroup);
-    for (const o of mark()) {
-      o.renderOrder = 12;
-      const m = (o as THREE.Mesh).material as THREE.Material | undefined;
-      if (m) m.depthTest = false;
-      this.hoverGroup.add(o);
-    }
-    this.requestRender();
-  }
-
-  private showHoverTag(x: number, y: number, label: string): void {
-    if (!label) {
-      this.hoverTag?.remove();
-      this.hoverTag = null;
-      return;
-    }
-    if (!this.hoverTag) {
-      this.hoverTag = document.createElement("div");
-      this.hoverTag.className = "hover-tag";
-      document.body.append(this.hoverTag);
-    }
-    this.hoverTag.textContent = label;
-    this.hoverTag.style.left = `${x + 14}px`;
-    this.hoverTag.style.top = `${y + 14}px`;
-  }
-
-  /** No target under the pointer: the mark and its name go. */
+  /** No target under the pointer: the mark and its name go (viewportPick.ts). */
   private clearHoverTarget(): void {
-    this.hoverPending = null;
-    this.showHoverTag(0, 0, "");
-    if (this.hoverKey === null) return;
-    this.hoverKey = null;
-    this.clear(this.hoverGroup);
-    this.requestRender();
+    this.picker.clearHoverTarget();
+  }
+
+  /** What the picker reads from the viewport, each read when it is used (viewportPick.ts `PickContext`). */
+  private pickContext(): PickContext {
+    const self = this;
+    return {
+      store: this.store,
+      blobs: this.blobs,
+      renderer: this.renderer,
+      get camera() { return self.camera; },
+      get theme() { return self.activeTheme; },
+      get drawn() { return self.drawn; },
+      get full() { return self.full; },
+      get lines() { return self.lines; },
+      get drawnLineMap() { return self.drawnLineMap; },
+      get faces() { return self.faces; },
+      get frameFaces() { return self.frameFaces; },
+      get frameTriMap() { return self.frameTriMap; },
+      get planes() { return self.clip.planes; },
+      primsOf: (info, element) => this.indexOf(info).prims.get(element),
+      hitAt: (x, y) => this.hitAt(x, y),
+      pickAt: (x, y) => this.pickAt(x, y),
+      makeLines: (pos, col, width, colour) => this.makeLines(pos, col, width, colour),
+      clear: (group) => this.clear(group),
+      requestRender: () => this.requestRender(),
+    };
   }
 
   /** Release the listeners, the observer, the subscription and the GPU objects. */
@@ -849,10 +579,7 @@ export class Viewport {
     this.observer.disconnect();
     this.hoverCleanup?.();
     this.hoverCleanup = null;
-    this.boxCancel();
-    this.clearHoverTarget();
-    this.clickPicker?.dispose();
-    this.clickPicker = null;
+    this.picker.dispose();
     this.nav.dispose();
     this.gizmoInput.dispose();
     this.gizmos.dispose();
@@ -2015,21 +1742,9 @@ export class Viewport {
     return this.pickOf(decl, [hit.point.x, hit.point.y, hit.point.z]);
   }
 
-  /**
-   * The element a click at a client point takes (ADR 0138 D5): read from the
-   * element ID image of what is drawn, a line within CLICK_LINE_PX winning
-   * over the face under the cursor; with the point moved to the centre of the
-   * device pixel the image sampled. Null on nothing.
-   */
+  /** ADR 0138 D5: the element a click at a client point takes, from the ID image (viewportPick.ts). */
   private idAt(clientX: number, clientY: number): { element: number; x: number; y: number } | null {
-    const s = this.store.get(), info = s.mesh;
-    if (!info || !this.drawn) return null;
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    this.clickPicker ??= new ClickPicker(this.renderer);
-    // What the image holds is rebuilt when any of these is replaced; deformation replaces `full`.
-    const key = [info, this.drawn, this.full, this.drawnLineMap, s.visibility.showOffsets, this.faces, this.faces?.visible, this.frameFaces, this.frameFaces?.visible, this.lines, this.lines?.visible];
-    const at = this.clickPicker.elementAt(this.camera, key, () => this.pickSource(s, false), clientX - rect.left, clientY - rect.top, rect.width);
-    return at && { element: at.element, x: at.x + rect.left, y: at.y + rect.top };
+    return this.picker.idAt(clientX, clientY);
   }
 
   /** The drawn primitive under a client-space point: the element from the ID image (`idAt`), where the ray meets it (`hitElement`); or null. */
@@ -2062,21 +1777,9 @@ export class Viewport {
     );
   }
 
-  /**
-   * The node a click at a client-space point picks (ADR 0138 D2): the vertex
-   * of the hit primitive nearest the hit, where it is drawn. A frame face
-   * answers through its segment. Null on a miss.
-   */
+  /** ADR 0138 D2: the node a click at a client-space point picks (viewportPick.ts). */
   nodeAt(clientX: number, clientY: number): number | null {
-    const info = this.store.get().mesh;
-    const hit = this.hitAt(clientX, clientY);
-    if (!info || !hit) return null;
-    const prim =
-      hit.prim.kind === "frame"
-        ? { kind: "line" as const, index: this.blobs.i32(info.frameExtrusion!.triSegments)[hit.prim.index]! }
-        : { kind: hit.prim.kind, index: hit.prim.index };
-    const vertexNodes = { line: this.blobs.get(info.vertexNodes.line) as Float64Array, tri: this.blobs.get(info.vertexNodes.tri) as Float64Array };
-    return nearestNodeOf(prim, [hit.point.x, hit.point.y, hit.point.z], vertexNodes, drawnPositions(this.full, info, this.blobs));
+    return this.picker.nodeAt(clientX, clientY);
   }
 
   /**

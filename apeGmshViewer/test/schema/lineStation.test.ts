@@ -55,6 +55,26 @@ test("normalizeLineStationComponent: every alias, padded names, and unknown name
   }
 });
 
+test("normalizeLineStationComponent: every canonical name is its own alias in the table above", () => {
+  // The ALIASES table is the golden for origin/main's answers (VR3-e); it must
+  // carry each canonical name, so the loop above also checks canonical -> itself.
+  for (const c of CANONICAL) assert.equal(ALIASES[c], c, c);
+  assert.equal(Object.keys(ALIASES).length, 2 * CANONICAL.length);
+});
+
+test("normalizeLineStationComponent: an inherited key answers null, never a function or Object.prototype (#3198)", () => {
+  const n = schema.normalizeLineStationComponent;
+  // Every own name on Object.prototype ("constructor", "toString",
+  // "hasOwnProperty", "__proto__", "valueOf", ...) is inherited by a plain-object
+  // table; the four the card names are listed so the test cannot pass vacuously.
+  const inherited = new Set(["constructor", "__proto__", "toString", "hasOwnProperty", ...Object.getOwnPropertyNames(Object.prototype)]);
+  assert.ok(inherited.size >= 10, `only ${inherited.size} inherited names`);
+  for (const raw of inherited) {
+    assert.equal(n(raw), null, raw);
+    assert.equal(n(` ${raw} `), null, `padded ${raw}`);
+  }
+});
+
 test("quaternionToZRec: row 2 of R(q) for the identity, 180 degrees about each axis, a quarter turn, and non-unit q; NaN for a zero or non-finite q", () => {
   for (const f of [ladruno.quaternionToZRec, ladrunoLocalAxes.quaternionToZRec, readerResults.quaternionToZRec, stateLineDiagram.quaternionToZRec]) {
     assert.equal(f, schema.quaternionToZRec);
