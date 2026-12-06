@@ -194,7 +194,7 @@ function one(attr: FpAttr, where: string): string {
   }
   if (metadata.type === H5T_STRING) {
     if (typeof v !== "string") throw new FingerprintRefused(`${where} is a string attribute h5wasm did not read as text`);
-    return v.replace(/\0+$/, "");
+    return trimNul(v);
   }
   if (metadata.type === H5T_INTEGER && (typeof v === "number" || typeof v === "bigint")) return String(v);
   if (metadata.type === H5T_FLOAT && metadata.size === 8 && typeof v === "number") return pyFloat(v);
