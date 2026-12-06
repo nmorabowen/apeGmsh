@@ -124,6 +124,17 @@ Reached through `ops.element.*`, and also indirectly:
 `g.constraints.kinematic_coupling` / `distributing_coupling` (RBE2 / RBE3)
 all emit elements from this list.
 
+`g.reinforce(..., yield_pen=(eps_y, eps_su))` and
+`g.rebar.place(..., yield_pen=...)` add `-yieldPen epsY epsSu -barNodes n1
+[n2]` to every bonded `LadrunoEmbeddedRebar` tie: the fork reduces the bond
+by the MC2010 yield-penetration factor Ω_y, from the axial strain of the bar
+segments that meet at the tie. `-barNodes` names the tie's neighbours along
+the bar, which apeGmsh takes from the bar mesh. Pass `g.rebar.place` a
+mapping keyed by bar designation when bar sizes differ. The tie's
+`yieldPenetration` response records `[bar strain, max bar strain, Ω_y]`.
+It needs jaabell/OpenSees `ladruño` build `9696035a4` or later; an older
+build stops at `unknown option '-yieldPen'`.
+
 `LadrunoMembrane`'s `diaphragm_nodes=` (`-diaphragmNodes`) and `f11=` /
 `f22=` / `f12=` (`-f11` / `-f22` / `-f12`) need fork build `c83ee812e` or
 later. From that build on, every node of the panel (outer loop, holes,

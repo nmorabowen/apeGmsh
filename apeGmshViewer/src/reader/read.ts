@@ -78,8 +78,11 @@ export interface H5File extends H5Group {
  * neutral 2.36.0 (#2551): an optional `/elements/{alias}/entity` dataset
  * (the per-element source gmsh entity). The app does not need it, and
  * `readBlock` reads only the datasets it names, so the extra one is ignored.
+ *
+ * neutral 2.37.0: two columns (`yield_pen`, `bar_nodes`) on the
+ * `/reinforce_ties` payload. The app does not read that group.
  */
-export const NEUTRAL_TARGET = { major: 2, minor: 36 } as const;
+export const NEUTRAL_TARGET = { major: 2, minor: 37 } as const;
 /**
  * opensees 2.27.0: `/opensees/decls` (2.25), `/opensees/decl_params` (2.26,
  * K1-7), and 2.27's additions (K1-8, h5-schema.md "Parameter tags (opensees

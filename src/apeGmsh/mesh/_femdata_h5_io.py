@@ -476,7 +476,15 @@ __all__ = [
 #: 2.10–2.35 files read as no stream.  Not folded into ``snapshot_id``
 #: (like ``module_label``).  Raw tags: a member is keyed by
 #: ``(module_label, entity)``.
-NEUTRAL_SCHEMA_VERSION: str = "2.36.0"
+#:
+#: v2.37.0 (December 2026, g.reinforce yield penetration): additive — adds
+#: the ``yield_pen`` (float64 ``(2,)``, ``(eps_y, eps_su)``, NaN ⇒ off) and
+#: ``bar_nodes`` (vlen int64, the ``-barNodes`` neighbours along the bar)
+#: columns to ``reinforce_tie_payload_dtype`` for ``LadrunoEmbeddedRebar
+#: -yieldPen epsY epsSu -barNodes n1 [n2]``. Presence-probed on read
+#: (``"yield_pen" in p.dtype.names``); a 2.10–2.36 file lacks the columns
+#: and decodes with yield penetration off.
+NEUTRAL_SCHEMA_VERSION: str = "2.37.0"
 
 #: Oldest neutral minor the reader opens (ADR 0113 (#1303)): the B2 layout
 #: split. Every later minor is additive and presence-probed, or carries a
@@ -2014,6 +2022,9 @@ def _encode_reinforce_tie(rec: Any) -> tuple[Any, ...]:
         _f(rec.excess),
         np.uint8(1 if rec.in_bounds else 0),
         rec.name or "",
+        ((float(rec.yield_pen[0]), float(rec.yield_pen[1]))
+         if rec.yield_pen is not None else (nan, nan)),
+        np.asarray(rec.bar_nodes, dtype=np.int64).reshape(-1),
     )
 
 
@@ -3935,6 +3946,14 @@ def _decode_reinforce_tie(row: Any, cls: type) -> Any:
         corot_kw = {"corot": corot, "shape_b": shape_b}
     else:
         corot_kw = {}
+    # yield_pen / bar_nodes added in neutral 2.37.0 — presence-probe so an
+    # older file (no columns) decodes with yield penetration off.
+    if "yield_pen" in p.dtype.names:
+        yp = np.asarray(p["yield_pen"], dtype=np.float64).reshape(-1)
+        corot_kw["yield_pen"] = (
+            (float(yp[0]), float(yp[1])) if np.all(np.isfinite(yp)) else None)
+        corot_kw["bar_nodes"] = [
+            int(x) for x in np.asarray(p["bar_nodes"], dtype=np.int64).reshape(-1)]
     return cls(
         kind="reinforce",
         name=name,

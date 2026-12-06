@@ -140,6 +140,26 @@ def node_directions(
     return out
 
 
+def _bar_neighbours(
+    nid: int,
+    table: "dict[int, list[tuple[int, float, ndarray]]]",
+    yield_pen: "tuple[float, float] | None",
+) -> list[int]:
+    """The ``-barNodes`` of rebar node ``nid``: the other ends of the 1 or
+    2 bar segments meeting at it, in connectivity order (``[]`` when
+    ``yield_pen`` is off)."""
+    if yield_pen is None:
+        return []
+    others = [int(o) for o, _L, _u in table.get(nid, [])]
+    if len(others) not in (1, 2):
+        raise ValueError(
+            f"resolve_reinforce: yield_pen needs rebar node {nid} on a "
+            f"simple bar (1 or 2 adjacent segments), but {len(others)} "
+            f"segments meet there"
+        )
+    return others
+
+
 def resolve_reinforce(
     *,
     bar_node_ids: list[int],
@@ -157,6 +177,7 @@ def resolve_reinforce(
     bipenalty: bool = False,
     dtcr: float | None = None,
     corot: bool = False,
+    yield_pen: "tuple[float, float] | None" = None,
     tolerance: float = 1e-6,
     snap: bool = False,
     name: str | None = None,
@@ -182,6 +203,10 @@ def resolve_reinforce(
         ``True`` ⇒ also compute each node's point-B shape weights
         (``shape_b`` / ``-shapeB``) for the co-rotated bar axis (ADR 20
         §10.5); ``False`` (default) ⇒ ``shape_b`` is ``None`` (frozen ``-dir``).
+    yield_pen
+        ``(eps_y, eps_su)`` ⇒ yield penetration on every tie (bond law
+        only): each record also carries its rebar node's 1 or 2 neighbours
+        along the bar (``bar_nodes`` / ``-barNodes``).
     tolerance, snap
         Inverse-map out-of-bounds policy (ADR 20 D3): reject-by-default,
         opt-in snap.
@@ -196,6 +221,11 @@ def resolve_reinforce(
         raise ValueError(
             "resolve_reinforce: a bond law needs `diameter` for bondScale"
         )
+    if yield_pen is not None and bond is None:
+        raise ValueError(
+            "resolve_reinforce: yield_pen needs the bond law (-yieldPen is "
+            "valid only with -bond)"
+        )
 
     coords = {
         int(nid): np.asarray(bar_node_coords[i], dtype=float)
@@ -203,6 +233,8 @@ def resolve_reinforce(
     }
     Ltrib = tributary_lengths(bar_node_ids, bar_segments, coords)
     dirs = node_directions(bar_node_ids, bar_segments, coords)
+    neighbours = (
+        _segment_table(bar_segments, coords) if yield_pen is not None else {})
 
     records: list[ReinforceTieRecord] = []
     for nid in bar_node_ids:
@@ -251,5 +283,9 @@ def resolve_reinforce(
             dtcr=dtcr,
             excess=res.excess,
             in_bounds=res.in_bounds,
+            yield_pen=(
+                (float(yield_pen[0]), float(yield_pen[1]))
+                if yield_pen is not None else None),
+            bar_nodes=_bar_neighbours(nid, neighbours, yield_pen),
         ))
     return records

@@ -31,6 +31,17 @@ The grammar mirrors ``OPS_LadrunoEmbeddedRebar.cpp`` exactly::
         [-corot {-xiB b1..b_ndm | -shapeB N1..NN}]
         [-enforce {penalty | al}]
         [-bipenalty {-dtcr dt | -wcap beta}]
+        [-yieldPen epsY epsSu -barNodes n1 [n2]]
+
+``-yieldPen`` (yield penetration, MC2010 Ω_y) reduces the bond by the
+axial strain of the bar segments meeting at the tie's rebar node; the
+fork reads it from ``-barNodes``, the bar's neighbour node(s) along the
+bar (two at an interior node, one at a bar end). Valid only with
+``-bond``. The fork takes the larger segment strain, keeps the largest
+committed tensile value, and updates Ω_y at commit; the tie's
+``yieldPenetration`` response is ``[bar strain, max bar strain, Ω_y]``.
+Needs jaabell/OpenSees ``ladruño`` ``9696035a4`` or later; an older build
+stops at ``unknown option '-yieldPen'``.
 
 Fork-only: emission produces deck text on any build; the element is
 unavailable on stock ``openseespy`` and bites only at ``ops.run()``.
@@ -68,6 +79,8 @@ def embedded_rebar_args(
     bipenalty: bool = False,
     dtcr: float | None = None,
     wcap: float | None = None,
+    yield_pen: "tuple[float, float] | None" = None,
+    bar_nodes: Sequence[int] | None = None,
 ) -> list[int | float | str]:
     """Build the positional argument list **after** ``tag`` for one
     ``element LadrunoEmbeddedRebar`` call.
@@ -129,6 +142,31 @@ def embedded_rebar_args(
         raise ValueError(
             "LadrunoEmbeddedRebar: bond_scale (-bondScale) is only valid with "
             "the bond (-bond) axial law"
+        )
+
+    # -- yield penetration: bond only, with the tie's bar neighbours --------
+    if yield_pen is not None:
+        if bond is None:
+            raise ValueError(
+                "LadrunoEmbeddedRebar: yield_pen (-yieldPen) is only valid "
+                "with the bond (-bond) axial law"
+            )
+        eps_y, eps_su = (float(v) for v in yield_pen)
+        if not 0.0 < eps_y < eps_su:
+            raise ValueError(
+                f"LadrunoEmbeddedRebar: yield_pen needs 0 < eps_y < eps_su, "
+                f"got ({eps_y!r}, {eps_su!r})"
+            )
+        if bar_nodes is None or len(bar_nodes) not in (1, 2):
+            raise ValueError(
+                "LadrunoEmbeddedRebar: yield_pen (-yieldPen) needs bar_nodes "
+                "(-barNodes): the 1 or 2 bar nodes adjacent to the rebar node, "
+                f"got {bar_nodes!r}"
+            )
+    elif bar_nodes is not None:
+        raise ValueError(
+            "LadrunoEmbeddedRebar: bar_nodes (-barNodes) is only valid with "
+            "yield_pen (-yieldPen)"
         )
 
     # -- kt auto needs the host form ----------------------------------------
@@ -237,5 +275,10 @@ def embedded_rebar_args(
         else:
             assert wcap is not None
             args += ["-wcap", wcap]
+
+    if yield_pen is not None:
+        assert bar_nodes is not None
+        args += ["-yieldPen", eps_y, eps_su,
+                 "-barNodes", *(int(n) for n in bar_nodes)]
 
     return args
