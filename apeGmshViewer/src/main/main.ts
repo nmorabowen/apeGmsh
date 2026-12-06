@@ -59,7 +59,7 @@
 
 import { app, BrowserWindow, dialog, ipcMain, MessageChannelMain } from "electron";
 import { handle, listen, push, shown, type PageFeed } from "./ipc.ts";
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unwatchFile, watchFile } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { UserColumnRead } from "../reader/userFile.ts";
@@ -85,6 +85,7 @@ import { agentMode, arg, argvSkip, badArgs, file, headless, mode, out, reachMode
 import { measureResultsMode, PARTICLE_WINDOW, particleRun, registerMeasure, registerParticleHarness } from "./modes/measure.ts";
 import { heardFromAgent, listedOffers, offersPageLoading, pageCommitted, reachWindow, registerReach, type Reach } from "./modes/reach.ts";
 import { abandonRender, agentStartup, drawnSet, registerRender, whereStopped } from "./modes/render.ts";
+import { armWatchdog, createWatchdog, errText } from "./watchdog.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 /** The preload script of every window, beside dist/main.mjs; a module under ./modes/ takes it from here (VH3, #2868). */
@@ -108,112 +109,30 @@ if (badArgs !== null) {
   app.exit(2);
 }
 
-// ---------------------------------------------------------------------------
-// VA2h (#2665): no mode but view can hang. Electron answers an uncaught error
-// in main with a modal dialog, and a crashed or hung renderer leaves the
-// hidden window's process alive, so a caller waiting on the exit code would
-// wait forever. Every other mode ends in `headlessEnd`: the reason on stderr,
-// exit 1. A render also leaves its `--out` true to INV-6 (`abandonRender`),
-// and a capture writes the reason to `<out>.error.txt`.
-//
-// Electron's `unresponsive` needs input the renderer leaves unanswered, which
-// a hidden window never gets, so main also asks each window's page a trivial
-// question every second; no answer for `--hang-ms` (default 60 s) ends the run.
-// A page that is merely slow still answers between its tasks.
-// ---------------------------------------------------------------------------
-
-/** Set once the run is ending, so a late event (a renderer killed by the exit itself) changes nothing. */
-let ending = false;
-const errText = (err: unknown) => (err instanceof Error ? (err.stack ?? err.message) : String(err));
-/** How long a page may leave main's question unanswered (`--hang-ms`). */
-const HANG_MS = Number(arg("hang-ms") ?? 60000);
-
-/** The run ends: the reason on stderr, where it stopped (./modes/render.ts `whereStopped`), a render's `--out` left true to INV-6, exit 1. */
-function headlessEnd(reason: string): void {
-  if (ending) return;
-  ending = true;
-  let where = "";
-  try {
-    where = whereStopped();
-  } catch {
-    // Before the job is known: nothing was drawn.
-  }
-  const full = where ? `${reason}; ${where}` : reason;
-  const line = `apeGmshViewer: ${mode} failed: ${full}\n`;
-  process.stderr.write(line);
-  try {
-    if (mode === "render") abandonRender(full);
-    if (mode === "capture" && out) writeFileSync(`${out}.error.txt`, line);
-  } catch (err) {
-    process.stderr.write(`apeGmshViewer: ${mode}: the failure could not be recorded in --out: ${errText(err)}\n`);
-  }
-  // Out of the failing callback, and the windows gone first: one run that exited from inside it ended in an access violation, not 1.
-  setImmediate(() => {
+// The headless watchdog (./watchdog.ts; VA2h #2665, moved out by VR4-h #3253):
+// no mode but view can hang. Every failure ends the run in `watchdog.end`
+// (the reason on stderr, exit 1), and a page that leaves main's question
+// unanswered for `--hang-ms` (default 60000) ends it too.
+const watchdog = createWatchdog({
+  mode,
+  out,
+  hangMs: Number(arg("hang-ms") ?? 60000),
+  whereStopped,
+  abandonRender,
+  writeErr: (line) => process.stderr.write(line),
+  // The windows gone first, then exit 1.
+  exit: () => {
     for (const w of BrowserWindow.getAllWindows()) w.destroy();
     app.exit(1);
-  });
-}
-
-const TICK_MS = 1000;
-
-/**
- * Ask the page a trivial question every second; a page that leaves one
- * question unanswered for HANG_MS is hung. The wait is timed from when the
- * question was sent, and a tick that itself fires late (main was busy, so the
- * answer may sit unread in main's queue) gives no verdict: it restarts the
- * wait, so main's own stall is never blamed on the renderer (#2708 review).
- */
-function watchPage(w: BrowserWindow): void {
-  let asking = false;
-  let sentAt = 0;
-  let lastTick = Date.now();
-  const timer = setInterval(() => {
-    const now = Date.now();
-    const late = now - lastTick > 2 * TICK_MS;
-    lastTick = now;
-    if (w.isDestroyed() || ending) {
-      clearInterval(timer);
-      return;
-    }
-    if (late) {
-      if (asking) sentAt = now;
-      return;
-    }
-    if (asking) {
-      if (now - sentAt > HANG_MS) {
-        clearInterval(timer);
-        headlessEnd(`the renderer stopped responding: its page left main's question unanswered for ${HANG_MS} ms (--hang-ms)`);
-      }
-      return;
-    }
-    asking = true;
-    sentAt = now;
-    w.webContents.executeJavaScript("0").then(
-      () => {
-        asking = false;
-      },
-      () => {
-        asking = false;
-      },
-    );
-  }, TICK_MS);
-}
+  },
+});
 
 // ADR 0137 D13 (H0): every webContents the app creates denies new windows and
 // stays on the page it loaded (./windowPolicy.ts). Registered before any window,
 // so every later one inherits it.
 app.on("web-contents-created", (_e, contents) => guardContents(contents));
 
-if (headless) {
-  // A listener of its own also stops Electron's default handler, which is the modal.
-  process.on("uncaughtException", (err) => headlessEnd(`an uncaught error in the main process: ${errText(err)}`));
-  process.on("unhandledRejection", (err) => headlessEnd(`an unhandled rejection in the main process: ${errText(err)}`));
-  app.on("render-process-gone", (_e, _contents, details) => headlessEnd(`the renderer process is gone (${details.reason}, exit code ${details.exitCode})`));
-  app.on("browser-window-created", (_e, w) => {
-    w.on("unresponsive", () => headlessEnd("the renderer stopped responding (Electron's unresponsive)"));
-    watchPage(w);
-  });
-}
+if (headless) armWatchdog(watchdog, app);
 
 // Measurement of GPU throughput: lift the vsync and frame-rate caps.
 if (arg("uncapped") === "1") {
@@ -1137,28 +1056,26 @@ async function setSources(): Promise<SourceScope> {
 }
 
 // The `measure:*` handlers and the .ladruno read row (./modes/measure.ts, VH2 #2866).
-registerMeasure({ headlessEnd, errText, resultsHost, loader, preload });
-registerParticleHarness({ headlessEnd, errText, set: windowSet });
+registerMeasure({ headlessEnd: watchdog.end, errText, resultsHost, loader, preload });
+registerParticleHarness({ headlessEnd: watchdog.end, errText, set: windowSet });
 
 // The `capture:*` and `render:*` handlers (./modes/render.ts, VH3 #2868).
 registerRender({
   rowSet,
   closeCompare,
-  headlessEnd,
+  headlessEnd: watchdog.end,
   errText,
   shown,
   resultsHost,
-  isEnding: () => ending,
-  markEnding: () => {
-    ending = true;
-  },
+  isEnding: watchdog.isEnding,
+  markEnding: watchdog.markEnding,
 });
 
 handle(ipcMain, "app:fail")((_e, message) => {
   // A mode that fails must say so in its exit code (ADR 0128 D2: never a silent 0). `app.quit()` exits 0
   // whatever process.exitCode says, which let a capture that threw at 38 of 59 stills exit 0 (#2665).
   if (headless) {
-    headlessEnd(`the page failed: ${String(message)}`);
+    watchdog.end(`the page failed: ${String(message)}`);
     return;
   }
   process.stderr.write(`apeGmshViewer: ${String(message)}\n`);
@@ -1168,7 +1085,7 @@ app.whenReady().then(() => {
   appReadyAt = Date.now();
   if (mode === "measure-results") {
     // Not process.exitCode with app.quit(), which exits 0.
-    measureResultsMode(file!, out!).catch((err) => headlessEnd(errText(err)));
+    measureResultsMode(file!, out!).catch((err) => watchdog.end(errText(err)));
     return;
   }
   if (badArgs !== null || reachMode || outBusy || (mode === "render" && !renderJob)) return;
