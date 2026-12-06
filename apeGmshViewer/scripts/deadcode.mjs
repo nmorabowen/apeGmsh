@@ -6,6 +6,9 @@
 //   testHook      the same, but marked by a leading `// test hook` comment line (optionally
 //                 `// test hook: <reason>`): a seam the tests need into production behaviour.
 //                 The marker changes nothing for a zero-reference export or one src uses.
+// A re-export (a barrel's `export { x } from`, `export * from`, or `export { x }` of an import)
+// is not a reference: an export is used only where something imports it, directly or through
+// any chain of barrels.
 // Reachability uses `depcruise --output-type json` (type-only imports count, so a
 // types-only module an entry point imports is reachable). References come from one
 // pass of the TypeScript checker over every identifier of src/ and test/, which gives
@@ -98,12 +101,29 @@ export function exportReferences(root) {
     if (!set) refs.set(key, (set = new Set()));
     set.add(file);
   };
+  // A re-export is not a use (#3214, #3220). `export { x } from "./y.ts"`, `export * from`, and
+  // `import { x } from "./y.ts"; export { x };` only forward x, so they note nothing: the
+  // question passes to the barrel's importers, whose references resolve through every barrel
+  // to x's declaration. A body use of an imported name in the barrel still counts.
+  const isReExport = (spec) =>
+    spec.parent.parent.moduleSpecifier !== undefined || !!(checker.getExportSpecifierLocalTargetSymbol(spec)?.flags & ts.SymbolFlags.Alias);
   for (const sf of program.getSourceFiles()) {
     const file = rel(sf.fileName);
     if (!file.startsWith("src/") && !file.startsWith("test/")) continue;
+    // import bindings this file forwards with a local `export { x }`
+    const forwarded = new Set();
+    for (const st of sf.statements) {
+      if (!ts.isExportDeclaration(st) || st.moduleSpecifier || !st.exportClause || !ts.isNamedExports(st.exportClause)) continue;
+      for (const spec of st.exportClause.elements) {
+        const local = checker.getExportSpecifierLocalTargetSymbol(spec);
+        if (local && local.flags & ts.SymbolFlags.Alias) forwarded.add(local);
+      }
+    }
     const visit = (node) => {
       if (ts.isIdentifier(node)) {
         const parent = node.parent;
+        if (parent && ts.isExportSpecifier(parent) && isReExport(parent)) return;
+        if (parent && ts.isImportSpecifier(parent) && forwarded.has(checker.getSymbolAtLocation(parent.name))) return;
         const isDeclName =
           parent && ts.getNameOfDeclaration(parent) === node && !ts.isExportSpecifier(parent) && !ts.isImportSpecifier(parent);
         if (!isDeclName) {
