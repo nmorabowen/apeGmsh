@@ -573,6 +573,11 @@ def _program_facts(
     except ValueError as e:
         kind_error = str(e)
     pairing = {int(rec.tag): int(rec.fem_eid) for rec in model.elements()}
+    # A reinforce tie (``LadrunoEmbeddedRebar``) is an element the bridge
+    # minted, but the archive keeps it under /opensees/constraints, not in
+    # the element table: without this its id reads as unknown.
+    for tie in model._embedded_rebars:
+        pairing.setdefault(int(tie.ele_tag), -1)
     return names, kinds, kind_error, pairing, model.units
 
 
