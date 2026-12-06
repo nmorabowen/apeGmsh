@@ -59,6 +59,38 @@ test("VR4-g: every pick delegate on Viewport forwards its arguments and its answ
   }
 });
 
+/** A stand-in for any object: every property is another one, and every call is logged by its path. */
+function anything(log: string[], path: string): unknown {
+  return new Proxy(function () {}, {
+    get: (_t, k) => (typeof k === "symbol" ? undefined : anything(log, `${path}.${k}`)),
+    apply: (_t, _self, _args) => (log.push(path), anything(log, `${path}()`)),
+  });
+}
+
+test("VR4-g: Viewport.dispose releases the picker after the pointer listeners and before the navigator", () => {
+  const log: string[] = [];
+  const target = Object.create(Viewport.prototype) as object;
+  const v = new Proxy(target, { get: (t, k, r) => (k in t ? Reflect.get(t, k, r) : anything(log, String(k))) });
+  proto["dispose"]!.call(v);
+  const at = (name: string) => log.indexOf(name);
+  assert.equal(log.filter((n) => n === "picker.dispose").length, 1, "the picker is released once");
+  assert.ok(at("hoverCleanup") < at("picker.dispose") && at("picker.dispose") < at("nav.dispose"), log.join(", "));
+});
+
+test("VR4-g ViewportPicker.dispose: the box, the hover mark and the click's ID image go", () => {
+  const { picker } = pickerOn(initialState, { clear: () => assert.fail("no mark to clear") });
+  const log: string[] = [];
+  const p = picker as unknown as { boxPicker: unknown; clickPicker: unknown; lassoPath: number[] };
+  p.boxPicker = { dispose: () => log.push("box") };
+  p.clickPicker = { dispose: () => log.push("click") };
+  p.lassoPath = [1, 2];
+  picker.dispose();
+  assert.deepEqual(log, ["box", "click"]);
+  assert.equal(p.boxPicker, null);
+  assert.equal(p.clickPicker, null);
+  assert.deepEqual(p.lassoPath, []);
+});
+
 test("VR4-g: applyCamera on Viewport forwards to the camera requests", () => {
   const r = recorder();
   const v = Object.assign(Object.create(Viewport.prototype), { cameraRequests: r.obj });
