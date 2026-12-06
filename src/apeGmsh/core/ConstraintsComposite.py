@@ -3325,7 +3325,7 @@ class ConstraintsComposite(_DeclarationsMixin):
             ),
             name=name))
 
-    def embedded(self, host_label, embedded_label, *, tolerance=1.0,
+    def embedded(self, host_label, embedded_label, *, tolerance=0.0,
                  host_entities=None, embedded_entities=None,
                  stiffness="auto", stiffness_p=None,
                  rotational=False, pressure=False,
@@ -3373,11 +3373,14 @@ class ConstraintsComposite(_DeclarationsMixin):
             ``slave_label``. (Label validation is bypassed for
             ``EmbeddedDef`` — these labels may also be physical
             group names if no part registry is in use.)
-        tolerance : float, default 1.0
+        tolerance : float, default 0.0
             Maximum dimensionless barycentric excess allowed when
             locating an embedded node inside a host sub-element.
-            ``0.0`` means strictly inside; the default ``1.0``
-            preserves pre-Phase-2 permissive behaviour.  See
+            The default ``0.0`` means strictly inside (a node on a
+            host face or edge passes; the gate carries a 1e-6 float
+            slack), the same default as :class:`EmbeddedDef` and
+            ``Assembly.embedded``. ``0.05`` allows ~5% extrapolation.
+            A node beyond it raises ``ValueError`` at resolve; see
             :class:`EmbeddedDef` for the fail-loud gate.
         stiffness : float or ``"auto"``, default ``"auto"``
             Penalty stiffness ``K`` of the emitted

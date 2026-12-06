@@ -95,3 +95,24 @@ def test_filleted_path_pipes(g):
     assert out["volume"] is not None
     vols = [t for _, t in gmsh.model.getEntities(3)]
     assert out["volume"] in vols
+
+
+@pytest.mark.parametrize("hw, length", [(0.01, 0.05), (10.0, 50.0)])
+def test_sweep_finds_caps_at_any_scale(g, hw, length):
+    """End caps are found for a short sweep too, not only above an
+    absolute chord length (the old ``TOL = 0.1`` dropped them silently)."""
+    path = g.model.geometry.add_polyline([(0.0, 0.0, 0.0), (0.0, 0.0, length)])
+    profile = g.model.geometry.add_polyline(
+        [(-hw, -hw, 0.0), (hw, -hw, 0.0), (hw, hw, 0.0), (-hw, hw, 0.0)],
+        closed=True,
+    )
+    loop = g.model.geometry.add_curve_loop(profile)
+    face = g.model.geometry.add_plane_surface(loop)
+    out = g.model.geometry.sweep(face, path)
+    assert out["start_cap"] is not None
+    assert out["end_cap"] is not None
+    assert out["start_cap"] != out["end_cap"]
+    z0 = gmsh.model.occ.getCenterOfMass(2, out["start_cap"])[2]
+    z1 = gmsh.model.occ.getCenterOfMass(2, out["end_cap"])[2]
+    assert z0 == pytest.approx(0.0, abs=1e-9 * length)
+    assert z1 == pytest.approx(length, rel=1e-9)

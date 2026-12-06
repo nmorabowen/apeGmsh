@@ -902,7 +902,7 @@
     },
     "g.constraints.embedded": {
       "doc": "Embed lower-dimensional elements inside a host volume or",
-      "signature": "embedded(host_label, embedded_label, *, tolerance=1.0, host_entities=None, embedded_entities=None, stiffness='auto', stiffness_p=None, rotational=False, pressure=False, host_coupling='linear', name=None) -> 'EmbeddedDef'",
+      "signature": "embedded(host_label, embedded_label, *, tolerance=0.0, host_entities=None, embedded_entities=None, stiffness='auto', stiffness_p=None, rotational=False, pressure=False, host_coupling='linear', name=None) -> 'EmbeddedDef'",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.constraints.embedded"
     },
