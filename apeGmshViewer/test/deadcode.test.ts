@@ -134,6 +134,9 @@ test("a re-export is not a use: the question passes through every barrel to its 
         "export const plantedStar = 4;",
         "export const plantedForwardedOnly = 5;",
         "export const plantedSrcUsed = 6;",
+        "export const plantedNamespace = 7;",
+        "export const plantedBodyUse = 8;",
+        "export const plantedShorthand = 9;",
         "",
       ].join("\n"),
     );
@@ -141,7 +144,7 @@ test("a re-export is not a use: the question passes through every barrel to its 
     writeFileSync(
       join(p, "barrelA.ts"),
       [
-        'export { plantedOnce, plantedTwice, plantedStar, plantedForwardedOnly, plantedSrcUsed } from "./leaf.ts";',
+        'export { plantedOnce, plantedTwice, plantedStar, plantedForwardedOnly, plantedSrcUsed, plantedNamespace } from "./leaf.ts";',
         'import { plantedLocal } from "./leaf.ts";',
         "export { plantedLocal };",
         "",
@@ -150,7 +153,26 @@ test("a re-export is not a use: the question passes through every barrel to its 
     // barrel two forwards barrel one by name; barrelStar forwards it with `export *`
     writeFileSync(join(p, "barrelB.ts"), 'export { plantedTwice } from "./barrelA.ts";\n');
     writeFileSync(join(p, "barrelStar.ts"), 'export * from "./barrelA.ts";\n');
-    writeFileSync(join(p, "user.ts"), 'import { plantedSrcUsed } from "./barrelStar.ts";\nexport const plantedUser = plantedSrcUsed + 1;\n');
+    // a barrel that forwards two imports and also uses them in its own body, once as a shorthand property
+    writeFileSync(
+      join(p, "barrelBody.ts"),
+      [
+        'import { plantedBodyUse, plantedShorthand } from "./leaf.ts";',
+        "export { plantedBodyUse, plantedShorthand };",
+        "export const plantedBodyHolder = plantedBodyUse + 1;",
+        "export const plantedShorthandHolder = { plantedShorthand };",
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(p, "user.ts"),
+      [
+        'import { plantedSrcUsed } from "./barrelStar.ts";',
+        'import * as B from "./barrelA.ts";',
+        "export const plantedUser = plantedSrcUsed + B.plantedNamespace;",
+        "",
+      ].join("\n"),
+    );
     writeFileSync(
       join(dir, "test", "plantedUse.ts"),
       [
@@ -175,8 +197,18 @@ test("a re-export is not a use: the question passes through every barrel to its 
     await t.test("an export only a barrel forwards stays zeroRef", () => {
       assert.deepEqual(missing("zeroRef", ["plantedForwardedOnly"]), [], "the barrel counted as a reference");
     });
+    const reported = (names: string[]) => KINDS.flatMap((k) => names.filter((n) => cur[k].includes(leaf(n))).map((n) => `${k}: ${n}`));
     await t.test("an export src imports through a barrel is used", () => {
-      for (const k of KINDS) assert.ok(!cur[k].includes(leaf("plantedSrcUsed")), `reported as ${k}`);
+      assert.deepEqual(reported(["plantedSrcUsed"]), []);
+    });
+    await t.test("an export src reads as a namespace member through a barrel (B.x) is used", () => {
+      assert.deepEqual(reported(["plantedNamespace"]), []);
+    });
+    await t.test("a forwarded import the barrel's own body uses is used", () => {
+      assert.deepEqual(reported(["plantedBodyUse"]), []);
+    });
+    await t.test("a forwarded import the barrel's own body uses as a shorthand property is used", () => {
+      assert.deepEqual(reported(["plantedShorthand"]), []);
     });
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 });

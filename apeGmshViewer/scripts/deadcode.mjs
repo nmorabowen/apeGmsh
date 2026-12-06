@@ -124,8 +124,14 @@ export function exportReferences(root) {
         const parent = node.parent;
         if (parent && ts.isExportSpecifier(parent) && isReExport(parent)) return;
         if (parent && ts.isImportSpecifier(parent) && forwarded.has(checker.getSymbolAtLocation(parent.name))) return;
+        // A shorthand `{ x }` and a member read `B.x` are uses, though TypeScript names them as declarations.
         const isDeclName =
-          parent && ts.getNameOfDeclaration(parent) === node && !ts.isExportSpecifier(parent) && !ts.isImportSpecifier(parent);
+          parent &&
+          ts.getNameOfDeclaration(parent) === node &&
+          !ts.isExportSpecifier(parent) &&
+          !ts.isImportSpecifier(parent) &&
+          !ts.isShorthandPropertyAssignment(parent) &&
+          !ts.isPropertyAccessExpression(parent);
         if (!isDeclName) {
           let sym = checker.getSymbolAtLocation(node);
           if (parent && ts.isShorthandPropertyAssignment(parent) && parent.name === node) {
