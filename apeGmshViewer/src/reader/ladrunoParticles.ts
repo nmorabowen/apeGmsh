@@ -40,11 +40,7 @@
 import type { UnitSystemId } from "../state/types.ts";
 import { UNIT_SYSTEMS } from "../schema/units.ts";
 import { H5ReadError, readRows, type H5ReadModule, type H5RowsDataset } from "./h5open.ts";
-
-/** HDF5 type classes, as h5wasm reports `metadata.type`. */
-const H5T_INTEGER = 0;
-const H5T_FLOAT = 1;
-const H5T_STRING = 3;
+import { H5T_FLOAT, H5T_INTEGER, H5T_STRING, trimNul } from "./h5util.ts";
 
 /** Field names: §2.5 C2-NAME. */
 const FIELD_NAME = /^[A-Z][A-Z0-9_]*$/;
@@ -923,7 +919,7 @@ function one(v: unknown, where: string, code: string): unknown {
 /** A string value with the NUL padding of a fixed-length string removed. */
 function trimText(v: unknown): string {
   if (typeof v !== "string") throw new ParticleContractError("C2-ATTR", `a string attribute read as ${typeof v}`);
-  return v.replace(/\0+$/, "");
+  return trimNul(v);
 }
 
 function safe(x: bigint, where: string): number {

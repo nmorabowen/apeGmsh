@@ -30,11 +30,9 @@
 //
 // Browser-safe: no Node import, and no import of reader/ladruno.ts (it imports this).
 
-import { intOf, ints, modelGroupFor, oneValue, sameTime, type ECtors, type EDataset, type EFile, type EGroup, type ElementsFail } from "./ladrunoElements.ts";
+import { intOf, ints, modelGroupFor, sameTime, type ECtors, type EDataset, type EFile, type EGroup, type ElementsFail } from "./ladrunoElements.ts";
 import type { LayerGroupInfo } from "./results.ts";
-
-const H5T_INTEGER = 0;
-const H5T_FLOAT = 1;
+import { H5T_FLOAT, H5T_INTEGER, oneValue } from "./h5util.ts";
 
 interface LayerBucket {
   info: LayerGroupInfo;

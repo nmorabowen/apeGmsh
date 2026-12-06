@@ -9,6 +9,7 @@
 // on no proof.
 
 import { openH5 } from "./h5open.ts";
+import { H5T_FLOAT, H5T_INTEGER, isDataset, isGroup } from "./h5util.ts";
 import { partOf, partSiblings } from "./ladrunoParts.ts";
 import { pyFloat, type FpAttr, type H5Meta, type FpDataset, type FpFile, type FpGroup, type FpH5 } from "./rf1.ts";
 import { nameProblem } from "./userRules.ts";
@@ -133,8 +134,6 @@ export interface RecordedLambdas {
 /** The modal groups under `ON_NODES`, translational first (Python's `discover_modes` order). */
 const MODAL_GROUPS = ["MODES_OF_VIBRATION(U)", "MODES_OF_VIBRATION(R)"];
 const STAGE = "MODEL_STAGE[";
-const H5T_INTEGER = 0;
-const H5T_FLOAT = 1;
 
 /**
  * The file to read: `path` alone, or the first part of its set (Python's
@@ -194,12 +193,10 @@ export function recordedLambdas(h5: FpH5, path: string, list: (dir: string) => r
   } catch (err) {
     throw new LambdasRefused(`${first} cannot be opened: ${err instanceof Error ? err.message : String(err)}`);
   }
-  const isGroup = (x: unknown): x is FpGroup => x instanceof (h5.Group as unknown as abstract new () => unknown);
-  const isDataset = (x: unknown): x is FpDataset => x instanceof (h5.Dataset as unknown as abstract new () => unknown);
   const sub = (g: FpGroup, name: string): FpGroup | null => {
     if (!g.keys().includes(name)) return null;
     const x = g.get(name);
-    return isGroup(x) ? x : null;
+    return isGroup(h5, x) ? x : null;
   };
   const out: RecordedLambdas = { sets: new Map(), steps: new Map() };
   try {
@@ -225,7 +222,7 @@ export function recordedLambdas(h5: FpH5, path: string, list: (dir: string) => r
           for (const modeKey of keyed(sg, "MODE_")) {
             const ds = sg.get(modeKey);
             const where = `${file} ${stage}: ON_NODES/${name}/DATA/${stepKey}/${modeKey}`;
-            if (!isDataset(ds) && !isGroup(ds)) throw new LambdasRefused(`${where} is not a dataset`);
+            if (!isDataset(h5, ds) && !isGroup(h5, ds)) throw new LambdasRefused(`${where} is not a dataset`);
             const lam = (ds as FpDataset).attrs["LAMBDA"];
             if (lam === undefined) throw new LambdasRefused(`${where} has no LAMBDA attribute; the eigenvalue of this mode is not recorded.`);
             modes.push([Number(modeKey.slice("MODE_".length)) + 1, scalar(lam, `${where}@LAMBDA`)]);
