@@ -141,26 +141,6 @@ function summarize(s: State, resolved: ReturnType<typeof collectResolvedPatterns
     if (s.loads.showElementLoads) {
       elementLoads += p.counts.elementLoads;
       for (const el of pat.elementLoads) {
-        if (el.kind === "beamUniform") {
-          beamUniform++;
-          const rawMag = el.globalVector
-            ? Math.max(Math.hypot(...el.globalVector), el.globalVectorEnd ? Math.hypot(...el.globalVectorEnd) : 0)
-            : Math.max(Math.hypot(el.wy, el.wz, el.wx), el.localEnd ? Math.hypot(...el.localEnd) : 0);
-          const conv = rawMag * Math.abs(factor) * units.beamLoad.factor;
-          if (conv > peakBeamUniform) peakBeamUniform = conv;
-        } else if (el.kind === "beamPoint") {
-          beamPoint++;
-          const rawMag = Math.hypot(el.wy, el.wz, el.wx);
-          const conv = rawMag * Math.abs(factor) * units.force.factor;
-          if (conv > peakBeamPoint) peakBeamPoint = conv;
-        } else {
-          surfacePressure++;
-          const rawMag = el.globalVector
-            ? Math.hypot(el.globalVector[0], el.globalVector[1], el.globalVector[2])
-            : Math.abs(el.pressure);
-          const conv = rawMag * Math.abs(factor) * units.surfacePressure.factor;
-          if (conv > peakSurfacePressure) peakSurfacePressure = conv;
-        }
         const targetDecls: DeclPath[] = [];
         for (const eid of el.elementIds) {
           const decl =
@@ -182,6 +162,30 @@ function summarize(s: State, resolved: ReturnType<typeof collectResolvedPatterns
           skipTarget(p.title, "element load on no element in the mesh");
         } else if (el.kind === "bodyForce" && targetDecls.some((dp) => nodesPerElement(s, dp) < 3)) {
           skipTarget(p.title, "bodyForce on a line element");
+        }
+        // A row the arrows skip on every target (the rule above) draws nothing, so it is
+        // neither counted nor in the peak: it reaches the panel as the notice only (#3181).
+        if (targetDecls.length > 0) {
+          if (el.kind === "beamUniform") {
+            beamUniform++;
+            const rawMag = el.globalVector
+              ? Math.max(Math.hypot(...el.globalVector), el.globalVectorEnd ? Math.hypot(...el.globalVectorEnd) : 0)
+              : Math.max(Math.hypot(el.wy, el.wz, el.wx), el.localEnd ? Math.hypot(...el.localEnd) : 0);
+            const conv = rawMag * Math.abs(factor) * units.beamLoad.factor;
+            if (conv > peakBeamUniform) peakBeamUniform = conv;
+          } else if (el.kind === "beamPoint") {
+            beamPoint++;
+            const rawMag = Math.hypot(el.wy, el.wz, el.wx);
+            const conv = rawMag * Math.abs(factor) * units.force.factor;
+            if (conv > peakBeamPoint) peakBeamPoint = conv;
+          } else {
+            surfacePressure++;
+            const rawMag = el.globalVector
+              ? Math.hypot(el.globalVector[0], el.globalVector[1], el.globalVector[2])
+              : Math.abs(el.pressure);
+            const conv = rawMag * Math.abs(factor) * units.surfacePressure.factor;
+            if (conv > peakSurfacePressure) peakSurfacePressure = conv;
+          }
         }
         if (
           !is2D &&
