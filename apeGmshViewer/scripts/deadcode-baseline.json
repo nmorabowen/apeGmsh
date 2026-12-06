@@ -15,7 +15,7 @@
       "src/combination/evaluate.ts:readState",
       "src/combination/userSource.ts:userResultSource",
       "src/reader/userFile.ts:readEntityValues",
-      "src/state/selectors.ts:windowContentOf"
+      "src/state/selectors/windows.ts:windowContentOf"
     ],
     "testHook": [
       "src/reader/h5open.ts:openHandlesOn",
