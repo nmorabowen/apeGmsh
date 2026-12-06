@@ -697,6 +697,61 @@ test("VR1-b #3161: the arrows decode eleLoad rows as OpenSees does, and name eve
   assert.equal(nominal3D(one(2, "-beamUniform", "-10.0"), shoeBlobs).maxElementLoadMag, 10, "the same row on the beam is drawn");
 });
 
+test("VR5-i #3181: the panel counts and peaks only the element loads the arrows draw on at least one target", () => {
+  const els = shoeState.mesh!.elements;
+  const [p0, p1] = [els[0]!, els[1]!];
+  const tagOf = (p: string) => shoeState.decls[p]!.element!.metas[0]!.tag;
+  const retyped = (s: State, path: string, type: string): State => {
+    const d = s.decls[path]!;
+    return { ...s, decls: { ...s.decls, [path]: { ...d, type, refs: {}, element: { ...d.element!, metas: [{ ...d.element!.metas[0]!, type, args: [1.0, 1] }] } } } };
+  };
+  const rows = (ndm: 2 | 3, ...r: (string | number)[][]) => opsElementLoadsState(shoeState, ndm, r);
+  // The panel and the arrows agree: a kind counts exactly when an arrow of it is drawn.
+  const panel = (s: State, what: string) => {
+    const sum = loadsSummaryOf(s);
+    const drawn = nominal3D(s, shoeBlobs).maxElementLoadMag;
+    assert.equal(sum.counts.beamUniform > 0, drawn > 0, `${what}: count ${sum.counts.beamUniform}, arrow ${drawn}`);
+    return sum;
+  };
+
+  // A beamUniform on a truss: no arrow, so no count and no peak (main gave 1 and 10).
+  const onTruss = panel(retyped(rows(2, ["-ele", tagOf(p0), "-type", "-beamUniform", "-10.0"]), p0, "Truss"), "truss");
+  assert.equal(onTruss.counts.beamUniform, 0);
+  assert.equal(onTruss.peaks.beamUniform, 0);
+  assert.match(onTruss.notice ?? "", /1 beamUniform on an element that is not a beam-column in Plain_1/, "named, not dropped");
+  assert.equal(onTruss.counts.elementLoads, 1, "the pattern still lists its row");
+
+  // A beamUniform on no element in the mesh: the same.
+  const missing = panel(rows(2, ["-ele", 987654321, "-type", "-beamUniform", "-10.0"]), "missing");
+  assert.deepEqual([missing.counts.beamUniform, missing.peaks.beamUniform], [0, 0]);
+  assert.match(missing.notice ?? "", /1 element load on no element in the mesh in Plain_1/);
+
+  // A LadrunoMembrane pressure is the bridge's `-beamUniform 0.0 q 0.0` on a membrane, which names no geomTransf.
+  const membrane = panel(retyped(rows(3, ["-ele", tagOf(p0), "-type", "-beamUniform", "0.0", "-5.0", "0.0"]), p0, "LadrunoMembrane"), "membrane");
+  assert.deepEqual([membrane.counts.beamUniform, membrane.peaks.beamUniform], [0, 0]);
+  assert.match(membrane.notice ?? "", /1 beamUniform on an element that is not a beam-column in Plain_1/);
+
+  // A row on a truss and a beam draws on the beam, so it counts once with its own peak; a skipped row beside it adds nothing.
+  const mixed = panel(
+    retyped(rows(2, ["-ele", tagOf(p0), tagOf(p1), "-type", "-beamUniform", "-10.0"], ["-ele", 987654321, "-type", "-beamUniform", "-50.0"]), p0, "Truss"),
+    "mixed",
+  );
+  assert.deepEqual([mixed.counts.beamUniform, mixed.peaks.beamUniform], [1, 10]);
+  assert.equal(mixed.counts.elementLoads, 2);
+
+  // A beamPoint is held to the same rule.
+  const point = loadsSummaryOf(retyped(rows(2, ["-ele", tagOf(p0), "-type", "-beamPoint", "-25.0", "0.5"]), p0, "Truss"));
+  assert.deepEqual([point.counts.beamPoint, point.peaks.beamPoint], [0, 0]);
+  assert.deepEqual([loadsSummaryOf(rows(2, ["-ele", tagOf(p0), "-type", "-beamPoint", "-25.0", "0.5"])).counts.beamPoint], [1]);
+
+  // A pressure on resolved elements still counts, one per element, as the arrows draw it.
+  const nTri = l3Model.blocks.find((b) => b.alias === "tri3")!.ids.length;
+  const dead = onlyCase("dead");
+  assert.equal(loadsSummaryOf(dead).counts.surfacePressure, nTri);
+  assert.equal(loadsSummaryOf(dead).peaks.surfacePressure, 7);
+  assert.equal(nominal3D(dead, l3Blobs).surfacePressureCount, nTri);
+});
+
 test("OpenSees-pattern bare -surfaceLoad (the bridge's form) is listed with a notice, not dropped (#2385 review 2)", () => {
   const tag = shoeState.decls[shoeState.mesh!.elements[0]!]!.element!.metas[0]!.tag;
   const s = opsElementLoadsState(shoeState, 3, [["-ele", tag, "-type", "-surfaceLoad"]]);
@@ -1433,6 +1488,34 @@ test("the sizing is written once: the arrow shader embeds each SIZING_EXPR verba
   // The twin is the expressions: a shaft at 1 px per mm, under, inside and over the [15, 80] px band.
   const u = { headPx: 10, minPx: 15, maxPx: 80, radius: 1, thin: true };
   assert.deepEqual([0.005, 0.04, 2].map((len) => Math.round(screenArrow(len, 0, 0.001, u).L / 0.001)), [15, 40, 80]);
+});
+
+test("VR5-i #3256: the arrow shader's worldPerPixel is the world height of one pixel, against a perspective and an orthographic camera", () => {
+  // The compiled shader's own function, run in JavaScript: GLSL's m[col][row] is three's column-major elements[col * 4 + row].
+  const layer = new LoadsLayer();
+  const glsl = compiledShader(layer.lines).vertexShader;
+  layer.dispose();
+  const m = /\nfloat worldPerPixel\(vec4 mv\) \{\n([\s\S]*?)\n\}\n/.exec(glsl);
+  assert.ok(m, "the arrow shader declares worldPerPixel(vec4 mv)");
+  assert.equal(glsl.split("float wpp = worldPerPixel( mvAt );").length, 2, "the arrows size by it, once");
+  const body = m[1]!.replace(/projectionMatrix\[(\d)\]\[(\d)\]/g, "P[$1 * 4 + $2]").replace(/\bfloat\s+/g, "let ");
+  const wpp = new Function("P", "mv", "uViewportH", body) as (P: number[], mv: { z: number }, h: number) => number;
+  const H = 800;
+  // Perspective: the view is 2·d·tan(fov/2) high at depth d, over H pixels.
+  const persp = new THREE.PerspectiveCamera(50, 1.5, 0.1, 1000);
+  for (const d of [0.5, 10, 300]) {
+    const want = (2 * d * Math.tan(THREE.MathUtils.degToRad(50) / 2)) / H;
+    const got = wpp(persp.projectionMatrix.elements, { z: -d }, H);
+    assert.ok(Math.abs(got / want - 1) < 1e-12, `perspective at depth ${d}: ${got}, not ${want}`);
+  }
+  // Orthographic: (top - bottom) / zoom high at every depth.
+  const ortho = new THREE.OrthographicCamera(-6, 6, 4, -4, 0.1, 1000);
+  ortho.zoom = 2;
+  ortho.updateProjectionMatrix();
+  for (const d of [0.5, 300]) {
+    const got = wpp(ortho.projectionMatrix.elements, { z: -d }, H);
+    assert.ok(Math.abs(got / (8 / 2 / H) - 1) < 1e-12, `orthographic at depth ${d}: ${got}, not ${8 / 2 / H}`);
+  }
 });
 
 test("each glyph shader compiles to its own program: the comb bars and the arrows have distinct three.js cache keys", () => {
