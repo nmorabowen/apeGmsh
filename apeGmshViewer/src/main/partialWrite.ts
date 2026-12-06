@@ -82,7 +82,7 @@ export function partialName(file: string, host: string, pid: number, token: stri
 }
 
 /** The names of `file`'s partials, any writer's: the host and the pid captured. */
-export function partialPattern(file: string): RegExp {
+function partialPattern(file: string): RegExp {
   const esc = basename(file).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`^${esc}\\.([a-z0-9_]+)-(\\d+)-[0-9a-f]+\\.partial$`);
 }
