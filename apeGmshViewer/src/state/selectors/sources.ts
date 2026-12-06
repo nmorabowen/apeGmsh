@@ -151,13 +151,6 @@ export function shortValue(v: DeclValue | Param[] | undefined): string {
   return String(v);
 }
 
-/** A declaration's parameters by field name (its first owner), `field=value` each. */
-export function namedParams(d: DeclRecord | null): string {
-  const p = d?.params[0];
-  if (!p) return "";
-  return Object.entries(p.params).map(([k, v]) => `${k}=${shortValue(v)}`).join(" · ");
-}
-
 /**
  * The declaration of each recorder group, from `rows/<store>`: "one per
  * group, in index order" (h5-schema.md), the index being the trailing `_<i>`

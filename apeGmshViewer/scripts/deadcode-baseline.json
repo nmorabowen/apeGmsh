@@ -3,7 +3,7 @@
   "counts": {
     "unreachable": 1,
     "zeroRef": 0,
-    "testOnly": 4,
+    "testOnly": 3,
     "testHook": 4
   },
   "names": {
@@ -14,8 +14,7 @@
     "testOnly": [
       "src/combination/evaluate.ts:readState",
       "src/combination/userSource.ts:userResultSource",
-      "src/reader/userFile.ts:readEntityValues",
-      "src/state/selectors/windows.ts:windowContentOf"
+      "src/reader/userFile.ts:readEntityValues"
     ],
     "testHook": [
       "src/reader/h5open.ts:openHandlesOn",
