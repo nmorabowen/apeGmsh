@@ -364,7 +364,7 @@ def infer_node_ndf(
             structural.append((cls, frozenset({int(f)}), int(f), ids))
 
     if not structural:
-        return {}
+        return _with_node_to_surface_masters(fem, {}, ndm)
 
     # Per-node floor = max of the incident structural classes' floors.
     all_ids = np.unique(
@@ -395,10 +395,52 @@ def infer_node_ndf(
                 f"ADR 0046 / 0048."
             )
 
-    return {
+    return _with_node_to_surface_masters(fem, {
         int(t): int(f)
         for t, f in zip(all_ids.tolist(), floors.tolist())
-    }
+    }, ndm)
+
+
+#: The ndf of a ``node_to_surface`` phantom (``_emit_phantom_nodes``), which
+#: the master's ``rigidLink beam`` to it requires the master to share.
+_N2S_PHANTOM_NDF = 6
+
+
+def _with_node_to_surface_masters(
+    fem: "FEMData", inferred: "dict[int, int]", ndm: int,
+) -> "dict[int, int]":
+    """Give every 3-D ``node_to_surface`` master the phantoms' ndf.
+
+    The master is ``rigidLink beam``-ed to 6-DOF phantoms, so it must carry
+    ndf 6. A master no element touches (a free point, the usual case) would
+    otherwise fall to the ``ops.model`` envelope, often 3 in a solid model,
+    and OpenSees rejects the link. It is not decoupled, so ``ops.ndf``
+    cannot reach it either. A master an element already sizes to another
+    ndf fails loud here. Stage-claimed records stay in
+    ``fem.nodes.constraints``, so they are covered. 2-D is left alone: the
+    construct has no 2-D reading (see :func:`_emit_phantom_nodes`).
+    """
+    if int(ndm) != 3:
+        return inferred
+    nc = getattr(getattr(fem, "nodes", None), "constraints", None)
+    n2s = getattr(nc, "node_to_surfaces", None)
+    if n2s is None:
+        return inferred
+    for rec in n2s():
+        master = int(rec.master_node)
+        have = inferred.get(master)
+        if have is None:
+            inferred[master] = _N2S_PHANTOM_NDF
+        elif have != _N2S_PHANTOM_NDF:
+            raise BridgeError(
+                f"node_to_surface{' ' + repr(rec.name) if rec.name else ''}: "
+                f"master node {master} has ndf {have} from its incident "
+                f"elements, but it is rigidLink-ed to 6-DOF phantom nodes, "
+                f"so OpenSees needs ndf {_N2S_PHANTOM_NDF}. Use a master "
+                f"that only 6-DOF elements (or none) touch, e.g. a free "
+                f"point or a beam node."
+            )
+    return inferred
 
 
 def membrane_interior_nodes(
