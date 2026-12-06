@@ -173,7 +173,8 @@ async function foldingPairing(): Promise<typeof pairing> {
 // and the reader then read the set of the stem `Model`, a different set.
 test("#3171: the mixed-case folder; pairing's part slot is partSiblings' set, folding or not", async () => {
   const names = ["model.h5", "Model.part-1.ladruno", "model.part-2.ladruno"];
-  const list = (d: string) => (d === dir ? names : []);
+  // One directory: pairing lists `dirname(stem)`, the reader the part's directory with its separator.
+  const list = () => names;
   const folding = await foldingPairing();
   assert.equal(folding.FOLD_CASE, true, "the second instance folds case");
   assert.equal(folding.samePath(p("Model.h5"), p("model.h5")), true, "and its samePath folds, so only the stem rule keeps the parts apart");
