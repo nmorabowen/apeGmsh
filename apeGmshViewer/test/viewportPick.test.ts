@@ -172,11 +172,20 @@ test("VR4-g: the pick context reads the viewport's fields when it is used, and f
   assert.equal(ctx.hitAt(1, 2), "hit");
   assert.equal(ctx.pickAt(3, 4), "pick");
   const group = new THREE.Group();
-  assert.equal(ctx.makeLines(new Float32Array(6), null, 5, 0xff), "lines");
+  const pos = new Float32Array(6), col = new Float32Array(6);
+  // Distinct values in every slot, so a swapped or dropped argument shows.
+  assert.equal(ctx.makeLines(pos, col, 5, 0xff), "lines");
   ctx.clear(group);
   ctx.requestRender();
-  assert.deepEqual(r.calls.map(([n, a]) => [n, a.length]), [["hitAt", 2], ["pickAt", 2], ["makeLines", 4], ["clear", 1], ["requestRender", 0]]);
+  assert.equal(r.calls.length, 5);
+  assert.deepEqual(r.calls[0], ["hitAt", [1, 2]], "hitAt forwards x then y");
+  assert.deepEqual(r.calls[1], ["pickAt", [3, 4]], "pickAt forwards x then y");
+  assert.equal(r.calls[2]![0], "makeLines");
+  const [mPos, mCol, mWidth, mColour] = r.calls[2]![1];
+  assert.ok(mPos === pos && mCol === col && mWidth === 5 && mColour === 0xff, "makeLines forwards pos, col, width, colour in order");
+  assert.equal(r.calls[3]![0], "clear");
   assert.equal(r.calls[3]![1][0], group);
+  assert.deepEqual(r.calls[4], ["requestRender", []]);
 });
 
 test("VR4-g: the camera context reads the viewport's fields when it is used, and forwards its calls", () => {
@@ -198,13 +207,20 @@ test("VR4-g: the camera context reads the viewport's fields when it is used, and
     v[field] = value;
     assert.equal((ctx as unknown as Record<string, unknown>)[field], value, `ctx.${field} reads viewport.${field} now`);
   }
-  const info = {} as MeshInfo, geom = {} as never, h = { yaw: 1, tilt: 2 };
-  ctx.frame(info, h, null);
-  ctx.frameGeometry(geom, null);
-  assert.equal(ctx.fitParticles(h), true);
-  ctx.frameTo(null);
+  // Non-null heading and focus, distinct per call, so a dropped or swapped argument shows.
+  const info = {} as MeshInfo, geom = {} as never, h = { yaw: 1, tilt: 2 }, h2 = { yaw: 3, tilt: 4 }, h3 = { yaw: 5, tilt: 6 };
+  const focus = { center: [1, 2, 3], radius: 4 } as never, focus2 = { center: [5, 6, 7], radius: 8 } as never;
+  ctx.frame(info, h, focus);
+  ctx.frameGeometry(geom, h2);
+  assert.equal(ctx.fitParticles(h3), true);
+  ctx.frameTo(focus2);
   assert.equal(ctx.currentPose(), "pose");
-  assert.deepEqual(r.calls, [["frame", [info, h, null]], ["frameGeometry", [geom, null]], ["fitParticles", [h]], ["frameTo", [null]], ["currentPose", []]]);
+  assert.equal(r.calls.length, 5);
+  for (const [i, name, args] of [[0, "frame", [info, h, focus]], [1, "frameGeometry", [geom, h2]], [2, "fitParticles", [h3]], [3, "frameTo", [focus2]], [4, "currentPose", []]] as const) {
+    assert.equal(r.calls[i]![0], name);
+    assert.equal(r.calls[i]![1].length, args.length, `${name} forwards ${args.length} arguments`);
+    args.forEach((a, k) => assert.equal(r.calls[i]![1][k], a, `${name} argument ${k} is the one passed`));
+  }
 });
 
 /** A picker over `s`, with what is drawn given by `drawn`. */
