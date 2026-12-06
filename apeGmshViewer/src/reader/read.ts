@@ -38,6 +38,7 @@ import type {
 import { SIDE_CHANNEL_DECL_VERBS } from "../schema/results.ts";
 import { flattenNumericRows } from "../mesh/sectionProfile.ts";
 import { openH5, type H5FS } from "./h5open.ts";
+import { has } from "./h5util.ts";
 import { runOfTag } from "../model/tagRuns.ts";
 
 // The frame-member geometry is src/mesh/sectionProfile.ts (VR3-e, #3190); this path keeps its names.
@@ -1216,20 +1217,6 @@ export function tieBonds(path: string, c: TieColumns): EmbeddedRebarTies {
 
 function joinPath(parent: string, name: string): string {
   return parent === "/" ? `/${name}` : `${parent}/${name}`;
-}
-
-/**
- * The names each open group lists, read once: `group` and `dataset` ask per
- * child, and listing the group for each is quadratic in its children (#2835).
- * The file is open read-only, so a group's listing cannot change.
- */
-const listed = new WeakMap<H5Group, ReadonlySet<string>>();
-
-/** Whether `g` lists `name`. A listing, not `g.get`, which reads a broken link as absent (#424). */
-function has(g: H5Group, name: string): boolean {
-  let names = listed.get(g);
-  if (!names) listed.set(g, names = new Set(g.keys()));
-  return names.has(name);
 }
 
 function num(v: Param | Param[] | undefined, where: string): number {

@@ -22,12 +22,8 @@
 // No Node import at the top: the renderer bundle may import types from here.
 
 import { openH5, type H5FS } from "./h5open.ts";
+import { H5T_FLOAT, H5T_INTEGER, H5T_STRING, isDataset, isGroup, resolves, trimNul } from "./h5util.ts";
 import { partOf, partSiblings } from "./ladrunoParts.ts";
-
-/** HDF5 type classes, as h5wasm reports them in `metadata.type`. */
-const H5T_INTEGER = 0;
-const H5T_FLOAT = 1;
-const H5T_STRING = 3;
 
 /** The h5wasm metadata of a dataset or an attribute that this file reads. */
 export interface H5Meta {
@@ -153,18 +149,6 @@ function partFiles(path: string, list: (dir: string) => readonly string[]): stri
   return sibs.map((s) => s.path);
 }
 
-function isGroup(h5: FpH5, x: unknown): x is FpGroup {
-  return x instanceof (h5.Group as unknown as abstract new () => unknown);
-}
-function isDataset(h5: FpH5, x: unknown): x is FpDataset {
-  return x instanceof (h5.Dataset as unknown as abstract new () => unknown);
-}
-/** h5py's `name in group`: a link that resolves to an object (a dangling soft link does not). */
-function has(h5: FpH5, g: FpGroup, name: string): boolean {
-  if (!g.keys().includes(name)) return false;
-  const x = g.get(name);
-  return isGroup(h5, x) || isDataset(h5, x);
-}
 /** h5py's `group[name]`: the object, or a refusal for a link that does not resolve. */
 function child(h5: FpH5, g: FpGroup, name: string): FpGroup | FpDataset {
   const x = g.get(name);
@@ -210,7 +194,7 @@ function one(attr: FpAttr, where: string): string {
   }
   if (metadata.type === H5T_STRING) {
     if (typeof v !== "string") throw new FingerprintRefused(`${where} is a string attribute h5wasm did not read as text`);
-    return v.replace(/\0+$/, "");
+    return trimNul(v);
   }
   if (metadata.type === H5T_INTEGER && (typeof v === "number" || typeof v === "bigint")) return String(v);
   if (metadata.type === H5T_FLOAT && metadata.size === 8 && typeof v === "number") return pyFloat(v);
@@ -270,9 +254,9 @@ function lastSlab(ds: FpDataset, where: string): Uint8Array | null {
 }
 
 function nativeHash(h5: FpH5, f: FpFile, path: string): string {
-  if (has(h5, f, "meta")) {
+  if (resolves(h5, f, "meta")) {
     const meta = child(h5, f, "meta");
-    if (isGroup(h5, meta) && has(h5, meta, "lineage")) {
+    if (isGroup(h5, meta) && resolves(h5, meta, "lineage")) {
       const lineage = child(h5, meta, "lineage");
       const attr = lineage.attrs["results_hash"];
       if (attr !== undefined) {
@@ -297,7 +281,7 @@ function hashPart(h5: FpH5, h: Hasher, f: FpFile, path: string): void {
     const kind = g.attrs["KIND"];
     if (kind === undefined) throw new FingerprintRefused(`${where} has no KIND`);
     line(h, `${stage}|${one(kind, `${where}@KIND`)}`);
-    if (isGroup(h5, g) && has(h5, g, "RESULTS")) {
+    if (isGroup(h5, g) && resolves(h5, g, "RESULTS")) {
       const results = child(h5, g, "RESULTS");
       if (!isGroup(h5, results)) throw new FingerprintRefused(`${where}/RESULTS is not a group`);
       hashStageResults(h5, h, results, where);
@@ -308,7 +292,7 @@ function hashPart(h5: FpH5, h: Hasher, f: FpFile, path: string): void {
 function hashStageResults(h5: FpH5, h: Hasher, results: FpGroup, where: string): void {
   let sample: Uint8Array | null = null;
   for (const family of SAMPLED) {
-    if (!has(h5, results, family)) continue;
+    if (!resolves(h5, results, family)) continue;
     const fam = group(h5, results, family, `${where}/${family}`);
     for (const name of sortedKeys(fam)) {
       const result = child(h5, fam, name);
@@ -321,7 +305,7 @@ function hashStageResults(h5: FpH5, h: Hasher, results: FpGroup, where: string):
       for (const [path, holder] of holders) {
         const here = `${where}/${path}`;
         if (!isGroup(h5, holder)) throw new FingerprintRefused(`${here} is not a result group`);
-        if (!has(h5, holder, "DATA")) continue;
+        if (!resolves(h5, holder, "DATA")) continue;
         const data = child(h5, holder, "DATA");
         // Only the sample's slab is read (Python's comment: reading every result's
         // last slab would cost what the fingerprint exists to avoid).
@@ -347,7 +331,7 @@ function hashStageResults(h5: FpH5, h: Hasher, results: FpGroup, where: string):
 
 /** The sample of a stage with no nodal or element slab: the first result by name that has values. */
 function otherSample(h5: FpH5, g: FpGroup, skip: readonly string[] = []): Uint8Array | null {
-  if (has(h5, g, "DATA")) {
+  if (resolves(h5, g, "DATA")) {
     const data = child(h5, g, "DATA");
     if (isDataset(h5, data)) return lastSlab(data, `${g.path}/DATA`);
     let last: FpDataset | null = null;
@@ -389,7 +373,7 @@ function hashIndex(h5: FpH5, h: Hasher, g: FpGroup, prefix: string, where: strin
     const path = `${prefix}${name}`;
     const here = `${where}/${path}`;
     if (isDataset(h5, c)) line(h, `${path}|${shapeText(c)}|${kindOf(c, here)}`);
-    else if (!has(h5, c, "DATA")) hashIndex(h5, h, c, `${path}/`, where);
+    else if (!resolves(h5, c, "DATA")) hashIndex(h5, h, c, `${path}/`, where);
     else {
       const data = child(h5, c, "DATA");
       if (isDataset(h5, data)) hashDataset(h5, h, c, data, path, here, false);
@@ -401,7 +385,7 @@ function hashIndex(h5: FpH5, h: Hasher, g: FpGroup, prefix: string, where: strin
 function hashDataset(h5: FpH5, h: Hasher, holder: FpGroup, data: FpDataset, path: string, where: string, want: boolean): Uint8Array | null {
   if (shapeOf(data).length === 0) throw new FingerprintRefused(`${where}/DATA is a scalar: it has no time axis`);
   for (const name of ["TIME", "STEP"]) {
-    if (!has(h5, holder, name)) throw new FingerprintRefused(`${where} has no ${name}`);
+    if (!resolves(h5, holder, name)) throw new FingerprintRefused(`${where} has no ${name}`);
   }
   line(h, `${path}|${shapeText(data)}|${kindOf(data, `${where}/DATA`)}`);
   for (const name of ["TIME", "STEP"]) {
