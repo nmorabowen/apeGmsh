@@ -37,7 +37,11 @@ The grammar mirrors ``OPS_LadrunoEmbeddedRebar.cpp`` exactly::
 axial strain of the bar segments meeting at the tie's rebar node; the
 fork reads it from ``-barNodes``, the bar's neighbour node(s) along the
 bar (two at an interior node, one at a bar end). Valid only with
-``-bond``. A build without it stops at ``unknown option '-yieldPen'``.
+``-bond``. The fork takes the larger segment strain, keeps the largest
+committed tensile value, and updates Ω_y at commit; the tie's
+``yieldPenetration`` response is ``[bar strain, max bar strain, Ω_y]``.
+Needs jaabell/OpenSees ``ladruño`` ``9696035a4`` or later; an older build
+stops at ``unknown option '-yieldPen'``.
 
 Fork-only: emission produces deck text on any build; the element is
 unavailable on stock ``openseespy`` and bites only at ``ops.run()``.

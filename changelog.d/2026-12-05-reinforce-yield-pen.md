@@ -8,7 +8,10 @@ end. The resolver takes them from the bar mesh, so they are the far ends of
 the `CorotTruss` segments `emit_elements=True` writes at that node.
 `g.rebar.place` also takes a mapping keyed by bar designation (each member's
 `db`) for cages with several bar sizes. Bond law only, and a node where more
-than two bar segments meet is refused.
+than two bar segments meet is refused. Needs jaabell/OpenSees `ladruño`
+`9696035a4` or later; an older build stops at `unknown option '-yieldPen'`.
+The tie's `yieldPenetration` response records `[bar strain, max bar strain,
+Ω_y]`.
 
 The neutral zone moves to 2.37.0: the `/reinforce_ties` payload gains the
 `yield_pen` and `bar_nodes` columns. An older file reads with yield
