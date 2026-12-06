@@ -26,7 +26,7 @@ import * as h5wasm from "h5wasm/node";
 import { classify, pairSet } from "../../src/main/pairing.ts";
 import { ResultsHost } from "../../src/main/results.ts";
 import { LadrunoError, openLadruno, type LadrunoFile } from "../../src/reader/ladruno.ts";
-import { LadrunoPartSet, openLadrunoSet, partOf, partSiblings, PART_SET_ELEMENTS_UNREAD } from "../../src/reader/ladrunoParts.ts";
+import { LadrunoPartSet, openLadrunoSet, partOf, partSiblings, partsOfOtherCase, partsOfStem, PART_SET_ELEMENTS_UNREAD } from "../../src/reader/ladrunoParts.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
 import { pairResults } from "../../src/state/results.ts";
 import type { ResultsInfo } from "../../src/state/types.ts";
@@ -417,6 +417,40 @@ test("#3163: the part-name rule's damage cases, the same in partOf, classify and
   // Discovery reads the same rule: an upper-case sibling is not part of the set.
   const names = ["run.part-0.ladruno", "run.PART-1.ladruno", "run.part-2.LADRUNO", "run.part-3.ladruno"];
   assert.deepEqual(partSiblings(join(dir, "run.part-0.ladruno"), () => names).map((x) => x.index), [0, 3]);
+});
+
+// #3171 (owner ruling 2026-12-06): the stem compares exactly on every platform. The mixed-case
+// folder holds two sets, `Model` (part 1) and `model` (part 2); a case-folding comparison would
+// make them one. test/main/pairing.test.ts holds pairing's slot to the same answer, folding on.
+test("#3171: partsOfStem and partSiblings compare the stem exactly; the mixed-case folder is two sets", () => {
+  const dir = resolve("/runs/frame 1");
+  const names = ["model.h5", "Model.part-1.ladruno", "model.part-2.ladruno"];
+  assert.deepEqual(partsOfStem(names, "model"), [{ index: 2, name: "model.part-2.ladruno" }]);
+  assert.deepEqual(partsOfStem(names, "Model"), [{ index: 1, name: "Model.part-1.ladruno" }]);
+  assert.deepEqual(partsOfStem(names, "MODEL"), []);
+  assert.deepEqual(partSiblings(join(dir, "model.part-2.ladruno"), () => names), [{ index: 2, path: join(dir, "model.part-2.ladruno") }]);
+  assert.deepEqual(partSiblings(join(dir, "Model.part-1.ladruno"), () => names), [{ index: 1, path: join(dir, "Model.part-1.ladruno") }]);
+  assert.deepEqual(partsOfOtherCase(names, "MODEL"), [{ index: 1, name: "Model.part-1.ladruno" }, { index: 2, name: "model.part-2.ladruno" }]);
+  assert.deepEqual(partsOfOtherCase(names, "model"), [{ index: 1, name: "Model.part-1.ladruno" }], "another case only; its own parts are partsOfStem's");
+});
+
+// Review of 1bf9be1a4, finding 2: a case-folding disk opens `RUN.part-0.ladruno` when the parts
+// are `run.part-N.ladruno`. The listing then lacks the opened name: the reader refuses it naming
+// the spelling on disk (owner ruling on #3171, "the error says so"), where it listed an empty set
+// and `new LadrunoPartSet` threw a TypeError reading 'index'.
+test("#3171: a part opened in another case than the disk's is refused by name, never read as an empty set", () => {
+  const dir = resolve("/runs/frame 1");
+  const names = ["run.h5", "run.part-0.ladruno", "run.part-1.ladruno"];
+  const said = /RUN\.part-0\.ladruno: the directory holds this set's parts as run\.part-0\.ladruno, run\.part-1\.ladruno, not under this spelling; .*open the file with the case on disk/;
+  assert.throws(() => partSiblings(join(dir, "RUN.part-0.ladruno"), () => names), (e: unknown) => e instanceof LadrunoError && e.kind === "argument" && said.test(e.message));
+  assert.throws(() => openLadrunoSet(H5, join(dir, "RUN.part-0.ladruno"), () => names), (e: unknown) => e instanceof LadrunoError && said.test(e.message));
+  // A listing that lacks the opened name with no other spelling beside it: no set is read, and the refusal names the file.
+  assert.throws(
+    () => openLadrunoSet(H5, join(dir, "run.part-0.ladruno"), () => []),
+    (e: unknown) => e instanceof LadrunoError && /run\.part-0\.ladruno is not in its directory's listing under that name/.test(e.message),
+  );
+  // The opened spelling listed: read as before.
+  assert.deepEqual(partSiblings(join(dir, "run.part-1.ladruno"), () => names).map((x) => x.index), [0, 1]);
 });
 
 test("#3163: main opens an upper-case part name as one file, so the file's INFO refuses it; it is never read as a set", async () => {
