@@ -409,7 +409,9 @@ test("the Search window lists the matches of its query and counts their elements
     const s = reduce(loaded, { type: "setSearchText", text: "group:Arch" });
     const root = view(s, () => {}) as unknown as FakeEl;
     assert.ok(root.all((e) => e.has("window-row")).length > 0);
-    assert.match(root.textContent, /79 elements/);
+    const count = root.all((e) => e.has("search-count"));
+    assert.equal(count.length, 1);
+    assert.match(count[0]!.textContent, / · 79 elements$/);
   } finally {
     (globalThis as { document?: unknown }).document = prevDoc;
   }
