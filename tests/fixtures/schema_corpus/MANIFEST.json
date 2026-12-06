@@ -6,7 +6,7 @@
   "opensees": "2.12.0"
  },
  "current": {
-  "neutral": "2.36.0",
+  "neutral": "2.37.0",
   "opensees": "2.40.0"
  },
  "entries": [
@@ -680,18 +680,18 @@
   {
    "zone": "neutral",
    "minor": "2.36",
-   "sha": "c93b839d4e94beef33a3a668f204f71d0ece32d1",
-   "date": "2026-10-26",
+   "sha": "a7fe1c8f54d5d23626d2dba0a17ce62d2ffee411",
+   "date": "2026-11-24",
    "version": "2.36.0",
    "bump_commits": [
-    "2693fb0cf5f614726a662a71f2cd12875e25a18b"
+    "bb5021f0125a1be596990f99bacd15b9b0a1765f"
    ],
    "generator": "tests/fixtures/schema_corpus/_era_generator.py --zone neutral",
    "status": "ok",
    "files": {
     "h5": {
      "name": "neutral_2.36.h5",
-     "sha256": "1fce05f1cca8675dd66eada00ce0b21b323e68676bf478bbc1af0557e552b7fb"
+     "sha256": "319811c3cc2fab936f0458df3209daff03d30355df8f822a843e25b71df38716"
     },
     "dump": {
      "name": "neutral_2.36.dump.json",
@@ -700,7 +700,33 @@
    },
    "stamps": {
     "neutral": "2.36.0",
-    "opensees": "2.37.0"
+    "opensees": "2.40.0"
+   }
+  },
+  {
+   "zone": "neutral",
+   "minor": "2.37",
+   "sha": "e962efd6b63b91ba7366266ba8158d6f37977b05",
+   "date": "2026-12-05",
+   "version": "2.37.0",
+   "bump_commits": [
+    "e962efd6b63b91ba7366266ba8158d6f37977b05"
+   ],
+   "generator": "tests/fixtures/schema_corpus/_era_generator.py --zone neutral",
+   "status": "ok",
+   "files": {
+    "h5": {
+     "name": "neutral_2.37.h5",
+     "sha256": "79d76a703b7beb1edf70d479e0636065ca7c61eda208a0c21e260b7c2fa7983f"
+    },
+    "dump": {
+     "name": "neutral_2.37.dump.json",
+     "sha256": "17625823acb3c8e1ffcaad7eecee977582a0241aa6f61118d561a6979cc3be39"
+    }
+   },
+   "stamps": {
+    "neutral": "2.37.0",
+    "opensees": "2.40.0"
    }
   },
   {
