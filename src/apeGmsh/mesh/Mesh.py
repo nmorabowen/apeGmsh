@@ -23,6 +23,9 @@ focused sub-composite:
 * ``g.mesh.partitioning`` — partition / unpartition / renumbering
 * ``g.mesh.recipe``       — one-call unstructured / structured meshing
                             (ADR 0059) layered over the verbs above
+* ``g.mesh.adapt``        — adaptive-remesh size field from per-element
+                            error estimates, applied to a fresh session
+                            (ADR 0136 D2)
 
 Plus a flat top-level entry point that opens an interactive window:
 
@@ -46,6 +49,7 @@ from typing import TYPE_CHECKING
 
 # Re-export algorithm constants for backwards-compatible imports from
 # ``apeGmsh.mesh.Mesh`` and from the top-level ``apeGmsh`` package.
+from ._mesh_adapt import _Adapt
 from ._mesh_algorithms import (
     ALGORITHM_2D,
     ALGORITHM_3D,
@@ -126,6 +130,7 @@ class Mesh(_HasLogging):
         self.partitioning = _Partitioning(self)
         self.options      = _Options(self)
         self.recipe       = _Recipe(self)
+        self.adapt        = _Adapt(self)
 
     # ------------------------------------------------------------------
     # Internal helpers (used by sub-composites via self._mesh._*)

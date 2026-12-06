@@ -15,6 +15,35 @@ from apeGmsh._types import Tag
 from apeGmsh._logging import _HasLogging
 
 
+def _check_list_geometry(
+    verb: str, points: ndarray, simplices: ndarray,
+) -> tuple[ndarray, ndarray]:
+    """Validate list-data geometry; return ``(points (n,3), simplices)``."""
+    pts = np.asarray(points, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[1] not in (2, 3) or pts.shape[0] == 0:
+        raise ValueError(
+            f"{verb}: points must have shape (n, 2) or (n, 3) with n > 0, "
+            f"got {pts.shape}."
+        )
+    if pts.shape[1] == 2:
+        pts = np.hstack([pts, np.zeros((pts.shape[0], 1))])
+    if not np.all(np.isfinite(pts)):
+        raise ValueError(f"{verb}: points must be finite.")
+    sim = np.asarray(simplices)
+    if sim.ndim != 2 or sim.shape[1] not in (3, 4) or sim.shape[0] == 0:
+        raise ValueError(
+            f"{verb}: simplices must have shape (m, 3) or (m, 4) with m > 0, "
+            f"got {sim.shape}."
+        )
+    if not np.issubdtype(sim.dtype, np.integer):
+        raise TypeError(f"{verb}: simplices must be integer rows into points.")
+    if sim.min() < 0 or sim.max() >= pts.shape[0]:
+        raise ValueError(
+            f"{verb}: simplices index outside points (0..{pts.shape[0] - 1})."
+        )
+    return pts, sim.astype(np.int64)
+
+
 class View(_HasLogging):
     """
     Solver-agnostic post-processing view composite attached to a ``apeGmsh``
@@ -199,6 +228,104 @@ class View(_HasLogging):
 
         self._views[v] = name
         self._log(f"add_node_vector({name!r}) -> view {v}  ({len(tags)} nodes)")
+        return v
+
+    # ------------------------------------------------------------------
+    # ListData — mesh-independent views (ADR 0136 D2)
+    # ------------------------------------------------------------------
+    #
+    # A model-data view is keyed by the current mesh's tags; once the
+    # mesh is cleared gmsh refuses it as a background mesh.  A list-data
+    # view carries its own coordinates, so it survives mesh.clear() and
+    # can size the next mesh (g.mesh.adapt.apply).
+
+    def add_list_scalar(
+        self,
+        name      : str,
+        points    : ndarray,
+        simplices : ndarray,
+        values    : ndarray,
+    ) -> Tag:
+        """
+        Add a list-data scalar view on simplices.
+
+        Parameters
+        ----------
+        points    : ``(n, 3)`` (or ``(n, 2)``, z = 0) vertex coordinates
+        simplices : ``(m, 3)`` triangles (``"ST"``) or ``(m, 4)``
+                    tetrahedra (``"SS"``), rows into *points*
+        values    : ``(n,)`` one finite scalar per vertex
+
+        Returns
+        -------
+        int  Gmsh view tag
+        """
+        from apeGmsh.core._compose_errors import raise_if_no_live_kernel
+        raise_if_no_live_kernel(self._parent, "g.view.add_list_scalar()")
+        pts, sim = _check_list_geometry("add_list_scalar", points, simplices)
+        vals = np.asarray(values, dtype=np.float64)
+        if vals.shape != (pts.shape[0],):
+            raise ValueError(
+                f"add_list_scalar: values must have shape ({pts.shape[0]},), "
+                f"got {vals.shape}."
+            )
+        if not np.all(np.isfinite(vals)):
+            raise ValueError("add_list_scalar: values must be finite.")
+        dtype = "SS" if sim.shape[1] == 4 else "ST"
+        return self._add_list(name, dtype, pts, sim, vals[:, None])
+
+    def add_list_tensor(
+        self,
+        name      : str,
+        points    : ndarray,
+        triangles : ndarray,
+        tensors   : ndarray,
+    ) -> Tag:
+        """
+        Add a list-data tensor view (``"TT"``) on triangles.
+
+        The tensor is a metric ``M`` per vertex (``(n, 3, 3)``): BAMG
+        meshes edges of unit length in ``M`` (an edge ``e`` with
+        ``eᵀ M e = 1``), so ``M = diag(1/hx², 1/hy², 1)`` asks for sizes
+        ``hx`` along x and ``hy`` along y.
+
+        Returns
+        -------
+        int  Gmsh view tag
+        """
+        from apeGmsh.core._compose_errors import raise_if_no_live_kernel
+        raise_if_no_live_kernel(self._parent, "g.view.add_list_tensor()")
+        pts, sim = _check_list_geometry("add_list_tensor", points, triangles)
+        if sim.shape[1] != 3:
+            raise ValueError(
+                f"add_list_tensor: triangles must have shape (m, 3), got "
+                f"{sim.shape}."
+            )
+        ten = np.asarray(tensors, dtype=np.float64)
+        if ten.shape != (pts.shape[0], 3, 3):
+            raise ValueError(
+                f"add_list_tensor: tensors must have shape "
+                f"({pts.shape[0]}, 3, 3), got {ten.shape}."
+            )
+        if not np.all(np.isfinite(ten)):
+            raise ValueError("add_list_tensor: tensors must be finite.")
+        return self._add_list(
+            name, "TT", pts, sim, ten.reshape(pts.shape[0], 9))
+
+    def _add_list(
+        self, name: str, dtype: str, pts: ndarray, sim: ndarray, vals: ndarray,
+    ) -> Tag:
+        x = pts[sim]                                         # (m, nv, 3)
+        coords = np.transpose(x, (0, 2, 1)).reshape(len(sim), -1)
+        data = np.hstack([coords, vals[sim].reshape(len(sim), -1)])
+        v = gmsh.view.add(name)
+        try:
+            gmsh.view.addListData(v, dtype, len(sim), data.ravel().tolist())
+        except BaseException:
+            gmsh.view.remove(v)
+            raise
+        self._views[v] = name
+        self._log(f"add_list({dtype}, {name!r}) -> view {v}  ({len(sim)} elements)")
         return v
 
     # ------------------------------------------------------------------
