@@ -26,6 +26,7 @@
 // No Electron import: the tests run in Node.
 
 import { createH5, openH5, type H5FS } from "./h5open.ts";
+import { H5T_FLOAT, H5T_INTEGER, H5T_STRING, has, isDataset, isGroup } from "./h5util.ts";
 import { addressProblem, nameProblem } from "./userRules.ts";
 import { validateSpec } from "../spec/spec.ts";
 import type { DefRowIn, RowRefusalIn, SetKind, SetVerdictIn, SetVerdictName, WorkspaceSetIn } from "../state/types/workspace.ts";
@@ -50,9 +51,6 @@ const SET_TEXT = ["name", "kind", "id_space", "fem_hash", "model_hash"] as const
 const ROW_TEXT = ["name", "grammar", "body"] as const;
 const I4_MIN = -(2 ** 31);
 const I4_MAX = 2 ** 31 - 1;
-const H5T_INTEGER = 0;
-const H5T_FLOAT = 1;
-const H5T_STRING = 3;
 /** The direction the coordinate search sorts along (Python's `_DIRECTION`); irrational, so mesh planes rarely collapse onto one projected value. */
 const DIRECTION = (() => {
   const d = [1.0, 0.6180339887498949, 0.41421356237309515];
@@ -117,10 +115,6 @@ export class WorkspaceRefusal extends Error {
     this.detail = detail;
   }
 }
-
-const isGroup = (h5: WorkspaceH5, x: unknown): x is WsGroup => x instanceof h5.Group;
-const isDataset = (h5: WorkspaceH5, x: unknown): x is WsDataset => x instanceof h5.Dataset;
-const has = (g: WsGroup, name: string) => g.keys().includes(name);
 
 /** Open `path` read-only, run `read`, and close it whatever happens: no handle outlives the call. */
 function withFile<T>(h5: WorkspaceH5, path: string, read: (f: WsFile) => T): T {

@@ -48,9 +48,8 @@
 
 import { uniqueElementIds, type IdList } from "./ladrunoChecks.ts";
 import type { ElementIds, GaussGroupInfo } from "./results.ts";
+import { H5T_FLOAT, H5T_INTEGER, oneValue } from "./h5util.ts";
 
-const H5T_INTEGER = 0;
-const H5T_FLOAT = 1;
 /** The PARAM_DOMAIN whose GP_PARAM rows are the natural coordinates state/extrapolation.ts reads. */
 const EXTRAPOLATION_DOMAIN = "[-1,1]";
 /** The simplex PARAM_DOMAIN: free barycentric coordinates, converted by `baryToGmsh`. */
@@ -458,16 +457,6 @@ export function parseCompNames(cmPath: string, attr: unknown, nBlocks: number, r
 export function sameTime(v: unknown, time: Float64Array): boolean {
   const t = v instanceof Float64Array ? v : v instanceof Float32Array ? Float64Array.from(v) : null;
   return t !== null && t.length === time.length && t.every((x, i) => x === time[i]);
-}
-
-/** A scalar attribute, or the one element of a one-element array (the fork writes shape (1,)). Shared with reader/ladruno.ts. */
-export function oneValue(v: unknown): unknown {
-  if (Array.isArray(v)) return v.length === 1 ? v[0] : v;
-  if (ArrayBuffer.isView(v) && !(v instanceof DataView)) {
-    const a = v as unknown as ArrayLike<unknown>;
-    return a.length === 1 ? a[0] : v;
-  }
-  return v;
 }
 
 /** An integer attribute value (number or bigint), else null. Shared with reader/ladruno.ts. */

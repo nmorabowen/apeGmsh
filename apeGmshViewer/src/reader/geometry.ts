@@ -19,6 +19,7 @@
 import { checkZoneVersion, GEOMETRY_TARGET, readAttrs, SchemaError, ZONE_FLOOR, type H5Dataset, type H5File, type H5Group, type H5Module } from "./read.ts";
 import type { Param } from "../model/types.ts";
 import { openH5 } from "./h5open.ts";
+import { has } from "./h5util.ts";
 
 // The target and the floor live in read.ts's one version table (#1303).
 export { GEOMETRY_TARGET } from "./read.ts";
@@ -44,9 +45,8 @@ export function zoneVersion(
   return checkZoneVersion(raw, key, target, floor, warnings);
 }
 
-export function has(g: H5Group, name: string): boolean {
-  return g.keys().includes(name);
-}
+// provenance.ts reads `has` through this module; it lists each group once (#2835).
+export { has };
 
 function joinPath(parent: string, name: string): string {
   return parent === "/" ? `/${name}` : `${parent}/${name}`;
