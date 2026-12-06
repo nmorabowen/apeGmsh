@@ -33,7 +33,7 @@ const H5_IN_MAIN = ["src/main/combinations.ts", "src/main/workspace.ts"];
 // state/store -> reduce and state/selectors). VR3-f (#3191) dropped geometry
 // and provenance, which a panel reached only through selectors.ts.
 const PANEL_REACHES_READER = [
-  "h5open", "ladruno", "ladrunoChecks", "ladrunoElements", "ladrunoGauss",
+  "h5open", "h5util", "ladruno", "ladrunoChecks", "ladrunoElements", "ladrunoGauss",
   "ladrunoHinges", "ladrunoInfo", "ladrunoLayers", "ladrunoLineStations", "ladrunoLocalAxes", "ladrunoNodal", "ladrunoParticles", "ladrunoParts", "ladrunoProvenance", "ladrunoTypes",
   "layerVariants", "legacySimplex", "read", "results", "rf1", "userRules",
 ].map((m) => `^src/reader/${m}\.ts$`);
