@@ -3,16 +3,7 @@
 // (./membrane.ts). Pure: no three.js and no DOM.
 
 import type { SectionProfile } from "../model/types.ts";
-
-function signedArea2D(pts: readonly (readonly [number, number])[]): number {
-  let a2 = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const [y0, z0] = pts[i]!;
-    const [y1, z1] = pts[(i + 1) % pts.length]!;
-    a2 += y0 * z1 - y1 * z0;
-  }
-  return 0.5 * a2;
-}
+import { signedArea2D } from "./numeric.ts";
 
 function cross2D(
   ay: number,

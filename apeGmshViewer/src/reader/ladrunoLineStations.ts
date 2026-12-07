@@ -9,6 +9,7 @@ import { rowOf, sortedUniqueIds, stationLocalAxes, warnModelLocalAxes, type Loca
 import { LadrunoError, type LDataset, type LFile, type LGroup, type LadrunoLineStationSlab, type LadrunoLineStationStep, type LadrunoLocalAxes } from "./ladrunoTypes.ts";
 import type { StageInfo } from "./results.ts";
 import { checkStep, H5T_INTEGER, toFloat64 } from "./h5util.ts";
+import { concatIds } from "../mesh/numeric.ts";
 
 // -- spring helpers -----------------------------------------------------------
 
@@ -259,17 +260,6 @@ export function basicForceRefusal(bucketKey: string, component: LineStationCompo
     `only the end moments ["My", "Mz"] at stations [1, 2] map to the section convention. Its ${JSON.stringify(component)} line stations are left out.`
   );
 }
-/** `lists` end to end, in one typed array. */
-export function concatIds(lists: readonly Float64Array[]): Float64Array {
-  const all = new Float64Array(lists.reduce((n, l) => n + l.length, 0));
-  let o = 0;
-  for (const l of lists) {
-    all.set(l, o);
-    o += l.length;
-  }
-  return all;
-}
-
 /**
  * Which row of each of `lists` a line-station read takes (1) and which it drops (0):
  * the lists in precedence order, each element taken once, from the first list that
