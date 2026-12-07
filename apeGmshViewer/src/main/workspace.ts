@@ -36,17 +36,16 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, fsyncSync, linkSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
-import { hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { inspect } from "node:util";
 import * as h5wasm from "h5wasm/node";
 import { buildWrite, ModelSide, readWorkspaceFile, setsIn, UNREADABLE, verdictsOf, verifyPartial, WorkspaceRefusal, writePartial, WriteRefusal, type Change, type WorkspaceData, type WorkspaceH5 } from "../reader/workspace.ts";
 import { SET_KINDS, type WorkspaceEdit, type WorkspaceIn, type WorkspaceSaveIn } from "../state/types/workspace.ts";
 import { resolve } from "node:path";
 import { candidates, FOLD_CASE, type OpenSet } from "./pairing.ts";
 import { heldRefusal } from "../state/workspace.ts";
+import { errnoCode, hostToken, inspectAt, isHeld, PartialWrite, pidAlive, sweepDeadPartials } from "./partialWrite.ts";
 
-export { heldRefusal };
+export { heldRefusal, hostToken };
 
 /** The disk as a save sees it; the tests pass one that fails where they choose. */
 export interface WorkspaceDisk {
@@ -62,14 +61,12 @@ export interface WorkspaceDisk {
   list(dir: string): string[];
 }
 
-const code = (err: unknown): string | undefined => (err as NodeJS.ErrnoException | null)?.code;
-
 export const nodeDisk: WorkspaceDisk = {
   readFile: (path) => {
     try {
       return readFileSync(path);
     } catch (err) {
-      if (code(err) === "ENOENT") return null;
+      if (errnoCode(err) === "ENOENT") return null;
       throw err;
     }
   },
@@ -114,32 +111,6 @@ export interface WorkspaceDeps {
   step?(name: string): void;
 }
 
-export const UNKNOWN_HOST = "unknownhost";
-
-/** This machine's name, safe in a file name and free of the `-` separator (Python's `_host_token`). */
-export function hostToken(name: string = safeHostname()): string {
-  const token = name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 63);
-  return token || UNKNOWN_HOST;
-}
-
-function safeHostname(): string {
-  try {
-    return hostname();
-  } catch {
-    return "";
-  }
-}
-
-/** Whether `pid` runs. Unsure reads as alive, so a sweep leaves the file (libuv's signal 0 is a liveness test on Windows too). */
-export function pidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return code(err) !== "ESRCH";
-  }
-}
-
 /** The deps of the app's workspace door: h5wasm bound here, the writer's own module (VR3-c: main.ts imports no h5wasm). */
 export function nodeDeps(writer: string): WorkspaceDeps {
   return {
@@ -156,13 +127,7 @@ export function nodeDeps(writer: string): WorkspaceDeps {
   };
 }
 
-const shown = (x: unknown): string => {
-  try {
-    return inspect(x, { depth: 3, breakLength: Infinity, maxArrayLength: 10, maxStringLength: 300 });
-  } catch {
-    return Object.prototype.toString.call(x);
-  }
-};
+const shown = inspectAt(3);
 
 /** The window's set's workspace file and model, as main chose them, or why there is none. */
 export function workspaceOf(set: OpenSet | { reason: string }): { file: string; model: string } | { reason: string } {
@@ -180,9 +145,6 @@ export function tokenOf(file: string, digest: string | null, fold: boolean = FOL
   return createHash("sha256").update(`${fold ? path.toLowerCase() : path}\0${digest ?? ABSENT}`).digest("hex");
 }
 
-
-const HELD_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
-const isHeld = (err: unknown) => HELD_CODES.has(code(err) ?? "");
 
 /** One read of the file on disk: its bytes' digest and what they hold (`unreadable` when D6 renames it aside). */
 type Previous = { digest: string | null; data: WorkspaceData | null; unreadable: { reason: string; detail: string } | null };
@@ -326,7 +288,7 @@ function renameAside(deps: WorkspaceDeps, file: string): string {
     try {
       deps.disk.link(file, aside);
     } catch (err) {
-      if (code(err) === "EEXIST") continue;
+      if (errnoCode(err) === "EEXIST") continue;
       throw err;
     }
     try {
@@ -344,31 +306,6 @@ function renameAside(deps: WorkspaceDeps, file: string): string {
   throw new WriteRefusal("not-a-file", `${file}: no free name to rename it aside`);
 }
 
-/**
- * Remove this host's partials of `file` whose writer has died; a failure here never fails the save (Python's
- * `_sweep_dead_partials`). VU9b's combination writer (./combinations.ts) sweeps its `.user.h5` partials with it too.
- */
-export function sweepDeadPartials(deps: Pick<WorkspaceDeps, "host" | "alive"> & { disk: Pick<WorkspaceDisk, "list" | "unlink"> }, file: string): void {
-  if (deps.host === UNKNOWN_HOST) return;
-  const esc = basename(file).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const pattern = new RegExp(`^${esc}\\.([a-z0-9_]+)-(\\d+)-[0-9a-f]+\\.partial$`);
-  let names: string[];
-  try {
-    names = deps.disk.list(dirname(file));
-  } catch {
-    return;
-  }
-  for (const name of names) {
-    const m = pattern.exec(name);
-    if (m === null || m[1] !== deps.host || deps.alive(Number(m[2]))) continue;
-    try {
-      deps.disk.unlink(join(dirname(file), name));
-    } catch {
-      // A dead writer's lock outlives it for a moment; the next save tries again.
-    }
-  }
-}
-
 /** Save `edit` into the set's workspace: a whole new file through this writer's partial, or a refusal that replaced nothing. */
 export async function saveWorkspace(deps: WorkspaceDeps, set: OpenSet | { reason: string }, raw: unknown): Promise<WorkspaceSaveIn> {
   const edit = parseEdit(raw);
@@ -378,7 +315,7 @@ export async function saveWorkspace(deps: WorkspaceDeps, set: OpenSet | { reason
   const { file, model } = where;
   if (!deps.disk.isFile(model)) return { ok: false, reason: "unpaired", detail: `${file}: no ${basename(model)} beside it`, file, held: false };
   await deps.ready;
-  let partial: string | null = null;
+  const pw = new PartialWrite(file, deps.disk);
   let aside: string | null = null;
   let replaced = false;
   try {
@@ -389,7 +326,7 @@ export async function saveWorkspace(deps: WorkspaceDeps, set: OpenSet | { reason
     const side = new ModelSide(deps.h5, model);
     const planned = buildWrite(previous.data, side, changeOf(edit, previous.data, side, file), file);
     const meta = { revision: planned.revision, saveId: deps.saveId(), writer: deps.writer };
-    partial = join(dirname(file), `${basename(file)}.${deps.host}-${deps.pid}-${deps.token()}.partial`);
+    const partial = pw.name(deps);
     writePartial(deps.h5, partial, meta, planned.tables);
     deps.step?.("partial-written");
     verifyPartial(deps.h5, partial, meta, planned.tables);
@@ -405,16 +342,10 @@ export async function saveWorkspace(deps: WorkspaceDeps, set: OpenSet | { reason
     if (now !== previous.digest) throw new WriteRefusal("revision-moved", `${file} ${previous.digest === null ? "was created" : "changed"} while this save ran; nothing was replaced. Save again.`);
     if (previous.unreadable !== null) aside = renameAside(deps, file);
     deps.step?.("before-replace");
-    deps.disk.rename(partial, file);
+    pw.replace();
     replaced = true;
   } catch (err) {
-    if (partial !== null) {
-      try {
-        deps.disk.unlink(partial);
-      } catch {
-        // gone already, or the sweep of a later save removes it
-      }
-    }
+    pw.discard();
     if (aside !== null && !replaced) {
       // The target name is free (the old file sits aside); put it back, so a failed save leaves the folder as it was.
       try {

@@ -24,7 +24,7 @@
 //      naming the file. No retry, no rename-aside.
 //   4. This writer's dead `<stem>.user.h5.<host>-<pid>-<random>.partial` files
 //      are swept on open (`user:read`, main.ts) and on save; a live pid's, or
-//      another host's, is left alone (./workspace.ts `sweepDeadPartials`).
+//      another host's, is left alone (./partialWrite.ts `sweepDeadPartials`).
 //   5. Free disk space of at least the file's size is checked before the copy.
 // A save is bound to the read it was made on: `expect` is that read's token
 // (`combinationToken`, over the path main resolved and `/meta@revision`).
@@ -37,8 +37,7 @@
 
 import { randomBytes } from "node:crypto";
 import { closeSync, constants as fsConstants, fsyncSync, openSync, readdirSync, readSync, renameSync, statfsSync, statSync, unlinkSync, writeSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import { inspect } from "node:util";
+import { dirname } from "node:path";
 import * as h5wasm from "h5wasm/node";
 import { combinationHeldRefusal } from "../combination/author.ts";
 import { appendH5, closeHandlesOn } from "../reader/h5open.ts";
@@ -46,7 +45,8 @@ import { modelCombinationRows, readForWrite, readRevision, readUserSet, UserWrit
 import { resolve as resolveRows, type Combination } from "../reader/userRules.ts";
 import type { CombinationEdit, CombinationSaveIn, UserCombinationIn, UserReadIn } from "../state/types/user.ts";
 import { samePath } from "./pairing.ts";
-import { hostToken, pidAlive, sweepDeadPartials, tokenOf } from "./workspace.ts";
+import { hostToken, inspectAt, isHeld, PartialWrite, pidAlive, sweepDeadPartials } from "./partialWrite.ts";
+import { tokenOf } from "./workspace.ts";
 
 export { combinationHeldRefusal };
 
@@ -67,7 +67,6 @@ export interface CombinationDisk {
   list(dir: string): string[];
 }
 
-const code = (err: unknown): string | undefined => (err as NodeJS.ErrnoException | null)?.code;
 /** One copy block: a multi-GB file is copied in steps, so a kill lands inside the copy (the crash test). */
 export const COPY_BLOCK = 8 * 1024 * 1024;
 
@@ -141,7 +140,7 @@ export interface CombinationDeps {
   h5: CombinationH5;
   ready: Promise<unknown>;
   disk: CombinationDisk;
-  /** this machine's name as a partial carries it (./workspace.ts `hostToken`) */
+  /** this machine's name as a partial carries it (./partialWrite.ts `hostToken`) */
   host: string;
   pid: number;
   alive(pid: number): boolean;
@@ -197,13 +196,7 @@ export function combinationToken(file: string, revision: number): string {
   return tokenOf(file, `revision ${revision}`);
 }
 
-const shown = (x: unknown): string => {
-  try {
-    return inspect(x, { depth: 4, breakLength: Infinity, maxArrayLength: 10, maxStringLength: 300 });
-  } catch {
-    return Object.prototype.toString.call(x);
-  }
-};
+const shown = inspectAt(4);
 
 const ROW_KEYS = ["damping", "envelope", "fraction", "name", "rule", "terms"];
 const TERM_KEYS = ["factor", "kind", "mode", "source", "step"];
@@ -257,9 +250,6 @@ class SaveRefused extends Error {
     this.detail = detail;
   }
 }
-
-const HELD_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
-const isHeld = (err: unknown) => HELD_CODES.has(code(err) ?? "");
 
 /** What a save writes: the rows of the new generation (an add), or the generation `@current` goes back to (a revert). */
 type Plan = { op: "add"; generation: number; rows: Combination[]; name: string } | { op: "revert"; generation: number; rows: Combination[] };
@@ -402,7 +392,7 @@ export async function saveCombination(deps: CombinationDeps, target: Combination
   }
   await deps.ready;
   sweepDeadPartials(deps, file);
-  let partial: string | null = null;
+  const pw = new PartialWrite(file, deps.disk);
   try {
     // Rule 3: a holder that shares nothing (a share-mode-None handle) refuses even a read. It is the typed
     // refusal naming the file, never the HDF5 library's error from the open below.
@@ -433,7 +423,7 @@ export async function saveCombination(deps: CombinationDeps, target: Combination
     if (free < size) {
       throw new SaveRefused("no-space", `saving needs a copy of ${file} (${size} bytes) beside it, and the disk has ${free} bytes free. Free some space and save again. Nothing was written.`);
     }
-    partial = join(dirname(file), `${basename(file)}.${deps.host}-${deps.pid}-${deps.token()}.partial`);
+    const partial = pw.name(deps);
     let first = true;
     deps.disk.copy(file, partial, () => {
       if (first) deps.step?.("copying");
@@ -458,18 +448,11 @@ export async function saveCombination(deps: CombinationDeps, target: Combination
     }
     if (now !== base.revision) throw new SaveRefused("revision-moved", `${file} changed while this save ran (revision ${base.revision} is now ${now}); nothing was replaced. Save again.`);
     deps.step?.("before-replace");
-    deps.disk.rename(partial, file);
-    partial = null;
+    pw.replace();
     // The save this session can undo, once: an add, with the generation that was in force when it was read. A revert leaves none.
     deps.session.last = plan.op === "add" ? { token: combinationToken(file, base.revision + 1), generation: plan.generation, target: base.current } : null;
   } catch (err) {
-    if (partial !== null) {
-      try {
-        deps.disk.unlink(partial);
-      } catch {
-        // gone already, or the sweep of a later save removes it
-      }
-    }
+    pw.discard();
     if (err instanceof SaveRefused) return { ok: false, reason: err.reason, detail: err.detail, file, held: false };
     // Rule 3: an outside holder blocks the replace (Windows: EPERM); the typed refusal names the file, at once.
     if (isHeld(err)) return combinationHeldRefusal(file);

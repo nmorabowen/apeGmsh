@@ -2,8 +2,6 @@
 // One slice of the store's types; src/state/types.ts re-exports it, and the
 // panels import it from there. A slice file imports sibling files, never the barrel.
 
-import type { DeclPath } from "./model.ts";
-
 export type WindowKind = "stages" | "analysis" | "patterns" | "recorders" | "materials" | "search";
 
 /** Every window kind, in menu order (the registry in panels/windows/ has one view per kind). */
@@ -69,29 +67,6 @@ export interface SpotlightState {
   readonly query: string;
   readonly clauses: readonly SearchClause[];
   readonly seq: number;
-}
-
-/**
- * One row of a model-definition window: what the reader read, where (`h5`),
- * the `/opensees/decls` key it joins when it joins one, and the declaration a
- * click selects (null when the row is not a declaration of the store).
- */
-export interface WindowRow {
-  /** the row's HDF5 path (unique within a window) */
-  key: string;
-  /** the group the row is listed under (`global`, `stage 0 · gravity`, `time series`, ...) */
-  section: string;
-  title: string;
-  detail: string;
-  h5: string;
-  declKey: string | null;
-  select: DeclPath | null;
-}
-
-/** What a window lists: its rows, and a sentence when there is nothing (or something missing) to say why. */
-export interface WindowContent {
-  rows: WindowRow[];
-  note: string | null;
 }
 
 export interface Layout {

@@ -1,12 +1,12 @@
 // Split from state/selectors.ts (VR4-f): a pure move; the barrel re-exports every name.
-import { type Clim, type NodalField, climOf, componentName, nodalFields } from "../contour.ts";
-import { type CombinationDraft, type CombineState, type ContourState, type StaleMark, type State, type UserRefusalIn } from "../types.ts";
-import { CombinationRefused, CombinationTable, isSigned, unsignedShapeRefusal } from "../../combination/evaluate.ts";
+import { type NodalField, nodalFields } from "../contour.ts";
+import { type CombinationDraft, type CombineState, type StaleMark, type State, type UserRefusalIn } from "../types.ts";
+import { CombinationRefused, CombinationTable } from "../../combination/evaluate.ts";
 import { REASONS } from "../../schema/combinations.ts";
 import { type Refusal as RuleRefusal } from "../../reader/userRules.ts";
 import { indexOf } from "../search.ts";
 import { judgeDraft } from "../../combination/author.ts";
-import { type ContourView, baseName } from "./base.ts";
+import { baseName, quoted } from "./base.ts";
 
 // -- VU7b-1: a User Combination over the /spectra cases (ADR 0130 D4, D5) --------
 
@@ -34,8 +34,6 @@ export function spectrumCasesOf(table: CombinationTable, name: string): string[]
 }
 
 // -- VU7b-2: the User Combination shown (ADR 0130 D1, D4, A3) ---------------------
-
-export const quoted = (name: string): string => JSON.stringify(name);
 
 /** A refused row as the evaluator's table takes it; a reason or origin the reader never gives is a bug, and raises. */
 function ruleRefusal(r: UserRefusalIn): RuleRefusal {
@@ -128,21 +126,6 @@ export function combinationRequestOf(s: State): { key: string; path: string; nam
   return { key: JSON.stringify([u.path, at.name, c.component, sp.stale.stale]), path: u.path, name: at.name, quantity, staleness: sp.stale };
 }
 
-/**
- * The User Combination shown, as the phase bar states it: its rule, whether it
- * is stale (A6), and its sign from the descriptors (A3; null with why, when the
- * table cannot say). Null off a combination.
- */
-export function combinationShownOf(s: State): { name: string; rule: string; stale: boolean; signed: boolean | null; why: string | null } | null {
-  const at = s.phase.at;
-  if (at?.kind !== "combination" || s.user?.status !== "ready") return null;
-  const c = s.user.info.combinations;
-  const item = c?.ok ? c.items.find((x) => x.name === at.name) : undefined;
-  if (!item) return null;
-  const sign = combinationSign(s, at.name);
-  return { name: at.name, rule: item.rule, stale: item.stale, signed: sign.signed, why: combinationDeform(s, at.name).reason };
-}
-
 // -- VU9b: authoring a User Combination (ADR 0130 A3, A4; HG9 on #2693) ----------------------
 
 /** The key of a draft's check: the user file, the read's token and the draft. Null with no file read. */
@@ -233,53 +216,4 @@ export function combineCannotSave(s: State, c: CombineState, op: "add" | "revert
   const g = u.info.generations ?? null;
   if (u.token !== last.token || g?.current !== last.generation) return "the file changed since the last save made here, so that save is not undone";
   return null;
-}
-
-/** Whether combination `name` is signed, from the descriptors (A3), or null with why the table cannot say. */
-function combinationSign(s: State, name: string): { signed: boolean } | { signed: null; why: string } {
-  const table = combinationTableOf(s);
-  if (!table) return { signed: null, why: `User Combination ${quoted(name)} is not in the user file` };
-  try {
-    return { signed: isSigned(table, name) };
-  } catch (err) {
-    if (err instanceof CombinationRefused) return { signed: null, why: err.message };
-    throw err;
-  }
-}
-
-/** A combination's colour range: the user's when fixed, else its own values (one state: there is no history to scan). */
-function combinationClim(c: ContourState, range: { min: number; max: number } | null): Clim {
-  if (c.range === "fixed") return climOf(c, null, null, "");
-  return { min: range?.min ?? null, max: range?.max ?? null, mode: c.range, label: "range: this combination (one state, no history)" };
-}
-
-/** `contourView` on a User Combination. */
-export function combinationContour(s: State, name: string): ContourView {
-  if (!s.mesh) return { state: "unavailable", reason: "no mesh is loaded" };
-  const f = combinationFieldsOf(s, name);
-  if (!f.ok) return { state: "unavailable", reason: f.reason };
-  const c = s.contour;
-  if (c.source !== "nodal" || c.field === null || c.component === null) return { state: "unavailable", reason: "pick a field" };
-  const hit = f.fields.find((x) => x.name === c.field)?.components.find((x) => x.key === c.component);
-  if (!hit) return { state: "unavailable", reason: `User Combination ${quoted(name)} has no ${c.field} ${componentName(c.component)}` };
-  const want = combinationRequestOf(s)!;
-  const r = s.combination;
-  if (!r || r.key !== want.key || r.status === "loading") return { state: "unavailable", reason: `User Combination ${quoted(name)} is being evaluated` };
-  if (r.status === "refused") return { state: "refused", code: "combination", reason: `User Combination ${quoted(name)} is refused (${r.reason}): ${r.detail}` };
-  if (r.status === "failed") return { state: "refused", code: "combination", reason: `User Combination ${quoted(name)} could not be evaluated: ${r.error}` };
-  return { state: "combination", name, field: c.field, component: hit, key: r.key, clim: combinationClim(c, r.range), cmap: c.cmap, signed: r.signed };
-}
-
-/**
- * `deformOf` on a User Combination. An unsigned one (a modal rule, an
- * envelope, or a `linear` over one) is refused with the reason: it has lost
- * the signs a shape needs (ADR 0130 D4, A3). A signed one is not drawn yet,
- * because the deformed shape reads a results step's displacement.
- */
-export function combinationDeform(s: State, name: string): { ok: false; state: "unavailable" | "refused"; reason: string } {
-  const sign = combinationSign(s, name);
-  if (sign.signed === null) return { ok: false, state: "unavailable", reason: sign.why };
-  const refusal = unsignedShapeRefusal(name, combinationTableOf(s)!.row(name, name).rule, sign.signed);
-  if (refusal !== null) return { ok: false, state: "refused", reason: refusal };
-  return { ok: false, state: "unavailable", reason: `User Combination ${quoted(name)} is signed; this app draws the deformed shape of a results step only` };
 }

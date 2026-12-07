@@ -29,7 +29,6 @@ import {
   selectedElementsOf,
   SPOTLIGHT_EVENT_LEDGER,
   spotlightViewOf,
-  windowContentOf,
 } from "../src/state/selectors.ts";
 import { FIXED_NOTHING_TO_START, spotlightViewOf as spotlightViewWith } from "../src/state/spotlight.ts";
 import { customCmapId } from "../src/state/contour.ts";
@@ -262,13 +261,6 @@ test("spotlightViewOf: root commands, boolean queries, batch actions, drill-down
   assert.equal(searchResultsOf(s).elementCount, 79);
 });
 
-test("windowContentOf supports the 'search' window kind", () => {
-  const s = reduce(loaded, { type: "setSearchText", text: "group:Arch" });
-  const content = windowContentOf(s, "search");
-  assert.ok(content.rows.length > 0);
-  assert.match(content.note ?? "", /79 elements/);
-});
-
 // ---- 4. DOM Integration (`mountSpotlight`, `mountWindows`, `mountInspector`) -
 
 class FakeEl {
@@ -407,6 +399,23 @@ const fakeDoc = {
   getElementById: (id: string) => (fakeBody.id === id ? fakeBody : fakeBody.all((e) => e.id === id)[0] ?? null),
 };
 const fakeWin = new FakeEl("WINDOW");
+
+// VR5-k (#3277): the Search window's own view (panels/windows/search.ts), not a test-only copy of its rows.
+test("the Search window lists the matches of its query and counts their elements", async () => {
+  const prevDoc = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = fakeDoc;
+  try {
+    const { view } = await import("../src/panels/windows/search.ts");
+    const s = reduce(loaded, { type: "setSearchText", text: "group:Arch" });
+    const root = view(s, () => {}) as unknown as FakeEl;
+    assert.ok(root.all((e) => e.has("window-row")).length > 0);
+    const count = root.all((e) => e.has("search-count"));
+    assert.equal(count.length, 1);
+    assert.match(count[0]!.textContent, / · 79 elements$/);
+  } finally {
+    (globalThis as { document?: unknown }).document = prevDoc;
+  }
+});
 
 test("DOM: mountSpotlight handles Ctrl+K, query input, Tab filter chips, Shift+Enter actions, and Enter execution", async () => {
   const prevDoc = (globalThis as { document?: unknown }).document;

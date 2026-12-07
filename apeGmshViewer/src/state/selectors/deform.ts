@@ -2,7 +2,7 @@
 import { type BlobRef, type State } from "../types.ts";
 import { displacementAxes } from "../deform.ts";
 import { resultsPairing } from "../activation.ts";
-import { combinationDeform } from "./combination.ts";
+import { combinationDeform, combinationSign } from "./internal.ts";
 
 // -- V4d: the deformed shape ----------------------------------------------------
 
@@ -102,4 +102,20 @@ export function deformNotice(s: State): string | null {
   }
   if (v.state === "refused") return `Deformed shape not drawn: ${v.reason}.`;
   return null;
+}
+
+// VR5-k (#3277): moved from combination.ts, which must not import internal.ts (internal.ts imports it).
+/**
+ * The User Combination shown, as the phase bar states it: its rule, whether it
+ * is stale (A6), and its sign from the descriptors (A3; null with why, when the
+ * table cannot say). Null off a combination.
+ */
+export function combinationShownOf(s: State): { name: string; rule: string; stale: boolean; signed: boolean | null; why: string | null } | null {
+  const at = s.phase.at;
+  if (at?.kind !== "combination" || s.user?.status !== "ready") return null;
+  const c = s.user.info.combinations;
+  const item = c?.ok ? c.items.find((x) => x.name === at.name) : undefined;
+  if (!item) return null;
+  const sign = combinationSign(s, at.name);
+  return { name: at.name, rule: item.rule, stale: item.stale, signed: sign.signed, why: combinationDeform(s, at.name).reason };
 }

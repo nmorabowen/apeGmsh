@@ -1,8 +1,10 @@
-// Split from state/selectors.ts (VR4-f): a pure move; the barrel re-exports every name.
+// Split from state/selectors.ts (VR4-f). VR5-k (#3277): the barrel re-exports this file's
+// types only; baseName and quoted are for the selectors in this directory.
 import { type BlobRef, type RampId, type UserResult } from "../types.ts";
 import { type Clim, type ElementComponent, type ElementTopology, type FieldComponent, topologyLabel } from "../contour.ts";
 
 export const baseName = (p: string): string => p.split(/[\\/]/).pop() ?? p;
+export const quoted = (name: string): string => JSON.stringify(name);
 
 // -- V4c1: the nodal contour ----------------------------------------------------
 
