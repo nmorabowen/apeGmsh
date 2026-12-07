@@ -16,7 +16,8 @@
 //   a page that never settles ........... `return null` at the end of `settledCapture` -> `return img`
 //   the spec's size, exactly ............ drop `size.width !== width ||` in `render:capture`
 //   an empty capture .................... drop `img.isEmpty() ||` in `render:capture`
-//   render:done exit code ............... `agentExit(refused ? 1 : 0)` -> `agentExit(0)`
+//   render:done needs a manifest ........ drop `if (!r?.manifest) throw ...`
+//   render:done exit code ............... `agentExit(refused ? 1 : 0)` -> `agentExit(0)`; and -> `agentExit(1)`
 //   render:done stamps the manifest ..... write `r.manifest` instead of `stamped(r.manifest)`
 //   no capture once done ................ drop `refuseIfEnding(path)` in `render:capture`
 //   render:done needs an agent mode ..... drop `if (!agentMode) throw ...`
