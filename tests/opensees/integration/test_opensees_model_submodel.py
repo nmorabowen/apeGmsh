@@ -148,3 +148,19 @@ def test_a_stream_it_cannot_cut_refuses_by_name(tmp_path) -> None:  # type: igno
         masses.submodel(lambda p: p[:, 2] < ZC - 1e-9)
     with pytest.raises(ValueError, match="no node is inside"):
         full.submodel(lambda p: p[:, 2] < -1.0)
+
+
+def test_stages_patterns_keeps_the_loads_and_runs_nothing(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    full = OpenSeesModel.from_h5(_full(tmp_path))
+    keep = full.submodel(lambda p: p[:, 2] < ZC - 1e-9)
+    flat = full.submodel(lambda p: p[:, 2] < ZC - 1e-9, stages="patterns")
+    assert not flat.stages() and len(flat.patterns()) == 1
+    tcl = flat.build("tcl")
+    assert "analyze" not in tcl and "algorithm" not in tcl and "integrator" not in tcl
+    # The same loads as the kept stage, now declared at model level.
+    loads = sorted(" ".join(ln) for ln in _lines(tcl.replace("    load ", "load "), "load"))
+    kept = sorted(" ".join(ln) for ln in _lines(keep.build("tcl").replace("    load ", "load "), "load"))
+    assert loads == kept and loads
+    path = tmp_path / "flat.h5"
+    flat.to_h5(path)
+    assert OpenSeesModel.from_h5(path).build("tcl").split("\n", 1)[1] == tcl.split("\n", 1)[1]

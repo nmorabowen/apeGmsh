@@ -72,8 +72,16 @@ def submodel(
     inside: Iterable[int],
     *,
     boundary_name: str = "Cut",
+    stages: str = "keep",
 ) -> "OpenSeesModel":
     from ...mesh._fem_subset import fem_subset
+
+    if stages not in ("keep", "patterns"):
+        raise ValueError(f"submodel: stages={stages!r}; expected 'keep' or 'patterns'")
+    if stages == "patterns" and len(model._stages) > 1:
+        raise NotImplementedError(
+            "submodel(stages='patterns'): a model with more than one stage cannot be "
+            "flattened; its stages run in sequence, with loadConst between them")
 
     inside_set = {int(i) for i in inside}
     fem_ids = {int(i) for i in model.fem.nodes.ids}
@@ -126,7 +134,7 @@ def submodel(
     fem = fem_subset(model.fem, kn, keep_cells, boundary=boundary,
                      boundary_name=boundary_name)
 
-    stages = []
+    stages_out = []
     load_masks: dict[tuple[int, int], list[bool]] = {}
     for si, st in enumerate(model._stages):
         for f in _STAGE_EMPTY:
@@ -137,7 +145,7 @@ def submodel(
             newp, mask = _cut_pattern(p, kn, ke_tags)
             load_masks[(si, pi)] = mask
             pats.append(newp)
-        stages.append(dataclasses.replace(st, patterns=tuple(pats)))
+        stages_out.append(dataclasses.replace(st, patterns=tuple(pats)))
 
     if model._recorders:
         warnings.warn(
@@ -148,9 +156,21 @@ def submodel(
         "element": keep_el, "fix": keep_fix, "embedded_rebar": keep_tie,
         "mp_constraint_comment": keep_tie,
     }
-    program = _remap_program(model._program, masks, load_masks, n_nodes=len(kn))
+    program = model._program
+    global_patterns: tuple[Any, ...] = ()
+    if stages == "patterns":
+        # The stage's patterns become model-level ones and its analysis goes:
+        # the deck builds the model and declares the loads, and the caller's
+        # driver constrains the boundary and runs the analysis itself.
+        global_patterns = tuple(p for st in stages_out for p in st.patterns)
+        stages_out = []
+        load_masks = {(-1, pi): m for (_si, pi), m in load_masks.items()}
+        program = _flatten_stage(program)
 
-    decls = _cut_declarations(model._declarations, keep_fix=keep_fix, kept_tags=ke_tags)
+    program = _remap_program(program, masks, load_masks, n_nodes=len(kn))
+
+    decls = _cut_declarations(model._declarations, keep_fix=keep_fix, kept_tags=ke_tags,
+                              drop_kinds=_CHAIN_KINDS if stages == "patterns" else ())
 
     return dataclasses.replace(
         model,
@@ -161,7 +181,8 @@ def submodel(
         _fixes=tuple(f for f, k in zip(model._fixes, keep_fix) if k),
         _embedded_rebars=tuple(t for t, k in zip(model._embedded_rebars, keep_tie) if k),
         _recorders=(),
-        _stages=tuple(stages),
+        _stages=tuple(stages_out),
+        _patterns=global_patterns,
         _nodes_ndf={n: d for n, d in model._nodes_ndf.items() if int(n) in kn},
         _program=program,
     )
@@ -220,7 +241,28 @@ def _remap_program(
     return tuple(out)
 
 
-def _cut_declarations(table: Any, *, keep_fix: list[bool], kept_tags: set[int]) -> Any:
+_CHAIN_KINDS = ("constraints", "numberer", "system", "test", "algorithm",
+                "integrator", "analysis")
+_PATTERN_METHODS = ("pattern_open", "load", "pattern_close")
+
+
+def _flatten_stage(program: "tuple[Any, ...]") -> "tuple[Any, ...]":
+    """The call log with the one stage's pattern rows made model-level and
+    every other row of the stage (open, domain change, chain, analyze,
+    close) gone."""
+    out = []
+    for run in program:
+        if run.stage < 0:
+            out.append(run)
+        elif run.method in _PATTERN_METHODS:
+            out.append(dataclasses.replace(run, stage=-1))
+    return tuple(out)
+
+
+def _cut_declarations(
+    table: Any, *, keep_fix: list[bool], kept_tags: set[int],
+    drop_kinds: "tuple[str, ...]" = (),
+) -> Any:
     """``/opensees/decls`` with the cut rows and tags gone.
 
     ``rows`` is one declaration per record of a tagless store: the fix rows
@@ -248,7 +290,7 @@ def _cut_declarations(table: Any, *, keep_fix: list[bool], kept_tags: set[int]) 
         rows[store] = tuple(decl)
     tags: list[tuple[str, int, int, int]] = []
     for kind, first, count, decl in table.tags:
-        if kind == "recorder":
+        if kind == "recorder" or kind in drop_kinds:
             continue
         if kind != "element":
             tags.append((kind, first, count, decl))

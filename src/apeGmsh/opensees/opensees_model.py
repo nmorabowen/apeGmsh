@@ -1034,6 +1034,7 @@ class OpenSeesModel:
         inside: "Iterable[int] | Callable[[np.ndarray], np.ndarray]",
         *,
         boundary_name: str = "Cut",
+        stages: Literal["keep", "patterns"] = "keep",
     ) -> "OpenSeesModel":
         """A region of this model as its own model, every tag kept.
 
@@ -1047,7 +1048,12 @@ class OpenSeesModel:
         recorded on the full model maps onto it, tag for tag).
 
         Fixes, nodal loads and stage patterns keep only their kept nodes;
-        recorders are dropped. Write the result with :meth:`to_h5` and
+        recorders are dropped. ``stages="patterns"`` (one stage at most)
+        keeps the stage's load patterns as model-level ones and drops its
+        analysis: the deck declares the loads and runs nothing, so a driver
+        can constrain the boundary before the first ``analyze``. A boundary
+        that hangs free (a bar node past the cut) makes the stage as kept
+        (``"keep"``) singular. Write the result with :meth:`to_h5` and
         :meth:`build`. A stream the cut does not support yet refuses by
         name (``NotImplementedError``).
         """
@@ -1060,8 +1066,9 @@ class OpenSeesModel:
                 raise ValueError(
                     f"submodel: inside(xyz) returned shape {mask.shape}; "
                     f"expected {ids.shape}")
-            return _submodel(self, ids[mask].tolist(), boundary_name=boundary_name)
-        return _submodel(self, inside, boundary_name=boundary_name)
+            return _submodel(self, ids[mask].tolist(), boundary_name=boundary_name,
+                             stages=stages)
+        return _submodel(self, inside, boundary_name=boundary_name, stages=stages)
 
     def build(
         self,

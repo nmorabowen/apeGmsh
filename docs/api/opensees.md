@@ -73,7 +73,9 @@ Since the teardown, the bridge has been progressively widened:
   nodes outside ``inside`` become the ``Cut`` node label with no SP,
   for a driver to prescribe from a history recorded on the full model.
   Fixes and stage loads keep only their kept nodes; recorders are
-  dropped. Write it with ``to_h5`` and ``build``.
+  dropped. ``stages="patterns"`` keeps the loads and drops the
+  analysis, so a driver prescribes the boundary before the first
+  ``analyze``. Write it with ``to_h5`` and ``build``.
 
 For the full user-facing surface (typed materials, sections,
 elements, recorders, patterns, analysis chain, staged analysis,
