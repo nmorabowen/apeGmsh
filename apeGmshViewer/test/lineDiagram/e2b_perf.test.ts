@@ -752,7 +752,8 @@ test("Perf 5: a step scrub builds the 3-D line diagram once per step across Effe
         const cur = h.store.get();
         const k = lineDiagramKeysOf(cur);
         if (!k || h.effects.currentLineDiagram()?.key !== k.step || cur.lineDiagram.stepRange?.key !== k.step) return false;
-        if (deformOn && h.effects.currentDisplacement()?.key !== deformView(cur).keys.disp) return false;
+        const dv = deformView(cur);
+        if (deformOn && (dv.state !== "ready" || h.effects.currentDisplacement()?.key !== dv.keys.disp)) return false;
         return layer.root.visible;
       };
       const settle = async (): Promise<void> => {
