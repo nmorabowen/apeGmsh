@@ -603,8 +603,12 @@ export class Effects {
     else this.startScan(s, want, v.component.datasets, v.component.magnitude, v.state === "element", plan);
   }
 
-  /** The join last checked (its key); a re-read, another field or mesh checks again. */
-  private joinedFor: string | null = null;
+  /**
+   * The joins queued and not yet landed (their keys). VR5-j2 (#3326): only these
+   * hold back a repeat; once a verdict lands, the state's `contour.join` does, and
+   * a key the state dropped (a pick that left the field) is joined again.
+   */
+  private readonly joinsInFlight = new Set<string>();
 
   /**
    * V4c2a: join the picked element field's rows to the model's cells, by FEM
@@ -614,7 +618,7 @@ export class Effects {
    */
   private syncJoin(s: State): void {
     const key = elementJoinKey(s);
-    if (key === null || s.contour.join?.key === key || this.joinedFor === key) return;
+    if (key === null || s.contour.join?.key === key || this.joinsInFlight.has(key)) return;
     const at = s.phase.at as { kind: "results"; stage: number };
     const st = s.results!.stages[at.stage]!;
     const f = gaussFields(st.gauss).find((x) => x.name === s.contour.field);
@@ -628,13 +632,17 @@ export class Effects {
       if (!(ids instanceof Float64Array)) throw new TypeError(`element contour: ${ref.id} is not f64`);
       groups.push({ id: gid, eids: ids, nElements: g.nElements, nGauss: g.nGauss, naturalCoords: g.naturalCoords });
     }
-    this.joinedFor = key;
     const j = joinElements(s.decls, groups);
     // V4c2b: whether the joined rows can be carried to the nodes (their element types and natural coordinates).
     const verdict: ElementJoinVerdict = j.ok
       ? { key, ok: true, rows: j.rows, extrapolation: extrapolationVerdict(groups, cellLookup(s.decls, s.blocks, this.blobs)) }
       : { key, ok: false, code: j.code, reason: j.reason };
-    queueMicrotask(() => this.store.dispatch({ type: "contourElementJoin", verdict }));
+    // Landed or dropped (the reducer keeps it only for the key shown), it is no longer in flight.
+    this.joinsInFlight.add(key);
+    queueMicrotask(() => {
+      this.joinsInFlight.delete(key);
+      this.store.dispatch({ type: "contourElementJoin", verdict });
+    });
   }
 
   /**
