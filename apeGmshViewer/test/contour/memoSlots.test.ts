@@ -26,9 +26,9 @@ import { CapLayer, solidTable, type SolidTable } from "../../src/renderer/caps.t
 import { contourShownKey } from "../../src/renderer/contour.ts";
 import { elementMaskOf, visibleMaps } from "../../src/renderer/visible.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
-import { BlobStore, type BlobRef } from "../../src/state/blobs.ts";
+import { BlobStore } from "../../src/state/blobs.ts";
 import { contourView } from "../../src/state/selectors.ts";
-import type { GaussMode, State } from "../../src/state/types.ts";
+import type { BlobRef, GaussMode, State } from "../../src/state/types.ts";
 import { opened, until } from "./harness.ts";
 
 const fx = (name: string) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
