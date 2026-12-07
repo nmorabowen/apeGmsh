@@ -248,3 +248,45 @@ test("dependency-cruiser fails when a panel newly reaches a reader module transi
   assert.match(r.out, /panels-not-reaching-reader: src\/panels\/\S+ → src\/reader\/planted\.ts/);
   assert.match(r.out, /src\/state\/selectors\.ts →/, "the report names the path through the selectors");
 });
+
+test("dependency-cruiser fails when src/schema/ or src/mesh/ imports a value from state/ or reader/, and exempts import type (VR5-m, #3200)", () => {
+  const dir = plant(
+    "agv-lint-neutral-",
+    {
+      // #3200's probe: a reader -> state edge laundered through schema/, which the two layer ratchets do not see.
+      "src/schema/zzProbe.ts": 'export { particleScaleOf } from "../state/results.ts";\nexport type { State } from "../state/types.ts";\n',
+      "src/mesh/zzProbe.ts":
+        'import { openModel } from "../reader/node.ts";\nimport type { H5Meta } from "../reader/rf1.ts";\nimport { equivalentRectProfile } from "./equivalentSection.ts";\nexport const x = [openModel, null as unknown as H5Meta, equivalentRectProfile];\n',
+    },
+    { "src/reader/rf1.ts": '\nimport { particleScaleOf as plantedScale } from "../schema/zzProbe.ts";\nexport const plantedLaundered = plantedScale;\n' },
+  );
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /neutral-schema-mesh: src\/schema\/zzProbe\.ts → src\/state\/results\.ts/);
+  assert.match(r.out, /neutral-schema-mesh: src\/mesh\/zzProbe\.ts → src\/reader\/node\.ts/);
+  assert.doesNotMatch(r.out, /zzProbe\.ts → src\/(state\/types|reader\/rf1)\.ts/, "import type is exempt");
+  assert.doesNotMatch(r.out, /src\/reader\/rf1\.ts → src\/schema\//, "the reader reads src/schema/");
+  assert.equal(r.out.match(/error neutral-schema-mesh:/g)?.length, 2);
+});
+
+test("dependency-cruiser fails when anything outside state/selectors/ imports selectors/internal.ts, the barrel included (VR5-m, #3283)", () => {
+  const dir = plant(
+    "agv-lint-internal-",
+    {
+      "src/state/planted.ts": 'import { plantedInternal } from "./selectors/internal.ts";\nexport const x = plantedInternal;\n',
+      "src/state/selectors/planted.ts": 'import { plantedInternal } from "./internal.ts";\nexport const y = plantedInternal;\n',
+    },
+    {
+      // appendFileSync creates internal.ts on a tree that predates VR5-k (#3277).
+      "src/state/selectors/internal.ts": "\nexport const plantedInternal = 1;\n",
+      // The hide VR5-k made: restoring the star export fails.
+      "src/state/selectors.ts": '\nexport * from "./selectors/internal.ts";\n',
+    },
+  );
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /selectors-internal-hidden: src\/state\/selectors\.ts → src\/state\/selectors\/internal\.ts/, "the barrel may not re-export it");
+  assert.match(r.out, /selectors-internal-hidden: src\/state\/planted\.ts → src\/state\/selectors\/internal\.ts/);
+  assert.doesNotMatch(r.out, /selectors-internal-hidden: src\/state\/selectors\/\S+ →/, "a selector in the directory may import it");
+  assert.equal(r.out.match(/error selectors-internal-hidden:/g)?.length, 2);
+});

@@ -67,6 +67,22 @@ module.exports = {
     ...edgeRatchet("no-reader-to-state", "VR0 A2 / VR3-e: reader/ imports no value from state/; the shared vocabulary is src/schema/", "^src/reader/", "^src/state/", READER_TO_STATE),
     ...edgeRatchet("no-state-to-reader", "VR0 A3 / VR3-e / VR3-f: state/ imports no value from reader/; the shared vocabulary is src/schema/", "^src/state/", "^src/reader/", STATE_TO_READER),
     {
+      name: "neutral-schema-mesh",
+      severity: "error",
+      comment:
+        "VR5-m (#3200): src/schema/ and src/mesh/ are what reader/ and state/ share, so they import no value from either (import type is exempt). A value one of them re-exports would be a reader <-> state edge the two ratchets above do not see",
+      from: { path: "^src/(schema|mesh)/" },
+      to: { path: "^src/(state|reader)/", dependencyTypesNot: ["type-only"] },
+    },
+    {
+      name: "selectors-internal-hidden",
+      severity: "error",
+      comment:
+        "VR5-k / VR5-m (#3283): selectors/internal.ts holds the selectors only other selectors call. Nothing outside src/state/selectors/ imports it, the barrel state/selectors.ts included, so no panel can reach those names",
+      from: { pathNot: "^src/state/selectors/" },
+      to: { path: "^src/state/selectors/internal\\.ts$" },
+    },
+    {
       name: "h5-off-main",
       severity: "error",
       comment: "VR0 A5 / ADR 0137 D2: h5wasm is imported in src/main/ only by the loader process and the 2 writers pinned (VR3-c)",
