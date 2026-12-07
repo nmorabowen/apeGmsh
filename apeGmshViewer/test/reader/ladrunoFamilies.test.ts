@@ -129,6 +129,20 @@ test("VR4-i: readLineStationStep forwards the step and its options, and its slab
   });
 });
 
+test("VR4-i: readLineStationStep forwards its own stage and component, not the first stage's or a fixed one", () => {
+  // Two stages: a delegate that read stages[0] or a fixed component would be told apart here.
+  withFile(FRAME3D, (f) => {
+    assert.deepEqual(f.index.stages.map((s) => s.id).slice(0, 2), ["stage_0", "stage_1"]);
+    const slabs = record(f, "readLineStations");
+    const k = 2;
+    const st = f.readLineStationStep("stage_1", "Vy", k);
+    assert.deepEqual(slabs.map((a) => a.slice(0, 2)), [["stage_1", "Vy"], ["stage_1", "Mz"]]);
+    assert.equal((slabs[0]![2] as { step: number }).step, k);
+    assert.equal(st.component, "Vy");
+    assert.equal(st.time, f.stage("stage_1").time[k]);
+  });
+});
+
 test("VR4-i: the family reads the file's index, so a mode stage is refused by the file's name", () => {
   withFile(MODES, (f) => {
     const mode = f.index.stages.find((s) => s.kind === "mode");
