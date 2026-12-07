@@ -24,39 +24,39 @@ export const SPEC_VERSION = "apegmsh-view/1";
  * so the app would draw the `fit` view under that name (INV-4; review of #2660).
  */
 export const SPEC_CAMERAS = ["iso", "+x", "-x", "+y", "-y", "top", "bottom", "fit"] as const;
-export type SpecCameraName = (typeof SPEC_CAMERAS)[number];
+type SpecCameraName = (typeof SPEC_CAMERAS)[number];
 
 /** D9: the app panels a `chrome: "app"` shot can leave out of the layout, each by name. */
 export const APP_LAYERS = ["header", "phase", "viewcube", "left_rail", "rail", "windows", "banner"] as const;
 /** D9: the still-only layers a `chrome: "model"` shot can draw into the image. */
 export const MODEL_LAYERS = ["scale_bar", "axes", "banner", "caption"] as const;
 export type AppLayer = (typeof APP_LAYERS)[number];
-export type ModelLayer = (typeof MODEL_LAYERS)[number];
+type ModelLayer = (typeof MODEL_LAYERS)[number];
 
 export const CHROMES = ["app", "model"] as const;
-export type Chrome = (typeof CHROMES)[number];
+type Chrome = (typeof CHROMES)[number];
 export const BACKGROUNDS = ["theme", "transparent"] as const;
-export type Background = (typeof BACKGROUNDS)[number];
+type Background = (typeof BACKGROUNDS)[number];
 
 export const GAUSS_MODES: readonly GaussMode[] = ["cell", "cell_averaged", "node", "node_discrete"];
 /** VU16: `user` is a state-free ON_NODES user result of the set's `.user.h5` (`field` its name, `component` one of its columns). */
-export const CONTOUR_SOURCES = ["nodal", "element", "user"] as const;
+const CONTOUR_SOURCES = ["nodal", "element", "user"] as const;
 
 /** The size bounds of a still, in CSS pixels (the render window is at device scale 1). */
-export const MIN_SIZE = 64;
-export const MAX_SIZE = 8192;
-export const DEFAULT_SIZE: readonly [number, number] = [1600, 1000];
+const MIN_SIZE = 64;
+const MAX_SIZE = 8192;
+const DEFAULT_SIZE: readonly [number, number] = [1600, 1000];
 /** The app's limit of active section planes (state/clip.ts MAX_ACTIVE_PLANES). */
-export const MAX_CLIP = 6;
+const MAX_CLIP = 6;
 
 /** A shot's name is its PNG's file name: letters, digits, `_`, `.`, `-`, starting with a letter or digit. */
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
 
-export type SpecStep = "first" | "last" | number;
-export type SpecCamera = SpecCameraName | { eye: Vec3; target: Vec3; up: Vec3 };
-export type SpecRange = { mode: "history" } | { mode: "step" } | { mode: "fixed"; min: number; max: number };
+type SpecStep = "first" | "last" | number;
+type SpecCamera = SpecCameraName | { eye: Vec3; target: Vec3; up: Vec3 };
+type SpecRange = { mode: "history" } | { mode: "step" } | { mode: "fixed"; min: number; max: number };
 
-export interface SpecContour {
+interface SpecContour {
   field: string;
   component: string;
   /**
@@ -155,7 +155,7 @@ export interface ViewSpec {
   shots: SpecShot[];
 }
 
-export type Validated = { ok: true; spec: ViewSpec } | { ok: false; key: string; reason: string };
+type Validated = { ok: true; spec: ViewSpec } | { ok: false; key: string; reason: string };
 
 class SpecError extends Error {
   readonly key: string;
@@ -295,7 +295,7 @@ function layerKeys(v: unknown, key: string): Record<string, boolean> {
  * mode the scale bar defaults on whenever a contour is drawn (a contour
  * without its scale misleads), the axes on, the banner and caption off.
  */
-export function resolveLayers(chrome: Chrome, given: Record<string, boolean>, key: string, drawsContour: boolean, hasCaption: boolean): Record<string, boolean> {
+function resolveLayers(chrome: Chrome, given: Record<string, boolean>, key: string, drawsContour: boolean, hasCaption: boolean): Record<string, boolean> {
   const accepted = layersOf(chrome);
   for (const k of Object.keys(given)) {
     if (!accepted.includes(k)) throw new SpecError(`${key}.${k}`, `is not a layer of chrome "${chrome}"; its layers are ${accepted.join(", ")}`);
