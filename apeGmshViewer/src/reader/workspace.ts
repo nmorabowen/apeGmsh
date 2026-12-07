@@ -28,6 +28,7 @@
 import { createH5, openH5, type H5FS } from "./h5open.ts";
 import { H5T_FLOAT, H5T_INTEGER, H5T_STRING, has, isDataset, isGroup } from "./h5util.ts";
 import { addressProblem, nameProblem } from "./userRules.ts";
+import { lowerBound, upperBound } from "../mesh/numeric.ts";
 import { validateSpec } from "../spec/spec.ts";
 import type { DefRowIn, RowRefusalIn, SetKind, SetVerdictIn, SetVerdictName, WorkspaceSetIn } from "../state/types/workspace.ts";
 
@@ -773,26 +774,6 @@ function norm3(dx: number, dy: number, dz: number): number {
 
 function distance(pts: Float64Array, k: number, x: number, y: number, z: number): number {
   return norm3(pts[3 * k]! - x, pts[3 * k + 1]! - y, pts[3 * k + 2]! - z);
-}
-
-function lowerBound(a: Float64Array, v: number): number {
-  let lo = 0, hi = a.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (a[mid]! < v) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-}
-
-function upperBound(a: Float64Array, v: number): number {
-  let lo = 0, hi = a.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (a[mid]! <= v) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
 }
 
 /** An element set on a model with no `/opensees` tag map, or one whose map cannot be read. */

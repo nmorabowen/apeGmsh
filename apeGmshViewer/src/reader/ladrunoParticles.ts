@@ -37,6 +37,7 @@
 //
 // Browser-safe: no Node import, and no import of reader/ladruno.ts (it imports this).
 
+import { indexOfSorted } from "../mesh/numeric.ts";
 import type { UnitSystemId } from "../state/types.ts";
 import { UNIT_SYSTEMS } from "../schema/units.ts";
 import { H5ReadError, readRows, type H5ReadModule, type H5RowsDataset } from "./h5open.ts";
@@ -872,15 +873,9 @@ export function registryRows(registry: Float64Array, ids: Float64Array, where: s
   const rows = new Int32Array(ids.length);
   for (let i = 0; i < ids.length; i++) {
     const id = ids[i]!;
-    let lo = 0;
-    let hi = registry.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (registry[mid]! < id) lo = mid + 1;
-      else hi = mid;
-    }
-    if (lo >= registry.length || registry[lo] !== id) throw new ParticleContractError("C2-ID", `${where}: particle ${id} is not in the stage registry`);
-    rows[i] = lo;
+    const row = indexOfSorted(registry, id);
+    if (row < 0) throw new ParticleContractError("C2-ID", `${where}: particle ${id} is not in the stage registry`);
+    rows[i] = row;
   }
   return rows;
 }

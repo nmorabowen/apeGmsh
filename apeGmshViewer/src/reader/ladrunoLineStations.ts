@@ -5,11 +5,11 @@
 import { LINE_STATION_COMPONENTS, normalizeLineStationComponent, type LineStationComponent } from "../schema/lineStation.ts";
 import { modelGroupFor } from "./ladrunoElements.ts";
 import { evenlySpacedXi, lineGpParamXi, sectionStationXi } from "./ladrunoGauss.ts";
-import { rowOf, sortedUniqueIds, stationLocalAxes, warnModelLocalAxes, type LocalAxesReads } from "./ladrunoLocalAxes.ts";
+import { sortedUniqueIds, stationLocalAxes, warnModelLocalAxes, type LocalAxesReads } from "./ladrunoLocalAxes.ts";
 import { LadrunoError, type LDataset, type LFile, type LGroup, type LadrunoLineStationSlab, type LadrunoLineStationStep, type LadrunoLocalAxes } from "./ladrunoTypes.ts";
 import type { StageInfo } from "./results.ts";
 import { checkStep, H5T_INTEGER, toFloat64 } from "./h5util.ts";
-import { concatIds } from "../mesh/numeric.ts";
+import { concatIds, indexOfSorted } from "../mesh/numeric.ts";
 
 // -- spring helpers -----------------------------------------------------------
 
@@ -272,7 +272,7 @@ export function firstListing(lists: readonly Float64Array[]): Uint8Array[] {
   return lists.map((l) => {
     const take = new Uint8Array(l.length);
     for (let i = 0; i < l.length; i++) {
-      const k = rowOf(ids, l[i]!);
+      const k = indexOfSorted(ids, l[i]!);
       if (seen[k]) continue;
       seen[k] = 1;
       take[i] = 1;
@@ -708,7 +708,7 @@ function stationElementNodes(ctx: LineStationReads, modelElements: LGroup | null
     const [nRows, cols] = [shape[0]!, shape[1]!];
     const raw = ctx.intsAsNumbers(ds);
     for (let r = 0; r < nRows; r++) {
-      const idx = rowOf(ids, raw[r * cols]!);
+      const idx = indexOfSorted(ids, raw[r * cols]!);
       if (idx < 0) continue;
       endNodes[idx * 2] = raw[r * cols + 1]!;
       endNodes[idx * 2 + 1] = raw[r * cols + cols - 1]!;
@@ -718,7 +718,7 @@ function stationElementNodes(ctx: LineStationReads, modelElements: LGroup | null
   if (!anyFound) return null;
   const out = new Float64Array(elementIndex.length * 2).fill(Number.NaN);
   for (let c = 0; c < elementIndex.length; c++) {
-    const idx = rowOf(ids, elementIndex[c]!);
+    const idx = indexOfSorted(ids, elementIndex[c]!);
     if (idx >= 0) {
       out[c * 2] = endNodes[idx * 2]!;
       out[c * 2 + 1] = endNodes[idx * 2 + 1]!;
@@ -802,7 +802,7 @@ function readSectionBucketStations(
   const selectedRows: { row: number; eid: number }[] = [];
   for (let row = 0; row < parsed.ids.length; row++) {
     const eid = parsed.ids[row]!;
-    if (!filterIds || rowOf(filterIds, eid) >= 0) selectedRows.push({ row, eid });
+    if (!filterIds || indexOfSorted(filterIds, eid) >= 0) selectedRows.push({ row, eid });
   }
   if (selectedRows.length === 0) return null;
 
@@ -828,12 +828,12 @@ function readElementBucketStations(
   const selectedRows: { row: number; eid: number }[] = [];
   for (let row = 0; row < parsed.ids.length; row++) {
     const eid = parsed.ids[row]!;
-    if (!filterIds || rowOf(filterIds, eid) >= 0) selectedRows.push({ row, eid });
+    if (!filterIds || indexOfSorted(filterIds, eid) >= 0) selectedRows.push({ row, eid });
   }
   const gate = localForce2dGate(bucketKey, parsed.blocks, parsed.width, token, ndm);
   if (!gate.ok) {
     if (selectedRows.length > 0) {
-      const bare = selectedRows.map((r) => r.eid).filter((eid) => rowOf(sectionServed, eid) < 0);
+      const bare = selectedRows.map((r) => r.eid).filter((eid) => indexOfSorted(sectionServed, eid) < 0);
       if (bare.length > 0) {
         throw new LadrunoError(
           "layout",
