@@ -615,6 +615,12 @@ export class Effects {
    * id (state/contour.ts `joinElements`), and report the verdict. The rows
    * exist only for a verified file (main sends them for no other), so an
    * unverified file is never joined.
+   *
+   * VR5-j4 (#3329): a throw while joining fails closed for that key. It lands
+   * as a refused verdict whose reason names the error, and it never leaves the
+   * store listener, so the listeners after this one (the Viewport) still run.
+   * The state then holds the refusal, so the key is not tried again while it
+   * is shown.
    */
   private syncJoin(s: State): void {
     const key = elementJoinKey(s);
@@ -623,20 +629,27 @@ export class Effects {
     const st = s.results!.stages[at.stage]!;
     const f = gaussFields(st.gauss).find((x) => x.name === s.contour.field);
     if (!f) return;
-    const groups: { id: string; eids: Float64Array; nElements: number; nGauss: number; naturalCoords: number[][] | null }[] = [];
-    for (const gid of f.groups) {
-      const g = st.gauss.find((x) => x.id === gid);
-      const ref = g?.elementIds;
-      if (!g || !ref) return;
-      const ids = this.blobs.get(ref);
-      if (!(ids instanceof Float64Array)) throw new TypeError(`element contour: ${ref.id} is not f64`);
-      groups.push({ id: gid, eids: ids, nElements: g.nElements, nGauss: g.nGauss, naturalCoords: g.naturalCoords });
+    let verdict: ElementJoinVerdict;
+    try {
+      const groups: { id: string; eids: Float64Array; nElements: number; nGauss: number; naturalCoords: number[][] | null }[] = [];
+      for (const gid of f.groups) {
+        const g = st.gauss.find((x) => x.id === gid);
+        const ref = g?.elementIds;
+        if (!g || !ref) return;
+        const ids = this.blobs.get(ref);
+        if (!(ids instanceof Float64Array)) throw new TypeError(`element contour: ${ref.id} is not f64`);
+        groups.push({ id: gid, eids: ids, nElements: g.nElements, nGauss: g.nGauss, naturalCoords: g.naturalCoords });
+      }
+      const j = joinElements(s.decls, groups);
+      // V4c2b: whether the joined rows can be carried to the nodes (their element types and natural coordinates).
+      verdict = j.ok
+        ? { key, ok: true, rows: j.rows, extrapolation: extrapolationVerdict(groups, cellLookup(s.decls, s.blocks, this.blobs)) }
+        : { key, ok: false, code: j.code, reason: j.reason };
+    } catch (err) {
+      // "unknown-id": the rows' elements could not be identified in the model, which is what a failed join means.
+      const why = err instanceof Error ? `${err.name}: ${err.message}` : `thrown ${String(err)}`;
+      verdict = { key, ok: false, code: "unknown-id", reason: `the join to the mesh failed (${why}): the rows cannot be joined to the mesh` };
     }
-    const j = joinElements(s.decls, groups);
-    // V4c2b: whether the joined rows can be carried to the nodes (their element types and natural coordinates).
-    const verdict: ElementJoinVerdict = j.ok
-      ? { key, ok: true, rows: j.rows, extrapolation: extrapolationVerdict(groups, cellLookup(s.decls, s.blocks, this.blobs)) }
-      : { key, ok: false, code: j.code, reason: j.reason };
     // Landed or dropped (the reducer keeps it only for the key shown), it is no longer in flight.
     this.joinsInFlight.add(key);
     queueMicrotask(() => {
