@@ -13,6 +13,7 @@
 //   known tool: title, one tile .. change the title template; call `addTile(firstTool)` twice
 //   { addTile } .................. delete the `typeof data?.addTile === "string"` branch
 //   context + theme .............. make `next.theme !== theme` always true; or push to the first tile only
+//   late tile gets the context .. delete `if (ctx) scheduler.push(ctx);` in addTile (src/tools/window.ts:75)
 //   more than LIVE_TILES ......... `set.paused()` -> `[]` in the tabs, or `LIVE_TILES` 8 -> 9 in tiles.ts
 
 import assert from "node:assert/strict";
@@ -202,6 +203,18 @@ test("a context message reaches every tile, once per frame, the newest context w
   p.send({ context: context("b.h5") });
   p.flush();
   assert.deepEqual(modelLines(p.root), ["b.h5", "b.h5"], "the newest context, in both tiles");
+});
+
+test("a tile added after the context arrived draws that context, without waiting for another", async () => {
+  const p = await load("late");
+  p.deliver("step");
+  p.send({ context: context("a.h5") });
+  p.flush();
+  assert.deepEqual(modelLines(p.root), ["a.h5"]);
+  p.send({ addTile: "step" });
+  p.flush();
+  assert.equal(framesOf(p.root).length, 2);
+  assert.deepEqual(modelLines(p.root), ["a.h5", "a.h5"], "the late tile drew the context it was never sent");
 });
 
 test("the theme's CSS variables are set when a context changes the theme, and only then", async () => {
