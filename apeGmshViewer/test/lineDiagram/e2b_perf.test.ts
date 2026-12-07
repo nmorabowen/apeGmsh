@@ -728,12 +728,21 @@ test("Perf 2 & Perf 3: visibleLineMap digest invalidates LineDiagramLayer cache 
 });
 
 // Perf 5 (VR5-e3, #3315): `Effects.syncLineDiagram` and `LineDiagramLayer.sync` share the one cache slot of
-// `buildLineDiagram3D`, so they must pass it the same drawn positions. The layer is wired here as `Viewport` wires
-// it (`this.full`, from `renderer/deform.ts` `positionsFor`), where a zero-length segment stays zero-length under
-// the deformed shape (#3138). On main the effects moved its two ends apart, the two keys differed, and the slot
-// alternated: 3 builds per step with the deformed shape on, 1 with it off.
+// `buildLineDiagram3D`, so they must pass it the same drawn positions. A zero-length segment stays zero-length
+// under the deformed shape, as `Viewport` draws it (#3138). The layer is wired three ways: as `Viewport` wires it
+// (`full`: `this.full`, from `renderer/deform.ts` `positionsFor`), and through its two raw-displacement paths
+// (`displacement`: the effects' `DisplacementData`; `dispKey`: `{ dispKey, line }`). On main the effects moved the
+// segment's two ends apart, the two keys differed, and the slot alternated: 3 builds per step with the deformed
+// shape on (`full` wiring), 1 with it off.
 test("Perf 5: a step scrub builds the 3-D line diagram once per step across Effects + LineDiagramLayer, deformed or not, with a zero-length segment", async () => {
-  for (const deformOn of [false, true]) {
+  const cases = [
+    { deformOn: false, wiring: "full" },
+    { deformOn: true, wiring: "full" },
+    { deformOn: true, wiring: "displacement" },
+    { deformOn: true, wiring: "dispKey" },
+  ] as const;
+  for (const { deformOn, wiring } of cases) {
+    const label = `deform ${deformOn}, ${wiring} wiring`;
     const h = await opened(FRAME3D_MODEL, FRAME3D_LADRUNO);
     try {
       // Segment 0's end j moved onto its end i: a zero-length segment, as a zeroLength spring draws.
@@ -745,8 +754,11 @@ test("Perf 5: a step scrub builds the 3-D line diagram once per step across Effe
       const layer = new LineDiagramLayer(camera);
       let full: FullPositions | null = null;
       const unsub = h.store.subscribe((s) => {
-        if (s.mesh) full = positionsFor(s, s.mesh, h.blobs, h.effects.currentDisplacement(), full) ?? full;
-        layer.sync(s, h.blobs, h.effects.currentLineDiagram(), full ?? h.effects.currentDisplacement());
+        const disp = h.effects.currentDisplacement();
+        if (s.mesh) full = positionsFor(s, s.mesh, h.blobs, disp, full) ?? full;
+        const deform =
+          wiring === "full" ? (full ?? disp) : wiring === "displacement" ? disp : disp && { dispKey: disp.key, line: disp.line.d };
+        layer.sync(s, h.blobs, h.effects.currentLineDiagram(), deform);
       });
       const ready = (): boolean => {
         const cur = h.store.get();
@@ -762,18 +774,18 @@ test("Perf 5: a step scrub builds the 3-D line diagram once per step across Effe
       h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
       if (deformOn) h.store.dispatch({ type: "setDeform", on: true });
       h.store.dispatch({ type: "setLineDiagram", on: true });
-      await until(ready, `deform ${deformOn}: step 0 drawn`);
+      await until(ready, `${label}: step 0 drawn`);
       await settle();
 
       const perStep: number[] = [];
       for (const step of [1, 2, 1, 0]) {
         resetLineDiagram3DBuildCount();
         h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step } });
-        await until(ready, `deform ${deformOn}: step ${step} drawn`);
+        await until(ready, `${label}: step ${step} drawn`);
         await settle();
         perStep.push(getLineDiagram3DBuildCount());
       }
-      assert.deepEqual(perStep, [1, 1, 1, 1], `deform ${deformOn}: builds per step over the scrub 1, 2, 1, 0`);
+      assert.deepEqual(perStep, [1, 1, 1, 1], `${label}: builds per step over the scrub 1, 2, 1, 0`);
       unsub();
       layer.dispose();
     } finally {
@@ -782,7 +794,7 @@ test("Perf 5: a step scrub builds the 3-D line diagram once per step across Effe
   }
 });
 
-test("Perf 4:LadrunoFile.readLineStations supports bounded stepRange hyperslab reads and ResultsHost.scan stops reading subsequent chunks when cancelled", async () => {
+test("Perf 4: LadrunoFile.readLineStations supports bounded stepRange hyperslab reads and ResultsHost.scan stops reading subsequent chunks when cancelled", async () => {
   await h5wasm.ready;
   const H5 = h5wasm as unknown as ResultsH5;
   const lf = openLadruno(H5, FRAME3D_LADRUNO);
