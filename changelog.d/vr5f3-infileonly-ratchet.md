@@ -1,4 +1,4 @@
-﻿### CHANGED — apeGmshViewer: `inFileOnly` single-file exports become a shrink-only dead-code ratchet (VR5-f3, #3332)
+### CHANGED — apeGmshViewer: `inFileOnly` single-file exports become a shrink-only dead-code ratchet (VR5-f3, #3332)
 
 `apeGmshViewer/scripts/deadcode.mjs` already listed the exported declarations that
 are used only inside their own file (458 on `main`), but as a report. They now
