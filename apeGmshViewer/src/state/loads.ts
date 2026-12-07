@@ -10,7 +10,8 @@
 import { elementTransformVecxzFromState } from "./lineDiagram.ts";
 import { evaluatePatternFactor } from "./timeSeries.ts";
 import type { DeclPath, DefObject, Definitions, State } from "./types.ts";
-import { collectResolvedPatterns, isNonBeamTarget, joinNotices, nodesPerElement, parsedMemo, sameKey, seriesNotice, skippedBeamNotice, undrawnNotice, type LoadsSummary } from "./loadsCore.ts";
+import { collectResolvedPatterns, isNonBeamTarget, joinNotices, nodesPerElement, seriesNotice, skippedBeamNotice, undrawnNotice, type LoadsSummary } from "./loadsCore.ts";
+import { memoSelector } from "./memo.ts";
 
 export { ARROW_STRIDE, ARROW, ANCHOR, BAR, COMB_STRIDE, THIN_LEVELS, pushArrowToPoint, thinningLevels, thinningLevelsByNode, expandArrows, buildNodeCoordsMap, buildLoads3D } from "./loadArrows.ts";
 export type { GlyphBuffers, Vec3, Loads3DGeometry, BuildLoads3DOptions } from "./loadArrows.ts";
@@ -39,7 +40,19 @@ export function evaluatePatternSeriesFactor(defs: Definitions | null, pat: DefOb
   return res.factor;
 }
 
-let summaryMemo: { key: readonly unknown[]; summary: Omit<LoadsSummary, "time"> } | null = null;
+/**
+ * A step that leaves every series factor alone leaves the summary alone, but for its time.
+ * `reads` names every part of the State `loadsSummaryOf` reads (it carries them): the key is
+ * built on them, and test/state/memo.test.ts fails when the selector reads a part missing from it.
+ */
+const summaryOf = memoSelector(
+  (s: State, resolved: ReturnType<typeof collectResolvedPatterns>) => {
+    const { contour: c } = s;
+    return [resolved.parsed, resolved.activeStageLabel, c.declaredUnits, c.sourceUnits, c.targetUnits, ...resolved.patterns.flatMap((p) => [p.entry.seriesFactor, p.entry.seriesRefusal])];
+  },
+  (_key, s, resolved) => summarize(s, resolved),
+  { name: "loadsSummaryOf", reads: ["blocks", "contour", "decls", "definitions", "loads", "ndm", "neutralLoads", "phase", "results", "sequence", "stage"] },
+);
 
 /**
  * Pure summary of all load patterns and neutral load cases in `s`, their active
@@ -48,12 +61,9 @@ let summaryMemo: { key: readonly unknown[]; summary: Omit<LoadsSummary, "time"> 
  */
 export function loadsSummaryOf(s: State): LoadsSummary {
   const resolved = collectResolvedPatterns(s);
-  const { contour: c } = s;
-  // A step that leaves every series factor alone leaves the summary alone, but for its time.
-  const key = [parsedMemo!.patterns, resolved.activeStageLabel, c.declaredUnits, c.sourceUnits, c.targetUnits, ...resolved.patterns.flatMap((p) => [p.entry.seriesFactor, p.entry.seriesRefusal])];
-  if (!summaryMemo || !sameKey(summaryMemo.key, key)) summaryMemo = { key, summary: summarize(s, resolved) };
-  return { ...summaryMemo.summary, time: resolved.time };
+  return { ...summaryOf(s, resolved), time: resolved.time };
 }
+loadsSummaryOf.reads = summaryOf.reads;
 
 function summarize(s: State, resolved: ReturnType<typeof collectResolvedPatterns>): Omit<LoadsSummary, "time"> {
   const { patterns, activeStageIndex, activeStageLabel, units } = resolved;

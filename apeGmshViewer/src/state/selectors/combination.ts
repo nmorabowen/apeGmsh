@@ -4,6 +4,7 @@ import { type CombinationDraft, type CombineState, type StaleMark, type State, t
 import { CombinationRefused, CombinationTable } from "../../combination/evaluate.ts";
 import { REASONS } from "../../schema/combinations.ts";
 import { type Refusal as RuleRefusal } from "../../reader/userRules.ts";
+import { memoSelector } from "../memo.ts";
 import { indexOf } from "../search.ts";
 import { judgeDraft } from "../../combination/author.ts";
 import { baseName, quoted } from "./base.ts";
@@ -42,14 +43,17 @@ function ruleRefusal(r: UserRefusalIn): RuleRefusal {
   return { name: r.name, reason: r.reason as RuleRefusal["reason"], detail: r.detail, origin: r.origin, row: r.row };
 }
 
-let tableMemo: { of: object; table: CombinationTable } | null = null;
+type UserTable = NonNullable<Extract<State["user"], { status: "ready" }>["info"]["table"]>;
+
+const tableOf = memoSelector(
+  (t: UserTable) => [t] as const,
+  (_key, t) => new CombinationTable({ rows: t.rows, modelRows: t.modelRows, refused: t.refused.map(ruleRefusal) }),
+);
 
 /** The user file's combination rows as VU4's evaluator takes them, or null when it holds none (or `/combinations` is refused). */
 export function combinationTableOf(s: State): CombinationTable | null {
   const t = s.user?.status === "ready" ? s.user.info.table : null;
-  if (!t) return null;
-  if (tableMemo?.of !== t) tableMemo = { of: t, table: new CombinationTable({ rows: t.rows, modelRows: t.modelRows, refused: t.refused.map(ruleRefusal) }) };
-  return tableMemo.table;
+  return t ? tableOf(t) : null;
 }
 
 /**
