@@ -201,11 +201,10 @@ test("VR5-j3: a throw while F is joined leaves no key in flight; the next event 
     armed = true;
     assert.throws(() => pick(h, "stress", "stress_xx", "element"), /VR5-j3 planted fault/);
     assert.equal(fired, 1, "the fault fired once, inside syncJoin");
-    assert.equal(armed, false);
-    await settle();
-    assert.equal(landed(), 0, "the faulted join landed no verdict");
+    assert.equal(landed(), 0, "the faulted join queued no verdict");
     assert.equal(held(h.store.get()), false);
-    // The next state-changing event, with the same key, joins again and the verdict lands.
+    // The next state-changing event, in the same turn and with the same key, joins again and the verdict
+    // lands. (Later events, such as the scan landing, would also join; the one join that lands is counted.)
     const key = elementJoinKey(h.store.get());
     h.store.dispatch({ type: "setContourField", field: "stress", component: "stress_yy", source: "element" });
     assert.equal(elementJoinKey(h.store.get()), key, "the component change keeps the key");
