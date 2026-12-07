@@ -113,6 +113,7 @@ export function noDataShades(lineMap: Int32Array, triMap: Int32Array, key: strin
   };
 }
 
+// Module scope is per window: app.ts builds one Viewport per renderer process (VR5-e2: one build per key change, test/contour/memoSlots.test.ts).
 let columnMemo: { ids: Float64Array; column: Map<number, number> } | null = null;
 
 /**
@@ -782,6 +783,7 @@ const COMPARE_USER: ColumnSpec<CompareUserWant, Awaited<ReturnType<VariantDoor["
   holder: userResultHeld,
 };
 
+// Module scope is per window (app.ts: one Viewport per renderer process); its two callers, the surfaces and the caps, ask for the same join on each event (VR5-e2, test/contour/memoSlots.test.ts).
 let joinMemo:{ key: string; at: Map<number, { group: number; row: number }> } | null = null;
 
 /**
@@ -801,6 +803,7 @@ export function elementJoinAt(s: State, view: Extract<ContourView, { state: "ele
   }
   return joinMemo.at;
 }
+// Module scope is per window: app.ts builds one Viewport per renderer process (VR5-e2: one build per key change, test/contour/memoSlots.test.ts).
 let femMemo: { elements: readonly string[]; decls: unknown; ids: Float64Array } | null = null;
 
 /**
@@ -837,6 +840,7 @@ export function elementColours(
 
 // -- V4c2b: element fields carried to the nodes -------------------------------------
 
+// Module scope is per window: app.ts builds one Viewport per renderer process (VR5-e2: one build per key change, test/contour/memoSlots.test.ts).
 let cornerMemo: { key: string; femIds: Float64Array; line: Int32Array; tri: Int32Array } | null = null;
 
 /**

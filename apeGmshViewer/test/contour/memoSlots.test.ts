@@ -1,0 +1,254 @@
+// VR5-e2 (#3314): the six module-level memo slots of renderer/contour.ts
+// (columnMemo, joinMemo, femMemo, cornerMemo) and renderer/caps.ts (tableMemo,
+// subsetMemo) are each built once per key change, never once per caller or
+// per step.
+//
+// Module scope is per window: renderer/app.ts builds one Viewport per renderer
+// process, and that Viewport owns the one CapLayer. What could still thrash a
+// single slot is two callers inside the process: `elementJoinAt` is called by
+// the surfaces (`elementColours`, through Viewport.contourFor) and by the caps
+// (`capInputs`), and `femMemo` / `cornerMemo` are read beside `joinMemo`. Both
+// passes read `contourView(s)` of the same state on the same store event
+// (Viewport.onState runs `settleCaps(s)`, then `recolour(s)`), so they ask for
+// the same join; this test measures that it is built once.
+//
+// The oracle: the viewport's own `settleCaps` and `recolour` run on every
+// store event of a scrub with contour and caps on, and each slot's compute is
+// counted where it reads its input (a spied blob read, a spied `forEach`, or
+// the first statement of `subsetOf`), attributed by the stack frame of the
+// compute; there is no counter in src.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { CapLayer, solidTable, type SolidTable } from "../../src/renderer/caps.ts";
+import { contourShownKey } from "../../src/renderer/contour.ts";
+import { elementMaskOf, visibleMaps } from "../../src/renderer/visible.ts";
+import { Viewport } from "../../src/renderer/viewport.ts";
+import { BlobStore } from "../../src/state/blobs.ts";
+import { contourView } from "../../src/state/selectors.ts";
+import type { BlobRef, GaussMode, State } from "../../src/state/types.ts";
+import { opened, until } from "./harness.ts";
+
+const fx = (name: string) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
+const SOLID = fx("elem_solid.h5");
+const SOLID_RESULTS = fx("elem_solid.results.h5");
+
+type H = Awaited<ReturnType<typeof opened>>;
+const SLOTS = ["columnMemo", "joinMemo", "femMemo", "cornerMemo", "tableMemo", "subsetMemo"] as const;
+type Slot = (typeof SLOTS)[number];
+type Counts = Record<Slot, number>;
+
+/** The function names on the stack of the current call (deep enough for any compute here). */
+function stackNames(): Set<string> {
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 64;
+  try {
+    const names = new Set<string>();
+    for (const m of (new Error().stack ?? "").matchAll(/^\s+at (?:\S+\.)?([A-Za-z_$][\w$]*) \(/gm)) names.add(m[1]!);
+    return names;
+  } finally {
+    Error.stackTraceLimit = limit;
+  }
+}
+
+/** The line of caps.ts holding `needle` (1-based, once), read from the source the test imports. */
+function capsLine(needle: string): number {
+  const lines = readFileSync(new URL("../../src/renderer/caps.ts", import.meta.url), "utf8").split("\n");
+  const at = lines.findIndex((l) => l.includes(needle));
+  assert.ok(at >= 0, `caps.ts has ${needle}`);
+  assert.equal(lines.findIndex((l, i) => i > at && l.includes(needle)), -1, `caps.ts has ${needle} once`);
+  return at + 1;
+}
+
+/**
+ * The viewport's own cap and colour passes (Viewport.prototype `settleCaps`
+ * and `recolour`) over the harness's store, run on every store event in the
+ * order Viewport.onState runs them, with the drawn maps of the state.
+ */
+function viewportOn(h: H) {
+  const v = Object.create(Viewport.prototype) as Record<string, unknown> & {
+    recolour(s: State): void;
+    settleCaps(s: State): void;
+    caps: CapLayer;
+    contourApplied: string | null;
+  };
+  Object.assign(v, {
+    store: h.store,
+    blobs: h.blobs,
+    drawn: null,
+    faces: null,
+    shellSlab: null,
+    frameFaces: null,
+    lines: null,
+    contourApplied: null,
+    caps: new CapLayer(),
+    gizmoInput: { dragging: false },
+    sliding: false,
+    stepSource: () => h.effects.currentStep(),
+    combinationSource: () => null,
+    requestRender: () => {},
+  });
+  const pass = () => {
+    const s = h.store.get();
+    const m = s.mesh;
+    if (!m) return;
+    v.drawn = visibleMaps(m.legend, s.visibility.hidden, h.blobs.i32(m.lineGroup), h.blobs.i32(m.triGroup), elementMaskOf(s, m, h.blobs));
+    v.settleCaps(s);
+    v.recolour(s);
+  };
+  return { v, off: h.store.subscribe(pass), pass };
+}
+
+/**
+ * Count each slot's computes where the compute reads its input:
+ * - columnMemo: `columnOf(ids)` (the field's node ids' `forEach`) under `contourColours`;
+ * - joinMemo: `blobs.get(eids)` of the field's one group under `elementJoinAt`;
+ * - femMemo: `meshFemIds` (the mesh's `elements.forEach`) under `elementColours`;
+ * - cornerMemo: `blobs.get(vertexNodes.line)` under `nodeColours`;
+ * - tableMemo: `blobs.get(nodes.xyz)` under `buildTable`;
+ * - subsetMemo: the first statement of `subsetOf` (it reads `t.solids` once) under `shownSubset`.
+ * `table` attaches the subset spy to the table the slot holds.
+ */
+function countComputes(h: H, nodeIds: Float64Array) {
+  const counts = Object.fromEntries(SLOTS.map((k) => [k, 0])) as Counts;
+  const mesh = h.store.get().mesh!;
+  assert.ok(mesh.nodes, "the model carries its node table (the caps' input)");
+  const blobs = h.blobs as BlobStore & { get(ref: BlobRef): unknown };
+  const get = BlobStore.prototype.get;
+  blobs.get = function (this: BlobStore, ref: BlobRef) {
+    const v = contourView(h.store.get());
+    if (v.state === "element" && ref.id === v.groups[0]!.eids.id && stackNames().has("elementJoinAt")) counts.joinMemo++;
+    if (ref.id === mesh.vertexNodes.line.id && stackNames().has("nodeColours")) counts.cornerMemo++;
+    if (ref.id === mesh.nodes!.xyz.id && stackNames().has("buildTable")) counts.tableMemo++;
+    return get.call(this, ref);
+  } as typeof blobs.get;
+  const spied: { forEach: unknown }[] = [];
+  const spyForEach = (a: { forEach: unknown }, slot: Slot, under: string) => {
+    assert.ok(!Object.isFrozen(a) && !Object.hasOwn(a, "forEach"), `the ${slot} input can be spied`);
+    const own = a.forEach as (...x: unknown[]) => unknown;
+    Object.defineProperty(a, "forEach", {
+      configurable: true,
+      value(this: unknown, ...x: unknown[]) {
+        if (stackNames().has(under)) counts[slot]++;
+        return own.apply(this, x);
+      },
+    });
+    spied.push(a);
+  };
+  spyForEach(nodeIds, "columnMemo", "contourColours");
+  spyForEach(mesh.elements, "femMemo", "elementColours");
+  const subsetLine = capsLine("const n = t.solids.shape.length;");
+  let table: { t: SolidTable; solids: SolidTable["solids"] } | null = null;
+  return {
+    counts,
+    table(t: SolidTable) {
+      const solids = t.solids;
+      Object.defineProperty(t, "solids", {
+        configurable: true,
+        enumerable: true,
+        get() {
+          const at = /^\s+at subsetOf \(.*:(\d+):\d+\)$/m.exec(new Error().stack ?? "");
+          if (at && Number(at[1]) === subsetLine && stackNames().has("shownSubset")) counts.subsetMemo++;
+          return solids;
+        },
+      });
+      table = { t, solids };
+    },
+    restore() {
+      delete (blobs as { get?: unknown }).get;
+      for (const a of spied) delete (a as { forEach?: unknown }).forEach;
+      if (table) Object.defineProperty(table.t, "solids", { value: table.solids, writable: true, enumerable: true, configurable: true });
+    },
+  };
+}
+
+/** The step shown is here and measured, and both passes have drawn it (its caps sliced, its colours applied). */
+async function shownAt(h: H, vp: ReturnType<typeof viewportOn>["v"], k: number, what: string): Promise<void> {
+  await until(() => {
+    const s = h.store.get();
+    const v = contourView(s);
+    const st = h.effects.currentStep();
+    const at = s.phase.at;
+    if (v.state !== "ready" && v.state !== "element") return false;
+    if (v.state === "element" && (st?.element !== v.component.key || !st.gauss)) return false;
+    return v.stepMeasured && at?.kind === "results" && at.step === k && st?.step === k && vp.contourApplied === contourShownKey(v) && vp.caps.count > 0;
+  }, what);
+}
+
+const nodal = (h: H) => h.store.dispatch({ type: "setContourField", field: "displacement", component: "displacement_x" });
+function element(h: H, mode: GaussMode): void {
+  h.store.dispatch({ type: "setContourField", field: "stress", component: "stress_xx", source: "element" });
+  h.store.dispatch({ type: "setContourGauss", mode });
+}
+
+const zero = (): Counts => Object.fromEntries(SLOTS.map((k) => [k, 0])) as Counts;
+const minus = (a: Counts, b: Counts): Counts => Object.fromEntries(SLOTS.map((k) => [k, a[k] - b[k]])) as Counts;
+
+test("VR5-e2: each renderer memo slot is built once per key change over a scrub with contour and caps on, never per step or per caller", async () => {
+  const h = await opened(SOLID, SOLID_RESULTS);
+  const T = h.store.get().results!.stages[0]!.time.length;
+  assert.ok(T >= 3, `a scrub of ${T} steps`);
+  h.store.dispatch({ type: "addClipPlane", normal: [0, 0, -1] });
+  h.store.dispatch({ type: "setClipOffset", id: h.store.get().clip.planes.at(-1)!.id, offset: -0.5 });
+  h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
+  h.store.dispatch({ type: "setColourBy", by: "contour" });
+  h.store.dispatch({ type: "setContourRange", range: "step" });
+  nodal(h);
+  const v0 = contourView(h.store.get());
+  assert.equal(v0.state, "ready");
+  const spy = countComputes(h, h.blobs.get((v0 as Extract<typeof v0, { state: "ready" }>).nodeIds) as Float64Array);
+  // The table is the slot's (one compute, counted); the subset spy sits on it.
+  const t = solidTable(h.store.get(), h.blobs);
+  assert.ok(!("none" in t), "the model has solid cells to cap");
+  assert.equal(solidTable(h.store.get(), h.blobs), t, "the table slot holds it");
+  spy.table(t);
+  const vp = viewportOn(h);
+  const rows: string[] = [];
+  try {
+    /** One view: set it up, then scrub every step; the computes of the first step and of the rest. */
+    const scrub = async (label: string, setup: () => void): Promise<{ first: Counts; rest: Counts }> => {
+      const before = { ...spy.counts };
+      setup();
+      let first = zero();
+      const slices = vp.v.caps.slices;
+      for (let k = 0; k < T; k++) {
+        h.store.dispatch({ type: "setResultStep", step: k });
+        await shownAt(h, vp.v, k, `${label} step ${k}`);
+        if (k === 0) first = minus(spy.counts, before);
+      }
+      // Both passes ran at every step: the caps sliced it and the surfaces took its colours.
+      assert.ok(vp.v.caps.slices - slices >= T, `${label}: the caps sliced each of the ${T} steps (${vp.v.caps.slices - slices})`);
+      const rest = minus(minus(spy.counts, before), first);
+      rows.push(`${label}: first step ${JSON.stringify(first)}, steps 2..${T} ${JSON.stringify(rest)}`);
+      return { first, rest };
+    };
+    const want = (got: { first: Counts; rest: Counts }, first: Partial<Counts>, label: string) => {
+      assert.deepEqual(got.first, { ...zero(), ...first }, `${label}: computes on entering the view\n${rows.join("\n")}`);
+      assert.deepEqual(got.rest, zero(), `${label}: no compute while scrubbing\n${rows.join("\n")}`);
+    };
+    // The table was built above, before the scrub; nothing else had run.
+    assert.deepEqual(spy.counts, { ...zero(), tableMemo: 1 }, "the table slot built once");
+    want(await scrub("nodal", () => {}), { columnMemo: 1, subsetMemo: 1 }, "nodal");
+    // The join is asked for by the surfaces and by the caps at every step: built once.
+    want(await scrub("element mean", () => element(h, "cell")), { joinMemo: 1, femMemo: 1 }, "element mean");
+    want(await scrub("element mean averaged at the nodes", () => element(h, "cell_averaged")), { cornerMemo: 1 }, "averaged");
+    // Back to each view: every key is the one its slot holds.
+    want(await scrub("element mean again", () => element(h, "cell")), {}, "element mean again");
+    want(await scrub("averaged again", () => element(h, "cell_averaged")), {}, "averaged again");
+    // A hidden legend row changes the subset's key and nothing else's: one compute to hide, one to show.
+    const row = h.store.get().mesh!.legend.find((e) => e.decl)!.decl!;
+    for (const hidden of [true, false]) {
+      const before = { ...spy.counts };
+      h.store.dispatch({ type: "setHidden", decls: [row], hidden });
+      assert.deepEqual(minus(spy.counts, before), { ...zero(), subsetMemo: 1 }, `hidden ${hidden}`);
+    }
+    // Last: an element field left for a nodal one is not joined again on return (effects.ts `joinedFor`), so the scrub ends here.
+    want(await scrub("nodal again", () => nodal(h)), {}, "nodal again");
+  } finally {
+    vp.off();
+    spy.restore();
+    h.effects.dispose();
+  }
+});
