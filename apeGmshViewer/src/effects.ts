@@ -611,20 +611,34 @@ export class Effects {
   private readonly joinsInFlight = new Set<string>();
 
   /**
+   * VR5-j4 (#3329): the last key whose join threw, the throws in a row for it,
+   * and, from the second, the refusal that stands for it until the key changes.
+   * Any other key's attempt replaces it; a join of this key that returns clears it.
+   */
+  private joinThrew: { key: string; refused: ElementJoinVerdict | null } | null = null;
+
+  /**
    * V4c2a: join the picked element field's rows to the model's cells, by FEM
    * id (state/contour.ts `joinElements`), and report the verdict. The rows
    * exist only for a verified file (main sends them for no other), so an
    * unverified file is never joined.
    *
-   * VR5-j4 (#3329): a throw while joining fails closed for that key. It lands
-   * as a refused verdict whose reason names the error, and it never leaves the
+   * VR5-j4 (#3329, card amendment): a throw while joining never leaves the
    * store listener, so the listeners after this one (the Viewport) still run.
-   * The state then holds the refusal, so the key is not tried again while it
-   * is shown.
+   * A first throw for a key queues nothing and holds nothing, so the next event
+   * tries again (a transient fault recovers). A second throw in a row for the
+   * same key fails closed: one refused verdict whose reason names the error,
+   * and the key is not tried again until it changes (picking the field again
+   * shows the same refusal without a retry).
    */
   private syncJoin(s: State): void {
     const key = elementJoinKey(s);
     if (key === null || s.contour.join?.key === key || this.joinsInFlight.has(key)) return;
+    const standing = this.joinThrew?.key === key ? this.joinThrew.refused : null;
+    if (standing) {
+      this.queueJoinVerdict(standing);
+      return;
+    }
     const at = s.phase.at as { kind: "results"; stage: number };
     const st = s.results!.stages[at.stage]!;
     const f = gaussFields(st.gauss).find((x) => x.name === s.contour.field);
@@ -646,10 +660,24 @@ export class Effects {
         ? { key, ok: true, rows: j.rows, extrapolation: extrapolationVerdict(groups, cellLookup(s.decls, s.blocks, this.blobs)) }
         : { key, ok: false, code: j.code, reason: j.reason };
     } catch (err) {
-      // "unknown-id": the rows' elements could not be identified in the model, which is what a failed join means.
+      if (this.joinThrew?.key !== key) {
+        // The first throw for this key: nothing queued, nothing held; the next event tries again.
+        this.joinThrew = { key, refused: null };
+        return;
+      }
+      // The second in a row. "unknown-id": the rows' elements could not be identified in the model, which is what a failed join means.
       const why = err instanceof Error ? `${err.name}: ${err.message}` : `thrown ${String(err)}`;
-      verdict = { key, ok: false, code: "unknown-id", reason: `the join to the mesh failed (${why}): the rows cannot be joined to the mesh` };
+      verdict = { key, ok: false, code: "unknown-id", reason: `the join to the mesh failed twice (${why}): the rows cannot be joined to the mesh` };
+      this.joinThrew = { key, refused: verdict };
     }
+    // A join that returned (joined or refused by `joinElements`) ends the run of throws.
+    if (this.joinThrew?.refused !== verdict) this.joinThrew = null;
+    this.queueJoinVerdict(verdict);
+  }
+
+  /** Queue a join verdict to land after this dispatch; its key is in flight until then. */
+  private queueJoinVerdict(verdict: ElementJoinVerdict): void {
+    const key = verdict.key;
     // Landed or dropped (the reducer keeps it only for the key shown), it is no longer in flight.
     this.joinsInFlight.add(key);
     queueMicrotask(() => {

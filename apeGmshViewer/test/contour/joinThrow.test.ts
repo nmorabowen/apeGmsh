@@ -1,5 +1,7 @@
-// VR5-j4 (#3329): a throw inside the element join fails closed, once per key,
-// and never escapes the store listener.
+// VR5-j4 (#3329, with the card amendment): a throw inside the element join
+// never escapes the store listener. A first throw for a key is retried on the
+// next event; a second in a row fails closed with one refused verdict, and the
+// key is not tried again until it changes.
 //
 // `Effects.syncJoin` reads the groups' element-id blobs, joins them to the
 // model's cells and checks the extrapolation. Any of these can throw (the
@@ -10,10 +12,10 @@
 // and threw again (Fable's review of #3327, item 2). The view sat on "the
 // element rows are being joined to the mesh".
 //
-// The oracle is the state and two store-side counts: a listener subscribed
-// after the Effects runs once for every dispatch that changed the state,
-// exactly one refused verdict lands for the key, and its reason names the
-// error. There is no counter in src.
+// The oracle is the state and store-side counts: a listener subscribed after
+// the Effects runs once for every dispatch that changed the state, the
+// verdicts that land are counted, and the faulted blob reads are counted.
+// There is no counter in src.
 
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
@@ -38,8 +40,9 @@ function idBlobs(s: State): Set<string> {
 
 /**
  * Open the solid at stage 0, colour by contour, and subscribe a listener after
- * the Effects, as the Viewport is. `fault(ref, real)` decides what reading an
- * element-id blob does: return a blob, or throw.
+ * the Effects, as the Viewport is. `fault(ref, real)` decides what reading one
+ * of this read's element-id blobs does: return a blob, or throw. A re-read
+ * makes new blobs, which read normally.
  *
  * Every dispatch (the test's and the Effects' own) goes through a wrapper that
  * counts the ones that changed the state, and records a throw out of the store
@@ -51,8 +54,12 @@ async function solid(fault: (ref: BlobRef, real: (r: BlobRef) => Blob) => Blob) 
   h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
   const ids = idBlobs(h.store.get());
   assert.ok(ids.size > 0, "the fixture's element field has verified element ids");
-  h.blobs.get = (ref: BlobRef) => (ids.has(ref.id) ? fault(ref, real) : real(ref));
-  const n = { changed: 0, later: 0, verdicts: 0, thrown: [] as unknown[] };
+  const n = { changed: 0, later: 0, verdicts: 0, faulted: 0, thrown: [] as unknown[] };
+  h.blobs.get = (ref: BlobRef) => {
+    if (!ids.has(ref.id)) return real(ref);
+    n.faulted++;
+    return fault(ref, real);
+  };
   const dispatch = h.store.dispatch.bind(h.store);
   h.store.dispatch = (e) => {
     const before = h.store.get();
@@ -78,6 +85,7 @@ const settle = async () => {
 const viewOf = (h: H) => contourView(h.store.get()) as { state: string; code?: string; reason?: string };
 
 const pickF = (h: H) => h.store.dispatch({ type: "setContourField", field: "stress", component: "stress_xx", source: "element" });
+const pickNodal = (h: H) => h.store.dispatch({ type: "setContourField", field: "displacement", component: "displacement_x", source: "nodal" });
 
 /** Five state-changing dispatches while the element field stays picked, each in its own event turn. */
 const FIVE = [
@@ -113,6 +121,7 @@ for (const { name, error, fault } of FAULTS) {
       assert.deepEqual(n.thrown.map(String), [], ran());
       assert.equal(n.later, n.changed, ran());
       assert.equal(n.verdicts, 1, "exactly one verdict lands for the key");
+      assert.equal(n.faulted, 2, "tried twice (one blob per group, one group), then not again while the refusal is shown");
       const s = h.store.get();
       const j = s.contour.join;
       assert.ok(j && !j.ok, "the verdict is a refusal");
@@ -128,7 +137,39 @@ for (const { name, error, fault } of FAULTS) {
   });
 }
 
-test("VR5-j4: a single transient throw refuses the key once; picking the field again joins it", async () => {
+test("VR5-j4: a refused key is not tried again until it changes: F -> nodal -> F shows the refusal, a re-read joins", async () => {
+  const { h, n } = await solid(() => {
+    throw new RangeError("id blob evicted");
+  });
+  try {
+    pickF(h);
+    await until(() => h.store.get().contour.join !== null, "the refusal");
+    const refused = h.store.get().contour.join;
+    const key = elementJoinKey(h.store.get());
+    assert.ok(refused && !refused.ok);
+    assert.equal(n.faulted, 2);
+    // The same key again: the refusal comes back, and the join is not tried.
+    pickNodal(h);
+    assert.equal(h.store.get().contour.join, null, "leaving the element field drops its verdict");
+    pickF(h);
+    assert.equal(elementJoinKey(h.store.get()), key);
+    await until(() => viewOf(h).state === "refused", "the refusal shown again");
+    assert.equal(n.faulted, 2, "no retry on the same key");
+    assert.equal(n.verdicts, 2);
+    assert.match((h.store.get().contour.join as { reason: string }).reason, /RangeError: id blob evicted/);
+    // A re-read changes the key (its blobs read normally here): the join is tried, and joins.
+    assert.ok(await h.effects.openResults(SOLID_RESULTS));
+    h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
+    await until(() => h.store.get().contour.join?.ok === true && viewOf(h).state === "element", "F joined on the re-read");
+    assert.notEqual(elementJoinKey(h.store.get()), key);
+    assert.deepEqual(n.thrown, []);
+    assert.equal(n.later, n.changed);
+  } finally {
+    h.effects.dispose();
+  }
+});
+
+test("VR5-j4: a single transient throw lands no verdict and holds nothing; the next event joins", async () => {
   let fail = true;
   const { h, n } = await solid((ref, real) => {
     if (fail) {
@@ -139,23 +180,13 @@ test("VR5-j4: a single transient throw refuses the key once; picking the field a
   });
   try {
     pickF(h);
-    await until(() => h.store.get().contour.join !== null, "a verdict");
-    const key = elementJoinKey(h.store.get());
-    const j = h.store.get().contour.join;
-    assert.ok(j && !j.ok);
-    assert.match(j.reason, /Error: transient read fault/);
-    // Held: a dispatch that keeps the key does not try again.
+    assert.equal(n.faulted, 1, "the pick tried the join, and it threw");
+    assert.equal(h.store.get().contour.join, null, "no verdict for a first throw");
+    // The next event retries (the step the pick fetches, or this one, whichever comes first), and the fault is gone.
     h.store.dispatch({ type: "setContourGauss", mode: "cell_averaged" });
-    await settle();
-    assert.equal(n.verdicts, 1);
-    assert.equal(h.store.get().contour.join, j);
-    // F -> nodal -> F: the state dropped the refusal, so the field is joined again (VR5-j2), and the fault is gone.
-    h.store.dispatch({ type: "setContourField", field: "displacement", component: "displacement_x", source: "nodal" });
-    pickF(h);
-    assert.equal(elementJoinKey(h.store.get()), key);
     await until(() => h.store.get().contour.join?.ok === true && viewOf(h).state === "element", "F joined after the fault");
-    assert.equal(n.verdicts, 2);
-    assert.deepEqual(n.thrown, []);
+    await settle();
+    assert.equal(n.verdicts, 1, "the only verdict that landed is the join: the first throw queued nothing");    assert.deepEqual(n.thrown, []);
     assert.equal(n.later, n.changed);
   } finally {
     h.effects.dispose();
