@@ -78,15 +78,17 @@ test("#3297: partitionPoint finds the boundary of every prefix predicate, probin
   }
 });
 
-test("#3297: the midpoint stays non-negative past 2^30 (>>> 1; three of the copies used >> 1)", () => {
+test("#3297: the midpoint stays non-negative past 2^30 (>>> 1; four of the copies used >> 1)", () => {
   for (const k of [2 ** 30 + 7, 2 ** 31 - 3, 2 ** 31]) {
-    let low = Infinity;
+    const probed: number[] = [];
     const got = partitionPoint(2 ** 31, (i) => {
-      low = Math.min(low, i);
+      probed.push(i);
+      // `>> 1` wraps the midpoint negative here and never ends: refuse rather than hang the run.
+      if (probed.length > 40) throw new Error(`no answer after 40 probes: ${probed.slice(-4).join(", ")}`);
       return i < k;
     });
     assert.equal(got, k);
-    assert.ok(low >= 0);
+    assert.ok(probed.every((i) => i >= 0 && i < 2 ** 31), `probed ${probed.join(", ")}`);
   }
 });
 
