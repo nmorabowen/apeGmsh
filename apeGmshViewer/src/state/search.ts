@@ -361,8 +361,6 @@ export interface ParsedTerm {
   readonly value: string;
 }
 
-export type SearchTerm = ParsedTerm;
-
 function normStr(s: string): string {
   return s
     .normalize("NFD")
@@ -385,19 +383,6 @@ export function clauseLabel(c: SearchClause | ParsedTerm): string {
   if (c.field === "any") return `${neg}${c.value}`;
   const opStr = c.op === ":" || c.op === "contains" ? ":" : c.op;
   return `${neg}${c.field}${opStr}${c.value}`;
-}
-
-/** Convert a `ParsedTerm` into a `SearchClause` with a given `id`. */
-export function clauseToSearchClause(t: ParsedTerm, id = "c-0"): SearchClause {
-  return {
-    id,
-    join: t.join,
-    negate: t.negate,
-    field: t.field,
-    op: t.op,
-    ...(t.key !== undefined ? { key: t.key } : {}),
-    value: t.value,
-  };
 }
 
 const FIELD_ALIASES: Readonly<Record<string, SearchField>> = {
