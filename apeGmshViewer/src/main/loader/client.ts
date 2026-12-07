@@ -225,33 +225,50 @@ export class Loader {
   }
 
   private call<A extends LoaderOpAsk>(ask: A): Promise<LoaderOps[A["op"]]> {
-    return this.send<LoaderOps[A["op"]]>(this.child ?? this.start(), (id) => ({ id, ...ask }));
+    return this.send(this.child ?? this.start(), ask);
   }
 
-  private async resultsCall<A extends ResultsAsk>(host: ResultsHostName, ask: A): Promise<ResultsCalls[A["call"]]["answer"]> {
+  private resultsCall<A extends ResultsAsk>(host: ResultsHostName, ask: A): Promise<ResultsCalls[A["call"]]["answer"]> {
     const child = this.child ?? this.start();
     // An `open` replaces what a replay opens; any other call waits for the replay to finish.
-    if (ask.call !== "open" && this.replay?.child === child) await this.replay.done;
-    return this.send<ResultsCalls[A["call"]]["answer"]>(child, (id) => ({ id, op: "results", host, ...ask }));
+    const replayed = ask.call !== "open" && this.replay?.child === child ? this.replay.done : undefined;
+    return this.send(child, ask, host, replayed);
   }
 
   /**
-   * Post the request `request` builds with its id, and answer its reply's value. `V` is what the
-   * request's op or call answers: `call` and `resultsCall` name it from the same op or call they
-   * build the request from.
+   * Post `ask` with an id (a results call addressed to `host`), at once or once `after` settles, and
+   * answer its reply's value. The overloads type that value from the ask itself, its op's
+   * (`LoaderOps`) or its call's (`ResultsCalls`), so a read typed as another op's answer does not
+   * typecheck (#3202). The read waits from now, posted or not: a process that stops first fails it
+   * with its exit code, and it is never posted (#3202: a read queued behind a replay settles).
    */
-  private send<V extends LoaderValue>(child: LoaderChild, request: (id: number) => LoaderRequest): Promise<V> {
+  private send<A extends LoaderOpAsk>(child: LoaderChild, ask: A): Promise<LoaderOps[A["op"]]>;
+  private send<A extends ResultsAsk>(child: LoaderChild, ask: A, host: ResultsHostName, after?: Promise<unknown>): Promise<ResultsCalls[A["call"]]["answer"]>;
+  private send(child: LoaderChild, ask: LoaderOpAsk | ResultsAsk, host?: ResultsHostName, after?: Promise<unknown>): Promise<LoaderValue> {
     const id = this.next++;
-    return new Promise<V>((resolve, reject) => {
+    return new Promise<LoaderValue>((resolve, reject) => {
       this.pending.set(id, {
         child,
-        // The id is all that links a reply to its request, and only here is the request's op known:
-        // the loader answers each request with its op's value (process.ts posts a `LoaderReply`), so
-        // the value this id's reply carries is `V`. A reply to another id never reaches this read.
-        settle: (m) => (m.ok ? resolve(m.value as V) : reject(new Error(m.error))),
+        // The id is all that links a reply to its request: the loader answers each request with its
+        // op's value (process.ts posts a `LoaderReply`), so the value this id's reply carries is what
+        // the overload this ask matched names. A reply to another id never reaches this read.
+        settle: (m) => (m.ok ? resolve(m.value) : reject(new Error(m.error))),
         fail: reject,
       });
-      child.postMessage(request(id));
+      const post = () => {
+        // Settled already: its process stopped while the read waited, so there is nothing to post it to.
+        if (this.pending.get(id)?.child !== child) return;
+        try {
+          if (!("call" in ask)) child.postMessage({ ...ask, id });
+          else if (host === undefined) throw new Error(`the results call ${ask.call} names no host`);
+          else child.postMessage({ ...ask, id, op: "results", host });
+        } catch (err) {
+          this.pending.delete(id);
+          reject(err);
+        }
+      };
+      if (after === undefined) post();
+      else void after.then(post, post);
     });
   }
 
@@ -279,7 +296,7 @@ export class Loader {
     });
     // A new process after a stopped one: open again the results files the old one had open.
     const again = [...this.opened].map(([host, path]) =>
-      this.send<ResultsCalls["open"]["answer"]>(child, (id) => ({ id, op: "results", host, call: "open", args: [path] })).catch(() => undefined),
+      this.send(child, { call: "open", args: [path] }, host).catch(() => undefined),
     );
     this.replay = again.length ? { child, done: Promise.all(again) } : null;
     return child;
