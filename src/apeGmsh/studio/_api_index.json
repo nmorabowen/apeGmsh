@@ -4034,13 +4034,13 @@
     },
     "ops.nDMaterial.ASDConcrete3D": {
       "doc": "Register a Petracca plastic-damage :class:`ASDConcrete3D` from physics.",
-      "signature": "ASDConcrete3D(*, E: 'float', v: 'float', fc: 'float', ft: 'float | None' = None, Gf: 'float | None' = None, Gc: 'float | None' = None, lch_ref: 'float | None' = None, rho: 'float' = 0.0, Kc: 'float' = 0.6666666666666666, eta: 'float' = 0.0, cdf: 'float' = 0.0, implex: 'bool' = False, tangent: 'str' = 'secant', units: 'str' = 'MPa-mm-N', name: 'str | None' = None) -> 'ASDConcrete3D'",
+      "signature": "ASDConcrete3D(*, E: 'float', v: 'float', fc: 'float', ft: 'float | None' = None, Gf: 'float | None' = None, Gc: 'float | None' = None, lch_ref: 'float | None' = None, rho: 'float' = 0.0, Kc: 'float' = 0.6666666666666666, eta: 'float' = 0.0, cdf: 'float' = 0.0, implex: 'bool' = False, tangent: 'str' = 'secant', units: 'str' = 'MPa-mm-N', implex_report: \"Literal['implicit', 'explicit']\" = 'implicit', name: 'str | None' = None) -> 'ASDConcrete3D'",
       "skill": "references/opensees-bridge.md",
       "symbol": "ops.nDMaterial.ASDConcrete3D"
     },
     "ops.nDMaterial.ASDConcrete3DSTKO": {
       "doc": "Register an :class:`ASDConcrete3D` from the STKO preset parameters.",
-      "signature": "ASDConcrete3DSTKO(*, E: 'float', v: 'float', fcp: 'float', ft: 'float | None' = None, fc0: 'float | None' = None, fcr: 'float | None' = None, ecp: 'float | None' = None, Gt: 'float | None' = None, Gc: 'float | None' = None, pscale_t: 'float' = 1.0, pscale_c: 'float' = 1.0, rho: 'float' = 0.0, Kc: 'float' = 0.6666666666666666, eta: 'float' = 0.0, cdf: 'float' = 0.0, implex: 'bool' = False, implex_alpha: 'float' = 1.0, tangent: 'str' = 'secant', name: 'str | None' = None) -> '_ASDConcrete3DCls'",
+      "signature": "ASDConcrete3DSTKO(*, E: 'float', v: 'float', fcp: 'float', ft: 'float | None' = None, fc0: 'float | None' = None, fcr: 'float | None' = None, ecp: 'float | None' = None, Gt: 'float | None' = None, Gc: 'float | None' = None, pscale_t: 'float' = 1.0, pscale_c: 'float' = 1.0, rho: 'float' = 0.0, Kc: 'float' = 0.6666666666666666, eta: 'float' = 0.0, cdf: 'float' = 0.0, implex: 'bool' = False, implex_alpha: 'float' = 1.0, tangent: 'str' = 'secant', implex_report: \"Literal['implicit', 'explicit']\" = 'implicit', name: 'str | None' = None) -> '_ASDConcrete3DCls'",
       "skill": "references/opensees-bridge.md",
       "symbol": "ops.nDMaterial.ASDConcrete3DSTKO"
     },

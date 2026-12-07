@@ -51,6 +51,10 @@ from .._internal.types import NDMaterial, Primitive, UniaxialMaterial
 # Defined in a leaf module so the emitters can share them; re-exported here
 # beside the other build floors. Set the floor in ``_rc_c2_flags``.
 from .._rc_c2_flags import LADRUNO_RC_C2_MIN_BUILD, LadrunoRCBuildWarning
+from .._asd_implex_report import (
+    ASD_IMPLEX_REPORT_MIN_BUILD,
+    ASDImplexReportBuildWarning,
+)
 from ..emitter.base import Emitter
 # The site-response soil family lives in its own module; re-exported here
 # so ``material.nd`` stays the one import path for nD materials.
@@ -93,6 +97,8 @@ __all__ = [
     "LADRUNO_CONCRETE3D_FLOW_POTENTIAL_MIN_BUILD",
     "LADRUNO_RC_C2_MIN_BUILD",
     "LadrunoRCBuildWarning",
+    "ASD_IMPLEX_REPORT_MIN_BUILD",
+    "ASDImplexReportBuildWarning",
     "asdp_parameter_schema",
     "LadrunoJ2",
     "LadrunoJ2Finite",
@@ -2834,6 +2840,17 @@ class ASDConcrete3D(NDMaterial):
         ``1.0``; ``0`` turns the extrapolation off). Emitted only when
         ``implex`` and different from 1; set without ``implex`` it warns
         (:class:`ASDImplexAlphaIgnoredWarning`).
+    implex_report
+        Which stress an IMPL-EX material reports after commit:
+        ``"implicit"`` (default, the upstream behaviour: the
+        implicit-corrected stress) or ``"explicit"`` (``-implexReport
+        explicit``: the explicit stress the global solution is in
+        equilibrium with, so reactions and recorders sum to the applied
+        loads). ``"explicit"`` requires ``implex=True``. It is a fork flag
+        (jaabell/OpenSees ``ladruño`` from ``88624901a``,
+        ``ASD_IMPLEX_REPORT_MIN_BUILD``), and older builds skip it silently,
+        so the live route refuses it and Tcl / openseespy decks warn
+        (:class:`ASDImplexReportBuildWarning`).
     tangent
         Tangent operator handed to the solver: ``"secant"`` (default — the
         damaged secant stiffness, what the parser builds without a flag) or
@@ -2878,8 +2895,11 @@ class ASDConcrete3D(NDMaterial):
     ft: float | None = None
     Gf: float | None = None
     tangent: str = "secant"
+    implex_report: Literal["implicit", "explicit"] = "implicit"
 
     _TANGENTS: ClassVar[frozenset[str]] = frozenset({"secant", "numerical"})
+    _IMPLEX_REPORTS: ClassVar[frozenset[str]] = frozenset(
+        {"implicit", "explicit"})
 
     @classmethod
     def from_stko(
@@ -2902,6 +2922,7 @@ class ASDConcrete3D(NDMaterial):
         implex: bool = False,
         implex_alpha: float = 1.0,
         tangent: str = "secant",
+        implex_report: Literal["implicit", "explicit"] = "implicit",
     ) -> "ASDConcrete3D":
         """Build from the STKO ``ASDConcrete3D`` preset parameters.
 
@@ -2971,6 +2992,7 @@ class ASDConcrete3D(NDMaterial):
             Ce=tuple(Ce), Cs=tuple(Cs), Cd=tuple(Cd),
             lch_ref=lch, rho=rho, Kc=Kc, eta=eta, cdf=cdf, implex=implex,
             implex_alpha=implex_alpha, ft=ft_, Gf=Gt_, tangent=tangent,
+            implex_report=implex_report,
         )
 
     @classmethod
@@ -2990,6 +3012,7 @@ class ASDConcrete3D(NDMaterial):
         implex: bool = False,
         tangent: str = "secant",
         units: str = "MPa-mm-N",
+        implex_report: Literal["implicit", "explicit"] = "implicit",
     ) -> "ASDConcrete3D":
         """Build from physical inputs, generating the backbone in Python.
 
@@ -3023,7 +3046,7 @@ class ASDConcrete3D(NDMaterial):
             Te=tuple(Te), Ts=tuple(Ts), Td=tuple(Td),
             Ce=tuple(Ce), Cs=tuple(Cs), Cd=tuple(Cd),
             lch_ref=lch, rho=rho, Kc=Kc, eta=eta, cdf=cdf, implex=implex,
-            ft=ft_, Gf=Gf_, tangent=tangent,
+            ft=ft_, Gf=Gf_, tangent=tangent, implex_report=implex_report,
         )
 
     def __post_init__(self) -> None:
@@ -3083,6 +3106,17 @@ class ASDConcrete3D(NDMaterial):
             raise ValueError(
                 f"ASDConcrete3D: implex_alpha must be >= 0, got "
                 f"{self.implex_alpha!r}"
+            )
+        if self.implex_report not in self._IMPLEX_REPORTS:
+            raise ValueError(
+                f"ASDConcrete3D: implex_report must be one of "
+                f"{sorted(self._IMPLEX_REPORTS)}, got {self.implex_report!r}."
+            )
+        if self.implex_report == "explicit" and not self.implex:
+            raise ValueError(
+                "ASDConcrete3D: implex_report='explicit' requires "
+                "implex=True (-implexReport only chooses which IMPL-EX "
+                "stress is reported; without -implex the fork ignores it)."
             )
         if not self.implex and self.implex_alpha != 1.0:
             warnings.warn(
@@ -3145,6 +3179,8 @@ class ASDConcrete3D(NDMaterial):
             args.append("-implex")
             if self.implex_alpha != 1.0:
                 args += ["-implexAlpha", self.implex_alpha]
+            if self.implex_report == "explicit":
+                args += ["-implexReport", "explicit"]
         if self.tangent == "numerical":
             args.append("-tangent")
         if self.auto_regularize:

@@ -248,6 +248,20 @@ therefore refuses them. `ops.tcl(...)` / `ops.py(...)` emit them with a
 `tens_stiff_c=None` leaves to the build is **500** on the `ladruno` branch.
 #877 changes it to 200, so pass `tens_stiff_c` explicitly to pin the curve.
 
+`ASDConcrete3D`'s `implex_report="explicit"` (`-implexReport explicit`)
+needs a jaabell/OpenSees `ladruño` build at or after `88624901a`; the
+nmorabowen/OpenSees `ladruno` line does not carry it. Under
+`-implex` it makes the material report the explicit stress the global
+solution is in equilibrium with, so reactions and recorders after commit sum
+to the applied loads; the default `"implicit"` keeps the upstream behaviour.
+It requires `implex=True`. The ASDConcrete3D parser ignores an unknown
+option, so a build without the flag runs the implicit report with no error.
+A bound module cannot show it carries the flag (that line has no
+`ladrunoBuild()`), so the in-process run refuses it, and `ops.tcl(...)` /
+`ops.py(...)` emit it with an `ASDImplexReportBuildWarning` naming the floor,
+`ASD_IMPLEX_REPORT_MIN_BUILD`. Check the commit in the OpenSees startup
+banner before running the deck.
+
 The vanilla `DruckerPrager` runs on any build, but its tension-cutoff
 return map is only correct from fork build `61b3efa04` on (fork ADR-95).
 An older engine parses the same deck and answers differently — quadratic
