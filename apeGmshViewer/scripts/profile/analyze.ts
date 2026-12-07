@@ -2,6 +2,8 @@
 // recorded into numbers and a ranking. No process, no socket, no file: the
 // driver is scripts/profile.ts, and test/profile/analyze.test.ts holds this.
 
+import { partitionPoint } from "../../src/mesh/numeric.ts";
+
 // ---- source maps ------------------------------------------------------------
 
 export interface RawSourceMap {
@@ -53,14 +55,7 @@ export function sourceMapper(map: RawSourceMap): (line: number, column: number) 
   return (line, column) => {
     const segs = lines[line];
     if (!segs?.length) return null;
-    let lo = 0, hi = segs.length - 1, hit = -1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      if (segs[mid]![0] <= column) {
-        hit = mid;
-        lo = mid + 1;
-      } else hi = mid - 1;
-    }
+    const hit = partitionPoint(segs.length, (i) => segs[i]![0] <= column) - 1;
     const seg = segs[Math.max(hit, 0)]!;
     return { file: cleanSource(map.sources[seg[1]] ?? "?"), line: seg[2] + 1 };
   };
