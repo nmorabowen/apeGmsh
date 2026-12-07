@@ -25,7 +25,7 @@ import { el } from "../../ui/dom.ts";
 import type { WindowView } from "./view.ts";
 
 /** A declaration a change names: its key, and whether go-to-source can reach it (else why not). */
-export interface DeclLink {
+interface DeclLink {
   key: string;
   /** `file:line` of its source, or null when go-to-source cannot jump */
   source: string | null;
@@ -33,7 +33,7 @@ export interface DeclLink {
 }
 
 /** One `/sequence/changes` row, as the diagram shows it. */
-export interface ChangeItem {
+interface ChangeItem {
   /** the declaration's name, else its `#k` handle, else `unnamed` */
   label: string;
   count: number;
@@ -42,7 +42,7 @@ export interface ChangeItem {
 }
 
 /** The rows of one `(op, what)` pair, in file order. */
-export interface ChangeGroup {
+interface ChangeGroup {
   op: string;
   what: string;
   items: ChangeItem[];
@@ -51,8 +51,8 @@ export interface ChangeGroup {
 }
 
 /** The `/sequence/changes` vocabulary (h5-schema.md, `/sequence`, "Changes"). */
-export const OPS: readonly string[] = ["add", "remove", "activate", "set"];
-export const WHATS: readonly string[] = [
+const OPS: readonly string[] = ["add", "remove", "activate", "set"];
+const WHATS: readonly string[] = [
   "pattern", "recorder", "fix", "mass", "element", "group", "region",
   "rayleigh", "initial_stress", "absorbing", "material_stage", "constraint",
 ];
@@ -62,7 +62,7 @@ function unknownOf(op: string, what: string): string | null {
   return bad.length ? `unknown ${bad.join(" and ")}: not in the /sequence 1.0.0 vocabulary` : null;
 }
 
-export interface StageCard {
+interface StageCard {
   /** the row index in `/sequence/stages`: what `selectStage` and `State.stage` name */
   index: number;
   /** this is the store's selected stage */
@@ -84,7 +84,7 @@ export interface StageCard {
   h5: string;
 }
 
-export interface StagesModel {
+interface StagesModel {
   /** a sentence when there is nothing (or something missing) to say why */
   note: string | null;
   /** `/sequence 1.0.0 · staged (2 stages)` */
@@ -100,7 +100,7 @@ export interface StagesModel {
  * that has a sequence, so an absent row is never read as an absent action.
  */
 export const NOT_RECORDED = ["update_parameter", "zero_velocities", "set_creep_on", "pre_analyze_reset"] as const;
-export const NOT_RECORDED_NOTE =
+const NOT_RECORDED_NOTE =
   `Not recorded in /sequence: ${NOT_RECORDED.join(", ")} (archive gap #1646). ` +
   "A stage may still make these actions; the diagram cannot show them.";
 
