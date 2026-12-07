@@ -199,7 +199,13 @@ test("VR5-j3: a throw while F is joined leaves no key in flight; the next event 
   };
   try {
     armed = true;
-    assert.throws(() => pick(h, "stress", "stress_xx", "element"), /VR5-j3 planted fault/);
+    // Whether the throw leaves the store listener (as at #3327) or `syncJoin` catches it (VR5-j4, #3329), the
+    // only thing allowed out of the pick is the planted fault.
+    try {
+      pick(h, "stress", "stress_xx", "element");
+    } catch (e) {
+      assert.match((e as Error).message, /VR5-j3 planted fault/);
+    }
     assert.equal(fired, 1, "the fault fired once, inside syncJoin");
     assert.equal(landed(), 0, "the faulted join queued no verdict");
     assert.equal(held(h.store.get()), false);
