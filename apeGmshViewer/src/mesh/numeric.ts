@@ -35,6 +35,7 @@ export function concatIds(lists: readonly Float64Array[]): Float64Array {
  * The first index in [0, n) where `before` is false, or n when it never is.
  * `before` must hold on a prefix of [0, n) and fail on the rest. The midpoint
  * uses `>>> 1`, so it stays non-negative past 2^30.
+ * `n` must stay below 2^31, the limit of `lo + hi` under `>>>`.
  */
 export function partitionPoint(n: number, before: (i: number) => boolean): number {
   let lo = 0;
