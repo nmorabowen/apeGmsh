@@ -17,7 +17,7 @@ import { stagedState } from "../results/staged.ts";
 /** A selector of `x` keyed on `inputs`, and how many times its `fn` ran. */
 function counted<A extends readonly unknown[], K extends readonly unknown[]>(inputs: (...args: A) => K) {
   const runs = { n: 0 };
-  const sel = memoSelector(inputs, (key) => {
+  const sel = memoSelector(inputs, (key: K, ..._args: A) => {
     runs.n++;
     return { key };
   });
