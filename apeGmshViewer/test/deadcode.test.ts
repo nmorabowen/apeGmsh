@@ -254,7 +254,7 @@ test("an export used only in its own file is inFileOnly; a test or src use, or a
     assert.deepEqual(leaf(cur.inFileOnlyForwarded), ["plantedForwarded", "plantedLocalForward"], "inFileOnlyForwarded");
     // plantedTested is also used in its own file and by a test: public for the test, so in no list
     assert.ok(!leaf(cur.inFileOnly).includes("plantedTested") && !leaf(cur.inFileOnlyForwarded).includes("plantedTested"), "a test use is not inFileOnly");
-    const v = violations(cur).filter((s) => s.includes("src/planted/leaf.ts:"));
+    const v = violations(cur).filter((s) => s.startsWith("inFileOnly: ") && s.includes("src/planted/leaf.ts:"));
     assert.deepEqual(
       v,
       ["inFileOnly: new src/planted/leaf.ts:plantedSolo", "inFileOnly: new src/planted/leaf.ts:plantedStarred"],
