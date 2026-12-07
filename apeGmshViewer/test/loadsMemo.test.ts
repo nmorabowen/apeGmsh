@@ -8,7 +8,6 @@ import { withNodes } from "../src/effects.ts";
 import { openModel } from "../src/reader/node.ts";
 import { BlobStore } from "../src/state/blobs.ts";
 import { loadModel } from "../src/state/load.ts";
-import { readsOf } from "../src/state/memo.ts";
 import { loadsSummaryOf } from "../src/state/selectors.ts";
 import { initialState, reduce, type State } from "../src/state/store.ts";
 
@@ -22,7 +21,8 @@ const base: State = reduce(initialState, { type: "fileLoaded", artifact: "model"
  * The memos compare these and nothing else, so a selector that starts reading another part must declare it:
  * the test below fails until it does.
  */
-const LOADS_SUMMARY_INPUTS = readsOf("loadsSummaryOf");
+const LOADS_SUMMARY_INPUTS = loadsSummaryOf.reads;
+assert.ok(LOADS_SUMMARY_INPUTS, "loadsSummaryOf declares its reads");
 
 /** A copy of the model's tables, so no memo can answer for it: the summary reads everything it needs. */
 const unmemoised = (s: State): State => ({ ...s, definitions: structuredClone(s.definitions), loads: { ...s.loads } });

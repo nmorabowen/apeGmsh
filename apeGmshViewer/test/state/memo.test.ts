@@ -9,7 +9,8 @@ import { withNodes } from "../../src/effects.ts";
 import { openModel } from "../../src/reader/node.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
 import { loadModel } from "../../src/state/load.ts";
-import { declaredReads, memoSelector } from "../../src/state/memo.ts";
+import { memoSelector } from "../../src/state/memo.ts";
+import * as selectors from "../../src/state/selectors.ts";
 import { activationNow, inactiveElements, loadsSummaryOf } from "../../src/state/selectors.ts";
 import { initialState, reduce, type State } from "../../src/state/store.ts";
 import { stagedState } from "../results/staged.ts";
@@ -89,8 +90,11 @@ test("each memoSelector call is its own slot", () => {
   assert.deepEqual([a.runs.n, b.runs.n], [1, 1]);
 });
 
-test("a second selector declaring its reads under a taken name raises", () => {
-  assert.throws(() => memoSelector((s: State) => [s.loads], () => 0, { name: "loadsSummaryOf", reads: ["loads"] }), /loadsSummaryOf.*already declares/);
+test("opts carry the selector's name and reads; without opts it declares none", () => {
+  const named = memoSelector((s: State) => [s.loads], () => 0, { name: "probeSelector", reads: ["loads"] });
+  assert.equal(named.name, "probeSelector");
+  assert.deepEqual(named.reads, ["loads"]);
+  assert.equal(memoSelector((x: number) => [x], () => 0).reads, undefined);
 });
 
 // -- reads: every selector that declares them is held to them -------------------------
@@ -116,17 +120,21 @@ function undeclared(reads: readonly (keyof State)[], entry: (s: State) => unknow
   return [...read].filter((k) => !allowed.has(k)).sort();
 }
 
-/** The public entry point of every selector that declares its reads, and a state that exercises it. */
-const PROBES: Record<string, { entry: (s: State) => unknown; state: State }> = {
-  loadsSummaryOf: { entry: (s) => assert.ok(loadsSummaryOf(s).hasLoads, "the fixture has loads"), state: loaded },
+/** A state that exercises each selector the barrel exports with declared reads, and what it must show. */
+const PROBES: Record<string, { state: State; check: (v: unknown) => void }> = {
+  loadsSummaryOf: { state: loaded, check: (v) => assert.ok((v as ReturnType<typeof loadsSummaryOf>).hasLoads, "the fixture has loads") },
 };
 
-test("every selector that declares its reads reads only those parts of the State", () => {
-  const declared = declaredReads();
-  assert.deepEqual(Object.keys(PROBES).sort(), [...declared.keys()].sort(), "each declaring selector has a probe here, and each probe a declaring selector");
-  for (const [name, reads] of declared) {
+/** The selectors barrel's exports that declare their reads. */
+const declaring = Object.entries(selectors).flatMap(([name, v]) =>
+  typeof v === "function" && "reads" in v && v.reads !== undefined ? [{ name, reads: v.reads as readonly (keyof State)[], entry: v as (s: State) => unknown }] : [],
+);
+
+test("every selector the barrel exports with declared reads reads only those parts of the State", () => {
+  assert.deepEqual(declaring.map((d) => d.name).sort(), Object.keys(PROBES).sort(), "each declaring selector has a probe here, and each probe a declaring selector");
+  for (const { name, reads, entry } of declaring) {
     const p = PROBES[name]!;
-    const extra = undeclared(reads, p.entry, p.state);
+    const extra = undeclared(reads, (s) => p.check(entry(s)), p.state);
     assert.deepEqual(extra, [], `${name} reads ${extra.join(", ")}, which its reads do not declare`);
   }
 });

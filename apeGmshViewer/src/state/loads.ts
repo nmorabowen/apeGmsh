@@ -42,8 +42,8 @@ export function evaluatePatternSeriesFactor(defs: Definitions | null, pat: DefOb
 
 /**
  * A step that leaves every series factor alone leaves the summary alone, but for its time.
- * `reads` names every part of the State `loadsSummaryOf` reads: the key is built on them, and
- * test/state/memo.test.ts fails when the selector reads a part missing from it.
+ * `reads` names every part of the State `loadsSummaryOf` reads (it carries them): the key is
+ * built on them, and test/state/memo.test.ts fails when the selector reads a part missing from it.
  */
 const summaryOf = memoSelector(
   (s: State, resolved: ReturnType<typeof collectResolvedPatterns>) => {
@@ -63,6 +63,7 @@ export function loadsSummaryOf(s: State): LoadsSummary {
   const resolved = collectResolvedPatterns(s);
   return { ...summaryOf(s, resolved), time: resolved.time };
 }
+loadsSummaryOf.reads = summaryOf.reads;
 
 function summarize(s: State, resolved: ReturnType<typeof collectResolvedPatterns>): Omit<LoadsSummary, "time"> {
   const { patterns, activeStageIndex, activeStageLabel, units } = resolved;

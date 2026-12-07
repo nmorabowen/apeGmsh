@@ -8,28 +8,22 @@ import type { State } from "./types.ts";
 /** Whether two keys are the same: the same length, and each element `===` (NaN never equals itself). */
 const sameKey = (a: readonly unknown[], b: readonly unknown[]): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
 
-/** The memoised selector: `fn`'s last value, while `inputs` gives the same key. */
-export type MemoSelector<A extends readonly unknown[], R> = ((...args: A) => R) & {
-  /** The parts of the State the selector reads (test/state/memo.test.ts holds it to them), when it declares them. */
-  readonly reads?: readonly (keyof State)[];
-  /** Forget the slot: the next call recomputes. */
-  reset(): void;
-};
-
-const declared = new Map<string, readonly (keyof State)[]>();
-
 /**
  * `fn` memoised on the key `inputs` gives: a call whose key has the length of
- * the last one and `===` elements returns the last value, any other call
+ * the last one and `===` elements returns the last value; any other call
  * recomputes. A throw inside `fn` writes nothing, so the next call retries.
- * `opts.reads` declares the `State` parts the selector reads; a second
- * selector declaring under the same `opts.name` raises.
+ *
+ * `opts.name` names the selector (stack traces, profiles). `opts.reads`
+ * declares every `State` part the selector reads, the parts its key is built
+ * on: a selector the selectors barrel exports with `reads` (itself, or a
+ * public wrapper carrying its slot's `reads`) is held to them by
+ * test/state/memo.test.ts.
  */
 export function memoSelector<A extends readonly unknown[], K extends readonly unknown[], R>(
   inputs: (...args: A) => K,
   fn: (key: K, ...args: A) => R,
   opts?: { name: string; reads?: readonly (keyof State)[] },
-): MemoSelector<A, R> {
+): ((...args: A) => R) & { readonly reads?: readonly (keyof State)[]; reset(): void } {
   let slot: { key: K; value: R } | null = null;
   const selector = (...args: A): R => {
     const key = inputs(...args);
@@ -38,26 +32,12 @@ export function memoSelector<A extends readonly unknown[], K extends readonly un
     slot = { key, value };
     return value;
   };
-  if (opts?.reads) {
-    if (declared.has(opts.name)) throw new Error(`memoSelector: a selector named '${opts.name}' already declares its reads`);
-    declared.set(opts.name, opts.reads);
-  }
+  if (opts) Object.defineProperty(selector, "name", { value: opts.name });
   return Object.assign(selector, {
     reads: opts?.reads,
+    /** Forget the slot: the next call recomputes. */
     reset: () => {
       slot = null;
     },
   });
-}
-
-/** The selectors that declare their reads, by name, in the order declared (test/state/memo.test.ts probes each). */
-export function declaredReads(): ReadonlyMap<string, readonly (keyof State)[]> {
-  return declared;
-}
-
-/** The `State` parts selector `name` declares; raises for a name no selector declares under. */
-export function readsOf(name: string): readonly (keyof State)[] {
-  const r = declared.get(name);
-  if (!r) throw new Error(`memoSelector: no selector named '${name}' declares its reads (declared: ${[...declared.keys()].join(", ") || "none"})`);
-  return r;
 }
