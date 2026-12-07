@@ -7,12 +7,12 @@ import { type ModelIndex, type SearchSummary, clauseLabel, elementsOfDecl, hidde
 
 export * from "./selectors/inspector.ts";
 export * from "./selectors/notices.ts";
-export * from "./selectors/base.ts";
+// VR5-k (#3277): base.ts's types only; selectors/internal.ts is not re-exported at all.
+export type { ContourView, ElementGroupDraw, ElementRefusal } from "./selectors/base.ts";
 export * from "./selectors/contour.ts";
 export * from "./selectors/deform.ts";
 export * from "./selectors/timeline.ts";
 export * from "./selectors/sources.ts";
-export * from "./selectors/windows.ts";
 export * from "./selectors/combination.ts";
 export * from "./selectors/variants.ts";
 export * from "./selectors/hinges.ts";
