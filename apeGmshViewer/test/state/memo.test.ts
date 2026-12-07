@@ -1,5 +1,5 @@
 // VR5-e (#3295): the state selectors' one single-slot memo, its damage cases, the
-// reads every declaring selector is held to, and activationNow's slot per variant.
+// reads every declaring selector is held to, and activationNow's one slot for both variants.
 
 import assert from "node:assert/strict";
 import { dirname, join } from "node:path";
@@ -147,7 +147,7 @@ test("the probe names a State part a selector reads but does not declare", () =>
   );
 });
 
-// -- activationNow / inactiveElements: one slot per `selected` variant ---------------
+// -- activationNow / inactiveElements: one slot both `selected` variants share --------
 
 /**
  * The staged fixture on results stage 0 (a `filtered` activation), with `sequence` and `mesh` behind
@@ -166,25 +166,21 @@ async function countedStage() {
   return { s, reads };
 }
 
-test("VR5-e: activationNow(s) and activationNow(s, true) alternating compute once each, and each variant keeps its value", async () => {
+test("VR5-e: on a results phase activationNow(s) and activationNow(s, true) alternating compute once, and both return the one object", async () => {
   const { s, reads } = await countedStage();
   const computed: boolean[] = [];
   const values: unknown[] = [];
   for (const selected of [false, true, false, true, false, true]) {
     const before = reads.sequence;
-    const a = activationNow(s, selected);
+    values.push(activationNow(s, selected));
     computed.push(reads.sequence > before);
-    values.push(a);
   }
   assert.equal((values[0] as { activation: { state: string } }).activation.state, "filtered");
-  assert.deepEqual(computed, [true, true, false, false, false, false], "one fn run per variant, then hits");
-  assert.equal(values[2], values[0], "the viewport's variant returns its own value again");
-  assert.equal(values[3], values[1], "the overlay's variant returns its own value again");
-  assert.notEqual(values[1], values[0], "the two variants hold two slots");
-  assert.deepEqual(values[1], values[0], "on a results phase the variants agree");
+  assert.deepEqual(computed, [true, false, false, false, false, false], "one fn run in all: the variants share one slot");
+  for (const [i, v] of values.entries()) assert.equal(v, values[0], `call ${i} returns the identical object`);
 });
 
-test("VR5-e: inactiveElements(s) and inactiveElements(s, true) alternating build the mask once each", async () => {
+test("VR5-e: on a results phase inactiveElements(s) and inactiveElements(s, true) alternating build the mask once, and both return the one object", async () => {
   const { s, reads } = await countedStage();
   const computed: boolean[] = [];
   const masks: unknown[] = [];
@@ -194,7 +190,6 @@ test("VR5-e: inactiveElements(s) and inactiveElements(s, true) alternating build
     computed.push(reads.mesh > before);
   }
   assert.ok(masks[0], "stage 0 hides elements");
-  assert.deepEqual(computed, [true, true, false, false, false, false], "one fn run per variant, then hits");
-  assert.equal(masks[2], masks[0]);
-  assert.equal(masks[3], masks[1]);
+  assert.deepEqual(computed, [true, false, false, false, false, false], "one fn run in all: the variants share one slot");
+  for (const [i, m] of masks.entries()) assert.equal(m, masks[0], `call ${i} returns the identical object`);
 });
