@@ -9,8 +9,8 @@ import { hiddenElementsOf } from "../search.ts";
 import { meanFallbackGroups, usesMatrix } from "../extrapolation.ts";
 import { solidShapeOf } from "../slice.ts";
 import { type ContourView, type ElementGroupDraw, baseName } from "./base.ts";
-import { combinationContour, combinationFieldsOf } from "./combination.ts";
-import { compareUserContour, differenceContour, userResultContour } from "./variants.ts";
+import { combinationFieldsOf } from "./combination.ts";
+import { combinationContour, compareUserContour, differenceContour, userResultContour } from "./internal.ts";
 
 /** VA6d / VF2: a derived contour's stored components, its out-of-plane statement by element, and the line it warns with (null: none). */
 export interface DerivedPlane {
