@@ -96,19 +96,33 @@ const FIVE = [
   { type: "setContourGauss", mode: "cell_averaged" },
 ] as const;
 
-const FAULTS: { name: string; error: string; fault: (ref: BlobRef) => Blob }[] = [
-  { name: "a non-f64 id blob, the TypeError in syncJoin", error: "TypeError", fault: (ref) => new Float32Array(ref.shape[0] ?? 0) },
+/** A thrown value that cannot be made a string: `String(x)` throws (no `toString`, no `Symbol.toPrimitive`). */
+const UNPRINTABLE: unknown = Object.create(null);
+
+/** The `console.error` calls an effect made for `where` (the first argument names it), with the value logged. */
+const logged = (calls: readonly { arguments: unknown[] }[], where: RegExp) => calls.filter((c) => typeof c.arguments[0] === "string" && where.test(c.arguments[0])).map((c) => c.arguments[1]);
+
+const FAULTS: { name: string; reason: RegExp; fault: (ref: BlobRef) => Blob }[] = [
+  { name: "a non-f64 id blob, the TypeError in syncJoin", reason: /\(TypeError: element contour: .* is not f64\)/, fault: (ref) => new Float32Array(ref.shape[0] ?? 0) },
   {
     name: "an error thrown while the ids are read",
-    error: "RangeError",
+    reason: /\(RangeError: id blob evicted\)/,
     fault: () => {
       throw new RangeError("id blob evicted");
     },
   },
+  {
+    name: "a thrown value String() cannot print",
+    reason: /\(unknown error\)/,
+    fault: () => {
+      throw UNPRINTABLE;
+    },
+  },
 ];
 
-for (const { name, error, fault } of FAULTS) {
-  test(`VR5-j4: a persistent throw in the join (${name}) lands one refused verdict, and a later listener runs on every dispatch`, async () => {
+for (const { name, reason, fault } of FAULTS) {
+  test(`VR5-j4: a persistent throw in the join (${name}) lands one refused verdict, and a later listener runs on every dispatch`, async (t) => {
+    const log = t.mock.method(console, "error", () => undefined);
     const { h, n } = await solid(fault);
     const ran = () => `the later listener ran ${n.later} times for ${n.changed} state changes; ${n.thrown.length} throw(s) left the store`;
     try {
@@ -118,7 +132,7 @@ for (const { name, error, fault } of FAULTS) {
         h.store.dispatch(e);
         await settle();
       }
-      assert.deepEqual(n.thrown.map(String), [], ran());
+      assert.equal(n.thrown.length, 0, ran());
       assert.equal(n.later, n.changed, ran());
       assert.equal(n.verdicts, 1, "exactly one verdict lands for the key");
       assert.equal(n.faulted, 2, "tried twice (one blob per group, one group), then not again while the refusal is shown");
@@ -127,17 +141,25 @@ for (const { name, error, fault } of FAULTS) {
       assert.ok(j && !j.ok, "the verdict is a refusal");
       assert.equal(j.key, elementJoinKey(s));
       assert.equal(j.code, "unknown-id");
-      assert.match(j.reason, new RegExp(`${error}: `), `the reason names the error: ${j.reason}`);
+      assert.match(j.reason, reason, `the reason names the error: ${j.reason}`);
       const v = viewOf(h);
       assert.equal(v.state, "refused", `the view refuses, not "being joined": ${v.state} ${JSON.stringify(v.reason ?? "")}`);
-      assert.match(v.reason!, new RegExp(error));
+      assert.match(v.reason!, reason);
+      // Both throws are logged with the value thrown (an Error keeps its stack).
+      const values = logged(log.mock.calls, /join to the mesh threw/);
+      assert.equal(values.length, 2, "each throw is logged once");
+      for (const x of values) {
+        if (x instanceof Error) assert.ok(x.stack, "the stack reaches the log");
+        else assert.equal(x, UNPRINTABLE);
+      }
     } finally {
       h.effects.dispose();
     }
   });
 }
 
-test("VR5-j4: a refused key is not tried again until it changes: F -> nodal -> F shows the refusal, a re-read joins", async () => {
+test("VR5-j4: a refused key is not tried again until it changes: F -> nodal -> F shows the refusal, a re-read joins", async (t) => {
+  t.mock.method(console, "error", () => undefined);
   const { h, n } = await solid(() => {
     throw new RangeError("id blob evicted");
   });
@@ -169,7 +191,8 @@ test("VR5-j4: a refused key is not tried again until it changes: F -> nodal -> F
   }
 });
 
-test("VR5-j4: a single transient throw lands no verdict and holds nothing; the next event joins", async () => {
+test("VR5-j4: a single transient throw lands no verdict and holds nothing; the next event joins", async (t) => {
+  t.mock.method(console, "error", () => undefined);
   let fail = true;
   const { h, n } = await solid((ref, real) => {
     if (fail) {
@@ -186,8 +209,91 @@ test("VR5-j4: a single transient throw lands no verdict and holds nothing; the n
     h.store.dispatch({ type: "setContourGauss", mode: "cell_averaged" });
     await until(() => h.store.get().contour.join?.ok === true && viewOf(h).state === "element", "F joined after the fault");
     await settle();
-    assert.equal(n.verdicts, 1, "the only verdict that landed is the join: the first throw queued nothing");    assert.deepEqual(n.thrown, []);
+    assert.equal(n.verdicts, 1, "the only verdict that landed is the join: the first throw queued nothing");
+    assert.deepEqual(n.thrown, []);
     assert.equal(n.later, n.changed);
+  } finally {
+    h.effects.dispose();
+  }
+});
+
+test("VR5-j4: a join that succeeds resets the count: throw, join, throw refuses nothing", async (t) => {
+  t.mock.method(console, "error", () => undefined);
+  // Armed, the next read of an id blob throws once and disarms.
+  let armed = false;
+  const { h, n } = await solid((ref, real) => {
+    if (armed) {
+      armed = false;
+      throw new RangeError("one read fault");
+    }
+    return real(ref);
+  });
+  let refusals = 0;
+  h.store.subscribe((next, prev) => {
+    if (next.contour.join !== prev.contour.join && next.contour.join?.ok === false) refusals++;
+  });
+  try {
+    armed = true;
+    pickF(h);
+    assert.equal(armed, false, "the pick's join threw");
+    const key = elementJoinKey(h.store.get());
+    h.store.dispatch({ type: "setContourGauss", mode: "cell_averaged" });
+    await until(() => h.store.get().contour.join?.ok === true, "F joined after the first throw");
+    // The same key, joined again after leaving the field: one throw, which must count as the first.
+    pickNodal(h);
+    armed = true;
+    pickF(h);
+    assert.equal(armed, false, "the re-pick's join threw");
+    assert.equal(elementJoinKey(h.store.get()), key);
+    assert.equal(h.store.get().contour.join, null);
+    h.store.dispatch({ type: "setContourGauss", mode: "cell" });
+    await until(() => h.store.get().contour.join?.ok === true && viewOf(h).state === "element", "F joined after the second throw");
+    await settle();
+    assert.equal(refusals, 0, "a throw after a join that succeeded is a first throw again: no refusal");
+    assert.equal(n.verdicts, 2);
+    assert.equal(n.thrown.length, 0);
+  } finally {
+    h.effects.dispose();
+  }
+});
+
+test("VR5-j4: a history scan whose start throws fails once for its key, and a later listener runs on every dispatch", async (t) => {
+  const log = t.mock.method(console, "error", () => undefined);
+  // Armed after the join, every read of an id blob throws: `planFor` (the node topology's plan) cannot be built.
+  let armed = false;
+  const { h, n } = await solid((ref, real) => {
+    if (armed) throw new RangeError("plan ids evicted");
+    return real(ref);
+  });
+  let failures = 0;
+  h.store.subscribe((next, prev) => {
+    if (next.contour.scan !== prev.contour.scan && next.contour.scan?.status === "failed") failures++;
+  });
+  const ran = () => `the later listener ran ${n.later} times for ${n.changed} state changes; ${n.thrown.length} throw(s) left the store`;
+  try {
+    pickF(h);
+    await until(() => h.store.get().contour.join?.ok === true && viewOf(h).state === "element", "F joined");
+    await settle();
+    armed = true;
+    h.store.dispatch({ type: "setContourGauss", mode: "node" });
+    await settle();
+    h.store.dispatch({ type: "setContourRange", range: "history" });
+    await settle();
+    assert.equal(viewOf(h).state, "element", `the node view is drawable: ${JSON.stringify(viewOf(h).reason ?? "")}`);
+    const tries = n.faulted;
+    for (let i = 0; i < 10; i++) {
+      h.store.dispatch({ type: "setDeformScale", scale: 2 + i });
+      await settle();
+    }
+    assert.equal(n.thrown.length, 0, ran());
+    assert.equal(n.later, n.changed, ran());
+    assert.equal(n.faulted, tries, "the scan is not tried again while its failure is shown");
+    const scan = h.store.get().contour.scan;
+    assert.ok(scan && scan.status === "failed", `the scan failed: ${JSON.stringify(scan)}`);
+    assert.match(scan.error ?? "", /could not start \(RangeError: plan ids evicted\)/);
+    assert.equal(failures, 1, "one failure lands for the key");
+    assert.ok(logged(log.mock.calls, /history scan could not start/).length >= 1, "the scan start's throw is logged");
+    assert.ok(logged(log.mock.calls, /step range threw/).length >= 1, "the step range's throw is logged");
   } finally {
     h.effects.dispose();
   }
