@@ -70,7 +70,7 @@ test("a planted unreachable file, zero-reference export and test-only export eac
     for (const k of ["unreachable", "zeroRef", "testOnly"] as const) assert.ok(v.some((s) => s.startsWith(`${k}: `)), `the ratchet did not fail on ${k}: ${v.join("; ")}`);
     assert.ok(v.some((s) => s.includes(" > baseline ")), "a count above its baseline is not reported");
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -114,6 +114,103 @@ test("a marked test-only export lands in testHook, not testOnly; the marker does
     assert.ok(cur.zeroRef.includes("src/planted/hooks.ts:plantedMarkedZeroRef"), "the marker hid a zero-reference export");
     assert.ok(violations(cur).includes("testHook: new src/planted/hooks.ts:plantedHook"), "a new test hook does not fail the ratchet");
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("a re-export is not a use: the question passes through every barrel to its importers (#3214, #3220)", async (t) => {
+  const dir = mkdtempSync(join(app, ".deadcode-"));
+  try {
+    for (const d of ["src", "test", "scripts"]) cpSync(join(app, d), join(dir, d), { recursive: true });
+    cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
+    const p = join(dir, "src", "planted");
+    mkdirSync(p);
+    writeFileSync(
+      join(p, "leaf.ts"),
+      [
+        "export const plantedOnce = 1;",
+        "export const plantedLocal = 2;",
+        "export const plantedTwice = 3;",
+        "export const plantedStar = 4;",
+        "export const plantedForwardedOnly = 5;",
+        "export const plantedSrcUsed = 6;",
+        "export const plantedNamespace = 7;",
+        "export const plantedBodyUse = 8;",
+        "export const plantedShorthand = 9;",
+        "",
+      ].join("\n"),
+    );
+    // barrel one: named re-exports, and an import forwarded by a local `export { }`
+    writeFileSync(
+      join(p, "barrelA.ts"),
+      [
+        'export { plantedOnce, plantedTwice, plantedStar, plantedForwardedOnly, plantedSrcUsed, plantedNamespace } from "./leaf.ts";',
+        'import { plantedLocal } from "./leaf.ts";',
+        "export { plantedLocal };",
+        "",
+      ].join("\n"),
+    );
+    // barrel two forwards barrel one by name; barrelStar forwards it with `export *`
+    writeFileSync(join(p, "barrelB.ts"), 'export { plantedTwice } from "./barrelA.ts";\n');
+    writeFileSync(join(p, "barrelStar.ts"), 'export * from "./barrelA.ts";\n');
+    // a barrel that forwards two imports and also uses them in its own body, once as a shorthand property
+    writeFileSync(
+      join(p, "barrelBody.ts"),
+      [
+        'import { plantedBodyUse, plantedShorthand } from "./leaf.ts";',
+        "export { plantedBodyUse, plantedShorthand };",
+        "export const plantedBodyHolder = plantedBodyUse + 1;",
+        "export const plantedShorthandHolder = { plantedShorthand };",
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(p, "user.ts"),
+      [
+        'import { plantedSrcUsed } from "./barrelStar.ts";',
+        'import * as B from "./barrelA.ts";',
+        "export const plantedUser = plantedSrcUsed + B.plantedNamespace;",
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(dir, "test", "plantedUse.ts"),
+      [
+        'import { plantedOnce, plantedLocal } from "../src/planted/barrelA.ts";',
+        'import { plantedTwice } from "../src/planted/barrelB.ts";',
+        'import { plantedStar, plantedSrcUsed } from "../src/planted/barrelStar.ts";',
+        "export const used = [plantedOnce, plantedLocal, plantedTwice, plantedStar, plantedSrcUsed];",
+        "",
+      ].join("\n"),
+    );
+    const cur = scan(dir);
+    const leaf = (n: string) => `src/planted/leaf.ts:${n}`;
+    const missing = (k: Kind, names: string[]) => names.filter((n) => !cur[k].includes(leaf(n)));
+    await t.test("a test-only export re-exported once stays testOnly", () => {
+      // plantedOnce: `export { x } from`; plantedLocal: `import { x }; export { x }`
+      assert.deepEqual(missing("testOnly", ["plantedOnce", "plantedLocal"]), [], "a barrel hid these from testOnly");
+    });
+    await t.test("a test-only export re-exported through two barrels stays testOnly", () => {
+      // plantedTwice: two named re-exports; plantedStar: a named re-export behind `export *`
+      assert.deepEqual(missing("testOnly", ["plantedTwice", "plantedStar"]), [], "a barrel chain hid these from testOnly");
+    });
+    await t.test("an export only a barrel forwards stays zeroRef", () => {
+      assert.deepEqual(missing("zeroRef", ["plantedForwardedOnly"]), [], "the barrel counted as a reference");
+    });
+    const reported = (names: string[]) => KINDS.flatMap((k) => names.filter((n) => cur[k].includes(leaf(n))).map((n) => `${k}: ${n}`));
+    await t.test("an export src imports through a barrel is used", () => {
+      assert.deepEqual(reported(["plantedSrcUsed"]), []);
+    });
+    await t.test("an export src reads as a namespace member through a barrel (B.x) is used", () => {
+      assert.deepEqual(reported(["plantedNamespace"]), []);
+    });
+    await t.test("a forwarded import the barrel's own body uses is used", () => {
+      assert.deepEqual(reported(["plantedBodyUse"]), []);
+    });
+    await t.test("a forwarded import the barrel's own body uses as a shorthand property is used", () => {
+      assert.deepEqual(reported(["plantedShorthand"]), []);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });

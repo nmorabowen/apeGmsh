@@ -3,7 +3,7 @@
 
 import { type BeamChain, type BeamChainInputSpan, type BeamChainJoint, type BeamChainSpan, type BeamChainStationPoint, type BeamDiagramSpan3D, type BuildLineDiagram3DOptions, type DiagramLabelAnchor, type HoverNeedleResult, LINE_DIAGRAM_CMAP_NAMES, LINE_DIAGRAM_COMPONENT_META, LINE_DIAGRAM_FIELDS, LINE_DIAGRAM_PREFERRED_COMPONENTS, type LadrunoElementJoin, type LineDiagram3DGeometry, type LineDiagramComponentMeta, type LineDiagramField, type LineDiagramFieldName, SIGN_NEG_RGB, SIGN_POS_RGB, SIGN_ZERO_RGB, type ZRecSource, beamLocalAxes, buildBeamChains, buildLineDiagram3D, buildSelectedBeamChainsFromState, colorForValue, declTransformVecxz, defaultFlipSignFor, defaultLineDiagramComponent, defaultVecxz, effectiveFlipSign, elementTransformVecxzFromState, interpolateStationValue, joinLadrunoElements, lineDiagramClimOf, lineDiagramFieldsOf, lineDiagramKeys, lineDiagramKeysOf, localAxisForComponent, projectHoverNeedle, requires3dFrame, screenExtrusionDirection, signRampCss } from "./lineDiagram.ts";
 import { type EventLedgerEntry, SPOTLIGHT_EVENT_LEDGER, type SpotlightItem, type SpotlightView, initialSearch, initialSpotlight } from "./spotlight.ts";
-import { type ModelIndex, type SearchSummary, type SearchTerm, clauseLabel, clauseToSearchClause, elementsOfDecl, hiddenElementsOf, indexOf, parseSearchText, runSearchTerms, searchResultsOf, selectedElementsOf } from "./search.ts";
+import { type ModelIndex, type SearchSummary, clauseLabel, elementsOfDecl, hiddenElementsOf, indexOf, parseSearchText, runSearchTerms, searchResultsOf, selectedElementsOf } from "./search.ts";
 
 export * from "./selectors/inspector.ts";
 export * from "./selectors/notices.ts";
@@ -124,7 +124,6 @@ export { cannotSave as workspaceCannotSave } from "./reduce/workspace.ts";
 export { vectorComponentOf, vectorFieldOf, vectorFieldsOf, type VectorField } from "./vectors.ts";
 export {
   clauseLabel,
-  clauseToSearchClause,
   elementsOfDecl,
   hiddenElementsOf,
   indexOf,
@@ -138,7 +137,6 @@ export {
   type EventLedgerEntry,
   type ModelIndex,
   type SearchSummary,
-  type SearchTerm,
   type SpotlightItem,
   type SpotlightView,
 };

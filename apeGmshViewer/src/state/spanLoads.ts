@@ -534,9 +534,6 @@ export function reconstructBeamElementDiagram(opts: ReconstructBeamElementDiagra
   return { elementId: opts.elementId ?? 0, length: L, xi, x, N, Vy, Vz, T, My, Mz };
 }
 
-/** Alias for `reconstructBeamElementDiagram` used by `buildLineDiagram3D` / E2b callers. */
-export const reconstructElementSpanDiagram = reconstructBeamElementDiagram;
-
 // -- 4. Node-`j` equilibrium closure check ------------------------------------
 
 export interface BeamClosureCheckOptions {
