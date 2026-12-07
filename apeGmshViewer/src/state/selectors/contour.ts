@@ -5,6 +5,7 @@ import { type ElementField, type NodalField, climOf, componentName, componentOf,
 import { type PlaneStatement, type TensorField, planeStatementOf, planeWarning, tensorFields } from "../tensor.ts";
 import { type ShellCrackField, shellCrackFieldOf as stageShellCrackField } from "../shellCracks.ts";
 import { activationNow, resultsPairing } from "../activation.ts";
+import { memoSelector } from "../memo.ts";
 import { hiddenElementsOf } from "../search.ts";
 import { meanFallbackGroups, usesMatrix } from "../extrapolation.ts";
 import { solidShapeOf } from "../slice.ts";
@@ -268,26 +269,26 @@ export function cellHiddenTest(s: State): ((d: Decl) => boolean) | null {
   };
 }
 
-let allSolidsHiddenMemo: { key: readonly unknown[]; value: boolean } | null = null;
+const allSolidsHiddenOf = memoSelector(
+  (s: State, _off: (d: Decl) => boolean) => [s.decls, s.blocks, s.visibility.hidden, activationNow(s)?.activation ?? null] as const,
+  (_key, s, off) => {
+    let solids = 0, shown = 0;
+    for (const d of Object.values(s.decls)) {
+      const cell = d.element?.cell;
+      if (!cell || solidShapeOf(s.blocks[cell.block]?.code ?? 0) === null) continue;
+      solids++;
+      if (!off(d)) {
+        shown++;
+        break;
+      }
+    }
+    return solids > 0 && shown === 0;
+  },
+);
 
 function allSolidsHidden(s: State): boolean {
   const off = cellHiddenTest(s);
-  if (!off) return false;
-  const key = [s.decls, s.blocks, s.visibility.hidden, activationNow(s)?.activation ?? null];
-  if (allSolidsHiddenMemo?.key.every((k, i) => k === key[i])) return allSolidsHiddenMemo.value;
-  let solids = 0, shown = 0;
-  for (const d of Object.values(s.decls)) {
-    const cell = d.element?.cell;
-    if (!cell || solidShapeOf(s.blocks[cell.block]?.code ?? 0) === null) continue;
-    solids++;
-    if (!off(d)) {
-      shown++;
-      break;
-    }
-  }
-  const value = solids > 0 && shown === 0;
-  allSolidsHiddenMemo = { key, value };
-  return value;
+  return off ? allSolidsHiddenOf(s, off) : false;
 }
 
 /** V4e3: what the planes panel says under "Contour on cut face": why no cap can be drawn, or null when one can (or no mesh is loaded). */
