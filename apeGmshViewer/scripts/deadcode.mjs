@@ -6,6 +6,15 @@
 //   testHook      the same, but marked by a leading `// test hook` comment line (optionally
 //                 `// test hook: <reason>`): a seam the tests need into production behaviour.
 //                 The marker changes nothing for a zero-reference export or one src uses.
+// Two more lists are report only: they are not in scripts/deadcode-baseline.json and not a
+// ratchet, so a new single-file export is not a CI failure (freezing them would be a policy
+// change for the maintainer):
+//   inFileOnly    exported declarations used inside their own file and nowhere else, in src or
+//                 test: the `export` keyword is all that makes them public
+//   inFileOnlyForwarded
+//                 the same, but a barrel forwards the export by name (`export { x } from`, or
+//                 `import { x }; export { x }`), so removing `export` would break the barrel.
+//                 An `export *` names nothing, so it breaks nothing and does not count.
 // A re-export (a barrel's `export { x } from`, `export * from`, or `export { x }` of an import)
 // is not a reference: an export is used only where something imports it, directly or through
 // any chain of barrels.
@@ -105,6 +114,12 @@ export function exportReferences(root) {
   // `import { x } from "./y.ts"; export { x };` only forward x, so they note nothing: the
   // question passes to the barrel's importers, whose references resolve through every barrel
   // to x's declaration. A body use of an imported name in the barrel still counts.
+  // The declarations a src barrel forwards by name, for inFileOnlyForwarded.
+  const forwardedDecls = new Set();
+  const noteForwarded = (sym) => {
+    const d = sym && resolveSym(sym)?.declarations?.[0];
+    if (d) forwardedDecls.add(d);
+  };
   const isReExport = (spec) =>
     spec.parent.parent.moduleSpecifier !== undefined || !!(checker.getExportSpecifierLocalTargetSymbol(spec)?.flags & ts.SymbolFlags.Alias);
   for (const sf of program.getSourceFiles()) {
@@ -122,7 +137,10 @@ export function exportReferences(root) {
     const visit = (node) => {
       if (ts.isIdentifier(node)) {
         const parent = node.parent;
-        if (parent && ts.isExportSpecifier(parent) && isReExport(parent)) return;
+        if (parent && ts.isExportSpecifier(parent) && isReExport(parent)) {
+          if (file.startsWith("src/")) noteForwarded(checker.getExportSpecifierLocalTargetSymbol(parent));
+          return;
+        }
         if (parent && ts.isImportSpecifier(parent) && forwarded.has(checker.getSymbolAtLocation(parent.name))) return;
         // A shorthand `{ x }` and a member read `B.x` are uses, though TypeScript names them as declarations.
         const isDeclName =
@@ -151,6 +169,8 @@ export function exportReferences(root) {
   const zeroRef = [];
   const testOnly = [];
   const testHook = [];
+  const inFileOnly = [];
+  const inFileOnlyForwarded = [];
   for (const sf of program.getSourceFiles()) {
     const file = rel(sf.fileName);
     if (!file.startsWith("src/")) continue;
@@ -167,14 +187,15 @@ export function exportReferences(root) {
       const name = `${file}:${exp.getName()}`;
       if (!inSame && !inSrc && !inTest) zeroRef.push(name);
       else if (!inSame && !inSrc && inTest) (hasTestHookMarker(decl, sf) ? testHook : testOnly).push(name);
+      else if (inSame && !inSrc && !inTest) (forwardedDecls.has(decl) ? inFileOnlyForwarded : inFileOnly).push(name);
     }
   }
-  return { zeroRef: zeroRef.sort(), testOnly: testOnly.sort(), testHook: testHook.sort() };
+  return { zeroRef: zeroRef.sort(), testOnly: testOnly.sort(), testHook: testHook.sort(), inFileOnly: inFileOnly.sort(), inFileOnlyForwarded: inFileOnlyForwarded.sort() };
 }
 
 export function scan(root) {
-  const { zeroRef, testOnly, testHook } = exportReferences(root);
-  return { unreachable: unreachableFiles(root), zeroRef, testOnly, testHook };
+  const { zeroRef, testOnly, testHook, inFileOnly, inFileOnlyForwarded } = exportReferences(root);
+  return { unreachable: unreachableFiles(root), zeroRef, testOnly, testHook, inFileOnly, inFileOnlyForwarded };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

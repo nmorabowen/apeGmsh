@@ -214,3 +214,47 @@ test("a re-export is not a use: the question passes through every barrel to its 
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
+
+test("an export used only in its own file is inFileOnly; a test or src use, or a named barrel forward, changes that (VR5-f)", () => {
+  const dir = mkdtempSync(join(app, ".deadcode-"));
+  try {
+    for (const d of ["src", "test", "scripts"]) cpSync(join(app, d), join(dir, d), { recursive: true });
+    cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
+    const p = join(dir, "src", "planted");
+    mkdirSync(p);
+    writeFileSync(
+      join(p, "leaf.ts"),
+      [
+        "export const plantedSolo = 1;",
+        "export const plantedTested = 2;",
+        "export const plantedImported = 3;",
+        "export const plantedForwarded = 4;",
+        "export const plantedLocalForward = 5;",
+        "export const plantedStarred = 6;",
+        "export const plantedHolder = [plantedSolo, plantedTested, plantedImported, plantedForwarded, plantedLocalForward, plantedStarred];",
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(p, "barrel.ts"),
+      [
+        'export { plantedForwarded } from "./leaf.ts";',
+        'import { plantedLocalForward } from "./leaf.ts";',
+        "export { plantedLocalForward };",
+        'export * from "./leaf.ts";',
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(join(p, "user.ts"), 'import { plantedImported } from "./leaf.ts";\nexport const plantedUser = plantedImported;\n');
+    writeFileSync(join(dir, "test", "plantedUse.ts"), 'import { plantedTested } from "../src/planted/leaf.ts";\nexport const used = plantedTested;\n');
+    const cur = scan(dir) as Scan & { inFileOnly?: string[]; inFileOnlyForwarded?: string[] };
+    const leaf = (list: string[] | undefined) => (list ?? []).filter((n) => n.startsWith("src/planted/leaf.ts:")).map((n) => n.slice("src/planted/leaf.ts:".length));
+    assert.deepEqual(leaf(cur.inFileOnly), ["plantedSolo", "plantedStarred"], "inFileOnly");
+    assert.deepEqual(leaf(cur.inFileOnlyForwarded), ["plantedForwarded", "plantedLocalForward"], "inFileOnlyForwarded");
+    // plantedTested is also used in its own file and by a test: public for the test, so in no list
+    assert.ok(!leaf(cur.inFileOnly).includes("plantedTested") && !leaf(cur.inFileOnlyForwarded).includes("plantedTested"), "a test use is not inFileOnly");
+    assert.deepEqual(violations(cur).filter((s) => s.includes("inFileOnly")), [], "inFileOnly is a report, not a ratchet");
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
