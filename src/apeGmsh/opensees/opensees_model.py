@@ -80,7 +80,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Mapping, Sequence
+
+import numpy as np
 
 from ._internal._combinations_h5 import (
     Combination,
@@ -1026,6 +1028,40 @@ class OpenSeesModel:
             snapshot_id=self._snapshot_id,
         )
         self._compose_h5(emitter, str(path))
+
+    def submodel(
+        self,
+        inside: "Iterable[int] | Callable[[np.ndarray], np.ndarray]",
+        *,
+        boundary_name: str = "Cut",
+    ) -> "OpenSeesModel":
+        """A region of this model as its own model, every tag kept.
+
+        ``inside`` names the region's nodes: an iterable of node tags, or a
+        function of the ``(N, 3)`` node coordinates returning a boolean mask
+        (``lambda xyz: xyz[:, 2] < 914.5``). An element stays when at least
+        one of its nodes is inside, with all its nodes; a reinforce tie
+        stays when every node it names stays. The kept nodes that are not
+        inside are the *boundary*: the node label ``boundary_name`` in the
+        neutral zone, with no SP, for the caller to drive (a history
+        recorded on the full model maps onto it, tag for tag).
+
+        Fixes, nodal loads and stage patterns keep only their kept nodes;
+        recorders are dropped. Write the result with :meth:`to_h5` and
+        :meth:`build`. A stream the cut does not support yet refuses by
+        name (``NotImplementedError``).
+        """
+        from ._internal.submodel import submodel as _submodel
+
+        if callable(inside):
+            ids = np.asarray(self.fem.nodes.ids, dtype=np.int64)
+            mask = np.asarray(inside(np.asarray(self.fem.nodes.coords)), dtype=bool)
+            if mask.shape != ids.shape:
+                raise ValueError(
+                    f"submodel: inside(xyz) returned shape {mask.shape}; "
+                    f"expected {ids.shape}")
+            return _submodel(self, ids[mask].tolist(), boundary_name=boundary_name)
+        return _submodel(self, inside, boundary_name=boundary_name)
 
     def build(
         self,

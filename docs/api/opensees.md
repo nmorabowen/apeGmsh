@@ -65,6 +65,15 @@ Since the teardown, the bridge has been progressively widened:
   Re-emit via ``om.build("tcl", path)`` / ``om.build("py", path)``
   / ``om.build("live")`` without rehydrating the apeSees
   primitives.
+- **A region as its own model.** ``om.submodel(inside)`` keeps the
+  elements with at least one node in ``inside`` (node tags, or a
+  function of the ``(N, 3)`` coordinates such as
+  ``lambda xyz: xyz[:, 2] < 914.5``) under the tags the full build
+  gave them, minted bar segments and reinforce ties included. The kept
+  nodes outside ``inside`` become the ``Cut`` node label with no SP,
+  for a driver to prescribe from a history recorded on the full model.
+  Fixes and stage loads keep only their kept nodes; recorders are
+  dropped. Write it with ``to_h5`` and ``build``.
 
 For the full user-facing surface (typed materials, sections,
 elements, recorders, patterns, analysis chain, staged analysis,
