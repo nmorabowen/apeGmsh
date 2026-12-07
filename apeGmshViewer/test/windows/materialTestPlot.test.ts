@@ -13,13 +13,13 @@
 // Planted mutations that turn each test red (each reverted before the push):
 //   the curve is stress against strain ... swap `xs: p.strain, ys: p.stress` in `plotsEl`
 //   the second plot's three curves ....... swap `p.tangent : p.energy` in `second`
-//   older runs overlaid, muted ........... `others: older.map(...)` -> `others: []` (the first xyPlot)
+//   older runs overlaid, muted ........... `others: older.map(...)` -> `others: []`, in the first xyPlot; and in the second
 //   an empty series: the empty state ..... `lo === hi ? [lo - 1, hi + 1]` -> `[lo, hi]` in ui/chart.ts `spanZero`
 //   a refused run draws no curve ......... `mine.filter((r) => r.status === "ready")` -> `r.status !== "running"`
 
 import assert from "node:assert/strict";
 import { dirname, join } from "node:path";
-import { after, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { testerEl } from "../../src/panels/windows/materialTest.ts";
 import { openModel } from "../../src/reader/node.ts";
@@ -157,19 +157,31 @@ class FakeResizeObserver {
   }
 }
 
-const g = globalThis as Record<string, unknown>;
-const saved = Object.fromEntries(["document", "ResizeObserver", "window", "getComputedStyle"].map((k) => [k, g[k]]));
-after(() => {
-  for (const [k, v] of Object.entries(saved)) {
-    if (v === undefined) delete g[k];
-    else g[k] = v;
+// The fake DOM is installed for this file's suite only, and every global it replaces is put back
+// as it was (its own property descriptor, or absent) when the suite ends, so a file sharing the
+// process (`--test-isolation=none`) keeps its own `document` (AGENTS.md: a test restores the
+// process state it touches).
+const FAKES: Record<string, unknown> = {
+  document: { createElement: (t: string) => new FakeEl(t.toUpperCase()) },
+  ResizeObserver: FakeResizeObserver,
+  window: { devicePixelRatio: 1 },
+  // Each theme colour reads as its own name, so a stroke says which role drew it.
+  getComputedStyle: () => ({ getPropertyValue: (name: string) => name }),
+};
+const saved = new Map<string, PropertyDescriptor | undefined>();
+function installFakeDom(): void {
+  for (const [k, v] of Object.entries(FAKES)) {
+    saved.set(k, Object.getOwnPropertyDescriptor(globalThis, k));
+    Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true, enumerable: true });
   }
-});
-g["document"] = { createElement: (t: string) => new FakeEl(t.toUpperCase()) };
-g["ResizeObserver"] = FakeResizeObserver;
-g["window"] = { devicePixelRatio: 1 };
-// Each theme colour reads as its own name, so a stroke says which role drew it.
-g["getComputedStyle"] = () => ({ getPropertyValue: (name: string) => name });
+}
+function restoreGlobals(): void {
+  for (const [k, d] of saved) {
+    if (d) Object.defineProperty(globalThis, k, d);
+    else delete (globalThis as Record<string, unknown>)[k];
+  }
+  saved.clear();
+}
 
 // ---- the model: fixtures/materials_tester.h5, as materialTest.test.ts loads it ----
 
@@ -226,66 +238,77 @@ const STEEL_RUN = { strain: [0, 0.001, 0.002], stress: [0, 200, 300], tangent: [
 const xOf = (v: number, x0: number, x1: number) => 50 + (200 * (v - x0)) / (x1 - x0);
 const yOf = (v: number, y0: number, y1: number) => 10 + 116 * (1 - (v - y0) / (y1 - y0));
 
-test("a run's stress-strain points land where the chart's mapping puts them, the newest in the accent", () => {
-  const { canvases } = drawn(withRun(loaded, STEEL_RUN));
-  assert.equal(canvases.length, 2, "the curve, and the second plot against the step");
-  const c = canvases[0]!;
-  assert.deepEqual([c.dataset["x"], c.dataset["y"], c.dataset["curves"]], [X_NAME, Y_NAME, "1"]);
-  assert.deepEqual(c.ctx.transforms.at(-1), [2, 0, 0, 2, 0, 0], "520 CSS pixels at ratio 1: drawn in logical units scaled by 2");
-  const [main, ...rest] = strokes(c, "--accent");
-  assert.equal(rest.length, 0, "one curve, one path");
-  // x spans [0, 0.002], y spans [0, 300]: (0, 0) is the bottom-left corner, (0.002, 300) the top-right.
-  samePoints(main!.pts, [[50, 126], [150, yOf(200, 0, 300)], [250, 10]], "the curve");
-  assert.deepEqual(main!.dash, [], "the newest run is solid");
-  // The zero lines: the x axis at stress 0 (the bottom), the y axis at strain 0 (the left).
-  samePoints(strokes(c, "--line").flatMap((s) => s.pts), [[50, 126], [250, 126], [50, 10], [50, 126]], "the zero lines");
-  assert.deepEqual(c.ctx.texts, ["300", "0", "0", "2.00e-3", X_NAME, Y_NAME], "the range's ends, then the axis names");
-});
+describe("the material tester's plots, drawn on a fake DOM", () => {
+  before(installFakeDom);
+  after(restoreGlobals);
 
-test("the second plot draws the imposed history, the tangent or the work against the step", () => {
-  const steps = [0, 1, 2];
-  const second = (what: MaterialTestForm["second"]) => strokes(drawn(withRun(loaded, STEEL_RUN), what).canvases[1]!, "--accent")[0]!.pts;
-  // monotonic strain control: the imposed history is the strain
-  samePoints(second("history"), steps.map((n, i) => [xOf(n, 0, 2), yOf(STEEL_RUN.strain[i]!, 0, 0.002)]), "history");
-  samePoints(second("tangent"), steps.map((n, i) => [xOf(n, 0, 2), yOf(STEEL_RUN.tangent[i]!, 0, 2e5)]), "tangent");
-  // the trapezoid of stress over strain: 0, (0 + 200) / 2 * 0.001 = 0.1, then + (200 + 300) / 2 * 0.001 = 0.35
-  const work = [0, 0.1, 0.35];
-  samePoints(second("energy"), steps.map((n, i) => [xOf(n, 0, 2), yOf(work[i]!, 0, 0.35)]), "work done");
-});
+  test("a run's stress-strain points land where the chart's mapping puts them, the newest in the accent", () => {
+    const { canvases } = drawn(withRun(loaded, STEEL_RUN));
+    assert.equal(canvases.length, 2, "the curve, and the second plot against the step");
+    const c = canvases[0]!;
+    assert.deepEqual([c.dataset["x"], c.dataset["y"], c.dataset["curves"]], [X_NAME, Y_NAME, "1"]);
+    assert.deepEqual(c.ctx.transforms.at(-1), [2, 0, 0, 2, 0, 0], "520 CSS pixels at ratio 1: drawn in logical units scaled by 2");
+    const [main, ...rest] = strokes(c, "--accent");
+    assert.equal(rest.length, 0, "one curve, one path");
+    // x spans [0, 0.002], y spans [0, 300]: (0, 0) is the bottom-left corner, (0.002, 300) the top-right.
+    samePoints(main!.pts, [[50, 126], [150, yOf(200, 0, 300)], [250, 10]], "the curve");
+    assert.deepEqual(main!.dash, [], "the newest run is solid");
+    // The zero lines: the x axis at stress 0 (the bottom), the y axis at strain 0 (the left).
+    samePoints(strokes(c, "--line").flatMap((s) => s.pts), [[50, 126], [250, 126], [50, 10], [50, 126]], "the zero lines");
+    assert.deepEqual(c.ctx.texts, ["300", "0", "0", "2.00e-3", X_NAME, Y_NAME], "the range's ends, then the axis names");
+  });
 
-test("an older run is overlaid under the newest, muted, on the axes both share", () => {
-  const s = withRun(withRun(loaded, { strain: [0, 0.001], stress: [0, 100], tangent: [1e5, 1e5] }), STEEL_RUN);
-  const c = drawn(s).canvases[0]!;
-  assert.equal(c.dataset["curves"], "2");
-  const order = c.ctx.strokes.filter((x) => x.style !== "--line").map((x) => x.style);
-  assert.deepEqual(order, ["--muted", "--accent"], "the older run first, under the newest");
-  const [older] = strokes(c, "--muted");
-  // the shared range is the newest run's: x [0, 0.002], y [0, 300]
-  samePoints(older!.pts, [[50, 126], [150, yOf(100, 0, 300)]], "the older run");
-  assert.equal(older!.alpha, 0.8, "the first overlay dash is solid, so it is faded instead");
-  samePoints(strokes(c, "--accent")[0]!.pts, [[50, 126], [150, yOf(200, 0, 300)], [250, 10]], "the newest run");
-});
+  test("the second plot draws the imposed history, the tangent or the work against the step", () => {
+    const steps = [0, 1, 2];
+    const second = (what: MaterialTestForm["second"]) => strokes(drawn(withRun(loaded, STEEL_RUN), what).canvases[1]!, "--accent")[0]!.pts;
+    // monotonic strain control: the imposed history is the strain
+    samePoints(second("history"), steps.map((n, i) => [xOf(n, 0, 2), yOf(STEEL_RUN.strain[i]!, 0, 0.002)]), "history");
+    samePoints(second("tangent"), steps.map((n, i) => [xOf(n, 0, 2), yOf(STEEL_RUN.tangent[i]!, 0, 2e5)]), "tangent");
+    // the trapezoid of stress over strain: 0, (0 + 200) / 2 * 0.001 = 0.1, then + (200 + 300) / 2 * 0.001 = 0.35
+    const work = [0, 0.1, 0.35];
+    samePoints(second("energy"), steps.map((n, i) => [xOf(n, 0, 2), yOf(work[i]!, 0, 0.35)]), "work done");
+  });
 
-test("an empty series draws the empty state: the zero lines over a range of -1 to 1, and no curve", () => {
-  const { canvases } = drawn(withRun(loaded, { strain: [], stress: [], tangent: [] }));
-  for (const c of canvases) {
-    assert.deepEqual(strokes(c, "--accent"), [], "no point, no path");
+  test("an older run is overlaid under the newest, muted, on the axes both share", () => {
+    const s = withRun(withRun(loaded, { strain: [0, 0.001], stress: [0, 100], tangent: [1e5, 1e5] }), STEEL_RUN);
+    const c = drawn(s).canvases[0]!;
+    assert.equal(c.dataset["curves"], "2");
+    const order = c.ctx.strokes.filter((x) => x.style !== "--line").map((x) => x.style);
+    assert.deepEqual(order, ["--muted", "--accent"], "the older run first, under the newest");
+    const [older] = strokes(c, "--muted");
+    // the shared range is the newest run's: x [0, 0.002], y [0, 300]
+    samePoints(older!.pts, [[50, 126], [150, yOf(100, 0, 300)]], "the older run");
+    assert.equal(older!.alpha, 0.8, "the first overlay dash is solid, so it is faded instead");
+    samePoints(strokes(c, "--accent")[0]!.pts, [[50, 126], [150, yOf(200, 0, 300)], [250, 10]], "the newest run");
+    // the second plot overlays it too: its history (the strain) against the step, x [0, 2], y [0, 0.002]
+    const h = drawn(s).canvases[1]!;
+    assert.equal(h.dataset["curves"], "2");
+    assert.deepEqual(h.ctx.strokes.filter((x) => x.style !== "--line").map((x) => x.style), ["--muted", "--accent"]);
+    samePoints(strokes(h, "--muted")[0]!.pts, [[50, 126], [150, yOf(0.001, 0, 0.002)]], "the older run's history");
+    samePoints(strokes(h, "--accent")[0]!.pts, [[50, 126], [150, yOf(0.001, 0, 0.002)], [250, 10]], "the newest run's history");
+  });
+
+  test("an empty series draws the empty state: the zero lines over a range of -1 to 1, and no curve", () => {
+    const { canvases } = drawn(withRun(loaded, { strain: [], stress: [], tangent: [] }));
+    for (const c of canvases) {
+      assert.deepEqual(strokes(c, "--accent"), [], "no point, no path");
+      assert.deepEqual(strokes(c, "--muted"), []);
+      // spanZero widens a flat range by one each way, so zero sits in the middle of each axis
+      samePoints(strokes(c, "--line").flatMap((s) => s.pts), [[50, 68], [250, 68], [150, 10], [150, 126]], "the zero lines");
+      assert.deepEqual(c.ctx.texts.slice(0, 4), ["1", "-1", "-1", "1"]);
+    }
+  });
+
+  test("a refused run draws no curve: alone it leaves no plot and shows its reason; after a ready run, only that one is drawn", () => {
+    const refused = drawn(withRun(loaded, { error: "the fork refused the protocol" }));
+    assert.deepEqual(refused.canvases, [], "no plot at all");
+    assert.equal(refused.box.all((e) => e.has("mt-plots")).length, 0);
+    assert.deepEqual(refused.box.all((e) => e.has("mt-error")).map((e) => e.textContent), ["the fork refused the protocol"]);
+
+    const mixed = drawn(withRun(withRun(loaded, STEEL_RUN), { error: "the fork refused the protocol" }));
+    const c = mixed.canvases[0]!;
+    assert.equal(c.dataset["curves"], "1", "the refused run is not overlaid");
     assert.deepEqual(strokes(c, "--muted"), []);
-    // spanZero widens a flat range by one each way, so zero sits in the middle of each axis
-    samePoints(strokes(c, "--line").flatMap((s) => s.pts), [[50, 68], [250, 68], [150, 10], [150, 126]], "the zero lines");
-    assert.deepEqual(c.ctx.texts.slice(0, 4), ["1", "-1", "-1", "1"]);
-  }
-});
-
-test("a refused run draws no curve: alone it leaves no plot and shows its reason; after a ready run, only that one is drawn", () => {
-  const refused = drawn(withRun(loaded, { error: "the fork refused the protocol" }));
-  assert.deepEqual(refused.canvases, [], "no plot at all");
-  assert.equal(refused.box.all((e) => e.has("mt-plots")).length, 0);
-  assert.deepEqual(refused.box.all((e) => e.has("mt-error")).map((e) => e.textContent), ["the fork refused the protocol"]);
-
-  const mixed = drawn(withRun(withRun(loaded, STEEL_RUN), { error: "the fork refused the protocol" }));
-  const c = mixed.canvases[0]!;
-  assert.equal(c.dataset["curves"], "1", "the refused run is not overlaid");
-  assert.deepEqual(strokes(c, "--muted"), []);
-  samePoints(strokes(c, "--accent")[0]!.pts, [[50, 126], [150, yOf(200, 0, 300)], [250, 10]], "the ready run, drawn as the main curve");
+    samePoints(strokes(c, "--accent")[0]!.pts, [[50, 126], [150, yOf(200, 0, 300)], [250, 10]], "the ready run, drawn as the main curve");
+  });
 });

@@ -14,8 +14,10 @@
 //   no window is refused, shot kept ..... `if (!w || !renderJob)` -> `if (!renderJob)`
 //   the settled frame is written ........ `if (same) return img` -> `return img` (no comparison)
 //   a page that never settles ........... `return null` at the end of `settledCapture` -> `return img`
-//   the spec's size, exactly ............ drop `size.width !== width ||` in `render:capture`
-//   an empty capture .................... drop `img.isEmpty() ||` in `render:capture`
+//   the spec's width, exactly ........... drop `size.width !== width ||` in `render:capture`
+//   the spec's height, exactly .......... drop `|| size.height !== height` in `render:capture`
+// An empty capture is 0 x 0 (Electron's empty NativeImage), so the size check refuses it too:
+// dropping `img.isEmpty() ||` alone leaves the tests green, an equivalent mutant.
 //   render:done needs a manifest ........ drop `if (!r?.manifest) throw ...`
 //   render:done exit code ............... `agentExit(refused ? 1 : 0)` -> `agentExit(0)`; and -> `agentExit(1)`
 //   render:done stamps the manifest ..... write `r.manifest` instead of `stamped(r.manifest)`
@@ -131,7 +133,7 @@ async function drive(): Promise<void> {
   const settled: Frame[] = [{ bitmap: 1, width: 80, height: 64 }];
 
   if (which === "capture") {
-    start(["a", "b", "c", "d"]);
+    start(["a", "b", "c", "d", "e"]);
     frames = [...settled];
     answer["notString"] = await call("render:capture", 42);
     answer["stranger"] = await call("render:capture", "zz");
@@ -148,7 +150,9 @@ async function drive(): Promise<void> {
     answer["again"] = await call("render:capture", "a");
     frames = [{ bitmap: 2, width: 81, height: 64 }];
     answer["wide"] = await call("render:capture", "b");
-    frames = [{ bitmap: 3, width: 80, height: 64, empty: true }];
+    frames = [{ bitmap: 9, width: 80, height: 65 }];
+    answer["tall"] = await call("render:capture", "e");
+    frames = [{ bitmap: 3, width: 0, height: 0, empty: true }];
     answer["empty"] = await call("render:capture", "c");
     frames = [{ bitmap: 4, width: 80, height: 64 }, { bitmap: 5, width: 80, height: 64 }, { bitmap: 6, width: 80, height: 64 }];
     answer["unsettled"] = await call("render:capture", "d");
@@ -253,15 +257,17 @@ async function tests(): Promise<void> {
     assert.deepEqual(capture()["again"], notAShot("a"));
   });
 
-  test("render:capture refuses a page that captured at another size than the spec's, and writes no PNG", () => {
+  test("render:capture refuses a page that captured one pixel wider, or one pixel taller, than the spec, and writes no PNG", () => {
     const r = capture();
     assert.deepEqual(r["wide"], { threw: "render:capture b: the page captured as 81 x 64, not the spec's 80 x 64" });
+    assert.deepEqual(r["tall"], { threw: "render:capture e: the page captured as 80 x 65, not the spec's 80 x 64" });
     assert.equal((r["listing"] as string[]).includes("b.png"), false);
+    assert.equal((r["listing"] as string[]).includes("e.png"), false);
   });
 
-  test("render:capture refuses an empty capture, and writes no PNG", () => {
+  test("render:capture refuses an empty capture (0 x 0, as Electron reports one), and writes no PNG", () => {
     const r = capture();
-    assert.deepEqual(r["empty"], { threw: "render:capture c: the page captured as 80 x 64, not the spec's 80 x 64" });
+    assert.deepEqual(r["empty"], { threw: "render:capture c: the page captured as 0 x 0, not the spec's 80 x 64" });
     assert.equal((r["listing"] as string[]).includes("c.png"), false);
   });
 
@@ -307,7 +313,9 @@ async function tests(): Promise<void> {
     assert.deepEqual(r["listing"], [".chromium", "a.png", "manifest.json"]);
   });
 
-  test("render:done in describe mode needs the description, then writes describe.json and exits 0; render:capture is refused there", () => {
+  test("render:done in describe mode needs the description, then writes describe.json and exits 0; render:capture is refused there, having no render job", () => {
+    // The window exists in describe mode; the door refuses because no render job was accepted. Its message names the window
+    // ("no render window") because one check covers both (src/main/modes/render.ts `if (!w || !renderJob)`).
     const r = run("done-describe", "describe", (d) => [`--file=${join(d, "m.h5")}`, `--out=${join(d, "out")}`]);
     assert.equal(r["startup"], false);
     assert.deepEqual(r["capture"], { threw: "render:capture: no render window" });
