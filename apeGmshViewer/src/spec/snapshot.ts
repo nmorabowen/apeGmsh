@@ -50,7 +50,7 @@ export interface OfferPayload {
   fold: boolean;
 }
 
-export type Presented = { ok: true; offers: OfferIn[] } | { ok: false; key: string; reason: string };
+type Presented = { ok: true; offers: OfferIn[] } | { ok: false; key: string; reason: string };
 
 const IGNORED = "A still's chrome, layers and background are not applied to this window.";
 
@@ -502,7 +502,7 @@ export function samePoseWithin(a: CameraPose, b: CameraPose, tol = 1e-6): boolea
 }
 
 /** An offer the human applied: its words, and the camera it left, for the snapshot taken before anything moves. */
-export interface AppliedView {
+interface AppliedView {
   files: OfferPayload["files"];
   fold: boolean;
   shot: SpecShot;
@@ -519,7 +519,7 @@ function drawnShot(applied: AppliedView): SpecShot {
   return { ...applied.shot, deform: { ...d, scale: applied.autoScale } };
 }
 
-export interface Snapshot {
+interface Snapshot {
   /** the closed spec document, `view.json` */
   view: Record<string, unknown>;
   /** the same spec, validated: what the manifest entry states */
@@ -531,7 +531,7 @@ export interface Snapshot {
   camera: CameraPose;
 }
 
-export type SnapshotResult = { ok: true; snapshot: Snapshot } | { ok: false; reason: string };
+type SnapshotResult = { ok: true; snapshot: Snapshot } | { ok: false; reason: string };
 
 /** D6: the view as a spec. Pure: it changes nothing, and the window's theme and size go in as they are. */
 export function snapshotOf(s: State, pose: CameraPose | null, size: [number, number], applied: AppliedView | null): SnapshotResult {
@@ -564,7 +564,7 @@ export function snapshotOf(s: State, pose: CameraPose | null, size: [number, num
 export const SNAPSHOT_VIEW = "view.json";
 export const SNAPSHOT_PNG = "view.png";
 
-export interface SnapshotInput {
+interface SnapshotInput {
   image: [number, number];
   fov: number | null;
   layout: ManifestEntry["layout"];
@@ -670,7 +670,7 @@ export async function shownView(deps: ShownDeps, shot: SpecShot, plan: ShotPlan)
   }
 }
 
-export interface RunnerDeps {
+interface RunnerDeps {
   store: Store;
   /** open the set of `path` for an offer; `needs` are the files it must find. Refused with the reason, never with a dialog (main's `viewer:offerOpen`). */
   open(path: string, needs: readonly string[]): Promise<{ ok: boolean; reason?: string } | unknown>;

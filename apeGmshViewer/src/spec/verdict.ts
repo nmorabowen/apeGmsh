@@ -13,7 +13,7 @@ import type { State } from "../state/types.ts";
 import type { ShotPlan } from "./compile.ts";
 import type { SpecShot } from "./spec.ts";
 
-export type Verdict =
+type Verdict =
   | { kind: "shown" }
   /** not on screen yet; `why` is the app's sentence when the view says it cannot be drawn (it may still be loading) */
   | { kind: "waiting"; why: string | null; loading: boolean }
