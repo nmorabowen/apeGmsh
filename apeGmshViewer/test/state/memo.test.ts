@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { withNodes } from "../../src/effects.ts";
@@ -168,7 +168,53 @@ const PROBES: Record<string, Probe> = {
 /** The registered slots that declare their reads. */
 const declaring = fromSrc.flatMap((slot) => (slot.reads !== undefined ? [{ name: slot.name, reads: slot.reads, slot }] : []));
 
+/** `import { memoSelector } from "<specifier>"`: the one import form the token rule below accepts, if the specifier resolves to memo.ts. */
+const memoImport = /\bimport\s*\{\s*memoSelector\s*\}\s*from\s*(["'])([^"'\n]*)\1/g;
+
+/**
+ * Every `memoSelector` token under src/ outside memo.ts that is neither inside the one import of memo.ts
+ * nor directly followed by `(`, as `<file>:<line>: <text>`. That closes the indirections the scans above
+ * cannot see (#3313 review): a binding re-exported or copied (`export { memoSelector }`,
+ * `const memo = memoSelector`), an alias, type arguments, and a specifier other than memo.ts
+ * (`./memo.js`, a backtick dynamic import). A token in a comment is held to the same rule.
+ */
+function strayTokens(f: string, t: string): string[] {
+  const imports = [...t.matchAll(memoImport)]
+    .filter((m) => posix.normalize(posix.join(posix.dirname(f), m[2]!)) === "state/memo.ts")
+    .map((m) => [m.index, m.index + m[0].length] as const);
+  return [...t.matchAll(/\bmemoSelector\b/g)]
+    .filter((m) => t[m.index + m[0].length] !== "(" && !imports.some(([a, b]) => a <= m.index && m.index < b))
+    .map((m) => {
+      const line = t.slice(0, m.index).split("\n").length;
+      return `${f}:${line}: ${t.split("\n")[line - 1]!.trim()}`;
+    });
+}
+
+test("outside memo.ts, every memoSelector token under src/ is the one import of memo.ts or a call", () => {
+  const stray = [...srcText].filter(([f]) => f !== "state/memo.ts").flatMap(([f, t]) => strayTokens(f, t));
+  assert.deepEqual(stray, [], `memoSelector tokens that neither import memo.ts nor call it, so the call-site count can miss their slots:\n${stray.join("\n")}`);
+});
+
+test("the token rule refuses each indirection the scans above miss, and passes the import and the call", () => {
+  const ok = 'import { memoSelector } from "../memo.ts";\nconst a = memoSelector(\n  (s) => [s],\n);\n';
+  assert.deepEqual(strayTokens("state/selectors/x.ts", ok), []);
+  for (const bad of [
+    "export const stateMemo = memoSelector;",
+    "export { memoSelector };",
+    'import { memoSelector } from "./memo.js";',
+    'import { memoSelector } from "./other/memo.ts";',
+    "const { memoSelector } = await import(`./memo.ts`);",
+    'import { memoSelector as memo } from "./memo.ts";',
+    "const s = memoSelector<[number], readonly [number], number>((x: number) => [x], ([x]) => x);",
+    "// the slot memoSelector builds",
+  ]) {
+    assert.equal(strayTokens("state/x.ts", bad).length, 1, `refused: ${bad}`);
+  }
+});
+
 test("the registry holds one slot per memoSelector call site under src/, exported or not", () => {
+  // A memo.ts rename would leave the importer scan empty, and the load above would build no slot.
+  assert.ok(memoImporters.length > 0, "the scan finds the src modules that import memo.ts");
   // A module that re-exports memo.ts would let its importers build slots without naming memo.ts, so none is loaded above.
   const reexporters = memoImporters.filter((f) => /\bexport\b[^;]*\bfrom\s*["'][^"'\n]*\/memo\.ts["']/.test(srcText.get(f)!));
   assert.deepEqual(reexporters, [], "a src module re-exports memo.ts: its importers escape the load above");
