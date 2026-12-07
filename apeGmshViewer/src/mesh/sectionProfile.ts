@@ -137,7 +137,12 @@ export function transformJntOffsetOf(
   return [];
 }
 
-function circleLoop(
+/**
+ * `nSeg` points on the circle of radius `r` about `(yC, zC)`, starting at angle 0.
+ * `ccw` false walks the same points backwards (k = nSeg - i), for a hole loop.
+ * state/frameExtrusion.ts uses it for the Truss rod outline (VR5-d3, #3300).
+ */
+export function circleLoop(
   yC: number,
   zC: number,
   r: number,
