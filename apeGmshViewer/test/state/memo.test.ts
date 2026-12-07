@@ -173,7 +173,7 @@ test("the registry holds one slot per memoSelector call site under src/, exporte
   const reexporters = memoImporters.filter((f) => /\bexport\b[^;]*\bfrom\s*["'][^"'\n]*\/memo\.ts["']/.test(srcText.get(f)!));
   assert.deepEqual(reexporters, [], "a src module re-exports memo.ts: its importers escape the load above");
   assert.ok(callSites.length > 0, "the scan finds the call sites");
-  assert.equal(fromSrc.length, callSites.length, `the state modules this test imports built ${fromSrc.length} slots on import; src/ has ${callSites.length} call sites: ${callSites.join(", ")}`);
+  assert.equal(fromSrc.length, callSites.length, `the src modules loaded here built ${fromSrc.length} slots on import; src/ has ${callSites.length} call sites: ${callSites.join(", ")}`);
 });
 
 test("every slot that declares reads, exported or not, reads only those parts of the State", () => {
