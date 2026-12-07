@@ -16,7 +16,7 @@ import { loadModel } from "./state/load.ts";
 import { columnOf, finiteRange, finiteRangeOf, gaussCellValues, gaussFields, isNodeTopology, joinElements } from "./state/contour.ts";
 import { planeDigestOf } from "./state/tensor.ts";
 import { applyPlan, cellLookup, extrapolationVerdict, planFor, planRange, type ExtrapPlan } from "./state/extrapolation.ts";
-import { missingDrawnNodes, spatialNdm, vertexDisplacements } from "./state/deform.ts";
+import { collapseZeroLength, missingDrawnNodes, spatialNdm, vertexDisplacements } from "./state/deform.ts";
 import { buildLineDiagram3D, joinLadrunoElements, stateObjectDigest, visibleLineDigest } from "./state/lineDiagram.ts";
 import type { StationPoints } from "./state/gaussPoints.ts";
 import { buildHinges3D, smartHingeSize } from "./state/hinges.ts";
@@ -411,6 +411,9 @@ export class Effects {
                 for (let i = 0; i < basePos.length; i++) {
                   drawnLinePositions[i] = basePos[i]! + scale * rawLine[i]!;
                 }
+                // Zero-length segments stay zero-length, as the viewport draws them (renderer/deform.ts deformFull), so
+                // LineDiagramLayer passes buildLineDiagram3D the same positions and its call hits this build (#3315).
+                collapseZeroLength(basePos, drawnLinePositions);
                 deformApplied = true;
               }
               if (s.deform.on && !deformApplied) {

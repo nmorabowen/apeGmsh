@@ -270,6 +270,7 @@ interface LineDiagram3DCacheEntry {
   geom: LineDiagram3DGeometry;
 }
 
+// One slot, shared on purpose: Effects.syncLineDiagram and LineDiagramLayer.sync pass the same options for a step, drawn positions included, so one builds and the other hits (#3315; e2b_perf Perf 1, Perf 5).
 let lastLineDiagram3DCache: LineDiagram3DCacheEntry | null = null;
 let lineDiagram3DBuildCount = 0;
 
