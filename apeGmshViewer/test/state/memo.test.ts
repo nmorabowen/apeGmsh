@@ -1,7 +1,9 @@
 // VR5-e (#3295): the state selectors' one single-slot memo, its damage cases, the
-// reads every declaring selector is held to, and activationNow's one slot for both variants.
+// reads every declaring slot is held to (exported or not, #3307), and activationNow's
+// one slot for both variants.
 
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -9,11 +11,15 @@ import { withNodes } from "../../src/effects.ts";
 import { openModel } from "../../src/reader/node.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
 import { loadModel } from "../../src/state/load.ts";
+import { collectResolvedPatterns } from "../../src/state/loadsCore.ts";
 import { memoSelector } from "../../src/state/memo.ts";
 import * as selectors from "../../src/state/selectors.ts";
 import { activationNow, inactiveElements, loadsSummaryOf } from "../../src/state/selectors.ts";
 import { initialState, reduce, type State } from "../../src/state/store.ts";
 import { stagedState } from "../results/staged.ts";
+
+/** The slots the state modules built on import, exported or not: taken before any test below builds its own. */
+const fromSrc = memoSelector.built();
 
 /** A selector of `x` keyed on `inputs`, and how many times its `fn` ran. */
 function counted<A extends readonly unknown[], K extends readonly unknown[]>(inputs: (...args: A) => K) {
@@ -97,7 +103,7 @@ test("opts carry the selector's name and reads; without opts it declares none", 
   assert.equal(memoSelector((x: number) => [x], () => 0).reads, undefined);
 });
 
-// -- reads: every selector that declares them is held to them -------------------------
+// -- reads: every slot that declares them is held to them, exported or not (#3307) ----
 
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "fixtures");
 const model = await openModel(join(fixtures, "definitions.h5"));
@@ -120,23 +126,60 @@ function undeclared(reads: readonly (keyof State)[], entry: (s: State) => unknow
   return [...read].filter((k) => !allowed.has(k)).sort();
 }
 
-/** A state that exercises each selector the barrel exports with declared reads, and what it must show. */
-const PROBES: Record<string, { state: State; check: (v: unknown) => void }> = {
-  loadsSummaryOf: { state: loaded, check: (v) => assert.ok((v as ReturnType<typeof loadsSummaryOf>).hasLoads, "the fixture has loads") },
+/** Every `memoSelector(` call site under src/ outside memo.ts, as `<file>:<n>` (its n-th call in the file): the grep list the registry must match. */
+const srcDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src");
+const callSites = readdirSync(srcDir, { recursive: true, encoding: "utf8" })
+  .map((f) => f.replaceAll("\\", "/"))
+  .filter((f) => f.endsWith(".ts") && f !== "state/memo.ts")
+  .sort()
+  .flatMap((f) => (readFileSync(join(srcDir, f), "utf8").match(/\bmemoSelector\(/g) ?? []).map((_, i) => `${f}:${i + 1}`));
+
+/** A slot that declares reads: called with the probe's State, and what the result must show (so the probe reached the slot's computation). */
+type Probe = { state: State; run: (slot: (...args: never[]) => unknown, s: State) => unknown; check: (v: unknown) => void };
+
+/** One probe per slot that declares reads, keyed by the slot's name. */
+const PROBES: Record<string, Probe> = {
+  loadsSummaryOf: {
+    state: loaded,
+    run: (slot, s) => (slot as unknown as (s: State, r: ReturnType<typeof collectResolvedPatterns>) => unknown)(s, collectResolvedPatterns(s)),
+    check: (v) => assert.ok((v as ReturnType<typeof loadsSummaryOf>).hasLoads, "the fixture has loads"),
+  },
 };
 
-/** The selectors barrel's exports that declare their reads. */
-const declaring = Object.entries(selectors).flatMap(([name, v]) =>
-  typeof v === "function" && "reads" in v && v.reads !== undefined ? [{ name, reads: v.reads as readonly (keyof State)[], entry: v as (s: State) => unknown }] : [],
-);
+/** The registered slots that declare their reads. */
+const declaring = fromSrc.flatMap((slot) => (slot.reads !== undefined ? [{ name: slot.name, reads: slot.reads, slot }] : []));
 
-test("every selector the barrel exports with declared reads reads only those parts of the State", () => {
-  assert.deepEqual(declaring.map((d) => d.name).sort(), Object.keys(PROBES).sort(), "each declaring selector has a probe here, and each probe a declaring selector");
-  for (const { name, reads, entry } of declaring) {
-    const p = PROBES[name]!;
-    const extra = undeclared(reads, (s) => p.check(entry(s)), p.state);
+test("the registry holds one slot per memoSelector call site under src/, exported or not", () => {
+  assert.ok(callSites.length > 0, "the scan finds the call sites");
+  assert.equal(fromSrc.length, callSites.length, `the state modules this test imports built ${fromSrc.length} slots on import; src/ has ${callSites.length} call sites: ${callSites.join(", ")}`);
+});
+
+test("every slot that declares reads, exported or not, reads only those parts of the State", () => {
+  assert.equal(new Set(declaring.map((d) => d.name)).size, declaring.length, `two declaring slots share a name: ${declaring.map((d) => d.name).join(", ")}`);
+  for (const name of Object.keys(PROBES)) assert.ok(declaring.some((d) => d.name === name), `the probe ${name} names no slot that declares reads`);
+  for (const { name, reads, slot } of declaring) {
+    for (const other of fromSrc) other.reset();
+    const p = PROBES[name];
+    if (!p) {
+      // No probe: called with the fixture State alone, its key's reads still show which parts it lacks.
+      const extra = undeclared(reads, (s) => {
+        try {
+          (slot as unknown as (s: State) => unknown)(s);
+        } catch {
+          // the parts read before the throw are what is reported
+        }
+      }, loaded);
+      assert.fail(`${name} declares reads [${reads.join(", ")}] and has no probe in memo.test.ts; called with the fixture State alone it reads ${extra.join(", ") || "nothing"}${extra.length ? ", which its reads do not declare" : ""}`);
+    }
+    const extra = undeclared(reads, (s) => p.check(p.run(slot, s)), p.state);
     assert.deepEqual(extra, [], `${name} reads ${extra.join(", ")}, which its reads do not declare`);
   }
+});
+
+test("a selector the barrel exports with reads carries a registered slot's reads, so the walk above covers it", () => {
+  const exported = Object.entries(selectors).filter(([, v]) => typeof v === "function" && "reads" in v && v.reads !== undefined);
+  assert.ok(exported.length > 0, "loadsSummaryOf carries its slot's reads");
+  for (const [name, v] of exported) assert.ok(declaring.some((d) => d.reads === (v as { reads: unknown }).reads), `${name} declares reads no registered slot carries`);
 });
 
 test("the probe names a State part a selector reads but does not declare", () => {

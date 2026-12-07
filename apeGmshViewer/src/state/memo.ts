@@ -8,6 +8,12 @@ import type { State } from "./types.ts";
 /** Whether two keys are the same: the same length, and each element `===` (NaN never equals itself). */
 const sameKey = (a: readonly unknown[], b: readonly unknown[]): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
 
+/** A slot as the registry hands it out: its arguments are its own, so a caller outside its module casts. */
+type BuiltSlot = ((...args: never[]) => unknown) & { readonly reads?: readonly (keyof State)[]; reset(): void };
+
+/** Every slot `memoSelector` built, held weakly: the registry keeps no slot (or the value it holds) alive. */
+const built: WeakRef<BuiltSlot>[] = [];
+
 /**
  * `fn` memoised on the key `inputs` gives: a call whose key has the length of
  * the last one and `===` elements returns the last value; any other call
@@ -15,9 +21,8 @@ const sameKey = (a: readonly unknown[], b: readonly unknown[]): boolean => a.len
  *
  * `opts.name` names the selector (stack traces, profiles). `opts.reads`
  * declares every `State` part the selector reads, the parts its key is built
- * on: a selector the selectors barrel exports with `reads` (itself, or a
- * public wrapper carrying its slot's `reads`) is held to them by
- * test/state/memo.test.ts.
+ * on. Every slot is registered (`memoSelector.built()`), exported or not, and
+ * test/state/memo.test.ts holds each one that declares `reads` to them (#3307).
  */
 export function memoSelector<A extends readonly unknown[], K extends readonly unknown[], R>(
   inputs: (...args: A) => K,
@@ -33,11 +38,16 @@ export function memoSelector<A extends readonly unknown[], K extends readonly un
     return value;
   };
   if (opts) Object.defineProperty(selector, "name", { value: opts.name });
-  return Object.assign(selector, {
+  const memo = Object.assign(selector, {
     reads: opts?.reads,
     /** Forget the slot: the next call recomputes. */
     reset: () => {
       slot = null;
     },
   });
+  built.push(new WeakRef(memo as BuiltSlot));
+  return memo;
 }
+
+/** The slots `memoSelector` built that are still alive, in build order (a module's slots live as long as the module). */
+memoSelector.built = (): BuiltSlot[] => built.flatMap((r) => r.deref() ?? []);
