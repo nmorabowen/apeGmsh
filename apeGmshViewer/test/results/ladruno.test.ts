@@ -23,9 +23,10 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
 import { ResultsHost } from "../../src/main/results.ts";
+import { indexOfSorted } from "../../src/mesh/numeric.ts";
 import { firstListing, LadrunoError, openLadruno, type LadrunoFile } from "../../src/reader/ladruno.ts";
 import { uniqueNodeIds } from "../../src/reader/ladrunoChecks.ts";
-import { resolveLocalAxes, rowOf, sortedUniqueIds, stationLocalAxes } from "../../src/reader/ladrunoLocalAxes.ts";
+import { resolveLocalAxes, sortedUniqueIds, stationLocalAxes } from "../../src/reader/ladrunoLocalAxes.ts";
 import { readColumnsBySlab } from "../../src/reader/ladrunoNodal.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
 import { pairResults } from "../../src/state/results.ts";
@@ -1144,8 +1145,8 @@ test("#2348: readLineStations' id lookups and bucket precedence take 2^24 + 1 el
   const sorted = sortedUniqueIds(ids);
   assert.equal(sorted.length, n);
   assert.equal(sorted[0], 1);
-  assert.equal(rowOf(sorted, n), n - 1);
-  assert.equal(rowOf(sorted, n + 1), -1);
+  assert.equal(indexOfSorted(sorted, n), n - 1);
+  assert.equal(indexOfSorted(sorted, n + 1), -1);
   // Two buckets holding every element: the first takes them all, the second none.
   const [first, second] = firstListing([ids, ids]);
   assert.equal(first!.length, n);

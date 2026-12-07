@@ -8,6 +8,7 @@
 // once per tag table and kept beside it (a WeakMap on the array), so every
 // caller shares it.
 
+import { partitionPoint } from "../mesh/numeric.ts";
 import type { DeclTagRun } from "./types.ts";
 
 interface KindRuns {
@@ -58,14 +59,7 @@ export function runOfTag(tags: readonly DeclTagRun[], kind: string, tag: number)
   const k = indexOf(tags).byKind.get(kind);
   if (!k) return undefined;
   // The last run that starts at or before the tag.
-  let lo = 0, hi = k.runs.length - 1, i = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (k.runs[mid]!.first <= tag) {
-      i = mid;
-      lo = mid + 1;
-    } else hi = mid - 1;
-  }
+  let i = partitionPoint(k.runs.length, (j) => k.runs[j]!.first <= tag) - 1;
   let hit = -1;
   // Walk back only while some run at or before i still reaches the tag: one step in a well-formed table.
   for (; i >= 0 && k.reach[i]! > tag; i--) {
