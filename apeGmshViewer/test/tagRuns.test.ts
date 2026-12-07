@@ -99,8 +99,14 @@ interface Runs {
 const ints = (...v: number[]) => new BigInt64Array(v.map(BigInt));
 const floats = (...v: number[]) => new Float64Array(v);
 
-/** A model whose `/opensees` holds one element declaration, its tag run and one decl_params row. */
+/**
+ * A model whose `/opensees` holds one element declaration, one tag run per row
+ * of `tags` and one decl_params row per row of `sectionRef` (every row naming
+ * that declaration; the other two `*_ref` columns empty).
+ */
 function modelWith(name: string, tags: Runs, sectionRef: Runs): string {
+  const nT = tags.first.length, nP = sectionRef.first.length;
+  const rep = <T>(v: T, n: number): T[] => Array.from({ length: n }, () => v);
   const path = join(dir, name);
   const f = new h5wasm.File(path, "w");
   const meta = f.create_group("meta");
@@ -117,17 +123,17 @@ function modelWith(name: string, tags: Runs, sectionRef: Runs): string {
   d.create_dataset({ name: "synth", data: new Int8Array([0]) });
   d.create_group("rows");
   const t = d.create_group("tags");
-  t.create_dataset({ name: "kind", data: ["element"] });
+  t.create_dataset({ name: "kind", data: rep("element", nT) });
   t.create_dataset({ name: "first", data: tags.first });
   t.create_dataset({ name: "count", data: tags.count });
-  t.create_dataset({ name: "decl", data: ints(0) });
+  t.create_dataset({ name: "decl", data: ints(...rep(0, nT)) });
   const p = ops.create_group("decl_params");
-  p.create_dataset({ name: "decl", data: ints(0) });
-  p.create_dataset({ name: "type", data: ["Beam"] });
-  p.create_dataset({ name: "params", data: ["{}"] });
-  p.create_dataset({ name: "params_names", data: [""] });
+  p.create_dataset({ name: "decl", data: ints(...rep(0, nP)) });
+  p.create_dataset({ name: "type", data: rep("Beam", nP) });
+  p.create_dataset({ name: "params", data: rep("{}", nP) });
+  p.create_dataset({ name: "params_names", data: rep("", nP) });
   for (const col of ["transf_ref", "integration_ref", "section_ref"]) {
-    const run = col === "section_ref" ? sectionRef : { first: ints(0), count: ints(0) };
+    const run = col === "section_ref" ? sectionRef : { first: ints(...rep(0, nP)), count: ints(...rep(0, nP)) };
     const r = p.create_group(col);
     r.create_dataset({ name: "first", data: run.first });
     r.create_dataset({ name: "count", data: run.count });
@@ -159,6 +165,11 @@ const refusals: [string, Runs, Runs, string][] = [
   ["section_ref first = 0.5", good, { first: floats(0.5), count: ints(0) }, "/opensees/decl_params/section_ref/first[0] is 0.5, not an integer"],
   ["section_ref first = NaN", good, { first: floats(NaN), count: ints(0) }, "/opensees/decl_params/section_ref/first[0] is NaN, not an integer"],
   ["section_ref count = -1", good, { first: ints(1), count: ints(-1) }, "/opensees/decl_params/section_ref/count[0] is -1, not a non-negative integer"],
+  // Two rows, the bad cell in row 1 behind a good row 0: a check of the wrong row reads these files silently.
+  ["tags row 1 first = 1.5", { first: floats(1, 1.5), count: ints(2, 2) }, noRef, "/opensees/decls/tags/first[1] is 1.5, not an integer"],
+  ["tags row 1 count = -1", { first: ints(1, 5), count: ints(2, -1) }, noRef, "/opensees/decls/tags/count[1] is -1, not a non-negative integer"],
+  ["section_ref row 1 first = 0.5", good, { first: floats(0, 0.5), count: ints(1, 0) }, "/opensees/decl_params/section_ref/first[1] is 0.5, not an integer"],
+  ["section_ref row 1 count = -1", good, { first: ints(0, 1), count: ints(1, -1) }, "/opensees/decl_params/section_ref/count[1] is -1, not a non-negative integer"],
 ];
 for (const [label, tags, sectionRef, message] of refusals) {
   test(`#3319: ${label} is refused, naming the dataset and row`, () => {
