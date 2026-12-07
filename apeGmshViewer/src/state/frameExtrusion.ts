@@ -12,6 +12,7 @@ import { ELEMENT_SYNTAX, INTEGRATION_SYNTAX } from "../chain/signatures.ts";
 import type { ElementMeta, Param, SectionProfile } from "../model/types.ts";
 import { triangulateSectionProfile } from "../mesh/polygon.ts";
 import { equivalentRectProfile } from "../mesh/equivalentSection.ts";
+import { rectLoop } from "../mesh/numeric.ts";
 import { cellPath, opsRowPath } from "./decls.ts";
 import {
   beamLocalAxes,
@@ -125,15 +126,6 @@ function leadingNumCount(args: readonly Param[]): number {
   let n = 0;
   while (n < args.length && typeof args[n] === "number" && !Number.isNaN(args[n])) n++;
   return n;
-}
-
-function rectLoop(yMin: number, yMax: number, zMin: number, zMax: number): [number, number][] {
-  return [
-    [yMin, zMin],
-    [yMax, zMin],
-    [yMax, zMax],
-    [yMin, zMax],
-  ];
 }
 
 function circleLoop(r: number, nSeg = 24): [number, number][] {

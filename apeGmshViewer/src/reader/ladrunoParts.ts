@@ -46,21 +46,11 @@
 // Browser-safe: no Node import. The directory listing is the caller's (`list`).
 
 import { uniqueElementIds, type IdList } from "./ladrunoChecks.ts";
+import { concatIds as concat } from "../mesh/numeric.ts";
 import { parseVariantGroup, variantGroupsOf } from "./layerVariants.ts";
 import type { ElementIndexVerdict } from "./ladrunoElements.ts";
 import { LadrunoError, openLadruno, partFileOf, type LadrunoFile, type LadrunoIndex, type LadrunoLineage, type LadrunoLineStationSlab, type LadrunoLineStationStep, type LadrunoMode, type LineStationComponent } from "./ladruno.ts";
 import type { ElementIds, LayerGroupInfo, NodalInfo, ResultsH5, StageInfo } from "./results.ts";
-
-/** Arrays end to end. */
-function concat(parts: readonly Float64Array[]): Float64Array {
-  const out = new Float64Array(parts.reduce((a, x) => a + x.length, 0));
-  let o = 0;
-  for (const x of parts) {
-    out.set(x, o);
-    o += x.length;
-  }
-  return out;
-}
 
 /** The §7.1 values a stitch combines; UNSUPPORTED is in the table, and refused. */
 export const PARTITION_REDUCTIONS = ["NONE", "SUM", "UNSUPPORTED"] as const;

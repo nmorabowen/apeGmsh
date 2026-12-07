@@ -8,6 +8,7 @@
 
 import type { OpsObject, SectionProfile } from "../model/types.ts";
 import { equivalentRectProfile } from "./equivalentSection.ts";
+import { rectLoop, signedArea2D } from "./numeric.ts";
 
 /** Every number in a table's rows, flattened in row order (a bigint read as a number). */
 export function flattenNumericRows(rows: readonly (readonly unknown[])[]): number[] {
@@ -136,15 +137,6 @@ export function transformJntOffsetOf(
   return [];
 }
 
-function rectLoop(yMin: number, yMax: number, zMin: number, zMax: number): [number, number][] {
-  return [
-    [yMin, zMin],
-    [yMax, zMin],
-    [yMax, zMax],
-    [yMin, zMax],
-  ];
-}
-
 function circleLoop(
   yC: number,
   zC: number,
@@ -188,16 +180,6 @@ function circSectorLoop(
   }
   if (signedArea2D(pts) < 0) pts.reverse();
   return pts;
-}
-
-function signedArea2D(pts: readonly (readonly [number, number])[]): number {
-  let a2 = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const [y0, z0] = pts[i]!;
-    const [y1, z1] = pts[(i + 1) % pts.length]!;
-    a2 += y0 * z1 - y1 * z0;
-  }
-  return 0.5 * a2;
 }
 
 function simplifyLoop2D(pts: readonly [number, number][]): [number, number][] {
