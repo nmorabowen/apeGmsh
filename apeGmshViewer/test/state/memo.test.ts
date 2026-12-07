@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { withNodes } from "../../src/effects.ts";
 import { openModel } from "../../src/reader/node.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
@@ -18,7 +18,25 @@ import { activationNow, inactiveElements, loadsSummaryOf } from "../../src/state
 import { initialState, reduce, type State } from "../../src/state/store.ts";
 import { stagedState } from "../results/staged.ts";
 
-/** The slots the state modules built on import, exported or not: taken before any test below builds its own. */
+/** src/'s TypeScript files (relative, forward slashes) and their text. */
+const srcDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src");
+const srcText = new Map(
+  readdirSync(srcDir, { recursive: true, encoding: "utf8" })
+    .map((f) => f.replaceAll("\\", "/"))
+    .filter((f) => f.endsWith(".ts"))
+    .sort()
+    .map((f) => [f, readFileSync(join(srcDir, f), "utf8")] as const),
+);
+
+/**
+ * Every src file that names memo.ts in a module specifier (a static import under any binding, a
+ * re-export, a dynamic import), loaded here: each slot is built before the snapshot below however its
+ * call is spelled, so a call site the scan further down misses shows as one slot too many (#3307 review).
+ */
+const memoImporters = [...srcText].filter(([f, t]) => f !== "state/memo.ts" && /["'][^"'\n]*\/memo\.ts["']/.test(t)).map(([f]) => f);
+for (const f of memoImporters) await import(pathToFileURL(join(srcDir, f)).href);
+
+/** The slots the src modules built on import, exported or not: taken before any test below builds its own. */
 const fromSrc = memoSelector.built();
 
 /** A selector of `x` keyed on `inputs`, and how many times its `fn` ran. */
@@ -126,13 +144,14 @@ function undeclared(reads: readonly (keyof State)[], entry: (s: State) => unknow
   return [...read].filter((k) => !allowed.has(k)).sort();
 }
 
-/** Every `memoSelector(` call site under src/ outside memo.ts, as `<file>:<n>` (its n-th call in the file): the grep list the registry must match. */
-const srcDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src");
-const callSites = readdirSync(srcDir, { recursive: true, encoding: "utf8" })
-  .map((f) => f.replaceAll("\\", "/"))
-  .filter((f) => f.endsWith(".ts") && f !== "state/memo.ts")
-  .sort()
-  .flatMap((f) => (readFileSync(join(srcDir, f), "utf8").match(/\bmemoSelector\(/g) ?? []).map((_, i) => `${f}:${i + 1}`));
+/**
+ * Every `memoSelector(` call site under src/ outside memo.ts, as `<file>:<n>` (its n-th call in the file):
+ * the grep list the registry must match. A call this spelling misses (`memoSelector<...>(`, an alias) still
+ * built its slot above, so the count below fails closed.
+ */
+const callSites = [...srcText]
+  .filter(([f]) => f !== "state/memo.ts")
+  .flatMap(([f, t]) => (t.match(/\bmemoSelector\(/g) ?? []).map((_, i) => `${f}:${i + 1}`));
 
 /** A slot that declares reads: called with the probe's State, and what the result must show (so the probe reached the slot's computation). */
 type Probe = { state: State; run: (slot: (...args: never[]) => unknown, s: State) => unknown; check: (v: unknown) => void };
@@ -150,6 +169,9 @@ const PROBES: Record<string, Probe> = {
 const declaring = fromSrc.flatMap((slot) => (slot.reads !== undefined ? [{ name: slot.name, reads: slot.reads, slot }] : []));
 
 test("the registry holds one slot per memoSelector call site under src/, exported or not", () => {
+  // A module that re-exports memo.ts would let its importers build slots without naming memo.ts, so none is loaded above.
+  const reexporters = memoImporters.filter((f) => /\bexport\b[^;]*\bfrom\s*["'][^"'\n]*\/memo\.ts["']/.test(srcText.get(f)!));
+  assert.deepEqual(reexporters, [], "a src module re-exports memo.ts: its importers escape the load above");
   assert.ok(callSites.length > 0, "the scan finds the call sites");
   assert.equal(fromSrc.length, callSites.length, `the state modules this test imports built ${fromSrc.length} slots on import; src/ has ${callSites.length} call sites: ${callSites.join(", ")}`);
 });
@@ -176,10 +198,28 @@ test("every slot that declares reads, exported or not, reads only those parts of
   }
 });
 
-test("a selector the barrel exports with reads carries a registered slot's reads, so the walk above covers it", () => {
-  const exported = Object.entries(selectors).filter(([, v]) => typeof v === "function" && "reads" in v && v.reads !== undefined);
-  assert.ok(exported.length > 0, "loadsSummaryOf carries its slot's reads");
-  for (const [name, v] of exported) assert.ok(declaring.some((d) => d.reads === (v as { reads: unknown }).reads), `${name} declares reads no registered slot carries`);
+/** A state that exercises each selector the barrel exports with declared reads, called with the State alone, and what it must show. */
+const BARREL_PROBES: Record<string, { state: State; check: (v: unknown) => void }> = {
+  loadsSummaryOf: { state: loaded, check: (v) => assert.ok((v as ReturnType<typeof loadsSummaryOf>).hasLoads, "the fixture has loads") },
+};
+
+/** The selectors barrel's exports that declare their reads. */
+const exported = Object.entries(selectors).flatMap(([name, v]) =>
+  typeof v === "function" && "reads" in v && v.reads !== undefined ? [{ name, reads: v.reads as readonly (keyof State)[], entry: v as (s: State) => unknown }] : [],
+);
+
+test("every selector the barrel exports with reads, the public wrapper itself, reads only those parts of the State", () => {
+  assert.deepEqual(exported.map((d) => d.name).sort(), Object.keys(BARREL_PROBES).sort(), "each declaring export has a probe here, and each probe a declaring export");
+  for (const { name, reads, entry } of exported) {
+    for (const slot of fromSrc) slot.reset();
+    const p = BARREL_PROBES[name]!;
+    const extra = undeclared(reads, (s) => p.check(entry(s)), p.state);
+    assert.deepEqual(extra, [], `${name} reads ${extra.join(", ")}, which its reads do not declare`);
+  }
+});
+
+test("a selector the barrel exports with reads carries a registered slot's reads, so the registry walk covers its slot", () => {
+  for (const { name, reads } of exported) assert.ok(declaring.some((d) => d.reads === reads), `${name} declares reads no registered slot carries`);
 });
 
 test("the probe names a State part a selector reads but does not declare", () => {
