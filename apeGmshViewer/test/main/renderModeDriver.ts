@@ -25,7 +25,7 @@ const dir = opt("dir");
 if (!which || !dir) throw new Error("renderModeDriver needs --case= and --dir=");
 
 const stderr: string[] = [];
-process.stderr.write = ((s: string | Uint8Array) => void stderr.push(String(s))) as typeof process.stderr.write;
+process.stderr.write = ((s: string | Uint8Array) => (stderr.push(String(s)), true)) as typeof process.stderr.write;
 const exits: number[] = [];
 const setPaths: [string, string][] = [];
 let quits = 0;
