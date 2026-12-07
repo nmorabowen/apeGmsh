@@ -76,6 +76,7 @@ export interface SolidTable {
   xyz: Float64Array;
 }
 
+// Module scope is per window: app.ts builds one Viewport per renderer process (VR5-e2: one build per key change, test/contour/memoSlots.test.ts).
 let tableMemo: { key: readonly unknown[]; value: SolidTable | { none: string } } | null = null;
 
 /** The volumetric cells of the state's mesh (once per read), or why there are none. */
@@ -175,6 +176,7 @@ export function subsetOf(t: SolidTable, mask: Uint8Array | null): { solids: Soli
   return { solids, fem: Float64Array.from(fem), cornerNodes: Float64Array.from(corner), cornerCell: cornerCellOf(solids) };
 }
 
+// Module scope is per window: app.ts builds one Viewport per renderer process (VR5-e2: one build per key change, test/contour/memoSlots.test.ts).
 let subsetMemo: { key: readonly unknown[]; value: ReturnType<typeof subsetOf> } | null = null;
 
 /** The drawn cells of `t` (`shownCells`, `subsetOf`), once per table, hidden set and activation: a scrub reuses them every step. */
