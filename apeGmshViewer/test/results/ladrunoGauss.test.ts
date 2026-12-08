@@ -16,8 +16,7 @@
 //   each copy adds a bucket built from the original one's values under another result name).
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -29,6 +28,7 @@ import { baryToGmsh, gatherGauss } from "../../src/reader/ladrunoElements.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
 import { gaussFields } from "../../src/state/contour.ts";
 import { applyPlan, buildPlan, extrapolationVerdict, shapeOf, type CellOf } from "../../src/state/extrapolation.ts";
+import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
 const H5 = h5wasm as unknown as ResultsH5;
@@ -52,7 +52,7 @@ const NODE_XY = (n: number): [number, number] => [(n - 1) % 4, Math.floor((n - 1
 const CONN: Record<number, number[]> = { 1: [1, 2, 6, 5], 2: [2, 3, 7, 6], 3: [3, 4, 8, 7], 4: [5, 6, 10, 9], 5: [6, 7, 11, 10], 6: [7, 8, 12, 11] };
 
 function edited(from: string, edit: (f: h5wasm.File) => void): string {
-  const p = join(mkdtempSync(join(tmpdir(), "agv-ladruno-gauss-")), "edited.ladruno");
+  const p = join(tempDir("agv-ladruno-gauss-"), "edited.ladruno");
   copyFileSync(from, p);
   const f = new h5wasm.File(p, "a");
   try {

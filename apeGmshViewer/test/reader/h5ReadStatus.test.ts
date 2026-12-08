@@ -6,8 +6,7 @@
 // binding before the first open, so `checkedReads` wraps the faulty one.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -21,6 +20,7 @@ import { openResults, type ResultsFile, type ResultsH5 } from "../../src/reader/
 import { resultsFingerprint, type FpH5 } from "../../src/reader/rf1.ts";
 import { readUserFile, type UserH5 } from "../../src/reader/userFile.ts";
 import { readWorkspaceFile, type WorkspaceH5 } from "../../src/reader/workspace.ts";
+import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
 const here = (p: string): string => fileURLToPath(new URL(p, import.meta.url));
@@ -110,7 +110,7 @@ test("every way h5wasm reads a dataset goes through the check", () => {
 });
 
 test("a refused read of variable-length strings throws and leaves the module working", () => {
-  const dir = mkdtempSync(join(tmpdir(), "h5-read-status-"));
+  const dir = tempDir("h5-read-status-");
   const path = join(dir, "s.h5");
   const w = new h5wasm.File(path, "w");
   w.create_dataset({ name: "names", data: ["one", "two", "three"] });
@@ -131,7 +131,7 @@ test("a refused read of variable-length strings throws and leaves the module wor
 
 test("a really damaged chunk index is refused, never read as other numbers", () => {
   const src = fixture("ladruno_truss2d.ladruno");
-  const copy = join(mkdtempSync(join(tmpdir(), "h5-read-damage-")), "damaged.ladruno");
+  const copy = join(tempDir("h5-read-damage-"), "damaged.ladruno");
   const everyStep = (path: string): number[][] => {
     const rf = openLadruno(H5, path);
     try {

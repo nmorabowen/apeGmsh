@@ -16,8 +16,7 @@
 // that a click dispatches `requestSource` through `act` and nothing else.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -29,6 +28,7 @@ import { BlobStore } from "../../src/state/blobs.ts";
 import { loadModel } from "../../src/state/load.ts";
 import { initialState, reduce } from "../../src/state/reduce.ts";
 import type { Event, State } from "../../src/state/types.ts";
+import { tempDir } from "../tmpdir.ts";
 
 // ---- a minimal DOM: elements with attributes, children, text and click listeners ----
 
@@ -86,7 +86,7 @@ class FakeEl {
 
 await h5wasm.ready;
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "fixtures");
-const dir = mkdtempSync(join(tmpdir(), "agv-stages-"));
+const dir = tempDir("agv-stages-");
 const loadPath = async (p: string): Promise<State> =>
   reduce(initialState, { type: "fileLoaded", artifact: "model", load: loadModel(await openModel(p), new BlobStore()) });
 

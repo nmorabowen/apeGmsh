@@ -7,8 +7,7 @@
 //   buildLineDiagram3D, projectHoverNeedle, buildBeamChains)
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -36,6 +35,7 @@ import {
   screenExtrusionDirection,
 } from "../src/state/lineDiagram.ts";
 import type { Decl, DeclPath, LineStationComponent } from "../src/state/types.ts";
+import { tempDir } from "./tmpdir.ts";
 
 await h5wasm.ready;
 const H5 = h5wasm as unknown as ResultsH5;
@@ -549,7 +549,7 @@ test("buildBeamChains orders colinear, L-corner, and T-junction chains, reverses
 // -- 7. Element-ID join (ops_tag vs femId & fem_hash-only refusal) -------------
 
 test("joinLadrunoElements joins by emittedTags when model_hash matches, or femIds when element_index_space=='fem', and refuses fem_hash-only without 'fem'", () => {
-  const p = join(mkdtempSync(join(tmpdir(), "agv-join-")), "join.ladruno");
+  const p = join(tempDir("agv-join-"), "join.ladruno");
   const w = new h5wasm.File(p, "w");
   try {
     const info = w.create_group("INFO");

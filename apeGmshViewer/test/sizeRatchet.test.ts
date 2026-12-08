@@ -3,11 +3,11 @@
 // pinned count. Lines are counted as `wc -l` counts them.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { tempDir } from "./tmpdir.ts";
 
 const app = fileURLToPath(new URL("..", import.meta.url));
 
@@ -61,7 +61,7 @@ test("every pinned file still exists and still needs its pin", () => {
 });
 
 function plantedTree(files: Record<string, number>): string {
-  const root = mkdtempSync(join(tmpdir(), "agv-size-"));
+  const root = tempDir("agv-size-");
   for (const [rel, lines] of Object.entries(files)) {
     const p = join(root, rel);
     mkdirSync(dirname(p), { recursive: true });

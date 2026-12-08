@@ -9,12 +9,12 @@
 // reach, so say in the PR why the panel needs it.
 
 import assert from "node:assert/strict";
-import { appendFileSync, cpSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, cpSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { tempDir } from "../tmpdir.ts";
 
 const app = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -86,7 +86,7 @@ test("the selectors barrel exports exactly the pinned names (VR5-m, #3283)", () 
 });
 
 test("restoring a star export of selectors/internal.ts changes the export set, so the pin fails (VR5-m, #3283)", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-barrel-"));
+  const dir = tempDir("agv-barrel-");
   cpSync(join(app, "src"), join(dir, "src"), { recursive: true });
   cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
   // appendFileSync creates internal.ts on a tree that predates VR5-k (#3277).

@@ -3,8 +3,6 @@
 // read back from the app. Plus the reader's args_str merge on a real file.
 
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import * as h5wasm from "h5wasm/node";
@@ -15,6 +13,7 @@ import { cellPath } from "../src/state/decls.ts";
 import { loadModel } from "../src/state/load.ts";
 import { chainOf } from "../src/state/selectors.ts";
 import { initialState, reduce } from "../src/state/store.ts";
+import { tempDir } from "./tmpdir.ts";
 
 const DIRS: Record<OpsObject["family"], string> = {
   uniaxialMaterial: "/opensees/materials/uniaxial",
@@ -145,7 +144,7 @@ test("formatting: the args row and the params fields print each value verbatim, 
 
 test("reader: args_str fills the string slots of args; trailing NaN padding is dropped", async () => {
   await h5wasm.ready;
-  const path = join(mkdtempSync(join(tmpdir(), "agv-dec-")), "argsstr.h5");
+  const path = join(tempDir("agv-dec-"), "argsstr.h5");
   const f = new h5wasm.File(path, "w");
   const m = f.create_group("meta");
   m.create_attribute("neutral_schema_version", "2.33.0");
