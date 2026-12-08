@@ -1,4 +1,4 @@
-﻿// Dead-code scan over src/ (VR0-b). Four counts, each with its names:
+﻿// Dead-code scan over src/ (VR0-b, VR5-f3). Five counts, each with its names:
 //   unreachable   src files not reachable from the entry points of scripts/build.mjs
 //   zeroRef       exported declarations with no reference outside their declaration
 //   testOnly      exported declarations referenced from test/ but from no other src file
@@ -6,15 +6,16 @@
 //   testHook      the same, but marked by a leading `// test hook` comment line (optionally
 //                 `// test hook: <reason>`): a seam the tests need into production behaviour.
 //                 The marker changes nothing for a zero-reference export or one src uses.
-// Two more lists are report only: they are not in scripts/deadcode-baseline.json and not a
-// ratchet, so a new single-file export is not a CI failure (freezing them would be a policy
-// change for the maintainer):
 //   inFileOnly    exported declarations used inside their own file and nowhere else, in src or
-//                 test: the `export` keyword is all that makes them public
+//                 test: the `export` keyword is all that makes them public. Ratcheted from
+//                 VR5-f3 (owner ruling 2026-12-07): drop the `export`, or use it elsewhere.
+// One more list is report only: it is not in scripts/deadcode-baseline.json and not a ratchet,
+// so a new forwarded single-file export is not a CI failure:
 //   inFileOnlyForwarded
-//                 the same, but a barrel forwards the export by name (`export { x } from`, or
-//                 `import { x }; export { x }`), so removing `export` would break the barrel.
-//                 An `export *` names nothing, so it breaks nothing and does not count.
+//                 the same as inFileOnly, but a barrel forwards the export by name
+//                 (`export { x } from`, or `import { x }; export { x }`), so removing `export`
+//                 would break the barrel. An `export *` names nothing, so it breaks nothing and
+//                 does not count.
 // A re-export (a barrel's `export { x } from`, `export * from`, or `export { x }` of an import)
 // is not a reference: an export is used only where something imports it, directly or through
 // any chain of barrels.

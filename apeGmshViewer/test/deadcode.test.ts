@@ -1,5 +1,6 @@
 // The dead-code ratchet (VR0-b): scripts/deadcode.mjs counts unreachable files,
-// zero-reference exports, test-only exports and marked test hooks over src/, and scripts/deadcode-baseline.json
+// zero-reference exports, test-only exports, marked test hooks and single-file exports (inFileOnly,
+// ratcheted from VR5-f3; inFileOnlyForwarded stays report-only) over src/, and scripts/deadcode-baseline.json
 // pins the counts and the frozen name sets. Each count may fall, never rise, and no new name
 // may appear. Lowering the baseline is allowed in any later PR that removes dead code; raising
 // it is a maintainer gate (PROGRAM.md section 4).
@@ -12,7 +13,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const app = fileURLToPath(new URL("..", import.meta.url));
-const KINDS = ["unreachable", "zeroRef", "testOnly", "testHook"] as const;
+const KINDS = ["unreachable", "zeroRef", "testOnly", "testHook", "inFileOnly"] as const;
 type Kind = (typeof KINDS)[number];
 type Scan = Record<Kind, string[]>;
 
@@ -215,7 +216,7 @@ test("a re-export is not a use: the question passes through every barrel to its 
   }
 });
 
-test("an export used only in its own file is inFileOnly; a test or src use, or a named barrel forward, changes that (VR5-f)", () => {
+test("an export used only in its own file is inFileOnly; a test or src use, or a named barrel forward, changes that (VR5-f); a new one fails the ratchet (VR5-f3)", () => {
   const dir = mkdtempSync(join(app, ".deadcode-"));
   try {
     for (const d of ["src", "test", "scripts"]) cpSync(join(app, d), join(dir, d), { recursive: true });
@@ -247,13 +248,18 @@ test("an export used only in its own file is inFileOnly; a test or src use, or a
     );
     writeFileSync(join(p, "user.ts"), 'import { plantedImported } from "./leaf.ts";\nexport const plantedUser = plantedImported;\n');
     writeFileSync(join(dir, "test", "plantedUse.ts"), 'import { plantedTested } from "../src/planted/leaf.ts";\nexport const used = plantedTested;\n');
-    const cur = scan(dir) as Scan & { inFileOnly?: string[]; inFileOnlyForwarded?: string[] };
+    const cur = scan(dir) as Scan & { inFileOnlyForwarded?: string[] };
     const leaf = (list: string[] | undefined) => (list ?? []).filter((n) => n.startsWith("src/planted/leaf.ts:")).map((n) => n.slice("src/planted/leaf.ts:".length));
     assert.deepEqual(leaf(cur.inFileOnly), ["plantedSolo", "plantedStarred"], "inFileOnly");
     assert.deepEqual(leaf(cur.inFileOnlyForwarded), ["plantedForwarded", "plantedLocalForward"], "inFileOnlyForwarded");
     // plantedTested is also used in its own file and by a test: public for the test, so in no list
     assert.ok(!leaf(cur.inFileOnly).includes("plantedTested") && !leaf(cur.inFileOnlyForwarded).includes("plantedTested"), "a test use is not inFileOnly");
-    assert.deepEqual(violations(cur).filter((s) => s.includes("inFileOnly")), [], "inFileOnly is a report, not a ratchet");
+    const v = violations(cur).filter((s) => s.startsWith("inFileOnly: ") && s.includes("src/planted/leaf.ts:"));
+    assert.deepEqual(
+      v,
+      ["inFileOnly: new src/planted/leaf.ts:plantedSolo", "inFileOnly: new src/planted/leaf.ts:plantedStarred"],
+      "inFileOnly is a ratchet; inFileOnlyForwarded is not",
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
