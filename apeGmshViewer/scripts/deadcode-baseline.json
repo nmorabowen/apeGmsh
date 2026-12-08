@@ -5,7 +5,7 @@
     "zeroRef": 0,
     "testOnly": 7,
     "testHook": 7,
-    "inFileOnly": 458
+    "inFileOnly": 457
   },
   "names": {
     "unreachable": [
@@ -342,7 +342,6 @@
       "src/schema/units.ts:UnitSystemSpec",
       "src/schema/units.ts:unitSymbolFor",
       "src/state/activation.ts:StageMatch",
-      "src/state/blobs.ts:Blob",
       "src/state/clip.ts:ClipEvent",
       "src/state/clip.ts:cutOf",
       "src/state/contour.ts:ElementJoin",
