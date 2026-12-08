@@ -45,6 +45,33 @@ export { blobRefsOf, modelExtras, parseRefusal, provenanceStatus, withNodes, typ
 /** Two animation frames: what was pushed before the call is on screen after it (the particle harness). */
 const painted = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
 
+/**
+ * VR5-j4 (#3329): a thrown value as a reason, its name and message. Never
+ * itself a throw: a value with no `toString` (`Object.create(null)`) or a
+ * throwing getter falls back to the name, then to "unknown error".
+ */
+function thrownText(err: unknown): string {
+  try {
+    return err instanceof Error ? `${err.name}: ${err.message}` : `thrown ${String(err)}`;
+  } catch {
+    try {
+      if (err instanceof Error && typeof err.name === "string") return err.name;
+    } catch {
+      // falls through to the last resort
+    }
+    return "unknown error";
+  }
+}
+
+/** VR5-j4: log a throw an effect caught (its stack, when it has one); the log itself never throws. */
+function logThrown(where: string, err: unknown): void {
+  try {
+    console.error(`apeGmshViewer: ${where}:`, err);
+  } catch {
+    console.error(`apeGmshViewer: ${where}: ${thrownText(err)}`);
+  }
+}
+
 // VR3-d: the `.user.h5` effects live in effects/user.ts; these names stay importable from here.
 export { checkCombinationDraft, saveCombinationEdit, userCombinationColumn, userResultColumn, type CombinationColumnRead, type UserTarget } from "./effects/user.ts";
 
@@ -551,35 +578,44 @@ export class Effects {
       // V4c2a: an element field is measured on the step fetched with its component (a fetch without it is replaced).
       const fetched = v.state === "ready" || data.element === v.component.key;
       if (fetched && !v.stepMeasured && !(this.rangeFor && this.rangeFor.key === v.keys.step && this.rangeFor.data === data)) {
+        // Set before measuring: a measure that throws is not tried again for this step (VR5-j4: it is logged, never rethrown).
         this.rangeFor = { key: v.keys.step, data };
-        let r: { min: number; max: number } | null;
-        if (v.state === "element" && isNodeTopology(v.topology)) {
-          // V4c2b: a node-located topology is measured on the values it draws (extrapolation overshoots the Gauss points).
-          const plan = planFor({ ...v, topology: v.topology }, s, this.blobs);
-          r = planRange(
-            applyPlan(
-              plan,
+        let r: { min: number; max: number } | null = null;
+        let measured = true;
+        try {
+          if (v.state === "element" && isNodeTopology(v.topology)) {
+            // V4c2b: a node-located topology is measured on the values it draws (extrapolation overshoots the Gauss points).
+            const plan = planFor({ ...v, topology: v.topology }, s, this.blobs);
+            r = planRange(
+              applyPlan(
+                plan,
+                v.groups.map((g) => {
+                  const vals = data.gauss[g.id];
+                  if (!(vals instanceof Float64Array)) throw new Error(`element contour: the step data has no ${v.component.key} for group ${g.id}`);
+                  return vals;
+                }),
+              ),
+            );
+          } else if (v.state === "element") {
+            r = finiteRangeOf(
               v.groups.map((g) => {
                 const vals = data.gauss[g.id];
                 if (!(vals instanceof Float64Array)) throw new Error(`element contour: the step data has no ${v.component.key} for group ${g.id}`);
-                return vals;
+                return gaussCellValues(vals, g.nElements, g.nGauss);
               }),
-            ),
-          );
-        } else if (v.state === "element") {
-          r = finiteRangeOf(
-            v.groups.map((g) => {
-              const vals = data.gauss[g.id];
-              if (!(vals instanceof Float64Array)) throw new Error(`element contour: the step data has no ${v.component.key} for group ${g.id}`);
-              return gaussCellValues(vals, g.nElements, g.nGauss);
-            }),
-          );
-        } else {
-          const rows = v.component.datasets.map((d) => data.nodal[d]);
-          r = rows.every((x): x is Float64Array => x instanceof Float64Array) ? finiteRange(rows, v.component.magnitude) : null;
+            );
+          } else {
+            const rows = v.component.datasets.map((d) => data.nodal[d]);
+            r = rows.every((x): x is Float64Array => x instanceof Float64Array) ? finiteRange(rows, v.component.magnitude) : null;
+          }
+        } catch (err) {
+          logThrown("the contour's step range threw", err);
+          measured = false;
         }
-        const key = v.keys.step;
-        queueMicrotask(() => this.store.dispatch({ type: "contourStepRange", key, min: r?.min ?? null, max: r?.max ?? null }));
+        if (measured) {
+          const key = v.keys.step;
+          queueMicrotask(() => this.store.dispatch({ type: "contourStepRange", key, min: r?.min ?? null, max: r?.max ?? null }));
+        }
       }
     }
     const want = s.contour.range === "history" ? v.keys.scan : null;
@@ -595,12 +631,37 @@ export class Effects {
       );
       return;
     }
-    // V4c2b: a node-located topology's history scan carries the plan, so main measures the values drawn.
-    const plan = v.state === "element" && isNodeTopology(v.topology) ? planFor({ ...v, topology: v.topology }, s, this.blobs) : undefined;
-    // VA6d: main's scan reads stored components only, so a derived scalar's history is scanned here, step by step.
-    const derived = v.state === "element" ? derivedReadOf(v.component, s.results!.stages[(s.phase.at as { stage: number }).stage]!, s, this.blobs) : null;
-    if (v.state === "element" && derived !== null) this.startDerivedScan(s, want, derived, v.groups, plan);
-    else this.startScan(s, want, v.component.datasets, v.component.magnitude, v.state === "element", plan);
+    try {
+      // V4c2b: a node-located topology's history scan carries the plan, so main measures the values drawn.
+      const plan = v.state === "element" && isNodeTopology(v.topology) ? planFor({ ...v, topology: v.topology }, s, this.blobs) : undefined;
+      // VA6d: main's scan reads stored components only, so a derived scalar's history is scanned here, step by step.
+      const derived = v.state === "element" ? derivedReadOf(v.component, s.results!.stages[(s.phase.at as { stage: number }).stage]!, s, this.blobs) : null;
+      if (v.state === "element" && derived !== null) this.startDerivedScan(s, want, derived, v.groups, plan);
+      else this.startScan(s, want, v.component.datasets, v.component.magnitude, v.state === "element", plan);
+    } catch (err) {
+      // VR5-j4 (#3329): a scan that cannot start fails, once for its key, as a scan that fails does; never rethrown.
+      logThrown("the contour's history scan could not start", err);
+      this.failScanStart(s, want, err);
+    }
+  }
+
+  /**
+   * VR5-j4: report a history scan that threw before it started as failed. Its
+   * key is the running scan's until the failure lands, so no event in between
+   * tries it again; the landed failure then holds it (a failed scan is not run
+   * again for its key).
+   */
+  private failScanStart(s: State, key: string, err: unknown): void {
+    const st = s.results!.stages[(s.phase.at as { stage: number }).stage]!;
+    const id = ++this.scanSeq;
+    this.scanRun = { id, key };
+    const total = st.time.length;
+    const error = `the history scan could not start (${thrownText(err)})`;
+    queueMicrotask(() => {
+      if (this.scanRun?.id !== id) return;
+      this.scanRun = null;
+      this.store.dispatch({ type: "contourScan", scan: { key, status: "failed", done: 0, total, min: null, max: null, error } });
+    });
   }
 
   /**
@@ -611,32 +672,73 @@ export class Effects {
   private readonly joinsInFlight = new Set<string>();
 
   /**
+   * VR5-j4 (#3329): the last key whose join threw, the throws in a row for it,
+   * and, from the second, the refusal that stands for it until the key changes.
+   * Any other key's attempt replaces it; a join of this key that returns clears it.
+   */
+  private joinThrew: { key: string; refused: ElementJoinVerdict | null } | null = null;
+
+  /**
    * V4c2a: join the picked element field's rows to the model's cells, by FEM
    * id (state/contour.ts `joinElements`), and report the verdict. The rows
    * exist only for a verified file (main sends them for no other), so an
    * unverified file is never joined.
+   *
+   * VR5-j4 (#3329, card amendment): a throw while joining never leaves the
+   * store listener, so the listeners after this one (the Viewport) still run.
+   * A first throw for a key queues nothing and holds nothing, so the next event
+   * tries again (a transient fault recovers). A second throw in a row for the
+   * same key fails closed: one refused verdict whose reason names the error,
+   * and the key is not tried again until it changes (picking the field again
+   * shows the same refusal without a retry).
    */
   private syncJoin(s: State): void {
     const key = elementJoinKey(s);
     if (key === null || s.contour.join?.key === key || this.joinsInFlight.has(key)) return;
+    const standing = this.joinThrew?.key === key ? this.joinThrew.refused : null;
+    if (standing) {
+      this.queueJoinVerdict(standing);
+      return;
+    }
     const at = s.phase.at as { kind: "results"; stage: number };
     const st = s.results!.stages[at.stage]!;
     const f = gaussFields(st.gauss).find((x) => x.name === s.contour.field);
     if (!f) return;
-    const groups: { id: string; eids: Float64Array; nElements: number; nGauss: number; naturalCoords: number[][] | null }[] = [];
-    for (const gid of f.groups) {
-      const g = st.gauss.find((x) => x.id === gid);
-      const ref = g?.elementIds;
-      if (!g || !ref) return;
-      const ids = this.blobs.get(ref);
-      if (!(ids instanceof Float64Array)) throw new TypeError(`element contour: ${ref.id} is not f64`);
-      groups.push({ id: gid, eids: ids, nElements: g.nElements, nGauss: g.nGauss, naturalCoords: g.naturalCoords });
+    let verdict: ElementJoinVerdict;
+    try {
+      const groups: { id: string; eids: Float64Array; nElements: number; nGauss: number; naturalCoords: number[][] | null }[] = [];
+      for (const gid of f.groups) {
+        const g = st.gauss.find((x) => x.id === gid);
+        const ref = g?.elementIds;
+        if (!g || !ref) return;
+        const ids = this.blobs.get(ref);
+        if (!(ids instanceof Float64Array)) throw new TypeError(`element contour: ${ref.id} is not f64`);
+        groups.push({ id: gid, eids: ids, nElements: g.nElements, nGauss: g.nGauss, naturalCoords: g.naturalCoords });
+      }
+      const j = joinElements(s.decls, groups);
+      // V4c2b: whether the joined rows can be carried to the nodes (their element types and natural coordinates).
+      verdict = j.ok
+        ? { key, ok: true, rows: j.rows, extrapolation: extrapolationVerdict(groups, cellLookup(s.decls, s.blocks, this.blobs)) }
+        : { key, ok: false, code: j.code, reason: j.reason };
+    } catch (err) {
+      logThrown("the element contour's join to the mesh threw", err);
+      if (this.joinThrew?.key !== key) {
+        // The first throw for this key: nothing queued, nothing held; the next event tries again.
+        this.joinThrew = { key, refused: null };
+        return;
+      }
+      // The second in a row. "unknown-id": the rows' elements could not be identified in the model, which is what a failed join means.
+      verdict = { key, ok: false, code: "unknown-id", reason: `the join to the mesh failed twice (${thrownText(err)}): the rows cannot be joined to the mesh` };
+      this.joinThrew = { key, refused: verdict };
     }
-    const j = joinElements(s.decls, groups);
-    // V4c2b: whether the joined rows can be carried to the nodes (their element types and natural coordinates).
-    const verdict: ElementJoinVerdict = j.ok
-      ? { key, ok: true, rows: j.rows, extrapolation: extrapolationVerdict(groups, cellLookup(s.decls, s.blocks, this.blobs)) }
-      : { key, ok: false, code: j.code, reason: j.reason };
+    // A join that returned (joined or refused by `joinElements`) ends the run of throws.
+    if (this.joinThrew?.refused !== verdict) this.joinThrew = null;
+    this.queueJoinVerdict(verdict);
+  }
+
+  /** Queue a join verdict to land after this dispatch; its key is in flight until then. */
+  private queueJoinVerdict(verdict: ElementJoinVerdict): void {
+    const key = verdict.key;
     // Landed or dropped (the reducer keeps it only for the key shown), it is no longer in flight.
     this.joinsInFlight.add(key);
     queueMicrotask(() => {
