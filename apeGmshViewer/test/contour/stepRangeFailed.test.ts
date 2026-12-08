@@ -32,7 +32,7 @@ import { shownView } from "../../src/spec/snapshot.ts";
 import { validateSpec } from "../../src/spec/spec.ts";
 import { viewVerdict } from "../../src/spec/verdict.ts";
 import { contourKeysOf } from "../../src/state/contour.ts";
-import { contourView, cutFaceNote, NO_NODE_TABLE } from "../../src/state/selectors.ts";
+import { ALL_SOLIDS_HIDDEN, contourView, cutFaceNote, NO_NODE_TABLE } from "../../src/state/selectors.ts";
 import type { BlobRef, State } from "../../src/state/types.ts";
 import { harness, tick, until } from "./harness.ts";
 
@@ -197,6 +197,11 @@ test("VR5-j8: a step range that throws is a failure for its key: the legend says
     assert.equal(cutFaceNote(s), NO_CAP, "the planes panel says why there is no cap");
     assert.equal(cutFaceNote({ ...s, visibility: { ...s.visibility, colourBy: "group" } }), null, "not while coloured by group");
     assert.equal(cutFaceNote({ ...s, mesh: { ...s.mesh!, nodes: undefined } }), NO_NODE_TABLE, "the mesh's own reason first");
+    // Every solid hidden: the failure is said before ALL_SOLIDS_HIDDEN, as `capInputs` says it (#3341 re-review note 4).
+    const hidden: State = { ...s, visibility: { ...s.visibility, hidden: Object.keys(s.decls) } };
+    assert.equal(cutFaceNote({ ...hidden, visibility: { ...hidden.visibility, colourBy: "group" } }), ALL_SOLIDS_HIDDEN, "precondition: every solid is hidden");
+    assert.equal(cutFaceNote(hidden), NO_CAP, "the failure first, before every solid hidden");
+    assert.deepEqual(capInputs(hidden, h.blobs, h.effects.currentStep()), { none: NO_CAP }, "the caps say the same first");
     // The render mode's waiter: refused at once with the reason (before, the 30 s timeout with no reason).
     const w = await waited(h, false);
     assert.deepEqual(w, { result: REASON, ms: 0 });
@@ -228,6 +233,10 @@ test("VR5-j8: another step, another field, or a re-read measures again and clear
     return contourKeysOf(h.store.get())!.step;
   };
   try {
+    // Another test can leave a node plan in that one slot under this join key (#3341 re-review note 1): measure the
+    // other node topology first, as `failNode` does, so the first failure builds the node plan again, and throws.
+    h.store.dispatch({ type: "setContourGauss", mode: "node_discrete" });
+    await until(() => measured(h) !== null && contourKeysOf(h.store.get())!.step.includes("@node_discrete|"), "node_discrete measured");
     // Another step.
     const k0 = await failAt("node");
     h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 1 } });
@@ -316,6 +325,47 @@ test("VR5-j8 (#3341 review 1): the caps slice again when the same step key later
   }
 });
 
+test("VR5-j8 (#3341 re-review note 3): a nodal (ready) step that fails drops its cap and says why, and its recovery slices again", async (t) => {
+  t.mock.method(console, "error", () => undefined);
+  const h = harness();
+  if (!(await h.effects.open(SOLID))) throw new Error(`model ${SOLID} did not load`);
+  if (!(await h.effects.openResults(SOLID_RESULTS))) throw new Error(`results ${SOLID_RESULTS} did not load`);
+  h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
+  h.store.dispatch({ type: "setColourBy", by: "contour" });
+  h.store.dispatch({ type: "setContourRange", range: "step" });
+  h.store.dispatch({ type: "setContourField", field: "displacement", component: "displacement_x", source: "nodal" });
+  const ready = () => {
+    const v = contourView(h.store.get());
+    return v.state === "ready" ? v : null;
+  };
+  await until(() => ready()?.stepMeasured === true && h.effects.currentStep()?.step === 0, "displacement_x measured");
+  h.store.dispatch({ type: "addClipPlane", normal: [1, 0, 0] });
+  const caps = new CapLayer();
+  const sync = () => caps.sync(h.store.get(), h.blobs, h.effects.currentStep(), false);
+  const off = h.store.subscribe(sync);
+  try {
+    sync();
+    assert.equal(caps.count, 1, "precondition: the measured nodal step has its cap");
+    assert.equal(caps.note, null);
+    // No real fault reaches a nodal measure, so the failure is dispatched as the effects land one, on the measured key.
+    const key = contourKeysOf(h.store.get())!.step;
+    h.store.dispatch({ type: "contourStepRange", key, min: null, max: null, error: "RangeError: plan ids evicted" });
+    await settle();
+    assert.equal(ready()?.stepFailed, "RangeError: plan ids evicted", "the ready view carries the failure");
+    assert.equal(caps.count, 0, "the failed nodal step has no cap (its slice key names the failure)");
+    assert.equal(caps.note, NO_CAP, "the caps say why");
+    assert.equal(cutFaceNote(h.store.get()), NO_CAP, "and so does the planes panel");
+    // The same key measured again: sliced again, the note cleared.
+    h.store.dispatch({ type: "contourStepRange", key, min: 0, max: 1 });
+    await settle();
+    assert.equal(caps.count, 1, "the same key measured: the cap is back");
+    assert.equal(caps.note, null);
+  } finally {
+    off();
+    h.effects.dispose();
+  }
+});
+
 /** Enough of the DOM for mountLegend (as test/legend/rangeButtons.test.ts's). */
 class FakeEl {
   tagName: string;
@@ -396,6 +446,8 @@ test("VR5-j8 (#3341 review 3): the Contour card's heading, which a collapsed car
     // Measured again (another step): the heading names the card only.
     fault.armed = false;
     h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 1 } });
+    // Synchronously, before step 2 is measured: loading, not failed (the heading states the failed state only).
+    assert.equal(heading(), "Contourstep 2 loading", "a step not yet measured is loading in the heading, not failed");
     await until(() => measured(h) !== null && h.effects.currentStep()?.step === 1, "step 2 measured");
     assert.equal(heading(), "Contour", "the failure leaves the heading with its key");
   } finally {
