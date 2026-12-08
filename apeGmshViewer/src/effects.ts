@@ -679,6 +679,16 @@ export class Effects {
   private joinThrew: { key: string; refused: ElementJoinVerdict | null } | null = null;
 
   /**
+   * VR5-j5 (#3330): the last verdict made, with the `decls` and `blocks` it was
+   * made from. The key does not hold those two, and `joinElements` and
+   * `cellLookup` read them, so the verdict is reused only for its key and both
+   * objects identical; any other verdict made replaces it. One entry: element
+   * F -> nodal -> F lands it again instead of joining again (about 0.75 s per
+   * 1M elements).
+   */
+  private lastJoin: { verdict: ElementJoinVerdict; decls: State["decls"]; blocks: State["blocks"] } | null = null;
+
+  /**
    * V4c2a: join the picked element field's rows to the model's cells, by FEM
    * id (state/contour.ts `joinElements`), and report the verdict. The rows
    * exist only for a verified file (main sends them for no other), so an
@@ -698,6 +708,11 @@ export class Effects {
     const standing = this.joinThrew?.key === key ? this.joinThrew.refused : null;
     if (standing) {
       this.queueJoinVerdict(standing);
+      return;
+    }
+    const last = this.lastJoin;
+    if (last && last.verdict.key === key && last.decls === s.decls && last.blocks === s.blocks) {
+      this.queueJoinVerdict(last.verdict);
       return;
     }
     const at = s.phase.at as { kind: "results"; stage: number };
@@ -720,6 +735,8 @@ export class Effects {
       verdict = j.ok
         ? { key, ok: true, rows: j.rows, extrapolation: extrapolationVerdict(groups, cellLookup(s.decls, s.blocks, this.blobs)) }
         : { key, ok: false, code: j.code, reason: j.reason };
+      // Only a verdict the join returned is kept; a refusal after two throws is `joinThrew`'s.
+      this.lastJoin = { verdict, decls: s.decls, blocks: s.blocks };
     } catch (err) {
       logThrown("the element contour's join to the mesh threw", err);
       if (this.joinThrew?.key !== key) {
