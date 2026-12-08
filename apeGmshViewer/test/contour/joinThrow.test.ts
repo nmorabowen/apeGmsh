@@ -22,14 +22,14 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { contourView, elementJoinKey } from "../../src/state/selectors.ts";
 import type { Blob } from "../../src/state/blobs.ts";
-import type { BlobRef, State } from "../../src/state/types.ts";
-import { opened, tick, until } from "./harness.ts";
+import type { BlobRef, ModelLoad, State } from "../../src/state/types.ts";
+import { harness, tick, until } from "./harness.ts";
 
 const fx = (name: string) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
 const SOLID = fx("elem_solid.h5");
 const SOLID_RESULTS = fx("elem_solid.results.h5");
 
-type H = Awaited<ReturnType<typeof opened>>;
+type H = ReturnType<typeof harness>;
 
 /** The element-id blob ids of the stage's Gauss groups. */
 function idBlobs(s: State): Set<string> {
@@ -47,9 +47,22 @@ function idBlobs(s: State): Set<string> {
  * Every dispatch (the test's and the Effects' own) goes through a wrapper that
  * counts the ones that changed the state, and records a throw out of the store
  * instead of letting it escape: main's behaviour is measured, not crashed on.
+ *
+ * `load` is the model load the effects dispatched, kept so a test can land the
+ * same model again with other `decls` (VR5-j5, #3330).
  */
 async function solid(fault: (ref: BlobRef, real: (r: BlobRef) => Blob) => Blob) {
-  const h = await opened(SOLID, SOLID_RESULTS);
+  const h = harness();
+  let load: ModelLoad | null = null;
+  const loading = h.store.dispatch.bind(h.store);
+  h.store.dispatch = (e) => {
+    if (e.type === "fileLoaded" && e.artifact === "model") load = e.load as ModelLoad;
+    if (e.type === "setLoaded" && e.model) load = e.model;
+    loading(e);
+  };
+  if (!(await h.effects.open(SOLID))) throw new Error(`model ${SOLID} did not load`);
+  if (!(await h.effects.openResults(SOLID_RESULTS))) throw new Error(`results ${SOLID_RESULTS} did not load`);
+  assert.ok(load, "the model's load was dispatched");
   const real = h.blobs.get.bind(h.blobs);
   h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
   const ids = idBlobs(h.store.get());
@@ -75,7 +88,7 @@ async function solid(fault: (ref: BlobRef, real: (r: BlobRef) => Blob) => Blob) 
     if (next.contour.join !== null && next.contour.join !== prev.contour.join) n.verdicts++;
   });
   h.store.dispatch({ type: "setColourBy", by: "contour" });
-  return { h, n };
+  return { h, n, load: load as unknown as ModelLoad };
 }
 
 const settle = async () => {
@@ -221,7 +234,7 @@ test("VR5-j4: a join that succeeds resets the count: throw, join, throw refuses 
   t.mock.method(console, "error", () => undefined);
   // Armed, the next read of an id blob throws once and disarms.
   let armed = false;
-  const { h, n } = await solid((ref, real) => {
+  const { h, n, load } = await solid((ref, real) => {
     if (armed) {
       armed = false;
       throw new RangeError("one read fault");
@@ -239,8 +252,13 @@ test("VR5-j4: a join that succeeds resets the count: throw, join, throw refuses 
     const key = elementJoinKey(h.store.get());
     h.store.dispatch({ type: "setContourGauss", mode: "cell_averaged" });
     await until(() => h.store.get().contour.join?.ok === true, "F joined after the first throw");
-    // The same key, joined again after leaving the field: one throw, which must count as the first.
+    // The same key, joined again: one throw, which must count as the first. VR5-j5 (#3330) keeps
+    // the verdict, so F -> nodal -> F alone would land it without joining; the model landed again
+    // with new `decls` (same mesh, so the same key) is what makes the join run again.
     pickNodal(h);
+    const decls = h.store.get().decls;
+    h.store.dispatch({ type: "fileLoaded", artifact: "model", load: { ...load, decls: { ...load.decls } } });
+    assert.notEqual(h.store.get().decls, decls, "the model's decls are a new object");
     armed = true;
     pickF(h);
     assert.equal(armed, false, "the re-pick's join threw");
