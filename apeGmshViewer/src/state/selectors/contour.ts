@@ -136,7 +136,7 @@ function elementView(s: State, st: ResultsStage, label: string): ContourView {
     if (why !== null) return { state: "refused", code: "unsupported", reason: `element field ${c.field}: ${topology} is unsupported: ${why}` };
   }
   const keys = contourKeysOf(s)!;
-  const measured = c.stepRange !== null && c.stepRange.key === keys.step;
+  const { measured, failed } = stepRangeOf(c, keys.step);
   return {
     state: "element",
     field: c.field,
@@ -152,8 +152,15 @@ function elementView(s: State, st: ResultsStage, label: string): ContourView {
     clim: climOf(c, measured ? c.stepRange : null, c.scan, keys.scan),
     cmap: c.cmap,
     stepMeasured: measured,
+    stepFailed: failed,
     reads: c.reads,
   };
+}
+
+/** VR5-j8: whether the stored step range is the step shown's, measured or failed (with why). */
+function stepRangeOf(c: State["contour"], key: string): { measured: boolean; failed: string | null } {
+  const r = c.stepRange?.key === key ? c.stepRange : null;
+  return { measured: r !== null && r.error === null, failed: r?.error ?? null };
 }
 
 /** What the contour colours, or why it cannot (V4c1; V4c2a adds element fields). */
@@ -187,7 +194,7 @@ function contourViewOf(s: State): ContourView {
   if (!st.nodeIds) return { state: "unavailable", reason: `the node ids of stage ${label} are not loaded` };
   if (!s.mesh) return { state: "unavailable", reason: "no mesh is loaded" };
   const keys = contourKeysOf(s)!;
-  const measured = c.stepRange !== null && c.stepRange.key === keys.step;
+  const { measured, failed } = stepRangeOf(c, keys.step);
   const clim = climOf(c, measured ? c.stepRange : null, c.scan, keys.scan);
   return {
     state: "ready",
@@ -199,6 +206,7 @@ function contourViewOf(s: State): ContourView {
     cmap: c.cmap,
     nodeIds: st.nodeIds,
     stepMeasured: measured,
+    stepFailed: failed,
     reads: c.reads,
   };
 }
@@ -296,5 +304,10 @@ export function cutFaceNote(s: State): string | null {
   if (!s.mesh) return null;
   if (s.mesh.counts.solidCells === 0) return NO_SOLID_CELLS;
   if (!s.mesh.nodes) return NO_NODE_TABLE;
+  // VR5-j8: a contour step whose range could not be measured gets no cap (renderer/caps.ts `capInputs`, the same sentence).
+  if (s.visibility.colourBy === "contour") {
+    const v = contourView(s);
+    if ((v.state === "ready" || v.state === "element") && v.stepFailed !== null) return `No cap: the contour's step range could not be measured: ${v.stepFailed}`;
+  }
   return allSolidsHidden(s) ? ALL_SOLIDS_HIDDEN : null;
 }

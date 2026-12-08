@@ -578,10 +578,11 @@ export class Effects {
       // V4c2a: an element field is measured on the step fetched with its component (a fetch without it is replaced).
       const fetched = v.state === "ready" || data.element === v.component.key;
       if (fetched && !v.stepMeasured && !(this.rangeFor && this.rangeFor.key === v.keys.step && this.rangeFor.data === data)) {
-        // Set before measuring: a measure that throws is not tried again for this step (VR5-j4: it is logged, never rethrown).
+        // Set before measuring: a measure that throws is not tried again for this step (VR5-j4: it is logged, never
+        // rethrown; VR5-j8: it lands as the step range's failure for its key, so nothing waits on "loading").
         this.rangeFor = { key: v.keys.step, data };
         let r: { min: number; max: number } | null = null;
-        let measured = true;
+        let error: string | null = null;
         try {
           if (v.state === "element" && isNodeTopology(v.topology)) {
             // V4c2b: a node-located topology is measured on the values it draws (extrapolation overshoots the Gauss points).
@@ -610,12 +611,10 @@ export class Effects {
           }
         } catch (err) {
           logThrown("the contour's step range threw", err);
-          measured = false;
+          error = thrownText(err);
         }
-        if (measured) {
-          const key = v.keys.step;
-          queueMicrotask(() => this.store.dispatch({ type: "contourStepRange", key, min: r?.min ?? null, max: r?.max ?? null }));
-        }
+        const key = v.keys.step;
+        queueMicrotask(() => this.store.dispatch({ type: "contourStepRange", key, min: r?.min ?? null, max: r?.max ?? null, error }));
       }
     }
     const want = s.contour.range === "history" ? v.keys.scan : null;

@@ -204,12 +204,13 @@ export function capKeys(s: State): { cuts: string; slice: string; colour: string
       values = "fill";
       colour = "fill";
       break;
+    // VR5-j8: a failed step range is a slice key of its own, so the same key measured later is sliced again.
     case "ready":
-      values = `read ${v.reads}|${v.keys.step}`;
+      values = `read ${v.reads}|${v.keys.step}${v.stepFailed === null ? "" : `|failed ${v.stepFailed}`}`;
       colour = `${v.clim.min}|${v.clim.max}|${v.cmap}`;
       break;
     case "element":
-      values = `read ${v.reads}|${v.keys.step}|${v.topology}|join ${v.joinKey}`;
+      values = `read ${v.reads}|${v.keys.step}|${v.topology}|join ${v.joinKey}${v.stepFailed === null ? "" : `|failed ${v.stepFailed}`}`;
       colour = `${v.clim.min}|${v.clim.max}|${v.cmap}`;
       break;
     case "combination":
@@ -264,6 +265,9 @@ export function capInputs(s: State, blobs: BlobStore, step: StepValues | null, c
   if (v.state === "difference" && differenceHeld.current?.key !== v.key) return { wait: true };
   if (v.state === "user" && userResultOnHand(v) === null) return { wait: true };
   if ((deformed || v.state === "ready" || v.state === "element") && !stepIsShown(s, step)) return { wait: true };
+  // VR5-j8: a step whose range could not be measured is never coloured, so the caps say why instead of waiting
+  // (the planes panel's sentence: selectors `cutFaceNote`).
+  if ((v.state === "ready" || v.state === "element") && v.stepFailed !== null) return { none: `No cap: the contour's step range could not be measured: ${v.stepFailed}` };
   if ((v.state === "ready" || v.state === "element") && !v.stepMeasured) return { wait: true };
   if (v.state === "element" && (step!.element !== v.component.key || !step!.gauss)) return { wait: true };
   const sub = shownSubset(s, t);

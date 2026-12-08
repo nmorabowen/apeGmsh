@@ -68,6 +68,8 @@ export type ContourView =
       clim: Clim;
       cmap: RampId;
       stepMeasured: boolean;
+      /** VR5-j8: why measuring the step shown threw (it is then not measured), else null */
+      stepFailed: string | null;
       reads: number;
     }
   | {
@@ -80,8 +82,10 @@ export type ContourView =
       cmap: RampId;
       /** the stage's `_ids` blob */
       nodeIds: BlobRef;
-      /** the measured range is for the step shown (else it is still loading) */
+      /** the measured range is for the step shown (else it is still loading, or `stepFailed`) */
       stepMeasured: boolean;
+      /** VR5-j8: why measuring the step shown threw (it is then not measured), else null */
+      stepFailed: string | null;
       /** how many times the results were read (each read can carry other data at the same path, so the colour key names it) */
       reads: number;
     }

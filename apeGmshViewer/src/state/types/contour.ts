@@ -121,8 +121,11 @@ export interface ContourState {
   sourceUnits: UnitSystemId | null;
   /** the target `baseUnits` display system (`as_stored` keeps raw numbers; defaults to `declaredUnits` when declared) */
   targetUnits: UnitDisplay;
-  /** the finite min and max of the step shown, over every recorded node; `key` names the step and component it is for */
-  stepRange: { key: string; min: number | null; max: number | null } | null;
+  /**
+   * the finite min and max of the step shown, over every recorded node; `key` names the step and component it is for.
+   * VR5-j8: `error` is why measuring it threw (`min` and `max` are then null), else null.
+   */
+  stepRange: { key: string; min: number | null; max: number | null; error: string | null } | null;
   scan: ContourScan | null;
   /** a typed notice, such as a selection cleared by a re-read that no longer has the field */
   notice: string | null;
