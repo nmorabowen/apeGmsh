@@ -8,4 +8,5 @@ it was made from, and land it again when the same field, read, stage and
 mesh come back with those two unchanged. A re-read, another stage, file,
 mesh or field, or a model whose declarations or blocks changed is joined
 again. Only one join is kept, so the most recent field is the one that
-returns without the wait.
+returns without the wait. The kept join is dropped as soon as the model
+changes, so a closed or replaced model is not held in memory.
