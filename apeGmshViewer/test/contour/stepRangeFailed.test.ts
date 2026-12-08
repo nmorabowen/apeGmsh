@@ -118,6 +118,10 @@ function loadingNow(h: H, what: string): void {
 
 /** Arm the fault and move to the node topology (a new step key): its plan reads the ids, and throws. */
 async function failNode(h: H, fault: { armed: boolean; reads: number }): Promise<void> {
+  // `planFor` keeps one plan in module scope (state/extrapolation.ts `planSlot`), and another test's node plan can sit
+  // under the same join key: measure the other node topology first, so the node plan is built again, and throws.
+  h.store.dispatch({ type: "setContourGauss", mode: "node_discrete" });
+  await until(() => measured(h) !== null && contourKeysOf(h.store.get())!.step.includes("@node_discrete|"), "node_discrete measured");
   fault.armed = true;
   h.store.dispatch({ type: "setContourGauss", mode: "node" });
   await settle();
