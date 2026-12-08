@@ -112,10 +112,13 @@ export function contourLines(
         ? v.signed
           ? "User Combination: signed"
           : "User Combination: unsigned, shown as a contour only (ADR 0130 D4)"
-        : !v.stepMeasured
+        : v.stepFailed !== null
+          ? `step ${s.phase.at?.kind === "results" ? s.phase.at.step + 1 : "?"}: its range could not be measured (${v.stepFailed})`
+          : !v.stepMeasured
           ? `step ${s.phase.at?.kind === "results" ? s.phase.at.step + 1 : "?"} loading`
           : null,
-    loading: v.state !== "user" && v.state !== "difference" && v.state !== "combination" && !v.stepMeasured,
+    // VR5-j8: a step whose range failed is not loading: the legend states the failure as a note.
+    loading: v.state !== "user" && v.state !== "difference" && v.state !== "combination" && !v.stepMeasured && v.stepFailed === null,
     topology: v.state === "element" ? v.topologyLabel : null,
     axes: v.state === "element" && v.component.local ? "Axes: local (the component's name says so)." : null,
   };

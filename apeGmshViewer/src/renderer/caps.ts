@@ -264,6 +264,8 @@ export function capInputs(s: State, blobs: BlobStore, step: StepValues | null, c
   if (v.state === "difference" && differenceHeld.current?.key !== v.key) return { wait: true };
   if (v.state === "user" && userResultOnHand(v) === null) return { wait: true };
   if ((deformed || v.state === "ready" || v.state === "element") && !stepIsShown(s, step)) return { wait: true };
+  // VR5-j8: a step whose range could not be measured is never coloured, so the caps say why instead of waiting.
+  if ((v.state === "ready" || v.state === "element") && v.stepFailed !== null) return { none: `the contour's step range could not be measured: ${v.stepFailed}` };
   if ((v.state === "ready" || v.state === "element") && !v.stepMeasured) return { wait: true };
   if (v.state === "element" && (step!.element !== v.component.key || !step!.gauss)) return { wait: true };
   const sub = shownSubset(s, t);
