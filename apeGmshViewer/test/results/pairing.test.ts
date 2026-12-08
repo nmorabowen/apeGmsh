@@ -5,8 +5,7 @@
 // readers (main/zones.ts for the model, main/results.ts for the results).
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -27,6 +26,7 @@ import { noticesOf, resultsPairing } from "../../src/state/selectors.ts";
 import { initialState, reduce, type State } from "../../src/state/store.ts";
 import type { Lineage, ProgramDecls, ResultsInfo } from "../../src/state/types.ts";
 import { MODEL, RESULTS, stagedModelLoad, stagedResults, stagedState } from "./staged.ts";
+import { tempDir } from "../tmpdir.ts";
 
 const H = (c: string) => c.repeat(32);
 const lin = (fem: string | null, model: string | null, results: string | null = H("r")): Lineage => ({ femHash: fem, modelHash: model, resultsHash: results });
@@ -194,7 +194,7 @@ test("V4h: a matching hash across eras still pairs; a cross-era mismatch never f
 // Through the real readers: scratch copies of the staged pair (opensees 2.27.0,
 // no marker), edited in read-write mode.
 function editedCopy(from: string, name: string, edit: (f: h5wasm.File) => void): string {
-  const p = join(mkdtempSync(join(tmpdir(), "agv-v4h-")), name);
+  const p = join(tempDir("agv-v4h-"), name);
   copyFileSync(from, p);
   const f = new h5wasm.File(p, "a");
   try {

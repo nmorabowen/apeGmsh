@@ -13,8 +13,6 @@
 // with an unknown $ tag, or a params_names that is not a list of str").
 
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -34,13 +32,14 @@ import { initialState, reduce } from "../../src/state/reduce.ts";
 import { refusalsOf, warningsOf } from "../../src/state/selectors.ts";
 import { WINDOW_KINDS, type Event, type State, type WindowKind } from "../../src/state/types.ts";
 import { tree, writeTree, type Tree } from "./tree.ts";
+import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
 const h5 = h5wasm as unknown as H5Module;
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "fixtures");
 const DEFS = join(fixtures, "definitions.h5");
 const PLAIN = join(fixtures, "shoebuckle.h5");
-const dir = mkdtempSync(join(tmpdir(), "agv-defs-"));
+const dir = tempDir("agv-defs-");
 
 const model: ModelFile = await openModel(DEFS);
 const load = (m: ModelFile): State => reduce(initialState, { type: "fileLoaded", artifact: "model", load: loadModel(m, new BlobStore()) });

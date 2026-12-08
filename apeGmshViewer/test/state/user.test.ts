@@ -10,8 +10,7 @@
 // is under test.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -25,6 +24,7 @@ import { readUserSet, type UserH5, type UserRead } from "../../src/reader/userFi
 import { initialState, NO_USER_FILE, reduce, userEventOf, userInfoOf, userPathOf, userReadable } from "../../src/state/reduce.ts";
 import type { Store } from "../../src/state/store.ts";
 import type { ArtifactInfo, Event, ResultsInfo, ResultsStage, State, UserReadIn } from "../../src/state/types.ts";
+import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
 const H5 = h5wasm as unknown as UserH5;
@@ -168,7 +168,7 @@ function spectrumCase(z: G, link: string, name: string, direction: number): void
 
 /** A set: `run.h5` (lineage only, with one `/opensees/combinations` row), a copy of truss2d.ladruno, and `run.user.h5`. */
 function writeSet(o: SetOpts = {}): { user: string; model: string; results: string } {
-  const d = mkdtempSync(join(tmpdir(), "agv-vu3b-"));
+  const d = tempDir("agv-vu3b-");
   const results = join(d, "run.ladruno");
   copyFileSync(o.results === "modes" ? MODES : TRUSS, results);
   const model = join(d, "run.h5");
@@ -249,7 +249,7 @@ test("#3170: userPathOf's part rule is partFileOf's, case-sensitive", () => {
 });
 
 test("no file there is no user file (userClosed), pinned to the reader's own refusal", () => {
-  const d = mkdtempSync(join(tmpdir(), "agv-vu3b-"));
+  const d = tempDir("agv-vu3b-");
   const missing = join(d, "run.user.h5");
   const read = readUserSet(H5, missing, null, null, list);
   assert.deepEqual(read, { ok: false, error: NO_USER_FILE(missing) });

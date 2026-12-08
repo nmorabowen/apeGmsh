@@ -3,8 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, cpSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -17,6 +16,7 @@ import * as schemaGeometry from "../src/schema/geometry.ts";
 import * as readerGeometry from "../src/reader/geometry.ts";
 import * as schemaProvenance from "../src/schema/provenance.ts";
 import * as readerProvenance from "../src/reader/provenance.ts";
+import { tempDir } from "./tmpdir.ts";
 
 const app = fileURLToPath(new URL("..", import.meta.url));
 const depcruise = join(app, "node_modules", "dependency-cruiser", "bin", "dependency-cruiser.mjs");
@@ -42,7 +42,7 @@ const PLANTED = [
 ] as const;
 
 test("dependency-cruiser fails on each planted import outside the panel allow-list, and passes an allowed one", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-lint-"));
+  const dir = tempDir("agv-lint-");
   cpSync(join(app, "src"), join(dir, "src"), { recursive: true });
   cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
   writeFileSync(
@@ -66,7 +66,7 @@ test("dependency-cruiser fails on each planted import outside the panel allow-li
 });
 
 test("dependency-cruiser fails on a ui/ module that re-exports what a panel may not reach", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-lint-ui-"));
+  const dir = tempDir("agv-lint-ui-");
   cpSync(join(app, "src"), join(dir, "src"), { recursive: true });
   cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
   writeFileSync(
@@ -90,7 +90,7 @@ test("dependency-cruiser fails on a ui/ module that re-exports what a panel may 
 });
 
 test("dependency-cruiser fails when main reads a model outside the loader process (ADR 0137 D2, #3058)", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-lint-loader-"));
+  const dir = tempDir("agv-lint-loader-");
   cpSync(join(app, "src"), join(dir, "src"), { recursive: true });
   cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
   writeFileSync(join(dir, "src", "main", "planted.ts"), 'import { openModel } from "../reader/node.ts";\nexport const x = openModel;\n');
@@ -104,7 +104,7 @@ test("dependency-cruiser fails when main reads a model outside the loader proces
 });
 
 test("dependency-cruiser fails when a tool imports outside src/tools/ (ADR 0137 D10, H1)", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-lint-tools-"));
+  const dir = tempDir("agv-lint-tools-");
   cpSync(join(app, "src"), join(dir, "src"), { recursive: true });
   cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
   writeFileSync(
@@ -119,7 +119,7 @@ test("dependency-cruiser fails when a tool imports outside src/tools/ (ADR 0137 
 });
 
 function plant(prefix: string, files: Record<string, string>, appends: Record<string, string> = {}): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+  const dir = tempDir(prefix);
   cpSync(join(app, "src"), join(dir, "src"), { recursive: true });
   cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
   for (const [rel, text] of Object.entries(files)) writeFileSync(join(dir, rel), text);

@@ -15,8 +15,7 @@
 // - ADR 0130 D7. A user result is a contour only: never a deformed shape.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -34,6 +33,7 @@ import { reduce, userEventOf } from "../../src/state/reduce.ts";
 import { contourView, deformOf, deformView, differencePlanOf, noticesOf, userResultPickOf, userResultRequestOf } from "../../src/state/selectors.ts";
 import type { State } from "../../src/state/types.ts";
 import { harness } from "../contour/harness.ts";
+import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
 const H5 = h5wasm as unknown as UserH5;
@@ -92,7 +92,7 @@ test("A6: against another fem's archive, or none, the entry is stale and refused
 test("A6: an entry with no own staleness verdict (a result named __proto__) is stale, never read as current (#2863 review)", () => {
   // W3's file with its one entry renamed `__proto__` (A2 allows it): in staleness()'s plain record the
   // verdict assignment sets the prototype, not an own key, so there is no verdict to call it current.
-  const dir = mkdtempSync(join(tmpdir(), "vu16-proto-"));
+  const dir = tempDir("vu16-proto-");
   const path = join(dir, "proto.user.h5");
   copyFileSync(at("w3_bay.user.h5"), path);
   const f = new h5wasm.File(path, "a");

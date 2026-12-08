@@ -13,13 +13,14 @@
 // deleted link and a hidden one list the same names.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync, renameSync } from "node:fs";
+import { copyFileSync, readdirSync, readFileSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
 import { byCodePoint, FingerprintRefused, pyFloat, resultsFingerprint, type FpH5 } from "../../src/reader/rf1.ts";
+import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
 const H5 = h5wasm as unknown as FpH5;
@@ -94,7 +95,7 @@ test("a missing file refuses", () => {
 });
 
 test("a part set with a gap refuses, naming the indices", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-rf1-"));
+  const dir = tempDir("agv-rf1-");
   copyFileSync(LADRUNO("truss2d.part-0.ladruno"), join(dir, "run.part-0.ladruno"));
   copyFileSync(LADRUNO("truss2d.part-1.ladruno"), join(dir, "run.part-1.ladruno"));
   renameSync(join(dir, "run.part-1.ladruno"), join(dir, "run.part-2.ladruno"));
@@ -102,7 +103,7 @@ test("a part set with a gap refuses, naming the indices", () => {
 });
 
 test("a stage without KIND refuses", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-rf1-"));
+  const dir = tempDir("agv-rf1-");
   const p = join(dir, "run.ladruno");
   copyFileSync(LADRUNO("truss2d.ladruno"), p);
   const f = new h5wasm.File(p, "a");
@@ -112,7 +113,7 @@ test("a stage without KIND refuses", () => {
 });
 
 test("an HDF5 file with neither INFO nor a lineage results_hash refuses", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-rf1-"));
+  const dir = tempDir("agv-rf1-");
   const p = join(dir, "run.results.h5");
   const f = new h5wasm.File(p, "w");
   f.create_group("meta");
@@ -121,7 +122,7 @@ test("an HDF5 file with neither INFO nor a lineage results_hash refuses", () => 
 });
 
 test("a native results.h5 gives native:<its lineage results_hash>", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-rf1-"));
+  const dir = tempDir("agv-rf1-");
   const p = join(dir, "run.results.h5");
   const f = new h5wasm.File(p, "w");
   f.create_group("meta");

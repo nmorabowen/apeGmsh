@@ -4,14 +4,13 @@
 // including malformed ones whose runs overlap.
 
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import * as h5wasm from "h5wasm/node";
 import { elementsOfDecl, runOfTag } from "../src/model/tagRuns.ts";
 import type { DeclTagRun } from "../src/model/types.ts";
 import { NEUTRAL_TARGET, OPENSEES_TARGET, readModel, SchemaError, type H5Module } from "../src/reader/read.ts";
+import { tempDir } from "./tmpdir.ts";
 
 const scan = (tags: readonly DeclTagRun[], kind: string, tag: number) => tags.find((t) => t.kind === kind && tag >= t.first && tag < t.first + t.count);
 
@@ -91,7 +90,7 @@ test("#3133: 40 000 single-tag runs answer 40 000 questions without a scan per q
 // `count >= 1`, each `*_ref` with `first = len(keys so far)` and `count = len(refs)`.
 
 await h5wasm.ready;
-const dir = mkdtempSync(join(tmpdir(), "agv-tagruns-"));
+const dir = tempDir("agv-tagruns-");
 interface Runs {
   first: BigInt64Array | Float64Array;
   count: BigInt64Array | Float64Array;

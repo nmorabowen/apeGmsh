@@ -4,8 +4,6 @@
 // (a floor per zone; the app opens a newer same-major minor with one banner).
 
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import * as h5wasm from "h5wasm/node";
@@ -32,6 +30,7 @@ import {
   ZONE_FLOOR,
   type H5Module,
 } from "../src/reader/read.ts";
+import { tempDir } from "./tmpdir.ts";
 
 function obj(family: OpsObject["family"], dir: string, type: string, tag: number, params: Param[] = [], tables: OpsObject["tables"] = {}): OpsObject {
   const groupName = `${type}_${tag}`;
@@ -173,7 +172,7 @@ test("mesh: two hexes sharing a face draw 10 boundary quads and 20 outline edges
 // --- reader: schema versions and required children, on files written by h5wasm
 
 await h5wasm.ready;
-const dir = mkdtempSync(join(tmpdir(), "agv-test-"));
+const dir = tempDir("agv-test-");
 
 function writeFile(name: string, neutral: string, withNodes = true, opensees: string | null = null): string {
   const path = join(dir, name);

@@ -16,8 +16,7 @@
 // by name in NodalInfo.refused while the rest of the file reads.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -30,6 +29,7 @@ import { resolveLocalAxes, sortedUniqueIds, stationLocalAxes } from "../../src/r
 import { readColumnsBySlab } from "../../src/reader/ladrunoNodal.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
 import { pairResults } from "../../src/state/results.ts";
+import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
 const H5 = h5wasm as unknown as ResultsH5;
@@ -46,7 +46,7 @@ const ux = (node: number, t: number) => (10 * (node - 1) * t) / 1000;
 
 /** A scratch copy of a fixture under `name`, edited through h5wasm in read-write mode. */
 function edited(from: string, edit: (f: h5wasm.File) => void, name = "edited.ladruno"): string {
-  const p = join(mkdtempSync(join(tmpdir(), "agv-ladruno-")), name);
+  const p = join(tempDir("agv-ladruno-"), name);
   copyFileSync(from, p);
   const f = new h5wasm.File(p, "a");
   try {
@@ -114,7 +114,7 @@ test("a part file is refused by its name, and a file whose INFO says it is a par
 });
 
 test("an unreadable file is an open error", () => {
-  const p = join(mkdtempSync(join(tmpdir(), "agv-ladruno-")), "junk.ladruno");
+  const p = join(tempDir("agv-ladruno-"), "junk.ladruno");
   copyFileSync(fileURLToPath(new URL("../../fixtures/README.md", import.meta.url)), p);
   refuses(p, "open", /could not open/);
 });
@@ -563,7 +563,7 @@ test("a value outside §7b.1, an unknown attribute, and a missing group are repo
     assert.match(r.index.lineageReason!, /^INFO\/PROVENANCE has no @fem_hash/);
   });
   // h5wasm cannot delete a group, so the absent-group branch reads a minimal file built without one.
-  const noGroup = join(mkdtempSync(join(tmpdir(), "agv-ladruno-")), "noprov.ladruno");
+  const noGroup = join(tempDir("agv-ladruno-"), "noprov.ladruno");
   const w = new h5wasm.File(noGroup, "w");
   try {
     const info = w.create_group("INFO");

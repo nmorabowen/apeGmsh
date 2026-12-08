@@ -13,8 +13,7 @@
 // DOM: a click dispatches `requestSource` through `act` and nothing else.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -26,6 +25,7 @@ import { BlobStore } from "../../src/state/blobs.ts";
 import { loadModel } from "../../src/state/load.ts";
 import { initialState, reduce } from "../../src/state/reduce.ts";
 import type { DeclRecord, DeclValue, Event, State } from "../../src/state/types.ts";
+import { tempDir } from "../tmpdir.ts";
 
 // ---- a minimal DOM ----
 
@@ -245,7 +245,7 @@ test("steps and dt: from the stage, static says no dt; without /sequence the sta
 });
 
 test("steps = -1 in /sequence (a deck that loops in user Tcl) shows no steps and says why", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-analysis-"));
+  const dir = tempDir("agv-analysis-");
   const p = join(dir, "deck.seq.h5");
   copyFileSync(join(fixtures, "shoebuckle.h5"), p);
   const f = new h5wasm.File(p, "a");
