@@ -18,6 +18,7 @@
 // There is no counter in src.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { contourView, elementJoinKey } from "../../src/state/selectors.ts";
@@ -26,6 +27,9 @@ import type { BlobRef, ModelLoad, State } from "../../src/state/types.ts";
 import { harness, tick, until } from "./harness.ts";
 
 const fx = (name: string) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
+// VR5-j7: the still-naming rule for a refused element contour, read from the harness source (not imported: it is renderer code).
+const HARNESS = readFileSync(new URL("../../src/renderer/harness/results.ts", import.meta.url), "utf8");
+const STILL_RULE = /v\.state === "refused" \? `elements-1-refused-\$\{v\.code\}`/;
 const SOLID = fx("elem_solid.h5");
 const SOLID_RESULTS = fx("elem_solid.results.h5");
 
@@ -153,11 +157,14 @@ for (const { name, reason, fault } of FAULTS) {
       const j = s.contour.join;
       assert.ok(j && !j.ok, "the verdict is a refusal");
       assert.equal(j.key, elementJoinKey(s));
-      assert.equal(j.code, "unknown-id");
+      assert.equal(j.code, "join-failed", "a thrown join is not an unknown id (VR5-j7)");
       assert.match(j.reason, reason, `the reason names the error: ${j.reason}`);
       const v = viewOf(h);
       assert.equal(v.state, "refused", `the view refuses, not "being joined": ${v.state} ${JSON.stringify(v.reason ?? "")}`);
       assert.match(v.reason!, reason);
+      // VR5-j7: the agent still, named by harness/results.ts `captureElements` from the view's code.
+      assert.ok(STILL_RULE.test(HARNESS), "captureElements names a refused still `elements-1-refused-${v.code}`");
+      assert.equal(`elements-1-refused-${v.code}`, "elements-1-refused-join-failed");
       // Both throws are logged with the value thrown (an Error keeps its stack).
       const values = logged(log.mock.calls, /join to the mesh threw/);
       assert.equal(values.length, 2, "each throw is logged once");

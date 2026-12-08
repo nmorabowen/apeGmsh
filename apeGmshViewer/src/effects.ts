@@ -751,8 +751,8 @@ export class Effects {
         this.joinThrew = { key, refused: null };
         return;
       }
-      // The second in a row. "unknown-id": the rows' elements could not be identified in the model, which is what a failed join means.
-      verdict = { key, ok: false, code: "unknown-id", reason: `the join to the mesh failed twice (${thrownText(err)}): the rows cannot be joined to the mesh` };
+      // The second in a row. "join-failed" (VR5-j7): the join itself threw, so no id was judged unknown or duplicated.
+      verdict = { key, ok: false, code: "join-failed", reason: `the join to the mesh failed twice (${thrownText(err)}): the rows cannot be joined to the mesh` };
       this.joinThrew = { key, refused: verdict };
     }
     // A join that returned (joined or refused by `joinElements`) ends the run of throws.
