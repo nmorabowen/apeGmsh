@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { contourView, elementJoinKey } from "../../src/state/selectors.ts";
-import type { State } from "../../src/state/types.ts";
+import type { ModelLoad, State } from "../../src/state/types.ts";
 import { harness, STAGED, tick, until } from "./harness.ts";
 
 const fx = (name: string) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
@@ -27,7 +27,6 @@ const SOLID_RESULTS = fx("elem_solid.results.h5");
 const STAGED_ELEMENTS = fx("elem_staged.results.h5");
 
 type H = ReturnType<typeof harness>;
-type ModelLoad = Extract<Parameters<H["store"]["dispatch"]>[0], { type: "fileLoaded" }>["load"];
 
 /** The element-id blob ids of every stage's Gauss groups. */
 const idBlobs = (s: State) => new Set((s.results?.stages ?? []).flatMap((st) => st.gauss.flatMap((g) => (g.elementIds ? [g.elementIds.id] : []))));
@@ -49,8 +48,8 @@ async function open(model: string, results: string, field: string) {
   let load: ModelLoad | null = null;
   const dispatch = h.store.dispatch.bind(h.store);
   h.store.dispatch = (e) => {
-    if (e.type === "fileLoaded" && e.artifact === "model") load = e.load;
-    if (e.type === "setLoaded" && e.model) load = e.model as ModelLoad;
+    if (e.type === "fileLoaded" && e.artifact === "model") load = e.load as ModelLoad;
+    if (e.type === "setLoaded" && e.model) load = e.model;
     dispatch(e);
   };
   if (!(await h.effects.open(model))) throw new Error(`model ${model} did not load`);
