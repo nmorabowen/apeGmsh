@@ -198,3 +198,77 @@ test("VR5-j5: a stage change joins again; one entry is kept, so the stage left i
     h.effects.dispose();
   }
 });
+
+test("VR5-j5: a model change drops the kept verdict: new decls, then the first load again, joins again", async () => {
+  // Fable's review of #3339, item 1: the entry must not outlive its model. It is dropped on the first state whose
+  // decls or blocks are other objects, which is what frees a closed or replaced model; here that is seen without
+  // gc, as a join made when the first load's objects come back.
+  const { h, load, joins } = await open(SOLID, SOLID_RESULTS, "stress");
+  try {
+    pickF(h);
+    await joined(h, "F joined");
+    const key = elementJoinKey(h.store.get());
+    const first = h.store.get().decls;
+    pickNodal(h);
+    h.store.dispatch({ type: "fileLoaded", artifact: "model", load: { ...load, decls: { ...load.decls } } });
+    assert.notEqual(h.store.get().decls, first, "new decls landed");
+    h.store.dispatch({ type: "fileLoaded", artifact: "model", load });
+    assert.equal(h.store.get().decls, first, "the first load's decls are back");
+    assert.equal(h.store.get().blocks, load.blocks, "and its blocks");
+    pickF(h);
+    assert.equal(elementJoinKey(h.store.get()), key, "the key does not change");
+    await joined(h, "F joined on the first load again");
+    await settle();
+    assert.equal(joins(), 2, "the verdict kept from before the model change is not reused");
+  } finally {
+    h.effects.dispose();
+  }
+});
+
+test("VR5-j5: a verdict served from the entry ends another key's refusal: stage 0 -> stage 1 (refused) -> stage 0 -> stage 1 joins", async (t) => {
+  // Fable's review of #3339, item 2. Before the entry, returning to stage 0 joined it again, and that join ended
+  // stage 1's run of throws (VR5-j4, #3336), so stage 1 was tried again. Served from the entry, it must do the same.
+  t.mock.method(console, "error", () => undefined);
+  const { h, joins } = await open(STAGED, STAGED_ELEMENTS, "stress");
+  const s1 = new Set(h.store.get().results!.stages[1]!.gauss.flatMap((g) => (g.elementIds ? [g.elementIds.id] : [])));
+  const spied = h.blobs.get;
+  const n = { armed: 0, thrown: 0 };
+  h.blobs.get = (ref) => {
+    if (n.armed > 0 && s1.has(ref.id) && (new Error().stack ?? "").includes("syncJoin")) {
+      n.armed--;
+      n.thrown++;
+      throw new RangeError("stage 1 read fault");
+    }
+    return spied(ref);
+  };
+  const go = (stage: number) => h.store.dispatch({ type: "setPhase", at: { kind: "results", stage, step: 0 } });
+  try {
+    pickF(h);
+    await joined(h, "F joined at stage 0");
+    await settle();
+    const k0 = elementJoinKey(h.store.get());
+    assert.equal(joins(), 1);
+    n.armed = 2;
+    go(1);
+    const k1 = elementJoinKey(h.store.get());
+    assert.notEqual(k1, k0, "the key names the stage");
+    await until(() => h.store.get().contour.join?.key === k1, "stage 1's verdict");
+    assert.equal(h.store.get().contour.join?.ok, false, "stage 1 is refused after two throws");
+    assert.equal(n.thrown, 2);
+    await settle();
+    // The fault is gone. Stage 0 is served from the entry.
+    go(0);
+    await joined(h, "stage 0 shown again");
+    await settle();
+    assert.equal(h.store.get().contour.join?.ok, true);
+    assert.equal(joins(), 1, "stage 0 is served from the entry, not joined");
+    go(1);
+    assert.equal(elementJoinKey(h.store.get()), k1);
+    await until(() => h.store.get().contour.join?.key === k1, "a verdict for stage 1");
+    await settle();
+    assert.equal(h.store.get().contour.join?.ok, true, "stage 1 is tried again and joins");
+    assert.equal(joins(), 2, "stage 1 joined once");
+  } finally {
+    h.effects.dispose();
+  }
+});

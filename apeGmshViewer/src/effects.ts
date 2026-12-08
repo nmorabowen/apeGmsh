@@ -684,7 +684,10 @@ export class Effects {
    * `cellLookup` read them, so the verdict is reused only for its key and both
    * objects identical; any other verdict made replaces it. One entry: element
    * F -> nodal -> F lands it again instead of joining again (about 0.75 s per
-   * 1M elements).
+   * 1M elements). The entry is dropped as soon as the state's `decls` or
+   * `blocks` is another object, so a closed or replaced model is not kept
+   * alive, and a join input in neither the key nor those two (a group's
+   * `nGauss` or `naturalCoords`) is not reused across a model change.
    */
   private lastJoin: { verdict: ElementJoinVerdict; decls: State["decls"]; blocks: State["blocks"] } | null = null;
 
@@ -703,6 +706,8 @@ export class Effects {
    * shows the same refusal without a retry).
    */
   private syncJoin(s: State): void {
+    // Drop the kept verdict on a model change (never on a key change: one entry serves F -> nodal -> F).
+    if (this.lastJoin && (this.lastJoin.decls !== s.decls || this.lastJoin.blocks !== s.blocks)) this.lastJoin = null;
     const key = elementJoinKey(s);
     if (key === null || s.contour.join?.key === key || this.joinsInFlight.has(key)) return;
     const standing = this.joinThrew?.key === key ? this.joinThrew.refused : null;
@@ -712,6 +717,8 @@ export class Effects {
     }
     const last = this.lastJoin;
     if (last && last.verdict.key === key && last.decls === s.decls && last.blocks === s.blocks) {
+      // Served as a join that returned: it ends another key's run of throws, as joining again would.
+      this.joinThrew = null;
       this.queueJoinVerdict(last.verdict);
       return;
     }
