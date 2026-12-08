@@ -14,19 +14,25 @@
 // blobs throws, so `planFor` (the node topology's plan) cannot be built while the
 // step range is measured. The oracle is the store's state, the legend's lines,
 // the caps' inputs, and the render mode's own waiter run on a virtual clock.
+//
+// Fable's review of #3341 added four: the caps slice again when the same key
+// later measures (the slice key names the failure); the planes panel's note
+// (`cutFaceNote`) states it; the Contour card's heading, which a collapsed card
+// keeps, states it; and the failure is keyed like the step key, so the next key
+// reads "loading" at once, before it is measured.
 
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { contourLines } from "../../src/panels/legend.ts";
-import { capInputs } from "../../src/renderer/caps.ts";
+import { contourLines, mountLegend } from "../../src/panels/legend.ts";
+import { capInputs, CapLayer } from "../../src/renderer/caps.ts";
 import { compileShot } from "../../src/spec/compile.ts";
 import { describeSet } from "../../src/spec/describe.ts";
 import { shownView } from "../../src/spec/snapshot.ts";
 import { validateSpec } from "../../src/spec/spec.ts";
 import { viewVerdict } from "../../src/spec/verdict.ts";
 import { contourKeysOf } from "../../src/state/contour.ts";
-import { contourView } from "../../src/state/selectors.ts";
+import { contourView, cutFaceNote, NO_NODE_TABLE } from "../../src/state/selectors.ts";
 import type { BlobRef, State } from "../../src/state/types.ts";
 import { harness, tick, until } from "./harness.ts";
 
@@ -35,6 +41,8 @@ const SOLID = fx("elem_solid.h5");
 const SOLID_RESULTS = fx("elem_solid.results.h5");
 const EVICTED = /^RangeError: plan ids evicted$/;
 const REASON = "the contour's step range could not be measured: RangeError: plan ids evicted";
+/** What the caps and the planes panel say: no cap, and why. */
+const NO_CAP = `No cap: ${REASON}`;
 
 type H = ReturnType<typeof harness>;
 type ElementView = Extract<ReturnType<typeof contourView>, { state: "element" }>;
@@ -89,6 +97,25 @@ function failed(h: H): ElementView | null {
   return v.state === "element" && typeof (v as { stepFailed?: unknown }).stepFailed === "string" ? v : null;
 }
 
+/**
+ * Keyed like the step key: synchronously after the dispatch that makes a new step key, before anything is fetched
+ * or measured, the stored record is still the last key's failure, and the view must not carry it: the step is
+ * loading, and the render mode waits.
+ */
+function loadingNow(h: H, what: string): void {
+  const s = h.store.get();
+  const r = s.contour.stepRange;
+  assert.ok(r !== null && r.key !== contourKeysOf(s)!.step && r.error !== null, `${what}: precondition, the stored record is the last key's failure`);
+  const v = contourView(s);
+  assert.equal(v.state, "element", `${what}: ${JSON.stringify(v)}`);
+  if (v.state !== "element") return;
+  assert.equal(v.stepFailed, null, `${what}: the last key's failure is not this key's`);
+  assert.equal(v.stepMeasured, false, `${what}: not measured yet`);
+  const l = contourLines(s, v);
+  assert.deepEqual([l.state, l.loading], ["step 2 loading", true], `${what}: the legend says the step is loading`);
+  assert.equal(verdictNow(h).kind, "waiting", `${what}: the render mode waits, it does not refuse`);
+}
+
 /** Arm the fault and move to the node topology (a new step key): its plan reads the ids, and throws. */
 async function failNode(h: H, fault: { armed: boolean; reads: number }): Promise<void> {
   fault.armed = true;
@@ -96,8 +123,8 @@ async function failNode(h: H, fault: { armed: boolean; reads: number }): Promise
   await settle();
 }
 
-/** The render mode's waiter on a virtual clock: what it returns, and the virtual ms it took. */
-async function waited(h: H, onScreen: boolean): Promise<{ result: string | null; ms: number }> {
+/** The render mode's shot of the node-topology stress_xx at stage 0, compiled on the state. */
+function shotOf(h: H) {
   const v = validateSpec({
     spec: "apegmsh-view/1",
     files: { model: "m.h5" },
@@ -107,6 +134,19 @@ async function waited(h: H, onScreen: boolean): Promise<{ result: string | null;
   const shot = v.spec.shots[0]!;
   const c = compileShot(shot, describeSet(h.store.get(), []));
   if (!c.ok) throw new Error(`the shot does not compile: ${c.reason}`);
+  return { shot, plan: c.plan };
+}
+
+/** The verdict the render mode polls, on the state as it is now (the contour not yet on screen). */
+function verdictNow(h: H) {
+  const { shot, plan } = shotOf(h);
+  return viewVerdict(h.store.get(), shot, plan, { contour: false, deform: true });
+}
+
+/** The render mode's waiter on a virtual clock: what it returns, and the virtual ms it took. */
+async function waited(h: H, onScreen: boolean): Promise<{ result: string | null; ms: number }> {
+  const c = shotOf(h);
+  const shot = c.shot;
   let t = 0;
   const result = await shownView(
     { store: h.store, onScreen: () => ({ contour: onScreen, deform: true }), sleep: async (ms) => void (t += ms), now: () => t },
@@ -147,7 +187,12 @@ test("VR5-j8: a step range that throws is a failure for its key: the legend says
     assert.equal(l.state, "step 1: its range could not be measured (RangeError: plan ids evicted)");
     assert.equal(l.loading, false);
     // The caps: they report the failure instead of waiting for a range that never comes.
-    assert.deepEqual(capInputs(s, h.blobs, h.effects.currentStep()), { none: REASON });
+    assert.deepEqual(capInputs(s, h.blobs, h.effects.currentStep()), { none: NO_CAP });
+    // The planes panel prints `cutFaceNote` under "Contour on cut face" (panels/planes.ts): the same sentence. Only
+    // while coloured by contour, and after the mesh's own reasons (a mesh with no node table says that first).
+    assert.equal(cutFaceNote(s), NO_CAP, "the planes panel says why there is no cap");
+    assert.equal(cutFaceNote({ ...s, visibility: { ...s.visibility, colourBy: "group" } }), null, "not while coloured by group");
+    assert.equal(cutFaceNote({ ...s, mesh: { ...s.mesh!, nodes: undefined } }), NO_NODE_TABLE, "the mesh's own reason first");
     // The render mode's waiter: refused at once with the reason (before, the 30 s timeout with no reason).
     const w = await waited(h, false);
     assert.deepEqual(w, { result: REASON, ms: 0 });
@@ -182,6 +227,7 @@ test("VR5-j8: another step, another field, or a re-read measures again and clear
     // Another step.
     const k0 = await failAt("node");
     h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 1 } });
+    loadingNow(h, "another step");
     await until(() => measured(h) !== null && h.effects.currentStep()?.step === 1, "step 1 measured");
     const v1 = measured(h)!;
     assert.notEqual(contourKeysOf(h.store.get())!.step, k0);
@@ -191,6 +237,7 @@ test("VR5-j8: another step, another field, or a re-read measures again and clear
     // Another field (a component: the join is the field's, so it is kept).
     const k1 = await failAt("node_discrete");
     h.store.dispatch({ type: "setContourField", field: "stress", component: "stress_yy", source: "element" });
+    loadingNow(h, "another field");
     await until(() => measured(h) !== null && h.effects.currentStep()?.element === "stress_yy", "stress_yy measured");
     assert.notEqual(contourKeysOf(h.store.get())!.step, k1);
     assert.equal(measured(h)!.stepFailed, null, "another field is not failed");
@@ -223,6 +270,133 @@ test("VR5-j8: the reducer keeps no range with a failure, drops another key's, an
     h.store.dispatch({ type: "contourStepRange", key, min: 0, max: 1 });
     assert.deepEqual(h.store.get().contour.stepRange, { key, min: 0, max: 1, error: null }, "no error is a measured range");
   } finally {
+    h.effects.dispose();
+  }
+});
+
+test("VR5-j8 (#3341 review 1): the caps slice again when the same step key later measures, and the note clears", async (t) => {
+  t.mock.method(console, "error", () => undefined);
+  const { h, fault } = await solid();
+  // The viewport's own cap layer, following the store, with one plane through the solid.
+  h.store.dispatch({ type: "addClipPlane", normal: [1, 0, 0] });
+  const caps = new CapLayer();
+  const sync = () => caps.sync(h.store.get(), h.blobs, h.effects.currentStep(), false);
+  const off = h.store.subscribe(sync);
+  try {
+    sync();
+    assert.equal(caps.count, 1, "precondition: the measured per-cell step has its cap");
+    assert.equal(caps.note, null);
+    await failNode(h, fault);
+    await until(() => failed(h) !== null, "the node step range failed");
+    const k = contourKeysOf(h.store.get())!.step;
+    assert.equal(caps.count, 0, "a failed step has no cap");
+    assert.equal(caps.note, NO_CAP, "the caps say why");
+    assert.equal(cutFaceNote(h.store.get()), NO_CAP, "and so does the planes panel");
+    // The fault clears, and the same step key is measured again: another step, then back, without a settle between.
+    fault.armed = false;
+    h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 1 } });
+    h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
+    await until(() => measured(h) !== null && h.effects.currentStep()?.step === 0, "the same key measured on the refetched step");
+    await settle();
+    assert.equal(contourKeysOf(h.store.get())!.step, k, "the same step key as the failure's");
+    const fresh = new CapLayer();
+    fresh.sync(h.store.get(), h.blobs, h.effects.currentStep(), false);
+    assert.equal(fresh.count, 1, "a fresh layer draws the cap");
+    assert.equal(caps.count, 1, "the layer that showed the failure draws it again (its slice key named the failure)");
+    assert.equal(caps.note, null, "and its note is cleared");
+    assert.equal(cutFaceNote(h.store.get()), null, "the planes panel no longer says it");
+    assert.ok(caps.settledFor(h.store.get()), "settled on the measured step");
+  } finally {
+    off();
+    h.effects.dispose();
+  }
+});
+
+/** Enough of the DOM for mountLegend (as test/legend/rangeButtons.test.ts's). */
+class FakeEl {
+  tagName: string;
+  id = "";
+  className = "";
+  title = "";
+  value = "";
+  type = "";
+  step = "";
+  min = "";
+  label = "";
+  hidden = false;
+  disabled = false;
+  selected = false;
+  open = false;
+  dataset: Record<string, string | undefined> = {};
+  style: Record<string, string> = {};
+  children: (FakeEl | string)[] = [];
+  listeners = new Map<string, ((ev?: unknown) => void)[]>();
+  constructor(tag: string) {
+    this.tagName = tag.toUpperCase();
+  }
+  append(...xs: (FakeEl | string)[]) {
+    this.children.push(...xs);
+  }
+  replaceChildren(...xs: (FakeEl | string)[]) {
+    this.children = [...xs];
+  }
+  remove() {}
+  setCustomValidity() {}
+  addEventListener(type: string, fn: (ev?: unknown) => void) {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn]);
+  }
+  removeEventListener(type: string, fn: (ev?: unknown) => void) {
+    this.listeners.set(type, (this.listeners.get(type) ?? []).filter((f) => f !== fn));
+  }
+  get textContent(): string {
+    return this.children.map((c) => (typeof c === "string" ? c : c.textContent)).join("");
+  }
+  set textContent(v: string) {
+    this.children = [v];
+  }
+  all(pred: (e: FakeEl) => boolean): FakeEl[] {
+    const out: FakeEl[] = pred(this) ? [this] : [];
+    for (const c of this.children) if (typeof c !== "string") out.push(...c.all(pred));
+    return out;
+  }
+}
+
+test("VR5-j8 (#3341 review 3): the Contour card's heading, which a collapsed card keeps, says the step range failed", async (t) => {
+  t.mock.method(console, "error", () => undefined);
+  const { h, fault } = await solid();
+  const els = new Map(["legend", "display", "deform", "viewport-scale", "contour"].map((id) => [id, new FakeEl(id === "viewport-scale" ? "div" : "aside")]));
+  const prevDoc = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = {
+    title: "",
+    documentElement: { dataset: { theme: "dark" } },
+    createElement: (tag: string) => new FakeEl(tag),
+    getElementById: (id: string) => els.get(id) ?? null,
+  };
+  let unmount: (() => void) | null = null;
+  try {
+    unmount = mountLegend(h.store);
+    const card = els.get("contour")!;
+    // renderer/style.css: a collapsed card hides every child but its first, the h3.
+    const heading = () => {
+      const first = card.children[0];
+      assert.ok(first instanceof FakeEl && first.tagName === "H3", "the card's first child is its heading");
+      return first.textContent;
+    };
+    const body = () => card.children.slice(1).map((c) => (typeof c === "string" ? c : c.textContent)).join("\n");
+    assert.equal(heading(), "Contour", "a measured step: the heading names the card only");
+    await failNode(h, fault);
+    await until(() => failed(h) !== null, "the node step range failed");
+    assert.equal(heading(), "Contourstep 1: range failed", "the heading says the step range failed");
+    assert.equal(card.all((e) => e.className === "step-pending refused-field").length, 1, "once, as a refusal");
+    assert.ok(body().includes("step 1: its range could not be measured (RangeError: plan ids evicted)"), "the body note gives why");
+    // Measured again (another step): the heading names the card only.
+    fault.armed = false;
+    h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 1 } });
+    await until(() => measured(h) !== null && h.effects.currentStep()?.step === 1, "step 2 measured");
+    assert.equal(heading(), "Contour", "the failure leaves the heading with its key");
+  } finally {
+    unmount?.();
+    (globalThis as { document?: unknown }).document = prevDoc;
     h.effects.dispose();
   }
 });

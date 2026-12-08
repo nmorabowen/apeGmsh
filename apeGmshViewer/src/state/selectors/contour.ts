@@ -304,5 +304,10 @@ export function cutFaceNote(s: State): string | null {
   if (!s.mesh) return null;
   if (s.mesh.counts.solidCells === 0) return NO_SOLID_CELLS;
   if (!s.mesh.nodes) return NO_NODE_TABLE;
+  // VR5-j8: a contour step whose range could not be measured gets no cap (renderer/caps.ts `capInputs`, the same sentence).
+  if (s.visibility.colourBy === "contour") {
+    const v = contourView(s);
+    if ((v.state === "ready" || v.state === "element") && v.stepFailed !== null) return `No cap: the contour's step range could not be measured: ${v.stepFailed}`;
+  }
   return allSolidsHidden(s) ? ALL_SOLIDS_HIDDEN : null;
 }

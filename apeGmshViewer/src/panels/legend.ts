@@ -608,6 +608,11 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
     // A step on its way is said in the heading, which every step leaves the same height: a line here would move the cards below.
     if (lines.state && lines.loading) contourHead?.append(el("span", "step-pending", lines.state));
     else if (lines.state) contourCard.append(el("div", "legend-note", lines.state));
+    // VR5-j8: a failed step range is said in the heading too, which a collapsed card still shows (renderer/style.css);
+    // the note above gives why.
+    if ((v.state === "ready" || v.state === "element") && v.stepFailed !== null) {
+      contourHead?.append(el("span", "step-pending refused-field", `step ${s.phase.at?.kind === "results" ? s.phase.at.step + 1 : "?"}: range failed`));
+    }
     contourCard.append(noDataRow());
 
     const modes = el("div", "legend-mode contour-modes");
