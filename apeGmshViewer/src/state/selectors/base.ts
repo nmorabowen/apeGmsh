@@ -12,8 +12,9 @@ export const quoted = (name: string): string => JSON.stringify(name);
  * Why an element contour is refused (V4c2a): each is drawn as no data, and
  * the banner says why. V4c2b: `unsupported`, a node-located topology the
  * field's element types or natural coordinates cannot be carried through.
+ * VR5-j7: `join-failed`, the join to the mesh threw twice in a row.
  */
-export type ElementRefusal = "unverified" | "components" | "unknown-id" | "duplicate-id" | "unsupported";
+export type ElementRefusal = "unverified" | "components" | "unknown-id" | "duplicate-id" | "join-failed" | "unsupported";
 
 /** One gauss group an element contour reads: its id, size, and its element ids (blob). */
 export interface ElementGroupDraw {
