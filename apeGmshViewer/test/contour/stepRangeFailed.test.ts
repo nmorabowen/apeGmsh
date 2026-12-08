@@ -133,7 +133,7 @@ test("VR5-j8: a step range that throws is a failure for its key: the legend says
     // The record: the failure, for the step key on screen, with no range.
     const r = s.contour.stepRange as { key: string; min: number | null; max: number | null; error?: string | null } | null;
     assert.ok(r, "a record lands for the step key: the measure is not left pending");
-    assert.equal(r.key, key);
+    assert.equal(r.key, key, "the record is the failed step key's, not the last measured one's (the measure is not left pending)");
     assert.deepEqual([r.min, r.max], [null, null]);
     assert.match(r.error ?? "", EVICTED);
     // The view: not measured, failed with why.
