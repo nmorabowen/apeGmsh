@@ -176,3 +176,49 @@ test("VR5-j2: a repeat event while the join is held, or while it is in flight, n
     h.effects.dispose();
   }
 });
+
+// VR5-j3 (#3328): a key is marked in flight only once its verdict is made, so a
+// throw while making it leaves nothing in flight. The fault is the one the Fable
+// review of #3327 used: the connectivity blob read by `cellLookup`, under
+// `extrapolationVerdict`, throws once, and only when `syncJoin` asks for it. The
+// mutant that marks the key before `joinElements` leaves the view on "being
+// joined" for good; this test then times out waiting for the join.
+test("VR5-j3: a throw while F is joined leaves no key in flight; the next event joins F", async () => {
+  const { h, landed } = await solid();
+  const conn = new Set(h.store.get().blocks.map((b) => b.connectivity.id));
+  const get = h.blobs.get.bind(h.blobs);
+  let armed = false;
+  let fired = 0;
+  h.blobs.get = (ref) => {
+    if (armed && conn.has(ref.id) && (new Error().stack ?? "").includes("syncJoin")) {
+      armed = false;
+      fired++;
+      throw new Error("VR5-j3 planted fault");
+    }
+    return get(ref);
+  };
+  try {
+    armed = true;
+    // Whether the throw leaves the store listener (as at #3327) or `syncJoin` catches it (VR5-j4, #3329), the
+    // only thing allowed out of the pick is the planted fault.
+    try {
+      pick(h, "stress", "stress_xx", "element");
+    } catch (e) {
+      assert.match((e as Error).message, /VR5-j3 planted fault/);
+    }
+    assert.equal(fired, 1, "the fault fired once, inside syncJoin");
+    assert.equal(landed(), 0, "the faulted join queued no verdict");
+    assert.equal(held(h.store.get()), false);
+    // The next state-changing event, in the same turn and with the same key, joins again and the verdict
+    // lands. (Later events, such as the scan landing, would also join; the one join that lands is counted.)
+    const key = elementJoinKey(h.store.get());
+    h.store.dispatch({ type: "setContourField", field: "stress", component: "stress_yy", source: "element" });
+    assert.equal(elementJoinKey(h.store.get()), key, "the component change keeps the key");
+    await joined(h, "F joined on the next event");
+    await settle();
+    assert.equal(landed(), 1);
+    assert.equal(fired, 1);
+  } finally {
+    h.effects.dispose();
+  }
+});

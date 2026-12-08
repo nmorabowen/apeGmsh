@@ -244,7 +244,8 @@ test("VR5-e2: each renderer memo slot is built once per key change over a scrub 
       h.store.dispatch({ type: "setHidden", decls: [row], hidden });
       assert.deepEqual(minus(spy.counts, before), { ...zero(), subsetMemo: 1 }, `hidden ${hidden}`);
     }
-    // Last: an element field left for a nodal one is not joined again on return (effects.ts `joinedFor`), so the scrub ends here.
+    // Last: the nodal view needs no join, so this step stays a pure memo-hit scrub. Returning to an element field
+    // joins again (VR5-j2); that is pinned in rejoin.test.ts, not here.
     want(await scrub("nodal again", () => nodal(h)), {}, "nodal again");
   } finally {
     vp.off();
