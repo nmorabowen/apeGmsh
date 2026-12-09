@@ -1623,7 +1623,7 @@ test("#2205: INFO@SPATIAL_DIM outside an integral 1, 2 or 3 is refused by name, 
     // float() skips no U+FEFF (JS trim() does) and no U+001C; Python reads "２", the viewer refuses non-ASCII digits.
     ["\ufeff2", null, '"\ufeff2"'],
     ["\x1c2", null, '"\\u001c2"'],
-    ["２", null, '"２"'],
+    ["\uff12", null, '"\uff12"'],
   ];
   for (const [data, shape, shown] of refused) {
     const p = withDim(data, shape);

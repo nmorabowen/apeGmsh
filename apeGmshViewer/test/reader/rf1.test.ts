@@ -167,6 +167,6 @@ test("pyFloat prints what Python's repr of a float64 prints", () => {
 
 test("byCodePoint orders as Python's sorted() on str, not by UTF-16 unit", () => {
   // U+FF5E sorts before U+1F600 by code point, after it by UTF-16 unit.
-  const names = ["\u{1F600}", "～", "B", "a"];
-  assert.deepEqual([...names].sort(byCodePoint), ["B", "a", "～", "\u{1F600}"]);
+  const names = ["\u{1F600}", "\uff5e", "B", "a"];
+  assert.deepEqual([...names].sort(byCodePoint), ["B", "a", "\uff5e", "\u{1F600}"]);
 });

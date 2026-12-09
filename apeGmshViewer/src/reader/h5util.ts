@@ -140,7 +140,16 @@ function trimPyWhitespace(s: string): string {
  * reads "[-1,1]"; and Python reads `b"\x00[-1,1]"` as an unknown domain, where the viewer reads "",
  * also unknown. h5wasm does not expose the raw bytes, so the viewer cannot tell the first two from
  * NUL padding (the same limit as `nodalReduction`, #3347).
+ *
+ * An array attribute reads as its first element, or "" when it is empty: `_decode_str` takes
+ * `value.flat[0] if value.size else b""`, so `["[-1,1]", "x"]` is "[-1,1]". Not `oneValue`, which
+ * passes a longer array through whole (its `String()` would read "[-1,1],x").
  */
 export function paramDomain(attr: { readonly value: unknown } | undefined): string | null {
-  return attr === undefined ? null : trimPyWhitespace(String(oneValue(attr.value)));
+  if (attr === undefined) return null;
+  const v = attr.value;
+  const first = Array.isArray(v) || (ArrayBuffer.isView(v) && !(v instanceof DataView))
+    ? ((v as ArrayLike<unknown>).length > 0 ? (v as ArrayLike<unknown>)[0] : "")
+    : v;
+  return trimPyWhitespace(String(first));
 }

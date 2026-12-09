@@ -299,18 +299,22 @@ test("a PARAM_DOMAIN other than [-1,1] still reads the Gauss values, offers no n
 // (reader/ladrunoLayers.ts) read the same attribute through the same rule; the shells fixture's
 // 203-ASDShellQ4[201:0] carries both layer buckets.
 
-type ParamDomainCase = { value: string | null; fixed?: boolean; python: string };
+// An array `value` is a two-element fixed-length attribute, h5py's `np.array([...], dtype="S<n>")`:
+// Python's `_decode_str` reads `.flat[0]`, so the second element never counts.
+type ParamDomainCase = { value: string | readonly string[] | null; fixed?: boolean; python: string };
 const domainCases: ParamDomainCase[] = [
   { value: "[-1,1] ", python: "[-1,1]" },
   { value: " [-1,1]", python: "[-1,1]" },
   { value: "[-1,1]\t\n", python: "[-1,1]" },
-  { value: " [-1,1]　", python: "[-1,1]" },
+  { value: "\u00a0[-1,1]\u3000", python: "[-1,1]" },
   { value: "[-1,1] ", fixed: true, python: "[-1,1]" },
   { value: "[-1,1]\0\0", fixed: true, python: "[-1,1]" },
   { value: "bary ", python: "bary" },
   { value: "", python: "" },
   { value: " \t ", python: "" },
-  { value: "﻿[-1,1]", python: "﻿[-1,1]" },
+  { value: "\ufeff[-1,1]", python: "\ufeff[-1,1]" },
+  { value: ["[-1,1]", "x"], fixed: true, python: "[-1,1]" },
+  { value: ["x", "[-1,1]"], fixed: true, python: "x" },
   { value: null, python: "(absent)" },
 ];
 const SHELLS = fixture("ladruno_shells3d.ladruno");
@@ -318,11 +322,12 @@ const SHELL_MODEL = "203-ASDShellQ4[201:0]";
 
 function withDomain(from: string, model: string, c: ParamDomainCase): string {
   return edited(from, (f) => {
-    const g = f.get(`${STAGE}/MODEL/ELEMENTS/${model}`) as unknown as Attrs & { create_attribute(n: string, v: string, shape: null, dtype: string): void };
+    const g = f.get(`${STAGE}/MODEL/ELEMENTS/${model}`) as unknown as Attrs & { create_attribute(n: string, v: string | string[], shape: null, dtype: string): void };
     setAttr(g, "PARAM_DOMAIN", null);
     if (c.value === null) return;
-    if (c.fixed) g.create_attribute("PARAM_DOMAIN", c.value, null, `S${Buffer.byteLength(c.value)}`);
-    else g.create_attribute("PARAM_DOMAIN", c.value);
+    const width = Math.max(...[c.value].flat().map((s) => Buffer.byteLength(s)));
+    if (c.fixed) g.create_attribute("PARAM_DOMAIN", typeof c.value === "string" ? c.value : [...c.value], null, `S${width}`);
+    else g.create_attribute("PARAM_DOMAIN", c.value as string);
   });
 }
 

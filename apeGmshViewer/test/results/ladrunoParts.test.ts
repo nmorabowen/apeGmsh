@@ -786,7 +786,7 @@ test("pairing: parts stamped against different models pair with none, naming the
   const { dir, part } = scratchSet(PART, { 1: other });
   withSet(part(0), (s) => {
     assert.equal(s.index.lineage, null);
-    assert.match(s.index.lineageReason!, /part\(s\) 0 model_hash 01234567…, .*; part\(s\) 1 model_hash ffffffff…/);
+    assert.match(s.index.lineageReason!, /part\(s\) 0 model_hash 01234567\u2026, .*; part\(s\) 1 model_hash ffffffff\u2026/);
     assert.notEqual(pairResults(MODEL, asInfo(s)).state, "paired");
   });
   rmSync(dir, { recursive: true });

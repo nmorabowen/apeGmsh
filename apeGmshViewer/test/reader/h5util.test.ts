@@ -80,15 +80,21 @@ test("paramDomain is Python's _basis_attr: str.strip(), every str.isspace() char
     ["\x1c\x1d[-1,1]\x1e\x1f", "[-1,1]"],
     ["[-1,1]\x85", "[-1,1]"],
     // JavaScript's trim() strips U+FEFF, Python does not; U+180E and U+200B are whitespace to neither.
-    ["﻿[-1,1]﻿", "﻿[-1,1]﻿"],
-    ["᠎[-1,1]​", "᠎[-1,1]​"],
+    ["\ufeff[-1,1]\ufeff", "\ufeff[-1,1]\ufeff"],
+    ["\u180e[-1,1]\u200b", "\u180e[-1,1]\u200b"],
   ];
   for (const [s, want] of cases) assert.equal(at(s), want, JSON.stringify(s));
   // Every character CPython 3.12's str.isspace() accepts, at each end.
-  const pySpace = "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0                　";
+  const pySpace = "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000";
   for (const c of pySpace) assert.equal(at(`${c}[-1,1]${c}`), "[-1,1]", `U+${c.codePointAt(0)!.toString(16).padStart(4, "0")}`);
   // The fork writes a one-element fixed-length array; absent is null, never "".
   assert.equal(at(["[-1,1] "]), "[-1,1]");
+  // A longer array is its first element, an empty one "": `_decode_str` takes `.flat[0] if value.size else b""`.
+  assert.equal(at(["[-1,1]", "x"]), "[-1,1]");
+  assert.equal(at([" x", "[-1,1]"]), "x");
+  assert.equal(at([]), "");
+  assert.equal(at(new Int32Array([3, 4])), "3");
+  assert.equal(at(new Int32Array(0)), "");
   assert.equal(paramDomain(undefined), null);
 });
 
