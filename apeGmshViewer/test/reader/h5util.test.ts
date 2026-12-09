@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkStep, has, isDataset, isGroup, oneValue, resolves, toFloat64, trimNul, trimNulAndSpace } from "../../src/reader/h5util.ts";
+import { checkStep, has, isDataset, isGroup, oneValue, paramDomain, resolves, toFloat64, trimNul, trimNulAndSpace } from "../../src/reader/h5util.ts";
 import { has as geometryHas } from "../../src/reader/geometry.ts";
 import { ResultsError } from "../../src/reader/results.ts";
 import { LadrunoError } from "../../src/reader/ladrunoTypes.ts";
@@ -57,6 +57,45 @@ test("the trim rules: each is its Python string method, on the inputs where the 
     assert.equal(trimNul(s), nul, `trimNul(${JSON.stringify(s)})`);
     assert.equal(trimNulAndSpace(s), nulSpace, `trimNulAndSpace(${JSON.stringify(s)})`);
   }
+});
+
+// #3272: the expected values are what Python's `_ladruno_element_io.py` `_basis_attr` returns,
+// `_decode_str(value).strip()`, on CPython 3.12 (the PR body holds the probe).
+test("paramDomain is Python's _basis_attr: str.strip(), every str.isspace() character off both ends, NULs kept", () => {
+  const at = (value: unknown) => paramDomain({ value });
+  const cases: [string, string][] = [
+    ["[-1,1]", "[-1,1]"],
+    ["[-1,1] ", "[-1,1]"],
+    [" [-1,1]", "[-1,1]"],
+    ["[-1,1]\t\n", "[-1,1]"],
+    ["\r\n[-1,1]\v\f", "[-1,1]"],
+    ["bary ", "bary"],
+    ["[-1, 1]", "[-1, 1]"],
+    ["", ""],
+    [" \t ", ""],
+    // NUL is not whitespace to Python (and h5wasm never delivers one: it cuts at the first NUL).
+    ["[-1,1]\0", "[-1,1]\0"],
+    ["\0 [-1,1]", "\0 [-1,1]"],
+    // Python strips these, JavaScript's trim() and \s do not.
+    ["\x1c\x1d[-1,1]\x1e\x1f", "[-1,1]"],
+    ["[-1,1]\x85", "[-1,1]"],
+    // JavaScript's trim() strips U+FEFF, Python does not; U+180E and U+200B are whitespace to neither.
+    ["\ufeff[-1,1]\ufeff", "\ufeff[-1,1]\ufeff"],
+    ["\u180e[-1,1]\u200b", "\u180e[-1,1]\u200b"],
+  ];
+  for (const [s, want] of cases) assert.equal(at(s), want, JSON.stringify(s));
+  // Every character CPython 3.12's str.isspace() accepts, at each end.
+  const pySpace = "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000";
+  for (const c of pySpace) assert.equal(at(`${c}[-1,1]${c}`), "[-1,1]", `U+${c.codePointAt(0)!.toString(16).padStart(4, "0")}`);
+  // The fork writes a one-element fixed-length array; absent is null, never "".
+  assert.equal(at(["[-1,1] "]), "[-1,1]");
+  // A longer array is its first element, an empty one "": `_decode_str` takes `.flat[0] if value.size else b""`.
+  assert.equal(at(["[-1,1]", "x"]), "[-1,1]");
+  assert.equal(at([" x", "[-1,1]"]), "x");
+  assert.equal(at([]), "");
+  assert.equal(at(new Int32Array([3, 4])), "3");
+  assert.equal(at(new Int32Array(0)), "");
+  assert.equal(paramDomain(undefined), null);
 });
 
 test("has lists a group once (#2835): a second and third ask on the same group do not list it again", () => {
@@ -108,6 +147,11 @@ test("isGroup and isDataset test against the module's own classes", () => {
 test("oneValue unwraps a one-element array or typed array and passes anything else through", () => {
   assert.equal(oneValue([7]), 7);
   assert.equal(oneValue(new Int32Array([3])), 3);
+  // A longer typed array is the array itself, never its first element (#3272); so is an empty one.
+  const ints = new Int32Array([3, 4]);
+  assert.equal(oneValue(ints), ints);
+  const none = new Float64Array(0);
+  assert.equal(oneValue(none), none);
   assert.equal(oneValue("x"), "x");
   const two = [1, 2];
   assert.equal(oneValue(two), two);

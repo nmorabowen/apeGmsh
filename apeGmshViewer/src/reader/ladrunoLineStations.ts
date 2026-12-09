@@ -8,7 +8,7 @@ import { evenlySpacedXi, lineGpParamXi, sectionStationXi } from "./ladrunoGauss.
 import { sortedUniqueIds, stationLocalAxes, warnModelLocalAxes, type LocalAxesReads } from "./ladrunoLocalAxes.ts";
 import { LadrunoError, type LDataset, type LFile, type LGroup, type LadrunoLineStationSlab, type LadrunoLineStationStep, type LadrunoLocalAxes } from "./ladrunoTypes.ts";
 import type { StageInfo } from "./results.ts";
-import { checkStep, H5T_INTEGER, toFloat64 } from "./h5util.ts";
+import { checkStep, H5T_INTEGER, paramDomain, toFloat64 } from "./h5util.ts";
 import { concatIds, indexOfSorted } from "../mesh/numeric.ts";
 
 // -- spring helpers -----------------------------------------------------------
@@ -316,7 +316,6 @@ export interface LineStationReads {
   parseBucketBlocks(bucket: LGroup): ParsedBucket | { reason: string };
   localAxesReads(warningsOut: string[] | undefined): LocalAxesReads;
   intsAsNumbers(ds: LDataset): Float64Array;
-  optionalText(g: LGroup, key: string): string | null;
 }
 
 /** The options of `readLineStations`: an element filter, one `step` or a `stepRange: [k0, k1)`, and the warnings sink. */
@@ -687,7 +686,7 @@ function gpParamFor(ctx: LineStationReads, modelElements: LGroup | null, bucketK
   if (nRows === 0 || cols === 0) return null;
   const raw = toFloat64(ds.value, ds.path, LadrunoError);
   const firstCol = cols === 1 ? raw : Float64Array.from({ length: nRows }, (_, i) => raw[i * cols]!);
-  const rows = { path: ds.path, group: grp.path, paramDomain: ctx.optionalText(grp, "PARAM_DOMAIN"), xi: firstCol };
+  const rows = { path: ds.path, group: grp.path, paramDomain: paramDomain(grp.attrs["PARAM_DOMAIN"]), xi: firstCol };
   return { path: ds.path, xi: lineGpParamXi(rows, (m) => new LadrunoError("layout", `${ctx.f.filename}: ${m}`)) };
 }
 

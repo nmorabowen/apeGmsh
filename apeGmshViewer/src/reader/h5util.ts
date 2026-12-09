@@ -93,6 +93,7 @@ export function checkStep(s: { readonly id: string; readonly nSteps: number }, s
 /**
  * Trailing NULs off (a fixed-length string's padding); nothing else. Python's `str.rstrip("\x00")`:
  * `results/user/_fingerprint.py` `_one` and `results/readers/_ladruno_particles.py` `_text`.
+ * Used by reader/rf1.ts `one` and reader/ladrunoParticles.ts `trimText`.
  */
 export function trimNul(s: string): string {
   return s.replace(/\0+$/, "");
@@ -101,8 +102,54 @@ export function trimNul(s: string): string {
 /**
  * NULs and spaces (U+0020 only) off both ends. Python's `str.strip("\x00 ")`:
  * `results/readers/_ladruno.py` `partition_manifest` (`RUN_ID`, `RUN_ID_SCOPE`) and
- * `node_partition_reduction` (`PARTITION_REDUCTION`, then upper-cased).
+ * `node_partition_reduction` (`PARTITION_REDUCTION`, then upper-cased). Used by reader/ladruno.ts
+ * `optionalText` (`RUN_ID`, `RUN_ID_SCOPE`) and `nodalReduction`.
  */
 export function trimNulAndSpace(s: string): string {
   return s.replace(/^[\0 ]+|[\0 ]+$/g, "");
+}
+
+/**
+ * The characters CPython's `str.isspace()` accepts (3.12; Unicode category Zs or bidirectional
+ * class WS, B or S): `\t \n \v \f \r`, U+001C..U+001F, space, U+0085, U+00A0, U+1680,
+ * U+2000..U+200A, U+2028, U+2029, U+202F, U+205F, U+3000. Not JavaScript's `\s` or `trim()`, which
+ * keep U+001C..U+001F and U+0085 and strip U+FEFF; NUL is in neither.
+ */
+const PY_SPACE = "\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+const PY_STRIP = new RegExp(`^[${PY_SPACE}]+|[${PY_SPACE}]+$`, "g");
+
+/**
+ * Python's `str.strip()` with no argument: every `str.isspace()` character off both ends, NULs
+ * kept. The `PARAM_DOMAIN` rule (`paramDomain`).
+ */
+function trimPyWhitespace(s: string): string {
+  return s.replace(PY_STRIP, "");
+}
+
+/**
+ * An element group's `@PARAM_DOMAIN` as Python's `results/readers/_ladruno_element_io.py`
+ * `_basis_attr` reads it, `_decode_str(...).strip()` (`trimPyWhitespace`), or null when the
+ * attribute is absent. Used by reader/ladrunoElements.ts, reader/ladrunoLayers.ts and
+ * reader/ladrunoLineStations.ts, so the three reads agree (#3272).
+ *
+ * A fixed-length attribute's NUL padding never reaches the rule. h5py reads the attribute as
+ * `numpy.bytes_`, which drops trailing NULs (`b"[-1,1]\x00\x00"` decodes to "[-1,1]", NULLPAD or
+ * NULLTERM alike), and `.strip()` keeps a NUL. h5wasm cuts the string at its first NUL. So the two
+ * differ only on a NUL followed by more bytes, which a fixed-length NULLPAD value can hold: Python
+ * reads `b"[-1,1]\x00x"` and `b"[-1,1]\x00 "` with the NUL in, an unknown domain, where the viewer
+ * reads "[-1,1]"; and Python reads `b"\x00[-1,1]"` as an unknown domain, where the viewer reads "",
+ * also unknown. h5wasm does not expose the raw bytes, so the viewer cannot tell the first two from
+ * NUL padding (the same limit as `nodalReduction`, #3347).
+ *
+ * An array attribute reads as its first element, or "" when it is empty: `_decode_str` takes
+ * `value.flat[0] if value.size else b""`, so `["[-1,1]", "x"]` is "[-1,1]". Not `oneValue`, which
+ * passes a longer array through whole (its `String()` would read "[-1,1],x").
+ */
+export function paramDomain(attr: { readonly value: unknown } | undefined): string | null {
+  if (attr === undefined) return null;
+  const v = attr.value;
+  const first = Array.isArray(v) || (ArrayBuffer.isView(v) && !(v instanceof DataView))
+    ? ((v as ArrayLike<unknown>).length > 0 ? (v as ArrayLike<unknown>)[0] : "")
+    : v;
+  return trimPyWhitespace(String(first));
 }

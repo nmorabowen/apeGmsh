@@ -529,6 +529,21 @@ test("RUN_ID is not compared when a part has none, when a part's RUN_ID_SCOPE is
   }
 });
 
+// #3272: RUN_ID and RUN_ID_SCOPE keep Python `partition_manifest`'s own trim, `strip("\x00 ")`: spaces off both
+// ends, a tab kept. Not `rstrip("\x00")` (a space kept) and not PARAM_DOMAIN's `strip()` (a tab off).
+test("#3272: RUN_ID is trimmed of spaces at both ends, never of a tab: \" run-A \" is run-A, \" run-A\\t\" is not", () => {
+  const same = scratchSet(PART, { 0: runId(" run-A ", "broadcast"), 1: runId("run-A", " broadcast ") });
+  withSet(same.part(0), (s) => assert.deepEqual(Array.from(s.index.stages[0]!.nodes!.ids), [1, 2, 3]));
+  rmSync(same.dir, { recursive: true });
+  const tab = scratchSet(PART, { 0: runId(" run-A\t", "broadcast"), 1: runId("run-A", "broadcast") });
+  refuses(tab.part(1), /the parts come from different runs \(INFO@RUN_ID differs: run\.part-0\.ladruno = run-A\t, run\.part-1\.ladruno = run-A\)/);
+  rmSync(tab.dir, { recursive: true });
+  // " process " is the process scope, so the two runs are not compared.
+  const scope = scratchSet(PART, { 0: runId("run-A", " process "), 1: runId("run-B", "broadcast") });
+  withSet(scope.part(0), (s) => assert.deepEqual(Array.from(s.index.stages[0]!.nodes!.ids), [1, 2, 3]));
+  rmSync(scope.dir, { recursive: true });
+});
+
 // #2245: the set takes part 0's index, so its parts must agree on the spatial dimension,
 // resolved per part as the single-file reader does (INFO@SPATIAL_DIM, else the one
 // coordinate width). The committed parts both say 2.
@@ -771,7 +786,7 @@ test("pairing: parts stamped against different models pair with none, naming the
   const { dir, part } = scratchSet(PART, { 1: other });
   withSet(part(0), (s) => {
     assert.equal(s.index.lineage, null);
-    assert.match(s.index.lineageReason!, /part\(s\) 0 model_hash 01234567…, .*; part\(s\) 1 model_hash ffffffff…/);
+    assert.match(s.index.lineageReason!, /part\(s\) 0 model_hash 01234567\u2026, .*; part\(s\) 1 model_hash ffffffff\u2026/);
     assert.notEqual(pairResults(MODEL, asInfo(s)).state, "paired");
   });
   rmSync(dir, { recursive: true });

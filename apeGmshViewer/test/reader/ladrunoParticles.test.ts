@@ -621,6 +621,21 @@ for (const [system, ok] of [["kN_m_s", true], ["N_mm_s", false], ["tf_m_s", fals
   });
 }
 
+// -- #3272: a text attribute keeps Python `_text`'s trim, rstrip("\x00"): NUL padding off, spaces kept ----
+// The values are what Python's `ParticleStage(...).info.source_set_id` returns for these same files (the PR
+// body holds the probe); a space-trimming rule reads "src-1" and fails.
+for (const [value, fixed, python] of [[" src-1 ", false, " src-1 "], ["src-1 \0", true, "src-1 "]] as const) {
+  test(`#3272: SOURCE_SET_ID ${JSON.stringify(value)}${fixed ? " (fixed-length)" : ""} reads as ${JSON.stringify(python)}, as Python's`, () => {
+    const path = editedCopy(`source_set_${fixed ? "fixed" : "vlen"}.ladruno`, (w) => {
+      const g = w.get("MODEL_STAGE[1]/MODEL/PARTICLES") as h5wasm.Group;
+      if (Object.keys(g.attrs).includes("SOURCE_SET_ID")) g.delete_attribute("SOURCE_SET_ID");
+      if (fixed) g.create_attribute("SOURCE_SET_ID", value, null, `S${Buffer.byteLength(value)}`);
+      else g.create_attribute("SOURCE_SET_ID", value);
+    });
+    withFile(path, (_f, p) => assert.equal(p.stage("stage_0").sourceSetId, python));
+  });
+}
+
 // -- a killed run (M2-S7 #2991): the reader rule's open and the stage rule, 232a §2.5 at a1d4c7260 -------
 
 /** The fork's killed run, made with its hdf5_crash_replay.py at f0b9a1df6 (tests/fixtures/mpm/README.md). */

@@ -1623,7 +1623,7 @@ test("#2205: INFO@SPATIAL_DIM outside an integral 1, 2 or 3 is refused by name, 
     // float() skips no U+FEFF (JS trim() does) and no U+001C; Python reads "２", the viewer refuses non-ASCII digits.
     ["\ufeff2", null, '"\ufeff2"'],
     ["\x1c2", null, '"\\u001c2"'],
-    ["２", null, '"２"'],
+    ["\uff12", null, '"\uff12"'],
   ];
   for (const [data, shape, shown] of refused) {
     const p = withDim(data, shape);
@@ -1865,7 +1865,7 @@ test("readColumnsBySlab reads each dataset once, over the asked columns only, an
 
 const LEGENDRE_3 = [-Math.sqrt(3 / 5), 0, Math.sqrt(3 / 5)];
 
-function sectionBeam(opts: { gp: number[] | null; domain?: string | null; gaussIds?: number[] }): string {
+function sectionBeam(opts: { gp: number[] | null; domain?: string | null; fixedDomain?: boolean; gaussIds?: number[] }): string {
   return edited(TRUSS, (f) => {
     const stage = f.get("MODEL_STAGE[1]") as h5wasm.Group;
     const sf = (stage.get("RESULTS/ON_ELEMENTS") as h5wasm.Group).create_group("section.force");
@@ -1883,7 +1883,9 @@ function sectionBeam(opts: { gp: number[] | null; domain?: string | null; gaussI
     if (opts.gp === null) return;
     const g = (stage.get("MODEL/ELEMENTS") as h5wasm.Group).create_group("20-ForceBeamColumn2d[0]");
     const domain = opts.domain === undefined ? "[-1,1]" : opts.domain;
-    if (domain !== null) g.create_attribute("PARAM_DOMAIN", domain);
+    // `fixedDomain`: a fixed-length string of exactly these bytes, as the fork writes it.
+    if (domain !== null && opts.fixedDomain) (g as unknown as { create_attribute(n: string, v: string, shape: null, dtype: string): void }).create_attribute("PARAM_DOMAIN", domain, null, `S${Buffer.byteLength(domain)}`);
+    else if (domain !== null) g.create_attribute("PARAM_DOMAIN", domain);
     g.create_group("QUADRATURE").create_dataset({ name: "GP_PARAM", data: new Float64Array(opts.gp), shape: [opts.gp.length, 1] });
   });
 }
@@ -1922,6 +1924,28 @@ test("#2472: a PARAM_DOMAIN a line station does not read ([0,1], bary, anything 
     withFile(sectionBeam({ gp: [0.1, 0.5, 0.9], domain }), (r) => {
       const named = new RegExp(`20-ForceBeamColumn2d\\[0\\]: PARAM_DOMAIN ${escapedRe(JSON.stringify(domain))} is not one a line station reads`);
       assert.throws(() => r.readLineStations("stage_0", "N"), refusedByName(named), domain);
+    });
+  }
+});
+
+// #3272: the line-station read takes PARAM_DOMAIN by Python's `_basis_attr` rule, `.strip()`, as the element
+// and layer reads do (reader/h5util.ts `paramDomain`). The verdicts are Python's for the same h5py-written
+// values (the PR body holds the probe).
+test("#3272: PARAM_DOMAIN with whitespace at either end, or NUL padding, places the stations as Python does; blank is refused quoted", () => {
+  const read: [string, boolean][] = [["[-1,1] ", false], [" [-1,1]", false], ["[-1,1]\t\n", false], ["[-1,1]  ", true], ["[-1,1]\0\0", true]];
+  for (const [domain, fixedDomain] of read) {
+    withFile(sectionBeam({ gp: LEGENDRE_3, domain, fixedDomain }), (r) => {
+      const warnings: string[] = [];
+      const slab = r.readLineStations("stage_0", "N", { elementIds: [1], warningsOut: warnings });
+      assert.deepEqual(Array.from(slab.stationNaturalCoord), LEGENDRE_3, JSON.stringify(domain));
+      assert.deepEqual(warnings, [], JSON.stringify(domain));
+    });
+  }
+  // Python reads "bary " as bary, "" and " \t " as "": domains a line station does not read, refused with the trimmed value.
+  for (const [domain, python] of [["bary ", "bary"], ["", ""], [" \t ", ""]] as const) {
+    withFile(sectionBeam({ gp: [0.1, 0.5, 0.9], domain }), (r) => {
+      const named = new RegExp(`20-ForceBeamColumn2d\\[0\\]: PARAM_DOMAIN ${escapedRe(JSON.stringify(python))} is not one a line station reads`);
+      assert.throws(() => r.readLineStations("stage_0", "N"), refusedByName(named), JSON.stringify(domain));
     });
   }
 });

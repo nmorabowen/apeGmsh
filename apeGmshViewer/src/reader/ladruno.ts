@@ -1527,7 +1527,6 @@ export class LadrunoFile {
       parseBucketBlocks: (bucket) => this.parseBucketBlocks(bucket),
       localAxesReads: (warningsOut) => this.localAxesReads(warningsOut),
       intsAsNumbers,
-      optionalText,
     };
   }
 
@@ -1582,7 +1581,7 @@ function optionalInt(g: LGroup, key: string): number | null {
   return v;
 }
 
-/** A text attribute, trimmed of NULs and spaces as Python's `partition_manifest` does, or null when absent. */
+/** `INFO@RUN_ID` or `@RUN_ID_SCOPE`, trimmed of NULs and spaces as Python's `partition_manifest` does, or null when absent. */
 const optionalText = (g: LGroup, key: string): string | null => (g.attrs[key] === undefined ? null : trimNulAndSpace(String(oneValue(g.attrs[key]!.value))));
 
 function sameValues(a: Float64Array, b: Float64Array): boolean {
