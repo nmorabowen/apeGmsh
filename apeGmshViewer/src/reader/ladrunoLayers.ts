@@ -32,7 +32,7 @@
 
 import { intOf, ints, modelGroupFor, sameTime, type ECtors, type EDataset, type EFile, type EGroup, type ElementsFail } from "./ladrunoElements.ts";
 import type { LayerGroupInfo } from "./results.ts";
-import { H5T_FLOAT, H5T_INTEGER, oneValue } from "./h5util.ts";
+import { H5T_FLOAT, H5T_INTEGER, oneValue, paramDomain } from "./h5util.ts";
 
 interface LayerBucket {
   info: LayerGroupInfo;
@@ -271,7 +271,7 @@ export class LadrunoLayers {
       }
     });
 
-    const domain = oneValue(model.attrs["PARAM_DOMAIN"]?.value);
+    const domain = paramDomain(model.attrs["PARAM_DOMAIN"]);
     if (domain === "[-1,1]" && gp.metadata.type === H5T_FLOAT) {
       const flat = gp.value instanceof Float64Array ? gp.value : Float64Array.from(gp.value as ArrayLike<number>);
       info.naturalCoords = Array.from({ length: G }, (_, r) => [flat[2 * r]!, flat[2 * r + 1]!]);

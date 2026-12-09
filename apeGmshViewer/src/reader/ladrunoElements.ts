@@ -48,7 +48,7 @@
 
 import { uniqueElementIds, type IdList } from "./ladrunoChecks.ts";
 import type { ElementIds, GaussGroupInfo } from "./results.ts";
-import { H5T_FLOAT, H5T_INTEGER, oneValue } from "./h5util.ts";
+import { H5T_FLOAT, H5T_INTEGER, oneValue, paramDomain } from "./h5util.ts";
 
 /** The PARAM_DOMAIN whose GP_PARAM rows are the natural coordinates state/extrapolation.ts reads. */
 const EXTRAPOLATION_DOMAIN = "[-1,1]";
@@ -353,7 +353,7 @@ export class LadrunoGauss {
       gids.forEach((g, i) => (cols[g] = i * labels!.length + c));
       columns.set(`${result}/${label}`, cols);
     });
-    const domain = oneValue(model.attrs["PARAM_DOMAIN"]?.value);
+    const domain = paramDomain(model.attrs["PARAM_DOMAIN"]);
     let naturalCoords: number[][] | null = null;
     if (!gp) {
       const ruleNote = rule === null ? "no INTEGRATION_RULE" : `INTEGRATION_RULE ${rule}`;
@@ -371,7 +371,7 @@ export class LadrunoGauss {
         else naturalCoords = m;
       }
     } else {
-      warnings.push(`${bg.path}: ${model.path}@PARAM_DOMAIN is ${JSON.stringify(domain ?? null)}, not "${EXTRAPOLATION_DOMAIN}"; its Gauss points are read, but not extrapolated to nodes`);
+      warnings.push(`${bg.path}: ${model.path}@PARAM_DOMAIN is ${JSON.stringify(domain)}, not "${EXTRAPOLATION_DOMAIN}"; its Gauss points are read, but not extrapolated to nodes`);
     }
     return {
       info: { id, path: bg.path, classTag, intRule: rule ?? -1, nElements: ids.length, nGauss: G, components: [...columns.keys()], refused: [], localAxes: false, naturalCoords },
