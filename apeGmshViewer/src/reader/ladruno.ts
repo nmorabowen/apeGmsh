@@ -71,7 +71,7 @@ import { readColumnsBySlab } from "./ladrunoNodal.ts";
 import { isH5Error, LadrunoParticles, particleEvidence, type PCtors, type PGroup } from "./ladrunoParticles.ts";
 import type { ElementIds, NodalInfo, ResultsH5, StageInfo } from "./results.ts";
 import { openH5ByRule, type H5RuleOpenable, type OpenStep } from "./h5open.ts";
-import { checkStep, H5T_FLOAT, H5T_INTEGER, isDataset, isGroup, oneValue, toFloat64, trimEndNulAndWhitespace, trimNulAndSpace } from "./h5util.ts";
+import { checkStep, H5T_FLOAT, H5T_INTEGER, isDataset, isGroup, oneValue, toFloat64, trimNulAndSpace } from "./h5util.ts";
 import { LadrunoError, LadrunoMissingError, type LGroup, type LDataset, type LFile, type LadrunoLineage, type LadrunoMode, type LadrunoLineStationSlab, type LadrunoLineStationStep, type LadrunoLocalAxes, type LadrunoSpringStep, type LadrunoHingeStep, type LadrunoHingeHistory, type HingeBucket, type SpringBucket, type Column } from "./ladrunoTypes.ts";
 import { PROVENANCE_ATTRS, type ProvenanceAttr, PROVENANCE_JSON_LISTS, type ProvenanceFact, type LadrunoProvenance, provenanceFact, lineageOf, jsonStringList } from "./ladrunoProvenance.ts";
 import { HINGE_TOKEN, HINGE_COLUMNS, HINGE_RANGE_MAX_VALUES, hingeColumnsOf } from "./ladrunoHinges.ts";
@@ -422,15 +422,23 @@ export class LadrunoFile {
 
   /**
    * The `PARTITION_REDUCTION` text of the ON_NODES group that holds `component`
-   * (schema §7.1), trimmed, or null when the group has none. Not checked here:
-   * reader/ladrunoParts.ts refuses an absent or unknown value by name.
+   * (schema §7.1), or null when the group has none. Read as Python's
+   * `_ladruno.py` `node_partition_reduction` reads it: NULs and spaces off both
+   * ends, then upper case (`strip("\x00 ").upper()`), so a tab or newline stays
+   * and is refused (#3262). h5wasm cuts a string at its first NUL and does not
+   * expose the raw bytes, so two cases differ from Python: a leading NUL reads as
+   * "" and is refused by name, where Python reads past it; an interior NUL reads
+   * as the text before it (`b"SUM\x00X"` reads as SUM), where Python refuses it.
+   * h5wasm cannot tell that value from NUL padding (`b"SUM\x00\x00"`), so the
+   * viewer cannot refuse it without refusing valid files (#3347 ruling).
+   * Not checked here: reader/ladrunoParts.ts refuses an absent or unknown value by name.
    */
   nodalReduction(stageId: string, component: string): string | null {
     const col = this.column(this.stage(stageId), component);
     const at = col.path.indexOf("/ON_NODES/");
     const group = this.f.get(col.path.slice(0, col.path.indexOf("/", at + "/ON_NODES/".length)));
     const attr = (group as unknown as LGroup | null)?.attrs["PARTITION_REDUCTION"];
-    return attr === undefined ? null : trimEndNulAndWhitespace(String(oneValue(attr.value)));
+    return attr === undefined ? null : trimNulAndSpace(String(oneValue(attr.value))).toUpperCase();
   }
 
   close(): void {

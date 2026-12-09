@@ -100,18 +100,9 @@ export function trimNul(s: string): string {
 
 /**
  * NULs and spaces (U+0020 only) off both ends. Python's `str.strip("\x00 ")`:
- * `results/readers/_ladruno.py` `partition_manifest` (`RUN_ID`, `RUN_ID_SCOPE`).
+ * `results/readers/_ladruno.py` `partition_manifest` (`RUN_ID`, `RUN_ID_SCOPE`) and
+ * `node_partition_reduction` (`PARTITION_REDUCTION`, then upper-cased).
  */
 export function trimNulAndSpace(s: string): string {
   return s.replace(/^[\0 ]+|[\0 ]+$/g, "");
-}
-
-/**
- * Trailing NULs and any whitespace (`\s`: tabs and newlines too) off; the start is kept. The
- * `PARTITION_REDUCTION` text; Python's `_ladruno.py` `node_partition_reduction` trims it with
- * `strip("\x00 ")` (both ends, spaces only) and upper-cases it, so the two differ on a leading
- * space, a trailing tab or newline, and lower case (kept as it was; #3254 records it).
- */
-export function trimEndNulAndWhitespace(s: string): string {
-  return s.replace(/[\0\s]+$/, "");
 }
