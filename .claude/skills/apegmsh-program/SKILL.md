@@ -258,13 +258,29 @@ sessions to hold their landings until it lands.
 9. Watch `main`'s run on the fix sha in a background loop, and broadcast the
    lift to every session yourself.
 
+**Stuck Actions.** Check 10 reads only `event=push` Tests runs on `main`, and
+check 6 reads only the PR's own check rollup. A `workflow_dispatch` run
+satisfies neither, even when every job in it is green.
+- If `main`'s head never gets a push run (an Actions outage left d65642a6,
+  #3334, without one), every landing is refused. A dispatched run on `main`
+  proves the head is green, but it does not unlock check 10. What did: one
+  landing labelled `fixes-red-main`, on the maintainer's own "override once"
+  in T's session. That merge produced a new push run (#3333, 2026-12-07).
+- If a PR's run sticks in `queued` (#3336), cancelling or re-running it may not
+  clear it, and auto mode may refuse `gh run cancel`/`rerun` anyway: surface
+  that to the maintainer, never route around it. Push a new head instead: the
+  session that owns the PR merges `main` in, and the reviewer re-approves the
+  new head.
+
 **Approvals across merges.** A verdict binds to a SHA, and the
 `review-verdict` check reads only a `Review-verdict:` comment that names the
 current head in full. No approval carries over a push, not even a pure merge
 of `main`: dispatch the reviewer for a narrow review of the delta and post the
 new line. Reviewers do not post; T posts their verdict with a Bash heredoc or
 `--body-file` (a PowerShell here-string adds a BOM the check cannot read,
-#2737). Reviewers work from a `git archive` of the head, never a shared
+#2737). A BOM at the start of a `changelog.d/` fragment fails `lock-tests`
+the same way (#3335): write fragments with the Write tool or a Bash heredoc.
+Reviewers work from a `git archive` of the head, never a shared
 worktree.
 
 **Maintainer questions.**
