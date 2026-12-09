@@ -132,6 +132,28 @@ test("a native results.h5 gives native:<its lineage results_hash>", () => {
   assert.equal(resultsFingerprint(H5, p, list), "native:abc123");
 });
 
+// #3272: `one` keeps Python `_one`'s trim, `rstrip("\x00")`: NUL padding off, a space kept. The two hashes
+// are Python's `results_fingerprint` of these same files (h5wasm-written truss2d copies; the PR body holds
+// the probe); a space-trimming rule hashes "run-A " as "run-A" and fails the first two.
+const RF1_RUN_ID_SPACE = "7b77ed48c0d9be8e6b93012cf1bf7da2db4ec340ff256e3ca56b998811e4986c";
+const RF1_RUN_ID_BARE = "4d8d1bced427b42b523adce7aeac64cb82417e91863b6d9b2838bf1bb19faf6e";
+
+test("#3272: INFO@RUN_ID \"run-A \" and fixed-length \"run-A \\0\" hash with the space kept, as Python's; \"run-A\" hashes apart", () => {
+  const dir = tempDir("agv-rf1-");
+  const cases: [string, boolean, string][] = [["run-A ", false, RF1_RUN_ID_SPACE], ["run-A \0", true, RF1_RUN_ID_SPACE], ["run-A", false, RF1_RUN_ID_BARE]];
+  cases.forEach(([value, fixed, hex], i) => {
+    const p = join(dir, `run${i}.ladruno`);
+    copyFileSync(LADRUNO("truss2d.ladruno"), p);
+    const f = new h5wasm.File(p, "a");
+    const info = f.get("INFO") as h5wasm.Group;
+    if (Object.keys(info.attrs).includes("RUN_ID")) info.delete_attribute("RUN_ID");
+    if (fixed) info.create_attribute("RUN_ID", value, null, `S${Buffer.byteLength(value)}`);
+    else info.create_attribute("RUN_ID", value);
+    f.close();
+    assert.equal(resultsFingerprint(H5, p, list), `rf1:${hex}`, JSON.stringify(value));
+  });
+});
+
 // ---- the two Python behaviours this file imitates -------------------------
 
 test("pyFloat prints what Python's repr of a float64 prints", () => {
