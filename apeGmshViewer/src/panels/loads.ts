@@ -261,7 +261,8 @@ export function renderLoads(
     box.append(row);
   }
 
-  if (ld.on && summary.notice) {
+  // The notice names what the counts above leave out, so it shows whether the overlay is on or not.
+  if (summary.notice) {
     box.append(el("div", "legend-note loads-notice", summary.notice));
   }
 
