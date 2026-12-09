@@ -11,6 +11,11 @@
 // loaded in a child against test/main/electronStub.ts, arms it only when
 // headless, with `--hang-ms` defaulting to 60000, the windows destroyed before
 // exit 1, and its render handlers refusing a still once the run is ending.
+//
+// VR5-u4 (#3350, closing #3282): three main.ts wiring mutations that survived
+// are pinned. A capture run arms the watchdog too (not only measure), a
+// `--hang-ms=<n>` is the wait main.ts gives it, and an agent mode's exit marks
+// the run as ending through the watchdog's own `markEnding`.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -205,15 +210,29 @@ test("a destroyed window stops being asked, and its unanswered question never en
   let destroyed = false;
   const w = Object.assign(silentWindow(), { isDestroyed: () => destroyed });
   wd.watch(w);
+  // A page that answers is asked every second while its window lives (VR5-u4: a silent page is never
+  // asked twice anyway, so only an answering one shows that a gone window is not asked again).
+  const answering = {
+    asked: 0,
+    isDestroyed: () => destroyed,
+    webContents: {
+      executeJavaScript: (_code: string) => {
+        answering.asked += 1;
+        return Promise.resolve(0);
+      },
+    },
+  };
+  wd.watch(answering);
   // Asked at t=1 s; the window is gone at t=3 s, well before the 5000 ms wait runs out at t=7 s.
   await seconds(t, 3);
   assert.equal(w.asked, 1);
+  assert.equal(answering.asked, 3);
   destroyed = true;
   await seconds(t, 30);
   assert.deepEqual(lines, [], "a gone window's question is not a hung page");
   assert.equal(wd.isEnding(), false);
   assert.equal(exits(), 0);
-  assert.equal(w.asked, 1, "a gone window is never asked again");
+  assert.equal(answering.asked, 3, "a gone window is never asked again");
 });
 
 test("a tick exactly two ticks after the last is on time and counts toward the hang; one a millisecond later is late", async (t) => {
@@ -324,7 +343,7 @@ const MAIN = new URL("../../src/main/main.ts", import.meta.url).href;
 const CHILD = `
 import { registerHooks } from "node:module";
 import { existsSync } from "node:fs";
-const { AGV_STUB: STUB, AGV_MAIN: MAIN, AGV_CASE: which, AGV_OUT: out } = process.env;
+const { AGV_STUB: STUB, AGV_MAIN: MAIN, AGV_CASE: which, AGV_OUT: out, AGV_HANG_S: hangS } = process.env;
 registerHooks({ resolve: (s, c, next) => (s === "electron" ? { url: STUB, shortCircuit: true } : next(s, c)) });
 const stub = await import(STUB);
 const seq = [];
@@ -348,10 +367,11 @@ if (which === "hang") {
   const w = { isDestroyed: () => false, on: () => undefined, webContents: { executeJavaScript: () => new Promise(() => undefined) } };
   for (const fn of stub.appEvents.get("browser-window-created") ?? []) fn({}, w);
   const second = async () => { mock.timers.tick(1000); await Promise.resolve(); };
-  for (let s = 0; s < 61; s++) await second();
-  report.at61 = [...failed];
+  // Asked at t=1 s: at t=1+hang s it has waited exactly --hang-ms, one second later more.
+  for (let s = 0; s < Number(hangS) + 1; s++) await second();
+  report.atHang = [...failed];
   await second();
-  report.at62 = [...failed];
+  report.pastHang = [...failed];
   report.exitInsideEnd = [...seq];
   await new Promise((r) => setImmediate(r));
   report.exited = [...seq];
@@ -369,6 +389,16 @@ if (which === "ending") {
   report.written = existsSync(out);
   report.errorTxt = existsSync(out + ".error.txt");
 }
+if (which === "agentExit") {
+  // describe's render:done ends the run through agentExit, whose markEnding is main.ts's watchdog's:
+  // a failure that arrives after it must change nothing (no line, no exit 1).
+  await stub.handlers.get("render:done")({}, { describe: {} });
+  report.ending = [...seq];
+  await stub.handlers.get("app:fail")({}, "late");
+  await new Promise((r) => setImmediate(r));
+  report.failed = [...failed];
+  report.exited = [...seq];
+}
 process.stdout.write("WATCHDOG_MAIN " + JSON.stringify(report) + "\\n");
 process.exit(0);
 `;
@@ -376,9 +406,10 @@ process.exit(0);
 interface MainReport {
   events: string[];
   listeners: { uncaught: number; rejection: number };
-  at61?: string[];
-  at62?: string[];
+  atHang?: string[];
+  pastHang?: string[];
   exitInsideEnd?: string[];
+  ending?: string[];
   exited?: string[];
   failed?: string[];
   still?: unknown;
@@ -387,11 +418,12 @@ interface MainReport {
   errorTxt?: boolean;
 }
 
-function runMain(t: TestContext, which: "view" | "hang" | "ending", args: (dir: string) => string[]): { report: MainReport; dir: string } {
+/** Run main.ts in a child for one case; a "hang" case ticks until `hangS` seconds of waiting have passed, and one more. */
+function runMain(t: TestContext, which: "view" | "hang" | "ending" | "agentExit", args: (dir: string) => string[], hangS = 60): { report: MainReport; dir: string } {
   const dir = mkdtempSync(join(tmpdir(), "agv-watchdog-main-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   // A child of `node --test` must not report to the runner (it imports node:test for its fake clock).
-  const env: NodeJS.ProcessEnv = { ...process.env, AGV_STUB: STUB, AGV_MAIN: MAIN, AGV_CASE: which, AGV_OUT: join(dir, "still.png") };
+  const env: NodeJS.ProcessEnv = { ...process.env, AGV_STUB: STUB, AGV_MAIN: MAIN, AGV_CASE: which, AGV_OUT: join(dir, "still.png"), AGV_HANG_S: String(hangS) };
   delete env["NODE_TEST_CONTEXT"];
   const r = spawnSync(process.execPath, ["--input-type=module", "-e", CHILD, "--", ...args(dir)], { cwd: dir, env, encoding: "utf8", timeout: 60_000 });
   const line = (r.stdout ?? "").split(/\r?\n/).find((l) => l.startsWith("WATCHDOG_MAIN "));
@@ -411,17 +443,36 @@ test("main.ts, headless: the watchdog is armed, --hang-ms defaults to 60000, and
   assert.ok(report.events.includes("render-process-gone") && report.events.includes("browser-window-created"), `headless main.ts did not arm the watchdog: ${report.events.join(", ")}`);
   assert.deepEqual(report.listeners, { uncaught: 1, rejection: 1 });
   // Asked at t=1 s: 60000 ms waited at t=61 s is not more than the default; t=62 s is.
-  assert.deepEqual(report.at61, [], "no verdict before the default --hang-ms runs out");
-  assert.deepEqual(report.at62, [hungLine("measure", 60000)]);
+  assert.deepEqual(report.atHang, [], "no verdict before the default --hang-ms runs out");
+  assert.deepEqual(report.pastHang, [hungLine("measure", 60000)]);
   assert.deepEqual(report.exitInsideEnd, [], "main.ts's exit runs out of the failing callback");
   assert.deepEqual(report.exited, ["destroy a", "destroy b", "exit 1"], "every window destroyed, then exit 1");
 });
 
+test("main.ts, headless: --hang-ms=<n> is the wait the watchdog gives a page, not the default", (t) => {
+  // VR5-u4 (#3350): main.ts reads the flag, so a page silent for 5000 ms ends the run at t=7 s, far before 60000.
+  const { report } = runMain(t, "hang", (dir) => ["--mode=measure", `--file=${join(dir, "m.h5")}`, `--out=${join(dir, "m.json")}`, "--hang-ms=5000"], 5);
+  assert.deepEqual(report.atHang, [], "no verdict at exactly --hang-ms");
+  assert.deepEqual(report.pastHang, [hungLine("measure", 5000)], "the hang is reported at --hang-ms=5000");
+});
+
 test("main.ts, headless: once the run is ending, a capture's still is refused and only <out>.error.txt is written", (t) => {
   const { report } = runMain(t, "ending", (dir) => ["--mode=capture", `--file=${join(dir, "m.h5")}`, `--out=${join(dir, "still.png")}`]);
+  // VR5-u4 (#3350): capture is headless too, so main.ts arms the watchdog there, not only in measure.
+  assert.ok(report.events.includes("render-process-gone") && report.events.includes("browser-window-created"), `capture did not arm the watchdog: ${report.events.join(", ")}`);
+  assert.deepEqual(report.listeners, { uncaught: 1, rejection: 1 });
   assert.deepEqual(report.failed, ["apeGmshViewer: capture failed: the page failed: boom; no still had been written\n"]);
   assert.equal(report.still, undefined, `a still was captured after the run ended: ${JSON.stringify(report.still)}`);
   assert.match(report.refused ?? "", /^capture: the run is ending; .*still\.png is not written$/);
   assert.equal(report.written, false, "no still beside the failure");
   assert.equal(report.errorTxt, true);
+});
+
+test("main.ts, headless: an agent mode's exit marks the run as ending through the watchdog, so a late failure changes nothing", (t) => {
+  // VR5-u4 (#3350): render.ts's agentExit calls the markEnding main.ts hands it; it must be the watchdog's own.
+  // --out is the child's own (empty) temporary folder: render:done writes describe.json into it.
+  const { report } = runMain(t, "agentExit", (dir) => ["--mode=describe", `--file=${join(dir, "m.h5")}`, `--out=${dir}`]);
+  assert.deepEqual(report.ending, ["exit 0"], "describe's render:done exits 0");
+  assert.deepEqual(report.failed, [], "a failure after the agent's exit writes no line");
+  assert.deepEqual(report.exited, ["exit 0"], "and no exit 1 follows the exit 0");
 });
