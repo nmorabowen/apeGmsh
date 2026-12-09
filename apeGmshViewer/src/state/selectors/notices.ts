@@ -37,7 +37,11 @@ export function warningsOf(s: State): string[] {
   return out;
 }
 
-/** The zones a reader refused, as one sentence each (never a blank view). */
+/**
+ * The zones a reader refused, as one sentence each (never a blank view), then
+ * (VR5-u7, #3275) a results file the results host refused, with its reason
+ * verbatim. A failed model has its own surface (`failureOf`, the empty card).
+ */
 export function refusalsOf(s: State): string[] {
   const out: string[] = [];
   for (const [kind, a] of Object.entries(s.artifacts) as [string, ArtifactInfo | null][]) {
@@ -50,6 +54,8 @@ export function refusalsOf(s: State): string[] {
       );
     }
   }
+  const r = s.artifacts.results;
+  if (r?.status === "failed") out.push(`results file ${baseName(r.path)} was not read: ${r.error ?? "no reason was given"}`);
   return out;
 }
 
