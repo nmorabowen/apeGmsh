@@ -24,6 +24,7 @@ import {
   type UserRefusalIn,
   type UserStalenessIn,
 } from "../types.ts";
+import { partFileOf } from "../../schema/partFile.ts";
 
 /** The `.user.h5` and what was read from it, each its own field of the state. */
 export type UserSlice = Pick<State, "user" | "combination" | "userResult">;
@@ -164,26 +165,20 @@ function entitiesOf(e: NonNullable<UserIndexIn["entities"]> | null, stale: Stale
 /** The suffixes main/pairing.ts `classify` knows, longest first, matched ignoring case as it does. */
 const SET_SUFFIX = /^(.*?)(?:\.geometry\.h5|\.results\.h5|\.user\.h5|\.ladruno|\.h5)$/i;
 /**
- * reader/ladruno.ts `partFileOf`'s rule on a base name, case-sensitive as it is (#3163,
- * #3170): `RUN.PART-0.LADRUNO` is a `.ladruno` of the stem `RUN.PART-0`, never a part.
- * state/ imports no value from reader/ (.dependency-cruiser.cjs), so test/state/user.test.ts
- * holds this copy to the rule through main/pairing.ts `candidates`, which reads `partFileOf`.
- */
-const PART_FILE = /^(.+?)\.part-\d+\.ladruno$/;
-
-/**
  * ADR 0130 D2: the `.user.h5` of a set, `<stem>.user.h5` beside its model (or
  * its results, with no model): main/pairing.ts `candidates`, which the
  * renderer cannot import (it reads node:fs); test/state/user.test.ts holds the
- * two together. A part file `<stem>.part-<N>.ladruno` is its stem's results. A
- * path the app does not open raises.
+ * two together. A part file `<stem>.part-<N>.ladruno` is its stem's results, by
+ * schema/partFile.ts `partFileOf`, case-sensitive (#3163, #3170): `RUN.PART-0.LADRUNO`
+ * is a `.ladruno` of the stem `RUN.PART-0`, never a part. A path the app does not
+ * open raises.
  */
 export function userPathOf(set: { model: string | null; results: string | null }): string | null {
   const from = set.model ?? set.results;
   if (from === null) return null;
   const cut = Math.max(from.lastIndexOf("/"), from.lastIndexOf("\\")) + 1;
-  const part = PART_FILE.exec(from.slice(cut));
-  const stem = part ? from.slice(0, cut) + part[1] : SET_SUFFIX.exec(from)?.[1];
+  const part = partFileOf(from.slice(cut));
+  const stem = part ? from.slice(0, cut) + part.stem : SET_SUFFIX.exec(from)?.[1];
   if (!stem) throw new Error(`userPathOf: ${from} is not a <stem>.h5, <stem>.results.h5 or <stem>.ladruno`);
   return `${stem}.user.h5`;
 }

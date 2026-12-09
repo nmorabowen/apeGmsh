@@ -47,9 +47,10 @@
 
 import { uniqueElementIds, type IdList } from "./ladrunoChecks.ts";
 import { concatIds as concat } from "../mesh/numeric.ts";
+import { partFileOf } from "../schema/partFile.ts";
 import { parseVariantGroup, variantGroupsOf } from "./layerVariants.ts";
 import type { ElementIndexVerdict } from "./ladrunoElements.ts";
-import { LadrunoError, openLadruno, partFileOf, type LadrunoFile, type LadrunoIndex, type LadrunoLineage, type LadrunoLineStationSlab, type LadrunoLineStationStep, type LadrunoMode, type LineStationComponent } from "./ladruno.ts";
+import { LadrunoError, openLadruno, type LadrunoFile, type LadrunoIndex, type LadrunoLineage, type LadrunoLineStationSlab, type LadrunoLineStationStep, type LadrunoMode, type LineStationComponent } from "./ladruno.ts";
 import type { ElementIds, LayerGroupInfo, NodalInfo, ResultsH5, StageInfo } from "./results.ts";
 
 /** The §7.1 values a stitch combines; UNSUPPORTED is in the table, and refused. */
@@ -64,7 +65,7 @@ const splitPath = (path: string): { dir: string; base: string } => {
   return { dir: cut < 0 ? "" : path.slice(0, cut + 1), base: path.slice(cut + 1) };
 };
 
-/** The stem and index of a part file's name (reader/ladruno.ts `partFileOf`, the one rule), or null when `path` is not one. */
+/** The stem and index of a part file's name (schema/partFile.ts `partFileOf`, the one rule), or null when `path` is not one. */
 export function partOf(path: string): { dir: string; stem: string; index: number } | null {
   const { dir, base } = splitPath(path);
   const m = partFileOf(base);

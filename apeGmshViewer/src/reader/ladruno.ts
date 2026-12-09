@@ -60,6 +60,7 @@
 import { PARTICLES_UNREAD } from "../schema/results.ts";
 import type { LineStationComponent } from "../schema/lineStation.ts";
 import { parseDeclaredUnits, UNIT_SYSTEM_IDS } from "../schema/units.ts";
+import { partFileOf } from "../schema/partFile.ts";
 import type { UnitSystemId } from "../state/types.ts";
 import { LadrunoLayers } from "./ladrunoLayers.ts";
 import { layerComponentOf, parseVariantGroup, plusLayersOf, reduceLayers, variantGroupsOf } from "./layerVariants.ts";
@@ -92,22 +93,6 @@ export const LADRUNO_PARTICLES_MINOR = 2;
 /** The `INFO@FORMAT_VERSION` values this reader opens; equal to Python's `LADRUNO_SUPPORTED_FORMAT_VERSIONS`. */
 export const LADRUNO_SUPPORTED_FORMAT_VERSIONS: readonly number[] = [1] as const;
 
-/**
- * A partitioned run's part file (fork schema "File identity", D5): the schema's regex
- * exactly, case-sensitive (owner ruling 2026-12-03, #3163), as Python's
- * `_ladruno_multi` reads it; the fork writes the suffix in lower case. The viewer's
- * one copy: reader/ladrunoParts.ts and main/pairing.ts read it through `partFileOf`.
- */
-const PART_FILE = /^(?<stem>.+?)\.part-(?<idx>\d+)\.ladruno$/;
-
-/** The stem and index of a part file's base name (no directory), or null when `base` is not one. */
-export function partFileOf(base: string): { stem: string; index: number } | null {
-  const m = PART_FILE.exec(base);
-  return m ? { stem: m.groups!.stem!, index: Number(m.groups!.idx) } : null;
-}
-
-/** The name of part `index` of `stem`'s set, as the fork writes it. */
-export const partFileName = (stem: string, index: number): string => `${stem}.part-${index}.ladruno`;
 const STAGE_PREFIX = "MODEL_STAGE[";
 const STAGE_NAME = /^MODEL_STAGE\[(\d+)\]$/;
 /** Ladruno `KIND` → stage kind; `eigen` is static (see the header). */

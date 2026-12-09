@@ -31,7 +31,7 @@
 // `<stem>.results.h5`.
 //
 // The suffixes are matched case-insensitively, except the part suffix: a part
-// file is named by reader/ladruno.ts `partFileOf`, the fork schema's rule,
+// file is named by schema/partFile.ts `partFileOf`, the fork schema's rule,
 // which is case-sensitive (#3163), so `<stem>.PART-0.LADRUNO` is a `.ladruno`
 // of the stem `<stem>.PART-0`, never a part. The opened file keeps its own
 // spelling in the set; the siblings are probed under the conventional
@@ -49,7 +49,7 @@
 
 import { readdirSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { partFileName, partFileOf } from "../reader/ladruno.ts";
+import { partFileName, partFileOf } from "../schema/partFile.ts";
 import { partsOfOtherCase, partsOfStem } from "../reader/ladrunoParts.ts";
 
 export type Kind = "model" | "geometry" | "results" | "user" | "workspace" | "particles";
@@ -90,7 +90,7 @@ export function samePath(a: string | null, b: string | null, fold: boolean = FOL
   return fold ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
-/** The stem (with its directory) and index of a part file's path, or null when it is not one (reader/ladruno.ts `partFileOf`). */
+/** The stem (with its directory) and index of a part file's path, or null when it is not one (schema/partFile.ts `partFileOf`). */
 function partPath(path: string): { stem: string; index: number } | null {
   const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
   const part = partFileOf(path.slice(cut));
