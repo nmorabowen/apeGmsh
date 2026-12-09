@@ -262,6 +262,18 @@ class FieldHelper:
         )
         return tag
 
+    def post_view(self, view_tag: int) -> int:
+        """Create a ``PostView`` field that sizes from a gmsh view.
+
+        Use a **list-data** view: a model-data view stops answering
+        probes once the mesh is cleared, so it cannot size a new mesh
+        (ADR 0136 INV-3; ``g.mesh.adapt.apply`` checks this).
+        """
+        tag = self.add("PostView")
+        gmsh.model.mesh.field.setNumber(tag, "ViewTag", int(view_tag))
+        self._log(f"post_view(view={view_tag}) -> field {tag}")
+        return tag
+
     def minimum(self, field_tags: list[int]) -> int:
         """Create a ``Min`` field — element-wise minimum of several fields."""
         tag = gmsh.model.mesh.field.add("Min")
