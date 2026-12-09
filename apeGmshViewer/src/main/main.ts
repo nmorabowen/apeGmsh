@@ -65,7 +65,7 @@ import { fileURLToPath } from "node:url";
 import type { UserColumnRead } from "../reader/userFile.ts";
 import type { CaseRead } from "../reader/userSpectra.ts";
 import { candidates, classify, FOLD_CASE, fileFromArgv, listDir, pairSet, samePath, type Kind, type OpenSet } from "./pairing.ts";
-import { compareStagesOf } from "./results.ts";
+import { compareStagesOf } from "./compareStages.ts";
 import { MaterialTestRunner, saveCsv } from "./materialTest.ts";
 import { OpenSession, Study } from "./session.ts";
 import { confinedToStudy, isManifestPath, readVariants, resolveRow, type VariantsFs } from "../reader/variants.ts";
@@ -101,7 +101,7 @@ const preload = join(here, "preload.cjs");
 const loaderEntry = import.meta.url.endsWith(".ts") ? join(here, "loader", "process.ts") : join(here, "loader.mjs");
 const loader = new Loader(() => forkLoader(loaderEntry));
 // VR3-c: the `.user.h5` read doors wait here while a combination save of the same file is in flight (./combinations.ts `SaveGate`).
-const saveGate = new SaveGate();
+const saveGate = new SaveGate({ realpath: (path) => realpathSync.native(path), fold: FOLD_CASE });
 
 // The command line is read in ./args.ts (VH2, #2866); a refused one exits here, before anything starts.
 if (badArgs !== null) {
