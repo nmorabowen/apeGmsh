@@ -624,6 +624,10 @@ const reductionCases: { value: string | null; both?: boolean; verdict: "SUM" | R
   { value: "SUM\t", verdict: /REACTION_FORCE@PARTITION_REDUCTION is "SUM\\t" in run\.part-1\.ladruno; expected one of NONE, SUM, UNSUPPORTED/, python: "raises 'SUM\\t'" },
   { value: "SUM\n", verdict: /REACTION_FORCE@PARTITION_REDUCTION is "SUM\\n" in run\.part-1\.ladruno; expected one of NONE, SUM, UNSUPPORTED/, python: "raises 'SUM\\n'" },
   { value: "SUM\0\0\0", verdict: "SUM", python: "SUM" },
+  // Pins a known divergence from Python (#3347 ruling): Python reads b"SUM\x00X" and refuses it;
+  // h5wasm cuts at the first NUL, so the viewer reads SUM and cannot tell it from NUL padding.
+  // If h5wasm ever exposes the raw bytes this test should fail: then refuse the value, as Python does.
+  { value: "SUM\0X", verdict: "SUM", python: "raises 'SUM\\x00X'" },
   { value: "", verdict: /REACTION_FORCE@PARTITION_REDUCTION is "" in run\.part-1\.ladruno; expected one of NONE, SUM, UNSUPPORTED/, python: "raises ''" },
   { value: "\0\0", verdict: /REACTION_FORCE@PARTITION_REDUCTION is "" in run\.part-1\.ladruno; expected one of NONE, SUM, UNSUPPORTED/, python: "raises ''" },
   { value: null, verdict: /REACTION_FORCE has no PARTITION_REDUCTION in run\.part-1\.ladruno \(schema §7\.1\); a part set never assumes NONE/, python: "SUM, from the group name (a separate divergence)" },

@@ -425,8 +425,12 @@ export class LadrunoFile {
    * (schema §7.1), or null when the group has none. Read as Python's
    * `_ladruno.py` `node_partition_reduction` reads it: NULs and spaces off both
    * ends, then upper case (`strip("\x00 ").upper()`), so a tab or newline stays
-   * and is refused (#3262). h5wasm cuts a string at its first NUL, so a value
-   * with a leading NUL reads as "" here and is refused where Python reads past it.
+   * and is refused (#3262). h5wasm cuts a string at its first NUL and does not
+   * expose the raw bytes, so two cases differ from Python: a leading NUL reads as
+   * "" and is refused by name, where Python reads past it; an interior NUL reads
+   * as the text before it (`b"SUM\x00X"` reads as SUM), where Python refuses it.
+   * h5wasm cannot tell that value from NUL padding (`b"SUM\x00\x00"`), so the
+   * viewer cannot refuse it without refusing valid files (#3347 ruling).
    * Not checked here: reader/ladrunoParts.ts refuses an absent or unknown value by name.
    */
   nodalReduction(stageId: string, component: string): string | null {
