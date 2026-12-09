@@ -15,7 +15,7 @@ import { emptyDefinitions } from "../src/reader/read.ts";
 import { BlobStore } from "../src/state/blobs.ts";
 import { cellPath, opsRowPath } from "../src/state/decls.ts";
 import { loadModel } from "../src/state/load.ts";
-import { chainOf, inspected, refusalsOf } from "../src/state/selectors.ts";
+import { chainOf, failureOf, inspected, refusalsOf } from "../src/state/selectors.ts";
 import { initialState, reduce, Store, type Event, type State } from "../src/state/store.ts";
 import type { EventType, ModelLoad, Pick } from "../src/state/types.ts";
 import { blobRefsOf, Effects, parseRefusal, type Bridge, type OpenSet } from "../src/effects.ts";
@@ -471,6 +471,45 @@ test("files: opened siblings, a stale model after fileChanged, a refused zone, a
   assert.equal(failed.artifacts.model?.status, "failed");
   assert.equal(failed.artifacts.geometry?.status, "opened", "the siblings survive the model's failure");
   assert.equal(reduce(loaded, EVERY.fileFailed).artifacts.results?.error, "no reader");
+});
+
+// VR5-u7 (#3275): a results file the results host refused is a refused line, its reason verbatim, until a read answers.
+test("VR5-u7: a refused results file is one refused line with its reason, after the zone lines, until a read answers", () => {
+  const R = "x.results.h5";
+  const line = (reason: string) => `results file ${R} was not read: ${reason}`;
+  const openedR = reduce(loaded, { type: "fileOpened", artifact: "results", path: R });
+  assert.deepEqual(refusalsOf(openedR), [], "opened (loading): no line");
+  const failed = reduce(openedR, { type: "fileFailed", artifact: "results", path: R, error: "no reader" });
+  assert.deepEqual(refusalsOf(failed), [line("no reader")], "the reason, verbatim");
+  // ArtifactInfo.error is `string | null`; a failure with no reason says so, never "null".
+  const noReason: State = { ...failed, artifacts: { ...failed.artifacts, results: { ...failed.artifacts.results!, error: null } } };
+  assert.deepEqual(refusalsOf(noReason), [line("no reason was given")]);
+  // A fileChanged marks it stale: the line stays until the retry answers.
+  const stale = reduce(failed, { type: "fileChanged", path: R });
+  assert.equal(stale.artifacts.results?.stale, true);
+  assert.deepEqual(refusalsOf(stale), [line("no reader")], "failed and stale: the line stays");
+  const retrying = reduce(stale, { type: "fileOpened", artifact: "results", path: R });
+  // The same-path fileOpened keeps status "failed" and clears the error (reduce.ts), so the line stays without its reason.
+  assert.deepEqual(refusalsOf(retrying), [line("no reason was given")], "the retry has not answered: the line stays");
+  const ready = reduce(retrying, EVERY.resultsLoaded);
+  assert.equal(ready.artifacts.results?.status, "ready");
+  assert.deepEqual(refusalsOf(ready), [], "re-read ready: the line goes");
+  const refailed = reduce(retrying, { type: "fileFailed", artifact: "results", path: R, error: "still no reader" });
+  assert.deepEqual(refusalsOf(refailed), [line("still no reader")], "the retry's own reason");
+  // A model zone refusal with it: the zone line first, as today.
+  assert.deepEqual(refusalsOf(reduce(failed, EVERY.zoneRefused)), [
+    "model file written by an older apeGmsh: its neutral zone is version 1.9.0, this app reads 2.10 and any later 2.x (major 2 only)",
+    line("no reader"),
+  ]);
+  // A failed model keeps its own surface (failureOf), word for word, and adds no line here.
+  const modelFailed = reduce(loaded, { type: "fileFailed", artifact: "model", path: model.path, error: "boom" });
+  assert.deepEqual(refusalsOf(modelFailed), []);
+  assert.equal(failureOf(modelFailed), `${model.path}: boom`);
+  const bothFailed = reduce(reduce(modelFailed, { type: "fileOpened", artifact: "results", path: R }), { type: "fileFailed", artifact: "results", path: R, error: "no reader" });
+  assert.equal(failureOf(bothFailed), `${model.path}: boom`);
+  assert.deepEqual(refusalsOf(bothFailed), [line("no reader")], "only the results artifact's line");
+  // A failed geometry sibling is not this line's: the card scopes it to the results artifact.
+  assert.deepEqual(refusalsOf(reduce(loaded, { type: "fileFailed", artifact: "geometry", path: "x.geometry.h5", error: "bad" })), []);
 });
 
 test("fileClosed drops a sibling, or the model with its derivations; a mid-read fileChanged survives fileLoaded", () => {
