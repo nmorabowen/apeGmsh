@@ -6,12 +6,15 @@
 //   - EPERM, EACCES and EBUSY are a holder (`held`), and nothing else is;
 //   - a save that fails unlinks its partial, the replace's own failure included,
 //     and a save that replaced the file unlinks nothing;
-//   - the sweep removes only this host's partials of this file whose pid is dead.
+//   - the sweep removes only this host's partials of this file whose pid is dead;
+//   - `inspectAt` honours its depth and falls back when `inspect` throws (VR5-u5, #3351).
 
 import assert from "node:assert/strict";
+import { constants } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { hostToken, isHeld, partialName, PartialWrite, sweepDeadPartials, UNKNOWN_HOST } from "../../src/main/partialWrite.ts";
+import { inspect } from "node:util";
+import { hostToken, inspectAt, isHeld, partialName, PartialWrite, sweepDeadPartials, UNKNOWN_HOST } from "../../src/main/partialWrite.ts";
 
 const DIR = join("some", "set");
 const FILE = join(DIR, "plate.user.h5");
@@ -51,6 +54,31 @@ test("EPERM, EACCES and EBUSY are a holder; ENOENT, an error with no code, and a
   assert.equal(isHeld(new Error("no code")), false);
   assert.equal(isHeld(null), false);
   assert.equal(isHeld(undefined), false);
+});
+
+test("the held codes are exactly EPERM, EACCES and EBUSY of every errno code: a new one (EIO, ENOSPC, EROFS) fails here", () => {
+  const held = Object.keys(constants.errno).filter((c) => isHeld(Object.assign(new Error(c), { code: c })));
+  assert.deepEqual(held.sort(), ["EACCES", "EBUSY", "EPERM"]);
+  for (const c of ["EIO", "ENOSPC", "EROFS"]) assert.ok(c in constants.errno, `${c} is an errno code here, so the sweep above covers it`);
+});
+
+test("inspectAt prints to its depth: one level inside in full, one level past as [Object]", () => {
+  const nested = { a: { b: { c: { d: { e: 1 } } } } };
+  const at1 = inspectAt(1)(nested);
+  assert.match(at1, /b: \[Object\]/);
+  assert.doesNotMatch(at1, /c:/);
+  const at3 = inspectAt(3)(nested);
+  assert.match(at3, /c: \{ d: \[Object\] \}/, "depth 3 prints c in full and d as [Object]");
+  assert.doesNotMatch(at3, /e:/);
+  // ipc.ts and source.ts `shown` are inspectAt(3): its other options, as their old copies had them.
+  const big = { list: Array.from({ length: 12 }, (_, i) => i), text: "x".repeat(301), nested };
+  assert.equal(inspectAt(3)(big), inspect(big, { depth: 3, breakLength: Infinity, maxArrayLength: 10, maxStringLength: 300 }));
+});
+
+test("inspectAt never throws: an inspect that throws falls back to Object.prototype.toString", () => {
+  const hostile = { [inspect.custom]() { throw new Error("no"); } };
+  assert.throws(() => inspect(hostile), /no/, "the bare inspect throws on it");
+  assert.equal(inspectAt(3)(hostile), "[object Object]");
 });
 
 test("a replace renames the partial over the file once, and a discard after it unlinks nothing", () => {
@@ -114,6 +142,9 @@ test("the sweep removes only this host's partials of this file whose pid is dead
     `plate.user.h5.myhost-${DEAD}-0badf00d.partial.bak`,
     `plate.user.h5.myhost-${DEAD}.partial`,
     `plate.user.h5.MyHost-${DEAD}-0badf00d.partial`, // a host token is lower case
+    `plate.user.h5.myhost-${DEAD}-.partial`, // an empty token: the token's `+` is not `*`
+    `plate.user.h5_myhost-${DEAD}-0badf00d.partial`, // the `.` after the file name is literal
+    `plate.user.h5.myhost-${DEAD}-0badf00d_partial`, // so is the `.` before `partial`
     `plate.user.h5`,
   ];
   assert.deepEqual(swept(FILE, [mine, ...kept]), [join(DIR, mine)]);

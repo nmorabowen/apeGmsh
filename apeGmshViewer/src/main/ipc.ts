@@ -16,9 +16,9 @@
 // holds it to `electron`). The tool windows' port envelopes are in src/tools/contract.ts.
 
 import type { IpcMainEvent, IpcMainInvokeEvent, IpcRendererEvent } from "electron";
-import { inspect } from "node:util";
 import { SPECTRA_FAMILIES, type CaseRead, type SpectrumTarget } from "../reader/userSpectra.ts";
 import { checkPlan } from "../state/extrapolation.ts";
+import { inspectAt } from "./partialWrite.ts";
 import { checkToolRequest } from "./toolBroker.ts";
 import type { UserColumnRead } from "../reader/userFile.ts";
 import type { SpecVariant, ViewSpec } from "../spec/spec.ts";
@@ -248,11 +248,7 @@ export function guarded(channel: string, guard: AnyGuard, fn: (e: IpcMainInvokeE
 
 /** A request as a log line, whatever the IPC carried (a BigInt, a cycle): never throws, unlike `JSON.stringify` (VU11, #2750). */
 export function shown(req: unknown): string {
-  try {
-    return inspect(req, { depth: 3, breakLength: Infinity, maxArrayLength: 10, maxStringLength: 300 });
-  } catch {
-    return Object.prototype.toString.call(req);
-  }
+  return inspectAt(3)(req);
 }
 
 /** A guard's verdict: the arguments the handler takes, or the refusal's whole line. */
