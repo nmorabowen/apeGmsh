@@ -20,7 +20,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -41,7 +41,7 @@ import {
   type CombinationH5,
 } from "../../src/main/combinations.ts";
 import { hostToken } from "../../src/main/workspace.ts";
-import { listDir } from "../../src/main/pairing.ts";
+import { FOLD_CASE, listDir } from "../../src/main/pairing.ts";
 import { appendH5, openH5, openHandlesOn } from "../../src/reader/h5open.ts";
 import { readRevision, readUserFile, type UserH5 } from "../../src/reader/userFile.ts";
 import type { CombinationSaveIn, UserCombinationIn } from "../../src/state/types/user.ts";
@@ -540,7 +540,7 @@ test("the door: one edit with closed keys, never a path; an agent mode is refuse
   const f = folder();
   const handlers = new Map<string, (e: unknown, ...a: unknown[]) => unknown>();
   let mode = "view";
-  registerCombinations({ handle: (c, fn) => void handlers.set(c, fn) }, { target: () => f.target, cannotWrite: () => (mode === "view" ? null : `--mode=${mode} never writes`), deps: deps(), gate: new SaveGate() });
+  registerCombinations({ handle: (c, fn) => void handlers.set(c, fn) }, { target: () => f.target, cannotWrite: () => (mode === "view" ? null : `--mode=${mode} never writes`), deps: deps(), gate: new SaveGate({ realpath: (p) => realpathSync.native(p), fold: FOLD_CASE }) });
   const door = handlers.get("combinations:save")!;
   const bytes = readFileSync(f.file);
   const expect = tokenNow(f.file);

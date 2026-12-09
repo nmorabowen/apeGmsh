@@ -37,14 +37,13 @@
 
 import { randomBytes } from "node:crypto";
 import { closeSync, constants as fsConstants, fsyncSync, openSync, readdirSync, readSync, renameSync, statfsSync, statSync, unlinkSync, writeSync } from "node:fs";
-import { dirname } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import * as h5wasm from "h5wasm/node";
 import { combinationHeldRefusal } from "../combination/author.ts";
 import { appendH5, closeHandlesOn } from "../reader/h5open.ts";
 import { modelCombinationRows, readForWrite, readRevision, readUserSet, UserWriteRefused, type UserH5, type UserWriteBase } from "../reader/userFile.ts";
 import { resolve as resolveRows, type Combination } from "../reader/userRules.ts";
 import type { CombinationEdit, CombinationSaveIn, UserCombinationIn, UserReadIn } from "../state/types/user.ts";
-import { samePath } from "./pairing.ts";
 import { hostToken, inspectAt, isHeld, PartialWrite, pidAlive, sweepDeadPartials } from "./partialWrite.ts";
 import { tokenOf } from "./workspace.ts";
 
@@ -473,14 +472,47 @@ export async function saveCombination(deps: CombinationDeps, target: Combination
  * the save replaces it, and the user's own save would be refused `held`. main.ts's `.user.h5`
  * read doors wait here (`settled`) for every save of the same file to settle first, then read
  * the revision it put in place. A read of another file never waits.
+ *
+ * VR5-u2 (#3240): a file is keyed by what it is, not how it is spelled: its real path (every link,
+ * junction, `..` and 8.3 short name resolved, `realpath` = fs.realpathSync.native in main.ts),
+ * case-folded where the file system folds (`fold` = pairing.ts FOLD_CASE), as reader/variants.ts
+ * resolves a row. So a relative and an absolute spelling, or one through a junction, of the
+ * `.user.h5` being saved wait. Python's oracle is Results.py `_same_file` (`os.path.samefile`).
  */
 export class SaveGate {
-  private readonly inflight = new Set<{ file: string; done: Promise<unknown> }>();
+  private readonly inflight = new Set<{ key: string; done: Promise<unknown> }>();
+  private readonly fs: { realpath(path: string): string; fold: boolean };
+
+  constructor(fs: { realpath(path: string): string; fold: boolean }) {
+    this.fs = fs;
+  }
+
+  /**
+   * The identity `file` is gated under. A path that does not exist yet (a first save) has no real
+   * path, so `realpath` throws: its deepest existing folder is resolved and the rest joined on
+   * (variants.ts `resolveLoose`, Python's non-strict `Path.resolve()`), never a throw out of `run`
+   * or `settled`, and two spellings of the same new file still match. An empty path names no file:
+   * it matches only itself (resolving it would name the working folder).
+   */
+  private key(file: string): string {
+    if (file === "") return "";
+    const loose = (p: string): string => {
+      try {
+        return this.fs.realpath(p);
+      } catch {
+        const up = dirname(p);
+        return up === p ? p : join(loose(up), basename(p));
+      }
+    };
+    const real = resolve(loose(file));
+    return this.fs.fold ? real.toLowerCase() : real;
+  }
 
   /** Run `save` of `file`; it counts as in flight from now until it settles. */
   run<T>(file: string, save: () => Promise<T>): Promise<T> {
+    const key = this.key(file);
     const done = save();
-    const entry = { file, done };
+    const entry = { key, done };
     this.inflight.add(entry);
     done.then(
       () => this.inflight.delete(entry),
@@ -491,8 +523,9 @@ export class SaveGate {
 
   /** Resolves once no save of `file` is in flight (one that starts meanwhile is waited for too); at once when none is. */
   async settled(file: string): Promise<void> {
+    const key = this.key(file);
     for (;;) {
-      const mine = [...this.inflight].filter((e) => samePath(e.file, file)).map((e) => e.done);
+      const mine = [...this.inflight].filter((e) => e.key === key).map((e) => e.done);
       if (mine.length === 0) return;
       await Promise.allSettled(mine);
     }
