@@ -752,6 +752,46 @@ test("VR5-i #3181: the panel counts and peaks only the element loads the arrows 
   assert.equal(nominal3D(dead, l3Blobs).surfacePressureCount, nTri);
 });
 
+test("VR5-u6 #3352: an OpenSees -surfacePressure counts only where the arrows draw it, on a face; on a line element or no element it is named", () => {
+  // loads3d.h5 holds line2 (fem ids 2..) and tri3 (fem ids 14..) elements; the eleLoad tag falls back to the fem id.
+  const lineId = l3Model.blocks.find((b) => b.alias === "line2")!.ids[0]!;
+  const triId = l3Model.blocks.find((b) => b.alias === "tri3")!.ids[0]!;
+  // loads3d.h5 has no /opensees: borrow shoebuckle's definitions for their time series; the patterns are replaced.
+  const rows = (...r: (string | number)[][]) => opsElementLoadsState({ ...l3State, definitions: shoeState.definitions }, 3, r);
+  // The panel and the arrows agree: the kind counts exactly when a pressure arrow is drawn.
+  const panel = (s: State, what: string) => {
+    const sum = loadsSummaryOf(s);
+    const drawn = nominal3D(s, l3Blobs).surfacePressureCount;
+    assert.equal(sum.counts.surfacePressure, drawn, `${what}: count ${sum.counts.surfacePressure}, arrows ${drawn}`);
+    return sum;
+  };
+
+  // On a shell (tris present): counted, peak set, no notice (unchanged).
+  const shell = panel(rows(["-ele", triId, "-type", "-surfacePressure", "5.0"]), "shell");
+  assert.deepEqual([shell.counts.surfacePressure, shell.peaks.surfacePressure, shell.notice], [1, 5, null]);
+
+  // On a tag absent from the mesh: count 0, peak unset, named.
+  const missing = panel(rows(["-ele", 987654321, "-type", "-surfacePressure", "5.0"]), "missing");
+  assert.deepEqual([missing.counts.surfacePressure, missing.peaks.surfacePressure], [0, 0]);
+  assert.match(missing.notice ?? "", /1 element load on no element in the mesh in Plain_1/);
+
+  // On a 2-node line element: the arrows place nothing, so no count and no peak (main gave 1 and 5), and named.
+  const onLine = panel(rows(["-ele", lineId, "-type", "-surfacePressure", "5.0"]), "line");
+  assert.deepEqual([onLine.counts.surfacePressure, onLine.peaks.surfacePressure], [0, 0]);
+  assert.match(onLine.notice ?? "", /1 surfacePressure on a line element in Plain_1/);
+  assert.equal(onLine.counts.elementLoads, 1, "the pattern still lists its row");
+
+  // A pattern mixing a line-element and a shell pressure: the shell's counts, with its own peak; the line one is named.
+  const mixed = panel(rows(["-ele", lineId, "-type", "-surfacePressure", "9.0"], ["-ele", triId, "-type", "-surfacePressure", "5.0"]), "mixed");
+  assert.deepEqual([mixed.counts.surfacePressure, mixed.peaks.surfacePressure], [1, 5]);
+  assert.match(mixed.notice ?? "", /1 surfacePressure on a line element in Plain_1/);
+
+  // One row on a line element and a shell draws on the shell: counted once, the line target named.
+  const both = panel(rows(["-ele", lineId, triId, "-type", "-surfacePressure", "5.0"]), "both");
+  assert.deepEqual([both.counts.surfacePressure, both.peaks.surfacePressure], [1, 5]);
+  assert.match(both.notice ?? "", /1 surfacePressure on a line element in Plain_1/);
+});
+
 test("OpenSees-pattern bare -surfaceLoad (the bridge's form) is listed with a notice, not dropped (#2385 review 2)", () => {
   const tag = shoeState.decls[shoeState.mesh!.elements[0]!]!.element!.metas[0]!.tag;
   const s = opsElementLoadsState(shoeState, 3, [["-ele", tag, "-type", "-surfaceLoad"]]);
@@ -1069,7 +1109,7 @@ test("LoadsLayer (Three.js), renderLoads (#loads panel), and Patterns window 'sh
                 rows: [
                   ["-ele", `${firstOpsTag}`, "-type", "-beamUniform", "-8000.0", "0.0", ""], // |q| = 8000 N/m = 8 kN/m
                   ["-ele", `${firstOpsTag}`, "-type", "-beamPoint", "-15000.0", "0.5", "0.0"], // |P| = 15000 N = 15 kN
-                  ["-ele", `${firstOpsTag}`, "-type", "-surfaceLoad", "-25000.0", "", ""], // |p| = 25000 Pa = 25 kPa
+                  ["-ele", `${firstOpsTag}`, "-type", "-surfaceLoad", "-25000.0", "", ""], // on a beam: no arrow, named (VR5-u6)
                 ],
               },
               sps: {
@@ -1103,7 +1143,9 @@ test("LoadsLayer (Three.js), renderLoads (#loads panel), and Patterns window 'sh
     assert.ok(Math.abs(sum7.peaks.nodalMoment - 2) < 1e-9, "peak nodalMoment = 2 kN·m");
     assert.ok(Math.abs(sum7.peaks.beamUniform - 8) < 1e-9, "peak beamUniform = 8 kN/m");
     assert.ok(Math.abs(sum7.peaks.beamPoint - 15) < 1e-9, "peak beamPoint = 15 kN");
-    assert.ok(Math.abs(sum7.peaks.surfacePressure - 25) < 1e-9, "peak surfacePressure = 25 kPa");
+    // A pressure on a line element draws no arrow, so it has no count and no peak (it pinned 25 kPa before VR5-u6).
+    assert.deepEqual([sum7.counts.surfacePressure, sum7.peaks.surfacePressure], [0, 0]);
+    assert.match(sum7.notice ?? "", /1 surfacePressure on a line element in Plain_All/);
     assert.ok(Math.abs(sum7.peaks.spTranslation - 0.012) < 1e-9, "peak spTranslation = 0.012 m");
     assert.ok(Math.abs(sum7.peaks.spRotation - 0.005) < 1e-9, "peak spRotation = 0.005 rad");
     assert.ok(Math.abs(sum7.peaks.baseExcitation - 1) < 1e-9, "peak baseExcitation = 1 m/s²");
@@ -1122,10 +1164,37 @@ test("LoadsLayer (Three.js), renderLoads (#loads panel), and Patterns window 'sh
     assert.match(text7, /max 2 kN·m/, "renders converted nodal moment peak with kN·m");
     assert.match(text7, /max 8 kN\/m/, "renders converted beamUniform peak with kN/m");
     assert.match(text7, /max 15 kN/, "renders converted beamPoint peak with kN");
-    assert.match(text7, /max 25 kPa/, "renders converted surfacePressure peak with kPa");
+    assert.doesNotMatch(text7, /Surface pressure/, "no surfacePressure kind row for the beam's pressure");
+    assert.match(text7, /1 surfacePressure on a line element in Plain_All/, "the notice names it instead");
     assert.match(text7, /max 0\.012 m/, "renders converted spTranslation peak with m");
     assert.match(text7, /max 0\.005 rad/, "renders converted spRotation peak with rad");
     assert.match(text7, /max 1 m\/s²/, "renders converted baseExcitation peak with m/s²");
+    // The surfacePressure peak in kPa, on the slab of loads3d.h5 where the arrows draw it: p = 7 Pa.
+    const slabText = (renderLoads(reduce(onlyCase("dead"), { type: "setContourUnits", source: "N_m_s", target: "kN_m_s" })) as unknown as MinimalEl).textContent;
+    assert.match(slabText, /Surface pressure \[kPa\]\d* · max 0\.007 kPa/, "renders converted surfacePressure peak with kPa");
+
+    // 5. VR5-u6 #3352: the notice names a skipped load whether the overlay is on or off.
+    const notices = (s: State) => (renderLoads(s) as unknown as MinimalEl).all((e) => e.className.includes("loads-notice"));
+    const kindRows = (s: State) => (renderLoads(s) as unknown as MinimalEl).all((e) => e.className.includes("loads-kind-row"));
+    const beamPath = shoeState.mesh!.elements[0]!;
+    const onTrussOn = opsElementLoadsState(
+      { ...shoeState, decls: { ...shoeState.decls, [beamPath]: { ...firstElemDecl, type: "Truss", refs: {}, element: { ...firstElemDecl.element!, metas: [{ ...firstElemDecl.element!.metas[0]!, type: "Truss", args: [1.0, 1] }] } } } },
+      2,
+      [["-ele", firstOpsTag, "-type", "-beamUniform", "-10.0"]],
+    );
+    const onTrussOff = reduce(onTrussOn, { type: "setLoads", on: false });
+    assert.equal(onTrussOff.loads.on, false);
+    // Overlay off, one truss-only beamUniform row: no kind row, and the notice names it.
+    assert.equal(kindRows(onTrussOff).length, 0, "the skipped row has no kind row");
+    assert.equal(notices(onTrussOff).length, 1, "overlay off: the notice is shown");
+    assert.match(notices(onTrussOff)[0]!.textContent, /1 beamUniform on an element that is not a beam-column in Plain_1/);
+    // Overlay on, same row: the notice shows once.
+    assert.equal(notices(onTrussOn).length, 1, "overlay on: the notice is shown once");
+    // Overlay off, nothing skipped: no notice row.
+    const onBeamOff = reduce(opsElementLoadsState(shoeState, 2, [["-ele", firstOpsTag, "-type", "-beamUniform", "-10.0"]]), { type: "setLoads", on: false });
+    assert.equal(loadsSummaryOf(onBeamOff).notice, null);
+    assert.equal(kindRows(onBeamOff).length, 1, "the drawn row has its kind row");
+    assert.equal(notices(onBeamOff).length, 0, "nothing skipped: no notice row");
   } finally {
     (globalThis as { document?: unknown }).document = prevDoc;
   }

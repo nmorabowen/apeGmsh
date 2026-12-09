@@ -172,6 +172,12 @@ function summarize(s: State, resolved: ReturnType<typeof collectResolvedPatterns
           skipTarget(p.title, "element load on no element in the mesh");
         } else if (el.kind === "bodyForce" && targetDecls.some((dp) => nodesPerElement(s, dp) < 3)) {
           skipTarget(p.title, "bodyForce on a line element");
+        } else if (el.kind === "surfacePressure" && targetDecls.some((dp) => nodesPerElement(s, dp) < 3)) {
+          // The arrows place a pressure on a face (tris, else 3+ nodes): a line element gets none.
+          skipTarget(p.title, "surfacePressure on a line element");
+          const faces = targetDecls.filter((dp) => nodesPerElement(s, dp) >= 3);
+          targetDecls.length = 0;
+          targetDecls.push(...faces);
         }
         // A row the arrows skip on every target (the rule above) draws nothing, so it is
         // neither counted nor in the peak: it reaches the panel as the notice only (#3181).
