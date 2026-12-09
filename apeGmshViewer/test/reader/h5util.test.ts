@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkStep, has, isDataset, isGroup, oneValue, resolves, toFloat64, trimEndNulAndWhitespace, trimNul, trimNulAndSpace } from "../../src/reader/h5util.ts";
+import { checkStep, has, isDataset, isGroup, oneValue, resolves, toFloat64, trimNul, trimNulAndSpace } from "../../src/reader/h5util.ts";
 import { has as geometryHas } from "../../src/reader/geometry.ts";
 import { ResultsError } from "../../src/reader/results.ts";
 import { LadrunoError } from "../../src/reader/ladrunoTypes.ts";
@@ -41,22 +41,21 @@ class Dataset {
 const H5 = { Group, Dataset };
 
 test("the trim rules: each is its Python string method, on the inputs where the copies differed", () => {
-  // [input, rstrip("\x00"), strip("\x00 "), the PARTITION_REDUCTION rule]
-  const cases: [string, string, string, string][] = [
-    ["SUM\0\0\0", "SUM", "SUM", "SUM"],
-    ["SUM \0", "SUM ", "SUM", "SUM"],
-    ["\0 SUM \0", "\0 SUM ", "SUM", "\0 SUM"],
-    [" SUM", " SUM", "SUM", " SUM"],
-    ["SUM\t\n\0", "SUM\t\n", "SUM\t\n", "SUM"],
-    ["SUM\0\t", "SUM\0\t", "SUM\0\t", "SUM"],
-    ["a\0b\0", "a\0b", "a\0b", "a\0b"],
-    ["\0\0", "", "", ""],
-    ["", "", "", ""],
+  // [input, rstrip("\x00"), strip("\x00 ")]
+  const cases: [string, string, string][] = [
+    ["SUM\0\0\0", "SUM", "SUM"],
+    ["SUM \0", "SUM ", "SUM"],
+    ["\0 SUM \0", "\0 SUM ", "SUM"],
+    [" SUM", " SUM", "SUM"],
+    ["SUM\t\n\0", "SUM\t\n", "SUM\t\n"],
+    ["SUM\0\t", "SUM\0\t", "SUM\0\t"],
+    ["a\0b\0", "a\0b", "a\0b"],
+    ["\0\0", "", ""],
+    ["", "", ""],
   ];
-  for (const [s, nul, nulSpace, endWs] of cases) {
+  for (const [s, nul, nulSpace] of cases) {
     assert.equal(trimNul(s), nul, `trimNul(${JSON.stringify(s)})`);
     assert.equal(trimNulAndSpace(s), nulSpace, `trimNulAndSpace(${JSON.stringify(s)})`);
-    assert.equal(trimEndNulAndWhitespace(s), endWs, `trimEndNulAndWhitespace(${JSON.stringify(s)})`);
   }
 });
 
