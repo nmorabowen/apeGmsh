@@ -233,7 +233,7 @@ test("userPathOf is main/pairing.ts candidates' user slot for every file the app
   assert.throws(() => userPathOf({ model: "C:/w/run.txt", results: null }), /is not a <stem>\.h5/);
 });
 
-// #3170: the part branch is reader/ladruno.ts `partFileOf`'s rule, case-sensitive (#3163). The
+// #3170: the part branch is schema/partFile.ts `partFileOf`'s rule, case-sensitive (#3163). The
 // oracle is main/pairing.ts `candidates`, which reads `partFileOf`: for each damage case of
 // test/results/ladrunoParts.test.ts the user file is the one pairing names. Before the fix the
 // branch took any case (`/i`) and put `RUN.PART-0.LADRUNO`'s user file at `RUN.user.h5`.
