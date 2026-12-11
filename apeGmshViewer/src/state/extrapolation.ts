@@ -24,6 +24,7 @@
 //   that gave a value), never a value of the points that survive.
 
 import type { BlobStore } from "./blobs.ts";
+import { memoSelector } from "./memo.ts";
 import type { BlobRef, BlockInfo, Decl, DeclPath, ExtrapolationVerdict } from "./types.ts";
 
 export type { ExtrapolationVerdict };
@@ -442,8 +443,6 @@ export function cellLookup(decls: Readonly<Record<DeclPath, Decl>>, blocks: read
   };
 }
 
-let planMemo: { key: string; plan: ExtrapPlan } | null = null;
-
 /** What `planFor` reads of an element contour view (selectors `ContourView`, state `element`). */
 export interface PlanView {
   joinKey: string;
@@ -459,17 +458,20 @@ export interface PlanView {
  * effects (step range, scan) and the viewport (colours) share it.
  */
 export function planFor(view: PlanView, s: { decls: Readonly<Record<DeclPath, Decl>>; blocks: readonly BlockInfo[] }, blobs: BlobStore): ExtrapPlan {
-  const key = `${view.joinKey}|${view.topology}|mean ${view.fallback?.groups.join(",") ?? ""}`;
-  if (planMemo?.key === key) return planMemo.plan;
-  const groups = view.groups.map((g) => {
-    const eids = blobs.get(g.eids);
-    if (!(eids instanceof Float64Array)) throw new TypeError(`element contour: ${g.eids.id} is not f64`);
-    return { id: g.id, nElements: g.nElements, nGauss: g.nGauss, eids, naturalCoords: g.naturalCoords };
-  });
-  const plan = buildPlan(view.topology, groups, cellLookup(s.decls, s.blocks, blobs), view.fallback?.groups ?? []);
-  planMemo = { key, plan };
-  return plan;
+  return planSlot(view, s, blobs);
 }
+
+const planSlot = memoSelector(
+  (view: PlanView, _s: Parameters<typeof planFor>[1], _blobs: BlobStore) => [`${view.joinKey}|${view.topology}|mean ${view.fallback?.groups.join(",") ?? ""}`] as const,
+  (_key, view, s, blobs): ExtrapPlan => {
+    const groups = view.groups.map((g) => {
+      const eids = blobs.get(g.eids);
+      if (!(eids instanceof Float64Array)) throw new TypeError(`element contour: ${g.eids.id} is not f64`);
+      return { id: g.id, nElements: g.nElements, nGauss: g.nGauss, eids, naturalCoords: g.naturalCoords };
+    });
+    return buildPlan(view.topology, groups, cellLookup(s.decls, s.blocks, blobs), view.fallback?.groups ?? []);
+  },
+);
 
 // -- vertices ---------------------------------------------------------------------
 

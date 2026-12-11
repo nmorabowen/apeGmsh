@@ -75,7 +75,12 @@ export const NODE_DEPTH_GLSL = `
     gl_Position.z -= ${NODE_DEPTH_ORTHO} * gl_Position.w;
   }`;
 
-/** The normalised depth a marker at view-space `mv` is drawn at under `projection` (column-major, as three.js stores it). */
+/**
+ * The normalised depth a marker at view-space `mv` is drawn at under `projection` (column-major, as three.js stores it).
+ * The pull itself runs on the GPU: this is `NODE_DEPTH_GLSL`'s arithmetic in JS, from the same three constants, and
+ * test/nodes.test.ts holds the shader's exact text beside it, so the two change together.
+ */
+// test hook: GPU mirror of NODE_DEPTH_GLSL
 export function nodeClipZ(projection: ArrayLike<number>, mv: readonly [number, number, number]): number {
   const p = projection;
   const clip = (x: number, y: number, z: number): [number, number] => [p[2]! * x + p[6]! * y + p[10]! * z + p[14]!, p[3]! * x + p[7]! * y + p[11]! * z + p[15]!];

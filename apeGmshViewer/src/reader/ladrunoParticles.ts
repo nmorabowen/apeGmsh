@@ -37,14 +37,11 @@
 //
 // Browser-safe: no Node import, and no import of reader/ladruno.ts (it imports this).
 
+import { indexOfSorted } from "../mesh/numeric.ts";
 import type { UnitSystemId } from "../state/types.ts";
-import { UNIT_SYSTEMS } from "../state/units.ts";
+import { UNIT_SYSTEMS } from "../schema/units.ts";
 import { H5ReadError, readRows, type H5ReadModule, type H5RowsDataset } from "./h5open.ts";
-
-/** HDF5 type classes, as h5wasm reports `metadata.type`. */
-const H5T_INTEGER = 0;
-const H5T_FLOAT = 1;
-const H5T_STRING = 3;
+import { H5T_FLOAT, H5T_INTEGER, H5T_STRING, trimNul } from "./h5util.ts";
 
 /** Field names: §2.5 C2-NAME. */
 const FIELD_NAME = /^[A-Z][A-Z0-9_]*$/;
@@ -876,15 +873,9 @@ export function registryRows(registry: Float64Array, ids: Float64Array, where: s
   const rows = new Int32Array(ids.length);
   for (let i = 0; i < ids.length; i++) {
     const id = ids[i]!;
-    let lo = 0;
-    let hi = registry.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (registry[mid]! < id) lo = mid + 1;
-      else hi = mid;
-    }
-    if (lo >= registry.length || registry[lo] !== id) throw new ParticleContractError("C2-ID", `${where}: particle ${id} is not in the stage registry`);
-    rows[i] = lo;
+    const row = indexOfSorted(registry, id);
+    if (row < 0) throw new ParticleContractError("C2-ID", `${where}: particle ${id} is not in the stage registry`);
+    rows[i] = row;
   }
   return rows;
 }
@@ -923,7 +914,7 @@ function one(v: unknown, where: string, code: string): unknown {
 /** A string value with the NUL padding of a fixed-length string removed. */
 function trimText(v: unknown): string {
   if (typeof v !== "string") throw new ParticleContractError("C2-ATTR", `a string attribute read as ${typeof v}`);
-  return v.replace(/\0+$/, "");
+  return trimNul(v);
 }
 
 function safe(x: bigint, where: string): number {

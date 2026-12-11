@@ -15,20 +15,20 @@ import { ELEMENT_SYNTAX } from "../chain/signatures.ts";
 import { runOfTag } from "../model/tagRuns.ts";
 import type { Param } from "../model/types.ts";
 import type { LadrunoLineStationStep, LadrunoProvenance, LineStationComponent } from "../reader/ladruno.ts";
+import { stageByName } from "./activation.ts";
+import { decodeEleLoadRow, eleLoadTokenRows, isBeamElementDecl } from "./eleLoad.ts";
 import type { ResultsPairing } from "./results.ts";
+import { evaluatePatternFactor, resolvePatternSeries } from "./timeSeries.ts";
 import type {
   AnalysisDef,
   Decl,
-  DeclParams,
   DeclPath,
   DeclRecord,
-  DeclValue,
   Definitions,
   DefObject,
   ResultsStage,
   SequenceZone,
   SpatialNdm,
-  State,
   Table,
 } from "./types.ts";
 
@@ -110,14 +110,7 @@ export type BeamForceComponent = "N" | "Vy" | "Vz" | "T" | "My" | "Mz";
 export const BEAM_FORCE_COMPONENTS: readonly BeamForceComponent[] = ["N", "Vy", "Vz", "T", "My", "Mz"];
 
 export function isBeamForceComponent(comp: LineStationComponent | string): comp is BeamForceComponent {
-  return (
-    comp === "N" ||
-    comp === "Vy" ||
-    comp === "Vz" ||
-    comp === "T" ||
-    comp === "My" ||
-    comp === "Mz"
-  );
+  return (BEAM_FORCE_COMPONENTS as readonly string[]).includes(comp);
 }
 
 /** Normalize `2 | 3 | null | undefined | SpatialNdm` into `2 | 3 | null`. */
@@ -231,19 +224,15 @@ export function scaleBeamSpanLoad(load: BeamSpanSegmentLoad, factor: number): Be
   };
 }
 
-// -- 1. Parsing `eleLoad` rows (`-beamUniform` and unsupported load types) -----
+// -- 1. `eleLoad` rows: decoded once in state/eleLoad.ts (VR1-b #3161) --------
 
 export type ParsedEleLoad =
   | {
       readonly kind: "beamUniform";
       readonly eleTags: number[];
       readonly load: BeamSpanSegmentLoad;
-      /**
-       * `"canonical"` when parsed from the `h5-schema.md` / `pattern.py` /
-       * `_beam_diagrams.py` token order; `"tcl_cpp_3d8"` when 3-D 8-arg tokens
-       * had `aL, bL` at indices `[2, 3]` (`Wya Wzb aL bL Wyb Wza Wxa Wxb`).
-       */
-      readonly tokenOrder: "canonical" | "tcl_cpp_3d8";
+      /** The token layout OpenSees read the values in (`EleLoadRow.layout`), e.g. `"wya wza wxa aL bL wyb wzb wxb"`. */
+      readonly layout: string;
     }
   | {
       readonly kind: "unsupported_load";
@@ -252,528 +241,30 @@ export type ParsedEleLoad =
       readonly reason: string;
     };
 
-function normalizeEleLoadTokens(tokens: readonly unknown[]): string[] {
-  const cleaned: string[] = [];
-  for (const t of tokens) {
-    if (t === null || t === undefined) continue;
-    const s = String(t).trim();
-    if (s !== "") cleaned.push(s);
-  }
-  return cleaned;
-}
-
 /**
- * Unpack an `element_loads` `Table` from `DefObject.tables["element_loads"]`
- * into individual token rows. Handles both flat row arrays (`string[][]`) and
- * `h5wasm`'s nested 2-D string dataset representation (`string[][][]`).
- */
-export function extractElementLoadRows(table: Table | undefined | null): string[][] {
-  if (!table || table.rows.length === 0) return [];
-  const out: string[][] = [];
-  for (const row of table.rows) {
-    if (!Array.isArray(row) || row.length === 0) continue;
-    if (row.every((cell) => Array.isArray(cell))) {
-      for (const sub of row) {
-        const toks = normalizeEleLoadTokens(sub as readonly unknown[]);
-        if (toks.length > 0) out.push(toks);
-      }
-    } else {
-      const toks = normalizeEleLoadTokens(row);
-      if (toks.length > 0) out.push(toks);
-    }
-  }
-  return out;
-}
-
-/**
- * Parse a single `eleLoad` argv row into either a `beamUniform` segment load
- * or an `unsupported_load` record (for `-beamPoint`, `-beamThermal`,
- * `-selfWeight`, malformed rows, etc.) without throwing.
+ * One `eleLoad` row as the span diagrams read it: a `-beamUniform` segment
+ * load, or an `unsupported_load` naming why not (`-beamPoint`, `-selfWeight`,
+ * any other type, or a row `decodeEleLoadRow` refuses). Never throws.
  */
 export function parseEleLoadRow(tokens: readonly (string | number)[], ndm: 2 | 3): ParsedEleLoad {
-  const cleaned = normalizeEleLoadTokens(tokens);
-  if (cleaned.length === 0) {
-    return { kind: "unsupported_load", loadType: "empty", eleTags: [], reason: "empty eleLoad token sequence" };
-  }
-
-  const eleTags: number[] = [];
-  let i = 0;
-  const n = cleaned.length;
-  let loadType: string | null = null;
-
-  while (i < n) {
-    const tok = cleaned[i]!;
-    if (tok === "-ele") {
-      i += 1;
-      while (i < n && !cleaned[i]!.startsWith("-")) {
-        const tag = Number(cleaned[i]!);
-        if (!Number.isInteger(tag)) {
-          return {
-            kind: "unsupported_load",
-            loadType: "malformed",
-            eleTags,
-            reason: `invalid integer element tag '${cleaned[i]!}' in eleLoad -ele`,
-          };
-        }
-        eleTags.push(tag);
-        i += 1;
-      }
-    } else if (tok === "-range" || tok === "-eleRange") {
-      if (i + 2 >= n) {
-        return {
-          kind: "unsupported_load",
-          loadType: "malformed",
-          eleTags,
-          reason: `eleLoad '${tok}' requires start and end element tags`,
-        };
-      }
-      const start = Number(cleaned[i + 1]!);
-      const end = Number(cleaned[i + 2]!);
-      if (!Number.isInteger(start) || !Number.isInteger(end) || end < start) {
-        return {
-          kind: "unsupported_load",
-          loadType: "malformed",
-          eleTags,
-          reason: `invalid eleLoad ${tok} [${cleaned[i + 1]!}, ${cleaned[i + 2]!}]`,
-        };
-      }
-      for (let tag = start; tag <= end; tag++) eleTags.push(tag);
-      i += 3;
-    } else if (tok === "-type") {
-      if (i + 1 >= n) {
-        return {
-          kind: "unsupported_load",
-          loadType: "missing",
-          eleTags,
-          reason: "eleLoad '-type' missing load type token",
-        };
-      }
-      loadType = cleaned[i + 1]!;
-      i += 2;
-      break;
-    } else {
-      return {
-        kind: "unsupported_load",
-        loadType: "unknown",
-        eleTags,
-        reason: `unexpected token '${tok}' in eleLoad before '-type'`,
-      };
-    }
-  }
-
-  if (loadType === null) {
-    return {
-      kind: "unsupported_load",
-      loadType: "missing",
-      eleTags,
-      reason: "eleLoad missing '-type' specification",
-    };
-  }
-
-  if (loadType !== "-beamUniform") {
-    return {
-      kind: "unsupported_load",
-      loadType,
-      eleTags,
-      reason: `element has '${loadType}' load (exact span reconstruction requires '-beamUniform' only)`,
-    };
-  }
-
-  const vals: number[] = [];
-  for (let k = i; k < n; k++) {
-    const v = Number(cleaned[k]!);
-    if (!Number.isFinite(v)) {
-      return {
-        kind: "unsupported_load",
-        loadType,
-        eleTags,
-        reason: `non-numeric -beamUniform parameter '${cleaned[k]!}'`,
-      };
-    }
-    vals.push(v);
-  }
-
-  let aL = 0.0;
-  let bL = 1.0;
-  let wya = 0.0;
-  let wyb = 0.0;
-  let wza = 0.0;
-  let wzb = 0.0;
-  let wxa = 0.0;
-  let wxb = 0.0;
-  let tokenOrder: "canonical" | "tcl_cpp_3d8" = "canonical";
-
-  if (ndm === 2) {
-    if (vals.length === 1) {
-      wya = wyb = vals[0]!;
-    } else if (vals.length === 2) {
-      wya = wyb = vals[0]!;
-      wxa = wxb = vals[1]!;
-    } else if (vals.length === 4) {
-      wya = wyb = vals[0]!;
-      wxa = wxb = vals[1]!;
-      aL = vals[2]!;
-      bL = vals[3]!;
-    } else if (vals.length === 6) {
-      wya = vals[0]!;
-      wxa = vals[1]!;
-      aL = vals[2]!;
-      bL = vals[3]!;
-      wyb = vals[4]!;
-      wxb = vals[5]!;
-    } else {
-      return {
-        kind: "unsupported_load",
-        loadType,
-        eleTags,
-        reason: `unsupported 2D -beamUniform value count ${vals.length} (expected 1, 2, 4, or 6)`,
-      };
-    }
-  } else if (ndm === 3) {
-    if (vals.length === 2) {
-      wya = wyb = vals[0]!;
-      wza = wzb = vals[1]!;
-    } else if (vals.length === 3) {
-      wya = wyb = vals[0]!;
-      wza = wzb = vals[1]!;
-      wxa = wxb = vals[2]!;
-    } else if (vals.length === 5) {
-      wya = wyb = vals[0]!;
-      wza = wzb = vals[1]!;
-      wxa = wxb = vals[2]!;
-      aL = vals[3]!;
-      bL = vals[4]!;
-    } else if (vals.length === 8) {
-      const canonicalValid = 0.0 <= vals[3]! && vals[3]! < vals[4]! && vals[4]! <= 1.0;
-      const tclCppValid = 0.0 <= vals[2]! && vals[2]! < vals[3]! && vals[3]! <= 1.0;
-      if (!canonicalValid && tclCppValid) {
-        wya = vals[0]!;
-        wzb = vals[1]!;
-        aL = vals[2]!;
-        bL = vals[3]!;
-        wyb = vals[4]!;
-        wza = vals[5]!;
-        wxa = vals[6]!;
-        wxb = vals[7]!;
-        tokenOrder = "tcl_cpp_3d8";
-      } else {
-        wya = vals[0]!;
-        wza = vals[1]!;
-        wxa = vals[2]!;
-        aL = vals[3]!;
-        bL = vals[4]!;
-        wyb = vals[5]!;
-        wzb = vals[6]!;
-        wxb = vals[7]!;
-      }
-    } else {
-      return {
-        kind: "unsupported_load",
-        loadType,
-        eleTags,
-        reason: `unsupported 3D -beamUniform value count ${vals.length} (expected 2, 3, 5, or 8)`,
-      };
-    }
-  } else {
-    return { kind: "unsupported_load", loadType, eleTags, reason: `ndm must be 2 or 3, got ${String(ndm)}` };
-  }
-
-  if (!(0.0 <= aL && aL < bL && bL <= 1.0)) {
-    return {
-      kind: "unsupported_load",
-      loadType,
-      eleTags,
-      reason: `invalid -beamUniform segment bounds aL=${aL}, bL=${bL} (must satisfy 0 <= aL < bL <= 1)`,
-    };
-  }
-
-  return { kind: "beamUniform", eleTags, load: { aL, bL, wya, wyb, wza, wzb, wxa, wxb }, tokenOrder };
-}
-
-/**
- * Direct parity wrapper for Python's `parse_ele_load_beam_uniform(tokens, ndm)`:
- * returns `{ eleTags, load }` for `-beamUniform` rows and throws `RangeError`
- * if the row is malformed or names a non-`-beamUniform` load type.
- */
-export function parseEleLoadBeamUniform(
-  tokens: readonly (string | number)[],
-  ndm: 2 | 3,
-): { eleTags: number[]; load: BeamSpanSegmentLoad; tokenOrder: "canonical" | "tcl_cpp_3d8" } {
-  const res = parseEleLoadRow(tokens, ndm);
-  if (res.kind !== "beamUniform") throw new RangeError(res.reason);
-  return { eleTags: res.eleTags, load: res.load, tokenOrder: res.tokenOrder };
-}
-
-// -- 2. Time-series factor `\lambda(t)` evaluation ----------------------------
-
-export type TimeSeriesEvalResult =
-  | { readonly ok: true; readonly factor: number }
-  | { readonly ok: false; readonly reason: string };
-
-function asFiniteNumber(v: unknown): number | null {
-  return typeof v === "number" && Number.isFinite(v) ? v : null;
-}
-
-function asFiniteNumberArray(v: unknown): number[] | null {
-  if (!Array.isArray(v)) return null;
-  const out: number[] = [];
-  for (const item of v) {
-    if (typeof item !== "number" || !Number.isFinite(item)) return null;
-    out.push(item);
-  }
-  return out;
-}
-
-function flattenTableNumbers(t: Table | undefined): number[] | null {
-  if (!t || t.rows.length === 0) return null;
-  const out: number[] = [];
-  const visit = (x: unknown): boolean => {
-    if (Array.isArray(x)) {
-      for (const item of x) {
-        if (!visit(item)) return false;
-      }
-      return true;
-    }
-    if (typeof x === "number" && Number.isFinite(x)) {
-      out.push(x);
-      return true;
-    }
-    return false;
+  const row = decodeEleLoadRow(tokens, ndm);
+  const eleTags = [...row.eleTags];
+  if (row.kind === "beamUniform") return { kind: "beamUniform", eleTags, load: { ...row.segment }, layout: row.layout };
+  if (row.kind === "refused") return { kind: "unsupported_load", loadType: row.type === null ? "malformed" : `-${row.type}`, eleTags, reason: row.reason };
+  return {
+    kind: "unsupported_load",
+    loadType: `-${row.type}`,
+    eleTags,
+    reason: `element has '-${row.type}' load (exact span reconstruction requires '-beamUniform' only)`,
   };
-  for (const r of t.rows) {
-    if (!visit(r)) return null;
-  }
-  return out.length > 0 ? out : null;
 }
 
-function interpolatePathSeries(
-  time: number,
-  knotsT: readonly number[],
-  knotsV: readonly number[],
-  factor: number,
-  useLast: boolean,
-): TimeSeriesEvalResult {
-  const n = knotsT.length;
-  if (n === 0 || knotsV.length !== n) {
-    return { ok: false, reason: "Path timeSeries has empty or mismatched time/values arrays" };
-  }
-  for (let i = 1; i < n; i++) {
-    if (!(knotsT[i]! > knotsT[i - 1]!)) {
-      return { ok: false, reason: "Path timeSeries time vector is not strictly increasing" };
-    }
-  }
-  const tFirst = knotsT[0]!;
-  const tLast = knotsT[n - 1]!;
-  const eps = 1e-12 * Math.max(1.0, Math.abs(tLast - tFirst));
-
-  if (time < tFirst - eps) return { ok: true, factor: 0.0 };
-  if (time <= tFirst + eps) return { ok: true, factor: factor * knotsV[0]! };
-  if (time > tLast + eps) return { ok: true, factor: useLast ? factor * knotsV[n - 1]! : 0.0 };
-  if (time >= tLast - eps) return { ok: true, factor: factor * knotsV[n - 1]! };
-
-  let lo = 0;
-  let hi = n - 1;
-  while (hi - lo > 1) {
-    const mid = (lo + hi) >> 1;
-    if (knotsT[mid]! <= time) lo = mid;
-    else hi = mid;
-  }
-  const t0 = knotsT[lo]!;
-  const t1 = knotsT[hi]!;
-  const v0 = knotsV[lo]!;
-  const v1 = knotsV[hi]!;
-  return { ok: true, factor: factor * (v0 + ((time - t0) / (t1 - t0)) * (v1 - v0)) };
-}
-
-function evalTrigSeries(
-  time: number,
-  tStart: number | null,
-  tFinish: number | null,
-  period: number | null,
-  factor: number,
-  shift: number,
-  zeroShift: number,
-): TimeSeriesEvalResult {
-  if (tStart === null || tFinish === null || period === null || !(period > 0) || !(tFinish > tStart)) {
-    return { ok: false, reason: "Trig timeSeries has invalid or missing t_start, t_end/t_finish, or period" };
-  }
-  if (!Number.isFinite(factor) || !Number.isFinite(shift) || !Number.isFinite(zeroShift)) {
-    return { ok: false, reason: "Trig timeSeries has non-finite factor, shift, or zero_shift" };
-  }
-  const ratio = zeroShift === 0.0 ? 0.0 : zeroShift / factor;
-  if (!Number.isFinite(ratio) || !(Math.abs(ratio) <= 1.0)) {
-    return { ok: false, reason: `Trig timeSeries has invalid zero_shift/factor ratio (${String(zeroShift)} / ${String(factor)})` };
-  }
-  const eps = 1e-12 * Math.max(1.0, Math.abs(tFinish - tStart));
-  if (time < tStart - eps || time > tFinish + eps) return { ok: true, factor: 0.0 };
-  const clampedT = Math.min(Math.max(time, tStart), tFinish);
-  const phi = shift - (period / (2.0 * Math.PI)) * Math.asin(ratio);
-  return { ok: true, factor: factor * Math.sin(((2.0 * Math.PI * (clampedT - tStart)) / period) + phi) + zeroShift };
-}
-
-function evalTimeSeriesFromDeclParams(rec: DeclParams, tables: Readonly<Record<string, Table>> | undefined, time: number): TimeSeriesEvalResult {
-  const type = rec.type;
-  const p = rec.params;
-  if (type === "Constant") return { ok: true, factor: asFiniteNumber(p["factor"]) ?? 1.0 };
-  if (type === "Linear") {
-    const factor = asFiniteNumber(p["factor"]) ?? 1.0;
-    const tStart = asFiniteNumber(p["t_start"] ?? p["tStart"]) ?? 0.0;
-    return { ok: true, factor: time < tStart - 1e-12 ? 0.0 : factor * time };
-  }
-  if (type === "Trig" || type === "Sine") {
-    return evalTrigSeries(
-      time,
-      asFiniteNumber(p["t_start"] ?? p["tStart"]),
-      asFiniteNumber(p["t_end"] ?? p["tEnd"] ?? p["t_finish"] ?? p["tFinish"]),
-      asFiniteNumber(p["period"]),
-      asFiniteNumber(p["factor"]) ?? 1.0,
-      asFiniteNumber(p["shift"]) ?? 0.0,
-      asFiniteNumber(p["zero_shift"] ?? p["zeroShift"]) ?? 0.0,
-    );
-  }
-  if (type === "Path") {
-    const filePath = p["file"] ?? p["file_path"] ?? p["filePath"];
-    const fileTime = p["file_time"] ?? p["fileTime"];
-    const values = asFiniteNumberArray(p["values"]) ?? flattenTableNumbers(tables?.["values"]);
-    if (!values || values.length === 0) {
-      if (typeof filePath === "string" && filePath !== "") {
-        return { ok: false, reason: `Path timeSeries references external file '${filePath}' without inline values` };
-      }
-      if (typeof fileTime === "string" && fileTime !== "") {
-        return { ok: false, reason: `Path timeSeries references external time file '${fileTime}' without inline values` };
-      }
-      return { ok: false, reason: "Path timeSeries has no inline values" };
-    }
-    const factor = asFiniteNumber(p["factor"]) ?? 1.0;
-    const useLast = p["use_last"] === true || p["useLast"] === true;
-    const prependZero = p["prepend_zero"] === true || p["prependZero"] === true;
-    const startTime = asFiniteNumber(p["start_time"] ?? p["startTime"]) ?? 0.0;
-    const explicitTime = asFiniteNumberArray(p["time"]) ?? flattenTableNumbers(tables?.["time"]);
-    const dt = asFiniteNumber(p["dt"]);
-
-    if (explicitTime !== null) {
-      if (prependZero) return { ok: false, reason: "Path timeSeries cannot combine prepend_zero with an explicit time vector" };
-      if (explicitTime.length !== values.length) {
-        return { ok: false, reason: `Path timeSeries time (${explicitTime.length}) and values (${values.length}) lengths differ` };
-      }
-      return interpolatePathSeries(time, explicitTime, values, factor, useLast);
-    }
-    if (dt === null || !(dt > 0)) {
-      return { ok: false, reason: `Path timeSeries requires a positive dt or explicit time vector, got dt=${String(dt)}` };
-    }
-    const knotsV = prependZero ? [0.0, ...values] : [...values];
-    const knotsT = knotsV.map((_, i) => startTime + i * dt);
-    return interpolatePathSeries(time, knotsT, knotsV, factor, useLast);
-  }
-  return { ok: false, reason: `unsupported timeSeries type '${type}'` };
-}
-
-function evalTimeSeriesFromDefObject(ts: DefObject, time: number): TimeSeriesEvalResult {
-  const type = ts.type;
-  const params = ts.params;
-  const findFlagNumber = (flag: string): number | null => {
-    const idx = params.indexOf(flag);
-    if (idx >= 0 && idx + 1 < params.length) {
-      const n = Number(params[idx + 1]);
-      return Number.isFinite(n) ? n : null;
-    }
-    return null;
-  };
-
-  if (type === "Constant") {
-    const byFlag = findFlagNumber("-factor");
-    if (byFlag !== null) return { ok: true, factor: byFlag };
-    if (params.length > 0 && typeof params[0] === "number" && Number.isFinite(params[0])) return { ok: true, factor: params[0] };
-    return { ok: true, factor: 1.0 };
-  }
-  if (type === "Linear") {
-    const byFlag = findFlagNumber("-factor");
-    const tStart = findFlagNumber("-tStart") ?? 0.0;
-    const factor = byFlag ?? (params.length > 0 && typeof params[0] === "number" && Number.isFinite(params[0]) ? params[0] : 1.0);
-    return { ok: true, factor: time < tStart - 1e-12 ? 0.0 : factor * time };
-  }
-  if (type === "Trig" || type === "Sine") {
-    if (params.length < 3) {
-      return { ok: false, reason: "Trig timeSeries has fewer than 3 positional parameters (tStart, tFinish, period)" };
-    }
-    return evalTrigSeries(
-      time,
-      asFiniteNumber(params[0]),
-      asFiniteNumber(params[1]),
-      asFiniteNumber(params[2]),
-      findFlagNumber("-factor") ?? asFiniteNumber(ts.attrs["factor"]) ?? 1.0,
-      findFlagNumber("-shift") ?? asFiniteNumber(ts.attrs["shift"]) ?? 0.0,
-      findFlagNumber("-zeroShift") ?? asFiniteNumber(ts.attrs["zero_shift"] ?? ts.attrs["zeroShift"]) ?? 0.0,
-    );
-  }
-  if (type === "Path") {
-    if ((params.includes("-filePath") || params.includes("-fileTime")) && !flattenTableNumbers(ts.tables["values"])) {
-      return { ok: false, reason: "Path timeSeries uses external -filePath/-fileTime without archived table values" };
-    }
-    const readNumberRunAfterFlag = (flag: string): number[] | null => {
-      const idx = params.indexOf(flag);
-      if (idx < 0) return null;
-      const out: number[] = [];
-      for (let i = idx + 1; i < params.length; i++) {
-        const tok = params[i]!;
-        if (typeof tok === "string" && tok.startsWith("-") && Number.isNaN(Number(tok))) break;
-        const v = Number(tok);
-        if (!Number.isFinite(v)) break;
-        out.push(v);
-      }
-      return out.length > 0 ? out : null;
-    };
-    const values = flattenTableNumbers(ts.tables["values"]) ?? asFiniteNumberArray(ts.attrs["values"]) ?? readNumberRunAfterFlag("-values");
-    if (!values || values.length === 0) return { ok: false, reason: "Path timeSeries has no inline or archived values" };
-    const explicitTime = flattenTableNumbers(ts.tables["time"]) ?? asFiniteNumberArray(ts.attrs["time"]) ?? readNumberRunAfterFlag("-time");
-    const dt = findFlagNumber("-dt") ?? asFiniteNumber(ts.attrs["dt"]);
-    const factor = findFlagNumber("-factor") ?? asFiniteNumber(ts.attrs["factor"]) ?? 1.0;
-    const startTime = findFlagNumber("-startTime") ?? asFiniteNumber(ts.attrs["start_time"] ?? ts.attrs["startTime"]) ?? 0.0;
-    const useLast = params.includes("-useLast") || ts.attrs["use_last"] === 1 || ts.attrs["use_last"] === "true";
-    const prependZero = params.includes("-prependZero") || ts.attrs["prepend_zero"] === 1 || ts.attrs["prepend_zero"] === "true";
-
-    if (explicitTime !== null) {
-      if (prependZero) return { ok: false, reason: "Path timeSeries cannot combine -prependZero with an explicit -time vector" };
-      if (explicitTime.length !== values.length) {
-        return { ok: false, reason: `Path timeSeries time (${explicitTime.length}) and values (${values.length}) lengths differ` };
-      }
-      return interpolatePathSeries(time, explicitTime, values, factor, useLast);
-    }
-    if (dt === null || !(dt > 0)) {
-      return { ok: false, reason: `Path timeSeries requires a positive -dt or explicit -time vector, got dt=${String(dt)}` };
-    }
-    const knotsV = prependZero ? [0.0, ...values] : [...values];
-    const knotsT = knotsV.map((_, i) => startTime + i * dt);
-    return interpolatePathSeries(time, knotsT, knotsV, factor, useLast);
-  }
-  return { ok: false, reason: `unsupported timeSeries type '${type}'` };
-}
+// -- 2. Time-series factor `\lambda(t)`: state/timeSeries.ts (VR1-a #3160) ---
 
 function findDeclRecordByTag(defs: Definitions | null | undefined, kind: string, tag: number | null): DeclRecord | null {
   if (!defs?.decls || tag === null) return null;
   const run = runOfTag(defs.decls.tags, kind, tag);
   return run ? (defs.decls.records[run.decl] ?? null) : null;
-}
-
-const PRIMITIVE_TIME_SERIES_TYPES: ReadonlySet<string> = new Set(["Constant", "Linear", "Trig", "Sine", "Path"]);
-
-/** Evaluate an OpenSees `timeSeries` at pseudo-time / step time `time`. */
-export function evaluateTimeSeriesFactor(
-  ts: DefObject | DeclParams,
-  time: number,
-  defs?: Definitions | null,
-): TimeSeriesEvalResult {
-  if (!Number.isFinite(time)) return { ok: false, reason: `step time is non-finite (${String(time)})` };
-  if ("groupName" in ts) {
-    const declRec = findDeclRecordByTag(defs, "timeSeries", ts.tag);
-    const declParams = declRec?.params[0];
-    if (declParams) {
-      const fromDecl = evalTimeSeriesFromDeclParams(declParams, ts.tables, time);
-      if (fromDecl.ok || PRIMITIVE_TIME_SERIES_TYPES.has(declParams.type)) return fromDecl;
-    }
-    return evalTimeSeriesFromDefObject(ts, time);
-  }
-  return evalTimeSeriesFromDeclParams(ts, undefined, time);
 }
 
 // -- 3. Exact analytical integration & zero-shear root finding ----------------
@@ -1043,9 +534,6 @@ export function reconstructBeamElementDiagram(opts: ReconstructBeamElementDiagra
   return { elementId: opts.elementId ?? 0, length: L, xi, x, N, Vy, Vz, T, My, Mz };
 }
 
-/** Alias for `reconstructBeamElementDiagram` used by `buildLineDiagram3D` / E2b callers. */
-export const reconstructElementSpanDiagram = reconstructBeamElementDiagram;
-
 // -- 4. Node-`j` equilibrium closure check ------------------------------------
 
 export interface BeamClosureCheckOptions {
@@ -1199,55 +687,6 @@ export function resolveElementBeamIntegrationType(
   return null;
 }
 
-function resolvePatternFactor(pattern: DefObject, defs: Definitions | null | undefined): number {
-  const declRec = findDeclRecordByTag(defs, "pattern", pattern.tag);
-  const p = declRec?.params[0]?.params;
-  if (p && typeof p["factor"] === "number" && Number.isFinite(p["factor"])) return p["factor"];
-  const idx = pattern.params.indexOf("-factor");
-  if (idx >= 0 && idx + 1 < pattern.params.length) {
-    const v = Number(pattern.params[idx + 1]);
-    if (Number.isFinite(v)) return v;
-  }
-  if (typeof pattern.attrs["factor"] === "number" && Number.isFinite(pattern.attrs["factor"])) {
-    return pattern.attrs["factor"];
-  }
-  return 1.0;
-}
-
-function resolvePatternTimeSeries(
-  pattern: DefObject,
-  defs: Definitions,
-): { ok: true; series: DefObject | DeclParams } | { ok: false; reason: string } {
-  const seriesRef = pattern.attrs["series_ref"];
-  if (typeof seriesRef === "string" && seriesRef !== "") {
-    const byPath = defs.timeSeries.find((ts) => ts.path === seriesRef);
-    if (byPath) return { ok: true, series: byPath };
-  }
-  const declRec = findDeclRecordByTag(defs, "pattern", pattern.tag);
-  const seriesVal: DeclValue | undefined =
-    declRec?.params[0]?.params["series"] ?? declRec?.params[0]?.params["time_series"];
-  if (typeof seriesVal === "object" && seriesVal !== null && !Array.isArray(seriesVal) && typeof seriesVal["$decl"] === "string") {
-    const key = seriesVal["$decl"];
-    const tsDecl = defs.decls?.records.find((r) => r.key === key);
-    if (tsDecl) {
-      const tagRun = defs.decls?.tags.find((t) => t.kind === "timeSeries" && t.decl === tsDecl.row);
-      if (tagRun) {
-        const byTag = defs.timeSeries.find((ts) => ts.tag !== null && ts.tag >= tagRun.first && ts.tag < tagRun.first + tagRun.count);
-        if (byTag) return { ok: true, series: byTag };
-      }
-      if (tsDecl.params[0]) return { ok: true, series: tsDecl.params[0] };
-    }
-  }
-  if (pattern.params.length > 0 && typeof pattern.params[0] === "number" && Number.isInteger(pattern.params[0])) {
-    const tsTag = pattern.params[0];
-    const byTag = defs.timeSeries.find((ts) => ts.tag === tsTag);
-    if (byTag) return { ok: true, series: byTag };
-    const tsDecl = findDeclRecordByTag(defs, "timeSeries", tsTag);
-    if (tsDecl?.params[0]) return { ok: true, series: tsDecl.params[0] };
-  }
-  return { ok: false, reason: `pattern '${pattern.groupName}' (tag ${String(pattern.tag)}) has no resolvable timeSeries` };
-}
-
 export type ResolvedStageSpanLoads =
   | {
       readonly ok: true;
@@ -1294,40 +733,37 @@ export function resolveStageSpanLoads(opts: ResolveStageSpanLoadsOptions): Resol
   let activeAnalysis: AnalysisDef | null = defs.analysis;
   const activePatterns: DefObject[] = [...defs.patterns];
 
+  // The emitted command token: what OpenSees ran (state/timeSeries.ts).
   const isConstantPatternTimeSeries = (pat: DefObject): boolean => {
-    const tsRes = resolvePatternTimeSeries(pat, defs);
-    if (!tsRes.ok) return false;
-    if ("groupName" in tsRes.series) {
-      const declRec = findDeclRecordByTag(defs, "timeSeries", tsRes.series.tag);
-      const declType = declRec?.params[0]?.type;
-      if (declType) return declType === "Constant";
-      return tsRes.series.type === "Constant";
-    }
-    return tsRes.series.type === "Constant";
+    const tsRes = resolvePatternSeries(defs, pat);
+    return tsRes.ok && tsRes.series.type === "Constant";
   };
 
   if (defs.stages.length > 0) {
     // W4d #2843: matched by the program name, never the display name (`name`). A stage that carries none is refused.
     const rs = opts.resultsStage;
-    if (rs && typeof rs.programName !== "string") {
-      return { ok: false, reason: `results stage '${rs.name || rs.id}' carries no program name, so it is not matched to /opensees/stages` };
+    // VR1-c #3162: the one stage-by-name rule (state/activation.ts). An empty
+    // program name, a name no stage carries, or one two stages carry pairs with
+    // none, never with the stage at the results stage's position.
+    let resolvedIdx = opts.stageIndex ?? 0;
+    if (rs) {
+      if (typeof rs.programName !== "string") {
+        return { ok: false, reason: `results stage '${rs.name || rs.id}' carries no program name, so it is not matched to /opensees/stages` };
+      }
+      const hit = stageByName(defs.stages.map((s) => s.name), rs.programName, "/opensees");
+      if (hit.state !== "match") {
+        return { ok: false, reason: `results stage '${rs.name || rs.id}' could not be matched to /opensees/stages: ${hit.reason}` };
+      }
+      resolvedIdx = hit.at;
     }
-    const stageIdx =
-      rs?.programName
-        ? defs.stages.findIndex((s) => s.name === rs.programName)
-        : (opts.stageIndex ?? 0);
-    const resolvedIdx = stageIdx >= 0 ? stageIdx : (opts.stageIndex ?? -1);
     const stage = defs.stages[resolvedIdx];
     if (!stage) {
-      return {
-        ok: false,
-        reason: `results stage '${opts.resultsStage?.name ?? String(opts.stageIndex ?? 0)}' could not be matched to /opensees/stages`,
-      };
+      return { ok: false, reason: `stage index ${resolvedIdx} could not be matched to /opensees/stages` };
     }
 
     if (resolvedIdx > 0) {
       for (const rootPat of defs.patterns) {
-        const rootRows = extractElementLoadRows(rootPat.tables["element_loads"]);
+        const rootRows = eleLoadTokenRows(rootPat.tables["element_loads"]);
         if (rootRows.length > 0 && !isConstantPatternTimeSeries(rootPat)) {
           return {
             ok: false,
@@ -1356,7 +792,7 @@ export function resolveStageSpanLoads(opts: ResolveStageSpanLoadsOptions): Resol
       }
       if (sIdx < resolvedIdx && st.patterns.length > 0) {
         for (const priorPat of st.patterns) {
-          const priorRows = extractElementLoadRows(priorPat.tables["element_loads"]);
+          const priorRows = eleLoadTokenRows(priorPat.tables["element_loads"]);
           if (priorRows.length > 0 && !isConstantPatternTimeSeries(priorPat)) {
             return {
               ok: false,
@@ -1398,7 +834,7 @@ export function resolveStageSpanLoads(opts: ResolveStageSpanLoadsOptions): Resol
   const unsupportedByElementTag = new Map<number, string>();
 
   for (const pat of activePatterns) {
-    const rows = extractElementLoadRows(pat.tables["element_loads"]);
+    const rows = eleLoadTokenRows(pat.tables["element_loads"]);
     if (rows.length === 0) {
       if (pat.type !== "Plain") {
         return { ok: false, reason: `active pattern '${pat.groupName}' has type '${pat.type}' (requires 'Plain')` };
@@ -1408,16 +844,10 @@ export function resolveStageSpanLoads(opts: ResolveStageSpanLoadsOptions): Resol
     if (pat.type !== "Plain") {
       return { ok: false, reason: `pattern '${pat.groupName}' with element_loads has type '${pat.type}' (requires 'Plain')` };
     }
-    const tsRes = resolvePatternTimeSeries(pat, defs);
-    if (!tsRes.ok) return tsRes;
-    const factorRes = evaluateTimeSeriesFactor(tsRes.series, opts.time, defs);
-    if (!factorRes.ok) {
-      return {
-        ok: false,
-        reason: `pattern '${pat.groupName}' timeSeries cannot be evaluated at t=${opts.time}: ${factorRes.reason}`,
-      };
-    }
-    const totalFactor = factorRes.factor * resolvePatternFactor(pat, defs);
+    // series(t) * the pattern's -fact, once (state/timeSeries.ts).
+    const factorRes = evaluatePatternFactor(defs, pat, opts.time);
+    if (!factorRes.ok) return factorRes;
+    const totalFactor = factorRes.factor;
 
     for (const row of rows) {
       const parsed = parseEleLoadRow(row, ndm);
@@ -1459,15 +889,6 @@ export type ElementSpanDiagramReconstruction =
       readonly xi: Float64Array;
       readonly values: Float64Array;
     };
-
-export interface StepSectionForceMap {
-  readonly N?: LadrunoLineStationStep;
-  readonly Vy?: LadrunoLineStationStep;
-  readonly Vz?: LadrunoLineStationStep;
-  readonly T?: LadrunoLineStationStep;
-  readonly My?: LadrunoLineStationStep;
-  readonly Mz?: LadrunoLineStationStep;
-}
 
 function extractElementStations(
   step: LadrunoLineStationStep | undefined,
@@ -1619,6 +1040,12 @@ export function reconstructSpanDiagramsForStep(
       continue;
     }
 
+    // The arrows skip a beam eleLoad on such an element by the same rule (state/loads.ts).
+    if (!isBeamElementDecl(elemDecl)) {
+      setInterpolated(declPath, `element ${elementId} (${declPath}) is not a beam-column (it names no geomTransf), so no eleLoad is applied to it`);
+      continue;
+    }
+
     const opsTags = elemDecl.element?.metas.map((m) => m.tag) ?? (opts.join.space === "ops_tag" ? [elementId] : []);
     if (opsTags.length === 0) {
       setInterpolated(declPath, `element ${elementId} (${declPath}) has no OpenSees element_meta tag`);
@@ -1748,60 +1175,4 @@ export function reconstructSpanDiagramsForStep(
   }
 
   return out;
-}
-
-export interface StateForSpanReconstruction {
-  readonly decls: Readonly<Record<DeclPath, Decl>>;
-  readonly definitions: Definitions | null;
-  readonly sequence: SequenceZone;
-  readonly ndm?: SpatialNdm | 2 | 3 | null;
-  readonly results?: {
-    readonly path: string;
-    readonly elementIndexSpace?: string | null;
-    readonly stages: readonly (Pick<ResultsStage, "id" | "name" | "kind"> & {
-      readonly time: ArrayLike<number>;
-      readonly elementIndexSpace?: string | null;
-    })[];
-  } | null;
-  readonly phase: State["phase"];
-}
-
-/** Convenience helper to reconstruct span diagrams directly from a `State` snapshot and a map of `.ladruno` step data. */
-export function reconstructSpanDiagramsFromState(
-  state: StateForSpanReconstruction,
-  stepByComponent: Readonly<Partial<Record<LineStationComponent, LadrunoLineStationStep>>>,
-  elementLengths: ReadonlyMap<number, number>,
-  pairing: Parameters<typeof joinLadrunoElements>[1],
-  component: LineStationComponent,
-  opts?: {
-    nSub?: number;
-    closureTolerance?: BeamClosureCheckOptions;
-    stageIndex?: number;
-    time?: number;
-    provenance?: LadrunoProvenance | string | null;
-  },
-): Map<number, ElementSpanDiagramReconstruction> {
-  const at = state.phase.at;
-  const stageIdx = opts?.stageIndex ?? (at?.kind === "results" ? at.stage : 0);
-  const resultsStage = state.results?.stages[stageIdx] ?? null;
-  const stepIdx = at?.kind === "results" ? at.step : 0;
-  const time = opts?.time ?? resultsStage?.time[stepIdx] ?? Number.NaN;
-  const prov = opts?.provenance ?? resultsStage?.elementIndexSpace ?? state.results?.elementIndexSpace ?? null;
-  const join = joinLadrunoElements(state.decls, pairing, prov);
-
-  return reconstructSpanDiagramsForStep({
-    component,
-    stepByComponent,
-    elementLengths,
-    join,
-    decls: state.decls,
-    definitions: state.definitions,
-    sequence: state.sequence,
-    ndm: state.ndm,
-    resultsStage,
-    stageIndex: stageIdx,
-    time,
-    ...(opts?.nSub !== undefined ? { nSub: opts.nSub } : {}),
-    ...(opts?.closureTolerance !== undefined ? { closureTolerance: opts.closureTolerance } : {}),
-  });
 }

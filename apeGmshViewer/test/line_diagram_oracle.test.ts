@@ -1,22 +1,21 @@
 // Oracle & contract tests for Escalón 2:
 // - reader/ladruno.ts (LOCAL_FORCE_STATION_SIGNS, quaternionToZRec)
-// - reader/read.ts (transformVecxzOf, modelTransformVecxz)
+// - reader/read.ts (transformVecxzOf)
 // - state/lineDiagram.ts (beamLocalAxes, defaultVecxz, screenExtrusionDirection,
 //   lineDiagramFieldsOf, defaultFlipSignFor, joinLadrunoElements,
 //   declTransformVecxz, elementTransformVecxzFromState,
 //   buildLineDiagram3D, projectHoverNeedle, buildBeamChains)
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
-import type { ModelFile, OpsObject } from "../src/model/types.ts";
+import type { OpsObject } from "../src/model/types.ts";
 import { LOCAL_FORCE_STATION_SIGNS, openLadruno, quaternionToZRec } from "../src/reader/ladruno.ts";
 import { openModel } from "../src/reader/node.ts";
-import { modelTransformVecxz, transformVecxzOf } from "../src/reader/read.ts";
+import { transformVecxzOf } from "../src/reader/read.ts";
 import type { ResultsH5 } from "../src/reader/results.ts";
 import { BlobStore } from "../src/state/blobs.ts";
 import { loadModel } from "../src/state/load.ts";
@@ -36,6 +35,7 @@ import {
   screenExtrusionDirection,
 } from "../src/state/lineDiagram.ts";
 import type { Decl, DeclPath, LineStationComponent } from "../src/state/types.ts";
+import { tempDir } from "./tmpdir.ts";
 
 await h5wasm.ready;
 const H5 = h5wasm as unknown as ResultsH5;
@@ -128,9 +128,8 @@ test("read.ts and lineDiagram.ts extract per_element_vecxz and per_element_emitt
   assert.deepEqual(single[0], { tag: 101, vecxz: [0, 0, 1] });
   assert.deepEqual(single[1], { tag: 102, vecxz: [-1, 0, 0] });
 
-  const map = modelTransformVecxz({
-    opensees: { objects: [transfObj] },
-  } as unknown as ModelFile);
+  const map = new Map<number, [number, number, number]>();
+  for (const { tag, vecxz } of transformVecxzOf(transfObj)) map.set(tag, vecxz);
   assert.equal(map.size, 2);
   assert.ok(closeVec(map.get(101)!, [0, 0, 1]));
   assert.ok(closeVec(map.get(102)!, [-1, 0, 0]));
@@ -550,7 +549,7 @@ test("buildBeamChains orders colinear, L-corner, and T-junction chains, reverses
 // -- 7. Element-ID join (ops_tag vs femId & fem_hash-only refusal) -------------
 
 test("joinLadrunoElements joins by emittedTags when model_hash matches, or femIds when element_index_space=='fem', and refuses fem_hash-only without 'fem'", () => {
-  const p = join(mkdtempSync(join(tmpdir(), "agv-join-")), "join.ladruno");
+  const p = join(tempDir("agv-join-"), "join.ladruno");
   const w = new h5wasm.File(p, "w");
   try {
     const info = w.create_group("INFO");

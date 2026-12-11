@@ -16,8 +16,11 @@ single file and partition set:
   filter holds, and comes back labelled with its own ``fem_eid``;
 * an id that is no element of the archive, or an element the files did
   not record, is not read and :class:`WarnElementFilterUnread` names it;
-* an archive that does not describe the files (an unrelated stub
-  ``model_h5=``) leaves both arrays untouched.
+* an archive that knows none of the recorded ops tags (an unrelated
+  stub ``model_h5=``) leaves both arrays untouched;
+* an archive that knows some recorded ops tags but not all (a drifted
+  ``model.h5``) refuses every read with
+  :class:`ElementArchivePartial` (#2925).
 
 The value oracle is the reader's own untranslated read: each ops tag's
 rows, compared exactly. The live two-element MPCO decks that pin the
@@ -33,6 +36,7 @@ import numpy as np
 import pytest
 
 from apeGmsh.results.readers._tag_translation import (
+    ElementArchivePartial,
     ElementTagTranslator,
     WarnElementFilterUnread,
     WarnElementIdCollision,
@@ -105,16 +109,74 @@ class TestReadTranslation:
 
     def test_an_unrelated_stub_archive_passes_both_arrays_through(self) -> None:
         """The stub ``model_h5=`` pattern: the file records ops tags the
-        archive does not hold, so nothing translates and nothing warns."""
+        archive holds none of, so nothing translates and nothing warns."""
         t = _translator()
-        t.declare_recorded(np.array([1, 5]))
+        t.declare_recorded(np.array([5, 6]))
         assert not t.describes_files()
-        for ids in ([2], [1], [2, 999]):
+        for ids in ([2], [5], [2, 999]):
             bucket, back = _silent(t.read_translation, np.array(ids))
             np.testing.assert_array_equal(bucket, ids)
-            np.testing.assert_array_equal(back(np.array([1, 5])), [1, 5])
+            np.testing.assert_array_equal(back(np.array([5, 6])), [5, 6])
         _, back = _silent(t.read_translation, None)
-        np.testing.assert_array_equal(back(np.array([1, 5])), [1, 5])
+        np.testing.assert_array_equal(back(np.array([5, 6])), [5, 6])
+
+    @pytest.mark.parametrize("ids", [None, [1], [2], [3, 999]])
+    def test_a_partial_archive_refuses_every_read(self, ids) -> None:
+        """#2925: the archive pairs ops 1 (fem 2) and 2 (fem 3); the files
+        record ops 2 and 50. Passing the read through read fem id 2 as
+        ops tag 2, fem 3's row. Every read is refused, by count."""
+        t = _translator()
+        t.declare_recorded(np.array([2, 50]))
+        assert not t.describes_files()
+        flt = None if ids is None else np.array(ids)
+        with pytest.raises(
+            ElementArchivePartial,
+            match=r"describes 1 of the 2 elements .* ops tags \[50\] are no "
+                  r"element of it",
+        ):
+            t.read_translation(flt)
+
+    def test_the_refusal_tells_a_pre_3230_modeldata_archive_to_rebuild(
+        self,
+    ) -> None:
+        """#2925 round 3: an archive ModelData wrote before #3230 stamped
+        file-internal element ids and lands here; the message says to
+        rebuild it, beside its N-of-M count and the unknown tags."""
+        t = _translator()
+        t.declare_recorded(np.array([2, 50]))
+        with pytest.raises(ElementArchivePartial) as info:
+            t.read_translation(None)
+        msg = str(info.value)
+        assert "describes 1 of the 2 elements" in msg
+        assert "ops tags [50] are no element of it" in msg
+        assert "ModelData wrote before #3230" in msg
+        assert "rebuild it with ModelData(fem)...write()" in msg
+
+    def test_a_sentinel_element_counts_as_known(self) -> None:
+        """A recorded tag the archive emitted without a mesh id is known:
+        with it, one unknown tag makes the archive partial."""
+        t = _translator(ops_only=(7,))
+        t.declare_recorded(np.array([7, 50]))
+        with pytest.raises(ElementArchivePartial, match=r"1 of the 2 .*\[50\]"):
+            t.read_translation(None)
+
+    def test_partitions_are_judged_on_their_union(self) -> None:
+        """No partition alone is partial (one is all known, one is all
+        unknown); the set is, and every read refuses."""
+        t = _translator()
+        t.declare_recorded(np.array([1, 2]))
+        t.declare_recorded(np.array([50, 51]))
+        with pytest.raises(
+            ElementArchivePartial, match=r"2 of the 4 .*\[50, 51\]",
+        ):
+            t.read_translation(np.array([2]))
+
+    def test_no_recorded_element_is_described(self) -> None:
+        t = _translator()
+        t.declare_recorded(np.array([], dtype=np.int64))
+        assert t.describes_files()
+        bucket, _ = _silent(t.read_translation, None)
+        assert bucket is None
 
     def test_partitions_declare_into_one_union(self) -> None:
         """Each partition records part of the model; an element held by
@@ -307,6 +369,38 @@ class TestReaders:
         finally:
             reader.close()
         assert got == {}
+
+    @pytest.mark.parametrize("ids", [None, [2], [3]])
+    def test_a_partial_archive_refuses_the_read(self, case, ids) -> None:
+        """#2925: the archive pairs ops 1 (fem 2) only; the files record
+        ops 1 and 2. Passed through, the filter [2] read ops tag 2 (fem
+        3's row in the true pairing). A partition set is judged on its
+        union: neither partition alone is partial."""
+        open_reader, read = case
+        reader = open_reader()
+        reader.attach_tag_map(ElementTagTranslator({2: 1}, {1: 2}))
+        try:
+            with pytest.raises(
+                ElementArchivePartial, match=r"1 of the 2 .*\[2\] are no",
+            ):
+                read(reader, None if ids is None else np.array(ids))
+        finally:
+            reader.close()
+
+    def test_a_stub_archive_passes_the_read_through(self, case) -> None:
+        """An archive that knows none of the recorded tags reads the
+        file's own ops tags, untranslated and silent."""
+        oracle = _oracle(case)
+        open_reader, read = case
+        reader = open_reader()
+        reader.attach_tag_map(ElementTagTranslator({20: 10}, {10: 20}))
+        try:
+            got = _rows(_silent(read, reader, np.array([2])))
+            assert sorted(got) == [2]
+            np.testing.assert_array_equal(got[2], oracle[2])
+            assert sorted(_rows(_silent(read, reader, None))) == [1, 2]
+        finally:
+            reader.close()
 
 
 # ── A lone unpaired id that equals an emitted ops tag (G18 shape) ──────
@@ -562,13 +656,13 @@ class TestSharedIds:
         """A stub archive's pairing never fires, so its shared ids
         neither refuse nor warn."""
         t = ElementTagTranslator({1: 5, 2: 6}, {5: 1, 6: 2}, ops_only=(1,))
-        t.declare_recorded(np.array([1, 99]))
+        t.declare_recorded(np.array([98, 99]))
         assert not t.describes_files()
         with warnings.catch_warnings():
             warnings.simplefilter("error", WarnElementIdCollision)
             bucket, back = t.read_translation(np.array([1]))
             np.testing.assert_array_equal(bucket, [1])
-            np.testing.assert_array_equal(back(np.array([1, 99])), [1, 99])
+            np.testing.assert_array_equal(back(np.array([98, 99])), [98, 99])
 
 
 def test_a_shared_id_through_the_mpco_reader(tmp_path: Path) -> None:

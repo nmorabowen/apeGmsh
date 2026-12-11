@@ -14,8 +14,7 @@
 //   written here with h5wasm and named with Python's verdict (`read_entities`).
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -23,6 +22,7 @@ import * as h5wasm from "h5wasm/node";
 import { EntityValuesRefused, readEntityValues, readUserFile, readUserSet, type UserH5, type UserIndex } from "../../src/reader/userFile.ts";
 import { bindingProblem, entityRow, rowRefusals, type CutEntity, type Entities } from "../../src/reader/userEntities.ts";
 import { userInfoOf } from "../../src/state/reduce.ts";
+import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
 const H5 = h5wasm as unknown as UserH5;
@@ -187,7 +187,7 @@ interface ZoneOpts {
 
 /** A user file with one valid `/entities`: a cut, a storey and a point set, unless `o` breaks it. */
 function writeZone(o: ZoneOpts = {}): string {
-  const d = mkdtempSync(join(tmpdir(), "agv-entities-"));
+  const d = tempDir("agv-entities-");
   const path = join(d, "run.user.h5");
   const f = new h5wasm.File(path, "w");
   try {
@@ -324,7 +324,7 @@ test("a file with no /entities lists none (an ON_ENTITIES result there is unreso
 // ---- staleness and the store --------------------------------------------
 
 function writeModel(fem: string): string {
-  const d = mkdtempSync(join(tmpdir(), "agv-entities-model-"));
+  const d = tempDir("agv-entities-model-");
   const path = join(d, "run.h5");
   const f = new h5wasm.File(path, "w");
   try {

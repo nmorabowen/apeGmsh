@@ -22,8 +22,8 @@
 //
 // Only `linear` can be signed, and only if all its terms are; sign is derived
 // from the descriptors and never stored. Only a signed result draws as a
-// deformed shape: `deformedShape` refuses any other (A3). A `linear` with a
-// `stage` term carries the superposition badge (D4).
+// deformed shape: `unsignedShapeRefusal` refuses any other (A3). A `linear`
+// with a `stage` term carries the superposition badge (D4).
 //
 // A user result (A5): a stored row for the combination wins. Otherwise
 // `envelope` reads the terms' stored rows, and every other rule, and any term
@@ -181,19 +181,16 @@ export function isSigned(table: CombinationTable, name: string): boolean {
   return memo.get(name)!;
 }
 
-/** A value that may not draw as a deformed shape: an unsigned combination (A3, D4). */
-export class NotADeformedShape extends Error {}
-
 /**
- * The displacement field a deformed shape may draw from `c`. An unsigned
- * result (a modal rule, an envelope, or a `linear` over one) is shown as a
- * contour only: it has lost the signs a shape needs, so it is refused here.
+ * Why combination `name` (its `rule`; `signed` from `isSigned` or from an
+ * evaluation) may not draw as a deformed shape, or null when it may. An
+ * unsigned result (a modal rule, an envelope, or a `linear` over one) is shown
+ * as a contour only: it has lost the signs a shape needs (ADR 0130 D4, A3).
+ * This is the one refusal: the state's `deformOf` shows this sentence.
  */
-export function deformedShape(c: Combined): Field {
-  if (!c.signed) {
-    throw new NotADeformedShape(`${JSON.stringify(c.name)} is unsigned, so it is shown as a contour only, never as a deformed shape (ADR 0130 D4, A3)`);
-  }
-  return c.field;
+export function unsignedShapeRefusal(name: string, rule: string, signed: boolean): string | null {
+  if (signed) return null;
+  return `User Combination ${JSON.stringify(name)} (${rule}) is unsigned, so it is shown as a contour only, never as a deformed shape (ADR 0130 D4, A3)`;
 }
 
 // ---------------------------------------------------------------------------

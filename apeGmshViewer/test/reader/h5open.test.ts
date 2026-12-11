@@ -15,12 +15,12 @@
 // aliasing) comes first.
 
 import assert from "node:assert/strict";
-import fs, { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import fs from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import * as h5wasm from "h5wasm/node";
 import { openH5, type H5FS, type H5Openable } from "../../src/reader/h5open.ts";
+import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
 const H5 = h5wasm as unknown as H5Openable<h5wasm.File>;
@@ -33,7 +33,7 @@ assert.equal(Number(ID_A), Number(ID_B));
 
 /** A scratch HDF5 file whose only root member is the group `name`. */
 function scratch(name: string): string {
-  const p = join(mkdtempSync(join(tmpdir(), "agv-h5open-")), `${name}.h5`);
+  const p = join(tempDir("agv-h5open-"), `${name}.h5`);
   const f = new h5wasm.File(p, "w");
   f.create_group(name);
   f.close();

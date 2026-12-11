@@ -26,7 +26,19 @@ import type {
   StepAnswer,
   StepRequest,
 } from "../results.ts";
-import type { LoaderMessage, LoaderOp, LoaderOps, LoaderRequest, ResultsCall, ResultsCalls, ResultsHostName, ScanOptions } from "./protocol.ts";
+import type { SpectrumTarget } from "../../reader/userSpectra.ts";
+import type {
+  LoaderMessage,
+  LoaderOpAsk,
+  LoaderOps,
+  LoaderReply,
+  LoaderRequest,
+  LoaderValue,
+  ResultsAsk,
+  ResultsCalls,
+  ResultsHostName,
+  ScanOptions,
+} from "./protocol.ts";
 
 /** What the loader needs of a started process: Electron's `UtilityProcess`, or a test's stand-in. */
 export interface LoaderChild {
@@ -56,8 +68,10 @@ export interface RemoteResults {
 
 interface Pending {
   child: LoaderChild;
-  resolve(v: unknown): void;
-  reject(err: Error): void;
+  /** Settle the read with its reply: the value of the read's op, or the reader's message. */
+  settle(m: LoaderReply): void;
+  /** Fail the read: its process stopped. */
+  fail(err: Error): void;
 }
 
 const stopped = (code: number) => `the loader process stopped (exit code ${code}) before it finished reading`;
@@ -81,66 +95,121 @@ export class Loader {
 
   /** The model and its zones. Rejects with the reader's message when the model cannot be read. */
   model(path: string): Promise<LoaderOps["model"]> {
-    return this.call("model", path);
+    return this.call({ op: "model", path, args: [] });
   }
 
   /** The model's node and element counts. Rejects with the reader's message. */
   modelCounts(path: string): Promise<LoaderOps["modelCounts"]> {
-    return this.call("modelCounts", path);
+    return this.call({ op: "modelCounts", path, args: [] });
   }
 
   /** The model's cell count, read from dataset shapes only. Rejects with the reader's message. */
   cells(path: string): Promise<number> {
-    return this.call("cells", path);
+    return this.call({ op: "cells", path, args: [] });
   }
 
   /** A /geometry sibling. A stopped loader is an `ok: false` answer, as a reader error is. */
   geometry(path: string): Promise<LoaderOps["geometry"]> {
-    return this.call("geometry", path).catch((err: Error) => ({ ok: false as const, error: err.message }));
+    return this.call({ op: "geometry", path, args: [] }).catch((err: Error) => ({ ok: false as const, error: err.message }));
   }
 
   /** A model's /provenance. A stopped loader is an `ok: false` answer, as a reader error is. */
   provenance(path: string): Promise<LoaderOps["provenance"]> {
-    return this.call("provenance", path).catch((err: Error) => ({ ok: false as const, error: err.message }));
+    return this.call({ op: "provenance", path, args: [] }).catch((err: Error) => ({ ok: false as const, error: err.message }));
   }
 
   /** A `<stem>.particles.h5`. A stopped loader is an `ok: false` answer, as a reader error is. */
   particleSet(path: string): Promise<LoaderOps["particleSet"]> {
-    return this.call("particleSet", path).catch((err: Error) => ({ ok: false as const, error: err.message }));
+    return this.call({ op: "particleSet", path, args: [] }).catch((err: Error) => ({ ok: false as const, error: err.message }));
+  }
+
+  /** VR3-c: a `.user.h5` index and its staleness. A stopped loader is an `ok: false` answer, as a reader error is. */
+  userSet(path: string, model: string | null, results: string | null): Promise<LoaderOps["userSet"]> {
+    return this.call({ op: "userSet", path, args: [model, results] }).catch((err: Error) => ({ ok: false as const, error: `${path}: ${err.message}` }));
+  }
+
+  /** VR3-c: one user result's column. A stopped loader is a `refused` answer naming the file, as a reader error is. */
+  userResult(path: string, model: string | null, results: string | null, name: string, component: string): Promise<LoaderOps["userResult"]> {
+    return this.call({ op: "userResult", path, args: [model, results, name, component] }).catch((err: Error) => ({ ok: false as const, reason: "refused" as const, detail: `${path}: ${err.message}` }));
+  }
+
+  /** VR3-c: one `/spectra` case's values. A stopped loader is a `refused` answer naming the file, as a reader error is. */
+  userCase(path: string, name: string, target: SpectrumTarget, label: string): Promise<LoaderOps["userCase"]> {
+    return this.call({ op: "userCase", path, args: [name, target, label] }).catch((err: Error) => ({ ok: false as const, reason: "refused" as const, detail: `${path}: ${err.message}` }));
+  }
+
+  /** VR3-c: a model's /meta/lineage. A stopped loader is an `ok: false` answer, as a reader error is. */
+  lineage(path: string): Promise<LoaderOps["lineage"]> {
+    return this.call({ op: "lineage", path, args: [] }).catch((err: Error) => ({ ok: false as const, error: err.message }));
+  }
+
+  /**
+   * VR3-c: close the loader's handles on `path`, before a writer replaces the file; how many it
+   * closed. No process running holds nothing, so none is started for this. Any failure rejects,
+   * so the writer refuses rather than replace a file the loader may still hold.
+   */
+  release(path: string): Promise<number> {
+    if (this.child === null) return Promise.resolve(0);
+    return this.call({ op: "release", path, args: [] });
+  }
+
+  /** VR3-c: the measure harness's read row of one results file. Rejects with the reader's message. */
+  measureReadRow(path: string, kind: "ladruno" | "native"): Promise<LoaderOps["measureReadRow"]> {
+    return this.call({ op: "measureReadRow", path, args: [kind] });
+  }
+
+  /** VR3-c: `--mode=measure-results` on an `.mpco`. Rejects with the reader's message. */
+  measureMpco(path: string, dataset: string): Promise<LoaderOps["measureMpco"]> {
+    return this.call({ op: "measureMpco", path, args: [dataset] });
+  }
+
+  /** VR3-c: `--mode=measure-results` on a results.h5; the loader holds it open until `measureClose`. Rejects with the reader's message. */
+  measureResults(path: string): Promise<LoaderOps["measureResults"]> {
+    return this.call({ op: "measureResults", path, args: [] });
+  }
+
+  /** VR3-c: one step of the file `measureResults` holds open. Rejects with the reader's message. */
+  measureStep(path: string, kind: "nodal" | "gauss", step: number): Promise<LoaderOps["measureStep"]> {
+    return this.call({ op: "measureStep", path, args: [kind, step] });
+  }
+
+  /** VR3-c: close the file `measureResults` holds open. A stopped loader held nothing: `false`. */
+  measureClose(path: string): Promise<boolean> {
+    return this.call({ op: "measureClose", path, args: [] }).catch(() => false);
   }
 
   /** One of the loader's two results hosts. */
   results(host: ResultsHostName): RemoteResults {
-    const r = <K extends ResultsCall>(call: K, ...args: ResultsCalls[K]["args"]) => this.resultsCall(host, call, args);
+    const r = <A extends ResultsAsk>(ask: A) => this.resultsCall(host, ask);
     return {
       open: (path) => {
         // Recorded after the call has started a process (if none ran), so that process's replay does not open it twice.
-        const answer = r("open", path);
+        const answer = r({ call: "open", args: [path] });
         this.opened.set(host, path);
         return answer.catch((err) => ({ ok: false as const, error: why(err) }));
       },
-      readStep: (req) => r("readStep", req).catch((err) => ({ ok: false as const, seq: req.seq, error: why(err) })),
-      readHingeHistory: (req) => r("readHingeHistory", req).catch((err) => ({ ok: false as const, seq: req.seq, error: why(err) })),
-      readNodeHistory: (req) => r("readNodeHistory", req).catch((err) => ({ ok: false as const, error: why(err) })),
-      stepRange: (req) => r("stepRange", req).catch((err) => ({ ok: false as const, error: why(err) })),
-      stepCounts: () => r("stepCounts").catch(() => null),
+      readStep: (req) => r({ call: "readStep", args: [req] }).catch((err) => ({ ok: false as const, seq: req.seq, error: why(err) })),
+      readHingeHistory: (req) => r({ call: "readHingeHistory", args: [req] }).catch((err) => ({ ok: false as const, seq: req.seq, error: why(err) })),
+      readNodeHistory: (req) => r({ call: "readNodeHistory", args: [req] }).catch((err) => ({ ok: false as const, error: why(err) })),
+      stepRange: (req) => r({ call: "stepRange", args: [req] }).catch((err) => ({ ok: false as const, error: why(err) })),
+      stepCounts: () => r({ call: "stepCounts", args: [] }).catch(() => null),
       scan: (req, progress, opts = {}) => {
         const key = `${host}:${req.scanId}`;
         this.progress.set(key, progress);
-        return r("scan", req, opts)
+        return r({ call: "scan", args: [req, opts] })
           .catch((err) => ({ ok: false as const, scanId: req.scanId, error: why(err) }))
           .finally(() => {
             if (this.progress.get(key) === progress) this.progress.delete(key);
           });
       },
       // A cancel of a scan in a stopped process has nothing left to stop.
-      cancelScan: (scanId) => void r("cancelScan", scanId).catch(() => undefined),
-      particleIndex: (path) => r("particleIndex", path).catch((err) => ({ ok: false as const, error: why(err) })),
-      readParticleOutput: (req) => r("readParticleOutput", req).catch((err) => ({ ok: false as const, seq: req.seq, error: why(err) })),
+      cancelScan: (scanId) => void r({ call: "cancelScan", args: [scanId] }).catch(() => undefined),
+      particleIndex: (path) => r({ call: "particleIndex", args: [path] }).catch((err) => ({ ok: false as const, error: why(err) })),
+      readParticleOutput: (req) => r({ call: "readParticleOutput", args: [req] }).catch((err) => ({ ok: false as const, seq: req.seq, error: why(err) })),
       close: () => {
         this.opened.delete(host);
         // No process, nothing open: a new one opens only what it is asked to.
-        if (this.child !== null) void r("close").catch(() => undefined);
+        if (this.child !== null) void r({ call: "close", args: [] }).catch(() => undefined);
       },
     };
   }
@@ -155,23 +224,51 @@ export class Loader {
     return this.pending.size;
   }
 
-  private call<K extends LoaderOp>(op: K, path: string): Promise<LoaderOps[K]> {
-    return this.send(this.child ?? this.start(), { op, path }) as Promise<LoaderOps[K]>;
+  private call<A extends LoaderOpAsk>(ask: A): Promise<LoaderOps[A["op"]]> {
+    return this.send(this.child ?? this.start(), ask);
   }
 
-  private async resultsCall<K extends ResultsCall>(host: ResultsHostName, call: K, args: unknown[]): Promise<ResultsCalls[K]["answer"]> {
+  private resultsCall<A extends ResultsAsk>(host: ResultsHostName, ask: A): Promise<ResultsCalls[A["call"]]["answer"]> {
     const child = this.child ?? this.start();
     // An `open` replaces what a replay opens; any other call waits for the replay to finish.
-    if (call !== "open" && this.replay?.child === child) await this.replay.done;
-    return this.send(child, { op: "results", host, call, args }) as Promise<ResultsCalls[K]["answer"]>;
+    const replayed = ask.call !== "open" && this.replay?.child === child ? this.replay.done : undefined;
+    return this.send(child, ask, host, replayed);
   }
 
-  private send(child: LoaderChild, req: { op: LoaderOp; path: string } | { op: "results"; host: ResultsHostName; call: ResultsCall; args: unknown[] }): Promise<unknown> {
+  /**
+   * Post `ask` with an id (a results call addressed to `host`), at once or once `after` settles, and
+   * answer its reply's value. The overloads type that value from the ask itself, its op's
+   * (`LoaderOps`) or its call's (`ResultsCalls`), so a read typed as another op's answer does not
+   * typecheck (#3202). The read waits from now, posted or not: a process that stops first fails it
+   * with its exit code, and it is never posted (#3202: a read queued behind a replay settles).
+   */
+  private send<A extends LoaderOpAsk>(child: LoaderChild, ask: A): Promise<LoaderOps[A["op"]]>;
+  private send<A extends ResultsAsk>(child: LoaderChild, ask: A, host: ResultsHostName, after?: Promise<unknown>): Promise<ResultsCalls[A["call"]]["answer"]>;
+  private send(child: LoaderChild, ask: LoaderOpAsk | ResultsAsk, host?: ResultsHostName, after?: Promise<unknown>): Promise<LoaderValue> {
     const id = this.next++;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { child, resolve, reject });
-      // The call's arguments were typed where they were given (`results`'s ResultsCalls[K]["args"]).
-      child.postMessage({ ...req, id } as LoaderRequest);
+    return new Promise<LoaderValue>((resolve, reject) => {
+      this.pending.set(id, {
+        child,
+        // The id is all that links a reply to its request: the loader answers each request with its
+        // op's value (process.ts posts a `LoaderReply`), so the value this id's reply carries is what
+        // the overload this ask matched names. A reply to another id never reaches this read.
+        settle: (m) => (m.ok ? resolve(m.value) : reject(new Error(m.error))),
+        fail: reject,
+      });
+      const post = () => {
+        // Settled already: its process stopped while the read waited, so there is nothing to post it to.
+        if (this.pending.get(id)?.child !== child) return;
+        try {
+          if (!("call" in ask)) child.postMessage({ ...ask, id });
+          else if (host === undefined) throw new Error(`the results call ${ask.call} names no host`);
+          else child.postMessage({ ...ask, id, op: "results", host });
+        } catch (err) {
+          this.pending.delete(id);
+          reject(err);
+        }
+      };
+      if (after === undefined) post();
+      else void after.then(post, post);
     });
   }
 
@@ -186,8 +283,7 @@ export class Loader {
       const p = this.pending.get(m.id);
       if (p === undefined || p.child !== child) return;
       this.pending.delete(m.id);
-      if (m.ok) p.resolve(m.value);
-      else p.reject(new Error(m.error));
+      p.settle(m);
     });
     child.onExit((code) => {
       if (this.child === child) this.child = null;
@@ -195,11 +291,13 @@ export class Loader {
       for (const [id, p] of this.pending) {
         if (p.child !== child) continue;
         this.pending.delete(id);
-        p.reject(new Error(stopped(code)));
+        p.fail(new Error(stopped(code)));
       }
     });
     // A new process after a stopped one: open again the results files the old one had open.
-    const again = [...this.opened].map(([host, path]) => this.send(child, { op: "results", host, call: "open", args: [path] }).catch(() => undefined));
+    const again = [...this.opened].map(([host, path]) =>
+      this.send(child, { call: "open", args: [path] }, host).catch(() => undefined),
+    );
     this.replay = again.length ? { child, done: Promise.all(again) } : null;
     return child;
   }

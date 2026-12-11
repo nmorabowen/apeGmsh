@@ -15,7 +15,7 @@ import { assignSlots, cvdDistance, hueOf, legendEntryColour, LIGHT_SLOTS, NEVER_
 import { colourGroups } from "../src/mesh/build.ts";
 import { roleColouring, UNASSIGNED_ROW } from "../src/state/roles.ts";
 import {
-  contrastRatio, cssVariables, DARK, DARK_L1, DARK_L2, DARK_MAIN, DARK_MAIN_RING2, DARK_ROLE, FONT_FILES, hexToRgb, LIGHT, LIGHT_L1, LIGHT_L2, LIGHT_MAIN, LIGHT_MAIN_RING2, LIGHT_ROLE, oklabDistance, OFFICE, OFFICE_MAIN, protanopia, relight, rgbToHex,
+  cssVariables, DARK, DARK_L1, DARK_L2, DARK_MAIN, DARK_MAIN_RING2, DARK_ROLE, FONT_FILES, hexToRgb, LIGHT, LIGHT_L1, LIGHT_L2, LIGHT_MAIN, LIGHT_MAIN_RING2, LIGHT_ROLE, oklabDistance, OFFICE, OFFICE_MAIN, relight, rgbToHex,
   simulateCvd, srgbToOklch, THEME_MODES, themeTokens, type Cvd, type RGB,
 } from "../src/theme/tokens.ts";
 import { BlobStore } from "../src/state/blobs.ts";
@@ -28,6 +28,14 @@ const bg = hexToRgb(DARK.bg0);
 const L = (hex: string) => srgbToOklch(hexToRgb(hex)).L;
 /** What a person with a colour-vision deficiency sees of two colours, as an OKLab distance. */
 const seenAs = (kind: Cvd, a: string, b: string) => oklabDistance(simulateCvd(kind, hexToRgb(a)), simulateCvd(kind, hexToRgb(b)));
+/** WCAG 2 contrast ratio between two sRGB colours (1 to 21), from the definition (relative luminance of the linearised channels). */
+const contrastRatio = (a: RGB, b: RGB): number => {
+  const lin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const lum = (rgb: RGB) => 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
+  const la = lum(a), lb = lum(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+};
+
 const seen = (a: string, b: string) => seenAs("protanopia", a, b);
 /** Just-noticeable in OKLab is about 0.02; a pair must be well past it. */
 const SAFE = 0.05;

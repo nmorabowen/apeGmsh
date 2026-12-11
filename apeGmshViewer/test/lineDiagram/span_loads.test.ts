@@ -1,11 +1,12 @@
 // Unit and OpenSees oracle tests for Slice E2 (`src/state/spanLoads.ts`):
 // - `parseEleLoadRow` & `parseEleLoadBeamUniform` (2-D 1/2/4/6-arg & 3-D 2/3/5/8-arg)
-// - `evaluateTimeSeriesFactor` (`Constant`, `Linear`, `Path`, `Trig`)
+// - the pattern factor λ(t) reaching the span loads, once (the evaluator
+//   itself is test/timeSeries.test.ts, VR1-a #3160)
 // - `reconstructBeamElementDiagram` & `findZeroShearRoots` (exact breakpoints,
 //   parabolic/cubic moments, ruled Vz/My sign convention)
 // - `checkBeamSpanClosure` (node-j equilibrium closure & fallback)
-// - `resolveStageSpanLoads`, `reconstructSpanDiagramsForStep`, and
-//   `reconstructSpanDiagramsFromState` against committed OpenSees oracle
+// - `resolveStageSpanLoads` and `reconstructSpanDiagramsForStep` (the call
+//   `buildLineDiagram3D` makes) against committed OpenSees oracle
 //   fixtures (`line_oracle_ss_udl`, `line_oracle_cantilever3d`,
 //   `line_oracle_column3d`, `line_oracle_fbc_legendre`, `line_oracle_basic_only`).
 
@@ -18,27 +19,24 @@ import { openModel } from "../../src/reader/node.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
 import { joinLadrunoElements } from "../../src/state/lineDiagram.ts";
+import { eleLoadTokenRows } from "../../src/state/eleLoad.ts";
 import { loadModel } from "../../src/state/load.ts";
 import {
   BEAM_FORCE_COMPONENTS,
   checkBeamSpanClosure,
-  evaluateTimeSeriesFactor,
-  extractElementLoadRows,
   findZeroShearRoots,
   integrateSegmentLoadDouble,
   integrateSegmentLoadSingle,
   isBeamForceComponent,
-  parseEleLoadBeamUniform,
   parseEleLoadRow,
   reconstructBeamElementDiagram,
   reconstructSpanDiagramsForStep,
-  reconstructSpanDiagramsFromState,
   resolveElementGeomTransfType,
   resolveStageSpanLoads,
   scaleBeamSpanLoad,
   unwrapSpatialNdm,
 } from "../../src/state/spanLoads.ts";
-import type { Decl, DeclParams, DeclPath, Definitions, DefObject, SequenceZone } from "../../src/state/types.ts";
+import type { Decl, DeclPath, Definitions, DefObject, SequenceZone } from "../../src/state/types.ts";
 
 await h5wasm.ready;
 const H5 = h5wasm as unknown as ResultsH5;
@@ -61,6 +59,13 @@ function interpAtXi(xi: Float64Array, values: Float64Array, targetXi: number): n
 }
 
 // -- 1. Parsing `-beamUniform` & unsupported `eleLoad` rows -------------------
+
+/** Python's `parse_ele_load_beam_uniform` over `parseEleLoadRow`: `-beamUniform` rows only, `RangeError` otherwise. */
+function parseEleLoadBeamUniform(tokens: readonly (string | number)[], ndm: 2 | 3) {
+  const res = parseEleLoadRow(tokens, ndm);
+  if (res.kind !== "beamUniform") throw new RangeError(res.reason);
+  return { eleTags: res.eleTags, load: res.load, layout: res.layout };
+}
 
 test("parseEleLoadBeamUniform and parseEleLoadRow parse all 2-D and 3-D -beamUniform variants and reject unsupported loads", () => {
   assert.deepEqual(BEAM_FORCE_COMPONENTS, ["N", "Vy", "Vz", "T", "My", "Mz"]);
@@ -131,7 +136,7 @@ test("parseEleLoadBeamUniform and parseEleLoadRow parse all 2-D and 3-D -beamUni
     ["-ele", "7", "-type", "-beamUniform", "-2.0", "-3.0", "0.5", "0.1", "0.9", "-6.0", "-9.0", "1.5"],
     3,
   );
-  assert.equal(r3d8Canon.tokenOrder, "canonical");
+  assert.equal(r3d8Canon.layout, "wya wza wxa aL bL wyb wzb wxb");
   assert.equal(r3d8Canon.load.aL, 0.1);
   assert.equal(r3d8Canon.load.bL, 0.9);
   assert.equal(r3d8Canon.load.wya, -2.0);
@@ -141,20 +146,11 @@ test("parseEleLoadBeamUniform and parseEleLoadRow parse all 2-D and 3-D -beamUni
   assert.equal(r3d8Canon.load.wxa, 0.5);
   assert.equal(r3d8Canon.load.wxb, 1.5);
 
-  // 3-D 8-value Tcl C++ order: (Wya, Wzb, aL, bL, Wyb, Wza, Wxa, Wxb) where aL=0.1, bL=0.9 are at indices [2, 3]
-  const r3d8Tcl = parseEleLoadBeamUniform(
-    ["-ele", "7", "-type", "-beamUniform", "-2.0", "-9.0", "0.1", "0.9", "-6.0", "-3.0", "0.5", "1.5"],
-    3,
-  );
-  assert.equal(r3d8Tcl.tokenOrder, "tcl_cpp_3d8");
-  assert.equal(r3d8Tcl.load.aL, 0.1);
-  assert.equal(r3d8Tcl.load.bL, 0.9);
-  assert.equal(r3d8Tcl.load.wya, -2.0);
-  assert.equal(r3d8Tcl.load.wyb, -6.0);
-  assert.equal(r3d8Tcl.load.wza, -3.0);
-  assert.equal(r3d8Tcl.load.wzb, -9.0);
-  assert.equal(r3d8Tcl.load.wxa, 0.5);
-  assert.equal(r3d8Tcl.load.wxb, 1.5);
+  // The "Tcl/C++ order" (Wya Wzb aL bL Wyb Wza Wxa Wxb) the viewer used to guess is no OpenSees order:
+  // OpenSees reads these 8 values as wya wza wxa aL bL ..., so aL=0.9, bL=-6 (fork probe, #3161). Refused by name.
+  const r3d8Tcl = parseEleLoadRow(["-ele", "7", "-type", "-beamUniform", "-2.0", "-9.0", "0.1", "0.9", "-6.0", "-3.0", "0.5", "1.5"], 3);
+  assert.equal(r3d8Tcl.kind, "unsupported_load");
+  if (r3d8Tcl.kind === "unsupported_load") assert.match(r3d8Tcl.reason, /beamUniform span aL=0.9, bL=-6/);
 
   // Unsupported load types (-beamPoint, -beamThermal, -selfWeight) and invalid segment bounds
   const ptLoad = parseEleLoadRow(["-ele", "1", "-type", "-beamPoint", "-10.0", "0.5"], 2);
@@ -171,7 +167,7 @@ test("parseEleLoadBeamUniform and parseEleLoadRow parse all 2-D and 3-D -beamUni
   );
 });
 
-test("extractElementLoadRows handles both flat 2-D rows and h5wasm nested 2-D string dataset rows", () => {
+test("eleLoadTokenRows handles both flat 2-D rows and h5wasm nested 2-D string dataset rows", () => {
   const flatTable = {
     path: "/opensees/patterns/Plain_1/element_loads",
     columns: ["[0]", "[1]", "[2]", "[3]", "[4]", "[5]"],
@@ -190,11 +186,11 @@ test("extractElementLoadRows handles both flat 2-D rows and h5wasm nested 2-D st
       ],
     ],
   };
-  assert.deepEqual(extractElementLoadRows(flatTable), [
+  assert.deepEqual(eleLoadTokenRows(flatTable), [
     ["-ele", "1", "-type", "-beamUniform", "-10"],
     ["-ele", "2", "-type", "-beamUniform", "-20"],
   ]);
-  assert.deepEqual(extractElementLoadRows(nestedTable), [
+  assert.deepEqual(eleLoadTokenRows(nestedTable), [
     ["-ele", "1", "-type", "-beamUniform", "-10"],
     ["-ele", "2", "-type", "-beamUniform", "-20"],
   ]);
@@ -330,108 +326,6 @@ test("reconstructBeamElementDiagram matches closed-form partial uniform, triangu
   assert.deepEqual(findZeroShearRoots(10.0, 4.0, [], "y", 1), []);
 });
 
-// -- 3. Time-series factor `\lambda(t)` evaluation ----------------------------
-
-test("evaluateTimeSeriesFactor evaluates Constant, Linear, Path (dt, explicit time, archived table), and Trig series", () => {
-  // Constant
-  const cDecl: DeclParams = {
-    row: 0,
-    type: "Constant",
-    params: { factor: 2.5 },
-    paramsNames: null,
-    refs: { transf: [], integration: [], section: [] },
-  };
-  assert.deepEqual(evaluateTimeSeriesFactor(cDecl, 0.0), { ok: true, factor: 2.5 });
-  assert.deepEqual(evaluateTimeSeriesFactor(cDecl, 99.0), { ok: true, factor: 2.5 });
-
-  // Linear (with t_start)
-  const lDecl: DeclParams = {
-    row: 1,
-    type: "Linear",
-    params: { factor: 3.0, t_start: 1.0 },
-    paramsNames: null,
-    refs: { transf: [], integration: [], section: [] },
-  };
-  assert.deepEqual(evaluateTimeSeriesFactor(lDecl, 0.5), { ok: true, factor: 0.0 });
-  assert.deepEqual(evaluateTimeSeriesFactor(lDecl, 2.0), { ok: true, factor: 6.0 });
-
-  // Path with dt, start_time, prepend_zero, use_last
-  const pDtDecl: DeclParams = {
-    row: 2,
-    type: "Path",
-    params: {
-      values: [10.0, 20.0],
-      dt: 0.5,
-      start_time: 1.0,
-      prepend_zero: true,
-      use_last: true,
-      factor: 2.0,
-    },
-    paramsNames: null,
-    refs: { transf: [], integration: [], section: [] },
-  };
-  // Knots at t = [1.0, 1.5, 2.0] with values = [0, 10, 20] * 2 = [0, 20, 40]
-  assert.deepEqual(evaluateTimeSeriesFactor(pDtDecl, 0.5), { ok: true, factor: 0.0 });
-  assert.deepEqual(evaluateTimeSeriesFactor(pDtDecl, 1.25), { ok: true, factor: 10.0 });
-  assert.deepEqual(evaluateTimeSeriesFactor(pDtDecl, 1.75), { ok: true, factor: 30.0 });
-  assert.deepEqual(evaluateTimeSeriesFactor(pDtDecl, 5.0), { ok: true, factor: 40.0 });
-
-  // Path with explicit time array and use_last = false
-  const pTimeDecl: DeclParams = {
-    row: 3,
-    type: "Path",
-    params: {
-      time: [0.0, 1.0, 3.0],
-      values: [0.0, 1.0, 5.0],
-      factor: 1.5,
-      use_last: false,
-    },
-    paramsNames: null,
-    refs: { transf: [], integration: [], section: [] },
-  };
-  assert.deepEqual(evaluateTimeSeriesFactor(pTimeDecl, 2.0), { ok: true, factor: 1.5 * 3.0 });
-  assert.deepEqual(evaluateTimeSeriesFactor(pTimeDecl, 4.0), { ok: true, factor: 0.0 });
-
-  // Path from DefObject archived tables
-  const pDefObj: DefObject = {
-    path: "/opensees/time_series/Path_1",
-    groupName: "Path_1",
-    type: "Path",
-    tag: 1,
-    params: ["-dt", 0.5, "-factor", 2.0],
-    attrs: {},
-    tables: {
-      values: { path: "/opensees/time_series/Path_1/values", columns: ["value"], rows: [[0.0], [1.0], [2.0]] },
-    },
-  };
-  assert.deepEqual(evaluateTimeSeriesFactor(pDefObj, 0.75), { ok: true, factor: 3.0 });
-
-  // Path referencing external file without inline values is refused
-  const pExtDecl: DeclParams = {
-    row: 4,
-    type: "Path",
-    params: { file_path: "ground_motion.txt" },
-    paramsNames: null,
-    refs: { transf: [], integration: [], section: [] },
-  };
-  const extRes = evaluateTimeSeriesFactor(pExtDecl, 1.0);
-  assert.equal(extRes.ok, false);
-  if (!extRes.ok) assert.match(extRes.reason, /external file/);
-
-  // Trig series
-  const trigDecl: DeclParams = {
-    row: 5,
-    type: "Trig",
-    params: { t_start: 0.0, t_finish: 4.0, period: 2.0, factor: 10.0, shift: 0.0 },
-    paramsNames: null,
-    refs: { transf: [], integration: [], section: [] },
-  };
-  const trigAtQuarter = evaluateTimeSeriesFactor(trigDecl, 0.5);
-  assert.equal(trigAtQuarter.ok, true);
-  if (trigAtQuarter.ok) assert.ok(close(trigAtQuarter.factor, 10.0, 1e-12));
-  assert.deepEqual(evaluateTimeSeriesFactor(trigDecl, 5.0), { ok: true, factor: 0.0 });
-});
-
 // -- 4. OpenSees Oracle Fixture Verification (`line_oracle_ss_udl` & others) ---
 
 test("OpenSees oracle line_oracle_ss_udl: reconstructs exact parabolic Mz(x) and linear Vy(x) at t=0.5 and t=1.0 across all 4 elements", async () => {
@@ -494,28 +388,21 @@ test("OpenSees oracle line_oracle_ss_udl: reconstructs exact parabolic Mz(x) and
         assert.ok(close(lds[0]!.wyb, wRev, 1e-12));
       }
 
-      // Reconstruct Mz across all 4 elements via reconstructSpanDiagramsFromState
-      const mzMap = reconstructSpanDiagramsFromState(
-        {
-          decls: loaded.decls,
-          definitions: loaded.definitions,
-          sequence: loaded.sequence,
-          ndm,
-          results: {
-            path: ladrunoPath,
-            stages: r.index.stages,
-          },
-          phase: {
-            axis: [{ kind: "results", stage: 0, step: stepIdx }],
-            at: { kind: "results", stage: 0, step: stepIdx },
-          },
-        },
+      // Reconstruct Mz across all 4 elements, by the call state/lineDiagram3D.ts `buildLineDiagram3D` makes:
+      // the file's join, the results stage and its index, and the step's time.
+      const mzMap = reconstructSpanDiagramsForStep({
+        component: "Mz",
         stepByComponent,
         elementLengths,
-        { state: "paired", by: "model_hash" },
-        "Mz",
-        { provenance: r.index.provenance },
-      );
+        join,
+        decls: loaded.decls,
+        definitions: loaded.definitions,
+        sequence: loaded.sequence,
+        ndm,
+        resultsStage: stage,
+        stageIndex: 0,
+        time,
+      });
 
       for (const elId of [3, 4, 5, 6]) {
         const rec = mzMap.get(elId);
@@ -751,6 +638,8 @@ function makeSyntheticBeamSetup(opts?: {
   programLoadConst?: boolean;
   stageSetTime?: number;
   sequenceRemovePattern?: boolean;
+  seriesParams?: (string | number)[];
+  patternParams?: (string | number)[];
 }) {
   const transfDecl: Decl = {
     path: "opensees/geomTransf/tr1",
@@ -808,7 +697,7 @@ function makeSyntheticBeamSetup(opts?: {
         groupName: "Linear_1",
         type: "Linear",
         tag: 1,
-        params: [1.0],
+        params: opts?.seriesParams ?? [],
         attrs: {},
         tables: {},
       },
@@ -819,7 +708,7 @@ function makeSyntheticBeamSetup(opts?: {
         groupName: "Plain_1",
         type: "Plain",
         tag: 1,
-        params: [1],
+        params: opts?.patternParams ?? [1],
         attrs: { series_ref: "/opensees/time_series/Linear_1" },
         tables: {
           element_loads: {
@@ -1030,84 +919,6 @@ test("reconstructSpanDiagramsForStep falls back to interpolated mode with clear 
   }
 });
 
-test("regression: Trig t_end & zero_shift phase formula, Path prepend_zero+time refusal, missing dt refusal, and file field", () => {
-  // 1. Trig with t_end (canonical DeclParams field) and zero_shift (OpenSees TrigSeries.cpp phase formula:
-  //    for period=1, factor=2, zero_shift=1, shift=0 -> phi = -1/(2*pi)*asin(1/2) = -1/12)
-  const trigWithZeroShift: DeclParams = {
-    row: 10,
-    type: "Trig",
-    params: { t_start: 0.0, t_end: 1.0, period: 1.0, factor: 2.0, shift: 0.0, zero_shift: 1.0 },
-    paramsNames: null,
-    refs: { transf: [], integration: [], section: [] },
-  };
-  const atStart = evaluateTimeSeriesFactor(trigWithZeroShift, 0.0);
-  assert.equal(atStart.ok, true);
-  if (atStart.ok) assert.ok(Math.abs(atStart.factor - (2.0 * Math.sin(-1.0 / 12.0) + 1.0)) <= 1e-12);
-  const atQuarter = evaluateTimeSeriesFactor(trigWithZeroShift, 0.25);
-  assert.equal(atQuarter.ok, true);
-  if (atQuarter.ok) assert.ok(Math.abs(atQuarter.factor - (2.0 * Math.sin(Math.PI / 2.0 - 1.0 / 12.0) + 1.0)) <= 1e-12);
-
-  // DefObject with -zeroShift flag
-  const trigDefObj: DefObject = {
-    path: "/opensees/time_series/Trig_1",
-    groupName: "Trig_1",
-    type: "Trig",
-    tag: 1,
-    params: [0.0, 1.0, 1.0, "-factor", 2.0, "-zeroShift", 1.0],
-    attrs: {},
-    tables: {},
-  };
-  const defStart = evaluateTimeSeriesFactor(trigDefObj, 0.0);
-  assert.equal(defStart.ok, true);
-  if (defStart.ok) assert.ok(Math.abs(defStart.factor - (2.0 * Math.sin(-1.0 / 12.0) + 1.0)) <= 1e-12);
-
-  // Invalid |zero_shift / factor| > 1 is refused
-  const badTrig: DeclParams = {
-    row: 11,
-    type: "Trig",
-    params: { t_start: 0.0, t_end: 2.0, period: 2.0, factor: 1.0, zero_shift: 2.0 },
-    paramsNames: null,
-    refs: { transf: [], integration: [], section: [] },
-  };
-  assert.equal(evaluateTimeSeriesFactor(badTrig, 0.5).ok, false);
-
-  // 2. Path with both explicit time vector and prepend_zero: true is refused (OpenSees drops -prependZero on time= route)
-  const pathPrependTime: DeclParams = {
-    row: 12,
-    type: "Path",
-    params: { time: [1.0, 2.0], values: [10.0, 20.0], prepend_zero: true },
-    paramsNames: null,
-    refs: { transf: [], integration: [], section: [] },
-  };
-  const pRes1 = evaluateTimeSeriesFactor(pathPrependTime, 0.5);
-  assert.equal(pRes1.ok, false);
-  if (!pRes1.ok) assert.match(pRes1.reason, /prepend_zero/);
-
-  // 3. Path with values and neither dt nor time is refused (never guesses dt = 1.0)
-  const pathNoDt: DeclParams = {
-    row: 13,
-    type: "Path",
-    params: { values: [10.0, 20.0] },
-    paramsNames: null,
-    refs: { transf: [], integration: [], section: [] },
-  };
-  const pRes2 = evaluateTimeSeriesFactor(pathNoDt, 0.5);
-  assert.equal(pRes2.ok, false);
-  if (!pRes2.ok) assert.match(pRes2.reason, /positive dt/);
-
-  // 4. Path with `file` attribute (canonical DeclParams field) without inline values names the file
-  const pathFile: DeclParams = {
-    row: 14,
-    type: "Path",
-    params: { file: "elcentro.txt", dt: 0.02 },
-    paramsNames: null,
-    refs: { transf: [], integration: [], section: [] },
-  };
-  const pRes3 = evaluateTimeSeriesFactor(pathFile, 0.5);
-  assert.equal(pRes3.ok, false);
-  if (!pRes3.ok) assert.match(pRes3.reason, /elcentro\.txt/);
-});
-
 test("regression: Citardauq root stability, companion shear closure gating, multi-stage root/prior pattern loadConst, and station sorting/finiteness", () => {
   // 1. Nearly-uniform trapezoidal load (|wb - wa| << |wa|) finds exact midspan zero-shear root without catastrophic cancellation
   const roots = findZeroShearRoots(
@@ -1302,5 +1113,88 @@ test("W4d #2843: a results stage is matched to /opensees/stages by its program n
   const bare = at("s0");
   assert.equal(bare.ok, false);
   if (!bare.ok) assert.match(bare.reason, /results stage 's0' carries no program name/);
+});
+
+test("VR1-a #3160: span loads take λ(t) from state/timeSeries.ts, series(t) × the pattern's -fact once, and refuse what it refuses", () => {
+  const wyAt = (opts: Parameters<typeof makeSyntheticBeamSetup>[0], time: number) => {
+    const res = resolveStageSpanLoads({ definitions: makeSyntheticBeamSetup(opts).definitions, ndm: 2, time });
+    assert.equal(res.ok, true, res.ok ? "" : res.reason);
+    return res.ok ? res.loadsByElementTag.get(1)![0]!.wya : NaN;
+  };
+  // eleLoad -beamUniform -10 under Linear: -10 * t (LinearSeries.cpp:112-115).
+  assert.equal(wyAt({}, 0.5), -5);
+  // Linear -factor 3 under `pattern Plain 1 1 -fact 2`: -10 * 3t * 2, the -fact applied once (LoadPattern.cpp:405-411).
+  assert.equal(wyAt({ seriesParams: ["-factor", 3], patternParams: [1, "-fact", 2] }, 0.5), -30);
+  // A series the evaluator refuses is the reason span loads are refused, named (time_series.py:144-158: no tStart).
+  const res = resolveStageSpanLoads({ definitions: makeSyntheticBeamSetup({ seriesParams: ["-tStart", 1] }).definitions, ndm: 2, time: 0.5 });
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.match(res.reason, /pattern 'Plain_1' timeSeries cannot be evaluated at t=0.5: .*-tStart/);
+  // A pattern with no series is refused, never scaled by a silent 1 (pattern.py:328: Plain requires one).
+  const setup = makeSyntheticBeamSetup({ patternParams: [] });
+  const noSeries = resolveStageSpanLoads({
+    definitions: { ...setup.definitions, patterns: setup.definitions.patterns.map((p) => ({ ...p, attrs: {} })) },
+    ndm: 2,
+    time: 0.5,
+  });
+  assert.equal(noSeries.ok, false);
+  if (!noSeries.ok) assert.match(noSeries.reason, /pattern 'Plain_1' \(type 'Plain'\) names no timeSeries/);
+});
+
+test("VR1-b #3161: the span diagrams decode eleLoad rows as OpenSees does, and refuse by name what OpenSees refuses", () => {
+  const seg = (tokens: string[], ndm: 2 | 3) => {
+    const r = parseEleLoadRow(tokens, ndm);
+    assert.equal(r.kind, "beamUniform", r.kind === "unsupported_load" ? r.reason : "");
+    return (r as Extract<typeof r, { kind: "beamUniform" }>).load;
+  };
+  const reason = (tokens: string[], ndm: 2 | 3): string => {
+    const r = parseEleLoadRow(tokens, ndm);
+    assert.equal(r.kind, "unsupported_load", tokens.join(" "));
+    return (r as Extract<typeof r, { kind: "unsupported_load" }>).reason;
+  };
+  const bu = (...v: string[]) => ["-ele", "1", "-type", "-beamUniform", ...v];
+
+  // 2-D 1, 2, 3, 4 values (OpenSees: a missing bL is 1, a missing end value is the start value).
+  assert.deepEqual(seg(bu("-10"), 2), { aL: 0, bL: 1, wya: -10, wyb: -10, wza: 0, wzb: 0, wxa: 0, wxb: 0 });
+  assert.deepEqual(seg(bu("-10", "1"), 2), { aL: 0, bL: 1, wya: -10, wyb: -10, wza: 0, wzb: 0, wxa: 1, wxb: 1 });
+  assert.deepEqual(seg(bu("-10", "1", "0.5"), 2), { aL: 0.5, bL: 1, wya: -10, wyb: -10, wza: 0, wzb: 0, wxa: 1, wxb: 1 });
+  assert.deepEqual(seg(bu("-10", "1", "0.25", "0.75"), 2), { aL: 0.25, bL: 0.75, wya: -10, wyb: -10, wza: 0, wzb: 0, wxa: 1, wxb: 1 });
+  // 3-D 2, 3, 4 values.
+  assert.deepEqual(seg(bu("-10", "-4"), 3), { aL: 0, bL: 1, wya: -10, wyb: -10, wza: -4, wzb: -4, wxa: 0, wxb: 0 });
+  assert.deepEqual(seg(bu("-10", "-4", "1"), 3), { aL: 0, bL: 1, wya: -10, wyb: -10, wza: -4, wzb: -4, wxa: 1, wxb: 1 });
+  assert.deepEqual(seg(bu("-10", "-4", "1", "0.5"), 3), { aL: 0.5, bL: 1, wya: -10, wyb: -10, wza: -4, wzb: -4, wxa: 1, wxb: 1 });
+
+  // The old "Tcl/C++ order" is no OpenSees order (fork probe: OpenSees reads aL=0.9, bL=-6 from this row).
+  assert.equal(reason(bu("-2.0", "-9.0", "0.1", "0.9", "-6.0", "-3.0", "0.5", "1.5"), 3), "beamUniform span aL=0.9, bL=-6 (OpenSees needs 0 <= aL < bL <= 1)");
+  assert.equal(reason(bu("-10"), 3), "3-D beamUniform with 1 value (OpenSees needs wy wz)");
+  assert.equal(reason(bu("-10", "abc"), 2), "beamUniform value 'abc' is not a number");
+  assert.equal(reason(["-range", "5", "3", "-type", "-beamUniform", "-10"], 2), "eleLoad -range 5 3 names no element (start > end)");
+  // A range over the cap is refused, not expanded tag by tag.
+  assert.equal(reason(["-range", "1", "200000", "-type", "-beamUniform", "-10"], 2), "eleLoad -range 1 200000 names 200000 elements (over the viewer's cap of 100000)");
+  assert.match(reason(["-ele", "1", "-type", "-beamPoint", "-20", "0.5"], 2), /'-beamPoint' load/);
+  assert.match(reason(["-ele", "1", "-type", "-beamThermal", "1", "2"], 2), /'-beamThermal' load/);
+
+  // A beam load on an element that is no beam-column: no diagram, and the reason says so, as the arrows say it.
+  const setup = makeSyntheticBeamSetup();
+  const trussDecl: Decl = {
+    ...setup.elemDecl,
+    type: "Truss",
+    refs: {},
+    element: { ...setup.elemDecl.element!, metas: [{ ...setup.elemDecl.element!.metas[0]!, type: "Truss", args: [1.0, 1] }] },
+  };
+  const decls = { ...setup.decls, "mesh/element/1": trussDecl };
+  const res = reconstructSpanDiagramsForStep({
+    component: "Mz",
+    stepByComponent: { Vy: makeStep("Vy", [-1, 1], [30, -30]), Mz: makeStep("Mz", [-1, 1], [0, 0]) },
+    elementLengths: new Map([[1, 6.0]]),
+    join: joinLadrunoElements(decls, { state: "paired", by: "model_hash" }, null),
+    decls,
+    definitions: setup.definitions,
+    sequence: setup.sequence,
+    ndm: 2,
+    time: 1.0,
+  });
+  const e1 = res.get(1)!;
+  assert.equal(e1.mode, "interpolated");
+  if (e1.mode === "interpolated") assert.match(e1.reason, /is not a beam-column \(it names no geomTransf\)/);
 });
 

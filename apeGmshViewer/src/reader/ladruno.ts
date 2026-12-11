@@ -57,22 +57,34 @@
 //
 // Browser-safe: no Node import.
 
-import { PARTICLES_UNREAD } from "../state/results.ts";
+import { PARTICLES_UNREAD } from "../schema/results.ts";
+import type { LineStationComponent } from "../schema/lineStation.ts";
+import { parseDeclaredUnits, UNIT_SYSTEM_IDS } from "../schema/units.ts";
+import { partFileOf } from "../schema/partFile.ts";
 import type { UnitSystemId } from "../state/types.ts";
-import { parseDeclaredUnits, UNIT_SYSTEM_IDS } from "../state/units.ts";
 import { LadrunoLayers } from "./ladrunoLayers.ts";
 import { layerComponentOf, parseVariantGroup, plusLayersOf, reduceLayers, variantGroupsOf } from "./layerVariants.ts";
-import { elementIndexVerdictOf, intOf, LadrunoGauss, modelGroupFor, oneValue, parseCompNames, type ElementIndexVerdict } from "./ladrunoElements.ts";
-import { evenlySpacedXi, lineGpParamXi, sectionStationXi } from "./ladrunoGauss.ts";
+import { elementIndexVerdictOf, intOf, LadrunoGauss, modelGroupFor, parseCompNames, type ElementIndexVerdict } from "./ladrunoElements.ts";
 import { uniqueNodeIds } from "./ladrunoChecks.ts";
 import { spatialDimOf } from "./ladrunoInfo.ts";
-import { collectModelLocalAxes, collectStepLocalAxes, resolveLocalAxes, rowOf, sortedUniqueIds, stationLocalAxes, warnModelLocalAxes, type FrameRows, type LocalAxesReads, type LocalAxesSource } from "./ladrunoLocalAxes.ts";
+import { collectModelLocalAxes, collectStepLocalAxes, resolveLocalAxes, type FrameRows, type LocalAxesReads, type LocalAxesSource } from "./ladrunoLocalAxes.ts";
 import { readColumnsBySlab } from "./ladrunoNodal.ts";
 import { isH5Error, LadrunoParticles, particleEvidence, type PCtors, type PGroup } from "./ladrunoParticles.ts";
 import type { ElementIds, NodalInfo, ResultsH5, StageInfo } from "./results.ts";
 import { openH5ByRule, type H5RuleOpenable, type OpenStep } from "./h5open.ts";
+import { checkStep, H5T_FLOAT, H5T_INTEGER, isDataset, isGroup, oneValue, toFloat64, trimNulAndSpace } from "./h5util.ts";
+import { LadrunoError, LadrunoMissingError, type LGroup, type LDataset, type LFile, type LadrunoLineage, type LadrunoMode, type LadrunoLineStationSlab, type LadrunoLineStationStep, type LadrunoLocalAxes, type LadrunoSpringStep, type LadrunoHingeStep, type LadrunoHingeHistory, type HingeBucket, type SpringBucket, type Column } from "./ladrunoTypes.ts";
+import { PROVENANCE_ATTRS, type ProvenanceAttr, PROVENANCE_JSON_LISTS, type ProvenanceFact, type LadrunoProvenance, provenanceFact, lineageOf, jsonStringList } from "./ladrunoProvenance.ts";
+import { HINGE_TOKEN, HINGE_COLUMNS, HINGE_RANGE_MAX_VALUES, hingeColumnsOf } from "./ladrunoHinges.ts";
+import { nodeJTranslations, type BucketBlock, availableLineStations as lineStationsOf, readLineStations as lineStationSlabOf, readLineStationStep as lineStationStepOf, type LineStationReadOptions, type LineStationReads, type ParsedBucket } from "./ladrunoLineStations.ts";
 
-export { quaternionToZRec, type LocalAxesSource } from "./ladrunoLocalAxes.ts";
+export { type LocalAxesSource } from "./ladrunoLocalAxes.ts";
+export { type LadrunoErrorKind, LadrunoError, LadrunoMissingError, type LadrunoLineage, type LadrunoMode, type LadrunoLineStationSlab, type LadrunoLineStationStep, type LadrunoLocalAxes, type LadrunoSpringStep, type LadrunoHingeStep, type LadrunoHingeHistory } from "./ladrunoTypes.ts";
+export { PROVENANCE_ATTRS, type ProvenanceAttr, type ProvenanceFact, type LadrunoProvenance } from "./ladrunoProvenance.ts";
+export { HINGE_TOKEN, HINGE_COLUMNS, hingeColumnsOf } from "./ladrunoHinges.ts";
+export { nodeJTranslations, LOCAL_FORCE_STATION_SIGNS, firstListing } from "./ladrunoLineStations.ts";
+// The line-station vocabulary is src/schema/lineStation.ts (VR3-e, #3190); this path keeps its names.
+export { LINE_STATION_COMPONENTS, normalizeLineStationComponent, quaternionToZRec, type LineStationComponent } from "../schema/lineStation.ts";
 
 /** `INFO@GENERATOR` of every file this reader opens (schema §2, "reader branch key"). */
 export const LADRUNO_GENERATOR = "Ladruno";
@@ -81,8 +93,6 @@ export const LADRUNO_PARTICLES_MINOR = 2;
 /** The `INFO@FORMAT_VERSION` values this reader opens; equal to Python's `LADRUNO_SUPPORTED_FORMAT_VERSIONS`. */
 export const LADRUNO_SUPPORTED_FORMAT_VERSIONS: readonly number[] = [1] as const;
 
-/** A partitioned run's part file (schema "File identity", D5). */
-const PART_FILE = /^(?<stem>.+?)\.part-(?<idx>\d+)\.ladruno$/;
 const STAGE_PREFIX = "MODEL_STAGE[";
 const STAGE_NAME = /^MODEL_STAGE\[(\d+)\]$/;
 /** Ladruno `KIND` → stage kind; `eigen` is static (see the header). */
@@ -92,116 +102,10 @@ const MODAL_GROUPS = ["MODES_OF_VIBRATION(U)", "MODES_OF_VIBRATION(R)"];
 const UNREAD_BUCKETS = new Set(["ON_ELEMENTS", "ON_DOMAIN", "ON_REGIONS", "ENVELOPES"]);
 const STAGE_CHILDREN = new Set(["MODEL", "RESULTS"]);
 
-/**
- * The consumer-owned attributes of schema §7b.1, in its order, then
- * `stage_display_names` (W4c #2823): the names a `stage_names=` rename shows
- * in place of the program's. Binding never comes from them.
- */
-export const PROVENANCE_ATTRS = ["model_hash", "fem_hash", "stage_names", "element_index_space", "unsupported", "writer", "units", "stage_display_names"] as const;
-export type ProvenanceAttr = (typeof PROVENANCE_ATTRS)[number];
-const PROVENANCE_JSON_LISTS = new Set<ProvenanceAttr>(["stage_names", "unsupported", "stage_display_names"]);
 
-const H5T_INTEGER = 0;
-const H5T_FLOAT = 1;
-const H5T_STRING = 3;
-/** HDF5 `H5T_CSET_UTF8`; h5wasm reports it as `metadata.cset` (`H5T_CSET_ASCII` is 0). */
-const H5T_CSET_UTF8 = 1;
 
-export type LadrunoErrorKind = "open" | "generator" | "format_version" | "layout" | "dtype" | "unsupported" | "argument";
 
-export class LadrunoError extends Error {
-  readonly kind: LadrunoErrorKind;
-  constructor(kind: LadrunoErrorKind, message: string) {
-    super(message);
-    this.kind = kind;
-  }
-}
 
-/**
- * A group or dataset the layout names is absent (a `layout` refusal, as before). Apart from
- * other `layout` refusals only so that a particle file's stage rule can tell "this stage's
- * objects are missing or do not read" (a stage torn while laid out, or damage: 232a §2.5)
- * from a schema refusal (a bad `KIND`, a repeated node id), which still refuses the file.
- */
-export class LadrunoMissingError extends LadrunoError {
-  constructor(message: string) {
-    super("layout", message);
-  }
-}
-
-interface LNode {
-  path: string;
-  attrs: Record<string, LAttr>;
-}
-interface LAttr {
-  value: unknown;
-  metadata: { type: number; vlen: boolean; cset?: number; shape: number[] | null };
-}
-interface LGroup extends LNode {
-  keys(): string[];
-  get(name: string): unknown;
-}
-interface LDataset extends LNode {
-  shape: number[] | null;
-  metadata: { type: number; size: number };
-  value: unknown;
-  slice(ranges: ([] | [number | null] | [number | null, number | null])[]): unknown;
-}
-interface LFile extends LGroup {
-  file_id: bigint | number;
-  filename: string;
-  close(): unknown;
-}
-
-/** One attribute of INFO/PROVENANCE as the file holds it. */
-export type ProvenanceFact =
-  | { state: "present"; value: string }
-  | { state: "absent" }
-  /** not a scalar variable-length UTF-8 string, or (stage_names, unsupported, stage_display_names) not a JSON array of strings */
-  | { state: "malformed"; reason: string };
-
-export type LadrunoProvenance =
-  /** the file has no INFO/PROVENANCE group (the fork creates it empty at open) */
-  | { state: "absent"; reason: string }
-  | {
-      state: "present";
-      attrs: Record<ProvenanceAttr, ProvenanceFact>;
-      /** `stage_names` decoded, or null when it is not present and well formed */
-      stageNames: string[] | null;
-      /** `stage_display_names` decoded (shown in place of `stage_names`, never matched), or null when it is not present and well formed */
-      stageDisplayNames: string[] | null;
-      /** `unsupported` decoded, or null when it is not present and well formed */
-      unsupported: string[] | null;
-      /** `units` decoded when it is a valid `UnitSystemId`, else null */
-      units: UnitSystemId | null;
-      /** other attribute names in the group: UPPERCASE ones are the fork's (§7b.1 rule 4), lowercase ones unknown */
-      other: string[];
-    };
-
-/**
- * The pairing hashes, copied byte-equal from a model.h5's /meta/lineage by the stamp.
- * `modelHash` is null for a stamp against a bare FEMData archive (`fem.to_h5`), which
- * has no OpenSees model to hash: it pairs by `fem_hash` alone (ADR 0133 D1, D2).
- */
-export interface LadrunoLineage {
-  modelHash: string | null;
-  femHash: string;
-}
-
-/** One recorded mode: the stage that holds it and its eigen data (Python `ModeEntry`). */
-export interface LadrunoMode {
-  stageId: string;
-  hostStageId: string;
-  stepKey: string;
-  modeKey: string;
-  /** 1-based, as in a native results file */
-  modeIndex: number;
-  /** LAMBDA = omega^2 */
-  eigenvalue: number;
-  /** from LAMBDA, as Python's `eigen_scalars`; 0 for a non-positive eigenvalue (which warns) */
-  frequencyHz: number;
-  periodS: number;
-}
 
 export interface LadrunoIndex {
   path: string;
@@ -227,159 +131,9 @@ export interface LadrunoIndex {
   warnings: string[];
 }
 
-/** Canonical line-station components (force resultants and generalized section deformations). */
-export const LINE_STATION_COMPONENTS = [
-  "N",
-  "Vy",
-  "Vz",
-  "T",
-  "My",
-  "Mz",
-  "eps",
-  "gammaY",
-  "gammaZ",
-  "theta",
-  "kappaY",
-  "kappaZ",
-] as const;
 
-export type LineStationComponent = (typeof LINE_STATION_COMPONENTS)[number];
 
-/** One stage's multi-step (or single-step) line-station slab from `.ladruno`. */
-export interface LadrunoLineStationSlab {
-  component: LineStationComponent;
-  /** Row-major (nSteps, nStationsTotal) station values. */
-  values: Float64Array;
-  nSteps: number;
-  nStationsTotal: number;
-  /** (nStationsTotal,) element id per station column. */
-  elementIndex: Float64Array;
-  /** (nStationsTotal,) natural coordinate xi in [-1, +1] per station column. */
-  stationNaturalCoord: Float64Array;
-  /** (nSteps,) time values. */
-  time: Float64Array;
-  /** (nStationsTotal * 4,) scalar-first quaternion (w, x, y, z) per station, or null when no frames recorded; NaN rows for unrecorded elements. */
-  localAxesQuaternion: Float64Array | null;
-  /** (nStationsTotal * 3,) reference z_rec vector per station from step/model local axes, or null when no frames recorded; NaN rows for unrecorded elements. */
-  localAxesZRec: Float64Array | null;
-  /** (nStationsTotal,) provenance of each station's local axes (`"step_local_axes"` or `"model_local_axes"`), or null when no frames recorded. */
-  localAxesSources?: readonly (LocalAxesSource | null)[] | null;
-  /** (nStationsTotal * 2,) solver element end nodes `[iNode, jNode]` per station from `MODEL/ELEMENTS/<group>/CONNECTIVITY`, or null when unrecorded. */
-  elementNodes?: Float64Array | null;
-}
 
-/** One step's line-station data from `.ladruno`. */
-export interface LadrunoLineStationStep {
-  component: LineStationComponent;
-  /** (nStationsTotal,) station values at `step`. */
-  values: Float64Array;
-  /** (nStationsTotal,) element id per station. */
-  elementIndex: Float64Array;
-  /** (nStationsTotal,) natural coordinate xi in [-1, +1] per station. */
-  stationNaturalCoord: Float64Array;
-  time: number;
-  /** (nStationsTotal * 4,) scalar-first quaternion (w, x, y, z) per station, or null when no frames recorded. */
-  localAxesQuaternion: Float64Array | null;
-  /** (nStationsTotal * 3,) reference z_rec vector per station, or null when no frames recorded. */
-  localAxesZRec: Float64Array | null;
-  /** (nStationsTotal,) provenance of each station's local axes (`"step_local_axes"` or `"model_local_axes"`), or null when no frames recorded. */
-  localAxesSources?: readonly (LocalAxesSource | null)[] | null;
-  /** (nStationsTotal * 2,) solver element end nodes `[iNode, jNode]` per station from `MODEL/ELEMENTS/<group>/CONNECTIVITY`, or null when unrecorded. */
-  elementNodes?: Float64Array | null;
-  /** Companion shear step (`Vy` for `Mz`, `Vz` for `My`) when available on the stage for exact span-load reconstruction. */
-  companionStep?: LadrunoLineStationStep | null;
-}
-
-/** Per-element local frames from `.ladruno` (`RESULTS/ON_ELEMENTS/LOCAL_AXES` and `MODEL/LOCAL_AXES`). */
-export interface LadrunoLocalAxes {
-  /** (nElements,) element IDs. */
-  elementIds: Float64Array;
-  /** (nElements * 4,) scalar-first unit quaternion (w, x, y, z) per element (identity [1,0,0,0] fallback when unrecorded). */
-  quaternions: Float64Array;
-  /** (nElements * 3,) local z_rec reference vector in global coords per element (NaN when unrecorded). */
-  zRec: Float64Array;
-  /** (nElements,) 1 when the file recorded a frame for this element, 0 when fallback. */
-  hasRecorded: Uint8Array;
-  /** (nElements,) provenance of each element's recorded frame (`"step_local_axes"`, `"model_local_axes"`, or `null` when unrecorded). */
-  sources: (LocalAxesSource | null)[];
-}
-
-/**
- * One step of a stage's zero-length springs: the 2-node elements whose ends
- * coincide in `MODEL/NODES`, read from their global `force` bucket
- * (`P<node>_<dof>`, node-major). The force is node j's translational
- * resisting force, so it needs no spring frame: a skewed (`-orient`) or an
- * interface spring reads the same as an axis-aligned one.
- */
-export interface LadrunoSpringStep {
-  /** (n,) element ids */
-  elementIds: Float64Array;
-  /** (n * 2,) end nodes `[iNode, jNode]` per spring, from `MODEL/ELEMENTS/<group>/CONNECTIVITY` */
-  nodes: Float64Array;
-  /** (n * 3,) node j's force along global x, y, z (0 past the spatial dimension) */
-  force: Float64Array;
-  time: number;
-}
-
-/** The `.ladruno` token of the Ladruno beams' hinge rotations and moments. */
-export const HINGE_TOKEN = "hingeSummary";
-/** The columns every hinge read returns, in this order; a 2-D file fills the first four. */
-export const HINGE_COLUMNS = ["thetaZ_i", "Mz_i", "thetaZ_j", "Mz_j", "thetaY_i", "My_i", "thetaY_j", "My_j"] as const;
-const HINGE_2D_NAMES: Readonly<Record<string, string>> = { theta_i: "thetaZ_i", M_i: "Mz_i", theta_j: "thetaZ_j", M_j: "Mz_j" };
-/** A stage holding more `hingeSummary` values than this is not scanned for its colour range. */
-const HINGE_RANGE_MAX_VALUES = 4_000_000;
-
-/** Each `HINGE_COLUMNS` entry's column in a bucket with `names` (-1: not recorded), or null when a name is not a hinge column. */
-export function hingeColumnsOf(names: readonly string[]): Int32Array | null {
-  const out = new Int32Array(HINGE_COLUMNS.length).fill(-1);
-  for (let c = 0; c < names.length; c++) {
-    const at = (HINGE_COLUMNS as readonly string[]).indexOf(HINGE_2D_NAMES[names[c]!] ?? names[c]!);
-    if (at < 0 || out[at] !== -1) return null;
-    out[at] = c;
-  }
-  return out[0] === -1 || out[1] === -1 || out[2] === -1 || out[3] === -1 ? null : out;
-}
-
-/** One step of a stage's `hingeSummary`, every element that records it. */
-export interface LadrunoHingeStep {
-  /** (n,) element ids, as the file writes them */
-  elementIds: Float64Array;
-  /** (n * 8,) in `HINGE_COLUMNS` order; NaN for a column the file does not record */
-  values: Float64Array;
-  /** the largest |rotation| and |moment| over the stage, or null for a stage too large to scan */
-  range: { rotation: number; moment: number } | null;
-  time: number;
-}
-
-/** One element's `hingeSummary` over its stage. */
-export interface LadrunoHingeHistory {
-  element: number;
-  time: Float64Array;
-  /** (nSteps * 8,) step-major, in `HINGE_COLUMNS` order */
-  values: Float64Array;
-}
-
-/** A `hingeSummary` bucket: its DATA, element ids, and where each `HINGE_COLUMNS` entry sits. */
-interface HingeBucket {
-  dataDs: LDataset;
-  ids: Float64Array;
-  cols: Int32Array;
-}
-
-/** A `force` bucket's springs: its DATA, the bucket rows that are springs, and node j's translation columns (-1: none). */
-interface SpringBucket {
-  dataDs: LDataset;
-  rows: number[];
-  cols: [number, number, number];
-  ids: Float64Array;
-  nodes: Float64Array;
-}
-/** Where one component of one stage lives: a 3-D DATA[T, n, c] or a 2-D MODE_<k>[n, c]. */
-interface Column {
-  path: string;
-  col: number;
-  modal: boolean;
-}
 
 /**
  * Open a `.ladruno` and index it; reads go through the returned object. `part`
@@ -401,10 +155,8 @@ const STREAMING_FAMILIES = ["ON_NODES", "ON_ELEMENTS", "ON_DOMAIN", "ON_REGIONS"
  * The fork's `ladruno_format.committed_steps`; Python's `_ladruno_open.committed_steps`.
  */
 export function committedSteps(stage: LGroup, h5: ResultsH5): { n: number | null } | { why: string } {
-  const isGroup = (x: unknown): x is LGroup => x instanceof h5.Group;
-  const isDataset = (x: unknown): x is LDataset => x instanceof h5.Dataset;
   const rows = (d: unknown, path: string): number => {
-    if (!isDataset(d)) throw new Error(`${path} is not a dataset`);
+    if (!isDataset(h5, d)) throw new Error(`${path} is not a dataset`);
     const shape = d.shape;
     if (shape === null || shape.length < 1) throw new Error(`${path} has no row axis`);
     return shape[0]!;
@@ -413,24 +165,24 @@ export function committedSteps(stage: LGroup, h5: ResultsH5): { n: number | null
     let n: number | null = null;
     if (!stage.keys().includes("RESULTS")) return { n };
     const res = stage.get("RESULTS");
-    if (!isGroup(res)) throw new Error(`${stage.path}/RESULTS is not a group`);
+    if (!isGroup(h5, res)) throw new Error(`${stage.path}/RESULTS is not a group`);
     for (const fam of STREAMING_FAMILIES) {
       if (!res.keys().includes(fam)) continue;
       const top = res.get(fam);
-      if (!isGroup(top)) throw new Error(`${res.path}/${fam} is not a group`);
+      if (!isGroup(h5, top)) throw new Error(`${res.path}/${fam} is not a group`);
       const stack: LGroup[] = [top];
       while (stack.length > 0) {
         const g = stack.pop()!;
         for (const name of g.keys()) {
           const item = g.get(name);
-          if (!isGroup(item)) continue;
+          if (!isGroup(h5, item)) continue;
           const keys = item.keys();
           if (!keys.includes("DATA")) {
             stack.push(item);
             continue;
           }
           const data = item.get("DATA");
-          if (!isDataset(data) || !keys.includes("STEP") || !keys.includes("TIME")) continue;
+          if (!isDataset(h5, data) || !keys.includes("STEP") || !keys.includes("TIME")) continue;
           const m = Math.min(rows(data, `${item.path}/DATA`), rows(item.get("TIME"), `${item.path}/TIME`), rows(item.get("STEP"), `${item.path}/STEP`));
           n = n === null ? m : Math.min(n, m);
         }
@@ -444,11 +196,11 @@ export function committedSteps(stage: LGroup, h5: ResultsH5): { n: number | null
 
 export function openLadruno(h5: ResultsH5, path: string, opts: { part?: boolean } = {}): LadrunoFile {
   const base = path.split(/[\\/]/).pop() ?? path;
-  const part = PART_FILE.exec(base);
+  const part = partFileOf(base);
   if (part && !opts.part) {
     throw new LadrunoError(
       "unsupported",
-      `${path} is part ${part.groups!.idx} of the partitioned set ${part.groups!.stem}.part-<N>.ladruno; this reader reads one file, not a part set`,
+      `${path} is part ${part.index} of the partitioned set ${part.stem}.part-<N>.ladruno; this reader reads one file, not a part set`,
     );
   }
   // The reader rule's open (232a §2.5, M2-S7 #2991): plain, else SWMR-read (flags 0x05),
@@ -655,15 +407,23 @@ export class LadrunoFile {
 
   /**
    * The `PARTITION_REDUCTION` text of the ON_NODES group that holds `component`
-   * (schema §7.1), trimmed, or null when the group has none. Not checked here:
-   * reader/ladrunoParts.ts refuses an absent or unknown value by name.
+   * (schema §7.1), or null when the group has none. Read as Python's
+   * `_ladruno.py` `node_partition_reduction` reads it: NULs and spaces off both
+   * ends, then upper case (`strip("\x00 ").upper()`), so a tab or newline stays
+   * and is refused (#3262). h5wasm cuts a string at its first NUL and does not
+   * expose the raw bytes, so two cases differ from Python: a leading NUL reads as
+   * "" and is refused by name, where Python reads past it; an interior NUL reads
+   * as the text before it (`b"SUM\x00X"` reads as SUM), where Python refuses it.
+   * h5wasm cannot tell that value from NUL padding (`b"SUM\x00\x00"`), so the
+   * viewer cannot refuse it without refusing valid files (#3347 ruling).
+   * Not checked here: reader/ladrunoParts.ts refuses an absent or unknown value by name.
    */
   nodalReduction(stageId: string, component: string): string | null {
     const col = this.column(this.stage(stageId), component);
     const at = col.path.indexOf("/ON_NODES/");
     const group = this.f.get(col.path.slice(0, col.path.indexOf("/", at + "/ON_NODES/".length)));
     const attr = (group as unknown as LGroup | null)?.attrs["PARTITION_REDUCTION"];
-    return attr === undefined ? null : String(oneValue(attr.value)).replace(/[\0\s]+$/, "");
+    return attr === undefined ? null : trimNulAndSpace(String(oneValue(attr.value))).toUpperCase();
   }
 
   close(): void {
@@ -685,10 +445,10 @@ export class LadrunoFile {
   /** One array per entry of `components` (`<RESULT>/<label>`), each (N,) at `step`: one hyperslab per DATA (reader/ladrunoNodal.ts). */
   readNodalStep(stageId: string, components: readonly string[], step: number): Float64Array[] {
     const s = this.stage(stageId);
-    checkStep(s, step);
+    checkStep(s, step, LadrunoError);
     return readColumnsBySlab(components.map((c) => this.column(s, c)), (col, c0, c1) => {
       const ds = this.datasetAt(col.path);
-      return toFloat64(col.modal ? ds.slice([[], [c0, c1]]) : ds.slice([[step, step + 1], [], [c0, c1]]), ds.path);
+      return toFloat64(col.modal ? ds.slice([[], [c0, c1]]) : ds.slice([[step, step + 1], [], [c0, c1]]), ds.path, LadrunoError);
     }, (m) => new LadrunoError("layout", m));
   }
 
@@ -700,7 +460,7 @@ export class LadrunoFile {
     }
     return readColumnsBySlab(components.map((c) => this.column(s, c)), (col, c0, c1) => {
       const ds = this.datasetAt(col.path);
-      return toFloat64(col.modal ? ds.slice([[], [c0, c1]]) : ds.slice([[k0, k1], [], [c0, c1]]), ds.path);
+      return toFloat64(col.modal ? ds.slice([[], [c0, c1]]) : ds.slice([[k0, k1], [], [c0, c1]]), ds.path, LadrunoError);
     }, (m) => new LadrunoError("layout", m));
   }
 
@@ -720,12 +480,12 @@ export class LadrunoFile {
     const col = this.column(s, component);
     const ds = this.datasetAt(col.path);
     // The stage's steps only: a killed file's DATA may hold rows past T' (schema §7b.2).
-    return toFloat64(col.modal ? ds.slice([[j, j + 1], [col.col, col.col + 1]]) : ds.slice([[0, s.nSteps], [j, j + 1], [col.col, col.col + 1]]), ds.path);
+    return toFloat64(col.modal ? ds.slice([[j, j + 1], [col.col, col.col + 1]]) : ds.slice([[0, s.nSteps], [j, j + 1], [col.col, col.col + 1]]), ds.path, LadrunoError);
   }
 
   /** One Gauss-group component at `step`: (E * G,), element-major (reader/results.ts `readGaussStep`). */
   readGaussStep(stageId: string, groupId: string, component: string, step: number): Float64Array {
-    checkStep(this.stage(stageId), step);
+    checkStep(this.stage(stageId), step, LadrunoError);
     return this.readGaussRows(stageId, groupId, component, step, step + 1);
   }
 
@@ -759,7 +519,7 @@ export class LadrunoFile {
    * Gauss point, layer and component in the order asked.
    */
   readLayerStep(stageId: string, groupId: string, components: readonly string[], layers: readonly number[] | null, step: number): Float64Array {
-    checkStep(this.stage(stageId), step);
+    checkStep(this.stage(stageId), step, LadrunoError);
     return this.layers.read(this.stage(stageId), groupId, components, layers, step, step + 1);
   }
 
@@ -824,96 +584,11 @@ export class LadrunoFile {
 
   /**
    * Canonical line-station components (`N`, `Vy`, `Vz`, `T`, `My`, `Mz`, `eps`,
-   * `gammaY`, `gammaZ`, `theta`, `kappaY`, `kappaZ`) available in `stageId`.
+   * `gammaY`, `gammaZ`, `theta`, `kappaY`, `kappaZ`) available in `stageId`
+   * (reader/ladrunoLineStations.ts, VR4-i).
    */
   availableLineStations(stageId: string, warningsOut?: string[]): LineStationComponent[] {
-    const s = this.stage(stageId);
-    if (s.kind === "mode") return [];
-    const hostGrp = this.group(this.f, s.name);
-    const onElements = this.optionalSubgroup(hostGrp, ["RESULTS", "ON_ELEMENTS"]);
-    if (!onElements) return [];
-    const ndm = this.inferSpatialDim();
-    const found = new Set<LineStationComponent>();
-    // The section stations' xi is checked here, at open, as a read would place them: the app's
-    // per-step reads pass no warningsOut, so an evenly spaced fallback or a refusal is said here (#2472).
-    const modelElements = this.optionalSubgroup(hostGrp, ["MODEL", "ELEMENTS"]);
-    for (const token of onElements.keys()) {
-      const rank = tokenRank(token);
-      if (rank === null) continue;
-      const tokenGrp = this.optionalGroup(onElements, token);
-      if (!tokenGrp) {
-        warningsOut?.push(`${onElements.path}/${token} is not a group; its line stations are left out.`);
-        continue;
-      }
-      for (const key of tokenGrp.keys()) {
-        const bucket = this.optionalGroup(tokenGrp, key);
-        if (!bucket) {
-          warningsOut?.push(unreadableBucketWarning(token, key, `${tokenGrp.path}/${key} is not a group`));
-          continue;
-        }
-        const parsed = this.parseBucketBlocks(bucket);
-        if ("reason" in parsed) {
-          warningsOut?.push(unreadableBucketWarning(token, key, parsed.reason));
-          continue;
-        }
-        const { blocks, width } = parsed;
-        if (rank >= 1 && blocks.some((b) => b.level === 2)) {
-          warningsOut?.push(unreadableBucketWarning(token, key, `${bucket.path} has section-level blocks (LEVELS == 2) under element-level token ${token}`));
-          continue;
-        }
-        const gate = localForce2dGate(key, blocks, width, token, ndm);
-        if (!gate.ok) {
-          warningsOut?.push(`${gate.reason} Its line stations are left out.`);
-          continue;
-        }
-        const elementStations = new Map<LineStationComponent, number[]>();
-        const sectionComps = new Set<LineStationComponent>();
-        for (const b of blocks) {
-          for (const name of b.compNames) {
-            if (b.level === 2 && rank === 0) {
-              const c = sectionComponentOf(name, token, ndm);
-              if (c !== null) sectionComps.add(c);
-            } else if (b.level === 0 && rank >= 1) {
-              const bc = elementStationComponentOf(name, token, gate.alias2d);
-              if (bc !== null) {
-                const list = elementStations.get(bc.component);
-                const st = bc.station ?? 1;
-                if (!list) elementStations.set(bc.component, [st]);
-                else if (!list.includes(st)) list.push(st);
-              }
-            }
-          }
-        }
-        const sectionWarnings = new Set<string>();
-        try {
-          for (const comp of sectionComps) {
-            const warning = this.sectionStations(blocks, comp, key, token, ndm, modelElements)?.warning ?? null;
-            if (warning !== null) sectionWarnings.add(warning);
-          }
-          for (const comp of sectionComps) found.add(comp);
-          for (const warning of sectionWarnings) warningsOut?.push(warning);
-        } catch (e) {
-          if (!(e instanceof LadrunoError)) throw e;
-          warningsOut?.push(`${e.message} The line stations of section bucket ${JSON.stringify(key)} are left out.`);
-        }
-        for (const [comp, stations] of elementStations) {
-          stations.sort((a, b) => a - b);
-          if (token === "basicForce" || token === "basicForces") {
-            const refusal = basicForceRefusal(key, comp, stations);
-            if (refusal !== null) {
-              warningsOut?.push(refusal);
-              continue;
-            }
-          }
-          if (stations.length > 2) warningsOut?.push(`${token} bucket ${JSON.stringify(key)}: ${JSON.stringify(comp)} has ${stations.length} element-level stations and the file records no position for them, so they are drawn evenly spaced along the beam (xi = linspace(-1, 1)).`);
-          found.add(comp);
-        }
-      }
-    }
-    // A stage with line stations attaches MODEL/LOCAL_AXES to them: a group a read would not take warns here, at open (#2336).
-    const modelLa = found.size > 0 ? this.optionalSubgroup(hostGrp, ["MODEL", "LOCAL_AXES"]) : null;
-    if (modelLa) warnModelLocalAxes(modelLa, this.localAxesReads(warningsOut));
-    return LINE_STATION_COMPONENTS.filter((c) => found.has(c));
+    return lineStationsOf(this.lineStationReads(), stageId, warningsOut);
   }
 
   /** Alias for `availableLineStations(stageId, warningsOut)`. */
@@ -924,253 +599,21 @@ export class LadrunoFile {
   /**
    * Read a line-station slab from `stageId` for `component` (either all steps, a
    * single `step`, or a `stepRange: [k0, k1)` hyperslab), applying the rank 0 >
-   * rank 1 > rank 2 > rank 3 per-element source precedence and `local_force_station_signs`.
+   * rank 1 > rank 2 > rank 3 per-element source precedence and `local_force_station_signs`
+   * (reader/ladrunoLineStations.ts, VR4-i).
    */
-  readLineStations(
-    stageId: string,
-    component: string,
-    options?: {
-      elementIds?: ArrayLike<number>;
-      step?: number;
-      stepRange?: readonly [number, number];
-      warningsOut?: string[];
-    },
-  ): LadrunoLineStationSlab {
-    const s = this.stage(stageId);
-    if (s.kind === "mode") {
-      throw new LadrunoError("argument", `${this.index.path}: stage ${stageId} is a mode stage; it holds mode shapes at nodes only, so line-station component ${JSON.stringify(component)} cannot be read from it`);
-    }
-    const canon = normalizeLineStationComponent(component);
-    if (!canon) {
-      throw new LadrunoError("argument", `unknown line-station component ${JSON.stringify(component)}; expected one of ${LINE_STATION_COMPONENTS.join(", ")}`);
-    }
-    const step = options?.step;
-    const stepRange = options?.stepRange;
-    if (step !== undefined) checkStep(s, step);
-    if (stepRange !== undefined) {
-      const [k0, k1] = stepRange;
-      if (!Number.isInteger(k0) || !Number.isInteger(k1) || k0 < 0 || k1 > s.nSteps || k0 >= k1) {
-        throw new LadrunoError("argument", `steps ${k0}..${k1} are not a range inside stage ${s.id} (0..${s.nSteps})`);
-      }
-    }
-    const hostGrp = this.group(this.f, s.name);
-    const onElements = this.optionalSubgroup(hostGrp, ["RESULTS", "ON_ELEMENTS"]);
-    if (!onElements || onElements.keys().length === 0) {
-      throw new LadrunoError(
-        "layout",
-        `No element results in ${this.index.path} (stage ${stageId}): RESULTS/ON_ELEMENTS is ${onElements ? "empty" : "absent"}, so line-station component ${JSON.stringify(component)} cannot be read`,
-      );
-    }
-    const modelElements = this.optionalSubgroup(hostGrp, ["MODEL", "ELEMENTS"]);
-    const ndm = this.inferSpatialDim();
-    // The id lookups below are sorted typed arrays, never a Set sized by the element count (V8 caps one at 2^24 entries).
-    const filterIds = options?.elementIds ? sortedUniqueIds(Array.from(options.elementIds, Number)) : null;
-
-    interface BucketPart {
-      rank: 0 | 1 | 2 | 3;
-      /** values per element: each entry is (nStepsRead * nSt) for one element */
-      perElement: { eid: number; nSt: number; xi: Float64Array; values: Float64Array }[];
-      nStepsRead: number;
-    }
-    const found: BucketPart[] = [];
-    const nStepsTotal = s.nSteps;
-    const sliceRange: readonly [number, number] | undefined =
-      step !== undefined ? [step, step + 1] : stepRange;
-    const nStepsRead = sliceRange !== undefined ? sliceRange[1] - sliceRange[0] : nStepsTotal;
-
-    // Pass 1: Rank 0 (section.*, LEVELS == 2) buckets that actually resolve `canon`.
-    const sectionIds: Float64Array[] = [];
-    for (const token of onElements.keys()) {
-      const baseRank = tokenRank(token);
-      if (baseRank !== 0) continue;
-      const tokenGrp = this.optionalGroup(onElements, token);
-      if (!tokenGrp) {
-        options?.warningsOut?.push(`${onElements.path}/${token} is not a group; its line stations are left out.`);
-        continue;
-      }
-      for (const key of tokenGrp.keys()) {
-        const bucket = this.optionalGroup(tokenGrp, key);
-        if (!bucket) {
-          options?.warningsOut?.push(unreadableBucketWarning(token, key, `${tokenGrp.path}/${key} is not a group`));
-          continue;
-        }
-        const parsed = this.parseBucketBlocks(bucket);
-        if ("reason" in parsed) {
-          options?.warningsOut?.push(unreadableBucketWarning(token, key, parsed.reason));
-          continue;
-        }
-        if (!parsed.blocks.some((b) => b.level === 2 && b.multiplicity > 0 && b.compNames.some((n) => sectionComponentOf(n, token, ndm) === canon))) {
-          continue;
-        }
-        sectionIds.push(parsed.ids);
-        const part = this.readSectionBucketStations(parsed, canon, key, token, ndm, modelElements, filterIds, sliceRange, nStepsTotal, options?.warningsOut);
-        if (part) found.push({ rank: 0, perElement: part, nStepsRead });
-      }
-    }
-
-    const sectionServed = sortedUniqueIds(concatIds(sectionIds));
-
-    // Pass 2: Rank 1..3 (localForce, basicForce, axialForce) buckets.
-    for (const token of onElements.keys()) {
-      const baseRank = tokenRank(token);
-      if (baseRank === null || baseRank === 0) continue;
-      const tokenGrp = this.optionalGroup(onElements, token);
-      if (!tokenGrp) {
-        options?.warningsOut?.push(`${onElements.path}/${token} is not a group; its line stations are left out.`);
-        continue;
-      }
-      for (const key of tokenGrp.keys()) {
-        const bucket = this.optionalGroup(tokenGrp, key);
-        if (!bucket) {
-          options?.warningsOut?.push(unreadableBucketWarning(token, key, `${tokenGrp.path}/${key} is not a group`));
-          continue;
-        }
-        const parsed = this.parseBucketBlocks(bucket);
-        if ("reason" in parsed) {
-          options?.warningsOut?.push(unreadableBucketWarning(token, key, parsed.reason));
-          continue;
-        }
-        const hasLevel2 = parsed.blocks.some((b) => b.level === 2);
-        if (hasLevel2) {
-          options?.warningsOut?.push(unreadableBucketWarning(token, key, `${bucket.path} has section-level blocks (LEVELS == 2) under element-level token ${token}`));
-          continue;
-        }
-        const part = this.readElementBucketStations(
-          parsed,
-          canon,
-          key,
-          token,
-          baseRank as 1 | 2 | 3,
-          ndm,
-          filterIds,
-          sectionServed,
-          sliceRange,
-          nStepsTotal,
-          options?.warningsOut,
-        );
-        if (part) found.push({ rank: baseRank as 1 | 2 | 3, perElement: part, nStepsRead });
-      }
-    }
-
-    // Per-element rank precedence: rank 0 > rank 1 > rank 2 > rank 3; in one rank, the first bucket that holds the element.
-    const ordered = ([0, 1, 2, 3] as const).flatMap((rank) => found.filter((part) => part.rank === rank));
-    const taken = firstListing(ordered.map((part) => Float64Array.from(part.perElement, (e) => e.eid)));
-    const chosen = ordered.flatMap((part, k) => part.perElement.filter((_, i) => taken[k]![i] === 1));
-
-    const timeSlice =
-      step !== undefined
-        ? new Float64Array([s.time[step] ?? 0])
-        : stepRange !== undefined
-          ? s.time.slice(stepRange[0], stepRange[1])
-          : s.time;
-    if (chosen.length === 0) {
-      return {
-        component: canon,
-        values: new Float64Array(0),
-        nSteps: nStepsRead,
-        nStationsTotal: 0,
-        elementIndex: new Float64Array(0),
-        stationNaturalCoord: new Float64Array(0),
-        time: timeSlice,
-        localAxesQuaternion: null,
-        localAxesZRec: null,
-        localAxesSources: null,
-        elementNodes: null,
-      };
-    }
-
-    const nStationsTotal = chosen.reduce((acc, e) => acc + e.nSt, 0);
-    const values = new Float64Array(nStepsRead * nStationsTotal);
-    const elementIndex = new Float64Array(nStationsTotal);
-    const stationNaturalCoord = new Float64Array(nStationsTotal);
-    let colOffset = 0;
-    for (const elem of chosen) {
-      for (let st = 0; st < elem.nSt; st++) {
-        const col = colOffset + st;
-        elementIndex[col] = elem.eid;
-        stationNaturalCoord[col] = elem.xi[st]!;
-      }
-      for (let t = 0; t < nStepsRead; t++) {
-        const srcBase = t * elem.nSt;
-        const dstBase = t * nStationsTotal + colOffset;
-        for (let st = 0; st < elem.nSt; st++) {
-          values[dstBase + st] = elem.values[srcBase + st]!;
-        }
-      }
-      colOffset += elem.nSt;
-    }
-
-    const elementNodes = this.stationElementNodes(modelElements, elementIndex);
-    const { localAxesQuaternion, localAxesZRec, localAxesSources } = stationLocalAxes(this.readLocalAxes(stageId, { step, warningsOut: options?.warningsOut }), elementIndex);
-    return {
-      component: canon,
-      values,
-      nSteps: nStepsRead,
-      nStationsTotal,
-      elementIndex,
-      stationNaturalCoord,
-      time: timeSlice,
-      localAxesQuaternion,
-      localAxesZRec,
-      localAxesSources,
-      elementNodes,
-    };
+  readLineStations(stageId: string, component: string, options?: LineStationReadOptions): LadrunoLineStationSlab {
+    return lineStationSlabOf(this.lineStationReads(), stageId, component, options);
   }
 
-  /** Convenience single-step line-station read at `step`. */
+  /** Convenience single-step line-station read at `step` (reader/ladrunoLineStations.ts, VR4-i). */
   readLineStationStep(
     stageId: string,
     component: string,
     step: number,
     options?: { elementIds?: ArrayLike<number>; warningsOut?: string[]; skipCompanion?: boolean },
   ): LadrunoLineStationStep {
-    const slab = this.readLineStations(stageId, component, { ...options, step });
-    let companionStep: LadrunoLineStationStep | null | undefined;
-    const companionComp =
-      slab.component === "Mz"
-        ? "Vy"
-        : slab.component === "My"
-          ? "Vz"
-          : slab.component === "Vy"
-            ? "Mz"
-            : slab.component === "Vz"
-              ? "My"
-              : null;
-    if (companionComp !== null && !options?.skipCompanion) {
-      try {
-        const compSlab = this.readLineStations(stageId, companionComp, {
-          ...(options?.elementIds ? { elementIds: options.elementIds } : {}),
-          step,
-        });
-        if (compSlab.elementIndex.length > 0) {
-          companionStep = {
-            component: compSlab.component,
-            values: compSlab.values,
-            elementIndex: compSlab.elementIndex,
-            stationNaturalCoord: compSlab.stationNaturalCoord,
-            time: compSlab.time[0] ?? 0,
-            localAxesQuaternion: compSlab.localAxesQuaternion,
-            localAxesZRec: compSlab.localAxesZRec,
-            localAxesSources: compSlab.localAxesSources,
-            elementNodes: compSlab.elementNodes ?? null,
-          };
-        }
-      } catch {
-        companionStep = null;
-      }
-    }
-    return {
-      component: slab.component,
-      values: slab.values,
-      elementIndex: slab.elementIndex,
-      stationNaturalCoord: slab.stationNaturalCoord,
-      time: slab.time[0] ?? 0,
-      localAxesQuaternion: slab.localAxesQuaternion,
-      localAxesZRec: slab.localAxesZRec,
-      localAxesSources: slab.localAxesSources,
-      elementNodes: slab.elementNodes ?? null,
-      ...(companionStep !== undefined ? { companionStep } : {}),
-    };
+    return lineStationStepOf(this.lineStationReads(), stageId, component, step, options);
   }
 
   // -- zero-length springs --------------------------------------------------
@@ -1192,7 +635,7 @@ export class LadrunoFile {
     let k = 0;
     for (const b of buckets) {
       const width = b.dataDs.shape![2]!;
-      const raw = toFloat64(b.dataDs.slice([[step, step + 1], [], []]), b.dataDs.path);
+      const raw = toFloat64(b.dataDs.slice([[step, step + 1], [], []]), b.dataDs.path, LadrunoError);
       for (const r of b.rows) {
         out.elementIds[k] = b.ids[r]!;
         out.nodes[k * 2] = b.nodes[r * 2]!;
@@ -1229,7 +672,7 @@ export class LadrunoFile {
     const cshape = coordDs.shape ?? [];
     if (ndm === null || cshape.length !== 2 || cshape[1]! < 1) return found;
     const nodeIds = intsAsNumbers(nodeIdDs);
-    const coords = toFloat64(coordDs.value, coordDs.path);
+    const coords = toFloat64(coordDs.value, coordDs.path, LadrunoError);
     const cw = cshape[1]!;
     const at = new Map<number, number>();
     let span = 0;
@@ -1297,7 +740,7 @@ export class LadrunoFile {
   /** `hingeSummary` at `step` of `stageId`, bucket by bucket in file order. */
   readHingeStep(stageId: string, step: number): LadrunoHingeStep {
     const s = this.stage(stageId);
-    checkStep(s, step);
+    checkStep(s, step, LadrunoError);
     const buckets = this.hingeBuckets(stageId);
     const n = buckets.reduce((k, b) => k + b.ids.length, 0);
     const width = HINGE_COLUMNS.length;
@@ -1305,7 +748,7 @@ export class LadrunoFile {
     let k = 0;
     for (const b of buckets) {
       const w = b.dataDs.shape![2]!;
-      const raw = toFloat64(b.dataDs.slice([[step, step + 1], [], []]), b.dataDs.path);
+      const raw = toFloat64(b.dataDs.slice([[step, step + 1], [], []]), b.dataDs.path, LadrunoError);
       for (let r = 0; r < b.ids.length; r++, k++) {
         out.elementIds[k] = b.ids[r]!;
         for (let c = 0; c < width; c++) out.values[k * width + c] = b.cols[c]! >= 0 ? raw[r * w + b.cols[c]!]! : Number.NaN;
@@ -1321,7 +764,7 @@ export class LadrunoFile {
     for (const b of this.hingeBuckets(stageId)) {
       const r = b.ids.indexOf(element);
       if (r < 0) continue;
-      const raw = toFloat64(b.dataDs.slice([[0, s.nSteps], [r, r + 1], []]), b.dataDs.path);
+      const raw = toFloat64(b.dataDs.slice([[0, s.nSteps], [r, r + 1], []]), b.dataDs.path, LadrunoError);
       const w = b.dataDs.shape![2]!;
       const values = new Float64Array(s.nSteps * width);
       for (let k = 0; k < s.nSteps; k++) for (let c = 0; c < width; c++) values[k * width + c] = b.cols[c]! >= 0 ? raw[k * w + b.cols[c]!]! : Number.NaN;
@@ -1340,7 +783,7 @@ export class LadrunoFile {
       range = { rotation: 0, moment: 0 };
       for (const b of buckets) {
         const w = b.dataDs.shape![2]!;
-        const raw = toFloat64(b.dataDs.slice([[0, s.nSteps], [], []]), b.dataDs.path);
+        const raw = toFloat64(b.dataDs.slice([[0, s.nSteps], [], []]), b.dataDs.path, LadrunoError);
         for (let c = 0; c < HINGE_COLUMNS.length; c++) {
           const col = b.cols[c]!;
           if (col < 0) continue;
@@ -1412,7 +855,7 @@ export class LadrunoFile {
     //    A step that is not an integer inside the host stage is refused, not read as a step-less one.
     const step = options?.step;
     if (step !== undefined) {
-      checkStep(hostStage, step);
+      checkStep(hostStage, step, LadrunoError);
       const stepLa = this.optionalSubgroup(hostGrp, ["RESULTS", "ON_ELEMENTS", "LOCAL_AXES"]);
       if (stepLa) groups.push(...collectStepLocalAxes(stepLa, step, hostStage.nSteps, this.localAxesReads(options?.warningsOut)));
     }
@@ -1588,7 +1031,7 @@ export class LadrunoFile {
     }
     if (n !== idShape[0]) return { reason: `${dataDs!.path} has ${n} node rows and ${idDs!.path} ${idShape[0]} node ids (a partial write)` };
     if (c !== labels.length) return { reason: `${dataDs!.path} has ${c} component columns and COMPONENTS names ${labels.length} (${labels.join(",")})` };
-    return { group: grp, labels, ids, time: toFloat64(cut === null ? timeDs!.value : timeDs!.slice([[0, cut]]), timeDs!.path) };
+    return { group: grp, labels, ids, time: toFloat64(cut === null ? timeDs!.value : timeDs!.slice([[0, cut]]), timeDs!.path, LadrunoError) };
   }
 
   /** The time axis of a stage with no readable nodal result: the first TIME under another bucket (Python `_time_for_group`), to `cut` on a killed file. */
@@ -1597,7 +1040,7 @@ export class LadrunoFile {
     for (const b of ["ON_ELEMENTS", "ON_DOMAIN", "ON_REGIONS"]) {
       if (!results.keys().includes(b)) continue;
       const t = this.findTime(this.group(results, b));
-      if (t) return toFloat64(cut === null ? t.value : t.slice([[0, cut]]), t.path);
+      if (t) return toFloat64(cut === null ? t.value : t.slice([[0, cut]]), t.path, LadrunoError);
     }
     return new Float64Array(0);
   }
@@ -1655,15 +1098,13 @@ export class LadrunoFile {
    * Returns stage id -> skipped `STEP_<k>` keys (`ALL_SNAPSHOTS`: the stage's modes DATA does not list).
    */
   private tornSnapshots(hosts: { stage: StageInfo; onNodes: LGroup | null }[], warnings: string[], rule: "skip" | "refuse" | "clean", path: string): Map<string, Set<string>> {
-    const isGroup = (x: unknown): x is LGroup => x instanceof this.h5.Group;
-    const isDataset = (x: unknown): x is LDataset => x instanceof this.h5.Dataset;
     const child = (g: LGroup, name: string): unknown => {
       if (!g.keys().includes(name)) throw new Error(`${g.path} has no ${name}`);
       return g.get(name);
     };
     const groupOf = (g: LGroup, name: string): LGroup => {
       const x = child(g, name);
-      if (!isGroup(x)) throw new Error(`${g.path}/${name} is not a group`);
+      if (!isGroup(this.h5, x)) throw new Error(`${g.path}/${name} is not a group`);
       return x;
     };
     const whole = rule !== "clean";
@@ -1696,7 +1137,7 @@ export class LadrunoFile {
         const keys = sg.keys().filter((k) => k.startsWith("MODE_"));
         for (const k of keys) {
           const ds = sg.get(k);
-          if (!isDataset(ds) || ds.shape === null) throw new Error(`${sg.path}/${k} does not open as a dataset`);
+          if (!isDataset(this.h5, ds) || ds.shape === null) throw new Error(`${sg.path}/${k} does not open as a dataset`);
         }
         const idx = keys.map((k) => Number(k.slice(5))).sort((a, b) => a - b);
         if (whole && (idx.length === 0 || idx.some((x, i) => x !== i))) throw new Error(`${sg.path} holds modes [${idx.join(", ")}], not MODE_0..MODE_<m-1>: it lacks a mode`);
@@ -1953,7 +1394,7 @@ export class LadrunoFile {
    */
   private parseBucketBlocks(
     bucket: LGroup,
-  ): { ids: Float64Array; dataDs: LDataset; width: number; blocks: BucketBlock[] } | { reason: string } {
+  ): ParsedBucket | { reason: string } {
     for (const k of ["ID", "DATA", "TIME", "STEP"]) {
       if (!bucket.keys().includes(k)) return { reason: `${bucket.path} has no ${k}` };
     }
@@ -2054,286 +1495,32 @@ export class LadrunoFile {
     };
   }
 
-  /**
-   * The first natural coordinate of each GP_PARAM row of the bucket's element group
-   * (`modelGroupFor`) as line-station xi, or null when the group has none. A missing
-   * or unknown PARAM_DOMAIN, or a row that is not a finite xi in [-1, 1], is refused
-   * (reader/ladrunoGauss.ts `lineGpParamXi`).
-   */
-  private gpParamFor(modelElements: LGroup | null, bucketKey: string): { path: string; xi: Float64Array } | null {
-    const grp = modelGroupFor(modelElements, bucketKey, (n) => this.optionalGroup(modelElements!, n));
-    const quad = grp ? this.optionalGroup(grp, "QUADRATURE") : null;
-    if (!grp || !quad || !quad.keys().includes("GP_PARAM")) return null;
-    const ds = this.dataset(quad, "GP_PARAM");
-    const shape = ds.shape ?? [];
-    const cols = shape.length === 2 ? shape[1]! : 1;
-    const nRows = shape[0] ?? 0;
-    if (nRows === 0 || cols === 0) return null;
-    const raw = toFloat64(ds.value, ds.path);
-    const firstCol = cols === 1 ? raw : Float64Array.from({ length: nRows }, (_, i) => raw[i * cols]!);
-    const rows = { path: ds.path, group: grp.path, paramDomain: optionalText(grp, "PARAM_DOMAIN"), xi: firstCol };
-    return { path: ds.path, xi: lineGpParamXi(rows, (m) => new LadrunoError("layout", `${this.f.filename}: ${m}`)) };
-  }
-
-  /**
-   * Solver end nodes `[iNode, jNode]` per station row from `MODEL/ELEMENTS/<group>/CONNECTIVITY`
-   * (`[eid, iNode, ..., jNode]`), or null when `MODEL/ELEMENTS` records none for `elementIndex`.
-   */
-  private stationElementNodes(modelElements: LGroup | null, elementIndex: Float64Array): Float64Array | null {
-    if (!modelElements || elementIndex.length === 0) return null;
-    const ids = sortedUniqueIds(elementIndex);
-    const endNodes = new Float64Array(ids.length * 2).fill(Number.NaN);
-    let anyFound = false;
-    for (const k of modelElements.keys()) {
-      const grp = this.optionalGroup(modelElements, k);
-      const ds = grp ? this.optionalDataset(grp, "CONNECTIVITY") : null;
-      const shape = ds?.shape ?? [];
-      if (!ds || shape.length !== 2 || shape[0]! <= 0 || shape[1]! < 3 || ds.metadata.type !== H5T_INTEGER) continue;
-      const [nRows, cols] = [shape[0]!, shape[1]!];
-      const raw = intsAsNumbers(ds);
-      for (let r = 0; r < nRows; r++) {
-        const idx = rowOf(ids, raw[r * cols]!);
-        if (idx < 0) continue;
-        endNodes[idx * 2] = raw[r * cols + 1]!;
-        endNodes[idx * 2 + 1] = raw[r * cols + cols - 1]!;
-        anyFound = true;
-      }
-    }
-    if (!anyFound) return null;
-    const out = new Float64Array(elementIndex.length * 2).fill(Number.NaN);
-    for (let c = 0; c < elementIndex.length; c++) {
-      const idx = rowOf(ids, elementIndex[c]!);
-      if (idx >= 0) {
-        out[c * 2] = endNodes[idx * 2]!;
-        out[c * 2 + 1] = endNodes[idx * 2 + 1]!;
-      }
-    }
-    return out;
-  }
-
-  /**
-   * The DATA column and xi of each section station of `component` in a LEVELS == 2
-   * bucket, sorted by xi, and the warning when they are evenly spaced (null when
-   * no block carries `component`).
-   */
-  private sectionStations(
-    blocks: readonly BucketBlock[],
-    component: LineStationComponent,
-    bucketKey: string,
-    token: string,
-    ndm: number | null,
-    modelElements: LGroup | null,
-  ): { cols: number[]; xi: Float64Array; warning: string | null } | null {
-    const stationEntries: { gid: number; col: number; seq: number }[] = [];
-    let seqIdx = 0;
-    for (const b of blocks) {
-      if (b.level !== 2 || b.multiplicity <= 0) continue;
-      for (let off = 0; off < b.compNames.length; off++) {
-        if (sectionComponentOf(b.compNames[off]!, token, ndm) === component) {
-          if (b.multiplicity > 1) {
-            for (let gp = 0; gp < b.multiplicity; gp++) {
-              stationEntries.push({
-                gid: seqIdx + gp,
-                col: b.colStart + gp * b.compNames.length + off,
-                seq: seqIdx + gp,
-              });
-            }
-            seqIdx += b.multiplicity;
-          } else {
-            stationEntries.push({
-              gid: b.gaussId,
-              col: b.colStart + off,
-              seq: seqIdx,
-            });
-            seqIdx++;
-          }
-          break;
-        }
-      }
-    }
-    if (stationEntries.length === 0) return null;
-    const gpParam = this.gpParamFor(modelElements, bucketKey);
-    const nSt = stationEntries.length;
-    const distinctNonNegGids =
-      stationEntries.every((s) => s.gid >= 0) &&
-      new Set(stationEntries.map((s) => s.gid)).size === nSt;
-    // Order stations by ascending GAUSS_ID when all GAUSS_IDs are non-negative and distinct; otherwise keep block order.
-    const orderedEntries = [...stationEntries].sort((a, b) =>
-      distinctNonNegGids ? a.gid - b.gid : a.seq - b.seq,
-    );
-    const cls = classNameOfBucket(bucketKey) || bucketKey;
-    const placed = sectionStationXi(bucketKey, orderedEntries.map((s) => s.gid), distinctNonNegGids, gpParam, `QUADRATURE/GP_PARAM on the ${JSON.stringify(cls)} MODEL/ELEMENTS group`, token);
-    const rawStations = orderedEntries.map((entry, sIdx) => ({ col: entry.col, xi: placed.xi[sIdx]! }));
-    // Sort stations by ascending xi so GP_PARAM order is always respected left-to-right.
-    rawStations.sort((a, b) => a.xi - b.xi);
-    return { cols: rawStations.map((s) => s.col), xi: Float64Array.from(rawStations.map((s) => s.xi)), warning: placed.warning };
-  }
-
-  private readSectionBucketStations(
-    parsed: { ids: Float64Array; dataDs: LDataset; width: number; blocks: BucketBlock[] },
-    component: LineStationComponent,
-    bucketKey: string,
-    token: string,
-    ndm: number | null,
-    modelElements: LGroup | null,
-    filterIds: Float64Array | null,
-    sliceRange: readonly [number, number] | undefined,
-    nStepsTotal: number,
-    warningsOut?: string[],
-  ): { eid: number; nSt: number; xi: Float64Array; values: Float64Array }[] | null {
-    const selectedRows: { row: number; eid: number }[] = [];
-    for (let row = 0; row < parsed.ids.length; row++) {
-      const eid = parsed.ids[row]!;
-      if (!filterIds || rowOf(filterIds, eid) >= 0) selectedRows.push({ row, eid });
-    }
-    if (selectedRows.length === 0) return null;
-
-    const stations = this.sectionStations(parsed.blocks, component, bucketKey, token, ndm, modelElements);
-    if (stations === null) return null;
-    if (stations.warning !== null) warningsOut?.push(stations.warning);
-    return this.sliceElementStationColumns(parsed.dataDs, parsed.ids.length, parsed.width, selectedRows, stations.cols, stations.xi, null, sliceRange, nStepsTotal);
-  }
-
-  private readElementBucketStations(
-    parsed: { ids: Float64Array; dataDs: LDataset; width: number; blocks: BucketBlock[] },
-    component: LineStationComponent,
-    bucketKey: string,
-    token: string,
-    rank: 1 | 2 | 3,
-    ndm: number | null,
-    filterIds: Float64Array | null,
-    sectionServed: Float64Array,
-    sliceRange: readonly [number, number] | undefined,
-    nStepsTotal: number,
-    warningsOut?: string[],
-  ): { eid: number; nSt: number; xi: Float64Array; values: Float64Array }[] | null {
-    const selectedRows: { row: number; eid: number }[] = [];
-    for (let row = 0; row < parsed.ids.length; row++) {
-      const eid = parsed.ids[row]!;
-      if (!filterIds || rowOf(filterIds, eid) >= 0) selectedRows.push({ row, eid });
-    }
-    const gate = localForce2dGate(bucketKey, parsed.blocks, parsed.width, token, ndm);
-    if (!gate.ok) {
-      if (selectedRows.length > 0) {
-        const bare = selectedRows.map((r) => r.eid).filter((eid) => rowOf(sectionServed, eid) < 0);
-        if (bare.length > 0) {
-          throw new LadrunoError(
-            "layout",
-            `${gate.reason} (requested element(s) [${bare.slice(0, 10).join(", ")}] are in this bucket, with no section stations for ${JSON.stringify(component)})`,
-          );
-        }
-      }
-      return null;
-    }
-
-    const stationToCol = new Map<number, number>();
-    for (const b of parsed.blocks) {
-      if (b.level !== 0) continue;
-      for (let off = 0; off < b.compNames.length; off++) {
-        const bc = elementStationComponentOf(b.compNames[off]!, token, gate.alias2d);
-        if (bc === null || bc.component !== component) continue;
-        const st = bc.station ?? 1;
-        stationToCol.set(st, b.colStart + off);
-      }
-    }
-    if (stationToCol.size === 0 || selectedRows.length === 0) return null;
-
-    const stations = [...stationToCol.keys()].sort((a, b) => a - b);
-    if (rank === 2) {
-      const refusal = basicForceRefusal(bucketKey, component, stations);
-      if (refusal !== null) {
-        warningsOut?.push(refusal);
-        return null;
-      }
-    }
-    const nSt = stations.length;
-    const cols = stations.map((st) => stationToCol.get(st)!);
-    const xi = evenlySpacedXi(nSt);
-    if (nSt > 2) warningsOut?.push(`${token} bucket ${JSON.stringify(bucketKey)}: ${JSON.stringify(component)} has ${nSt} element-level stations [${stations.join(", ")}] and the file records no position for them, so they are drawn evenly spaced along the beam (xi = linspace(-1, 1)).`);
-    const signs = (rank === 1 || rank === 2) && nSt === 2 ? (LOCAL_FORCE_STATION_SIGNS[component] ?? null) : null;
-    return this.sliceElementStationColumns(parsed.dataDs, parsed.ids.length, parsed.width, selectedRows, cols, xi, signs, sliceRange, nStepsTotal);
-  }
-
-  private sliceElementStationColumns(
-    dataDs: LDataset,
-    nElementsInBucket: number,
-    width: number,
-    selectedRows: readonly { row: number; eid: number }[],
-    cols: readonly number[],
-    xi: Float64Array,
-    signs: readonly [number, number] | null,
-    sliceRange: readonly [number, number] | undefined,
-    nStepsTotal: number,
-  ): { eid: number; nSt: number; xi: Float64Array; values: Float64Array }[] {
-    const nSt = cols.length;
-    const nStepsRead = sliceRange !== undefined ? sliceRange[1] - sliceRange[0] : nStepsTotal;
-    const raw =
-      sliceRange !== undefined
-        ? toFloat64(dataDs.slice([[sliceRange[0], sliceRange[1]], [], []]), dataDs.path)
-        : toFloat64(dataDs.value, dataDs.path);
-    const elemStride = width;
-    const stepStride = nElementsInBucket * width;
-
-    return selectedRows.map(({ row, eid }) => {
-      const values = new Float64Array(nStepsRead * nSt);
-      for (let t = 0; t < nStepsRead; t++) {
-        const base = t * stepStride + row * elemStride;
-        for (let s = 0; s < nSt; s++) {
-          let v = raw[base + cols[s]!]!;
-          if (signs) v *= signs[s]!;
-          values[t * nSt + s] = v;
-        }
-      }
-      return { eid, nSt, xi, values };
-    });
+  /** The reads reader/ladrunoLineStations.ts's line-station family takes from this file; its public reads answer through this file's methods. */
+  private lineStationReads(): LineStationReads {
+    return {
+      f: this.f,
+      index: this.index,
+      stage: (id) => this.stage(id),
+      inferSpatialDim: () => this.inferSpatialDim(),
+      readLocalAxes: (stageId, options) => this.readLocalAxes(stageId, options),
+      readLineStations: (stageId, component, options) => this.readLineStations(stageId, component, options),
+      group: (p, n) => this.group(p, n),
+      dataset: (p, n) => this.dataset(p, n),
+      optionalGroup: (p, n) => this.optionalGroup(p, n),
+      optionalDataset: (p, n) => this.optionalDataset(p, n),
+      optionalSubgroup: (p, path) => this.optionalSubgroup(p, path),
+      parseBucketBlocks: (bucket) => this.parseBucketBlocks(bucket),
+      localAxesReads: (warningsOut) => this.localAxesReads(warningsOut),
+      intsAsNumbers,
+    };
   }
 
   /** The group, dataset and dtype reads reader/ladrunoLocalAxes.ts takes from this file; a group it does not read warns into `warningsOut`. */
   private localAxesReads(warningsOut: string[] | undefined): LocalAxesReads {
-    return { optionalGroup: (p: LGroup, n) => this.optionalGroup(p, n), dataset: (p: LGroup, n) => this.dataset(p, n), optionalDataset: (p: LGroup, n) => this.optionalDataset(p, n), stepSlice: (d: LDataset, step) => toFloat64(d.slice([[step, step + 1], [], []]), d.path), ints: intsAsNumbers, floats: toFloat64, file: this.f.filename, fail: (m) => new LadrunoError("layout", m), warn: (m) => warningsOut?.push(m) };
+    return { optionalGroup: (p: LGroup, n) => this.optionalGroup(p, n), dataset: (p: LGroup, n) => this.dataset(p, n), optionalDataset: (p: LGroup, n) => this.optionalDataset(p, n), stepSlice: (d: LDataset, step) => toFloat64(d.slice([[step, step + 1], [], []]), d.path, LadrunoError), ints: intsAsNumbers, floats: (v, where) => toFloat64(v, where, LadrunoError), file: this.f.filename, fail: (m) => new LadrunoError("layout", m), warn: (m) => warningsOut?.push(m) };
   }
 }
 
-/** One §7b.1 attribute: present only as a scalar, variable-length UTF-8 string. */
-function provenanceFact(attr: LAttr | undefined, name: string): ProvenanceFact {
-  if (attr === undefined) return { state: "absent" };
-  const m = attr.metadata;
-  const scalar = Array.isArray(m.shape) && m.shape.length === 0;
-  // The HDF5 class first, then the shape: h5wasm returns a shape-(1,) string as an array, so the
-  // value's JS type is checked last, once a scalar string is all it can be.
-  if (m.type !== H5T_STRING) return { state: "malformed", reason: `@${name} is not a string (HDF5 class ${m.type})` };
-  if (!scalar) return { state: "malformed", reason: `@${name} is a string array of shape (${(m.shape ?? []).join(", ")}), not a scalar` };
-  if (m.vlen !== true) return { state: "malformed", reason: `@${name} is a fixed-length string, not the variable-length UTF-8 string §7b.1 specifies` };
-  if (m.cset !== H5T_CSET_UTF8) return { state: "malformed", reason: `@${name} is an ASCII-charset string, not the variable-length UTF-8 string §7b.1 specifies` };
-  if (typeof attr.value !== "string") return { state: "malformed", reason: `@${name} read as ${Object.prototype.toString.call(attr.value)}, not a string` };
-  return { state: "present", value: attr.value };
-}
-
-/**
- * Lineage from a well-formed `fem_hash`, with `model_hash` when that is present and well
- * formed; otherwise why not. An absent `model_hash` is a stamp against a bare FEMData
- * archive, paired by `fem_hash` alone (ADR 0133 D2); a malformed one is never read as absent.
- */
-function lineageOf(p: LadrunoProvenance): { lineage: LadrunoLineage | null; reason: string | null } {
-  if (p.state === "absent") return { lineage: null, reason: p.reason };
-  const m = p.attrs.model_hash;
-  const f = p.attrs.fem_hash;
-  if (f.state === "present" && m.state === "present") return { lineage: { modelHash: m.value, femHash: f.value }, reason: null };
-  if (f.state === "present" && m.state === "absent") return { lineage: { modelHash: null, femHash: f.value }, reason: null };
-  const why = (key: string, x: ProvenanceFact) => (x.state === "absent" ? `INFO/PROVENANCE has no @${key}` : x.state === "malformed" ? x.reason : null);
-  const reasons = [why("model_hash", m), why("fem_hash", f)].filter((r): r is string => r !== null);
-  return { lineage: null, reason: `${reasons.join("; ")}: the file is not stamped for pairing (schema §7b.1)` };
-}
-
-function jsonStringList(text: string): string[] | null {
-  let v: unknown;
-  try {
-    v = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  return Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : null;
-}
 
 /** A result's COMPONENTS labels, or why there are none (the seam "empty names"). */
 function componentLabels(g: LGroup): string[] | string {
@@ -2379,26 +1566,13 @@ function optionalInt(g: LGroup, key: string): number | null {
   return v;
 }
 
-/** A text attribute, trimmed of NULs and spaces as Python's `partition_manifest` does, or null when absent. */
-const optionalText = (g: LGroup, key: string): string | null => (g.attrs[key] === undefined ? null : String(oneValue(g.attrs[key]!.value)).replace(/^[\0 ]+|[\0 ]+$/g, ""));
-
-function checkStep(s: StageInfo, step: number): void {
-  if (!Number.isInteger(step) || step < 0 || step >= s.nSteps) {
-    throw new LadrunoError("argument", `step ${step} is outside stage ${s.id} (0..${s.nSteps - 1})`);
-  }
-}
+/** `INFO@RUN_ID` or `@RUN_ID_SCOPE`, trimmed of NULs and spaces as Python's `partition_manifest` does, or null when absent. */
+const optionalText = (g: LGroup, key: string): string | null => (g.attrs[key] === undefined ? null : trimNulAndSpace(String(oneValue(g.attrs[key]!.value))));
 
 function sameValues(a: Float64Array, b: Float64Array): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;
-}
-
-/** float64 passes through; float32 is cast; anything else is refused. */
-function toFloat64(v: unknown, where: string): Float64Array {
-  if (v instanceof Float64Array) return v;
-  if (v instanceof Float32Array) return Float64Array.from(v);
-  throw new LadrunoError("dtype", `${where}: read returned ${Object.prototype.toString.call(v)}, not float32 or float64`);
 }
 
 function intsAsNumbers(ds: LDataset): Float64Array {
@@ -2416,315 +1590,3 @@ function intsAsNumbers(ds: LDataset): Float64Array {
   throw new LadrunoError("dtype", `${ds.path} is not an integer dataset`);
 }
 
-// -- spring helpers -----------------------------------------------------------
-
-/**
- * The columns of node j's translations 1..`ndm` (then -1 up to 3) in a 2-node
- * element's `force` names, or null when they cannot be told apart. OpenSees
- * spells the columns `P<node>_<dof>` (trusses, zeroLength) or `P<dof>_<node>`
- * (continua); the vector is node-major either way, so the index that runs
- * 1, 1, ..., 2, 2 while the other restarts at 1 is the node.
- */
-export function nodeJTranslations(names: readonly string[], ndm: number): [number, number, number] | null {
-  const pairs = names.map((n) => /^P(\d+)_(\d+)$/.exec(n));
-  if (pairs.length === 0 || pairs.some((m) => m === null)) return null;
-  const idx = pairs.map((m) => [Number(m![1]), Number(m![2])] as const);
-  const nodeAt = [0, 1].filter((p) => {
-    const q = 1 - p;
-    let seen2 = false;
-    for (let i = 0; i < idx.length; i++) {
-      const node = idx[i]![p]!, dof = idx[i]![q]!;
-      const prev = i > 0 ? idx[i - 1]! : null;
-      if (node !== 1 && node !== 2) return false;
-      if (node === 2) seen2 = true;
-      if (prev && node < prev[p]!) return false;
-      if (dof !== (prev && prev[p] === node ? prev[q]! + 1 : 1)) return false;
-    }
-    return seen2;
-  });
-  if (nodeAt.length !== 1) return null;
-  const p = nodeAt[0]!;
-  const out: [number, number, number] = [-1, -1, -1];
-  for (let d = 1; d <= Math.min(ndm, 3); d++) {
-    const i = idx.findIndex((x) => x[p] === 2 && x[1 - p] === d);
-    if (i < 0) return null;
-    out[d - 1] = i;
-  }
-  return out;
-}
-
-// -- line-station & local-axes helpers ----------------------------------------
-
-interface BucketBlock {
-  level: number;
-  gaussId: number;
-  compNames: string[];
-  colStart: number;
-  multiplicity: number;
-}
-
-/**
- * Per-station sign multipliers mapping OpenSees 2-node beam `localForce` end
- * reactions `[end_1, end_2]` into internal-section forces at `[xi=-1, xi=+1]`
- * (`src/apeGmsh/opensees/_response_catalog.py::local_force_station_signs`).
- *
- * `end_1` (station 1): `{N: -1, Vy: +1, Vz: -1, T: -1, My: -1, Mz: -1}`
- * `end_2` (station 2): `{N: +1, Vy: -1, Vz: +1, T: +1, My: +1, Mz: +1}`
- */
-export const LOCAL_FORCE_STATION_SIGNS: Readonly<Record<string, readonly [number, number]>> = {
-  N: [-1, 1],
-  Vy: [1, -1],
-  Vz: [-1, 1],
-  T: [-1, 1],
-  My: [-1, 1],
-  Mz: [-1, 1],
-};
-
-const CANONICAL_COMPONENT_ALIASES: Readonly<Record<string, LineStationComponent>> = {
-  N: "N",
-  axial_force: "N",
-  Vy: "Vy",
-  shear_y: "Vy",
-  Vz: "Vz",
-  shear_z: "Vz",
-  T: "T",
-  torsion: "T",
-  My: "My",
-  bending_moment_y: "My",
-  Mz: "Mz",
-  bending_moment_z: "Mz",
-  eps: "eps",
-  axial_strain: "eps",
-  gammaY: "gammaY",
-  shear_strain_y: "gammaY",
-  gammaZ: "gammaZ",
-  shear_strain_z: "gammaZ",
-  theta: "theta",
-  torsional_strain: "theta",
-  kappaY: "kappaY",
-  curvature_y: "kappaY",
-  kappaZ: "kappaZ",
-  curvature_z: "kappaZ",
-};
-
-/** Normalize a short (`"Mz"`) or canonical (`"bending_moment_z"`) line-station component name. */
-export function normalizeLineStationComponent(raw: string): LineStationComponent | null {
-  return CANONICAL_COMPONENT_ALIASES[raw.trim()] ?? null;
-}
-
-/**
- * Source rank of an `ON_ELEMENTS` token:
- * - 0: `section.force`, `section.deformation`, or any `section.*` (non-fiber) bucket
- * - 1: `localForce` / `localForces`
- * - 2: `basicForce` / `basicForces`
- * - 3: `axialForce`
- * - null: not a line-station token (e.g. `globalForce`, `stress`, `LOCAL_AXES`)
- */
-function tokenRank(token: string): 0 | 1 | 2 | 3 | null {
-  if (token.includes(".fiber.")) return null;
-  if (token === "section.force" || token === "section.deformation" || token.startsWith("section.")) return 0;
-  if (token === "localForce" || token === "localForces") return 1;
-  if (token === "basicForce" || token === "basicForces") return 2;
-  if (token === "axialForce") return 3;
-  return null;
-}
-
-const SECTION_FORCE_MAP: Readonly<Record<string, LineStationComponent>> = {
-  P: "N",
-  N: "N",
-  Vy: "Vy",
-  Vz: "Vz",
-  T: "T",
-  My: "My",
-  Mz: "Mz",
-};
-
-const SECTION_FORCE_2D_MAP: Readonly<Record<string, LineStationComponent>> = {
-  V: "Vy",
-  M: "Mz",
-};
-
-const SECTION_DEFORM_MAP: Readonly<Record<string, LineStationComponent>> = {
-  eps: "eps",
-  epsilon: "eps",
-  gammaY: "gammaY",
-  gammaZ: "gammaZ",
-  theta: "theta",
-  kappaY: "kappaY",
-  kappaZ: "kappaZ",
-};
-
-const SECTION_DEFORM_2D_MAP: Readonly<Record<string, LineStationComponent>> = {
-  gamma: "gammaY",
-  alpha: "theta",
-  kappa: "kappaZ",
-};
-
-function sectionComponentOf(label: string, token: string, ndm: number | null): LineStationComponent | null {
-  const t = label.trim();
-  const allow2d = ndm === 2;
-  if (token === "section.deformation") {
-    return SECTION_DEFORM_MAP[t] ?? (allow2d ? SECTION_DEFORM_2D_MAP[t] : undefined) ?? null;
-  }
-  if (token === "section.force") {
-    return SECTION_FORCE_MAP[t] ?? (allow2d ? SECTION_FORCE_2D_MAP[t] : undefined) ?? null;
-  }
-  return (
-    SECTION_FORCE_MAP[t] ??
-    SECTION_DEFORM_MAP[t] ??
-    (allow2d ? (SECTION_FORCE_2D_MAP[t] ?? SECTION_DEFORM_2D_MAP[t]) : undefined) ??
-    null
-  );
-}
-
-const BEAM_BASE_MAP: Readonly<Record<string, LineStationComponent>> = {
-  N: "N",
-  Vy: "Vy",
-  Vz: "Vz",
-  T: "T",
-  My: "My",
-  Mz: "Mz",
-};
-
-const LOCAL_FORCE_2D_ALIAS: Readonly<Record<string, string>> = {
-  V: "Vy",
-  M: "Mz",
-};
-
-const LOCAL_FORCE_TOKEN_RE = /^(?<base>[A-Za-z]+)_?(?<station>\d+)$/;
-const BEAM_TOKEN_RE = /^(?<base>[A-Za-z]+?)(?:_(?<station>\d+))?$/;
-const LOCAL_FORCE_3D_BASES = new Set(["Vx", "Vy", "Vz", "Mx", "My", "Mz", "T"]);
-
-function elementStationComponentOf(
-  label: string,
-  token: string,
-  alias2d: boolean,
-): { component: LineStationComponent; station: number | null } | null {
-  let name = label.trim();
-  if (token === "axialForce") {
-    if (name === "N" || name === "P") return { component: "N", station: null };
-    return null;
-  }
-  if (token === "localForce" || token === "localForces") {
-    const m = LOCAL_FORCE_TOKEN_RE.exec(name);
-    if (m?.groups) {
-      const rawBase = m.groups.base!;
-      const base = alias2d ? (LOCAL_FORCE_2D_ALIAS[rawBase] ?? rawBase) : rawBase;
-      const comp = BEAM_BASE_MAP[base];
-      if (!comp) return null;
-      return { component: comp, station: Number(m.groups.station!) };
-    }
-  }
-  const m = BEAM_TOKEN_RE.exec(name);
-  if (!m?.groups) return null;
-  const comp = BEAM_BASE_MAP[m.groups.base!];
-  if (!comp) return null;
-  const st = m.groups.station !== undefined ? Number(m.groups.station) : null;
-  return { component: comp, station: st };
-}
-
-function classPrefixOfBucket(bucketKey: string): string {
-  const idx = bucketKey.indexOf("[");
-  return idx >= 0 ? bucketKey.slice(0, idx) : bucketKey;
-}
-
-function classNameOfBucket(bucketKey: string): string {
-  const prefix = classPrefixOfBucket(bucketKey);
-  const dash = prefix.indexOf("-");
-  return dash >= 0 ? prefix.slice(dash + 1) : prefix;
-}
-
-function localForce2dGate(
-  bucketKey: string,
-  blocks: readonly BucketBlock[],
-  width: number,
-  token: string,
-  ndm: number | null,
-): { ok: true; alias2d: boolean } | { ok: false; reason: string } {
-  if (token !== "localForce" && token !== "localForces") return { ok: true, alias2d: false };
-  const names = blocks.flatMap((b) => b.compNames.map((n) => n.trim()));
-  const bases = new Set<string>();
-  for (const n of names) {
-    const m = LOCAL_FORCE_TOKEN_RE.exec(n);
-    if (m?.groups?.base) bases.add(m.groups.base);
-  }
-  const spelled2d = [...bases].filter((b) => b in LOCAL_FORCE_2D_ALIAS).sort();
-  if (spelled2d.length === 0) return { ok: true, alias2d: false };
-
-  const cls = classNameOfBucket(bucketKey) || "<unparsed>";
-  const where = `localForce bucket ${JSON.stringify(bucketKey)} (element class ${JSON.stringify(cls)})`;
-  if (blocks.some((b) => b.multiplicity !== 1) || names.length !== width) {
-    return {
-      ok: false,
-      reason: `${where}: its DATA is ${width} columns wide per element but it tags ${names.length} components [${names.join(", ")}]; the 2-D names cannot be matched to the columns.`,
-    };
-  }
-  const spelled3d = [...bases].filter((b) => LOCAL_FORCE_3D_BASES.has(b)).sort();
-  if (spelled3d.length > 0) {
-    return {
-      ok: false,
-      reason: `${where}: mixes the 2-D names [${spelled2d.join(", ")}] with the 3-D [${spelled3d.join(", ")}]; the shear and moment axes are ambiguous.`,
-    };
-  }
-  if (ndm !== 2) {
-    return {
-      ok: false,
-      reason: `${where}: tags its columns with the 2-D names [${names.join(", ")}], but the file's spatial dimension is ${JSON.stringify(ndm)}, not 2; the shear and moment axes cannot be read from them.`,
-    };
-  }
-  if (!classNameOfBucket(bucketKey) || cls.toLowerCase().endsWith("3d")) {
-    return {
-      ok: false,
-      reason: `${where}: the class records its localForce under the 2-D names [${names.join(", ")}]; a 3-D class (or an unparsed key) cannot be read as a 2-D beam.`,
-    };
-  }
-  return { ok: true, alias2d: true };
-}
-
-function unreadableBucketWarning(token: string, key: string, reason: string): string {
-  const label = token === "localForces" ? "localForce" : token === "basicForces" ? "basicForce" : token;
-  return `${label} bucket ${JSON.stringify(key)} (element class ${JSON.stringify(classNameOfBucket(key) || "<unparsed>")}) is unreadable: ${reason} Its line stations are left out.`;
-}
-
-function basicForceRefusal(bucketKey: string, component: LineStationComponent, stations: readonly number[]): string | null {
-  if (stations.length === 1) return null;
-  if ((component === "My" || component === "Mz") && stations.length === 2 && stations[0] === 1 && stations[1] === 2) {
-    return null;
-  }
-  const cls = classNameOfBucket(bucketKey) || "<unparsed>";
-  return (
-    `basicForce bucket ${JSON.stringify(bucketKey)} (element class ${JSON.stringify(cls)}) names ${JSON.stringify(component)} at stations [${stations.join(", ")}]; ` +
-    `only the end moments ["My", "Mz"] at stations [1, 2] map to the section convention. Its ${JSON.stringify(component)} line stations are left out.`
-  );
-}
-/** `lists` end to end, in one typed array. */
-function concatIds(lists: readonly Float64Array[]): Float64Array {
-  const all = new Float64Array(lists.reduce((n, l) => n + l.length, 0));
-  let o = 0;
-  for (const l of lists) {
-    all.set(l, o);
-    o += l.length;
-  }
-  return all;
-}
-
-/**
- * Which row of each of `lists` a line-station read takes (1) and which it drops (0):
- * the lists in precedence order, each element taken once, from the first list that
- * holds it. One byte per row and the sorted ids, never a Set or Map sized by the
- * element count (V8 caps one at 2^24 entries).
- */
-export function firstListing(lists: readonly Float64Array[]): Uint8Array[] {
-  const ids = sortedUniqueIds(concatIds(lists));
-  const seen = new Uint8Array(ids.length);
-  return lists.map((l) => {
-    const take = new Uint8Array(l.length);
-    for (let i = 0; i < l.length; i++) {
-      const k = rowOf(ids, l[i]!);
-      if (seen[k]) continue;
-      seen[k] = 1;
-      take[i] = 1;
-    }
-    return take;
-  });
-}

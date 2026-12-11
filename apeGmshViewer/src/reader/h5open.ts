@@ -211,6 +211,7 @@ function pathKey(path: string): string {
 }
 
 /** How many `openH5` handles on `path` are open now. */
+// test hook: the save test asserts the app closes its own handle
 export function openHandlesOn(path: string): number {
   const k = pathKey(path);
   let n = 0;
@@ -448,9 +449,11 @@ function readSuperblock(path: string): Uint8Array {
   }
 }
 
-/** The consistency flags of a version-2/3 superblock (0x00 after a clean close), or null for any other superblock. */
-export function superblockFlags(path: string): number | null {
-  const sb = readSuperblock(path);
+/**
+ * The consistency flags of a version-2/3 superblock (0x00 after a clean close), or null for any other superblock.
+ * `sb` is the file's head (`superblockIo.readHead`): the reader rule reads it once, for the flags and the stored EOA.
+ */
+export function superblockFlags(sb: Uint8Array): number | null {
   return isV23(sb) ? sb[11]! : null;
 }
 
@@ -509,7 +512,7 @@ function openRepaired<F>(h5: H5RuleOpenable<F>, path: string): F {
  */
 export function openH5ByRule<F extends { file_id: bigint | number }>(h5: H5RuleOpenable<F>, path: string): RuleOpened<F> {
   const sb = readSuperblock(path);
-  const flags = isV23(sb) ? sb[11]! : null;
+  const flags = superblockFlags(sb);
   const plain = openTracked(h5, path, "r");
   if (!(Number(plain.file_id) < 0)) return { file: plain, step: 1, flags, repaired: false };
   // Step 2 is the SWMR-read open, for a plain open's "already open for write" (flags 0x05) or

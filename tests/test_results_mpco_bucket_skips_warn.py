@@ -54,7 +54,7 @@ from apeGmsh.results.readers._buckets import MPCOBucketSkippedWarning
 from apeGmsh.results.readers._mpco_multi import MPCOMultiPartitionReader
 from apeGmsh.results.readers._buckets import LayerBucketUnreadWarning
 from apeGmsh.results.readers._protocol import ResultLevel
-from tests.conftest import _stub_model_h5_path
+from tests.test_results_tag_offset_uncomposed import _unpaired_stub_model_h5_path
 from tests.test_results_mpco_layer_mock import (
     _add_layer_bucket,
     _add_layered_section,
@@ -76,7 +76,7 @@ _SHELL_KEY = f"{ELE_TAG_ASDShellQ4}-ASDShellQ4[{IntRule.Quad_GL_2}:0:0]"
 
 
 def _open(path: Path) -> Results:
-    return Results.from_mpco(str(path), model_h5=_stub_model_h5_path())
+    return Results.from_mpco(str(path), model_h5=_unpaired_stub_model_h5_path())
 
 
 def _only(record: "list[warnings.WarningMessage]", category: type) -> list[str]:

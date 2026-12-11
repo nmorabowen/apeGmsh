@@ -34,7 +34,7 @@ export interface RenderJobFiles {
  * VU10: main's read of a spec's `files.variants` (main.ts opens it as the
  * study): null when it opens and `model` is one of its rows, else why not.
  */
-export type CheckVariants = (manifest: string, model: string) => string | null;
+type CheckVariants = (manifest: string, model: string) => string | null;
 
 export interface JobFs {
   readFile(path: string): string;
@@ -47,7 +47,7 @@ export interface JobFs {
   writeFile(path: string, text: string): void;
 }
 
-export type Prepared = { ok: true; job: RenderJobFiles } | { ok: false; key: string; reason: string; wrote: boolean };
+type Prepared = { ok: true; job: RenderJobFiles } | { ok: false; key: string; reason: string; wrote: boolean };
 
 /** Why `outDir` cannot take a run (it is a file, or a folder that holds files), or null when it is absent or empty. Writes nothing. */
 export function outRefusal(outDir: string, fs: Pick<JobFs, "exists" | "isDir" | "list">): string | null {

@@ -46,24 +46,12 @@
 // Browser-safe: no Node import. The directory listing is the caller's (`list`).
 
 import { uniqueElementIds, type IdList } from "./ladrunoChecks.ts";
+import { concatIds as concat } from "../mesh/numeric.ts";
+import { partFileOf } from "../schema/partFile.ts";
 import { parseVariantGroup, variantGroupsOf } from "./layerVariants.ts";
 import type { ElementIndexVerdict } from "./ladrunoElements.ts";
 import { LadrunoError, openLadruno, type LadrunoFile, type LadrunoIndex, type LadrunoLineage, type LadrunoLineStationSlab, type LadrunoLineStationStep, type LadrunoMode, type LineStationComponent } from "./ladruno.ts";
 import type { ElementIds, LayerGroupInfo, NodalInfo, ResultsH5, StageInfo } from "./results.ts";
-
-/** Arrays end to end. */
-function concat(parts: readonly Float64Array[]): Float64Array {
-  const out = new Float64Array(parts.reduce((a, x) => a + x.length, 0));
-  let o = 0;
-  for (const x of parts) {
-    out.set(x, o);
-    o += x.length;
-  }
-  return out;
-}
-
-/** A partitioned run's part file name (schema "File identity", D5); the suffix in any case. */
-const PART_NAME = /^(?<stem>.+?)\.part-(?<idx>\d+)\.ladruno$/i;
 
 /** The §7.1 values a stitch combines; UNSUPPORTED is in the table, and refused. */
 export const PARTITION_REDUCTIONS = ["NONE", "SUM", "UNSUPPORTED"] as const;
@@ -77,22 +65,61 @@ const splitPath = (path: string): { dir: string; base: string } => {
   return { dir: cut < 0 ? "" : path.slice(0, cut + 1), base: path.slice(cut + 1) };
 };
 
-/** The stem and index of a part file's name, or null when `path` is not one. */
+/** The stem and index of a part file's name (schema/partFile.ts `partFileOf`, the one rule), or null when `path` is not one. */
 export function partOf(path: string): { dir: string; stem: string; index: number } | null {
   const { dir, base } = splitPath(path);
-  const m = PART_NAME.exec(base);
-  return m ? { dir, stem: m.groups!.stem!, index: Number(m.groups!.idx) } : null;
+  const m = partFileOf(base);
+  return m ? { dir, stem: m.stem, index: m.index } : null;
 }
 
-/** Every `<stem>.part-<N>.ladruno` beside `path` (the same stem), by index. `list(dir)` names the directory's files. */
+/**
+ * The part files of `stem` among the base `names`, in listing order: `partFileOf`, and the
+ * stem compared exactly on every platform (owner ruling on #3171, 2026-12-06), so
+ * `Model.part-1.ladruno` is no part of `model` even where the file system folds case.
+ * `partSiblings` and main/pairing.ts `partSlot` both find a set's parts through this.
+ */
+export function partsOfStem(names: readonly string[], stem: string): { index: number; name: string }[] {
+  const out: { index: number; name: string }[] = [];
+  for (const name of names) {
+    const m = partFileOf(name);
+    if (m && m.stem === stem) out.push({ index: m.index, name });
+  }
+  return out;
+}
+
+/**
+ * The part files among `names` whose stem is `stem` in another case only. They are never
+ * `stem`'s parts (`partsOfStem`); a refusal names them, so a path typed in another case than
+ * the disk's says which spelling to open (owner ruling on #3171: "the error says so").
+ */
+export function partsOfOtherCase(names: readonly string[], stem: string): { index: number; name: string }[] {
+  const low = stem.toLowerCase();
+  const out: { index: number; name: string }[] = [];
+  for (const name of names) {
+    const m = partFileOf(name);
+    if (m && m.stem !== stem && m.stem.toLowerCase() === low) out.push({ index: m.index, name });
+  }
+  return out;
+}
+
+/**
+ * Every `<stem>.part-<N>.ladruno` beside `path` (the same stem, `partsOfStem`), by index. `list(dir)` names the
+ * directory's files. A path the listing lacks under its own spelling, beside parts of its stem in another case, is
+ * refused naming them: a case-folding disk opens it, but its stem is not theirs (#3171).
+ */
 export function partSiblings(path: string, list: (dir: string) => readonly string[]): { index: number; path: string }[] {
   const me = partOf(path);
   if (!me) throw new LadrunoError("argument", `${path} is not a <stem>.part-<N>.ladruno file`);
-  const found: { index: number; path: string }[] = [];
-  for (const name of list(me.dir === "" ? "." : me.dir)) {
-    const m = PART_NAME.exec(name);
-    if (m && m.groups!.stem === me.stem) found.push({ index: Number(m.groups!.idx), path: `${me.dir}${name}` });
+  const names = list(me.dir === "" ? "." : me.dir);
+  const base = path.slice(me.dir.length);
+  const other = names.includes(base) ? [] : partsOfOtherCase(names, me.stem);
+  if (other.length > 0) {
+    throw new LadrunoError(
+      "argument",
+      `${base}: the directory holds this set's parts as ${other.map((o) => o.name).join(", ")}, not under this spelling; a part's stem compares exactly (#3171), so open the file with the case on disk`,
+    );
   }
+  const found = partsOfStem(names, me.stem).map(({ index, name }) => ({ index, path: `${me.dir}${name}` }));
   found.sort((a, b) => a.index - b.index);
   for (let i = 1; i < found.length; i++) {
     if (found[i]!.index === found[i - 1]!.index) {
@@ -111,6 +138,10 @@ export function openLadrunoSet(h5: ResultsH5, path: string, list: (dir: string) 
   const me = partOf(path);
   if (!me) throw new LadrunoError("argument", `${path} is not a <stem>.part-<N>.ladruno file`);
   const sibs = partSiblings(path, list);
+  // The opened part leads the set: a listing that lacks it under this name reads no set, and never an empty one.
+  if (!sibs.some((s) => s.path === path)) {
+    throw new LadrunoError("argument", `${baseOf(path)} is not in its directory's listing under that name, so its part set is not read`);
+  }
   const parts: LadrunoFile[] = [];
   try {
     for (const s of sibs) parts.push(openLadruno(h5, s.path, { part: true }));

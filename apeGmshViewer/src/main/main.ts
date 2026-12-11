@@ -58,38 +58,34 @@
 // `app:config`.
 
 import { app, BrowserWindow, dialog, ipcMain, MessageChannelMain } from "electron";
-import { handle, listen, push, type PageFeed } from "./ipc.ts";
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
+import { handle, listen, push, shown, type PageFeed } from "./ipc.ts";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unwatchFile, watchFile } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { inspect } from "node:util";
-import * as h5wasm from "h5wasm/node";
-import { readUserFile, readUserResultColumn, readUserSet, type UserColumnRead, type UserH5 } from "../reader/userFile.ts";
-import { readCaseValues, SPECTRA_FAMILIES, type CaseRead, type SpectrumTarget } from "../reader/userSpectra.ts";
+import type { UserColumnRead } from "../reader/userFile.ts";
+import type { CaseRead } from "../reader/userSpectra.ts";
 import { candidates, classify, FOLD_CASE, fileFromArgv, listDir, pairSet, samePath, type Kind, type OpenSet } from "./pairing.ts";
-import { compareStagesOf, type ParticleOutputRequest, type HingeHistoryRequest, type ScanRequest, type StepRequest } from "./results.ts";
-import { checkPlan } from "../state/extrapolation.ts";
+import { compareStagesOf } from "./compareStages.ts";
 import { MaterialTestRunner, saveCsv } from "./materialTest.ts";
 import { OpenSession, Study } from "./session.ts";
 import { confinedToStudy, isManifestPath, readVariants, resolveRow, type VariantsFs } from "../reader/variants.ts";
 import { goToSource, provenanceSources, type SourceScope } from "./source.ts";
 import { SetWatcher } from "./watch.ts";
 import { guardContents } from "./windowPolicy.ts";
-import { openLineage } from "./zones.ts";
 import { Loader } from "./loader/client.ts";
 import { forkLoader } from "./loader/fork.ts";
 import { readMemory, watchLoad } from "./memory.ts";
 import { toolWebPreferences, ToolWindows } from "./toolWindows.ts";
-import { checkToolRequest, ToolBroker } from "./toolBroker.ts";
+import { ToolBroker } from "./toolBroker.ts";
 import type { ToolAnswer } from "../tools/contract.ts";
 import { TOOLS } from "../tools/registry.ts";
 import { nodeDeps, registerWorkspace } from "./workspace.ts";
-import { combinationToken, nodeCombinationDeps, registerCombinations, sweepOnOpen, type CombinationH5 } from "./combinations.ts";
-import type { WorkspaceH5 } from "../reader/workspace.ts";
+import { combinationToken, nodeCombinationDeps, registerCombinations, SaveGate, sweepOnOpen } from "./combinations.ts";
 import { agentMode, arg, argvSkip, badArgs, file, headless, mode, out, reachMode, t0 } from "./args.ts";
 import { measureResultsMode, PARTICLE_WINDOW, particleRun, registerMeasure, registerParticleHarness } from "./modes/measure.ts";
 import { heardFromAgent, listedOffers, offersPageLoading, pageCommitted, reachWindow, registerReach, type Reach } from "./modes/reach.ts";
 import { abandonRender, agentStartup, drawnSet, registerRender, whereStopped } from "./modes/render.ts";
+import { armWatchdog, createWatchdog, errText } from "./watchdog.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 /** The preload script of every window, beside dist/main.mjs; a module under ./modes/ takes it from here (VH3, #2868). */
@@ -104,6 +100,8 @@ const preload = join(here, "preload.cjs");
  */
 const loaderEntry = import.meta.url.endsWith(".ts") ? join(here, "loader", "process.ts") : join(here, "loader.mjs");
 const loader = new Loader(() => forkLoader(loaderEntry));
+// VR3-c: the `.user.h5` read doors wait here while a combination save of the same file is in flight (./combinations.ts `SaveGate`).
+const saveGate = new SaveGate({ realpath: (path) => realpathSync.native(path), fold: FOLD_CASE });
 
 // The command line is read in ./args.ts (VH2, #2866); a refused one exits here, before anything starts.
 if (badArgs !== null) {
@@ -111,112 +109,30 @@ if (badArgs !== null) {
   app.exit(2);
 }
 
-// ---------------------------------------------------------------------------
-// VA2h (#2665): no mode but view can hang. Electron answers an uncaught error
-// in main with a modal dialog, and a crashed or hung renderer leaves the
-// hidden window's process alive, so a caller waiting on the exit code would
-// wait forever. Every other mode ends in `headlessEnd`: the reason on stderr,
-// exit 1. A render also leaves its `--out` true to INV-6 (`abandonRender`),
-// and a capture writes the reason to `<out>.error.txt`.
-//
-// Electron's `unresponsive` needs input the renderer leaves unanswered, which
-// a hidden window never gets, so main also asks each window's page a trivial
-// question every second; no answer for `--hang-ms` (default 60 s) ends the run.
-// A page that is merely slow still answers between its tasks.
-// ---------------------------------------------------------------------------
-
-/** Set once the run is ending, so a late event (a renderer killed by the exit itself) changes nothing. */
-let ending = false;
-const errText = (err: unknown) => (err instanceof Error ? (err.stack ?? err.message) : String(err));
-/** How long a page may leave main's question unanswered (`--hang-ms`). */
-const HANG_MS = Number(arg("hang-ms") ?? 60000);
-
-/** The run ends: the reason on stderr, where it stopped (./modes/render.ts `whereStopped`), a render's `--out` left true to INV-6, exit 1. */
-function headlessEnd(reason: string): void {
-  if (ending) return;
-  ending = true;
-  let where = "";
-  try {
-    where = whereStopped();
-  } catch {
-    // Before the job is known: nothing was drawn.
-  }
-  const full = where ? `${reason}; ${where}` : reason;
-  const line = `apeGmshViewer: ${mode} failed: ${full}\n`;
-  process.stderr.write(line);
-  try {
-    if (mode === "render") abandonRender(full);
-    if (mode === "capture" && out) writeFileSync(`${out}.error.txt`, line);
-  } catch (err) {
-    process.stderr.write(`apeGmshViewer: ${mode}: the failure could not be recorded in --out: ${errText(err)}\n`);
-  }
-  // Out of the failing callback, and the windows gone first: one run that exited from inside it ended in an access violation, not 1.
-  setImmediate(() => {
+// The headless watchdog (./watchdog.ts; VA2h #2665, moved out by VR4-h #3253):
+// no mode but view can hang. Every failure ends the run in `watchdog.end`
+// (the reason on stderr, exit 1), and a page that leaves main's question
+// unanswered for `--hang-ms` (default 60000) ends it too.
+const watchdog = createWatchdog({
+  mode,
+  out,
+  hangMs: Number(arg("hang-ms") ?? 60000),
+  whereStopped,
+  abandonRender,
+  writeErr: (line) => process.stderr.write(line),
+  // The windows gone first, then exit 1.
+  exit: () => {
     for (const w of BrowserWindow.getAllWindows()) w.destroy();
     app.exit(1);
-  });
-}
-
-const TICK_MS = 1000;
-
-/**
- * Ask the page a trivial question every second; a page that leaves one
- * question unanswered for HANG_MS is hung. The wait is timed from when the
- * question was sent, and a tick that itself fires late (main was busy, so the
- * answer may sit unread in main's queue) gives no verdict: it restarts the
- * wait, so main's own stall is never blamed on the renderer (#2708 review).
- */
-function watchPage(w: BrowserWindow): void {
-  let asking = false;
-  let sentAt = 0;
-  let lastTick = Date.now();
-  const timer = setInterval(() => {
-    const now = Date.now();
-    const late = now - lastTick > 2 * TICK_MS;
-    lastTick = now;
-    if (w.isDestroyed() || ending) {
-      clearInterval(timer);
-      return;
-    }
-    if (late) {
-      if (asking) sentAt = now;
-      return;
-    }
-    if (asking) {
-      if (now - sentAt > HANG_MS) {
-        clearInterval(timer);
-        headlessEnd(`the renderer stopped responding: its page left main's question unanswered for ${HANG_MS} ms (--hang-ms)`);
-      }
-      return;
-    }
-    asking = true;
-    sentAt = now;
-    w.webContents.executeJavaScript("0").then(
-      () => {
-        asking = false;
-      },
-      () => {
-        asking = false;
-      },
-    );
-  }, TICK_MS);
-}
+  },
+});
 
 // ADR 0137 D13 (H0): every webContents the app creates denies new windows and
 // stays on the page it loaded (./windowPolicy.ts). Registered before any window,
 // so every later one inherits it.
 app.on("web-contents-created", (_e, contents) => guardContents(contents));
 
-if (headless) {
-  // A listener of its own also stops Electron's default handler, which is the modal.
-  process.on("uncaughtException", (err) => headlessEnd(`an uncaught error in the main process: ${errText(err)}`));
-  process.on("unhandledRejection", (err) => headlessEnd(`an unhandled rejection in the main process: ${errText(err)}`));
-  app.on("render-process-gone", (_e, _contents, details) => headlessEnd(`the renderer process is gone (${details.reason}, exit code ${details.exitCode})`));
-  app.on("browser-window-created", (_e, w) => {
-    w.on("unresponsive", () => headlessEnd("the renderer stopped responding (Electron's unresponsive)"));
-    watchPage(w);
-  });
-}
+if (headless) armWatchdog(watchdog, app);
 
 // Measurement of GPU throughput: lift the vsync and frame-rate caps.
 if (arg("uncapped") === "1") {
@@ -346,7 +262,8 @@ handle(ipcMain, "tool:open")((e, tool) => {
 // D13 item 5: honoured only from a window main made for a tool (ToolWindows.ready checks the sender).
 listen(ipcMain, "tool:ready", (e) => void toolWindows.ready(e.sender));
 // ADR 0137 D10 (H2b): a tool's data, through the broker (./toolBroker.ts), from the window set's
-// results file only, read in the loader process. The sender and the request are checked first.
+// results file only, read in the loader process. The request is checked by
+// its row of ipc.ts `REQUEST_GUARDS` (handle), then the sender here, before anything is read.
 const toolBroker = new ToolBroker(async (path, q): Promise<ToolAnswer> => {
   if (q.kind === "nodeHistory") {
     const a = await resultsHost.readNodeHistory({ path, stage: q.stage, node: q.node, component: q.component });
@@ -358,14 +275,10 @@ const toolBroker = new ToolBroker(async (path, q): Promise<ToolAnswer> => {
 });
 handle(ipcMain, "tool:request")((e, q, seq, tile) => {
   if (!toolWindows.isTool(e.sender)) return { ok: false, error: "tool:request: only a tool window asks for tool data" };
-  if (typeof seq !== "number") return { ok: false, error: `tool:request: malformed request number ${shown(seq)}` };
-  if (typeof tile !== "number" || !Number.isInteger(tile)) return { ok: false, error: `tool:request: malformed tile ${shown(tile)}` };
-  const c = checkToolRequest(q);
-  if (!c.ok) return c;
   const set = windowSet();
   if ("reason" in set) return { ok: false, error: `tool:request: ${set.reason}` };
   if (set.results === null) return { ok: false, error: "tool:request: the open set has no results file" };
-  return toolBroker.request(e.sender, set.results, c.q, seq, tile);
+  return toolBroker.request(e.sender, set.results, q, seq, tile);
 });
 /** Renderer subscriptions ("open", "fileChanged"); a page load clears them. */
 const subscribed = new Set<string>();
@@ -566,7 +479,6 @@ function ungestured(door: string, path: string): string | null {
 let modelOpens = 0;
 
 handle(ipcMain, "model:open")(async (e, path) => {
-  if (typeof path !== "string") return { ok: false, error: `model:open needs a path; got ${shown(path)}` };
   // A free string is refused before any read, so the set stays as it is (VU12).
   const refused = ungestured("model:open", path);
   if (refused !== null) return { ok: false, error: refused };
@@ -650,42 +562,16 @@ function setFile(door: string, slot: "geometry" | "results", asked: string): { o
 // ADR 0137 D2 (#3058): the host, with its open file, index and scans, lives in the loader process.
 const resultsHost = loader.results("window");
 handle(ipcMain, "results:open")((_e, path) => {
-  if (typeof path !== "string") return { ok: false, error: `results:open needs a path; got ${shown(path)}` };
   const f = setFile("results:open", "results", path);
   if (!f.ok) return f;
   return resultsHost.open(f.path);
 });
-handle(ipcMain, "results:readStep")((_e, req) => {
-  const r = req as StepRequest | null;
-  if (
-    !r ||
-    typeof r.path !== "string" ||
-    typeof r.stage !== "string" ||
-    typeof r.step !== "number" ||
-    typeof r.seq !== "number" ||
-    (r.element !== undefined && typeof r.element !== "string") ||
-    (r.lineDiagram !== undefined && typeof r.lineDiagram !== "string") ||
-    (r.tensor !== undefined && !(Array.isArray(r.tensor) && r.tensor.every((c) => typeof c === "string"))) ||
-    (r.layers !== undefined &&
-      !(
-        typeof r.layers === "object" &&
-        r.layers !== null &&
-        Array.isArray(r.layers.components) &&
-        r.layers.components.every((c) => typeof c === "string") &&
-        (r.layers.pick === "faces" || r.layers.pick === "all")
-      ))
-  ) {
-    return { ok: false, seq: -1, error: `results:readStep: malformed request ${shown(req)}` };
-  }
+handle(ipcMain, "results:readStep")((_e, r) => {
   const f = setFile("results:readStep", "results", r.path);
   if (!f.ok) return { ok: false, seq: r.seq, error: f.error };
   return resultsHost.readStep({ ...r, path: f.path });
 });
-handle(ipcMain, "results:hingeHistory")((_e, req) => {
-  const r = req as HingeHistoryRequest | null;
-  if (!r || typeof r.path !== "string" || typeof r.stage !== "string" || typeof r.element !== "number" || typeof r.seq !== "number") {
-    return { ok: false, seq: -1, error: `results:hingeHistory: malformed request ${shown(req)}` };
-  }
+handle(ipcMain, "results:hingeHistory")((_e, r) => {
   const f = setFile("results:hingeHistory", "results", r.path);
   if (!f.ok) return { ok: false, seq: r.seq, error: f.error };
   return resultsHost.readHingeHistory({ ...r, path: f.path });
@@ -695,21 +581,7 @@ handle(ipcMain, "results:close")(() => resultsHost.close());
 // the asking page. In capture mode it reads one step per chunk, 2 s apart,
 // so a still can show the legend while the scan is still running (a hidden
 // window paints slowly; renderer/app.ts checks the scan was still running).
-handle(ipcMain, "results:scan")((e, req) => {
-  const r = req as ScanRequest | null;
-  if (
-    !r ||
-    typeof r.path !== "string" ||
-    typeof r.stage !== "string" ||
-    !Array.isArray(r.components) ||
-    typeof r.magnitude !== "boolean" ||
-    typeof r.scanId !== "number" ||
-    (r.source !== undefined && r.source !== "element" && r.source !== "line") ||
-    // V4c2b: a plan only with an element scan, and only one that checks (state/extrapolation.ts `checkPlan`).
-    (r.plan !== undefined && (r.source !== "element" || !checkPlan(r.plan)))
-  ) {
-    return { ok: false, scanId: -1, error: `results:scan: malformed request ${shown(req)}` };
-  }
+handle(ipcMain, "results:scan")((e, r) => {
   const f = setFile("results:scan", "results", r.path);
   if (!f.ok) return { ok: false, scanId: r.scanId, error: f.error };
   const sender = e.sender;
@@ -719,23 +591,18 @@ handle(ipcMain, "results:scan")((e, req) => {
   return resultsHost.scan({ ...r, path: f.path }, progress, mode === "capture" ? { chunkSteps: 1, paceMs: 2000 } : {});
 });
 handle(ipcMain, "results:scanCancel")((_e, scanId) => {
-  if (typeof scanId === "number") resultsHost.cancelScan(scanId);
+  resultsHost.cancelScan(scanId);
 });
 
 // ADR 0134 D5 (M2-S4 #2983): the particles. The index and one output of the window set's results file, through the
 // same `setFile` check as every `results:*` door (VU12): a `.ladruno` the set does not hold is refused. `particles:set`
 // takes no path: it reads the window set's own `<stem>.particles.h5`, and refuses when the set has none.
 handle(ipcMain, "particles:index")((_e, path) => {
-  if (typeof path !== "string") return { ok: false, error: `particles:index needs a path; got ${shown(path)}` };
   const f = setFile("particles:index", "results", path);
   if (!f.ok) return f;
   return resultsHost.particleIndex(f.path);
 });
-handle(ipcMain, "particles:readOutput")((_e, req) => {
-  const r = req as ParticleOutputRequest | null;
-  if (!r || typeof r.path !== "string" || typeof r.stage !== "string" || typeof r.output !== "number" || typeof r.seq !== "number" || (r.field !== null && typeof r.field !== "string")) {
-    return { ok: false, seq: -1, error: `particles:readOutput: malformed request ${shown(req)}` };
-  }
+handle(ipcMain, "particles:readOutput")((_e, r) => {
   const f = setFile("particles:readOutput", "results", r.path);
   if (!f.ok) return { ok: false, seq: r.seq, error: f.error };
   return resultsHost.readParticleOutput({ path: f.path, stage: r.stage, output: r.output, field: r.field, seq: r.seq });
@@ -750,10 +617,7 @@ handle(ipcMain, "particles:set")(() => {
 // ---------------------------------------------------------------------------
 // ADR 0135 D1: the material tester. The job is checked in main (materialTestScript.ts); it names no executable.
 const materialTests = new MaterialTestRunner();
-handle(ipcMain, "materialTest:run")((_e, job, seq) => {
-  if (typeof seq !== "number") return { ok: false, seq: -1, build: null, error: `materialTest:run: malformed request ${shown(seq)}` };
-  return materialTests.run(job, seq);
-});
+handle(ipcMain, "materialTest:run")((_e, job, seq) => materialTests.run(job, seq));
 handle(ipcMain, "materialTest:cancel")(() => materialTests.cancel());
 // ADR 0135 D7: a run's CSV, written where the user picks in the save dialog. The page
 // sends the text and a suggested name only; the dialog is the gesture and names the path.
@@ -818,7 +682,8 @@ handle(ipcMain, "variants:switch")((_e, index, label) => {
 
 /** The model file's lineage hashes, or why it has none (the compare set's results must pair with its own model). */
 async function modelHashes(path: string): Promise<{ femHash: string; modelHash: string } | string> {
-  const a = await openLineage(path);
+  // VR3-c: read in the loader process; a stopped loader is "cannot be read" with why.
+  const a = await loader.lineage(path);
   if (!a.ok) return `its model ${path} cannot be read (${a.error})`;
   if (!a.lineage?.femHash || !a.lineage.modelHash) return `its model ${path} stamps no fem_hash and model_hash in /meta/lineage`;
   return { femHash: a.lineage.femHash, modelHash: a.lineage.modelHash };
@@ -866,12 +731,7 @@ handle(ipcMain, "variants:compare")(async (_e, index, label) => {
 });
 
 // The compare set's step: the request names the stage, step and request number only; the file is the compare slot's.
-handle(ipcMain, "compare:readStep")((_e, req) => {
-  const r = req as { stage?: unknown; step?: unknown; seq?: unknown } | null;
-  const keys = r !== null && typeof r === "object" ? Object.keys(r).sort().join(",") : "";
-  if (!r || keys !== "seq,stage,step" || typeof r.stage !== "string" || typeof r.step !== "number" || typeof r.seq !== "number") {
-    return { ok: false, seq: -1, error: `compare:readStep takes { stage, step, seq } and never a path; got ${shown(req)}` };
-  }
+handle(ipcMain, "compare:readStep")((_e, r) => {
   const c = study.compare;
   if (c === null || c.set.results === null) return { ok: false, seq: r.seq, error: "compare:readStep: no compare set is open" };
   return compareHost.readStep({ path: c.set.results, stage: r.stage, step: r.step, seq: r.seq });
@@ -918,13 +778,6 @@ function compareUser(door: string): { ok: true; c: NonNullable<Study["compare"]>
   return { ok: true, c, user };
 }
 
-/** A compare door's request: an object with exactly `keys` (a path, or any other key, is refused), or why not. */
-function exactKeys(door: string, req: unknown, keys: readonly string[]): string | null {
-  const got = req !== null && typeof req === "object" && !Array.isArray(req) ? Object.keys(req).sort() : null;
-  if (got === null || got.join(",") !== [...keys].sort().join(",")) return `${door} takes ${keys.length ? `{ ${keys.join(", ")} }` : "{}"} and never a path; got ${shown(req)}`;
-  return null;
-}
-
 // VF3-e (#2963, #2902 item 4): reading a ~1M-element compare model costs 1.5-1.8 s and
 // ~620 MB of peak RSS, and the page asks for it on every compare open, so a re-open of the
 // same set answers from the last read. Only the answer's counts are held, never the
@@ -943,9 +796,7 @@ function compareModelKey(path: string, stat: { size: number; mtimeMs: number }, 
 
 // The compare set's model, read as main paired it: its mesh's identity, with the `fem_hash`
 // and `model_hash` checked again against the pairing main made at `variants:compare`.
-handle(ipcMain, "compare:model")(async (_e, req) => {
-  const bad = exactKeys("compare:model", req, []);
-  if (bad !== null) return { ok: false, slot: null, reason: bad };
+handle(ipcMain, "compare:model")(async () => {
   const c = study.compare;
   if (c === null || c.set.model === null) return { ok: false, slot: null, reason: "compare:model: no compare set is open" };
   const slot = slotOf(c);
@@ -991,45 +842,29 @@ handle(ipcMain, "compare:model")(async (_e, req) => {
 
 // The compare set's `.user.h5` index, each zone and entry judged by A6 against the compare
 // set's own model and results; `path` is shown only, never sent back.
-handle(ipcMain, "compare:userRead")(async (_e, req) => {
-  const bad = exactKeys("compare:userRead", req, []);
-  if (bad !== null) return { slot: null, path: null, read: { ok: false, error: bad } };
-  await h5wasm.ready;
+// VR3-c: read in the loader process (`userSet`), as every `.user.h5` read of main's doors is.
+handle(ipcMain, "compare:userRead")(async () => {
   const u = compareUser("compare:userRead");
   if (!u.ok) return { slot: null, path: null, read: { ok: false, error: u.reason } };
-  return { slot: slotOf(u.c), path: u.user, read: readUserSet(h5wasm as unknown as UserH5, u.user, u.c.set.model, u.c.set.results, listDir) };
+  await saveGate.settled(u.user);
+  return { slot: slotOf(u.c), path: u.user, read: await loader.userSet(u.user, u.c.set.model, u.c.set.results) };
 });
 
 // One component of a state-free ON_NODES user result of the compare set's `.user.h5`, judged
 // against the compare set's own model and results (A6) before its DATA is read.
-handle(ipcMain, "compare:userReadResult")(async (_e, req) => {
-  const bad = exactKeys("compare:userReadResult", req, ["name", "component"]);
-  const r = req as { name?: unknown; component?: unknown };
-  if (bad !== null || typeof r.name !== "string" || typeof r.component !== "string") {
-    return { slot: null, read: { ok: false, reason: "refused", detail: bad ?? `compare:userReadResult takes { name, component } as strings; got ${shown(req)}` } };
-  }
-  await h5wasm.ready;
+handle(ipcMain, "compare:userReadResult")(async (_e, r) => {
   const u = compareUser("compare:userReadResult");
   if (!u.ok) return { slot: null, read: { ok: false, reason: "refused", detail: u.reason } };
-  return { slot: slotOf(u.c), read: readUserResultColumn(h5wasm as unknown as UserH5, u.user, u.c.set.model, u.c.set.results, listDir, r.name, r.component) };
+  await saveGate.settled(u.user);
+  return { slot: slotOf(u.c), read: await loader.userResult(u.user, u.c.set.model, u.c.set.results, r.name, r.component) };
 });
 
-// A /geometry sibling (./zones.ts): only the window's set's (`setFile`, VU12).
+// A /geometry sibling (./loader/zones.ts, in the loader): only the window's set's (`setFile`, VU12).
 handle(ipcMain, "geometry:open")((_e, path) => {
-  if (typeof path !== "string") return { ok: false, error: `geometry:open needs a path; got ${shown(path)}` };
   const f = setFile("geometry:open", "geometry", path);
   if (!f.ok) return f;
   return loader.geometry(f.path);
 });
-
-/** A request as a log line, whatever the IPC carried (a BigInt, a cycle): never throws, unlike `JSON.stringify` (VU11, #2750). */
-function shown(req: unknown): string {
-  try {
-    return inspect(req, { depth: 3, breakLength: Infinity, maxArrayLength: 10, maxStringLength: 300 });
-  } catch {
-    return Object.prototype.toString.call(req);
-  }
-}
 
 /** The set on screen in view mode: the open set, with the user and workspace slots only the watcher knows (a file that appears there is a `changed`, not a reopen). */
 function currentSet(): OpenSet | null {
@@ -1080,7 +915,8 @@ function confined(door: string, asked: { path: string; model?: string | null; re
 // VU9b (ADR 0130 A4, A7.3; HG9 on #2693): the combination door writes the
 // window set's `<stem>.user.h5` (`pairedUser`), never a path the page names;
 // only the human's window saves, and every agent mode's save is refused.
-const combinationDeps = nodeCombinationDeps(h5wasm as unknown as CombinationH5, h5wasm.ready, `apeGmshViewer ${app.getVersion()}`, listDir);
+// VR3-c: the `.user.h5` is read in the loader process, so a save closes the loader's handles on it too (rule 2).
+const combinationDeps = nodeCombinationDeps(`apeGmshViewer ${app.getVersion()}`, listDir, (f) => loader.release(f));
 registerCombinations(ipcMain, {
   target: () => {
     const p = pairedUser();
@@ -1088,6 +924,7 @@ registerCombinations(ipcMain, {
   },
   cannotWrite: () => (mode === "view" ? null : `--mode=${mode} never writes the user file: only the human's window saves (ADR 0128 INV-1)`),
   deps: combinationDeps,
+  gate: saveGate,
 });
 
 // ADR 0130 slice VU3a: the set's `<stem>.user.h5`, read only when the renderer
@@ -1098,18 +935,15 @@ registerCombinations(ipcMain, {
 // and each must be the window's set's (`pairedUser`); any other path is
 // refused (VU11, #2750). A file that cannot be read answers `ok: false` with
 // the reason, and raises nothing.
-handle(ipcMain, "user:read")(async (_e, req) => {
-  const r = req as { path?: unknown; model?: unknown; results?: unknown } | null;
-  const pathOrNull = (x: unknown) => x === null || typeof x === "string";
-  if (!r || typeof r.path !== "string" || !pathOrNull(r.model) || !pathOrNull(r.results)) {
-    return { ok: false, error: `user:read needs { path, model, results }; got ${shown(req)}` };
-  }
-  const p = confined("user:read", { path: r.path, model: r.model as string | null, results: r.results as string | null });
+handle(ipcMain, "user:read")(async (_e, r) => {
+  const p = confined("user:read", { path: r.path, model: r.model, results: r.results });
   if (!p.ok) return { ok: false, error: p.reason };
-  await h5wasm.ready;
   // VU9b, HG9 rule 4: the human's window sweeps this host's dead combination partials when it opens the file.
   if (mode === "view") sweepOnOpen(combinationDeps, p.user);
-  const read = readUserSet(h5wasm as unknown as UserH5, p.user, p.model, p.results, listDir);
+  // VR3-c: read in the loader process; a stopped loader is an `ok: false` answer with why.
+  // A read posted while this window saves the same file waits for the save, then reads its revision (`SaveGate`).
+  await saveGate.settled(p.user);
+  const read = await loader.userSet(p.user, p.model, p.results);
   // VU9b: the token a combination save made on this read sends back (`combinations:save` refuses `stale` on another).
   return read.ok ? { ...read, token: combinationToken(p.user, read.user.revision) } : read;
 });
@@ -1122,20 +956,12 @@ handle(ipcMain, "user:read")(async (_e, req) => {
 // (`confined`, VU11). A refused or missing case, a path outside the set, and a
 // file that cannot be read answer `ok: false` with the evaluator's reason;
 // nothing raises.
-handle(ipcMain, "user:readCase")(async (_e, req): Promise<CaseRead> => {
-  const r = req as { path?: unknown; case?: unknown; target?: unknown; label?: unknown } | null;
-  if (!r || typeof r.path !== "string" || typeof r.case !== "string" || typeof r.label !== "string" || typeof r.target !== "string" || !Object.hasOwn(SPECTRA_FAMILIES, r.target)) {
-    return { ok: false, reason: "refused", detail: `user:readCase needs { path, case, target: ${Object.keys(SPECTRA_FAMILIES).join(" | ")}, label }; got ${shown(req)}` };
-  }
+handle(ipcMain, "user:readCase")(async (_e, r): Promise<CaseRead> => {
   const p = confined("user:readCase", { path: r.path });
   if (!p.ok) return { ok: false, reason: "refused", detail: p.reason };
-  await h5wasm.ready;
-  const h5 = h5wasm as unknown as UserH5;
-  try {
-    return readCaseValues(h5, p.user, readUserFile(h5, p.user, null).spectra, r.case, r.target as SpectrumTarget, r.label);
-  } catch (err) {
-    return { ok: false, reason: "refused", detail: `${p.user}: ${err instanceof Error ? err.message : String(err)}` };
-  }
+  // VR3-c: read in the loader process (`userCase`), which answers a throw as this door did.
+  await saveGate.settled(p.user);
+  return loader.userCase(p.user, r.case, r.target, r.label);
 });
 
 // VU16 (#2800): one component of a state-free `ON_NODES` user result of the
@@ -1145,15 +971,12 @@ handle(ipcMain, "user:readCase")(async (_e, req): Promise<CaseRead> => {
 // read: a stale entry answers `stale` with its reason. A refused, absent,
 // per-state or non-nodal entry, a component it does not list, and a file that
 // cannot be read answer `ok: false` with the reason; nothing raises.
-handle(ipcMain, "user:readResult")(async (_e, req): Promise<UserColumnRead> => {
-  const r = req as { path?: unknown; name?: unknown; component?: unknown } | null;
-  if (!r || typeof r.path !== "string" || typeof r.name !== "string" || typeof r.component !== "string") {
-    return { ok: false, reason: "refused", detail: `user:readResult needs { path, name, component }; got ${shown(req)}` };
-  }
+handle(ipcMain, "user:readResult")(async (_e, r): Promise<UserColumnRead> => {
   const p = confined("user:readResult", { path: r.path });
   if (!p.ok) return { ok: false, reason: "refused", detail: p.reason };
-  await h5wasm.ready;
-  return readUserResultColumn(h5wasm as unknown as UserH5, p.user, p.model, p.results, listDir, r.name, r.component);
+  // VR3-c: read in the loader process (`userResult`).
+  await saveGate.settled(p.user);
+  return loader.userResult(p.user, p.model, p.results, r.name, r.component);
 });
 
 // VU9a (ADR 0132 D6, D7; HG9 on #2803): the window set's `<stem>.workspace.h5`,
@@ -1163,7 +986,7 @@ handle(ipcMain, "user:readResult")(async (_e, req): Promise<UserColumnRead> => {
 registerWorkspace(ipcMain, {
   set: windowSet,
   cannotWrite: () => (mode === "view" ? null : `--mode=${mode} never writes the workspace: only the human's window saves (ADR 0128 INV-1, ADR 0132)`),
-  deps: nodeDeps(h5wasm as unknown as WorkspaceH5, h5wasm.ready, `apeGmshViewer ${app.getVersion()}`),
+  deps: nodeDeps(`apeGmshViewer ${app.getVersion()}`),
 });
 
 for (const verb of ["subscribe", "unsubscribe"] as const) {
@@ -1181,7 +1004,6 @@ for (const verb of ["subscribe", "unsubscribe"] as const) {
 handle(ipcMain, "viewer:currentSet")(() => currentSet());
 
 handle(ipcMain, "viewer:requestOpen")((_e, path) => {
-  if (typeof path !== "string") return { ok: false, reason: `requestOpen needs a path; got ${shown(path)}` };
   const refused = ungestured("requestOpen", path);
   if (refused !== null) return { ok: false, reason: refused };
   return openPath(path, true) ? { ok: true } : { ok: false, reason: `cannot open ${path}` };
@@ -1191,17 +1013,16 @@ handle(ipcMain, "viewer:requestOpen")((_e, path) => {
 // VU12 (#2753): the path and every one of `needs` (at least one) must be offerable (./modes/reach.ts `listedOffers`); any other is refused and the set stays.
 // VU13 (#2760): all of them one listed offer's files, or one set a listed offer left, so the set this open leaves goes with its offer.
 handle(ipcMain, "viewer:offerOpen")((_e, path, needs) => {
-  if (typeof path !== "string" || !Array.isArray(needs) || needs.length === 0) return { ok: false, reason: `offerOpen needs a path and the files it needs; got ${shown(path)}, ${shown(needs)}` };
-  const asked: unknown[] = [path, ...needs];
-  const holds = (files: readonly string[]) => asked.every((f) => typeof f === "string" && files.some((o) => samePath(o, f)));
+  const asked = [path, ...needs];
+  const holds = (files: readonly string[]) => asked.every((f) => files.some((o) => samePath(o, f)));
   const offerRows = listedOffers();
   const offer = offerRows.find((r) => holds(r.files));
   if (!offer && !offerRows.some((r) => r.left.some(holds))) {
     const known = (f: string) => offerRows.some((r) => [r.files, ...r.left].some((s) => s.some((o) => samePath(o, f))));
-    const stray = asked.find((f) => typeof f !== "string" || !known(f));
+    const stray = asked.find((f) => !known(f));
     return { ok: false, reason: `offerOpen opens only the files of a set main offered or the set an offer left; refused ${shown(stray ?? asked)}` };
   }
-  for (const f of needs as string[]) {
+  for (const f of needs) {
     if (!existsSync(f)) return { ok: false, reason: `no such file: ${f}` };
     if (!statSync(f).isFile()) return { ok: false, reason: `${f} is not a file` };
   }
@@ -1235,28 +1056,26 @@ async function setSources(): Promise<SourceScope> {
 }
 
 // The `measure:*` handlers and the .ladruno read row (./modes/measure.ts, VH2 #2866).
-registerMeasure({ headlessEnd, errText, resultsHost, preload });
-registerParticleHarness({ headlessEnd, errText, set: windowSet });
+registerMeasure({ headlessEnd: watchdog.end, errText, resultsHost, loader, preload });
+registerParticleHarness({ headlessEnd: watchdog.end, errText, set: windowSet });
 
 // The `capture:*` and `render:*` handlers (./modes/render.ts, VH3 #2868).
 registerRender({
   rowSet,
   closeCompare,
-  headlessEnd,
+  headlessEnd: watchdog.end,
   errText,
   shown,
   resultsHost,
-  isEnding: () => ending,
-  markEnding: () => {
-    ending = true;
-  },
+  isEnding: watchdog.isEnding,
+  markEnding: watchdog.markEnding,
 });
 
 handle(ipcMain, "app:fail")((_e, message) => {
   // A mode that fails must say so in its exit code (ADR 0128 D2: never a silent 0). `app.quit()` exits 0
   // whatever process.exitCode says, which let a capture that threw at 38 of 59 stills exit 0 (#2665).
   if (headless) {
-    headlessEnd(`the page failed: ${String(message)}`);
+    watchdog.end(`the page failed: ${String(message)}`);
     return;
   }
   process.stderr.write(`apeGmshViewer: ${String(message)}\n`);
@@ -1266,12 +1085,12 @@ app.whenReady().then(() => {
   appReadyAt = Date.now();
   if (mode === "measure-results") {
     // Not process.exitCode with app.quit(), which exits 0.
-    measureResultsMode(file!, out!).catch((err) => headlessEnd(errText(err)));
+    measureResultsMode(file!, out!).catch((err) => watchdog.end(errText(err)));
     return;
   }
   if (badArgs !== null || reachMode || outBusy || (mode === "render" && !renderJob)) return;
   if (agentMode) mkdirSync(resolve(out!), { recursive: true });
-  // The loader starts with the window, so the first open does not wait for a process and h5wasm to start (#3058).
+  // The loader starts with the window, so the first open does not wait for a process and its HDF5 library to start (#3058).
   loader.warm();
   const w = new BrowserWindow({
     // ADR 0128 D9: a render window's page is the spec's size (at device scale 1, above).

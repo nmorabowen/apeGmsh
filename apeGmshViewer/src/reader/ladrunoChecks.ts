@@ -22,6 +22,8 @@
 // and passes its own error factory, as reader/ladrunoInfo.ts does, so this module
 // imports nothing from ladruno.ts.
 
+import { indexOfSorted } from "../mesh/numeric.ts";
+
 /** How many repeated ids a refusal names (Python's `_REPEATED_SHOWN`). */
 const REPEATED_SHOWN = 10;
 
@@ -88,18 +90,6 @@ function repeatsOf(sorted: Float64Array): Float64Array {
   return reps;
 }
 
-/** Whether the ascending `reps` holds `n` (a binary search). */
-function holds(reps: Float64Array, n: number): boolean {
-  let [lo, hi] = [0, reps.length - 1];
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (reps[mid] === n) return true;
-    if (reps[mid]! < n) lo = mid + 1;
-    else hi = mid - 1;
-  }
-  return false;
-}
-
 const more = (reps: Float64Array): string => (reps.length > REPEATED_SHOWN ? `; and ${reps.length - REPEATED_SHOWN} more` : "");
 
 /** The first REPEATED_SHOWN repeated ids, in the order the file first lists them, each with its rows. */
@@ -108,7 +98,7 @@ function repeatedRows(ids: Float64Array, reps: Float64Array): string {
   ids.forEach((n, i) => {
     const r = rows.get(n);
     if (r) r.push(i);
-    else if (rows.size < REPEATED_SHOWN && holds(reps, n)) rows.set(n, [i]);
+    else if (rows.size < REPEATED_SHOWN && indexOfSorted(reps, n) >= 0) rows.set(n, [i]);
   });
   return [...rows].map(([n, r]) => `id ${n} at rows ${r.join(", ")}`).join("; ") + more(reps);
 }
@@ -122,7 +112,7 @@ function elementPlaces(lists: readonly IdList[], reps: Float64Array): string {
       const n = l.ids[i]!;
       let at = places.get(n);
       if (!at) {
-        if (places.size >= REPEATED_SHOWN || !holds(reps, n)) continue;
+        if (places.size >= REPEATED_SHOWN || indexOfSorted(reps, n) < 0) continue;
         places.set(n, (at = new Map()));
       }
       const rows = at.get(l.at);

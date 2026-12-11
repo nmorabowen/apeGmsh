@@ -96,7 +96,7 @@ Model and effort are pinned in `.claude/agents/prog-*.md`, so routing depends on
 | `lock:<file>` | One in-flight semantic PR per hub file. Create on demand with `gh label create --force`. Only a slice that a live session is working may hold a lock, and only the holder carries the label. The queue for a hub lives in board text, not in labels. A chain does not hold a hub across slices. |
 | `freeze:<file>` | A split window is open, announced on the board with an expiry date. Create on demand. |
 
-**WIP:** at most 8 open program PRs at any time. Maintainer ruling (2026-10-19, #2200): an open program PR labelled `human-gate` that is approved and green waits only on the maintainer's click and does not count; every other open program PR counts, drafts included. `python scripts/open_program_pr.py --count` prints the count with the reason for each PR, and `scripts/program_probe.py` flags `wip-over-cap` above 8.
+**WIP:** at most 12 open program PRs at any time (raised from 8 by the maintainer on 2026-12-05, "Raise the PR cap to 12", while five orchestrators ran in parallel). Maintainer ruling (2026-10-19, #2200): an open program PR labelled `human-gate` that is approved and green waits only on the maintainer's click and does not count; every other open program PR counts, drafts included. `python scripts/open_program_pr.py --count` prints the count with the reason for each PR, and `scripts/program_probe.py` flags `wip-over-cap` above 12.
 
 ## 4. Merge rights and human gates
 
@@ -196,7 +196,7 @@ All `prog-*` agents follow this protocol.
 5. **Survive the watchdog.** Tool calls die at 600 s and sessions at the account or rate limit; work has survived only when it was pushed. Push the branch before any long step (an empty skeleton commit is fine), commit WIP after each verified step, and `git push` before every long run (suite, build, review wait). Open the PR when verification is done. Keep scratch files (PR body, probe scripts, logs, pid files) in a per-slice directory outside the worktree, `<system temp>/prog-<slice>/`, unique to the slice; never in a shared scratchpad and never under the worktree. `git status --porcelain` in the worktree must be empty before you report, or `land_pr.py` check 4 refuses. Run verification in the foreground with an explicit timeout below the 600 s tool limit, split by file or marker when it would not fit; never pipe the primary command. Only a command that cannot be split may run in the background, with a pid file, and you poll it within the same turn: never end a turn waiting on your own background job (#3005's first builder sat idle 2.5 h that way; owner ruling 2026-11-17). Never create a junction or symlink into any worktree; install dependencies locally (lesson #2900).
 6. **Land-ready PR.**
    - Commit with the attribution trailer your harness specifies.
-   - Open the PR with `python scripts/open_program_pr.py --title <t> --body-file <f> [--label <x>]`. It refuses a body with no `Slice: #<n>` line and refuses at 8 or more counted program PRs (§3 WIP); it adds `program` and `--base main`. Write the body to a file in that same per-slice directory.
+   - Open the PR with `python scripts/open_program_pr.py --title <t> --body-file <f> [--label <x>]`. It refuses a body with no `Slice: #<n>` line and refuses at 12 or more counted program PRs (§3 WIP); it adds `program` and `--base main`. Write the body to a file in that same per-slice directory.
    - The body lists `Slice: #<n>`, `Author-model: <model>`, `Class: mechanical|semantic`, and a verification summary.
    - Add the CHANGELOG entry as `internal_docs/changelog_workflow.md` currently specifies.
 7. **Never:**
@@ -292,4 +292,4 @@ Ledger: chain issue #<n>; board #1203; charter internal_docs/program/PROGRAM.md.
 
 The program closes when chains A, B, C, N, X, S1–S3 and K0–K2 are done, the KPIs are on target (the close-target column of §8; maintainer, 2026-10-19), and the structural targets in §8 are met. F3 and later, K3 and K4 then continue as normal gated work. Chain V (apeGmshViewer: V0–V5 and its VA, VU and VH links) is product work, not a close criterion; it uses T's landing machinery (hub locks, review, the landing token) and continues as normal gated work (maintainer, 2026-11-10).
 
-`internal_docs/program/prototypes/` **expires on 2026-11-30**. Delete each prototype when the link that productionizes it lands; X4's retirement ledger tracks this.
+`internal_docs/program/prototypes/` expired on 2026-11-30 and was deleted with its retirement-ledger row (maintainer, 2026-12-04).

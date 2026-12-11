@@ -54,30 +54,9 @@ def test_oriented_elements_round_trip(tmp_path: Path) -> None:
 def test_two_pgs_distinct_vecxz(tmp_path: Path) -> None:
     """Multiple oriented_elements calls accumulate; each produces one
     transform group + element_meta rows keyed by fem_eid."""
-    # Use a 4-element frame (two PGs in one fixture) — the FEMStub
-    # `make_two_node_beam` carries only one PG, so we synthesize a
-    # second call for the same PG with a different vecxz (the writer
-    # binds rows by tag, so re-using the PG still produces two
-    # transform groups but only the SECOND call's vecxz wins for the
-    # shared element id).  To get genuine multi-eid parity we use the
-    # 4-element fixture below.
-    from tests.opensees.fixtures.fem_stub import _ElementGroupView, _ElementsStub, _NodesStub, FEMStub
-
-    nodes = _NodesStub(
-        ids=[1, 2, 3, 4],
-        coords=[(0.0, 0.0, 0.0), (0.0, 0.0, 1.0),
-                (1.0, 0.0, 0.0), (1.0, 0.0, 1.0)],
-        node_pgs={"Base": [1, 3]},
-    )
-    elements = _ElementsStub(
-        elem_pgs={
-            "Col_A": _ElementGroupView(ids=(1,), connectivity=((1, 2),)),
-            "Col_B": _ElementGroupView(ids=(2,), connectivity=((3, 4),)),
-        },
-    )
-    fem = FEMStub(nodes=nodes, elements=elements)
-
-    md = ModelData(cast("object", fem), ndm=3, ndf=6)
+    # Two PGs, one element each (the FEMStub ``make_two_node_beam``
+    # carries only one PG, and orienting one element twice refuses).
+    md = ModelData(cast("object", _two_pg_fem()), ndm=3, ndf=6)
     md.oriented_elements(
         pg="Col_A", ele_type="forceBeamColumn", vecxz=(1.0, 0.0, 0.0),
     )
@@ -94,6 +73,68 @@ def test_two_pgs_distinct_vecxz(tmp_path: Path) -> None:
     assert set(join.keys()) == {1, 2}
     np.testing.assert_allclose(join[1], (1.0, 0.0, 0.0))
     np.testing.assert_allclose(join[2], (0.0, 1.0, 0.0))
+
+
+def _two_pg_fem():
+    from tests.opensees.fixtures.fem_stub import _ElementGroupView, _ElementsStub, _NodesStub, FEMStub
+
+    nodes = _NodesStub(
+        ids=[1, 2, 3, 4],
+        coords=[(0.0, 0.0, 0.0), (0.0, 0.0, 1.0),
+                (1.0, 0.0, 0.0), (1.0, 0.0, 1.0)],
+        node_pgs={"Base": [1, 3]},
+    )
+    elements = _ElementsStub(
+        elem_pgs={
+            "Col_A": _ElementGroupView(ids=(1,), connectivity=((1, 2),)),
+            "Col_B": _ElementGroupView(ids=(2,), connectivity=((3, 4),)),
+        },
+    )
+    return FEMStub(nodes=nodes, elements=elements)
+
+
+def test_element_ids_are_fem_ids_and_transform_tags_distinct(
+    tmp_path: Path,
+) -> None:
+    """#3230: ``element_meta/ids`` are the deck tags (``tag == fem_eid``,
+    ADR 0018), and each call's transform tag is its own; every element's
+    transf slot names its call's transform."""
+    md = ModelData(cast("object", _two_pg_fem()), ndm=3, ndf=6)
+    md.oriented_elements(
+        pg="Col_A", ele_type="forceBeamColumn", vecxz=(1.0, 0.0, 0.0),
+    )
+    md.oriented_elements(
+        pg="Col_B", ele_type="forceBeamColumn", vecxz=(0.0, 1.0, 0.0),
+    )
+    out = tmp_path / "two.h5"
+    md.write(str(out))
+
+    with h5py.File(out, "r") as f:
+        (g,) = f["/opensees/element_meta"].values()
+        np.testing.assert_array_equal(g["ids"][...], [1, 2])
+        np.testing.assert_array_equal(g["fem_eids"][...], [1, 2])
+        slot = np.asarray(g["args"][...])[:, -1]  # the transf slot ends the tail
+        vec_by_tag = {
+            int(np.asarray(t["per_element_emitted_tag"][...]).ravel()[0]):
+                tuple(np.asarray(t["per_element_vecxz"][...]).ravel()[:3])
+            for t in f["/opensees/transforms"].values()
+        }
+    assert len(vec_by_tag) == 2
+    assert vec_by_tag[int(slot[0])] == (1.0, 0.0, 0.0)
+    assert vec_by_tag[int(slot[1])] == (0.0, 1.0, 0.0)
+
+
+def test_orienting_one_element_twice_refuses_by_name() -> None:
+    """One element, one orientation record: a second call over the same
+    PG names the element instead of writing a second row for tag 1."""
+    md = ModelData(cast("object", make_two_node_beam()), ndm=3, ndf=6)
+    md.oriented_elements(
+        pg="Cols", ele_type="forceBeamColumn", vecxz=(1.0, 0.0, 0.0),
+    )
+    with pytest.raises(ValueError, match=r"fem_eid 1 already has an element record"):
+        md.oriented_elements(
+            pg="Cols", ele_type="forceBeamColumn", vecxz=(0.0, 1.0, 0.0),
+        )
 
 
 # ---------------------------------------------------------------------------

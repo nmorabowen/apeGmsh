@@ -25,7 +25,7 @@
 import type { ResolvedFiles } from "./files.ts";
 import { defaultOpacity } from "../state/reduce.ts";
 import type { BlobStore } from "../state/blobs.ts";
-import { MAGNITUDE } from "../state/contour.ts";
+import { cmapLabel, isBuiltinCmap, MAGNITUDE, specCmapOf } from "../state/contour.ts";
 import { compareUserPickOf, compareUserRequestOf } from "../state/selectors.ts";
 import type { Store } from "../state/store.ts";
 import type { CameraPose, DeclPath, Event, Offer, OfferIn, State, Vec3, ViewMemo } from "../state/types.ts";
@@ -50,7 +50,7 @@ export interface OfferPayload {
   fold: boolean;
 }
 
-export type Presented = { ok: true; offers: OfferIn[] } | { ok: false; key: string; reason: string };
+type Presented = { ok: true; offers: OfferIn[] } | { ok: false; key: string; reason: string };
 
 const IGNORED = "A still's chrome, layers and background are not applied to this window.";
 
@@ -231,7 +231,7 @@ export function viewMemoOf(s: State, pose: CameraPose | null, model: string): Vi
     at: s.phase.at,
     picks: s.selection.picks,
     visibility: s.visibility,
-    contour: { source: c.source, field: c.field, component: c.component, gauss: c.gauss, range: c.range, fixed: c.fixed, cmap: c.cmap, sourceUnits: c.sourceUnits, targetUnits: c.targetUnits },
+    contour: { source: c.source, field: c.field, component: c.component, gauss: c.gauss, range: c.range, fixed: c.fixed, cmap: c.cmap, levels: c.levels, sourceUnits: c.sourceUnits, targetUnits: c.targetUnits },
     deform: { on: s.deform.on, scale: s.deform.scale, ghost: s.deform.ghost },
     clip: { planes: s.clip.planes, applyCuts: s.clip.applyCuts, showGizmos: s.clip.showGizmos, cutFace: s.clip.cutFace },
     lineDiagram: s.lineDiagram.on,
@@ -289,6 +289,7 @@ export function restoreView(store: Store, memo: ViewMemo): void {
   d({ type: "setContourGauss", mode: c.gauss });
   d(c.range === "fixed" && c.fixed ? { type: "setContourRange", range: "fixed", fixed: c.fixed } : { type: "setContourRange", range: c.range === "fixed" ? "history" : c.range });
   d({ type: "setContourCmap", cmap: c.cmap });
+  d({ type: "setContourLevels", levels: c.levels });
   d({ type: "setContourUnits", source: c.sourceUnits, target: c.targetUnits });
   d({ type: "setColourBy", by: v.colourBy });
   d({ type: "setDeform", on: memo.deform.on });
@@ -408,10 +409,13 @@ export function viewShotOf(s: State, pose: CameraPose): { shot: SpecShot; outsid
         component: c.component === MAGNITUDE ? SPEC_MAGNITUDE : c.component!,
         source: c.source,
         range: c.range === "fixed" && c.fixed ? { mode: "fixed", min: c.fixed.min, max: c.fixed.max } : { mode: c.range === "fixed" ? "history" : c.range },
-        cmap: c.cmap,
+        cmap: specCmapOf(c.cmap),
         gauss: c.gauss,
       }
     : null;
+  // apegmsh-view/1 names a built-in colormap and draws it continuous.
+  if (drawsContour && !isBuiltinCmap(c.cmap)) outside.push(`the contour colormap is the custom ${cmapLabel(c.cmap)}; the spec names jet`);
+  if (drawsContour && c.levels > 0) outside.push(`the contour is drawn in ${c.levels} levels`);
 
   // Maintainer ruling on #2651: v1 refuses the reference ghost, so a snapshot cannot carry it.
   if (s.deform.on && s.deform.ghost) outside.push("the reference ghost is on; apegmsh-view/1 does not draw it");
@@ -498,7 +502,7 @@ export function samePoseWithin(a: CameraPose, b: CameraPose, tol = 1e-6): boolea
 }
 
 /** An offer the human applied: its words, and the camera it left, for the snapshot taken before anything moves. */
-export interface AppliedView {
+interface AppliedView {
   files: OfferPayload["files"];
   fold: boolean;
   shot: SpecShot;
@@ -515,7 +519,7 @@ function drawnShot(applied: AppliedView): SpecShot {
   return { ...applied.shot, deform: { ...d, scale: applied.autoScale } };
 }
 
-export interface Snapshot {
+interface Snapshot {
   /** the closed spec document, `view.json` */
   view: Record<string, unknown>;
   /** the same spec, validated: what the manifest entry states */
@@ -527,7 +531,7 @@ export interface Snapshot {
   camera: CameraPose;
 }
 
-export type SnapshotResult = { ok: true; snapshot: Snapshot } | { ok: false; reason: string };
+type SnapshotResult = { ok: true; snapshot: Snapshot } | { ok: false; reason: string };
 
 /** D6: the view as a spec. Pure: it changes nothing, and the window's theme and size go in as they are. */
 export function snapshotOf(s: State, pose: CameraPose | null, size: [number, number], applied: AppliedView | null): SnapshotResult {
@@ -560,7 +564,7 @@ export function snapshotOf(s: State, pose: CameraPose | null, size: [number, num
 export const SNAPSHOT_VIEW = "view.json";
 export const SNAPSHOT_PNG = "view.png";
 
-export interface SnapshotInput {
+interface SnapshotInput {
   image: [number, number];
   fov: number | null;
   layout: ManifestEntry["layout"];
@@ -666,7 +670,7 @@ export async function shownView(deps: ShownDeps, shot: SpecShot, plan: ShotPlan)
   }
 }
 
-export interface RunnerDeps {
+interface RunnerDeps {
   store: Store;
   /** open the set of `path` for an offer; `needs` are the files it must find. Refused with the reason, never with a dialog (main's `viewer:offerOpen`). */
   open(path: string, needs: readonly string[]): Promise<{ ok: boolean; reason?: string } | unknown>;

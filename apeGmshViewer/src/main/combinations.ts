@@ -24,7 +24,7 @@
 //      naming the file. No retry, no rename-aside.
 //   4. This writer's dead `<stem>.user.h5.<host>-<pid>-<random>.partial` files
 //      are swept on open (`user:read`, main.ts) and on save; a live pid's, or
-//      another host's, is left alone (./workspace.ts `sweepDeadPartials`).
+//      another host's, is left alone (./partialWrite.ts `sweepDeadPartials`).
 //   5. Free disk space of at least the file's size is checked before the copy.
 // A save is bound to the read it was made on: `expect` is that read's token
 // (`combinationToken`, over the path main resolved and `/meta@revision`).
@@ -37,14 +37,15 @@
 
 import { randomBytes } from "node:crypto";
 import { closeSync, constants as fsConstants, fsyncSync, openSync, readdirSync, readSync, renameSync, statfsSync, statSync, unlinkSync, writeSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import { inspect } from "node:util";
+import { basename, dirname, join, resolve } from "node:path";
+import * as h5wasm from "h5wasm/node";
 import { combinationHeldRefusal } from "../combination/author.ts";
 import { appendH5, closeHandlesOn } from "../reader/h5open.ts";
 import { modelCombinationRows, readForWrite, readRevision, readUserSet, UserWriteRefused, type UserH5, type UserWriteBase } from "../reader/userFile.ts";
 import { resolve as resolveRows, type Combination } from "../reader/userRules.ts";
 import type { CombinationEdit, CombinationSaveIn, UserCombinationIn, UserReadIn } from "../state/types/user.ts";
-import { hostToken, pidAlive, sweepDeadPartials, tokenOf } from "./workspace.ts";
+import { hostToken, inspectAt, isHeld, PartialWrite, pidAlive, sweepDeadPartials } from "./partialWrite.ts";
+import { tokenOf } from "./workspace.ts";
 
 export { combinationHeldRefusal };
 
@@ -65,7 +66,6 @@ export interface CombinationDisk {
   list(dir: string): string[];
 }
 
-const code = (err: unknown): string | undefined => (err as NodeJS.ErrnoException | null)?.code;
 /** One copy block: a multi-GB file is copied in steps, so a kill lands inside the copy (the crash test). */
 export const COPY_BLOCK = 8 * 1024 * 1024;
 
@@ -139,7 +139,7 @@ export interface CombinationDeps {
   h5: CombinationH5;
   ready: Promise<unknown>;
   disk: CombinationDisk;
-  /** this machine's name as a partial carries it (./workspace.ts `hostToken`) */
+  /** this machine's name as a partial carries it (./partialWrite.ts `hostToken`) */
   host: string;
   pid: number;
   alive(pid: number): boolean;
@@ -147,8 +147,12 @@ export interface CombinationDeps {
   token(): string;
   /** `/meta@writer`, e.g. "apeGmshViewer 0.0.1" */
   writer: string;
-  /** close this app's own handles on `file` before the replace (rule 2); the count it closed */
-  release(file: string): number;
+  /**
+   * close this app's own handles on `file` before the replace (rule 2), main's and the loader
+   * process's (VR3-c: the `.user.h5` is read there); the count it closed. A rejection refuses the
+   * save: nothing is replaced while a handle may still hold the file.
+   */
+  release(file: string): number | Promise<number>;
   /** a directory listing for A6's staleness read after the save */
   listDir(dir: string): readonly string[];
   /**
@@ -162,17 +166,22 @@ export interface CombinationDeps {
   step?(name: string): void;
 }
 
-export function nodeCombinationDeps(h5: CombinationH5, ready: Promise<unknown>, writer: string, listDir: (dir: string) => readonly string[]): CombinationDeps {
+/**
+ * The deps of the app's combination door: h5wasm bound here, the writer's own module (VR3-c:
+ * main.ts imports no h5wasm). `elsewhere` closes the loader process's handles on the file
+ * (main.ts: `Loader.release`); this process's own are closed here.
+ */
+export function nodeCombinationDeps(writer: string, listDir: (dir: string) => readonly string[], elsewhere: (file: string) => Promise<number>): CombinationDeps {
   return {
-    h5,
-    ready,
+    h5: h5wasm as unknown as CombinationH5,
+    ready: h5wasm.ready,
     disk: nodeCombinationDisk,
     host: hostToken(),
     pid: process.pid,
     alive: pidAlive,
     token: () => randomBytes(4).toString("hex"),
     writer,
-    release: closeHandlesOn,
+    release: async (file) => closeHandlesOn(file) + (await elsewhere(file)),
     listDir,
     session: { last: null },
   };
@@ -186,13 +195,7 @@ export function combinationToken(file: string, revision: number): string {
   return tokenOf(file, `revision ${revision}`);
 }
 
-const shown = (x: unknown): string => {
-  try {
-    return inspect(x, { depth: 4, breakLength: Infinity, maxArrayLength: 10, maxStringLength: 300 });
-  } catch {
-    return Object.prototype.toString.call(x);
-  }
-};
+const shown = inspectAt(4);
 
 const ROW_KEYS = ["damping", "envelope", "fraction", "name", "rule", "terms"];
 const TERM_KEYS = ["factor", "kind", "mode", "source", "step"];
@@ -246,9 +249,6 @@ class SaveRefused extends Error {
     this.detail = detail;
   }
 }
-
-const HELD_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
-const isHeld = (err: unknown) => HELD_CODES.has(code(err) ?? "");
 
 /** What a save writes: the rows of the new generation (an add), or the generation `@current` goes back to (a revert). */
 type Plan = { op: "add"; generation: number; rows: Combination[]; name: string } | { op: "revert"; generation: number; rows: Combination[] };
@@ -391,7 +391,7 @@ export async function saveCombination(deps: CombinationDeps, target: Combination
   }
   await deps.ready;
   sweepDeadPartials(deps, file);
-  let partial: string | null = null;
+  const pw = new PartialWrite(file, deps.disk);
   try {
     // Rule 3: a holder that shares nothing (a share-mode-None handle) refuses even a read. It is the typed
     // refusal naming the file, never the HDF5 library's error from the open below.
@@ -422,7 +422,7 @@ export async function saveCombination(deps: CombinationDeps, target: Combination
     if (free < size) {
       throw new SaveRefused("no-space", `saving needs a copy of ${file} (${size} bytes) beside it, and the disk has ${free} bytes free. Free some space and save again. Nothing was written.`);
     }
-    partial = join(dirname(file), `${basename(file)}.${deps.host}-${deps.pid}-${deps.token()}.partial`);
+    const partial = pw.name(deps);
     let first = true;
     deps.disk.copy(file, partial, () => {
       if (first) deps.step?.("copying");
@@ -434,6 +434,10 @@ export async function saveCombination(deps: CombinationDeps, target: Combination
     verifyPartial(deps, partial, plan, base);
     deps.disk.fsync(partial);
     deps.step?.("verified");
+    // Rule 2: this app's own handles on the file never block, nor outlive, the replace. VR3-c: the
+    // release waits on the loader process, so it comes before the revision check below: from that
+    // check to the replace nothing yields, and a second save of this window cannot land in between.
+    await deps.release(file);
     // The second of two writers refuses here: the revision on disk must still be the one this save read.
     let now: number | string;
     try {
@@ -442,21 +446,12 @@ export async function saveCombination(deps: CombinationDeps, target: Combination
       now = `unreadable (${err instanceof Error ? err.message : String(err)})`;
     }
     if (now !== base.revision) throw new SaveRefused("revision-moved", `${file} changed while this save ran (revision ${base.revision} is now ${now}); nothing was replaced. Save again.`);
-    // Rule 2: this app's own handles on the file never block, nor outlive, the replace.
-    deps.release(file);
     deps.step?.("before-replace");
-    deps.disk.rename(partial, file);
-    partial = null;
+    pw.replace();
     // The save this session can undo, once: an add, with the generation that was in force when it was read. A revert leaves none.
     deps.session.last = plan.op === "add" ? { token: combinationToken(file, base.revision + 1), generation: plan.generation, target: base.current } : null;
   } catch (err) {
-    if (partial !== null) {
-      try {
-        deps.disk.unlink(partial);
-      } catch {
-        // gone already, or the sweep of a later save removes it
-      }
-    }
+    pw.discard();
     if (err instanceof SaveRefused) return { ok: false, reason: err.reason, detail: err.detail, file, held: false };
     // Rule 3: an outside holder blocks the replace (Windows: EPERM); the typed refusal names the file, at once.
     if (isHeld(err)) return combinationHeldRefusal(file);
@@ -471,11 +466,78 @@ export async function saveCombination(deps: CombinationDeps, target: Combination
   return { ok: true, op: edit.op, file, generation, revision, read: answer };
 }
 
-/** What main.ts gives the door: the window's set's user file now, and why this mode may not write (null in the human's window). */
+/**
+ * VR3-c (#3188 review): the combination saves in flight, by file. The `.user.h5` is read in the
+ * loader process, so a read main sent there after a save's `release` could hold the file when
+ * the save replaces it, and the user's own save would be refused `held`. main.ts's `.user.h5`
+ * read doors wait here (`settled`) for every save of the same file to settle first, then read
+ * the revision it put in place. A read of another file never waits.
+ *
+ * VR5-u2 (#3240): a file is keyed by what it is, not how it is spelled: its real path (every link,
+ * junction, `..` and 8.3 short name resolved, `realpath` = fs.realpathSync.native in main.ts),
+ * case-folded where the file system folds (`fold` = pairing.ts FOLD_CASE), as reader/variants.ts
+ * resolves a row. So a relative and an absolute spelling, or one through a junction, of the
+ * `.user.h5` being saved wait. Python's oracle is Results.py `_same_file` (`os.path.samefile`).
+ */
+export class SaveGate {
+  private readonly inflight = new Set<{ key: string; done: Promise<unknown> }>();
+  private readonly fs: { realpath(path: string): string; fold: boolean };
+
+  constructor(fs: { realpath(path: string): string; fold: boolean }) {
+    this.fs = fs;
+  }
+
+  /**
+   * The identity `file` is gated under. A path that does not exist yet (a first save) has no real
+   * path, so `realpath` throws: its deepest existing folder is resolved and the rest joined on
+   * (variants.ts `resolveLoose`, Python's non-strict `Path.resolve()`), never a throw out of `run`
+   * or `settled`, and two spellings of the same new file still match. An empty path names no file:
+   * it matches only itself (resolving it would name the working folder).
+   */
+  private key(file: string): string {
+    if (file === "") return "";
+    const loose = (p: string): string => {
+      try {
+        return this.fs.realpath(p);
+      } catch {
+        const up = dirname(p);
+        return up === p ? p : join(loose(up), basename(p));
+      }
+    };
+    const real = resolve(loose(file));
+    return this.fs.fold ? real.toLowerCase() : real;
+  }
+
+  /** Run `save` of `file`; it counts as in flight from now until it settles. */
+  run<T>(file: string, save: () => Promise<T>): Promise<T> {
+    const key = this.key(file);
+    const done = save();
+    const entry = { key, done };
+    this.inflight.add(entry);
+    done.then(
+      () => this.inflight.delete(entry),
+      () => this.inflight.delete(entry),
+    );
+    return done;
+  }
+
+  /** Resolves once no save of `file` is in flight (one that starts meanwhile is waited for too); at once when none is. */
+  async settled(file: string): Promise<void> {
+    const key = this.key(file);
+    for (;;) {
+      const mine = [...this.inflight].filter((e) => e.key === key).map((e) => e.done);
+      if (mine.length === 0) return;
+      await Promise.allSettled(mine);
+    }
+  }
+}
+
+/** What main.ts gives the door: the window's set's user file now, why this mode may not write (null in the human's window), and the gate its read doors wait at. */
 export interface CombinationDoors {
   target(): CombinationTarget;
   cannotWrite(): string | null;
   deps: CombinationDeps;
+  gate: SaveGate;
 }
 
 /** Register `combinations:save` on `ipc` (main.ts passes `ipcMain`). */
@@ -484,7 +546,9 @@ export function registerCombinations(ipc: { handle(channel: string, fn: (event: 
     if (args.length !== 1) return { ok: false, reason: "bad-request", detail: `combinations:save takes one edit and never a path; refused ${shown(args)}`, file: null, held: false };
     const why = doors.cannotWrite();
     if (why !== null) return { ok: false, reason: "read-only", detail: why, file: null, held: false };
-    return saveCombination(doors.deps, doors.target(), args[0]);
+    const target = doors.target();
+    const save = () => saveCombination(doors.deps, target, args[0]);
+    return "reason" in target ? save() : doors.gate.run(target.user, save);
   });
 }
 
