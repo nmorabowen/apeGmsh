@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-from apeGmsh.mesh.FEMData import FEMData
+from ..FEMData import FEMData
 
 from ._fill import winding_fill
 from ._surface import read_stl, weld
@@ -125,7 +125,7 @@ def _largest_component(solid: np.ndarray) -> tuple[np.ndarray, int, np.ndarray]:
     try:
         from scipy import ndimage
     except ImportError as exc:  # pragma: no cover - scipy is in the [voxel] extra
-        raise ImportError("apeGmsh.voxel needs scipy for the 6-connected cleanup; install "
+        raise ImportError("apeGmsh.mesh.voxel needs scipy for the 6-connected cleanup; install "
                           "it with `pip install apeGmsh[voxel]`") from exc
     lab, n = ndimage.label(solid)  # the default structure is 6-connected in 3-D
     if n == 0:

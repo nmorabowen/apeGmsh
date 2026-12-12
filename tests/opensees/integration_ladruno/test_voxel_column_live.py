@@ -15,7 +15,7 @@ pytest.importorskip("scipy")
 
 from apeGmsh.opensees import apeSees
 from apeGmsh.opensees.emitter.live import LiveOpsEmitter
-from apeGmsh.voxel import voxelize_occupancy
+from apeGmsh.mesh.voxel import voxelize_occupancy
 
 pytestmark = [pytest.mark.ladruno_fork, pytest.mark.ladruno_mkl, pytest.mark.live]
 

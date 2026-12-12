@@ -1,4 +1,4 @@
-"""``apeGmsh.voxel`` (ADR 0139 D2): fill, cleanup, groups, the occupancy route.
+"""``apeGmsh.mesh.voxel`` (ADR 0139 D2): fill, cleanup, groups, the occupancy route.
 
 Oracles are closed-form voxel counts on boxes whose faces fall between voxel
 centres: a box ``[0, a] x [0, b] x [0, c]`` at spacing ``h`` holds
@@ -14,7 +14,7 @@ import pytest
 
 pytest.importorskip("scipy")
 
-from apeGmsh.voxel import read_stl, voxelize, voxelize_occupancy, weld
+from apeGmsh.mesh.voxel import read_stl, voxelize, voxelize_occupancy, weld
 
 #: outward-oriented (counter-clockwise seen from outside) triangles of the unit cube
 _CUBE_FACES = [

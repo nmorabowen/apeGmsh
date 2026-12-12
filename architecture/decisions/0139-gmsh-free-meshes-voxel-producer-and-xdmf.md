@@ -66,7 +66,7 @@ fem = FEMData.from_arrays(nodes, {"hex8": conn}, *, node_ids=None, groups=None,
 - **Round trip.** `to_h5` then `from_h5` returns the same `snapshot_id`, groups and
   coordinates (`tests/mesh/test_from_arrays.py`).
 
-### D2 — `apeGmsh.voxel`: a uniform voxel grid, filled by winding number
+### D2 — `apeGmsh.mesh.voxel`: a uniform voxel grid, filled by winding number
 
 ```python
 vm = voxelize("figure.stl", h_xy=1.5, h_z=1.5, layer_height=0.25)  # or (T,3,3) / (P, F)
@@ -103,6 +103,9 @@ vm.fem, vm.report, vm.ijk, vm.centres(), vm.mpm_grid()
   components, the dropped voxels, their volume, the sizes of the largest dropped
   components, the open-surface centres and the time. The labelling uses
   `scipy.ndimage.label`; scipy joins a new `voxel` extra (`pip install apeGmsh[voxel]`).
+- **Where it lives.** `apeGmsh.mesh.voxel`, a sub-package of `mesh`: it produces meshes, and a
+  new top-level package would need a LOC-ratchet pin, which is a maintainer gate
+  (`tests/test_loc_ratchet_escapes.py`).
 - **Mesh.** One `hex8` element per kept voxel, in `(i, j, k)` order; nodes are the
   distinct grid points of their corners. Element `e` is voxel `vm.ijk[e - 1]`.
 - **Groups**, through D1:
@@ -214,7 +217,7 @@ voxel column with ν = 0 on the fork and matches `PL/(EA)` to 1e-10.
 
 - Any producer can build a FEMData without gmsh and without private composites. The MPM
   tests' `make_fem` can move onto `from_arrays` later; this ADR does not touch it.
-- `apeGmsh.voxel` needs scipy (`[voxel]` extra). It is imported only with `apeGmsh.voxel`,
+- `apeGmsh.mesh.voxel` needs scipy (`[voxel]` extra). It is imported only with `apeGmsh.mesh.voxel`,
   so `import apeGmsh` does not grow.
 - A voxel model in apeGmshViewer is an ordinary model: `vm.fem.to_h5(...)` or the bridge's
   `model.h5`, and results through `.ladruno`.
@@ -235,7 +238,7 @@ voxel column with ν = 0 on the fork and matches `PL/(EA)` to 1e-10.
   other measures.
 - **meshio for XDMF.** It is not a dependency today. Its XDMF writer does not write
   dolfinx's meshtags grids, so a hand-written writer would still be needed for those.
-- **A particle-set writer in `apeGmsh.voxel`.** ADR 0134 D1, D2 and D6 put the writer in
+- **A particle-set writer in `apeGmsh.mesh.voxel`.** ADR 0134 D1, D2 and D6 put the writer in
   the deck emitter and the material tags in the bridge (D3).
 - **Viewer code in this phase.** The slider and the clip plane exist (D5). Changing the
   phase panel before there are staged print files to try it on would be guesswork.
@@ -248,5 +251,5 @@ voxel column with ν = 0 on the fork and matches `PL/(EA)` to 1e-10.
   generalized winding numbers", ACM TOG 32(4), 2013.
 - G. Barill, N. Dickson, R. Schmidt, D. Levin, A. Jacobson, "Fast winding numbers for soups
   and clouds", ACM TOG 37(4), 2018.
-- Code: `src/apeGmsh/mesh/_from_arrays.py`, `src/apeGmsh/voxel/`,
+- Code: `src/apeGmsh/mesh/_from_arrays.py`, `src/apeGmsh/mesh/voxel/`,
   `src/apeGmsh/interop/xdmf.py`.

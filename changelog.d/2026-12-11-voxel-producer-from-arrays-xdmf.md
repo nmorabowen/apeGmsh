@@ -1,4 +1,4 @@
-### ADDED — `FEMData.from_arrays`, the `apeGmsh.voxel` producer and a dolfinx XDMF exporter (ADR 0139)
+### ADDED — `FEMData.from_arrays`, the `apeGmsh.mesh.voxel` producer and a dolfinx XDMF exporter (ADR 0139)
 
 **`FEMData.from_arrays(nodes, {"hex8": conn}, groups=, node_groups=, materials=)`**
 builds a FEMData from plain arrays, with no gmsh. Element groups,
@@ -8,7 +8,7 @@ round-trips through `to_h5`/`from_h5` with the same `snapshot_id`, and the
 `apeSees` bridge reads it like any other. Per-node `ndf` stays inferred by the
 bridge (ADR 0048).
 
-**`apeGmsh.voxel`** turns a triangle surface (an STL path, a triangle array, or
+**`apeGmsh.mesh.voxel`** turns a triangle surface (an STL path, a triangle array, or
 points and faces) or a ready occupancy grid into a hex8 FEMData:
 
 - The grid is uniform: `h_xy` in plan, and `h_z` in height, a whole number of

@@ -18,7 +18,7 @@ import pytest
 pytest.importorskip("scipy")
 
 from apeGmsh.opensees import apeSees
-from apeGmsh.voxel import voxelize_occupancy
+from apeGmsh.mesh.voxel import voxelize_occupancy
 
 
 def test_one_particle_per_voxel_centre(tmp_path: Path, contracts: ModuleType) -> None:

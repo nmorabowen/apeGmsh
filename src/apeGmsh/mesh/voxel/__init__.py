@@ -1,6 +1,6 @@
 """Voxel meshes: a triangle surface or an occupancy grid to a hex8 FEMData (ADR 0139).
 
->>> from apeGmsh.voxel import voxelize
+>>> from apeGmsh.mesh.voxel import voxelize
 >>> vm = voxelize("figure.stl", h_xy=1.5, h_z=1.5, layer_height=0.25)
 >>> vm.report.summary()
 >>> fem = vm.fem                      # groups: bed, top_3, band_<k>, mat_1

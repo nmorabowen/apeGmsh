@@ -16,7 +16,7 @@ import pytest
 pytest.importorskip("scipy")
 
 from apeGmsh.interop.xdmf import write_xdmf
-from apeGmsh.voxel import voxelize_occupancy
+from apeGmsh.mesh.voxel import voxelize_occupancy
 
 
 def _part():
