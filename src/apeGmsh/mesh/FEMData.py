@@ -2164,6 +2164,59 @@ class FEMData:
                          remove_orphans=remove_orphans)
 
     @classmethod
+    def from_arrays(
+        cls,
+        nodes,
+        elements,
+        *,
+        node_ids=None,
+        groups=None,
+        node_groups=None,
+        materials=None,
+        units=None,
+        model_name: str = "",
+    ) -> "FEMData":
+        """Build a FEMData from plain arrays, with no gmsh (ADR 0139 D1).
+
+        Parameters
+        ----------
+        nodes : array (N, 2) or (N, 3)
+            Node coordinates; 2-D coordinates are padded with ``z = 0``.
+        elements : mapping ``{type alias: (E, npe) connectivity}``
+            For example ``{"hex8": conn}``. Connectivity holds node ids
+            in gmsh node order. Element ids run ``1..E`` across the
+            mapping, in its order.
+        node_ids : sequence of int, optional
+            Node ids aligned with ``nodes``; default ``1..N``.
+        groups : mapping ``{name: element ids}``, optional
+            Element physical groups, at the elements' dimension.
+        node_groups : mapping ``{name: node ids}``, optional
+            Node-only physical groups (dimension 0), e.g. a support set.
+        materials : sequence, optional
+            One label per element; each distinct label ``m`` becomes the
+            element group ``mat_<m>``.
+        units : unit system id, optional
+            As :meth:`with_units` takes it (e.g. ``"N_mm_s"``).
+        model_name : str
+            The snapshot's name (``/meta/model_name``).
+
+        Per-node ``ndf`` is not an input: the bridge infers it from the
+        elements on each node (ADR 0048), as for :meth:`from_msh`.
+
+        Example::
+
+            fem = FEMData.from_arrays(xyz, {"hex8": conn},
+                                      groups={"body": np.arange(1, E + 1)},
+                                      node_groups={"base": base_ids})
+            fem.to_h5("block.h5")
+        """
+        from ._from_arrays import fem_from_arrays
+        return fem_from_arrays(
+            cls, nodes, elements, node_ids=node_ids, groups=groups,
+            node_groups=node_groups, materials=materials, units=units,
+            model_name=model_name)
+
+    @classmethod
     def from_h5(cls, path: str, *, root: str = "/") -> "FEMData":
         """Load a :class:`FEMData` snapshot from a root-layout ``model.h5``.
 
