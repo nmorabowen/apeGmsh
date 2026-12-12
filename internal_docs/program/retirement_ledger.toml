@@ -197,14 +197,14 @@ texts = [
     'tests/opensees/contract/test_tag_plan_oracle.py::reason=f"{family}: tags still minted at emit time"',
     'tests/opensees/contract/test_tag_plan_oracle.py::reason="families still pending: "',
 ]
-expires = 2026-12-11
+expires = 2027-01-11
 basis = "ruling"
-source = "maintainer ruling on #1819 (2026-10-12, recorded on #1199): the oracle keeps 2026-12-11"
+source = "maintainer re-date 2026-12-12 (human-gate): expired 2026-12-11 with its xfails still present; first date from the maintainer ruling on #1819 (2026-10-12, recorded on #1199)"
 
 [[row]]
 id = "xfail-partitioned-parallel-plain"
 kind = "xfail"
 texts = ['tests/opensees/integration/test_emit_partitioned_auto_numberer_and_system.py::"ADR 0027 INV-5 amendment 2026-05-26: numberer ParallelPlain "']
-expires = 2026-12-11
-basis = "policy"
-source = "PROGRAM.md section 8 KC4 (60 days); clock start 2026-10-12 proposed by X4-a; this xfail is strict=False"
+expires = 2027-01-11
+basis = "ruling"
+source = "maintainer re-date 2026-12-12 (human-gate): expired 2026-12-11 with its xfail still present; first date from PROGRAM.md section 8 KC4 (60 days from 2026-10-12, X4-a)"
