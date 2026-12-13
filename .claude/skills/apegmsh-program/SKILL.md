@@ -108,7 +108,9 @@ never implement.
 - **When the next step needs green (to land), wait once.** Start exactly one
   background command per PR and no second one while it runs:
   `gh pr checks <n> --watch --interval 120 >/dev/null 2>&1; gh pr checks <n>`
-  (`run_in_background`). Its one completion notice is the wake-up. A long local
+  (`run_in_background`). Its one completion notice is the wake-up. Start it
+  only once `get_status` lists the PR's checks: a watch started before they
+  register can exit at once (the OpenSees fork's recorded trap). A long local
   build or test is the same: one background command, never `sleep N; cat <log>`.
   Every wake-up re-reads the whole conversation, so in a large session each
   poll costs as much as a full turn (2026-12-13 usage audit: CI waiting was
