@@ -114,6 +114,35 @@ def test_embedded_factory_accepts_entity_scoping():
         assert d.embedded_entities == [(1, 7)]
 
 
+def test_embedded_factory_default_refuses_an_off_host_node():
+    """``g.constraints.embedded`` defaults to the fail-loud ``0.0`` that
+    ``EmbeddedDef`` and ``Assembly.embedded`` use (it was ``1.0``, which
+    accepted a node a full element outside the host). A node on a host
+    face still passes: the gate carries float slack."""
+    from apeGmsh._kernel.defs.constraints import EmbeddedDef
+    from apeGmsh._kernel.resolvers._constraint_resolver import (
+        ConstraintResolver,
+    )
+
+    with apeGmsh(model_name="embed_default", verbose=False) as g:
+        d = g.constraints.embedded("concrete", "rebar")
+    assert d.tolerance == EmbeddedDef(
+        master_label="h", slave_label="e").tolerance == 0.0
+
+    tet = np.array([[1, 2, 3, 4]])
+    coords = np.array([
+        [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.1, 0.1, 0.1],            # 5: inside
+        [1.0 / 3, 1.0 / 3, 1.0 / 3],  # 6: on the slanted face
+        [0.9, 0.9, 0.0],            # 7: outside, excess 0.8
+    ])
+    resolver = ConstraintResolver(np.arange(1, 8), coords)
+    assert len(resolver.resolve_embedded(d, tet, {5, 6})) == 2
+    with pytest.raises(ValueError, match="outside every host"):
+        resolver.resolve_embedded(d, tet, {7})
+
+
 # ---------------------------------------------------------------------
 # Host-decomposition contract (extends Phase 2)
 # ---------------------------------------------------------------------

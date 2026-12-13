@@ -596,7 +596,9 @@ rigid_body(master_label, slave_label, *, dofs=None)
 tie(master_label, slave_label, *, ..., tolerance=1.0, stiffness="auto", enforce="penalty",
     control=None, method="collocation"|"mortar", outward=None)   # method= ADR 0086
 tied_contact(master_label, slave_label, *, ..., stiffness="auto", enforce="penalty", control=None)
-embedded(host_label, embedded_label, *, tolerance=1.0, stiffness="auto")
+embedded(host_label, embedded_label, *, tolerance=0.0, stiffness="auto")
+#   tolerance = barycentric excess allowed; 0.0 = strictly inside (a node on a host
+#   face passes). An off-host node raises ValueError; widen it only on purpose.
 #   stiffness="auto" (default) resolves at emit: K = 1e3·E_host·L_char from the
 #   declared element materials — fails loud (BridgeError) if no material with .E
 #   touches the master nodes. A NUMBER is unit-sensitive (the old 1e18 default

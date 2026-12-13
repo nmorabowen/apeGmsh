@@ -603,10 +603,11 @@ class _Geometry:
         -------
         dict
             ``{'volume': tag, 'start_cap': tag, 'end_cap': tag}``.
-            The caps are identified by scanning every new dim-2
-            entity's bounding box for one whose ``x_min == x_max ==
-            path_endpoint_x``. If either cap cannot be identified its
-            entry is ``None``.
+            The caps are the new dim-2 entities whose centroids
+            project furthest back and furthest forward along the
+            path's start-to-end chord. If the chord is degenerate (a
+            closed path) or no volume was produced, both caps are
+            ``None``.
 
         Examples
         --------
@@ -709,13 +710,19 @@ class _Geometry:
         # the path direction and taking the extremes. The "new"
         # surfaces that are actual end caps will project to approx.
         # 0 (start) and |end - start| (end); the ruled side surfaces
-        # will project to values in between.
-        TOL = 0.1
+        # will project to values in between. The chord guard only
+        # rejects a degenerate (e.g. closed-path) chord, so it is
+        # relative to the swept volume's size, never an absolute length.
         start_cap = None
         end_cap   = None
         path_vec  = end_xyz - start_xyz
         path_len  = float(np.linalg.norm(path_vec))
-        if path_len > TOL:
+        scale = path_len
+        if volume_tag is not None:
+            bb = np.asarray(
+                gmsh.model.getBoundingBox(3, volume_tag), dtype=float)
+            scale = float(np.linalg.norm(bb[3:] - bb[:3]))
+        if path_len > 1e-9 * scale and path_len > 0.0:
             path_unit = path_vec / path_len
             cands: list[tuple[float, int]] = []
             for (d, t) in gmsh.model.getEntities(2):
