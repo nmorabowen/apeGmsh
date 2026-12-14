@@ -156,3 +156,4 @@ An ADR over 40 KB has a decision summary of at most 60 lines in `summaries/` und
 | [0139](0139-gmsh-free-meshes-voxel-producer-and-xdmf.md) | Meshes without gmsh: `FEMData.from_arrays`, the uniform voxel producer, and the dolfinx XDMF exporter | Proposed |
 | [0140](0140-octree-voxels-and-hanging-node-ties.md) | Octree voxel meshes: 2:1 balanced refinement, hanging nodes tied by exact equations | Proposed |
 | [0141](0141-viewer-plugin-hook.md) | A plugin hook for apeGmshViewer: external tools in sandboxed tool windows, found through a Python entry point | Proposed |
+| [0142](0142-aem-blocks-and-interfaces.md) | AEM in apeGmsh: the block-interface set beside the deck, AEM results in `.ladruno`, and a unified three.js viewer layer | Proposed |
