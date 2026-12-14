@@ -20,7 +20,7 @@ import { until, type HarnessContext } from "./context.ts";
  * - the capture window's own size;
  * - the mesh phase, nothing selected, no stage card selected, no window open, nothing hidden;
  * - coloured by group at the model's opening opacity, undeformed at scale 1 with no ghost;
- * - the contour at its defaults (whole-history range, cell draw mode, jet, the declared units) with the first results
+ * - the contour at its defaults (whole-history range, cell draw mode, jet continuous, the declared units) with the first results
  *   stage's default pick (state/contour.ts `defaultPick`), so a step that colours by contour without picking starts
  *   from a pick the file offers and not from a field a step before it chose;
  * - line diagram, cracks, hinges, nodes, Gauss points, principal axes and vectors off; frames not extruded, joint
@@ -54,6 +54,7 @@ export async function resetView(ctx: HarnessContext): Promise<void> {
   store.dispatch({ type: "setContourRange", range: initialContour.range });
   store.dispatch({ type: "setContourGauss", mode: initialContour.gauss });
   store.dispatch({ type: "setContourCmap", cmap: initialContour.cmap });
+  store.dispatch({ type: "setContourLevels", levels: initialContour.levels });
   store.dispatch({ type: "setContourUnits", target: store.get().contour.declaredUnits ?? "as_stored" });
   const pick = (s.results?.stages ?? []).map((st) => defaultPick(st)).find((p) => p !== null);
   if (pick) store.dispatch({ type: "setContourField", ...pick });

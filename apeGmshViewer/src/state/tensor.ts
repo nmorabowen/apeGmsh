@@ -178,8 +178,6 @@ export function eigenSym3(t: ArrayLike<number>): Eigen3 {
 export const DERIVED_SCALARS = { von_mises_stress: "stress", von_mises_strain: "strain" } as const satisfies Record<string, TensorFamily>;
 export type DerivedName = keyof typeof DERIVED_SCALARS;
 
-export const isDerivedName = (name: string): name is DerivedName => Object.hasOwn(DERIVED_SCALARS, name);
-
 /**
  * The von Mises equivalent of an assembled Voigt tensor (`assembleTensor`: a
  * strain's shear already halved), as Python's `_von_mises`: J2 = s:s / 2 of

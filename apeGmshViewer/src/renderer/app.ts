@@ -5,7 +5,7 @@
 import * as THREE from "three";
 import type { Invoke, PreloadApi } from "../main/ipc.ts";
 import { BulkInbox } from "../bulk.ts";
-import { checkCombinationDraft, Effects, saveCombinationEdit, userCombinationColumn, userResultColumn, type Bridge } from "../effects.ts";
+import { checkCombinationDraft, Effects, saveCombinationEdit, type Bridge } from "../effects.ts";
 import { mountCombine } from "../panels/combine.ts";
 import { mountToolLinks, type ToolBridge } from "./tools.ts";
 import { mountBanner } from "../panels/banner.ts";
@@ -31,16 +31,15 @@ import { mountSpotlight } from "../panels/spotlight.ts";
 import { mountWindows } from "../panels/windows/frame.ts";
 import { mountSelectionBar } from "../panels/selectionBar.ts";
 import { BlobStore } from "../state/blobs.ts";
-import { userEventOf, userPathOf, userReadable } from "../state/reduce.ts";
+import { userPathOf } from "../state/reduce.ts";
 import { derivedPlaneOf } from "../state/selectors.ts";
 import { Store } from "../state/store.ts";
-import type { UserReadIn, VariantsIn } from "../state/types.ts";
 import { DEFAULT_PANEL_IDS, mountCollapsibleChrome } from "../ui/collapse.ts";
 import { OfferRunner, snapshotManifest } from "../spec/snapshot.ts";
 import { APP_LAYERS, type AppLayer } from "../spec/spec.ts";
 import type { OfferIn } from "../state/types.ts";
 import { autoScaleOf, onScreenOf, runAgentMode, type Layout, type RenderBridge } from "./agentRender.ts";
-import { CombinationFeed, UserResultFeed, VariantRunner, type VariantDoor } from "./contour.ts";
+import { CombinationFeed, UserResultFeed, VariantRunner } from "./contour.ts";
 import { mountVariants } from "../panels/variants.ts";
 import { mountSets } from "../panels/sets.ts";
 import { runCapture } from "./harness/capture.ts";
@@ -75,20 +74,19 @@ viewport.setDisplacementSource(() => effects.currentDisplacement());
 // 3-D line diagrams: ribbon + profile + risers from the step the effects fetched.
 viewport.setLineDiagramSource(() => effects.currentLineDiagram());
 viewport.setStationsSource(() => effects.stationsOfStep());
+// The column feeds (renderer/contour.ts `ColumnFeed`, VR3-d) fetch through the effects, which alone call the bridge.
 // VU7b-2 (ADR 0130 D4): the User Combination shown, read through main's `user:readCase` and combined by VU4's
 // evaluator (effects.ts `userCombinationColumn`); its values stay in the feed, as a step's stay in the effects.
-const combinations = new CombinationFeed(store, (req) => userCombinationColumn(bridge, req));
+const combinations = new CombinationFeed(store, effects.combinationColumn);
 viewport.setCombinationSource(() => combinations.held);
 // VU16 (ADR 0130 D7): the user result picked, read through main's `user:readResult` (which refuses a stale entry);
 // its column stays in renderer/contour.ts `userResultHeld`, which the viewport, the caps and the manifest read.
-const userResults = new UserResultFeed(store, (req) => userResultColumn(bridge, req));
+const userResults = new UserResultFeed(store, effects.userResultColumn);
 // VU10 (ADR 0132 D9): main's study, a switch, the compare set and the difference, through main's variant doors
-// (preload.ts): a variant is named by row index and label, never a path. The difference is subtracted from the
-// window's own step (the effects'), and its column stays in renderer/contour.ts `differenceHeld`.
-const variantBridge: Partial<VariantDoor & StudyFeed> = viewerDoor;
-// Fail closed: the preload of this build has every variant door, so a missing one is a broken build, never "no study".
-if (!isVariantDoor(variantBridge)) throw new Error("apeGmshViewer: the preload has no variant doors (variants, onVariants, variantsSwitch, variantsCompare, readCompareStep, compareClose)");
-const variantRunner = new VariantRunner(store, blobs, variantBridge, () => effects.currentStep());
+// (effects.ts `variantDoor`, which fails closed on a preload without them): a variant is named by row index and
+// label, never a path. The difference is subtracted from the window's own step (the effects'), and its column
+// stays in renderer/contour.ts `differenceHeld`.
+const variantRunner = new VariantRunner(store, blobs, effects.variantDoor(), () => effects.currentStep());
 // VU9b (ADR 0130 A4): the combination authoring panel, below the sets; the phase bar's + Combination opens it.
 // Its check is the effects' (the readers' rules, then VU4's evaluator), its save main's `combinations:save`.
 let combine: ReturnType<typeof mountCombine> | null = null;
@@ -217,105 +215,6 @@ const stillLayout: Layout = {
   },
 };
 
-/** ADR 0130 (VU3b): main's door for the set's `.user.h5` (main/preload.ts `readUser`, `user:read`); the Effects bridge does not carry it. */
-interface UserBridge {
-  readUser(req: { path: string; model: string | null; results: string | null }): Promise<UserReadIn>;
-  onOpen(cb: (set: { model: string | null; results: string | null; user?: string | null }) => void): () => void;
-  onFileChanged(cb: (path: string) => void): () => void;
-}
-
-/** One `.user.h5` read: the file and the set's model and results files its staleness is judged against (A6). */
-interface UserTarget {
-  path: string;
-  model: string | null;
-  results: string | null;
-  /** main named the file in the set (`OpenSet.user`); otherwise `path` is where one would be, and may hold nothing */
-  known: boolean;
-}
-
-const userDoor: UserBridge = viewerDoor;
-/** Counts `user:read` requests: an answer that is not the latest request's is dropped. */
-let userSeq = 0;
-
-/**
- * Read the set's `.user.h5` into the store; resolves once the answer is
- * there. No file there closes it (`userEventOf`); an answer the app cannot
- * take (an unknown target, a malformed reply) is a refusal with the reason,
- * never a partial listing. The read is announced (`userOpened`, the "reading"
- * badge) only for a file the set has: main named it, or it was read before.
- * A look where no file is known says nothing until a file answers (#2737
- * delta review, item 2).
- */
-async function readUser(t: UserTarget): Promise<void> {
-  const seq = ++userSeq;
-  const announced = t.known || store.get().user?.path === t.path;
-  if (announced) store.dispatch({ type: "userOpened", path: t.path });
-  let read: UserReadIn;
-  try {
-    read = await userDoor.readUser(t);
-  } catch (err) {
-    read = { ok: false, error: `user:read failed: ${err instanceof Error ? err.message : String(err)}` };
-  }
-  if (seq !== userSeq) return;
-  const event = userEventOf(t.path, read);
-  if (!announced) {
-    if (event.type === "userClosed") return;
-    store.dispatch({ type: "userOpened", path: t.path });
-  }
-  try {
-    store.dispatch(event);
-  } catch (err) {
-    store.dispatch({ type: "userRead", path: t.path, read: { ok: false, error: `the app cannot take user:read's answer: ${err instanceof Error ? err.message : String(err)}` } });
-  }
-}
-
-/**
- * ADR 0130, view mode: each open set's `.user.h5` (main's `user` slot, else
- * `<stem>.user.h5`, which may appear later), read once the model's first read
- * has landed, so the first frame never waits on it; and again whenever the
- * user file, the model or the results change, because A6's staleness depends
- * on all three (#2729). The file appearing, being replaced or being deleted
- * arrives as `fileChanged` of its path, never as a reopen.
- */
-function mountUserFeed(): void {
-  let target: UserTarget | null = null;
-  let pending = false;
-  const go = () => {
-    if (!pending || !target || !userReadable(store.get(), target.model)) return;
-    pending = false;
-    void readUser(target);
-  };
-  panels.push(store.subscribe(go));
-  panels.push(
-    userDoor.onOpen((set) => {
-      const path = set.user ?? userPathOf(set);
-      const moved = path !== target?.path;
-      target = path === null ? null : { path, model: set.model, results: set.results, known: set.user !== null && set.user !== undefined };
-      if (target === null) {
-        userSeq++;
-        pending = false;
-        store.dispatch({ type: "userClosed" });
-        return;
-      }
-      // Another set's user file: the last one's families leave at once, and an answer still on its way for it is dropped
-      // (#2737 review, F1). Only the read itself waits for the model's first read; the same file again keeps waiting as before.
-      if (moved) {
-        userSeq++;
-        store.dispatch(target.known ? { type: "userOpened", path: target.path } : { type: "userClosed" });
-      }
-      pending = true;
-      go();
-    }),
-  );
-  panels.push(
-    userDoor.onFileChanged((path) => {
-      if (!target || ![target.path, target.model, target.results].includes(path)) return;
-      pending = true;
-      go();
-    }),
-  );
-}
-
 /** VA5: main's door for `--present` and `--snapshot` (main/preload.ts); the Effects bridge does not carry them. */
 interface OfferBridge {
   onOffers(cb: (offers: OfferIn[]) => void): () => void;
@@ -372,27 +271,9 @@ function snapshotReplyOf(runner: OfferRunner, image: [number, number]) {
   }
 }
 
-/** VU10: main's study feed (preload.ts `variants`, `onVariants`). */
-interface StudyFeed {
-  variants(): Promise<VariantsIn | null>;
-  onVariants(cb: (study: VariantsIn | null) => void): () => void;
-}
-
-/** Whether the preload has every variant door. */
-function isVariantDoor(b: Partial<VariantDoor & StudyFeed>): b is VariantDoor & StudyFeed {
-  return ["variants", "onVariants", "variantsSwitch", "variantsCompare", "readCompareStep", "compareClose"].every((k) => typeof (b as Record<string, unknown>)[k] === "function");
-}
-
-/** VU10: the study main holds now, then each change; awaited before any shot compiles (a spec's `compare` names a row of it). */
-async function followStudy(): Promise<void> {
-  if (!isVariantDoor(variantBridge)) throw new Error("apeGmshViewer: the preload has no variant doors");
-  variantBridge.onVariants((study) => store.dispatch({ type: "variantsRead", study }));
-  store.dispatch({ type: "variantsRead", study: await variantBridge.variants() });
-}
-
 async function main() {
   const cfg = await bridge.config();
-  await followStudy();
+  await effects.followStudy();
   // ADR 0128 D4: the agent modes (render, describe) run their own flow; the config's mode union predates them.
   const mode: string = cfg.mode;
   if (mode === "render" || mode === "describe") {
@@ -401,7 +282,7 @@ async function main() {
       // ADR 0130: the spec's set has a `.user.h5` when one is beside its model; it is read before the shots, so every still states it.
       const job = await renderBridge.renderJob();
       const path = job.mode === "render" ? userPathOf(job) : null;
-      if (job.mode === "render" && path !== null) await readUser({ path, model: job.model, results: job.results, known: false });
+      if (job.mode === "render" && path !== null) await effects.user.read({ path, model: job.model, results: job.results, known: false });
       // VU9a: the job's `<stem>.workspace.h5`, read (never written) before the shots, so a still shows its sets and verdicts.
       if (job.mode === "render") await effects.readWorkspace();
     }
@@ -411,7 +292,7 @@ async function main() {
   if (cfg.mode === "view") {
     effects.attach();
     // After the effects' own onOpen, so a set's model read has started before the user feed looks at it.
-    mountUserFeed();
+    effects.followUser();
     mountOfferFlow();
     // With V2f's `onOpen`, main replays the open set on subscription; loading
     // `config().file` here as well would read the model twice.
@@ -428,7 +309,7 @@ async function main() {
   else {
     // VU9b: a capture reads the set's `.user.h5` (main reads it for capture too, and never writes it), so its stills state it.
     const user = userPathOf({ model: cfg.file, results: cfg.results ?? null });
-    if (user !== null) await readUser({ path: user, model: cfg.file, results: cfg.results ?? null, known: false });
+    if (user !== null) await effects.user.read({ path: user, model: cfg.file, results: cfg.results ?? null, known: false });
     await runCapture(harness, cfg, cfg.file);
   }
 }

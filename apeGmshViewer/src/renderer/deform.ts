@@ -16,7 +16,7 @@ import type { BlobStore } from "../state/blobs.ts";
 import { collapseZeroLength, deformedPositions, GHOST_OPACITY, missingMarkers } from "../state/deform.ts";
 import { deformView } from "../state/selectors.ts";
 import type { MeshInfo, State } from "../state/types.ts";
-import { DARK, OFFICE, themeTokens, toHexNumber, type ThemeMode } from "../theme/tokens.ts";
+import { OFFICE, themeTokens, toHexNumber, type ThemeMode } from "../theme/tokens.ts";
 import { selectionBounds, type Focus, type Prims } from "./selection.ts";
 
 /** Every primitive's positions (6 floats per segment, 9 per triangle, 6 per outline edge; original order), and what they show. */
@@ -182,7 +182,6 @@ export function writePositions(
 
 /** The colour of a marker's core: the contour's no-data grey (state/contour.ts `NO_DATA_RGB`), ringed in the text colour (the legend chip repeats both). */
 export const MISSING_CORE = toHexNumber(OFFICE.muted);
-export const MISSING_RING = toHexNumber(DARK.text);
 /** Marker sizes in CSS pixels: the white ring, then the grey core over it. */
 export const MISSING_PX = [13, 8] as const;
 

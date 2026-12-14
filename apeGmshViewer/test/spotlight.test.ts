@@ -29,9 +29,9 @@ import {
   selectedElementsOf,
   SPOTLIGHT_EVENT_LEDGER,
   spotlightViewOf,
-  windowContentOf,
 } from "../src/state/selectors.ts";
 import { FIXED_NOTHING_TO_START, spotlightViewOf as spotlightViewWith } from "../src/state/spotlight.ts";
+import { customCmapId } from "../src/state/contour.ts";
 import { initialState, reduce, Store, type State } from "../src/state/store.ts";
 import type { EventType } from "../src/state/types.ts";
 import { harness, opened } from "./contour/harness.ts";
@@ -57,7 +57,7 @@ const defLoaded: State = reduce(initialState, { type: "fileLoaded", artifact: "m
 
 test("SPOTLIGHT_EVENT_LEDGER classifies every EventType with a non-empty command/description or reason", () => {
   const entries = Object.entries(SPOTLIGHT_EVENT_LEDGER) as [EventType, (typeof SPOTLIGHT_EVENT_LEDGER)[EventType]][];
-  assert.equal(entries.length, 152, "all 152 store events (ADR 0138 added selectNodes, the selection undo and redo, selectSet, setSelectThrough and setSelectLasso, the Hinges card setHinges, VU9a added the seven workspace events, VU19 the four compare-door events, M2-S4 the ten particle events, the Cracks card setCracks, the material tester form materialTestFormSet, and its overlay and CSV events materialTestRemoved, materialTestSaveRequested and materialTestSaved, and ADR 0137 D4 the memory warning memoryStatus, and ADR 0137 H1 openTool, toolStatus, toolsPaused and setPlaying, and #3133 setMaterialsFilter and showMoreMaterials) are classified in SPOTLIGHT_EVENT_LEDGER");
+  assert.equal(entries.length, 153, "all 153 store events (ADR 0138 added selectNodes, the selection undo and redo, selectSet, setSelectThrough and setSelectLasso, the Hinges card setHinges, VU9a added the seven workspace events, VU19 the four compare-door events, M2-S4 the ten particle events, the Cracks card setCracks, the material tester form materialTestFormSet, and its overlay and CSV events materialTestRemoved, materialTestSaveRequested and materialTestSaved, and ADR 0137 D4 the memory warning memoryStatus, and ADR 0137 H1 openTool, toolStatus, toolsPaused and setPlaying, and #3133 setMaterialsFilter and showMoreMaterials, and setContourLevels, the contour's levels) are classified in SPOTLIGHT_EVENT_LEDGER");
   const exposedCommands = new Set<string>();
   for (const [eventType, entry] of entries) {
     if (entry.kind === "expose") {
@@ -261,13 +261,6 @@ test("spotlightViewOf: root commands, boolean queries, batch actions, drill-down
   assert.equal(searchResultsOf(s).elementCount, 79);
 });
 
-test("windowContentOf supports the 'search' window kind", () => {
-  const s = reduce(loaded, { type: "setSearchText", text: "group:Arch" });
-  const content = windowContentOf(s, "search");
-  assert.ok(content.rows.length > 0);
-  assert.match(content.note ?? "", /79 elements/);
-});
-
 // ---- 4. DOM Integration (`mountSpotlight`, `mountWindows`, `mountInspector`) -
 
 class FakeEl {
@@ -406,6 +399,23 @@ const fakeDoc = {
   getElementById: (id: string) => (fakeBody.id === id ? fakeBody : fakeBody.all((e) => e.id === id)[0] ?? null),
 };
 const fakeWin = new FakeEl("WINDOW");
+
+// VR5-k (#3277): the Search window's own view (panels/windows/search.ts), not a test-only copy of its rows.
+test("the Search window lists the matches of its query and counts their elements", async () => {
+  const prevDoc = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = fakeDoc;
+  try {
+    const { view } = await import("../src/panels/windows/search.ts");
+    const s = reduce(loaded, { type: "setSearchText", text: "group:Arch" });
+    const root = view(s, () => {}) as unknown as FakeEl;
+    assert.ok(root.all((e) => e.has("window-row")).length > 0);
+    const count = root.all((e) => e.has("search-count"));
+    assert.equal(count.length, 1);
+    assert.match(count[0]!.textContent, / · 79 elements$/);
+  } finally {
+    (globalThis as { document?: unknown }).document = prevDoc;
+  }
+});
 
 test("DOM: mountSpotlight handles Ctrl+K, query input, Tab filter chips, Shift+Enter actions, and Enter execution", async () => {
   const prevDoc = (globalThis as { document?: unknown }).document;
@@ -746,6 +756,20 @@ test("VA6d (#2766): the contour-field palette lists a derived scalar from the pi
     assert.equal(vm.detail, "Element Gauss contour, derived from stress_xx, stress_yy, stress_xy");
     const next = vm.action.events.reduce((st, e) => reduce(st, e), s);
     assert.deepEqual([next.contour.source, next.contour.field, next.contour.component], ["element", "stress", "von_mises_stress"]);
+  } finally {
+    h.effects.dispose();
+    h.host.close();
+  }
+});
+
+test("the colormap entry names a custom map by its name, never by its id", async () => {
+  const h = await opened();
+  try {
+    const entryOf = (s: State) => spotlightViewOf(reduce(s, { type: "openSpotlight", mode: "root", query: "contour colormap" })).items.find((i) => i.id === "cmd:contour-cmap");
+    const s = h.store.get();
+    assert.equal(entryOf(s)?.title, "Set Contour Colormap… (currently jet)");
+    const custom = reduce(s, { type: "setContourCmap", cmap: customCmapId("greys", [[0, 0, 0, 0], [1, 1, 1, 1]]) });
+    assert.equal(entryOf(custom)?.title, "Set Contour Colormap… (currently greys)");
   } finally {
     h.effects.dispose();
     h.host.close();

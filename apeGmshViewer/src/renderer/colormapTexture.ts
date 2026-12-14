@@ -18,8 +18,9 @@
 //   three coordinates are equal and it shows the grey everywhere.
 
 import * as THREE from "three";
+import type { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { NO_DATA_RGB, rampT, sampleCmap } from "../state/contour.ts";
-import type { ContourCmap } from "../state/types/contour.ts";
+import type { RampId } from "../state/types/contour.ts";
 
 /** sRGB (0..1) to linear, per channel (the sRGB transfer function); renderer/contour.ts re-exports it. */
 export const toLinear = (c: number): number => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
@@ -70,7 +71,7 @@ export function noDataRamp(n: number): Float32Array {
 }
 
 /** The texture's texels (RGBA, linear, 0..1): the ramp samples, then the no-data colour. */
-export function rampTexels(cmap: ContourCmap): Float32Array {
+export function rampTexels(cmap: RampId): Float32Array {
   const data = new Float32Array(TEXTURE_WIDTH * 4);
   for (let i = 0; i < RAMP_TEXELS; i++) {
     const c = sampleCmap(cmap, i / (RAMP_TEXELS - 1));
@@ -83,25 +84,47 @@ export function rampTexels(cmap: ContourCmap): Float32Array {
 /**
  * The linear colour a fragment at texture coordinate `u` shows: what the
  * GPU's NEAREST lookup returns (texel floor(u * width), clamped to the edge).
- * The tests read the drawn colours through it.
+ * The tests read the drawn colours through it. The lookup itself runs on the
+ * GPU, set by the sampler state `colormapTexture` gives the texture; this
+ * mirrors that state only, so it refuses a texture filtered, mipmapped or
+ * wrapped any other way.
  */
+// test hook: GPU mirror of the NEAREST, clamp-to-edge sampler colormapTexture sets
 export function shownAt(texture: THREE.DataTexture, u: number): [number, number, number] {
+  if (texture.magFilter !== THREE.NearestFilter || texture.minFilter !== THREE.NearestFilter || texture.generateMipmaps || texture.wrapS !== THREE.ClampToEdgeWrapping) {
+    throw new Error(`colormapTexture: shownAt mirrors a NEAREST, clamp-to-edge lookup with no mipmaps; ${JSON.stringify(texture.name)} is sampled another way`);
+  }
   const data = texture.image.data as Float32Array;
   const w = texture.image.width;
   const i = Math.min(w - 1, Math.max(0, Math.floor(u * w)));
   return [data[4 * i]!, data[4 * i + 1]!, data[4 * i + 2]!];
 }
 
-const textures = new Map<ContourCmap, THREE.DataTexture>();
+const textures = new Map<RampId, THREE.DataTexture>();
+/**
+ * Textures kept: editing a custom colormap or its levels makes a new ramp id
+ * per change, so the oldest beyond this are disposed. three.js uploads a
+ * disposed texture again if a material still draws it.
+ */
+export const MAX_TEXTURES = 32;
 
 /**
- * The colormap's texture, one per colormap for the process (a few kB each,
+ * The ramp's texture, one per ramp id for the process (a few kB each,
  * shared by every surface that draws the contour: faces, frame fill, caps).
- * Nothing disposes it: three.js uploads it once per renderer.
  */
-export function colormapTexture(cmap: ContourCmap): THREE.DataTexture {
+export function colormapTexture(cmap: RampId): THREE.DataTexture {
   const held = textures.get(cmap);
-  if (held) return held;
+  if (held) {
+    // Most recently used last, so eviction takes the stalest.
+    textures.delete(cmap);
+    textures.set(cmap, held);
+    return held;
+  }
+  while (textures.size >= MAX_TEXTURES) {
+    const [oldest, t] = textures.entries().next().value!;
+    textures.delete(oldest);
+    t.dispose();
+  }
   const t = new THREE.DataTexture(rampTexels(cmap), TEXTURE_WIDTH, 1, THREE.RGBAFormat, THREE.FloatType);
   t.name = `colormap ${cmap}`;
   t.colorSpace = THREE.NoColorSpace; // the texels are linear already
@@ -113,6 +136,57 @@ export function colormapTexture(cmap: ContourCmap): THREE.DataTexture {
   t.needsUpdate = true;
   textures.set(cmap, t);
   return t;
+}
+
+// Plain line elements (frame extrusion off, #3195) sample the same texture.
+// LineMaterial draws a segment as an instanced quad whose colour comes from
+// `instanceColorStart`/`instanceColorEnd`, interpolated in RGB, so a beam
+// spanning two bands blended between them. `setLineRamp` gives the segment
+// its two ramp coordinates instead (`instanceRampStart`/`instanceRampEnd`, the
+// colours' layout) and patches the material's shader to interpolate that
+// scalar and look the ramp up per fragment, as the surfaces do. The patch
+// edits LineMaterial's own shader text; an anchor three no longer has throws.
+
+const patched = (src: string, anchor: string, add: string): string => {
+  if (src.split(anchor).length !== 2) throw new Error(`colormapTexture: LineMaterial's shader has no single "${anchor}"; the contour lines cannot sample the ramp`);
+  return src.replace(anchor, `${anchor}\n${add}`);
+};
+
+/**
+ * Colour a contour's plain lines from the ramp `cmap` per fragment: `u` is
+ * (start, end) per drawn segment, in place on a second call (a scrub, a new
+ * map or levels: the texture is the ramp id's own, never the last one's).
+ */
+export function setLineRamp(lines: LineSegments2, u: Float32Array, cmap: RampId): void {
+  const m = lines.material;
+  if (m.vertexColors) throw new Error("colormapTexture: a contour line also has vertex colours");
+  if (!m.uniforms.rampMap) {
+    m.vertexShader = patched(
+      patched(m.vertexShader, "attribute vec3 instanceColorEnd;", "attribute float instanceRampStart;\nattribute float instanceRampEnd;\nvarying float vRampU;"),
+      "void main() {",
+      "vRampU = ( position.y < 0.5 ) ? instanceRampStart : instanceRampEnd;",
+    );
+    m.fragmentShader = patched(
+      patched(m.fragmentShader, "uniform vec3 diffuse;", "uniform sampler2D rampMap;\nvarying float vRampU;"),
+      "#include <color_fragment>",
+      "diffuseColor.rgb *= texture2D( rampMap, vec2( vRampU, 0.5 ) ).rgb;",
+    );
+    m.uniforms.rampMap = { value: null };
+    m.needsUpdate = true;
+  }
+  m.uniforms.rampMap.value = colormapTexture(cmap);
+  const g = lines.geometry;
+  const segments = g.getAttribute("instanceStart").count;
+  if (u.length !== 2 * segments) throw new Error(`colormapTexture: ${u.length} line ramp coordinates for ${segments} segments`);
+  const held = g.getAttribute("instanceRampStart") as THREE.InterleavedBufferAttribute | undefined;
+  if (held) {
+    (held.data.array as Float32Array).set(u);
+    held.data.needsUpdate = true;
+    return;
+  }
+  const b = new THREE.InstancedInterleavedBuffer(Float32Array.from(u), 2, 1); // a copy: a scrub writes into it
+  g.setAttribute("instanceRampStart", new THREE.InterleavedBufferAttribute(b, 1, 0));
+  g.setAttribute("instanceRampEnd", new THREE.InterleavedBufferAttribute(b, 1, 1));
 }
 
 /** A `uv` attribute from per-vertex ramp coordinates (v at the texture's one row). */

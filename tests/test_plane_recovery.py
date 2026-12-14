@@ -1,7 +1,11 @@
 """Per-element out-of-plane recovery: model-record parsing + σ_zz/ε_zz fill."""
 from __future__ import annotations
 
+import copy
+import dataclasses
+import gc
 import warnings
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,8 +15,13 @@ import pytest
 from apeGmsh.results import _plane_recovery as pr
 
 
+class _Stub(SimpleNamespace):
+    """A model stub that, like every apeGmsh broker, can be weakly referenced
+    (a bare ``SimpleNamespace`` cannot: see the uncached test below)."""
+
+
 def _model(elements, materials):
-    return SimpleNamespace(
+    return _Stub(
         elements=lambda: elements,
         materials=lambda family=None: materials,
     )
@@ -28,13 +37,13 @@ def _mat(token, tag, params):
 
 @pytest.fixture(autouse=True)
 def _clear_cache():
+    # Identity-keyed finalizers are left alone: each tracks a live model,
+    # and purges only its own key when that model is collected.
     pr._CACHE.clear()
     pr._WARNED.clear()
-    pr._PINNED.clear()
     yield
     pr._CACHE.clear()
     pr._WARNED.clear()
-    pr._PINNED.clear()
 
 
 # ---------------------------------------------------------------------
@@ -359,7 +368,7 @@ _HASH_PAIRS = pytest.mark.parametrize(
 
 
 def _model_on(mhash, elements, materials, *, sid=_SID):
-    return SimpleNamespace(
+    return _Stub(
         snapshot_id=sid,
         lineage=SimpleNamespace(model_hash=mhash),
         elements=lambda: elements,
@@ -435,25 +444,66 @@ def test_brokers_over_one_archive_share_one_entry():
     assert len(pr._CACHE) == 1
 
 
-@pytest.fixture
-def _pins():
-    pr._PINNED.clear()
-    yield
-    pr._PINNED.clear()
+# ---------------------------------------------------------------------
+# #2931: an identity key lives exactly as long as its model
+# ---------------------------------------------------------------------
+# A model with no usable model_hash is keyed by id(model). One
+# weakref.finalize per model purges its entries when it is collected; the
+# 8-model LRU it replaced rebuilt every map once 9+ such models were read
+# in turn, and kept up to 8 closed models resident.
+
+_UNKNOWN = [_elem("SomeFutureTri9", (1,), 1)]
 
 
-def test_identity_key_pins_the_model(_pins):
-    """An id() key is only safe while the object lives: the cache holds it."""
-    model = _model_on(None, [_elem("quad", (0.5, "PlaneStrain", 1), 1)], [])
-    pr.plane_recovery_map(model)
+def _counted(model):
+    """``model`` with its map builds counted: ``materials()`` is read only
+    when the plane map is (re)built, never on the warning path."""
+    builds = []
+    model.materials = lambda family=None: builds.append(1) or ()
+    return model, builds
+
+
+def _read(model):
+    pr.inject_out_of_plane(_stress_cols([10.0], [0.0]), np.array([1]),
+                           prefix="stress", model=model)
+
+
+def test_many_identity_models_build_each_map_once():
+    """F1: twelve live id-keyed models read in turn, four times over. Each
+    map is built once and each due warning fires once (the LRU of 8 built
+    48 maps and fired 48 warnings here)."""
+    models = [_counted(_model_on(None, _UNKNOWN, [])) for _ in range(12)]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        for _ in range(4):
+            for model, _builds in models:
+                _read(model)
+    assert [len(builds) for _model, builds in models] == [1] * 12
+    assert len(_oop_warnings(caught)) == 12
+
+
+def test_collected_model_leaves_nothing_behind():
+    """F2: once a model is deleted and collected, its map and its warning
+    dedupe are gone, and nothing in the module kept it alive."""
+    model = _model_on(None, _UNKNOWN, [])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", pr.OutOfPlaneRecoveryWarning)
+        _read(model)
     key = pr._cache_key(model)
-    assert key == ("id", id(model))
-    assert pr._PINNED[key] is model and key in pr._CACHE
+    assert key == ("id", id(model)) and key in pr._CACHE
+    assert [w for w in pr._WARNED if w[0] == key]
+    ref = weakref.ref(model)
+    del model
+    gc.collect()
+    assert ref() is None
+    assert key not in pr._CACHE
+    assert not [w for w in pr._WARNED if w[0] == key]
+    assert key not in pr._FINALIZERS
 
 
-def test_recycled_id_never_returns_a_stale_map(_pins):
-    """An entry under this id that this object did not pin belonged to a
-    dead model whose id CPython recycled; it must not be served."""
+def test_recycled_id_never_returns_a_stale_map():
+    """An entry under this id with no live finalizer belonged to a dead
+    model whose id CPython recycled; it must not be served."""
     model = _model_on(None, [_elem("quad", (0.5, "PlaneStress", 1), 1)],
                       [_mat("ElasticIsotropic", 1, (1.0, 0.3, 0.0))])
     stale = ("id", id(model))
@@ -463,21 +513,90 @@ def test_recycled_id_never_returns_a_stale_map(_pins):
     assert not [w for w in pr._WARNED if w[0] == stale]
 
 
-def test_evicted_pin_takes_its_entries(_pins):
-    models = [_model_on(None, [_elem("SomeFutureTri9", (1,), 1)], [])
-              for _ in range(pr._PIN_LIMIT + 1)]
+def test_same_model_read_many_times_has_one_finalizer():
+    model = _model_on(None, _UNKNOWN, [])
+    assert weakref.getweakrefcount(model) == 0
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", pr.OutOfPlaneRecoveryWarning)
-        for model in models:
-            pr.inject_out_of_plane(_stress_cols([10.0], [0.0]), np.array([1]),
-                                   prefix="stress", model=model)
-    first = ("id", id(models[0]))
-    assert len(pr._PINNED) == pr._PIN_LIMIT and first not in pr._PINNED
-    assert first not in pr._CACHE
-    assert not [w for w in pr._WARNED if w[0] == first]
+        for _ in range(3):
+            _read(model)
+            pr.plane_recovery_map(model)
+    assert weakref.getweakrefcount(model) == 1
 
 
-_FIXTURES = Path(__file__).resolve().parents[1] / "apeGmshViewer" / "fixtures"
+def test_model_hash_key_registers_no_finalizer():
+    """The content-hash path is unchanged: no identity, no finalizer."""
+    model = _model_on("hash-a", _UNKNOWN, [])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", pr.OutOfPlaneRecoveryWarning)
+        _read(model)
+    assert pr._cache_key(model) == ("model_hash", _SID, "hash-a")
+    assert weakref.getweakrefcount(model) == 0
+
+
+def test_unweakrefable_model_is_rebuilt_and_never_filed():
+    """A model that cannot be weakly referenced is never keyed by a bare
+    id(): its map is rebuilt and its warning fires on every read."""
+    model, builds = _counted(SimpleNamespace(
+        snapshot_id=_SID, lineage=None, elements=lambda: _UNKNOWN))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        for _ in range(3):
+            _read(model)
+    assert len(builds) == 3 and len(_oop_warnings(caught)) == 3
+    assert pr._cache_key(model) is pr._UNCACHED
+    assert not pr._CACHE and not pr._WARNED
+    assert ("id", id(model)) not in pr._FINALIZERS
+
+
+class _CyclicOwner:
+    """Holds a model in a reference cycle, like a Results <-> composite
+    pair: only the cycle collector frees it, so its model's finalizer runs
+    at whatever allocation starts a collection."""
+
+    def __init__(self, model):
+        self.model, self.me = model, self
+
+
+def test_purge_survives_a_finalizer_firing_mid_snapshot():
+    """#2931 review F1: a collection that starts inside ``_purge``'s scan of
+    ``_WARNED`` runs other models' finalizers, which shrink ``_WARNED``.
+    The scan must not raise ``Set changed size during iteration``.
+
+    The collection is forced: the gen-0 threshold is set ``offset``
+    allocations ahead, swept so it lands inside the scan. The bare
+    ``tuple(_WARNED)`` snapshot fails here on CPython 3.10.11 and 3.11.15
+    (CI's interpreter) at offset 3. From 3.12, collections run only at
+    eval-breaker points, never inside a C-level iteration, so there this
+    test can only pass.
+    """
+    old_threshold = gc.get_threshold()
+    was_enabled = gc.isenabled()
+    try:
+        for offset in range(40):
+            gc.collect()
+            pr._WARNED.clear()
+            gc.disable()
+            for _ in range(6):
+                model = _Stub()
+                pr._WARNED.add((pr._cache_key(model), "stress", 1, 0, ()))
+                _CyclicOwner(model)
+            del model
+            gc.set_threshold(gc.get_count()[0] + offset, 1000, 1000)
+            gc.enable()
+            pr._purge(("id", -1))  # no model has id -1: a pure scan
+            gc.set_threshold(*old_threshold)
+            gc.collect()
+            assert not pr._WARNED, offset  # every finalizer purged its own
+    finally:
+        gc.set_threshold(*old_threshold)
+        if was_enabled:
+            gc.enable()
+        else:
+            gc.disable()
+
+
+_FIXTURES =Path(__file__).resolve().parents[1] / "apeGmshViewer" / "fixtures"
 
 
 def _von_mises_max(stem):
@@ -506,3 +625,23 @@ def test_viewer_fixture_pair_is_order_independent():
     assert alone[0] == pytest.approx(144.599, abs=1e-3)
     assert alone[1] == 1
     assert after == alone
+
+
+def test_brokers_are_weakly_referenceable_and_unchanged():
+    """Every broker that reaches the cache key can carry a finalizer:
+    OpenSeesModel (from_h5 and the compose path share the class) through
+    its hand-added ``__weakref__`` slot, FEMData natively. The slot changes
+    nothing else: still slotted, frozen, and compared field by field."""
+    from apeGmsh.opensees import OpenSeesModel
+
+    model = OpenSeesModel.from_h5(str(_FIXTURES / "extrap_plane.h5"))
+    assert weakref.ref(model)() is model
+    assert weakref.ref(model.fem)() is model.fem
+    assert not hasattr(model, "__dict__")
+    assert OpenSeesModel.__slots__ == tuple(
+        f.name for f in dataclasses.fields(OpenSeesModel))
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        model._ndm = 3
+    dup = copy.copy(model)
+    assert dup is not model and dup == model
+    assert OpenSeesModel.__hash__ is not object.__hash__

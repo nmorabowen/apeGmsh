@@ -9,7 +9,7 @@ import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
 import { mountLegend, SURFACE_OPACITY_PRESETS } from "../src/panels/legend.ts";
 import { edgesShown, type FullPositions } from "../src/renderer/deform.ts";
-import { elementOutlines, fitDistance, HALO_COLOUR, HALO_LAYER, HALO_PX, highlightObjects, hitElement, maskBytes, nearestNodeOf, nodeVertexPositions, pulseAt, PULSE_MS, PULSE_SCALE, SELECTION_COLOUR, selectedPrims, selectionBounds } from "../src/renderer/selection.ts";
+import { elementOutlines, fitDistance, HALO_COLOUR, HALO_LAYER, HALO_PX, highlightObjects, hitElement, maskSize, nearestNodeOf, nodeVertexPositions, pulseAt, PULSE_MS, PULSE_SCALE, SelectionHalo, SELECTION_COLOUR, selectedPrims, selectionBounds } from "../src/renderer/selection.ts";
 import { Viewport } from "../src/renderer/viewport.ts";
 import { initialState, reduce, Store } from "../src/state/store.ts";
 import type { Event, MeshInfo, Pick, State } from "../src/state/types.ts";
@@ -81,9 +81,49 @@ test("ADR 0138 D2: a click picks the hit primitive's vertex nearest the hit, whe
   assert.deepEqual([...nodeVertexPositions([3, 8, 99], vertexNodes, { lineMap: Int32Array.from([0]), triMap: Int32Array.from([0]) }, pos)], [2, 0, 0, 0, 101, 0], "first drawn vertex of each; node 99 is not drawn");
 });
 
-test("the mask target is one RGBA8 texel per device pixel", () => {
-  assert.equal(maskBytes(1584, 961, 1), 1584 * 961 * 4);
-  assert.equal(maskBytes(1584, 961, 2), 4 * 1584 * 961 * 4);
+test("the mask target is one texel per device pixel, and never under 1 x 1", () => {
+  assert.deepEqual(maskSize(1584, 961, 1), { w: 1584, h: 961 });
+  assert.deepEqual(maskSize(1584, 961, 2), { w: 3168, h: 1922 });
+  assert.deepEqual(maskSize(1001, 601, 1.25), { w: 1251, h: 751 }, "a fractional ratio rounds to whole texels");
+  // A hidden or unsized canvas: the GPU refuses a 0-texel target.
+  assert.deepEqual(maskSize(0, 0, 2), { w: 1, h: 1 });
+  assert.deepEqual(maskSize(300, 0, 1), { w: 300, h: 1 });
+});
+
+/** A `SelectionHalo` on a renderer that records: `at` resizes, renders through the real `render`, and reads the mask target and the ring pass's texel step. */
+function haloProbe(): { halo: SelectionHalo; at: (width: number, height: number, pixelRatio: number) => { size: [number, number]; texel: [number, number] } } {
+  const targets: THREE.WebGLRenderTarget[] = [];
+  const drawn: THREE.Scene[] = [];
+  const renderer = {
+    autoClear: true,
+    setRenderTarget: (t: THREE.WebGLRenderTarget | null) => void (t && targets.push(t)),
+    setClearColor: () => {},
+    clear: () => {},
+    render: (scene: THREE.Scene) => void drawn.push(scene),
+  };
+  const halo = new SelectionHalo(renderer as unknown as THREE.WebGLRenderer);
+  const at = (width: number, height: number, pixelRatio: number) => {
+    halo.resize(width, height, pixelRatio);
+    halo.render(new THREE.Scene(), new THREE.PerspectiveCamera());
+    const mask = targets.at(-1)!;
+    const quad = drawn.at(-1)!.children[0] as THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
+    const texel = quad.material.uniforms["texel"]!.value as THREE.Vector2;
+    assert.equal(quad.material.uniforms["tMask"]!.value, mask.texture, "the ring pass reads the mask just rendered");
+    return { size: [mask.width, mask.height] as [number, number], texel: [texel.x, texel.y] as [number, number] };
+  };
+  return { halo, at };
+}
+
+test("SelectionHalo sizes its mask by maskSize: the canvas in device pixels, on the first render and after a resize", () => {
+  const { halo, at } = haloProbe();
+  assert.equal(halo.allocated, false, "no mask before the first render");
+  assert.deepEqual(at(1584, 961, 2), { size: [3168, 1922], texel: [1 / 3168, 1 / 1922] }, "CSS pixels times the device pixel ratio");
+  assert.equal(halo.radiusPx, HALO_PX * 2);
+  // The same halo on a 1x screen, then unsized: the target follows, and never reaches 0 texels.
+  assert.deepEqual(at(800, 600, 1), { size: [800, 600], texel: [1 / 800, 1 / 600] });
+  assert.deepEqual(at(0, 0, 2), { size: [1, 1], texel: [1, 1] });
+  halo.dispose();
+  assert.equal(halo.allocated, false);
 });
 
 const close = (a: number, b: number, tol: number, what: string) => assert.ok(Math.abs(a - b) <= tol, `${what}: ${a} vs ${b}`);

@@ -485,8 +485,20 @@ def _materials_in_emit_order(
 SectionRecord = SectionSimpleRecord | SectionComplexRecord
 
 
+class _WeakReferenceable:
+    """Gives :class:`OpenSeesModel` a ``__weakref__`` slot (#2931).
+
+    ``@dataclass(slots=True)`` leaves it out, and ``weakref_slot=True``
+    needs Python 3.11. A base class keeps the broker slotted (no
+    ``__dict__``) while consumers such as the results-side plane-recovery
+    cache tie an entry's lifetime to the model with ``weakref.finalize``.
+    """
+
+    __slots__ = ("__weakref__",)
+
+
 @dataclass(frozen=True, slots=True)
-class OpenSeesModel:
+class OpenSeesModel(_WeakReferenceable):
     """Read-side broker for one ``model.h5`` archive.
 
     Construct via :meth:`from_h5` (loads an archived file) or

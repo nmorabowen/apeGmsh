@@ -8,6 +8,7 @@ import * as THREE from "three";
 import type { DisplacementData } from "../effects.ts";
 import type { LadrunoLineStationStep } from "../reader/ladruno.ts";
 import type { BlobStore } from "../state/blobs.ts";
+import { collapseZeroLength } from "../state/deform.ts";
 import {
   buildLineDiagram3D,
   colorForValue,
@@ -347,6 +348,7 @@ export class LineDiagramLayer {
             for (let i = 0; i < basePos.length; i++) {
               drawnLinePositions[i] = basePos[i]! + scale * rawLine[i]!;
             }
+            collapseZeroLength(basePos, drawnLinePositions);
             deformApplied = true;
           }
         } else if (deform.line instanceof Float32Array) {
@@ -375,6 +377,7 @@ export class LineDiagramLayer {
             for (let i = 0; i < basePos.length; i++) {
               drawnLinePositions[i] = basePos[i]! + scale * rawLine[i]!;
             }
+            collapseZeroLength(basePos, drawnLinePositions);
             deformApplied = true;
           }
         }

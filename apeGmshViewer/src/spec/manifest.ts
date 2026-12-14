@@ -40,12 +40,12 @@
 import { userResultOnHand, type CombinationColumnOf, type DifferenceColumnOf, type StepValues } from "../renderer/contour.ts";
 import { elementMaskOf, visibleMaps } from "../renderer/visible.ts";
 import type { BlobStore } from "../state/blobs.ts";
-import { columnOf, gaussCellValues, isNodeTopology, meshFemIds, vertexValues } from "../state/contour.ts";
+import { columnOf, gaussCellValues, isNodeTopology, meshFemIds, specCmapOf, vertexValues } from "../state/contour.ts";
 import { autoDeformScale } from "../state/deform.ts";
 import { applyPlan, cellLookup, planFor } from "../state/extrapolation.ts";
 import type { PlaneStatement } from "../state/tensor.ts";
 import { activeCount, contourView, deformView, derivedPlaneOf, type ContourView } from "../state/selectors.ts";
-import type { ArtifactInfo, CameraPose, ContourScan, MeshInfo, State } from "../state/types.ts";
+import type { ArtifactInfo, BuiltinCmap, CameraPose, ContourScan, MeshInfo, State } from "../state/types.ts";
 import { bannerLines, describeSet } from "./describe.ts";
 import type { SpecShot, ViewSpec } from "./spec.ts";
 
@@ -55,7 +55,7 @@ export const MANIFEST_FILE = "manifest.json";
 type Vec3 = [number, number, number];
 
 /** One end of a field's range: the value, and what holds it. */
-export interface ManifestPoint {
+interface ManifestPoint {
   value: number;
   /** the node holding the value; null when an element does (a flat element field) */
   node: number | null;
@@ -71,7 +71,7 @@ export interface ManifestExtrema {
 }
 
 /** A contour as the entry states it; `drawn: false` is the sentence the legend gives instead. */
-export type ManifestContour =
+type ManifestContour =
   | { drawn: false; reason: string }
   | {
       drawn: true;
@@ -109,7 +109,8 @@ export type ManifestContour =
        * `reason` is the verdict that refused them
        */
       topology_fallback?: { asked: string; drawn: string; groups: string[]; reason: string };
-      cmap: string;
+      /** the spec's colormap, as `view.json` names it (state/contour.ts `specCmapOf`): levels and a custom map are a snapshot's `outside` */
+      cmap: BuiltinCmap;
       range: {
         min: number | null;
         max: number | null;
@@ -125,7 +126,7 @@ export type ManifestContour =
       no_data: { kind: "nodes" | "cells"; count: number; of: number; limit: string | null };
     };
 
-export type ManifestDeform =
+type ManifestDeform =
   | { state: "unavailable" | "refused"; reason: string }
   | {
       state: "loading" | "ready" | "partial";
@@ -138,19 +139,19 @@ export type ManifestDeform =
       limit: string | null;
     };
 
-export interface ManifestFile {
+interface ManifestFile {
   path: string;
   status: ArtifactInfo["status"];
   size: number;
 }
 
-export interface ManifestFiles {
+interface ManifestFiles {
   model: (ManifestFile & { model_hash: string | null; fem_hash: string | null }) | null;
   geometry: ManifestFile | null;
   results: (ManifestFile & { model_hash: string | null; fem_hash: string | null; results_hash: string | null }) | null;
 }
 
-export interface ManifestCamera extends CameraPose {
+interface ManifestCamera extends CameraPose {
   /** the vertical field of view, in degrees; null for an orthographic projection */
   fov: number | null;
 }
@@ -463,7 +464,7 @@ function columnContour(s: State, v: Extract<ContourView, { state: "combination" 
     source: "combination",
     ...(v.state === "combination" ? { combination: { name: v.name, signed: v.signed } } : {}),
     topology: "nodal",
-    cmap: v.cmap,
+    cmap: specCmapOf(v.cmap),
     // One state: the range is the user's (fixed) or the combination's own, never a step's or a history's.
     range: { min: v.clim.min, max: v.clim.max, mode: v.clim.mode === "fixed" ? "fixed" : "state", label: v.clim.label, history_scan: { status: "none", done: 0, total: 0 } },
     extrema: {
@@ -510,7 +511,7 @@ function drawnContour(s: State, v: DrawnContour, blobs: BlobStore, step: StepVal
     topology: v.state === "ready" ? "nodal" : v.topology,
     // VF (#2940): the groups of a gauss_node pick drawn cell_averaged, and why.
     ...(v.state === "element" && v.fallback ? { topology_fallback: { asked: v.fallback.asked, drawn: v.fallback.drawn, groups: [...v.fallback.groups], reason: v.fallback.reason } } : {}),
-    cmap: v.cmap,
+    cmap: specCmapOf(v.cmap),
     range: {
       min: v.clim.min,
       max: v.clim.max,

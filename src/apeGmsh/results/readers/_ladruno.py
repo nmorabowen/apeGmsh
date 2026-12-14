@@ -636,6 +636,22 @@ def _strain_bucket_ids(
     return out
 
 
+class LadrunoLineStationSourcesMixed(UserWarning):
+    """One element reads different station sets for different components
+    (#2932, the ``.ladruno`` twin of the MPCO reader's
+    ``MPCOLineStationSourcesMixed``, #2070).
+
+    A beam whose sections answer no shear (``add_section`` over an
+    ``Elastic`` section without ``-alpha``, beside ``add("localForce")``)
+    records a section-level bucket of ``P, Mz`` only. Its ``shear_y``
+    falls to the next-ranked source, the ``localForce`` end stations,
+    while its axial force and moment read at every section. Each value is
+    right, so the read answers; the warning names, by element class, the
+    elements, the station count they read the component at, and the
+    components the section bucket does carry with its station count.
+    """
+
+
 class LadrunoReader:
     """Reads one ``.ladruno`` file into the ``ResultsReader`` protocol."""
 
@@ -1572,13 +1588,23 @@ class LadrunoReader:
         optional ``STEP[T]`` and ``TIME[T]`` (the fork writes 4-wide
         quaternions), fork schema §7.0, not §5's ``DATA/STEP_<k>``; the
         viewer's ``reader/ladrunoLocalAxes.ts`` reads it.
+
+        An explicit list translates like every element read (#2933): an
+        id that names two elements of the model archive is refused, and
+        only the requested elements' frames are relabelled, so two frames
+        never fold into one id.
         """
         from .._slabs import LocalAxes
 
-        _, index_to_fem = self._element_read_translation(None)
+        if element_ids is not None:
+            # A copy: the returned ids must not alias the caller's array.
+            element_ids = np.asarray(element_ids, dtype=np.int64).flatten()
+        bucket, index_to_fem = self._element_read_translation(element_ids)
         raw = self._raw_local_axes(stage_id)
         if raw:
             raw_ids = np.fromiter(raw.keys(), dtype=np.int64, count=len(raw))
+            if bucket is not None:
+                raw_ids = raw_ids[np.isin(raw_ids, bucket)]
             fem_ids = index_to_fem(raw_ids)
             id_to_quat = {
                 int(fid): raw[int(oid)]
@@ -1589,7 +1615,7 @@ class LadrunoReader:
         if element_ids is None:
             out_ids = np.array(sorted(id_to_quat), dtype=np.int64)
         else:
-            out_ids = np.asarray(element_ids, dtype=np.int64).flatten()
+            out_ids = element_ids
         quats = np.tile(
             np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64),
             (out_ids.size, 1),
@@ -1849,6 +1875,10 @@ class LadrunoReader:
         if result is None:
             return _empty_line_station_slab(component, time, t_idx)
         values, element_index, station_coord = result
+        if np.size(t_idx):
+            self._warn_mixed_station_sources(
+                on_e, component, element_index, index_to_fem,
+            )
         fem_index = index_to_fem(element_index)
         return LineStationSlab(
             component=component, values=values,
@@ -1857,6 +1887,99 @@ class LadrunoReader:
             local_axes_quaternion=self._line_station_quaternions(
                 stage_id, element_index,
             ),
+        )
+
+    def _warn_mixed_station_sources(
+        self, on_e: "h5py.Group", component: str, element_index: ndarray,
+        index_to_fem: Any,
+    ) -> None:
+        """One :class:`LadrunoLineStationSourcesMixed` for a line-stations
+        read whose elements took ``component`` from a lower-ranked source
+        while their section-level bucket records the component's siblings.
+
+        A section-level bucket (``LEVELS==2``) that records components of
+        ``component``'s family (section forces, or section deformations)
+        but not ``component`` itself leaves its elements to
+        ``localForce``/``basicForce``. Those in ``element_index`` (the
+        file's tags the read returns) are grouped by ``(class, components,
+        section station count)``; an element some other section bucket
+        serves ``component`` for read at its sections and is not mixed.
+        An unparseable bucket is passed over: the slab read already named
+        it.
+        """
+        force = set(_eio._SECTION_FORCE_TO_CANONICAL.values())
+        deform = set(_eio._SECTION_DEFORM_TO_CANONICAL.values())
+        family = (force if component in force
+                  else deform if component in deform else None)
+        if family is None or element_index.size == 0:
+            return
+        tags, counts = np.unique(element_index, return_counts=True)
+        served: list[ndarray] = []
+        # (class, components, section station count), the bucket's ids
+        without: list[tuple[tuple[str, tuple[str, ...], int], ndarray]] = []
+        for token in on_e:
+            for key in on_e[token]:
+                bucket = on_e[token][key]
+                try:
+                    blocks = _eio.parse_blocks(bucket)
+                except (KeyError, ValueError):
+                    continue
+                comps: list[str] = []
+                gauss: set[int] = set()
+                for b in blocks:
+                    if b.level != 2:
+                        continue
+                    for name in b.comp_names:
+                        canon = _eio.section_canonical(name)
+                        if canon in family:
+                            gauss.add(b.gauss_id)
+                            if canon not in comps:
+                                comps.append(canon)
+                if not comps or "ID" not in bucket:
+                    continue
+                ids = np.asarray(bucket["ID"][...], dtype=np.int64).ravel()
+                if component in comps:
+                    served.append(ids)
+                    continue
+                without.append(((_eio._class_name(key) or "<unparsed>",
+                                 tuple(comps), len(gauss)), ids))
+        if not without:
+            return
+        # Vectorised over the read's tags: a per-id Python walk of every
+        # bucket would cost each read the whole file's element count.
+        pending = (~np.isin(tags, np.concatenate(served)) if served
+                   else np.ones(tags.size, dtype=bool))
+        mixed: dict[tuple[str, tuple[str, ...], int],
+                    tuple[set[int], list[ndarray]]] = {}
+        # The last bucket that lists a tag names its entry.
+        for entry, ids in reversed(without):
+            hit = pending & np.isin(tags, ids)
+            if not hit.any():
+                continue
+            pending &= ~hit
+            n_set, group = mixed.setdefault(entry, (set(), []))
+            n_set.update(counts[hit].tolist())
+            group.append(tags[hit])
+        if not mixed:
+            return
+        parts = []
+        for (cls, comps_t, n_sec), (n_set, group) in sorted(mixed.items()):
+            eids = np.sort(np.asarray(
+                index_to_fem(np.concatenate(group)), dtype=np.int64))
+            n_read = " or ".join(str(n) for n in sorted(n_set))
+            parts.append(
+                f"{cls} element(s) {eids[:10].tolist()}"
+                f"{' ...' if eids.size > 10 else ''} read {component!r} at "
+                f"{n_read} station(s) from localForce/basicForce, but "
+                f"{list(comps_t)} at {n_sec} section station(s), whose "
+                f"section bucket records no {component!r}")
+        warnings.warn(
+            f".ladruno line-stations read of {component!r} in "
+            f"{self._path.name} mixes station sets: " + "; ".join(parts)
+            + f". Each value is right, but the element's components do not "
+            f"share stations. A section that answers {component!r} reads "
+            f"every component at the sections.",
+            LadrunoLineStationSourcesMixed, stacklevel=3,
         )
 
     def _line_station_quaternions(

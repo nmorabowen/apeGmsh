@@ -5,8 +5,8 @@
 // - `reconstructBeamElementDiagram` & `findZeroShearRoots` (exact breakpoints,
 //   parabolic/cubic moments, ruled Vz/My sign convention)
 // - `checkBeamSpanClosure` (node-j equilibrium closure & fallback)
-// - `resolveStageSpanLoads`, `reconstructSpanDiagramsForStep`, and
-//   `reconstructSpanDiagramsFromState` against committed OpenSees oracle
+// - `resolveStageSpanLoads` and `reconstructSpanDiagramsForStep` (the call
+//   `buildLineDiagram3D` makes) against committed OpenSees oracle
 //   fixtures (`line_oracle_ss_udl`, `line_oracle_cantilever3d`,
 //   `line_oracle_column3d`, `line_oracle_fbc_legendre`, `line_oracle_basic_only`).
 
@@ -28,11 +28,9 @@ import {
   integrateSegmentLoadDouble,
   integrateSegmentLoadSingle,
   isBeamForceComponent,
-  parseEleLoadBeamUniform,
   parseEleLoadRow,
   reconstructBeamElementDiagram,
   reconstructSpanDiagramsForStep,
-  reconstructSpanDiagramsFromState,
   resolveElementGeomTransfType,
   resolveStageSpanLoads,
   scaleBeamSpanLoad,
@@ -61,6 +59,13 @@ function interpAtXi(xi: Float64Array, values: Float64Array, targetXi: number): n
 }
 
 // -- 1. Parsing `-beamUniform` & unsupported `eleLoad` rows -------------------
+
+/** Python's `parse_ele_load_beam_uniform` over `parseEleLoadRow`: `-beamUniform` rows only, `RangeError` otherwise. */
+function parseEleLoadBeamUniform(tokens: readonly (string | number)[], ndm: 2 | 3) {
+  const res = parseEleLoadRow(tokens, ndm);
+  if (res.kind !== "beamUniform") throw new RangeError(res.reason);
+  return { eleTags: res.eleTags, load: res.load, layout: res.layout };
+}
 
 test("parseEleLoadBeamUniform and parseEleLoadRow parse all 2-D and 3-D -beamUniform variants and reject unsupported loads", () => {
   assert.deepEqual(BEAM_FORCE_COMPONENTS, ["N", "Vy", "Vz", "T", "My", "Mz"]);
@@ -383,28 +388,21 @@ test("OpenSees oracle line_oracle_ss_udl: reconstructs exact parabolic Mz(x) and
         assert.ok(close(lds[0]!.wyb, wRev, 1e-12));
       }
 
-      // Reconstruct Mz across all 4 elements via reconstructSpanDiagramsFromState
-      const mzMap = reconstructSpanDiagramsFromState(
-        {
-          decls: loaded.decls,
-          definitions: loaded.definitions,
-          sequence: loaded.sequence,
-          ndm,
-          results: {
-            path: ladrunoPath,
-            stages: r.index.stages,
-          },
-          phase: {
-            axis: [{ kind: "results", stage: 0, step: stepIdx }],
-            at: { kind: "results", stage: 0, step: stepIdx },
-          },
-        },
+      // Reconstruct Mz across all 4 elements, by the call state/lineDiagram3D.ts `buildLineDiagram3D` makes:
+      // the file's join, the results stage and its index, and the step's time.
+      const mzMap = reconstructSpanDiagramsForStep({
+        component: "Mz",
         stepByComponent,
         elementLengths,
-        { state: "paired", by: "model_hash" },
-        "Mz",
-        { provenance: r.index.provenance },
-      );
+        join,
+        decls: loaded.decls,
+        definitions: loaded.definitions,
+        sequence: loaded.sequence,
+        ndm,
+        resultsStage: stage,
+        stageIndex: 0,
+        time,
+      });
 
       for (const elId of [3, 4, 5, 6]) {
         const rec = mzMap.get(elId);

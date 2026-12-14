@@ -26,6 +26,7 @@ import { openLadruno, type LadrunoFile } from "../../src/reader/ladruno.ts";
 import { isLayerRun } from "../../src/reader/ladrunoLayers.ts";
 import { openLadrunoSet, type LadrunoPartSet } from "../../src/reader/ladrunoParts.ts";
 import type { LayerGroupInfo, ResultsH5 } from "../../src/reader/results.ts";
+import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
 const H5 = h5wasm as unknown as ResultsH5;
@@ -49,7 +50,7 @@ function withFile<T>(path: string, body: (r: LadrunoFile) => T): T {
 }
 
 function edited(from: string, edit: (f: h5wasm.File) => void): string {
-  const p = join(mkdtempSync(join(tmpdir(), "agv-ladruno-layers-")), "edited.ladruno");
+  const p = join(tempDir("agv-ladruno-layers-"), "edited.ladruno");
   copyFileSync(from, p);
   const f = new h5wasm.File(p, "a");
   try {

@@ -246,6 +246,12 @@
       "skill": "references/fem-broker.md",
       "symbol": "FEMData.elements.type_table"
     },
+    "FEMData.from_arrays": {
+      "doc": "Build a FEMData from plain arrays, with no gmsh (ADR 0139 D1).",
+      "signature": "from_arrays(nodes, elements, *, node_ids=None, groups=None, node_groups=None, materials=None, units=None, model_name: 'str' = '') -> \"'FEMData'\"",
+      "skill": "references/fem-broker.md",
+      "symbol": "FEMData.from_arrays"
+    },
     "FEMData.from_gmsh": {
       "doc": "Extract FEMData from a live Gmsh session.",
       "signature": "from_gmsh(dim: 'int | None' = None, *, session=None, ndf: 'int' = 6, remove_orphans: 'bool' = False)",

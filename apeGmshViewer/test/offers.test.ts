@@ -28,7 +28,8 @@ import { resolveSpecFiles } from "../src/spec/files.ts";
 import { agentArgsOf, applyClip, MAX_PRESENT_SHOTS, offersOfDocument, presentDocument, OfferRunner, sameView, samePoseWithin, snapshotManifest, snapshotOf, toDocument, viewMemoOf, viewShotOf, type OfferPayload } from "../src/spec/snapshot.ts";
 import { manifestEntry, MANIFEST_VERSION, type ManifestEntry } from "../src/spec/manifest.ts";
 import { SPEC_VERSION, validateSpec, type SpecShot } from "../src/spec/spec.ts";
-import { MAGNITUDE } from "../src/state/contour.ts";
+import { customCmapId, MAGNITUDE } from "../src/state/contour.ts";
+import { contourView } from "../src/state/selectors.ts";
 import { canonicalPose, initialState, MAX_OFFERS, reduce } from "../src/state/reduce.ts";
 import { Store, type Event, type State } from "../src/state/store.ts";
 import type { CameraPose, CameraRequest, ClipPlane, OfferIn, Vec3, ViewMemo } from "../src/state/types.ts";
@@ -532,6 +533,21 @@ test("D5: an offer over a view the human has changed gives the view it gives a n
   assert.deepEqual(comparable(c), comparable(messy));
 });
 
+test("INV-2: an offer draws its own colormap continuous; the human's contour levels do not carry into it", async () => {
+  const r = await rig();
+  r.store.dispatch({ type: "setContourLevels", levels: 8 });
+  r.runner.receive(offers([{ name: "cm", stage: "unprop", contour: { field: "displacement", component: "z", cmap: "viridis" } }]));
+  await r.tick();
+  await r.tick();
+  await r.click(offerNamed(r.store.get(), "cm").id);
+  const s = r.store.get();
+  assert.equal(offerNamed(s, "cm").status, "applied", offerNamed(s, "cm").reason ?? "");
+  assert.equal(s.contour.levels, 0, "the spec has no levels key, so the shot draws none");
+  const v = contourView(s);
+  assert.ok("cmap" in v, `the contour is drawn (${v.state})`);
+  assert.equal(v.cmap, "viridis", "plain viridis, not viridis|L8");
+});
+
 test("D8: an offer that names no theme leaves the human's alone; a snapshot keeps it", async () => {
   const r = await rig();
   r.store.dispatch({ type: "setTheme", theme: "dark" });
@@ -987,6 +1003,28 @@ test("D3/D6: the snapshot's manifest is the one D3 entry, with the selection and
   assert.deepEqual(outside, ["the opacity is 0.5"]);
   assert.equal(e.png, "view.png");
   assert.ok(e.contour && e.contour.drawn && e.contour.extrema.recorded !== null, "the extrema are stated");
+});
+
+test("D3/D6: a banded or a custom colormap is written as the spec's colormap, as view.json names it, and outside names the difference", async () => {
+  const r = await rig();
+  r.runner.receive(offers([{ name: "m", stage: "unprop", contour: { field: "displacement", component: "z" }, camera: "iso" }]));
+  await r.tick();
+  await r.tick();
+  await r.click(offerNamed(r.store.get(), "m").id);
+  await until(() => r.effects.currentStep()?.step === 3, "the step's values");
+  const written = () => {
+    const got = r.runner.snapshot([900, 700]);
+    if (!got.ok) throw new Error(got.reason);
+    const m = snapshotManifest(r.store.get(), got.snapshot, { image: [900, 700], fov: 45, layout: null, blobs: r.blobs, step: r.effects.currentStep() });
+    const e = m.shots[0]! as ManifestEntry & { outside: string[] };
+    assert.ok(e.contour?.drawn, "the contour is drawn");
+    return { cmap: e.contour.cmap, view: got.snapshot.spec.shots[0]!.contour?.cmap, outside: e.outside };
+  };
+  r.store.dispatch({ type: "setContourLevels", levels: 8 });
+  assert.deepEqual(written(), { cmap: "jet", view: "jet", outside: ["the contour is drawn in 8 levels"] }, "jet|L8");
+  r.store.dispatch({ type: "setContourLevels", levels: 0 });
+  r.store.dispatch({ type: "setContourCmap", cmap: customCmapId("greys", [[0, 0, 0, 0], [1, 1, 1, 1]]) });
+  assert.deepEqual(written(), { cmap: "jet", view: "jet", outside: ["the contour colormap is the custom greys; the spec names jet"] }, "a custom map");
 });
 
 // ---- nothing an agent sends raises in the human's window (review of #2697) ----------

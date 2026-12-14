@@ -14,18 +14,23 @@ import { withNodes } from "../src/effects.ts";
 import { renderLoads } from "../src/panels/loads.ts";
 import { view as patternsView } from "../src/panels/windows/patterns.ts";
 import { openModel } from "../src/reader/node.ts";
-import { arrowShaderSource, LoadsLayer, screenArrow, SHAFT_MAX_PX, SHAFT_MIN_PX, SIZING_EXPR } from "../src/renderer/loads.ts";
+import { LoadsLayer, screenArrow, SHAFT_MAX_PX, SHAFT_MIN_PX, SIZING_EXPR, SPACING_PER_HEAD } from "../src/renderer/loads.ts";
+import { compiledShader } from "./compiledShader.ts";
 import { BlobStore } from "../src/state/blobs.ts";
 import { sampleCmap } from "../src/state/contour.ts";
 import { loadModel } from "../src/state/load.ts";
 import { ARROW, ARROW_STRIDE, COMB_STRIDE, expandArrows, loadsColourPalette, THIN_LEVELS, thinningLevels } from "../src/state/loads.ts";
 import {
+  activationNow,
   buildLoads3D,
   evaluatePatternSeriesFactor,
+  inactiveElements,
   loadsSummaryOf,
   loadsUnitsOf,
+  resultsPairing,
   spotlightViewOf,
 } from "../src/state/selectors.ts";
+import { resolveStageSpanLoads } from "../src/state/spanLoads.ts";
 import { initialState, reduce, type State } from "../src/state/store.ts";
 import type { DefObject, Event, NeutralLoads, Table } from "../src/state/types.ts";
 
@@ -692,6 +697,101 @@ test("VR1-b #3161: the arrows decode eleLoad rows as OpenSees does, and name eve
   assert.equal(nominal3D(one(2, "-beamUniform", "-10.0"), shoeBlobs).maxElementLoadMag, 10, "the same row on the beam is drawn");
 });
 
+test("VR5-i #3181: the panel counts and peaks only the element loads the arrows draw on at least one target", () => {
+  const els = shoeState.mesh!.elements;
+  const [p0, p1] = [els[0]!, els[1]!];
+  const tagOf = (p: string) => shoeState.decls[p]!.element!.metas[0]!.tag;
+  const retyped = (s: State, path: string, type: string): State => {
+    const d = s.decls[path]!;
+    return { ...s, decls: { ...s.decls, [path]: { ...d, type, refs: {}, element: { ...d.element!, metas: [{ ...d.element!.metas[0]!, type, args: [1.0, 1] }] } } } };
+  };
+  const rows = (ndm: 2 | 3, ...r: (string | number)[][]) => opsElementLoadsState(shoeState, ndm, r);
+  // The panel and the arrows agree: a kind counts exactly when an arrow of it is drawn.
+  const panel = (s: State, what: string) => {
+    const sum = loadsSummaryOf(s);
+    const drawn = nominal3D(s, shoeBlobs).maxElementLoadMag;
+    assert.equal(sum.counts.beamUniform > 0, drawn > 0, `${what}: count ${sum.counts.beamUniform}, arrow ${drawn}`);
+    return sum;
+  };
+
+  // A beamUniform on a truss: no arrow, so no count and no peak (main gave 1 and 10).
+  const onTruss = panel(retyped(rows(2, ["-ele", tagOf(p0), "-type", "-beamUniform", "-10.0"]), p0, "Truss"), "truss");
+  assert.equal(onTruss.counts.beamUniform, 0);
+  assert.equal(onTruss.peaks.beamUniform, 0);
+  assert.match(onTruss.notice ?? "", /1 beamUniform on an element that is not a beam-column in Plain_1/, "named, not dropped");
+  assert.equal(onTruss.counts.elementLoads, 1, "the pattern still lists its row");
+
+  // A beamUniform on no element in the mesh: the same.
+  const missing = panel(rows(2, ["-ele", 987654321, "-type", "-beamUniform", "-10.0"]), "missing");
+  assert.deepEqual([missing.counts.beamUniform, missing.peaks.beamUniform], [0, 0]);
+  assert.match(missing.notice ?? "", /1 element load on no element in the mesh in Plain_1/);
+
+  // A LadrunoMembrane pressure is the bridge's `-beamUniform 0.0 q 0.0` on a membrane, which names no geomTransf.
+  const membrane = panel(retyped(rows(3, ["-ele", tagOf(p0), "-type", "-beamUniform", "0.0", "-5.0", "0.0"]), p0, "LadrunoMembrane"), "membrane");
+  assert.deepEqual([membrane.counts.beamUniform, membrane.peaks.beamUniform], [0, 0]);
+  assert.match(membrane.notice ?? "", /1 beamUniform on an element that is not a beam-column in Plain_1/);
+
+  // A row on a truss and a beam draws on the beam, so it counts once with its own peak; a skipped row beside it adds nothing.
+  const mixed = panel(
+    retyped(rows(2, ["-ele", tagOf(p0), tagOf(p1), "-type", "-beamUniform", "-10.0"], ["-ele", 987654321, "-type", "-beamUniform", "-50.0"]), p0, "Truss"),
+    "mixed",
+  );
+  assert.deepEqual([mixed.counts.beamUniform, mixed.peaks.beamUniform], [1, 10]);
+  assert.equal(mixed.counts.elementLoads, 2);
+
+  // A beamPoint is held to the same rule.
+  const point = loadsSummaryOf(retyped(rows(2, ["-ele", tagOf(p0), "-type", "-beamPoint", "-25.0", "0.5"]), p0, "Truss"));
+  assert.deepEqual([point.counts.beamPoint, point.peaks.beamPoint], [0, 0]);
+  assert.deepEqual([loadsSummaryOf(rows(2, ["-ele", tagOf(p0), "-type", "-beamPoint", "-25.0", "0.5"])).counts.beamPoint], [1]);
+
+  // A pressure on resolved elements still counts, one per element, as the arrows draw it.
+  const nTri = l3Model.blocks.find((b) => b.alias === "tri3")!.ids.length;
+  const dead = onlyCase("dead");
+  assert.equal(loadsSummaryOf(dead).counts.surfacePressure, nTri);
+  assert.equal(loadsSummaryOf(dead).peaks.surfacePressure, 7);
+  assert.equal(nominal3D(dead, l3Blobs).surfacePressureCount, nTri);
+});
+
+test("VR5-u6 #3352: an OpenSees -surfacePressure counts only where the arrows draw it, on a face; on a line element or no element it is named", () => {
+  // loads3d.h5 holds line2 (fem ids 2..) and tri3 (fem ids 14..) elements; the eleLoad tag falls back to the fem id.
+  const lineId = l3Model.blocks.find((b) => b.alias === "line2")!.ids[0]!;
+  const triId = l3Model.blocks.find((b) => b.alias === "tri3")!.ids[0]!;
+  // loads3d.h5 has no /opensees: borrow shoebuckle's definitions for their time series; the patterns are replaced.
+  const rows = (...r: (string | number)[][]) => opsElementLoadsState({ ...l3State, definitions: shoeState.definitions }, 3, r);
+  // The panel and the arrows agree: the kind counts exactly when a pressure arrow is drawn.
+  const panel = (s: State, what: string) => {
+    const sum = loadsSummaryOf(s);
+    const drawn = nominal3D(s, l3Blobs).surfacePressureCount;
+    assert.equal(sum.counts.surfacePressure, drawn, `${what}: count ${sum.counts.surfacePressure}, arrows ${drawn}`);
+    return sum;
+  };
+
+  // On a shell (tris present): counted, peak set, no notice (unchanged).
+  const shell = panel(rows(["-ele", triId, "-type", "-surfacePressure", "5.0"]), "shell");
+  assert.deepEqual([shell.counts.surfacePressure, shell.peaks.surfacePressure, shell.notice], [1, 5, null]);
+
+  // On a tag absent from the mesh: count 0, peak unset, named.
+  const missing = panel(rows(["-ele", 987654321, "-type", "-surfacePressure", "5.0"]), "missing");
+  assert.deepEqual([missing.counts.surfacePressure, missing.peaks.surfacePressure], [0, 0]);
+  assert.match(missing.notice ?? "", /1 element load on no element in the mesh in Plain_1/);
+
+  // On a 2-node line element: the arrows place nothing, so no count and no peak (main gave 1 and 5), and named.
+  const onLine = panel(rows(["-ele", lineId, "-type", "-surfacePressure", "5.0"]), "line");
+  assert.deepEqual([onLine.counts.surfacePressure, onLine.peaks.surfacePressure], [0, 0]);
+  assert.match(onLine.notice ?? "", /1 surfacePressure on a line element in Plain_1/);
+  assert.equal(onLine.counts.elementLoads, 1, "the pattern still lists its row");
+
+  // A pattern mixing a line-element and a shell pressure: the shell's counts, with its own peak; the line one is named.
+  const mixed = panel(rows(["-ele", lineId, "-type", "-surfacePressure", "9.0"], ["-ele", triId, "-type", "-surfacePressure", "5.0"]), "mixed");
+  assert.deepEqual([mixed.counts.surfacePressure, mixed.peaks.surfacePressure], [1, 5]);
+  assert.match(mixed.notice ?? "", /1 surfacePressure on a line element in Plain_1/);
+
+  // One row on a line element and a shell draws on the shell: counted once, the line target named.
+  const both = panel(rows(["-ele", lineId, triId, "-type", "-surfacePressure", "5.0"]), "both");
+  assert.deepEqual([both.counts.surfacePressure, both.peaks.surfacePressure], [1, 5]);
+  assert.match(both.notice ?? "", /1 surfacePressure on a line element in Plain_1/);
+});
+
 test("OpenSees-pattern bare -surfaceLoad (the bridge's form) is listed with a notice, not dropped (#2385 review 2)", () => {
   const tag = shoeState.decls[shoeState.mesh!.elements[0]!]!.element!.metas[0]!.tag;
   const s = opsElementLoadsState(shoeState, 3, [["-ele", tag, "-type", "-surfaceLoad"]]);
@@ -1009,7 +1109,7 @@ test("LoadsLayer (Three.js), renderLoads (#loads panel), and Patterns window 'sh
                 rows: [
                   ["-ele", `${firstOpsTag}`, "-type", "-beamUniform", "-8000.0", "0.0", ""], // |q| = 8000 N/m = 8 kN/m
                   ["-ele", `${firstOpsTag}`, "-type", "-beamPoint", "-15000.0", "0.5", "0.0"], // |P| = 15000 N = 15 kN
-                  ["-ele", `${firstOpsTag}`, "-type", "-surfaceLoad", "-25000.0", "", ""], // |p| = 25000 Pa = 25 kPa
+                  ["-ele", `${firstOpsTag}`, "-type", "-surfaceLoad", "-25000.0", "", ""], // on a beam: no arrow, named (VR5-u6)
                 ],
               },
               sps: {
@@ -1043,7 +1143,9 @@ test("LoadsLayer (Three.js), renderLoads (#loads panel), and Patterns window 'sh
     assert.ok(Math.abs(sum7.peaks.nodalMoment - 2) < 1e-9, "peak nodalMoment = 2 kN·m");
     assert.ok(Math.abs(sum7.peaks.beamUniform - 8) < 1e-9, "peak beamUniform = 8 kN/m");
     assert.ok(Math.abs(sum7.peaks.beamPoint - 15) < 1e-9, "peak beamPoint = 15 kN");
-    assert.ok(Math.abs(sum7.peaks.surfacePressure - 25) < 1e-9, "peak surfacePressure = 25 kPa");
+    // A pressure on a line element draws no arrow, so it has no count and no peak (it pinned 25 kPa before VR5-u6).
+    assert.deepEqual([sum7.counts.surfacePressure, sum7.peaks.surfacePressure], [0, 0]);
+    assert.match(sum7.notice ?? "", /1 surfacePressure on a line element in Plain_All/);
     assert.ok(Math.abs(sum7.peaks.spTranslation - 0.012) < 1e-9, "peak spTranslation = 0.012 m");
     assert.ok(Math.abs(sum7.peaks.spRotation - 0.005) < 1e-9, "peak spRotation = 0.005 rad");
     assert.ok(Math.abs(sum7.peaks.baseExcitation - 1) < 1e-9, "peak baseExcitation = 1 m/s²");
@@ -1062,10 +1164,37 @@ test("LoadsLayer (Three.js), renderLoads (#loads panel), and Patterns window 'sh
     assert.match(text7, /max 2 kN·m/, "renders converted nodal moment peak with kN·m");
     assert.match(text7, /max 8 kN\/m/, "renders converted beamUniform peak with kN/m");
     assert.match(text7, /max 15 kN/, "renders converted beamPoint peak with kN");
-    assert.match(text7, /max 25 kPa/, "renders converted surfacePressure peak with kPa");
+    assert.doesNotMatch(text7, /Surface pressure/, "no surfacePressure kind row for the beam's pressure");
+    assert.match(text7, /1 surfacePressure on a line element in Plain_All/, "the notice names it instead");
     assert.match(text7, /max 0\.012 m/, "renders converted spTranslation peak with m");
     assert.match(text7, /max 0\.005 rad/, "renders converted spRotation peak with rad");
     assert.match(text7, /max 1 m\/s²/, "renders converted baseExcitation peak with m/s²");
+    // The surfacePressure peak in kPa, on the slab of loads3d.h5 where the arrows draw it: p = 7 Pa.
+    const slabText = (renderLoads(reduce(onlyCase("dead"), { type: "setContourUnits", source: "N_m_s", target: "kN_m_s" })) as unknown as MinimalEl).textContent;
+    assert.match(slabText, /Surface pressure \[kPa\]\d* · max 0\.007 kPa/, "renders converted surfacePressure peak with kPa");
+
+    // 5. VR5-u6 #3352: the notice names a skipped load whether the overlay is on or off.
+    const notices = (s: State) => (renderLoads(s) as unknown as MinimalEl).all((e) => e.className.includes("loads-notice"));
+    const kindRows = (s: State) => (renderLoads(s) as unknown as MinimalEl).all((e) => e.className.includes("loads-kind-row"));
+    const beamPath = shoeState.mesh!.elements[0]!;
+    const onTrussOn = opsElementLoadsState(
+      { ...shoeState, decls: { ...shoeState.decls, [beamPath]: { ...firstElemDecl, type: "Truss", refs: {}, element: { ...firstElemDecl.element!, metas: [{ ...firstElemDecl.element!.metas[0]!, type: "Truss", args: [1.0, 1] }] } } } },
+      2,
+      [["-ele", firstOpsTag, "-type", "-beamUniform", "-10.0"]],
+    );
+    const onTrussOff = reduce(onTrussOn, { type: "setLoads", on: false });
+    assert.equal(onTrussOff.loads.on, false);
+    // Overlay off, one truss-only beamUniform row: no kind row, and the notice names it.
+    assert.equal(kindRows(onTrussOff).length, 0, "the skipped row has no kind row");
+    assert.equal(notices(onTrussOff).length, 1, "overlay off: the notice is shown");
+    assert.match(notices(onTrussOff)[0]!.textContent, /1 beamUniform on an element that is not a beam-column in Plain_1/);
+    // Overlay on, same row: the notice shows once.
+    assert.equal(notices(onTrussOn).length, 1, "overlay on: the notice is shown once");
+    // Overlay off, nothing skipped: no notice row.
+    const onBeamOff = reduce(opsElementLoadsState(shoeState, 2, [["-ele", firstOpsTag, "-type", "-beamUniform", "-10.0"]]), { type: "setLoads", on: false });
+    assert.equal(loadsSummaryOf(onBeamOff).notice, null);
+    assert.equal(kindRows(onBeamOff).length, 1, "the drawn row has its kind row");
+    assert.equal(notices(onBeamOff).length, 0, "nothing skipped: no notice row");
   } finally {
     (globalThis as { document?: unknown }).document = prevDoc;
   }
@@ -1390,15 +1519,72 @@ test("LoadsLayer: one instance per arrow and per comb bar; head size and thinnin
 });
 
 test("the sizing is written once: the arrow shader embeds each SIZING_EXPR verbatim, and screenArrow evaluates the same strings", () => {
-  const glsl = arrowShaderSource();
+  // The shader as three compiles it: the layer's own patch on three's shader for a line (and for the heads, a basic mesh).
+  const layer = new LoadsLayer();
+  const compiled = compiledShader(layer.lines);
+  const glsl = compiled.vertexShader;
+  assert.equal(compiledShader(layer.cones).vertexShader, glsl, "the heads compile the shafts' source");
   for (const [name, expr] of Object.entries(SIZING_EXPR)) {
     assert.ok(glsl.includes(expr), `the shader embeds the ${name} expression`);
     // GLSL has no int-to-float promotion: a bare integer literal is valid JavaScript but a shader compile error.
     assert.doesNotMatch(expr, /(?<![\w.])\d+(?![\d.])/, `${name}: every number literal is a float (12.0, not 12)`);
   }
+  // The patch declares the sizing before main() and replaces three's projection with the arrow body: neither chunk survives, and each lands once.
+  assert.doesNotMatch(glsl, /#include <project_vertex>/, "the arrow body replaces three's projection");
+  assert.match(glsl, /#include <common>\nattribute vec3 aTip;[\s\S]*\nuniform float uHeadPx;[\s\S]*void main\(\) \{[\s\S]*\nvec4 mvAt = /, "attributes and sizing before main(), the body inside it");
+  assert.equal(glsl.split(`float shaftLength(float len, float wpp) {\n  return ${SIZING_EXPR.shaft};\n}`).length, 2, "shaftLength is SIZING_EXPR.shaft, declared once");
+  // screenArrow's order is the shader's: L from the shaft expression, H from L, then the level the zoom needs, hidden below it when thinning.
+  for (const line of [
+    "float L = shaftLength( aLen, wpp );",
+    `float H = ${SIZING_EXPR.head};`,
+    `float need = ${SIZING_EXPR.need};`,
+    "( uThin > 0.5 && aLevel < need )",
+    "gl_Position = hidden ? vec4( 2.0, 2.0, 2.0, 1.0 ) : projectionMatrix * mvPosition;",
+  ]) {
+    assert.equal(glsl.split(line).length, 2, `the compiled shader holds, once: ${line}`);
+  }
+  // The comb bars end at their arrows' drawn tails by the same shaft expression.
+  const comb = compiledShader(layer.combs).vertexShader;
+  assert.ok(comb.includes(SIZING_EXPR.shaft) && comb.includes("float L = shaftLength( len, worldPerPixel( mvTip ) );"));
+  // The program gets the layer's own uniform objects, and the spacing screenArrow assumes: SPACING_PER_HEAD head lengths.
+  for (const o of [layer.lines, layer.cones, layer.combs]) {
+    const u = compiledShader(o).uniforms;
+    for (const [k, v] of Object.entries(layer.uniforms)) assert.equal(u[k], v, `uniform ${k}`);
+  }
+  layer.sync(reduce(reduce(defState, { type: "setLoads", on: true }), { type: "setLoads", headSize: 20 }), defBlobs);
+  assert.equal(layer.uniforms.uSpacingPx.value, 20 * SPACING_PER_HEAD);
+  layer.dispose();
   // The twin is the expressions: a shaft at 1 px per mm, under, inside and over the [15, 80] px band.
   const u = { headPx: 10, minPx: 15, maxPx: 80, radius: 1, thin: true };
   assert.deepEqual([0.005, 0.04, 2].map((len) => Math.round(screenArrow(len, 0, 0.001, u).L / 0.001)), [15, 40, 80]);
+});
+
+test("VR5-i #3256: the arrow shader's worldPerPixel is the world height of one pixel, against a perspective and an orthographic camera", () => {
+  // The compiled shader's own function, run in JavaScript: GLSL's m[col][row] is three's column-major elements[col * 4 + row].
+  const layer = new LoadsLayer();
+  const glsl = compiledShader(layer.lines).vertexShader;
+  layer.dispose();
+  const m = /\nfloat worldPerPixel\(vec4 mv\) \{\n([\s\S]*?)\n\}\n/.exec(glsl);
+  assert.ok(m, "the arrow shader declares worldPerPixel(vec4 mv)");
+  assert.equal(glsl.split("float wpp = worldPerPixel( mvAt );").length, 2, "the arrows size by it, once");
+  const body = m[1]!.replace(/projectionMatrix\[(\d)\]\[(\d)\]/g, "P[$1 * 4 + $2]").replace(/\bfloat\s+/g, "let ");
+  const wpp = new Function("P", "mv", "uViewportH", body) as (P: number[], mv: { z: number }, h: number) => number;
+  const H = 800;
+  // Perspective: the view is 2·d·tan(fov/2) high at depth d, over H pixels.
+  const persp = new THREE.PerspectiveCamera(50, 1.5, 0.1, 1000);
+  for (const d of [0.5, 10, 300]) {
+    const want = (2 * d * Math.tan(THREE.MathUtils.degToRad(50) / 2)) / H;
+    const got = wpp(persp.projectionMatrix.elements, { z: -d }, H);
+    assert.ok(Math.abs(got / want - 1) < 1e-12, `perspective at depth ${d}: ${got}, not ${want}`);
+  }
+  // Orthographic: (top - bottom) / zoom high at every depth.
+  const ortho = new THREE.OrthographicCamera(-6, 6, 4, -4, 0.1, 1000);
+  ortho.zoom = 2;
+  ortho.updateProjectionMatrix();
+  for (const d of [0.5, 300]) {
+    const got = wpp(ortho.projectionMatrix.elements, { z: -d }, H);
+    assert.ok(Math.abs(got / (8 / 2 / H) - 1) < 1e-12, `orthographic at depth ${d}: ${got}, not ${8 / 2 / H}`);
+  }
 });
 
 test("each glyph shader compiles to its own program: the comb bars and the arrows have distinct three.js cache keys", () => {
@@ -1409,4 +1595,186 @@ test("each glyph shader compiles to its own program: the comb bars and the arrow
   assert.notEqual(key(layer.lines), key(layer.combs), "shafts and comb bars: two programs");
   assert.equal(key(layer.lines), key(layer.cones), "shafts and heads share the custom key (one shader source); three still keys the double-sided heads apart");
   layer.dispose();
+});
+
+// -- VR1-c #3162: the loads overlay hides what the viewport hides -----------------
+//
+// One `inactiveElements` and one stage-by-name rule (state/activation.ts): the
+// overlay hides an element's load exactly when the viewport does not draw the
+// element, and a stage name is refused the same way by activation, the overlay's
+// pattern stage and the span loads. The oracle is the viewport's own selector
+// (selectors.inactiveElements, which renderer/visible.ts draws through).
+
+const vr1cTag = shoeState.decls[shoeState.mesh!.elements[0]!]!.element!.metas[0]!.tag;
+
+/** A -10 beamUniform load on the first element, which the /sequence stage `owner` of `names` activates (null: no change rows). */
+function vr1cStaged(names: readonly string[], owner: number | null, staged = 1): State {
+  const loaded = opsElementLoadsState(shoeState, 2, [["-ele", vr1cTag, "-type", "-beamUniform", "-10.0", "0.0"]]);
+  const src = (i: number) => `/opensees/stages/stage_${String(i).padStart(3, "0")}`;
+  const owned = owner === null ? null : `${src(owner)}/owned_element_ids`;
+  return {
+    ...loaded,
+    sequence: {
+      status: "ready",
+      version: "1.0.0",
+      attrs: { staged },
+      stages: { path: "/sequence/stages", columns: ["order", "name", "source"], rows: names.map((n, i) => [i, n, src(i)]) },
+      changes: { path: "/sequence/changes", columns: ["stage", "op", "what", "name", "count", "source"], rows: owned ? [[owner, "activate", "element", "", 1, owned]] : [] },
+    },
+    stageElements: owned ? { status: "ready", sets: { [owned]: [vr1cTag] } } : { status: "none" },
+  };
+}
+
+/** `s` on its one results stage (program name `programName`); `fem` pairs the results with the model by fem_hash only. */
+function vr1cOnResults(s: State, programName: string, fem = false): State {
+  const lineage = { femHash: "f".repeat(64), modelHash: null, resultsHash: null };
+  return {
+    ...s,
+    lineage: fem ? lineage : s.lineage,
+    results: {
+      path: fem ? "staged.results.h5" : "staged.ladruno",
+      version: "1.0.0",
+      sourceType: fem ? "native" : "ladruno",
+      lineage: fem ? lineage : null,
+      partial: null,
+      stages: [{ id: "stage_0", name: programName, programName, kind: "static", time: [1], nodal: [], refusedNodal: [], gauss: [], unread: [] }],
+      unavailableZones: [],
+      openseesVersion: null,
+      programDecl: null,
+    },
+    phase: { axis: [{ kind: "mesh" }, { kind: "results", stage: 0, step: 0 }], at: { kind: "results", stage: 0, step: 0 } },
+  };
+}
+
+const vr1cStageDef = (index: number, name: string) => ({
+  index,
+  path: `/opensees/stages/stage_${String(index).padStart(3, "0")}`,
+  name,
+  attrs: { name },
+  analysis: null,
+  patterns: [],
+  recorders: [],
+  bcs: { fix: null, mass: null },
+  other: [],
+});
+
+/** The element load's drawn size: 10 drawn, 0 hidden. */
+const vr1cDrawn = (s: State) => nominal3D(s, shoeBlobs).maxElementLoadMag;
+
+test("VR1-c: results paired by fem_hash only (unbound) hide no element load, as the viewport draws the element", () => {
+  const s = vr1cStaged(["a", "b"], 1);
+  // Precondition, not vacuous: proved by program name, stage "a" lacks the element and both hide it.
+  const proved = vr1cOnResults(s, "a");
+  assert.equal(activationNow(proved)!.activation.state, "filtered");
+  assert.equal(inactiveElements(proved)!.hidden, 1, "the viewport hides the element");
+  assert.equal(vr1cDrawn(proved), 0, "and the overlay hides its load");
+  // The same mesh, paired by fem_hash only: no /sequence stage is joined, so nothing is hidden.
+  const fem = vr1cOnResults(s, "a", true);
+  assert.deepEqual(resultsPairing(fem), { state: "paired", by: "fem_hash" });
+  assert.equal(activationNow(fem)!.activation.state, "unbound");
+  assert.equal(inactiveElements(fem), null, "the viewport draws the element");
+  assert.equal(vr1cDrawn(fem), 10, "so the overlay draws its load (the copy in loads.ts skipped the unbound guard and hid it)");
+});
+
+test("VR1-c: a stage name that appears twice is refused the same way by activation, the loads overlay and the span loads", () => {
+  // /sequence names "a" twice: activation is ambiguous; neither the viewport nor the overlay hides anything.
+  const dup = vr1cOnResults(vr1cStaged(["a", "a"], 1), "a");
+  assert.equal(activationNow(dup)!.activation.state, "ambiguous");
+  assert.equal(inactiveElements(dup), null);
+  assert.equal(vr1cDrawn(dup), 10, "the overlay no longer hides by the first \"a\"");
+  const seqSum = loadsSummaryOf(dup);
+  assert.equal(seqSum.activeStageIndex, null, "no /sequence stage's patterns are picked");
+  assert.match(seqSum.activeStageLabel, /refused: 2 \/sequence stages are named "a"/);
+  // /opensees/stages names "a" twice: the overlay's pattern stage and the span loads both refuse it by name.
+  const definitions = { ...dup.definitions!, stages: [vr1cStageDef(0, "a"), vr1cStageDef(1, "a")] };
+  const defSum = loadsSummaryOf({ ...dup, definitions });
+  assert.equal(defSum.activeStageIndex, null, "never the first stage named \"a\"");
+  assert.match(defSum.activeStageLabel, /refused: 2 \/opensees stages are named "a"/);
+  const span = resolveStageSpanLoads({ definitions, ndm: 2, resultsStage: dup.results!.stages[0]!, time: 1 });
+  assert.equal(span.ok, false);
+  if (!span.ok) assert.match(span.reason, /2 \/opensees stages are named "a" \(rows 0, 1\), so the results stage pairs with none of them/);
+  // A stage picked in the stage list whose name appears twice: the same rule, nothing hidden.
+  const picked: State = { ...vr1cStaged(["a", "a"], 1), stage: 0 };
+  assert.equal(activationNow(picked, true)!.activation.state, "ambiguous");
+  assert.equal(vr1cDrawn(picked), 10);
+});
+
+test("VR1-c: an empty stage name pairs with no stage, never the unnamed first one", () => {
+  const t = vr1cOnResults(vr1cStaged(["", "b"], 1), "");
+  assert.equal(activationNow(t)!.activation.state, "ambiguous");
+  assert.equal(inactiveElements(t), null);
+  assert.equal(vr1cDrawn(t), 10);
+  const definitions = { ...t.definitions!, stages: [vr1cStageDef(0, ""), vr1cStageDef(1, "b")] };
+  const span = resolveStageSpanLoads({ definitions, ndm: 2, resultsStage: t.results!.stages[0]!, time: 1 });
+  assert.equal(span.ok, false, "the span loads refuse it too, never the stage at its position");
+  if (!span.ok) assert.match(span.reason, /has no name, so it pairs with no \/opensees stage/);
+});
+
+test("VR1-c: no stages, or one stage, hides nothing", () => {
+  const none = vr1cOnResults(vr1cStaged([], null, 0), "a");
+  assert.deepEqual(activationNow(none)!.activation, { state: "unstaged" });
+  assert.equal(inactiveElements(none), null);
+  assert.equal(vr1cDrawn(none), 10);
+  // One stage, which activates the element: it exists at that stage.
+  const one = vr1cOnResults(vr1cStaged(["a"], 0), "a");
+  assert.equal(activationNow(one)!.activation.state, "filtered");
+  assert.equal(inactiveElements(one)!.hidden, 0);
+  assert.equal(vr1cDrawn(one), 10);
+});
+
+test("VR1-c: a reload with the same fem_hash and a new stage list is read afresh, never from the memo", () => {
+  const before = vr1cOnResults(vr1cStaged(["a", "b"], 1), "a");
+  assert.equal(vr1cDrawn(before), 0);
+  // The model re-read: only `sequence` is new (the same stageElements, definitions, mesh and lineage); the stages
+  // are now ordered b, a, so stage "a" is order 1, which activates the element. The memo must key on s.sequence.
+  const reloaded: State = { ...before, sequence: vr1cStaged(["b", "a"], 1).sequence };
+  assert.equal(reloaded.stageElements, before.stageElements);
+  assert.equal(reloaded.definitions, before.definitions);
+  assert.notEqual(reloaded.sequence, before.sequence);
+  assert.equal(inactiveElements(reloaded)!.hidden, 0);
+  assert.equal(vr1cDrawn(reloaded), 10);
+  assert.equal(vr1cDrawn(before), 0, "and the first stage list again hides it");
+});
+
+test("VR1-c: the loads layer redraws when a results re-read re-pairs the same file by model_hash or by fem_hash only (#3201 review)", () => {
+  // Element 0 (-10, activated at stage "b") and element 1 (-3, never staged); the results are on stage "a".
+  const tag1 = shoeState.decls[shoeState.mesh!.elements[1]!]!.element!.metas[0]!.tag;
+  const staged = vr1cStaged(["a", "b"], 1);
+  const loaded = opsElementLoadsState(shoeState, 2, [
+    ["-ele", vr1cTag, "-type", "-beamUniform", "-10.0", "0.0"],
+    ["-ele", tag1, "-type", "-beamUniform", "-3.0", "0.0"],
+  ]);
+  const byFem = vr1cOnResults({ ...loaded, sequence: staged.sequence, stageElements: staged.stageElements }, "a", true);
+  const lineage = { femHash: "f".repeat(64), modelHash: "m".repeat(64), resultsHash: null };
+  const byModel: State = { ...byFem, lineage, results: { ...byFem.results!, lineage } };
+  // Preconditions: only the pairing differs, and it changes what the overlay must draw.
+  assert.deepEqual(resultsPairing(byModel), { state: "paired", by: "model_hash" });
+  assert.deepEqual(resultsPairing(byFem), { state: "paired", by: "fem_hash" });
+  assert.equal(inactiveElements(byModel, true)!.hidden, 1);
+  assert.equal(inactiveElements(byFem, true), null);
+  assert.equal(nominal3D(byModel, shoeBlobs).maxElementLoadMag, 3);
+  assert.equal(nominal3D(byFem, shoeBlobs).maxElementLoadMag, 10);
+  const combs = (st: State) => buildLoads3D(st, shoeBlobs).combs.length / COMB_STRIDE;
+  assert.notEqual(combs(byModel), combs(byFem));
+  const drawn = (l: LoadsLayer) => (l.combs.geometry as THREE.InstancedBufferGeometry).instanceCount;
+  for (const [first, second] of [
+    [byModel, byFem],
+    [byFem, byModel],
+  ] as const) {
+    const layer = new LoadsLayer();
+    assert.equal(layer.sync(first, shoeBlobs), true);
+    assert.equal(drawn(layer), combs(first));
+    assert.equal(layer.sync(second, shoeBlobs), true, "the re-paired state is rebuilt, never kept from the cache");
+    assert.equal(drawn(layer), combs(second));
+    layer.dispose();
+  }
+});
+
+test("VR1-c: on a stage picked in the stage list the overlay hides the loads of elements not yet active (the selected variant); the viewport draws them", () => {
+  const picked: State = { ...vr1cStaged(["a", "b"], 1), stage: 0 };
+  assert.equal(activationNow(picked), null, "off the results phases the viewport has no activation");
+  assert.equal(inactiveElements(picked), null);
+  assert.equal(activationNow(picked, true)!.activation.state, "filtered");
+  assert.equal(vr1cDrawn(picked), 0);
+  assert.equal(vr1cDrawn({ ...picked, stage: 1 }), 10, "active at stage b");
 });

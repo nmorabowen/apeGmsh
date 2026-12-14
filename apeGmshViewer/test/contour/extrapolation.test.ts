@@ -18,8 +18,7 @@
 //   X6 the exact match loosened to a tolerance  -> "the match is exact, as np.array_equal ..."
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -48,6 +47,7 @@ import {
 import { contourView, elementJoinKey, fallbackNotice, noticesOf } from "../../src/state/selectors.ts";
 import type { GaussMode, State } from "../../src/state/types.ts";
 import { opened, until } from "./harness.ts";
+import { tempDir } from "../tmpdir.ts";
 
 const fx = (name: string) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
 
@@ -504,7 +504,7 @@ test("the match is exact, as np.array_equal: rows one ulp off either table are r
 });
 
 test("simplex rows that match neither table refuse that group by name: one warning per class, no natural coordinates, the node modes unsupported, the element mean still drawn", () => {
-  const p = join(mkdtempSync(join(tmpdir(), "agv-legacy-")), "odd.results.h5");
+  const p = join(tempDir("agv-legacy-"), "odd.results.h5");
   copyFileSync(fx("legacy_simplex_capture_tet.results.h5"), p);
   const f = new h5wasm.File(p, "a");
   const base = "stages/stage_0/partitions/partition_0/elements/gauss_points";

@@ -20,6 +20,7 @@ import { ResultsHost } from "../../src/main/results.ts";
 import { renderLineDiagram } from "../../src/panels/lineDiagram.ts";
 import { openLadruno } from "../../src/reader/ladruno.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
+import { positionsFor, type FullPositions } from "../../src/renderer/deform.ts";
 import { LineDiagramLayer } from "../../src/renderer/lineDiagram.ts";
 import {
   buildLineDiagram3D,
@@ -30,7 +31,7 @@ import {
   resetLineDiagram3DBuildCount,
   visibleLineDigest,
 } from "../../src/state/lineDiagram.ts";
-import { resultsPairing } from "../../src/state/selectors.ts";
+import { deformView, resultsPairing } from "../../src/state/selectors.ts";
 import type { Decl, DeclPath, Definitions, SequenceZone } from "../../src/state/types.ts";
 import { opened, until } from "../contour/harness.ts";
 
@@ -723,6 +724,73 @@ test("Perf 2 & Perf 3: visibleLineMap digest invalidates LineDiagramLayer cache 
     layer.dispose();
   } finally {
     h.effects.dispose();
+  }
+});
+
+// Perf 5 (VR5-e3, #3315): `Effects.syncLineDiagram` and `LineDiagramLayer.sync` share the one cache slot of
+// `buildLineDiagram3D`, so they must pass it the same drawn positions. A zero-length segment stays zero-length
+// under the deformed shape, as `Viewport` draws it (#3138). The layer is wired three ways: as `Viewport` wires it
+// (`full`: `this.full`, from `renderer/deform.ts` `positionsFor`), and through its two raw-displacement paths
+// (`displacement`: the effects' `DisplacementData`; `dispKey`: `{ dispKey, line }`). On main the effects moved the
+// segment's two ends apart, the two keys differed, and the slot alternated: 3 builds per step with the deformed
+// shape on (`full` wiring), 1 with it off.
+test("Perf 5: a step scrub builds the 3-D line diagram once per step across Effects + LineDiagramLayer, deformed or not, with a zero-length segment", async () => {
+  const cases = [
+    { deformOn: false, wiring: "full" },
+    { deformOn: true, wiring: "full" },
+    { deformOn: true, wiring: "displacement" },
+    { deformOn: true, wiring: "dispKey" },
+  ] as const;
+  for (const { deformOn, wiring } of cases) {
+    const label = `deform ${deformOn}, ${wiring} wiring`;
+    const h = await opened(FRAME3D_MODEL, FRAME3D_LADRUNO);
+    try {
+      // Segment 0's end j moved onto its end i: a zero-length segment, as a zeroLength spring draws.
+      h.blobs.f32(h.store.get().mesh!.linePositions).copyWithin(3, 0, 3);
+      const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 1000);
+      camera.position.set(4, -12, 3);
+      camera.lookAt(4, 0, 3);
+      camera.updateMatrixWorld();
+      const layer = new LineDiagramLayer(camera);
+      let full: FullPositions | null = null;
+      const unsub = h.store.subscribe((s) => {
+        const disp = h.effects.currentDisplacement();
+        if (s.mesh) full = positionsFor(s, s.mesh, h.blobs, disp, full) ?? full;
+        const deform =
+          wiring === "full" ? (full ?? disp) : wiring === "displacement" ? disp : disp && { dispKey: disp.key, line: disp.line.d };
+        layer.sync(s, h.blobs, h.effects.currentLineDiagram(), deform);
+      });
+      const ready = (): boolean => {
+        const cur = h.store.get();
+        const k = lineDiagramKeysOf(cur);
+        if (!k || h.effects.currentLineDiagram()?.key !== k.step || cur.lineDiagram.stepRange?.key !== k.step) return false;
+        const dv = deformView(cur);
+        if (deformOn && (dv.state !== "ready" || h.effects.currentDisplacement()?.key !== dv.keys.disp)) return false;
+        return layer.root.visible;
+      };
+      const settle = async (): Promise<void> => {
+        for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 5));
+      };
+      h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
+      if (deformOn) h.store.dispatch({ type: "setDeform", on: true });
+      h.store.dispatch({ type: "setLineDiagram", on: true });
+      await until(ready, `${label}: step 0 drawn`);
+      await settle();
+
+      const perStep: number[] = [];
+      for (const step of [1, 2, 1, 0]) {
+        resetLineDiagram3DBuildCount();
+        h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step } });
+        await until(ready, `${label}: step ${step} drawn`);
+        await settle();
+        perStep.push(getLineDiagram3DBuildCount());
+      }
+      assert.deepEqual(perStep, [1, 1, 1, 1], `${label}: builds per step over the scrub 1, 2, 1, 0`);
+      unsub();
+      layer.dispose();
+    } finally {
+      h.effects.dispose();
+    }
   }
 });
 
