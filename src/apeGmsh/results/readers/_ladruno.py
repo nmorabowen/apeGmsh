@@ -107,6 +107,7 @@ from ._ladruno_open import (
     open_ladruno,
     stage_report,
 )
+from ._ladruno_aem import AemStage, scan_aem_stages
 from ._ladruno_particles import ParticleStage, scan_particle_stages
 from ._mpco import MPCOStrainNotRecorded
 from ._protocol import ResultLevel, StageInfo, TimeSlice
@@ -678,6 +679,13 @@ class LadrunoReader:
                 self._path,
             )
             self._particle_stages: dict[str, ParticleStage] = {}
+            # ADR 0142 D3: the MODEL_STAGE groups holding AEM groups;
+            # half-groups, minor < 3, and part files are refused here.
+            self._aem_groups = scan_aem_stages(
+                cast("h5py.File", _StagesView(self._h5, self._stage_rule.names)),
+                self._path,
+            )
+            self._aem_stages: dict[str, AemStage] = {}
             self._stage_cache: Optional[list[StageInfo]] = None
             self._stage_to_grp: dict[str, str] = {}
             # Mode stage id -> (host MODEL_STAGE group, its ModeEntry).
@@ -1125,6 +1133,36 @@ class LadrunoReader:
                 f"particles only, so {what} cannot be read from it. Read "
                 "it with results.particles.get(...) (ADR 0134 D4)."
             )
+        if (name in self._aem_groups
+                and _attr_int(grp.attrs, "EMPTY_PARTITION", default=0) == 1):
+            raise ValueError(
+                f"{self._path.name}: stage {stage_id!r} ({name}) holds AEM "
+                f"blocks/interfaces only, so {what} cannot be read from it. "
+                "Read it with results.aem.blocks.get(...) or "
+                "results.aem.interfaces.get(...) (ADR 0142 D4)."
+            )
+
+    def aem_stage_ids(self) -> list[str]:
+        """The stage ids whose ``MODEL_STAGE`` holds AEM groups."""
+        if self._stage_cache is None:
+            self.stages()
+        return [sid for sid, name in self._stage_to_grp.items()
+                if name in self._aem_groups]
+
+    def aem_stage(self, stage_id: str) -> AemStage:
+        """The AEM group of ``stage_id`` (ADR 0142 D3), or a refusal."""
+        grp = self._resolve_stage_group(stage_id)
+        name = grp.name.lstrip("/")
+        if stage_id in self._mode_refs or name not in self._aem_groups:
+            raise ValueError(
+                f"{self._path.name}: stage {stage_id!r} holds no AEM group; "
+                f"the stages with AEM groups are {self.aem_stage_ids()}."
+            )
+        if stage_id not in self._aem_stages:
+            stage = AemStage(grp, where=f"{self._path.name} {name}")
+            stage.validate()
+            self._aem_stages[stage_id] = stage
+        return self._aem_stages[stage_id]
 
     def particle_stage_ids(self) -> list[str]:
         """The stage ids whose ``MODEL_STAGE`` holds a particle group."""
@@ -1177,7 +1215,7 @@ class LadrunoReader:
         cut = self._cut(grp)
         # ON_NODES/<res>/TIME is the canonical source; fall back to any
         # ON_* result group carrying a TIME dataset.
-        for bucket in ("ON_NODES", "ON_ELEMENTS", "ON_DOMAIN", "ON_REGIONS"):
+        for bucket in ("ON_NODES", "ON_ELEMENTS", "ON_DOMAIN", "ON_REGIONS", "ON_AEM_BLOCKS"):
             bgrp = results.get(bucket)
             if bgrp is None:
                 continue
@@ -1317,14 +1355,17 @@ class LadrunoReader:
         """
         fem = self.fem()
         if fem is None:
-            if not self._particle_groups:
+            if not self._particle_groups and not self._aem_groups:
                 return None
-            # An all-particle file (ADR 0134 D3): every stage is the
-            # recorder's empty stage. The broker wraps that stage's
-            # empty MODEL group, so the file opens without model_h5=,
-            # and its node and element reads refuse by name.
+            # An all-particle (ADR 0134 D3) or pure-AEM (ADR 0142 D3) file:
+            # every stage is the recorder's empty stage. Wrap that stage's
+            # empty MODEL group so the file opens without model_h5=, and
+            # node/element reads refuse by name.
             from ...mesh.FEMData import FEMData
-            last = self.particle_stage_ids()[-1]
+            last = (
+                self.particle_stage_ids()[-1]
+                if self._particle_groups else self.aem_stage_ids()[-1]
+            )
             fem = FEMData.from_ladruno_model(
                 self._resolve_stage_group(last)["MODEL"])
             fem.units = self.units
@@ -1376,6 +1417,14 @@ class LadrunoReader:
             if stage_id not in self.particle_stage_ids():
                 return []
             return self.particle_stage(stage_id).components()
+        if level is ResultLevel.AEM_BLOCKS:
+            if stage_id not in self.aem_stage_ids():
+                return []
+            return self.aem_stage(stage_id).block_components()
+        if level is ResultLevel.AEM_INTERFACES:
+            if stage_id not in self.aem_stage_ids():
+                return []
+            return self.aem_stage(stage_id).interface_components()
         if stage_id in self._mode_refs:
             on_nodes = _child(grp, "RESULTS/ON_NODES")
             if level is not ResultLevel.NODES or on_nodes is None:
@@ -1648,6 +1697,16 @@ class LadrunoReader:
         bucket = "ON_REGIONS" if region is not None else "ON_DOMAIN"
         eg = _child(grp, f"RESULTS/{bucket}/energyBalance")
         if eg is None:
+            name = grp.name.lstrip("/")
+            if name in self._aem_groups:
+                if region is not None:
+                    raise ValueError(
+                        f"{self._path.name}: per-region energy (region={region}) "
+                        "is not recorded on minor-3 AEM stages; pass region=None."
+                    )
+                cols, values, time = self.aem_stage(stage_id).read_canonical_energy()
+                t_idx = resolve_time_slice(time_slice, time)
+                return cols, values[t_idx], time[t_idx]
             raise ValueError(
                 f"This .ladruno has no {bucket}/energyBalance channel — "
                 "energy was not recorded. Add the recorder's '-G energy' "

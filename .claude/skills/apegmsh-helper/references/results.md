@@ -153,6 +153,21 @@ Notes:
   material-level responses (`material.pstrain`, `material.PStress`, …) land on
   `results.elements.gauss` under canonical names too (ADR 0105 Amendment 1) — see
   `references/ladruno.md` for the fork-only details.
+- **AEM `.ladruno` (`INFO/FORMAT_MINOR_VERSION >= 3`, ADR 0142 D3/D4):** pure-AEM
+  files open directly with `Results.from_ladruno(path)` (no `model_h5=` needed)
+  and read through `results.aem`: `results.aem.stages()`,
+  `results.aem.blocks.registry()` / `.get(component=..., ids=..., time=..., step=...)`
+  (`AemBlockSlab`: `DISPLACEMENT`, `VELOCITY`, `ux`/`uy`/`uz`, `rx`/`ry`/`rz`, `|u|`,
+  `|rot|`, `|v|`, exact rigid-body `KE`, `is_debris`),
+  `results.aem.interfaces.registry()` / `.get(component=...)` (`AemInterfaceSlab`:
+  `DAMAGE`, `SEPARATED`, minor-4 `CRACK_WIDTH`/`FORCE`/`STATE_CODE`),
+  `results.aem.deformed_vertices(step)` (exact 2D rotation or 3D Rodrigues
+  `exp([Log(R)]_x)`), and `results.aem.debris_counts()`. Outputs are keyed by
+  integer output index (`time=`) or `step=`, never float time. `Results.energy()`
+  maps minor-3 `ENERGY` + `ENERGY_BALANCE` onto `KE / IE / DW / ULW / RES / ERR`
+  (preserving `contact_work`, `removed_energy`, `initial_ke`; `RES` subtracts
+  `removed_energy` and closes only when `removed_energy == 0` until minor 4);
+  `results.aem.energy()` reads the raw table even when `ENERGY_BALANCE` is absent.
 - Zero-setup: `Results.demo()` / `make_demo_results(...)` — see §6.
 
 ## 2. The three-broker chain — `model`, `model.fem`, `fem`

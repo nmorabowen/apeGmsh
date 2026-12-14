@@ -89,6 +89,7 @@ from ._composites import (
     NodeResultsComposite,
 )
 from ._inspect import ResultsInspect
+from ._aem import AemResultsComposite
 from ._particles import ParticleResultsComposite
 from .readers._protocol import EigenMode, ResultsReader, StageInfo
 
@@ -410,6 +411,8 @@ class Results:
         self.elements = ElementResultsComposite(self)
         # MPM particle outputs of a .ladruno (ADR 0134 D4).
         self.particles = ParticleResultsComposite(self)
+        # AEM rigid-block and dual-interface outputs of a .ladruno (ADR 0142 D4).
+        self.aem = AemResultsComposite(self)
         self.inspect = ResultsInspect(self)
         self._plot: Optional["ResultsPlot"] = None
 
@@ -2677,6 +2680,7 @@ class Results:
         new.nodes = NodeResultsComposite(new)
         new.elements = ElementResultsComposite(new)
         new.particles = ParticleResultsComposite(new)
+        new.aem = AemResultsComposite(new)
         new.inspect = ResultsInspect(new)
         new._plot = None
         # Custom scalar definitions (ADR 0076) follow stage / mode

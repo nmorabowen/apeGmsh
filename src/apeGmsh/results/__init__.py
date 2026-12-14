@@ -32,6 +32,8 @@ from ._beam_diagrams import (
 )
 from ._plane_recovery import OutOfPlaneRecoveryWarning
 from ._slabs import (
+    AemBlockSlab,
+    AemInterfaceSlab,
     ElementSlab,
     FiberSlab,
     GaussCensus,
@@ -81,6 +83,8 @@ __all__ = [
     # Slab dataclasses (returned from .get())
     "NodeSlab",
     "ElementSlab",
+    "AemBlockSlab",
+    "AemInterfaceSlab",
     "LineStationSlab",
     "GaussCensus",
     "GaussSlab",
