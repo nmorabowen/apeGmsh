@@ -256,6 +256,14 @@ export interface MeshInfo {
    * was built without it, and then the cut face says so instead of a cap.
    */
   nodes?: { ids: BlobRef; xyz: BlobRef };
+  /**
+   * `/opensees/geometry_nodes` (opensees 2.41.0): the mesh nodes the deck
+   * does not declare, put with `nodes` (state/geometryNodes.ts places them in
+   * the deformed shape): `tags` and `diaphragm` (f64, one per node), and each
+   * rigid diaphragm's plane axis and nodes (master first). Absent when the
+   * file lists none.
+   */
+  geometryNodes?: { tags: BlobRef; diaphragm: BlobRef; diaphragms: { perp: 1 | 2 | 3; nodes: BlobRef }[] };
   /** 3-D cross-section prism extrusion and rigid joint-offset geometry blobs for 1-D frame elements. */
   frameExtrusion?: FrameExtrusionBlobs;
   /**

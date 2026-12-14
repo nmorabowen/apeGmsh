@@ -109,6 +109,22 @@ export interface OpenSeesZone {
   definitions: Definitions;
   /** Optional `/opensees/computed_sections` `outline_yz` boundary loops keyed by section tag. */
   computedOutlines?: Readonly<Record<number, readonly (readonly (readonly [number, number])[])[]>>;
+  /** Optional `/opensees/geometry_nodes` (opensees 2.41.0): the mesh nodes the deck does not declare. */
+  geometryNodes?: GeometryNodes;
+}
+
+/**
+ * `/opensees/geometry_nodes` (opensees 2.41.0, h5-schema.md): mesh nodes that
+ * carry geometry or load but are no OpenSees node (the interior of a load-only
+ * `LadrunoMembrane(pg=...)` slab), so no recorder holds a result for them.
+ */
+export interface GeometryNodes {
+  /** the geometry nodes, in broker node order */
+  tags: Float64Array;
+  /** per node, the index into `diaphragms` whose plane holds it, or -1 */
+  diaphragm: Float64Array;
+  /** each rigid diaphragm: its master, the axis normal to its plane (1|2|3), and its nodes (the master then its slaves) */
+  diaphragms: readonly { master: number; perp: 1 | 2 | 3; nodes: Float64Array }[];
 }
 
 /**

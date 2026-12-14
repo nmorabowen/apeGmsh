@@ -1892,6 +1892,46 @@ exists; hashed.
   equation ties' calls stay unlinked, since the source stores no line,
   and the rewritten file still refuses them.
 
+## `/opensees/nodes_ndf` and `/opensees/geometry_nodes` (opensees 2.41.0)
+
+`/opensees/nodes_ndf` (2.14.0) holds the effective ndf of each node the
+deck declares: `tags` (N,) int64 and `ndf` (N,) int8, in broker node order.
+From 2.41.0 it lists **exactly** the declared nodes. A mesh node the deck
+leaves out is a *geometry node*: it carries geometry or load but no DOFs,
+so no recorder can hold a result for it. Today that is the interior of each
+`LadrunoMembrane(pg=...)` panel (`membrane_interior_nodes`): the membrane is
+one macro-element on the panel's boundary loop, and a tributary slab adds
+no stiffness, so its interior grid points never become OpenSees nodes.
+Below 2.41.0 `nodes_ndf` listed every broker node, those included, with
+the envelope ndf.
+
+`/opensees/geometry_nodes` (optional, 2.41.0) lists the geometry nodes,
+written only when the deck leaves a node out:
+
+```
+/opensees/geometry_nodes/
+├── tags        (G,) int64   the geometry nodes, in broker node order
+├── diaphragm   (G,) int64   row of diaphragms/ whose plane holds the node, -1 for none
+└── diaphragms/              only when the broker has a rigid_diaphragm
+    ├── master     (D,)   int64   the retained node
+    ├── perp_dirn  (D,)   int8    1|2|3, the axis normal to the plane (the deck's perpDirn)
+    ├── nodes_ptr  (D+1,) int64   offsets into nodes
+    └── nodes      (sum,) int64   per diaphragm, the master then its slaves
+```
+
+A geometry node is held by a diaphragm when it lies on the plane through
+the master (normal along `perp_dirn`) and inside the in-plane bounding box
+of the diaphragm's nodes, within 1e-6 of the model's extent; of several,
+the one whose master is nearest in plane. Only the global
+`rigid_diaphragm` records of the broker are read. A reader places a
+geometry node from the analysis nodes instead of reporting it unrecorded:
+the app (apeGmshViewer, `state/geometryNodes.ts`) gives a held node the
+diaphragm's rigid in-plane motion, fitted to the master's and slaves'
+recorded translations, and fills every other component by interpolation
+over the mesh graph from the recorded nodes. The group is derived from the
+hashed broker zone and element stores, so it is excluded from `model_hash`
+(`MODEL_HASH_EXCLUDED_CHILDREN`); `nodes_ndf` is hashed.
+
 ## `/meta/session_id` and the geometry sibling
 
 ADR 0112 D1 makes geometry an artifact of its own, and the V0
@@ -3376,7 +3416,7 @@ call `validate_zone_version(...)` for each zone before reading it.
 | Zone | `/meta` key | Root paths | Writer constant (source of truth) | Current | Floor |
 |---|---|---|---|---|---|
 | neutral (broker) | `neutral_schema_version` | `/nodes`, `/elements`, `/physical_groups`, `/labels`, `/mesh_selections`, `/partitions`, `/parts`, `/constraints`, `/reinforce_ties`, `/embed_ties`, `/rebar_elements`, `/contacts`, `/contact_planes`, `/interfaces`, `/loads`, `/masses`, `/composed_from` | [`mesh/_femdata_h5_io.py`](../src/apeGmsh/mesh/_femdata_h5_io.py) `NEUTRAL_SCHEMA_VERSION` | **2.36.0** | **2.10.0** |
-| opensees (bridge) | `opensees_schema_version` | `/opensees/*` | [`opensees/emitter/h5.py`](../src/apeGmsh/opensees/emitter/h5.py) `SCHEMA_VERSION` | **2.40.0** | **2.12.0** |
+| opensees (bridge) | `opensees_schema_version` | `/opensees/*` | [`opensees/emitter/h5.py`](../src/apeGmsh/opensees/emitter/h5.py) `SCHEMA_VERSION` | **2.41.0** | **2.12.0** |
 | results | `results_schema_version` | `/stages/*` (composed `results.h5`, at file root; layout in [`results.h5`](#resultsh5-the-native-results-file)) | [`results/schema/_versions.py`](../src/apeGmsh/results/schema/_versions.py) `RESULTS_SCHEMA_VERSION` | **1.2.0** | **1.0.0** |
 | cuts (sub-zone of opensees) | — (no own key; rides the opensees zone) | `/opensees/cuts`, `/opensees/sweeps` | [`cuts/_h5_io.py`](../src/apeGmsh/cuts/_h5_io.py) `V4_SCHEMA_VERSION` | 2.5.0 | none of its own: it rides the opensees floor |
 | geometry (ADR 0112 D2) | `geometry_schema_version` | `/geometry` (sibling `<stem>.geometry.h5` only) | [`opensees/_internal/schema_version.py`](../src/apeGmsh/opensees/_internal/schema_version.py) `GEOMETRY_SCHEMA_VERSION` | **1.0.0** | **1.0.0** |
@@ -3968,6 +4008,16 @@ detail lives in the `SCHEMA_VERSION` docstring in
   other archive keeps its bytes and hash. A 2.39 reader refuses the stage
   group by name, hence the minor. Additive minor (a 2.39.x reader refuses
   a 2.40.x file, INV-4).
+- `2.41.0` — geometry nodes: `/opensees/nodes_ndf` lists only the nodes
+  the deck declares, and the optional hash-excluded
+  [`/opensees/geometry_nodes`](#opensees-nodes_ndf-and-opensees-geometry_nodes-opensees-2410)
+  lists the mesh nodes it leaves out (a `LadrunoMembrane(pg=...)`
+  interior) with the rigid diaphragm whose plane holds each. Written only
+  when the deck leaves a node out, so every other archive keeps its bytes
+  and hash; a pg= membrane model re-emitted at 2.41 has a new
+  `model_hash` (its `nodes_ndf` shrank). On an older file every broker node
+  is in `nodes_ndf` and none is a geometry node. Additive minor (a 2.40.x
+  reader refuses a 2.41.x file, INV-4).
 
 This is the **current** opensees-zone version (`SCHEMA_VERSION` in
 [`opensees/emitter/h5.py`](../src/apeGmsh/opensees/emitter/h5.py)); check that constant
