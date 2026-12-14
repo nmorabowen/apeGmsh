@@ -100,8 +100,21 @@ never implement.
 ## 4. Verify
 
 - **CI.** For each PR, run ccd_pr `get_status`; if the PR isn't listed there,
-  run `bind_pr`. Read CI from that tool. Never poll or schedule CI checks
-  yourself.
+  run `bind_pr`. Read CI from that tool. Where the app offers it, turn on the
+  PR's monitor (Auto-fix): it wakes the session only on a CI failure, a merge
+  conflict or a review comment, and costs nothing while it waits. Never poll
+  or schedule CI checks yourself: no `sleep`, no `for`/`while` loop over
+  `gh pr checks`, `gh pr view` or `gh run view`, no repeated foreground checks.
+- **When the next step needs green (to land), wait once.** Start exactly one
+  background command per PR and no second one while it runs:
+  `gh pr checks <n> --watch --interval 120 >/dev/null 2>&1; gh pr checks <n>`
+  (`run_in_background`). Its one completion notice is the wake-up. Start it
+  only once `get_status` lists the PR's checks: a watch started before they
+  register can exit at once (the OpenSees fork's recorded trap). A long local
+  build or test is the same: one background command, never `sleep N; cat <log>`.
+  Every wake-up re-reads the whole conversation, so in a large session each
+  poll costs as much as a full turn (2026-12-13 usage audit: CI waiting was
+  about 7–10% of program-session usage, mostly polling loops).
 - **`semantic` PRs get a reviewer from the other family**, based on the PR
   body's `Author-model:` line. Sonnet- and Fable-authored PRs go to
   `prog-reviewer-opus`; Opus-authored PRs go to `prog-reviewer-fable`.
@@ -114,9 +127,16 @@ never implement.
   <pushed-sha> <src paths> <dst paths>`; a pre-push `--head WORKTREE` run
   must add `--strict`.
 
-- **Never end a turn on "waiting for CI or review" (lesson #1567).** At the start
-  of every turn, re-check `gh pr checks <n>` and the PR's `Review-verdict`
-  comments. The nightly `[Program probe]` issue is the backstop.
+- **Never end a turn with a PR that nothing is watching (lesson #1567, revised
+  2026-12-13).** A turn may end while every open PR has its monitor on or one
+  background watch running: that is how the session gets woken. Otherwise start
+  one before ending. At the start of every turn, check once (`get_status`, or a
+  single `gh pr checks <n>`) and read the PR's `Review-verdict` comments. The
+  nightly `[Program probe]` issue and the coordinator's stall check are the
+  backstop.
+- **Don't keep a large session alive just to land.** If your context is past
+  about 300k tokens and all that's left is waiting for CI and landing, post the
+  handoff and queue a continuation chip for the landing.
 
 ## 5. Land
 
@@ -124,7 +144,8 @@ never implement.
   - never with `--auto`;
   - never with `--delete-branch` from a worktree.
 
-  Then confirm `compare/main...<sha>` reports `behind` or `identical`. Once A2
+  Then confirm, once and never in a loop, that `compare/main...<sha>` reports
+  `behind` or `identical`. Once A2
   ships, use its `land_pr` script instead.
 - **Clean up:** close the slice issue and remove `in-flight`.
 
@@ -209,7 +230,8 @@ ref. So a landing right after another waits for `main`'s run on the new head,
 or merges `main` first.
 
 **Stalls.** Notifications get lost: app restarts, dead
-reviewers, the 600 s watchdog. Never end a turn waiting for CI or a review. At
+reviewers, the 600 s watchdog. Never end a turn waiting for CI or a review with
+nothing watching it (§4): a bound monitor or one background watch. At
 every check, look for (a) approved and green PRs not landed, (b) open PRs with
 no `Review-verdict` after about 6 h, (c) lock holders with no PR activity. Read
 the PR, then nudge the session with the exact next command. Reviewers run long
