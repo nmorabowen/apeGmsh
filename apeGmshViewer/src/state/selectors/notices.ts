@@ -5,6 +5,7 @@ import { indexOf } from "../search.ts";
 import { memoryNotice } from "../memory.ts";
 import { pairSessions } from "../../schema/geometry.ts";
 import { pairingNotice, particleNotices } from "../results.ts";
+import { aemNotices } from "../aem.ts";
 import { toolNotices } from "../tools.ts";
 import { type ContourView, baseName } from "./base.ts";
 import { contourView } from "./contour.ts";
@@ -137,6 +138,8 @@ export function noticesOf(s: State): string[] {
   if (d) out.push(d);
   // ADR 0134 D5: the particles drawn, how they are coloured, and what of them is not drawn.
   out.push(...particleNotices(s));
+  // ADR 0142 D5: the AEM blocks/interfaces drawn, scalar range, and interface/debris counts.
+  out.push(...aemNotices(s));
   // ADR 0137 D4 (#3057): memory short for the model on screen or being loaded.
   const mem = s.memory !== null && s.memory.path === s.artifacts.model?.path ? memoryNotice(s.memory) : null;
   if (mem) out.push(mem);

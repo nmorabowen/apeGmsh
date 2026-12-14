@@ -607,6 +607,22 @@ handle(ipcMain, "particles:readOutput")((_e, r) => {
   if (!f.ok) return { ok: false, seq: r.seq, error: f.error };
   return resultsHost.readParticleOutput({ path: f.path, stage: r.stage, output: r.output, field: r.field, seq: r.seq });
 });
+// ADR 0142 D5: Contract 2 AEM stages in the open `.ladruno`, checked through `setFile`.
+handle(ipcMain, "aem:index")((_e, path) => {
+  const f = setFile("aem:index", "results", path);
+  if (!f.ok) return f;
+  return resultsHost.aemIndex(f.path);
+});
+handle(ipcMain, "aem:readModel")((_e, r) => {
+  const f = setFile("aem:readModel", "results", r.path);
+  if (!f.ok) return f;
+  return resultsHost.readAemModel({ path: f.path, stage: r.stage });
+});
+handle(ipcMain, "aem:readOutput")((_e, r) => {
+  const f = setFile("aem:readOutput", "results", r.path);
+  if (!f.ok) return { ok: false, seq: r.seq, error: f.error };
+  return resultsHost.readAemOutput({ path: f.path, stage: r.stage, output: r.output, seq: r.seq });
+});
 handle(ipcMain, "particles:set")(() => {
   const set = windowSet();
   if ("reason" in set) return { ok: false, error: `particles:set reads only the open set's particle set, and ${set.reason}` };

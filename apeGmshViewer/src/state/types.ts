@@ -22,6 +22,7 @@ export type { Chain, ChainNode, Field } from "../chain/resolve.ts";
 export type { AnalysisDef, DeclParams, DeclRecord, DeclValue, Definitions, DefObject, NeutralLoads, OpsFamily, ProgramDecls, SectionProfile, SequenceZone, StageDef, Table } from "../model/types.ts";
 
 export * from "./types/model.ts";
+export * from "./types/aem.ts";
 export * from "./types/results.ts";
 export * from "./types/user.ts";
 export * from "./types/variants.ts";

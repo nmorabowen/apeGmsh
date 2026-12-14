@@ -46,6 +46,9 @@ import type { MaterialTestAnswer } from "./materialTest.ts";
 import type { OpenSet } from "./pairing.ts";
 import type { ModelOpened } from "./loader/protocol.ts";
 import type {
+  AemIndexAnswer,
+  AemModelAnswer,
+  AemOutputAnswer,
   HingeHistoryAnswer,
   ParticleIndexAnswer,
   ParticleOutputAnswer,
@@ -135,6 +138,9 @@ export interface Invoke {
   "particles:set": { req: []; res: ParticleSetAnswer };
   "particles:harness": { req: []; res: ParticleHarnessJob | null };
   "particles:harnessStill": { req: []; res: string };
+  "aem:index": { req: [path: string]; res: AemIndexAnswer };
+  "aem:readModel": { req: [req: { path: string; stage: string }]; res: AemModelAnswer };
+  "aem:readOutput": { req: [req: { path: string; stage: string; output: number; seq: number }]; res: AemOutputAnswer };
   "particles:harnessDone": { req: [result: unknown]; res: void };
   "source:goto": { req: [file: string, line: number]; res: SourceResult };
   "user:read": { req: [req: { path: string; model: string | null; results: string | null }]; res: UserReadIn };
@@ -371,6 +377,25 @@ export const REQUEST_GUARDS = {
   "particles:set": { unchecked: "takes no argument" },
   "particles:harness": { unchecked: "takes no argument" },
   "particles:harnessStill": { unchecked: "takes no argument" },
+  "aem:index": { check: ([path]) => onePath("aem:index", path), refuse: (why) => ({ ok: false, error: why }) },
+  "aem:readModel": {
+    check: ([req]) => {
+      const r = req as Loose<Invoke["aem:readModel"]["req"][0]> | null;
+      if (!r || typeof r.path !== "string" || typeof r.stage !== "string") return no(`aem:readModel: malformed request ${shown(req)}`);
+      return pass(r as Invoke["aem:readModel"]["req"][0]);
+    },
+    refuse: (why) => ({ ok: false, error: why }),
+  },
+  "aem:readOutput": {
+    check: ([req]) => {
+      const r = req as Loose<Invoke["aem:readOutput"]["req"][0]> | null;
+      if (!r || typeof r.path !== "string" || typeof r.stage !== "string" || typeof r.output !== "number" || typeof r.seq !== "number") {
+        return no(`aem:readOutput: malformed request ${shown(req)}`);
+      }
+      return pass(r as Invoke["aem:readOutput"]["req"][0]);
+    },
+    refuse: (why) => ({ ok: false, seq: -1, error: why }),
+  },
   "particles:harnessDone": { unchecked: "checked by its handler in main/modes/measure.ts (a follow-up moves it here)" },
   "source:goto": { unchecked: "checked by main/source.ts goToSource, which answers its own refusal" },
   "user:read": {
@@ -600,6 +625,9 @@ export interface PreloadApi {
   particleSet: Call<"particles:set">;
   particleHarness: Call<"particles:harness">;
   particleHarnessStill: Call<"particles:harnessStill">;
+  aemIndex: Call<"aem:index">;
+  readAemModel: Call<"aem:readModel">;
+  readAemOutput: Call<"aem:readOutput">;
   particleHarnessDone: Call<"particles:harnessDone">;
   materialTestRun: Call<"materialTest:run">;
   materialTestCancel: Call<"materialTest:cancel">;

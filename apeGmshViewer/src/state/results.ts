@@ -27,11 +27,12 @@
 
 import type { ContourCmap, ContourState, Event, Lineage, ParticleFieldInfo, ParticlesState, ParticleStageInfo, ProgramDecls, ResultsInfo, State, UnitSystemId } from "./types.ts";
 import { parseDeclaredUnits, UNIT_SYSTEMS } from "./units.ts";
-import { PARTICLES_UNREAD, SIDE_CHANNEL_DECL_VERBS, SIDE_CHANNEL_LINE_FORWARD, SIDE_CHANNEL_LINE_REVERSE } from "../schema/results.ts";
+import { AEM_UNREAD, PARTICLES_UNREAD, SIDE_CHANNEL_DECL_VERBS, SIDE_CHANNEL_LINE_FORWARD, SIDE_CHANNEL_LINE_REVERSE } from "../schema/results.ts";
 
 // The results-file vocabulary lives in src/schema/results.ts (VR3-e, #3190), which the
 // reader imports too; this path keeps every name for the state's importers.
 export {
+  AEM_UNREAD,
   PARTICLES_UNREAD,
   SIDE_CHANNEL_DECL_FROM,
   SIDE_CHANNEL_DECL_VERBS,
@@ -49,9 +50,9 @@ export type ResultsPairing =
   /**
    * a results file is open with no model loaded; its embedded /model is not drawn (V4b).
    * `particlesOnly`: the file holds particles only (`particlesOnly(info)`), which read
-   * without a model (ADR 0134 D3); absent for every other file
+   * without a model (ADR 0134 D3); `aemOnly`: the file holds AEM blocks only (ADR 0142 D3)
    */
-  | { state: "noModel"; particlesOnly?: true }
+  | { state: "noModel"; particlesOnly?: true; aemOnly?: true }
   /** the results file carries no hash to pair by */
   | { state: "unpairable"; reason: string };
 
@@ -70,6 +71,14 @@ export function particlesOnly(info: Pick<ResultsInfo, "path" | "stages">): boole
   if (!LADRUNO.test(info.path) || info.stages.length === 0) return false;
   return info.stages.every(
     (s) => s.unread.includes(PARTICLES_UNREAD) && s.nodal.length === 0 && s.gauss.length === 0 && (s.lineStations?.length ?? 0) === 0 && (s.springs ?? 0) === 0,
+  );
+}
+
+/** Whether a `.ladruno` holds AEM blocks/interfaces only and no FE results (ADR 0142 D3). */
+function aemOnly(info: Pick<ResultsInfo, "path" | "stages">): boolean {
+  if (!LADRUNO.test(info.path) || info.stages.length === 0) return false;
+  return info.stages.every(
+    (s) => s.unread.includes(AEM_UNREAD) && s.nodal.length === 0 && s.gauss.length === 0 && (s.lineStations?.length ?? 0) === 0 && (s.springs ?? 0) === 0,
   );
 }
 
@@ -167,7 +176,11 @@ export function pairResults(
   results: ResultsInfo | null,
 ): ResultsPairing {
   if (!results) return { state: "none" };
-  if (!model) return particlesOnly(results) ? { state: "noModel", particlesOnly: true } : { state: "noModel" };
+  if (!model) {
+    if (particlesOnly(results)) return { state: "noModel", particlesOnly: true };
+    if (aemOnly(results)) return { state: "noModel", aemOnly: true };
+    return { state: "noModel" };
+  }
   const r = results.lineage;
   if (!r && LADRUNO.test(results.path)) {
     const why = results.lineageReason ?? "INFO/PROVENANCE carries no model_hash and fem_hash";
@@ -502,6 +515,9 @@ export function pairingNotice(p: ResultsPairing, resultsName: string): string | 
     case "noModel":
       if (p.particlesOnly === true || PARTICLE_SET.test(resultsName)) {
         return `No model is open for ${resultsName}: it holds particles only, and particles read without a model (ADR 0134).`;
+      }
+      if (p.aemOnly === true) {
+        return `No model is open for ${resultsName}: it holds AEM blocks only, and AEM results read without a model (ADR 0142).`;
       }
       if (LADRUNO.test(resultsName)) return `Results not drawn: no model is open for ${resultsName}; open the model.h5 the run was emitted from.`;
       return `Results not drawn: no model is open for ${resultsName}. Its embedded /model is not drawn by this version; open the model.h5 it was written from.`;

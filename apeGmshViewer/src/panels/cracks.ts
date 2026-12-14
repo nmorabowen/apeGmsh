@@ -11,7 +11,7 @@
 // Follows ADR 0112 D6 (`panel-allow-list`): imports only `store`, `selectors`,
 // `types`, and `ui/dom`.
 
-import { CMAP_NAMES, CRACK_FACE, crackFieldOf, fmtValue, rampCss, shellCrackFieldOf } from "../state/selectors.ts";
+import { aemCracksOf, CMAP_NAMES, CRACK_FACE, crackFieldOf, fmtValue, rampCss, shellCrackFieldOf } from "../state/selectors.ts";
 import type { State, Store } from "../state/store.ts";
 import type { ContourCmap, Event } from "../state/types.ts";
 import { byId, el, listen } from "../ui/dom.ts";
@@ -23,7 +23,8 @@ export function mountCracks(store: Store): () => void {
   const render = (s: State) => {
     const f = crackFieldOf(s);
     const sh = shellCrackFieldOf(s);
-    const sig = JSON.stringify([s.cracks, f && [f.groups.map((g) => g.id), f.refused], sh && [sh.groups.map((g) => g.id), sh.refused]]);
+    const aem = aemCracksOf(s);
+    const sig = JSON.stringify([s.cracks, f && [f.groups.map((g) => g.id), f.refused], sh && [sh.groups.map((g) => g.id), sh.refused], aem]);
     if (sig === lastSig) return;
     lastSig = sig;
     for (const u of unlisten) u();
@@ -43,18 +44,24 @@ export function mountCracks(store: Store): () => void {
 export function renderCracks(s: State, dispatch: (e: Event) => void = () => {}, unlisten: (() => void)[] = []): HTMLElement | null {
   const field = crackFieldOf(s);
   const shells = shellCrackFieldOf(s);
-  if (!field && !shells) return null;
+  const aem = aemCracksOf(s);
+  if (!field && !shells && !aem) return null;
   const c = s.cracks;
   const box = el("div", "cracks");
   box.append(el("h3", "cracks-header", "Cracks"));
 
+  const aemOnly = aem !== null && !field && !shells;
   const modes = el("div", "legend-mode cracks-modes");
-  const toggle = el("button", "cracks-toggle" + (c.on ? " on" : ""), "3D cracks");
-  toggle.title = field
-    ? "Draw a disc in each crack plane at every Gauss point, coloured by the crack's opening"
-    : "Draw a tick along each crack's trace on the shells' outer concrete layers";
+  const toggle = el("button", "cracks-toggle" + (c.on ? " on" : ""), aemOnly ? "AEM cracks" : "3D cracks");
+  toggle.title = aemOnly
+    ? "Draw AEM interface cracks and separated faces coloured by interface damage"
+    : field
+      ? "Draw a disc in each crack plane at every Gauss point, coloured by the crack's opening"
+      : "Draw a tick along each crack's trace on the shells' outer concrete layers";
   const cmapSelect = el("select", "cracks-cmap");
-  cmapSelect.title = "the colour of the opening, over the minimum opening..the largest opening on screen";
+  cmapSelect.title = aemOnly
+    ? "colour ramp for interface damage over [min damage .. 1]"
+    : "the colour of the opening, over the minimum opening..the largest opening on screen";
   for (const name of CMAP_NAMES) {
     const o = el("option", undefined, name);
     o.value = name;
@@ -65,8 +72,53 @@ export function renderCracks(s: State, dispatch: (e: Event) => void = () => {}, 
     listen(toggle, "click", () => dispatch({ type: "setCracks", on: !c.on })),
     listen(cmapSelect, "change", () => dispatch({ type: "setCracks", cmap: cmapSelect.value as ContourCmap })),
   );
-  modes.append(toggle, ...(field ? [cmapSelect] : []));
+  modes.append(toggle, ...(field || aem ? [cmapSelect] : []));
   box.append(modes);
+
+  if (aemOnly) {
+    const fieldRow = el("div", "deform-scale-row cracks-row aem-cracks-row");
+    const fieldSelect = el("select", "cracks-field");
+    fieldSelect.title = "AEM interface scalar field driving the crack colour ramp";
+    const dmgOpt = el("option", undefined, "damage");
+    dmgOpt.value = "damage";
+    dmgOpt.selected = true;
+    fieldSelect.append(dmgOpt);
+    const minInput = el("input", "deform-scale cracks-min");
+    minInput.type = "number";
+    minInput.step = "0.05";
+    minInput.min = "0";
+    minInput.max = "1";
+    minInput.value = fmtValue(Math.max(0, Math.min(1, c.minOpening)));
+    minInput.title = "unseparated interfaces with damage below this threshold are hidden (0 shows intact interfaces too)";
+    unlisten.push(
+      listen(minInput, "change", () => {
+        const v = Number(minInput.value);
+        if (minInput.value.trim() !== "" && Number.isFinite(v) && v >= 0 && v <= 1) {
+          dispatch({ type: "setCracks", minOpening: v });
+        } else {
+          minInput.setCustomValidity("the minimum damage must be a number between 0 and 1");
+        }
+      }),
+    );
+    fieldRow.append(el("span", undefined, "field"), fieldSelect, el("span", undefined, "min dmg"), minInput);
+    box.append(fieldRow);
+
+    const ramp = el("div", "legend-row cracks-ramp-row");
+    const chip = el("span", "chip cracks-ramp");
+    chip.style.background = rampCss(c.cmap);
+    chip.title = "interface damage colour over [min damage .. 1.0 (separated)]";
+    ramp.append(el("span", "cracks-range-min", fmtValue(Math.max(0, Math.min(1, c.minOpening)))), chip, el("span", "cracks-range-max", "1.0"));
+    box.append(ramp);
+
+    box.append(
+      el(
+        "div",
+        "legend-note cracks-note aem-cracks-counts",
+        `AEM interfaces (${aem.numInterfaces.toLocaleString()}): ${aem.intact.toLocaleString()} intact · ${aem.cracked.toLocaleString()} cracked · ${aem.separated.toLocaleString()} separated`,
+      ),
+    );
+    return box;
+  }
 
   if (shells) {
     const faceRow = el("div", "deform-scale-row cracks-face-row");
@@ -154,6 +206,15 @@ export function renderCracks(s: State, dispatch: (e: Event) => void = () => {}, 
       ),
     );
     for (const why of shells.refused) box.append(el("div", "legend-note cracks-note", `not drawn: ${why}`));
+  }
+  if (aem) {
+    box.append(
+      el(
+        "div",
+        "legend-note cracks-note aem-cracks-counts",
+        `AEM interfaces (${aem.numInterfaces.toLocaleString()}): ${aem.intact.toLocaleString()} intact · ${aem.cracked.toLocaleString()} cracked · ${aem.separated.toLocaleString()} separated`,
+      ),
+    );
   }
   return box;
 }

@@ -57,7 +57,7 @@
 //
 // Browser-safe: no Node import.
 
-import { PARTICLES_UNREAD } from "../schema/results.ts";
+import { AEM_UNREAD, PARTICLES_UNREAD } from "../schema/results.ts";
 import type { LineStationComponent } from "../schema/lineStation.ts";
 import { parseDeclaredUnits, UNIT_SYSTEM_IDS } from "../schema/units.ts";
 import { partFileOf } from "../schema/partFile.ts";
@@ -70,6 +70,7 @@ import { spatialDimOf } from "./ladrunoInfo.ts";
 import { collectModelLocalAxes, collectStepLocalAxes, resolveLocalAxes, type FrameRows, type LocalAxesReads, type LocalAxesSource } from "./ladrunoLocalAxes.ts";
 import { readColumnsBySlab } from "./ladrunoNodal.ts";
 import { isH5Error, LadrunoParticles, particleEvidence, type PCtors, type PGroup } from "./ladrunoParticles.ts";
+import { aemEvidence, LADRUNO_AEM_MINOR, LadrunoAem, type AemCtors } from "./ladrunoAem.ts";
 import type { ElementIds, NodalInfo, ResultsH5, StageInfo } from "./results.ts";
 import { openH5ByRule, type H5RuleOpenable, type OpenStep } from "./h5open.ts";
 import { checkStep, H5T_FLOAT, H5T_INTEGER, isDataset, isGroup, oneValue, toFloat64, trimNulAndSpace } from "./h5util.ts";
@@ -90,6 +91,8 @@ export { LINE_STATION_COMPONENTS, normalizeLineStationComponent, quaternionToZRe
 export const LADRUNO_GENERATOR = "Ladruno";
 /** The first `INFO@FORMAT_MINOR_VERSION` whose stages may hold particles (the fork's contract §2.1: the minor is the feature flag). */
 export const LADRUNO_PARTICLES_MINOR = 2;
+/** The first `INFO@FORMAT_MINOR_VERSION` whose stages may hold AEM blocks/interfaces (ADR 0142 D3). */
+const LADRUNO_AEM_MINOR_VERSION = LADRUNO_AEM_MINOR;
 /** The `INFO@FORMAT_VERSION` values this reader opens; equal to Python's `LADRUNO_SUPPORTED_FORMAT_VERSIONS`. */
 export const LADRUNO_SUPPORTED_FORMAT_VERSIONS: readonly number[] = [1] as const;
 
@@ -237,6 +240,12 @@ export class LadrunoFile {
    */
   readonly particles: LadrunoParticles | null;
   /**
+   * The AEM block/interface stages (ADR 0142 D3; reader/ladrunoAem.ts), indexed at open
+   * and read by output on request; null below FORMAT_MINOR_VERSION 3, where an AEM
+   * group is not read (the index warns).
+   */
+  readonly aem: LadrunoAem | null;
+  /**
    * The reader-rule step that opened the file (232a §2.5), whether `f` is a repaired copy (the
    * user's file is never written), and the user's file's superblock flags at the open (null for
    * a version-0/1 superblock).
@@ -286,16 +295,31 @@ export class LadrunoFile {
     // Each stage read as the fork's stage_report reads it (schema §7b.2): T', or why it does not read.
     const reads = stageGroups.map((s) => committedSteps(s.group, this.h5));
     const withParticles = stageGroups.filter((_s, i) => evidence[i] === true);
+    const aemCtors = h5 as unknown as AemCtors;
+    const hasAemStage = stageGroups.map((s) => aemEvidence(s.group, aemCtors));
+    const withAem = stageGroups.filter((_s, i) => hasAemStage[i] === true);
     if (part && withParticles.length > 0) {
       throw new LadrunoError(
         "unsupported",
         `${path} is one part of a partitioned run and ${withParticles.map((s) => s.group.path).join(", ")} holds particles; particle results are serial only (the fork's MPM contract §2.2, C2-PART)`,
       );
     }
+    if (part && withAem.length > 0) {
+      throw new LadrunoError(
+        "unsupported",
+        `${path} is one part of a partitioned run and ${withAem.map((s) => s.group.path).join(", ")} holds AEM blocks/interfaces; AEM results are serial only (ADR 0142 D3, C2-AEM-PART)`,
+      );
+    }
     const readsParticles = formatMinorVersion >= LADRUNO_PARTICLES_MINOR;
+    const readsAem = formatMinorVersion >= LADRUNO_AEM_MINOR;
     if (!readsParticles && withParticles.length > 0) {
       warnings.push(
         `${withParticles.map((s) => s.group.path).join(", ")} holds a particle group, and INFO@FORMAT_MINOR_VERSION is ${formatMinorVersion}: a file with particles writes minor >= ${LADRUNO_PARTICLES_MINOR} (C2-MINOR), so its particles are not read`,
+      );
+    }
+    if (!readsAem && withAem.length > 0) {
+      warnings.push(
+        `${withAem.map((s) => s.group.path).join(", ")} holds an AEM group, and INFO@FORMAT_MINOR_VERSION is ${formatMinorVersion}: a file with AEM results writes minor >= ${LADRUNO_AEM_MINOR} (C2-AEM-MINOR), so its AEM groups are not read`,
       );
     }
     // In a file with particles, a stage whose own groups do not read (a stage torn while laid out, or
@@ -332,9 +356,9 @@ export class LadrunoFile {
     };
     const hostFailures = new Map<string, string>();
     const hosts = stageGroups.map((s, i) => {
-      if (!particleFile) return this.readHost(s.group, s.id, warnings, readsParticles, cutOf(i));
+      if (!particleFile) return this.readHost(s.group, s.id, warnings, readsParticles, cutOf(i), readsAem);
       try {
-        const h = this.readHost(s.group, s.id, warnings, readsParticles, cutOf(i));
+        const h = this.readHost(s.group, s.id, warnings, readsParticles, cutOf(i), readsAem);
         if (h.onNodes) this.discoverModes(h.onNodes, []);
         return h;
       } catch (err) {
@@ -354,6 +378,16 @@ export class LadrunoFile {
     this.particles = readsParticles
       ? new LadrunoParticles(ctors, f as unknown as PGroup, stageGroups.map((s, i) => ({ id: s.id, group: s.group as unknown as PGroup, fileKind: hosts[i]!.fileKind })), dim, opened.step)
       : null;
+    this.aem = readsAem && withAem.length > 0 ? new LadrunoAem(aemCtors, stageGroups, dim) : null;
+    for (const r of this.aem?.refused ?? []) {
+      warnings.push(`${r.group}: its AEM groups are refused and not read: ${r.reason}`);
+      const unread = hosts.find((h) => h.stage.id === r.stageId)?.stage.unread;
+      const at = unread ? unread.indexOf(AEM_UNREAD) : -1;
+      if (unread && at >= 0) unread[at] = `ON_AEM_BLOCKS (AEM refused, not read: ${r.reason})`;
+    }
+    for (const s of this.aem?.stages ?? []) {
+      if (s.torn !== null) warnings.push(`${s.group}/RESULTS/ON_AEM_BLOCKS: ${s.nOutputs} output${s.nOutputs === 1 ? "" : "s"} read; ${s.torn}`);
+    }
     for (const r of this.particles?.refused ?? []) {
       warnings.push(`${r.group}: its particles are refused and not read: ${r.reason}`);
       // PARTICLES_UNREAD says the particles read (state/results.ts `particlesOnly`); a refused stage says why it did not.
@@ -909,7 +943,7 @@ export class LadrunoFile {
   }
 
   /** `cut`: T' of a killed file's stage (schema §7b.2), or null to read the stage as it is. */
-  private readHost(g: LGroup, id: string, warnings: string[], readsParticles: boolean, cut: number | null = null): { stage: StageInfo; fileKind: string; onNodes: LGroup | null } {
+  private readHost(g: LGroup, id: string, warnings: string[], readsParticles: boolean, cut: number | null = null, readsAem = false): { stage: StageInfo; fileKind: string; onNodes: LGroup | null } {
     const kindAttr = g.attrs["KIND"];
     const kind = kindAttr === undefined ? undefined : oneValue(kindAttr.value);
     if (typeof kind !== "string" || !(kind in KIND_MAP)) {
@@ -928,6 +962,8 @@ export class LadrunoFile {
           const bg = this.group(results, b);
           for (const r of bg.keys()) unread.push(`${b}/${r}`);
         } else if (b === "ON_PARTICLES" && readsParticles) unread.push(PARTICLES_UNREAD);
+        else if (b === "ON_AEM_BLOCKS" && readsAem) unread.push(AEM_UNREAD);
+        else if (b === "ON_AEM_INTERFACES" && readsAem) continue;
         else unread.push(`${b} (not a RESULTS bucket this reader knows)`);
       }
     }

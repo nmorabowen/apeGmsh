@@ -1524,3 +1524,44 @@ readout's "At step k" line) reads through it.
   it. The spike's uncached second reader cost 1.17x.
 - **Error.** One run per row on a shared machine, CPU 45 to 82% during the runs; read the per-step
   times as equal within noise, not as a ranking.
+
+## AEM rigid-block contour & unified cracks (ADR 0142 Slice 3)
+
+Contract 2 minor-3 AEM blocks (`MODEL/AEM_BLOCKS`, `RESULTS/ON_AEM_BLOCKS`) and dual interfaces
+(`MODEL/AEM_INTERFACES`, `RESULTS/ON_AEM_INTERFACES`) read lazily through the loader process
+(`aem:index`, `aem:readModel`, `aem:readOutput`) and rendered in place into persistent stage GPU
+buffers (`src/renderer/aem.ts`, `AemLayer`, ADR 0137 D7) with shared contour colouring, `#aem-scale`,
+and unified Cracks overlay (`src/panels/cracks.ts`).
+
+### Method
+
+- Machine: Windows 11, Electron 44.5.1, three.js r186, h5wasm 0.10.3, Node 24.
+- Four synthetic Contract 2 minor-3 `.ladruno` benchmark files generated in scratch (not committed),
+  each with 30 committed transient outputs (`DISPLACEMENT`, `VELOCITY`, `ENERGY`, `ACTIVE_CONTACTS`,
+  `DAMAGE`, `SEPARATED`):
+  - `2D 1k blocks`: 40 × 25 extruded quad blocks (1,000 blocks, 1,935 interfaces, 2.12 MB)
+  - `2D 10k blocks`: 100 × 100 extruded quad blocks (10,000 blocks, 19,800 interfaces, 21.13 MB)
+  - `3D 1k blocks`: 10 × 10 × 10 hex blocks (1,000 blocks, 2,700 interfaces, 4.03 MB)
+  - `3D 10k blocks`: 25 × 20 × 20 hex blocks (10,000 blocks, 28,700 interfaces, 40.75 MB)
+- Each run launched a fresh Electron window (`--mode=view --disable-frame-rate-limit --disable-gpu-vsync`),
+  timed spawn to first painted AEM frame (`#aem-scale` and `#phase` visible + 2 `requestAnimationFrame`s),
+  then scrubbed continuously through all 30 outputs for 3 s (waiting for each step read and paint to settle,
+  contouring `|u|` with unified Cracks enabled), and sampled the process-tree working set.
+
+### Rows
+
+| date | model | size (MB) | blocks | interfaces | first frame (ms) | scrub (steps/s) | scrub (ms/step) | memory MB (main+loader+renderer / GPU) |
+|---|---|---|---|---|---|---|---|---|
+| 2026-12-14 | `aem_2d_1k.ladruno` | 2.12 | 1,000 | 1,935 | 480 | 45.7 | 21.9 | 569.5 / 150.8 |
+| 2026-12-14 | `aem_2d_10k.ladruno` | 21.13 | 10,000 | 19,800 | 546 | 40.8 | 24.5 | 620.9 / 185.7 |
+| 2026-12-14 | `aem_3d_1k.ladruno` | 4.03 | 1,000 | 2,700 | 488 | 45.5 | 22.0 | 584.7 / 153.5 |
+| 2026-12-14 | `aem_3d_10k.ladruno` | 40.75 | 10,000 | 28,700 | 716 | 36.8 | 27.2 | 750.0 / 195.2 |
+
+- **Interactive scrubbing up to 10k 3D blocks.** Persistent pre-allocated GPU buffers update 120,000
+  block triangles, 120,000 outline edges, and 28,700 interface overlays in place (with full per-block
+  Rodrigues $\mathrm{SO}(3)$ rotation, scalar evaluation, and HDF5 hyperslab IPC) at 36.8 steps/s
+  (27.2 ms/step), staying above 30 fps end to end.
+- **No history in memory.** Only the active output hyperslab and static stage geometry stay resident
+  in `Effects`; working set grows modestly from 585 MB (1k 3D) to 750 MB (10k 3D) across main,
+  loader, and renderer combined.
+

@@ -14,6 +14,7 @@
 // `withLineDiagramPick`, `syncLineDiagramDerived`).
 
 import { reduceClip } from "./clip.ts";
+import { reduceAem } from "./aem.ts";
 import { particleSystemOf, reduceParticles } from "./results.ts";
 import { componentName, contourKeysOf, defaultPick, hasPick, isContourCmap, isLevels, MAX_LEVELS } from "./contour.ts";
 import { defaultLineDiagramComponent, lineDiagramKeysOf } from "./lineDiagram.ts";
@@ -1080,6 +1081,27 @@ function reduceEvent(s: State, e: Event): State {
       const declared = s.units ?? s.results?.units ?? particleSystemOf(particles);
       const contour = declared === s.contour.declaredUnits ? s.contour : syncContourUnits(s.contour, declared, true);
       return { ...s, particles, contour };
+    }
+    case "aemOpened":
+    case "aemLoaded":
+    case "aemFailed":
+    case "aemClosed":
+    case "setAemStage":
+    case "setAemOutput":
+    case "setAemColour":
+    case "setAemOn":
+    case "aemFrame": {
+      const aem = reduceAem(s.aem, e);
+      if (aem === s.aem) return s;
+      // On first AEM-only load (not a re-read of an already-ready AEM state), turn deformed
+      // motion on at true scale (1.0) and show interface cracks when the stage carries them.
+      if (e.type === "aemLoaded" && s.aem?.status !== "ready" && aem && aem.stages.length > 0 && s.mesh === null) {
+        const st0 = aem.stages[aem.stage];
+        const deform = s.deform.on ? s.deform : { ...s.deform, on: true };
+        const cracks = st0?.hasInterfaces && !s.cracks.on ? { ...s.cracks, on: true } : s.cracks;
+        return { ...s, aem, deform, cracks };
+      }
+      return { ...s, aem };
     }
     case "variantsRead":
     case "variantSwitch":

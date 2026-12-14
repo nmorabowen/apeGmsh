@@ -25,6 +25,7 @@ export interface CameraContext {
   frame(info: MeshInfo, heading: Heading | null, focus: Focus | null): void;
   frameGeometry(g: GeometryInfo, heading: Heading | null): void;
   fitParticles(heading: Heading | null): boolean;
+  fitAem?(heading: Heading | null): boolean;
   frameTo(focus: Focus | null): void;
   currentPose(): CameraPose;
 }
@@ -52,7 +53,7 @@ export class ViewportCamera {
     const s = c.store.get();
     if (c.geometryInfo && (s.phase.at?.kind === "geometry" || !s.mesh)) c.frameGeometry(c.geometryInfo, null);
     else if (s.mesh) c.frame(s.mesh, null, null);
-    else c.fitParticles(null);
+    else if (!c.fitParticles(null)) c.fitAem?.(null);
   }
 
   /**
@@ -66,7 +67,7 @@ export class ViewportCamera {
     const s = c.store.get();
     if (c.geometryInfo && (s.phase.at?.kind === "geometry" || !s.mesh)) c.frameGeometry(c.geometryInfo, heading);
     else if (s.mesh) c.frame(s.mesh, heading, frameFocus(c.full, s.mesh, c.blobs, c.drawn, null, null));
-    else c.fitParticles(heading);
+    else if (!c.fitParticles(heading)) c.fitAem?.(heading);
   }
 
   /**
