@@ -1,6 +1,6 @@
 # ADR 0142 — AEM in apeGmsh: the block-interface set beside the deck, AEM results in `.ladruno`, and a unified three.js viewer layer
 
-**Status:** Proposed (2026-12-13; awaits owner ratification on the human-gate PR). Merging the PR that flips this Status to Accepted is the acceptance. The pointers in ADRs 0112, 0023, 0113, and 0138 land with acceptance (ADR 0121 D5).
+**Status:** Accepted (2026-12-14; ratified by the owner on #3368). Merging the PR that flips this Status (`human-gate`) is the acceptance. The pointers in ADRs 0112, 0023, 0113, and 0138 land with it (ADR 0121 D5).
 
 **Owner:** nmora
 
