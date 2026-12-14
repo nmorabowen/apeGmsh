@@ -281,6 +281,89 @@ test("s.aem reducer lifecycle, standalone auto-enable of deform & cracks, and se
   assert.equal(s.aem, null);
 });
 
+test("V2/V4/V5: same-path re-read preserves user deform/cracks toggles, loading keeps last counts, minDamage is independent of minOpening", () => {
+  const st: AemStageInfo = {
+    id: "MODEL_STAGE[0]",
+    name: "MODEL_STAGE[0]",
+    ndm: 3,
+    numBlocks: 3,
+    numInterfaces: 16,
+    hasInterfaces: true,
+    nOutputs: 4,
+    steps: [0, 1, 2, 3],
+    time: [0, 0.1, 0.2, 0.3],
+    fields: aemFieldsForDim(3),
+    torn: null,
+  };
+  // First load of a new standalone AEM path turns deform on at scale=1 and cracks on.
+  let s = reduce(initialState, { type: "setDeformScale", scale: 5 });
+  s = reduce(s, { type: "aemOpened", path: "/tmp/a.ladruno" });
+  s = reduce(s, { type: "aemLoaded", path: "/tmp/a.ladruno", stages: [st], unread: [] });
+  assert.equal(s.deform.on, true);
+  assert.equal(s.deform.scale, 1, "first standalone AEM load resets true scale 1.0");
+  assert.equal(s.cracks.on, true);
+
+  // User switches both off and changes scale; re-opening/re-loading the SAME path must NOT turn them back on (V2).
+  s = reduce(s, { type: "setDeform", on: false });
+  s = reduce(s, { type: "setDeformScale", scale: 4 });
+  s = reduce(s, { type: "setCracks", on: false, minOpening: 2.0, minDamage: 0.35 });
+  assert.equal(s.cracks.minOpening, 2.0);
+  assert.equal(s.cracks.minDamage, 0.35);
+  assert.throws(() => reduce(s, { type: "setCracks", minDamage: 1.5 }), RangeError);
+  assert.throws(() => reduce(s, { type: "setCracks", minDamage: -0.1 }), RangeError);
+
+  s = reduce(s, { type: "aemOpened", path: "/tmp/a.ladruno" });
+  s = reduce(s, { type: "aemLoaded", path: "/tmp/a.ladruno", stages: [st], unread: [] });
+  assert.equal(s.deform.on, false, "V2: re-read keeps deformed off");
+  assert.equal(s.deform.scale, 4, "V2: re-read keeps user scale");
+  assert.equal(s.cracks.on, false, "V2: re-read keeps cracks off");
+
+  // Loading a NEW path resets to first-load defaults.
+  s = reduce(s, { type: "aemOpened", path: "/tmp/b.ladruno" });
+  s = reduce(s, { type: "aemLoaded", path: "/tmp/b.ladruno", stages: [st], unread: [] });
+  assert.equal(s.deform.on, true);
+  assert.equal(s.deform.scale, 1);
+  assert.equal(s.cracks.on, true);
+
+  // V4: ready counts are preserved while the next output is loading (never flashes all-intact).
+  s = reduce(s, {
+    type: "aemFrame",
+    frame: {
+      stage: 0,
+      output: 3,
+      status: "ready",
+      error: null,
+      blocks: 3,
+      noValue: 0,
+      range: { min: 0, max: 1 },
+      intactInterfaces: 10,
+      crackedInterfaces: 4,
+      separatedInterfaces: 2,
+      debrisBlocks: 1,
+      activeContacts: 0,
+    },
+  });
+  s = reduce(s, { type: "setAemOutput", output: 2 });
+  s = reduce(s, {
+    type: "aemFrame",
+    frame: {
+      stage: 0,
+      output: 2,
+      status: "loading",
+      error: null,
+      blocks: 0,
+      noValue: 0,
+      range: null,
+      intactInterfaces: 0,
+      crackedInterfaces: 0,
+      separatedInterfaces: 0,
+      debrisBlocks: 0,
+      activeContacts: 0,
+    },
+  });
+  assert.deepEqual(aemCracksOf(s), { stageName: "MODEL_STAGE[0]", ndm: 3, numInterfaces: 16, intact: 10, cracked: 4, separated: 2 });
+});
+
 test("AemLayer pre-allocates persistent GPU buffers once per stage and disposes cleanly on stage switch or null", () => {
   const model = make2DModel();
   const step: AemStepData = {

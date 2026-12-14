@@ -382,8 +382,12 @@ export class LadrunoFile {
     for (const r of this.aem?.refused ?? []) {
       warnings.push(`${r.group}: its AEM groups are refused and not read: ${r.reason}`);
       const unread = hosts.find((h) => h.stage.id === r.stageId)?.stage.unread;
-      const at = unread ? unread.indexOf(AEM_UNREAD) : -1;
-      if (unread && at >= 0) unread[at] = `ON_AEM_BLOCKS (AEM refused, not read: ${r.reason})`;
+      if (unread) {
+        const msg = `ON_AEM_BLOCKS (AEM refused, not read: ${r.reason})`;
+        const at = unread.indexOf(AEM_UNREAD);
+        if (at >= 0) unread[at] = msg;
+        else unread.push(msg);
+      }
     }
     for (const s of this.aem?.stages ?? []) {
       if (s.torn !== null) warnings.push(`${s.group}/RESULTS/ON_AEM_BLOCKS: ${s.nOutputs} output${s.nOutputs === 1 ? "" : "s"} read; ${s.torn}`);

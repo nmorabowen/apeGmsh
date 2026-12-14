@@ -72,7 +72,20 @@ export function reduceAem(a: AemState | null, e: AemEvent): AemState | null {
   switch (e.type) {
     case "aemOpened": {
       if (a && a.path === e.path) return { ...a, status: "loading", error: null };
-      return { path: e.path, status: "loading", error: null, stages: [], unread: [], stage: 0, output: 0, colour: "|u|", on: a?.on ?? true, frame: null };
+      return {
+        path: e.path,
+        status: "loading",
+        error: null,
+        stages: [],
+        unread: [],
+        stage: 0,
+        output: 0,
+        colour: "|u|",
+        on: a?.on ?? true,
+        initialized: false,
+        lastCounts: null,
+        frame: null,
+      };
     }
     case "aemLoaded": {
       if (!a || a.path !== e.path) throw new Error(`aemLoaded: ${e.path} is not the AEM file being read (${a ? a.path : "none"})`);
@@ -83,11 +96,11 @@ export function reduceAem(a: AemState | null, e: AemEvent): AemState | null {
         }
       }
       const keepId = a.status === "ready" || a.stages.length > 0 ? (a.stages[a.stage]?.id ?? null) : null;
-      return { ...a, status: "ready", error: null, stages: e.stages, unread: e.unread, ...settle(a, e.stages, keepId), frame: null };
+      return { ...a, status: "ready", error: null, stages: e.stages, unread: e.unread, initialized: true, ...settle(a, e.stages, keepId), frame: null };
     }
     case "aemFailed":
       if (!a || a.path !== e.path) throw new Error(`aemFailed: ${e.path} is not the AEM file being read (${a ? a.path : "none"})`);
-      return { ...a, status: "failed", error: e.error, stages: [], unread: [], frame: null };
+      return { ...a, status: "failed", error: e.error, stages: [], unread: [], lastCounts: null, frame: null };
     case "aemClosed":
       return null;
     case "setAemStage": {
@@ -98,7 +111,7 @@ export function reduceAem(a: AemState | null, e: AemEvent): AemState | null {
       if (e.stage === a.stage) return a;
       const st = a.stages[e.stage]!;
       const colour = a.colour !== null && fieldOffered(st, a.colour) ? a.colour : defaultAemColour(st);
-      return { ...a, stage: e.stage, output: lastOutput(st), colour, frame: null };
+      return { ...a, stage: e.stage, output: lastOutput(st), colour, lastCounts: null, frame: null };
     }
     case "setAemOutput": {
       if (!a || a.status !== "ready") throw new Error("setAemOutput: no AEM stages are read");
@@ -126,7 +139,11 @@ export function reduceAem(a: AemState | null, e: AemEvent): AemState | null {
       if (!Number.isInteger(f.blocks) || f.blocks < 0 || !Number.isInteger(f.noValue) || f.noValue < 0 || f.noValue > f.blocks) {
         throw new RangeError(`aemFrame: ${f.noValue} without a value of ${f.blocks} blocks`);
       }
-      return { ...a, frame: f };
+      const lastCounts =
+        f.status === "ready"
+          ? { intact: f.intactInterfaces, cracked: f.crackedInterfaces, separated: f.separatedInterfaces }
+          : a.lastCounts;
+      return { ...a, frame: f, lastCounts };
     }
     default: {
       const unknown: never = e;
@@ -171,13 +188,17 @@ export function aemCracksOf(s: Pick<State, "aem">): AemCrackSummary | null {
   const st = activeAemStage(s);
   if (!st || !st.hasInterfaces || st.numInterfaces === 0) return null;
   const f = s.aem?.frame;
+  const cached = s.aem?.lastCounts ?? null;
+  const intact = f?.status === "ready" ? f.intactInterfaces : (cached?.intact ?? st.numInterfaces);
+  const cracked = f?.status === "ready" ? f.crackedInterfaces : (cached?.cracked ?? 0);
+  const separated = f?.status === "ready" ? f.separatedInterfaces : (cached?.separated ?? 0);
   return {
     stageName: st.name,
     ndm: st.ndm,
     numInterfaces: st.numInterfaces,
-    intact: f?.status === "ready" ? f.intactInterfaces : st.numInterfaces,
-    cracked: f?.status === "ready" ? f.crackedInterfaces : 0,
-    separated: f?.status === "ready" ? f.separatedInterfaces : 0,
+    intact,
+    cracked,
+    separated,
   };
 }
 

@@ -35,6 +35,7 @@ class DomEl {
     removeProperty() {},
   };
   children: (DomEl | string)[] = [];
+  parent: DomEl | null = null;
   listeners = new Map<string, (() => void)[]>();
   classList = {
     add: (c: string) => {
@@ -53,10 +54,16 @@ class DomEl {
     this.tag = tag;
   }
   append(...xs: (DomEl | string)[]) {
+    for (const x of xs) if (typeof x !== "string") x.parent = this;
     this.children.push(...xs);
   }
   replaceChildren(...xs: (DomEl | string)[]) {
+    for (const x of xs) if (typeof x !== "string") x.parent = this;
     this.children = [...xs];
+  }
+  remove() {
+    if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this);
+    this.parent = null;
   }
   setAttribute() {}
   setCustomValidity(m: string) {
@@ -171,7 +178,7 @@ test("unified Cracks card renders AEM cracks toggle, damage field, colormap, min
     cmapSel.value = "viridis";
     cmapSel.trigger("change");
 
-    const minIn = box.all((e) => e.className.includes("cracks-min"))[0]!;
+    const minIn = box.all((e) => e.className.includes("cracks-min-damage"))[0]!;
     minIn.value = "0.25";
     minIn.trigger("change");
 
@@ -181,7 +188,7 @@ test("unified Cracks card renders AEM cracks toggle, damage field, colormap, min
     assert.deepEqual(events, [
       { type: "setCracks", on: false },
       { type: "setCracks", cmap: "viridis" },
-      { type: "setCracks", minOpening: 0.25 },
+      { type: "setCracks", minDamage: 0.25 },
     ]);
   });
 });
@@ -227,6 +234,48 @@ test("#display, #deform, and #contour unhide on standalone AEM and dispatch setA
       scaleInput.value = "5";
       scaleInput.trigger("change");
       assert.equal(store.get().deform.scale, 5);
+
+      // V3: scrubbing steps + loading/ready frames must NOT rebuild #display or #contour <select>!
+      const fieldSelAfter = els["contour"]!.all((e) => e.className.includes("aem-contour-field"))[0]!;
+      const displayChildBefore = els["display"]!.children[0]!;
+      store.dispatch({ type: "setAemOutput", output: 2 });
+      store.dispatch({
+        type: "aemFrame",
+        frame: {
+          stage: 0,
+          output: 2,
+          status: "loading",
+          error: null,
+          blocks: 0,
+          noValue: 0,
+          range: null,
+          intactInterfaces: 0,
+          crackedInterfaces: 0,
+          separatedInterfaces: 0,
+          debrisBlocks: 0,
+          activeContacts: 0,
+        },
+      });
+      store.dispatch({
+        type: "aemFrame",
+        frame: {
+          stage: 0,
+          output: 2,
+          status: "ready",
+          error: null,
+          blocks: 24,
+          noValue: 0,
+          range: { min: 0, max: 0.2 },
+          intactInterfaces: 35,
+          crackedInterfaces: 3,
+          separatedInterfaces: 2,
+          debrisBlocks: 5,
+          activeContacts: 1,
+        },
+      });
+      assert.strictEqual(els["contour"]!.all((e) => e.className.includes("aem-contour-field"))[0], fieldSelAfter, "V3: <select> survives step scrub without rebuild");
+      assert.strictEqual(els["display"]!.children[0], displayChildBefore, "V3: #display is not rebuilt on step scrub");
+      assert.match(els["contour"]!.textContent, /5 debris/, "V3: debris count updates in place");
     } finally {
       dispose();
     }

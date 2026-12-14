@@ -4,13 +4,16 @@
 // C2-AEM-MINOR refusal on minor < 3 files, and checks unread-bucket tagging.
 
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
 import { ResultsHost } from "../src/main/results.ts";
+import { createH5, type H5Creatable } from "../src/reader/h5open.ts";
 import { openLadruno } from "../src/reader/ladruno.ts";
 import type { ResultsH5 } from "../src/reader/results.ts";
 import { AEM_UNREAD } from "../src/schema/results.ts";
+import { tempDir } from "./tmpdir.ts";
 
 await h5wasm.ready;
 const H5 = h5wasm as unknown as ResultsH5;
@@ -135,5 +138,77 @@ test("C2-AEM-MINOR: minor < 3 .ladruno files expose rf.aem === null and ResultsH
     if (!idx.ok) assert.match(idx.error, /C2-AEM-MINOR|below 3|no AEM/);
   } finally {
     host.close();
+  }
+});
+
+test("V6 & N10: interfaces-without-blocks refused loudly (C2-AEM-PAIR), 2D missing THICKNESS & duplicate block IDs refused", () => {
+  const dir = tempDir("agv-aem-bad-");
+
+  // 1. Interfaces present without AEM_BLOCKS -> refused in rf.aem.refused, warnings, and stage unread (never silent).
+  const ifcOnly = join(dir, "ifc_only.ladruno");
+  const f1 = createH5(h5wasm as unknown as H5Creatable<h5wasm.File>, ifcOnly);
+  try {
+    const info = f1.create_group("INFO");
+    info.create_attribute("GENERATOR", "Ladruno");
+    info.create_attribute("FORMAT_VERSION", 1, [], "<i");
+    info.create_attribute("FORMAT_MINOR_VERSION", 3, [], "<i");
+    info.create_attribute("SPATIAL_DIM", 2, [], "<i");
+    const st = f1.create_group("MODEL_STAGE[0]");
+    st.create_attribute("KIND", "transient");
+    const mi = st.create_group("MODEL").create_group("AEM_INTERFACES");
+    mi.create_dataset({ name: "ID", data: new BigInt64Array([1n]), shape: [1], dtype: "<q" });
+    const ri = st.create_group("RESULTS").create_group("ON_AEM_INTERFACES");
+    ri.create_dataset({ name: "STEP", data: new Int32Array([0]), shape: [1], dtype: "<i" });
+    ri.create_dataset({ name: "TIME", data: new Float64Array([0]), shape: [1], dtype: "<d" });
+    ri.create_dataset({ name: "DAMAGE", data: new Float64Array([0]), shape: [1, 1], dtype: "<d" });
+    ri.create_dataset({ name: "SEPARATED", data: new Uint8Array([0]), shape: [1, 1], dtype: "<B" });
+  } finally {
+    f1.close();
+  }
+  const rf1 = openLadruno(H5, ifcOnly);
+  try {
+    assert.ok(rf1.aem, "file with AEM interfaces only still runs AEM validation");
+    assert.equal(rf1.aem.stages.length, 0);
+    assert.equal(rf1.aem.refused.length, 1);
+    assert.match(rf1.aem.refused[0]!.reason, /C2-AEM-PAIR/);
+    assert.ok(rf1.index.warnings.some((w) => w.includes("C2-AEM-PAIR")), rf1.index.warnings.join("; "));
+    assert.ok(rf1.index.stages[0]!.unread.some((u) => u.includes("C2-AEM-PAIR")), rf1.index.stages[0]!.unread.join("; "));
+  } finally {
+    rf1.close();
+  }
+
+  // 2. 2D blocks with duplicate IDs (and missing THICKNESS) refused on readModel (N10).
+  const dup2d = join(dir, "dup_2d.ladruno");
+  const f2 = createH5(h5wasm as unknown as H5Creatable<h5wasm.File>, dup2d);
+  try {
+    const info = f2.create_group("INFO");
+    info.create_attribute("GENERATOR", "Ladruno");
+    info.create_attribute("FORMAT_VERSION", 1, [], "<i");
+    info.create_attribute("FORMAT_MINOR_VERSION", 3, [], "<i");
+    info.create_attribute("SPATIAL_DIM", 2, [], "<i");
+    const st = f2.create_group("MODEL_STAGE[0]");
+    st.create_attribute("KIND", "transient");
+    const mb = st.create_group("MODEL").create_group("AEM_BLOCKS");
+    mb.create_dataset({ name: "ID", data: new BigInt64Array([5n, 5n]), shape: [2], dtype: "<q" });
+    mb.create_dataset({ name: "CENTROID0", data: new Float64Array([0, 0, 1, 0]), shape: [2, 2], dtype: "<d" });
+    mb.create_dataset({ name: "MASS", data: new Float64Array([1, 1]), shape: [2], dtype: "<d" });
+    mb.create_dataset({ name: "INERTIA", data: new Float64Array([1, 1]), shape: [2], dtype: "<d" });
+    mb.create_dataset({ name: "THICKNESS", data: new Float64Array([0.5, 0.5]), shape: [2], dtype: "<d" });
+    mb.create_dataset({ name: "VERTEX_OFFSETS", data: new BigInt64Array([0n, 3n, 6n]), shape: [3], dtype: "<q" });
+    mb.create_dataset({ name: "LOCAL_VERTICES", data: new Float64Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]), shape: [6, 2], dtype: "<d" });
+    const rb = st.create_group("RESULTS").create_group("ON_AEM_BLOCKS");
+    rb.create_dataset({ name: "STEP", data: new Int32Array([0]), shape: [1], dtype: "<i" });
+    rb.create_dataset({ name: "TIME", data: new Float64Array([0]), shape: [1], dtype: "<d" });
+    rb.create_dataset({ name: "DISPLACEMENT", data: new Float64Array(6), shape: [1, 2, 3], dtype: "<d" });
+    rb.create_dataset({ name: "VELOCITY", data: new Float64Array(6), shape: [1, 2, 3], dtype: "<d" });
+  } finally {
+    f2.close();
+  }
+  const rf2 = openLadruno(H5, dup2d);
+  try {
+    assert.ok(rf2.aem && rf2.aem.stages.length === 1);
+    assert.throws(() => rf2.aem!.readModel(rf2.aem!.stages[0]!.stageId), /C2-AEM-UNIQUE-IDS/);
+  } finally {
+    rf2.close();
   }
 });

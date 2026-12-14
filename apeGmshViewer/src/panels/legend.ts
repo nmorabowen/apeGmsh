@@ -167,6 +167,18 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
   let lastContour = "";
   let lastDeform = "";
   let lastTheme = "";
+  let lastAemStruct = "";
+  let aemNoteEl: HTMLElement | null = null;
+  const aemStructSig = (x: State): string => (x.aem ? `${x.aem.path}|${x.aem.status}|${x.aem.stage}|${x.aem.on}` : "");
+  const syncAemNote = (x: State): void => {
+    if (!aemNoteEl) return;
+    const st = activeAemStage(x);
+    if (!st || !x.aem) return;
+    const f = x.aem.frame;
+    const debris = f?.status === "ready" && f.debrisBlocks > 0 ? ` · ${f.debrisBlocks.toLocaleString()} debris` : "";
+    const text = `${st.numBlocks.toLocaleString()} rigid blocks${debris}`;
+    if (aemNoteEl.textContent !== text) aemNoteEl.textContent = text;
+  };
   type SizeControls = { slider: HTMLInputElement; label: HTMLElement; auto: HTMLElement; of: (s: State) => { size: number | null; auto: boolean } };
   let sizeControls: SizeControls[] = [];
   // Updated in place: rebuilding the card under a dragged slider would drop the drag.
@@ -197,7 +209,7 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
       s.visibility.showOffsets === prev.visibility.showOffsets &&
       s.nodes.on === prev.nodes.on &&
       s.supports === prev.supports &&
-      s.aem === prev.aem &&
+      aemStructSig(s) === lastAemStruct &&
       gaussSig === lastGauss
     ) {
       // (V4d) The cards follow the deformed shape's state in every mode, and the Contour card alone follows
@@ -208,12 +220,17 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
           lastDeform = deformSignature(s);
           renderDeform(s);
         } else syncDeformLoading(s);
-        if ((contour || (s.mesh === null && activeAemStage(s) !== null)) && contourSignature(s) !== lastContour) renderContourCard(s);
+        if ((contour || (s.mesh === null && activeAemStage(s) !== null)) && contourSignature(s) !== lastContour) {
+          renderContourCard(s);
+        } else {
+          syncAemNote(s);
+        }
         return;
       }
     }
     lastTheme = theme;
     lastGauss = gaussSig;
+    lastAemStruct = aemStructSig(s);
     lastDeform = deformSignature(s);
     for (const u of unlisten) u();
     unlisten = [];
@@ -255,7 +272,14 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
       const meshRow = el("div", "legend-mode legend-mesh");
       const edgesBtn = el("button", "mesh-edges" + (s.visibility.edges && surfacesOn ? " on" : ""), "edges");
       edgesBtn.disabled = !surfacesOn;
-      edgesBtn.title = surfacesOn ? "toggle outline edges (E)" : "outline edges are hidden while surfaces are off";
+      edgesBtn.title =
+        s.mesh === null && aem !== null
+          ? surfacesOn
+            ? "toggle block outline edges (E)"
+            : "block outline edges are hidden while blocks are off"
+          : surfacesOn
+            ? "toggle mesh outline edges (E)"
+            : "mesh outline edges are hidden while 2-D/3-D surfaces are off";
       unlisten.push(listen(edgesBtn, "click", () => store.dispatch({ type: "setEdges", on: !store.get().visibility.edges })));
       meshRow.append(edgesBtn);
       for (const p of SURFACE_OPACITY_PRESETS) {
@@ -492,13 +516,14 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
         row.append(field);
         contourCard.append(row);
       }
-      const f = s.aem.frame;
-      const debrisNote = f?.status === "ready" && f.debrisBlocks > 0 ? ` · ${f.debrisBlocks.toLocaleString()} debris` : "";
-      contourCard.append(el("div", "legend-note", `${aem.numBlocks.toLocaleString()} rigid blocks${debrisNote}`));
+      aemNoteEl = el("div", "legend-note", "");
+      syncAemNote(s);
+      contourCard.append(aemNoteEl);
       lastContour = contourSignature(s);
       scaleChrome?.clamp();
       return;
     }
+    aemNoteEl = null;
     const contourRow = el("div", "legend-mode");
     const contourBtn = el("button", "contour-toggle" + (contour ? " on" : ""), "contour");
     contourBtn.title = contour ? `colour ${lastBy === "role" ? "by structural role" : "by physical group"} again` : "colour the model by a result field";
@@ -859,7 +884,7 @@ export function userResultsGroup(s: State): { label: string; rows: UserResultRow
 function contourSignature(s: State): string {
   const aem = activeAemStage(s);
   if (s.mesh === null && aem !== null && s.aem) {
-    return JSON.stringify(["aem", aem.id, s.aem.colour, s.aem.frame?.debrisBlocks ?? 0, s.contour.cmap]);
+    return JSON.stringify(["aem", aem.id, s.aem.colour, s.contour.cmap]);
   }
   const v = contourView(s);
   const picker = contourFieldsOf(s);

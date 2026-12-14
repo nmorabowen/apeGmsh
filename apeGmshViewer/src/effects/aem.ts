@@ -59,6 +59,7 @@ export class AemFeed {
       if (had === null && s.aem === null) return;
       this.aemFor = null;
       this.aemToken++;
+      this.aemFitted = null;
       this.modelCache = null;
       this.outputCache = null;
       queueMicrotask(() => {
@@ -118,7 +119,7 @@ export class AemFeed {
       s.deform.ghost ? 1 : 0,
       s.cracks.on ? 1 : 0,
       s.cracks.cmap,
-      s.cracks.minOpening,
+      s.cracks.minDamage,
       s.visibility.opacity,
       s.visibility.edges ? 1 : 0,
     ].join("|");
@@ -139,7 +140,7 @@ export class AemFeed {
         s.deform.ghost,
         s.cracks.on,
         s.cracks.cmap,
-        s.cracks.minOpening,
+        s.cracks.minDamage,
         s.visibility.opacity,
         s.visibility.edges,
         s.mesh === null && s.geometry === null,

@@ -75,7 +75,8 @@ export function renderCracks(s: State, dispatch: (e: Event) => void = () => {}, 
   modes.append(toggle, ...(field || aem ? [cmapSelect] : []));
   box.append(modes);
 
-  if (aemOnly) {
+  const appendAemControls = () => {
+    if (!aem) return;
     const fieldRow = el("div", "deform-scale-row cracks-row aem-cracks-row");
     const fieldSelect = el("select", "cracks-field");
     fieldSelect.title = "AEM interface scalar field driving the crack colour ramp";
@@ -83,18 +84,18 @@ export function renderCracks(s: State, dispatch: (e: Event) => void = () => {}, 
     dmgOpt.value = "damage";
     dmgOpt.selected = true;
     fieldSelect.append(dmgOpt);
-    const minInput = el("input", "deform-scale cracks-min");
+    const minInput = el("input", "deform-scale cracks-min-damage");
     minInput.type = "number";
     minInput.step = "0.05";
     minInput.min = "0";
     minInput.max = "1";
-    minInput.value = fmtValue(Math.max(0, Math.min(1, c.minOpening)));
-    minInput.title = "unseparated interfaces with damage below this threshold are hidden (0 shows intact interfaces too)";
+    minInput.value = fmtValue(Math.max(0, Math.min(1, c.minDamage)));
+    minInput.title = "unseparated AEM interfaces with damage below this threshold are hidden (0 shows intact interfaces too)";
     unlisten.push(
       listen(minInput, "change", () => {
         const v = Number(minInput.value);
         if (minInput.value.trim() !== "" && Number.isFinite(v) && v >= 0 && v <= 1) {
-          dispatch({ type: "setCracks", minOpening: v });
+          dispatch({ type: "setCracks", minDamage: v });
         } else {
           minInput.setCustomValidity("the minimum damage must be a number between 0 and 1");
         }
@@ -103,12 +104,14 @@ export function renderCracks(s: State, dispatch: (e: Event) => void = () => {}, 
     fieldRow.append(el("span", undefined, "field"), fieldSelect, el("span", undefined, "min dmg"), minInput);
     box.append(fieldRow);
 
-    const ramp = el("div", "legend-row cracks-ramp-row");
-    const chip = el("span", "chip cracks-ramp");
-    chip.style.background = rampCss(c.cmap);
-    chip.title = "interface damage colour over [min damage .. 1.0 (separated)]";
-    ramp.append(el("span", "cracks-range-min", fmtValue(Math.max(0, Math.min(1, c.minOpening)))), chip, el("span", "cracks-range-max", "1.0"));
-    box.append(ramp);
+    if (aemOnly) {
+      const ramp = el("div", "legend-row cracks-ramp-row");
+      const chip = el("span", "chip cracks-ramp");
+      chip.style.background = rampCss(c.cmap);
+      chip.title = "interface damage colour over [min damage .. 1.0 (separated)]";
+      ramp.append(el("span", "cracks-range-min", fmtValue(Math.max(0, Math.min(1, c.minDamage)))), chip, el("span", "cracks-range-max", "1.0"));
+      box.append(ramp);
+    }
 
     box.append(
       el(
@@ -117,6 +120,10 @@ export function renderCracks(s: State, dispatch: (e: Event) => void = () => {}, 
         `AEM interfaces (${aem.numInterfaces.toLocaleString()}): ${aem.intact.toLocaleString()} intact · ${aem.cracked.toLocaleString()} cracked · ${aem.separated.toLocaleString()} separated`,
       ),
     );
+  };
+
+  if (aemOnly) {
+    appendAemControls();
     return box;
   }
 
@@ -208,13 +215,7 @@ export function renderCracks(s: State, dispatch: (e: Event) => void = () => {}, 
     for (const why of shells.refused) box.append(el("div", "legend-note cracks-note", `not drawn: ${why}`));
   }
   if (aem) {
-    box.append(
-      el(
-        "div",
-        "legend-note cracks-note aem-cracks-counts",
-        `AEM interfaces (${aem.numInterfaces.toLocaleString()}): ${aem.intact.toLocaleString()} intact · ${aem.cracked.toLocaleString()} cracked · ${aem.separated.toLocaleString()} separated`,
-      ),
-    );
+    appendAemControls();
   }
   return box;
 }

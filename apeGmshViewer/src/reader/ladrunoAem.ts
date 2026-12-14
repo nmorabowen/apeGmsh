@@ -243,7 +243,10 @@ export class LadrunoAem {
         if (hasMi !== hasRi) {
           throw new Error(`C2-AEM-PAIR: MODEL/AEM_INTERFACES (${hasMi}) and RESULTS/ON_AEM_INTERFACES (${hasRi}) must appear together`);
         }
-        if (!hasMb || !model || !res) continue;
+        if (!hasMb) {
+          throw new Error("C2-AEM-PAIR: AEM_INTERFACES / ON_AEM_INTERFACES present without matching MODEL/AEM_BLOCKS and RESULTS/ON_AEM_BLOCKS");
+        }
+        if (!model || !res) continue;
 
         const mb = optGroup(h5, model, "AEM_BLOCKS");
         const rb = optGroup(h5, res, "ON_AEM_BLOCKS");
@@ -358,11 +361,19 @@ export class LadrunoAem {
     const inertia = readFloats(reqDataset(h5, mb, "INERTIA"));
     const vertexOffsets = readInts(reqDataset(h5, mb, "VERTEX_OFFSETS"));
     const localVertices = readFloats(reqDataset(h5, mb, "LOCAL_VERTICES"));
-    const thkDs = ndm === 2 ? optDataset(h5, mb, "THICKNESS") : null;
-    const thickness = thkDs ? readFloats(thkDs) : null;
+    const thickness = ndm === 2 ? readFloats(reqDataset(h5, mb, "THICKNESS")) : null;
 
     if (blockIds.length !== nb || centroid0.length !== nb * ndm || mass.length !== nb) {
       throw new Error(`${mb.path}: block array length mismatch for nb=${nb}, ndm=${ndm}`);
+    }
+    if (thickness !== null && thickness.length !== nb) {
+      throw new Error(`${mb.path}/THICKNESS: expected ${nb} values, got ${thickness.length} (C2-AEM-THICKNESS)`);
+    }
+    const seenBlockIds = new Set<number>();
+    for (let i = 0; i < nb; i++) {
+      const id = blockIds[i]!;
+      if (seenBlockIds.has(id)) throw new Error(`${mb.path}/ID: duplicate block id ${id} (C2-AEM-UNIQUE-IDS)`);
+      seenBlockIds.add(id);
     }
     const expectedInertia = ndm === 2 ? nb : nb * 3;
     if (inertia.length !== expectedInertia) {
@@ -374,6 +385,12 @@ export class LadrunoAem {
       const mi = st.modelIfaces;
       const ids = readInts(reqDataset(h5, mi, "ID"));
       const ni = ids.length;
+      const seenIfaceIds = new Set<number>();
+      for (let i = 0; i < ni; i++) {
+        const id = ids[i]!;
+        if (seenIfaceIds.has(id)) throw new Error(`${mi.path}/ID: duplicate interface id ${id} (C2-AEM-UNIQUE-IDS)`);
+        seenIfaceIds.add(id);
+      }
       const blockPairs = readInts(reqDataset(h5, mi, "BLOCK_PAIRS"));
       if (blockPairs.length !== ni * 2) {
         throw new Error(`${mi.path}/BLOCK_PAIRS: expected ${ni * 2} values, got ${blockPairs.length}`);

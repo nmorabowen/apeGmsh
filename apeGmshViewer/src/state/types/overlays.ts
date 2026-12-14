@@ -58,6 +58,8 @@ export interface CracksState {
   readonly on: boolean;
   /** an opening below this is not drawn (>= 0; default 0: every crack that opened) */
   readonly minOpening: number;
+  /** AEM interface damage threshold in [0, 1] (ADR 0142 D5; separate from FE minOpening length) */
+  readonly minDamage: number;
   /** the map of the opening, over minOpening..the largest opening on screen (default turbo) */
   readonly cmap: ContourCmap;
   /** the disc size multiplier on 0.4 x the Gauss spacing (default 1, > 0) */

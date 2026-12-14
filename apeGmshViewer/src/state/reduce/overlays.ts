@@ -13,7 +13,7 @@ export type Overlays = Pick<State, "supports" | "principal" | "cracks" | "reacti
 export const initialSupports: SupportsState = { on: false, scale: 1 };
 
 export const initialPrincipal: PrincipalState = { on: false, field: null, show: [true, true, true], head: "axis", cmap: "RdBu_r", scale: 1, headSize: 10, thin: true };
-export const initialCracks: CracksState = { on: false, minOpening: 0, cmap: "turbo", scale: 1, face: "both", style: "lines" };
+export const initialCracks: CracksState = { on: false, minOpening: 0, minDamage: 0, cmap: "turbo", scale: 1, face: "both", style: "lines" };
 export const initialReactions: ReactionsState = { on: false, scale: 1, headSize: 12, colorBy: "mono", thin: true, component: "resultant", allNodes: false, forces: true, moments: true };
 export const initialHinges: HingesState = { on: false, colorBy: "rotation", size: null, auto: true, element: null, end: "i", axis: "z", history: null, notice: null };
 export const initialSprings: SpringsState = { on: false, scale: 1, headSize: 12, colorBy: "mono", thin: true, component: "resultant", notice: null };
@@ -81,6 +81,9 @@ export function reduceOverlays(o: Overlays, e: OverlaysEvent): Overlays {
       if (e.minOpening !== undefined && (typeof e.minOpening !== "number" || !Number.isFinite(e.minOpening) || e.minOpening < 0)) {
         throw new RangeError(`setCracks: the minimum opening must be a finite number of 0 or more; got ${JSON.stringify(e.minOpening)}`);
       }
+      if (e.minDamage !== undefined && (typeof e.minDamage !== "number" || !Number.isFinite(e.minDamage) || e.minDamage < 0 || e.minDamage > 1)) {
+        throw new RangeError(`setCracks: the minimum damage must be a finite number between 0 and 1; got ${JSON.stringify(e.minDamage)}`);
+      }
       if (e.scale !== undefined && (typeof e.scale !== "number" || !Number.isFinite(e.scale) || e.scale <= 0)) {
         throw new RangeError(`setCracks: the scale must be a finite number above 0; got ${JSON.stringify(e.scale)}`);
       }
@@ -88,7 +91,15 @@ export function reduceOverlays(o: Overlays, e: OverlaysEvent): Overlays {
       if (e.face !== undefined && !["both", "plus", "minus"].includes(e.face)) throw new RangeError(`setCracks: face ${JSON.stringify(e.face)}`);
       if (e.style !== undefined && !["lines", "ticks"].includes(e.style)) throw new RangeError(`setCracks: style ${JSON.stringify(e.style)}`);
       const cur = o.cracks;
-      const next: CracksState = { on: e.on ?? cur.on, minOpening: e.minOpening ?? cur.minOpening, cmap: e.cmap ?? cur.cmap, scale: e.scale ?? cur.scale, face: e.face ?? cur.face, style: e.style ?? cur.style };
+      const next: CracksState = {
+        on: e.on ?? cur.on,
+        minOpening: e.minOpening ?? cur.minOpening,
+        minDamage: e.minDamage ?? cur.minDamage,
+        cmap: e.cmap ?? cur.cmap,
+        scale: e.scale ?? cur.scale,
+        face: e.face ?? cur.face,
+        style: e.style ?? cur.style,
+      };
       return (Object.keys(next) as (keyof CracksState)[]).every((k) => next[k] === cur[k]) ? o : { ...o, cracks: next };
     }
     case "setReactions": {

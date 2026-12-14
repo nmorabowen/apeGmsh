@@ -121,7 +121,6 @@ export class AemLayer {
       computeAemBlockPositions(frame.model, frame.step?.displacement ?? null, effectiveScale, layout, this.triBuf, this.edgeBuf);
       const triGeo = this.blockMesh.geometry;
       (triGeo.getAttribute("position") as THREE.BufferAttribute).needsUpdate = true;
-      triGeo.computeVertexNormals();
 
       const plain = new THREE.Color(look.plain);
       fillAemBlockColors(layout, frame.scalar, frame.range, frame.cmap, [plain.r, plain.g, plain.b], this.triColBuf);
@@ -129,11 +128,14 @@ export class AemLayer {
 
       const bm = this.blockMesh.material as THREE.MeshStandardMaterial;
       const op = Math.max(0, Math.min(1, frame.opacity));
+      const wantTrans = op < 1;
       this.blockMesh.visible = op > 0 && layout.numTriangles > 0;
       bm.opacity = op;
-      bm.transparent = op < 1;
-      bm.depthWrite = op >= 1;
-      bm.needsUpdate = true;
+      bm.depthWrite = !wantTrans;
+      if (bm.transparent !== wantTrans) {
+        bm.transparent = wantTrans;
+        bm.needsUpdate = true;
+      }
 
       const edgeGeo = this.blockEdges.geometry;
       (edgeGeo.getAttribute("position") as THREE.BufferAttribute).needsUpdate = true;

@@ -952,9 +952,10 @@ function reduceEvent(s: State, e: Event): State {
       return { ...s, view: { frameSeq: s.view.frameSeq + 1 } };
     case "setCamera":
     case "cameraMoved": {
-      // ADR 0134 D5: particles drawn with no mesh are something to frame too (renderer/viewport.ts `fitParticles`).
+      // ADR 0134 D5 / ADR 0142 D5: standalone particles or AEM blocks are drawn scenes to frame too.
       const particles = s.particles?.status === "ready" && s.particles.on && s.particles.stages.length > 0;
-      const camera = reduceCamera(s.camera, e, { drawn: s.mesh !== null || s.geometry !== null || particles, nothingSelected: () => selectedElementsOf(s).length === 0 });
+      const aem = s.aem?.status === "ready" && s.aem.on && s.aem.stages.length > 0;
+      const camera = reduceCamera(s.camera, e, { drawn: s.mesh !== null || s.geometry !== null || particles || aem, nothingSelected: () => selectedElementsOf(s).length === 0 });
       return camera === s.camera ? s : { ...s, camera };
     }
     case "setTheme":
@@ -1091,13 +1092,14 @@ function reduceEvent(s: State, e: Event): State {
     case "setAemColour":
     case "setAemOn":
     case "aemFrame": {
+      const wasInitialized = s.aem?.initialized === true;
       const aem = reduceAem(s.aem, e);
       if (aem === s.aem) return s;
-      // On first AEM-only load (not a re-read of an already-ready AEM state), turn deformed
-      // motion on at true scale (1.0) and show interface cracks when the stage carries them.
-      if (e.type === "aemLoaded" && s.aem?.status !== "ready" && aem && aem.stages.length > 0 && s.mesh === null) {
+      // On the first load of a new standalone AEM path (never on same-path re-reads / live tails),
+      // enable deformed motion at true scale (1.0) and show interface cracks when present.
+      if (e.type === "aemLoaded" && !wasInitialized && aem && aem.stages.length > 0 && s.mesh === null) {
         const st0 = aem.stages[aem.stage];
-        const deform = s.deform.on ? s.deform : { ...s.deform, on: true };
+        const deform = s.deform.on && s.deform.scale === 1 ? s.deform : { ...s.deform, on: true, scale: 1 };
         const cracks = st0?.hasInterfaces && !s.cracks.on ? { ...s.cracks, on: true } : s.cracks;
         return { ...s, aem, deform, cracks };
       }

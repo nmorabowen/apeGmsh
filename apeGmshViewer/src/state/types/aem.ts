@@ -79,5 +79,9 @@ export interface AemState {
   /** Active block scalar colouring the blocks, or null for plain theme colour. */
   readonly colour: AemBlockField | null;
   readonly on: boolean;
+  /** True once `aemLoaded` has succeeded for `path` (prevents re-reads from overwriting user toggles). */
+  readonly initialized: boolean;
+  /** Last ready interface counts for the active stage so loading steps never flash "all intact". */
+  readonly lastCounts: { readonly intact: number; readonly cracked: number; readonly separated: number } | null;
   readonly frame: AemFrameInfo | null;
 }
