@@ -9,8 +9,7 @@
 // - Reducer notice on setPhase / resultsLoaded when selected component is absent in the new stage
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -30,6 +29,7 @@ import { reduce } from "../../src/state/reduce.ts";
 import { contourView, resultsPairing } from "../../src/state/selectors.ts";
 import type { Decl, DeclPath, ResultsInfo, ResultsStage, State } from "../../src/state/types.ts";
 import { opened, until } from "../contour/harness.ts";
+import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
 const H5 = h5wasm as unknown as ResultsH5;
@@ -387,7 +387,7 @@ test("H1: buildLineDiagram3D reports zero-beams-drawn, non-finite/out-of-range s
 // -- 3. H1: Unreadable bucket warnings across all 5 line-station tokens --------
 
 test("H1: availableLineStations and readLineStations emit unreadable bucket warnings for section.force, section.deformation, basicForce, axialForce, and localForce", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-h1-buckets-"));
+  const dir = tempDir("agv-h1-buckets-");
   const p = join(dir, "corrupt_buckets.ladruno");
   copyFileSync(LOBATTO_LADRUNO, p);
 
@@ -456,7 +456,7 @@ test("H1: availableLineStations and readLineStations emit unreadable bucket warn
 // -- 4. H1: Effects isolates step line-diagram refusal from nodal contour/deform --
 
 test("H1: Effects keeps nodal contour and deformed shape ready when readLineStationStep throws, surfacing lineDiagramError on s.lineDiagram.notice", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-h1-effects-"));
+  const dir = tempDir("agv-h1-effects-");
   const badLadruno = join(dir, "bad_lobatto.ladruno");
   copyFileSync(LOBATTO_LADRUNO, badLadruno);
   const f = new h5wasm.File(badLadruno, "a");
@@ -844,7 +844,7 @@ test("P0-2: neutral-zone model.h5 (inlineNodes === []) cross-checks cell corner 
 test("H1: missing PARAM_DOMAIN on a section bucket's MODEL/ELEMENTS group warns at open and isolates step refusal without failing nodal contour", async () => {
   const legendreModel = fileURLToPath(new URL("../../fixtures/line_oracle_fbc_legendre.h5", import.meta.url));
   const legendreLadruno = fileURLToPath(new URL("../../fixtures/line_oracle_fbc_legendre.ladruno", import.meta.url));
-  const dir = mkdtempSync(join(tmpdir(), "agv-h1-legendre-"));
+  const dir = tempDir("agv-h1-legendre-");
   const badLadruno = join(dir, "no_param_domain.ladruno");
   copyFileSync(legendreLadruno, badLadruno);
   const f = new h5wasm.File(badLadruno, "a");

@@ -15,7 +15,7 @@ import {
   type Decoded,
 } from "../chain/signatures.ts";
 import type { ModelFile, OpsFamily, OpsObject, Param } from "../model/types.ts";
-import { sectionProfileOf, transformJntOffsetOf, transformVecxzOf } from "../reader/read.ts";
+import { sectionProfileOf, transformJntOffsetOf, transformVecxzOf } from "../mesh/sectionProfile.ts";
 import type { Decl, DeclPath, ElementFacts } from "./types.ts";
 
 export const FAMILY_DIR: Record<OpsFamily, string> = {

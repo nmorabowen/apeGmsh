@@ -55,7 +55,7 @@ export const MANIFEST_FILE = "manifest.json";
 type Vec3 = [number, number, number];
 
 /** One end of a field's range: the value, and what holds it. */
-export interface ManifestPoint {
+interface ManifestPoint {
   value: number;
   /** the node holding the value; null when an element does (a flat element field) */
   node: number | null;
@@ -71,7 +71,7 @@ export interface ManifestExtrema {
 }
 
 /** A contour as the entry states it; `drawn: false` is the sentence the legend gives instead. */
-export type ManifestContour =
+type ManifestContour =
   | { drawn: false; reason: string }
   | {
       drawn: true;
@@ -126,7 +126,7 @@ export type ManifestContour =
       no_data: { kind: "nodes" | "cells"; count: number; of: number; limit: string | null };
     };
 
-export type ManifestDeform =
+type ManifestDeform =
   | { state: "unavailable" | "refused"; reason: string }
   | {
       state: "loading" | "ready" | "partial";
@@ -139,19 +139,19 @@ export type ManifestDeform =
       limit: string | null;
     };
 
-export interface ManifestFile {
+interface ManifestFile {
   path: string;
   status: ArtifactInfo["status"];
   size: number;
 }
 
-export interface ManifestFiles {
+interface ManifestFiles {
   model: (ManifestFile & { model_hash: string | null; fem_hash: string | null }) | null;
   geometry: ManifestFile | null;
   results: (ManifestFile & { model_hash: string | null; fem_hash: string | null; results_hash: string | null }) | null;
 }
 
-export interface ManifestCamera extends CameraPose {
+interface ManifestCamera extends CameraPose {
   /** the vertical field of view, in degrees; null for an orthographic projection */
   fov: number | null;
 }

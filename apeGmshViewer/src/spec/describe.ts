@@ -13,7 +13,7 @@ import { CMAP_NAMES, type State } from "../state/types.ts";
 import { THEME_MODES } from "../theme/tokens.ts";
 import { APP_LAYERS, BACKGROUNDS, CHROMES, GAUSS_MODES, MODEL_LAYERS, SPEC_CAMERAS, SPEC_VERSION } from "./spec.ts";
 
-export interface DescribedComponent {
+interface DescribedComponent {
   /** the dataset name (`displacement_z`, `DISPLACEMENT/Uz`), or `magnitude` */
   key: string;
   /** what the legend shows (`z`, `magnitude`, `Uz`, `[0]`) */
@@ -80,7 +80,7 @@ export function bannerLines(s: State): string[] {
 }
 
 /** The box of a set of position arrays (3 floats per vertex); null when they hold no finite vertex. */
-export function boxOf(positions: readonly ArrayLike<number>[]): SetDescription["bbox"] {
+function boxOf(positions: readonly ArrayLike<number>[]): SetDescription["bbox"] {
   const min: [number, number, number] = [Infinity, Infinity, Infinity];
   const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
   let any = false;

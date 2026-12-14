@@ -54,7 +54,11 @@ let twin: Record<keyof typeof SIZING_EXPR, (...v: number[]) => number> | null = 
  * head length (world units) of an arrow `len` long at `wpp` world units per
  * pixel, and whether its thinning `level` is shown. The expressions compile on
  * the first call only, so the app (which never calls this) needs no `eval`.
+ * The sizing itself runs on the GPU: this evaluates the strings the shader
+ * embeds, in the shader's order (`L`, then `H` from `L`, then `need`), and
+ * test/loads.test.ts holds those lines of the compiled shader beside it.
  */
+// test hook: GPU mirror of the arrow shader's sizing (SIZING_EXPR)
 export function screenArrow(len: number, level: number, wpp: number, u: { headPx: number; minPx: number; maxPx: number; radius: number; thin: boolean }): { L: number; H: number; shown: boolean } {
   twin ??= Object.fromEntries(
     Object.entries(SIZING_EXPR).map(([k, expr]) => [
@@ -109,9 +113,6 @@ float need = ${SIZING_EXPR.need};
 bool hidden = ( aPart == 1.0 && aBar != 1.0 ) || ( aPart == 3.0 && aBar != 2.0 ) || ( aPart == 2.0 && aHeads < 1.5 ) || ( uThin > 0.5 && aLevel < need );
 gl_Position = hidden ? vec4( 2.0, 2.0, 2.0, 1.0 ) : projectionMatrix * mvPosition;
 `;
-
-/** The arrow instances' vertex source as compiled (sizing functions and body), for the test that it embeds `SIZING_EXPR`. */
-export const arrowShaderSource = (): string => SIZING + ARROW_VERTEX;
 
 /** Comb bars: each end at its arrow's drawn tail, `aEnd` 0 or 1. */
 const COMB_VERTEX = `

@@ -84,9 +84,16 @@ export function rampTexels(cmap: RampId): Float32Array {
 /**
  * The linear colour a fragment at texture coordinate `u` shows: what the
  * GPU's NEAREST lookup returns (texel floor(u * width), clamped to the edge).
- * The tests read the drawn colours through it.
+ * The tests read the drawn colours through it. The lookup itself runs on the
+ * GPU, set by the sampler state `colormapTexture` gives the texture; this
+ * mirrors that state only, so it refuses a texture filtered, mipmapped or
+ * wrapped any other way.
  */
+// test hook: GPU mirror of the NEAREST, clamp-to-edge sampler colormapTexture sets
 export function shownAt(texture: THREE.DataTexture, u: number): [number, number, number] {
+  if (texture.magFilter !== THREE.NearestFilter || texture.minFilter !== THREE.NearestFilter || texture.generateMipmaps || texture.wrapS !== THREE.ClampToEdgeWrapping) {
+    throw new Error(`colormapTexture: shownAt mirrors a NEAREST, clamp-to-edge lookup with no mipmaps; ${JSON.stringify(texture.name)} is sampled another way`);
+  }
   const data = texture.image.data as Float32Array;
   const w = texture.image.width;
   const i = Math.min(w - 1, Math.max(0, Math.floor(u * w)));

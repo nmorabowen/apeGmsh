@@ -127,7 +127,7 @@ week 3          └─ VR4.1 (loads) → VR4.2 (effects)                  VR3-d 
 week 4+            VR4.3 … VR4.6, one hub at a time                 VR5-a … VR5-f
 ```
 
-At most two VR orchestrator sessions at once (one on VR0/VR2/VR4, one on VR1/VR3), within the program WIP cap of 8.
+At most two VR orchestrator sessions at once (one on VR0/VR2/VR4, one on VR1/VR3), within the program WIP cap (PROGRAM.md §3).
 
 **In flight to respect:** PR #3155 (colormaps) has `renderer/contour.ts`, `state/contour.ts`, `state/selectors.ts`, `state/reduce.ts` and `state/spotlight.ts` open; VR3-d and the selectors/spotlight splits wait for it. PR #3151 (CLI) touches `package.json` and so does VR0-a: whichever lands second rebases.
 

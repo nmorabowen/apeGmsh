@@ -22,16 +22,18 @@ persists at ``/opensees/element_meta/{type}/`` (``ids`` = ops tag,
 allocator-assigned, not ``fem_eid + offset`` — so the per-element pairing
 is the only correct inverse.
 
-The archive describes the files, or it does not
------------------------------------------------
+The archive describes all of the files, none of them, or part
+-------------------------------------------------------------
 Each reader the translator is attached to declares the ops tags its
 file records (:meth:`ElementTagTranslator.declare_recorded`; a
-multi-partition set declares every partition before any read). The
-archive *describes* the files when every recorded ops tag is an element
-the archive emitted: one it pairs with a ``fem_eid``, or one it emitted
+multi-partition set declares every partition before any read). A
+recorded ops tag is *known* to the archive when it is an element the
+archive emitted: one it pairs with a ``fem_eid``, or one it emitted
 without a mesh id (``fem_eid`` sentinel, e.g. interface ``zeroLength``
-pairs, addressed by their ops tag). The decision is per result set, not
-per read or per bucket.
+pairs, addressed by their ops tag). The archive *describes* the files
+when it knows every recorded ops tag. The decision is per result set
+(the union of every partition's tags, judged once), not per read or
+per bucket.
 
 * **Described** (a bridge-emitted ``model.h5`` beside its own run):
   every id translates on its own (#2066). A filter's paired ``fem_eid``
@@ -41,17 +43,22 @@ per read or per bucket.
   files did not record, is not read and
   :class:`WarnElementFilterUnread` names it. A filter id is never read
   as an ops tag in its place (that read another element's row).
-* **Not described** (an *unrelated* stub ``model.h5`` passed only to
+* **Knows none** (an *unrelated* stub ``model.h5`` passed only to
   satisfy ``model_h5=``, the pattern tests use): the archive is not
   about these files, so both arrays of every read pass through
   untouched, as before the relabel landed. :class:`Results` already
   warns :class:`WarnElementTagPairingMissing` for that join when the
   bound ``FEMData`` speaks ``fem_eid``.
+* **Knows some, not all** (a drifted ``model.h5``, from a slightly
+  different run): every element read is refused with
+  :class:`ElementArchivePartial`, which says the archive describes N of
+  the M recorded elements and names the first ops tags it does not
+  know (owner ruling, #2925). Passing the reads through read fem id 1
+  as ops tag 1, another element's row; translating only the known ids
+  would trust a pairing from another run. Pass the ``model.h5`` this
+  run emitted.
 
-A drifted archive (one from a slightly different run) is judged by the
-same rule: it describes the files or passes through. Telling drift from
-an unrelated stub needs provenance the archive does not carry (ADR 0043
-§slice 1.3).
+No recorded element at all (an empty declared set) is described.
 
 A sentinel ops tag equal to a paired fem id (#2076)
 ---------------------------------------------------
@@ -92,8 +99,10 @@ class WarnElementTagPairingMissing(UserWarning):
     ops-tag pairing **that actually fires** — no pairing at all (e.g.
     ``Results.from_ladruno`` without ``model_h5=``, or a ``model_h5``
     that records no ``element_meta``), or an attached pairing that does
-    not cover the file's recorded element ids (an unrelated stub
-    ``model_h5=``), whose reads then pass through untranslated.
+    not cover the file's recorded element ids. One that knows none of
+    them (an unrelated stub ``model_h5=``) passes its reads through
+    untranslated; one that knows some refuses them
+    (:class:`ElementArchivePartial`).
     Element ids in filters (``pg=`` / ``ids=`` / …) and the returned
     ``element_index`` then cannot be translated between the file's ops
     tags and the snapshot's ``fem_eid``s; if the two id spaces differ
@@ -130,6 +139,24 @@ class WarnElementIdCollision(UserWarning):
     """
 
 
+class ElementArchivePartial(ValueError):
+    """The model archive knows some, not all, recorded elements (#2925).
+
+    Raised by every MPCO or ``.ladruno`` element read whose bound
+    ``model.h5`` pairs with a ``fem_eid`` (or emitted without a mesh id)
+    some of the ops tags the result files record, but not all of them:
+    an archive from another run of a similar model. Its pairing cannot
+    be trusted for any element, and passing the ids through untranslated
+    reads one element's rows under another's id. Pass the ``model.h5``
+    that the run which wrote these files emitted. An archive that
+    ``ModelData`` wrote before #3230 stamped file-internal element ids,
+    not the deck's ops tags, and refuses here: rebuild it with
+    ``ModelData(fem)...write()``. An archive that knows none of the
+    recorded tags (an unrelated stub) is not refused: its reads pass
+    through, and :class:`WarnElementTagPairingMissing` says so.
+    """
+
+
 class ElementTagTranslator:
     """Bidirectional ``fem_eid`` <-> ops-tag map for one result set.
 
@@ -141,7 +168,7 @@ class ElementTagTranslator:
 
     __slots__ = (
         "_fem_to_ops", "_ops_to_fem", "_ops_only", "_recorded_parts",
-        "_recorded", "_described", "_arrays", "_shared", "_shared_warned",
+        "_recorded", "_described", "_unknown", "_arrays", "_shared", "_shared_warned",
     )
 
     def __init__(
@@ -177,6 +204,9 @@ class ElementTagTranslator:
         self._recorded_parts: "Optional[list[ndarray]]" = None
         self._recorded: "Optional[ndarray]" = None
         self._described: "Optional[bool]" = None  # cache of describes_files
+        # The recorded ops tags the archive does not know, sorted; set
+        # with ``_described``.
+        self._unknown: "Optional[ndarray]" = None
         # Sorted key/value arrays for the vectorised per-id maps, built
         # on the first read.
         self._arrays: "Optional[tuple[ndarray, ...]]" = None
@@ -247,6 +277,7 @@ class ElementTagTranslator:
         )
         self._recorded = None
         self._described = None
+        self._unknown = None
 
     def describes_files(self) -> bool:
         """True when every recorded ops tag is an element of the archive
@@ -256,17 +287,46 @@ class ElementTagTranslator:
         if self._described is None:
             _, _, ops_keys, _, ops_only = self._sorted_arrays()
             known = np.concatenate([ops_keys, ops_only])
-            self._described = bool(np.isin(recorded, known).all())
+            self._unknown = recorded[~np.isin(recorded, known)]
+            self._described = not self._unknown.size
         return self._described
+
+    def _refuse_partial(self) -> None:
+        """Raise :class:`ElementArchivePartial` when the archive knows
+        some recorded ops tags but not all; one that knows none (a stub)
+        returns. Call only after :meth:`describes_files` said False."""
+        recorded = self._require_recorded()
+        unknown = self._unknown
+        if unknown is None:
+            raise RuntimeError(
+                "ElementTagTranslator._refuse_partial before describes_files"
+            )
+        n_known = recorded.size - unknown.size
+        if n_known == 0:
+            return
+        raise ElementArchivePartial(
+            "Element read: the model archive (model_h5=) describes "
+            f"{n_known} of the {recorded.size} elements the result files "
+            f"record; ops tags {_head(unknown.tolist())} are no element of "
+            "it. An archive from another run pairs fem ids with the wrong "
+            "ops tags, and reading the ids untranslated returns other "
+            "elements' rows, so the read is refused. Pass the model.h5 "
+            "that the run which wrote these files emitted. An archive "
+            "that ModelData wrote before #3230 stamped file-internal "
+            "element ids, not the deck's ops tags: rebuild it with "
+            "ModelData(fem)...write()."
+        )
 
     def read_translation(
         self, fem_filter: "Optional[ndarray]",
     ) -> "tuple[Optional[ndarray], Callable[[ndarray], ndarray]]":
         """Per-read pair ``(bucket_filter, index_to_fem_fn)`` (#2066).
 
-        When the archive does not describe the attached files (an
+        When the archive knows none of the recorded ops tags (an
         unrelated stub ``model_h5=``), both arrays pass through
-        untouched. When it does, each id translates on its own:
+        untouched. When it knows some but not all, the read is refused
+        with :class:`ElementArchivePartial` (#2925). When it describes
+        the files, each id translates on its own:
 
         * a filter's paired ``fem_eid`` reads its own ops tag, whatever
           else the filter holds; a sentinel element's ops tag reads
@@ -278,6 +338,7 @@ class ElementTagTranslator:
         * the returned index relabels ops tag by ops tag.
         """
         if not self.describes_files():
+            self._refuse_partial()
             return fem_filter, _identity
         if fem_filter is None:
             if self._shared.size:

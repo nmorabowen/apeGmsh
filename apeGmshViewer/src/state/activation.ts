@@ -33,6 +33,7 @@
 // re-exports them) and the loads overlay (state/loads.ts, which cannot import
 // selectors.ts) all read.
 
+import { memoSelector } from "./memo.ts";
 import { pairResults, type ResultsPairing } from "./results.ts";
 import type { Definitions, SequenceZone, StageElements, State } from "./types.ts";
 
@@ -217,8 +218,6 @@ export function resultsPairing(s: State): ResultsPairing {
   return pairResults(m?.status === "ready" ? { lineage: s.lineage, openseesVersion: zone ? ops.version : null, programDecl, program } : null, s.results);
 }
 
-let activationMemo: { key: readonly unknown[]; value: { activation: Activation; stageName: string } | null } | null = null;
-
 /**
  * The stage activation of the stage on screen, or null when there is none.
  *
@@ -255,23 +254,44 @@ export function activationNow(s: State, selected = false): { activation: Activat
     if (nc < 0 || !r) return null;
     matchName = stageName = String(r[nc] ?? "");
   }
-  const key = [s.sequence, s.stageElements, s.definitions, matchName, stageName, byFem];
-  if (activationMemo && activationMemo.key.every((k, i) => k === key[i])) return activationMemo.value;
-  // An unstaged model has no activation to bind, so its pairing does not matter (#1754).
-  const own = activationOf(s.sequence, s.stageElements, s.definitions, matchName);
-  const activation: Activation =
-    byFem && own.state !== "unstaged"
-      ? {
-          state: "unbound",
-          reason: "the results pair with this model by fem_hash only (the mesh matches; they carry no model_hash), so they are not tied to this model's /sequence program",
-        }
-      : own;
-  const value = { activation, stageName };
-  activationMemo = { key, value };
-  return value;
+  return activationSlot(s, matchName, stageName, byFem);
 }
 
-let inactiveMemo: { key: readonly unknown[]; value: { mask: Uint8Array; hidden: number; inactive: number } } | null = null;
+/**
+ * `activationNow`'s memo: one slot both variants share. `selected` is not in the key, because the
+ * computation does not read it: on a results phase both variants build the same key and return the
+ * same object, and off the results phases only the `selected` variant reaches the memo.
+ */
+const activationSlot = memoSelector(
+  (s: State, matchName: string, stageName: string, byFem: boolean) => [s.sequence, s.stageElements, s.definitions, matchName, stageName, byFem] as const,
+  (_key, s, matchName, stageName, byFem): { activation: Activation; stageName: string } => {
+    // An unstaged model has no activation to bind, so its pairing does not matter (#1754).
+    const own = activationOf(s.sequence, s.stageElements, s.definitions, matchName);
+    const activation: Activation =
+      byFem && own.state !== "unstaged"
+        ? {
+            state: "unbound",
+            reason: "the results pair with this model by fem_hash only (the mesh matches; they carry no model_hash), so they are not tied to this model's /sequence program",
+          }
+        : own;
+    return { activation, stageName };
+  },
+);
+
+type Filtered = Extract<Activation, { state: "filtered" }>;
+
+/** `inactiveElements`'s memo, shared by both variants as `activationNow`'s is (the activation object is in its key). */
+const inactiveSlot = memoSelector(
+  (s: State, activation: Filtered, mesh: NonNullable<State["mesh"]>) => [activation, mesh, s.decls] as const,
+  (_key, s, activation, mesh): { mask: Uint8Array; hidden: number; inactive: number } => {
+    const tags = activation.inactiveTags;
+    const mask = new Uint8Array(mesh.elements.length);
+    mesh.elements.forEach((p, i) => {
+      for (const m of s.decls[p]?.element?.metas ?? []) if (tags.has(m.tag)) mask[i] = 1;
+    });
+    return { mask, hidden: mask.reduce((n, v) => n + v, 0), inactive: tags.size };
+  },
+);
 
 /**
  * The elements a `filtered` activation hides, as a mask over `mesh.elements`
@@ -285,16 +305,7 @@ let inactiveMemo: { key: readonly unknown[]; value: { mask: Uint8Array; hidden: 
 export function inactiveElements(s: State, selected = false): { mask: Uint8Array; hidden: number; inactive: number } | null {
   const a = activationNow(s, selected);
   if (!a || a.activation.state !== "filtered" || !s.mesh) return null;
-  const key = [a.activation, s.mesh, s.decls];
-  if (inactiveMemo && inactiveMemo.key.every((k, i) => k === key[i])) return inactiveMemo.value;
-  const tags = a.activation.inactiveTags;
-  const mask = new Uint8Array(s.mesh.elements.length);
-  s.mesh.elements.forEach((p, i) => {
-    for (const m of s.decls[p]?.element?.metas ?? []) if (tags.has(m.tag)) mask[i] = 1;
-  });
-  const value = { mask, hidden: mask.reduce((n, v) => n + v, 0), inactive: tags.size };
-  inactiveMemo = { key, value };
-  return value;
+  return inactiveSlot(s, a.activation, s.mesh);
 }
 
 /**

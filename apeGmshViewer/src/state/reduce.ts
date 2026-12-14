@@ -886,10 +886,15 @@ function reduceEvent(s: State, e: Event): State {
       if (s.contour.sourceUnits === sourceUnits && s.contour.targetUnits === targetUnits) return s;
       return { ...s, contour: { ...s.contour, sourceUnits, targetUnits } };
     }
-    case "contourStepRange":
+    case "contourStepRange": {
       // Only the step and component on screen: a late answer for another is dropped.
       if (contourKeysOf(s)?.step !== e.key) return s;
-      return { ...s, contour: { ...s.contour, stepRange: { key: e.key, min: e.min, max: e.max } } };
+      // VR5-j8: a measure that threw is a failure for its key, with no range.
+      const error: unknown = e.error ?? null;
+      if (error !== null && typeof error !== "string") throw new RangeError(`contourStepRange: error ${JSON.stringify(error)}`);
+      const stepRange = error === null ? { key: e.key, min: e.min, max: e.max, error } : { key: e.key, min: null, max: null, error: error || "unknown error" };
+      return { ...s, contour: { ...s.contour, stepRange } };
+    }
     case "contourScan":
       if (contourKeysOf(s)?.scan !== e.scan.key) return s;
       return { ...s, contour: { ...s.contour, scan: e.scan } };

@@ -86,12 +86,14 @@ export interface ExtrapolationVerdict {
 /**
  * The join of an element field's rows to the mesh (V4c2a), as the effects
  * found it: every `_element_index` id is a cell of the model, or the field is
- * refused (an id the mesh does not have, or one listed twice). `key` is
+ * refused (an id the mesh does not have, or one listed twice). VR5-j7:
+ * `join-failed`, the join threw twice in a row for the key (effects.ts
+ * `syncJoin`), so no id was judged; the reason names the error. `key` is
  * selectors `elementJoinKey`.
  */
 export type ElementJoinVerdict =
   | { key: string; ok: true; rows: number; extrapolation: ExtrapolationVerdict }
-  | { key: string; ok: false; code: "unknown-id" | "duplicate-id"; reason: string };
+  | { key: string; ok: false; code: "unknown-id" | "duplicate-id" | "join-failed"; reason: string };
 
 /** What unit system the contour legend displays values in: `as_stored` (raw file values, default) or a `baseUnits` system. */
 export type UnitDisplay = "as_stored" | UnitSystemId;
@@ -119,8 +121,11 @@ export interface ContourState {
   sourceUnits: UnitSystemId | null;
   /** the target `baseUnits` display system (`as_stored` keeps raw numbers; defaults to `declaredUnits` when declared) */
   targetUnits: UnitDisplay;
-  /** the finite min and max of the step shown, over every recorded node; `key` names the step and component it is for */
-  stepRange: { key: string; min: number | null; max: number | null } | null;
+  /**
+   * the finite min and max of the step shown, over every recorded node; `key` names the step and component it is for.
+   * VR5-j8: `error` is why measuring it threw (`min` and `max` are then null), else null.
+   */
+  stepRange: { key: string; min: number | null; max: number | null; error: string | null } | null;
   scan: ContourScan | null;
   /** a typed notice, such as a selection cleared by a re-read that no longer has the field */
   notice: string | null;

@@ -29,7 +29,6 @@ import type {
   ResultsStage,
   SequenceZone,
   SpatialNdm,
-  State,
   Table,
 } from "./types.ts";
 
@@ -111,14 +110,7 @@ export type BeamForceComponent = "N" | "Vy" | "Vz" | "T" | "My" | "Mz";
 export const BEAM_FORCE_COMPONENTS: readonly BeamForceComponent[] = ["N", "Vy", "Vz", "T", "My", "Mz"];
 
 export function isBeamForceComponent(comp: LineStationComponent | string): comp is BeamForceComponent {
-  return (
-    comp === "N" ||
-    comp === "Vy" ||
-    comp === "Vz" ||
-    comp === "T" ||
-    comp === "My" ||
-    comp === "Mz"
-  );
+  return (BEAM_FORCE_COMPONENTS as readonly string[]).includes(comp);
 }
 
 /** Normalize `2 | 3 | null | undefined | SpatialNdm` into `2 | 3 | null`. */
@@ -265,20 +257,6 @@ export function parseEleLoadRow(tokens: readonly (string | number)[], ndm: 2 | 3
     eleTags,
     reason: `element has '-${row.type}' load (exact span reconstruction requires '-beamUniform' only)`,
   };
-}
-
-/**
- * Direct parity wrapper for Python's `parse_ele_load_beam_uniform(tokens, ndm)`:
- * returns `{ eleTags, load }` for `-beamUniform` rows and throws `RangeError`
- * if the row is malformed or names a non-`-beamUniform` load type.
- */
-export function parseEleLoadBeamUniform(
-  tokens: readonly (string | number)[],
-  ndm: 2 | 3,
-): { eleTags: number[]; load: BeamSpanSegmentLoad; layout: string } {
-  const res = parseEleLoadRow(tokens, ndm);
-  if (res.kind !== "beamUniform") throw new RangeError(res.reason);
-  return { eleTags: res.eleTags, load: res.load, layout: res.layout };
 }
 
 // -- 2. Time-series factor `\lambda(t)`: state/timeSeries.ts (VR1-a #3160) ---
@@ -555,9 +533,6 @@ export function reconstructBeamElementDiagram(opts: ReconstructBeamElementDiagra
 
   return { elementId: opts.elementId ?? 0, length: L, xi, x, N, Vy, Vz, T, My, Mz };
 }
-
-/** Alias for `reconstructBeamElementDiagram` used by `buildLineDiagram3D` / E2b callers. */
-export const reconstructElementSpanDiagram = reconstructBeamElementDiagram;
 
 // -- 4. Node-`j` equilibrium closure check ------------------------------------
 
@@ -915,15 +890,6 @@ export type ElementSpanDiagramReconstruction =
       readonly values: Float64Array;
     };
 
-export interface StepSectionForceMap {
-  readonly N?: LadrunoLineStationStep;
-  readonly Vy?: LadrunoLineStationStep;
-  readonly Vz?: LadrunoLineStationStep;
-  readonly T?: LadrunoLineStationStep;
-  readonly My?: LadrunoLineStationStep;
-  readonly Mz?: LadrunoLineStationStep;
-}
-
 function extractElementStations(
   step: LadrunoLineStationStep | undefined,
   elementId: number,
@@ -1209,60 +1175,4 @@ export function reconstructSpanDiagramsForStep(
   }
 
   return out;
-}
-
-export interface StateForSpanReconstruction {
-  readonly decls: Readonly<Record<DeclPath, Decl>>;
-  readonly definitions: Definitions | null;
-  readonly sequence: SequenceZone;
-  readonly ndm?: SpatialNdm | 2 | 3 | null;
-  readonly results?: {
-    readonly path: string;
-    readonly elementIndexSpace?: string | null;
-    readonly stages: readonly (Pick<ResultsStage, "id" | "name" | "kind"> & {
-      readonly time: ArrayLike<number>;
-      readonly elementIndexSpace?: string | null;
-    })[];
-  } | null;
-  readonly phase: State["phase"];
-}
-
-/** Convenience helper to reconstruct span diagrams directly from a `State` snapshot and a map of `.ladruno` step data. */
-export function reconstructSpanDiagramsFromState(
-  state: StateForSpanReconstruction,
-  stepByComponent: Readonly<Partial<Record<LineStationComponent, LadrunoLineStationStep>>>,
-  elementLengths: ReadonlyMap<number, number>,
-  pairing: Parameters<typeof joinLadrunoElements>[1],
-  component: LineStationComponent,
-  opts?: {
-    nSub?: number;
-    closureTolerance?: BeamClosureCheckOptions;
-    stageIndex?: number;
-    time?: number;
-    provenance?: LadrunoProvenance | string | null;
-  },
-): Map<number, ElementSpanDiagramReconstruction> {
-  const at = state.phase.at;
-  const stageIdx = opts?.stageIndex ?? (at?.kind === "results" ? at.stage : 0);
-  const resultsStage = state.results?.stages[stageIdx] ?? null;
-  const stepIdx = at?.kind === "results" ? at.step : 0;
-  const time = opts?.time ?? resultsStage?.time[stepIdx] ?? Number.NaN;
-  const prov = opts?.provenance ?? resultsStage?.elementIndexSpace ?? state.results?.elementIndexSpace ?? null;
-  const join = joinLadrunoElements(state.decls, pairing, prov);
-
-  return reconstructSpanDiagramsForStep({
-    component,
-    stepByComponent,
-    elementLengths,
-    join,
-    decls: state.decls,
-    definitions: state.definitions,
-    sequence: state.sequence,
-    ndm: state.ndm,
-    resultsStage,
-    stageIndex: stageIdx,
-    time,
-    ...(opts?.nSub !== undefined ? { nSub: opts.nSub } : {}),
-    ...(opts?.closureTolerance !== undefined ? { closureTolerance: opts.closureTolerance } : {}),
-  });
 }

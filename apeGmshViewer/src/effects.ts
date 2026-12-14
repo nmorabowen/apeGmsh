@@ -8,482 +8,72 @@
 // `goToSource` to the bridge; each is feature-detected here, so this module
 // works before and after that PR.
 
-import { evaluateDraft } from "./combination/author.ts";
-import { CombinationRefused, evaluate, type CombinationTable, type Source } from "./combination/evaluate.ts";
-import type { AppConfig, ParticleHarnessJob } from "./main/ipc.ts";
-import type { ModelFile } from "./model/types.ts";
-import type { GeometryZone } from "./reader/geometry.ts";
-import type { LadrunoHingeHistory, LadrunoHingeStep, LadrunoLineStationStep, LadrunoSpringStep } from "./reader/ladruno.ts";
-import type { ProvenanceZone } from "./reader/provenance.ts";
-import { GEOMETRY_TARGET, NEUTRAL_TARGET, OPENSEES_TARGET, PROVENANCE_TARGET, ZONE_FLOOR } from "./reader/read.ts";
-import type { UserColumnRead } from "./reader/userFile.ts";
-import { spectrumSource, type CaseQuantityName, type CaseRead, type SpectraStaleness, type SpectrumTarget } from "./reader/userSpectra.ts";
+import type { ParticleHarnessJob } from "./main/ipc.ts";
+import type { LadrunoLineStationStep } from "./reader/ladruno.ts";
 import type { BlobStore } from "./state/blobs.ts";
 import { loadGeometry } from "./state/geometry.ts";
 import { loadModel } from "./state/load.ts";
-import { columnOf, combinedColumn, finiteRange, finiteRangeOf, gaussCellValues, gaussFields, isNodeTopology, joinElements, type CombinedColumn, type ElementComponent } from "./state/contour.ts";
-import { derivedGroupValues, planeDigestOf, planeMapOf, type DerivedName, type PlaneRecovery, type TensorGroup } from "./state/tensor.ts";
+import { columnOf, finiteRange, finiteRangeOf, gaussCellValues, gaussFields, isNodeTopology, joinElements } from "./state/contour.ts";
+import { planeDigestOf } from "./state/tensor.ts";
 import { applyPlan, cellLookup, extrapolationVerdict, planFor, planRange, type ExtrapPlan } from "./state/extrapolation.ts";
-import { missingDrawnNodes, spatialNdm, vertexDisplacements, type VertexDisplacement } from "./state/deform.ts";
+import { collapseZeroLength, missingDrawnNodes, spatialNdm, vertexDisplacements } from "./state/deform.ts";
 import { buildLineDiagram3D, joinLadrunoElements, stateObjectDigest, visibleLineDigest } from "./state/lineDiagram.ts";
 import type { StationPoints } from "./state/gaussPoints.ts";
 import { buildHinges3D, smartHingeSize } from "./state/hinges.ts";
 import { smartNodeSize } from "./state/nodes.ts";
 import { componentOf, particleRange, type ParticleFrame } from "./renderer/particles.ts";
+import type { CombinationFetch, UserResultFetch, VariantDoor } from "./renderer/contour.ts";
+import { UserFileFeed, userCombinationColumn, userResultColumn } from "./effects/user.ts";
 import { materialTestJobOf } from "./state/materialTest.ts";
 import { materialTestCsvName, materialTestCsvOf, materialTestPointsOf } from "./state/materialTestForm.ts";
-import type { MaterialTestJob, MaterialTestRun, MemoryStatus } from "./state/types.ts";
-import { contourView, crackFieldOf, shellCrackFieldOf, deformView, draftJudgedOf, elementJoinKey, hingeHistoryWanted, lineDiagramClimOf, lineDiagramKeysOf, principalFieldOf, resultsPairing, sourceFor, spectrumCasesOf, summarizeDrawnBeams } from "./state/selectors.ts";
+import type { MaterialTestRun } from "./state/types.ts";
+import { contourView, crackFieldOf, shellCrackFieldOf, deformView, elementJoinKey, hingeHistoryWanted, lineDiagramClimOf, lineDiagramKeysOf, principalFieldOf, resultsPairing, sourceFor, summarizeDrawnBeams } from "./state/selectors.ts";
 import type { Store } from "./state/store.ts";
-import { focusOf, type Focus } from "./renderer/selection.ts";
+import { focusOf } from "./renderer/selection.ts";
 import { elementMaskOf, visibleMaps } from "./renderer/visible.ts";
 import { applyTheme } from "./theme/tokens.ts";
 import { membersOf, setKindOf } from "./state/workspace.ts";
-import type { CombinationDraft, CombinationEdit, CombinationSaveIn, DraftCheck } from "./state/types.ts";
-import type { ArtifactKind, BlobRef, ContourScan, ElementJoinVerdict, Lineage, LineDiagramBeamSummary, LineStationComponent, ParticleStageInfo, ResultsInfo, ResultsStage, StageElements, State, WorkspaceEdit, WorkspaceIn, WorkspacePageEdit, WorkspaceSaveIn, ZoneStatus } from "./state/types.ts";
+import type { ArtifactKind, ContourScan, ElementJoinVerdict, LineDiagramBeamSummary, LineStationComponent, ParticleStageInfo, ResultsInfo, State, WorkspaceEdit, WorkspaceIn, WorkspacePageEdit, WorkspaceSaveIn } from "./state/types.ts";
+import { VARIANT_DOORS, type Bridge, type FrameTarget, type OpenSet, type StudyFeed } from "./effects/bridge.ts";
+import { blobRefsOf, derivedBlocks, derivedReadOf, modelExtras, parseRefusal, provenanceStatus, sameArray, withNodes, type DerivedRead, type DisplacementData, type StepData } from "./effects/data.ts";
 
-const TARGET = { neutral: NEUTRAL_TARGET, opensees: OPENSEES_TARGET, geometry: GEOMETRY_TARGET, provenance: PROVENANCE_TARGET } as const;
+// VR4-e: the bridge types and the data helpers live in effects/bridge.ts and effects/data.ts; these names stay importable from here.
+export type { Bridge, FrameTarget, OpenSet, ParticleHarnessJob } from "./effects/bridge.ts";
+export { blobRefsOf, modelExtras, parseRefusal, provenanceStatus, withNodes, type DisplacementData, type StepData } from "./effects/data.ts";
+
 
 /** Two animation frames: what was pushed before the call is on screen after it (the particle harness). */
 const painted = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
 
-/** What the frame effect moves: the viewport (or a test double). `null` frames the whole model. */
-export interface FrameTarget {
-  frameTo(focus: Focus | null): void;
-  viewNormal?(): [number, number, number];
-  /** ADR 0134 D5: draw one particle frame, or none (renderer/viewport.ts `showParticles`) */
-  showParticles?(frame: ParticleFrame | null): void;
-}
-
-export interface OpenSet {
-  model: string | null;
-  geometry: string | null;
-  results: string | null;
-  /**
-   * ADR 0134 D1: the set's `<stem>.particles.h5` (main/pairing.ts), drawn by the points
-   * layer (D5) when the set's results hold no particle stage, alone or beside a model.
-   * Absent from a bridge older than M2-S3, which never pairs one.
-   */
-  particles?: string | null;
-}
-
-/** ADR 0134 D5: a measure or capture run of the particle layer (main/ipc.ts, where main's answer is typed). */
-export type { ParticleHarnessJob } from "./main/ipc.ts";
-
-/** `window.viewer`, as preload.ts exposes it; the optional members arrive with V2f. */
-export interface Bridge {
-  /** How the page starts (main/ipc.ts `AppConfig`: every mode main runs in, the agent modes included). */
-  config(): Promise<AppConfig>;
-  /** V2f: a successful answer also carries the model file's /provenance (absent from older builds); V4b its /meta/lineage and /sequence element tags. */
-  openModel(path: string): Promise<
-    | {
-        ok: true;
-        model: ModelFile;
-        provenance?: { ok: true; zone: ProvenanceZone | null } | { ok: false; error: string };
-        lineage?: { ok: true; lineage: Lineage | null } | { ok: false; error: string };
-        stageElements?: { ok: true; sets: Record<string, number[]> } | { ok: false; error: string };
-      }
-    | { ok: false; error: string }
-  >;
-  /** V4b: read a results.h5's index in main (src/main/results.ts); V4c1 adds each stage's nodal `_ids`. */
-  openResults?(path: string): Promise<
-    | {
-        ok: true;
-        meta: ResultsInfo;
-        nodeIds?: Record<string, Float64Array>;
-        /** V4c2a: each gauss group's `_element_index` by stage and group id, a verified file only */
-        elementIds?: Record<string, Record<string, Float64Array>>;
-        /** each layer group's element rows, frames and thickness by stage and group id, a verified `.ladruno` only */
-        layers?: Record<string, Record<string, { elementIds: Float64Array; quaternions: Float64Array; recorded: Uint8Array; thickness: Float64Array | null }>>;
-        warnings: string[];
-        sizeBytes: number;
-        readMs: number;
-      }
-    | { ok: false; error: string }
-  >;
-  /** V4c1: the history range of a contour field (main/results.ts `ResultsHost.scan`); the reply echoes `scanId`. V4c2a: `source: "element"`. */
-  scanResults?(req: { path: string; stage: string; components: string[]; magnitude: boolean; scanId: number; source?: "element" | "line"; plan?: ExtrapPlan }): Promise<
-    | { ok: true; scanId: number; min: number | null; max: number | null; steps: number; ms: number }
-    | { ok: false; scanId: number; error: string; cancelled?: true; changed?: true }
-  >;
-  /** V4c1: stop scan `scanId` (it answers `cancelled`). */
-  cancelResultsScan?(scanId: number): Promise<unknown>;
-  /** V4c1, measure mode: the machine's CPU load (%) since the last call, and the main and renderer working sets (MB). */
-  measureCpu?(): Promise<number>;
-  measureMemory?(): Promise<{ main: number; renderer: number }>;
-  /** ADR 0137 D4 (#3057): main's memory reading for a model load (view mode); returns the unsubscribe. */
-  onMemoryStatus?(cb: (m: MemoryStatus) => void): (() => void) | void;
-  /** V4c1: the progress of the running scans; returns the unsubscribe. */
-  onScanProgress?(cb: (p: { scanId: number; done: number; total: number }) => void): (() => void) | void;
-  /** V4b: one step of the open results file; the reply echoes `seq`. V4c2a: `element` reads one Gauss component too (`gauss`, by group); `tensor` several (by component, then group). */
-  readResultsStep?(req: {
-    path: string;
-    stage: string;
-    step: number;
-    seq: number;
-    element?: string;
-    lineDiagram?: LineStationComponent;
-    tensor?: string[];
-    layers?: { components: string[]; pick: "faces" | "all" };
-    springs?: boolean;
-    hinges?: boolean;
-  }): Promise<
-    | {
-        ok: true;
-        seq: number;
-        stage: string;
-        step: number;
-        nodal: Record<string, Float64Array>;
-        gauss?: Record<string, Float64Array>;
-        tensor?: Record<string, Record<string, Float64Array>>;
-        layers?: Record<string, { values: Float64Array; layers: number[] }>;
-        lineDiagram?: LadrunoLineStationStep | null;
-        lineDiagramError?: string;
-        springs?: LadrunoSpringStep | null;
-        springsError?: string;
-        hinges?: LadrunoHingeStep | null;
-        hingesError?: string;
-      }
-    | { ok: false; seq: number; error: string; changed?: true }
-  >;
-  /** One element's `hingeSummary` over a stage; the reply echoes `seq`. */
-  readHingeHistory?(req: { path: string; stage: string; element: number; seq: number }): Promise<({ ok: true; seq: number; stage: string } & LadrunoHingeHistory) | { ok: false; seq: number; error: string; changed?: true }>;
-  /** V2f: read a /geometry sibling (null: the file has no such zone). */
-  openGeometry?(path: string): Promise<{ ok: true; geometry: GeometryZone | null; sizeBytes: number; readMs: number } | { ok: false; error: string }>;
-  pathForFile(f: File): string;
-  metrics(): Promise<{ mainMB: number; rendererMB: number; gpuProcessMB: number; gpuDevices: unknown[] }>;
-  measureDone(result: unknown): Promise<void>;
-  captureStill(suffix: string): Promise<string | null>;
-  captureDone(): Promise<void>;
-  /** V4b, capture mode: resize the page for a still at another window width. */
-  captureResize?(width: number, height: number): Promise<void>;
-  fail(message: string): Promise<void>;
-  /** V2f: replays the set already open at subscription, then every later open; the page must not also load `config().file`. Returns the unsubscribe. */
-  onOpen?(cb: (set: OpenSet) => void): (() => void) | void;
-  onFileChanged?(cb: (path: string) => void): (() => void) | void;
-  /** V2f: ask main to open a dropped File (VU12: the File, never a path); main answers through `onOpen` */
-  requestOpen?(file: File): Promise<unknown>;
-  goToSource?(file: string, line: number): Promise<{ ok: boolean; reason?: string }>;
-  /** VU7b-1 (ADR 0130 D5): one result of one `/spectra` case, with its values (main's `user:readCase`); VU7b-2 exposes it in preload.ts. */
-  readUserCase?(req: { path: string; case: string; target: SpectrumTarget; label: string }): Promise<CaseRead>;
-  /** VU16 (ADR 0130 D7): one component of a state-free ON_NODES user result, as a contour column (main's `user:readResult`). */
-  readUserResult?(req: { path: string; name: string; component: string }): Promise<UserColumnRead>;
-  /** VU9a (ADR 0132): the window set's `<stem>.workspace.h5` as main reads it (main's `workspace:read`; it takes no path) */
-  workspaceRead?(): Promise<WorkspaceIn>;
-  /** VU9a: one edit into that file (main's `workspace:save`; never a path) */
-  workspaceSave?(edit: WorkspaceEdit): Promise<WorkspaceSaveIn>;
-  /** VU9b (ADR 0130 A4): one combination edit into the window set's `.user.h5` (main's `combinations:save`; never a path) */
-  combinationsSave?(edit: CombinationEdit): Promise<CombinationSaveIn>;
-  /** ADR 0134 D5: the particle stages of the open results file (main's `particles:index`; main/results.ts `ParticleIndexAnswer`) */
-  particleIndex?(path: string): Promise<{ ok: true; path: string; stages: ParticleStageInfo[]; unread: { stage: string; reason: string }[] } | { ok: false; error: string; changed?: true }>;
-  /** ADR 0134 D5: one output of one particle stage (main's `particles:readOutput`; main/results.ts `ParticleOutputAnswer`) */
-  readParticleOutput?(req: { path: string; stage: string; output: number; field: string | null; seq: number }): Promise<
-    | { ok: true; seq: number; stage: string; output: number; step: number; time: number; ids: Float64Array; positions: Float64Array; values: Float64Array | null; nComp: number }
-    | { ok: false; seq: number; error: string; changed?: true }
-  >;
-  /** ADR 0134 D5: the window set's `<stem>.particles.h5`, read whole (main's `particles:set`; it takes no path) */
-  particleSet?(): Promise<{ ok: true; path: string; stage: ParticleStageInfo; ids: Float64Array; positions: Float64Array; values: Record<string, Float64Array> } | { ok: false; error: string }>;
-  /** ADR 0134 D5: main's particle measure or capture run, or null (every other run) */
-  particleHarness?(): Promise<ParticleHarnessJob | null>;
-  /** the capture run's still of the window as it shows now; main writes it to `--out` */
-  particleHarnessStill?(): Promise<string>;
-  /** the run's result (measure) or its end (capture); main writes it and exits */
-  particleHarnessDone?(result: unknown): Promise<void>;
-  /** ADR 0135: run the fork's uniaxial tester on one material (main's `materialTest:run`; main/materialTest.ts) */
-  materialTestRun?(job: MaterialTestJob, seq: number): Promise<
-    | { ok: true; seq: number; build: string; strain: Float64Array; stress: Float64Array; tangent: Float64Array; stopped?: string }
-    | { ok: false; seq: number; build: string | null; error: string; superseded?: true }
-  >;
-  materialTestCancel?(): Promise<void>;
-  /** ADR 0135 D7: save a run's CSV where the user picks in main's save dialog; the answer says where, or why not (main's `materialTest:saveCsv`) */
-  materialTestSaveCsv?(text: string, name: string): Promise<{ ok: true; path: string } | { ok: false; cancelled?: true; error: string }>;
-}
-
 /**
- * VU9b (ADR 0130 A3; #2693): the check of a draft User Combination before it is
- * offered for save. The readers' rules judge it beside the file's rows
- * (selectors `draftJudgedOf`); then VU4's evaluator evaluates it for the first
- * nodal quantity of the `/spectra` cases it reaches, read through main's
- * `user:readCase` (combination/author.ts `evaluateDraft`). A stale `/spectra`
- * is read for the check, and the preview says so. Null when there is no draft
- * to check (no user file read). A bridge with no `readUserCase` throws.
+ * VR5-j4 (#3329): a thrown value as a reason, its name and message. Never
+ * itself a throw: a value with no `toString` (`Object.create(null)`) or a
+ * throwing getter falls back to the name, then to "unknown error".
  */
-export async function checkCombinationDraft(bridge: Pick<Bridge, "readUserCase">, s: State, draft: CombinationDraft): Promise<DraftCheck | null> {
-  const j = draftJudgedOf(s, draft);
-  if (j === null) return null;
-  if (!j.ok) return { key: j.key, status: "refused", reason: j.reason, detail: j.detail };
-  let inner: Source | null = null;
-  if (j.cases.length) {
-    if (j.quantity === null) return { key: j.key, status: "ok", preview: null, note: `not evaluated here: the /spectra cases it reaches (${j.cases.join(", ")}) hold no nodal result` };
-    if (typeof bridge.readUserCase !== "function") throw new Error("this build's bridge has no readUserCase (main's user:readCase)");
-    const reads = new Map<string, CaseRead>();
-    for (const name of j.cases) reads.set(name, await bridge.readUserCase({ path: j.path, case: name, target: "nodes", label: j.quantity.label }));
-    inner = spectrumSource(reads, j.quantity, j.staleness, true);
-  }
-  const v = evaluateDraft(j.table, j.name, inner);
-  if (v.ok === "not-here") return { key: j.key, status: "ok", preview: null, note: v.note };
-  if (!v.ok) return { key: j.key, status: "refused", reason: v.refused.reason, detail: v.refused.detail };
-  const values = v.combined.field.values;
-  let min = Infinity;
-  let max = -Infinity;
-  for (const x of values) {
-    if (!Number.isFinite(x)) continue;
-    if (x < min) min = x;
-    if (x > max) max = x;
-  }
-  const q = j.quantity!;
-  return {
-    key: j.key,
-    status: "ok",
-    preview: { label: `${q.label}/${q.component}`, nodes: v.combined.field.keys.length, range: min <= max ? { min, max } : null, signed: v.combined.signed },
-    note: j.staleness.stale ? `/spectra is stale (${j.staleness.reason || "no reason given"}): the value is shown, and the file lists the combination as stale` : null,
-  };
-}
-
-/** VU9b: carry one combination edit to main's door. A bridge with no `combinationsSave` throws: this build's preload has it. */
-export function saveCombinationEdit(bridge: Pick<Bridge, "combinationsSave">, edit: CombinationEdit): Promise<CombinationSaveIn> {
-  if (typeof bridge.combinationsSave !== "function") throw new Error("this build's bridge has no combinationsSave (main's combinations:save)");
-  return bridge.combinationsSave(edit);
-}
-
-/**
- * VU16: the column of user result `name`'s `component` in the `.user.h5` at
- * `path`, through main's `user:readResult` (which refuses a stale entry with
- * A6's reason). A bridge with no `readUserResult` throws: this build's
- * preload always has it, so its absence is a broken build, never "no result".
- */
-export function userResultColumn(bridge: Pick<Bridge, "readUserResult">, req: { path: string; name: string; component: string }): Promise<UserColumnRead> {
-  if (typeof bridge.readUserResult !== "function") throw new Error("this build's bridge has no readUserResult (main's user:readResult)");
-  return bridge.readUserResult(req);
-}
-
-/** What `userCombinationColumn` answers: the contour column, or the evaluator's refusal. */
-export type CombinationColumnRead = { ok: true; column: CombinedColumn } | { ok: false; refusal: CombinationRefused };
-
-/**
- * VU7b-1 (#2740): User Combination `name` of `table` for one nodal quantity of
- * the `/spectra` cases in the `.user.h5` at `path`, as a contour column. Every
- * case the combination reaches is read first (`readUserCase`), then VU4's
- * evaluator combines them (combination/evaluate.ts; no rule is evaluated
- * here). `staleness` is `/spectra`'s A6 verdict from `user:read`; a stale zone
- * refuses unless `allowStale`. A refusal answers `ok: false`; a bridge with no
- * `readUserCase`, or a field that is no nodal contour, throws.
- */
-export async function userCombinationColumn(
-  bridge: Pick<Bridge, "readUserCase">,
-  req: { path: string; table: CombinationTable; name: string; quantity: CaseQuantityName; staleness: SpectraStaleness; allowStale?: boolean },
-): Promise<CombinationColumnRead> {
-  if (typeof bridge.readUserCase !== "function") throw new Error("this build's bridge has no readUserCase (main's user:readCase)");
+function thrownText(err: unknown): string {
   try {
-    const reads = new Map<string, CaseRead>();
-    for (const name of spectrumCasesOf(req.table, req.name)) {
-      reads.set(name, await bridge.readUserCase({ path: req.path, case: name, target: "nodes", label: req.quantity.label }));
+    return err instanceof Error ? `${err.name}: ${err.message}` : `thrown ${String(err)}`;
+  } catch {
+    try {
+      if (err instanceof Error && typeof err.name === "string") return err.name;
+    } catch {
+      // falls through to the last resort
     }
-    const combined = evaluate(req.table, req.name, spectrumSource(reads, req.quantity, req.staleness, req.allowStale ?? false));
-    return { ok: true, column: combinedColumn(combined) };
-  } catch (err) {
-    if (err instanceof CombinationRefused) return { ok: false, refusal: err };
-    throw err;
+    return "unknown error";
   }
 }
 
-/**
- * A reader refusal, from the message the reader throws (`<zone>_schema_version
- * <version>: <reason>`): the zone, its version, the range this app accepts
- * (the zone's floor through the current major, from the reader's one floor
- * table; a later minor is read with a banner, so it is not a refusal) and
- * whether the file is ahead of this app (a newer major) or below the floor.
- * Any other message is a plain load failure. (#1303 owns the reader's policy;
- * a structured refusal across the bridge would retire this parse.)
- */
-export function parseRefusal(error: string): { zone: string; version: string; accepted: string; newer: boolean; reason: string } | null {
-  const m = /^(neutral|opensees|geometry|provenance)_schema_version (\d+)\.(\d+)\.(\d+): (.+)$/.exec(error);
-  if (!m) return null;
-  // `/sequence` is not here: its refusal is a zone status (`SequenceZone`), never a thrown message.
-  const zone = m[1] as keyof typeof TARGET;
-  const major = Number(m[2]);
-  const t = TARGET[zone];
-  const accepted = `${t.major}.${ZONE_FLOOR[zone]} and any later ${t.major}.x`;
-  return { zone, version: `${major}.${m[3]}.${m[4]}`, accepted, newer: major > t.major, reason: m[5]! };
-}
-
-/** Every BlobRef the state holds (what the BlobStore keeps after a load). */
-export function blobRefsOf(s: State): BlobRef[] {
-  const out: BlobRef[] = [];
-  for (const r of s.materialTest.runs) if (r.curves) out.push(r.curves.strain, r.curves.stress, r.curves.tangent);
-  if (s.mesh) {
-    const m = s.mesh;
-    out.push(m.linePositions, m.triPositions, m.edgePositions, m.lineElement, m.triElement, m.lineGroup, m.triGroup);
-    if (m.frameExtrusion) {
-      const f = m.frameExtrusion;
-      out.push(
-        f.triPositions,
-        f.triNodes,
-        f.triSegments,
-        f.triElementIds,
-        f.triElement,
-        f.triGroup,
-        f.edgePositions,
-        f.edgeNodes,
-        f.edgeSegments,
-        f.extrudedSegmentMask,
-        f.clearLinePositions,
-        f.offsetLinePositions,
-        f.offsetLineNodes,
-        f.offsetLineSegments,
-        f.offsetJointPositions,
-        f.offsetJointNodes,
-        f.offsetJointSegments,
-      );
-    }
-    if (m.shellThickness) out.push(m.shellThickness.tri);
+/** VR5-j4: log a throw an effect caught (its stack, when it has one); the log itself never throws. */
+function logThrown(where: string, err: unknown): void {
+  try {
+    console.error(`apeGmshViewer: ${where}:`, err);
+  } catch {
+    console.error(`apeGmshViewer: ${where}: ${thrownText(err)}`);
   }
-  for (const d of Object.values(s.decls)) if (d.group) out.push(d.group.ids);
-  for (const b of s.blocks) out.push(b.connectivity);
-  if (s.geometry) out.push(s.geometry.curvePositions, s.geometry.surfacePositions, s.geometry.pointPositions);
-  // V4c1: the node tag of every drawn vertex, and each results stage's nodal `_ids`.
-  if (s.mesh) out.push(s.mesh.vertexNodes.line, s.mesh.vertexNodes.tri, s.mesh.vertexNodes.edge);
-  for (const st of s.results?.stages ?? []) if (st.nodeIds) out.push(st.nodeIds);
-  // V4c2a: each gauss group's element ids (a verified file only).
-  for (const st of s.results?.stages ?? []) for (const g of st.gauss) if (g.elementIds) out.push(g.elementIds);
-  for (const st of s.results?.stages ?? []) for (const g of st.layers ?? []) for (const r of [g.elementIds, g.quaternions, g.recorded, g.thickness]) if (r) out.push(r);
-  // V4e3: every node, interior ones too (the cut face's points).
-  if (s.mesh?.nodes) out.push(s.mesh.nodes.ids, s.mesh.nodes.xyz);
-  return out;
 }
 
-/**
- * V4e3: a model load with its node table in the mesh (`MeshInfo.nodes`): the
- * cut face of a solid meets interior nodes no drawn face has, so the caps
- * need every node's position, not the drawn vertices'.
- */
-export function withNodes<L extends ReturnType<typeof loadModel>>(load: L, model: ModelFile, blobs: BlobStore): L {
-  const n = model.nodeIds.length;
-  if (model.nodeCoords.length !== 3 * n) throw new RangeError(`model: ${model.nodeCoords.length} coordinates for ${n} nodes`);
-  const nodes = { ids: blobs.put("model/nodes/ids", model.nodeIds), xyz: blobs.put("model/nodes/xyz", model.nodeCoords, [n, 3]) };
-  return { ...load, mesh: { ...load.mesh, nodes } };
-}
-
-
-/**
- * A /provenance read error as the model artifact's zone status; the model
- * loads either way. A version refusal is `refused` ("written by an older /
- * newer apeGmsh"); any other error (a bad sha256, a backslash path, a broken
- * table) is `malformed`, with the reader's message, which names the path.
- */
-export function provenanceStatus(a: { ok: false; error: string }): ZoneStatus {
-  const r = parseRefusal(a.error);
-  if (r && r.zone === "provenance") return { status: "refused", version: r.version, accepted: r.accepted, newer: r.newer, reason: r.reason };
-  return { status: "malformed", reason: a.error };
-}
-
-/**
- * The V4b parts of an `openModel` answer as `loadModel` takes them: a lineage
- * or element-tag read that failed is a loud warning, and the model loads
- * without it (results then do not pair, or activation is not applied, and
- * the banner says why).
- */
-export function modelExtras(res: {
-  lineage?: { ok: true; lineage: Lineage | null } | { ok: false; error: string };
-  stageElements?: { ok: true; sets: Record<string, number[]> } | { ok: false; error: string };
-}): { lineage: Lineage | null; stageElements: StageElements; warnings: string[] } {
-  const warnings: string[] = [];
-  const l = res.lineage;
-  if (l && !l.ok) warnings.push(`/meta/lineage could not be read (results cannot pair with this model): ${l.error}`);
-  const e = res.stageElements;
-  const stageElements: StageElements = !e ? { status: "none" } : e.ok ? { status: "ready", sets: e.sets } : { status: "error", reason: e.error };
-  return { lineage: l?.ok ? l.lineage : null, stageElements, warnings };
-}
-
-/**
- * V4d: the displacement of every drawn-or-not vertex at the step shown,
- * through the vertex node ids (state/deform.ts), and the key it is for
- * (selectors `deformView(...).keys.disp`). Kept here, outside the store.
- */
-/** Element-wise equality of two arrays (beam stations compared step to step). */
-function sameArray(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false;
-  return true;
-}
-
-export interface DisplacementData {
-  key: string;
-  line: VertexDisplacement;
-  tri: VertexDisplacement;
-  /** the outline edges (2 vertices each), through their own node ids */
-  edge: VertexDisplacement;
-  frameTri?: VertexDisplacement;
-  frameEdge?: VertexDisplacement;
-  offsetLine?: VertexDisplacement;
-  offsetJoint?: VertexDisplacement;
-  /** the step's nodal rows and their columns, for what is placed between nodes (state/gaussPoints.ts) */
-  nodal?: { column: ReadonlyMap<number, number>; rows: readonly [Float64Array, Float64Array, Float64Array | null] };
-}
-
-/** The current results step's data: kept here, outside the store, and only the latest one (D5). */
-export interface StepData {
-  stage: number;
-  step: number;
-  nodal: Record<string, Float64Array>;
-  /**
-   * V4c2a: the element component fetched with the step, or null; and its values by gauss group, (E * G,) element-major.
-   * VA6d: a derived scalar's key (`von_mises_stress`), its values computed from the step's tensor read.
-   */
-  element: string | null;
-  gauss: Record<string, Float64Array>;
-  /** The Principal card's tensor components fetched with the step, by component then group; absent with none asked */
-  tensor?: Record<string, Record<string, Float64Array>>;
-  /** The Cracks card's layered-shell values fetched with the step, by group (main/results.ts `StepAnswer.layers`) */
-  layers?: Record<string, { values: Float64Array; layers: number[] }>;
-  /** Line diagram component fetched with the step, or null */
-  lineDiagram?: LadrunoLineStationStep | null;
-  /** Refusal message when the step's line-station read failed while nodal/gauss succeeded */
-  lineDiagramError?: string | null;
-  /** The zero-length springs' force, fetched while the Springs card is on (absent: not asked; null: the read failed) */
-  springs?: LadrunoSpringStep | null;
-  /** Why the springs' read failed */
-  springsError?: string | null;
-  /** The beams' `hingeSummary`, fetched while the Hinges card is on (absent: not asked; null: the read failed) */
-  hinges?: LadrunoHingeStep | null;
-  hingesError?: string | null;
-}
-
-/**
- * VA6d: what a derived scalar reads with a step: its tensor components, and
- * for each group its tensor slots, value count and the out-of-plane recovery
- * (its element ids and the model's plane map, F1).
- */
-interface DerivedRead {
-  name: DerivedName;
-  components: string[];
-  groups: { group: TensorGroup; n: number; plane: PlaneRecovery }[];
-}
-
-/** The read a derived element component needs, or null for a stored one; a group the stage does not list, or without its element ids, is an error. */
-function derivedReadOf(component: ElementComponent, st: ResultsStage, s: State, blobs: BlobStore): DerivedRead | null {
-  const d = component.derived;
-  if (!d) return null;
-  const map = planeMapOf(s.decls);
-  return {
-    name: d.name,
-    components: d.tensor.components,
-    groups: d.tensor.groups.map((group) => {
-      const g = st.gauss.find((x) => x.id === group.id);
-      if (!g) throw new Error(`${d.name}: stage ${st.id} has no gauss group ${group.id}`);
-      const eids = g.elementIds ? blobs.get(g.elementIds) : undefined;
-      if (!(eids instanceof Float64Array)) throw new Error(`${d.name}: the element ids of group ${group.id} are not loaded`);
-      return { group, n: g.nElements * g.nGauss, plane: { map, eids, nGauss: g.nGauss } };
-    }),
-  };
-}
-
-/** A derived scalar's values by gauss group, from one step's tensor read (state/tensor.ts `derivedGroupValues`). */
-function derivedBlocks(d: DerivedRead, tensor: Readonly<Record<string, Readonly<Record<string, Float64Array>>>>): Record<string, Float64Array> {
-  const out: Record<string, Float64Array> = {};
-  for (const { group, n, plane } of d.groups) out[group.id] = derivedGroupValues(d.name, group, n, tensor, plane);
-  return out;
-}
+// VR3-d: the `.user.h5` effects live in effects/user.ts; these names stay importable from here.
+export { checkCombinationDraft, saveCombinationEdit, userCombinationColumn, userResultColumn, type CombinationColumnRead, type UserTarget } from "./effects/user.ts";
 
 export class Effects {
   private readonly store: Store;
@@ -588,6 +178,7 @@ export class Effects {
     this.store = store;
     this.blobs = blobs;
     this.bridge = bridge;
+    this.user = new UserFileFeed(store, bridge);
     this.setWindowMs = opts.setWindowMs ?? 1000;
     // VU9a: the sets panel's saves reach main in every mode; main writes only from the human's window and refuses the rest.
     this.carryWorkspaceSaves();
@@ -847,6 +438,9 @@ export class Effects {
                 for (let i = 0; i < basePos.length; i++) {
                   drawnLinePositions[i] = basePos[i]! + scale * rawLine[i]!;
                 }
+                // Zero-length segments stay zero-length, as the viewport draws them (renderer/deform.ts deformFull), so
+                // LineDiagramLayer passes buildLineDiagram3D the same positions and its call hits this build (#3315).
+                collapseZeroLength(basePos, drawnLinePositions);
                 deformApplied = true;
               }
               if (s.deform.on && !deformApplied) {
@@ -984,35 +578,43 @@ export class Effects {
       // V4c2a: an element field is measured on the step fetched with its component (a fetch without it is replaced).
       const fetched = v.state === "ready" || data.element === v.component.key;
       if (fetched && !v.stepMeasured && !(this.rangeFor && this.rangeFor.key === v.keys.step && this.rangeFor.data === data)) {
+        // Set before measuring: a measure that throws is not tried again for this step (VR5-j4: it is logged, never
+        // rethrown; VR5-j8: it lands as the step range's failure for its key, so nothing waits on "loading").
         this.rangeFor = { key: v.keys.step, data };
-        let r: { min: number; max: number } | null;
-        if (v.state === "element" && isNodeTopology(v.topology)) {
-          // V4c2b: a node-located topology is measured on the values it draws (extrapolation overshoots the Gauss points).
-          const plan = planFor({ ...v, topology: v.topology }, s, this.blobs);
-          r = planRange(
-            applyPlan(
-              plan,
+        let r: { min: number; max: number } | null = null;
+        let error: string | null = null;
+        try {
+          if (v.state === "element" && isNodeTopology(v.topology)) {
+            // V4c2b: a node-located topology is measured on the values it draws (extrapolation overshoots the Gauss points).
+            const plan = planFor({ ...v, topology: v.topology }, s, this.blobs);
+            r = planRange(
+              applyPlan(
+                plan,
+                v.groups.map((g) => {
+                  const vals = data.gauss[g.id];
+                  if (!(vals instanceof Float64Array)) throw new Error(`element contour: the step data has no ${v.component.key} for group ${g.id}`);
+                  return vals;
+                }),
+              ),
+            );
+          } else if (v.state === "element") {
+            r = finiteRangeOf(
               v.groups.map((g) => {
                 const vals = data.gauss[g.id];
                 if (!(vals instanceof Float64Array)) throw new Error(`element contour: the step data has no ${v.component.key} for group ${g.id}`);
-                return vals;
+                return gaussCellValues(vals, g.nElements, g.nGauss);
               }),
-            ),
-          );
-        } else if (v.state === "element") {
-          r = finiteRangeOf(
-            v.groups.map((g) => {
-              const vals = data.gauss[g.id];
-              if (!(vals instanceof Float64Array)) throw new Error(`element contour: the step data has no ${v.component.key} for group ${g.id}`);
-              return gaussCellValues(vals, g.nElements, g.nGauss);
-            }),
-          );
-        } else {
-          const rows = v.component.datasets.map((d) => data.nodal[d]);
-          r = rows.every((x): x is Float64Array => x instanceof Float64Array) ? finiteRange(rows, v.component.magnitude) : null;
+            );
+          } else {
+            const rows = v.component.datasets.map((d) => data.nodal[d]);
+            r = rows.every((x): x is Float64Array => x instanceof Float64Array) ? finiteRange(rows, v.component.magnitude) : null;
+          }
+        } catch (err) {
+          logThrown("the contour's step range threw", err);
+          error = thrownText(err);
         }
         const key = v.keys.step;
-        queueMicrotask(() => this.store.dispatch({ type: "contourStepRange", key, min: r?.min ?? null, max: r?.max ?? null }));
+        queueMicrotask(() => this.store.dispatch({ type: "contourStepRange", key, min: r?.min ?? null, max: r?.max ?? null, error }));
       }
     }
     const want = s.contour.range === "history" ? v.keys.scan : null;
@@ -1028,46 +630,144 @@ export class Effects {
       );
       return;
     }
-    // V4c2b: a node-located topology's history scan carries the plan, so main measures the values drawn.
-    const plan = v.state === "element" && isNodeTopology(v.topology) ? planFor({ ...v, topology: v.topology }, s, this.blobs) : undefined;
-    // VA6d: main's scan reads stored components only, so a derived scalar's history is scanned here, step by step.
-    const derived = v.state === "element" ? derivedReadOf(v.component, s.results!.stages[(s.phase.at as { stage: number }).stage]!, s, this.blobs) : null;
-    if (v.state === "element" && derived !== null) this.startDerivedScan(s, want, derived, v.groups, plan);
-    else this.startScan(s, want, v.component.datasets, v.component.magnitude, v.state === "element", plan);
+    try {
+      // V4c2b: a node-located topology's history scan carries the plan, so main measures the values drawn.
+      const plan = v.state === "element" && isNodeTopology(v.topology) ? planFor({ ...v, topology: v.topology }, s, this.blobs) : undefined;
+      // VA6d: main's scan reads stored components only, so a derived scalar's history is scanned here, step by step.
+      const derived = v.state === "element" ? derivedReadOf(v.component, s.results!.stages[(s.phase.at as { stage: number }).stage]!, s, this.blobs) : null;
+      if (v.state === "element" && derived !== null) this.startDerivedScan(s, want, derived, v.groups, plan);
+      else this.startScan(s, want, v.component.datasets, v.component.magnitude, v.state === "element", plan);
+    } catch (err) {
+      // VR5-j4 (#3329): a scan that cannot start fails, once for its key, as a scan that fails does; never rethrown.
+      logThrown("the contour's history scan could not start", err);
+      this.failScanStart(s, want, err);
+    }
   }
 
-  /** The join last checked (its key); a re-read, another field or mesh checks again. */
-  private joinedFor: string | null = null;
+  /**
+   * VR5-j4: report a history scan that threw before it started as failed. Its
+   * key is the running scan's until the failure lands, so no event in between
+   * tries it again; the landed failure then holds it (a failed scan is not run
+   * again for its key).
+   */
+  private failScanStart(s: State, key: string, err: unknown): void {
+    const st = s.results!.stages[(s.phase.at as { stage: number }).stage]!;
+    const id = ++this.scanSeq;
+    this.scanRun = { id, key };
+    const total = st.time.length;
+    const error = `the history scan could not start (${thrownText(err)})`;
+    queueMicrotask(() => {
+      if (this.scanRun?.id !== id) return;
+      this.scanRun = null;
+      this.store.dispatch({ type: "contourScan", scan: { key, status: "failed", done: 0, total, min: null, max: null, error } });
+    });
+  }
+
+  /**
+   * The joins queued and not yet landed (their keys). VR5-j2 (#3326): only these
+   * hold back a repeat; once a verdict lands, the state's `contour.join` does, and
+   * a key the state dropped (a pick that left the field) is joined again.
+   */
+  private readonly joinsInFlight = new Set<string>();
+
+  /**
+   * VR5-j4 (#3329): the last key whose join threw, the throws in a row for it,
+   * and, from the second, the refusal that stands for it until the key changes.
+   * Any other key's attempt replaces it; a join of this key that returns clears it.
+   */
+  private joinThrew: { key: string; refused: ElementJoinVerdict | null } | null = null;
+
+  /**
+   * VR5-j5 (#3330): the last verdict made, with the `decls` and `blocks` it was
+   * made from. The key does not hold those two, and `joinElements` and
+   * `cellLookup` read them, so the verdict is reused only for its key and both
+   * objects identical; any other verdict made replaces it. One entry: element
+   * F -> nodal -> F lands it again instead of joining again (about 0.75 s per
+   * 1M elements). The entry is dropped as soon as the state's `decls` or
+   * `blocks` is another object, so a closed or replaced model is not kept
+   * alive, and a join input in neither the key nor those two (a group's
+   * `nGauss` or `naturalCoords`) is not reused across a model change.
+   */
+  private lastJoin: { verdict: ElementJoinVerdict; decls: State["decls"]; blocks: State["blocks"] } | null = null;
 
   /**
    * V4c2a: join the picked element field's rows to the model's cells, by FEM
    * id (state/contour.ts `joinElements`), and report the verdict. The rows
    * exist only for a verified file (main sends them for no other), so an
    * unverified file is never joined.
+   *
+   * VR5-j4 (#3329, card amendment): a throw while joining never leaves the
+   * store listener, so the listeners after this one (the Viewport) still run.
+   * A first throw for a key queues nothing and holds nothing, so the next event
+   * tries again (a transient fault recovers). A second throw in a row for the
+   * same key fails closed: one refused verdict whose reason names the error,
+   * and the key is not tried again until it changes (picking the field again
+   * shows the same refusal without a retry).
    */
   private syncJoin(s: State): void {
+    // Drop the kept verdict on a model change (never on a key change: one entry serves F -> nodal -> F).
+    if (this.lastJoin && (this.lastJoin.decls !== s.decls || this.lastJoin.blocks !== s.blocks)) this.lastJoin = null;
     const key = elementJoinKey(s);
-    if (key === null || s.contour.join?.key === key || this.joinedFor === key) return;
+    if (key === null || s.contour.join?.key === key || this.joinsInFlight.has(key)) return;
+    const standing = this.joinThrew?.key === key ? this.joinThrew.refused : null;
+    if (standing) {
+      this.queueJoinVerdict(standing);
+      return;
+    }
+    const last = this.lastJoin;
+    if (last && last.verdict.key === key && last.decls === s.decls && last.blocks === s.blocks) {
+      // Served as a join that returned: it ends another key's run of throws, as joining again would.
+      this.joinThrew = null;
+      this.queueJoinVerdict(last.verdict);
+      return;
+    }
     const at = s.phase.at as { kind: "results"; stage: number };
     const st = s.results!.stages[at.stage]!;
     const f = gaussFields(st.gauss).find((x) => x.name === s.contour.field);
     if (!f) return;
-    const groups: { id: string; eids: Float64Array; nElements: number; nGauss: number; naturalCoords: number[][] | null }[] = [];
-    for (const gid of f.groups) {
-      const g = st.gauss.find((x) => x.id === gid);
-      const ref = g?.elementIds;
-      if (!g || !ref) return;
-      const ids = this.blobs.get(ref);
-      if (!(ids instanceof Float64Array)) throw new TypeError(`element contour: ${ref.id} is not f64`);
-      groups.push({ id: gid, eids: ids, nElements: g.nElements, nGauss: g.nGauss, naturalCoords: g.naturalCoords });
+    let verdict: ElementJoinVerdict;
+    try {
+      const groups: { id: string; eids: Float64Array; nElements: number; nGauss: number; naturalCoords: number[][] | null }[] = [];
+      for (const gid of f.groups) {
+        const g = st.gauss.find((x) => x.id === gid);
+        const ref = g?.elementIds;
+        if (!g || !ref) return;
+        const ids = this.blobs.get(ref);
+        if (!(ids instanceof Float64Array)) throw new TypeError(`element contour: ${ref.id} is not f64`);
+        groups.push({ id: gid, eids: ids, nElements: g.nElements, nGauss: g.nGauss, naturalCoords: g.naturalCoords });
+      }
+      const j = joinElements(s.decls, groups);
+      // V4c2b: whether the joined rows can be carried to the nodes (their element types and natural coordinates).
+      verdict = j.ok
+        ? { key, ok: true, rows: j.rows, extrapolation: extrapolationVerdict(groups, cellLookup(s.decls, s.blocks, this.blobs)) }
+        : { key, ok: false, code: j.code, reason: j.reason };
+      // Only a verdict the join returned is kept; a refusal after two throws is `joinThrew`'s.
+      this.lastJoin = { verdict, decls: s.decls, blocks: s.blocks };
+    } catch (err) {
+      logThrown("the element contour's join to the mesh threw", err);
+      if (this.joinThrew?.key !== key) {
+        // The first throw for this key: nothing queued, nothing held; the next event tries again.
+        this.joinThrew = { key, refused: null };
+        return;
+      }
+      // The second in a row. "join-failed" (VR5-j7): the join itself threw, so no id was judged unknown or duplicated.
+      verdict = { key, ok: false, code: "join-failed", reason: `the join to the mesh failed twice (${thrownText(err)}): the rows cannot be joined to the mesh` };
+      this.joinThrew = { key, refused: verdict };
     }
-    this.joinedFor = key;
-    const j = joinElements(s.decls, groups);
-    // V4c2b: whether the joined rows can be carried to the nodes (their element types and natural coordinates).
-    const verdict: ElementJoinVerdict = j.ok
-      ? { key, ok: true, rows: j.rows, extrapolation: extrapolationVerdict(groups, cellLookup(s.decls, s.blocks, this.blobs)) }
-      : { key, ok: false, code: j.code, reason: j.reason };
-    queueMicrotask(() => this.store.dispatch({ type: "contourElementJoin", verdict }));
+    // A join that returned (joined or refused by `joinElements`) ends the run of throws.
+    if (this.joinThrew?.refused !== verdict) this.joinThrew = null;
+    this.queueJoinVerdict(verdict);
+  }
+
+  /** Queue a join verdict to land after this dispatch; its key is in flight until then. */
+  private queueJoinVerdict(verdict: ElementJoinVerdict): void {
+    const key = verdict.key;
+    // Landed or dropped (the reducer keeps it only for the key shown), it is no longer in flight.
+    this.joinsInFlight.add(key);
+    queueMicrotask(() => {
+      this.joinsInFlight.delete(key);
+      this.store.dispatch({ type: "contourElementJoin", verdict });
+    });
   }
 
   /**
@@ -2153,6 +1853,34 @@ export class Effects {
         void this.saveWorkspace(r.seq, r.edit, r.expect);
       }),
     );
+  }
+
+  // -- VR3-d: the renderer's feeds reach main only through these -----------------
+
+  /** VU7b-2: the fetch of renderer/contour.ts `CombinationFeed` (main's `user:readCase`, then VU4's evaluator). */
+  readonly combinationColumn: CombinationFetch = (req) => userCombinationColumn(this.bridge, req);
+  /** VU16: the fetch of renderer/contour.ts `UserResultFeed` (main's `user:readResult`). */
+  readonly userResultColumn: UserResultFetch = (req) => userResultColumn(this.bridge, req);
+  /** ADR 0130: the set's `.user.h5` (effects/user.ts): `user.read` before a render's or a capture's shots, `followUser` in view mode. */
+  readonly user: UserFileFeed;
+
+  /** VU10 (ADR 0132 D9): main's variant doors, for renderer/contour.ts `VariantRunner` and the study. A build without them fails closed, never "no study". */
+  variantDoor(): VariantDoor & StudyFeed {
+    const b = this.bridge;
+    if (!VARIANT_DOORS.every((k) => typeof b[k] === "function")) throw new Error(`apeGmshViewer: the preload has no variant doors (${VARIANT_DOORS.join(", ")})`);
+    return b as VariantDoor & StudyFeed;
+  }
+
+  /** VU10: the study main holds now, then each change; awaited before any shot compiles (a spec's `compare` names a row of it). */
+  async followStudy(): Promise<void> {
+    const door = this.variantDoor();
+    this.off.push(door.onVariants((study) => this.store.dispatch({ type: "variantsRead", study })));
+    this.store.dispatch({ type: "variantsRead", study: await door.variants() });
+  }
+
+  /** ADR 0130, view mode: effects/user.ts `UserFileFeed.follow`. Call it after `attach`, so a set's model read has started first. */
+  followUser(): void {
+    this.off.push(...this.user.follow());
   }
 
   /** Attach the window and bridge listeners; the returned function detaches them. */

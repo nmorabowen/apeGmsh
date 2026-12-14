@@ -48,7 +48,7 @@ import { unopenedSibling } from "./pairing.ts";
 import { openResults, type LayerGroupInfo, type ResultsFile, type ResultsH5, type StageInfo } from "../reader/results.ts";
 import { gaussCellValues } from "../state/contour.ts";
 import { applyPlan, planRange, type ExtrapPlan } from "../state/extrapolation.ts";
-import type { CompareStageIn, ModeFacts, ParticleStageInfo, UnitSystemId } from "../state/types.ts";
+import type { ModeFacts, ParticleStageInfo, UnitSystemId } from "../state/types.ts";
 import type { ParticleStage } from "../reader/ladrunoParticles.ts";
 import { openParticleSet, type ParticleSet } from "../reader/particleSet.ts";
 import type { ProgramDecls } from "../model/types.ts";
@@ -621,15 +621,6 @@ export function metaOf(rf: AnyResultsFile, warningsOut?: string[]): ResultsMeta 
     units: i.units,
     elementIndexSpace: i.elementIndexSpace,
   };
-}
-
-/**
- * The compare set's stages as `variants:compare` answers them (state/types.ts
- * `CompareStageIn`): the difference matches the window's stage by
- * `programName`, so it is carried (W4d #2843). main.ts and the tests share it.
- */
-export function compareStagesOf(meta: Pick<ResultsMeta, "stages">): CompareStageIn[] {
-  return meta.stages.map((s) => ({ id: s.id, name: s.name, programName: s.programName, nodal: [...s.nodal], time: [...s.time] }));
 }
 
 export class ResultsHost {

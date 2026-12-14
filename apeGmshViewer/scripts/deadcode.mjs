@@ -1,8 +1,24 @@
-﻿// Dead-code scan over src/ (VR0-b). Three counts, each with its names:
+﻿// Dead-code scan over src/ (VR0-b, VR5-f3). Five counts, each with its names:
 //   unreachable   src files not reachable from the entry points of scripts/build.mjs
 //   zeroRef       exported declarations with no reference outside their declaration
 //   testOnly      exported declarations referenced from test/ but from no other src file
 //                 and not inside their own file
+//   testHook      the same, but marked by a leading `// test hook` comment line (optionally
+//                 `// test hook: <reason>`): a seam the tests need into production behaviour.
+//                 The marker changes nothing for a zero-reference export or one src uses.
+//   inFileOnly    exported declarations used inside their own file and nowhere else, in src or
+//                 test: the `export` keyword is all that makes them public. Ratcheted from
+//                 VR5-f3 (owner ruling 2026-12-07): drop the `export`, or use it elsewhere.
+// One more list is report only: it is not in scripts/deadcode-baseline.json and not a ratchet,
+// so a new forwarded single-file export is not a CI failure:
+//   inFileOnlyForwarded
+//                 the same as inFileOnly, but a barrel forwards the export by name
+//                 (`export { x } from`, or `import { x }; export { x }`), so removing `export`
+//                 would break the barrel. An `export *` names nothing, so it breaks nothing and
+//                 does not count.
+// A re-export (a barrel's `export { x } from`, `export * from`, or `export { x }` of an import)
+// is not a reference: an export is used only where something imports it, directly or through
+// any chain of barrels.
 // Reachability uses `depcruise --output-type json` (type-only imports count, so a
 // types-only module an entry point imports is reachable). References come from one
 // pass of the TypeScript checker over every identifier of src/ and test/, which gives
@@ -53,6 +69,18 @@ export function unreachableFiles(root) {
   return [...deps.keys()].filter((f) => !seen.has(f)).sort();
 }
 
+/** True when the statement holding `decl` has a leading comment line `// test hook` (or `// test hook: reason`). */
+function hasTestHookMarker(decl, sf) {
+  let stmt = decl;
+  while (stmt.parent && !ts.isSourceFile(stmt.parent) && !ts.isModuleBlock(stmt.parent)) stmt = stmt.parent;
+  const text = sf.text;
+  for (const r of ts.getLeadingCommentRanges(text, stmt.getFullStart()) ?? []) {
+    if (r.kind !== ts.SyntaxKind.SingleLineCommentTrivia) continue;
+    if (/^\/\/\s*test hook(?::.*)?\s*$/.test(text.slice(r.pos, r.end))) return true;
+  }
+  return false;
+}
+
 export function exportReferences(root) {
   const cfg = ts.getParsedCommandLineOfConfigFile(join(root, "tsconfig.json"), {}, {
     ...ts.sys,
@@ -83,14 +111,46 @@ export function exportReferences(root) {
     if (!set) refs.set(key, (set = new Set()));
     set.add(file);
   };
+  // A re-export is not a use (#3214, #3220). `export { x } from "./y.ts"`, `export * from`, and
+  // `import { x } from "./y.ts"; export { x };` only forward x, so they note nothing: the
+  // question passes to the barrel's importers, whose references resolve through every barrel
+  // to x's declaration. A body use of an imported name in the barrel still counts.
+  // The declarations a src barrel forwards by name, for inFileOnlyForwarded.
+  const forwardedDecls = new Set();
+  const noteForwarded = (sym) => {
+    const d = sym && resolveSym(sym)?.declarations?.[0];
+    if (d) forwardedDecls.add(d);
+  };
+  const isReExport = (spec) =>
+    spec.parent.parent.moduleSpecifier !== undefined || !!(checker.getExportSpecifierLocalTargetSymbol(spec)?.flags & ts.SymbolFlags.Alias);
   for (const sf of program.getSourceFiles()) {
     const file = rel(sf.fileName);
     if (!file.startsWith("src/") && !file.startsWith("test/")) continue;
+    // import bindings this file forwards with a local `export { x }`
+    const forwarded = new Set();
+    for (const st of sf.statements) {
+      if (!ts.isExportDeclaration(st) || st.moduleSpecifier || !st.exportClause || !ts.isNamedExports(st.exportClause)) continue;
+      for (const spec of st.exportClause.elements) {
+        const local = checker.getExportSpecifierLocalTargetSymbol(spec);
+        if (local && local.flags & ts.SymbolFlags.Alias) forwarded.add(local);
+      }
+    }
     const visit = (node) => {
       if (ts.isIdentifier(node)) {
         const parent = node.parent;
+        if (parent && ts.isExportSpecifier(parent) && isReExport(parent)) {
+          if (file.startsWith("src/")) noteForwarded(checker.getExportSpecifierLocalTargetSymbol(parent));
+          return;
+        }
+        if (parent && ts.isImportSpecifier(parent) && forwarded.has(checker.getSymbolAtLocation(parent.name))) return;
+        // A shorthand `{ x }` and a member read `B.x` are uses, though TypeScript names them as declarations.
         const isDeclName =
-          parent && ts.getNameOfDeclaration(parent) === node && !ts.isExportSpecifier(parent) && !ts.isImportSpecifier(parent);
+          parent &&
+          ts.getNameOfDeclaration(parent) === node &&
+          !ts.isExportSpecifier(parent) &&
+          !ts.isImportSpecifier(parent) &&
+          !ts.isShorthandPropertyAssignment(parent) &&
+          !ts.isPropertyAccessExpression(parent);
         if (!isDeclName) {
           let sym = checker.getSymbolAtLocation(node);
           if (parent && ts.isShorthandPropertyAssignment(parent) && parent.name === node) {
@@ -109,6 +169,9 @@ export function exportReferences(root) {
   }
   const zeroRef = [];
   const testOnly = [];
+  const testHook = [];
+  const inFileOnly = [];
+  const inFileOnlyForwarded = [];
   for (const sf of program.getSourceFiles()) {
     const file = rel(sf.fileName);
     if (!file.startsWith("src/")) continue;
@@ -124,15 +187,16 @@ export function exportReferences(root) {
       const inTest = [...files].some((f) => f.startsWith("test/"));
       const name = `${file}:${exp.getName()}`;
       if (!inSame && !inSrc && !inTest) zeroRef.push(name);
-      else if (!inSame && !inSrc && inTest) testOnly.push(name);
+      else if (!inSame && !inSrc && inTest) (hasTestHookMarker(decl, sf) ? testHook : testOnly).push(name);
+      else if (inSame && !inSrc && !inTest) (forwardedDecls.has(decl) ? inFileOnlyForwarded : inFileOnly).push(name);
     }
   }
-  return { zeroRef: zeroRef.sort(), testOnly: testOnly.sort() };
+  return { zeroRef: zeroRef.sort(), testOnly: testOnly.sort(), testHook: testHook.sort(), inFileOnly: inFileOnly.sort(), inFileOnlyForwarded: inFileOnlyForwarded.sort() };
 }
 
 export function scan(root) {
-  const { zeroRef, testOnly } = exportReferences(root);
-  return { unreachable: unreachableFiles(root), zeroRef, testOnly };
+  const { zeroRef, testOnly, testHook, inFileOnly, inFileOnlyForwarded } = exportReferences(root);
+  return { unreachable: unreachableFiles(root), zeroRef, testOnly, testHook, inFileOnly, inFileOnlyForwarded };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

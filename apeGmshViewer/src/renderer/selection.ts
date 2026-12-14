@@ -380,9 +380,13 @@ export function fitDistance(radius: number, fovDeg: number, freePx: number, heig
   return (radius / Math.sin(Math.min(half, halfH))) * 1.08;
 }
 
-/** Bytes a mask target of a canvas takes (RGBA8, one texel per device pixel). */
-export function maskBytes(widthPx: number, heightPx: number, pixelRatio: number): number {
-  return Math.round(widthPx * pixelRatio) * Math.round(heightPx * pixelRatio) * 4;
+/**
+ * The size of a canvas's mask target, in texels: one per device pixel (RGBA8,
+ * so 4 bytes each), and never under 1 x 1, which a hidden or unsized canvas
+ * would otherwise ask of the GPU. `SelectionHalo` sizes its mask with it.
+ */
+export function maskSize(widthPx: number, heightPx: number, pixelRatio: number): { w: number; h: number } {
+  return { w: Math.max(1, Math.round(widthPx * pixelRatio)), h: Math.max(1, Math.round(heightPx * pixelRatio)) };
 }
 
 const VERTEX = /* glsl */ `
@@ -467,7 +471,7 @@ export class SelectionHalo {
   }
 
   private fitMask(): void {
-    const w = Math.max(1, Math.round(this.width * this.pixelRatio)), h = Math.max(1, Math.round(this.height * this.pixelRatio));
+    const { w, h } = maskSize(this.width, this.height, this.pixelRatio);
     if (!this.mask) {
       this.mask = new THREE.WebGLRenderTarget(w, h, { depthBuffer: false, stencilBuffer: false });
       this.quad.material.uniforms["tMask"]!.value = this.mask.texture;

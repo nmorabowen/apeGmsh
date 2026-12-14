@@ -5,8 +5,7 @@
 // faces, the frame-extrusion fill) sample the colormap per fragment.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, readdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, relative, sep } from "node:path";
 import { test } from "node:test";
@@ -26,6 +25,7 @@ import { classifyFieldDimension, contourFieldsOf, contourView, noticesOf, resolv
 import { Store } from "../../src/state/store.ts";
 import type { ContourCmap, ContourScan, MeshInfo, State } from "../../src/state/types.ts";
 import { opened, STAGED, STAGED_RESULTS, tick, until } from "./harness.ts";
+import { tempDir } from "../tmpdir.ts";
 
 const FRAME3D_MODEL = fileURLToPath(new URL("../../fixtures/ladruno_frame3d.h5", import.meta.url));
 const FRAME3D_LADRUNO = fileURLToPath(new URL("../../fixtures/ladruno_frame3d.ladruno", import.meta.url));
@@ -233,7 +233,7 @@ test("ResultsHost: a cancel stops a running scan, and so does opening the file a
 test("a refused translational axis withdraws the magnitude: it is shown refused, never offered over the surviving axes, never scanned", async () => {
   // The review's reproducer: x and y are (2, 3), z is (2, 2) with 3 _ids, so z is refused.
   await h5wasm.ready;
-  const path = join(mkdtempSync(join(tmpdir(), "v4c1-")), "zrefused.results.h5");
+  const path = join(tempDir("v4c1-"), "zrefused.results.h5");
   const f = new h5wasm.File(path, "w");
   f.create_attribute("results_schema_version", "1.0.0");
   const st = f.create_group("stages").create_group("stage_0");
@@ -308,7 +308,7 @@ test("a re-read always recolours: the colour key changes although the step, the 
 
 test("partial write: a component whose value columns disagree with _ids is refused alone, with a banner; the file still opens", async () => {
   await h5wasm.ready;
-  const path = join(mkdtempSync(join(tmpdir(), "v4c1-")), "partial.results.h5");
+  const path = join(tempDir("v4c1-"), "partial.results.h5");
   const f = new h5wasm.File(path, "w");
   f.create_attribute("results_schema_version", "1.0.0");
   const st = f.create_group("stages").create_group("stage_0");
@@ -801,7 +801,7 @@ test("#2214: scalars (p, d_*/d_q<g>) and labels outside the schema are drawn as 
 test("#2214: a fixture copy whose DISPLACEMENT labels are X,Y contours X and Y as themselves, never as axes", async () => {
   await h5wasm.ready;
   const H5 = h5wasm as unknown as ResultsH5;
-  const p = join(mkdtempSync(join(tmpdir(), "agv-2214-")), "xy.ladruno");
+  const p = join(tempDir("agv-2214-"), "xy.ladruno");
   copyFileSync(fileURLToPath(new URL("../../fixtures/ladruno_truss2d.ladruno", import.meta.url)), p);
   const w = new h5wasm.File(p, "a");
   try {
