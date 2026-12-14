@@ -219,7 +219,12 @@ def test_vendored_fork_2d_aem_fixture() -> None:
         sep = res.aem.interfaces.get(component="SEPARATED", time=-1)
         assert isinstance(dmg, AemInterfaceSlab)
         assert isinstance(sep, AemInterfaceSlab)
+        assert not hasattr(AemInterfaceSlab, "dense")
         assert np.all((dmg.values >= 0.0) & (dmg.values <= 1.0))
+        one_dmg = res.aem.interfaces.get(component="DAMAGE", ids=[int(ireg.ids[0])], time=-1)
+        assert isinstance(one_dmg.item(), float)
+        with pytest.raises(ValueError, match="AemInterfaceSlab.item"):
+            dmg.item()
         expected_sep_2d = np.array([[0, 0]] * 7 + [[1, 1]] * 4, dtype=np.uint8)
         np.testing.assert_array_equal(sep_all.values, expected_sep_2d)
 

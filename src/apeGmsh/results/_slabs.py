@@ -306,6 +306,50 @@ class ParticleSlab:
         a, b = int(self.offsets[k]), int(self.offsets[k + 1])
         return self.particle_ids[a:b], self.values[a:b]
 
+    def dense(self) -> ndarray:
+        """``(T, M, nComp)`` aligned to :attr:`registry_ids`, ``NaN`` where a
+        particle is absent from an output."""
+        values = np.asarray(self.values)
+        reg = np.asarray(self.registry_ids, dtype=np.int64)
+        ids = np.asarray(self.particle_ids, dtype=np.int64)
+        out = np.full(
+            (self.n_outputs, reg.size, values.shape[1]), np.nan,
+            dtype=np.result_type(values.dtype, np.float32),
+        )
+        if ids.size == 0:
+            return out
+        pos = np.searchsorted(reg, ids)
+        bad = (pos >= reg.size) | (reg[np.minimum(pos, reg.size - 1)] != ids)
+        if bool(bad.any()):
+            raise ValueError(
+                f"ParticleSlab.dense(): {self.component!r} holds particle "
+                f"id(s) {np.unique(ids[bad])[:10].tolist()} that are not "
+                "in its registry (contract C2-ID)."
+            )
+        rows = np.repeat(np.arange(self.n_outputs), np.diff(self.offsets))
+        out[rows, pos, :] = values
+        return out
+
+    def item(self) -> float:
+        """The slab's one value, as a ``float`` (ADR 0115 D3).
+
+        Raises :class:`ValueError` unless ``values`` holds exactly one
+        value: one particle, one component, one output. Narrow the read
+        by particle (``ids=``), component (``"FIELD/label"``) and output
+        (``time=-1``) first.
+        """
+        values = np.asarray(self.values)
+        if values.size != 1:
+            raise ValueError(
+                f"ParticleSlab.item(): {self.component!r} holds "
+                f"{values.size} values ({self.n_outputs} output(s), "
+                f"{values.shape[0]} row(s) x {values.shape[1] if values.ndim == 2 else 1} "
+                "component(s)); item() needs exactly one. Narrow the read "
+                "to one particle (ids=), one component ('FIELD/label') "
+                "and one output (time=-1)."
+            )
+        return float(values.reshape(-1)[0])
+
 
 @dataclass(frozen=True)
 class AemBlockSlab:
@@ -361,14 +405,14 @@ class AemBlockSlab:
 class AemInterfaceSlab:
     """Dense hyperslab-backed AEM dual-interface result values (ADR 0142 D4).
 
-    ==================  ===============================================
+    ==================  =====================================================
     ``values``          ``(T, I)`` scalar or ``(T, I, nComp)`` vector
     ``interface_ids``   ``(I,)`` int64 interface ids
-    ``block_pairs``     ``(I, 2)`` int64 ``(bi, bj)`` block id pairs
+    ``block_pairs``     ``(I, 2)`` int64 ``(bi, bj)`` 0-based block positions
     ``step``            ``(T,)`` int64 Domain commit tags
     ``time``            ``(T,)`` float64 simulation time
     ``components``      component labels as stored / derived
-    ==================  ===============================================
+    ==================  =====================================================
     """
 
     component: str
@@ -405,50 +449,6 @@ class AemInterfaceSlab:
                 f"AemInterfaceSlab.item() expects a single value, got shape "
                 f"{values.shape} ({values.size} values) for "
                 f"{self.component!r}. Narrow the read with ids= and time=/step=."
-            )
-        return float(values.reshape(-1)[0])
-
-    def dense(self) -> ndarray:
-        """``(T, M, nComp)`` aligned to :attr:`registry_ids`, ``NaN`` where a
-        particle is absent from an output."""
-        values = np.asarray(self.values)
-        reg = np.asarray(self.registry_ids, dtype=np.int64)
-        ids = np.asarray(self.particle_ids, dtype=np.int64)
-        out = np.full(
-            (self.n_outputs, reg.size, values.shape[1]), np.nan,
-            dtype=np.result_type(values.dtype, np.float32),
-        )
-        if ids.size == 0:
-            return out
-        pos = np.searchsorted(reg, ids)
-        bad = (pos >= reg.size) | (reg[np.minimum(pos, reg.size - 1)] != ids)
-        if bool(bad.any()):
-            raise ValueError(
-                f"ParticleSlab.dense(): {self.component!r} holds particle "
-                f"id(s) {np.unique(ids[bad])[:10].tolist()} that are not "
-                "in its registry (contract C2-ID)."
-            )
-        rows = np.repeat(np.arange(self.n_outputs), np.diff(self.offsets))
-        out[rows, pos, :] = values
-        return out
-
-    def item(self) -> float:
-        """The slab's one value, as a ``float`` (ADR 0115 D3).
-
-        Raises :class:`ValueError` unless ``values`` holds exactly one
-        value: one particle, one component, one output. Narrow the read
-        by particle (``ids=``), component (``"FIELD/label"``) and output
-        (``time=-1``) first.
-        """
-        values = np.asarray(self.values)
-        if values.size != 1:
-            raise ValueError(
-                f"ParticleSlab.item(): {self.component!r} holds "
-                f"{values.size} values ({self.n_outputs} output(s), "
-                f"{values.shape[0]} row(s) x {values.shape[1] if values.ndim == 2 else 1} "
-                "component(s)); item() needs exactly one. Narrow the read "
-                "to one particle (ids=), one component ('FIELD/label') "
-                "and one output (time=-1)."
             )
         return float(values.reshape(-1)[0])
 
