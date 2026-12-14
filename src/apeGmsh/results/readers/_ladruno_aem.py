@@ -433,6 +433,13 @@ class AemStage:
                 raise AemFormatError(
                     f"{self._where}: BLOCK_PAIRS shape {bp_ds.shape} != ({ni}, 2) (C2-AEM-SHAPE)."
                 )
+            if ni > 0:
+                bp_vals = np.asarray(bp_ds[...], dtype=np.int64)
+                if np.any(bp_vals < 0) or np.any(bp_vals >= nb):
+                    raise AemFormatError(
+                        f"{self._where}: BLOCK_PAIRS stores 0-based block positions in "
+                        f"[0, {nb}), found out-of-range index (C2-AEM-BLOCK-PAIRS)."
+                    )
             _dataset(mi, "NUM_SPRINGS", f"{self._where} MODEL/AEM_INTERFACES", ("int32", "int64"), 1)
             _dataset(ri, "STEP", f"{self._where} RESULTS/ON_AEM_INTERFACES", ("int32", "int64"), 1)
             _dataset(ri, "TIME", f"{self._where} RESULTS/ON_AEM_INTERFACES", ("float64",), 1)
@@ -729,14 +736,13 @@ class AemStage:
 
         ri = self._grp["RESULTS"]["ON_AEM_INTERFACES"]
         sep = self._read_rows(ri["SEPARATED"], out_idx) != 0  # (T, ni)
-        id_to_pos = {int(bid): pos for pos, bid in enumerate(b_reg.ids)}
 
+        # Contract 2 BLOCK_PAIRS stores 0-based block index positions into
+        # MODEL/AEM_BLOCKS (validated in [0, nb) by validate()), not block IDs.
         touching: list[list[int]] = [[] for _ in range(nb)]
         for i_idx, (bi, bj) in enumerate(i_reg.block_pairs):
-            if int(bi) in id_to_pos:
-                touching[id_to_pos[int(bi)]].append(i_idx)
-            if int(bj) in id_to_pos:
-                touching[id_to_pos[int(bj)]].append(i_idx)
+            touching[int(bi)].append(i_idx)
+            touching[int(bj)].append(i_idx)
 
         out = np.zeros((n_out, nb), dtype=bool)
         for b_idx, ifc_list in enumerate(touching):

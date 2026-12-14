@@ -891,6 +891,9 @@ const CONTOUR_GOLDEN: Readonly<Record<string, string>> = {
   "particles_pore_pressure_v1m2.ladruno": "-",
   // M2-S8 (#3003): a recorder run of the release build, killed (flags 0x05); MODEL_STAGE[2]'s empty modes group is no mode stage.
   "killed_swmr.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy] | MODES_OF_VIBRATION(U)[magnitude x=Ux y=Uy] | MODES_OF_VIBRATION(U)[magnitude x=Ux y=Uy] | DISPLACEMENT[magnitude x=Ux y=Uy]",
+  // ADR 0142 Slice 2 (#3370): AEM-only minor-3 fork fixtures (no nodal stage to contour).
+  "aem_2d_v1m3.ladruno": "-",
+  "aem_3d_v1m3.ladruno": "-",
 };
 
 /** The repository root, and the directories the golden below scans for `.ladruno` files. */
@@ -904,6 +907,7 @@ const CONTOUR_GOLDEN_DIRS: readonly URL[] = [
   new URL("apeGmshViewer/test/fixtures/compare_render/remeshed/", REPO_ROOT),
   new URL("tests/fixtures/mpm/", REPO_ROOT),
   new URL("tests/fixtures/ladruno_killed/", REPO_ROOT),
+  new URL("tests/fixtures/aem/fork_906e74fd7/", REPO_ROOT),
 ];
 
 /** `git ls-files '*.ladruno'` at the repo root (sorted, `/`-separated), or the reason git could not answer. */

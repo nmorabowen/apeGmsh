@@ -1214,15 +1214,21 @@ class LadrunoReader:
             return np.array([], dtype=np.float64)
         cut = self._cut(grp)
         # ON_NODES/<res>/TIME is the canonical source; fall back to any
-        # ON_* result group carrying a TIME dataset.
-        for bucket in ("ON_NODES", "ON_ELEMENTS", "ON_DOMAIN", "ON_REGIONS", "ON_AEM_BLOCKS"):
-            bgrp = results.get(bucket)
-            if bgrp is None:
+        # ON_* result group carrying a TIME dataset (never via group .get()).
+        for bucket in ("ON_NODES", "ON_ELEMENTS", "ON_DOMAIN", "ON_REGIONS"):
+            if bucket not in results:
                 continue
-            t = self._find_time_dataset(bgrp)
+            t = self._find_time_dataset(results[bucket])
             if t is not None:
                 rows = t[...] if cut is None else t[:cut]
                 return np.asarray(rows, dtype=np.float64).flatten()
+        # Pure-AEM stages expose the crash-safe committed ON_AEM_BLOCKS TIME
+        # prefix (min across STEP/TIME/DISPLACEMENT/VELOCITY/ENERGY/...).
+        grp_name = grp.name.lstrip("/")
+        if grp_name in self._aem_groups and "ON_AEM_BLOCKS" in results:
+            aem_stage = AemStage(grp, where=f"{self._path.name} {grp_name}")
+            _, times = aem_stage.committed_block_steps()
+            return times if cut is None else times[:cut]
         return np.array([], dtype=np.float64)
 
     @staticmethod
