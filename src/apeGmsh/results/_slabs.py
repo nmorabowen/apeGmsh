@@ -21,6 +21,8 @@ FiberSlab         ``(T, sum_F)``            ``element_index, gp_index, y, z, are
 LayerSlab         ``(T, sum_L)``            ``element_index, gp_index, layer_index,
                                             sub_gp_index, thickness: (sum_L,)``
 ParticleSlab      ``(S, nComp)`` ragged     ``particle_ids: (S,)``, ``offsets: (T+1,)``
+AemBlockSlab      ``(T, B[, nComp])``       ``block_ids: (B,)``, ``step: (T,)``
+AemInterfaceSlab  ``(T, I[, nComp])``       ``interface_ids: (I,)``, ``block_pairs: (I, 2)``, ``step: (T,)``
 ================  ========================  =================================================
 
 ``GaussCensus`` is not a slab: it is the subset of ONE ``GaussSlab``
@@ -345,6 +347,108 @@ class ParticleSlab:
                 "component(s)); item() needs exactly one. Narrow the read "
                 "to one particle (ids=), one component ('FIELD/label') "
                 "and one output (time=-1)."
+            )
+        return float(values.reshape(-1)[0])
+
+
+@dataclass(frozen=True)
+class AemBlockSlab:
+    """Dense hyperslab-backed AEM rigid-block result values (ADR 0142 D4).
+
+    ================  =============================================
+    ``values``        ``(T, B)`` scalar or ``(T, B, nComp)`` vector
+    ``block_ids``     ``(B,)`` int64 block ids
+    ``step``          ``(T,)`` int64 Domain commit tags
+    ``time``          ``(T,)`` float64 simulation time
+    ``components``    component labels as stored / derived
+    ================  =============================================
+    """
+
+    component: str
+    values: ndarray              # (T, B) or (T, B, nComp)
+    block_ids: ndarray           # (B,)
+    step: ndarray                # (T,)
+    time: ndarray                # (T,)
+    components: tuple[str, ...] = ()
+
+    @property
+    def n_outputs(self) -> int:
+        return int(np.asarray(self.step).size)
+
+    def output(self, k: int) -> "tuple[ndarray, ndarray]":
+        """Output ``k``'s ``(block_ids (B,), values[k])``."""
+        n = self.n_outputs
+        if not -n <= k < n:
+            raise IndexError(
+                f"AemBlockSlab.output({k}): {self.component!r} holds {n} "
+                "output(s)."
+            )
+        return self.block_ids, self.values[k % n]
+
+    def item(self) -> float:
+        """The slab's one value, as a ``float`` (ADR 0115 D3, ADR 0142 D4).
+
+        Raises :class:`ValueError` unless ``values`` holds exactly one
+        scalar value (one block, one output, one component).
+        """
+        values = np.asarray(self.values)
+        if values.size != 1:
+            raise ValueError(
+                f"AemBlockSlab.item() expects a single value, got shape "
+                f"{values.shape} ({values.size} values) for "
+                f"{self.component!r}. Narrow the read with ids= and time=/step=."
+            )
+        return float(values.reshape(-1)[0])
+
+
+@dataclass(frozen=True)
+class AemInterfaceSlab:
+    """Dense hyperslab-backed AEM dual-interface result values (ADR 0142 D4).
+
+    ==================  =====================================================
+    ``values``          ``(T, I)`` scalar or ``(T, I, nComp)`` vector
+    ``interface_ids``   ``(I,)`` int64 interface ids
+    ``block_pairs``     ``(I, 2)`` int64 ``(bi, bj)`` 0-based block positions
+    ``step``            ``(T,)`` int64 Domain commit tags
+    ``time``            ``(T,)`` float64 simulation time
+    ``components``      component labels as stored / derived
+    ==================  =====================================================
+    """
+
+    component: str
+    values: ndarray              # (T, I) or (T, I, nComp)
+    interface_ids: ndarray       # (I,)
+    block_pairs: ndarray         # (I, 2)
+    step: ndarray                # (T,)
+    time: ndarray                # (T,)
+    components: tuple[str, ...] = ()
+
+    @property
+    def n_outputs(self) -> int:
+        return int(np.asarray(self.step).size)
+
+    def output(self, k: int) -> "tuple[ndarray, ndarray, ndarray]":
+        """Output ``k``'s ``(interface_ids (I,), block_pairs (I, 2), values[k])``."""
+        n = self.n_outputs
+        if not -n <= k < n:
+            raise IndexError(
+                f"AemInterfaceSlab.output({k}): {self.component!r} holds {n} "
+                "output(s)."
+            )
+        return self.interface_ids, self.block_pairs, self.values[k % n]
+
+    def item(self) -> float:
+        """The slab's one value, as a ``float`` (ADR 0115 D3, ADR 0142 D4).
+
+        Raises :class:`ValueError` unless ``values`` holds exactly one
+        scalar value (one interface, one output, one component).
+        """
+        values = np.asarray(self.values)
+        if values.size != 1:
+            raise ValueError(
+                f"AemInterfaceSlab.item() expects a single value, got shape "
+                f"{values.shape} ({values.size} values) for "
+                f"{self.component!r}. Narrow the read with ids= and time=/step=."
             )
         return float(values.reshape(-1)[0])
 

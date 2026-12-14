@@ -46,6 +46,12 @@ class ResultLevel(Enum):
     # disappear, never keyed by node or element ids. Only a ``.ladruno``
     # particle group answers it; ``Results.particles`` reads it.
     PARTICLES = "particles"
+    # AEM rigid blocks and dual interfaces (ADR 0142 D4): 3-DOF (2D) or
+    # 6-DOF SE(3) (3D) rigid blocks and dual-face spring interfaces in a
+    # ``.ladruno`` file (INFO/FORMAT_MINOR_VERSION >= 3). ``Results.aem``
+    # reads them.
+    AEM_BLOCKS = "aem_blocks"
+    AEM_INTERFACES = "aem_interfaces"
 
 
 @dataclass(frozen=True)
