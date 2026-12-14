@@ -49,7 +49,8 @@ from ...opensees._internal.lineage import read_stored_lineage
 from ._descriptor import StateAddress, address_problem
 from ._errors import UserFileRefused, UserWriteRefused, ZoneRefused
 from ._names import name_problem, text_or_empty
-from ._writer import _create_partial, _fsync, _replace, _sweep_dead_partials
+from ._writer import (
+    _create_partial, _fsync, _read_or_refuse, _refusal, _replace, _sweep_dead_partials)
 
 __all__ = [
     "PLOT_GRAMMAR",
@@ -1025,13 +1026,24 @@ def _merge(
     return out
 
 
+#: What Windows answers a read of a file another program holds open with no
+#: read sharing, or one whose permissions deny it: never a lost race.
+_OS_REFUSALS = ("held-open", "access-denied")
+
+
+def _read_old(target: Path) -> bytes:
+    """The old file's bytes; on Windows a holder that shares no read, or a
+    permission, refuses the write (``held-open``, ``access-denied``)."""
+    return _read_or_refuse(target, Path.read_bytes, WorkspaceWriteRefused)
+
+
 def _digest(target: Path) -> Optional[str]:
     """The file's bytes as one sha256, or ``None`` when no file is there."""
     if not target.exists():
         return None
     if not target.is_file():
         raise WorkspaceWriteRefused("not-a-file", f"{target} is not a file")
-    return hashlib.sha256(target.read_bytes()).hexdigest()
+    return hashlib.sha256(_read_old(target)).hexdigest()
 
 
 def _read_previous(target: Path) -> "tuple[Optional[WorkspaceFile], Optional[str]]":
@@ -1044,7 +1056,7 @@ def _read_previous(target: Path) -> "tuple[Optional[WorkspaceFile], Optional[str
         return None, None
     if not target.is_file():
         raise WorkspaceWriteRefused("not-a-file", f"{target} is not a file")
-    raw = target.read_bytes()
+    raw = _read_old(target)
     digest = hashlib.sha256(raw).hexdigest()
     try:
         previous = WorkspaceFile(target, data=raw)
@@ -1078,8 +1090,13 @@ def write_workspace(
     refused rows included, except a set that now reads ``moved``, whose row
     takes the model's hashes. Refuses (:class:`WorkspaceWriteRefused`) a row that
     would refuse, a tag the model lacks, an old file newer than this writer, and
-    a write that lost a race (``revision-moved``). An unreadable old file is
-    renamed aside, with a :class:`WorkspaceRenamedAside` warning.
+    a write that lost a race (``revision-moved``), and, on Windows, an old file
+    another program holds open so that it cannot be read, or that still blocks
+    the replace after the retries (``held-open``), or whose permissions deny
+    this user (``access-denied``); the old file stays whole and the partial is
+    removed.
+    An unreadable old file is renamed aside, with a
+    :class:`WorkspaceRenamedAside` warning.
     """
     target = Path(path)
     if _stem(target) is None:
@@ -1143,7 +1160,13 @@ def write_workspace(
             warnings.warn(
                 f"{target} was not a readable workspace; it was renamed aside to {aside.name}",
                 WorkspaceRenamedAside, stacklevel=2)
-        _replace(partial, target)
+        try:
+            _replace(partial, target)
+        except PermissionError as exc:
+            why = _refusal(target, exc)
+            if why is None:
+                raise
+            raise WorkspaceWriteRefused(*why) from exc
     except BaseException:
         with contextlib.suppress(OSError):
             partial.unlink(missing_ok=True)
@@ -1220,7 +1243,11 @@ def _refuse_if_moved(target: Path, digest: Optional[str]) -> None:
     """
     try:
         now = _digest(target)
-    except (OSError, WorkspaceWriteRefused):
+    except WorkspaceWriteRefused as exc:
+        if exc.reason in _OS_REFUSALS:
+            raise
+        now = "unreadable now"
+    except OSError:
         now = "unreadable now"
     if now != digest:
         raise WorkspaceWriteRefused(
@@ -1230,7 +1257,12 @@ def _refuse_if_moved(target: Path, digest: Optional[str]) -> None:
 
 
 def _rename_aside(target: Path) -> Path:
-    """Move an unreadable file to ``<name>.unreadable-<UTC>[-n]``, never over a file."""
+    """Move an unreadable file to ``<name>.unreadable-<UTC>[-n]``, never over a file.
+
+    On Windows a file another program holds open cannot be renamed: that refuses
+    (``held-open``) with the file still in place, as a held replace does, and so
+    does one whose permissions deny it (``access-denied``).
+    """
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     for n in range(1000):
         aside = target.with_name(f"{target.name}.unreadable-{stamp}" + (f"-{n}" if n else ""))
@@ -1242,6 +1274,11 @@ def _rename_aside(target: Path) -> Path:
             return aside
         except FileExistsError:
             continue
+        except PermissionError as exc:
+            why = _refusal(target, exc, "renamed aside", nothing="nothing was renamed or replaced")
+            if why is None:
+                raise
+            raise WorkspaceWriteRefused(*why) from exc
     raise WorkspaceWriteRefused("not-a-file", f"{target}: no free name to rename it aside")
 
 

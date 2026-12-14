@@ -1,0 +1,3 @@
+### CHANGED — apeGmshViewer: the viewport's picking and camera-request groups leave the `Viewport` class (#3252)
+
+`renderer/viewport.ts` drops under the 2,000-line limit (2,181 to 1,884 lines) and loses its size pin. Hover, the box and lasso, the hover mark, the click's ID image and the node pick are in `renderer/viewportPick.ts` (`ViewportPicker`); the `setCamera` requests and the camera write-back are in `renderer/viewportCamera.ts` (`ViewportCamera`). Each reads the viewport through a small context of getters, and `Viewport` keeps a delegate per method, so its surface and every importer are unchanged. `selectAt`, `pickAt`, `hitAt` and `pickOf` stay on the class, because tests run them through `Viewport.prototype`. No behaviour changed.

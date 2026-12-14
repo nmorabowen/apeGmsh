@@ -37,7 +37,7 @@ from apeGmsh.results.readers._mpco import (
 )
 from apeGmsh.results.readers._buckets import MPCOElementInTwoBuckets
 from apeGmsh.results.readers._tag_translation import ElementTagTranslator
-from tests.conftest import _stub_model_h5_path
+from tests.test_results_tag_offset_uncomposed import _unpaired_stub_model_h5_path
 from tests.test_results_mpco_element_mock import (
     _add_stress_bucket,
     _create_mpco_skeleton,
@@ -71,7 +71,7 @@ _TET_H1 = f"{ELE_TAG_FourNodeTetrahedron}-FourNodeTetrahedron[{IntRule.Tet_GL_1}
 
 
 def _gauss(path: Path, component: str, **kw):
-    with Results.from_mpco(path, model_h5=_stub_model_h5_path()) as r:
+    with Results.from_mpco(path, model_h5=_unpaired_stub_model_h5_path()) as r:
         return r.stage(r.stages[0].id).elements.gauss.get(
             component=component, **kw,
         )
@@ -243,7 +243,7 @@ _SECTION = ("P", "Mz", "My", "T", "Vy", "Vz")
 
 
 def _line_stations(path: Path, **kw):
-    with Results.from_mpco(path, model_h5=_stub_model_h5_path()) as r:
+    with Results.from_mpco(path, model_h5=_unpaired_stub_model_h5_path()) as r:
         return r.stage(r.stages[0].id).elements.line_stations.get(
             component="axial_force", **kw,
         )
@@ -380,7 +380,7 @@ def _fiber_file(path: Path, ids_force: list[int], ids_disp: list[int]) -> Path:
 
 
 def _fibers(path: Path):
-    with Results.from_mpco(path, model_h5=_stub_model_h5_path()) as r:
+    with Results.from_mpco(path, model_h5=_unpaired_stub_model_h5_path()) as r:
         return r.stage(r.stages[0].id).elements.fibers.get(
             component="fiber_stress",
         )
@@ -476,7 +476,7 @@ def test_springs_two_headers_share_an_element(tmp_path: Path) -> None:
     )
     _add_spring_bucket(path, "basicForce", "19-ZeroLength[1:0:1]",
                        element_ids=[2, 3], values=np.full((2, 2, 1), 9.0))
-    with Results.from_mpco(path, model_h5=_stub_model_h5_path()) as r:
+    with Results.from_mpco(path, model_h5=_unpaired_stub_model_h5_path()) as r:
         with pytest.raises(MPCOElementInTwoBuckets) as info:
             r.elements.springs.get(component="spring_force")
     msg = str(info.value)
@@ -491,7 +491,7 @@ def test_springs_disjoint_headers_unchanged(tmp_path: Path) -> None:
     )
     _add_spring_bucket(path, "basicForce", "19-ZeroLength[1:0:1]",
                        element_ids=[3], values=np.full((2, 1, 1), 9.0))
-    with Results.from_mpco(path, model_h5=_stub_model_h5_path()) as r:
+    with Results.from_mpco(path, model_h5=_unpaired_stub_model_h5_path()) as r:
         slab = r.elements.springs.get(component="spring_force")
     np.testing.assert_array_equal(slab.element_index, [1, 2, 3])
 
@@ -506,7 +506,7 @@ def test_layers_two_headers_share_an_element(
     with h5py.File(path, "a") as f:
         token = f["MODEL_STAGE[1]/RESULTS/ON_ELEMENTS/material.fiber.stress"]
         token.copy(key, copy)
-    with Results.from_mpco(path, model_h5=_stub_model_h5_path()) as r:
+    with Results.from_mpco(path, model_h5=_unpaired_stub_model_h5_path()) as r:
         with pytest.raises(MPCOElementInTwoBuckets) as info:
             r.elements.layers.get(component="fiber_stress")
     msg = str(info.value)

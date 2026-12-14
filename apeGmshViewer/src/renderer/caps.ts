@@ -15,6 +15,9 @@
 //   modes), through the same join and plan as the surfaces. The cap's clim,
 //   colormap and no-data colour are the contour's. No data stays no data
 //   (state/slice.ts), never 0. With no contour the cap is one flat fill.
+//   VF-a (#2939): as the surfaces, a cap samples the colormap per fragment
+//   from per-vertex ramp coordinates (renderer/colormapTexture.ts), so a
+//   coarse cut shows only ramp colours, never an RGB blend between corners.
 // - Trim and exemption: each cap is cut by the other active planes
 //   geometrically (`sliceSolids`' trims) and is clip-exempt (the stamping in
 //   renderer/clip.ts skips its subtree): it lies on its own plane, where the
@@ -28,14 +31,15 @@
 import * as THREE from "three";
 import type { BlobStore } from "../state/blobs.ts";
 import { cutsOf, type Cut } from "../state/clip.ts";
-import { columnOf, elementCellValues, gaussCellValues, isNodeTopology, NO_DATA_RGB, primitiveColours, vertexValues } from "../state/contour.ts";
+import { columnOf, elementCellValues, gaussCellValues, isNodeTopology, vertexValues } from "../state/contour.ts";
 import { vertexDisplacements } from "../state/deform.ts";
 import { applyPlan, cornerVertexValues, planFor, vertexCorners } from "../state/extrapolation.ts";
-import { activationNow, contourView, deformView, hiddenElementsOf, NO_SOLID_CELLS, type ContourView } from "../state/selectors.ts";
+import { activationNow, ALL_SOLIDS_HIDDEN, cellHiddenTest, contourView, deformView, NO_NODE_TABLE, NO_SOLID_CELLS, type ContourView } from "../state/selectors.ts";
 import { SOLID_CORNERS, SOLID_SHAPES, sliceSolids, sliceExtent, solidShapeOf, type Slice, type Solids } from "../state/slice.ts";
 import type { Decl, DeclPath, State } from "../state/types.ts";
 import { DARK_ROLE } from "../theme/tokens.ts";
-import { differenceHeld, elementJoinAt, toLinear, type CombinationColumnOf, type StepValues } from "./contour.ts";
+import { colormapTexture, noDataRamp, primitiveRamp, rampUv, toLinear } from "./colormapTexture.ts";
+import { differenceHeld, elementJoinAt, userResultOnHand, type CombinationColumnOf, type StepValues } from "./contour.ts";
 
 /** How far a cap steps into the discarded half: a fraction of its own extent (the Qt S3 measurement: less speckles against the gizmo quad). */
 export const CAP_STEP = 1e-3;
@@ -46,8 +50,18 @@ export const CAP_FILL: readonly [number, number, number] = (() => {
   return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
 })();
 
-/** Why a model gets no cap (the panel shows it: selectors `cutFaceNote`). */
-export const NO_NODE_TABLE = "the model was read without its node table, so the cut face cannot be built";
+/** The flat fill as a one-texel texture (linear): a cap with no contour samples it as a contoured cap samples its colormap. */
+export const CAP_FILL_TEXTURE: THREE.DataTexture = (() => {
+  const t = new THREE.DataTexture(Float32Array.from([...CAP_FILL.map(toLinear), 1]), 1, 1, THREE.RGBAFormat, THREE.FloatType);
+  t.name = "cap fill";
+  t.colorSpace = THREE.NoColorSpace;
+  t.magFilter = THREE.NearestFilter;
+  t.minFilter = THREE.NearestFilter;
+  t.generateMipmaps = false;
+  t.needsUpdate = true;
+  return t;
+})();
+
 
 /** The volumetric cells of one mesh read, over the full node table. */
 export interface SolidTable {
@@ -62,6 +76,7 @@ export interface SolidTable {
   xyz: Float64Array;
 }
 
+// Module scope is per window: app.ts builds one Viewport per renderer process (VR5-e2: one build per key change, test/contour/memoSlots.test.ts).
 let tableMemo: { key: readonly unknown[]; value: SolidTable | { none: string } } | null = null;
 
 /** The volumetric cells of the state's mesh (once per read), or why there are none. */
@@ -126,33 +141,13 @@ function buildTable(s: Pick<State, "decls" | "blocks" | "mesh">, blobs: BlobStor
   };
 }
 
-/** The colour group of a cell: the smallest element-side physical group holding it, ties by name (mesh/build.ts `colourGroups`). */
-function colourGroupOf(d: Decl, decls: Readonly<Record<DeclPath, Decl>>): DeclPath | null {
-  let best: Decl | null = null;
-  for (const p of d.element?.groups ?? []) {
-    const g = decls[p];
-    if (!g?.group) continue;
-    if (!best || g.group.count < best.group!.count || (g.group.count === best.group!.count && g.name.localeCompare(best.name) < 0)) best = g;
-  }
-  return best?.path ?? null;
-}
-
 /** Which cells are drawn (1) given the hidden legend rows and the stage's activation; null when every cell is. */
 export function shownCells(s: State, t: SolidTable): Uint8Array | null {
-  const hidden = new Set(s.visibility.hidden);
-  const hiddenElems = hidden.size ? hiddenElementsOf(s) : null;
-  const a = activationNow(s)?.activation;
-  const inactive = a?.state === "filtered" ? a.inactiveTags : null;
-  if (!hidden.size && !inactive?.size) return null;
+  const off = cellHiddenTest(s);
+  if (!off) return null;
   const out = new Uint8Array(t.decl.length);
-  t.decl.forEach((p, c) => {
-    const d = s.decls[p]!;
-    const g = hidden.size ? colourGroupOf(d, s.decls) : null;
-    const off =
-      (hiddenElems !== null && hiddenElems.has(p)) ||
-      (g !== null && hidden.has(g)) ||
-      (inactive !== null && (d.element?.metas ?? []).some((m) => inactive.has(m.tag)));
-    out[c] = off ? 0 : 1;
+  t.decl.forEach((p, i) => {
+    out[i] = off(s.decls[p]!) ? 0 : 1;
   });
   return out;
 }
@@ -181,6 +176,7 @@ export function subsetOf(t: SolidTable, mask: Uint8Array | null): { solids: Soli
   return { solids, fem: Float64Array.from(fem), cornerNodes: Float64Array.from(corner), cornerCell: cornerCellOf(solids) };
 }
 
+// Module scope is per window: app.ts builds one Viewport per renderer process (VR5-e2: one build per key change, test/contour/memoSlots.test.ts).
 let subsetMemo: { key: readonly unknown[]; value: ReturnType<typeof subsetOf> } | null = null;
 
 /** The drawn cells of `t` (`shownCells`, `subsetOf`), once per table, hidden set and activation: a scrub reuses them every step. */
@@ -208,12 +204,13 @@ export function capKeys(s: State): { cuts: string; slice: string; colour: string
       values = "fill";
       colour = "fill";
       break;
+    // VR5-j8: a failed step range is a slice key of its own, so the same key measured later is sliced again.
     case "ready":
-      values = `read ${v.reads}|${v.keys.step}`;
+      values = `read ${v.reads}|${v.keys.step}${v.stepFailed === null ? "" : `|failed ${v.stepFailed}`}`;
       colour = `${v.clim.min}|${v.clim.max}|${v.cmap}`;
       break;
     case "element":
-      values = `read ${v.reads}|${v.keys.step}|${v.topology}|join ${v.joinKey}`;
+      values = `read ${v.reads}|${v.keys.step}|${v.topology}|join ${v.joinKey}${v.stepFailed === null ? "" : `|failed ${v.stepFailed}`}`;
       colour = `${v.clim.min}|${v.clim.max}|${v.cmap}`;
       break;
     case "combination":
@@ -222,6 +219,10 @@ export function capKeys(s: State): { cuts: string; slice: string; colour: string
       break;
     case "difference":
       values = `difference ${v.key}`;
+      colour = `${v.clim.min}|${v.clim.max}|${v.cmap}`;
+      break;
+    case "user":
+      values = `user ${v.key}|read ${v.read}`;
       colour = `${v.clim.min}|${v.clim.max}|${v.cmap}`;
       break;
     default:
@@ -262,11 +263,15 @@ export function capInputs(s: State, blobs: BlobStore, step: StepValues | null, c
   const v = contourView(s);
   if (v.state === "combination" && combination?.key !== v.key) return { wait: true };
   if (v.state === "difference" && differenceHeld.current?.key !== v.key) return { wait: true };
+  if (v.state === "user" && userResultOnHand(v) === null) return { wait: true };
   if ((deformed || v.state === "ready" || v.state === "element") && !stepIsShown(s, step)) return { wait: true };
+  // VR5-j8: a step whose range could not be measured is never coloured, so the caps say why instead of waiting
+  // (the planes panel's sentence: selectors `cutFaceNote`).
+  if ((v.state === "ready" || v.state === "element") && v.stepFailed !== null) return { none: `No cap: the contour's step range could not be measured: ${v.stepFailed}` };
   if ((v.state === "ready" || v.state === "element") && !v.stepMeasured) return { wait: true };
   if (v.state === "element" && (step!.element !== v.component.key || !step!.gauss)) return { wait: true };
   const sub = shownSubset(s, t);
-  if (!sub.solids.shape.length) return { none: "every volumetric cell is hidden" };
+  if (!sub.solids.shape.length) return { none: ALL_SOLIDS_HIDDEN };
   // Positions: the node table, deformed as the surfaces are (a node with no displacement stays put, as it is drawn).
   let xyz = t.xyz;
   if (deformed && stepIsShown(s, step)) {
@@ -321,27 +326,44 @@ export function capInputs(s: State, blobs: BlobStore, step: StepValues | null, c
       values = vertexValues(sub.cornerNodes, columnOf(held.ids), [held.values], false);
       break;
     }
+    case "user": {
+      // Checked above: the column on hand is the read shown.
+      const held = userResultOnHand(v)!;
+      values = vertexValues(sub.cornerNodes, columnOf(held.ids), [held.values], false);
+      break;
+    }
     default:
       values = new Float64Array(sub.solids.slot.length).fill(NaN);
   }
   return { solids: sub.solids, fem: sub.fem, xyz, values, cuts: cutsOf(s.clip) };
 }
 
-/** The linear vertex colours of a cap: the contour's ramp, clim and no-data rule, or the flat fill. */
-export function capColours(slice: Slice, view: ContourView): Float32Array {
+/**
+ * How a cap is shaded (VF-a): per-vertex texture coordinates and the texture
+ * they index. A contour's are its ramp coordinates (the contour's clim and
+ * no-data rule) into its colormap; no contour is the flat fill.
+ */
+export function capShade(slice: Slice, view: ContourView): { u: Float32Array; texture: THREE.DataTexture } {
   const n = slice.cell.length;
-  let rgb: Float32Array;
-  if (view.state === "off") {
-    rgb = new Float32Array(9 * n);
-    for (let i = 0; i < rgb.length; i += 3) rgb.set(CAP_FILL, i);
-  } else if (view.state === "ready" || view.state === "element" || view.state === "combination" || view.state === "difference") {
-    rgb = primitiveColours(slice.values!, Int32Array.from({ length: n }, (_, i) => i), 3, view.clim, view.cmap).rgb;
-  } else {
-    rgb = new Float32Array(9 * n);
-    for (let i = 0; i < rgb.length; i += 3) rgb.set(NO_DATA_RGB, i);
+  switch (view.state) {
+    case "off":
+      return { u: new Float32Array(3 * n).fill(0.5), texture: CAP_FILL_TEXTURE };
+    case "ready":
+    case "element":
+    case "combination":
+    case "difference":
+    case "user":
+      return { u: primitiveRamp(slice.values!, Int32Array.from({ length: n }, (_, i) => i), 3, view.clim).u, texture: colormapTexture(view.cmap) };
+    case "unavailable":
+    case "refused":
+    case "not-yet":
+      // No data: the no-data texel, which every colormap's texture has.
+      return { u: noDataRamp(3 * n), texture: colormapTexture("jet") };
+    default: {
+      const unknown: never = view;
+      throw new Error(`caps: unknown contour view ${JSON.stringify(unknown)}`);
+    }
   }
-  for (let i = 0; i < rgb.length; i++) rgb[i] = toLinear(rgb[i]!);
-  return rgb;
 }
 
 /** One cap drawn: its plane, its slice and its mesh. */
@@ -360,8 +382,8 @@ export class CapLayer {
   note: string | null = null;
   private caps: Cap[] = [];
   private keys: { cuts: string; slice: string; colour: string } | null = null;
-  /** One material for every cap (a re-slice makes geometry only); its colour dims them with the model. */
-  private readonly material = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.75, metalness: 0 });
+  /** One material for every cap (a re-slice makes geometry only); its colour dims them with the model, its map is the shade's texture. */
+  private readonly material = new THREE.MeshStandardMaterial({ map: CAP_FILL_TEXTURE, side: THREE.DoubleSide, roughness: 0.75, metalness: 0 });
 
   constructor() {
     this.root.name = "section caps";
@@ -442,7 +464,7 @@ export class CapLayer {
       if (!slice) return; // the plane cuts no drawn cell: no cap, never an empty one
       const g = new THREE.BufferGeometry();
       g.setAttribute("position", new THREE.BufferAttribute(Float32Array.from(slice.positions), 3));
-      g.setAttribute("color", new THREE.BufferAttribute(new Float32Array(slice.positions.length), 3));
+      g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array((2 * slice.positions.length) / 3), 2));
       // Flat: every vertex has the plane's normal (lit the same from either side: the material is double-sided).
       const normal = new Float32Array(slice.positions.length);
       for (let k = 0; k < normal.length; k += 3) normal.set(cut.normal, k);
@@ -482,9 +504,11 @@ export class CapLayer {
   }
 
   private paint(c: Cap, view: ContourView): void {
-    const a = c.mesh.geometry.getAttribute("color") as THREE.BufferAttribute;
-    (a.array as Float32Array).set(capColours(c.slice, view));
+    const shade = capShade(c.slice, view);
+    const a = c.mesh.geometry.getAttribute("uv") as THREE.BufferAttribute;
+    (a.array as Float32Array).set(rampUv(shade.u));
     a.needsUpdate = true;
+    this.material.map = shade.texture;
   }
 
   private clear(): void {
@@ -514,7 +538,7 @@ export function releaseAware<T extends { addEventListener(type: string, l: (e: E
   target: T,
   after: () => void,
 ): T {
-  const RELEASE = new Set(["pointerup", "pointercancel", "pointerleave"]);
+  const RELEASE = new Set(["pointerup", "pointercancel", "pointerleave", "lostpointercapture"]);
   const wrapped = new Map<string, Map<(e: Event) => void, (e: Event) => void>>();
   return new Proxy(target, {
     get(t, prop) {

@@ -8,13 +8,17 @@ same way before its replace.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
+import stat
 import subprocess
 import sys
 import textwrap
 import time
+import warnings
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 
 import h5py
@@ -25,12 +29,17 @@ from apeGmsh.results.user import (
     VariantDef,
     ViewDef,
     WorkspaceFile,
+    WorkspaceRenamedAside,
+    WorkspaceWriteRefused,
+    _workspace,
+    _writer,
     read_variants,
     write_variants,
     write_workspace,
 )
 
-from tests.results.user._user_helpers import REPO
+from tests.results.user._user_helpers import (
+    ACL_ON_WINDOWS, HOLDERS, ON_WINDOWS, REPO, acl_denied, held_open)
 from tests.results.user._workspace_helpers import frame
 
 SCRIPT = textwrap.dedent(
@@ -151,6 +160,77 @@ def test_a_later_write_survives_and_sweeps_the_dead_writers_partial(saved: Path)
     assert not _partials(saved), "this host's dead partial was not swept"
 
 
+@ON_WINDOWS
+@pytest.mark.parametrize("holder", sorted(HOLDERS))
+def test_a_held_workspace_refuses_the_write_and_stays_whole(saved: Path, holder: str) -> None:
+    """#2857: a reader's handle on the old file is a typed refusal, not a raw OSError."""
+    before = _digest(saved)
+    with held_open(saved, holder), pytest.raises(WorkspaceWriteRefused) as caught:
+        write_workspace(saved, views=[ViewDef("later", {"camera": "top"})])
+    assert caught.value.reason == "held-open"
+    assert str(saved) in str(caught.value) and "another program holds" in str(caught.value)
+    assert isinstance(caught.value.__cause__, PermissionError)
+    assert _digest(saved) == before, "the held file changed"
+    assert not _partials(saved), "the refused write left its partial behind"
+    assert sorted(p.name for p in saved.parent.iterdir()) == ["frame.h5", saved.name]
+    write_workspace(saved, views=[ViewDef("later", {"camera": "top"})])  # released: it goes
+    assert [v.name for v in WorkspaceFile(saved).views] == ["iso", "later"]
+
+
+@ON_WINDOWS
+def test_a_held_unreadable_workspace_refuses_before_anything_is_renamed(saved: Path) -> None:
+    """#2886: the rename aside meets the holder too; nothing is renamed or replaced."""
+    saved.write_bytes(b"not an HDF5 file")
+    with held_open(saved, "handle"), warnings.catch_warnings():
+        warnings.simplefilter("error", WorkspaceRenamedAside)  # no rename may be announced
+        with pytest.raises(WorkspaceWriteRefused) as caught:
+            write_workspace(saved, views=[ViewDef("later", {"camera": "top"})])
+    assert caught.value.reason == "held-open"
+    assert str(saved) in str(caught.value) and "renamed aside" in str(caught.value)
+    assert isinstance(caught.value.__cause__, PermissionError)
+    assert saved.read_bytes() == b"not an HDF5 file", "the held file changed"
+    assert sorted(p.name for p in saved.parent.iterdir()) == ["frame.h5", saved.name], (
+        "a partial or an aside file was left behind")
+    with pytest.warns(WorkspaceRenamedAside):  # released: it is renamed aside and replaced
+        write_workspace(saved, views=[ViewDef("later", {"camera": "top"})])
+    assert [v.name for v in WorkspaceFile(saved).views] == ["later"]
+
+
+@ON_WINDOWS
+def test_a_holder_that_lets_go_within_the_retries_does_not_refuse(
+    saved: Path, monkeypatch,
+) -> None:
+    """The refusal comes only after every retry: a holder gone by then is no refusal."""
+    holder = open(saved, "rb")  # this process's own handle blocks the replace too
+    waits: list[float] = []
+
+    def let_go(seconds: float) -> None:
+        waits.append(seconds)
+        holder.close()
+
+    monkeypatch.setattr(_writer, "time", SimpleNamespace(sleep=let_go))
+    try:
+        write_workspace(saved, views=[ViewDef("later", {"camera": "top"})])
+    finally:
+        holder.close()
+    assert waits, "the first replace was not blocked: the test proved nothing"
+    assert [v.name for v in WorkspaceFile(saved).views] == ["iso", "later"]
+
+
+@ON_WINDOWS
+def test_a_read_only_workspace_keeps_its_own_error(saved: Path) -> None:
+    """A read-only target also answers WinError 5, but nothing holds it: not ``held-open``."""
+    before = _digest(saved)
+    os.chmod(saved, stat.S_IREAD)
+    try:
+        with pytest.raises(PermissionError):
+            write_workspace(saved, views=[ViewDef("later", {"camera": "top"})])
+    finally:
+        os.chmod(saved, stat.S_IREAD | stat.S_IWRITE)
+    assert _digest(saved) == before
+    assert not _partials(saved)
+
+
 def test_a_killed_manifest_writer_leaves_the_previous_manifest_whole(saved: Path) -> None:
     manifest = write_variants(saved.with_name("study.variants.json"),
                               [VariantDef("A", "frame.h5", {"pass": 1})])
@@ -159,3 +239,71 @@ def test_a_killed_manifest_writer_leaves_the_previous_manifest_whole(saved: Path
     assert _digest(manifest) == before
     assert read_variants(manifest).variants[0].params == {"pass": 1}
     assert _partials(manifest)
+
+
+# --- an ACL denial is not a holder; a holder that shares nothing (#3080) -----
+
+
+@ACL_ON_WINDOWS
+@pytest.mark.parametrize("file, folder", [("DE", "DC"), ("RD", "")], ids=["replace", "read"])
+def test_an_acl_denial_refuses_as_access_denied_not_held_open(
+    saved: Path, file: str, folder: str,
+) -> None:
+    """Nothing holds the workspace: the refusal names its permissions."""
+    before = _digest(saved)
+    with acl_denied(saved, file, folder), pytest.raises(WorkspaceWriteRefused) as caught:
+        write_workspace(saved, views=[ViewDef("later", {"camera": "top"})])
+    assert caught.value.reason == "access-denied", str(caught.value)
+    assert str(saved) in str(caught.value) and "another program" not in str(caught.value)
+    assert isinstance(caught.value.__cause__, PermissionError)
+    assert _digest(saved) == before
+    assert sorted(p.name for p in saved.parent.iterdir()) == ["frame.h5", saved.name]
+
+
+@ACL_ON_WINDOWS
+def test_an_acl_denial_refuses_the_rename_aside_as_access_denied(saved: Path) -> None:
+    saved.write_bytes(b"not an HDF5 file")
+    with acl_denied(saved), warnings.catch_warnings():
+        warnings.simplefilter("error", WorkspaceRenamedAside)  # no rename may be announced
+        with pytest.raises(WorkspaceWriteRefused) as caught:
+            write_workspace(saved, views=[ViewDef("later", {"camera": "top"})])
+    assert caught.value.reason == "access-denied", str(caught.value)
+    assert str(saved) in str(caught.value) and "renamed aside" in str(caught.value)
+    assert saved.read_bytes() == b"not an HDF5 file"
+    assert sorted(p.name for p in saved.parent.iterdir()) == ["frame.h5", saved.name]
+
+
+@ON_WINDOWS
+def test_a_holder_that_shares_nothing_refuses_the_first_read(saved: Path) -> None:
+    """``CreateFileW(share=0)``: ``_read_previous`` cannot read the old file; ``held-open``."""
+    before = _digest(saved)
+    with held_open(saved, "exclusive"), pytest.raises(WorkspaceWriteRefused) as caught:
+        write_workspace(saved, views=[ViewDef("later", {"camera": "top"})])
+    assert caught.value.reason == "held-open", str(caught.value)
+    assert str(saved) in str(caught.value) and "nothing was replaced" in str(caught.value)
+    assert isinstance(caught.value.__cause__, PermissionError)
+    assert _digest(saved) == before
+    assert sorted(p.name for p in saved.parent.iterdir()) == ["frame.h5", saved.name]
+
+
+@ON_WINDOWS
+def test_a_holder_that_shares_nothing_refuses_the_read_before_the_replace(
+    saved: Path, monkeypatch,
+) -> None:
+    """The holder arrives after the partial is written: the digest read before the
+    replace is ``held-open``, not a lost race, and the partial is removed."""
+    before = _digest(saved)
+    real_fsync = _workspace._fsync
+    with contextlib.ExitStack() as stack:
+
+        def fsync_then_hold(path: Path) -> None:
+            real_fsync(path)
+            stack.enter_context(held_open(saved, "exclusive"))
+
+        monkeypatch.setattr(_workspace, "_fsync", fsync_then_hold)
+        with pytest.raises(WorkspaceWriteRefused) as caught:
+            write_workspace(saved, views=[ViewDef("later", {"camera": "top"})])
+        assert not _partials(saved), "the refused write left its partial behind"
+    assert caught.value.reason == "held-open", str(caught.value)
+    assert str(saved) in str(caught.value)
+    assert _digest(saved) == before

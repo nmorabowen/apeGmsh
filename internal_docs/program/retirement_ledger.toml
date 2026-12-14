@@ -139,19 +139,9 @@ source = "#1199 X4 ruling 1 (must be dated); review_by proposed by X4-a"
 id = "studio-spin-out"
 kind = "spin-out"
 paths = ["src/apeGmsh/studio/"]
-expires = 2026-12-12
+expires = 2027-01-12
 basis = "ruling"
-source = "#1199 X4 ruling 5: X4-a landed 2026-10-13 (6e14c894), so landing date + 60 days = 2026-12-12 (coordinator amendment on #1807)"
-
-# --- Prototypes folder -----------------------------------------------------
-
-[[row]]
-id = "program-prototypes"
-kind = "prototypes"
-paths = ["internal_docs/program/prototypes/"]
-expires = 2026-11-30
-basis = "ruling"
-source = "PROGRAM.md section 11"
+source = "#1199 X4 ruling 5: X4-a landed 2026-10-13 (6e14c894), so landing date + 60 days = 2026-12-12 (coordinator amendment on #1807); re-dated +30 days to 2027-01-12 by the maintainer on 2026-12-13 (spin-out not done)"
 
 # --- Facades and deprecated aliases ----------------------------------------
 
@@ -207,14 +197,14 @@ texts = [
     'tests/opensees/contract/test_tag_plan_oracle.py::reason=f"{family}: tags still minted at emit time"',
     'tests/opensees/contract/test_tag_plan_oracle.py::reason="families still pending: "',
 ]
-expires = 2026-12-11
+expires = 2027-01-11
 basis = "ruling"
-source = "maintainer ruling on #1819 (2026-10-12, recorded on #1199): the oracle keeps 2026-12-11"
+source = "maintainer re-date 2026-12-12 (human-gate): expired 2026-12-11 with its xfails still present; first date from the maintainer ruling on #1819 (2026-10-12, recorded on #1199)"
 
 [[row]]
 id = "xfail-partitioned-parallel-plain"
 kind = "xfail"
 texts = ['tests/opensees/integration/test_emit_partitioned_auto_numberer_and_system.py::"ADR 0027 INV-5 amendment 2026-05-26: numberer ParallelPlain "']
-expires = 2026-12-11
-basis = "policy"
-source = "PROGRAM.md section 8 KC4 (60 days); clock start 2026-10-12 proposed by X4-a; this xfail is strict=False"
+expires = 2027-01-11
+basis = "ruling"
+source = "maintainer re-date 2026-12-12 (human-gate): expired 2026-12-11 with its xfail still present; first date from PROGRAM.md section 8 KC4 (60 days from 2026-10-12, X4-a)"

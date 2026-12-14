@@ -11,6 +11,8 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 _spec = importlib.util.spec_from_file_location(
     "program_probe",
     Path(__file__).resolve().parent.parent / "scripts" / "program_probe.py",
@@ -36,9 +38,10 @@ def _checks(hours_ago: float, conclusion: str = "SUCCESS") -> list[dict]:
     ]
 
 
-def _verdict(hours_ago: float, verdict: str = "approve", sha: str = HEAD) -> dict:
+def _verdict(hours_ago: float, verdict: str = "approve", sha: str = HEAD,
+             association: str = "OWNER") -> dict:
     return {"body": f"Review-verdict: Opus 5.5 {verdict} {sha}\n\nnotes",
-            "createdAt": _iso(hours_ago)}
+            "createdAt": _iso(hours_ago), "authorAssociation": association}
 
 
 def _pr(number=1, *, created=1.0, updated=0.5, comments=(), checks=(),
@@ -89,6 +92,77 @@ def test_short_sha_matches_head():
 def test_changes_after_approve_at_head_withdraws_approval():
     pr = _pr(created=10, comments=[_verdict(6), _verdict(5, "changes")],
              checks=_checks(6))
+    assert _kinds([pr]) == []
+
+
+def test_verdict_from_an_outsider_does_not_count():
+    # #2878: the repo is public, so only OWNER/MEMBER/COLLABORATOR verdicts count.
+    for association in ("NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR"):
+        pr = _pr(comments=[_verdict(5, association=association)])
+        assert pp.verdicts(pr) == []
+        assert pp.approval_at_head(pr) is None
+    unlabelled = _verdict(5)
+    del unlabelled["authorAssociation"]
+    assert pp.approval_at_head(_pr(comments=[unlabelled])) is None
+
+
+@pytest.mark.parametrize("prefix", ["\ufeff", "\u200b", "\ufeff\u200b"])
+def test_verdict_led_by_an_invisible_mark_counts(prefix):
+    c = _verdict(5)
+    c["body"] = prefix + c["body"]
+    assert pp.approval_at_head(_pr(comments=[c])) is not None
+
+
+def test_verdict_with_crlf_line_ends_counts():
+    c = _verdict(5)
+    c["body"] = "notes\r\n\ufeffReview-verdict: Opus 5.5 approve " + HEAD + "\r\n"
+    assert pp.approval_at_head(_pr(comments=[c])) is not None
+
+
+def test_verdict_after_other_text_on_the_line_still_does_not_count():
+    # #1917: only a leading mark is dropped; a mid-line mark cannot forge one.
+    for body in (f"see \ufeffReview-verdict: Opus approve {HEAD}",
+                 f"x Review-verdict: Opus approve {HEAD}"):
+        c = {**_verdict(5), "body": body}
+        assert pp.verdicts(_pr(comments=[c])) == []
+
+
+def test_verdict_after_a_bare_cr_starts_a_line():
+    # A bare \r is a line start (_CR), so a verdict after it counts; text
+    # before the verdict on the same line still does not.
+    c = {**_verdict(5), "body": f"notes \rReview-verdict: Opus 5.5 approve {HEAD}"}
+    assert [v["sha"] for v in pp.verdicts(_pr(comments=[c]))] == [HEAD]
+    c = {**_verdict(5), "body": f"notes \r x Review-verdict: Opus 5.5 approve {HEAD}"}
+    assert pp.verdicts(_pr(comments=[c])) == []
+
+
+@pytest.mark.parametrize("name", ["test_program_probe.py", "test_check_review_verdict.py",
+                                  "test_land_pr.py"])
+def test_no_raw_invisible_characters_in_the_verdict_tests(name):
+    # An editor that strips a raw mark turns a parametrize into "" and the
+    # test passes with the fix reverted; write the escapes instead.
+    text = (Path(__file__).parent / name).read_text(encoding="utf-8")
+    bad = [i for i, line in enumerate(text.splitlines(), 1)
+           if "\ufeff" in line or "\u200b" in line]
+    assert bad == [], f"{name}: raw U+FEFF/U+200B on lines {bad}"
+
+
+def test_bom_verdict_from_an_outsider_still_does_not_count():
+    c = _verdict(5, association="NONE")
+    c["body"] = "\ufeff" + c["body"]
+    assert pp.verdicts(_pr(comments=[c])) == []
+
+
+def test_verdict_from_a_member_or_collaborator_counts():
+    for association in ("OWNER", "MEMBER", "COLLABORATOR"):
+        pr = _pr(comments=[_verdict(5, association=association)])
+        assert pp.approval_at_head(pr) is not None
+
+
+def test_outsider_approve_after_member_changes_stays_withdrawn():
+    pr = _pr(created=10, checks=_checks(6), comments=[
+        _verdict(6), _verdict(5.5, "changes"), _verdict(5, association="NONE")])
+    assert pp.approval_at_head(pr) is None
     assert _kinds([pr]) == []
 
 
@@ -325,24 +399,25 @@ def _wip_pr(n, gate=False):
     return pr
 
 
-def test_wip_over_cap_fires_at_nine_counted_and_not_at_eight():
-    assert "wip-over-cap" in _kinds([_wip_pr(n) for n in range(9)])
-    assert "wip-over-cap" not in _kinds([_wip_pr(n) for n in range(8)])
+def test_wip_over_cap_fires_above_the_cap_and_not_at_it():
+    assert pp.WIP_CAP == 12  # maintainer ruling 2026-12-05
+    assert "wip-over-cap" in _kinds([_wip_pr(n) for n in range(pp.WIP_CAP + 1)])
+    assert "wip-over-cap" not in _kinds([_wip_pr(n) for n in range(pp.WIP_CAP)])
 
 
 def test_wip_gated_approved_green_does_not_count():
     gated = _pr(99, comments=[_verdict(1)], checks=_checks(1))
     gated["labels"] = [{"name": "human-gate"}]
-    assert "wip-over-cap" not in _kinds([_wip_pr(n) for n in range(8)] + [gated])
+    assert "wip-over-cap" not in _kinds([_wip_pr(n) for n in range(pp.WIP_CAP)] + [gated])
 
 
 def test_wip_draft_does_not_count_and_ready_does():
-    base = [_wip_pr(n) for n in range(8)]
+    base = [_wip_pr(n) for n in range(pp.WIP_CAP)]
     draft = _wip_pr(98)
     draft["isDraft"] = True
     ready = _wip_pr(99)
     counted, excluded = pp.wip_count(base + [draft])
-    assert len(counted) == 8 and [p["number"] for p, _ in excluded] == [98]
+    assert len(counted) == pp.WIP_CAP and [p["number"] for p, _ in excluded] == [98]
     assert "wip-over-cap" not in _kinds(base + [draft])
     assert "wip-over-cap" in _kinds(base + [ready])
 
@@ -359,22 +434,22 @@ def _peak_kinds(history):
 
 
 def test_wip_peak_reconstructed_from_24h_history():
-    # nine overlap for two hours, then all close: the open set now is empty
-    hist = [_hist(n, 10, closed=8) for n in range(9)]
+    # cap + 1 overlap for two hours, then all close: the open set now is empty
+    hist = [_hist(n, 10, closed=8) for n in range(pp.WIP_CAP + 1)]
     found = _peak_kinds(hist)
-    assert len(found) == 1 and "peak 9" in found[0]["title"]
+    assert len(found) == 1 and f"peak {pp.WIP_CAP + 1}" in found[0]["title"]
     assert "approximate" in found[0]["detail"]
 
 
-def test_wip_peak_silent_at_eight_and_when_not_overlapping():
-    assert _peak_kinds([_hist(n, 10, closed=8) for n in range(8)]) == []
+def test_wip_peak_silent_at_the_cap_and_when_not_overlapping():
+    assert _peak_kinds([_hist(n, 10, closed=8) for n in range(pp.WIP_CAP)]) == []
     assert _peak_kinds([_hist(n, 20 - 2 * n, closed=19 - 2 * n) for n in range(9)]) == []
 
 
 def test_wip_peak_drops_human_gate_now_and_old_prs_count_from_window_start():
-    assert _peak_kinds([_hist(n, 10, closed=8, gate=(n == 0)) for n in range(9)]) == []
+    assert _peak_kinds([_hist(n, 10, closed=8, gate=(n == 0)) for n in range(pp.WIP_CAP + 1)]) == []
     # opened 3 days ago, still open: present at the window start
-    assert len(_peak_kinds([_hist(n, 72) for n in range(9)])) == 1
+    assert len(_peak_kinds([_hist(n, 72) for n in range(pp.WIP_CAP + 1)])) == 1
 
 
 # 8. one issue per red lane (lesson #2556) ---------------------------------------

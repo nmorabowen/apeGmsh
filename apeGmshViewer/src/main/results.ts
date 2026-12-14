@@ -23,7 +23,8 @@
 // `fem_hash`, only when both are stamped (a stamp written in part reads as
 // unpaired, schema §7b.1); `element_index_space` stands in for the native
 // root stamp, and `stage_names` names the MODEL_STAGE groups when it counts
-// as many.
+// as many. `stage_display_names` labels them on top (W4d #2843): a stage's
+// `name` is what is shown, its `programName` what matches the model.
 //
 // A partitioned run (`<stem>.part-<N>.ladruno`, #2188) is opened as one file by
 // reader/ladrunoParts.ts, from any of its parts. Its identity on re-open is every
@@ -36,21 +37,27 @@ import {
   LadrunoFile,
   openLadruno,
   type LadrunoLineStationStep,
+  type LadrunoHingeHistory,
+  type LadrunoHingeStep,
   type LadrunoSpringStep,
+  HINGE_TOKEN,
   type LineStationComponent,
 } from "../reader/ladruno.ts";
 import { LadrunoPartSet, openLadrunoSet, partOf, partSiblings } from "../reader/ladrunoParts.ts";
 import { unopenedSibling } from "./pairing.ts";
-import { openResults, type ResultsFile, type ResultsH5, type StageInfo } from "../reader/results.ts";
+import { openResults, type LayerGroupInfo, type ResultsFile, type ResultsH5, type StageInfo } from "../reader/results.ts";
 import { gaussCellValues } from "../state/contour.ts";
 import { applyPlan, planRange, type ExtrapPlan } from "../state/extrapolation.ts";
-import type { ModeFacts, UnitSystemId } from "../state/types.ts";
+import type { ModeFacts, ParticleStageInfo, UnitSystemId } from "../state/types.ts";
+import type { ParticleStage } from "../reader/ladrunoParticles.ts";
+import { openParticleSet, type ParticleSet } from "../reader/particleSet.ts";
 import type { ProgramDecls } from "../model/types.ts";
 
 /** A `.ladruno` as main reads it: one file, or a part set read as one (#2188). */
 export type AnyLadruno = LadrunoFile | LadrunoPartSet;
 export type AnyResultsFile = ResultsFile | AnyLadruno;
 
+const hingeCountOf = (rf: AnyResultsFile, stage: string, warningsOut?: string[]): number => (rf instanceof LadrunoFile ? rf.hingeCount(stage, warningsOut) : 0);
 const isLadruno = (rf: AnyResultsFile): rf is AnyLadruno => rf instanceof LadrunoFile || rf instanceof LadrunoPartSet;
 const listDir = (dir: string): string[] => readdirSync(dir);
 
@@ -69,7 +76,10 @@ function identityOf(rf: AnyResultsFile): string | null {
 /** One stage as the renderer's store keeps it (state/types.ts `ResultsStage`). */
 export interface ResultsStageMeta {
   id: string;
+  /** the label every site shows: a `.ladruno`'s display name (`stage_display_names`), else the program name */
   name: string;
+  /** the program's stage name, which every match against the model uses (W4d #2843); a native file's stage name */
+  programName: string;
   kind: StageInfo["kind"];
   time: number[];
   nodal: string[];
@@ -81,6 +91,8 @@ export interface ResultsStageMeta {
    * it carries shell local axes.
    */
   gauss: GaussGroupMeta[];
+  /** layered-shell groups (`.ladruno`, reader/ladrunoLayers.ts); absent when the stage has none */
+  layers?: LayerGroupMeta[];
   unread: string[];
   /** .ladruno INFO/PROVENANCE@element_index_space ("fem" or "ops_tag"), or null */
   elementIndexSpace?: string | null;
@@ -88,6 +100,10 @@ export interface ResultsStageMeta {
   lineStations?: LineStationComponent[];
   /** zero-length springs this stage records a global `force` for (.ladruno, one file; reader/ladruno.ts `springCount`) */
   springs?: number;
+  /** elements this stage records `hingeSummary` for (.ladruno, one file; reader/ladruno.ts `hingeCount`) */
+  hinges?: number;
+  /** whether marker colours run to the stage's largest value; false: to the step's, on a stage too large to scan */
+  hingeStageRange?: boolean;
   /** a `.ladruno` mode stage's eigen scalars (reader/ladruno.ts `LadrunoMode`); absent on every other stage */
   mode?: ModeFacts;
 }
@@ -101,6 +117,35 @@ export interface GaussGroupMeta {
   localAxes: boolean;
   /** V4c2b: `_natural_coords` (G rows), null when not floating point (reader/results.ts) */
   naturalCoords: number[][] | null;
+}
+
+/**
+ * One layered-shell group as the store keeps it (reader/results.ts `LayerGroupInfo`): its components, size, the
+ * through-thickness position of each responding layer at the group's first element (`layerZ`, for labels), and why
+ * its geometry is absent (null when it is present). Per-element arrays travel in the open answer's `layers`.
+ */
+export interface LayerGroupMeta {
+  id: string;
+  components: string[];
+  refused: { component: string; reason: string }[];
+  nElements: number;
+  nGauss: number;
+  nLayers: number;
+  naturalCoords: number[][] | null;
+  layerZ: number[];
+  geometryReason: string | null;
+}
+
+/**
+ * A layer group's per-element arrays, sent at open for a verified file only: the element rows, each element's shell
+ * frame (scalar-first quaternion, global to local, and 1 where the file recorded one) and its section thickness (null
+ * when the group's geometry is absent).
+ */
+export interface LayerGroupArrays {
+  elementIds: Float64Array;
+  quaternions: Float64Array;
+  recorded: Uint8Array;
+  thickness: Float64Array | null;
 }
 
 /** Whether a file's `_element_index` rows are FEM element ids: only the root stamp says so (#1768). */
@@ -142,6 +187,8 @@ export type ResultsOpenAnswer =
       meta: ResultsMeta;
       nodeIds: Record<string, Float64Array>;
       elementIds: Record<string, Record<string, Float64Array>>;
+      /** each layer group's arrays by stage and group id, a verified `.ladruno` only; absent when no stage has a layer group */
+      layers?: Record<string, Record<string, LayerGroupArrays>>;
       warnings: string[];
       sizeBytes: number;
       readMs: number;
@@ -160,9 +207,52 @@ export interface StepRequest {
   lineDiagram?: LineStationComponent;
   /** the components of one tensor field (state/principal.ts), each read from every group that has it; verified files only */
   tensor?: string[];
+  /**
+   * .ladruno: these layer-group components at this step too, from every layer group that has them; `pick` "faces"
+   * reads each group's first and last responding layer (its -e3 and +e3 outer layers), "all" every layer. Verified
+   * files only.
+   */
+  layers?: { components: string[]; pick: "faces" | "all" };
   /** .ladruno: the zero-length springs' force at this step too */
   springs?: boolean;
+  /** .ladruno: the beams' `hingeSummary` at this step too */
+  hinges?: boolean;
 }
+
+export interface HingeHistoryRequest {
+  path: string;
+  stage: string;
+  /** the element, as the file's rows name it */
+  element: number;
+  seq: number;
+}
+
+/** ADR 0137 D5 (H3, #3059): how many step answers `ResultsHost.readStep` keeps (the spike's 4-entry cache). */
+export const STEP_CACHE = 4;
+
+/** ADR 0137 H3: the range of one nodal component over a stage's nodes at one step, for a tool. */
+export interface StepRangeRequest {
+  path: string;
+  stage: string;
+  step: number;
+  component: string;
+}
+
+export type StepRangeAnswer =
+  | { ok: true; stage: string; step: number; component: string; min: number | null; max: number | null; nodes: number }
+  | { ok: false; error: string; changed?: true };
+
+/** ADR 0137 H2b: one node's history of one nodal component over a stage, for a tool (main.ts `tool:request`). */
+export interface NodeHistoryRequest {
+  path: string;
+  stage: string;
+  node: number;
+  component: string;
+}
+
+export type NodeHistoryAnswer = { ok: true; stage: string; node: number; component: string; values: Float64Array } | { ok: false; error: string; changed?: true };
+
+export type HingeHistoryAnswer = ({ ok: true; seq: number; stage: string } & LadrunoHingeHistory) | { ok: false; seq: number; error: string; changed?: true };
 
 export type StepAnswer =
   /** `gauss`: the requested element component by group id, (E * G,) element-major; {} with no `element` */
@@ -175,11 +265,16 @@ export type StepAnswer =
       gauss: Record<string, Float64Array>;
       /** `tensor`: each requested component by group id, (E * G,) element-major; absent with no `tensor` */
       tensor?: Record<string, Record<string, Float64Array>>;
+      /** `layers`: by group id, (E, G, layers, components) in the order asked, and the responding layers read; absent with no `layers` */
+      layers?: Record<string, { values: Float64Array; layers: number[] }>;
       lineDiagram?: LadrunoLineStationStep | null;
       lineDiagramError?: string;
       /** the springs' step when asked for (null: the read failed, `springsError` says why) */
       springs?: LadrunoSpringStep | null;
       springsError?: string;
+      /** the hinges' step when asked for (null: the read failed, `hingesError` says why) */
+      hinges?: LadrunoHingeStep | null;
+      hingesError?: string;
     }
   /** `changed`: the file on disk is not the one indexed; re-open it (`open`) before reading */
   | { ok: false; seq: number; error: string; changed?: true };
@@ -223,6 +318,111 @@ export interface ScanProgress {
   total: number;
 }
 
+// -- ADR 0134 D5: the particles, read here and sent one output at a time ---------
+
+/** The particle index of the indexed `.ladruno` (metadata only), or why it cannot be read. */
+export type ParticleIndexAnswer =
+  | { ok: true; path: string; stages: ParticleStageInfo[]; unread: { stage: string; reason: string }[] }
+  | { ok: false; error: string; changed?: true };
+
+/** One output of one particle stage: POSITION always, and the colour field when one is asked (and is not POSITION). */
+export interface ParticleOutputRequest {
+  path: string;
+  stage: string;
+  output: number;
+  field: string | null;
+  seq: number;
+}
+
+export type ParticleOutputAnswer =
+  /** `positions` (n * ndm) and `values` (n * nComp, null with no field) row-major, one row per particle of the output */
+  | { ok: true; seq: number; stage: string; output: number; step: number; time: number; ids: Float64Array; positions: Float64Array; values: Float64Array | null; nComp: number }
+  | { ok: false; seq: number; error: string; changed?: true };
+
+/** The seeded set (`<stem>.particles.h5`, Contract 1) as one stage of one output, with every per-particle array to colour by. */
+export type ParticleSetAnswer =
+  | { ok: true; path: string; stage: ParticleStageInfo; ids: Float64Array; positions: Float64Array; values: Record<string, Float64Array> }
+  | { ok: false; error: string };
+
+/** A `.ladruno` particle stage as the store keeps it. */
+export function particleStageInfo(s: ParticleStage): ParticleStageInfo {
+  return {
+    id: s.stageId,
+    name: s.group,
+    ndm: s.ndm,
+    units: { ...s.units },
+    grid: { origin: [...s.grid.origin], cellSize: [...s.grid.cellSize], numCells: [...s.grid.numCells], basis: s.grid.basis },
+    bodies: s.bodies.map((b) => ({ ...b })),
+    nOutputs: s.nOutputs,
+    steps: Array.from(s.steps),
+    time: Array.from(s.time),
+    counts: Array.from({ length: s.nOutputs }, (_, k) => s.offsets[k + 1]! - s.offsets[k]!),
+    fields: s.fields.map((f) => ({ name: f.name, displayName: f.displayName, components: [...f.components], dimension: f.dimension })),
+    refusedFields: s.refusedFields.map((r) => ({ ...r })),
+    torn: s.torn,
+  };
+}
+
+/** The fields a seeded set offers to colour by (Contract 1 §1.4): the per-particle datasets read, one component per column. */
+const SET_FIELDS = (set: ParticleSet): { info: ParticleStageInfo["fields"]; values: Record<string, Float64Array> } => {
+  const axes = set.ndm === 3 ? ["x", "y", "z"] : ["x", "y"];
+  const mass = set.massSource === "mass" ? "MASS" : "DENSITY";
+  return {
+    info: [
+      { name: "POSITION", displayName: "Position", components: axes, dimension: "L" },
+      { name: "VOLUME", displayName: "Volume", components: ["V"], dimension: "L^3" },
+      { name: mass, displayName: set.massSource === "mass" ? "Mass" : "Density", components: [set.massSource === "mass" ? "m" : "rho"], dimension: set.massSource === "mass" ? "F*t^2/L" : "F*t^2/L^4" },
+      { name: "GIMP_HALF_LENGTH", displayName: "GIMP half length", components: axes.map((a) => `l${a}`), dimension: "L" },
+      { name: "BODY_ID", displayName: "Body", components: ["body"], dimension: "" },
+      { name: "MATERIAL_TAG", displayName: "Material tag", components: ["tag"], dimension: "" },
+    ],
+    values: {
+      POSITION: set.positions,
+      VOLUME: set.volume,
+      [mass]: set.mass,
+      GIMP_HALF_LENGTH: set.gimpHalfLength,
+      BODY_ID: Float64Array.from(set.bodyIds),
+      MATERIAL_TAG: Float64Array.from(set.materialTags),
+    },
+  };
+};
+
+/** The particle reader of a results file, or why it holds no particles this app reads. */
+function particlesOf(rf: AnyResultsFile, path: string): NonNullable<LadrunoFile["particles"]> {
+  if (!(rf instanceof LadrunoFile)) {
+    throw new Error(`${baseName(path)} holds no particle results this app reads: particles are read from one .ladruno file (ADR 0134 D3)${rf instanceof LadrunoPartSet ? "; a partitioned run is serial-only for particles (C2-PART)" : ""}`);
+  }
+  if (rf.particles === null) throw new Error(`${baseName(path)} holds no particle results this app reads: its INFO@FORMAT_MINOR_VERSION is below 2 (C2-MINOR)`);
+  return rf.particles;
+}
+
+/** Read `<stem>.particles.h5` whole (it is the seeded set, read whole by reader/particleSet.ts) as the points layer draws it. */
+export async function readParticleSet(h5: ResultsH5, ready: Promise<unknown>, path: string): Promise<ParticleSetAnswer> {
+  try {
+    await ready;
+    const set = openParticleSet(h5, path);
+    const fields = SET_FIELDS(set);
+    const stage: ParticleStageInfo = {
+      id: "set",
+      name: baseName(path),
+      ndm: set.ndm,
+      units: { ...set.units },
+      grid: { origin: [...set.grid.origin], cellSize: [...set.grid.cellSize], numCells: [...set.grid.numCells], basis: set.grid.basis },
+      bodies: set.bodies.map((b) => ({ ...b })),
+      nOutputs: 1,
+      steps: [0],
+      time: [0],
+      counts: [set.count],
+      fields: fields.info,
+      refusedFields: [],
+      torn: null,
+    };
+    return { ok: true, path, stage, ids: set.ids, positions: set.positions, values: fields.values };
+  } catch (err) {
+    return { ok: false, error: message(err) };
+  }
+}
+
 /** How long the handle stays open after the last read (the D5 revisit trigger's 30 steps/s is 33 ms a step). */
 export const IDLE_CLOSE_MS = 500;
 
@@ -244,38 +444,91 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 const baseName = (p: string): string => p.split(/[\\/]/).pop() ?? p;
 
 /**
- * Each stage's name (aligned with `index.stages`). A well-formed
- * INFO/PROVENANCE@stage_names names the MODEL_STAGE (host) stages when it
- * counts as many; a mode stage keeps its own name, its host prefix renamed.
- * Otherwise every stage keeps the file's name, and a malformed or miscounted
- * stage_names warns. An absent one is silent (the pairing says unstamped).
+ * Each stage's program name and display name (both aligned with
+ * `index.stages`; W4d #2843).
+ *
+ * Program names: a well-formed INFO/PROVENANCE@stage_names names the
+ * MODEL_STAGE (host) stages when it counts as many; a mode stage keeps its
+ * own name, its host prefix renamed. Otherwise every stage keeps the file's
+ * name, and a malformed or miscounted stage_names warns. An absent one is
+ * silent (the pairing says unstamped). Every match against the model
+ * (`/sequence`, `/opensees/stages`, a compare set) uses these.
+ *
+ * Display names: a well-formed INFO/PROVENANCE@stage_display_names (a
+ * `stage_names=` rename, W4c #2823) renames the host stages the same way,
+ * on top of the program names. It binds by stage_names, so one that is
+ * malformed, miscounted, holds an empty or whitespace-only name, or has no
+ * bound stage_names to go with shows the program names, and warns. They label the stage and are never matched.
  */
-function ladrunoStageNames(rf: AnyLadruno, warningsOut?: string[]): string[] {
+function ladrunoStageNames(rf: AnyLadruno, warningsOut?: string[]): { program: string[]; display: string[] } {
   const ix = rf.index;
   const own = ix.stages.map((s) => s.name);
   const prov = ix.provenance;
-  if (prov.state !== "present") return own;
-  const fact = prov.attrs.stage_names;
-  if (fact.state === "absent") return own;
-  const warn = (w: string) => warningsOut?.push(`${ix.path}: ${w}; the file's own stage names are shown`);
-  if (fact.state === "malformed" || prov.stageNames === null) {
-    warn(fact.state === "malformed" ? fact.reason : "INFO/PROVENANCE@stage_names could not be read");
-    return own;
-  }
+  if (prov.state !== "present") return { program: own, display: own };
   const hosts = ix.stages.filter((s) => Object.hasOwn(ix.fileKinds, s.id));
-  if (prov.stageNames.length !== hosts.length) {
-    warn(`INFO/PROVENANCE@stage_names names ${prov.stageNames.length} stage(s), the file has ${hosts.length} MODEL_STAGE group(s)`);
-    return own;
-  }
-  const renamed = new Map(hosts.map((h, k) => [h.id, { from: h.name, to: prov.stageNames![k]! }]));
   const hostOf = new Map(ix.modes.map((m) => [m.stageId, m.hostStageId]));
-  return ix.stages.map((s) => {
-    const r = renamed.get(s.id);
-    if (r) return r.to;
-    const host = hostOf.get(s.id);
-    const h = host === undefined ? undefined : renamed.get(host);
-    return h && s.name.startsWith(`${h.from}/`) ? `${h.to}/${s.name.slice(h.from.length + 1)}` : s.name;
-  });
+  const at = new Map(ix.stages.map((s, k) => [s.id, k]));
+  // `base` with the host stages named by `list` (one per host, in file order), a mode stage's host prefix renamed with it.
+  const rename = (base: string[], list: readonly string[]): string[] => {
+    const to = new Map(hosts.map((h, k) => [h.id, list[k]!]));
+    return ix.stages.map((s, k) => {
+      const r = to.get(s.id);
+      if (r !== undefined) return r;
+      const host = hostOf.get(s.id);
+      const t = host === undefined ? undefined : to.get(host);
+      const from = host === undefined ? undefined : base[at.get(host)!];
+      const name = base[k]!;
+      return t !== undefined && from !== undefined && name.startsWith(`${from}/`) ? `${t}/${name.slice(from.length + 1)}` : name;
+    });
+  };
+  // The attribute's list when it is well formed and counts the hosts; else null, and (unless absent) a warning.
+  const listOf = (attr: "stage_names" | "stage_display_names", list: string[] | null, shown: string): string[] | null => {
+    const fact = prov.attrs[attr];
+    if (fact.state === "absent") return null;
+    const warn = (w: string) => warningsOut?.push(`${ix.path}: ${w}; ${shown}`);
+    if (fact.state === "malformed" || list === null) {
+      warn(fact.state === "malformed" ? fact.reason : `INFO/PROVENANCE@${attr} could not be read`);
+      return null;
+    }
+    if (list.length !== hosts.length) {
+      warn(`INFO/PROVENANCE@${attr} names ${list.length} stage(s), the file has ${hosts.length} MODEL_STAGE group(s)`);
+      return null;
+    }
+    return list;
+  };
+  const bound = listOf("stage_names", prov.stageNames, "the file's own stage names are shown");
+  const program = bound ? rename(own, bound) : own;
+  if (!bound && prov.attrs.stage_display_names.state !== "absent") {
+    warningsOut?.push(
+      `${ix.path}: INFO/PROVENANCE@stage_display_names has no INFO/PROVENANCE@stage_names to bind the stages by; the file's own stage names are shown`,
+    );
+    return { program, display: program };
+  }
+  const shown = listOf("stage_display_names", prov.stageDisplayNames, "the program's stage names are shown");
+  // A display name that is empty or only whitespace labels nothing: degenerate, like a malformed list.
+  const blank = shown ? shown.findIndex((n) => n.trim() === "") : -1;
+  if (shown && blank >= 0) {
+    warningsOut?.push(
+      `${ix.path}: INFO/PROVENANCE@stage_display_names[${blank}] = ${JSON.stringify(shown[blank])} is empty or only whitespace; the program's stage names are shown`,
+    );
+    return { program, display: program };
+  }
+  return { program, display: shown ? rename(program, shown) : program };
+}
+
+/** One layer group as the store keeps it (reader/ladrunoLayers.ts). */
+function layerMeta(g: LayerGroupInfo): LayerGroupMeta {
+  return {
+    id: g.id,
+    components: [...g.components],
+    refused: g.refused.map((r) => ({ ...r })),
+    nElements: g.nElements,
+    nGauss: g.nGauss,
+    nLayers: g.nLayers,
+    naturalCoords: g.naturalCoords ? g.naturalCoords.map((r) => [...r]) : null,
+    layerZ: g.geometry.state === "present" ? Array.from(g.geometry.z.subarray(0, g.nLayers)) : [],
+    geometryReason: g.geometry.state === "present" ? null : g.geometry.reason,
+  };
 }
 
 /** One gauss group as the store keeps it, from either reader (a `.ladruno`'s since #2187). */
@@ -321,16 +574,20 @@ export function metaOf(rf: AnyResultsFile, warningsOut?: string[]): ResultsMeta 
       elementIndexSpace,
       stages: ix.stages.map((s, k) => ({
         id: s.id,
-        name: names[k]!,
+        name: names.display[k]!,
+        programName: names.program[k]!,
         kind: s.kind,
         time: Array.from(s.time),
         nodal: s.nodes ? [...s.nodes.components] : [],
         refusedNodal: s.nodes ? s.nodes.refused.map((r) => ({ ...r })) : [],
         gauss: s.gauss.map(gaussMeta),
-        unread: [...s.unread],
+        ...(s.layers?.length ? { layers: s.layers.map(layerMeta) } : {}),
+        unread: hingeCountOf(rf, s.id, warningsOut) > 0 ? s.unread.filter((u) => u !== `ON_ELEMENTS/${HINGE_TOKEN}`) : [...s.unread],
         elementIndexSpace,
         lineStations: rf.availableLineStations(s.id, warningsOut),
         springs: rf instanceof LadrunoFile ? rf.springCount(s.id, warningsOut) : 0,
+        hinges: hingeCountOf(rf, s.id, warningsOut),
+        hingeStageRange: rf instanceof LadrunoFile && rf.hingeRangeScanned(s.id),
         ...(modes.has(s.id) ? { mode: modes.get(s.id)! } : {}),
       })),
     };
@@ -350,6 +607,7 @@ export function metaOf(rf: AnyResultsFile, warningsOut?: string[]): ResultsMeta 
     stages: i.stages.map((s) => ({
       id: s.id,
       name: s.name,
+      programName: s.name,
       kind: s.kind,
       time: Array.from(s.time),
       nodal: s.nodes ? [...s.nodes.components] : [],
@@ -377,6 +635,9 @@ export class ResultsHost {
   /** scans running now, and those asked to stop (each checks between chunks) */
   private readonly running = new Set<number>();
   private readonly cancelled = new Set<number>();
+  /** ADR 0137 D5 (H3): the last step answers, oldest first (`readStep`) */
+  private readonly stepCache: { key: string; base: string; answer: Extract<StepAnswer, { ok: true }> }[] = [];
+  private readonly stepStats = { hits: 0, reads: 0 };
 
   constructor(h5: ResultsH5, ready: Promise<unknown>, opts: { idleMs?: number } = {}) {
     this.h5 = h5;
@@ -393,6 +654,7 @@ export class ResultsHost {
   async open(path: string): Promise<ResultsOpenAnswer> {
     this.close();
     this.indexed = null;
+    this.stepCache.length = 0;
     // A re-index (a file change, or another file) stops every scan of the old index.
     for (const id of this.running) this.cancelled.add(id);
     try {
@@ -418,6 +680,25 @@ export class ResultsHost {
           elementIds[st.id] = byGroup;
         }
       }
+      // A layer group's element rows, shell frames and section thickness: a verified .ladruno only, as for Gauss groups.
+      let layers: Record<string, Record<string, LayerGroupArrays>> | undefined;
+      if (isLadruno(rf) && rf.elementIndexVerdict().verified) {
+        for (const st of rf.index.stages) {
+          for (const g of st.layers ?? []) {
+            if (g.refused.length) continue;
+            const e = rf.layerElementIds(st.id, g.id);
+            if (e.mapping !== "fem_eid") throw new Error(`${g.path}: the file is verified but its rows read as ${e.mapping}`);
+            const f = rf.layerFrames(st.id, g.id);
+            layers ??= {};
+            (layers[st.id] ??= {})[g.id] = {
+              elementIds: e.ids,
+              quaternions: f.quaternions,
+              recorded: f.recorded,
+              thickness: g.geometry.state === "present" ? g.geometry.thickness : null,
+            };
+          }
+        }
+      }
       const warnings = [...rf.index.warnings];
       // One results slot per set (pairing.ts): the stem's other results file is never read; say so.
       const other = unopenedSibling(path, existsSync);
@@ -428,7 +709,7 @@ export class ResultsHost {
         );
       }
       const meta = metaOf(rf, warnings);
-      return { ok: true, meta, nodeIds, elementIds, warnings, sizeBytes: sizeOf(path), readMs: performance.now() - t };
+      return { ok: true, meta, nodeIds, elementIds, ...(layers ? { layers } : {}), warnings, sizeBytes: sizeOf(path), readMs: performance.now() - t };
     } catch (err) {
       this.close();
       return { ok: false, error: message(err) };
@@ -465,8 +746,75 @@ export class ResultsHost {
     (this.timer as { unref?: () => void }).unref?.();
   }
 
-  /** The nodal components of one step of the indexed file. Another path is refused; a changed file answers `changed`. */
+  /**
+   * ADR 0137 D5 (H3, #3059): one read serves every consumer of a step. The last `STEP_CACHE`
+   * answers are kept, keyed by everything that changes the answer: the file's on-disk signature and
+   * identity, the stage, the step, and each optional part of the request (element, line diagram,
+   * tensor, layers, springs, hinges). A request with none of those parts (nodal values only, which
+   * every answer carries) is served from any kept answer for the same step. A changed file misses
+   * by its signature; no open or close order is assumed.
+   */
   readStep(req: StepRequest): StepAnswer {
+    const ix = this.indexed;
+    let sig: string | null = null;
+    if (ix !== null && ix.path === req.path) {
+      try {
+        sig = signature(req.path);
+      } catch {
+        sig = null;
+      }
+    }
+    if (ix === null || sig === null || sig !== ix.signature) return this.readStepFresh(req);
+    const base = JSON.stringify([req.path, sig, ix.identity, req.stage, req.step]);
+    const parts = [req.element ?? null, req.lineDiagram ?? null, req.tensor ?? null, req.layers ?? null, req.springs === true, req.hinges === true];
+    const key = JSON.stringify([base, ...parts]);
+    const nodalOnly = parts.every((p) => p === null || p === false);
+    const at = this.stepCache.findIndex((e) => e.key === key || (nodalOnly && e.base === base));
+    if (at >= 0) {
+      const [hit] = this.stepCache.splice(at, 1);
+      this.stepCache.push(hit!);
+      this.stepStats.hits++;
+      const a = hit!.answer;
+      // A nodal-only request served from a fuller answer gets the nodal values only.
+      return hit!.key === key ? { ...a, seq: req.seq } : { ok: true, seq: req.seq, stage: a.stage, step: a.step, nodal: a.nodal, gauss: {} };
+    }
+    const answer = this.readStepFresh(req);
+    if (answer.ok) {
+      this.stepCache.push({ key, base, answer });
+      while (this.stepCache.length > STEP_CACHE) this.stepCache.shift();
+    }
+    return answer;
+  }
+
+  /**
+   * ADR 0137 H3: the lowest and highest finite value of one nodal component over the stage's nodes
+   * at one step, for a tool (the reduced values it draws). It reads through `readStep`, so it
+   * shares the viewport's read of the same step.
+   */
+  stepRange(req: StepRangeRequest): StepRangeAnswer {
+    const a = this.readStep({ path: req.path, stage: req.stage, step: req.step, seq: -1 });
+    if (!a.ok) return { ok: false, error: a.error, ...(a.changed ? { changed: true as const } : {}) };
+    const v = a.nodal[req.component];
+    if (v === undefined) return { ok: false, error: `stage ${req.stage} has no nodal component ${JSON.stringify(req.component)}` };
+    let lo = Infinity, hi = -Infinity, n = 0;
+    for (let i = 0; i < v.length; i++) {
+      const x = v[i]!;
+      if (!Number.isFinite(x)) continue;
+      n++;
+      if (x < lo) lo = x;
+      if (x > hi) hi = x;
+    }
+    return { ok: true, stage: req.stage, step: req.step, component: req.component, min: n ? lo : null, max: n ? hi : null, nodes: n };
+  }
+
+  /** How many step reads were served from the cache, and how many were read (tests and the harness read it). */
+  stepCounts(): { hits: number; reads: number } {
+    return { ...this.stepStats };
+  }
+
+  /** The nodal components of one step of the indexed file. Another path is refused; a changed file answers `changed`. */
+  private readStepFresh(req: StepRequest): StepAnswer {
+    this.stepStats.reads++;
     try {
       const rf = this.handle(req.path);
       if (!rf) {
@@ -504,6 +852,20 @@ export class ResultsHost {
           tensor[c] = byGroup;
         }
       }
+      let layers: Record<string, { values: Float64Array; layers: number[] }> | undefined;
+      if (req.layers !== undefined) {
+        if (!isLadruno(rf)) throw new Error(`${req.path} is not a .ladruno: only it records layered-shell results the viewer reads`);
+        const v = rf.elementIndexVerdict();
+        if (!v.verified) throw new Error(`element results of ${req.path} are refused: ${v.reason}`);
+        layers = {};
+        const { components, pick } = req.layers;
+        for (const g of (s as StageInfo).layers ?? []) {
+          if (g.refused.length || !components.every((c) => g.components.includes(c))) continue;
+          const which = pick === "all" ? Array.from({ length: g.nLayers }, (_, k) => k) : g.nLayers > 1 ? [0, g.nLayers - 1] : [0];
+          layers[g.id] = { values: rf.readLayerStep(s.id, g.id, components, which, req.step), layers: which };
+        }
+        if (!Object.keys(layers).length) throw new Error(`stage ${s.id} has no layer group with components ${components.join(", ")}`);
+      }
       let lineDiagram: LadrunoLineStationStep | null | undefined;
       let lineDiagramError: string | undefined;
       if (req.lineDiagram !== undefined) {
@@ -534,6 +896,17 @@ export class ResultsHost {
           springsError = message(err);
         }
       }
+      let hinges: LadrunoHingeStep | null | undefined;
+      let hingesError: string | undefined;
+      if (req.hinges) {
+        try {
+          if (!(rf instanceof LadrunoFile)) throw new Error(`${req.path} is not one .ladruno file: only it records the hinge results the viewer reads`);
+          hinges = rf.readHingeStep(s.id, req.step);
+        } catch (err) {
+          hinges = null;
+          hingesError = message(err);
+        }
+      }
       return {
         ok: true,
         seq: req.seq,
@@ -542,11 +915,100 @@ export class ResultsHost {
         nodal,
         gauss,
         ...(tensor !== undefined ? { tensor } : {}),
+        ...(layers !== undefined ? { layers } : {}),
         ...(lineDiagram !== undefined ? { lineDiagram } : {}),
         ...(lineDiagramError !== undefined ? { lineDiagramError } : {}),
         ...(springs !== undefined ? { springs } : {}),
         ...(springsError !== undefined ? { springsError } : {}),
+        ...(hinges !== undefined ? { hinges } : {}),
+        ...(hingesError !== undefined ? { hingesError } : {}),
       };
+    } catch (err) {
+      return { ok: false, seq: req.seq, error: message(err) };
+    }
+  }
+
+  /** One element's `hingeSummary` over its stage. Another path is refused; a changed file answers `changed`. */
+  readHingeHistory(req: HingeHistoryRequest): HingeHistoryAnswer {
+    try {
+      const rf = this.handle(req.path);
+      if (!rf) return { ok: false, seq: req.seq, changed: true, error: `${req.path} changed on disk since it was indexed; it is read again before any hinge history` };
+      this.armIdle();
+      if (!(rf instanceof LadrunoFile)) throw new Error(`${req.path} is not one .ladruno file: only it records the hinge results the viewer reads`);
+      return { ok: true, seq: req.seq, stage: req.stage, ...rf.readHingeHistory(req.stage, req.element) };
+    } catch (err) {
+      return { ok: false, seq: req.seq, error: message(err) };
+    }
+  }
+
+  /**
+   * ADR 0137 H2b: node `req.node`'s whole history of one nodal component over a stage, read as one
+   * column (the readers' `readNodeHistory`). A partitioned `.ladruno` set is refused by name: its
+   * node lives in one part, and that read is not built yet.
+   */
+  readNodeHistory(req: NodeHistoryRequest): NodeHistoryAnswer {
+    try {
+      const rf = this.handle(req.path);
+      if (!rf) return { ok: false, changed: true, error: `${req.path} changed on disk since it was indexed; it is read again before any history` };
+      this.armIdle();
+      if (rf instanceof LadrunoPartSet) throw new Error(`${req.path} is a partitioned .ladruno set: a node's history is not read from one yet`);
+      return { ok: true, stage: req.stage, node: req.node, component: req.component, values: rf.readNodeHistory(req.stage, req.component, req.node) };
+    } catch (err) {
+      return { ok: false, error: message(err) };
+    }
+  }
+
+  /**
+   * ADR 0134 D5: the particle stages of the indexed `.ladruno` (metadata only;
+   * reader/ladrunoParticles.ts read them at open), and the stages it refused,
+   * by group, with why. A file that is not one `.ladruno` read at
+   * FORMAT_MINOR_VERSION >= 2 holds no particles this app reads: refused, by name.
+   */
+  particleIndex(path: string): ParticleIndexAnswer {
+    try {
+      const rf = this.handle(path);
+      if (!rf) return { ok: false, changed: true, error: `${path} changed on disk since it was indexed; it is read again before its particles are shown` };
+      this.armIdle();
+      const p = particlesOf(rf, path);
+      return {
+        ok: true,
+        path,
+        stages: p.stages.map(particleStageInfo),
+        unread: p.refused.map((r) => ({ stage: r.group, reason: `refused: ${r.reason}` })),
+      };
+    } catch (err) {
+      return { ok: false, error: message(err) };
+    }
+  }
+
+  /**
+   * ADR 0134 D5: output `req.output` of particle stage `req.stage`: POSITION, and
+   * the colour field when one is asked, each by one hyperslab (`readOutput`): one
+   * output is in memory, never the history. Another path is refused; a changed file
+   * answers `changed`.
+   */
+  readParticleOutput(req: ParticleOutputRequest): ParticleOutputAnswer {
+    try {
+      const rf = this.handle(req.path);
+      if (!rf) return { ok: false, seq: req.seq, changed: true, error: `${req.path} changed on disk since it was indexed; it is read again before any output is shown` };
+      this.armIdle();
+      const p = particlesOf(rf, req.path);
+      const ndm = p.stage(req.stage).ndm;
+      const pos = p.readOutput(req.stage, req.output, "POSITION");
+      if (pos.nComp !== ndm) throw new Error(`stage ${req.stage}: POSITION has ${pos.nComp} components and the stage is ${ndm}-D`);
+      let values: Float64Array | null = null;
+      let nComp = 0;
+      if (req.field === "POSITION") {
+        values = pos.values;
+        nComp = pos.nComp;
+      } else if (req.field !== null) {
+        const o = p.readOutput(req.stage, req.output, req.field);
+        // The same rows of ID were read for both: the same particles, in the same order.
+        if (o.ids.length !== pos.ids.length) throw new Error(`stage ${req.stage} output ${req.output}: ${req.field} read ${o.ids.length} particles and POSITION ${pos.ids.length}`);
+        values = o.values;
+        nComp = o.nComp;
+      }
+      return { ok: true, seq: req.seq, stage: req.stage, output: req.output, step: pos.step, time: pos.time, ids: pos.ids, positions: pos.values, values, nComp };
     } catch (err) {
       return { ok: false, seq: req.seq, error: message(err) };
     }

@@ -7,6 +7,7 @@
 // label a term lacks is NaN in that term. NaN means "not defined here" and
 // propagates through every rule.
 
+import { partitionPoint } from "../mesh/numeric.ts";
 import { byCodePoint } from "../reader/rf1.ts";
 
 export type Key = number | string;
@@ -122,12 +123,5 @@ export function align(fields: readonly Field[]): Aligned {
 
 /** The position of `key` in the sorted, distinct `keys` (it is there: they are the union). */
 function search(keys: readonly (readonly Key[])[], key: readonly Key[]): number {
-  let lo = 0;
-  let hi = keys.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (compareKeys(keys[mid]!, key) < 0) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
+  return partitionPoint(keys.length, (i) => compareKeys(keys[i]!, key) < 0);
 }

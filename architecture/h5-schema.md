@@ -1830,19 +1830,62 @@ exists; hashed.
   `/opensees/decl_params` records must equal those rows, or the reader
   raises `MalformedH5Error`. From this minor the rows are the replay's
   only source for every line.
-- **Stage scope (interim).** A stage-claimed equation tie's lines are not
-  stored yet: the `VERBS` row stays `ledger` with an empty stage store
-  (`{scope}/constraints/equationConstraint|`), and the replay refuses such
-  a tie by name, citing #2448, which adds the stage rows.
-- **Reader refusals** (`H5Model.equation_constraints`, all
-  `MalformedH5Error`): the group in a file below 2.35.0
-  (`h5_reader.EQUATION_CONSTRAINT_FROM`), a missing column, columns that
-  disagree in length, a row with no retained term, a DOF below 1, a zero
-  or non-finite coefficient, and the group inside a stage.
+- **Stage scope (opensees 2.40.0).** The lines of an equation tie a
+  stage claims are rows of that stage block, in the same columns, beside
+  a row-aligned stage MP sequence (#2448; a 2.35 through 2.39 writer
+  dropped them):
+
+  ```
+  /opensees/stages/stage_NNN/constraints/
+      equationConstraint/               the columns above, one row per line the stage wrote
+      equationConstraint_emit_index     i8 (N,)   the stage's MP emit_index of each row
+  ```
+
+  The emit index comes from the stage's one sequence, which also stamps
+  `equalDOF_emit_index`, `rigidLink_emit_index`,
+  `rigidDiaphragm_emit_index` and `embeddedNode_emit_index`, so the
+  replay merges the five kinds back into the bridge's order inside the
+  stage. Their `/opensees/program` calls carry the stage's ordinal and the
+  same store template. A partitioned stage captures each line once.
+  Written only when a stage writes a line; hashed. `equationConstraint`
+  is no `ledger` verb any more (ADR 0114, amendment of 2026-10-23).
+- **Reader refusals** (`H5Model.equation_constraints` and
+  `H5Model.stages`, all `MalformedH5Error`): the global group in a file
+  below 2.35.0 (`h5_reader.EQUATION_CONSTRAINT_FROM`), a stage group in a
+  file below 2.40.0 (`h5_reader.STAGE_EQUATION_CONSTRAINT_FROM`), a stage
+  group without its `equationConstraint_emit_index` or the reverse, an
+  emit-index length that differs from the rows, a missing column, columns
+  that disagree in length, a row with no retained term, a DOF below 1,
+  and a zero or non-finite coefficient.
 - **Replay refusal.** An `enforce="equation"` record of the neutral zone
-  whose lines are not all among the stored tie rows (matched as a
-  multiset) refuses with `BridgeError`: every archive below 2.35.0 (#2416),
-  a stage-claimed tie (#2448), and a 2.35 file that lost rows.
+  whose lines are not all among the stored tie rows, global and stage
+  (matched as a multiset), refuses with `BridgeError`: every archive below
+  2.35.0 (#2416), a stage-claimed tie in an archive below 2.40.0 (#2448),
+  and a file that lost rows. A pre-2.40 archive stores nothing a
+  stage-claimed tie's lines could be rebuilt from, so it never replays;
+  nor does a `to_h5` rewrite of one, although it is stamped 2.40.0. A
+  stored `equationConstraint_emit_index` that is not a 1-D integer
+  dataset is malformed.
+- **Ghost SP rows (#2530).** A partitioned stage whose MP tie (any kind)
+  crosses ranks declares a ghost of each far node, and the ghost re-plays
+  its owner's SP history into the stage: the global fixes, then each
+  earlier stage's fixes and releases (ADR 0027 INV-2; a zero-weight
+  master's included). The stage's `bcs/fix` and `remove_sp` stores keep
+  those rows. The deck replay drops them by their
+  `/opensees/decls/rows` declaration: a declaration's home is the first
+  scope (global `bcs/fix`, then stage 0, 1, ...) whose `fix` or
+  `remove_sp` rows name it, and a stage row whose declaration's home is
+  an earlier scope is a ghost's. The stage's own rows stay, a deliberate
+  re-fix with an earlier mask after a release included. `to_h5` echoes
+  every row, and its capture helpers walk the stages as stored. A
+  partitioned archive whose global `bcs/fix` or stage `fix` / `remove_sp`
+  store has no declaration column covering its rows (below opensees
+  2.25.0, or a rewrite of one) refuses with `BridgeError` when a stage row
+  repeats an earlier `fix` (node and mask) or `remove_sp` (node and DOF).
+  That holds for every MP kind, so such an archive with a deliberate
+  same-mask re-fix after a release refuses even without equation rows. No
+  schema bump: the writer is unchanged (ADR 0114, amendment note of
+  2026-11-13).
 - **Rewrite.** `OpenSeesModel.to_h5` keeps the rows. A rewrite of a
   pre-2.35 archive stores its `apeSees.equation_constraint` rows and links
   the source's last `K` global `equationConstraint` calls to them; its
@@ -2842,6 +2885,31 @@ none. `@FAMILY` and `@ORDER` are required because the `.ladruno` read path needs
 them to place `GP_PARAM`: a barycentric rule's frame differs between `lagrange` and
 `bernstein`, and a group with no `@ORDER` reads as an old conversion.
 
+**A `"bary"` `GP_PARAM`.** The fork's schema (`ladruno_schema_v1.md` §3) says only
+that a simplex rule stores free barycentric coordinates. It does not say which
+element node each column weights, and the answer depends on the element. The
+readers (Python `gp_param_to_gmsh`, the app's `baryToGmsh`) need `@FAMILY` beside
+`@TOPOLOGY` to tell, and convert to gmsh `(u, v[, w])` with the element's nodes in
+gmsh corner order:
+
+| `@TOPOLOGY` | `@FAMILY` | column k weights | gmsh `(u, v[, w])` |
+|---|---|---|---|
+| `tri`, `tet` | `lagrange` | node k; the last node is `1 - Σ` (fork `computeGlobalGP`) | columns `1..` of the full row |
+| `tet` | `bernstein` (BezierTet10) | node k; the last node is `1 - Σ` (`BezierTet10.cpp`, `N0 = L1²`) | columns `1..` of the full row |
+| `tri` | `bernstein` (BezierTri6) | node k + 1; node 0 is `1 - Σ` (`BezierTri6.cpp`, `N0 = ξ3²`) | the row as stored |
+
+Any other `@TOPOLOGY` or `@FAMILY`, including the `"triangle"` that tims-workbench's
+`enrich_native_ladruno` writes over the recorder's `"tri"`, has no known frame. The
+group's values are still read, but it gets no natural coordinates, so it is neither
+extrapolated to nodes nor given Gauss markers. Do not use `GLOBAL_GP_COORDS` to
+decide the frame: that writer computes it node-0-first for BezierTri6, against the
+element.
+
+The app also refuses a `"bary"` row that is not a point of the simplex: a weight
+below 0, or weights summing above 1, beyond a rounding tolerance of 1e-9. Its
+banner names the row, and the group gets no natural coordinates. Python converts
+such a row without a check.
+
 **Names.** A name is data in `@name` or a table column, never a link. It is
 non-empty NFC UTF-8 with no control characters and no leading or trailing
 whitespace, and compares byte-equal.
@@ -2920,7 +2988,17 @@ other writer's data. A writer verifies its partial, bit-comparing the `DATA` it
 wrote, and compares `/meta@revision` immediately before the replace: if it moved, the
 write refuses, so the second of two writers refuses rather than overwriting. A small
 window remains between that comparison and the replace. A writer deletes only its
-own partial on failure. It sweeps a leftover only if the leftover names this host and
+own partial on failure. On Windows, a file another program holds open (the app,
+h5py, a plain handle) refuses the write, `held-open` (Python: `UserWriteRefused`, its
+message starting `held-open:`), when it still blocks the replace after the writer's
+retries, or when the holder shares no read and the old file cannot be read at all. A
+file whose permissions (its ACL, or its folder's) deny this user refuses as
+`access-denied` instead. Windows gives both the same error, so the writer tells them
+apart by opening the file for the same access with every share mode: Windows checks
+the permissions before the share modes, so access denied is the permissions and a
+sharing violation is a holder; a replace whose probe opens cleanly met a holder that
+shares delete. Either way the old file stays whole and the partial is deleted. A
+read-only file is not held and keeps its own error. A writer sweeps a leftover only if the leftover names this host and
 its PID is not alive, because a set may live in a synced folder, where another
 machine's live writer has a PID this host cannot see. `<host>` is the machine name in
 lower case, with each run of characters other than `a-z0-9` replaced by `_`; a writer
@@ -3138,7 +3216,13 @@ reads. VU9a probes it before building on it.
    `<stem>.workspace.h5.unreadable-<YYYYMMDDTHHMMSSZ>` (adding `-<n>` if that name
    exists; never overwriting a file), and say so: the app with a banner naming the
    aside file, Python with a warning. Then rename the partial onto the target.
-   Otherwise replace the target with the partial in one rename.
+   Otherwise replace the target with the partial in one rename. On Windows, a file
+   another program holds open (the app, h5py, a plain handle) blocks both: a rename
+   aside, or a replace still blocked after the writer's retries, refuses the write,
+   `held-open`, as does an old file a holder that shares no read keeps from being
+   read at all. Permissions that deny this user refuse as `access-denied`, told
+   apart as in `.user.h5`. Nothing is renamed or replaced, and the partial is
+   deleted. A read-only file is not held and keeps its own error.
 7. Sweep leftover partials by the `.user.h5` rule. A failed sweep does not fail the
    write.
 
@@ -3161,14 +3245,20 @@ as tags, for example for `results.nodes.get(ids=...)`.
 is not an integer >= 1; such a file is unreadable, so a writer renames it aside;
 erratum, #2806). **Row refusals:**
 `empty-name`, `duplicate`, `bad-members`, `bad-param`, `no-tag-map`,
-`unknown-grammar`, `bad-json`, `bad-plot`, `bad-shot`.
+`unknown-grammar`, `bad-json`, `bad-plot`, `bad-shot`. **Write refusals** (Python,
+`WorkspaceWriteRefused`, see Writing) include `newer`, `unpaired`, `bad-row`,
+`partial-mismatch`, `revision-moved`, `held-open` and `access-denied`.
 
 ## `<study>.variants.json`: the variants manifest (ADR 0132)
 
 Decided in ADR 0132 (D8, D9; Accepted 2026-11-03), completing ADR 0130 A7. It lists the sets of one
 study that differ in stiffness or another parameter. `<study>` is any name that is
 also a file name. The app reads it and never writes it; Python, a pipeline or a
-human writes it, Python through a partial and a replace. The JSON Schema is
+human writes it, Python through a partial and a replace. On Windows, a manifest
+another program holds open refuses the write (`VariantsWriteRefused`, `held-open`)
+when it still blocks the replace after the retries, or when the holder shares no read;
+permissions that deny this user refuse as `access-denied`, told apart as in
+`.user.h5`. The old manifest stays whole and the partial is deleted. The JSON Schema is
 [`schemas/variants.schema.json`](schemas/variants.schema.json), with examples in
 `schemas/examples/`.
 
@@ -3210,7 +3300,7 @@ otherwise name one folder. It has no backslash, colon, control character or
 leading `/`, so it cannot be absolute or name a drive. Its last segment is a
 non-empty stem followed by `.h5` (`.h5` alone and `x/.h5` refuse). It is a model
 file: it ends in none of the reserved suffixes `.geometry.h5`, `.results.h5`,
-`.user.h5`, `.workspace.h5` or `.ladruno` (nor a `.part-<N>.ladruno`). Every suffix
+`.user.h5`, `.workspace.h5`, `.particles.h5` or `.ladruno` (nor a `.part-<N>.ladruno`). Every suffix
 is matched case-insensitively, as the app's `classify` matches them, so
 `slab.USER.h5` refuses too. The schema checks this form. A reader then joins it to the manifest's
 folder, resolves links and junctions, and requires the result to lie inside the
@@ -3286,7 +3376,7 @@ call `validate_zone_version(...)` for each zone before reading it.
 | Zone | `/meta` key | Root paths | Writer constant (source of truth) | Current | Floor |
 |---|---|---|---|---|---|
 | neutral (broker) | `neutral_schema_version` | `/nodes`, `/elements`, `/physical_groups`, `/labels`, `/mesh_selections`, `/partitions`, `/parts`, `/constraints`, `/reinforce_ties`, `/embed_ties`, `/rebar_elements`, `/contacts`, `/contact_planes`, `/interfaces`, `/loads`, `/masses`, `/composed_from` | [`mesh/_femdata_h5_io.py`](../src/apeGmsh/mesh/_femdata_h5_io.py) `NEUTRAL_SCHEMA_VERSION` | **2.36.0** | **2.10.0** |
-| opensees (bridge) | `opensees_schema_version` | `/opensees/*` | [`opensees/emitter/h5.py`](../src/apeGmsh/opensees/emitter/h5.py) `SCHEMA_VERSION` | **2.39.0** | **2.12.0** |
+| opensees (bridge) | `opensees_schema_version` | `/opensees/*` | [`opensees/emitter/h5.py`](../src/apeGmsh/opensees/emitter/h5.py) `SCHEMA_VERSION` | **2.40.0** | **2.12.0** |
 | results | `results_schema_version` | `/stages/*` (composed `results.h5`, at file root; layout in [`results.h5`](#resultsh5-the-native-results-file)) | [`results/schema/_versions.py`](../src/apeGmsh/results/schema/_versions.py) `RESULTS_SCHEMA_VERSION` | **1.2.0** | **1.0.0** |
 | cuts (sub-zone of opensees) | — (no own key; rides the opensees zone) | `/opensees/cuts`, `/opensees/sweeps` | [`cuts/_h5_io.py`](../src/apeGmsh/cuts/_h5_io.py) `V4_SCHEMA_VERSION` | 2.5.0 | none of its own: it rides the opensees floor |
 | geometry (ADR 0112 D2) | `geometry_schema_version` | `/geometry` (sibling `<stem>.geometry.h5` only) | [`opensees/_internal/schema_version.py`](../src/apeGmsh/opensees/_internal/schema_version.py) `GEOMETRY_SCHEMA_VERSION` | **1.0.0** | **1.0.0** |
@@ -3866,6 +3956,18 @@ detail lives in the `SCHEMA_VERSION` docstring in
   Additive minor: a 2.38.x `OpenSeesModel` refuses a 2.39.x file (INV-4). A
   2.38.x `ModelData` has no version check, so its rewrite drops the group
   and stamps 2.38; `ModelData.from_h5` applies the floor check from 2.39.0.
+- `2.40.0` — #2448 (chain K; the maintainer's ruling (a) on #2447, the
+  ADR 0114 amendment of 2026-10-23 that reverses #1341 Q3 for
+  `equationConstraint`): a stage block's `constraints` group gains
+  [`equationConstraint`](#opensees-constraints-equationconstraint-optional-opensees-2350)
+  and `equationConstraint_emit_index`, the lines of every
+  `enforce="equation"` tie the stage claims, so a replay writes them in
+  the stage's own position. `equationConstraint` leaves the `VERBS`
+  ledger. Below this minor the replay refuses a stage-claimed tie by
+  name. The group is written only when a stage writes a line, so every
+  other archive keeps its bytes and hash. A 2.39 reader refuses the stage
+  group by name, hence the minor. Additive minor (a 2.39.x reader refuses
+  a 2.40.x file, INV-4).
 
 This is the **current** opensees-zone version (`SCHEMA_VERSION` in
 [`opensees/emitter/h5.py`](../src/apeGmsh/opensees/emitter/h5.py)); check that constant

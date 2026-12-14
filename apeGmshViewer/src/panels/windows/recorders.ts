@@ -27,13 +27,13 @@ import { el, isSelectAdd } from "../../ui/dom.ts";
 import type { WindowView } from "./view.ts";
 
 /** One parameter of a recorder, by field name. */
-export interface RecorderParam {
+interface RecorderParam {
   field: string;
   value: string;
 }
 
 /** One recorder as the window shows it. */
-export interface RecorderEntry {
+interface RecorderEntry {
   /** the recorder's HDF5 group */
   h5: string;
   /** `global`, or `stage <NNN> · <name>` */
@@ -66,7 +66,7 @@ export interface RecorderEntry {
   source: { decl: string; label: string; title: string } | { off: string } | null;
 }
 
-export interface RecordersContent {
+interface RecordersContent {
   entries: RecorderEntry[];
   /** a sentence over the list: why it is empty, or what it is read from */
   note: string;

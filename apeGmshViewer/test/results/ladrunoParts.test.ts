@@ -19,14 +19,14 @@
 import assert from "node:assert/strict";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
-import { pairSet } from "../../src/main/pairing.ts";
+import { classify, pairSet } from "../../src/main/pairing.ts";
 import { ResultsHost } from "../../src/main/results.ts";
 import { LadrunoError, openLadruno, type LadrunoFile } from "../../src/reader/ladruno.ts";
-import { LadrunoPartSet, openLadrunoSet, partOf, partSiblings, PART_SET_ELEMENTS_UNREAD } from "../../src/reader/ladrunoParts.ts";
+import { LadrunoPartSet, openLadrunoSet, partOf, partSiblings, partsOfOtherCase, partsOfStem, PART_SET_ELEMENTS_UNREAD } from "../../src/reader/ladrunoParts.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
 import { pairResults } from "../../src/state/results.ts";
 import type { ResultsInfo } from "../../src/state/types.ts";
@@ -347,16 +347,25 @@ test("#2297: every component is checked before any part is read; the range check
   }
 });
 
-test("element results of a part set are listed unread, and the element verdict is unverified", () => {
+test("Gauss and line-station results of a part set are listed unread; the element verdict is every part's", () => {
   withSet(PART[1]!, (s) => {
     const st = s.index.stages[0]!;
     assert.deepEqual(st.gauss, []);
     // A one-file truss serves basicForce as the line station N; the set says why it does not.
     assert.ok(st.unread.includes(`line stations N (${PART_SET_ELEMENTS_UNREAD})`), st.unread.join("; "));
-    assert.deepEqual(s.elementIndexVerdict(), { verified: false, reason: PART_SET_ELEMENTS_UNREAD });
+    // Both parts are stamped element_index_space "fem", so the set is (its layer groups' rows are FEM ids).
+    assert.deepEqual(s.elementIndexVerdict(), { verified: true });
     assert.deepEqual(s.availableLineStations(st.id), []);
     assert.throws(() => s.readLineStationStep(st.id, "N"), /not stitched/);
   });
+  // One unstamped part leaves the set unverified, naming that part.
+  const one = scratchSet(PART, { 1: (f) => setAttr(f.get("INFO/PROVENANCE") as unknown as AttrNode, "element_index_space", null) });
+  withSet(one.part(0), (s) => {
+    const v = s.elementIndexVerdict();
+    assert.equal(v.verified, false);
+    assert.match(v.verified ? "" : v.reason, /^run\.part-1\.ladruno: INFO\/PROVENANCE has no @element_index_space = "fem"/);
+  });
+  rmSync(one.dir, { recursive: true });
 });
 
 // -- the open set -----------------------------------------------------------------
@@ -367,6 +376,93 @@ test("discovery: the siblings of the opened part's stem, by index; another stem 
   assert.deepEqual(partOf(part(1)), { dir: `${dir}${dir.includes("\\") ? "\\" : "/"}`, stem: "run", index: 1 });
   assert.deepEqual(partSiblings(part(1), list).map((x) => x.index), [0, 1]);
   assert.equal(partOf(join(dir, "run.ladruno")), null);
+  rmSync(dir, { recursive: true });
+});
+
+// #3163 (VR1-d): one part-name rule, the fork schema's "File identity" regex, case-sensitive
+// (owner ruling 2026-12-03). The oracle is that regex, as Python's `_ladruno_multi` applies it:
+// each name is a part (stem, index) or not, and the reader's partOf, pairing's classify and
+// openLadruno's by-name refusal all say the same. Before the fix partOf and classify took
+// any case (`/i`) while openLadruno did not.
+test("#3163: the part-name rule's damage cases, the same in partOf, classify and openLadruno", () => {
+  const dir = resolve("/runs/frame 1");
+  const sep = dir.includes("\\") ? "\\" : "/";
+  const cases: [string, { stem: string; index: number } | null][] = [
+    ["model.part-0.ladruno", { stem: "model", index: 0 }],
+    ["model.part-12.ladruno", { stem: "model", index: 12 }],
+    ["MODEL.PART-0.LADRUNO", null],
+    ["model.Part-0.ladruno", null],
+    ["model.part-0.LADRUNO", null],
+    ["model.part-x.ladruno", null],
+    ["model.part-.ladruno", null],
+    ["a.part-1.b.part-2.ladruno", { stem: "a.part-1.b", index: 2 }],
+    ["model.ladruno", null],
+    [".part-0.ladruno", null],
+  ];
+  for (const [name, want] of cases) {
+    const path = join(dir, name);
+    assert.deepEqual(partOf(path), want && { dir: `${dir}${sep}`, ...want }, `partOf(${name})`);
+    // Every case ends in .ladruno in some case: a part is its stem's results, else the name less `.ladruno` is the stem.
+    assert.deepEqual(classify(path), { kind: "results", stem: join(dir, want ? want.stem : name.slice(0, -".ladruno".length)) }, `classify(${name})`);
+    // The name is checked before the file is opened, so a path that does not exist shows the name rule alone.
+    assert.throws(
+      () => openLadruno(H5, path),
+      (e: unknown) => {
+        const byName = e instanceof LadrunoError && /is part \d+ of the partitioned set/.test(e.message);
+        return byName === (want !== null);
+      },
+      `openLadruno(${name}) refuses by name iff it is a part`,
+    );
+  }
+  // Discovery reads the same rule: an upper-case sibling is not part of the set.
+  const names = ["run.part-0.ladruno", "run.PART-1.ladruno", "run.part-2.LADRUNO", "run.part-3.ladruno"];
+  assert.deepEqual(partSiblings(join(dir, "run.part-0.ladruno"), () => names).map((x) => x.index), [0, 3]);
+});
+
+// #3171 (owner ruling 2026-12-06): the stem compares exactly on every platform. The mixed-case
+// folder holds two sets, `Model` (part 1) and `model` (part 2); a case-folding comparison would
+// make them one. test/main/pairing.test.ts holds pairing's slot to the same answer, folding on.
+test("#3171: partsOfStem and partSiblings compare the stem exactly; the mixed-case folder is two sets", () => {
+  const dir = resolve("/runs/frame 1");
+  const names = ["model.h5", "Model.part-1.ladruno", "model.part-2.ladruno"];
+  assert.deepEqual(partsOfStem(names, "model"), [{ index: 2, name: "model.part-2.ladruno" }]);
+  assert.deepEqual(partsOfStem(names, "Model"), [{ index: 1, name: "Model.part-1.ladruno" }]);
+  assert.deepEqual(partsOfStem(names, "MODEL"), []);
+  assert.deepEqual(partSiblings(join(dir, "model.part-2.ladruno"), () => names), [{ index: 2, path: join(dir, "model.part-2.ladruno") }]);
+  assert.deepEqual(partSiblings(join(dir, "Model.part-1.ladruno"), () => names), [{ index: 1, path: join(dir, "Model.part-1.ladruno") }]);
+  assert.deepEqual(partsOfOtherCase(names, "MODEL"), [{ index: 1, name: "Model.part-1.ladruno" }, { index: 2, name: "model.part-2.ladruno" }]);
+  assert.deepEqual(partsOfOtherCase(names, "model"), [{ index: 1, name: "Model.part-1.ladruno" }], "another case only; its own parts are partsOfStem's");
+});
+
+// Review of 1bf9be1a4, finding 2: a case-folding disk opens `RUN.part-0.ladruno` when the parts
+// are `run.part-N.ladruno`. The listing then lacks the opened name: the reader refuses it naming
+// the spelling on disk (owner ruling on #3171, "the error says so"), where it listed an empty set
+// and `new LadrunoPartSet` threw a TypeError reading 'index'.
+test("#3171: a part opened in another case than the disk's is refused by name, never read as an empty set", () => {
+  const dir = resolve("/runs/frame 1");
+  const names = ["run.h5", "run.part-0.ladruno", "run.part-1.ladruno"];
+  const said = /RUN\.part-0\.ladruno: the directory holds this set's parts as run\.part-0\.ladruno, run\.part-1\.ladruno, not under this spelling; .*open the file with the case on disk/;
+  assert.throws(() => partSiblings(join(dir, "RUN.part-0.ladruno"), () => names), (e: unknown) => e instanceof LadrunoError && e.kind === "argument" && said.test(e.message));
+  assert.throws(() => openLadrunoSet(H5, join(dir, "RUN.part-0.ladruno"), () => names), (e: unknown) => e instanceof LadrunoError && said.test(e.message));
+  // A listing that lacks the opened name with no other spelling beside it: no set is read, and the refusal names the file.
+  assert.throws(
+    () => openLadrunoSet(H5, join(dir, "run.part-0.ladruno"), () => []),
+    (e: unknown) => e instanceof LadrunoError && /run\.part-0\.ladruno is not in its directory's listing under that name/.test(e.message),
+  );
+  // The opened spelling listed: read as before.
+  assert.deepEqual(partSiblings(join(dir, "run.part-1.ladruno"), () => names).map((x) => x.index), [0, 1]);
+});
+
+test("#3163: main opens an upper-case part name as one file, so the file's INFO refuses it; it is never read as a set", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agv-parts-case-"));
+  const upper = [join(dir, "RUN.PART-0.LADRUNO"), join(dir, "RUN.PART-1.LADRUNO")];
+  copyFileSync(PART[0]!, upper[0]!);
+  copyFileSync(PART[1]!, upper[1]!);
+  const host = new ResultsHost(H5, h5wasm.ready, { idleMs: 20 });
+  const opened = await host.open(upper[0]!);
+  assert.ok(!opened.ok, "an upper-case part name is not opened as a part set");
+  if (!opened.ok) assert.match(opened.error, /INFO says this file is one part of a partitioned run/);
+  host.close();
   rmSync(dir, { recursive: true });
 });
 
@@ -431,6 +527,21 @@ test("RUN_ID is not compared when a part has none, when a part's RUN_ID_SCOPE is
     withSet(part(0), (s) => assert.deepEqual(Array.from(s.index.stages[0]!.nodes!.ids), [1, 2, 3]));
     rmSync(dir, { recursive: true });
   }
+});
+
+// #3272: RUN_ID and RUN_ID_SCOPE keep Python `partition_manifest`'s own trim, `strip("\x00 ")`: spaces off both
+// ends, a tab kept. Not `rstrip("\x00")` (a space kept) and not PARAM_DOMAIN's `strip()` (a tab off).
+test("#3272: RUN_ID is trimmed of spaces at both ends, never of a tab: \" run-A \" is run-A, \" run-A\\t\" is not", () => {
+  const same = scratchSet(PART, { 0: runId(" run-A ", "broadcast"), 1: runId("run-A", " broadcast ") });
+  withSet(same.part(0), (s) => assert.deepEqual(Array.from(s.index.stages[0]!.nodes!.ids), [1, 2, 3]));
+  rmSync(same.dir, { recursive: true });
+  const tab = scratchSet(PART, { 0: runId(" run-A\t", "broadcast"), 1: runId("run-A", "broadcast") });
+  refuses(tab.part(1), /the parts come from different runs \(INFO@RUN_ID differs: run\.part-0\.ladruno = run-A\t, run\.part-1\.ladruno = run-A\)/);
+  rmSync(tab.dir, { recursive: true });
+  // " process " is the process scope, so the two runs are not compared.
+  const scope = scratchSet(PART, { 0: runId("run-A", " process "), 1: runId("run-B", "broadcast") });
+  withSet(scope.part(0), (s) => assert.deepEqual(Array.from(s.index.stages[0]!.nodes!.ids), [1, 2, 3]));
+  rmSync(scope.dir, { recursive: true });
 });
 
 // #2245: the set takes part 0's index, so its parts must agree on the spatial dimension,
@@ -507,6 +618,59 @@ test("an absent PARTITION_REDUCTION is refused, never assumed NONE; UNSUPPORTED 
     rmSync(dir, { recursive: true });
   }
 });
+
+// #3262: the text is read as Python's `_ladruno.py` `node_partition_reduction` reads it,
+// `strip("\x00 ").upper()`. Each case writes REACTION_FORCE@PARTITION_REDUCTION as a fixed-length
+// string of the case's own bytes (a variable-length write would cut at the first NUL), into part 1
+// beside part 0's committed "SUM", or into both parts. The expected verdict is what Python returns
+// for the same h5py-written bytes (the PR body holds the cross-check).
+const fixedReduction = (value: string | null) => (f: h5wasm.File) => {
+  const g = f.get(`${ON_NODES}/REACTION_FORCE`) as unknown as AttrNode & { create_attribute(n: string, v: string, shape: null, dtype: string): void };
+  setAttr(g, "PARTITION_REDUCTION", null);
+  if (value !== null) g.create_attribute("PARTITION_REDUCTION", value, null, `S${Math.max(1, Buffer.byteLength(value))}`);
+};
+const committedRFx = withSet(PART[0]!, (s) => Array.from(s.readNodalStep("stage_0", ["REACTION_FORCE/RFx"], s.index.stages[0]!.time.length - 1)[0]!));
+const reductionCases: { value: string | null; both?: boolean; verdict: "SUM" | RegExp; python: string }[] = [
+  { value: "sum", verdict: "SUM", python: "SUM" },
+  { value: " SUM", verdict: "SUM", python: "SUM" },
+  // Python reads b"\x00 SUM " and strips it to SUM; h5wasm cuts the string at its first NUL, so the
+  // viewer reads "" and refuses it by name. Stricter than Python, never a wrong sum.
+  { value: "\0 SUM \0", verdict: /REACTION_FORCE@PARTITION_REDUCTION is "" in run\.part-1\.ladruno; expected one of NONE, SUM, UNSUPPORTED/, python: "SUM" },
+  { value: "SUM\t", verdict: /REACTION_FORCE@PARTITION_REDUCTION is "SUM\\t" in run\.part-1\.ladruno; expected one of NONE, SUM, UNSUPPORTED/, python: "raises 'SUM\\t'" },
+  { value: "SUM\n", verdict: /REACTION_FORCE@PARTITION_REDUCTION is "SUM\\n" in run\.part-1\.ladruno; expected one of NONE, SUM, UNSUPPORTED/, python: "raises 'SUM\\n'" },
+  { value: "SUM\0\0\0", verdict: "SUM", python: "SUM" },
+  // Pins a known divergence from Python (#3347 ruling): Python reads b"SUM\x00X" and refuses it;
+  // h5wasm cuts at the first NUL, so the viewer reads SUM and cannot tell it from NUL padding.
+  // If h5wasm ever exposes the raw bytes this test should fail: then refuse the value, as Python does.
+  { value: "SUM\0X", verdict: "SUM", python: "raises 'SUM\\x00X'" },
+  { value: "", verdict: /REACTION_FORCE@PARTITION_REDUCTION is "" in run\.part-1\.ladruno; expected one of NONE, SUM, UNSUPPORTED/, python: "raises ''" },
+  { value: "\0\0", verdict: /REACTION_FORCE@PARTITION_REDUCTION is "" in run\.part-1\.ladruno; expected one of NONE, SUM, UNSUPPORTED/, python: "raises ''" },
+  { value: null, verdict: /REACTION_FORCE has no PARTITION_REDUCTION in run\.part-1\.ladruno \(schema §7\.1\); a part set never assumes NONE/, python: "SUM, from the group name (a separate divergence)" },
+  { value: "Unsupported", both: true, verdict: /REACTION_FORCE is PARTITION_REDUCTION = UNSUPPORTED: each part holds/, python: "UNSUPPORTED" },
+];
+for (const c of reductionCases) {
+  const what = c.verdict === "SUM" ? "reads as SUM" : "is refused by name";
+  test(`#3262: REACTION_FORCE@PARTITION_REDUCTION = ${c.value === null ? "(absent)" : JSON.stringify(c.value)} ${what} (Python: ${c.python})`, () => {
+    const edit = fixedReduction(c.value);
+    const { dir, part } = scratchSet(PART, c.both ? { 0: edit, 1: edit } : { 1: edit });
+    withSet(part(0), (s) => {
+      const st = s.index.stages[0]!;
+      const n = st.nodes!;
+      const reasons = n.refused.map((r) => r.reason).join("; ");
+      if (c.verdict === "SUM") {
+        assert.deepEqual(n.components, ["DISPLACEMENT/Ux", "DISPLACEMENT/Uy", "REACTION_FORCE/RFx", "REACTION_FORCE/RFy"], reasons);
+        assert.deepEqual(n.refused, []);
+        // Summed as the committed SUM set is: the same reaction, node 2's copies added.
+        assert.deepEqual(Array.from(s.readNodalStep(st.id, ["REACTION_FORCE/RFx"], st.time.length - 1)[0]!), committedRFx);
+      } else {
+        assert.deepEqual(n.components, ["DISPLACEMENT/Ux", "DISPLACEMENT/Uy"], "the displacement still reads");
+        assert.deepEqual(n.refused.map((r) => r.component), ["REACTION_FORCE/RFx", "REACTION_FORCE/RFy"]);
+        assert.match(n.refused[0]!.reason, c.verdict);
+      }
+    });
+    rmSync(dir, { recursive: true });
+  });
+}
 
 test("#2299: a part whose node ID lists node 2 twice refuses the set at open, by name, rather than summing its two rows into node 2", () => {
   // Part 1's ids 2, 3 -> 2, 2 in both results. Unrefused, the union is 1, 2 and REACTION_FORCE (SUM)
@@ -622,7 +786,7 @@ test("pairing: parts stamped against different models pair with none, naming the
   const { dir, part } = scratchSet(PART, { 1: other });
   withSet(part(0), (s) => {
     assert.equal(s.index.lineage, null);
-    assert.match(s.index.lineageReason!, /part\(s\) 0 model_hash 01234567…, .*; part\(s\) 1 model_hash ffffffff…/);
+    assert.match(s.index.lineageReason!, /part\(s\) 0 model_hash 01234567\u2026, .*; part\(s\) 1 model_hash ffffffff\u2026/);
     assert.notEqual(pairResults(MODEL, asInfo(s)).state, "paired");
   });
   rmSync(dir, { recursive: true });
@@ -639,8 +803,9 @@ test("ResultsHost opens a part as the set, serves stitched steps, and refuses a 
   assert.equal(opened.meta.path, part(1));
   assert.deepEqual(opened.meta.lineage, { femHash: "fedcba9876543210fedcba9876543210", modelHash: MODEL_HASH, resultsHash: null });
   assert.deepEqual(Array.from(opened.nodeIds["stage_0"]!), [1, 2, 3]);
-  assert.deepEqual(opened.elementIds, {}, "no element row of a part set leaves main");
-  assert.equal(opened.meta.elementIndex.verified, false);
+  // Both parts are stamped "fem", so the set is verified; it has no Gauss group (not stitched), so no Gauss row leaves main.
+  assert.deepEqual(opened.elementIds, { stage_0: {} }, "no Gauss row of a part set leaves main");
+  assert.equal(opened.meta.elementIndex.verified, true);
   const step = host.readStep({ path: part(1), stage: "stage_0", step: 1, seq: 1 });
   assert.ok(step.ok);
   if (!step.ok) return;

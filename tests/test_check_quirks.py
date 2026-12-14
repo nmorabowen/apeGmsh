@@ -1185,6 +1185,133 @@ def test_qt_process_isolation_passes_test_properties_from_main(tmp_path: Path) -
     assert quirks.scan(tmp_path) == []
 
 
+# --- openseespy-unmarked: an openseespy skip in no lane (2026-11-24 review) ---
+
+#: main before the fix: every file below skipped tests that no CI lane selects.
+UNMARKED_BUG_COMMIT = "5685e046"
+UNMARKED_FILES = (
+    "tests/test_reader_parity.py",       # module-level skip, no test marked
+    "tests/results/test_monitor.py",     # module-level skip mid-file: the tail tests above it too
+    "tests/sections/test_bars_overlay.py",  # in-test skips, tests unmarked
+    "tests/test_tie_force_helper.py",    # skip in a helper the unmarked tests call
+)
+
+
+@pytest.mark.parametrize("rel", UNMARKED_FILES)
+def test_openseespy_unmarked_flags_the_files_at_the_commit_that_had_the_bug(tmp_path: Path, rel: str) -> None:
+    _write(tmp_path, rel, _show(UNMARKED_BUG_COMMIT, rel))
+    rules = [f.rule for f in quirks.scan(tmp_path)]
+    assert rules and set(rules) == {"openseespy-unmarked"}
+
+
+@pytest.mark.parametrize("rel", UNMARKED_FILES)
+def test_openseespy_unmarked_passes_the_files_on_main(tmp_path: Path, rel: str) -> None:
+    _write(tmp_path, rel, _real(rel))
+    assert quirks.scan(tmp_path) == []
+
+
+OSP = 'pytest.importorskip("openseespy.opensees")'
+
+
+@pytest.mark.parametrize(
+    ("source", "flagged"),
+    [
+        # module level: every test of the module must be covered
+        (f"import pytest\n{OSP}\ndef test_a():\n    pass\n", True),
+        (f"import pytest\npytestmark = pytest.mark.live\n{OSP}\ndef test_a():\n    pass\n", False),
+        (f"import pytest\npytestmark = [pytest.mark.slow, pytest.mark.subprocess]\n{OSP}\n"
+         "def test_a():\n    pass\n", False),
+        (f"import pytest\n{OSP}\n@pytest.mark.live\ndef test_a():\n    pass\n"
+         "def test_b():\n    pass\n", True),  # test_b skips in suite and is not in live-stock
+        (f"import pytest\n{OSP}\n@pytest.mark.live\ndef test_a():\n    pass\n", False),
+        # in a test: that test, its class, or an alias of the mark
+        (f"import pytest\ndef test_a():\n    {OSP}\n", True),
+        (f"import pytest\n@pytest.mark.live\ndef test_a():\n    {OSP}\n", False),
+        (f"import pytest\n@pytest.mark.subprocess\ndef test_a():\n    {OSP}\n", False),
+        (f"import pytest\n@pytest.mark.skip\ndef test_a():\n    {OSP}\n", True),
+        (f"import pytest\nlive = pytest.mark.live\n@live\ndef test_a():\n    {OSP}\n", False),
+        (f"import pytest\n@pytest.mark.live\nclass TestA:\n    def test_a(self):\n        {OSP}\n", False),
+        (f"import pytest\nclass TestA:\n    def test_a(self):\n        {OSP}\n", True),
+        # in a helper or fixture: the tests here that call or request it
+        (f"import pytest\ndef _ops():\n    return {OSP}\ndef test_a():\n    _ops()\n", True),
+        (f"import pytest\ndef _ops():\n    return {OSP}\n@pytest.mark.live\ndef test_a():\n    _ops()\n", False),
+        (f"import pytest\n@pytest.fixture\ndef ops():\n    return {OSP}\ndef test_a(ops):\n    pass\n", True),
+        (f"import pytest\n@pytest.fixture\ndef ops():\n    return {OSP}\n"
+         "@pytest.mark.live\ndef test_a(ops):\n    pass\ndef test_b():\n    pass\n", False),
+        (f"import pytest\n@pytest.fixture\ndef ops():\n    return {OSP}\n", False),  # no user here: unread
+        # not openseespy
+        ('import pytest\ndef test_a():\n    pytest.importorskip("gmsh")\n', False),
+        ('import pytest\ndef test_a():\n    pytest.importorskip("openseespylinux")\n', False),
+    ],
+)
+def test_openseespy_unmarked_shapes(tmp_path: Path, source: str, flagged: bool) -> None:
+    _write(tmp_path, "tests/a.py", source)
+    assert [f.rule for f in quirks.scan(tmp_path)] == (["openseespy-unmarked"] if flagged else [])
+
+
+def test_openseespy_unmarked_is_scoped_to_tests(tmp_path: Path) -> None:
+    _write(tmp_path, "examples/a.py", f"import pytest\n{OSP}\n")
+    assert [f.rule for f in quirks.scan(tmp_path)] == []
+
+
+def test_openseespy_unmarked_waiver(tmp_path: Path) -> None:
+    source = f"import pytest\ndef test_a():\n    # apegmsh-lint: openseespy-unmarked-ok runs in the docs lane\n    {OSP}\n"
+    _write(tmp_path, "tests/a.py", source)
+    assert quirks.scan(tmp_path) == []
+
+
+# --- openseespy-gates-fork: a fork test behind an openseespy skip (2026-11-24) ---
+
+GATES_FORK_FILES = (
+    "tests/opensees/live/test_augment_sweep_live.py",   # module-level skip, fork tests
+    "tests/opensees/live/test_wipe_precision_live.py",  # autouse fixture, one fork test
+    "tests/opensees/stage/test_class_wide_stage_flag.py",  # in-test skips in fork tests
+    "tests/test_equation_tie_emission.py",               # in-test skip bound as `ops`
+)
+
+
+@pytest.mark.parametrize("rel", GATES_FORK_FILES)
+def test_openseespy_gates_fork_flags_the_files_at_the_commit_that_had_the_bug(tmp_path: Path, rel: str) -> None:
+    _write(tmp_path, rel, _show(UNMARKED_BUG_COMMIT, rel))
+    rules = [f.rule for f in quirks.scan(tmp_path)]
+    assert rules and set(rules) == {"openseespy-gates-fork"}
+
+
+@pytest.mark.parametrize("rel", GATES_FORK_FILES)
+def test_openseespy_gates_fork_passes_the_files_on_main(tmp_path: Path, rel: str) -> None:
+    _write(tmp_path, rel, _real(rel))
+    assert quirks.scan(tmp_path) == []
+
+
+_FORK = "pytest.mark." + "ladruno_fork"
+
+
+@pytest.mark.parametrize(
+    ("source", "rules"),
+    [
+        (f"import pytest\n@{_FORK}\ndef test_a():\n    {OSP}\n", ["openseespy-gates-fork"]),
+        (f"import pytest\npytestmark = {_FORK}\n{OSP}\ndef test_a():\n    pass\n", ["openseespy-gates-fork"]),
+        (f"import pytest\n{OSP}\npytestmark = pytest.mark.live\n@{_FORK}\ndef test_a():\n    pass\n"
+         "def test_b():\n    pass\n", ["openseespy-gates-fork"]),
+        (f"import pytest\npytestmark = pytest.mark.live\n@pytest.fixture(autouse=True)\n"
+         f"def _b():\n    {OSP}\n@{_FORK}\ndef test_a():\n    pass\n", ["openseespy-gates-fork"]),
+        # a skip only stock tests can hit is not this rule's
+        (f"import pytest\n@pytest.mark.live\ndef test_a():\n    {OSP}\n@{_FORK}\ndef test_b():\n    pass\n", []),
+        (f"import pytest\n@pytest.fixture\ndef ops():\n    return {OSP}\n"
+         f"@pytest.mark.live\ndef test_a(ops):\n    pass\n@{_FORK}\ndef test_b():\n    pass\n", []),
+        # an autouse fixture reaches every test, for the unmarked rule too
+        (f"import pytest\n@pytest.fixture(autouse=True)\ndef _b():\n    {OSP}\n"
+         "@pytest.mark.live\ndef test_a():\n    pass\ndef test_b():\n    pass\n", ["openseespy-unmarked"]),
+        # a fork test gated on the resolved backend
+        (f"import pytest\nfrom apeGmsh.opensees.emitter.live import get_ops\n@{_FORK}\n"
+         "def test_a():\n    ops = get_ops()\n", []),
+    ],
+)
+def test_openseespy_gates_fork_shapes(tmp_path: Path, source: str, rules: list[str]) -> None:
+    _write(tmp_path, "tests/a.py", source)
+    assert [f.rule for f in quirks.scan(tmp_path)] == rules
+
+
 # --- qt-worker-gc: a worker thread that can run Qt finalizers (#1649) --------
 
 PROPERTIES = "src/apeGmsh/sections/_properties.py"

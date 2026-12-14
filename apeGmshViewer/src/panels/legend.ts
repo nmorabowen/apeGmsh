@@ -3,7 +3,8 @@
 // hides or shows it (`setHidden`); "show all" clears the hidden set. It
 // dispatches events and reads selectors, nothing else. ADR 0130 D1 (VU3b):
 // the field picker lists two groups, Results (what the recorder wrote) and
-// User Results (the set's `.user.h5` entries, listed and not yet drawn).
+// User Results (the set's `.user.h5` entries). VU16: a state-free nodal user
+// result is picked there and drawn as a contour; any other is listed only.
 //
 // This module also fills the Display card (what is drawn, and the contour
 // colormap), the Deformed card, the Contour card (V4c1: the switch, the field
@@ -13,7 +14,6 @@
 // holds the colour range controls.
 
 import {
-  CMAP_NAMES,
   contourFieldsOf,
   contourView,
   deformOf,
@@ -28,18 +28,23 @@ import {
   gaussUnavailable,
   NODE_SIZE_MAX,
   NODE_SIZE_MIN,
+  fixedRangeFrom,
   rampCss,
-  RANGE_MODES,
+  rampParts,
+  rangeKindOf,
+  rangeOptionsOf,
   resolveFieldUnits,
   roleLegendOf,
   scaleLabel,
+  userResultPickOf,
   type ContourView,
 } from "../state/selectors.ts";
 import type { State, Store } from "../state/store.ts";
-import type { ColourBy, ContourCmap, ContourSource, GaussMode, LegendEntry, UserResult } from "../state/types.ts";
+import type { ColourBy, ContourRange, ContourSource, GaussMode, LegendEntry, UserResult } from "../state/types.ts";
 import { isHeadingToggleTarget, toggleCardCollapse } from "../ui/collapse.ts";
 import { byId, el, listen } from "../ui/dom.ts";
 import { fillScale, mountScaleChrome, type ScaleChrome } from "../ui/scaleChrome.ts";
+import { mountColormaps } from "./legend/colormaps.ts";
 
 export { fmtValue, rampCss } from "../state/selectors.ts";
 
@@ -57,36 +62,63 @@ const css = (rgb: readonly number[]): string => `rgb(${rgb.map((c) => Math.round
  * Qt name and the averaging in words) and, when the component's name says so,
  * that its axes are local.
  */
+/** The most intervals between ticks the scale's width holds (9 ticks). */
+export const MAX_TICK_INTERVALS = 8;
+
+/**
+ * Where the scale's ticks sit, as fractions of the range. Banded: on band
+ * edges, every edge while they fit, else every s-th edge for the smallest s
+ * that divides the levels into at most MAX_TICK_INTERVALS steps (12 levels:
+ * every second). Levels no such s divides, and a continuous ramp: the quarters.
+ */
+export function tickFractions(levels: number): number[] {
+  for (let s = 1; levels >= 2 && s < levels; s++) {
+    if (levels % s === 0 && levels / s <= MAX_TICK_INTERVALS) return Array.from({ length: levels / s + 1 }, (_, k) => (k * s) / levels);
+  }
+  return [0, 0.25, 0.5, 0.75, 1];
+}
+
 export function contourLines(
   s: State,
-  v: Extract<ContourView, { state: "ready" | "element" | "combination" | "difference" }>,
-): { title: string; min: string; max: string; ticks: string[]; range: string; units: string; state: string | null; topology: string | null; axes: string | null } {
+  v: Extract<ContourView, { state: "ready" | "element" | "combination" | "difference" | "user" }>,
+): { title: string; min: string; max: string; ticks: string[]; range: string; units: string; state: string | null; loading: boolean; topology: string | null; axes: string | null } {
   const c = v.clim;
   const constant = c.min !== null && c.max !== null && c.min === c.max;
   const stageKind = s.phase.at?.kind === "results" ? s.results?.stages[s.phase.at.stage]?.kind : undefined;
-  const u = resolveFieldUnits(v.field, s.contour.source, s.contour.sourceUnits, s.contour.targetUnits, stageKind, s.contour.declaredUnits);
+  // VU16: a user result's columns are named by its writer (footfall's `footfall_ratio`), so no unit is inferred from a name.
+  const u =
+    v.state === "user"
+      ? { factor: 1, unit: null, note: "as the user file stores it: its writer names the columns, so no unit is converted" }
+      : resolveFieldUnits(v.field, s.contour.source, s.contour.sourceUnits, s.contour.targetUnits, stageKind, s.contour.declaredUnits);
   const unitSuffix = u.unit ? ` [${u.unit}]` : "";
   // VU7b-2: a User Combination's scale names the combination, and says when it can be no deformed shape.
   // VU10: a difference's scale names the window variant and the compare variant it subtracts.
   const what = v.state === "combination" ? `${v.name} · ` : v.state === "difference" ? `${v.window} − ${v.compare} · ` : "";
+  const at = tickFractions(rampParts(v.cmap).levels);
   return {
     title: `${what}${v.field} · ${v.component.label}${unitSuffix}`,
     min: c.min === null ? "no finite value" : fmtValue(c.min * u.factor),
     max: c.max === null ? "" : constant ? "(constant)" : fmtValue(c.max * u.factor),
     // The scale is the only colour bar, so it also says when there is no range to show.
-    ticks: c.min === null || c.max === null ? ["no finite value"] : constant ? [fmtValue(c.min * u.factor), "(constant)"] : [0, 0.25, 0.5, 0.75, 1].map((f) => fmtValue((c.min! + (c.max! - c.min!) * f) * u.factor)),
+    ticks: c.min === null || c.max === null ? ["no finite value"] : constant ? [fmtValue(c.min * u.factor), "(constant)"] : at.map((f) => fmtValue((c.min! + (c.max! - c.min!) * f) * u.factor)),
     range: c.label,
     units: u.note,
     state:
-      v.state === "difference"
+      v.state === "user"
+        ? `User result, one state: ${v.finite.toLocaleString()} of ${v.nodes.toLocaleString()} nodes hold a value; contour only, never a deformed shape`
+        : v.state === "difference"
         ? "Difference: window minus compare (read-only)"
         : v.state === "combination"
         ? v.signed
           ? "User Combination: signed"
           : "User Combination: unsigned, shown as a contour only (ADR 0130 D4)"
-        : !v.stepMeasured
+        : v.stepFailed !== null
+          ? `step ${s.phase.at?.kind === "results" ? s.phase.at.step + 1 : "?"}: its range could not be measured (${v.stepFailed})`
+          : !v.stepMeasured
           ? `step ${s.phase.at?.kind === "results" ? s.phase.at.step + 1 : "?"} loading`
           : null,
+    // VR5-j8: a step whose range failed is not loading: the legend states the failure as a note.
+    loading: v.state !== "user" && v.state !== "difference" && v.state !== "combination" && !v.stepMeasured && v.stepFailed === null,
     topology: v.state === "element" ? v.topologyLabel : null,
     axes: v.state === "element" && v.component.local ? "Axes: local (the component's name says so)." : null,
   };
@@ -118,12 +150,18 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
   const viewportScale = byId("viewport-scale");
   const contourCard = byId("contour");
   let scaleChrome: ScaleChrome | null = null;
+  const colormaps = mountColormaps(store);
   let refusalsOpen = false;
   let unlisten: (() => void)[] = [];
   // The Contour card and the scale have their own listeners: they rebuild on every step, the other cards do not.
   let contourUnlisten: (() => void)[] = [];
   // Turning contour off returns to the mode it was turned on from.
   let lastBy: "group" | "role" = "group";
+  let contourHead: HTMLElement | null = null;
+  // The Deformed card too: its state changes without the group rows changing.
+  let deformUnlisten: (() => void)[] = [];
+  let deformHead: HTMLElement | null = null;
+  let lastDeformLoading: string | null = null;
   let lastContour = "";
   let lastDeform = "";
   let lastTheme = "";
@@ -157,12 +195,16 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
       s.visibility.showOffsets === prev.visibility.showOffsets &&
       s.nodes.on === prev.nodes.on &&
       s.supports === prev.supports &&
-      s.contour.cmap === prev.contour.cmap &&
       gaussSig === lastGauss
     ) {
       // (V4d) The cards follow the deformed shape's state in every mode, and the Contour card alone follows
       // the pick, the step and the ranges: a step rebuilds it, never the group rows under the pointer.
-      if (deformSignature(s) === lastDeform) {
+      const resultsOn = (x: State) => x.phase.axis.some((k) => k.kind === "results");
+      if (resultsOn(s) === resultsOn(prev)) {
+        if (deformSignature(s) !== lastDeform) {
+          lastDeform = deformSignature(s);
+          renderDeform(s);
+        } else syncDeformLoading(s);
         if (contour && contourSignature(s) !== lastContour) renderContourCard(s);
         return;
       }
@@ -223,8 +265,14 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
     const fe = s.mesh?.frameExtrusion;
     const frameRow = el("div", "legend-mode legend-frames");
     const extrudeBtn = el("button", "frame-extrude" + (s.visibility.extrudeFrames ? " on" : ""), "extrude");
-    extrudeBtn.disabled = !fe?.hasExtrudableFrames;
-    extrudeBtn.title = fe?.hasExtrudableFrames ? "toggle 3-D frame cross-section extrusion" : "this model has no frames with a recorded section to extrude";
+    // One toggle for both: frames by their cross-section, shells and membranes by their section thickness.
+    const frames = Boolean(fe?.hasExtrudableFrames), shells = Boolean(s.mesh?.shellThickness);
+    extrudeBtn.disabled = !frames && !shells;
+    extrudeBtn.title =
+      frames && shells ? "toggle 3-D extrusion: frame cross-sections and shell / membrane thickness"
+      : frames ? "toggle 3-D frame cross-section extrusion"
+      : shells ? "toggle shell / membrane thickness extrusion"
+      : "this model has no frames with a recorded section and no shells or membranes with a recorded thickness to extrude";
     unlisten.push(listen(extrudeBtn, "click", () => store.dispatch({ type: "toggleExtrudeFrames" })));
     const offsetsBtn = el("button", "frame-offsets" + (s.visibility.showOffsets ? " on" : ""), "offsets");
     offsetsBtn.disabled = !fe?.hasJointOffsets;
@@ -291,16 +339,8 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
     unlisten.push(listen(bc, "click", () => store.dispatch({ type: "setSupports", on: !store.get().supports.on })));
     supportsRow.append(bc);
     labelled("Supports", supportsRow);
-    const cm = el("select", "contour-cmap");
-    cm.title = "contour colormap";
-    for (const name of CMAP_NAMES) {
-      const o = el("option", undefined, name);
-      o.value = name;
-      o.selected = name === s.contour.cmap;
-      cm.append(o);
-    }
-    unlisten.push(listen(cm, "change", () => store.dispatch({ type: "setContourCmap", cmap: cm.value as ContourCmap })));
-    labelled("Contour", cm);
+    // The colormap control is mounted once and moved here on each rebuild, so an editor in use survives it.
+    labelled("Contour", colormaps.root);
     deformCard.hidden = !s.phase.axis.some((k) => k.kind === "results");
     renderContourCard(s);
     let rows: LegendEntry[];
@@ -336,9 +376,14 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
    */
   const renderDeform = (s: State) => {
     if (!s.phase.axis.some((k) => k.kind === "results")) return;
+    for (const u of deformUnlisten) u();
+    deformUnlisten = [];
     const lines = deformLines(s);
     const box = deformCard;
-    box.replaceChildren(el("h3", undefined, "Deformed"));
+    deformHead = el("h3", undefined, "Deformed");
+    box.replaceChildren(deformHead);
+    lastDeformLoading = null;
+    syncDeformLoading(s);
     const modes = el("div", "legend-mode deform-modes");
     const on = el("button", "deform-toggle" + (s.deform.on ? " on" : ""), "deformed");
     on.disabled = !lines.available && !s.deform.on;
@@ -346,7 +391,7 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
     const ghost = el("button", "deform-ghost" + (s.deform.ghost ? " on" : ""), "reference ghost");
     ghost.title = `the undeformed mesh behind the deformed one, at ${GHOST_OPACITY} opacity`;
     ghost.disabled = !s.deform.on;
-    unlisten.push(
+    deformUnlisten.push(
       listen(on, "click", () => store.dispatch({ type: "setDeform", on: !store.get().deform.on })),
       listen(ghost, "click", () => store.dispatch({ type: "setReferenceGhost", on: !store.get().deform.ghost })),
     );
@@ -359,7 +404,7 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
     scale.min = "0";
     scale.value = String(s.deform.scale);
     scale.title = "deformation scale: positions are x + scale · u (1 is true scale)";
-    unlisten.push(
+    deformUnlisten.push(
       listen(scale, "change", () => {
         const v = Number(scale.value);
         if (Number.isFinite(v) && v > 0) store.dispatch({ type: "setDeformScale", scale: v });
@@ -378,6 +423,15 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
     }
   };
 
+  /** A step on its way, in the Deformed heading: the card itself, and a scale being typed in it, stay. */
+  const syncDeformLoading = (s: State) => {
+    const text = deformLines(s).loading;
+    if (text === lastDeformLoading) return;
+    lastDeformLoading = text;
+    deformHead?.querySelector?.(".step-pending")?.remove();
+    if (text) deformHead?.append(el("span", "step-pending", text));
+  };
+
   /** The Contour card: its switch, then (while on) the field, its draw mode and what the file refuses; and the viewport scale. */
   const renderContourCard = (s: State) => {
     for (const u of contourUnlisten) u();
@@ -385,7 +439,8 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
     const contour = s.visibility.colourBy === "contour";
     viewportScale.hidden = true;
     contourCard.hidden = s.mesh === null;
-    contourCard.replaceChildren(el("h3", undefined, "Contour"));
+    contourHead = el("h3", undefined, "Contour");
+    contourCard.replaceChildren(contourHead);
     const contourRow = el("div", "legend-mode");
     const contourBtn = el("button", "contour-toggle" + (contour ? " on" : ""), "contour");
     contourBtn.title = contour ? `colour ${lastBy === "role" ? "by structural role" : "by physical group"} again` : "colour the model by a result field";
@@ -407,6 +462,11 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
     ];
     const valueOf = (source: ContourSource, name: string) => `${source}:${name}`;
     const user = userResultsGroup(s);
+    // VU16: a user result that can be drawn is an option too; it is never offered over a User Combination.
+    const onCombination = s.phase.at?.kind === "combination";
+    for (const r of user?.rows ?? []) {
+      if (r.pick && !onCombination) options.push({ source: "user", name: r.pick.name, components: r.pick.components.map((k) => ({ key: k, label: k })) });
+    }
     if (options.length || user) {
       const row = el("div", "contour-pick");
       const field = el("select", "contour-field");
@@ -440,13 +500,19 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
         field.append(group);
       }
       if (user) {
-        // Listed, never picked: nothing draws a user result yet, so each option is disabled and says why.
+        // VU16: a state-free nodal user result is picked here; any other row is disabled and says why.
         const group = el("optgroup");
         group.label = user.label;
         for (const r of user.rows) {
           const o = el("option", undefined, r.text);
-          o.disabled = true;
           o.title = r.title;
+          if (r.pick && !onCombination) {
+            o.value = valueOf("user", r.pick.name);
+            o.selected = s.contour.source === "user" && s.contour.field === r.pick.name;
+          } else {
+            o.disabled = true;
+            if (r.pick) o.title = `${r.title}; not drawn over User Combination ${s.phase.at?.kind === "combination" ? s.phase.at.name : ""}`;
+          }
           group.append(o);
         }
         field.append(group);
@@ -468,7 +534,7 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
       contourUnlisten.push(
         listen(field, "change", () => {
           const f = options.find((x) => valueOf(x.source, x.name) === field.value);
-          if (!f) throw new Error(`contour picker: ${JSON.stringify(field.value)} is not a Results field`);
+          if (!f) throw new Error(`contour picker: ${JSON.stringify(field.value)} is not a Results field or a user result`);
           store.dispatch({ type: "setContourField", field: f.name, component: f.components[0]!.key, source: f.source });
         }),
       );
@@ -514,7 +580,7 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
       }
       contourCard.append(modes);
     }
-    if (v.state !== "ready" && v.state !== "element" && v.state !== "combination" && v.state !== "difference") {
+    if (v.state !== "ready" && v.state !== "element" && v.state !== "combination" && v.state !== "difference" && v.state !== "user") {
       const note =
         v.state === "unavailable"
           ? `Nothing to colour: ${v.reason}.`
@@ -539,18 +605,28 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
     scaleChrome?.clamp();
     if (lines.topology) contourCard.append(el("div", "legend-note contour-topology", lines.topology));
     if (lines.axes) contourCard.append(el("div", "legend-note contour-axes", lines.axes));
-    if (lines.state) contourCard.append(el("div", "legend-note", lines.state));
+    // A step on its way is said in the heading, which every step leaves the same height: a line here would move the cards below.
+    if (lines.state && lines.loading) contourHead?.append(el("span", "step-pending", lines.state));
+    else if (lines.state) contourCard.append(el("div", "legend-note", lines.state));
+    // VR5-j8: a failed step range is said in the heading too, which a collapsed card still shows (renderer/style.css);
+    // the note above gives why.
+    if ((v.state === "ready" || v.state === "element") && v.stepFailed !== null) {
+      contourHead?.append(el("span", "step-pending refused-field", `step ${s.phase.at?.kind === "results" ? s.phase.at.step + 1 : "?"}: range failed`));
+    }
     contourCard.append(noDataRow());
 
     const modes = el("div", "legend-mode contour-modes");
-    for (const m of RANGE_MODES) {
-      const b = el("button", s.contour.range === m.range ? "on" : "", m.label);
+    // VF2-d (#2956): the one range rule (state/contour.ts `rangeOptionsOf`), which the command palette offers too.
+    for (const m of rangeOptionsOf(rangeKindOf(s), s.contour.range)) {
+      const b = el("button", m.on ? "on" : "", m.label);
+      if (m.title) b.title = m.title;
       contourUnlisten.push(
         listen(b, "click", () => {
+          // The view's own range: it leaves a fixed range for `m.range`; otherwise there is nothing to change.
+          if (m.own && store.get().contour.range !== "fixed") return;
           if (m.range !== "fixed") return store.dispatch({ type: "setContourRange", range: m.range });
-          // A fixed range starts from the range shown, when it has one.
-          const c = contourView(store.get());
-          const from = store.get().contour.fixed ?? ((c.state === "ready" || c.state === "element" || c.state === "combination" || c.state === "difference") && c.clim.min !== null && c.clim.max !== null && c.clim.min < c.clim.max ? { min: c.clim.min, max: c.clim.max } : null);
+          // A fixed range starts from the stored one, else the range shown, when it has one (selectors `fixedRangeFrom`, the palette's too).
+          const from = fixedRangeFrom(store.get());
           if (from) store.dispatch({ type: "setContourRange", range: "fixed", fixed: from });
         }),
       );
@@ -600,7 +676,9 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
     unsubTheme?.();
     for (const u of unlistenCards) u();
     for (const u of contourUnlisten) u();
+    for (const u of deformUnlisten) u();
     scaleChrome?.dispose();
+    colormaps.dispose();
     for (const u of unlisten) u();
   };
 }
@@ -628,6 +706,8 @@ export function deformLines(s: State): {
   why: string | null;
   scale: string;
   notes: { text: string; refused: boolean }[];
+  /** the step on its way, said in the card's heading: it comes and goes with every step */
+  loading: string | null;
   partial: string | null;
 } {
   const a = deformOf(s);
@@ -635,12 +715,12 @@ export function deformLines(s: State): {
   const notes: { text: string; refused: boolean }[] = [];
   if (!a.ok) notes.push({ text: `${s.deform.on ? "Not drawn" : "Unavailable"}: ${a.reason}.`, refused: a.state === "refused" });
   else if (a.draw.note) notes.push({ text: a.draw.note, refused: false });
-  if (v.state === "loading") notes.push({ text: `step ${s.phase.at?.kind === "results" ? s.phase.at.step + 1 : "?"} loading`, refused: false });
   return {
     available: a.ok,
     why: a.ok ? null : a.reason,
     scale: scaleLabel(s.deform.scale),
     notes,
+    loading: v.state === "loading" ? `step ${s.phase.at?.kind === "results" ? s.phase.at.step + 1 : "?"} loading` : null,
     partial:
       v.state === "partial"
         ? `${v.missing.toLocaleString()} of ${v.drawn.toLocaleString()} drawn nodes have no displacement: drawn undeformed, marked`
@@ -650,34 +730,51 @@ export function deformLines(s: State): {
 
 /** What the deformed-shape section shows, as one string (the step's keys left out, so a scrub does not rebuild it). */
 function deformSignature(s: State): string {
-  return JSON.stringify([s.phase.axis.some((k) => k.kind === "results"), s.deform.on, s.deform.scale, s.deform.ghost, deformLines(s)]);
+  return JSON.stringify([s.phase.axis.some((k) => k.kind === "results"), s.deform.on, s.deform.scale, s.deform.ghost, { ...deformLines(s), loading: null }]);
 }
 
 const TARGET_WORD: Readonly<Record<UserResult["target"], string>> = { nodes: "nodal", elements: "element", entities: "entity", domain: "whole model" };
+
+/** One row of the User Results group; `pick` is set when the row can be drawn as a contour (VU16). */
+export interface UserResultRow {
+  text: string;
+  title: string;
+  stale: boolean;
+  refused: boolean;
+  pick: { name: string; components: string[] } | null;
+}
 
 /**
  * ADR 0130 D1, D7: the contour picker's User Results group, from the set's
  * `.user.h5`: one row per entry (its target, per state or state-free, and
  * stale with the reason, A6) and one per refused entry, or the zone's refusal.
- * Listed only: nothing draws a user result yet. Null when the file has none.
+ * VU16: a state-free nodal entry can be picked (`pick`; a stale one is picked
+ * and refused with its reason); any other is listed only, and the title says
+ * why (selectors `userResultPickOf`). Null when the file has none.
  */
-export function userResultsGroup(s: State): { label: string; rows: { text: string; title: string; stale: boolean; refused: boolean }[]; note: string | null } | null {
+export function userResultsGroup(s: State): { label: string; rows: UserResultRow[]; note: string | null } | null {
   const u = s.user;
   if (u?.status !== "ready" || u.info.results === null) return null;
   const r = u.info.results;
   const file = u.path.split(/[\\/]/).pop() ?? u.path;
-  if (!r.ok) return { label: "User Results", rows: [{ text: "refused", title: `/results of ${file}: ${r.reason}`, stale: false, refused: true }], note: null };
-  const rows = r.items.map((x) => {
+  if (!r.ok) return { label: "User Results", rows: [{ text: "refused", title: `/results of ${file}: ${r.reason}`, stale: false, refused: true, pick: null }], note: null };
+  let listed = 0;
+  const rows: UserResultRow[] = r.items.map((x) => {
     const what = `${TARGET_WORD[x.target]}, ${x.perState ? "per state" : "state-free"}`;
+    const p = userResultPickOf(s, x.name);
+    if (!p.ok) listed++;
     return {
       text: `${x.name} (${what}${x.stale.stale ? ", stale" : ""})`,
-      title: `${x.name}: a ${what} user result of ${file}${x.linear ? ", linear" : ""}, on the ${x.basis === "results" ? "results" : "model"} basis${x.stale.stale ? `; stale: ${x.stale.reason || "no reason given"}` : ""}`,
+      title:
+        `${x.name}: a ${what} user result of ${file}${x.linear ? ", linear" : ""}, on the ${x.basis === "results" ? "results" : "model"} basis` +
+        `${x.stale.stale ? `; stale: ${x.stale.reason || "no reason given"}` : ""}${p.ok ? "" : `; not drawn: ${p.reason}`}`,
       stale: x.stale.stale,
       refused: false,
+      pick: p.ok ? { name: x.name, components: [...x.components] } : null,
     };
   });
-  for (const x of r.refused) rows.push({ text: `${x.name || "(no name)"} (refused, ${x.reason})`, title: `${x.name}: refused, ${x.reason}: ${x.detail}`, stale: false, refused: true });
-  return { label: "User Results", rows, note: r.items.length ? "Listed only: this app does not draw a user result yet." : null };
+  for (const x of r.refused) rows.push({ text: `${x.name || "(no name)"} (refused, ${x.reason})`, title: `${x.name}: refused, ${x.reason}: ${x.detail}`, stale: false, refused: true, pick: null });
+  return { label: "User Results", rows, note: listed ? "A state-free nodal user result is drawn as a contour; a per-state or non-nodal one is listed only." : null };
 }
 
 /** What the contour legend shows, as one string: it is rebuilt only when this changes. */
@@ -686,8 +783,8 @@ function contourSignature(s: State): string {
   const picker = contourFieldsOf(s);
   return JSON.stringify([
     userResultsGroup(s),
-    v.state === "ready" || v.state === "element" || v.state === "combination" || v.state === "difference" ? contourLines(s, v) : v,
-    v.state === "ready" || v.state === "element" || v.state === "combination" || v.state === "difference" ? v.cmap : null,
+    v.state === "ready" || v.state === "element" || v.state === "combination" || v.state === "difference" || v.state === "user" ? contourLines(s, v) : v,
+    v.state === "ready" || v.state === "element" || v.state === "combination" || v.state === "difference" || v.state === "user" ? v.cmap : null,
     picker,
     s.contour.source,
     s.contour.gauss,

@@ -14,14 +14,14 @@
 // results_small.h5 is an unstamped domain_capture file.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
 import { openResults, ResultsError, sortStageIds, type ResultsH5 } from "../../src/reader/results.ts";
 import { ResultsHost } from "../../src/main/results.ts";
+import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
 const H5 = h5wasm as unknown as ResultsH5;
@@ -35,7 +35,7 @@ const close = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(1, Ma
 
 /** A scratch copy of a fixture, edited through h5wasm in read-write mode. */
 function edited(edit: (f: h5wasm.File) => void, from: string = FIXTURE): string {
-  const p = join(mkdtempSync(join(tmpdir(), "agv-results-")), "edited.results.h5");
+  const p = join(tempDir("agv-results-"), "edited.results.h5");
   copyFileSync(from, p);
   const f = new h5wasm.File(p, "a");
   try {
@@ -320,7 +320,7 @@ test("the envelope schema_version is the fallback; neither stamp is not a result
 
 /** A minimal results file written from scratch, for the layouts the writer never produces. */
 function minimal(build: (stage: h5wasm.Group) => void): string {
-  const p = join(mkdtempSync(join(tmpdir(), "agv-results-")), "minimal.results.h5");
+  const p = join(tempDir("agv-results-"), "minimal.results.h5");
   const f = new h5wasm.File(p, "w");
   f.create_attribute("results_schema_version", "1.1.0");
   f.create_attribute("source_type", "domain_capture");
@@ -374,7 +374,7 @@ test("an unknown partition child and several partitions are refused", () => {
 
 test("a truncated file is refused at open, not opened as an empty file", () => {
   // h5wasm returns a File with a negative id instead of throwing; the reader checks it.
-  const p = join(mkdtempSync(join(tmpdir(), "agv-results-")), "truncated.results.h5");
+  const p = join(tempDir("agv-results-"), "truncated.results.h5");
   const bytes = readFileSync(FIXTURE);
   writeFileSync(p, bytes.subarray(0, Math.floor(bytes.length / 2)));
   refuses(p, "open", /HDF5 could not open/);
@@ -458,7 +458,7 @@ function oneStageWithElements(build: (elements: h5wasm.Group) => void): string {
 }
 
 test("stages come back in stage_<int> order, not HDF5's listing order", () => {
-  const p = join(mkdtempSync(join(tmpdir(), "agv-results-")), "stages.results.h5");
+  const p = join(tempDir("agv-results-"), "stages.results.h5");
   const f = new h5wasm.File(p, "w");
   f.create_attribute("results_schema_version", "1.1.0");
   const st = f.create_group("stages");
@@ -524,6 +524,38 @@ test("V4c2a: a gauss group with no Gauss point (G == 0) is refused, every compon
     assert.deepEqual(g.components, []);
     assert.deepEqual(g.refused.map((x) => x.component), ["stress_xx"]);
     assert.match(g.refused[0]!.reason, /_natural_coords has 0 rows: the group group_0 has no Gauss point/);
+  } finally {
+    r.close();
+  }
+});
+
+test("VF2 #2950: a non-float _natural_coords offers no coordinates and warns once when the file opens, naming the group; its values still read", () => {
+  const p = oneStageWithElements((e) => {
+    const gp = e.create_group("gauss_points");
+    gaussGroup(gp, "group_float", 3, 2, { stress_xx: [2, 3, 2] });
+    // gaussGroup's layout, with an integer _natural_coords: G = 2, and G = 0 (refused already, so not warned about).
+    for (const [id, G] of [["group_int", 2], ["group_empty", 0]] as const) {
+      const g = gp.create_group(id);
+      g.create_attribute("class_tag", 4);
+      g.create_attribute("int_rule", 0);
+      g.create_dataset({ name: "_element_index", data: BigInt64Array.from([1n, 2n, 3n]) });
+      g.create_dataset({ name: "_natural_coords", data: new Int32Array(G * 2), shape: [G, 2] });
+      g.create_dataset({ name: "stress_xx", data: new Float64Array(2 * 3 * G), shape: [2, 3, G] });
+    }
+  });
+  const r = openResults(H5, p);
+  try {
+    const byId = (id: string) => r.stage(STAGE).gauss.find((g) => g.id === id)!;
+    assert.equal(byId("group_int").naturalCoords, null);
+    assert.deepEqual(byId("group_float").naturalCoords, [[0, 0], [0, 0]]);
+    assert.deepEqual(byId("group_int").components, ["stress_xx"], "the values still read");
+    const named = r.index.warnings.filter((w) => w.includes("_natural_coords"));
+    assert.equal(named.length, 1, named.join("\n"));
+    assert.ok(named[0]!.startsWith(`${p}: Gauss group /stages/${STAGE}/partitions/partition_0/elements/gauss_points/group_int:`), named[0]);
+    assert.match(named[0]!, /_natural_coords is not floating point \(HDF5 class 0, 4 bytes\), so its 2 Gauss points are read per element but not placed, drawn as Gauss points, or extrapolated to nodes$/);
+    // Reading a step does not repeat it: the warning is the open's.
+    r.readGaussStep(STAGE, "group_int", "stress_xx", 0);
+    assert.equal(r.index.warnings.filter((w) => w.includes("_natural_coords")).length, 1);
   } finally {
     r.close();
   }
@@ -740,7 +772,7 @@ test("line_stations partial write and unknown _ dataset are refused as gauss gro
 
 test("H1: ResultsHost.readStep isolates readLineStationStep refusals so nodal step reads succeed and lineDiagramError carries the reason", async () => {
   const lobatto = fileURLToPath(new URL("../../fixtures/line_oracle_fbc_lobatto.ladruno", import.meta.url));
-  const p = join(mkdtempSync(join(tmpdir(), "agv-results-h1-")), "edited.ladruno");
+  const p = join(tempDir("agv-results-h1-"), "edited.ladruno");
   copyFileSync(lobatto, p);
   const f = new h5wasm.File(p, "a");
   try {

@@ -10,8 +10,7 @@
 // is under test.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -25,6 +24,7 @@ import { readUserSet, type UserH5, type UserRead } from "../../src/reader/userFi
 import { initialState, NO_USER_FILE, reduce, userEventOf, userInfoOf, userPathOf, userReadable } from "../../src/state/reduce.ts";
 import type { Store } from "../../src/state/store.ts";
 import type { ArtifactInfo, Event, ResultsInfo, ResultsStage, State, UserReadIn } from "../../src/state/types.ts";
+import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
 const H5 = h5wasm as unknown as UserH5;
@@ -168,7 +168,7 @@ function spectrumCase(z: G, link: string, name: string, direction: number): void
 
 /** A set: `run.h5` (lineage only, with one `/opensees/combinations` row), a copy of truss2d.ladruno, and `run.user.h5`. */
 function writeSet(o: SetOpts = {}): { user: string; model: string; results: string } {
-  const d = mkdtempSync(join(tmpdir(), "agv-vu3b-"));
+  const d = tempDir("agv-vu3b-");
   const results = join(d, "run.ladruno");
   copyFileSync(o.results === "modes" ? MODES : TRUSS, results);
   const model = join(d, "run.h5");
@@ -233,8 +233,23 @@ test("userPathOf is main/pairing.ts candidates' user slot for every file the app
   assert.throws(() => userPathOf({ model: "C:/w/run.txt", results: null }), /is not a <stem>\.h5/);
 });
 
+// #3170: the part branch is schema/partFile.ts `partFileOf`'s rule, case-sensitive (#3163). The
+// oracle is main/pairing.ts `candidates`, which reads `partFileOf`: for each damage case of
+// test/results/ladrunoParts.test.ts the user file is the one pairing names. Before the fix the
+// branch took any case (`/i`) and put `RUN.PART-0.LADRUNO`'s user file at `RUN.user.h5`.
+test("#3170: userPathOf's part rule is partFileOf's, case-sensitive", () => {
+  assert.equal(userPathOf({ model: null, results: "C:/w/RUN.PART-0.LADRUNO" }), "C:/w/RUN.PART-0.user.h5", "an upper-case part name is no part");
+  const names = [
+    "run.part-0.ladruno", "run.part-12.ladruno", "RUN.PART-0.LADRUNO", "run.Part-1.ladruno", "run.part-2.LADRUNO",
+    "run.part-x.ladruno", "run.part-.ladruno", "a.part-1.b.part-2.ladruno", ".part-0.ladruno", "RUN.LADRUNO",
+  ];
+  for (const dir of ["C:/w/", "C:\\w\\", "/w/x.part-1.ladruno/"]) {
+    for (const name of names) assert.equal(userPathOf({ model: null, results: dir + name }), candidates(dir + name).user, dir + name);
+  }
+});
+
 test("no file there is no user file (userClosed), pinned to the reader's own refusal", () => {
-  const d = mkdtempSync(join(tmpdir(), "agv-vu3b-"));
+  const d = tempDir("agv-vu3b-");
   const missing = join(d, "run.user.h5");
   const read = readUserSet(H5, missing, null, null, list);
   assert.deepEqual(read, { ok: false, error: NO_USER_FILE(missing) });
@@ -319,7 +334,7 @@ const IDX: UserReadIn & { ok: true } = {
     zones: ["results"],
     warnings: [],
     combinations: { ok: true, value: { rows: [], modelRows: [], refused: [] } },
-    results: { ok: true, value: { entries: [{ name: "constructor", target: "nodes", basis: "model", perState: false, linear: true }], refused: [] } },
+    results: { ok: true, value: { entries: [{ name: "constructor", target: "nodes", basis: "model", perState: false, linear: true, components: ["x"] }], refused: [] } },
     modes: null,
     spectra: null,
   },
@@ -361,7 +376,7 @@ test("the user slot: opened, read, re-read, failed, closed; it survives the mode
 
 // ---- the phase bar's families (D1) ------------------------------------------
 
-const stage = (id: string, name: string, kind: ResultsStage["kind"]): ResultsStage => ({ id, name, kind, time: [0, 1], nodal: [], refusedNodal: [], gauss: [], unread: [] });
+const stage = (id: string, name: string, kind: ResultsStage["kind"]): ResultsStage => ({ id, name, programName: name, kind, time: [0, 1], nodal: [], refusedNodal: [], gauss: [], unread: [] });
 
 /** A results file of two stages and two modes, paired: the axis holds all four. */
 function withResults(s: State): State {
@@ -504,7 +519,11 @@ test("the contour picker's User Results group: each entry, what it is, and what 
     ["base shear (whole model, state-free, stale)", true, false],
   ]);
   assert.match(g.rows[1]!.title, /on the results basis; stale: .*results_hash/);
-  assert.equal(g.note, "Listed only: this app does not draw a user result yet.");
+  // VU16: neither is a state-free nodal entry, so neither is offered; each title says why, and the note names what is drawn.
+  assert.deepEqual(g.rows.map((r) => r.pick), [null, null]);
+  assert.match(g.rows[0]!.title, /not drawn: user result "Delta_after \(L\/480\)" is per state; this app draws a state-free one only$/);
+  assert.match(g.rows[1]!.title, /not drawn: user result "base shear" is on domain; this app draws a user result on nodes only$/);
+  assert.equal(g.note, "A state-free nodal user result is drawn as a contour; a per-state or non-nodal one is listed only.");
   assert.equal(userResultsGroup(initialState), null);
   assert.equal(userResultsGroup(reduce(initialState, { type: "userOpened", path: "u.user.h5" })), null, "nothing listed while reading");
 });
@@ -542,6 +561,7 @@ class FakeEl {
   constructor(tag: string) {
     this.tagName = tag.toUpperCase();
   }
+  classList = { add: (c: string) => void (this.className += ` ${c}`), remove: (c: string) => void (this.className = this.className.replace(` ${c}`, "")) };
   append(...xs: (FakeEl | string)[]) {
     this.children.push(...xs);
   }
@@ -632,11 +652,18 @@ test("mounted, the bar shows each family as a button; with no mesh the user fami
     assert.match(bar.style["cssText"] ?? "", /max-width: calc\(100vw - 684px\); flex-wrap: wrap;/);
     // The scrubber keeps its least width on a line, else it wraps to a line of its own.
     const box = bar.all((e) => e.className === "scrubber")[0]!;
-    assert.match(box.style["cssText"] ?? "", /flex: 1 1 0; min-width: 340px;/);
+    assert.match(box.style["cssText"] ?? "", /flex: 1 1 0; min-width: 396px;/);
     // The drawn height is published for #left-rail on the scrubber row, rounded up.
     assert.equal(root.get("--phase-bar-h"), "77px");
     assert.doesNotMatch(bar.style["cssText"] ?? "", /z-index/, "the bar is not stacked over the left rail");
     assert.deepEqual([families()[3]!.style["flex"], families()[3]!.style["whiteSpace"]], ["0 0 auto", "nowrap"]);
+    // A step change updates the scrubber in place: replacing the slider would end a drag under the pointer.
+    store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
+    const slider = bar.all((e) => e.className === "results-step")[0]!;
+    assert.deepEqual(bar.all((e) => e.className === "play-speed")[0]!.children.map((o) => (o as FakeEl).textContent), ["×1", "×2", "×4", "×8", "×16"]);
+    store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 1 } });
+    assert.equal(bar.all((e) => e.className === "results-step")[0], slider);
+    assert.equal(slider.value, "1");
     // A disabled family dispatches nothing.
     const n = dispatched.length;
     families()[3]!.click();

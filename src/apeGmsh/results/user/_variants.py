@@ -29,7 +29,8 @@ from typing import Any, Mapping, Optional, Sequence, Union
 from ._errors import UserFileRefused, UserWriteRefused
 from ._names import name_problem
 from ._workspace import RowRefusal, finite_number, strict_json
-from ._writer import _fsync, _host_token, _replace, _sweep_dead_partials
+from ._writer import (
+    _fsync, _host_token, _read_or_refuse, _refusal, _replace, _sweep_dead_partials)
 
 __all__ = [
     "VARIANTS_FORMAT",
@@ -57,7 +58,8 @@ _TOP_KEYS = frozenset({"format", "version", "variants"})
 _ROW_KEYS = frozenset({"label", "path", "params"})
 #: The schema's path rules, one per clause of ``$defs/path`` (case-insensitive suffixes).
 _MODEL_FILE = re.compile(r"(^|/)[^/]+\.h5\Z", re.IGNORECASE)
-_RESERVED = re.compile(r"\.(geometry|results|user|workspace)\.h5\Z", re.IGNORECASE)
+#: ADR 0134 D1 adds ``.particles.h5`` (the seeded particle set), as apeGmshViewer's reader/variants.ts does.
+_RESERVED = re.compile(r"\.(geometry|results|user|workspace|particles)\.h5\Z", re.IGNORECASE)
 _FORBIDDEN = re.compile(r"[\\:\x00-\x1f\x7f]")
 _DOT_SEGMENT = re.compile(r"(^|/)\.{1,2}(/|$)")
 _BOM = b"\xef\xbb\xbf"
@@ -137,7 +139,7 @@ def path_problem(path: Any) -> Optional[str]:
     if not _MODEL_FILE.search(path):
         return "its last segment is not a non-empty stem and .h5"
     if _RESERVED.search(path):
-        return "it names a sibling file (.geometry.h5, .results.h5, .user.h5 or .workspace.h5)"
+        return "it names a sibling file (.geometry.h5, .results.h5, .user.h5, .workspace.h5 or .particles.h5)"
     return None
 
 
@@ -341,10 +343,16 @@ def read_variants(path: "str | Path") -> VariantsManifest:
     return VariantsManifest(path=where, version=version, variants=variants, refused=refused)
 
 
+def _read_old(target: Path) -> bytes:
+    """The old file's bytes; on Windows a holder that shares no read, or a
+    permission, refuses the write (``held-open``, ``access-denied``)."""
+    return _read_or_refuse(target, Path.read_bytes, VariantsWriteRefused)
+
+
 def _digest(path: Path) -> Optional[str]:
     if not path.exists():
         return None
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashlib.sha256(_read_old(path)).hexdigest()
 
 
 def _old_rows(target: Path) -> tuple[list, Optional[str]]:
@@ -353,7 +361,7 @@ def _old_rows(target: Path) -> tuple[list, Optional[str]]:
         return [], None
     if not target.is_file():
         raise VariantsWriteRefused("not-a-file", f"{target} is not a file")
-    raw = target.read_bytes()
+    raw = _read_old(target)
     try:
         _, rows = _envelope(_load(raw, target), target)
     except VariantsRefused as exc:
@@ -378,7 +386,11 @@ def write_variants(
     is carried verbatim, refused ones included (INV-2). A given row must pass
     every rule but existence, which a reader checks per row: a pipeline may list
     its variants before it runs them. An existing manifest that is newer than this
-    writer, or that does not read, is never overwritten.
+    writer, or that does not read, is never overwritten. On Windows, a manifest
+    another program still holds open after the retries, or holds so that it
+    cannot be read, refuses the write (``held-open``); one whose permissions deny
+    this user refuses as ``access-denied``. The old file stays whole and the
+    partial is removed.
     """
     target = Path(path)
     if not target.name.lower().endswith(SUFFIX) or len(target.name) == len(SUFFIX):
@@ -447,7 +459,13 @@ def write_variants(
         if _digest(target) != digest:
             raise VariantsWriteRefused(
                 "revision-moved", f"{target} changed while this write ran; nothing was replaced")
-        _replace(partial, target)
+        try:
+            _replace(partial, target)
+        except PermissionError as exc:
+            why = _refusal(target, exc)
+            if why is None:
+                raise
+            raise VariantsWriteRefused(*why) from exc
     except FileExistsError as exc:
         raise VariantsWriteRefused("partial-mismatch", f"{partial} exists: {exc}") from exc
     except BaseException:

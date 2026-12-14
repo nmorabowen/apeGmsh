@@ -244,6 +244,26 @@ RULES: dict[str, str] = {
         "or subprocess. Lesson: #1242; tests/sections/test_builder_gui_b6.py at 8269206d "
         "crashed Linux CI; class history #1080, 3165568c, 47e20ca6"
     ),
+    "openseespy-unmarked": (
+        "`pytest.importorskip(\"openseespy...\")` in a test with no `live` mark (nor "
+        "`ladruno_fork` or `subprocess`) on the test, its class or the module's `pytestmark`. "
+        "`suite` installs no openseespy, so the test skips there, and live-stock selects "
+        "`-m live`, so it never runs in CI: it passes only on a developer machine. Mark it "
+        "`pytest.mark.live`. Lesson: the 2026-11-24 viewer architecture review found ~41 such "
+        "tests in no lane, beside the AGENTS.md line 'a live test that skips everywhere is not "
+        "a passing test'"
+    ),
+    "openseespy-gates-fork": (
+        "`pytest.importorskip(\"openseespy...\")` can skip a `ladruno_fork` test. A fork test "
+        "needs the backend the bridge resolves, not openseespy by name: beside a fork build "
+        "(stock openseespy installed too, as on the maintainer's venv) that name is the stock "
+        "binding, a second domain without the fork's features; without openseespy (live-fork "
+        "before its shim) the skip hid the test. Gate on "
+        "apeGmsh.sections._mc.backend_available(), or rely on the ladruno_fork hook in "
+        "tests/conftest.py, and take ops from apeGmsh.opensees.emitter.live.get_ops(). Lesson: "
+        "the 2026-11-24 viewer architecture review; 14 fork tests in 7 files sat behind such a "
+        "skip, and three of them read the stock domain on a fork machine"
+    ),
     "qt-worker-gc": (
         "a `Thread(target=...)` in a module that imports a Qt binding targets a bound method of "
         "self/cls, or a function that calls gc.enable()/gc.collect() (directly or through a "
@@ -1148,6 +1168,132 @@ def check_qt_process_isolation(tree: ast.AST, rel: str, root: Path) -> Iterator[
     yield started, RULES["qt-process-isolation"]
 
 
+# --- openseespy-unmarked / openseespy-gates-fork -------------------------------
+
+#: The marks that put a test in a lane with an OpenSees backend: `live` (live-stock),
+#: `ladruno_fork` (live-fork) or `subprocess` (subprocess-tests). `suite` has no
+#: openseespy, so an unmarked test skips there and live-stock deselects it.
+LIVE_MARK = re.compile(r"\bmark\.(live|ladruno_fork|subprocess)\b")
+
+
+def _is_openseespy_importorskip(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and (
+            (isinstance(node.func, ast.Attribute) and node.func.attr == "importorskip")
+            or (isinstance(node.func, ast.Name) and node.func.id == "importorskip")
+        )
+        and bool(node.args)
+        and isinstance(node.args[0], ast.Constant)
+        and isinstance(node.args[0].value, str)
+        and re.match(r"openseespy(?:\.|$)", node.args[0].value) is not None
+    )
+
+
+def _lane_marks(decorators: list[ast.expr], aliases: dict[str, set[str]]) -> set[str]:
+    """The lane marks a decorator list carries, spelled out or through a module-level alias."""
+    marks: set[str] = set()
+    for dec in decorators:
+        text = ast.unparse(dec)
+        marks |= set(LIVE_MARK.findall(text))
+        head = re.match(r"\w+", text)
+        if head is not None:
+            marks |= aliases.get(head.group(), set())
+    return marks
+
+
+def _references(func: ast.AST, name: str) -> bool:
+    """`func` names `name`: as a parameter (a fixture request) or anywhere in its body."""
+    if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        params = func.args.posonlyargs + func.args.args + func.args.kwonlyargs
+        if any(a.arg == name for a in params):
+            return True
+    return any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(func))
+
+
+def _openseespy_skips(tree: ast.Module) -> Iterator[tuple[int, list[set[str]]]]:
+    """Each openseespy `importorskip` in a test module, with the lane marks of every test it can skip.
+
+    A test's marks come from the module's `pytestmark`, its class and itself (spelled out, or
+    through a module-level alias such as `live = pytest.mark.live`). The call can skip: at
+    module level, every test of the module; in a test, that test; in a helper or fixture (a
+    mark on a fixture does nothing), every test in this module that names it, plus every test
+    of the class a method helper sits in, and every test of the module for a module-level
+    `autouse=True` fixture. A helper no test here names (a conftest fixture)
+    reaches no test: the rule cannot see its users."""
+    module_marks: set[str] = set()
+    aliases: dict[str, set[str]] = {}
+    for stmt in _scope_statements(tree.body):
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
+            found = set(LIVE_MARK.findall(ast.unparse(stmt.value)))
+            if found:
+                names = _bound_names(stmt)
+                if "pytestmark" in names:
+                    module_marks |= found
+                for name in names - {"pytestmark"}:
+                    aliases[name] = found
+
+    # (test, its lane marks, the class it sits in) for every test function pytest collects here.
+    tests: list[tuple[ast.AST, set[str], ast.ClassDef | None]] = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+            tests.append((node, module_marks | _lane_marks(node.decorator_list, aliases), None))
+        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            on_class = module_marks | _lane_marks(node.decorator_list, aliases)
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test"):
+                    tests.append((item, on_class | _lane_marks(item.decorator_list, aliases), node))
+
+    def reached(scope: list[ast.AST]) -> list[set[str]]:
+        if not scope:
+            return [marks for _, marks, _ in tests]
+        inner = scope[-1]
+        own = [marks for test, marks, cls in tests if test is inner or cls is inner]
+        if own:
+            return own
+        name = getattr(inner, "name", "")
+        owner = next((s for s in reversed(scope[:-1]) if isinstance(s, ast.ClassDef)), None)
+        autouse = any(
+            "fixture" in ast.unparse(d) and "autouse=True" in ast.unparse(d)
+            for d in getattr(inner, "decorator_list", [])
+        )
+        return [
+            marks for test, marks, cls in tests
+            if _references(test, name)
+            or (owner is not None and cls is owner)
+            or (autouse and owner is None)
+        ]
+
+    def visit(node: ast.AST, scope: list[ast.AST]) -> Iterator[tuple[int, list[set[str]]]]:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                yield from visit(child, scope + [child])
+            elif _is_openseespy_importorskip(child):
+                yield child.lineno, reached(scope)
+            else:
+                yield from visit(child, scope)
+
+    yield from visit(tree, [])
+
+
+def check_openseespy_unmarked(tree: ast.AST, rel: str, root: Path) -> Iterator[tuple[int, str]]:
+    """An openseespy `importorskip` in tests/ that can skip a test with no lane mark."""
+    if not rel.startswith("tests/") or not isinstance(tree, ast.Module):
+        return
+    for line, marks in _openseespy_skips(tree):
+        if any(not m for m in marks):
+            yield line, RULES["openseespy-unmarked"]
+
+
+def check_openseespy_gates_fork(tree: ast.AST, rel: str, root: Path) -> Iterator[tuple[int, str]]:
+    """An openseespy `importorskip` in tests/ that can skip a `ladruno_fork` test."""
+    if not rel.startswith("tests/") or not isinstance(tree, ast.Module):
+        return
+    for line, marks in _openseespy_skips(tree):
+        if any("ladruno_fork" in m for m in marks):
+            yield line, RULES["openseespy-gates-fork"]
+
+
 # --- qt-worker-gc: a worker thread that can run Qt finalizers (#1649) --------
 
 GC_SWITCH_CALLS = {"enable", "collect"}
@@ -1478,6 +1624,8 @@ PYTHON_RULES: dict[str, Callable[[ast.AST, str, Path], Iterator[tuple[int, str]]
     "getattr-undefined": check_getattr_undefined,
     "ratchet-baseline": check_ratchet_baseline,
     "qt-process-isolation": check_qt_process_isolation,
+    "openseespy-unmarked": check_openseespy_unmarked,
+    "openseespy-gates-fork": check_openseespy_gates_fork,
     "qt-worker-gc": check_qt_worker_gc,
     "stale-patch-target": check_stale_patch_target,
     "raw-meta-ndm": check_raw_meta_ndm,
@@ -1675,6 +1823,7 @@ def _may_apply(rel: str, lowered: str, text: str = "") -> bool:
             or RATCHET_TEXT.search(text) is not None
             or ("thread" in lowered and "qt" in lowered or "_properties" in lowered)
             or PATCH_TEXT.search(text) is not None
+            or "importorskip" in lowered and "openseespy" in lowered
         )
     if _is_carry_all(rel) or _in_swallow_scope(rel):
         return True

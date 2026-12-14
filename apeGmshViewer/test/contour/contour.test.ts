@@ -1,27 +1,34 @@
 // V4c1 (#1756): the contour's pure parts (fields, labels, colormaps, ranges
 // and what the legend says about them), the reducer's guards, and the seams:
 // the history-scan cancel, a reload that loses the field, a partial write
-// refused per component.
+// refused per component. VF-a (#2939): the viewport's contour surfaces (the
+// faces, the frame-extrusion fill) sample the colormap per fragment.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, readdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, relative, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
+import * as THREE from "three";
 import { ResultsHost } from "../../src/main/results.ts";
 import { LadrunoError, openLadruno } from "../../src/reader/ladruno.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
 import { mountHeader } from "../../src/panels/header.ts";
 import { contourLines, mountLegend, rampCss } from "../../src/panels/legend.ts";
-import { contourKey } from "../../src/renderer/contour.ts";
-import { CMAPS, CMAP_NAMES, climOf, fieldsOf, gaussFields, LADRUNO_AXIS_MAP, MAGNITUDE, NO_DATA_RGB, nodalFields, primitiveColours, sampleCmap, vertexValues } from "../../src/state/contour.ts";
+import { colormapTexture, NO_DATA_U, RAMP_TEXELS, shownAt, TEXTURE_WIDTH } from "../../src/renderer/colormapTexture.ts";
+import { contourColours, contourKey, toLinear } from "../../src/renderer/contour.ts";
+import { Viewport } from "../../src/renderer/viewport.ts";
+import { CMAPS, CMAP_NAMES, climOf, columnOf, fieldsOf, gaussFields, LADRUNO_AXIS_MAP, MAGNITUDE, NO_DATA_RGB, nodalFields, primitiveColours, rampT, sampleCmap, vertexValues } from "../../src/state/contour.ts";
 import { classifyFieldDimension, contourFieldsOf, contourView, noticesOf, resolveFieldUnits } from "../../src/state/selectors.ts";
 import { Store } from "../../src/state/store.ts";
-import type { ContourScan } from "../../src/state/types.ts";
+import type { ContourCmap, ContourScan, MeshInfo, State } from "../../src/state/types.ts";
 import { opened, STAGED, STAGED_RESULTS, tick, until } from "./harness.ts";
+import { tempDir } from "../tmpdir.ts";
+
+const FRAME3D_MODEL = fileURLToPath(new URL("../../fixtures/ladruno_frame3d.h5", import.meta.url));
+const FRAME3D_LADRUNO = fileURLToPath(new URL("../../fixtures/ladruno_frame3d.ladruno", import.meta.url));
 
 // -- fields and labels ----------------------------------------------------------
 
@@ -226,7 +233,7 @@ test("ResultsHost: a cancel stops a running scan, and so does opening the file a
 test("a refused translational axis withdraws the magnitude: it is shown refused, never offered over the surviving axes, never scanned", async () => {
   // The review's reproducer: x and y are (2, 3), z is (2, 2) with 3 _ids, so z is refused.
   await h5wasm.ready;
-  const path = join(mkdtempSync(join(tmpdir(), "v4c1-")), "zrefused.results.h5");
+  const path = join(tempDir("v4c1-"), "zrefused.results.h5");
   const f = new h5wasm.File(path, "w");
   f.create_attribute("results_schema_version", "1.0.0");
   const st = f.create_group("stages").create_group("stage_0");
@@ -301,7 +308,7 @@ test("a re-read always recolours: the colour key changes although the step, the 
 
 test("partial write: a component whose value columns disagree with _ids is refused alone, with a banner; the file still opens", async () => {
   await h5wasm.ready;
-  const path = join(mkdtempSync(join(tmpdir(), "v4c1-")), "partial.results.h5");
+  const path = join(tempDir("v4c1-"), "partial.results.h5");
   const f = new h5wasm.File(path, "w");
   f.create_attribute("results_schema_version", "1.0.0");
   const st = f.create_group("stages").create_group("stage_0");
@@ -478,6 +485,12 @@ test("global Units control in #header renders Native (when undeclared) & Units d
 
     unHeader = mountHeader(h.store);
     unLegend = mountLegend(h.store);
+    // The deformed shape's state rebuilds its own card, never the group rows (with deformed on, it changes on every step).
+    const groupRow = legendEl.all((e) => e.className.startsWith("legend-row"))[0];
+    assert.ok(groupRow, "the legend lists a group");
+    h.store.dispatch({ type: "setDeform", on: true });
+    assert.equal(legendEl.all((e) => e.className.startsWith("legend-row"))[0], groupRow);
+    h.store.dispatch({ type: "setDeform", on: false });
 
     // 1. Undeclared file: #header shows both .header-units-source ("Native") and .header-units-target ("Units")
     assert.equal(headerEl.hidden, false);
@@ -510,11 +523,11 @@ test("global Units control in #header renders Native (when undeclared) & Units d
     h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 2, step: 0 } });
     assert.equal(rowOf(), row0, "the same row element after a step change");
     h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 2, step: 1 } });
-    // A colormap set elsewhere than its own select (Spotlight, the agent) still reaches the Display card's select.
+    // A colormap set elsewhere than its own control (Spotlight, the agent) still reaches the Display card's control.
     const other = CMAP_NAMES.find((n) => n !== h.store.get().contour.cmap)!;
     h.store.dispatch({ type: "setContourCmap", cmap: other });
-    const cmapShown = () => displayEl.all((e) => e.className === "contour-cmap")[0]!.children.find((o) => typeof o !== "string" && o.selected) as FakeDomEl | undefined;
-    assert.equal(cmapShown()?.value, other, "the Display card shows the colormap in use");
+    const cmapShown = () => displayEl.all((e) => e.className === "cmap-name")[0]?.textContent;
+    assert.equal(cmapShown(), other, "the Display card shows the colormap in use");
     // The switch: Physical groups has no contour button; off returns to the mode contour came from.
     assert.ok(!legendEl.all((e) => e.tagName === "BUTTON").some((b) => b.textContent === "contour"));
     const toggle = () => contourEl.all((e) => e.className.includes("contour-toggle"))[0]!;
@@ -788,7 +801,7 @@ test("#2214: scalars (p, d_*/d_q<g>) and labels outside the schema are drawn as 
 test("#2214: a fixture copy whose DISPLACEMENT labels are X,Y contours X and Y as themselves, never as axes", async () => {
   await h5wasm.ready;
   const H5 = h5wasm as unknown as ResultsH5;
-  const p = join(mkdtempSync(join(tmpdir(), "agv-2214-")), "xy.ladruno");
+  const p = join(tempDir("agv-2214-"), "xy.ladruno");
   copyFileSync(fileURLToPath(new URL("../../fixtures/ladruno_truss2d.ladruno", import.meta.url)), p);
   const w = new h5wasm.File(p, "a");
   try {
@@ -817,7 +830,7 @@ test("#2214: a fixture copy whose DISPLACEMENT labels are X,Y contours X and Y a
  * `refused: part <k> of <stem>` for a part file, which the reader refuses (any
  * other open error fails the test). The rows of the fixtures on main at
  * c394ebce8 were recorded there, before #2214; the rest were added as their
- * fixtures landed (#2241 parts2d, simplex_gp tet/tri).
+ * fixtures landed (#2241 parts2d, simplex_gp tet/tri, #3014 crack_bricks).
  */
 const CONTOUR_GOLDEN: Readonly<Record<string, string>> = {
   "deform_2d.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
@@ -828,7 +841,14 @@ const CONTOUR_GOLDEN: Readonly<Record<string, string>> = {
   "ladruno_parts2d.short.part-1.ladruno": "refused: part 1 of ladruno_parts2d.short",
   "ladruno_portal3d.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz] ROTATION[x=Rx y=Ry z=Rz] | MODES_OF_VIBRATION(U)[magnitude x=Ux y=Uy z=Uz] MODES_OF_VIBRATION(R)[x=Rx y=Ry z=Rz] | MODES_OF_VIBRATION(U)[magnitude x=Ux y=Uy z=Uz] MODES_OF_VIBRATION(R)[x=Rx y=Ry z=Rz]",
   "ladruno_quad2d.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
+  "ladruno_hinges2d.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
+  "ladruno_hinges3d.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz]",
   "ladruno_springs3d.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz]",
+  "ladruno_cracks3d.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz]",
+  "ladruno_shells3d.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz] ROTATION[x=Rx y=Ry z=Rz]",
+  "ladruno_shells3d.noframes.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz] ROTATION[x=Rx y=Ry z=Rz]",
+  "ladruno_shellparts.part-0.ladruno": "refused: part 0 of ladruno_shellparts",
+  "ladruno_shellparts.part-1.ladruno": "refused: part 1 of ladruno_shellparts",
   "ladruno_truss2d.badstamp.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
   "ladruno_truss2d.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
   "ladruno_truss2d.stamped.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
@@ -841,6 +861,7 @@ const CONTOUR_GOLDEN: Readonly<Record<string, string>> = {
   "beam3d.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz]",
   "bezier_tet10.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz]",
   "bezier_tri6.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
+  "crack_bricks.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz]",
   "energy.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
   "fiberbeam.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
   "node_envelope.ladruno": "-",
@@ -853,6 +874,23 @@ const CONTOUR_GOLDEN: Readonly<Record<string, string>> = {
   // VU10 (#2694): the synthetic variant pair.
   "plate_uncracked.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
   "plate_cracked.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
+  "plate_remeshed.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
+  // M2-S0 (#2979): the fork's MPM fixtures. A particle-only stage has no FE contour.
+  "particles_v1m2.ladruno": "-",
+  "particles_mixed_v1m2.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy] | -",
+  // M2-S6 (#2990): the fork's torn file (a fourth output whose OFFSETS entry holds the fill).
+  "particles_torn_v1m2.ladruno": "-",
+  // M2-S7 (#2991): the torn-stage fixtures (two particle-only stages each).
+  "particles_torn_last_stage_v1m2.ladruno": "- | -",
+  "particles_torn_early_stage_v1m2.ladruno": "- | -",
+  "particles_two_stages_v1m2.ladruno": "- | -",
+  // #3013: the B-spline grid fixtures (particles_v1m2.ladruno with only GRID/BASIS rewritten).
+  "particles_bspline2_v1m2.ladruno": "-",
+  "particles_bspline3_v1m2.ladruno": "-",
+  // #3121: the pore-pressure fixture (particle fields only; no nodal stage to contour).
+  "particles_pore_pressure_v1m2.ladruno": "-",
+  // M2-S8 (#3003): a recorder run of the release build, killed (flags 0x05); MODEL_STAGE[2]'s empty modes group is no mode stage.
+  "killed_swmr.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy] | MODES_OF_VIBRATION(U)[magnitude x=Ux y=Uy] | MODES_OF_VIBRATION(U)[magnitude x=Ux y=Uy] | DISPLACEMENT[magnitude x=Ux y=Uy]",
 };
 
 /** The repository root, and the directories the golden below scans for `.ladruno` files. */
@@ -863,6 +901,9 @@ const CONTOUR_GOLDEN_DIRS: readonly URL[] = [
   new URL("tests/fixtures/simplex_gp/", REPO_ROOT),
   new URL("apeGmshViewer/test/fixtures/vu10/", REPO_ROOT),
   new URL("apeGmshViewer/test/fixtures/vu10/cracked/", REPO_ROOT),
+  new URL("apeGmshViewer/test/fixtures/compare_render/remeshed/", REPO_ROOT),
+  new URL("tests/fixtures/mpm/", REPO_ROOT),
+  new URL("tests/fixtures/ladruno_killed/", REPO_ROOT),
 ];
 
 /** `git ls-files '*.ladruno'` at the repo root (sorted, `/`-separated), or the reason git could not answer. */
@@ -925,4 +966,174 @@ test("#2214: every committed .ladruno contours as before (magnitude and axis gro
     }
   }
   assert.deepEqual(got, CONTOUR_GOLDEN);
+});
+
+// -- VF-a (#2939): the surfaces sample the colormap per fragment ------------------------
+
+/** The viewport's mesh-building methods on a minimal receiver: the class needs WebGL to construct, `rebuild` and `recolour` do not. */
+interface ViewportBuild {
+  rebuild(s: State, info: MeshInfo): void;
+  recolour(s: State): void;
+  faces: THREE.Mesh | null;
+  frameFaces: THREE.Mesh | null;
+  drawn: { triMap: Int32Array } | null;
+}
+function viewportOn(h: Awaited<ReturnType<typeof opened>>): ViewportBuild {
+  const v = Object.create(Viewport.prototype) as Record<string, unknown>;
+  Object.assign(v, {
+    store: h.store,
+    blobs: h.blobs,
+    content: new THREE.Group(),
+    highlight: new THREE.Group(),
+    ghost: new THREE.Group(),
+    markers: new THREE.Group(),
+    lineMaterials: [],
+    host: { clientWidth: 800, clientHeight: 600 },
+    activeTheme: "dark",
+    stepSource: () => h.effects.currentStep(),
+    combinationSource: () => null,
+    dispSource: () => null,
+    full: null,
+    drawn: null,
+    contourApplied: null,
+    caps: { setDim: () => {} },
+    requestRender: () => {},
+  });
+  return v as unknown as ViewportBuild;
+}
+
+/** Where a texture coordinate sits on the ramp (the inverse of colormapTexture's `rampU` at a texel centre). */
+const tOfU = (u: number): number => (u * TEXTURE_WIDTH - 0.5) / (RAMP_TEXELS - 1);
+
+/** `got` is the ramp's colour (linear) at `t`, to one texel: the oracle is state/contour.ts `sampleCmap`, never the texture. */
+function onRampAt(got: readonly number[], cmap: ContourCmap, t: number, what: string): void {
+  const i = Math.round(Math.min(1, Math.max(0, t)) * (RAMP_TEXELS - 1));
+  const near = [-1, 0, 1].map((k) => sampleCmap(cmap, Math.min(1, Math.max(0, (i + k) / (RAMP_TEXELS - 1)))).map(toLinear));
+  const err = Math.min(...near.map((w) => Math.max(...w.map((x, c) => Math.abs(x - got[c]!)))));
+  assert.ok(err < 1e-6, `${what}: ${got} is not ${cmap} at ${t} (${err})`);
+}
+
+/** Barycentric points inside a triangle: its centroid, an edge midpoint and an off-centre point. */
+const BARY = [
+  [1 / 3, 1 / 3, 1 / 3],
+  [0.5, 0.5, 0],
+  [0.2, 0.3, 0.5],
+] as const;
+
+/** Every fragment of a contoured mesh shows the ramp at its interpolated ramp position (three points per triangle). */
+function fragmentsOnRamp(mesh: THREE.Mesh, cmap: ContourCmap, what: string): void {
+  const m = mesh.material as THREE.MeshStandardMaterial;
+  assert.equal(m.vertexColors, false, `${what}: no per-vertex RGB`);
+  assert.equal(m.map, colormapTexture(cmap), `${what}: the contour's colormap texture`);
+  const uv = mesh.geometry.getAttribute("uv");
+  assert.ok(uv, `${what}: ramp coordinates`);
+  assert.equal(uv.count, mesh.geometry.getAttribute("position").count, `${what}: one coordinate per vertex`);
+  const map = m.map as THREE.DataTexture;
+  for (let t = 0; t < uv.count / 3; t++) {
+    const u = [0, 1, 2].map((k) => uv.getX(3 * t + k));
+    for (const w of BARY) {
+      const at = w[0] * u[0]! + w[1] * u[1]! + w[2] * u[2]!;
+      onRampAt(shownAt(map, at), cmap, w[0] * tOfU(u[0]!) + w[1] * tOfU(u[1]!) + w[2] * tOfU(u[2]!), `${what} triangle ${t}`);
+    }
+  }
+}
+
+test("VF-a: the viewport's contour faces sample the colormap per fragment at the closed-form value, and a colormap change swaps the texture in place", async () => {
+  const h = await opened();
+  try {
+    h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 2, step: 1 } });
+    h.store.dispatch({ type: "setColourBy", by: "contour" });
+    h.store.dispatch({ type: "setContourField", field: "displacement", component: "displacement_x" });
+    h.store.dispatch({ type: "setContourRange", range: "step" });
+    await until(() => {
+      const v = contourView(h.store.get());
+      const st = h.effects.currentStep();
+      return v.state === "ready" && v.stepMeasured && st?.stage === 2 && st.step === 1;
+    }, "the step shown, measured");
+    let s = h.store.get();
+    const vp = viewportOn(h);
+    vp.rebuild(s, s.mesh!);
+    const faces = vp.faces!;
+    assert.ok(faces, "the model has faces");
+    fragmentsOnRamp(faces, "jet", "faces");
+    // The vertex positions on the ramp are the closed-form value through the contour's range (oracle.test.ts's oracle).
+    const view = contourView(s);
+    assert.ok(view.state === "ready");
+    const uv = faces.geometry.getAttribute("uv");
+    const step = h.effects.currentStep()!;
+    const triNodes = h.blobs.get(s.mesh!.vertexNodes.tri) as Float64Array;
+    const values = vertexValues(triNodes, columnOf(h.blobs.get(view.nodeIds) as Float64Array), view.component.datasets.map((d) => step.nodal[d]!), false);
+    const triMap = vp.drawn!.triMap; // the stage's active cells
+    assert.equal(uv.count, 3 * triMap.length, "one coordinate per drawn vertex");
+    for (let d = 0; d < triMap.length; d++) {
+      for (let k = 0; k < 3; k++) {
+        const x = values[3 * triMap[d]! + k]!;
+        const t = rampT(x, view.clim.min!, view.clim.max!);
+        assert.ok(Math.abs(tOfU(uv.getX(3 * d + k)) - t) <= 0.5 / (RAMP_TEXELS - 1) + 1e-6, `drawn triangle ${d} vertex ${k}: the ramp position of ${x}`);
+      }
+    }
+    // A colormap change recolours in place: the same mesh, its texture swapped.
+    h.store.dispatch({ type: "setContourCmap", cmap: "viridis" });
+    s = h.store.get();
+    vp.recolour(s);
+    assert.equal(vp.faces, faces, "no rebuild");
+    fragmentsOnRamp(faces, "viridis", "faces after the colormap change");
+  } finally {
+    h.effects.dispose();
+  }
+});
+
+test("VF-a: no data on the faces is the no-data texel on every fragment, never a blend with the ramp", async () => {
+  const h = await opened();
+  try {
+    h.store.dispatch({ type: "setColourBy", by: "contour" });
+    const s = h.store.get();
+    assert.equal(contourView(s).state, "unavailable", "off the results phases the contour cannot colour");
+    const vp = viewportOn(h);
+    vp.rebuild(s, s.mesh!);
+    const m = vp.faces!.material as THREE.MeshStandardMaterial;
+    const uv = vp.faces!.geometry.getAttribute("uv");
+    const grey = NO_DATA_RGB.map(toLinear);
+    for (let i = 0; i < uv.count; i++) {
+      assert.equal(uv.getX(i), Math.fround(NO_DATA_U), `vertex ${i}: the no-data texel`);
+      assert.deepEqual(shownAt(m.map as THREE.DataTexture, uv.getX(i)).map((x) => Math.round(x * 1e6)), grey.map((x) => Math.round(x * 1e6)));
+    }
+  } finally {
+    h.effects.dispose();
+  }
+});
+
+test("VF-a: the frame-extrusion fill samples the colormap per fragment from its segment's line coordinates", async () => {
+  const h = await opened(FRAME3D_MODEL, FRAME3D_LADRUNO);
+  try {
+    h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 2 } });
+    h.store.dispatch({ type: "setColourBy", by: "contour" });
+    h.store.dispatch({ type: "toggleExtrudeFrames", on: true });
+    await until(() => {
+      const v = contourView(h.store.get());
+      const st = h.effects.currentStep();
+      return v.state === "ready" && v.stepMeasured && st?.stage === 0 && st.step === 2;
+    }, "the step shown, measured");
+    const s = h.store.get();
+    assert.ok(s.mesh!.frameExtrusion?.hasExtrudableFrames, "the fixture extrudes its frames");
+    const vp = viewportOn(h);
+    vp.rebuild(s, s.mesh!);
+    assert.ok(vp.frameFaces, "the extruded frames are drawn");
+    fragmentsOnRamp(vp.frameFaces, "jet", "frame fill");
+    // Every fill coordinate is one of its beams' end coordinates (the contour's line values), never a colour.
+    const view = contourView(s);
+    assert.ok(view.state === "ready");
+    const drawn = Int32Array.from({ length: s.mesh!.linePositions.shape[0]! }, (_, i) => i);
+    const cc = contourColours(s, view, s.mesh!, h.blobs, h.effects.currentStep(), drawn, new Int32Array(0))!;
+    const ends = new Set(Array.from(cc.lineU));
+    const uv = vp.frameFaces.geometry.getAttribute("uv");
+    let spans = 0;
+    for (let i = 0; i < uv.count; i++) assert.ok(ends.has(uv.getX(i)), `fill vertex ${i}: a beam-end coordinate`);
+    for (let t = 0; t < uv.count / 3; t++) if (new Set([0, 1, 2].map((k) => uv.getX(3 * t + k))).size > 1) spans++;
+    assert.ok(spans > 0, "some fill triangles span two beam ends: the per-fragment lookup is exercised");
+    assert.ok(vp.faces, "and the slabs");
+    fragmentsOnRamp(vp.faces, "jet", "slabs");
+  } finally {
+    h.effects.dispose();
+  }
 });

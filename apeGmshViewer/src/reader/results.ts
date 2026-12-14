@@ -27,16 +27,19 @@
 //   another field name so a caller cannot join them to /model/elements by
 //   accident.
 //
-// One partition only: every writer in src/ writes `partition_0`; a file with
-// several is refused ("unsupported"), not merged (the doc's union rule is a
-// follow-up for the real reader).
+// One partition per stage, of any name: NativeWriter refuses a second one
+// (ADR 0123 D5). A legacy stage with several is refused ("unsupported"),
+// never merged (ADR 0123 D6): native carries no partition-reduction rule,
+// and a partitioned run is read as a .ladruno or MPCO part set.
 
-import { LINE_STATION_COMPONENTS, type LineStationComponent, type UnitSystemId } from "../state/types.ts";
-import { parseDeclaredUnits } from "../state/units.ts";
+import type { UnitSystemId } from "../state/types.ts";
+import { LINE_STATION_COMPONENTS, normalizeLineStationComponent, quaternionToZRec, type LineStationComponent } from "../schema/lineStation.ts";
+import { parseDeclaredUnits } from "../schema/units.ts";
 import { NEUTRAL_TARGET, OPENSEES_TARGET, programDecls, ZONE_FLOOR } from "./read.ts";
 import type { ProgramDecls } from "../model/types.ts";
-import { SIDE_CHANNEL_DECL_VERBS } from "../state/results.ts";
+import { SIDE_CHANNEL_DECL_VERBS } from "../schema/results.ts";
 import { openH5, type H5FS } from "./h5open.ts";
+import { checkStep, H5T_CSET_UTF8, H5T_FLOAT, H5T_STRING, toFloat64 } from "./h5util.ts";
 import { gmshSimplexRows } from "./legacySimplex.ts";
 
 /** The results zone this reader was written against, and its floor (ADR 0113). */
@@ -59,10 +62,6 @@ const STAGE_KINDS = new Set(["static", "transient", "mode"]);
 const ELEMENT_CATEGORIES = new Set(["gauss_points", "line_stations", "nodal_forces", "fibers", "layers"]);
 const GAUSS_INDEX = new Set(["_element_index", "_natural_coords", "_local_axes_quaternion"]);
 const LINE_STATION_INDEX = new Set(["_element_index", "_station_natural_coord", "_local_axes_quaternion"]);
-const H5T_FLOAT = 1;
-const H5T_STRING = 3;
-/** HDF5 `H5T_CSET_UTF8`; h5wasm reports it as `metadata.cset` (`H5T_CSET_ASCII` is 0). */
-const H5T_CSET_UTF8 = 1;
 
 export type ResultsErrorKind = "open" | "version" | "layout" | "dtype" | "unsupported" | "argument";
 
@@ -138,9 +137,44 @@ export interface GaussGroupInfo {
   /**
    * V4c2b: `_natural_coords`, one row (its parent-space coordinates) per
    * Gauss point; null when the dataset is not floating point (no
-   * extrapolation is then offered: it reads "unsupported", never a guess).
+   * extrapolation is then offered: it reads "unsupported", never a guess;
+   * the open warns, naming the group, VF2 #2950).
    */
   naturalCoords: number[][] | null;
+  /**
+   * A `.ladruno` layer group offered as an element field (reader/layerVariants.ts): this group is a view of layer
+   * group `layerGroupId` (its + face, - face or max over layers), with its elements; absent on every other group.
+   */
+  layerVariant?: { layerGroupId: string; variant: "+face" | "-face" | "max" };
+}
+
+/**
+ * A layered-shell bucket of a `.ladruno` (`section.fiber.<token>` on a LayeredShell
+ * section, reader/ladrunoLayers.ts): per element and Gauss point, one value per
+ * responding layer (the layers whose material answers the token; rebar does not) and
+ * component. Layers are in section order, the first on the shell's -e3 side.
+ */
+export interface LayerGroupInfo {
+  id: string;
+  path: string;
+  classTag: number;
+  intRule: number;
+  nElements: number;
+  nGauss: number;
+  /** responding layers per Gauss point */
+  nLayers: number;
+  /** `<result>/<label>`, the file's own labels */
+  components: string[];
+  /** the whole bucket refused, with the reason; never read */
+  refused: { component: string; reason: string }[];
+  /** GP_PARAM rows on PARAM_DOMAIN "[-1,1]", else null */
+  naturalCoords: number[][] | null;
+  /**
+   * Each responding layer's through-thickness coordinate `z` and thickness `t`
+   * (E * nLayers, element-major, MODEL/SECTION_ASSIGNMENTS FIBER_DATA columns 1 and 2),
+   * and each element's section thickness (E,), every layer counted; or why not.
+   */
+  geometry: { state: "present"; z: Float64Array; t: Float64Array; thickness: Float64Array } | { state: "absent"; reason: string };
 }
 
 export interface LineStationGroupInfo {
@@ -208,6 +242,8 @@ export interface StageInfo {
   nodes: NodalInfo | null;
   gauss: GaussGroupInfo[];
   lineStations?: LineStationGroupInfo[];
+  /** layered-shell buckets (`.ladruno` only, reader/ladrunoLayers.ts) */
+  layers?: LayerGroupInfo[];
   /** Element categories present in the file that this spike does not read. */
   unread: string[];
 }
@@ -396,10 +432,10 @@ export class ResultsFile {
   readNodalStep(stageId: string, components: readonly string[], step: number): Float64Array[] {
     const s = this.stage(stageId);
     const nodes = this.requireNodes(s);
-    checkStep(s, step);
+    checkStep(s, step, ResultsError);
     return components.map((c) => {
       const ds = this.component(nodes.path, nodes.components, c);
-      return toFloat64(ds.slice([[step, step + 1], []]), ds.path);
+      return toFloat64(ds.slice([[step, step + 1], []]), ds.path, ResultsError);
     });
   }
 
@@ -416,7 +452,7 @@ export class ResultsFile {
     }
     return components.map((c) => {
       const ds = this.component(nodes.path, nodes.components, c);
-      return toFloat64(ds.slice([[k0, k1], []]), ds.path);
+      return toFloat64(ds.slice([[k0, k1], []]), ds.path, ResultsError);
     });
   }
 
@@ -438,7 +474,7 @@ export class ResultsFile {
       throw new ResultsError("argument", `steps ${k0}..${k1} are not a range inside stage ${s.id} (0..${s.nSteps})`);
     }
     const ds = this.component(g.path, g.components, component);
-    return toFloat64(ds.slice([[k0, k1], [], []]), ds.path);
+    return toFloat64(ds.slice([[k0, k1], [], []]), ds.path, ResultsError);
   }
 
   /** One Gauss-group component at `step`: (E * G,), element-major. */
@@ -446,9 +482,9 @@ export class ResultsFile {
     const s = this.stage(stageId);
     const g = s.gauss.find((x) => x.id === groupId);
     if (!g) throw new ResultsError("argument", `stage ${stageId} has no gauss group ${JSON.stringify(groupId)}`);
-    checkStep(s, step);
+    checkStep(s, step, ResultsError);
     const ds = this.component(g.path, g.components, component);
-    return toFloat64(ds.slice([[step, step + 1], [], []]), ds.path);
+    return toFloat64(ds.slice([[step, step + 1], [], []]), ds.path, ResultsError);
   }
 
   /** Node `nodeId`'s whole history of one component: (T,). */
@@ -464,7 +500,7 @@ export class ResultsFile {
     const j = col.get(nodeId);
     if (j === undefined) throw new ResultsError("argument", `stage ${stageId} records no node ${nodeId}`);
     const ds = this.component(nodes.path, nodes.components, component);
-    return toFloat64(ds.slice([[], [j, j + 1]]), ds.path);
+    return toFloat64(ds.slice([[], [j, j + 1]]), ds.path, ResultsError);
   }
 
   /** A gauss group's element rows, with their verified-or-not mapping (#1711). */
@@ -516,7 +552,7 @@ export class ResultsFile {
     const s = this.stage(stageId);
     const step = options?.step;
     const stepRange = options?.stepRange;
-    if (step !== undefined) checkStep(s, step);
+    if (step !== undefined) checkStep(s, step, ResultsError);
     if (stepRange !== undefined) {
       const [k0, k1] = stepRange;
       if (!Number.isInteger(k0) || !Number.isInteger(k1) || k0 < 0 || k1 > s.nSteps || k0 >= k1) {
@@ -550,13 +586,13 @@ export class ResultsFile {
       const ds = this.component(g.path, g.components, dsName);
       const raw =
         sliceRange !== undefined
-          ? toFloat64(ds.slice([[sliceRange[0], sliceRange[1]], [], []]), ds.path)
-          : toFloat64(ds.value, ds.path);
+          ? toFloat64(ds.slice([[sliceRange[0], sliceRange[1]], [], []]), ds.path, ResultsError)
+          : toFloat64(ds.value, ds.path, ResultsError);
       let quats: Float64Array | null = null;
       if (g.localAxes && grp.keys().includes("_local_axes_quaternion")) {
         const qDs = this.dataset(grp, "_local_axes_quaternion");
         if (qDs.metadata.type === H5T_FLOAT && qDs.shape?.length === 2 && qDs.shape[0] === g.nElements && qDs.shape[1] === 4) {
-          quats = toFloat64(qDs.value, qDs.path);
+          quats = toFloat64(qDs.value, qDs.path, ResultsError);
           anyLocalAxes = true;
         }
       }
@@ -707,7 +743,7 @@ export class ResultsFile {
     }
     const timeDs = this.dataset(g, "time");
     if (timeDs.shape?.length !== 1) throw new ResultsError("layout", `${timeDs.path} is not 1-D`);
-    const time = toFloat64(timeDs.value, timeDs.path);
+    const time = toFloat64(timeDs.value, timeDs.path, ResultsError);
     const T = time.length;
     for (const k of g.keys()) {
       if (k !== "time" && k !== "partitions") throw new ResultsError("layout", `${g.path}/${k}: not a stage child this reader knows`);
@@ -814,8 +850,14 @@ export class ResultsFile {
     let naturalCoords: number[][] | null = null;
     if (nc.metadata.type === H5T_FLOAT) {
       const D = nc.shape![1]!;
-      const flat = toFloat64(nc.value, nc.path);
+      const flat = toFloat64(nc.value, nc.path, ResultsError);
       naturalCoords = Array.from({ length: G }, (_, r) => Array.from(flat.subarray(r * D, (r + 1) * D)));
+    } else if (G > 0) {
+      // VF2 (#2950): the values still read; the positions are never guessed from another dtype, and the open says so, by group.
+      warnings.push(
+        `${this.path}: Gauss group ${g.path}: ${nc.path} is not floating point (HDF5 class ${nc.metadata.type}, ${nc.metadata.size} bytes), ` +
+          `so its ${G} Gauss points are read per element but not placed, drawn as Gauss points, or extrapolated to nodes`,
+      );
     }
     // #2274: a triangle or tet group written before #2238 holds node-0-first rows; they read in gmsh
     // coordinates (legacySimplex.ts), or, matching neither table, offer none and warn once per class.
@@ -839,7 +881,7 @@ export class ResultsFile {
     if (E < 0) throw new ResultsError("layout", `${eidx.path} is not 1-D`);
     if (S < 0) throw new ResultsError("layout", `${snc.path} is not 1-D`);
     expectFloat(snc);
-    const stationNaturalCoord = toFloat64(snc.value, snc.path);
+    const stationNaturalCoord = toFloat64(snc.value, snc.path, ResultsError);
     const components: string[] = [];
     const refused: { component: string; reason: string }[] = [];
     let localAxes = false;
@@ -1063,12 +1105,6 @@ export function sortStageIds(ids: string[]): string[] {
   });
 }
 
-function checkStep(s: StageInfo, step: number): void {
-  if (!Number.isInteger(step) || step < 0 || step >= s.nSteps) {
-    throw new ResultsError("argument", `step ${step} is outside stage ${s.id} (0..${s.nSteps - 1})`);
-  }
-}
-
 function expectShape(ds: RDataset, want: number[]): void {
   const got = ds.shape ?? [];
   if (got.length !== want.length || got.some((v, i) => v !== want[i])) {
@@ -1081,13 +1117,6 @@ function expectFloat(ds: RDataset): void {
   if (ds.metadata.type !== H5T_FLOAT) {
     throw new ResultsError("dtype", `${ds.path} is not a floating-point dataset (HDF5 class ${ds.metadata.type}, ${ds.metadata.size} bytes)`);
   }
-}
-
-/** float64 passes through; float32 is cast; anything else is refused. */
-function toFloat64(v: unknown, where: string): Float64Array {
-  if (v instanceof Float64Array) return v;
-  if (v instanceof Float32Array) return Float64Array.from(v);
-  throw new ResultsError("dtype", `${where}: read returned ${Object.prototype.toString.call(v)}, not float32 or float64`);
 }
 
 function intsAsNumbers(ds: RDataset): Float64Array {
@@ -1112,54 +1141,5 @@ function intAttr(g: RGroup, key: string): number {
   throw new ResultsError("layout", `${g.path} has no integer @${key}`);
 }
 
-const CANONICAL_COMPONENT_ALIASES: Readonly<Record<string, LineStationComponent>> = {
-  N: "N",
-  axial_force: "N",
-  Vy: "Vy",
-  shear_y: "Vy",
-  Vz: "Vz",
-  shear_z: "Vz",
-  T: "T",
-  torsion: "T",
-  My: "My",
-  bending_moment_y: "My",
-  Mz: "Mz",
-  bending_moment_z: "Mz",
-  eps: "eps",
-  axial_strain: "eps",
-  gammaY: "gammaY",
-  shear_strain_y: "gammaY",
-  gammaZ: "gammaZ",
-  shear_strain_z: "gammaZ",
-  theta: "theta",
-  torsional_strain: "theta",
-  kappaY: "kappaY",
-  curvature_y: "kappaY",
-  kappaZ: "kappaZ",
-  curvature_z: "kappaZ",
-};
-
-/** Normalize a short (`"Mz"`) or canonical (`"bending_moment_z"`) line-station component name. */
-export function normalizeLineStationComponent(raw: string): LineStationComponent | null {
-  return CANONICAL_COMPONENT_ALIASES[raw.trim()] ?? null;
-}
-
-/**
- * Convert a scalar-first unit quaternion `(w, x, y, z)` (global -> local,
- * schema §5, where rows `(0, 1, 2)` of the 3x3 matrix are `(x_local, y_local, z_local)`)
- * into row 2 (`z_local` in global coords), matching Python `LocalAxes.matrices`
- * (`src/apeGmsh/results/_slabs.py`) and `axes_from_quaternion` (`_beam_geometry.py`).
- */
-export function quaternionToZRec(w: number, x: number, y: number, z: number): [number, number, number] {
-  const norm = Math.hypot(w, x, y, z);
-  if (!Number.isFinite(norm) || norm < 1e-15) return [Number.NaN, Number.NaN, Number.NaN];
-  const wn = w / norm;
-  const xn = x / norm;
-  const yn = y / norm;
-  const zn = z / norm;
-  return [
-    2 * (xn * zn - yn * wn),
-    2 * (yn * zn + xn * wn),
-    1 - 2 * (xn * xn + yn * yn),
-  ];
-}
+// The line-station helpers are src/schema/lineStation.ts (VR3-e, #3190); this path keeps their names.
+export { normalizeLineStationComponent, quaternionToZRec };

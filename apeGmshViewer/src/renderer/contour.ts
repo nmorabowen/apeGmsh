@@ -3,17 +3,24 @@
 // colours come from state/contour.ts (pure, tested in Node); this module
 // picks the step data the effects fetched, checks it is the step the state
 // shows, and converts the sRGB ramp to the linear colours three.js expects
-// for a vertex colour attribute (it writes sRGB on output). The GPU then
-// interpolates the colours inside each primitive.
+// for a vertex colour attribute (it writes sRGB on output). VF-a (#2939): the
+// surfaces take each vertex's ramp coordinate instead (`triU`, `lineU`) and
+// sample the colormap texture per fragment (renderer/colormapTexture.ts), so
+// a coarse element shows only ramp colours; the beams' lines still
+// interpolate their vertex colours (`line`).
 
 import type { CombinationTable } from "../combination/evaluate.ts";
 import type { BlobStore } from "../state/blobs.ts";
 import { cellVertexValues, columnOf, differenceColumn, elementCellValues, gaussCellValues, isNodeTopology, joinElements, meshFemIds, NO_DATA_RGB, primitiveColours, vertexValues, type CombinedColumn } from "../state/contour.ts";
+import type { RampId } from "../state/types/contour.ts";
+import { noDataRamp, primitiveRamp, toLinear } from "./colormapTexture.ts";
 import { applyPlan, cornerVertexValues, planFor, vertexCorners, type NodeTopology } from "../state/extrapolation.ts";
-import { combinationRequestOf, combinationTableOf, differencePlanOf, type ContourView } from "../state/selectors.ts";
+import type { UserColumnRead } from "../reader/userFile.ts";
+import { combinationRequestOf, combinationTableOf, compareUserRequestOf, differencePlanOf, userResultRequestOf, type ContourView } from "../state/selectors.ts";
 import type { Store } from "../state/store.ts";
+import type { HingeStepData } from "../state/hinges.ts";
 import type { SpringStepData } from "../state/springs.ts";
-import type { CombinationRead, CompareIn, DifferenceRead, MeshInfo, State } from "../state/types.ts";
+import type { CombinationRead, CompareIn, CompareModelAnswer, CompareSlotIn, CompareUserAnswer, DifferenceRead, Event, MeshInfo, State, UserResultRead } from "../state/types.ts";
 
 /** One step's nodal values, as the effects hold them (effects.ts `StepData`). */
 export interface StepValues {
@@ -25,12 +32,15 @@ export interface StepValues {
   gauss?: Record<string, Float64Array>;
   /** the Principal card's tensor components, by component then group */
   tensor?: Record<string, Record<string, Float64Array>>;
+  /** the Cracks card's layered-shell values, by group: (E, G, layers, components) and the responding layers read */
+  layers?: Record<string, { values: Float64Array; layers: number[] }>;
   /** The zero-length springs' force, fetched while the Springs card is on; null when its read failed */
   springs?: SpringStepData | null;
+  /** The beams' `hingeSummary`, fetched while the Hinges card is on; null when its read failed */
+  hinges?: HingeStepData | null;
 }
 
-/** sRGB (0..1) to linear, per channel (the sRGB transfer function). */
-export const toLinear = (c: number): number => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+export { toLinear };
 
 function linearise(rgb: Float32Array): Float32Array {
   for (let i = 0; i < rgb.length; i++) rgb[i] = toLinear(rgb[i]!);
@@ -45,6 +55,65 @@ export function noDataColours(map: Int32Array, perPrim: number): Float32Array {
   return out;
 }
 
+/**
+ * What a contour draws on the primitives on screen (VF-a, #2939). The faces
+ * and the frame-extrusion fill sample the colormap per fragment from the ramp
+ * coordinates (`triU`, `lineU`: renderer/colormapTexture.ts); the beams'
+ * lines interpolate their vertex colours (`line`).
+ */
+export interface ContourShades {
+  /** linear RGB per drawn line vertex (the beams) */
+  line: Float32Array;
+  /** the ramp coordinate per drawn line vertex (the frame-extrusion fill) */
+  lineU: Float32Array;
+  /** the ramp coordinate per drawn triangle vertex (the faces) */
+  triU: Float32Array;
+  /** linear RGB per drawn triangle vertex: the ramp at each vertex, made on first read (the faces draw `triU`) */
+  readonly tri: Float32Array;
+  /** the colormap the coordinates index */
+  cmap: RampId;
+  key: string;
+}
+
+/** The shades of per-vertex values (original primitive order) through a range and a colormap: one no-data rule for both. */
+function shades(
+  lineValues: Float64Array,
+  triValues: Float64Array,
+  lineMap: Int32Array,
+  triMap: Int32Array,
+  clim: { min: number | null; max: number | null },
+  cmap: RampId,
+  key: string,
+): ContourShades {
+  let tri: Float32Array | null = null;
+  return {
+    line: linearise(primitiveColours(lineValues, lineMap, 2, clim, cmap).rgb),
+    lineU: primitiveRamp(lineValues, lineMap, 2, clim).u,
+    triU: primitiveRamp(triValues, triMap, 3, clim).u,
+    get tri() {
+      return (tri ??= linearise(primitiveColours(triValues, triMap, 3, clim, cmap).rgb));
+    },
+    cmap,
+    key,
+  };
+}
+
+/** Every drawn primitive no data (the coordinates index the no-data texel, which every colormap's texture has). */
+export function noDataShades(lineMap: Int32Array, triMap: Int32Array, key: string): ContourShades {
+  let tri: Float32Array | null = null;
+  return {
+    line: noDataColours(lineMap, 2),
+    lineU: noDataRamp(lineMap.length * 2),
+    triU: noDataRamp(triMap.length * 3),
+    get tri() {
+      return (tri ??= noDataColours(triMap, 3));
+    },
+    cmap: "jet",
+    key,
+  };
+}
+
+// Module scope is per window: app.ts builds one Viewport per renderer process (VR5-e2: one build per key change, test/contour/memoSlots.test.ts).
 let columnMemo: { ids: Float64Array; column: Map<number, number> } | null = null;
 
 /**
@@ -67,7 +136,7 @@ export function contourColours(
   step: StepValues | null,
   lineMap: Int32Array,
   triMap: Int32Array,
-): { line: Float32Array; tri: Float32Array; key: string } | null {
+): ContourShades | null {
   const at = s.phase.at;
   if (at?.kind !== "results" || !step || step.stage !== at.stage || step.step !== at.step || !view.stepMeasured) return null;
   const rows = view.component.datasets.map((d) => step.nodal[d]);
@@ -81,9 +150,9 @@ export function contourColours(
   const lineNodes = blobs.get(vn.line) as Float64Array;
   const triNodes = blobs.get(vn.tri) as Float64Array;
   const clim = { min: view.clim.min, max: view.clim.max };
-  const line = primitiveColours(vertexValues(lineNodes, columnMemo.column, rows, view.component.magnitude), lineMap, 2, clim, view.cmap).rgb;
-  const tri = primitiveColours(vertexValues(triNodes, columnMemo.column, rows, view.component.magnitude), triMap, 3, clim, view.cmap).rgb;
-  return { line: linearise(line), tri: linearise(tri), key: contourKey(view) };
+  const lineValues = vertexValues(lineNodes, columnMemo.column, rows, view.component.magnitude);
+  const triValues = vertexValues(triNodes, columnMemo.column, rows, view.component.magnitude);
+  return shades(lineValues, triValues, lineMap, triMap, clim, view.cmap, contourKey(view));
 }
 
 // -- V4c2a: element (Gauss) contours, flat per cell -------------------------------
@@ -103,6 +172,8 @@ export function contourShownKey(v: ContourView): string | null {
       return combinationContourKey(v);
     case "difference":
       return differenceContourKey(v);
+    case "user":
+      return userResultContourKey(v);
     case "unavailable":
     case "refused":
     case "not-yet":
@@ -142,46 +213,73 @@ export function combinationColours(
   held: CombinationColumnOf | null,
   lineMap: Int32Array,
   triMap: Int32Array,
-): { line: Float32Array; tri: Float32Array; key: string } | null {
+): ContourShades | null {
   if (!held || held.key !== view.key) return null;
   const column = columnOf(held.column.ids);
   const vn = mesh.vertexNodes;
   const clim = { min: view.clim.min, max: view.clim.max };
   const rows = [held.column.values];
-  const line = primitiveColours(vertexValues(blobs.get(vn.line) as Float64Array, column, rows, false), lineMap, 2, clim, view.cmap).rgb;
-  const tri = primitiveColours(vertexValues(blobs.get(vn.tri) as Float64Array, column, rows, false), triMap, 3, clim, view.cmap).rgb;
-  return { line: linearise(line), tri: linearise(tri), key: combinationContourKey(view) };
+  const lineValues = vertexValues(blobs.get(vn.line) as Float64Array, column, rows, false);
+  const triValues = vertexValues(blobs.get(vn.tri) as Float64Array, column, rows, false);
+  return shades(lineValues, triValues, lineMap, triMap, clim, view.cmap, combinationContourKey(view));
 }
 
-/** What the feed asks for one read: `userCombinationColumn`'s request (effects.ts), without the bridge. */
-export interface CombinationFetch {
-  (req: { path: string; table: CombinationTable; name: string; quantity: { label: string; component: string }; staleness: { stale: boolean; reason: string } }): Promise<
-    { ok: true; column: CombinedColumn } | { ok: false; refusal: { reason: string; detail: string } }
-  >;
+// -- VR3-d (R4): one column feed for the combination, the user results and the difference --
+
+/** The read a feed reports while its fetch is on its way; every column read has it. */
+type Loading = { key: string; status: "loading" };
+
+/**
+ * What one column feed is: the request the state asks it for, whether the store
+ * holds that read, the read an answer is, and where the column is kept. The
+ * rule of the feed is ColumnFeed's, once.
+ */
+export interface ColumnSpec<W extends { key: string }, A, R extends { key: string }, H> {
+  /** the request the state asks for; null when it asks for none (a read still on its way then answers nothing) */
+  want(s: State): W | null;
+  /** the key of a request the state asks for while `want` cannot make it yet (the difference before the window's step is read), else null */
+  waiting(s: State): string | null;
+  /** whether the store holds the read of `key` */
+  holds(s: State, key: string): boolean;
+  /** a refusal of the request before any fetch (no loading is reported), or null */
+  refuse(want: W): R | null;
+  /** the answer as the read to report and the column to keep (null: none); a throw is the failed read */
+  answer(want: W, answer: A, read: number): { read: R; column: H | null };
+  /** what a fetch that throws, at once or later, or an answer that raises, reports */
+  failed(key: string, error: string): R;
+  /** the store event of one read */
+  event(read: R | Loading): Event;
+  /** where the column of the latest answer is kept (the viewport, the caps and the manifest read it) */
+  holder: { current: H | null };
 }
 
 /**
- * VU7b-2: the feed of the User Combination shown. It reads the combination's
- * column for the quantity picked whenever the state asks for one it does not
- * hold (selectors `combinationRequestOf`), holds the values (`held`, read by
- * the viewport and the manifest, as a results step's values stay in the
- * effects), and reports each read to the store (`combinationRead`): loading,
- * then the value's range and sign, the evaluator's refusal, or what it raised.
- * An answer for a request no longer wanted is dropped. Each check runs in a
- * microtask, so a dispatch never happens inside another's listeners.
+ * VR3-d (R4): one column feed. It fetches whenever the state asks for a read
+ * it does not hold, reports each read (loading, then the answer, or what the
+ * fetch raised: a throw at once and a rejection are the same failed read) and
+ * keeps the column of the latest answer. An answer for a request no longer
+ * wanted is dropped: another request, or none, was asked since. Each check
+ * runs in a microtask, so a dispatch never happens inside another's
+ * listeners. The fetch is the effects' (effects.ts); this module calls no
+ * bridge.
  */
-export class CombinationFeed {
-  /** the column of the latest read that answered, under its key */
-  held: CombinationColumnOf | null = null;
+export class ColumnFeed<W extends { key: string }, A, R extends { key: string }, H> {
   private seq = 0;
   private asked: string | null = null;
   private queued = false;
   private readonly store: Store;
-  private readonly fetch: CombinationFetch;
+  private readonly spec: ColumnSpec<W, A, R, H>;
+  private readonly fetch: (want: W, read: number) => Promise<A>;
 
-  constructor(store: Store, fetch: CombinationFetch) {
+  constructor(store: Store, spec: ColumnSpec<W, A, R, H>, fetch: (want: W, read: number) => Promise<A>) {
     this.store = store;
+    this.spec = spec;
     this.fetch = fetch;
+  }
+
+  /** the column of the latest read that answered, under its key */
+  get held(): H | null {
+    return this.spec.holder.current;
   }
 
   /** Follow the store; returns the unsubscribe. */
@@ -200,37 +298,198 @@ export class CombinationFeed {
     });
   }
 
-  /** Start the read the state asks for, if it is not running or answered; exposed for the tests. */
+  /** Start the read the state asks for, if it is not running or answered; exposed for the tests, which await it. */
   check(): Promise<void> | null {
     const s = this.store.get();
-    const want = combinationRequestOf(s);
+    const want = this.spec.want(s);
     if (want === null) {
-      // Nothing is asked for: a read still on its way answers nothing.
+      // A request the state asks for but cannot make yet keeps the read of its key, on its way or held;
+      // anything else (another key, or nothing asked) drops it: a read still on its way answers nothing.
+      if (this.asked !== null && this.spec.waiting(s) === this.asked) return null;
       if (this.asked !== null) this.seq++;
       this.asked = null;
       return null;
     }
-    if (this.asked === want.key && s.combination?.key === want.key) return null;
-    const table = combinationTableOf(s);
-    if (table === null) throw new Error(`combination feed: ${want.name} is asked for, and the state holds no combination table`);
+    if (this.asked === want.key && this.spec.holds(s, want.key)) return null;
     const mine = ++this.seq;
     this.asked = want.key;
-    this.store.dispatch({ type: "combinationRead", read: { key: want.key, status: "loading" } });
-    const answered = (read: CombinationRead, column: CombinedColumn | null) => {
+    const report = (read: R | Loading, column: H | null = null) => {
       if (mine !== this.seq) return;
-      if (column) this.held = { key: want.key, column };
-      this.store.dispatch({ type: "combinationRead", read });
+      if (column !== null) this.spec.holder.current = column;
+      this.store.dispatch(this.spec.event(read));
     };
-    return this.fetch({ path: want.path, table, name: want.name, quantity: want.quantity, staleness: want.staleness }).then(
-      (r) => {
-        if (!r.ok) return answered({ key: want.key, status: "refused", reason: r.refusal.reason, detail: r.refusal.detail }, null);
-        const c = r.column;
-        answered({ key: want.key, status: "ready", label: c.label, range: c.range, nodes: c.ids.length, signed: c.signed }, c);
-      },
-      // What the evaluator raised (a case that repeats a node id raises in Python too) is stated, never a blank view.
-      (err: unknown) => answered({ key: want.key, status: "failed", error: err instanceof Error ? err.message : String(err) }, null),
-    );
+    const refused = this.spec.refuse(want);
+    if (refused !== null) {
+      report(refused);
+      return null;
+    }
+    report({ key: want.key, status: "loading" });
+    // Through a promise, so a fetch that throws at once (a bridge with no door) is the failed read too, never an escape.
+    return Promise.resolve()
+      .then(() => this.fetch(want, mine))
+      .then((a) => {
+        const r = this.spec.answer(want, a, mine);
+        report(r.read, r.column);
+      })
+      // What the fetch or the answer raised (a case that repeats a node id raises in Python too), or a read the
+      // store refused to take (a refusal reason it does not know), is stated, never a blank view or a stuck `loading`.
+      .catch((err: unknown) => report(this.spec.failed(want.key, err instanceof Error ? err.message : String(err))));
   }
+}
+
+/** A ColumnFeed of one kind: `new Feed(store, fetch)`, a spec of its own per feed, the fetch called with the request alone. */
+function columnFeedOf<W extends { key: string }, A, R extends { key: string }, H, F>(spec: () => ColumnSpec<W, A, R, H>, call: (fetch: F) => (want: W) => Promise<A>) {
+  return class extends ColumnFeed<W, A, R, H> {
+    constructor(store: Store, fetch: F) {
+      super(store, spec(), call(fetch));
+    }
+  };
+}
+
+/** What the feed asks for one read: `userCombinationColumn`'s request (effects.ts), without the bridge. */
+export interface CombinationFetch {
+  (req: { path: string; table: CombinationTable; name: string; quantity: { label: string; component: string }; staleness: { stale: boolean; reason: string } }): Promise<
+    { ok: true; column: CombinedColumn } | { ok: false; refusal: { reason: string; detail: string } }
+  >;
+}
+
+type CombinationWant = NonNullable<ReturnType<typeof combinationRequestOf>> & { table: CombinationTable };
+
+/**
+ * VU7b-2: the feed of the User Combination shown (a ColumnFeed). It reads the
+ * combination's column for the quantity picked whenever the state asks for one
+ * it does not hold (selectors `combinationRequestOf`), holds the values
+ * (`held`, read by the viewport and the manifest, as a results step's values
+ * stay in the effects), and reports each read (`combinationRead`): loading,
+ * then the value's range and sign, the evaluator's refusal, or what it raised.
+ */
+export const CombinationFeed = columnFeedOf(
+  (): ColumnSpec<CombinationWant, Awaited<ReturnType<CombinationFetch>>, CombinationRead, CombinationColumnOf> => ({
+    want(s) {
+      const want = combinationRequestOf(s);
+      if (want === null) return null;
+      const table = combinationTableOf(s);
+      if (table === null) throw new Error(`combination feed: ${want.name} is asked for, and the state holds no combination table`);
+      return { ...want, table };
+    },
+    waiting: () => null,
+    holds: (s, key) => s.combination?.key === key,
+    refuse: () => null,
+    answer({ key }, r) {
+      if (!r.ok) return { read: { key, status: "refused", reason: r.refusal.reason, detail: r.refusal.detail }, column: null };
+      const c = r.column;
+      return { read: { key, status: "ready", label: c.label, range: c.range, nodes: c.ids.length, signed: c.signed }, column: { key, column: c } };
+    },
+    failed: (key, error) => ({ key, status: "failed", error }),
+    event: (read) => ({ type: "combinationRead", read }),
+    // One holder per feed: `held` is the feed's own.
+    holder: { current: null },
+  }),
+  (fetch: CombinationFetch) => (w) => fetch({ path: w.path, table: w.table, name: w.name, quantity: w.quantity, staleness: w.staleness }),
+);
+export type CombinationFeed = InstanceType<typeof CombinationFeed>;
+
+// -- VU16: a state-free user result's nodal value (ADR 0130 D7) --------------------
+
+/** What a set of user-result colours shows: the read (the file, the entry, the component, the feed's read), the range and the colormap. */
+export const userResultContourKey = (view: Extract<ContourView, { state: "user" }>): string => `user ${view.key}|read ${view.read}|${view.clim.min}|${view.clim.max}|${view.cmap}`;
+
+/** The user-result column on hand, under the key of its request and the feed's read (selectors `userResultRequestOf`). */
+export interface UserResultColumnOf {
+  key: string;
+  read: number;
+  /** FEM node ids, in the file's row order */
+  ids: Float64Array;
+  /** one value per id; NaN is no value (drawn as no data) */
+  values: Float64Array;
+}
+
+/**
+ * The column the user-result feed read last (`UserResultFeed`), read by the
+ * viewport, the caps and the manifest, as a step's values stay in the effects:
+ * one window, one feed, so one holder (as `differenceHeld`).
+ */
+export const userResultHeld: { current: UserResultColumnOf | null } = { current: null };
+
+/** Whether the column on hand is the one the view names. */
+export const userResultOnHand = (view: Extract<ContourView, { state: "user" }>): UserResultColumnOf | null => {
+  const held = userResultHeld.current;
+  return held && held.key === view.key && held.read === view.read ? held : null;
+};
+
+/**
+ * The linear vertex colours of the drawn lines and triangles for the user
+ * result on screen: each vertex takes its node's value by node id
+ * (state/contour.ts `vertexValues`), and a node the file gives no finite value
+ * (absent from its `ID`, or NaN) is no data. Null while the column on hand is
+ * not the read the view names (the viewport keeps what it shows).
+ */
+export function userResultColours(
+  view: Extract<ContourView, { state: "user" }>,
+  mesh: MeshInfo,
+  blobs: BlobStore,
+  lineMap: Int32Array,
+  triMap: Int32Array,
+): ContourShades | null {
+  const held = userResultOnHand(view);
+  if (!held) return null;
+  const column = columnOf(held.ids);
+  const vn = mesh.vertexNodes;
+  const clim = { min: view.clim.min, max: view.clim.max };
+  const rows = [held.values];
+  const lineValues = vertexValues(blobs.get(vn.line) as Float64Array, column, rows, false);
+  const triValues = vertexValues(blobs.get(vn.tri) as Float64Array, column, rows, false);
+  return shades(lineValues, triValues, lineMap, triMap, clim, view.cmap, userResultContourKey(view));
+}
+
+/** What the feed asks main for one read (`user:readResult`, effects.ts `userResultColumn`). */
+export interface UserResultFetch {
+  (req: { path: string; name: string; component: string }): Promise<UserColumnRead>;
+}
+
+/**
+ * VU16: the feed of the user result picked (a ColumnFeed). It reads the column
+ * whenever the state asks for one it does not hold (selectors
+ * `userResultRequestOf`), keeps the values in `userResultHeld`, and reports
+ * each read (`userResultRead`): loading, then the column's range, main's
+ * refusal (a stale entry is refused there with A6's reason), or what the read
+ * raised (a broken door, a malformed answer).
+ */
+export const UserResultFeed = columnFeedOf(
+  (): ColumnSpec<NonNullable<ReturnType<typeof userResultRequestOf>>, UserColumnRead, UserResultRead, UserResultColumnOf> => ({
+    want: userResultRequestOf,
+    waiting: () => null,
+    holds: (s, key) => s.userResult?.key === key,
+    refuse: () => null,
+    answer: ({ key }, r, read) => userColumnAnswer("user:readResult", key, read, r),
+    failed: (key, error) => ({ key, status: "failed", error }),
+    event: (read) => ({ type: "userResultRead", read }),
+    holder: userResultHeld,
+  }),
+  (fetch: UserResultFetch) => (w) => fetch({ path: w.path, name: w.name, component: w.component }),
+);
+export type UserResultFeed = InstanceType<typeof UserResultFeed>;
+
+/**
+ * A user-result column door's answer as a read under `key` and the feed's
+ * read `mine`: its range and counts with the column, or the door's refusal.
+ * Ids and values that are not two f64 columns of one length raise, so the
+ * caller states a failed read, never a blank view.
+ */
+function userColumnAnswer(door: string, key: string, mine: number, r: UserColumnRead): { read: UserResultRead; column: UserResultColumnOf | null } {
+  if (!r.ok) return { read: { key, status: "refused", reason: r.reason, detail: r.detail }, column: null };
+  const { ids, values } = r.value;
+  if (!(ids instanceof Float64Array) || !(values instanceof Float64Array) || ids.length !== values.length) {
+    throw new Error(`${door} answered ids and values that are not two f64 columns of one length`);
+  }
+  let min = Infinity, max = -Infinity, finite = 0;
+  for (const v of values) {
+    if (!Number.isFinite(v)) continue;
+    finite++;
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  return { read: { key, status: "ready", read: mine, range: finite ? { min, max } : null, nodes: ids.length, finite }, column: { key, read: mine, ids, values } };
 }
 
 // -- VU10: the difference of two variants (ADR 0132 D9.5) ---------------------------
@@ -264,15 +523,15 @@ export function differenceColours(
   blobs: BlobStore,
   lineMap: Int32Array,
   triMap: Int32Array,
-): { line: Float32Array; tri: Float32Array; key: string } | null {
+): ContourShades | null {
   const held = differenceHeld.current;
   if (!held || held.key !== view.key) return null;
   const column = columnOf(held.ids);
   const vn = mesh.vertexNodes;
   const clim = { min: view.clim.min, max: view.clim.max };
-  const line = primitiveColours(vertexValues(blobs.get(vn.line) as Float64Array, column, [held.values], false), lineMap, 2, clim, view.cmap).rgb;
-  const tri = primitiveColours(vertexValues(blobs.get(vn.tri) as Float64Array, column, [held.values], false), triMap, 3, clim, view.cmap).rgb;
-  return { line: linearise(line), tri: linearise(tri), key: differenceContourKey(view) };
+  const lineValues = vertexValues(blobs.get(vn.line) as Float64Array, column, [held.values], false);
+  const triValues = vertexValues(blobs.get(vn.tri) as Float64Array, column, [held.values], false);
+  return shades(lineValues, triValues, lineMap, triMap, clim, view.cmap, differenceContourKey(view));
 }
 
 /** Main's variant doors, as the preload exposes them (main.ts `variants:*`, `compare:*`): a row by index and label, never a path. */
@@ -281,7 +540,16 @@ export interface VariantDoor {
   variantsCompare(index: number, label: string): Promise<{ ok: true; compare: CompareIn; nodeIds: Record<string, Float64Array> } | { ok: false; reason: string }>;
   compareClose(): Promise<unknown>;
   readCompareStep(req: { stage: string; step: number; seq: number }): Promise<{ ok: true; seq: number; nodal: Record<string, Float64Array> } | { ok: false; seq: number; error: string }>;
+  /** VU19: the compare slot's model (`compare:model`); it names no file and no row */
+  compareModel(): Promise<CompareModelAnswer>;
+  /** VU19: the compare slot's `.user.h5` judged against its own model (`compare:userRead`) */
+  compareUserRead(): Promise<CompareUserAnswer>;
+  /** VU19: one component of a state-free ON_NODES user result of that file (`compare:userReadResult`) */
+  compareUserReadResult(req: { name: string; component: string }): Promise<{ slot: CompareSlotIn | null; read: UserColumnRead }>;
 }
+
+/** The VU19 doors a variant door must have: this build's preload has them, so a missing one is a broken build, never "no user file". */
+const COMPARE_DOORS = ["compareModel", "compareUserRead", "compareUserReadResult"] as const;
 
 /**
  * VU10: the variants panel's side effects. A switch the state asks for goes
@@ -305,14 +573,23 @@ export class VariantRunner {
   private compareAsked: string | null = null;
   /** the compare row main holds for this page, and its stages' node ids */
   private slot: { index: number; label: string; nodeIds: Record<string, Float64Array> } | null = null;
-  private seq = 0;
-  private asked: string | null = null;
+  /** VU19: the open compare slot whose model and user file this runner asked main for */
+  private slotRead: string | null = null;
+  /** VU10: the difference shown, a ColumnFeed (VR3-d) */
+  private readonly difference: ColumnFeed<DifferenceWant, Awaited<ReturnType<VariantDoor["readCompareStep"]>>, DifferenceRead, DifferenceColumnOf>;
+  /** VU19: the compare user result shown, a ColumnFeed (VR3-d) */
+  private readonly shown: ColumnFeed<CompareUserWant, Awaited<ReturnType<VariantDoor["compareUserReadResult"]>>, UserResultRead, UserResultColumnOf>;
 
   constructor(store: Store, blobs: BlobStore, door: VariantDoor, windowStep: () => StepValues | null) {
+    // Fail closed: a door without the compare doors is a broken build, never a compare set with no user file.
+    const missing = COMPARE_DOORS.filter((k) => typeof (door as unknown as Record<string, unknown>)[k] !== "function");
+    if (missing.length) throw new Error(`VariantRunner: the variant door has no ${missing.join(", ")} (VU19's compare doors)`);
     this.store = store;
     this.blobs = blobs;
     this.door = door;
     this.windowStep = windowStep;
+    this.difference = new ColumnFeed(store, this.differenceSpec(), (w, read) => door.readCompareStep({ stage: w.stageId, step: w.step, seq: read }));
+    this.shown = new ColumnFeed(store, COMPARE_USER, (w) => door.compareUserReadResult({ name: w.name, component: w.component }));
   }
 
   /** Follow the store; returns the unsubscribe. */
@@ -366,59 +643,147 @@ export class VariantRunner {
       differenceHeld.current = null;
       running.push(this.door.compareClose().then(() => undefined));
     }
-    const d = this.difference(s);
+    running.push(...this.compareReads(s));
+    const d = this.difference.check();
     if (d) running.push(d);
+    const u = this.shown.check();
+    if (u) running.push(u);
     return running;
   }
 
-  private difference(s: ReturnType<Store["get"]>): Promise<void> | null {
-    const plan = differencePlanOf(s);
-    if (plan === null || !plan.ok) {
-      if (this.asked !== null) this.seq++;
-      this.asked = null;
-      return null;
+  /**
+   * VU19: once a compare set is open, its model and its `.user.h5` through the
+   * compare doors, once per slot. An answer for a slot this runner no longer
+   * reads is dropped here; main naming no slot (it closed it) is stated as a
+   * refusal of the slot asked, and the reducer drops an answer for any slot but
+   * the open one.
+   */
+  private compareReads(s: State): Promise<void>[] {
+    const c = s.variants.compare;
+    const key = c?.status === "open" ? `${c.index}|${c.label}` : null;
+    if (key === null || c?.status !== "open") {
+      this.slotRead = null;
+      return [];
     }
-    if (this.asked === plan.key && s.variants.read?.key === plan.key) return null;
-    const at = s.phase.at;
-    const step = this.windowStep();
-    // The window's own step first: it is the one the effects read for the phase shown.
-    if (at?.kind !== "results" || !step || step.stage !== at.stage || step.step !== at.step || !(step.nodal[plan.dataset] instanceof Float64Array)) return null;
-    const slot = this.slot;
-    if (!slot || slot.index !== plan.row.index || slot.label !== plan.row.label) return null;
-    const cmpIds = slot.nodeIds[plan.stageId];
-    const mine = ++this.seq;
-    this.asked = plan.key;
-    const key = plan.key;
-    const answered = (read: DifferenceRead, column: DifferenceColumnOf | null) => {
-      if (mine !== this.seq) return;
-      if (column) differenceHeld.current = column;
-      this.store.dispatch({ type: "differenceRead", read });
-    };
-    if (!(cmpIds instanceof Float64Array)) {
-      answered({ key, status: "refused", reason: `main sent no node ids of stage ${plan.stageId} of the compare set` }, null);
-      return null;
-    }
-    this.store.dispatch({ type: "differenceRead", read: { key, status: "loading" } });
-    const winIds = this.blobs.get(plan.nodeIds);
-    if (!(winIds instanceof Float64Array)) throw new TypeError(`difference: ${plan.nodeIds.id} is not f64`);
-    const winValues = step.nodal[plan.dataset]!;
-    return this.door.readCompareStep({ stage: plan.stageId, step: plan.step, seq: mine }).then(
-      (r) => {
-        if (!r.ok) return answered({ key, status: "refused", reason: `the compare variant's step could not be read: ${r.error}` }, null);
-        const values = r.nodal[plan.dataset];
-        if (!(values instanceof Float64Array)) return answered({ key, status: "refused", reason: `the compare variant's step holds no ${plan.dataset}` }, null);
-        try {
-          const col = differenceColumn(winIds, winValues, cmpIds, values);
-          answered({ key, status: "ready", range: col.range, nodes: col.ids.length, missing: col.missing }, { key, ids: col.ids, values: col.values });
-        } catch (err) {
-          answered({ key, status: "refused", reason: err instanceof Error ? err.message : String(err) }, null);
-        }
+    if (this.slotRead === key) return [];
+    this.slotRead = key;
+    const asked: CompareSlotIn = { index: c.index, label: c.label };
+    const live = () => this.slotRead === key;
+    const why = (err: unknown) => (err instanceof Error ? err.message : String(err));
+    const model = Promise.resolve()
+      .then(() => this.door.compareModel())
+      .then(
+        (a) => {
+          if (live()) this.store.dispatch({ type: "compareModelRead", answer: a.slot === null ? { ok: false, slot: asked, reason: a.ok ? "compare:model named no slot" : a.reason } : a });
+        },
+        (err: unknown) => {
+          if (live()) this.store.dispatch({ type: "compareModelRead", answer: { ok: false, slot: asked, reason: `compare:model failed: ${why(err)}` } });
+        },
+      );
+    const user = Promise.resolve()
+      .then(() => this.door.compareUserRead())
+      .then(
+        (a) => {
+          if (live()) this.store.dispatch({ type: "compareUserRead", answer: a.slot === null ? { ...a, slot: asked, path: null } : a });
+        },
+        (err: unknown) => {
+          if (live()) this.store.dispatch({ type: "compareUserRead", answer: { slot: asked, path: null, read: { ok: false, error: `compare:userRead failed: ${why(err)}` } } });
+        },
+      );
+    return [model, user];
+  }
+
+  /**
+   * VU10: the difference the state asks for (selectors `differencePlanOf`), at
+   * the window's own step (the one the effects read for the phase shown) and
+   * the compare slot's stage: none until both are here, so an answer still on
+   * its way for another step is dropped. Main's compare step is subtracted from
+   * the window's by node id (state/contour.ts `differenceColumn`), held in
+   * `differenceHeld` and reported (`differenceRead`); what cannot be
+   * subtracted is a refusal with the reason.
+   */
+  private differenceSpec(): ColumnSpec<DifferenceWant, Awaited<ReturnType<VariantDoor["readCompareStep"]>>, DifferenceRead, DifferenceColumnOf> {
+    return {
+      want: (s) => {
+        const plan = differencePlanOf(s);
+        if (plan === null || !plan.ok) return null;
+        const at = s.phase.at;
+        const step = this.windowStep();
+        if (at?.kind !== "results" || !step || step.stage !== at.stage || step.step !== at.step || !(step.nodal[plan.dataset] instanceof Float64Array)) return null;
+        const slot = this.slot;
+        if (!slot || slot.index !== plan.row.index || slot.label !== plan.row.label) return null;
+        const winIds = this.blobs.get(plan.nodeIds);
+        if (!(winIds instanceof Float64Array)) throw new TypeError(`difference: ${plan.nodeIds.id} is not f64`);
+        return { key: plan.key, stageId: plan.stageId, step: plan.step, dataset: plan.dataset, winIds, winValues: step.nodal[plan.dataset]!, cmpIds: slot.nodeIds[plan.stageId] };
       },
-      (err: unknown) => answered({ key, status: "refused", reason: err instanceof Error ? err.message : String(err) }, null),
-    );
+      // The plan stands but the window's step is being read again (a card turned on re-fetches it): the read of its key is kept.
+      waiting: (s) => {
+        const plan = differencePlanOf(s);
+        return plan?.ok ? plan.key : null;
+      },
+      holds: (s, key) => s.variants.read?.key === key,
+      refuse: (w) => (w.cmpIds instanceof Float64Array ? null : { key: w.key, status: "refused", reason: `main sent no node ids of stage ${w.stageId} of the compare set` }),
+      answer: (w, r) => {
+        if (!r.ok) return { read: { key: w.key, status: "refused", reason: `the compare variant's step could not be read: ${r.error}` }, column: null };
+        const values = r.nodal[w.dataset];
+        if (!(values instanceof Float64Array)) return { read: { key: w.key, status: "refused", reason: `the compare variant's step holds no ${w.dataset}` }, column: null };
+        // A difference that cannot be taken raises; the feed states it as a refusal with the reason.
+        const col = differenceColumn(w.winIds, w.winValues, w.cmpIds!, values);
+        return { read: { key: w.key, status: "ready", range: col.range, nodes: col.ids.length, missing: col.missing }, column: { key: w.key, ids: col.ids, values: col.values } };
+      },
+      failed: (key, reason) => ({ key, status: "refused", reason }),
+      event: (read) => ({ type: "differenceRead", read }),
+      holder: differenceHeld,
+    };
   }
 }
 
+/** The difference asked for: its key, the compare step to read, and the window's ids and values it is subtracted from. */
+interface DifferenceWant {
+  key: string;
+  stageId: string;
+  step: number;
+  dataset: string;
+  winIds: Float64Array;
+  winValues: Float64Array;
+  /** the compare slot's node ids of the stage; absent is refused before any read */
+  cmpIds: Float64Array | undefined;
+}
+
+/** The compare user result asked for, and the slot open when it was asked: an answer main read from another slot is refused. */
+type CompareUserWant = NonNullable<ReturnType<typeof compareUserRequestOf>> & { slot: CompareSlotIn };
+
+/**
+ * VU19: the compare user result shown, read through `compare:userReadResult`
+ * whenever the state asks for one it does not hold (selectors
+ * `compareUserRequestOf`), kept in `userResultHeld` under its own key (the
+ * viewport draws it as any user result, by node id on the window's mesh,
+ * which the selector has checked is the compare set's mesh too), and reported
+ * (`compareUserResultRead`). One main read from another slot is refused.
+ */
+const COMPARE_USER: ColumnSpec<CompareUserWant, Awaited<ReturnType<VariantDoor["compareUserReadResult"]>>, UserResultRead, UserResultColumnOf> = {
+  want(s) {
+    const want = compareUserRequestOf(s);
+    if (want === null) return null;
+    const c = s.variants.compare as Extract<NonNullable<State["variants"]["compare"]>, { status: "open" }>;
+    return { ...want, slot: { index: c.index, label: c.label } };
+  },
+  waiting: () => null,
+  holds: (s, key) => s.variants.shownRead?.key === key,
+  refuse: () => null,
+  answer({ key, slot }, a, read) {
+    if (a.slot === null || a.slot.index !== slot.index || a.slot.label !== slot.label) {
+      const detail = a.slot === null ? (a.read.ok ? "main holds no compare set" : a.read.detail) : `main read the compare variant ${JSON.stringify(a.slot.label)}, not ${JSON.stringify(slot.label)}`;
+      return { read: { key, status: "refused", reason: "refused", detail }, column: null };
+    }
+    return userColumnAnswer("compare:userReadResult", key, read, a.read);
+  },
+  failed: (key, error) => ({ key, status: "failed", error }),
+  event: (read) => ({ type: "compareUserResultRead", read }),
+  holder: userResultHeld,
+};
+
+// Module scope is per window (app.ts: one Viewport per renderer process); its two callers, the surfaces and the caps, ask for the same join on each event (VR5-e2, test/contour/memoSlots.test.ts).
 let joinMemo:{ key: string; at: Map<number, { group: number; row: number }> } | null = null;
 
 /**
@@ -438,6 +803,7 @@ export function elementJoinAt(s: State, view: Extract<ContourView, { state: "ele
   }
   return joinMemo.at;
 }
+// Module scope is per window: app.ts builds one Viewport per renderer process (VR5-e2: one build per key change, test/contour/memoSlots.test.ts).
 let femMemo: { elements: readonly string[]; decls: unknown; ids: Float64Array } | null = null;
 
 /**
@@ -455,7 +821,7 @@ export function elementColours(
   step: StepValues | null,
   lineMap: Int32Array,
   triMap: Int32Array,
-): { line: Float32Array; tri: Float32Array; key: string } | null {
+): ContourShades | null {
   const at = s.phase.at;
   if (at?.kind !== "results" || !step || step.stage !== at.stage || step.step !== at.step || !view.stepMeasured) return null;
   if (step.element !== view.component.key || !step.gauss) return null;
@@ -469,13 +835,12 @@ export function elementColours(
   });
   const values = elementCellValues(femMemo.ids, join, perGroup);
   const clim = { min: view.clim.min, max: view.clim.max };
-  const line = primitiveColours(cellVertexValues(values, blobs.i32(mesh.lineElement), 2), lineMap, 2, clim, view.cmap).rgb;
-  const tri = primitiveColours(cellVertexValues(values, blobs.i32(mesh.triElement), 3), triMap, 3, clim, view.cmap).rgb;
-  return { line: linearise(line), tri: linearise(tri), key: elementContourKey(view) };
+  return shades(cellVertexValues(values, blobs.i32(mesh.lineElement), 2), cellVertexValues(values, blobs.i32(mesh.triElement), 3), lineMap, triMap, clim, view.cmap, elementContourKey(view));
 }
 
 // -- V4c2b: element fields carried to the nodes -------------------------------------
 
+// Module scope is per window: app.ts builds one Viewport per renderer process (VR5-e2: one build per key change, test/contour/memoSlots.test.ts).
 let cornerMemo: { key: string; femIds: Float64Array; line: Int32Array; tri: Int32Array } | null = null;
 
 /**
@@ -493,7 +858,7 @@ function nodeColours(
   gauss: Record<string, Float64Array>,
   lineMap: Int32Array,
   triMap: Int32Array,
-): { line: Float32Array; tri: Float32Array; key: string } {
+): ContourShades {
   const plan = planFor(view, s, blobs);
   const key = `${view.joinKey}|${view.topology}|${mesh.triElement.id}`;
   if (!cornerMemo || cornerMemo.key !== key || cornerMemo.femIds !== femMemo!.ids) {
@@ -515,7 +880,5 @@ function nodeColours(
     }),
   );
   const clim = { min: view.clim.min, max: view.clim.max };
-  const line = primitiveColours(cornerVertexValues(plan, r, cornerMemo.line), lineMap, 2, clim, view.cmap).rgb;
-  const tri = primitiveColours(cornerVertexValues(plan, r, cornerMemo.tri), triMap, 3, clim, view.cmap).rgb;
-  return { line: linearise(line), tri: linearise(tri), key: elementContourKey(view) };
+  return shades(cornerVertexValues(plan, r, cornerMemo.line), cornerVertexValues(plan, r, cornerMemo.tri), lineMap, triMap, clim, view.cmap, elementContourKey(view));
 }

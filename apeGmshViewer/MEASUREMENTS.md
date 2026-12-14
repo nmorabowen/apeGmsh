@@ -1010,3 +1010,517 @@ four-component read. The count is 2 for its 2 parts and 3 for a scratch
 3-part copy. With the per-component loop restored, the count is 4 for
 `DISPLACEMENT`'s two components on 2 parts. A timed row needs a partitioned
 run as large as V4L-c's `block.ladruno`.
+
+## MPM particles: the points layer (ADR 0134 D5, M2-S4 #2983)
+
+The row ADR 0134 D5 asks for, at 10⁵ and 10⁶ particles: the time to the first
+frame, the rate of a scrub through the outputs, and the memory. ADR 0112's
+data server is considered only if these numbers demand it.
+
+### Machine (not the P0 machine above)
+
+| Item | Value |
+|---|---|
+| OS | Windows 11 IoT Enterprise LTSC 2024 10.0.26100 |
+| CPU / RAM | Intel Core i7-13700KF, 64 GB |
+| GPU | NVIDIA GeForce RTX 3070 |
+| Window | 1280 x 800 page (`PARTICLE_WINDOW`, src/main/modes/measure.ts), hidden, 60 Hz vsync |
+| Stack | Electron 44.5.1, three.js r186, h5wasm 0.10.3, Node 24.14 |
+
+### Method
+
+- **Files.** `node scripts/mpmScale.ts <particles> 10 <out.ladruno>` grows the
+  fork's fixture `tests/fixtures/mpm/particles_v1m2.ladruno` to a 2-D block of
+  N particles, 10 outputs, every particle in every output (S = 10 N rows),
+  POSITION and `STATE_eqPlasticStrain` (NaN on one particle in four) float64,
+  chunked one output per chunk as the fork writes them. The script reads the
+  file back through reader/ladruno.ts before it keeps it. 10⁵: 32.8 MB;
+  10⁶: 328.1 MB.
+- **Run.** `npm run measure -- <file.ladruno>` (src/main/modes/measure.ts
+  `particleRun`): the page opens the file as a human's window would, with no
+  model, coloured by POSITION/y.
+- **first frame**: from the launcher starting Electron to the first particle
+  frame on screen (two animation frames after the effects pushed it). It
+  includes Electron start-up, the index read, one output's hyperslab read in
+  main, the IPC copy and the buffer fill.
+- **scrub**: `setParticleOutput` to the next output, wait until its frame is
+  read and pushed (**read**), then until it is on screen (**on screen**), for
+  6 s, cycling the 10 outputs. The rate is outputs on screen per second; it is
+  capped at 30 by the two-animation-frame wait at 60 Hz.
+- **memory**: working sets (main + renderer) and the GPU process, at the first
+  frame and after the scrub (`app.getAppMetrics`).
+
+### Rows
+
+Commit e0771b95a (the slice branch). The 10⁵ file measured twice (the first
+run cold, after the file was written), the 10⁶ file twice.
+
+| date | file | size (MB) | particles | outputs | colour | first frame (ms) | scrub (outputs/s) | median output read / on screen (ms) | memory MB main+renderer at first frame | after scrub |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-11-14 | mpm_1e5.ladruno | 32.8 | 100,000 | 10 | POSITION/1 | 1020 | 29.9 (180 in 6011 ms) | 22.4 / 33.3 | 270 (159 + 111), GPU 101 | 343 (210 + 133), GPU 103 |
+| 2026-11-14 | mpm_1e5.ladruno | 32.8 | 100,000 | 10 | POSITION/1 | 489 | 29.9 (180 in 6011 ms) | 22.6 / 33.3 | 272 (159 + 113), GPU 101 | 344 (206 + 138), GPU 103 |
+| 2026-11-14 | mpm_1e6.ladruno | 328.1 | 1,000,000 | 10 | POSITION/1 | 872 | 3.5 (22 in 6277 ms) | 275.9 / 283.5 | 545 (334 + 210), GPU 132 | 533 (305 + 228), GPU 135 |
+| 2026-11-14 | mpm_1e6.ladruno | 328.1 | 1,000,000 | 10 | POSITION/1 | 866 | 3.5 (21 in 6043 ms) | 277.2 / 283.6 | 552 (342 + 210), GPU 133 | 536 (308 + 229), GPU 133 |
+
+### Reading
+
+- **10⁵ is interactive.** The scrub runs at the 30 outputs/s ceiling of the
+  wait; an output is read and pushed in about 22 ms.
+- **10⁶ scrubs at 3.5 outputs/s, and the read is the cost.** Of the 283 ms
+  an output takes, 276 ms is before the frame is pushed and about 7 ms is
+  drawing it. Timed alone in Node (`ResultsHost.readParticleOutput` on the
+  same file), the main-process read is 197 to 217 ms for POSITION, and 405
+  to 420 ms with a second field, because each field's `readOutput` reads and
+  checks the output's `ID` slab again (the int64 ids read as BigInt, each
+  safe-checked, then looked up in the registry). The rest is the IPC copy of
+  16 MB and the buffer fill.
+- **Memory stays at one output.** 10x the particles costs about 2x the
+  renderer working set (111 to 210 MB) and the scrub does not grow it: the
+  layer reuses its buffers, and no history is held.
+- **No data server yet.** The 10⁶ cost is the id path of the reader, which
+  can read the ids once per output for all fields asked and convert them
+  without BigInt; that is a reader change, measured again before ADR 0112's
+  data server is weighed.
+
+## Profiler (`npm run profile`)
+
+`npm run measure` answers "is it interactive" with one row per model.
+`npm run profile -- <model.h5>` answers "where does the time go": it drives a
+real window through named scenarios and names the functions that cost most.
+Each run writes `result.json` (machine-readable, `version: 1`) and a ranked
+`summary.md`, by default into `out/profile/<stem>-<time>/`.
+
+### Why a separate command, not more `measure` rows
+
+`measure` runs inside the app: its scenarios are code in
+`src/renderer/app.ts` and `src/main/main.ts`, and a new scenario is a change
+to both (and to `launch.mjs`, which refuses any flag it does not know). The
+profiler runs outside the app instead. It starts the ordinary `view` mode with
+`--remote-debugging-port` and `--inspect`, and drives it over the DevTools
+protocol, as a user would: real mouse events through
+`Input.dispatchMouseEvent`, real clicks on the legend and the scrubber. So it
+measures the shipped code paths, needs no hook in the viewer, and does not
+change viewer behaviour. The two commands share the PNG reader
+(`test/spec/png.ts`) and nothing else; `measure` stays the ledger of rows
+above.
+
+### How it runs
+
+1. It starts Electron in `view` mode with no file, on a scratch
+   `--user-data-dir` that it deletes at the end, so the owner's profile and
+   localStorage are untouched. Window occlusion and background throttling
+   are switched off, so a covered window still paints.
+2. It arms a one-shot breakpoint on the first statement of `Store.dispatch`
+   in `dist/renderer.js`. At the first dispatch it installs the probe
+   (`scripts/profile/probe.ts`) with the store as `this`, removes the
+   breakpoint and disables the debugger. The probe wraps each subscriber for
+   the length of one dispatch and times it, counts events by type, and
+   records the `requestAnimationFrame` intervals and long tasks.
+3. It opens the file with a second start on the same profile (`--file=`):
+   the app's own single-instance path for "Open with". Load is timed from
+   that hand-over to the first frame painted with the mesh.
+4. Each scenario runs between `Profiler.start` and `Profiler.stop` on both
+   the renderer and the main process (200 us sampling; 1 ms for load). The
+   profiles are mapped to `src/` through `dist/*.map`. The tool's own page
+   code is named `agv-probe` and taken out of every number.
+5. Each scenario then proves that it did something. The store must show the
+   change (the step it walked to, the field it picked, the scan of that
+   field). A visual scenario must also change at least 0.05% of the
+   viewport's pixels. Otherwise the scenario is `no-effect`, and the run
+   exits 1.
+
+| scenario | what it does |
+|---|---|
+| `load` | the file handed over, to the first painted frame of the mesh |
+| `orbit` | right-drag over the canvas, 120 mouse moves; per op is per move |
+| `store-event-mesh` | 40 `hover` events on and off: the cheapest real store change, and the cost of every subscriber per event |
+| `enter-results` | a click on the results phase, to the first step shown |
+| `contour-on` | a click on **contour**, to the whole-history scan of the picked field done and painted |
+| `scrub` | clicks on step +1 on the longest stage, each to its step painted |
+| `switch-contour`, `switch-contour-element` | the legend's field picker to another nodal field, then to an element (Gauss) field, each to its own scan done |
+| `toggle-deformed` | clicks on **deformed**, on and off; if the shape is below a pixel at true scale, the scale is raised first (×10 steps) and stated |
+| `play` | **play** on the longest stage, up to 10 s, with every frame on screen recorded and judged for flicker |
+| `drag-slider` | a real mouse drag of the step slider from 10% to 90% of its track, recorded the same way; it must end near the pointer's step |
+| `orbit-contour` | the orbit again, with results, contour and deformed shape on |
+| `hover` | mouse moves over the canvas with a line diagram on; skipped, with the reason, on a stage with no line stations, where hover does nothing |
+| `store-event-results` | the store event again, with results and contour on |
+
+A scenario that cannot run on a model is `skipped` with its reason (one
+step, one nodal field, no element field, no line stations, no results).
+
+### Reading the result
+
+- **status**: `ok`; `slow`, which means it finished over its budget and the
+  time shown is the true time (never a timeout); `skipped`; `no-effect`; or
+  `failed`. A wait ends only at `--hard-cap` (default 1800 s), and it reads
+  the state once more first, so a job that finished is never reported as
+  unfinished (#2669 item 4). `failed` names what the wait last saw. A
+  contour the legend refuses ("Refused:", "Nothing to colour:", or "Not
+  drawn:" for 30 s) ends its wait at once and is `skipped`, quoting the
+  legend. It is never `ok`: the no-data grey changes pixels, so pixels alone
+  would pass it. If
+  the app exits mid-run, the scenario in flight and every later one are
+  `failed`, and `result.json` is still written, marked as cut short; a call
+  that never settles fails the run instead of exiting 0.
+- **per op**: the median of the repetitions (`--reps`, default 5, always odd
+  so a toggle ends changed).
+- **renderer busy / main busy**: sampled time that was not idle, in ms.
+  **GC %** is the renderer's garbage collection as a share of busy time.
+- **machine %**: the whole machine's busy share over the scenario (from
+  `os.cpus()`). Above 70% the summary marks the scenario noisy; treat its
+  times as upper bounds, and compare runs, never one run.
+- **subscribers**: the median ms of each subscriber per event, named
+  `file:function:line` where the function is defined. A subscriber that
+  costs tens of ms here costs that on every hover, camera move and step.
+- `--keep-profiles` also writes each scenario's `.cpuprofile`, for the
+  DevTools Performance panel.
+
+Limits: the JS profile has no GPU time (fps is the only GPU-side number); the
+page clock is quantised to 0.1 ms, so sub-0.1 ms subscribers read 0; the
+window appears on the desktop, and a real mouse over it adds events; and
+`view` mode takes a single-instance lock per profile, which the scratch
+profile keeps private to the run.
+
+### First findings (2026-11-02, commit 9f15eede)
+
+Machine: i7-13700KF (24 logical cores), RTX 3070 through ANGLE on Direct3D 11,
+canvas 1584 x 961 at 1x. Other sessions were loading the machine, so each
+model ran at least twice at different loads. The two runs bracket each
+number below: the first run at about 100% busy, the second at 30 to 70%.
+`frame_04b` (24 cells) has no scenario above 60 ms per operation; nothing
+there is worth fixing. `tims_c3b` (#2670) was not run.
+
+| # | bottleneck | where | measured | proposed fix |
+|---|---|---|---|---|
+| 1 | The model read is quadratic in a group's children. `has()` re-lists `g.keys()` on every probe, and `group()` / `dataset()` call it for each child, so `readSidePartitioned` and `readLoads` are O(n²). | `src/reader/read.ts:1189` (`has`), via `group` (`:1038`) from `readSidePartitioned` (`:433`) and `readLoads` (`:368`); main process | Building load **150 to 196 s**. Main is busy 130 to 167 s, of which `has` is 119 to 155 s inclusive (`readSidePartitioned` 68 to 82 s, `readLoads` 60 to 82 s). Slab: `readLoads` 0.4 to 0.7 s. | List each group's keys once (a `Set` per group, or open the children while iterating `keys()`). Keep the "is it listed" probe, not `get()`, because of the broken-link hazard of #424. |
+| 2 | The loads panel recomputes on every store event: `loadsSignature` calls `loadsSummaryOf` for any change, including a hover or camera move. | `src/panels/loads.ts:262` → `src/state/loads.ts:1218`; renderer, subscriber `loads.ts:render:30` | **34 ms per event** on the slab (33.8 to 34.3, all runs) and **87 to 108 ms** on the building. One 120-move orbit spends 10.7 to 25.5 s of renderer time in it on the building (p95 frame 100 to 250 ms), with GC up to 48% under load. | Memoize the summary on the state slices it reads, and return at once when they are the same references. A fix is in flight on another branch; measure it with `--scenarios=store-event-mesh,orbit`. |
+| 3 | The provenance lookups at load are quadratic: one linear search per record. | `src/reader/provenance.ts:220` (`sourceOf`: `records.path.indexOf`) via `provenanceEntries` (`src/state/load.ts:376`); `src/state/selectors.ts:939` (`sourceFor`: `s.provenance.find`) via `sourcesOf` (`:997`) | Building: `sourceOf` 6.2 to 6.4 s; `sourceFor` 3.2 to 3.9 s self (6.5 to 8.1 s inclusive). | Build a path → row map and a key → entry map once per zone. |
+| 4 | The windows frame renders for 4 to 6 s at load with no window open. | `src/panels/windows/frame.ts:92` (`render`, self time) | Building: 4.2 to 5.9 s self, in one call. | Cause not proven. It fits a forced synchronous layout at the `host.scrollTop` read just after the sources panel adds its rows. Confirm with a trace (`--keep-profiles` and DevTools) before fixing; skipping the work when there is no card is the likely fix. |
+| 5 | The deformed toggle on a large mesh. | `src/renderer/viewport.ts:205` (subscriber) → `redeform` / `writePositions` (`src/renderer/deform.ts:164`); and finding 2 | Building: **200 to 1033 ms per toggle**: loads panel 92 to 225 ms, viewport 46 to 55 ms. Slab: 65 to 83 ms. | Finding 2 first; then reuse the position buffer instead of rewriting every vertex. |
+| 6 | Hover with a line diagram recomputes the element join on every hover. | `joinLadrunoElements` (`src/state/spanLoads.ts:48`), called from `src/renderer/lineDiagram.ts:316` | Slab: **37.7 ms per hover event**: loads panel 32.7 ms, viewport subscriber 12 ms. The join is 330 to 395 ms over 33 events, about 10 to 12 ms each. | Cache the join per `(decls, results pairing)`, as `effects.ts:501` could share. |
+| 7 | Entering results and turning the contour on are slow on a large mesh. | the legend (`src/panels/legend.ts:94`) and phase (`src/panels/phase.ts:53`) renders, plus finding 2 | Building: enter results 1.3 to 3.4 s, contour on 0.84 to 2.0 s. The worst legend render is 277 to 406 ms, phase 308 to 311 ms. | After finding 2, re-profile; then render only the legend rows that changed. |
+
+One finding is about data, not speed. The slab's `.ladruno` element field is
+refused ("INFO/PROVENANCE has no @element_index_space = "fem""), so
+`switch-contour-element` is skipped there. Before the profiler waited for the
+picked field's own scan, it passed that scenario on the previous field's
+finished scan. The stricter check is why it is reported as skipped now.
+
+### Baseline, 2026-11-18 (commit 1668bcfc)
+
+Ryzen AI 7 PRO 350, 1584x961 canvas, model files on a local disk. Other work
+ran on the machine, so a range brackets the runs and the load is stated.
+Times are median ms per operation; `npm run profile -- <model.h5> --reps=5`.
+
+| model | cells / nodes | steps | load | enter results | contour on | deformed toggle | step change | steps drawn in `play` |
+|---|---|---|---|---|---|---|---|---|
+| `shear_connection_tet` | 12.5k / 4.3k | 10 | 510 to 587 | 76 to 95 | 111 to 125 | 29 to 49 | 66 | 6 to 10 of 10 |
+| `yoo_slab_N56_75` | 24.4k / 11.2k | 4 | 2304 to 2445 | 333 to 529 | 302 to 443 | 63 to 233 | 231 to 362 | 2 of 4 |
+| `tims_c3b` (653 MB `.ladruno`, machine 75 to 100% busy) | 27.0k / 54.3k | 51 | 1384 | 651 | 941 | 61 | 274 | **2 of 51** |
+| `yoo_building_SLE_T2` (machine 77 to 100% busy) | 128.9k / 76.8k | 1 per stage | 228557 | 4686 | 2063 | 721 | no stage to walk | no stage to walk |
+
+- **Playback starves on `tims_c3b`.** The timer asks for a step every 100 ms
+  and each request replaces the one before, so 49 of 51 steps were never
+  drawn (0.3 steps/s; p95 frame 133 ms).
+- **The cost of a step is in the renderer.** On `tims_c3b` the step walk is
+  4660 ms busy in the renderer and 547 ms in main over 20 steps, about 27 ms
+  of read per step. `loadsSummaryOf` (#2836) is 71% of the renderer's time
+  there and 77% during `play`.
+- **The flicker is in the panels, not the 3-D view.** `play` counts 17 of 21
+  recorded frames as flicker in the Contour card on `shear_connection_tet`
+  and none in the viewport. The kept frames show the "step N loading" line
+  entering the Deformed and Contour cards and moving every card below.
+- **The slider cannot be dragged.** The phase bar replaces the slider on each
+  step: 2 replacements per drag, and every model's drag stops at the first
+  step or two (`tims_c3b`: step 3 where the pointer asked for about 45).
+  `drag-slider` reports `no-effect` until this is fixed.
+- **#2670 did not reproduce here.** `stress/sigma_xx` scanned 51 of 51 steps
+  in 714 ms in `switch-contour-element`, against about 600 s in the issue.
+  The scenario takes the picker's default Gauss mode, so the issue's exact
+  case still has to be repeated before it is closed.
+- **The building's load is 201 s of main-process time**, mostly HDF5 name
+  reads (#2835, not re-attributed by function here).
+
+`play` and `drag-slider` record each composited frame through the DevTools
+screencast (at most 960 px wide) and call a frame a flicker when it differs
+from both neighbours while they are close to each other
+(`scripts/profile/frames.ts`). The screencast drops frames under load, so a
+count is a lower bound; the first flicker frames are kept under `flicker/`.
+
+### After #3041 and #3042 (2026-11-18)
+
+The same command with both PRs merged in. The machine load differs between the
+runs (the percentages are its busy share), so compare orders of magnitude.
+
+| model | scenario | before | after |
+|---|---|---|---|
+| `tims_c3b` | step change | 274 ms (95%) | 83 ms (93%) |
+| `tims_c3b` | enter results | 651 ms (100%) | 192 ms (97%) |
+| `tims_c3b` | contour on | 941 ms (98%) | 556 ms (97%) |
+| `tims_c3b` | steps drawn in `play` | 2 of 51 | every step asked (42), ending on step 50 |
+| `tims_c3b` | `play-x4` | no control | 1.7 s for the stage, 13 steps drawn |
+| `tims_c3b` | flicker frames, every region | not counted on this model | 0 |
+| `yoo_slab_N56_75` | step change | 231 to 362 ms (34 to 90%) | 56 ms (70%) |
+| `yoo_building_SLE_T2` | enter results | 4686 ms (99%) | 1220 ms (46%) |
+| `yoo_building_SLE_T2` | contour on | 2063 ms (94%) | 493 ms (52%) |
+| `yoo_building_SLE_T2` | deformed toggle | 721 ms (98%) | 224 ms (43%) |
+| `yoo_building_SLE_T2` | load | 228557 ms (77%) | 216197 ms (74%); #2835 is separate |
+
+These runs predate the last #3042 commit, which stops a deformed-shape change
+from rebuilding the legend (163 ms of the building's 224 ms toggle).
+
+### Frame times read before this note
+
+Until this change the profiler took frame intervals from the
+`requestAnimationFrame` timestamp, which stays on the vsync grid while the page
+thread is late, so fps and p95 frame times above can read better than the truth.
+Scenario times, steps drawn, flicker counts and CPU profiles do not use it. The
+probe now uses the time the callback ran. `src/renderer/harness/measure.ts`
+(`npm run measure`) still uses the timestamp for its orbit.
+
+## Load memory after the load fixes (#3056, ADR 0137)
+
+ADR 0137 states its supported size, about 130k cells with up to 8 light tiles on
+a 24 GB machine, from one load of `yoo_building_SLE_T2`. That load peaked at
+5,289 MB of page private memory over 128,923 cells, about 42 KB per cell. Its
+build predated #3047, #3048 and #3049. This section re-measures load time and
+peak memory with all three on `main`, to check whether 42 KB per cell holds.
+
+### Machine and method
+
+- Commit `e997c10b` (`main` with #3047, #3048 and #3049). Ryzen AI 7 PRO 350,
+  Radeon 860M, 23.6 GB RAM, commit limit 95.6 GB, canvas 1584 x 961 at 1x.
+- `npm run profile -- <model.h5> --scenarios=load,enter-results,contour-on --reps=1`
+  (`--scenarios=load` for the meshes without results). One run per model.
+- A PowerShell sampler beside it, every 1.0 to 1.9 s (slower when the machine
+  is busy). It finds the app by process tree: the root `electron.exe` whose
+  command line holds the checkout's path, and every descendant by parent PID,
+  so other sessions' Electron processes are not counted. Each sample has the
+  private bytes and working set of each process (page = the renderer, main,
+  GPU, the rest), and the machine's available RAM, commit charge, commit limit
+  and CPU.
+- **Gate.** A launch waited until mean CPU over 10 s was at or under 55%, no
+  other apeGmshViewer process was running, and enough memory was free for the
+  model. Other sessions loaded the machine throughout: over about 25 h of
+  polling every 3 min, available RAM never rose above 3.3 GB and was mostly
+  0.5 to 1.7 GB, and commit headroom was 6 to 15 GB. The memory gate was
+  therefore set from the models' measured cost: 2.0 to 3.0 GB available for
+  the two maintainer models, 2.5 GB available and 8 GB commit headroom for the
+  synthetics. The gate holds only at the moment of launch, so each row gives
+  the CPU at the gate and during the run.
+
+### Rows
+
+| model | cells | nodes | load (ms) | page private peak (MB) | whole app private peak (MB) | page KB per cell | CPU at gate / during | available RAM at gate → lowest (MB) |
+|---|---|---|---|---|---|---|---|---|
+| `yoo_slab_N56_75` (shells, `.ladruno` results, 4 steps) | 24,424 | 11,245 | 3,691 | 244 | 817 | 10.2 | 28% / 84 to 100% | 3,319 → 1,298 |
+| `tims_c3b` (Bezier tri6, `.ladruno`, 51 steps) | 26,970 | 54,279 | 913 | 211 | 689 | 8.0 | 43% / 10 to 80% | 2,875 → 2,585 |
+| synthetic quad plate `synth_quad_386` | 151,321 | 150,544 | 1,833 | 342 | 848 | 2.3 | 12% / 13 to 57% | 2,692 → 2,602 |
+| synthetic tet box `synth_tet_0.27` | 268,445 | 44,670 | 2,874 | 334 | 789 | 1.3 | 9% / 15 to 57% | 3,102 → 1,463 |
+| synthetic quad plate `synth_quad_547` | 301,401 | 300,304 | 3,148 | 535 | 1,145 | 1.8 | 12% / 18 to 57% | 2,925 → 1,636 |
+| `yoo_building_SLE_T2` | 128,923 | 76,753 | not measured | not measured | not measured | | the gate never opened | |
+
+- **load** is the profiler's `load` scenario: the file handed to the waiting
+  window, to the first painted frame of the mesh. The slab's 3.7 s ran at 84
+  to 100% CPU; its 2026-11-18 baseline was 2.3 to 2.4 s.
+- **whole app** is the sum over the process tree: page, main (144 to 223 MB),
+  GPU (267 to 419 MB) and the utility processes (12 MB).
+- On the slab and `tims_c3b`, `enter-results` and `contour-on` did not raise
+  the page above its load peak.
+- The synthetics are meshes written by `FEMData.to_h5` from a gmsh box or a
+  transfinite plate, with no `/opensees` zone and no results. They are not
+  committed. The quad plates draw every cell; the tet box draws only its
+  20,164 boundary triangles.
+
+### What the page memory depends on
+
+- **42 KB per cell does not hold on any of these five models.** The page
+  peaked at 1.3 to 10.2 KB per cell, the whole app at 3.0 to 34 KB per cell.
+  The highest per-cell figures are on the smallest models, where the fixed
+  cost dominates.
+- **A fixed cost, then a small cost per drawn cell.** The two quad plates give
+  1.29 KB per added cell (193 MB over 150,080 cells) on a base of about
+  152 MB. Over that base the slab costs 3.9 KB per cell and `tims_c3b`
+  2.2 KB: results, the OpenSees zone and the panels add per-cell cost, in
+  single KB, not tens of KB.
+- **Cells that are not drawn cost little.** The tet box has 1.8 times the
+  151k plate's cells and 0.3 times its nodes, and the same page peak: about
+  0.7 KB per volume cell over the base.
+- **Estimate for warnings (#3057):** page peak ≈ 250 MB + 10 KB per cell,
+  whole app ≈ page + 650 MB. It bounds every measured row with margin (488 MB
+  for the slab, 3.2 GB for the 301k plate). It rests on these five models and
+  on no building with a full OpenSees zone, so it should warn, not refuse.
+- **Error.** One run per model. The peaks are sampled, so a spike shorter
+  than one interval (1 to 2 s) can be missed. The loads took 0.9 to 3.7 s and
+  gave 3 to 8 samples each, so read every peak as a lower bound. The times ran
+  on a busy machine (see the CPU column).
+
+### Electron's `process.getSystemMemoryInfo()` on Windows
+
+It reports commit headroom, under the swap names. These are the values on this
+machine (Electron 44.5.1), read beside the OS counters, in KB:
+
+| `getSystemMemoryInfo()` | value | OS counter | value |
+|---|---|---|---|
+| `total` | 24,794,800 | `Win32_OperatingSystem.TotalVisibleMemorySize` | 24,794,800 |
+| `free` | 425,740 | perf `AvailableBytes` (available RAM, standby included) | 427,292 |
+| `swapTotal` | 100,292,272 | `TotalVirtualMemorySize` (= perf `CommitLimit`) | 100,292,272 |
+| `swapFree` | 9,621,592 | `FreeVirtualMemory` (commit limit minus commit charge) | 9,556,000 |
+
+`free` is available RAM, not free RAM (`FreePhysicalMemory` read 393,288).
+`swapTotal` is the commit limit and `swapFree` the commit still available, not
+the paging file (`SizeStoredInPagingFiles` read 75,497,472). The small gaps
+come from the two reads being taken a moment apart. On Windows, then, ADR 0137 D4's
+commit headroom is `swapFree` and its available RAM is `free`. On Linux and
+macOS the same fields mean swap.
+
+### Not measured
+
+- **`yoo_building_SLE_T2`.** Its first gate was 9 GB available, from the old
+  5.3 GB peak. The coordinator relaxed it to 3 GB available and 10 GB commit
+  headroom, with a watchdog that would stop only this run's processes if the
+  page passed 7 GB, commit headroom fell under 2 GB or available RAM under
+  1 GB. In 5 h of polling under that gate, none of 54 polls met it: available
+  RAM peaked at 2.66 GB and was mostly 0.5 to 1.7 GB, so a load would likely
+  have run into the 1 GB floor.
+  No launch was made.
+- **Building loads under memory pressure, and the hang.** Not run, for the
+  same reason. The slab ran with available RAM falling to 1.3 GB and CPU at 84
+  to 100% and did not hang, which is mild pressure only.
+
+### Reading for ADR 0137
+
+The supported size ADR 0137 states cannot change on this evidence, because the
+model it rests on was not re-measured. What has changed is the per-cell figure
+behind it. Three meshes above 130k cells (151k, 268k and 301k) loaded in 1.8 to
+3.1 s, with at most 535 MB in the page and 1.15 GB in the whole app, against the
+5.3 GB page the building took before the fixes. Once the building is
+re-measured, the stated size can be set from it and from these rows.
+
+## The loader process, model opens (#3058, first slice, ADR 0137 D2)
+
+The first slice of #3058 moves `model:open` (the model, `/provenance`, `/meta/lineage` and the
+`/sequence` element tags), `geometry:open`, `compare:model` and the `source:goto` provenance read
+into an Electron utility process (`src/main/loader/`). `results:open`, `results:scan`, step reads,
+particles and the `.user.h5` reads stay in main until the second slice.
+
+### Machine and method
+
+- Same machine as above (Ryzen AI 7 PRO 350, 23.6 GB RAM). Before: `main` at `58be85a0`. After:
+  that commit plus this slice. Available RAM at each launch 1.9 to 3.0 GB, CPU 10 to 40%.
+- **Main stall.** The build's `dist/main.mjs` run under a small Electron entry that enables
+  `perf_hooks.monitorEventLoopDelay` (5 ms resolution) and a 20 ms interval timer before it imports
+  main; a stall is an interval that fired more than 50 ms late. The app ran
+  `--mode=describe --file=<model>`, which opens the set, draws it, writes `describe.json` and quits
+  (about 1.5 s on `tims_c3b`, 2.5 s on the slab). Stalls in the first 250 ms are Electron's start,
+  present in both builds, and are left out of the column.
+- **Load and main busy.** `npm run profile -- <model> --scenarios=load --reps=1`: the profiler's
+  load time (file handed to the window, to the first painted frame) and the main process's CPU-busy
+  time during it.
+
+### Rows
+
+| model | build | runs | longest main stall during the load (ms) | load (ms) | main busy in the load (ms) |
+|---|---|---|---|---|---|
+| `tims_c3b` (26,970 cells, 11.4 MB) | before | 3 | 125, 141, 135 | 756 | 265 |
+| `tims_c3b` | after | 3 (stall), 2 (load) | 53, 72, 59 | 720, 765 | 159, 134 |
+| `yoo_slab_N56_75` (24,424 cells, 25.8 MB) | before | 2 | 843, 779 | 1,634 | 1,033 |
+| `yoo_slab_N56_75` | after | 2 | 97, 100 | 1,678 | 258 |
+
+- **The model read leaves main.** The before builds stall once during the load, for the time the
+  model read takes (about 130 ms on `tims_c3b`, about 800 ms on the slab). After, that stall is gone;
+  what remains (50 to 100 ms) is the results file's open and index, which this slice leaves in main.
+- **The hop costs no measurable load time.** Load time is within one run's noise of the before
+  build on both models (720 to 765 ms against 756; 1,678 against 1,634). The model crosses one more
+  structured clone (loader to main) before the IPC to the page.
+- **The loader starts with the window.** Started on the first open instead, the first `tims_c3b`
+  load took 866 ms, about 100 ms more: the process start and h5wasm's module compile. Starting it
+  with the window moves that cost off the first open.
+- **The loader's memory.** After a `tims_c3b` open in view mode, the loader process held 93 MB
+  private (122 MB working set), one reading. h5wasm's heap grows to the largest read and does not
+  shrink, so the figure follows the largest model opened; main's own h5wasm heap no longer grows for
+  model reads. The whole app's peak was not re-measured for this slice.
+- **Error.** One to three runs per row on a shared machine; read the load column as equal within
+  noise, not as a speed-up or a slow-down. The stall is a lower bound when a stall overlaps the
+  timer's 20 ms period.
+
+## The loader process, results reads (#3058, second slice, ADR 0137 D2 and D3)
+
+The second slice moves both results hosts (the window set's and the compare set's) into the
+loader process: `results:open`, `results:scan` and `results:scanCancel`, `results:readStep`,
+`results:hingeHistory`, `particles:*` and `compare:readStep`. ADR 0137 D3 kept step reads in main
+until this slice measured the hop. The `.user.h5` reads and the measure mode's own read row stay
+in main.
+
+### Machine and method
+
+- Same machine as above. Before: `main` at `5c0f5b5a` (#3123). After: that commit plus this slice.
+  Each launch waited for 10 s of mean CPU at or under 55% and 2.0 GB available RAM; the slab's
+  3.0 GB gate never opened, so these rows are `tims_c3b` only.
+- **The hop.** A Node script (not committed) opened `tims_c3b.ladruno` in a `ResultsHost` in its
+  own process, read every step of its 51-step stage three times, then did the same through
+  `Loader.results("window")` over a forked loader (`serialization: "advanced"`, the structured
+  clone Electron's port also uses). One step is 1.74 MB of nodal arrays.
+- **The app.** `npm run profile -- tims_c3b.h5 --scenarios=load,enter-results,contour-on,scrub,play --reps=1`
+  on each build, and the main stall wrapper of the first slice (`--mode=describe`, three runs).
+
+### Rows
+
+| measure (`tims_c3b`) | before | after |
+|---|---|---|
+| step read, in-process vs through the loader, median / p95 (ms) | 9.1 / 12.9 | 12.3 / 15.4 |
+| scrub, per step change, click to drawn (ms) | 48.1 | 51.6 |
+| scrub, main busy (ms) | 119 | 48 |
+| play at x1: steps drawn, steps/s | 51 of 51, 9.6 | 51 of 51, 9.5 |
+| play, main busy (ms) | 673 | 177 |
+| contour-on (opens the scan), per op (ms) / main busy (ms) | 403 / 337 | 267 / 37 |
+| enter-results, per op (ms) / main busy (ms) | 142 / 80 | 99 / 29 |
+| load, per op (ms) / main busy (ms) | 853 / 174 | 871 / 66 |
+
+- **Step reads stay in the loader (D3).** The hop costs about 3 ms on a 1.7 MB step (1.8 ms per
+  MB, the copy ADR 0137 D10 measured), and a step change costs 3.5 ms more end to end, inside one
+  run's noise. Playback still draws every step at the same rate. In exchange the main process no
+  longer reads HDF5 for a step: its busy time while scrubbing or playing falls by 60 to 75%.
+- **Scans leave main.** Turning the contour on runs the history scan; main's busy time in it falls
+  from 337 to 37 ms.
+- **The describe stall rows did not separate the builds this time.** On `tims_c3b` both builds now
+  stall only in Electron's first 250 ms, besides one 146 ms and one 65 ms stall in two of the three
+  before runs. The results open of a 51-step file is short here; a model with a larger index is
+  where the difference shows, and none was measured.
+- **Error.** One profile run per build, three stall runs; read the per-op times as equal within
+  noise, and the main-busy column as the effect.
+
+## One step read for the viewport and a tool (ADR 0137 D5, H3, #3059)
+
+The tool-host spike measured a second reader of each step costing the viewport 1.17x, and a
+4-entry cache in main bringing it to 0.98x. H3 builds that cache in the results host (now in the
+loader process, #3058): the last four step answers, keyed by the file's on-disk signature and
+identity, the stage, the step and each optional part of the request. A tool's step range (Step
+readout's "At step k" line) reads through it.
+
+### Method
+
+- `tims_c3b` (26,970 cells, 51 steps), branch at `5a451258` (main `0fdff512` plus H3), dev build.
+- `npm run profile -- tims_c3b.h5 --scenarios=load,enter-results,scrub --reps=12`, with and without
+  the new `--tool=step`, which opens the Step readout tool window once the model is drawn. With it,
+  every step the scrub walks is read twice: by the viewport, and by the tool's step range. Runs
+  alternated, each after at least 2.0 GB of RAM was available.
+- Checked apart: with the model window brought to the front (as the profiler does), the tool window
+  stays `visible` and reads each step (its range line follows the step).
+
+### Rows
+
+| run | tool window | scrub, per step (ms), 50 steps | machine CPU during |
+|---|---|---|---|
+| 1 | none | 54.7 | 82% |
+| 2 | none | 48.2 | 66% |
+| 3 | none | 42.7 | 47% |
+| 4 | Step readout | 44.0 | 54% |
+| 5 | Step readout | 44.8 | 45% |
+
+- **The second reader costs the viewport nothing measurable.** With the tool, 44.0 and 44.8 ms per
+  step; without, 42.7 to 54.7 ms, falling with the machine's load. Against the run with the closest
+  load (42.7 ms at 47%), the tool's runs are 1.03x and 1.05x, inside the spread of the runs without
+  it. The spike's uncached second reader cost 1.17x.
+- **Error.** One run per row on a shared machine, CPU 45 to 82% during the runs; read the per-step
+  times as equal within noise, not as a ranking.

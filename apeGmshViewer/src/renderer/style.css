@@ -94,20 +94,21 @@ body:not([data-still-chrome="app"]) #banner:not([data-open]) > :not(.banner-summ
      (--banner-top, --banner-h); never above 168 px, as before. */
   top: max(168px, calc(var(--banner-top, 58px) + var(--banner-h, 0px) + 8px));
 }
-/* VU3b (#2737): where the centred Windows strip reaches the rail's column
-   (the strip is about 550 px wide), the rail ends above it. */
-@media (max-width: 1200px) {
+/* VU3b (#2737): where the Windows strip reaches the left rail's column (the
+   strip is about 550 px wide; #1762 keeps it left of the right rail below
+   1560 px, which brings it here at 1372 px), the rail ends above it. */
+@media (max-width: 1372px) {
   #left-rail { bottom: 72px; }
 }
 #left-rail > * { pointer-events: auto; }
 #left-rail > [hidden] { display: none; }
 
-#line-diagram, #loads, #reactions, #vectors, #principal, #springs {
+#line-diagram, #loads, #reactions, #vectors, #principal, #cracks, #springs, #hinges {
   flex: 0 1 auto; min-height: 0; overflow: auto;
   padding: 10px 12px; border-radius: 10px;
   background: var(--panel); border: 1px solid var(--line);
 }
-#line-diagram[hidden], #loads[hidden], #reactions[hidden], #vectors[hidden], #principal[hidden], #springs[hidden] { display: none; }
+#line-diagram[hidden], #loads[hidden], #reactions[hidden], #vectors[hidden], #principal[hidden], #cracks[hidden], #springs[hidden], #hinges[hidden] { display: none; }
 .loads-patterns { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
 .loads-pattern-title { overflow-wrap: anywhere; }
 
@@ -118,7 +119,7 @@ body:not([data-still-chrome="app"]) #banner:not([data-open]) > :not(.banner-summ
 }
 .legend-refusals > summary { cursor: pointer; }
 .line-diagram-span-badge { max-height: 4.2em; overflow-y: auto; }
-#legend h3, #line-diagram h3, #loads h3, #reactions h3, #vectors h3, #principal h3, #springs h3, #inspector h3 {
+#legend h3, #line-diagram h3, #loads h3, #reactions h3, #vectors h3, #principal h3, #cracks h3, #springs h3, #hinges h3, #inspector h3 {
   margin: 0 0 6px; font-size: 12px; font-weight: 600;
   letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted);
 }
@@ -128,8 +129,14 @@ body:not([data-still-chrome="app"]) #banner:not([data-open]) > :not(.banner-summ
 .chip.stripe2 { background-image: repeating-linear-gradient(45deg, transparent 0 2px, var(--bg-0) 2px 3px); }
 /* The Principal card's ramp, -max to +max: wide enough to read the sign. */
 .chip.principal-ramp { flex: 1; min-width: 60px; }
+.chip.cracks-ramp { flex: 1; min-width: 60px; }
 .legend-count { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
 .legend-note { color: var(--muted); font-size: 13px; max-width: 260px; margin: 4px 0 2px; }
+/* A step being read: shown only if the read is slow, and in space nothing else needs, so a quick step changes no pixel. */
+@keyframes step-pending-in { to { opacity: 1; } }
+.step-pending { margin-left: auto; font-weight: 500; letter-spacing: 0; text-transform: none; opacity: 0; animation: step-pending-in 120ms linear 400ms forwards; }
+.step-pending-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); visibility: hidden; }
+.step-pending-dot.on { visibility: visible; }
 .legend-mode { display: flex; gap: 4px; margin: 0 0 8px; }
 .legend-mode button {
   flex: 1; padding: 2px 8px; border-radius: 5px; cursor: pointer;
@@ -141,7 +148,7 @@ body:not([data-still-chrome="app"]) #banner:not([data-open]) > :not(.banner-summ
 /* V4c1: the contour legend (field picker, ramp, range mode, colormap). The
    ramp's and the no-data chip's colours are data (state/contour.ts), set inline. */
 .contour-pick { display: flex; gap: 6px; margin: 0 0 8px; }
-.contour-pick select, .contour-cmap, .contour-fixed input {
+.contour-pick select, .contour-fixed input {
   font: 600 12px var(--font); color: var(--text);
   border: 1px solid var(--line); border-radius: 5px; padding: 1px 4px;
 }
@@ -154,7 +161,6 @@ body:not([data-still-chrome="app"]) #banner:not([data-open]) > :not(.banner-summ
 .contour-modes { margin: 8px 0 6px; }
 .contour-fixed { display: flex; gap: 6px; margin: 0 0 6px; }
 .contour-fixed input { width: 50%; font-family: var(--mono); }
-.contour-cmap { width: 100%; }
 .refused-field { color: var(--error); }
 
 /* V4d: the deformed shape's section of the legend (toggle, ghost, scale, notes).
@@ -241,7 +247,7 @@ code { font-family: var(--mono); }
 .sibling { color: var(--muted); }
 .legend-row.clickable { cursor: pointer; }
 .legend-row.hidden-group { opacity: 0.4; text-decoration: line-through; }
-#legend h3, #line-diagram h3, #loads h3, #reactions h3, #vectors h3, #principal h3, #springs h3, #inspector h3 { display: flex; align-items: center; gap: 8px; }
+#legend h3, #line-diagram h3, #loads h3, #reactions h3, #vectors h3, #principal h3, #cracks h3, #springs h3, #hinges h3, #inspector h3 { display: flex; align-items: center; gap: 8px; }
 .legend-all, .pin {
   margin-left: auto; padding: 0 6px; border-radius: 4px; cursor: pointer;
   font: 600 11px var(--font); letter-spacing: 0; text-transform: none;
@@ -307,6 +313,17 @@ code { font-family: var(--mono); }
 .offer-note { margin-top: 2px; font-size: 12px; color: var(--muted); }
 .offer-reason { margin-top: 2px; font-size: 12px; color: var(--error); overflow-wrap: anywhere; }
 
+/* VU9a (ADR 0132 D3): the sets panel's verdict chips, beside the offers' and variants' rows in #rail.
+   current reads as settled (the accent), moved as interpreted (the warn tag), partial and lost as refusals. */
+.set-verdict { padding: 0 5px; border-radius: 4px; font-size: 11px; font-weight: 600; color: var(--muted); border: 1px solid var(--line); white-space: nowrap; }
+.set-verdict[data-verdict="current"] { color: var(--accent); background: var(--accent-wash); border-color: transparent; }
+.set-verdict[data-verdict="moved"] { color: var(--interp-text); background: var(--interp-wash); border-color: var(--interp); }
+.set-verdict[data-verdict="partial"], .set-verdict[data-verdict="lost"], .set-verdict[data-verdict="refused"] { color: var(--error); background: var(--error-wash); border-color: var(--error-line); }
+.sets-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; margin: 6px 0; }
+.sets-form input { min-width: 0; padding: 2px 6px; border-radius: 5px; font: 13px var(--font); color: var(--text); background: var(--faint); border: 1px solid var(--line); }
+.sets-kind { display: flex; gap: 4px; margin: 4px 0; }
+.sets-held { margin-top: 4px; padding: 6px 8px; border-radius: 6px; font-size: 12px; color: var(--text); background: var(--error-wash); border: 1px solid var(--error-line); overflow-wrap: anywhere; }
+
 /* V2g: the sources listing, below the inspector in #rail (design brief on
    #1426). Capped at 40% of the rail while the inspector shows. */
 #sources {
@@ -325,6 +342,7 @@ code { font-family: var(--mono); }
   display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center;
   column-gap: 6px; padding: 3px 0; border-top: 1px solid var(--line);
 }
+.sources-more { width: 100%; margin-top: 6px; }
 /* A key wraps only at the <wbr> after each `/`, never inside a segment. */
 .source-key { font: 11px var(--mono); color: var(--text); overflow-wrap: normal; word-break: keep-all; }
 .source-zone, .source-row.synthesised .source-key { color: var(--muted); }
@@ -343,6 +361,11 @@ code { font-family: var(--mono); }
   background: var(--panel); border: 1px solid var(--line);
 }
 #windows-menu[hidden], #windows[hidden] { display: none; }
+/* #1762: centred, the strip runs under the right rail (470 px + its 20 px margin) below
+   about 1560 px, so there it sits against the rail's left edge instead. */
+@media (min-width: 1060px) and (max-width: 1560px) {
+  body:not([data-rail-collapsed="true"]) #windows-menu { left: auto; right: 498px; transform: none; }
+}
 .window-menu-label {
   margin: 0 4px; font-size: 11px; font-weight: 600;
   letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted);
@@ -353,6 +376,47 @@ code { font-family: var(--mono); }
   background: var(--hover); border: 1px solid var(--line);
 }
 .window-toggle.on { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+/* ADR 0138: the selection bar, just above the Windows menu, and following it under the rail. */
+#selection-bar {
+  position: fixed; bottom: 58px; left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 9px;
+  background: var(--panel); border: 1px solid var(--line);
+}
+#selection-bar[hidden] { display: none; }
+@media (min-width: 1060px) and (max-width: 1560px) {
+  body:not([data-rail-collapsed="true"]) #selection-bar { left: auto; right: 498px; transform: none; }
+}
+/* ADR 0138 D7: the lasso being drawn (dashed: counter-clockwise, touching) and its count. */
+.lasso-select { position: fixed; z-index: 30; pointer-events: none; overflow: visible; }
+.lasso-select polygon { fill: color-mix(in srgb, var(--accent) 10%, transparent); stroke: var(--accent); stroke-width: 1; }
+.lasso-select[data-crossing="true"] polygon { stroke-dasharray: 4 3; fill: color-mix(in srgb, var(--accent) 5%, transparent); }
+.lasso-count { position: fixed; z-index: 31; pointer-events: none; }
+/* ADR 0138 D12: the saved sets of the active kind, over the bar. */
+.selection-sets {
+  position: absolute; bottom: calc(100% + 6px); right: 0; min-width: 100%; max-height: 40vh; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 4px; padding: 6px; border-radius: 9px;
+  background: var(--panel); border: 1px solid var(--line);
+}
+.selection-set { display: flex; align-items: center; gap: 4px; }
+.selection-set-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 12px var(--font); color: var(--text); }
+.selection-set-detail, .selection-sets-empty { margin: 0 6px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+#selection-bar button:disabled { cursor: default; opacity: 0.5; }
+/* ADR 0138 D7: the box being dragged (dashed: right to left, touching) and its count. */
+.box-select {
+  position: fixed; z-index: 30; pointer-events: none;
+  border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.box-select[data-crossing="true"] { border-style: dashed; background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.box-select span {
+  position: absolute; left: -1px; top: -22px; padding: 1px 6px; border-radius: 4px; white-space: nowrap;
+  font: 600 12px var(--font); color: var(--accent-ink); background: var(--accent);
+}
+.lasso-count { padding: 1px 6px; border-radius: 4px; white-space: nowrap; font: 600 12px var(--font); color: var(--accent-ink); background: var(--accent); }
+/* ADR 0138 D6: the name of the target under the cursor. */
+.hover-tag {
+  position: fixed; z-index: 30; pointer-events: none; padding: 2px 7px; border-radius: 5px; white-space: nowrap;
+  font: 600 12px var(--font); color: var(--text); background: var(--panel); border: 1px solid var(--line);
+}
 #windows {
   /* VU3b (#2737): below a wrapped scrubber bar, as #left-rail is; 100 px under a one-line bar. */
   position: fixed; top: max(100px, calc(58px + var(--phase-bar-h, 0px) + 6px)); bottom: 64px; right: 498px; width: 440px;
@@ -389,6 +453,39 @@ code { font-family: var(--mono); }
   background: var(--hover); border: 1px solid var(--line);
 }
 .window-pattern-3d.on { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+/* The material tester in the materials window (ADR 0135 Amendment 1). */
+.window-test {
+  margin-left: auto; padding: 1px 6px; border-radius: 4px; cursor: pointer;
+  font: 600 10.5px var(--font); color: var(--text);
+  background: var(--hover); border: 1px solid var(--line);
+}
+.window-test.on { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+.window-test:disabled { cursor: default; opacity: 0.45; }
+.mt { margin: 4px 0 2px; padding: 6px 8px; border-radius: 6px; background: var(--hover); cursor: default; }
+.mt-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 8px; }
+.mt-field { display: flex; flex-direction: column; gap: 2px; flex: 1 1 90px; min-width: 0; }
+.mt-label { font-size: 11px; color: var(--muted); }
+.mt-input { font: 12px var(--mono); color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 2px 4px; min-width: 0; }
+textarea.mt-input { min-height: 3.5em; resize: vertical; }
+.mt-bar { display: flex; align-items: baseline; gap: 8px; margin-top: 6px; }
+.mt-bar .window-test { margin-left: 0; }
+.mt-error { color: var(--text); font-size: 12px; font-style: italic; overflow-wrap: anywhere; }
+.mt-slots-head { display: block; margin-top: 6px; }
+.mt-fold { font-size: 11px; color: var(--muted); background: none; border: none; padding: 0; cursor: pointer; text-align: left; }
+.mt-fold:hover { color: var(--text); }
+.mt-slots { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 4px 6px; margin-top: 2px; }
+.mt-slot.mt-changed .mt-label { color: var(--accent); }
+.mt-slot.mt-changed .mt-input { border-color: var(--accent); }
+.mt-slot .mt-input:disabled { opacity: 0.5; cursor: not-allowed; }
+.mt-copy { margin-top: 6px; }
+.mt-copy-text { font: 11px var(--mono); color: var(--text); user-select: all; overflow-wrap: anywhere; }
+.mt-plots { margin-top: 4px; }
+.mt-plots .mt-bar { margin-top: 4px; }
+.mt-legend { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; }
+.mt-legend > .window-test { align-self: flex-start; margin-left: 0; }
+.mt-legend-line { display: flex; align-items: center; gap: 6px; }
+.mt-legend-text { flex: 1 1 auto; min-width: 0; font: 11px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+.mt-legend-line .window-test { margin-left: 0; }
 
 /* V4e1: the section planes panel (ADR 0083 Part 4), at the top of the rail,
    above the inspector; it scrolls past 45 % of the rail. */
@@ -479,25 +576,25 @@ code { font-family: var(--mono); }
 .vc-theme { flex: 0 0 auto; }
 
 /* Universal collapsible panels (ui/collapse.ts): every <aside> in #rail, #legend, #line-diagram, and #loads */
-#rail > aside > h3:first-child, #legend > h3:first-child, #line-diagram > h3:first-child, #loads > h3:first-child, #reactions > h3:first-child, #vectors > h3:first-child, #principal > h3:first-child, #springs > h3:first-child {
+#rail > aside > h3:first-child, #legend > h3:first-child, #line-diagram > h3:first-child, #loads > h3:first-child, #reactions > h3:first-child, #vectors > h3:first-child, #principal > h3:first-child, #cracks > h3:first-child, #springs > h3:first-child, #hinges > h3:first-child {
   cursor: pointer; user-select: none;
 }
-#rail > aside > h3:first-child::before, #legend > h3:first-child::before, #line-diagram > h3:first-child::before, #loads > h3:first-child::before, #reactions > h3:first-child::before, #vectors > h3:first-child::before, #principal > h3:first-child::before, #springs > h3:first-child::before {
+#rail > aside > h3:first-child::before, #legend > h3:first-child::before, #line-diagram > h3:first-child::before, #loads > h3:first-child::before, #reactions > h3:first-child::before, #vectors > h3:first-child::before, #principal > h3:first-child::before, #cracks > h3:first-child::before, #springs > h3:first-child::before, #hinges > h3:first-child::before {
   content: "\25be"; font-size: 11px; color: var(--muted);
 }
-#rail > aside > h3:first-child:hover::before, #legend > h3:first-child:hover::before, #line-diagram > h3:first-child:hover::before, #loads > h3:first-child:hover::before, #reactions > h3:first-child:hover::before, #vectors > h3:first-child:hover::before, #principal > h3:first-child:hover::before, #springs > h3:first-child:hover::before {
+#rail > aside > h3:first-child:hover::before, #legend > h3:first-child:hover::before, #line-diagram > h3:first-child:hover::before, #loads > h3:first-child:hover::before, #reactions > h3:first-child:hover::before, #vectors > h3:first-child:hover::before, #principal > h3:first-child:hover::before, #cracks > h3:first-child:hover::before, #springs > h3:first-child:hover::before, #hinges > h3:first-child:hover::before {
   color: var(--accent);
 }
-body:not([data-still-chrome="app"]) #rail > aside[data-collapsed="true"] > h3:first-child::before, body:not([data-still-chrome="app"]) #legend[data-collapsed="true"] > h3:first-child::before, body:not([data-still-chrome="app"]) #line-diagram[data-collapsed="true"] > h3:first-child::before, body:not([data-still-chrome="app"]) #loads[data-collapsed="true"] > h3:first-child::before, body:not([data-still-chrome="app"]) #reactions[data-collapsed="true"] > h3:first-child::before, body:not([data-still-chrome="app"]) #vectors[data-collapsed="true"] > h3:first-child::before, body:not([data-still-chrome="app"]) #principal[data-collapsed="true"] > h3:first-child::before, body:not([data-still-chrome="app"]) #springs[data-collapsed="true"] > h3:first-child::before {
+body:not([data-still-chrome="app"]) #rail > aside[data-collapsed="true"] > h3:first-child::before, body:not([data-still-chrome="app"]) #legend[data-collapsed="true"] > h3:first-child::before, body:not([data-still-chrome="app"]) #line-diagram[data-collapsed="true"] > h3:first-child::before, body:not([data-still-chrome="app"]) #loads[data-collapsed="true"] > h3:first-child::before, body:not([data-still-chrome="app"]) #reactions[data-collapsed="true"] > h3:first-child::before, body:not([data-still-chrome="app"]) #vectors[data-collapsed="true"] > h3:first-child::before, body:not([data-still-chrome="app"]) #principal[data-collapsed="true"] > h3:first-child::before, body:not([data-still-chrome="app"]) #cracks[data-collapsed="true"] > h3:first-child::before, body:not([data-still-chrome="app"]) #springs[data-collapsed="true"] > h3:first-child::before {
   content: "\25b8";
 }
-body:not([data-still-chrome="app"]) #rail > aside[data-collapsed="true"], body:not([data-still-chrome="app"]) #legend[data-collapsed="true"], body:not([data-still-chrome="app"]) #line-diagram[data-collapsed="true"], body:not([data-still-chrome="app"]) #loads[data-collapsed="true"], body:not([data-still-chrome="app"]) #reactions[data-collapsed="true"], body:not([data-still-chrome="app"]) #vectors[data-collapsed="true"], body:not([data-still-chrome="app"]) #principal[data-collapsed="true"], body:not([data-still-chrome="app"]) #springs[data-collapsed="true"] {
+body:not([data-still-chrome="app"]) #rail > aside[data-collapsed="true"], body:not([data-still-chrome="app"]) #legend[data-collapsed="true"], body:not([data-still-chrome="app"]) #line-diagram[data-collapsed="true"], body:not([data-still-chrome="app"]) #loads[data-collapsed="true"], body:not([data-still-chrome="app"]) #reactions[data-collapsed="true"], body:not([data-still-chrome="app"]) #vectors[data-collapsed="true"], body:not([data-still-chrome="app"]) #principal[data-collapsed="true"], body:not([data-still-chrome="app"]) #cracks[data-collapsed="true"], body:not([data-still-chrome="app"]) #springs[data-collapsed="true"] {
   flex: 0 0 auto; overflow: hidden; padding-top: 8px; padding-bottom: 8px;
 }
-body:not([data-still-chrome="app"]) #rail > aside[data-collapsed="true"] > h3:first-child, body:not([data-still-chrome="app"]) #legend[data-collapsed="true"] > h3:first-child, body:not([data-still-chrome="app"]) #line-diagram[data-collapsed="true"] > h3:first-child, body:not([data-still-chrome="app"]) #loads[data-collapsed="true"] > h3:first-child, body:not([data-still-chrome="app"]) #reactions[data-collapsed="true"] > h3:first-child, body:not([data-still-chrome="app"]) #vectors[data-collapsed="true"] > h3:first-child, body:not([data-still-chrome="app"]) #principal[data-collapsed="true"] > h3:first-child, body:not([data-still-chrome="app"]) #springs[data-collapsed="true"] > h3:first-child {
+body:not([data-still-chrome="app"]) #rail > aside[data-collapsed="true"] > h3:first-child, body:not([data-still-chrome="app"]) #legend[data-collapsed="true"] > h3:first-child, body:not([data-still-chrome="app"]) #line-diagram[data-collapsed="true"] > h3:first-child, body:not([data-still-chrome="app"]) #loads[data-collapsed="true"] > h3:first-child, body:not([data-still-chrome="app"]) #reactions[data-collapsed="true"] > h3:first-child, body:not([data-still-chrome="app"]) #vectors[data-collapsed="true"] > h3:first-child, body:not([data-still-chrome="app"]) #principal[data-collapsed="true"] > h3:first-child, body:not([data-still-chrome="app"]) #cracks[data-collapsed="true"] > h3:first-child, body:not([data-still-chrome="app"]) #springs[data-collapsed="true"] > h3:first-child {
   margin-bottom: 0;
 }
-body:not([data-still-chrome="app"]) #rail > aside[data-collapsed="true"] > :not(:first-child), body:not([data-still-chrome="app"]) #legend[data-collapsed="true"] > :not(:first-child), body:not([data-still-chrome="app"]) #line-diagram[data-collapsed="true"] > :not(:first-child), body:not([data-still-chrome="app"]) #loads[data-collapsed="true"] > :not(:first-child), body:not([data-still-chrome="app"]) #reactions[data-collapsed="true"] > :not(:first-child), body:not([data-still-chrome="app"]) #vectors[data-collapsed="true"] > :not(:first-child), body:not([data-still-chrome="app"]) #principal[data-collapsed="true"] > :not(:first-child), body:not([data-still-chrome="app"]) #springs[data-collapsed="true"] > :not(:first-child) {
+body:not([data-still-chrome="app"]) #rail > aside[data-collapsed="true"] > :not(:first-child), body:not([data-still-chrome="app"]) #legend[data-collapsed="true"] > :not(:first-child), body:not([data-still-chrome="app"]) #line-diagram[data-collapsed="true"] > :not(:first-child), body:not([data-still-chrome="app"]) #loads[data-collapsed="true"] > :not(:first-child), body:not([data-still-chrome="app"]) #reactions[data-collapsed="true"] > :not(:first-child), body:not([data-still-chrome="app"]) #vectors[data-collapsed="true"] > :not(:first-child), body:not([data-still-chrome="app"]) #principal[data-collapsed="true"] > :not(:first-child), body:not([data-still-chrome="app"]) #cracks[data-collapsed="true"] > :not(:first-child), body:not([data-still-chrome="app"]) #springs[data-collapsed="true"] > :not(:first-child) {
   display: none;
 }
 #inspector[data-collapsed="true"] + #sources { max-height: 100%; }
@@ -513,12 +610,36 @@ body:not([data-still-chrome="app"]) #rail > aside[data-collapsed="true"] > :not(
 .viewport-scale[hidden] { display: none; }
 .viewport-scale[data-moved] { position: fixed; }
 #scale-stack {
-  position: fixed; left: 324px; top: 102px; pointer-events: none;
+  /* VF (#2944 review): the stack's box ends 16 px off the bottom, as #left-rail's does.
+     It only sizes the box: the scales keep their height and are not shrunk or clipped
+     (pointer-events: none, no overflow), so the cap on `top` below is what keeps them on screen. */
+  position: fixed; left: 324px; top: 102px; bottom: 16px; pointer-events: none;
   display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
 }
-#banner:not([hidden]) ~ #scale-stack { top: 168px; }
+#banner:not([hidden]) ~ #scale-stack {
+  /* VF (#2924 item 7): below the banner's measured height, as #left-rail is, so an
+     app-chrome still (which draws the whole list) never covers the legend; never above 168 px.
+     In a still the scales now sit at the box's foot (VF3, below); this top bounds the box.
+     A banner can grow to 100vh - 180px (above), which would put the scales off the
+     bottom: they start by half the height at the latest, over the banner's tail. */
+  top: min(max(168px, calc(var(--banner-top, 58px) + var(--banner-h, 0px) + 8px)), max(168px, 50vh));
+}
+/* VF (#2944 review): over the banner's tail in an app-chrome still, where the banner is
+   drawn open at z-index 20 (above). In the window the open banner stays on top.
+   VF3 (#2959): an app-chrome still draws the banner's whole list, so under it the scales
+   reached into a mesh that a fit frames about the viewport's centre (about 60 px into
+   extrap_plane's 2-D still once the plane line made the banner taller). In a still the
+   scales sit at the foot of the stack's box instead, 64 px off the bottom (clear of the
+   Windows menu, 16 px + about 32 px, as #windows is): the fit leaves that margin as wide
+   as the top one, and no banner grows into it. The box keeps its top, so a stack taller
+   than the box grows upward over the banner's tail, never off the bottom. */
+body[data-still-chrome="app"] #scale-stack { z-index: 21; bottom: 64px; justify-content: flex-end; }
 #scale-stack:not(:has(> :not([hidden]))) { display: none; }
 body[data-still-chrome="model"] #scale-stack { display: none; }
+/* ADR 0134 D5 (owner D7 on #2992): the particles' scale sits at the foot of the stack's box,
+   bottom left, clear of a particle cloud the fit frames in the middle of the window. */
+#particle-scale:not([data-moved]) { margin-top: auto; }
+.viewport-scale .particle-novalue { margin-top: 2px; font-size: 12px; }
 .vs-head { display: flex; align-items: center; gap: 10px; justify-content: space-between; margin: 0 0 6px; }
 .vs-title { font-weight: 600; font-size: 13px; }
 .vs-orient {
@@ -567,7 +688,56 @@ body:not([data-still-chrome="app"]) #display[data-collapsed="true"] > :not(:firs
   font: 600 12px var(--font); color: var(--text); background: var(--hover); border: 1px solid var(--line);
 }
 .node-auto.on { background: var(--accent); color: var(--accent-ink, var(--bg-0)); border-color: var(--accent); }
-.display-row > .contour-cmap { flex: 1; width: auto; margin: 0; }
+/* The colormap control (panels/legend/colormaps.ts): each map shown as its ramp, the levels, and the editor.
+   A swatch's colours are data (state/contour.ts), set inline. */
+.display-row > .cmap-control { flex: 1; min-width: 0; }
+/* The label stays beside the picker's first line while the menu or the editor opens below it. */
+.display-row:has(> .cmap-control) { align-items: flex-start; }
+.display-row:has(> .cmap-control) > .display-label { line-height: 24px; }
+.cmap-row { display: flex; gap: 6px; align-items: center; }
+.cmap-current, .cmap-pick {
+  display: flex; gap: 6px; align-items: center; min-width: 0; cursor: pointer;
+  font: 600 12px var(--font); color: var(--text); background: var(--hover);
+  border: 1px solid var(--line); border-radius: 5px; padding: 2px 6px;
+}
+.cmap-current { flex: 1; }
+.cmap-current.open { border-color: var(--accent); }
+.cmap-swatch { flex: none; width: 64px; height: 12px; border-radius: 3px; border: 1px solid var(--line); }
+.cmap-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmap-levels-label { font-size: 12px; color: var(--muted); }
+.cmap-levels-label.on { color: var(--text); }
+.contour-levels {
+  width: 44px; font: 600 12px var(--mono); color: var(--text); background: var(--hover);
+  border: 1px solid var(--line); border-radius: 5px; padding: 1px 4px;
+}
+.contour-levels:invalid { border-color: var(--error); }
+.cmap-menu { margin: 6px 0 0; padding: 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); max-height: 320px; overflow-y: auto; }
+.cmap-group { font-size: 11px; color: var(--muted); margin: 6px 2px 2px; }
+.cmap-group:first-child { margin-top: 0; }
+.cmap-empty { font-size: 12px; color: var(--faint); margin: 0 2px 4px; }
+.cmap-option { display: flex; gap: 4px; align-items: center; margin: 1px 0; }
+.cmap-option .cmap-pick { flex: 1; background: none; border-color: transparent; }
+.cmap-option .cmap-pick:hover { background: var(--hover); }
+.cmap-option.on .cmap-pick { border-color: var(--accent); }
+.cmap-option .cmap-swatch { width: 96px; }
+.cmap-edit, .cmap-new, .cmap-actions button, .cmap-stop-drop {
+  flex: none; padding: 2px 8px; border-radius: 5px; cursor: pointer;
+  font: 600 12px var(--font); color: var(--text); background: var(--hover); border: 1px solid var(--line);
+}
+.cmap-new { margin: 6px 2px 2px; }
+.cmap-actions button:disabled, .cmap-stop-drop:disabled { opacity: 0.45; cursor: default; }
+.cmap-editor { margin: 6px 0 0; padding: 6px; border: 1px solid var(--line); border-radius: 6px; }
+.cmap-name-input, .cmap-stop-at {
+  font: 600 12px var(--font); color: var(--text); background: var(--hover);
+  border: 1px solid var(--line); border-radius: 5px; padding: 1px 4px;
+}
+.cmap-name-input { width: 100%; box-sizing: border-box; }
+.cmap-stop-at { width: 72px; font-family: var(--mono); }
+.cmap-preview { height: 14px; margin: 6px 0; border-radius: 3px; border: 1px solid var(--line); }
+.cmap-stops { display: flex; flex-direction: column; gap: 3px; }
+.cmap-stop { display: flex; gap: 6px; align-items: center; }
+.cmap-stop-colour { width: 36px; height: 20px; padding: 0; border: 1px solid var(--line); border-radius: 4px; background: none; cursor: pointer; }
+.cmap-actions { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 0; }
 .legend-mode button:disabled { opacity: 0.45; cursor: default; }
 
 /* Right-rail side drawer toggle (#rail-toggle): always anchored on the right edge */
@@ -734,3 +904,25 @@ body[data-rail-collapsed="true"] #windows { right: 24px; }
    model still omits every element of the page but the viewport. */
 [data-still-omit] { display: none !important; }
 body[data-still-chrome="model"] > :not(#viewport) { display: none !important; }
+
+/* The Hinges card's plots. */
+.hinges-count, .hinges-site, .hinges-scale, .hinges-now-line { color: var(--muted); font-size: 11px; margin: 4px 0; }
+.hinges-note { color: var(--muted); font-size: 11px; margin: 4px 0; font-style: italic; }
+.hinges-pick { display: flex; gap: 4px; margin: 4px 0; }
+.hinges-pick select { flex: 0 0 auto; }
+.hinges-pick .hinges-element { flex: 1 1 0; min-width: 0; }
+
+/* The small x-y plot (ui/xyPlot.ts): the Hinges card and the material tester. */
+.xy-plot { display: block; width: 100%; height: auto; margin-top: 4px; }
+.xy-axis { stroke: var(--line); stroke-width: 1; }
+.xy-capacity { stroke: var(--faint); stroke-width: 1; stroke-dasharray: 3 3; }
+.xy-curve { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; }
+.xy-now { fill: var(--accent); stroke: var(--panel, #000); stroke-width: 1; }
+.xy-label { fill: var(--muted); font-size: 10px; font-family: var(--font); }
+.xy-other { fill: none; stroke: var(--muted); stroke-width: 1.25; stroke-linejoin: round; }
+.xy-dash-0 { stroke-dasharray: none; opacity: 0.8; }
+.xy-dash-1 { stroke-dasharray: 5 3; }
+.xy-dash-2 { stroke-dasharray: 1.5 2.5; }
+.xy-dash-3 { stroke-dasharray: 8 3 2 3; }
+.xy-dash-4 { stroke-dasharray: 3 5; }
+.xy-swatch { flex: none; vertical-align: middle; }

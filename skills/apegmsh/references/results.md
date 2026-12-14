@@ -357,8 +357,11 @@ what you derive from them:
 ```
 
 You write `<stem>.user.h5` from Python with one call. apeGmshViewer reads
-it and does not write it today. ADR 0130 plans for the app to write the
-`/combinations` zone and nothing else.
+it, and writes the `/combinations` zone and nothing else: a User
+Combination the human saves in the app is a new generation `g<N+1>`
+(copy, add, replace; ADR 0130 A4), and one revert puts `@current` back.
+`UserFile(...).combinations()` reads what the app wrote like any other
+generation. The app never creates the file.
 
 ```python
 import numpy as np
@@ -433,7 +436,11 @@ UserFile("run.user.h5").results().entries                   # what the file hold
   back, and replaces the file only if nobody else changed it meanwhile
   (the second writer gets `UserWriteRefused`). `combinations=` adds a
   generation and keeps the earlier ones as the backup; `results=` adds or
-  replaces entries by name; `None` leaves a zone untouched.
+  replaces entries by name; `None` leaves a zone untouched. On Windows, a
+  `.user.h5` another program holds open (the app, h5py, a viewer) refuses
+  the write too: `UserWriteRefused`, its message starting `held-open:`.
+  Close it there and write again; the old file stays whole. A file whose
+  permissions deny you refuses as `access-denied:` instead.
 - **Staleness.** `staleness("run.user.h5", model_h5=..., results_file=...)`
   reports each zone. `/modes`, `/spectra` and `/entities` go stale when
   the model hashes change; a `/results` entry follows its `basis`
@@ -468,8 +475,10 @@ terms read `/spectra` through `UserSpectra`, the default of
 
 Named sets, plot definitions and saved views live in a fourth file of the
 set, `<stem>.workspace.h5`, never in `.user.h5`. It holds definitions
-only, never a result value. Today you write and read it from Python;
-ADR 0132 plans for the app to write it when the human saves:
+only, never a result value. Python and apeGmshViewer both read and
+write it. The app writes it when the human saves in its Sets panel,
+only from the human's window, through the same atomic write and with
+the same verdicts (`references/viewer.md` §9). From Python:
 
 ```python
 from apeGmsh.results.user import (
@@ -492,8 +501,13 @@ write_workspace("frame.workspace.h5", remove={"views": ["roof iso"]})
 - A given row replaces the row of the same name; every other row is
   copied verbatim. Like `.user.h5`, the write is atomic and refuses when
   another writer got there first. A tag the model lacks refuses the
-  write (`WorkspaceWriteRefused`). An unreadable old file is renamed
-  aside with a `WorkspaceRenamedAside` warning, never overwritten.
+  write (`WorkspaceWriteRefused`). On Windows, a workspace another
+  program holds open (the app, h5py, a viewer) refuses the write too,
+  with reason `held-open`: close it there and write again. Permissions
+  that deny you refuse with reason `access-denied`. The old file
+  stays whole. An unreadable old file is renamed aside with a
+  `WorkspaceRenamedAside` warning, never overwritten; if it is held open,
+  that refuses as `held-open` too, before anything is renamed.
 - **Verdicts.** Each member's coordinates are stored with the set (a
   node's position, an element's centroid). When the model is re-meshed
   or re-declared, `verdicts()` looks for each member where it was:
@@ -521,7 +535,10 @@ m.refused                                       # rows that refuse alone, with r
 it (`..` and absolute paths refuse). It names a `<stem>.h5`, never a
 sibling such as `.ladruno` or `.user.h5`. A row may name a file that a
 later run will write: the write accepts it, and each read refuses that
-row with reason `missing` until the file is there. A combination
+row with reason `missing` until the file is there. On Windows, a manifest
+another program holds open refuses the write (`VariantsWriteRefused`,
+reason `held-open`), and one whose permissions deny you refuses with
+reason `access-denied`; the old manifest stays whole. A combination
 never crosses variants (a term holds no path).
 (`tests/results/user/test_workspace_file.py`, `test_variants_manifest.py`)
 
@@ -552,7 +569,12 @@ ratio = ff.data[0, :, ff.components.index("footfall_ratio")]   # per fem.nodes.i
 ```
 
 Evaluate `response_nodes=ops.nodes.get(pg="Slab")` (self excitation at
-every slab node) when the map is the point. The driver, its rules and the figure accessors
+every slab node) when the map is the point. apeGmshViewer draws the map:
+the Contour card's User Results group offers `footfall` and its three
+columns, `NaN` nodes are no data, and it is never a deformed shape. A
+still is a `--render` shot with `"contour": {"field": "footfall",
+"component": "footfall_ratio", "source": "user"}` and no stage
+([viewer.md](viewer.md) §6). The driver, its rules and the figure accessors
 (`frf`, `mode_table`, `to_dataframe`) are in
 [opensees-bridge.md](opensees-bridge.md) §Footfall; worked floor
 `examples/footfall_two_bay_shell.py`; how-to
@@ -576,8 +598,33 @@ results.plot.history(node=412, component="displacement_x")
 ```
 
 `results.plot` is the headless renderer. Methods: `mesh / contour /
-deformed / history / vector_glyph / reactions / loads / line_force`.
+deformed / history / vector_glyph / reactions / loads / line_force /
+fibers / energy / cracks / node_envelope`.
 `ImportError` if the `[plot]` extra (matplotlib) is absent.
+
+**Crack map (ASDConcrete3D).** Record `material.crackPattern` (and
+`material.crackWidth`) on the concrete elements. The `.ladruno` reader
+names the buckets as Gauss components: `crack_c{1,2,3}_{x,y,z}` (up to
+three vectors along the crack normals, each as long as that crack's
+opening, cracking strain x lch, global frame; unused slots are 0) and
+`crack_width` (the largest opening). `material.crushPattern` (same labels,
+compression side) reads as `crush_c{1,2,3}_{x,y,z}`; there is no crush width.
+Without `-crackPlanes` only `crack_c1_*` is filled; `crack_width` equals
+the largest |c_k| in both modes.
+
+```python
+results.elements.gauss.get(pg="concrete", component="crack_width", time=step)
+ax = results.plot.cracks(step=step, pg="concrete", plane="xz",  # side view: x right, z up
+                         min_opening=0.05,   # hairline threshold, model length units
+                         half_length=13.0)   # default: 0.4 x projected GP spacing
+```
+
+One segment per open crack per Gauss point, across the projected normal,
+coloured and widened by opening, over a faint outline of the selected
+elements (`outline=False` drops it). It draws on **2-D** axes. A crack
+whose normal is perpendicular to the view plane has no trace and is
+skipped. Raises `RuntimeError` if the crack vectors were not recorded.
+# verified: tests/results/test_plot_cracks.py
 
 ### Interactive desktop viewer — `blocking=None` auto-detect
 

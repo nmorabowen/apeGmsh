@@ -64,6 +64,8 @@ Changelog = "https://github.com/nmorabowen/apeGmsh/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 plot = ["matplotlib", "scipy"]
+# apeGmsh.voxel: scipy.ndimage labels the 6-connected components (ADR 0139).
+voxel = ["scipy"]
 opensees = ["openseespy"]
 vtk = []  # VTKExport uses only numpy + stdlib
 dxf = ["ezdxf"]

@@ -16,8 +16,11 @@ single file and partition set:
   filter holds, and comes back labelled with its own ``fem_eid``;
 * an id that is no element of the archive, or an element the files did
   not record, is not read and :class:`WarnElementFilterUnread` names it;
-* an archive that does not describe the files (an unrelated stub
-  ``model_h5=``) leaves both arrays untouched.
+* an archive that knows none of the recorded ops tags (an unrelated
+  stub ``model_h5=``) leaves both arrays untouched;
+* an archive that knows some recorded ops tags but not all (a drifted
+  ``model.h5``) refuses every read with
+  :class:`ElementArchivePartial` (#2925).
 
 The value oracle is the reader's own untranslated read: each ops tag's
 rows, compared exactly. The live two-element MPCO decks that pin the
@@ -33,8 +36,10 @@ import numpy as np
 import pytest
 
 from apeGmsh.results.readers._tag_translation import (
+    ElementArchivePartial,
     ElementTagTranslator,
     WarnElementFilterUnread,
+    WarnElementIdCollision,
 )
 
 # (fem, ops) = (2, 1), (3, 2): fem 2 is also the ops tag of fem 3, so a
@@ -104,16 +109,74 @@ class TestReadTranslation:
 
     def test_an_unrelated_stub_archive_passes_both_arrays_through(self) -> None:
         """The stub ``model_h5=`` pattern: the file records ops tags the
-        archive does not hold, so nothing translates and nothing warns."""
+        archive holds none of, so nothing translates and nothing warns."""
         t = _translator()
-        t.declare_recorded(np.array([1, 5]))
+        t.declare_recorded(np.array([5, 6]))
         assert not t.describes_files()
-        for ids in ([2], [1], [2, 999]):
+        for ids in ([2], [5], [2, 999]):
             bucket, back = _silent(t.read_translation, np.array(ids))
             np.testing.assert_array_equal(bucket, ids)
-            np.testing.assert_array_equal(back(np.array([1, 5])), [1, 5])
+            np.testing.assert_array_equal(back(np.array([5, 6])), [5, 6])
         _, back = _silent(t.read_translation, None)
-        np.testing.assert_array_equal(back(np.array([1, 5])), [1, 5])
+        np.testing.assert_array_equal(back(np.array([5, 6])), [5, 6])
+
+    @pytest.mark.parametrize("ids", [None, [1], [2], [3, 999]])
+    def test_a_partial_archive_refuses_every_read(self, ids) -> None:
+        """#2925: the archive pairs ops 1 (fem 2) and 2 (fem 3); the files
+        record ops 2 and 50. Passing the read through read fem id 2 as
+        ops tag 2, fem 3's row. Every read is refused, by count."""
+        t = _translator()
+        t.declare_recorded(np.array([2, 50]))
+        assert not t.describes_files()
+        flt = None if ids is None else np.array(ids)
+        with pytest.raises(
+            ElementArchivePartial,
+            match=r"describes 1 of the 2 elements .* ops tags \[50\] are no "
+                  r"element of it",
+        ):
+            t.read_translation(flt)
+
+    def test_the_refusal_tells_a_pre_3230_modeldata_archive_to_rebuild(
+        self,
+    ) -> None:
+        """#2925 round 3: an archive ModelData wrote before #3230 stamped
+        file-internal element ids and lands here; the message says to
+        rebuild it, beside its N-of-M count and the unknown tags."""
+        t = _translator()
+        t.declare_recorded(np.array([2, 50]))
+        with pytest.raises(ElementArchivePartial) as info:
+            t.read_translation(None)
+        msg = str(info.value)
+        assert "describes 1 of the 2 elements" in msg
+        assert "ops tags [50] are no element of it" in msg
+        assert "ModelData wrote before #3230" in msg
+        assert "rebuild it with ModelData(fem)...write()" in msg
+
+    def test_a_sentinel_element_counts_as_known(self) -> None:
+        """A recorded tag the archive emitted without a mesh id is known:
+        with it, one unknown tag makes the archive partial."""
+        t = _translator(ops_only=(7,))
+        t.declare_recorded(np.array([7, 50]))
+        with pytest.raises(ElementArchivePartial, match=r"1 of the 2 .*\[50\]"):
+            t.read_translation(None)
+
+    def test_partitions_are_judged_on_their_union(self) -> None:
+        """No partition alone is partial (one is all known, one is all
+        unknown); the set is, and every read refuses."""
+        t = _translator()
+        t.declare_recorded(np.array([1, 2]))
+        t.declare_recorded(np.array([50, 51]))
+        with pytest.raises(
+            ElementArchivePartial, match=r"2 of the 4 .*\[50, 51\]",
+        ):
+            t.read_translation(np.array([2]))
+
+    def test_no_recorded_element_is_described(self) -> None:
+        t = _translator()
+        t.declare_recorded(np.array([], dtype=np.int64))
+        assert t.describes_files()
+        bucket, _ = _silent(t.read_translation, None)
+        assert bucket is None
 
     def test_partitions_declare_into_one_union(self) -> None:
         """Each partition records part of the model; an element held by
@@ -306,6 +369,38 @@ class TestReaders:
         finally:
             reader.close()
         assert got == {}
+
+    @pytest.mark.parametrize("ids", [None, [2], [3]])
+    def test_a_partial_archive_refuses_the_read(self, case, ids) -> None:
+        """#2925: the archive pairs ops 1 (fem 2) only; the files record
+        ops 1 and 2. Passed through, the filter [2] read ops tag 2 (fem
+        3's row in the true pairing). A partition set is judged on its
+        union: neither partition alone is partial."""
+        open_reader, read = case
+        reader = open_reader()
+        reader.attach_tag_map(ElementTagTranslator({2: 1}, {1: 2}))
+        try:
+            with pytest.raises(
+                ElementArchivePartial, match=r"1 of the 2 .*\[2\] are no",
+            ):
+                read(reader, None if ids is None else np.array(ids))
+        finally:
+            reader.close()
+
+    def test_a_stub_archive_passes_the_read_through(self, case) -> None:
+        """An archive that knows none of the recorded tags reads the
+        file's own ops tags, untranslated and silent."""
+        oracle = _oracle(case)
+        open_reader, read = case
+        reader = open_reader()
+        reader.attach_tag_map(ElementTagTranslator({20: 10}, {10: 20}))
+        try:
+            got = _rows(_silent(read, reader, np.array([2])))
+            assert sorted(got) == [2]
+            np.testing.assert_array_equal(got[2], oracle[2])
+            assert sorted(_rows(_silent(read, reader, None))) == [1, 2]
+        finally:
+            reader.close()
 
 
 # ── A lone unpaired id that equals an emitted ops tag (G18 shape) ──────
@@ -503,3 +598,157 @@ def test_a_mixed_paired_and_sentinel_bucket_reads_fem_keyed(tmp_path) -> None:
             )
     finally:
         reader.close()
+
+
+# ── A sentinel ops tag equal to a paired fem id (#2076) ────────────────
+#
+# An element emitted without a mesh id is addressed by its ops tag; a
+# paired one by its fem id. When the two coincide the id names two
+# elements: a filter holding it is refused by name, an unfiltered read
+# whose index carries it warns, and every read of the archive warns once.
+
+
+def _shared_translator() -> ElementTagTranslator:
+    """The card's repro: fem 1 -> ops 5, fem 2 -> ops 6, and a sentinel
+    element at ops 1, so id 1 is fem 1 and the sentinel."""
+    t = ElementTagTranslator({1: 5, 2: 6}, {5: 1, 6: 2}, ops_only=(1,))
+    t.declare_recorded(np.array([1, 5, 6]))
+    return t
+
+
+class TestSharedIds:
+
+    def test_a_filter_holding_a_shared_id_is_refused_by_name(self) -> None:
+        """It returned bucket [5], the paired element's row, with no word
+        that the id also names the sentinel element."""
+        t = _shared_translator()
+        with pytest.raises(
+            ValueError, match=r"\[1 \(fem id of ops tag 5\)\] each name two",
+        ):
+            t.read_translation(np.array([2, 1]))
+
+    def test_an_unfiltered_index_with_a_shared_id_warns(self) -> None:
+        """The index [1, 1, 2] labels two elements 1; it must say so."""
+        t = _shared_translator()
+        bucket, back = t.read_translation(None)
+        assert bucket is None
+        with pytest.warns(WarnElementIdCollision, match=r"carries ids \[1 "):
+            labels = back(np.array([1, 5, 6]))
+        np.testing.assert_array_equal(labels, [1, 1, 2])
+        # Every such read warns, not only the first.
+        with pytest.warns(WarnElementIdCollision, match=r"carries ids \[1 "):
+            back(np.array([1]))
+
+    def test_an_unshared_filter_reads_and_warns_once(self) -> None:
+        t = _shared_translator()
+        with pytest.warns(
+            WarnElementIdCollision, match=r"under OpenSees tags \[1 ",
+        ):
+            bucket, back = t.read_translation(np.array([2]))
+        np.testing.assert_array_equal(bucket, [6])
+        np.testing.assert_array_equal(back(bucket), [2])
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", WarnElementIdCollision)
+            bucket, _ = t.read_translation(np.array([2]))
+        np.testing.assert_array_equal(bucket, [6])
+
+    def test_an_unrelated_stub_archive_stays_silent(self) -> None:
+        """A stub archive's pairing never fires, so its shared ids
+        neither refuse nor warn."""
+        t = ElementTagTranslator({1: 5, 2: 6}, {5: 1, 6: 2}, ops_only=(1,))
+        t.declare_recorded(np.array([98, 99]))
+        assert not t.describes_files()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", WarnElementIdCollision)
+            bucket, back = t.read_translation(np.array([1]))
+            np.testing.assert_array_equal(bucket, [1])
+            np.testing.assert_array_equal(back(np.array([98, 99])), [98, 99])
+
+
+def test_a_shared_id_through_the_mpco_reader(tmp_path: Path) -> None:
+    """One Gauss bucket recording ops 1, 2 (fem 7, 8) and a sentinel at
+    ops 7: the unfiltered read returns the index [7, 8, 7] and warns, a
+    filter [7] is refused, and [8] still returns ops 2's rows."""
+    reader = _mpco_reader(_mpco_files(tmp_path, [[1, 2, 7]]))
+    reader.attach_tag_map(ElementTagTranslator(
+        {7: 1, 8: 2}, {1: 7, 2: 8}, ops_only=(7,),
+    ))
+    try:
+        with pytest.warns(WarnElementIdCollision, match=r"carries ids \[7 "):
+            slab = _mpco_read(reader, None)
+        np.testing.assert_array_equal(slab.element_index, [7, 8, 7])
+        with pytest.raises(ValueError, match=r"\[7 \(fem id of ops tag 1\)\]"):
+            _mpco_read(reader, np.array([7]))
+        got = _rows(_mpco_read(reader, np.array([8])))
+        assert sorted(got) == [8]
+        # value = ops_tag * 100 + step * 10 (component 0)
+        np.testing.assert_array_equal(got[8][:, 0], [200.0, 210.0])
+    finally:
+        reader.close()
+
+
+def _block_with_springs(path: Path, element_tags: str) -> ElementTagTranslator:
+    """The natural model that reaches the overlap: a 4x4x4 ``stdBrick``
+    block with surface physical groups ``top``/``bot`` (their quads take
+    the low fem ids) and five node-pair ``ZeroLength`` ground springs
+    (sentinel fem ids), emitted with ``element_tags``. Returns the
+    translator built from its archive, every element declared recorded."""
+    from apeGmsh import apeGmsh
+    from apeGmsh.opensees import apeSees
+    from apeGmsh.opensees.element.zero_length import ZeroLengthMatDir
+    from apeGmsh.opensees.opensees_model import OpenSeesModel
+
+    side = 10.0
+    with apeGmsh(model_name="block", verbose=False, units="kN_m_s") as g:
+        g.model.geometry.add_box(0.0, 0.0, 0.0, side, side, side, label="v")
+        g.physical.add_volume("v", name="Vol")
+        for z, name in ((side, "top"), (0.0, "bot")):
+            tags = g.model.select(None, dim=2).in_box(
+                (-1, -1, z - 0.1), (side + 1, side + 1, z + 0.1),
+            ).result().tags()
+            g.physical.add_surface(tags, name=name)
+        grounds = [
+            g.decouple_node(coords=(0.0, 0.0, -1.0 - k), label=f"gnd_{k}")
+            for k in range(5)
+        ]
+        g.mesh.recipe.structured(size=2.5, fallback="strict")
+        fem = g.mesh.queries.get_fem_data(dim=None)
+    decoupled = {int(n) for n in fem.nodes.decoupled_ids}
+    mesh_nodes = [int(n) for n in fem.nodes.ids if int(n) not in decoupled]
+    ops = apeSees(fem, _artifacts=False, element_tags=element_tags)
+    ops.model(ndm=3, ndf=3)
+    steel = ops.nDMaterial.ElasticIsotropic(E=2.0e8, nu=0.3, rho=0.0, name="s")
+    ops.element.stdBrick(pg="Vol", material=steel)
+    spring = ops.uniaxialMaterial.ElasticMaterial(E=2.0e8)
+    dirs = tuple(ZeroLengthMatDir(material=spring, dof=d) for d in (1, 2, 3))
+    for k, gnd in enumerate(grounds):
+        ops.element.ZeroLength(nodes=(gnd, mesh_nodes[k]), mat_dirs=dirs)
+        ops.fix(nodes=[int(gnd.tag)], dofs=(1, 1, 1))
+    ops.h5(str(path))
+    model = OpenSeesModel.from_h5(str(path))
+    t = ElementTagTranslator.from_model(model)
+    t.declare_recorded(np.array([int(r.tag) for r in model.elements()]))
+    return t
+
+
+@pytest.mark.parametrize("element_tags", ["sequential", "fem"])
+def test_the_natural_block_with_springs(tmp_path: Path, element_tags) -> None:
+    """The bricks are fem 33..96 (at ops 7..70 under ``sequential``) and
+    the springs, which have no fem id, are numbered above the largest fem
+    id of the snapshot (216; #2926: ops 217..221) under either mode, so no
+    id is shared and a ``pg="Vol"`` filter (every brick fem id) reads
+    every brick silently. Before #2926 the ``sequential`` springs took ops
+    71..75, the fem ids of five bricks, and the filter was refused."""
+    t = _block_with_springs(tmp_path / "model.h5", element_tags)
+    assert t.describes_files()
+    bricks = np.arange(33, 97, dtype=np.int64)
+    springs = np.arange(217, 222, dtype=np.int64)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", WarnElementIdCollision)
+        warnings.simplefilter("error", WarnElementFilterUnread)
+        bucket, back = t.read_translation(bricks)
+        np.testing.assert_array_equal(back(bucket), bricks)
+        # The springs read by their ops tags, above every fem id.
+        bucket, back = t.read_translation(springs)
+    np.testing.assert_array_equal(bucket, springs)
+    np.testing.assert_array_equal(back(bucket), springs)
