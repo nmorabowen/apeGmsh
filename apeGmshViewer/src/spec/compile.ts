@@ -82,7 +82,7 @@ export const BASE_EVENTS: readonly Event[] = [
  * `variants.study`), whether it is already the compare set, or why a shot
  * cannot compare with it.
  */
-export type VariantOf = (label: string) => { ok: true; row: { index: number; label: string }; open: boolean } | { ok: false; reason: string };
+type VariantOf = (label: string) => { ok: true; row: { index: number; label: string }; open: boolean } | { ok: false; reason: string };
 
 const list = (xs: readonly string[]): string => (xs.length ? xs.join(", ") : "none");
 

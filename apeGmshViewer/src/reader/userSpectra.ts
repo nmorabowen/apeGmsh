@@ -19,6 +19,7 @@
 import { CombinationRefused, makeCase, type Case, type EvalReason, type Source } from "../combination/evaluate.ts";
 import { makeField, type Field } from "../combination/field.ts";
 import { openH5 } from "./h5open.ts";
+import { H5T_FLOAT } from "./h5util.ts";
 import { pyFloat, type FpDataset, type FpGroup, type FpH5 } from "./rf1.ts";
 import { MODE_KINDS, pyList, pyShape, pyStr } from "./userModes.ts";
 import { nameProblem, type Refusal, type StateAddress } from "./userRules.ts";
@@ -208,7 +209,6 @@ export type CaseRead = { ok: true; value: CaseValues } | { ok: false; reason: Ex
 /** `/spectra` as reader/userFile.ts `UserIndex.spectra` holds it (structural: that module imports this one). */
 export type SpectraZone = { ok: true; value: { cases: readonly SpectrumCase[]; refused: readonly Refusal[] } } | { ok: false; reason: string } | null;
 
-const H5T_FLOAT = 1;
 
 /** The node at `path` under `g`, h5py's `in` link by link, or null where a link is missing. */
 function walk(g: FpGroup, path: string): unknown {

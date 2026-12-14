@@ -112,10 +112,13 @@ export function contourLines(
         ? v.signed
           ? "User Combination: signed"
           : "User Combination: unsigned, shown as a contour only (ADR 0130 D4)"
-        : !v.stepMeasured
+        : v.stepFailed !== null
+          ? `step ${s.phase.at?.kind === "results" ? s.phase.at.step + 1 : "?"}: its range could not be measured (${v.stepFailed})`
+          : !v.stepMeasured
           ? `step ${s.phase.at?.kind === "results" ? s.phase.at.step + 1 : "?"} loading`
           : null,
-    loading: v.state !== "user" && v.state !== "difference" && v.state !== "combination" && !v.stepMeasured,
+    // VR5-j8: a step whose range failed is not loading: the legend states the failure as a note.
+    loading: v.state !== "user" && v.state !== "difference" && v.state !== "combination" && !v.stepMeasured && v.stepFailed === null,
     topology: v.state === "element" ? v.topologyLabel : null,
     axes: v.state === "element" && v.component.local ? "Axes: local (the component's name says so)." : null,
   };
@@ -605,6 +608,11 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
     // A step on its way is said in the heading, which every step leaves the same height: a line here would move the cards below.
     if (lines.state && lines.loading) contourHead?.append(el("span", "step-pending", lines.state));
     else if (lines.state) contourCard.append(el("div", "legend-note", lines.state));
+    // VR5-j8: a failed step range is said in the heading too, which a collapsed card still shows (renderer/style.css);
+    // the note above gives why.
+    if ((v.state === "ready" || v.state === "element") && v.stepFailed !== null) {
+      contourHead?.append(el("span", "step-pending refused-field", `step ${s.phase.at?.kind === "results" ? s.phase.at.step + 1 : "?"}: range failed`));
+    }
     contourCard.append(noDataRow());
 
     const modes = el("div", "legend-mode contour-modes");

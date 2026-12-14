@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import * as h5wasm from "h5wasm/node";
 import { goToSource, isRemotePath, type SourceEnv } from "../../src/main/source.ts";
-import { openProvenance } from "../../src/main/zones.ts";
+import { openProvenance } from "../../src/main/loader/zones.ts";
 import { tree, writeTree } from "../zones/tree.ts";
 
 const HOST = "vu14-remote.invalid";

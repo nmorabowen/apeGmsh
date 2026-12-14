@@ -16,29 +16,26 @@ const PANEL_ALLOW = ["^src/state/(store|selectors|types)\\.ts$", "^src/ui/"];
 // Each allow-list is pinned at the edges that exist today (value imports only;
 // `import type` is exempt). An allow-list may shrink; growing one is a
 // maintainer gate (PROGRAM.md section 4).
-const READER_TO_STATE = {
-  "src/reader/ladruno.ts": ["src/state/results.ts", "src/state/units.ts"],
-  "src/reader/results.ts": ["src/state/results.ts", "src/state/types.ts", "src/state/units.ts"],
-  "src/reader/read.ts": ["src/state/results.ts"],
-  "src/reader/ladrunoParticles.ts": ["src/state/units.ts"],
-};
-const STATE_TO_READER = {
-  "src/state/lineDiagram.ts": ["src/reader/ladruno.ts"],
-  "src/state/decls.ts": ["src/reader/read.ts"],
-  "src/state/selectors.ts": ["src/reader/geometry.ts", "src/reader/provenance.ts", "src/reader/userRules.ts"],
-  "src/state/load.ts": ["src/reader/provenance.ts"],
-  "src/state/frameExtrusion.ts": ["src/reader/equivalentSection.ts"],
-};
-// Files in src/main/ outside loader/ that name h5wasm. combinations.ts and
-// workspace.ts reach it through reader/h5open.ts and reader/workspace.ts; their
-// writes stay allowed (ADR 0137 D2), the reads leave in VR3-c.
-const H5_IN_MAIN = ["src/main/main.ts", "src/main/combinations.ts", "src/main/workspace.ts", "src/main/zones.ts", "src/main/modes/measure.ts"];
+// VR3-e (#3190): the shared vocabulary moved to src/schema/ and the section-profile
+// geometry to src/mesh/, which both sides import. VR3-f (#3191) moved the values
+// selectors.ts took from the reader (the combination vocabulary, the geometry
+// pairing rule, the provenance origin floor) to src/schema/ too, so both maps
+// are empty: neither side imports a value from the other.
+const READER_TO_STATE = {};
+const STATE_TO_READER = {};
+// Files in src/main/ outside loader/ that import h5wasm: the two writers, which
+// bind it in their own deps (`nodeCombinationDeps`, `nodeDeps`). Their writes
+// stay in main (ADR 0137 D2, plan D2: reads only). VR3-c (#3188) moved every
+// read into the loader process: the `.user.h5`, /meta/lineage and measure reads
+// are loader ops, and the zone readers are src/main/loader/zones.ts.
+const H5_IN_MAIN = ["src/main/combinations.ts", "src/main/workspace.ts"];
 // Reader modules a panel reaches transitively today (every panel, through
-// state/store -> reduce and state/selectors).
+// state/store -> reduce and state/selectors). VR3-f (#3191) dropped geometry
+// and provenance, which a panel reached only through selectors.ts.
 const PANEL_REACHES_READER = [
-  "equivalentSection", "geometry", "h5open", "ladruno", "ladrunoChecks", "ladrunoElements", "ladrunoGauss",
-  "ladrunoInfo", "ladrunoLayers", "ladrunoLocalAxes", "ladrunoNodal", "ladrunoParticles", "ladrunoParts",
-  "layerVariants", "legacySimplex", "provenance", "read", "results", "rf1", "userRules",
+  "h5open", "h5util", "ladruno", "ladrunoChecks", "ladrunoElements", "ladrunoGauss",
+  "ladrunoHinges", "ladrunoInfo", "ladrunoLayers", "ladrunoLineStations", "ladrunoLocalAxes", "ladrunoNodal", "ladrunoParticles", "ladrunoParts", "ladrunoProvenance", "ladrunoTypes",
+  "layerVariants", "legacySimplex", "read", "results", "rf1", "userRules",
 ].map((m) => `^src/reader/${m}\.ts$`);
 
 const exact = (f) => `^${f.replace(/[.]/g, "\.")}$`;
@@ -67,12 +64,28 @@ function edgeRatchet(name, comment, fromDir, toDir, edges) {
 /** @type {import('dependency-cruiser').IConfiguration} */
 module.exports = {
   forbidden: [
-    ...edgeRatchet("no-reader-to-state", "VR0 A2: reader/ reaches state/ only through the 7 value edges pinned today", "^src/reader/", "^src/state/", READER_TO_STATE),
-    ...edgeRatchet("no-state-to-reader", "VR0 A3: state/ reaches reader/ only through the 7 value edges pinned today", "^src/state/", "^src/reader/", STATE_TO_READER),
+    ...edgeRatchet("no-reader-to-state", "VR0 A2 / VR3-e: reader/ imports no value from state/; the shared vocabulary is src/schema/", "^src/reader/", "^src/state/", READER_TO_STATE),
+    ...edgeRatchet("no-state-to-reader", "VR0 A3 / VR3-e / VR3-f: state/ imports no value from reader/; the shared vocabulary is src/schema/", "^src/state/", "^src/reader/", STATE_TO_READER),
+    {
+      name: "neutral-schema-mesh",
+      severity: "error",
+      comment:
+        "VR5-m (#3200): src/schema/ and src/mesh/ are what reader/ and state/ share, so they import no value from either (import type is exempt). A value one of them re-exports would be a reader <-> state edge the two ratchets above do not see",
+      from: { path: "^src/(schema|mesh)/" },
+      to: { path: "^src/(state|reader)/", dependencyTypesNot: ["type-only"] },
+    },
+    {
+      name: "selectors-internal-hidden",
+      severity: "error",
+      comment:
+        "VR5-k / VR5-m (#3283): selectors/internal.ts holds the selectors only other selectors call. Nothing outside src/state/selectors/ imports it, the barrel state/selectors.ts included, so no panel can reach those names",
+      from: { pathNot: "^src/state/selectors/" },
+      to: { path: "^src/state/selectors/internal\\.ts$" },
+    },
     {
       name: "h5-off-main",
       severity: "error",
-      comment: "VR0 A5 / ADR 0137 D2: h5wasm is imported in src/main/ only by the loader process and the 5 files pinned today",
+      comment: "VR0 A5 / ADR 0137 D2: h5wasm is imported in src/main/ only by the loader process and the 2 writers pinned (VR3-c)",
       from: { path: "^src/main/", pathNot: ["^src/main/loader/", ...H5_IN_MAIN.map(exact)] },
       to: { path: "^h5wasm(/|$)" },
     },
@@ -110,6 +123,14 @@ module.exports = {
       comment: "ADR 0137 D2 (#3058): main reads a model only through the loader process (src/main/loader/), never on the thread that owns the windows",
       from: { path: "^src/main/", pathNot: "^src/main/loader/" },
       to: { path: "^src/reader/node\.ts$" },
+    },
+    {
+      name: "main-reads-in-loader",
+      severity: "error",
+      comment:
+        "VR3-c (#3188): main.ts and the modes read no HDF5 file themselves (.user.h5, /meta/lineage, the measure reads are loader ops); they import types only from src/reader/, from loader/zones.ts and from main/results.ts (ResultsHost wraps a reader; VR5-u2 #3240 moved the compareStagesOf main.ts takes to main/compareStages.ts). Exempt: reader/variants.ts (a JSON manifest, no HDF5) and reader/node.ts (model-read-in-loader's). Module-granular: another main/ module that wraps a reader is not seen here until it is named",
+      from: { path: "^src/main/(main\.ts$|modes/)" },
+      to: { path: "^src/(reader/|main/loader/zones\.ts$|main/results\.ts$)", pathNot: ["^src/reader/variants\.ts$", "^src/reader/node\.ts$"], dependencyTypesNot: ["type-only"] },
     },
     {
       name: "tool-isolation",

@@ -18,8 +18,7 @@
 // - a pick on the deformed mesh selects the element drawn there.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -40,6 +39,7 @@ import { loadModel } from "../../src/state/load.ts";
 import { deformView, noticesOf, resultsPairing } from "../../src/state/selectors.ts";
 import type { ResultsStage, SpatialNdm } from "../../src/state/types.ts";
 import { closedForm, harness, NODATA, NODATA_RESULTS, opened, STAGED, STAGED_RESULTS, STAGES, until } from "../contour/harness.ts";
+import { tempDir } from "../tmpdir.ts";
 
 const DEFORM_2D = fileURLToPath(new URL("../../fixtures/deform_2d.h5", import.meta.url));
 const DEFORM_2D_RESULTS = fileURLToPath(new URL("../../fixtures/deform_2d.ladruno", import.meta.url));
@@ -363,7 +363,7 @@ test("a refused axis in the app: the deformed shape is refused with the reason, 
 });
 
 test("reload: a re-read of the same path deforms again (the key carries the results-read count)", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "v4d-"));
+  const dir = tempDir("v4d-");
   const path = join(dir, "same.results.h5");
   copyFileSync(STAGED_RESULTS, path);
   const h = await opened(STAGED, path);
@@ -575,7 +575,7 @@ test("oracle (.ladruno, paired frame3d): every deformed vertex is MODEL/NODES/CO
 
 test("mutation (.ladruno): DISPLACEMENT relabelled Ux,Uq,Uz refuses the deformed shape by the label's name", async () => {
   await h5wasm.ready;
-  const p = join(mkdtempSync(join(tmpdir(), "v4lb2-")), "ladruno_frame3d.ladruno");
+  const p = join(tempDir("v4lb2-"), "ladruno_frame3d.ladruno");
   copyFileSync(FRAME3D, p);
   const f = new h5wasm.File(p, "a");
   try {
@@ -629,7 +629,7 @@ test("paired modal .ladruno through the store: mode 1 is a ready deformed shape 
   // A stamped copy of frame3d (pairs with ladruno_frame3d.h5 by its PROVENANCE) with a modal
   // record added under MODEL_STAGE[1], as the fork writes one (§7.1 / §7.1.1): mode 1 sways in x.
   await h5wasm.ready;
-  const p = join(mkdtempSync(join(tmpdir(), "v4lb2-modal-")), "modal3d.ladruno");
+  const p = join(tempDir("v4lb2-modal-"), "modal3d.ladruno");
   copyFileSync(FRAME3D, p);
   const root = "MODEL_STAGE[1]";
   const coords = await ladrunoArray(FRAME3D, `${root}/MODEL/NODES/COORDINATES`);

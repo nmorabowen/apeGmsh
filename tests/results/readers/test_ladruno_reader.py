@@ -2780,3 +2780,194 @@ def test_reader_refuses_an_out_of_range_spatial_dim(
         with pytest.raises(SpatialDimInvalid, match="SPATIAL_DIM"):
             r.opensees_model()
 
+
+
+# ── read_local_axes under a sentinel/fem id collision (#2933) ─────────
+#
+# The card's repro: fem 1 -> ops 5, fem 2 -> ops 6, fem 3 -> ops 9 (an
+# element with no frame), and an element emitted without a mesh id at
+# ops ``sentinel``. With sentinel 1, id 1 names fem 1 and the sentinel:
+# the file's frames {1: qA, 5: qB, 6: qC} folded into one entry 1 -> qB,
+# and a filter [1] returned it with no refusal.
+
+_QA = np.array([0.5, 0.5, 0.5, 0.5])
+_QB = np.array([0.0, 1.0, 0.0, 0.0])
+_QC = np.array([0.0, 0.0, 1.0, 0.0])
+_IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
+
+
+def _collision_reader(tmp_path: Path, *, sentinel: int, stub: bool = False):
+    """``beam3d.ladruno`` rewritten to record ops ``sentinel``, 5, 6, 9, with
+    frames at ``sentinel`` (qA), 5 (qB) and 6 (qC), and a translator
+    attached. ``stub`` attaches a pairing that does not describe the
+    file (an unrelated ``model_h5=``): it pairs none of the file's
+    recorded tags, so it passes through. A stub naming even one of
+    them is a partial archive and is refused (#2925)."""
+    import shutil
+
+    import h5py
+
+    from apeGmsh.results.readers._tag_translation import ElementTagTranslator
+
+    path = tmp_path / f"collision_{sentinel}.ladruno"
+    shutil.copyfile(BEAM, path)
+    with h5py.File(path, "a") as h:
+        stage = h["MODEL_STAGE[1]/MODEL"]
+        conn = stage["ELEMENTS/5-ElasticBeam3d[1:0]"]
+        del conn["CONNECTIVITY"]
+        conn.create_dataset("CONNECTIVITY", data=np.array(
+            [[t, 1, 2] for t in (sentinel, 5, 6, 9)], dtype=np.int32,
+        ))
+        axes = stage["LOCAL_AXES/5-ElasticBeam3d"]
+        del axes["ID"], axes["FRAME"]
+        axes.create_dataset("ID", data=np.array([sentinel, 5, 6], dtype=np.int32))
+        axes.create_dataset("FRAME", data=np.stack([_QA, _QB, _QC]))
+        # The fixture's one recorded element result is ops 1's.
+        h["MODEL_STAGE[1]/RESULTS/ON_ELEMENTS/localForce/"
+          "5-ElasticBeam3d[1:0:0]/ID"][...] = sentinel
+    reader = LadrunoReader(path)
+    if stub:
+        translator = ElementTagTranslator({1: 50, 2: 60}, {50: 1, 60: 2})
+    else:
+        translator = ElementTagTranslator(
+            {1: 5, 2: 6, 3: 9}, {5: 1, 6: 2, 9: 3}, ops_only=(sentinel,),
+        )
+    reader.attach_tag_map(translator)
+    return reader
+
+
+def _quats(la) -> "dict[int, np.ndarray]":
+    return dict(zip(la.element_ids.tolist(), la.quaternions))
+
+
+def test_local_axes_filter_holding_a_shared_id_is_refused(tmp_path) -> None:
+    """It returned [1] with qB (the paired element's frame, folded over
+    the sentinel's qA) and only a collision warning."""
+    with _collision_reader(tmp_path, sentinel=1) as r:
+        with pytest.raises(
+            ValueError, match=r"\[1 \(fem id of ops tag 5\)\] each name two",
+        ):
+            r.read_local_axes("stage_0", element_ids=np.array([2, 1]))
+        # A plain list is refused the same way, on every read.
+        with pytest.raises(ValueError, match="each name two"):
+            r.read_local_axes("stage_0", element_ids=[1])
+
+
+def test_local_axes_unshared_filter_reads_fem_keyed_and_warns_once(
+    tmp_path,
+) -> None:
+    """Ids 2 and 3 are unshared: fem 2 reads ops 6's frame, fem 3 (no
+    frame) falls back to identity, and the archive's collision warning
+    fires once, not again on the next read."""
+    import warnings
+
+    from apeGmsh.results.readers._tag_translation import (
+        WarnElementFilterUnread,
+        WarnElementIdCollision,
+    )
+
+    with _collision_reader(tmp_path, sentinel=1) as r:
+        with pytest.warns(
+            WarnElementIdCollision, match=r"under OpenSees tags \[1 ",
+        ) as caught:
+            la = r.read_local_axes("stage_0", element_ids=np.array([2, 3]))
+        assert len([w for w in caught
+                    if w.category is WarnElementIdCollision]) == 1
+        assert la.element_ids.tolist() == [2, 3]
+        np.testing.assert_array_equal(la.quaternions[0], _QC)
+        np.testing.assert_array_equal(la.quaternions[1], _IDENTITY)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", WarnElementIdCollision)
+            warnings.simplefilter("error", WarnElementFilterUnread)
+            again = r.read_local_axes("stage_0", element_ids=np.array([2]))
+        np.testing.assert_array_equal(again.quaternions[0], _QC)
+
+
+def test_local_axes_unfiltered_read_of_shared_ids_warns(tmp_path) -> None:
+    """``element_ids=None`` reads every frame; its index carries id 1
+    twice over, so it warns naming it."""
+    from apeGmsh.results.readers._tag_translation import WarnElementIdCollision
+
+    with _collision_reader(tmp_path, sentinel=1) as r:
+        with pytest.warns(WarnElementIdCollision, match=r"carries ids \[1 "):
+            la = r.read_local_axes("stage_0")
+        assert la.element_ids.tolist() == [1, 2]
+        np.testing.assert_array_equal(_quats(la)[2], _QC)
+
+
+def test_local_axes_fresh_archive_neither_warns_nor_refuses(tmp_path) -> None:
+    """A ``sequential`` archive after #2936 puts the sentinel above every
+    fem id (ops 4 here): no id is shared, so every read is silent and
+    each frame keeps its own label."""
+    import warnings
+
+    from apeGmsh.results.readers._tag_translation import (
+        WarnElementFilterUnread,
+        WarnElementIdCollision,
+    )
+
+    with _collision_reader(tmp_path, sentinel=4) as r:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", WarnElementIdCollision)
+            warnings.simplefilter("error", WarnElementFilterUnread)
+            whole = _quats(r.read_local_axes("stage_0"))
+            some = r.read_local_axes("stage_0", element_ids=np.array([4, 1, 3]))
+        assert sorted(whole) == [1, 2, 4]
+        np.testing.assert_array_equal(whole[4], _QA)
+        np.testing.assert_array_equal(whole[1], _QB)
+        np.testing.assert_array_equal(whole[2], _QC)
+        assert some.element_ids.tolist() == [4, 1, 3]
+        np.testing.assert_array_equal(some.quaternions[0], _QA)
+        np.testing.assert_array_equal(some.quaternions[1], _QB)
+        np.testing.assert_array_equal(some.quaternions[2], _IDENTITY)
+
+
+def test_local_axes_stub_archive_passes_through(tmp_path) -> None:
+    """A pairing that does not describe the file neither refuses nor
+    warns: ids read as the file's own tags, as before."""
+    import warnings
+
+    from apeGmsh.results.readers._tag_translation import (
+        WarnElementFilterUnread,
+        WarnElementIdCollision,
+    )
+
+    with _collision_reader(tmp_path, sentinel=1, stub=True) as r:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", WarnElementIdCollision)
+            warnings.simplefilter("error", WarnElementFilterUnread)
+            la = r.read_local_axes("stage_0", element_ids=np.array([1, 5, 7]))
+            whole = _quats(r.read_local_axes("stage_0"))
+        np.testing.assert_array_equal(la.quaternions[0], _QA)
+        np.testing.assert_array_equal(la.quaternions[1], _QB)
+        np.testing.assert_array_equal(la.quaternions[2], _IDENTITY)
+        assert sorted(whole) == [1, 5, 6]
+
+
+def test_local_axes_id_that_is_no_element_warns_and_falls_back(
+    tmp_path,
+) -> None:
+    """Id 77 is no element of the archive: like every element read it
+    warns by name instead of being read as an ops tag, and keeps the
+    identity frame."""
+    from apeGmsh.results.readers._tag_translation import (
+        WarnElementFilterUnread,
+    )
+
+    with _collision_reader(tmp_path, sentinel=4) as r:
+        with pytest.warns(WarnElementFilterUnread, match=r"77"):
+            la = r.read_local_axes("stage_0", element_ids=np.array([2, 77]))
+        assert la.element_ids.tolist() == [2, 77]
+        np.testing.assert_array_equal(la.quaternions[0], _QC)
+        np.testing.assert_array_equal(la.quaternions[1], _IDENTITY)
+
+
+def test_local_axes_ids_do_not_alias_the_callers_array(tmp_path) -> None:
+    """The returned ``element_ids`` is a copy: writing into the caller's
+    array after the read leaves the result unchanged (review F2 on
+    #2933, where a ``.ravel()`` returned a view of an int64 input)."""
+    with _collision_reader(tmp_path, sentinel=4) as r:
+        ids = np.array([2, 3], dtype=np.int64)
+        la = r.read_local_axes("stage_0", element_ids=ids)
+        ids[0] = 99
+        assert la.element_ids.tolist() == [2, 3]

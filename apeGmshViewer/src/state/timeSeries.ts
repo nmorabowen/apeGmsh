@@ -22,6 +22,7 @@
 //
 // Every refusal names its cause. A caller never turns one into a silent 1.
 
+import { lowerBound } from "../mesh/numeric.ts";
 import type { Param } from "../model/types.ts";
 import type { Definitions, DefObject } from "./types.ts";
 
@@ -131,14 +132,7 @@ function interpolatePathSeries(time: number, times: readonly number[], values: r
   }
   if (time < times[0]! || time > times[n - 1]!) return value(0);
   // k: the first point whose time is >= t (lower bound), so times[k-1] < t when k > 0.
-  let lo = 0;
-  let hi = n - 1;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (times[mid]! < time) lo = mid + 1;
-    else hi = mid;
-  }
-  const k = lo;
+  const k = lowerBound(times, time);
   // At a point's time, the first point with that time (OpenSees, not numpy: see above).
   if (times[k] === time) return value(factor * values[k]!);
   const t0 = times[k - 1]!;

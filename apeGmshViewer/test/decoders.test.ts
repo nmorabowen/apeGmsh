@@ -3,14 +3,17 @@
 // read back from the app. Plus the reader's args_str merge on a real file.
 
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import * as h5wasm from "h5wasm/node";
-import { resolveChain } from "../src/chain/resolve.ts";
 import type { ModelFile, OpsObject, Param } from "../src/model/types.ts";
 import { emptyDefinitions, readModel, type H5Module } from "../src/reader/read.ts";
+import { BlobStore } from "../src/state/blobs.ts";
+import { cellPath } from "../src/state/decls.ts";
+import { loadModel } from "../src/state/load.ts";
+import { chainOf } from "../src/state/selectors.ts";
+import { initialState, reduce } from "../src/state/store.ts";
+import { tempDir } from "./tmpdir.ts";
 
 const DIRS: Record<OpsObject["family"], string> = {
   uniaxialMaterial: "/opensees/materials/uniaxial",
@@ -56,9 +59,10 @@ function model(objects: OpsObject[], type: string, args: Param[]): ModelFile {
   };
 }
 
-/** [label, args slot, target name] for each first-level link. */
+/** [label, args slot, target name] for each first-level link of the cell's chain, as the store's selector builds it. */
 function links(type: string, args: Param[], objects: OpsObject[]) {
-  const c = resolveChain(model(objects, type, args), { kind: "fem", blockIndex: 0, row: 0 });
+  const s = reduce(initialState, { type: "fileLoaded", artifact: "model", load: loadModel(model(objects, type, args), new BlobStore()) });
+  const c = chainOf(s, cellPath(1), [1, 2])!;
   return {
     problems: c.problems,
     links: c.root.children.map((n) => [n.via!.label, /\[(\d+)\]$/.exec(n.via!.source)![1], n.name]),
@@ -119,9 +123,28 @@ test("solids and shells: matTag / secTag in slot 0", () => {
   assert.deepEqual(links("ASDShellQ4", [9, "-corotational"], [sec(9)]).links, [["secTag", "0", "ElasticMembranePlateSection_9"]]);
 });
 
+test("formatting: the args row and the params fields print each value verbatim, NaN as NaN", () => {
+  const s = reduce(initialState, {
+    type: "fileLoaded",
+    artifact: "model",
+    load: loadModel(model([obj("nDMaterial", "ElasticIsotropic", 1, [2e10, NaN, "x"])], "LadrunoQuad", [1, "-formulation", "ssp", "-thick", 0.1]), new BlobStore()),
+  });
+  const c = chainOf(s, cellPath(1), [1, 2])!;
+  assert.equal(c.root.fields.find((f) => f.label === "args")!.value, "1 -formulation ssp -thick 0.1");
+  const mat = c.root.children[0]!;
+  assert.deepEqual(
+    mat.fields.filter((f) => f.label.startsWith("params[")).map((f) => [f.label, f.value, f.source]),
+    [
+      ["params[0]", "20000000000", "/opensees/materials/nd/ElasticIsotropic_1@params[0]"],
+      ["params[1]", "NaN", "/opensees/materials/nd/ElasticIsotropic_1@params[1]"],
+      ["params[2]", "x", "/opensees/materials/nd/ElasticIsotropic_1@params_str[2]"],
+    ],
+  );
+});
+
 test("reader: args_str fills the string slots of args; trailing NaN padding is dropped", async () => {
   await h5wasm.ready;
-  const path = join(mkdtempSync(join(tmpdir(), "agv-dec-")), "argsstr.h5");
+  const path = join(tempDir("agv-dec-"), "argsstr.h5");
   const f = new h5wasm.File(path, "w");
   const m = f.create_group("meta");
   m.create_attribute("neutral_schema_version", "2.33.0");

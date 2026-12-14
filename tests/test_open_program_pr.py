@@ -95,23 +95,24 @@ def _open(gh, body, *extra, git=None):
                    git=git or fake_git())
 
 
-def test_seven_counted_opens(body):
-    gh = FakeGh([_pr(n) for n in range(7)])
+def test_one_below_the_cap_opens(body):
+    gh = FakeGh([_pr(n) for n in range(op.WIP_CAP - 1)])
     assert _open(gh, body) == 0
     cmd = gh.created[0]
     assert cmd[cmd.index("--base") + 1] == "main"
     assert cmd.count("--label") == 1 and "program" in cmd
 
 
-def test_eight_counted_refuses(body, capsys):
-    gh = FakeGh([_pr(n) for n in range(8)])
+def test_cap_counted_refuses(body, capsys):
+    assert op.WIP_CAP is pp.WIP_CAP == 12  # maintainer ruling 2026-12-05; one constant
+    gh = FakeGh([_pr(n) for n in range(op.WIP_CAP)])
     assert _open(gh, body) == 1
     assert gh.created == []
     assert "WIP is full" in capsys.readouterr().err
 
 
-def test_eight_open_one_gated_approved_green_opens(body):
-    gh = FakeGh([_pr(n) for n in range(7)] + [_pr(99, gate=True, green=True, approved=True)])
+def test_one_below_the_cap_plus_one_gated_approved_green_opens(body):
+    gh = FakeGh([_pr(n) for n in range(op.WIP_CAP - 1)] + [_pr(99, gate=True, green=True, approved=True)])
     assert _open(gh, body) == 0
 
 
@@ -140,7 +141,7 @@ def test_stale_approval_does_not_exclude():
     dict(gate=False, green=True, approved=True),   # approved and green, but no human-gate
 ])
 def test_other_prs_still_count(kw, body):
-    gh = FakeGh([_pr(n) for n in range(7)] + [_pr(99, **kw)])
+    gh = FakeGh([_pr(n) for n in range(op.WIP_CAP - 1)] + [_pr(99, **kw)])
     assert _open(gh, body) == 1
 
 
@@ -165,7 +166,7 @@ def test_count_prints_each_pr_with_reason_and_exits_zero(capsys):
     gh = FakeGh([_pr(1), _pr(2, gate=True, green=True, approved=True)])
     assert op.main(["--count"], gh=gh) == 0
     out = capsys.readouterr().out
-    assert "WIP count: 1 of 8" in out
+    assert f"WIP count: 1 of {op.WIP_CAP}" in out
     assert "counted  #1" in out and "excluded #2" in out
 
 

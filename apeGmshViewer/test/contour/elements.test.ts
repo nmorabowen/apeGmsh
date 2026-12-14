@@ -16,8 +16,7 @@
 //   M4 an average that drops a point   -> "element_mean: ..." and the gaussCellValues unit test
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -30,6 +29,7 @@ import { gaussCellValues, gaussFields, joinElements, NO_DATA_RGB, rampT, sampleC
 import { contourFieldsOf, contourView, deformView, fallbackNotice, noticesOf } from "../../src/state/selectors.ts";
 import type { GaussGroup, State } from "../../src/state/types.ts";
 import { opened, STAGED, until } from "./harness.ts";
+import { tempDir } from "../tmpdir.ts";
 
 const fx = (name: string) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
 const MIXED = fx("elem_mixed.h5");
@@ -328,7 +328,7 @@ test("joinElements joins by FEM id only: a duplicate row is refused, and an unkn
  * the fork run's grid (test/results/ladrunoGauss.test.ts states it: 3 x 2 unit quads, nodes row by row).
  */
 test("VF #2940: gauss_node on a .ladruno group with PARAM_DOMAIN \"bary\" draws Python's values as cell_averaged, and the banner says so", async () => {
-  const p = join(mkdtempSync(join(tmpdir(), "agv-vf-bary-")), "ladruno_quad2d.ladruno");
+  const p = join(tempDir("agv-vf-bary-"), "ladruno_quad2d.ladruno");
   copyFileSync(fx("ladruno_quad2d.ladruno"), p);
   await h5wasm.ready;
   const f = new h5wasm.File(p, "a");

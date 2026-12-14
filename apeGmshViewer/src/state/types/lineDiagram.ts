@@ -5,11 +5,9 @@
 import type { ContourCmap, ContourRange, ContourScan } from "./contour.ts";
 import type { DeclPath } from "./model.ts";
 
-export const LINE_STATION_COMPONENTS = [
-  "N", "Vy", "Vz", "T", "My", "Mz",
-  "eps", "gammaY", "gammaZ", "theta", "kappaY", "kappaZ",
-] as const;
-export type LineStationComponent = (typeof LINE_STATION_COMPONENTS)[number];
+// The one copy is src/schema/lineStation.ts (VR3-e, #3190).
+import type { LineStationComponent } from "../../schema/lineStation.ts";
+export { LINE_STATION_COMPONENTS, type LineStationComponent } from "../../schema/lineStation.ts";
 
 export type LineDiagramCmap = "sign" | ContourCmap;
 export type LineDiagramPlane = "local" | "screen";

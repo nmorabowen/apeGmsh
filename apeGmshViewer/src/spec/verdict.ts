@@ -13,7 +13,7 @@ import type { State } from "../state/types.ts";
 import type { ShotPlan } from "./compile.ts";
 import type { SpecShot } from "./spec.ts";
 
-export type Verdict =
+type Verdict =
   | { kind: "shown" }
   /** not on screen yet; `why` is the app's sentence when the view says it cannot be drawn (it may still be loading) */
   | { kind: "waiting"; why: string | null; loading: boolean }
@@ -52,6 +52,8 @@ export function viewVerdict(s: State, shot: SpecShot, plan: ShotPlan, on: OnScre
       why = `the contour is not drawn: ${v.reason}`;
       ready = false;
     } else if (v.state === "ready" || v.state === "element") {
+      // VR5-j8: the step's range could not be measured, so its colours never come (the legend's sentence, with why).
+      if (v.stepFailed !== null) return { kind: "refused", reason: `the contour's step range could not be measured: ${v.stepFailed}` };
       const scan = s.contour.scan;
       if (shot.contour?.range.mode === "history") {
         if (scan?.key === v.keys.scan && scan.status === "failed") {

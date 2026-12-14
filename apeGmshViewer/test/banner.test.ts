@@ -20,7 +20,7 @@ import { validateSpec, type SpecShot } from "../src/spec/spec.ts";
 import { contourFieldsOf, contourView, derivedPlaneOf } from "../src/state/selectors.ts";
 import { Store } from "../src/state/store.ts";
 import type { Event } from "../src/state/types.ts";
-import { opened, until } from "./contour/harness.ts";
+import { harness, opened, until } from "./contour/harness.ts";
 import * as h5wasm from "h5wasm/node";
 import { metaOf } from "../src/main/results.ts";
 import { openLadruno } from "../src/reader/ladruno.ts";
@@ -357,6 +357,46 @@ test("M2-S4: a particle set opened alone is drawn with its banner line, never an
     assert.equal(failureOf(store.get()), null);
   } finally {
     effects.dispose();
+  }
+});
+
+// VR5-u7 (#3275): a results file the results host refused reached only the header's "(not read)".
+// The case-mismatch part refusal (#3171) is read through the app's own path (the Effects over
+// main's ResultsHost): the banner shows the reader's reason verbatim as a refused row, closed and
+// open, and --describe's banner lists it once. The path is typed in another case than the disk's,
+// and the listing names the parts, so the refusal is the same on a folding and a non-folding disk.
+test("VR5-u7: a refused results file puts its reason on the banner as a refused line, and --describe lists it once", async () => {
+  const model = fx("ladruno_parts2d.h5");
+  const typed = fx("LADRUNO_PARTS2D.part-1.ladruno");
+  const h = harness();
+  sets.push(h);
+  const banner = new FakeEl();
+  const prevDoc = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = { getElementById: () => banner, createElement: () => new FakeEl() };
+  try {
+    assert.ok(await h.effects.open(model), h.store.get().artifacts.model?.error ?? "");
+    const unmount = mountBanner(h.store as never);
+    const refusedRows = () => banner.children.filter((c) => c.className === "refused").map((c) => c.textContent);
+    assert.deepEqual(refusedRows(), [], "the model alone: no refused row");
+    assert.equal(await h.effects.openResults(typed), false, "the case-mismatched part is refused");
+    const reason = h.store.get().artifacts.results?.error;
+    assert.equal(h.store.get().artifacts.results?.status, "failed");
+    assert.match(reason ?? "", /^LADRUNO_PARTS2D\.part-1\.ladruno: the directory holds this set's parts as ladruno_parts2d\.part-0\.ladruno, ladruno_parts2d\.part-1\.ladruno, not under this spelling/);
+    const line = `results file LADRUNO_PARTS2D.part-1.ladruno was not read: ${reason}`;
+    assert.deepEqual(refusedRows(), [line], "one refused row, the reader's reason verbatim");
+    assert.equal(banner.hidden, false);
+    const summary = () => banner.children[0]!;
+    assert.equal(summary().className, "banner-summary refused", "closed: the summary is drawn refused");
+    if (banner.children.length === 2) assert.equal(summary().textContent, line, "closed, alone: the summary is the line");
+    for (const fn of summary().listeners) fn();
+    assert.equal(banner.dataset["open"], "true");
+    assert.deepEqual(refusedRows(), [line], "open: the same row");
+    const d = describeSet(h.store.get(), []);
+    assert.deepEqual(d.banner.filter((l) => l === line), [line], "--describe's banner lists it once");
+    assert.equal(d.banner[0], line, "a refusal leads the banner, as in the panel");
+    unmount();
+  } finally {
+    (globalThis as { document?: unknown }).document = prevDoc;
   }
 });
 
