@@ -743,7 +743,22 @@ class H5RefusedVerb(NotImplementedError):
 #:     hence the bump: a 2.40 reader opens 2.12 through 2.40 and refuses
 #:     the stage group below 2.40.0; a 2.39.x reader REFUSES a 2.40.x
 #:     file.
-SCHEMA_VERSION: str = "2.40.0"
+#:   * 2.41.0 — geometry nodes: ``/opensees/nodes_ndf`` lists exactly the
+#:     nodes the deck declares, so a mesh node the deck leaves out (the
+#:     interior of a ``LadrunoMembrane(pg=...)`` panel, which carries load
+#:     only) is no longer listed with an ndf; the new optional
+#:     ``/opensees/geometry_nodes`` group lists those nodes (``tags``) and
+#:     the ``rigid_diaphragm`` whose plane holds each (``diaphragm`` row,
+#:     ``-1`` none; ``diaphragms/master``, ``perp_dirn``, ``nodes_ptr``,
+#:     ``nodes``), so a reader places them from the analysis nodes instead
+#:     of reporting them as unrecorded. Written only when the deck leaves a
+#:     node out, so every other archive keeps its bytes; the group is
+#:     hash-excluded (derived from the hashed stores), and ``nodes_ndf``
+#:     is hashed, so a pg= membrane model re-emitted at 2.41 has a new
+#:     ``model_hash``. A 2.41 reader opens 2.12 through 2.41; on an older
+#:     file every broker node is in ``nodes_ndf`` and none is a geometry
+#:     node.
+SCHEMA_VERSION: str = "2.41.0"
 
 #: Oldest opensees-zone minor the reader opens (ADR 0113 (#1303)). The
 #: zone's last non-additive minor is 2.11.0, the 0-based rank flip, but

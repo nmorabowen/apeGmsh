@@ -61,6 +61,7 @@ from ._internal.build.ndf import (
     emit_owned_nodes_with_inferred_ndf,
     validate_node_ndf_element_compat,
     infer_node_ndf,
+    membrane_interior_nodes,
     validate_adaptive_element_endpoints,
     resolve_ndf_overlay,
     validate_constraint_master_ndf,
@@ -11287,6 +11288,9 @@ class apeSees(
             computed_sections=self._computed_section_records(bm.primitives),
             nodes_ndf=_nodes_ndf,
             provenance=self._provenance.snapshot(),
+            # The mesh nodes the deck leaves out (a pg= membrane's interior):
+            # not in /opensees/nodes_ndf, listed in /opensees/geometry_nodes.
+            geometry_nodes=membrane_interior_nodes(self._fem, _elements),
         )
         # From opensees 2.35.0 every global ``equationConstraint`` line (an
         # ``apeSees.equation_constraint`` row and an ``enforce="equation"``

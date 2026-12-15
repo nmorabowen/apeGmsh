@@ -17,6 +17,7 @@ import { columnOf, finiteRange, finiteRangeOf, gaussCellValues, gaussFields, isN
 import { planeDigestOf } from "./state/tensor.ts";
 import { applyPlan, cellLookup, extrapolationVerdict, planFor, planRange, type ExtrapPlan } from "./state/extrapolation.ts";
 import { collapseZeroLength, missingDrawnNodes, spatialNdm, vertexDisplacements } from "./state/deform.ts";
+import { withGeometryNodes, type NodalRows } from "./state/geometryNodes.ts";
 import { buildLineDiagram3D, joinLadrunoElements, stateObjectDigest, visibleLineDigest } from "./state/lineDiagram.ts";
 import type { StationPoints } from "./state/gaussPoints.ts";
 import { buildHinges3D, smartHingeSize } from "./state/hinges.ts";
@@ -34,7 +35,7 @@ import { focusOf } from "./renderer/selection.ts";
 import { elementMaskOf, visibleMaps } from "./renderer/visible.ts";
 import { applyTheme } from "./theme/tokens.ts";
 import { membersOf, setKindOf } from "./state/workspace.ts";
-import type { ArtifactKind, ContourScan, ElementJoinVerdict, LineDiagramBeamSummary, LineStationComponent, ParticleStageInfo, ResultsInfo, State, WorkspaceEdit, WorkspaceIn, WorkspacePageEdit, WorkspaceSaveIn } from "./state/types.ts";
+import type { ArtifactKind, ContourScan, ElementJoinVerdict, LineDiagramBeamSummary, LineStationComponent, MeshInfo, ParticleStageInfo, ResultsInfo, State, WorkspaceEdit, WorkspaceIn, WorkspacePageEdit, WorkspaceSaveIn } from "./state/types.ts";
 import { VARIANT_DOORS, type Bridge, type FrameTarget, type OpenSet, type StudyFeed } from "./effects/bridge.ts";
 import { blobRefsOf, derivedBlocks, derivedReadOf, modelExtras, parseRefusal, provenanceStatus, sameArray, withNodes, type DerivedRead, type DisplacementData, type StepData } from "./effects/data.ts";
 
@@ -911,12 +912,13 @@ export class Effects {
         if (!(r instanceof Float64Array)) throw new Error(`deformed shape: the step data has no ${name}`);
         return r;
       };
-      const rows = [row(dx), row(dy), dz === null ? null : row(dz)] as const;
+      const recordedRows = [row(dx), row(dy), dz === null ? null : row(dz)] as const;
       const ids = this.blobs.get(v.nodeIds);
       if (!(ids instanceof Float64Array)) throw new TypeError(`deformed shape: ${v.nodeIds.id} is not f64`);
-      const column = columnOf(ids);
       const lineNodes = this.blobs.get(mesh.vertexNodes.line) as Float64Array;
       const triNodes = this.blobs.get(mesh.vertexNodes.tri) as Float64Array;
+      // opensees 2.41.0: the geometry nodes (no OpenSees node, so never recorded) are placed from the analysis nodes, never counted missing.
+      const { column, rows } = this.withGeometry(mesh, { column: columnOf(ids), rows: recordedRows }, triNodes);
       const edgeNodes = this.blobs.get(mesh.vertexNodes.edge) as Float64Array;
       const fe = mesh.frameExtrusion;
       this.disp = {
@@ -948,6 +950,19 @@ export class Effects {
     );
     const key = v.keys.count;
     queueMicrotask(() => this.store.dispatch({ type: "deformMeasured", key, drawn: n.drawn, missing: n.missing }));
+  }
+
+  /** The step's nodal rows with the model's geometry nodes placed (state/geometryNodes.ts); the rows as read when it has none. */
+  private withGeometry(mesh: MeshInfo, rec: NodalRows, triNodes: Float64Array): NodalRows {
+    const gn = mesh.geometryNodes;
+    if (!gn || !mesh.nodes) return rec;
+    const table = {
+      tags: this.blobs.get(gn.tags) as Float64Array,
+      diaphragm: this.blobs.get(gn.diaphragm) as Float64Array,
+      diaphragms: gn.diaphragms.map((d) => ({ perp: d.perp, nodes: this.blobs.get(d.nodes) as Float64Array })),
+    };
+    const nodes = { ids: this.blobs.get(mesh.nodes.ids) as Float64Array, xyz: this.blobs.get(mesh.nodes.xyz) as Float64Array };
+    return withGeometryNodes(rec, table, nodes, triNodes);
   }
 
   /** Read a results file's index into the store; the latest open wins. */

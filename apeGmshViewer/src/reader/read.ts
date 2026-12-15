@@ -23,6 +23,7 @@ import type {
   StageDef,
   ElementBlock,
   ElementMeta,
+  GeometryNodes,
   Group as ModelGroup,
   ModelFile,
   NameAlias,
@@ -209,11 +210,18 @@ export const NEUTRAL_TARGET = { major: 2, minor: 36 } as const;
  * model with such a tie has a new model_hash, which the results pairing
  * shows as a plain mismatch.
  *
+ * opensees 2.41.0 (h5-schema.md "/opensees/geometry_nodes"): `nodes_ndf`
+ * lists the nodes the deck declares only, and the optional
+ * `/opensees/geometry_nodes` group lists the mesh nodes the deck leaves out
+ * (a load-only membrane's interior) with the rigid diaphragm whose plane
+ * holds each. The app reads it (`geometryNodes`): the deformed shape places
+ * those points from the analysis nodes and never counts them as missing.
+ *
  * tests/test_app_target_drift.py fails when any `*_TARGET` here (or
  * `RESULTS_TARGET` in results.ts) differs from its Python writer's version:
  * bump it only after reading that zone's history entry in h5-schema.md.
  */
-export const OPENSEES_TARGET = { major: 2, minor: 40 } as const;
+export const OPENSEES_TARGET = { major: 2, minor: 41 } as const;
 /** The ADR 0112 zones (V2a specs): read by geometry.ts and provenance.ts. */
 export const GEOMETRY_TARGET = { major: 1, minor: 0 } as const;
 export const PROVENANCE_TARGET = { major: 1, minor: 1 } as const;
@@ -546,6 +554,7 @@ class Reader {
         }
       }
     }
+    const geometryNodes = this.readGeometryNodes(g);
     return {
       version,
       objects,
@@ -553,7 +562,43 @@ class Reader {
       names,
       definitions,
       ...(computedOutlines ? { computedOutlines } : {}),
+      ...(geometryNodes ? { geometryNodes } : {}),
     };
+  }
+
+  /**
+   * `/opensees/geometry_nodes` (opensees 2.41.0): the mesh nodes the deck
+   * leaves out and the rigid diaphragm whose plane holds each. Absent below
+   * 2.41.0 and when the deck declares every node. Every index is checked.
+   */
+  private readGeometryNodes(g: H5Group): GeometryNodes | undefined {
+    if (!has(g, "geometry_nodes")) return undefined;
+    const gn = this.group(g, "geometry_nodes");
+    const tags = numbers(this.dataset(gn, "tags"));
+    const diaphragm = numbers(this.dataset(gn, "diaphragm"));
+    if (diaphragm.length !== tags.length) throw new SchemaError(`${gn.path}: diaphragm has ${diaphragm.length} rows for ${tags.length} tags`);
+    const diaphragms: { master: number; perp: 1 | 2 | 3; nodes: Float64Array }[] = [];
+    if (has(gn, "diaphragms")) {
+      const dg = this.group(gn, "diaphragms");
+      const master = numbers(this.dataset(dg, "master"));
+      const perp = numbers(this.dataset(dg, "perp_dirn"));
+      const ptr = numbers(this.dataset(dg, "nodes_ptr"));
+      const nodes = numbers(this.dataset(dg, "nodes"));
+      if (perp.length !== master.length || ptr.length !== master.length + 1 || ptr[0] !== 0 || ptr[master.length] !== nodes.length) {
+        throw new SchemaError(`${dg.path}: master, perp_dirn, nodes_ptr and nodes disagree (${master.length} masters, ${ptr.length} offsets, ${nodes.length} nodes)`);
+      }
+      for (let d = 0; d < master.length; d++) {
+        const p = perp[d]!;
+        if (p !== 1 && p !== 2 && p !== 3) throw new SchemaError(`${joinPath(dg.path, "perp_dirn")}[${d}] = ${p} is not 1, 2 or 3`);
+        if (!(ptr[d + 1]! > ptr[d]!)) throw new SchemaError(`${joinPath(dg.path, "nodes_ptr")} is not increasing at ${d}`);
+        diaphragms.push({ master: master[d]!, perp: p, nodes: nodes.slice(ptr[d]!, ptr[d + 1]!) });
+      }
+    }
+    for (let i = 0; i < diaphragm.length; i++) {
+      const d = diaphragm[i]!;
+      if (!Number.isInteger(d) || d < -1 || d >= diaphragms.length) throw new SchemaError(`${joinPath(gn.path, "diaphragm")}[${i}] = ${d} names no diaphragm of ${diaphragms.length}`);
+    }
+    return { tags, diaphragm, diaphragms };
   }
 
   private readComputedOutlines(

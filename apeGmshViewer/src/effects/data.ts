@@ -74,6 +74,9 @@ export function blobRefsOf(s: State): BlobRef[] {
   for (const st of s.results?.stages ?? []) for (const g of st.layers ?? []) for (const r of [g.elementIds, g.quaternions, g.recorded, g.thickness]) if (r) out.push(r);
   // V4e3: every node, interior ones too (the cut face's points).
   if (s.mesh?.nodes) out.push(s.mesh.nodes.ids, s.mesh.nodes.xyz);
+  // opensees 2.41.0: the geometry nodes the deformed shape places.
+  const gn = s.mesh?.geometryNodes;
+  if (gn) out.push(gn.tags, gn.diaphragm, ...gn.diaphragms.map((d) => d.nodes));
   return out;
 }
 
@@ -86,7 +89,16 @@ export function withNodes<L extends ReturnType<typeof loadModel>>(load: L, model
   const n = model.nodeIds.length;
   if (model.nodeCoords.length !== 3 * n) throw new RangeError(`model: ${model.nodeCoords.length} coordinates for ${n} nodes`);
   const nodes = { ids: blobs.put("model/nodes/ids", model.nodeIds), xyz: blobs.put("model/nodes/xyz", model.nodeCoords, [n, 3]) };
-  return { ...load, mesh: { ...load.mesh, nodes } };
+  // opensees 2.41.0: the mesh nodes the deck does not declare, which the deformed shape places from the analysis nodes.
+  const gn = model.opensees?.geometryNodes;
+  const geometryNodes = gn && gn.tags.length
+    ? {
+        tags: blobs.put("model/geometryNodes/tags", gn.tags),
+        diaphragm: blobs.put("model/geometryNodes/diaphragm", gn.diaphragm),
+        diaphragms: gn.diaphragms.map((d, i) => ({ perp: d.perp, nodes: blobs.put(`model/geometryNodes/diaphragm${i}`, d.nodes) })),
+      }
+    : null;
+  return { ...load, mesh: { ...load.mesh, nodes, ...(geometryNodes ? { geometryNodes } : {}) } };
 }
 
 

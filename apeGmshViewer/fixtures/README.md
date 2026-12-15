@@ -653,3 +653,26 @@ ops.h5("model.h5")
 `test/materialTest/nd.test.ts` builds both jobs from it and, where
 `$APEGMSH_OPENSEES` names a fork build with `ndTest` (WP-248), runs the S5
 acceptance.
+
+## `geometry_nodes.h5` (opensees 2.41.0)
+
+A `model.h5` written by the bridge for one floor: four columns from z = 0 to
+the corners of a 6 x 6 slab at z = 3, perimeter beams, and the slab meshed as
+a 3 x 3 grid of tri3 cells carried by a load-only tributary
+`LadrunoMembrane(pg="Slab", frames=beams, method="tributary")`. Its four
+interior grid points (6, 7, 10, 11) are no OpenSees node, so the file lists
+them in `/opensees/geometry_nodes` and leaves them out of
+`/opensees/nodes_ndf`. A rigid diaphragm (normal z, perpDirn 3) ties the
+twelve boundary nodes to master node 30 at (3.1, 2.9, 3). The model is
+`tests/opensees/fixtures/slab_floor.py` (whose docstring draws the node
+layout), written from the repository root on commit `e19281a7` plus the
+2.41.0 change, with the opensees venv interpreter; it runs no analysis:
+
+```powershell
+$env:PYTHONPATH = "src"
+& C:\Users\nmora\venv\opensees_venv\Scripts\python.exe -W ignore -c "import sys; sys.path.insert(0, '.'); from tests.opensees.fixtures.slab_floor import slab_floor_ops; slab_floor_ops().h5('apeGmshViewer/fixtures/geometry_nodes.h5', model_name='geometry_nodes')"
+```
+
+`test/deform/geometryNodes.test.ts` reads it and checks the placement of the
+interior points against closed forms (a rigid in-plane motion, a linear
+field), not against values copied from the app.

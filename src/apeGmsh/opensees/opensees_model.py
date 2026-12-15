@@ -2508,6 +2508,7 @@ class OpenSeesModel(_WeakReferenceable):
             computed_sections=self._computed_sections,
             snapshot_id=self._snapshot_id or None,
             nodes_ndf=dict(self._nodes_ndf),
+            geometry_nodes=self.membrane_interior_nodes(),
         )
 
     def _build_text(
