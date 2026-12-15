@@ -94,8 +94,8 @@ test("hinges come from the file: the column's base and both ends of the coupling
   await until(() => hingeViewOf(h.store.get()).chart !== null, "the coupling beam's curve");
   const v = hingeViewOf(h.store.get());
   assert.equal(v.count, 3);
-  assert.ok(v.notes.some((n) => n.startsWith("The model declares no hinges") && n.includes("Each hinge is at its end node")), v.notes.join(" | "));
-  assert.equal(v.siteText, `hinge at node j (drawn at xi = ${1 - FILE_HINGE_INSET})`);
+  assert.ok(v.notes.some((n) => n.startsWith("The model declares no hinges") && n.includes("does not say where along the element")), v.notes.join(" | "));
+  assert.equal(v.siteText, `hinge at end j, position not recorded (drawn at xi = ${1 - FILE_HINGE_INSET})`);
   assert.ok(v.notes.some((n) => n.includes("declares no hinge material")), "no capacity without the material");
   h.store.dispatch({ type: "setHinges", on: false, element: null, end: "i" });
 });

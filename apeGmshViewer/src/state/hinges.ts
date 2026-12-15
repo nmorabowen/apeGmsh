@@ -260,8 +260,9 @@ const UNDECLARED: HingeMaterial = { family: "uniaxialMaterial", tag: null };
 
 /**
  * Where a hinge taken from the results file is drawn, as a share of its element's length in from
- * the end node. The model's hinge is at the node, which on a beam framing into a column lies on the
- * column's centreline, inside the column: drawn there, the marker would be hidden. Display only.
+ * the end node. The file does not record where along the element the hinge is (an IMK `-endZones`
+ * puts it at the column face); at the node, on a beam framing into a column, the marker would sit on
+ * the column's centreline, hidden inside it. Display only.
  */
 export const FILE_HINGE_INSET = 0.05;
 
