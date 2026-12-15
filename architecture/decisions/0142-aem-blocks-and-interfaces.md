@@ -226,3 +226,73 @@ Slices 2–4 need nothing from the fork and can execute immediately after Slice 
 ## Amendment — 2026-12-14 (Slice 3)
 
 D5's top-level state slice (`s.aem`) integrates **standalone** AEM stages into `state/playback.ts` and `#phase` in Slice 3. Paired FE + AEM phase-axis synchronization (stepping a `.ladruno` stage that carries both FE nodal/element results and AEM blocks/interfaces on a single unified phase axis) moves to **Slice 6**, when paired `.aem.h5` / hybrid FE + AEM fixtures exist to verify it end to end. All other D5 requirements (plain-data `s.aem` slice, persistent GPU buffers, contour ramp and `#aem-scale`, scale-before-exponential deformation, and unified `#cracks` card) remain unchanged in Slice 3.
+
+## Amendment — 2026-12-15 (Slice 5 — Widened Contract 2 Minor 4)
+
+Following the owner's 2026-12-15 roadmap decisions (AEM goes Domain-native; Mode F is frozen as the pure-AEM collapse oracle and fast path; Contract 2 minor `4` is widened before it is built), **D1, D3, D4, D6, and the Slice 5 scope** are amended additively below. No accepted text above is altered. The fork-side executable contract companion is `Ladruno_implementation/aem_contracts_v1_minor4.md` (with `Ladruno_scripts/ladruno_recorder_tests/ladruno_format.py` and `tests/aem_contracts.py` as its executable validators).
+
+### A1 — Domain-native home and Mode F freeze boundary
+
+- AEM's long-term architecture is **Domain-native**: blocks are Domain `Node`s, interfaces and contact are `Element`s, and the OpenSees `Analysis` owns every DOF.
+- **Mode F (`LadrunoAEMPattern` / `LadrunoAEMPattern3D`) is frozen** as the oracle and fast path for pure-AEM collapse runs. It receives no hybrid, adaptive-conversion, or FDEM features. The only Mode F changes permitted in Slice 5 are those required to conform to the widened minor-4 contract: preserving declared `int32` Domain node-tag block IDs, emitting the minor-4 diagnostics and `ON_DOMAIN/energyBalance`, and completing `removedEnergy_` (R4-9 remainder). Mode F `sendSelf` remains deferred.
+
+### A2 — Shared `int32` Domain node-tag identity (required; reconciles Contract 1 and Contract 2)
+
+- **One ID space.** A block's ID **is** its OpenSees Domain `Node` tag in the `int32` space shared with `MODEL/NODES/ID` (`<i4`, strictly increasing, `0 <= id <= 2^31 - 1`). An interface's ID **is** its Domain `Element` tag (`<i4`, strictly increasing, `0 <= id <= 2^31 - 1`) in Domain-native runs, or its interface ID in Mode F.
+- **Contract 1 reconciliation (`<deck stem>.aem.h5`, `FORMAT_VERSION = 1`).** Neither `ladruno` nor `apeGmsh main` has shipped Contract 1 yet, so Contract 1 is reconciled at `FORMAT_VERSION = 1` before first ship:
+  - `BLOCKS/ID`: `<i4` `(nb,)` (Domain node tags, strictly increasing, `0 <= id <= 2^31 - 1`; replaces `<i8`).
+  - `INTERFACES/BLOCK_PAIRS`: `<i4` `(ni, 2)` (0-based positional indices `[bi, bj]` into `BLOCKS`, `0 <= bi, bj < nb`, `bi != bj`; replaces `<i8`).
+  - `INTERFACES/ID` *(optional)*: `<i4` `(ni,)` (Domain element tags, strictly increasing, `>= 0`; defaults to `0..ni-1` when absent).
+  - `INTERFACES/REBARS/IFACE_IDX`: `<i4` `(nr,)` (0-based index into `INTERFACES`; replaces `<i8`).
+  - `BLOCKS/VERTEX_OFFSETS` stays `<i8` `(nb + 1,)` (CSR offset within `±(2^53 - 1)`).
+  - Root attribute `SET_ID` (canonical 36-char lowercase uuid4) replaces the prototype's `MODEL_ID` so D1, D6, Contract 1, and MPM Contract 1 agree on one name; optional root `UNIT_SYSTEM` and `PROVENANCE` group (`apegmsh_version`, `apegmsh_commit`, `session_id`, optional `fem_hash`, `model_hash`) are formalized.
+- **Contract 2 minor `4` (`INFO/FORMAT_VERSION = 1`, `INFO/FORMAT_MINOR_VERSION = 4`).**
+  - `MODEL/AEM_BLOCKS/ID` (`<i4`, `(nb,)`), `MODEL/AEM_INTERFACES/ID` (`<i4`, `(ni,)`), and `MODEL/AEM_INTERFACES/BLOCK_PAIRS` (`<i4`, `(ni, 2)`) are strictly `int32`. `BLOCK_PAIRS` is pinned at the contract level as **0-based positional indices** `[0, nb)` into `MODEL/AEM_BLOCKS` (resolving Round 8 A4; Domain node tags are `AEM_BLOCKS/ID[bi]` and `AEM_BLOCKS/ID[bj]`). `VERTEX_OFFSETS` and CSR `OFFSETS` stay `<i8`.
+  - **Mixed-stage deduplication (`C2-AEM-NODETAG`):** when `MODEL/NODES/ID` is non-empty (`EMPTY_PARTITION` absent or `0`), every tag in `MODEL/AEM_BLOCKS/ID` MUST exist in `MODEL/NODES/ID`. Readers and `apeGmshViewer` identify rigid-block centroid nodes by membership in `MODEL/AEM_BLOCKS/ID` so a Mode-A block is never double-drawn as both an FE point and a rigid block.
+  - **Backward compatibility:** minor `3` files remain valid and readable with `<i8` IDs/pairs. Readers gate ID/pair dtypes strictly on `FORMAT_MINOR_VERSION` (minor `3` expects `<i8`; minor `>= 4` expects `<i4`).
+
+### A3 — `ACTIVE` masks on blocks and FE elements ("topology superset + masks", required)
+
+A minor-4 stage is a **static topology superset plus per-step `ACTIVE` masks**: deactivating an FE element (`Element::deactivate`) or activating/deactivating a pre-allocated block flips masks in place inside the open `MODEL_STAGE[k]` without changing `MODEL/*` or splitting stages.
+
+- **AEM blocks (`RESULTS/ON_AEM_BLOCKS/ACTIVE`, required on minor `>= 4` AEM stages):**
+  - Dataset `<u1` `(T, nb)`, chunk `(1, nb)`, values strictly in `{0, 1}` (`1` = active, `0` = removed/inactive/unborn).
+  - Inactive blocks (`0`) are hidden in `apeGmshViewer`, excluded from block contour bounds, and excluded from derived `is_debris` (`ACTIVE == 0` ⇒ `is_debris = False`).
+- **FE elements (`RESULTS/ON_ELEMENTS/ACTIVE`, required on minor `>= 4` FE/mixed stages with deactivation or conversion):**
+  - Group `MODEL_STAGE[k]/RESULTS/ON_ELEMENTS/ACTIVE` with attribute `PARTITION_REDUCTION = "NONE"` and datasets:
+    - `ID`: `<i4` `(nElem,)` — strictly increasing FE element tags, exact set bijection with all element tags in `MODEL/ELEMENTS/*` (rectangular `CONNECTIVITY[:, 0]` and CSR `ID[:]`);
+    - `STEP`: `<i4` `(T,)` — strictly increasing, matching the stage's recorded steps;
+    - `TIME`: `<f8` `(T,)` — finite;
+    - `DATA`: `<u1` `(T, nElem)` — values strictly in `{0, 1}` (`1` = active, `0` = deactivated/converted via `Element::isActive()`).
+  - Forbidden on pure-AEM stages (`EMPTY_PARTITION = 1`, empty `MODEL/ELEMENTS`). Optional on FE-only stages with no deactivation (when absent, all FE elements are implicitly active). `LadrunoRecorder` emits it when opted in (`-active`, stamping `FORMAT_MINOR_VERSION = 4` so existing FE-only files without `-active` stay byte-identical at minor `1`) and automatically on mixed FE+AEM stages.
+  - Because `ON_ELEMENTS/ACTIVE` is a group holding `{DATA, STEP, TIME}` datasets (and no `COLUMN_MAP`, paralleling `ON_ELEMENTS/LOCAL_AXES`), SWMR `committed_steps(stage)` includes it automatically while Gauss/layer bucket indexers skip it and the activity reader consumes it.
+
+### A4 — Finalized D6 minor-4 datasets, provenance, and complete energy closure
+
+- **Provenance and units on `MODEL/AEM_BLOCKS` (minor `>= 4`):** required non-empty string attributes `UNIT_LENGTH`, `UNIT_FORCE`, `UNIT_TIME`; optional `UNIT_SYSTEM` (absent when unset) and `SOURCE_SET_ID` (canonical lowercase uuid4 copied from Contract 1 `SET_ID`; absent when built programmatically without Contract 1).
+- **Per-interface diagnostics (`RESULTS/ON_AEM_INTERFACES`, required on minor `>= 4` when `ON_AEM_INTERFACES` is present):**
+  - `CRACK_WIDTH`: `<f8` `(T, ni)`, finite, `>= 0.0` (units `UNIT_LENGTH`). Equal to `0.0` if either incident block has `ACTIVE == 0`, else `max_s max(0.0, dun_s)` over matrix springs via the shared 2D/3D kernel helper (identical to Mode-A `crackWidth`).
+  - `FORCE`: `<f8` `(T, ni, 3)` in 2D (`@COMPONENTS = "N,V,M"`) or `(T, ni, 6)` in 3D (`@COMPONENTS = "N,V1,V2,T,M1,M2"`), finite. Resultant of all active matrix + rebar springs in the deformed mid-plane frame acting from `bi` onto `bj` (axial tension `N > 0`, moments about the interface midpoint; identically `0.0` when `SEPARATED == 1` or either incident block is inactive).
+  - `STATE_CODE`: `<u1` `(T, ni)` in `{0=intact, 1=cracked, 2=cut, 3=crushed, 4=separated}` with highest-severity precedence `4 > 3 > 2 > 1 > 0` and hard cross-check `(STATE_CODE == 4) == (SEPARATED == 1)`.
+- **Rebars (`MODEL/AEM_REBARS` + `RESULTS/ON_AEM_REBARS`, optional paired group in minor `>= 4`, present iff `nr >= 1`, requires `AEM_INTERFACES`):**
+  - `MODEL/AEM_REBARS`: `ID` `<i4` `(nr,)` strictly increasing `>= 0`; `IFACE_INDEX` `<i4` `(nr,)` in `[0, ni)`; `ANCHOR0` `<f8` `(nr, ndm)` finite; `AXIS0` `<f8` `(nr, ndm)` unit vectors (`|‖axis‖ - 1| <= 1e-5`); `AREA` `<f8` `(nr,)` finite `> 0`.
+  - `RESULTS/ON_AEM_REBARS`: `@PARTITION_REDUCTION = "NONE"`, `STEP` `<i4` `(T,)`, `TIME` `<f8` `(T,)`, `STRAIN` `<f8` `(T, nr)`, `STRESS` `<f8` `(T, nr)` (tension positive), `STATE_CODE` `<u1` `(T, nr)` in `{0=elastic, 1=yielded, 2=ruptured}`.
+- **Active contact forces (`RESULTS/ON_AEM_CONTACTS`, optional in minor `>= 4`, written on Mode-F and Stage-1 contact stages):**
+  - `@PARTITION_REDUCTION = "NONE"`, `STEP` `<i4` `(T,)`, `TIME` `<f8` `(T,)`, `OFFSETS` `<i8` `(T + 1,)` (`OFFSETS[0] == 0`, non-decreasing, `OFFSETS[T] == C`, `diff(OFFSETS) == ON_AEM_BLOCKS/ACTIVE_CONTACTS`), `POINTS` `<f8` `(C, ndm)` finite, `FORCE` `<f8` `(C, ndm)` finite (`@COMPONENTS = "Fx,Fy"` in 2D / `"Fx,Fy,Fz"` in 3D, world contact force acting on `PAIR_IDS[c, 0]` from `PAIR_IDS[c, 1]` or rigid ground), `PAIR_IDS` `<i4` `(C, 2)` (`col 0` in `AEM_BLOCKS/ID`, `col 1` in `AEM_BLOCKS/ID ∪ {-1}` with `-1` = rigid ground, `col 0 != col 1`).
+  - SWMR write order mirrors MPM `ON_PARTICLES`: append `POINTS`/`FORCE`/`PAIR_IDS`, flush, then append `OFFSETS`/`STEP`/`TIME`; readers cap committed outputs `T'` across all minor-4 groups and enforce `OFFSETS[T'] <= min(len(POINTS), len(FORCE), len(PAIR_IDS))` (closing Round 10 N10 for minor 4).
+- **Complete `removedEnergy_` (closes R4-9 remainder) and canonical `RESULTS/ON_DOMAIN/energyBalance` (required on minor `>= 4` AEM stages):**
+  - On `removeBlock(bid)`, the removed block's instantaneous kinetic energy $K_b$ is booked into `removedEnergy_`. On `removeInterface(iid)` (and every incident interface cut by `removeBlock`), the interface's instantaneous recoverable elastic strain energy $U_i$ (active matrix + rebar springs) is reclassified from `internalEnergy_` to `removedEnergy_` (`internalEnergy_ -= U_i; removedEnergy_ += U_i;`), keeping `KE + IE + DW + removed_energy` exact invariant across removal with zero spurious residual jump.
+  - `RESULTS/ON_DOMAIN/energyBalance` uses the canonical `StreamingSink` layout (`ID` `<i4` `(1, 1) = [[0]]`, `STEP` `<i4` `(T,)`, `TIME` `<f8` `(T,)`, `DATA` `<f8` `(T, 1, nComp)`, `@DISPLAY_NAME = "Energy Balance"`, `@DIMENSION = "F*L"`, `@PARTITION_REDUCTION = "NONE"`, `@COMPONENTS = "KE,IE,DW,ULW,RES,ERR,contact_work,removed_energy,initial_ke"` plus reserved optional `"conversion_loss"`). Every sink entering `RES = ULW - (KE + IE + DW + removed_energy + conversion_loss)` is present as a named column in the same table (resolving Round 7 N1), and `Results.energy()` / `results.plot.energy` consume it directly without minor-3 fallback mapping.
+  - Legacy `ON_AEM_BLOCKS/ENERGY` and `ENERGY_BALANCE` remain emitted on Mode-F minor-4 stages for backward compatibility (with complete `removedEnergy_`). On pure-AEM minor-4 stages (`EMPTY_PARTITION = 1`), `RESULTS/ON_DOMAIN` may contain `energyBalance` (and reserved `CONVERSIONS`), while `ON_NODES`, `ON_ELEMENTS`, and `ON_REGIONS` stay empty.
+
+### A5 — Reserved Stage-2 seams (optional, empty/absent until Stage 2)
+
+1. **`RESULTS/ON_DOMAIN/CONVERSIONS` (CSR conversion event log, optional, absent/empty until Stage 2):** `@PARTITION_REDUCTION = "NONE"`, `EVENT_STEP` `<i4` `(E,)` non-decreasing, `EVENT_TIME` `<f8` `(E,)` finite, `DIRECTION` `<u1` `(E,)` (`0 = FE_TO_AEM`, the only Stage-2 direction), `FE_OFFSETS` `<i8` `(E + 1,)` / `FE_ELEMENT_IDS` `<i4` `(nFE,)` (tags in `MODEL/ELEMENTS`), `BLOCK_OFFSETS` `<i8` `(E + 1,)` / `BLOCK_IDS` `<i4` `(nBlk,)` (node tags in `MODEL/AEM_BLOCKS/ID`), `IFACE_OFFSETS` `<i8` `(E + 1,)` / `IFACE_IDS` `<i4` `(nIfc,)` (tags in `MODEL/AEM_INTERFACES/ID`), and `ENERGY_DELTA` `<f8` `(E,)` (signed `F*L` per-event conversion energy discrepancy).
+2. **Conversion energy column:** optional `"conversion_loss"` column in `RESULTS/ON_DOMAIN/energyBalance@COMPONENTS`, equal to the cumulative sum of `CONVERSIONS/ENERGY_DELTA` and included in `RES` as in A4.
+3. **Single-writer mixed-stage ownership rule:** at most one SWMR writer owns any `.ladruno` file and any `MODEL_STAGE[k]` within it. `LadrunoAEMIO::AEMWriter` writes pure Mode-F stages only; **`LadrunoRecorder` is the sole writer for any mixed FE+AEM stage** (Stage 1 and Stage 2). Two SWMR writers never open or append to the same `.ladruno` file.
+
+### A6 — Slice 5 execution order
+
+1. **Design review (this amendment + fork `Ladruno_implementation/aem_contracts_v1_minor4.md`)** reviewed before any code lands.
+2. **Fork PR (base `ladruno`, from `applied_element_method`):** Contract 1 reconciliation (`<i4` IDs, `SET_ID`), Contract 2 minor `4` spec + validator (`ladruno_format.py`, `tests/aem_contracts.py`), shared 2D/3D kernel diagnostics (`CRACK_WIDTH`, `FORCE`, `STATE_CODE`, `interfaceElasticEnergy`), Mode-F contract-conformance updates (node-tag IDs, minor-4 writer, complete `removedEnergy_`), and `LadrunoRecorder` `-active` FE element mask (`RESULTS/ON_ELEMENTS/ACTIVE`), with live C++ round-trip tests and malformed-fixture coverage for every rule code.
+3. **`apeGmsh` Slice 5 PR (base `main`):** Python reader (`_ladruno_aem.py`, `_aem.py`, `_ladruno.py`) and `apeGmshViewer` TypeScript reader (`ladrunoAem.ts`, `ladruno.ts`, `ladrunoElements.ts`) minor-4 support (including `ON_ELEMENTS/ACTIVE` and `ON_AEM_BLOCKS/ACTIVE` hiding, `ON_DOMAIN/energyBalance` direct path, `CRACK_WIDTH` and categorical `STATE_CODE` swatches on `#cracks`, Springs-card `ArrowLayer` glyphs for rebars and contacts, fork-generated minor-4 fixtures, appended `MEASUREMENTS.md` rows, and `apegmsh-viewers-visual-check` stills).
