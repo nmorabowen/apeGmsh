@@ -9,6 +9,11 @@ export interface DeformState {
   scale: number;
   /** the undeformed mesh drawn faint behind the deformed one (Qt `add_reference_ghost`) */
   ghost: boolean;
+  /**
+   * The step the displacement is measured from (0-based, in the results stage shown), or null: the
+   * displacement as recorded. A pushover's first step carries gravity; measured from it, the push alone is drawn.
+   */
+  baseline: number | null;
   /** the drawn nodes and those with no displacement at the step shown; `key` is selectors `deformView(...).keys.count` */
   measured: { key: string; drawn: number; missing: number } | null;
 }

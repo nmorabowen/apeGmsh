@@ -151,6 +151,7 @@ export const SPOTLIGHT_EVENT_LEDGER: { readonly [K in EventType]: EventLedgerEnt
   setDeform: { kind: "expose", command: "toggle-deform", description: "Toggle the deformed shape on or off" },
   setDeformScale: { kind: "expose", command: "set-deform-scale", description: "Set the deformation scale factor" },
   setReferenceGhost: { kind: "expose", command: "toggle-ghost", description: "Toggle the undeformed reference ghost mesh" },
+  setDeformBaseline: { kind: "gesture", reason: "the Deformed card's relative-to-step field" },
   addClipPlane: { kind: "expose", command: "add-clip-plane", description: "Add a section plane along X, Y, Z" },
   removeClipPlane: { kind: "expose", command: "remove-clip-plane", description: "Remove a section plane" },
   setClipActive: { kind: "expose", command: "toggle-clip-active", description: "Toggle a section plane active or inactive" },

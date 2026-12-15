@@ -446,6 +446,29 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
     );
     row.append(el("span", undefined, "scale"), scale, el("span", "deform-scale-label" + (s.deform.scale !== 1 ? " scaled" : ""), lines.scale));
     box.append(row);
+    if (s.mesh !== null) {
+      // Measured from a step (1-based here, as the phase bar counts): a pushover's first step carries gravity.
+      const baseRow = el("div", "deform-scale-row deform-baseline-row");
+      const base = el("input", "deform-baseline");
+      base.type = "number";
+      base.step = "1";
+      base.min = "1";
+      base.placeholder = "recorded";
+      base.value = s.deform.baseline === null ? "" : String(s.deform.baseline + 1);
+      base.title = "draw the displacement since this step (u − u at that step); empty: the displacement as recorded";
+      base.disabled = !s.deform.on;
+      deformUnlisten.push(
+        listen(base, "change", () => {
+          const t = base.value.trim();
+          const v = Number(t);
+          if (t === "") store.dispatch({ type: "setDeformBaseline", step: null });
+          else if (Number.isInteger(v) && v >= 1) store.dispatch({ type: "setDeformBaseline", step: v - 1 });
+          else base.setCustomValidity("a step number from 1, or empty");
+        }),
+      );
+      baseRow.append(el("span", undefined, "relative to step"), base);
+      box.append(baseRow);
+    }
     for (const n of lines.notes) box.append(el("div", "legend-note" + (n.refused ? " refused-field" : ""), n.text));
     if (lines.partial) {
       const m = el("div", "legend-row deform-missing");
@@ -833,7 +856,7 @@ export function deformLines(s: State): {
 /** What the deformed-shape section shows, as one string (the step's keys left out, so a scrub does not rebuild it). */
 function deformSignature(s: State): string {
   const aem = activeAemStage(s);
-  return JSON.stringify([s.phase.axis.some((k) => k.kind === "results"), aem?.id ?? null, aem?.ndm ?? null, s.deform.on, s.deform.scale, s.deform.ghost, { ...deformLines(s), loading: null }]);
+  return JSON.stringify([s.phase.axis.some((k) => k.kind === "results"), aem?.id ?? null, aem?.ndm ?? null, s.deform.on, s.deform.scale, s.deform.ghost, s.deform.baseline, { ...deformLines(s), loading: null }]);
 }
 
 const TARGET_WORD: Readonly<Record<UserResult["target"], string>> = { nodes: "nodal", elements: "element", entities: "entity", domain: "whole model" };

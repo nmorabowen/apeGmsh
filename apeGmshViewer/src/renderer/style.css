@@ -169,7 +169,7 @@ body:not([data-still-chrome="app"]) #banner:not([data-open]) > :not(.banner-summ
 .deform-title { font-weight: 600; margin: 0 0 6px; }
 .legend-mode button:disabled { cursor: default; opacity: 0.45; }
 .deform-scale-row { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; font-size: 13px; }
-.deform-scale {
+.deform-scale, .deform-baseline {
   width: 72px; font: 600 12px var(--mono); color: var(--text); background: var(--hover);
   border: 1px solid var(--line); border-radius: 5px; padding: 1px 4px;
 }

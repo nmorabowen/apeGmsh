@@ -907,10 +907,16 @@ export class Effects {
     const mesh = s.mesh!;
     if (this.disp?.key !== v.keys.disp) {
       const [dx, dy, dz] = v.datasets;
+      // Measured from a baseline step: that step's rows (same stage, so the same node order) are taken off.
+      if (v.baseline !== null && data.baseline?.step !== v.baseline) return;
+      const base = v.baseline !== null ? data.baseline!.nodal : null;
       const row = (name: string): Float64Array => {
         const r = data.nodal[name];
         if (!(r instanceof Float64Array)) throw new Error(`deformed shape: the step data has no ${name}`);
-        return r;
+        if (!base) return r;
+        const b = base[name];
+        if (!(b instanceof Float64Array) || b.length !== r.length) throw new Error(`deformed shape: the baseline step has no ${name} of ${r.length} nodes`);
+        return r.map((u, i) => u - b[i]!);
       };
       const recordedRows = [row(dx), row(dy), dz === null ? null : row(dz)] as const;
       const ids = this.blobs.get(v.nodeIds);
@@ -1075,15 +1081,18 @@ export class Effects {
     const plane = derived !== null ? `|plane:${planeDigestOf(s.decls)}` : "";
     const base = `${info.path}|${st.id}|${at.step}|${element ?? ""}${plane}|${lineDiagram ?? ""}|${tensor?.join(",") ?? ""}|${layers ? `layers:${layers.components.join(",")}` : ""}`;
     const hinges = s.hinges.on && (st.hinges ?? 0) > 0;
-    const key = `${base}|${springs ? "springs" : ""}|${hinges ? "hinges" : ""}`;
+    // The deformed shape's baseline step: its displacement is read with the step and taken off it (syncDeform).
+    const dv = deformView(s);
+    const baseline = dv.state === "loading" || dv.state === "ready" || dv.state === "partial" ? dv.baseline : null;
+    const key = `${base}|base:${baseline ?? ""}|${springs ? "springs" : ""}|${hinges ? "hinges" : ""}`;
     // A card turned off keeps the step fetched with its data: it is only not drawn, and nothing is re-read.
-    const held = this.stepKey?.startsWith(`${base}|`) ? this.stepKey.slice(base.length + 1).split("|") : null;
+    const held = this.stepKey?.startsWith(`${base}|base:${baseline ?? ""}|`) ? this.stepKey.slice(`${base}|base:${baseline ?? ""}|`.length).split("|") : null;
     if (key === this.stepKey || (held?.length === 2 && (!springs || held[0] === "springs") && (!hinges || held[1] === "hinges"))) return;
     this.stepKey = key;
     const seq = ++this.stepSeq;
     this.step = null;
     // Not from inside this listener: the other listeners have not seen `s` yet.
-    queueMicrotask(() => void this.fetchStep(info.path, at.stage, st.id, at.step, seq, element, lineDiagram, tensor, springs, derived, hinges, layers));
+    queueMicrotask(() => void this.fetchStep(info.path, at.stage, st.id, at.step, seq, element, lineDiagram, tensor, springs, derived, hinges, layers, baseline));
   }
 
   private async fetchStep(
@@ -1099,6 +1108,7 @@ export class Effects {
     derived: DerivedRead | null = null,
     hinges = false,
     layers: { components: string[]; pick: "faces" | "all" } | null = null,
+    baseline: number | null = null,
   ): Promise<void> {
     if (seq !== this.stepSeq) return;
     this.store.dispatch({ type: "resultStep", status: { stage, step, status: "loading", error: null } });
@@ -1129,6 +1139,19 @@ export class Effects {
       if ("changed" in res && res.changed) this.store.dispatch({ type: "fileChanged", path });
       return;
     }
+    let base: StepData["baseline"];
+    if (baseline !== null) {
+      const b =
+        baseline === step
+          ? { ok: true as const, seq, nodal: res.nodal }
+          : await this.bridge.readResultsStep({ path, stage: stageId, step: baseline, seq }).catch((err: unknown) => ({ ok: false as const, seq, error: err instanceof Error ? err.message : String(err) }));
+      if (seq !== this.stepSeq || b.seq !== seq) return;
+      if (!b.ok) {
+        this.store.dispatch({ type: "resultStep", status: { stage, step, status: "failed", error: `the deformed shape's baseline, step ${baseline + 1}: ${b.error}` } });
+        return;
+      }
+      base = { step: baseline, nodal: b.nodal };
+    }
     let gauss = res.gauss ?? {};
     if (derived !== null) {
       // VA6d: the derived scalar at every Gauss point of each group, where the element component would be.
@@ -1151,6 +1174,7 @@ export class Effects {
       lineDiagramError: res.lineDiagramError ?? null,
       ...(springs ? { springs: res.springs ?? null, springsError: res.springsError ?? null } : {}),
       ...(hinges ? { hinges: res.hinges ?? null, hingesError: res.hingesError ?? null } : {}),
+      ...(base ? { baseline: base } : {}),
     };
     this.store.dispatch({ type: "resultStep", status: { stage, step, status: "ready", error: null } });
     // A failed springs read says why on the card; the next good one clears it.

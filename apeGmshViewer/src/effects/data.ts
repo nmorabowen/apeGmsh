@@ -184,6 +184,8 @@ export interface StepData {
   /** The beams' `hingeSummary`, fetched while the Hinges card is on (absent: not asked; null: the read failed) */
   hinges?: LadrunoHingeStep | null;
   hingesError?: string | null;
+  /** The deformed shape's baseline step and its nodal rows, read with the step while one is set (`DeformState.baseline`) */
+  baseline?: { step: number; nodal: Record<string, Float64Array> };
 }
 
 /**
