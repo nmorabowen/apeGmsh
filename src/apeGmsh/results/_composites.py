@@ -1406,9 +1406,24 @@ class GaussResultsComposite(
         columns = {name: slab.values for name, slab in base_slabs.items()}
         template = base_slabs[base[0]]
         if thickness is None:
-            thickness = _shell_thickness.thickness_vector(
-                self._r.model, template.element_index,
-            )
+            try:
+                thickness = _shell_thickness.thickness_vector(
+                    self._r.model, template.element_index,
+                )
+            except _shell_thickness.ShellThicknessError:
+                # No section records in the model (a .ladruno read on
+                # its own): a layered shell's depth is in the file's
+                # section table. Only a complete vector is taken.
+                from_file = getattr(
+                    self._r._reader, "shell_section_thickness", None,
+                )
+                t = (
+                    None if from_file is None
+                    else from_file(sid, template.element_index)
+                )
+                if t is None or not np.isfinite(t).all():
+                    raise
+                thickness = t
         values = _derived.compute_shell(component, columns, thickness=thickness)
         return dataclasses.replace(
             template, component=component, values=values,

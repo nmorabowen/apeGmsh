@@ -7,6 +7,11 @@
 //   (OPS_LadrunoForceBeamColumn, OPS_LadrunoDispBeamColumn, OPS_LadrunoIMKBeam).
 //   A `.ladruno` holds neither fact, and an absent hinge reads as zeros there.
 // - `.ladruno` says what each hinge did: `hingeSummary` (reader/ladruno.ts).
+// A model that declares no hinges (a deck built with plain `ops` on an apeGmsh mesh,
+// ADR 0133 Amendment 1) takes them from the file instead (`hingeSitesIn`): one per
+// element end whose rotation the file records as other than zero, at the end node the
+// file's own connectivity names, drawn a short way in from it (`FILE_HINGE_INSET`).
+// Where an IMK end zone puts it, and its material, are then unknown.
 //
 // Placement: a force or displacement beam's hinge sits at `-hingeLoc` (xi 0 and 1
 // when the flag is absent; one value means xiJ = 1 - xiI). An IMK beam's sits at
@@ -18,7 +23,9 @@ import type { Param } from "../model/types.ts";
 import type { BlobStore } from "./blobs.ts";
 import { sampleCmap } from "./contour.ts";
 import { buildNodeCoordsMap, type BuildLoads3DOptions } from "./loads.ts";
-import type { Decl, DeclPath, HingeAxis, HingeEnd, HingeHistory, HingesState, State } from "./types.ts";
+import { resultsPairing } from "./activation.ts";
+import { cellPath } from "./decls.ts";
+import type { Decl, DeclPath, HingeAxis, HingeElementFacts, HingeEnd, HingeHistory, HingesState, State } from "./types.ts";
 
 /** One step of `hingeSummary`, as main sends it (reader/ladruno.ts `LadrunoHingeStep`). */
 export interface HingeStepData {
@@ -32,7 +39,8 @@ export interface HingeStepData {
 /** The hinge material of one axis: the family and tag the element's arguments name. */
 export interface HingeMaterial {
   readonly family: "uniaxialMaterial" | "nDMaterial";
-  readonly tag: number;
+  /** null: the model declares no hinge material (a hinge taken from the results file) */
+  readonly tag: number | null;
 }
 
 export interface HingeSite {
@@ -48,6 +56,10 @@ export interface HingeSite {
   readonly z: HingeMaterial | null;
   readonly y: HingeMaterial | null;
   readonly biaxial: boolean;
+  /** a hinge taken from the results file: its element's end nodes `[i, j]`, as the file lists them */
+  readonly nodes?: readonly [number, number];
+  /** a hinge taken from the results file: its element's row id there */
+  readonly element?: number;
 }
 
 export interface HingeSites {
@@ -56,6 +68,8 @@ export interface HingeSites {
   readonly byDecl: ReadonlyMap<DeclPath, readonly HingeSite[]>;
   /** elements whose hinge arguments could not be read, by name */
   readonly refused: readonly string[];
+  /** true when the hinges are taken from the results file: the model declares none */
+  readonly fromFile?: true;
 }
 
 /** The `hingeSummary` columns, in the order every hinge read uses. */
@@ -224,21 +238,90 @@ export function hingeSitesOf(decls: Readonly<Record<DeclPath, Decl>>): HingeSite
       }
     }
   }
+  const out: HingeSites = { sites, byDecl: bySite(sites), refused };
+  sitesMemo.set(decls, out);
+  return out;
+}
+
+function bySite(sites: readonly HingeSite[]): Map<DeclPath, HingeSite[]> {
   const byDecl = new Map<DeclPath, HingeSite[]>();
   for (const h of sites) {
     const list = byDecl.get(h.decl);
     if (list) list.push(h);
     else byDecl.set(h.decl, [h]);
   }
-  const out: HingeSites = { sites, byDecl, refused };
-  sitesMemo.set(decls, out);
-  return out;
+  return byDecl;
+}
+
+/** A hinge from the results file whose element is not a model cell: a deck's own element. */
+export const fileHingeDecl = (id: number): DeclPath => `results/element/${id}`;
+
+const UNDECLARED: HingeMaterial = { family: "uniaxialMaterial", tag: null };
+
+/**
+ * Where a hinge taken from the results file is drawn, as a share of its element's length in from
+ * the end node. The file does not record where along the element the hinge is (an IMK `-endZones`
+ * puts it at the column face); at the node, on a beam framing into a column, the marker would sit on
+ * the column's centreline, hidden inside it. Display only.
+ */
+export const FILE_HINGE_INSET = 0.05;
+
+/**
+ * The hinges a results file records, for a model that declares none: one per element
+ * end whose rotation is other than zero at some step (`facts.live`), drawn `FILE_HINGE_INSET` in from the end node.
+ * An element that is a model cell keeps its cell's declaration; any other gets
+ * `fileHingeDecl`. An element the file lists no nodes for is left out.
+ */
+export function fileHingeSitesOf(decls: Readonly<Record<DeclPath, Decl>>, facts: HingeElementFacts): HingeSites {
+  const sites: HingeSite[] = [];
+  facts.ids.forEach((id, r) => {
+    const a = facts.nodes[2 * r]!, b = facts.nodes[2 * r + 1]!;
+    const live = facts.live[r]!;
+    if (!Number.isFinite(a) || !Number.isFinite(b) || live === 0) return;
+    const cell = cellPath(id);
+    const decl = decls[cell]?.element?.femId === id ? cell : fileHingeDecl(id);
+    for (const [end, zBit, yBit] of [["i", 1, 4], ["j", 2, 8]] as const) {
+      if (!(live & (zBit | yBit))) continue;
+      sites.push({
+        decl, type: facts.types[r]!, tag: id, end, xi: end === "i" ? FILE_HINGE_INSET : 1 - FILE_HINGE_INSET, offset: 0,
+        z: live & zBit ? UNDECLARED : null, y: live & yBit ? UNDECLARED : null, biaxial: false,
+        nodes: [a, b], element: id,
+      });
+    }
+  });
+  return { sites, byDecl: bySite(sites), refused: [], fromFile: true };
+}
+
+const fileSitesMemo = new WeakMap<object, { decls: object; sites: HingeSites }>();
+
+/**
+ * The hinges the Hinges card and the markers show: the model's (`hingeSitesOf`), or,
+ * when it declares none, the results file's (`fileHingeSitesOf`) for the stage on
+ * screen, else the first stage that records hinges. The file's are taken only when
+ * the results pair with this model and their element ids are FEM ids, so the nodes
+ * the file names are the model's.
+ */
+export function hingeSitesIn(s: State): HingeSites {
+  const declared = hingeSitesOf(s.decls);
+  const stages = s.results?.stages;
+  if (declared.sites.length > 0 || declared.refused.length > 0 || !stages) return declared;
+  const at = s.phase.at;
+  const here = at?.kind === "results" ? stages[at.stage] : undefined;
+  const stage = here?.hingeElements ? here : stages.find((st) => st.hingeElements);
+  if (!stage?.hingeElements || stage.elementIndexSpace !== "fem" || resultsPairing(s).state !== "paired") return declared;
+  const facts = stage.hingeElements;
+  const memo = fileSitesMemo.get(facts);
+  if (memo && memo.decls === s.decls) return memo.sites;
+  const sites = fileHingeSitesOf(s.decls, facts);
+  fileSitesMemo.set(facts, { decls: s.decls, sites });
+  return sites;
 }
 
 const materialsMemo = new WeakMap<object, Map<string, Decl>>();
 
 /** The declaration of a hinge's material, by family and tag. */
 export function hingeMaterialDecl(decls: Readonly<Record<DeclPath, Decl>>, mat: HingeMaterial): Decl | undefined {
+  if (mat.tag === null) return undefined;
   let index = materialsMemo.get(decls);
   if (!index) {
     index = new Map();
@@ -256,7 +339,7 @@ export function hingeCapacityOf(decls: Readonly<Record<DeclPath, Decl>>, site: H
   const mat = axis === "z" ? site.z : site.y;
   if (!mat) return { missing: `no ${axis === "z" ? "Mz" : "My"} hinge at end ${site.end}` };
   const d = hingeMaterialDecl(decls, mat);
-  if (!d) return { missing: `${mat.family} ${mat.tag} is not in the model` };
+  if (!d) return { missing: mat.tag === null ? "the model declares no hinge material (the hinge is placed from the results file)" : `${mat.family} ${mat.tag} is not in the model` };
   const index = d.type === "LadrunoCohesiveHinge" || d.type === "Steel01" ? 0 : d.type === "LadrunoCohesiveHingeBiaxial" ? (axis === "z" ? 0 : 2) : null;
   if (index === null) return { missing: `no moment capacity is read from ${d.type} ${mat.tag}` };
   const v = d.params[index];
@@ -323,7 +406,7 @@ function nodesOf(s: State, blobs: BlobStore, d: Decl): readonly number[] {
 export function buildHinges3D(s: State, blobs: BlobStore, step: HingeStepData | null, idOf: ((decl: DeclPath) => number | undefined) | null, opts?: BuildLoads3DOptions): Hinges3D {
   const none: Hinges3D = { positions: new Float32Array(0), colors: new Float32Array(0), count: 0, unplaced: 0, noValue: 0, top: null };
   if (!s.mesh) return none;
-  const { sites } = hingeSitesOf(s.decls);
+  const { sites } = hingeSitesIn(s);
   if (sites.length === 0) return none;
   const coords = buildNodeCoordsMap(s, blobs, opts);
   const base = opts?.drawnLinePositions ? buildNodeCoordsMap(s, blobs) : coords;
@@ -335,7 +418,8 @@ export function buildHinges3D(s: State, blobs: BlobStore, step: HingeStepData | 
   let unplaced = 0, noValue = 0, stepTop = 0;
   for (const site of sites) {
     if (hidden.has(site.decl)) continue;
-    const nodes = nodesOf(s, blobs, s.decls[site.decl]!);
+    const decl = s.decls[site.decl];
+    const nodes = site.nodes ?? (decl ? nodesOf(s, blobs, decl) : []);
     const a = coords.get(nodes[0]!), b = coords.get(nodes[1]!);
     const a0 = base.get(nodes[0]!), b0 = base.get(nodes[1]!);
     if (!a || !b || !a0 || !b0) {
@@ -349,8 +433,8 @@ export function buildHinges3D(s: State, blobs: BlobStore, step: HingeStepData | 
       t = site.end === "i" ? f : 1 - f;
     }
     let v: number | null = null;
-    if (step && idOf) {
-      const id = idOf(site.decl);
+    if (step && (idOf || site.element !== undefined)) {
+      const id = site.element ?? idOf!(site.decl);
       const r = id === undefined ? undefined : rows.get(id);
       if (r !== undefined) v = hingeMetric(s.decls, site, step.values.subarray(r * HINGE_WIDTH, (r + 1) * HINGE_WIDTH), by);
     }

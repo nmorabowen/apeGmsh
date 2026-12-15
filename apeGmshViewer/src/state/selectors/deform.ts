@@ -17,11 +17,14 @@ export interface DeformDraw {
   stageName: string;
   /** the stage's `_ids` blob */
   nodeIds: BlobRef;
+  /** the step the displacement is measured from (`DeformState.baseline`), or null: as recorded */
+  baseline: number | null;
   /**
    * `disp` names the displacement of the step shown: the results read
    * (V4c1's count: a re-read at the same path may hold other values), the
    * file, the stage, the step, the mesh and the datasets. `count` adds what
    * is drawn (the hidden set), which the missing-node count depends on.
+   * Both name the baseline step, when there is one.
    */
   keys: { disp: string; count: string };
 }
@@ -66,12 +69,21 @@ export function deformOf(s: State): { ok: true; draw: DeformDraw } | { ok: false
   const axes = displacementAxes(st, s.ndm);
   if (!axes.ok) return { ok: false, state: axes.kind === "absent" ? "unavailable" : "refused", reason: axes.reason };
   if (!st.nodeIds) return { ok: false, state: "unavailable", reason: `the node ids of stage ${st.name || st.id} are not loaded` };
-  const disp = `read ${s.contour.reads}|${s.results.path}|${st.id}|${at.step}|mesh ${s.mesh.vertexNodes.tri.id}|${axes.datasets.join(",")}`;
+  const baseline = s.deform.baseline;
+  if (baseline !== null) {
+    if (st.kind === "mode") return { ok: false, state: "refused", reason: `a mode shape is not measured from a step: clear "relative to step" to draw stage ${st.name || st.id}` };
+    if (baseline >= st.time.length) {
+      return { ok: false, state: "refused", reason: `"relative to step ${baseline + 1}": stage ${st.name || st.id} has ${st.time.length} steps` };
+    }
+  }
+  const disp = `read ${s.contour.reads}|${s.results.path}|${st.id}|${at.step}|mesh ${s.mesh.vertexNodes.tri.id}|${axes.datasets.join(",")}|base ${baseline ?? "none"}`;
+  const relative = baseline !== null ? `Drawn relative to step ${baseline + 1}: the displacement since that step, not the one recorded.` : null;
   return {
     ok: true,
     draw: {
       datasets: axes.datasets,
-      note: axes.note,
+      note: [axes.note, relative].filter((x) => x !== null).join(" ") || null,
+      baseline,
       scale: s.deform.scale,
       ghost: s.deform.ghost,
       stageName: st.name || st.id,

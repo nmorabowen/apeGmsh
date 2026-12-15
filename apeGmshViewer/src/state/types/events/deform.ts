@@ -8,5 +8,7 @@ export type DeformEvent =
   | { type: "setDeformScale"; scale: number }
   /** V4d: the undeformed reference ghost behind the deformed mesh */
   | { type: "setReferenceGhost"; on: boolean }
+  /** the step the displacement is measured from (0-based, in the results stage shown), or null for the displacement as recorded */
+  | { type: "setDeformBaseline"; step: number | null }
   /** V4d (effects): how many drawn nodes the step shown leaves with no displacement, for the key it was counted on */
   | { type: "deformMeasured"; key: string; drawn: number; missing: number };

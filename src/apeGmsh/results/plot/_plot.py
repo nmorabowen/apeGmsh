@@ -6,8 +6,9 @@ static matplotlib figures suitable for publication / headless CI.
 Available methods: ``mesh``, ``contour`` (nodal or gauss, averaged /
 discrete), ``deformed``, ``history``, ``vector_glyph``, ``reactions``,
 ``loads``, ``line_force``, ``fibers``, ``energy``, ``cracks``,
-``node_envelope`` (the last three consume Ladruno-recorder channels;
-``energy`` and ``cracks`` draw on 2-D axes). Each returns the
+``layer_cracks``, ``node_envelope`` (the last four consume
+Ladruno-recorder channels; ``energy``, ``cracks`` and ``layer_cracks``
+draw on 2-D axes). Each returns the
 matplotlib ``Axes`` for chaining or further customization. Pass your
 own ``ax=`` to embed in a larger layout.
 
@@ -1338,6 +1339,194 @@ class ResultsPlot:
             t = float(first.time[0]) if first.time.size else float("nan")
             title = (f"cracks @ step {step} (t = {t:g}), {plane} view, "
                      f"{openings.size} drawn")
+        ax.set_title(title)
+        return ax
+
+    # ------------------------------------------------------------------
+    # layer_cracks — crack lines on the faces of layered shells
+    # ------------------------------------------------------------------
+
+    def layer_cracks(
+        self,
+        *,
+        step: int = -1,
+        stage: Optional[str] = None,
+        plane: str = "xz",
+        face: str = "both",
+        layers: Optional[Any] = None,
+        ids: Optional[Any] = None,
+        pg: Optional[str] = None,
+        label: Optional[str] = None,
+        selection: Optional[str] = None,
+        min_opening: float = 0.0,
+        half_length: Optional[float] = None,
+        deform: float = 0.0,
+        color_by: str = "face",
+        face_colors: tuple[str, str] = ("#a51c30", "#4a6d8c"),
+        linewidths: tuple[float, float] = (0.5, 2.5),
+        outline: bool = True,
+        ax: Optional[Any] = None,
+        cmap: str = "inferno_r",
+        clim: Optional[tuple[float, float]] = None,
+        scalar_bar: bool = True,
+        title: Optional[str] = None,
+    ) -> Any:
+        """Crack map of layered shells, traced on the shell faces.
+
+        Reads the per-layer crack vectors ``crack_c{1,2,3}_{x,y,z}`` of
+        the layers composite (recorded as ``material.fiber.crackPattern``
+        on layered shells with ASDConcrete3D layers), takes the OUTER
+        concrete layer of each face (or ``layers=``), rotates the vectors
+        from the shell frame to the global frame and draws each open
+        crack as a segment through its Gauss point along the crack trace
+        in the shell plane (across the crack normal), projected on
+        ``plane``. See :func:`apeGmsh.results._layer_cracks.layer_crack_map`.
+
+        Parameters
+        ----------
+        step, stage
+            The instant (``-1``, the default, is the last step).
+        plane
+            Two world axes, horizontal first (``"xz"``: an elevation of a
+            wall in the x-z plane; ``"xy"``: a slab plan).
+        face
+            ``"both"`` (default), ``"plus"`` (face toward the shell's
+            ``+e3``) or ``"minus"``. Ignored when ``layers`` is given.
+        layers
+            Layer indices to draw instead of the outer faces.
+        ids, pg, label, selection
+            Element selection (at most one); default every layered shell
+            that recorded crack vectors.
+        min_opening
+            Hairline threshold, in model length units.
+        half_length
+            Half a segment's length; ``None`` = 0.4 x the element's
+            Gauss-point pitch.
+        deform
+            Displacement magnification for the drawn geometry (needs
+            ``displacement_*`` nodal results); ``0`` draws undeformed.
+        color_by
+            ``"face"`` (default): one colour per face, ``face_colors =
+            (plus, minus)`` -- the paper's crimson / steel; inner layers
+            grey. ``"opening"``: colour by crack width through ``cmap``.
+        linewidths
+            ``(thinnest, thickest)`` line width, linear in the opening.
+        outline
+            Draw the projected outline of every shell faintly underneath.
+        ax
+            Existing **2-D** axes; ``None`` creates a figure.
+        cmap, clim, scalar_bar
+            Used with ``color_by="opening"``.
+
+        Returns the axes. A step with no open crack draws the outline.
+        """
+        _require_mpl()
+        from matplotlib.collections import LineCollection, PolyCollection
+
+        from .._layer_cracks import layer_crack_map
+        from ._cracks import convex_hull_2d, parse_plane
+
+        if color_by not in ("face", "opening"):
+            raise ValueError(
+                f"color_by={color_by!r}: use 'face' or 'opening'.")
+        h, v = parse_plane(plane)
+        fem = _require_fem(self._r, "layer_cracks")
+        coords = np.asarray(fem.nodes.coords, dtype=np.float64)
+        if deform:
+            nids = np.asarray(fem.nodes.ids, dtype=np.int64)
+            disp = np.zeros_like(coords)
+            for k, axis in enumerate("xyz"):
+                comp = f"displacement_{axis}"
+                if comp not in self._r.nodes.available_components(stage=stage):
+                    continue
+                ns = self._r.nodes.get(component=comp, time=step, stage=stage)
+                row = {int(n): i for i, n in enumerate(nids)}
+                for n_id, val in zip(np.asarray(ns.node_ids),
+                                     np.asarray(ns.values[0])):
+                    i = row.get(int(n_id))
+                    if i is not None:
+                        disp[i, k] = float(val)
+            coords = coords + float(deform) * disp
+        cmap_ = layer_crack_map(
+            self._r, step=step, stage=stage, face=face, layers=layers,
+            ids=ids, pg=pg, label=label, selection=selection,
+            min_opening=min_opening, half_length=half_length,
+            node_coords=coords if deform else None,
+        )
+
+        if ax is None:
+            _, ax = plt.subplots(figsize=self._figsize)
+        drawn: list[ndarray] = []
+        if outline:
+            nid_to_row = {
+                int(n): k for k, n in enumerate(np.asarray(fem.nodes.ids))
+            }
+            if cmap_.n_segments:
+                wanted = set(int(e) for e in np.unique(cmap_.element_id))
+            else:
+                wanted = set(
+                    int(e) for e in np.unique(self._r.elements.layers.get(
+                        component="crack_c1_x", time=step, stage=stage,
+                        ids=ids, pg=pg, label=label, selection=selection,
+                    ).element_index))
+            polys = []
+            for group in fem.elements:
+                g_ids = np.asarray(group.ids, dtype=np.int64)
+                conn = np.asarray(group.connectivity, dtype=np.int64)
+                for k, eid in enumerate(g_ids):
+                    if int(eid) not in wanted:
+                        continue
+                    rows = [nid_to_row[int(n)] for n in conn[k]
+                            if int(n) in nid_to_row]
+                    if len(rows) >= 2:
+                        polys.append(convex_hull_2d(coords[rows][:, [h, v]]))
+            if polys:
+                ax.add_collection(PolyCollection(
+                    polys, facecolors="#f2f2f2", edgecolors=_COLOR_GHOST,
+                    linewidths=0.4,
+                ))
+                drawn.extend(polys)
+
+        if cmap_.n_segments:
+            seg2 = cmap_.segments[:, :, [h, v]]
+            op = cmap_.opening
+            top = float(op.max()) or 1.0
+            lo_w, hi_w = linewidths
+            widths = lo_w + (hi_w - lo_w) * op / top
+            if color_by == "face":
+                plus, minus = face_colors
+                colors = np.where(
+                    cmap_.face > 0, plus,
+                    np.where(cmap_.face < 0, minus, "0.45"),
+                )
+                lines = LineCollection(
+                    seg2, colors=list(colors), linewidths=widths,
+                )
+                ax.add_collection(lines)
+            else:
+                lines = LineCollection(
+                    seg2, array=op, cmap=cmap, linewidths=widths,
+                )
+                lines.set_clim(*(clim if clim is not None
+                                 else (float(min_opening), top)))
+                ax.add_collection(lines)
+                if scalar_bar:
+                    ax.figure.colorbar(lines, ax=ax, label="crack opening")
+            drawn.append(seg2.reshape(-1, 2))
+
+        if drawn:
+            allpts = np.vstack(drawn)
+            lo_xy, hi_xy = allpts.min(axis=0), allpts.max(axis=0)
+            pad = 0.03 * float((hi_xy - lo_xy).max() or 1.0)
+            ax.set_xlim(lo_xy[0] - pad, hi_xy[0] + pad)
+            ax.set_ylim(lo_xy[1] - pad, hi_xy[1] + pad)
+        ax.set_aspect("equal")
+        ax.set_xlabel("xyz"[h])
+        ax.set_ylabel("xyz"[v])
+        if title is None:
+            title = (f"layer cracks @ step {step} (t = {cmap_.time:g}), "
+                     f"{plane} view, face={face if layers is None else layers}"
+                     f", {cmap_.n_segments} drawn")
         ax.set_title(title)
         return ax
 

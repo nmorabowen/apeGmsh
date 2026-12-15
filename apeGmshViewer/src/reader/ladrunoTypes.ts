@@ -171,11 +171,33 @@ export interface LadrunoHingeHistory {
   values: Float64Array;
 }
 
-/** A `hingeSummary` bucket: its DATA, element ids, and where each `HINGE_COLUMNS` entry sits. */
+/**
+ * A bucket's hinges: their element ids and the DATA each `HINGE_COLUMNS` entry is read from. A `hingeSummary` bucket
+ * is one source; a `hingeRotation` + `hingeMoment` pair is two, each with -1 at the columns the other holds.
+ */
 export interface HingeBucket {
-  dataDs: LDataset;
+  /** the bucket's name, which names its `MODEL/ELEMENTS` group */
+  key: string;
   ids: Float64Array;
-  cols: Int32Array;
+  sources: { token: string; dataDs: LDataset; cols: Int32Array }[];
+}
+
+/**
+ * A stage's hinged elements as the file records them, in `readHingeStep` row
+ * order: what places the hinges when the model declares none (ADR 0133 Amendment 1).
+ */
+export interface LadrunoHingeElements {
+  ids: number[];
+  /** (n * 2) end nodes `[i, j]` from `MODEL/ELEMENTS/<group>/CONNECTIVITY`; NaN when the file lists none */
+  nodes: number[];
+  /** each row's element class, from its bucket name (`LadrunoIMKBeam`) */
+  types: string[];
+  /**
+   * each row's hinges that rotate at some step: bit 1 thetaZ_i, 2 thetaZ_j, 4 thetaY_i, 8 thetaY_j. An
+   * end with no hinge material records a rotation of exactly zero (its moment is the elastic end moment,
+   * not zero). On a stage too large to scan, every rotation column the file records.
+   */
+  live: number[];
 }
 
 /** A `force` bucket's springs: its DATA, the bucket rows that are springs, and node j's translation columns (-1: none). */

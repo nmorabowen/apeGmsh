@@ -914,6 +914,13 @@ function reduceEvent(s: State, e: Event): State {
       if (typeof on !== "boolean") throw new RangeError(`setReferenceGhost: ${JSON.stringify(on)}`);
       return s.deform.ghost === on ? s : { ...s, deform: { ...s.deform, ghost: on } };
     }
+    case "setDeformBaseline": {
+      const step: unknown = e.step;
+      if (step !== null && !(typeof step === "number" && Number.isInteger(step) && step >= 0)) {
+        throw new RangeError(`setDeformBaseline: a step index (an integer from 0) or null; got ${JSON.stringify(step)}`);
+      }
+      return s.deform.baseline === step ? s : { ...s, deform: { ...s.deform, baseline: step, measured: null } };
+    }
     case "deformMeasured": {
       // A count for anything but what is shown now (another step, a re-read, another hidden set) is stale.
       const d = deformOf(s);

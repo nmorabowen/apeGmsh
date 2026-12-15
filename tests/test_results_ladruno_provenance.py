@@ -691,6 +691,72 @@ def test_fem_index_space_rule() -> None:
     assert not _is_fem_index_space(a([3]), a([], dtype=int), {3: -1})
 
 
+# A bare FEMData archive: element ids proven by their nodes
+
+
+def test_a_femdata_archive_proves_fem_ids_by_nodes(parts, model_dir) -> None:
+    """Bars 2 (nodes 1-2) and 3 (nodes 2-3) are FEM elements 2 and 3."""
+    stamp_provenance(parts[0], model_dir / "fem_only.h5")
+    assert all(_provenance(p)["element_index_space"] == "fem" for p in parts)
+
+
+def test_a_femdata_archive_with_other_ids_proves_nothing(parts, model_dir) -> None:
+    """FEM ids 11, 12: no recorded element carries one, so none is proven."""
+    stamp_provenance(parts[0], model_dir / "fem_only_other.h5")
+    assert all("element_index_space" not in _provenance(p) for p in parts)
+
+
+def test_a_femdata_archive_refuses_an_id_on_other_nodes(tmp_path) -> None:
+    """FEM element 3 on nodes 1-3: the file's element 3 (nodes 2-3) is
+    another element under the same id, so the file is not "fem"."""
+    fem = _truss_fem()
+    group = next(iter(fem.elements))
+    group.connectivity[1] = [1, 3]
+    model = tmp_path / "swapped.h5"
+    fem.to_h5(str(model))
+    path = tmp_path / "truss2d.ladruno"
+    shutil.copy(FIXTURES / "truss2d.ladruno", path)
+    _renumber(path)
+    stamp_provenance(path, model)
+    assert "element_index_space" not in _provenance(path)
+
+
+def test_a_femdata_archive_allows_the_decks_own_elements(tmp_path) -> None:
+    """OZIEL: a deck tags its mesh elements with their FEM ids and adds a
+    coupling beam the mesh does not have, with result rows. Its id joins
+    nothing, so the mesh elements are still FEM-keyed."""
+    fem = _truss_fem((2, 3))
+    group = next(iter(fem.elements))
+    group.ids[...] = [2, 1]   # FEM 2 on nodes 1-2; FEM 1 elsewhere
+    group.connectivity[1] = [7, 8]
+    model = tmp_path / "deck.h5"
+    fem.to_h5(str(model))
+    path = tmp_path / "truss2d.ladruno"
+    shutil.copy(FIXTURES / "truss2d.ladruno", path)
+    _renumber(path)  # elements 2 (nodes 1-2) and 3 (2-3); no FEM 3
+    stamp_provenance(path, model)
+    assert _provenance(path)["element_index_space"] == "fem"
+
+
+def test_fem_index_space_by_nodes_rule() -> None:
+    from apeGmsh.results.readers._ladruno_provenance import (
+        _is_fem_index_space_by_nodes as by_nodes,
+    )
+
+    a = np.asarray
+    fem = {2: (1, 2), 3: (2, 3)}
+    assert by_nodes({2: (1, 2), 3: (2, 3)}, a([2, 3]), fem)
+    # A deck's own element (id 9) joins nothing: allowed.
+    assert by_nodes({2: (1, 2), 9: (5, 6)}, a([2, 9]), fem)
+    # An id a FEM element carries, on other nodes: never "fem".
+    assert not by_nodes({2: (1, 2), 3: (1, 3)}, a([2]), fem)
+    # A result row with a FEM id the file lists no nodes for: unproven.
+    assert not by_nodes({2: (1, 2)}, a([2, 3]), fem)
+    # Nothing proven, or no nodes read.
+    assert not by_nodes({9: (5, 6)}, a([9]), fem)
+    assert not by_nodes(None, a([2]), fem)
+
+
 def test_inputs_are_type_checked(parts, model_dir) -> None:
     before = _sha(parts)
     with pytest.raises(TypeError, match="unsupported"):

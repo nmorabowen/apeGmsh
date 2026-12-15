@@ -1,6 +1,6 @@
 // Split from state/selectors.ts (VR4-f): a pure move; the barrel re-exports every name.
 import { type DeclPath, type State } from "../types.ts";
-import { type HingeCurve, type HingeSite, hingeCapacityOf, hingeCurveOf, hingeMaterialDecl, hingeSitesOf } from "../hinges.ts";
+import { type HingeCurve, type HingeSite, hingeCapacityOf, hingeCurveOf, FILE_HINGE_INSET, hingeMaterialDecl, hingeSitesIn } from "../hinges.ts";
 import { type LadrunoElementJoin, joinLadrunoElements } from "../lineDiagram.ts";
 import { resultsPairing } from "../activation.ts";
 
@@ -19,7 +19,7 @@ const hingeJoinMemo = new WeakMap<object, { results: unknown; model: unknown; li
 
 /** The element the card plots: the last hinged element picked, the menu's, else the first hinged one. */
 export function hingeFocusOf(s: State): DeclPath | null {
-  const { sites, byDecl } = hingeSitesOf(s.decls);
+  const { sites, byDecl } = hingeSitesIn(s);
   for (let i = s.selection.decls.length - 1; i >= 0; i--) if (byDecl.has(s.selection.decls[i]!)) return s.selection.decls[i]!;
   for (let i = s.selection.picks.length - 1; i >= 0; i--) if (byDecl.has(s.selection.picks[i]!.decl)) return s.selection.picks[i]!.decl;
   if (s.hinges.element !== null && byDecl.has(s.hinges.element)) return s.hinges.element;
@@ -35,7 +35,7 @@ export function hingeHistoryWanted(s: State): { path: string; stage: number; sta
   if (!stage || !focus || (stage.hinges ?? 0) === 0) return null;
   const join = hingeJoinOf(s);
   if (!join.ok) return { refused: join.reason };
-  const element = join.byDeclPath.get(focus);
+  const element = hingeSitesIn(s).byDecl.get(focus)?.[0]?.element ?? join.byDeclPath.get(focus);
   if (element === undefined) return { refused: `${focus} has no element id in the results file's id space` };
   return { path: s.results.path, stage: at.stage, stageId: stage.id, element };
 }
@@ -68,7 +68,8 @@ export interface HingeView {
 
 /** Everything the Hinges card shows. */
 export function hingeViewOf(s: State): HingeView {
-  const { sites, byDecl, refused } = hingeSitesOf(s.decls);
+  const sitesIn = hingeSitesIn(s);
+  const { sites, byDecl, refused } = sitesIn;
   const elements = [...byDecl].map(([decl, list]) => ({ decl, label: `${list[0]!.type} ${list[0]!.tag}` }));
   const focus = hingeFocusOf(s);
   const here = (focus !== null ? byDecl.get(focus) : undefined) ?? [];
@@ -81,12 +82,13 @@ export function hingeViewOf(s: State): HingeView {
   const capacity = site && axis ? hingeCapacityOf(s.decls, site, axis) : null;
   let siteText: string | null = null;
   if (site) {
-    const where = site.xi !== null ? `at xi = ${Number(site.xi.toPrecision(4))}` : site.offset > 0 ? `${Number(site.offset.toPrecision(4))} from node ${site.end}` : `at node ${site.end}`;
+    const where = sitesIn.fromFile && site.xi !== null ? `at end ${site.end}, position not recorded (drawn at xi = ${Number(site.xi.toPrecision(4))})` : site.xi !== null ? `at xi = ${Number(site.xi.toPrecision(4))}` : site.offset > 0 ? `${Number(site.offset.toPrecision(4))} from node ${site.end}` : `at node ${site.end}`;
     const mat = axis === "y" ? site.y : site.z;
     const d = mat ? hingeMaterialDecl(s.decls, mat) : undefined;
     siteText = `${site.biaxial ? "coupled biaxial hinge" : "hinge"} ${where}${d ? `, ${d.type} ${mat!.tag}` : ""}${capacity && "value" in capacity ? `, capacity ${Number(capacity.value.toPrecision(4))}` : ""}`;
   }
   if (capacity && "missing" in capacity) notes.push(`Capacity: ${capacity.missing}.`);
+  if (sitesIn.fromFile) notes.push(`The model declares no hinges: they are the element ends whose hinge rotation the results file records. The file does not say where along the element each hinge is (an IMK end zone puts it at the column face): the marker is drawn ${FILE_HINGE_INSET} of the element length in from the end node, so it is not hidden inside a column.`);
   const at = s.phase.at;
   let chart: HingeChart | null = null;
   let scale: string | null = null;

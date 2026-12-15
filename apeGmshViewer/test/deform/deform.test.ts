@@ -176,6 +176,35 @@ test("oracle (3-D): every deformed vertex is x + s u of its node, at two steps a
   h.effects.dispose();
 });
 
+test("relative to step k0: every deformed vertex is x + s (u(k) - u(k0)), the note says so, and an absent step refuses", async () => {
+  const h = await opened();
+  const coords = await coordsOf(STAGED);
+  const st = 2;
+  const k0 = 1;
+  h.store.dispatch({ type: "setDeformBaseline", step: k0 });
+  for (const k of [3, k0]) {
+    const { s, v, full } = await showDeformed(h, st, k, 10);
+    assert.equal(v.state, "ready");
+    assert.ok(v.state === "ready" && v.note?.includes(`relative to step ${k0 + 1}`), String(v.state === "ready" && v.note));
+    const nodes = h.blobs.get(s.mesh!.vertexNodes.tri) as Float64Array;
+    nodes.forEach((id, i) => {
+      const [x, y, z] = coords.get(id)!;
+      const u = closedForm(x, z, st, k, STAGES[st]!.T);
+      const u0 = closedForm(x, z, st, k0, STAGES[st]!.T);
+      const want = [x, y, z].map((c, a) => Math.fround(Math.fround(c) + 10 * (u[a]! - u0[a]!)));
+      for (let a = 0; a < 3; a++) assert.ok(near(full.tri[3 * i + a]!, want[a]!), `k ${k} vertex ${i} node ${id} axis ${a}: ${full.tri[3 * i + a]} vs ${want[a]}`);
+    });
+  }
+  h.store.dispatch({ type: "setDeformBaseline", step: 999 });
+  const r = deformView(h.store.get());
+  assert.ok(r.state === "refused" && r.reason.includes("relative to step 1000"), JSON.stringify(r));
+  assert.throws(() => h.store.dispatch({ type: "setDeformBaseline", step: -1 }), RangeError);
+  assert.throws(() => h.store.dispatch({ type: "setDeformBaseline", step: 1.5 }), RangeError);
+  h.store.dispatch({ type: "setDeformBaseline", step: null });
+  assert.equal(deformView(h.store.get()).state === "refused", false);
+  h.effects.dispose();
+});
+
 test("oracle (2-D, ndm 2): z stays at the node's z, x and y follow the closed form, truss chords stay straight", async () => {
   const h = await opened(DEFORM_2D, DEFORM_2D_RESULTS);
   assert.deepEqual(h.store.get().ndm.ndm, 2, JSON.stringify(h.store.get().ndm));

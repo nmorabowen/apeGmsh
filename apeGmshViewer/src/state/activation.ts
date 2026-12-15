@@ -304,9 +304,43 @@ const inactiveSlot = memoSelector(
  */
 export function inactiveElements(s: State, selected = false): { mask: Uint8Array; hidden: number; inactive: number } | null {
   const a = activationNow(s, selected);
-  if (!a || a.activation.state !== "filtered" || !s.mesh) return null;
-  return inactiveSlot(s, a.activation, s.mesh);
+  if (a?.activation.state === "filtered" && s.mesh) return inactiveSlot(s, a.activation, s.mesh);
+  return unrunElements(s);
 }
+
+/**
+ * On a results stage paired by `fem_hash` whose element ids are FEM ids, the model's cells the run
+ * did not have: those whose FEM id the stage's `MODEL/ELEMENTS` does not list. A deck built with plain
+ * `ops` on an apeGmsh mesh may leave mesh cells out (the shells a beam replaces); drawn, they would
+ * stay undeformed and with no value. They are masked as a stage activation's inactive elements are.
+ * Null anywhere else, or when the run has every cell.
+ */
+function unrunElements(s: State): { mask: Uint8Array; hidden: number; inactive: number } | null {
+  const at = s.phase.at;
+  if (at?.kind !== "results" || !s.mesh || !s.results) return null;
+  const st = s.results.stages[at.stage];
+  if (!st?.modelElements || st.elementIndexSpace !== "fem") return null;
+  const p = resultsPairing(s);
+  if (p.state !== "paired" || p.by !== "fem_hash") return null;
+  return unrunSlot(s, st.modelElements, s.mesh);
+}
+
+const unrunSlot = memoSelector(
+  (s: State, listed: readonly number[], mesh: NonNullable<State["mesh"]>) => [listed, mesh, s.decls] as const,
+  (_key, s, listed, mesh): { mask: Uint8Array; hidden: number; inactive: number } | null => {
+    const ran = new Set(listed);
+    const mask = new Uint8Array(mesh.elements.length);
+    let hidden = 0;
+    mesh.elements.forEach((p, i) => {
+      const id = s.decls[p]?.element?.femId;
+      if (id !== null && id !== undefined && !ran.has(id)) {
+        mask[i] = 1;
+        hidden++;
+      }
+    });
+    return hidden ? { mask, hidden, inactive: hidden } : null;
+  },
+);
 
 /**
  * The inactive mask read over `count` elements. A mask of any other length

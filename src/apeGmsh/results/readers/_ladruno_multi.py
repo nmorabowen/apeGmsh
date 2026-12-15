@@ -590,6 +590,17 @@ class LadrunoMultiPartitionReader:
         )
         return _concat_fiber_slabs(slabs, component, names)
 
+    def shell_section_thickness(
+        self, stage_id: str, element_ids: ndarray,
+    ) -> ndarray:
+        """Each partition's :meth:`LadrunoReader.shell_section_thickness`,
+        merged: an element's depth comes from the partition that owns it."""
+        out = np.full(np.asarray(element_ids).size, np.nan, dtype=np.float64)
+        for r in self._readers:
+            t = r.shell_section_thickness(stage_id, element_ids)
+            out = np.where(np.isnan(out), t, out)
+        return out
+
     def read_layers(
         self, stage_id: str, component: str, *,
         element_ids: Optional[ndarray] = None,

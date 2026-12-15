@@ -1,6 +1,6 @@
 import { gaussUnavailable } from "./gaussNotes.ts";
 import { reactionComponentsOf } from "./loads.ts";
-import { hingeSitesOf } from "./hinges.ts";
+import { hingeSitesIn } from "./hinges.ts";
 import { springCountOf } from "./springs.ts";
 import { tensorFields } from "./tensor.ts";
 import { crackFieldOf } from "./cracks.ts";
@@ -350,7 +350,7 @@ export function buildRootCommands(s: State): { item: SpotlightItem; keywords: st
     });
   }
 
-  if (s.mesh && hingeSitesOf(s.decls).sites.length > 0) {
+  if (s.mesh && hingeSitesIn(s).sites.length > 0) {
     out.push({
       item: commandItem(
         "cmd:toggle-hinges",
