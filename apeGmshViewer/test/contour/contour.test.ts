@@ -852,6 +852,7 @@ const CONTOUR_GOLDEN: Readonly<Record<string, string>> = {
   "ladruno_truss2d.badstamp.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
   "ladruno_truss2d.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
   "ladruno_truss2d.stamped.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
+  "layered_shell_imk.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz] ROTATION[x=Rx y=Ry z=Rz]",
   "line_oracle_basic_only.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz]",
   "line_oracle_cantilever3d.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz]",
   "line_oracle_column3d.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz]",
