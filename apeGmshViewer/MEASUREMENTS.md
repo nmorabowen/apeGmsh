@@ -1537,9 +1537,9 @@ and unified Cracks overlay (`src/panels/cracks.ts`).
 
 - Machine: Windows 11, Electron 44.5.1, three.js r186, h5wasm 0.10.3, Node 24.
 - Reproducible generator and capture/benchmark runner committed in `apeGmshViewer/scripts/`:
-  - `node scripts/aemScale.ts <2d|3d> <blocks> <outputs> <out.ladruno>` — generates Contract 2 minor-3 `.ladruno` files and validates them via `openLadruno`.
+  - `node scripts/aemScale.ts <2d|3d> <blocks> <outputs> <out.ladruno>` — generates Contract 2 minor-3 `.ladruno` files on a near-square/near-cubic grid (`32 × 32` partly filled for 2D 1k, `100 × 100` for 2D 10k, `10 × 10 × 10` for 3D 1k, `22 × 21 × 22` partly filled for 3D 10k) and validates them via `openLadruno`.
   - `node scripts/aemCapture.mjs bench` — builds all four 30-output benchmark files (`2d`/`3d` × `1000`/`10000` blocks) into a temp directory, launches fresh Electron windows (`--mode=view --disable-frame-rate-limit --disable-gpu-vsync`), times spawn to first painted AEM frame (`#aem-scale` and `#phase` visible + 2 `requestAnimationFrame`s), scrubs continuously across all 30 outputs for 3 s (contouring `|u|` with unified Cracks enabled), samples process-tree working set, and cleans up.
-  - `node scripts/aemCapture.mjs stills` — captures the four visual-check stills under `apeGmshViewer/screenshots/aem/` (`aem_{2d,3d}_v1m3.{dark,light_ghost}.png`) from the vendored Ladruno fork fixtures.
+  - `node scripts/aemCapture.mjs stills` — captures the six visual-check stills under `apeGmshViewer/screenshots/aem/` (`aem_{2d,3d}_v1m3.{dark,plain_cracks,light_ghost}.png`) from the vendored Ladruno fork fixtures.
 
 ### Rows
 

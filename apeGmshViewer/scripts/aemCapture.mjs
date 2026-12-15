@@ -2,7 +2,7 @@
 // Drives the built apeGmshViewer Electron app via CDP and stops every spawned
 // Electron process tree cleanly by PID on exit.
 //
-//   node scripts/aemCapture.mjs stills   -> writes 4 stills to screenshots/aem/
+//   node scripts/aemCapture.mjs stills   -> writes 6 stills to screenshots/aem/ (dark, plain_cracks, light_ghost)
 //   node scripts/aemCapture.mjs bench    -> generates 1k/10k 2D & 3D files via scripts/aemScale.ts,
 //                                           measures first-frame, scrub FPS, and memory, prints MEASUREMENTS rows
 //   node scripts/aemCapture.mjs all      -> runs both
@@ -184,6 +184,21 @@ async function captureStills(tmpRoot) {
       console.log(`captured ${darkPath} (${firstFrameMs.toFixed(0)} ms)`);
 
       await cdp.eval(`(() => {
+        const btn = document.querySelector("#contour button.contour-toggle");
+        if (btn && btn.classList.contains("on")) btn.click();
+      })()`);
+      await sleep(200);
+      const plainPath = join(STILL_DIR, `${tag}.plain_cracks.png`);
+      await capturePng(cdp, plainPath);
+      console.log(`captured ${plainPath}`);
+
+      await cdp.eval(`(() => {
+        const btn = document.querySelector("#contour button.contour-toggle");
+        if (btn && !btn.classList.contains("on")) btn.click();
+      })()`);
+      await sleep(150);
+
+      await cdp.eval(`(() => {
         for (const sel of document.querySelectorAll("#viewcube select")) {
           if ([...sel.options].some((o) => o.value === "light")) {
             sel.value = "light";
@@ -279,5 +294,9 @@ try {
   if (cmd === "stills" || cmd === "all") await captureStills(tmpRoot);
   if (cmd === "bench" || cmd === "all") await runBench(tmpRoot);
 } finally {
-  rmSync(tmpRoot, { recursive: true, force: true });
+  try {
+    rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  } catch {
+    // Windows Electron profile locks can linger briefly after taskkill
+  }
 }
