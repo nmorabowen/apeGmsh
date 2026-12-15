@@ -798,6 +798,12 @@
       "skill": "references/results.md",
       "symbol": "Results.render_pack"
     },
+    "Results.reopen": {
+      "doc": "Re-open a live results file and re-scan ``INFO`` and stages.",
+      "signature": "reopen() -> 'None'",
+      "skill": "references/results.md",
+      "symbol": "Results.reopen"
+    },
     "Results.save_definitions": {
       "doc": "Persist this Results' custom scalar definitions to a JSON",
       "signature": "save_definitions(path: \"'Optional[str | Path]'\" = None) -> 'Path'",
