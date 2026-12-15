@@ -42,7 +42,7 @@ const BARREL_EXPORTS: readonly string[] = [
   "defaultLineDiagramComponent", "defaultVecxz", "deformNotice", "deformOf", "deformView", "derivedPlaneOf", "differencePlanOf", "draftJudgedOf",
   "draftKeyOf", "draftSourcesOf", "effectiveFlipSign", "elementJoinKey", "elementTransformVecxzFromState", "elementVerdictOf", "elementsOfDecl",
   "elementsOwned", "evaluatePatternSeriesFactor", "failureOf", "fallbackNotice", "fixedRangeFrom", "fmtValue", "formatHoverReadout", "gaussNotesOf",
-  "gaussUnavailable", "geometryPairing", "gizmoPlanes", "hiddenElementsOf", "hingeFocusOf", "hingeHistoryWanted", "hingeJoinOf", "hingeSitesOf",
+  "gaussUnavailable", "geometryPairing", "gizmoPlanes", "hiddenElementsOf", "hingeFocusOf", "hingeHistoryWanted", "hingeJoinOf", "hingeSitesIn", "hingeSitesOf",
   "hingeViewOf", "inactiveElements", "indexOf", "initialSearch", "initialSpotlight", "inspected", "inspectedBatchOf", "inspectedGroupsOf",
   "interpolateStationValue", "isBuiltinCmap", "isContourCmap", "isHidden", "isLevels", "joinLadrunoElements", "legendEntryColour", "legendOf",
   "lineDiagramClimOf", "lineDiagramFieldsOf", "lineDiagramKeys", "lineDiagramKeysOf", "loadsColourPalette", "loadsSummaryOf", "loadsUnitsOf",

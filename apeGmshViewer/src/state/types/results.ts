@@ -48,8 +48,24 @@ export interface ResultsStage {
   hinges?: number;
   /** whether hinge marker colours run to the stage's largest value; false: to the step's, on a stage too large to scan */
   hingeStageRange?: boolean;
+  /** the hinged elements as the file records them: what places the hinges when the model declares none */
+  hingeElements?: HingeElementFacts;
   /** a `.ladruno` mode stage's eigen scalars, as the file records them (its LAMBDA); absent elsewhere */
   mode?: ModeFacts;
+}
+
+/**
+ * A stage's hinged elements as the `.ladruno` records them (reader/ladruno.ts
+ * `LadrunoHingeElements`), in the hinge step's row order.
+ */
+export interface HingeElementFacts {
+  readonly ids: readonly number[];
+  /** (n * 2) end nodes `[i, j]`; NaN when the file lists none */
+  readonly nodes: readonly number[];
+  /** each row's element class */
+  readonly types: readonly string[];
+  /** each row's hinges that rotate at some step: bit 1 thetaZ_i, 2 thetaZ_j, 4 thetaY_i, 8 thetaY_j */
+  readonly live: readonly number[];
 }
 
 /**

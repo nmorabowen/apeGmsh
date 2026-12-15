@@ -112,3 +112,42 @@ tolerates a stamp that carries a subset of the attributes (#2233).
   [ADR 0131](0131-all-in-ladruno.md) D10;
   [ADR 0121](0121-charter-v2-b-with-amendments.md) D5.
 - #2768 (W1b), #2233, #1771, #2342.
+
+## Amendment 1 — `element_index_space` by nodes (2026-12-15)
+
+**Status:** Accepted by the owner, 2026-12-15 (OZIEL pushover, a deck
+built with raw `ops` on an apeGmsh mesh).
+
+D1 left `element_index_space` to the bridge rule (#2079), which proves an
+id through the archive's `/opensees/element_meta` `fem_eids` pairing. A
+bare FEMData archive has no such pairing, so the stamp never wrote
+`"fem"`, even for a deck that tags every element with its mesh id. Every
+element read (Gauss and layer contours, cracks, hinges) then refused.
+
+**Decision.** Against a bare FEMData archive (`model_hash` absent), an id
+is proven by its nodes. The `.ladruno` lists each element's node tags
+under `MODEL/ELEMENTS/*/CONNECTIVITY`; FEMData lists each element's node
+ids. The stamp writes `"fem"` when:
+
+- at least one element the part lists has, as a set, the nodes of the
+  FEM element with its id; and
+- every element or result row whose id a FEM element carries is such an
+  element. One on other nodes, or a result row with a FEM id and no
+  listed nodes, leaves the attribute absent.
+
+An element whose id no FEM element carries is allowed, with or without
+result rows: a deck's own coupling beam or rigid arm. Its rows join
+nothing in a reader, and cannot be joined to the wrong element. This is
+looser than the bridge rule, where an unknown id with result rows leaves
+the attribute absent. The bridge rule is unchanged: a bridge archive
+records which elements it minted, so an id it does not know there is an
+error, not a deck's own element.
+
+**Consequences.** `"fem"` on a `fem_hash`-only stamp now means "every row
+whose id is a FEM id is that FEM element", not "every row is a FEM
+element". A reader must tolerate rows that match no FEM element.
+apeGmshViewer leaves them out of every join, and places a hinge the model
+does not declare from the file's own connectivity. `Results.from_ladruno(
+model_h5=)` is unchanged: given an archive that lacks one of the file's
+elements, it warns (`ModelFemMismatchWarning`) and binds the file's own
+`MODEL` group, as before.

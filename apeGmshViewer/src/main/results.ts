@@ -37,6 +37,7 @@ import {
   LadrunoFile,
   openLadruno,
   type LadrunoLineStationStep,
+  type LadrunoHingeElements,
   type LadrunoHingeHistory,
   type LadrunoHingeStep,
   type LadrunoSpringStep,
@@ -105,6 +106,8 @@ export interface ResultsStageMeta {
   hinges?: number;
   /** whether marker colours run to the stage's largest value; false: to the step's, on a stage too large to scan */
   hingeStageRange?: boolean;
+  /** the hinged elements as the file records them (reader/ladruno.ts `hingeElements`); absent with no hinges */
+  hingeElements?: LadrunoHingeElements;
   /** a `.ladruno` mode stage's eigen scalars (reader/ladruno.ts `LadrunoMode`); absent on every other stage */
   mode?: ModeFacts;
 }
@@ -639,6 +642,7 @@ export function metaOf(rf: AnyResultsFile, warningsOut?: string[]): ResultsMeta 
         springs: rf instanceof LadrunoFile ? rf.springCount(s.id, warningsOut) : 0,
         hinges: hingeCountOf(rf, s.id, warningsOut),
         hingeStageRange: rf instanceof LadrunoFile && rf.hingeRangeScanned(s.id),
+        ...(rf instanceof LadrunoFile && hingeCountOf(rf, s.id) > 0 ? { hingeElements: rf.hingeElements(s.id) } : {}),
         ...(modes.has(s.id) ? { mode: modes.get(s.id)! } : {}),
       })),
     };

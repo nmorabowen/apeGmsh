@@ -74,13 +74,13 @@ import { aemEvidence, LADRUNO_AEM_MINOR, LadrunoAem, type AemCtors } from "./lad
 import type { ElementIds, NodalInfo, ResultsH5, StageInfo } from "./results.ts";
 import { openH5ByRule, type H5RuleOpenable, type OpenStep } from "./h5open.ts";
 import { checkStep, H5T_FLOAT, H5T_INTEGER, isDataset, isGroup, oneValue, toFloat64, trimNulAndSpace } from "./h5util.ts";
-import { LadrunoError, LadrunoMissingError, type LGroup, type LDataset, type LFile, type LadrunoLineage, type LadrunoMode, type LadrunoLineStationSlab, type LadrunoLineStationStep, type LadrunoLocalAxes, type LadrunoSpringStep, type LadrunoHingeStep, type LadrunoHingeHistory, type HingeBucket, type SpringBucket, type Column } from "./ladrunoTypes.ts";
+import { LadrunoError, LadrunoMissingError, type LGroup, type LDataset, type LFile, type LadrunoLineage, type LadrunoMode, type LadrunoLineStationSlab, type LadrunoLineStationStep, type LadrunoLocalAxes, type LadrunoSpringStep, type LadrunoHingeStep, type LadrunoHingeHistory, type LadrunoHingeElements, type HingeBucket, type SpringBucket, type Column } from "./ladrunoTypes.ts";
 import { PROVENANCE_ATTRS, type ProvenanceAttr, PROVENANCE_JSON_LISTS, type ProvenanceFact, type LadrunoProvenance, provenanceFact, lineageOf, jsonStringList } from "./ladrunoProvenance.ts";
 import { HINGE_TOKEN, HINGE_PAIR_TOKENS, HINGE_COLUMNS, HINGE_RANGE_MAX_VALUES, hingeColumnsOf, hingePairColumnsOf } from "./ladrunoHinges.ts";
 import { nodeJTranslations, type BucketBlock, availableLineStations as lineStationsOf, readLineStations as lineStationSlabOf, readLineStationStep as lineStationStepOf, type LineStationReadOptions, type LineStationReads, type ParsedBucket } from "./ladrunoLineStations.ts";
 
 export { type LocalAxesSource } from "./ladrunoLocalAxes.ts";
-export { type LadrunoErrorKind, LadrunoError, LadrunoMissingError, type LadrunoLineage, type LadrunoMode, type LadrunoLineStationSlab, type LadrunoLineStationStep, type LadrunoLocalAxes, type LadrunoSpringStep, type LadrunoHingeStep, type LadrunoHingeHistory } from "./ladrunoTypes.ts";
+export { type LadrunoErrorKind, LadrunoError, LadrunoMissingError, type LadrunoLineage, type LadrunoMode, type LadrunoLineStationSlab, type LadrunoLineStationStep, type LadrunoLocalAxes, type LadrunoSpringStep, type LadrunoHingeStep, type LadrunoHingeHistory, type LadrunoHingeElements } from "./ladrunoTypes.ts";
 export { PROVENANCE_ATTRS, type ProvenanceAttr, type ProvenanceFact, type LadrunoProvenance } from "./ladrunoProvenance.ts";
 export { HINGE_TOKEN, HINGE_PAIR_TOKENS, HINGE_COLUMNS, hingeColumnsOf, hingePairColumnsOf } from "./ladrunoHinges.ts";
 export { nodeJTranslations, LOCAL_FORCE_STATION_SIGNS, firstListing } from "./ladrunoLineStations.ts";
@@ -821,6 +821,50 @@ export class LadrunoFile {
     throw new LadrunoError("argument", `element ${element} records no ${HINGE_TOKEN} (nor ${HINGE_PAIR_TOKENS.rotation} with ${HINGE_PAIR_TOKENS.moment}) in stage ${stageId}`);
   }
 
+  /** The stage's hinged elements, their end nodes and the hinges that rotate; see `LadrunoHingeElements`. */
+  hingeElements(stageId: string): LadrunoHingeElements {
+    const s = this.stage(stageId);
+    const out: LadrunoHingeElements = { ids: [], nodes: [], types: [], live: [] };
+    const buckets = this.hingeBuckets(stageId);
+    if (buckets.length === 0) return out;
+    const modelElements = this.optionalSubgroup(this.group(this.f, s.name), ["MODEL", "ELEMENTS"]);
+    const scanned = this.hingeRangeScanned(stageId);
+    for (const b of buckets) {
+      const ends = new Map<number, [number, number]>();
+      const grp = modelElements ? modelGroupFor(modelElements, b.key, (n) => this.optionalGroup(modelElements, n)) : null;
+      const conn = grp ? this.optionalDataset(grp, "CONNECTIVITY") : null;
+      const shape = conn?.shape ?? [];
+      if (conn && shape.length === 2 && shape[1]! >= 3 && conn.metadata.type === H5T_INTEGER) {
+        const raw = intsAsNumbers(conn);
+        const w = shape[1]!;
+        for (let r = 0; r < shape[0]!; r++) ends.set(raw[r * w]!, [raw[r * w + 1]!, raw[r * w + 2]!]);
+      }
+      const type = /^\d+-([^[]+)/.exec(b.key)?.[1] ?? b.key;
+      const n = b.ids.length;
+      const live = new Array<number>(n).fill(0);
+      for (const src of b.sources) {
+        const w = src.dataDs.shape![2]!;
+        const raw = scanned ? toFloat64(src.dataDs.slice([[0, s.nSteps], [], []]), src.dataDs.path, LadrunoError) : null;
+        for (let k = 0; k < 4; k++) {
+          const col = src.cols[2 * k]!;
+          if (col < 0) continue;
+          for (let r = 0; r < n; r++) {
+            if (!raw) live[r]! |= 1 << k;
+            else for (let at = r * w + col; at < raw.length; at += n * w) if (raw[at]! !== 0 && Number.isFinite(raw[at]!)) { live[r]! |= 1 << k; break; }
+          }
+        }
+      }
+      b.ids.forEach((id, r) => {
+        const e = ends.get(id);
+        out.ids.push(id);
+        out.nodes.push(e?.[0] ?? Number.NaN, e?.[1] ?? Number.NaN);
+        out.types.push(type);
+        out.live.push(live[r]!);
+      });
+    }
+    return out;
+  }
+
   /** The stage's largest |rotation| and |moment|, so a marker's colour means the same at every step. */
   private hingeRange(stageId: string): { rotation: number; moment: number } | null {
     if (this.hingeRanges.has(stageId)) return this.hingeRanges.get(stageId)!;
@@ -890,7 +934,7 @@ export class LadrunoFile {
           continue;
         }
         covered.add(key);
-        found.push({ ids: one.parsed.ids, sources: [{ token: HINGE_TOKEN, dataDs: one.parsed.dataDs, cols: at(cols, one.block.colStart) }] });
+        found.push({ key, ids: one.parsed.ids, sources: [{ token: HINGE_TOKEN, dataDs: one.parsed.dataDs, cols: at(cols, one.block.colStart) }] });
       }
     }
     const { rotation: ROT, moment: MOM } = HINGE_PAIR_TOKENS;
@@ -920,6 +964,7 @@ export class LadrunoFile {
           continue;
         }
         found.push({
+          key,
           ids: rot.parsed.ids,
           sources: [
             { token: ROT, dataDs: rot.parsed.dataDs, cols: at(cols.rotation, rot.block.colStart) },

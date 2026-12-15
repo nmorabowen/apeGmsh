@@ -1,7 +1,7 @@
 // The Hinges card's stills (`npm run capture`), only on a model that declares
 // beam hinges (state/hinges.ts): `<out>.hinges-<n>-<what>.png`.
 
-import { hingeSitesOf, hingeViewOf } from "../../state/selectors.ts";
+import { hingeSitesIn, hingeViewOf } from "../../state/selectors.ts";
 import { painted, until, type HarnessContext } from "./context.ts";
 
 /**
@@ -18,7 +18,7 @@ import { painted, until, type HarnessContext } from "./context.ts";
 export async function captureHinges(ctx: HarnessContext, settle: (ms?: number) => Promise<unknown>, width: number, height: number) {
   const { store, viewport, bridge } = ctx;
   const s0 = store.get();
-  const { sites } = hingeSitesOf(s0.decls);
+  const { sites } = hingeSitesIn(s0);
   if (sites.length === 0) return;
   if (typeof bridge.captureResize === "function") await bridge.captureResize(width, height);
   const still = async (name: string, ready: () => boolean) => {

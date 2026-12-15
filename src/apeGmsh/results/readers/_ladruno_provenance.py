@@ -193,6 +193,12 @@ def stamp_provenance(
     minted id equal to a FEM id leaves it absent, which a reader treats
     as unverified (#2079). The stamp speaks for the result rows (h5-schema
     §``element_index_space``); a model-only minted element carries none.
+    A bare FEMData archive records no such pairing, so there an id is
+    proven by its nodes: ``"fem"`` when at least one element the part
+    lists has the nodes of the FEM element with its id, and every element
+    or result row whose id a FEM element carries does. An element whose id
+    no FEM element carries (a deck's own coupling beam, say) is allowed:
+    its rows join nothing.
 
     ``unsupported`` lists the lossy categories the producer could not carry
     (``"[]"`` when none). ``writer`` defaults to ``"apeGmsh <version>"``.
@@ -261,7 +267,11 @@ def stamp_provenance(
     )
     _check_part_set(parts)
 
-    all_facts = [_read_part(part) for part in parts]
+    # A bare FEMData archive records no ops tag -> fem_eid map: the ids are
+    # proven FEM ids by their nodes instead.
+    fem_nodes = _fem_element_nodes(Path(model_h5)) if model_hash is None else None
+    all_facts = [_read_part(part, with_nodes=fem_nodes is not None)
+                 for part in parts]
     set_kinds = _set_kinds(all_facts)
     modes = _mode_stage_names(parts) if names_override is not None else set()
     writer_text, converted = _conversion(writer, writer_text, all_facts)
@@ -303,7 +313,11 @@ def stamp_provenance(
                                     program_names, program_kinds, kind_error)
         if names is not None:
             wanted["stage_names"] = _json(names)
-        if _is_fem_index_space(facts.model_tags, facts.result_tags, pairing):
+        if (_is_fem_index_space_by_nodes(facts.model_nodes, facts.result_tags,
+                                         fem_nodes)
+                if fem_nodes is not None else
+                _is_fem_index_space(facts.model_tags, facts.result_tags,
+                                    pairing)):
             wanted["element_index_space"] = "fem"
         if facts.malformed and not overwrite:
             raise ProvenanceStampRefused(
@@ -583,13 +597,14 @@ def _program_facts(
 
 class _PartFacts:
     __slots__ = ("groups", "kinds", "empty", "model_tags", "result_tags",
-                 "owned", "all_vlen_utf8", "malformed")
+                 "owned", "all_vlen_utf8", "malformed", "model_nodes")
 
     def __init__(
         self, groups: "list[str]", kinds: "list[Optional[str]]",
         empty: "list[bool]", model_tags: "np.ndarray",
         result_tags: "np.ndarray", owned: "dict[str, str]",
         all_vlen_utf8: bool, malformed: "list[str]",
+        model_nodes: "Optional[dict[int, tuple[int, ...]]]" = None,
     ) -> None:
         self.groups = groups
         self.kinds = kinds
@@ -599,6 +614,9 @@ class _PartFacts:
         self.owned = owned
         self.all_vlen_utf8 = all_vlen_utf8
         self.malformed = malformed
+        #: each MODEL/ELEMENTS element's sorted node tags, read only for a
+        #: bare FEMData archive's proof (``_is_fem_index_space_by_nodes``)
+        self.model_nodes = model_nodes
 
 
 def _open_read(path: Path) -> "h5py.File":
@@ -622,7 +640,7 @@ def _stage_groups(h5: "h5py.File") -> list[str]:
                   key=key)
 
 
-def _read_part(path: Path) -> _PartFacts:
+def _read_part(path: Path, *, with_nodes: bool = False) -> _PartFacts:
     import h5py
 
     with _open_read(path) as h5:
@@ -656,6 +674,7 @@ def _read_part(path: Path) -> _PartFacts:
         empty: "list[bool]" = []
         model_tags = [np.empty(0, dtype=np.int64)]
         result_tags = [np.empty(0, dtype=np.int64)]
+        nodes: "Optional[dict[int, tuple[int, ...]]]" = {} if with_nodes else None
         groups = _stage_groups(h5)
         for gname in groups:
             grp = h5[gname]
@@ -668,10 +687,12 @@ def _read_part(path: Path) -> _PartFacts:
             in_model, in_results = _stage_element_tags(grp)
             model_tags.extend(in_model)
             result_tags.extend(in_results)
+            if nodes is not None:
+                _stage_element_nodes(grp, nodes)
     return _PartFacts(groups, kinds, empty,
                       np.unique(np.concatenate(model_tags)),
                       np.unique(np.concatenate(result_tags)), owned, all_vlen,
-                      malformed)
+                      malformed, nodes)
 
 
 def _set_kinds(all_facts: "list[_PartFacts]") -> "list[Optional[str]]":
@@ -709,6 +730,30 @@ def _stage_element_tags(
                     rows.append(np.asarray(bucket["ID"][...],
                                            dtype=np.int64).ravel())
     return out, rows
+
+
+def _stage_element_nodes(
+    stage: "h5py.Group", out: "dict[int, tuple[int, ...]]",
+) -> None:
+    """Add each ``MODEL/ELEMENTS`` element's sorted node tags to ``out``.
+
+    An element two stages list with different nodes keeps an empty tuple,
+    which no FEM element matches.
+    """
+    import h5py
+
+    if "MODEL" not in stage or "ELEMENTS" not in stage["MODEL"]:
+        return
+    for grp in stage["MODEL/ELEMENTS"].values():
+        if not (isinstance(grp, h5py.Group) and "CONNECTIVITY" in grp):
+            continue
+        conn = np.asarray(grp["CONNECTIVITY"][...], dtype=np.int64)
+        if conn.ndim != 2:
+            continue
+        for row in conn:
+            tag, key = int(row[0]), tuple(sorted(int(n) for n in row[1:]))
+            if out.setdefault(tag, key) != key:
+                out[tag] = ()
 
 
 def _check_part_set(parts: list[Path]) -> None:
@@ -1139,6 +1184,47 @@ def _is_fem_index_space(
             seen_fem = True
         elif pairing.get(tag) != -1 or tag in fem_ids:
             return False
+    return seen_fem
+
+
+def _fem_element_nodes(model_h5: Path) -> "dict[int, tuple[int, ...]]":
+    """Each FEM element's sorted node ids, from a bare FEMData archive."""
+    from ...mesh.FEMData import FEMData
+
+    out: "dict[int, tuple[int, ...]]" = {}
+    for group in FEMData.from_h5(str(model_h5)).elements:
+        conn = np.asarray(group.connectivity, dtype=np.int64)
+        for eid, row in zip(np.asarray(group.ids, dtype=np.int64), conn):
+            out[int(eid)] = tuple(sorted(int(n) for n in row))
+    return out
+
+
+def _is_fem_index_space_by_nodes(
+    model_nodes: "Optional[dict[int, tuple[int, ...]]]",
+    result_tags: "np.ndarray", fem_nodes: "dict[int, tuple[int, ...]]",
+) -> bool:
+    """Whether a part's element ids are provably FEM ids, against a bare
+    FEMData archive (which records no ops tag -> fem_eid map).
+
+    A deck the bridge did not build may tag its elements with the mesh's
+    ids and add elements the mesh does not have (a coupling beam, a rigid
+    arm). An id is a FEM id when the element the file lists under it has
+    the nodes of the FEM element with that id. The part is in the FEM
+    space when at least one element is proven, and every element or
+    result row whose id a FEM element carries is proven: a row whose id
+    no FEM element carries joins nothing, and cannot be joined to the
+    wrong element.
+    """
+    if model_nodes is None:
+        return False
+    seen_fem = False
+    for tag in set(model_nodes) | {int(t) for t in result_tags}:
+        fem = fem_nodes.get(tag)
+        if fem is None:
+            continue
+        if model_nodes.get(tag) != fem:
+            return False
+        seen_fem = True
     return seen_fem
 
 
