@@ -26,7 +26,7 @@ Two deviations from the rules file, both forced by the Tier-1 documents:
 
 - ``-crackPlanes`` on ``ASDConcrete3D`` (1D's concretes) is translated, through
   :class:`ASDConcrete3DCrackPlanes`, a subclass of the bridge primitive that
-  adds the flag. The bridge's ``ASDConcrete3D`` has no such field yet.
+  makes its ``crack_planes`` field required (the bridge emits the flag).
 - A damage value STKO computes as a round-off negative (``-2.2e-16``, from
   ``1 - s/q`` with ``s == q``; 1D's ``ASDConcrete1D``) is written as ``0.0``:
   the bridge refuses damage outside ``[0, 1)``. Anything below
@@ -292,38 +292,16 @@ def fiber_rows(x: XObject) -> list[tuple[float, float, float, int]]:
     return rows
 
 
-# ── a bridge primitive STKO needs and the bridge lacks ────────────────
+# ── the bridge primitive with STKO's crack planes required ─────────────
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ASDConcrete3DCrackPlanes(ASDConcrete3D):
     """``nDMaterial ASDConcrete3D`` with ``-crackPlanes $nct $ncc
-    $smoothingAngle`` (STKO's ``-crackPlanes`` option; the parser takes the
-    flag in any position). Everything else is :class:`ASDConcrete3D`'s."""
+    $smoothingAngle`` (STKO's ``-crackPlanes`` option). The bridge class
+    validates and emits ``crack_planes``; this subclass only makes it
+    required, so a translated material says which STKO option it came from."""
 
     crack_planes: tuple[int, int, float]
-
-    def _emit(self, emitter: Any, tag: int) -> None:
-        args: list[float | int | str] = [
-            self.E, self.v,
-            "-Te", *self.Te, "-Ts", *self.Ts, "-Td", *self.Td,
-            "-Ce", *self.Ce, "-Cs", *self.Cs, "-Cd", *self.Cd,
-            "-rho", self.rho, "-Kc", self.Kc,
-        ]
-        if self.eta:
-            args += ["-eta", self.eta]
-        if self.cdf:
-            args += ["-cdf", self.cdf]
-        if self.implex:
-            args.append("-implex")
-            if self.implex_alpha != 1.0:
-                args += ["-implexAlpha", self.implex_alpha]
-        nct, ncc, angle = self.crack_planes
-        args += ["-crackPlanes", int(nct), int(ncc), float(angle)]
-        if self.tangent == "numerical":
-            args.append("-tangent")
-        if self.auto_regularize:
-            args += ["-autoRegularization", self.lch_ref]
-        emitter.nDMaterial("ASDConcrete3D", tag, *args)
 
 
 # ── option checks ─────────────────────────────────────────────────────
