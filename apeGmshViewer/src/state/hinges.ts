@@ -10,8 +10,8 @@
 // A model that declares no hinges (a deck built with plain `ops` on an apeGmsh mesh,
 // ADR 0133 Amendment 1) takes them from the file instead (`hingeSitesIn`): one per
 // element end whose rotation the file records as other than zero, at the end node the
-// file's own connectivity names. Where an IMK end zone puts it, and its material, are
-// then unknown.
+// file's own connectivity names, drawn a short way in from it (`FILE_HINGE_INSET`).
+// Where an IMK end zone puts it, and its material, are then unknown.
 //
 // Placement: a force or displacement beam's hinge sits at `-hingeLoc` (xi 0 and 1
 // when the flag is absent; one value means xiJ = 1 - xiI). An IMK beam's sits at
@@ -259,8 +259,15 @@ export const fileHingeDecl = (id: number): DeclPath => `results/element/${id}`;
 const UNDECLARED: HingeMaterial = { family: "uniaxialMaterial", tag: null };
 
 /**
+ * Where a hinge taken from the results file is drawn, as a share of its element's length in from
+ * the end node. The model's hinge is at the node, which on a beam framing into a column lies on the
+ * column's centreline, inside the column: drawn there, the marker would be hidden. Display only.
+ */
+export const FILE_HINGE_INSET = 0.05;
+
+/**
  * The hinges a results file records, for a model that declares none: one per element
- * end whose rotation is other than zero at some step (`facts.live`), at the end node.
+ * end whose rotation is other than zero at some step (`facts.live`), drawn `FILE_HINGE_INSET` in from the end node.
  * An element that is a model cell keeps its cell's declaration; any other gets
  * `fileHingeDecl`. An element the file lists no nodes for is left out.
  */
@@ -275,7 +282,7 @@ export function fileHingeSitesOf(decls: Readonly<Record<DeclPath, Decl>>, facts:
     for (const [end, zBit, yBit] of [["i", 1, 4], ["j", 2, 8]] as const) {
       if (!(live & (zBit | yBit))) continue;
       sites.push({
-        decl, type: facts.types[r]!, tag: id, end, xi: end === "i" ? 0 : 1, offset: 0,
+        decl, type: facts.types[r]!, tag: id, end, xi: end === "i" ? FILE_HINGE_INSET : 1 - FILE_HINGE_INSET, offset: 0,
         z: live & zBit ? UNDECLARED : null, y: live & yBit ? UNDECLARED : null, biaxial: false,
         nodes: [a, b], element: id,
       });

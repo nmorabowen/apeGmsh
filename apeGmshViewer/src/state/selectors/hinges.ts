@@ -1,6 +1,6 @@
 // Split from state/selectors.ts (VR4-f): a pure move; the barrel re-exports every name.
 import { type DeclPath, type State } from "../types.ts";
-import { type HingeCurve, type HingeSite, hingeCapacityOf, hingeCurveOf, hingeMaterialDecl, hingeSitesIn } from "../hinges.ts";
+import { type HingeCurve, type HingeSite, hingeCapacityOf, hingeCurveOf, FILE_HINGE_INSET, hingeMaterialDecl, hingeSitesIn } from "../hinges.ts";
 import { type LadrunoElementJoin, joinLadrunoElements } from "../lineDiagram.ts";
 import { resultsPairing } from "../activation.ts";
 
@@ -82,13 +82,13 @@ export function hingeViewOf(s: State): HingeView {
   const capacity = site && axis ? hingeCapacityOf(s.decls, site, axis) : null;
   let siteText: string | null = null;
   if (site) {
-    const where = site.xi !== null ? `at xi = ${Number(site.xi.toPrecision(4))}` : site.offset > 0 ? `${Number(site.offset.toPrecision(4))} from node ${site.end}` : `at node ${site.end}`;
+    const where = sitesIn.fromFile && site.xi !== null ? `at node ${site.end} (drawn at xi = ${Number(site.xi.toPrecision(4))})` : site.xi !== null ? `at xi = ${Number(site.xi.toPrecision(4))}` : site.offset > 0 ? `${Number(site.offset.toPrecision(4))} from node ${site.end}` : `at node ${site.end}`;
     const mat = axis === "y" ? site.y : site.z;
     const d = mat ? hingeMaterialDecl(s.decls, mat) : undefined;
     siteText = `${site.biaxial ? "coupled biaxial hinge" : "hinge"} ${where}${d ? `, ${d.type} ${mat!.tag}` : ""}${capacity && "value" in capacity ? `, capacity ${Number(capacity.value.toPrecision(4))}` : ""}`;
   }
   if (capacity && "missing" in capacity) notes.push(`Capacity: ${capacity.missing}.`);
-  if (sitesIn.fromFile) notes.push("The model declares no hinges: they are the element ends whose hinge rotation the results file records, placed at the end node.");
+  if (sitesIn.fromFile) notes.push(`The model declares no hinges: they are the element ends whose hinge rotation the results file records. Each hinge is at its end node; the marker is drawn ${FILE_HINGE_INSET} of the element length in from it, so it is not hidden inside a column.`);
   const at = s.phase.at;
   let chart: HingeChart | null = null;
   let scale: string | null = null;

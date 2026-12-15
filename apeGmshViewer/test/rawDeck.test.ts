@@ -9,7 +9,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { CracksLayer } from "../src/renderer/cracks.ts";
 import { resultsPairing } from "../src/state/activation.ts";
-import { buildHinges3D, fileHingeDecl, fileHingeSitesOf, hingeSitesIn, hingeSitesOf } from "../src/state/hinges.ts";
+import { buildHinges3D, FILE_HINGE_INSET, fileHingeDecl, fileHingeSitesOf, hingeSitesIn, hingeSitesOf } from "../src/state/hinges.ts";
 import { contourView, hingeHistoryWanted, hingeJoinOf, hingeViewOf } from "../src/state/selectors.ts";
 import { opened, until } from "./contour/harness.ts";
 
@@ -86,13 +86,16 @@ test("hinges come from the file: the column's base and both ends of the coupling
   const join = hingeJoinOf(s);
   const g = buildHinges3D(s, h.blobs, d.hinges!, join.ok ? (p) => join.byDeclPath.get(p) : null);
   assert.deepEqual([g.count, g.unplaced, g.noValue], [3, 0, 0]);
-  assert.deepEqual(Array.from(g.positions.subarray(0, 3)), [3, 0, 0], "the column hinge sits at its base node");
+  const [x, y, z] = Array.from(g.positions.subarray(0, 3));
+  assert.deepEqual([x, y], [3, 0]);
+  assert.ok(Math.abs(z! - FILE_HINGE_INSET * 1.0) < 1e-6, `the column hinge is drawn ${FILE_HINGE_INSET} of its 1 m line above its base node: z = ${z}`);
   h.store.dispatch({ type: "setHinges", element: fileHingeDecl(COUPLING), end: "j" });
   assert.deepEqual(hingeHistoryWanted(h.store.get()), { path: s.results!.path, stage: 0, stageId: s.results!.stages[0]!.id, element: COUPLING });
   await until(() => hingeViewOf(h.store.get()).chart !== null, "the coupling beam's curve");
   const v = hingeViewOf(h.store.get());
   assert.equal(v.count, 3);
-  assert.ok(v.notes.some((n) => n.startsWith("The model declares no hinges")), v.notes.join(" | "));
+  assert.ok(v.notes.some((n) => n.startsWith("The model declares no hinges") && n.includes("Each hinge is at its end node")), v.notes.join(" | "));
+  assert.equal(v.siteText, `hinge at node j (drawn at xi = ${1 - FILE_HINGE_INSET})`);
   assert.ok(v.notes.some((n) => n.includes("declares no hinge material")), "no capacity without the material");
   h.store.dispatch({ type: "setHinges", on: false, element: null, end: "i" });
 });
@@ -108,9 +111,9 @@ test("fileHingeSitesOf: an element with no nodes or no rotating end is left out;
   assert.deepEqual(
     out.sites.map((x) => [x.decl, x.end, x.xi, x.z !== null, x.y !== null, x.nodes]),
     [
-      ["mesh/element/1", "i", 0, true, false, [5, 11]],
-      ["mesh/element/1", "j", 1, false, true, [5, 11]],
-      [fileHingeDecl(99), "i", 0, false, true, [3, 4]],
+      ["mesh/element/1", "i", FILE_HINGE_INSET, true, false, [5, 11]],
+      ["mesh/element/1", "j", 1 - FILE_HINGE_INSET, false, true, [5, 11]],
+      [fileHingeDecl(99), "i", FILE_HINGE_INSET, false, true, [3, 4]],
     ],
   );
 });

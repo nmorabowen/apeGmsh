@@ -21,7 +21,9 @@ and the hinges.
   hinge rotation the file records as other than zero; an end without a
   hinge material rotates by exactly zero, though its moment does not. The
   hinge is placed at the end node that the file's own connectivity names,
-  which also places elements the mesh does not have. The card says so,
+  which also places elements the mesh does not have. Its marker is drawn
+  0.05 of the element length in from that node, so a beam-end marker is
+  not hidden inside the column it frames into. The card says so,
   and it cannot colour by capacity, because the model names no hinge
   material.
 
