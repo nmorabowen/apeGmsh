@@ -40,7 +40,6 @@ import {
   type LadrunoHingeHistory,
   type LadrunoHingeStep,
   type LadrunoSpringStep,
-  HINGE_TOKEN,
   type LineStationComponent,
 } from "../reader/ladruno.ts";
 import { LadrunoPartSet, openLadrunoSet, partOf, partSiblings } from "../reader/ladrunoParts.ts";
@@ -634,7 +633,7 @@ export function metaOf(rf: AnyResultsFile, warningsOut?: string[]): ResultsMeta 
         refusedNodal: s.nodes ? s.nodes.refused.map((r) => ({ ...r })) : [],
         gauss: s.gauss.map(gaussMeta),
         ...(s.layers?.length ? { layers: s.layers.map(layerMeta) } : {}),
-        unread: hingeCountOf(rf, s.id, warningsOut) > 0 ? s.unread.filter((u) => u !== `ON_ELEMENTS/${HINGE_TOKEN}`) : [...s.unread],
+        unread: hingeCountOf(rf, s.id, warningsOut) > 0 ? s.unread.filter((u) => !(rf as LadrunoFile).hingeTokens(s.id).some((t) => u === `ON_ELEMENTS/${t}`)) : [...s.unread],
         elementIndexSpace,
         lineStations: rf.availableLineStations(s.id, warningsOut),
         springs: rf instanceof LadrunoFile ? rf.springCount(s.id, warningsOut) : 0,

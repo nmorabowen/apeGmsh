@@ -196,34 +196,6 @@ class WebViewer:
     def n_steps(self) -> int:
         return self._director.n_steps
 
-    def add_diagram(
-        self, kind: str, component: Optional[str] = None, **kwargs: Any,
-    ) -> Any:
-        """Add one diagram layer and re-render; returns the Diagram.
-
-        ``kind`` is a registered diagram kind (``"contour"``,
-        ``"layer_stack"``, ``"layer_cracks"``, ``"hinge_marker"``, ...);
-        ``kwargs`` are a selector (``ids`` / ``pg`` / ``label`` /
-        ``selection``), ``stage_id``, or fields of the kind's style. A
-        layered RC wall, for instance::
-
-            v = results.show_web(show=False)
-            v.add_diagram("layer_stack", "damage_tension",
-                          aggregation="face_plus")
-            v.add_diagram("layer_cracks", "crack_width", face="plus")
-            v.add_diagram("hinge_marker", "hinge_rotation_z")
-            v.serve()          # or v.show() in a notebook
-
-        Add layers before :meth:`build_app` / :meth:`serve` /
-        :meth:`show`: the toolbar switches are built from the layers
-        present then.
-        """
-        from .diagrams._starter import add_diagram
-
-        diagram = add_diagram(self._director, kind, component, **kwargs)
-        self._plotter.render()
-        return diagram
-
     def layer_diagrams(self) -> list[Any]:
         """The diagrams currently in the registry (one per toggle)."""
         return list(self._director.registry.diagrams())

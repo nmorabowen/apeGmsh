@@ -2,15 +2,11 @@
 
 3-D rendering: per shell-cell scalar value, aggregated from the
 ``LayerSlab`` rows that share ``element_id`` (and the cell's GP).
-Six aggregations are supported via ``LayerStackStyle.aggregation``:
+Three aggregations are supported via ``LayerStackStyle.aggregation``:
 
 * ``"mid_layer"`` — the sub-GP nearest the mid-thickness coordinate
 * ``"mean"``      — average over all layers and sub-GPs at the GP
 * ``"max_abs"``   — signed value of largest magnitude
-* ``"layer"``     — mean over the cell's GPs of layer ``style.layer``
-* ``"face_plus"`` / ``"face_minus"`` — the same for each GP's outermost
-  layer that carries the component toward ``+e3`` / ``-e3`` (the
-  concrete cover of an RC wall, for damage or crack width)
 
 2-D side panel: at the picked ``(element_id, gp_index)``, plot the
 component value vs cumulative thickness coordinate (one point per
@@ -58,9 +54,7 @@ if TYPE_CHECKING:
     from ..scene.fem_scene import FEMSceneData
 
 
-_AGGREGATIONS = (
-    "mid_layer", "mean", "max_abs", "layer", "face_plus", "face_minus",
-)
+_AGGREGATIONS = ("mid_layer", "mean", "max_abs")
 
 
 @register_diagram_kind(
@@ -84,11 +78,6 @@ class LayerStackDiagram(ScalarColorSupport, Diagram):
                 f"LayerStackStyle.aggregation must be one of "
                 f"{_AGGREGATIONS}; got {spec.style.aggregation!r}."
             )
-        if spec.style.aggregation == "layer" and spec.style.layer is None:
-            raise ValueError(
-                'LayerStackStyle.aggregation="layer" needs a layer index '
-                "(LayerStackStyle.layer)."
-            )
         super().__init__(spec, results)
 
         self._layer: Optional[MeshLayer] = None
@@ -110,9 +99,6 @@ class LayerStackDiagram(ScalarColorSupport, Diagram):
         self._cell_to_slab_rows: dict[int, ndarray] = {}
         # For mid-layer aggregation, per-cell single row index
         self._cell_to_mid_row: Optional[ndarray] = None
-        # For layer / face aggregations: kept slab rows + their cell
-        self._sel_rows: Optional[ndarray] = None
-        self._sel_cells: Optional[ndarray] = None
 
         # (eid, gp) -> sorted slab-row indices (for thickness panel)
         self._gp_to_indices: dict[tuple[int, int], ndarray] = {}
@@ -233,27 +219,13 @@ class LayerStackDiagram(ScalarColorSupport, Diagram):
         except KeyError:
             self._substrate_rows = None
 
-        # Per-cell aggregation rows from the layer slab (grouped order).
-        # One stable sort groups the slab rows by element: a per-cell
-        # mask is O(cells x rows), minutes on a 10^4-shell wall model.
-        order = np.argsort(slab_eid, kind="stable")
-        sorted_eid = slab_eid[order]
-        uniq, starts = np.unique(sorted_eid, return_index=True)
-        ends = np.append(starts[1:], sorted_eid.size)
-        eid_rows = {
-            int(e): order[a:b] for e, a, b in zip(uniq, starts, ends)
-        }
+        # Per-cell aggregation rows from the layer slab (grouped order)
         cell_to_rows: dict[int, ndarray] = {}
         for cell_idx, eid in enumerate(cell_eids):
-            rows = eid_rows.get(int(eid))
-            if rows is not None:
-                cell_to_rows[cell_idx] = rows
+            mask = slab_eid == int(eid)
+            if mask.any():
+                cell_to_rows[cell_idx] = np.where(mask)[0]
         self._cell_to_slab_rows = cell_to_rows
-
-        # One layer (or the outer crack-carrying layer of a face): the
-        # rows it keeps and the cell each one averages into.
-        if style.aggregation in ("layer", "face_plus", "face_minus"):
-            self._build_selected_rows(style, cell_to_rows)
 
         # Pre-pick mid-layer row index per cell for "mid_layer"
         # aggregation. Mid layer = the sub-GP closest to the
@@ -281,10 +253,6 @@ class LayerStackDiagram(ScalarColorSupport, Diagram):
             self._initial_clim = (
                 float(style.clim[0]), float(style.clim[1]),
             )
-        elif str(self.spec.selector.component).startswith("damage_"):
-            # A damage index is bounded by definition; a step-0 autofit
-            # (an undamaged section) would saturate as it grows.
-            self._initial_clim = (0.0, 1.0)
         else:
             finite = self._cell_values[np.isfinite(self._cell_values)]
             if finite.size:
@@ -385,8 +353,6 @@ class LayerStackDiagram(ScalarColorSupport, Diagram):
         self._slab_thickness = None
         self._cell_to_slab_rows = {}
         self._cell_to_mid_row = None
-        self._sel_rows = None
-        self._sel_cells = None
         self._gp_to_indices = {}
         self._substrate_rows = None
         self._initial_clim = None
@@ -473,17 +439,6 @@ class LayerStackDiagram(ScalarColorSupport, Diagram):
             for cell_idx, rows in self._cell_to_slab_rows.items():
                 vals = slab_values[rows]
                 out[cell_idx] = float(vals.mean()) if vals.size else 0.0
-        elif style.aggregation in ("layer", "face_plus", "face_minus"):
-            rows, cells = self._sel_rows, self._sel_cells
-            assert rows is not None and cells is not None
-            vals = slab_values[rows]
-            ok = np.isfinite(vals)
-            n = np.bincount(cells[ok], minlength=self._n_cells)
-            tot = np.bincount(
-                cells[ok], weights=vals[ok], minlength=self._n_cells,
-            )
-            with np.errstate(invalid="ignore", divide="ignore"):
-                out[:] = np.where(n > 0, tot / np.maximum(n, 1), np.nan)
         elif style.aggregation == "max_abs":
             for cell_idx, rows in self._cell_to_slab_rows.items():
                 vals = slab_values[rows]
@@ -492,43 +447,6 @@ class LayerStackDiagram(ScalarColorSupport, Diagram):
                 else:
                     j = int(np.argmax(np.abs(vals)))
                     out[cell_idx] = float(vals[j])
-
-    def _build_selected_rows(
-        self, style: LayerStackStyle, cell_to_rows: dict[int, ndarray],
-    ) -> None:
-        """Rows of one layer, or of each GP's outermost layer toward a face.
-
-        A face is per Gauss point: the highest (``face_plus``) or lowest
-        (``face_minus``) layer index the slab carries there. A
-        crack-only response such as ``damage_tension`` has no rows for
-        the rebar layers, so a face is its outer concrete layer.
-        """
-        assert self._slab_layer is not None and self._slab_gp is not None
-        sel_rows: list[ndarray] = []
-        sel_cells: list[ndarray] = []
-        for cell_idx, rows in cell_to_rows.items():
-            lay = self._slab_layer[rows]
-            if style.aggregation == "layer":
-                keep = rows[lay == int(style.layer)]     # type: ignore[arg-type]
-            else:
-                gp = self._slab_gp[rows]
-                keep_l: list[ndarray] = []
-                for g in np.unique(gp):
-                    m = gp == g
-                    target = lay[m].max() if style.aggregation == "face_plus" \
-                        else lay[m].min()
-                    keep_l.append(rows[m & (lay == target)])
-                keep = np.concatenate(keep_l) if keep_l else rows[:0]
-            sel_rows.append(keep)
-            sel_cells.append(np.full(keep.size, cell_idx, dtype=np.int64))
-        self._sel_rows = (
-            np.concatenate(sel_rows) if sel_rows
-            else np.empty(0, dtype=np.int64)
-        )
-        self._sel_cells = (
-            np.concatenate(sel_cells) if sel_cells
-            else np.empty(0, dtype=np.int64)
-        )
 
     # ------------------------------------------------------------------
     # Internal — layer build + geometry helpers

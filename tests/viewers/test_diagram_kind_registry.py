@@ -161,9 +161,7 @@ def test_default_style_takes_cmap_from_theme(monkeypatch) -> None:
 
 def test_signed_kinds_are_marked_diverging() -> None:
     diverging = {k.kind_id for k in all_kinds() if k.diverging}
-    assert diverging == {
-        "principal_glyph", "fiber_section", "layer_stack", "hinge_marker",
-    }
+    assert diverging == {"principal_glyph", "fiber_section", "layer_stack"}
 
 
 def test_invalid_theme_cmap_falls_back_to_kind_default(monkeypatch) -> None:

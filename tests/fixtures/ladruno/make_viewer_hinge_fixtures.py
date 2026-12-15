@@ -7,7 +7,9 @@ Needs the Ladruno fork (`import opensees`). For each of the 3-D and 2-D models
 it writes, under `apeGmshViewer/fixtures/`, `ladruno_hinges<n>d.h5`, `.ladruno` (stamped against the model) and
 `.oracle.json`: the live `eleResponse(tag, "hingeSummary")` of every hinged
 element at every step, keyed by OpenSees tag (the file's element ids), which the viewer's reader is
-checked against (`apeGmshViewer/test/hinges.test.ts`). It lives outside the app:
+checked against (`apeGmshViewer/test/hinges.test.ts`). The same run also writes
+`ladruno_hinges<n>d.pair.ladruno`, recording `hingeRotation` and `hingeMoment` and no
+`hingeSummary` (as the OZIEL pushover records its IMK beams), checked against the same oracle. It lives outside the app:
 no Python under `apeGmshViewer/` imports apeGmsh (ADR 0112 D4).
 """
 
@@ -59,10 +61,12 @@ def _analyse(name: str, fem: Any, ops: Any, pgs: tuple[str, ...], load: tuple[fl
     with ops.pattern.Plain(series=ops.timeSeries.Linear()) as p:
         p.load(node=tip, forces=load)
     results = HERE / f"{name}.ladruno"
+    pair = HERE / f"{name}.pair.ladruno"
     model = HERE / f"{name}.h5"
-    for path in (results, model):
+    for path in (results, pair, model):
         path.unlink(missing_ok=True)
     ops.recorder.Ladruno(file=results.name, nodal_responses=("displacement",), elem_responses=("hingeSummary", "localForce"))
+    ops.recorder.Ladruno(file=pair.name, nodal_responses=("displacement",), elem_responses=("hingeRotation", "hingeMoment", "localForce"))
     ops.constraints.Plain()
     ops.numberer.RCM()
     ops.system.BandGeneral()
@@ -86,6 +90,7 @@ def _analyse(name: str, fem: Any, ops: Any, pgs: tuple[str, ...], load: tuple[fl
     emitter.ops.remove("recorders")
     emitter.ops.wipe()
     stamp_provenance(str(results), str(model))
+    stamp_provenance(str(pair), str(model))
     (HERE / f"{name}.geometry.h5").unlink(missing_ok=True)
     oracle = {"elements": tags, "femIds": eids, "steps": STEPS, "hingeSummary": live, **extra}
     (HERE / f"{name}.oracle.json").write_text(json.dumps(oracle, indent=1) + "\n", encoding="utf-8")

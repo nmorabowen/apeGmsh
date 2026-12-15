@@ -171,11 +171,13 @@ export interface LadrunoHingeHistory {
   values: Float64Array;
 }
 
-/** A `hingeSummary` bucket: its DATA, element ids, and where each `HINGE_COLUMNS` entry sits. */
+/**
+ * A bucket's hinges: their element ids and the DATA each `HINGE_COLUMNS` entry is read from. A `hingeSummary` bucket
+ * is one source; a `hingeRotation` + `hingeMoment` pair is two, each with -1 at the columns the other holds.
+ */
 export interface HingeBucket {
-  dataDs: LDataset;
   ids: Float64Array;
-  cols: Int32Array;
+  sources: { token: string; dataDs: LDataset; cols: Int32Array }[];
 }
 
 /** A `force` bucket's springs: its DATA, the bucket rows that are springs, and node j's translation columns (-1: none). */

@@ -1,8 +1,9 @@
-### ADDED — `.ladruno` layered-shell damage, cracks and IMK hinges: readers, `plot.layer_cracks`, and web-viewer layers
+### ADDED — `.ladruno` layered-shell damage, cracks and IMK hinges: readers and `plot.layer_cracks`
 
 A `recorder ladruno` run of layered ASDShellQ4 walls (ASDConcrete3D
 `-implex` layers plus PlateRebar ASDSteel1D) and LadrunoIMKBeam hinges
-recorded far more than `Results` would read. Five gaps are closed.
+recorded far more than `Results` would read. Four gaps are closed. The
+apeGmshViewer side is its own entry (`app-ladruno-hinge-pair.md`).
 
 - **Shell section resultants.** `section.force` and `section.deformation`
   on a shell (`Fxx..Vyz`, `epsXX..gammaYZ`) read as the Gauss-level
@@ -36,19 +37,6 @@ recorded far more than `Results` would read. Five gaps are closed.
   `-e3`, or chosen `layers=`). `results.plot.layer_cracks(plane="xz",
   face="both", deform=...)` draws it on matplotlib axes, coloured by face
   or by opening.
-- **Web viewer.**
-  - Two new diagram kinds: `layer_cracks` (the crack segments, coloured by
-    opening or face, which follow the deformed shape) and `hinge_marker`
-    (a sphere near each frame end, coloured and sized by a hinge value).
-  - `layer_stack` gains `aggregation="layer"` (with `layer=`),
-    `"face_plus"` and `"face_minus"`, for a damage or crack-width contour
-    of one layer or of the outer concrete layer of each face.
-  - A `damage_*` contour defaults to `clim=(0, 1)`.
-  - `WebViewer.add_diagram(kind, component, **style)` adds a layer by code,
-    so `v = results.show_web(show=False); v.add_diagram(...); v.serve()`
-    serves a run with its layers already on.
-  - Building the `layer_stack` per-cell row map is now one sort instead of
-    a mask per cell, which took minutes on a 10^4-shell model.
 
 The fixture `tests/fixtures/ladruno/layered_shell_imk.ladruno` is a real
 fork run, and the tests decode every expected value from its raw

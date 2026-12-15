@@ -9,11 +9,9 @@ from ._contour import ContourDiagram
 from ._director import ResultsDirector, TimeMode
 from ._fiber_section import FiberSectionDiagram
 from ._gauss_marker import GaussPointDiagram
-from ._hinge_marker import HingeMarkerDiagram
 from ._isochrone_map import IsochroneMapDiagram
 from ._isochrone_profile import IsochroneProfileDiagram
 from ._isochrone_strobe import IsochroneStrobeDiagram
-from ._layer_cracks import LayerCrackDiagram
 from ._layer_stack import LayerStackDiagram
 from ._line_force import LineForceDiagram
 from ._loads import LoadsDiagram
@@ -29,11 +27,9 @@ from ._styles import (
     DiagramStyle,
     FiberSectionStyle,
     GaussMarkerStyle,
-    HingeMarkerStyle,
     IsochroneMapStyle,
     IsochroneProfileStyle,
     IsochroneStrobeStyle,
-    LayerCrackStyle,
     LayerStackStyle,
     LineForceStyle,
     LoadsStyle,
@@ -57,16 +53,12 @@ __all__ = [
     "FiberSectionStyle",
     "GaussMarkerStyle",
     "GaussPointDiagram",
-    "HingeMarkerDiagram",
-    "HingeMarkerStyle",
     "IsochroneMapDiagram",
     "IsochroneMapStyle",
     "IsochroneProfileDiagram",
     "IsochroneProfileStyle",
     "IsochroneStrobeDiagram",
     "IsochroneStrobeStyle",
-    "LayerCrackDiagram",
-    "LayerCrackStyle",
     "LayerStackDiagram",
     "LayerStackStyle",
     "LineForceDiagram",

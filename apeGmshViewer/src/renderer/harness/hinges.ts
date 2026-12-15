@@ -9,7 +9,9 @@ import { painted, until, type HarnessContext } from "./context.ts";
  * (1) `hinges-1-model`: the markers on the model, no results step;
  * and, when a stage records `hingeSummary`, at its last step on the deformed shape:
  * (2) `hinges-2-rotation`: markers by rotation, the first element's curves;
- * (3) `hinges-3-capacity`: markers by moment/capacity, the last element's end j;
+ * (3) `hinges-3-capacity`: markers by moment/capacity, the last element with recorded hinges, at its end j (a
+ *     `hingeRotation` + `hingeMoment` file leaves out a beam that records no moments, so the last declared site may
+ *     have no curve);
  * (4) `hinges-4-mid-step`: the same at the middle step, the marker partway along the curve.
  * The state is put back afterwards.
  */
@@ -45,7 +47,9 @@ export async function captureHinges(ctx: HarnessContext, settle: (ms?: number) =
     store.dispatch({ type: "setDeformScale", scale: 5 });
     store.dispatch({ type: "setHinges", element: sites[0]!.decl });
     await still("hinges-2-rotation", charted);
-    store.dispatch({ type: "setHinges", colorBy: "capacity", element: sites[sites.length - 1]!.decl, end: "j" });
+    const recorded = new Set(ctx.effects.currentStep()?.hinges?.elementIds ?? []);
+    const lastRecorded = [...sites].reverse().find((x) => recorded.has(x.tag)) ?? sites[sites.length - 1]!;
+    store.dispatch({ type: "setHinges", colorBy: "capacity", element: lastRecorded.decl, end: "j" });
     await still("hinges-3-capacity", charted);
     store.dispatch({ type: "setPhase", at: { kind: "results", stage, step: Math.floor(last / 2) } });
     await still("hinges-4-mid-step", charted);

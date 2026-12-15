@@ -76,13 +76,13 @@ import { openH5ByRule, type H5RuleOpenable, type OpenStep } from "./h5open.ts";
 import { checkStep, H5T_FLOAT, H5T_INTEGER, isDataset, isGroup, oneValue, toFloat64, trimNulAndSpace } from "./h5util.ts";
 import { LadrunoError, LadrunoMissingError, type LGroup, type LDataset, type LFile, type LadrunoLineage, type LadrunoMode, type LadrunoLineStationSlab, type LadrunoLineStationStep, type LadrunoLocalAxes, type LadrunoSpringStep, type LadrunoHingeStep, type LadrunoHingeHistory, type HingeBucket, type SpringBucket, type Column } from "./ladrunoTypes.ts";
 import { PROVENANCE_ATTRS, type ProvenanceAttr, PROVENANCE_JSON_LISTS, type ProvenanceFact, type LadrunoProvenance, provenanceFact, lineageOf, jsonStringList } from "./ladrunoProvenance.ts";
-import { HINGE_TOKEN, HINGE_COLUMNS, HINGE_RANGE_MAX_VALUES, hingeColumnsOf } from "./ladrunoHinges.ts";
+import { HINGE_TOKEN, HINGE_PAIR_TOKENS, HINGE_COLUMNS, HINGE_RANGE_MAX_VALUES, hingeColumnsOf, hingePairColumnsOf } from "./ladrunoHinges.ts";
 import { nodeJTranslations, type BucketBlock, availableLineStations as lineStationsOf, readLineStations as lineStationSlabOf, readLineStationStep as lineStationStepOf, type LineStationReadOptions, type LineStationReads, type ParsedBucket } from "./ladrunoLineStations.ts";
 
 export { type LocalAxesSource } from "./ladrunoLocalAxes.ts";
 export { type LadrunoErrorKind, LadrunoError, LadrunoMissingError, type LadrunoLineage, type LadrunoMode, type LadrunoLineStationSlab, type LadrunoLineStationStep, type LadrunoLocalAxes, type LadrunoSpringStep, type LadrunoHingeStep, type LadrunoHingeHistory } from "./ladrunoTypes.ts";
 export { PROVENANCE_ATTRS, type ProvenanceAttr, type ProvenanceFact, type LadrunoProvenance } from "./ladrunoProvenance.ts";
-export { HINGE_TOKEN, HINGE_COLUMNS, hingeColumnsOf } from "./ladrunoHinges.ts";
+export { HINGE_TOKEN, HINGE_PAIR_TOKENS, HINGE_COLUMNS, hingeColumnsOf, hingePairColumnsOf } from "./ladrunoHinges.ts";
 export { nodeJTranslations, LOCAL_FORCE_STATION_SIGNS, firstListing } from "./ladrunoLineStations.ts";
 // The line-station vocabulary is src/schema/lineStation.ts (VR3-e, #3190); this path keeps its names.
 export { LINE_STATION_COMPONENTS, normalizeLineStationComponent, quaternionToZRec, type LineStationComponent } from "../schema/lineStation.ts";
@@ -764,51 +764,61 @@ export class LadrunoFile {
 
   // -- beam hinges ----------------------------------------------------------
 
-  /** How many elements record `hingeSummary` in `stageId`; 0 on a mode stage. */
+  /** How many elements record their hinges (`hingeSummary`, or `hingeRotation` with `hingeMoment`) in `stageId`; 0 on a mode stage. */
   hingeCount(stageId: string, warningsOut?: string[]): number {
     return this.hingeBuckets(stageId, warningsOut).reduce((n, b) => n + b.ids.length, 0);
+  }
+
+  /** The tokens the stage's hinges are read from (`ON_ELEMENTS/<token>`), so the index does not list them as unread. */
+  hingeTokens(stageId: string): string[] {
+    return [...new Set(this.hingeBuckets(stageId).flatMap((b) => b.sources.map((src) => src.token)))];
   }
 
   /** Whether the stage is small enough for its colour range to be scanned (`LadrunoHingeStep.range`). */
   hingeRangeScanned(stageId: string): boolean {
     const s = this.stage(stageId);
-    return this.hingeBuckets(stageId).reduce((n, b) => n + s.nSteps * b.ids.length * b.dataDs.shape![2]!, 0) <= HINGE_RANGE_MAX_VALUES;
+    return this.hingeBuckets(stageId).reduce((n, b) => n + b.sources.reduce((m, src) => m + s.nSteps * b.ids.length * src.dataDs.shape![2]!, 0), 0) <= HINGE_RANGE_MAX_VALUES;
   }
 
-  /** `hingeSummary` at `step` of `stageId`, bucket by bucket in file order. */
+  /** The hinges at `step` of `stageId`, bucket by bucket in file order. */
   readHingeStep(stageId: string, step: number): LadrunoHingeStep {
     const s = this.stage(stageId);
     checkStep(s, step, LadrunoError);
     const buckets = this.hingeBuckets(stageId);
     const n = buckets.reduce((k, b) => k + b.ids.length, 0);
     const width = HINGE_COLUMNS.length;
-    const out: LadrunoHingeStep = { elementIds: new Float64Array(n), values: new Float64Array(n * width), range: this.hingeRange(stageId), time: s.time[step]! };
-    let k = 0;
+    const out: LadrunoHingeStep = { elementIds: new Float64Array(n), values: new Float64Array(n * width).fill(Number.NaN), range: this.hingeRange(stageId), time: s.time[step]! };
+    let k0 = 0;
     for (const b of buckets) {
-      const w = b.dataDs.shape![2]!;
-      const raw = toFloat64(b.dataDs.slice([[step, step + 1], [], []]), b.dataDs.path, LadrunoError);
-      for (let r = 0; r < b.ids.length; r++, k++) {
-        out.elementIds[k] = b.ids[r]!;
-        for (let c = 0; c < width; c++) out.values[k * width + c] = b.cols[c]! >= 0 ? raw[r * w + b.cols[c]!]! : Number.NaN;
+      for (let r = 0; r < b.ids.length; r++) out.elementIds[k0 + r] = b.ids[r]!;
+      for (const src of b.sources) {
+        const w = src.dataDs.shape![2]!;
+        const raw = toFloat64(src.dataDs.slice([[step, step + 1], [], []]), src.dataDs.path, LadrunoError);
+        for (let r = 0; r < b.ids.length; r++) {
+          for (let c = 0; c < width; c++) if (src.cols[c]! >= 0) out.values[(k0 + r) * width + c] = raw[r * w + src.cols[c]!]!;
+        }
       }
+      k0 += b.ids.length;
     }
     return out;
   }
 
-  /** One element's `hingeSummary` over the whole of `stageId`; an element that records none is refused by name. */
+  /** One element's hinges over the whole of `stageId`; an element that records none is refused by name. */
   readHingeHistory(stageId: string, element: number): LadrunoHingeHistory {
     const s = this.stage(stageId);
     const width = HINGE_COLUMNS.length;
     for (const b of this.hingeBuckets(stageId)) {
       const r = b.ids.indexOf(element);
       if (r < 0) continue;
-      const raw = toFloat64(b.dataDs.slice([[0, s.nSteps], [r, r + 1], []]), b.dataDs.path, LadrunoError);
-      const w = b.dataDs.shape![2]!;
-      const values = new Float64Array(s.nSteps * width);
-      for (let k = 0; k < s.nSteps; k++) for (let c = 0; c < width; c++) values[k * width + c] = b.cols[c]! >= 0 ? raw[k * w + b.cols[c]!]! : Number.NaN;
+      const values = new Float64Array(s.nSteps * width).fill(Number.NaN);
+      for (const src of b.sources) {
+        const raw = toFloat64(src.dataDs.slice([[0, s.nSteps], [r, r + 1], []]), src.dataDs.path, LadrunoError);
+        const w = src.dataDs.shape![2]!;
+        for (let k = 0; k < s.nSteps; k++) for (let c = 0; c < width; c++) if (src.cols[c]! >= 0) values[k * width + c] = raw[k * w + src.cols[c]!]!;
+      }
       return { element, time: Float64Array.from(s.time), values };
     }
-    throw new LadrunoError("argument", `element ${element} records no ${HINGE_TOKEN} in stage ${stageId}`);
+    throw new LadrunoError("argument", `element ${element} records no ${HINGE_TOKEN} (nor ${HINGE_PAIR_TOKENS.rotation} with ${HINGE_PAIR_TOKENS.moment}) in stage ${stageId}`);
   }
 
   /** The stage's largest |rotation| and |moment|, so a marker's colour means the same at every step. */
@@ -820,15 +830,17 @@ export class LadrunoFile {
     if (this.hingeRangeScanned(stageId)) {
       range = { rotation: 0, moment: 0 };
       for (const b of buckets) {
-        const w = b.dataDs.shape![2]!;
-        const raw = toFloat64(b.dataDs.slice([[0, s.nSteps], [], []]), b.dataDs.path, LadrunoError);
-        for (let c = 0; c < HINGE_COLUMNS.length; c++) {
-          const col = b.cols[c]!;
-          if (col < 0) continue;
-          const key = c % 2 === 0 ? "rotation" : "moment";
-          for (let at = col; at < raw.length; at += w) {
-            const v = Math.abs(raw[at]!);
-            if (v > range[key]) range[key] = v;
+        for (const src of b.sources) {
+          const w = src.dataDs.shape![2]!;
+          const raw = toFloat64(src.dataDs.slice([[0, s.nSteps], [], []]), src.dataDs.path, LadrunoError);
+          for (let c = 0; c < HINGE_COLUMNS.length; c++) {
+            const col = src.cols[c]!;
+            if (col < 0) continue;
+            const key = c % 2 === 0 ? "rotation" : "moment";
+            for (let at = col; at < raw.length; at += w) {
+              const v = Math.abs(raw[at]!);
+              if (v > range[key]) range[key] = v;
+            }
           }
         }
       }
@@ -837,7 +849,11 @@ export class LadrunoFile {
     return range;
   }
 
-  /** The stage's readable `hingeSummary` buckets. One the rule cannot read warns once, at open, and is left out. */
+  /**
+   * The stage's readable hinge buckets: every `hingeSummary` bucket, then every `hingeRotation` bucket paired with the
+   * `hingeMoment` bucket of the same name (same element class and rule) that no `hingeSummary` bucket already covers.
+   * One the rule cannot read warns once, at open, and is left out; a half pair is left out by name, never read in part.
+   */
   private hingeBuckets(stageId: string, warningsOut?: string[]): HingeBucket[] {
     const memo = this.hinges.get(stageId);
     if (memo) return memo;
@@ -845,31 +861,72 @@ export class LadrunoFile {
     this.hinges.set(stageId, found);
     const s = this.stage(stageId);
     if (s.kind === "mode") return found;
-    const grp = this.optionalSubgroup(this.group(this.f, s.name), ["RESULTS", "ON_ELEMENTS", HINGE_TOKEN]);
-    if (!grp) return found;
-    for (const key of grp.keys()) {
-      const leftOut = (why: string) => warningsOut?.push(`${HINGE_TOKEN} bucket ${JSON.stringify(key)} is left out: ${why}`);
+    const stageGrp = this.group(this.f, s.name);
+    // One element-level block of the bucket at `key` of `grp`, or why it is not readable.
+    const oneBlock = (grp: LGroup, key: string) => {
       const bucket = this.optionalGroup(grp, key);
-      if (!bucket) {
-        leftOut("it is not a group");
-        continue;
-      }
+      if (!bucket) return { why: "it is not a group" };
       const parsed = this.parseBucketBlocks(bucket);
-      if ("reason" in parsed) {
-        leftOut(parsed.reason);
-        continue;
-      }
+      if ("reason" in parsed) return { why: parsed.reason };
       const block = parsed.blocks.length === 1 && parsed.blocks[0]!.level === 0 && parsed.blocks[0]!.multiplicity === 1 ? parsed.blocks[0]! : null;
-      const cols = block ? hingeColumnsOf(block.compNames) : null;
-      if (!block || !cols) {
-        leftOut(`its columns (${block ? block.compNames.join(",") : "not one element-level block"}) are not the hinge columns`);
-        continue;
+      if (!block) return { why: "its columns (not one element-level block) are not the hinge columns" };
+      if (parsed.dataDs.shape![0]! < s.nSteps) return { why: `it holds ${parsed.dataDs.shape![0]} steps and the stage ${s.nSteps}` };
+      return { parsed, block };
+    };
+    const at = (cols: Int32Array, colStart: number) => Int32Array.from(cols, (c) => (c < 0 ? -1 : colStart + c));
+    const summaryGrp = this.optionalSubgroup(stageGrp, ["RESULTS", "ON_ELEMENTS", HINGE_TOKEN]);
+    const covered = new Set<string>();
+    if (summaryGrp) {
+      for (const key of summaryGrp.keys()) {
+        const leftOut = (why: string) => warningsOut?.push(`${HINGE_TOKEN} bucket ${JSON.stringify(key)} is left out: ${why}`);
+        const one = oneBlock(summaryGrp, key);
+        if ("why" in one) {
+          leftOut(one.why!);
+          continue;
+        }
+        const cols = hingeColumnsOf(one.block.compNames);
+        if (!cols) {
+          leftOut(`its columns (${one.block.compNames.join(",")}) are not the hinge columns`);
+          continue;
+        }
+        covered.add(key);
+        found.push({ ids: one.parsed.ids, sources: [{ token: HINGE_TOKEN, dataDs: one.parsed.dataDs, cols: at(cols, one.block.colStart) }] });
       }
-      if (parsed.dataDs.shape![0]! < s.nSteps) {
-        leftOut(`it holds ${parsed.dataDs.shape![0]} steps and the stage ${s.nSteps}`);
-        continue;
+    }
+    const { rotation: ROT, moment: MOM } = HINGE_PAIR_TOKENS;
+    const rotGrp = this.optionalSubgroup(stageGrp, ["RESULTS", "ON_ELEMENTS", ROT]);
+    const momGrp = this.optionalSubgroup(stageGrp, ["RESULTS", "ON_ELEMENTS", MOM]);
+    if (rotGrp) {
+      for (const key of rotGrp.keys()) {
+        if (covered.has(key)) continue;
+        const leftOut = (why: string) => warningsOut?.push(`${ROT} bucket ${JSON.stringify(key)} is left out: ${why}`);
+        if (!momGrp || !momGrp.keys().includes(key)) {
+          leftOut(`the file records no ${MOM} bucket of the same name, so its hinges have no moments`);
+          continue;
+        }
+        const rot = oneBlock(rotGrp, key);
+        const mom = oneBlock(momGrp, key);
+        if ("why" in rot || "why" in mom) {
+          leftOut("why" in rot ? rot.why! : `its ${MOM} pair: ${(mom as { why: string }).why}`);
+          continue;
+        }
+        if (rot.parsed.ids.length !== mom.parsed.ids.length || rot.parsed.ids.some((id, r) => id !== mom.parsed.ids[r])) {
+          leftOut(`its element rows are not its ${MOM} pair's`);
+          continue;
+        }
+        const cols = hingePairColumnsOf(rot.block.compNames, mom.block.compNames);
+        if (!cols) {
+          leftOut(`its columns (${rot.block.compNames.join(",")} with ${MOM} ${mom.block.compNames.join(",")}) are not the hinge columns`);
+          continue;
+        }
+        found.push({
+          ids: rot.parsed.ids,
+          sources: [
+            { token: ROT, dataDs: rot.parsed.dataDs, cols: at(cols.rotation, rot.block.colStart) },
+            { token: MOM, dataDs: mom.parsed.dataDs, cols: at(cols.moment, mom.block.colStart) },
+          ],
+        });
       }
-      found.push({ dataDs: parsed.dataDs, ids: parsed.ids, cols: cols.map((c) => (c < 0 ? -1 : block.colStart + c)) });
     }
     return found;
   }

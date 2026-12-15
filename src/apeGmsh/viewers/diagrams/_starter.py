@@ -9,7 +9,7 @@ module-level functions so it stays testable with just a
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
     from ._base import Diagram
@@ -41,42 +41,6 @@ def default_contour_component(
 def add_default_contour(director: "ResultsDirector") -> "Diagram":
     """Create + attach a contour on the default component.
 
-    Raises
-    ------
-    ValueError
-        When the file has no nodal components to contour.
-    Exception
-        Propagated from :func:`add_diagram` (e.g. ``NoDataError``).
-    """
-    component = default_contour_component(director)
-    if component is None:
-        raise ValueError(
-            "No nodal components recorded — nothing to contour."
-        )
-    return add_diagram(director, "contour", component)
-
-
-def add_diagram(
-    director: "ResultsDirector",
-    kind: str,
-    component: Optional[str] = None,
-    *,
-    ids: Any = None,
-    pg: Any = None,
-    label: Any = None,
-    selection: Any = None,
-    stage_id: Optional[str] = None,
-    **style: Any,
-) -> "Diagram":
-    """Create + attach one diagram of a registered ``kind``.
-
-    The programmatic twin of the Add Diagram card: the kind's default
-    style for ``component`` (theme colormap included), with ``style``
-    keyword overrides on top (any field of the kind's style class,
-    e.g. ``aggregation="face_plus"`` on a ``layer_stack``), and an
-    optional element / node selector (``ids``, ``pg``, ``label`` or
-    ``selection``).
-
     Builds the Diagram, tags composition membership FIRST (the
     registry's ``scene_resolver`` routes ``attach()`` through the
     owning geometry — same ordering as
@@ -86,43 +50,28 @@ def add_diagram(
     Raises
     ------
     ValueError
-        An unknown ``kind``, or a style field the kind does not have.
+        When the file has no nodal components to contour.
     Exception
         Propagated from ``registry.add`` (e.g. ``NoDataError``) after
         rolling the membership tag back out — loud on purpose so the
         caller can surface it via status.
     """
-    from dataclasses import fields, replace
-
     from ._base import DiagramSpec
     from ._dispatch import DIAGRAM_ATTACHED
-    from ._kinds import kind_def, kind_ids
+    from ._kinds import kind_def
     from ._selectors import normalize as normalize_selector
 
-    kdef = kind_def(kind)
-    if kdef is None:
+    component = default_contour_component(director)
+    if component is None:
         raise ValueError(
-            f"Unknown diagram kind {kind!r}; registered: {kind_ids()}."
+            "No nodal components recorded — nothing to contour."
         )
-    base = kdef.make_default_style(component)
-    known = {f.name for f in fields(base)}
-    unknown = sorted(set(style) - known)
-    if unknown:
-        raise ValueError(
-            f"{type(base).__name__} has no field(s) {unknown}; "
-            f"fields: {sorted(known)}."
-        )
-    for key, value in style.items():
-        if isinstance(value, list):
-            style[key] = tuple(value)
+    kdef = kind_def("contour")
     spec = DiagramSpec(
-        kind=kind,
-        selector=normalize_selector(
-            component=component or "", pg=pg, label=label,
-            selection=selection, ids=ids,
-        ),
-        style=replace(base, **style) if style else base,
-        stage_id=stage_id if stage_id is not None else director.stage_id,
+        kind="contour",
+        selector=normalize_selector(component=component),
+        style=kdef.make_default_style(component),
+        stage_id=director.stage_id,
     )
     diagram = kdef.diagram_class(spec, director.results)
 
@@ -153,4 +102,4 @@ def add_diagram(
     return diagram
 
 
-__all__ = ["add_default_contour", "add_diagram", "default_contour_component"]
+__all__ = ["add_default_contour", "default_contour_component"]
