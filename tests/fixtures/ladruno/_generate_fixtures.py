@@ -41,6 +41,14 @@ deterministic. Fixtures:
                            ``material.crackPattern`` (9 cols / GP) and
                            ``material.crackWidth`` (1 col / GP). The
                            crack-reader and ``results.plot.cracks`` baseline.
+  * ``layered_shell_imk.ladruno`` — a 2 x 2 wall of layered ``ASDShellQ4``
+                           (ASDConcrete3D ``-implex`` in ``PlateFromPlaneStress``
+                           between ``PlateRebar`` ASDSteel1D layers) pushed in
+                           its plane, plus one ``LadrunoIMKBeam`` column whose
+                           base hinge yields. Records section resultants, every
+                           ``material.fiber.*`` layer response (one block per
+                           (GP, layer), empty for a layer without it) and the
+                           IMK hinge responses. Built with fork ``f559ab0``.
   * ``monitor.h5``       — a live-telemetry **Monitor** sink (``recorder
                            Monitor``): a lightweight SWMR-HDF5 file
                            (``FORMAT="ladruno-monitor"``) with ``COLUMNS``/
@@ -58,7 +66,13 @@ from __future__ import annotations
 
 import os
 
-import openseespy.opensees as ops
+try:
+    # The fork's own module. On a machine where ``openseespy`` is the
+    # stock pip build (no ``recorder ladruno``), ``openseespy.opensees``
+    # is NOT the fork, so prefer ``opensees`` when it imports.
+    import opensees as ops
+except ImportError:  # pragma: no cover - fork-as-openseespy installs
+    import openseespy.opensees as ops
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -421,6 +435,97 @@ def _crack_bricks(path: str) -> None:
     ops.wipe()
 
 
+def _layered_shell_imk(path: str) -> None:
+    """Layered RC wall + one IMK column: the OZIEL reader baseline."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    # 2 x 2 wall in the x-z plane, 1 m panels, base at z = 0.
+    nid = {}
+    tag = 0
+    for k in range(3):
+        for i in range(3):
+            tag += 1
+            nid[(i, k)] = tag
+            ops.node(tag, float(i), 0.0, float(k))
+    for i in range(3):
+        ops.fix(nid[(i, 0)], 1, 1, 1, 1, 1, 1)
+    ops.nDMaterial("ASDConcrete3D", 1, 30000.0, 0.2,
+                   "-Te", 0.0, 1.0e-4, 2.0e-3, "-Ts", 0.0, 3.0, 0.3,
+                   "-Td", 0.0, 0.0, 0.8,
+                   "-Ce", 0.0, 1.0e-3, 3.0e-3, "-Cs", 0.0, 30.0, 10.0,
+                   "-Cd", 0.0, 0.0, 0.5,
+                   "-implex")
+    ops.nDMaterial("PlateFromPlaneStress", 2, 1, 12500.0)
+    ops.uniaxialMaterial("ASDSteel1D", 3, 200000.0, 420.0, 600.0, 0.1)
+    ops.nDMaterial("PlateRebar", 4, 3, 0.0)
+    ops.nDMaterial("PlateRebar", 5, 3, 90.0)
+    # cover / rebar 0 deg / core / rebar 90 deg / cover
+    ops.section("LayeredShell", 1, 5,
+                2, 0.08, 4, 0.002, 2, 0.04, 5, 0.002, 2, 0.08)
+    ele = 0
+    for k in range(2):
+        for i in range(2):
+            ele += 1
+            ops.element("ASDShellQ4", ele, nid[(i, k)], nid[(i + 1, k)],
+                        nid[(i + 1, k + 1)], nid[(i, k + 1)], 1)
+    # A vertical IMK column at x = 4 whose base hinge yields.
+    ops.node(100, 4.0, 0.0, 0.0)
+    ops.node(101, 4.0, 0.0, 2.0)
+    ops.fix(100, 1, 1, 1, 1, 1, 1)
+    ops.uniaxialMaterial("Steel01", 10, 50.0, 5000.0, 0.02)
+    ops.geomTransf("Linear", 1, 0.0, 1.0, 0.0)
+    ops.element("LadrunoIMKBeam", 100, 100, 101, 0.04, 3.0e7, 1.25e7,
+                2e-4, 1.2e-4, 1.6e-4, 1, "-matZ", 10, "-matY", 10)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    for i in range(3):
+        ops.sp(nid[(i, 2)], 1, 4.0e-3)
+    ops.sp(101, 1, 0.04)
+    ops.recorder(
+        "ladruno", path, "-N", "displacement", "rotation",
+        "-E", "section.force", "section.deformation",
+        "material.fiber.stress", "material.fiber.strain",
+        "material.fiber.damage", "material.fiber.crackPattern",
+        "material.fiber.crackWidth", "material.fiber.implexError",
+        "localForce", "hingeRotation", "hingeMoment", "basicDeformation",
+        "-T", "nsteps", 1,
+    )
+    ops.system("UmfPack")
+    ops.numberer("RCM")
+    ops.constraints("Transformation")
+    ops.test("NormDispIncr", 1e-8, 50)
+    ops.integrator("LoadControl", 0.25)
+    ops.algorithm("Newton")
+    ops.analysis("Static")
+    ops.analyze(4)
+    ops.wipe()
+    _compact(path)
+
+
+def _compact(path: str) -> None:
+    """Rewrite ``path`` with contiguous datasets (same values, same attrs).
+
+    The recorder chunks every dataset at 64 KiB, so a tiny model with
+    many buckets writes a megabyte of mostly empty chunks. Readers never
+    depend on the chunk layout, so the committed fixture is compacted.
+    """
+    import h5py
+
+    tmp = path + ".tmp"
+    with h5py.File(path, "r") as src, h5py.File(tmp, "w") as dst:
+        dst.attrs.update(dict(src.attrs))
+
+        def _copy(name: str, obj) -> None:
+            if isinstance(obj, h5py.Dataset):
+                d = dst.create_dataset(name, data=obj[...], dtype=obj.dtype)
+            else:
+                d = dst.require_group(name)
+            d.attrs.update(dict(obj.attrs))
+
+        src.visititems(_copy)
+    os.replace(tmp, path)
+
+
 def _synthesize_partitions(source_name: str, stem: str) -> list[str]:
     """Hand-split a single-partition ``.ladruno`` into a 2-partition set.
 
@@ -519,6 +624,7 @@ def main() -> None:
         ("bezier_tet10.ladruno", _bezier_tet10),
         ("fiberbeam.ladruno", _fiberbeam),
         ("crack_bricks.ladruno", _crack_bricks),
+        ("layered_shell_imk.ladruno", _layered_shell_imk),
     ):
         path = os.path.join(HERE, name)
         if os.path.exists(path):

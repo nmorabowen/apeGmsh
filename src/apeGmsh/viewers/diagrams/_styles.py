@@ -729,7 +729,14 @@ class LayerStackStyle(DiagramStyle):
         per shell cell for the 3-D contour: ``"mid_layer"`` picks the
         sub-GP nearest the mid-thickness; ``"mean"`` averages all
         layers and sub-GPs of the cell's GPs; ``"max_abs"`` picks the
-        signed value of largest magnitude.
+        signed value of largest magnitude. ``"layer"`` averages the
+        cell's GPs of the one layer ``layer`` (a cell whose section has
+        no such layer, or no value there, reads NaN); ``"face_plus"`` /
+        ``"face_minus"`` do the same for the outermost layer that
+        carries the component toward the shell's ``+e3`` / ``-e3`` --
+        the concrete cover of a layered RC wall for ``damage_tension``.
+    layer
+        The layer index ``aggregation="layer"`` shows.
     scalar_bar_vertical
         Bar orientation — ``True`` vertical, ``False`` horizontal,
         ``None`` (default) = the viewer theme's default.
@@ -743,6 +750,87 @@ class LayerStackStyle(DiagramStyle):
     show_scalar_bar: bool = True
     fmt: str = "%.3g"
     aggregation: str = "mid_layer"
+    layer: Optional[int] = None
+    scalar_bar_vertical: Optional[bool] = None
+    scalar_bar_scale: float = 1.0
+
+
+@dataclass(frozen=True)
+class LayerCrackStyle(DiagramStyle):
+    """Render parameters for ``LayerCrackDiagram`` (layered-shell cracks).
+
+    Attributes
+    ----------
+    face
+        ``"both"`` (default), ``"plus"`` or ``"minus"``: the outer
+        crack-carrying layer of each face (``+e3`` / ``-e3``).
+    layers
+        Layer indices to draw instead of the faces (``None`` = faces).
+    color_by
+        ``"opening"`` (default): colour by crack width through ``cmap``.
+        ``"face"``: the face sign (``+1`` / ``-1``; ``0`` an inner layer)
+        through ``cmap``, so a diverging map paints the two faces apart.
+    min_opening
+        Hairline threshold, in model length units.
+    half_length
+        Half a segment's length; ``None`` = 0.4 x the element's
+        Gauss-point pitch.
+    offset
+        Distance of a face's lines from the mid-surface; ``None`` = half
+        the section's crack-carrying thickness.
+    line_width
+        Screen-space line width.
+    cmap, clim, opacity, show_scalar_bar, fmt, scalar_bar_vertical,
+    scalar_bar_scale
+        As on the other scalar kinds. ``clim=None`` spans
+        ``min_opening`` to the widest crack of the LAST step, so the
+        scale holds while the cracks open.
+    """
+    face: str = "both"
+    layers: Optional[tuple[int, ...]] = None
+    color_by: str = "opening"
+    min_opening: float = 0.0
+    half_length: Optional[float] = None
+    offset: Optional[float] = None
+    line_width: float = 3.0
+    cmap: str = "inferno_r"
+    clim: Optional[tuple[float, float]] = None
+    opacity: float = 1.0
+    show_scalar_bar: bool = True
+    fmt: str = "%.3g"
+    scalar_bar_vertical: Optional[bool] = None
+    scalar_bar_scale: float = 1.0
+
+
+@dataclass(frozen=True)
+class HingeMarkerStyle(DiagramStyle):
+    """Render parameters for ``HingeMarkerDiagram`` (frame-end hinges).
+
+    Attributes
+    ----------
+    inset
+        Marker position along the member from each end, as a fraction
+        of its length (``0`` = on the node).
+    point_size
+        Marker size; scales a world-space sphere off the model diagonal,
+        as the Gauss markers do.
+    scale_by_value
+        Grow each marker with ``|value|`` (from 35 % of ``point_size``
+        at zero to 100 % at the largest ``|value|`` of the whole run), so
+        a yielded hinge stands out.
+    cmap, clim, opacity, show_scalar_bar, fmt, scalar_bar_vertical,
+    scalar_bar_scale
+        As on the other scalar kinds. ``clim=None`` is symmetric about
+        zero over the whole run.
+    """
+    inset: float = 0.06
+    point_size: float = 14.0
+    scale_by_value: bool = True
+    cmap: str = "coolwarm"
+    clim: Optional[tuple[float, float]] = None
+    opacity: float = 1.0
+    show_scalar_bar: bool = True
+    fmt: str = "%.3g"
     scalar_bar_vertical: Optional[bool] = None
     scalar_bar_scale: float = 1.0
 

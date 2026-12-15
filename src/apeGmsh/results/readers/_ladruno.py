@@ -2254,6 +2254,34 @@ class LadrunoReader:
             station_natural_coord=station_xi,
         )
 
+    def shell_section_thickness(
+        self, stage_id: str, element_ids: ndarray,
+    ) -> ndarray:
+        """Layered-shell depth per FEM element id, from the file's
+        ``MODEL/SECTION_ASSIGNMENTS`` (NaN where it holds none).
+
+        The fallback ``von_mises_shell`` takes when the bound model
+        carries no section records (a run read without its model.h5).
+        """
+        grp = self._resolve_stage_group(stage_id)
+        table = _eio.section_thickness_by_tag(
+            _child(grp, "MODEL/SECTION_ASSIGNMENTS"),
+        )
+        ids = np.asarray(element_ids, dtype=np.int64)
+        out = np.full(ids.size, np.nan, dtype=np.float64)
+        if not table:
+            return out
+        tags = np.fromiter(table, dtype=np.int64, count=len(table))
+        try:
+            _, index_to_fem = self._element_read_translation(None)
+            fem = np.asarray(index_to_fem(tags), dtype=np.int64)
+        except Exception:
+            return out          # ids the archive cannot relabel: unknown
+        by_fem = dict(zip(fem.tolist(), table.values()))
+        for i, e in enumerate(ids.tolist()):
+            out[i] = by_fem.get(e, np.nan)
+        return out
+
     def read_layers(
         self, stage_id: str, component: str, *,
         element_ids: "Optional[ndarray]" = None,

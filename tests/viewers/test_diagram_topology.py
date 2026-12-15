@@ -12,11 +12,13 @@ from __future__ import annotations
 from apeGmsh.viewers.diagrams._contour import ContourDiagram
 from apeGmsh.viewers.diagrams._fiber_section import FiberSectionDiagram
 from apeGmsh.viewers.diagrams._gauss_marker import GaussPointDiagram
+from apeGmsh.viewers.diagrams._hinge_marker import HingeMarkerDiagram
 from apeGmsh.viewers.diagrams._isochrone_map import IsochroneMapDiagram
 from apeGmsh.viewers.diagrams._isochrone_profile import (
     IsochroneProfileDiagram,
 )
 from apeGmsh.viewers.diagrams._isochrone_strobe import IsochroneStrobeDiagram
+from apeGmsh.viewers.diagrams._layer_cracks import LayerCrackDiagram
 from apeGmsh.viewers.diagrams._layer_stack import LayerStackDiagram
 from apeGmsh.viewers.diagrams._line_force import LineForceDiagram
 from apeGmsh.viewers.diagrams._principal_glyph import PrincipalDirectionDiagram
@@ -31,6 +33,10 @@ _EXPECTED: dict[str, str] = {
     "line_force":     "line_stations",
     "fiber_section":  "fibers",
     "layer_stack":    "layers",
+    # Layered-shell crack segments read the per-layer crack vectors.
+    "layer_cracks":   "layers",
+    # Frame-end hinge markers read the per-end line stations.
+    "hinge_marker":   "line_stations",
     "gauss_marker":   "gauss",
     "spring_force":   "springs",
     # Loads is special: the "topology" string is virtual — data
@@ -58,6 +64,8 @@ def test_each_diagram_class_declares_expected_topology() -> None:
         (LineForceDiagram,     "line_force",     "line_stations"),
         (FiberSectionDiagram,  "fiber_section",  "fibers"),
         (LayerStackDiagram,    "layer_stack",    "layers"),
+        (LayerCrackDiagram,    "layer_cracks",   "layers"),
+        (HingeMarkerDiagram,   "hinge_marker",   "line_stations"),
         (GaussPointDiagram,    "gauss_marker",   "gauss"),
         (SpringForceDiagram,   "spring_force",   "springs"),
         (SandDiagram,          "sand",           "nodes"),

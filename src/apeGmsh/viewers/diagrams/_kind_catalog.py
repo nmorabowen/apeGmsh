@@ -271,6 +271,25 @@ def build_catalog(director: "ResultsDirector") -> list[KindEntry]:
                         opts.append(comp)
             data_options = tuple(opts)
             topology_hint = "nodes"
+        elif kind_id == "layer_cracks":
+            # Needs the whole per-layer crack vector set; the one Data
+            # entry is the opening it colours by.
+            from apeGmsh.results._layer_cracks import LAYER_CRACK_COMPONENTS
+            lay = set(_union_across_stages(director, "layers"))
+            ok = all(c in lay for c in LAYER_CRACK_COMPONENTS)
+            data_options = ("crack_width",) if ok else ()
+            topology_hint = None
+        elif kind_id == "hinge_marker":
+            # The per-end hinge channels (hinge_*, chord_rotation_*).
+            from apeGmsh.results.readers._ladruno_element_io import (
+                HINGE_STATION_COMPONENTS,
+            )
+            ls = set(_union_across_stages(director, "line_stations"))
+            data_options = tuple(sorted(
+                (c for c in ls if c in HINGE_STATION_COMPONENTS),
+                key=_component_sort_key,
+            ))
+            topology_hint = None
         elif kind_id == "loads":
             # Pattern names that have at least one record with a
             # non-zero force vector. Moments-only patterns are hidden

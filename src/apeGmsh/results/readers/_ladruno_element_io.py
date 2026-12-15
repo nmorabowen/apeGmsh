@@ -481,6 +481,31 @@ _MATERIAL_BUCKET_EXPECTED_NAMES: "dict[str, tuple[str, ...]]" = {
 }
 
 
+# Other real spellings of the same response, by a different material.
+# ASDConcrete3D and ASDSteel1D both label their IMPL-EX error ``Error``
+# (``lb_implex_error``, ASDConcrete3DMaterial.cpp:2296,
+# ASDSteel1DMaterial.cpp:2703); LadrunoSANISAND spells it
+# ``implexError``. Either is the same one-column response, so neither is
+# a mismatch.
+_MATERIAL_BUCKET_ALT_NAMES: "dict[str, tuple[tuple[str, ...], ...]]" = {
+    "implexerror": (("Error",),),
+}
+
+
+def material_bucket_names_ok(token: str, names: "tuple[str, ...]") -> bool:
+    """True when ``names`` are a documented real spelling of the
+    ``material.<Token>`` columns (or no spelling is documented)."""
+    t = token.strip()
+    if not t.lower().startswith(_MATERIAL_PREFIX):
+        return True
+    resp = t[len(_MATERIAL_PREFIX):].lower()
+    expected = _MATERIAL_BUCKET_EXPECTED_NAMES.get(resp)
+    if expected is None or len(expected) != len(names):
+        return True
+    return tuple(names) == expected or tuple(names) in (
+        _MATERIAL_BUCKET_ALT_NAMES.get(resp, ()))
+
+
 def material_bucket_canonicals(token: str) -> "Optional[tuple[str, ...]]":
     """Canonical name per column for a ``material.<Token>`` bucket, else None.
 
@@ -1111,6 +1136,20 @@ _SHELL_STRAIN_LABELS: tuple[str, ...] = (
     "eps11", "eps22", "gamma12", "theta11", "theta22", "theta33",
     "gamma13", "gamma23",
 )
+# The same two families as a layered shell's SECTION spells them under
+# ``section.force`` / ``section.deformation`` (``LEVELS == 2``, one block
+# per surface GP): ``LayeredShellFiberSection`` and the other plate
+# sections tag ``Fxx..Vyz`` / ``epsXX..gammaYZ`` in
+# ``getSectionDeformation()`` order, which is the order of the 8-component
+# layouts above. Observed on fork f559ab0 for ``ASDShellQ4`` (OZIEL). No
+# other map here reads any of these labels, so every one is distinct.
+_SECTION_RESULTANT_LABELS: tuple[str, ...] = (
+    "Fxx", "Fyy", "Fxy", "Mxx", "Myy", "Mxy", "Vxz", "Vyz",
+)
+_SECTION_STRAIN_LABELS: tuple[str, ...] = (
+    "epsXX", "epsYY", "epsXY", "kappaXX", "kappaYY", "kappaXY",
+    "gammaXZ", "gammaYZ",
+)
 _SHELL_FAMILIES: tuple[_ShellFamily, ...] = (
     _ShellFamily(
         "shell resultants (p11..q2)", _SHELL_RESULTANT_LABELS,
@@ -1120,6 +1159,14 @@ _SHELL_FAMILIES: tuple[_ShellFamily, ...] = (
         "shell generalised strains (eps11..gamma23)", _SHELL_STRAIN_LABELS,
         SHELL_GENERALIZED_STRAINS,
         frozenset(_SHELL_STRAIN_LABELS) - {"eps11", "eps22"},
+    ),
+    _ShellFamily(
+        "shell section resultants (Fxx..Vyz)", _SECTION_RESULTANT_LABELS,
+        SHELL_STRESS_RESULTANTS, frozenset(_SECTION_RESULTANT_LABELS),
+    ),
+    _ShellFamily(
+        "shell section strains (epsXX..gammaYZ)", _SECTION_STRAIN_LABELS,
+        SHELL_GENERALIZED_STRAINS, frozenset(_SECTION_STRAIN_LABELS),
     ),
 )
 
@@ -1392,7 +1439,7 @@ def _name_mismatch(
     if expected is None or len(expected) != len(b.comp_names):
         return None
     actual = tuple(b.comp_names)
-    if actual == expected:
+    if material_bucket_names_ok(token, actual):
         return None
     return actual, expected
 
@@ -1735,6 +1782,140 @@ def _names_component(blocks: list[_Block], component: str) -> bool:
     return False
 
 
+# Concentrated-plasticity hinge responses (``LadrunoIMKBeam``,
+# ``LadrunoIMKBeam2d``): one value per END, read as two line stations at
+# the element's ends (natural coordinate -1 at node i, +1 at node j), so
+# the line diagram and the hinge markers draw them where the hinges are.
+# Keyed by (recorder token, column label): the labels alone collide with
+# ``localForce`` / ``basicForce`` (``Mz_1`` is an end moment there too),
+# and these are distinct quantities, so the TOKEN decides. Labels are the
+# fork's ``setResponse`` tags (LadrunoIMKBeam.cpp / LadrunoIMKBeam2d.cpp):
+#
+# * ``hingeRotation`` (alias ``plasticRotation``): the hinge's own
+#   rotation, ``thetaZP_1,thetaZP_2,thetaYP_1,thetaYP_2`` (3-D) /
+#   ``theta1P,theta2P`` (2-D);
+# * ``hingeMoment``: the moment the hinge carries, ``Mz_1,Mz_2,My_1,My_2``
+#   (3-D) / ``M_1,M_2`` (2-D);
+# * ``basicDeformation`` (alias ``chordRotation``): the element's basic
+#   end rotations, ``thetaZ_1,thetaZ_2,thetaY_1,thetaY_2`` (3-D) /
+#   ``theta1,theta2`` (2-D). Its ``eps`` / ``thetaX`` are no end values
+#   and stay element components (the raw token).
+#
+# Values are as the element reports them: no station sign flip (unlike
+# ``localForce``, whose end forces are re-signed to section forces).
+_HINGE_STATION_LABELS: "dict[str, dict[str, tuple[str, int]]]" = {
+    "hingeRotation": {
+        "thetaZP_1": ("hinge_rotation_z", 1),
+        "thetaZP_2": ("hinge_rotation_z", 2),
+        "thetaYP_1": ("hinge_rotation_y", 1),
+        "thetaYP_2": ("hinge_rotation_y", 2),
+        "theta1P": ("hinge_rotation_z", 1),
+        "theta2P": ("hinge_rotation_z", 2),
+    },
+    "hingeMoment": {
+        "Mz_1": ("hinge_moment_z", 1),
+        "Mz_2": ("hinge_moment_z", 2),
+        "My_1": ("hinge_moment_y", 1),
+        "My_2": ("hinge_moment_y", 2),
+        "M_1": ("hinge_moment_z", 1),
+        "M_2": ("hinge_moment_z", 2),
+    },
+    "basicDeformation": {
+        "thetaZ_1": ("chord_rotation_z", 1),
+        "thetaZ_2": ("chord_rotation_z", 2),
+        "thetaY_1": ("chord_rotation_y", 1),
+        "thetaY_2": ("chord_rotation_y", 2),
+        "theta1": ("chord_rotation_z", 1),
+        "theta2": ("chord_rotation_z", 2),
+    },
+}
+_HINGE_TOKEN_ALIAS: dict[str, str] = {
+    "plasticRotation": "hingeRotation",
+    "basicDeformations": "basicDeformation",
+    "chordRotation": "basicDeformation",
+}
+
+#: Every canonical a hinge response can read as.
+HINGE_STATION_COMPONENTS: frozenset[str] = frozenset(
+    c for labels in _HINGE_STATION_LABELS.values()
+    for c, _st in labels.values()
+)
+
+
+def _hinge_columns(
+    token: str, blocks: "list[_Block]",
+) -> "dict[str, dict[int, int]]":
+    """``{canonical: {end (1|2): DATA column}}`` of one hinge-token bucket;
+    only components with BOTH ends named (one value per end)."""
+    labels = _HINGE_STATION_LABELS.get(_HINGE_TOKEN_ALIAS.get(token, token))
+    if labels is None:
+        return {}
+    out: dict[str, dict[int, int]] = {}
+    for b in blocks:
+        if b.gauss_id >= 0:
+            continue
+        for off, name in enumerate(b.comp_names):
+            hit = labels.get(name.strip())
+            if hit is not None:
+                out.setdefault(hit[0], {})[hit[1]] = b.col_start + off
+    return {c: ends for c, ends in out.items() if set(ends) == {1, 2}}
+
+
+def _hinge_buckets(on_elements: "h5py.Group"):
+    """``(token, key, bucket, columns)`` per hinge-token bucket."""
+    for token in on_elements:
+        if _HINGE_TOKEN_ALIAS.get(token, token) not in _HINGE_STATION_LABELS:
+            continue
+        for key in on_elements[token]:
+            bucket = on_elements[token][key]
+            try:
+                blocks = parse_blocks(bucket)
+            except (KeyError, ValueError):
+                continue
+            cols = _hinge_columns(token, blocks)
+            if cols:
+                yield token, key, bucket, cols
+
+
+def read_hinge_station_slab(
+    on_elements: "h5py.Group", component: str, *,
+    t_idx: ndarray, element_ids: "Optional[ndarray]",
+) -> "Optional[tuple[ndarray, ndarray, ndarray]]":
+    """``(values[T, 2E], element_index, station_natural_coord)`` for a
+    hinge canonical (:data:`HINGE_STATION_COMPONENTS`): two stations per
+    element, end i at -1 and end j at +1. ``None`` when no bucket has it.
+    An element in two buckets of the component reads the first only."""
+    v_parts: list[ndarray] = []
+    e_parts: list[ndarray] = []
+    covered: set[int] = set()
+    for _token, _key, bucket, cols in _hinge_buckets(on_elements):
+        ends = cols.get(component)
+        if ends is None:
+            continue
+        sel = _select_rows(bucket, element_ids)
+        if sel is None:
+            continue
+        rows, ids = sel
+        keep = ~np.isin(ids, list(covered))
+        if not keep.any():
+            continue
+        rows, ids = rows[keep], ids[keep]
+        data = read_hyperslab(
+            bucket["DATA"], t_idx, rows, np.array([ends[1], ends[2]]),
+        )
+        v_parts.append(data.reshape(data.shape[0], 2 * ids.size))
+        e_parts.append(np.repeat(ids, 2))
+        covered.update(int(e) for e in ids)
+    if not v_parts:
+        return None
+    eidx = np.concatenate(e_parts)
+    return (
+        np.concatenate(v_parts, axis=1),
+        eidx,
+        np.tile(np.array([-1.0, 1.0]), eidx.size // 2),
+    )
+
+
 def line_station_available(on_elements: "h5py.Group") -> set[str]:
     """Line-station canonicals the file's buckets can answer.
 
@@ -1797,6 +1978,8 @@ def line_station_available(on_elements: "h5py.Group") -> set[str]:
                         warnings.warn(reason, UserWarning, stacklevel=2)
                         continue
                 out.add(comp)
+    for _t, _k, _b, cols in _hinge_buckets(on_elements):
+        out.update(cols)
     return out
 
 
@@ -2223,6 +2406,10 @@ def read_line_station_slab(
     under a source token whose ``COLUMN_MAP`` does not parse is dropped
     with the same warning, naming it and the parse error.
     """
+    if component in HINGE_STATION_COMPONENTS:
+        return read_hinge_station_slab(
+            on_elements, component, t_idx=t_idx, element_ids=element_ids,
+        )
     found: list[tuple[int, tuple[ndarray, ndarray, ndarray]]] = []
     unreadable: list[str] = []
     unranked: list[tuple[str, ndarray]] = []
@@ -3221,6 +3408,33 @@ def _build_fiber_assignment(
     return out
 
 
+def section_thickness_by_tag(
+    section_assignments: "Optional[h5py.Group]",
+) -> "dict[int, float]":
+    """``{element_tag: through-thickness depth}`` of the layered shells.
+
+    A layered shell's section sits in ``MODEL/SECTION_ASSIGNMENTS`` as a
+    fiber table whose column 2 is each layer's thickness, so the section
+    depth is their sum. A section is assigned per ``(element, GP)``; the
+    depth is taken from the element's first assignment (one section per
+    shell). Only a shell result reads this, so the line sections that
+    share the group never meet it.
+    """
+    out: dict[int, float] = {}
+    if section_assignments is None:
+        return out
+    for name in section_assignments:
+        sa = section_assignments[name]
+        if "FIBER_DATA" not in sa or "ASSIGNMENT" not in sa:
+            continue
+        fd = np.asarray(sa["FIBER_DATA"][...], dtype=np.float64).reshape(-1, 3)
+        depth = float(fd[:, 2].sum())
+        assign = np.asarray(sa["ASSIGNMENT"][...], dtype=np.int64).reshape(-1, 2)
+        for etag in assign[:, 0]:
+            out.setdefault(int(etag), depth)
+    return out
+
+
 def read_fiber_slab(
     on_elements: "h5py.Group",
     model_elements: "Optional[h5py.Group]",
@@ -3495,11 +3709,16 @@ def _layer_buckets(
 
 def layer_available(on_elements: "h5py.Group") -> set[str]:
     """``fiber_stress_<c>`` / ``fiber_strain_<c>`` per layered-shell bucket,
-    one per component of the layer material (the MPCO reader's names)."""
+    one per component of the layer material (the MPCO reader's names),
+    plus the canonicals of every per-layer material response a layered
+    shell records (``damage_tension``, ``crack_c1_x``, ``crack_width``,
+    ``implex_error``…; see "Layer material responses" below)."""
     out: set[str] = set()
     for parent in ("fiber_stress", "fiber_strain"):
         for _t, _k, _b, layout in _layer_buckets(on_elements, parent):
             out.update(f"{parent}_{c}" for c in range(layout.n_comp))
+    for _t, _k, _b, rlayout, canon in _layer_response_buckets(on_elements):
+        out.update(canon)
     return out
 
 
@@ -3661,7 +3880,11 @@ def read_layer_slab(
     """
     m = _LAYER_COMPONENT_RE.match(component)
     if m is None:
-        return None
+        return read_layer_response_slab(
+            on_elements, model, component, t_idx=t_idx,
+            element_ids=element_ids, gp_indices=gp_indices,
+            layer_indices=layer_indices,
+        )
     parent, comp = m.group(1), int(m.group(2))
     buckets = [
         b for b in _layer_buckets(on_elements, parent) if comp < b[3].n_comp
@@ -3714,6 +3937,240 @@ def read_layer_slab(
         parts[1].append(np.repeat(sel_ids, per_e).astype(np.int64))
         parts[2].append(np.tile(np.repeat(gauss, lyr.size), n_e))
         parts[3].append(np.tile(lyr, n_e * sgp.size))
+        parts[4].append(np.zeros(n_e * per_e, dtype=np.int64))
+        parts[5].append(thickness)
+        parts[6].append(np.repeat(quats, per_e, axis=0))
+    if not parts[0]:
+        return None
+    return (
+        np.concatenate(parts[0], axis=1),
+        np.concatenate(parts[1]),
+        np.concatenate(parts[2]),
+        np.concatenate(parts[3]),
+        np.concatenate(parts[4]),
+        np.concatenate(parts[5]),
+        np.concatenate(parts[6], axis=0),
+    )
+
+
+# =====================================================================
+# Layer material responses (damage, cracks, IMPL-EX error per layer)
+# =====================================================================
+#
+# A layered shell forwards any other material response to its layers
+# under ``<section|material>.fiber.<response>`` (the shell keyword swap
+# writes ``material.fiber.*``; older builds ``section.fiber.*``). Unlike
+# stress / strain, the response is not one uniform block per surface GP:
+# the recorder walks the layers in order and writes ONE BLOCK PER RUN OF
+# CONSECUTIVE LAYERS that answer with the same column count, with
+# ``MULTIPLICITY`` = the run length. A layer whose material has no such
+# response (``PlateRebar`` asked for ``damage``) answers with zero
+# columns, so its block has ``NUM_COMP == 0`` and occupies no DATA
+# column. Observed on fork f559ab0 (OZIEL, ``material.fiber.damage``:
+# ``NUM_COMP 2,0,2,0,2`` x ``MULTIPLICITY 1`` for a five-layer cover /
+# rebar / core / rebar / cover section) and on an older build's
+# ten-layer wall (``section.fiber.crackPattern``: ``NUM_COMP 9,0,9,0,9``
+# x ``MULTIPLICITY 1,2,4,2,1``). So the layer index is the running sum
+# of the multiplicities inside a GP, and a layer of width 0 has no value.
+#
+# The columns are named by the response token through the same table
+# the Gauss path uses (:data:`_MATERIAL_BUCKET_TOKENS`, by position), so
+# a layer's ``damage`` reads ``damage_tension`` / ``damage_compression``,
+# its ``crackPattern`` the nine ``crack_c{1,2,3}_{x,y,z}``, ``crackWidth``
+# ``crack_width``, ``implexError`` ``implex_error``. Only the layers that
+# carry the response get rows. The crack vectors are in the LAYER's
+# frame, which is the shell section frame (``local_axes_quaternion`` of
+# the slab): rotate them to the global frame with that quaternion.
+
+_LAYER_RESPONSE_PREFIXES: tuple[str, ...] = ("section.fiber.", "material.fiber.")
+
+
+class LayerThicknessUnknownWarning(UserWarning):
+    """A per-layer material response read with NaN layer thickness: the
+    file's ``MODEL/SECTION_ASSIGNMENTS`` gives no ``FIBER_DATA`` of that
+    many layers for those (element, surface GP) pairs (older fork builds
+    wrote none). The values are read as written; only ``thickness`` is
+    unknown."""
+
+
+def _layer_response_canonicals(token: str) -> "Optional[tuple[str, ...]]":
+    """Canonicals of a ``<section|material>.fiber.<response>`` token, by
+    column position, or ``None`` (stress / strain, or a response the
+    material table does not name)."""
+    for prefix in _LAYER_RESPONSE_PREFIXES:
+        if token.startswith(prefix):
+            resp = token[len(prefix):]
+            if resp.lower() in ("stress", "strain"):
+                return None
+            return material_bucket_canonicals(_MATERIAL_PREFIX + resp)
+    return None
+
+
+@dataclass(frozen=True)
+class _LayerResponseLayout:
+    """Where each (surface GP, layer) of a per-layer response sits."""
+    gauss_ids: tuple[int, ...]   # surface GP id per position
+    n_layers: int
+    #: ``(n_gp, n_layers)`` DATA column of the response's first
+    #: component at (GP position, layer); -1 where the layer has none.
+    col0: ndarray
+
+
+def _layer_response_layout(
+    token: str, key: str, blocks: "list[_Block]", n_comp: int,
+) -> "tuple[Optional[_LayerResponseLayout], Optional[str]]":
+    """``(layout, None)``, or ``(None, reason)`` for a bucket this reader
+    does not decode (see the section comment for the layout)."""
+    class_name = _class_name(key)
+    if not is_layer_catalogued(class_name, "fiber_stress"):
+        return None, (
+            f"class {class_name!r} has no layered-shell entry in the "
+            f"response catalog (LAYER_CATALOG)"
+        )
+    if not blocks or any(b.gauss_id < 0 for b in blocks):
+        return None, "it has element-level blocks"
+    mat_token = _MATERIAL_PREFIX + token.split(".fiber.", 1)[1]
+    expected = material_bucket_expected_names(mat_token)
+    by_gp: dict[int, list[int]] = {}
+    for b in blocks:
+        w = len(b.comp_names)
+        if w not in (0, n_comp):
+            return None, (
+                f"a block of {w} columns at Gauss point {b.gauss_id}, not "
+                f"0 or the response's {n_comp}"
+            )
+        if (w and not all(_GENERIC_COMP_RE.match(n) for n in b.comp_names)
+                and not material_bucket_names_ok(mat_token, b.comp_names)):
+            return None, (
+                f"its columns {list(b.comp_names)} are not the fork's "
+                f"documented {list(expected)}; refusing to name them by "
+                f"position"
+            )
+        cols = by_gp.setdefault(b.gauss_id, [])
+        cols.extend(
+            b.col_start + m * w if w else -1 for m in range(b.multiplicity)
+        )
+    gauss = sorted(by_gp)
+    if gauss != list(range(len(gauss))):
+        return None, f"its surface Gauss ids {gauss} are not 0..{len(gauss) - 1}"
+    n_layers = {len(v) for v in by_gp.values()}
+    if len(n_layers) != 1:
+        return None, (
+            f"its Gauss points disagree on the layer count "
+            f"{sorted(n_layers)}"
+        )
+    col0 = np.array([by_gp[g] for g in gauss], dtype=np.int64)
+    if not (col0 >= 0).any():
+        return None, "no layer carries the response"
+    return _LayerResponseLayout(
+        gauss_ids=tuple(gauss), n_layers=n_layers.pop(), col0=col0,
+    ), None
+
+
+def _layer_response_buckets(
+    on_elements: "h5py.Group", component: "Optional[str]" = None,
+) -> "list[tuple[str, str, h5py.Group, _LayerResponseLayout, tuple[str, ...]]]":
+    """``(token, key, bucket, layout, canonicals)`` per per-layer response
+    bucket (of ``component`` when given). A bucket under such a token that
+    does not decode warns :class:`LayerBucketUnreadWarning` by name."""
+    out = []
+    for token in on_elements:
+        canon = _layer_response_canonicals(token)
+        if canon is None or (component is not None and component not in canon):
+            continue
+        token_grp = on_elements[token]
+        for key in token_grp:
+            bucket = token_grp[key]
+            try:
+                blocks = parse_blocks(bucket)
+            except (KeyError, ValueError) as exc:
+                reason: "Optional[str]" = f"its COLUMN_MAP does not parse ({exc})"
+                layout = None
+            else:
+                layout, reason = _layer_response_layout(
+                    token, key, blocks, len(canon))
+            if layout is None:
+                warnings.warn(
+                    f".ladruno ON_ELEMENTS/{token}/{key}: {reason}, so its "
+                    f"per-layer {list(canon)} are not read.",
+                    LayerBucketUnreadWarning, stacklevel=3,
+                )
+                continue
+            out.append((token, key, bucket, layout, canon))
+    return out
+
+
+def read_layer_response_slab(
+    on_elements: "h5py.Group",
+    model: "Optional[h5py.Group]",
+    component: str,
+    *,
+    t_idx: ndarray,
+    element_ids: "Optional[ndarray]",
+    gp_indices: "Optional[ndarray]",
+    layer_indices: "Optional[ndarray]",
+) -> "Optional[tuple[ndarray, ndarray, ndarray, ndarray, ndarray, ndarray, ndarray]]":
+    """:func:`read_layer_slab`'s tuple for a per-layer material response.
+
+    One column per (element, surface GP, layer that carries the response),
+    element-slow, then GP, then layer. ``gp_indices`` / ``layer_indices``
+    select positions as on the stress path (out of range raises
+    ``ValueError``); a selected layer without the response has no row.
+    The layer thickness comes from ``MODEL/SECTION_ASSIGNMENTS``; where
+    the file gives none it reads NaN and one
+    :class:`LayerThicknessUnknownWarning` names the bucket.
+    """
+    buckets = _layer_response_buckets(on_elements, component)
+    if not buckets:
+        return None
+    assignment = _build_fiber_assignment(
+        _model_child(model, "SECTION_ASSIGNMENTS"),
+    )
+    parts: list[list[ndarray]] = [[] for _ in range(7)]
+    for token, key, bucket, layout, canon in buckets:
+        offset = canon.index(component)
+        sel = _select_rows(bucket, element_ids)
+        if sel is None:
+            continue
+        rows, sel_ids = sel
+        sgp = _index_filter(gp_indices, len(layout.gauss_ids), "gp_indices")
+        lyr = _index_filter(layer_indices, layout.n_layers, "layer_indices")
+        pairs = [
+            (int(g), int(k)) for g in sgp for k in lyr
+            if layout.col0[int(g), int(k)] >= 0
+        ]
+        if not pairs:
+            continue
+        cols = np.array(
+            [layout.col0[g, k] + offset for g, k in pairs], dtype=np.int64,
+        )
+        data = read_hyperslab(bucket["DATA"], t_idx, rows, cols)
+        n_e, per_e = sel_ids.size, len(pairs)
+        gauss = np.array([layout.gauss_ids[g] for g, _ in pairs], dtype=np.int64)
+        layers = np.array([k for _, k in pairs], dtype=np.int64)
+        thickness = np.full(n_e * per_e, np.nan, dtype=np.float64)
+        missing = 0
+        for i, etag in enumerate(sel_ids):
+            for j, (g, k) in enumerate(zip(gauss, layers)):
+                geom = assignment.get((int(etag), int(g)))
+                if geom is None or geom[2].size != layout.n_layers:
+                    missing += 1
+                    continue
+                thickness[i * per_e + j] = geom[2][k]
+        if missing:
+            warnings.warn(
+                f".ladruno ON_ELEMENTS/{token}/{key}: {missing} of "
+                f"{n_e * per_e} {component!r} rows have no "
+                f"MODEL/SECTION_ASSIGNMENTS FIBER_DATA of "
+                f"{layout.n_layers} layers, so their layer thickness "
+                f"reads NaN.",
+                LayerThicknessUnknownWarning, stacklevel=4,
+            )
+        quats = _shell_frames(model, key, sel_ids)
+        parts[0].append(data.reshape(data.shape[0], n_e * per_e))
+        parts[1].append(np.repeat(sel_ids, per_e).astype(np.int64))
+        parts[2].append(np.tile(gauss, n_e))
+        parts[3].append(np.tile(layers, n_e))
         parts[4].append(np.zeros(n_e * per_e, dtype=np.int64))
         parts[5].append(thickness)
         parts[6].append(np.repeat(quats, per_e, axis=0))
