@@ -743,7 +743,13 @@ master must carry the exact ndf (6 in 3D / 3 in 2D) and every constrained DOF
 must fit the endpoint ndf, **G3** a `mass`/`load` vector must EQUAL the node ndf
 and a `fix`/`sp` DOF must fit it — OpenSees silently drops each of these
 otherwise. The resolved per-node `ndf` (inferred ∪ stated) persists to
-`/opensees/nodes_ndf` and round-trips through `model.h5`.
+`/opensees/nodes_ndf` and round-trips through `model.h5`. From opensees 2.41.0
+it lists only the nodes the deck declares: the interior points of a
+`LadrunoMembrane(pg=...)` slab are no OpenSees node (no recorder has a result
+for them) and are listed in `/opensees/geometry_nodes` instead, with the
+`rigid_diaphragm` whose plane holds each; apeGmshViewer moves them with that
+diaphragm (else interpolates them) and never reports them missing
+(`tests/opensees/h5/test_h5_geometry_nodes.py`).
 
 ## Staged analysis — `ops.stage(name)` (ADR 0028/0029/0030/0034)
 
