@@ -20,7 +20,7 @@ const app = fileURLToPath(new URL("../..", import.meta.url));
 
 // Sorted with the default sort (UTF-16 code units: capitals first).
 const BARREL_EXPORTS: readonly string[] = [
-  "ALL_SOLIDS_HIDDEN", "Activation", "AemCrackSummary", "AemScale", "BANNER_BELOW_SCRUBBER_PX", "BeamChain", "BeamChainExtremaPlot", "BeamChainHoverPlot", "BeamChainInputSpan",
+  "AEM_STATE_CODE_SWATCHES", "ALL_SOLIDS_HIDDEN", "Activation", "AemCrackSummary", "AemScale", "AemSpringsSummary", "BANNER_BELOW_SCRUBBER_PX", "BeamChain", "BeamChainExtremaPlot", "BeamChainHoverPlot", "BeamChainInputSpan",
   "BeamChainJoint", "BeamChainJointPlot", "BeamChainPlotModel", "BeamChainSpan", "BeamChainSpanPlotModel", "BeamChainStationDotPlot",
   "BeamChainStationPoint", "BeamChainUnknownGapPlot", "BeamDiagramSpan3D", "Box", "BuildBeamChainPlotOptions", "BuildLineDiagram3DOptions",
   "BuildLoads3DOptions", "CMAPS", "CMAP_NAMES", "COMBINATION_ENVELOPES", "COMBINATION_RULES", "CRACK_FACE", "Clim", "ContourView", "CrackField",
@@ -34,7 +34,7 @@ const BARREL_EXPORTS: readonly string[] = [
   "PlayClock", "PlaySpeed", "RANGE_MODES", "RangeKind", "RangeOption", "ResultsPairing", "SCRUBBER_TOP_PX", "SIGN_NEG_RGB", "SIGN_POS_RGB",
   "SIGN_ZERO_RGB", "SPOTLIGHT_EVENT_LEDGER", "SearchSummary", "ShellCrackField", "SourceRow", "SpotlightItem", "SpotlightView",
   "Stops", "TERM_KINDS", "Timeline", "UNIT_DISPLAY_OPTIONS", "UNIT_SYSTEMS", "UNIT_SYSTEM_IDS", "Vec3", "VectorField", "ZRecSource", "activationNow",
-  "activeAemStage", "activeCount", "aemCracksOf", "aemScaleOf", "bandOf", "beamLocalAxes", "buildBeamChainPlotModel", "buildBeamChains", "buildLineDiagram3D", "buildLoads3D",
+  "activeAemStage", "activeCount", "aemCracksOf", "aemScaleOf", "aemSpringsOf", "bandOf", "beamLocalAxes", "buildBeamChainPlotModel", "buildBeamChains", "buildLineDiagram3D", "buildLoads3D",
   "buildSelectedBeamChainsFromState", "cellHiddenTest", "chainOf", "classifyFieldDimension", "clauseLabel", "cmapLabel",
   "colorForValue", "combinationFieldsOf", "combinationRequestOf", "combinationShownOf", "combinationTableOf", "combineCannotSave", "combineEntryOf",
   "compareMeshOf", "compareUserName", "compareUserPickOf", "compareUserRequestOf", "computeLineDiagramHover", "contourFieldsOf", "contourView",

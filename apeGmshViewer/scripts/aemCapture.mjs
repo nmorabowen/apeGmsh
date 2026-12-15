@@ -16,6 +16,7 @@ import electronBinary from "electron";
 
 const VIEWER_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FORK_DIR = resolve(VIEWER_DIR, "..", "tests", "fixtures", "aem", "fork_906e74fd7");
+const FORK_V4_DIR = resolve(VIEWER_DIR, "..", "tests", "fixtures", "aem", "fork_9b0265edc_v1m4");
 const STILL_DIR = join(VIEWER_DIR, "screenshots", "aem");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -288,11 +289,145 @@ async function runBench(tmpRoot) {
   }
 }
 
+async function captureMinor4Stills(tmpRoot) {
+  mkdirSync(STILL_DIR, { recursive: true });
+
+  // 1. 2D RC minor-4: categorical state_code swatches in #cracks + rebar ArrowLayer glyphs in #springs
+  {
+    const file = join(FORK_V4_DIR, "aem_2d_v1m4.ladruno");
+    const { child, cdp, firstFrameMs } = await launchViewer(file, 9353, tmpRoot);
+    try {
+      await cdp.eval(`(() => {
+        for (const id of ["contour", "cracks", "springs"]) {
+          const el = document.getElementById(id);
+          if (el) el.dataset.collapsed = "false";
+        }
+        const fieldSel = document.querySelector("#cracks select.cracks-field");
+        if (fieldSel) {
+          fieldSel.value = "state_code";
+          fieldSel.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        const spBtn = document.querySelector("#springs button.springs-toggle");
+        if (spBtn && !spBtn.classList.contains("on")) spBtn.click();
+        const scaleIn = document.querySelector("#deform input.deform-scale");
+        if (scaleIn) { scaleIn.value = "10"; scaleIn.dispatchEvent(new Event("change", { bubbles: true })); }
+      })()`);
+      await sleep(250);
+      const outPath = join(STILL_DIR, "aem_2d_v1m4.state_code_rebars.png");
+      await capturePng(cdp, outPath);
+      console.log(`captured ${outPath} (${firstFrameMs.toFixed(0)} ms)`);
+    } finally {
+      cdp.close();
+      killTree(child.pid);
+    }
+  }
+
+  // 2. 3D minor-4: live deactivation ACTIVE=[1,1,0] hides block 103 cleanly
+  {
+    const file = join(FORK_V4_DIR, "aem_3d_v1m4.ladruno");
+    const { child, cdp, firstFrameMs } = await launchViewer(file, 9354, tmpRoot);
+    try {
+      await cdp.eval(`(() => {
+        for (const id of ["contour", "cracks"]) {
+          const el = document.getElementById(id);
+          if (el) el.dataset.collapsed = "false";
+        }
+        const scaleIn = document.querySelector("#deform input.deform-scale");
+        if (scaleIn) { scaleIn.value = "20"; scaleIn.dispatchEvent(new Event("change", { bubbles: true })); }
+      })()`);
+      await sleep(250);
+      const outPath = join(STILL_DIR, "aem_3d_v1m4.deactivated.png");
+      await capturePng(cdp, outPath);
+      console.log(`captured ${outPath} (${firstFrameMs.toFixed(0)} ms)`);
+    } finally {
+      cdp.close();
+      killTree(child.pid);
+    }
+  }
+
+  // 3. 2D minor-4 synthesized geometry: Round 14 Y2 banner notice visible
+  {
+    const file = join(FORK_V4_DIR, "aem_2d_v1m4_synth.ladruno");
+    const { child, cdp, firstFrameMs } = await launchViewer(file, 9355, tmpRoot);
+    try {
+      await cdp.eval(`(() => {
+        const b = document.querySelector("#banner button");
+        if (b) b.click();
+      })()`);
+      await sleep(200);
+      const outPath = join(STILL_DIR, "aem_2d_v1m4_synth.notice.png");
+      await capturePng(cdp, outPath);
+      console.log(`captured ${outPath} (${firstFrameMs.toFixed(0)} ms)`);
+    } finally {
+      cdp.close();
+      killTree(child.pid);
+    }
+  }
+}
+
+async function runMinor4Bench(tmpRoot) {
+  const specs = [
+    { file: join(FORK_V4_DIR, "aem_2d_v1m4.ladruno"), blocks: 4, ifcs: 3, port: 9365 },
+    { file: join(FORK_V4_DIR, "aem_2d_v1m4_transient.ladruno"), blocks: 3, ifcs: 2, port: 9366 },
+    { file: join(FORK_V4_DIR, "aem_3d_v1m4.ladruno"), blocks: 3, ifcs: 2, port: 9367 },
+  ];
+  const date = new Date().toISOString().slice(0, 10);
+  console.log("| date | model | size (MB) | blocks | interfaces | first frame (ms) | scrub (steps/s) | scrub (ms/step) | memory MB (main+loader+renderer / GPU) |");
+  console.log("|---|---|---|---|---|---|---|---|---|");
+  for (const sp of specs) {
+    const sizeMb = (statSync(sp.file).size / 1048576).toFixed(2);
+    const { child, cdp, firstFrameMs } = await launchViewer(sp.file, sp.port, tmpRoot, ["--disable-frame-rate-limit", "--disable-gpu-vsync"]);
+    try {
+      const scrub = await cdp.eval(`(async () => {
+        const slider = document.querySelector("#phase input.results-step");
+        const readout = document.querySelector("#phase .results-readout");
+        const maxStep = Number(slider.max);
+        const go = (k) => new Promise((resolve) => {
+          slider.value = String(k);
+          slider.dispatchEvent(new Event("input", { bubbles: true }));
+          slider.dispatchEvent(new Event("change", { bubbles: true }));
+          const expect = "step " + (k + 1) + "/";
+          const check = () => {
+            const dot = document.querySelector("#phase .step-pending-dot");
+            if (readout.textContent.includes(expect) && (!dot || !dot.classList.contains("on"))) {
+              requestAnimationFrame(() => requestAnimationFrame(resolve));
+              return;
+            }
+            requestAnimationFrame(check);
+          };
+          requestAnimationFrame(check);
+        });
+        await go(0);
+        const t0 = performance.now();
+        let steps = 0;
+        let k = 1;
+        while (performance.now() - t0 < 2000 || steps < 20) {
+          await go(k % (maxStep + 1));
+          steps++;
+          k++;
+        }
+        const elapsedMs = performance.now() - t0;
+        return { steps, fps: (steps * 1000) / elapsedMs, msPerStep: elapsedMs / steps };
+      })()`);
+      const mem = treeMemoryMb(child.pid);
+      const name = sp.file.split(/[\\/]/).pop();
+      console.log(
+        `| ${date} | \`${name}\` | ${sizeMb} | ${sp.blocks.toLocaleString("en-US")} | ${sp.ifcs.toLocaleString("en-US")} | ${Math.round(firstFrameMs)} | ${scrub.fps.toFixed(1)} | ${scrub.msPerStep.toFixed(1)} | ${mem.nonGpu} / ${mem.gpu} |`,
+      );
+    } finally {
+      cdp.close();
+      killTree(child.pid);
+    }
+  }
+}
+
 const cmd = process.argv[2] ?? "all";
 const tmpRoot = mkdtempSync(join(tmpdir(), "agv-aem-"));
 try {
   if (cmd === "stills" || cmd === "all") await captureStills(tmpRoot);
+  if (cmd === "stills-v4" || cmd === "stills" || cmd === "all") await captureMinor4Stills(tmpRoot);
   if (cmd === "bench" || cmd === "all") await runBench(tmpRoot);
+  if (cmd === "bench-v4") await runMinor4Bench(tmpRoot);
 } finally {
   try {
     rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

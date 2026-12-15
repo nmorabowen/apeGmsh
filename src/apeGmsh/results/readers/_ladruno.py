@@ -57,6 +57,7 @@ from ...opensees._response_catalog import (
     parse_mpco_element_key,
 )
 from .._slabs import (
+    ElementActiveSlab,
     ElementSlab,
     FiberSlab,
     GaussSlab,
@@ -827,6 +828,45 @@ class LadrunoReader:
             self._opened.close()
         except Exception:
             pass
+
+    @property
+    def format_minor_version(self) -> int:
+        """Current ``INFO/FORMAT_MINOR_VERSION`` (re-read on :meth:`reopen`)."""
+        info = self._h5["INFO"] if "INFO" in self._h5 else None
+        return _attr_int(info.attrs, "FORMAT_MINOR_VERSION", default=0) if info is not None else 0
+
+    def reopen(self) -> None:
+        """Re-open the underlying ``.ladruno`` file and re-scan ``INFO`` and stages.
+
+        Handles in-place SWMR upgrades where a later stage adds AEM or
+        ``-active`` and rewrites ``INFO/FORMAT_MINOR_VERSION`` from ``1`` to
+        ``4`` (ADR 0142 Slice 5 / Round 14 live SWMR reopen rule).
+        """
+        self.close()
+        self._opened = open_ladruno(self._path)
+        self._h5 = self._opened.h5
+        try:
+            self._validate_identity()
+            self._stage_rule = stage_report(self._opened)
+            self._refuse_repeated_node_ids()
+            self._refuse_malformed_local_axes()
+            self._particle_groups = scan_particle_stages(
+                cast("h5py.File", _StagesView(self._h5, self._stage_rule.names)),
+                self._path,
+            )
+            self._particle_stages = {}
+            self._aem_groups = scan_aem_stages(
+                cast("h5py.File", _StagesView(self._h5, self._stage_rule.names)),
+                self._path,
+            )
+            self._aem_stages = {}
+            self._stage_cache = None
+            self._stage_to_grp = {}
+            self._mode_refs = {}
+            self._fem_cache = _SENTINEL
+        except BaseException:
+            self.close()
+            raise
 
     @property
     def open_step(self) -> int:
@@ -1622,6 +1662,68 @@ class LadrunoReader:
                     id_to_quat[int(eid)] = frame
         return id_to_quat
 
+    def has_element_active(self, stage_id: str) -> bool:
+        """Whether ``stage_id`` carries ``RESULTS/ON_ELEMENTS/ACTIVE`` (minor >= 4)."""
+        grp = self._resolve_stage_group(stage_id)
+        if stage_id in self._mode_refs:
+            return False
+        return _child(grp, "RESULTS/ON_ELEMENTS/ACTIVE") is not None
+
+    def read_element_active(
+        self,
+        stage_id: str,
+        *,
+        element_ids: "Optional[ndarray]" = None,
+        time_slice: TimeSlice = None,
+    ) -> ElementActiveSlab:
+        """Read per-step FE element ``ACTIVE`` mask from ``RESULTS/ON_ELEMENTS/ACTIVE``."""
+        self._refuse_on_mode(stage_id, "element active masks")
+        grp = self._resolve_stage_group(stage_id)
+        ag = _child(grp, "RESULTS/ON_ELEMENTS/ACTIVE")
+        if ag is None:
+            raise ValueError(
+                f"{self._path.name}: stage {stage_id!r} has no RESULTS/ON_ELEMENTS/ACTIVE "
+                "group (record with '-active' or on a mixed FE+AEM minor-4 stage)."
+            )
+        raw_ids = np.asarray(ag["ID"][...], dtype=np.int64).ravel()
+        cut = self._cut(grp)
+        n_rows = min(int(ag["STEP"].shape[0]), int(ag["TIME"].shape[0]), int(ag["DATA"].shape[0]))
+        if cut is not None:
+            n_rows = min(n_rows, cut)
+        steps = np.asarray(ag["STEP"][:n_rows], dtype=np.int64).ravel()
+        times = np.asarray(ag["TIME"][:n_rows], dtype=np.float64).ravel()
+        t_idx = resolve_time_slice(time_slice, times)
+        if element_ids is None:
+            e_pos = np.arange(raw_ids.size, dtype=np.int64)
+            out_ids = raw_ids.astype(np.int32)
+        else:
+            wanted = np.asarray(element_ids, dtype=np.int64).ravel()
+            id_to_pos = {int(eid): pos for pos, eid in enumerate(raw_ids)}
+            missing = [int(eid) for eid in wanted if int(eid) not in id_to_pos]
+            if missing:
+                raise KeyError(
+                    f"{self._path.name} {stage_id}: element id(s) {missing[:10]} "
+                    "not found in RESULTS/ON_ELEMENTS/ACTIVE/ID."
+                )
+            e_pos = np.asarray([id_to_pos[int(eid)] for eid in wanted], dtype=np.int64)
+            out_ids = raw_ids[e_pos].astype(np.int32)
+        ds = ag["DATA"]
+        if t_idx.size == 0:
+            vals = np.empty((0, e_pos.size), dtype=np.uint8)
+        elif t_idx.size == 1:
+            k = int(t_idx[0])
+            vals = np.asarray(ds[k : k + 1], dtype=np.uint8)[:, e_pos]
+        elif int(t_idx[-1] - t_idx[0]) == t_idx.size - 1 and bool(np.all(np.diff(t_idx) == 1)):
+            vals = np.asarray(ds[int(t_idx[0]) : int(t_idx[-1]) + 1], dtype=np.uint8)[:, e_pos]
+        else:
+            vals = np.stack([np.asarray(ds[int(k)], dtype=np.uint8)[e_pos] for k in t_idx], axis=0)
+        return ElementActiveSlab(
+            values=vals,
+            element_ids=out_ids,
+            step=steps[t_idx],
+            time=times[t_idx],
+        )
+
     def read_local_axes(
         self,
         stage_id: str,
@@ -1704,7 +1806,7 @@ class LadrunoReader:
         eg = _child(grp, f"RESULTS/{bucket}/energyBalance")
         if eg is None:
             name = grp.name.lstrip("/")
-            if name in self._aem_groups:
+            if name in self._aem_groups and self.format_minor_version < 4:
                 if region is not None:
                     raise ValueError(
                         f"{self._path.name}: per-region energy (region={region}) "

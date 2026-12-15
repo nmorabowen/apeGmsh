@@ -31,7 +31,7 @@ import { EntitiesLayer } from "./entities.ts";
 import { CracksLayer } from "./cracks.ts";
 import { LoadsLayer, PrincipalLayer, ReactionsLayer, SupportsLayer, VectorsLayer } from "./loads.ts";
 import { HingesLayer } from "./hinges.ts";
-import { SpringsLayer } from "./springs.ts";
+import { AemArrowsLayer, SpringsLayer } from "./springs.ts";
 import { makeNodePoints, nodePositions, setNodeSize, uniqueNodeVertices, type NodeVertices } from "./nodes.ts";
 import { AemLayer, aemLookFor, type AemFrame } from "./aem.ts";
 import { particleBounds, ParticleLayer, type ParticleFrame, type ParticleLook } from "./particles.ts";
@@ -204,6 +204,8 @@ export class Viewport {
   private particleFrame: ParticleFrame | null = null;
   /** ADR 0142 D5: the Contract 2 AEM rigid-block and interface-crack layer (renderer/aem.ts). */
   readonly aem = new AemLayer();
+  /** ADR 0142 Slice 5: minor-4 AEM rebar and active-contact ArrowLayer glyphs (renderer/springs.ts). */
+  readonly aemArrows = new AemArrowsLayer();
   /** the last AEM frame shown, so a theme change can recolour it; null with none */
   private aemFrame: AemFrame | null = null;
   /** V4d: every primitive's positions as drawn now (undeformed, or deformed at the step and scale its key names). */
@@ -265,7 +267,7 @@ export class Viewport {
     // ADR 0134 D5: after the node layer's group (`content`), as the card asks.
     this.scene.add(this.particles.root);
     // ADR 0142 D5: Contract 2 AEM rigid-block and interface-crack layer.
-    this.scene.add(this.aem.root);
+    this.scene.add(this.aem.root, this.aemArrows.root);
     // V4d: the ghost and the missing-displacement markers (shown with the mesh, never on the geometry phase).
     this.scene.add(this.ghost, this.markers, this.gaussGroup, this.picker.hoverGroup);
     // V4e2: the gizmos (renderer/gizmo.ts): skipped by the clip stamping, never a raycast target.
@@ -338,11 +340,15 @@ export class Viewport {
     this.vectors.setTheme(mode);
     this.principal.setTheme(mode);
     this.springs.setTheme(mode);
+    this.aemArrows.setTheme(mode);
     this.hinges.setTheme(mode);
     this.supports.setTheme(mode);
     this.entities.setTheme(mode);
     if (this.particleFrame) this.particles.show({ ...this.particleFrame, fit: false }, this.particleLook());
-    if (this.aemFrame) this.aem.show({ ...this.aemFrame, fit: false }, aemLookFor(mode));
+    if (this.aemFrame) {
+      this.aem.show({ ...this.aemFrame, fit: false }, aemLookFor(mode));
+      this.aemArrows.showFrame({ ...this.aemFrame, fit: false }, this.aem.bounds()?.radius ?? 1);
+    }
     const s = this.store.get();
     if (this.geometryInfo) {
       this.setGeometry(this.geometryInfo);
@@ -611,6 +617,7 @@ export class Viewport {
     this.entities.dispose();
     this.particles.dispose();
     this.aem.dispose();
+    this.aemArrows.dispose();
     this.halo.dispose();
     this.clear(this.content);
     this.clear(this.highlight);
@@ -645,6 +652,7 @@ export class Viewport {
         this.hinges.setClippingPlanes(this.clip.planes);
         this.supports.setClippingPlanes(this.clip.planes);
         this.aem.setClippingPlanes(this.clip.planes);
+    this.aemArrows.setClippingPlanes(this.clip.planes);
         this.requestRender();
       }
     }
@@ -670,7 +678,7 @@ export class Viewport {
       s.mesh
     ) {
       this.rebuild(s, s.mesh);
-    } else if (s.visibility !== prev.visibility || s.phase !== prev.phase || s.lineDiagram.on !== prev.lineDiagram.on) {
+    } else if (s.visibility !== prev.visibility || s.phase !== prev.phase || s.lineDiagram.on !== prev.lineDiagram.on || s.resultStep !== prev.resultStep) {
       this.applyVisibility(s);
     }
     this.syncNodes(s);
@@ -831,6 +839,7 @@ export class Viewport {
   showAem(frame: AemFrame | null): void {
     this.aemFrame = frame;
     this.aem.show(frame, aemLookFor(this.activeTheme));
+    this.aemArrows.showFrame(frame, this.aem.bounds()?.radius ?? 1);
     this.syncCameraFrustum();
     if (frame?.fit) this.fitAem(null);
     this.requestRender();
@@ -1346,7 +1355,7 @@ export class Viewport {
 
   /** Which original primitives the hidden set leaves visible (visible.ts). */
   private visible(s: State, info: MeshInfo): Drawn {
-    const { lineMap, triMap } = visibleMaps(info.legend, s.visibility.hidden, this.blobs.i32(info.lineGroup), this.blobs.i32(info.triGroup), elementMaskOf(s, info, this.blobs));
+    const { lineMap, triMap } = visibleMaps(info.legend, s.visibility.hidden, this.blobs.i32(info.lineGroup), this.blobs.i32(info.triGroup), elementMaskOf(s, info, this.blobs, this.stepSource()?.elementActive));
     const nTri = info.triPositions.shape[0]!;
     const mask = triMap.length === nTri ? null : edgeMask(this.blobs.f32(info.triPositions), this.blobs.f32(info.edgePositions), triMap);
     return { lineMap, triMap, edgeMask: mask };
@@ -1601,7 +1610,7 @@ export class Viewport {
     if (rebuild) {
       // Compare what would be drawn with what is drawn, element by element:
       // isolating one 22-element group after another changes no count.
-      const want = visibleMaps(info.legend, s.visibility.hidden, this.blobs.i32(info.lineGroup), this.blobs.i32(info.triGroup), elementMaskOf(s, info, this.blobs));
+      const want = visibleMaps(info.legend, s.visibility.hidden, this.blobs.i32(info.lineGroup), this.blobs.i32(info.triGroup), elementMaskOf(s, info, this.blobs, this.stepSource()?.elementActive));
       if (!sameDrawn(want, this.drawn)) {
         this.rebuild(s, info);
         return;

@@ -1558,3 +1558,30 @@ and unified Cracks overlay (`src/panels/cracks.ts`).
   in `AemFeed`; working set grows modestly from 452 MB (1k 3D) to 543 MB (10k 3D) across main,
   loader, and renderer combined.
 
+
+## AEM Contract 2 minor 4 (ADR 0142 Slice 5)
+
+Widened Contract 2 minor-4 AEM reader and viewer support (`src/reader/ladrunoAem.ts`,
+`src/state/aem.ts`, `src/renderer/aem.ts`, `src/renderer/springs.ts`, `src/panels/cracks.ts`,
+`src/panels/springs.ts`, `src/renderer/visible.ts`): `<i4` Domain node-tag block IDs,
+`ACTIVE` hiding on both AEM blocks and FE elements (`ON_ELEMENTS/ACTIVE`), unified `#cracks`
+`crack_width` and 5-state categorical `state_code` modes, `#springs` `ArrowLayer` glyphs for
+`ON_AEM_REBARS` and `ON_AEM_CONTACTS`, `ON_DOMAIN/energyBalance`, synthesized-geometry notice
+(`GEOMETRY_SOURCE="synthesized"`), and live SWMR `1 -> 4` reopen detection. Full minor-3
+backward compatibility preserved.
+
+### Method
+
+- Machine: Windows 11, Electron 44.5.1, three.js r186, h5wasm 0.10.3, Node 24.
+- Fixtures: genuine Ladruno fork minor-4 outputs under `tests/fixtures/aem/fork_9b0265edc_v1m4/`
+  (produced by fork PR #1306 commit `9b0265edc` and validated by `aem_contracts.validate_aem_results`).
+- `node scripts/aemCapture.mjs bench-v4` — launches fresh Electron windows (`--mode=view --disable-frame-rate-limit --disable-gpu-vsync`), times spawn to first painted AEM frame, scrubs continuously for 3 s, and samples process-tree working set.
+- `node scripts/aemCapture.mjs stills-v4` — captures the three visual-check stills under `apeGmshViewer/screenshots/aem/` (`aem_2d_v1m4.state_code_rebars.png`, `aem_3d_v1m4.deactivated.png`, `aem_2d_v1m4_synth.notice.png`).
+
+### Rows
+
+| date | model | size (MB) | blocks | interfaces | first frame (ms) | scrub (steps/s) | scrub (ms/step) | memory MB (main+loader+renderer / GPU) |
+|---|---|---|---|---|---|---|---|---|
+| 2026-12-15 | `aem_2d_v1m4.ladruno` | 0.15 | 4 | 3 | 1145 | 36.8 | 27.2 | 430.4 / 107.1 |
+| 2026-12-15 | `aem_2d_v1m4_transient.ladruno` | 0.20 | 3 | 2 | 1179 | 35.8 | 27.9 | 523.4 / 138.8 |
+| 2026-12-15 | `aem_3d_v1m4.ladruno` | 0.14 | 3 | 2 | 999 | 34.9 | 28.7 | 541.9 / 139.1 |

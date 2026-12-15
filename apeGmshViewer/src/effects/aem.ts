@@ -14,8 +14,26 @@ import {
   type AemStepData,
 } from "../state/aem.ts";
 import type { Store } from "../state/store.ts";
-import type { AemBlockField, AemStageInfo, ResultsInfo, State } from "../state/types.ts";
+import type { AemBlockField, AemCrackField, AemStageInfo, ResultsInfo, SpringsState, State } from "../state/types.ts";
 import type { Bridge, FrameTarget } from "./bridge.ts";
+
+function parseDomainEnergy(
+  de: { readonly components: string[]; readonly values: Float64Array } | null | undefined,
+): { ke: number; ie: number; dw: number; ulw: number; res: number; err: number } | null {
+  if (!de || de.components.length === 0) return null;
+  const pick = (name: string): number => {
+    const idx = de.components.indexOf(name);
+    return idx >= 0 ? (de.values[idx] ?? 0) : 0;
+  };
+  return {
+    ke: pick("KE"),
+    ie: pick("IE"),
+    dw: pick("DW"),
+    ulw: pick("ULW"),
+    res: pick("RES"),
+    err: pick("ERR"),
+  };
+}
 
 export class AemFeed {
   private readonly store: Store;
@@ -118,8 +136,15 @@ export class AemFeed {
       s.deform.scale,
       s.deform.ghost ? 1 : 0,
       s.cracks.on ? 1 : 0,
+      s.cracks.aemField,
       s.cracks.cmap,
       s.cracks.minDamage,
+      s.cracks.minOpening,
+      s.springs.on ? 1 : 0,
+      s.springs.scale,
+      s.springs.headSize,
+      s.springs.colorBy,
+      s.springs.thin ? 1 : 0,
       s.visibility.opacity,
       s.visibility.edges ? 1 : 0,
     ].join("|");
@@ -139,8 +164,11 @@ export class AemFeed {
         s.deform.scale,
         s.deform.ghost,
         s.cracks.on,
+        s.cracks.aemField,
         s.cracks.cmap,
         s.cracks.minDamage,
+        s.cracks.minOpening,
+        s.springs,
         s.visibility.opacity,
         s.visibility.edges,
         s.mesh === null && s.geometry === null,
@@ -160,8 +188,11 @@ export class AemFeed {
     deformScale: number,
     deformGhost: boolean,
     showCracks: boolean,
+    crackField: AemCrackField,
     crackCmap: State["cracks"]["cmap"],
     minDamage: number,
+    minOpening: number,
+    springs: SpringsState,
     opacity: number,
     showEdges: boolean,
     noScene: boolean,
@@ -178,6 +209,15 @@ export class AemFeed {
       crackedInterfaces = 0,
       separatedInterfaces = 0,
       activeContacts = 0,
+      extra?: {
+        activeBlocks?: number;
+        stateCounts?: readonly [number, number, number, number, number] | null;
+        maxCrackWidth?: number | null;
+        numRebars?: number;
+        yieldedRebars?: number;
+        rupturedRebars?: number;
+        domainEnergy?: { ke: number; ie: number; dw: number; ulw: number; res: number; err: number } | null;
+      },
     ) =>
       this.store.dispatch({
         type: "aemFrame",
@@ -194,6 +234,7 @@ export class AemFeed {
           separatedInterfaces,
           debrisBlocks,
           activeContacts,
+          ...(extra ?? {}),
         },
       });
 
@@ -216,6 +257,8 @@ export class AemFeed {
         }
         model = {
           ndm: res.model.ndm,
+          formatMinorVersion: res.model.formatMinorVersion,
+          geometrySource: res.model.geometrySource,
           blockIds: res.model.blockIds,
           centroid0: res.model.centroid0,
           localVertices: res.model.localVertices,
@@ -230,6 +273,15 @@ export class AemFeed {
                 faceSegments: res.model.interfaces.faceSegments,
                 faceQuads: res.model.interfaces.faceQuads,
                 numSprings: res.model.interfaces.numSprings,
+              }
+            : null,
+          rebars: res.model.rebars
+            ? {
+                ids: res.model.rebars.ids,
+                ifaceIndex: res.model.rebars.ifaceIndex,
+                anchor0: res.model.rebars.anchor0,
+                axis0: res.model.rebars.axis0,
+                area: res.model.rebars.area,
               }
             : null,
         };
@@ -254,16 +306,28 @@ export class AemFeed {
           time: res.time,
           displacement: res.displacement,
           velocity: res.velocity,
+          active: res.active,
           energy: res.energy,
+          domainEnergy: res.domainEnergy,
           activeContacts: res.activeContacts,
           interfaces: res.interfaces,
+          rebars: res.rebars,
+          contacts: res.contacts,
         };
         this.outputCache = { key: outKey, step };
       }
 
       if (seq !== this.aemSeq) return;
+      const nb = model.blockIds.length;
+      const activeMask = step.active ?? null;
+      let activeBlocks = nb;
+      if (activeMask) {
+        activeBlocks = 0;
+        for (let b = 0; b < nb; b++) if (activeMask[b] !== 0) activeBlocks++;
+      }
+
       const scalar = colour !== null ? computeAemBlockScalar(model, step, colour) : null;
-      const r = scalar && colour !== null ? aemScalarRange(scalar, colour) : { range: null, noValue: 0 };
+      const r = scalar && colour !== null ? aemScalarRange(scalar, colour, activeMask) : { range: null, noValue: 0 };
       const debrisMask = computeAemDebrisMask(model, step);
       let debrisCount = 0;
       for (let i = 0; i < debrisMask.length; i++) debrisCount += debrisMask[i]!;
@@ -274,11 +338,40 @@ export class AemFeed {
       const ni = model.interfaces?.ids.length ?? 0;
       const dmgArr = step.interfaces?.damage ?? null;
       const sepArr = step.interfaces?.separated ?? null;
+      const cwArr = step.interfaces?.crackWidth ?? null;
+      const scArr = step.interfaces?.stateCode ?? null;
+      const bp = model.interfaces?.blockPairs ?? null;
+      const scCounts: [number, number, number, number, number] | null = scArr ? [0, 0, 0, 0, 0] : null;
+      let maxCw: number | null = cwArr ? 0 : null;
       for (let m = 0; m < ni; m++) {
+        if (activeMask && bp) {
+          const bi = Math.trunc(bp[m * 2]!);
+          const bj = Math.trunc(bp[m * 2 + 1]!);
+          if ((bi >= 0 && bi < nb && activeMask[bi] === 0) || (bj >= 0 && bj < nb && activeMask[bj] === 0)) continue;
+        }
+        if (cwArr && maxCw !== null) {
+          const cw = cwArr[m]!;
+          if (Number.isFinite(cw) && cw > maxCw) maxCw = cw;
+        }
+        if (scArr && scCounts) {
+          const code = Math.min(4, Math.max(0, scArr[m]!));
+          scCounts[code] = scCounts[code]! + 1;
+        }
         const cls = classifyAemInterface(dmgArr ? dmgArr[m]! : 0, sepArr ? sepArr[m]! : 0);
         if (cls === "separated") separated++;
         else if (cls === "cracked") cracked++;
         else intact++;
+      }
+
+      let yieldedRebars = 0;
+      let rupturedRebars = 0;
+      const nr = model.rebars?.ids.length ?? 0;
+      if (step.rebars && nr > 0) {
+        for (let k = 0; k < nr; k++) {
+          const rsc = step.rebars.stateCode[k]!;
+          if (rsc === 1) yieldedRebars++;
+          else if (rsc === 2) rupturedRebars++;
+        }
       }
 
       const fit = noScene && this.aemFitted !== path;
@@ -295,14 +388,29 @@ export class AemFeed {
         range: r.range,
         cmap,
         showCracks,
+        crackField,
         crackCmap,
         minDamage,
+        minOpening,
+        showSprings: springs.on,
+        springsScale: springs.scale,
+        springsHeadSize: springs.headSize,
+        springsColorBy: springs.colorBy,
+        springsThin: springs.thin,
         opacity,
         showEdges,
         fit,
       };
       this.push(frame);
-      report("ready", null, model.blockIds.length, debrisCount, r.noValue, r.range, intact, cracked, separated, step.activeContacts);
+      report("ready", null, nb, debrisCount, r.noValue, r.range, intact, cracked, separated, step.activeContacts, {
+        activeBlocks,
+        stateCounts: scCounts,
+        maxCrackWidth: maxCw,
+        numRebars: nr,
+        yieldedRebars,
+        rupturedRebars,
+        domainEnergy: parseDomainEnergy(step.domainEnergy),
+      });
     } catch (err) {
       if (seq === this.aemSeq) report("failed", err instanceof Error ? err.message : String(err));
     }

@@ -60,6 +60,24 @@ export const OFFICE = {
  */
 export const CRACK_FACE: Readonly<{ plus: Hex; minus: Hex }> = { plus: "#B2182B", minus: "#2166AC" };
 
+/**
+ * Categorical minor-4 AEM interface state-code palette (0 intact, 1 cracked,
+ * 2 cut, 3 crushed, 4 separated) and rebar state palette (0 elastic, 1 yielded,
+ * 2 ruptured) (ADR 0142 Slice 5).
+ */
+export const AEM_STATE_CODE_COLORS: readonly [Hex, Hex, Hex, Hex, Hex] = [
+  "#22c55e",
+  "#f59e0b",
+  "#f97316",
+  "#d946ef",
+  "#ef4444",
+];
+export const AEM_REBAR_STATE_COLORS: readonly [Hex, Hex, Hex] = [
+  "#38bdf8",
+  "#f59e0b",
+  "#ef4444",
+];
+
 export const ROLES = ["column", "wall", "beam", "concrete", "void"] as const;
 export type Role = (typeof ROLES)[number];
 

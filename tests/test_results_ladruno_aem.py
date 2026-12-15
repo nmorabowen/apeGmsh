@@ -34,8 +34,11 @@ _FIXTURES_ROOT = Path(__file__).resolve().parent / "fixtures" / "aem"
 
 
 def _find_fork_fixture_dir() -> Path:
-    dirs = sorted(p for p in _FIXTURES_ROOT.glob("fork_*") if p.is_dir())
-    assert dirs, f"No vendored fork AEM fixture dir under {_FIXTURES_ROOT}"
+    dirs = sorted(
+        p for p in _FIXTURES_ROOT.glob("fork_*")
+        if p.is_dir() and (p / "aem_2d_v1m3.ladruno").is_file()
+    )
+    assert dirs, f"No vendored minor-3 fork AEM fixture dir under {_FIXTURES_ROOT}"
     return dirs[-1]
 
 

@@ -1136,6 +1136,7 @@ export class Effects {
       lineDiagramError: res.lineDiagramError ?? null,
       ...(springs ? { springs: res.springs ?? null, springsError: res.springsError ?? null } : {}),
       ...(hinges ? { hinges: res.hinges ?? null, hingesError: res.hingesError ?? null } : {}),
+      ...(res.elementActive !== undefined ? { elementActive: res.elementActive } : {}),
     };
     this.store.dispatch({ type: "resultStep", status: { stage, step, status: "ready", error: null } });
     // A failed springs read says why on the card; the next good one clears it.
