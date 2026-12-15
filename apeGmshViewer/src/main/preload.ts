@@ -229,6 +229,11 @@ const api = {
   particleHarness: () => invoke(ipcRenderer, "particles:harness"),
   particleHarnessStill: () => invoke(ipcRenderer, "particles:harnessStill"),
   particleHarnessDone: (result: unknown) => invoke(ipcRenderer, "particles:harnessDone", result),
+  // ADR 0142 D5: Contract 2 AEM stages (index, static geometry per stage, lazy hyperslab outputs).
+  aemIndex: (path: string) => invoke(ipcRenderer, "aem:index", path),
+  readAemModel: (req: { path: string; stage: string }) => invoke(ipcRenderer, "aem:readModel", { path: req.path, stage: req.stage }),
+  readAemOutput: (req: { path: string; stage: string; output: number; seq: number }) =>
+    invoke(ipcRenderer, "aem:readOutput", { path: req.path, stage: req.stage, output: req.output, seq: req.seq }),
   // ADR 0135: one material tester run. The job names no executable and no file; main validates all of it.
   materialTestRun: (job: Invoke["materialTest:run"]["req"][0], seq: number) => invoke(ipcRenderer, "materialTest:run", job, seq),
   materialTestCancel: () => invoke(ipcRenderer, "materialTest:cancel"),

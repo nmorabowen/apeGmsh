@@ -33,6 +33,7 @@ import { LoadsLayer, PrincipalLayer, ReactionsLayer, SupportsLayer, VectorsLayer
 import { HingesLayer } from "./hinges.ts";
 import { SpringsLayer } from "./springs.ts";
 import { makeNodePoints, nodePositions, setNodeSize, uniqueNodeVertices, type NodeVertices } from "./nodes.ts";
+import { AemLayer, aemLookFor, type AemFrame } from "./aem.ts";
 import { particleBounds, ParticleLayer, type ParticleFrame, type ParticleLook } from "./particles.ts";
 import { deformedPositions } from "../state/deform.ts";
 import { dropUnplaced, gaussBasePositions, gaussDisplacements, gaussLayoutOf, type GaussLayout, type StationPoints } from "../state/gaussPoints.ts";
@@ -201,6 +202,10 @@ export class Viewport {
   readonly particles = new ParticleLayer();
   /** the last particle frame shown, so a theme change can recolour it; null with none */
   private particleFrame: ParticleFrame | null = null;
+  /** ADR 0142 D5: the Contract 2 AEM rigid-block and interface-crack layer (renderer/aem.ts). */
+  readonly aem = new AemLayer();
+  /** the last AEM frame shown, so a theme change can recolour it; null with none */
+  private aemFrame: AemFrame | null = null;
   /** V4d: every primitive's positions as drawn now (undeformed, or deformed at the step and scale its key names). */
   private full: FullPositions | null = null;
   /** V4d: the reference ghost (the undeformed mesh, faint) and the markers of drawn nodes with no displacement. */
@@ -259,6 +264,8 @@ export class Viewport {
     this.scene.add(this.content, this.highlight, this.geometryLayer, this.lineDiagram.root, this.loads.root, this.reactions.root, this.vectors.root, this.principal.root, this.cracks.root, this.springs.root, this.hinges.root, this.supports.root, this.entities.root);
     // ADR 0134 D5: after the node layer's group (`content`), as the card asks.
     this.scene.add(this.particles.root);
+    // ADR 0142 D5: Contract 2 AEM rigid-block and interface-crack layer.
+    this.scene.add(this.aem.root);
     // V4d: the ghost and the missing-displacement markers (shown with the mesh, never on the geometry phase).
     this.scene.add(this.ghost, this.markers, this.gaussGroup, this.picker.hoverGroup);
     // V4e2: the gizmos (renderer/gizmo.ts): skipped by the clip stamping, never a raycast target.
@@ -291,7 +298,7 @@ export class Viewport {
   /** Switch between perspective and orthographic projection, preserving target scale and pose. */
   setProjection(mode: ProjectionMode): void {
     if (mode === this.activeProjection) return;
-    const m = this.store.get().mesh ?? this.geometryInfo;
+    const m = this.store.get().mesh ?? this.geometryInfo ?? this.aem?.bounds() ?? null;
     const r = m?.radius ?? 1;
     if (mode === "orthographic") {
       this.nav.orthoDistance = Math.max(depthOf(this.perspCamera, this.nav.target), 1e-3 * r);
@@ -335,6 +342,7 @@ export class Viewport {
     this.supports.setTheme(mode);
     this.entities.setTheme(mode);
     if (this.particleFrame) this.particles.show({ ...this.particleFrame, fit: false }, this.particleLook());
+    if (this.aemFrame) this.aem.show({ ...this.aemFrame, fit: false }, aemLookFor(mode));
     const s = this.store.get();
     if (this.geometryInfo) {
       this.setGeometry(this.geometryInfo);
@@ -370,6 +378,7 @@ export class Viewport {
       frame: (info, heading, focus) => this.frame(info, heading, focus),
       frameGeometry: (g, heading) => this.frameGeometry(g, heading),
       fitParticles: (heading) => this.fitParticles(heading),
+      fitAem: (heading) => this.fitAem(heading),
       frameTo: (focus) => this.frameTo(focus),
       currentPose: () => this.currentPose(),
     };
@@ -382,7 +391,7 @@ export class Viewport {
    * does not wait for the write-back.
    */
   currentPose(): CameraPose {
-    const m = this.store.get().mesh ?? this.geometryInfo;
+    const m = this.store.get().mesh ?? this.geometryInfo ?? this.aem?.bounds() ?? null;
     // The target lies on the view axis at the pivot's depth, never closer than 1e-3 of the scene radius.
     return poseOf(this.camera, this.nav.target, 1e-3 * (m?.radius ?? 1), this.activeProjection, this.nav.orthoDistance);
   }
@@ -429,7 +438,7 @@ export class Viewport {
       element: this.renderer.domElement,
       keys: window,
       bounds: () => {
-        const m = this.store.get().mesh ?? this.geometryInfo;
+        const m = this.store.get().mesh ?? this.geometryInfo ?? this.aem?.bounds() ?? null;
         return m ? { center: new THREE.Vector3(...m.center), radius: m.radius } : null;
       },
       hitAt: (x, y) => this.pointAt(x, y),
@@ -446,15 +455,21 @@ export class Viewport {
       redoSelection: () => this.store.dispatch({ type: "redoSelection" }),
       fit: () => {
         const s = this.store.get();
-        // On the geometry phase (or with no mesh), F fits the geometry; else the frame effect
-        // frames the selection, or the whole model (the frameSelection store event).
+        // On the geometry phase (or with no mesh), F fits the geometry or standalone AEM/particles;
+        // else the frame effect frames the selection, or the whole model.
         if (this.geometryInfo && (s.phase.at?.kind === "geometry" || !s.mesh)) this.frameGeometry(this.geometryInfo, nav.heading);
+        else if (!s.mesh && this.aemFrame) this.fitAem(nav.heading);
+        else if (!s.mesh && this.particleFrame) this.fitParticles(nav.heading);
         else this.store.dispatch({ type: "frameSelection" });
       },
       clearSelection: () => this.store.dispatch({ type: "clearSelection" }),
       toggleEdges: () => {
         const s = this.store.get();
-        if (s.mesh && (s.mesh.counts.faceCells > 0 || s.mesh.counts.solidCells > 0) && s.visibility.opacity > 0) {
+        const hasSurfaces = Boolean(
+          (s.mesh && (s.mesh.counts.faceCells > 0 || s.mesh.counts.solidCells > 0)) ||
+            (s.aem?.status === "ready" && s.aem.stages.length > 0),
+        );
+        if (hasSurfaces && s.visibility.opacity > 0) {
           this.store.dispatch({ type: "setEdges", on: !s.visibility.edges });
         }
       },
@@ -595,6 +610,7 @@ export class Viewport {
     this.supports.dispose();
     this.entities.dispose();
     this.particles.dispose();
+    this.aem.dispose();
     this.halo.dispose();
     this.clear(this.content);
     this.clear(this.highlight);
@@ -628,6 +644,7 @@ export class Viewport {
         this.springs.setClippingPlanes(this.clip.planes);
         this.hinges.setClippingPlanes(this.clip.planes);
         this.supports.setClippingPlanes(this.clip.planes);
+        this.aem.setClippingPlanes(this.clip.planes);
         this.requestRender();
       }
     }
@@ -635,8 +652,8 @@ export class Viewport {
     this.settleCaps(s);
     this.onGeometry(s, prev);
     if (!prev || s.mesh !== prev.mesh) {
-      // ADR 0134 D5: a mesh beside particles drawn alone (or its close) changes the rail's width (`panelWidth`).
-      if (this.particleFrame) this.syncCameraFrustum();
+      // ADR 0134 D5 / ADR 0142 D5: a mesh beside standalone particles/AEM (or its close) changes the rail's width.
+      if (this.particleFrame || this.aemFrame) this.syncCameraFrustum();
       this.setMesh(s.mesh);
       this.applyVisibility(s);
       this.setHighlight(s);
@@ -804,6 +821,29 @@ export class Viewport {
     if (!b) return false;
     const z = f.ndm === 2 ? [0, 0] : [b.center[2] - b.radius, b.center[2] + b.radius];
     this.fit(b.center, b.radius, [new Float32Array([0, 0, z[0]!, 0, 0, z[1]!])], heading);
+    return true;
+  }
+
+  /**
+   * ADR 0142 D5: draw one AEM rigid-block / interface frame (effects.ts, through `FrameTarget`),
+   * or null to clear. The first frame of a standalone AEM file fits the camera once.
+   */
+  showAem(frame: AemFrame | null): void {
+    this.aemFrame = frame;
+    this.aem.show(frame, aemLookFor(this.activeTheme));
+    this.syncCameraFrustum();
+    if (frame?.fit) this.fitAem(null);
+    this.requestRender();
+  }
+
+  /** Fit the camera to the drawn AEM rigid blocks (plan view for 2-D, isometric for 3-D). */
+  private fitAem(heading: Heading | null): boolean {
+    const f = this.aemFrame;
+    if (!f) return false;
+    const b = this.aem.bounds();
+    if (!b) return false;
+    const z = f.ndm === 2 ? [0, 0] : [b.center[2] - b.radius, b.center[2] + b.radius];
+    this.fit(b.center, b.radius * PARTICLE_FIT_MARGIN, [new Float32Array([0, 0, z[0]!, 0, 0, z[1]!])], heading);
     return true;
   }
 
@@ -1172,8 +1212,8 @@ export class Viewport {
     this.clear(this.geometryLayer);
     this.geometryLayer.visible = false;
     this.geometryInfo = g;
-    // ADR 0134 D5: a geometry beside particles drawn alone (or its close) changes the rail's width (`panelWidth`).
-    if (this.particleFrame) this.syncCameraFrustum();
+    // ADR 0134 D5 / ADR 0142 D5: a geometry beside standalone particles/AEM (or its close) changes the rail's width.
+    if (this.particleFrame || this.aemFrame) this.syncCameraFrustum();
     if (!g) return;
     const t = themeTokens(this.activeTheme);
     const curves = this.blobs.f32(g.curvePositions);
@@ -1211,7 +1251,7 @@ export class Viewport {
 
   /** Width kept clear for the right rail (inspector, sources): the model is framed left of it. */
   private panelWidth(): number {
-    const alone = this.particleFrame !== null && !this.store.get().mesh && !this.geometryInfo;
+    const alone = (this.particleFrame !== null || this.aemFrame !== null) && !this.store.get().mesh && !this.geometryInfo;
     return railKeptPx(this.host.clientWidth || 1, this.railCollapsed, alone);
   }
 

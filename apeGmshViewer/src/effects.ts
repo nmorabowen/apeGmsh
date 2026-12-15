@@ -22,6 +22,7 @@ import type { StationPoints } from "./state/gaussPoints.ts";
 import { buildHinges3D, smartHingeSize } from "./state/hinges.ts";
 import { smartNodeSize } from "./state/nodes.ts";
 import { componentOf, particleRange, type ParticleFrame } from "./renderer/particles.ts";
+import { AemFeed } from "./effects/aem.ts";
 import type { CombinationFetch, UserResultFetch, VariantDoor } from "./renderer/contour.ts";
 import { UserFileFeed, userCombinationColumn, userResultColumn } from "./effects/user.ts";
 import { materialTestJobOf } from "./state/materialTest.ts";
@@ -179,6 +180,7 @@ export class Effects {
     this.blobs = blobs;
     this.bridge = bridge;
     this.user = new UserFileFeed(store, bridge);
+    this.aem = new AemFeed(store, bridge);
     this.setWindowMs = opts.setWindowMs ?? 1000;
     // VU9a: the sets panel's saves reach main in every mode; main writes only from the human's window and refuses the rest.
     this.carryWorkspaceSaves();
@@ -236,6 +238,9 @@ export class Effects {
       // ADR 0134 D5: the particle index the set calls for, then the frame the state names.
       this.store.subscribe((s) => this.syncParticles(s)),
       this.store.subscribe((s) => this.syncParticleFrame(s)),
+      // ADR 0142 D5: the Contract 2 AEM index, static stage model, and single-output frame.
+      this.store.subscribe((s) => this.aem.syncIndex(s)),
+      this.store.subscribe((s) => this.aem.syncFrame(s)),
       // ADR 0135: the material tester run the state calls for.
       this.store.subscribe((s) => this.syncMaterialTest(s)),
       this.store.subscribe((s) => this.syncMaterialTestSave(s)),
@@ -283,8 +288,9 @@ export class Effects {
   /** Attach what `frameSelection` moves (the viewport). */
   setFrameTarget(target: FrameTarget | null): void {
     this.frameTarget = target;
-    // A particle frame pushed before the target was attached is drawn now.
+    // A particle or AEM frame pushed before the target was attached is drawn now.
     if (target !== null && this.particleShown !== null) this.pushParticles(this.particleShown);
+    this.aem.setFrameTarget(target);
   }
 
   private readingGeometry = false;
@@ -1595,6 +1601,9 @@ export class Effects {
   currentParticles(): ParticleFrame | null {
     return this.particleShown;
   }
+
+  /** ADR 0142 D5: Contract 2 AEM blocks & interfaces feed (effects/aem.ts). */
+  private readonly aem: AemFeed;
 
   /**
    * ADR 0134 D5: main's particle measure or capture run (main/modes/measure.ts). It

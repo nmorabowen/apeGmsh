@@ -15,6 +15,7 @@ import { mountInspector } from "../panels/inspector.ts";
 import { mountLegend } from "../panels/legend.ts";
 import { mountLineDiagram } from "../panels/lineDiagram.ts";
 import { mountParticleScale } from "../panels/particleScale.ts";
+import { mountAemScale } from "../panels/aemScale.ts";
 import { mountLoads } from "../panels/loads.ts";
 import { mountCracks } from "../panels/cracks.ts";
 import { mountPrincipal } from "../panels/principal.ts";
@@ -111,6 +112,8 @@ const panels = [
   mountLineDiagram(store, (fn) => viewport.onViewChange(fn)),
   // ADR 0134 D5 (owner D7 on #2992): the particles' colour scale, in #scale-stack after the line diagram's.
   mountParticleScale(store),
+  // ADR 0142 D5: the AEM rigid-block contour colour scale, in #scale-stack.
+  mountAemScale(store),
   mountLoads(store, (fn) => viewport.onViewChange(fn)),
   mountReactions(store, (fn) => viewport.onViewChange(fn)),
   mountPrincipal(store),
@@ -133,7 +136,7 @@ panels.push(
   mountViewCube({
     visible: () => {
       const s = store.get();
-      return s.mesh !== null || s.geometry !== null;
+      return s.mesh !== null || s.geometry !== null || (s.aem?.status === "ready" && s.aem.stages.length > 0);
     },
     heading: () => viewport.nav.heading,
     projection: () => viewport.projection,

@@ -4,6 +4,7 @@
 import type { Definitions, NeutralLoads, SequenceZone } from "../../model/types.ts";
 import type { ThemeMode } from "../../theme/tokens.ts";
 import type { ToolsState } from "./tools.ts";
+import type { AemState } from "./aem.ts";
 import type { CameraState } from "./camera.ts";
 import type { ClipState } from "./clip.ts";
 import type { ContourState } from "./contour.ts";
@@ -219,6 +220,8 @@ export interface State {
   offers: OffersState;
   /** ADR 0134 D5: the particles the points layer draws; null when the set has none */
   particles: ParticlesState | null;
+  /** ADR 0142 D5: the AEM blocks/interfaces layer; null when the set has none */
+  aem: AemState | null;
   /** ADR 0137 D4 (#3057): the last memory reading for a model load, or null (view mode only) */
   memory: MemoryStatus | null;
   /** ADR 0137 H1: the tool windows the model window shows the status of */

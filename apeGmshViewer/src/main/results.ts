@@ -48,7 +48,9 @@ import { unopenedSibling } from "./pairing.ts";
 import { openResults, type LayerGroupInfo, type ResultsFile, type ResultsH5, type StageInfo } from "../reader/results.ts";
 import { gaussCellValues } from "../state/contour.ts";
 import { applyPlan, planRange, type ExtrapPlan } from "../state/extrapolation.ts";
-import type { ModeFacts, ParticleStageInfo, UnitSystemId } from "../state/types.ts";
+import type { AemStageInfo, ModeFacts, ParticleStageInfo, UnitSystemId } from "../state/types.ts";
+import { aemFieldsForDim } from "../state/aem.ts";
+import type { AemStageMeta, LadrunoAemModel, LadrunoAemOutput } from "../reader/ladrunoAem.ts";
 import type { ParticleStage } from "../reader/ladrunoParticles.ts";
 import { openParticleSet, type ParticleSet } from "../reader/particleSet.ts";
 import type { ProgramDecls } from "../model/types.ts";
@@ -394,6 +396,56 @@ function particlesOf(rf: AnyResultsFile, path: string): NonNullable<LadrunoFile[
   }
   if (rf.particles === null) throw new Error(`${baseName(path)} holds no particle results this app reads: its INFO@FORMAT_MINOR_VERSION is below 2 (C2-MINOR)`);
   return rf.particles;
+}
+
+// -- ADR 0142 D3/D5: Contract 2 AEM blocks/interfaces -------------------------
+
+export type AemIndexAnswer =
+  | { ok: true; path: string; stages: AemStageInfo[]; unread: { stage: string; reason: string }[] }
+  | { ok: false; error: string; changed?: true };
+
+export interface AemModelRequest {
+  path: string;
+  stage: string;
+}
+
+export type AemModelAnswer =
+  | { ok: true; stage: string; model: LadrunoAemModel }
+  | { ok: false; error: string; changed?: true };
+
+export interface AemOutputRequest {
+  path: string;
+  stage: string;
+  output: number;
+  seq: number;
+}
+
+export type AemOutputAnswer =
+  | ({ ok: true; seq: number; stage: string } & LadrunoAemOutput)
+  | { ok: false; seq: number; error: string; changed?: true };
+
+function aemStageInfo(s: AemStageMeta): AemStageInfo {
+  return {
+    id: s.stageId,
+    name: s.group,
+    ndm: s.ndm,
+    numBlocks: s.numBlocks,
+    numInterfaces: s.numInterfaces,
+    hasInterfaces: s.hasInterfaces,
+    nOutputs: s.nOutputs,
+    steps: [...s.steps],
+    time: [...s.time],
+    fields: aemFieldsForDim(s.ndm),
+    torn: s.torn,
+  };
+}
+
+function aemOf(rf: AnyResultsFile, path: string): NonNullable<LadrunoFile["aem"]> {
+  if (!(rf instanceof LadrunoFile)) {
+    throw new Error(`${baseName(path)} holds no AEM results this app reads: AEM results are read from one .ladruno file (ADR 0142 D3)${rf instanceof LadrunoPartSet ? "; a partitioned run is serial-only for AEM (C2-AEM-PART)" : ""}`);
+  }
+  if (rf.aem === null) throw new Error(`${baseName(path)} holds no AEM results this app reads: INFO@FORMAT_MINOR_VERSION is below 3 or no AEM groups are present (C2-AEM-MINOR)`);
+  return rf.aem;
 }
 
 /** Read `<stem>.particles.h5` whole (it is the seeded set, read whole by reader/particleSet.ts) as the points layer draws it. */
@@ -1009,6 +1061,51 @@ export class ResultsHost {
         nComp = o.nComp;
       }
       return { ok: true, seq: req.seq, stage: req.stage, output: req.output, step: pos.step, time: pos.time, ids: pos.ids, positions: pos.values, values, nComp };
+    } catch (err) {
+      return { ok: false, seq: req.seq, error: message(err) };
+    }
+  }
+
+  /** ADR 0142 D5: index of Contract 2 AEM stages in the open `.ladruno` (metadata only). */
+  aemIndex(path: string): AemIndexAnswer {
+    try {
+      const rf = this.handle(path);
+      if (!rf) return { ok: false, changed: true, error: `${path} changed on disk since it was indexed; it is read again before AEM results are shown` };
+      this.armIdle();
+      const a = aemOf(rf, path);
+      return {
+        ok: true,
+        path,
+        stages: a.stages.map(aemStageInfo),
+        unread: a.refused.map((r) => ({ stage: r.group, reason: `refused: ${r.reason}` })),
+      };
+    } catch (err) {
+      return { ok: false, error: message(err) };
+    }
+  }
+
+  /** ADR 0142 D5: static AEM block/interface geometry for one stage (cached in renderer effects). */
+  readAemModel(req: AemModelRequest): AemModelAnswer {
+    try {
+      const rf = this.handle(req.path);
+      if (!rf) return { ok: false, changed: true, error: `${req.path} changed on disk since it was indexed` };
+      this.armIdle();
+      const a = aemOf(rf, req.path);
+      return { ok: true, stage: req.stage, model: a.readModel(req.stage) };
+    } catch (err) {
+      return { ok: false, error: message(err) };
+    }
+  }
+
+  /** ADR 0142 D5: one output frame of an AEM stage, read lazily by hyperslab. */
+  readAemOutput(req: AemOutputRequest): AemOutputAnswer {
+    try {
+      const rf = this.handle(req.path);
+      if (!rf) return { ok: false, seq: req.seq, changed: true, error: `${req.path} changed on disk since it was indexed` };
+      this.armIdle();
+      const a = aemOf(rf, req.path);
+      const out = a.readOutput(req.stage, req.output);
+      return { ok: true, seq: req.seq, stage: req.stage, ...out };
     } catch (err) {
       return { ok: false, seq: req.seq, error: message(err) };
     }

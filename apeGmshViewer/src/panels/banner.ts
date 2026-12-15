@@ -78,8 +78,9 @@ export function mountBanner(store: Store, planeLine?: PlaneLineOf): () => void {
       // VF2: the derived contour's plane line follows the model's plane map and what the contour view is.
       s.decls === prev.decls &&
       s.variants === prev.variants &&
-      // ADR 0134 D5: the particle lines (selectors `noticesOf`) follow the particle slice.
+      // ADR 0134 D5 / ADR 0142 D5: the particle and AEM lines (selectors `noticesOf`) follow their slices.
       s.particles === prev.particles &&
+      s.aem === prev.aem &&
       // ADR 0137 D4 (#3057): the memory line follows each reading, which arrives during a load as well as with it.
       s.memory === prev.memory &&
       // ADR 0137 H1: a tool window that stopped, was refused, or is paused.

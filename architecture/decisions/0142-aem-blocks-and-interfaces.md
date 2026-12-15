@@ -171,7 +171,7 @@ Members are bridge declarations emitting `command()` rows stored in `model.h5` (
 | **3 — Viewer: contour & crack map** | Move viewer state to `s.aem` slice (no `standaloneAem` bypass); colour blocks via contour ramp/legend/scale chrome; honour `s.deform.scale` (including $\exp([\text{scale}\cdot\boldsymbol{\theta}]_\times)$); fold AEM interfaces into unified Cracks card (`panels/cracks.ts`); add `MEASUREMENTS.md` row and visual-check stills. | None (uses minor 3) |
 | **4 — Viewer: picking & tools** | Amend ADR 0138 D1 for `aemBlock` and `aemInterface` targets (24-bit ID-image pass); wire `tools/history.ts`, energy balance tool, and `is_debris` (detached debris) highlighting/counts. | None (uses minor 3) |
 | **5 — Contract 2 minor 4** | Fork PR first (per-interface crack width, force, state code; rebar state; contact forces; `ACTIVE` mask; complete `removedEnergy_` + `ON_DOMAIN/energyBalance`; `SOURCE_SET_ID`); then `apeGmsh` reader bump + Springs-card `ArrowLayer` glyphs + categorical crack-state swatches. | Fork PR → `ladruno` |
-| **6 — Bridge & catalog** | Ship Mode-A `_response_catalog.py` rows (independent small PR); add `apeSees` `aem` primitives (D7/D8) retiring the prototype `emit_mode_f_script` helper (including its `model_h5_path` alias), `apeGmsh.units`, provenance overwrite rule, `.aem.h5` pairing in `pairing.ts`, and `FORK_PIN` bump. | Fork release pin |
+| **6 — Bridge & catalog** | Ship Mode-A `_response_catalog.py` rows (independent small PR); add `apeSees` `aem` primitives (D7/D8) retiring the prototype `emit_mode_f_script` helper (including its `model_h5_path` alias), `apeGmsh.units`, provenance overwrite rule, `.aem.h5` pairing in `pairing.ts`, paired FE + AEM phase-axis synchronization (see 2026-12-14 amendment), and `FORK_PIN` bump. | Fork release pin |
 
 Slices 2–4 need nothing from the fork and can execute immediately after Slice 1 ratification.
 
@@ -222,3 +222,7 @@ Slices 2–4 need nothing from the fork and can execute immediately after Slice 
   - `apeGmshViewer/src/panels/cracks.ts`, `panels/particleScale.ts`;
   - `apeGmshViewer/src/renderer/particles.ts`, `renderer/springs.ts`;
   - `apeGmshViewer/src/tools/history.ts`.
+
+## Amendment — 2026-12-14 (Slice 3)
+
+D5's top-level state slice (`s.aem`) integrates **standalone** AEM stages into `state/playback.ts` and `#phase` in Slice 3. Paired FE + AEM phase-axis synchronization (stepping a `.ladruno` stage that carries both FE nodal/element results and AEM blocks/interfaces on a single unified phase axis) moves to **Slice 6**, when paired `.aem.h5` / hybrid FE + AEM fixtures exist to verify it end to end. All other D5 requirements (plain-data `s.aem` slice, persistent GPU buffers, contour ramp and `#aem-scale`, scale-before-exponential deformation, and unified `#cracks` card) remain unchanged in Slice 3.

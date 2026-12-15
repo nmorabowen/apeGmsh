@@ -8,6 +8,11 @@
 
 import type { ModelFile } from "../../model/types.ts";
 import type {
+  AemIndexAnswer,
+  AemModelAnswer,
+  AemModelRequest,
+  AemOutputAnswer,
+  AemOutputRequest,
   HingeHistoryAnswer,
   HingeHistoryRequest,
   NodeHistoryAnswer,
@@ -150,6 +155,9 @@ export interface ResultsCalls {
   cancelScan: { args: [scanId: number]; answer: void };
   particleIndex: { args: [path: string]; answer: ParticleIndexAnswer };
   readParticleOutput: { args: [req: ParticleOutputRequest]; answer: ParticleOutputAnswer };
+  aemIndex: { args: [path: string]; answer: AemIndexAnswer };
+  readAemModel: { args: [req: AemModelRequest]; answer: AemModelAnswer };
+  readAemOutput: { args: [req: AemOutputRequest]; answer: AemOutputAnswer };
   close: { args: []; answer: void };
 }
 
