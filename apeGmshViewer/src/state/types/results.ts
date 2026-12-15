@@ -50,6 +50,8 @@ export interface ResultsStage {
   hingeStageRange?: boolean;
   /** the hinged elements as the file records them: what places the hinges when the model declares none */
   hingeElements?: HingeElementFacts;
+  /** every element id the stage's `MODEL/ELEMENTS` lists (`.ladruno`): the elements the run had; absent when it lists none */
+  modelElements?: readonly number[];
   /** a `.ladruno` mode stage's eigen scalars, as the file records them (its LAMBDA); absent elsewhere */
   mode?: ModeFacts;
 }

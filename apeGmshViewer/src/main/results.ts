@@ -108,6 +108,8 @@ export interface ResultsStageMeta {
   hingeStageRange?: boolean;
   /** the hinged elements as the file records them (reader/ladruno.ts `hingeElements`); absent with no hinges */
   hingeElements?: LadrunoHingeElements;
+  /** every element id the stage's MODEL/ELEMENTS lists (.ladruno, one file); absent when it lists none */
+  modelElements?: number[];
   /** a `.ladruno` mode stage's eigen scalars (reader/ladruno.ts `LadrunoMode`); absent on every other stage */
   mode?: ModeFacts;
 }
@@ -643,6 +645,7 @@ export function metaOf(rf: AnyResultsFile, warningsOut?: string[]): ResultsMeta 
         hinges: hingeCountOf(rf, s.id, warningsOut),
         hingeStageRange: rf instanceof LadrunoFile && rf.hingeRangeScanned(s.id),
         ...(rf instanceof LadrunoFile && hingeCountOf(rf, s.id) > 0 ? { hingeElements: rf.hingeElements(s.id) } : {}),
+        ...(rf instanceof LadrunoFile && s.kind !== "mode" ? ((ids) => (ids.length ? { modelElements: ids } : {}))(rf.modelElementIds(s.id)) : {}),
         ...(modes.has(s.id) ? { mode: modes.get(s.id)! } : {}),
       })),
     };

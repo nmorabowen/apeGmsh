@@ -821,6 +821,22 @@ export class LadrunoFile {
     throw new LadrunoError("argument", `element ${element} records no ${HINGE_TOKEN} (nor ${HINGE_PAIR_TOKENS.rotation} with ${HINGE_PAIR_TOKENS.moment}) in stage ${stageId}`);
   }
 
+  /** Every element id the stage's `MODEL/ELEMENTS` lists (each group's `CONNECTIVITY` column 0), in file order; [] when it lists none. */
+  modelElementIds(stageId: string): number[] {
+    const modelElements = this.optionalSubgroup(this.group(this.f, this.stage(stageId).name), ["MODEL", "ELEMENTS"]);
+    const out: number[] = [];
+    if (!modelElements) return out;
+    for (const key of modelElements.keys()) {
+      const grp = this.optionalGroup(modelElements, key);
+      const conn = grp ? this.optionalDataset(grp, "CONNECTIVITY") : null;
+      const shape = conn?.shape ?? [];
+      if (!conn || shape.length !== 2 || shape[1]! < 1 || conn.metadata.type !== H5T_INTEGER) continue;
+      const raw = intsAsNumbers(conn);
+      for (let r = 0; r < shape[0]!; r++) out.push(raw[r * shape[1]!]!);
+    }
+    return out;
+  }
+
   /** The stage's hinged elements, their end nodes and the hinges that rotate; see `LadrunoHingeElements`. */
   hingeElements(stageId: string): LadrunoHingeElements {
     const s = this.stage(stageId);

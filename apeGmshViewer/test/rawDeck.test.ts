@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { CracksLayer } from "../src/renderer/cracks.ts";
-import { resultsPairing } from "../src/state/activation.ts";
+import { inactiveElements, resultsPairing } from "../src/state/activation.ts";
 import { buildHinges3D, FILE_HINGE_INSET, fileHingeDecl, fileHingeSitesOf, hingeSitesIn, hingeSitesOf } from "../src/state/hinges.ts";
 import { contourView, hingeHistoryWanted, hingeJoinOf, hingeViewOf } from "../src/state/selectors.ts";
 import { opened, until } from "./contour/harness.ts";
@@ -116,4 +116,20 @@ test("fileHingeSitesOf: an element with no nodes or no rotating end is left out;
       [fileHingeDecl(99), "i", FILE_HINGE_INSET, false, true, [3, 4]],
     ],
   );
+});
+
+test("on a results step the mesh cells the run did not have are not drawn; on the mesh phase every cell is", async () => {
+  await atLast();
+  const s = h.store.get();
+  const listed = new Set(s.results!.stages[0]!.modelElements);
+  assert.deepEqual([...listed].sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, COUPLING], "the run's own MODEL/ELEMENTS");
+  const m = inactiveElements(s)!;
+  assert.ok(m, "a mask on the results step");
+  s.mesh!.elements.forEach((p, i) => {
+    const id = s.decls[p]!.element!.femId!;
+    assert.equal(m.mask[i], listed.has(id) ? 0 : 1, `${p}: masked iff the run does not list it`);
+  });
+  assert.ok(m.hidden > 0 && m.hidden === m.inactive);
+  h.store.dispatch({ type: "setPhase", at: { kind: "mesh" } });
+  assert.equal(inactiveElements(h.store.get()), null, "off the results phases every cell is drawn");
 });
