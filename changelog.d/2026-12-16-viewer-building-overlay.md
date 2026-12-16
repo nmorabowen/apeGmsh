@@ -12,8 +12,13 @@ without a registration looks exactly as before.
   the crossing lines of the other families as verticals on the slab's near
   face, with top bubbles, and tags every level at its right end.
 - **Cuts.** Over the full model the section planes cut the lines like the
-  model. A view's own datums (its grid lines and level lines) are never cut,
-  so the drawing keeps them.
+  model. A view's own datums (its grid lines and level lines, and a story's
+  level traces) are cut by the section planes only, never by the view's own
+  cut, so the drawing keeps them. A label whose point is cut away is not
+  drawn.
+- **Framing.** A plan fits the grid lines' runs as well as the slab, up to
+  15 % of the slab's plan diagonal past it, and keeps 40 px of room around
+  that for the bubbles. A line that runs further slides its bubbles in.
 - **Placement.** Labels stay out of the cards. A bubble or a tag that would
   fall under one slides inward along its line by up to 120 px, and is
   dropped if it still does not fit; its line then ends at the label. Labels
