@@ -20,7 +20,7 @@ from ._paths import visors_path
 
 ANIMATE_KINDS = ("history", "yield", "formation")
 ANIMATE_SHIPPED = ("history", "yield")
-# Parity with apeGmsh.viewers.render stills: largest |u| → this fraction
+# Parity with the apeGmshViewer stills (results._app_stills): largest |u| → this fraction
 # of the model diagonal. MCP never forwards setup=; kind=yield uses
 # setup internally for a von Mises contour (INV-11).
 _DEFORM_FRACTION = 0.12

@@ -72,6 +72,8 @@ from .._kernel.payloads import (
 )
 
 if TYPE_CHECKING:
+    import subprocess
+
     import pandas as pd
     from pathlib import Path
     from apeGmsh._internal.provenance import ProvenanceTable
@@ -2661,33 +2663,35 @@ class FEMData:
     ) -> "Path | None":
         """Write one undeformed mesh still (ADR 0094 S1).
 
-        VTK offscreen — no Qt window, no event loop. Returns the
-        written :class:`~pathlib.Path`, or ``None`` (and prints the
-        ``[skip viewer]`` notice) under ``APEGMSH_SKIP_VIEWER=1`` or
-        with no GL.
+        Drawn by apeGmshViewer: the snapshot is written to a temporary
+        ``model.h5`` and shot as one ``apegmsh-view/1`` mesh shot (parity
+        plan G7). Returns the written :class:`~pathlib.Path`, or ``None``
+        (and prints the ``[skip viewer]`` notice) under
+        ``APEGMSH_SKIP_VIEWER=1``. Raises ``FileNotFoundError`` without
+        the app (Windows-only today) and ``AgentViewError`` when the app
+        refuses the shot.
 
         ``camera=`` defaults to ``xy`` for a planar model, ``iso``
         otherwise (ADR 0094 Amendment 3); pass it explicitly to
         override.
         """
-        from apeGmsh.viewers.render import render_fem
+        from apeGmsh.results._app_stills import render_fem
         return render_fem(
             self, path, camera=camera, window_size=window_size,
         )
 
-    def viewer(self, *, blocking: bool = False) -> None:
-        """Open a non-interactive mesh viewer from this snapshot.
+    def viewer(self) -> "subprocess.Popen[bytes] | None":
+        """Open this snapshot in apeGmshViewer and return at once.
 
-        Currently disabled — the legacy ``Results.from_fem(...).viewer()``
-        path was removed when the Results module was rebuilt. For a
-        headless mesh still use :meth:`render`. For an interactive
-        mesh window, use ``g.mesh.viewer()``.
+        Writes :meth:`to_h5` to a model file in a fresh temporary folder
+        (its path is printed) and starts the app on it
+        (:func:`apeGmsh.agent_view.open_in_app`). Returns the app's
+        process, or ``None`` under ``APEGMSH_SKIP_VIEWER=1``. Raises
+        ``FileNotFoundError`` when the app is not installed; it is
+        Windows-only today.
         """
-        raise NotImplementedError(
-            "fem.viewer() relied on the legacy Results class which has "
-            "been rebuilt. For a headless mesh still use fem.render(); "
-            "for an interactive mesh window use g.mesh.viewer()."
-        )
+        from apeGmsh.results._app_stills import open_fem
+        return open_fem(self)
 
     def __repr__(self) -> str:
         return self.inspect.summary()

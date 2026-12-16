@@ -270,7 +270,7 @@ The entity family's box is closed `[lo, hi]` and rejects `inclusive=`
 
 ## `g.mesh` — meshing
 
-`g.mesh.viewer(**kw)` (Qt, retiring) and `g.mesh.render(...)`
+`g.mesh.viewer()` (apeGmshViewer on a temporary `model.h5`) and `g.mesh.render(...)`
 are the flat entry points (there is no `g.mesh.results_viewer`; the
 viewer for results is apeGmshViewer, `viewer.md`). Everything
 else lives in sub-composites: `generation`, `sizing`, `field`,
@@ -1051,9 +1051,9 @@ env.labels / env.physical_groups / env.phase / env.unnamed
 fem = g.mesh.queries.get_fem_data(dim=3)
 fem.info / fem.nodes / fem.elements / fem.inspect / fem.mesh_selection
 fem.assess() / fem.render("mesh.png")     # verdict + mesh still (apeGmshViewer on Windows); see assess.md
-results.assess(figures=True)              # + render_pack; apegmsh-view/1 on Windows, VTK on Linux
-results.render("uz.png", view="contour")  # mesh|contour|deformed (+reactions on Linux); assess.md
-results.path                              # read-only Path of the source file (a .ladruno: what Windows stills draw), or None
+results.assess(figures=True)              # + render_pack; apegmsh-view/1 (apeGmshViewer)
+results.render("uz.png", view="contour")  # mesh|contour|deformed; assess.md
+results.path                              # read-only Path of the source file (a .ladruno: what the stills draw), or None
 
 FEMData.from_gmsh(dim=3, session=g, ndf=6, remove_orphans=False)
 FEMData.from_msh("bridge.msh", dim=2)

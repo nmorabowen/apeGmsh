@@ -346,8 +346,7 @@ where`. **Gotchas that raise at `define()`:**
 **Persistence + reach:** `results.save_definitions()` writes a
 `<results>.defs.json` sidecar; `from_native` / `from_mpco` /
 `from_ladruno` **auto-load** it at open (best-effort — a stale operand
-warns and is skipped). The same sidecar carries definitions to the
-`viewer(blocking=False)` subprocess. Definitions also **follow
+warns and is skipped). Definitions also **follow
 `.stage()` / `.modes` derivation**.
 
 ```python
@@ -597,13 +596,13 @@ still is a `--render` shot with `"contour": {"field": "footfall",
 
 ## 5. Plots and the desktop viewer
 
-The only viewer is **apeGmshViewer** (`viewer.md`, including what the script must declare for it). The Qt window below and everything after it down to §6 is retiring.
+The only viewer is **apeGmshViewer** (`viewer.md`, including what the script must declare for it). Everything Qt or PyVista below, down to §6, is retiring.
 
 **Stills for an agent.** Write them under `.apegmsh/visors/` and read
-the PNGs. On Windows take them with `render_stills`
-(`apeGmsh.agent_view`; apeGmshViewer's batch stills, ADR 0128;
-`assess.md`). The VTK stills (`results.render` / `fem.render`,
-ADR 0094) are for Linux, where the app has no batch stills yet.
+the PNGs. Take them with `results.render` / `render_pack` /
+`fem.render`, or a spec of your own with `render_stills`
+(`apeGmsh.agent_view`); all are apeGmshViewer's batch stills (ADR 0128;
+`assess.md`). The VTK stills are deleted, and the app is Windows-only today.
 Labeled `results.plot.*` works anywhere.
 
 ### Static matplotlib (`[plot]` extra)
@@ -643,61 +642,30 @@ whose normal is perpendicular to the view plane has no trace and is
 skipped. Raises `RuntimeError` if the crack vectors were not recorded.
 # verified: tests/results/test_plot_cracks.py
 
-### Qt window — `results.viewer()` (retiring)
+### `results.viewer()` — apeGmshViewer on the `.ladruno`
 
-> **RETIRING (maintainer ruling 2026-12-16).** All Qt and PyVista viewers are being deleted; apeGmshViewer is the only viewer (`viewer.md`). Do not recommend this surface or write new code against it. The facts below describe what still exists on `main` until the deletion lands.
-
-After a solve, an agent's check is `results.assess()` (§3b / `assess.md`), not a window.
-
-`viewer()` is sugar for `results.session().show()`: the window projects
-a **`ResultsSession`** — docked mesh and plot panes, result slots per
-pane.
+After a solve, an agent's check is `results.assess()` (§3b / `assess.md`),
+not a window. The viewer is for a human who asked to look.
 
 ```python
-def viewer(self, *, blocking=None, title=None,
-           restore_session="prompt", save_session=True)
+def viewer(self) -> subprocess.Popen | None: ...
 ```
 
-- The **default is `blocking=None` (auto)**: `True` (in-process Qt) in
-  scripts / the plain CLI; `False` (subprocess) inside a Jupyter /
-  IPython ZMQ kernel. A hand-built, in-memory Results (no backing file)
-  in a notebook raises `RuntimeError` naming the `from_*` constructors;
-  open it from a file first (no web fallback, no temp `.h5`). The
-  notebook spawn prints one `[viewer]` line.
-- An **explicit** `blocking=True` still runs the VTK+Qt event loop
-  in-process and **native-crashes a Jupyter / VS Code kernel**.
-- **Returns differ by path, on purpose**: blocking returns the
-  `ResultsSession` (still live after the window closes — query it,
-  `render()` off it, `snapshot()` it); `blocking=False` returns the
-  `subprocess.Popen`, as does auto mode in a notebook.
-- `viewer(blocking=False)` always spawns a subprocess; needs a Results
-  opened from disk, raises `RuntimeError` for in-memory.
-- `viewer()` already shows the window — never chain
-  `results.viewer().show()`; that would open a second one on the
-  returned session.
-- `save_session=True` (default) writes `<results>.viewer-session.json`
-  on close; `restore_session` is `True` / `False` / `"prompt"`
-  (default). A session file that cannot be read never blocks the
-  window: it is announced, the default picture boots, and auto-save is
-  disarmed for that window so the file survives. A v13 file from the
-  retired window is renamed to `…​.viewer-session.json.legacy`, never
-  overwritten.
-- `cuts=` is **retired** (ADR 0098 §1). A cut plane is clip state on a
-  view: build defs with `apeGmsh.cuts`, then
-  `results.session()` → `view.add_clip(normal, offset=…)`.
-- `APEGMSH_SKIP_VIEWER=1` makes the viewer call return `None` — lets a
-  cell survive `jupyter nbconvert --execute` / CI. Checked before
-  anything touches disk, so a skipped call never renames a session file.
-- Higher-order solids (tet10/20/27, tri6, quad8/9, prism15, Bézier fork
-  elements) render as their linear corner cell (mid-side nodes dropped).
-- **Not in the session window:** there is no **File** menu — no *Open
-  results…*, *Save screenshot…*, *Export animation…* or *Preferences…*
-  entry (screenshot survives as a toolbar action on the active pane;
-  `apeGmsh.viewers.settings()` is the preferences door). Also absent:
-  the draggable / right-click colour-scale chrome, the probe overlay,
-  the threshold UI, and the outline's eye-cascade. Scales are per-pane
-  and caused by slots — `INV-LEGEND-1..5` — but the legend interactor
-  is not installed; `view.set_legend_hidden(field)` is the gesture.
+- `results.viewer()` starts **apeGmshViewer** on the `.ladruno`
+  `results.path` names and returns at once; the app pairs it with the
+  `<stem>.h5` beside it (write that with `ops.h5(path)`). It never
+  blocks, so it is safe in a notebook.
+- **Our viewer is ladruno only**: an `.mpco`, a native `.h5`, recorders
+  or an in-memory Results raise `ValueError`; a missing `<stem>.h5`
+  raises `FileNotFoundError`.
+- The app is **Windows-only today**: elsewhere, or when it is not
+  installed, `FileNotFoundError` says how to install it.
+  `APEGMSH_SKIP_VIEWER=1` returns `None` and starts nothing.
+- The same app opens a model file: `fem.viewer()` and `g.mesh.viewer()`
+  write the snapshot to a temporary `model.h5` and open it, and
+  `python -m apeGmsh.viewers <model.h5 | run.ladruno>` opens a file.
+- The Qt session window (`results.session().show()`) is retiring; do not
+  point anyone at it.
 
 ### apeGmshViewer from the command line (ADR 0128)
 
@@ -955,7 +923,7 @@ print(report.text)                       # lineage is RES.LINEAGE in findings
 results.plot.contour("displacement_z", step=-1)    # [plot] extra
 results.show_web()                                  # RETIRING (trame/PyVista)
 results.serve_web(port=8080)                        # RETIRING
-results.viewer()                                    # RETIRING Qt window
+results.viewer()                                    # apeGmshViewer on the .ladruno (Windows-only)
 results.export_animation("run.mp4", fps=30)         # RETIRING (§5)
 ```
 

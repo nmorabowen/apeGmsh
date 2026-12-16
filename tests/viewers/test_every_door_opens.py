@@ -79,15 +79,17 @@ def _door_serve_web_no_start(res: str, mdl: str):
     return serve_web(r)
 
 
-def _door_subprocess_native(res: str, mdl: str):
-    # #440 end-to-end: real argv forwarding through `python -m apeGmsh.viewers`.
+def _door_subprocess_model(res: str, mdl: str):
+    # #440 end-to-end through `python -m apeGmsh.viewers`. Since V5 the door
+    # opens a model.h5 or a .ladruno in apeGmshViewer (a native results file
+    # is refused), so it is driven with the sibling model file.
     env = {
         **os.environ,
         "APEGMSH_SKIP_VIEWER": "1",
         "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src"),
     }
     proc = subprocess.run(
-        [sys.executable, "-m", "apeGmsh.viewers", res, "--model-h5", mdl],
+        [sys.executable, "-m", "apeGmsh.viewers", mdl],
         env=env, capture_output=True, text=True, timeout=180,
     )
     assert proc.returncode == 0, proc.stderr[-2000:]
@@ -102,7 +104,7 @@ DOORS = [
     ("results.from_native", _door_results_from_native),
     ("show_web(show=False)", _door_show_web_no_display),
     ("serve_web(skip-start)", _door_serve_web_no_start),
-    ("subprocess --model-h5", _door_subprocess_native),
+    ("subprocess model.h5", _door_subprocess_model),
 ]
 
 
