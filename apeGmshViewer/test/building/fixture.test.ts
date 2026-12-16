@@ -2,12 +2,14 @@
 // scripts/make_viewer_results_fixtures.py --building): the store reads the
 // registration's reference planes, a story cuts the model by its band, Back
 // (`viewMemoOf` / `restoreView`) and the harness reset carry the view and its
-// cut, and a re-read of the same file keeps the view.
+// cut, a building cut alone draws no cap (Amendment 2), and a re-read of
+// the same file keeps the view.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { restoreView, viewMemoOf } from "../../src/spec/snapshot.ts";
+import { capKeys } from "../../src/renderer/caps.ts";
 import { halfSpacesOf, isClipped } from "../../src/state/clip.ts";
 import type { HarnessContext } from "../../src/renderer/harness/context.ts";
 import { resetView } from "../../src/renderer/harness/reset.ts";
@@ -77,6 +79,23 @@ test("Back carries the building view and its cut; the harness reset clears it; a
     assert.equal(h.store.get().clip.view, null);
     assert.deepEqual(h.store.get().clip.cuts, []);
     assert.equal(h.store.get().clip.showGrid, false);
+  } finally {
+    h.effects.dispose();
+  }
+});
+
+test("Amendment 2: a building cut alone draws no cap (it only trims); a section plane beside it is capped", async () => {
+  const h = await openGrid();
+  try {
+    const d = h.store.dispatch.bind(h.store);
+    assert.equal(h.store.get().clip.cutFace, true, "cut faces on, as the app starts");
+    d({ type: "chooseBuildingView", part: { kind: "story", index: 3 } });
+    assert.equal(halfSpacesOf(h.store.get().clip).length, 2, "the story's band cuts");
+    assert.equal(capKeys(h.store.get()), null, "no cap for the building cut");
+    d({ type: "addClipPlane", normal: [1, 0, 0] });
+    const keys = capKeys(h.store.get());
+    assert.ok(keys, "the section plane is capped");
+    assert.equal((JSON.parse(keys.cuts) as unknown[]).length, 3, "the cap key holds the plane and the band's two half-spaces, which trim the plane's cap");
   } finally {
     h.effects.dispose();
   }
