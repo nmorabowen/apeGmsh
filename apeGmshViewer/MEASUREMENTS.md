@@ -46,6 +46,30 @@ Add a row with `npm run measure -- <model.h5>` (it prints the row and a
   is still click → chain painted. Of each fill, pick plus state plus DOM take
   2 to 11 ms; the rest is waiting for the next painted frame.
 
+### Plane-count sweep (ADR 0143 S0)
+
+`npm run measure -- <model.h5> --uncapped --planes-sweep` adds, after the usual
+measure sequence, an orbit of the loaded model at 0, 6, 12, 24, 32, 48, 64 and
+96 clipping planes, and prints one row per count. It is the probe behind the
+claim that `MAX_ACTIVE_PLANES` (state/clip.ts) can rise past 6; run it with
+`--uncapped` so frames are paced by the GPU, not the display.
+
+- **Planes** keep every fragment (the worst case: each fragment runs every
+  plane test), at varied normals, each a hair inside the model's reference box.
+  They are set on `renderer.clippingPlanes` directly, bypassing the store,
+  which refuses a 7th active plane; the cap itself is not changed.
+- **Frame** is `renderNow` plus a 1-pixel `gl.readPixels`, the GPU sync
+  (`gl.finish()` does not block in Chromium; a run with it read about 0 ms).
+  150 frames per count after 10 warm-up frames, one turn about the vertical
+  axis.
+- **Columns**: `first frame (ms)` is the first render after the count changes
+  (every material recompiles); `median` and `p90 frame (ms)`; `shader` is `ok`
+  or the program's link error at that count.
+- The header line gives the GPU string (`WEBGL_debug_renderer_info`),
+  `MAX_FRAGMENT_UNIFORM_VECTORS` and the canvas size. The ledger row for the
+  AMD 860M is the maintainer's to add; the sweep's numbers are the GPU's, so a
+  row from another machine is a different row.
+
 ## Rows
 
 | date | commit | model | size (MB) | nodes | elements | first frame (ms) | median fps (orbit) | render CPU (ms) | memory MB main+renderer | inspector fill (ms) |
