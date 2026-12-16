@@ -16,7 +16,7 @@ export interface ClipPlane {
   /** signed distance from the origin to the plane along `normal`; never clamped */
   offset: number;
   flipped: boolean;
-  /** cutting; at most MAX_ACTIVE_PLANES (state/clip.ts) are */
+  /** cutting; with the building cuts' planes, at most MAX_ACTIVE_PLANES (state/clip.ts) are (ADR 0143 D4) */
   active: boolean;
   /** V4e2: its gizmo is drawn while "Show plane gizmos" is on (the panel row's eye) */
   gizmo: boolean;
