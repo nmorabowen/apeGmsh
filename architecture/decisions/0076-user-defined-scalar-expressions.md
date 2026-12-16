@@ -341,3 +341,10 @@ so a launch that carries definitions also persists them, and a later
   the recipe must be serializable text.
 - Dimensional-resolution contract (`project_resolution_contract`) — the
   fail-loud-at-declaration precedent for `define()` validation.
+
+## Amended (2026-12-16): ADR 0144
+
+[ADR 0144](0144-retire-the-qt-and-pyvista-viewers.md) D5 keeps the custom-scalar
+Python API and removes only its viewer transport: the `.defs.json` sidecar and the
+`--defs` argument handed to the Qt viewer process, which is deleted. The decision text
+above is unchanged.

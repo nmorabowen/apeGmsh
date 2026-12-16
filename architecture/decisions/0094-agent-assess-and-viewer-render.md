@@ -863,3 +863,14 @@ Resolved here:
 Named follow-ups (unchanged plus one): `from_model_cases` /
 drive-provenance archiving; stage-aware judging; explicit-run
 energy datapoints to confirm or move the 5 % constant.
+
+## Amended (2026-12-16): ADR 0144
+
+Part 1 (assess) stands. Part 2's VTK offscreen renderer is deleted: [ADR
+0128](0128-agent-views-in-apegmshviewer.md) slice 6 is done under the maintainer's
+ruling of 2026-12-16, which overrides the G2 ruling that kept it for Linux. The still
+verbs that survive draw through apeGmshViewer (`apeGmsh.agent_view`), and on Linux and
+macOS they refuse naming the install ([ADR
+0144](0144-retire-the-qt-and-pyvista-viewers.md) D2). INV-3 (skip is not pass) and
+INV-10 (the closed view set) carry over to the app's stills; INV-7's "viewer pipeline"
+is now the app's. The decision text above is unchanged.

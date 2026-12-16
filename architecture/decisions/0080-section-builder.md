@@ -429,3 +429,10 @@ optional keys are kept and ignored. Another major, or a minor below the
 floor, refuses with a message that names the floor. A semantic change
 to an existing key ships a shim keyed on a named `*_FROM` constant, and
 a restructure is a major bump.
+
+## Amended (2026-12-16): ADR 0144
+
+[ADR 0144](0144-retire-the-qt-and-pyvista-viewers.md) D4 deletes the Qt builder GUI
+(`sections.launch_builder`, slices B5–B7's window and panels). `SectionDocument`, its
+templates, the `bars=` overlay and the script export stay. With the GUI gone, apeGmsh
+no longer depends on PySide6. The decision text above is unchanged.

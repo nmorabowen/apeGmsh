@@ -57,12 +57,12 @@ An ADR over 40 KB has a decision summary of at most 60 lines in `summaries/` und
 | [0037](0037-higher-order-line-broker-split.md) | Higher-order lines: broker-side split via mesh editing | Accepted |
 | [0038](0038-compose-model-composition.md) | `g.compose()` model composition: flat-after-merge with namespaced tag-offset import | Accepted |
 | [0041](0041-chain-phase-geometry-constraints.md) | Chain-phase routing for geometry-intensive constraints (`embedded`, `tied_contact`) | Accepted |
-| [0042](0042-render-backend-seam.md) | Rendering-backend seam: `SceneLayer` IR + `RenderBackend` Protocol | Accepted |
+| [0042](0042-render-backend-seam.md) | Rendering-backend seam: `SceneLayer` IR + `RenderBackend` Protocol | Superseded by 0144 |
 | [0043](0043-connectivity-graph-and-flexible-emit.md) | Connectivity graph + flexible (split) emit for model chaining | WITHDRAWN 2026-10-06 |
 | [0044](0044-asdconcrete-regularization-contract.md) | ASDConcrete regularization contract | Accepted |
-| [0045](0045-selection-and-pick-contract.md) | Selection & Pick Contract: `SelectionTarget` IR + `FilterController` + `SelectionLog` over an additively-widened `PickBackend` | Accepted |
+| [0045](0045-selection-and-pick-contract.md) | Selection & Pick Contract: `SelectionTarget` IR + `FilterController` + `SelectionLog` over an additively-widened `PickBackend` | Superseded by 0144 |
 | [0046](0046-shell-on-solid-node-sharing-guard.md) | Shell-on-solid node-sharing guard + the separate-node idiom | Accepted |
-| [0047](0047-pick-backend-and-export.md) | `PickBackend` Protocol + web picking + `ParaViewExportBackend` (Phase R-D) | Accepted |
+| [0047](0047-pick-backend-and-export.md) | `PickBackend` Protocol + web picking + `ParaViewExportBackend` (Phase R-D) | Superseded by 0144 |
 | [0048](0048-infer-per-node-ndf-from-elements.md) | Infer per-node `ndf` from declared element classes | Accepted |
 | [0049](0049-decoupled-nodes.md) | Decoupled nodes (analysis auxiliary nodes) | Accepted |
 | [0050](0050-dimension-indexed-loads-and-displacements.md) | Dimension-indexed loads + a `g.displacements` composite | Accepted |
@@ -71,9 +71,9 @@ An ADR over 40 KB has a decision summary of at most 60 lines in `summaries/` und
 | [0053](0053-damping-definition.md) | Damping definition on the apeSees bridge | Accepted |
 | [0054](0054-asd-absorbing-boundary.md) | ASDAbsorbingBoundary as an extruded skin + staged absorbing flip | Accepted |
 | [0055](0055-staged-h5-archival.md) | Staged-model H5 archival | Accepted |
-| [0056](0056-viewer-state-and-event-contract.md) | Viewer state & event contract: single owners, owner-fired events, reconciler-only artifact writes | Accepted |
+| [0056](0056-viewer-state-and-event-contract.md) | Viewer state & event contract: single owners, owner-fired events, reconciler-only artifact writes | Superseded by 0144 |
 | [0057](0057-solution-strategy-ladder.md) | Solution-strategy ladder: emitted per-increment escalation with established profiles | Accepted |
-| [0058](0058-concurrent-geometries.md) | Concurrent geometries: a Geometry is a scene instance, deform-follow becomes universal | Accepted |
+| [0058](0058-concurrent-geometries.md) | Concurrent geometries: a Geometry is a scene instance, deform-follow becomes universal | Superseded by 0144 |
 | [0059](0059-mesh-recipes.md) | Mesh recipes: one-call unstructured / structured meshing (`g.mesh.recipe`) | Accepted |
 | [0060](0060-remote-hpc-submission.md) | Remote HPC job submission (`apeGmsh.hpc`) | Accepted |
 | [0061](0061-per-rank-deck-emission.md) | Per-rank Tcl deck emission: driver + rank-local sourced fragments | Accepted |
@@ -96,16 +96,16 @@ An ADR over 40 KB has a decision summary of at most 60 lines in `summaries/` und
 | [0078](0078-section-properties-analyzer.md) | In-process cross-section property analyzer (`SectionProperties`) | Accepted |
 | [0079](0079-documentation-architecture.md) | Documentation architecture: one didactic site, four doc tiers, a single-home rule | Accepted |
 | [0080](0080-section-builder.md) | Interactive section builder (`SectionDocument` + Qt builder GUI) | Accepted |
-| [0081](0081-legend-is-a-view-annotation.md) | The scale is a view annotation, not a diagram property: `LegendController` + app-owned direct manipulation | Accepted |
+| [0081](0081-legend-is-a-view-annotation.md) | The scale is a view annotation, not a diagram property: `LegendController` + app-owned direct manipulation | Superseded by 0144 |
 | [0082](0082-analysis-chain-coherence-guards.md) | Analysis-chain coherence guards: the bridge refuses a chain OpenSees would silently rewrite | Proposed |
-| [0083](0083-results-viewer-section-planes.md) | Section planes: viewer-owned clipping across the render seam | Accepted |
-| [0084](0084-results-viewer-cascade-freeze.md) | Results viewer cascade freeze: one reconciler before catalog growth | Accepted |
+| [0083](0083-results-viewer-section-planes.md) | Section planes: viewer-owned clipping across the render seam | Superseded by 0144 |
+| [0084](0084-results-viewer-cascade-freeze.md) | Results viewer cascade freeze: one reconciler before catalog growth | Superseded by 0144 |
 | [0085](0085-meshable-part.md) | `Part` stays geometry-only; independently-meshed parts are the compose seam, and `Assembly` learns to `tie` | Accepted |
 | [0086](0086-mortar-tie-composed.md) | Integral-mortar mesh-ties on composed assemblies: a weight *method* on `tie`, computed in apeGmsh, emitted as equation constraints | Accepted |
-| [0087](0087-viewer-visual-design-system.md) | Viewer visual design system: tokens, component rules, enforcement | Accepted |
-| [0088](0088-viewer-window-architecture.md) | Viewer window architecture: dock partition, inspector, on-demand panels | Accepted |
-| [0089](0089-viewport-model-presentation.md) | Viewport model presentation: edge hierarchy, defaults, colors | Accepted |
-| [0090](0090-scalar-bar-design.md) | Scalar bar design: typography, container chip, per-theme color routing | Proposed |
+| [0087](0087-viewer-visual-design-system.md) | Viewer visual design system: tokens, component rules, enforcement | Superseded by 0144 |
+| [0088](0088-viewer-window-architecture.md) | Viewer window architecture: dock partition, inspector, on-demand panels | Superseded by 0144 |
+| [0089](0089-viewport-model-presentation.md) | Viewport model presentation: edge hierarchy, defaults, colors | Superseded by 0144 |
+| [0090](0090-scalar-bar-design.md) | Scalar bar design: typography, container chip, per-theme color routing | Superseded by 0144 |
 | [0091](0091-bernstein-consistent-load-basis.md) | Bernstein-aware consistent load reduction (`basis=` on field loads) | Accepted |
 | [0092](0092-partitioned-contact-emit.md) | Partitioned contact emit: one owner rank per interaction, the whole interface ghosted | Accepted |
 | [0093](0093-zerolength-interface-constraint.md) | `g.constraints.interface()`: oriented coincident-pair zeroLength interface | Accepted |
@@ -113,7 +113,7 @@ An ADR over 40 KB has a decision summary of at most 60 lines in `summaries/` und
 | [0095](0095-apegmsh-studio.md) | `apeGmsh.studio`: agent + script + viewer habitat | Accepted |
 | [0096](0096-agent-token-budget.md) | Agent token budget (lookup vs judgment) | Accepted |
 | [0097](0097-void-geometry-boolean-tools.md) | Void tools on the modeling composite: role, not type | Accepted |
-| [0098](0098-results-session-presentation.md) | Results presentation is a `ResultsSession` of views, not geometries of diagrams | Accepted |
+| [0098](0098-results-session-presentation.md) | Results presentation is a `ResultsSession` of views, not geometries of diagrams | Superseded by 0144 |
 | [0099](0099-builder-scoped-declaration-ordering.md) | Builder-scoped declarations must follow the last model re-issue | Accepted |
 | [0100](0100-partitioned-emit-resident-graph.md) | The partitioned-emit resident graph: closing the ledger term that ADR 0065 named and left | Accepted |
 | [0101](0101-sanisand-materials-and-material-stage.md) | SANISAND materials + `s.update_material_stage` | Accepted |
@@ -158,3 +158,4 @@ An ADR over 40 KB has a decision summary of at most 60 lines in `summaries/` und
 | [0140](0140-octree-voxels-and-hanging-node-ties.md) | Octree voxel meshes: 2:1 balanced refinement, hanging nodes tied by exact equations | Proposed |
 | [0141](0141-viewer-plugin-hook.md) | A plugin hook for apeGmshViewer: external tools in sandboxed tool windows, found through a Python entry point | Proposed |
 | [0142](0142-aem-blocks-and-interfaces.md) | AEM in apeGmsh: the block-interface set beside the deck, AEM results in `.ladruno`, and a unified three.js viewer layer | Accepted |
+| [0144](0144-retire-the-qt-and-pyvista-viewers.md) | Retire the Qt and PyVista viewers (V5) | Accepted |

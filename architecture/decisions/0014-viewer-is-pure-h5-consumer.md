@@ -188,3 +188,11 @@ Phase 8.8 (delete-not-deprecate), this phase ships a clean break:
   `FEMData`, not a session), P9 (`apeGmsh.opensees` does not depend
   on `apeGmsh.mesh` internals); this ADR is their consumer-side
   bookend.
+
+## Pointer (2026-12-16): ADR 0144
+
+[ADR 0144](0144-retire-the-qt-and-pyvista-viewers.md) deletes the Python viewers this
+ADR governed. Its rule, that a viewer reads files and never the model's internals,
+lives on as [ADR 0112](0112-files-are-the-model-and-a-read-only-app.md) D4, the app's
+wall, which `scripts/check_app_wall.py` enforces. The decision text above is
+unchanged.

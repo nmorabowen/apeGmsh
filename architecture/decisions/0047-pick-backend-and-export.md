@@ -1,6 +1,6 @@
 # ADR 0047 — `PickBackend` Protocol + web picking + `ParaViewExportBackend` (Phase R-D)
 
-**Status:** Accepted (2026-05-30). Drafted Proposed in the head-engineer
+**Status:** Superseded by 0144 (2026-12-16; the Qt and PyVista viewers are retired). Before that: Accepted (2026-05-30). Drafted Proposed in the head-engineer
 scoping session with four open questions; **ratified the same day** after
 a discovery pass over the two live pick engines resolved all four (see
 §Resolved decisions) and surfaced two refinements to the draft IR (a
@@ -527,3 +527,12 @@ would have leaked domain resolution into the IR).
   the pick IR.
 - ADR 0042 §Rejected B — the ParaView-as-future-export-adapter
   assessment Part 4 / INV-5 implement.
+
+## Superseded (2026-12-16): ADR 0144
+
+[ADR 0144](0144-retire-the-qt-and-pyvista-viewers.md) retires the Qt and PyVista
+viewers on the maintainer's rulings of 2026-12-16. This ADR is superseded: the
+`PickBackend` Protocol, web picking and the ParaView export backend lived in
+`apeGmsh.viewers` and are deleted with it. Writing `.vtu` files for ParaView
+(`viz/VTKExport.py`) is a file format and stays. The decision text above is unchanged
+and is kept as history.

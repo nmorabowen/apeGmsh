@@ -1,6 +1,6 @@
 # ADR 0098 — Results presentation is a `ResultsSession` of views, not geometries of diagrams
 
-**Status:** Accepted (2026-08-16) — design ratified in the owner
+**Status:** Superseded by 0144 (2026-12-16; the Qt and PyVista viewers are retired). Before that: Accepted (2026-08-16) — design ratified in the owner
 workshop the same day; record revised the same day after adversarial
 review. Implementation is under way: S0, S1-A, S1-B and S2 have
 merged. Qt layout of the pane host — *Open question 1* — was
@@ -2307,3 +2307,13 @@ window.
   isochrone profile chart) were already unreachable: their only caller
   is the old viewer X3 deletes. They go with it, and nothing in this
   amendment brings them back.
+
+## Superseded (2026-12-16): ADR 0144
+
+[ADR 0144](0144-retire-the-qt-and-pyvista-viewers.md) retires the Qt and PyVista
+viewers on the maintainer's rulings of 2026-12-16. This ADR is superseded:
+`ResultsSession` (`apeGmsh.results.session`), its snapshots, its Qt client and its
+`render` are deleted. The maintainer's ruling of 2026-12-16 overrides Amendment 7's
+KEEP and the R32/R33 rulings. Results are looked at in apeGmshViewer; agent stills
+come from the app through `apeGmsh.agent_view`. The decision text above is unchanged
+and is kept as history.

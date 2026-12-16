@@ -262,3 +262,10 @@ analysis, not a step of loading.
 The Composed-file section above describes native `results.h5`, which ADR
 0122 freezes. It stays readable until ADR 0122's slice 10 deletes native
 results, and that deletion supersedes the section.
+
+## Pointer (2026-12-16): ADR 0144
+
+[ADR 0144](0144-retire-the-qt-and-pyvista-viewers.md) deletes the Qt `ResultsViewer`.
+`Results` still carries `OpenSeesModel` as decided here; the consumer that reads the
+composed files is apeGmshViewer, which pairs them by the provenance stamp (ADR 0122).
+The decision text above is unchanged.

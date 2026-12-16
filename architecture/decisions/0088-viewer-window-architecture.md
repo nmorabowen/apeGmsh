@@ -1,6 +1,6 @@
 # ADR 0088 — Viewer window architecture: dock partition, inspector, on-demand panels
 
-**Status:** Accepted (2026-08-04) — the Phase-2 blueprint for the Qt
+**Status:** Superseded by 0144 (2026-12-16; the Qt and PyVista viewers are retired). Before that: Accepted (2026-08-04) — the Phase-2 blueprint for the Qt
 viewer window layouts. Companion to ADR 0087 (visual design system:
 tokens, invariants, guards) — 0087 says how a panel *looks*, this ADR
 says which panels *exist*, where they sit, and when they appear.
@@ -322,3 +322,12 @@ auto-show is one more implicit behavior to document (View menu +
 this ADR are the record); mesh/model target partitions (D5) are
 declared but not scheduled, and will drift if the follow-up phase
 never lands — the ADR's D5 is the tripwire for that review.
+
+## Superseded (2026-12-16): ADR 0144
+
+[ADR 0144](0144-retire-the-qt-and-pyvista-viewers.md) retires the Qt and PyVista
+viewers on the maintainer's rulings of 2026-12-16. This ADR is superseded: the dock
+partition was the Qt window's layout, which is deleted. apeGmshViewer's window is [ADR
+0112](0112-files-are-the-model-and-a-read-only-app.md) D7 and [ADR
+0137](0137-apegmshviewer-large-models-and-tool-hosting.md) D7. The decision text above
+is unchanged and is kept as history.

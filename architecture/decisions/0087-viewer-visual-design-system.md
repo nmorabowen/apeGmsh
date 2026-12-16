@@ -1,6 +1,6 @@
 # ADR 0087 — Viewer visual design system: tokens, component rules, enforcement
 
-**Status:** Accepted (2026-08-04) — the standing rulebook for the
+**Status:** Superseded by 0144 (2026-12-16; the Qt and PyVista viewers are retired). Before that: Accepted (2026-08-04) — the standing rulebook for the
 two-phase Qt-viewer polish now being implemented, and for every future
 agent or contributor touching `viewers/ui/**`. Chrome-side companion to
 `internal_docs/architecture/apeGmsh_aesthetic.md` (which governs the
@@ -503,3 +503,11 @@ Non-goals: no menu-bar reordering machinery (the existing
 insert-File-leftmost pattern is fine); no Edit menu; no per-dock
 "window" menu; camera presets stay ALSO on the toolbar (menus are the
 discoverable path, the toolbar the fast one).
+
+## Superseded (2026-12-16): ADR 0144
+
+[ADR 0144](0144-retire-the-qt-and-pyvista-viewers.md) retires the Qt and PyVista
+viewers on the maintainer's rulings of 2026-12-16. This ADR is superseded: the design
+system governed the Qt chrome under `viewers/ui/`, which is deleted. apeGmshViewer's
+colours and fonts come from `apeGmshViewer/src/theme/tokens.ts`. The decision text
+above is unchanged and is kept as history.

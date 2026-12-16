@@ -124,3 +124,13 @@ accepted, governs when trame leaves.
 `vtk-import` (D3) and `render-tech-import` (D4) to `scripts/check_quirks.py`,
 with the allowlist `scripts/quirks_render_allowlist.txt`, so review no longer
 enforces D3 and D4 alone.
+
+## Amended (2026-12-16): ADR 0144
+
+D3's sunset is complete: VTK, pyvista and pyvistaqt leave `src/apeGmsh/` with the Qt
+viewers and the stills renderer, and the two target technologies are three.js inside
+apeGmshViewer and matplotlib. Amendment 1's trigger for trame ("when V4 covers
+interactive results") is overridden by the maintainer's ruling of 2026-12-16: trame,
+`show_web` and `serve_web` are deleted now. D4 and the quirk rules stand. Writing VTK
+files is still a file format, not a render technology. The decision text above is
+unchanged.
