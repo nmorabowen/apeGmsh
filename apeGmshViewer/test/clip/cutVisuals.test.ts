@@ -143,6 +143,19 @@ test("hit areas: a 6 px shaft, a 9 px head and a 10 px knob; nothing past them",
   assert.equal(handleHit(l, p(0, -30)), null);
 });
 
+test("layout: a camera moved since its last render is laid out where it is now, not where it was", () => {
+  const g = gizmoGeometry(planeOf(), BOX);
+  const c = g.centre;
+  const cam = camera("persp", [c[0], c[1] - 6, c[2]], c);
+  const fresh = handleLayout(g, view(camera("persp", [c[0] + 2, c[1] - 6, c[2] + 1], c)));
+  // Moved as the navigator moves it: position and orientation, no matrix update (the render does that).
+  cam.position.set(c[0] + 2, c[1] - 6, c[2] + 1);
+  cam.lookAt(c[0], c[1], c[2]);
+  const moved = handleLayout(g, view(cam));
+  near(dist(moved.anchorPx, fresh.anchorPx), 0, 1e-6, "the anchor");
+  near(dist(moved.knobPx, fresh.knobPx), 0, 1e-6, "the knob");
+});
+
 // ---- the trace looks and the fades ----------------------------------------------------
 
 test("trace looks: hot while worked on; nothing with Show traces off; dashed while not cutting; else at rest", () => {

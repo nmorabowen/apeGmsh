@@ -363,6 +363,9 @@ function clampIntoPolygon(p: Vec3, poly: readonly Vec3[], n: Vec3): Vec3 {
  */
 export function handleLayout(g: GizmoGeometry, view: GizmoView, free: Rect | null = null): HandleLayout {
   const { camera, width, height } = view;
+  // The layout runs before the frame's render, which is what refreshes the camera's matrices: a camera moved since
+  // the last render (a hidden capture window runs no animation frames) would place the handles where it was.
+  camera.updateMatrixWorld();
   const px = (p: readonly number[]) => pixelOf(camera, p, width, height);
   let anchor = g.centre;
   let anchorPx = px(anchor);
