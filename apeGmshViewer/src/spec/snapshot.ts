@@ -264,6 +264,9 @@ export function applyClip(store: Store, plan: ShotPlan): void {
     // D1: the plane is normal . x = offset with the normal as given; the state keeps it as a unit normal.
     store.dispatch({ type: "setClipOffset", id, offset: c.offset / Math.hypot(...c.normal) });
     if (c.flip) store.dispatch({ type: "setClipFlipped", id, flipped: true });
+    // ADR 0143 S1b: a new plane enters edit, and edit shows its handles whatever "Show traces" says. A shot is
+    // not a human editing a plane: no handle in an agent's still or an offered view.
+    store.dispatch({ type: "setClipGizmo", id, visible: false });
   }
 }
 
@@ -296,14 +299,18 @@ export function restoreView(store: Store, memo: ViewMemo): void {
   d({ type: "setDeformScale", scale: memo.deform.scale });
   d({ type: "setReferenceGhost", on: memo.deform.ghost });
   for (const p of store.get().clip.planes) d({ type: "removeClipPlane", id: p.id });
+  const edited: string[] = [];
   for (const p of clip.planes) {
     d({ type: "addClipPlane", normal: p.normal });
     const id = store.get().clip.planes.at(-1)!.id;
     d({ type: "setClipOffset", id, offset: p.offset });
     if (p.flipped) d({ type: "setClipFlipped", id, flipped: true });
-    if (!p.gizmo) d({ type: "setClipGizmo", id, visible: false });
+    // Each add puts its plane in edit (ADR 0143 S1b, exclusive): out of it here, and the memo's plane back in after the loop.
+    d({ type: "setClipGizmo", id, visible: false });
+    if (p.gizmo) edited.push(id);
     if (!p.active) d({ type: "setClipActive", id, active: false });
   }
+  for (const id of edited) d({ type: "setClipGizmo", id, visible: true });
   d({ type: "setApplyCuts", on: clip.applyCuts });
   d({ type: "setShowGizmos", on: clip.showGizmos });
   d({ type: "setCutFace", on: clip.cutFace });

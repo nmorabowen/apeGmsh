@@ -18,7 +18,7 @@ export interface ClipPlane {
   flipped: boolean;
   /** cutting; with the building cuts' planes, at most MAX_ACTIVE_PLANES (state/clip.ts) are (ADR 0143 D4) */
   active: boolean;
-  /** V4e2: its gizmo is drawn while "Show plane gizmos" is on (the panel row's eye) */
+  /** V4e2: its gizmo eye; ADR 0143 S1b: the row's "edit" (its handles show), exclusive: at most one plane is in edit */
   gizmo: boolean;
 }
 
@@ -86,7 +86,7 @@ export interface ClipState {
    */
   cuts: readonly Cut[];
   applyCuts: boolean;
-  /** V4e2: the footer's "Show plane gizmos" toggle (each plane's eye still applies) */
+  /** V4e2: the footer's toggle, "Show traces" since ADR 0143 S1b (off: no trace at rest; edit and hover still show theirs) */
   showGizmos: boolean;
   /**
    * V4e3: the footer's "Contour on cut face" toggle: each cutting plane fills
