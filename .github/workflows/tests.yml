@@ -315,6 +315,107 @@ jobs:
           APEGMSH_APP_ORACLE_REQUIRED: "1"
         run: pytest tests/test_app_ladruno_pairing_oracle.py -q -rs -p no:cacheprovider
 
+  # V5 (2026-12-16): apeGmshViewer is the only still renderer, so its stills get
+  # goldens of their own before the VTK stills and their Linux goldens go. The
+  # app cannot draw WebGL2 on an ubuntu runner (#2649, #2656); windows-latest
+  # can (viewer-capture-probe.yml `probe-windows`). The job builds the
+  # win-unpacked app from source and runs the app_capture tests against it;
+  # APEGMSH_APP_CAPTURE_REQUIRED turns a skip (no app, a pixel miss) into a
+  # failure. The same fail-closed paths filter as app-tests; land_pr.py's
+  # CAPTURE_PATHS is its pathspec list.
+  app-capture:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Did the app or the stills path change?
+        id: changes
+        run: |
+          set -euo pipefail
+          echo "capture=true" >> "$GITHUB_OUTPUT"
+          case "${{ github.event_name }}" in
+            pull_request)
+              git fetch -q origin "${{ github.base_ref }}"
+              range="origin/${{ github.base_ref }}...HEAD" ;;
+            push)
+              before="${{ github.event.before }}"
+              if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ]; then
+                echo "no pushed-from commit; running the capture"; exit 0
+              fi
+              range="$before..HEAD" ;;
+            *)
+              echo "${{ github.event_name }}: running the capture"; exit 0 ;;
+          esac
+          # The app, this workflow, the tests and every Python file on the
+          # path from a still verb to the app's command line.
+          changed=$(git diff --name-only "$range" -- apeGmshViewer/ \
+            .github/workflows/tests.yml \
+            tests/app_capture/ \
+            src/apeGmsh/agent_view.py \
+            src/apeGmsh/viewers/render.py \
+            src/apeGmsh/viewers/session/_results_stills.py \
+            src/apeGmsh/results/readers/_ladruno_writer.py)
+          if [ -z "$changed" ]; then
+            echo "capture=false" >> "$GITHUB_OUTPUT"
+            echo "nothing the capture checks changed in $range"
+          else
+            echo "changed in $range:"; echo "$changed"
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.changes.outputs.capture == 'true'
+        with:
+          node-version: '22.18'
+          cache: npm
+          cache-dependency-path: apeGmshViewer/package-lock.json
+
+      - name: Build the win-unpacked app
+        if: steps.changes.outputs.capture == 'true'
+        working-directory: apeGmshViewer
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          npm ci --no-audit --no-fund
+          node scripts/build.mjs
+          npx electron-builder --win --dir --publish never
+
+      - uses: actions/setup-python@v5
+        if: steps.changes.outputs.capture == 'true'
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      # No extras: the stills need the core package (gmsh, h5py, numpy) and Pillow.
+      - name: Install package
+        if: steps.changes.outputs.capture == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . pytest pillow
+
+      - name: app_capture (pytest, apeGmshViewer)
+        if: steps.changes.outputs.capture == 'true'
+        env:
+          APEGMSH_VIEWER: ${{ github.workspace }}/apeGmshViewer/out/installer/win-unpacked/apeGmshViewer.exe
+          APEGMSH_APP_CAPTURE_REQUIRED: "1"
+          APEGMSH_APP_CAPTURE_OUT: ${{ runner.temp }}/app-capture-frames
+        run: pytest -m app_capture tests/app_capture -q -rs -p no:cacheprovider
+
+      # Every downsampled frame the tests drew: the source of a golden (see
+      # tests/app_capture/test_app_golden_stills.py) and the evidence of a miss.
+      - name: Upload the drawn frames
+        if: always() && steps.changes.outputs.capture == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-capture-frames
+          path: ${{ runner.temp }}/app-capture-frames
+          if-no-files-found: warn
+
   static-gates:
     runs-on: ubuntu-latest
     env:

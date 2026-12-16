@@ -9,7 +9,8 @@
 The checks run in order and the first failure refuses, naming the check and
 the lesson. Check 6 requires the five required checks green on the head, and
 ``app-tests`` too when the PR changes a path that lane's filter names (APP_PATHS:
-``apeGmshViewer/`` and the pairing oracle's inputs, #2864); it is not in the ruleset. Checks 7 and 8 are ADR 0121 D4 (invariant 8): a diff that sets an
+``apeGmshViewer/`` and the pairing oracle's inputs, #2864), and ``app-capture`` when it
+changes one of CAPTURE_PATHS (the app's stills, V5); neither is in the ruleset. Checks 7 and 8 are ADR 0121 D4 (invariant 8): a diff that sets an
 ADR's Status to Accepted, in its header or in an amendment note's own Status
 line, is refused outright, and an edit to a baseline file
 (the freeze census, the retirement ledger) needs the ``human-gate`` label. The maintainer's web merge is the
@@ -108,6 +109,22 @@ APP_PATHS = (
     "tests/test_app_ladruno_pairing_oracle.py",
     "src/apeGmsh/results/readers/_ladruno_provenance.py",
 )
+#: V5 (2026-12-16): the same rule for tests.yml's `app-capture` job, the app's stills drawn on
+#: windows-latest against PNG goldens. Its filter runs the capture when the PR changes the app,
+#: the workflow, the tests, or the Python path from a still verb to the app's command line;
+#: CAPTURE_PATHS is that pathspec list, in its order (tests/test_land_pr.py asserts it).
+CAPTURE_CHECK = "app-capture"
+CAPTURE_PATHS = (
+    "apeGmshViewer/",
+    ".github/workflows/tests.yml",
+    "tests/app_capture/",
+    "src/apeGmsh/agent_view.py",
+    "src/apeGmsh/viewers/render.py",
+    "src/apeGmsh/viewers/session/_results_stills.py",
+    "src/apeGmsh/results/readers/_ladruno_writer.py",
+)
+#: Each path-filtered lane check 6 adds, with its pathspec list, in the order check 6 reads them.
+LANE_PATHS = {APP_CHECK: APP_PATHS, CAPTURE_CHECK: CAPTURE_PATHS}
 PR_FIELDS = (
     "state,isDraft,baseRefName,headRefName,headRefOid,mergeable,statusCheckRollup,"
     "labels,body,closingIssuesReferences"
@@ -1199,11 +1216,11 @@ def check_fork_pin(number: int, pr: dict[str, Any], rows: list[FileRow], gh: Run
     print(f"check 12: {what} changed; live-fork dispatch run {latest.get('url')} is green on {head[:12]}.")
 
 
-def _app_path(name: str) -> bool:
-    """Whether git's pathspec list APP_PATHS matches `name`: a spec matches itself and, as a
-    leading directory, everything under it; a spec with `*` is a git wildcard pathspec, whose
-    `*` also crosses `/` (`*.ladruno` matches `a/b/x.ladruno`, not `x.ladruno.bak`)."""
-    for spec in APP_PATHS:
+def _app_path(name: str, specs: tuple[str, ...] = APP_PATHS) -> bool:
+    """Whether git's pathspec list `specs` (APP_PATHS by default) matches `name`: a spec matches
+    itself and, as a leading directory, everything under it; a spec with `*` is a git wildcard
+    pathspec, whose `*` also crosses `/` (`*.ladruno` matches `a/b/x.ladruno`, not `x.ladruno.bak`)."""
+    for spec in specs:
         if "*" in spec:
             if fnmatch.fnmatchcase(name, spec):
                 return True
@@ -1213,14 +1230,19 @@ def _app_path(name: str) -> bool:
 
 
 def _required_checks(number: int, rows: list[FileRow]) -> tuple[str, ...]:
-    """Check 6's list: REQUIRED_CHECKS, plus APP_CHECK when a changed file is in
-    APP_PATHS. Both names of a rename count, and a deletion is a changed file (#2864)."""
-    app = sorted({name for row in rows for name in (row[0], row[2]) if name and _app_path(name)})
-    if not app:
-        return REQUIRED_CHECKS
-    more = f" and {len(app) - 1} more" if len(app) > 1 else ""
-    print(f"check 6: #{number} changes {app[0]}{more}, which the {APP_CHECK} lane checks; {APP_CHECK!r} is required too.")
-    return (*REQUIRED_CHECKS, APP_CHECK)
+    """Check 6's list: REQUIRED_CHECKS, plus each lane of LANE_PATHS (APP_CHECK, CAPTURE_CHECK)
+    whose pathspecs match a changed file. Both names of a rename count, and a deletion is a
+    changed file (#2864)."""
+    names = {name for row in rows for name in (row[0], row[2]) if name}
+    required = REQUIRED_CHECKS
+    for lane, specs in LANE_PATHS.items():
+        hits = sorted(name for name in names if _app_path(name, specs))
+        if not hits:
+            continue
+        more = f" and {len(hits) - 1} more" if len(hits) > 1 else ""
+        print(f"check 6: #{number} changes {hits[0]}{more}, which the {lane} lane checks; {lane!r} is required too.")
+        required = (*required, lane)
+    return required
 
 
 def check(number: int, gh: Runner, git: Runner) -> dict[str, Any]:
@@ -1263,8 +1285,8 @@ def check(number: int, gh: Runner, git: Runner) -> dict[str, Any]:
         runs.setdefault(run.get("name") or run.get("context"), []).append(run)
     for name in _required_checks(number, rows):
         if name not in runs:
-            why = (f" #{number} changes a path the {APP_CHECK} lane checks, so that lane must be green "
-                   f"on its head (#2864)." if name == APP_CHECK else "")
+            why = (f" #{number} changes a path the {name} lane checks, so that lane must be green "
+                   f"on its head (#2864)." if name in LANE_PATHS else "")
             raise LandError(
                 f"check 6: required check {name!r} has not reported on {head[:12]}. Zero "
                 f"checks visible means a conflict or a stalled Actions, not green (#630).{why}"
