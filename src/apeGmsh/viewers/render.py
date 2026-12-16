@@ -99,8 +99,6 @@ def render_fem(
         print(_SKIP_ENV)
         return None
     if _stills_backend() == "app":
-        from apeGmsh.viewers.session._results_stills import fem_still
-
         return fem_still(fem, Path(path), camera=_app_camera(camera), size=_app_size(window_size))
     from apeGmsh.viewers.scene.fem_scene import build_fem_scene
 
@@ -112,6 +110,19 @@ def render_fem(
         scene=scene,
         add_substrate=True,
     )
+
+
+def fem_still(fem: Any, path: Path, *, camera: str, size: list[int]) -> Path:
+    """G7: an in-memory ``FEMData`` drawn through a temporary ``model.h5``. Here, not in
+    ``session/`` (whose ``__init__`` imports pyvista): the app path needs none (V5)."""
+    import tempfile
+    from apeGmsh.agent_view import mesh_spec, shoot
+
+    with tempfile.TemporaryDirectory(prefix="apegmsh-fem-") as tmp:
+        model = Path(tmp) / "model.h5"
+        fem.to_h5(str(model))
+        _, written = shoot(mesh_spec(model, camera=camera, size=size), {"mesh": path})
+    return written["mesh"]
 
 
 def render_model(
