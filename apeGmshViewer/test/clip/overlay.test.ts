@@ -153,5 +153,10 @@ test("O-LABEL (a view): the datums' labels drop only where a section plane cuts,
   for (const k of ["b:A:0", "b:B:0", "b:C:0", "b:1:0", "b:1:1", "b:S2:0"]) assert.ok(clipped.has(k) && !drawn.has(k), `${k} drawn on a cut-away end`);
   // The traces' tags hang at their screen-right corners (x = 10), one pixel from above: Base's is drawn, though the band discards z = 0.
   assert.ok(L.tags.some((t) => t.name === "Base"));
+  // The plane flipped (keeps x <= 5): the traces' right corners (x = 10) are cut away, so neither tag is drawn.
+  clip.sync(sectionAtX5(true, STORY_1));
+  ov.frame(topCamera(), 800, 600, FULL, new THREE.Vector3(5, 3, 0), false, clip);
+  assert.deepEqual(ov.last!.tags, []);
+  assert.deepEqual(ov.last!.missing.filter((m) => m.key.startsWith("t:")).map((m) => [m.key, m.why]), [["t:Base", "clipped"], ["t:L1", "clipped"]]);
   ov.dispose();
 });
