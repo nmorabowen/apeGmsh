@@ -1,0 +1,222 @@
+// The capture harness: the building overlay stills of ADR 0143 S4 (the
+// design brief's §5 "S4 — overlay").
+
+import { OVERLAY, worldPerPx, type BubbleLayout, type OverlayLayout } from "../buildingOverlay.ts";
+import { chromeRects, type Rect } from "../gizmo.ts";
+import { zoomToward } from "../navigation.ts";
+import * as THREE from "three";
+import { themeTokens } from "../../theme/tokens.ts";
+import { painted, until, type HarnessContext } from "./context.ts";
+
+/** The brief's still size (§5): 1600 × 1000 at DPR 1. */
+const STILL: [number, number] = [1600, 1000];
+
+const overlaps = (a: Rect, b: Rect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+const bubbleRect = (b: BubbleLayout): Rect => ({ left: b.c[0] - b.w / 2, right: b.c[0] + b.w / 2, top: b.c[1] - OVERLAY.bubbleR, bottom: b.c[1] + OVERLAY.bubbleR });
+
+/**
+ * The S4 stills, by a fixed rule, at 1600 × 1000, the light ones `.light`.
+ * A model with no registration gets none, and the step checks the overlay
+ * draws nothing. On a model with grid line C and level L2
+ * (fixtures/building_grid.h5): plan L2 (`overlay-1-plan`, both themes), the
+ * same zoomed 4× in and out (`overlay-2-zoom-in`, `overlay-2-zoom-out`), the
+ * elevation on C (`overlay-3-elevation`, both themes) and it zoomed
+ * (`overlay-2-elev-zoom-in`, `-out`), plan L2 panned under the right rail
+ * (`overlay-6-rail`), no view with Show grid on and off
+ * (`overlay-7-full-toggle`, `overlay-7-full-toggle-off`), story 3 in a
+ * `data-still-chrome="model"` still (`overlay-8-model-chrome`), and plan L2
+ * twice (`overlay-9-determinism-a`, `-b`). On a model with more than 40
+ * levels (building_stress): the elevation on C at its full-height fit
+ * (`overlay-4-stress-elev`) and plan L30 (`overlay-5-stress-plan`, both
+ * themes). Each step checks what it can read (the layout, the SVG's
+ * colours, the chrome's rects) and throws on a miss; each still's layout is
+ * logged (`S4-LAYOUT <name> <json>`) for the pixel measurements.
+ */
+export async function captureOverlay(ctx: HarnessContext, settle: (ms?: number) => Promise<unknown>) {
+  const { store, viewport, bridge } = ctx;
+  const s0 = store.get();
+  if (!s0.mesh) return;
+  const fail = (what: string): never => {
+    throw new Error(`capture (overlay): ${what}`);
+  };
+  const layer = document.getElementById("building-overlay");
+  if (!layer) fail("#building-overlay is not in the viewport");
+  if (s0.building.status !== "ready") {
+    // D1: without a registration nothing is drawn, and the layer is not displayed.
+    viewport.renderNow();
+    if (viewport.overlay.shown || viewport.overlay.last || layer!.style.display !== "none") fail("a model without /building draws the overlay");
+    return;
+  }
+  if (typeof bridge.captureResize === "function") {
+    await bridge.captureResize(STILL[0], STILL[1]);
+    await until(`overlay: the capture window to take ${STILL.join("x")}`, () => window.innerWidth === STILL[0] && window.innerHeight === STILL[1], 5000);
+  }
+  const reg = s0.building.registration;
+  const lay = (): OverlayLayout => viewport.overlay.last ?? fail("the overlay drew nothing");
+  const still = async (name: string, theme: "dark" | "light") => {
+    await settle(250);
+    viewport.renderNow();
+    await painted();
+    await painted();
+    const L = lay();
+    checkColours(name, theme);
+    const canvas = viewport.renderer.domElement.getBoundingClientRect();
+    const rail = document.getElementById("rail")?.getBoundingClientRect();
+    console.info(`S4-LAYOUT ${name}${theme === "light" ? ".light" : ""} ${JSON.stringify({ bubbles: L.bubbles, tags: L.tags, ticks: L.ticks, missing: L.missing, canvas: [canvas.left, canvas.top], rail: rail ? [rail.left, rail.top, rail.right, rail.bottom] : null, chrome: document.body.dataset["stillChrome"] ?? null })}`);
+    await bridge.captureStill(name + (theme === "light" ? ".light" : ""));
+    return L;
+  };
+  /** Criterion 10: every label's colour is its token's value in the theme shown. */
+  const checkColours = (name: string, theme: "dark" | "light") => {
+    const t = themeTokens(theme);
+    for (const r of layer!.querySelectorAll<SVGRectElement>("rect.overlay-bubble")) {
+      const want = r.classList.contains("selected") ? t.bubbleSelected : t.bubbleInk;
+      if (r.getAttribute("stroke") !== want || r.getAttribute("fill") !== t.bubbleFill) fail(`${name}: bubble ${r.dataset["name"]} is ${r.getAttribute("stroke")} on ${r.getAttribute("fill")}`);
+    }
+    for (const r of layer!.querySelectorAll<SVGRectElement>("rect.overlay-tag")) {
+      if (r.getAttribute("fill") !== t.bubbleFill || r.getAttribute("stroke") !== t.line) fail(`${name}: tag ${r.dataset["name"]} is ${r.getAttribute("stroke")} on ${r.getAttribute("fill")}`);
+    }
+  };
+  /** No two visible labels overlap. */
+  const noOverlap = (name: string, L: OverlayLayout) => {
+    const rects = [...L.bubbles.map(bubbleRect), ...L.tags.map((t) => t.pill)];
+    for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++) if (overlaps(rects[i]!, rects[j]!)) fail(`${name}: labels ${i} and ${j} overlap`);
+  };
+  /** No bubble under a card (the chrome's rects, 8 px clearance). */
+  const clearOfChrome = (name: string, L: OverlayLayout) => {
+    const view = viewport.gizmoView();
+    for (const c of chromeRects(document, view)) {
+      const grown = { left: c.left - 8, top: c.top - 8, right: c.right + 8, bottom: c.bottom + 8 };
+      for (const b of L.bubbles) if (overlaps(bubbleRect(b), grown)) fail(`${name}: bubble ${b.name} under the chrome at ${JSON.stringify(c)}`);
+    }
+  };
+  /** Criterion 1: a bubble Ø 22 (or a pill of text + 12, 22 high), tangent to its line 10 px past its end. */
+  const bubblesSized = (name: string, L: OverlayLayout) => {
+    for (const b of L.bubbles) if (b.name.length <= OVERLAY.circleChars ? b.w !== 22 : b.w < 22) fail(`${name}: bubble ${b.name} is ${b.w} wide`);
+    const r = layer!.querySelector<SVGRectElement>("rect.overlay-bubble")?.getBBox();
+    if (!r) fail(`${name}: no bubble drawn`);
+  };
+  const choose = (part: { kind: "story"; index: number } | { kind: "plan"; level: string } | { kind: "grid"; name: string }) => store.dispatch({ type: "chooseBuildingView", part });
+  const reset = () => {
+    store.dispatch({ type: "clearBuildingView" });
+    store.dispatch({ type: "setShowGrid", on: false });
+    store.dispatch({ type: "setCamera", to: ctx.baseline?.camera ?? "home" });
+  };
+
+  if (reg.levels.length > 40) {
+    // building_stress: 60 levels, 40 lines.
+    store.dispatch({ type: "setTheme", theme: "dark" });
+    reset();
+    choose({ kind: "grid", name: "C" });
+    const e = await still("overlay-4-stress-elev", "dark");
+    noOverlap("overlay-4", e);
+    const tags = e.tags.map((t) => t.name);
+    if (!tags.includes(reg.levels[0]!.name) || !tags.includes(reg.levels.at(-1)!.name)) fail(`overlay-4: base or roof tag missing (${tags.join(", ")})`);
+    const ys = e.tags.map((t) => t.at[1]).sort((a, b) => a - b);
+    for (let i = 1; i < ys.length; i++) if (ys[i]! - ys[i - 1]! < 20 - 1e-6) fail(`overlay-4: kept tags ${ys[i]! - ys[i - 1]!} px apart`);
+    for (const theme of ["dark", "light"] as const) {
+      store.dispatch({ type: "setTheme", theme });
+      reset();
+      choose({ kind: "plan", level: "L30" });
+      const p = await still("overlay-5-stress-plan", theme);
+      noOverlap("overlay-5", p);
+      clearOfChrome("overlay-5", p);
+      const families = [...new Set(reg.grids.map((g) => g.family))];
+      for (const f of families) {
+        const lines = reg.grids.filter((g) => g.family === f);
+        for (const g of [lines[0]!, lines.at(-1)!]) if (!p.bubbles.some((b) => b.name === g.name)) fail(`overlay-5: family ${f}'s end line ${g.name} has no bubble`);
+      }
+    }
+    reset();
+    store.dispatch({ type: "setTheme", theme: "dark" });
+    return;
+  }
+  if (!reg.grids.some((g) => g.name === "C") || !reg.levels.some((l) => l.name === "L2") || s0.building.stories.length < 3) return;
+
+  for (const theme of ["dark", "light"] as const) {
+    store.dispatch({ type: "setTheme", theme });
+    reset();
+    // Criterion 1: plan L2, bubbles at both ends of every line.
+    choose({ kind: "plan", level: "L2" });
+    const plan = await still("overlay-1-plan", theme);
+    bubblesSized("overlay-1", plan);
+    noOverlap("overlay-1", plan);
+    // Both ends of every line, except an end a rule drops by name: no room within the 120 px slide (§3.4.2), or a collision the step-out
+    // cannot clear (§3.4.4 rule 3); and every family's first and last line keeps at least one bubble.
+    const why = new Map(plan.missing.map((m) => [m.key, m.why]));
+    for (const g of reg.grids) {
+      for (const end of [0, 1]) {
+        const key = `b:${g.name}:${end}`;
+        if (!plan.bubbles.some((b) => b.key === key) && !["slide", "outside", "collision"].includes(why.get(key) ?? "")) fail(`overlay-1: line ${g.name} has no bubble at end ${end} (${why.get(key) ?? "never laid out"})`);
+      }
+    }
+    for (const f of new Set(reg.grids.map((g) => g.family))) {
+      const of = reg.grids.filter((g) => g.family === f);
+      for (const g of [of[0]!, of.at(-1)!]) if (!plan.bubbles.some((b) => b.name === g.name)) fail(`overlay-1: family ${f}'s end line ${g.name} has no bubble`);
+    }
+    if (theme === "dark") {
+      // Criterion 2: zoomed 4× in and out, the same pixel sizes.
+      const pose = store.get().camera.pose!;
+      const target = new THREE.Vector3(...pose.target);
+      for (const [name, keep] of [["overlay-2-zoom-in", 0.25], ["overlay-2-zoom-out", 4]] as const) {
+        zoomToward(viewport.camera, target, keep);
+        viewport.nav.updated();
+        const z = await still(name, theme);
+        bubblesSized(name, z);
+        store.dispatch({ type: "setCamera", to: pose });
+        viewport.renderNow();
+      }
+      // Criterion 9: two captures of the same state.
+      await still("overlay-9-determinism-a", theme);
+      await still("overlay-9-determinism-b", theme);
+      // Criterion 6: panned so the lines run under the right rail; the bubbles slide inward, clear of it.
+      const shift = 260 * worldPerPx(viewport.camera, viewport.gizmoView().height, viewport.nav.target);
+      store.dispatch({ type: "setCamera", to: { eye: [pose.eye[0] - shift, pose.eye[1], pose.eye[2]], target: [pose.target[0] - shift, pose.target[1], pose.target[2]], up: pose.up } });
+      const rail = await still("overlay-6-rail", theme);
+      clearOfChrome("overlay-6", rail);
+      store.dispatch({ type: "setCamera", to: pose });
+    }
+    // Criterion 3: the elevation on C: horizontal level lines with tags at the right end; crossing lines with top bubbles only.
+    reset();
+    choose({ kind: "grid", name: "C" });
+    const elev = await still("overlay-3-elevation", theme);
+    noOverlap("overlay-3", elev);
+    if (elev.bubbles.some((b) => b.key.endsWith(":0"))) fail("overlay-3: a crossing line has a bottom bubble");
+    if (!elev.tags.length) fail("overlay-3: no level tag");
+    for (const t of elev.tags) if (!/^(\+|-)\d+\.\d\d$|^±0\.00$/.test(t.elevation)) fail(`overlay-3: tag ${t.name} reads ${t.elevation}`);
+    if (theme === "dark") {
+      const pose = store.get().camera.pose!;
+      const target = new THREE.Vector3(...pose.target);
+      for (const [name, keep] of [["overlay-2-elev-zoom-in", 0.25], ["overlay-2-elev-zoom-out", 4]] as const) {
+        zoomToward(viewport.camera, target, keep);
+        viewport.nav.updated();
+        await still(name, theme);
+        store.dispatch({ type: "setCamera", to: pose });
+        viewport.renderNow();
+      }
+      // Criterion 7: no view, Show grid on: the lines at the base and the level rule; off: nothing.
+      reset();
+      store.dispatch({ type: "setShowGrid", on: true });
+      const full = await still("overlay-7-full-toggle", theme);
+      if (full.ticks.length !== reg.levels.length || full.level.length !== 1) fail(`overlay-7: ${full.ticks.length} ticks and ${full.level.length} rule segments`);
+      for (const [a, b] of full.ticks) if (Math.abs(b[0] - a[0] - OVERLAY.ruleTick) > 1e-6 || b[1] !== a[1]) fail("overlay-7: a tick is not 8 px to the right");
+      store.dispatch({ type: "setShowGrid", on: false });
+      await settle(250);
+      viewport.renderNow();
+      if (viewport.overlay.shown || viewport.overlay.last || layer!.style.display !== "none") fail("overlay-7: Show grid off still draws the overlay");
+      await painted();
+      await bridge.captureStill("overlay-7-full-toggle-off");
+      // Criterion 8: a data-still-chrome="model" still of story 3 shows the tags.
+      choose({ kind: "story", index: 3 });
+      document.body.dataset["stillChrome"] = "model";
+      try {
+        const st = await still("overlay-8-model-chrome", theme);
+        if (st.tags.length !== 2 || getComputedStyle(layer!).display === "none") fail(`overlay-8: ${st.tags.length} tags in a model-chrome still`);
+      } finally {
+        delete document.body.dataset["stillChrome"];
+      }
+    }
+  }
+  reset();
+  store.dispatch({ type: "setTheme", theme: "dark" });
+}

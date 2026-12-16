@@ -61,7 +61,7 @@ export const OVERLAY = {
   pillPad: 6,
   /** names longer than this are pills */
   circleChars: 3,
-  /** a bubble stays this far inside the free canvas; it slides at most this far to get there */
+  /** a bubble stays this far inside the canvas's edge (the free canvas already keeps it from the cards); it slides at most this far to get there */
   inset: 8,
   slideMax: 120,
   /** a colliding bubble steps out this far along its line; the gap two labels keep */
@@ -215,7 +215,15 @@ function lineParam(a0: readonly number[], a1: readonly number[], b0: readonly nu
 export interface OverlayFrame {
   project: (p: Vec3) => Px | null;
   free: Rect;
+  /** the canvas, CSS px: a bubble keeps 8 px inside its edge */
+  size: [number, number];
   measure: (text: string, weight: number) => number;
+}
+
+/** A label not drawn this frame, and why (§3.4.2, §3.4.4): the tests and the harness read it. */
+export interface OverlayMissing {
+  key: string;
+  why: "end-on" | "outside" | "slide" | "collision" | "frozen";
 }
 
 export interface BubbleLayout {
@@ -254,7 +262,8 @@ export interface OverlayLayout {
   bubbles: BubbleLayout[];
   tags: TagLayout[];
   /** the labels kept, each with whether it stepped out: what a tween freezes */
-  kept: Map<string, boolean>;
+  kept: Map<string, boolean>;  /** the labels not drawn, and why */
+  missing: OverlayMissing[];
 }
 
 const unit2 = (x: number, y: number): Px => {
@@ -333,10 +342,10 @@ function endsOf(a: Vec3, b: Vec3, project: OverlayFrame["project"]): Ends | null
   return { A, B, ua: unit2(Ae[0] - A[0], Ae[1] - A[1]), ub: unit2(Be[0] - B[0], Be[1] - B[1]), ka: eps / pa, kb: eps / pb, dir };
 }
 
-/** `a`-`b` run `px` CSS px past each end. */
-function extended(a: Vec3, b: Vec3, e: Ends | null, px: number): Seg {
+/** `a`-`b` run `pa` and `pb` CSS px past its ends (a negative run pulls the end in). */
+function extended(a: Vec3, b: Vec3, e: Ends | null, pa: number, pb: number): Seg {
   if (!e) return [a, b];
-  const sa = px * e.ka, sb = px * e.kb, d = e.dir;
+  const sa = pa * e.ka, sb = pb * e.kb, d = e.dir;
   return [[a[0] - sa * d[0], a[1] - sa * d[1], a[2] - sa * d[2]], [b[0] + sb * d[0], b[1] + sb * d[1], b[2] + sb * d[2]]];
 }
 
@@ -345,9 +354,10 @@ interface Candidate {
   cls: number;
   kind: 0 | 1;
   order: number[];
-  /** a bubble: where it stands, where it steps out to, its rect at each, and its leader */
-  bubble?: { b: Omit<BubbleLayout, "leader">; rect: (c: Px) => Rect; step: Px; tangent: (c: Px) => Px; fits: (c: Px) => boolean };
-  tag?: TagLayout;
+  /** a bubble: where it stands after any slide, where it steps out to, its rect, its tangent point, and what placing it trims */
+  bubble?: { b: Omit<BubbleLayout, "leader">; rect: (c: Px) => Rect; step: Px; tangent: (c: Px) => Px; fits: (c: Px) => boolean; placed: () => void };
+  /** a tag, after any slide, and what placing it trims */
+  tag?: { t: TagLayout; placed: () => void };
 }
 
 /**
@@ -358,56 +368,95 @@ interface Candidate {
 export function overlayLayout(g: OverlayGeometry, f: OverlayFrame, hovered: string | null, frozen: ReadonlyMap<string, boolean> | null): OverlayLayout {
   const o = OVERLAY;
   const F = f.free;
-  const out: OverlayLayout = { grid: [], hot: [], level: [], ticks: [], bubbles: [], tags: [], kept: new Map() };
+  const out: OverlayLayout = { grid: [], hot: [], level: [], ticks: [], bubbles: [], tags: [], kept: new Map(), missing: [] };
   const cands: Candidate[] = [];
-  const fitsIn = (r: Rect, inset: number) => r.left >= F.left + inset && r.right <= F.right - inset && r.top >= F.top + inset && r.bottom <= F.bottom - inset;
+  // Inside the free canvas (which keeps 8 px from every card), and 8 px inside the canvas's own edge.
+  const inFree = (r: Rect) => r.left >= F.left && r.right <= F.right && r.top >= F.top && r.bottom <= F.bottom;
+  const bubbleFits = (r: Rect) => inFree(r) && r.left >= o.inset && r.top >= o.inset && r.right <= f.size[0] - o.inset && r.bottom <= f.size[1] - o.inset;
   const bubbleRect = (c: Px, w: number): Rect => ({ left: c[0] - w / 2, right: c[0] + w / 2, top: c[1] - o.bubbleR, bottom: c[1] + o.bubbleR });
 
+  // The grid lines: each end's bubble a candidate; a bubble that slid inward pulls its line's overshoot back to it.
+  const lines: { line: OverlayGrid; e: Ends | null; hot: boolean; pull: [number, number] }[] = [];
   for (const line of g.grids) {
     const e = endsOf(line.a, line.b, f.project);
     const hot = line.name === hovered;
-    (hot ? out.hot : out.grid).push(extended(line.a, line.b, e, o.overshoot));
+    const info = { line, e, hot, pull: [0, 0] as [number, number] };
+    lines.push(info);
+    const which = line.ends === "both" ? [0, 1] : [1];
+    const miss = (why: OverlayMissing["why"]) => which.forEach((k) => out.missing.push({ key: `b:${line.name}:${k}`, why }));
     // A line seen end-on, or wholly outside the free canvas, draws no bubble.
-    if (!e || !segmentInRect(e.A, e.B, F)) continue;
+    if (!e) {
+      miss("end-on");
+      continue;
+    }
+    if (!segmentInRect(e.A, e.B, F)) {
+      miss("outside");
+      continue;
+    }
     const weight = line.selected ? 700 : 600;
     const w = bubbleWidth(line.name, weight, f.measure);
-    const ends: [number, Px, Px][] = line.ends === "both" ? [[0, e.A, e.ua], [1, e.B, e.ub]] : [[1, e.B, e.ub]];
-    for (const [which, E, u] of ends) {
+    for (const k of which) {
+      const [E, u] = k === 0 ? [e.A, e.ua] : [e.B, e.ub];
       const reach = bubbleReach(w / 2, u);
       // Tangent to the line's end, overshoot past the projected endpoint.
       const tip: Px = [E[0] + o.overshoot * u[0], E[1] + o.overshoot * u[1]];
-      const fits = (c: Px) => fitsIn(bubbleRect(c, w), o.inset);
-      let c: Px | null = null;
-      // Outside the free canvas, it slides inward along its line, at most 120 px, until it is 8 px inside.
+      const fits = (c: Px) => bubbleFits(bubbleRect(c, w));
+      let c: Px | null = null, slid = 0;
+      // Outside the free canvas, it slides inward along its line, at most 120 px.
       for (let s = 0; s <= o.slideMax; s++) {
         const at: Px = [Math.round(tip[0] + (reach - s) * u[0]), Math.round(tip[1] + (reach - s) * u[1])];
         if (fits(at)) {
-          c = at;
+          [c, slid] = [at, s];
           break;
         }
       }
-      if (!c) continue;
-      const cls = line.selected ? 0 : hot ? 1 : line.end ? 2 : 3;
+      const key = `b:${line.name}:${k}`;
+      if (!c) {
+        out.missing.push({ key, why: "slide" });
+        continue;
+      }
       cands.push({
-        key: `b:${line.name}:${which}`,
-        cls,
+        key,
+        cls: line.selected ? 0 : hot ? 1 : line.end ? 2 : 3,
         kind: 0,
-        order: [line.familyIndex, line.row, which],
+        order: [line.familyIndex, line.row, k],
         bubble: {
-          b: { key: `b:${line.name}:${which}`, name: line.name, c, w, selected: line.selected, hovered: hot },
+          b: { key, name: line.name, c, w, selected: line.selected, hovered: hot },
           rect: (p) => bubbleRect(p, w),
           step: [Math.round(c[0] + o.stepOut * u[0]), Math.round(c[1] + o.stepOut * u[1])],
           tangent: (p) => [p[0] - reach * u[0], p[1] - reach * u[1]],
           fits,
+          placed: () => {
+            info.pull[k] = slid;
+          },
         },
       });
     }
   }
 
   const levels = g.levels;
-  const tagCand = (l: OverlayLevel, i: number, at: Px) => {
-    cands.push({ key: `t:${l.name}`, cls: l.selected ? 0 : l.end ? 2 : 3, kind: 1, order: [l.elevation, i], tag: tagAt(`t:${l.name}`, l, at, f.measure) });
+  /**
+   * The tags hang at their lines' right ends; outside the free canvas they slide left along their lines, at most
+   * 120 px, as a bubble does (§3.4.4 rule 1). A column of tags slides together, by the most any of them needs, so
+   * it stays aligned; a tag that cannot fit is dropped alone.
+   */
+  const hung: { l: OverlayLevel; i: number; at: Px; slid: (s: number) => void }[] = [];
+  const tagCand = (l: OverlayLevel, i: number, at: Px, slid: (s: number) => void = () => {}) => hung.push({ l, i, at, slid });
+  const hangTags = () => {
+    const tagAtSlide = (h: (typeof hung)[number], s: number) => tagAt(`t:${h.l.name}`, h.l, [Math.round(h.at[0] - s), Math.round(h.at[1])], f.measure);
+    const need = hung.map((h) => {
+      for (let s = 0; s <= o.slideMax; s++) if (bubbleFits(tagAtSlide(h, s).pill)) return s;
+      return null;
+    });
+    const common = Math.max(0, ...need.filter((s): s is number => s !== null));
+    hung.forEach((h, k) => {
+      const key = `t:${h.l.name}`;
+      if (need[k] === null) return void out.missing.push({ key, why: "slide" });
+      const s = bubbleFits(tagAtSlide(h, common).pill) ? common : need[k]!;
+      cands.push({ key, cls: h.l.selected ? 0 : h.l.end ? 2 : 3, kind: 1, order: [h.l.elevation, h.i], tag: { t: tagAtSlide(h, s), placed: () => h.slid(s) } });
+    });
   };
+  const levelLines: { a: Vec3; b: Vec3; e: Ends | null; right: 0 | 1; pull: number }[] = [];
   if (levels.kind === "rule") {
     // The level rule: the reference box's vertical edge that projects furthest to screen-right, 8 px ticks to the right.
     const b = levels.box, ls = levels.levels;
@@ -441,13 +490,18 @@ export function overlayLayout(g: OverlayGeometry, f: OverlayFrame, hovered: stri
     // An elevation: each level a horizontal line across the drawing, 12 px past each end, its tag at the right end.
     levels.lines.forEach((ln, i) => {
       const e = endsOf(ln.a, ln.b, f.project);
-      out.level.push(extended(ln.a, ln.b, e, o.levelOvershoot));
+      const info = { a: ln.a, b: ln.b, e, right: 1 as 0 | 1, pull: 0 };
+      levelLines.push(info);
       if (!e) return;
       const ea: Px = [e.A[0] + o.levelOvershoot * e.ua[0], e.A[1] + o.levelOvershoot * e.ua[1]];
       const eb: Px = [e.B[0] + o.levelOvershoot * e.ub[0], e.B[1] + o.levelOvershoot * e.ub[1]];
-      tagCand(ln.level, i, eb[0] > ea[0] ? eb : ea);
+      info.right = eb[0] > ea[0] ? 1 : 0;
+      // A tag that slid in pulls its line's right end back to it.
+      tagCand(ln.level, i, info.right ? eb : ea, (s) => (info.pull = s));
     });
   }
+
+  hangTags();
 
   // Priority (§3.4.4): selected > hovered > family ends (base, top) > the rest; bubbles before tags in a class; then family and line order (tags bottom up).
   cands.sort((a, b) => a.cls - b.cls || a.kind - b.kind || cmp(a.order, b.order));
@@ -458,22 +512,45 @@ export function overlayLayout(g: OverlayGeometry, f: OverlayFrame, hovered: stri
       const k = c.bubble;
       let at: Px | null = null, stepped = false;
       if (frozen) {
-        if (!frozen.has(c.key)) continue;
+        if (!frozen.has(c.key)) {
+          out.missing.push({ key: c.key, why: "frozen" });
+          continue;
+        }
         stepped = frozen.get(c.key)!;
         at = stepped ? k.step : k.b.c;
       } else if (!hits(k.rect(k.b.c))) at = k.b.c;
       else if (k.fits(k.step) && !hits(k.rect(k.step))) [at, stepped] = [k.step, true];
-      if (!at) continue;
+      if (!at) {
+        out.missing.push({ key: c.key, why: "collision" });
+        continue;
+      }
       placed.push(k.rect(at));
+      k.placed();
       out.kept.set(c.key, stepped);
       out.bubbles.push({ ...k.b, c: at, leader: stepped ? [k.tangent(k.b.c), k.tangent(at)] : null });
     } else if (c.tag) {
-      const t = c.tag;
-      if (frozen ? !frozen.has(c.key) : !fitsIn(t.pill, 0) || hits(t.pill)) continue;
+      const t = c.tag.t;
+      const why = frozen ? (frozen.has(c.key) ? null : "frozen") : hits(t.pill) ? "collision" : null;
+      if (why) {
+        out.missing.push({ key: c.key, why });
+        continue;
+      }
       placed.push(t.pill);
+      c.tag.placed();
       out.kept.set(c.key, false);
       out.tags.push(t);
     }
+  }
+  for (const { a, b, e, right, pull } of levelLines) {
+    const half = e ? 0.45 * Math.hypot(e.B[0] - e.A[0], e.B[1] - e.A[1]) : 0;
+    const run = Math.max(o.levelOvershoot - pull, -half);
+    out.level.push(extended(a, b, e, right ? o.levelOvershoot : run, right ? run : o.levelOvershoot));
+  }
+  // The lines, each end run its overshoot past the endpoint, or pulled back to the bubble that slid onto it.
+  for (const { line, e, hot, pull } of lines) {
+    const half = e ? 0.45 * Math.hypot(e.B[0] - e.A[0], e.B[1] - e.A[1]) : 0;
+    const run = (k: 0 | 1) => Math.max(o.overshoot - pull[k], -half);
+    (hot ? out.hot : out.grid).push(extended(line.a, line.b, e, run(0), run(1)));
   }
   return out;
 }
@@ -672,7 +749,7 @@ export class BuildingOverlay {
       if (!(v.z >= -1 && v.z <= 1)) return null;
       return [((v.x + 1) / 2) * width, ((1 - v.y) / 2) * height];
     };
-    const L = overlayLayout(g, { project, free, measure: this.measure }, this.hovered, moving ? this.frozen : null);
+    const L = overlayLayout(g, { project, free, size: [width, height], measure: this.measure }, this.hovered, moving ? this.frozen : null);
     if (!moving || !this.frozen) this.frozen = L.kept;
     this.last = L;
     const on = g.exempt ? this.kept : this.cut, off = g.exempt ? this.cut : this.kept;
