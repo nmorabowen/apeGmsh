@@ -464,7 +464,7 @@ lin = results.lineage            # Lineage(...) — NEVER raises
 
 disp = results.nodes.get(component="displacement_z", pg="Top")
 
-# After-solve check — assess, not a Qt window (ADR 0094). See assess.md.
+# After-solve check — assess, not a viewer window (ADR 0094). See assess.md.
 report = results.assess(figures=True)
 print(report.text)
 # report.figures: read_file each PNG; () if SKIP_VIEWER / no GL
@@ -493,14 +493,13 @@ ever defaulted. `emit_default` and `read_deck_mpco` refuse to replace an
 earlier run's `.ladruno` unless `overwrite=True`.
 <!-- verified: tests/test_results_live_default_format.py::test_a_stock_run_whose_kind_is_not_a_fact_refuses_by_name, tests/test_results_live_default_format.py::test_a_staged_deck_mpco_converts_and_keeps_the_mpco -->
 
-**Agents do not open a viewer to check a solve.** Qt / web windows are
-for humans who asked to look. `results.viewer()` default is
-`blocking=None` (auto): `True` in scripts / CLI, `False` (subprocess)
-in a Jupyter kernel; an in-memory Results in a notebook raises
-`RuntimeError` (open it with a `Results.from_*` constructor). An **explicit** `blocking=True` still crashes the kernel.
+**Agents do not open a viewer to check a solve.** apeGmshViewer is for
+humans who asked to look, and it needs declarations made while building the
+model (`viewer.md` §0). The Qt / web viewers below are **retiring**
+(2026-12-16); do not recommend them.
 
 ```python
-# Only if the human asked to look:
+# RETIRING Qt/trame surface — kept only so you can read old scripts; send the human to apeGmshViewer:
 results.show_web()                  # inline trame/pyvista; step slider + layer toggles
 results.viewer()                    # auto-detect (or pass blocking=False to force subprocess)
 
@@ -680,11 +679,10 @@ Reading the diagnostic:
   rotational DOFs — use `ndf=6` for 3-D frame/shell models.
 - **Omitting `model=`/`model_h5=` on a `Results` constructor.** Raises
   `TypeError` since ADR 0020 — every constructor needs a model.
-- **Opening Qt to check a solve.** After `Results.from_*` / `get_fem_data`,
+- **Opening a viewer to check a solve.** After `Results.from_*` / `get_fem_data`,
   `report = results.assess(figures=True)` (or `fem.assess()` pre-solve);
   print `report.text`; `read_file` each PNG. Inspect is inventory. See
-  `assess.md`. `results.viewer()` default is auto (`blocking=None`); an
-  explicit `blocking=True` still crashes a Jupyter kernel. Open a viewer
+  `assess.md`. The Qt `results.viewer()` is retiring; apeGmshViewer opens
   only when the human asked.
 
 ---
@@ -703,7 +701,7 @@ A consideration that worked for a CAD + mesh review:
 2. Mesh in a second process (`--phase mesh`) so the CAD window can
    stay up.
 3. After mesh or solve: `assess()` then `render()`, not `viewer()`.
-4. Loads show in MeshViewer (Display → Force arrows), not ModelViewer.
+4. (The studio's MeshViewer / ModelViewer windows are retiring with the Qt stack; loads and results are looked at in apeGmshViewer.)
 
 Do not copy this into `SKILL.md` as a mandatory pipeline. Do not add
 MCP CAD tools to freeze the steps. Promotion of working steps is a

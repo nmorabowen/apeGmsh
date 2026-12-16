@@ -269,7 +269,9 @@ Sanity oracle worth remembering: a **circular** section's ω is ~0
 everywhere (circles don't warp) — a visibly non-zero ω contour on a
 disk means the mesh/solve is wrong.
 
-## 8. Inspector (`sec.viewer()`)
+## 8. Inspector (`sec.viewer()`) — Qt, retiring (2026-12-16)
+
+All Qt windows are being deleted; use the headless methods below.
 
 Standalone Qt + matplotlib panel — deliberately NOT the
 0014/0042/0056 viewer family. Left: mesh + glyphs (centroid, shear
@@ -377,7 +379,7 @@ must NOT be moved onto a worker. (The B6 properties worker is threaded
 only because it drives Gmsh.) Documents with no `GJ` get an inert
 placeholder — the harness fixes the torsional DOF at both nodes.
 
-**GUI** — `launch_builder(path_or_doc=None, blocking=True)`; notebooks
+**GUI** (Qt, retiring) — `launch_builder(path_or_doc=None, blocking=True)`; notebooks
 pass `blocking=False` (`%gui qt`). Same S6 contract as the inspector
 (Qt absent → `ImportError`; `QT_QPA_PLATFORM=offscreen` on Windows →
 `RuntimeError` from the launcher, window class stays

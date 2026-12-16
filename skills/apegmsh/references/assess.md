@@ -3,8 +3,9 @@
 
 After `get_fem_data` / `Results.from_*` the check is the trio
 `fem.assess()` → `osm.assess()` → `results.assess()`, then `read_file`
-each PNG in `report.figures`. Not `viewer()` / `show_web()`. Qt is for
-humans who asked to look, and only after assess.
+each PNG in `report.figures`. Not `viewer()` / `show_web()`: the Qt and
+PyVista viewers are being retired (2026-12-16), and apeGmshViewer is for
+humans who asked to look (`viewer.md`), only after assess.
 
 Read `report.skipped` **and** the Verdict line before treating
 `0 error(s)` as a pass. A FAIL-reserved check that did not run is
@@ -65,8 +66,8 @@ Refused with a `ValueError` that names the alternative:
 `view="reactions"` with `component="reaction_x|_y|_z"` (use
 `"reactions"`), and `deform=(field, s)` with a field other than
 displacement / velocity / acceleration. No `setup=`. In-process
-is the default; `python -m apeGmsh.viewers render …` is the
-out-of-kernel door so a GL crash does not kill the notebook.
+is the default (VTK path, retiring); `python -m apeGmsh.viewers render …` is the
+out-of-kernel door (retiring) so a GL crash does not kill the notebook.
 
 **On Windows** (ADR 0128 slice 6) every still verb draws through
 apeGmshViewer (`apegmsh-view/1`, via `agent_view.render_stills`, below),
@@ -113,7 +114,7 @@ if no mesh), `g.mesh.render("mesh.png")` (live Gmsh, not `fem.render`).
 Snapshot mesh stills stay on `fem.render`.
 
 Do not call `g.model.viewer()` / `g.mesh.viewer()` / `results.viewer()`
-/ `show_web` / `gui()` for diagnosis.
+/ `show_web` / `gui()` for diagnosis, nor recommend them: they are retiring.
 
 ## Viewer stills — apeGmshViewer (ADR 0128)
 
