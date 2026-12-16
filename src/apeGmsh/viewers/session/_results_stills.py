@@ -25,7 +25,6 @@ Gauss component is an element field (R16b, VA6e). Linux keeps the session path (
 from __future__ import annotations
 
 import json
-import tempfile
 import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
@@ -35,7 +34,6 @@ from apeGmsh.agent_view import (
     NODAL_FIELDS,
     SPEC_VERSION,
     ladruno_files,
-    mesh_spec,
     shoot,
 )
 from apeGmsh.results.readers._ladruno_element_io import (
@@ -54,6 +52,7 @@ from ..render import (
     _require_deform,
     _require_view,
     _resolve_camera,
+    fem_still,
 )
 
 if TYPE_CHECKING:
@@ -596,15 +595,6 @@ def _require_pair_fem(results: Any, files: dict[str, str], verb: str) -> None:
         f"results.{verb} on Windows draws {model}'s mesh, but these Results are bound "
         f"to another FEMData (a fem= or bind() override, R22b). Render them without it."
     )
-
-
-def fem_still(fem: Any, path: Path, *, camera: str, size: list[int]) -> Path:
-    """G7: an in-memory ``FEMData`` drawn through a temporary ``model.h5``."""
-    with tempfile.TemporaryDirectory(prefix="apegmsh-fem-") as tmp:
-        model = Path(tmp) / "model.h5"
-        fem.to_h5(str(model))
-        _, written = shoot(mesh_spec(model, camera=camera, size=size), {"mesh": path})
-    return written["mesh"]
 
 
 def _stage_index(results: Any, stage_id: str) -> int:

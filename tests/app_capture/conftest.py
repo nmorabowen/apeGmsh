@@ -1,7 +1,9 @@
 """The app-capture lane (V5 PR1): stills drawn by the built apeGmshViewer.
 
 These tests run the real app (``agent_view.render_stills``), so they need
-``$APEGMSH_VIEWER`` (or the per-user install) and a GPU path that can draw
+``$APEGMSH_VIEWER`` set to a build of this checkout's ``apeGmshViewer/``
+(``npm ci``, ``node scripts/build.mjs``, ``npx electron-builder --win --dir``:
+``out/installer/win-unpacked/apeGmshViewer.exe``) and a GPU path that can draw
 WebGL2: a Windows machine. GitHub's ubuntu runners cannot (WebGL2 is
 blocklisted under xvfb, #2649/#2656); its windows-latest runners can
 (``viewer-capture-probe.yml`` ``probe-windows``).
@@ -28,21 +30,23 @@ REQUIRED = os.environ.get("APEGMSH_APP_CAPTURE_REQUIRED") == "1"
 PLATE = {"lx": 4.0, "ly": 1.0, "n": (9, 3), "n_steps": 5}
 
 
-def _viewer() -> Path:
-    from apeGmsh.agent_view import find_viewer
-
-    return find_viewer()
-
-
 @pytest.fixture(scope="session")
 def app_viewer() -> Path:
-    """The apeGmshViewer executable; a skip without one (a failure where required)."""
-    try:
-        return _viewer()
-    except FileNotFoundError as exc:
-        if REQUIRED:
-            pytest.fail(f"APEGMSH_APP_CAPTURE_REQUIRED=1 and the app is not found: {exc}")
-        pytest.skip(f"app-capture needs the built apeGmshViewer: {exc}")
+    """The apeGmshViewer executable ``$APEGMSH_VIEWER`` names; a skip without one
+    (a failure where required). The per-user install is never used: it is
+    whatever build was installed last, not this checkout's app."""
+    from apeGmsh.agent_view import VIEWER_ENV, find_viewer
+
+    if not os.environ.get(VIEWER_ENV):
+        why = f"${VIEWER_ENV} is unset; app-capture runs only against a named build of this checkout's app"
+    else:
+        try:
+            return find_viewer()
+        except FileNotFoundError as exc:
+            why = str(exc)
+    if REQUIRED:
+        pytest.fail(f"APEGMSH_APP_CAPTURE_REQUIRED=1 and the app cannot run: {why}")
+    pytest.skip(f"app-capture needs the built apeGmshViewer: {why}")
 
 
 def plate_fem_and_data():
