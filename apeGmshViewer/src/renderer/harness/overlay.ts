@@ -1,7 +1,7 @@
 // The capture harness: the building overlay stills of ADR 0143 S4 (the
 // design brief's §5 "S4 — overlay").
 
-import { OVERLAY, worldPerPx, type BubbleLayout, type OverlayLayout } from "../buildingOverlay.ts";
+import { OVERLAY, overlayGeometry, worldPerPx, type BubbleLayout, type OverlayLayout } from "../buildingOverlay.ts";
 import { chromeRects, type Rect } from "../gizmo.ts";
 import { zoomToward } from "../navigation.ts";
 import * as THREE from "three";
@@ -90,11 +90,43 @@ export async function captureOverlay(ctx: HarnessContext, settle: (ms?: number) 
       for (const b of L.bubbles) if (overlaps(bubbleRect(b), grown)) fail(`${name}: bubble ${b.name} under the chrome at ${JSON.stringify(c)}`);
     }
   };
-  /** Criterion 1: a bubble Ø 22 (or a pill of text + 12, 22 high), tangent to its line 10 px past its end. */
+  /**
+   * Criterion 1, read off the page: each drawn bubble's box is 22 × 22 (a pill 22 high), its label Archivo Narrow 600 12 px, and its
+   * centre 10 + 11 px past its line's projected end (fewer when it slid inward, never more). Returns how many sit tangent and how many slid.
+   */
   const bubblesSized = (name: string, L: OverlayLayout) => {
-    for (const b of L.bubbles) if (b.name.length <= OVERLAY.circleChars ? b.w !== 22 : b.w < 22) fail(`${name}: bubble ${b.name} is ${b.w} wide`);
-    const r = layer!.querySelector<SVGRectElement>("rect.overlay-bubble")?.getBBox();
-    if (!r) fail(`${name}: no bubble drawn`);
+    const rects = [...layer!.querySelectorAll<SVGRectElement>("rect.overlay-bubble")];
+    if (!rects.length || rects.length !== L.bubbles.length) fail(`${name}: ${rects.length} bubbles drawn for ${L.bubbles.length} laid out`);
+    for (const r of rects) {
+      const box = r.getBoundingClientRect();
+      const sw = Number(r.getAttribute("stroke-width"));
+      // The client box is the geometry's (the stroke not included): Ø 22 is it grown by the stroke.
+      const w = box.width + sw, h = box.height + sw;
+      if (Math.abs(h - 22) > 1e-6 || ((r.dataset["name"] ?? "").length <= OVERLAY.circleChars && Math.abs(w - 22) > 1e-6)) fail(`${name}: bubble ${r.dataset["name"]} is ${w} x ${h}`);
+      if (sw !== OVERLAY.bubbleStroke && sw !== OVERLAY.bubbleStrokeHot) fail(`${name}: bubble stroke ${sw}`);
+    }
+    for (const t of layer!.querySelectorAll<SVGTextElement>("text")) {
+      const cs = getComputedStyle(t);
+      if (!cs.fontFamily.includes("Archivo Narrow") || cs.fontSize !== "12px" || !["400", "600", "700"].includes(cs.fontWeight)) fail(`${name}: a label in ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`);
+    }
+    const s = store.get();
+    if (s.building.status !== "ready") return { tangent: 0, slid: 0 };
+    const g = overlayGeometry(s.clip.view, s.clip.showGrid, s.building, viewport.sliderBox()!)!;
+    const v = new THREE.Vector3();
+    const { width, height } = viewport.gizmoView();
+    let tangent = 0, slid = 0;
+    for (const b of L.bubbles) {
+      if (b.leader || b.name.length > OVERLAY.circleChars) continue;
+      const [line, end] = [g.grids.find((x) => x.name === b.name)!, b.key.endsWith(":0") ? 0 : 1];
+      const p = end ? line.b : line.a;
+      v.set(p[0], p[1], p[2]).project(viewport.camera);
+      const d = Math.hypot(b.c[0] - ((v.x + 1) / 2) * width, b.c[1] - ((1 - v.y) / 2) * height);
+      if (d > OVERLAY.overshoot + OVERLAY.bubbleR + 1) fail(`${name}: bubble ${b.key} is ${d} px past its line's end`);
+      if (d >= OVERLAY.overshoot + OVERLAY.bubbleR - 1) tangent++;
+      else slid++;
+    }
+    console.info(`S4-TANGENT ${name} ${tangent} ${slid}`);
+    return { tangent, slid };
   };
   const choose = (part: { kind: "story"; index: number } | { kind: "plan"; level: string } | { kind: "grid"; name: string }) => store.dispatch({ type: "chooseBuildingView", part });
   const reset = () => {
@@ -121,6 +153,7 @@ export async function captureOverlay(ctx: HarnessContext, settle: (ms?: number) 
       const p = await still("overlay-5-stress-plan", theme);
       noOverlap("overlay-5", p);
       clearOfChrome("overlay-5", p);
+      bubblesSized("overlay-5", p);
       const families = [...new Set(reg.grids.map((g) => g.family))];
       for (const f of families) {
         const lines = reg.grids.filter((g) => g.family === f);
@@ -174,6 +207,18 @@ export async function captureOverlay(ctx: HarnessContext, settle: (ms?: number) 
       store.dispatch({ type: "setCamera", to: { eye: [pose.eye[0] - shift, pose.eye[1], pose.eye[2]], target: [pose.target[0] - shift, pose.target[1], pose.target[2]], up: pose.up } });
       const rail = await still("overlay-6-rail", theme);
       clearOfChrome("overlay-6", rail);
+      // Read off the page: no drawn bubble's box (its stroke included) reaches #rail's rect grown 8 px.
+      const r = document.getElementById("rail")!.getBoundingClientRect();
+      for (const el of layer!.querySelectorAll<SVGRectElement>("rect.overlay-bubble")) {
+        const b = el.getBoundingClientRect(), sw = Number(el.getAttribute("stroke-width")) / 2;
+        for (const c of document.getElementById("rail")!.children) {
+          const k = c.getBoundingClientRect();
+          if (!(c as HTMLElement).hidden && k.width > 0 && b.right + sw > k.left - 8 && b.left - sw < k.right + 8 && b.bottom + sw > k.top - 8 && b.top - sw < k.bottom + 8) fail(`overlay-6: bubble ${el.dataset["name"]} within 8 px of the rail card at ${k.left}`);
+        }
+      }
+      const { slid } = bubblesSized("overlay-6", rail);
+      if (slid < 1) fail("overlay-6: no bubble slid inward off the rail");
+      if (r.width <= 0) fail("overlay-6: the rail is not shown");
       store.dispatch({ type: "setCamera", to: pose });
     }
     // Criterion 3: the elevation on C: horizontal level lines with tags at the right end; crossing lines with top bubbles only.
@@ -196,9 +241,19 @@ export async function captureOverlay(ctx: HarnessContext, settle: (ms?: number) 
       }
       // Criterion 7: no view, Show grid on: the lines at the base and the level rule; off: nothing.
       reset();
+      await settle(250);
+      viewport.renderNow();
+      await painted();
+      await bridge.captureStill("overlay-7-full-before");
       store.dispatch({ type: "setShowGrid", on: true });
       const full = await still("overlay-7-full-toggle", theme);
       if (full.ticks.length !== reg.levels.length || full.level.length !== 1) fail(`overlay-7: ${full.ticks.length} ticks and ${full.level.length} rule segments`);
+      // The rule stands on the box's vertical edge that projects furthest to screen-right.
+      const box = viewport.sliderBox()!, cam = viewport.camera, { width } = viewport.gizmoView();
+      const zMid = (reg.levels[0]!.elevation + reg.levels.at(-1)!.elevation) / 2;
+      const xs = [box.lo[0], box.hi[0]].flatMap((x) => [box.lo[1], box.hi[1]].map((y) => ({ x, y, px: ((new THREE.Vector3(x, y, zMid).project(cam).x + 1) / 2) * width })));
+      const right = xs.reduce((a, b) => (b.px > a.px ? b : a));
+      if (full.level[0]![0][0] !== right.x || full.level[0]![0][1] !== right.y) fail(`overlay-7: the rule stands at ${full.level[0]![0]}, not the screen-rightmost edge ${right.x}, ${right.y}`);
       for (const [a, b] of full.ticks) if (Math.abs(b[0] - a[0] - OVERLAY.ruleTick) > 1e-6 || b[1] !== a[1]) fail("overlay-7: a tick is not 8 px to the right");
       store.dispatch({ type: "setShowGrid", on: false });
       await settle(250);
