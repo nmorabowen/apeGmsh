@@ -90,12 +90,21 @@ PKGS = {"core", "mesh", "viz", "results", "_kernel", "fem"}
 # ``mesh → core`` eager edge.  The dependency is one-way: ``core``
 # never imports from ``mesh``, so no cycle is reintroduced — the
 # P1-K invariant ("no ``core <-> mesh`` triple survives") holds.
+# ADR 0143 Amendment 1 (S2a) same-commit reviewed delta: the new
+# ``mesh/_building_h5.py`` (the ``/building`` zone writer/reader) eagerly
+# imports the registration from the leaf ``_kernel.building`` — ONE
+# downward ``mesh -> _kernel`` triple, the polarity every mesh leaf has.
 BASELINE = {
     ("_kernel", "fem", "_kernel/resolvers/_mass_resolver.py"),
     # ADR 0091: LoadResolver.element_volume mirrors MassResolver's
     # isoparametric higher-order volume — the same HT10 downward edge
     # into leaf-pure ``apeGmsh.fem``.
     ("_kernel", "fem", "_kernel/resolvers/_load_resolver.py"),
+    # ADR 0143 S2b: the g.building composite eagerly imports Levels /
+    # GridLine and the registration rules from the leaf
+    # ``_kernel.building`` -- the downward core->_kernel edge every
+    # declaration composite has.
+    ("core", "_kernel", "core/BuildingComposite.py"),
     ("core", "_kernel", "core/ConstraintsComposite.py"),
     # ADR 0049 PR-4: DecoupledNodesComposite eagerly imports
     # ``DecoupledNodeDef`` from ``_kernel.defs.decoupled`` — the same
@@ -131,6 +140,7 @@ BASELINE = {
     ("mesh", "_kernel", "mesh/FEMData.py"),
     ("mesh", "_kernel", "mesh/PhysicalGroups.py"),
     ("mesh", "_kernel", "mesh/__init__.py"),
+    ("mesh", "_kernel", "mesh/_building_h5.py"),
     ("mesh", "_kernel", "mesh/_compose.py"),
     ("mesh", "_kernel", "mesh/_element_types.py"),
     ("mesh", "_kernel", "mesh/_mesh_selection.py"),

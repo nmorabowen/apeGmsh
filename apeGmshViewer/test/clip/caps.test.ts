@@ -26,14 +26,17 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as THREE from "three";
 import { planesShapeOf } from "../../src/panels/planes.ts";
-import { CAP_FILL, CAP_STEP, capKeys, CapLayer, capShade, releaseAware, solidTable } from "../../src/renderer/caps.ts";
+import { capFill, capFillTexture, CAP_STEP, capKeys, CapLayer, capShade, releaseAware, solidTable } from "../../src/renderer/caps.ts";
+import type { LineMaterial } from "three/addons/lines/LineMaterial.js";
+import { themeTokens, toHexNumber } from "../../src/theme/tokens.ts";
 import { sliderBox, SectionClip } from "../../src/renderer/clip.ts";
 import { colormapTexture, shownAt } from "../../src/renderer/colormapTexture.ts";
 import { toLinear } from "../../src/renderer/contour.ts";
-import { GizmoInteractor, PlaneGizmos } from "../../src/renderer/gizmo.ts";
+import { GizmoInteractor, HANDLE, PlaneGizmos } from "../../src/renderer/gizmo.ts";
+import { BuildingMarks } from "../../src/renderer/buildingMarks.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
 import type { BlobStore } from "../../src/state/blobs.ts";
-import { halfSpacesOf, gizmoPlanes, type HalfSpace } from "../../src/state/clip.ts";
+import { halfSpacesOf, type HalfSpace } from "../../src/state/clip.ts";
 import { NO_DATA_RGB, rampT, sampleCmap } from "../../src/state/contour.ts";
 import { initialState, reduce } from "../../src/state/reduce.ts";
 import { ALL_SOLIDS_HIDDEN, contourView, cutFaceNote, deformView, NO_NODE_TABLE, NO_SOLID_CELLS, type ContourView } from "../../src/state/selectors.ts";
@@ -161,14 +164,16 @@ test("F-EXEMPT: renderNow cuts the model and never a cap, by its own plane or an
   const scene = new THREE.Scene();
   const model = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial());
   scene.add(model, caps.root);
+  const camera = new THREE.PerspectiveCamera();
+  // ADR 0143 S1b: a frame also lays out the plane handles (none here) and draws them over the frame.
   const receiver = {
-    clip, scene, camera: new THREE.PerspectiveCamera(),
-    renderer: { render: () => {} }, highlight: new THREE.Group(), halo: { pulsing: false, render: () => {} }, lastRenderMs: 0, requestRender: () => {},
+    clip, scene, camera, gizmos: new PlaneGizmos(), marks: new BuildingMarks(), gizmoView: () => ({ camera, width: 1, height: 1 }),
+    renderer: { render: () => {}, autoClear: true, clearDepth: () => {} }, highlight: new THREE.Group(), halo: { pulsing: false, render: () => {} }, lastRenderMs: 0, requestRender: () => {},
   };
   proto.renderNow.call(receiver);
   assert.equal((model.material as THREE.Material).clippingPlanes, clip.planes, "the model is cut");
   for (const c of caps.drawn) assert.ok(!(c.mesh.material as THREE.Material).clippingPlanes?.length, "no plane cuts a cap");
-  // Each cap sits CAP_STEP of its extent on the discarded side of its own plane: under the gizmo quad, never on it.
+  // Each cap sits CAP_STEP of its extent on the discarded side of its own plane: under its plane's trace and fill (and the V4e2 quad before them), never on it.
   for (const c of caps.drawn) {
     const p = c.mesh.position;
     const along = c.cut.normal[0] * p.x + c.cut.normal[1] * p.y + c.cut.normal[2] * p.z;
@@ -226,10 +231,23 @@ test("F-LUT: the cap's clim and colormap are the contour's, and its values are t
   // With no contour, one flat fill that is not the no-data colour.
   h.store.dispatch({ type: "setColourBy", by: "group" });
   capsNow(h, caps);
+  // ADR 0143 S1b: the fill is the theme's capFill (this layer is on the default, dark, theme).
+  const CAP_FILL = capFill("dark");
   const fill = CAP_FILL.map(toLinear);
   const flat = shown(caps.drawn[0]!.mesh);
   assert.ok(Array.from(flat).every((x, i) => Math.abs(x - fill[i % 3]!) < 1e-6), "the flat fill");
   assert.ok(Math.hypot(...CAP_FILL.map((c, k) => c - NO_DATA_RGB[k]!)) > 0.15, "the fill is far from the no-data colour");
+  // ADR 0143 S1b criterion 9: the cap is bounded by a 1 px capEdge outline, and both follow the theme.
+  const outline = caps.drawn[0]!.outline;
+  const edgeColour = (mode: "dark" | "light") => new THREE.Color().setHex(toHexNumber(themeTokens(mode).capEdge));
+  assert.ok((outline.material as LineMaterial).color.equals(edgeColour("dark")), "the outline is the dark capEdge");
+  assert.equal((outline.material as LineMaterial).linewidth, 1, "1 px");
+  caps.setTheme("light");
+  assert.equal((caps.drawn[0]!.mesh.material as THREE.MeshStandardMaterial).map, capFillTexture("light"), "the light theme's flat fill");
+  assert.ok((outline.material as LineMaterial).color.equals(edgeColour("light")), "the light capEdge");
+  assert.notDeepEqual(capFill("light"), capFill("dark"), "the light fill is its own, not the dark one");
+  caps.setTheme("dark");
+  assert.equal((caps.drawn[0]!.mesh.material as THREE.MeshStandardMaterial).map, capFillTexture("dark"));
 });
 
 test("no data: a cut point next to a node with no data is no data on the cap, never 0 (contour_nodata)", async () => {
@@ -346,6 +364,7 @@ function dragRig(h: H) {
     combinationSource: () => null,
     geometryInfo: null,
     aim: proto.aim,
+    gizmoView: (Viewport.prototype as unknown as { gizmoView: unknown }).gizmoView,
     selectAt: proto.selectAt,
     settleCaps: proto.settleCaps,
     pickAt: () => null,
@@ -356,7 +375,7 @@ function dragRig(h: H) {
   receiver["gizmoInput"] = gizmo;
   // The viewport's onState: the gizmos follow the planes, then the caps settle.
   const onState = () => {
-    gizmos.sync(gizmoPlanes(h.store.get().clip), box);
+    gizmos.sync(h.store.get().clip, box);
     proto.settleCaps.call(receiver);
   };
   const off = (h.store as Store).subscribe(onState);
@@ -379,25 +398,29 @@ test("F-SETTLED: no slice while a gizmo drags (the caps hidden), one on release;
     assert.equal(r.caps.count, 1);
     const g = r.gizmos.geometries().get(id)!;
     const along = (t: number) => r.pixel([g.centre[0] + t * g.normal[0], g.centre[1] + t * g.normal[1], g.centre[2] + t * g.normal[2]]);
-    r.send("pointerdown", along(0));
-    assert.equal(r.gizmo.dragging, true, "the press grabbed the quad");
+    // ADR 0143 S1b: the arrow's shaft is what a drag grabs (no quad); a press 0.3 of the arrow up it.
+    const l = r.gizmos.layoutOf(id, { camera: r.receiver["camera"] as THREE.PerspectiveCamera, width: 800, height: 800 })!;
+    r.send("pointerdown", along(0.3 * HANDLE.arrow * l.perPx));
+    assert.equal(r.gizmo.dragging, true, "the press grabbed the shaft");
     const offsets: number[] = [];
-    for (const t of [0.1, 0.2, 0.3, 0.4, 0.5]) {
+    for (const t of [0.5, 0.6, 0.7, 0.8, 0.9]) {
       r.send("pointermove", along(t));
       offsets.push(h.store.get().clip.planes[0]!.offset);
       assert.equal(r.caps.count, 0, "mid-drag the caps are hidden");
     }
     assert.equal(new Set(offsets).size, 5, "five moves moved the plane five times");
     assert.equal(r.caps.slices, 1, "0 slices during the drag");
-    r.send("pointerup", along(0.5));
+    r.send("pointerup", along(0.9));
     assert.equal(r.gizmo.dragging, false);
     assert.equal(r.caps.slices, 2, "1 slice on release");
     assert.equal(r.caps.count, 1, "the cap is back, at the released plane");
     const z = -h.store.get().clip.planes[0]!.offset;
     assert.ok(r.caps.drawn[0]!.slice.positions.every((x, i) => i % 3 !== 2 || Math.abs(x - z) < 1e-9), "on the plane where it was released");
-    // A press and release with no move (a click through the quad): nothing to slice.
-    r.send("pointerdown", along(0.5));
-    r.send("pointerup", along(0.5));
+    // A press and release with no move (a click on the knob): nothing to slice.
+    const knob = r.gizmos.layoutOf(id, { camera: r.receiver["camera"] as THREE.PerspectiveCamera, width: 800, height: 800 })!.knobPx;
+    r.send("pointerdown", [knob[0], knob[1]]);
+    assert.equal(r.gizmo.dragging, true, "the knob took the press");
+    r.send("pointerup", [knob[0], knob[1]]);
     assert.equal(r.caps.slices, 2, "a click slices nothing");
     // A held panel slider likewise: no slice per tick, one on release.
     (r.receiver["setSliding"] = (Viewport.prototype as unknown as { setSliding: unknown }).setSliding);

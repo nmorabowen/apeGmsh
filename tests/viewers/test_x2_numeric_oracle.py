@@ -1,5 +1,10 @@
 """X2-e — numeric oracle: the DATA the old path draws (#1684).
 
+V5: the VTK stills are deleted, so the still tests that captured them are
+gone; the seam, the goldens and their physics check stay for the
+``export_animation`` oracle (``test_x2_numeric_oracle_anim.py``) and the
+session style tests, which go with the Qt results window.
+
 Maintainer ruling 2026-10-11 (#1663/#1665): X2 accepts the session
 path's *look* and re-baselines the image goldens from it. What must not
 change is the data drawn. This module pins, from the OLD path
@@ -98,10 +103,7 @@ _CAMERA = G._MANIFEST["camera"]
 # =====================================================================
 
 
-# The VTK-scene tests take ``vtk_stills`` (they read VTK actors, so they run
-# where VTK is the platform's still path, G2); section 7 checks the numbers
-# the app draws from the plate's ``.ladruno`` (VA6e #2794 removed VA6b's pin).
-vtk_stills = G.vtk_stills
+# Section 7 checks the numbers the app draws from the plate's ``.ladruno``.
 plate_set = G.plate_set
 plate_app = G.plate_app
 
@@ -518,94 +520,13 @@ def _by_name(records: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
 
 # =====================================================================
-# 1. results.render, per view
+# The goldens are the fixture's data (no rendering)
 # =====================================================================
+#
+# The still records (``render.*``, ``pack.*``) were captured from the VTK
+# stills, which V5 deleted; the drawn data they hold is still the fixture's.
 
 _RENDER = G._MANIFEST["render"]
-
-
-def _render_view(plate: Results, tmp_path: Path, which: str, **over: Any):
-    """``results.render`` of the golden view ``which`` (``over`` mutates)."""
-    spec = _RENDER[which]
-    kw = dict(view=which, component=spec["component"], step=spec["step"],
-              camera=_CAMERA, window_size=_WINDOW)
-    kw.update(over)
-    with capture_drawn() as recs:
-        written = plate.render(tmp_path / f"{which}.png", **kw)
-    _require_shots(recs, 1, written)
-    assert len(recs) == 1, f"render shot {len(recs)} frames"
-    return recs[0]
-
-
-@pytest.mark.parametrize("view", sorted(_RENDER))
-def test_render_draws_golden_data(vtk_stills, plate, tmp_path: Path, view: str) -> None:
-    rec = _render_view(plate, tmp_path, view)
-    key = f"render.{view}"
-    if REGEN:
-        f = fixture_fields(plate)
-        scale = auto_deform_scale(f, 4) if view == "deformed" else 0.0
-        write_golden(flatten(key, rec), {key: {
-            "step": 4, "deform_scale": scale,
-            "contour": None if rec["contour"] is None
-            else rec["contour"]["name"],
-            "arrows": 0 if rec["arrows"] is None
-            else int(len(rec["arrows"]["origins"])),
-        }})
-        return
-    assert_record(rec, key, load_golden())
-
-
-# =====================================================================
-# 2. results.render_pack, per file; 3. assess(figures=True), same data
-# =====================================================================
-
-
-def _pack_records(fn: Any) -> tuple[list[str], dict[str, dict[str, Any]]]:
-    with capture_drawn() as recs:
-        names = fn()
-    _require_shots(recs, 1, names or None)
-    return names, _by_name(recs)
-
-
-def _check_pack(names: list[str], recs: dict[str, dict[str, Any]], key: str) -> None:
-    man = load_manifest()[key]
-    assert names == man["files"], names
-    assert sorted(recs) == sorted(man["files"]), sorted(recs)
-    gold = load_golden()
-    for name in man["files"]:
-        assert_record(recs[name], f"pack.{name}", gold)
-
-
-def test_render_pack_draws_golden_data(vtk_stills, plate, tmp_path: Path) -> None:
-    names, recs = _pack_records(lambda: [
-        p.name for p in plate.render_pack(
-            tmp_path / "pack", camera=_CAMERA, window_size=_WINDOW)])
-    if REGEN:
-        entries: dict[str, np.ndarray] = {}
-        for name, rec in recs.items():
-            entries.update(flatten(f"pack.{name}", rec))
-        f = fixture_fields(plate)
-        write_golden(entries, {"render_pack": {
-            "files": names,
-            "deform_scale": {"deformed.png": auto_deform_scale(f, 4)},
-            "contour": {n: r["contour"]["name"] for n, r in recs.items()
-                        if r["kind"] == "vtk" and r["contour"] is not None},
-        }})
-        return
-    _check_pack(names, recs, "render_pack")
-
-
-def test_assess_figures_draw_render_pack_data(vtk_stills, plate, tmp_path: Path) -> None:
-    names, recs = _pack_records(lambda: [
-        p.name for p in plate.assess(
-            figures=True, out_dir=tmp_path / "assess").figures])
-    if REGEN:
-        pytest.skip("regenerating: assess reuses the render_pack records")
-    _check_pack(names, recs, "render_pack")
-
-
-# =====================================================================
-# 4. The goldens are the fixture's data (no rendering)
 # =====================================================================
 
 
@@ -649,51 +570,6 @@ def test_goldens_are_the_fixture_data(plate) -> None:
 
 
 # =====================================================================
-# 5. Revert-proof: the oracle must reject wrong data (kept as tests)
-# =====================================================================
-
-
-def _rejects(rec: dict[str, Any], key: str, gold: dict[str, np.ndarray]) -> str:
-    with pytest.raises(AssertionError) as info:
-        assert_record(rec, key, gold)
-    return str(info.value)
-
-
-@pytest.mark.parametrize("label, view, over", [
-    ("wrong step", "contour", dict(step=3)),
-    ("wrong step (deformed)", "deformed", dict(step=2)),
-    ("wrong deform scale", "deformed", dict(deform=("displacement", 1.0))),
-    ("deform off", "deformed", dict(view="contour")),
-    ("wrong contour component", "contour", dict(component="displacement_x")),
-    ("reactions at the wrong step", "reactions", dict(step=1)),
-])
-def test_oracle_rejects_wrong_render(
-    vtk_stills, plate, tmp_path: Path, label: str, view: str, over: dict,
-) -> None:
-    if REGEN:
-        pytest.skip("regenerating")
-    rec = _render_view(plate, tmp_path, view, **over)
-    _rejects(rec, f"render.{view}", load_golden())
-
-
-def test_oracle_rejects_tampered_data(vtk_stills, plate, tmp_path: Path) -> None:
-    """Data-level mutants the public knobs cannot make."""
-    if REGEN:
-        pytest.skip("regenerating")
-    gold = load_golden()
-    contour = _render_view(plate, tmp_path, "contour")
-    bad = {**contour, "contour": {**contour["contour"],
-                                  "clim": contour["contour"]["clim"] * 1.01}}
-    assert "clim" in _rejects(bad, "render.contour", gold)
-    reac = _render_view(plate, tmp_path, "reactions")
-    a = reac["arrows"]
-    missing = {**reac, "arrows": {k: v[1:] for k, v in a.items()}}
-    assert "arrow origins" in _rejects(missing, "render.reactions", gold)
-    none = {**reac, "arrows": None}
-    assert "arrows missing" in _rejects(none, "render.reactions", gold)
-
-
-# =====================================================================
 # 6. The seam fails closed (review of #1690)
 # =====================================================================
 
@@ -729,38 +605,6 @@ def test_seam_rejects_an_unreadable_3d_prop() -> None:
         plotter.close()
 
 
-def test_a_written_still_without_a_captured_shot_fails(
-    vtk_stills, plate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A path that writes its still around ``BasePlotter.screenshot``
-    must FAIL the oracle, not skip it (even off a GL lane)."""
-    # X2-d: ``results.render`` shoots through the session still client
-    # (``viewers/session/_stills.render_still``), so that is the shot
-    # the bypass replaces.
-    from apeGmsh.viewers.session import _stills as still_mod
-
-    def _bypass(plotter: Any, path: Any) -> Path:
-        out = Path(path)
-        out.write_bytes(b"not a shot")
-        return out
-
-    monkeypatch.delenv("APEGMSH_EXPECT_GL", raising=False)
-    monkeypatch.setattr(still_mod, "_screenshot", _bypass)
-    for call in (
-        lambda: _render_view(plate, tmp_path, "contour"),
-        lambda: _require_shots([], 1, (tmp_path / "x.png",)),
-    ):
-        # A skip is an outcome too (BaseException): it must not escape.
-        try:
-            call()
-        except AssertionError as exc:
-            assert "fail closed" in str(exc), exc
-        except BaseException as exc:  # noqa: BLE001
-            pytest.fail(f"a bypassed shot did not fail closed: {exc!r}")
-        else:
-            pytest.fail("a bypassed shot was accepted")
-
-
 # =====================================================================
 # 7. The app path: the numbers apeGmshViewer draws are the fixture's
 # =====================================================================
@@ -773,13 +617,11 @@ def test_a_written_still_without_a_captured_shot_fails(
 
 def test_app_draws_the_fixture_data(plate_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import apeGmsh.agent_view as agent_view
-    from apeGmsh.viewers import render as render_mod
 
     named = os.environ.get("APEGMSH_VIEWER")
     if not named or not Path(named).is_file():
         pytest.skip("APEGMSH_VIEWER does not name a source build of apeGmshViewer")
     real, manifests = agent_view.render_stills, []
-    monkeypatch.setattr(render_mod, "_stills_backend", lambda: "app")
     monkeypatch.setattr(agent_view, "render_stills", lambda spec, out, **k: manifests.append(real(spec, out, **k)) or manifests[-1])
     for view in ("contour", "deformed"):
         spec = _RENDER[view]

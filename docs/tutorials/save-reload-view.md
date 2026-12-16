@@ -361,14 +361,10 @@ results.show_web()
 interactive 3-D view of the deformed beam, rendered right in your Jupyter
 output cell. In a notebook, this is the one to reach for.
 
-!!! warning "Don't pass `blocking=True` in a notebook"
-    `results.viewer()` defaults to `blocking=None` (auto): scripts get
-    the in-process Qt window; a Jupyter / VS Code kernel spawns a
-    subprocess — the same
-    hazard T1 used to warn about under the old default. An **explicit**
-    `blocking=True` still **crashes the kernel**. In a notebook, use
-    `results.show_web()`. (At a real terminal, the desktop viewer is
-    fine; `results.viewer(blocking=False)` still forces the subprocess.)
+!!! note "`results.viewer()` opens apeGmshViewer"
+    `results.viewer()` starts the apeGmshViewer desktop app on the
+    run's `.ladruno` and returns at once, so it is safe in a notebook
+    too. The app is Windows-only today.
 
 ## What you just learned
 
@@ -391,8 +387,8 @@ reloaded model reproduced the answer *exactly*:
   back into your physical-group names. `emit_default` requires `model_h5=`,
   and every `Results.from_*` reader takes the model too; it is not a
   convenience.
-- **`show_web()` for the picture in a notebook** — and never the blocking
-  `results.viewer()`, which crashes the kernel.
+- **`show_web()` for the picture in a notebook**, or `results.viewer()`
+  to open a `.ladruno` run in apeGmshViewer.
 
 And the round-trip *checks out*: the same `snapshot_id`, and 2.00 mm —
 exactly `PL³/48EI` — after the model has been saved and reopened.

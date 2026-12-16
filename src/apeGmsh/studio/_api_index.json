@@ -547,10 +547,16 @@
       "symbol": "FEMData.to_native_h5"
     },
     "FEMData.viewer": {
-      "doc": "Open a non-interactive mesh viewer from this snapshot.",
-      "signature": "viewer(*, blocking: 'bool' = False) -> 'None'",
+      "doc": "Open this snapshot in apeGmshViewer and return at once.",
+      "signature": "viewer() -> \"'subprocess.Popen[bytes] | None'\"",
       "skill": "references/fem-broker.md",
       "symbol": "FEMData.viewer"
+    },
+    "FEMData.with_building": {
+      "doc": "Return a shallow copy carrying ``registration`` as its building",
+      "signature": "with_building(registration: \"'BuildingRegistration | None'\") -> \"'FEMData'\"",
+      "skill": "references/fem-broker.md",
+      "symbol": "FEMData.with_building"
     },
     "FEMData.with_constraint": {
       "doc": "Return a new :class:`FEMData` with ``record`` appended.",
@@ -787,13 +793,13 @@
       "symbol": "Results.node_envelope"
     },
     "Results.render": {
-      "doc": "Write one offscreen still (ADR 0094 S1).",
+      "doc": "Write one still drawn by apeGmshViewer (ADR 0094 S1, ADR 0128).",
       "signature": "render(path: \"'str | Path'\", *, view: 'str' = 'contour', component: 'Optional[str]' = None, step: 'int' = -1, deform: \"'Optional[Any]'\" = None, camera: \"'Optional[str]'\" = None, window_size: 'tuple[int, int]' = (1280, 720)) -> \"'Optional[Path]'\"",
       "skill": "references/results.md",
       "symbol": "Results.render"
     },
     "Results.render_pack": {
-      "doc": "Write the canned report pack (ADR 0094 S3).",
+      "doc": "Write the canned report pack, drawn by apeGmshViewer (ADR 0094 S3).",
       "signature": "render_pack(out_dir: \"'str | Path'\", *, camera: \"'Optional[str]'\" = None, window_size: 'tuple[int, int]' = (1280, 720)) -> 'tuple[Path, ...]'",
       "skill": "references/results.md",
       "symbol": "Results.render_pack"
@@ -853,8 +859,8 @@
       "symbol": "Results.unit_symbol"
     },
     "Results.viewer": {
-      "doc": "Open the post-solve results window on a ``ResultsSession``.",
-      "signature": "viewer(*, blocking: \"'Optional[bool]'\" = None, title: 'Optional[str]' = None, restore_session: \"'bool | str'\" = 'prompt', save_session: 'bool' = True)",
+      "doc": "Open these results in apeGmshViewer and return at once.",
+      "signature": "viewer() -> \"'Optional[subprocess.Popen[bytes]]'\"",
       "skill": "references/results.md",
       "symbol": "Results.viewer"
     },
@@ -863,6 +869,30 @@
       "signature": "begin(*, verbose: 'bool | None' = None) -> \"'_SessionBase'\"",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.begin"
+    },
+    "g.building.clear": {
+      "doc": "Forget every level and grid line declared in this session.",
+      "signature": "clear() -> 'None'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.building.clear"
+    },
+    "g.building.grid": {
+      "doc": "Declare one grid line, the vertical plane through ``p0`` and ``p1``.",
+      "signature": "grid(name: 'str', p0: 'Sequence[float]', p1: 'Sequence[float]', *, family: 'str') -> 'GridLine'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.building.grid"
+    },
+    "g.building.grid_lines": {
+      "doc": "Declare a family of parallel grid lines, one per name.",
+      "signature": "grid_lines(names: 'Sequence[str]', offsets: 'Sequence[float]', *, family: 'str', axis: \"Literal['x', 'y']\" = 'x', extent: 'Sequence[float]', angle: 'float' = 0.0, origin: 'Sequence[float]' = (0.0, 0.0)) -> 'tuple[GridLine, ...]'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.building.grid_lines"
+    },
+    "g.building.levels": {
+      "doc": "Declare the levels: ``elevations`` along ``+z``, base first.",
+      "signature": "levels(elevations: 'Sequence[float]', *, names: 'Sequence[str] | None' = None, tol: 'float | None' = None) -> 'Levels'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.building.levels"
     },
     "g.compose_inspect": {
       "doc": "Read a module's H5 header without composing it.",
@@ -1753,7 +1783,7 @@
       "symbol": "g.mesh.recipe.unstructured"
     },
     "g.mesh.render": {
-      "doc": "Write one offscreen undeformed mesh still (ADR 0094 S4).",
+      "doc": "Write one undeformed mesh still of the current mesh (ADR 0094 S4).",
       "signature": "render(path: \"'str | Path'\", *, camera: 'str' = 'iso', window_size: 'tuple[int, int]' = (1280, 720)) -> \"'Path | None'\"",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.mesh.render"
@@ -1897,8 +1927,8 @@
       "symbol": "g.mesh.structured.set_transfinite_volume"
     },
     "g.mesh.viewer": {
-      "doc": "Open the interactive mesh viewer.",
-      "signature": "viewer(**kwargs)",
+      "doc": "Open the current mesh in apeGmshViewer and return at once.",
+      "signature": "viewer() -> \"'subprocess.Popen[bytes] | None'\"",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.mesh.viewer"
     },
@@ -2435,12 +2465,6 @@
       "signature": "remove_duplicates(*, tolerance: 'float | None' = None, sync: 'bool' = True) -> '_Queries'",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.model.queries.remove_duplicates"
-    },
-    "g.model.render": {
-      "doc": "Write one offscreen BRep still (ADR 0094 S4).",
-      "signature": "render(path: \"'str | Path'\", *, camera: 'str' = 'iso', window_size: 'tuple[int, int]' = (1280, 720)) -> \"'Path | None'\"",
-      "skill": "references/api-cheatsheet.md",
-      "symbol": "g.model.render"
     },
     "g.model.select": {
       "doc": "Select geometry entities (faces, curves, volumes, points)",

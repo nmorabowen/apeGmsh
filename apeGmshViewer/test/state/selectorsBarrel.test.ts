@@ -42,7 +42,7 @@ const BARREL_EXPORTS: readonly string[] = [
   "defaultLineDiagramComponent", "defaultVecxz", "deformNotice", "deformOf", "deformView", "derivedPlaneOf", "differencePlanOf", "draftJudgedOf",
   "draftKeyOf", "draftSourcesOf", "effectiveFlipSign", "elementJoinKey", "elementTransformVecxzFromState", "elementVerdictOf", "elementsOfDecl",
   "elementsOwned", "evaluatePatternSeriesFactor", "failureOf", "fallbackNotice", "fixedRangeFrom", "fmtValue", "formatHoverReadout", "gaussNotesOf",
-  "gaussUnavailable", "geometryPairing", "gizmoPlanes", "hiddenElementsOf", "hingeFocusOf", "hingeHistoryWanted", "hingeJoinOf", "hingeSitesOf",
+  "gaussUnavailable", "geometryPairing", "hiddenElementsOf", "hingeFocusOf", "hingeHistoryWanted", "hingeJoinOf", "hingeSitesOf",
   "hingeViewOf", "inactiveElements", "indexOf", "initialSearch", "initialSpotlight", "inspected", "inspectedBatchOf", "inspectedGroupsOf",
   "interpolateStationValue", "isBuiltinCmap", "isContourCmap", "isHidden", "isLevels", "joinLadrunoElements", "legendEntryColour", "legendOf",
   "lineDiagramClimOf", "lineDiagramFieldsOf", "lineDiagramKeys", "lineDiagramKeysOf", "loadsColourPalette", "loadsSummaryOf", "loadsUnitsOf",
@@ -55,7 +55,7 @@ const BARREL_EXPORTS: readonly string[] = [
   "setKindOf", "setTargets", "shellCrackFieldOf", "shortValue", "signRampCss", "smartHingeSize", "sourceFailure", "sourceFor", "sourcesHeaderOf",
   "sourcesOf", "spectrumCasesOf", "spotlightViewOf", "springCountOf", "stageCount", "stageIdentity", "stopsOf", "summarizeDrawnBeams",
   "syncLineDiagramDerived", "timelineOf", "userResultPickOf", "userResultRequestOf", "variantRowOf", "vectorComponentOf", "vectorFieldOf",
-  "vectorFieldsOf", "warningsOf", "withLevels", "workspaceAsideNotice", "workspaceCannotSave",
+  "vectorFieldsOf", "warningsOf", "whereLine", "withLevels", "workspaceAsideNotice", "workspaceCannotSave",
 ];
 
 /** Every name state/selectors.ts exports (values and types), sorted. */

@@ -5,6 +5,7 @@ import type { Definitions, NeutralLoads, SequenceZone } from "../../model/types.
 import type { ThemeMode } from "../../theme/tokens.ts";
 import type { ToolsState } from "./tools.ts";
 import type { AemState } from "./aem.ts";
+import type { BuildingState } from "./building.ts";
 import type { CameraState } from "./camera.ts";
 import type { ClipState } from "./clip.ts";
 import type { ContourState } from "./contour.ts";
@@ -196,6 +197,8 @@ export interface State {
   neutralLoads: NeutralLoads | null;
   /** the model's root /sequence zone; `absent` when the file has none (or no model is loaded) */
   sequence: SequenceZone;
+  /** ADR 0143: the model's `/building` registration, its families and stories; `absent` when the file has none (or no model is loaded) */
+  building: BuildingState;
   /**
    * The selected stage: a row index into `/sequence/stages` (0-based, file
    * order), or null. A selection of its own, not a phase: the phase axis is

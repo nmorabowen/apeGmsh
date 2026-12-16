@@ -93,10 +93,13 @@ test("VR4-g ViewportPicker.dispose: the box, the hover mark and the click's ID i
 
 test("VR4-g: applyCamera on Viewport forwards to the camera requests", () => {
   const r = recorder();
-  const v = Object.assign(Object.create(Viewport.prototype), { cameraRequests: r.obj });
+  // ADR 0143 S3: an asked-for camera first stops a building view's move in flight.
+  let stopped = 0;
+  const v = Object.assign(Object.create(Viewport.prototype), { cameraRequests: r.obj, buildingCamera: { stop: () => stopped++ } });
   const s = initialState;
   proto["applyCamera"]!.call(v, s, "fit");
   assert.deepEqual(r.calls, [["applyCamera", [s, "fit"]]]);
+  assert.equal(stopped, 1, "the building camera's tween is stopped before the request moves the camera");
 });
 
 test("VR4-g: a navigator move counts once on the camera requests (wireInput's `changed`)", () => {

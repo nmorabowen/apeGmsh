@@ -82,6 +82,17 @@ closed forms of the node coordinates (``contour_fixtures``), and
 only the nodes with ``z <= 3``. ``--measure`` also writes each measured
 file's model beside it, ``<stem>.h5``, from the same FEMData, so the app
 pairs the two by ``fem_hash`` for the contour scrub rows.
+
+``--building`` (ADR 0143 S3; committed) writes the model files with a
+``/building`` registration (no results), the fixtures of the design brief's
+S3 criteria (``building_fixtures``): ``fixtures/building_grid.h5`` (12 levels
+Base 0, L1 4.25, L2 8.5, L3..L10 every 3.5 m from 12, Roof 40; families
+Letters A..F at y = 0..40 every 8 m, Numbers 1..8 at x = 0..40 every 8 m then
+50, 60, and Skew S1..S3 at 30 degrees through x = 28, 36, 44; a 60 x 40 m
+frame of columns, beams and slabs with a solid core), the same model with
+levels only (``building_levels_only.h5``) and grid lines only
+(``building_grids_only.h5``), and ``fixtures/building_stress.h5`` (60 levels
+every 3.2 m, 15 + 15 + 10 grid lines, a four-column frame).
 """
 
 from __future__ import annotations
@@ -992,6 +1003,131 @@ def slice_oracle(out_dir: Path) -> None:
     print(f"wrote slice.oracle.json: {len(cases)} cases")
 
 
+# ---- ADR 0143 S3: the Building card's fixtures (model.h5 with /building) ------------------
+
+#: building_grid's levels (design brief §5): Base, L1 to L10 and Roof, 12 levels, 11 stories.
+GRID_LEVELS = [("Base", 0.0), ("L1", 4.25), ("L2", 8.5)] + [(f"L{k}", 12.0 + 3.5 * (k - 3)) for k in range(3, 11)] + [("Roof", 40.0)]
+#: Letters A-F along +x at these y (the 40 m side); Numbers 1-8 along +y at these x (the 60 m side).
+GRID_LETTERS = [("A", 0.0), ("B", 8.0), ("C", 16.0), ("D", 24.0), ("E", 32.0), ("F", 40.0)]
+GRID_NUMBERS = [(str(k + 1), x) for k, x in enumerate([0.0, 8.0, 16.0, 24.0, 32.0, 40.0, 50.0, 60.0])]
+#: Skew S1-S3 at 30 degrees to +x, through these points of the x axis (4 m apart along their normal), to x = 64.
+SKEW_DEG = 30.0
+SKEW_THROUGH = [("S1", 28.0), ("S2", 36.0), ("S3", 44.0)]
+
+
+def _building_mesh(name: str, *, levels: list[tuple[str, float]], columns: list[tuple[float, float]],
+                   beams: list[tuple[tuple[float, float], tuple[float, float]]], slab: tuple[float, float, float, float] | None,
+                   core: tuple[float, float, float, float] | None, skew: list[tuple[float, float]]):
+    """A frame on the given plan points: one line element per column per story and per beam per level, a
+    triangulated floor slab per level above the base, and a solid core (four tet-meshed walls) full height."""
+    zs = [z for _, z in levels]
+    with apeGmsh(model_name=name, verbose=False, save_to=SESSION_DIR / f"{name}.h5") as g:
+        geo = gmsh.model.geo
+        pts: dict[tuple[float, float, float], int] = {}
+
+        def point(x: float, y: float, z: float, lc: float = 10.0) -> int:
+            key = (round(x, 6), round(y, 6), round(z, 6))
+            if key not in pts:
+                pts[key] = geo.addPoint(x, y, z, lc)
+            return pts[key]
+
+        def line(a: int, b: int) -> int:
+            t = geo.addLine(a, b)
+            return t
+
+        cols, bms, sk = [], [], []
+        for x, y in columns:
+            for z0, z1 in zip(zs, zs[1:]):
+                cols.append(line(point(x, y, z0), point(x, y, z1)))
+        for z in zs[1:]:
+            for (x0, y0), (x1, y1) in beams:
+                bms.append(line(point(x0, y0, z), point(x1, y1, z)))
+        for k, (x, y) in enumerate(skew):
+            for z0, z1 in zip(zs, zs[1:]):
+                sk.append(line(point(x, y, z0), point(x, y, z1)))
+            if k:
+                for z in zs[1:]:
+                    sk.append(line(point(*skew[k - 1], z), point(x, y, z)))
+        slabs = []
+        if slab is not None:
+            x0, y0, x1, y1 = slab
+            for z in zs[1:]:
+                c = [point(x0, y0, z), point(x1, y0, z), point(x1, y1, z), point(x0, y1, z)]
+                loop = geo.addCurveLoop([geo.addLine(c[i], c[(i + 1) % 4]) for i in range(4)])
+                slabs.append(geo.addPlaneSurface([loop]))
+        walls = []
+        if core is not None:
+            x0, y0, x1, y1 = core
+            t = 0.4
+            for wx0, wy0, wx1, wy1 in [(x0, y0, x1, y0 + t), (x0, y1 - t, x1, y1), (x0, y0 + t, x0 + t, y1 - t), (x1 - t, y0 + t, x1, y1 - t)]:
+                c = [geo.addPoint(wx0, wy0, zs[0], 2.0), geo.addPoint(wx1, wy0, zs[0], 2.0), geo.addPoint(wx1, wy1, zs[0], 2.0), geo.addPoint(wx0, wy1, zs[0], 2.0)]
+                loop = geo.addCurveLoop([geo.addLine(c[i], c[(i + 1) % 4]) for i in range(4)])
+                base = geo.addPlaneSurface([loop])
+                # To a penthouse 1.5 m above the top level: an extruded top in a slab's plane would meet the slab's nodes.
+                out = geo.extrude([(2, base)], 0, 0, zs[-1] + 1.5 - zs[0], numElements=[len(zs)])
+                walls.append(out[1][1])
+        geo.synchronize()
+        for t in cols + bms + sk:
+            gmsh.model.mesh.setTransfiniteCurve(t, 2)
+        g.model.sync()
+        if cols:
+            g.physical.add(1, cols, name="Columns")
+        if bms:
+            g.physical.add(1, bms, name="Beams")
+        if sk:
+            g.physical.add(1, sk, name="Skew frame")
+        if slabs:
+            g.physical.add(2, slabs, name="Slabs")
+        if walls:
+            g.physical.add(3, walls, name="Core")
+        g.mesh.generation.generate(dim=3)
+        return g.mesh.queries.get_fem_data(dim=None)
+
+
+def building_fixtures(out_dir: Path) -> None:
+    """ADR 0143 S3 (design brief §5): the Building card's model.h5 files, a mesh with a `/building` registration.
+
+    * ``building_grid.h5``: a 60 x 40 m frame, 12 levels (Base, L1-L10, Roof); Letters A-F and Numbers 1-8
+      orthogonal, Skew S1-S3 at 30 degrees with a column line along S2; floor slabs at every level above the base,
+      a solid core inside the bay between grids 4-5 and C-D, 1.5 m above the roof.
+    * ``building_stress.h5``: 60 levels and 40 grid lines in three families (15 letters, 15 numbers, 10 skew), on a
+      four-column frame.
+    * ``building_levels_only.h5`` and ``building_grids_only.h5``: building_grid's mesh with only its levels, or only
+      its grid lines.
+    """
+    from apeGmsh._kernel.building import build_registration
+
+    c, s = np.cos(np.radians(SKEW_DEG)), np.sin(np.radians(SKEW_DEG))
+    xs, ys = [x for _, x in GRID_NUMBERS], [y for _, y in GRID_LETTERS]
+    columns = [(x, y) for x in xs for y in ys]
+    beams = [((xa, y), (xb, y)) for y in ys for xa, xb in zip(xs, xs[1:])] + [((x, ya), (x, yb)) for x in xs for ya, yb in zip(ys, ys[1:])]
+    # Columns along S2 every 8 m, from where it enters the plan to where it leaves.
+    _, x2 = SKEW_THROUGH[1]
+    skew = [(x2 + c * d, s * d) for d in np.arange(0.0, 46.0, 8.0) if x2 + c * d <= 60.0 and s * d <= 40.0]
+    fem = _building_mesh("building_grid", levels=GRID_LEVELS, columns=columns, beams=beams, slab=(0.0, 0.0, 60.0, 40.0),
+                         core=(25.0, 17.0, 31.0, 23.0), skew=skew)
+    letters = [(n, "Letters", (-4.0, y), (64.0, y)) for n, y in GRID_LETTERS]
+    numbers = [(n, "Numbers", (x, -4.0), (x, 44.0)) for n, x in GRID_NUMBERS]
+    skews = [(n, "Skew", (x0 - c * 8.0, -s * 8.0), (64.0, s * (64.0 - x0) / c)) for n, x0 in SKEW_THROUGH]
+    tol = 1e-3
+    full = build_registration(tol=tol, levels=[z for _, z in GRID_LEVELS], names=[n for n, _ in GRID_LEVELS], grids=letters + numbers + skews)
+    fem.with_building(full).to_h5(str(out_dir / "building_grid.h5"), model_name="building_grid")
+    levels_only = build_registration(tol=tol, levels=[z for _, z in GRID_LEVELS], names=[n for n, _ in GRID_LEVELS])
+    fem.with_building(levels_only).to_h5(str(out_dir / "building_levels_only.h5"), model_name="building_levels_only")
+    grids_only = build_registration(tol=tol, grids=letters + numbers + skews)
+    fem.with_building(grids_only).to_h5(str(out_dir / "building_grids_only.h5"), model_name="building_grids_only")
+
+    # building_stress: 60 levels at 3.2 m, 40 lines (15 + 15 + 10), on a four-column 56 x 56 m frame.
+    lv = [("Base", 0.0)] + [(f"L{k}", 3.2 * k) for k in range(1, 59)] + [("Roof", 3.2 * 59)]
+    corners = [(0.0, 0.0), (56.0, 0.0), (56.0, 56.0), (0.0, 56.0)]
+    stress = _building_mesh("building_stress", levels=lv, columns=corners, beams=list(zip(corners, corners[1:] + corners[:1])), slab=None, core=None, skew=[])
+    letters = [(chr(ord("A") + k), "Letters", (-4.0, 4.0 * k), (60.0, 4.0 * k)) for k in range(15)]
+    numbers = [(str(k + 1), "Numbers", (4.0 * k, -4.0), (4.0 * k, 60.0)) for k in range(15)]
+    skews = [(f"S{k + 1}", "Skew", (4.0 * k - c * 8.0, -s * 8.0), (4.0 * k + c * 72.0, s * 72.0)) for k in range(10)]
+    reg = build_registration(tol=tol, levels=[z for _, z in lv], names=[n for n, _ in lv], grids=letters + numbers + skews)
+    stress.with_building(reg).to_h5(str(out_dir / "building_stress.h5"), model_name="building_stress")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--measure", type=Path, help="write the measured files a, b, c into this directory")
@@ -1007,7 +1143,11 @@ def main() -> None:
     ap.add_argument("--elements-measure", type=Path, help="write the V4c2a measured solid (stamped, G = 6) into this directory")
     ap.add_argument("--extrapolation", action="store_true", help="write the V4c2b extrapolation pairs (extrap_*.h5 + .results.h5) and Python's oracle")
     ap.add_argument("--slice-oracle", action="store_true", help="write slice.oracle.json, PyVista's slice of tet/hex/wedge solids (V4e3)")
+    ap.add_argument("--building", action="store_true", help="write the ADR 0143 S3 building_* model.h5 files (a mesh with a /building registration)")
     args = ap.parse_args()
+    if args.building:
+        building_fixtures(HERE)
+        return
     if args.slice_oracle:
         slice_oracle(HERE)
         return

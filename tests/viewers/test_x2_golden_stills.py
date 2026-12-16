@@ -1,51 +1,17 @@
-"""X2-a — golden stills + frame counts on the director path (the X2 oracle).
+"""The X2 plate: the shared fixture and goldens, and the stills it pins on apeGmshViewer.
 
-X2 moves ``Results.render`` / ``render_pack`` / ``assess(figures=True)``
-/ ``export_animation`` off ``ResultsDirector`` onto ``ResultsSession``;
-X3 then deletes the director path. This module pins **what the director
-path produces today** as committed artifacts under
-``tests/viewers/golden_stills/`` (PNGs + ``manifest.json``) so every later
-X2 slice is judged against a recorded answer, not a live old-vs-new A/B.
+X2-a pinned the VTK stills of ``Results.render`` / ``render_pack`` /
+``assess(figures=True)`` here. V5 moved every still onto apeGmshViewer and
+deleted the VTK stills, so the still tests below are the ``apegmsh-view/1``
+shots a fake app records. The plate fixture, the manifest and the frame
+comparison stay for the ``export_animation`` oracles
+(``test_x2_export_animation_golden.py``, ``test_x2_numeric_oracle_anim.py``),
+which import this module and go with the Qt results window.
 
-What is pinned (all on one planar 8x2 quad plate built in-test, a
-``static`` stage of 5 steps whose ``displacement_y`` *pattern* changes per
-step, so a wrong step is a different picture, not a rescaled one):
-
-1. ``results.render`` for each ``view`` in mesh|contour|deformed|reactions;
-2. ``results.render_pack``: the file names it writes and the VTK stills;
-3. ``results.assess(figures=True)``: the figure file names.
-
-``results.export_animation`` builds a Qt ``ResultsViewer`` today, so its
-oracle lives in ``test_x2_export_animation_golden.py`` (qt lane) and
-shares this module's fixture, manifest and comparison.
-
-Comparison (stills): both frames are block-averaged by ``downsample``
-(4x4 -> 160x90) and compared per channel. A frame fails when any block
-moves more than ``max_delta`` levels, or more than ``max_bad_fraction``
-of blocks move more than ``bad_delta`` (manifest ``tolerance``). Block
-averaging absorbs anti-aliasing / font-hinting differences between GL
-stacks; a wrong step, component, deform or a moved arrow shifts whole
-blocks by tens of levels.
-
-GL policy: the curated ``suite`` lane sets ``APEGMSH_EXPECT_GL=1`` (Mesa),
-so there a missing still is a FAILURE, never a skip. Elsewhere no GL
-skips.
-
-Regenerate (only when a change to the director path is intended, and
-only from CI's renderer): ``APEGMSH_REGEN_GOLDENS=1 pytest <this file>``
-rewrites the PNGs (the repo ``.gitignore`` has ``*.png``, so commit them
-with ``git add -f``); a mismatch message also carries the actual
-downsampled frame as base64 PNG so a Linux golden can be lifted from a
-CI log (``X2GOLDEN-BEGIN <name> <base64> X2GOLDEN-END``; decode the
-base64 into ``golden_stills/<name>``).
-
-Known risk: the goldens are the ubuntu-latest runner's Mesa frames, and
-Mesa is an apt package, not pinned by ``.github/ci-constraints.txt``. The
-Windows-vs-Mesa scalar-bar shift measured 1.13-1.27% of blocks against a
-1% limit, so a runner-image bump that moves the scalar-bar layout can
-redden ``main`` with no apeGmsh commit responsible. Recovery: check the
-miss is layout only (the same picture, shifted), then lift the frames
-from the failing log as above. Never widen the tolerance to absorb it.
+Regenerate the animation goldens only from CI's renderer:
+``APEGMSH_REGEN_GOLDENS=1`` (the repo ``.gitignore`` has ``*.png``, so commit
+them with ``git add -f``); a mismatch message carries the actual downsampled
+frame as base64 PNG (``X2GOLDEN-BEGIN <name> <base64> X2GOLDEN-END``).
 """
 from __future__ import annotations
 
@@ -75,24 +41,6 @@ _REGEN = bool(os.environ.get("APEGMSH_REGEN_GOLDENS"))
 # =====================================================================
 
 
-@pytest.fixture
-def vtk_stills() -> None:
-    """The VTK stills path, where it is the platform's (G2: Linux and macOS).
-
-    VA6b draws ``results.render`` / ``render_pack`` / ``assess(figures=True)``
-    through apeGmshViewer on Windows and keeps VTK for Linux. A test that reads
-    VTK frames or actors runs where that path runs and skips on the app path,
-    whose shots the ``test_app_*`` tests pin on a ``.ladruno`` source (with
-    ``test_stills_gauss_components_v2.py`` and ``test_assess_figures_v2.py``).
-    No test forces a backend its platform does not take: VA6e (#2794) removed
-    VA6b's transition pins.
-    """
-    from apeGmsh.viewers.render import _stills_backend
-
-    if _stills_backend() == "app":
-        pytest.skip("VTK stills are the Linux/macOS path (parity plan G2); this platform draws through apeGmshViewer")
-
-
 class FakeApp:
     """``agent_view.render_stills`` without the app: records each spec and
     writes a stand-in PNG per shot and an all-ok manifest, as the app does on
@@ -116,12 +64,10 @@ class FakeApp:
 
 @pytest.fixture
 def app_backend(monkeypatch: pytest.MonkeyPatch) -> FakeApp:
-    """The ``apegmsh-view/1`` path (Windows'), on any platform, with a fake app."""
+    """The ``apegmsh-view/1`` path, on any platform, with a fake app."""
     import apeGmsh.agent_view as agent_view
-    from apeGmsh.viewers import render as render_mod
 
     fake = FakeApp()
-    monkeypatch.setattr(render_mod, "_stills_backend", lambda: "app")
     monkeypatch.setattr(agent_view, "render_stills", fake)
     monkeypatch.delenv("APEGMSH_SKIP_VIEWER", raising=False)
     return fake
@@ -315,106 +261,8 @@ def _assert_goldens(*stills: tuple[np.ndarray, str]) -> None:
     raise AssertionError("\n".join(misses))
 
 
-def _require_still(written: Any, out: Path) -> None:
-    """A missing still fails where GL is expected, else skips."""
-    if written is not None:
-        assert Path(written) == out and out.exists()
-        return
-    if os.environ.get("APEGMSH_EXPECT_GL"):
-        raise AssertionError(f"no still written for {out.name} on a GL lane")
-    pytest.skip("no offscreen GL context")
-
-
 # =====================================================================
-# 1. results.render, one still per view
-# =====================================================================
-
-
-@pytest.mark.parametrize("view", ["mesh", "contour", "deformed", "reactions"])
-def test_render_view_matches_golden(vtk_stills, plate, tmp_path: Path, view: str) -> None:
-    spec = _MANIFEST["render"][view]
-    out = tmp_path / f"{view}.png"
-    written = plate.render(
-        out, view=view, component=spec["component"], step=spec["step"],
-        camera=_CAMERA, window_size=_WINDOW,
-    )
-    _require_still(written, out)
-    _assert_goldens((_read_png(out), spec["golden"]))
-
-
-# =====================================================================
-# 2. results.render_pack: file set + VTK stills
-# =====================================================================
-
-
-def test_render_pack_files_and_stills(vtk_stills, plate, tmp_path: Path) -> None:
-    spec = _MANIFEST["render_pack"]
-    dest = tmp_path / "pack"
-    written = plate.render_pack(dest, camera=_CAMERA, window_size=_WINDOW)
-    if not written:
-        _require_still(None, dest / "mesh.png")
-    names = [p.name for p in written]
-    assert names == spec["files"]
-    assert len(written) == spec["count"]
-    _assert_goldens(*(
-        (_read_png(dest / name), golden)
-        for name, golden in spec["stills"].items()
-    ))
-
-
-# =====================================================================
-# 3. export_animation: test_x2_export_animation_golden.py (qt lane: the
-#    public method builds a Qt ResultsViewer, which this process must not)
-# =====================================================================
-
-
-# =====================================================================
-# 4. results.assess(figures=True): figure names
-# =====================================================================
-
-
-def test_assess_figure_names(vtk_stills, plate, tmp_path: Path) -> None:
-    report = plate.assess(figures=True, out_dir=tmp_path / "assess")
-    if not report.figures:
-        _require_still(None, tmp_path / "assess" / "mesh.png")
-    assert [p.name for p in report.figures] == _MANIFEST["assess_figures"]
-    for p in report.figures:
-        assert p.parent == tmp_path / "assess" and p.stat().st_size > 0
-
-
-# =====================================================================
-# The comparison itself: it must reject the regressions it guards
-# =====================================================================
-
-
-def test_comparison_rejects_wrong_renders(vtk_stills, plate, tmp_path: Path) -> None:
-    """Mutation proof, kept as a test: a wrong step, component or deform
-    must FAIL against the committed goldens."""
-    if _REGEN:
-        pytest.skip("regenerating goldens")
-    spec = _MANIFEST["render"]
-    mutants = {
-        "wrong step": ("contour", dict(view="contour", step=2)),
-        "wrong component": ("contour", dict(
-            view="contour", component="displacement_x")),
-        "deform off": ("deformed", dict(view="contour")),
-        "reactions wrong step": ("reactions", dict(view="reactions", step=1)),
-    }
-    for i, (label, (view, kw)) in enumerate(mutants.items()):
-        kw.setdefault("component", spec[view]["component"])
-        kw.setdefault("step", spec[view]["step"])
-        out = tmp_path / f"mutant_{i}.png"
-        written = plate.render(out, camera=_CAMERA, window_size=_WINDOW, **kw)
-        _require_still(written, out)
-        actual = _downsample(_read_png(out))
-        golden = _read_png(_GOLDEN_DIR / spec[view]["golden"])
-        assert _diff_verdict(actual, golden) is not None, (
-            f"{label}: the comparison accepted a wrong render of {view!r}"
-        )
-
-
-# =====================================================================
-# The same calls on the app path (Windows'), from the plate's .ladruno
+# The still verbs on apeGmshViewer, from the plate's .ladruno
 # =====================================================================
 #
 # The parity plan maps each still above onto one apegmsh-view/1 shot; the

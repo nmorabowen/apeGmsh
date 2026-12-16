@@ -70,6 +70,7 @@ export const initialState: State = {
   definitions: null,
   neutralLoads: null,
   sequence: { status: "absent" },
+  building: { status: "absent" },
   stage: null,
   lineage: null,
   stageElements: { status: "none" },

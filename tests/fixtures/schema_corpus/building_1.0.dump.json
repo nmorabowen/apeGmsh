@@ -1,0 +1,143 @@
+{
+ "building": {
+  "dump_format": 2,
+  "grids": [
+   {
+    "family": "letters",
+    "name": "A",
+    "p0": [
+     0.0,
+     -0.25
+    ],
+    "p1": [
+     0.0,
+     1.25
+    ]
+   },
+   {
+    "family": "letters",
+    "name": "B",
+    "p0": [
+     0.5,
+     -0.25
+    ],
+    "p1": [
+     0.5,
+     1.25
+    ]
+   },
+   {
+    "family": "letters",
+    "name": "C",
+    "p0": [
+     1.0,
+     -0.25
+    ],
+    "p1": [
+     1.0,
+     1.25
+    ]
+   },
+   {
+    "family": "skew30",
+    "name": "S1",
+    "p0": [
+     0.0,
+     0.0
+    ],
+    "p1": [
+     1.299038105676658,
+     0.7499999999999999
+    ]
+   },
+   {
+    "family": "skew30",
+    "name": "S2",
+    "p0": [
+     -0.24999999999999997,
+     0.43301270189221935
+    ],
+    "p1": [
+     1.049038105676658,
+     1.1830127018922192
+    ]
+   }
+  ],
+  "levels": [
+   0.0,
+   0.25,
+   0.5,
+   0.75,
+   1.0
+  ],
+  "names": [
+   "Base",
+   "L1",
+   "L2",
+   "L3",
+   "Roof"
+  ],
+  "tol": 1.7320508075688771e-06,
+  "up": "+z"
+ },
+ "fem": {
+  "constraints": {
+   "element": 0,
+   "node": 0
+  },
+  "dump_format": 2,
+  "element_counts": {
+   "hex8": 8
+  },
+  "labels": {
+   "element_side": {
+    "3:box": 8
+   },
+   "node_side": {
+    "3:box": 27
+   }
+  },
+  "loads": {
+   "element": 0,
+   "element_patterns": [],
+   "nodal": 0,
+   "nodal_patterns": [],
+   "sp": 0,
+   "sp_patterns": []
+  },
+  "masses": 0,
+  "mesh_selections": {
+   "0:base_nodes": {
+    "elements": -1,
+    "nodes": 9
+   }
+  },
+  "n_nodes": 27,
+  "ndf": {
+   "declared": {},
+   "undeclared": 27
+  },
+  "physical_groups": {
+   "element_side": {
+    "2:Base": 4,
+    "3:Body": 8
+   },
+   "node_side": {
+    "2:Base": 9,
+    "3:Body": 27
+   }
+  },
+  "snapshot_id": "cf440e5563dbf732a988ef198073acd0"
+ },
+ "generator_notes": {
+  "families": [
+   "letters",
+   "skew30"
+  ],
+  "levels": 5
+ },
+ "meta": {
+  "ndf": 0,
+  "ndm": 0
+ }
+}

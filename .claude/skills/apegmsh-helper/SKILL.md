@@ -93,6 +93,7 @@ matching reference — don't improvise.
 | Public composite signature | MCP `lookup(symbol)` / `python -m apeGmsh.studio.lookup SYMBOL` |
 | Public API map (headings) | `references/api-cheatsheet.md` |
 | FEMData / `model.h5` | `references/fem-broker.md` |
+| Building levels and grid lines (`g.building`, `fem.building`) | `references/fem-broker.md` |
 | `apeSees` / stages / emit / emit performance | `references/opensees-bridge.md` |
 | What the viewer shows, and what the script must declare | `references/viewer.md` |
 | After mesh or solve check | `references/assess.md` |

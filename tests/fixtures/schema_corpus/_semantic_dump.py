@@ -240,3 +240,26 @@ def dump_assembly(asm: Any, zone: Any) -> dict[str, Any]:
         ],
         "zone": _norm(zone),
     }
+
+
+def dump_building(reg: Any) -> dict[str, Any] | None:
+    """The ``/building`` dump (ADR 0143 Amendment 1): ``FEMData.building``
+    as its reader returned it, every row in order; ``None`` when absent.
+
+    Added with the building zone (S2a). It touches none of the dumps above,
+    so no committed era's oracle changes.
+    """
+    if reg is None:
+        return None
+    return {
+        "dump_format": DUMP_FORMAT,
+        "up": str(reg.up),
+        "tol": float(reg.tol),
+        "levels": [float(v) for v in reg.levels],
+        "names": [str(s) for s in reg.names],
+        "grids": [
+            {"name": str(g.name), "family": str(g.family),
+             "p0": [float(v) for v in g.p0], "p1": [float(v) for v in g.p1]}
+            for g in reg.grids
+        ],
+    }

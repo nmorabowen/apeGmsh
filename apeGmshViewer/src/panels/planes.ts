@@ -10,6 +10,11 @@
 // none). It dispatches events and reads selectors; what it needs of the
 // viewport (the slider's box, the view direction, a held slider) app.ts
 // hands it as functions.
+//
+// ADR 0143 S1b (Amendment 2, design brief §3.1.3): the row's "gizmo" eye is
+// "edit", exclusive (the reducer keeps one plane in edit: its handles show),
+// and the footer's "Show plane gizmos" is "Show traces" (off: no trace at
+// rest). Both keep their events and fields.
 
 import { activeCount, cutFaceNote, MAX_ACTIVE_PLANES, offsetRange, orientationOf, type Box, type Vec3 } from "../state/selectors.ts";
 import type { State, Store } from "../state/store.ts";
@@ -32,7 +37,7 @@ export interface PlaneRow {
   label: string;
   active: boolean;
   flipped: boolean;
-  /** V4e2: the row's gizmo eye is open */
+  /** V4e2: the row's gizmo eye is open; ADR 0143 S1b: the plane is in edit */
   gizmo: boolean;
   orientation: "x" | "y" | "z" | "custom";
   normal: Vec3;
@@ -83,6 +88,8 @@ export function planesShapeOf(s: State, box: Box | null, expanded: ReadonlySet<s
     s.clip.notice,
     cutFaceNote(s),
     s.clip.planes.map((p) => [p.id, p.active, p.flipped, p.gizmo, p.normal, expanded.has(p.id)]),
+    // ADR 0143 S3: the header's count takes the building cuts' planes (one budget, D4), so a building view rebuilds it.
+    activeCount(s.clip),
     box,
   ]);
 }
@@ -146,8 +153,8 @@ export function mountPlanes(store: Store, host: PlanesHost): () => void {
     const cuts = el("button", s.clip.applyCuts ? "on" : "", "Apply cuts");
     cuts.title = "cut with every active plane, or show the whole model and keep the planes";
     on(cuts, "click", () => store.dispatch({ type: "setApplyCuts", on: !store.get().clip.applyCuts }));
-    const gizmos = el("button", s.clip.showGizmos ? "on" : "", "Show plane gizmos");
-    gizmos.title = "draw each plane's gizmo (its eye open): drag the quad to move the plane along its normal, the arrow tip to turn it";
+    const gizmos = el("button", s.clip.showGizmos ? "on" : "", "Show traces");
+    gizmos.title = "draw each plane's trace, where it meets the model's box; off, only the plane in edit or under the pointer shows one";
     on(gizmos, "click", () => store.dispatch({ type: "setShowGizmos", on: !store.get().clip.showGizmos }));
     // V4e3: live. A cap on each cutting plane through a solid, carrying the contour (a flat fill without one).
     const face = el("button", s.clip.cutFace ? "on" : "", "Contour on cut face");
@@ -190,8 +197,8 @@ export function mountPlanes(store: Store, host: PlanesHost): () => void {
     const flip = el("button", "plane-flip" + (r.flipped ? " on" : ""), "flip");
     flip.title = "keep the other side";
     on(flip, "click", () => store.dispatch({ type: "setClipFlipped", id, flipped: !r.flipped }));
-    const eye = el("button", "plane-eye" + (r.gizmo ? " on" : ""), "gizmo");
-    eye.title = r.gizmo ? "hide this plane's gizmo" : "show this plane's gizmo";
+    const eye = el("button", "plane-eye" + (r.gizmo ? " on" : ""), "edit");
+    eye.title = r.gizmo ? "stop editing this plane: its handles go" : "edit this plane on the canvas: drag the arrow to slide it, the knob to turn it (one plane at a time)";
     on(eye, "click", () => store.dispatch({ type: "setClipGizmo", id, visible: !r.gizmo }));
     const del = el("button", "plane-delete", "×");
     del.title = "delete the plane";

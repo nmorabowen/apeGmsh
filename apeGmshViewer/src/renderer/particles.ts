@@ -176,6 +176,21 @@ export function nearestParticle(
   return best;
 }
 
+/** Amendment 5: the id of the drawn particle under a client point (within its marker plus a few pixels), or null. */
+export function particleUnder(f: ParticleFrame, camera: THREE.Camera, canvas: HTMLElement, clientX: number, clientY: number): number | null {
+  if (f.ids.length === 0) return null;
+  const rect = canvas.getBoundingClientRect();
+  const v = new THREE.Vector3();
+  camera.updateMatrixWorld();
+  const project = (x: number, y: number, z: number) => {
+    v.set(x, y, z).project(camera);
+    if (v.z < -1 || v.z > 1) return null;
+    return { x: ((v.x + 1) / 2) * rect.width, y: ((1 - v.y) / 2) * rect.height, z: v.z };
+  };
+  const i = nearestParticle(f.positions, f.ndm, project, clientX - rect.left, clientY - rect.top, particleSize(f.positions.length / f.ndm) / 2 + 4);
+  return i < 0 ? null : f.ids[i]!;
+}
+
 /** The bounding sphere of the particles (xyz, z = 0 in 2-D), or null with none. */
 export function particleBounds(positions: Float64Array, ndm: 2 | 3): { center: [number, number, number]; radius: number } | null {
   const n = positions.length / ndm;
