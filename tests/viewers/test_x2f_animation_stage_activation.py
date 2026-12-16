@@ -37,14 +37,6 @@ pytest.importorskip("pyvista")
 # ---------------------------------------------------------------------
 
 
-# The still tests read VTK actors, so they take ``vtk_stills`` and run where
-# VTK is the platform's still path (G2); VA6e #2794 removed VA6b's pin. The
-# animation, session-window and re-step tests never reach the stills backend.
-from tests.viewers import test_x2_golden_stills as _G  # noqa: E402
-
-vtk_stills = _G.vtk_stills
-
-
 def _drawn(plotter: Any) -> list[dict[str, Any]]:
     out = []
     for renderer in plotter.renderers:
@@ -253,119 +245,6 @@ def test_export_animation_draws_only_active_elements(
             for actor in frame:
                 assert actor["zmin"] >= zlo - 1e-9, actor
                 assert actor["zmax"] <= zhi + 1e-9, actor
-
-
-#: Unscoped stills draw the LAST stage (``_results_stills._resolve_stage``),
-#: so on this fixture they draw ``excavate``: Fill only. A stage-scoped
-#: still draws its scope (X2-g, ``test_x2g_stage_scoped_render.py``).
-_STILL_STAGE = "excavate"
-
-
-def _assert_stage_frames(
-    results: Any, frames: list[list[dict[str, Any]]], stage: str,
-) -> None:
-    """Every frame draws exactly ``stage``'s active cells (undeformed:
-    the fixture's displacements are zero, so the z range is exact)."""
-    pgs = _pg_eids(results)
-    (zlo, zhi), rock, fill = _EXPECT[stage]
-    active = (pgs["Rock"] if rock else set()) | (pgs["Fill"] if fill else set())
-    want = _surface_cells(results, active)
-    assert frames
-    for frame in frames:
-        sub = _substrate(frame)
-        assert sub["n_cells"] == want, (stage, sub["n_cells"], want)
-        assert sub["zmin"] == pytest.approx(zlo)
-        assert sub["zmax"] == pytest.approx(zhi)
-
-
-@pytest.mark.parametrize("view", ["mesh", "contour", "deformed"])
-def test_render_still_hides_inactive_elements(vtk_stills, staged, tmp_path, view):
-    results, _n_total = staged
-    kw: dict[str, Any] = {"window_size": (160, 120)}
-    if view != "mesh":
-        kw["component"] = "displacement_z"
-    with _capture() as frames:
-        out = results.render(tmp_path / f"{view}.png", view=view, **kw)
-    assert out is not None
-    _assert_stage_frames(results, frames, _STILL_STAGE)
-
-
-def test_render_pack_hides_inactive_elements(vtk_stills, staged, tmp_path):
-    results, _n_total = staged
-    with _capture() as frames:
-        written = results.render_pack(tmp_path / "pack", window_size=(160, 120))
-    names = {p.name for p in written}
-    assert {"mesh.png", "contour.png", "deformed.png"} <= names, names
-    assert len(frames) == 3  # the three VTK stills (history is mpl)
-    _assert_stage_frames(results, frames, _STILL_STAGE)
-
-
-def test_assess_figures_hide_inactive_elements(vtk_stills, staged, tmp_path):
-    results, _n_total = staged
-    with _capture() as frames:
-        results.assess(figures=True, out_dir=tmp_path / "assess")
-    assert len(frames) == 3
-    _assert_stage_frames(results, frames, _STILL_STAGE)
-
-
-#: The real CLI ``main`` with the shot hook installed; prints the drawn
-#: render-surface actors of every shot as one JSON line.
-_CLI_HOOKED_MAIN = """
-import json, sys
-import numpy as np
-from pyvista.plotting.plotter import BasePlotter
-SHOTS = []
-_shot = BasePlotter.screenshot
-def _hook(self, *a, **k):
-    rec = []
-    for ren in self.renderers:
-        for name, actor in ren.actors.items():
-            if not actor.GetVisibility() or actor.IsA("vtkActor2D"):
-                continue
-            ds = getattr(getattr(actor, "mapper", None), "dataset", None)
-            if ds is None or ds.n_points == 0:
-                continue
-            if "_apegmsh_orig_cell_ids" not in ds.cell_data:
-                continue
-            z = np.asarray(ds.points)[:, 2]
-            rec.append([int(ds.n_cells), float(z.min()), float(z.max())])
-    SHOTS.append(rec)
-    return _shot(self, *a, **k)
-BasePlotter.screenshot = _hook
-from apeGmsh.viewers.__main__ import main
-rc = main(sys.argv[1:])
-print("SHOTS=" + json.dumps(SHOTS))
-sys.exit(rc)
-"""
-
-
-@pytest.mark.subprocess
-def test_cli_render_hides_inactive_elements(vtk_stills, staged, tmp_path):
-    import json
-    import os
-    import subprocess
-
-    results, _n_total = staged
-    src = str(Path(__file__).resolve().parents[2] / "src")
-    env = dict(os.environ)
-    env["PYTHONPATH"] = src + os.pathsep + env.get("PYTHONPATH", "")
-    env.pop("APEGMSH_SKIP_VIEWER", None)
-    h5 = str(tmp_path / "staged_run.h5")
-    proc = subprocess.run(
-        [sys.executable, "-c", _CLI_HOOKED_MAIN, "render", h5,
-         str(tmp_path / "cli.png"), "--view", "mesh", "--window", "160x120"],
-        env=env, capture_output=True, text=True, timeout=300,
-    )
-    assert proc.returncode == 0, proc.stderr
-    line = [ln for ln in proc.stdout.splitlines() if ln.startswith("SHOTS=")]
-    assert line, proc.stdout
-    shots = json.loads(line[-1][len("SHOTS="):])
-    frames = [
-        [{"n_cells": n, "zmin": lo, "zmax": hi, "surface": True}
-         for n, lo, hi in shot]
-        for shot in shots
-    ]
-    _assert_stage_frames(results, frames, _STILL_STAGE)
 
 
 def test_session_window_pane_follows_stage(staged):

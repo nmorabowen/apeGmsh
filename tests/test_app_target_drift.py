@@ -35,6 +35,7 @@ import pytest
 from apeGmsh.opensees._internal.schema_version import (
     _ZONE_KEY,
     ASSEMBLY,
+    BUILDING,
     COMBINATIONS,
     ENTITIES,
     GEOMETRY,
@@ -77,6 +78,10 @@ NOT_READ_BY_APP: dict[str, str] = {
     ASSEMBLY: (
         "/assembly (ADR 0117 D5) is written only by Assembly.h5 archives; "
         "the app opens model.h5 / results.h5 and has no assembly reader"
+    ),
+    BUILDING: (
+        "/building (ADR 0143 Amendment 1) is written from S2a on; the app's "
+        "reader (BUILDING_TARGET in read.ts) is slice S2c, which removes this row"
     ),
 }
 

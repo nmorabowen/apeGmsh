@@ -227,8 +227,13 @@ def _member(cls: type, attr: str) -> tuple[bool, _T | None]:
         attrs = _instance_attrs(cls)
         if attr in attrs:
             return True, attrs[attr]
-        # A ``__getattr__`` answers names no static scan can see.
-        return any("__getattr__" in vars(k) for k in cls.__mro__), None
+        # A ``__getattr__`` answers names no static scan can see, except
+        # ``apeGmsh._removed``'s, which only explains names that are gone.
+        return any(
+            "__getattr__" in vars(k)
+            and not getattr(vars(k)["__getattr__"], "apegmsh_removed_only", False)
+            for k in cls.__mro__
+        ), None
     if isinstance(raw, (classmethod, staticmethod)):
         raw = raw.__func__
     if isinstance(raw, property):

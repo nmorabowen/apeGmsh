@@ -499,9 +499,10 @@ model (`viewer.md` §0). The Qt / web viewers below are **retiring**
 (2026-12-16); do not recommend them.
 
 ```python
-# RETIRING Qt/trame surface — kept only so you can read old scripts; send the human to apeGmshViewer:
+results.viewer()                    # apeGmshViewer on the .ladruno; returns at once (Windows-only)
+
+# RETIRING trame surface — kept only so you can read old scripts; send the human to apeGmshViewer:
 results.show_web()                  # inline trame/pyvista; step slider + layer toggles
-results.viewer()                    # auto-detect (or pass blocking=False to force subprocess)
 
 # Standalone web app (outside a notebook; blocks until Ctrl-C):
 # results.serve_web(render_mode="client", port=8080)
@@ -682,7 +683,7 @@ Reading the diagnostic:
 - **Opening a viewer to check a solve.** After `Results.from_*` / `get_fem_data`,
   `report = results.assess(figures=True)` (or `fem.assess()` pre-solve);
   print `report.text`; `read_file` each PNG. Inspect is inventory. See
-  `assess.md`. The Qt `results.viewer()` is retiring; apeGmshViewer opens
+  `assess.md`. `results.viewer()` opens the human's apeGmshViewer; call it
   only when the human asked.
 
 ---

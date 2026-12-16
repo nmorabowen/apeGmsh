@@ -10,6 +10,7 @@ the era's own ``build("tcl")`` deck.  Usage::
     python _era_generator.py --zone neutral  --out F.h5 --dump F.dump.json
     python _era_generator.py --zone opensees --out F.h5 --dump F.dump.json --tcl F.tcl
     python _era_generator.py --zone assembly --out F.h5 --dump F.dump.json
+    python _era_generator.py --zone building --out F.h5 --dump F.dump.json
 
 Only API that exists unchanged from the zone floors on is used (neutral
 2.10.0, opensees 2.12.0); where a call was renamed, the generator probes
@@ -20,6 +21,11 @@ records; the generator never substitutes a different model.
 ``--zone assembly`` (ADR 0117 D5, from ``assembly_schema_version`` 1.0.0)
 writes a two-instance stack through ``Assembly.h5`` (:func:`assembly_stack`)
 and adds the ``/assembly`` dump of ``Assembly.from_h5`` and the zone's rows.
+
+``--zone building`` (ADR 0143 Amendment 1, from ``building_schema_version``
+1.0.0) writes the neutral box through ``fem.to_h5`` with a registration of
+five levels, an orthogonal grid family and a 30-degree one
+(:func:`building_box`), and adds the ``/building`` dump of ``FEMData.from_h5``.
 
 ``--variant`` builds one of the ADR 0113 D4 shim-ledger cases instead of
 the plain model, at one chosen era (``scripts/build_schema_corpus.py``
@@ -275,9 +281,35 @@ def assembly_stack(path: str) -> dict:
     return notes
 
 
+def building_box(path: str) -> dict:
+    """The neutral box with a building registration: five levels, the
+    orthogonal family ``letters`` (lines along y at x = 0, 0.5, 1) and the
+    family ``skew30`` (two lines at 30 degrees to x, 0.5 apart)."""
+    from apeGmsh._kernel.building import BuildingRegistration, GridLine
+
+    fem, notes = neutral_box()
+    c, s = math.cos(math.radians(30.0)), math.sin(math.radians(30.0))
+    grids = [GridLine(name=n, family="letters", p0=(x, -0.25), p1=(x, 1.25))
+             for n, x in (("A", 0.0), ("B", 0.5), ("C", 1.0))]
+    for n, off in (("S1", 0.0), ("S2", 0.5)):
+        o = (0.0 - s * off, c * off)  # 0.0 - 0.0 is +0.0
+        grids.append(GridLine(name=n, family="skew30", p0=o,
+                              p1=(o[0] + 1.5 * c, o[1] + 1.5 * s)))
+    reg = BuildingRegistration(
+        levels=(0.0, 0.25, 0.5, 0.75, 1.0),
+        names=("Base", "L1", "L2", "L3", "Roof"),
+        grids=tuple(grids),
+        tol=1e-6 * max(math.sqrt(3.0), 1.0),
+    )
+    fem.with_building(reg).to_h5(path)
+    notes.update({"levels": 5, "families": ["letters", "skew30"]})
+    return notes
+
+
 def main(argv: "list[str] | None" = None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--zone", choices=("neutral", "opensees", "assembly"), required=True)
+    ap.add_argument("--zone", choices=("neutral", "opensees", "assembly", "building"),
+                    required=True)
     ap.add_argument("--variant", choices=("sp_cases", "frame2d"), default=None,
                     help="an ADR 0113 D4 ledger case instead of the plain model")
     ap.add_argument("--out", required=True)
@@ -304,6 +336,8 @@ def main(argv: "list[str] | None" = None) -> int:
         fem.to_h5(a.out)
     elif a.zone == "assembly":
         notes = assembly_stack(os.path.abspath(a.out))
+    elif a.zone == "building":
+        notes = building_box(os.path.abspath(a.out))
     else:
         _fem, notes = opensees_frame(a.out, ndm=2 if a.variant == "frame2d" else 3)
 
@@ -328,6 +362,9 @@ def main(argv: "list[str] | None" = None) -> int:
         from _semantic_dump import dump_assembly
         dump["assembly"] = dump_assembly(
             Assembly.from_h5(a.out), read_assembly_zone(a.out))
+    if a.zone == "building":
+        from _semantic_dump import dump_building
+        dump["building"] = dump_building(FEMData.from_h5(a.out).building)
     dump["generator_notes"] = notes
     with open(a.dump, "w", encoding="utf-8", newline="\n") as fh:
         json.dump(dump, fh, indent=1, sort_keys=True)

@@ -520,7 +520,7 @@ export function buildRootCommands(s: State): { item: SpotlightItem; keywords: st
         "cmd:planes",
         "clip",
         `Section Planes… (${s.clip.planes.length} planes)`,
-        "Add X / Y / Z section planes, flip, toggle cuts, gizmos, or cut-face caps",
+        "Add X / Y / Z section planes, flip, toggle cuts, traces, edit, or cut-face caps",
         "planes",
       ),
       keywords: "set section plane planes clip cut gizmo cap x y z",

@@ -18,13 +18,13 @@ import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js
 import type { BlobStore } from "../state/blobs.ts";
 import type { DisplacementData } from "../effects.ts";
 import type { LadrunoLineStationStep } from "../reader/ladruno.ts";
-import { contourView, geometryPairing, gizmoPlanes, legendEntryColour, selectedElementsOf } from "../state/selectors.ts";
+import { contourView, geometryPairing, legendEntryColour, selectedElementsOf } from "../state/selectors.ts";
 import { colormapTexture, NO_DATA_U, rampUv, setLineRamp } from "./colormapTexture.ts";
 import { combinationColours, contourColours, contourShownKey, differenceColours, elementColours, noDataShades, toLinear, userResultColours, type CombinationColumnOf, type ContourShades, type StepValues } from "./contour.ts";
 import { CapLayer, releaseAware } from "./caps.ts";
 import { SectionClip, sliderBox } from "./clip.ts";
 import { cornerNormals, slabAttribute, slabLinePositions, slabPositions, slabTopology, type SlabTopology } from "./shellSlab.ts";
-import { GizmoInteractor, PlaneGizmos } from "./gizmo.ts";
+import { chromeRects, freeRectOf, GizmoInteractor, PlaneGizmos, type GizmoView } from "./gizmo.ts";
 import { applyGhostVisibility, basePositions, drawnPositions, edgesShown, frameFocus, gatherInto, ghostObjects, missingMarkerObjects, positionsFor, writePositions, type FullPositions } from "./deform.ts";
 import { LineDiagramLayer } from "./lineDiagram.ts";
 import { EntitiesLayer } from "./entities.ts";
@@ -334,6 +334,9 @@ export class Viewport {
     this.keyLight.color.setHex(toHexNumber(t.keyLight));
     this.keyLight.intensity = mode === "light" ? 0.95 : 1.4;
     this.halo.setTheme(mode);
+    // ADR 0143 S1b: the traces, handles and caps take the theme's tokens.
+    this.gizmos.setTheme(mode);
+    this.caps.setTheme(mode);
     this.lineDiagram.setTheme(mode);
     this.loads.setTheme(mode);
     this.reactions.setTheme(mode);
@@ -426,8 +429,22 @@ export class Viewport {
         const r = this.raycaster.ray;
         return { origin: r.origin.toArray(), direction: r.direction.toArray() };
       },
-      hit: (ray) => (this.gizmos.root.visible ? this.gizmos.hit(ray) : null),
-      geometry: (id) => this.gizmos.geometries().get(id),
+      hit: (x, y) => (this.gizmos.root.visible ? this.gizmos.hitAt(x, y, this.gizmoView()) : null),
+      // ADR 0143 S1b: the hover shows a plane's handles (renderer/gizmo.ts pointerAt); a change asks for a frame.
+      hover: (x, y) => {
+        if (!this.gizmos.root.visible) return null;
+        const h = this.gizmos.pointerAt(x, y, this.gizmoView());
+        if (h.changed) this.requestRender();
+        return h.hit;
+      },
+      leave: () => {
+        this.gizmos.pointerLeave();
+        this.requestRender();
+      },
+      dragging: (d) => {
+        this.gizmos.setDrag(d);
+        this.requestRender();
+      },
       plane: (id) => this.store.get().clip.planes.find((p) => p.id === id),
       dispatch: (e) => this.store.dispatch(e),
       // HTML chrome over the canvas (the legend, a panel) wins the press.
@@ -904,8 +921,13 @@ export class Viewport {
     const show = s.mesh !== null && s.phase.at?.kind !== "geometry";
     let changed = show !== this.gizmos.root.visible;
     this.gizmos.root.visible = show;
-    if (!prev || s.clip !== prev.clip || s.mesh !== prev.mesh) changed = this.gizmos.sync(gizmoPlanes(s.clip), this.sliderBox()) || changed;
-    if (changed) this.requestRender();
+    if (!prev || s.clip !== prev.clip || s.mesh !== prev.mesh) changed = this.gizmos.sync(s.clip, this.sliderBox()) || changed;
+    // ADR 0143 S1b: a held panel slider fills the plane it moves, as a drag does.
+    if (this.sliding && prev && s.clip !== prev.clip) {
+      const moved = s.clip.planes.find((p) => prev.clip.planes.find((q) => q.id === p.id)?.offset !== p.offset);
+      if (moved) this.gizmos.setSlide(moved.id);
+    }
+    if (changed || this.sliding) this.requestRender();
   }
 
   /**
@@ -921,7 +943,9 @@ export class Viewport {
   setSliding(on: boolean): void {
     if (this.sliding === on) return;
     this.sliding = on;
+    if (!on) this.gizmos.setSlide(null);
     this.settleCaps();
+    this.requestRender();
   }
 
   /** V4d: where the deformed shape's displacement comes from (app.ts wires the effects). */
@@ -1279,6 +1303,7 @@ export class Viewport {
     this.renderer.setSize(w, h);
     this.syncCameraFrustum();
     for (const m of this.lineMaterials) m.resolution.set(w, h);
+    this.caps.setSize(w, h);
     this.halo.resize(w, h, this.renderer.getPixelRatio());
     this.requestRender();
   }
@@ -1887,10 +1912,20 @@ export class Viewport {
     const t = performance.now();
     this.lineDiagram?.flushCameraChange();
     this.clip.beforeRender(this.scene);
+    // ADR 0143 S1b: the traces sized and the handles laid out for this camera, then drawn over the frame.
+    const view = this.gizmoView();
+    const fading = this.gizmos.frame(view, typeof document === "undefined" ? null : freeRectOf(view.width, view.height, chromeRects(document, view)));
     this.renderer.render(this.scene, this.camera);
     if (this.highlight.children.length) this.halo.render(this.scene, this.camera);
+    this.gizmos.renderHud(this.renderer);
     this.lastRenderMs = performance.now() - t;
-    if (this.halo.pulsing) this.requestRender();
+    if (this.halo.pulsing || fading) this.requestRender();
+  }
+
+  /** ADR 0143 S1b: the camera and the canvas (CSS px, client offset) the handles are laid out for. */
+  gizmoView(): GizmoView {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    return { camera: this.camera, width: r.width, height: r.height, left: r.left, top: r.top };
   }
 
   /** V4e1: the box the offset slider maps, the reference (undeformed) mesh (renderer/clip.ts sliderBox); null with no mesh. */

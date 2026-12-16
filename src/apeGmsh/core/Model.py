@@ -11,11 +11,10 @@ from ._model_queries import _Queries
 from ._model_transforms import _Transforms
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from apeGmsh._types import SessionProtocol as _SessionBase
 
 from apeGmsh._logging import _HasLogging
+from apeGmsh._removed import removed_attributes
 from apeGmsh._types import Tag, DimTag, TagsLike
 
 
@@ -71,6 +70,12 @@ class Model(_HasLogging):
     """
 
     _log_prefix = "Model"
+
+    # V5 (2026-12-16): the geometry still went with the VTK stills.
+    __getattr__ = removed_attributes("g.model", {
+        "render": "for a mesh still use g.mesh.render(path) or fem.render(path); "
+                  "a geometry-only still has no replacement yet",
+    })
 
     def __init__(self, parent: "_SessionBase") -> None:
         self._parent = parent
@@ -342,30 +347,6 @@ class Model(_HasLogging):
         p = ModelViewer(parent=self._parent, model=self, **kwargs)
         p.show()
         return p
-
-    def render(
-        self,
-        path: "str | Path",
-        *,
-        camera: str = "iso",
-        window_size: tuple[int, int] = (1280, 720),
-    ) -> "Path | None":
-        """Write one offscreen BRep still (ADR 0094 S4).
-
-        Live session only. Uses ``build_brep_scene`` (same tessellation
-        as :meth:`viewer`, including a throwaway coarse 2-D mesh when
-        none exists). VTK offscreen — no Qt window, no event loop.
-
-        Returns the written :class:`~pathlib.Path`, or ``None`` (and
-        prints the ``[skip viewer]`` notice) under
-        ``APEGMSH_SKIP_VIEWER=1`` or with no GL. Raises
-        ``RuntimeError`` on a ``from_h5`` / closed session.
-        """
-        from apeGmsh.viewers.render import render_model
-
-        return render_model(
-            self._parent, path, camera=camera, window_size=window_size,
-        )
 
     def gui(self) -> None:
         """Open the interactive Gmsh FLTK GUI window."""

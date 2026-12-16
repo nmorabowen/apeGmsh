@@ -62,6 +62,7 @@ from .._kernel.record_sets import (
     NodalLoadSet, SPSet, ElementLoadSet, MassSet,
     PartitionSet, ComposeSet,
 )
+from .._kernel.building import BuildingRegistration, check_registration
 from .._kernel.records._compose import ComposeRecord
 from .._kernel.records._partitions import PartitionRecord
 from ._element_types import ElementTypeInfo
@@ -71,6 +72,8 @@ from .._kernel.payloads import (
 )
 
 if TYPE_CHECKING:
+    import subprocess
+
     import pandas as pd
     from pathlib import Path
     from apeGmsh._internal.provenance import ProvenanceTable
@@ -1926,6 +1929,12 @@ class FEMData:
         # writes no /provenance.  Like session_id it is not model
         # content: no hash reads it, and derived snapshots inherit it.
         self.provenance: ProvenanceTable | None = None
+        # ── Building registration (ADR 0143 Amendment 1) ─────────
+        # The levels and grid lines, written as the /building zone and
+        # restored by from_h5; ``None`` when none was declared.  It rides
+        # beside ``provenance``: no hash reads it (snapshot_id, fem_hash
+        # and model_hash are allowlists), and derived copies inherit it.
+        self.building: BuildingRegistration | None = None
         # ── The extraction view (ADR 0112 D1) ────────────────────
         # ``(dim, remove_orphans)`` of the ``from_gmsh`` call that made
         # this snapshot, so a session can re-extract the same view at
@@ -2011,6 +2020,8 @@ class FEMData:
             self.session_id = str(uuid.uuid4())
         if "provenance" not in state:
             self.provenance = None
+        if "building" not in state:
+            self.building = None
         if "model_name" not in state:
             self.model_name = ""
         if "extract_view" not in state:
@@ -2449,6 +2460,37 @@ class FEMData:
         new.inspect = InspectComposite(new)
         return new
 
+    def with_building(
+        self, registration: "BuildingRegistration | None",
+    ) -> "FEMData":
+        """Return a shallow copy carrying ``registration`` as its building
+        (ADR 0143 Amendment 1); ``None`` removes it.
+
+        The registration is the levels and grid lines a ``model.h5`` stores
+        in its ``/building`` zone.  It is not model content: the copy's
+        ``snapshot_id`` equals this one's.  ``self`` is unchanged.
+
+        Raises ``TypeError`` for anything but a
+        :class:`~apeGmsh._kernel.building.BuildingRegistration` or ``None``,
+        and ``BuildingError`` if the registration breaks a rule.
+        """
+        import copy
+
+        if registration is not None:
+            if not isinstance(registration, BuildingRegistration):
+                raise TypeError(
+                    f"with_building: expected a BuildingRegistration or None; "
+                    f"got {type(registration).__name__}.")
+            check_registration(registration)
+        new = copy.copy(self)
+        new.building = registration
+        new.inspect = InspectComposite(new)
+        # Recomputed, not inherited: the value is the same (no hash reads
+        # the registration), and a hash that ever did would show it.
+        if hasattr(new, "_snapshot_id_cache"):
+            del new._snapshot_id_cache
+        return new
+
     def repartition(self, n_parts: int, *, weights=None) -> "FEMData":
         """Return a copy split into ``n_parts`` MPI ranks as one graph (ADR 0120 D2).
 
@@ -2621,33 +2663,35 @@ class FEMData:
     ) -> "Path | None":
         """Write one undeformed mesh still (ADR 0094 S1).
 
-        VTK offscreen — no Qt window, no event loop. Returns the
-        written :class:`~pathlib.Path`, or ``None`` (and prints the
-        ``[skip viewer]`` notice) under ``APEGMSH_SKIP_VIEWER=1`` or
-        with no GL.
+        Drawn by apeGmshViewer: the snapshot is written to a temporary
+        ``model.h5`` and shot as one ``apegmsh-view/1`` mesh shot (parity
+        plan G7). Returns the written :class:`~pathlib.Path`, or ``None``
+        (and prints the ``[skip viewer]`` notice) under
+        ``APEGMSH_SKIP_VIEWER=1``. Raises ``FileNotFoundError`` without
+        the app (Windows-only today) and ``AgentViewError`` when the app
+        refuses the shot.
 
         ``camera=`` defaults to ``xy`` for a planar model, ``iso``
         otherwise (ADR 0094 Amendment 3); pass it explicitly to
         override.
         """
-        from apeGmsh.viewers.render import render_fem
+        from apeGmsh.results._app_stills import render_fem
         return render_fem(
             self, path, camera=camera, window_size=window_size,
         )
 
-    def viewer(self, *, blocking: bool = False) -> None:
-        """Open a non-interactive mesh viewer from this snapshot.
+    def viewer(self) -> "subprocess.Popen[bytes] | None":
+        """Open this snapshot in apeGmshViewer and return at once.
 
-        Currently disabled — the legacy ``Results.from_fem(...).viewer()``
-        path was removed when the Results module was rebuilt. For a
-        headless mesh still use :meth:`render`. For an interactive
-        mesh window, use ``g.mesh.viewer()``.
+        Writes :meth:`to_h5` to a model file in a fresh temporary folder
+        (its path is printed) and starts the app on it
+        (:func:`apeGmsh.agent_view.open_in_app`). Returns the app's
+        process, or ``None`` under ``APEGMSH_SKIP_VIEWER=1``. Raises
+        ``FileNotFoundError`` when the app is not installed; it is
+        Windows-only today.
         """
-        raise NotImplementedError(
-            "fem.viewer() relied on the legacy Results class which has "
-            "been rebuilt. For a headless mesh still use fem.render(); "
-            "for an interactive mesh window use g.mesh.viewer()."
-        )
+        from apeGmsh.results._app_stills import open_fem
+        return open_fem(self)
 
     def __repr__(self) -> str:
         return self.inspect.summary()
