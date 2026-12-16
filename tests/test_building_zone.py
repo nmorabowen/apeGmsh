@@ -265,7 +265,7 @@ def _apply(f: h5py.File, case: dict) -> None:
     if group == "datatype":  # a named datatype where the group belongs
         f["building"] = np.dtype("f8")
         return
-    if group == "dangling-link":  # a soft link to nothing: h5py's `in` reads it absent
+    if group == "dangling-link":  # a soft link to nothing: h5py's `in` lists it, so it is present
         f["building"] = h5py.SoftLink("/no/such/building")
         return
     if group is not True:

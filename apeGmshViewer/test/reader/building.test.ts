@@ -235,8 +235,9 @@ test("the order-* cases: with two faults the app names the one Python names", ()
 });
 
 test("a declared row count that disagrees refuses from the metadata, before any value is read", () => {
-  // p0 declares 10^8 rows on unallocated chunks; the other grid columns hold 1. Reading p0's
-  // values would allocate 1.6 GB: the shapes alone refuse the zone.
+  // p0 declares 4 x 10^8 rows on unallocated chunks; the other grid columns hold 1. Reading
+  // p0's values would need 6.4 GB, which h5wasm cannot allocate ("could not be read"): only
+  // the shapes, judged first, give the length refusal.
   const path2 = join(dir, "huge-g-p0.h5");
   const h = new h5wasm.File(path2, "w");
   h.create_group("meta").create_attribute("neutral_schema_version", `${NEUTRAL_TARGET.major}.${NEUTRAL_TARGET.minor}.0`);
@@ -255,13 +256,13 @@ test("a declared row count that disagrees refuses from the metadata, before any 
   gr.create_dataset({ name: "family", data: ["letters"], dtype: "S" });
   gr.create_dataset({ name: "p0", data: Float64Array.of(0, 0), shape: [1, 2], maxshape: [null, 2], chunks: [1024, 2] });
   gr.create_dataset({ name: "p1", data: Float64Array.of(0, 10), shape: [1, 2] });
-  (gr.get("p0") as h5wasm.Dataset).resize([100_000_000, 2]);
+  (gr.get("p0") as h5wasm.Dataset).resize([400_000_000, 2]);
   h.close();
   const t0 = performance.now();
   const r = read(path2);
   assert.ok(r.building.status === "refused", JSON.stringify(r.building));
   assert.equal(r.building.reason, "columns");
-  assert.match(r.building.detail, /\/building\/grids columns differ in length .*\(100000000, 2\)/);
+  assert.match(r.building.detail, /\/building\/grids columns differ in length .*\(400000000, 2\)/);
   assert.ok(performance.now() - t0 < 5000, "the refusal read no value");
 });
 
