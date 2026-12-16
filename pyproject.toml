@@ -205,7 +205,7 @@ pythonpath = ["src"]
 # and the qt-marked tests don't use its fixtures anyway — they only
 # ``importorskip("pytestqt")`` as an availability gate (still
 # satisfied: the module stays importable with the plugin disabled).
-addopts = ["--import-mode=importlib", "-m", "not qt", "-p", "no:pytest-qt"]
+addopts = ["--import-mode=importlib", "-m", "not qt and not app_capture", "-p", "no:pytest-qt"]
 markers = [
     "live: requires openseespy",
     "ladruno_fork: end-to-end test requiring the Ladruno fork OpenSees backend (set APEGMSH_OPENSEES_BIN; auto-skips on stock/no backend)",
@@ -215,6 +215,7 @@ markers = [
     "slow: > 1 second",
     "bench: opt-in performance benchmarks (run with `pytest -m bench`)",
     "qt: opens a real Qt window; excluded from the default run (native VTK/Qt pollution) — run per-FILE in a fresh process: `pytest -m qt <file>`",
+    "app_capture: draws stills with the built apeGmshViewer (needs $APEGMSH_VIEWER and a WebGL2-capable Windows); excluded from the default run, run by tests.yml's app-capture job: `pytest -m app_capture tests/app_capture`",
     "allow_pump_failures: test intentionally trips a results-viewer pump catch site; opts out of the strict pump-failure fixture (ADR 0084 D4)",
 ]
 # Silence specific MP-aware advisory warnings by default. These are

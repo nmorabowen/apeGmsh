@@ -419,6 +419,7 @@ handle(ipcMain, "app:config")(() => ({
   appReadyMs: appReadyAt - t0,
   configMs: Date.now() - t0,
   pick: arg("pick") ?? null,
+  planesSweep: mode === "measure" && arg("planes-sweep") === "1",
   // capture: the results sibling of the captured model, when one exists (the
   // V4b stills come from the set the file belongs to, as a double-click opens it);
   // measure (V4c1): the same sibling, for the contour scrub row

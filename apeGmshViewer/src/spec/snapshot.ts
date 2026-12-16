@@ -432,6 +432,8 @@ export function viewShotOf(s: State, pose: CameraPose): { shot: SpecShot; outsid
   if (!s.clip.applyCuts && s.clip.planes.length) outside.push("section planes with Apply cuts off");
   if (s.clip.applyCuts && cuts.length !== s.clip.planes.length) outside.push(`${s.clip.planes.length - cuts.length} inactive section planes`);
   if (!s.clip.cutFace) outside.push("the contour on the cut face is off");
+  // ADR 0143 S1: a building cut has no key in apegmsh-view/1 (S5 adds them); say so rather than drop it.
+  if (s.clip.cuts.length) outside.push(`${s.clip.cuts.length} building cuts; apegmsh-view/1 has no key for them`);
 
   if (!s.visibility.edges) outside.push("the mesh edges are off");
   if (s.mesh && s.visibility.opacity !== defaultOpacity(s.mesh)) outside.push(`the opacity is ${s.visibility.opacity}`);

@@ -69,7 +69,7 @@ RUN_ID = "38000000001"
 STARTED = "2026-10-13T10:00:00Z"
 
 
-JOB_IDS = {name: 9000 + i for i, name in enumerate((*land_pr.REQUIRED_CHECKS, "qt-window-tests", "build", "app-tests"))}
+JOB_IDS = {name: 9000 + i for i, name in enumerate((*land_pr.REQUIRED_CHECKS, "qt-window-tests", "build", "app-tests", "app-capture"))}
 
 
 def _job(name, run=RUN_ID):
@@ -1010,10 +1010,12 @@ PROGRAM_PR = {**PR_1218, "labels": [{"name": "program"}, {"name": "semantic"}], 
 def _scope(files=None, *, card=CARD_1812, comments=(), pr=PROGRAM_PR, rows=None):
     files = OWNED_1812 if files is None else files
     cards = {1801: {"body": card, "comments": [{"body": c} for c in comments]}}
-    # FOREIGN_1812 carries #1761's apeGmshViewer/ files, so check 6 needs app-tests green (#2864).
-    # The job reports on every PR, so these check-9 replays carry a green run of it.
-    if not any(run.get("name") == "app-tests" for run in pr["statusCheckRollup"]):
-        pr = {**pr, "statusCheckRollup": [*pr["statusCheckRollup"], *_rollup(names=("app-tests",))]}
+    # FOREIGN_1812 carries #1761's apeGmshViewer/ files, so check 6 needs app-tests green (#2864),
+    # and app-capture too (V5). Both jobs report on every PR, so these check-9 replays carry a
+    # green run of each.
+    for lane in ("app-tests", "app-capture"):
+        if not any(run.get("name") == lane for run in pr["statusCheckRollup"]):
+            pr = {**pr, "statusCheckRollup": [*pr["statusCheckRollup"], *_rollup(names=(lane,))]}
     return _recording(1218, pr, SQUASH_1218, files, rows=rows, cards=cards)
 
 
@@ -2690,8 +2692,9 @@ def test_check_card_exits_1_when_an_amendment_path_is_skipped_2412(monkeypatch, 
 
 # VH0 (#2864): a PR that changes a path the `app-tests` lane checks (its filter's pathspec
 # list, land_pr.APP_PATHS) needs that lane green on its head. The filter skips the checks on
-# every other PR, so the lane stays out of REQUIRED_CHECKS there.
-APP_ROLLUP = _rollup(names=(*land_pr.REQUIRED_CHECKS, "app-tests"))
+# every other PR, so the lane stays out of REQUIRED_CHECKS there. Most app paths are the
+# app-capture lane's too (V5), so the green rollup carries both lanes.
+APP_ROLLUP = _rollup(names=(*land_pr.REQUIRED_CHECKS, "app-tests", "app-capture"))
 VIEWER_ROWS = {
     "modified": [_row("apeGmshViewer/src/renderer/contour.ts"), _row("src/apeGmsh/results/_x.py")],
     "deleted": [_row("apeGmshViewer/fixtures/deform_2d.results.h5", status="removed", patch=None)],
@@ -2774,16 +2777,16 @@ def test_a_pr_outside_the_app_lane_with_no_app_tests_run_passes_2864(files, caps
 _FILTER_DIFF = re.compile(r'changed=\$\(git diff --name-only "\$range" --((?:[^)\\]|\\\n)*)\)')
 
 
-def _app_job(workflow: str) -> str:
-    block = re.search(rf"^  {re.escape(land_pr.APP_CHECK)}:\n((?:    .*\n|\s*\n)*)", workflow, re.MULTILINE)
-    assert block is not None, f"tests.yml has no {land_pr.APP_CHECK!r} job"
+def _app_job(workflow: str, job: str = land_pr.APP_CHECK) -> str:
+    block = re.search(rf"^  {re.escape(job)}:\n((?:    .*\n|\s*\n)*)", workflow, re.MULTILINE)
+    assert block is not None, f"tests.yml has no {job!r} job"
     return block.group(1)
 
 
-def _filter_pathspecs(workflow: str) -> tuple[str, ...]:
-    """The pathspec list of the app-tests filter's `git diff`, in order (continuations joined)."""
-    found = _FILTER_DIFF.findall(_app_job(workflow))
-    assert len(found) == 1, f"expected one filter `git diff` in the {land_pr.APP_CHECK} job, found {len(found)}"
+def _filter_pathspecs(workflow: str, job: str = land_pr.APP_CHECK) -> tuple[str, ...]:
+    """The pathspec list of a lane filter's `git diff`, in order (continuations joined)."""
+    found = _FILTER_DIFF.findall(_app_job(workflow, job))
+    assert len(found) == 1, f"expected one filter `git diff` in the {job} job, found {len(found)}"
     return tuple(shlex.split(found[0].replace("\\\n", " ")))
 
 
@@ -2791,11 +2794,12 @@ def _workflow() -> str:
     return (SCRIPT.parents[1] / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
 
 
-def test_app_check_names_the_tests_yml_job_2864():
+@pytest.mark.parametrize("job", [land_pr.APP_CHECK, land_pr.CAPTURE_CHECK])
+def test_app_check_names_the_tests_yml_job_2864(job):
     """The shared namespace: the rollup names a job by its key unless it sets `name:`, and a
     job-level `if:` or `needs:` could skip it whole. Either would make check 6 wait on a name
-    that never reports green, so the job must be `app-tests:` with none of them."""
-    keys = re.findall(r"^    (\w[\w-]*):", _app_job(_workflow()), re.MULTILINE)
+    that never reports green, so each lane's job is its key with none of them."""
+    keys = re.findall(r"^    (\w[\w-]*):", _app_job(_workflow(), job), re.MULTILINE)
     assert "runs-on" in keys and not {"name", "if", "needs"} & set(keys), keys
 
 
@@ -2803,6 +2807,49 @@ def test_app_paths_equal_the_filter_pathspecs_2864():
     """land_pr requires app-tests for exactly the paths the lane's filter runs its checks on
     (review of #2874): a pathspec added to tests.yml without APP_PATHS fails here."""
     assert _filter_pathspecs(_workflow()) == land_pr.APP_PATHS
+
+
+def test_capture_paths_equal_the_filter_pathspecs_v5():
+    """The same equality for the app-capture lane (V5): CAPTURE_PATHS is its filter's list."""
+    assert _filter_pathspecs(_workflow(), land_pr.CAPTURE_CHECK) == land_pr.CAPTURE_PATHS
+
+
+# V5: the app-capture lane joins check 6 the way app-tests did (#2864). A path only it
+# checks (its tests, the Python stills path) needs it and not app-tests.
+CAPTURE_ROWS = {
+    "capture-test": [_row("tests/app_capture/test_app_golden_stills.py")],
+    "capture-golden": [_row("tests/app_capture/goldens/contour.png", patch=None)],
+    "agent-view": [_row("src/apeGmsh/agent_view.py")],
+    "stills-path": [_row("src/apeGmsh/results/_app_stills.py")],
+    "app-source": [_row("apeGmshViewer/src/renderer/contour.ts")],
+}
+
+
+@pytest.mark.parametrize("kind", sorted(CAPTURE_ROWS))
+def test_a_capture_lane_pr_without_app_capture_is_refused_v5(kind):
+    rollup = _rollup(names=(*land_pr.REQUIRED_CHECKS, "app-tests"))
+    gh, git = _recording(1218, {**PR_1218, "statusCheckRollup": rollup}, SQUASH_1218, rows=CAPTURE_ROWS[kind])
+    with pytest.raises(land_pr.LandError, match=r"check 6: required check 'app-capture' has not reported.*app-capture lane checks"):
+        _run(1218, gh, git, dry_run=True)
+    assert not _merged(gh)
+
+
+@pytest.mark.parametrize("kind", sorted(CAPTURE_ROWS))
+def test_a_capture_lane_pr_with_app_capture_failed_is_refused_v5(kind):
+    rollup = _rollup(names=(*land_pr.REQUIRED_CHECKS, "app-tests", "app-capture"),
+                     **{"app-capture": {"conclusion": "FAILURE"}})
+    gh, git = _recording(1218, {**PR_1218, "statusCheckRollup": rollup}, SQUASH_1218, rows=CAPTURE_ROWS[kind])
+    with pytest.raises(land_pr.LandError, match=r"check 6: required check 'app-capture' is FAILURE"):
+        _run(1218, gh, git, dry_run=True)
+
+
+@pytest.mark.parametrize("kind", sorted(CAPTURE_ROWS))
+def test_a_capture_lane_pr_with_app_capture_green_passes_v5(kind, capsys):
+    gh, git = _recording(1218, {**PR_1218, "statusCheckRollup": APP_ROLLUP}, SQUASH_1218, rows=CAPTURE_ROWS[kind])
+    assert _run(1218, gh, git, dry_run=True) == 0
+    out = capsys.readouterr().out
+    assert "'app-capture' is required too" in out
+    assert ("'app-tests' is required too" in out) is (kind == "app-source")
 
 
 @pytest.mark.parametrize("name,hit", [

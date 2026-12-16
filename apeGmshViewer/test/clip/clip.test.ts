@@ -26,7 +26,7 @@ import { planeRows } from "../../src/panels/planes.ts";
 import { SectionClip, sliderBox } from "../../src/renderer/clip.ts";
 import { basePositions, deformFull, positionsFor } from "../../src/renderer/deform.ts";
 import { hitElement } from "../../src/renderer/selection.ts";
-import { boxOf, cutsOf, isClipped, LIMIT_NOTICE, MAX_ACTIVE_PLANES, offsetRange, unitNormal } from "../../src/state/clip.ts";
+import { boxOf, halfSpacesOf, isClipped, LIMIT_NOTICE, MAX_ACTIVE_PLANES, offsetRange, unitNormal } from "../../src/state/clip.ts";
 import { initialState, reduce } from "../../src/state/reduce.ts";
 import { deformView } from "../../src/state/selectors.ts";
 import type { ClipState, Event, MeshInfo, State } from "../../src/state/types.ts";
@@ -42,7 +42,7 @@ const BRICK: [number, number, number][] = [];
 for (const x of [0, 2]) for (const y of [0, 4]) for (const z of [0, 6]) BRICK.push([x, y, z]);
 
 /** The corners a clip state keeps (index list). */
-const kept = (c: ClipState, pts: readonly (readonly number[])[]) => pts.flatMap((p, i) => (isClipped(cutsOf(c), p) ? [] : [i]));
+const kept = (c: ClipState, pts: readonly (readonly number[])[]) => pts.flatMap((p, i) => (isClipped(halfSpacesOf(c), p) ? [] : [i]));
 
 // ---- C-CUT ----------------------------------------------------------------------
 
@@ -99,7 +99,7 @@ test("C-CUT: the GPU's discard rule (three.js clipping_planes_fragment, in view 
       const near = viewPlanes.some((vp) => Math.abs(clipPos.dot(vp.normal) - vp.constant) < 1e-6);
       if (near) continue;
       assert.equal(clip.clipped(p, 0), gpu, `point ${p.toArray()}`);
-      assert.equal(isClipped(cutsOf(state.clip), p.toArray()), gpu);
+      assert.equal(isClipped(halfSpacesOf(state.clip), p.toArray()), gpu);
     }
   }
 });
@@ -172,7 +172,7 @@ test("C-DEFORM: for a fixed plane, the kept vertices of the deformed mesh change
   };
   const center = h.store.get().mesh!.center;
   h.store.dispatch({ type: "addClipPlane", normal: [0, 0, 1] });
-  const cuts = cutsOf(h.store.get().clip);
+  const cuts = halfSpacesOf(h.store.get().clip);
   assert.equal(cuts.length, 1);
   assert.equal(-cuts[0]!.constant, center[2], "the plane through the reference centre, fixed in world space");
   const keptOf = (tri: Float32Array) => {
@@ -185,7 +185,7 @@ test("C-DEFORM: for a fixed plane, the kept vertices of the deformed mesh change
   assert.ok(k0.length > 0 && kN.length > 0);
   assert.notDeepEqual(k0, kN, "the deformed shape moves through the world-fixed plane");
   // The plane itself did not move: the same cut, the same state.
-  assert.deepEqual(cutsOf(h.store.get().clip), cuts);
+  assert.deepEqual(halfSpacesOf(h.store.get().clip), cuts);
   h.effects.dispose();
 });
 
@@ -200,7 +200,7 @@ test("C-LIMIT: six planes cut; a 7th is created inactive with a notice, and acti
   const seventh = s.clip.planes[6]!;
   assert.equal(seventh.active, false, "created, inactive");
   assert.equal(s.clip.notice, LIMIT_NOTICE);
-  assert.equal(cutsOf(s.clip).length, 6);
+  assert.equal(halfSpacesOf(s.clip).length, 6);
   const refused = run(s, { type: "setClipActive", id: seventh.id, active: true });
   assert.equal(refused.clip.planes[6]!.active, false, "activating a 7th is refused");
   assert.equal(refused.clip.notice, LIMIT_NOTICE);
@@ -209,7 +209,7 @@ test("C-LIMIT: six planes cut; a 7th is created inactive with a notice, and acti
   const swapped = run(s, { type: "setClipActive", id: "plane-1", active: false }, { type: "setClipActive", id: seventh.id, active: true });
   assert.equal(swapped.clip.planes[6]!.active, true);
   assert.equal(swapped.clip.notice, null);
-  assert.equal(cutsOf(swapped.clip).length, 6);
+  assert.equal(halfSpacesOf(swapped.clip).length, 6);
 });
 
 // ---- C-REBUILD ------------------------------------------------------------------

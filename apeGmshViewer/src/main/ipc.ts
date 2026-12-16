@@ -74,6 +74,8 @@ export interface AppConfig {
   pick: string | null;
   /** V4b, capture mode: the results sibling of the captured model, or null */
   results?: string | null;
+  /** ADR 0143 S0, measure mode: also run the plane-count sweep (`--planes-sweep=1`, harness/planeSweep.ts) */
+  planesSweep?: boolean;
 }
 
 /** `model:open`: the model and its zones (loader/process.ts), or the reader's refusal. */

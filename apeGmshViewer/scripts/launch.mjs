@@ -30,6 +30,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const flags = process.argv.slice(2).filter((a) => a.startsWith("--"));
 const [mode, file, outArg] = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const uncapped = flags.includes("--uncapped");
+const planesSweep = flags.includes("--planes-sweep");
 const pick = flags.find((f) => f.startsWith("--pick="))?.slice("--pick=".length);
 // ADR 0134 D5 (M2-S4 #2983): measure or capture on a `.ladruno` or a `<stem>.particles.h5` runs the particle layer
 // (src/main/modes/measure.ts `particleRun`). Capture takes `--colour=FIELD/COMPONENT` (POSITION/1) and `--output=K`;
@@ -39,13 +40,14 @@ const passed = (name) => flags.find((f) => f.startsWith(`--${name}=`) && f.lengt
 const badFlag = flags.find(
   (f) =>
     !(f === "--uncapped" && mode === "measure") &&
+    !(f === "--planes-sweep" && mode === "measure") &&
     !(f.startsWith("--pick=") && f.length > "--pick=".length && mode === "capture") &&
     !(particleFile && mode === "capture" && (f === passed("colour") || f === passed("output") || f === "--grid=1")) &&
     !(particleFile && mode === "measure" && f === passed("scrub-ms")),
 );
 if (badFlag) {
   console.error(
-    `unknown flag ${badFlag}; only "measure ... --uncapped", "capture ... --pick=<type>", and on a particle file "capture ... --colour=FIELD/COMPONENT --output=K --grid=1" or "measure ... --scrub-ms=N" take one`,
+    `unknown flag ${badFlag}; only "measure ... --uncapped", "measure ... --planes-sweep", "capture ... --pick=<type>", and on a particle file "capture ... --colour=FIELD/COMPONENT --output=K --grid=1" or "measure ... --scrub-ms=N" take one`,
   );
   process.exit(2);
 }
@@ -110,6 +112,7 @@ function runViewMeasureCapture() {
   const args = [root, `--mode=${mode}`, `--t0=${Date.now()}`];
   if (file) args.push(`--file=${resolve(file)}`);
   if (uncapped) args.push("--uncapped=1");
+  if (planesSweep) args.push("--planes-sweep=1");
   if (pick) args.push(`--pick=${pick}`);
   for (const name of ["colour", "output", "scrub-ms", "grid"]) if (passed(name)) args.push(passed(name));
   if (out) args.push(`--out=${out}`);
@@ -137,7 +140,9 @@ function runViewMeasureCapture() {
       console.log(`measure: wrote ${out}`);
       process.exit(code ?? 0);
     }
-    printRow(JSON.parse(readFileSync(out, "utf8")));
+    const result = JSON.parse(readFileSync(out, "utf8"));
+    printRow(result);
+    if (result.planesSweep) printPlanesSweep(result.planesSweep);
   });
 }
 
@@ -168,6 +173,17 @@ function headCommit() {
     const up = dirname(dir);
     if (up === dir) return "unknown";
     dir = up;
+  }
+}
+
+function printPlanesSweep(s) {
+  console.log("");
+  console.log("Plane-count sweep (ADR 0143 S0): keep-all planes, 1-pixel readPixels sync per frame");
+  console.log(`GPU "${s.gpu}"; MAX_FRAGMENT_UNIFORM_VECTORS=${s.maxFragmentUniformVectors}; canvas ${s.canvas.join("x")}; ${s.frames} frames per count`);
+  console.log("| planes | first frame (ms) | median frame (ms) | p90 frame (ms) | shader |");
+  console.log("|---|---|---|---|---|");
+  for (const row of s.rows) {
+    console.log(`| ${row.planes} | ${row.firstFrameMs.toFixed(1)} | ${row.medianMs.toFixed(2)} | ${row.p90Ms.toFixed(2)} | ${row.shaderError ?? "ok"} |`);
   }
 }
 
