@@ -909,7 +909,7 @@ export class PlaneGizmos {
 }
 
 /** A token as sRGB (0..1) and alpha: a six-digit hex token or an rgba token; anything else raises (never a silent black). */
-function parseColour(c: string): { rgb: [number, number, number]; alpha: number } {
+export function parseColour(c: string): { rgb: [number, number, number]; alpha: number } {
   const hex = /^#([0-9a-f]{6})$/i.exec(c);
   if (hex) {
     const v = parseInt(hex[1]!, 16);

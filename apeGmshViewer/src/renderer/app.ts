@@ -282,6 +282,8 @@ async function main() {
   await effects.followStudy();
   // ADR 0128 D4: the agent modes (render, describe) run their own flow; the config's mode union predates them.
   const mode: string = cfg.mode;
+  // ADR 0143 S3 (§4.3): a building view's camera moves at once outside a person's window, so no still catches a frame in flight.
+  viewport.instantCamera = mode !== "view";
   if (mode === "render" || mode === "describe") {
     const renderBridge: RenderBridge = viewerDoor;
     if (mode === "render") {
