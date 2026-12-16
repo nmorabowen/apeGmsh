@@ -205,7 +205,9 @@ export class BuildingMarks {
     if (this.layer) {
       this.layer.id = "building-marks";
       this.layer.setAttribute("aria-hidden", "true");
-      this.layer.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;overflow:visible";
+      // Not displayed until a mark is drawn: an empty layer over the canvas changes how the page composites it,
+      // and a model with no building view must look exactly as it did before S3 (a still diff of zero).
+      this.layer.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;overflow:visible;display:none";
     }
     this.paintTraces();
   }
@@ -261,6 +263,7 @@ export class BuildingMarks {
     if (!layer) return;
     if (!off || !this.mark) {
       if (layer.childNodes.length) layer.replaceChildren();
+      layer.style.display = "none";
       return;
     }
     const v = new THREE.Vector3();
@@ -295,6 +298,7 @@ export class BuildingMarks {
       out.push(text);
     }
     this.layer!.replaceChildren(...out);
+    this.layer!.style.display = "";
   }
 
   dispose(): void {
