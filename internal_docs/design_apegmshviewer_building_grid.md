@@ -584,7 +584,7 @@ the way the elevation looks and selected C bubbles. Orbit back within 2°: the m
 | view | projection | direction | frame |
 |---|---|---|---|
 | story | unchanged | heading unchanged | fit the band's box (the model's plan extent × the band) |
-| plan Lk | orthographic | looking down −up; e1 right, e2 up | the slab's box, 8 % margin |
+| plan Lk | orthographic | looking down −up; e1 right, e2 up | the slab's box, 8 % margin, grown by each grid line's run clipped to the box plus 8 % of its plan diagonal per side, then 40 px of label room (reworded 2026-12-16 by the orchestrator's ruling on S4, #3396: bubbles need room to be tangent, and the clip keeps long lines from turning the plan into a site view) |
 | elevation g | orthographic | the camera on the −n side, n = up × (p1 − p0), so p0 is on the left, p1 on the right and up is up; Other side puts it on +n (p1 left) | the slab's box, 8 % margin |
 | box | as elevation | as elevation | the box |
 
