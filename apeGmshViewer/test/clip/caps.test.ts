@@ -26,7 +26,9 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as THREE from "three";
 import { planesShapeOf } from "../../src/panels/planes.ts";
-import { capFill, CAP_STEP, capKeys, CapLayer, capShade, releaseAware, solidTable } from "../../src/renderer/caps.ts";
+import { capFill, capFillTexture, CAP_STEP, capKeys, CapLayer, capShade, releaseAware, solidTable } from "../../src/renderer/caps.ts";
+import type { LineMaterial } from "three/addons/lines/LineMaterial.js";
+import { themeTokens, toHexNumber } from "../../src/theme/tokens.ts";
 import { sliderBox, SectionClip } from "../../src/renderer/clip.ts";
 import { colormapTexture, shownAt } from "../../src/renderer/colormapTexture.ts";
 import { toLinear } from "../../src/renderer/contour.ts";
@@ -234,6 +236,17 @@ test("F-LUT: the cap's clim and colormap are the contour's, and its values are t
   const flat = shown(caps.drawn[0]!.mesh);
   assert.ok(Array.from(flat).every((x, i) => Math.abs(x - fill[i % 3]!) < 1e-6), "the flat fill");
   assert.ok(Math.hypot(...CAP_FILL.map((c, k) => c - NO_DATA_RGB[k]!)) > 0.15, "the fill is far from the no-data colour");
+  // ADR 0143 S1b criterion 9: the cap is bounded by a 1 px capEdge outline, and both follow the theme.
+  const outline = caps.drawn[0]!.outline;
+  const edgeColour = (mode: "dark" | "light") => new THREE.Color().setHex(toHexNumber(themeTokens(mode).capEdge));
+  assert.ok((outline.material as LineMaterial).color.equals(edgeColour("dark")), "the outline is the dark capEdge");
+  assert.equal((outline.material as LineMaterial).linewidth, 1, "1 px");
+  caps.setTheme("light");
+  assert.equal((caps.drawn[0]!.mesh.material as THREE.MeshStandardMaterial).map, capFillTexture("light"), "the light theme's flat fill");
+  assert.ok((outline.material as LineMaterial).color.equals(edgeColour("light")), "the light capEdge");
+  assert.notDeepEqual(capFill("light"), capFill("dark"), "the light fill is its own, not the dark one");
+  caps.setTheme("dark");
+  assert.equal((caps.drawn[0]!.mesh.material as THREE.MeshStandardMaterial).map, capFillTexture("dark"));
 });
 
 test("no data: a cut point next to a node with no data is no data on the cap, never 0 (contour_nodata)", async () => {

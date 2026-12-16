@@ -52,7 +52,7 @@ import { differenceHeld, elementJoinAt, userResultOnHand, type CombinationColumn
 export const CAP_STEP = 1e-3;
 
 /** The cut outline's width (CSS px). */
-export const CAP_EDGE_PX = 1;
+const CAP_EDGE_PX = 1;
 
 /** The flat fill of a cap with no contour (sRGB 0..1): the theme's `capFill` (its concrete tone), never the no-data grey. */
 export const capFill = (mode: ThemeMode): readonly [number, number, number] => hexToRgb(themeTokens(mode).capFill);

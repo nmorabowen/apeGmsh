@@ -16,9 +16,8 @@
 // V4e2 (#1903, ADR 0083 S2): the gizmo's own events. Its translate drag is
 // `setClipOffset`, one per move; its rotate is `setClipPose`, one event that
 // sets the normal and the offset together (Qt `set_pose`), so a rotate never
-// shows a frame with the new normal and the old offset. The footer's "Show
-// plane gizmos" and each plane's eye decide which planes get one
-// (`gizmoPlanes`).
+// shows a frame with the new normal and the old offset. Since ADR 0143 S1b
+// the footer reads "Show traces" and the row's eye is "edit" (see above).
 //
 // V4e3 (#1904, ADR 0083 S3): the footer's "Contour on cut face" toggle,
 // `setCutFace` (on by default): renderer/caps.ts fills each cut through a
@@ -83,10 +82,6 @@ const buildingPlaneCount = (c: ClipState): number => c.cuts.reduce((n, k) => n +
 /** The planes that count against MAX_ACTIVE_PLANES: the active section planes and every building cut's planes (D4, one budget). */
 export const activeCount = (c: ClipState): number => c.planes.filter((p) => p.active).length + buildingPlaneCount(c);
 
-/** The plane in edit (ADR 0143 S1b: at most one, active or not): its handles show whatever "Show traces" says. */
-export function gizmoPlanes(c: ClipState): ClipPlane[] {
-  return c.planes.filter((p) => p.gizmo);
-}
 
 /** The orientation chip a normal lights: an axis when it is exactly +X, +Y or +Z, else custom. */
 export function orientationOf(normal: Vec3): "x" | "y" | "z" | "custom" {

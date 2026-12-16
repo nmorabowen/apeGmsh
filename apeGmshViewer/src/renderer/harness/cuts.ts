@@ -16,7 +16,10 @@ import { pointerAt, screenOf } from "./pointer.ts";
  * (`cut-1-rest`); hovered on its trace (`cut-1-hover`); in edit
  * (`cut-2-edit`), then zoomed in and out 4× and seen side-on
  * (`cut-2-edit-side`, the normal across the view: the unforeshortened 48 px
- * arrow); a real press on the shaft moved and held (`cut-3-mid-drag`); a
+ * arrow); a real press on the shaft moved and held (`cut-3-mid-drag`,
+ * flipped with the caps off so the cut opens to the camera, beside
+ * `cut-3-before-drag` at the same pose: the fill's alpha is their
+ * difference); a
  * real press on the knob moved and released (`cut-4-rotated`); flipped
  * (`cut-4-flipped`); from the top (`cut-5-face-on`); unchecked
  * (`cut-6-inactive`); a click inside the trace away from the handles, which
@@ -104,17 +107,25 @@ export async function captureCuts(ctx: HarnessContext, settle: (ms?: number) => 
     await still("cut-2-edit-side");
     await iso();
 
-    // Mid-drag: a real press on the shaft, moved along the arrow on screen, still held.
+    // Mid-drag: a real press on the shaft, moved along the arrow on screen, still held. Flipped and
+    // without caps, the camera looks into the cut, where the fill lies over the same pixels as before the press.
+    store.dispatch({ type: "setCutFace", on: false });
+    store.dispatch({ type: "setClipFlipped", id: z, flipped: true });
+    await still("cut-3-before-drag");
     const l = layout(z);
     const press = client([l.anchorPx[0] + 0.4 * (l.length - 12) * l.dirPx[0], l.anchorPx[1] + 0.4 * (l.length - 12) * l.dirPx[1]]);
     if (handleHit(l, [press.x - rect().left, press.y - rect().top]) !== "arrow") throw new Error("capture: the shaft press point is not on the shaft");
     const off0 = plane(z).offset;
     pointerAt(ctx, "pointerdown", press, canvas);
     if (mode() !== "translate") throw new Error(`capture: the press on the shaft is ${mode()}, not a translate`);
-    for (const t of [8, 16, 24, 30]) pointerAt(ctx, "pointermove", { x: press.x + t * l.dirPx[0], y: press.y + t * l.dirPx[1] }, canvas);
-    if (!(plane(z).offset > off0)) throw new Error(`capture: the drag along the arrow moved the plane from ${off0} to ${plane(z).offset}`);
+    for (const t of [4, 8, 12]) pointerAt(ctx, "pointermove", { x: press.x + t * l.dirPx[0], y: press.y + t * l.dirPx[1] }, canvas);
+    // Flipped, the arrow points down the stored normal: along it the offset falls.
+    if (!(plane(z).offset < off0)) throw new Error(`capture: the drag along the arrow moved the plane from ${off0} to ${plane(z).offset}`);
+    if (!viewport.gizmoInput.dragging) throw new Error("capture: the drag ended before its still");
     await still("cut-3-mid-drag");
-    pointerAt(ctx, "pointerup", { x: press.x + 30 * l.dirPx[0], y: press.y + 30 * l.dirPx[1] }, canvas);
+    pointerAt(ctx, "pointerup", { x: press.x + 12 * l.dirPx[0], y: press.y + 12 * l.dirPx[1] }, canvas);
+    store.dispatch({ type: "setClipFlipped", id: z, flipped: false });
+    store.dispatch({ type: "setCutFace", on: true });
 
     // Rotated: a real press on the knob, moved to tilt the normal toward the camera, released.
     const r = layout(z);

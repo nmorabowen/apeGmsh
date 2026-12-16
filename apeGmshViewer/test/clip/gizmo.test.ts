@@ -33,9 +33,12 @@ import { axisParam, gizmoGeometry, GizmoInteractor, HANDLE, PlaneGizmos, type Gi
 import type { Navigator } from "../../src/renderer/navigation.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
-import { gizmoPlanes, type Box } from "../../src/state/clip.ts";
+import type { Box } from "../../src/state/clip.ts";
 import { initialState, reduce } from "../../src/state/reduce.ts";
 import type { ClipPlane, Event, MeshInfo, State } from "../../src/state/types.ts";
+
+/** The planes in edit (at most one: criterion 11). */
+const gizmoPlanes = (c: State["clip"]): ClipPlane[] => c.planes.filter((p) => p.gizmo);
 
 const proto = Viewport.prototype as unknown as {
   renderNow(this: unknown): void;

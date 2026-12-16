@@ -41,13 +41,13 @@ import { CLICK_SLOP_PX, isSelectAdd, selectModeOf, type SelectMode } from "./bin
 import type { ListenTarget, ViewCamera } from "./navigation.ts";
 
 /** The trace runs on the reference box grown by this fraction of its diagonal on every side, so it never lies on a facade's edges. */
-export const TRACE_GROW = 0.01;
+const TRACE_GROW = 0.01;
 /** Trace widths (CSS px): at rest and inactive, and hot (hover, edit, drag). */
-export const TRACE_REST_PX = 1.25;
-export const TRACE_HOT_PX = 1.5;
+const TRACE_REST_PX = 1.25;
+const TRACE_HOT_PX = 1.5;
 /** An inactive trace's dash and gap (CSS px). */
-export const TRACE_DASH_PX = 6;
-export const TRACE_GAP_PX = 4;
+const TRACE_DASH_PX = 6;
+const TRACE_GAP_PX = 4;
 /** The drag-time fill's alpha (both themes; its colour is `cutFill`). */
 export const CUT_FILL_ALPHA = 0.07;
 /** Fades (ms): the fill after a release; the handles in and out; the grace before a hover's handles fade. */
@@ -90,7 +90,7 @@ export const DRAG_MIN_SEPARATION = 0.06;
 
 export type GizmoMode = "translate" | "rotate";
 /** The handle part a pointer is over: the arrow (shaft, head or face-on glyph) or the knob. */
-export type HandlePart = "arrow" | "knob";
+type HandlePart = "arrow" | "knob";
 
 type Px = readonly [number, number];
 
@@ -206,7 +206,7 @@ export function spherePoint(centre: readonly number[], radius: number, ray: Ray)
  * (Rodrigues): the trackball's swing, applied to the plane's normal. Null
  * when the two are opposite (no unique turn) or not finite.
  */
-export function swing(v: Vec3, from: readonly number[], to: readonly number[]): Vec3 | null {
+function swing(v: Vec3, from: readonly number[], to: readonly number[]): Vec3 | null {
   if (![...v, ...from, ...to].every(Number.isFinite)) return null;
   const a = unit(from), b = unit(to);
   const k = cross(a, b);
@@ -221,7 +221,7 @@ export function swing(v: Vec3, from: readonly number[], to: readonly number[]): 
 // ---- the screen layout (the pixel contract) --------------------------------------
 
 /** A rectangle in canvas CSS px. */
-export interface Rect {
+interface Rect {
   left: number;
   top: number;
   right: number;
@@ -287,7 +287,7 @@ export function freeRectOf(width: number, height: number, obstacles: readonly Re
 }
 
 /** The chrome the free canvas avoids (§3.4.4: the left-rail cards, the rail, the ViewCube, the header, the phase bar, the scale stack), in canvas px; none without a DOM. */
-export const CHROME_IDS = ["left-rail", "rail", "viewcube", "header", "phase", "scale-stack"] as const;
+const CHROME_IDS = ["left-rail", "rail", "viewcube", "header", "phase", "scale-stack"] as const;
 export function chromeRects(doc: Pick<Document, "getElementById">, view: Pick<GizmoView, "left" | "top">): Rect[] {
   if (typeof doc.getElementById !== "function") return [];
   const out: Rect[] = [];
@@ -315,7 +315,7 @@ function pixelOf(camera: THREE.Camera, p: readonly number[], width: number, heig
 const pxDist = (a: Px, b: Px): number => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
 /** The distance from `p` to the segment a-b, in px. */
-export function segmentDistance(p: Px, a: Px, b: Px): number {
+function segmentDistance(p: Px, a: Px, b: Px): number {
   const dx = b[0] - a[0], dy = b[1] - a[1];
   const l2 = dx * dx + dy * dy;
   const t = l2 > 0 ? Math.min(1, Math.max(0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2)) : 0;
@@ -421,7 +421,7 @@ export function handleDistance(l: HandleLayout, p: Px): number {
 }
 
 /** How far `p` is from the trace's polygon on screen (Infinity with no trace). */
-export function traceDistance(l: HandleLayout, p: Px): number {
+function traceDistance(l: HandleLayout, p: Px): number {
   let d = Infinity;
   const t = l.tracePx;
   for (let i = 0; i < t.length; i++) d = Math.min(d, segmentDistance(p, t[i]!, t[(i + 1) % t.length]!));
@@ -477,7 +477,7 @@ function triangle(out: number[], pts: readonly Px[], grow = 0): void {
 }
 
 /** The handles' triangles in three colours: the rim under everything, the core, and the hot part. */
-export function handleShapes(l: HandleLayout, hot: HandlePart | null): { rim: number[]; core: number[]; hot: number[] } {
+function handleShapes(l: HandleLayout, hot: HandlePart | null): { rim: number[]; core: number[]; hot: number[] } {
   const rim: number[] = [], core: number[] = [], hotOut: number[] = [];
   const R = HANDLE.rim;
   const arrowOut = hot === "arrow" ? hotOut : core;
@@ -516,7 +516,7 @@ export function handleShapes(l: HandleLayout, hot: HandlePart | null): { rim: nu
 // ---- the drawn planes ------------------------------------------------------------
 
 /** How a plane's trace is drawn: at rest, inactive (dashed), hot, or not at all. */
-export type TraceLook = "rest" | "idle" | "hot" | null;
+type TraceLook = "rest" | "idle" | "hot" | null;
 
 /**
  * A plane's trace (§3.1.1): hot while worked on (edit, hover, drag); else
@@ -904,8 +904,8 @@ export class PlaneGizmos {
   }
 }
 
-/** A token as sRGB (0..1) and alpha: `#rrggbb` or `rgba(r, g, b, a)`; anything else raises (never a silent black). */
-export function parseColour(c: string): { rgb: [number, number, number]; alpha: number } {
+/** A token as sRGB (0..1) and alpha: a six-digit hex token or an rgba token; anything else raises (never a silent black). */
+function parseColour(c: string): { rgb: [number, number, number]; alpha: number } {
   const hex = /^#([0-9a-f]{6})$/i.exec(c);
   if (hex) {
     const v = parseInt(hex[1]!, 16);
