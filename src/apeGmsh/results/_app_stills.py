@@ -40,7 +40,6 @@ from apeGmsh.agent_view import (
     MODE_FIELDS,
     NODAL_FIELDS,
     SPEC_VERSION,
-    ladruno_files,
     mesh_spec,
     shoot,
 )
@@ -51,6 +50,12 @@ from apeGmsh.results.readers._ladruno_element_io import (
     resolve_generic_gauss_blocks,
 )
 from apeGmsh.results.readers._ladruno_multi import discover_partition_files
+from apeGmsh.results.readers._ladruno_app import (
+    gauss_source_refusal,
+    is_app_source,
+    results_files,
+    viewer_source,
+)
 
 DeformArg = Union[float, tuple[str, float], None]
 
@@ -131,17 +136,7 @@ def open_results(results: Any) -> "Optional[subprocess.Popen[bytes]]":
     if _env_skips():
         print(_SKIP_ENV)
         return None
-    source = results.path
-    if source is None or not str(source).lower().endswith(".ladruno"):
-        name = "these in-memory Results" if source is None else Path(source).name
-        raise ValueError(
-            f"results.viewer() opens apeGmshViewer, and our viewer is ladruno only "
-            f"(#2655): {name} is not a .ladruno file. Record the run with "
-            f"`recorder ladruno` (or convert it with Results.convert_mpco) and open "
-            f"it with Results.from_ladruno."
-        )
-    ladruno_files(source)  # <stem>.h5 must be beside it
-    return agent_view.open_in_app(source)
+    return agent_view.open_in_app(viewer_source(results))
 
 
 def open_fem(fem: Any, name: str = "model") -> "Optional[subprocess.Popen[bytes]]":
@@ -417,63 +412,6 @@ def _try_history(results: Any, path: "str | Path", component: Optional[str]) -> 
     return out
 
 
-def results_files(results: Any, verb: str) -> dict[str, str]:
-    """The spec's ``files`` for a ``Results`` (R22b): only the ``.ladruno`` its
-    :attr:`Results.path` names, with ``<stem>.h5`` beside it. A ``to_units`` view
-    and a ``fem=`` / ``bind()`` override (``_require_pair_fem``) are refused."""
-    source = results.path
-    if source is None:
-        raise ValueError(
-            f"results.{verb} draws through apeGmshViewer, which reads a .ladruno "
-            f"file; these Results have no source file (ADR 0122 D1; R22b). Open "
-            f"the run's .ladruno with Results.from_ladruno."
-        )
-    if results.units != results.source_units:
-        raise ValueError(
-            f"results.{verb} draws {Path(source).name} as recorded, in "
-            f"{results.source_units}; a to_units({results.units!r}) view is held "
-            f"only in memory, so it is refused (R22b). Render the Results the "
-            f".ladruno opened, without to_units."
-        )
-    files = ladruno_files(source)
-    _require_pair_fem(results, files, verb)
-    return files
-
-
-def _require_pair_fem(results: Any, files: dict[str, str], verb: str) -> None:
-    """R22b: a stamped ``fem_hash`` must be ``<stem>.h5``'s, and the bound FEMData its
-    mesh: the same node ids and coordinates, and the same cells as a multiset of node-id
-    sets (element ids, type names and node order differ by writer)."""
-    import h5py
-    import numpy as np
-
-    from apeGmsh.opensees import OpenSeesModel
-
-    pair, model = OpenSeesModel.from_h5(files["model"]), Path(files["model"]).name
-    with h5py.File(files["results"], "r") as h5:
-        stamp = h5["INFO/PROVENANCE"].attrs.get("fem_hash") if "INFO/PROVENANCE" in h5 else None
-    stamp = stamp.decode() if isinstance(stamp, bytes) else stamp
-    if stamp is not None and pair.lineage.fem_hash and str(stamp) != pair.lineage.fem_hash:
-        raise ValueError(
-            f"the .ladruno and {model} do not pair: its stamped fem_hash {stamp} is not "
-            f"{model}'s {pair.lineage.fem_hash} (R22b). Write the model the run used as {model}."
-        )
-
-    def nodes(f: Any) -> list:
-        return sorted(zip(np.asarray(f.nodes.ids).tolist(), np.asarray(f.nodes.coords, dtype=float).tolist()))
-
-    def cells(f: Any) -> list:
-        return sorted(tuple(sorted(row)) for g in f.elements for row in np.asarray(g.connectivity).tolist())
-    mine, theirs = cells(results.fem), cells(pair.fem)
-    # Either side without elements (a .ladruno MODEL group may record nodes only): nodes decide alone.
-    if nodes(results.fem) == nodes(pair.fem) and (not mine or not theirs or mine == theirs):
-        return
-    raise ValueError(
-        f"results.{verb} draws {model}'s mesh, but these Results are bound "
-        f"to another FEMData (a fem= or bind() override, R22b). Render them without it."
-    )
-
-
 def _stage_index(results: Any, stage_id: str) -> int:
     for i, stage in enumerate(results.stages):
         if str(stage.id) == str(stage_id):
@@ -514,9 +452,9 @@ def _app_gauss_contour(results: Any, component: str) -> dict[str, str]:
     ``gauss_node`` (the app labels its per-group fallback). Any other source is drawn nothing, so it passes only under the skip."""
     import h5py
 
-    if results.path is None or Path(results.path).suffix.lower() != ".ladruno":
+    if not is_app_source(results.path):
         if not _env_skips():
-            raise ContourDataError(f"a stored Gauss component is drawn from a .ladruno only (R22b); {results.path} is not one")
+            raise ContourDataError(gauss_source_refusal(results.path))
         return {"field": component, "component": component, "source": "element"}
     hits: set[tuple[str, str, bool]] = set()
     n_gauss = 0

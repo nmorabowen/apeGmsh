@@ -90,7 +90,7 @@ def _screenshot(plotter: Any, path: "str | Path") -> Optional[Path]:
 
 
 if TYPE_CHECKING:
-    from apeGmsh.results.session import MeshView, ResultsSession
+    from apeGmsh.results.session import ResultsSession
 
 
 def resolve_pane(session: "ResultsSession", pane: Any) -> Any:
