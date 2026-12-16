@@ -13,6 +13,7 @@
 // Every key has one state it maps to: a key left out takes its documented
 // default here, so the normalised spec states every choice explicitly.
 
+import { MAX_ACTIVE_PLANES } from "../state/clip.ts";
 import { CMAP_NAMES, type ContourCmap, type GaussMode, type Vec3 } from "../state/types.ts";
 import { THEME_MODES, type ThemeMode } from "../theme/tokens.ts";
 
@@ -46,8 +47,8 @@ const CONTOUR_SOURCES = ["nodal", "element", "user"] as const;
 const MIN_SIZE = 64;
 const MAX_SIZE = 8192;
 const DEFAULT_SIZE: readonly [number, number] = [1600, 1000];
-/** The app's limit of active section planes (state/clip.ts MAX_ACTIVE_PLANES). */
-const MAX_CLIP = 6;
+/** The app's limit of active section planes: the one cap, state/clip.ts MAX_ACTIVE_PLANES (ADR 0143 D4: the spec follows it). */
+const MAX_CLIP = MAX_ACTIVE_PLANES;
 
 /** A shot's name is its PNG's file name: letters, digits, `_`, `.`, `-`, starting with a letter or digit. */
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
