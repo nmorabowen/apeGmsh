@@ -139,6 +139,9 @@ model.h5
 ├── /assembly                              (optional; Assembly.h5 only, see /assembly below)
 │     ├── /instances                       one row per instance
 │     └── /ties                            one row per tie, coupling or reference node
+├── /building                              (optional, ADR 0143 A1; see /building below)
+│     ├── /levels                          one row per level, base first
+│     └── /grids                           one row per grid line
 │
 └── /opensees/                             ── OpenSees zone (bridge-owned) ──
       │   @will_solve, @solve_refusals,      the solve stamp (optional attrs,
@@ -213,6 +216,7 @@ Attributes only.
 | `session_id` | string | the writing session's uuid4, canonical 36-character form; pairs the file with its geometry sibling and is **never hashed** (see [`/meta/session_id`](#metasession_id-and-the-geometry-sibling)). **Optional**: absent in files at neutral ≤ 2.34.0, and read **without a version gate**: an additive `/meta` attr bumps no zone, older readers ignore it (ADR 0023 INV-2), and a reader that finds none mints a fresh id |
 | `geometry_schema_version` | string | per-zone version of `/geometry`; present only in a `<stem>.geometry.h5` sibling |
 | `provenance_schema_version` | string | per-zone version of `/provenance`; present only when the file carries `/provenance` |
+| `building_schema_version` | string | per-zone version of `/building`; present if and only if the file carries `/building` (ADR 0143 Amendment 1) |
 | `model_name` | string | user-provided model name |
 | `units` | string | canonical consistent unit system ID (`"N_m_s"`, `"kN_m_s"`, `"tf_m_s"`, `"kgf_m_s"`, `"N_mm_s"`, `"kip_in_s"`, `"dyne_cm_s"`). **Optional**: written when the session or `FEMData` declares `units=`; absent when undeclared, and read without a version gate (ADR 0023 INV-2) |
 | `tag_span_max` | int | `max(max_node,max_elem) - min(min_node,min_elem) + 1`; sizes compose tag-offset reservations (ADR 0038) |
@@ -2311,6 +2315,100 @@ of equal-length column datasets.
   (`SequenceError`).
 * No hash reads `/sequence`, and no model reader reads it.
 
+## `/building`
+
+Version key: `/meta/building_schema_version` (current `1.0.0`, floor
+`1.0.0`; [ADR 0143](decisions/0143-building-grid-levels-and-one-plane-kernel.md)
+Amendment 1). The building registration of the snapshot, `FEMData.building`:
+the levels and grid lines a reader navigates by (stories, grid planes). It
+is a declaration, not model content. Its own zone and key, not a neutral
+bump (ADR 0112 D2), so the neutral and `/opensees` versions do not move,
+and an older apeGmsh that does not know the zone ignores it. The writer and
+reader are [`mesh/_building_h5.py`](../src/apeGmsh/mesh/_building_h5.py);
+the registration and its rules are
+[`_kernel/building.py`](../src/apeGmsh/_kernel/building.py), which the story
+extractors of `opensees/building.py` share. Each table is a group of
+equal-length column datasets.
+
+```
+/meta      @building_schema_version "1.0.0"     present iff /building is
+/building  @up str ("+z") · @tol f8 (finite, > 0)
+  /levels  name str (L,) · elevation f8 (L,)     L = 0 or L >= 2
+  /grids   name str (G,) · family str (G,) · p0 f8 (G,2) · p1 f8 (G,2)
+```
+
+* **Strings** are variable-length UTF-8; **there is no integer** under
+  `/building`, so a browser reader (h5wasm) never meets a BigInt.
+* **`@up`** is `"+z"`, the only value in 1.0: `opensees/building.py` reads
+  elevation as `coords[:, 2]`, so any other axis would make the viewer and
+  the story tables disagree. Widening the set is a later minor.
+* **`@tol`** is resolved when the snapshot freezes and stored, so the
+  viewer's story band and the story extractors read one number.
+* **Levels** are elevations along `up`, base first, strictly increasing,
+  every spacing above `tol`; one `name` per level. A registration holds no
+  level, or at least two.
+* **Grid lines.** A row is the vertical plane through the plan points `p0`
+  and `p1` (`(x, y)` while `up` is `+z`); `p0 -> p1` is kept as written
+  (ADR 0143 D3's normal is `up x (p1 - p0)`). `family` is required: the
+  lines a reader steps through and labels together. Row order is
+  declaration order and navigation order; families order by first
+  appearance. Grid names are unique across families.
+* **Both tables are always written**, zero-length when empty; a
+  registration with neither a level nor a grid line is never written.
+  **Absent** means no group and no key: a snapshot without a registration
+  writes the file it wrote before the zone existed, byte for byte.
+* **Who writes it.** `write_fem_h5` (`fem.to_h5`) and `_compose_model_h5`
+  (`apeSees(fem).h5`, `ModelData.write`, the `OpenSeesModel.to_h5` replay)
+  write it from `fem.building`; `read_fem_h5` (`FEMData.from_h5`) restores
+  it, so a replay carries it. The `results.h5 /model` embed does not carry
+  it.
+* **No hash reads it.** `read_fem_h5` reads the zone, never
+  `read_neutral_zone_from_group`, so `snapshot_id`, `fem_hash` and
+  `model_hash` cannot see it: adding, editing or removing a registration
+  moves none of them. The artifact policy's P4 content hash does read it
+  (`_artifact_policy.content_hash` writes the zone too), so a registration
+  changed after the bridge's write is seen as a change.
+
+**Refusals** take the whole zone, never a row: dropping one level would
+renumber every story above it. One list of reasons, spelled the same in
+Python and the app (`_kernel/building.py::REASONS`,
+[`tests/fixtures/building_cases.json`](../tests/fixtures/building_cases.json),
+one case per reason):
+
+| Reason | Refused when |
+|---|---|
+| `version` | the key without the group or the reverse, a key that is not a version, another major, a version below the floor; Python also refuses a newer minor (INV-4) |
+| `columns` | a missing table or column, a wrong dtype or shape (an integer elevation, a `(G,3)` point), columns of unequal length, a string column that is not variable-length UTF-8 or holds bytes that are not UTF-8 |
+| `empty` | neither a level nor a grid line |
+| `bad-up` | `@up` missing, or not `"+z"` |
+| `bad-tol` | `@tol` missing, not a float64, not finite, or not above 0 |
+| `levels-count` | exactly one level |
+| `levels-order` | a level that is not finite, levels not strictly increasing, or a spacing of `tol` or less |
+| `levels-redeclared` | a second `g.building.levels()` call (the verb) |
+| `names-count` | names and levels differ in number (when the registration is built; on disk it is `columns`) |
+| `empty-name` | a level name, grid name or family that breaks the `.user.h5` name rule (empty, not NFC, a control character, outer whitespace) |
+| `duplicate` | two levels, or two grid lines, with one name |
+| `bad-point` | a grid point that is not two finite numbers |
+| `zero-length` | a grid line whose `p0` and `p1` lie `tol` or less apart |
+
+The writer raises `BuildingError(reason)` before it opens the file, so a
+refused registration leaves nothing written. `FEMData.from_h5` raises
+`SchemaVersionError` for a version outside the range and `MalformedH5Error`
+for every other reason; each names the reason (`/building refused
+(<reason>)`) and chains the `BuildingError` that carries it, so a broken
+zone never disappears silently on a replay. The app (ADR 0143 S2c) reports
+`absent | ready | refused{reason}`, warns once and still opens the model.
+
+**Forward compatibility.** A later minor never changes what a 1.0 row
+means: a new property of a row is a new column whose absence reads as 1.0,
+and a new shape (arcs, towers) is a new table, leaving the root tables a
+valid 1.0 registration.
+
+**Known limit.** An older apeGmsh that rewrites the file drops `/building`
+(it reads the file without the zone and writes what it read); this is
+accepted, not guarded (ADR 0143 Amendment 1, pick 10). Rewrite a file that
+carries a registration with an apeGmsh that knows the zone.
+
 ## `results.h5`: the native results file
 
 A native results file is written by `NativeWriter`
@@ -3429,8 +3527,9 @@ call `validate_zone_version(...)` for each zone before reading it.
 | modes (ADR 0130) | `modes_schema_version` | `/modes` (`<stem>.user.h5` only) | [`opensees/_internal/schema_version.py`](../src/apeGmsh/opensees/_internal/schema_version.py) `MODES_SCHEMA_VERSION` | **1.0.0** | **1.0.0** |
 | spectra (ADR 0130) | `spectra_schema_version` | `/spectra` (`<stem>.user.h5` only) | [`opensees/_internal/schema_version.py`](../src/apeGmsh/opensees/_internal/schema_version.py) `SPECTRA_SCHEMA_VERSION` | **1.0.0** | **1.0.0** |
 | entities (ADR 0130) | `entities_schema_version` | `/entities` (`<stem>.user.h5` only) | [`opensees/_internal/schema_version.py`](../src/apeGmsh/opensees/_internal/schema_version.py) `ENTITIES_SCHEMA_VERSION` | **1.0.0** | **1.0.0** |
+| building (ADR 0143 A1) | `building_schema_version` | `/building` | [`opensees/_internal/schema_version.py`](../src/apeGmsh/opensees/_internal/schema_version.py) `BUILDING_SCHEMA_VERSION` | **1.0.0** | **1.0.0** |
 
-> The geometry, provenance, assembly and sequence keys never fall back to the legacy
+> The geometry, provenance, assembly, sequence and building keys never fall back to the legacy
 > envelope: they postdate it, so an absent key means the zone was not
 > written (`read_zone_version` returns `None`). Their writers import the
 > version constants from `schema_version.py` until they have modules of
