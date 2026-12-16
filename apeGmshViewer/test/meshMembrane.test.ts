@@ -41,6 +41,7 @@ function model(elementMeta: ElementMeta[], extra: Partial<ModelFile> = {}, decls
     labels: [],
     opensees: { version: "2.38.0", objects: [], elementMeta, names: [], definitions: { decls } as unknown as Definitions },
     sequence: { status: "absent" },
+    building: { status: "absent" },
     warnings: [],
     readMs: 0,
     ...extra,
