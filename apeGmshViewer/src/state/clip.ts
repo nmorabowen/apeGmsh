@@ -36,6 +36,11 @@
 // band, slab and box builders their first caller needs). The cap stays one budget over both: a building cut's planes take
 // from the same MAX_ACTIVE_PLANES, never a user plane's slot (D4).
 //
+// ADR 0143 S1b (D5, Amendment 2): a plane's `gizmo` flag is its "edit" state
+// in the Section planes card, and it is exclusive: the reducer keeps at most
+// one plane in edit. A new plane enters edit; turning one on turns the others
+// off. The field keeps its name, so no persisted form changes.
+//
 // The three.js form of one kept half-space was called `Cut` before the
 // kernel; it is `HalfSpace` now, because `Cut` is the ADR's word for the
 // object a user or a building view makes, and a cut is several half-spaces.
@@ -226,7 +231,8 @@ export function reduceClip(c: ClipState, e: ClipEvent, center: Vec3): ClipState 
       const seq = c.seq + 1;
       const plane: ClipPlane = { id: `plane-${seq}`, normal: n, offset: dot(n, center), flipped: false, active, gizmo: true };
       // Created inactive past the limit: the plane exists, ready to swap in for one of the six (the Qt behaviour).
-      const next = accept(c, [...c.planes, plane], { seq });
+      // ADR 0143 S1b: a new plane enters edit, the one plane in edit.
+      const next = accept(c, [...c.planes.map((p) => (p.gizmo ? { ...p, gizmo: false } : p)), plane], { seq });
       return active ? next : { ...next, notice };
     }
     case "removeClipPlane":
@@ -282,7 +288,10 @@ export function reduceClip(c: ClipState, e: ClipEvent, center: Vec3): ClipState 
     case "setClipGizmo": {
       if (typeof e.visible !== "boolean") throw new RangeError(`setClipGizmo: ${JSON.stringify(e.visible)}`);
       const p = planeOf(c, e.id, "setClipGizmo");
-      return p.gizmo === e.visible ? c : replace(c, e.id, { gizmo: e.visible });
+      if (p.gizmo === e.visible) return c;
+      // ADR 0143 S1b: edit is exclusive: turning it on for one plane turns it off for every other.
+      if (!e.visible) return replace(c, e.id, { gizmo: false });
+      return accept(c, c.planes.map((q) => (q.id === e.id ? { ...q, gizmo: true } : q.gizmo ? { ...q, gizmo: false } : q)));
     }
     default: {
       const unknown: never = e;
