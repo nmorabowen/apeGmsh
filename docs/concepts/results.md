@@ -193,13 +193,13 @@ interactive Qt/VTK viewer. The default is `blocking=None` (auto):
 in-process and blocking from a terminal script, a subprocess
 inside a Jupyter kernel. An
 **explicit** `blocking=True` is still fatal to a Jupyter kernel. In a
-notebook use the kernel-safe web viewer, or let the auto default spawn
-the Qt viewer as a subprocess:
+notebook use the kernel-safe web viewer, or open the run in
+apeGmshViewer, which returns at once:
 
 ```python
 results.show_web()                # kernel-safe web viewer, inline in the notebook
 results.show_web(stage="gravity") # activate a specific stage
-results.viewer(blocking=False)    # Qt viewer in a subprocess; kernel keeps running
+results.viewer()                  # apeGmshViewer on the .ladruno; kernel keeps running
 results.serve_web()               # standalone web app at a local URL
 ```
 

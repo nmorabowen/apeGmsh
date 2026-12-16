@@ -54,8 +54,9 @@ Assemble several saved files: `from apeGmsh.assembly import Assembly`
 (`instance` / `tie` / `bridge`, compose.md).
 
 Optional extras (pip): `matplotlib` (plots), `openseespy` (analysis),
-`[viewer]` extra = `trame`+`ipywidgets` (web viewers), `pyvista` +
-`PySide6` + `vtk` + `qtpy` (Qt viewers), `ezdxf` (DXF).
+`ezdxf` (DXF). The `[viewer]` extra (`trame`, `ipywidgets`, `pyvista`,
+`PySide6`, `vtk`, `qtpy`) serves the Qt/PyVista viewers, which are being
+retired (2026-12-16); the viewer is the apeGmshViewer app (`viewer.md`).
 
 ## Top-level composites on `g`
 
@@ -94,7 +95,7 @@ Sub-composite-only forms (no top-level shortcuts):
 ## `g.model` — geometry (OCC kernel)
 
 `g.model.sync()` — flush OCC (rarely needed; most methods auto-sync).
-`g.model.viewer()` opens the Qt viewer; `g.model.gui()` opens the
+`g.model.viewer()` (Qt, retiring: apeGmsh is code first, no replacement) exists on `main` for now; `g.model.gui()` opens the
 native Gmsh FLTK window; `g.model.launch_picker()` opens FLTK with
 labels on. Sub-composites: `geometry`, `boolean`, `transforms`, `io`,
 `queries` (`src/apeGmsh/core/Model.py:78-82`), plus `g.model.select()`.
@@ -269,9 +270,9 @@ The entity family's box is closed `[lo, hi]` and rejects `inclusive=`
 
 ## `g.mesh` — meshing
 
-`g.mesh.viewer()` (apeGmshViewer on a temporary `model.h5`) and
-`g.mesh.render(...)` are the flat entry points (there is no `g.mesh.results_viewer` — the
-post-solve door is `results.viewer()`, see `results.md`). Everything
+`g.mesh.viewer()` (apeGmshViewer on a temporary `model.h5`) and `g.mesh.render(...)`
+are the flat entry points (there is no `g.mesh.results_viewer`; the
+viewer for results is apeGmshViewer, `viewer.md`). Everything
 else lives in sub-composites: `generation`, `sizing`, `field`,
 `structured`, `editing`, `queries`, `partitioning`, `recipe`.
 
@@ -500,7 +501,7 @@ sec.geometric()   # A, centroid, EIxx_c…, principal axes, Z moduli
 sec.warping()     # GJ, shear centre, EGamma, GAs_* (FE solve, memoized)
 sec.plastic()     # plastic centroids, Mp_*, shape factors (needs fy)
 sec.stress(N=, Vx=, Vy=, Mxx=, Myy=, Mzz=).plot("von_mises")
-sec.summary(); sec.plot_section(); sec.viewer(blocking=False)  # Qt inspector
+sec.summary(); sec.plot_section(); sec.viewer(blocking=False)  # Qt inspector (retiring)
 ```
 
 Naming law: rigidity-form fields (`EA`, `EIxx_c`, `GJ`, `GAs_y`,
@@ -1049,7 +1050,7 @@ env.labels / env.physical_groups / env.phase / env.unnamed
 ```
 fem = g.mesh.queries.get_fem_data(dim=3)
 fem.info / fem.nodes / fem.elements / fem.inspect / fem.mesh_selection
-fem.assess() / fem.render("mesh.png")     # verdict + mesh still (apeGmshViewer); see assess.md
+fem.assess() / fem.render("mesh.png")     # verdict + mesh still (apeGmshViewer on Windows); see assess.md
 results.assess(figures=True)              # + render_pack; apegmsh-view/1 (apeGmshViewer)
 results.render("uz.png", view="contour")  # mesh|contour|deformed; assess.md
 results.path                              # read-only Path of the source file (a .ladruno: what the stills draw), or None

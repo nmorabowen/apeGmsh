@@ -130,17 +130,17 @@ A summing rule over a user result needs `linear=True` on it (else
 See `results.md` §4 "Combinations and the user file".
 
 ### ❌ OS-capturing the human's desktop to "look" → ✅ visors
-Agents do not screenshot monitors or the live Qt window (that is the
+Agents do not screenshot monitors or the live viewer window (that is the
 human's desk: other apps, secrets, the wrong display). ✅ Write
 `.apegmsh/visors/*.png` and read those files. On Windows take them with
 `render_stills` (`apeGmsh.agent_view`, apeGmshViewer `--render`, ADR
 0128; `assess.md`). The VTK stills (`results.render` / `fem.render`,
-ADR 0094) are for Linux, where the app has no batch stills yet.
-Labeled `results.plot.*` works anywhere. `viewer()` stays the human
-surface.
+ADR 0094) are the Linux path today and are retiring with the Qt/PyVista stack.
+Labeled `results.plot.*` works anywhere. apeGmshViewer stays the human
+surface (`viewer.md`).
 
 ### ❌ `Results.viewer(model_h5=...)`
-`Results.viewer` takes no `model_h5=`: the viewer reads `results.model`
+`Results.viewer` (retiring) takes no `model_h5=`: the viewer reads `results.model`
 directly. The Qt CLI `python -m apeGmsh.viewers <file>` still opens the
 retiring native and `.mpco` files (`--model-h5 PATH` is required for an
 `.mpco`). apeGmshViewer, the desktop app, is `.ladruno`-only by decision

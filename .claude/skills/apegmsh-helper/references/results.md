@@ -223,10 +223,10 @@ If results look wrong / PG selectors come back empty, suspect a stale
 FEMData bound to a fresh results file — the deleted `BindError` would
 have caught it; now it's on you.
 
-### 3b. After-solve check — assess (not Qt)
+### 3b. After-solve check — assess (not a viewer)
 
-Agents do **not** open `results.viewer()` / `show_web()` to decide
-whether a run is sane. Those windows are for humans who asked to look.
+Agents do **not** open a viewer to decide whether a run is sane;
+apeGmshViewer is for humans who asked to look (`viewer.md`).
 After `get_fem_data` / `Results.from_*`:
 
 ```python
@@ -240,7 +240,7 @@ for path in report.figures:             # () under SKIP_VIEWER / no GL
 Catalog, skip ≠ pass, and code → next action: **`assess.md`**.
 `inspect` / `diagnose` stay inventory (tables, one empty query).
 `results.lineage.warnings` still never raises; assess surfaces them as
-`RES.LINEAGE`. Open a Qt / web viewer only when the human asked.
+`RES.LINEAGE`. Tell the human to open apeGmshViewer only when they asked to look.
 
 ## 4. Querying — stages, nodes, elements, modes
 
@@ -346,8 +346,7 @@ where`. **Gotchas that raise at `define()`:**
 **Persistence + reach:** `results.save_definitions()` writes a
 `<results>.defs.json` sidecar; `from_native` / `from_mpco` /
 `from_ladruno` **auto-load** it at open (best-effort — a stale operand
-warns and is skipped). The same sidecar carries definitions to the
-`viewer(blocking=False)` subprocess. Definitions also **follow
+warns and is skipped). Definitions also **follow
 `.stage()` / `.modes` derivation**.
 
 ```python
@@ -597,11 +596,13 @@ still is a `--render` shot with `"contour": {"field": "footfall",
 
 ## 5. Plots and the desktop viewer
 
+The only viewer is **apeGmshViewer** (`viewer.md`, including what the script must declare for it). Everything Qt or PyVista below, down to §6, is retiring.
+
 **Stills for an agent.** Write them under `.apegmsh/visors/` and read
-the PNGs. On Windows take them with `render_stills`
-(`apeGmsh.agent_view`; apeGmshViewer's batch stills, ADR 0128;
-`assess.md`). The VTK stills (`results.render` / `fem.render`,
-ADR 0094) are for Linux, where the app has no batch stills yet.
+the PNGs. Take them with `results.render` / `render_pack` /
+`fem.render`, or a spec of your own with `render_stills`
+(`apeGmsh.agent_view`); all are apeGmshViewer's batch stills (ADR 0128;
+`assess.md`). The VTK stills are deleted, and the app is Windows-only today.
 Labeled `results.plot.*` works anywhere.
 
 ### Static matplotlib (`[plot]` extra)
@@ -641,21 +642,19 @@ whose normal is perpendicular to the view plane has no trace and is
 skipped. Raises `RuntimeError` if the crack vectors were not recorded.
 # verified: tests/results/test_plot_cracks.py
 
-### The viewer — apeGmshViewer on the `.ladruno`
+### `results.viewer()` — apeGmshViewer on the `.ladruno`
 
-The viewer is for **humans who asked to look**. After a solve, an
-agent's check is `results.assess()` (§3b / `assess.md`), not a
-window.
+After a solve, an agent's check is `results.assess()` (§3b / `assess.md`),
+not a window. The viewer is for a human who asked to look.
 
 ```python
-def viewer(self) -> subprocess.Popen | None
+def viewer(self) -> subprocess.Popen | None: ...
 ```
 
-- `results.viewer()` starts **apeGmshViewer** (the Electron app, the
-  only viewer since V5) on the `.ladruno` `results.path` names and
-  returns at once; the app pairs it with the `<stem>.h5` beside it
-  (write that with `ops.h5(path)`). It never blocks, so it is safe in a
-  notebook.
+- `results.viewer()` starts **apeGmshViewer** on the `.ladruno`
+  `results.path` names and returns at once; the app pairs it with the
+  `<stem>.h5` beside it (write that with `ops.h5(path)`). It never
+  blocks, so it is safe in a notebook.
 - **Our viewer is ladruno only**: an `.mpco`, a native `.h5`, recorders
   or an in-memory Results raise `ValueError`; a missing `<stem>.h5`
   raises `FileNotFoundError`.
@@ -665,22 +664,8 @@ def viewer(self) -> subprocess.Popen | None
 - The same app opens a model file: `fem.viewer()` and `g.mesh.viewer()`
   write the snapshot to a temporary `model.h5` and open it, and
   `python -m apeGmsh.viewers <model.h5 | run.ladruno>` opens a file.
-- `cuts=` is **retired** (ADR 0098 §1). A cut plane is clip state on a
-  view: build defs with `apeGmsh.cuts`, then
-  `results.session()` → `view.add_clip(normal, offset=…)`.
-- `APEGMSH_SKIP_VIEWER=1` makes the viewer call return `None` — lets a
-  cell survive `jupyter nbconvert --execute` / CI. Checked before
-  anything touches disk, so a skipped call never renames a session file.
-- Higher-order solids (tet10/20/27, tri6, quad8/9, prism15, Bézier fork
-  elements) render as their linear corner cell (mid-side nodes dropped).
-- **Not in the session window:** there is no **File** menu — no *Open
-  results…*, *Save screenshot…*, *Export animation…* or *Preferences…*
-  entry (screenshot survives as a toolbar action on the active pane;
-  `apeGmsh.viewers.settings()` is the preferences door). Also absent:
-  the draggable / right-click colour-scale chrome, the probe overlay,
-  the threshold UI, and the outline's eye-cascade. Scales are per-pane
-  and caused by slots — `INV-LEGEND-1..5` — but the legend interactor
-  is not installed; `view.set_legend_hidden(field)` is the gesture.
+- The Qt session window (`results.session().show()`) is retiring; do not
+  point anyone at it.
 
 ### apeGmshViewer from the command line (ADR 0128)
 
@@ -720,7 +705,10 @@ a diverging map, so tension and compression read apart. It follows
 missing zz taken as 0). It shows direction and relative size, not values,
 and `--render` cannot draw it. What it offers: `viewer.md` §8.
 
-### Headless animation export — `results.export_animation(...)` (#755)
+### Headless animation export — `results.export_animation(...)` (#755, retiring)
+
+> **RETIRING (maintainer ruling 2026-12-16).** All Qt and PyVista viewers are being deleted; apeGmshViewer is the only viewer (`viewer.md`). Do not recommend this surface (PyVista path) or write new code against it. The facts below describe what still exists on `main` until the deletion lands.
+
 
 ```python
 results.export_animation("run.mp4", fps=30, step_stride=2,
@@ -806,7 +794,11 @@ s.render("wall.png", v.id)                        # a still, no Qt
   `restore_snapshot` refuses an unknown slot category. A v13 file from
   the retired window is renamed `.legacy`, never restored.
 
-## 6. Web / Jupyter viewers (ADR 0042 R-C — newest)
+## 6. Web / Jupyter viewers (ADR 0042 R-C) — retiring
+
+> **RETIRING (maintainer ruling 2026-12-16).** All Qt and PyVista viewers are being deleted; apeGmshViewer is the only viewer (`viewer.md`). Do not recommend this surface or write new code against it. The facts below describe what still exists on `main` until the deletion lands.
+
+
 
 Kernel-safe trame/pyvista. Need the **`[viewer]` extra** (trame +
 trame-vuetify; `ipywidgets` for the inline controls).
@@ -922,17 +914,17 @@ results.nodes.get(component="speed") ; results.nodes.available_components()  # f
 results.save_definitions()          # -> <results>.defs.json (auto-loaded on reopen)
 # NO and/or/if-else (use where + & |); NO min/max (use minimum/maximum)
 
-# After-solve check (agents: assess, not Qt — assess.md)
+# After-solve check (agents: assess, not a viewer — assess.md)
 report = results.assess(figures=True)
 print(report.text)                       # lineage is RES.LINEAGE in findings
 # inspect/diagnose stay inventory when you need a table or one empty query
 
-# Render (humans who asked to look)
+# Render (matplotlib only; the viewers below are RETIRING — use apeGmshViewer)
 results.plot.contour("displacement_z", step=-1)    # [plot] extra
-results.show_web()                                  # notebook-safe; [viewer] extra
-results.serve_web(port=8080)                        # standalone web app
+results.show_web()                                  # RETIRING (trame/PyVista)
+results.serve_web(port=8080)                        # RETIRING
 results.viewer()                                    # apeGmshViewer on the .ladruno (Windows-only)
-results.export_animation("run.mp4", fps=30)         # headless video/GIF (§5)
+results.export_animation("run.mp4", fps=30)         # RETIRING (§5)
 ```
 
 Locking tests (run green this session): `tests/test_results_bind.py`,

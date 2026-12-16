@@ -3,8 +3,9 @@
 
 After `get_fem_data` / `Results.from_*` the check is the trio
 `fem.assess()` → `osm.assess()` → `results.assess()`, then `read_file`
-each PNG in `report.figures`. Not `viewer()` / `show_web()`. Qt is for
-humans who asked to look, and only after assess.
+each PNG in `report.figures`. Not `viewer()` / `show_web()`: the Qt and
+PyVista viewers are being retired (2026-12-16), and apeGmshViewer is for
+humans who asked to look (`viewer.md`), only after assess.
 
 Read `report.skipped` **and** the Verdict line before treating
 `0 error(s)` as a pass. A FAIL-reserved check that did not run is
@@ -31,7 +32,7 @@ report = osm.assess()                       # OpenSeesModel, solver zone
 report = osm.assess(results=results)        # + RES.ZERO_U cross-check
 report = results.assess()                   # + lineage as RES.LINEAGE
 report = results.assess(figures=True)       # + results.render_pack (apegmsh-view/1, apeGmshViewer)
-report = fem.assess(figures=True)           # + fem.render → mesh.png (same split)
+report = fem.assess(figures=True)           # + fem.render → mesh.png (apeGmshViewer)
 
 print(report.text)                          # 40–80 lines markdown
 for path in report.figures:                 # () if skipped / figures=False
@@ -63,8 +64,7 @@ out-of-process door the studio MCP uses.
 
 Every still verb draws through apeGmshViewer (`apegmsh-view/1`, via
 `agent_view.render_stills`, below; ADR 0128 slice 6). The app is
-Windows-only today, and there is no VTK fallback since V5:
-`fem.render`, `results.render` / `render_pack`,
+Windows-only today, and there is no VTK fallback since V5: `fem.render`, `results.render` / `render_pack`,
 `results.assess(figures=True)`, the `python -m apeGmsh.viewers render …`
 door and studio `render(path=)`. Each PNG is the render canvas only
 (`"chrome": "model"`: scale bar and axes, no app panels). `fem.render`
@@ -106,7 +106,8 @@ writes the snapshot to a temporary `model.h5` first.
 no replacement yet.
 
 Do not call `g.model.viewer()` / `g.mesh.viewer()` / `results.viewer()`
-/ `show_web` / `gui()` for diagnosis.
+/ `show_web` / `gui()` for diagnosis: the Qt and PyVista ones are
+retiring, and the launchers open the human's apeGmshViewer.
 
 ## Viewer stills — apeGmshViewer (ADR 0128)
 

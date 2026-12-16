@@ -13,37 +13,27 @@ results session window for post-processing.
 
 ## Results session window — `Results.viewer()`
 
-`results.viewer()` opens the post-solve window. Since ADR 0098 it is
-sugar for `results.session().show()`: the document is a
+`results.viewer()` starts apeGmshViewer on the run's `.ladruno` and
+returns at once (V5; the app is Windows-only today). The Qt window
+below is retiring; it is `results.session().show()`: the document is a
 **`ResultsSession`** — docked mesh and plot panes, each pane carrying
 result *slots* — and the window is one client that projects it. A
 script can build or read the same object with no window at all, and
 what the window saves is that object.
 
 ```python
-results.viewer()               # the human one-liner (blocking)
+results.viewer()               # apeGmshViewer; returns the Popen
 
 s = results.session()          # the same document, no window
 s.render("pane.png")           # a still, no Qt
 s.show()                       # the same window, from Python
 ```
 
-!!! warning "Explicit `blocking=True` still crashes the Jupyter kernel"
-    `results.viewer()` defaults to `blocking=None` (auto): `True`
-    (in-process Qt) in scripts / the CLI, `False` (subprocess) inside
-    a Jupyter kernel. A hand-built, in-memory Results (no backing
-    file) in a notebook has nothing for that subprocess to open, so it
-    raises `RuntimeError`: open it from a file with a `Results.from_*`
-    constructor first. An **explicit**
-    `blocking=True` still drives the VTK+Qt event loop in-process and
-    **kills the ipykernel**.
-
-The blocking call returns the `ResultsSession` once the window closes —
-still live, so you can query it, render stills off it, or snapshot it.
-`blocking=False` returns the `subprocess.Popen` handle instead, as
-does auto mode in a notebook: two different things on purpose,
-because a session in *this* process is not what a child window is
-showing.
+!!! warning "`results.session().show()` still crashes the Jupyter kernel"
+    The session window drives the VTK+Qt event loop in-process and
+    **kills the ipykernel**. `results.viewer()` never blocks: it opens a
+    `.ladruno` beside its `<stem>.h5` in apeGmshViewer, and refuses any
+    other source with a `ValueError`.
 
 ### Saving and restoring
 
