@@ -31,9 +31,9 @@
 // one list renderer/clip.ts stamps, the pick filter tests and the caps slice.
 // A section plane is the `user` reference of its own halfspace cut, so its
 // record (and every persisted form of it) is unchanged. Building cuts are a
-// collection of their own (`cuts`, over `references`); S1 adds the builders
-// and no way to make one in the app (S2 reads levels and grids, S3 builds
-// cuts). The cap stays one budget over both: a building cut's planes take
+// collection of their own (`cuts`, over `references`); S1 adds no way to
+// make one in the app (S2 reads levels and grids, S3 builds cuts, with the
+// band, slab and box builders their first caller needs). The cap stays one budget over both: a building cut's planes take
 // from the same MAX_ACTIVE_PLANES, never a user plane's slot (D4).
 //
 // The three.js form of one kept half-space was called `Cut` before the
@@ -149,53 +149,6 @@ export function halfSpacesOf(c: ClipState): HalfSpace[] {
   if (!cuts.length) return [];
   const refs = referencesOf(c);
   return cuts.flatMap((k) => cutHalfSpaces(k, refs));
-}
-
-// ---- building planes and cuts (ADR 0143 D3; S1 builds them in tests only) -----------
-
-const finite = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
-
-/** A level as a reference plane: normal `up`, through the point at `elevation` along it (D2: `up` defaults to +z). */
-export function levelPlane(name: string, elevation: number, up: readonly number[] = [0, 0, 1]): ReferencePlane {
-  const n = unitNormal(up);
-  if (!n) throw new RangeError(`level ${JSON.stringify(name)}: up ${JSON.stringify(up)} has no direction`);
-  if (!finite(elevation)) throw new RangeError(`level ${JSON.stringify(name)}: elevation ${String(elevation)} is not a finite number`);
-  return { id: `level:${name}`, source: "level", name, normal: n, offset: elevation };
-}
-
-/** A grid line (the plan segment p0 → p1, at any angle) as a reference plane: normal `up × (p1 − p0)`, through p0. */
-export function gridPlane(name: string, p0: Vec3, p1: Vec3, up: readonly number[] = [0, 0, 1]): ReferencePlane {
-  const u = unitNormal(up);
-  if (!u) throw new RangeError(`grid ${JSON.stringify(name)}: up ${JSON.stringify(up)} has no direction`);
-  const d = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
-  const n = unitNormal([u[1] * d[2]! - u[2] * d[1]!, u[2] * d[0]! - u[0] * d[2]!, u[0] * d[1]! - u[1] * d[0]!]);
-  if (!n) throw new RangeError(`grid ${JSON.stringify(name)}: ${JSON.stringify(p0)} → ${JSON.stringify(p1)} spans no plan direction`);
-  return { id: `grid:${name}`, source: "grid", name, normal: n, offset: dot(n, p0) };
-}
-
-const sameNormal = (a: ReferencePlane, b: ReferencePlane): boolean => a.normal.every((x, k) => x === b.normal[k]);
-
-/** A story band: what lies between two levels, `lower` below `upper` on the same `up` (both planes kept, as three.js keeps a fragment on a plane). */
-export function bandCut(id: string, lower: ReferencePlane, upper: ReferencePlane): Cut {
-  if (lower.source !== "level" || upper.source !== "level") throw new RangeError(`band ${JSON.stringify(id)}: a band is two levels, not ${lower.source} and ${upper.source}`);
-  if (!sameNormal(lower, upper)) throw new RangeError(`band ${JSON.stringify(id)}: ${lower.id} and ${upper.id} have different up directions`);
-  if (!(lower.offset < upper.offset)) throw new RangeError(`band ${JSON.stringify(id)}: ${lower.id} (${lower.offset}) is not below ${upper.id} (${upper.offset})`);
-  return { id, kind: "band", planes: [{ ref: lower.id, offset: 0, side: 1 }, { ref: upper.id, offset: 0, side: -1 }] };
-}
-
-/** A slab: what lies within `t` of a level (a plan) or a grid line (an elevation), `ref.offset - t <= n·x <= ref.offset + t`. */
-export function slabCut(id: string, ref: ReferencePlane, t: number): Cut {
-  if (ref.source !== "level" && ref.source !== "grid") throw new RangeError(`slab ${JSON.stringify(id)}: a slab is about a level or a grid line, not a ${ref.source} plane`);
-  if (!finite(t) || !(t > 0)) throw new RangeError(`slab ${JSON.stringify(id)}: thickness ${String(t)} is not a positive finite number`);
-  return { id, kind: "slab", planes: [{ ref: ref.id, offset: -t, side: 1 }, { ref: ref.id, offset: t, side: -1 }] };
-}
-
-/** A box: a band intersected with one or two slabs (story 3 on grid C), up to six planes; the band's planes first. */
-export function boxCut(id: string, band: Cut, ...slabs: Cut[]): Cut {
-  if (band.kind !== "band") throw new RangeError(`box ${JSON.stringify(id)}: its first cut must be a band, not a ${band.kind}`);
-  if (slabs.length < 1 || slabs.length > 2) throw new RangeError(`box ${JSON.stringify(id)}: a box takes one or two slabs, not ${slabs.length}`);
-  for (const k of slabs) if (k.kind !== "slab") throw new RangeError(`box ${JSON.stringify(id)}: ${JSON.stringify(k.id)} is a ${k.kind}, not a slab`);
-  return { id, kind: "box", planes: [...band.planes, ...slabs.flatMap((k) => k.planes)] };
 }
 
 /**
