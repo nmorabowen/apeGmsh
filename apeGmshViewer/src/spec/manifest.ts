@@ -290,10 +290,10 @@ interface Evidence {
   no_data: { kind: "nodes" | "cells"; count: number; of: number };
 }
 
-/** Whether a section plane is cutting the view, as the renderer's cuts read it (state/clip.ts). */
+/** Whether a section plane or a building cut is cutting the view, as the renderer's cuts read it (state/clip.ts `halfSpacesOf`). */
 const cutting = (s: State): boolean => s.clip.applyCuts && activeCount(s.clip) > 0;
-const CUT_EXTREMA = "section planes are cutting this view, and the manifest does not compute what a cut shows; `extrema.recorded` stands, and `shot.clip` names the planes";
-const CUT_COUNT = "counted before the section planes: a node or cell they cut away is still counted";
+const CUT_EXTREMA = "section planes or a building view's cut are cutting this view, and the manifest does not compute what a cut shows; `extrema.recorded` stands, `shot.clip` names the section planes, and `outside` names a building cut (apegmsh-view/1 has no key for one)";
+const CUT_COUNT = "counted before the section planes and the building view's cut: a node or cell they cut away is still counted";
 
 function row(step: StepValues, key: string): Float64Array {
   const r = step.nodal[key];

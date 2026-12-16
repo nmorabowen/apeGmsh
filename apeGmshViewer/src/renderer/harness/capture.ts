@@ -6,6 +6,7 @@ import { demoTarget } from "./pointer.ts";
 import { captureContours, captureDeform, captureElements, captureExtrudeResults, captureLineDiagrams, captureResults } from "./results.ts";
 import { captureCaps, captureClip } from "./sections.ts";
 import { captureCuts } from "./cuts.ts";
+import { captureBuilding } from "./building.ts";
 import { captureCracks } from "./cracks.ts";
 import { captureHinges } from "./hinges.ts";
 import { captureMaterialTest, captureMaterialTestNd } from "./materialTest.ts";
@@ -103,6 +104,9 @@ export async function runCapture(ctx0: HarnessContext, cfg: HarnessConfig, file:
   await settle();
   viewport.renderNow();
   await bridge.captureStill("groups");
+  // ADR 0143 S3: the Building card and building cut stills, both themes (on a model with no registration, the card's absence).
+  // Early in the sequence: the selection step after it needs the line nearest the canvas centre unoccluded, which a 3-D frame such as building_grid does not give.
+  await step(() => captureBuilding(ctx, settle));
   await step(() => captureCamera(ctx, settle, file));
   await step(() => captureSelection(ctx, settle));
   await step(async () => {

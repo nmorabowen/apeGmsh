@@ -34,7 +34,7 @@
 
 import * as THREE from "three";
 import type { BlobStore } from "../state/blobs.ts";
-import { halfSpacesOf, type HalfSpace } from "../state/clip.ts";
+import { capHalfSpacesOf, halfSpacesOf, type HalfSpace } from "../state/clip.ts";
 import { columnOf, elementCellValues, gaussCellValues, isNodeTopology, vertexValues } from "../state/contour.ts";
 import { vertexDisplacements } from "../state/deform.ts";
 import { applyPlan, cornerVertexValues, planFor, vertexCorners } from "../state/extrapolation.ts";
@@ -233,9 +233,10 @@ function shownSubset(s: State, t: SolidTable): ReturnType<typeof subsetOf> {
 
 /** What the caps show: a slice key (what is cut, where, and which values) and a colour key (how values become colours); null when no cap is wanted. */
 export function capKeys(s: State): { cuts: string; slice: string; colour: string } | null {
-  const cuts = halfSpacesOf(s.clip);
-  if (!s.mesh || !s.clip.cutFace || !cuts.length || s.phase.at?.kind === "geometry" || s.visibility.opacity <= 0) return null;
-  const cutKey = JSON.stringify(cuts);
+  // ADR 0143 Amendment 2: only the section planes are capped; a building cut's planes only trim the caps.
+  const { capped } = capHalfSpacesOf(s.clip);
+  if (!s.mesh || !s.clip.cutFace || !capped.length || s.phase.at?.kind === "geometry" || s.visibility.opacity <= 0) return null;
+  const cutKey = JSON.stringify(halfSpacesOf(s.clip));
   const a = activationNow(s)?.activation;
   const shown = `hidden ${s.visibility.hidden.join(",")}|act ${a?.state === "filtered" ? `${a.row}:${a.name}` : "all"}`;
   const d = deformView(s);
@@ -277,7 +278,7 @@ export function capKeys(s: State): { cuts: string; slice: string; colour: string
 
 /** The positions, values and cuts of one cap pass, or `wait` while the step shown is not all here, or why there is no cap. */
 export type CapInputs =
-  | { solids: Solids; fem: Float64Array; xyz: Float64Array; values: Float64Array | null; cuts: HalfSpace[] }
+  | { solids: Solids; fem: Float64Array; xyz: Float64Array; values: Float64Array | null; cuts: HalfSpace[]; trims: HalfSpace[] }
   | { wait: true }
   | { none: string };
 
@@ -378,7 +379,8 @@ export function capInputs(s: State, blobs: BlobStore, step: StepValues | null, c
     default:
       values = new Float64Array(sub.solids.slot.length).fill(NaN);
   }
-  return { solids: sub.solids, fem: sub.fem, xyz, values, cuts: halfSpacesOf(s.clip) };
+  const { capped, uncapped } = capHalfSpacesOf(s.clip);
+  return { solids: sub.solids, fem: sub.fem, xyz, values, cuts: capped, trims: uncapped };
 }
 
 /**
@@ -520,7 +522,8 @@ export class CapLayer {
     this.note = null;
     const view = contourView(s);
     inputs.cuts.forEach((cut, i) => {
-      const trims = inputs.cuts.filter((_, j) => j !== i);
+      // Trimmed by every other cutting plane: the other section planes and a building view's (which get no cap of their own).
+      const trims = [...inputs.cuts.filter((_, j) => j !== i), ...inputs.trims];
       this.slices++;
       const slice = sliceSolids(inputs.solids, inputs.xyz, inputs.values, cut, trims);
       if (!slice) return; // the plane cuts no drawn cell: no cap, never an empty one
