@@ -47,9 +47,9 @@ def _peak_sxx_after_z_crack(
 ) -> tuple[float, bool]:
     """Peak x stress of the second stage, and whether every step converged.
 
-    Stage 2 stops at the first failed step: past full damage, stock
-    openseespy may not converge the isotropic case, which still has
-    nothing near ``ft`` to show."""
+    ``FullGeneral``, not ``UmfPack``: stock openseespy's UmfPack fails
+    ``setSize`` when stage 2's sp pattern changes the domain, so stage 2
+    never ran there (both cases returned a zero peak)."""
     fem = FEMStub(
         nodes=_NodesStub(
             ids=list(range(1, 9)),
@@ -75,7 +75,7 @@ def _peak_sxx_after_z_crack(
         p.sp(pg="Top", dof=3, value=3e-4)
     ops.constraints.Transformation()
     ops.numberer.Plain()
-    ops.system.UmfPack()
+    ops.system.FullGeneral()
     ops.test.NormDispIncr(tol=1e-12, max_iter=50)
     ops.algorithm.Newton()
     ops.integrator.LoadControl(dlam=1.0 / 30)
@@ -125,8 +125,8 @@ def _fresh(crack_planes: tuple[int, int, float] | None) -> tuple[float, bool]:
 
 @pytest.mark.live
 def test_crack_planes_keep_the_orthogonal_direction_undamaged() -> None:
-    iso, _ = _fresh(None)
+    iso, iso_converged = _fresh(None)
     planes, converged = _fresh((4, 4, 45.0))
+    assert iso_converged and converged   # both stage-2 pulls ran to the end
     assert iso < 0.1 * FT            # isotropic: the z crack softened x too
-    assert converged                 # crack planes: a fresh, stable x plane
-    assert planes > 0.9 * FT         # ... that opens at ft
+    assert planes > 0.9 * FT         # crack planes: x opens on a fresh plane
