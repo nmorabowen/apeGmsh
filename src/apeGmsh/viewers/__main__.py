@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Optional, Sequence
@@ -158,6 +159,9 @@ def _main_interactive(argv: Sequence[str]) -> int:
                 f"ladruno only (#2655). Record the run with `recorder ladruno` "
                 f"(or convert it with Results.convert_mpco)."
             )
+        if os.environ.get("APEGMSH_SKIP_VIEWER"):
+            print("[skip viewer] APEGMSH_SKIP_VIEWER set")
+            return 0
         open_in_app(path)
     except (FileNotFoundError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)

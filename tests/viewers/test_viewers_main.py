@@ -51,6 +51,16 @@ def test_main_opens_a_model_h5_in_the_app(ladruno_set, opened):
     assert opened == [model]
 
 
+def test_main_skips_under_the_env_after_checking_the_file(ladruno_set, opened, monkeypatch, capsys):
+    """``APEGMSH_SKIP_VIEWER`` starts nothing, but a bad file still exits 2."""
+    monkeypatch.setenv("APEGMSH_SKIP_VIEWER", "1")
+    assert main([str(ladruno_set)]) == 0
+    assert "[skip viewer]" in capsys.readouterr().out
+    ladruno_set.with_suffix(".h5").unlink()
+    assert main([str(ladruno_set)]) == 2
+    assert opened == []
+
+
 def test_file_named_render_h5_stays_the_launcher(ladruno_set, tmp_path, opened):
     """A model file named ``render.h5`` is not the S5 subcommand."""
     model = tmp_path / "render.h5"
