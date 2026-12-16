@@ -274,7 +274,19 @@ test("s.aem reducer lifecycle, standalone auto-enable of deform & cracks, and se
   });
   const sc = aemScaleOf(s);
   assert.ok(sc && sc.title.includes("Kinetic energy KE"));
-  assert.deepEqual(aemCracksOf(s), { stageName: "MODEL_STAGE[0]", ndm: 3, numInterfaces: 2, intact: 1, cracked: 1, separated: 0 });
+  assert.deepEqual(aemCracksOf(s), {
+    stageName: "MODEL_STAGE[0]",
+    ndm: 3,
+    numInterfaces: 2,
+    intact: 1,
+    cracked: 1,
+    separated: 0,
+    hasCrackWidth: false,
+    hasStateCode: false,
+    maxCrackWidth: null,
+    stateCounts: null,
+    unitLength: null,
+  });
   assert.ok(aemNotices(s).some((n) => n.includes("3 blocks") && n.includes("2 contacts")));
 
   s = reduce(s, { type: "aemClosed" });
@@ -361,7 +373,19 @@ test("V2/V4/V5: same-path re-read preserves user deform/cracks toggles, loading 
       activeContacts: 0,
     },
   });
-  assert.deepEqual(aemCracksOf(s), { stageName: "MODEL_STAGE[0]", ndm: 3, numInterfaces: 16, intact: 10, cracked: 4, separated: 2 });
+  assert.deepEqual(aemCracksOf(s), {
+    stageName: "MODEL_STAGE[0]",
+    ndm: 3,
+    numInterfaces: 16,
+    intact: 10,
+    cracked: 4,
+    separated: 2,
+    hasCrackWidth: false,
+    hasStateCode: false,
+    maxCrackWidth: null,
+    stateCounts: null,
+    unitLength: null,
+  });
 });
 
 test("AemLayer pre-allocates persistent GPU buffers once per stage and disposes cleanly on stage switch or null", () => {

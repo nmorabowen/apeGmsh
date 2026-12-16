@@ -5,22 +5,46 @@ import type { BlobStore } from "../state/blobs.ts";
 import { hiddenElementsOf, inactiveElements } from "../state/selectors.ts";
 import type { DeclPath, LegendEntry, MeshInfo, State } from "../state/types.ts";
 
-/** The stage-activation and hidden-declaration mask of the phase shown (V4b + Spotlight/Search), or null when nothing is masked. */
-export function elementMaskOf(s: State, info: MeshInfo, blobs: BlobStore): ElementMask | null {
+/** The stage-activation, per-step `ON_ELEMENTS/ACTIVE` mask, and hidden-declaration mask of the phase shown (V4b + Spotlight + ADR 0142 Slice 5), or null when nothing is masked. */
+export function elementMaskOf(
+  s: State,
+  info: MeshInfo,
+  blobs: BlobStore,
+  stepElementActive?: { readonly ids: Float64Array; readonly active: Uint8Array } | null,
+): ElementMask | null {
   const inactive = inactiveElements(s);
   const hiddenSet = hiddenElementsOf(s);
   const hasInactive = inactive !== null && inactive.hidden > 0;
   const legendDecls = new Set(info.legend.map((e) => e.decl).filter((d): d is DeclPath => d !== null));
   const hasNonLegendHidden =
     s.visibility.hidden.some((p) => !legendDecls.has(p) && s.decls[p]?.kind !== "physical_group") && hiddenSet.size > 0;
-  if (!hasInactive && !hasNonLegendHidden) return null;
+  let stepDeactivated: Set<number> | null = null;
+  if (stepElementActive) {
+    const n = Math.min(stepElementActive.ids.length, stepElementActive.active.length);
+    for (let k = 0; k < n; k++) {
+      if (stepElementActive.active[k] === 0) {
+        stepDeactivated ??= new Set<number>();
+        stepDeactivated.add(stepElementActive.ids[k]!);
+      }
+    }
+  }
+  if (!hasInactive && !hasNonLegendHidden && stepDeactivated === null) return null;
   let mask: Uint8Array;
-  if (hasNonLegendHidden) {
+  if (hasNonLegendHidden || stepDeactivated !== null) {
     mask = new Uint8Array(info.elements.length);
     for (let i = 0; i < info.elements.length; i++) {
+      const declPath = info.elements[i]!;
       const inact = hasInactive ? inactive!.mask[i]! : 0;
-      const hid = hiddenSet.has(info.elements[i]!) ? 1 : 0;
-      mask[i] = inact | hid;
+      const hid = hasNonLegendHidden && hiddenSet.has(declPath) ? 1 : 0;
+      let deact = 0;
+      if (stepDeactivated !== null) {
+        const ef = s.decls[declPath]?.element;
+        if (ef) {
+          if (ef.femId !== null && stepDeactivated.has(ef.femId)) deact = 1;
+          else if (ef.metas.some((m) => stepDeactivated.has(m.tag))) deact = 1;
+        }
+      }
+      mask[i] = inact | hid | deact;
     }
   } else {
     mask = inactive!.mask;

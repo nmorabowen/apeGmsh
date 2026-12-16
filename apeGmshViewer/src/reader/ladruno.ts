@@ -110,6 +110,11 @@ const STAGE_CHILDREN = new Set(["MODEL", "RESULTS"]);
 
 
 
+export interface LadrunoElementActiveStep {
+  readonly ids: Float64Array;
+  readonly active: Uint8Array;
+}
+
 export interface LadrunoIndex {
   path: string;
   generator: typeof LADRUNO_GENERATOR;
@@ -378,7 +383,7 @@ export class LadrunoFile {
     this.particles = readsParticles
       ? new LadrunoParticles(ctors, f as unknown as PGroup, stageGroups.map((s, i) => ({ id: s.id, group: s.group as unknown as PGroup, fileKind: hosts[i]!.fileKind })), dim, opened.step)
       : null;
-    this.aem = readsAem && withAem.length > 0 ? new LadrunoAem(aemCtors, stageGroups, dim) : null;
+    this.aem = readsAem && withAem.length > 0 ? new LadrunoAem(aemCtors, stageGroups, dim, formatMinorVersion) : null;
     for (const r of this.aem?.refused ?? []) {
       warnings.push(`${r.group}: its AEM groups are refused and not read: ${r.reason}`);
       const unread = hosts.find((h) => h.stage.id === r.stageId)?.stage.unread;
@@ -655,6 +660,42 @@ export class LadrunoFile {
   }
 
   // -- zero-length springs --------------------------------------------------
+
+  /** Whether `stageId` carries Contract 2 minor >= 4 `RESULTS/ON_ELEMENTS/ACTIVE`. */
+  hasElementActive(stageId: string): boolean {
+    const s = this.stage(stageId);
+    if (s.kind === "mode") return false;
+    const hostGrp = this.group(this.f, s.name);
+    return this.optionalSubgroup(hostGrp, ["RESULTS", "ON_ELEMENTS", "ACTIVE"]) !== null;
+  }
+
+  /**
+   * Read per-element FE `ACTIVE` mask (`1` = active, `0` = deactivated/converted)
+   * at `step` of `stageId` from `RESULTS/ON_ELEMENTS/ACTIVE` (ADR 0142 Slice 5),
+   * or null when the stage carries no `ACTIVE` group.
+   */
+  readElementActiveStep(stageId: string, step: number): LadrunoElementActiveStep | null {
+    const s = this.stage(stageId);
+    if (s.kind === "mode") return null;
+    const hostGrp = this.group(this.f, s.name);
+    const ag = this.optionalSubgroup(hostGrp, ["RESULTS", "ON_ELEMENTS", "ACTIVE"]);
+    if (!ag) return null;
+    const idDs = this.optionalDataset(ag, "ID");
+    const dataDs = this.optionalDataset(ag, "DATA");
+    if (!idDs || !dataDs || !dataDs.shape || dataDs.shape.length !== 2) return null;
+    if (!Number.isInteger(step) || step < 0 || step >= dataDs.shape[0]!) return null;
+    const rawIds = idDs.value;
+    let ids: Float64Array;
+    if (rawIds instanceof Int32Array || rawIds instanceof Uint32Array) ids = Float64Array.from(rawIds);
+    else if (rawIds instanceof BigInt64Array || rawIds instanceof BigUint64Array) ids = Float64Array.from(rawIds, Number);
+    else return null;
+    const raw = dataDs.slice([[step, step + 1], []]);
+    let active: Uint8Array;
+    if (raw instanceof Uint8Array) active = raw;
+    else if (raw instanceof Int8Array || raw instanceof Int32Array || raw instanceof Uint32Array) active = Uint8Array.from(raw, (x) => (x ? 1 : 0));
+    else return null;
+    return { ids, active };
+  }
 
   /** How many zero-length springs `stageId` records a global `force` for (`readSpringStep`); 0 on a mode stage. */
   springCount(stageId: string, warningsOut?: string[]): number {
@@ -967,7 +1008,7 @@ export class LadrunoFile {
           for (const r of bg.keys()) unread.push(`${b}/${r}`);
         } else if (b === "ON_PARTICLES" && readsParticles) unread.push(PARTICLES_UNREAD);
         else if (b === "ON_AEM_BLOCKS" && readsAem) unread.push(AEM_UNREAD);
-        else if (b === "ON_AEM_INTERFACES" && readsAem) continue;
+        else if ((b === "ON_AEM_INTERFACES" || b === "ON_AEM_REBARS" || b === "ON_AEM_CONTACTS") && readsAem) continue;
         else unread.push(`${b} (not a RESULTS bucket this reader knows)`);
       }
     }

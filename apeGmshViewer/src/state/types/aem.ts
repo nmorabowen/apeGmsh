@@ -32,10 +32,24 @@ export interface AemFieldInfo {
 export interface AemStageInfo {
   readonly id: string;
   readonly name: string;
+  readonly formatMinorVersion?: number;
   readonly ndm: 2 | 3;
   readonly numBlocks: number;
   readonly numInterfaces: number;
   readonly hasInterfaces: boolean;
+  readonly hasActiveMask?: boolean;
+  readonly hasCrackWidth?: boolean;
+  readonly hasForce?: boolean;
+  readonly hasStateCode?: boolean;
+  readonly numRebars?: number;
+  readonly hasContacts?: boolean;
+  readonly hasDomainEnergy?: boolean;
+  readonly geometrySource?: "contract1" | "synthesized" | null;
+  readonly unitLength?: string | null;
+  readonly unitForce?: string | null;
+  readonly unitTime?: string | null;
+  readonly unitSystem?: string | null;
+  readonly sourceSetId?: string | null;
   readonly nOutputs: number;
   /** (nOutputs,) Domain commit step tags */
   readonly steps: number[];
@@ -53,13 +67,30 @@ export interface AemFrameInfo {
   readonly status: "loading" | "ready" | "failed";
   readonly error: string | null;
   readonly blocks: number;
+  readonly activeBlocks?: number;
   readonly noValue: number;
   readonly range: { readonly min: number; readonly max: number } | null;
   readonly intactInterfaces: number;
   readonly crackedInterfaces: number;
   readonly separatedInterfaces: number;
+  /** Minor-4 5-state counts `[intact, cracked, cut, crushed, separated]`, when STATE_CODE is present. */
+  readonly stateCounts?: readonly [number, number, number, number, number] | null;
+  /** Max crack opening width across active interfaces at this output, when CRACK_WIDTH is present. */
+  readonly maxCrackWidth?: number | null;
   readonly debrisBlocks: number;
   readonly activeContacts: number;
+  readonly numRebars?: number;
+  readonly yieldedRebars?: number;
+  readonly rupturedRebars?: number;
+  /** Canonical ON_DOMAIN/energyBalance summary at this output (minor >= 4), or null. */
+  readonly domainEnergy?: {
+    readonly ke: number;
+    readonly ie: number;
+    readonly dw: number;
+    readonly ulw: number;
+    readonly res: number;
+    readonly err: number;
+  } | null;
 }
 
 /**

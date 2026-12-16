@@ -95,7 +95,7 @@ test("buildCracks3D: a disc per opening > 0 and >= the threshold, in its crack p
 
 test("setCracks: defaults, a change, and refusals of a bad value", () => {
   assert.deepEqual(initialState.cracks, initialCracks);
-  assert.deepEqual(initialCracks, { on: false, minOpening: 0, minDamage: 0, cmap: "turbo", scale: 1, face: "both", style: "lines" });
+  assert.deepEqual(initialCracks, { on: false, minOpening: 0, minDamage: 0, aemField: "damage", cmap: "turbo", scale: 1, face: "both", style: "lines" });
   const s = reduce(initialState, { type: "setCracks", on: true, minOpening: 1e-3 });
   assert.deepEqual([s.cracks.on, s.cracks.minOpening], [true, 1e-3]);
   assert.equal(reduce(s, { type: "setCracks", minOpening: 1e-3 }), s, "the same value: no change");

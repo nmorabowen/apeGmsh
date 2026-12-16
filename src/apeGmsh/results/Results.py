@@ -1783,6 +1783,22 @@ class Results:
         if hasattr(self._reader, "close"):
             self._reader.close()
 
+    def reopen(self) -> None:
+        """Re-open a live results file and re-scan ``INFO`` and stages.
+
+        Handles in-place SWMR upgrades where a later stage adds AEM or
+        ``-active`` and updates ``INFO/FORMAT_MINOR_VERSION`` from ``1`` to
+        ``4`` (ADR 0142 Slice 5 / Round 14).
+        """
+        reopen = getattr(self._reader, "reopen", None)
+        if reopen is None:
+            raise TypeError(
+                f"Results.reopen() is not supported by reader "
+                f"{type(self._reader).__name__}."
+            )
+        reopen()
+        self._stages_cache = None
+
     def __enter__(self) -> "Results":
         return self
 

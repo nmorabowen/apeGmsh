@@ -1,7 +1,7 @@
 // VR4-e: the read and data helpers of the effects (refusal parse, blob refs, model extras, step data, derived reads). Moved from effects.ts unchanged; imports nothing from it.
 
 import type { ModelFile } from "../model/types.ts";
-import type { LadrunoHingeStep, LadrunoLineStationStep, LadrunoSpringStep } from "../reader/ladruno.ts";
+import type { LadrunoElementActiveStep, LadrunoHingeStep, LadrunoLineStationStep, LadrunoSpringStep } from "../reader/ladruno.ts";
 import { GEOMETRY_TARGET, NEUTRAL_TARGET, OPENSEES_TARGET, PROVENANCE_TARGET, ZONE_FLOOR } from "../reader/read.ts";
 import type { BlobStore } from "../state/blobs.ts";
 import type { loadModel } from "../state/load.ts";
@@ -184,6 +184,8 @@ export interface StepData {
   /** The beams' `hingeSummary`, fetched while the Hinges card is on (absent: not asked; null: the read failed) */
   hinges?: LadrunoHingeStep | null;
   hingesError?: string | null;
+  /** Contract 2 minor >= 4 per-step FE element ACTIVE mask (ADR 0142 Slice 5) */
+  elementActive?: LadrunoElementActiveStep | null;
 }
 
 /**

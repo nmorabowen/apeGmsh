@@ -54,12 +54,17 @@ export interface PrincipalState {
  * `crackPattern`, a disc in each crack plane, coloured by the opening
  * (state/cracks.ts).
  */
+/** AEM interface field driving the unified Cracks card (ADR 0142 D5 / Slice 5). */
+export type AemCrackField = "damage" | "crack_width" | "state_code";
+
 export interface CracksState {
   readonly on: boolean;
   /** an opening below this is not drawn (>= 0; default 0: every crack that opened) */
   readonly minOpening: number;
   /** AEM interface damage threshold in [0, 1] (ADR 0142 D5; separate from FE minOpening length) */
   readonly minDamage: number;
+  /** AEM interface field on the unified Cracks card: damage (minor >= 3), crack_width or state_code (minor >= 4). */
+  readonly aemField: AemCrackField;
   /** the map of the opening, over minOpening..the largest opening on screen (default turbo) */
   readonly cmap: ContourCmap;
   /** the disc size multiplier on 0.4 x the Gauss spacing (default 1, > 0) */

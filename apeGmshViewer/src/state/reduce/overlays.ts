@@ -13,7 +13,7 @@ export type Overlays = Pick<State, "supports" | "principal" | "cracks" | "reacti
 export const initialSupports: SupportsState = { on: false, scale: 1 };
 
 export const initialPrincipal: PrincipalState = { on: false, field: null, show: [true, true, true], head: "axis", cmap: "RdBu_r", scale: 1, headSize: 10, thin: true };
-export const initialCracks: CracksState = { on: false, minOpening: 0, minDamage: 0, cmap: "turbo", scale: 1, face: "both", style: "lines" };
+export const initialCracks: CracksState = { on: false, minOpening: 0, minDamage: 0, aemField: "damage", cmap: "turbo", scale: 1, face: "both", style: "lines" };
 export const initialReactions: ReactionsState = { on: false, scale: 1, headSize: 12, colorBy: "mono", thin: true, component: "resultant", allNodes: false, forces: true, moments: true };
 export const initialHinges: HingesState = { on: false, colorBy: "rotation", size: null, auto: true, element: null, end: "i", axis: "z", history: null, notice: null };
 export const initialSprings: SpringsState = { on: false, scale: 1, headSize: 12, colorBy: "mono", thin: true, component: "resultant", notice: null };
@@ -84,6 +84,9 @@ export function reduceOverlays(o: Overlays, e: OverlaysEvent): Overlays {
       if (e.minDamage !== undefined && (typeof e.minDamage !== "number" || !Number.isFinite(e.minDamage) || e.minDamage < 0 || e.minDamage > 1)) {
         throw new RangeError(`setCracks: the minimum damage must be a finite number between 0 and 1; got ${JSON.stringify(e.minDamage)}`);
       }
+      if (e.aemField !== undefined && !["damage", "crack_width", "state_code"].includes(e.aemField)) {
+        throw new RangeError(`setCracks: aemField ${JSON.stringify(e.aemField)}`);
+      }
       if (e.scale !== undefined && (typeof e.scale !== "number" || !Number.isFinite(e.scale) || e.scale <= 0)) {
         throw new RangeError(`setCracks: the scale must be a finite number above 0; got ${JSON.stringify(e.scale)}`);
       }
@@ -95,6 +98,7 @@ export function reduceOverlays(o: Overlays, e: OverlaysEvent): Overlays {
         on: e.on ?? cur.on,
         minOpening: e.minOpening ?? cur.minOpening,
         minDamage: e.minDamage ?? cur.minDamage,
+        aemField: e.aemField ?? cur.aemField,
         cmap: e.cmap ?? cur.cmap,
         scale: e.scale ?? cur.scale,
         face: e.face ?? cur.face,

@@ -894,6 +894,13 @@ const CONTOUR_GOLDEN: Readonly<Record<string, string>> = {
   // ADR 0142 Slice 2 (#3370): AEM-only minor-3 fork fixtures (no nodal stage to contour).
   "aem_2d_v1m3.ladruno": "-",
   "aem_3d_v1m3.ladruno": "-",
+  // ADR 0142 Slice 5 (#3373): Domain-native minor-4 fork fixtures (and Mode-F minor-3 parity twin).
+  "aem_2d_v1m3_parity.ladruno": "-",
+  "aem_2d_v1m4.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
+  "aem_2d_v1m4_synth.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
+  "aem_2d_v1m4_transient.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
+  "aem_3d_v1m4.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz]",
+  "mixed_fe_aem_v1m4.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
 };
 
 /** The repository root, and the directories the golden below scans for `.ladruno` files. */
@@ -908,6 +915,7 @@ const CONTOUR_GOLDEN_DIRS: readonly URL[] = [
   new URL("tests/fixtures/mpm/", REPO_ROOT),
   new URL("tests/fixtures/ladruno_killed/", REPO_ROOT),
   new URL("tests/fixtures/aem/fork_906e74fd7/", REPO_ROOT),
+  new URL("tests/fixtures/aem/fork_9b0265edc_v1m4/", REPO_ROOT),
 ];
 
 /** `git ls-files '*.ladruno'` at the repo root (sorted, `/`-separated), or the reason git could not answer. */

@@ -130,6 +130,8 @@ body:not([data-still-chrome="app"]) #banner:not([data-open]) > :not(.banner-summ
 /* The Principal card's ramp, -max to +max: wide enough to read the sign. */
 .chip.principal-ramp { flex: 1; min-width: 60px; }
 .chip.cracks-ramp { flex: 1; min-width: 60px; }
+.cracks-state-swatches { flex-wrap: wrap; gap: 4px 10px; max-width: 260px; }
+.cracks-state-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .legend-count { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
 .legend-note { color: var(--muted); font-size: 13px; max-width: 260px; margin: 4px 0 2px; }
 /* A step being read: shown only if the read is slow, and in space nothing else needs, so a quick step changes no pixel. */

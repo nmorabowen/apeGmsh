@@ -21,7 +21,7 @@ export * from "./selectors/hinges.ts";
 // ADR 0134 D5 (owner D7 on #2992): the particles' colour scale, which panels/particleScale.ts draws.
 export { PLAY_SPEEDS, playMove, type PlayClock, type PlaySpeed } from "./playback.ts";
 export { particleScaleOf, type ParticleScale } from "./results.ts";
-export { activeAemStage, aemCracksOf, aemScaleOf, type AemCrackSummary, type AemScale } from "./aem.ts";
+export { AEM_STATE_CODE_SWATCHES, activeAemStage, aemCracksOf, aemScaleOf, aemSpringsOf, type AemCrackSummary, type AemScale, type AemSpringsSummary } from "./aem.ts";
 export type { CrackField } from "./cracks.ts";
 export type { ShellCrackField } from "./shellCracks.ts";
 export { CRACK_FACE } from "../theme/tokens.ts";
