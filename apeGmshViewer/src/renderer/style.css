@@ -231,9 +231,32 @@ td.f-value { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .children { margin-left: 14px; padding-left: 10px; border-left: 1px dashed var(--dashed); }
 
 #empty {
-  position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none;
+  position: fixed; inset: 0; display: grid; place-items: center; align-content: center; gap: 18px; pointer-events: none;
 }
 #empty[hidden] { display: none; }
+/* The Ladruño block turning above the drop card (brand/ladruno-spin.webp: 48 frames, 160 px,
+   7.5 degrees apart; packaging/icon-source/make_brand.sh). A still frame for reduced motion. */
+.empty-mark {
+  width: 160px; height: 160px;
+  background: url("brand/ladruno-spin.webp") 0 0 / 7680px 160px no-repeat;
+  animation: ladruno-spin 6s steps(48) infinite;
+}
+@keyframes ladruno-spin { to { background-position: -7680px 0; } }
+@media (prefers-reduced-motion: reduce) { .empty-mark { animation: none; } }
+/* The Ladruño mark in the viewport's free corner once a model is open, in a person's
+   window only (app.ts sets data-mode in view mode; no still or capture draws it). It sits
+   before every panel on the page, so any panel draws over it. */
+#brand-mark {
+  display: none; position: fixed; bottom: 16px; right: 502px; width: 37px; height: 40px;
+  background: url("brand/ladruno-mark.webp") center / contain no-repeat;
+  opacity: 0.4; pointer-events: none;
+}
+body[data-mode="view"]:has(#empty[hidden]) #brand-mark { display: block; }
+body[data-rail-collapsed="true"] #brand-mark { right: 24px; }
+/* Where the Windows menu moves against the rail (#1762, below), the mark steps above it. */
+@media (min-width: 1060px) and (max-width: 1560px) {
+  body:not([data-rail-collapsed="true"]) #brand-mark { bottom: 60px; }
+}
 .empty-card {
   padding: 26px 34px; border-radius: 14px; text-align: center;
   border: 1.5px dashed var(--drop-border); background: var(--faint);

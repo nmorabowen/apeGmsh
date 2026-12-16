@@ -72,3 +72,5 @@ for (const f of ["index.html", "style.css"]) copyFileSync(join(root, "src/render
 copyFileSync(join(root, "src/tools/tool.html"), join(dist, "tool.html"));
 // The bundled Archivo Narrow files and their licence (src/theme/tokens.ts FONT_FILES).
 cpSync(join(root, "src/renderer/fonts"), join(dist, "fonts"), { recursive: true });
+// The Ladruño artwork the page draws (style.css .empty-mark, #brand-mark).
+cpSync(join(root, "src/renderer/brand"), join(dist, "brand"), { recursive: true });
