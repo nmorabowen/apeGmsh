@@ -293,6 +293,7 @@ const CALLS: { [K in ResultsCall]: (h: ResultsHost, host: ResultsHostName, ...ar
   readParticleOutput: (h, _host, req) => h.readParticleOutput(req),
   readParticlePick: (h, _host, req) => h.readParticlePick(req),
   readParticleHistory: (h, _host, req) => h.readParticleHistory(req),
+  readParticleSeries: (h, _host, req) => h.readParticleSeries(req),
   aemIndex: (h, _host, path) => h.aemIndex(path),
   readAemModel: (h, _host, req) => h.readAemModel(req),
   readAemOutput: (h, _host, req) => h.readAemOutput(req),

@@ -240,7 +240,9 @@ type ParticleEvent = Extract<
       | "setParticleHistory"
       | "setParticleHistoryRelative"
       | "particlePick"
-      | "particleHistory";
+      | "particleHistory"
+      | "setParticleSeries"
+      | "particleSeries";
   }
 >;
 
@@ -295,6 +297,8 @@ export function reduceParticles(p: ParticlesState | null, e: ParticleEvent): Par
         relative: p?.relative ?? false,
         pickInfo: null,
         historyData: null,
+        series: null,
+        seriesData: null,
       };
     }
     case "particlesLoaded": {
@@ -324,6 +328,8 @@ export function reduceParticles(p: ParticlesState | null, e: ParticleEvent): Par
         history: same && p.history !== null && colourOffered(st, p.history) ? p.history : null,
         pickInfo: null,
         historyData: null,
+        series: same && p.series !== null && seriesOffered(st, p.series) ? p.series : null,
+        seriesData: null,
       };
     }
     case "particlesFailed":
@@ -338,7 +344,7 @@ export function reduceParticles(p: ParticlesState | null, e: ParticleEvent): Par
       const st = p.stages[e.stage]!;
       const colour = p.colour !== null && colourOffered(st, p.colour) ? p.colour : defaultParticleColour(st);
       // Particle ids and bodies are a stage's (its registry): another stage starts with no pick and every body shown.
-      return { ...p, stage: e.stage, output: lastOutput(st), colour, frame: null, hidden: [], picked: [], history: p.history !== null && colourOffered(st, p.history) ? p.history : null, pickInfo: null, historyData: null };
+      return { ...p, stage: e.stage, output: lastOutput(st), colour, frame: null, hidden: [], picked: [], history: p.history !== null && colourOffered(st, p.history) ? p.history : null, pickInfo: null, historyData: null, series: p.series !== null && seriesOffered(st, p.series) ? p.series : null, seriesData: null };
     }
     case "setParticleOutput": {
       if (!p || p.status !== "ready") throw new Error("setParticleOutput: no particles are read");
@@ -395,8 +401,19 @@ export function reduceParticles(p: ParticlesState | null, e: ParticleEvent): Par
       if (!p || p.status !== "ready") throw new Error("setParticleHistory: no particles are read");
       if (e.history !== null && !colourOffered(p.stages[p.stage], e.history)) throw new RangeError(`setParticleHistory: ${JSON.stringify(e.history)} is not a field component of the stage`);
       const same = e.history === null ? p.history === null : p.history !== null && p.history.field === e.history.field && p.history.component === e.history.component;
-      return same ? p : { ...p, history: e.history };
+      // A field chosen plots the picks' history again, not a series.
+      return same && p.series === null ? p : { ...p, history: e.history, series: null };
     }
+    case "setParticleSeries": {
+      if (!p || p.status !== "ready") throw new Error("setParticleSeries: no particles are read");
+      if (e.series !== null && !seriesOffered(p.stages[p.stage], e.series)) throw new RangeError(`setParticleSeries: ${JSON.stringify(e.series)} is not a global series component of the stage`);
+      const same = e.series === null ? p.series === null : p.series !== null && p.series.name === e.series.name && p.series.component === e.series.component;
+      return same ? p : { ...p, series: e.series };
+    }
+    case "particleSeries":
+      // A read for a stage or series no longer shown is dropped.
+      if (!p || p.status !== "ready" || p.series === null || e.series.stage !== p.stage || e.series.name !== p.series.name) return p;
+      return { ...p, seriesData: e.series };
     case "setParticleHistoryRelative":
       if (typeof e.on !== "boolean") throw new TypeError(`setParticleHistoryRelative: on is ${JSON.stringify(e.on)}`);
       if (!p || p.status !== "ready") throw new Error("setParticleHistoryRelative: no particles are read");
@@ -415,6 +432,12 @@ export function reduceParticles(p: ParticlesState | null, e: ParticleEvent): Par
       throw new Error(`reduceParticles: unknown event ${JSON.stringify(unknown)}`);
     }
   }
+}
+
+/** Whether a stage records global series `s.name` with component `s.component` (Amendment 6). */
+function seriesOffered(st: ParticleStageInfo | undefined, s: { name: string; component: number }): boolean {
+  const f = st?.series.find((x) => x.name === s.name);
+  return f !== undefined && Number.isInteger(s.component) && s.component >= 0 && s.component < f.components.length;
 }
 
 /** A field's DIMENSION in the stage's units: `F/L^2` with kN and m is `kN/m^2`; "" stays "" (dimensionless). */
@@ -494,6 +517,7 @@ export function particleNotices(s: Pick<State, "particles" | "artifacts" | "cont
   }
   const st = p.stages[p.stage]!;
   for (const r of st.refusedFields) out.push(`Particle field ${r.field} of ${st.name} not offered: ${r.reason}.`);
+  for (const r of st.refusedSeries) out.push(`Global series ${r.series} of ${st.name} not offered: ${r.reason}.`);
   if (st.torn) out.push(`Particles of ${st.name}: ${st.nOutputs} output${st.nOutputs === 1 ? "" : "s"} read; ${st.torn}.`);
   if (st.nOutputs === 0) {
     out.push(`Particles of ${st.name}: no output was committed, so none is drawn.`);

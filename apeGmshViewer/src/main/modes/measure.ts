@@ -486,6 +486,7 @@ export function registerParticleHarness(host: { headlessEnd: (reason: string) =>
         picked: idsArg("particles"),
         history: colourArg("history"),
         relative: arg("relative") === "1",
+        series: ((c) => (c === null ? null : { name: c.field, component: c.component }))(colourArg("series")),
         t0,
         scrubMs: scrub === undefined ? 6000 : Number(scrub),
       };

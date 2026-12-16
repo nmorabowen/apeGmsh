@@ -55,6 +55,7 @@ import type {
   ParticleOutputAnswer,
   ParticlePickAnswer,
   ParticleHistoryAnswer,
+  ParticleSeriesAnswer,
   ParticleSetAnswer,
   ResultsOpenAnswer,
   ScanAnswer,
@@ -109,6 +110,8 @@ export interface ParticleHarnessJob {
   history: { field: string; component: number } | null;
   /** `--relative=1`: the history as the change from each particle's first output */
   relative: boolean;
+  /** Amendment 6 (capture): `--series=NAME/c`, the global series plotted instead of the picks' history */
+  series: { name: string; component: number } | null;
   /** when the launcher started the app (Date.now()), for the time to first frame */
   t0: number;
   /** how long the scrub of outputs runs (measure) */
@@ -149,6 +152,7 @@ export interface Invoke {
   "particles:readOutput": { req: [req: { path: string; stage: string; output: number; field: string | null; seq: number }]; res: ParticleOutputAnswer };
   "particles:pick": { req: [req: { path: string; stage: string; output: number; ids: number[] }]; res: ParticlePickAnswer };
   "particles:history": { req: [req: { path: string; stage: string; ids: number[]; field: string; seq: number }]; res: ParticleHistoryAnswer };
+  "particles:series": { req: [req: { path: string; stage: string; name: string; seq: number }]; res: ParticleSeriesAnswer };
   "particles:set": { req: []; res: ParticleSetAnswer };
   "particles:harness": { req: []; res: ParticleHarnessJob | null };
   "particles:harnessStill": { req: []; res: string };
@@ -410,6 +414,16 @@ export const REQUEST_GUARDS = {
     },
     refuse: (why) => ({ ok: false, seq: -1, error: why }),
   },
+  "particles:series": {
+    check: ([req]) => {
+      const r = req as Loose<Invoke["particles:series"]["req"][0]> | null;
+      if (!r || typeof r.path !== "string" || typeof r.stage !== "string" || typeof r.name !== "string" || typeof r.seq !== "number") {
+        return no(`particles:series: malformed request ${shown(req)}`);
+      }
+      return pass(r as Invoke["particles:series"]["req"][0]);
+    },
+    refuse: (why) => ({ ok: false, seq: -1, error: why }),
+  },
   "particles:set": { unchecked: "takes no argument" },
   "particles:harness": { unchecked: "takes no argument" },
   "particles:harnessStill": { unchecked: "takes no argument" },
@@ -660,6 +674,7 @@ export interface PreloadApi {
   readParticleOutput: Call<"particles:readOutput">;
   readParticlePick: Call<"particles:pick">;
   readParticleHistory: Call<"particles:history">;
+  readParticleSeries: Call<"particles:series">;
   particleSet: Call<"particles:set">;
   particleHarness: Call<"particles:harness">;
   particleHarnessStill: Call<"particles:harnessStill">;

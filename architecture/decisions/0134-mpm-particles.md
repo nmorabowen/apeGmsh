@@ -645,3 +645,35 @@ Plotting those series in the same history panel is the next slice. It is not in 
 Each oracle was mutation-checked: with the hidden-body filter broken two tests fail, and with the
 history's `NaN` fill removed one fails. Stills of V5 (body colour, the block's slide history) and
 V6 (velocity at three stations) are in the MPM Habitat, `Plan/validation/`.
+
+## Amendment 6 (2026-12-16): the global series in the history chart
+
+**Status:** Proposed, with Amendment 5; the owner accepts both by merging the PR that lands them.
+
+Amendment 5 left the global series to a next slice; fork WP-309 (fork PR #1335) now writes them,
+in the layout agreed there and specified in fork `232a_mpm_contracts.md` §2.5a:
+`MODEL_STAGE[i]/RESULTS/ON_DOMAIN/<series>`, with `DATA` (T, 1, nComp) float, `STEP` int32 (T),
+`TIME` float64 (T) equal to the particle outputs', and the attributes `DISPLAY_NAME`,
+`COMPONENTS` and an optional `DIMENSION` (absent ≡ dimensionless), at `FORMAT_MINOR_VERSION` 5.
+The names are camelCase: `kineticEnergy`, `momentum`, `maxSpeed`, `gridvelForce` (V3's footing
+reaction), and `contactCounts`, `contactImpulse` and `contactWork` (V5's tallies).
+
+- **The reader lists them with the stage** (`ParticleStage.series`) and reads one whole on
+  request (`readSeries`): a series is one row per output, so it is small. A series group that
+  breaks the layout is refused by name (rule code `C2-DOMAIN`), the banner says so, and the stage
+  still reads. The rows read are the fewest that `DATA`, `STEP` and `TIME` all hold.
+- **One more door, `particles:series`, through `setFile`** like the two of Amendment 5.
+- **The same history menu** offers each series component after the particle fields, labelled
+  `global · <DISPLAY_NAME> · <component> [unit]`. The unit is the series `DIMENSION` in the
+  stage's units, converted by the header's Units choice as a particle field is. A series is
+  plotted with no pick, as one curve against its `TIME`, with the output shown marked and the Δ
+  switch as for the picks. Choosing a particle field plots the picks' history again.
+- **Capture** takes `--series=NAME/COMPONENT`, and waits for the series read before the still.
+
+**Oracles.** On the fork fixture with an `ON_DOMAIN` group written into a copy: the series are
+listed with their components and dimension, a series with a rank-2 `DATA` is refused alone, and
+`readSeries` returns `DATA`, `STEP` and `TIME` as written. Through the real main-side host, the
+effects read a chosen series, the card plots it with no pick, Δ plots the change from the first
+row, a dimensionless series has no unit, and a field choice goes back to the picks. Breaking the
+shape check, or the series' Δ, turns a test red. On the two WP-309 files (`wp309_contact`,
+`wp309_gridvel`), all ten series read in 6 ms, and each `TIME` equals the particle outputs'.

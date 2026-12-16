@@ -1679,15 +1679,14 @@ export class Effects {
     if ((job.picked ?? []).length > 0) this.store.dispatch({ type: "pickParticles", ids: job.picked, mode: "replace" });
     if (job.history) this.store.dispatch({ type: "setParticleHistory", history: job.history });
     if (job.relative) this.store.dispatch({ type: "setParticleHistoryRelative", on: true });
+    if (job.series) this.store.dispatch({ type: "setParticleSeries", series: job.series });
     s = await frameReady(60000);
-    if ((job.picked ?? []).length > 0) {
+    if ((job.picked ?? []).length > 0 || job.series) {
       s = await this.until((x) => {
         const p = x.particles;
-        const pick = p?.pickInfo;
-        const hist = p?.historyData;
-        if (pick?.status === "failed") throw new Error(`the picked particles did not read: ${pick.error}`);
-        if (hist?.status === "failed") throw new Error(`the particle history did not read: ${hist.error}`);
-        return pick?.status === "ready" && pick.output === p!.output && hist?.status === "ready";
+        const [pick, hist, ser] = [p?.pickInfo, p?.historyData, p?.seriesData];
+        for (const r of [pick, hist, ser]) if (r?.status === "failed") throw new Error(`the particle pick, history or series did not read: ${r.error}`);
+        return ((job.picked ?? []).length === 0 || (pick?.status === "ready" && pick.output === p!.output && hist?.status === "ready")) && (!job.series || ser?.status === "ready");
       }, 120000);
       await painted();
     }

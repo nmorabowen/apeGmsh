@@ -117,14 +117,18 @@ function renderParticleLive(c: ParticleCard, dispatch: (e: Event) => void, unlis
     box.append(line);
   }
   if (c.pickNote) box.append(el("div", "particles-note", c.pickNote));
-  if (c.picks.length > 0 && c.histories.length > 0) {
+  if (c.historyShown) {
     const histRow = el("div", "particles-colour-row");
     const rel = el("button", "particles-relative" + (c.relative ? " on" : ""), "Δ");
-    rel.title = "Plot the change from each particle's first output (POSITION becomes displacement)";
+    rel.title = "Plot the change from the first output (POSITION becomes displacement)";
     unlisten.push(listen(rel, "click", () => dispatch({ type: "setParticleHistoryRelative", on: !c.relative })));
     histRow.append(
       el("span", "particles-label", "History"),
-      select("particles-history", "the field component plotted against time", c.histories, c.history, (v) => dispatch({ type: "setParticleHistory", history: parseColourValue(v) }), unlisten),
+      select("particles-history", "the field component, or the global series, plotted against time", c.histories, c.history, (v) => {
+        // Amendment 6: `series:<name>/<c>` is a global series (RESULTS/ON_DOMAIN); any other value a particle field.
+        const sv = v.startsWith("series:") ? parseColourValue(v.slice("series:".length)) : null;
+        dispatch(sv ? { type: "setParticleSeries", series: { name: sv.field, component: sv.component } } : { type: "setParticleHistory", history: parseColourValue(v) });
+      }, unlisten),
       rel,
     );
     box.append(histRow);
@@ -137,7 +141,7 @@ function renderParticleLive(c: ParticleCard, dispatch: (e: Event) => void, unlis
       ys: main!.ys,
       xName: c.xName,
       yName: c.yName,
-      title: `${c.yName} of particle${drawn.length === 1 ? "" : "s"} ${drawn.map((x) => x.id).join(", ")} against time`,
+      title: c.title,
       ...(main!.mark !== undefined ? { mark: main!.mark } : {}),
       others: rest.map((x) => ({ xs: x.xs, ys: x.ys, dash: x.dash ?? 0 })),
     });
@@ -160,8 +164,8 @@ function renderParticleLive(c: ParticleCard, dispatch: (e: Event) => void, unlis
 /** What rebuilds the controls (`controls`) and the live part (`live`). */
 function particleCardKeys(c: ParticleCard | null): { controls: string; live: string } {
   if (c === null) return { controls: "", live: "" };
-  const { output: _o, outputText, picks, pickNote, histories: _h, history, relative, curves, historyNote, xName: _x, yName, ...rest } = c;
-  return { controls: JSON.stringify(rest), live: JSON.stringify([outputText, picks, pickNote, history, relative, curves, historyNote, yName]) };
+  const { output: _o, outputText, picks, pickNote, histories: _h, historyShown, history, title, relative, curves, historyNote, xName: _x, yName, ...rest } = c;
+  return { controls: JSON.stringify(rest), live: JSON.stringify([outputText, picks, pickNote, historyShown, history, title, relative, curves, historyNote, yName]) };
 }
 
 export function mountParticles(store: Store): () => void {

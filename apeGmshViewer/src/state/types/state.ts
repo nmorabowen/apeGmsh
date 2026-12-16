@@ -58,6 +58,10 @@ export interface ParticleStageInfo {
   refusedFields: { field: string; reason: string }[];
   /** what the crash rule dropped, or null */
   torn: string | null;
+  /** Amendment 6: the stage's global series (`RESULTS/ON_DOMAIN`, 232a §2.5a), shaped as fields; DIMENSION absent ≡ "" */
+  series: ParticleFieldInfo[];
+  /** series the reader refused, by name, with why: never offered */
+  refusedSeries: { series: string; reason: string }[];
 }
 
 /** The particle frame the effects last pushed to the viewport (the arrays never enter the store). */
@@ -111,6 +115,21 @@ export interface ParticlesState {
   pickInfo: ParticlePickInfo | null;
   /** the history of `history` at the picked particles, as main read it; null until read */
   historyData: ParticleHistoryData | null;
+  /** Amendment 6: a global series component the chart plots instead of the picks' history; null: the picks' */
+  series: { name: string; component: number } | null;
+  /** the series `series` names, as main read it; null until read */
+  seriesData: ParticleSeriesData | null;
+}
+
+/** One global series of a stage (main's `particles:series`): `values` is (rows * nComp) row-major against `time`. */
+export interface ParticleSeriesData {
+  stage: number;
+  name: string;
+  status: "loading" | "ready" | "failed";
+  error: string | null;
+  nComp: number;
+  time: number[];
+  values: number[];
 }
 
 /** The picked particles at one output (main's `particles:pick`). */

@@ -227,6 +227,16 @@ export interface ParticleStage {
   refusedFields: { field: string; reason: string }[];
   /** what the crash rule dropped (a torn tail), or null for a closed file */
   torn: string | null;
+  /** Amendment 6: the stage's global series, `RESULTS/ON_DOMAIN/<name>` (232a §2.5a, minor 5); none before minor 5 */
+  series: ParticleSeries[];
+  /** a series group that breaks §2.5a, by name, with why; never read */
+  refusedSeries: { series: string; reason: string }[];
+}
+
+/** One global series (232a §2.5a): one row per particle output, DATA (T, 1, nComp), with its own STEP and TIME. */
+export interface ParticleSeries extends ParticleField {
+  /** the rows every one of DATA, STEP and TIME holds (a torn tail drops the rest) */
+  rows: number;
 }
 
 /** One output of one field: the particles present, their registry rows, and their values row-major. */
@@ -484,6 +494,7 @@ export class LadrunoParticles {
     const bodies = readBodies(requiredGroup(model, "BODIES", this.ctors, "C2-BODY"), this.ctors, "C2-BODY");
     const registry = this.readRegistry(stageId, model, bodies);
     const outputs = this.readOutputs(on, ndm);
+    const domain = this.readDomain(requiredGroup(g, "RESULTS", this.ctors, "C2-PAIR"));
     return {
       stageId,
       group: g.path,
@@ -499,7 +510,49 @@ export class LadrunoParticles {
       bodies,
       registry,
       ...outputs,
+      ...domain,
     };
+  }
+
+  /** `RESULTS/ON_DOMAIN`'s series (232a §2.5a), each checked alone: one that breaks the layout is refused by name, the stage still reads. */
+  private readDomain(results: PGroup): Pick<ParticleStage, "series" | "refusedSeries"> {
+    const series: ParticleSeries[] = [];
+    const refusedSeries: { series: string; reason: string }[] = [];
+    if (!results.keys().includes("ON_DOMAIN")) return { series, refusedSeries };
+    const dom = results.get("ON_DOMAIN");
+    if (!(dom instanceof this.ctors.Group)) return { series, refusedSeries: [{ series: "ON_DOMAIN", reason: `${results.path}/ON_DOMAIN is not a group (C2-DOMAIN)` }] };
+    for (const name of (dom as unknown as PGroup).keys()) {
+      try {
+        series.push(readSeriesMeta((dom as unknown as PGroup).get(name), name, this.ctors, `${results.path}/ON_DOMAIN/${name}`));
+      } catch (err) {
+        if (!(err instanceof ParticleContractError)) throw err;
+        refusedSeries.push({ series: name, reason: err.message });
+      }
+    }
+    return { series, refusedSeries };
+  }
+
+  /** Global series `name` of a stage (232a §2.5a): its rows' TIME and STEP, and DATA row-major (rows * nComp). */
+  readSeries(stageId: string, name: string): { nComp: number; steps: Float64Array; time: Float64Array; values: Float64Array } {
+    const s = this.stage(stageId);
+    const f = s.series.find((x) => x.name === name);
+    if (!f) {
+      const why = s.refusedSeries.find((x) => x.series === name);
+      throw new RangeError(why ? `series ${name} is refused: ${why.reason}` : `stage ${stageId} records no global series ${JSON.stringify(name)}; it has ${s.series.map((x) => x.name).join(", ") || "none"}`);
+    }
+    const at = `${s.group}/RESULTS/ON_DOMAIN/${name}`;
+    const nComp = f.components.length;
+    // DATA is rank 3 (T, 1, nComp), which readRows does not take; a series is one row per output, so its rows are read at once.
+    const data = this.dataset(`${at}/DATA`);
+    let values: Float64Array;
+    try {
+      values = f.rows === 0 ? new Float64Array(0) : floats(data.slice([[0, f.rows]]), data.path);
+    } catch (err) {
+      if (err instanceof ParticleContractError) throw err;
+      throw new ParticleReadError(`${data.path}: rows 0..${f.rows} do not read (${err instanceof Error ? err.message : String(err)})`);
+    }
+    if (values.length !== f.rows * nComp) throw new ParticleContractError("C2-DOMAIN", `${at}/DATA: ${f.rows} rows read ${values.length} values, not ${f.rows * nComp}`);
+    return { nComp, steps: idsOf(this.ctors, this.dataset(`${at}/STEP`), 0, f.rows), time: floatsOf(this.ctors, this.dataset(`${at}/TIME`), 0, f.rows), values };
   }
 
   private readRegistry(stageId: string, model: PGroup, bodies: ParticleBody[]): ParticleRegistry {
@@ -798,6 +851,38 @@ function readField(g: PGroup, name: string, ndm: 2 | 3, ctors: PCtors): Particle
     description: optionalText(g, "DESCRIPTION"),
     dataType,
     dtype: data.metadata.size === 8 ? "f64" : "f32",
+  };
+}
+
+const SERIES_NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
+
+/** One `ON_DOMAIN` series group (232a §2.5a): DISPLAY_NAME and COMPONENTS, DATA (T, 1, nComp) float, STEP and TIME (T); DIMENSION absent ≡ dimensionless. */
+function readSeriesMeta(item: unknown, name: string, ctors: PCtors, path: string): ParticleSeries {
+  if (!SERIES_NAME.test(name)) throw new ParticleContractError("C2-DOMAIN", `${path}: a series name matches ^[A-Za-z][A-Za-z0-9_]*$`);
+  if (!(item instanceof ctors.Group)) throw new ParticleContractError("C2-DOMAIN", `${path} is not a group`);
+  const g = item as unknown as PGroup;
+  const displayName = requiredText(g, "DISPLAY_NAME", "C2-DOMAIN");
+  const components = requiredText(g, "COMPONENTS", "C2-DOMAIN").split(",");
+  if (components.some((c) => c === "") || new Set(components).size !== components.length) throw new ParticleContractError("C2-DOMAIN", `${path}@COMPONENTS: a label is empty or repeated`);
+  const data = requiredDataset(g, "DATA", ctors, "C2-DOMAIN");
+  const shape = data.shape ?? [];
+  if (shape.length !== 3 || shape[1] !== 1 || shape[2] !== components.length) {
+    throw new ParticleContractError("C2-DOMAIN", `${data.path} has shape (${shape.join(", ")}); expected (T, 1, ${components.length}), one column per COMPONENTS label`);
+  }
+  if (data.metadata.type !== H5T_FLOAT || (data.metadata.size !== 8 && data.metadata.size !== 4)) throw new ParticleContractError("C2-DOMAIN", `${data.path} is not a float dataset`);
+  const time = requiredDataset(g, "TIME", ctors, "C2-DOMAIN");
+  exactFloat(time, 8, "C2-DOMAIN");
+  const step = requiredDataset(g, "STEP", ctors, "C2-DOMAIN");
+  exactInt(step, 4, "C2-DOMAIN");
+  return {
+    name,
+    displayName,
+    components,
+    dimension: optionalText(g, "DIMENSION"),
+    description: optionalText(g, "DESCRIPTION"),
+    dataType: g.attrs["DATA_TYPE"] === undefined ? 0 : requiredInt(g, "DATA_TYPE", "C2-DOMAIN"),
+    dtype: data.metadata.size === 8 ? "f64" : "f32",
+    rows: Math.min(shape[0]!, oneD(time, "C2-DOMAIN"), oneD(step, "C2-DOMAIN")),
   };
 }
 

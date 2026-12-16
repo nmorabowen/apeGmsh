@@ -228,6 +228,8 @@ const api = {
     invoke(ipcRenderer, "particles:pick", { path: req.path, stage: req.stage, output: req.output, ids: [...req.ids] }),
   readParticleHistory: (req: { path: string; stage: string; ids: number[]; field: string; seq: number }) =>
     invoke(ipcRenderer, "particles:history", { path: req.path, stage: req.stage, ids: [...req.ids], field: req.field, seq: req.seq }),
+  readParticleSeries: (req: { path: string; stage: string; name: string; seq: number }) =>
+    invoke(ipcRenderer, "particles:series", { path: req.path, stage: req.stage, name: req.name, seq: req.seq }),
   particleSet: () => invoke(ipcRenderer, "particles:set"),
   // The particle measure and capture run (main/modes/measure.ts): its job (null in every other run), its still, its end.
   particleHarness: () => invoke(ipcRenderer, "particles:harness"),
