@@ -130,6 +130,21 @@ def test_clear_forgets_the_declarations_and_levels_can_be_declared_again() -> No
         tol=UNIT_BOX_TOL, levels=(0.0, 1.0), names=("Base", "Story1"))
 
 
+def test_levels_right_after_clear_is_not_refused_by_the_stale_snapshot() -> None:
+    """``clear()`` empties the stores and bumps the cache, but the cached
+    snapshot still holds the old ladder, and the verb checks against it:
+    without ``clear()`` dropping it, this ``levels()`` was refused as
+    ``levels-redeclared``."""
+    with _box("bv_clear_stale") as g:
+        g.building.levels([0.0, 1.0])
+        assert g.mesh.queries.get_fem_data().building is not None
+        g.building.clear()
+        g.building.levels([0.0, 0.5, 1.0])
+        fem = g.mesh.queries.get_fem_data()
+    assert fem.building is not None
+    assert fem.building.levels == (0.0, 0.5, 1.0)
+
+
 def test_declarations_move_neither_snapshot_id_nor_fem_hash(tmp_path: Path) -> None:
     with _box("bv_hash") as g:
         plain = g.mesh.queries.get_fem_data()
