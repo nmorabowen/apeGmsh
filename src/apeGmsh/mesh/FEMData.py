@@ -62,6 +62,7 @@ from .._kernel.record_sets import (
     NodalLoadSet, SPSet, ElementLoadSet, MassSet,
     PartitionSet, ComposeSet,
 )
+from .._kernel.building import BuildingRegistration, check_registration
 from .._kernel.records._compose import ComposeRecord
 from .._kernel.records._partitions import PartitionRecord
 from ._element_types import ElementTypeInfo
@@ -1928,6 +1929,12 @@ class FEMData:
         # writes no /provenance.  Like session_id it is not model
         # content: no hash reads it, and derived snapshots inherit it.
         self.provenance: ProvenanceTable | None = None
+        # ── Building registration (ADR 0143 Amendment 1) ─────────
+        # The levels and grid lines, written as the /building zone and
+        # restored by from_h5; ``None`` when none was declared.  It rides
+        # beside ``provenance``: no hash reads it (snapshot_id, fem_hash
+        # and model_hash are allowlists), and derived copies inherit it.
+        self.building: BuildingRegistration | None = None
         # ── The extraction view (ADR 0112 D1) ────────────────────
         # ``(dim, remove_orphans)`` of the ``from_gmsh`` call that made
         # this snapshot, so a session can re-extract the same view at
@@ -2013,6 +2020,8 @@ class FEMData:
             self.session_id = str(uuid.uuid4())
         if "provenance" not in state:
             self.provenance = None
+        if "building" not in state:
+            self.building = None
         if "model_name" not in state:
             self.model_name = ""
         if "extract_view" not in state:
@@ -2449,6 +2458,37 @@ class FEMData:
         new = copy.copy(self)
         new.units = resolve_unit_system(units)
         new.inspect = InspectComposite(new)
+        return new
+
+    def with_building(
+        self, registration: "BuildingRegistration | None",
+    ) -> "FEMData":
+        """Return a shallow copy carrying ``registration`` as its building
+        (ADR 0143 Amendment 1); ``None`` removes it.
+
+        The registration is the levels and grid lines a ``model.h5`` stores
+        in its ``/building`` zone.  It is not model content: the copy's
+        ``snapshot_id`` equals this one's.  ``self`` is unchanged.
+
+        Raises ``TypeError`` for anything but a
+        :class:`~apeGmsh._kernel.building.BuildingRegistration` or ``None``,
+        and ``BuildingError`` if the registration breaks a rule.
+        """
+        import copy
+
+        if registration is not None:
+            if not isinstance(registration, BuildingRegistration):
+                raise TypeError(
+                    f"with_building: expected a BuildingRegistration or None; "
+                    f"got {type(registration).__name__}.")
+            check_registration(registration)
+        new = copy.copy(self)
+        new.building = registration
+        new.inspect = InspectComposite(new)
+        # Recomputed, not inherited: the value is the same (no hash reads
+        # the registration), and a hash that ever did would show it.
+        if hasattr(new, "_snapshot_id_cache"):
+            del new._snapshot_id_cache
         return new
 
     def repartition(self, n_parts: int, *, weights=None) -> "FEMData":

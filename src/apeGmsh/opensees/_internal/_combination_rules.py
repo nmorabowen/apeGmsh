@@ -24,9 +24,13 @@ from __future__ import annotations
 
 import math
 import numbers
-import unicodedata
 from collections import deque
-from typing import Any, Optional, Protocol, Sequence
+from typing import Optional, Protocol, Sequence
+
+# The name rule lives in the leaf ``_kernel`` so the building registration
+# (ADR 0143) shares it without importing the bridge; re-exported here for
+# every existing caller.
+from ..._kernel._names import name_problem
 
 __all__ = [
     "ENVELOPES",
@@ -90,29 +94,6 @@ class RowLike(Protocol):
 # ---------------------------------------------------------------------------
 # One row
 # ---------------------------------------------------------------------------
-
-
-def name_problem(name: Any) -> Optional[str]:
-    """Why ``name`` breaks the name rule of A2, or ``None`` when it holds.
-
-    A name is non-empty NFC UTF-8 with no control character and no leading or
-    trailing whitespace. A lone surrogate has no UTF-8 form, so it is refused.
-    """
-    if not isinstance(name, str):
-        return f"not a string: {name!r}"
-    if not name:
-        return "empty"
-    try:
-        name.encode("utf-8")
-    except UnicodeEncodeError:
-        return "not valid UTF-8"
-    if not unicodedata.is_normalized("NFC", name):
-        return "not NFC"
-    if any(unicodedata.category(c) == "Cc" for c in name):
-        return "has a control character"
-    if name != name.strip():
-        return "has leading or trailing whitespace"
-    return None
 
 
 def _is_i4(value: object) -> bool:
