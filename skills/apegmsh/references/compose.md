@@ -167,6 +167,12 @@ from `bridge()`. Warnings, emitted by `bridge()`:
 - `ComposeFilterWarning` — an instance's stages / time series / patterns are
   dropped (analysis content is the bridge's).
 - `ComposeDroppedStreamWarning` — a non-empty neutral stream that does not travel.
+  It also fires once per instance whose file carries a building registration
+  (`g.building`, ADR 0143). The merged snapshot keeps the **host's**
+  registration only, because a rotation, a translation and two level ladders
+  have no safe merge. An assembly without a host carries none, so set one on
+  the result with `asm.fem().with_building(reg)` if you need it
+  (`references/fem-broker.md`, "`fem.building`").
 - `ComposeInterfaceSizeWarning` — interface-class constraint count > 50 000.
 
 ## Viewing composed models — Module color mode

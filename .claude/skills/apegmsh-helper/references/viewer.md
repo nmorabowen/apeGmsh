@@ -42,6 +42,7 @@ walk this table against what the human wants to see.
 | reactions | `nodal_responses=("reactionForce",)`, plus supports in `/opensees` |
 | zero-length spring forces (and `g.constraints.interface()` springs) | `-E force` |
 | clip planes, caps | a mesh (caps need volume cells) |
+| levels and grid lines (read into the app's state; the Building card and overlay are still to come) | `g.building.levels(...)` / `g.building.grid_lines(...)` before `get_fem_data()`, written as the `/building` zone (`references/fem-broker.md`, "`fem.building`") |
 | the pre-mesh geometry layer | nothing extra: `<stem>.geometry.h5` is written at `end()`; it draws but cannot be picked |
 
 The usual miss, in one line: the script calls `g.save()` or leaves the
