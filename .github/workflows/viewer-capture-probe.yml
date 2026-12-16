@@ -11,6 +11,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/viewer-capture-probe.yml'
+      - '.github/probe/windows_capture_probe.py'
 
 permissions:
   contents: read
@@ -107,4 +108,50 @@ jobs:
         with:
           name: viewer-capture-probe
           path: ${{ runner.temp }}/probe
+          if-no-files-found: warn
+
+  # V5 gate (2026-12-16): the same question on windows-latest, through the
+  # path the stills take (agent_view.render_stills on the electron-builder
+  # win-unpacked exe). This job fails when the capture fails: it is the
+  # evidence that a Windows app-capture lane can run on GitHub's runners.
+  probe-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.18'
+          cache: npm
+          cache-dependency-path: apeGmshViewer/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: npm ci, build, win-unpacked exe
+        working-directory: apeGmshViewer
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          npm ci --no-audit --no-fund
+          node scripts/build.mjs
+          npx electron-builder --win --dir --publish never
+
+      - name: render_stills on ladruno_quad2d
+        shell: bash
+        env:
+          APEGMSH_VIEWER: ${{ github.workspace }}\apeGmshViewer\out\installer\win-unpacked\apeGmshViewer.exe
+        run: |
+          pip install pillow
+          python .github/probe/windows_capture_probe.py "$RUNNER_TEMP/win-probe"
+
+      - name: Upload PNGs and manifest
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: viewer-capture-probe-windows
+          path: ${{ runner.temp }}/win-probe
           if-no-files-found: warn
