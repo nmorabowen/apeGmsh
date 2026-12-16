@@ -24,27 +24,30 @@ one, else resolved when the snapshot freezes
 it run again then.
 
 A declaration made after ``get_fem_data()`` appears in the next
-snapshot (the :class:`_DeclarationsMixin` cache bump).  In a
-``from_h5`` session the chain-phase router adds it to the registration
-the file carries.  No hash reads the registration: ``snapshot_id`` and
+snapshot (the :class:`_DeclarationsMixin` cache bump: a live session's
+cached snapshot is never added to, the next extraction stamps the
+declarations).  In a ``from_h5`` session the chain-phase router adds it
+to the registration the file carries.  No hash reads the registration: ``snapshot_id`` and
 ``fem_hash`` do not move.
 """
 from __future__ import annotations
 
 import math
 from collections.abc import Callable, Iterable, Sequence
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from apeGmsh._kernel.building import (
     VERB_TOL,
     BuildingError,
     GridLine,
     Levels,
+    default_tol,
     plan_point,
     registration_from,
     snapshot_registration,
 )
 
+from ._compose_errors import is_kernelless_session
 from ._declarations import _DeclarationsMixin
 
 if TYPE_CHECKING:
@@ -118,7 +121,9 @@ class BuildingComposite(_DeclarationsMixin):
             ``empty-name``, ``duplicate`` or ``bad-tol``.
         """
         defn = self._checked(
-            "levels", lambda: [Levels(elevations=elevations, names=names, tol=tol)])
+            "levels", lambda: [Levels(
+                # Levels normalises and checks what it is given.
+                elevations=cast(Any, elevations), names=cast(Any, names), tol=tol)])
         return self._declare(defn[0])
 
     def grid(
@@ -141,7 +146,8 @@ class BuildingComposite(_DeclarationsMixin):
             ``duplicate`` (a line of that name exists) or ``zero-length``.
         """
         defn = self._checked(
-            "grid", lambda: [GridLine(name=name, family=family, p0=p0, p1=p1)])
+            "grid", lambda: [GridLine(
+                name=name, family=family, p0=cast(Any, p0), p1=cast(Any, p1))])
         return self._declare(defn[0])
 
     def grid_lines(
@@ -190,13 +196,6 @@ class BuildingComposite(_DeclarationsMixin):
         ``from_h5`` session, whose registration came from the file.
         """
         self._clear_declarations()
-        # The live session's cached snapshot is stale now (the mixin
-        # bumped it) but still carries the cleared registration, and the
-        # chain-phase router adds each later declaration to it: without
-        # this, levels() after clear() would be refused as redeclared.
-        head = self._parent._fem
-        if head is not None and head.building is not None:
-            self._parent._fem = head.with_building(None)
 
     # ------------------------------------------------------------------
     # Internals
@@ -206,18 +205,25 @@ class BuildingComposite(_DeclarationsMixin):
         self, verb: str, build: Callable[[], Iterable[Levels | GridLine]],
     ) -> list:
         """The declarations ``build()`` makes, refused unless they join
-        the ones before them: this session's (under the declared ``tol``,
-        else :data:`~apeGmsh._kernel.building.VERB_TOL`) and, once a
-        snapshot exists, the snapshot's registration under its resolved
-        ``tol``, as the chain-phase router will add them.  A refusal
-        names the verb and keeps its reason."""
+        the ones before them, as the next snapshot will hold them.
+
+        In a ``from_h5`` session that is the registration the chain head
+        carries (the file's, plus what the router added), under its
+        ``tol``.  In a live session it is this session's declarations,
+        under the declared ``tol``, else the one the cached snapshot's
+        nodes resolve (the mesh is frozen once a snapshot exists), else
+        :data:`~apeGmsh._kernel.building.VERB_TOL`.  A refusal names the
+        verb and keeps its reason.
+        """
         try:
             new = list(build())
-            registration_from(
-                None, [*self.level_defs, *self.grid_defs, *new], tol=VERB_TOL)
             head = self._parent._fem
-            if head is not None:
+            if is_kernelless_session(self._parent):
                 snapshot_registration(head, new)
+            else:
+                registration_from(
+                    None, [*self.level_defs, *self.grid_defs, *new],
+                    tol=VERB_TOL if head is None else default_tol(head.nodes.coords))
         except BuildingError as exc:
             raise BuildingError(exc.reason, f"g.building.{verb}: {exc}") from exc
         return new

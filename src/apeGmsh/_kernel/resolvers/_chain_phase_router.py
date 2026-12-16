@@ -51,6 +51,8 @@ the branch adds them to ``fem.building`` through
 :func:`~apeGmsh._kernel.building.snapshot_registration`, so a
 ``from_h5`` session can add grid lines (or the levels) to the
 registration its file carries, refused with the reason the verb gives.
+A live session does not route them (:func:`try_chain_phase_route`): its
+next extraction stamps the composite's declarations.
 
 Tied contact (Compose v1.1-A.2 PR B / ADR 0041)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -125,6 +127,12 @@ def try_chain_phase_route(session, defn) -> bool:
     if fem is None:
         return False
     strict = bool(getattr(session, "_fem_from_h5", False))
+    if not strict and _is_building_declaration(defn):
+        # A live session's cached registration is a copy of g.building's
+        # stores, which the next extraction stamps afresh; after clear()
+        # it still holds the cleared ladder, so adding to it would refuse
+        # a new one.  The bump-counter fallback is the whole contract here.
+        return False
     try:
         new_fem = route_def_to_fem(fem, defn)
     except _UnroutableTarget as exc:
@@ -161,6 +169,13 @@ def try_chain_phase_route(session, defn) -> bool:
     if hasattr(session, "_mark_fem_fresh"):
         session._mark_fem_fresh()
     return True
+
+
+def _is_building_declaration(defn) -> bool:
+    """``defn`` is a ``g.building`` declaration (ADR 0143 S2b)."""
+    from ..building import GridLine, Levels
+
+    return isinstance(defn, (Levels, GridLine))
 
 
 def _chain_phase_error(message: str):
