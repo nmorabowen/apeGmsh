@@ -48,8 +48,12 @@ export interface ParticleCard {
   bodies: { id: number; label: string; colour: string; shown: boolean }[];
   picks: { id: number; dash: number | null; text: string; values: { label: string; text: string }[] }[];
   pickNote: string | null;
-  /** the history menu: each field component */
+  /** the history menu: each field component, then each global series component (`series:<name>/<c>`, Amendment 6) */
   histories: { value: string; label: string }[];
+  /** the history menu and chart are shown: a particle is picked, or the stage records a global series */
+  historyShown: boolean;
+  /** the chart's title (its accessible name) */
+  title: string;
   history: string | null;
   /** the history is the change from each particle's first output */
   relative: boolean;
@@ -108,6 +112,64 @@ export function particleCardOf(s: Pick<State, "particles" | "contour" | "theme">
           ? `The picked particles were not read: ${info.error ?? "the read failed"}.`
           : null;
 
+  // What the card shows whatever the chart plots.
+  const base = {
+    stages: p.stages.map((x, i) => ({ index: i, label: x.name })),
+    stage: p.stage,
+    output: p.output,
+    nOutputs: st.nOutputs,
+    outputText,
+    on: p.on,
+    grid: p.grid,
+    colours: [{ value: "body", label: "by body" }, { value: "plain", label: "one colour" }, ...comps],
+    colour: colourValue(p.colour, p.byBody),
+    bodies: st.bodies.map((b) => ({ id: b.id, label: `${bodyLabel(st, b.id)} (body ${b.id})`, colour: hex(bodyColour(st, b.id, mode)), shown: !p.hidden.includes(b.id) })),
+    picks,
+    pickNote,
+    relative: p.relative,
+    xName: timeUnit ? `t [${timeUnit}]` : "t",
+  };
+
+  // Amendment 6: a global series chosen is plotted instead of the picks' history.
+  const series = p.series !== null ? st.series.find((f) => f.name === p.series!.name) : undefined;
+  const seriesComps = st.series.flatMap((f) => f.components.map((c, i) => ({ value: `series:${f.name}/${i}`, label: `global · ${f.displayName} · ${c}${unitOf(f) ? ` [${unitOf(f)}]` : ""}` })));
+  if (p.series !== null && series) {
+    const sc = p.series.component;
+    const d = p.seriesData;
+    let curves: ParticleCurve[] = [];
+    let historyNote: string | null = null;
+    if (!d || d.stage !== p.stage || d.name !== series.name || d.status === "loading") historyNote = `Reading ${series.displayName}…`;
+    else if (d.status === "failed") historyNote = `The series was not read: ${d.error ?? "the read failed"}.`;
+    else {
+      const factor = shown(series).factor;
+      const xs: number[] = [];
+      const ys: number[] = [];
+      let first: number | null = null;
+      for (let k = 0; k < d.time.length; k++) {
+        const v = d.values[k * d.nComp + sc];
+        if (v === undefined || !Number.isFinite(v)) continue;
+        if (first === null) first = v;
+        xs.push(d.time[k]!);
+        ys.push((p.relative ? v - first : v) * factor);
+      }
+      const k = xs.indexOf(st.time[p.output] ?? NaN);
+      curves = [{ id: -1, xs, ys, dash: null, mark: k >= 0 ? k : undefined }];
+      if (xs.length < 2) historyNote = "The series has fewer than two rows: a history needs two.";
+    }
+    const unit = unitOf(series);
+    const yName = `${p.relative ? "Δ " : ""}${series.displayName} · ${series.components[sc] ?? sc}${unit ? ` [${unit}]` : ""}`;
+    return {
+      ...base,
+      histories: [...comps, ...seriesComps],
+      historyShown: true,
+      history: `series:${series.name}/${sc}`,
+      title: `${yName} against time (RESULTS/ON_DOMAIN/${series.name})`,
+      curves,
+      yName,
+      historyNote,
+    };
+  }
+
   // The history of the picked particles.
   const want = historyFieldOf(p);
   const field = want ? st.fields.find((f) => f.name === want.field) : undefined;
@@ -131,25 +193,17 @@ export function particleCardOf(s: Pick<State, "particles" | "contour" | "theme">
   }
   const comp = field && want ? (field.components[want.component] ?? String(want.component)) : "";
   const unit = field ? unitOf(field) : "";
+  const yName = field && want ? `${p.relative ? "Δ " : ""}${want.field} · ${comp}${unit ? ` [${unit}]` : ""}` : "";
+  const drawn = curves.filter((x) => x.xs.length > 0);
   return {
-    stages: p.stages.map((x, i) => ({ index: i, label: x.name })),
-    stage: p.stage,
-    output: p.output,
-    nOutputs: st.nOutputs,
-    outputText,
-    on: p.on,
-    grid: p.grid,
-    colours: [{ value: "body", label: "by body" }, { value: "plain", label: "one colour" }, ...comps],
-    colour: colourValue(p.colour, p.byBody),
-    bodies: st.bodies.map((b) => ({ id: b.id, label: `${bodyLabel(st, b.id)} (body ${b.id})`, colour: hex(bodyColour(st, b.id, mode)), shown: !p.hidden.includes(b.id) })),
-    picks,
-    pickNote,
-    histories: comps,
+    ...base,
+    histories: [...comps, ...seriesComps],
+    historyShown: comps.length > 0 && (p.picked.length > 0 || seriesComps.length > 0),
     history: want ? colourValue(want) : null,
+    title: `${yName} of particle${drawn.length === 1 ? "" : "s"} ${drawn.map((x) => x.id).join(", ")} against time`,
     curves,
-    relative: p.relative,
-    xName: timeUnit ? `t [${timeUnit}]` : "t",
-    yName: field && want ? `${p.relative ? "Δ " : ""}${want.field} · ${comp}${unit ? ` [${unit}]` : ""}` : "",
-    historyNote,
+    yName,
+    historyNote: p.picked.length === 0 && seriesComps.length > 0 ? "Pick particles to plot their history, or choose a global series." : historyNote,
   };
+
 }

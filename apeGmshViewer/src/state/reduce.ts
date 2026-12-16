@@ -1096,7 +1096,9 @@ function reduceEvent(s: State, e: Event): State {
     case "setParticleHistory":
     case "setParticleHistoryRelative":
     case "particlePick":
-    case "particleHistory": {
+    case "particleHistory":
+    case "setParticleSeries":
+    case "particleSeries": {
       const particles = reduceParticles(s.particles, e);
       if (particles === s.particles) return s;
       // The header's Native units: the model's, else the results', else the particle stage's UNIT_SYSTEM (ADR 0134 D5).

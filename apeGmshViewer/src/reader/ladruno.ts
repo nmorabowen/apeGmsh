@@ -427,6 +427,7 @@ export class LadrunoFile {
     for (const s of this.particles?.stages ?? []) {
       if (s.torn !== null) warnings.push(`${s.group}/RESULTS/ON_PARTICLES: ${s.nOutputs} output${s.nOutputs === 1 ? "" : "s"} read; ${s.torn}`);
       for (const x of s.refusedFields) warnings.push(`${s.group}/RESULTS/ON_PARTICLES/${x.field}: refused and not read: ${x.reason}`);
+      for (const x of s.refusedSeries) warnings.push(`${s.group}/RESULTS/ON_DOMAIN/${x.series}: refused and not read: ${x.reason}`);
     }
     const provenance = this.readProvenance(info);
     const { lineage, reason } = lineageOf(provenance);

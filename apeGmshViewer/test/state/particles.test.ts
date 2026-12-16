@@ -57,6 +57,8 @@ const stage = (over: Partial<ParticleStageInfo> = {}): ParticleStageInfo => ({
   ],
   refusedFields: [],
   torn: null,
+  series: [],
+  refusedSeries: [],
   ...over,
 });
 
@@ -207,6 +209,7 @@ function rig(delayMs: (output: number) => number = () => 0): { store: Store; eff
     },
     readParticlePick: async (req: Parameters<NonNullable<Bridge["readParticlePick"]>>[0]) => host.readParticlePick(req),
     readParticleHistory: async (req: Parameters<NonNullable<Bridge["readParticleHistory"]>>[0]) => host.readParticleHistory(req),
+    readParticleSeries: async (req: Parameters<NonNullable<Bridge["readParticleSeries"]>>[0]) => host.readParticleSeries(req),
     particleSet: () => readParticleSet(H5, h5wasm.ready, SET),
   } as unknown as Bridge;
   const effects = new Effects(store, new BlobStore(), bridge);
@@ -582,4 +585,67 @@ test("the layer marks the picked particles it draws, over the cloud, and draws b
   layer.show({ ...base, rgb: null, picked: [] }, look);
   assert.equal(layer.pickedDrawn, null);
   layer.dispose();
+});
+
+// ADR 0134 Amendment 6: the global series (RESULTS/ON_DOMAIN, 232a §2.5a) in the same history chart.
+function withSeries(name: string): string {
+  const path = join(tmp, name);
+  copyFileSync(ALL, path);
+  const w = new h5wasm.File(path, "a");
+  try {
+    const time = (w.get("MODEL_STAGE[1]/RESULTS/ON_PARTICLES/TIME") as h5wasm.Dataset).value as Float64Array;
+    const dom = (w.get("MODEL_STAGE[1]/RESULTS") as h5wasm.Group).create_group("ON_DOMAIN");
+    const put = (series: string, comps: string, dimension: string | null, data: number[], shape: number[]) => {
+      const g = dom.create_group(series);
+      g.create_attribute("DISPLAY_NAME", `${series} shown`);
+      g.create_attribute("COMPONENTS", comps);
+      if (dimension !== null) g.create_attribute("DIMENSION", dimension);
+      g.create_attribute("TYPE", new Int32Array([0]), [1]);
+      g.create_attribute("PARTITION_REDUCTION", "NONE");
+      g.create_dataset({ name: "DATA", data: new Float64Array(data), shape });
+      g.create_dataset({ name: "STEP", data: Int32Array.from({ length: time.length }, (_, k) => k), shape: [time.length] });
+      g.create_dataset({ name: "TIME", data: Float64Array.from(time), shape: [time.length] });
+    };
+    put("contactWork", "W,WCum", "F*L", [0, 0, 2, 2, 3, 5], [3, 1, 2]);
+    put("contactCounts", "nPair", null, [1, 4, 9], [3, 1, 1]);
+    put("broken", "a", null, [1, 2, 3], [3, 1]);
+  } finally {
+    w.close();
+  }
+  return path;
+}
+
+test("on a file with global series: the history menu offers them, a choice plots one without a pick, and a field choice goes back to the picks", async () => {
+  const { store, effects, host } = rig();
+  try {
+    effects.openSet({ model: null, geometry: null, results: withSeries("series.ladruno"), particles: null });
+    let s = await settled(store, frameReady, "the first frame");
+    const st = s.particles!.stages[0]!;
+    assert.deepEqual(st.series.map((f) => [f.name, f.components, f.dimension]), [["contactCounts", ["nPair"], ""], ["contactWork", ["W", "WCum"], "F*L"]]);
+    assert.deepEqual(st.refusedSeries.map((r) => r.series), ["broken"]);
+    assert.ok(noticesOf(s).some((n) => /Global series broken of .* not offered: .*expected \(T, 1, 1\)/.test(n)), JSON.stringify(noticesOf(s)));
+    let card = particleCardOf(s)!;
+    assert.equal(card.historyShown, true, "a series is offered with no pick");
+    assert.ok(card.histories.some((h) => h.value === "series:contactWork/1" && /global · contactWork shown · WCum \[kN\*m\]/.test(h.label)), JSON.stringify(card.histories));
+    assert.throws(() => store.dispatch({ type: "setParticleSeries", series: { name: "contactWork", component: 2 } }), /not a global series component/);
+    store.dispatch({ type: "setParticleSeries", series: { name: "contactWork", component: 1 } });
+    s = await settled(store, (x) => x.particles?.seriesData?.status === "ready", "the series read");
+    card = particleCardOf(s)!;
+    assert.deepEqual(card.curves.map((c) => [c.xs, c.ys, c.mark]), [[st.time, [0, 2, 5], 2]]);
+    assert.equal(card.history, "series:contactWork/1");
+    assert.match(card.yName, /^contactWork shown · WCum \[kN\*m\]$/);
+    store.dispatch({ type: "setParticleHistoryRelative", on: true });
+    assert.deepEqual(particleCardOf(store.get())!.curves[0]!.ys, [0, 2, 5]);
+    store.dispatch({ type: "setParticleSeries", series: { name: "contactCounts", component: 0 } });
+    s = await settled(store, (x) => x.particles?.seriesData?.name === "contactCounts" && x.particles.seriesData.status === "ready", "the second series");
+    assert.deepEqual(particleCardOf(s)!.curves[0]!.ys, [0, 3, 8], "relative: the change from the first row");
+    assert.equal(particleCardOf(s)!.yName, "Δ contactCounts shown · nPair", "dimensionless: no unit");
+    store.dispatch({ type: "setParticleHistory", history: { field: "POSITION", component: 1 } });
+    s = store.get();
+    assert.equal(s.particles!.series, null, "a field choice plots the picks again");
+    assert.equal(particleCardOf(s)!.curves.length, 0);
+  } finally {
+    effects.dispose();
+    host.close();
+  }
 });

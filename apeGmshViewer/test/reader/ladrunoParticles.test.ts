@@ -1376,3 +1376,42 @@ test("findRow: the guess when it holds, else a binary search; -1 when the id is 
   assert.equal(findRow(at, 2, 5, 2, 2), -1, "rows outside [a, b) are not this output's");
   assert.equal(findRow(at, 3, 3, 3, 8), -1, "an empty output");
 });
+
+// ADR 0134 Amendment 6: the global series of 232a §2.5a, RESULTS/ON_DOMAIN/<name> (minor 5).
+function putSeries(dom: h5wasm.Group, name: string, comps: string, data: Float64Array, rows: number, dimension: string | null, opts: { shape?: number[] } = {}): void {
+  const g = dom.create_group(name);
+  g.create_attribute("DISPLAY_NAME", `${name} display`);
+  g.create_attribute("COMPONENTS", comps);
+  if (dimension !== null) g.create_attribute("DIMENSION", dimension);
+  g.create_attribute("TYPE", new Int32Array([0]), [1]);
+  g.create_attribute("DATA_TYPE", new Int32Array([0]), [1]);
+  g.create_attribute("PARTITION_REDUCTION", "NONE");
+  g.create_dataset({ name: "ID", data: new Int32Array([0]), shape: [1, 1] });
+  g.create_dataset({ name: "DATA", data, shape: opts.shape ?? [rows, 1, comps.split(",").length] });
+  g.create_dataset({ name: "STEP", data: Int32Array.from({ length: rows }, (_, k) => 10 * k), shape: [rows] });
+  g.create_dataset({ name: "TIME", data: Float64Array.from({ length: rows }, (_, k) => 0.5 * k), shape: [rows] });
+}
+
+test("ON_DOMAIN series: listed with their components and dimension (absent ≡ dimensionless), read whole; a broken one is refused alone", () => {
+  const path = editedCopyOf(ALL, "domain_series.ladruno", (w) => {
+    const res = w.get("MODEL_STAGE[1]/RESULTS") as h5wasm.Group;
+    const dom = res.create_group("ON_DOMAIN");
+    putSeries(dom, "kineticEnergy", "KE", new Float64Array([3, 2, 1]), 3, "F*L");
+    putSeries(dom, "contactCounts", "nRows,nPair", new Float64Array([1, 4, 2, 5, 3, 6]), 3, null);
+    putSeries(dom, "flat", "a,b", new Float64Array([1, 2, 3, 4, 5, 6]), 3, null, { shape: [3, 2] });
+  });
+  withFile(path, (_f, p) => {
+    const s = p.stages[0]!;
+    assert.deepEqual(s.series.map((x) => [x.name, x.components, x.dimension, x.rows]), [["contactCounts", ["nRows", "nPair"], "", 3], ["kineticEnergy", ["KE"], "F*L", 3]]);
+    assert.deepEqual(s.refusedSeries.map((x) => x.series), ["flat"]);
+    assert.match(s.refusedSeries[0]!.reason, /expected \(T, 1, 2\)/);
+    const r = p.readSeries(s.stageId, "contactCounts");
+    assert.equal(r.nComp, 2);
+    assert.deepEqual(Array.from(r.values), [1, 4, 2, 5, 3, 6]);
+    assert.deepEqual(Array.from(r.time), [0, 0.5, 1]);
+    assert.deepEqual(Array.from(r.steps), [0, 10, 20]);
+    assert.throws(() => p.readSeries(s.stageId, "flat"), /series flat is refused/);
+    assert.throws(() => p.readSeries(s.stageId, "momentum"), /records no global series "momentum"/);
+  });
+  withFile(ALL, (_f, p) => assert.deepEqual(p.stages[0]!.series, [], "a minor-2 file has no series"));
+});

@@ -46,6 +46,8 @@ export const SPOTLIGHT_EVENT_LEDGER: { readonly [K in EventType]: EventLedgerEnt
   setParticleHistoryRelative: { kind: "gesture", reason: "the Particles card's 'change from first output' switch" },
   particlePick: { kind: "system", reason: "dispatched by effects with the picked particles read at the output shown" },
   particleHistory: { kind: "system", reason: "dispatched by effects with the picked particles' history read" },
+  setParticleSeries: { kind: "gesture", reason: "the Particles card's history menu, a global series (Amendment 6)" },
+  particleSeries: { kind: "system", reason: "dispatched by effects with the global series read" },
   // ADR 0142 D5 (Slice 3): the AEM blocks/interfaces layer.
   aemOpened: { kind: "system", reason: "dispatched by effects when Contract 2 AEM stages start reading" },
   aemLoaded: { kind: "system", reason: "dispatched by effects with the AEM stage index as read" },

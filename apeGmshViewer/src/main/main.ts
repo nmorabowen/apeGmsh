@@ -620,6 +620,12 @@ handle(ipcMain, "particles:history")((_e, r) => {
   if (!f.ok) return { ok: false, seq: r.seq, error: f.error };
   return resultsHost.readParticleHistory({ path: f.path, stage: r.stage, ids: r.ids, field: r.field, seq: r.seq });
 });
+// Amendment 6: one global series of a stage (RESULTS/ON_DOMAIN, 232a §2.5a), read whole: one row per output.
+handle(ipcMain, "particles:series")((_e, r) => {
+  const f = setFile("particles:series", "results", r.path);
+  if (!f.ok) return { ok: false, seq: r.seq, error: f.error };
+  return resultsHost.readParticleSeries({ path: f.path, stage: r.stage, name: r.name, seq: r.seq });
+});
 // ADR 0142 D5: Contract 2 AEM stages in the open `.ladruno`, checked through `setFile`.
 handle(ipcMain, "aem:index")((_e, path) => {
   const f = setFile("aem:index", "results", path);

@@ -371,6 +371,18 @@ export type ParticleHistoryAnswer =
   | { ok: true; seq: number; stage: string; field: string; ids: number[]; nComp: number; values: Float64Array[] }
   | { ok: false; seq: number; error: string; changed?: true };
 
+/** Amendment 6: one global series of a stage (`RESULTS/ON_DOMAIN/<name>`, 232a §2.5a). */
+export interface ParticleSeriesRequest {
+  path: string;
+  stage: string;
+  name: string;
+  seq: number;
+}
+export type ParticleSeriesAnswer =
+  /** `values` is (rows * nComp) row-major, against `time` (rows,) */
+  | { ok: true; seq: number; stage: string; name: string; nComp: number; time: Float64Array; values: Float64Array }
+  | { ok: false; seq: number; error: string; changed?: true };
+
 /** The seeded set (`<stem>.particles.h5`, Contract 1) as one stage of one output, with every per-particle array to colour by. */
 export type ParticleSetAnswer =
   | { ok: true; path: string; stage: ParticleStageInfo; ids: Float64Array; positions: Float64Array; values: Record<string, Float64Array> }
@@ -392,6 +404,8 @@ export function particleStageInfo(s: ParticleStage): ParticleStageInfo {
     fields: s.fields.map((f) => ({ name: f.name, displayName: f.displayName, components: [...f.components], dimension: f.dimension })),
     refusedFields: s.refusedFields.map((r) => ({ ...r })),
     torn: s.torn,
+    series: s.series.map((f) => ({ name: f.name, displayName: f.displayName, components: [...f.components], dimension: f.dimension })),
+    refusedSeries: s.refusedSeries.map((r) => ({ ...r })),
   };
 }
 
@@ -512,6 +526,8 @@ export async function readParticleSet(h5: ResultsH5, ready: Promise<unknown>, pa
       fields: fields.info,
       refusedFields: [],
       torn: null,
+      series: [],
+      refusedSeries: [],
     };
     return { ok: true, path, stage, ids: set.ids, positions: set.positions, values: fields.values };
   } catch (err) {
@@ -1151,6 +1167,19 @@ export class ResultsHost {
       this.armIdle();
       const h = particlesOf(rf, req.path).readHistory(req.stage, req.ids, req.field);
       return { ok: true, seq: req.seq, stage: req.stage, field: req.field, ids: [...req.ids], nComp: h.nComp, values: h.values };
+    } catch (err) {
+      return { ok: false, seq: req.seq, error: message(err) };
+    }
+  }
+
+  /** Amendment 6: global series `req.name` of a stage (`readSeries`: one row per output, read whole). */
+  readParticleSeries(req: ParticleSeriesRequest): ParticleSeriesAnswer {
+    try {
+      const rf = this.handle(req.path);
+      if (!rf) return { ok: false, seq: req.seq, changed: true, error: `${req.path} changed on disk since it was indexed; it is read again before a series is shown` };
+      this.armIdle();
+      const r = particlesOf(rf, req.path).readSeries(req.stage, req.name);
+      return { ok: true, seq: req.seq, stage: req.stage, name: req.name, nComp: r.nComp, time: r.time, values: r.values };
     } catch (err) {
       return { ok: false, seq: req.seq, error: message(err) };
     }

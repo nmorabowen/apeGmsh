@@ -2,7 +2,7 @@
 // Not re-exported by src/state/types.ts, which exports only the whole union.
 
 import type { ResultStepStatus, ResultsInfo } from "../results.ts";
-import type { ParticleFrameInfo, ParticleHistoryData, ParticlePickInfo, ParticlesState, ParticleStageInfo } from "../state.ts";
+import type { ParticleFrameInfo, ParticleHistoryData, ParticlePickInfo, ParticleSeriesData, ParticlesState, ParticleStageInfo } from "../state.ts";
 
 export type ResultsEvent =
   | { type: "setResultStep"; step: number }
@@ -38,4 +38,7 @@ export type ResultsEvent =
   /** the effects read (or are reading, or could not read) the picked particles at the output shown */
   | { type: "particlePick"; pick: ParticlePickInfo }
   /** the effects read (or are reading, or could not read) the history the state names */
-  | { type: "particleHistory"; history: ParticleHistoryData };
+  | { type: "particleHistory"; history: ParticleHistoryData }
+  // Amendment 6: the chart plots a global series (RESULTS/ON_DOMAIN) instead of the picks' history; null goes back to the picks.
+  | { type: "setParticleSeries"; series: { name: string; component: number } | null }
+  | { type: "particleSeries"; series: ParticleSeriesData };

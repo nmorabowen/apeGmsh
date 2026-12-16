@@ -26,6 +26,8 @@ import type {
   ParticlePickAnswer,
   ParticleHistoryRequest,
   ParticleHistoryAnswer,
+  ParticleSeriesRequest,
+  ParticleSeriesAnswer,
   ParticleSetAnswer,
   ResultsOpenAnswer,
   ScanAnswer,
@@ -161,6 +163,7 @@ export interface ResultsCalls {
   readParticleOutput: { args: [req: ParticleOutputRequest]; answer: ParticleOutputAnswer };
   readParticlePick: { args: [req: ParticlePickRequest]; answer: ParticlePickAnswer };
   readParticleHistory: { args: [req: ParticleHistoryRequest]; answer: ParticleHistoryAnswer };
+  readParticleSeries: { args: [req: ParticleSeriesRequest]; answer: ParticleSeriesAnswer };
   aemIndex: { args: [path: string]; answer: AemIndexAnswer };
   readAemModel: { args: [req: AemModelRequest]; answer: AemModelAnswer };
   readAemOutput: { args: [req: AemOutputRequest]; answer: AemOutputAnswer };

@@ -43,6 +43,10 @@ The full ADR is [../0134-mpm-particles.md](../0134-mpm-particles.md); this page 
      the first output (displacement).
    - Global series (fork WP-309) agreed at `RESULTS/ON_DOMAIN/<series>`, minor 5; plotting them
      is the next slice.
+6. **(2026-12-16, Proposed)** The global series (`RESULTS/ON_DOMAIN/<series>`, fork 232a §2.5a,
+   minor 5) in the same history chart: listed with the stage, read whole through
+   `particles:series`, offered after the particle fields, plotted with no pick. A broken series is
+   refused alone (`C2-DOMAIN`); absent `DIMENSION` is dimensionless. Capture `--series=NAME/c`.
 
 ## Where it lives
 

@@ -63,6 +63,7 @@ type DetectedDoors =
   | "readParticleOutput"
   | "readParticlePick"
   | "readParticleHistory"
+  | "readParticleSeries"
   | "particleSet"
   | "particleHarness"
   | "particleHarnessStill"

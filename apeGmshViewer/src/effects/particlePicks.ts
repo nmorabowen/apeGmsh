@@ -54,6 +54,8 @@ export class ParticlePickFeed {
   private pickKey: string | null = null;
   private historyKey: string | null = null;
   private historySeq = 0;
+  private seriesKey: string | null = null;
+  private seriesSeq = 0;
 
   private readonly store: Store;
   private readonly bridge: Bridge;
@@ -73,6 +75,16 @@ export class ParticlePickFeed {
   sync(s: State): void {
     const p = s.particles;
     const st = p?.status === "ready" ? p.stages[p.stage] : undefined;
+    // Amendment 6: the global series the chart plots, read whole when the stage or series changes (no pick needed).
+    if (!p || !st || p.series === null || p.source !== "results") this.seriesKey = null;
+    else {
+      const key = JSON.stringify([p.path, this.ctx().gen, st.id, p.series.name]);
+      if (key !== this.seriesKey) {
+        this.seriesKey = key;
+        const req = { stage: p.stage, name: p.series.name };
+        queueMicrotask(() => void this.fetchSeries(key, p.path, st, req));
+      }
+    }
     if (!p || !st || p.picked.length === 0) {
       this.pickKey = null;
       this.historyKey = null;
@@ -153,6 +165,23 @@ export class ParticlePickFeed {
       report("ready", null, res.nComp, res.values.map((v) => Array.from(v)));
     } catch (err) {
       if (key === this.historyKey) report("failed", err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private async fetchSeries(key: string, path: string, st: ParticleStageInfo, req: { stage: number; name: string }): Promise<void> {
+    if (key !== this.seriesKey) return;
+    const report = (status: "loading" | "ready" | "failed", error: string | null, nComp = 0, time: number[] = [], values: number[] = []) =>
+      this.store.dispatch({ type: "particleSeries", series: { ...req, status, error, nComp, time, values } });
+    report("loading", null);
+    try {
+      if (typeof this.bridge.readParticleSeries !== "function") throw new Error("this build's bridge has no series reader (main's particles:series)");
+      const seq = ++this.seriesSeq;
+      const res = await this.bridge.readParticleSeries({ path, stage: st.id, name: req.name, seq });
+      if (key !== this.seriesKey) return;
+      if (!res.ok) return report("failed", res.error);
+      report("ready", null, res.nComp, Array.from(res.time), Array.from(res.values));
+    } catch (err) {
+      if (key === this.seriesKey) report("failed", err instanceof Error ? err.message : String(err));
     }
   }
 }
