@@ -88,6 +88,25 @@ test("crowded bubbles thin out, keeping the first, the last, the hovered and the
   for (const n of ["G0", "G39", "G7", "G13"]) assert.ok(kept.includes(n), `${n} keeps its bubble`);
 });
 
+test("F4: a thinned family's kept bubbles never overlap: a k-th bubble within one diameter of the last (or the hovered, the selected) is dropped", () => {
+  for (const [n, step] of [[15, 1], [15, 1.3], [40, 0.5], [12, 0.3]] as const) {
+    const grids = Array.from({ length: n }, (_, i) => ({ name: `G${i}`, family: "F", p0: [i * step, 0] as [number, number], p1: [i * step, 10] as [number, number] }));
+    const fam = buildingState({ status: "ready", version: "1", registration: { up: "+z", tol: 1e-3, levels: [], grids } }) as Ready;
+    for (const [hov, sel] of [[null, null], [`G${n - 3}`, null], [null, "G4"]] as const) {
+      const kept = diagramLayout(fam, null, hov, sel).lines.filter((l) => l.bubble);
+      assert.ok(kept.length < n, `${n} x ${step}: thinned`);
+      for (const want of ["G0", `G${n - 1}`, hov, sel]) if (want) assert.ok(kept.some((l) => l.name === want), `${want} keeps its bubble`);
+      // The first, the last, the hovered and the selected may touch each other; no other kept bubble touches anything.
+      const must = new Set(["G0", `G${n - 1}`, hov, sel]);
+      for (const a of kept) for (const b of kept) {
+        if (a === b || (must.has(a.name) && must.has(b.name))) continue;
+        const d = Math.hypot(a.bubble![0] - b.bubble![0], a.bubble![1] - b.bubble![1]);
+        assert.ok(d >= 2 * 7 - 1e-9, `${n} x ${step} (${hov}, ${sel}): ${a.name} and ${b.name} are ${d.toFixed(1)} px apart`);
+      }
+    }
+  }
+});
+
 test("the lists: a parallel family's offsets from its first line, a skew family's angle, the selection, the filter and the folds", () => {
   const g = familyGroups(B, view({ grid: "2", depth: 1 }), "");
   assert.deepEqual(g.map((f) => [f.name, f.count, f.angle]), [["Letters", 2, null], ["Numbers", 2, null], ["Skew", 1, "∠ 30°"]]);

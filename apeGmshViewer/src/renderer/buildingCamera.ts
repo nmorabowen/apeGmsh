@@ -35,20 +35,46 @@ interface BuildingShot {
   projection: ProjectionMode | null;
 }
 
-/** The free canvas the frame fits (CSS px, the rail's kept width already taken off) and the vertical field. */
+/**
+ * The camera's frame (CSS px, the rail's kept width already taken off: its
+ * centre is the view's centre) and the vertical field; `free`, when given, is
+ * the canvas the chrome leaves (gizmo.ts `freeRectOf`, canvas px), where an
+ * orthographic shot is fitted and centred (S3 review F2).
+ */
 export interface ShotFrame {
   fovDeg: number;
   width: number;
   height: number;
+  free?: { left: number; top: number; right: number; bottom: number };
 }
 
 const v3 = (a: THREE.Vector3): Vec3 => [a.x, a.y, a.z];
 
-/** The orthographic distance that fits a `w` × `h` (world) rectangle, centred, in the free canvas with the margin. */
+/** The free rectangle, or the whole frame without one. */
+const freeOf = (frame: ShotFrame) => frame.free ?? { left: 0, top: 0, right: frame.width, bottom: frame.height };
+
+/**
+ * The orthographic distance that fits a `w` × `h` (world) rectangle in the free canvas with the margin:
+ * world per px = margin · max(w / free width, h / free height), and halfH is that times half the canvas height.
+ * Without a free rectangle this is halfH = max(h / 2, w / 2 / aspect) · margin.
+ */
 export function orthoFitDistance(w: number, h: number, frame: ShotFrame): number {
-  const aspect = Math.max(1, frame.width) / Math.max(1, frame.height);
-  const halfH = Math.max(h / 2, w / 2 / aspect) * FRAME_MARGIN;
+  const f = freeOf(frame);
+  const perPx = FRAME_MARGIN * Math.max(w / Math.max(1, f.right - f.left), h / Math.max(1, f.bottom - f.top));
+  const halfH = (perPx * Math.max(1, frame.height)) / 2;
   return Math.max(halfH, 1e-9) / Math.tan(THREE.MathUtils.degToRad(frame.fovDeg / 2));
+}
+
+/** An orthographic shot of a `w` × `h` rectangle centred at `centre`, looking along `look` with `up`, fitted and centred in the free canvas. */
+function orthoShot(centre: THREE.Vector3, look: THREE.Vector3, up: THREE.Vector3, w: number, h: number, frame: ShotFrame): BuildingShot {
+  const dist = orthoFitDistance(w, h, frame);
+  const f = freeOf(frame);
+  const perPx = (2 * dist * Math.tan(THREE.MathUtils.degToRad(frame.fovDeg / 2))) / Math.max(1, frame.height);
+  // The view's centre is the frame's; the model's centre goes to the free rectangle's (screen y runs down).
+  const dx = (f.left + f.right) / 2 - frame.width / 2, dy = (f.top + f.bottom) / 2 - frame.height / 2;
+  const right = look.clone().cross(up).normalize(), upv = right.clone().cross(look).normalize();
+  const target = centre.clone().addScaledVector(right, -dx * perPx).addScaledVector(upv, dy * perPx);
+  return { pose: { eye: v3(target.clone().addScaledVector(look, -dist)), target: v3(target), up: v3(up) }, projection: "orthographic" };
 }
 
 /** The plan direction of grid line `name` (unit, p0 → p1), its unit normal n = up × d, and p0. */
@@ -84,9 +110,8 @@ export function buildingShot(view: BuildingView, b: Ready, box: Box, frame: Shot
   if (view.plan !== null) {
     const level = b.registration.levels.find((l) => l.name === view.plan);
     if (!level) throw new Error(`building camera: no level ${JSON.stringify(view.plan)}`);
-    const target = new THREE.Vector3((box.lo[0] + box.hi[0]) / 2, (box.lo[1] + box.hi[1]) / 2, level.elevation + view.offset);
-    const dist = orthoFitDistance(box.hi[0] - box.lo[0], box.hi[1] - box.lo[1], frame);
-    return { pose: { eye: v3(target.clone().addScaledVector(z, dist)), target: v3(target), up: [0, 1, 0] }, projection: "orthographic" };
+    const centre = new THREE.Vector3((box.lo[0] + box.hi[0]) / 2, (box.lo[1] + box.hi[1]) / 2, level.elevation + view.offset);
+    return orthoShot(centre, z.clone().negate(), new THREE.Vector3(0, 1, 0), box.hi[0] - box.lo[0], box.hi[1] - box.lo[1], frame);
   }
   const [z0, z1] = zRange(b, view, box);
   if (view.grid !== null) {
@@ -95,11 +120,10 @@ export function buildingShot(view: BuildingView, b: Ready, box: Box, frame: Shot
     const along = corners(box).map((c) => c.dot(d));
     const a0 = Math.min(...along), a1 = Math.max(...along);
     const o = n.dot(p0) + view.offset;
-    const target = new THREE.Vector3().addScaledVector(n, o).addScaledVector(d, (a0 + a1) / 2).addScaledVector(z, (z0 + z1) / 2);
-    const dist = orthoFitDistance(a1 - a0, z1 - z0, frame);
+    const centre = new THREE.Vector3().addScaledVector(n, o).addScaledVector(d, (a0 + a1) / 2).addScaledVector(z, (z0 + z1) / 2);
     // The camera on the −n side looks along +n, so right = n × up = d (p0 on the left); Other side mirrors it.
     const look = n.clone().multiplyScalar(view.otherSide ? -1 : 1);
-    return { pose: { eye: v3(target.clone().addScaledVector(look, -dist)), target: v3(target), up: [0, 0, 1] }, projection: "orthographic" };
+    return orthoShot(centre, look, z, a1 - a0, z1 - z0, frame);
   }
   // A story: the band's box, fitted about its centre at the heading shown.
   const lo = new THREE.Vector3(box.lo[0], box.lo[1], z0), hi = new THREE.Vector3(box.hi[0], box.hi[1], z1);
@@ -167,6 +191,7 @@ const reducedMotion = (): boolean => typeof matchMedia === "function" && matchMe
 export class CameraTween {
   private readonly host: TweenHost;
   private run = 0;
+  private moving = false;
   constructor(host: TweenHost) {
     this.host = host;
   }
@@ -175,28 +200,37 @@ export class CameraTween {
   to(to: CameraPose): void {
     const run = ++this.run;
     const h = this.host;
+    this.moving = false;
     if (h.instant() || reducedMotion()) return h.place(to);
     const now = h.now ?? (() => performance.now());
     const frame = h.frame ?? ((fn: () => void) => void requestAnimationFrame(fn));
     const from = h.pose();
     const t0 = now();
     let last: CameraPose = from;
+    this.moving = true;
     const step = () => {
       if (run !== this.run) return;
       // Someone else moved the camera since the last step (a drag, a wheel, a setCamera): theirs wins.
-      if (!samePose(h.pose(), last, 1e-6 * Math.max(h.radius(), 1e-9))) return;
+      if (!samePose(h.pose(), last, 1e-6 * Math.max(h.radius(), 1e-9))) return void (this.moving = false);
       const t = Math.min((now() - t0) / TWEEN_MS, 1);
       last = t >= 1 ? to : posesBetween(from, to, easeOut(t));
       h.place(last);
       last = h.pose();
       if (t < 1) frame(step);
+      else this.moving = false;
     };
     step();
+  }
+
+  /** A tween is in flight: the pose shown is not where the camera is going. */
+  get running(): boolean {
+    return this.moving;
   }
 
   /** Stop a tween in flight. */
   stop(): void {
     this.run++;
+    this.moving = false;
   }
 }
 
@@ -213,6 +247,8 @@ export class BuildingCamera {
   private readonly host: BuildingCameraHost;
   private readonly tween: CameraTween;
   private returnTo: { pose: CameraPose; projection: ProjectionMode } | null = null;
+  /** where a ✕'s return tween is going, while it runs: a view chosen before it lands returns there, not to a pose in flight */
+  private returning: { pose: CameraPose; projection: ProjectionMode } | null = null;
   private radius = 1;
 
   constructor(host: BuildingCameraHost) {
@@ -238,7 +274,13 @@ export class BuildingCamera {
     if (!prev || v === pv) return;
     this.radius = s.mesh?.radius ?? 1;
     if (s.mesh !== prev.mesh || s.building !== prev.building) {
-      if (v === null) this.returnTo = null;
+      // Another model (or a re-read that lost the view's part) opens framed: the pose is the load's,
+      // but the projection is the one the view was entered from (S3 review F5).
+      if (v === null) {
+        const back = this.returnTo ?? (this.tween.running ? this.returning : null);
+        this.returnTo = this.returning = null;
+        if (back && back.projection !== this.host.projection()) this.host.setProjection(back.projection);
+      }
       return;
     }
     if (v && pv && v.story === pv.story && v.plan === pv.plan && v.grid === pv.grid && v.otherSide === pv.otherSide) return;
@@ -248,12 +290,17 @@ export class BuildingCamera {
       this.returnTo = null;
       if (!back) return;
       if (back.projection !== h.projection()) h.setProjection(back.projection);
+      this.returning = back;
       this.tween.to(back.pose);
       return;
     }
     const box = h.box();
     if (s.building.status !== "ready" || !box) return;
-    if (pv === null) this.returnTo = { pose: h.pose(), projection: h.projection() };
+    // Entering from the full model saves the pose to return to: the pose shown, or, when a ✕'s return is
+    // still in flight (a quick re-choice; Back, which clears then chooses in one tick), where it was going
+    // (S3 review F1).
+    if (pv === null) this.returnTo = (this.tween.running ? this.returning : null) ?? { pose: h.pose(), projection: h.projection() };
+    this.returning = null;
     const shot = buildingShot(v, s.building, box, h.frame(), h.pose());
     if (shot.projection && shot.projection !== h.projection()) h.setProjection(shot.projection);
     this.tween.to(shot.pose);

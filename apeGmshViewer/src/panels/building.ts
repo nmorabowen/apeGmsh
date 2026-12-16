@@ -172,7 +172,8 @@ interface DiagramLayout {
  * up, as the plan camera shows them. Each family's bubbles sit at the one end
  * whose outward direction points most left or up; a family whose lines are
  * under THIN_BELOW px apart keeps the first, the last, every k-th, the
- * hovered and the selected line's.
+ * hovered and the selected line's, and drops a k-th bubble that falls within
+ * one diameter of a bubble it must keep (S3 review F4: O over M, 15 over 13).
  */
 export function diagramLayout(b: Ready, box: Box | null, hovered: string | null, selected: string | null): DiagramLayout {
   const xs: number[] = [], ys: number[] = [];
@@ -205,9 +206,12 @@ export function diagramLayout(b: Ready, box: Box | null, hovered: string | null,
     let gap = Infinity;
     for (let i = 1; i < ends.length; i++) gap = Math.min(gap, Math.hypot(ends[i]!.bubble[0] - ends[i - 1]!.bubble[0], ends[i]!.bubble[1] - ends[i - 1]!.bubble[1]));
     const k = gap < THIN_BELOW ? Math.ceil(THIN_BELOW / Math.max(gap, 1e-9)) : 1;
+    const must = (li: number) => li === 0 || li === f.grids.length - 1 || f.grids[li]!.name === hovered || f.grids[li]!.name === selected;
+    const kept = ends.filter((_, li) => must(li)).map((e) => e.bubble);
+    const clear = (p: Px) => kept.every((q) => q === p || Math.hypot(q[0] - p[0], q[1] - p[1]) >= 2 * BUBBLE_R);
     f.grids.forEach((g, li) => {
       const e = ends[li]!;
-      const keep = k === 1 || li === 0 || li === f.grids.length - 1 || li % k === 0 || g.name === hovered || g.name === selected;
+      const keep = k === 1 || must(li) || (li % k === 0 && clear(e.bubble));
       const d = directionOf(g.p0, g.p1);
       const deg = angleOf(d[0], d[1]);
       lines.push({ name: g.name, family: f.name, fi, li, a: e.a, b: e.b, bubble: keep ? e.bubble : null, caption: `Grid ${g.name}${offAxes(deg) ? ` · ${deg}°` : ""}` });

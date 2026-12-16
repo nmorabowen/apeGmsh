@@ -183,6 +183,114 @@ test("criterion 8: a view entered from the full model, then ✕, puts back the p
   assert.equal(cam.saved, null);
 });
 
+test("F2: a plan and an elevation fit and centre in the canvas the chrome leaves (freeRectOf), not under the cards", () => {
+  const free = { left: 330, top: 110, right: 900, bottom: 760 };
+  const framed: ShotFrame = { ...FRAME, free };
+  for (const v of [view({ plan: "L1", depth: 0.75 }), view({ grid: "A", depth: 1 }), view({ grid: "S2", depth: 1, otherSide: true })]) {
+    const shot = buildingShot(v, B, BOX, framed, POSE);
+    const { px } = screenOf(shot.pose);
+    const pts = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => px([i & 1 ? BOX.hi[0] : BOX.lo[0], i & 2 ? BOX.hi[1] : BOX.lo[1], i & 4 ? BOX.hi[2] : BOX.lo[2]]));
+    // A plan sees the box's x-y rectangle; an elevation the extent along its line by the full height.
+    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    const tag = JSON.stringify(v);
+    assert.ok(x0 >= free.left - 1e-6 && x1 <= free.right + 1e-6 && y0 >= free.top - 1e-6 && y1 <= free.bottom + 1e-6, `${tag}: inside the free canvas: ${[x0, x1, y0, y1].map((n) => n.toFixed(1))}`);
+    assert.ok(Math.abs((x0 + x1) / 2 - (free.left + free.right) / 2) < 1e-6 && Math.abs((y0 + y1) / 2 - (free.top + free.bottom) / 2) < 1e-6, `${tag}: centred in it`);
+    const fill = Math.max((x1 - x0) / (free.right - free.left), (y1 - y0) / (free.bottom - free.top));
+    assert.ok(Math.abs(fill - 1 / FRAME_MARGIN) < 1e-6, `${tag}: the binding side fills the free canvas less the 8 % margin (${fill})`);
+  }
+});
+
+/** A BuildingCamera that tweens (instant off) on a hand-driven clock, and the store events it follows. */
+function tweenRig() {
+  let pose = POSE, projection: ProjectionMode = "perspective", now = 0;
+  const frames: (() => void)[] = [];
+  const cam = new BuildingCamera({
+    pose: () => pose,
+    place: (p) => (pose = p),
+    projection: () => projection,
+    setProjection: (m) => (projection = m),
+    box: () => BOX,
+    frame: () => FRAME,
+    now: () => now,
+    requestFrame: (f) => void frames.push(f),
+  });
+  let s: State = { ...initialState, mesh: { radius: 6 } as unknown as MeshInfo, building: B, clip: clipForBuilding(initialClip, B, false) };
+  const step = (e: Parameters<typeof reduceBuildingView>[1]) => {
+    const prev = s;
+    s = { ...s, clip: reduceBuildingView(s.clip, e, B, 20) };
+    cam.sync(s, prev);
+  };
+  return {
+    cam,
+    choose: (p: BuildingPart) => step({ type: "chooseBuildingView", part: p }),
+    clear: () => step({ type: "clearBuildingView" }),
+    /** run the clock `ms` on, playing the frames asked for */
+    run(ms: number) {
+      now += ms;
+      while (frames.length) frames.shift()!();
+    },
+    pose: () => pose,
+    setPose: (p: CameraPose) => (pose = p),
+    projection: () => projection,
+    /** another model opens: a new mesh, and its clip with no view */
+    load() {
+      const prev = s;
+      s = { ...s, mesh: { radius: 7 } as unknown as MeshInfo, clip: clipForBuilding(s.clip, B, false) };
+      cam.sync(s, prev);
+    },
+  };
+}
+
+const gap = (a: CameraPose, b: CameraPose) => Math.max(vec(a.eye).distanceTo(vec(b.eye)), vec(a.target).distanceTo(vec(b.target)));
+
+test("F1: a view chosen while ✕'s return tween is in flight still returns to the pose the first view was entered from", () => {
+  const r = tweenRig();
+  r.choose({ kind: "plan", level: "L1" });
+  r.run(300);
+  assert.equal(r.projection(), "orthographic");
+  r.clear();
+  r.choose({ kind: "story", index: 1 }); // at 0 ms of the return: the pose shown is the plan's
+  r.run(300);
+  r.clear();
+  r.run(300);
+  assert.ok(gap(r.pose(), POSE) < 1e-9, `✕ lands on the pre-view pose (off by ${gap(r.pose(), POSE)})`);
+  assert.equal(r.projection(), "perspective");
+});
+
+test("F1: Back (clear, then choose, in one tick) keeps the pre-view pose to return to, not the old view's camera", () => {
+  const r = tweenRig();
+  r.choose({ kind: "plan", level: "L1" });
+  r.run(300);
+  r.choose({ kind: "story", index: 2 });
+  r.run(300);
+  // Back to the plan: restoreView dispatches clearBuildingView then the view's choose events, then the memo's camera.
+  r.clear();
+  r.choose({ kind: "plan", level: "L1" });
+  r.cam.stop();
+  r.setPose({ eye: [5, 3, 30], target: [5, 3, 2], up: [0, 1, 0] });
+  r.run(300);
+  r.clear();
+  r.run(300);
+  assert.ok(gap(r.pose(), POSE) < 1e-9, `✕ after Back lands on the pre-view pose (off by ${gap(r.pose(), POSE)})`);
+  assert.equal(r.projection(), "perspective");
+});
+
+test("F5: another model opened from a plan or an elevation puts back the projection, and leaves the pose to the load", () => {
+  for (const part of [{ kind: "plan", level: "L1" }, { kind: "grid", name: "S2" }] as BuildingPart[]) {
+    const r = tweenRig();
+    r.choose(part);
+    r.run(300);
+    assert.equal(r.projection(), "orthographic");
+    const shown = r.pose();
+    r.load();
+    r.run(300);
+    assert.equal(r.projection(), "perspective", `${part.kind}: the projection the view was entered from`);
+    assert.equal(r.pose(), shown, "the camera is the load's to frame");
+    assert.equal(r.cam.saved, null);
+  }
+});
+
 test("marks: the story band's two level traces; a plan's and an elevation's axis and the 2° rule", () => {
   const traces = storyTraces(view({ story: 2 }), B, BOX);
   assert.equal(traces.length, 2);
