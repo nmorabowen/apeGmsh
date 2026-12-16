@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as THREE from "three";
-import { BuildingCamera, buildingShot, CameraTween, easeOut, FRAME_MARGIN, lineFrame, orthoFitDistance, PLAN_LABEL_ROOM, posesBetween, TWEEN_MS, type ShotFrame } from "../../src/renderer/buildingCamera.ts";
+import { BuildingCamera, buildingShot, CameraTween, easeOut, FRAME_MARGIN, lineFrame, orthoFitDistance, PLAN_GRID_REACH, PLAN_LABEL_ROOM, posesBetween, TWEEN_MS, type ShotFrame } from "../../src/renderer/buildingCamera.ts";
 import { chromeRects, freeRectOf } from "../../src/renderer/gizmo.ts";
 import { angleDeg, BuildingMarks, markGeometry, markShapes, MARK, OFF_AXIS_DEG, storyTraces, viewAxis } from "../../src/renderer/buildingMarks.ts";
 import { placePose, type ProjectionMode } from "../../src/renderer/navigation.ts";
@@ -73,21 +73,48 @@ test("plan: orthographic, looking down with e1 right and e2 up, the slab's box f
   assert.ok(b0[1] < a0[1], "B (y = 6) is above A on screen: e2 up");
 });
 
+/** A registration with one level L1 at 4 m and these grid lines. */
+const withGrids = (grids: { name: string; family: string; p0: [number, number]; p1: [number, number] }[]) =>
+  buildingState({ status: "ready", version: "1", registration: { up: "+z", tol: 1e-3, levels: [{ name: "L1", elevation: 4 }], grids } }) as Extract<BuildingState, { status: "ready" }>;
+/** The box's plan diagonal times PLAN_GRID_REACH: how far past the box the plan follows a line. */
+const REACH = PLAN_GRID_REACH * Math.hypot(10, 6);
+
 test("plan (S4, review of #3396): grid lines that run past the model are fitted too, with 40 px of room past their ends for the bubbles", () => {
-  // Lines 2 m past the box on every side: the plan fits x -2 … 12, y -2 … 8, centred there, with the room and the margin.
-  const wide = buildingState({
-    status: "ready",
-    version: "1",
-    registration: { up: "+z", tol: 1e-3, levels: [{ name: "L1", elevation: 4 }], grids: [{ name: "A", family: "X", p0: [-2, 0], p1: [12, 0] }, { name: "1", family: "Y", p0: [2, -2], p1: [2, 8] }] },
-  }) as Extract<BuildingState, { status: "ready" }>;
+  // Lines 1.5 m past the box on every side (inside the reach, 0.15 · 11.66 = 1.75 m): the plan fits x -1.5 … 11.5,
+  // y -1.5 … 7.5, centred there, with the room and the margin.
+  assert.ok(1.5 < REACH);
+  const wide = withGrids([{ name: "A", family: "X", p0: [-1.5, 0], p1: [11.5, 0] }, { name: "1", family: "Y", p0: [2, -1.5], p1: [2, 7.5] }]);
   const shot = buildingShot(view({ plan: "L1", depth: 0.5 }), wide, BOX, FRAME, POSE);
   assert.deepEqual(shot.pose.target, [5, 3, 4]);
-  assert.ok(Math.abs(vec(shot.pose.eye).distanceTo(vec(shot.pose.target)) - orthoFitDistance(14, 10, FRAME, PLAN_LABEL_ROOM)) < 1e-9);
+  assert.ok(Math.abs(vec(shot.pose.eye).distanceTo(vec(shot.pose.target)) - orthoFitDistance(13, 9, FRAME, PLAN_LABEL_ROOM)) < 1e-9);
   const { px } = screenOf(shot.pose);
-  for (const p of [[-2, 0, 4], [12, 0, 4], [2, -2, 4], [2, 8, 4]]) {
+  for (const p of [[-1.5, 0, 4], [11.5, 0, 4], [2, -1.5, 4], [2, 7.5, 4]]) {
     const [x, y] = px(p);
     assert.ok(x >= 40 - 1e-6 && x <= FRAME.width - 40 + 1e-6 && y >= 40 - 1e-6 && y <= FRAME.height - 40 + 1e-6, `line end ${p} at ${x.toFixed(1)}, ${y.toFixed(1)}: 40 px of room`);
   }
+});
+
+test("plan (S4, ruling on #3396): a line's run is followed only as far as the box grown by 15 % of its plan diagonal; a far line leaves the model big and centred", () => {
+  const S3 = orthoFitDistance(10, 6, FRAME, 0); // S3's plan: the slab's box alone, no room.
+  const scale = (shot: ReturnType<typeof buildingShot>) => S3 / vec(shot.pose.eye).distanceTo(vec(shot.pose.target));
+  assert.equal(PLAN_GRID_REACH, 0.15);
+  // A 510 m line through the model: clipped to x -1.75 … 11.75, so the fit is 13.5 x 6, centred on the box.
+  // Unbounded, it fitted 510 m and the model drew at 0.018 of S3's scale.
+  const long = buildingShot(view({ plan: "L1", depth: 0.5 }), withGrids([{ name: "A", family: "X", p0: [-250, 3], p1: [260, 3] }]), BOX, FRAME, POSE);
+  assert.ok(Math.abs(long.pose.target[0] - 5) < 1e-9 && Math.abs(long.pose.target[1] - 3) < 1e-9, `centred: ${long.pose.target}`);
+  assert.ok(Math.abs(vec(long.pose.eye).distanceTo(vec(long.pose.target)) - orthoFitDistance(10 + 2 * REACH, 6, FRAME, PLAN_LABEL_ROOM)) < 1e-9);
+  // 0.92 (the 40 px of room, 920 / 1000) x 10 / 13.5 = 0.68 of S3; 0.74 of the box with the room alone.
+  assert.ok(scale(long) > 0.68 && scale(long) < 0.69, `510 m line: ${scale(long)} of S3's scale`);
+  // A line 200 m away: no part of its run is within reach, so the plan is the box's own, centred, at 0.92 of S3.
+  const far = buildingShot(view({ plan: "L1", depth: 0.5 }), withGrids([{ name: "1", family: "Y", p0: [210, 0], p1: [210, 6] }]), BOX, FRAME, POSE);
+  assert.deepEqual(far.pose.target, [5, 3, 4]);
+  assert.ok(Math.abs(vec(far.pose.eye).distanceTo(vec(far.pose.target)) - orthoFitDistance(10, 6, FRAME, PLAN_LABEL_ROOM)) < 1e-9);
+  assert.ok(Math.abs(scale(far) - 0.92) < 1e-9, `200 m away: ${scale(far)} of S3's scale`);
+  // A skew line, y = x - 9 from (0, -9) to (20, 11), is clipped where it crosses the grown box, (9 - r, -r) to
+  // (10 + r, 1 + r): the fit is x 0 … 10 + r, y -r … 6. Clamping its ends' coordinates instead would reach y = 6 + r.
+  const skew = buildingShot(view({ plan: "L1", depth: 0.5 }), withGrids([{ name: "S", family: "S", p0: [0, -9], p1: [20, 11] }]), BOX, FRAME, POSE);
+  assert.ok(Math.abs(skew.pose.target[0] - (10 + REACH) / 2) < 1e-9 && Math.abs(skew.pose.target[1] - (6 - REACH) / 2) < 1e-9, `skew: ${skew.pose.target}`);
+  assert.ok(Math.abs(vec(skew.pose.eye).distanceTo(vec(skew.pose.target)) - orthoFitDistance(10 + REACH, 6 + REACH, FRAME, PLAN_LABEL_ROOM)) < 1e-9);
 });
 
 test("elevation: the camera on the line's -n side looks along n (p0 left); Other side mirrors it; a skew member keeps its true length (criterion 5)", () => {

@@ -353,3 +353,47 @@ test("ruling on #3396 (layout): a level whose tag point is cut away, and a cross
   assert.ok(L.bubbles.some((b) => b.key === "b:1:1") && L.bubbles.some((b) => b.key === "b:S2:1"), "line 1 (x = 2) and S2 (x ≈ 3.6 on the near face) keep theirs");
   assert.equal(L.level.length, 4, "the level lines are drawn; the planes cut them");
 });
+
+test("§3.4.4 (pinned, review of #3396): bubbles 23 px apart collide (Ø 22 + the 2 px gap), 24 px apart do not", () => {
+  const pair = (dx: number) =>
+    buildingState({
+      status: "ready",
+      version: "1",
+      registration: { up: "+z", tol: 1e-3, levels: [{ name: "Base", elevation: 0 }], grids: [0, dx / K].map((x, i) => ({ name: `G${i}`, family: "X", p0: [x, 0] as [number, number], p1: [x, 10] as [number, number] })) },
+    }) as Extract<BuildingState, { status: "ready" }>;
+  assert.equal(OVERLAY.labelGap, 2);
+  const stepped = (dx: number) => overlayLayout(overlayGeometry(null, true, pair(dx), BOX)!, frame(plan), null, null).bubbles.find((b) => b.key === "b:G1:0")!;
+  assert.deepEqual(stepped(23).c, [123, 521 + 26], "1 px short of the gap: G1 steps out");
+  assert.deepEqual([stepped(24).c, stepped(24).leader], [[124, 521], null], "the gap kept: G1 stands where it is");
+});
+
+test("§3.4.4 rule 1 (pinned, review of #3396): a tag slides at most 120 px to fit; one that needs 121 is not drawn", () => {
+  const g = overlayGeometry(view({ grid: "B", depth: 0.5 }), false, B, BOX)!;
+  const right = overlayLayout(g, frame(elev), null, null).tags.find((t) => t.name === "Roof")!.pill.right;
+  const at = (r: number) => overlayLayout(g, frame(elev, { left: 0, top: 0, right: r, bottom: 2000 }), null, null);
+  const why = (r: number) => at(r).missing.find((m) => m.key === "t:Roof")?.why ?? null;
+  assert.equal(OVERLAY.slideMax, 120);
+  assert.notEqual(why(right - 120), "slide", "120 px: slides in");
+  assert.equal(why(right - 121), "slide", "121 px: not drawn");
+});
+
+test("the dash (pinned, review of #3396): 12 px on, 4 px off, in world units of the frame's px", () => {
+  const ov = new BuildingOverlay();
+  const clip = new SectionClip();
+  const cam = new THREE.OrthographicCamera(-8, 8, 6, -6, 0.1, 100);
+  cam.position.set(5, 3, 50);
+  cam.lookAt(5, 3, 0);
+  cam.updateMatrixWorld();
+  ov.sync(null, true, B, BOX);
+  ov.frame(cam, 800, 600, { left: 0, top: 0, right: 800, bottom: 600 }, new THREE.Vector3(5, 3, 0), false, clip);
+  const perPx = 12 / 600;
+  const dashed: { dashSize: number; gapSize: number }[] = [];
+  ov.root.traverse((o) => {
+    const m = (o as THREE.Mesh).material as unknown as { dashed?: boolean; dashSize: number; gapSize: number } | undefined;
+    if (m?.dashed) dashed.push(m);
+  });
+  assert.equal(dashed.length, 4, "the grid and hot lines of both sets");
+  assert.deepEqual([OVERLAY.dash, OVERLAY.gap], [12, 4]);
+  for (const m of dashed) assert.ok(Math.abs(m.dashSize - 12 * perPx) < 1e-12 && Math.abs(m.gapSize - 4 * perPx) < 1e-12, `${m.dashSize} / ${m.gapSize}`);
+  ov.dispose();
+});

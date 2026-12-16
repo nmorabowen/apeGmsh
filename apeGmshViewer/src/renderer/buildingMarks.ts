@@ -3,9 +3,10 @@
 // A building view draws no plane. A story band shows as its two level
 // traces, 1 px `levelLine`, on the reference box grown 1 % (`tracePolygon`,
 // as a user plane's trace): lines in the model's scene, depth-tested like
-// the traces of the section planes, and exempt from the clip (the lower
-// level's trace lies below the band's lower plane). A box view shows its
-// band's two traces as well.
+// the traces of the section planes, and never cut by the band itself (the
+// lower level's trace lies below the band's lower plane); the section planes
+// cut them like the overlay's datums (renderer/clip.ts `userPlanes`, ruling
+// on #3396). A box view shows its band's two traces as well.
 //
 // A plan or an elevation is looked at along its own planes, so on its own
 // camera it draws nothing more. Seen from more than 2° off its axis, it
@@ -181,7 +182,7 @@ const SVG = "http://www.w3.org/2000/svg";
 
 /** The marks of one viewport: a projection of the store's building view; it holds no view state. */
 export class BuildingMarks {
-  /** The story band's level traces, in the model's scene: clip-exempt (renderer/clip.ts skips it), unpickable. */
+  /** The story band's level traces, in the model's scene: cut by the section planes alone (renderer/clip.ts `userPlanes`), unpickable. The off-axis mark is SVG, outside the scene. */
   readonly root = new THREE.Group();
   /** The off-axis mark, in CSS px over the canvas; null outside a DOM (Node tests). */
   readonly layer: SVGSVGElement | null;
@@ -196,7 +197,7 @@ export class BuildingMarks {
 
   constructor() {
     this.root.name = "building-marks";
-    this.root.userData["clipExempt"] = true;
+    this.root.userData["clipUserPlanes"] = true;
     this.root.raycast = NO_RAYCAST;
     this.traces.raycast = NO_RAYCAST;
     this.traces.visible = false;

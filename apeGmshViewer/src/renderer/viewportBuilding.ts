@@ -35,7 +35,7 @@ export class BuildingLayers {
     this.ctx = ctx;
   }
 
-  /** Both layers' lines in the scene (the marks clip-exempt; the overlay a cut set and the view's datums, cut by the section planes alone), their SVG layers inside the canvas host. */
+  /** Both layers' lines in the scene (the marks' traces and the view's datums cut by the section planes alone; the overlay's Show grid set cut like the model), their SVG layers inside the canvas host. */
   mount(scene: THREE.Scene, host: HTMLElement): void {
     scene.add(this.marks.root, this.overlay.root);
     if (this.marks.layer) host.appendChild(this.marks.layer);

@@ -6,8 +6,9 @@
 // in orthographic, e1 right and e2 up; an elevation (and a box) looks along
 // the grid line's normal n = up × (p1 − p0) from its −n side, so p0 is on the
 // left (Other side: from +n, p1 on the left). Plan and elevation fit their
-// slab's box with an 8 % margin; a plan fits the grid lines' runs too and
-// keeps PLAN_LABEL_ROOM px past them for the bubbles (S4, review of #3396).
+// slab's box with an 8 % margin; a plan fits the grid lines' runs too, as far
+// as PLAN_GRID_REACH of the box's plan diagonal past it, and keeps
+// PLAN_LABEL_ROOM px past that for the bubbles (S4, review of #3396).
 //
 // `CameraTween` moves the camera there over 220 ms with a cubic ease-out:
 // the target and distance interpolate linearly, the orientation slerps. It is
@@ -34,6 +35,12 @@ export const FRAME_MARGIN = 1.08;
  * or the canvas's edge (§3.4.2): 10 + 22 + 8 = 40.
  */
 export const PLAN_LABEL_ROOM = OVERLAY.overshoot + 2 * OVERLAY.bubbleR + OVERLAY.inset;
+/**
+ * ADR 0143 S4 (ruling on #3396): how far past the slab's box a plan follows the grid lines, as a fraction of the
+ * box's plan diagonal on each side. A line's run is clipped to the box grown by this much, so a 510 m line or one
+ * 200 m away cannot shrink the model to a speck or push it into a corner; a line running past it slides its bubbles.
+ */
+export const PLAN_GRID_REACH = 0.15;
 /** The tween's length (Amendment 2). */
 export const TWEEN_MS = 220;
 
@@ -103,6 +110,26 @@ function zRange(b: Ready, view: BuildingView, box: Box): [number, number] {
   return [st.bottom.elevation, st.top.elevation];
 }
 
+/** The part of the run p0 → p1 inside the rectangle lo … hi (Liang–Barsky): its two ends, or none. */
+function clipRun(p0: readonly number[], p1: readonly number[], lo: readonly number[], hi: readonly number[]): [number, number][] {
+  let t0 = 0, t1 = 1;
+  for (let k = 0; k < 2; k++) {
+    const d = p1[k]! - p0[k]!;
+    for (const [q, s] of [[p0[k]! - lo[k]!, -d], [hi[k]! - p0[k]!, d]] as const) {
+      if (s === 0) {
+        if (q < 0) return [];
+      } else {
+        const t = q / s;
+        if (s < 0) t0 = Math.max(t0, t);
+        else t1 = Math.min(t1, t);
+      }
+    }
+  }
+  if (t0 > t1) return [];
+  const at = (t: number): [number, number] => [p0[0]! + t * (p1[0]! - p0[0]!), p0[1]! + t * (p1[1]! - p0[1]!)];
+  return [at(t0), at(t1)];
+}
+
 /** The box's eight corners. */
 const corners = (box: Box): THREE.Vector3[] => {
   const out: THREE.Vector3[] = [];
@@ -119,11 +146,17 @@ export function buildingShot(view: BuildingView, b: Ready, box: Box, frame: Shot
   if (view.plan !== null) {
     const level = b.registration.levels.find((l) => l.name === view.plan);
     if (!level) throw new Error(`building camera: no level ${JSON.stringify(view.plan)}`);
-    // The slab's box with every grid line's run (a line may run past the model, and its bubbles stand past its ends),
-    // and PLAN_LABEL_ROOM past that (S4, review of #3396).
-    const ends = b.registration.grids.flatMap((g) => [g.p0, g.p1]);
-    const x0 = Math.min(box.lo[0], ...ends.map((p) => p[0])), x1 = Math.max(box.hi[0], ...ends.map((p) => p[0]));
-    const y0 = Math.min(box.lo[1], ...ends.map((p) => p[1])), y1 = Math.max(box.hi[1], ...ends.map((p) => p[1]));
+    // The slab's box with every grid line's run clipped to the box grown by PLAN_GRID_REACH of its plan diagonal
+    // (a line may run past the model, and its bubbles stand past its ends), and PLAN_LABEL_ROOM past that
+    // (S4, ruling on #3396).
+    const g = PLAN_GRID_REACH * Math.hypot(box.hi[0] - box.lo[0], box.hi[1] - box.lo[1]);
+    const lo: [number, number] = [box.lo[0] - g, box.lo[1] - g], hi: [number, number] = [box.hi[0] + g, box.hi[1] + g];
+    let x0 = box.lo[0], x1 = box.hi[0], y0 = box.lo[1], y1 = box.hi[1];
+    for (const ln of b.registration.grids) {
+      for (const p of clipRun(ln.p0, ln.p1, lo, hi)) {
+        x0 = Math.min(x0, p[0]), x1 = Math.max(x1, p[0]), y0 = Math.min(y0, p[1]), y1 = Math.max(y1, p[1]);
+      }
+    }
     const centre = new THREE.Vector3((x0 + x1) / 2, (y0 + y1) / 2, level.elevation + view.offset);
     return orthoShot(centre, z.clone().negate(), new THREE.Vector3(0, 1, 0), x1 - x0, y1 - y0, frame, PLAN_LABEL_ROOM);
   }
