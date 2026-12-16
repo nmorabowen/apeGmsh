@@ -212,9 +212,33 @@ S1 and S2 are independent and can run in parallel.
 ## Open questions
 
 1. ~~Where the Python verb lives~~: decided 2026-12-16, `g.building` (D1).
-2. **Defaults in `building.py`**: should `StoryForces`, `StoryDrifts` and
-   `StoryDisplacements` default to the registered levels when given none?
+2. ~~Defaults in `building.py`~~: decided 2026-12-16, no implicit default; the
+   extractors accept `fem.building` explicitly (Amendment 1, S6).
 3. **Caps on building cuts**: off by default, or on for the planes that bound the view?
+
+## Amendment 1 (2026-12-16): the `/building` zone, ratified
+
+The maintainer ratified the reconciled zone proposal
+([`internal_docs/proposal_building_zone.md`](../../internal_docs/proposal_building_zone.md),
+drawn from two independent architect briefs kept beside it) on 2026-12-16. It
+changes D2 as follows; everything else in D1–D6 stands.
+
+- **D2's "h5-schema minor bump" is withdrawn.** `/building` is its own root zone with
+  its own key, `/meta/building_schema_version` `1.0.0` (floor `1.0.0`), present iff the
+  group is, as ADR 0112 D2 requires. The neutral and `/opensees` versions do not move.
+- **Layout (1.0):** columnar, vlen UTF-8, no integers. `@up` (`"+z"` only in 1.0),
+  `@tol` (resolved when the snapshot freezes and stored), `levels/{name, elevation}`,
+  `grids/{name, family, p0, p1}` with `p0`, `p1` as `(G,2)` plan points. `family` is
+  required.
+- **Refusal is whole-zone**, with one reason list spelled the same in Python and
+  TypeScript; the app still opens the model.
+- **Hashes:** `fem.building` rides beside `fem.provenance` and enters no hash;
+  `_artifact_policy.content_hash` writes the zone so P4 stays exact. Compose and
+  `Assembly` carry the host's registration only, warning for each instance's.
+- **Open question 2 is closed:** no implicit default in `StoryForces` / `StoryDrifts` /
+  `StoryDisplacements`; they accept `fem.building` explicitly (S6).
+- **S2 splits** into S2a (format and carriage), S2b (the `g.building` verb), S2c (the
+  app's reader, parallel with S2b) and S2d (Assembly carry, skill).
 
 ## Alternatives rejected
 

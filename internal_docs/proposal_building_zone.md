@@ -1,6 +1,6 @@
 # Proposal: the `/building` zone and `g.building` (ADR 0143 S2), reconciled
 
-Status: for the maintainer to ratify, 2026-12-16. Drawn from two independent
+Status: **ratified by the maintainer, 2026-12-16, all ten picks as written** (ADR 0143 Amendment 1). Drawn from two independent
 architect briefs on the same question, kept beside it as evidence:
 [`brief_building_zone_opus.md`](brief_building_zone_opus.md) (Opus, max) and
 [`brief_building_zone_fable.md`](brief_building_zone_fable.md) (Fable, xhigh).
