@@ -9,7 +9,7 @@ declaration the viewer and the story extractors read.
 
 Verbs
 -----
-* :meth:`levels` -- the level ladder, once per session.
+* :meth:`levels` -- the level ladder, once until :meth:`clear`.
 * :meth:`grid` -- one grid line through two plan points.
 * :meth:`grid_lines` -- a family of parallel lines at offsets along an
   axis, in a frame rotated about ``+z``; it stores plain rows.
@@ -21,14 +21,17 @@ registration rules of ``_kernel/building.py`` and refuses with a
 the one a stored zone would be refused with.  ``tol`` is the declared
 one, else resolved when the snapshot freezes
 (:func:`~apeGmsh._kernel.building.default_tol`), so the rules that read
-it run again then.
+it run again then: ``get_fem_data()`` raises ``BuildingError`` when a
+declaration fails the resolved ``tol`` (``levels([0, 1e-6, 10])`` passes
+the verb, then is refused when the snapshot freezes).
 
 A declaration made after ``get_fem_data()`` appears in the next
 snapshot (the :class:`_DeclarationsMixin` cache bump: a live session's
 cached snapshot is never added to, the next extraction stamps the
 declarations).  In a ``from_h5`` session the chain-phase router adds it
-to the registration the file carries.  No hash reads the registration: ``snapshot_id`` and
-``fem_hash`` do not move.
+to the registration the file carries.  The registration moves none of
+``snapshot_id``, ``fem_hash`` and the model hash; the artifact content
+hash does move with it, since the file's ``/building`` zone changes.
 """
 from __future__ import annotations
 
@@ -116,7 +119,8 @@ class BuildingComposite(_DeclarationsMixin):
         Raises
         ------
         BuildingError
-            ``levels-redeclared`` on a second call (``clear()`` first),
+            ``levels-redeclared`` on a second call (a live session may
+            ``clear()`` first; a ``from_h5`` session keeps its file's),
             ``levels-count``, ``levels-order``, ``names-count``,
             ``empty-name``, ``duplicate`` or ``bad-tol``.
         """
@@ -225,7 +229,12 @@ class BuildingComposite(_DeclarationsMixin):
                     None, [*self.level_defs, *self.grid_defs, *new],
                     tol=VERB_TOL if head is None else default_tol(head.nodes.coords))
         except BuildingError as exc:
-            raise BuildingError(exc.reason, f"g.building.{verb}: {exc}") from exc
+            remedy = ""
+            if (exc.reason == "levels-redeclared"
+                    and not is_kernelless_session(self._parent)):
+                remedy = "  Call g.building.clear() first to replace it."
+            raise BuildingError(
+                exc.reason, f"g.building.{verb}: {exc}{remedy}") from exc
         return new
 
     def __repr__(self) -> str:

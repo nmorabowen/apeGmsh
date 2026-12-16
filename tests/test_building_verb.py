@@ -391,6 +391,37 @@ def test_a_from_h5_session_without_a_registration_resolves_tol(tmp_path: Path) -
         tol=UNIT_BOX_TOL, levels=(0.0, 1.0), names=("Base", "Story1"))
 
 
+def test_levels_redeclared_names_clear_only_where_clear_works(tmp_path: Path) -> None:
+    """A live session is told to ``clear()`` first; a ``from_h5`` session,
+    where ``clear()`` raises ``ChainPhaseError``, is not."""
+    with _box("bv_redeclared_live", mesh=False) as g:
+        g.building.levels([0.0, 1.0])
+        with pytest.raises(BuildingError) as live:
+            g.building.levels([0.0, 2.0])
+    assert live.value.reason == "levels-redeclared"
+    assert "g.building.clear()" in str(live.value)
+    path, _ = _reference_file(tmp_path)
+    h = apegmsh_pkg.apeGmsh.from_h5(path)
+    with pytest.raises(BuildingError) as loaded:
+        h.building.levels([0.0, 1.0])
+    assert loaded.value.reason == "levels-redeclared"
+    assert "clear" not in str(loaded.value)
+
+
+def test_a_spacing_below_the_resolved_tol_is_refused_at_freeze() -> None:
+    """``levels([0, 1e-6, 10])`` passes the verb (no snapshot yet), and the
+    resolved ``tol`` (``1e-6 * |(10, 10, 10)|``) refuses it at freeze."""
+    with apeGmsh(model_name="bv_freeze_levels", verbose=False) as g:
+        g.model.geometry.add_box(0, 0, 0, 10, 10, 10)
+        g.mesh.sizing.set_global_size(5.0)
+        g.mesh.generation.generate(dim=3)
+        g.building.levels([0.0, 1e-6, 10.0])
+        with pytest.raises(BuildingError) as info:
+            g.mesh.queries.get_fem_data()
+        assert info.value.reason == "levels-order"
+        g.building.clear()
+
+
 def test_clear_in_a_from_h5_session_is_refused(tmp_path: Path) -> None:
     path, _ = _reference_file(tmp_path)
     g = apegmsh_pkg.apeGmsh.from_h5(path)

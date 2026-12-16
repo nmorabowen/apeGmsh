@@ -460,8 +460,7 @@ def registration_from(
                 raise BuildingError(
                     "levels-redeclared",
                     f"BuildingRegistration: the levels are already declared "
-                    f"({list(levels)}); a building has one ladder.  Call "
-                    f"g.building.clear() first to replace it.")
+                    f"({list(levels)}); a building has one ladder.")
             levels, names = defn.elevations, defn.names or ()
             if defn.tol is not None:
                 declared = defn.tol
