@@ -441,15 +441,20 @@ def provenance_scripts(table: "ProvenanceTable | None") -> frozenset[str]:
 # ---------------------------------------------------------------------------
 
 
-def _refuse(message: str, skips: tuple[Path, ...]) -> Literal["refuse"]:
-    """Warn once for a refused target and the files skipped with it."""
+def _refuse(
+    message: str, skips: tuple[Path, ...], *, stacklevel: int = _STACKLEVEL + 1,
+) -> Literal["refuse"]:
+    """Warn once for a refused target and the files skipped with it.
+
+    ``stacklevel`` counts from here; a helper that calls this adds its own
+    frame, so the warning still names the user's line."""
     if skips:
         names = ", ".join(str(p) for p in skips)
         message = (
             f"{message} {names} is not written either, so the pair stays "
             f"consistent."
         )
-    warnings.warn(message, stacklevel=_STACKLEVEL + 1)
+    warnings.warn(message, stacklevel=stacklevel)
     return "refuse"
 
 
@@ -460,9 +465,10 @@ def _refuse_malformed(
     cannot read (:func:`_member`): it is neither replaced nor kept as this
     run's output."""
     return _refuse(
-        f"{target} is an apeGmsh artifact that cannot be read ({exc}); not "
+        f"{target} cannot be read as an apeGmsh artifact ({exc}); not "
         f"overwritten. Repair or remove it, or pass save_to=.",
         skips,
+        stacklevel=_STACKLEVEL + 2,
     )
 
 
@@ -515,15 +521,27 @@ def artifact_verdict(
         return "write"
     if not overwrite:
         return _refuse(f"{target} exists and overwrite=False; not written.", skips)
-    if not is_apegmsh_artifact(target):
+    from .opensees.emitter.h5_reader import MalformedH5Error
+
+    try:
+        is_artifact = is_apegmsh_artifact(target)
+    except KeyError as exc:
+        # A /meta link that resolves to no object: h5py's ``in`` lists it,
+        # opening it raises.  (A named datatype at /meta opens and carries
+        # attributes; with no zone key it is a foreign file below, with one
+        # it is refused by artifact_identity.)
+        return _refuse_malformed(
+            target,
+            MalformedH5Error(f"{target}: /meta is a link that resolves to no "
+                             f"object ({exc})"),
+            skips)
+    if not is_artifact:
         return _refuse(
             f"{target} exists and is not an apeGmsh artifact (no /meta "
             f"schema key); not overwritten. Pass save_to= to write the "
             f"model elsewhere.",
             skips,
         )
-    from .opensees.emitter.h5_reader import MalformedH5Error
-
     held = artifact_zones(target)
     try:
         file_session, file_scripts = artifact_identity(target)
