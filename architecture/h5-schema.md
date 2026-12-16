@@ -2367,12 +2367,21 @@ equal-length column datasets.
   moves none of them. The artifact policy's P4 content hash does read it
   (`_artifact_policy.content_hash` writes the zone too), so a registration
   changed after the bridge's write is seen as a change.
+* **An automatic write never drops it.** `artifact_zones` counts
+  `/building` as the `building` zone, and the session's `end()` and the
+  bridge list it among the zones they write only when their snapshot holds
+  a registration; a target that holds the zone otherwise is refused with
+  one warning, never replaced.
 
 **Refusals** take the whole zone, never a row: dropping one level would
 renumber every story above it. One list of reasons, spelled the same in
 Python and the app (`_kernel/building.py::REASONS`,
 [`tests/fixtures/building_cases.json`](../tests/fixtures/building_cases.json),
-one case per reason):
+one case per reason). A zone with several faults names the first in this
+order: `version`, `columns`, `bad-up`, `bad-tol`, `empty`, the levels
+rules, the level names, then each grid line in row order (name, family,
+points, `duplicate`, `zero-length`); the reader and the writer check in
+the same order, and the `order-*` cases pin it:
 
 | Reason | Refused when |
 |---|---|

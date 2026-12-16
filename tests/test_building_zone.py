@@ -742,3 +742,32 @@ def test_artifact_zones_names_the_building_root(tmp_path: Path) -> None:
         f.create_group("nodes")
         f.create_group("building")
     assert artifact_zones(p) == {"neutral", "building"}
+
+
+def test_the_bridge_rewrites_its_own_building_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bridge over ``fem.with_building(reg)`` lists ``/building`` in the
+    zones its automatic write produces. Without it, its own earlier file
+    reads as dropping ``/building`` and is kept: a declaration made after
+    the first emit never reached ``model.h5``."""
+    from apeGmsh.opensees import apeSees
+
+    monkeypatch.setenv("APEGMSH_ARTIFACT_DIR", str(tmp_path))
+    target = tmp_path / "bridge_b.h5"
+    digests = []
+
+    def emit_twice(fem: FEMData) -> None:
+        ops = apeSees(fem.with_building(_reg()))
+        ops.model(ndm=3, ndf=3)
+        m = ops.nDMaterial.ElasticIsotropic(E=30e9, nu=0.2, rho=0.0)
+        ops.element.FourNodeTetrahedron(pg="B", material=m)
+        ops.tcl(str(tmp_path / "d1.tcl"))
+        digests.append(hashlib.sha256(target.read_bytes()).hexdigest())
+        ops.nDMaterial.ElasticIsotropic(E=20e9, nu=0.3, rho=0.0)
+        ops.tcl(str(tmp_path / "d2.tcl"))
+        digests.append(hashlib.sha256(target.read_bytes()).hexdigest())
+
+    _box_session_writes("bridge_b", emit_twice)
+    assert digests[0] != digests[1]
+    assert FEMData.from_h5(target).building == _reg()
