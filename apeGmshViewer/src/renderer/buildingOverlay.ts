@@ -56,6 +56,8 @@ export const OVERLAY = {
   overshoot: 10,
   /** a level line's overshoot (an elevation), the level rule's tick */
   levelOvershoot: 12,
+  /** an elevation's level line starts this far left of the screen-leftmost crossing grid line (maintainer ruling on #3396) */
+  levelPastGrid: 24,
   ruleTick: 8,
   /** the bubble: radius (Ø 22 outside its stroke), stroke, the hovered or selected stroke, a pill's text padding */
   bubbleR: 11,
@@ -469,7 +471,7 @@ export function overlayLayout(g: OverlayGeometry, f: OverlayFrame, hovered: stri
       cands.push({ key, cls: h.l.selected ? 0 : h.l.end ? 2 : 3, kind: 1, order: [h.l.elevation, h.i], tag: { t: tagAtSlide(h, s), placed: () => h.slid(s) } });
     });
   };
-  const levelLines: { a: Vec3; b: Vec3; e: Ends | null; right: 0 | 1; pull: number }[] = [];
+  const levelLines: { a: Vec3; b: Vec3; e: Ends | null; right: 0 | 1; pull: number; left: number }[] = [];
   if (levels.kind === "rule") {
     // The level rule: the reference box's vertical edge that projects furthest to screen-right, 8 px ticks to the right.
     const b = levels.box, ls = levels.levels;
@@ -507,15 +509,22 @@ export function overlayLayout(g: OverlayGeometry, f: OverlayFrame, hovered: stri
       tagCand(t.level, i, right.p);
     });
   } else if (levels.kind === "lines") {
-    // An elevation: each level a horizontal line across the drawing, 12 px past each end, its tag at the right end.
+    // An elevation: each level a horizontal line across the drawing, its tag 12 px past its right end. Its left end
+    // stops 24 px past the screen-leftmost crossing grid line, or with no crossing line, 12 px past its own end.
     levels.lines.forEach((ln, i) => {
       const e = endsOf(ln.a, ln.b, f.project);
-      const info = { a: ln.a, b: ln.b, e, right: 1 as 0 | 1, pull: 0 };
+      const info = { a: ln.a, b: ln.b, e, right: 1 as 0 | 1, pull: 0, left: o.levelOvershoot as number };
       levelLines.push(info);
       if (!e) return;
       const ea: Px = [e.A[0] + o.levelOvershoot * e.ua[0], e.A[1] + o.levelOvershoot * e.ua[1]];
       const eb: Px = [e.B[0] + o.levelOvershoot * e.ub[0], e.B[1] + o.levelOvershoot * e.ub[1]];
       info.right = eb[0] > ea[0] ? 1 : 0;
+      // The crossing lines' distances along the level line from a (world; the lines are vertical, the level horizontal).
+      const along = g.grids.map((h) => (h.a[0] - ln.a[0]) * e.dir[0] + (h.a[1] - ln.a[1]) * e.dir[1] + (h.a[2] - ln.a[2]) * e.dir[2]);
+      if (along.length) {
+        const len = Math.hypot(ln.b[0] - ln.a[0], ln.b[1] - ln.a[1], ln.b[2] - ln.a[2]);
+        info.left = info.right ? o.levelPastGrid - Math.min(...along) / e.ka : o.levelPastGrid - (len - Math.max(...along)) / e.kb;
+      }
       if (f.clipped(info.right ? ln.b : ln.a)) return void out.missing.push({ key: `t:${ln.level.name}`, why: "clipped" });
       // A tag that slid in pulls its line's right end back to it.
       tagCand(ln.level, i, info.right ? eb : ea, (s) => (info.pull = s));
@@ -562,10 +571,10 @@ export function overlayLayout(g: OverlayGeometry, f: OverlayFrame, hovered: stri
       out.tags.push(t);
     }
   }
-  for (const { a, b, e, right, pull } of levelLines) {
+  for (const { a, b, e, right, pull, left } of levelLines) {
     const half = e ? 0.45 * Math.hypot(e.B[0] - e.A[0], e.B[1] - e.A[1]) : 0;
-    const run = Math.max(o.levelOvershoot - pull, -half);
-    out.level.push(extended(a, b, e, right ? o.levelOvershoot : run, right ? run : o.levelOvershoot));
+    const run = Math.max(o.levelOvershoot - pull, -half), start = Math.max(left, -half);
+    out.level.push(extended(a, b, e, right ? start : run, right ? run : start));
   }
   // The lines, each end run its overshoot past the endpoint, or pulled back to the bubble that slid onto it.
   for (const { line, e, hot, pull } of lines) {

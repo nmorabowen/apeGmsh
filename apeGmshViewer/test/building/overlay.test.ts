@@ -397,3 +397,26 @@ test("the dash (pinned, review of #3396): 12 px on, 4 px off, in world units of 
   for (const m of dashed) assert.ok(Math.abs(m.dashSize - 12 * perPx) < 1e-12 && Math.abs(m.gapSize - 4 * perPx) < 1e-12, `${m.dashSize} / ${m.gapSize}`);
   ov.dispose();
 });
+
+test("maintainer ruling on #3396: an elevation's (and a box's) level lines start 24 px left of the screen-leftmost crossing grid line, not at the drawing's edge", () => {
+  // Elevation B: the levels run along the near face, x 0 … 10 (px 100 … 300); the crossing lines stand at x = 2 (1),
+  // ≈ 3.6 (S2) and 8 (2). The leftmost is 1, at px 140: every level line starts at px 116, and still ends 12 px past x = 10.
+  for (const v of [view({ grid: "B", depth: 0.5 }), view({ story: 1, grid: "B", depth: 0.5 })]) {
+    const L = overlayLayout(overlayGeometry(v, false, B, BOX)!, frame(elev), null, null);
+    assert.ok(L.level.length >= 2);
+    for (const [a, b] of L.level) {
+      assert.ok(Math.abs(elev(a)[0] - (140 - OVERLAY.levelPastGrid)) < 1e-9, `${v.story ? "box" : "elevation"}: a level starts at px ${elev(a)[0]}`);
+      assert.ok(Math.abs(elev(b)[0] - (300 + OVERLAY.levelOvershoot)) < 1e-9);
+    }
+  }
+  assert.equal(OVERLAY.levelPastGrid, 24);
+  // No line crosses: the level keeps its 12 px past its own left end (px 88).
+  const lone = buildingState({
+    status: "ready",
+    version: "1",
+    registration: { up: "+z", tol: 1e-3, levels: [{ name: "Base", elevation: 0 }, { name: "L1", elevation: 4 }], grids: [{ name: "A", family: "X", p0: [0, 0], p1: [10, 0] }, { name: "B", family: "X", p0: [0, 3], p1: [10, 3] }] },
+  }) as Extract<BuildingState, { status: "ready" }>;
+  const N = overlayLayout(overlayGeometry(view({ grid: "B", depth: 0.5 }), false, lone, BOX)!, frame(elev), null, null);
+  assert.equal(N.level.length, 2);
+  for (const [a] of N.level) assert.ok(Math.abs(elev(a)[0] - (100 - OVERLAY.levelOvershoot)) < 1e-9, `no crossing: starts at px ${elev(a)[0]}`);
+});

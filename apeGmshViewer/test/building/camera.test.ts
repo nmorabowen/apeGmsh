@@ -116,6 +116,11 @@ test("plan (S4, ruling on #3396): a line's run is followed only as far as the bo
   const skew = buildingShot(view({ plan: "L1", depth: 0.5 }), withGrids([{ name: "S", family: "S", p0: [0, -9], p1: [20, 11] }]), BOX, FRAME, POSE);
   assert.ok(Math.abs(skew.pose.target[0] - (10 + REACH) / 2) < 1e-9 && Math.abs(skew.pose.target[1] - (6 - REACH) / 2) < 1e-9, `skew: ${skew.pose.target}`);
   assert.ok(Math.abs(vec(skew.pose.eye).distanceTo(vec(skew.pose.target)) - orthoFitDistance(10 + REACH, 6 + REACH, FRAME, PLAN_LABEL_ROOM)) < 1e-9);
+  // A skew line that misses the grown box, (30, 0) to (60, 40): no part of its run is within reach, so the plan is
+  // the box's own, centred, at 0.92 of S3 (its parameters cross, t0 > t1: nothing is clipped in).
+  const miss = buildingShot(view({ plan: "L1", depth: 0.5 }), withGrids([{ name: "M", family: "S", p0: [30, 0], p1: [60, 40] }]), BOX, FRAME, POSE);
+  assert.deepEqual(miss.pose.target, [5, 3, 4]);
+  assert.ok(Math.abs(scale(miss) - 0.92) < 1e-9, `a skew line missing the reach: ${scale(miss)} of S3's scale`);
 });
 
 test("plan (S4, ruling on #3396): building_grid's lines, 4 m past its 60 x 40 slab (a 72.1 m diagonal), are inside the reach and fitted whole", () => {

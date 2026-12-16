@@ -186,20 +186,21 @@ test("O-TRACE: a story's level traces are cut by the section planes alone, like 
   marks.dispose();
 });
 
-test("O-LABEL (pinned, review of #3396): a label's point counts as cut away 1e-3 of the box's diagonal past a plane; on the plane it stands", () => {
+test("O-LABEL (pinned, review of #3396): a label's point counts as cut away 1e-3 of the box's diagonal past a plane; within the 1e-6 band it stands", () => {
   const clip = new SectionClip();
   clip.sync(sectionAtX5(true)); // keeps x <= 5
   const past = 1e-3 * Math.hypot(10, 6, 10); // 0.0154 m, far outside the 1e-6 band
+  const within = 0.5e-6 * Math.hypot(10, 6, 10); // half the band: a tolerance of 0 would cut it
   const reg = buildingState({
     status: "ready",
     version: "1",
-    registration: { up: "+z", tol: 1e-3, levels: [{ name: "Base", elevation: 0 }], grids: [{ name: "P", family: "X", p0: [0, 1], p1: [5 + past, 1] }, { name: "Q", family: "X", p0: [0, 4], p1: [5, 4] }] },
+    registration: { up: "+z", tol: 1e-3, levels: [{ name: "Base", elevation: 0 }], grids: [{ name: "P", family: "X", p0: [0, 1], p1: [5 + past, 1] }, { name: "Q", family: "X", p0: [0, 4], p1: [5 + within, 4] }] },
   }) as Extract<BuildingState, { status: "ready" }>;
   const ov = new BuildingOverlay();
   ov.sync(null, true, reg, BOX);
   ov.frame(topCamera(), 800, 600, FULL, new THREE.Vector3(5, 3, 0), false, clip);
   const L = ov.last!;
   assert.ok(L.missing.some((m) => m.key === "b:P:1" && m.why === "clipped"), "P's end, 1e-3 of the diagonal past the plane");
-  assert.ok(L.bubbles.some((b) => b.key === "b:Q:1"), "Q's end, on the plane");
+  assert.ok(L.bubbles.some((b) => b.key === "b:Q:1"), "Q's end, 0.5e-6 of the diagonal past the plane");
   ov.dispose();
 });

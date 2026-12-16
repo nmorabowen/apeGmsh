@@ -143,6 +143,18 @@ export async function captureOverlay(ctx: HarnessContext, settle: (ms?: number) 
     console.info(`S4-TANGENT ${name} ${tangent} ${slid}`);
     return { tangent, slid };
   };
+  /** The maintainer's ruling on #3396: every level line of an elevation starts 24 px left of the leftmost crossing grid line. */
+  const levelStart = (name: string, L: OverlayLayout) => {
+    const v = new THREE.Vector3();
+    const { width } = viewport.gizmoView();
+    const x = (p: readonly number[]) => (v.set(p[0]!, p[1]!, p[2]!).project(viewport.camera), ((v.x + 1) / 2) * width);
+    const grids = [...L.grid, ...L.hot];
+    if (!grids.length || !L.level.length) fail(`${name}: ${grids.length} crossing lines and ${L.level.length} level lines`);
+    const gx = Math.min(...grids.flatMap(([a, b]) => [x(a), x(b)]));
+    const past = L.level.map(([a, b]) => gx - Math.min(x(a), x(b)));
+    console.info(`S4-LEVEL-LEFT ${name} ${Math.min(...past).toFixed(3)} ${Math.max(...past).toFixed(3)} ${past.length}`);
+    for (const d of past) if (Math.abs(d - OVERLAY.levelPastGrid) > 0.5) fail(`${name}: a level line starts ${d} px left of the leftmost crossing grid line, not ${OVERLAY.levelPastGrid}`);
+  };
   const choose = (part: { kind: "story"; index: number } | { kind: "plan"; level: string } | { kind: "grid"; name: string }) => store.dispatch({ type: "chooseBuildingView", part });
   const reset = () => {
     store.dispatch({ type: "clearBuildingView" });
@@ -157,6 +169,7 @@ export async function captureOverlay(ctx: HarnessContext, settle: (ms?: number) 
     choose({ kind: "grid", name: "C" });
     const e = await still("overlay-4-stress-elev", "dark");
     noOverlap("overlay-4", e);
+    levelStart("overlay-4", e);
     const tags = e.tags.map((t) => t.name);
     if (!tags.includes(reg.levels[0]!.name) || !tags.includes(reg.levels.at(-1)!.name)) fail(`overlay-4: base or roof tag missing (${tags.join(", ")})`);
     const ys = e.tags.map((t) => t.at[1]).sort((a, b) => a - b);
@@ -251,6 +264,7 @@ export async function captureOverlay(ctx: HarnessContext, settle: (ms?: number) 
     choose({ kind: "grid", name: "C" });
     const elev = await still("overlay-3-elevation", theme);
     noOverlap("overlay-3", elev);
+    levelStart(`overlay-3${theme === "light" ? ".light" : ""}`, elev);
     if (elev.bubbles.some((b) => b.key.endsWith(":0"))) fail("overlay-3: a crossing line has a bottom bubble");
     if (!elev.tags.length) fail("overlay-3: no level tag");
     for (const t of elev.tags) if (!/^(\+|-)\d+\.\d\d$|^±0\.00$/.test(t.elevation)) fail(`overlay-3: tag ${t.name} reads ${t.elevation}`);
