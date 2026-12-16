@@ -294,13 +294,24 @@ def content_hash(fem: "FEMData") -> str:
     the file (P4): the zone is written to an in-memory HDF5 file by the
     one neutral writer and hashed with :func:`neutral_content_hash`, so
     it equals :func:`artifact_content_hash` of the file that write
-    leaves, whoever wrote it (the session or the bridge).
+    leaves, whoever wrote it (the session or the bridge).  Both writers
+    also write the snapshot's ``/building`` zone (ADR 0143 Amendment 1),
+    which :func:`neutral_content_hash` reads, so it is written here too:
+    without it a session holding a registration would read its own
+    bridge-written file as stale.
     """
-    from .mesh._femdata_h5_io import write_neutral_zone
+    from .mesh._femdata_h5_io import (
+        building_of,
+        write_building_tables,
+        write_neutral_zone,
+    )
 
+    building = building_of(fem)
     name = f"apegmsh-content-{uuid.uuid4().hex}.h5"
     with h5py.File(name, "w", driver="core", backing_store=False) as f:
         write_neutral_zone(fem, f)
+        if building is not None:
+            write_building_tables(f, building)
         return neutral_content_hash(f)
 
 

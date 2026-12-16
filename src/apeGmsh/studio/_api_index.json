@@ -552,6 +552,12 @@
       "skill": "references/fem-broker.md",
       "symbol": "FEMData.viewer"
     },
+    "FEMData.with_building": {
+      "doc": "Return a shallow copy carrying ``registration`` as its building",
+      "signature": "with_building(registration: \"'BuildingRegistration | None'\") -> \"'FEMData'\"",
+      "skill": "references/fem-broker.md",
+      "symbol": "FEMData.with_building"
+    },
     "FEMData.with_constraint": {
       "doc": "Return a new :class:`FEMData` with ``record`` appended.",
       "signature": "with_constraint(record) -> \"'FEMData'\"",
