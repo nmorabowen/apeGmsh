@@ -24,6 +24,10 @@ import type {
   ParticleIndexAnswer,
   ParticleOutputAnswer,
   ParticleOutputRequest,
+  ParticlePickRequest,
+  ParticlePickAnswer,
+  ParticleHistoryRequest,
+  ParticleHistoryAnswer,
   ResultsOpenAnswer,
   ScanAnswer,
   ScanProgress,
@@ -68,6 +72,8 @@ export interface RemoteResults {
   cancelScan(scanId: number): void;
   particleIndex(path: string): Promise<ParticleIndexAnswer>;
   readParticleOutput(req: ParticleOutputRequest): Promise<ParticleOutputAnswer>;
+  readParticlePick(req: ParticlePickRequest): Promise<ParticlePickAnswer>;
+  readParticleHistory(req: ParticleHistoryRequest): Promise<ParticleHistoryAnswer>;
   aemIndex(path: string): Promise<AemIndexAnswer>;
   readAemModel(req: AemModelRequest): Promise<AemModelAnswer>;
   readAemOutput(req: AemOutputRequest): Promise<AemOutputAnswer>;
@@ -214,6 +220,8 @@ export class Loader {
       cancelScan: (scanId) => void r({ call: "cancelScan", args: [scanId] }).catch(() => undefined),
       particleIndex: (path) => r({ call: "particleIndex", args: [path] }).catch((err) => ({ ok: false as const, error: why(err) })),
       readParticleOutput: (req) => r({ call: "readParticleOutput", args: [req] }).catch((err) => ({ ok: false as const, seq: req.seq, error: why(err) })),
+      readParticlePick: (req) => r({ call: "readParticlePick", args: [req] }).catch((err) => ({ ok: false as const, error: why(err) })),
+      readParticleHistory: (req) => r({ call: "readParticleHistory", args: [req] }).catch((err) => ({ ok: false as const, seq: req.seq, error: why(err) })),
       aemIndex: (path) => r({ call: "aemIndex", args: [path] }).catch((err) => ({ ok: false as const, error: why(err) })),
       readAemModel: (req) => r({ call: "readAemModel", args: [req] }).catch((err) => ({ ok: false as const, error: why(err) })),
       readAemOutput: (req) => r({ call: "readAemOutput", args: [req] }).catch((err) => ({ ok: false as const, seq: req.seq, error: why(err) })),

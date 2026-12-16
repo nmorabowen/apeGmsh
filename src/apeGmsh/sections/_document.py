@@ -924,10 +924,8 @@ class SectionDocument:
         """Wrap a :class:`FEMData` that :meth:`build_fem` produced for
         *this* document into its analyzer.
 
-        Split out so the meshing can happen somewhere else — the ADR
-        0080 B6 properties worker meshes in a subprocess and calls this
-        with the ``FEMData`` that came back (see
-        :mod:`apeGmsh.sections._mesh_proc`).
+        Split out so the meshing can happen somewhere else (another
+        process, a cached ``FEMData``) and only the analysis here.
         """
         from ._analysis import SectionProperties
 

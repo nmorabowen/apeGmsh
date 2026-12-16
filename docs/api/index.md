@@ -18,7 +18,7 @@ session object's layout:
 | [OpenSees](opensees.md)        | `apeSees(fem)` | OpenSees bridge — post-session explicit-constructor (`nDMaterial`, `element`, `fix`, `mass`, `pattern`, recorders, `tcl`/`py`/`h5`/`run`) |
 | [Results](results.md)          | `Results`      | Post-processing container |
 | [Selection](selection.md)      | `.select()`    | Unified daisy-chainable selection idiom across all four levels |
-| [Viz](viz.md)                  | `g.plot`, etc. | Matplotlib, selection, VTK export |
+| [Viz](viz.md)                  | `g.plot`, etc. | Matplotlib, inspection, VTK export |
 
 !!! note
     Private members (names starting with `_`) are filtered out by

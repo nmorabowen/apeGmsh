@@ -444,12 +444,20 @@ export const particleRun = (mode === "measure" || mode === "capture") && !!file 
 /** The page size of a particle run's window (a still is the window's content). */
 export const PARTICLE_WINDOW: readonly [number, number] = [1280, 800];
 
-/** `--colour=FIELD/COMPONENT` (the component's index), or null; a malformed one ends the run. */
-function colourArg(): { field: string; component: number } | null {
-  const c = arg("colour");
-  if (c === undefined) return null;
+/** `--NAME=a,b,c`: integers, [] when absent; a malformed one ends the run. */
+function idsArg(name: string): number[] {
+  const v = arg(name);
+  if (v === undefined) return [];
+  if (!/^-?[0-9]+(,-?[0-9]+)*$/.test(v)) throw new Error(`--${name}=${v}: expected integers separated by commas`);
+  return v.split(",").map(Number);
+}
+
+/** `--colour=FIELD/COMPONENT` (the component's index), or null; a malformed one ends the run. `body` is read by the job, not here. */
+function colourArg(name = "colour"): { field: string; component: number } | null {
+  const c = arg(name);
+  if (c === undefined || (name === "colour" && c === "body")) return null;
   const m = /^([A-Za-z][A-Za-z0-9_]*)\/([0-9]+)$/.exec(c);
-  if (!m) throw new Error(`--colour=${c}: expected FIELD/COMPONENT, the component by index (POSITION/1)`);
+  if (!m) throw new Error(`--${name}=${c}: expected FIELD/COMPONENT, the component by index (POSITION/1)`);
   return { field: m[1]!, component: Number(m[2]) };
 }
 
@@ -467,7 +475,20 @@ export function registerParticleHarness(host: { headlessEnd: (reason: string) =>
       if (scrub !== undefined && !/^[1-9][0-9]*$/.test(scrub)) throw new Error(`--scrub-ms=${scrub}: expected milliseconds above 0`);
       const grid = arg("grid");
       if (grid !== undefined && grid !== "1") throw new Error(`--grid=${grid}: expected 1`);
-      return { op: mode === "capture" ? "capture" : "measure", set, colour: colourArg(), output: output === undefined ? null : Number(output), grid: grid === "1", t0, scrubMs: scrub === undefined ? 6000 : Number(scrub) };
+      return {
+        op: mode === "capture" ? "capture" : "measure",
+        set,
+        colour: colourArg(),
+        output: output === undefined ? null : Number(output),
+        grid: grid === "1",
+        byBody: arg("colour") === "body",
+        hidden: idsArg("hide"),
+        picked: idsArg("particles"),
+        history: colourArg("history"),
+        relative: arg("relative") === "1",
+        t0,
+        scrubMs: scrub === undefined ? 6000 : Number(scrub),
+      };
     } catch (err) {
       headlessEnd(`the particle run: ${errText(err)}`);
       return null;

@@ -189,7 +189,11 @@ def decode_building(parent: Any) -> BuildingRegistration | None:
     except SchemaVersionError as exc:
         raise BuildingError("version", str(exc)) from exc
 
-    grp = parent[BUILDING_GROUP]
+    try:
+        grp = parent[BUILDING_GROUP]
+    except KeyError as exc:  # h5py's `in` lists a dangling link; opening it fails
+        raise BuildingError(
+            "columns", "/building is a link that resolves to no object.") from exc
     if not isinstance(grp, h5py.Group):
         raise BuildingError("columns", "/building is not a group.")
     cols: dict[str, dict[str, Any]] = {}

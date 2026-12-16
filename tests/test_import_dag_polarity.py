@@ -100,6 +100,11 @@ BASELINE = {
     # isoparametric higher-order volume — the same HT10 downward edge
     # into leaf-pure ``apeGmsh.fem``.
     ("_kernel", "fem", "_kernel/resolvers/_load_resolver.py"),
+    # ADR 0143 S2b: the g.building composite eagerly imports Levels /
+    # GridLine and the registration rules from the leaf
+    # ``_kernel.building`` -- the downward core->_kernel edge every
+    # declaration composite has.
+    ("core", "_kernel", "core/BuildingComposite.py"),
     ("core", "_kernel", "core/ConstraintsComposite.py"),
     # ADR 0049 PR-4: DecoupledNodesComposite eagerly imports
     # ``DecoupledNodeDef`` from ``_kernel.defs.decoupled`` — the same

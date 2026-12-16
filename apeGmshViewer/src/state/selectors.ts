@@ -18,9 +18,14 @@ export * from "./selectors/variants.ts";
 export * from "./selectors/hinges.ts";
 
 
+// ADR 0143 S3: the Building card's where-you-are line (panels/building.ts).
+export { whereLine } from "./buildingView.ts";
+
 // ADR 0134 D5 (owner D7 on #2992): the particles' colour scale, which panels/particleScale.ts draws.
 export { PLAY_SPEEDS, playMove, type PlayClock, type PlaySpeed } from "./playback.ts";
 export { particleScaleOf, type ParticleScale } from "./results.ts";
+// ADR 0134 Amendment 5: the Particles card (panels/particles.ts): pick, history, colour and filter by body.
+export { colourValue, parseColourValue, particleCardOf, type ParticleCard, type ParticleCurve } from "./particleCard.ts";
 export { AEM_STATE_CODE_SWATCHES, activeAemStage, aemCracksOf, aemScaleOf, aemSpringsOf, type AemCrackSummary, type AemScale, type AemSpringsSummary } from "./aem.ts";
 export type { CrackField } from "./cracks.ts";
 export type { ShellCrackField } from "./shellCracks.ts";

@@ -23,6 +23,8 @@ import { colormapTexture, NO_DATA_U, rampUv, setLineRamp } from "./colormapTextu
 import { combinationColours, contourColours, contourShownKey, differenceColours, elementColours, noDataShades, toLinear, userResultColours, type CombinationColumnOf, type ContourShades, type StepValues } from "./contour.ts";
 import { CapLayer, releaseAware } from "./caps.ts";
 import { SectionClip, sliderBox } from "./clip.ts";
+import { BuildingMarks } from "./buildingMarks.ts";
+import { BuildingCamera } from "./buildingCamera.ts";
 import { cornerNormals, slabAttribute, slabLinePositions, slabPositions, slabTopology, type SlabTopology } from "./shellSlab.ts";
 import { chromeRects, freeRectOf, GizmoInteractor, PlaneGizmos, type GizmoView } from "./gizmo.ts";
 import { applyGhostVisibility, basePositions, drawnPositions, edgesShown, frameFocus, gatherInto, ghostObjects, missingMarkerObjects, positionsFor, writePositions, type FullPositions } from "./deform.ts";
@@ -34,7 +36,7 @@ import { HingesLayer } from "./hinges.ts";
 import { AemArrowsLayer, SpringsLayer } from "./springs.ts";
 import { makeNodePoints, nodePositions, setNodeSize, uniqueNodeVertices, type NodeVertices } from "./nodes.ts";
 import { AemLayer, aemLookFor, type AemFrame } from "./aem.ts";
-import { particleBounds, ParticleLayer, type ParticleFrame, type ParticleLook } from "./particles.ts";
+import { particleBounds, ParticleLayer, particleUnder, type ParticleFrame, type ParticleLook } from "./particles.ts";
 import { deformedPositions } from "../state/deform.ts";
 import { dropUnplaced, gaussBasePositions, gaussDisplacements, gaussLayoutOf, type GaussLayout, type StationPoints } from "../state/gaussPoints.ts";
 import type { State, Store } from "../state/store.ts";
@@ -220,6 +222,10 @@ export class Viewport {
   readonly gizmoInput: GizmoInteractor;
   /** V4e3: the cut-face caps (clip-exempt, unpickable), sliced on release and on a step change (renderer/caps.ts). */
   readonly caps = new CapLayer();
+  /** ADR 0143 S3: the building cut's level traces and off-axis mark (renderer/buildingMarks.ts). */
+  readonly marks = new BuildingMarks();
+  /** ADR 0143 S3: the building view's camera (renderer/buildingCamera.ts); `instant` in the harness and agent renders (§4.3). */
+  readonly buildingCamera: BuildingCamera;
   /** V4e3: a panel offset slider is held: the caps wait for its release, as for a gizmo drag. */
   private sliding = false;
   private railCollapsed = false;
@@ -274,6 +280,18 @@ export class Viewport {
     this.scene.add(this.gizmos.root);
     // V4e3: the caps, likewise skipped by the clip stamping (each is trimmed by the other planes itself).
     this.scene.add(this.caps.root);
+    // ADR 0143 S3: the building cut's traces, skipped by the clip stamping; its off-axis mark in an SVG layer over the canvas.
+    this.scene.add(this.marks.root);
+    if (this.marks.layer) host.appendChild(this.marks.layer);
+    this.buildingCamera = new BuildingCamera({
+      pose: () => this.currentPose(),
+      place: (pose) => this.nav.place(pose),
+      projection: () => this.activeProjection,
+      setProjection: (m) => this.setProjection(m),
+      box: () => this.sliderBox(),
+      // S3 review F2: an orthographic shot fits the canvas the chrome leaves, as the gizmo's handles do.
+      frame: () => ({ fovDeg: this.perspCamera.fov, width: (this.host.clientWidth || 1) - this.panelWidth(), height: this.host.clientHeight || 1, ...(typeof document === "undefined" ? {} : { free: freeRectOf(this.gizmoView().width, this.gizmoView().height, chromeRects(document, this.gizmoView())) }) }),
+    });
 
     this.raycaster.params.Line2 = { threshold: 7 };
     this.halo = new SelectionHalo(this.renderer);
@@ -337,6 +355,7 @@ export class Viewport {
     // ADR 0143 S1b: the traces, handles and caps take the theme's tokens.
     this.gizmos.setTheme(mode);
     this.caps.setTheme(mode);
+    this.marks.setTheme(mode);
     this.lineDiagram.setTheme(mode);
     this.loads.setTheme(mode);
     this.reactions.setTheme(mode);
@@ -371,6 +390,8 @@ export class Viewport {
 
   /** VA1: apply a `setCamera` request (ADR 0128 D1; viewportCamera.ts). */
   private applyCamera(s: State, to: CameraRequest): void {
+    // ADR 0143 S3: an asked-for camera wins over a building view's move in flight.
+    this.buildingCamera.stop();
     this.cameraRequests.applyCamera(s, to);
   }
 
@@ -537,12 +558,14 @@ export class Viewport {
   }
 
   /**
-   * A click at a client point (ADR 0138 D6), on the active kind: replace selects
-   * what it picks, add adds it, remove takes it out. A plain click on empty
-   * space clears that kind.
+   * A click at a client point (ADR 0138 D6), on the active kind: replace selects what it picks, add adds it, remove takes it out; a plain click on empty space clears that kind.
+   * ADR 0134 Amendment 5: a click on a drawn particle picks it (Shift adds, Ctrl takes out); on empty space with no mesh it clears the picks.
    */
   private selectAt(x: number, y: number, mode: SelectMode = "replace"): void {
     const s = this.store.get();
+    const particle = this.particleFrame ? particleUnder(this.particleFrame, this.camera, this.renderer.domElement, x, y) : null;
+    if (particle !== null) return this.store.dispatch({ type: "pickParticles", ids: [particle], mode });
+    if (!s.mesh && this.particleFrame) { if (mode === "replace" && s.particles?.status === "ready" && s.particles.picked.length > 0) this.store.dispatch({ type: "pickParticles", ids: [], mode: "replace" }); return; }
     if (s.selection.active === "node") {
       const tag = this.nodeAt(x, y);
       if (tag !== null) this.store.dispatch({ type: "selectNodes", tags: [tag], mode });
@@ -622,6 +645,8 @@ export class Viewport {
     this.gizmoInput.dispose();
     this.gizmos.dispose();
     this.caps.dispose();
+    this.buildingCamera.stop();
+    this.marks.dispose();
     this.lineDiagram.dispose();
     this.loads.dispose();
     this.reactions.dispose();
@@ -649,7 +674,12 @@ export class Viewport {
     // VA1: the theme first, so a mesh built below takes its colours.
     if (s.theme !== this.activeTheme) this.showTheme(s.theme);
     // The camera write-back (once a frame while the view moves) changes nothing the scene is built from.
-    if (!onlyCameraChanged(s, prev)) this.onScene(s, prev);
+    if (!onlyCameraChanged(s, prev)) {
+      this.onScene(s, prev);
+      // ADR 0143 S3: the building cut's marks, then its camera, after the scene it frames is built.
+      if (this.marks.sync(s.clip.view, s.building, s.mesh ? this.sliderBox() : null)) this.requestRender();
+      this.buildingCamera.sync(s, prev);
+    }
     // VA1: each new setCamera request once, after the scene it frames is built.
     const req = s.camera.request;
     if (req && req.seq !== prev?.camera.request?.seq) this.applyCamera(s, req.to);
@@ -817,7 +847,7 @@ export class Viewport {
   /** ADR 0134 D5: the particle layer's colours from the theme (the node markers' plain colour and rim). */
   private particleLook(): ParticleLook {
     const t = themeTokens(this.activeTheme);
-    return { plain: toHexNumber(t.accent), rim: toHexNumber(t.bg0), grid: toHexNumber(t.muted) };
+    return { plain: toHexNumber(t.accent), rim: toHexNumber(t.bg0), grid: toHexNumber(t.muted), pick: toHexNumber(t.text) };
   }
 
   /**
@@ -1918,6 +1948,8 @@ export class Viewport {
     this.renderer.render(this.scene, this.camera);
     if (this.highlight.children.length) this.halo.render(this.scene, this.camera);
     this.gizmos.renderHud(this.renderer);
+    // ADR 0143 S3: the building cut's mark for this camera (hidden while the view is looked at along its axis).
+    this.marks.frame(this.camera, view.width, view.height);
     this.lastRenderMs = performance.now() - t;
     if (this.halo.pulsing || fading) this.requestRender();
   }

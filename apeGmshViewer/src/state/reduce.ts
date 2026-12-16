@@ -14,6 +14,7 @@
 // `withLineDiagramPick`, `syncLineDiagramDerived`).
 
 import { reduceClip } from "./clip.ts";
+import { clipForBuilding, reduceBuildingView } from "./buildingView.ts";
 import { reduceAem } from "./aem.ts";
 import { particleSystemOf, reduceParticles } from "./results.ts";
 import { componentName, contourKeysOf, defaultPick, hasPick, isContourCmap, isLevels, MAX_LEVELS } from "./contour.ts";
@@ -407,6 +408,9 @@ function reduceEvent(s: State, e: Event): State {
         definitions,
         neutralLoads: e.load.neutralLoads ?? null,
         sequence,
+        building: e.load.building,
+        // ADR 0143 S3: the registration's planes; a re-read keeps the building view its new registration still has, another model shows the full model.
+        clip: clipForBuilding(s.clip, e.load.building, reread),
         lineage,
         stageElements,
         ndm: e.load.ndm ?? { ndm: null, reason: "the model's /meta/ndm was not read" },
@@ -482,8 +486,8 @@ function reduceEvent(s: State, e: Event): State {
         source: { ...initialState.source, seq: s.source.seq },
         // V4d: the user's deformed-shape settings stand; the count was for the old model.
         deform: { ...s.deform, measured: null },
-        // V4e1: the section planes stand too (the slider re-derives its range from the next mesh).
-        clip: s.clip,
+        // V4e1: the section planes stand too (the slider re-derives its range from the next mesh); ADR 0143 S3: the building view and its planes go with the model.
+        clip: clipForBuilding(s.clip, { status: "absent" }, false),
         // VA1: the theme is the window's. The camera stands through a failed
         // re-read of the model shown; a failed first read of a path drops a
         // pose moved while it loaded (the model shown then was another one),
@@ -533,8 +537,8 @@ function reduceEvent(s: State, e: Event): State {
         source: { ...initialState.source, seq: s.source.seq },
         // V4d: the user's deformed-shape settings stand; the count was for the old model.
         deform: { ...s.deform, measured: null },
-        // V4e1: the section planes stand too (the slider re-derives its range from the next mesh).
-        clip: s.clip,
+        // V4e1: the section planes stand too (the slider re-derives its range from the next mesh); ADR 0143 S3: the building view and its planes go with the model.
+        clip: clipForBuilding(s.clip, { status: "absent" }, false),
         // VA1: the camera and the theme are the window's, not the model's.
         camera: s.camera,
         theme: s.theme,
@@ -984,6 +988,16 @@ function reduceEvent(s: State, e: Event): State {
       const clip = reduceClip(s.clip, e, s.mesh?.center ?? [0, 0, 0]);
       return clip === s.clip ? s : { ...s, clip };
     }
+    case "chooseBuildingView":
+    case "clearBuildingView":
+    case "setBuildingDepth":
+    case "setBuildingOffset":
+    case "setBuildingOtherSide":
+    case "setShowGrid": {
+      // ADR 0143 S3: the Building card's view; the model's diagonal sizes a slab with no neighbour (Amendment 2).
+      const clip = reduceBuildingView(s.clip, e, s.building, s.mesh ? 2 * s.mesh.radius : null);
+      return clip === s.clip ? s : { ...s, clip };
+    }
     case "setLineDiagram":
     case "setLineDiagramComponent":
     case "setLineDiagramScale":
@@ -1075,7 +1089,14 @@ function reduceEvent(s: State, e: Event): State {
     case "setParticleColour":
     case "setParticleGrid":
     case "setParticlesOn":
-    case "particleFrame": {
+    case "particleFrame":
+    case "setParticleByBody":
+    case "setParticleBodyShown":
+    case "pickParticles":
+    case "setParticleHistory":
+    case "setParticleHistoryRelative":
+    case "particlePick":
+    case "particleHistory": {
       const particles = reduceParticles(s.particles, e);
       if (particles === s.particles) return s;
       // The header's Native units: the model's, else the results', else the particle stage's UNIT_SYSTEM (ADR 0134 D5).

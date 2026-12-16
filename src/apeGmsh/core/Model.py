@@ -38,8 +38,6 @@ class Model(_HasLogging):
     And top-level utilities on the Model itself:
 
     * ``g.model.sync()`` — flush the OCC kernel
-    * ``g.model.viewer()`` — open the interactive Qt viewer
-    * ``g.model.render(path)`` — offscreen BRep still (ADR 0094 S4)
     * ``g.model.gui()`` / ``g.model.launch_picker()`` — native Gmsh viewers
 
     Example
@@ -71,10 +69,13 @@ class Model(_HasLogging):
 
     _log_prefix = "Model"
 
-    # V5 (2026-12-16): the geometry still went with the VTK stills.
+    # V5 (2026-12-16): the geometry still went with the VTK stills, and
+    # the Qt model viewer went with no replacement (apeGmsh is code first).
     __getattr__ = removed_attributes("g.model", {
         "render": "for a mesh still use g.mesh.render(path) or fem.render(path); "
                   "a geometry-only still has no replacement yet",
+        "viewer": "no replacement: apeGmsh is code first; g.mesh.viewer() opens "
+                  "the meshed model in apeGmshViewer, g.model.gui() opens Gmsh's own window",
     })
 
     def __init__(self, parent: "_SessionBase") -> None:
@@ -322,31 +323,6 @@ class Model(_HasLogging):
     # ------------------------------------------------------------------
     # Visualisation
     # ------------------------------------------------------------------
-
-    def viewer(self, **kwargs):
-        """Open the interactive Qt model viewer.
-
-        Displays BRep geometry with selectable entities, parts,
-        physical groups, and labels.  This is a **geometry-only**
-        viewer — loads, constraints, and masses are mesh-resolved
-        concepts and live on ``g.mesh.viewer()`` instead.
-
-        Parameters
-        ----------
-        **kwargs :
-            Forwarded to
-            :class:`~apeGmsh.viewers.model_viewer.ModelViewer`
-            (e.g. ``physical_group``, ``dims``, ``point_size``,
-            ``line_width``, ``surface_opacity``).
-        """
-        # selection-unification v2 P3-R / §6.3 §4 SC-7: inline the
-        # former ``self.selection.picker(**kwargs)`` (SelectionComposite
-        # removed by M-STOP-2).  ``model=self`` is the identical object
-        # the deleted ``picker`` passed as ``model=self._model``.
-        from apeGmsh.viewers.model_viewer import ModelViewer
-        p = ModelViewer(parent=self._parent, model=self, **kwargs)
-        p.show()
-        return p
 
     def gui(self) -> None:
         """Open the interactive Gmsh FLTK GUI window."""

@@ -695,7 +695,7 @@ consumer for this zone (and for `/opensees/cuts`).  Explicit
 auto-resolves `results._path` itself when it was opened from disk via
 `Results.from_native` AND the file probes positive for both
 `/opensees/transforms` and `/opensees/element_meta`
-(`viewers/data/_h5_probe.py::has_opensees_orientation`).
+(viewers/data/_h5_probe.py::has_opensees_orientation (deleted in V5)).
 `ViewerData.from_h5` then carries per-element `vecxz` into the scene
 via `view.elements.vecxz_for(eid)`.  Producer-agnostic — INV-16's
 byte-equivalent output means the consumer needs zero `ModelData`
@@ -2075,7 +2075,10 @@ equal-length column datasets.
     `<family>` is one of `constraints`, `bcs`, `contacts`,
     `contact_planes`, `interfaces`, `decoupled_nodes`, `displacements`,
     `embeds`, `loads`, `masses`, `rebar`, `rebar_members` or
-    `reinforcements` (`core/_declarations.py::_PROVENANCE_FAMILY`).
+    `reinforcements` (`core/_declarations.py::_PROVENANCE_FAMILY`);
+  * `building/levels/#1` and `building/grids/<name>` from
+    `g.building.levels` / `grid` / `grid_lines` (ADR 0143 S2b; the
+    composite's `_PROVENANCE_ZONE`). `grid_lines` records its first line.
 
   A named path keeps its first record. A later call that merges into a
   label or appends to a physical group adds no record.
@@ -2355,7 +2358,10 @@ equal-length column datasets.
 * **Both tables are always written**, zero-length when empty; a
   registration with neither a level nor a grid line is never written.
   **Absent** means no group and no key: a snapshot without a registration
-  writes the file it wrote before the zone existed, byte for byte.
+  writes the file it wrote before the zone existed, byte for byte. Any
+  root link named `building` counts as the zone, as h5py's `in` lists it
+  (a dataset, a named datatype, a dangling link): it is refused,
+  `version` without the key and `columns` with it.
 * **Who writes it.** `write_fem_h5` (`fem.to_h5`) and `_compose_model_h5`
   (`apeSees(fem).h5`, `ModelData.write`, the `OpenSeesModel.to_h5` replay)
   write it from `fem.building`; `read_fem_h5` (`FEMData.from_h5`) restores
@@ -2378,10 +2384,16 @@ renumber every story above it. One list of reasons, spelled the same in
 Python and the app (`_kernel/building.py::REASONS`,
 [`tests/fixtures/building_cases.json`](../tests/fixtures/building_cases.json),
 one case per reason). A zone with several faults names the first in this
-order: `version`, `columns`, `bad-up`, `bad-tol`, `empty`, the levels
-rules, the level names, then each grid line in row order (name, family,
-points, `duplicate`, `zero-length`); the reader and the writer check in
-the same order, and the `order-*` cases pin it:
+order: `version`, `columns`, then the two attributes as stored (`@up`
+missing or not a string: `bad-up`; `@tol` missing or not a float64 scalar:
+`bad-tol`), then `@up`'s value (`bad-up`) and `@tol`'s value (`bad-tol`),
+`empty`, the levels rules, the level names (the name rule, then
+`duplicate`), then each grid line in row order (name, family, points,
+`duplicate`, `zero-length`). So `@up = "+y"` with an int32 `@tol` is
+`bad-tol`: a stored `tol` that is not a float is refused as stored, never
+read as a number. The writer, handed a registration rather than a file,
+starts at `@up`'s value. The reader and the writer otherwise check in the
+same order, and the `order-*` cases pin it:
 
 | Reason | Refused when |
 |---|---|
@@ -2816,7 +2828,7 @@ in. Nothing in `results.h5` or `/model` records that system.
   are written once, at open. A stage does not record which elements were
   active. The stage `name` is the only link to a staged build's program
   stages, and the viewer pairs the two by name
-  (`viewers/data/_stage_activation.py::pair_capture_to_program`). That
+  (viewers/data/_stage_activation.py::pair_capture_to_program (deleted in V5)). That
   pairing is a viewer convention, not a stored reference.
 * **No element-level `_ids`.** `NativeWriter.write_element_ids` can write
   `elements/_ids`, but no writer in `src/` calls it and no reader reads

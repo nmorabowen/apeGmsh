@@ -14,12 +14,13 @@ explicit registry + positive controls):
   code fence is parsed and compared against ``inspect.signature`` of
   the live object it documents: parameter names, order, kinds
   (keyword-only vs positional), and default values.
-* **D-DEFAULT** — every claim of the form "default … ``blocking=X``"
-  (or "``blocking=X`` … default", prose or fence) is compared against
-  the live default of the registered parameter.
 
-Scope is deliberately narrow — signature quotes and default-value
-claims only; a general prose-claim checker is out of scope.
+A second check, D-DEFAULT ("default … ``blocking=X``" prose claims), left
+in V5 (2026-12-16): its subjects, the Qt viewers' ``blocking`` defaults,
+were deleted, so no claim remained for it to guard.
+
+Scope is deliberately narrow — signature quotes only; a general
+prose-claim checker is out of scope.
 
 The registries are the coupling points, run with the same two-way
 ratchet discipline as the AST guards' allowlists:
@@ -29,25 +30,14 @@ ratchet discipline as the AST guards' allowlists:
   cannot quote an unchecked signature.
 * A ``_SIG_TARGETS`` entry whose name is no longer quoted anywhere
   FAILS and asks to be pruned — the registry cannot rot.
-* A default-value claim for a registered keyword in a file with no
-  ``_DEFAULT_CLAIM_TARGETS`` binding FAILS and asks for one. The
-  binding is per FILE because two viewers share the ``blocking``
-  keyword with different live defaults: ``results.viewer`` auto-detects
-  (``None``) while the sections inspector still blocks (``True``).
 
 Only the canonical skill (``skills/apegmsh/``) is scanned — the derived
 mirror ``.claude/skills/apegmsh-helper/`` is byte-identical by
 ``scripts/sync_skill.py --check``, which already gates in CI.
 
-Known ambiguity, unresolved because nothing hits it yet: both registries
-key coarsely — ``_SIG_TARGETS`` by bare ``def`` name across the whole
-corpus, ``_DEFAULT_CLAIM_TARGETS`` by file. Two different objects
-sharing a method name (``results.viewer`` and ``sec.viewer``) can
-therefore only be told apart when their quotes live in different files
-and their claims in different files. Today that holds: only
-``references/results.md`` quotes ``def viewer(...)``, and
-``SKILL.md``'s single ``sec.viewer`` mention makes no default claim.
-The moment it stops holding, re-key both registries by
+Known ambiguity, unresolved because nothing hits it yet: ``_SIG_TARGETS``
+keys by bare ``def`` name across the whole corpus, so two objects sharing
+a method name cannot be told apart. The moment that bites, re-key it by
 ``(file, name)`` rather than stretching a binding to cover two owners —
 a mis-bound entry checks the docs against the wrong object and reads
 green while drifting.
@@ -71,22 +61,8 @@ _RESULTS_VIEWER = ("apeGmsh.results.Results", "Results.viewer")
 # whose ``inspect.signature`` is the truth.
 _SIG_TARGETS: dict[str, tuple[str, str]] = {
     "viewer": _RESULTS_VIEWER,
-    "show_web": ("apeGmsh.results.Results", "Results.show_web"),
-    "serve_web": ("apeGmsh.results.Results", "Results.serve_web"),
 }
 
-# ── D-DEFAULT registry — file -> {keyword: (module, qualname)} ──────
-_DEFAULT_CLAIM_KEYWORDS = ("blocking",)
-_DEFAULT_CLAIM_TARGETS: dict[str, dict[str, tuple[str, str]]] = {
-    "SKILL.md": {"blocking": _RESULTS_VIEWER},
-    "references/results.md": {"blocking": _RESULTS_VIEWER},
-    "references/workflows.md": {"blocking": _RESULTS_VIEWER},
-    # The sections inspector has NOT adopted the notebook auto-detect;
-    # its docs legitimately claim a different default.
-    "references/section-properties.md": {
-        "blocking": ("apeGmsh.sections._analysis", "SectionProperties.viewer"),
-    },
-}
 
 
 def _doc_files() -> list[Path]:
@@ -266,30 +242,6 @@ def _quoted_api_signatures(
     return quotes
 
 
-# ── D-DEFAULT claim extraction ──────────────────────────────────────
-
-def _claim_pattern(kw: str) -> re.Pattern[str]:
-    # A claim couples the word "default(s)" with a `kw=value` token,
-    # in either order, with nothing sentence-ending in between. The
-    # 30-char gap keeps "use `blocking=False` … the default is …"
-    # style sentences (two different facts) from fusing into one claim.
-    val = r"[^\s`,)*]+"
-    gap = r"[^.!?;:]{0,30}?"
-    return re.compile(
-        rf"\bdefaults?\b{gap}`?{kw}=(?P<pre>{val})"
-        rf"|\b{kw}=(?P<post>{val}){gap}\bdefaults?\b",
-        re.IGNORECASE,
-    )
-
-
-def _scan_default_claims(text: str, kw: str) -> list[tuple[int, str]]:
-    """``(lineno, claimed_value_src)`` for every default-claim of ``kw``."""
-    claims: list[tuple[int, str]] = []
-    for m in _claim_pattern(kw).finditer(text):
-        lineno = text[:m.start()].count("\n") + 1
-        claims.append((lineno, m.group("pre") or m.group("post")))
-    return claims
-
 
 # ── Corpus checks ───────────────────────────────────────────────────
 
@@ -352,57 +304,6 @@ def test_signature_registry_has_no_stale_entries() -> None:
     )
 
 
-def test_default_value_claims_match_live_code() -> None:
-    failures: list[str] = []
-    n_claims = 0
-    for path in _doc_files():
-        rel = path.relative_to(SKILL_DIR).as_posix()
-        text = path.read_text(encoding="utf-8")
-        bindings = _DEFAULT_CLAIM_TARGETS.get(rel, {})
-        for kw in _DEFAULT_CLAIM_KEYWORDS:
-            claims = _scan_default_claims(text, kw)
-            if not claims:
-                continue
-            if kw not in bindings:
-                for lineno, claimed in claims:
-                    failures.append(
-                        f"  {rel}:{lineno}: default-claim `{kw}={claimed}` "
-                        f"in a file with no _DEFAULT_CLAIM_TARGETS binding "
-                        f"for `{kw}` — bind the file to the object whose "
-                        "default it describes."
-                    )
-                continue
-            live = _resolve(*bindings[kw])
-            real_default = inspect.signature(live).parameters[kw].default
-            for lineno, claimed in claims:
-                n_claims += 1
-                try:
-                    claimed_val = ast.literal_eval(claimed)
-                except (ValueError, SyntaxError):
-                    failures.append(
-                        f"  {rel}:{lineno}: unparseable default-claim "
-                        f"`{kw}={claimed}`"
-                    )
-                    continue
-                if (claimed_val != real_default
-                        or isinstance(claimed_val, bool)
-                        != isinstance(real_default, bool)):
-                    failures.append(
-                        f"  {rel}:{lineno}: docs claim the default is "
-                        f"`{kw}={claimed}` but the live default of "
-                        f"{bindings[kw][1]} is {real_default!r}"
-                    )
-    assert n_claims >= 1, (
-        "No default-value claims matched at all — the claim pattern no "
-        "longer fits the docs' phrasing, the lane is guarding nothing."
-    )
-    if failures:
-        raise AssertionError(
-            "D-DEFAULT drift — default-value claims in skills/apegmsh/ "
-            "no longer match the live code:\n" + "\n".join(failures)
-        )
-
-
 # ── Positive controls — the detectors must actually detect ──────────
 
 def _control_auto(self, *, blocking=None, title=None):  # pragma: no cover
@@ -433,24 +334,6 @@ def test_control_abbreviated_signature_subset() -> None:
                             _control_auto) == []
     problems = _compare_doc_sig("self, *, blocking=None", _control_auto)
     assert any("parameter list drift" in p for p in problems)
-
-
-def test_control_stale_default_claim_is_found() -> None:
-    for text in (
-        "The **default `blocking=True`** runs the loop in-process.",
-        "# results.viewer()  -> blocking=True default CRASHES the kernel",
-        "`results.viewer(blocking=True)` is the\nDEFAULT and crashes.",
-    ):
-        claims = _scan_default_claims(text, "blocking")
-        assert [c for _, c in claims] == ["True"], (text, claims)
-
-
-def test_control_non_claims_are_not_matched() -> None:
-    # Explicitly passing a value is advice, not a default claim — the
-    # sentence boundary between the two facts must keep them apart.
-    text = ("In notebooks use `results.viewer(blocking=False)`. "
-            "Sessions restore by default.")
-    assert _scan_default_claims(text, "blocking") == []
 
 
 # ── AGENTS.md line budget ───────────────────────────────────────────

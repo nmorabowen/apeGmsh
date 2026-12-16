@@ -27,6 +27,7 @@
 
 import type { ContourCmap, ContourState, Event, Lineage, ParticleFieldInfo, ParticlesState, ParticleStageInfo, ProgramDecls, ResultsInfo, State, UnitSystemId } from "./types.ts";
 import { parseDeclaredUnits, UNIT_SYSTEMS } from "./units.ts";
+import { historyFieldOf, pickList, sameIds } from "./particlePick.ts";
 import { AEM_UNREAD, PARTICLES_UNREAD, SIDE_CHANNEL_DECL_VERBS, SIDE_CHANNEL_LINE_FORWARD, SIDE_CHANNEL_LINE_REVERSE } from "../schema/results.ts";
 
 // The results-file vocabulary lives in src/schema/results.ts (VR3-e, #3190), which the
@@ -232,7 +233,14 @@ type ParticleEvent = Extract<
       | "setParticleColour"
       | "setParticleGrid"
       | "setParticlesOn"
-      | "particleFrame";
+      | "particleFrame"
+      | "setParticleByBody"
+      | "setParticleBodyShown"
+      | "pickParticles"
+      | "setParticleHistory"
+      | "setParticleHistoryRelative"
+      | "particlePick"
+      | "particleHistory";
   }
 >;
 
@@ -267,7 +275,27 @@ export function reduceParticles(p: ParticlesState | null, e: ParticleEvent): Par
     case "particlesOpened": {
       // The same file again (a re-read after a rewrite) keeps what was read until the new read lands.
       if (p && p.path === e.path && p.source === e.source) return { ...p, status: "loading", error: null };
-      return { source: e.source, path: e.path, status: "loading", error: null, stages: [], unread: [], stage: 0, output: 0, colour: null, grid: p?.grid ?? false, on: p?.on ?? true, frame: null };
+      return {
+        source: e.source,
+        path: e.path,
+        status: "loading",
+        error: null,
+        stages: [],
+        unread: [],
+        stage: 0,
+        output: 0,
+        colour: null,
+        grid: p?.grid ?? false,
+        on: p?.on ?? true,
+        frame: null,
+        byBody: p?.byBody ?? false,
+        hidden: [],
+        picked: [],
+        history: null,
+        relative: p?.relative ?? false,
+        pickInfo: null,
+        historyData: null,
+      };
     }
     case "particlesLoaded": {
       if (!p || p.path !== e.path || p.source !== e.source) throw new Error(`particlesLoaded: ${e.path} is not the particles being read (${p ? p.path : "none"})`);
@@ -278,7 +306,25 @@ export function reduceParticles(p: ParticlesState | null, e: ParticleEvent): Par
         }
       }
       const keepId = p.status === "ready" || p.stages.length > 0 ? (p.stages[p.stage]?.id ?? null) : null;
-      return { ...p, status: "ready", error: null, stages: e.stages, unread: e.unread, ...settle(p, e.stages, keepId), frame: null };
+      const kept = settle(p, e.stages, keepId);
+      // A re-read of the same stage keeps the picks, the hidden bodies and the history field when the stage still has them.
+      const st = e.stages[kept.stage];
+      const same = keepId !== null && st?.id === keepId;
+      const bodies = new Set(st?.bodies.map((b) => b.id) ?? []);
+      return {
+        ...p,
+        status: "ready",
+        error: null,
+        stages: e.stages,
+        unread: e.unread,
+        ...kept,
+        frame: null,
+        hidden: same ? p.hidden.filter((b) => bodies.has(b)) : [],
+        picked: same ? p.picked : [],
+        history: same && p.history !== null && colourOffered(st, p.history) ? p.history : null,
+        pickInfo: null,
+        historyData: null,
+      };
     }
     case "particlesFailed":
       if (!p || p.path !== e.path) throw new Error(`particlesFailed: ${e.path} is not the particles being read (${p ? p.path : "none"})`);
@@ -291,7 +337,8 @@ export function reduceParticles(p: ParticlesState | null, e: ParticleEvent): Par
       if (e.stage === p.stage) return p;
       const st = p.stages[e.stage]!;
       const colour = p.colour !== null && colourOffered(st, p.colour) ? p.colour : defaultParticleColour(st);
-      return { ...p, stage: e.stage, output: lastOutput(st), colour, frame: null };
+      // Particle ids and bodies are a stage's (its registry): another stage starts with no pick and every body shown.
+      return { ...p, stage: e.stage, output: lastOutput(st), colour, frame: null, hidden: [], picked: [], history: p.history !== null && colourOffered(st, p.history) ? p.history : null, pickInfo: null, historyData: null };
     }
     case "setParticleOutput": {
       if (!p || p.status !== "ready") throw new Error("setParticleOutput: no particles are read");
@@ -324,6 +371,44 @@ export function reduceParticles(p: ParticlesState | null, e: ParticleEvent): Par
         throw new RangeError(`particleFrame: ${f.noValue} without a value of ${f.count} particles`);
       }
       return { ...p, frame: f };
+    }
+    case "setParticleByBody":
+      if (typeof e.on !== "boolean") throw new TypeError(`setParticleByBody: on is ${JSON.stringify(e.on)}`);
+      if (!p || p.status !== "ready") throw new Error("setParticleByBody: no particles are read");
+      return e.on === p.byBody ? p : { ...p, byBody: e.on };
+    case "setParticleBodyShown": {
+      if (!p || p.status !== "ready") throw new Error("setParticleBodyShown: no particles are read");
+      const st = p.stages[p.stage];
+      if (typeof e.shown !== "boolean" || !st?.bodies.some((b) => b.id === e.body)) {
+        throw new RangeError(`setParticleBodyShown: body ${JSON.stringify(e.body)} is not a body of the stage; it has ${st ? st.bodies.map((b) => `${b.id} (${b.name})`).join(", ") : "none"}`);
+      }
+      const hidden = e.shown ? p.hidden.filter((b) => b !== e.body) : p.hidden.includes(e.body) ? p.hidden : [...p.hidden, e.body].sort((a, b) => a - b);
+      return hidden.length === p.hidden.length && hidden.every((b, i) => b === p.hidden[i]) ? p : { ...p, hidden };
+    }
+    case "pickParticles": {
+      if (!p || p.status !== "ready") throw new Error("pickParticles: no particles are read");
+      if (!Array.isArray(e.ids) || !e.ids.every((x) => Number.isSafeInteger(x))) throw new TypeError(`pickParticles: ids ${JSON.stringify(e.ids)} are not integers`);
+      const picked = pickList(p.picked, e.ids, e.mode);
+      return picked.length === p.picked.length && picked.every((x, i) => x === p.picked[i]) ? p : { ...p, picked };
+    }
+    case "setParticleHistory": {
+      if (!p || p.status !== "ready") throw new Error("setParticleHistory: no particles are read");
+      if (e.history !== null && !colourOffered(p.stages[p.stage], e.history)) throw new RangeError(`setParticleHistory: ${JSON.stringify(e.history)} is not a field component of the stage`);
+      const same = e.history === null ? p.history === null : p.history !== null && p.history.field === e.history.field && p.history.component === e.history.component;
+      return same ? p : { ...p, history: e.history };
+    }
+    case "setParticleHistoryRelative":
+      if (typeof e.on !== "boolean") throw new TypeError(`setParticleHistoryRelative: on is ${JSON.stringify(e.on)}`);
+      if (!p || p.status !== "ready") throw new Error("setParticleHistoryRelative: no particles are read");
+      return e.on === p.relative ? p : { ...p, relative: e.on };
+    case "particlePick":
+      // A read for a stage, output or pick list no longer shown is dropped.
+      if (!p || p.status !== "ready" || e.pick.stage !== p.stage || e.pick.output !== p.output || !sameIds(e.pick.ids, p.picked)) return p;
+      return { ...p, pickInfo: e.pick };
+    case "particleHistory": {
+      const want = historyFieldOf(p);
+      if (!p || p.status !== "ready" || want === null || e.history.stage !== p.stage || e.history.field !== want.field || !sameIds(e.history.ids, p.picked)) return p;
+      return { ...p, historyData: e.history };
     }
     default: {
       const unknown: never = e;
@@ -421,6 +506,16 @@ export function particleNotices(s: Pick<State, "particles" | "artifacts" | "cont
     return out;
   }
   const where = p.source === "set" ? "the seeded set" : `output ${p.output + 1} of ${st.nOutputs} (step ${st.steps[p.output]}, t = ${fmt(st.time[p.output]!)} ${st.units.time})`;
+  // Amendment 5: hidden bodies are named, so a still says what it leaves out.
+  if (p.hidden.length > 0) {
+    const names = p.hidden.map((b) => `${st.bodies.find((x) => x.id === b)?.name || "body"} (body ${b})`);
+    out.push(`Particles: ${names.join(", ")} hidden: not drawn and not pickable.`);
+  }
+  if (p.byBody) {
+    const count = f?.status === "ready" ? `${f.count.toLocaleString()} drawn, ` : "";
+    out.push(`Particles: ${where}, ${count}coloured by body (MODEL/PARTICLES/BODY_ID).`);
+    return out;
+  }
   if (p.colour === null) {
     out.push(`Particles: ${where}, one colour.`);
     return out;
@@ -466,7 +561,7 @@ export interface ParticleScale {
  */
 export function particleScaleOf(s: Pick<State, "particles" | "contour">): ParticleScale | null {
   const p = s.particles;
-  if (p === null || p.status !== "ready" || !p.on || p.colour === null) return null;
+  if (p === null || p.status !== "ready" || !p.on || p.colour === null || p.byBody) return null;
   const st = p.stages[p.stage];
   if (!st || st.nOutputs === 0) return null;
   const field = st.fields.find((x) => x.name === p.colour!.field);
