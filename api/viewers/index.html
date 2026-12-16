@@ -9858,35 +9858,26 @@ on_selection_changed : callable, optional
     </div>
 
 </div><h2 id="results-session-window-resultsviewer">Results session window — <code>Results.viewer()</code><a class="headerlink" href="#results-session-window-resultsviewer" title="Permanent link">&para;</a></h2>
-<p><code>results.viewer()</code> opens the post-solve window. Since ADR 0098 it is
-sugar for <code>results.session().show()</code>: the document is a
+<p><code>results.viewer()</code> starts apeGmshViewer on the run's <code>.ladruno</code> and
+returns at once (V5; the app is Windows-only today). The Qt window
+below is retiring; it is <code>results.session().show()</code>: the document is a
 <strong><code>ResultsSession</code></strong> — docked mesh and plot panes, each pane carrying
 result <em>slots</em> — and the window is one client that projects it. A
 script can build or read the same object with no window at all, and
 what the window saves is that object.</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">results</span><span class="o">.</span><span class="n">viewer</span><span class="p">()</span>               <span class="c1"># the human one-liner (blocking)</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">results</span><span class="o">.</span><span class="n">viewer</span><span class="p">()</span>               <span class="c1"># apeGmshViewer; returns the Popen</span>
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="n">s</span> <span class="o">=</span> <span class="n">results</span><span class="o">.</span><span class="n">session</span><span class="p">()</span>          <span class="c1"># the same document, no window</span>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="n">s</span><span class="o">.</span><span class="n">render</span><span class="p">(</span><span class="s2">"pane.png"</span><span class="p">)</span>           <span class="c1"># a still, no Qt</span>
 </span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="n">s</span><span class="o">.</span><span class="n">show</span><span class="p">()</span>                       <span class="c1"># the same window, from Python</span>
 </span></code></pre></div>
 <div class="admonition warning">
-<p class="admonition-title">Explicit <code>blocking=True</code> still crashes the Jupyter kernel</p>
-<p><code>results.viewer()</code> defaults to <code>blocking=None</code> (auto): <code>True</code>
-(in-process Qt) in scripts / the CLI, <code>False</code> (subprocess) inside
-a Jupyter kernel. A hand-built, in-memory Results (no backing
-file) in a notebook has nothing for that subprocess to open, so it
-raises <code>RuntimeError</code>: open it from a file with a <code>Results.from_*</code>
-constructor first. An <strong>explicit</strong>
-<code>blocking=True</code> still drives the VTK+Qt event loop in-process and
-<strong>kills the ipykernel</strong>.</p>
+<p class="admonition-title"><code>results.session().show()</code> still crashes the Jupyter kernel</p>
+<p>The session window drives the VTK+Qt event loop in-process and
+<strong>kills the ipykernel</strong>. <code>results.viewer()</code> never blocks: it opens a
+<code>.ladruno</code> beside its <code>&lt;stem&gt;.h5</code> in apeGmshViewer, and refuses any
+other source with a <code>ValueError</code>.</p>
 </div>
-<p>The blocking call returns the <code>ResultsSession</code> once the window closes —
-still live, so you can query it, render stills off it, or snapshot it.
-<code>blocking=False</code> returns the <code>subprocess.Popen</code> handle instead, as
-does auto mode in a notebook: two different things on purpose,
-because a session in <em>this</em> process is not what a child window is
-showing.</p>
 <h3 id="saving-and-restoring">Saving and restoring<a class="headerlink" href="#saving-and-restoring" title="Permanent link">&para;</a></h3>
 <p><code>save_session=True</code> (the default) writes the session —  panes, slots,
 pose, time link, selection — to <code>&lt;results&gt;.viewer-session.json</code> when

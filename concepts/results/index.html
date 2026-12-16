@@ -3860,11 +3860,11 @@ interactive Qt/VTK viewer. The default is <code>blocking=None</code> (auto):
 in-process and blocking from a terminal script, a subprocess
 inside a Jupyter kernel. An
 <strong>explicit</strong> <code>blocking=True</code> is still fatal to a Jupyter kernel. In a
-notebook use the kernel-safe web viewer, or let the auto default spawn
-the Qt viewer as a subprocess:</p>
+notebook use the kernel-safe web viewer, or open the run in
+apeGmshViewer, which returns at once:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="n">results</span><span class="o">.</span><span class="n">show_web</span><span class="p">()</span>                <span class="c1"># kernel-safe web viewer, inline in the notebook</span>
 </span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="n">results</span><span class="o">.</span><span class="n">show_web</span><span class="p">(</span><span class="n">stage</span><span class="o">=</span><span class="s2">"gravity"</span><span class="p">)</span> <span class="c1"># activate a specific stage</span>
-</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="n">results</span><span class="o">.</span><span class="n">viewer</span><span class="p">(</span><span class="n">blocking</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>    <span class="c1"># Qt viewer in a subprocess; kernel keeps running</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="n">results</span><span class="o">.</span><span class="n">viewer</span><span class="p">()</span>                  <span class="c1"># apeGmshViewer on the .ladruno; kernel keeps running</span>
 </span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="n">results</span><span class="o">.</span><span class="n">serve_web</span><span class="p">()</span>               <span class="c1"># standalone web app at a local URL</span>
 </span></code></pre></div>
 <p><code>show_web()</code> renders through a <code>pyvista.trame</code> backend with a step slider
