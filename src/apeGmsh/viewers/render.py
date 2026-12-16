@@ -113,14 +113,9 @@ def render_fem(
 
 
 def fem_still(fem: Any, path: Path, *, camera: str, size: list[int]) -> Path:
-    """G7: an in-memory ``FEMData`` drawn by apeGmshViewer through a temporary ``model.h5``.
-
-    It lives here, not in ``session/_results_stills.py`` (which re-exports it),
-    because importing that module runs ``viewers/session/__init__``, which
-    imports pyvista: ``fem.render`` on the app path needs none (V5 app-capture lane).
-    """
+    """G7: an in-memory ``FEMData`` drawn through a temporary ``model.h5``. Here, not in
+    ``session/`` (whose ``__init__`` imports pyvista): the app path needs none (V5)."""
     import tempfile
-
     from apeGmsh.agent_view import mesh_spec, shoot
 
     with tempfile.TemporaryDirectory(prefix="apegmsh-fem-") as tmp:
