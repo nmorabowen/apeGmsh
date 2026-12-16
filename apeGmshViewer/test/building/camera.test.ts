@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as THREE from "three";
 import { BuildingCamera, buildingShot, CameraTween, easeOut, FRAME_MARGIN, lineFrame, orthoFitDistance, posesBetween, TWEEN_MS, type ShotFrame } from "../../src/renderer/buildingCamera.ts";
+import { chromeRects, freeRectOf } from "../../src/renderer/gizmo.ts";
 import { angleDeg, BuildingMarks, markGeometry, markShapes, MARK, OFF_AXIS_DEG, storyTraces, viewAxis } from "../../src/renderer/buildingMarks.ts";
 import { placePose, type ProjectionMode } from "../../src/renderer/navigation.ts";
 import { buildingState } from "../../src/state/building.ts";
@@ -198,6 +199,46 @@ test("F2: a plan and an elevation fit and centre in the canvas the chrome leaves
     assert.ok(Math.abs((x0 + x1) / 2 - (free.left + free.right) / 2) < 1e-6 && Math.abs((y0 + y1) / 2 - (free.top + free.bottom) / 2) < 1e-6, `${tag}: centred in it`);
     const fill = Math.max((x1 - x0) / (free.right - free.left), (y1 - y0) / (free.bottom - free.top));
     assert.ok(Math.abs(fill - 1 / FRAME_MARGIN) < 1e-6, `${tag}: the binding side fills the free canvas less the 8 % margin (${fill})`);
+  }
+});
+
+/** A document laid out as the 1584 x 993 capture: the cards, the ViewCube, the header, and (when asked) the two bottom bars. */
+function chromeDoc(bars: { selection: "shown" | "hidden" | "absent"; windows: "shown" | "hidden" | "absent" }) {
+  type R = [number, number, number, number];
+  const node = (r: R, hidden = false, children: object[] = []) => ({ hidden, children, getBoundingClientRect: () => ({ left: r[0], top: r[1], right: r[2], bottom: r[3], width: r[2] - r[0], height: r[3] - r[1] }) });
+  const ids: Record<string, object> = {
+    "left-rail": node([0, 0, 0, 0], false, [node([16, 102, 307, 136]), node([16, 145, 307, 179]), node([16, 942, 307, 976])]),
+    rail: node([1094, 0, 1584, 993], false, [node([1094, 14, 1563, 980])]),
+    viewcube: node([918, 14, 1081, 206]),
+    header: node([16, 14, 884, 51]),
+    // #windows: the column of open windows, fixed top to bottom; empty, it is no obstacle.
+    windows: node([146, 100, 586, 929]),
+  };
+  if (bars.selection !== "absent") ids["selection-bar"] = node([553, 905, 1029, 935], bars.selection === "hidden");
+  if (bars.windows !== "absent") ids["windows-menu"] = node([517, 945, 1067, 977], bars.windows === "hidden");
+  return { getElementById: (id: string) => (ids[id] ?? null) as HTMLElement | null };
+}
+
+test("F6: with the selection bar and the Windows menu shown, no corner of a plan's fit sits inside either bar; a hidden or absent bar is no obstacle", () => {
+  const SEL = { left: 553, top: 905, right: 1029, bottom: 935 }, WIN = { left: 517, top: 945, right: 1067, bottom: 977 };
+  const W = 1584, H = 993;
+  const rects = chromeRects(chromeDoc({ selection: "shown", windows: "shown" }), { left: 0, top: 0 });
+  assert.ok(rects.some((r) => r.top === 905) && rects.some((r) => r.top === 945), "both bars are obstacles");
+  assert.ok(!rects.some((r) => r.left === 146 && r.top === 100), "an empty windows column is not");
+  // A plan of a model as square-ish as building_grid's (the fit is height-bound, so it reaches the bottom).
+  const box: Box = { lo: [0, 0, 0], hi: [10, 8, 7] };
+  const frame: ShotFrame = { fovDeg: 30, width: W - 490, height: H, free: freeRectOf(W, H, rects) };
+  const shot = buildingShot(view({ plan: "L1", depth: 0.75 }), B, box, frame, POSE);
+  const { px } = screenOf(shot.pose, frame.width, H);
+  const inside = (p: [number, number], r: typeof SEL) => p[0] > r.left && p[0] < r.right && p[1] > r.top && p[1] < r.bottom;
+  for (const c of [[0, 0], [10, 0], [0, 8], [10, 8]] as const) {
+    const p = px([c[0], c[1], 4]);
+    assert.ok(!inside(p, SEL) && !inside(p, WIN), `corner ${c} at ${p.map((n) => n.toFixed(0))} is under a bar`);
+  }
+  // Read as they stand: a hidden bar and an absent one are skipped.
+  for (const st of ["hidden", "absent"] as const) {
+    const r = chromeRects(chromeDoc({ selection: st, windows: st }), { left: 0, top: 0 });
+    assert.ok(!r.some((x) => x.top === 905 || x.top === 945), `${st} bars are no obstacle`);
   }
 });
 

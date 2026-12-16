@@ -286,8 +286,12 @@ export function freeRectOf(width: number, height: number, obstacles: readonly Re
   return r.right - r.left < 16 || r.bottom - r.top < 16 ? { left: 0, top: 0, right: width, bottom: height } : r;
 }
 
-/** The chrome the free canvas avoids (§3.4.4: the left-rail cards, the rail, the ViewCube, the header, the phase bar, the scale stack), in canvas px; none without a DOM. */
-const CHROME_IDS = ["left-rail", "rail", "viewcube", "header", "phase", "scale-stack"] as const;
+/**
+ * The chrome the free canvas avoids (§3.4.4: the left-rail cards, the rail, the ViewCube, the header, the phase bar, the scale stack;
+ * S3 review F6: the selection bar, the Windows menu and the open windows), in canvas px; none without a DOM. Each is read when the
+ * rect is asked for, so a bar mounted, shown or hidden since counts as it stands; a hidden or absent one is skipped.
+ */
+const CHROME_IDS = ["left-rail", "rail", "viewcube", "header", "phase", "scale-stack", "selection-bar", "windows-menu", "windows"] as const;
 export function chromeRects(doc: Pick<Document, "getElementById">, view: Pick<GizmoView, "left" | "top">): Rect[] {
   if (typeof doc.getElementById !== "function") return [];
   const out: Rect[] = [];
@@ -299,8 +303,8 @@ export function chromeRects(doc: Pick<Document, "getElementById">, view: Pick<Gi
   for (const id of CHROME_IDS) {
     const el = doc.getElementById(id);
     if (!el) continue;
-    // The rails are columns of cards: each shown card is an obstacle, never the column's empty height.
-    if (id === "left-rail" || id === "rail") for (const c of Array.from(el.children)) add(c);
+    // The rails and the windows' column are columns of cards: each shown card is an obstacle, never the column's empty height.
+    if (id === "left-rail" || id === "rail" || id === "windows") for (const c of Array.from(el.children)) add(c);
     else add(el);
   }
   return out;
