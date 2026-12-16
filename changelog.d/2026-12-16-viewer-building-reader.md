@@ -18,8 +18,16 @@ overlay that come next (S3, S4). Nothing on screen changes yet.
 - **Parity.** The app's suite writes every read case of
   `tests/fixtures/building_cases.json` with h5wasm and reads it through
   the load path, and reads the committed `building_1.0.h5` against its
-  dump. Seven new cases pin the order inside a grid row and the `<=`
-  bounds for both suites.
+  dump. Fifteen new cases pin, for both suites, the order inside a grid
+  row and among the attributes and the levels, the `<=` bounds, and a
+  `/building` that is not a group. Two of them are named datatypes, which
+  h5wasm cannot write, so the app reads files the Python suite commits.
+- **Presence.** Any root link named `building` counts as the zone, as
+  h5py's `in` lists it, so a dataset, a named datatype or a dangling link is
+  refused, never read as absent. Python's reader now refuses a dangling
+  link with `columns` where it raised a bare `KeyError`. The app judges every
+  column's dtype and shape, and the row counts, from metadata before it
+  reads a value.
 - **Known limit.** h5wasm decodes strings before the app sees them. A
   short string that is not UTF-8 is still refused (`columns`); a longer one
   comes back holding U+FFFD and reads as text, where Python refuses it.
