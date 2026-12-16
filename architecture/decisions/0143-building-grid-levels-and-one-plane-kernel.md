@@ -1,7 +1,8 @@
 # ADR 0143 — An opt-in building grid for apeGmshViewer: registered levels and grid lines, cut through one plane kernel
 
-**Status:** Proposed (2026-12-16). No code lands with it. The maintainer accepts it,
-amended or not, before S1 starts.
+**Status:** Accepted (2026-12-16, by the maintainer, as written; open question 1 decided
+the same day). Proposed 2026-12-16. No code lands with it; S1 starts on acceptance. The
+cap change of D4 still waits for the ledger-machine run.
 
 **Owner:** nmora
 
