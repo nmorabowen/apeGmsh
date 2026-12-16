@@ -6,10 +6,27 @@
 //
 // Pure: no three.js, no DOM, no reader value imports (runs directly in Node tests).
 
-import { hexToRgb, themeTokens, type ThemeMode } from "../theme/tokens.ts";
+import { AEM_REBAR_STATE_COLORS, AEM_STATE_CODE_COLORS, hexToRgb, themeTokens, type ThemeMode } from "../theme/tokens.ts";
 import { fmtValue, NO_DATA_RGB, rampParts, rampT, sampleCmap } from "./contour.ts";
-import type { AemBlockField, AemFieldInfo, AemStageInfo, AemState, ContourCmap, State } from "./types.ts";
+import { ANCHOR, ARROW, ARROW_STRIDE, BAR, loadsColourPalette, thinningLevels } from "./loads.ts";
+import type { AemBlockField, AemCrackField, AemFieldInfo, AemStageInfo, AemState, ContourCmap, State } from "./types.ts";
 import type { AemEvent } from "./types/events/aem.ts";
+
+/** Categorical 5-state swatches for minor-4 `ON_AEM_INTERFACES/STATE_CODE` (ADR 0142 Slice 5). */
+export const AEM_STATE_CODE_SWATCHES: readonly { readonly code: number; readonly label: string; readonly hex: string }[] = [
+  { code: 0, label: "intact", hex: AEM_STATE_CODE_COLORS[0] },
+  { code: 1, label: "cracked", hex: AEM_STATE_CODE_COLORS[1] },
+  { code: 2, label: "cut", hex: AEM_STATE_CODE_COLORS[2] },
+  { code: 3, label: "crushed", hex: AEM_STATE_CODE_COLORS[3] },
+  { code: 4, label: "separated", hex: AEM_STATE_CODE_COLORS[4] },
+];
+
+/** Categorical 3-state swatches for minor-4 `ON_AEM_REBARS/STATE_CODE` (elastic/yielded/ruptured). */
+const AEM_REBAR_SWATCHES: readonly [number, number, number][] = [
+  hexToRgb(AEM_REBAR_STATE_COLORS[0]), // 0: elastic
+  hexToRgb(AEM_REBAR_STATE_COLORS[1]), // 1: yielded
+  hexToRgb(AEM_REBAR_STATE_COLORS[2]), // 2: ruptured
+];
 
 // -- Block field catalogue & reducer (ADR 0142 D4/D5) -------------------------
 
@@ -182,6 +199,11 @@ export interface AemCrackSummary {
   readonly intact: number;
   readonly cracked: number;
   readonly separated: number;
+  readonly hasCrackWidth: boolean;
+  readonly hasStateCode: boolean;
+  readonly maxCrackWidth: number | null;
+  readonly stateCounts: readonly [number, number, number, number, number] | null;
+  readonly unitLength: string | null;
 }
 
 export function aemCracksOf(s: Pick<State, "aem">): AemCrackSummary | null {
@@ -199,6 +221,38 @@ export function aemCracksOf(s: Pick<State, "aem">): AemCrackSummary | null {
     intact,
     cracked,
     separated,
+    hasCrackWidth: st.hasCrackWidth === true,
+    hasStateCode: st.hasStateCode === true,
+    maxCrackWidth: f?.status === "ready" ? (f.maxCrackWidth ?? null) : null,
+    stateCounts: f?.status === "ready" ? (f.stateCounts ?? null) : null,
+    unitLength: st.unitLength ?? null,
+  };
+}
+
+/** Whether the active AEM stage carries minor-4 rebars or active contacts for the Springs card (`panels/springs.ts`). */
+export interface AemSpringsSummary {
+  readonly numRebars: number;
+  readonly yieldedRebars: number;
+  readonly rupturedRebars: number;
+  readonly hasContacts: boolean;
+  readonly activeContacts: number;
+  readonly unitForce: string | null;
+}
+
+export function aemSpringsOf(s: Pick<State, "aem">): AemSpringsSummary | null {
+  const st = activeAemStage(s);
+  if (!st) return null;
+  const numRebars = st.numRebars ?? 0;
+  const hasContacts = st.hasContacts === true;
+  if (numRebars === 0 && !hasContacts) return null;
+  const f = s.aem?.frame;
+  return {
+    numRebars,
+    yieldedRebars: f?.status === "ready" ? (f.yieldedRebars ?? 0) : 0,
+    rupturedRebars: f?.status === "ready" ? (f.rupturedRebars ?? 0) : 0,
+    hasContacts,
+    activeContacts: f?.status === "ready" ? f.activeContacts : 0,
+    unitForce: st.unitForce ?? null,
   };
 }
 
@@ -247,6 +301,10 @@ export function aemNotices(s: Pick<State, "aem">): string[] {
   for (const u of a.unread) out.push(`AEM of ${u.stage} not drawn: ${u.reason}.`);
   const st = a.stages[a.stage];
   if (!st) return out;
+  // Round 14 Y2: surface a clear notice when block geometry was synthesized without -aemModel.
+  if (st.geometrySource === "synthesized") {
+    out.push(`AEM (${st.name}): block outlines are synthesized from interface faces (pass -aemModel for exact Contract 1 geometry).`);
+  }
   if (st.torn) out.push(`AEM of ${st.name}: ${st.nOutputs} output${st.nOutputs === 1 ? "" : "s"} read; ${st.torn}.`);
   if (st.nOutputs === 0) {
     out.push(`AEM of ${st.name}: no output was committed, so none is drawn.`);
@@ -264,10 +322,15 @@ export function aemNotices(s: Pick<State, "aem">): string[] {
     return out;
   }
   const col = a.colour === null ? "plain colour" : f.range ? `${a.colour}: ${fmtShort(f.range.min)} to ${fmtShort(f.range.max)}` : `${a.colour}: no finite value`;
+  const blkText =
+    f.activeBlocks !== undefined && f.activeBlocks < f.blocks
+      ? `${f.activeBlocks.toLocaleString()}/${f.blocks.toLocaleString()} active blocks`
+      : `${f.blocks.toLocaleString()} blocks`;
   const ifcNote = st.hasInterfaces ? ` · interfaces ${f.intactInterfaces} intact, ${f.crackedInterfaces} cracked, ${f.separatedInterfaces} separated` : "";
   const debNote = f.debrisBlocks > 0 ? ` · ${f.debrisBlocks} debris` : "";
   const conNote = f.activeContacts > 0 ? ` · ${f.activeContacts} contacts` : "";
-  out.push(`AEM (${st.ndm}D): ${where}, ${f.blocks.toLocaleString()} blocks (${col})${ifcNote}${debNote}${conNote}.`);
+  const ebNote = f.domainEnergy ? ` · energy ERR ${fmtShort(f.domainEnergy.err)}%` : "";
+  out.push(`AEM (${st.ndm}D): ${where}, ${blkText} (${col})${ifcNote}${debNote}${conNote}${ebNote}.`);
   return out;
 }
 
@@ -276,6 +339,8 @@ export function aemNotices(s: Pick<State, "aem">): string[] {
 /** Static Contract 2 AEM model arrays (structural match to `LadrunoAemModel`). */
 export interface AemModelData {
   readonly ndm: 2 | 3;
+  readonly formatMinorVersion?: number;
+  readonly geometrySource?: "contract1" | "synthesized" | null;
   readonly blockIds: Float64Array;
   readonly centroid0: Float64Array;
   readonly mass: Float64Array;
@@ -290,6 +355,13 @@ export interface AemModelData {
     readonly faceQuads: Float64Array | null;
     readonly numSprings: Float64Array;
   } | null;
+  readonly rebars?: {
+    readonly ids: Float64Array;
+    readonly ifaceIndex: Float64Array;
+    readonly anchor0: Float64Array;
+    readonly axis0: Float64Array;
+    readonly area: Float64Array;
+  } | null;
 }
 
 /** Single-frame Contract 2 AEM output arrays (structural match to `LadrunoAemOutput`). */
@@ -299,11 +371,29 @@ export interface AemStepData {
   readonly time: number;
   readonly displacement: Float64Array;
   readonly velocity: Float64Array;
+  readonly active?: Uint8Array | null;
   readonly energy: Float64Array;
+  readonly domainEnergy?: {
+    readonly components: string[];
+    readonly values: Float64Array;
+  } | null;
   readonly activeContacts: number;
   readonly interfaces: {
     readonly damage: Float64Array;
     readonly separated: Uint8Array;
+    readonly crackWidth?: Float64Array | null;
+    readonly force?: Float64Array | null;
+    readonly stateCode?: Uint8Array | null;
+  } | null;
+  readonly rebars?: {
+    readonly strain: Float64Array;
+    readonly stress: Float64Array;
+    readonly stateCode: Uint8Array;
+  } | null;
+  readonly contacts?: {
+    readonly points: Float64Array;
+    readonly force: Float64Array;
+    readonly pairIds: Float64Array;
   } | null;
 }
 
@@ -348,12 +438,16 @@ interface AemInterfaceOverlay {
     readonly cracked: number;
     readonly separated: number;
   };
+  readonly stateCounts: readonly [number, number, number, number, number] | null;
+  readonly maxCrackWidth: number | null;
 }
 
 interface AemCrackOverlayOptions {
   readonly cmap: ContourCmap;
   readonly minDamage: number;
   readonly theme: ThemeMode;
+  readonly field?: AemCrackField;
+  readonly minOpening?: number;
 }
 
 const AEM_CRACK_DAMAGE_EPS = 1e-6;
@@ -439,7 +533,9 @@ export function computeAemDebrisMask(model: AemModelData, step: AemStepData | nu
       if (!isSep) intact[bj] = 1;
     }
   }
+  const active = step?.active ?? null;
   for (let e = 0; e < nb; e++) {
+    if (active && active[e] === 0) continue;
     if (touched[e] === 1 && intact[e] === 0) out[e] = 1;
   }
   return out;
@@ -460,15 +556,20 @@ export function computeAemBlockScalar(model: AemModelData, step: AemStepData | n
   const disp = step.displacement;
   const vel = step.velocity;
 
+  const active = step.active ?? null;
   if (field === "is_debris") {
     const mask = computeAemDebrisMask(model, step);
-    for (let e = 0; e < nb; e++) out[e] = mask[e]!;
+    for (let e = 0; e < nb; e++) out[e] = active && active[e] === 0 ? NaN : mask[e]!;
     return out;
   }
 
   if (field === "KE") {
     const rot = new Float64Array(9);
     for (let e = 0; e < nb; e++) {
+      if (active && active[e] === 0) {
+        out[e] = NaN;
+        continue;
+      }
       const m = model.mass[e]!;
       const off = e * ndof;
       if (ndm === 2) {
@@ -491,6 +592,10 @@ export function computeAemBlockScalar(model: AemModelData, step: AemStepData | n
   }
 
   for (let e = 0; e < nb; e++) {
+    if (active && active[e] === 0) {
+      out[e] = NaN;
+      continue;
+    }
     const off = e * ndof;
     switch (field) {
       case "|u|":
@@ -516,13 +621,18 @@ export function computeAemBlockScalar(model: AemModelData, step: AemStepData | n
   return out;
 }
 
-/** Finite min/max and non-finite count for a per-block scalar array. */
-export function aemScalarRange(values: Float64Array, field?: AemBlockField): { range: { min: number; max: number } | null; noValue: number } {
+/** Finite min/max and non-finite count for a per-block scalar array (excluding inactive blocks). */
+export function aemScalarRange(
+  values: Float64Array,
+  field?: AemBlockField,
+  active?: Uint8Array | null,
+): { range: { min: number; max: number } | null; noValue: number } {
   if (field === "is_debris") return { range: { min: 0, max: 1 }, noValue: 0 };
   let min = Infinity;
   let max = -Infinity;
   let noValue = 0;
   for (let i = 0; i < values.length; i++) {
+    if (active && active[i] === 0) continue;
     const v = values[i]!;
     if (!Number.isFinite(v)) {
       noValue++;
@@ -959,6 +1069,7 @@ export function computeAemBlockPositions(
   layout: AemBlockLayout = buildAemBlockLayout(model),
   outTris?: Float32Array,
   outEdges?: Float32Array,
+  active?: Uint8Array | null,
 ): { triangles: Float32Array; edges: Float32Array } {
   const triangles = outTris && outTris.length === layout.numTriangles * 9 ? outTris : new Float32Array(layout.numTriangles * 9);
   const edges = outEdges && outEdges.length === layout.numEdges * 6 ? outEdges : new Float32Array(layout.numEdges * 6);
@@ -979,6 +1090,12 @@ export function computeAemBlockPositions(
     edges[edgeOff++] = ax; edges[edgeOff++] = ay; edges[edgeOff++] = az;
     edges[edgeOff++] = bx; edges[edgeOff++] = by; edges[edgeOff++] = bz;
   };
+  const zeroSpan = (nTri: number, nEdg: number): void => {
+    triangles.fill(0, triOff, triOff + nTri * 9);
+    triOff += nTri * 9;
+    edges.fill(0, edgeOff, edgeOff + nEdg * 6);
+    edgeOff += nEdg * 6;
+  };
 
   if (model.ndm === 3) {
     const edgeOffsets = layout.edgeOffsets;
@@ -989,6 +1106,14 @@ export function computeAemBlockPositions(
       const v1 = Math.trunc(model.vertexOffsets[e + 1]!);
       const k = v1 - v0;
       if (k < 4) continue;
+      const triStart = layout.capOffsets[e]!;
+      const triEnd = layout.capOffsets[e + 1]!;
+      const eStart = edgeOffsets ? edgeOffsets[e]! : 0;
+      const eEnd = edgeOffsets ? edgeOffsets[e + 1]! : 0;
+      if (active && active[e] === 0) {
+        zeroSpan((triEnd - triStart) / 3, (eEnd - eStart) / 2);
+        continue;
+      }
       if (k > wxBuf.length) { wxBuf = new Float64Array(k); wyBuf = new Float64Array(k); wzBuf = new Float64Array(k); }
 
       const ux = displacement ? scale * displacement[e * 6]! : 0;
@@ -1014,14 +1139,11 @@ export function computeAemBlockPositions(
         wyBuf[j] = cy + r10 * lx + r11 * ly + r12 * lz;
         wzBuf[j] = cz + r20 * lx + r21 * ly + r22 * lz;
       }
-      const triStart = layout.capOffsets[e]!;
-      const triEnd = layout.capOffsets[e + 1]!;
       for (let t = triStart; t < triEnd; t += 3) {
         const i0 = layout.capIndices[t]!, i1 = layout.capIndices[t + 1]!, i2 = layout.capIndices[t + 2]!;
         pushTri(wxBuf[i0]!, wyBuf[i0]!, wzBuf[i0]!, wxBuf[i1]!, wyBuf[i1]!, wzBuf[i1]!, wxBuf[i2]!, wyBuf[i2]!, wzBuf[i2]!);
       }
       if (edgeOffsets && edgeIndices) {
-        const eStart = edgeOffsets[e]!, eEnd = edgeOffsets[e + 1]!;
         for (let ei = eStart; ei < eEnd; ei += 2) {
           const i0 = edgeIndices[ei]!, i1 = edgeIndices[ei + 1]!;
           pushEdge(wxBuf[i0]!, wyBuf[i0]!, wzBuf[i0]!, wxBuf[i1]!, wyBuf[i1]!, wzBuf[i1]!);
@@ -1036,6 +1158,12 @@ export function computeAemBlockPositions(
     const v1 = Math.trunc(model.vertexOffsets[e + 1]!);
     const k = v1 - v0;
     if (k < 3) continue;
+    const capStart = layout.capOffsets[e]!;
+    const capEnd = layout.capOffsets[e + 1]!;
+    if (active && active[e] === 0) {
+      zeroSpan(2 * ((capEnd - capStart) / 3) + 2 * k, 3 * k);
+      continue;
+    }
     if (k > wxBuf.length) { wxBuf = new Float64Array(k); wyBuf = new Float64Array(k); }
 
     const ux = displacement ? scale * displacement[e * 3]! : 0;
@@ -1053,8 +1181,6 @@ export function computeAemBlockPositions(
       wyBuf[j] = cy + s * vx + c * vy;
     }
 
-    const capStart = layout.capOffsets[e]!;
-    const capEnd = layout.capOffsets[e + 1]!;
     for (let t = capStart; t < capEnd; t += 3) {
       const i0 = layout.capIndices[t]!, i1 = layout.capIndices[t + 1]!, i2 = layout.capIndices[t + 2]!;
       pushTri(wxBuf[i0]!, wyBuf[i0]!, hz, wxBuf[i1]!, wyBuf[i1]!, hz, wxBuf[i2]!, wyBuf[i2]!, hz);
@@ -1096,6 +1222,8 @@ export function computeAemInterfaceOverlay(
     ribbonColors: outBuffers?.ribbonColors ?? new Float32Array(0),
     ribbonVertexCount: 0,
     counts: { intact: 0, cracked: 0, separated: 0 },
+    stateCounts: null,
+    maxCrackWidth: null,
   });
   if (!ifc || ifc.ids.length === 0) return emptyOverlay();
 
@@ -1109,21 +1237,71 @@ export function computeAemInterfaceOverlay(
   const ni = ifc.ids.length;
   const nb = model.blockIds.length;
   const disp = step?.displacement ?? null;
+  const active = step?.active ?? null;
   const dmgArr = step?.interfaces?.damage ?? null;
   const sepArr = step?.interfaces?.separated ?? null;
+  const cwArr = step?.interfaces?.crackWidth ?? null;
+  const scArr = step?.interfaces?.stateCode ?? null;
+  const wantField: AemCrackField =
+    opts.field === "crack_width" && cwArr
+      ? "crack_width"
+      : opts.field === "state_code" && scArr
+        ? "state_code"
+        : "damage";
   const minDmg = Math.max(0, Math.min(1, Number.isFinite(opts.minDamage) ? opts.minDamage : 0));
+  const minOpen = Math.max(0, Number.isFinite(opts.minOpening ?? 0) ? (opts.minOpening ?? 0) : 0);
   const okSrgb = hexToRgb(themeTokens(opts.theme).ok);
   const okLin: [number, number, number] = [toLinear(okSrgb[0]), toLinear(okSrgb[1]), toLinear(okSrgb[2])];
+  const stateSwatchesLin: [number, number, number][] = AEM_STATE_CODE_SWATCHES.map((sw, idx) => {
+    if (idx === 0) return okLin;
+    const rgb = hexToRgb(sw.hex);
+    return [toLinear(rgb[0]), toLinear(rgb[1]), toLinear(rgb[2])];
+  });
+
+  const ifaceActive = (m: number): boolean => {
+    if (!active) return true;
+    const bi = Math.trunc(ifc.blockPairs[m * 2]!);
+    const bj = Math.trunc(ifc.blockPairs[m * 2 + 1]!);
+    if (bi >= 0 && bi < nb && active[bi] === 0) return false;
+    if (bj >= 0 && bj < nb && active[bj] === 0) return false;
+    return true;
+  };
 
   let intact = 0, cracked = 0, separated = 0;
   let drawIntact = 0, drawCracked = 0, drawSeparated = 0;
+  const scCounts: [number, number, number, number, number] | null = scArr ? [0, 0, 0, 0, 0] : null;
+  let maxCw = 0;
   for (let m = 0; m < ni; m++) {
+    if (!ifaceActive(m)) continue;
     const dmg = dmgArr ? dmgArr[m]! : 0;
     const sep = sepArr ? sepArr[m]! : 0;
+    const cw = cwArr ? Math.max(0, cwArr[m]!) : 0;
+    if (cwArr && Number.isFinite(cw) && cw > maxCw) maxCw = cw;
+    const sc = scArr ? Math.min(4, Math.max(0, scArr[m]!)) : null;
+    if (scCounts && sc !== null) scCounts[sc] = scCounts[sc]! + 1;
     const st = classifyAemInterface(dmg, sep);
-    if (st === "separated") { separated++; drawSeparated++; }
-    else if (st === "cracked") { cracked++; if (dmg >= minDmg) drawCracked++; }
-    else { intact++; if (minDmg <= 0) drawIntact++; }
+    if (st === "separated") {
+      separated++;
+      drawSeparated++;
+    } else if (st === "cracked") {
+      cracked++;
+      const pass =
+        wantField === "crack_width"
+          ? cw >= minOpen
+          : wantField === "state_code"
+            ? true
+            : dmg >= minDmg;
+      if (pass) drawCracked++;
+    } else {
+      intact++;
+      const pass =
+        wantField === "crack_width"
+          ? minOpen <= 0
+          : wantField === "state_code"
+            ? minDmg <= 0
+            : minDmg <= 0;
+      if (pass) drawIntact++;
+    }
   }
 
   const nSegs = is3D ? (drawIntact + drawCracked) * 4 + drawSeparated * 8 : drawIntact * 2 + (drawCracked + drawSeparated) * 4;
@@ -1144,8 +1322,18 @@ export function computeAemInterfaceOverlay(
     lineColors[lCol++] = r; lineColors[lCol++] = g; lineColors[lCol++] = b;
   };
 
-  const colorOf = (dmg: number, sep: number, st: AemInterfaceStatus): [number, number, number] => {
+  const colorOf = (m: number, dmg: number, sep: number, st: AemInterfaceStatus): [number, number, number] => {
+    if (wantField === "state_code" && scArr) {
+      const code = Math.min(4, Math.max(0, scArr[m]!));
+      return stateSwatchesLin[code]!;
+    }
     if (st === "intact") return okLin;
+    if (wantField === "crack_width" && cwArr) {
+      const cw = Math.max(0, Number.isFinite(cwArr[m]!) ? cwArr[m]! : 0);
+      const hi = Math.max(maxCw, minOpen + 1e-12);
+      const s = sampleCmap(opts.cmap, rampT(cw, minOpen, hi));
+      return [toLinear(s[0]), toLinear(s[1]), toLinear(s[2])];
+    }
     const val = sep !== 0 ? 1.0 : Math.max(0, Math.min(1, Number.isFinite(dmg) ? dmg : 0));
     const s = sampleCmap(opts.cmap, rampT(val, minDmg, 1.0));
     return [toLinear(s[0]), toLinear(s[1]), toLinear(s[2])];
@@ -1193,16 +1381,21 @@ export function computeAemInterfaceOverlay(
     };
 
     for (let m = 0; m < ni; m++) {
+      if (!ifaceActive(m)) continue;
       const dmg = dmgArr ? dmgArr[m]! : 0;
       const sep = sepArr ? sepArr[m]! : 0;
+      const cw = cwArr ? Math.max(0, cwArr[m]!) : 0;
       const status = classifyAemInterface(dmg, sep);
-      if (status === "intact" && minDmg > 0) continue;
-      if (status === "cracked" && dmg < minDmg) continue;
+      if (status === "intact") {
+        if (wantField === "crack_width" ? minOpen > 0 : minDmg > 0) continue;
+      } else if (status === "cracked") {
+        if (wantField === "crack_width" ? cw < minOpen : wantField === "damage" && dmg < minDmg) continue;
+      }
       const bi = Math.trunc(ifc.blockPairs[m * 2]!);
       const bj = Math.trunc(ifc.blockPairs[m * 2 + 1]!);
       const base = m * 12;
       transformQuad3D(bi, base, quadA);
-      const [r, g, b] = colorOf(dmg, sep, status);
+      const [r, g, b] = colorOf(m, dmg, sep, status);
       if (status === "intact") {
         pushQuadEdges(quadA, r, g, b);
       } else if (status === "cracked") {
@@ -1216,7 +1409,17 @@ export function computeAemInterfaceOverlay(
         pushQuadFill(quadB, r, g, b);
       }
     }
-    return { linePositions, lineColors, lineVertexCount: nSegs * 2, ribbonPositions, ribbonColors, ribbonVertexCount: nRibbonTris * 3, counts: { intact, cracked, separated } };
+    return {
+      linePositions,
+      lineColors,
+      lineVertexCount: lPos / 3,
+      ribbonPositions,
+      ribbonColors,
+      ribbonVertexCount: rPos / 3,
+      counts: { intact, cracked, separated },
+      stateCounts: scCounts,
+      maxCrackWidth: cwArr ? maxCw : null,
+    };
   }
 
   const faceSegments = ifc.faceSegments!;
@@ -1231,11 +1434,16 @@ export function computeAemInterfaceOverlay(
   };
 
   for (let m = 0; m < ni; m++) {
+    if (!ifaceActive(m)) continue;
     const dmg = dmgArr ? dmgArr[m]! : 0;
     const sep = sepArr ? sepArr[m]! : 0;
+    const cw = cwArr ? Math.max(0, cwArr[m]!) : 0;
     const status = classifyAemInterface(dmg, sep);
-    if (status === "intact" && minDmg > 0) continue;
-    if (status === "cracked" && dmg < minDmg) continue;
+    if (status === "intact") {
+      if (wantField === "crack_width" ? minOpen > 0 : minDmg > 0) continue;
+    } else if (status === "cracked") {
+      if (wantField === "crack_width" ? cw < minOpen : wantField === "damage" && dmg < minDmg) continue;
+    }
     const bi = Math.trunc(ifc.blockPairs[m * 2]!);
     const bj = Math.trunc(ifc.blockPairs[m * 2 + 1]!);
     const px0 = faceSegments[m * 4]!, py0 = faceSegments[m * 4 + 1]!, px1 = faceSegments[m * 4 + 2]!, py1 = faceSegments[m * 4 + 3]!;
@@ -1254,7 +1462,7 @@ export function computeAemInterfaceOverlay(
     const [ax1, ay1] = moveWith(bi, px1, py1);
     const [bx0, by0] = moveWith(bj, px0, py0);
     const [bx1, by1] = moveWith(bj, px1, py1);
-    const [r, g, b] = colorOf(dmg, sep, status);
+    const [r, g, b] = colorOf(m, dmg, sep, status);
 
     if (status === "intact") {
       const mx0 = 0.5 * (ax0 + bx0), my0 = 0.5 * (ay0 + by0), mx1 = 0.5 * (ax1 + bx1), my1 = 0.5 * (ay1 + by1);
@@ -1275,5 +1483,186 @@ export function computeAemInterfaceOverlay(
       pushRibbonQuad(bx0, by0, bx1, by1, hz, r, g, b);
     }
   }
-  return { linePositions, lineColors, lineVertexCount: nSegs * 2, ribbonPositions, ribbonColors, ribbonVertexCount: nRibbonTris * 3, counts: { intact, cracked, separated } };
+  return {
+    linePositions,
+    lineColors,
+    lineVertexCount: lPos / 3,
+    ribbonPositions,
+    ribbonColors,
+    ribbonVertexCount: rPos / 3,
+    counts: { intact, cracked, separated },
+    stateCounts: scCounts,
+    maxCrackWidth: cwArr ? maxCw : null,
+  };
+}
+
+/**
+ * Build Springs-card `ArrowLayer` records (`ARROW_STRIDE` floats per glyph) for
+ * minor-4 AEM rebars (`MODEL/AEM_REBARS` + `ON_AEM_REBARS`) and active contact
+ * forces (`ON_AEM_CONTACTS`) (ADR 0142 Slice 5).
+ */
+export function buildAemSpringsArrows3D(
+  model: AemModelData,
+  step: AemStepData | null,
+  deformScale: number,
+  radius: number,
+  opts: { scale: number; colorBy: "mono" | "magnitude"; theme: ThemeMode },
+): { arrows: Float32Array; rebarCount: number; contactCount: number } {
+  if (!step) return { arrows: new Float32Array(0), rebarCount: 0, contactCount: 0 };
+  const safeRadius = radius > 0 && Number.isFinite(radius) ? radius : 1;
+  const baseLen = Math.max(safeRadius * 0.22, 1e-4) * opts.scale;
+  const palette = loadsColourPalette(opts.theme);
+  const ndm = model.ndm;
+  const nb = model.blockIds.length;
+  const disp = step.displacement;
+  const active = step.active ?? null;
+  let maxThk2D = 1.0;
+  if (ndm === 2 && model.thickness && model.thickness.length > 0) {
+    maxThk2D = 0;
+    for (let b = 0; b < model.thickness.length; b++) {
+      const t = model.thickness[b]!;
+      if (Number.isFinite(t) && t > maxThk2D) maxThk2D = t;
+    }
+    if (maxThk2D <= 0) maxThk2D = 1.0;
+  }
+
+  type ArrowRec = {
+    anchor: [number, number, number];
+    dir: [number, number, number];
+    len: number;
+    rgb: readonly [number, number, number];
+    heads: number;
+    priority: number;
+    anchorMode: number;
+  };
+  const recs: ArrowRec[] = [];
+
+  // 1. Rebar glyphs from MODEL/AEM_REBARS + ON_AEM_REBARS
+  let rebarCount = 0;
+  const mReb = model.rebars ?? null;
+  const sReb = step.rebars ?? null;
+  const ifc = model.interfaces;
+  if (mReb && sReb && mReb.ids.length > 0) {
+    const nr = mReb.ids.length;
+    let maxStress = 0;
+    for (let r = 0; r < nr; r++) {
+      const a = Math.abs(sReb.stress[r]!);
+      if (Number.isFinite(a) && a > maxStress) maxStress = a;
+    }
+    const rot = new Float64Array(9);
+    for (let r = 0; r < nr; r++) {
+      const ifcIdx = Math.trunc(mReb.ifaceIndex[r]!);
+      let bi = -1, bj = -1;
+      if (ifc && ifcIdx >= 0 && ifcIdx < ifc.ids.length) {
+        bi = Math.trunc(ifc.blockPairs[ifcIdx * 2]!);
+        bj = Math.trunc(ifc.blockPairs[ifcIdx * 2 + 1]!);
+      }
+      if (active && ((bi >= 0 && bi < nb && active[bi] === 0) || (bj >= 0 && bj < nb && active[bj] === 0))) continue;
+
+      let px = mReb.anchor0[r * ndm]!, py = mReb.anchor0[r * ndm + 1]!;
+      let pz: number;
+      if (ndm === 3) {
+        pz = mReb.anchor0[r * 3 + 2]!;
+      } else {
+        const ti = bi >= 0 && bi < nb ? (model.thickness?.[bi] ?? maxThk2D) : maxThk2D;
+        const tj = bj >= 0 && bj < nb ? (model.thickness?.[bj] ?? maxThk2D) : maxThk2D;
+        const thk = Math.max(ti, tj);
+        pz = 0.5 * thk + Math.max(0.05 * thk, 1e-3);
+      }
+      let dx = mReb.axis0[r * ndm]!, dy = mReb.axis0[r * ndm + 1]!, dz = ndm === 3 ? mReb.axis0[r * 3 + 2]! : 0;
+
+      // Move anchor and axis with the reference host block bi when deformed
+      if (bi >= 0 && bi < nb && deformScale !== 0) {
+        if (ndm === 2) {
+          const cx0 = model.centroid0[bi * 2]!, cy0 = model.centroid0[bi * 2 + 1]!;
+          const th = deformScale * disp[bi * 3 + 2]!;
+          const c = Math.cos(th), s = Math.sin(th);
+          const lx = px - cx0, ly = py - cy0;
+          px = cx0 + deformScale * disp[bi * 3]! + c * lx - s * ly;
+          py = cy0 + deformScale * disp[bi * 3 + 1]! + s * lx + c * ly;
+          const ndx = c * dx - s * dy, ndy = s * dx + c * dy;
+          dx = ndx; dy = ndy;
+        } else {
+          const cx0 = model.centroid0[bi * 3]!, cy0 = model.centroid0[bi * 3 + 1]!, cz0 = model.centroid0[bi * 3 + 2]!;
+          writeRodriguesMatrix(deformScale * disp[bi * 6 + 3]!, deformScale * disp[bi * 6 + 4]!, deformScale * disp[bi * 6 + 5]!, rot, 0);
+          const lx = px - cx0, ly = py - cy0, lz = pz - cz0;
+          px = cx0 + deformScale * disp[bi * 6]! + rot[0]! * lx + rot[1]! * ly + rot[2]! * lz;
+          py = cy0 + deformScale * disp[bi * 6 + 1]! + rot[3]! * lx + rot[4]! * ly + rot[5]! * lz;
+          pz = cz0 + deformScale * disp[bi * 6 + 2]! + rot[6]! * lx + rot[7]! * ly + rot[8]! * lz;
+          const ndx = rot[0]! * dx + rot[1]! * dy + rot[2]! * dz;
+          const ndy = rot[3]! * dx + rot[4]! * dy + rot[5]! * dz;
+          const ndz = rot[6]! * dx + rot[7]! * dy + rot[8]! * dz;
+          dx = ndx; dy = ndy; dz = ndz;
+        }
+      }
+      const dLen = Math.hypot(dx, dy, dz);
+      if (dLen <= 1e-12) continue;
+      dx /= dLen; dy /= dLen; dz /= dLen;
+      const stress = sReb.stress[r]!;
+      const ratio = maxStress > 1e-30 && Number.isFinite(stress) ? Math.abs(stress) / maxStress : 0.5;
+      const sc = Math.min(2, Math.max(0, sReb.stateCode[r]!));
+      const rgb: readonly [number, number, number] =
+        opts.colorBy === "magnitude" ? sampleCmap("jet", ratio) : AEM_REBAR_SWATCHES[sc]!;
+      const sign = Number.isFinite(stress) && stress < 0 ? -1 : 1;
+      recs.push({
+        anchor: [px, py, pz],
+        dir: [sign * dx, sign * dy, sign * dz],
+        len: baseLen * (0.35 + 0.65 * ratio),
+        rgb,
+        heads: 2,
+        priority: 0.5 + 0.5 * ratio,
+        anchorMode: ANCHOR.tail,
+      });
+      rebarCount++;
+    }
+  }
+
+  // 2. Active contact force arrows from ON_AEM_CONTACTS
+  let contactCount = 0;
+  const con = step.contacts ?? null;
+  if (con && con.points.length >= ndm) {
+    const nc = Math.floor(con.points.length / ndm);
+    let maxF = 0;
+    for (let c = 0; c < nc; c++) {
+      const fx = con.force[c * ndm]!, fy = con.force[c * ndm + 1]!, fz = ndm === 3 ? con.force[c * 3 + 2]! : 0;
+      const m = Math.hypot(fx, fy, fz);
+      if (Number.isFinite(m) && m > maxF) maxF = m;
+    }
+    const zContact2D = 0.5 * maxThk2D + Math.max(0.05 * maxThk2D, 1e-3);
+    for (let c = 0; c < nc; c++) {
+      const px = con.points[c * ndm]!, py = con.points[c * ndm + 1]!, pz = ndm === 3 ? con.points[c * 3 + 2]! : zContact2D;
+      const fx = con.force[c * ndm]!, fy = con.force[c * ndm + 1]!, fz = ndm === 3 ? con.force[c * 3 + 2]! : 0;
+      const mag = Math.hypot(fx, fy, fz);
+      if (!Number.isFinite(mag) || mag <= 1e-30) continue;
+      const ratio = maxF > 1e-30 ? mag / maxF : 1;
+      const rgb: readonly [number, number, number] = opts.colorBy === "magnitude" ? sampleCmap("jet", ratio) : palette.mono;
+      recs.push({
+        anchor: [px, py, pz],
+        dir: [fx / mag, fy / mag, fz / mag],
+        len: baseLen * (0.35 + 0.65 * ratio),
+        rgb,
+        heads: 1,
+        priority: ratio,
+        anchorMode: ANCHOR.tip,
+      });
+      contactCount++;
+    }
+  }
+
+  if (recs.length === 0) return { arrows: new Float32Array(0), rebarCount: 0, contactCount: 0 };
+  const arrows = new Float32Array(recs.length * ARROW_STRIDE);
+  for (let i = 0; i < recs.length; i++) {
+    const it = recs[i]!;
+    const o = i * ARROW_STRIDE;
+    arrows.set(it.anchor, o + ARROW.tip);
+    arrows.set(it.dir, o + ARROW.dir);
+    arrows[o + ARROW.len] = it.len;
+    arrows.set(it.rgb, o + ARROW.rgb);
+    arrows[o + ARROW.heads] = it.heads;
+    arrows[o + ARROW.bar] = BAR.none;
+    arrows[o + ARROW.priority] = it.priority;
+    arrows[o + ARROW.anchor] = it.anchorMode;
+  }
+  thinningLevels(arrows, safeRadius);
+  return { arrows, rebarCount, contactCount };
 }

@@ -19,10 +19,17 @@ import numpy as np
 from numpy import ndarray
 
 if TYPE_CHECKING:
-    from ._slabs import AemBlockSlab, AemInterfaceSlab
+    from ._slabs import (
+        AemBlockSlab,
+        AemContactSlab,
+        AemConversionLog,
+        AemInterfaceSlab,
+        AemRebarSlab,
+    )
     from .readers._ladruno_aem import (
         AemBlockRegistry,
         AemInterfaceRegistry,
+        AemRebarRegistry,
         AemStage,
     )
     from .Results import Results
@@ -149,6 +156,56 @@ class AemInterfacesView:
         return st.read_interfaces(component, ids=_select_ids(ids), outputs=outputs)
 
 
+class AemRebarsView:
+    """``results.aem.rebars`` — minor-4 reinforcement-bar registry and field queries."""
+
+    def __init__(self, parent: AemResultsComposite) -> None:
+        self._p = parent
+
+    def registry(self, *, stage: str | None = None) -> AemRebarRegistry:
+        """Static rebar metadata (ids, iface_index, anchor0, axis0, area)."""
+        return self._p._stage(stage).rebar_registry()
+
+    def components(self, *, stage: str | None = None) -> list[str]:
+        """Available rebar component names (``STRAIN``, ``STRESS``, ``STATE_CODE``)."""
+        return self._p._stage(stage).rebar_components()
+
+    def get(
+        self,
+        *,
+        component: str,
+        ids: Iterable[int] | ndarray | None = None,
+        time: OutputSelect = None,
+        step: int | Iterable[int] | None = None,
+        stage: str | None = None,
+    ) -> AemRebarSlab:
+        """Read one rebar component as a dense :class:`AemRebarSlab`."""
+        st = self._p._stage(stage)
+        steps, _ = st.committed_rebar_steps()
+        outputs = _select_outputs(steps, time=time, step=step)
+        return st.read_rebars(component, ids=_select_ids(ids), outputs=outputs)
+
+
+class AemContactsView:
+    """``results.aem.contacts`` — minor-4 CSR active-contact force queries."""
+
+    def __init__(self, parent: AemResultsComposite) -> None:
+        self._p = parent
+
+    def get(
+        self,
+        *,
+        time: OutputSelect = None,
+        step: int | Iterable[int] | None = None,
+        stage: str | None = None,
+    ) -> AemContactSlab:
+        """Read active contacts as a CSR :class:`AemContactSlab`."""
+        st = self._p._stage(stage)
+        steps, _ = st.committed_contact_steps()
+        outputs = _select_outputs(steps, time=time, step=step)
+        return st.read_contacts(outputs=outputs)
+
+
 class AemResultsComposite:
     """``results.aem``: AEM rigid-block and dual-interface outputs of a ``.ladruno``."""
 
@@ -156,6 +213,8 @@ class AemResultsComposite:
         self._r = results
         self.blocks = AemBlocksView(self)
         self.interfaces = AemInterfacesView(self)
+        self.rebars = AemRebarsView(self)
+        self.contacts = AemContactsView(self)
 
     def __repr__(self) -> str:
         return f"<AemResultsComposite of {self._r._reader_path()}>"
@@ -194,6 +253,14 @@ class AemResultsComposite:
     def spatial_dim(self, *, stage: str | None = None) -> int:
         """Spatial dimension (``2`` or ``3``) of the AEM stage."""
         return self._stage(stage).spatial_dim
+
+    def format_minor_version(self, *, stage: str | None = None) -> int:
+        """Contract 2 ``INFO/FORMAT_MINOR_VERSION`` (``3`` or ``>= 4``)."""
+        return self._stage(stage).format_minor_version
+
+    def conversions(self, *, stage: str | None = None) -> AemConversionLog:
+        """Reserved Stage-2 CSR conversion log from ``RESULTS/ON_DOMAIN/CONVERSIONS``."""
+        return self._stage(stage).read_conversions()
 
     def deformed_vertices(
         self, step: int, *, stage: str | None = None,

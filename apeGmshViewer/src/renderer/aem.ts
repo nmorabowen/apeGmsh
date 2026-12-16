@@ -16,7 +16,7 @@ import {
   type AemModelData,
   type AemStepData,
 } from "../state/aem.ts";
-import type { ContourCmap } from "../state/types/contour.ts";
+import type { AemCrackField, ContourCmap } from "../state/types.ts";
 import { themeTokens, toHexNumber, type ThemeMode } from "../theme/tokens.ts";
 
 /** One AEM stage frame handed from `Effects` to `Viewport.showAem`. */
@@ -34,8 +34,16 @@ export interface AemFrame {
   range: { min: number; max: number } | null;
   cmap: ContourCmap;
   showCracks: boolean;
+  crackField?: AemCrackField;
   crackCmap: ContourCmap;
   minDamage: number;
+  minOpening?: number;
+  /** Minor-4 Springs-card ArrowLayer glyphs for rebars & active contacts. */
+  showSprings?: boolean;
+  springsScale?: number;
+  springsHeadSize?: number;
+  springsColorBy?: "mono" | "magnitude";
+  springsThin?: boolean;
   opacity: number;
   showEdges: boolean;
   /** Fit the camera once when AEM is opened without a paired mesh/geometry. */
@@ -116,9 +124,9 @@ export class AemLayer {
     const layout = this.layout!;
     const effectiveScale = frame.deformOn ? frame.deformScale : 0;
 
-    // 1. Update block triangles and outline edges in place (scale applied before Rodrigues exp).
+    // 1. Update block triangles and outline edges in place (scale applied before Rodrigues exp; inactive blocks collapsed).
     if (this.blockMesh && this.blockEdges && this.triBuf && this.triColBuf && this.edgeBuf) {
-      computeAemBlockPositions(frame.model, frame.step?.displacement ?? null, effectiveScale, layout, this.triBuf, this.edgeBuf);
+      computeAemBlockPositions(frame.model, frame.step?.displacement ?? null, effectiveScale, layout, this.triBuf, this.edgeBuf, frame.step?.active ?? null);
       const triGeo = this.blockMesh.geometry;
       (triGeo.getAttribute("position") as THREE.BufferAttribute).needsUpdate = true;
 
@@ -163,7 +171,13 @@ export class AemLayer {
           frame.model,
           frame.step,
           effectiveScale,
-          { cmap: frame.crackCmap, minDamage: frame.minDamage, theme: look.theme },
+          {
+            cmap: frame.crackCmap,
+            minDamage: frame.minDamage,
+            minOpening: frame.minOpening ?? 0,
+            field: frame.crackField ?? "damage",
+            theme: look.theme,
+          },
           this.overlayBufs,
         );
         const lg = this.crackLines.geometry;

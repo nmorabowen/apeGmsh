@@ -28,6 +28,7 @@ What this module enforces, by the fork's Contract 2 specification
 from __future__ import annotations
 
 import re
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,7 +37,13 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from numpy import ndarray
 
-from .._slabs import AemBlockSlab, AemInterfaceSlab
+from .._slabs import (
+    AemBlockSlab,
+    AemContactSlab,
+    AemConversionLog,
+    AemInterfaceSlab,
+    AemRebarSlab,
+)
 
 if TYPE_CHECKING:
     import h5py
@@ -44,6 +51,8 @@ if TYPE_CHECKING:
 
 #: The first ``INFO/FORMAT_MINOR_VERSION`` that may hold AEM groups (ADR 0142 D3).
 FORMAT_MINOR_VERSION_AEM = 3
+#: Widened Domain-native / mixed FE+AEM Contract 2 minor version (ADR 0142 Slice 5).
+FORMAT_MINOR_VERSION_AEM_V4 = 4
 
 #: ``int64`` ids a browser reads exactly (contract §0).
 SAFE_INTEGER = 2 ** 53 - 1
@@ -56,6 +65,15 @@ class AemFormatError(ValueError):
     """A ``.ladruno`` AEM group the fork's Contract 2 refuses.
 
     The message names the file, stage, and rule code (``C2-AEM-…``).
+    """
+
+
+class AemSynthesizedGeometryWarning(UserWarning):
+    """Minor-4 AEM stage carries ``GEOMETRY_SOURCE = "synthesized"`` (Round 14 Y2).
+
+    ``LadrunoRecorder`` synthesized 2D block outlines from incident interface
+    faces because ``-aemModel <path.aem.h5>`` was not supplied. Pass
+    ``-aemModel`` to record exact Contract 1 block polygons.
     """
 
 
@@ -99,6 +117,19 @@ def _attr_int(attrs: Any, name: str, where: str, *, default: int | None = None) 
             "(C2-AEM-ATTR)."
         )
     return int(val)
+
+
+def _attr_str(
+    attrs: Any, name: str, where: str, *, required: bool = False, non_empty: bool = False,
+) -> str | None:
+    if name not in attrs:
+        if required:
+            raise AemFormatError(f"{where}: attribute {name!r} is missing (C2-AEM-ATTR).")
+        return None
+    s = _text(attrs[name]).strip()
+    if non_empty and not s:
+        raise AemFormatError(f"{where}: attribute {name!r} is empty (C2-AEM-ATTR).")
+    return s
 
 
 def _dataset(
@@ -197,10 +228,12 @@ def rodrigues_matrices(rotvecs: ndarray) -> ndarray:
 def scan_aem_stages(h5: h5py.File, path: Path) -> frozenset[str]:
     """Return ``MODEL_STAGE`` group names holding AEM groups.
 
-    Refuses half-groups (``C2-AEM-PAIR``), AEM groups in minor < 3
-    (``C2-AEM-MINOR``), and partitioned AEM files (``C2-AEM-PART``).
+    Refuses half-groups (``C2-AEM-PAIR``), AEM groups in minor < 3 or
+    minor-4-only groups in minor < 4 (``C2-AEM-MINOR``), and partitioned
+    AEM files (``C2-AEM-PART``).
     """
     names: list[str] = []
+    v4_only_names: list[str] = []
     for name in h5:
         if not name.startswith(_STAGE_PREFIX):
             continue
@@ -209,6 +242,9 @@ def scan_aem_stages(h5: h5py.File, path: Path) -> frozenset[str]:
         has_rb = "RESULTS" in grp and "ON_AEM_BLOCKS" in grp["RESULTS"]
         has_mi = "MODEL" in grp and "AEM_INTERFACES" in grp["MODEL"]
         has_ri = "RESULTS" in grp and "ON_AEM_INTERFACES" in grp["RESULTS"]
+        has_mr = "MODEL" in grp and "AEM_REBARS" in grp["MODEL"]
+        has_rr = "RESULTS" in grp and "ON_AEM_REBARS" in grp["RESULTS"]
+        has_rc = "RESULTS" in grp and "ON_AEM_CONTACTS" in grp["RESULTS"]
         if has_mb != has_rb:
             present, absent = (
                 ("MODEL/AEM_BLOCKS", "RESULTS/ON_AEM_BLOCKS") if has_mb
@@ -227,21 +263,44 @@ def scan_aem_stages(h5: h5py.File, path: Path) -> frozenset[str]:
                 f"{path.name} {name}: {present} is present but {absent} is "
                 "missing; both must be present together (C2-AEM-PAIR)."
             )
+        if has_mr != has_rr:
+            present, absent = (
+                ("MODEL/AEM_REBARS", "RESULTS/ON_AEM_REBARS") if has_mr
+                else ("RESULTS/ON_AEM_REBARS", "MODEL/AEM_REBARS")
+            )
+            raise AemFormatError(
+                f"{path.name} {name}: {present} is present but {absent} is "
+                "missing; both must be present together (C2-AEM-PAIR)."
+            )
         if has_mi and not has_mb:
             raise AemFormatError(
                 f"{path.name} {name}: MODEL/AEM_INTERFACES is present without "
                 "MODEL/AEM_BLOCKS (C2-AEM-PAIR)."
             )
+        if has_mr and not has_mi:
+            raise AemFormatError(
+                f"{path.name} {name}: MODEL/AEM_REBARS is present without "
+                "MODEL/AEM_INTERFACES (C2-AEM-PAIR)."
+            )
+        if has_rc and not has_mb:
+            raise AemFormatError(
+                f"{path.name} {name}: RESULTS/ON_AEM_CONTACTS is present without "
+                "MODEL/AEM_BLOCKS (C2-AEM-PAIR)."
+            )
+        if has_mr or has_rc or (has_rb and "ACTIVE" in grp["RESULTS"]["ON_AEM_BLOCKS"]):
+            v4_only_names.append(name)
         if has_mb:
             names.append(name)
     if not names:
         return frozenset()
-    _check_aem_file(h5, path, names)
+    _check_aem_file(h5, path, names, v4_only_names=v4_only_names)
     return frozenset(names)
 
 
-def _check_aem_file(h5: h5py.File, path: Path, names: list[str]) -> None:
-    """Enforce minor >= 3 (``C2-AEM-MINOR``) and serial-only (``C2-AEM-PART``)."""
+def _check_aem_file(
+    h5: h5py.File, path: Path, names: list[str], *, v4_only_names: Sequence[str] = (),
+) -> None:
+    """Enforce minor >= 3 (and >= 4 for minor-4 groups, ``C2-AEM-MINOR``) and serial-only (``C2-AEM-PART``)."""
     info = h5["INFO"]
     minor = _attr_int(info.attrs, "FORMAT_MINOR_VERSION", f"{path.name} INFO", default=0)
     if minor < FORMAT_MINOR_VERSION_AEM:
@@ -250,11 +309,18 @@ def _check_aem_file(h5: h5py.File, path: Path, names: list[str]) -> None:
             f"INFO/FORMAT_MINOR_VERSION is {minor}; AEM requires minor >= "
             f"{FORMAT_MINOR_VERSION_AEM} (C2-AEM-MINOR)."
         )
+    if v4_only_names and minor < FORMAT_MINOR_VERSION_AEM_V4:
+        raise AemFormatError(
+            f"{path.name}: {', '.join(sorted(v4_only_names))} hold minor-4 AEM "
+            f"groups (ACTIVE/AEM_REBARS/ON_AEM_CONTACTS), but "
+            f"INFO/FORMAT_MINOR_VERSION is {minor}; requires minor >= "
+            f"{FORMAT_MINOR_VERSION_AEM_V4} (C2-AEM-MINOR)."
+        )
     partitioned = _attr_int(info.attrs, "PARTITIONED", f"{path.name} INFO", default=0)
     if partitioned == 1 or _PART_FILE_RE.search(path.name):
         raise AemFormatError(
             f"{path.name} is a part file of a partitioned run and holds AEM "
-            f"groups ({', '.join(sorted(names))}). Mode-F AEM is serial in v1, "
+            f"groups ({', '.join(sorted(names))}). AEM is serial in v1, "
             "and a part file with AEM groups is refused (C2-AEM-PART, ADR 0142 D3)."
         )
 
@@ -267,7 +333,7 @@ def _check_aem_file(h5: h5py.File, path: Path, names: list[str]) -> None:
 class AemBlockRegistry:
     """Static block metadata from ``MODEL/AEM_BLOCKS`` (2D or 3D)."""
 
-    ids: ndarray                 # (nb,) int64
+    ids: ndarray                 # (nb,) int64 (minor 3) or int32 (minor >= 4)
     centroids0: ndarray          # (nb, ndm) float64
     mass: ndarray                # (nb,) float64
     inertia: ndarray             # (nb,) in 2D or (nb, 3) in 3D float64
@@ -279,6 +345,12 @@ class AemBlockRegistry:
     face_offsets: ndarray | None = None           # (nb + 1,) int64 in 3D
     face_vert_offsets: ndarray | None = None      # (nF + 1,) int64 in 3D
     face_verts: ndarray | None = None             # (nFV,) int64 in 3D
+    unit_length: str | None = None                # minor >= 4 required attr
+    unit_force: str | None = None                 # minor >= 4 required attr
+    unit_time: str | None = None                  # minor >= 4 required attr
+    unit_system: str | None = None                # minor >= 4 optional attr
+    source_set_id: str | None = None              # minor >= 4 optional uuid4 attr
+    geometry_source: str | None = None            # minor >= 4: "contract1" | "synthesized"
 
     @property
     def n_blocks(self) -> int:
@@ -295,8 +367,8 @@ class AemBlockRegistry:
 class AemInterfaceRegistry:
     """Static dual-interface metadata from ``MODEL/AEM_INTERFACES`` (2D or 3D)."""
 
-    ids: ndarray                 # (ni,) int64
-    block_pairs: ndarray         # (ni, 2) int64
+    ids: ndarray                 # (ni,) int64 (minor 3) or int32 (minor >= 4)
+    block_pairs: ndarray         # (ni, 2) int64 (minor 3) or int32 (minor >= 4)
     num_springs: ndarray         # (ni,) int32
     spatial_dim: int             # 2 or 3
     face_segments: ndarray | None = None   # (ni, 4) float64 in 2D
@@ -304,6 +376,22 @@ class AemInterfaceRegistry:
 
     @property
     def n_interfaces(self) -> int:
+        return int(self.ids.size)
+
+
+@dataclass(frozen=True)
+class AemRebarRegistry:
+    """Static reinforcement-bar metadata from ``MODEL/AEM_REBARS`` (minor >= 4)."""
+
+    ids: ndarray                 # (nr,) int32
+    iface_index: ndarray         # (nr,) int32 (0-based index into MODEL/AEM_INTERFACES)
+    anchor0: ndarray             # (nr, ndm) float64
+    axis0: ndarray               # (nr, ndm) float64
+    area: ndarray                # (nr,) float64
+    spatial_dim: int             # 2 or 3
+
+    @property
+    def n_rebars(self) -> int:
         return int(self.ids.size)
 
 
@@ -336,9 +424,20 @@ class AemStage:
         self._grp = grp
         self._where = where
         self._spatial_dim: int | None = None
+        self._minor_version: int | None = None
         self._block_reg: AemBlockRegistry | None = None
         self._iface_reg: AemInterfaceRegistry | None = None
+        self._rebar_reg: AemRebarRegistry | None = None
         self._validated = False
+
+    @property
+    def format_minor_version(self) -> int:
+        if self._minor_version is None:
+            info = self._grp.file["INFO"]
+            self._minor_version = _attr_int(
+                info.attrs, "FORMAT_MINOR_VERSION", f"{self._where} INFO", default=0,
+            )
+        return self._minor_version
 
     @property
     def spatial_dim(self) -> int:
@@ -359,14 +458,58 @@ class AemStage:
             return
         ndm = self.spatial_dim
         ndof = 3 if ndm == 2 else 6
+        minor = self.format_minor_version
+        is_v4 = minor >= FORMAT_MINOR_VERSION_AEM_V4
+        id_dtypes = ("int32",) if is_v4 else ("int64",)
         mb = self._grp["MODEL"]["AEM_BLOCKS"]
         rb = self._grp["RESULTS"]["ON_AEM_BLOCKS"]
 
-        ids = np.asarray(_dataset(mb, "ID", f"{self._where} MODEL/AEM_BLOCKS", ("int64",), 1)[...])
+        ids = np.asarray(_dataset(mb, "ID", f"{self._where} MODEL/AEM_BLOCKS", id_dtypes, 1)[...])
         _require_safe_ids(ids, f"{self._where} MODEL/AEM_BLOCKS/ID")
         nb = int(ids.size)
         if np.unique(ids).size != nb:
             raise AemFormatError(f"{self._where}: duplicate block IDs (C2-AEM-ID).")
+        if is_v4 and nb > 0:
+            if int(ids.min()) < 0 or (nb > 1 and not bool(np.all(np.diff(ids) > 0))):
+                raise AemFormatError(
+                    f"{self._where}: minor-4 MODEL/AEM_BLOCKS/ID must be >= 0 and "
+                    "strictly increasing Domain node tags (C2-AEM-ID)."
+                )
+            # C2-AEM-NODETAG: every minor-4 block ID must exist in MODEL/NODES/ID
+            # when MODEL/NODES/ID is non-empty (EMPTY_PARTITION absent or 0).
+            empty_part = _attr_int(self._grp.attrs, "EMPTY_PARTITION", self._where, default=0)
+            if empty_part == 0 and "NODES" in self._grp["MODEL"] and "ID" in self._grp["MODEL"]["NODES"]:
+                node_ids = np.asarray(self._grp["MODEL"]["NODES"]["ID"][...]).ravel()
+                if node_ids.size > 0:
+                    missing_tags = np.setdiff1d(ids, node_ids)
+                    if missing_tags.size > 0:
+                        raise AemFormatError(
+                            f"{self._where}: MODEL/AEM_BLOCKS/ID tag(s) "
+                            f"{missing_tags[:8].tolist()} are not in MODEL/NODES/ID "
+                            "(C2-AEM-NODETAG)."
+                        )
+
+        if is_v4:
+            _attr_str(mb.attrs, "UNIT_LENGTH", f"{self._where} MODEL/AEM_BLOCKS", required=True, non_empty=True)
+            _attr_str(mb.attrs, "UNIT_FORCE", f"{self._where} MODEL/AEM_BLOCKS", required=True, non_empty=True)
+            _attr_str(mb.attrs, "UNIT_TIME", f"{self._where} MODEL/AEM_BLOCKS", required=True, non_empty=True)
+            geom_src = _attr_str(
+                mb.attrs, "GEOMETRY_SOURCE", f"{self._where} MODEL/AEM_BLOCKS",
+                required=True, non_empty=True,
+            )
+            if geom_src not in ("contract1", "synthesized"):
+                raise AemFormatError(
+                    f"{self._where}: MODEL/AEM_BLOCKS@GEOMETRY_SOURCE is {geom_src!r}, "
+                    "expected 'contract1' or 'synthesized' (C2-AEM-GEOM)."
+                )
+            if geom_src == "synthesized":
+                warnings.warn(
+                    f"{self._where}: AEM block outlines were synthesized from incident "
+                    "interface faces (GEOMETRY_SOURCE='synthesized'); pass -aemModel "
+                    "<path.aem.h5> to LadrunoRecorder for exact Contract 1 block geometry.",
+                    AemSynthesizedGeometryWarning,
+                    stacklevel=3,
+                )
 
         c0_ds = _dataset(mb, "CENTROID0", f"{self._where} MODEL/AEM_BLOCKS", ("float64",), 2)
         if c0_ds.shape != (nb, ndm):
@@ -419,16 +562,52 @@ class AemStage:
                 f"{self._where}: DISPLACEMENT/VELOCITY trailing shape must be ({nb}, {ndof}) "
                 "(C2-AEM-SHAPE)."
             )
+        if is_v4:
+            if "ENERGY" in rb or "ENERGY_BALANCE" in rb:
+                raise AemFormatError(
+                    f"{self._where}: minor-4 ON_AEM_BLOCKS must not carry ENERGY or "
+                    "ENERGY_BALANCE; use canonical RESULTS/ON_DOMAIN/energyBalance "
+                    "(C2-AEM-ENERGY)."
+                )
+            act_ds = _dataset(rb, "ACTIVE", f"{self._where} RESULTS/ON_AEM_BLOCKS", ("uint8",), 2)
+            if act_ds.shape[1] != nb:
+                raise AemFormatError(
+                    f"{self._where}: ON_AEM_BLOCKS/ACTIVE width {act_ds.shape[1]} != {nb} "
+                    "(C2-AEM-SHAPE)."
+                )
+            n_blk_commit = min(
+                int(rb["STEP"].shape[0]),
+                int(rb["TIME"].shape[0]),
+                int(disp_ds.shape[0]),
+                int(vel_ds.shape[0]),
+                int(act_ds.shape[0]),
+            )
+            if n_blk_commit > 0 and nb > 0:
+                act_vals = np.asarray(act_ds[:n_blk_commit], dtype=np.uint8)
+                if np.any(act_vals > 1):
+                    raise AemFormatError(
+                        f"{self._where}: ON_AEM_BLOCKS/ACTIVE must be strictly in {{0, 1}} "
+                        "(C2-AEM-ACTIVE)."
+                    )
 
+        ni = 0
         if "AEM_INTERFACES" in self._grp["MODEL"]:
             mi = self._grp["MODEL"]["AEM_INTERFACES"]
             ri = self._grp["RESULTS"]["ON_AEM_INTERFACES"]
             i_ids = np.asarray(
-                _dataset(mi, "ID", f"{self._where} MODEL/AEM_INTERFACES", ("int64",), 1)[...]
+                _dataset(mi, "ID", f"{self._where} MODEL/AEM_INTERFACES", id_dtypes, 1)[...]
             )
             _require_safe_ids(i_ids, f"{self._where} MODEL/AEM_INTERFACES/ID")
             ni = int(i_ids.size)
-            bp_ds = _dataset(mi, "BLOCK_PAIRS", f"{self._where} MODEL/AEM_INTERFACES", ("int64",), 2)
+            if np.unique(i_ids).size != ni:
+                raise AemFormatError(f"{self._where}: duplicate interface IDs (C2-AEM-ID).")
+            if is_v4 and ni > 0:
+                if int(i_ids.min()) < 0 or (ni > 1 and not bool(np.all(np.diff(i_ids) > 0))):
+                    raise AemFormatError(
+                        f"{self._where}: minor-4 MODEL/AEM_INTERFACES/ID must be >= 0 and "
+                        "strictly increasing Domain element tags (C2-AEM-ID)."
+                    )
+            bp_ds = _dataset(mi, "BLOCK_PAIRS", f"{self._where} MODEL/AEM_INTERFACES", id_dtypes, 2)
             if bp_ds.shape != (ni, 2):
                 raise AemFormatError(
                     f"{self._where}: BLOCK_PAIRS shape {bp_ds.shape} != ({ni}, 2) (C2-AEM-SHAPE)."
@@ -448,6 +627,86 @@ class AemStage:
             if dmg_ds.shape[1] != ni or sep_ds.shape[1] != ni:
                 raise AemFormatError(
                     f"{self._where}: DAMAGE/SEPARATED width must match ni={ni} (C2-AEM-SHAPE)."
+                )
+            if is_v4:
+                cw_ds = _dataset(ri, "CRACK_WIDTH", f"{self._where} RESULTS/ON_AEM_INTERFACES", ("float64",), 2)
+                frc_ds = _dataset(ri, "FORCE", f"{self._where} RESULTS/ON_AEM_INTERFACES", ("float64",), 3)
+                sc_ds = _dataset(ri, "STATE_CODE", f"{self._where} RESULTS/ON_AEM_INTERFACES", ("uint8",), 2)
+                n_fcomp = 3 if ndm == 2 else 6
+                if cw_ds.shape[1] != ni or sc_ds.shape[1] != ni or frc_ds.shape[1:] != (ni, n_fcomp):
+                    raise AemFormatError(
+                        f"{self._where}: minor-4 ON_AEM_INTERFACES diagnostic shapes must "
+                        f"match ni={ni} and nForce={n_fcomp} (C2-AEM-SHAPE)."
+                    )
+                n_ifc_commit = min(
+                    int(ri["STEP"].shape[0]),
+                    int(ri["TIME"].shape[0]),
+                    int(dmg_ds.shape[0]),
+                    int(sep_ds.shape[0]),
+                    int(cw_ds.shape[0]),
+                    int(frc_ds.shape[0]),
+                    int(sc_ds.shape[0]),
+                )
+                if n_ifc_commit > 0 and ni > 0:
+                    sc_vals = np.asarray(sc_ds[:n_ifc_commit], dtype=np.uint8)
+                    sep_vals = np.asarray(sep_ds[:n_ifc_commit], dtype=np.uint8)
+                    if np.any(sc_vals > 4):
+                        raise AemFormatError(
+                            f"{self._where}: ON_AEM_INTERFACES/STATE_CODE must be in 0..4 "
+                            "(C2-AEM-STATE)."
+                        )
+                    if not bool(np.array_equal(sc_vals == 4, sep_vals == 1)):
+                        raise AemFormatError(
+                            f"{self._where}: ON_AEM_INTERFACES (STATE_CODE == 4) must "
+                            "equal (SEPARATED == 1) (C2-AEM-STATE)."
+                        )
+
+        if "AEM_REBARS" in self._grp["MODEL"]:
+            mr = self._grp["MODEL"]["AEM_REBARS"]
+            rr = self._grp["RESULTS"]["ON_AEM_REBARS"]
+            r_ids = np.asarray(_dataset(mr, "ID", f"{self._where} MODEL/AEM_REBARS", ("int32",), 1)[...])
+            nr = int(r_ids.size)
+            if nr > 0 and (int(r_ids.min()) < 0 or (nr > 1 and not bool(np.all(np.diff(r_ids) > 0)))):
+                raise AemFormatError(
+                    f"{self._where}: MODEL/AEM_REBARS/ID must be >= 0 and strictly increasing "
+                    "(C2-AEM-REBAR)."
+                )
+            r_idx = np.asarray(_dataset(mr, "IFACE_INDEX", f"{self._where} MODEL/AEM_REBARS", ("int32",), 1)[...])
+            if r_idx.shape != (nr,) or (nr > 0 and (int(r_idx.min()) < 0 or int(r_idx.max()) >= ni)):
+                raise AemFormatError(
+                    f"{self._where}: MODEL/AEM_REBARS/IFACE_INDEX out of [0, {ni}) "
+                    "(C2-AEM-REBAR)."
+                )
+            anc_ds = _dataset(mr, "ANCHOR0", f"{self._where} MODEL/AEM_REBARS", ("float64",), 2)
+            ax_ds = _dataset(mr, "AXIS0", f"{self._where} MODEL/AEM_REBARS", ("float64",), 2)
+            area_ds = _dataset(mr, "AREA", f"{self._where} MODEL/AEM_REBARS", ("float64",), 1)
+            if anc_ds.shape != (nr, ndm) or ax_ds.shape != (nr, ndm) or area_ds.shape != (nr,):
+                raise AemFormatError(
+                    f"{self._where}: MODEL/AEM_REBARS geometry shape mismatch for nr={nr} "
+                    "(C2-AEM-REBAR)."
+                )
+            _dataset(rr, "STEP", f"{self._where} RESULTS/ON_AEM_REBARS", ("int32", "int64"), 1)
+            _dataset(rr, "TIME", f"{self._where} RESULTS/ON_AEM_REBARS", ("float64",), 1)
+            eps_ds = _dataset(rr, "STRAIN", f"{self._where} RESULTS/ON_AEM_REBARS", ("float64",), 2)
+            sig_ds = _dataset(rr, "STRESS", f"{self._where} RESULTS/ON_AEM_REBARS", ("float64",), 2)
+            rsc_ds = _dataset(rr, "STATE_CODE", f"{self._where} RESULTS/ON_AEM_REBARS", ("uint8",), 2)
+            if eps_ds.shape[1] != nr or sig_ds.shape[1] != nr or rsc_ds.shape[1] != nr:
+                raise AemFormatError(
+                    f"{self._where}: ON_AEM_REBARS width must match nr={nr} (C2-AEM-REBAR)."
+                )
+
+        if "ON_AEM_CONTACTS" in self._grp["RESULTS"]:
+            rc = self._grp["RESULTS"]["ON_AEM_CONTACTS"]
+            _dataset(rc, "STEP", f"{self._where} RESULTS/ON_AEM_CONTACTS", ("int32", "int64"), 1)
+            _dataset(rc, "TIME", f"{self._where} RESULTS/ON_AEM_CONTACTS", ("float64",), 1)
+            _dataset(rc, "OFFSETS", f"{self._where} RESULTS/ON_AEM_CONTACTS", ("int64",), 1)
+            pts_ds = _dataset(rc, "POINTS", f"{self._where} RESULTS/ON_AEM_CONTACTS", ("float64",), 2)
+            frc_ds = _dataset(rc, "FORCE", f"{self._where} RESULTS/ON_AEM_CONTACTS", ("float64",), 2)
+            pid_ds = _dataset(rc, "PAIR_IDS", f"{self._where} RESULTS/ON_AEM_CONTACTS", ("int32",), 2)
+            if pts_ds.shape[1] != ndm or frc_ds.shape[1] != ndm or pid_ds.shape[1] != 2:
+                raise AemFormatError(
+                    f"{self._where}: ON_AEM_CONTACTS column widths must match ndm={ndm} "
+                    "(C2-AEM-CONTACTS)."
                 )
 
         self._validated = True
@@ -493,6 +752,39 @@ class AemStage:
         times = np.asarray(ri["TIME"][:n], dtype=np.float64)
         return steps, times
 
+    def committed_rebar_steps(self) -> tuple[ndarray, ndarray]:
+        """Return crash-safe committed ``(step (T',), time (T',))`` for rebars."""
+        if "ON_AEM_REBARS" not in self._grp["RESULTS"]:
+            return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64)
+        rr = self._grp["RESULTS"]["ON_AEM_REBARS"]
+        n = min(
+            int(rr["STEP"].shape[0]),
+            int(rr["TIME"].shape[0]),
+            int(rr["STRAIN"].shape[0]),
+            int(rr["STRESS"].shape[0]),
+            int(rr["STATE_CODE"].shape[0]),
+        )
+        return np.asarray(rr["STEP"][:n], dtype=np.int64), np.asarray(rr["TIME"][:n], dtype=np.float64)
+
+    def committed_contact_steps(self) -> tuple[ndarray, ndarray]:
+        """Return crash-safe committed ``(step (T',), time (T',))`` for CSR contacts (Round 10 N10)."""
+        if "ON_AEM_CONTACTS" not in self._grp["RESULTS"]:
+            return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64)
+        rc = self._grp["RESULTS"]["ON_AEM_CONTACTS"]
+        max_rows = min(
+            int(rc["STEP"].shape[0]),
+            int(rc["TIME"].shape[0]),
+            max(0, int(rc["OFFSETS"].shape[0]) - 1),
+        )
+        if max_rows == 0:
+            return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64)
+        cap = min(int(rc["POINTS"].shape[0]), int(rc["FORCE"].shape[0]), int(rc["PAIR_IDS"].shape[0]))
+        offs = np.asarray(rc["OFFSETS"][: max_rows + 1], dtype=np.int64)
+        n = max_rows
+        while n > 0 and int(offs[n]) > cap:
+            n -= 1
+        return np.asarray(rc["STEP"][:n], dtype=np.int64), np.asarray(rc["TIME"][:n], dtype=np.float64)
+
     def block_registry(self) -> AemBlockRegistry:
         """Read and cache ``MODEL/AEM_BLOCKS`` metadata."""
         if self._block_reg is None:
@@ -507,8 +799,9 @@ class AemStage:
                 if "FACE_VERT_OFFSETS" in mb else None
             )
             face_verts = np.asarray(mb["FACE_VERTS"][...], dtype=np.int64) if "FACE_VERTS" in mb else None
+            id_dtype = np.int32 if self.format_minor_version >= FORMAT_MINOR_VERSION_AEM_V4 else np.int64
             self._block_reg = AemBlockRegistry(
-                ids=np.asarray(mb["ID"][...], dtype=np.int64),
+                ids=np.asarray(mb["ID"][...], dtype=id_dtype),
                 centroids0=np.asarray(mb["CENTROID0"][...], dtype=np.float64),
                 mass=np.asarray(mb["MASS"][...], dtype=np.float64),
                 inertia=np.asarray(mb["INERTIA"][...], dtype=np.float64),
@@ -520,6 +813,12 @@ class AemStage:
                 face_offsets=face_offsets,
                 face_vert_offsets=face_vert_offsets,
                 face_verts=face_verts,
+                unit_length=_attr_str(mb.attrs, "UNIT_LENGTH", f"{self._where} MODEL/AEM_BLOCKS"),
+                unit_force=_attr_str(mb.attrs, "UNIT_FORCE", f"{self._where} MODEL/AEM_BLOCKS"),
+                unit_time=_attr_str(mb.attrs, "UNIT_TIME", f"{self._where} MODEL/AEM_BLOCKS"),
+                unit_system=_attr_str(mb.attrs, "UNIT_SYSTEM", f"{self._where} MODEL/AEM_BLOCKS"),
+                source_set_id=_attr_str(mb.attrs, "SOURCE_SET_ID", f"{self._where} MODEL/AEM_BLOCKS"),
+                geometry_source=_attr_str(mb.attrs, "GEOMETRY_SOURCE", f"{self._where} MODEL/AEM_BLOCKS"),
             )
         return self._block_reg
 
@@ -528,10 +827,11 @@ class AemStage:
         if self._iface_reg is None:
             self.validate()
             ndm = self.spatial_dim
+            id_dtype = np.int32 if self.format_minor_version >= FORMAT_MINOR_VERSION_AEM_V4 else np.int64
             if "AEM_INTERFACES" not in self._grp["MODEL"]:
                 self._iface_reg = AemInterfaceRegistry(
-                    ids=np.empty(0, dtype=np.int64),
-                    block_pairs=np.empty((0, 2), dtype=np.int64),
+                    ids=np.empty(0, dtype=id_dtype),
+                    block_pairs=np.empty((0, 2), dtype=id_dtype),
                     num_springs=np.empty(0, dtype=np.int32),
                     spatial_dim=ndm,
                 )
@@ -546,14 +846,48 @@ class AemStage:
                     if "FACE_QUADS" in mi else None
                 )
                 self._iface_reg = AemInterfaceRegistry(
-                    ids=np.asarray(mi["ID"][...], dtype=np.int64),
-                    block_pairs=np.asarray(mi["BLOCK_PAIRS"][...], dtype=np.int64),
+                    ids=np.asarray(mi["ID"][...], dtype=id_dtype),
+                    block_pairs=np.asarray(mi["BLOCK_PAIRS"][...], dtype=id_dtype),
                     num_springs=np.asarray(mi["NUM_SPRINGS"][...], dtype=np.int32),
                     spatial_dim=ndm,
                     face_segments=segs,
                     face_quads=quads,
                 )
         return self._iface_reg
+
+    def rebar_registry(self) -> AemRebarRegistry:
+        """Read and cache ``MODEL/AEM_REBARS`` metadata (empty when absent)."""
+        if self._rebar_reg is None:
+            self.validate()
+            ndm = self.spatial_dim
+            if "AEM_REBARS" not in self._grp["MODEL"]:
+                self._rebar_reg = AemRebarRegistry(
+                    ids=np.empty(0, dtype=np.int32),
+                    iface_index=np.empty(0, dtype=np.int32),
+                    anchor0=np.empty((0, ndm), dtype=np.float64),
+                    axis0=np.empty((0, ndm), dtype=np.float64),
+                    area=np.empty(0, dtype=np.float64),
+                    spatial_dim=ndm,
+                )
+            else:
+                mr = self._grp["MODEL"]["AEM_REBARS"]
+                self._rebar_reg = AemRebarRegistry(
+                    ids=np.asarray(mr["ID"][...], dtype=np.int32),
+                    iface_index=np.asarray(mr["IFACE_INDEX"][...], dtype=np.int32),
+                    anchor0=np.asarray(mr["ANCHOR0"][...], dtype=np.float64),
+                    axis0=np.asarray(mr["AXIS0"][...], dtype=np.float64),
+                    area=np.asarray(mr["AREA"][...], dtype=np.float64),
+                    spatial_dim=ndm,
+                )
+        return self._rebar_reg
+
+    def rebar_components(self) -> list[str]:
+        """Available rebar components (empty when stage has no rebars)."""
+        self.validate()
+        if "ON_AEM_REBARS" not in self._grp["RESULTS"]:
+            return []
+        rr = self._grp["RESULTS"]["ON_AEM_REBARS"]
+        return [c for c in ("STRAIN", "STRESS", "STATE_CODE") if c in rr]
 
     def block_components(self) -> list[str]:
         """Available stored and derived block components."""
@@ -749,6 +1083,11 @@ class AemStage:
             if not ifc_list:
                 continue
             out[:, b_idx] = np.all(sep[:, ifc_list], axis=1)
+        # ADR 0142 A3: inactive blocks (ACTIVE == 0) are never marked as debris.
+        rb = self._grp["RESULTS"]["ON_AEM_BLOCKS"]
+        if "ACTIVE" in rb:
+            act = self._read_rows(rb["ACTIVE"], out_idx) != 0
+            out &= act
         return out
 
     # -- interface reads ----------------------------------------------
@@ -786,8 +1125,150 @@ class AemStage:
             labels = (component,)
         else:
             n_comp = int(sel.shape[-1])
-            labels = tuple(f"{component}_{k}" for k in range(n_comp))
+            if "COMPONENTS" in ds.attrs:
+                parsed = tuple(c.strip() for c in _text(ds.attrs["COMPONENTS"]).split(",") if c.strip())
+                labels = parsed if len(parsed) == n_comp else tuple(f"{component}_{k}" for k in range(n_comp))
+            elif component == "FORCE" and n_comp == 3:
+                labels = ("N", "V", "M")
+            elif component == "FORCE" and n_comp == 6:
+                labels = ("N", "V1", "V2", "T", "M1", "M2")
+            else:
+                labels = tuple(f"{component}_{k}" for k in range(n_comp))
         return AemInterfaceSlab(component, sel, i_ids, i_pairs, steps, times, labels)
+
+    # -- rebar, contact, and conversion reads (minor >= 4) ------------
+
+    def _resolve_rebar_indices(self, ids: ndarray | None) -> tuple[ndarray, ndarray, ndarray]:
+        reg = self.rebar_registry()
+        if ids is None:
+            return np.arange(reg.n_rebars, dtype=np.int64), reg.ids, reg.iface_index
+        id_to_pos = {int(rid): pos for pos, rid in enumerate(reg.ids)}
+        missing = [int(x) for x in ids if int(x) not in id_to_pos]
+        if missing:
+            raise KeyError(
+                f"{self._where}: AEM rebar id(s) {missing[:10]} are not in the "
+                f"stage registry ({reg.n_rebars} rebars)."
+            )
+        pos = np.asarray([id_to_pos[int(x)] for x in ids], dtype=np.int64)
+        return pos, reg.ids[pos], reg.iface_index[pos]
+
+    def read_rebars(
+        self,
+        component: str,
+        *,
+        ids: ndarray | None = None,
+        outputs: ndarray | None = None,
+    ) -> AemRebarSlab:
+        """Read one rebar component (``STRAIN``, ``STRESS``, ``STATE_CODE``) lazily."""
+        self.validate()
+        if "ON_AEM_REBARS" not in self._grp["RESULTS"]:
+            raise ValueError(f"{self._where}: stage has no ON_AEM_REBARS group.")
+        rr = self._grp["RESULTS"]["ON_AEM_REBARS"]
+        steps_all, times_all = self.committed_rebar_steps()
+        out_idx = (
+            np.arange(steps_all.size, dtype=np.int64)
+            if outputs is None else np.asarray(outputs, dtype=np.int64)
+        )
+        steps = steps_all[out_idx]
+        times = times_all[out_idx]
+        r_pos, r_ids, r_ifaces = self._resolve_rebar_indices(ids)
+        if component not in rr:
+            raise KeyError(
+                f"{self._where}: rebar component {component!r} is not present; "
+                f"available: {self.rebar_components()}."
+            )
+        raw = self._read_rows(rr[component], out_idx)[:, r_pos]
+        return AemRebarSlab(component, raw, r_ids, r_ifaces, steps, times, (component,))
+
+    def read_contacts(self, *, outputs: ndarray | None = None) -> AemContactSlab:
+        """Read CSR active contacts from ``RESULTS/ON_AEM_CONTACTS`` (empty when absent)."""
+        self.validate()
+        ndm = self.spatial_dim
+        if "ON_AEM_CONTACTS" not in self._grp["RESULTS"]:
+            return AemContactSlab(
+                points=np.empty((0, ndm), dtype=np.float64),
+                force=np.empty((0, ndm), dtype=np.float64),
+                pair_ids=np.empty((0, 2), dtype=np.int32),
+                offsets=np.zeros(1, dtype=np.int64),
+                step=np.empty(0, dtype=np.int64),
+                time=np.empty(0, dtype=np.float64),
+            )
+        rc = self._grp["RESULTS"]["ON_AEM_CONTACTS"]
+        steps_all, times_all = self.committed_contact_steps()
+        out_idx = (
+            np.arange(steps_all.size, dtype=np.int64)
+            if outputs is None else np.asarray(outputs, dtype=np.int64)
+        )
+        steps = steps_all[out_idx]
+        times = times_all[out_idx]
+        if out_idx.size == 0:
+            return AemContactSlab(
+                points=np.empty((0, ndm), dtype=np.float64),
+                force=np.empty((0, ndm), dtype=np.float64),
+                pair_ids=np.empty((0, 2), dtype=np.int32),
+                offsets=np.zeros(1, dtype=np.int64),
+                step=steps,
+                time=times,
+            )
+        full_offs = np.asarray(rc["OFFSETS"][: steps_all.size + 1], dtype=np.int64)
+        # Contiguous slice fast path
+        if out_idx.size == 1 or (
+            int(out_idx[-1] - out_idx[0]) == out_idx.size - 1
+            and bool(np.all(np.diff(out_idx) == 1))
+        ):
+            k0, k1 = int(out_idx[0]), int(out_idx[-1]) + 1
+            c0, c1 = int(full_offs[k0]), int(full_offs[k1])
+            pts = np.asarray(rc["POINTS"][c0:c1], dtype=np.float64)
+            frc = np.asarray(rc["FORCE"][c0:c1], dtype=np.float64)
+            pids = np.asarray(rc["PAIR_IDS"][c0:c1], dtype=np.int32)
+            offs = full_offs[k0 : k1 + 1] - c0
+            return AemContactSlab(pts, frc, pids, offs, steps, times)
+        pts_list, frc_list, pid_list = [], [], []
+        offs_out = np.zeros(out_idx.size + 1, dtype=np.int64)
+        cur = 0
+        for i, k in enumerate(out_idx):
+            c0, c1 = int(full_offs[int(k)]), int(full_offs[int(k) + 1])
+            if c1 > c0:
+                pts_list.append(np.asarray(rc["POINTS"][c0:c1], dtype=np.float64))
+                frc_list.append(np.asarray(rc["FORCE"][c0:c1], dtype=np.float64))
+                pid_list.append(np.asarray(rc["PAIR_IDS"][c0:c1], dtype=np.int32))
+            cur += c1 - c0
+            offs_out[i + 1] = cur
+        pts = np.vstack(pts_list) if pts_list else np.empty((0, ndm), dtype=np.float64)
+        frc = np.vstack(frc_list) if frc_list else np.empty((0, ndm), dtype=np.float64)
+        pids = np.vstack(pid_list) if pid_list else np.empty((0, 2), dtype=np.int32)
+        return AemContactSlab(pts, frc, pids, offs_out, steps, times)
+
+    def read_conversions(self) -> AemConversionLog:
+        """Read reserved Stage-2 CSR conversion log from ``RESULTS/ON_DOMAIN/CONVERSIONS``."""
+        self.validate()
+        res = self._grp["RESULTS"]
+        if "ON_DOMAIN" not in res or "CONVERSIONS" not in res["ON_DOMAIN"]:
+            return AemConversionLog(
+                event_step=np.empty(0, dtype=np.int32),
+                event_time=np.empty(0, dtype=np.float64),
+                direction=np.empty(0, dtype=np.uint8),
+                fe_offsets=np.zeros(1, dtype=np.int64),
+                fe_element_ids=np.empty(0, dtype=np.int32),
+                block_offsets=np.zeros(1, dtype=np.int64),
+                block_ids=np.empty(0, dtype=np.int32),
+                iface_offsets=np.zeros(1, dtype=np.int64),
+                iface_ids=np.empty(0, dtype=np.int32),
+                energy_delta=np.empty(0, dtype=np.float64),
+            )
+        cg = res["ON_DOMAIN"]["CONVERSIONS"]
+        return AemConversionLog(
+            event_step=np.asarray(cg["EVENT_STEP"][...], dtype=np.int32),
+            event_time=np.asarray(cg["EVENT_TIME"][...], dtype=np.float64),
+            direction=np.asarray(cg["DIRECTION"][...], dtype=np.uint8),
+            fe_offsets=np.asarray(cg["FE_OFFSETS"][...], dtype=np.int64),
+            fe_element_ids=np.asarray(cg["FE_ELEMENT_IDS"][...], dtype=np.int32),
+            block_offsets=np.asarray(cg["BLOCK_OFFSETS"][...], dtype=np.int64),
+            block_ids=np.asarray(cg["BLOCK_IDS"][...], dtype=np.int32),
+            iface_offsets=np.asarray(cg["IFACE_OFFSETS"][...], dtype=np.int64),
+            iface_ids=np.asarray(cg["IFACE_IDS"][...], dtype=np.int32),
+            energy_delta=np.asarray(cg["ENERGY_DELTA"][...], dtype=np.float64),
+        )
 
     # -- geometry & diagnostics ---------------------------------------
 
@@ -846,9 +1327,22 @@ class AemStage:
     # -- energy balance (ADR 0142 D4 & Round 7 N1) --------------------
 
     def read_raw_energy(self) -> tuple[list[str], ndarray, ndarray]:
-        """Read raw minor-3 ``ENERGY`` (plus ``ENERGY_BALANCE`` if present)."""
+        """Read AEM energy history: ``ON_DOMAIN/energyBalance`` on minor >= 4, else minor-3 ``ENERGY``."""
         self.validate()
-        rb = self._grp["RESULTS"]["ON_AEM_BLOCKS"]
+        res = self._grp["RESULTS"]
+        if self.format_minor_version >= FORMAT_MINOR_VERSION_AEM_V4:
+            if "ON_DOMAIN" in res and "energyBalance" in res["ON_DOMAIN"]:
+                eg = res["ON_DOMAIN"]["energyBalance"]
+                cols = [c.strip() for c in _text(eg.attrs["COMPONENTS"]).split(",") if c.strip()]
+                n = min(int(eg["TIME"].shape[0]), int(eg["DATA"].shape[0]), int(eg["STEP"].shape[0]))
+                times = np.asarray(eg["TIME"][:n], dtype=np.float64).ravel()
+                vals = np.asarray(eg["DATA"][:n, 0, :], dtype=np.float64)
+                return cols, vals, times
+            raise ValueError(
+                f"{self._where}: minor-4 AEM stage has no RESULTS/ON_DOMAIN/energyBalance "
+                "(recorded automatically on transient AEM stages or with '-G energy')."
+            )
+        rb = res["ON_AEM_BLOCKS"]
         if "ENERGY" not in rb:
             raise ValueError(f"{self._where}: ON_AEM_BLOCKS/ENERGY is not present.")
         steps, times = self.committed_block_steps()

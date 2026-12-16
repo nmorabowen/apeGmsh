@@ -3,9 +3,11 @@
 // shared arrow engine (renderer/loads.ts `ArrowLayer`) on this card's own
 // sizing, colour and thinning.
 
+import { buildAemSpringsArrows3D } from "../state/aem.ts";
 import type { BlobStore } from "../state/blobs.ts";
 import { buildSprings3D } from "../state/springs.ts";
 import type { State } from "../state/types.ts";
+import type { AemFrame } from "./aem.ts";
 import type { StepValues } from "./contour.ts";
 import type { FullPositions } from "./deform.ts";
 import { ArrowLayer } from "./loads.ts";
@@ -49,5 +51,37 @@ export class SpringsLayer extends ArrowLayer {
     this.appliedKey = nextKey;
     this.upload(g.arrows, NO_RECORDS, s.mesh.radius);
     return true;
+  }
+}
+
+/**
+ * Minor-4 AEM rebar and active-contact arrow glyphs on the shared `ArrowLayer`
+ * (ADR 0142 Slice 5), driven by `#springs` controls without requiring an FE mesh.
+ */
+export class AemArrowsLayer extends ArrowLayer {
+  showFrame(frame: AemFrame | null, radius: number): void {
+    if (!frame || !frame.showSprings || !frame.step) {
+      this.hide();
+      return;
+    }
+    const hasRebars = (frame.model.rebars?.ids.length ?? 0) > 0;
+    const hasContacts = (frame.step.contacts?.points.length ?? 0) > 0;
+    if (!hasRebars && !hasContacts) {
+      this.hide();
+      return;
+    }
+    const effectiveScale = frame.deformOn ? frame.deformScale : 0;
+    const built = buildAemSpringsArrows3D(frame.model, frame.step, effectiveScale, radius, {
+      scale: frame.springsScale ?? 1,
+      colorBy: frame.springsColorBy ?? "mono",
+      theme: this.theme,
+    });
+    this.size({
+      scale: frame.springsScale ?? 1,
+      headSize: frame.springsHeadSize ?? 12,
+      thin: frame.springsThin ?? true,
+    });
+    if (built.arrows.length === 0) this.hide();
+    else this.upload(built.arrows, NO_RECORDS, radius);
   }
 }

@@ -11,9 +11,9 @@
 // Follows ADR 0112 D6 (`panel-allow-list`): imports only `store`, `selectors`,
 // `types`, and `ui/dom`.
 
-import { aemCracksOf, CMAP_NAMES, CRACK_FACE, crackFieldOf, fmtValue, rampCss, shellCrackFieldOf } from "../state/selectors.ts";
+import { AEM_STATE_CODE_SWATCHES, aemCracksOf, CMAP_NAMES, CRACK_FACE, crackFieldOf, fmtValue, rampCss, shellCrackFieldOf } from "../state/selectors.ts";
 import type { State, Store } from "../state/store.ts";
-import type { ContourCmap, Event } from "../state/types.ts";
+import type { AemCrackField, ContourCmap, Event } from "../state/types.ts";
 import { byId, el, listen } from "../ui/dom.ts";
 
 export function mountCracks(store: Store): () => void {
@@ -77,39 +77,93 @@ export function renderCracks(s: State, dispatch: (e: Event) => void = () => {}, 
 
   const appendAemControls = () => {
     if (!aem) return;
+    const activeField: AemCrackField =
+      c.aemField === "crack_width" && aem.hasCrackWidth
+        ? "crack_width"
+        : c.aemField === "state_code" && aem.hasStateCode
+          ? "state_code"
+          : "damage";
     const fieldRow = el("div", "deform-scale-row cracks-row aem-cracks-row");
     const fieldSelect = el("select", "cracks-field");
-    fieldSelect.title = "AEM interface scalar field driving the crack colour ramp";
-    const dmgOpt = el("option", undefined, "damage");
-    dmgOpt.value = "damage";
-    dmgOpt.selected = true;
-    fieldSelect.append(dmgOpt);
-    const minInput = el("input", "deform-scale cracks-min-damage");
-    minInput.type = "number";
-    minInput.step = "0.05";
-    minInput.min = "0";
-    minInput.max = "1";
-    minInput.value = fmtValue(Math.max(0, Math.min(1, c.minDamage)));
-    minInput.title = "unseparated AEM interfaces with damage below this threshold are hidden (0 shows intact interfaces too)";
+    fieldSelect.title = "AEM interface diagnostic driving crack colouring";
+    const fieldOpts: [AemCrackField, string][] = [["damage", "damage"]];
+    if (aem.hasCrackWidth) fieldOpts.push(["crack_width", "crack width"]);
+    if (aem.hasStateCode) fieldOpts.push(["state_code", "state code"]);
+    for (const [val, label] of fieldOpts) {
+      const opt = el("option", undefined, label);
+      opt.value = val;
+      opt.selected = activeField === val;
+      fieldSelect.append(opt);
+    }
     unlisten.push(
-      listen(minInput, "change", () => {
-        const v = Number(minInput.value);
-        if (minInput.value.trim() !== "" && Number.isFinite(v) && v >= 0 && v <= 1) {
-          dispatch({ type: "setCracks", minDamage: v });
-        } else {
-          minInput.setCustomValidity("the minimum damage must be a number between 0 and 1");
-        }
-      }),
+      listen(fieldSelect, "change", () => dispatch({ type: "setCracks", aemField: fieldSelect.value as AemCrackField })),
     );
-    fieldRow.append(el("span", undefined, "field"), fieldSelect, el("span", undefined, "min dmg"), minInput);
+
+    if (activeField === "crack_width") {
+      const minOpenIn = el("input", "deform-scale cracks-min-opening");
+      minOpenIn.type = "number";
+      minOpenIn.step = "any";
+      minOpenIn.min = "0";
+      minOpenIn.value = fmtValue(Math.max(0, c.minOpening));
+      minOpenIn.title = "unseparated AEM interfaces with crack width below this threshold are hidden";
+      unlisten.push(
+        listen(minOpenIn, "change", () => {
+          const v = Number(minOpenIn.value);
+          if (minOpenIn.value.trim() !== "" && Number.isFinite(v) && v >= 0) {
+            dispatch({ type: "setCracks", minOpening: v });
+          } else {
+            minOpenIn.setCustomValidity("the minimum crack width must be a number of 0 or more");
+          }
+        }),
+      );
+      fieldRow.append(el("span", undefined, "field"), fieldSelect, el("span", undefined, "min w"), minOpenIn);
+    } else {
+      const minInput = el("input", "deform-scale cracks-min-damage");
+      minInput.type = "number";
+      minInput.step = "0.05";
+      minInput.min = "0";
+      minInput.max = "1";
+      minInput.value = fmtValue(Math.max(0, Math.min(1, c.minDamage)));
+      minInput.title = "unseparated AEM interfaces with damage below this threshold are hidden (0 shows intact interfaces too)";
+      unlisten.push(
+        listen(minInput, "change", () => {
+          const v = Number(minInput.value);
+          if (minInput.value.trim() !== "" && Number.isFinite(v) && v >= 0 && v <= 1) {
+            dispatch({ type: "setCracks", minDamage: v });
+          } else {
+            minInput.setCustomValidity("the minimum damage must be a number between 0 and 1");
+          }
+        }),
+      );
+      fieldRow.append(el("span", undefined, "field"), fieldSelect, el("span", undefined, "min dmg"), minInput);
+    }
     box.append(fieldRow);
 
-    if (aemOnly) {
+    if (activeField === "state_code") {
+      const swRow = el("div", "legend-row cracks-state-swatches");
+      for (const sw of AEM_STATE_CODE_SWATCHES) {
+        const item = el("span", "cracks-state-item");
+        const chip = el("span", "chip cracks-state-chip");
+        chip.style.backgroundColor = sw.hex;
+        const cnt = aem.stateCounts ? aem.stateCounts[sw.code] ?? 0 : null;
+        const lbl = cnt !== null ? `${sw.label} (${cnt})` : sw.label;
+        item.append(chip, el("span", "cracks-state-label", lbl));
+        swRow.append(item);
+      }
+      box.append(swRow);
+    } else if (aemOnly) {
       const ramp = el("div", "legend-row cracks-ramp-row");
       const chip = el("span", "chip cracks-ramp");
       chip.style.background = rampCss(c.cmap);
-      chip.title = "interface damage colour over [min damage .. 1.0 (separated)]";
-      ramp.append(el("span", "cracks-range-min", fmtValue(Math.max(0, Math.min(1, c.minDamage)))), chip, el("span", "cracks-range-max", "1.0"));
+      if (activeField === "crack_width") {
+        const unit = aem.unitLength ? ` [${aem.unitLength}]` : "";
+        const hiText = aem.maxCrackWidth !== null ? `${fmtValue(aem.maxCrackWidth)}${unit}` : `max${unit}`;
+        chip.title = `AEM interface crack width over [min .. max]${unit}`;
+        ramp.append(el("span", "cracks-range-min", fmtValue(Math.max(0, c.minOpening))), chip, el("span", "cracks-range-max", hiText));
+      } else {
+        chip.title = "interface damage colour over [min damage .. 1.0 (separated)]";
+        ramp.append(el("span", "cracks-range-min", fmtValue(Math.max(0, Math.min(1, c.minDamage)))), chip, el("span", "cracks-range-max", "1.0"));
+      }
       box.append(ramp);
     }
 

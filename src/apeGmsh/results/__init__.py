@@ -33,7 +33,11 @@ from ._beam_diagrams import (
 from ._plane_recovery import OutOfPlaneRecoveryWarning
 from ._slabs import (
     AemBlockSlab,
+    AemContactSlab,
+    AemConversionLog,
     AemInterfaceSlab,
+    AemRebarSlab,
+    ElementActiveSlab,
     ElementSlab,
     FiberSlab,
     GaussCensus,
@@ -52,6 +56,7 @@ from .readers import (
     TimeSlice,
 )
 from .Results import Results
+from .readers._ladruno_aem import AemSynthesizedGeometryWarning
 from .readers._ladruno_from_mpco import MPCOConversionRefused, convert_mpco
 from .demo import make_demo_results
 from .monitor import MonitorData, read_monitor, tail_monitor
@@ -83,8 +88,12 @@ __all__ = [
     # Slab dataclasses (returned from .get())
     "NodeSlab",
     "ElementSlab",
+    "ElementActiveSlab",
     "AemBlockSlab",
     "AemInterfaceSlab",
+    "AemRebarSlab",
+    "AemContactSlab",
+    "AemConversionLog",
     "LineStationSlab",
     "GaussCensus",
     "GaussSlab",
@@ -93,4 +102,6 @@ __all__ = [
     "LocalAxes",
     # 2-D out-of-plane recovery advisory (filterable)
     "OutOfPlaneRecoveryWarning",
+    # Minor-4 synthesized AEM block-geometry advisory (Round 14 Y2)
+    "AemSynthesizedGeometryWarning",
 ]

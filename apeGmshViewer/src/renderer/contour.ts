@@ -38,6 +38,8 @@ export interface StepValues {
   springs?: SpringStepData | null;
   /** The beams' `hingeSummary`, fetched while the Hinges card is on; null when its read failed */
   hinges?: HingeStepData | null;
+  /** Contract 2 minor >= 4 per-step FE element ACTIVE mask (`1` = active, `0` = deactivated) */
+  elementActive?: { readonly ids: Float64Array; readonly active: Uint8Array } | null;
 }
 
 export { toLinear };

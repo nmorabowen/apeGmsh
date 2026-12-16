@@ -189,6 +189,9 @@ export class LadrunoGauss {
     const byId = new Map<string, GaussBucket>();
     const unread: string[] = [];
     for (const result of onElements.keys()) {
+      // Contract 2 minor >= 4 FE element activity mask (ADR 0142 Slice 5):
+      // read by LadrunoFile.readElementActiveStep, not a Gauss bucket.
+      if (result === "ACTIVE") continue;
       const rg = this.groupOf(onElements, result);
       if (!rg) {
         unread.push(`ON_ELEMENTS/${result} (not a group)`);

@@ -36,6 +36,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import {
   LadrunoFile,
   openLadruno,
+  type LadrunoElementActiveStep,
   type LadrunoLineStationStep,
   type LadrunoHingeHistory,
   type LadrunoHingeStep,
@@ -68,10 +69,12 @@ function openAnyResults(h5: ResultsH5, path: string): AnyResultsFile {
   return path.toLowerCase().endsWith(".ladruno") ? openLadruno(h5, path) : openResults(h5, path);
 }
 
-/** What a re-open compares: a native file's results_hash; a `.ladruno`'s whole INFO/PROVENANCE as read (every part's, for a set). */
+/** What a re-open compares: a native file's results_hash; a `.ladruno`'s provenance, minor version, and stage counts (so a live SWMR 1 -> 4 upgrade re-indexes). */
 function identityOf(rf: AnyResultsFile): string | null {
   if (rf instanceof LadrunoPartSet) return rf.identity();
-  if (rf instanceof LadrunoFile) return `provenance:${JSON.stringify(rf.index.provenance)}`;
+  if (rf instanceof LadrunoFile) {
+    return `provenance:${JSON.stringify(rf.index.provenance)}|minor:${rf.index.formatMinorVersion}|stages:${rf.index.stages.length}|aem:${rf.aem?.stages.length ?? 0}`;
+  }
   return rf.index.lineage?.resultsHash ?? null;
 }
 
@@ -277,6 +280,8 @@ export type StepAnswer =
       /** the hinges' step when asked for (null: the read failed, `hingesError` says why) */
       hinges?: LadrunoHingeStep | null;
       hingesError?: string;
+      /** Contract 2 minor >= 4 FE element ACTIVE mask at this step, when present on the stage */
+      elementActive?: LadrunoElementActiveStep | null;
     }
   /** `changed`: the file on disk is not the one indexed; re-open it (`open`) before reading */
   | { ok: false; seq: number; error: string; changed?: true };
@@ -428,10 +433,24 @@ function aemStageInfo(s: AemStageMeta): AemStageInfo {
   return {
     id: s.stageId,
     name: s.group,
+    formatMinorVersion: s.formatMinorVersion,
     ndm: s.ndm,
     numBlocks: s.numBlocks,
     numInterfaces: s.numInterfaces,
     hasInterfaces: s.hasInterfaces,
+    hasActiveMask: s.hasActiveMask,
+    hasCrackWidth: s.hasCrackWidth,
+    hasForce: s.hasForce,
+    hasStateCode: s.hasStateCode,
+    numRebars: s.numRebars,
+    hasContacts: s.hasContacts,
+    hasDomainEnergy: s.hasDomainEnergy,
+    geometrySource: s.geometrySource,
+    unitLength: s.unitLength,
+    unitForce: s.unitForce,
+    unitTime: s.unitTime,
+    unitSystem: s.unitSystem,
+    sourceSetId: s.sourceSetId,
     nOutputs: s.nOutputs,
     steps: [...s.steps],
     time: [...s.time],
@@ -827,8 +846,10 @@ export class ResultsHost {
       this.stepCache.push(hit!);
       this.stepStats.hits++;
       const a = hit!.answer;
-      // A nodal-only request served from a fuller answer gets the nodal values only.
-      return hit!.key === key ? { ...a, seq: req.seq } : { ok: true, seq: req.seq, stage: a.stage, step: a.step, nodal: a.nodal, gauss: {} };
+      // A nodal-only request served from a fuller answer gets the nodal values (and elementActive mask if any).
+      return hit!.key === key
+        ? { ...a, seq: req.seq }
+        : { ok: true, seq: req.seq, stage: a.stage, step: a.step, nodal: a.nodal, gauss: {}, ...(a.elementActive !== undefined ? { elementActive: a.elementActive } : {}) };
     }
     const answer = this.readStepFresh(req);
     if (answer.ok) {
@@ -959,6 +980,8 @@ export class ResultsHost {
           hingesError = message(err);
         }
       }
+      const elementActive: LadrunoElementActiveStep | null | undefined =
+        rf instanceof LadrunoFile && rf.hasElementActive(s.id) ? rf.readElementActiveStep(s.id, req.step) : undefined;
       return {
         ok: true,
         seq: req.seq,
@@ -974,6 +997,7 @@ export class ResultsHost {
         ...(springsError !== undefined ? { springsError } : {}),
         ...(hinges !== undefined ? { hinges } : {}),
         ...(hingesError !== undefined ? { hingesError } : {}),
+        ...(elementActive !== undefined ? { elementActive } : {}),
       };
     } catch (err) {
       return { ok: false, seq: req.seq, error: message(err) };
