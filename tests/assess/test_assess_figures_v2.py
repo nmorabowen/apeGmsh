@@ -1,17 +1,16 @@
 """VA6b (ADR 0128 slice 6): ``results.assess(figures=True)``, ``results.render``
-and ``results.render_pack`` draw through ``apegmsh-view/1`` on Windows.
+and ``results.render_pack`` draw through ``apegmsh-view/1`` (apeGmshViewer, the only still renderer since V5).
 
 The parity plan (``internal_docs/plan_viewer_agent_stills_parity.md``)
 rules the outcomes: assess's pack is ONE v2 pack spec (G5), a ``Results``
 reaches the app only through the ``.ladruno`` it was read from and every
-other source is refused by name (R22b), no app raises (G9), and Linux keeps
-the VTK path (G2). ``Results.path`` is the public accessor that names the
+other source is refused by name (R22b), and no app raises (G9). ``Results.path`` is the public accessor that names the
 source file.
 
-The ``app_backend`` fixture takes the Windows path on any platform with
+The ``app_backend`` fixture takes the app path on any platform with
 the app replaced by a fake that records each spec and writes stand-in
 PNGs, as ``apeGmshViewer --render`` does on exit 0. No test here opens a
-window or draws a VTK frame. A live check against a built apeGmshViewer is
+window. A live check against a built apeGmshViewer is
 the reviewer's (see the PR body): there is no live oracle in this file.
 """
 from __future__ import annotations
@@ -51,18 +50,12 @@ class _FakeApp:
         return manifest
 
 
-def _boom(*args, **kwargs):
-    raise AssertionError("agent_view.render_stills was called")
-
-
 @pytest.fixture
 def app_backend(monkeypatch):
-    """The Windows path, on any platform, with a fake app."""
+    """The app path, on any platform, with a fake app."""
     import apeGmsh.agent_view as agent_view
-    from apeGmsh.viewers import render as render_mod
 
     fake = _FakeApp()
-    monkeypatch.setattr(render_mod, "_stills_backend", lambda: "app")
     monkeypatch.setattr(agent_view, "render_stills", fake)
     monkeypatch.delenv("APEGMSH_SKIP_VIEWER", raising=False)
     return fake
@@ -211,7 +204,7 @@ def test_units_view_is_refused(app_backend, ladruno_set, tmp_path):
 
 
 def test_no_source_file_is_refused() -> None:
-    from apeGmsh.viewers.session._results_stills import results_files
+    from apeGmsh.results._app_stills import results_files
 
     class _InMemory:
         path = None
@@ -356,19 +349,17 @@ def test_a_stamped_fem_hash_of_another_model_does_not_pair(app_backend, truss_pa
 
 
 # ---------------------------------------------------------------------
-# G9 and G2
+# G9 and the skip
 # ---------------------------------------------------------------------
 
 
 def test_no_app_raises_from_assess(ladruno_set, tmp_path, monkeypatch):
     """G9: no app is an error, never a silent ``no stills`` report."""
     import apeGmsh.agent_view as agent_view
-    from apeGmsh.viewers import render as render_mod
 
     def _missing(spec, out, **kwargs):
         raise FileNotFoundError("apeGmshViewer was not found")
 
-    monkeypatch.setattr(render_mod, "_stills_backend", lambda: "app")
     monkeypatch.setattr(agent_view, "render_stills", _missing)
     monkeypatch.delenv("APEGMSH_SKIP_VIEWER", raising=False)
     with Results.from_ladruno(ladruno_set) as r:
@@ -399,18 +390,3 @@ def test_skip_env_never_loses_a_report_on_another_source(app_backend, tmp_path, 
             assert r.render(tmp_path / "x.png", view="mesh") is None
     assert "[skip viewer]" in capsys.readouterr().out
     assert app_backend.specs == []
-
-
-def test_vtk_backend_never_reaches_agent_view(ladruno_set, tmp_path, monkeypatch, capsys):
-    """G2: Linux keeps the VTK path; agent_view is never called there."""
-    import apeGmsh.agent_view as agent_view
-    from apeGmsh.viewers import render as render_mod
-
-    monkeypatch.setattr(render_mod, "_stills_backend", lambda: "vtk")
-    monkeypatch.setattr(agent_view, "render_stills", _boom)
-    monkeypatch.setenv("APEGMSH_SKIP_VIEWER", "1")
-    with Results.from_ladruno(ladruno_set) as r:
-        report = r.assess(figures=True, out_dir=tmp_path / "a")
-        assert r.render(tmp_path / "x.png") is None
-    assert report.figures == ()
-    assert "[skip viewer]" in capsys.readouterr().out

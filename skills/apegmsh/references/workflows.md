@@ -494,15 +494,14 @@ earlier run's `.ladruno` unless `overwrite=True`.
 <!-- verified: tests/test_results_live_default_format.py::test_a_stock_run_whose_kind_is_not_a_fact_refuses_by_name, tests/test_results_live_default_format.py::test_a_staged_deck_mpco_converts_and_keeps_the_mpco -->
 
 **Agents do not open a viewer to check a solve.** Qt / web windows are
-for humans who asked to look. `results.viewer()` default is
-`blocking=None` (auto): `True` in scripts / CLI, `False` (subprocess)
-in a Jupyter kernel; an in-memory Results in a notebook raises
-`RuntimeError` (open it with a `Results.from_*` constructor). An **explicit** `blocking=True` still crashes the kernel.
+for humans who asked to look. `results.viewer()` starts apeGmshViewer on
+the run's `.ladruno` and returns at once (Windows-only today; any other
+source raises `ValueError`).
 
 ```python
 # Only if the human asked to look:
 results.show_web()                  # inline trame/pyvista; step slider + layer toggles
-results.viewer()                    # auto-detect (or pass blocking=False to force subprocess)
+results.viewer()                    # apeGmshViewer on the .ladruno; returns at once
 
 # Standalone web app (outside a notebook; blocks until Ctrl-C):
 # results.serve_web(render_mode="client", port=8080)
@@ -683,9 +682,8 @@ Reading the diagnostic:
 - **Opening Qt to check a solve.** After `Results.from_*` / `get_fem_data`,
   `report = results.assess(figures=True)` (or `fem.assess()` pre-solve);
   print `report.text`; `read_file` each PNG. Inspect is inventory. See
-  `assess.md`. `results.viewer()` default is auto (`blocking=None`); an
-  explicit `blocking=True` still crashes a Jupyter kernel. Open a viewer
-  only when the human asked.
+  `assess.md`. `results.viewer()` opens apeGmshViewer and returns at
+  once. Open a viewer only when the human asked.
 
 ---
 

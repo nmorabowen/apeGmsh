@@ -641,45 +641,30 @@ whose normal is perpendicular to the view plane has no trace and is
 skipped. Raises `RuntimeError` if the crack vectors were not recorded.
 # verified: tests/results/test_plot_cracks.py
 
-### Interactive desktop viewer — `blocking=None` auto-detect
+### The viewer — apeGmshViewer on the `.ladruno`
 
-Qt viewers are for **humans who asked to look**. After a solve, an
+The viewer is for **humans who asked to look**. After a solve, an
 agent's check is `results.assess()` (§3b / `assess.md`), not a
 window.
 
-`viewer()` is sugar for `results.session().show()`: the window projects
-a **`ResultsSession`** — docked mesh and plot panes, result slots per
-pane.
-
 ```python
-def viewer(self, *, blocking=None, title=None,
-           restore_session="prompt", save_session=True)
+def viewer(self) -> subprocess.Popen | None
 ```
 
-- The **default is `blocking=None` (auto)**: `True` (in-process Qt) in
-  scripts / the plain CLI; `False` (subprocess) inside a Jupyter /
-  IPython ZMQ kernel. A hand-built, in-memory Results (no backing file)
-  in a notebook raises `RuntimeError` naming the `from_*` constructors;
-  open it from a file first (no web fallback, no temp `.h5`). The
-  notebook spawn prints one `[viewer]` line.
-- An **explicit** `blocking=True` still runs the VTK+Qt event loop
-  in-process and **native-crashes a Jupyter / VS Code kernel**.
-- **Returns differ by path, on purpose**: blocking returns the
-  `ResultsSession` (still live after the window closes — query it,
-  `render()` off it, `snapshot()` it); `blocking=False` returns the
-  `subprocess.Popen`, as does auto mode in a notebook.
-- `viewer(blocking=False)` always spawns a subprocess; needs a Results
-  opened from disk, raises `RuntimeError` for in-memory.
-- `viewer()` already shows the window — never chain
-  `results.viewer().show()`; that would open a second one on the
-  returned session.
-- `save_session=True` (default) writes `<results>.viewer-session.json`
-  on close; `restore_session` is `True` / `False` / `"prompt"`
-  (default). A session file that cannot be read never blocks the
-  window: it is announced, the default picture boots, and auto-save is
-  disarmed for that window so the file survives. A v13 file from the
-  retired window is renamed to `…​.viewer-session.json.legacy`, never
-  overwritten.
+- `results.viewer()` starts **apeGmshViewer** (the Electron app, the
+  only viewer since V5) on the `.ladruno` `results.path` names and
+  returns at once; the app pairs it with the `<stem>.h5` beside it
+  (write that with `ops.h5(path)`). It never blocks, so it is safe in a
+  notebook.
+- **Our viewer is ladruno only**: an `.mpco`, a native `.h5`, recorders
+  or an in-memory Results raise `ValueError`; a missing `<stem>.h5`
+  raises `FileNotFoundError`.
+- The app is **Windows-only today**: elsewhere, or when it is not
+  installed, `FileNotFoundError` says how to install it.
+  `APEGMSH_SKIP_VIEWER=1` returns `None` and starts nothing.
+- The same app opens a model file: `fem.viewer()` and `g.mesh.viewer()`
+  write the snapshot to a temporary `model.h5` and open it, and
+  `python -m apeGmsh.viewers <model.h5 | run.ladruno>` opens a file.
 - `cuts=` is **retired** (ADR 0098 §1). A cut plane is clip state on a
   view: build defs with `apeGmsh.cuts`, then
   `results.session()` → `view.add_clip(normal, offset=…)`.
@@ -942,11 +927,11 @@ report = results.assess(figures=True)
 print(report.text)                       # lineage is RES.LINEAGE in findings
 # inspect/diagnose stay inventory when you need a table or one empty query
 
-# Render (humans who asked to look; default blocking=None auto-detects)
+# Render (humans who asked to look)
 results.plot.contour("displacement_z", step=-1)    # [plot] extra
 results.show_web()                                  # notebook-safe; [viewer] extra
 results.serve_web(port=8080)                        # standalone web app
-results.viewer()                                    # auto: block in scripts, subprocess in notebooks
+results.viewer()                                    # apeGmshViewer on the .ladruno (Windows-only)
 results.export_animation("run.mp4", fps=30)         # headless video/GIF (§5)
 ```
 

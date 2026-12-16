@@ -1,36 +1,42 @@
-"""``results.render`` / ``results.render_pack`` on the session path (X2-d).
+"""Stills and launchers on apeGmshViewer, the one viewer (V5, 2026-12-16 ruling).
 
-The ADR 0094 still verbs keep their signatures and closed ``view=`` set.
-Each ``view=`` token becomes ONE ``ResultsSession`` mesh view drawn by
-``ResultsSession.render`` (no director, no attach-then-sync; ADR 0112 D8):
+Every still verb (``results.render``, ``results.render_pack``,
+``fem.render``, ``g.mesh.render``) and every launcher (``results.viewer()``,
+``fem.viewer()``, ``g.mesh.viewer()``) goes through the app: a still is one
+``apegmsh-view/1`` shot drawn by :func:`apeGmsh.agent_view.shoot`, and a
+launcher starts the app on a file with :func:`apeGmsh.agent_view.open_in_app`.
+The VTK stills are gone. The app is Windows-only today, so off Windows these
+verbs raise :class:`FileNotFoundError` from :func:`~apeGmsh.agent_view.find_viewer`.
 
-| view | slots | pose | style buttons |
-|---|---|---|---|
-| ``mesh`` | none | none | mesh on, outlines off |
-| ``contour`` | ``Contour(component)`` | ``deform=`` if given | both off |
-| ``deformed`` | ``Contour(component)`` | ``Deform(field, scale)`` (auto-fit when no scale) | both off |
-| ``reactions`` | ``Reactions()`` | ``deform=`` if given | mesh on, outlines off |
+Each ``view=`` token maps to one shot (the parity plan,
+``internal_docs/plan_viewer_agent_stills_parity.md``):
 
-The style buttons are the old still's picture (pinned by
-``tests/viewers/test_x2_golden_stills.py`` and ``test_x2_numeric_oracle.py``).
-A component the stage cannot produce raises :class:`ContourDataError`. The
-session is ``ResultsSession(results=...)`` + ``add_view()``, not
-``results.session()``, which would boot persisted section cuts as clips.
+| view | shot |
+|---|---|
+| ``mesh`` | camera only |
+| ``contour`` | the stage and step, and the component as the app's contour (R13, R16b, R16c) |
+| ``deformed`` | as ``contour``, plus a displacement warp (auto-scaled when no scale, G3) |
+| ``reactions`` | refused (G1) |
 
-``app_still`` / ``app_pack`` (VA6b) are the Windows path: each ``view=`` token
-is one ``apegmsh-view/1`` shot drawn by apeGmshViewer (the parity plan) from
-the ``.ladruno`` ``Results.path`` names and its ``<stem>.h5`` (R22b); a stored
-Gauss component is an element field (R16b, VA6e). Linux keeps the session path (G2).
+Results are drawn from the ``.ladruno`` :attr:`Results.path` names and the
+``<stem>.h5`` beside it (R22b): "our viewer is ladruno only" (#2655).
+
+``APEGMSH_SKIP_VIEWER=1`` returns ``None`` (or ``()``), prints the
+``[skip viewer]`` notice and never starts the app.
 """
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import tempfile
 import warnings
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import Any, Optional, Union
 
+from apeGmsh import agent_view
 from apeGmsh.agent_view import (
+    CAMERAS,
     MODE_FIELDS,
     NODAL_FIELDS,
     SPEC_VERSION,
@@ -46,34 +52,139 @@ from apeGmsh.results.readers._ladruno_element_io import (
 )
 from apeGmsh.results.readers._ladruno_multi import discover_partition_files
 
-from .._stills import _DEFAULT_WINDOW, _SKIP_ENV, _env_skips
-from ..render import (
-    DeformArg,
-    _app_camera,
-    _app_size,
-    _require_deform,
-    _require_view,
-    _resolve_camera,
-)
+DeformArg = Union[float, tuple[str, float], None]
 
-if TYPE_CHECKING:
-    from apeGmsh.results.session import ResultsSession
-
+_SKIP_ENV = "[skip viewer] APEGMSH_SKIP_VIEWER set"
+_DEFAULT_WINDOW = (1280, 720)
 _HISTORY_LABEL = "[matplotlib]"
+_VIEWS: frozenset[str] = frozenset({"mesh", "contour", "deformed", "reactions"})
+_CAMERAS: frozenset[str] = frozenset({"iso", "xy", "xz", "yz"})
+_AXES = ("x", "y", "z")
+#: The session path's auto-deform rule: the largest |u| becomes this fraction
+#: of the model diagonal (``studio/_verbs.py`` keeps the same number).
+_DEFORM_FRACTION = 0.12
 
-#: Reaction tokens that the old reactions diagram read as ONE axis
-#: (``_reactions._AXIS_FROM_COMPONENT``). The session ``Reactions`` slot
-#: carries nothing (ADR 0098 §4), so it draws every axis; a per-axis
-#: still would be a new session feature, so it is refused, not widened.
-_PER_AXIS_REACTIONS = frozenset({"reaction_x", "reaction_y", "reaction_z"})
 
-#: The fields a session ``Deform`` pose warps by (``results.session``'s
-#: ``Deform.field``). The old path warped by any recorded ``{field}_*``.
-_DEFORM_FIELDS = frozenset({"displacement", "velocity", "acceleration"})
+def _env_skips() -> bool:
+    return bool(os.environ.get("APEGMSH_SKIP_VIEWER"))
 
 
 # =====================================================================
-# Public verbs (called by Results.render / Results.render_pack)
+# Token validation (the closed view= / camera= / deform= sets, ADR 0094)
+# =====================================================================
+
+
+def _require_view(view: str) -> str:
+    token = str(view)
+    if token not in _VIEWS:
+        raise ValueError(f"view must be one of {sorted(_VIEWS)}; got {view!r}.")
+    return token
+
+
+def _require_camera(camera: str) -> str:
+    token = str(camera)
+    if token not in _CAMERAS:
+        raise ValueError(f"camera must be one of {sorted(_CAMERAS)}; got {camera!r}.")
+    return token
+
+
+def _resolve_camera(camera: Optional[str], coords: Any) -> str:
+    """ADR 0094 Amendment 3: ``camera=None`` is ``xy`` for a planar model and
+    ``iso`` otherwise; an explicit value (``"iso"`` included) is honoured."""
+    if camera is None:
+        from apeGmsh.results._geometry import is_planar
+
+        camera = "xy" if is_planar(coords) else "iso"
+    return _require_camera(camera)
+
+
+def _require_deform(deform: DeformArg) -> Optional[tuple[str, Optional[float]]]:
+    """``None``; a number is ``('displacement', scale)``; a ``(field, scale)`` pair as given."""
+    if deform is None:
+        return None
+    if isinstance(deform, (int, float)) and not isinstance(deform, bool):
+        return ("displacement", float(deform))
+    if isinstance(deform, (tuple, list)) and len(deform) == 2:
+        return (str(deform[0]), float(deform[1]))
+    raise ValueError(
+        "deform must be None, a number (displacement scale), "
+        f"or a (field, scale) pair; got {deform!r}."
+    )
+
+
+def _app_camera(camera: str) -> str:
+    return CAMERAS[_require_camera(camera)]
+
+
+def _app_size(window_size: tuple[int, int]) -> list[int]:
+    width, height = window_size
+    return [int(width), int(height)]
+
+
+# =====================================================================
+# Launchers
+# =====================================================================
+
+
+def open_results(results: Any) -> "Optional[subprocess.Popen[bytes]]":
+    """``results.viewer()``: the app on the ``.ladruno`` and its ``<stem>.h5``."""
+    if _env_skips():
+        print(_SKIP_ENV)
+        return None
+    source = results.path
+    if source is None or not str(source).lower().endswith(".ladruno"):
+        name = "these in-memory Results" if source is None else Path(source).name
+        raise ValueError(
+            f"results.viewer() opens apeGmshViewer, and our viewer is ladruno only "
+            f"(#2655): {name} is not a .ladruno file. Record the run with "
+            f"`recorder ladruno` (or convert it with Results.convert_mpco) and open "
+            f"it with Results.from_ladruno."
+        )
+    ladruno_files(source)  # <stem>.h5 must be beside it
+    return agent_view.open_in_app(source)
+
+
+def open_fem(fem: Any, name: str = "model") -> "Optional[subprocess.Popen[bytes]]":
+    """``fem.viewer()`` / ``g.mesh.viewer()``: write the snapshot to a model file
+    the app opens. The file stays in a fresh temporary folder (the app reads it
+    after this returns) and its path is printed."""
+    if _env_skips():
+        print(_SKIP_ENV)
+        return None
+    folder = Path(tempfile.mkdtemp(prefix="apegmsh-view-"))
+    model = folder / f"{name or 'model'}.h5"
+    fem.to_h5(str(model))
+    print(f"[viewer] opening {model}")
+    return agent_view.open_in_app(model)
+
+
+# =====================================================================
+# Mesh stills
+# =====================================================================
+
+
+def render_fem(
+    fem: Any,
+    path: "str | Path",
+    *,
+    camera: Optional[str] = None,
+    window_size: tuple[int, int] = _DEFAULT_WINDOW,
+) -> Optional[Path]:
+    """``fem.render``: one undeformed mesh shot through a temporary ``model.h5`` (G7)."""
+    camera = _resolve_camera(camera, fem.nodes.coords)
+    if _env_skips():
+        print(_SKIP_ENV)
+        return None
+    with tempfile.TemporaryDirectory(prefix="apegmsh-fem-") as tmp:
+        model = Path(tmp) / "model.h5"
+        fem.to_h5(str(model))
+        spec = mesh_spec(model, camera=_app_camera(camera), size=_app_size(window_size))
+        _, written = shoot(spec, {"mesh": Path(path)})
+    return written["mesh"]
+
+
+# =====================================================================
+# Results stills
 # =====================================================================
 
 
@@ -87,44 +198,14 @@ def render_results_still(
     deform: DeformArg = None,
     camera: Optional[str] = None,
     window_size: tuple[int, int] = _DEFAULT_WINDOW,
-    _warn_unscoped: bool = True,
 ) -> Optional[Path]:
-    """Write one still of ``results``. Returns the Path or ``None``.
-
-    ``None`` (and the ``[skip viewer]`` notice) only under
-    ``APEGMSH_SKIP_VIEWER=1`` or with no GL context. An unscoped
-    multi-stage Results draws its last stage and warns (#1750);
-    ``_warn_unscoped=False`` is the pack's, which warned once already.
-
-    On Windows the still is apeGmshViewer's (:func:`app_still`, from
-    the ``.ladruno`` :attr:`Results.path` names; R22b).
-    """
-    if _app_backend():
-        files = None if _env_skips() else results_files(results, "render")
-        return app_still(
-            results, path, files=files,
-            view=view, component=component, step=step, deform=deform,
-            camera=camera, window_size=window_size,
-        )
-    if _warn_unscoped:
-        _warn_if_unscoped(results, "render")
-    view = _require_view(view)
-    deform_spec = _require_deform(deform)
-    _refuse_unsupported(view, component, deform_spec)
-    if results.fem is None:
-        raise RuntimeError(
-            "results.render requires a bound FEMData "
-            "(construct with model= / model_h5= or call results.bind)."
-        )
-    camera = _resolve_camera(camera, results.fem.nodes.coords)
-    if _env_skips():
-        print(_SKIP_ENV)
-        return None
-    session = session_for_view(
-        results, view=view, component=component, step=step,
-        deform_spec=deform_spec,
+    """``results.render``: one shot of the ``.ladruno`` (R22b)."""
+    files = None if _env_skips() else results_files(results, "render")
+    return app_still(
+        results, path, files=files,
+        view=view, component=component, step=step, deform=deform,
+        camera=camera, window_size=window_size,
     )
-    return session.render(path, camera=camera, window_size=window_size)
 
 
 def render_results_pack(
@@ -134,184 +215,15 @@ def render_results_pack(
     camera: Optional[str] = None,
     window_size: tuple[int, int] = _DEFAULT_WINDOW,
 ) -> tuple[Path, ...]:
-    """Write the canned report pack. Returns written paths, or ``()``.
-
-    Same file set and order as ADR 0094 S3: ``mesh.png``,
-    ``contour.png`` + ``deformed.png`` (default component, last step),
-    ``reactions.png`` (static stages with reactions), ``history.png``
-    (matplotlib, at the extrema node).
-
-    An unscoped multi-stage Results packs its last stage and warns once
-    (#1750). On Windows it is ONE ``apegmsh-view/1`` spec (:func:`app_pack`, G5).
-    """
-    if _app_backend():
-        files = None if _env_skips() else results_files(results, "render_pack")
-        return app_pack(
-            results, out_dir, files=files,
-            camera=camera, window_size=window_size,
-        )
-    _warn_if_unscoped(results, "render_pack")
-    if results.fem is None:
-        raise RuntimeError(
-            "results.render_pack requires a bound FEMData "
-            "(construct with model= / model_h5= or call results.bind)."
-        )
-    camera = _resolve_camera(camera, results.fem.nodes.coords)
-    if _env_skips():
-        print(_SKIP_ENV)
-        return ()
-
-    dest = Path(out_dir)
-    written: list[Path] = []
-
-    mesh = render_results_still(
-        results, dest / "mesh.png",
-        view="mesh", camera=camera, window_size=window_size,
-        _warn_unscoped=False,
-    )
-    if mesh is None:
-        return ()
-    written.append(mesh)
-
-    try:
-        component = default_contour_component(results)
-    except (RuntimeError, ValueError):
-        component = None
-    if component is not None:
-        contour = render_results_still(
-            results, dest / "contour.png",
-            view="contour", component=component, step=-1,
-            camera=camera, window_size=window_size,
-            _warn_unscoped=False,
-        )
-        if contour is not None:
-            written.append(contour)
-        try:
-            deformed = render_results_still(
-                results, dest / "deformed.png",
-                view="deformed", component=component, step=-1, deform=None,
-                camera=camera, window_size=window_size,
-                _warn_unscoped=False,
-            )
-        except ValueError:
-            # No recorded displacement: omit, do not fail the pack.
-            deformed = None
-        if deformed is not None:
-            written.append(deformed)
-
-    if _has_static_reactions(results):
-        reactions = render_results_still(
-            results, dest / "reactions.png",
-            view="reactions", component="reactions", step=-1,
-            camera=camera, window_size=window_size,
-            _warn_unscoped=False,
-        )
-        if reactions is not None:
-            written.append(reactions)
-
-    history = _try_history(results, dest / "history.png", component)
-    if history is not None:
-        written.append(history)
-    return tuple(written)
-
-
-# =====================================================================
-# view= token -> one session mesh view
-# =====================================================================
-
-
-def session_for_view(
-    results: Any,
-    *,
-    view: str,
-    component: Optional[str],
-    step: int,
-    deform_spec: Optional[tuple[str, Optional[float]]],
-) -> "ResultsSession":
-    """The one-pane session that paints ``view`` (table in the module
-    docstring). Raises the old path's errors: no stage, a step out of
-    range, a missing deform field, no nodal component to contour."""
-    from apeGmsh.results.session import (
-        Contour,
-        Deform,
-        Instant,
-        MeshStyle,
-        Reactions,
-        ResultsSession,
-    )
-
-    stage_id = _resolve_stage(results)
-    step_i = _resolve_step(results, stage_id, step)
-
-    wants_deform = view == "deformed" or (
-        view != "mesh" and deform_spec is not None
-    )
-    pose = None
-    if wants_deform:
-        field, scale = deform_spec if deform_spec is not None else (
-            "displacement", None,
-        )
-        _require_deform_field(results, stage_id, field)
-        pose = Deform(field=field, scale=scale)
-
-    session = ResultsSession(results=results)
-    pane = session.add_view()
-    session.time = Instant(stage=stage_id, step=step_i)
-
-    if view in ("contour", "deformed"):
-        quantity = component or default_contour_component(results)
-        if quantity is None:
-            raise ValueError(
-                "view='contour'/'deformed' needs a nodal component; "
-                "none is recorded. Pass component= explicitly."
-            )
-        pane.style = MeshStyle(mesh=False, outlines=False)
-        _require_contour_data(results, stage_id, quantity)
-        pane.contour = Contour(quantity)
-    elif view == "reactions":
-        pane.style = MeshStyle(mesh=True, outlines=False)
-        pane.reactions = Reactions()
-    else:  # mesh
-        pane.style = MeshStyle(mesh=True, outlines=False)
-    if pose is not None:
-        pane.deform = pose
-    return session
-
-
-def _refuse_unsupported(
-    view: str,
-    component: Optional[str],
-    deform_spec: Optional[tuple[str, Optional[float]]],
-) -> None:
-    """The two old-path stills the session path does not draw (maintainer
-    ruling 2026-10-11, #1665). Refused before the skip check, so the
-    answer does not depend on whether a GL context exists."""
-    if view == "reactions" and component in _PER_AXIS_REACTIONS:
-        raise ValueError(
-            f"view='reactions' draws every reaction axis; a one-axis "
-            f"still (component={component!r}) is not supported. Use "
-            f"component='reactions' (or None) for the reaction arrows, "
-            f"and results.nodes.get(component='reaction_force_"
-            f"{component[-1]}') for that axis's values."
-        )
-    if (
-        deform_spec is not None
-        and view != "mesh"
-        and deform_spec[0] not in _DEFORM_FIELDS
-    ):
-        raise ValueError(
-            f"deform= warps by displacement, velocity or acceleration; "
-            f"field {deform_spec[0]!r} is not supported. Use "
-            f"deform=SCALE (displacement) or deform=(FIELD, SCALE) with "
-            f"FIELD one of {sorted(_DEFORM_FIELDS)}."
-        )
+    """``results.render_pack``: the canned pack as one spec (G5)."""
+    files = None if _env_skips() else results_files(results, "render_pack")
+    return app_pack(results, out_dir, files=files, camera=camera, window_size=window_size)
 
 
 def default_contour_component(results: Any) -> Optional[str]:
-    """The S1 starter heuristic (uz, ux, uy, then the first nodal
-    component in canonical-axis order), over every stage's nodal
-    components (the scoped stage's only, on a stage-scoped Results).
-    ``None`` when nothing nodal is recorded."""
+    """The S1 starter heuristic (uz, ux, uy, then the first nodal component in
+    canonical-axis order) over every stage's nodal components (the scoped
+    stage's only, on a stage-scoped Results). ``None`` when nothing nodal is recorded."""
     nodal: set[str] = set()
     for stage in _pack_stages(results):
         try:
@@ -326,9 +238,8 @@ def default_contour_component(results: Any) -> Optional[str]:
     return sorted(nodal, key=_component_sort_key)[0]
 
 
-#: Canonical axis order of the S1 starter, restated: importing the catalog's
-#: sort would pull in ``viewers.diagrams`` or break ADR 0014. Tensor indices
-#: first, so ``stress_xz`` does not split as ``z``.
+#: Canonical axis order of the S1 starter. Tensor indices first, so
+#: ``stress_xz`` does not split as ``z``.
 _AXIS_ORDER: dict[str, int] = {
     "xx": 10, "yy": 11, "zz": 12, "xy": 13, "yz": 14, "xz": 15,
     "x": 0, "y": 1, "z": 2,
@@ -343,9 +254,8 @@ def _component_sort_key(name: str) -> tuple[int, str]:
 
 
 def _resolve_stage(results: Any) -> str:
-    """The stage a still draws (X2-g, #1742): ``Results._resolve_stage``'s scope
-    first, then the only stage; with several and none scoped, the LAST (the
-    documented default). A scope naming no stage in the file raises."""
+    """The stage a still draws (X2-g, #1742): the scoped stage, else the only
+    one, else the LAST. A scope naming no stage in the file raises."""
     stages = list(results.stages)
     if not stages:
         raise RuntimeError("results.render requires at least one stage.")
@@ -361,9 +271,7 @@ def _resolve_stage(results: Any) -> str:
 
 
 def _warn_if_unscoped(results: Any, verb: str) -> None:
-    """Warn when a still falls back to the last of several stages
-    (maintainer ruling on #1750): the picture is one stage of many, and
-    the caller never said which."""
+    """Warn when a still falls back to the last of several stages (#1750)."""
     if getattr(results, "_stage_id", None) is not None:
         return
     stages = list(results.stages)
@@ -381,9 +289,6 @@ def _warn_if_unscoped(results: Any, verb: str) -> None:
 
 
 def _pack_stages(results: Any) -> list[Any]:
-    """The stages the pack's choices look at: the scoped stage alone on
-    a stage-scoped Results (so the default component and the reactions
-    still are that stage's), else every stage (unscoped, unchanged)."""
     scoped = getattr(results, "_stage_id", None)
     stages = list(results.stages)
     if scoped is None:
@@ -407,19 +312,40 @@ def _resolve_step(results: Any, stage_id: str, step: int) -> int:
 
 
 class ContourDataError(RuntimeError, ValueError):
-    """No data for the requested contour component: a ``RuntimeError`` like the old
-    path's ``NoDataError`` and a ``ValueError`` like the session's refusal, so both
-    callers keep working (subclassing ``NoDataError`` would import the retired
-    ``viewers.diagrams``, ``test_diagrams_import_guard.py``)."""
+    """No data for the requested contour component (a ``RuntimeError`` and a
+    ``ValueError``, as both former callers caught one or the other)."""
 
 
-def _require_contour_data(results: Any, stage_id: str, quantity: str) -> str:
-    from ._specs import resolve_contour_topology
+def _contour_topology(results: Any, stage_id: str, quantity: str) -> str:
+    """``"nodes"`` or ``"gauss"``: where ``quantity`` comes from, recorded or
+    derived; loud when the stage can produce it at neither level."""
+    from apeGmsh.results import _shell_thickness
+    from apeGmsh.results._derived import available_derived, is_shell_derived
 
-    try:
-        return resolve_contour_topology(quantity, results, stage_id)
-    except ValueError as exc:
-        raise ContourDataError(str(exc)) from exc
+    components = results.inspect.components(stage=stage_id)
+    nodal, gauss = set(components.get("nodes", ())), set(components.get("gauss", ()))
+    if quantity in nodal:
+        return "nodes"
+    if quantity in gauss:
+        return "gauss"
+    if is_shell_derived(quantity) and not _shell_thickness.is_resolvable(
+        getattr(results, "model", None),
+    ):
+        raise ContourDataError(
+            f"Contour quantity {quantity!r} needs the shell thickness, and none "
+            f"could be read from this model's section records. Read it directly "
+            f"with results.elements.gauss.get(component={quantity!r}, thickness=<t>)."
+        )
+    if quantity in available_derived(nodal):
+        return "nodes"
+    if quantity in available_derived(gauss):
+        return "gauss"
+    raise ContourDataError(
+        f"Contour quantity {quantity!r} is not recorded in stage {stage_id!r}, "
+        f"and cannot be derived from what is (nodal: {sorted(nodal)}; gauss: "
+        f"{sorted(gauss)}). Use results.inspect.diagnose({quantity!r}) for the "
+        f"routing detail."
+    )
 
 
 def _require_deform_field(results: Any, stage_id: str, field: str) -> None:
@@ -428,38 +354,14 @@ def _require_deform_field(results: Any, stage_id: str, field: str) -> None:
         recorded = set(results.stage(stage_id).nodes.available_components())
     except Exception:
         recorded = set()
-    if not any(f"{field}_{axis}" in recorded for axis in ("x", "y", "z")):
+    if not any(f"{field}_{axis}" in recorded for axis in _AXES):
         raise ValueError(
-            f"view='deformed' needs a recorded {field}_* field; "
-            "none is present."
+            f"view='deformed' needs a recorded {field}_* field; none is present."
         )
 
 
-# =====================================================================
-# Pack helpers (carried from viewers/render.py; no director)
-# =====================================================================
-
-
-def _has_static_reactions(results: Any) -> bool:
-    """True when a ``kind='static'`` stage recorded a reaction_* field
-    (the scoped stage, on a stage-scoped Results)."""
-    static = [
-        s for s in _pack_stages(results)
-        if getattr(s, "kind", None) == "static"
-    ]
-    for stage in static:
-        try:
-            names = results.inspect.components(stage=stage.id).get("nodes", [])
-        except (RuntimeError, ValueError):
-            continue
-        for name in names:
-            if name == "reactions" or str(name).startswith("reaction_"):
-                return True
-    return False
-
-
 def _extrema_node(results: Any, component: str) -> Optional[int]:
-    """Node id of max |component| at ``time=-1`` (last step only)."""
+    """Node id of max |component| at the last step."""
     import numpy as np
 
     try:
@@ -481,10 +383,8 @@ def _extrema_node(results: Any, component: str) -> Optional[int]:
     return int(ids[int(np.argmax(masked))])
 
 
-def _try_history(
-    results: Any, path: "str | Path", component: Optional[str],
-) -> Optional[Path]:
-    """Matplotlib history at the extrema node, labeled ``[matplotlib]``."""
+def _try_history(results: Any, path: "str | Path", component: Optional[str]) -> Optional[Path]:
+    """Matplotlib history at the extrema node, labelled ``[matplotlib]`` (G6)."""
     if component is None:
         return None
     node = _extrema_node(results, component)
@@ -502,15 +402,11 @@ def _try_history(
     out = Path(path)
     try:
         ax = results.plot.history(node=node, component=component)
-        series_len = 0
-        if ax.lines:
-            series_len = len(ax.lines[0].get_xdata())
+        series_len = len(ax.lines[0].get_xdata()) if ax.lines else 0
         if series_len < 2:
             plt.close(ax.figure)
             return None
-        ax.set_title(
-            f"{_HISTORY_LABEL} history at node {node} ({component})"
-        )
+        ax.set_title(f"{_HISTORY_LABEL} history at node {node} ({component})")
         out.parent.mkdir(parents=True, exist_ok=True)
         ax.figure.savefig(out)
         plt.close(ax.figure)
@@ -521,25 +417,6 @@ def _try_history(
     return out
 
 
-# =====================================================================
-# apegmsh-view/1 (Windows; ADR 0128 slice 6, VA6b)
-# =====================================================================
-#
-# The parity plan (internal_docs/plan_viewer_agent_stills_parity.md)
-# maps each view= token to one apegmsh-view/1 shot. A caller that holds
-# the files (the CLI) builds the spec here and draws it with
-# apeGmsh.agent_view.shoot; Linux keeps the session path above (G2).
-
-_AXES = ("x", "y", "z")
-
-
-def _app_backend() -> bool:
-    """The Windows path? ``render._stills_backend`` looked up per call (tests patch it)."""
-    from .. import render as render_mod
-
-    return render_mod._stills_backend() == "app"
-
-
 def results_files(results: Any, verb: str) -> dict[str, str]:
     """The spec's ``files`` for a ``Results`` (R22b): only the ``.ladruno`` its
     :attr:`Results.path` names, with ``<stem>.h5`` beside it. A ``to_units`` view
@@ -547,17 +424,16 @@ def results_files(results: Any, verb: str) -> dict[str, str]:
     source = results.path
     if source is None:
         raise ValueError(
-            f"results.{verb} on Windows draws through apeGmshViewer, which "
-            f"reads a .ladruno file; these Results have no source file "
-            f"(ADR 0122 D1; R22b). Open the run's .ladruno with "
-            f"Results.from_ladruno."
+            f"results.{verb} draws through apeGmshViewer, which reads a .ladruno "
+            f"file; these Results have no source file (ADR 0122 D1; R22b). Open "
+            f"the run's .ladruno with Results.from_ladruno."
         )
     if results.units != results.source_units:
         raise ValueError(
-            f"results.{verb} on Windows draws {Path(source).name} as recorded, "
-            f"in {results.source_units}; a to_units({results.units!r}) view is "
-            f"held only in memory, so it is refused (R22b). Render the "
-            f"Results the .ladruno opened, without to_units."
+            f"results.{verb} draws {Path(source).name} as recorded, in "
+            f"{results.source_units}; a to_units({results.units!r}) view is held "
+            f"only in memory, so it is refused (R22b). Render the Results the "
+            f".ladruno opened, without to_units."
         )
     files = ladruno_files(source)
     _require_pair_fem(results, files, verb)
@@ -593,18 +469,9 @@ def _require_pair_fem(results: Any, files: dict[str, str], verb: str) -> None:
     if nodes(results.fem) == nodes(pair.fem) and (not mine or not theirs or mine == theirs):
         return
     raise ValueError(
-        f"results.{verb} on Windows draws {model}'s mesh, but these Results are bound "
+        f"results.{verb} draws {model}'s mesh, but these Results are bound "
         f"to another FEMData (a fem= or bind() override, R22b). Render them without it."
     )
-
-
-def fem_still(fem: Any, path: Path, *, camera: str, size: list[int]) -> Path:
-    """G7: an in-memory ``FEMData`` drawn through a temporary ``model.h5``."""
-    with tempfile.TemporaryDirectory(prefix="apegmsh-fem-") as tmp:
-        model = Path(tmp) / "model.h5"
-        fem.to_h5(str(model))
-        _, written = shoot(mesh_spec(model, camera=camera, size=size), {"mesh": path})
-    return written["mesh"]
 
 
 def _stage_index(results: Any, stage_id: str) -> int:
@@ -617,7 +484,7 @@ def _stage_index(results: Any, stage_id: str) -> int:
 def _app_contour(results: Any, stage_id: str, component: str) -> dict[str, str]:
     """A recorded nodal axis component (R13), a stored Gauss component (R16b) or a von Mises
     scalar of a Gauss tensor (R16c) as the app's contour; anything else is refused, never guessed."""
-    topology = _require_contour_data(results, stage_id, component)
+    topology = _contour_topology(results, stage_id, component)
     stage = results.stage(stage_id)
     prefix, _, axis = component.rpartition("_")
     table = MODE_FIELDS if stage.kind == "mode" else NODAL_FIELDS
@@ -633,7 +500,7 @@ def _app_contour(results: Any, stage_id: str, component: str) -> dict[str, str]:
         if len(picks) > 1 or not cols:
             raise ContourDataError(f"{component!r} is drawn from one element field holding its whole tensor at one Gauss mode only (R16c); its columns are {sorted((c, s['component'], s.get('gauss')) for c, s in cols.items())}")
         return {**next(iter(cols.values())), "component": component}
-    raise ContourDataError(f"component {component!r} has no apegmsh-view/1 contour here: the Windows stills draw a recorded nodal axis component of {sorted(table)} (e.g. displacement_z), a stored "
+    raise ContourDataError(f"component {component!r} has no apegmsh-view/1 contour here: the stills draw a recorded nodal axis component of {sorted(table)} (e.g. displacement_z), a stored "
                            "Gauss component (e.g. stress_xx) or von_mises_stress / von_mises_strain of a Gauss tensor. For another one, write a spec and call apeGmsh.agent_view.render_stills.")
 
 
@@ -679,14 +546,11 @@ def _app_gauss_contour(results: Any, component: str) -> dict[str, str]:
 
 
 def _auto_deform_scale(results: Any, stage_id: str, step: int) -> float:
-    """G3: the session path's auto scale (``_realize._apply_pose``): the largest |u|
-    component at the drawn step becomes ``_DEFORM_FRACTION`` of the model diagonal;
-    1 when either is zero."""
+    """G3: the largest |u| component at the drawn step becomes ``_DEFORM_FRACTION``
+    of the model diagonal; 1 when either is zero."""
     import numpy as np
 
     from apeGmsh.results._geometry import model_diagonal
-
-    from ._realize import _DEFORM_FRACTION
 
     stage = results.stage(stage_id)
     recorded = set(stage.nodes.available_components())
@@ -724,8 +588,8 @@ def app_shot_for_view(
     camera: str,
 ) -> dict[str, Any]:
     """One ``apegmsh-view/1`` shot for a ``view=`` token (parity plan R9-R22): the
-    session path's stage, by index (R22); ``reactions`` (G1) and a velocity or
-    acceleration warp (G4) refused; ``deformed`` with no scale auto-scaled (G3)."""
+    stage by index (R22); ``reactions`` (G1) and a velocity or acceleration warp (G4)
+    refused; ``deformed`` with no scale auto-scaled (G3)."""
     view = _require_view(view)
     deform_spec = _require_deform(deform)
     if view == "reactions":
@@ -773,8 +637,8 @@ def app_still(
     camera: Optional[str] = None,
     window_size: tuple[int, int] = _DEFAULT_WINDOW,
 ) -> Optional[Path]:
-    """``results.render`` drawn by apeGmshViewer from ``files`` (:func:`ladruno_files`,
-    Windows): the written Path, ``None`` only under ``APEGMSH_SKIP_VIEWER=1``;
+    """``results.render`` drawn by apeGmshViewer from ``files`` (:func:`ladruno_files`):
+    the written Path, ``None`` only under ``APEGMSH_SKIP_VIEWER=1``;
     ``AgentViewError`` on a refusal, ``FileNotFoundError`` without the app (G9)."""
     _warn_if_unscoped(results, "render")
     _require_fem(results, "render")
@@ -821,7 +685,6 @@ def app_pack_spec(
 
 
 def _pack_component(results: Any) -> Optional[str]:
-    """The pack's contour component (v1's choice), ``None`` when there is none."""
     try:
         return default_contour_component(results)
     except (RuntimeError, ValueError):
@@ -841,8 +704,8 @@ def app_pack(
     camera: Optional[str] = None,
     window_size: tuple[int, int] = _DEFAULT_WINDOW,
 ) -> tuple[Path, ...]:
-    """``results.render_pack`` drawn by apeGmshViewer from ``files`` (Windows): a PNG
-    per shot of :func:`app_pack_spec`, the app's ``manifest.json`` (ADR 0128 D3) and
+    """``results.render_pack`` drawn by apeGmshViewer from ``files``: a PNG per shot
+    of :func:`app_pack_spec`, the app's ``manifest.json`` (ADR 0128 D3) and
     ``history.png``; the PNG paths in pack order, ``()`` only under the skip."""
     _warn_if_unscoped(results, "render_pack")
     _require_fem(results, "render_pack")
@@ -864,14 +727,16 @@ def app_pack(
 
 
 __all__ = [
+    "ContourDataError",
     "app_pack",
     "app_pack_spec",
     "app_shot_for_view",
     "app_still",
     "default_contour_component",
-    "fem_still",
+    "open_fem",
+    "open_results",
+    "render_fem",
     "render_results_pack",
     "render_results_still",
     "results_files",
-    "session_for_view",
 ]

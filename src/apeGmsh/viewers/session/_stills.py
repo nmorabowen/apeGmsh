@@ -2,8 +2,7 @@
 
 The session-side counterpart of ``render_results``: same offscreen
 plotter, same theme, same camera defaults, same GL-skip discipline —
-all shared verbatim through ``apeGmsh.viewers._stills`` (relocated
-from ``render.py``). What differs is the picture source: the pane is
+kept in this module (the VTK stills it shared moved onto apeGmshViewer). What differs is the picture source: the pane is
 realized from the session IR (``realize_pane``), not from ``view=``
 tokens; the closed picture space is the §4 slot catalog (amended ADR
 0094 INV-10).
@@ -13,23 +12,82 @@ and returns ``None`` — no file, no partial file.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
-from .._stills import (
-    _DEFAULT_WINDOW,
-    _SKIP_ENV,
-    _apply_camera,
-    _apply_theme,
-    _env_skips,
-    _open_plotter,
-    _screenshot,
-)
-# The camera-token rule stays in render.py (its tests patch it there);
-# sharing the one definition keeps the two still clients' defaults
-# identical.
-from ..render import _resolve_camera
+from apeGmsh.results._app_stills import _resolve_camera
+
 from ._realize import realize_pane
+
+# The VTK still machinery, kept here for the session's ``render`` and
+# ``export_animation`` alone since the still verbs moved onto apeGmshViewer
+# (V5 PR2: ``viewers/render.py`` and ``viewers/_stills.py`` were deleted).
+# It goes with the Qt results window.
+_SKIP_ENV = "[skip viewer] APEGMSH_SKIP_VIEWER set"
+_SKIP_GL = "[skip viewer] no GL context"
+# VTK/pyvista raise these when the offscreen window cannot start.
+# TypeError / ValueError / AttributeError are bugs and must propagate.
+_GL_EXC = (RuntimeError, OSError)
+_DEFAULT_WINDOW = (1280, 720)
+
+
+def _env_skips() -> bool:
+    return bool(os.environ.get("APEGMSH_SKIP_VIEWER"))
+
+
+def _open_plotter(window_size: tuple[int, int]) -> Any:
+    try:
+        import pyvista as pv
+        return pv.Plotter(off_screen=True, window_size=list(window_size))
+    except _GL_EXC:
+        print(_SKIP_GL)
+        return None
+
+
+def _apply_theme(plotter: Any) -> None:
+    try:
+        from apeGmsh.viewers.scene.background import apply_background
+        from apeGmsh.viewers.ui.theme import THEME
+        apply_background(plotter, THEME.current)
+    except Exception:
+        pass
+
+
+def _apply_camera(plotter: Any, camera: str) -> None:
+    if camera == "iso":
+        plotter.view_isometric()
+    elif camera == "xy":
+        plotter.view_xy()
+    elif camera == "xz":
+        plotter.view_xz()
+    else:
+        plotter.view_yz()
+    plotter.reset_camera()
+
+
+def _screenshot(plotter: Any, path: "str | Path") -> Optional[Path]:
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    # PyVista only writes known image suffixes; keep .png on the temp.
+    tmp = out.with_name(out.stem + ".partial" + out.suffix)
+    try:
+        plotter.screenshot(str(tmp))
+    except _GL_EXC:
+        tmp.unlink(missing_ok=True)
+        print(_SKIP_GL)
+        return None
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    if not tmp.exists() or tmp.stat().st_size == 0:
+        tmp.unlink(missing_ok=True)
+        print(_SKIP_GL)
+        return None
+    tmp.replace(out)
+    return out
+
+
 
 if TYPE_CHECKING:
     from apeGmsh.results.session import MeshView, ResultsSession

@@ -28,7 +28,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
-from .._stills import (
+from apeGmsh.results._app_stills import _CAMERAS, _resolve_camera
+
+from ._stills import (
     _DEFAULT_WINDOW,
     _SKIP_ENV,
     _apply_camera,
@@ -36,7 +38,6 @@ from .._stills import (
     _env_skips,
     _open_plotter,
 )
-from ..render import _CAMERAS, _resolve_camera
 from ._realize import can_restep, realize_pane, restep_pane
 from ._reconciler import LedgerBackend
 
