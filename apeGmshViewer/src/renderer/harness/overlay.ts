@@ -222,8 +222,11 @@ export async function captureOverlay(ctx: HarnessContext, settle: (ms?: number) 
       // Criterion 9: two captures of the same state.
       await still("overlay-9-determinism-a", theme);
       await still("overlay-9-determinism-b", theme);
-      // Criterion 6: panned so the lines run under the right rail; the bubbles slide inward, clear of it.
-      const shift = 260 * worldPerPx(viewport.camera, viewport.gizmoView().height, viewport.nav.target);
+      // Criterion 6: panned so the lines run under the right rail; the bubbles slide inward, clear of it. The pan puts the
+      // plan's rightmost bubble 24 px past the rail's 8 px clearance (it depends on the plan's framing, so it is read here).
+      const gv = viewport.gizmoView(), canvasLeft = viewport.renderer.domElement.getBoundingClientRect().left, railLeft = document.getElementById("rail")!.getBoundingClientRect().left;
+      const rightmost = Math.max(...plan.bubbles.map((b) => canvasLeft + b.c[0] + b.w / 2));
+      const shift = (railLeft - 8 - rightmost + 24) * worldPerPx(viewport.camera, gv.height, viewport.nav.target);
       store.dispatch({ type: "setCamera", to: { eye: [pose.eye[0] - shift, pose.eye[1], pose.eye[2]], target: [pose.target[0] - shift, pose.target[1], pose.target[2]], up: pose.up } });
       const rail = await still("overlay-6-rail", theme);
       clearOfChrome("overlay-6", rail);
@@ -233,7 +236,9 @@ export async function captureOverlay(ctx: HarnessContext, settle: (ms?: number) 
         const b = el.getBoundingClientRect(), sw = Number(el.getAttribute("stroke-width")) / 2;
         for (const c of document.getElementById("rail")!.children) {
           const k = c.getBoundingClientRect();
-          if (!(c as HTMLElement).hidden && k.width > 0 && b.right + sw > k.left - 8 && b.left - sw < k.right + 8 && b.bottom + sw > k.top - 8 && b.top - sw < k.bottom + 8) fail(`overlay-6: bubble ${el.dataset["name"]} within 8 px of the rail card at ${k.left}`);
+          // 0.01 px: the rect is written to two decimals (drawLabels), so an edge exactly 8 px away reads 8.005 off.
+        const e = 0.01;
+        if (!(c as HTMLElement).hidden && k.width > 0 && b.right + sw > k.left - 8 + e && b.left - sw < k.right + 8 - e && b.bottom + sw > k.top - 8 + e && b.top - sw < k.bottom + 8 - e) fail(`overlay-6: bubble ${el.dataset["name"]} within 8 px of the rail card at ${k.left}`);
         }
       }
       const { slid } = bubblesSized("overlay-6", rail);
