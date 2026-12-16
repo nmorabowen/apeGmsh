@@ -81,7 +81,7 @@ export const OVERLAY = {
 } as const;
 
 /** One grid line the overlay draws, in world coordinates; `ends` says where its bubbles go. */
-export interface OverlayGrid {
+interface OverlayGrid {
   name: string;
   family: string;
   a: Vec3;
@@ -97,7 +97,7 @@ export interface OverlayGrid {
 }
 
 /** One level the overlay labels. */
-export interface OverlayLevel {
+interface OverlayLevel {
   name: string;
   elevation: number;
   selected: boolean;
@@ -106,7 +106,7 @@ export interface OverlayLevel {
 }
 
 /** How the levels show (§3.4.3's table). */
-export type OverlayLevels =
+type OverlayLevels =
   | { kind: "none" }
   | { kind: "rule"; levels: OverlayLevel[]; box: Box }
   | { kind: "traces"; traces: { level: OverlayLevel; poly: Vec3[] }[] }
@@ -221,7 +221,7 @@ export interface OverlayFrame {
 }
 
 /** A label not drawn this frame, and why (§3.4.2, §3.4.4): the tests and the harness read it. */
-export interface OverlayMissing {
+interface OverlayMissing {
   key: string;
   why: "end-on" | "outside" | "slide" | "collision" | "frozen";
 }
@@ -238,7 +238,7 @@ export interface BubbleLayout {
   leader: [Px, Px] | null;
 }
 
-export interface TagLayout {
+interface TagLayout {
   key: string;
   name: string;
   elevation: string;
@@ -281,12 +281,12 @@ export function bubbleReach(hw: number, u: Px): number {
 }
 
 /** The bubble's outer width for `name` (§3.4.2: a circle up to 3 characters, else a pill of the text + 12). */
-export function bubbleWidth(name: string, weight: number, measure: OverlayFrame["measure"]): number {
+function bubbleWidth(name: string, weight: number, measure: OverlayFrame["measure"]): number {
   return name.length > OVERLAY.circleChars ? Math.max(2 * OVERLAY.bubbleR, Math.round(measure(name, weight)) + 2 * OVERLAY.pillPad) : 2 * OVERLAY.bubbleR;
 }
 
 /** Whether the screen segment a-b has any part inside `r` (Liang–Barsky). */
-export function segmentInRect(a: Px, b: Px, r: Rect): boolean {
+function segmentInRect(a: Px, b: Px, r: Rect): boolean {
   let t0 = 0, t1 = 1;
   const dx = b[0] - a[0], dy = b[1] - a[1];
   const edges: [number, number][] = [[-dx, a[0] - r.left], [dx, r.right - a[0]], [-dy, a[1] - r.top], [dy, r.bottom - a[1]]];
@@ -304,7 +304,7 @@ export function segmentInRect(a: Px, b: Px, r: Rect): boolean {
 }
 
 /** A level tag hung on the line end `at` (§3.4.3): the ▽, the name, the elevation, and the pill behind them. */
-export function tagAt(key: string, l: OverlayLevel, at: Px, measure: OverlayFrame["measure"]): TagLayout {
+function tagAt(key: string, l: OverlayLevel, at: Px, measure: OverlayFrame["measure"]): TagLayout {
   const o = OVERLAY;
   const gx = at[0] + o.tagGlyphPast;
   const glyph: [Px, Px, Px] = [[gx - o.tagTriWide / 2, at[1] - o.tagTriTall], [gx + o.tagTriWide / 2, at[1] - o.tagTriTall], [gx, at[1]]];

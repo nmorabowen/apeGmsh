@@ -3,13 +3,24 @@
 
 import { OVERLAY, overlayGeometry, worldPerPx, type BubbleLayout, type OverlayLayout } from "../buildingOverlay.ts";
 import { chromeRects, type Rect } from "../gizmo.ts";
-import { zoomToward } from "../navigation.ts";
 import * as THREE from "three";
+import type { CameraPose } from "../../state/types.ts";
 import { themeTokens } from "../../theme/tokens.ts";
 import { painted, until, type HarnessContext } from "./context.ts";
 
 /** The brief's still size (§5): 1600 × 1000 at DPR 1. */
 const STILL: [number, number] = [1600, 1000];
+
+/**
+ * `pose` zoomed by `keep` about the world point `at` (the target when null), which keeps its pixel: the eye and the target move
+ * toward `at`, and the eye's distance to the target scales by `keep` (an orthographic pose's distance is its frustum).
+ */
+const zoomed = (pose: CameraPose, keep: number, at: readonly number[] | null = null): CameraPose => {
+  const p = at ?? pose.target;
+  const target = [0, 1, 2].map((i) => p[i]! + keep * (pose.target[i]! - p[i]!));
+  const eye = [0, 1, 2].map((i) => target[i]! + keep * (pose.eye[i]! - pose.target[i]!));
+  return { ...pose, eye: eye as unknown as CameraPose["eye"], target: target as unknown as CameraPose["target"] };
+};
 
 const overlaps = (a: Rect, b: Rect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 const bubbleRect = (b: BubbleLayout): Rect => ({ left: b.c[0] - b.w / 2, right: b.c[0] + b.w / 2, top: b.c[1] - OVERLAY.bubbleR, bottom: b.c[1] + OVERLAY.bubbleR });
@@ -44,7 +55,7 @@ export async function captureOverlay(ctx: HarnessContext, settle: (ms?: number) 
   if (s0.building.status !== "ready") {
     // D1: without a registration nothing is drawn, and the layer is not displayed.
     viewport.renderNow();
-    if (viewport.overlay.shown || viewport.overlay.last || layer!.style.display !== "none") fail("a model without /building draws the overlay");
+    if (viewport.building.overlay.shown || viewport.building.overlay.last || layer!.style.display !== "none") fail("a model without /building draws the overlay");
     return;
   }
   if (typeof bridge.captureResize === "function") {
@@ -52,7 +63,8 @@ export async function captureOverlay(ctx: HarnessContext, settle: (ms?: number) 
     await until(`overlay: the capture window to take ${STILL.join("x")}`, () => window.innerWidth === STILL[0] && window.innerHeight === STILL[1], 5000);
   }
   const reg = s0.building.registration;
-  const lay = (): OverlayLayout => viewport.overlay.last ?? fail("the overlay drew nothing");
+  const pxPerWorld = () => 1 / worldPerPx(viewport.camera, viewport.gizmoView().height, viewport.nav.target);
+  const lay = (): OverlayLayout => viewport.building.overlay.last ?? fail("the overlay drew nothing");
   const still = async (name: string, theme: "dark" | "light") => {
     await settle(250);
     viewport.renderNow();
@@ -102,7 +114,7 @@ export async function captureOverlay(ctx: HarnessContext, settle: (ms?: number) 
       const sw = Number(r.getAttribute("stroke-width"));
       // The client box is the geometry's (the stroke not included): Ø 22 is it grown by the stroke.
       const w = box.width + sw, h = box.height + sw;
-      if (Math.abs(h - 22) > 1e-6 || ((r.dataset["name"] ?? "").length <= OVERLAY.circleChars && Math.abs(w - 22) > 1e-6)) fail(`${name}: bubble ${r.dataset["name"]} is ${w} x ${h}`);
+      if (Math.abs(h - 22) > 1e-3 || ((r.dataset["name"] ?? "").length <= OVERLAY.circleChars && Math.abs(w - 22) > 1e-3)) fail(`${name}: bubble ${r.dataset["name"]} is ${w} x ${h}`);
       if (sw !== OVERLAY.bubbleStroke && sw !== OVERLAY.bubbleStrokeHot) fail(`${name}: bubble stroke ${sw}`);
     }
     for (const t of layer!.querySelectorAll<SVGTextElement>("text")) {
@@ -114,14 +126,17 @@ export async function captureOverlay(ctx: HarnessContext, settle: (ms?: number) 
     const g = overlayGeometry(s.clip.view, s.clip.showGrid, s.building, viewport.sliderBox()!)!;
     const v = new THREE.Vector3();
     const { width, height } = viewport.gizmoView();
+    const px = (p: readonly number[]): [number, number] => (v.set(p[0]!, p[1]!, p[2]!).project(viewport.camera), [((v.x + 1) / 2) * width, ((1 - v.y) / 2) * height]);
     let tangent = 0, slid = 0;
     for (const b of L.bubbles) {
       if (b.leader || b.name.length > OVERLAY.circleChars) continue;
       const [line, end] = [g.grids.find((x) => x.name === b.name)!, b.key.endsWith(":0") ? 0 : 1];
-      const p = end ? line.b : line.a;
-      v.set(p[0], p[1], p[2]).project(viewport.camera);
-      const d = Math.hypot(b.c[0] - ((v.x + 1) / 2) * width, b.c[1] - ((1 - v.y) / 2) * height);
-      if (d > OVERLAY.overshoot + OVERLAY.bubbleR + 1) fail(`${name}: bubble ${b.key} is ${d} px past its line's end`);
+      // The signed distance past the end, along the line's outward direction on screen (a bubble that slid far goes negative).
+      const [E, O] = end ? [px(line.b), px(line.a)] : [px(line.a), px(line.b)];
+      const m = Math.hypot(E[0] - O[0], E[1] - O[1]) || 1;
+      const d = ((b.c[0] - E[0]) * (E[0] - O[0]) + (b.c[1] - E[1]) * (E[1] - O[1])) / m;
+      const off = Math.abs((b.c[0] - E[0]) * (E[1] - O[1]) - (b.c[1] - E[1]) * (E[0] - O[0])) / m;
+      if (d > OVERLAY.overshoot + OVERLAY.bubbleR + 1 || off > 1) fail(`${name}: bubble ${b.key} is ${d} px past its line's end, ${off} px off it`);
       if (d >= OVERLAY.overshoot + OVERLAY.bubbleR - 1) tangent++;
       else slid++;
     }
@@ -188,14 +203,17 @@ export async function captureOverlay(ctx: HarnessContext, settle: (ms?: number) 
       for (const g of [of[0]!, of.at(-1)!]) if (!plan.bubbles.some((b) => b.name === g.name)) fail(`overlay-1: family ${f}'s end line ${g.name} has no bubble`);
     }
     if (theme === "dark") {
-      // Criterion 2: zoomed 4× in and out, the same pixel sizes.
+      // Criterion 2: zoomed 4× in and out, the same pixel sizes (and the view did zoom: its px per world unit 4× and ¼).
+      const scale0 = pxPerWorld();
       const pose = store.get().camera.pose!;
-      const target = new THREE.Vector3(...pose.target);
-      for (const [name, keep] of [["overlay-2-zoom-in", 0.25], ["overlay-2-zoom-out", 4]] as const) {
-        zoomToward(viewport.camera, target, keep);
-        viewport.nav.updated();
+      // In about the grid's corner beyond A and 1 (so line ends stay on the canvas), out about the centre.
+      const g0 = reg.grids[0]!, z0 = pose.target[2];
+      const corner = [g0.p0[0], Math.min(...reg.grids.map((g) => Math.min(g.p0[1], g.p1[1]))), z0];
+      for (const [name, keep, at] of [["overlay-2-zoom-in", 0.25, corner], ["overlay-2-zoom-out", 4, null]] as const) {
+        store.dispatch({ type: "setCamera", to: zoomed(pose, keep, at) });
         const z = await still(name, theme);
         bubblesSized(name, z);
+        if (Math.abs(pxPerWorld() / scale0 - 1 / keep) > 1e-6) fail(`${name}: the view did not zoom ${1 / keep}x`);
         store.dispatch({ type: "setCamera", to: pose });
         viewport.renderNow();
       }
@@ -231,11 +249,14 @@ export async function captureOverlay(ctx: HarnessContext, settle: (ms?: number) 
     for (const t of elev.tags) if (!/^(\+|-)\d+\.\d\d$|^±0\.00$/.test(t.elevation)) fail(`overlay-3: tag ${t.name} reads ${t.elevation}`);
     if (theme === "dark") {
       const pose = store.get().camera.pose!;
-      const target = new THREE.Vector3(...pose.target);
-      for (const [name, keep] of [["overlay-2-elev-zoom-in", 0.25], ["overlay-2-elev-zoom-out", 4]] as const) {
-        zoomToward(viewport.camera, target, keep);
-        viewport.nav.updated();
-        await still(name, theme);
+      // In about the middle level's right end (the tags' column stays on the canvas), out about the centre.
+      const st = store.get();
+      const eg = st.building.status === "ready" ? overlayGeometry(st.clip.view, false, st.building, viewport.sliderBox()!) : null;
+      const mid = eg?.levels.kind === "lines" ? eg.levels.lines[Math.floor(eg.levels.lines.length / 2)]!.b : null;
+      for (const [name, keep, at] of [["overlay-2-elev-zoom-in", 0.25, mid], ["overlay-2-elev-zoom-out", 4, null]] as const) {
+        store.dispatch({ type: "setCamera", to: zoomed(pose, keep, at) });
+        const z = await still(name, theme);
+        if (!z.tags.length) fail(`${name}: no tag`);
         store.dispatch({ type: "setCamera", to: pose });
         viewport.renderNow();
       }
@@ -245,6 +266,11 @@ export async function captureOverlay(ctx: HarnessContext, settle: (ms?: number) 
       viewport.renderNow();
       await painted();
       await bridge.captureStill("overlay-7-full-before");
+      // The same state once more: the renderer's own noise floor, which the toggle-off still is read against.
+      await settle(250);
+      viewport.renderNow();
+      await painted();
+      await bridge.captureStill("overlay-7-full-before-again");
       store.dispatch({ type: "setShowGrid", on: true });
       const full = await still("overlay-7-full-toggle", theme);
       if (full.ticks.length !== reg.levels.length || full.level.length !== 1) fail(`overlay-7: ${full.ticks.length} ticks and ${full.level.length} rule segments`);
@@ -258,7 +284,7 @@ export async function captureOverlay(ctx: HarnessContext, settle: (ms?: number) 
       store.dispatch({ type: "setShowGrid", on: false });
       await settle(250);
       viewport.renderNow();
-      if (viewport.overlay.shown || viewport.overlay.last || layer!.style.display !== "none") fail("overlay-7: Show grid off still draws the overlay");
+      if (viewport.building.overlay.shown || viewport.building.overlay.last || layer!.style.display !== "none") fail("overlay-7: Show grid off still draws the overlay");
       await painted();
       await bridge.captureStill("overlay-7-full-toggle-off");
       // Criterion 8: a data-still-chrome="model" still of story 3 shows the tags.

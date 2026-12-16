@@ -46,7 +46,7 @@ export async function captureBuilding(ctx: HarnessContext, settle: (ms?: number)
       await settle();
       viewport.renderNow();
       if (!card.hidden) fail("a model without /building shows the Building card");
-      if (viewport.marks.traceCount !== 0 || viewport.marks.shown) fail("a model without /building draws a building mark");
+      if (viewport.building.marks.traceCount !== 0 || viewport.building.marks.shown) fail("a model without /building draws a building mark");
       await still("building-1-none");
       continue;
     }
@@ -87,7 +87,7 @@ export async function captureBuilding(ctx: HarnessContext, settle: (ms?: number)
     await settle();
     const s3 = store.get().building.status === "ready" ? reg.levels : [];
     if (header() !== `Building${`Story 3 · ${s3[2]!.name} → ${s3[3]!.name}`}✕`) fail(`story 3's header reads ${JSON.stringify(header())}`);
-    if (viewport.marks.traceCount !== 8) fail(`story 3 draws ${viewport.marks.traceCount / 4} level traces`);
+    if (viewport.building.marks.traceCount !== 8) fail(`story 3 draws ${viewport.building.marks.traceCount / 4} level traces`);
     await still("building-3-story");
     // Criterion 4: story 3 × C, orthographic, the nudge row.
     choose({ type: "chooseBuildingView", part: { kind: "grid", name: "C" } });
@@ -101,14 +101,14 @@ export async function captureBuilding(ctx: HarnessContext, settle: (ms?: number)
     store.dispatch({ type: "setCamera", to: { yaw: viewport.nav.heading.yaw + Math.PI / 6, tilt: viewport.nav.heading.tilt - Math.PI / 12 } });
     await settle();
     viewport.renderNow();
-    if (!viewport.marks.shown) fail("orbited 30°, the box shows no section mark");
+    if (!viewport.building.marks.shown) fail("orbited 30°, the box shows no section mark");
     await still("building-7-offaxis");
     // Criterion 5: the elevation on S2.
     store.dispatch({ type: "clearBuildingView" });
     choose({ type: "chooseBuildingView", part: { kind: "grid", name: "S2" } });
     await settle();
     viewport.renderNow();
-    if (viewport.marks.shown) fail("on its own camera the S2 elevation draws a mark");
+    if (viewport.building.marks.shown) fail("on its own camera the S2 elevation draws a mark");
     await still("building-5-skew-elevation");
     // Criterion 6: plan L2.
     choose({ type: "chooseBuildingView", part: { kind: "plan", level: "L2" } });
