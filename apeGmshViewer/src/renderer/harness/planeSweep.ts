@@ -7,11 +7,11 @@ import { offsetRange, type Box } from "../../state/clip.ts";
 import { nextFrame, type HarnessContext } from "./context.ts";
 
 /** The plane counts of the sweep. */
-export const SWEEP_COUNTS = [0, 6, 12, 24, 32, 48, 64, 96] as const;
+const SWEEP_COUNTS = [0, 6, 12, 24, 32, 48, 64, 96] as const;
 const FRAMES = 150;
 const WARMUP = 10;
 
-export interface SweepRow {
+interface SweepRow {
   planes: number;
   firstFrameMs: number;
   medianMs: number;
@@ -20,7 +20,7 @@ export interface SweepRow {
   shaderError: string | null;
 }
 
-export interface PlaneSweep {
+interface PlaneSweep {
   gpu: string;
   maxFragmentUniformVectors: number;
   canvas: [number, number];
@@ -32,7 +32,7 @@ export interface PlaneSweep {
  * `n` planes that keep every fragment of `box` (the worst case: every fragment runs every test), at
  * varied normals. three.js keeps the side where dot(normal, p) + constant >= 0.
  */
-export function keepAllPlanes(n: number, box: Box): THREE.Plane[] {
+function keepAllPlanes(n: number, box: Box): THREE.Plane[] {
   const planes: THREE.Plane[] = [];
   for (let i = 0; i < n; i++) {
     const t = (i + 0.5) / Math.max(n, 1);
