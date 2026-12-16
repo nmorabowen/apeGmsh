@@ -104,6 +104,9 @@ export async function runCapture(ctx0: HarnessContext, cfg: HarnessConfig, file:
   await settle();
   viewport.renderNow();
   await bridge.captureStill("groups");
+  // ADR 0143 S3: the Building card and building cut stills, both themes (on a model with no registration, the card's absence).
+  // Early in the sequence: the selection step after it needs the line nearest the canvas centre unoccluded, which a 3-D frame such as building_grid does not give.
+  await step(() => captureBuilding(ctx, settle));
   await step(() => captureCamera(ctx, settle, file));
   await step(() => captureSelection(ctx, settle));
   await step(async () => {
@@ -190,8 +193,6 @@ export async function runCapture(ctx0: HarnessContext, cfg: HarnessConfig, file:
     // The Cracks card's stills, only on a stage that records a crack pattern (./cracks.ts).
     await step(() => captureCracks(ctx, settle, width, height));
   } else await step(() => captureHinges(ctx, settle, width, height));
-  // ADR 0143 S3: the Building card and building cut stills, both themes (one still, the card's absence, on a model with no registration).
-  await step(() => captureBuilding(ctx, settle));
   // VU9a (D7): the sets panel and the workspace's notices, only for a set with a <stem>.workspace.h5 (./workspace.ts).
   await step(() => captureWorkspace(ctx, settle));
   // VU9b (D7): the combination authoring panel, only for a set whose <stem>.user.h5 main read (./combine.ts).

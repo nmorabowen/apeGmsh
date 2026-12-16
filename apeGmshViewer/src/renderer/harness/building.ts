@@ -14,7 +14,8 @@ import { painted, type HarnessContext } from "./context.ts";
  * (`building-5-skew-elevation`), plan L2 (`building-6-plan`), the box orbited
  * 30° (`building-7-offaxis`) and ✕ (`building-8-cleared`), then the click
  * and the same view 500 ms later (`building-13-click`, `building-13-wait`,
- * criterion 13); a model with more than 40 levels (building_stress) story 45
+ * criterion 13, with `building-13-wait-again` 500 ms after that: the noise
+ * floor of two stills of one settled view); a model with more than 40 levels (building_stress) story 45
  * (`building-9-stress-story`). Each step checks what it can read itself (the
  * card's sizes, the header, the projection, the pose ✕ restores) and throws
  * on a miss, so a wrong still never reaches review.
@@ -126,7 +127,12 @@ export async function captureBuilding(ctx: HarnessContext, settle: (ms?: number)
     // Criterion 13: the still right after a click and 500 ms later (the harness's camera never tweens).
     card.querySelector<HTMLElement>(".ladder-row:not(.base)")?.click();
     await still("building-13-click", 0);
+    const clicked = viewport.currentPose();
     await still("building-13-wait", 500);
+    // The camera did not move after the click: the pose is the same to the bit (a tween in flight would move it).
+    if (JSON.stringify(viewport.currentPose()) !== JSON.stringify(clicked)) fail("the camera moved after the click: a tween ran in the harness");
+    // The same view once more: two stills of one settled view differ by the renderer's own few-pixel noise, the floor criterion 13's diff is read against.
+    await still("building-13-wait-again", 500);
     store.dispatch({ type: "clearBuildingView" });
   }
   store.dispatch({ type: "setTheme", theme: "dark" });

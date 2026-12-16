@@ -336,8 +336,8 @@ export function mountBuilding(store: Store, host: BuildingHost): () => void {
 
     // Part 4: the grid lists.
     if (hasGrids) panel.append(lists(b, view));
-    const sel = panel.querySelector<HTMLElement>(".building-ladder .selected, .building-ladder .plan-on");
-    sel?.scrollIntoView?.({ block: "nearest" });
+    // The selected rows in view: a story's floor bar first, then its top (both, when the ladder is tall enough), or a plan's row.
+    for (const r of panel.querySelectorAll<HTMLElement>(".building-ladder .floor, .building-ladder .selected, .building-ladder .plan-on")) r.scrollIntoView?.({ block: "nearest" });
     if (hadFocus) panel.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(hadFocus)}"]`)?.focus();
   };
 
