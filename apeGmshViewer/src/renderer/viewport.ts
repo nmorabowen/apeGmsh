@@ -34,7 +34,7 @@ import { HingesLayer } from "./hinges.ts";
 import { AemArrowsLayer, SpringsLayer } from "./springs.ts";
 import { makeNodePoints, nodePositions, setNodeSize, uniqueNodeVertices, type NodeVertices } from "./nodes.ts";
 import { AemLayer, aemLookFor, type AemFrame } from "./aem.ts";
-import { particleBounds, ParticleLayer, type ParticleFrame, type ParticleLook } from "./particles.ts";
+import { nearestParticle, particleBounds, particleSize, ParticleLayer, type ParticleFrame, type ParticleLook } from "./particles.ts";
 import { deformedPositions } from "../state/deform.ts";
 import { dropUnplaced, gaussBasePositions, gaussDisplacements, gaussLayoutOf, type GaussLayout, type StationPoints } from "../state/gaussPoints.ts";
 import type { State, Store } from "../state/store.ts";
@@ -526,6 +526,13 @@ export class Viewport {
    */
   private selectAt(x: number, y: number, mode: SelectMode = "replace"): void {
     const s = this.store.get();
+    // Amendment 5: a click on a drawn particle picks it (Shift adds, Ctrl takes out); on empty space with no mesh it clears the picks.
+    const particle = this.particleFrame ? this.particleAt(x, y) : null;
+    if (particle !== null) return this.store.dispatch({ type: "pickParticles", ids: [particle], mode });
+    if (!s.mesh && this.particleFrame) {
+      if (mode === "replace" && s.particles?.status === "ready" && s.particles.picked.length > 0) this.store.dispatch({ type: "pickParticles", ids: [], mode: "replace" });
+      return;
+    }
     if (s.selection.active === "node") {
       const tag = this.nodeAt(x, y);
       if (tag !== null) this.store.dispatch({ type: "selectNodes", tags: [tag], mode });
@@ -797,10 +804,27 @@ export class Viewport {
     this.content.add(this.nodePoints);
   }
 
+  /** Amendment 5: the id of the drawn particle under a client point (within its marker plus a few pixels), or null. */
+  particleAt(clientX: number, clientY: number): number | null {
+    const f = this.particleFrame;
+    if (!f || f.ids.length === 0) return null;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const v = new THREE.Vector3();
+    this.camera.updateMatrixWorld();
+    const project = (x: number, y: number, z: number) => {
+      v.set(x, y, z).project(this.camera);
+      if (v.z < -1 || v.z > 1) return null;
+      return { x: ((v.x + 1) / 2) * rect.width, y: ((1 - v.y) / 2) * rect.height, z: v.z };
+    };
+    const n = f.positions.length / f.ndm;
+    const i = nearestParticle(f.positions, f.ndm, project, clientX - rect.left, clientY - rect.top, particleSize(n) / 2 + 4);
+    return i < 0 ? null : f.ids[i]!;
+  }
+
   /** ADR 0134 D5: the particle layer's colours from the theme (the node markers' plain colour and rim). */
   private particleLook(): ParticleLook {
     const t = themeTokens(this.activeTheme);
-    return { plain: toHexNumber(t.accent), rim: toHexNumber(t.bg0), grid: toHexNumber(t.muted) };
+    return { plain: toHexNumber(t.accent), rim: toHexNumber(t.bg0), grid: toHexNumber(t.muted), pick: toHexNumber(t.text) };
   }
 
   /**

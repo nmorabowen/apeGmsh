@@ -608,6 +608,18 @@ handle(ipcMain, "particles:readOutput")((_e, r) => {
   if (!f.ok) return { ok: false, seq: r.seq, error: f.error };
   return resultsHost.readParticleOutput({ path: f.path, stage: r.stage, output: r.output, field: r.field, seq: r.seq });
 });
+// A particle pick and a particle history (the Particles card): the same `setFile` check; main reads the rows of the
+// named particles only (reader/ladrunoParticles.ts `rowOf`), never an output's whole arrays.
+handle(ipcMain, "particles:pick")((_e, r) => {
+  const f = setFile("particles:pick", "results", r.path);
+  if (!f.ok) return { ok: false, error: f.error };
+  return resultsHost.readParticlePick({ path: f.path, stage: r.stage, output: r.output, ids: r.ids });
+});
+handle(ipcMain, "particles:history")((_e, r) => {
+  const f = setFile("particles:history", "results", r.path);
+  if (!f.ok) return { ok: false, seq: r.seq, error: f.error };
+  return resultsHost.readParticleHistory({ path: f.path, stage: r.stage, ids: r.ids, field: r.field, seq: r.seq });
+});
 // ADR 0142 D5: Contract 2 AEM stages in the open `.ladruno`, checked through `setFile`.
 handle(ipcMain, "aem:index")((_e, path) => {
   const f = setFile("aem:index", "results", path);

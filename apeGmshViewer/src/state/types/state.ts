@@ -96,6 +96,42 @@ export interface ParticlesState {
   grid: boolean;
   on: boolean;
   frame: ParticleFrameInfo | null;
+  /** colour every particle by its body (the registry's BODY_ID) instead of by `colour` */
+  byBody: boolean;
+  /** body ids not drawn (and not pickable) */
+  hidden: number[];
+  /** the particles picked, by id, in pick order (at most state/particlePick.ts PARTICLE_PICK_MAX) */
+  picked: number[];
+  /** what the history chart plots; null: the colour's field and component */
+  history: { field: string; component: number } | null;
+  /** the history is plotted as the change from each particle's first output (POSITION becomes displacement) */
+  relative: boolean;
+  /** the picked particles at the output shown, as main read them (body, every field's values); null until read */
+  pickInfo: ParticlePickInfo | null;
+  /** the history of `history` at the picked particles, as main read it; null until read */
+  historyData: ParticleHistoryData | null;
+}
+
+/** The picked particles at one output (main's `particles:pick`). */
+export interface ParticlePickInfo {
+  stage: number;
+  output: number;
+  ids: number[];
+  status: "loading" | "ready" | "failed";
+  error: string | null;
+  /** one per picked id, in `ids` order; `present: false` where the particle is absent from that output */
+  rows: { id: number; body: number; present: boolean; fields: Record<string, number[]> }[];
+}
+
+/** One field's history at the picked particles (main's `particles:history`): `values[i]` is (nOutputs * nComp) for `ids[i]`, NaN where absent. */
+export interface ParticleHistoryData {
+  stage: number;
+  field: string;
+  ids: number[];
+  status: "loading" | "ready" | "failed";
+  error: string | null;
+  nComp: number;
+  values: number[][];
 }
 
 export interface State {

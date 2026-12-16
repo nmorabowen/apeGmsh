@@ -21,7 +21,7 @@ import type { Invoke, Send, ToolInvoke } from "../../src/main/ipc.ts";
 const INVOKE = {
   "app:config": true, "app:fail": true, "model:open": true, "geometry:open": true, "results:open": true, "results:readStep": true,
   "results:hingeHistory": true, "results:scan": true, "results:scanCancel": true, "results:close": true, "results:step": true,
-  "particles:index": true, "particles:readOutput": true, "particles:set": true, "particles:harness": true, "particles:harnessStill": true,
+  "particles:index": true, "particles:readOutput": true, "particles:pick": true, "particles:history": true, "particles:set": true, "particles:harness": true, "particles:harnessStill": true,
   "particles:harnessDone": true, "aem:index": true, "aem:readModel": true, "aem:readOutput": true, "source:goto": true, "user:read": true, "user:readCase": true, "user:readResult": true,
   "workspace:read": true, "workspace:save": true, "combinations:save": true, "variants:current": true, "variants:switch": true,
   "variants:compare": true, "compare:readStep": true, "compare:close": true, "compare:model": true, "compare:userRead": true,

@@ -15,6 +15,7 @@ import { mountInspector } from "../panels/inspector.ts";
 import { mountLegend } from "../panels/legend.ts";
 import { mountLineDiagram } from "../panels/lineDiagram.ts";
 import { mountParticleScale } from "../panels/particleScale.ts";
+import { mountParticles } from "../panels/particles.ts";
 import { mountAemScale } from "../panels/aemScale.ts";
 import { mountLoads } from "../panels/loads.ts";
 import { mountCracks } from "../panels/cracks.ts";
@@ -112,6 +113,8 @@ const panels = [
   mountLineDiagram(store, (fn) => viewport.onViewChange(fn)),
   // ADR 0134 D5 (owner D7 on #2992): the particles' colour scale, in #scale-stack after the line diagram's.
   mountParticleScale(store),
+  // ADR 0134 Amendment 5: the Particles card (pick, history, colour and filter by body), in the left rail.
+  mountParticles(store),
   // ADR 0142 D5: the AEM rigid-block contour colour scale, in #scale-stack.
   mountAemScale(store),
   mountLoads(store, (fn) => viewport.onViewChange(fn)),
@@ -155,7 +158,7 @@ panels.push(
   }),
 );
 const chrome = mountCollapsibleChrome({
-  panelIds: [...DEFAULT_PANEL_IDS, "line-diagram", "loads", "reactions", "vectors", "principal", "cracks", "springs", "hinges", "offers", "modal-table"],
+  panelIds: [...DEFAULT_PANEL_IDS, "line-diagram", "loads", "reactions", "vectors", "principal", "cracks", "springs", "hinges", "particles", "offers", "modal-table"],
   visible: () => {
     const s = store.get();
     return s.mesh !== null || s.provenance.length > 0;
