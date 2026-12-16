@@ -306,6 +306,11 @@ export class BuildingCamera {
     this.tween.to(shot.pose);
   }
 
+  /** A move is in flight (the overlay freezes its kept labels until it lands, §3.4.4 rule 6). */
+  get moving(): boolean {
+    return this.tween.running;
+  }
+
   /** Stop a move in flight (an asked-for camera wins). */
   stop(): void {
     this.tween.stop();

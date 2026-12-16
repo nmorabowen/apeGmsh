@@ -24,6 +24,7 @@ import { combinationColours, contourColours, contourShownKey, differenceColours,
 import { CapLayer, releaseAware } from "./caps.ts";
 import { SectionClip, sliderBox } from "./clip.ts";
 import { BuildingMarks } from "./buildingMarks.ts";
+import { BuildingOverlay } from "./buildingOverlay.ts";
 import { BuildingCamera } from "./buildingCamera.ts";
 import { cornerNormals, slabAttribute, slabLinePositions, slabPositions, slabTopology, type SlabTopology } from "./shellSlab.ts";
 import { chromeRects, freeRectOf, GizmoInteractor, PlaneGizmos, type GizmoView } from "./gizmo.ts";
@@ -224,6 +225,8 @@ export class Viewport {
   readonly caps = new CapLayer();
   /** ADR 0143 S3: the building cut's level traces and off-axis mark (renderer/buildingMarks.ts). */
   readonly marks = new BuildingMarks();
+  /** ADR 0143 S4: the grid lines, bubbles and level tags over a building view or Show grid (renderer/buildingOverlay.ts). */
+  readonly overlay = new BuildingOverlay();
   /** ADR 0143 S3: the building view's camera (renderer/buildingCamera.ts); `instant` in the harness and agent renders (§4.3). */
   readonly buildingCamera: BuildingCamera;
   /** V4e3: a panel offset slider is held: the caps wait for its release, as for a gizmo drag. */
@@ -240,6 +243,11 @@ export class Viewport {
   }
 
   /** Current camera projection mode. */
+  /** ADR 0143 S4: the grid line the Building card hovers (a list row, a diagram line), highlighted on the canvas too (§3.4.2). */
+  setBuildingHover(name: string | null): void {
+    if (this.overlay.setHover(name)) this.requestRender();
+  }
+
   get projection(): ProjectionMode {
     return this.activeProjection;
   }
@@ -283,6 +291,9 @@ export class Viewport {
     // ADR 0143 S3: the building cut's traces, skipped by the clip stamping; its off-axis mark in an SVG layer over the canvas.
     this.scene.add(this.marks.root);
     if (this.marks.layer) host.appendChild(this.marks.layer);
+    // ADR 0143 S4: the overlay's lines in the scene (a cut set and the view's clip-exempt datums), its labels in a layer inside the host.
+    this.scene.add(this.overlay.root);
+    if (this.overlay.layer) host.appendChild(this.overlay.layer);
     this.buildingCamera = new BuildingCamera({
       pose: () => this.currentPose(),
       place: (pose) => this.nav.place(pose),
@@ -356,6 +367,7 @@ export class Viewport {
     this.gizmos.setTheme(mode);
     this.caps.setTheme(mode);
     this.marks.setTheme(mode);
+    this.overlay.setTheme(mode);
     this.lineDiagram.setTheme(mode);
     this.loads.setTheme(mode);
     this.reactions.setTheme(mode);
@@ -645,6 +657,7 @@ export class Viewport {
     this.caps.dispose();
     this.buildingCamera.stop();
     this.marks.dispose();
+    this.overlay.dispose();
     this.lineDiagram.dispose();
     this.loads.dispose();
     this.reactions.dispose();
@@ -676,6 +689,7 @@ export class Viewport {
       this.onScene(s, prev);
       // ADR 0143 S3: the building cut's marks, then its camera, after the scene it frames is built.
       if (this.marks.sync(s.clip.view, s.building, s.mesh ? this.sliderBox() : null)) this.requestRender();
+      if (this.overlay.sync(s.clip.view, s.clip.showGrid, s.building, s.mesh ? this.sliderBox() : null)) this.requestRender();
       this.buildingCamera.sync(s, prev);
     }
     // VA1: each new setCamera request once, after the scene it frames is built.
@@ -1942,7 +1956,10 @@ export class Viewport {
     this.clip.beforeRender(this.scene);
     // ADR 0143 S1b: the traces sized and the handles laid out for this camera, then drawn over the frame.
     const view = this.gizmoView();
-    const fading = this.gizmos.frame(view, typeof document === "undefined" ? null : freeRectOf(view.width, view.height, chromeRects(document, view)));
+    const free = typeof document === "undefined" ? null : freeRectOf(view.width, view.height, chromeRects(document, view));
+    const fading = this.gizmos.frame(view, free);
+    // ADR 0143 S4: the overlay's lines (overshoot, dash) and labels for this camera, before the frame draws them.
+    this.overlay.frame(this.camera, view.width, view.height, free ?? { left: 0, top: 0, right: view.width, bottom: view.height }, this.nav.target, this.buildingCamera.moving);
     this.renderer.render(this.scene, this.camera);
     if (this.highlight.children.length) this.halo.render(this.scene, this.camera);
     this.gizmos.renderHud(this.renderer);

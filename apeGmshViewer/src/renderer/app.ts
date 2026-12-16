@@ -132,7 +132,7 @@ const panels = [
   mountSpotlight(store),
 ];
 // ADR 0143 S3: the Building card, above Section planes; the diagram's plan rectangle is the reference model's box.
-panels.push(mountBuilding(store, { box: () => viewport.sliderBox() }));
+panels.push(mountBuilding(store, { box: () => viewport.sliderBox(), hoverGrid: (name) => viewport.setBuildingHover(name) }));
 // V4e1: the section planes panel; its slider box and the view direction come from the viewport.
 panels.push(mountPlanes(store, { box: () => viewport.sliderBox(), viewNormal: () => viewport.viewNormal(), sliding: (on) => viewport.setSliding(on) }));
 panels.push(
