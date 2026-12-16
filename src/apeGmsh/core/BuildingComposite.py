@@ -129,8 +129,10 @@ class BuildingComposite(_DeclarationsMixin):
         *,
         family: str,
     ) -> GridLine:
-        """Declare one grid line: the vertical plane through the plan
-        points ``p0`` and ``p1`` (``(x, y)``), in the family ``family``.
+        """Declare one grid line, the vertical plane through ``p0`` and ``p1``.
+
+        ``p0`` and ``p1`` are plan points ``(x, y)``; ``family`` groups the
+        lines a reader steps through and labels.
 
         Raises
         ------

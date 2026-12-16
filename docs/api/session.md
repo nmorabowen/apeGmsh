@@ -69,6 +69,30 @@ g = apeGmsh.from_h5("model.h5")        # no gmsh; loads the neutral zone
 ops = apeSees(g.mesh.queries.get_fem_data(dim=3))
 ```
 
+## Building levels and grid lines
+
+`g.building` declares the levels and grid lines a reader navigates a
+building by (ADR 0143).
+The next snapshot carries them as `fem.building`, and `model.h5` stores
+them in its `/building` zone. They change no analysis and no hash.
+
+```python
+g.building.levels([0.0, 3.5, 7.0], names=["Base", "L1", "Roof"])
+g.building.grid("A", (0.0, -1.0), (0.0, 31.0), family="letters")
+g.building.grid_lines(["1", "2", "3"], [0.0, 6.0, 12.0],
+                      family="numbers", axis="y", extent=(-1.0, 13.0))
+fem = g.mesh.queries.get_fem_data()     # fem.building holds all three
+```
+
+`grid_lines` places line *k* at `x' = offsets[k]` (`axis="x"`) or
+`y' = offsets[k]` (`axis="y"`) in a plan frame turned `angle` degrees
+about `+z` at `origin`, so a skewed family is one call with `angle=30`.
+`levels()` runs once per session, and `tol` defaults to `1e-6` of the
+mesh's bounding-box diagonal, resolved when the snapshot is taken. A
+refused declaration raises `BuildingError`, whose `reason` names the rule.
+A `from_h5` session can add grid lines to the registration its file
+carries.
+
 ## Composition
 
 Composing saved models is
