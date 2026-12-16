@@ -27,7 +27,7 @@ export interface ClipPlane {
  * (a `ClipPlane`, made and moved in the Section planes card); `level` and
  * `grid`: a building registration's level or grid line (S2 reads them).
  */
-export type PlaneSource = "user" | "level" | "grid";
+type PlaneSource = "user" | "level" | "grid";
 
 /**
  * ADR 0143 D3: a named plane a cut is built from. The ADR's `point` is held
@@ -46,7 +46,7 @@ export interface ReferencePlane {
 }
 
 /** ADR 0143 D3: halfspace (one plane, a section plane), band (story: two levels), slab (a plane ± t), box (a band ∩ slabs). */
-export type CutKind = "halfspace" | "band" | "slab" | "box";
+type CutKind = "halfspace" | "band" | "slab" | "box";
 
 /** One bounding plane of a cut: its reference plane moved `offset` along the reference's normal, keeping `side` of it. */
 export interface CutPlane {

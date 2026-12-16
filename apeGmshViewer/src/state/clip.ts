@@ -55,7 +55,7 @@ export type ClipEvent = Extract<Event, { type: "addClipPlane" | "removeClipPlane
 export const LIMIT_NOTICE = `${MAX_ACTIVE_PLANES} section planes are cutting already, the most the renderer guarantees: deactivate one first.`;
 
 /** The refusal at the budget: LIMIT_NOTICE while only section planes cut, else one that names the building view's share (D4: one budget). */
-export function limitNotice(c: ClipState): string {
+function limitNotice(c: ClipState): string {
   const building = buildingPlaneCount(c);
   if (building === 0) return LIMIT_NOTICE;
   return `${MAX_ACTIVE_PLANES} planes are cutting already, ${building} of them the building view's, the most the renderer guarantees: deactivate a section plane or clear the building view first.`;
@@ -111,7 +111,7 @@ export function userCut(p: ClipPlane): Cut {
 }
 
 /** The half-space one plane of a cut keeps: `side · (n·x - (ref.offset + offset)) >= 0`. */
-export function halfSpaceOf(ref: ReferencePlane, cp: CutPlane): HalfSpace {
+function halfSpaceOf(ref: ReferencePlane, cp: CutPlane): HalfSpace {
   // A zero offset adds nothing: `-0 + 0` would turn a section plane's -0 into +0.
   const at = cp.offset === 0 ? ref.offset : ref.offset + cp.offset;
   if (cp.side === 1) return { normal: ref.normal, constant: -at };
@@ -120,7 +120,7 @@ export function halfSpaceOf(ref: ReferencePlane, cp: CutPlane): HalfSpace {
 }
 
 /** The half-spaces of one cut, its references looked up by id; an unknown reference raises (never a silently skipped plane). */
-export function cutHalfSpaces(cut: Cut, refs: ReadonlyMap<string, ReferencePlane>): HalfSpace[] {
+function cutHalfSpaces(cut: Cut, refs: ReadonlyMap<string, ReferencePlane>): HalfSpace[] {
   return cut.planes.map((cp) => {
     const ref = refs.get(cp.ref);
     if (!ref) throw new Error(`cut ${JSON.stringify(cut.id)}: no reference plane ${JSON.stringify(cp.ref)}`);
