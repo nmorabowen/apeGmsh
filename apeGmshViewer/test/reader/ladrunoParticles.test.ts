@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
 import { H5BusyError, H5ReadError, lookup3, openH5ByRule, readRows, repairCopy, superblockFlags, superblockIo, type H5ReadModule, type H5RowsDataset, type H5RuleOpenable } from "../../src/reader/h5open.ts";
 import { LadrunoError, LadrunoMissingError, openLadruno, type LadrunoFile } from "../../src/reader/ladruno.ts";
-import { C2_BASES, committedOutputs, RESERVED, type LadrunoParticles, type ParticleStage, type PCtors, type PGroup } from "../../src/reader/ladrunoParticles.ts";
+import { C2_BASES, committedOutputs, findRow, RESERVED, type LadrunoParticles, type ParticleStage, type PCtors, type PGroup } from "../../src/reader/ladrunoParticles.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
 import { metaOf } from "../../src/main/results.ts";
 import { pairingNotice, pairResults, particlesOnly, PARTICLES_UNREAD } from "../../src/state/results.ts";
@@ -1333,3 +1333,46 @@ for (const [field, comps] of [["PORE_PRESSURE_X", "pw"], ["PORE_PRESSURE_X", "p,
     });
   });
 }
+
+// ADR 0134 Amendment 5: a pick reads one particle's row per output, never an output's arrays.
+test("rowOf, readRow, readHistory: a particle's row per output, its values there, and NaN where it is absent", () => {
+  withFile(ALL, (_f, p) => {
+    const s = p.stages[0]!;
+    // output k is rows offsets[k]..offsets[k+1] = [0,12), [12,24), [24,35); particle 11 is gone at output 2
+    assert.equal(p.rowOf(s.stageId, 0, 5), 5);
+    assert.equal(p.rowOf(s.stageId, 1, 11), 23);
+    assert.equal(p.rowOf(s.stageId, 2, 10), 34);
+    assert.equal(p.rowOf(s.stageId, 2, 11), -1, "absent from the output");
+    assert.equal(p.rowOf(s.stageId, 0, 99), -1, "not in the registry");
+    assert.deepEqual(Array.from(p.readRow(s.stageId, "POSITION", 34)), POSITION_2[10]);
+    const h = p.readHistory(s.stageId, [10, 11], "POSITION");
+    assert.equal(h.nComp, 2);
+    for (let k = 0; k < 3; k++) {
+      const o = p.readOutput(s.stageId, k, "POSITION");
+      for (const [i, id] of [10, 11].entries()) {
+        const j = Array.from(o.ids).indexOf(id);
+        const got = Array.from(h.values[i]!.subarray(2 * k, 2 * k + 2));
+        if (j < 0) assert.ok(got.every(Number.isNaN), `output ${k} particle ${id}: NaN where absent, read ${got}`);
+        else assert.deepEqual(got, Array.from(o.values.subarray(2 * j, 2 * j + 2)), `output ${k} particle ${id}`);
+      }
+    }
+    assert.throws(() => p.readHistory(s.stageId, [1], "PRESSURE"), /records no particle field "PRESSURE"/);
+    assert.throws(() => p.readRow(s.stageId, "POSITION", 35), /row 35 is outside stage stage_0's 35 committed rows/);
+  });
+});
+
+test("findRow: the guess when it holds, else a binary search; -1 when the id is not among the rows", () => {
+  const col = [2, 3, 5, 8, 13, 21, 34];
+  let reads = 0;
+  const at = (r: number) => {
+    reads++;
+    return col[r]!;
+  };
+  assert.equal(findRow(at, 0, 7, 3, 8), 3);
+  assert.equal(reads, 1, "a guess that holds costs one read");
+  for (const [i, id] of col.entries()) assert.equal(findRow(at, 0, 7, 0, id), i, `id ${id} from a wrong guess`);
+  assert.equal(findRow(at, 0, 7, 9, 21), 5, "a guess past the rows is searched, not read");
+  assert.equal(findRow(at, 0, 7, 2, 4), -1);
+  assert.equal(findRow(at, 2, 5, 2, 2), -1, "rows outside [a, b) are not this output's");
+  assert.equal(findRow(at, 3, 3, 3, 8), -1, "an empty output");
+});

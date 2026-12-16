@@ -994,6 +994,43 @@ body[data-rail-collapsed="true"] #windows { right: 24px; }
 body[data-still-chrome="model"] > :not(#viewport) { display: none !important; }
 
 /* The Hinges card's plots. */
+/* ADR 0134 Amendment 5: the Particles card (panels/particles.ts). */
+#particles {
+  flex: 0 1 auto; min-height: 0; overflow: auto;
+  padding: 10px 12px; border-radius: 10px;
+  background: var(--panel); border: 1px solid var(--line);
+}
+#particles[hidden] { display: none; }
+#particles h3 {
+  display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;
+  margin: 0 0 6px; font-size: 12px; font-weight: 600;
+  letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted);
+}
+#particles > h3:first-child::before { content: "\25be"; font-size: 11px; color: var(--muted); }
+body:not([data-still-chrome="app"]) #particles[data-collapsed="true"] > h3:first-child::before { content: "\25b8"; }
+body:not([data-still-chrome="app"]) #particles[data-collapsed="true"] { flex: 0 0 auto; overflow: hidden; padding-top: 8px; padding-bottom: 8px; }
+body:not([data-still-chrome="app"]) #particles[data-collapsed="true"] > h3:first-child { margin-bottom: 0; }
+body:not([data-still-chrome="app"]) #particles[data-collapsed="true"] > :not(:first-child) { display: none; }
+.particles-output { width: 100%; margin: 2px 0 4px; }
+.particles-colour-row { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
+.particles-colour-row select { flex: 1 1 0; min-width: 0; }
+.particles-label { width: 56px; flex: none; color: var(--muted); font-size: 12px; }
+.particles-bodies { display: flex; flex-direction: column; gap: 2px; margin: 4px 0; }
+.particles-body { display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
+.particles-swatch { width: 12px; height: 12px; border-radius: 3px; flex: none; border: 1px solid var(--line); }
+.particles-live { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.particles-now { color: var(--muted); font-size: 11px; margin: 0 0 6px; }
+.particles-pick-head { display: flex; align-items: center; justify-content: space-between; margin: 4px 0 2px; }
+.particles-pick { margin: 2px 0 6px; }
+.particles-pick-line { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.particles-pick-id { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+.particles-value { color: var(--muted); font-size: 11px; margin-left: 30px; overflow-wrap: anywhere; }
+.particles-note { color: var(--muted); font-size: 11px; margin: 4px 0; font-style: italic; }
+.particles-clear, .particles-drop { background: none; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font-size: 11px; cursor: pointer; padding: 0 5px; }
+.particles-chart { margin: 4px 0; }
+.particles-relative { background: none; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font-size: 12px; cursor: pointer; padding: 0 6px; }
+.particles-relative.on { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+.particles-pick-line { margin: 2px 0; }
 .hinges-count, .hinges-site, .hinges-scale, .hinges-now-line { color: var(--muted); font-size: 11px; margin: 4px 0; }
 .hinges-note { color: var(--muted); font-size: 11px; margin: 4px 0; font-style: italic; }
 .hinges-pick { display: flex; gap: 4px; margin: 4px 0; }
