@@ -11,6 +11,7 @@ import type { State } from "../state/types.ts";
 import type { ThemeMode } from "../theme/tokens.ts";
 import { BuildingMarks } from "./buildingMarks.ts";
 import { BuildingOverlay } from "./buildingOverlay.ts";
+import type { SectionClip } from "./clip.ts";
 import type { GizmoView, Rect } from "./gizmo.ts";
 
 /** The camera and canvas size a frame is laid out for (the viewport's `gizmoView`). */
@@ -34,7 +35,7 @@ export class BuildingLayers {
     this.ctx = ctx;
   }
 
-  /** Both layers' lines in the scene (the marks clip-exempt; the overlay a cut set and the view's exempt datums), their SVG layers inside the canvas host. */
+  /** Both layers' lines in the scene (the marks clip-exempt; the overlay a cut set and the view's datums, cut by the section planes alone), their SVG layers inside the canvas host. */
   mount(scene: THREE.Scene, host: HTMLElement): void {
     scene.add(this.marks.root, this.overlay.root);
     if (this.marks.layer) host.appendChild(this.marks.layer);
@@ -47,10 +48,10 @@ export class BuildingLayers {
     return this.overlay.sync(s.clip.view, s.clip.showGrid, s.building, box) || marks;
   }
 
-  /** Before the frame draws: the overlay's lines (overshoot, dash) and labels for this camera, in `free` (the whole canvas when null). */
-  frame(view: FrameView, free: Rect | null): void {
+  /** Before the frame draws: the overlay's lines (overshoot, dash) and labels for this camera, in `free` (the whole canvas when null), against the viewport's planes. */
+  frame(view: FrameView, free: Rect | null, clip: SectionClip): void {
     const rect = free ?? { left: 0, top: 0, right: view.width, bottom: view.height };
-    this.overlay.frame(view.camera, view.width, view.height, rect, this.ctx.target(), this.ctx.moving());
+    this.overlay.frame(view.camera, view.width, view.height, rect, this.ctx.target(), this.ctx.moving(), clip);
   }
 
   /** After the frame: the cut's mark for this camera (hidden while the view is looked at along its axis). */

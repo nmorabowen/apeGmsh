@@ -1944,7 +1944,7 @@ export class Viewport {
     // ADR 0143 S1b: the traces sized and the handles laid out for this camera, then drawn over the frame.
     const view = this.gizmoView(), free = typeof document === "undefined" ? null : freeRectOf(view.width, view.height, chromeRects(document, view));
     const fading = this.gizmos.frame(view, free);
-    this.building.frame(view, free); // ADR 0143 S4: the grid overlay's lines and labels, before the frame draws them.
+    this.building.frame(view, free, this.clip); // ADR 0143 S4: the grid overlay's lines and labels, before the frame draws them.
     this.renderer.render(this.scene, this.camera);
     if (this.highlight.children.length) this.halo.render(this.scene, this.camera);
     this.gizmos.renderHud(this.renderer);

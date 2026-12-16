@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as THREE from "three";
-import { BuildingCamera, buildingShot, CameraTween, easeOut, FRAME_MARGIN, lineFrame, orthoFitDistance, posesBetween, TWEEN_MS, type ShotFrame } from "../../src/renderer/buildingCamera.ts";
+import { BuildingCamera, buildingShot, CameraTween, easeOut, FRAME_MARGIN, lineFrame, orthoFitDistance, PLAN_LABEL_ROOM, posesBetween, TWEEN_MS, type ShotFrame } from "../../src/renderer/buildingCamera.ts";
 import { chromeRects, freeRectOf } from "../../src/renderer/gizmo.ts";
 import { angleDeg, BuildingMarks, markGeometry, markShapes, MARK, OFF_AXIS_DEG, storyTraces, viewAxis } from "../../src/renderer/buildingMarks.ts";
 import { placePose, type ProjectionMode } from "../../src/renderer/navigation.ts";
@@ -55,14 +55,16 @@ function screenOf(pose: CameraPose, w = FRAME.width, h = FRAME.height) {
   return { cam, px, perPx: (2 * halfH) / h };
 }
 
-test("plan: orthographic, looking down with e1 right and e2 up, the slab's box fitted with the 8 % margin", () => {
+test("plan: orthographic, looking down with e1 right and e2 up, the slab's box fitted with the 8 % margin and 40 px of room for the bubbles", () => {
   const shot = buildingShot(view({ plan: "L1", depth: 0.75, offset: 0.5 }), B, BOX, FRAME, POSE);
   assert.equal(shot.projection, "orthographic");
   assert.deepEqual(shot.pose.target, [5, 3, 4.5]);
   assert.deepEqual(shot.pose.up, [0, 1, 0]);
-  const d = orthoFitDistance(10, 6, FRAME);
-  // W/2 / aspect = 5 / 1.25 = 4 > H/2 = 3: the width rules.
-  assert.ok(Math.abs(d - (4 * FRAME_MARGIN) / Math.tan(THREE.MathUtils.degToRad(15))) < 1e-9);
+  const d = orthoFitDistance(10, 6, FRAME, PLAN_LABEL_ROOM);
+  // S4 (review of #3396): 40 px kept on every side (overshoot 10 + Ø 22 + 8 clear). 10 / (1000 - 80) > 6 / (800 - 80):
+  // the width rules; world per px 1.08 · 10 / 920, halfH that times 400.
+  assert.equal(PLAN_LABEL_ROOM, 40);
+  assert.ok(Math.abs(d - (((FRAME_MARGIN * 10) / 920) * 400) / Math.tan(THREE.MathUtils.degToRad(15))) < 1e-9);
   assert.deepEqual(shot.pose.eye, [5, 3, 4.5 + d]);
   // Criterion 6: grid A runs left to right on the canvas, as in the card's diagram.
   const { px } = screenOf(shot.pose);
@@ -103,7 +105,7 @@ test("story keeps the heading and projection and fits the band's box; a box look
   const box = buildingShot(view({ story: 2, grid: "A", depth: 1.5 }), B, BOX, FRAME, POSE);
   assert.equal(box.projection, "orthographic");
   assert.equal(box.pose.target[2], 5.5);
-  assert.ok(Math.abs(vec(box.pose.eye).distanceTo(vec(box.pose.target)) - orthoFitDistance(10, 3, FRAME)) < 1e-9);
+  assert.ok(Math.abs(vec(box.pose.eye).distanceTo(vec(box.pose.target)) - orthoFitDistance(10, 3, FRAME, 0)) < 1e-9);
 });
 
 test("the tween: 220 ms of cubic ease-out from the pose shown; instant when asked; a move by anyone else stops it", () => {
@@ -197,8 +199,11 @@ test("F2: a plan and an elevation fit and centre in the canvas the chrome leaves
     const tag = JSON.stringify(v);
     assert.ok(x0 >= free.left - 1e-6 && x1 <= free.right + 1e-6 && y0 >= free.top - 1e-6 && y1 <= free.bottom + 1e-6, `${tag}: inside the free canvas: ${[x0, x1, y0, y1].map((n) => n.toFixed(1))}`);
     assert.ok(Math.abs((x0 + x1) / 2 - (free.left + free.right) / 2) < 1e-6 && Math.abs((y0 + y1) / 2 - (free.top + free.bottom) / 2) < 1e-6, `${tag}: centred in it`);
-    const fill = Math.max((x1 - x0) / (free.right - free.left), (y1 - y0) / (free.bottom - free.top));
-    assert.ok(Math.abs(fill - 1 / FRAME_MARGIN) < 1e-6, `${tag}: the binding side fills the free canvas less the 8 % margin (${fill})`);
+    // A plan keeps PLAN_LABEL_ROOM px on every side for the bubbles (S4, review of #3396); an elevation none.
+    const room = v.plan !== null ? PLAN_LABEL_ROOM : 0;
+    const fill = Math.max((x1 - x0) / (free.right - free.left - 2 * room), (y1 - y0) / (free.bottom - free.top - 2 * room));
+    assert.ok(Math.abs(fill - 1 / FRAME_MARGIN) < 1e-6, `${tag}: the binding side fills the free canvas less the room and the 8 % margin (${fill})`);
+    if (room) assert.ok(x0 - free.left >= room - 1e-6 && free.right - x1 >= room - 1e-6 && y0 - free.top >= room - 1e-6 && free.bottom - y1 >= room - 1e-6, `${tag}: 40 px of room on every side`);
   }
 });
 

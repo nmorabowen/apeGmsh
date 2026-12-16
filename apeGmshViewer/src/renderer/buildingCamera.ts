@@ -6,7 +6,8 @@
 // in orthographic, e1 right and e2 up; an elevation (and a box) looks along
 // the grid line's normal n = up × (p1 − p0) from its −n side, so p0 is on the
 // left (Other side: from +n, p1 on the left). Plan and elevation fit their
-// slab's box with an 8 % margin.
+// slab's box with an 8 % margin; a plan also keeps PLAN_LABEL_ROOM px on every
+// side for the grid bubbles (S4, review of #3396).
 //
 // `CameraTween` moves the camera there over 220 ms with a cubic ease-out:
 // the target and distance interpolate linearly, the orientation slerps. It is
@@ -20,12 +21,19 @@ import type { State } from "../state/store.ts";
 import type { BuildingState, BuildingView, CameraPose, Vec3 } from "../state/types.ts";
 import type { Box } from "../state/clip.ts";
 import type { ProjectionMode } from "./navigation.ts";
+import { OVERLAY } from "./buildingOverlay.ts";
 import { fitDistance } from "./selection.ts";
 
 type Ready = Extract<BuildingState, { status: "ready" }>;
 
 /** The plan and elevation frame's margin (§4.2): the frame is 8 % larger than the slab's box. */
 export const FRAME_MARGIN = 1.08;
+/**
+ * ADR 0143 S4 (review of #3396): the room a plan keeps outside the slab's box on every side, CSS px, so a grid
+ * line ending at the box's edge has its bubble tangent 10 px past it (22 px across) and 8 px clear of the cards
+ * or the canvas's edge (§3.4.2): 10 + 22 + 8 = 40.
+ */
+export const PLAN_LABEL_ROOM = OVERLAY.overshoot + 2 * OVERLAY.bubbleR + OVERLAY.inset;
 /** The tween's length (Amendment 2). */
 export const TWEEN_MS = 220;
 
@@ -54,20 +62,21 @@ const v3 = (a: THREE.Vector3): Vec3 => [a.x, a.y, a.z];
 const freeOf = (frame: ShotFrame) => frame.free ?? { left: 0, top: 0, right: frame.width, bottom: frame.height };
 
 /**
- * The orthographic distance that fits a `w` × `h` (world) rectangle in the free canvas with the margin:
- * world per px = margin · max(w / free width, h / free height), and halfH is that times half the canvas height.
- * Without a free rectangle this is halfH = max(h / 2, w / 2 / aspect) · margin.
+ * The orthographic distance that fits a `w` × `h` (world) rectangle in the free canvas, less `room` px on every
+ * side, with the margin: world per px = margin · max(w / (free width − 2 room), h / (free height − 2 room)), and
+ * halfH is that times half the canvas height. Without a free rectangle and with no room this is
+ * halfH = max(h / 2, w / 2 / aspect) · margin.
  */
-export function orthoFitDistance(w: number, h: number, frame: ShotFrame): number {
+export function orthoFitDistance(w: number, h: number, frame: ShotFrame, room: number): number {
   const f = freeOf(frame);
-  const perPx = FRAME_MARGIN * Math.max(w / Math.max(1, f.right - f.left), h / Math.max(1, f.bottom - f.top));
+  const perPx = FRAME_MARGIN * Math.max(w / Math.max(1, f.right - f.left - 2 * room), h / Math.max(1, f.bottom - f.top - 2 * room));
   const halfH = (perPx * Math.max(1, frame.height)) / 2;
   return Math.max(halfH, 1e-9) / Math.tan(THREE.MathUtils.degToRad(frame.fovDeg / 2));
 }
 
 /** An orthographic shot of a `w` × `h` rectangle centred at `centre`, looking along `look` with `up`, fitted and centred in the free canvas. */
-function orthoShot(centre: THREE.Vector3, look: THREE.Vector3, up: THREE.Vector3, w: number, h: number, frame: ShotFrame): BuildingShot {
-  const dist = orthoFitDistance(w, h, frame);
+function orthoShot(centre: THREE.Vector3, look: THREE.Vector3, up: THREE.Vector3, w: number, h: number, frame: ShotFrame, room: number): BuildingShot {
+  const dist = orthoFitDistance(w, h, frame, room);
   const f = freeOf(frame);
   const perPx = (2 * dist * Math.tan(THREE.MathUtils.degToRad(frame.fovDeg / 2))) / Math.max(1, frame.height);
   // The view's centre is the frame's; the model's centre goes to the free rectangle's (screen y runs down).
@@ -111,7 +120,7 @@ export function buildingShot(view: BuildingView, b: Ready, box: Box, frame: Shot
     const level = b.registration.levels.find((l) => l.name === view.plan);
     if (!level) throw new Error(`building camera: no level ${JSON.stringify(view.plan)}`);
     const centre = new THREE.Vector3((box.lo[0] + box.hi[0]) / 2, (box.lo[1] + box.hi[1]) / 2, level.elevation + view.offset);
-    return orthoShot(centre, z.clone().negate(), new THREE.Vector3(0, 1, 0), box.hi[0] - box.lo[0], box.hi[1] - box.lo[1], frame);
+    return orthoShot(centre, z.clone().negate(), new THREE.Vector3(0, 1, 0), box.hi[0] - box.lo[0], box.hi[1] - box.lo[1], frame, PLAN_LABEL_ROOM);
   }
   const [z0, z1] = zRange(b, view, box);
   if (view.grid !== null) {
@@ -123,7 +132,7 @@ export function buildingShot(view: BuildingView, b: Ready, box: Box, frame: Shot
     const centre = new THREE.Vector3().addScaledVector(n, o).addScaledVector(d, (a0 + a1) / 2).addScaledVector(z, (z0 + z1) / 2);
     // The camera on the −n side looks along +n, so right = n × up = d (p0 on the left); Other side mirrors it.
     const look = n.clone().multiplyScalar(view.otherSide ? -1 : 1);
-    return orthoShot(centre, look, z, a1 - a0, z1 - z0, frame);
+    return orthoShot(centre, look, z, a1 - a0, z1 - z0, frame, 0);
   }
   // A story: the band's box, fitted about its centre at the heading shown.
   const lo = new THREE.Vector3(box.lo[0], box.lo[1], z0), hi = new THREE.Vector3(box.hi[0], box.hi[1], z1);

@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as THREE from "three";
+import { SectionClip } from "../../src/renderer/clip.ts";
 import { BuildingOverlay, bubbleReach, OVERLAY, overlayGeometry, overlayLayout, segmentCross, worldPerPx, type OverlayFrame, type OverlayGeometry } from "../../src/renderer/buildingOverlay.ts";
 import { buildingState } from "../../src/state/building.ts";
 import type { Box } from "../../src/state/clip.ts";
@@ -41,7 +42,7 @@ const plan = (p: Vec3): [number, number] => [X0 + K * p[0], Y0 - K * p[1]];
 /** An elevation projection looking along +y: x right, z up. */
 const elev = (p: Vec3): [number, number] => [X0 + K * p[0], Y0 - K * p[2]];
 const WIDE = { left: 0, top: 0, right: 2000, bottom: 2000 };
-const frame = (project: (p: Vec3) => [number, number], free = WIDE, measure: OverlayFrame["measure"] = (t) => 6 * t.length): OverlayFrame => ({ project, free, size: [2000, 2000], measure });
+const frame = (project: (p: Vec3) => [number, number], free = WIDE, measure: OverlayFrame["measure"] = (t) => 6 * t.length, clipped: OverlayFrame["clipped"] = () => false): OverlayFrame => ({ project, free, size: [2000, 2000], measure, clipped });
 const near = (a: readonly number[], b: readonly number[], tol = 1e-9) => a.every((v, i) => Math.abs(v - b[i]!) <= tol);
 
 test("geometry: nothing without a view and with Show grid off; Show grid draws every line at the base and the level rule, cut like the model", () => {
@@ -229,19 +230,21 @@ test("D1: without a registration the overlay draws nothing, Show grid or not; wi
   const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
   for (const [b, show] of [[{ status: "absent" } as BuildingState, true], [B, false]] as const) {
     ov.sync(null, show, b, BOX);
-    ov.frame(cam, 800, 600, { left: 0, top: 0, right: 800, bottom: 600 }, new THREE.Vector3(), false);
+    ov.frame(cam, 800, 600, { left: 0, top: 0, right: 800, bottom: 600 }, new THREE.Vector3(), false, new SectionClip());
     assert.equal(ov.shown, false);
     assert.equal(ov.last, null);
     let drawn = 0;
     ov.root.traverse((o) => void (o.visible && (o as THREE.Mesh).isMesh && drawn++));
     assert.equal(drawn, 0, "no line in the scene");
   }
-  // Show grid on: the lines in the cut set (the full model is cut like the model), none in the exempt set.
+  // Show grid on: the lines in the cut set (the full model is cut like the model), none in the datums' set.
   ov.sync(null, true, B, BOX);
-  ov.frame(cam, 800, 600, { left: 0, top: 0, right: 800, bottom: 600 }, new THREE.Vector3(), false);
+  ov.frame(cam, 800, 600, { left: 0, top: 0, right: 800, bottom: 600 }, new THREE.Vector3(), false, new SectionClip());
   const [cut, datums] = ov.root.children as THREE.Group[];
   assert.equal(cut!.userData["clipExempt"], undefined);
-  assert.equal(datums!.userData["clipExempt"], true);
+  assert.equal(cut!.userData["clipUserPlanes"], undefined);
+  assert.equal(datums!.userData["clipExempt"], undefined, "the datums are cut by the section planes (ruling on #3396)");
+  assert.equal(datums!.userData["clipUserPlanes"], true);
   assert.ok(cut!.children.some((c) => c.visible) && !datums!.children.some((c) => c.visible));
   ov.dispose();
 });
@@ -251,4 +254,102 @@ test("geometry is a pure function of its inputs (no hidden state between views)"
   overlayGeometry(view({ plan: "L1", depth: 0.5 }), false, B, BOX);
   assert.deepEqual(overlayGeometry(view({ grid: "B", depth: 0.5 }), false, B, BOX), a);
   assert.equal(OVERLAY.bubbleR * 2, 22);
+});
+
+// ---- review of #3396: rules a mutation survived, each pinned by its own test ----
+
+/** Four lines of one family 1 m apart (x = 0 … 3, y from 0 to 10), and one level. */
+const FOUR_LINES = buildingState({
+  status: "ready",
+  version: "1",
+  registration: { up: "+z", tol: 1e-3, levels: [{ name: "Base", elevation: 0 }], grids: [0, 1, 2, 3].map((i) => ({ name: `G${i}`, family: "X", p0: [i, 0] as [number, number], p1: [i, 10] as [number, number] })) },
+}) as Extract<BuildingState, { status: "ready" }>;
+
+test("§3.4.4 rule 6 (the class): through a tween the kept set holds, though the camera crowds or drops its labels; it is re-made when the tween lands", () => {
+  const ov = new BuildingOverlay();
+  const clip = new SectionClip();
+  const full = { left: 0, top: 0, right: 800, bottom: 600 };
+  // Straight down; at zoom 1, 50 px a metre (the lines 50 px apart); at zoom 1/4, 12.5 px. Crowded, the rules place the
+  // family's ends G0 and G3, step G1 out, and hide G2 (it collides where it stands and where it would step to).
+  const camera = (zoom: number, x: number) => {
+    const cam = new THREE.OrthographicCamera(-8, 8, 6, -6, 0.1, 100);
+    cam.position.set(x, 5, 50);
+    cam.up.set(0, 1, 0);
+    cam.lookAt(x, 5, 0);
+    cam.zoom = zoom;
+    cam.updateMatrixWorld();
+    cam.updateProjectionMatrix();
+    return cam;
+  };
+  const shown = () => ov.last!.bubbles.map((b) => `${b.key}${b.leader ? " stepped" : ""}`).sort();
+  const all = ["b:G0:0", "b:G0:1", "b:G1:0", "b:G1:1", "b:G2:0", "b:G2:1", "b:G3:0", "b:G3:1"];
+  const at = (zoom: number, x: number, moving: boolean) => ov.frame(camera(zoom, x), 800, 600, full, new THREE.Vector3(x, 5, 0), moving, clip);
+  ov.sync(null, true, FOUR_LINES, { lo: [0, 0, 0], hi: [3, 10, 0] });
+  at(1, 1.5, false);
+  assert.deepEqual(shown(), all, "at rest, room for every bubble, none stepped");
+  // The tween zooms out: frozen, every kept bubble stays where the set had it (none stepped, none hidden).
+  at(0.25, 1.5, true);
+  assert.deepEqual(shown(), all, "mid-tween, the kept set holds");
+  // It pans the lines off the canvas (nothing can be drawn), then back: the set it froze is still the one it holds.
+  at(0.25, 66.5, true);
+  assert.deepEqual(shown(), []);
+  at(0.25, 1.5, true);
+  assert.deepEqual(shown(), all, "a frame that drew nothing did not replace the frozen set");
+  // Landed: the rules again.
+  at(0.25, 1.5, false);
+  assert.deepEqual(shown(), ["b:G0:0", "b:G0:1", "b:G1:0 stepped", "b:G1:1 stepped", "b:G3:0", "b:G3:1"]);
+  ov.dispose();
+});
+
+test("§3.4.4 rule 4: tags are scanned bottom up, so the kept middle tags are those 20 px up from the base, not down from the top", () => {
+  // 30 levels 0.25 m (5 px) apart: base and top placed first, then every fourth from the base up.
+  const many = buildingState({
+    status: "ready",
+    version: "1",
+    registration: { up: "+z", tol: 1e-3, levels: Array.from({ length: 30 }, (_, i) => ({ name: i ? `L${i}` : "Base", elevation: i * 0.25 })), grids: [{ name: "A", family: "X", p0: [0, 0], p1: [10, 0] }, { name: "1", family: "Y", p0: [5, -1], p1: [5, 1] }] },
+  }) as Extract<BuildingState, { status: "ready" }>;
+  const g = overlayGeometry(view({ grid: "A", depth: 0.5 }), false, many, { lo: [0, 0, 0], hi: [10, 1, 8] })!;
+  const L = overlayLayout(g, frame(elev), null, null);
+  const kept = L.tags.map((t) => t.name).sort((a, b) => (a === "Base" ? -1 : b === "Base" ? 1 : Number(a.slice(1)) - Number(b.slice(1))));
+  assert.deepEqual(kept, ["Base", "L4", "L8", "L12", "L16", "L20", "L24", "L29"], "top down would keep L5 … L25");
+});
+
+test("§3.4.4: a colliding bubble steps out only where the stepped bubble still fits the free canvas; else it is hidden", () => {
+  const two = buildingState({
+    status: "ready",
+    version: "1",
+    registration: { up: "+z", tol: 1e-3, levels: [{ name: "Base", elevation: 0 }], grids: [0, 1, 2].map((i) => ({ name: `G${i}`, family: "X", p0: [i * 0.5, 0] as [number, number], p1: [i * 0.5, 10] as [number, number] })) },
+  }) as Extract<BuildingState, { status: "ready" }>;
+  // G2's lower bubble (120, 521) collides with G0's; stepped out it would stand at (120, 547), its bottom at 558: past the free canvas's 545.
+  const free = { left: 0, top: 0, right: 2000, bottom: 545 };
+  const L = overlayLayout(overlayGeometry(null, true, two, BOX)!, frame(plan, free), null, null);
+  assert.equal(L.bubbles.some((b) => b.key === "b:G2:0"), false);
+  assert.ok(L.missing.some((m) => m.key === "b:G2:0" && m.why === "collision"));
+  for (const b of L.bubbles) assert.ok(b.c[1] + 11 <= 545, `${b.key} reaches past the free canvas`);
+});
+
+test("§3.4.2: a bubble keeps 8 px inside the canvas's own edge, where no card is", () => {
+  // A from px 20 to 220 at y 500: tangent, its left bubble's centre would stand at -1; the free canvas is the whole of it.
+  const shifted = (p: Vec3): [number, number] => [20 + K * p[0], Y0 - K * p[1]];
+  const L = overlayLayout(overlayGeometry(view({ plan: "L1", depth: 0.5 }), false, B, BOX)!, frame(shifted), null, null);
+  assert.deepEqual(L.bubbles.find((b) => b.key === "b:A:0")!.c, [8 + 11, 500], "slid in until its left edge is 8 px from the canvas's");
+});
+
+test("§3.4.3: the level rule stands on the box's screen-rightmost vertical edge, its 8 px ticks drawn rightward, each tag at a tick's end", () => {
+  // An oblique view: screen x = x - y/2 (metres), so the box's corners land at x 0, -3, 10, 7: (10, 0) is rightmost.
+  const oblique = (p: Vec3): [number, number] => [X0 + K * (p[0] - 0.5 * p[1]), Y0 - K * (p[2] + 0.3 * p[1])];
+  const L = overlayLayout(overlayGeometry(null, true, B, BOX)!, frame(oblique), null, null);
+  assert.deepEqual(L.level, [[[10, 0, 0], [10, 0, 10]]]);
+  assert.deepEqual(L.ticks, B.registration.levels.map((l) => [oblique([10, 0, l.elevation]), [oblique([10, 0, l.elevation])[0] + 8, oblique([10, 0, l.elevation])[1]]]));
+  for (const t of L.tags) assert.deepEqual(t.at, L.ticks[B.registration.levels.findIndex((l) => l.name === t.name)]![1]);
+});
+
+test("ruling on #3396 (layout): a level whose tag point is cut away, and a crossing line whose top is, draw no label; their lines still do", () => {
+  // Elevation B, the points x > 5 cut away: the levels' right ends (x = 10) and line 2's top (x = 8).
+  const g = overlayGeometry(view({ grid: "B", depth: 0.5 }), false, B, BOX)!;
+  const L = overlayLayout(g, frame(elev, WIDE, undefined, (p) => p[0] > 5), null, null);
+  assert.deepEqual(L.tags, []);
+  assert.deepEqual(L.missing.filter((m) => m.why === "clipped").map((m) => m.key).sort(), ["b:2:1", "t:Base", "t:L1", "t:L2", "t:Roof"]);
+  assert.ok(L.bubbles.some((b) => b.key === "b:1:1") && L.bubbles.some((b) => b.key === "b:S2:1"), "line 1 (x = 2) and S2 (x ≈ 3.6 on the near face) keep theirs");
+  assert.equal(L.level.length, 4, "the level lines are drawn; the planes cut them");
 });

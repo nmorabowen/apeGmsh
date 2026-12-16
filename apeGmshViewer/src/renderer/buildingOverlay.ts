@@ -11,8 +11,10 @@
 // they are cut by the section planes like the model. In a building view they
 // are the view's own datums (a story's or a plan's grids, an elevation's
 // crossing grids and levels), which lie on or past the cut's own planes, so
-// they are clip-exempt and the drawing keeps them (§3.4.1). A line runs its
-// overshoot past each end in CSS px, so its world ends are moved every frame.
+// the view's cut never removes them (§3.4.1); a section plane still does
+// (renderer/clip.ts `userPlanes`, ruling on #3396). A label whose point is
+// cut away is not drawn. A line runs its overshoot past each end in CSS px,
+// so its world ends are moved every frame.
 //
 // Bubbles and tags are SVG in `#building-overlay`, inside the viewport's host
 // (so a `data-still-chrome="model"` still shows them, §3.4.1), laid out in
@@ -36,6 +38,7 @@ import type { Box } from "../state/clip.ts";
 import type { BuildingLevel } from "../model/types.ts";
 import type { BuildingState, BuildingView, Vec3 } from "../state/types.ts";
 import { themeTokens, type ThemeMode, type ThemeTokens } from "../theme/tokens.ts";
+import type { SectionClip } from "./clip.ts";
 import { parseColour, tracePolygon, type Rect } from "./gizmo.ts";
 
 type Ready = Extract<BuildingState, { status: "ready" }>;
@@ -114,7 +117,7 @@ type OverlayLevels =
 
 /** What the overlay draws for one state, in world coordinates. */
 export interface OverlayGeometry {
-  /** the view's own datums: never cut (§3.4.1) */
+  /** the view's own datums: never cut by the view's own cut, only by the section planes (§3.4.1; ruling on #3396) */
   exempt: boolean;
   grids: OverlayGrid[];
   levels: OverlayLevels;
@@ -218,12 +221,17 @@ export interface OverlayFrame {
   /** the canvas, CSS px: a bubble keeps 8 px inside its edge */
   size: [number, number];
   measure: (text: string, weight: number) => number;
+  /**
+   * Whether a world point is cut away by the planes that cut the lines it would label: every plane over the full
+   * model, the section planes alone for a view's datums (ruling on #3396). A label on a cut-away point is not drawn.
+   */
+  clipped: (p: Vec3) => boolean;
 }
 
 /** A label not drawn this frame, and why (§3.4.2, §3.4.4): the tests and the harness read it. */
 interface OverlayMissing {
   key: string;
-  why: "end-on" | "outside" | "slide" | "collision" | "frozen";
+  why: "end-on" | "outside" | "clipped" | "slide" | "collision" | "frozen";
 }
 
 export interface BubbleLayout {
@@ -396,6 +404,12 @@ export function overlayLayout(g: OverlayGeometry, f: OverlayFrame, hovered: stri
     const weight = line.selected ? 700 : 600;
     const w = bubbleWidth(line.name, weight, f.measure);
     for (const k of which) {
+      const key = `b:${line.name}:${k}`;
+      // A bubble whose end the cut removed is not drawn (its line is cut there too).
+      if (f.clipped(k === 0 ? line.a : line.b)) {
+        out.missing.push({ key, why: "clipped" });
+        continue;
+      }
       const [E, u] = k === 0 ? [e.A, e.ua] : [e.B, e.ub];
       const reach = bubbleReach(w / 2, u);
       // Tangent to the line's end, overshoot past the projected endpoint.
@@ -410,7 +424,6 @@ export function overlayLayout(g: OverlayGeometry, f: OverlayFrame, hovered: stri
           break;
         }
       }
-      const key = `b:${line.name}:${k}`;
       if (!c) {
         out.missing.push({ key, why: "slide" });
         continue;
@@ -471,7 +484,10 @@ export function overlayLayout(g: OverlayGeometry, f: OverlayFrame, hovered: stri
     if (best) {
       if (z1 > z0) out.level.push([[best[0], best[1], z0], [best[0], best[1], z1]]);
       ls.forEach((l, i) => {
-        const p = f.project([best![0], best![1], l.elevation]);
+        const w: Vec3 = [best![0], best![1], l.elevation];
+        // A level whose point on the rule is cut away draws no tick and no tag.
+        if (f.clipped(w)) return void out.missing.push({ key: `t:${l.name}`, why: "clipped" });
+        const p = f.project(w);
         if (!p) return;
         const end: Px = [p[0] + o.ruleTick, p[1]];
         out.ticks.push([p, end]);
@@ -481,10 +497,14 @@ export function overlayLayout(g: OverlayGeometry, f: OverlayFrame, hovered: stri
   } else if (levels.kind === "traces") {
     // A story band: each trace's screen-rightmost corner.
     levels.traces.forEach((t, i) => {
-      const pts = t.poly.map((p) => f.project(p)).filter((p): p is Px => p !== null);
+      const pts = t.poly.flatMap((w) => {
+        const p = f.project(w);
+        return p ? [{ w, p }] : [];
+      });
       if (!pts.length) return;
-      const right = pts.reduce((a, p) => (p[0] > a[0] + 1e-9 ? p : a));
-      tagCand(t.level, i, right);
+      const right = pts.reduce((a, q) => (q.p[0] > a.p[0] + 1e-9 ? q : a));
+      if (f.clipped(right.w)) return void out.missing.push({ key: `t:${t.level.name}`, why: "clipped" });
+      tagCand(t.level, i, right.p);
     });
   } else if (levels.kind === "lines") {
     // An elevation: each level a horizontal line across the drawing, 12 px past each end, its tag at the right end.
@@ -496,6 +516,7 @@ export function overlayLayout(g: OverlayGeometry, f: OverlayFrame, hovered: stri
       const ea: Px = [e.A[0] + o.levelOvershoot * e.ua[0], e.A[1] + o.levelOvershoot * e.ua[1]];
       const eb: Px = [e.B[0] + o.levelOvershoot * e.ub[0], e.B[1] + o.levelOvershoot * e.ub[1]];
       info.right = eb[0] > ea[0] ? 1 : 0;
+      if (f.clipped(info.right ? ln.b : ln.a)) return void out.missing.push({ key: `t:${ln.level.name}`, why: "clipped" });
       // A tag that slid in pulls its line's right end back to it.
       tagCand(ln.level, i, info.right ? eb : ea, (s) => (info.pull = s));
     });
@@ -604,16 +625,16 @@ class Lines {
   }
 }
 
-/** One set of the overlay's lines: grid, hovered grid, levels. */
+/** One set of the overlay's lines: grid, hovered grid, levels; `datums` cut by the section planes alone (renderer/clip.ts `userPlanes`). */
 class LineSet {
   readonly group = new THREE.Group();
   readonly grid = new Lines(OVERLAY.line, true);
   readonly hot = new Lines(OVERLAY.hotLine, true);
   readonly level = new Lines(OVERLAY.line, false);
 
-  constructor(name: string, exempt: boolean) {
+  constructor(name: string, datums: boolean) {
     this.group.name = name;
-    if (exempt) this.group.userData["clipExempt"] = true;
+    if (datums) this.group.userData["clipUserPlanes"] = true;
     this.group.raycast = NO_RAYCAST;
     this.group.add(this.grid.obj, this.hot.obj, this.level.obj);
   }
@@ -625,7 +646,7 @@ class LineSet {
 
 /** The overlay of one viewport: a projection of the store's building view, Show grid and the card's hover; it holds no view state. */
 export class BuildingOverlay {
-  /** The overlay's lines, in the model's scene: a set cut like the model, and the view's datums, clip-exempt (renderer/clip.ts). */
+  /** The overlay's lines, in the model's scene: a set cut like the model, and the view's datums, cut by the section planes alone (renderer/clip.ts). */
   readonly root = new THREE.Group();
   /** The bubbles and tags, in CSS px over the canvas; null outside a DOM (Node tests). */
   readonly layer: SVGSVGElement | null;
@@ -638,6 +659,8 @@ export class BuildingOverlay {
   private tokens: ThemeTokens = themeTokens("dark");
   private key = "";
   private frozen: Map<string, boolean> | null = null;
+  /** the on-plane band for a label's point (1e-6 of the reference box's diagonal, as a pick's) */
+  private tol = 0;
   private readonly widths = new Map<string, number>();
   /** The last frame's layout (the harness and the tests read it); null while nothing is shown. */
   last: OverlayLayout | null = null;
@@ -671,6 +694,7 @@ export class BuildingOverlay {
     if (key === this.key) return false;
     this.key = key;
     this.geom = ready && box ? overlayGeometry(view, showGrid, ready, box) : null;
+    this.tol = box ? 1e-6 * Math.hypot(box.hi[0] - box.lo[0], box.hi[1] - box.lo[1], box.hi[2] - box.lo[2]) : 0;
     this.frozen = null;
     return true;
   }
@@ -720,9 +744,11 @@ export class BuildingOverlay {
    * is drawn: the lines' overshoot and dash, the bubbles and the tags. `free`
    * is the canvas the chrome leaves; `target` the orbit target (the dash is
    * held in CSS px at its depth); `moving` a camera tween in flight (the kept
-   * set is frozen).
+   * set is frozen); `clip` the viewport's planes, which drop the labels of
+   * cut-away points (every plane over the full model, the section planes
+   * alone for a view's datums).
    */
-  frame(camera: THREE.Camera, width: number, height: number, free: Rect, target: THREE.Vector3, moving: boolean): void {
+  frame(camera: THREE.Camera, width: number, height: number, free: Rect, target: THREE.Vector3, moving: boolean, clip: SectionClip): void {
     for (const s of [this.cut, this.kept]) for (const l of s.all) l.mat.resolution.set(width, height);
     const g = this.geom, layer = this.layer;
     if (!g) {
@@ -749,7 +775,9 @@ export class BuildingOverlay {
       if (!(v.z >= -1 && v.z <= 1)) return null;
       return [((v.x + 1) / 2) * width, ((1 - v.y) / 2) * height];
     };
-    const L = overlayLayout(g, { project, free, size: [width, height], measure: this.measure }, this.hovered, moving ? this.frozen : null);
+    const w = new THREE.Vector3(), tol = this.tol;
+    const clipped = (p: Vec3): boolean => (w.set(p[0], p[1], p[2]), g.exempt ? clip.userClipped(w, tol) : clip.clipped(w, tol));
+    const L = overlayLayout(g, { project, free, size: [width, height], measure: this.measure, clipped }, this.hovered, moving ? this.frozen : null);
     if (!moving || !this.frozen) this.frozen = L.kept;
     this.last = L;
     const on = g.exempt ? this.kept : this.cut, off = g.exempt ? this.cut : this.kept;

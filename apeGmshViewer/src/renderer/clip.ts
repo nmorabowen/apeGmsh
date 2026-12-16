@@ -22,7 +22,7 @@
 
 import * as THREE from "three";
 import type { BlobStore } from "../state/blobs.ts";
-import { boxOf, halfSpacesOf, isClipped, type Box, type HalfSpace } from "../state/clip.ts";
+import { boxOf, capHalfSpacesOf, halfSpacesOf, isClipped, type Box, type HalfSpace } from "../state/clip.ts";
 import type { ClipState, MeshInfo } from "../state/types.ts";
 import { basePositions, type FullPositions } from "./deform.ts";
 
@@ -30,23 +30,28 @@ import { basePositions, type FullPositions } from "./deform.ts";
 export class SectionClip {
   /** The one array every drawn material's `clippingPlanes` is (moved in place on a plane change). */
   readonly planes: THREE.Plane[] = [];
+  /**
+   * ADR 0143 S4 (review of #3396): the section planes alone, without any
+   * building cut's half-spaces: the array a building view's own datums (the
+   * overlay's grid and level lines, renderer/buildingOverlay.ts) are cut by,
+   * so the view's cut never removes them and a user's plane still does.
+   */
+  readonly userPlanes: THREE.Plane[] = [];
   private cuts: HalfSpace[] = [];
+  private userCuts: HalfSpace[] = [];
   private key = "";
 
   /** Follow the store's clip slice; true when the cut changed (the viewport renders again). */
   sync(clip: ClipState): boolean {
     const cuts = halfSpacesOf(clip);
-    const key = JSON.stringify(cuts);
+    const userCuts = capHalfSpacesOf(clip).capped;
+    const key = JSON.stringify([cuts, userCuts]);
     if (key === this.key) return false;
     this.key = key;
     this.cuts = cuts;
-    this.planes.length = cuts.length;
-    cuts.forEach((c, i) => {
-      const p = this.planes[i] ?? new THREE.Plane();
-      p.normal.set(c.normal[0], c.normal[1], c.normal[2]);
-      p.constant = c.constant;
-      this.planes[i] = p;
-    });
+    this.userCuts = userCuts;
+    place(this.planes, cuts);
+    place(this.userPlanes, userCuts);
     return true;
   }
 
@@ -60,23 +65,26 @@ export class SectionClip {
    * created since the last frame is cut from its first one. Returns the
    * number of materials it newly stamped. V4e2: a subtree whose root carries
    * `userData.clipExempt` (the plane gizmos, renderer/gizmo.ts) is skipped
-   * whole, so no plane ever cuts it.
+   * whole, so no plane ever cuts it. ADR 0143 S4: a subtree whose root carries
+   * `userData.clipUserPlanes` (a building view's datums) gets `userPlanes`, so
+   * only the section planes cut it.
    */
   beforeRender(root: THREE.Object3D): number {
     let stamped = 0;
-    const visit = (o: THREE.Object3D) => {
+    const visit = (o: THREE.Object3D, planes: THREE.Plane[]) => {
       if (o.userData["clipExempt"] === true) return;
+      if (o.userData["clipUserPlanes"] === true) planes = this.userPlanes;
       const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
       if (m) {
         for (const x of Array.isArray(m) ? m : [m]) {
-          if (x.clippingPlanes === this.planes) continue;
-          x.clippingPlanes = this.planes;
+          if (x.clippingPlanes === planes) continue;
+          x.clippingPlanes = planes;
           stamped++;
         }
       }
-      for (const c of o.children) visit(c);
+      for (const c of o.children) visit(c, planes);
     };
-    visit(root);
+    visit(root, this.planes);
     return stamped;
   }
 
@@ -84,6 +92,22 @@ export class SectionClip {
   clipped(p: THREE.Vector3, tol: number): boolean {
     return this.cuts.length > 0 && isClipped(this.cuts, [p.x, p.y, p.z], tol);
   }
+
+  /** Whether a world point is on the discarded side of a section plane that cuts now, the building cuts aside (`userPlanes`). */
+  userClipped(p: THREE.Vector3, tol: number): boolean {
+    return this.userCuts.length > 0 && isClipped(this.userCuts, [p.x, p.y, p.z], tol);
+  }
+}
+
+/** Move `planes` in place onto `cuts` (one THREE.Plane each; the array the materials hold stays the same object). */
+function place(planes: THREE.Plane[], cuts: readonly HalfSpace[]): void {
+  planes.length = cuts.length;
+  cuts.forEach((c, i) => {
+    const p = planes[i] ?? new THREE.Plane();
+    p.normal.set(c.normal[0], c.normal[1], c.normal[2]);
+    p.constant = c.constant;
+    planes[i] = p;
+  });
 }
 
 /**

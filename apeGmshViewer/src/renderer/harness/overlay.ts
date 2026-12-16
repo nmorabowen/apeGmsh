@@ -187,15 +187,17 @@ export async function captureOverlay(ctx: HarnessContext, settle: (ms?: number) 
     // Criterion 1: plan L2, bubbles at both ends of every line.
     choose({ kind: "plan", level: "L2" });
     const plan = await still("overlay-1-plan", theme);
-    bubblesSized("overlay-1", plan);
+    // The plan keeps 40 px of room past the slab's box (buildingCamera.ts PLAN_LABEL_ROOM): every bubble drawn is tangent, none slid.
+    const sized = bubblesSized("overlay-1", plan);
+    if (sized.slid !== 0 || sized.tangent < 1) fail(`overlay-1: ${sized.slid} bubbles slid and ${sized.tangent} are tangent; the plan's framing leaves room for all to be tangent`);
     noOverlap("overlay-1", plan);
-    // Both ends of every line, except an end a rule drops by name: no room within the 120 px slide (§3.4.2), or a collision the step-out
-    // cannot clear (§3.4.4 rule 3); and every family's first and last line keeps at least one bubble.
+    // Both ends of every line, except an end that collides where the step-out cannot clear it either (§3.4.4 rule 3);
+    // and every family's first and last line keeps at least one bubble.
     const why = new Map(plan.missing.map((m) => [m.key, m.why]));
     for (const g of reg.grids) {
       for (const end of [0, 1]) {
         const key = `b:${g.name}:${end}`;
-        if (!plan.bubbles.some((b) => b.key === key) && !["slide", "outside", "collision"].includes(why.get(key) ?? "")) fail(`overlay-1: line ${g.name} has no bubble at end ${end} (${why.get(key) ?? "never laid out"})`);
+        if (!plan.bubbles.some((b) => b.key === key) && why.get(key) !== "collision") fail(`overlay-1: line ${g.name} has no bubble at end ${end} (${why.get(key) ?? "never laid out"})`);
       }
     }
     for (const f of new Set(reg.grids.map((g) => g.family))) {
