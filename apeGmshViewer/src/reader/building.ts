@@ -63,7 +63,7 @@ export interface BuildingH5 {
   readonly Dataset: abstract new (...args: never[]) => Dataset;
 }
 /** A zone stamp check that throws when the zone's version is refused (read.ts `checkZoneVersion`, bound to the zone). */
-export type BuildingVersionCheck = (raw: Param | Param[] | undefined, warnings: string[]) => string;
+type BuildingVersionCheck = (raw: Param | Param[] | undefined, warnings: string[]) => string;
 
 class Refused extends Error {
   readonly reason: BuildingReason;
