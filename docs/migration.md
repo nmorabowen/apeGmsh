@@ -21,6 +21,16 @@ migrate in one pass with a single search across the project.
 **If you were on v0.3.0 (last `pyGmsh` release)**, apply all sections below.
 **If you were on v0.3.1 (the transitional `apeGmsh` rename)**, skip section 1.
 
+!!! warning "The viewers this guide names are gone"
+    This guide records the v1.0 move, so it still names the Qt viewers of
+    that time: `g.model.viewer()`, `g.mesh.viewer()` as a Qt window,
+    `g.mesh.results_viewer()` and `apeGmsh.viewers.ui.theme`. In December
+    2026 every Qt and PyVista viewer left apeGmsh. `g.model.viewer()` has
+    no replacement, and `g.mesh.viewer()`, `fem.viewer()` and
+    `results.viewer()` now open apeGmshViewer, a separate desktop app; see
+    [Open a model or a run in apeGmshViewer](how-to/view-in-apegmshviewer.md).
+    Drop the `viewers.ui.theme` import.
+
 ---
 
 ## 1. Package rename: `pyGmsh` → `apeGmsh`

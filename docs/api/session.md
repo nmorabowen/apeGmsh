@@ -95,9 +95,7 @@ g.compose_inspect("pier.h5")         # header of a file, without composing it
 `label_inventory`, `record_counts`, `compose_tree`, …).
 `g.compose_list()` enumerates the modules composed into the file the
 session holds; `g.compose_tree()` returns their nested-compose
-hierarchy. In the viewer, composed parts are colourable by the
-string-keyed Module modes (`'Module'`, `'Module: Root'`,
-`'Module: Leaf'`).
+hierarchy.
 
 ## Package
 

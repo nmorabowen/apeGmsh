@@ -46,7 +46,7 @@ a viewer, a script) imports **main's** apeGmsh unless it runs with `PYTHONPATH=<
 | `lock-tests` | `python scripts/sync_skill.py --check`, then the lock files the job names | the locks encode contracts that were silently broken before; fix the code, never the lock |
 | `static-gates` | `ruff check src/apeGmsh/opensees` and `mypy src/apeGmsh/opensees` | ruff is a hard gate; mypy is at baseline **0**, and the tool versions are pinned in the job |
 | `suite` | `pytest tests -q -m "not live and not subprocess and not bench and not qt"` | a CLI `-m` **replaces** the `addopts` one, so repeat `and not qt` or real windows hang the run |
-| `qt-window-tests` | `pytest -m qt <one file>`, one process per file | never run two qt files in one process (VTK/Qt pollution) |
+| `app-capture` (Windows) | `pytest -m app_capture tests/app_capture -q -rs` with `APEGMSH_VIEWER` naming a built `apeGmshViewer.exe` | apeGmshViewer's stills against PNG goldens; without the app the tests skip, so a local skip proves nothing (CI sets `APEGMSH_APP_CAPTURE_REQUIRED=1`) |
 | `live-stock` | `pytest tests -m "live and not qt and not subprocess and not bench"` with stock openseespy | a `live` test that skips everywhere is not a passing test; `-rs` shows why it skipped |
 | `emit-cost-gate` | `pytest -m bench tests/benchmarks/test_emit_regression_gate.py -s` | it compares emit cost normalised by parse cost against a committed baseline |
 | `docs-check` | `mkdocs build --strict` | runs on changes to `docs/`, `src/`, `README`, `CHANGELOG` and `mkdocs.yml` |
@@ -63,8 +63,7 @@ a viewer, a script) imports **main's** apeGmsh unless it runs with `PYTHONPATH=<
   `gmsh.finalize()` in a fixture, and keep `tests/__init__.py` (without it `tests/opensees`
   shadowed the `opensees` module: #1055; guarded by `tests/test_import_namespacing.py`).
   Earlier leaks: 624a9c2c (gmsh refcount), #742 (a live-ops cache).
-- **Never run a process-killing native call in the shared pytest process**: a real Qt viewer
-  window (the viewer guide says where it now raises), a 3-D global `recombine()`, or
+- **Never run a process-killing native call in the shared pytest process**: a 3-D global `recombine()`, or
   gmsh/openseespy from a worker thread. Use a subprocess or skip (3165568c, 06f82f9a: Linux
   CI segfaults, 2026-08-17).
 
@@ -84,7 +83,7 @@ a viewer, a script) imports **main's** apeGmsh unless it runs with `PYTHONPATH=<
     merging a branch you just pushed (#555 → #556).
   - **No changed file is inside an open `freeze:<file>` label** (a split window, announced on
     the board with its expiry). **A `program` PR changes only its slice card's Owned files** (check 9; `Slice: #<n>` in the body, conventions in [slice_card.md](internal_docs/program/slice_card.md); #1812 changed 52 files against 6 owned); `scope-ok` overrides it, `--owned-only` runs it alone.
-  - **Not conflicting, and the required checks** (`lock-tests`, `emit-cost-gate`, `static-gates`, `suite`, `live-stock`, plus `app-tests` when a path its filter names changes, #2864) **are green on the head SHA.**
+  - **Not conflicting, and the required checks** (`lock-tests`, `emit-cost-gate`, `static-gates`, `suite`, `live-stock`, plus `app-tests` when a path its filter names changes, #2864, and `app-capture` when the app or the stills path changes, required since 2026-12-16) **are green on the head SHA.**
     `main` takes squash merges only and does not require an up-to-date branch. "Zero checks visible" means conflicting or a stalled Actions, not green; pending is a refusal.
     Never `--auto`: it ignores the non-required lanes, and #757 merged under it before any check was required. Run the suite locally when CI has not visibly run (#630 merged during an Actions stall).
   - **`main` is green** (check 10, lesson #1877): G, the latest commit with a completed Tests run, is green on the required jobs. While the run on `main`'s head H is in progress, a PR lands

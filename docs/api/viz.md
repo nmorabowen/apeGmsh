@@ -7,11 +7,9 @@ export.
 
 ::: apeGmsh.viz.Plot.Plot
 
-## Selection — viewer pick-result
+## Selection — a frozen `DimTag` snapshot
 
-The frozen `DimTag` snapshot exposed by an interactive viewer's
-`.selection` property (`g.model.viewer()` / `g.mesh.viewer()`). For
-programmatic entity selection use `g.model.select(...)` (see
+For programmatic entity selection use `g.model.select(...)` (see
 [Selection](selection.md)).
 
 ::: apeGmsh.viz.Selection.Selection
