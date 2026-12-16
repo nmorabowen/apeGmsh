@@ -17,7 +17,7 @@ without a registration looks exactly as before.
   cut, so the drawing keeps them. A label whose point is cut away is not
   drawn.
 - **Framing.** A plan fits the grid lines' runs as well as the slab, up to
-  15 % of the slab's plan diagonal past it, and keeps 40 px of room around
+  8 % of the slab's plan diagonal past it, and keeps 40 px of room around
   that for the bubbles. A line that runs further slides its bubbles in.
 - **Placement.** Labels stay out of the cards. A bubble or a tag that would
   fall under one slides inward along its line by up to 120 px, and is

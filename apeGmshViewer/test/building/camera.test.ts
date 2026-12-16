@@ -80,31 +80,32 @@ const withGrids = (grids: { name: string; family: string; p0: [number, number]; 
 const REACH = PLAN_GRID_REACH * Math.hypot(10, 6);
 
 test("plan (S4, review of #3396): grid lines that run past the model are fitted too, with 40 px of room past their ends for the bubbles", () => {
-  // Lines 1.5 m past the box on every side (inside the reach, 0.15 · 11.66 = 1.75 m): the plan fits x -1.5 … 11.5,
-  // y -1.5 … 7.5, centred there, with the room and the margin.
-  assert.ok(1.5 < REACH);
-  const wide = withGrids([{ name: "A", family: "X", p0: [-1.5, 0], p1: [11.5, 0] }, { name: "1", family: "Y", p0: [2, -1.5], p1: [2, 7.5] }]);
+  // Lines 0.5 m past the box on every side (inside the reach, 0.08 · 11.66 = 0.93 m): the plan fits x -0.5 … 10.5,
+  // y -0.5 … 6.5, centred there, with the room and the margin.
+  assert.ok(0.5 < REACH);
+  const wide = withGrids([{ name: "A", family: "X", p0: [-0.5, 0], p1: [10.5, 0] }, { name: "1", family: "Y", p0: [2, -0.5], p1: [2, 6.5] }]);
   const shot = buildingShot(view({ plan: "L1", depth: 0.5 }), wide, BOX, FRAME, POSE);
   assert.deepEqual(shot.pose.target, [5, 3, 4]);
-  assert.ok(Math.abs(vec(shot.pose.eye).distanceTo(vec(shot.pose.target)) - orthoFitDistance(13, 9, FRAME, PLAN_LABEL_ROOM)) < 1e-9);
+  assert.ok(Math.abs(vec(shot.pose.eye).distanceTo(vec(shot.pose.target)) - orthoFitDistance(11, 7, FRAME, PLAN_LABEL_ROOM)) < 1e-9);
   const { px } = screenOf(shot.pose);
-  for (const p of [[-1.5, 0, 4], [11.5, 0, 4], [2, -1.5, 4], [2, 7.5, 4]]) {
+  for (const p of [[-0.5, 0, 4], [10.5, 0, 4], [2, -0.5, 4], [2, 6.5, 4]]) {
     const [x, y] = px(p);
     assert.ok(x >= 40 - 1e-6 && x <= FRAME.width - 40 + 1e-6 && y >= 40 - 1e-6 && y <= FRAME.height - 40 + 1e-6, `line end ${p} at ${x.toFixed(1)}, ${y.toFixed(1)}: 40 px of room`);
   }
 });
 
-test("plan (S4, ruling on #3396): a line's run is followed only as far as the box grown by 15 % of its plan diagonal; a far line leaves the model big and centred", () => {
+test("plan (S4, ruling on #3396): a line's run is followed only as far as the box grown by 8 % of its plan diagonal; a far line leaves the model big and centred", () => {
   const S3 = orthoFitDistance(10, 6, FRAME, 0); // S3's plan: the slab's box alone, no room.
   const scale = (shot: ReturnType<typeof buildingShot>) => S3 / vec(shot.pose.eye).distanceTo(vec(shot.pose.target));
-  assert.equal(PLAN_GRID_REACH, 0.15);
-  // A 510 m line through the model: clipped to x -1.75 … 11.75, so the fit is 13.5 x 6, centred on the box.
+  assert.equal(PLAN_GRID_REACH, 0.08);
+  // A 510 m line through the model: clipped to x -0.93 … 10.93, so the fit is 11.87 x 6, centred on the box.
   // Unbounded, it fitted 510 m and the model drew at 0.018 of S3's scale.
   const long = buildingShot(view({ plan: "L1", depth: 0.5 }), withGrids([{ name: "A", family: "X", p0: [-250, 3], p1: [260, 3] }]), BOX, FRAME, POSE);
   assert.ok(Math.abs(long.pose.target[0] - 5) < 1e-9 && Math.abs(long.pose.target[1] - 3) < 1e-9, `centred: ${long.pose.target}`);
   assert.ok(Math.abs(vec(long.pose.eye).distanceTo(vec(long.pose.target)) - orthoFitDistance(10 + 2 * REACH, 6, FRAME, PLAN_LABEL_ROOM)) < 1e-9);
-  // 0.92 (the 40 px of room, 920 / 1000) x 10 / 13.5 = 0.68 of S3; 0.74 of the box with the room alone.
-  assert.ok(scale(long) > 0.68 && scale(long) < 0.69, `510 m line: ${scale(long)} of S3's scale`);
+  // 0.92 (the 40 px of room, 920 / 1000) x 10 / 11.87 = 0.775 of S3 (ruling on #3396: at least 0.75).
+  assert.ok(scale(long) >= 0.75, `510 m line: ${scale(long)} of S3's scale`);
+  assert.ok(Math.abs(scale(long) - (0.92 * 10) / (10 + 2 * REACH)) < 1e-9);
   // A line 200 m away: no part of its run is within reach, so the plan is the box's own, centred, at 0.92 of S3.
   const far = buildingShot(view({ plan: "L1", depth: 0.5 }), withGrids([{ name: "1", family: "Y", p0: [210, 0], p1: [210, 6] }]), BOX, FRAME, POSE);
   assert.deepEqual(far.pose.target, [5, 3, 4]);
@@ -115,6 +116,15 @@ test("plan (S4, ruling on #3396): a line's run is followed only as far as the bo
   const skew = buildingShot(view({ plan: "L1", depth: 0.5 }), withGrids([{ name: "S", family: "S", p0: [0, -9], p1: [20, 11] }]), BOX, FRAME, POSE);
   assert.ok(Math.abs(skew.pose.target[0] - (10 + REACH) / 2) < 1e-9 && Math.abs(skew.pose.target[1] - (6 - REACH) / 2) < 1e-9, `skew: ${skew.pose.target}`);
   assert.ok(Math.abs(vec(skew.pose.eye).distanceTo(vec(skew.pose.target)) - orthoFitDistance(10 + REACH, 6 + REACH, FRAME, PLAN_LABEL_ROOM)) < 1e-9);
+});
+
+test("plan (S4, ruling on #3396): building_grid's lines, 4 m past its 60 x 40 slab (a 72.1 m diagonal), are inside the reach and fitted whole", () => {
+  const box: Box = { lo: [0, 0, 0], hi: [60, 40, 41.5] };
+  assert.ok(4 < PLAN_GRID_REACH * Math.hypot(60, 40), `4 m against ${PLAN_GRID_REACH * Math.hypot(60, 40)} m of reach`);
+  const grid = withGrids([{ name: "A", family: "X", p0: [-4, 0], p1: [64, 0] }, { name: "1", family: "Y", p0: [0, -4], p1: [0, 44] }]);
+  const shot = buildingShot(view({ plan: "L1", depth: 0.5 }), grid, box, FRAME, POSE);
+  assert.deepEqual(shot.pose.target, [30, 20, 4]);
+  assert.ok(Math.abs(vec(shot.pose.eye).distanceTo(vec(shot.pose.target)) - orthoFitDistance(68, 48, FRAME, PLAN_LABEL_ROOM)) < 1e-9);
 });
 
 test("elevation: the camera on the line's -n side looks along n (p0 left); Other side mirrors it; a skew member keeps its true length (criterion 5)", () => {

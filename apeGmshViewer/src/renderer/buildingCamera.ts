@@ -40,7 +40,7 @@ export const PLAN_LABEL_ROOM = OVERLAY.overshoot + 2 * OVERLAY.bubbleR + OVERLAY
  * box's plan diagonal on each side. A line's run is clipped to the box grown by this much, so a 510 m line or one
  * 200 m away cannot shrink the model to a speck or push it into a corner; a line running past it slides its bubbles.
  */
-export const PLAN_GRID_REACH = 0.15;
+export const PLAN_GRID_REACH = 0.08;
 /** The tween's length (Amendment 2). */
 export const TWEEN_MS = 220;
 
