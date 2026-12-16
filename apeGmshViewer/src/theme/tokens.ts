@@ -445,6 +445,10 @@ export function cssVariables(mode: ThemeMode = "dark"): Record<string, string> {
     "--error": t.error,
     "--error-wash": t.errorWash,
     "--error-line": t.errorLine,
+    // ADR 0143 S3: the Building card's selected bars, look triangles and focus ring, and its floor bar.
+    "--bubble-selected": t.bubbleSelected,
+    "--bubble-ink": t.bubbleInk,
+    "--level-line": t.levelLine,
     "--font": `"${FONT_FAMILY}", "Arial Narrow", "Segoe UI", system-ui, sans-serif`,
     "--mono": '"Cascadia Mono", "Consolas", ui-monospace, monospace',
   };

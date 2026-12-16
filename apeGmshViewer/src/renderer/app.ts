@@ -27,6 +27,7 @@ import { mountModalTable } from "../panels/modalTable.ts";
 import { mountOfferBadge, mountOffers } from "../panels/offers.ts";
 import { mountPhase } from "../panels/phase.ts";
 import { mountPlanes } from "../panels/planes.ts";
+import { mountBuilding } from "../panels/building.ts";
 import { mountSources } from "../panels/sources.ts";
 import { mountSpotlight } from "../panels/spotlight.ts";
 import { mountWindows } from "../panels/windows/frame.ts";
@@ -130,6 +131,8 @@ const panels = [
   mountSelectionBar(store),
   mountSpotlight(store),
 ];
+// ADR 0143 S3: the Building card, above Section planes; the diagram's plan rectangle is the reference model's box.
+panels.push(mountBuilding(store, { box: () => viewport.sliderBox() }));
 // V4e1: the section planes panel; its slider box and the view direction come from the viewport.
 panels.push(mountPlanes(store, { box: () => viewport.sliderBox(), viewNormal: () => viewport.viewNormal(), sliding: (on) => viewport.setSliding(on) }));
 panels.push(

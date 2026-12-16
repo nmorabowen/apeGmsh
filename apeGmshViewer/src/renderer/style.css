@@ -527,6 +527,91 @@ textarea.mt-input { min-height: 3.5em; resize: vertical; }
 .planes-foot { margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--line); flex-wrap: wrap; }
 .planes-capnote { margin: 6px 0 0; }
 
+/* ADR 0143 S3: the Building card (design brief §3.5), above Section planes in
+   the rail, in the same card grammar. Its header carries the where-you-are
+   line; the plan diagram (208 x 208) and the level ladder (226 wide) sit side
+   by side in one 208 px band; the grid lists scroll below, at most 220 px.
+   When the rail is short the lists shrink first (to about 3 rows). */
+#building {
+  flex: 0 1 auto; min-height: 0; max-height: 50%;
+  display: flex; flex-direction: column;
+  overflow: hidden; padding: 10px 12px; border-radius: 10px;
+  background: var(--panel); border: 1px solid var(--line);
+}
+#building h3 {
+  display: flex; align-items: center; gap: 8px; flex: 0 0 auto;
+  margin: 0 0 6px; font-size: 12px; font-weight: 600;
+  letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted);
+}
+.building-where {
+  margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 13px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.building-where.none { color: var(--muted); }
+#building h3 .legend-all { margin-left: 0; }
+.building-show-grid.on, .building-other.on { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+.building-clear { margin-left: 0; flex: 0 0 auto; }
+.building-nudge { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; flex: 0 0 auto; height: 24px; }
+.building-nudge .plane-number { width: 64px; }
+.building-nudge .building-other { margin-left: auto; }
+.building-band { display: flex; gap: 12px; flex: 0 1 208px; min-height: 96px; height: 208px; }
+.building-plan { position: relative; flex: 0 0 208px; height: 208px; border-radius: 6px; outline: none; }
+.building-plan svg { display: block; }
+.building-plan:focus-visible, .ladder-row:focus-visible, .family-head:focus-visible, .grid-row:focus-visible {
+  outline: 1.5px solid var(--bubble-selected); outline-offset: 1px;
+}
+.bp-model { fill: var(--faint); stroke: var(--line); stroke-width: 1; }
+.bp-line { stroke: var(--muted); stroke-width: 1; }
+.bp-line.hot { stroke: var(--text); stroke-width: 2; }
+.bp-line.selected { stroke: var(--bubble-selected); stroke-width: 2; }
+.bp-look { fill: var(--bubble-selected); stroke: var(--bubble-ink); stroke-width: 1; }
+.bp-bubble { fill: var(--panel); stroke: var(--muted); stroke-width: 1; }
+.bp-bubble.hot { fill: var(--hover); stroke: var(--text); }
+.bp-bubble.selected { stroke: var(--bubble-selected); stroke-width: 2; }
+.bp-name {
+  font: 600 10px var(--font); fill: var(--text); text-anchor: middle; dominant-baseline: central;
+  font-variant-numeric: tabular-nums; pointer-events: none;
+}
+.bp-name.selected { font-weight: 700; }
+.building-caption { position: absolute; left: 4px; bottom: 2px; font-size: 11px; color: var(--muted); pointer-events: none; }
+.building-ladder { flex: 0 0 226px; height: 100%; overflow-y: auto; }
+.building-ladder.full { flex: 1 1 auto; }
+.ladder-row {
+  display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 4px 0 9px;
+  border-left: 3px solid transparent; cursor: pointer; outline: none;
+}
+.ladder-row.base { cursor: default; }
+.ladder-row:not(.base):hover { background: var(--hover); }
+.ladder-row:not(.base):hover + .ladder-row { border-left-color: var(--level-line); }
+.ladder-row.selected { background: var(--accent-wash); border-left-color: var(--bubble-selected); }
+.ladder-row.floor { border-left-color: var(--level-line); }
+.ladder-name { font-size: 13px; font-weight: 600; min-width: 56px; }
+.ladder-elev { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ladder-plan {
+  margin-left: auto; padding: 0 6px; border-radius: 4px; cursor: pointer;
+  font: 600 11px var(--font); color: var(--text); background: var(--hover); border: 1px solid var(--line);
+}
+.ladder-plan.on { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+.building-lists { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 66px; margin-top: 4px; }
+.building-lists-head { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.building-filter {
+  margin-left: auto; width: 200px; font: 13px var(--font); text-transform: none; letter-spacing: 0;
+  color: var(--text); background: var(--hover); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px;
+}
+.building-list-body { overflow-y: auto; max-height: 220px; min-height: 0; flex: 1 1 auto; }
+.family-head { display: flex; align-items: center; height: 22px; padding: 0 4px; cursor: pointer; font-size: 13px; font-weight: 600; outline: none; }
+.family-head:hover { background: var(--hover); }
+.family-angle { margin-left: auto; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+.grid-row { display: flex; align-items: center; gap: 8px; height: 22px; padding: 0 4px 0 15px; border-left: 3px solid transparent; cursor: pointer; outline: none; }
+.grid-row:hover, .grid-row.hot { background: var(--hover); }
+.grid-row.selected { background: var(--accent-wash); border-left-color: var(--bubble-selected); }
+.mini-bubble {
+  display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 3px; border-radius: 8px;
+  border: 1px solid var(--muted); font: 600 10px var(--font); font-variant-numeric: tabular-nums;
+}
+.grid-detail { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
 /* ViewCube, camera projection (Perspective / Orthographic), and background theme (Dark / Light) */
 #viewcube {
   position: fixed; top: 14px; right: 502px; width: 164px;

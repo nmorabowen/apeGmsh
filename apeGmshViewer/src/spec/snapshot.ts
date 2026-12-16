@@ -28,7 +28,7 @@ import type { BlobStore } from "../state/blobs.ts";
 import { cmapLabel, isBuiltinCmap, MAGNITUDE, specCmapOf } from "../state/contour.ts";
 import { compareUserPickOf, compareUserRequestOf } from "../state/selectors.ts";
 import type { Store } from "../state/store.ts";
-import type { CameraPose, DeclPath, Event, Offer, OfferIn, State, Vec3, ViewMemo } from "../state/types.ts";
+import type { BuildingView, CameraPose, DeclPath, Event, Offer, OfferIn, State, Vec3, ViewMemo } from "../state/types.ts";
 import type { ThemeMode } from "../theme/tokens.ts";
 import { compileShot, type CombinationFields, type Compiled, type ShotPlan } from "./compile.ts";
 import { describeSet, SPEC_MAGNITUDE, type SetDescription } from "./describe.ts";
@@ -219,6 +219,8 @@ function freshViewEvents(s: State): Event[] {
     { type: "setLoads", on: false },
     { type: "setApplyCuts", on: true },
     { type: "setCutFace", on: true },
+    // ADR 0143 S3: a new window shows the full model; apegmsh-view/1 has no building view.
+    { type: "clearBuildingView" },
     { type: "setContourUnits", source: declared, target: declared ?? "as_stored" },
   ];
 }
@@ -233,7 +235,7 @@ export function viewMemoOf(s: State, pose: CameraPose | null, model: string): Vi
     visibility: s.visibility,
     contour: { source: c.source, field: c.field, component: c.component, gauss: c.gauss, range: c.range, fixed: c.fixed, cmap: c.cmap, levels: c.levels, sourceUnits: c.sourceUnits, targetUnits: c.targetUnits },
     deform: { on: s.deform.on, scale: s.deform.scale, ghost: s.deform.ghost },
-    clip: { planes: s.clip.planes, applyCuts: s.clip.applyCuts, showGizmos: s.clip.showGizmos, cutFace: s.clip.cutFace },
+    clip: { planes: s.clip.planes, applyCuts: s.clip.applyCuts, showGizmos: s.clip.showGizmos, cutFace: s.clip.cutFace, view: s.clip.view, showGrid: s.clip.showGrid },
     lineDiagram: s.lineDiagram.on,
     loads: s.loads.on,
     camera: pose,
@@ -268,6 +270,23 @@ export function applyClip(store: Store, plan: ShotPlan): void {
     // not a human editing a plane: no handle in an agent's still or an offered view.
     store.dispatch({ type: "setClipGizmo", id, visible: false });
   }
+}
+
+/**
+ * ADR 0143 S3: put a building view back through the Building card's events: the full model, then its story and
+ * its plan or grid line (composed as clicks compose them), then its nudge. The memo was this window's, so every part
+ * is one its registration has; a refusal leaves the notice set, as any refused event does.
+ */
+function restoreBuildingView(store: Store, view: BuildingView | null): void {
+  const d = (e: Event) => store.dispatch(e);
+  d({ type: "clearBuildingView" });
+  if (view === null) return;
+  if (view.story !== null) d({ type: "chooseBuildingView", part: { kind: "story", index: view.story } });
+  if (view.plan !== null) d({ type: "chooseBuildingView", part: { kind: "plan", level: view.plan } });
+  if (view.grid !== null) d({ type: "chooseBuildingView", part: { kind: "grid", name: view.grid } });
+  if (view.depth !== null) d({ type: "setBuildingDepth", depth: view.depth });
+  if (view.depth !== null) d({ type: "setBuildingOffset", offset: view.offset });
+  if (view.grid !== null) d({ type: "setBuildingOtherSide", on: view.otherSide });
 }
 
 /** Put the view of `memo` back, through the same events a human's panels send. The set must be the memo's. */
@@ -311,6 +330,8 @@ export function restoreView(store: Store, memo: ViewMemo): void {
     if (!p.active) d({ type: "setClipActive", id, active: false });
   }
   for (const id of edited) d({ type: "setClipGizmo", id, visible: true });
+  restoreBuildingView(store, clip.view);
+  d({ type: "setShowGrid", on: clip.showGrid });
   d({ type: "setApplyCuts", on: clip.applyCuts });
   d({ type: "setShowGizmos", on: clip.showGizmos });
   d({ type: "setCutFace", on: clip.cutFace });
