@@ -2318,8 +2318,7 @@ of equal-length column datasets.
 ## `/building`
 
 Version key: `/meta/building_schema_version` (current `1.0.0`, floor
-`1.0.0`; [ADR 0143](decisions/0143-building-grid-levels-and-one-plane-kernel.md)
-Amendment 1). The building registration of the snapshot, `FEMData.building`:
+`1.0.0`; ADR 0143, Amendment 1). The building registration of the snapshot, `FEMData.building`:
 the levels and grid lines a reader navigates by (stories, grid planes). It
 is a declaration, not model content. Its own zone and key, not a neutral
 bump (ADR 0112 D2), so the neutral and `/opensees` versions do not move,
