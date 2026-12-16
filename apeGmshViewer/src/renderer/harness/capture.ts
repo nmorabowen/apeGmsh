@@ -6,6 +6,7 @@ import { demoTarget } from "./pointer.ts";
 import { captureContours, captureDeform, captureElements, captureExtrudeResults, captureLineDiagrams, captureResults } from "./results.ts";
 import { captureCaps, captureClip } from "./sections.ts";
 import { captureCuts } from "./cuts.ts";
+import { captureBuilding } from "./building.ts";
 import { captureCracks } from "./cracks.ts";
 import { captureHinges } from "./hinges.ts";
 import { captureMaterialTest, captureMaterialTestNd } from "./materialTest.ts";
@@ -189,6 +190,8 @@ export async function runCapture(ctx0: HarnessContext, cfg: HarnessConfig, file:
     // The Cracks card's stills, only on a stage that records a crack pattern (./cracks.ts).
     await step(() => captureCracks(ctx, settle, width, height));
   } else await step(() => captureHinges(ctx, settle, width, height));
+  // ADR 0143 S3: the Building card and building cut stills, both themes (one still, the card's absence, on a model with no registration).
+  await step(() => captureBuilding(ctx, settle));
   // VU9a (D7): the sets panel and the workspace's notices, only for a set with a <stem>.workspace.h5 (./workspace.ts).
   await step(() => captureWorkspace(ctx, settle));
   // VU9b (D7): the combination authoring panel, only for a set whose <stem>.user.h5 main read (./combine.ts).

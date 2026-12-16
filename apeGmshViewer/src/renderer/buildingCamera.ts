@@ -30,7 +30,7 @@ export const FRAME_MARGIN = 1.08;
 export const TWEEN_MS = 220;
 
 /** Where a building view looks from: the pose, and the projection it needs (null: keep the one shown). */
-export interface BuildingShot {
+interface BuildingShot {
   pose: CameraPose;
   projection: ProjectionMode | null;
 }
@@ -134,7 +134,7 @@ const samePose = (a: CameraPose, b: CameraPose, tol: number): boolean =>
   [0, 1, 2].every((i) => Math.abs(a.eye[i]! - b.eye[i]!) <= tol && Math.abs(a.target[i]! - b.target[i]!) <= tol);
 
 /** What the tween moves: the viewport's camera, read and placed. */
-export interface TweenHost {
+interface TweenHost {
   /** the pose shown now */
   pose: () => CameraPose;
   /** put the camera at `pose` */
@@ -148,7 +148,7 @@ export interface TweenHost {
 }
 
 /** What the building camera needs of the viewport. */
-export interface BuildingCameraHost {
+interface BuildingCameraHost {
   pose: () => CameraPose;
   place: (pose: CameraPose) => void;
   projection: () => ProjectionMode;

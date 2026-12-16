@@ -24,7 +24,7 @@ import { activeCount, bandCut, boxCut, gridPlane, kernelProblem, levelPlane, MAX
 import type { BuildingState } from "./types/building.ts";
 import type { BuildingPart, BuildingView, ClipState, Cut, Event, ReferencePlane } from "./types.ts";
 
-export type BuildingViewEvent = Extract<Event, { type: "chooseBuildingView" | "clearBuildingView" | "setBuildingDepth" | "setBuildingOffset" | "setBuildingOtherSide" | "setShowGrid" }>;
+type BuildingViewEvent = Extract<Event, { type: "chooseBuildingView" | "clearBuildingView" | "setBuildingDepth" | "setBuildingOffset" | "setBuildingOtherSide" | "setShowGrid" }>;
 
 type Ready = Extract<BuildingState, { status: "ready" }>;
 
@@ -36,9 +36,9 @@ export interface ViewParts {
 }
 
 /** The fraction of a story height (a plan) or a line spacing (an elevation) the default slab half-thickness is (Amendment 2). */
-export const DEPTH_FRACTION = 0.25;
+const DEPTH_FRACTION = 0.25;
 /** The default half-thickness as a fraction of the model's diagonal, for a slab with no neighbour to measure (Amendment 2). */
-export const DEPTH_DIAGONAL_FRACTION = 0.01;
+const DEPTH_DIAGONAL_FRACTION = 0.01;
 
 const parts = (story: number | null, plan: string | null, grid: string | null): ViewParts | null =>
   story === null && plan === null && grid === null ? null : { story, plan, grid };

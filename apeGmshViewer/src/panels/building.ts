@@ -54,7 +54,7 @@ const offAxes = (deg: number): boolean => deg !== 0 && deg !== 90;
 // ---- the level ladder (§3.5.2 part 3) -----------------------------------------------
 
 /** One ladder row, top level first. */
-export interface LadderRow {
+interface LadderRow {
   level: string;
   elevation: string;
   /** the story below this level (1-based): what the row's body chooses; null for the base row, whose body does nothing */
@@ -87,7 +87,7 @@ export function ladderRows(b: Ready, view: BuildingView | null): LadderRow[] {
 
 // ---- the grid lists (§3.5.2 part 4) ---------------------------------------------------
 
-export interface FamilyGroup {
+interface FamilyGroup {
   name: string;
   /** the lines the filter keeps (all without one) */
   count: number;
@@ -146,7 +146,7 @@ export function familyFolded(b: Ready, view: BuildingView | null, name: string, 
 
 // ---- the plan diagram (§3.5.2 part 2) -------------------------------------------------
 
-export interface DiagramLine {
+interface DiagramLine {
   name: string;
   family: string;
   /** family index, line index within it */
@@ -160,7 +160,7 @@ export interface DiagramLine {
   caption: string;
 }
 
-export interface DiagramLayout {
+interface DiagramLayout {
   /** the model's plan rectangle, or null with no model box */
   rect: { x: number; y: number; w: number; h: number } | null;
   lines: DiagramLine[];
@@ -244,7 +244,7 @@ export function diagramHit(layout: DiagramLayout, p: Px): DiagramLine | null {
 // ---- the card -------------------------------------------------------------------------
 
 /** What the card needs of the viewport. */
-export interface BuildingHost {
+interface BuildingHost {
   /** the reference (undeformed) model's box: the diagram's plan rectangle; null with no mesh */
   box: () => Box | null;
 }

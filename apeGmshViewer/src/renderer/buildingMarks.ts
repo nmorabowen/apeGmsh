@@ -72,7 +72,7 @@ function lineOf(b: Ready, name: string): { p0: Vec3; p1: Vec3; n: Vec3 } {
 }
 
 /** What a plan's or an elevation's mark is drawn from, in world coordinates. */
-export type MarkGeometry =
+type MarkGeometry =
   | { kind: "elevation"; name: string; a: Vec3; b: Vec3; look: Vec3; bounds: [Vec3, Vec3][] }
   | { kind: "plan"; trace: Vec3[]; look: Vec3 };
 
@@ -102,7 +102,7 @@ export function markGeometry(view: BuildingView, b: Ready, box: Box): MarkGeomet
 }
 
 /** The mark's shapes on screen (CSS px): what the SVG layer draws. */
-export interface MarkShapes {
+interface MarkShapes {
   /** the 2 px mark line(s): an elevation's segment, or a plan's closed trace */
   mark: Px[][];
   closed: boolean;
