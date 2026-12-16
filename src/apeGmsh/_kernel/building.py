@@ -292,14 +292,17 @@ def build_registration(
 ) -> BuildingRegistration:
     """A registration from plain rows, ``grids`` as ``(name, family, p0,
     p1)`` tuples, refused in the documented order: ``bad-up``, ``bad-tol``,
-    ``empty``, the levels, the level names, then each grid line. The
+    ``empty``, the levels, the level names, then each grid line whole
+    (name, family, points, ``duplicate``, ``zero-length``) before the
+    next. The
     ``/building`` reader builds through it, so a zone with several faults
     names the same first reason as :func:`check_registration`.
     """
     where = "BuildingRegistration"
     lv, nm, rows = _rows(levels, names, grids)
-    _check_head(up, _as_tol(tol), lv, nm, len(rows), where)
+    tol_f = _check_head(up, _as_tol(tol), lv, nm, len(rows), where)
     lines = []
+    seen: set[str] = set()
     for row in rows:
         try:
             name, family, p0, p1 = row
@@ -308,7 +311,9 @@ def build_registration(
                 "bad-point",
                 f"{where}: a grid row is (name, family, p0, p1); got {row!r}."
             ) from exc
-        lines.append(GridLine(name=name, family=family, p0=p0, p1=p1))
+        line = GridLine(name=name, family=family, p0=p0, p1=p1)
+        _check_grid_row(line, seen, tol_f, where)
+        lines.append(line)
     return BuildingRegistration(
         levels=lv, names=nm, grids=tuple(lines), tol=tol, up=up)
 
@@ -326,20 +331,28 @@ def check_registration(reg: BuildingRegistration) -> None:
     tol = _check_head(reg.up, reg.tol, reg.levels, reg.names, len(reg.grids), where)
     seen: set[str] = set()
     for line in reg.grids:
-        if not isinstance(line, GridLine):
-            raise BuildingError(
-                "bad-point", f"{where}: grids holds {line!r}, not a GridLine.")
-        line_where = f"{where}: grid {line.name!r}"
-        _name_rule(line.name, "grid name", line_where)
-        _name_rule(line.family, "family", line_where)
-        p0 = _point(line.p0, "p0", line_where)
-        p1 = _point(line.p1, "p1", line_where)
-        if line.name in seen:
-            raise BuildingError(
-                "duplicate", f"{where}: two grid lines are named {line.name!r}.")
-        seen.add(line.name)
-        if math.hypot(p1[0] - p0[0], p1[1] - p0[1]) <= tol:
-            raise BuildingError(
-                "zero-length",
-                f"{line_where}: |p1 - p0| must exceed tol={tol!r}; got "
-                f"p0={p0}, p1={p1}.")
+        _check_grid_row(line, seen, tol, where)
+
+
+def _check_grid_row(line: object, seen: set[str], tol: float, where: str) -> None:
+    """One grid row, every rule in order: a ``GridLine``, its name, its
+    family, its points, a name not in ``seen`` (then added), and a length
+    above ``tol``. Every row is checked whole before the next one, so the
+    first faulty row names the reason."""
+    if not isinstance(line, GridLine):
+        raise BuildingError(
+            "bad-point", f"{where}: grids holds {line!r}, not a GridLine.")
+    line_where = f"{where}: grid {line.name!r}"
+    _name_rule(line.name, "grid name", line_where)
+    _name_rule(line.family, "family", line_where)
+    p0 = _point(line.p0, "p0", line_where)
+    p1 = _point(line.p1, "p1", line_where)
+    if line.name in seen:
+        raise BuildingError(
+            "duplicate", f"{where}: two grid lines are named {line.name!r}.")
+    seen.add(line.name)
+    if math.hypot(p1[0] - p0[0], p1[1] - p0[1]) <= tol:
+        raise BuildingError(
+            "zero-length",
+            f"{line_where}: |p1 - p0| must exceed tol={tol!r}; got "
+            f"p0={p0}, p1={p1}.")

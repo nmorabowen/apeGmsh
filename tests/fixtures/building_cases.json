@@ -1046,6 +1046,109 @@
      }
     }
    }
+  },
+  {
+   "id": "order-zero-length-row-before-point-row",
+   "note": "row A has p1 == p0, row B a NaN p0: A's zero-length comes first",
+   "expect": {
+    "read": "zero-length",
+    "write": "zero-length"
+   },
+   "tables": {
+    "grids": {
+     "p0": {
+      "dtype": "f8",
+      "data": [
+       [
+        0.0,
+        0.0
+       ],
+       [
+        "nan",
+        0.0
+       ],
+       [
+        0.0,
+        0.0
+       ]
+      ]
+     },
+     "p1": {
+      "dtype": "f8",
+      "data": [
+       [
+        0.0,
+        0.0
+       ],
+       [
+        5.0,
+        10.0
+       ],
+       [
+        10.0,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-duplicate-row-before-name-row",
+   "note": "row B repeats A, row 1 has an empty name: B's duplicate comes first",
+   "expect": {
+    "read": "duplicate",
+    "write": "duplicate"
+   },
+   "tables": {
+    "grids": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "A",
+       "A",
+       ""
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-point-row-before-duplicate-row",
+   "note": "row B has a NaN p1, row 1 repeats A: B's bad-point comes first",
+   "expect": {
+    "read": "bad-point",
+    "write": "bad-point"
+   },
+   "tables": {
+    "grids": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "A",
+       "B",
+       "A"
+      ]
+     },
+     "p1": {
+      "dtype": "f8",
+      "data": [
+       [
+        0.0,
+        10.0
+       ],
+       [
+        "nan",
+        10.0
+       ],
+       [
+        10.0,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
   }
  ]
 }

@@ -771,3 +771,34 @@ def test_the_bridge_rewrites_its_own_building_file(
     _box_session_writes("bridge_b", emit_twice)
     assert digests[0] != digests[1]
     assert FEMData.from_h5(target).building == _reg()
+
+
+def test_a_registered_copy_is_written_after_the_plain_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review G1: two bridges with the same declarations, over ``fem`` and
+    then over ``fem.with_building(reg)``, nothing else changed between the
+    emits. Both snapshots share ``snapshot_id`` (invariant 2), so a write
+    memo keyed on it alone took the second for the first and never wrote
+    ``/building``."""
+    from apeGmsh.opensees import apeSees
+
+    monkeypatch.setenv("APEGMSH_ARTIFACT_DIR", str(tmp_path))
+    target = tmp_path / "auto_plain_then_declared.h5"
+    inside = []
+
+    def emit(fem: FEMData, deck: str) -> None:
+        ops = apeSees(fem)
+        ops.model(ndm=3, ndf=3)
+        m = ops.nDMaterial.ElasticIsotropic(E=30e9, nu=0.2, rho=0.0)
+        ops.element.FourNodeTetrahedron(pg="B", material=m)
+        ops.tcl(str(tmp_path / deck))
+
+    def plain_then_declared(fem: FEMData) -> None:
+        emit(fem, "d1.tcl")
+        emit(fem.with_building(_reg()), "d2.tcl")
+        inside.append(FEMData.from_h5(target).building)
+
+    _box_session_writes("auto_plain_then_declared", plain_then_declared)
+    assert inside == [_reg()]
+    assert FEMData.from_h5(target).building == _reg()

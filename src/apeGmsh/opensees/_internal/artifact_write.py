@@ -97,8 +97,8 @@ def _declaration_digest(bridge: "_ProcedureHost", name: str) -> str:
     """One digest of everything the write depends on (P5): the name, the
     snapshot's ``session_id`` (a re-run of the session in one process, a
     notebook cell run again, is a new run whose file must carry its id)
-    and content hash (``snapshot_id``, the stored ``fem_hash``), the
-    registered primitives with their full contents (a frozen primitive's
+    and content hash (``snapshot_id``, the stored ``fem_hash``), its
+    building registration (no hash covers it), the registered primitives with their full contents (a frozen primitive's
     fields and a pattern's private accumulators alike), the name
     aliases, every record list and the model flags.  Pickled, not
     ``repr``'d, so a long array is never truncated into a collision; an
@@ -108,6 +108,11 @@ def _declaration_digest(bridge: "_ProcedureHost", name: str) -> str:
         name,
         bridge._fem.session_id,
         bridge._fem.snapshot_id,
+        # The building registration (ADR 0143 Amendment 1) is in no hash
+        # (invariant 2), so ``fem`` and ``fem.with_building(reg)`` share
+        # ``snapshot_id``: the memo carries it itself (``None`` pickles to
+        # one fixed token), or the registered copy's file is never written.
+        bridge._fem.building,
         bridge._ndm,
         bridge._ndf,
         bridge._element_tags,
