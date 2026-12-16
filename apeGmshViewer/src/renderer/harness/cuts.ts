@@ -171,8 +171,9 @@ export async function captureCuts(ctx: HarnessContext, settle: (ms?: number) => 
     await still("cut-7-press-interior");
     store.dispatch({ type: "clearSelection" });
 
-    // The caps, no contour: the theme's capFill bounded by the capEdge outline.
+    // The caps, no contour: the theme's capFill bounded by the capEdge outline (flipped, so the cap faces the iso camera).
     store.dispatch({ type: "setClipGizmo", id: z, visible: false });
+    store.dispatch({ type: "setClipFlipped", id: z, flipped: true });
     await until("capture: the caps to settle", () => viewport.capsSettled(), 5000);
     if (store.get().mesh!.counts.solidCells > 0 && viewport.capCount < 1) throw new Error("capture: no cap on a solid cut");
     await still("cut-8-caps");

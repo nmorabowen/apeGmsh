@@ -83,9 +83,9 @@ const buildingPlaneCount = (c: ClipState): number => c.cuts.reduce((n, k) => n +
 /** The planes that count against MAX_ACTIVE_PLANES: the active section planes and every building cut's planes (D4, one budget). */
 export const activeCount = (c: ClipState): number => c.planes.filter((p) => p.active).length + buildingPlaneCount(c);
 
-/** The planes whose gizmo is drawn: each with its eye open while "Show plane gizmos" is on, active or not. */
+/** The plane in edit (ADR 0143 S1b: at most one, active or not): its handles show whatever "Show traces" says. */
 export function gizmoPlanes(c: ClipState): ClipPlane[] {
-  return c.showGizmos ? c.planes.filter((p) => p.gizmo) : [];
+  return c.planes.filter((p) => p.gizmo);
 }
 
 /** The orientation chip a normal lights: an axis when it is exactly +X, +Y or +Z, else custom. */

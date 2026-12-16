@@ -207,6 +207,7 @@ export function spherePoint(centre: readonly number[], radius: number, ray: Ray)
  * when the two are opposite (no unique turn) or not finite.
  */
 export function swing(v: Vec3, from: readonly number[], to: readonly number[]): Vec3 | null {
+  if (![...v, ...from, ...to].every(Number.isFinite)) return null;
   const a = unit(from), b = unit(to);
   const k = cross(a, b);
   const s = Math.hypot(k[0], k[1], k[2]), c = dot(a, b);
@@ -258,16 +259,28 @@ export interface HandleLayout {
   perPx: number;
 }
 
-/** The free canvas: the canvas minus the chrome over it, with 8 px clearance (§3.4.4, a deterministic rule: an obstacle in the left or right third trims that side, one in the middle the top or bottom). */
+/**
+ * The free canvas: the canvas minus the chrome over it, with 8 px clearance
+ * (§3.4.4). A deterministic rule: each obstacle, in order, trims the one side
+ * (left, right, top or bottom) that costs the least area, so a wide header
+ * trims the top and a rail of cards the side it stands on.
+ */
 export function freeRectOf(width: number, height: number, obstacles: readonly Rect[]): Rect {
   const r = { left: 0, top: 0, right: width, bottom: height };
   for (const o of obstacles) {
-    if (o.right <= 0 || o.left >= width || o.bottom <= 0 || o.top >= height || o.right <= o.left || o.bottom <= o.top) continue;
-    const cx = (o.left + o.right) / 2, cy = (o.top + o.bottom) / 2;
-    if (cx < width / 3) r.left = Math.max(r.left, o.right + 8);
-    else if (cx > (2 * width) / 3) r.right = Math.min(r.right, o.left - 8);
-    else if (cy < height / 2) r.top = Math.max(r.top, o.bottom + 8);
-    else r.bottom = Math.min(r.bottom, o.top - 8);
+    if (o.right <= r.left || o.left >= r.right || o.bottom <= r.top || o.top >= r.bottom || o.right <= o.left || o.bottom <= o.top) continue;
+    const w = r.right - r.left, h = r.bottom - r.top;
+    const trims = [
+      { side: "left", area: (o.right + 8 - r.left) * h },
+      { side: "right", area: (r.right - (o.left - 8)) * h },
+      { side: "top", area: (o.bottom + 8 - r.top) * w },
+      { side: "bottom", area: (r.bottom - (o.top - 8)) * w },
+    ] as const;
+    const best = trims.reduce((a, b) => (b.area < a.area ? b : a));
+    if (best.side === "left") r.left = o.right + 8;
+    else if (best.side === "right") r.right = o.left - 8;
+    else if (best.side === "top") r.top = o.bottom + 8;
+    else r.bottom = o.top - 8;
   }
   // Chrome that leaves no free canvas: the whole canvas, rather than nowhere.
   return r.right - r.left < 16 || r.bottom - r.top < 16 ? { left: 0, top: 0, right: width, bottom: height } : r;
@@ -597,17 +610,17 @@ export class PlaneGizmos {
     return new Map([...this.synced].map(([id, s]) => [id, s.geom]));
   }
 
-  /** How many planes draw something (a trace or handles). */
+  /** How many planes draw something (a trace, or handles shown); a fade in flight counts as its end state. */
   get count(): number {
     let n = 0;
-    for (const d of this.drawn.values()) if (d.trace.visible || d.handles.visible) n++;
+    for (const [id, d] of this.drawn) if (d.trace.visible || this.shown(id)) n++;
     return n;
   }
 
-  /** How many planes show their handles now. */
+  /** How many planes show their handles (edit, hover, drag); a fade in flight counts as its end state. */
   get handleCount(): number {
     let n = 0;
-    for (const d of this.drawn.values()) if (d.handles.visible) n++;
+    for (const id of this.drawn.keys()) if (this.shown(id)) n++;
     return n;
   }
 
