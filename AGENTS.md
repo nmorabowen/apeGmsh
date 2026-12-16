@@ -12,7 +12,7 @@ docs, ADR "shipped" notes and the skill routinely lag the source. When they disa
 these in order: a live probe of the code, the `src/` definition, the ADR's *Decision*, then
 guides and skill. The code wins, and the lagging doc gets fixed.
 
-Two skills, two audiences: `skills/apegmsh/` (mirrored to `.claude/skills/apegmsh-helper/`)
+Two skills, two audiences (an agent writing code *using* apeGmsh loads the first before anything else, and a model that will be analysed goes through `apeSees(fem)`): `skills/apegmsh/` (mirrored to `.claude/skills/apegmsh-helper/`)
 covers how to *use* apeGmsh; the task guides below cover how to *change* apeGmsh itself.
 
 ## Where things live
