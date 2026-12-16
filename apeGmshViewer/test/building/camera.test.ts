@@ -1,0 +1,244 @@
+// ADR 0143 S3: the building view's camera (renderer/buildingCamera.ts, design
+// brief §4.2, §4.3) and its marks (renderer/buildingMarks.ts, §3.2, §3.3).
+// Oracles: the plan looks straight down with e1 right; an elevation looks
+// along its line's normal with p0 on the left (criterion 4, 5: an S2 member's
+// projected length is its true length x the pixel scale); the ortho fit is
+// halfH = max(H/2, W/2 / aspect) x 1.08; ✕ puts back the pose and projection
+// (criterion 8); the tween is instant when asked (criterion 13); the mark's
+// sizes are the §3.3 table's, in px.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import * as THREE from "three";
+import { BuildingCamera, buildingShot, CameraTween, easeOut, FRAME_MARGIN, lineFrame, orthoFitDistance, posesBetween, TWEEN_MS, type ShotFrame } from "../../src/renderer/buildingCamera.ts";
+import { angleDeg, BuildingMarks, markGeometry, markShapes, MARK, OFF_AXIS_DEG, storyTraces, viewAxis } from "../../src/renderer/buildingMarks.ts";
+import { placePose, type ProjectionMode } from "../../src/renderer/navigation.ts";
+import { buildingState } from "../../src/state/building.ts";
+import { clipForBuilding, reduceBuildingView } from "../../src/state/buildingView.ts";
+import { initialClip, type Box } from "../../src/state/clip.ts";
+import { initialState } from "../../src/state/reduce.ts";
+import type { BuildingPart, BuildingState, BuildingView, CameraPose, MeshInfo, State } from "../../src/state/types.ts";
+
+const C30 = Math.cos(Math.PI / 6), S30 = Math.sin(Math.PI / 6);
+const B = buildingState({
+  status: "ready",
+  version: "1",
+  registration: {
+    up: "+z",
+    tol: 1e-3,
+    levels: [{ name: "Base", elevation: 0 }, { name: "L1", elevation: 4 }, { name: "L2", elevation: 7 }],
+    grids: [
+      { name: "A", family: "X", p0: [0, 0], p1: [10, 0] },
+      { name: "B", family: "X", p0: [0, 6], p1: [10, 6] },
+      { name: "S2", family: "S", p0: [1, 1], p1: [1 + 10 * C30, 1 + 10 * S30] },
+    ],
+  },
+}) as Extract<BuildingState, { status: "ready" }>;
+const BOX: Box = { lo: [0, 0, 0], hi: [10, 6, 7] };
+const FRAME: ShotFrame = { fovDeg: 30, width: 1000, height: 800 };
+const POSE: CameraPose = { eye: [20, -20, 15], target: [5, 3, 3.5], up: [0, 0, 1] };
+const view = (p: Partial<BuildingView>): BuildingView => ({ story: null, plan: null, grid: null, depth: null, offset: 0, otherSide: false, ...p });
+const vec = (v: readonly number[]) => new THREE.Vector3(v[0], v[1], v[2]);
+
+/** An orthographic camera at `pose`, `halfH` tall, on a w x h canvas, and its world -> px map. */
+function screenOf(pose: CameraPose, w = FRAME.width, h = FRAME.height) {
+  const halfH = vec(pose.eye).distanceTo(vec(pose.target)) * Math.tan(THREE.MathUtils.degToRad(FRAME.fovDeg / 2));
+  const cam = new THREE.OrthographicCamera((-halfH * w) / h, (halfH * w) / h, halfH, -halfH, -1e4, 1e4);
+  placePose(cam, pose);
+  cam.updateMatrixWorld();
+  cam.updateProjectionMatrix();
+  const px = (p: readonly number[]): [number, number] => {
+    const v = vec(p).project(cam);
+    return [((v.x + 1) / 2) * w, ((1 - v.y) / 2) * h];
+  };
+  return { cam, px, perPx: (2 * halfH) / h };
+}
+
+test("plan: orthographic, looking down with e1 right and e2 up, the slab's box fitted with the 8 % margin", () => {
+  const shot = buildingShot(view({ plan: "L1", depth: 0.75, offset: 0.5 }), B, BOX, FRAME, POSE);
+  assert.equal(shot.projection, "orthographic");
+  assert.deepEqual(shot.pose.target, [5, 3, 4.5]);
+  assert.deepEqual(shot.pose.up, [0, 1, 0]);
+  const d = orthoFitDistance(10, 6, FRAME);
+  // W/2 / aspect = 5 / 1.25 = 4 > H/2 = 3: the width rules.
+  assert.ok(Math.abs(d - (4 * FRAME_MARGIN) / Math.tan(THREE.MathUtils.degToRad(15))) < 1e-9);
+  assert.deepEqual(shot.pose.eye, [5, 3, 4.5 + d]);
+  // Criterion 6: grid A runs left to right on the canvas, as in the card's diagram.
+  const { px } = screenOf(shot.pose);
+  const a0 = px([0, 0, 4]), a1 = px([10, 0, 4]), b0 = px([0, 6, 4]);
+  assert.ok(a1[0] > a0[0] && Math.abs(a1[1] - a0[1]) < 1e-6, "A is horizontal, p0 left");
+  assert.ok(b0[1] < a0[1], "B (y = 6) is above A on screen: e2 up");
+});
+
+test("elevation: the camera on the line's -n side looks along n (p0 left); Other side mirrors it; a skew member keeps its true length (criterion 5)", () => {
+  const shot = buildingShot(view({ grid: "S2", depth: 1 }), B, BOX, FRAME, POSE);
+  assert.equal(shot.projection, "orthographic");
+  const { n, d } = lineFrame(B, "S2");
+  const look = vec(shot.pose.target).sub(vec(shot.pose.eye)).normalize();
+  assert.ok(look.distanceTo(n) < 1e-12, "normal to S2");
+  assert.ok(Math.abs(n.dot(new THREE.Vector3(C30, S30, 0))) < 1e-12);
+  const { px, perPx } = screenOf(shot.pose);
+  const p0 = [1, 1, 2], p1 = [1 + 10 * C30, 1 + 10 * S30, 2];
+  assert.ok(px(p1)[0] > px(p0)[0], "p0 on the left");
+  const len = Math.hypot(px(p1)[0] - px(p0)[0], px(p1)[1] - px(p0)[1]) * perPx;
+  assert.ok(Math.abs(len - 10) / 10 < 1e-9, `projected ${len} vs true 10`);
+  // A column (vertical) stays vertical on screen.
+  const c0 = px([4, 3, 0]), c1 = px([4, 3, 7]);
+  assert.ok(Math.abs(c0[0] - c1[0]) < 1e-6 && c1[1] < c0[1]);
+  const other = buildingShot(view({ grid: "S2", depth: 1, otherSide: true }), B, BOX, FRAME, POSE);
+  const back = vec(other.pose.target).sub(vec(other.pose.eye)).normalize();
+  assert.ok(back.distanceTo(n.clone().negate()) < 1e-12);
+  const o = screenOf(other.pose);
+  assert.ok(o.px(p1)[0] < o.px(p0)[0], "Other side: p1 on the left");
+  assert.ok(d.length() > 0.999);
+});
+
+test("story keeps the heading and projection and fits the band's box; a box looks as its elevation, framed to the band", () => {
+  const s = buildingShot(view({ story: 2 }), B, BOX, FRAME, POSE);
+  assert.equal(s.projection, null);
+  const was = vec(POSE.target).sub(vec(POSE.eye)).normalize(), now = vec(s.pose.target).sub(vec(s.pose.eye)).normalize();
+  assert.ok(was.distanceTo(now) < 1e-12, "the heading is kept");
+  assert.deepEqual(s.pose.target, [5, 3, 5.5], "the band 4..7 over the plan box");
+  const box = buildingShot(view({ story: 2, grid: "A", depth: 1.5 }), B, BOX, FRAME, POSE);
+  assert.equal(box.projection, "orthographic");
+  assert.equal(box.pose.target[2], 5.5);
+  assert.ok(Math.abs(vec(box.pose.eye).distanceTo(vec(box.pose.target)) - orthoFitDistance(10, 3, FRAME)) < 1e-9);
+});
+
+test("the tween: 220 ms of cubic ease-out from the pose shown; instant when asked; a move by anyone else stops it", () => {
+  assert.equal(TWEEN_MS, 220);
+  assert.equal(easeOut(0), 0);
+  assert.equal(easeOut(1), 1);
+  assert.ok(Math.abs(easeOut(0.5) - 0.875) < 1e-12);
+  const to: CameraPose = { eye: [5, 3, 40], target: [5, 3, 4], up: [0, 1, 0] };
+  const mid = posesBetween(POSE, to, 0);
+  assert.ok(vec(mid.eye).distanceTo(vec(POSE.eye)) < 1e-9);
+  assert.ok(vec(posesBetween(POSE, to, 1).eye).distanceTo(vec(to.eye)) < 1e-9);
+  let shown = POSE, now = 0;
+  const frames: (() => void)[] = [];
+  const host = { pose: () => shown, place: (p: CameraPose) => (shown = p), radius: () => 10, instant: () => false, now: () => now, frame: (f: () => void) => void frames.push(f) };
+  // Instant (the harness): one placement, no frame asked for.
+  new CameraTween({ ...host, instant: () => true }).to(to);
+  assert.equal(shown, to);
+  assert.equal(frames.length, 0);
+  shown = POSE;
+  new CameraTween(host).to(to);
+  assert.notEqual(shown, to, "the first frame is the start");
+  now = 110;
+  frames.shift()!();
+  assert.ok(vec(shown.target).distanceTo(vec(POSE.target).lerp(vec(to.target), easeOut(0.5))) < 1e-9, "half-way in time is the eased fraction");
+  now = 220;
+  frames.shift()!();
+  assert.equal(shown, to);
+  assert.equal(frames.length, 0, "done at 220 ms");
+  // A drag mid-tween: the tween sees a pose it did not set and stops.
+  shown = POSE;
+  now = 0;
+  new CameraTween(host).to(to);
+  shown = { ...POSE, eye: [0, 0, 99] };
+  now = 50;
+  frames.shift()!();
+  assert.deepEqual(shown.eye, [0, 0, 99]);
+  assert.equal(frames.length, 0);
+});
+
+test("criterion 8: a view entered from the full model, then ✕, puts back the pose and the projection; a nudge keeps the camera", () => {
+  let pose = POSE, projection: ProjectionMode = "perspective";
+  const placed: CameraPose[] = [];
+  const cam = new BuildingCamera({
+    pose: () => pose,
+    place: (p) => (placed.push(p), (pose = p)),
+    projection: () => projection,
+    setProjection: (m) => (projection = m),
+    box: () => BOX,
+    frame: () => FRAME,
+  });
+  cam.instant = true;
+  let s: State = { ...initialState, mesh: { radius: 6 } as unknown as MeshInfo, building: B, clip: clipForBuilding(initialClip, B, false) };
+  const step = (e: Parameters<typeof reduceBuildingView>[1]) => {
+    const prev = s;
+    s = { ...s, clip: reduceBuildingView(s.clip, e, B, 20) };
+    cam.sync(s, prev);
+  };
+  const part = (p: BuildingPart) => step({ type: "chooseBuildingView", part: p });
+  part({ kind: "story", index: 2 });
+  assert.equal(projection, "perspective");
+  part({ kind: "grid", name: "A" });
+  assert.equal(projection, "orthographic", "a box looks in orthographic");
+  const atBox = pose;
+  step({ type: "setBuildingOffset", offset: 0.5 });
+  assert.equal(pose, atBox, "a nudge keeps the camera");
+  part({ kind: "plan", level: "L1" });
+  step({ type: "clearBuildingView" });
+  assert.deepEqual(pose, POSE);
+  assert.equal(projection, "perspective");
+  assert.equal(cam.saved, null);
+  // A load (a new mesh) never moves the camera; a cleared view after it has nothing to return to.
+  part({ kind: "story", index: 1 });
+  const prev = s;
+  s = { ...s, mesh: { radius: 7 } as unknown as MeshInfo, clip: clipForBuilding(s.clip, B, false) };
+  const before = placed.length;
+  cam.sync(s, prev);
+  assert.equal(placed.length, before);
+  assert.equal(cam.saved, null);
+});
+
+test("marks: the story band's two level traces; a plan's and an elevation's axis and the 2° rule", () => {
+  const traces = storyTraces(view({ story: 2 }), B, BOX);
+  assert.equal(traces.length, 2);
+  assert.deepEqual(traces.map((t) => t.length), [4, 4], "two rectangles");
+  for (const [t, z] of [[traces[0]!, 4], [traces[1]!, 7]] as const) assert.ok(t.every((p) => Math.abs(p[2] - z) < 1e-12), `at z = ${z}`);
+  assert.deepEqual(storyTraces(view({ grid: "A", depth: 1 }), B, BOX), []);
+  assert.deepEqual(viewAxis(view({ plan: "L1", depth: 1 }), B), [0, 0, -1]);
+  assert.deepEqual(viewAxis(view({ grid: "A", depth: 1 }), B), [-0, 1, 0]);
+  assert.deepEqual(viewAxis(view({ grid: "A", depth: 1, otherSide: true }), B), [0, -1, 0]);
+  assert.equal(viewAxis(view({ story: 1 }), B), null);
+  assert.equal(OFF_AXIS_DEG, 2);
+  const tilt = (deg: number): [number, number, number] => [0, Math.cos((deg * Math.PI) / 180), -Math.sin((deg * Math.PI) / 180)];
+  assert.ok(angleDeg(tilt(1.9), [0, 1, 0]) < OFF_AXIS_DEG && angleDeg(tilt(2.1), [0, 1, 0]) > OFF_AXIS_DEG);
+  // A renderer-free BuildingMarks counts its traces and shows no mark on its own axis.
+  const m = new BuildingMarks();
+  m.sync(view({ story: 2 }), B, BOX);
+  assert.equal(m.traceCount, 8, "two closed rectangles, four segments each");
+  m.sync(view({ grid: "A", depth: 1 }), B, BOX);
+  assert.equal(m.traceCount, 0);
+  const on = buildingShot(view({ grid: "A", depth: 1 }), B, BOX, FRAME, POSE);
+  m.frame(screenOf(on.pose).cam, FRAME.width, FRAME.height);
+  assert.equal(m.shown, false, "on its own camera an elevation draws nothing");
+  const off = new THREE.PerspectiveCamera();
+  placePose(off, POSE);
+  m.frame(off, FRAME.width, FRAME.height);
+  assert.equal(m.shown, true, "orbited away, the section mark shows");
+});
+
+test("§3.3: the mark's px sizes: 12 px past each end, 14 px stubs toward the look, 8 x 7 triangles, slab bounds at ±t", () => {
+  const v = view({ grid: "A", depth: 1, offset: 0 });
+  const g = markGeometry(v, B, BOX)!;
+  assert.equal(g.kind, "elevation");
+  // A plan projection, 10 px per metre, y down: A runs along +x at y = 0; the look (+y world) is up the screen.
+  const project = (p: readonly number[]): [number, number] => [100 + 10 * p[0]!, 500 - 10 * p[1]!];
+  const s = markShapes(g, project);
+  const [a, b] = s.mark[0]!;
+  assert.deepEqual(a, [100 - MARK.extend, 500]);
+  assert.deepEqual(b, [200 + MARK.extend, 500]);
+  for (const t of s.ticks) {
+    assert.equal(t.stub[1][1] - t.stub[0][1], -MARK.stub, "a 14 px stub up the screen, toward the look");
+    const [l, r, tip] = t.tri;
+    assert.ok(Math.abs(Math.hypot(l[0] - r[0], l[1] - r[1]) - MARK.triWide) < 1e-9);
+    assert.ok(Math.abs(t.stub[1][1] - tip[1] - MARK.triLong) < 1e-9);
+  }
+  assert.deepEqual(s.bounds.map(([p]) => p[1]), [510, 490], "the slab at ±1 m: 10 px either side");
+  assert.deepEqual(s.bubbles.map((x) => x.name), ["A", "A"]);
+  // Other side: the ticks point the other way.
+  const flipped = markShapes(markGeometry({ ...v, otherSide: true }, B, BOX)!, project);
+  assert.equal(flipped.ticks[0]!.stub[1][1] - flipped.ticks[0]!.stub[0][1], MARK.stub);
+  // A box's mark sits on its floor; a plan's is its level trace with two downward ticks.
+  const box = markGeometry(view({ story: 2, grid: "A", depth: 1 }), B, BOX)!;
+  assert.ok(box.kind === "elevation" && box.a[2] === 4);
+  const plan = markGeometry(view({ plan: "L1", depth: 1 }), B, BOX)!;
+  assert.ok(plan.kind === "plan" && plan.trace.length === 4 && plan.trace.every((p) => Math.abs(p[2] - 4) < 1e-12));
+  const side = (p: readonly number[]): [number, number] => [100 + 10 * p[0]!, 500 - 10 * p[2]!];
+  const ps = markShapes(plan, side);
+  assert.equal(ps.ticks.length, 2);
+  for (const t of ps.ticks) assert.equal(t.stub[1][1] - t.stub[0][1], MARK.stub, "down the screen");
+});

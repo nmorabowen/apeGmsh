@@ -317,6 +317,8 @@ export function restoreView(store: Store, memo: ViewMemo): void {
   d({ type: "setDeform", on: memo.deform.on });
   d({ type: "setDeformScale", scale: memo.deform.scale });
   d({ type: "setReferenceGhost", on: memo.deform.ghost });
+  // ADR 0143 S3: the building view goes first, so the memo's planes never meet the budget with the view shown now.
+  d({ type: "clearBuildingView" });
   for (const p of store.get().clip.planes) d({ type: "removeClipPlane", id: p.id });
   const edited: string[] = [];
   for (const p of clip.planes) {
