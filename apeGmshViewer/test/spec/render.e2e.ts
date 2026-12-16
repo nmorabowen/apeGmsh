@@ -289,7 +289,7 @@ for (const s of A.shots) {
   const cut = a.get("contour.clip.model")!.contour;
   assert.ok(cut?.drawn);
   assert.equal(cut.extrema.drawn, null);
-  assert.match(cut.extrema.drawn_reason ?? "", /section planes are cutting/);
+  assert.match(cut.extrema.drawn_reason ?? "", /section planes or a building view's cut are cutting/);
   assert.match(cut.no_data.limit ?? "", /counted before the section planes/);
   assert.ok(cut.extrema.recorded, "the recorded extrema stand");
 }

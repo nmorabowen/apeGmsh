@@ -16,6 +16,7 @@
 // wheel, a `setCamera`) wins: the tween sees a pose it did not set and stops.
 
 import * as THREE from "three";
+import type { State } from "../state/store.ts";
 import type { BuildingState, BuildingView, CameraPose, Vec3 } from "../state/types.ts";
 import type { Box } from "../state/clip.ts";
 import type { ProjectionMode } from "./navigation.ts";
@@ -146,6 +147,20 @@ export interface TweenHost {
   frame?: (fn: () => void) => void;
 }
 
+/** What the building camera needs of the viewport. */
+export interface BuildingCameraHost {
+  pose: () => CameraPose;
+  place: (pose: CameraPose) => void;
+  projection: () => ProjectionMode;
+  setProjection: (mode: ProjectionMode) => void;
+  /** the reference (undeformed) model's box; null with no mesh */
+  box: () => Box | null;
+  /** the free canvas and the field */
+  frame: () => ShotFrame;
+  now?: () => number;
+  requestFrame?: (fn: () => void) => void;
+}
+
 const reducedMotion = (): boolean => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /** The 220 ms move to a building view's pose (§4.3). */
@@ -182,5 +197,70 @@ export class CameraTween {
   /** Stop a tween in flight. */
   stop(): void {
     this.run++;
+  }
+}
+
+/**
+ * The building view's camera (§4.2): a choice moves the camera to the view's
+ * shot, the projection switched on the first frame; entering from the full
+ * model saves the pose and projection, and clearing the view puts them back.
+ * A nudge (depth, offset) keeps the camera, and so does a load: another model
+ * opens framed, and a re-read keeps the camera with the view.
+ */
+export class BuildingCamera {
+  /** move at once: the capture and measure harness and agent renders set it (§4.3) */
+  instant = false;
+  private readonly host: BuildingCameraHost;
+  private readonly tween: CameraTween;
+  private returnTo: { pose: CameraPose; projection: ProjectionMode } | null = null;
+  private radius = 1;
+
+  constructor(host: BuildingCameraHost) {
+    this.host = host;
+    this.tween = new CameraTween({
+      pose: host.pose,
+      place: host.place,
+      radius: () => this.radius,
+      instant: () => this.instant,
+      ...(host.now ? { now: host.now } : {}),
+      ...(host.requestFrame ? { frame: host.requestFrame } : {}),
+    });
+  }
+
+  /** The pose and projection a cleared view returns to, or null with no view entered from the full model. */
+  get saved(): { pose: CameraPose; projection: ProjectionMode } | null {
+    return this.returnTo;
+  }
+
+  /** Follow the store's building view. */
+  sync(s: State, prev: State | null): void {
+    const v = s.clip.view, pv = prev?.clip.view ?? null;
+    if (!prev || v === pv) return;
+    this.radius = s.mesh?.radius ?? 1;
+    if (s.mesh !== prev.mesh || s.building !== prev.building) {
+      if (v === null) this.returnTo = null;
+      return;
+    }
+    if (v && pv && v.story === pv.story && v.plan === pv.plan && v.grid === pv.grid && v.otherSide === pv.otherSide) return;
+    const h = this.host;
+    if (v === null) {
+      const back = this.returnTo;
+      this.returnTo = null;
+      if (!back) return;
+      if (back.projection !== h.projection()) h.setProjection(back.projection);
+      this.tween.to(back.pose);
+      return;
+    }
+    const box = h.box();
+    if (s.building.status !== "ready" || !box) return;
+    if (pv === null) this.returnTo = { pose: h.pose(), projection: h.projection() };
+    const shot = buildingShot(v, s.building, box, h.frame(), h.pose());
+    if (shot.projection && shot.projection !== h.projection()) h.setProjection(shot.projection);
+    this.tween.to(shot.pose);
+  }
+
+  /** Stop a move in flight (an asked-for camera wins). */
+  stop(): void {
+    this.tween.stop();
   }
 }

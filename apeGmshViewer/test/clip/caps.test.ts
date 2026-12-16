@@ -33,6 +33,7 @@ import { sliderBox, SectionClip } from "../../src/renderer/clip.ts";
 import { colormapTexture, shownAt } from "../../src/renderer/colormapTexture.ts";
 import { toLinear } from "../../src/renderer/contour.ts";
 import { GizmoInteractor, HANDLE, PlaneGizmos } from "../../src/renderer/gizmo.ts";
+import { BuildingMarks } from "../../src/renderer/buildingMarks.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
 import type { BlobStore } from "../../src/state/blobs.ts";
 import { halfSpacesOf, type HalfSpace } from "../../src/state/clip.ts";
@@ -166,7 +167,7 @@ test("F-EXEMPT: renderNow cuts the model and never a cap, by its own plane or an
   const camera = new THREE.PerspectiveCamera();
   // ADR 0143 S1b: a frame also lays out the plane handles (none here) and draws them over the frame.
   const receiver = {
-    clip, scene, camera, gizmos: new PlaneGizmos(), gizmoView: () => ({ camera, width: 1, height: 1 }),
+    clip, scene, camera, gizmos: new PlaneGizmos(), marks: new BuildingMarks(), gizmoView: () => ({ camera, width: 1, height: 1 }),
     renderer: { render: () => {}, autoClear: true, clearDepth: () => {} }, highlight: new THREE.Group(), halo: { pulsing: false, render: () => {} }, lastRenderMs: 0, requestRender: () => {},
   };
   proto.renderNow.call(receiver);

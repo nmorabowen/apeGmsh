@@ -30,6 +30,7 @@ import * as THREE from "three";
 import { planeRows } from "../../src/panels/planes.ts";
 import { SectionClip } from "../../src/renderer/clip.ts";
 import { axisParam, gizmoGeometry, GizmoInteractor, HANDLE, PlaneGizmos, type GizmoGeometry, type HandleLayout } from "../../src/renderer/gizmo.ts";
+import { BuildingMarks } from "../../src/renderer/buildingMarks.ts";
 import type { Navigator } from "../../src/renderer/navigation.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
@@ -245,7 +246,7 @@ test("G-EXEMPT: renderNow cuts the model and never a trace or a fill, by its own
   const camera = cameraAt([1, -5, 4], [1, 1, 1]);
   const huds: THREE.Scene[] = [];
   const receiver = {
-    clip, scene, camera, gizmos,
+    clip, scene, camera, gizmos, marks: new BuildingMarks(),
     gizmoView: () => ({ camera, width: W, height: W, left: 0, top: 0 }),
     renderer: { render: (sc: THREE.Scene) => sc === gizmos.hud && huds.push(sc), autoClear: true, clearDepth: () => {} },
     highlight: new THREE.Group(), halo: { pulsing: false, render: () => {} }, lastRenderMs: 0, requestRender: () => {},

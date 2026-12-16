@@ -24,7 +24,7 @@ import { combinationColours, contourColours, contourShownKey, differenceColours,
 import { CapLayer, releaseAware } from "./caps.ts";
 import { SectionClip, sliderBox } from "./clip.ts";
 import { BuildingMarks } from "./buildingMarks.ts";
-import { buildingShot, CameraTween } from "./buildingCamera.ts";
+import { BuildingCamera } from "./buildingCamera.ts";
 import { cornerNormals, slabAttribute, slabLinePositions, slabPositions, slabTopology, type SlabTopology } from "./shellSlab.ts";
 import { chromeRects, freeRectOf, GizmoInteractor, PlaneGizmos, type GizmoView } from "./gizmo.ts";
 import { applyGhostVisibility, basePositions, drawnPositions, edgesShown, frameFocus, gatherInto, ghostObjects, missingMarkerObjects, positionsFor, writePositions, type FullPositions } from "./deform.ts";
@@ -224,11 +224,8 @@ export class Viewport {
   readonly caps = new CapLayer();
   /** ADR 0143 S3: the building cut's level traces and off-axis mark (renderer/buildingMarks.ts). */
   readonly marks = new BuildingMarks();
-  /** ADR 0143 S3: the building view's camera move, and the pose and projection a view entered from the full model returns to. */
-  private readonly tween: CameraTween;
-  private returnTo: { pose: CameraPose; projection: ProjectionMode } | null = null;
-  /** ADR 0143 S3 (§4.3): the building view's camera moves at once (the capture and measure harness, agent renders). */
-  instantCamera = false;
+  /** ADR 0143 S3: the building view's camera (renderer/buildingCamera.ts); `instant` in the harness and agent renders (§4.3). */
+  readonly buildingCamera: BuildingCamera;
   /** V4e3: a panel offset slider is held: the caps wait for its release, as for a gizmo drag. */
   private sliding = false;
   private railCollapsed = false;
@@ -286,11 +283,13 @@ export class Viewport {
     // ADR 0143 S3: the building cut's traces, skipped by the clip stamping; its off-axis mark in an SVG layer over the canvas.
     this.scene.add(this.marks.root);
     if (this.marks.layer) host.appendChild(this.marks.layer);
-    this.tween = new CameraTween({
+    this.buildingCamera = new BuildingCamera({
       pose: () => this.currentPose(),
       place: (pose) => this.nav.place(pose),
-      radius: () => this.store.get().mesh?.radius ?? 1,
-      instant: () => this.instantCamera,
+      projection: () => this.activeProjection,
+      setProjection: (m) => this.setProjection(m),
+      box: () => this.sliderBox(),
+      frame: () => ({ fovDeg: this.perspCamera.fov, width: (this.host.clientWidth || 1) - this.panelWidth(), height: this.host.clientHeight || 1 }),
     });
 
     this.raycaster.params.Line2 = { threshold: 7 };
@@ -391,7 +390,7 @@ export class Viewport {
   /** VA1: apply a `setCamera` request (ADR 0128 D1; viewportCamera.ts). */
   private applyCamera(s: State, to: CameraRequest): void {
     // ADR 0143 S3: an asked-for camera wins over a building view's move in flight.
-    this.tween.stop();
+    this.buildingCamera.stop();
     this.cameraRequests.applyCamera(s, to);
   }
 
@@ -643,7 +642,7 @@ export class Viewport {
     this.gizmoInput.dispose();
     this.gizmos.dispose();
     this.caps.dispose();
-    this.tween.stop();
+    this.buildingCamera.stop();
     this.marks.dispose();
     this.lineDiagram.dispose();
     this.loads.dispose();
@@ -674,44 +673,13 @@ export class Viewport {
     // The camera write-back (once a frame while the view moves) changes nothing the scene is built from.
     if (!onlyCameraChanged(s, prev)) {
       this.onScene(s, prev);
-      this.syncBuilding(s, prev);
+      // ADR 0143 S3: the building cut's marks, then its camera, after the scene it frames is built.
+      if (this.marks.sync(s.clip.view, s.building, s.mesh ? this.sliderBox() : null)) this.requestRender();
+      this.buildingCamera.sync(s, prev);
     }
     // VA1: each new setCamera request once, after the scene it frames is built.
     const req = s.camera.request;
     if (req && req.seq !== prev?.camera.request?.seq) this.applyCamera(s, req.to);
-  }
-
-  /**
-   * ADR 0143 S3: the building view's marks and camera (§4.2). A choice moves
-   * the camera to the view's shot (the projection switched on the first
-   * frame); entering from the full model saves the pose and projection, and
-   * clearing the view puts them back. A nudge (depth, offset) keeps the
-   * camera, and so does a load: another model opens framed, a re-read keeps
-   * the camera with the view.
-   */
-  private syncBuilding(s: State, prev: State | null): void {
-    if (this.marks.sync(s.clip.view, s.building, s.mesh ? this.sliderBox() : null)) this.requestRender();
-    const v = s.clip.view, pv = prev?.clip.view ?? null;
-    if (!prev || v === pv) return;
-    if (s.mesh !== prev.mesh || s.building !== prev.building) {
-      if (v === null) this.returnTo = null;
-      return;
-    }
-    if (v && pv && v.story === pv.story && v.plan === pv.plan && v.grid === pv.grid && v.otherSide === pv.otherSide) return;
-    if (v === null) {
-      const back = this.returnTo;
-      this.returnTo = null;
-      if (!back) return;
-      if (back.projection !== this.activeProjection) this.setProjection(back.projection);
-      this.tween.to(back.pose);
-      return;
-    }
-    const box = s.mesh ? this.sliderBox() : null;
-    if (s.building.status !== "ready" || !box) return;
-    if (pv === null) this.returnTo = { pose: this.currentPose(), projection: this.activeProjection };
-    const shot = buildingShot(v, s.building, box, { fovDeg: this.perspCamera.fov, width: (this.host.clientWidth || 1) - this.panelWidth(), height: this.host.clientHeight || 1 }, this.currentPose());
-    if (shot.projection && shot.projection !== this.activeProjection) this.setProjection(shot.projection);
-    this.tween.to(shot.pose);
   }
 
   private onScene(s: State, prev: State | null): void {

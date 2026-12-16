@@ -231,15 +231,24 @@ export function reduceBuildingView(c: ClipState, e: BuildingViewEvent, building:
  * still holds it, else the full model. The user's section planes stand.
  */
 export function clipForBuilding(c: ClipState, building: BuildingState, keepView: boolean): ClipState {
+  const out = loadedClip(c, building, keepView);
+  // Nothing changed (a re-read of the same registration, or no registration before and after): the slice itself, as before S3.
+  const key = (x: ClipState) => JSON.stringify([x.references, x.view, x.cuts, x.notice]);
+  return key(out) === key(c) ? c : out;
+}
+
+function loadedClip(c: ClipState, building: BuildingState, keepView: boolean): ClipState {
   const refs = building.status === "ready" ? buildingReferences(building) : [];
   const base: ClipState = { ...c, references: refs, view: null, cuts: [] };
   const v = c.view;
   const problem = kernelProblem(base);
   // Never stored: a registration whose planes collide is shown as none, and says so.
   if (problem) return { ...base, references: [], notice: `The building registration's planes were not loaded: ${problem}.` };
-  if (!keepView || v === null || building.status !== "ready" || partProblem(building, v) !== null) return base;
-  const kept = show(base, v, building);
-  return kept.view === null ? base : kept;
+  if (!keepView || v === null || building.status !== "ready") return base;
+  const gone = partProblem(building, v);
+  if (gone) return { ...base, notice: `The building view was cleared: ${gone}` };
+  // A refusal (the budget, the kernel) shows the full model and says why.
+  return show(base, v, building);
 }
 
 /** The where-you-are line (design brief §3.5.2): "Full model", "Story 3 · L2 → L3", "Plan L2", "Grid C, elevation", "Story 3 · Grid C, elevation". */

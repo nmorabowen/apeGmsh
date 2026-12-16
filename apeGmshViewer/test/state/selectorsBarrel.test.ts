@@ -55,7 +55,7 @@ const BARREL_EXPORTS: readonly string[] = [
   "setKindOf", "setTargets", "shellCrackFieldOf", "shortValue", "signRampCss", "smartHingeSize", "sourceFailure", "sourceFor", "sourcesHeaderOf",
   "sourcesOf", "spectrumCasesOf", "spotlightViewOf", "springCountOf", "stageCount", "stageIdentity", "stopsOf", "summarizeDrawnBeams",
   "syncLineDiagramDerived", "timelineOf", "userResultPickOf", "userResultRequestOf", "variantRowOf", "vectorComponentOf", "vectorFieldOf",
-  "vectorFieldsOf", "warningsOf", "withLevels", "workspaceAsideNotice", "workspaceCannotSave",
+  "vectorFieldsOf", "warningsOf", "whereLine", "withLevels", "workspaceAsideNotice", "workspaceCannotSave",
 ];
 
 /** Every name state/selectors.ts exports (values and types), sorted. */
