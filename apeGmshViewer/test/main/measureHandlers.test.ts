@@ -117,7 +117,7 @@ test("particles:harness answers a job for a well-formed particle run (the contro
   const r = harness("--output=2");
   assert.equal(r["particleRun"], true);
   assert.deepEqual(r.ended, []);
-  assert.deepEqual(r["job"], { op: "measure", set: { model: "m.h5" }, colour: null, output: 2, grid: false, t0: (r["job"] as { t0: number }).t0, scrubMs: 6000 });
+  assert.deepEqual(r["job"], { op: "measure", set: { model: "m.h5" }, colour: null, output: 2, grid: false, byBody: false, hidden: [], picked: [], history: null, relative: false, t0: (r["job"] as { t0: number }).t0, scrubMs: 6000 });
 });
 
 test("particles:harness refuses a bad --output through headlessEnd and answers null", () => {

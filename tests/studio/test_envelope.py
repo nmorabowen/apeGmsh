@@ -13,12 +13,29 @@ from apeGmsh.studio import (
     read_envelope,
     write_envelope,
 )
-from apeGmsh.viewers.core.selection import SelectionState
-from apeGmsh.viewers.scene_ir import SelectionTarget, Substrate
+
+
+class _State:
+    """A duck-typed pick state (``project_state`` reads ``picks`` /
+    ``active_group``); the Qt ``SelectionState`` left with the viewers in V5."""
+
+    def __init__(self) -> None:
+        self.picks: list = []
+        self.active_group = None
+
+    def pick(self, dimtag: tuple[int, int]) -> None:
+        self.picks.append(dimtag)
+
+
+class _Target:
+    """A ``SelectionTarget``-shaped pick (substrate / dim / key)."""
+
+    def __init__(self, substrate: str, dim: int, key: int) -> None:
+        self.substrate, self.dim, self.key = substrate, dim, key
 
 
 def test_labeled_face_projects_names_not_only_dimtags() -> None:
-    sel = SelectionState()
+    sel = _State()
     sel.pick((2, 5))
     names = {
         (2, 5): NameRecord(
@@ -57,7 +74,7 @@ def test_unnamed_pick_is_flagged() -> None:
 
 
 def test_selection_target_round_trip(tmp_path: Path) -> None:
-    target = SelectionTarget(Substrate.MODEL_BREP, 2, 3)
+    target = _Target("model_brep", 2, 3)
     env = project(
         [target],
         phase="model",
@@ -70,7 +87,7 @@ def test_selection_target_round_trip(tmp_path: Path) -> None:
 
 
 def test_empty_selection_is_valid_envelope() -> None:
-    sel = SelectionState()
+    sel = _State()
     env = project_state(sel, phase="model")
     assert env.labels == ()
     assert env.evidence == ()

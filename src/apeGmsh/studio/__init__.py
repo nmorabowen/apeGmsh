@@ -1,4 +1,4 @@
-"""Agent + script + viewer habitat (ADR 0095 S1–S2).
+"""Agent + script habitat (ADR 0095 S1–S2).
 
 Standalone sidecar — same administrative shape as :mod:`apeGmsh.hpc`
 and :mod:`apeGmsh.assess`. Not a session composite and not re-exported
@@ -10,8 +10,6 @@ Public door::
     python -m apeGmsh.studio script.py --phase mesh
     python -m apeGmsh.studio --status
     python -m apeGmsh.studio --assess model.h5 --json
-    python -m apeGmsh.studio --animate run.h5 --kind history
-    python -m apeGmsh.studio --animate run.h5 --kind yield
     python -m apeGmsh.studio --pin --model-h5 model.h5 --results run.h5
     python -m apeGmsh.studio --emit-report
     python -m apeGmsh.studio --emit-report --format html
@@ -24,10 +22,10 @@ Public door::
 ``run_until(phase=)`` is a real gate: ``model`` stops before
 ``generate()``, ``mesh`` before ``apeSees`` / ``Results``. A successful
 stop writes ``.apegmsh/names.json`` and appends ``.apegmsh/runs.jsonl``.
-Picks write a names-first :class:`SelectionEnvelope` to
-``.apegmsh/selection.json`` under the resolved project root (INV-15).
-Types live here so a test or skill can project / read the envelope
-without opening Qt.
+The names-first :class:`SelectionEnvelope` types (``.apegmsh/selection.json``)
+stay so a test or skill can project / read an envelope; the Qt host that
+wrote one from picks left in V5 (2026-12-16), with its ``highlight`` /
+``get_selection`` / ``promote_selection`` verbs and ``--animate``.
 """
 
 from ._envelope import (

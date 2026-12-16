@@ -31,9 +31,11 @@ const STATE_TO_READER = {};
 const H5_IN_MAIN = ["src/main/combinations.ts", "src/main/workspace.ts"];
 // Reader modules a panel reaches transitively today (every panel, through
 // state/store -> reduce and state/selectors). VR3-f (#3191) dropped geometry
-// and provenance, which a panel reached only through selectors.ts.
+// and provenance, which a panel reached only through selectors.ts. ADR 0143 S2c
+// added building: read.ts reads the /building zone with it, and a panel reaches
+// read.ts already (through results.ts); no panel imports it.
 const PANEL_REACHES_READER = [
-  "h5open", "h5util", "ladruno", "ladrunoChecks", "ladrunoElements", "ladrunoGauss",
+  "building", "h5open", "h5util", "ladruno", "ladrunoChecks", "ladrunoElements", "ladrunoGauss",
   "ladrunoHinges", "ladrunoInfo", "ladrunoLayers", "ladrunoLineStations", "ladrunoLocalAxes", "ladrunoNodal", "ladrunoParticles", "ladrunoAem", "ladrunoParts", "ladrunoProvenance", "ladrunoTypes",
   "layerVariants", "legacySimplex", "read", "results", "rf1", "userRules",
 ].map((m) => `^src/reader/${m}\.ts$`);

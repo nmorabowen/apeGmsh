@@ -17,7 +17,7 @@ from apeGmsh.studio._assess_snapshot import (
     read_snapshot_safe,
     write_snapshot,
 )
-from apeGmsh.studio._bundle import collect_bundle, emit_report, results_pin
+from apeGmsh.studio._bundle import collect_bundle, results_pin
 from apeGmsh.studio._contract import CONTRACT_VERSION
 from apeGmsh.studio._paths import assess_path, pin_assess_path
 
@@ -297,11 +297,13 @@ def test_pin_preferred_over_changed_live_snapshot(
 # ---------------------------------------------------------------------------
 
 
-def test_contract_version_is_1_8_0() -> None:
+def test_contract_version_is_1_9_0() -> None:
     # 1.8.0 (ADR 0095 Amendment 11): `progress.json` joined the published
     # kinds, run lines gained `started_at` / `duration_s`, and
     # `names.json` / `progress.json` now stamp `contract_version` so a
     # file-only consumer can engage the INV-17 major gate. Additive
     # throughout — no existing reader's behaviour changes, so the major
-    # stays 1.
-    assert CONTRACT_VERSION == "1.8.0"
+    # stays 1. 1.9.0 (V5): the Qt host's `host` / `highlight` kinds and
+    # the status `host` block left with the host; readers ignore unknown
+    # (and absent optional) keys, so the major still stays 1.
+    assert CONTRACT_VERSION == "1.9.0"

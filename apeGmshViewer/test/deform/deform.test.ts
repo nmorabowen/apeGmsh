@@ -221,7 +221,7 @@ test("coincident nodes deform independently: each vertex moves by its own node's
       { alias: "quad4", code: 3, dim: 2, npe: 4, ids: new Float64Array([1, 2]), connectivity: new Float64Array([1, 2, 3, 4, 5, 6, 7, 8]) },
       { alias: "line2", code: 1, dim: 1, npe: 2, ids: new Float64Array([3]), connectivity: new Float64Array([13, 14]) },
     ],
-    physicalGroups: [], labels: [], opensees: null, sequence: { status: "absent" }, warnings: [], readMs: 0,
+    physicalGroups: [], labels: [], opensees: null, sequence: { status: "absent" }, building: { status: "absent" }, warnings: [], readMs: 0,
   };
   const blobs = new BlobStore();
   const load = loadModel(model, blobs);
@@ -251,7 +251,7 @@ test("outline edges follow their own nodes (coincident nodes included), are draw
     path: "edges.h5", sizeBytes: 0, neutralVersion: "2.35.0", meta: {},
     nodeIds: new Float64Array(ids), nodeCoords: new Float64Array(ids.flatMap((i) => XYZ[i]!)),
     blocks: [{ alias: "quad4", code: 3, dim: 2, npe: 4, ids: new Float64Array([1, 2]), connectivity: new Float64Array([1, 2, 3, 4, 5, 6, 7, 8]) }],
-    physicalGroups: [], labels: [], opensees: null, sequence: { status: "absent" }, warnings: [], readMs: 0,
+    physicalGroups: [], labels: [], opensees: null, sequence: { status: "absent" }, building: { status: "absent" }, warnings: [], readMs: 0,
   };
   const blobs = new BlobStore();
   const mesh = loadModel(model, blobs).mesh;

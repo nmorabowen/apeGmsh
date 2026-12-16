@@ -15,6 +15,7 @@ import { mountInspector } from "../panels/inspector.ts";
 import { mountLegend } from "../panels/legend.ts";
 import { mountLineDiagram } from "../panels/lineDiagram.ts";
 import { mountParticleScale } from "../panels/particleScale.ts";
+import { mountParticles } from "../panels/particles.ts";
 import { mountAemScale } from "../panels/aemScale.ts";
 import { mountLoads } from "../panels/loads.ts";
 import { mountCracks } from "../panels/cracks.ts";
@@ -27,6 +28,7 @@ import { mountModalTable } from "../panels/modalTable.ts";
 import { mountOfferBadge, mountOffers } from "../panels/offers.ts";
 import { mountPhase } from "../panels/phase.ts";
 import { mountPlanes } from "../panels/planes.ts";
+import { mountBuilding } from "../panels/building.ts";
 import { mountSources } from "../panels/sources.ts";
 import { mountSpotlight } from "../panels/spotlight.ts";
 import { mountWindows } from "../panels/windows/frame.ts";
@@ -112,6 +114,8 @@ const panels = [
   mountLineDiagram(store, (fn) => viewport.onViewChange(fn)),
   // ADR 0134 D5 (owner D7 on #2992): the particles' colour scale, in #scale-stack after the line diagram's.
   mountParticleScale(store),
+  // ADR 0134 Amendment 5: the Particles card (pick, history, colour and filter by body), in the left rail.
+  mountParticles(store),
   // ADR 0142 D5: the AEM rigid-block contour colour scale, in #scale-stack.
   mountAemScale(store),
   mountLoads(store, (fn) => viewport.onViewChange(fn)),
@@ -130,6 +134,8 @@ const panels = [
   mountSelectionBar(store),
   mountSpotlight(store),
 ];
+// ADR 0143 S3: the Building card, above Section planes; the diagram's plan rectangle is the reference model's box.
+panels.push(mountBuilding(store, { box: () => viewport.sliderBox() }));
 // V4e1: the section planes panel; its slider box and the view direction come from the viewport.
 panels.push(mountPlanes(store, { box: () => viewport.sliderBox(), viewNormal: () => viewport.viewNormal(), sliding: (on) => viewport.setSliding(on) }));
 panels.push(
@@ -155,7 +161,7 @@ panels.push(
   }),
 );
 const chrome = mountCollapsibleChrome({
-  panelIds: [...DEFAULT_PANEL_IDS, "line-diagram", "loads", "reactions", "vectors", "principal", "cracks", "springs", "hinges", "offers", "modal-table"],
+  panelIds: [...DEFAULT_PANEL_IDS, "line-diagram", "loads", "reactions", "vectors", "principal", "cracks", "springs", "hinges", "particles", "offers", "modal-table"],
   visible: () => {
     const s = store.get();
     return s.mesh !== null || s.provenance.length > 0;
@@ -279,6 +285,8 @@ async function main() {
   await effects.followStudy();
   // ADR 0128 D4: the agent modes (render, describe) run their own flow; the config's mode union predates them.
   const mode: string = cfg.mode;
+  // ADR 0143 S3 (§4.3): a building view's camera moves at once outside a person's window, so no still catches a frame in flight.
+  viewport.buildingCamera.instant = mode !== "view";
   if (mode === "render" || mode === "describe") {
     const renderBridge: RenderBridge = viewerDoor;
     if (mode === "render") {

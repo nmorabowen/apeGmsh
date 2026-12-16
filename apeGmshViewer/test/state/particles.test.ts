@@ -18,13 +18,15 @@ import * as h5wasm from "h5wasm/node";
 import { Effects, type Bridge, type FrameTarget } from "../../src/effects.ts";
 import { readParticleSet, ResultsHost } from "../../src/main/results.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
-import type { ParticleFrame } from "../../src/renderer/particles.ts";
+import { nearestParticle, ParticleLayer, type ParticleFrame } from "../../src/renderer/particles.ts";
+import { bodyColour, bodyLabel, historyCurves, PARTICLE_PICK_MAX, shownRows, takeRows } from "../../src/state/particlePick.ts";
+import { slotColour } from "../../src/state/palette.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
 import { reduce, initialState } from "../../src/state/reduce.ts";
 import { dimensionExponents, particleNotices, particleUnit } from "../../src/state/results.ts";
 import { mountParticleScale } from "../../src/panels/particleScale.ts";
 import { NO_DATA_RGB, rampCss } from "../../src/state/contour.ts";
-import { failureOf, noticesOf, particleScaleOf } from "../../src/state/selectors.ts";
+import { failureOf, noticesOf, particleCardOf, particleScaleOf } from "../../src/state/selectors.ts";
 import { Store } from "../../src/state/store.ts";
 import type { ParticleStageInfo, State } from "../../src/state/types.ts";
 
@@ -203,6 +205,8 @@ function rig(delayMs: (output: number) => number = () => 0): { store: Store; eff
       if (ms > 0) await new Promise((r) => setTimeout(r, ms));
       return answer;
     },
+    readParticlePick: async (req: Parameters<NonNullable<Bridge["readParticlePick"]>>[0]) => host.readParticlePick(req),
+    readParticleHistory: async (req: Parameters<NonNullable<Bridge["readParticleHistory"]>>[0]) => host.readParticleHistory(req),
     particleSet: () => readParticleSet(H5, h5wasm.ready, SET),
   } as unknown as Bridge;
   const effects = new Effects(store, new BlobStore(), bridge);
@@ -442,4 +446,140 @@ test("the page carries the particle scale in the scale stack, after the line dia
   assert.match(html, /<div id="particle-scale" class="viewport-scale" hidden data-orient="horizontal"><\/div>\s*<\/div>/, "the stack's last child");
   const app = readFileSync(new URL("../../src/renderer/app.ts", import.meta.url), "utf8");
   assert.match(app, /^\s*mountParticleScale\(store\),$/m);
+});
+
+// -- ADR 0134 Amendment 5: pick, history, colour and filter by body ---------------------
+
+test("the pick list: replace, add (no repeats, the oldest drop past the cap), remove; another stage starts with none", () => {
+  const two = stage({ bodies: [{ id: 0, name: "soil" }, { id: 1, name: "block" }] });
+  let s = loaded([two, stage({ id: "stage_1", name: "/MODEL_STAGE[2]" })]);
+  s = reduce(s, { type: "pickParticles", ids: [3], mode: "replace" });
+  s = reduce(s, { type: "pickParticles", ids: [5, 3], mode: "add" });
+  assert.deepEqual(s.particles!.picked, [3, 5]);
+  s = reduce(s, { type: "pickParticles", ids: [3], mode: "remove" });
+  assert.deepEqual(s.particles!.picked, [5]);
+  s = reduce(s, { type: "pickParticles", ids: Array.from({ length: PARTICLE_PICK_MAX + 3 }, (_, i) => 100 + i), mode: "add" });
+  assert.equal(s.particles!.picked.length, PARTICLE_PICK_MAX);
+  assert.equal(s.particles!.picked.at(-1), 100 + PARTICLE_PICK_MAX + 2, "the newest stay");
+  assert.equal(s, reduce(s, { type: "pickParticles", ids: [], mode: "add" }), "no change keeps the state");
+  s = reduce(s, { type: "setParticleBodyShown", body: 1, shown: false });
+  assert.deepEqual(s.particles!.hidden, [1]);
+  assert.throws(() => reduce(s, { type: "setParticleBodyShown", body: 7, shown: false }), /body 7 is not a body of the stage; it has 0 \(soil\), 1 \(block\)/);
+  s = reduce(s, { type: "setParticleStage", stage: 1 });
+  assert.deepEqual([s.particles!.picked, s.particles!.hidden], [[], []], "ids and bodies are a stage's");
+  assert.throws(() => reduce(s, { type: "pickParticles", ids: [1.5], mode: "add" }), /are not integers/);
+});
+
+test("a pick or history read for a pick list, output or field no longer shown is dropped", () => {
+  let s = loaded([stage()]);
+  s = reduce(s, { type: "pickParticles", ids: [1, 2], mode: "replace" });
+  const pick = { stage: 0, output: 2, ids: [1, 2], status: "ready" as const, error: null, rows: [] };
+  assert.equal(reduce(s, { type: "particlePick", pick: { ...pick, ids: [1] } }), s);
+  assert.equal(reduce(s, { type: "particlePick", pick: { ...pick, output: 0 } }), s);
+  assert.notEqual(reduce(s, { type: "particlePick", pick }), s);
+  const history = { stage: 0, field: "POSITION", ids: [1, 2], status: "ready" as const, error: null, nComp: 2, values: [] };
+  assert.notEqual(reduce(s, { type: "particleHistory", history }), s, "POSITION is the colour's field, so the history's");
+  assert.equal(reduce(s, { type: "particleHistory", history: { ...history, field: "STRESS" } }), s);
+  s = reduce(s, { type: "setParticleHistory", history: { field: "STRESS", component: 2 } });
+  assert.notEqual(reduce(s, { type: "particleHistory", history: { ...history, field: "STRESS", nComp: 3 } }), s);
+  assert.throws(() => reduce(s, { type: "setParticleHistory", history: { field: "STRESS", component: 3 } }), /is not a field component/);
+});
+
+test("history curves: one component against time, absent outputs dropped, and the change from the first output when relative", () => {
+  const st = { time: [0, 1, 2] };
+  const data = { ids: [7, 8], nComp: 2, values: [[1, 10, 2, 12, 3, 15], [NaN, NaN, 5, 20, 6, 22]] };
+  assert.deepEqual(historyCurves(st, data, 1), [
+    { id: 7, xs: [0, 1, 2], ys: [10, 12, 15] },
+    { id: 8, xs: [1, 2], ys: [20, 22] },
+  ]);
+  assert.deepEqual(historyCurves(st, data, 1, true).map((c) => c.ys), [[0, 2, 5], [0, 2]]);
+  assert.throws(() => historyCurves(st, data, 2), /component 2 of 2/);
+});
+
+test("body colours are the group palette's slots in body order, the same per file; labels name the body", () => {
+  const st = { bodies: [{ id: 4, name: "wedge" }, { id: 9, name: "" }] };
+  assert.deepEqual(bodyColour(st, 4), Array.from(slotColour(0).color));
+  assert.deepEqual(bodyColour(st, 9, "light"), Array.from(slotColour(1, "light").color));
+  assert.throws(() => bodyColour(st, 5), /body 5 is not a body of the stage \(4, 9\)/);
+  assert.equal(bodyLabel(st, 4), "wedge");
+  assert.equal(bodyLabel(st, 9), "body 9");
+  assert.deepEqual(Array.from(shownRows(Int32Array.from([4, 9, 4]), [4])!), [1]);
+  assert.equal(shownRows(Int32Array.from([4, 9]), []), null, "nothing hidden: every row, no copy");
+  assert.deepEqual(Array.from(takeRows(Float64Array.from([0, 1, 2, 3, 4, 5]), 2, Int32Array.from([2, 0]))), [4, 5, 0, 1]);
+});
+
+test("by body: no colour scale, and the banner says so; a hidden body is named", () => {
+  let s = loaded([stage({ bodies: [{ id: 0, name: "soil" }, { id: 1, name: "block" }] })]);
+  s = reduce(s, { type: "setParticleByBody", on: true });
+  s = reduce(s, { type: "setParticleBodyShown", body: 1, shown: false });
+  s = reduce(s, { type: "particleFrame", frame: { stage: 0, output: 2, status: "ready", error: null, count: 8, noValue: 0, range: null } });
+  assert.equal(particleScaleOf(s), null);
+  const lines = particleNotices(s);
+  assert.ok(lines.includes("Particles: block (body 1) hidden: not drawn and not pickable."), lines.join("\n"));
+  assert.ok(lines.some((l) => /8 drawn, coloured by body/.test(l)), lines.join("\n"));
+});
+
+test("on the fixture: by body draws each body's colour; a hidden body is neither drawn nor in the range; a pick reads the body and every field, and its history", async () => {
+  const { store, effects, frames, host } = rig();
+  try {
+    effects.openSet({ model: null, geometry: null, results: ALL, particles: null });
+    await settled(store, frameReady, "the first frame");
+    store.dispatch({ type: "setParticleByBody", on: true });
+    await settled(store, () => frames.at(-1)?.rgb != null, "the body-coloured frame");
+    const f = frames.at(-1)!;
+    const st = store.get().particles!.stages[0]!;
+    const soil = bodyColour(st, 0);
+    const block = bodyColour(st, 1);
+    assert.deepEqual(Array.from(f.rgb!.subarray(0, 3)), soil.map((x) => Math.fround(x)));
+    assert.deepEqual(Array.from(f.rgb!.subarray(8 * 3, 9 * 3)), block.map((x) => Math.fround(x)));
+    assert.equal(f.scalar, null);
+    store.dispatch({ type: "setParticleByBody", on: false });
+    store.dispatch({ type: "setParticleBodyShown", body: 1, shown: false });
+    let s = await settled(store, (x) => frameReady(x) && x.particles!.frame!.count === 8, "the soil alone");
+    assert.deepEqual(Array.from(frames.at(-1)!.ids), [0, 1, 2, 3, 4, 5, 6, 7]);
+    store.dispatch({ type: "setParticleBodyShown", body: 1, shown: true });
+    store.dispatch({ type: "pickParticles", ids: [10, 11], mode: "replace" });
+    store.dispatch({ type: "setParticleHistory", history: { field: "POSITION", component: 1 } });
+    s = await settled(store, (x) => x.particles?.pickInfo?.status === "ready" && x.particles.historyData?.status === "ready", "the pick and history reads");
+    const rows = s.particles!.pickInfo!.rows;
+    assert.deepEqual(rows.map((r) => [r.id, r.body, r.present]), [[10, 1, true], [11, 1, false]], "particle 11 left after output 1");
+    assert.deepEqual(rows[0]!.fields["POSITION"], [1.125, 1.37498038]);
+    assert.deepEqual(Object.keys(rows[0]!.fields).sort(), st.fields.map((x) => x.name).sort());
+    const h = s.particles!.historyData!;
+    assert.equal(h.nComp, 2);
+    assert.ok(Number.isNaN(h.values[1]![4]!), "particle 11 has no value at output 2");
+    const card = particleCardOf(s)!;
+    assert.deepEqual(card.curves.map((c) => [c.id, c.xs.length, c.dash]), [[10, 3, null], [11, 2, 0]]);
+    assert.equal(card.curves[0]!.mark, 2, "the output shown is marked");
+    assert.match(card.picks[1]!.text, /particle 11 · block · absent from this output/);
+    assert.equal(frames.at(-1)!.picked.length, 2, "the frame marks the picks");
+  } finally {
+    effects.dispose();
+    host.close();
+  }
+});
+
+test("a click picks the nearest particle within its radius, the nearer to the eye among equals", () => {
+  const pos = Float64Array.from([0, 0, 10, 0, 10, 0]);
+  const project = (x: number, y: number, z: number) => ({ x: x * 10, y: y * 10, z: z + (x === 10 && y === 0 ? 0 : 0) });
+  assert.equal(nearestParticle(pos, 2, project, 3, 0, 5), 0);
+  assert.equal(nearestParticle(pos, 2, project, 50, 0, 5), -1, "nothing within the radius");
+  const p3 = Float64Array.from([1, 1, 5, 1, 1, -5]);
+  assert.equal(nearestParticle(p3, 3, (x, y, z) => ({ x, y, z }), 1, 1, 2), 1, "the one nearer the eye");
+  assert.equal(nearestParticle(p3, 3, (x, y, z) => (z < 0 ? null : { x, y, z }), 1, 1, 2), 0, "behind the eye is skipped");
+});
+
+test("the layer marks the picked particles it draws, over the cloud, and draws body colours as given", () => {
+  const layer = new ParticleLayer();
+  const look = { plain: 0xe69f00, rim: 0x121418, grid: 0x8b919c, pick: 0xe6e8ec };
+  const base = { stageKey: "k", ndm: 2 as const, positions: Float64Array.from([0, 0, 1, 0, 2, 0]), ids: Float64Array.from([4, 5, 6]), scalar: null, range: null, cmap: "jet" as const, grid: null, fit: false };
+  layer.show({ ...base, rgb: Float32Array.from([1, 0, 0, 0, 1, 0, 0, 0, 1]), picked: [6, 99] }, look);
+  const col = layer.drawn!.geometry.getAttribute("color").array as Float32Array;
+  assert.deepEqual(Array.from(col.subarray(0, 9)), [1, 0, 0, 0, 1, 0, 0, 0, 1], "sRGB 0 and 1 are their own linear values");
+  const marks = layer.pickedDrawn!;
+  assert.deepEqual(Array.from(marks.geometry.getAttribute("position").array), [2, 0, 0], "only particle 6 is drawn here");
+  assert.equal((marks.material as { depthTest: boolean }).depthTest, false);
+  layer.show({ ...base, rgb: null, picked: [] }, look);
+  assert.equal(layer.pickedDrawn, null);
+  layer.dispose();
 });

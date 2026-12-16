@@ -47,6 +47,7 @@ COMPOSITES: dict[str, tuple[str, str]] = {
     "g.displacements":   ("core/DisplacementsComposite.py", "DisplacementsComposite"),
     "g.masses":          ("core/MassesComposite.py", "MassesComposite"),
     "g.decoupled_nodes": ("core/DecoupledNodesComposite.py", "DecoupledNodesComposite"),
+    "g.building":        ("core/BuildingComposite.py", "BuildingComposite"),
 }
 
 # The sub-namespaces hold no stores; they forward to ``g.loads``.
@@ -81,6 +82,8 @@ KNOWN_VERBS = {
     ("g.displacements", "point"),
     ("g.masses", "volume"),
     ("g.decoupled_nodes", "add"),
+    ("g.building", "levels"),
+    ("g.building", "grid"),
 }
 
 

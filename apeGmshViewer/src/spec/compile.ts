@@ -69,7 +69,8 @@ export const BASE_EVENTS: readonly Event[] = [
   { type: "setContourLevels", levels: 0 },
   { type: "setContourGauss", mode: "cell" },
   { type: "setLineDiagram", on: false },
-  // A plane's gizmo is a handle for the hand; a still shows the cut, not the handle.
+  // A plane's handles are for the hand; a still shows the cut, not the handle. ADR 0143 S1b: "Show traces" off
+  // hides the traces; applyClip (./snapshot.ts) takes each plane out of edit, which hides the handles.
   { type: "setShowGizmos", on: false },
   // VF2-d (#2956): no compare user result unless the shot names one (./snapshot.ts `shownView` draws it).
   { type: "showCompareUser", pick: null },

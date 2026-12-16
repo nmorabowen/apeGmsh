@@ -2,7 +2,7 @@
 
 Workspace-relative ``.apegmsh/selection.json`` (picks),
 ``names.json`` (what exists now), ``runs.jsonl`` (run_until
-history), ``highlight.json`` (Point-tool request), ``progress.json``
+history), ``progress.json``
 (the live solve's step counter), and ``visors/`` (working stills /
 clips). Stable for the skill: one path under a resolved **project
 root** (INV-15), not "wherever the process cwd happened to be."
@@ -14,15 +14,13 @@ import os
 from pathlib import Path
 from typing import Mapping
 
-from .._atomic_io import atomic_write_text
+from .._atomic_io import atomic_write_text as atomic_write_text
 
 DEFAULT_ENVELOPE_REL = Path(".apegmsh") / "selection.json"
 DEFAULT_NAMES_REL = Path(".apegmsh") / "names.json"
 DEFAULT_LEDGER_REL = Path(".apegmsh") / "runs.jsonl"
 DEFAULT_VISORS_REL = Path(".apegmsh") / "visors"
-DEFAULT_HIGHLIGHT_REL = Path(".apegmsh") / "highlight.json"
 DEFAULT_MCP_CALLS_REL = Path(".apegmsh") / "mcp_calls.jsonl"
-DEFAULT_HOST_REL = Path(".apegmsh") / "host.json"
 DEFAULT_PROJECT_REL = Path(".apegmsh") / "project.json"
 DEFAULT_BUSY_REL = Path(".apegmsh") / "busy.json"
 DEFAULT_ASSESS_REL = Path(".apegmsh") / "assess.json"
@@ -82,10 +80,9 @@ def resolve_under(root: Path | str, path: Path | str) -> Path:
     return (base / p).resolve()
 
 
-# ``atomic_write_text`` now lives at the package root
-# (:mod:`apeGmsh._atomic_io`) so ``results.session``'s snapshot (ADR
-# 0098 S5a) can use the same implementation — ``results`` may not
-# import ``studio``. Re-exported here: the INV-16 guarantee and every
+# ``atomic_write_text`` lives at the package root
+# (:mod:`apeGmsh._atomic_io`) so packages that may not import
+# ``studio`` share the same implementation. Re-exported here: the INV-16 guarantee and every
 # ``from ._paths import atomic_write_text`` call site are unchanged.
 
 
@@ -164,22 +161,10 @@ def visors_path(root: Path | None = None) -> Path:
     return base / DEFAULT_VISORS_REL
 
 
-def highlight_path(root: Path | None = None) -> Path:
-    """Return ``<root>/.apegmsh/highlight.json`` (``root`` via :func:`resolve_root`)."""
-    base = resolve_root(root)
-    return base / DEFAULT_HIGHLIGHT_REL
-
-
 def mcp_calls_path(root: Path | None = None) -> Path:
     """Return ``<root>/.apegmsh/mcp_calls.jsonl`` (``root`` via :func:`resolve_root`)."""
     base = resolve_root(root)
     return base / DEFAULT_MCP_CALLS_REL
-
-
-def host_path(root: Path | None = None) -> Path:
-    """Return ``<root>/.apegmsh/host.json`` (``root`` via :func:`resolve_root`)."""
-    base = resolve_root(root)
-    return base / DEFAULT_HOST_REL
 
 
 def project_path(root: Path | None = None) -> Path:
@@ -210,24 +195,6 @@ def pin_dir(pin_id: str, root: Path | None = None) -> Path:
     """``<root>/.apegmsh/pins/<pin_id>/`` — one pin's own folder."""
     base = resolve_root(root)
     return base / DEFAULT_PINS_REL / pin_id
-
-
-def pin_session_snapshot_path(pin_id: str, root: Path | None = None) -> Path:
-    """``<root>/.apegmsh/pins/<pin_id>/session_snapshot.json``.
-
-    Where ``results_pin(session_snapshot=)`` copies the ADR 0098 session
-    snapshot it was handed (S5b). A copy, not just a hash, for the same
-    reason Amendment 5 copies ``assess.json``: the live
-    ``<results>.viewer-session.json`` is rewritten every time the
-    human saves,
-    so a stamp alone would pin content that no longer exists.
-
-    The file is named for the ledger's ``session_snapshot`` key, not
-    ``session.json`` — ``session`` already means the run's session name
-    in a ledger record, and one word for two things is how that
-    confusion starts.
-    """
-    return pin_dir(pin_id, root) / "session_snapshot.json"
 
 
 def pin_assess_path(pin_id: str, root: Path | None = None) -> Path:

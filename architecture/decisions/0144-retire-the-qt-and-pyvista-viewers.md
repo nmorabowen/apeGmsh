@@ -147,18 +147,21 @@ golden stills and the Qt viewer tests go with the code they test.
 
 ### D8 — The sequence
 
-V5 lands as four steps, each its own PR against `main`:
+V5 lands as five steps, each its own PR against `main`:
 
 1. **Replacement coverage first** (#3379): the `app-capture` lane and its goldens.
    It deletes nothing.
-2. **Repoint**: the doors that survive (the launchers named in the parity table's
-   row L1, and the still verbs) go through apeGmshViewer, with D2's refusal on Linux
-   and macOS.
-3. **Delete**: D1, D3 and D4, the D5 stubs, D6 in the studio, the dependencies, and
-   the tests of the deleted code.
-4. **Rewrite**: the docs, the user skill, the contributor task guides and these
+2. **Repoint** (#3385): the doors that survive (the launchers named in the parity
+   table's row L1, and the still verbs) go through apeGmshViewer, with D2's refusal
+   on Linux and macOS.
+3. **Delete** (#3392): D1, D3 and D4, the D5 stubs, D6 in the studio, and the tests
+   of the deleted code.
+4. **Dependencies and gates**: pyvista, vtk, trame, PySide6 and qtpy leave the
+   extras and the CI constraints, `doctor` probes for the app, and the quirk lint
+   refuses a Qt or VTK import under `src/`.
+5. **Rewrite**: the docs, the user skill, the contributor task guides and these
    records, so that every page people navigate by matches the code. This ADR is part
-   of step 4 and lands after step 3.
+   of step 5 and lands after step 4.
 
 ## The rulings
 

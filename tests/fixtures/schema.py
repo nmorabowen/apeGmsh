@@ -57,3 +57,6 @@ SPECTRA_FLOOR          = "1.0.0"
 # ADR 0130 /entities (VU8 #2692): starts at its floor.
 ENTITIES_CURRENT       = "1.0.0"
 ENTITIES_FLOOR         = "1.0.0"
+# ADR 0143 Amendment 1 /building (S2a): starts at its floor.
+BUILDING_CURRENT       = "1.0.0"
+BUILDING_FLOOR         = "1.0.0"

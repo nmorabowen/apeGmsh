@@ -18,12 +18,11 @@ from apeGmsh.studio._contract import (
     validate,
 )
 from apeGmsh.studio._envelope import PickEvidence
-from apeGmsh.studio._highlight import write_highlight
 from apeGmsh.studio._ledger import make_record
 from apeGmsh.studio._names import write_names
 
 _KINDS = (
-    "selection", "names", "ledger", "ledger_pin", "highlight", "status", "host",
+    "selection", "names", "ledger", "ledger_pin", "status",
     "project", "busy", "assess", "progress",
 )
 
@@ -98,12 +97,6 @@ def test_live_writers_match_contract(tmp_path: Path) -> None:
         },
     )
     validate("names", json.loads(names_path.read_text(encoding="utf-8")))
-
-    write_highlight(tmp_path / "highlight.json", names=["body"], dimtags=[(3, 1)])
-    validate(
-        "highlight",
-        json.loads((tmp_path / "highlight.json").read_text(encoding="utf-8")),
-    )
 
     rec = make_record(
         script=tmp_path / "box.py",
@@ -198,21 +191,16 @@ def test_the_terminal_progress_record_also_validates() -> None:
 # =====================================================================
 
 def _pin_a_session(tmp_path: Path) -> dict:
-    """One REAL pin record, from the real writer, with a real snapshot."""
-    from apeGmsh.results.session import Contour, ResultsSession, save_snapshot
+    """One REAL pin record, from the real writer."""
     from apeGmsh.studio._bundle import results_pin
 
     (tmp_path / ".apegmsh").mkdir(exist_ok=True)
-    session = ResultsSession()
-    session.add_view().contour = Contour("stress_xx")
-    snapshot = tmp_path / "out.h5.session.json"
-    save_snapshot(session, snapshot)
     model = tmp_path / "model.h5"
     model.write_bytes(b"pretend h5")
+    results = tmp_path / "out.h5"
+    results.write_bytes(b"pretend results")
 
-    return results_pin(
-        model_h5=model, session_snapshot=snapshot, root=tmp_path,
-    )["pin"]
+    return results_pin(model_h5=model, results=results, root=tmp_path)["pin"]
 
 
 def test_live_pin_writer_matches_the_published_pin_schema(tmp_path: Path):
@@ -227,7 +215,7 @@ def test_live_pin_writer_matches_the_published_pin_schema(tmp_path: Path):
 
     validate("ledger_pin", record)
     assert record["kind"] == "pin"
-    assert set(record["session_snapshot"]) == {"path", "sha256", "size"}
+    assert set(record["results"]) == {"path", "sha256", "size"}
 
 
 def test_a_pin_line_is_refused_by_the_run_schema(tmp_path: Path):

@@ -307,10 +307,11 @@ def test_the_message_names_the_floor() -> None:
         msg = fork_floor_message(floor)
         assert floor.probe in msg and "100eb9ae" in msg
         assert all(cls in msg for cls in MATERIAL_STATE_FORK_FLOOR)
-    # The floor stays 100eb9ae: FORK_PIN ladruno-v20261123b (3eb195bbc)
-    # descends from it (GitHub compare ahead 622, behind 0; 3eb195bbc is
-    # 121 ahead of 23e0f0002) and registers ladrunoSchema (#2514).
-    assert _pin_sha().startswith("3eb195bbc"), (
+    # The floor stays 100eb9ae: FORK_PIN ladruno-v20261216 (3775e2685)
+    # descends from it (GitHub compare ahead 1193, behind 0; 3775e2685 is
+    # 571 ahead of 3eb195bbc) and registers ladrunoSchema (#2514), its
+    # LadrunoSchema.h unchanged since 3eb195bbc.
+    assert _pin_sha().startswith("3775e2685"), (
         "FORK_PIN moved: re-read the floor (a later pin still forwards)")
 
 
