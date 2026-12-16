@@ -14,10 +14,10 @@ specifies, and says so when an instance's is dropped.
   rotation and a translation have no safe merge. An instance without a
   registration stays silent, and the extra compose that
   `instance(anchor=)` runs adds no warning.
-- **The content hash no longer crashes.** `artifact_content_hash`,
-  `content_hash` and `artifact_identity` raised a bare `KeyError` on a link
-  that resolves to no object and an `AttributeError` or `TypeError` on a
-  named datatype, at any root name or below one. They now raise
+- **The content hash no longer crashes.** `artifact_content_hash` (through
+  `neutral_content_hash`) and `artifact_identity` raised a bare `KeyError`
+  on a link that resolves to no object and an `AttributeError` or
+  `TypeError` on a named datatype, at any root name or below one. They now raise
   `MalformedH5Error` naming the path, as the readers refuse a dangling
   `/building`. `artifact_verdict` turns that into its `"refuse"` verdict
   with one warning, so a session's `end()` leaves a damaged file alone
