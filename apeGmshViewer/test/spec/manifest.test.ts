@@ -249,7 +249,7 @@ test("INV-6: a section plane cutting the view: `drawn` is null with its reason, 
   const k = manifestEntry(h.store.get(), inputs).contour;
   assert.ok(k?.drawn);
   assert.equal(k.extrema.drawn, null, "no number from a part the still has cut away stands as drawn");
-  assert.match(k.extrema.drawn_reason!, /section planes are cutting/);
+  assert.match(k.extrema.drawn_reason!, /section planes or a building view's cut are cutting/);
   assert.deepEqual(k.extrema.recorded, whole.extrema.recorded, "the recorded field does not depend on the cut");
   assert.match(k.no_data.limit!, /counted before the section planes/);
   assert.equal(k.no_data.count, whole.no_data.count);

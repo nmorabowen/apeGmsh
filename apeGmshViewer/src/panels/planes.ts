@@ -88,6 +88,8 @@ export function planesShapeOf(s: State, box: Box | null, expanded: ReadonlySet<s
     s.clip.notice,
     cutFaceNote(s),
     s.clip.planes.map((p) => [p.id, p.active, p.flipped, p.gizmo, p.normal, expanded.has(p.id)]),
+    // ADR 0143 S3: the header's count takes the building cuts' planes (one budget, D4), so a building view rebuilds it.
+    activeCount(s.clip),
     box,
   ]);
 }

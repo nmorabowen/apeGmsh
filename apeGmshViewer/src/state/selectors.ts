@@ -18,6 +18,9 @@ export * from "./selectors/variants.ts";
 export * from "./selectors/hinges.ts";
 
 
+// ADR 0143 S3: the Building card's where-you-are line (panels/building.ts).
+export { whereLine } from "./buildingView.ts";
+
 // ADR 0134 D5 (owner D7 on #2992): the particles' colour scale, which panels/particleScale.ts draws.
 export { PLAY_SPEEDS, playMove, type PlayClock, type PlaySpeed } from "./playback.ts";
 export { particleScaleOf, type ParticleScale } from "./results.ts";

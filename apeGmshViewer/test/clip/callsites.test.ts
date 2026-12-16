@@ -15,6 +15,7 @@ import { test } from "node:test";
 import * as THREE from "three";
 import { SectionClip } from "../../src/renderer/clip.ts";
 import { PlaneGizmos } from "../../src/renderer/gizmo.ts";
+import { BuildingMarks } from "../../src/renderer/buildingMarks.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
 import { initialState, reduce } from "../../src/state/reduce.ts";
@@ -44,6 +45,8 @@ test("renderNow: a material created after a plane exists carries the planes when
     camera: new THREE.PerspectiveCamera(),
     // ADR 0143 S1b: a frame also lays out the plane handles (none here).
     gizmos: new PlaneGizmos(),
+    // ADR 0143 S3: and the building cut's mark (none here).
+    marks: new BuildingMarks(),
     gizmoView: () => ({ camera: new THREE.PerspectiveCamera(), width: 1, height: 1 }),
     renderer: { render: () => (seen = (late.material as THREE.Material).clippingPlanes), autoClear: true, clearDepth: () => {} },
     highlight: new THREE.Group(),

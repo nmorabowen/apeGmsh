@@ -83,7 +83,7 @@ test("projectCube: back-face culling leaves 1..3 visible faces, each with 9 patc
 });
 
 test("toggleCardCollapse: toggles dataset.collapsed on any panel container", () => {
-  assert.deepEqual(DEFAULT_PANEL_IDS, ["planes", "inspector", "sources", "legend"]);
+  assert.deepEqual(DEFAULT_PANEL_IDS, ["building", "planes", "inspector", "sources", "legend"]);
   const fakePanel = { dataset: {} as Record<string, string | undefined> } as unknown as HTMLElement;
   assert.equal(toggleCardCollapse(fakePanel), true);
   assert.equal(fakePanel.dataset["collapsed"], "true");

@@ -348,6 +348,23 @@ $env:PYTHONPATH = "src"
 & C:\Users\nmb\venv\opensees_venv\Scripts\python.exe scripts/make_viewer_results_fixtures.py --slice-oracle
 ```
 
+## `building_*.h5` (ADR 0143 S3)
+
+Model files with a `/building` registration and no results, the fixtures of
+the design brief's S3 criteria (`internal_docs/design_apegmshviewer_building_grid.md`
+§5): `building_grid.h5` (12 levels; Letters A-F and Numbers 1-8 orthogonal,
+Skew S1-S3 at 30 degrees; a 60 x 40 m frame of columns, beams and slabs with a
+solid core), `building_levels_only.h5` and `building_grids_only.h5` (the same
+model with half the registration), and `building_stress.h5` (60 levels, 40
+lines in three families, a four-column frame). `test/building/fixture.test.ts`
+reads `building_grid.h5`; `npm run capture` on each writes the `building-*`
+stills (`src/renderer/harness/building.ts`).
+
+```powershell
+$env:PYTHONPATH = "src"
+& C:\Users\nmb\venv\opensees_venv\Scripts\python.exe -W ignore scripts/make_viewer_results_fixtures.py --building
+```
+
 ## `ladruno_*.ladruno` (ADR 0122 slice 4a, #2126)
 
 Fork-written `.ladruno` files for `src/reader/ladruno.ts`, made by
