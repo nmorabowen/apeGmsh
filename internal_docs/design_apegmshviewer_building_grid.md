@@ -708,6 +708,8 @@ still, ±1 px, or ±2 px for lengths over 30 px.
 
 ## 6. Open questions
 
+**All six defaults accepted by the maintainer, 2026-12-16 (ADR 0143 Amendment 2).**
+
 1. **Grid-step keys.** D6 names `[` / `]`, but `]` already toggles the right rail
    (`ui/collapse.ts:100`). Rebinding the rail toggle breaks a shipped key. On a Spanish
    layout, `[` and `]` also need AltGr, which Windows reports as Ctrl+Alt (worth checking

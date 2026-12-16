@@ -214,7 +214,7 @@ S1 and S2 are independent and can run in parallel.
 1. ~~Where the Python verb lives~~: decided 2026-12-16, `g.building` (D1).
 2. ~~Defaults in `building.py`~~: decided 2026-12-16, no implicit default; the
    extractors accept `fem.building` explicitly (Amendment 1, S6).
-3. **Caps on building cuts**: off by default, or on for the planes that bound the view?
+3. ~~Caps on building cuts~~: decided 2026-12-16, off by default (Amendment 2).
 
 ## Amendment 1 (2026-12-16): the `/building` zone, ratified
 
@@ -239,6 +239,24 @@ changes D2 as follows; everything else in D1–D6 stands.
   `StoryDisplacements`; they accept `fem.building` explicitly (S6).
 - **S2 splits** into S2a (format and carriage), S2b (the `g.building` verb), S2c (the
   app's reader, parallel with S2b) and S2d (Assembly carry, skill).
+
+## Amendment 2 (2026-12-16): the design brief's defaults, accepted
+
+The maintainer accepted the six defaults of the design brief
+([`internal_docs/design_apegmshviewer_building_grid.md`](../../internal_docs/design_apegmshviewer_building_grid.md),
+section 6) on 2026-12-16. Two of them change D6 as written:
+
+- **Grid-step keys are `,` / `.`**, not `[` / `]`: `]` already toggles the right rail
+  (`ui/collapse.ts`), and `[` / `]` need AltGr on a Spanish layout. PgUp / PgDn stay.
+- **The plan diagram and the level ladder sit side by side** in the Building card, not
+  stacked; the "where you are" line moves into the card header, so it survives collapse.
+
+The other four: caps on building cuts are **off** by default (closes open question 3);
+the camera moves to a plan or elevation with a **220 ms ease-out** tween (instant under
+reduced motion and in stills); the default slab depth is **¼ of the smaller adjacent
+story height** for a plan and **¼ of the spacing to the nearest parallel line of the
+same family** for an elevation (1 % of the model diagonal without one), editable; and
+the Section planes "gizmo" controls are **renamed** ("edit", "Show traces").
 
 ## Alternatives rejected
 
