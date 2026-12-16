@@ -808,7 +808,8 @@ export class PlaneGizmos {
 
   /** Draw the handles over the frame just rendered (their own scene, in CSS px, no depth). */
   renderHud(renderer: Pick<THREE.WebGLRenderer, "autoClear" | "render" | "clearDepth">): void {
-    if (![...this.drawn.values()].some((d) => d.handles.visible)) return;
+    // The HUD scene is not under `root`: a hidden root (the geometry phase) hides the handles here, as it hides the traces.
+    if (!this.root.visible || ![...this.drawn.values()].some((d) => d.handles.visible)) return;
     const auto = renderer.autoClear;
     renderer.autoClear = false;
     renderer.clearDepth();

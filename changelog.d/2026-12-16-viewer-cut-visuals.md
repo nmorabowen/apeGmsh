@@ -23,4 +23,6 @@ long and the plane veiled the view it was cutting. Following ADR 0143 D5:
 - **The caps** take the theme's colour and a 1 px outline, so a cut reads
   as a section in a drawing, in the light theme as in the dark one.
 - **The controls.** The row's eye is now "edit", and only one plane is in
-  edit at a time; the footer's "Show plane gizmos" is now "Show traces".
+  edit at a time; the footer's "Show plane gizmos" is now "Show traces",
+  and Spotlight's commands say the same. An agent's still or an offered view
+  puts no plane in edit, so it draws no handle.

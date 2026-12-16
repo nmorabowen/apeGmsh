@@ -248,6 +248,22 @@ test("fill: none at rest, in edit or on hover; alpha 0.07 once a drag moves, fad
   assert.ok(gizmos.root.children.every((o) => !(o as THREE.Mesh).isMesh || o.raycast !== THREE.Mesh.prototype.raycast), "no part answers a raycast");
 });
 
+test("hud: a hidden root (the geometry phase) draws no handle, as it draws no trace", () => {
+  const gizmos = new PlaneGizmos(() => 0);
+  gizmos.sync(clipOf([planeOf()]), BOX);
+  const g = gizmoGeometry(planeOf(), BOX);
+  gizmos.frame(view(camera("ortho", [g.centre[0], g.centre[1] - 6, g.centre[2] + 4], g.centre)));
+  let renders = 0;
+  const renderer = { autoClear: true, clearDepth: () => {}, render: () => void renders++ };
+  gizmos.root.visible = false;
+  gizmos.renderHud(renderer);
+  assert.equal(renders, 0, "hidden: no handle pass");
+  gizmos.root.visible = true;
+  gizmos.renderHud(renderer);
+  assert.equal(renders, 1, "shown: the plane in edit draws its handles");
+  assert.equal(renderer.autoClear, true, "and the renderer's autoClear is given back");
+});
+
 // ---- the free canvas ----------------------------------------------------------------
 
 test("free rect: each obstacle trims its cheapest side with 8 px clearance; an anchor under chrome moves onto the plane under the free centre", () => {
