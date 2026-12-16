@@ -234,7 +234,7 @@ export interface ParticleStage {
 }
 
 /** One global series (232a §2.5a): one row per particle output, DATA (T, 1, nComp), with its own STEP and TIME. */
-export interface ParticleSeries extends ParticleField {
+interface ParticleSeries extends ParticleField {
   /** the rows every one of DATA, STEP and TIME holds (a torn tail drops the rest) */
   rows: number;
 }
@@ -518,15 +518,27 @@ export class LadrunoParticles {
   private readDomain(results: PGroup): Pick<ParticleStage, "series" | "refusedSeries"> {
     const series: ParticleSeries[] = [];
     const refusedSeries: { series: string; reason: string }[] = [];
-    if (!results.keys().includes("ON_DOMAIN")) return { series, refusedSeries };
-    const dom = results.get("ON_DOMAIN");
-    if (!(dom instanceof this.ctors.Group)) return { series, refusedSeries: [{ series: "ON_DOMAIN", reason: `${results.path}/ON_DOMAIN is not a group (C2-DOMAIN)` }] };
-    for (const name of (dom as unknown as PGroup).keys()) {
+    // The series are not the particles: a damaged ON_DOMAIN (an h5wasm Error, a plain Error) is refused alone, and the stage still reads, as the Python reader reads it.
+    const refuse = (name: string, err: unknown): void => {
+      if (!(err instanceof ParticleContractError) && !(err instanceof Error && err.constructor === Error)) throw err;
+      refusedSeries.push({ series: name, reason: err.message });
+    };
+    let dom: PGroup;
+    try {
+      if (!results.keys().includes("ON_DOMAIN")) return { series, refusedSeries };
+      const g = results.get("ON_DOMAIN");
+      if (!(g instanceof this.ctors.Group)) throw new ParticleContractError("C2-DOMAIN", `${results.path}/ON_DOMAIN is not a group`);
+      dom = g as unknown as PGroup;
+      dom.keys();
+    } catch (err) {
+      refuse("ON_DOMAIN", err);
+      return { series, refusedSeries };
+    }
+    for (const name of dom.keys()) {
       try {
-        series.push(readSeriesMeta((dom as unknown as PGroup).get(name), name, this.ctors, `${results.path}/ON_DOMAIN/${name}`));
+        series.push(readSeriesMeta(dom.get(name), name, this.ctors, `${results.path}/ON_DOMAIN/${name}`));
       } catch (err) {
-        if (!(err instanceof ParticleContractError)) throw err;
-        refusedSeries.push({ series: name, reason: err.message });
+        refuse(name, err);
       }
     }
     return { series, refusedSeries };
