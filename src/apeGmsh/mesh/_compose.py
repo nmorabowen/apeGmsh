@@ -173,6 +173,11 @@ class ComposeDroppedStreamWarning(UserWarning):
     empty today: ``elements.rebar_elements`` is carried since AS2a
     (ADR 0117 D4).  Carried streams and empty ones stay silent.  Silence per call with
     ``warnings.simplefilter("ignore", ComposeDroppedStreamWarning)``.
+
+    It also fires once per module whose file carries a building
+    registration (``/building``, ADR 0143 Amendment 1): the composed model
+    keeps the host's registration only, because a rotation, a translation
+    and two level ladders have no safe merge (:func:`_warn_dropped_building`).
     """
 
 
@@ -2000,6 +2005,9 @@ def _rewrite_source_for_compose(
     # bundle (none today).  Warn once per non-empty one so a drop is
     # never silent (B2-2 / D9).
     _warn_dropped_streams(source, label=label)
+    # The module's building registration never travels: the host's does
+    # (ADR 0143 Amendment 1).  Warn once for this module if it had one.
+    _warn_dropped_building(source, label=label)
 
     # 7. Joined module_label arrays (Phase 3E.1).  The source's
     #    per-row ``_module_label`` arrays carry inner labels from
@@ -3029,6 +3037,12 @@ def _merge_bundle_into_fem(
         composed_from=new_composed_from,
         units=merged_units,
     )
+    # ADR 0143 Amendment 1: the host's building registration rides on the
+    # merged snapshot unchanged; the module's was dropped, with one
+    # warning, by :func:`_warn_dropped_building`.  ``building`` is not a
+    # constructor parameter (no hash reads it), so the fresh FEMData
+    # starts at ``None`` and must be given it here.
+    new_fem.building = fem.building
 
     # ── 11. Append the bundle's constraint / load / SP records.  One
     #       pass routes every record to its broker bucket, then one
@@ -3279,7 +3293,7 @@ def _rebuilt_fem(fem: "FEMData") -> "FEMData":
     ``fem.partitions``.  Pass mesh_selection + composed_from + info
     through unchanged so the chain head is otherwise intact."""
     from .FEMData import FEMData as _FEMData
-    return _FEMData(
+    new = _FEMData(
         nodes=fem.nodes,
         elements=fem.elements,
         info=fem.info,
@@ -3287,6 +3301,10 @@ def _rebuilt_fem(fem: "FEMData") -> "FEMData":
         composed_from=fem.composed_from,
         units=getattr(fem, "units", None),
     )
+    # The host's building registration (ADR 0143 Amendment 1), which
+    # the constructor does not take.
+    new.building = fem.building
+    return new
 
 
 def _run_compose_verifier(
@@ -3770,6 +3788,35 @@ def _warn_dropped_streams(source: "FEMData", *, label: str) -> None:
             ComposeDroppedStreamWarning,
             stacklevel=4,
         )
+
+
+def _warn_dropped_building(source: "FEMData", *, label: str) -> None:
+    """Emit one :class:`ComposeDroppedStreamWarning` if the source module
+    carries a building registration (ADR 0143 Amendment 1).
+
+    Compose and ``Assembly`` carry the host's registration only.  A
+    module's levels and grid lines are not merged into it: the module is
+    placed by a rotation and a translation, and two level ladders cannot
+    share one strictly increasing table.  So the module's registration is
+    dropped, and this says so once per module, whether or not the host has
+    one.  A module without a registration stays silent.  Access is direct
+    (not ``getattr`` with a default): ``building`` is a public
+    :class:`FEMData` attribute, so a missing one is a contract break.
+    """
+    reg = source.building
+    if reg is None:
+        return
+    warnings.warn(
+        f"compose(label={label!r}): module carries a building registration "
+        f"({len(reg.levels)} levels, {len(reg.grids)} grid lines) that "
+        f"compose does not carry; the composed model keeps the host's "
+        f"registration only (none without a host). Declare the levels and "
+        f"grid lines on the host, or set them on the merged snapshot with "
+        f"fem.with_building(reg); silence with warnings.simplefilter("
+        f"\"ignore\", ComposeDroppedStreamWarning).",
+        ComposeDroppedStreamWarning,
+        stacklevel=4,
+    )
 
 
 # ---------------------------------------------------------------------------
