@@ -52,7 +52,7 @@ Read this before changing anything under `src/apeGmsh/viewers/`, `tests/viewers/
 - [ ] A new diagram kind lives in `diagrams/` and registers (`test_diagram_kind_registry.py`),
       overrides `sync_substrate_points` and `set_visible` (`test_deform_follow_contract.py`;
       the base `set_visible` walks the dead `_actors`), and imports no vtk
-      (`tests/test_diagrams_pure_no_pyvista.py`).
+      (tests/test_diagrams_pure_no_pyvista.py (deleted in V5)).
 - [ ] **Fixed one instance of a pattern? Grep for its siblings before pushing.** Every viewer
       guard incident was a sibling site the first fix missed: #593→#620, #1122→#1123,
       #743→#782, #781→#878, #374→184b5734.
