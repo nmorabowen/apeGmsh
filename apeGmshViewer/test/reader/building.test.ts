@@ -15,7 +15,10 @@
 // The test writes a lone surrogate there instead, which h5wasm stores as the
 // bytes ED B3 BF; Python's decoder refuses those too (not UTF-8), so the case
 // still pins `columns`. `SUBSTITUTED` lists it, and the test fails if another
-// case needs a substitute.
+// case needs a substitute. h5wasm cannot write a named datatype either: for a
+// case whose `group` is "datatype" the test reads the file the Python suite
+// writes with its own `_apply` and commits (fixtures/building/, `PYTHON_BUILT`;
+// tests/test_building_zone.py reads the same bytes).
 
 import assert from "node:assert/strict";
 import { readFileSync, statSync } from "node:fs";
@@ -52,7 +55,7 @@ interface Spec {
 interface Case {
   id: string;
   expect: { read?: string; app?: string; write?: string; verb?: string };
-  group?: boolean;
+  group?: boolean | "datatype" | "dangling-link";
   meta?: Record<string, string | null>;
   attrs?: Record<string, AttrSpec | null>;
   tables?: Record<string, Record<string, ColumnSpec | null> | null>;
@@ -62,9 +65,12 @@ const CASES = JSON.parse(readFileSync(fixture("building_cases.json"), "utf8")) a
 const READ = CASES.cases.filter((c) => c.expect.read !== undefined);
 /** The cases whose bytes h5wasm cannot write, each written with a stand-in that Python refuses alike (see the header). */
 const SUBSTITUTED = ["columns-non-utf8"];
+/** The cases h5wasm cannot write at all (a named datatype called building): the Python suite's committed files. */
+const PYTHON_BUILT = ["version-datatype-without-key", "columns-datatype-with-key"];
+const pythonBuilt = (id: string) => fileURLToPath(new URL(`fixtures/building/${id}.h5`, import.meta.url));
 
 /** Python's `_merged`: the base zone with the case's overrides, null deleting an entry. */
-function merged(c: Case): { group: boolean; spec: Spec } {
+function merged(c: Case): { group: NonNullable<Case["group"]>; spec: Spec } {
   const spec = structuredClone(CASES.base);
   for (const [k, v] of Object.entries(c.meta ?? {})) {
     if (v === null) delete spec.meta[k];
@@ -93,6 +99,7 @@ const flat = (data: unknown[]): number[] => data.flatMap((x) => (Array.isArray(x
 const shapeOf = (spec: ColumnSpec): number[] => spec.shape ?? (Array.isArray(spec.data[0]) ? [spec.data.length, (spec.data[0] as unknown[]).length] : [spec.data.length]);
 
 let substituted: string[] = [];
+let usedPythonBuilt: string[] = [];
 /** A utf8 item: its hex decoded when the case gives bytes; bytes that are not UTF-8 become a lone surrogate h5wasm writes as ED B3 BF. */
 function utf8Item(c: Case, spec: ColumnSpec, item: unknown): string {
   if (!spec.hex) return item as string;
@@ -125,6 +132,10 @@ const dir = tempDir("agv-building-");
 
 /** A model.h5 (the neutral zone at the app's target, two nodes) carrying the case's zone, as Python's `_apply` writes it. */
 function writeCase(c: Case): string {
+  if (c.group === "datatype") {
+    if (!usedPythonBuilt.includes(c.id)) usedPythonBuilt.push(c.id);
+    return pythonBuilt(c.id);
+  }
   const path = join(dir, `${c.id}.h5`);
   const f = new h5wasm.File(path, "w");
   const meta = f.create_group("meta");
@@ -134,7 +145,8 @@ function writeCase(c: Case): string {
   nodes.create_dataset({ name: "coords", data: Float64Array.of(0, 0, 0, 1, 0, 0), shape: [2, 3] });
   const { group, spec } = merged(c);
   for (const [k, v] of Object.entries(spec.meta)) meta.create_attribute(k, v);
-  if (group) {
+  if (group === "dangling-link") f.create_soft_link("/no/such/building", "building");
+  else if (group === true) {
     const grp = f.create_group("building");
     for (const [k, v] of Object.entries(spec.attrs)) writeAttr(grp, k, v);
     for (const [table, cols] of Object.entries(spec.tables)) {
@@ -182,6 +194,7 @@ test("the fixture is the one the Python suite reads: every case but the verb's h
 
 test("parity (ADR 0143 invariant 5): the app answers every read case as Python does", () => {
   substituted = [];
+  usedPythonBuilt = [];
   const disagree: string[] = [];
   for (const c of READ) {
     const want = c.expect.app ?? c.expect.read!;
@@ -212,12 +225,44 @@ test("parity (ADR 0143 invariant 5): the app answers every read case as Python d
   }
   assert.deepEqual(disagree, [], `${READ.length - disagree.length} of ${READ.length} read cases agree`);
   assert.deepEqual(substituted, SUBSTITUTED, "the cases h5wasm cannot write byte for byte");
+  assert.deepEqual(usedPythonBuilt, PYTHON_BUILT, "the cases h5wasm cannot write at all");
 });
 
 test("the order-* cases: with two faults the app names the one Python names", () => {
   const order = READ.filter((c) => c.id.startsWith("order-"));
   assert.ok(order.length >= 11, `${order.length} order cases`);
   for (const c of order) assert.equal(answer(read(writeCase(c))), c.expect.read, c.id);
+});
+
+test("a declared row count that disagrees refuses from the metadata, before any value is read", () => {
+  // p0 declares 10^8 rows on unallocated chunks; the other grid columns hold 1. Reading p0's
+  // values would allocate 1.6 GB: the shapes alone refuse the zone.
+  const path2 = join(dir, "huge-g-p0.h5");
+  const h = new h5wasm.File(path2, "w");
+  h.create_group("meta").create_attribute("neutral_schema_version", `${NEUTRAL_TARGET.major}.${NEUTRAL_TARGET.minor}.0`);
+  (h.get("meta") as h5wasm.Group).create_attribute("building_schema_version", "1.0.0");
+  const nodes = h.create_group("nodes");
+  nodes.create_dataset({ name: "ids", data: BigInt64Array.of(1n, 2n) });
+  nodes.create_dataset({ name: "coords", data: Float64Array.of(0, 0, 0, 1, 0, 0), shape: [2, 3] });
+  const b = h.create_group("building");
+  b.create_attribute("up", "+z");
+  b.create_attribute("tol", Float64Array.of(0.001), []);
+  const lv = b.create_group("levels");
+  lv.create_dataset({ name: "name", data: ["Base", "L1"], dtype: "S" });
+  lv.create_dataset({ name: "elevation", data: Float64Array.of(0, 3) });
+  const gr = b.create_group("grids");
+  gr.create_dataset({ name: "name", data: ["A"], dtype: "S" });
+  gr.create_dataset({ name: "family", data: ["letters"], dtype: "S" });
+  gr.create_dataset({ name: "p0", data: Float64Array.of(0, 0), shape: [1, 2], maxshape: [null, 2], chunks: [1024, 2] });
+  gr.create_dataset({ name: "p1", data: Float64Array.of(0, 10), shape: [1, 2] });
+  (gr.get("p0") as h5wasm.Dataset).resize([100_000_000, 2]);
+  h.close();
+  const t0 = performance.now();
+  const r = read(path2);
+  assert.ok(r.building.status === "refused", JSON.stringify(r.building));
+  assert.equal(r.building.reason, "columns");
+  assert.match(r.building.detail, /\/building\/grids columns differ in length .*\(100000000, 2\)/);
+  assert.ok(performance.now() - t0 < 5000, "the refusal read no value");
 });
 
 test("a lone surrogate in a level name is a column that is not UTF-8, not a name-rule refusal", () => {

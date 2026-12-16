@@ -5,15 +5,21 @@
 // "`/building`"; the parity oracle is tests/fixtures/building_cases.json, which
 // the Python suite builds with h5py and test/reader/building.test.ts with h5wasm.
 //
-// `readBuilding` never throws. It answers `absent` (no group and no key),
+// `readBuilding` never throws. It answers `absent` (no `/building` and no key),
 // `ready`, or `refused` naming the first fault in Python's order: `version`,
-// `columns` (levels, then grids, column by column, then each table's lengths),
-// `@up` and `@tol` as attributes, then `bad-up`, `bad-tol`, `empty`, the levels,
-// the level names, and each grid line whole (name, family, points, `duplicate`,
-// `zero-length`) before the next. A refusal takes the whole zone, never a row,
-// and is one banner; the model opens without it.
+// `columns`, `@up` then `@tol` as attributes (missing, or not a string / not a
+// float64 scalar), then `@up`'s value (`bad-up`), `@tol`'s value (`bad-tol`),
+// `empty`, the levels, the level names, and each grid line whole (name, family,
+// points, `duplicate`, `zero-length`) before the next. A refusal takes the whole
+// zone, never a row, and is one banner; the model opens without it.
 //
-// Three differences from Python, each stated:
+// `/building` is present when the root lists a link of that name, as h5py's `in`
+// reads it: a group, or a dataset, a named datatype, a dangling or an external
+// link, each refused (`columns` with the key, `version` without). Every `columns` check reads the
+// columns' metadata first (dtype, shape, equal row counts), so a declared row
+// count that disagrees refuses before any value is read.
+//
+// Four differences from Python, each stated:
 // - a newer minor of major 1 opens with one banner (ADR 0113 D7, the app's rule
 //   for every zone, `checkZoneVersion`); Python refuses it (INV-4);
 // - the stamp must be `X.Y.Z` (`checkZoneVersion`), where Python's
@@ -22,7 +28,9 @@
 //   text. h5wasm has decoded them already: a short bad sequence comes back as a
 //   lone surrogate, which no valid UTF-8 decodes to, so the app refuses it
 //   (`columns`) too; a longer string comes back with U+FFFD, which valid text
-//   may hold, so the app cannot tell it from text (userRules.ts states the same).
+//   may hold, so the app cannot tell it from text (userRules.ts states the same);
+// - h5wasm does not follow an external link: one named `building` is refused
+//   (not a group), where h5py opens its target when the target exists.
 
 import type { BuildingGridLine, BuildingReason, BuildingZone, Param } from "../model/types.ts";
 import { H5T_CSET_UTF8, H5T_FLOAT, H5T_INTEGER, H5T_STRING, isDataset, isGroup, resolves } from "./h5util.ts";
@@ -123,7 +131,7 @@ function decode(
   checkVersion: BuildingVersionCheck,
   banners: string[],
 ): BuildingZone {
-  const hasGroup = resolves(h5, root, GROUP);
+  const hasGroup = present(root, GROUP);
   const hasKey = Object.hasOwn(meta, BUILDING_KEY);
   if (!hasGroup && !hasKey) return { status: "absent" };
   if (hasGroup && !hasKey) refuse("version", `/building is present but /meta carries no ${BUILDING_KEY}`);
@@ -136,18 +144,26 @@ function decode(
   }
 
   const grp = root.get(GROUP);
-  if (!isGroup(h5, grp)) refuse("columns", "/building is not a group");
+  if (!isGroup(h5, grp)) refuse("columns", "/building is not a group (a dataset, a named datatype, or a link that opens none)");
+  // Python's `_column` per table; every fault here is `columns`, so the metadata of
+  // both tables is judged before a value is read.
   const levels = table(h5, grp, "levels");
-  const names = strings(h5, levels, "levels", "name");
-  const elevation = floats(h5, levels, "levels", "elevation", 1);
-  if (names.length !== elevation.length) refuse("columns", "/building/levels columns differ in length");
+  const lvName = stringColumn(h5, levels, "levels", "name");
+  const lvElevation = floatColumn(h5, levels, "levels", "elevation", 1);
+  sameRows("levels", [lvName, lvElevation]);
   const grids = table(h5, grp, "grids");
-  const gridName = strings(h5, grids, "grids", "name");
-  const family = strings(h5, grids, "grids", "family");
-  const p0 = floats(h5, grids, "grids", "p0", 2);
-  const p1 = floats(h5, grids, "grids", "p1", 2);
+  const grName = stringColumn(h5, grids, "grids", "name");
+  const grFamily = stringColumn(h5, grids, "grids", "family");
+  const grP0 = floatColumn(h5, grids, "grids", "p0", 2);
+  const grP1 = floatColumn(h5, grids, "grids", "p1", 2);
+  sameRows("grids", [grName, grFamily, grP0, grP1]);
+  const names = strings(lvName);
+  const elevation = floats(lvElevation);
+  const gridName = strings(grName);
+  const family = strings(grFamily);
+  const p0 = floats(grP0);
+  const p1 = floats(grP1);
   const g = gridName.length;
-  if (family.length !== g || p0.length !== 2 * g || p1.length !== 2 * g) refuse("columns", "/building/grids columns differ in length");
   attrUp(grp);
   const tol = attrTol(grp);
 
@@ -223,28 +239,27 @@ function table(h5: BuildingH5, grp: Group, name: string): Group {
   return sub;
 }
 
+/** h5py's `name in parent` for one name: the link is listed, whatever it leads to (h5py 3 lists a dangling link too). */
+const present = (parent: { keys(): string[] }, name: string): boolean => parent.keys().includes(name);
+
 function column(h5: BuildingH5, t: Group, tableName: string, name: string): Dataset {
   const ds = resolves(h5, t, name) ? t.get(name) : null;
   if (!isDataset(h5, ds)) refuse("columns", `/building/${tableName}/${name} is missing or not a dataset`);
   return ds;
 }
 
-/** A 1-D variable-length UTF-8 string column (Python's `_column` for `name`, `family`), or `columns`. */
-function strings(h5: BuildingH5, t: Group, tableName: string, name: string): string[] {
+/** A 1-D variable-length UTF-8 string column, judged by its metadata (Python's `_column` for `name`, `family`), or `columns`. */
+function stringColumn(h5: BuildingH5, t: Group, tableName: string, name: string): Dataset {
   const ds = column(h5, t, tableName, name);
   const m = ds.metadata;
-  const path = `/building/${tableName}/${name}`;
   if (m.type !== H5T_STRING || m.cset !== H5T_CSET_UTF8 || m.vlen !== true || shapeOf(m).length !== 1) {
-    refuse("columns", `${path} must be a 1-D variable-length UTF-8 string column; got ${dtypeText(m)}, shape ${shapeText(shapeOf(m))}`);
+    refuse("columns", `/building/${tableName}/${name} must be a 1-D variable-length UTF-8 string column; got ${dtypeText(m)}, shape ${shapeText(shapeOf(m))}`);
   }
-  const v = ds.value;
-  if (!Array.isArray(v) || !v.every((s) => typeof s === "string")) refuse("columns", `${path} did not read as strings`);
-  if (v.some((s: string) => LONE_SURROGATE.test(s))) refuse("columns", `${path} is not valid UTF-8`);
-  return v as string[];
+  return ds;
 }
 
-/** A float64 column, `(L,)` (`cols` 1) or `(G, 2)` (`cols` 2), row-major (Python's `_column`), or `columns`. */
-function floats(h5: BuildingH5, t: Group, tableName: string, name: string, cols: 1 | 2): Float64Array {
+/** A float64 column of shape `(L,)` (`cols` 1) or `(G, 2)` (`cols` 2), judged by its metadata (Python's `_column`), or `columns`. */
+function floatColumn(h5: BuildingH5, t: Group, tableName: string, name: string, cols: 1 | 2): Dataset {
   const ds = column(h5, t, tableName, name);
   const m = ds.metadata;
   const s = shapeOf(m);
@@ -252,8 +267,27 @@ function floats(h5: BuildingH5, t: Group, tableName: string, name: string, cols:
   if (m.type !== H5T_FLOAT || m.size !== 8 || !shapeOk) {
     refuse("columns", `/building/${tableName}/${name} must be float64 of shape ${cols === 1 ? "(L,)" : "(G, 2)"}; got ${dtypeText(m)}, shape ${shapeText(s)}`);
   }
+  return ds;
+}
+
+/** One row count for every column of a table, read from the metadata (no value is read), or `columns`. */
+function sameRows(tableName: string, cols: readonly Dataset[]): void {
+  const rows = new Set(cols.map((ds) => shapeOf(ds.metadata)[0]));
+  if (rows.size > 1) refuse("columns", `/building/${tableName} columns differ in length (${cols.map((ds) => `${ds.path} ${shapeText(shapeOf(ds.metadata))}`).join(", ")})`);
+}
+
+/** A string column's values; a lone surrogate is bytes that are not UTF-8 (see the header), so `columns`. */
+function strings(ds: Dataset): string[] {
   const v = ds.value;
-  if (!(v instanceof Float64Array)) refuse("columns", `/building/${tableName}/${name} did not read as float64`);
+  if (!Array.isArray(v) || !v.every((s) => typeof s === "string")) refuse("columns", `${ds.path} did not read as strings`);
+  if (v.some((s: string) => LONE_SURROGATE.test(s))) refuse("columns", `${ds.path} is not valid UTF-8`);
+  return v as string[];
+}
+
+/** A float64 column's values, row-major. */
+function floats(ds: Dataset): Float64Array {
+  const v = ds.value;
+  if (!(v instanceof Float64Array)) refuse("columns", `${ds.path} did not read as float64`);
   return v;
 }
 

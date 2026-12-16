@@ -43,6 +43,7 @@ from apeGmsh._kernel.building import (
     build_registration,
 )
 from apeGmsh.mesh.FEMData import FEMData
+from apeGmsh.mesh._building_h5 import decode_building
 from apeGmsh.opensees._internal.schema_version import (
     BUILDING,
     BUILDING_KEY,
@@ -261,7 +262,14 @@ def _apply(f: h5py.File, case: dict) -> None:
     group, spec = _merged(case)
     for k, v in spec["meta"].items():
         f["meta"].attrs[k] = v
-    if not group:
+    if group == "datatype":  # a named datatype where the group belongs
+        f["building"] = np.dtype("f8")
+        return
+    if group == "dangling-link":  # a soft link to nothing: h5py's `in` reads it absent
+        f["building"] = h5py.SoftLink("/no/such/building")
+        return
+    if group is not True:
+        assert group is False, group
         return
     grp = f.create_group("building")
     for k, v in spec["attrs"].items():
@@ -384,6 +392,46 @@ def test_i5_hand_damaged_file(plain_file: Path, tmp_path: Path, case: dict) -> N
     # MalformedH5Error (the key and group disagreeing included).
     out_of_range = isinstance(cause.__cause__, SchemaVersionError)
     assert isinstance(ei.value, SchemaVersionError) is out_of_range
+
+
+#: The files the app reads for the cases h5wasm cannot write (a named datatype):
+#: written by :func:`write_app_files`, committed, and read here by Python.
+APP_FILES = REPO / "apeGmshViewer" / "test" / "reader" / "fixtures" / "building"
+_PY_BUILT = [c for c in _READ if c.get("group") == "datatype"]
+
+
+def write_app_files(out: Path = APP_FILES) -> list[Path]:
+    """Write each ``_PY_BUILT`` case into a minimal model.h5 (the neutral key
+    and two nodes) with :func:`_apply`. Run ``python tests/test_building_zone.py``
+    to regenerate them after a case changes."""
+    out.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for case in _PY_BUILT:
+        path = out / f"{case['id']}.h5"
+        with h5py.File(path, "w") as f:
+            f.create_group("meta").attrs["neutral_schema_version"] = NEUTRAL_CURRENT
+            nodes = f.create_group("nodes")
+            nodes.create_dataset("ids", data=np.array([1, 2], dtype=np.int64))
+            nodes.create_dataset("coords", data=np.zeros((2, 3)))
+            _apply(f, case)
+        paths.append(path)
+    return paths
+
+
+@pytest.mark.parametrize("case", _PY_BUILT, ids=[c["id"] for c in _PY_BUILT])
+def test_i5_app_files_read_as_their_case(case: dict) -> None:
+    """The committed file the app reads in place of an h5wasm-built one holds
+    the case (a named datatype at /building, the case's key) and Python reads
+    it with the case's reason, so the two suites judge the same bytes."""
+    path = APP_FILES / f"{case['id']}.h5"
+    assert path.is_file(), f"{path} is missing: run python tests/test_building_zone.py"
+    _, spec = _merged(case)
+    with h5py.File(path, "r") as f:
+        assert isinstance(f["building"], h5py.Datatype)
+        assert {k: f["meta"].attrs[k] for k in f["meta"].attrs if k != "neutral_schema_version"} == spec["meta"]
+        with pytest.raises(BuildingError) as ei:
+            decode_building(f)
+    assert ei.value.reason == case["expect"]["read"], str(ei.value)
 
 
 def test_i5_version_range_cases_are_schema_version_errors(
@@ -802,3 +850,8 @@ def test_a_registered_copy_is_written_after_the_plain_one(
     _box_session_writes("auto_plain_then_declared", plain_then_declared)
     assert inside == [_reg()]
     assert FEMData.from_h5(target).building == _reg()
+
+
+if __name__ == "__main__":
+    for written in write_app_files():
+        print(written)
