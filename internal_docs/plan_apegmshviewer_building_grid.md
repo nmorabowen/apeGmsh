@@ -217,6 +217,35 @@ Inspector, Sources), the **phase bar** says *when*. Levels and grids are
 
 S1 can start before S2: it is a refactor proven by today's tests.
 
+## Staffing: which agent, which effort, per slice
+
+From the program roster (`internal_docs/program/PROGRAM.md` §2), under its
+rules: Opus builds and reviews semantic slices, a mechanical slice proven by
+its own check needs no reviewer, and an irreversible format gets two
+independent architect briefs that the maintainer ratifies. Fable appears only
+where that rule asks for it (the second, independent brief).
+
+| Slice | Class | Design | Build | Review | Human step |
+|---|---|---|---|---|---|
+| S0 probe | mechanical | — | `prog-mechanic` (Sonnet, medium): move the probe into `renderer/harness/planes.ts`, add `measure --planes=N` | none (its output is the proof) | **maintainer** runs it on the AMD 860M machine and commits the ledger row; accepts ADR 0143 |
+| S1 kernel | semantic | — (D3 is the design) | `prog-builder-opus` (Opus, high) | `prog-reviewer-opus` (Opus, high) | — |
+| S2 `g.building` + `/building` zone | semantic, **irreversible format** | `prog-architect-opus` (Opus, max) **and** `prog-architect-fable` (Fable, xhigh), independent briefs on the zone layout only | `prog-builder-opus` (Opus, high) | `prog-reviewer-opus` | maintainer ratifies the zone layout |
+| S1b + S3 + S4 visuals | semantic, UI | `viewer-ui-designer` (Opus): **one** brief covering D5 and D6 (handles, traces, card, bubbles), with wireframes and acceptance criteria, written once before S1b | `prog-builder-opus` (Opus, high), one slice at a time | `prog-reviewer-opus` + before/after stills (`apegmsh-viewers-visual-check`) | maintainer looks at the stills |
+| S5 Spotlight, keys, `apegmsh-view/2`, workspace override | semantic; the view-spec v2 grammar is an **external contract** | both architects on the `apegmsh-view/2` keys only | `prog-builder-opus` (Opus, high) | `prog-reviewer-opus` | maintainer ratifies the v2 keys |
+| S6 membership, drift plot, storey seeding | semantic | — | `prog-builder-opus` (Opus, high) | `prog-reviewer-opus` | — |
+| Checks across the link | measurement | — | `prog-auditor` (Haiku, low): the plane-cost row after S1 and S1b, and the "no change for users" claim of S1 | — | — |
+
+**The orchestrator** for the link is Opus at high: the first slices set the
+kernel that everything after them depends on. **Parallel lanes:** S0 ∥ S1 ∥
+S2 ∥ the design brief. S1b, then S3 and S4, follow the brief. At most three
+workers run at once (PROGRAM.md §1: 3–4 sessions).
+
+**Why not cheaper.** S1 changes the one path every cut goes through, and its
+oracle is behaviour that must not change, so it gets Opus at high, not Sonnet.
+The UI slices are judged by eye against a brief, which is where a weaker model
+produces the oversized arrow this ADR is fixing. **Why not dearer.** No slice
+outside the two formats needs an architect, and no worker needs max effort.
+
 ## Edge cases the ADR must answer
 
 - Skewed grids: handled by D2/D3 (the plane's normal comes from the segment).
@@ -231,8 +260,7 @@ S1 can start before S2: it is a refactor proven by today's tests.
 
 ## Open questions for the owner
 
-1. Python verb home: a new `g.building.*` composite, or `fem.building` on the
-   saved model data?
+1. ~~Python verb home~~: decided 2026-12-16, `g.building` (ADR 0143 D1).
 2. Should `StoryForces` / `StoryDrifts` default to the registered levels?
 3. Cut-face caps on building cuts: off by default, or on for the bounding
    planes only?

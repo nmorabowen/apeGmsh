@@ -65,6 +65,12 @@ A model may carry an optional `/building` zone in `model.h5`, written by apeGmsh
 the viewer. Without the zone the feature does not exist for that model: no card, no
 overlay, no commands, no keys.
 
+The Python verb is a new session composite, **`g.building`** (decided by the owner,
+2026-12-16), beside `g.loads`, `g.masses` and `g.constraints`: `g.building.levels(...)`,
+`g.building.grid(...)`, `g.building.grid_lines(...)`. Like the other composites, what
+it declares travels into `FEMData` and from there to `model.h5`, so a reloaded model
+(`FEMData.from_h5`) still carries it.
+
 It lives in the model file, not the workspace, because the same levels feed
 `StoryForces` and `StoryDrifts`, and the viewer only reads files (ADR 0112). The viewer
 may later author or override a registration in `<stem>.workspace.h5` (S5), for a model
@@ -194,7 +200,7 @@ section planes, so they go in the right rail.
 | S0 | This ADR; the clip probe moved into the measure harness (`renderer/harness/planes.ts`) and run on the ledger machine | — |
 | S1 | Plane kernel: `state/clip.ts` to reference planes and cuts, user planes as the `user` source, cap raised (D3, D4). No change users can see; today's clip tests are the oracle | S0 |
 | S1b | Cut visuals (D5) on today's user planes, with stills | S1 |
-| S2 | Python: `levels` / `grid` / `grid_lines` declarations, the `/building` writer and reader, h5-schema bump; the viewer's reader and state slice | S0 |
+| S2 | Python: the `g.building` composite (`levels` / `grid` / `grid_lines`), the `/building` writer and reader, h5-schema bump; the viewer's reader and state slice | S0 |
 | S3 | Building card (D6) and building cuts with their cameras | S1, S2 |
 | S4 | Overlay: grid lines, bubbles, level tags | S2 |
 | S5 | Spotlight verbs and keys; `apegmsh-view/2` keys `story` / `plan` / `elevation`; authoring and override in `.workspace.h5`; "detect levels" as a suggestion | S3 |
@@ -204,8 +210,7 @@ S1 and S2 are independent and can run in parallel.
 
 ## Open questions
 
-1. **Where the Python verb lives**: a new `g.building.*` composite, or `fem.building` on
-   the saved model data?
+1. ~~Where the Python verb lives~~: decided 2026-12-16, `g.building` (D1).
 2. **Defaults in `building.py`**: should `StoryForces`, `StoryDrifts` and
    `StoryDisplacements` default to the registered levels when given none?
 3. **Caps on building cuts**: off by default, or on for the planes that bound the view?
