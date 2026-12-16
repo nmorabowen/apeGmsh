@@ -495,27 +495,18 @@ earlier run's `.ladruno` unless `overwrite=True`.
 
 **Agents do not open a viewer to check a solve.** apeGmshViewer is for
 humans who asked to look, and it needs declarations made while building the
-model (`viewer.md` §0). The Qt / web viewers below are **retiring**
-(2026-12-16); do not recommend them.
+model (`viewer.md` §0). The Qt and web viewers were deleted on
+2026-12-16.
 
 ```python
 results.viewer()                    # apeGmshViewer on the .ladruno; returns at once (Windows-only)
 
-# RETIRING trame surface — kept only so you can read old scripts; send the human to apeGmshViewer:
-results.show_web()                  # inline trame/pyvista; step slider + layer toggles
-
-# Standalone web app (outside a notebook; blocks until Ctrl-C):
-# results.serve_web(render_mode="client", port=8080)
-
 # Zero-setup sample — no .mpco/model.h5 needed:
-Results.demo().show_web()
+Results.demo().viewer()
 # verified: tests/test_results_demo.py::test_results_demo_classmethod
 ```
 
-`show_web`/`serve_web` take `render_mode` in `{"client"` (default, browser
-WebGL, fast)`, "server"` (kernel-side, image-streamed)`, "hybrid"}`, and
-need the `[viewer]` extra (trame; ipywidgets for the inline controls). Full
-surface (`results.inspect`, `results.stages`, `eigen_modes`, slabs) in
+Full surface (`results.inspect`, `results.stages`, `eigen_modes`, slabs) in
 `results.md`.
 
 ---

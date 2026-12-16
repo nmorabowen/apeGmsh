@@ -82,7 +82,8 @@ def count(surface: str, root: Path = SRC) -> int:
                 + from_recorders_loc((root / _RESULTS).read_text(encoding="utf-8")))
     total = sum(_tree_loc(d, root) for d in _DIRS.get(surface, ()))
     for f in _FILES.get(surface, ()):
-        total += loc((root / f).read_text(encoding="utf-8"))
+        if (root / f).is_file():  # a deleted file counts 0 (V5 deleted section_gui)
+            total += loc((root / f).read_text(encoding="utf-8"))
     return total
 
 

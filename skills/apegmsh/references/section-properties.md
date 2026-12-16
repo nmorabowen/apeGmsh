@@ -295,13 +295,11 @@ showed is reachable headless: `summary()`, `plot_mesh()`, `plot_section()`,
 
 `SectionDocument` is versioned JSON (`SECTION_DOC_VERSION`, with a
 floor, ADR 0113 amendment) describing ONE section. It is the source of
-truth; `launch_builder()` is an editor for it. **Parity law** — every
-GUI action is a document mutation, so anything the window does a
-script can do. One document, one lane.
+truth, and a script builds it. One document, one lane.
 
 ```python
 from apeGmsh.sections import (
-    SectionDocument, launch_builder, moment_curvature, handoff_snippet,
+    SectionDocument, moment_curvature, handoff_snippet,
 )
 doc = SectionDocument.new(name="col500", kind="fiber", units="N, mm")   # or "continuum"
 doc = SectionDocument.open("col500.section.json"); doc.save(path)

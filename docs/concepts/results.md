@@ -188,27 +188,16 @@ missing. Print first, query second.
 
 ## Seeing it
 
-The same object drives the viewers. `results.viewer()` opens the
-interactive Qt/VTK viewer. The default is `blocking=None` (auto):
-in-process and blocking from a terminal script, a subprocess
-inside a Jupyter kernel. An
-**explicit** `blocking=True` is still fatal to a Jupyter kernel. In a
-notebook use the kernel-safe web viewer, or open the run in
-apeGmshViewer, which returns at once:
+The same object opens the viewer. `results.viewer()` starts
+apeGmshViewer on the `.ladruno` and returns at once, so a notebook kernel
+keeps running:
 
 ```python
-results.show_web()                # kernel-safe web viewer, inline in the notebook
-results.show_web(stage="gravity") # activate a specific stage
 results.viewer()                  # apeGmshViewer on the .ladruno; kernel keeps running
-results.serve_web()               # standalone web app at a local URL
 ```
 
-`show_web()` renders through a `pyvista.trame` backend with a step slider
-and per-layer controls; `serve_web()` serves the same view as a standalone
-page outside Jupyter. Both need the viewer extra
-(`pip install "apeGmsh[viewer]"`). And if you just want to try them with
-nothing solved yet, `Results.demo().show_web()` renders a built-in
-cantilever-pushover sample. The viewers get a fuller treatment in the
+To try it with nothing solved yet, `Results.demo().viewer()` opens a
+built-in cantilever-pushover sample. The viewer gets a fuller treatment in the
 [save-reload-view tutorial](../tutorials/save-reload-view.md).
 
 That closes the loop the mental model opened: names go in at geometry time,

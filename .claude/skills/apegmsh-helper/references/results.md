@@ -777,14 +777,12 @@ report = results.assess(figures=True)
 print(report.text)                       # lineage is RES.LINEAGE in findings
 # inspect/diagnose stay inventory when you need a table or one empty query
 
-# Render (matplotlib only; the viewers below are RETIRING — use apeGmshViewer)
+# Render (matplotlib, or apeGmshViewer for a human)
 results.plot.contour("displacement_z", step=-1)    # [plot] extra
-results.show_web()                                  # RETIRING (trame/PyVista)
-results.serve_web(port=8080)                        # RETIRING
 results.viewer()                                    # apeGmshViewer on the .ladruno (Windows-only)
-results.export_animation("run.mp4", fps=30)         # RETIRING (§5)
+results.render("still.png")                         # a still through apeGmshViewer
 ```
 
 Locking tests (run green this session): `tests/test_results_bind.py`,
 `tests/test_results_modes.py`, `tests/test_result_chain.py`,
-`tests/test_results_demo.py`, `tests/viewers/test_trame_backend.py`.
+`tests/test_results_demo.py`.

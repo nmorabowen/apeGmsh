@@ -1122,11 +1122,6 @@ def test_qt_process_isolation_flags_b6_at_the_commit_that_had_the_bug(tmp_path: 
     assert [f.rule for f in quirks.scan(tmp_path)] == ["qt-process-isolation"]
 
 
-def test_qt_process_isolation_passes_b6_on_main(tmp_path: Path) -> None:
-    _write(tmp_path, B6, _real(B6))
-    assert quirks.scan(tmp_path) == []
-
-
 QT_THREAD = '''\
 import threading
 import pytest
@@ -1179,12 +1174,6 @@ def test_qt_process_isolation_is_scoped_to_tests(tmp_path: Path) -> None:
     assert _found(tmp_path) == []
 
 
-def test_qt_process_isolation_passes_test_properties_from_main(tmp_path: Path) -> None:
-    rel = "tests/sections/test_properties.py"
-    _write(tmp_path, rel, _real(rel))
-    assert quirks.scan(tmp_path) == []
-
-
 # --- openseespy-unmarked: an openseespy skip in no lane (2026-11-24 review) ---
 
 #: main before the fix: every file below skipped tests that no CI lane selects.
@@ -1204,8 +1193,10 @@ def test_openseespy_unmarked_flags_the_files_at_the_commit_that_had_the_bug(tmp_
     assert rules and set(rules) == {"openseespy-unmarked"}
 
 
-@pytest.mark.parametrize("rel", UNMARKED_FILES)
+@pytest.mark.parametrize("rel", [r for r in UNMARKED_FILES if (REPO_ROOT / r).is_file()])
 def test_openseespy_unmarked_passes_the_files_on_main(tmp_path: Path, rel: str) -> None:
+    # tests/test_reader_parity.py left with the Qt viewers (V5, 2026-12-16):
+    # the bug-commit half above still reads it from git.
     _write(tmp_path, rel, _real(rel))
     assert quirks.scan(tmp_path) == []
 
@@ -1338,11 +1329,6 @@ def _show(commit: str, rel: str) -> str:
 def test_qt_worker_gc_flags_properties_at_the_commits_that_had_the_bug(tmp_path: Path, commit: str) -> None:
     _write(tmp_path, PROPERTIES, _show(commit, PROPERTIES))
     assert [f.rule for f in quirks.scan(tmp_path)] == ["qt-worker-gc"]
-
-
-def test_qt_worker_gc_passes_properties_on_main(tmp_path: Path) -> None:
-    _write(tmp_path, PROPERTIES, _real(PROPERTIES))
-    assert quirks.scan(tmp_path) == []
 
 
 QT_WORKER = '''\

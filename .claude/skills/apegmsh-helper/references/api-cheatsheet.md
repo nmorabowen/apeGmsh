@@ -513,12 +513,12 @@ Omit `materials=` entirely for geometric-only mode (classic numbers).
 
 ## `SectionDocument` — declarative sections + builder (ADR 0080)
 
-Versioned JSON describing one section; `launch_builder()` is an editor
-for it (parity law: every GUI action is a document mutation).
+Versioned JSON describing one section, built in code (the Qt builder
+left in V5).
 
 ```python
 from apeGmsh.sections import (
-    SectionDocument, launch_builder, moment_curvature, handoff_snippet,
+    SectionDocument, moment_curvature, handoff_snippet,
 )
 doc = SectionDocument.new(name="col500", kind="fiber")   # or "continuum"
 doc.set_material("bars", uniaxial=("Steel01", {"fy": 420.0, "E": 200e3, "b": 0.01}))
