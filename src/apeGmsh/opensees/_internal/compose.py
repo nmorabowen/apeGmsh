@@ -224,7 +224,8 @@ def _compose_model_h5(
     (with a stub-FEM fallback to the bridge's own ``/meta`` +
     schema-version override), then the ``emitter``'s ``/opensees/...``
     enrichment, then apeGmsh.cuts v4 ``/opensees/cuts`` / ``/sweeps``,
-    then ``/provenance`` (ADR 0112 D3).
+    then ``/provenance`` (ADR 0112 D3) and ``/building`` (ADR 0143
+    Amendment 1, from ``fem.building``).
 
     Parameters
     ----------
@@ -277,6 +278,8 @@ def _compose_model_h5(
     from ...mesh._femdata_h5_io import (
         NEUTRAL_SCHEMA_VERSION,
         _write_provenance,
+        building_of,
+        write_building,
     )
     from ..emitter.h5 import SCHEMA_VERSION
     from ._computed_sections_h5 import write_computed_sections_into
@@ -318,6 +321,9 @@ def _compose_model_h5(
         encode_columns(prov_table, prov_base_dir)
         if prov_table is not None else None
     )
+    # ADR 0143 Amendment 1: the snapshot's building registration, checked
+    # before the file is opened (``None`` for a stub snapshot).
+    building = building_of(fem)
 
     with h5py.File(path, "w") as f:
         broker_used = _try_write_broker_zone(
@@ -374,6 +380,10 @@ def _compose_model_h5(
         # changes neither (V2a invariance).
         if prov_columns is not None and "meta" in f:
             _write_provenance(f, prov_columns, prov_base_dir)
+        # ADR 0143 Amendment 1: /building, read by no hash (neither the
+        # neutral allowlist behind fem_hash nor /opensees behind model_hash).
+        if building is not None and "meta" in f:
+            write_building(f, building)
 
         # ADR 0021 — stamp the lineage triple ``/meta/lineage/...``
         # after every zone is written.  ``fem_hash`` is recomputed
