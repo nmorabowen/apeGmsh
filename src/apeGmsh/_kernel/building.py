@@ -13,6 +13,10 @@ what ``FEMData.building`` carries and what the story extractors of
 * :class:`BuildingError` and :data:`REASONS`, the closed list of refusal
   reasons, spelled the same in Python and in the app's reader
   (``internal_docs/proposal_building_zone.md``, "The merged refusal list").
+* :class:`Levels` and :func:`registration_from`, what the ``g.building``
+  verbs declare and the one place their declarations become a
+  registration: the session at the verb and when it freezes a snapshot,
+  and the chain-phase router in a ``from_h5`` session (ADR 0143 S2b).
 
 A refusal takes the whole registration, never a row: dropping one level
 would renumber every story above it.
@@ -21,24 +25,34 @@ from __future__ import annotations
 
 import math
 import numbers
+import sys
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import TYPE_CHECKING, Any, Iterable, Sequence
 
 import numpy as np
 import numpy.typing as npt
 
 from ._names import name_problem
 
+if TYPE_CHECKING:
+    from apeGmsh.mesh.FEMData import FEMData
+
 __all__ = [
     "REASONS",
     "UP_VALUES",
+    "VERB_TOL",
     "BuildingError",
     "BuildingRegistration",
     "GridLine",
+    "Levels",
     "check_levels",
     "build_registration",
     "check_registration",
+    "default_tol",
     "level_names",
+    "plan_point",
+    "registration_from",
+    "snapshot_registration",
 ]
 
 FloatArray = npt.NDArray[np.float64]
@@ -147,7 +161,10 @@ def _name_rule(value: object, what: str, where: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _point(value: object, what: str, where: str) -> tuple[float, float]:
+def plan_point(value: object, what: str, where: str) -> tuple[float, float]:
+    """``value`` as two finite floats ``(x, y)``; anything else is refused
+    with ``bad-point`` (the grid points, and the plan pairs the
+    ``g.building.grid_lines`` verb builds them from)."""
     if isinstance(value, (str, bytes)):  # "12" would read as (1.0, 2.0)
         raise BuildingError(
             "bad-point", f"{where}: {what} must be two numbers (x, y); got {value!r}.")
@@ -181,8 +198,8 @@ class GridLine:
         where = f"GridLine {self.name!r}"
         _name_rule(self.name, "grid name", where)
         _name_rule(self.family, "family", where)
-        object.__setattr__(self, "p0", _point(self.p0, "p0", where))
-        object.__setattr__(self, "p1", _point(self.p1, "p1", where))
+        object.__setattr__(self, "p0", plan_point(self.p0, "p0", where))
+        object.__setattr__(self, "p1", plan_point(self.p1, "p1", where))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -345,8 +362,8 @@ def _check_grid_row(line: object, seen: set[str], tol: float, where: str) -> Non
     line_where = f"{where}: grid {line.name!r}"
     _name_rule(line.name, "grid name", line_where)
     _name_rule(line.family, "family", line_where)
-    p0 = _point(line.p0, "p0", line_where)
-    p1 = _point(line.p1, "p1", line_where)
+    p0 = plan_point(line.p0, "p0", line_where)
+    p1 = plan_point(line.p1, "p1", line_where)
     if line.name in seen:
         raise BuildingError(
             "duplicate", f"{where}: two grid lines are named {line.name!r}.")
@@ -356,3 +373,118 @@ def _check_grid_row(line: object, seen: set[str], tol: float, where: str) -> Non
             "zero-length",
             f"{line_where}: |p1 - p0| must exceed tol={tol!r}; got "
             f"p0={p0}, p1={p1}.")
+
+
+# ---------------------------------------------------------------------------
+# The declarations (the g.building verbs, ADR 0143 S2b)
+# ---------------------------------------------------------------------------
+
+#: The tolerance a declaration is checked with before a snapshot resolves
+#: its own: the smallest positive normal float, so the rules that read
+#: ``tol`` (a level spacing, a grid line's length) refuse only a spacing or
+#: a length of zero.  Never stored: a registration takes the declared
+#: ``tol`` or the one :func:`default_tol` resolves when a snapshot freezes.
+VERB_TOL: float = sys.float_info.min
+
+
+@dataclass(frozen=True, kw_only=True)
+class Levels:
+    """The levels one ``g.building.levels()`` call declared.
+
+    ``elevations`` are the levels along ``up``, base first; ``names`` holds
+    one name per level (``Base, Story1, ...`` when declared as ``None``);
+    ``tol`` is the declared tolerance, or ``None`` for the one the snapshot
+    resolves (:func:`default_tol`).  Built only through the registration
+    rules (:func:`build_registration`), so an instance always holds them
+    under its own ``tol`` (or :data:`VERB_TOL`).
+    """
+
+    elevations: tuple[float, ...]
+    names: tuple[str, ...] | None = None
+    tol: float | None = None
+
+    def __post_init__(self) -> None:
+        where = "Levels"
+        elevations, _, _ = _rows(self.elevations, (), ())
+        if not elevations:
+            check_levels(elevations, where)  # levels-count
+        names = (level_names(None, len(elevations), where)
+                 if self.names is None else _rows((), self.names, ())[1])
+        tol = None if self.tol is None else _as_tol(self.tol)
+        reg = build_registration(
+            tol=VERB_TOL if tol is None else tol,  # type: ignore[arg-type]
+            levels=elevations, names=names)
+        object.__setattr__(self, "elevations", reg.levels)
+        object.__setattr__(self, "names", reg.names)
+        object.__setattr__(self, "tol", None if tol is None else reg.tol)
+
+
+def default_tol(coords: object) -> float:
+    """``1e-6 * max(d, 1)``, ``d`` the diagonal of the bounding box of
+    ``coords`` (``(N, 3)``; ``0`` when there are no nodes): the tolerance a
+    snapshot resolves when no ``levels(..., tol=)`` declared one, the rule
+    ``opensees/building.py`` applies to its own ``tol=None``."""
+    xyz = np.asarray(coords, dtype=np.float64)
+    span = (float(np.linalg.norm(xyz.max(axis=0) - xyz.min(axis=0)))
+            if xyz.size else 0.0)
+    return 1e-6 * max(span, 1.0)
+
+
+def registration_from(
+    base: BuildingRegistration | None,
+    declarations: Iterable[Levels | GridLine],
+    *,
+    tol: float,
+) -> BuildingRegistration | None:
+    """``base`` with ``declarations`` added in order, checked whole.
+
+    A :class:`Levels` sets the levels, and is refused with
+    ``levels-redeclared`` when ``base`` or an earlier declaration already
+    set them; a :class:`GridLine` is appended after ``base``'s lines.  The
+    tolerance is the last declared ``Levels.tol``, else ``base.tol``, else
+    ``tol``.  Every other rule is :func:`build_registration`'s, so a
+    declaration is refused with the reason a stored zone would be.
+    ``None`` when there is no ``base`` and nothing was declared.
+    """
+    if base is not None:
+        check_registration(base)
+        levels, names = base.levels, base.names
+        lines = list(base.grids)
+        resolved = base.tol
+    else:
+        levels, names, lines, resolved = (), (), [], tol
+    declared: float | None = None
+    for defn in declarations:
+        if isinstance(defn, Levels):
+            if levels:
+                raise BuildingError(
+                    "levels-redeclared",
+                    f"BuildingRegistration: the levels are already declared "
+                    f"({list(levels)}); a building has one ladder.  Call "
+                    f"g.building.clear() first to replace it.")
+            levels, names = defn.elevations, defn.names or ()
+            if defn.tol is not None:
+                declared = defn.tol
+        elif isinstance(defn, GridLine):
+            lines.append(defn)
+        else:
+            raise TypeError(
+                f"registration_from: {type(defn).__name__} is not a "
+                f"building declaration (Levels or GridLine).")
+    if not levels and not lines:
+        return None
+    return build_registration(
+        tol=resolved if declared is None else declared,
+        levels=levels, names=names,
+        grids=[(g.name, g.family, g.p0, g.p1) for g in lines])
+
+
+def snapshot_registration(
+    fem: "FEMData", declarations: Iterable[Levels | GridLine],
+) -> BuildingRegistration | None:
+    """``fem``'s registration with ``declarations`` added, ``tol``
+    resolved from ``fem``'s nodes (:func:`default_tol`) when neither the
+    registration nor a declaration fixes one.  What a snapshot freezes,
+    and what the chain-phase router adds to a loaded model."""
+    return registration_from(
+        fem.building, declarations, tol=default_tol(fem.nodes.coords))

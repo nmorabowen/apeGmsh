@@ -2153,6 +2153,14 @@ class FEMData:
             # ADR 0112 D3: carry the session's provenance, unhashed.
             from apeGmsh._internal.provenance import table_for
             fem.provenance = table_for(session)
+            # ADR 0143 S2b: the g.building declarations, ``tol`` resolved
+            # from this snapshot's nodes unless declared.  A session class
+            # without the composite (a Part) declares none.
+            if any(spec[0] == "building" for spec in type(session)._COMPOSITES):
+                from apeGmsh._kernel.building import snapshot_registration
+                fem.building = snapshot_registration(
+                    fem, [*session.building.level_defs,
+                          *session.building.grid_defs])
             # ADR 0112 D1: the view this snapshot is of the mesh, so
             # end() can re-extract it and compare like with like.
             fem.extract_view = (dim, bool(remove_orphans))

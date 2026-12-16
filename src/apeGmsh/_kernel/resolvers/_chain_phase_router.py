@@ -43,6 +43,15 @@ nodes, drops coincident corners, and runs the same pure-numpy
 uses.  Output ``InterpolationRecord`` rows land on
 ``fem.elements.constraints`` via ``with_constraint(record)``.
 
+Building declarations (ADR 0143 S2b)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``g.building``'s ``Levels`` and ``GridLine`` resolve against nothing:
+the branch adds them to ``fem.building`` through
+:func:`~apeGmsh._kernel.building.snapshot_registration`, so a
+``from_h5`` session can add grid lines (or the levels) to the
+registration its file carries, refused with the reason the verb gives.
+
 Tied contact (Compose v1.1-A.2 PR B / ADR 0041)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -196,6 +205,14 @@ def route_def_to_fem(fem: "FEMData", defn) -> "FEMData | None":
     )
     from apeGmsh._kernel.records._masses import MassRecord
     from ._source import FEMDataSource
+    from ..building import GridLine, Levels, snapshot_registration
+
+    # ── Levels / GridLine → fem.building (ADR 0143 S2b) ───────────
+    # Added to the registration the snapshot carries (a from_h5 session
+    # adds to the one its file stored), every rule checked whole; a
+    # refusal raises BuildingError, never a fall-through.
+    if isinstance(defn, (Levels, GridLine)):
+        return fem.with_building(snapshot_registration(fem, [defn]))
 
     source = FEMDataSource(fem)
 
