@@ -40,6 +40,7 @@ from apeGmsh._kernel.building import (
     BuildingError,
     BuildingRegistration,
     GridLine,
+    build_registration,
 )
 from apeGmsh.mesh.FEMData import FEMData
 from apeGmsh.opensees._internal.schema_version import (
@@ -140,6 +141,37 @@ def test_a_string_is_not_a_sequence_of_rows(kw: dict, reason: str) -> None:
     with pytest.raises(BuildingError) as ei:
         GridLine(name="A", family="x", p0="12", p1=(0.0, 1.0))  # type: ignore[arg-type]
     assert ei.value.reason == "bad-point"
+
+
+@pytest.mark.parametrize("kw, reason", [
+    ({"levels": None}, "levels-order"),
+    ({"levels": (0.0, 3.0), "names": None}, "names-count"),
+    ({"levels": (0.0, 3.0), "names": ("a", "b"), "grids": None}, "bad-point"),
+    ({"levels": 5}, "levels-order"),
+])
+def test_none_is_not_a_sequence_of_rows(kw: dict, reason: str) -> None:
+    """Review F3: ``None`` (or a non-iterable) refuses with a reason, never a
+    bare ``TypeError``."""
+    with pytest.raises(BuildingError) as ei:
+        BuildingRegistration(tol=1e-6, **kw)
+    assert ei.value.reason == reason
+
+
+def test_kernel_imports_nothing_from_the_bridge() -> None:
+    """The name rule moved into ``_kernel/_names.py``; the old import path
+    still serves the same function."""
+    import ast
+
+    from apeGmsh._kernel import _names
+    from apeGmsh.opensees._internal import _combination_rules
+
+    assert _combination_rules.name_problem is _names.name_problem
+    for mod in ("building.py", "_names.py"):
+        tree = ast.parse((REPO / "src" / "apeGmsh" / "_kernel" / mod).read_text(
+            encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                assert "opensees" not in (node.module or ""), (mod, node.module)
 
 
 def test_story_extractors_share_the_kernel_rules() -> None:
@@ -260,12 +292,12 @@ def _rows(case: dict) -> dict:
 
 
 def _build(case: dict) -> BuildingRegistration:
-    """The registration a writer would be handed: built from the case rows."""
+    """The registration a writer would be handed: built from the case rows
+    in the documented order (``build_registration``, as the reader does)."""
     r = _rows(case)
-    return BuildingRegistration(
-        levels=tuple(r["levels"]), names=tuple(r["names"]),
-        grids=tuple(GridLine(name=n, family=fam, p0=tuple(a), p1=tuple(b))
-                    for n, fam, a, b in r["grids"]),
+    return build_registration(
+        levels=r["levels"], names=r["names"],
+        grids=[(n, fam, tuple(a), tuple(b)) for n, fam, a, b in r["grids"]],
         tol=r["tol"], up=r["up"])
 
 
@@ -646,3 +678,67 @@ def test_schema_doc_specifies_the_building_zone() -> None:
         "An older apeGmsh that rewrites the file drops `/building`",
     ):
         assert needle in doc, needle
+
+
+# ---------------------------------------------------------------------------
+# The session's automatic write does not drop /building (review F1)
+# ---------------------------------------------------------------------------
+
+
+def _box_session_writes(name: str, write) -> list[str]:
+    """Run a box session named ``name`` that calls ``write(fem)`` inside
+    the block; return the messages of the ``UserWarning`` its ``end()``
+    raised."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with apeGmsh(model_name=name, verbose=False) as g:
+            g.model.geometry.add_box(0, 0, 0, 1, 1, 1, label="b")
+            g.physical.add_volume("b", name="B")
+            g.mesh.sizing.set_global_size(0.5)
+            g.mesh.generation.generate(dim=3)
+            write(g.mesh.queries.get_fem_data(dim=3))
+    return [str(w.message) for w in caught if issubclass(w.category, UserWarning)]
+
+
+def test_end_does_not_overwrite_a_building_zone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reviewer's repro: ``fem.with_building(reg).to_h5`` into the
+    session's own save target. The session's snapshot holds no
+    registration, so ``end()`` would drop ``/building``: it refuses, with
+    one warning naming the zone, and the file keeps it. Counted as neutral
+    (the bug), the zone was overwritten without a word."""
+    monkeypatch.setenv("APEGMSH_ARTIFACT_DIR", str(tmp_path))
+    target = tmp_path / "auto_to_h5.h5"
+    reg = _reg()
+    messages = _box_session_writes(
+        "auto_to_h5", lambda fem: fem.with_building(reg).to_h5(target))
+    assert FEMData.from_h5(target).building == reg
+    refused = [m for m in messages if str(target) in m]
+    assert len(refused) == 1 and "building" in refused[0], messages
+
+
+def test_end_writes_a_session_without_a_building(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The control: the same session with no registration anywhere writes
+    its target silently, and the file holds no ``/building``."""
+    monkeypatch.setenv("APEGMSH_ARTIFACT_DIR", str(tmp_path))
+    target = tmp_path / "auto_plain.h5"
+    messages = _box_session_writes("auto_plain", lambda fem: fem.to_h5(target))
+    assert [m for m in messages if str(target) in m] == []
+    with h5py.File(target, "r") as f:
+        assert "building" not in f
+    assert FEMData.from_h5(target).building is None
+
+
+def test_artifact_zones_names_the_building_root(tmp_path: Path) -> None:
+    """``/building`` is its own zone in the policy, not a neutral group."""
+    from apeGmsh.mesh._geometry_h5_io import artifact_zones
+
+    p = tmp_path / "z.h5"
+    with h5py.File(p, "w") as f:
+        f.create_group("meta")
+        f.create_group("nodes")
+        f.create_group("building")
+    assert artifact_zones(p) == {"neutral", "building"}

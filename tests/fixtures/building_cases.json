@@ -1,5 +1,5 @@
 {
- "about": "ADR 0143 Amendment 1: one case per /building refusal reason, shared by the Python suite (tests/test_building_zone.py, files built with h5py) and the app's reader (S2c, files built with h5wasm). Each case is the base zone with its overrides applied: 'group' false means no /building; 'meta', 'attrs' and 'tables' entries replace the base entry of that name, and null deletes it (a null table deletes the whole table group). A column is {dtype, data}: dtype utf8 (variable-length UTF-8), ascii (variable-length ASCII), f8, f4 or i4, with an optional 'shape' the data is reshaped to (an empty point column is [0, 2]); f8 data may hold the strings 'nan', 'inf', '-inf'; with hex true each utf8 item is the hex of its raw bytes. An attribute is {dtype, value} with dtype utf8, f8 or i4. 'expect' names the outcome per surface: 'read' (the Python reader: 'absent', 'ready' or a reason), 'app' (the app's reader; equal to 'read' when omitted), 'write' (building the registration from the case's own rows, before any file is opened; omitted when the case is not a registration a writer could be handed) and 'verb' (g.building, ADR 0143 S2b, run as 'calls'). Python checks version, then columns, then @up, @tol and the registration's rules in the order of 'reasons'.",
+ "about": "ADR 0143 Amendment 1: one case per /building refusal reason, shared by the Python suite (tests/test_building_zone.py, files built with h5py) and the app's reader (S2c, files built with h5wasm). Each case is the base zone with its overrides applied: 'group' false means no /building; 'meta', 'attrs' and 'tables' entries replace the base entry of that name, and null deletes it (a null table deletes the whole table group). A column is {dtype, data}: dtype utf8 (variable-length UTF-8), ascii (variable-length ASCII), f8, f4 or i4, with an optional 'shape' the data is reshaped to (an empty point column is [0, 2]); f8 data may hold the strings 'nan', 'inf', '-inf'; with hex true each utf8 item is the hex of its raw bytes. An attribute is {dtype, value} with dtype utf8, f8 or i4. 'expect' names the outcome per surface: 'read' (the Python reader: 'absent', 'ready' or a reason), 'app' (the app's reader; equal to 'read' when omitted), 'write' (building the registration from the case's own rows, before any file is opened; omitted when the case is not a registration a writer could be handed) and 'verb' (g.building, ADR 0143 S2b, run as 'calls'). Python checks version, then columns, then @up, @tol, empty, the levels, the level names and then each grid line (name, family, points, duplicate, zero-length); the 'order-*' cases hold two faults and pin which one is named.",
  "format": 1,
  "reasons": [
   "version",
@@ -938,6 +938,110 @@
         10.0,
         0.0
        ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-up-before-point",
+   "note": "@up '-z' and a NaN p0: bad-up comes first",
+   "expect": {
+    "read": "bad-up",
+    "write": "bad-up"
+   },
+   "attrs": {
+    "up": {
+     "dtype": "utf8",
+     "value": "-z"
+    }
+   },
+   "tables": {
+    "grids": {
+     "p0": {
+      "dtype": "f8",
+      "data": [
+       [
+        "nan",
+        0.0
+       ],
+       [
+        5.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-levels-before-point",
+   "note": "decreasing levels and a NaN p0: levels-order comes first",
+   "expect": {
+    "read": "levels-order",
+    "write": "levels-order"
+   },
+   "tables": {
+    "levels": {
+     "elevation": {
+      "dtype": "f8",
+      "data": [
+       0.0,
+       6.0,
+       3.0
+      ]
+     }
+    },
+    "grids": {
+     "p0": {
+      "dtype": "f8",
+      "data": [
+       [
+        "nan",
+        0.0
+       ],
+       [
+        5.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-names-before-grid-name",
+   "note": "a duplicate level name and an empty grid name: duplicate comes first",
+   "expect": {
+    "read": "duplicate",
+    "write": "duplicate"
+   },
+   "tables": {
+    "levels": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "Base",
+       "L1",
+       "L1"
+      ]
+     }
+    },
+    "grids": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "A",
+       "",
+       "1"
       ]
      }
     }

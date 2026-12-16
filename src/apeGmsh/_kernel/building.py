@@ -22,10 +22,12 @@ from __future__ import annotations
 import math
 import numbers
 from dataclasses import dataclass
-from typing import Sequence
+from typing import Any, Sequence
 
 import numpy as np
 import numpy.typing as npt
+
+from ._names import name_problem
 
 __all__ = [
     "REASONS",
@@ -34,6 +36,7 @@ __all__ = [
     "BuildingRegistration",
     "GridLine",
     "check_levels",
+    "build_registration",
     "check_registration",
     "level_names",
 ]
@@ -133,11 +136,6 @@ def level_names(
 def _name_rule(value: object, what: str, where: str) -> None:
     """Refuse ``value`` unless it holds the ``.user.h5`` name rule (ADR 0130
     A2: non-empty NFC UTF-8, no control character, no outer whitespace)."""
-    # The one spelling of the rule lives with the combinations table; it is
-    # a pure function (stdlib only), imported at call time so this leaf
-    # module never loads the bridge package when it is imported.
-    from apeGmsh.opensees._internal._combination_rules import name_problem
-
     problem = name_problem(value)
     if problem is not None:
         raise BuildingError(
@@ -195,7 +193,8 @@ class BuildingRegistration:
     increasing with every spacing above ``tol``; ``names`` holds one name per
     level. ``grids`` are the grid lines in declaration order. ``tol`` is the
     resolved tolerance, stored so the viewer and the story extractors read
-    one number; it is required (every field is keyword-only). A registration holds at least one level or one grid line.
+    one number; it is required (every field is keyword-only). A
+    registration holds at least one level or one grid line.
     Every rule is checked when it is built (:func:`check_registration`), so
     an instance is always valid; equality compares every row, in order.
     """
@@ -207,31 +206,111 @@ class BuildingRegistration:
     up: str = "+z"
 
     def __post_init__(self) -> None:
-        where = "BuildingRegistration"
-        # A string is a sequence too: "03" would read as levels (0.0, 3.0)
-        # and "AB" as the names ("A", "B").
-        if isinstance(self.levels, (str, bytes)):
+        levels, names, grids = _rows(self.levels, self.names, self.grids)
+        object.__setattr__(self, "levels", levels)
+        object.__setattr__(self, "names", names)
+        object.__setattr__(self, "grids", grids)
+        object.__setattr__(self, "tol", _as_tol(self.tol))
+        check_registration(self)
+
+
+def _rows(
+    levels: object, names: object, grids: object,
+) -> tuple[tuple[float, ...], tuple[str, ...], tuple[Any, ...]]:
+    """``levels``, ``names`` and ``grids`` as tuples, refused when one is
+    not a sequence of rows: ``None``, a string (``"03"`` would read as the
+    levels ``(0.0, 3.0)``), or anything that does not iterate."""
+    where = "BuildingRegistration"
+
+    def rows(value: object, what: str, reason: str) -> tuple[Any, ...]:
+        if value is None or isinstance(value, (str, bytes)):
             raise BuildingError(
-                "levels-order", f"{where}: levels must be numbers; got {self.levels!r}.")
-        if isinstance(self.names, (str, bytes)):
-            raise BuildingError(
-                "names-count",
-                f"{where}: names must be a sequence of names, one per level; got "
-                f"{self.names!r}.")
+                reason, f"{where}: {what} must be a sequence; got {value!r}.")
         try:
-            levels = tuple(float(v) for v in self.levels)
+            return tuple(value)  # type: ignore[call-overload]
+        except TypeError as exc:
+            raise BuildingError(
+                reason, f"{where}: {what} must be a sequence; got {value!r}."
+            ) from exc
+
+    level_rows = rows(levels, "levels", "levels-order")
+    try:
+        out_levels = tuple(float(v) for v in level_rows)
+    except (TypeError, ValueError) as exc:
+        raise BuildingError(
+            "levels-order", f"{where}: levels must be numbers; got {levels!r}."
+        ) from exc
+    return (out_levels, rows(names, "names", "names-count"),
+            rows(grids, "grids", "bad-point"))
+
+
+def _as_tol(tol: object) -> object:
+    """A real number as a float; anything else as given (``bad-tol`` later)."""
+    if isinstance(tol, numbers.Real) and not isinstance(tol, bool):
+        return float(tol)
+    return tol
+
+
+def _check_head(
+    up: object, tol: object, levels: tuple[float, ...],
+    names: tuple[Any, ...], n_grids: int, where: str,
+) -> float:
+    """The rules before the grid rows, in order: ``bad-up``, ``bad-tol``,
+    ``empty``, the levels, the level names. Returns ``tol``."""
+    if not isinstance(up, str) or up not in UP_VALUES:
+        raise BuildingError(
+            "bad-up", f"{where}: up must be one of {UP_VALUES!r}; got {up!r}.")
+    if (not isinstance(tol, float) or not math.isfinite(tol) or tol <= 0.0):
+        raise BuildingError(
+            "bad-tol",
+            f"{where}: tol must be a finite float above 0; got {tol!r}.")
+    n_levels = len(levels)
+    if n_levels == 0 and n_grids == 0:
+        raise BuildingError(
+            "empty", f"{where}: a registration holds at least one level or "
+            "one grid line.")
+    if n_levels:
+        check_levels(levels, where, tol=tol)
+    if len(names) != n_levels:
+        raise BuildingError(
+            "names-count",
+            f"{where}: names has {len(names)} entries; levels has "
+            f"{n_levels} (one name per level, the base first).")
+    for name in names:
+        _name_rule(name, "level name", where)
+    level_names(names, n_levels, where)
+    return tol
+
+
+def build_registration(
+    *,
+    tol: float,
+    levels: Sequence[float] = (),
+    names: Sequence[str] = (),
+    grids: Sequence[tuple[str, str, Sequence[float], Sequence[float]]] = (),
+    up: str = "+z",
+) -> BuildingRegistration:
+    """A registration from plain rows, ``grids`` as ``(name, family, p0,
+    p1)`` tuples, refused in the documented order: ``bad-up``, ``bad-tol``,
+    ``empty``, the levels, the level names, then each grid line. The
+    ``/building`` reader builds through it, so a zone with several faults
+    names the same first reason as :func:`check_registration`.
+    """
+    where = "BuildingRegistration"
+    lv, nm, rows = _rows(levels, names, grids)
+    _check_head(up, _as_tol(tol), lv, nm, len(rows), where)
+    lines = []
+    for row in rows:
+        try:
+            name, family, p0, p1 = row
         except (TypeError, ValueError) as exc:
             raise BuildingError(
-                "levels-order",
-                f"{where}: levels must be numbers; got {self.levels!r}."
+                "bad-point",
+                f"{where}: a grid row is (name, family, p0, p1); got {row!r}."
             ) from exc
-        object.__setattr__(self, "levels", levels)
-        object.__setattr__(self, "names", tuple(self.names))
-        object.__setattr__(self, "grids", tuple(self.grids))
-        tol = self.tol
-        if isinstance(tol, numbers.Real) and not isinstance(tol, bool):
-            object.__setattr__(self, "tol", float(tol))
-        check_registration(self)
+        lines.append(GridLine(name=name, family=family, p0=p0, p1=p1))
+    return BuildingRegistration(
+        levels=lv, names=nm, grids=tuple(lines), tol=tol, up=up)
 
 
 def check_registration(reg: BuildingRegistration) -> None:
@@ -244,29 +323,7 @@ def check_registration(reg: BuildingRegistration) -> None:
     rules, the level names, then the grid lines.
     """
     where = "BuildingRegistration"
-    if not isinstance(reg.up, str) or reg.up not in UP_VALUES:
-        raise BuildingError(
-            "bad-up", f"{where}: up must be one of {UP_VALUES!r}; got {reg.up!r}.")
-    tol = reg.tol
-    if (not isinstance(tol, float) or not math.isfinite(tol) or tol <= 0.0):
-        raise BuildingError(
-            "bad-tol",
-            f"{where}: tol must be a finite float above 0; got {tol!r}.")
-    n_levels = len(reg.levels)
-    if n_levels == 0 and len(reg.grids) == 0:
-        raise BuildingError(
-            "empty", f"{where}: a registration holds at least one level or "
-            "one grid line.")
-    if n_levels:
-        check_levels(reg.levels, where, tol=tol)
-    if len(reg.names) != n_levels:
-        raise BuildingError(
-            "names-count",
-            f"{where}: names has {len(reg.names)} entries; levels has "
-            f"{n_levels} (one name per level, the base first).")
-    for name in reg.names:
-        _name_rule(name, "level name", where)
-    level_names(reg.names, n_levels, where)
+    tol = _check_head(reg.up, reg.tol, reg.levels, reg.names, len(reg.grids), where)
     seen: set[str] = set()
     for line in reg.grids:
         if not isinstance(line, GridLine):

@@ -240,7 +240,13 @@ class BridgeArtifactWriter:
             from ..._core import default_artifact_dir
             from ..emitter.h5 import H5FeatureDeferredWarning
             from .build.ownership import is_partitioned
-            from .schema_version import NEUTRAL, OPENSEES, PROVENANCE, SEQUENCE
+            from .schema_version import (
+                BUILDING,
+                NEUTRAL,
+                OPENSEES,
+                PROVENANCE,
+                SEQUENCE,
+            )
 
             # P3: under MPI only rank 0 writes automatically.
             if mpi_rank() not in (None, 0):
@@ -292,6 +298,9 @@ class BridgeArtifactWriter:
             writes = frozenset({NEUTRAL, OPENSEES, SEQUENCE})
             if fem.provenance is not None or bridge_prov.records:
                 writes |= {PROVENANCE}
+            # ADR 0143 Amendment 1: ``/building`` when the snapshot has one.
+            if fem.building is not None:
+                writes |= {BUILDING}
             scripts = provenance_scripts(fem.provenance) | provenance_scripts(
                 bridge_prov,
             )

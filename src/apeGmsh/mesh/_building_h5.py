@@ -30,7 +30,7 @@ import numpy as np
 from .._kernel.building import (
     BuildingError,
     BuildingRegistration,
-    GridLine,
+    build_registration,
     check_registration,
 )
 
@@ -205,14 +205,15 @@ def decode_building(parent: Any) -> BuildingRegistration | None:
     up = _attr_up(grp)
     tol = _attr_tol(grp)
     lv, gr = cols["levels"], cols["grids"]
-    grids = tuple(
-        GridLine(name=n, family=fam, p0=(float(a[0]), float(a[1])),
-                 p1=(float(b[0]), float(b[1])))
-        for n, fam, a, b in zip(gr["name"], gr["family"], gr["p0"], gr["p1"]))
-    return BuildingRegistration(
+    # Built through build_registration so the rules run in the documented
+    # order (up, tol, empty, levels, names, then each grid line): a zone
+    # with several faults names the same first reason everywhere.
+    return build_registration(
         levels=tuple(float(v) for v in lv["elevation"]),
         names=tuple(lv["name"]),
-        grids=grids,
+        grids=tuple(
+            (n, fam, (float(a[0]), float(a[1])), (float(b[0]), float(b[1])))
+            for n, fam, a, b in zip(gr["name"], gr["family"], gr["p0"], gr["p1"])),
         tol=tol,
         up=up,
     )
