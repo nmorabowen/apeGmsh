@@ -619,9 +619,12 @@ still, ±1 px, or ±2 px for lengths over 30 px.
 1. `cut-1-rest`: one Z plane at 55 %, edit off. A closed trace polygon, 1.25 px, colour
    `cutTrace`. No fill pixel inside it: the model inside the trace matches a no-plane
    still of the same cut. No handle.
-2. `cut-2-edit`: the same plane in edit, iso view. From the anchor, shaft and head measure
-   48 px, and the knob ring is Ø 10 centred 61 px from the anchor. Repeated at 4× zoom-in
-   and at 4× zoom-out: the same pixel sizes.
+2. `cut-2-edit-side`: the same plane in edit, seen side-on (normal in the screen plane).
+   From the anchor, shaft and head measure 48 px, and the knob ring is Ø 10 centred 61 px
+   from the anchor. In `cut-2-edit` (iso) the lengths are foreshortened per §3.1.2, to
+   48·√(1−(n·v)²) px (about 42 px on the fixture), because the foreshortening shows which
+   way the normal points. Repeated at 4× zoom-in and at 4× zoom-out: the same pixel sizes.
+   (Reworded 2026-12-16 by the maintainer's decision on S1b, #3383: foreshortening kept.)
 3. `cut-2-edit.dpr2` (DPR 2): the same parts measure 96, 20 and 122 device px.
 4. `cut-3-mid-drag`: a real press on the shaft, held after a move. Fill present inside the
    trace polygon at alpha 0.07 ± 0.02 (measured against `cut-1-rest`); nothing outside it.
