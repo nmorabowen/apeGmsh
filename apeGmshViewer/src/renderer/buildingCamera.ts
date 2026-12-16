@@ -6,8 +6,8 @@
 // in orthographic, e1 right and e2 up; an elevation (and a box) looks along
 // the grid line's normal n = up × (p1 − p0) from its −n side, so p0 is on the
 // left (Other side: from +n, p1 on the left). Plan and elevation fit their
-// slab's box with an 8 % margin; a plan also keeps PLAN_LABEL_ROOM px on every
-// side for the grid bubbles (S4, review of #3396).
+// slab's box with an 8 % margin; a plan fits the grid lines' runs too and
+// keeps PLAN_LABEL_ROOM px past them for the bubbles (S4, review of #3396).
 //
 // `CameraTween` moves the camera there over 220 ms with a cubic ease-out:
 // the target and distance interpolate linearly, the orientation slerps. It is
@@ -119,8 +119,13 @@ export function buildingShot(view: BuildingView, b: Ready, box: Box, frame: Shot
   if (view.plan !== null) {
     const level = b.registration.levels.find((l) => l.name === view.plan);
     if (!level) throw new Error(`building camera: no level ${JSON.stringify(view.plan)}`);
-    const centre = new THREE.Vector3((box.lo[0] + box.hi[0]) / 2, (box.lo[1] + box.hi[1]) / 2, level.elevation + view.offset);
-    return orthoShot(centre, z.clone().negate(), new THREE.Vector3(0, 1, 0), box.hi[0] - box.lo[0], box.hi[1] - box.lo[1], frame, PLAN_LABEL_ROOM);
+    // The slab's box with every grid line's run (a line may run past the model, and its bubbles stand past its ends),
+    // and PLAN_LABEL_ROOM past that (S4, review of #3396).
+    const ends = b.registration.grids.flatMap((g) => [g.p0, g.p1]);
+    const x0 = Math.min(box.lo[0], ...ends.map((p) => p[0])), x1 = Math.max(box.hi[0], ...ends.map((p) => p[0]));
+    const y0 = Math.min(box.lo[1], ...ends.map((p) => p[1])), y1 = Math.max(box.hi[1], ...ends.map((p) => p[1]));
+    const centre = new THREE.Vector3((x0 + x1) / 2, (y0 + y1) / 2, level.elevation + view.offset);
+    return orthoShot(centre, z.clone().negate(), new THREE.Vector3(0, 1, 0), x1 - x0, y1 - y0, frame, PLAN_LABEL_ROOM);
   }
   const [z0, z1] = zRange(b, view, box);
   if (view.grid !== null) {

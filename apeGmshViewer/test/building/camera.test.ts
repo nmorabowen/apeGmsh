@@ -73,6 +73,23 @@ test("plan: orthographic, looking down with e1 right and e2 up, the slab's box f
   assert.ok(b0[1] < a0[1], "B (y = 6) is above A on screen: e2 up");
 });
 
+test("plan (S4, review of #3396): grid lines that run past the model are fitted too, with 40 px of room past their ends for the bubbles", () => {
+  // Lines 2 m past the box on every side: the plan fits x -2 … 12, y -2 … 8, centred there, with the room and the margin.
+  const wide = buildingState({
+    status: "ready",
+    version: "1",
+    registration: { up: "+z", tol: 1e-3, levels: [{ name: "L1", elevation: 4 }], grids: [{ name: "A", family: "X", p0: [-2, 0], p1: [12, 0] }, { name: "1", family: "Y", p0: [2, -2], p1: [2, 8] }] },
+  }) as Extract<BuildingState, { status: "ready" }>;
+  const shot = buildingShot(view({ plan: "L1", depth: 0.5 }), wide, BOX, FRAME, POSE);
+  assert.deepEqual(shot.pose.target, [5, 3, 4]);
+  assert.ok(Math.abs(vec(shot.pose.eye).distanceTo(vec(shot.pose.target)) - orthoFitDistance(14, 10, FRAME, PLAN_LABEL_ROOM)) < 1e-9);
+  const { px } = screenOf(shot.pose);
+  for (const p of [[-2, 0, 4], [12, 0, 4], [2, -2, 4], [2, 8, 4]]) {
+    const [x, y] = px(p);
+    assert.ok(x >= 40 - 1e-6 && x <= FRAME.width - 40 + 1e-6 && y >= 40 - 1e-6 && y <= FRAME.height - 40 + 1e-6, `line end ${p} at ${x.toFixed(1)}, ${y.toFixed(1)}: 40 px of room`);
+  }
+});
+
 test("elevation: the camera on the line's -n side looks along n (p0 left); Other side mirrors it; a skew member keeps its true length (criterion 5)", () => {
   const shot = buildingShot(view({ grid: "S2", depth: 1 }), B, BOX, FRAME, POSE);
   assert.equal(shot.projection, "orthographic");
