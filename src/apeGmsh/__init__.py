@@ -98,9 +98,6 @@ from apeGmsh.results.Results import Results
 import apeGmsh._kernel.records as Constraints  # relocated (P1-K keystone)
 from apeGmsh.mesh._numberer import Numberer, NumberedMesh
 from apeGmsh.mesh._mesh_partitioning import RenumberResult, PartitionInfo
-from apeGmsh.viewers.mesh_viewer import MeshViewer
-from apeGmsh.viewers.model_viewer import ModelViewer
-from apeGmsh.viewers import settings, theme_editor
 from apeGmsh._workdir import workdir
 from apeGmsh import profiler
 from apeGmsh.sections import SectionProperties, SectionMaterial
@@ -112,8 +109,25 @@ from apeGmsh.units import (
     resolve_unit_system,
 )
 
-# Backward-compatible alias (SelectionPicker was the pre-v1 name)
-SelectionPicker = ModelViewer
+# The Qt viewers left in V5 (2026-12-16): apeGmshViewer is the only
+# viewer. For one release the old top-level names raise an
+# ``AttributeError`` naming the replacement.
+_REMOVED = {
+    "ModelViewer": "no replacement: apeGmsh is code first (V5)",
+    "SelectionPicker": "no replacement: apeGmsh is code first (V5)",
+    "MeshViewer": "g.mesh.viewer() or fem.viewer() opens the mesh in apeGmshViewer",
+    "settings": "no replacement: apeGmshViewer keeps its own preferences",
+    "theme_editor": "no replacement: apeGmshViewer keeps its own themes",
+}
+
+
+def __getattr__(name: str):
+    use = _REMOVED.get(name)
+    if use is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    raise AttributeError(
+        f"apeGmsh.{name} was removed (apeGmshViewer is the only viewer): {use}"
+    )
 
 
 # ── Version ───────────────────────────────────────────
@@ -191,12 +205,7 @@ __all__ = [
     "NumberedMesh",
     "RenumberResult",
     "PartitionInfo",
-    "ModelViewer",
-    "MeshViewer",
-    "SelectionPicker",
     "Constraints",
-    "settings",
-    "theme_editor",
     "workdir",
     "profiler",
     "UNIT_SYSTEMS",

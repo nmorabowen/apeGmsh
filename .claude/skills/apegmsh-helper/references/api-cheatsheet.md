@@ -501,7 +501,7 @@ sec.geometric()   # A, centroid, EIxx_c…, principal axes, Z moduli
 sec.warping()     # GJ, shear centre, EGamma, GAs_* (FE solve, memoized)
 sec.plastic()     # plastic centroids, Mp_*, shape factors (needs fy)
 sec.stress(N=, Vx=, Vy=, Mxx=, Myy=, Mzz=).plot("von_mises")
-sec.summary(); sec.plot_section(); sec.viewer(blocking=False)  # Qt inspector (retiring)
+sec.summary(); sec.plot_section()
 ```
 
 Naming law: rigidity-form fields (`EA`, `EIxx_c`, `GJ`, `GAs_y`,
@@ -513,12 +513,12 @@ Omit `materials=` entirely for geometric-only mode (classic numbers).
 
 ## `SectionDocument` — declarative sections + builder (ADR 0080)
 
-Versioned JSON describing one section; `launch_builder()` is an editor
-for it (parity law: every GUI action is a document mutation).
+Versioned JSON describing one section, built in code (the Qt builder
+left in V5).
 
 ```python
 from apeGmsh.sections import (
-    SectionDocument, launch_builder, moment_curvature, handoff_snippet,
+    SectionDocument, moment_curvature, handoff_snippet,
 )
 doc = SectionDocument.new(name="col500", kind="fiber")   # or "continuum"
 doc.set_material("bars", uniaxial=("Steel01", {"fy": 420.0, "E": 200e3, "b": 0.01}))

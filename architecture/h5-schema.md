@@ -695,7 +695,7 @@ consumer for this zone (and for `/opensees/cuts`).  Explicit
 auto-resolves `results._path` itself when it was opened from disk via
 `Results.from_native` AND the file probes positive for both
 `/opensees/transforms` and `/opensees/element_meta`
-(`viewers/data/_h5_probe.py::has_opensees_orientation`).
+(viewers/data/_h5_probe.py::has_opensees_orientation (deleted in V5)).
 `ViewerData.from_h5` then carries per-element `vecxz` into the scene
 via `view.elements.vecxz_for(eid)`.  Producer-agnostic — INV-16's
 byte-equivalent output means the consumer needs zero `ModelData`
@@ -2828,7 +2828,7 @@ in. Nothing in `results.h5` or `/model` records that system.
   are written once, at open. A stage does not record which elements were
   active. The stage `name` is the only link to a staged build's program
   stages, and the viewer pairs the two by name
-  (`viewers/data/_stage_activation.py::pair_capture_to_program`). That
+  (viewers/data/_stage_activation.py::pair_capture_to_program (deleted in V5)). That
   pairing is a viewer convention, not a stored reference.
 * **No element-level `_ids`.** `NativeWriter.write_element_ids` can write
   `elements/_ids`, but no writer in `src/` calls it and no reader reads

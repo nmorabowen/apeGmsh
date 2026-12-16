@@ -1,9 +1,9 @@
 """Script replay with last-good frame (ADR 0095 S2 / INV-4).
 
 ``run_until`` execs the current file with the session held open
-(``end()`` / ``__exit__`` become no-ops) and stubs ``viewer()`` so the
-script cannot nest a Qt window. A failed exec keeps the previous
-successful result — the host must not blank the viewport.
+(``end()`` / ``__exit__`` become no-ops) and stubs ``g.mesh.viewer()`` so
+the script does not open apeGmshViewer. A failed exec keeps the previous
+successful result.
 
 ``phase`` is a real gate: ``model`` stops before ``generate()``,
 ``mesh`` stops before ``apeSees`` / ``Results``, ``results`` runs to
@@ -222,7 +222,6 @@ def _exec_hold_open(
     started = time.monotonic()
 
     from apeGmsh._session import _SessionBase
-    from apeGmsh.core.Model import Model
     from apeGmsh.mesh.Mesh import Mesh
 
     from ._paths import resolve_root
@@ -264,7 +263,6 @@ def _exec_hold_open(
     _install(patches, _SessionBase, "begin", begin)
     _install(patches, _SessionBase, "end", end)
     _install(patches, _SessionBase, "__exit__", exit_)
-    _install(patches, Model, "viewer", _noop_viewer)
     _install(patches, Mesh, "viewer", _noop_viewer)
     _install_phase_gates(patches, phase)
 

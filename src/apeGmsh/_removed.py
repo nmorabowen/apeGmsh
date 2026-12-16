@@ -19,6 +19,12 @@ def removed_attributes(owner: str, table: dict[str, str]) -> Callable[[Any, str]
     def __getattr__(self: Any, name: str) -> Any:
         use = table.get(name)
         if use is None:
+            # Python also lands here when a property's getter raises
+            # AttributeError (Results.eigenvalue on a non-mode stage):
+            # run the descriptor again so its own message reaches the caller.
+            for klass in type(self).__mro__:
+                if name in vars(klass) and hasattr(vars(klass)[name], "__get__"):
+                    return vars(klass)[name].__get__(self, type(self))
             raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
         raise AttributeError(f"{owner}.{name} was removed (apeGmshViewer is the only viewer): {use}")
 

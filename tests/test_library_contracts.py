@@ -8,9 +8,6 @@ They verify:
 * Top-level package imports expose the canonical public names.
 * :func:`apeGmsh.mesh._fem_extract.build_fem_data` correctly extracts
   a 3D element set from a faked Gmsh model.
-* The surface-tessellation helper
-  :func:`apeGmsh.viewers.scene.brep_scene._surface_polydata_from_global_mesh`
-  keeps every triangle whose nodes are present in the global mesh.
 """
 from __future__ import annotations
 
@@ -190,64 +187,6 @@ class LibraryContractTests(unittest.TestCase):
         self.assertEqual(pg.connectivity((2, 2)).shape, (1, 3))
         self.assertEqual(pg.connectivity((1, 3)).shape, (1, 2))
         self.assertEqual(list(map(int, pg.element_ids((3, body_tag)))), [101])
-
-    # ------------------------------------------------------------------
-    # BRep surface tessellation helper
-    # ------------------------------------------------------------------
-
-    def test_surface_polydata_keeps_cells_with_embedded_nodes(self) -> None:
-        # Fake pyvista so brep_scene imports (restored in finally block
-        # so we don't pollute sys.modules for later tests — see
-        # test_results_roundtrip, which needs the real pyvista).
-        saved_pv = sys.modules.get("pyvista")
-        installed_fake = False
-        if saved_pv is None:
-            sys.modules["pyvista"] = types.ModuleType("pyvista")
-            installed_fake = True
-        try:
-            mod = importlib.import_module("apeGmsh.viewers.scene.brep_scene")
-            self._run_brep_scene_assertions(mod)
-        finally:
-            if installed_fake:
-                sys.modules.pop("pyvista", None)
-
-    def _run_brep_scene_assertions(self, mod) -> None:
-
-        node_tags = np.array([10, 20, 30, 40, 50], dtype=np.int64)
-        node_coords = np.array([
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [1.0, 1.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.5, 0.5, 0.0],
-        ], dtype=float)
-
-        tag_to_idx = np.full(51, -1, dtype=np.int64)
-        tag_to_idx[node_tags] = np.arange(len(node_tags), dtype=np.int64)
-
-        pts, faces_parts, n_cells = mod._surface_polydata_from_global_mesh(
-            node_coords,
-            tag_to_idx,
-            [2],
-            [
-                np.array([
-                    10, 20, 50,
-                    20, 30, 50,
-                    30, 40, 50,
-                    40, 10, 50,
-                ], dtype=np.int64),
-            ],
-        )
-
-        self.assertEqual(n_cells, 4)
-        self.assertEqual(len(pts), 5)
-        self.assertEqual(len(faces_parts), 1)
-        # 4 triangles × (1 prefix + 3 nodes) = 16 entries
-        self.assertEqual(len(faces_parts[0]), 16)
-        self.assertEqual(int(faces_parts[0].max()), 4)
-        self.assertTrue(
-            any(np.allclose(pt, [0.5, 0.5, 0.0]) for pt in pts),
-        )
 
 
 if __name__ == "__main__":

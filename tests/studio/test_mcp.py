@@ -1,4 +1,8 @@
-"""ADR 0095 S4a–S4c — MCP tool bodies (no SDK, no Qt, no Gmsh)."""
+"""ADR 0095 S4a–S4c — MCP tool bodies (no SDK, no Gmsh).
+
+The pick-sharing tools (``get_selection``, ``highlight``,
+``promote_selection``) and ``animate`` left with the Qt host in V5.
+"""
 from __future__ import annotations
 
 import ast
@@ -8,13 +12,9 @@ from types import SimpleNamespace
 
 from apeGmsh.studio._envelope import PickEvidence, SelectionEnvelope
 from apeGmsh.studio._mcp import (
-    animate,
     assess,
     emit_report,
-    get_selection,
-    highlight,
     lookup,
-    promote_selection,
     render,
     results_pin,
     run_until,
@@ -27,7 +27,6 @@ _MCP_FILES = (
     MCP_DIR / "_mcp_log.py",
     MCP_DIR / "_bundle.py",
     MCP_DIR / "_skins.py",
-    MCP_DIR / "_highlight.py",
 )
 
 
@@ -131,7 +130,7 @@ def test_status_invalid_mode(tmp_path: Path) -> None:
     assert payload["error"]["code"] == "INVALID_MODE"
 
 
-def test_status_and_get_selection(tmp_path: Path) -> None:
+def test_status_reads_names_and_pick(tmp_path: Path) -> None:
     names = {
         "schema": 1,
         "phase": "model",
@@ -170,17 +169,6 @@ def test_status_and_get_selection(tmp_path: Path) -> None:
     assert payload["names"]["labels"] == ["body"]
     brief = status(root=tmp_path)
     assert brief["pick"]["labels"] == ["body"]
-    pick = get_selection(root=tmp_path)
-    assert pick["present"] is True
-    assert pick["labels"] == ["body"]
-    assert pick["physical_groups"] == ["Body"]
-    assert pick["phase"] == "model"
-
-
-def test_get_selection_missing(tmp_path: Path) -> None:
-    pick = get_selection(root=tmp_path)
-    assert pick["present"] is False
-    assert pick["envelope"] is None
 
 
 def test_run_until_missing_script(tmp_path: Path) -> None:
@@ -202,17 +190,6 @@ def test_run_until_bad_root(tmp_path: Path) -> None:
     assert result["ok"] is False
     assert result["error"]["code"] == "BAD_ROOT"
     assert "not a directory" in result["error"]["message"]
-
-
-def test_promote_selection_torn_envelope(tmp_path: Path) -> None:
-    habitat = tmp_path / ".apegmsh"
-    habitat.mkdir()
-    (habitat / "selection.json").write_text("{torn\n", encoding="utf-8")
-    promo = promote_selection(root=tmp_path)
-    assert promo["ok"] is False
-    assert promo["error"]["code"] == "UNREADABLE"
-    assert promo["present"] is False
-    assert promo["suggestions"] == []
 
 
 def test_run_until_timeout(tmp_path: Path, monkeypatch) -> None:
@@ -318,61 +295,6 @@ def test_render_rejects_open_view(tmp_path: Path) -> None:
     assert result["error"]["code"] == "INVALID_VIEW"
 
 
-def test_animate_subprocesses_cli(tmp_path: Path, monkeypatch) -> None:
-    src = tmp_path / "run.h5"
-    src.write_bytes(b"x")
-    recorded: dict = {}
-
-    def fake_run(argv, **kwargs):
-        recorded["argv"] = list(argv)
-        out = tmp_path / ".apegmsh" / "visors" / "history.gif"
-        return SimpleNamespace(
-            returncode=0,
-            stdout=json.dumps({"ok": True, "written": [str(out)]}) + "\n",
-            stderr="",
-        )
-
-    monkeypatch.setattr("apeGmsh.studio._mcp.subprocess.run", fake_run)
-    result = animate(src, kind="history", root=tmp_path)
-    assert result["ok"] is True
-    argv = recorded["argv"]
-    assert argv[1:3] == ["-m", "apeGmsh.studio"]
-    assert "--animate" in argv and "--kind" in argv and "history" in argv
-    assert "--output" in argv
-    assert "--json" in argv
-
-
-def test_animate_yield_subprocesses_cli(tmp_path: Path, monkeypatch) -> None:
-    src = tmp_path / "run.h5"
-    src.write_bytes(b"x")
-    recorded: dict = {}
-
-    def fake_run(argv, **kwargs):
-        recorded["argv"] = list(argv)
-        out = tmp_path / ".apegmsh" / "visors" / "yield.gif"
-        return SimpleNamespace(
-            returncode=0,
-            stdout=json.dumps({"ok": True, "written": [str(out)]}) + "\n",
-            stderr="",
-        )
-
-    monkeypatch.setattr("apeGmsh.studio._mcp.subprocess.run", fake_run)
-    result = animate(src, kind="yield", root=tmp_path)
-    assert result["ok"] is True
-    argv = recorded["argv"]
-    assert "--kind" in argv and "yield" in argv
-    assert "yield.gif" in " ".join(argv)
-    assert "setup" not in argv
-
-
-def test_animate_formation_not_shipped(tmp_path: Path) -> None:
-    src = tmp_path / "run.h5"
-    src.write_bytes(b"x")
-    result = animate(src, kind="formation", root=tmp_path)
-    assert result["ok"] is False
-    assert result["error"]["code"] == "NOT_SHIPPED"
-
-
 def test_results_pin_and_emit_report(tmp_path: Path) -> None:
     model = tmp_path / "model.h5"
     model.write_bytes(b"h5")
@@ -393,140 +315,6 @@ def test_results_pin_and_emit_report(tmp_path: Path) -> None:
     assert html["format"] == "html"
     assert Path(html["path"]).suffix == ".html"
     assert Path(html["archive"]).name == "studio-report.md"
-
-
-def test_highlight_and_promote(tmp_path: Path) -> None:
-    names = {
-        "schema": 1,
-        "phase": "model",
-        "labels": ["front"],
-        "physical_groups": ["Face"],
-        "entities": [
-            {
-                "dim": 2,
-                "tag": 5,
-                "labels": ["front"],
-                "physical_groups": ["Face"],
-                "bbox": [0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
-            },
-            {
-                "dim": 2,
-                "tag": 7,
-                "labels": [],
-                "physical_groups": [],
-                "bbox": [1.0, 0.0, 0.0, 2.0, 1.0, 0.0],
-            },
-        ],
-    }
-    (tmp_path / ".apegmsh").mkdir()
-    (tmp_path / ".apegmsh" / "names.json").write_text(
-        json.dumps(names) + "\n", encoding="utf-8"
-    )
-    existing = tmp_path / ".apegmsh" / "selection.json"
-    existing.write_text('{"schema": 1, "phase": "model", "keep": true}\n')
-    hit = highlight(["front"], root=tmp_path)
-    assert hit["ok"] is True
-    assert hit["missing"] == []
-    assert hit["matched"] == [[2, 5]]
-    assert (tmp_path / ".apegmsh" / "highlight.json").is_file()
-    assert existing.read_text(encoding="utf-8").startswith('{"schema": 1')
-    assert "keep" in existing.read_text(encoding="utf-8")
-
-    from apeGmsh.studio import write_envelope
-    from apeGmsh.studio._envelope import PickEvidence, SelectionEnvelope
-
-    write_envelope(
-        tmp_path / ".apegmsh" / "selection.json",
-        SelectionEnvelope(
-            phase="model",
-            substrate="model_brep",
-            labels=(),
-            physical_groups=(),
-            unnamed=(
-                PickEvidence(
-                    substrate="model_brep",
-                    dim=2,
-                    key=7,
-                    bbox=(1.0, 0.0, 0.0, 2.0, 1.0, 0.0),
-                ),
-            ),
-            evidence=(
-                PickEvidence(
-                    substrate="model_brep",
-                    dim=2,
-                    key=7,
-                    bbox=(1.0, 0.0, 0.0, 2.0, 1.0, 0.0),
-                ),
-            ),
-        ),
-    )
-    promo = promote_selection(root=tmp_path)
-    assert promo["ok"] is True
-    assert promo["applied"] is False
-    assert len(promo["suggestions"]) == 1
-    snippet = promo["suggestions"][0]["to_label"]
-    ast.parse(snippet)
-    compile(snippet, "<promo>", "exec")
-    assert "select(None, dim=2)" in snippet
-    assert ".in_box((" in snippet
-    assert "in_box=" not in snippet
-    assert ".to_label(" in snippet
-    physical = promo["suggestions"][0]["to_physical"]
-    ast.parse(physical)
-    assert "g.labels.add" not in snippet
-    assert "g.physical.add" not in physical
-    assert ".py" in promo["note"]
-
-
-def test_promote_without_bbox_does_not_author_tags(tmp_path: Path) -> None:
-    from apeGmsh.studio import write_envelope
-    from apeGmsh.studio._envelope import PickEvidence, SelectionEnvelope
-
-    (tmp_path / ".apegmsh").mkdir()
-    write_envelope(
-        tmp_path / ".apegmsh" / "selection.json",
-        SelectionEnvelope(
-            phase="model",
-            substrate="model_brep",
-            labels=(),
-            physical_groups=(),
-            unnamed=(
-                PickEvidence(substrate="model_brep", dim=2, key=7),
-            ),
-            evidence=(
-                PickEvidence(substrate="model_brep", dim=2, key=7),
-            ),
-        ),
-    )
-    promo = promote_selection(root=tmp_path)
-    sug = promo["suggestions"][0]
-    assert sug["to_label"] is None
-    assert sug["to_physical"] is None
-    assert "INV-3" in sug["note"]
-
-
-def test_highlight_does_not_write_envelope(tmp_path: Path) -> None:
-    (tmp_path / ".apegmsh").mkdir()
-    (tmp_path / ".apegmsh" / "names.json").write_text(
-        json.dumps({"schema": 1, "phase": "model", "entities": []}) + "\n",
-        encoding="utf-8",
-    )
-    hit = highlight(["front"], root=tmp_path)
-    assert hit["ok"] is False
-    assert not (tmp_path / ".apegmsh" / "selection.json").is_file()
-    pick = get_selection(root=tmp_path)
-    assert pick["present"] is False
-
-
-def test_highlight_missing_name(tmp_path: Path) -> None:
-    (tmp_path / ".apegmsh").mkdir()
-    (tmp_path / ".apegmsh" / "names.json").write_text(
-        json.dumps({"schema": 1, "phase": "model", "entities": []}) + "\n",
-        encoding="utf-8",
-    )
-    hit = highlight(["nope"], root=tmp_path)
-    assert hit["ok"] is False
-    assert hit["missing"] == ["nope"]
 
 
 def test_mcp_adapter_importable_without_sdk() -> None:
@@ -555,16 +343,12 @@ def test_quiet_env_keeps_mcp_stdout_clean() -> None:
 
 _MCP_TOOLS = frozenset({
     "status",
-    "get_selection",
     "lookup",
     "run_until",
     "assess",
     "render",
-    "animate",
     "results_pin",
     "emit_report",
-    "highlight",
-    "promote_selection",
 })
 _MCP_FORBIDDEN = frozenset({
     "add_box",

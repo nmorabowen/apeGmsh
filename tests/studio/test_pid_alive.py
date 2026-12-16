@@ -1,8 +1,7 @@
 """``pid_alive`` observes a process and never signals it (ADR 0095 S5j).
 
-``read_host``, ``clear_host`` and the busy lock trust it to tell a
-crashed host from a live one, so a wrong answer either keeps a dead
-claim alive or steals a live one.
+The busy lock trusts it to tell a crashed replay from a live one, so a
+wrong answer either keeps a dead claim alive or steals a live one.
 """
 
 from __future__ import annotations
@@ -14,7 +13,7 @@ import sys
 
 import pytest
 
-from apeGmsh.studio._host_state import pid_alive
+from apeGmsh.studio._pid import pid_alive
 
 
 @pytest.fixture(autouse=True)

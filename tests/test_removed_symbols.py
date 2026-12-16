@@ -279,10 +279,11 @@ def test_control_absent_present_and_typo() -> None:
 
 
 def test_control_member_entry() -> None:
-    entry = {"symbol": "path", "member_of": "apeGmsh.results.session:PLOT_KINDS"}
+    # A live container of names: the closed still views.
+    entry = {"symbol": "path", "member_of": "apeGmsh.results._app_stills:_VIEWS"}
     assert why_member_present(entry) is None
-    assert why_member_present({**entry, "symbol": "xy"}) is not None
-    assert why_member_present({**entry, "member_of": "apeGmsh.results.session:PLOT_KINDZ"}) is not None
+    assert why_member_present({**entry, "symbol": "contour"}) is not None
+    assert why_member_present({**entry, "member_of": "apeGmsh.results._app_stills:_VIEWZ"}) is not None
 
 
 def test_control_a_registry_entry_that_resolves_fails() -> None:

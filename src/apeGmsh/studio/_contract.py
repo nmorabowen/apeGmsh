@@ -10,6 +10,8 @@ the major; readers ignore unknown keys; unknown major is refused.
 Since 1.8.0 the two snapshots a consumer polls most — ``names.json``
 and ``progress.json`` — carry the stamp themselves, so the major gate
 works off a file on disk and not only off a live ``status`` call.
+1.9.0 (V5) drops the Qt host's ``host`` and ``highlight`` kinds and the
+``host`` block of ``status``: the host and its Point tool are gone.
 
 ``runs.jsonl`` interleaves TWO record kinds and therefore has two
 published schemas: a run line carries no ``kind`` and validates as
@@ -30,7 +32,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-CONTRACT_VERSION = "1.8.0"
+CONTRACT_VERSION = "1.9.0"
 CONTRACT_MAJOR = 1
 
 # kind → (schema file stem, expected per-file schema int)
@@ -39,9 +41,7 @@ _KINDS: dict[str, tuple[str, int]] = {
     "names": ("names", 1),
     "ledger": ("ledger", 1),
     "ledger_pin": ("ledger_pin", 1),
-    "highlight": ("highlight", 1),
     "status": ("status", 1),
-    "host": ("host", 1),
     "project": ("project", 1),
     "busy": ("busy", 1),
     "assess": ("assess", 1),

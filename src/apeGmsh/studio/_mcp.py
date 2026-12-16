@@ -1,11 +1,12 @@
 """MCP tool bodies (ADR 0095 S4a–S4e / S5a–S5c / 0096 S3).
 
-``status``, ``get_selection``, ``lookup``, ``results_pin``, ``emit_report``,
-``highlight``, and ``promote_selection`` read habitat files or the
-generated API index in-process. ``run_until`` / ``assess`` / ``animate``
+``status``, ``lookup``, ``results_pin`` and ``emit_report`` read habitat
+files or the generated API index in-process. ``run_until`` / ``assess``
 shell to ``python -m apeGmsh.studio``. ``render`` shells to
 ``python -m apeGmsh.viewers render`` (ADR 0094 S5). Subprocess so this
-process never holds the Gmsh kernel or a Qt/VTK context (INV-5).
+process never holds the Gmsh kernel (INV-5). The pick-sharing verbs
+(``get_selection``, ``highlight``, ``promote_selection``), ``animate`` and
+``render(session=)`` left with the Qt host in V5 (2026-12-16).
 
 Validation failures and timeouts return
 ``{"ok": false, "error": {"code": str, "message": str}}`` (S5c) —
@@ -15,7 +16,7 @@ they do not raise into the MCP adapter.
 as ``python -m apeGmsh.studio.lookup``. It does not grep ``src/`` and
 does not wrap ``g.model.*``.
 
-No ``gmsh``, no Qt, no viewers.
+No ``gmsh``, no viewers.
 """
 
 from __future__ import annotations
@@ -28,15 +29,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ._envelope import read_envelope
-from ._paths import envelope_path, resolve_root, visors_path, display_path
+from ._paths import resolve_root, visors_path, display_path
 from ._replay import PHASES
 from ._status import brief_status, collect_status, has_studio_state
 
 _VIEWS = frozenset({"mesh", "contour", "deformed", "reactions"})
 _CAMERAS = frozenset({"iso", "xy", "xz", "yz"})
-_ANIMATE_KINDS = ("history", "yield", "formation")
-_ANIMATE_SHIPPED = frozenset({"history", "yield"})
 _TIMEOUT_ENV = "APEGMSH_STUDIO_TIMEOUT"
 _DEFAULT_TIMEOUT_S = 600.0
 
@@ -136,7 +134,7 @@ def status(
     mode: str = "brief",
     root: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Last run, names summary, and pick. No replay, no Qt.
+    """Last run and names summary. No replay.
 
     ``mode="brief"`` (default) is the agent token-budget shape — root,
     last-run intent, label/PG lists, counts summary, pick summary, plus
@@ -163,50 +161,6 @@ def status(
     payload["ok"] = True
     payload["error"] = None
     return payload
-
-
-def get_selection(*, root: Path | str | None = None) -> dict[str, Any]:
-    """Names-first pick envelope, or ``present=false`` if none."""
-    base = _root(root)
-    path = envelope_path(base)
-    if not path.is_file():
-        return {
-            "ok": True,
-            "error": None,
-            "present": False,
-            "path": str(path),
-            "labels": [],
-            "physical_groups": [],
-            "phase": None,
-            "unnamed": [],
-            "envelope": None,
-        }
-    try:
-        env = read_envelope(path)
-    except (OSError, ValueError, json.JSONDecodeError, KeyError, TypeError) as exc:
-        return _fail(
-            "UNREADABLE",
-            str(exc),
-            present=False,
-            path=str(path),
-            labels=[],
-            physical_groups=[],
-            phase=None,
-            unnamed=[],
-            envelope=None,
-        )
-    data = env.to_dict()
-    return {
-        "ok": True,
-        "error": None,
-        "present": True,
-        "path": str(path),
-        "labels": list(env.labels),
-        "physical_groups": list(env.physical_groups),
-        "phase": env.phase,
-        "unnamed": data.get("unnamed") or [],
-        "envelope": data,
-    }
 
 
 def lookup(
@@ -445,158 +399,10 @@ def assess(
     return payload
 
 
-def _render_session(
-    *,
-    session: str | Path,
-    output: str | Path | None,
-    path: str | Path | None,
-    view: str | None,
-    component: str | None,
-    step: int | None,
-    camera: str | None,
-    pack: bool,
-    deform: str | None,
-    model_h5: str | Path | None,
-    root: Path | str | None,
-) -> dict[str, Any]:
-    """``render(session=…)`` — one pane of a snapshot (ADR 0098 S5c)."""
-    passed = [
-        name for name, value in (
-            ("view", view), ("component", component), ("step", step),
-            ("deform", deform), ("pack", pack or None),
-        ) if value is not None
-    ]
-    if passed:
-        return _fail(
-            "INVALID_ARGS",
-            f"session= renders a saved session, whose pictures are the "
-            f"ADR 0098 slot catalog, not a view token — "
-            f"{', '.join(passed)} do not apply. The snapshot chooses "
-            f"what is drawn; pane= chooses which pane.",
-            written=[],
-        )
-    base = _require_root_dir(root)
-    if isinstance(base, dict):
-        return {**base, "written": [], "returncode": 2}
-    src = _resolve(session, base)
-    if not src.is_file():
-        return _fail(
-            "NOT_FOUND",
-            f"file not found: {src}",
-            returncode=2,
-            session=display_path(src, base),
-            written=[],
-        )
-    refusal = _refuse_old_session(src, base)
-    if refusal is not None:
-        return refusal
-
-    visors = visors_path(base)
-    visors.mkdir(parents=True, exist_ok=True)
-    out = (
-        _resolve(output, base) if output is not None
-        else visors / f"{src.stem}.png"
-    )
-    out.parent.mkdir(parents=True, exist_ok=True)
-    argv = [
-        sys.executable, "-m", "apeGmsh.results.session", "render",
-        str(src), str(out),
-    ]
-    if path is not None:
-        argv.extend(["--results", str(_resolve(path, base))])
-    if model_h5 is not None:
-        argv.extend(["--model-h5", str(_resolve(model_h5, base))])
-    if camera is not None:
-        argv.extend(["--camera", camera])
-    argv.append("--json")
-    proc = _shell(argv, cwd=base)
-    if proc.timed_out:
-        return _fail(
-            "TIMEOUT",
-            f"render exceeded {_timeout_s()}s",
-            returncode=-1,
-            session=display_path(src, base),
-            written=[],
-            stdout=proc.stdout,
-            stderr=proc.stderr,
-        )
-    written = [display_path(w, base) for w in _parse_written(proc.stdout)]
-    ok = proc.returncode == 0
-    return {
-        "ok": ok,
-        "error": None if ok else {
-            "code": "RENDER_FAILED",
-            "message": (
-                _json_error(proc.stdout)
-                or (proc.stderr or "").strip()
-                or "render failed"
-            ),
-        },
-        "returncode": proc.returncode,
-        "session": display_path(src, base),
-        "written": written,
-        "stdout": proc.stdout,
-        "stderr": proc.stderr,
-    }
-
-
-def _refuse_old_session(src: Path, base: Path) -> "dict[str, Any] | None":
-    """Refuse a v13 viewer session. NEVER rename it.
-
-    The rename-aside belongs to the human flow (ADR 0098 Consequences):
-    a batch verb that moved a user's file aside would be doing surgery
-    nobody asked for. Checked HERE, before spawning anything, by the
-    marker — importing ``results.session`` to reuse its reader would
-    pull ``viewers`` into this module, which promises none. The child
-    validates again with ``rename_legacy=False``.
-    """
-    from ._bundle import _SESSION_SNAPSHOT_KIND
-
-    try:
-        data = json.loads(src.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        return _fail(
-            "INVALID_ARGS",
-            f"{display_path(src, base)} is not readable JSON: {exc}",
-            written=[],
-        )
-    if isinstance(data, dict) and data.get("kind") == _SESSION_SNAPSHOT_KIND:
-        return None
-    legacy = isinstance(data, dict) and "schema_version" in data
-    if legacy:
-        message = (
-            f"{display_path(src, base)} is an OLD viewer session "
-            f"(schema v{data.get('schema_version')}); ADR 0098 does not "
-            f"render it, and this verb never renames files — open it in "
-            f"the results window to have it moved aside."
-        )
-    else:
-        message = (
-            f"{display_path(src, base)} is not an apeGmsh session "
-            f"snapshot (no {_SESSION_SNAPSHOT_KIND!r} marker)."
-        )
-    return _fail("INVALID_ARGS", message, written=[])
-
-
-def _json_error(stdout: str) -> str:
-    """The child's ``error`` field, when it emitted one."""
-    for line in reversed((stdout or "").strip().splitlines()):
-        line = line.strip()
-        if line.startswith("{") and line.endswith("}"):
-            try:
-                data = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(data, dict) and data.get("error"):
-                return str(data["error"])
-    return ""
-
-
 def render(
     path: str | Path | None = None,
     output: str | Path | None = None,
     *,
-    session: str | Path | None = None,
     view: str | None = None,
     component: str | None = None,
     step: int | None = None,
@@ -608,36 +414,19 @@ def render(
 ) -> dict[str, Any]:
     """One still or ``render_pack``, out of process.
 
-    Two doors, one verb. ``path=`` renders a results file through the
-    closed ``view`` vocabulary (ADR 0094 S5). ``session=`` renders one
-    pane of a saved ADR 0098 snapshot — the picture a HUMAN arranged,
-    whose content is the §4 slot catalog rather than a view token, so
-    the token check does not apply and the old-ontology knobs are
-    refused instead of silently ignored (S5c).
+    ``path=`` renders a results file (or a standalone model.h5) through
+    the closed ``view`` vocabulary (ADR 0094 S5), drawn by apeGmshViewer.
+    The ``session=`` door (an ADR 0098 snapshot) left with the Qt
+    results session in V5.
 
     ``view`` / ``step`` / ``camera`` are ``None``-defaulted so an
-    explicit value is distinguishable from an unset one; the results
-    door still falls back to ``contour`` / ``-1`` / ``iso``.
+    explicit value is distinguishable from an unset one; they fall back
+    to ``contour`` / ``-1`` / ``iso``.
     """
-    if session is not None:
-        return _render_session(
-            session=session,
-            output=output,
-            path=path,
-            view=view,
-            component=component,
-            step=step,
-            camera=camera,
-            pack=pack,
-            deform=deform,
-            model_h5=model_h5,
-            root=root,
-        )
     if path is None:
         return _fail(
             "INVALID_ARGS",
-            "render needs path= (a results file) or session= (a saved "
-            "ADR 0098 session snapshot).",
+            "render needs path= (a results file or a model.h5).",
             written=[],
         )
     view = "contour" if view is None else view
@@ -727,132 +516,20 @@ def render(
     }
 
 
-def animate(
-    path: str | Path,
-    output: str | Path | None = None,
-    *,
-    kind: str = "history",
-    model_h5: str | Path | None = None,
-    fps: int = 30,
-    step_stride: int = 1,
-    root: Path | str | None = None,
-) -> dict[str, Any]:
-    """``animate(kind=history|yield)`` via studio CLI. No ``setup=`` (INV-11)."""
-    if kind not in _ANIMATE_KINDS:
-        return _fail(
-            "INVALID_KIND",
-            f"kind must be one of {_ANIMATE_KINDS}; got {kind!r}",
-            kind=kind,
-        )
-    if kind not in _ANIMATE_SHIPPED:
-        return _fail(
-            "NOT_SHIPPED",
-            f"animate kind={kind!r} is not shipped "
-            "(formation is later; S4d ships history and yield)",
-            kind=kind,
-        )
-    base = _require_root_dir(root)
-    if isinstance(base, dict):
-        return {
-            **base,
-            "kind": kind,
-            "path": str(path),
-            "returncode": 2,
-            "stdout": "",
-            "stderr": base["error"]["message"],
-        }
-    src = _resolve(path, base)
-    if not src.is_file():
-        return _fail(
-            "NOT_FOUND",
-            f"file not found: {src}",
-            returncode=2,
-            kind=kind,
-            path=display_path(src, base),
-            stdout="",
-            stderr=f"error: file not found: {src}",
-        )
-    dest = (
-        _resolve(output, base)
-        if output is not None
-        else visors_path(base) / f"{kind}.gif"
-    )
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    argv = [
-        sys.executable,
-        "-m",
-        "apeGmsh.studio",
-        "--animate",
-        str(src),
-        "--output",
-        str(dest),
-        "--kind",
-        kind,
-        "--fps",
-        str(fps),
-        "--step-stride",
-        str(step_stride),
-        "--json",
-    ]
-    if model_h5 is not None:
-        argv.extend(["--model-h5", str(_resolve(model_h5, base))])
-    proc = _shell(argv, cwd=base)
-    if proc.timed_out:
-        return _fail(
-            "TIMEOUT",
-            f"animate exceeded {_timeout_s()}s",
-            returncode=-1,
-            kind=kind,
-            path=display_path(src, base),
-            stdout=proc.stdout,
-            stderr=proc.stderr,
-        )
-    written_raw = _parse_written(proc.stdout)
-    written = [display_path(w, base) for w in written_raw]
-    ok = proc.returncode == 0
-    return {
-        "ok": ok,
-        "error": None if ok else {
-            "code": "ANIMATE_FAILED",
-            "message": (proc.stderr or "animate failed").strip() or "animate failed",
-        },
-        "returncode": proc.returncode,
-        "kind": kind,
-        "path": display_path(src, base),
-        "output": written[-1] if written else display_path(dest, base),
-        "written": written,
-        "stdout": proc.stdout,
-        "stderr": proc.stderr,
-    }
-
-
 def results_pin(
     model_h5: str | Path | None = None,
     results: str | Path | None = None,
     *,
-    session_snapshot: str | Path | None = None,
     root: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Stamp model.h5 / results paths + hashes into the ledger (INV-12).
-
-    ``session_snapshot=`` pins an ADR 0098 session snapshot (S5b): the
-    stamp goes in the ledger and the bytes are COPIED into the pin
-    folder, so the pinned picture survives the next save. A file that is
-    not a session snapshot — the old ``.viewer-session.json`` is the
-    near-miss — is ``INVALID_ARGS`` here rather than a broken render
-    later.
-    """
+    """Stamp model.h5 / results paths + hashes into the ledger (INV-12)."""
     from ._bundle import results_pin as _pin
 
     base = _root(root)
     try:
-        payload = _pin(
-            model_h5, results, session_snapshot=session_snapshot, root=base,
-        )
+        payload = _pin(model_h5, results, root=base)
     except ValueError as exc:
         return _fail("INVALID_ARGS", str(exc))
-    except OSError as exc:
-        return _fail("PIN_FAILED", f"could not pin the session snapshot: {exc}")
     if isinstance(payload, dict) and "error" not in payload:
         payload = {
             **payload,
@@ -887,49 +564,6 @@ def emit_report(
                 "message": "emit_report failed",
             },
         }
-    return payload
-
-
-def highlight(
-    names: list[str] | tuple[str, ...] | str,
-    *,
-    root: Path | str | None = None,
-) -> dict[str, Any]:
-    """Names-first Point tool. Writes ``.apegmsh/highlight.json`` only (INV-5)."""
-    from ._highlight import highlight as _highlight
-
-    if isinstance(names, str):
-        wanted = [names]
-    else:
-        wanted = list(names)
-    try:
-        payload = _highlight(wanted, root=_root(root))
-    except ValueError as exc:
-        return _fail("INVALID_ARGS", str(exc))
-    if isinstance(payload, dict) and "error" not in payload:
-        payload = {
-            **payload,
-            "ok": payload.get("ok", True),
-            "error": None if payload.get("ok", True) else {
-                "code": "HIGHLIGHT_FAILED",
-                "message": "highlight failed",
-            },
-        }
-    return payload
-
-
-def promote_selection(*, root: Path | str | None = None) -> dict[str, Any]:
-    """Suggested ``.to_label()`` / ``.to_physical()`` edits. Does not write .py."""
-    from ._highlight import promote_selection as _promote
-
-    payload = _promote(root=_root(root))
-    if isinstance(payload, dict) and payload.get("ok") is False:
-        if "error" not in payload or not isinstance(payload.get("error"), dict):
-            msg = str(payload.get("error") or "promote_selection failed")
-            payload = {**payload, "error": {"code": "UNREADABLE", "message": msg}}
-        return payload
-    if isinstance(payload, dict) and "error" not in payload:
-        payload = {**payload, "ok": payload.get("ok", True), "error": None}
     return payload
 
 
