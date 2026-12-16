@@ -82,6 +82,17 @@ closed forms of the node coordinates (``contour_fixtures``), and
 only the nodes with ``z <= 3``. ``--measure`` also writes each measured
 file's model beside it, ``<stem>.h5``, from the same FEMData, so the app
 pairs the two by ``fem_hash`` for the contour scrub rows.
+
+``--building`` (ADR 0143 S3; committed) writes the model files with a
+``/building`` registration (no results), the fixtures of the design brief's
+S3 criteria (``building_fixtures``): ``fixtures/building_grid.h5`` (12 levels
+Base 0, L1 4.25, L2 8.5, L3..L10 every 3.5 m from 12, Roof 40; families
+Letters A..F at y = 0..40 every 8 m, Numbers 1..8 at x = 0..40 every 8 m then
+50, 60, and Skew S1..S3 at 30 degrees through x = 28, 36, 44; a 60 x 40 m
+frame of columns, beams and slabs with a solid core), the same model with
+levels only (``building_levels_only.h5``) and grid lines only
+(``building_grids_only.h5``), and ``fixtures/building_stress.h5`` (60 levels
+every 3.2 m, 15 + 15 + 10 grid lines, a four-column frame).
 """
 
 from __future__ import annotations
