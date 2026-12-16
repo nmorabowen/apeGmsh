@@ -585,8 +585,8 @@ export function buildDrillDownItems(s: State, mode: Exclude<SpotlightMode, "root
       const toggleGizmos = commandItem(
         "val:plane-gizmos",
         "clip",
-        s.clip.showGizmos ? "Hide Section Plane Gizmos" : "Show Section Plane Gizmos",
-        `Plane gizmos are currently ${s.clip.showGizmos ? "ON" : "OFF"}`,
+        s.clip.showGizmos ? "Hide Section Plane Traces" : "Show Section Plane Traces",
+        `Show traces is ${s.clip.showGizmos ? "ON" : "OFF"}`,
         [{ type: "setShowGizmos", on: !s.clip.showGizmos }],
         s.clip.showGizmos,
         [{ type: "setShowGizmos", on: !s.clip.showGizmos }],
@@ -647,8 +647,8 @@ export function buildDrillDownItems(s: State, mode: Exclude<SpotlightMode, "root
         const giz = commandItem(
           `val:plane-giz-${p.id}`,
           p.id,
-          `${p.gizmo ? "Hide" : "Show"} ${p.id} Gizmo`,
-          `Gizmo eye is ${p.gizmo ? "ON" : "OFF"}`,
+          `${p.gizmo ? "Stop editing" : "Edit"} ${p.id}`,
+          `Edit is ${p.gizmo ? "ON" : "OFF"} (one plane at a time)`,
           [{ type: "setClipGizmo", id: p.id, visible: !p.gizmo }],
           p.gizmo,
           [{ type: "setClipGizmo", id: p.id, visible: !p.gizmo }],

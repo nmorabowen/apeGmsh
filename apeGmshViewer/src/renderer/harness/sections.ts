@@ -1,8 +1,7 @@
-// The capture harness (VH1, #2865): the section-plane stills (D7): cut-face caps, clip planes and plane gizmos.
+// The capture harness (VH1, #2865): the section-plane stills (D7): cut-face caps and clip planes (the plane visuals: ./cuts.ts).
 
 import * as THREE from "three";
 import { contourFieldsOf, contourView, deformOf } from "../../state/selectors.ts";
-import { tipPoint } from "../gizmo.ts";
 import { zoomToward } from "../navigation.ts";
 import { painted, until, type HarnessContext } from "./context.ts";
 import { addAt, placeAt, removePlanes } from "./planes.ts";
@@ -252,117 +251,4 @@ export function pickNodalContour(store: HarnessContext["store"]): boolean {
   if (!nf?.components[0]) return false;
   store.dispatch({ type: "setContourField", source: "nodal", field: nf.name, component: nf.components[0].key });
   return true;
-}
-
-/**
- * The V4e2 plane-gizmo stills (D7), by a fixed rule, on the undeformed model
- * coloured by group, seen from the iso camera: one Z plane at 55 % with its gizmo; three planes (Z, X at
- * 40 %, Y at 60 %), three gizmos; the Z gizmo mid-drag (a real press on the
- * quad centre, moved a quarter of the arrow up the normal, still held); the Z
- * plane rotated by its tip (a real press, moved to tilt the normal about 30
- * degrees toward the camera, released); and the legend over a gizmo: the camera
- * zoomed in until the Z quad lies under the legend, a real press on the legend
- * there, which the gizmo does not take. Every gesture goes through the canvas's
- * own listeners. `<out>.gizmo-<n>-<what>.png`.
- */
-export async function captureGizmo(ctx: HarnessContext, settle: (ms?: number) => Promise<unknown>, width: number, height: number) {
-  const { store, viewport, bridge } = ctx;
-  if (!store.get().mesh) return;
-  if (typeof bridge.captureResize === "function") await bridge.captureResize(width, height);
-  removePlanes(ctx);
-  store.dispatch({ type: "setApplyCuts", on: true });
-  store.dispatch({ type: "setShowGizmos", on: true });
-  store.dispatch({ type: "setDeform", on: false });
-  store.dispatch({ type: "setColourBy", by: "group" });
-  store.dispatch({ type: "clearSelection" });
-  // The iso view: a planar model opens in plan, where the Z plane's quad and its arrow tip fall on one screen
-  // point, so the press on the quad would land on the tip (#2707).
-  store.dispatch({ type: "setCamera", to: "iso" });
-  store.dispatch({ type: "frameSelection" });
-  await settle(150);
-  viewport.renderNow();
-  await painted();
-  const still = async (name: string) => {
-    await settle(150);
-    viewport.renderNow();
-    await painted();
-    await painted();
-    await bridge.captureStill(name);
-  };
-  const plane = (id: string) => store.get().clip.planes.find((p) => p.id === id)!;
-  const geom = (id: string) => viewport.gizmos.geometries().get(id)!;
-  // Functions, not the getters themselves: each read is after a gesture or an event the type checker cannot see.
-  const count = (): number => viewport.gizmoCount;
-  const mode = (): string | null => viewport.gizmoInput.mode;
-  const z = addAt(ctx, [0, 0, 1], 0.55);
-  if (count() !== 1) throw new Error(`capture: ${count()} gizmos for one plane`);
-  await still("gizmo-1-one-plane");
-  const x = addAt(ctx, [1, 0, 0], 0.4);
-  const y = addAt(ctx, [0, 1, 0], 0.6);
-  if (count() !== 3) throw new Error(`capture: ${count()} gizmos for three planes`);
-  await still("gizmo-2-three-planes");
-  store.dispatch({ type: "removeClipPlane", id: x });
-  store.dispatch({ type: "removeClipPlane", id: y });
-
-  // Mid-drag: a press on the quad centre, a move up the normal, the button still held.
-  const g = geom(z);
-  const off0 = plane(z).offset;
-  const at0 = screenOf(ctx, g.centre);
-  pointerAt(ctx, "pointerdown", at0, viewport.renderer.domElement);
-  if (mode() !== "translate") throw new Error(`capture: the press on the Z quad is ${mode()}, not a translate`);
-  const up = [g.centre[0] + 0.25 * g.arrowLen * g.normal[0], g.centre[1] + 0.25 * g.arrowLen * g.normal[1], g.centre[2] + 0.25 * g.arrowLen * g.normal[2]];
-  for (const t of [0.25, 0.5, 0.75, 1]) {
-    const p = g.centre.map((c, k) => c + t * (up[k]! - c));
-    pointerAt(ctx, "pointermove", screenOf(ctx, p), viewport.renderer.domElement);
-  }
-  const moved = plane(z).offset - off0;
-  if (!(Math.abs(moved - 0.25 * g.arrowLen) < 1e-3 * g.arrowLen)) throw new Error(`capture: the drag moved the plane ${moved}, not ${0.25 * g.arrowLen}`);
-  const done = marker(screenOf(ctx, up), "mid-drag: the Z plane moves with the cursor along its normal");
-  await still("gizmo-3-mid-drag");
-  done();
-  pointerAt(ctx, "pointerup", screenOf(ctx, up), viewport.renderer.domElement);
-
-  // Rotated: a press on the tip, moved to tilt the normal toward the camera, released.
-  const r = geom(z);
-  pointerAt(ctx, "pointerdown", screenOf(ctx, tipPoint(r)), viewport.renderer.domElement);
-  if (mode() !== "rotate") throw new Error(`capture: the press on the Z tip is ${mode()}, not a rotate`);
-  const back = new THREE.Vector3(0, 0, 1).applyQuaternion(viewport.camera.quaternion); // toward the camera
-  const n0 = new THREE.Vector3(...r.direction);
-  const tilt = back.clone().sub(n0.clone().multiplyScalar(back.dot(n0))).normalize();
-  const want = n0.clone().multiplyScalar(Math.cos(Math.PI / 6)).addScaledVector(tilt, Math.sin(Math.PI / 6));
-  for (const t of [0.33, 0.66, 1]) {
-    const d = n0.clone().lerp(want, t).normalize();
-    pointerAt(ctx, "pointermove", screenOf(ctx, [r.centre[0] + r.arrowLen * d.x, r.centre[1] + r.arrowLen * d.y, r.centre[2] + r.arrowLen * d.z]), viewport.renderer.domElement);
-  }
-  pointerAt(ctx, "pointerup", screenOf(ctx, tipPoint(geom(z))), viewport.renderer.domElement);
-  const p = plane(z);
-  const onPlane = p.normal[0] * r.centre[0] + p.normal[1] * r.centre[1] + p.normal[2] * r.centre[2] - p.offset;
-  if (Math.abs(onPlane) > 1e-6 * (store.get().mesh!.radius || 1)) throw new Error(`capture: the rotated plane is ${onPlane} off its quad centre`);
-  await still("gizmo-4-rotated");
-
-  // The legend over a gizmo: zoom in until the (re-straightened) Z quad lies under the legend, then press there.
-  store.dispatch({ type: "setClipPose", id: z, normal: [0, 0, 1], offset: r.centre[2] });
-  const legend = document.getElementById("legend")!;
-  const box = legend.getBoundingClientRect();
-  const at = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
-  const ray = new THREE.Raycaster();
-  const gizmoUnder = () => {
-    const rect = viewport.renderer.domElement.getBoundingClientRect();
-    ray.setFromCamera(new THREE.Vector2(((at.x - rect.left) / rect.width) * 2 - 1, -((at.y - rect.top) / rect.height) * 2 + 1), viewport.camera);
-    return viewport.gizmos.hit({ origin: ray.ray.origin.toArray(), direction: ray.ray.direction.toArray() });
-  };
-  for (let k = 0; k < 12 && !gizmoUnder(); k++) {
-    zoomToward(viewport.camera, new THREE.Vector3(...geom(z).centre), 0.75);
-    viewport.nav.updated();
-  }
-  if (!gizmoUnder()) throw new Error("capture: no zoom put the Z gizmo under the legend");
-  const target = pointerAt(ctx, "pointerdown", at);
-  pointerAt(ctx, "pointerup", at, target);
-  if (!legend.contains(target)) throw new Error(`capture: the press under the legend reached ${target.nodeName}#${target.id}, not the legend`);
-  if (viewport.gizmoInput.dragging) throw new Error("capture: the gizmo took a press on the legend");
-  const off = marker(at, "a press here is the legend's: the gizmo under it does not move");
-  await still("gizmo-5-legend-over-gizmo");
-  off();
-  removePlanes(ctx);
-  store.dispatch({ type: "frameSelection" });
 }

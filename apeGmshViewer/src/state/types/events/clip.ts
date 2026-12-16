@@ -20,9 +20,9 @@ export type ClipEvent =
    * non-finite offset, is refused with a notice and the pose is kept.
    */
   | { type: "setClipPose"; id: string; normal: readonly number[]; offset: number }
-  /** V4e2: the footer's "Show plane gizmos" toggle */
+  /** V4e2: the footer's toggle, "Show traces" since ADR 0143 S1b */
   | { type: "setShowGizmos"; on: boolean }
-  /** V4e2: one plane's gizmo eye */
+  /** V4e2: one plane's gizmo eye; ADR 0143 S1b: its "edit", exclusive (on for one turns the others off) */
   | { type: "setClipGizmo"; id: string; visible: boolean }
   /** V4e3: the footer's "Contour on cut face" toggle (a cap on every cutting plane through a solid) */
   | { type: "setCutFace"; on: boolean };

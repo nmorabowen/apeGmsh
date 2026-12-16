@@ -27,6 +27,10 @@
 // - When: on drag-release and on a step change, never per drag tick; mid-drag
 //   the caps are hidden. A change of clim or colormap alone recolours the
 //   caps without slicing again.
+// - ADR 0143 S1b (D5, design brief §3.1.4): the flat fill is the active
+//   theme's `capFill`, and each cap draws its cut outline (the slice's
+//   boundary edges, 1 px `capEdge`), so the cut reads as a section in a
+//   drawing: a fill bounded by ink.
 
 import * as THREE from "three";
 import type { BlobStore } from "../state/blobs.ts";
@@ -37,30 +41,69 @@ import { applyPlan, cornerVertexValues, planFor, vertexCorners } from "../state/
 import { activationNow, ALL_SOLIDS_HIDDEN, cellHiddenTest, contourView, deformView, NO_NODE_TABLE, NO_SOLID_CELLS, type ContourView } from "../state/selectors.ts";
 import { SOLID_CORNERS, SOLID_SHAPES, sliceSolids, sliceExtent, solidShapeOf, type Slice, type Solids } from "../state/slice.ts";
 import type { Decl, DeclPath, State } from "../state/types.ts";
-import { DARK_ROLE } from "../theme/tokens.ts";
+import { LineMaterial } from "three/addons/lines/LineMaterial.js";
+import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
+import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
+import { hexToRgb, themeTokens, toHexNumber, type ThemeMode } from "../theme/tokens.ts";
 import { colormapTexture, noDataRamp, primitiveRamp, rampUv, toLinear } from "./colormapTexture.ts";
 import { differenceHeld, elementJoinAt, userResultOnHand, type CombinationColumnOf, type StepValues } from "./contour.ts";
 
 /** How far a cap steps into the discarded half: a fraction of its own extent (the Qt S3 measurement: less speckles against the gizmo quad). */
 export const CAP_STEP = 1e-3;
 
-/** The flat fill of a cap with no contour (sRGB 0..1): the concrete tone, never the no-data grey. */
-export const CAP_FILL: readonly [number, number, number] = (() => {
-  const n = parseInt(DARK_ROLE.concrete.slice(1), 16);
-  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
-})();
+/** The cut outline's width (CSS px). */
+const CAP_EDGE_PX = 1;
 
-/** The flat fill as a one-texel texture (linear): a cap with no contour samples it as a contoured cap samples its colormap. */
-export const CAP_FILL_TEXTURE: THREE.DataTexture = (() => {
-  const t = new THREE.DataTexture(Float32Array.from([...CAP_FILL.map(toLinear), 1]), 1, 1, THREE.RGBAFormat, THREE.FloatType);
-  t.name = "cap fill";
+/** The flat fill of a cap with no contour (sRGB 0..1): the theme's `capFill` (its concrete tone), never the no-data grey. */
+export const capFill = (mode: ThemeMode): readonly [number, number, number] => hexToRgb(themeTokens(mode).capFill);
+
+const FILL_TEXTURES = new Map<ThemeMode, THREE.DataTexture>();
+
+/** The flat fill as a one-texel texture (linear): a cap with no contour samples it as a contoured cap samples its colormap. One per theme. */
+export function capFillTexture(mode: ThemeMode): THREE.DataTexture {
+  let t = FILL_TEXTURES.get(mode);
+  if (t) return t;
+  t = new THREE.DataTexture(Float32Array.from([...capFill(mode).map(toLinear), 1]), 1, 1, THREE.RGBAFormat, THREE.FloatType);
+  t.name = `cap fill (${mode})`;
   t.colorSpace = THREE.NoColorSpace;
   t.magFilter = THREE.NearestFilter;
   t.minFilter = THREE.NearestFilter;
   t.generateMipmaps = false;
   t.needsUpdate = true;
+  FILL_TEXTURES.set(mode, t);
   return t;
-})();
+}
+
+/**
+ * The boundary of a slice: the edges used by one triangle only (6 numbers per
+ * edge). Two cells' polygons meet along a shared cut segment whose ends each
+ * cell computed on its own, so the ends are matched to a grid of 1e-7 of the
+ * slice's extent, never compared bit for bit; the fan's inner diagonals are
+ * shared by two triangles of one cell. What is left is the outline of the cut
+ * solid: its outer boundary, its holes, and the trims of the other planes.
+ */
+export function sliceOutline(positions: Float64Array, extent: number): Float32Array {
+  const q = 1e-7 * (extent || 1);
+  const key = (i: number) => `${Math.round(positions[3 * i]! / q)},${Math.round(positions[3 * i + 1]! / q)},${Math.round(positions[3 * i + 2]! / q)}`;
+  const edges = new Map<string, { n: number; a: number; b: number }>();
+  const nv = positions.length / 3;
+  for (let t = 0; t + 2 < nv; t += 3) {
+    for (const [a, b] of [[t, t + 1], [t + 1, t + 2], [t + 2, t]] as const) {
+      const ka = key(a), kb = key(b);
+      if (ka === kb) continue;
+      const k = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+      const e = edges.get(k);
+      if (e) e.n++;
+      else edges.set(k, { n: 1, a, b });
+    }
+  }
+  const out: number[] = [];
+  for (const e of edges.values()) {
+    if (e.n !== 1) continue;
+    for (const i of [e.a, e.b]) out.push(positions[3 * i]!, positions[3 * i + 1]!, positions[3 * i + 2]!);
+  }
+  return Float32Array.from(out);
+}
 
 
 /** The volumetric cells of one mesh read, over the full node table. */
@@ -343,11 +386,11 @@ export function capInputs(s: State, blobs: BlobStore, step: StepValues | null, c
  * they index. A contour's are its ramp coordinates (the contour's clim and
  * no-data rule) into its colormap; no contour is the flat fill.
  */
-export function capShade(slice: Slice, view: ContourView): { u: Float32Array; texture: THREE.DataTexture } {
+export function capShade(slice: Slice, view: ContourView, mode: ThemeMode = "dark"): { u: Float32Array; texture: THREE.DataTexture } {
   const n = slice.cell.length;
   switch (view.state) {
     case "off":
-      return { u: new Float32Array(3 * n).fill(0.5), texture: CAP_FILL_TEXTURE };
+      return { u: new Float32Array(3 * n).fill(0.5), texture: capFillTexture(mode) };
     case "ready":
     case "element":
     case "combination":
@@ -366,11 +409,12 @@ export function capShade(slice: Slice, view: ContourView): { u: Float32Array; te
   }
 }
 
-/** One cap drawn: its plane, its slice and its mesh. */
+/** One cap drawn: its plane, its slice, its mesh and its outline. */
 interface Cap {
   cut: HalfSpace;
   slice: Slice;
   mesh: THREE.Mesh;
+  outline: LineSegments2;
 }
 
 /** The caps of the viewport: one mesh per cutting plane through a solid, under one clip-exempt group. */
@@ -383,7 +427,10 @@ export class CapLayer {
   private caps: Cap[] = [];
   private keys: { cuts: string; slice: string; colour: string } | null = null;
   /** One material for every cap (a re-slice makes geometry only); its colour dims them with the model, its map is the shade's texture. */
-  private readonly material = new THREE.MeshStandardMaterial({ map: CAP_FILL_TEXTURE, side: THREE.DoubleSide, roughness: 0.75, metalness: 0 });
+  private readonly material = new THREE.MeshStandardMaterial({ map: capFillTexture("dark"), side: THREE.DoubleSide, roughness: 0.75, metalness: 0 });
+  /** One material for every cap's outline: 1 px `capEdge`, in CSS px (resolution from the viewport's `setSize`). */
+  private readonly edgeMaterial = new LineMaterial({ linewidth: CAP_EDGE_PX, worldUnits: false, color: toHexNumber(themeTokens("dark").capEdge) });
+  private mode: ThemeMode = "dark";
 
   constructor() {
     this.root.name = "section caps";
@@ -405,8 +452,23 @@ export class CapLayer {
   }
 
   /** The caps as drawn (tests, capture). */
-  get drawn(): readonly { cut: HalfSpace; slice: Slice; mesh: THREE.Mesh }[] {
+  get drawn(): readonly { cut: HalfSpace; slice: Slice; mesh: THREE.Mesh; outline: LineSegments2 }[] {
     return this.caps;
+  }
+
+  /** The theme's `capFill` and `capEdge` (ADR 0143 S1b): a flat cap repainted, every outline recoloured. */
+  setTheme(mode: ThemeMode): void {
+    if (mode === this.mode) return;
+    const was = this.mode;
+    this.mode = mode;
+    this.edgeMaterial.color.setHex(toHexNumber(themeTokens(mode).capEdge));
+    // A flat cap samples the fill texture: the new theme's. A contoured one keeps its colormap.
+    if (this.material.map === capFillTexture(was)) this.material.map = capFillTexture(mode);
+  }
+
+  /** The outlines' resolution: the canvas in CSS px, so 1 px is one CSS px at any DPR. */
+  setSize(width: number, height: number): void {
+    this.edgeMaterial.resolution.set(width, height);
   }
 
   /**
@@ -475,10 +537,18 @@ export class CapLayer {
       const step = CAP_STEP * sliceExtent(slice);
       mesh.position.set(-cut.normal[0] * step, -cut.normal[1] * step, -cut.normal[2] * step);
       mesh.raycast = () => {}; // the pick sees the model, not its caps (ADR 0083 open question 3)
-      const cap = { cut, slice, mesh };
+      // ADR 0143 S1b: the cut outline, on the cap's own plane (its step included), drawn after it.
+      const lg = new LineSegmentsGeometry();
+      lg.setPositions(sliceOutline(slice.positions, sliceExtent(slice)));
+      const outline = new LineSegments2(lg, this.edgeMaterial);
+      outline.name = "section cap outline";
+      outline.position.copy(mesh.position);
+      outline.renderOrder = 1;
+      outline.raycast = () => {};
+      const cap = { cut, slice, mesh, outline };
       this.paint(cap, view);
       this.caps.push(cap);
-      this.root.add(mesh);
+      this.root.add(mesh, outline);
     });
     this.root.visible = this.caps.length > 0;
     return true;
@@ -495,6 +565,9 @@ export class CapLayer {
     this.material.opacity = opacity;
     this.material.depthWrite = depthWrite;
     this.material.needsUpdate = true;
+    this.edgeMaterial.transparent = transparent;
+    this.edgeMaterial.opacity = opacity;
+    this.edgeMaterial.needsUpdate = true;
     return true;
   }
 
@@ -504,7 +577,7 @@ export class CapLayer {
   }
 
   private paint(c: Cap, view: ContourView): void {
-    const shade = capShade(c.slice, view);
+    const shade = capShade(c.slice, view, this.mode);
     const a = c.mesh.geometry.getAttribute("uv") as THREE.BufferAttribute;
     (a.array as Float32Array).set(rampUv(shade.u));
     a.needsUpdate = true;
@@ -514,7 +587,8 @@ export class CapLayer {
   private clear(): void {
     for (const c of this.caps) {
       c.mesh.geometry.dispose();
-      this.root.remove(c.mesh);
+      c.outline.geometry.dispose();
+      this.root.remove(c.mesh, c.outline);
     }
     this.caps = [];
     this.root.visible = false;
@@ -523,6 +597,7 @@ export class CapLayer {
   dispose(): void {
     this.clear();
     this.material.dispose();
+    this.edgeMaterial.dispose();
   }
 }
 
