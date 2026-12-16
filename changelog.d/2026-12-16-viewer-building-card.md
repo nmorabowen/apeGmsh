@@ -31,7 +31,11 @@ without a registration looks exactly as before.
   - A story keeps the heading and the projection.
   - A plan looks down in orthographic with e1 to the right.
   - An elevation looks along its line's normal, with p0 on the left.
-  - ✕ restores the pose and projection the view was entered from.
+  - A plan or an elevation is fitted to the canvas the cards and the
+    ViewCube leave free, as the section-plane handles are.
+  - ✕ restores the pose and projection the view was entered from, even
+    after Back or a quick re-choice. Opening another model from a plan or
+    an elevation restores the projection too.
 
   The move is a 220 ms ease-out, instant in the capture harness, in agent
   renders and under reduced motion.
