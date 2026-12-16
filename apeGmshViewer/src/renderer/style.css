@@ -530,8 +530,9 @@ textarea.mt-input { min-height: 3.5em; resize: vertical; }
 /* ADR 0143 S3: the Building card (design brief §3.5), above Section planes in
    the rail, in the same card grammar. Its header carries the where-you-are
    line; the plan diagram (208 x 208) and the level ladder (226 wide) sit side
-   by side in one 208 px band; the grid lists scroll below, at most 220 px.
-   When the rail is short the lists shrink first (to about 3 rows). */
+   by side in one 208 px band; the grid lists scroll below in 220 px, so the
+   card's height does not follow the count (§3.5.5). When the rail is short
+   the lists shrink first, to 3 rows; the band keeps its 208 px. */
 #building {
   flex: 0 1 auto; min-height: 0; max-height: 50%;
   display: flex; flex-direction: column;
@@ -555,7 +556,7 @@ textarea.mt-input { min-height: 3.5em; resize: vertical; }
 .building-nudge { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; flex: 0 0 auto; height: 24px; }
 .building-nudge .plane-number { width: 64px; }
 .building-nudge .building-other { margin-left: auto; }
-.building-band { display: flex; gap: 12px; flex: 0 1 208px; min-height: 96px; height: 208px; }
+.building-band { display: flex; gap: 12px; flex: 0 0 208px; height: 208px; }
 .building-plan { position: relative; flex: 0 0 208px; height: 208px; border-radius: 6px; outline: none; }
 .building-plan svg { display: block; }
 .building-plan:focus-visible, .ladder-row:focus-visible, .family-head:focus-visible, .grid-row:focus-visible {
@@ -593,13 +594,13 @@ textarea.mt-input { min-height: 3.5em; resize: vertical; }
   font: 600 11px var(--font); color: var(--text); background: var(--hover); border: 1px solid var(--line);
 }
 .ladder-plan.on { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
-.building-lists { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 66px; margin-top: 4px; }
+.building-lists { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 88px; margin-top: 4px; }
 .building-lists-head { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
 .building-filter {
   margin-left: auto; width: 200px; font: 13px var(--font); text-transform: none; letter-spacing: 0;
   color: var(--text); background: var(--hover); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px;
 }
-.building-list-body { overflow-y: auto; max-height: 220px; min-height: 0; flex: 1 1 auto; }
+.building-list-body { overflow-y: auto; height: 220px; min-height: 66px; flex: 0 1 220px; }
 .family-head { display: flex; align-items: center; height: 22px; padding: 0 4px; cursor: pointer; font-size: 13px; font-weight: 600; outline: none; }
 .family-head:hover { background: var(--hover); }
 .family-angle { margin-left: auto; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
