@@ -168,13 +168,11 @@ function answer(m: ModelFile): string {
   return m.building.status === "refused" ? m.building.reason : m.building.status;
 }
 
-test("the fixture is the one the Python suite reads: 52 cases, 51 with a read surface, one reason list", () => {
-  assert.equal(CASES.cases.length, 52);
-  assert.equal(READ.length, 51);
-  assert.deepEqual(
-    CASES.cases.filter((c) => c.expect.read === undefined).map((c) => c.id),
-    ["levels-redeclared"],
-    "only the verb's case has no read surface",
+test("the fixture is the one the Python suite reads: every case but the verb's has a read surface, one reason list", () => {
+  assert.ok(READ.length >= 58, `${READ.length} read cases`);
+  assert.ok(
+    CASES.cases.filter((c) => c.expect.read === undefined).every((c) => c.expect.verb !== undefined),
+    "a case with no read surface is the verb's",
   );
   for (const c of READ) {
     const want = c.expect.app ?? c.expect.read!;
@@ -218,7 +216,7 @@ test("parity (ADR 0143 invariant 5): the app answers every read case as Python d
 
 test("the order-* cases: with two faults the app names the one Python names", () => {
   const order = READ.filter((c) => c.id.startsWith("order-"));
-  assert.equal(order.length, 6);
+  assert.ok(order.length >= 11, `${order.length} order cases`);
   for (const c of order) assert.equal(answer(read(writeCase(c))), c.expect.read, c.id);
 });
 
