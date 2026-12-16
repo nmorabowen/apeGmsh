@@ -407,6 +407,7 @@ function reduceEvent(s: State, e: Event): State {
         definitions,
         neutralLoads: e.load.neutralLoads ?? null,
         sequence,
+        building: e.load.building,
         lineage,
         stageElements,
         ndm: e.load.ndm ?? { ndm: null, reason: "the model's /meta/ndm was not read" },

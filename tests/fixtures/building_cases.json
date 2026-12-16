@@ -1,5 +1,5 @@
 {
- "about": "ADR 0143 Amendment 1: one case per /building refusal reason, shared by the Python suite (tests/test_building_zone.py, files built with h5py) and the app's reader (S2c, files built with h5wasm). Each case is the base zone with its overrides applied: 'group' false means no /building; 'meta', 'attrs' and 'tables' entries replace the base entry of that name, and null deletes it (a null table deletes the whole table group). A column is {dtype, data}: dtype utf8 (variable-length UTF-8), ascii (variable-length ASCII), f8, f4 or i4, with an optional 'shape' the data is reshaped to (an empty point column is [0, 2]); f8 data may hold the strings 'nan', 'inf', '-inf'; with hex true each utf8 item is the hex of its raw bytes. An attribute is {dtype, value} with dtype utf8, f8 or i4. 'expect' names the outcome per surface: 'read' (the Python reader: 'absent', 'ready' or a reason), 'app' (the app's reader; equal to 'read' when omitted), 'write' (building the registration from the case's own rows, before any file is opened; omitted when the case is not a registration a writer could be handed) and 'verb' (g.building, ADR 0143 S2b, run as 'calls'). Python checks version, then columns, then @up, @tol, empty, the levels, the level names and then each grid line (name, family, points, duplicate, zero-length); the 'order-*' cases hold two faults and pin which one is named.",
+ "about": "ADR 0143 Amendment 1: one case per /building refusal reason, shared by the Python suite (tests/test_building_zone.py, files built with h5py) and the app's reader (S2c, files built with h5wasm). Each case is the base zone with its overrides applied: 'group' false means no /building, 'datatype' a named datatype called building (h5wasm cannot write one: the app reads the file the Python suite commits under apeGmshViewer/test/reader/fixtures/building/) and 'dangling-link' a soft link called building to nothing (h5py's in lists it, so it is present); 'meta', 'attrs' and 'tables' entries replace the base entry of that name, and null deletes it (a null table deletes the whole table group). A column is {dtype, data}: dtype utf8 (variable-length UTF-8), ascii (variable-length ASCII), f8, f4 or i4, with an optional 'shape' the data is reshaped to (an empty point column is [0, 2]); f8 data may hold the strings 'nan', 'inf', '-inf'; with hex true each utf8 item is the hex of its raw bytes. An attribute is {dtype, value} with dtype utf8, f8 or i4. 'expect' names the outcome per surface: 'read' (the Python reader: 'absent', 'ready' or a reason), 'app' (the app's reader; equal to 'read' when omitted), 'write' (building the registration from the case's own rows, before any file is opened; omitted when the case is not a registration a writer could be handed) and 'verb' (g.building, ADR 0143 S2b, run as 'calls'). Python checks version, then columns, then @up and @tol as attributes (missing or of the wrong dtype), then @up's value, @tol's value, empty, the levels, the level names and then each grid line (name, family, points, duplicate, zero-length); the 'order-*' cases hold two faults and pin which one is named.",
  "format": 1,
  "reasons": [
   "version",
@@ -1149,6 +1149,335 @@
      }
     }
    }
+  },
+  {
+   "id": "order-point-before-duplicate-in-row",
+   "note": "row 2 repeats A and has a NaN p0: within a row the points come before duplicate",
+   "expect": {
+    "read": "bad-point",
+    "write": "bad-point"
+   },
+   "tables": {
+    "grids": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "A",
+       "B",
+       "A"
+      ]
+     },
+     "p0": {
+      "dtype": "f8",
+      "data": [
+       [
+        0.0,
+        0.0
+       ],
+       [
+        5.0,
+        0.0
+       ],
+       [
+        "nan",
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-duplicate-before-zero-length-in-row",
+   "note": "row 2 repeats A and has p1 equal to p0: within a row duplicate comes before zero-length",
+   "expect": {
+    "read": "duplicate",
+    "write": "duplicate"
+   },
+   "tables": {
+    "grids": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "A",
+       "B",
+       "A"
+      ]
+     },
+     "p1": {
+      "dtype": "f8",
+      "data": [
+       [
+        0.0,
+        10.0
+       ],
+       [
+        5.0,
+        10.0
+       ],
+       [
+        0.0,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-name-before-point-in-row",
+   "note": "row 1 has an empty name and a NaN p0: within a row the name comes before the points",
+   "expect": {
+    "read": "empty-name",
+    "write": "empty-name"
+   },
+   "tables": {
+    "grids": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "A",
+       "",
+       "1"
+      ]
+     },
+     "p0": {
+      "dtype": "f8",
+      "data": [
+       [
+        0.0,
+        0.0
+       ],
+       [
+        "nan",
+        0.0
+       ],
+       [
+        0.0,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-family-before-point-in-row",
+   "note": "row 1 has a family with outer whitespace and an infinite p1: within a row the family comes before the points",
+   "expect": {
+    "read": "empty-name",
+    "write": "empty-name"
+   },
+   "tables": {
+    "grids": {
+     "family": {
+      "dtype": "utf8",
+      "data": [
+       "letters",
+       " letters",
+       "numbers"
+      ]
+     },
+     "p1": {
+      "dtype": "f8",
+      "data": [
+       [
+        0.0,
+        10.0
+       ],
+       [
+        5.0,
+        "inf"
+       ],
+       [
+        10.0,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-up-attr-before-tol-attr",
+   "note": "@up and @tol both missing: @up is named",
+   "expect": {
+    "read": "bad-up"
+   },
+   "attrs": {
+    "up": null,
+    "tol": null
+   }
+  },
+  {
+   "id": "zero-length-equal-tol",
+   "note": "|p1 - p0| equal to tol is refused (the bound is <=)",
+   "expect": {
+    "read": "zero-length",
+    "write": "zero-length"
+   },
+   "tables": {
+    "grids": {
+     "p1": {
+      "dtype": "f8",
+      "data": [
+       [
+        0.0,
+        10.0
+       ],
+       [
+        5.0,
+        0.001
+       ],
+       [
+        10.0,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "levels-order-spacing-equal-tol",
+   "note": "a level spacing equal to tol is refused (the bound is <=)",
+   "expect": {
+    "read": "levels-order",
+    "write": "levels-order"
+   },
+   "tables": {
+    "levels": {
+     "elevation": {
+      "dtype": "f8",
+      "data": [
+       0.0,
+       0.001,
+       3.0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-up-value-before-tol-value",
+   "note": "@up is '+y' and @tol is negative: @up's value is judged before @tol's",
+   "expect": {
+    "read": "bad-up",
+    "write": "bad-up"
+   },
+   "attrs": {
+    "up": {
+     "dtype": "utf8",
+     "value": "+y"
+    },
+    "tol": {
+     "dtype": "f8",
+     "value": -0.001
+    }
+   }
+  },
+  {
+   "id": "order-tol-dtype-before-up-value",
+   "note": "@up is '+y' and @tol is an int32: the attributes' dtypes (@up's, then @tol's) are judged before @up's value",
+   "expect": {
+    "read": "bad-tol"
+   },
+   "attrs": {
+    "up": {
+     "dtype": "utf8",
+     "value": "+y"
+    },
+    "tol": {
+     "dtype": "i4",
+     "value": 1
+    }
+   }
+  },
+  {
+   "id": "order-level-name-rule-before-duplicate",
+   "note": "two empty level names: the name rule comes before duplicate",
+   "expect": {
+    "read": "empty-name",
+    "write": "empty-name"
+   },
+   "tables": {
+    "levels": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "",
+       "",
+       "L2"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-levels-before-level-names",
+   "note": "a repeated elevation and an empty level name: the levels come before their names",
+   "expect": {
+    "read": "levels-order",
+    "write": "levels-order"
+   },
+   "tables": {
+    "levels": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "Base",
+       "",
+       "L2"
+      ]
+     },
+     "elevation": {
+      "dtype": "f8",
+      "data": [
+       0.0,
+       0.0,
+       6.0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "version-datatype-without-key",
+   "note": "a named datatype called building and no key: present (h5py's in), so the key is missing",
+   "expect": {
+    "read": "version"
+   },
+   "group": "datatype",
+   "meta": {
+    "building_schema_version": null
+   }
+  },
+  {
+   "id": "columns-datatype-with-key",
+   "note": "a named datatype called building, with the key: present, and not a group",
+   "expect": {
+    "read": "columns"
+   },
+   "group": "datatype"
+  },
+  {
+   "id": "version-dangling-link-without-key",
+   "note": "a soft link called building to nothing, and no key: h5py's in lists the link, so the key is missing",
+   "expect": {
+    "read": "version"
+   },
+   "group": "dangling-link",
+   "meta": {
+    "building_schema_version": null
+   }
+  },
+  {
+   "id": "columns-dangling-link-with-key",
+   "note": "a soft link called building to nothing, with the key: present, and it opens no group",
+   "expect": {
+    "read": "columns"
+   },
+   "group": "dangling-link"
   }
  ]
 }

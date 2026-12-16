@@ -2355,7 +2355,10 @@ equal-length column datasets.
 * **Both tables are always written**, zero-length when empty; a
   registration with neither a level nor a grid line is never written.
   **Absent** means no group and no key: a snapshot without a registration
-  writes the file it wrote before the zone existed, byte for byte.
+  writes the file it wrote before the zone existed, byte for byte. Any
+  root link named `building` counts as the zone, as h5py's `in` lists it
+  (a dataset, a named datatype, a dangling link): it is refused,
+  `version` without the key and `columns` with it.
 * **Who writes it.** `write_fem_h5` (`fem.to_h5`) and `_compose_model_h5`
   (`apeSees(fem).h5`, `ModelData.write`, the `OpenSeesModel.to_h5` replay)
   write it from `fem.building`; `read_fem_h5` (`FEMData.from_h5`) restores
@@ -2378,10 +2381,16 @@ renumber every story above it. One list of reasons, spelled the same in
 Python and the app (`_kernel/building.py::REASONS`,
 [`tests/fixtures/building_cases.json`](../tests/fixtures/building_cases.json),
 one case per reason). A zone with several faults names the first in this
-order: `version`, `columns`, `bad-up`, `bad-tol`, `empty`, the levels
-rules, the level names, then each grid line in row order (name, family,
-points, `duplicate`, `zero-length`); the reader and the writer check in
-the same order, and the `order-*` cases pin it:
+order: `version`, `columns`, then the two attributes as stored (`@up`
+missing or not a string: `bad-up`; `@tol` missing or not a float64 scalar:
+`bad-tol`), then `@up`'s value (`bad-up`) and `@tol`'s value (`bad-tol`),
+`empty`, the levels rules, the level names (the name rule, then
+`duplicate`), then each grid line in row order (name, family, points,
+`duplicate`, `zero-length`). So `@up = "+y"` with an int32 `@tol` is
+`bad-tol`: a stored `tol` that is not a float is refused as stored, never
+read as a number. The writer, handed a registration rather than a file,
+starts at `@up`'s value. The reader and the writer otherwise check in the
+same order, and the `order-*` cases pin it:
 
 | Reason | Refused when |
 |---|---|

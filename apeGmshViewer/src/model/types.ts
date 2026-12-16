@@ -312,6 +312,69 @@ export type SequenceZone =
   | { status: "ready"; version: string; attrs: Record<string, Param | Param[]>; stages: Table; changes: Table }
   | { status: "refused"; version: string; accepted: string; newer: boolean; reason: string };
 
+/**
+ * Why a `/building` zone is refused: Python's `_kernel/building.py::REASONS`,
+ * spelled the same (tests/fixtures/building_cases.json). `levels-redeclared`
+ * and `names-count` are the verb's and the writer's; on disk a names column of
+ * another length is `columns`, so the app's reader never returns them.
+ */
+export type BuildingReason =
+  | "version"
+  | "columns"
+  | "empty"
+  | "bad-up"
+  | "bad-tol"
+  | "levels-count"
+  | "levels-order"
+  | "levels-redeclared"
+  | "names-count"
+  | "empty-name"
+  | "duplicate"
+  | "bad-point"
+  | "zero-length";
+
+/** One level of a building registration: its name and its elevation along `up`. */
+export interface BuildingLevel {
+  name: string;
+  elevation: number;
+}
+
+/**
+ * One grid line: the vertical plane through the plan points `p0` and `p1`
+ * (`(x, y)` while `up` is `+z`), kept as written (ADR 0143 D3's normal is
+ * `up x (p1 - p0)`).
+ */
+export interface BuildingGridLine {
+  name: string;
+  family: string;
+  p0: [number, number];
+  p1: [number, number];
+}
+
+/**
+ * The `/building` registration of a model.h5 (ADR 0143 Amendment 1;
+ * h5-schema.md "`/building`"): levels base first, strictly increasing, and grid
+ * lines in row order, which is declaration order and navigation order.
+ */
+export interface BuildingRegistration {
+  up: "+z";
+  /** the tolerance resolved when the snapshot froze, finite and above 0 */
+  tol: number;
+  levels: BuildingLevel[];
+  grids: BuildingGridLine[];
+}
+
+/**
+ * The root `/building` zone as the app read it. `absent`: the file carries
+ * neither the group nor its key, and the feature does not exist for the model.
+ * `refused` takes the whole zone, never a row (dropping a level would renumber
+ * every story above it); the model opens without it.
+ */
+export type BuildingZone =
+  | { status: "absent" }
+  | { status: "ready"; version: string; registration: BuildingRegistration }
+  | { status: "refused"; reason: BuildingReason; detail: string };
+
 export interface ModelFile {
   path: string;
   sizeBytes: number;
@@ -328,6 +391,8 @@ export interface ModelFile {
   loads?: NeutralLoads | null;
   /** the root `/sequence` zone; `absent` when the file has none */
   sequence: SequenceZone;
+  /** the root `/building` zone (ADR 0143); `absent` when the file has none */
+  building: BuildingZone;
   /** Loud, user-visible warnings raised while reading. */
   warnings: string[];
   /** Milliseconds spent in the reader (open to return). */

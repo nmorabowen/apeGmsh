@@ -823,6 +823,7 @@ function synthetic(objects: OpsObject[], elementMeta: ElementMeta[], opensees = 
     labels: [],
     opensees: opensees ? { version: "2.21.0", objects, elementMeta, names: [], definitions: emptyDefinitions() } : null,
     sequence: { status: "absent" },
+    building: { status: "absent" },
     warnings: [], readMs: 0,
   };
 }
