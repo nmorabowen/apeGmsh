@@ -30,7 +30,7 @@
 
 import * as THREE from "three";
 import type { BlobStore } from "../state/blobs.ts";
-import { cutsOf, type Cut } from "../state/clip.ts";
+import { halfSpacesOf, type HalfSpace } from "../state/clip.ts";
 import { columnOf, elementCellValues, gaussCellValues, isNodeTopology, vertexValues } from "../state/contour.ts";
 import { vertexDisplacements } from "../state/deform.ts";
 import { applyPlan, cornerVertexValues, planFor, vertexCorners } from "../state/extrapolation.ts";
@@ -190,7 +190,7 @@ function shownSubset(s: State, t: SolidTable): ReturnType<typeof subsetOf> {
 
 /** What the caps show: a slice key (what is cut, where, and which values) and a colour key (how values become colours); null when no cap is wanted. */
 export function capKeys(s: State): { cuts: string; slice: string; colour: string } | null {
-  const cuts = cutsOf(s.clip);
+  const cuts = halfSpacesOf(s.clip);
   if (!s.mesh || !s.clip.cutFace || !cuts.length || s.phase.at?.kind === "geometry" || s.visibility.opacity <= 0) return null;
   const cutKey = JSON.stringify(cuts);
   const a = activationNow(s)?.activation;
@@ -234,7 +234,7 @@ export function capKeys(s: State): { cuts: string; slice: string; colour: string
 
 /** The positions, values and cuts of one cap pass, or `wait` while the step shown is not all here, or why there is no cap. */
 export type CapInputs =
-  | { solids: Solids; fem: Float64Array; xyz: Float64Array; values: Float64Array | null; cuts: Cut[] }
+  | { solids: Solids; fem: Float64Array; xyz: Float64Array; values: Float64Array | null; cuts: HalfSpace[] }
   | { wait: true }
   | { none: string };
 
@@ -335,7 +335,7 @@ export function capInputs(s: State, blobs: BlobStore, step: StepValues | null, c
     default:
       values = new Float64Array(sub.solids.slot.length).fill(NaN);
   }
-  return { solids: sub.solids, fem: sub.fem, xyz, values, cuts: cutsOf(s.clip) };
+  return { solids: sub.solids, fem: sub.fem, xyz, values, cuts: halfSpacesOf(s.clip) };
 }
 
 /**
@@ -368,7 +368,7 @@ export function capShade(slice: Slice, view: ContourView): { u: Float32Array; te
 
 /** One cap drawn: its plane, its slice and its mesh. */
 interface Cap {
-  cut: Cut;
+  cut: HalfSpace;
   slice: Slice;
   mesh: THREE.Mesh;
 }
@@ -405,7 +405,7 @@ export class CapLayer {
   }
 
   /** The caps as drawn (tests, capture). */
-  get drawn(): readonly { cut: Cut; slice: Slice; mesh: THREE.Mesh }[] {
+  get drawn(): readonly { cut: HalfSpace; slice: Slice; mesh: THREE.Mesh }[] {
     return this.caps;
   }
 

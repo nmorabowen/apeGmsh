@@ -33,7 +33,7 @@ import { toLinear } from "../../src/renderer/contour.ts";
 import { GizmoInteractor, PlaneGizmos } from "../../src/renderer/gizmo.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
 import type { BlobStore } from "../../src/state/blobs.ts";
-import { cutsOf, gizmoPlanes, type Cut } from "../../src/state/clip.ts";
+import { halfSpacesOf, gizmoPlanes, type HalfSpace } from "../../src/state/clip.ts";
 import { NO_DATA_RGB, rampT, sampleCmap } from "../../src/state/contour.ts";
 import { initialState, reduce } from "../../src/state/reduce.ts";
 import { ALL_SOLIDS_HIDDEN, contourView, cutFaceNote, deformView, NO_NODE_TABLE, NO_SOLID_CELLS, type ContourView } from "../../src/state/selectors.ts";
@@ -506,7 +506,7 @@ test("F-TRIM: two planes trim each other's caps: each lies in the other's kept h
   plane(h, [1, 0, 0], 0.5); // keep x > 0.5
   const caps = capsNow(h);
   assert.equal(caps.count, 2);
-  const cuts = cutsOf(h.store.get().clip);
+  const cuts = halfSpacesOf(h.store.get().clip);
   for (const [i, c] of caps.drawn.entries()) {
     const other = cuts.find((x) => JSON.stringify(x) !== JSON.stringify(c.cut))!;
     const p = c.slice.positions;
@@ -524,7 +524,7 @@ test("deformed step: the cap is the slice of the deformed solid (the generator's
   h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 2, step: 3 } });
   h.store.dispatch({ type: "setDeform", on: true });
   h.store.dispatch({ type: "setDeformScale", scale: 40 });
-  const cut: Cut = { normal: [1, 0, 0], constant: -0.5 };
+  const cut: HalfSpace = { normal: [1, 0, 0], constant: -0.5 };
   plane(h, [1, 0, 0], 0.5);
   await stepShown(h);
   const s = h.store.get();
@@ -638,7 +638,7 @@ for (const name of ["extrap_solid", "extrap_tet"] as const) {
   test(`element fields (${name}): the node-located modes carry Python's extrapolated values onto the cap; a flat mode colours per cell`, async () => {
     const h = await opened(fx(`${name}.h5`), fx(`${name}.results.h5`));
     h.store.dispatch({ type: "addClipPlane", normal: [0.31, 0.47, 0.83] }); // oblique, through the centre
-    const cut = cutsOf(h.store.get().clip)[0]!;
+    const cut = halfSpacesOf(h.store.get().clip)[0]!;
     const k = 1;
     const oracle = EXTRAP[name]!["stress_xx"]!;
     // gauss_node: each corner its node's averaged value (Python's), carried linearly to the cut.
