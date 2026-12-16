@@ -451,7 +451,7 @@ def test_openseespy_import_scope_exists_in_this_checkout() -> None:
 RENDER_ALLOW = "scripts/quirks_render_allowlist.txt"
 #: The allowlist as this rule shipped it. It may only shrink: removing a line here (after
 #: the import goes) is fine; adding one needs a superseding ADR (ADR 0116 D4).
-RENDER_ALLOWLIST_BASELINE = frozenset({"src/apeGmsh/viewers/web_viewer.py::trame"})
+RENDER_ALLOWLIST_BASELINE: frozenset[str] = frozenset()  # emptied when trame left with V5
 #: The last commit with the Qt/PyVista viewers in src/ (V5 PR3, #3392, deleted them).
 VIEWER_STACK_COMMIT = "de8539229^"
 
