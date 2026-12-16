@@ -301,6 +301,8 @@ async function main() {
     return;
   }
   if (cfg.mode === "view") {
+    // style.css: the Ladruño corner mark is drawn in a person's window only, never in a still.
+    document.body.dataset["mode"] = "view";
     effects.attach();
     // After the effects' own onOpen, so a set's model read has started before the user feed looks at it.
     effects.followUser();
