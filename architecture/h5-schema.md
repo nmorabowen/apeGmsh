@@ -2075,7 +2075,10 @@ equal-length column datasets.
     `<family>` is one of `constraints`, `bcs`, `contacts`,
     `contact_planes`, `interfaces`, `decoupled_nodes`, `displacements`,
     `embeds`, `loads`, `masses`, `rebar`, `rebar_members` or
-    `reinforcements` (`core/_declarations.py::_PROVENANCE_FAMILY`).
+    `reinforcements` (`core/_declarations.py::_PROVENANCE_FAMILY`);
+  * `building/levels/#1` and `building/grids/<name>` from
+    `g.building.levels` / `grid` / `grid_lines` (ADR 0143 S2b; the
+    composite's `_PROVENANCE_ZONE`). `grid_lines` records its first line.
 
   A named path keeps its first record. A later call that merges into a
   label or appends to a physical group adds no record.

@@ -846,6 +846,30 @@
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.begin"
     },
+    "g.building.clear": {
+      "doc": "Forget every level and grid line declared in this session.",
+      "signature": "clear() -> 'None'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.building.clear"
+    },
+    "g.building.grid": {
+      "doc": "Declare one grid line, the vertical plane through ``p0`` and ``p1``.",
+      "signature": "grid(name: 'str', p0: 'Sequence[float]', p1: 'Sequence[float]', *, family: 'str') -> 'GridLine'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.building.grid"
+    },
+    "g.building.grid_lines": {
+      "doc": "Declare a family of parallel grid lines, one per name.",
+      "signature": "grid_lines(names: 'Sequence[str]', offsets: 'Sequence[float]', *, family: 'str', axis: \"Literal['x', 'y']\" = 'x', extent: 'Sequence[float]', angle: 'float' = 0.0, origin: 'Sequence[float]' = (0.0, 0.0)) -> 'tuple[GridLine, ...]'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.building.grid_lines"
+    },
+    "g.building.levels": {
+      "doc": "Declare the levels: ``elevations`` along ``+z``, base first.",
+      "signature": "levels(elevations: 'Sequence[float]', *, names: 'Sequence[str] | None' = None, tol: 'float | None' = None) -> 'Levels'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.building.levels"
+    },
     "g.compose_inspect": {
       "doc": "Read a module's H5 header without composing it.",
       "signature": "compose_inspect(path: \"'str | Path'\") -> 'dict'",
