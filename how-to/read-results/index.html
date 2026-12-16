@@ -3048,10 +3048,6 @@
       
         
       
-        
-      
-        
-      
     
     
     
@@ -3421,34 +3417,6 @@
   
   
     <li class="md-nav__item">
-      <a href="../../api/results-session/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Results session
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
       <a href="../../api/selection/" class="md-nav__link">
         
   
@@ -3457,34 +3425,6 @@
     
   
     Selection
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../api/viewers/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Viewers
   
 
     
@@ -3781,10 +3721,8 @@ prints a completion marker, and the next run overwrites it.</p>
 <li><strong>Concept:</strong> <a href="../../concepts/results/">Obtaining the database</a>
   — the five execution strategies that produce the file you read here,
   and how <code>reaction_force</code> is declared on each.</li>
-<li><strong>Visual:</strong> for a kernel-safe view of the same results in a notebook,
-  use <code>results.show_web()</code> (trame web viewer). <code>results.viewer()</code>
-  defaults to <code>blocking=None</code> (auto); an explicit <code>blocking=True</code>
-  still crashes the Jupyter kernel.</li>
+<li><strong>Visual:</strong> <code>results.viewer()</code> opens the same results in
+  apeGmshViewer and returns at once, so a notebook kernel keeps running.</li>
 <li><strong>API:</strong> <a href="../../api/results/"><code>apeGmsh.results.Results</code></a> — composite
   methods, the slab dataclasses, and <code>from_native</code> / <code>from_mpco</code> /
   <code>from_recorders</code> signatures.</li>

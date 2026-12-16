@@ -3057,10 +3057,6 @@
       
         
       
-        
-      
-        
-      
     
     
     
@@ -3430,34 +3426,6 @@
   
   
     <li class="md-nav__item">
-      <a href="../../api/results-session/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Results session
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
       <a href="../../api/selection/" class="md-nav__link">
         
   
@@ -3466,34 +3434,6 @@
     
   
     Selection
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../api/viewers/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Viewers
   
 
     
@@ -3855,26 +3795,14 @@ component comes back empty, <code>results.inspect.diagnose("stress_xx")</code> p
 a per-level routing report showing where the component lives or why it's
 missing. Print first, query second.</p>
 <h2 id="seeing-it">Seeing it<a class="headerlink" href="#seeing-it" title="Permanent link">&para;</a></h2>
-<p>The same object drives the viewers. <code>results.viewer()</code> opens the
-interactive Qt/VTK viewer. The default is <code>blocking=None</code> (auto):
-in-process and blocking from a terminal script, a subprocess
-inside a Jupyter kernel. An
-<strong>explicit</strong> <code>blocking=True</code> is still fatal to a Jupyter kernel. In a
-notebook use the kernel-safe web viewer, or open the run in
-apeGmshViewer, which returns at once:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="n">results</span><span class="o">.</span><span class="n">show_web</span><span class="p">()</span>                <span class="c1"># kernel-safe web viewer, inline in the notebook</span>
-</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="n">results</span><span class="o">.</span><span class="n">show_web</span><span class="p">(</span><span class="n">stage</span><span class="o">=</span><span class="s2">"gravity"</span><span class="p">)</span> <span class="c1"># activate a specific stage</span>
-</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="n">results</span><span class="o">.</span><span class="n">viewer</span><span class="p">()</span>                  <span class="c1"># apeGmshViewer on the .ladruno; kernel keeps running</span>
-</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="n">results</span><span class="o">.</span><span class="n">serve_web</span><span class="p">()</span>               <span class="c1"># standalone web app at a local URL</span>
+<p>The same object opens the viewer. <code>results.viewer()</code> starts
+apeGmshViewer on the <code>.ladruno</code> and returns at once, so a notebook kernel
+keeps running:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="n">results</span><span class="o">.</span><span class="n">viewer</span><span class="p">()</span>                  <span class="c1"># apeGmshViewer on the .ladruno; kernel keeps running</span>
 </span></code></pre></div>
-<p><code>show_web()</code> renders through a <code>pyvista.trame</code> backend with a step slider
-and per-layer controls; <code>serve_web()</code> serves the same view as a standalone
-page outside Jupyter. Both need the viewer extra
-(<code>pip install "apeGmsh[viewer]"</code>). And if you just want to try them with
-nothing solved yet, <code>Results.demo().show_web()</code> renders a built-in
-cantilever-pushover sample. The viewers get a fuller treatment in the
-<a href="../../tutorials/save-reload-view/">save-reload-view tutorial</a> and the
-<a href="../../api/viewers/">viewers API reference</a>.</p>
+<p>To try it with nothing solved yet, <code>Results.demo().viewer()</code> opens a
+built-in cantilever-pushover sample. The viewer gets a fuller treatment in the
+<a href="../../tutorials/save-reload-view/">save-reload-view tutorial</a>.</p>
 <p>That closes the loop the mental model opened: names go in at geometry time,
 survive meshing, drive the solver, and come back out of <code>Results</code> — one
 vocabulary from the first <code>label=</code> to the last slab.</p>
