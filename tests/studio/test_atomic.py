@@ -7,7 +7,6 @@ from pathlib import Path
 
 from apeGmsh.studio import SelectionEnvelope, collect_status, write_envelope
 from apeGmsh.studio._envelope import PickEvidence
-from apeGmsh.studio._highlight import write_highlight
 from apeGmsh.studio._names import write_names
 from apeGmsh.studio._paths import atomic_write_text
 from apeGmsh.studio._status import has_studio_state
@@ -21,7 +20,7 @@ def test_atomic_write_replaces_without_temp_left(tmp_path: Path) -> None:
     assert leftovers == []
 
 
-def test_write_envelope_names_highlight_are_atomic(tmp_path: Path) -> None:
+def test_write_envelope_names_are_atomic(tmp_path: Path) -> None:
     env = SelectionEnvelope(
         phase="model",
         substrate="model_brep",
@@ -43,12 +42,8 @@ def test_write_envelope_names_highlight_are_atomic(tmp_path: Path) -> None:
         tmp_path / "names.json",
         {"schema": 1, "phase": "model", "labels": ["body"], "entities": []},
     )
-    write_highlight(
-        tmp_path / "highlight.json", names=["body"], dimtags=[(3, 1)],
-    )
     assert json.loads((tmp_path / "selection.json").read_text(encoding="utf-8"))
     assert json.loads((tmp_path / "names.json").read_text(encoding="utf-8"))
-    assert json.loads((tmp_path / "highlight.json").read_text(encoding="utf-8"))
     assert list(tmp_path.glob(".*.tmp")) == []
 
 

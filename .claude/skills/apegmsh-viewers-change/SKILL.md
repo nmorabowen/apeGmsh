@@ -71,7 +71,7 @@ Read this before changing anything under `src/apeGmsh/viewers/`, `tests/viewers/
       › "Fixed by ADR 0098 Amendment 3".
 - [ ] Navigation docks (outline, browser) are construction-time; never `restoreDockWidget` them.
       See `test_dock_invariant.py` › "returned 3+ times", which scans only the mesh and model
-      viewers. Session pane docks call it by design (`viewers/session/_host.py`, ADR 0098 A3.3).
+      viewers. Session pane docks call it by design (viewers/session/_host.py (deleted in V5), ADR 0098 A3.3).
 - [ ] A key the window documents as global is a `QShortcut` with `ApplicationShortcut`, because
       `add_key_event` only fires while the viewport has focus. Tab needs an `eventFilter`.
       See `internal_docs/viewer_lessons.md` › "Key bindings in a VTK-hosted window". The digit
@@ -87,7 +87,7 @@ Read this before changing anything under `src/apeGmsh/viewers/`, `tests/viewers/
 
 - [ ] Prefer headless tests. `RecordingBackend` asserts on the emitted layers;
       `frames_match_or_skip` compares pixels (never `array_equal`). Both are in
-      `tests/viewers/conftest.py`.
+      tests/viewers/conftest.py (deleted in V5).
 - [ ] A test that opens a real window is `@pytest.mark.qt` and runs one file per process:
       `pytest -m qt tests/viewers/<file>`. A command-line `-m` replaces addopts, so repeat
       `and not qt`; see `.github/workflows/tests.yml` › "`not qt` must be repeated".

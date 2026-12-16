@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ._host_state import pid_alive
+from ._pid import pid_alive
 from ._paths import atomic_write_text, busy_path, resolve_root
 
 BUSY_SCHEMA = 1

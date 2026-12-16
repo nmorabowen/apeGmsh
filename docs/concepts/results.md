@@ -209,8 +209,7 @@ page outside Jupyter. Both need the viewer extra
 (`pip install "apeGmsh[viewer]"`). And if you just want to try them with
 nothing solved yet, `Results.demo().show_web()` renders a built-in
 cantilever-pushover sample. The viewers get a fuller treatment in the
-[save-reload-view tutorial](../tutorials/save-reload-view.md) and the
-[viewers API reference](../api/viewers.md).
+[save-reload-view tutorial](../tutorials/save-reload-view.md).
 
 That closes the loop the mental model opened: names go in at geometry time,
 survive meshing, drive the solver, and come back out of `Results` — one

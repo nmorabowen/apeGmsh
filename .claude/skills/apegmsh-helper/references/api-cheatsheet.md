@@ -501,7 +501,7 @@ sec.geometric()   # A, centroid, EIxx_c…, principal axes, Z moduli
 sec.warping()     # GJ, shear centre, EGamma, GAs_* (FE solve, memoized)
 sec.plastic()     # plastic centroids, Mp_*, shape factors (needs fy)
 sec.stress(N=, Vx=, Vy=, Mxx=, Myy=, Mzz=).plot("von_mises")
-sec.summary(); sec.plot_section(); sec.viewer(blocking=False)  # Qt inspector (retiring)
+sec.summary(); sec.plot_section()
 ```
 
 Naming law: rigidity-form fields (`EA`, `EIxx_c`, `GJ`, `GAs_y`,
