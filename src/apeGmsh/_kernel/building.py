@@ -150,6 +150,9 @@ def _name_rule(value: object, what: str, where: str) -> None:
 
 
 def _point(value: object, what: str, where: str) -> tuple[float, float]:
+    if isinstance(value, (str, bytes)):  # "12" would read as (1.0, 2.0)
+        raise BuildingError(
+            "bad-point", f"{where}: {what} must be two numbers (x, y); got {value!r}.")
     try:
         seq = [float(v) for v in value]  # type: ignore[attr-defined]
     except (TypeError, ValueError) as exc:
@@ -205,6 +208,16 @@ class BuildingRegistration:
 
     def __post_init__(self) -> None:
         where = "BuildingRegistration"
+        # A string is a sequence too: "03" would read as levels (0.0, 3.0)
+        # and "AB" as the names ("A", "B").
+        if isinstance(self.levels, (str, bytes)):
+            raise BuildingError(
+                "levels-order", f"{where}: levels must be numbers; got {self.levels!r}.")
+        if isinstance(self.names, (str, bytes)):
+            raise BuildingError(
+                "names-count",
+                f"{where}: names must be a sequence of names, one per level; got "
+                f"{self.names!r}.")
         try:
             levels = tuple(float(v) for v in self.levels)
         except (TypeError, ValueError) as exc:

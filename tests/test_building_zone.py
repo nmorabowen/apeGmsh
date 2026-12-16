@@ -129,6 +129,19 @@ def test_registration_is_frozen_and_needs_tol() -> None:
         BuildingRegistration(levels=(0.0, 1.0), names=("a", "b"))  # type: ignore[call-arg]
 
 
+@pytest.mark.parametrize("kw, reason", [
+    ({"levels": "03", "names": ("a", "b")}, "levels-order"),
+    ({"levels": (0.0, 3.0), "names": "ab"}, "names-count"),
+])
+def test_a_string_is_not_a_sequence_of_rows(kw: dict, reason: str) -> None:
+    with pytest.raises(BuildingError) as ei:
+        BuildingRegistration(tol=1e-6, **kw)
+    assert ei.value.reason == reason
+    with pytest.raises(BuildingError) as ei:
+        GridLine(name="A", family="x", p0="12", p1=(0.0, 1.0))  # type: ignore[arg-type]
+    assert ei.value.reason == "bad-point"
+
+
 def test_story_extractors_share_the_kernel_rules() -> None:
     """``opensees/building.py`` refuses through the kernel: one contract."""
     from apeGmsh.opensees import building as B
