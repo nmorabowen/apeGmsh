@@ -54,6 +54,7 @@ function model(objects: OpsObject[], type: string, args: Param[]): ModelFile {
       definitions: emptyDefinitions(),
     },
     sequence: { status: "absent" },
+    building: { status: "absent" },
     warnings: [],
     readMs: 0,
   };

@@ -61,6 +61,7 @@ function model(objects: OpsObject[], elementMeta: ElementMeta[]): ModelFile {
     labels: [],
     opensees: { version: "2.21.0", objects, elementMeta, names: [], definitions: emptyDefinitions() },
     sequence: { status: "absent" },
+    building: { status: "absent" },
     warnings: [],
     readMs: 0,
   };
@@ -221,8 +222,8 @@ test("a geometry_nodes row that names no diaphragm refuses the file, naming the 
 // the floor to the target opens with no banner; a newer minor of the same
 // major opens with exactly one banner naming the file's stamp and the target.
 
-test("ADR 0113 floors: the app's table (neutral 2.10, opensees 2.12, geometry 1.0, provenance 1.0, sequence 1.0, and the .user.h5 zones at 1.0)", () => {
-  assert.deepEqual(ZONE_FLOOR, { neutral: 10, opensees: 12, geometry: 0, provenance: 0, sequence: 0, user_meta: 0, combinations: 0, user_results: 0, modes: 0, spectra: 0, entities: 0 });
+test("ADR 0113 floors: the app's table (neutral 2.10, opensees 2.12, geometry 1.0, provenance 1.0, sequence 1.0, the .user.h5 zones and building at 1.0)", () => {
+  assert.deepEqual(ZONE_FLOOR, { neutral: 10, opensees: 12, geometry: 0, provenance: 0, sequence: 0, user_meta: 0, combinations: 0, user_results: 0, modes: 0, spectra: 0, entities: 0, building: 0 });
 });
 
 test("opensees 2.41.0 is the target: a 2.41 file with a 2.29 embeddedRebar, a 2.35 equationConstraint store, a 2.36 @target_mode, a 2.37 transform jnt_offset, a 2.40 stage equationConstraint store and a 2.41 geometry_nodes group opens with no banner", () => {

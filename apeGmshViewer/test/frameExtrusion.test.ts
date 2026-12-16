@@ -483,6 +483,7 @@ test("buildFrameExtrusion handles Tier 2 InsertionPoint decl_params bbox, -endZo
       },
     },
     sequence: { status: "absent" },
+    building: { status: "absent" },
     warnings: [],
     readMs: 1,
   };
