@@ -36,7 +36,7 @@ import { HingesLayer } from "./hinges.ts";
 import { AemArrowsLayer, SpringsLayer } from "./springs.ts";
 import { makeNodePoints, nodePositions, setNodeSize, uniqueNodeVertices, type NodeVertices } from "./nodes.ts";
 import { AemLayer, aemLookFor, type AemFrame } from "./aem.ts";
-import { particleBounds, ParticleLayer, type ParticleFrame, type ParticleLook } from "./particles.ts";
+import { particleBounds, ParticleLayer, particleUnder, type ParticleFrame, type ParticleLook } from "./particles.ts";
 import { deformedPositions } from "../state/deform.ts";
 import { dropUnplaced, gaussBasePositions, gaussDisplacements, gaussLayoutOf, type GaussLayout, type StationPoints } from "../state/gaussPoints.ts";
 import type { State, Store } from "../state/store.ts";
@@ -558,12 +558,14 @@ export class Viewport {
   }
 
   /**
-   * A click at a client point (ADR 0138 D6), on the active kind: replace selects
-   * what it picks, add adds it, remove takes it out. A plain click on empty
-   * space clears that kind.
+   * A click at a client point (ADR 0138 D6), on the active kind: replace selects what it picks, add adds it, remove takes it out; a plain click on empty space clears that kind.
+   * ADR 0134 Amendment 5: a click on a drawn particle picks it (Shift adds, Ctrl takes out); on empty space with no mesh it clears the picks.
    */
   private selectAt(x: number, y: number, mode: SelectMode = "replace"): void {
     const s = this.store.get();
+    const particle = this.particleFrame ? particleUnder(this.particleFrame, this.camera, this.renderer.domElement, x, y) : null;
+    if (particle !== null) return this.store.dispatch({ type: "pickParticles", ids: [particle], mode });
+    if (!s.mesh && this.particleFrame) { if (mode === "replace" && s.particles?.status === "ready" && s.particles.picked.length > 0) this.store.dispatch({ type: "pickParticles", ids: [], mode: "replace" }); return; }
     if (s.selection.active === "node") {
       const tag = this.nodeAt(x, y);
       if (tag !== null) this.store.dispatch({ type: "selectNodes", tags: [tag], mode });
@@ -845,7 +847,7 @@ export class Viewport {
   /** ADR 0134 D5: the particle layer's colours from the theme (the node markers' plain colour and rim). */
   private particleLook(): ParticleLook {
     const t = themeTokens(this.activeTheme);
-    return { plain: toHexNumber(t.accent), rim: toHexNumber(t.bg0), grid: toHexNumber(t.muted) };
+    return { plain: toHexNumber(t.accent), rim: toHexNumber(t.bg0), grid: toHexNumber(t.muted), pick: toHexNumber(t.text) };
   }
 
   /**

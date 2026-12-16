@@ -55,6 +55,7 @@ import type { AemStageMeta, LadrunoAemModel, LadrunoAemOutput } from "../reader/
 import type { ParticleStage } from "../reader/ladrunoParticles.ts";
 import { openParticleSet, type ParticleSet } from "../reader/particleSet.ts";
 import type { ProgramDecls } from "../model/types.ts";
+import { indexOfSorted } from "../mesh/numeric.ts";
 
 /** A `.ladruno` as main reads it: one file, or a part set read as one (#2188). */
 export type AnyLadruno = LadrunoFile | LadrunoPartSet;
@@ -343,7 +344,31 @@ export interface ParticleOutputRequest {
 
 export type ParticleOutputAnswer =
   /** `positions` (n * ndm) and `values` (n * nComp, null with no field) row-major, one row per particle of the output */
-  | { ok: true; seq: number; stage: string; output: number; step: number; time: number; ids: Float64Array; positions: Float64Array; values: Float64Array | null; nComp: number }
+  | { ok: true; seq: number; stage: string; output: number; step: number; time: number; ids: Float64Array; bodies: Int32Array; positions: Float64Array; values: Float64Array | null; nComp: number }
+  | { ok: false; seq: number; error: string; changed?: true };
+
+/** Particles picked at one output: their body and every field's values there (`present: false` when absent from it). */
+export interface ParticlePickRequest {
+  path: string;
+  stage: string;
+  output: number;
+  ids: number[];
+}
+export type ParticlePickAnswer =
+  | { ok: true; stage: string; output: number; rows: { id: number; body: number; present: boolean; fields: Record<string, number[]> }[] }
+  | { ok: false; error: string; changed?: true };
+
+/** One field's history over the stage's outputs at each named particle. */
+export interface ParticleHistoryRequest {
+  path: string;
+  stage: string;
+  ids: number[];
+  field: string;
+  seq: number;
+}
+export type ParticleHistoryAnswer =
+  /** `values[i]` is particle `ids[i]`'s (nOutputs * nComp) row-major, NaN where it is absent */
+  | { ok: true; seq: number; stage: string; field: string; ids: number[]; nComp: number; values: Float64Array[] }
   | { ok: false; seq: number; error: string; changed?: true };
 
 /** The seeded set (`<stem>.particles.h5`, Contract 1) as one stage of one output, with every per-particle array to colour by. */
@@ -1084,7 +1109,48 @@ export class ResultsHost {
         values = o.values;
         nComp = o.nComp;
       }
-      return { ok: true, seq: req.seq, stage: req.stage, output: req.output, step: pos.step, time: pos.time, ids: pos.ids, positions: pos.values, values, nComp };
+      const bodyIds = p.stage(req.stage).registry.bodyIds;
+      const bodies = Int32Array.from(pos.rows, (r) => bodyIds[r]!);
+      return { ok: true, seq: req.seq, stage: req.stage, output: req.output, step: pos.step, time: pos.time, ids: pos.ids, bodies, positions: pos.values, values, nComp };
+    } catch (err) {
+      return { ok: false, seq: req.seq, error: message(err) };
+    }
+  }
+
+  /**
+   * The particles `req.ids` at output `req.output` of stage `req.stage`: each one's body (from the
+   * registry) and every field's values there, read one row each (`rowOf`, `readRow`); a particle
+   * absent from that output answers `present: false`.
+   */
+  readParticlePick(req: ParticlePickRequest): ParticlePickAnswer {
+    try {
+      const rf = this.handle(req.path);
+      if (!rf) return { ok: false, changed: true, error: `${req.path} changed on disk since it was indexed; it is read again before a particle is picked` };
+      this.armIdle();
+      const p = particlesOf(rf, req.path);
+      const st = p.stage(req.stage);
+      const rows = req.ids.map((id) => {
+        const reg = indexOfSorted(st.registry.ids, id);
+        if (reg < 0) throw new Error(`particle ${id} is not in stage ${req.stage}'s registry`);
+        const row = p.rowOf(req.stage, req.output, id);
+        const fields: Record<string, number[]> = {};
+        if (row >= 0) for (const f of st.fields) fields[f.name] = Array.from(p.readRow(req.stage, f.name, row));
+        return { id, body: st.registry.bodyIds[reg]!, present: row >= 0, fields };
+      });
+      return { ok: true, stage: req.stage, output: req.output, rows };
+    } catch (err) {
+      return { ok: false, error: message(err) };
+    }
+  }
+
+  /** The history of `req.field` at each of `req.ids` over the stage's outputs (`readHistory`: a few row reads per output). */
+  readParticleHistory(req: ParticleHistoryRequest): ParticleHistoryAnswer {
+    try {
+      const rf = this.handle(req.path);
+      if (!rf) return { ok: false, seq: req.seq, changed: true, error: `${req.path} changed on disk since it was indexed; it is read again before a history is shown` };
+      this.armIdle();
+      const h = particlesOf(rf, req.path).readHistory(req.stage, req.ids, req.field);
+      return { ok: true, seq: req.seq, stage: req.stage, field: req.field, ids: [...req.ids], nComp: h.nComp, values: h.values };
     } catch (err) {
       return { ok: false, seq: req.seq, error: message(err) };
     }

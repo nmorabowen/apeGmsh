@@ -18,6 +18,7 @@
 import type { IpcMainEvent, IpcMainInvokeEvent, IpcRendererEvent } from "electron";
 import { SPECTRA_FAMILIES, type CaseRead, type SpectrumTarget } from "../reader/userSpectra.ts";
 import { checkPlan } from "../state/extrapolation.ts";
+import { PARTICLE_PICK_MAX } from "../state/particlePick.ts";
 import { inspectAt } from "./partialWrite.ts";
 import { checkToolRequest } from "./toolBroker.ts";
 import type { UserColumnRead } from "../reader/userFile.ts";
@@ -52,6 +53,8 @@ import type {
   HingeHistoryAnswer,
   ParticleIndexAnswer,
   ParticleOutputAnswer,
+  ParticlePickAnswer,
+  ParticleHistoryAnswer,
   ParticleSetAnswer,
   ResultsOpenAnswer,
   ScanAnswer,
@@ -99,6 +102,13 @@ export interface ParticleHarnessJob {
   output: number | null;
   /** draw the grid's wire box (capture) */
   grid: boolean;
+  /** Amendment 5 (capture): colour by body (`--colour=body`), the bodies hidden (`--hide=1,2`), the particles picked (`--particles=12,40`) and the history plotted (`--history=FIELD/c`) */
+  byBody: boolean;
+  hidden: number[];
+  picked: number[];
+  history: { field: string; component: number } | null;
+  /** `--relative=1`: the history as the change from each particle's first output */
+  relative: boolean;
   /** when the launcher started the app (Date.now()), for the time to first frame */
   t0: number;
   /** how long the scrub of outputs runs (measure) */
@@ -137,6 +147,8 @@ export interface Invoke {
   "results:step": { req: [req: { kind: "nodal" | "gauss"; step: number }]; res: { values: Float64Array[]; readMs: number } };
   "particles:index": { req: [path: string]; res: ParticleIndexAnswer };
   "particles:readOutput": { req: [req: { path: string; stage: string; output: number; field: string | null; seq: number }]; res: ParticleOutputAnswer };
+  "particles:pick": { req: [req: { path: string; stage: string; output: number; ids: number[] }]; res: ParticlePickAnswer };
+  "particles:history": { req: [req: { path: string; stage: string; ids: number[]; field: string; seq: number }]; res: ParticleHistoryAnswer };
   "particles:set": { req: []; res: ParticleSetAnswer };
   "particles:harness": { req: []; res: ParticleHarnessJob | null };
   "particles:harnessStill": { req: []; res: string };
@@ -276,6 +288,10 @@ type Args<C extends Channel> = (typeof REQUEST_GUARDS)[C] extends { check(args: 
 
 const pass = <A extends unknown[]>(...args: A): { args: A } => ({ args });
 const no = (why: string): { why: string } => ({ why });
+/** A non-negative integer (an output index). */
+const isCount = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
+/** A particle pick list: 1 to PARTICLE_PICK_MAX safe integer ids. */
+const particleIds = (v: unknown): v is number[] => Array.isArray(v) && v.length > 0 && v.length <= PARTICLE_PICK_MAX && v.every((x) => Number.isSafeInteger(x));
 /** A request object's fields, to test before trusting: every one `unknown`. */
 type Loose<T> = { [K in keyof T]?: unknown };
 const isString = (x: unknown): x is string => typeof x === "string";
@@ -373,6 +389,24 @@ export const REQUEST_GUARDS = {
         return no(`particles:readOutput: malformed request ${shown(req)}`);
       }
       return pass(r as Invoke["particles:readOutput"]["req"][0]);
+    },
+    refuse: (why) => ({ ok: false, seq: -1, error: why }),
+  },
+  "particles:pick": {
+    check: ([req]) => {
+      const r = req as Loose<Invoke["particles:pick"]["req"][0]> | null;
+      if (!r || typeof r.path !== "string" || typeof r.stage !== "string" || !isCount(r.output) || !particleIds(r.ids)) return no(`particles:pick: malformed request ${shown(req)}`);
+      return pass(r as Invoke["particles:pick"]["req"][0]);
+    },
+    refuse: (why) => ({ ok: false, error: why }),
+  },
+  "particles:history": {
+    check: ([req]) => {
+      const r = req as Loose<Invoke["particles:history"]["req"][0]> | null;
+      if (!r || typeof r.path !== "string" || typeof r.stage !== "string" || typeof r.field !== "string" || typeof r.seq !== "number" || !particleIds(r.ids)) {
+        return no(`particles:history: malformed request ${shown(req)}`);
+      }
+      return pass(r as Invoke["particles:history"]["req"][0]);
     },
     refuse: (why) => ({ ok: false, seq: -1, error: why }),
   },
@@ -624,6 +658,8 @@ export interface PreloadApi {
   combinationsSave: Call<"combinations:save">;
   particleIndex: Call<"particles:index">;
   readParticleOutput: Call<"particles:readOutput">;
+  readParticlePick: Call<"particles:pick">;
+  readParticleHistory: Call<"particles:history">;
   particleSet: Call<"particles:set">;
   particleHarness: Call<"particles:harness">;
   particleHarnessStill: Call<"particles:harnessStill">;
