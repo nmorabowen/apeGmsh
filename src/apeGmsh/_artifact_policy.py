@@ -255,6 +255,41 @@ def _feed_array(h: "hashlib.blake2b", arr: np.ndarray) -> None:
         h.update(np.ascontiguousarray(arr).tobytes())
 
 
+def _member(
+    parent: "h5py.Group", name: str,
+    kinds: "tuple[type, ...]" = (h5py.Group, h5py.Dataset),
+) -> "h5py.Group | h5py.Dataset":
+    """The object ``parent`` lists as ``name``, refused unless it is one of
+    ``kinds``.
+
+    h5py lists every link in ``keys()``, so a name can be a soft or
+    external link that resolves to no object (opening it raises
+    ``KeyError``) or a named datatype (neither a group nor a dataset).
+    Neither is content any writer of this package produces, so the file is
+    refused as the readers refuse it (``mesh/_building_h5.py``):
+    ``MalformedH5Error`` naming the path, never a bare ``KeyError`` or
+    ``AttributeError`` from deep inside a hash.
+    """
+    try:
+        obj = parent[name]
+    except KeyError as exc:  # listed by keys(), but the link resolves to nothing
+        raise _malformed(parent, name, "is a link that resolves to no object") from exc
+    if not isinstance(obj, kinds):
+        wanted = " or ".join(
+            "a group" if k is h5py.Group else "a dataset" for k in kinds)
+        raise _malformed(parent, name, f"is a {type(obj).__name__}, not {wanted}")
+    return obj
+
+
+def _malformed(parent: "h5py.Group", name: str, what: str) -> Exception:
+    """The ``MalformedH5Error`` :func:`_member` raises, naming the file and
+    the path (imported here, off the hot path, as the readers import it)."""
+    from .opensees.emitter.h5_reader import MalformedH5Error
+
+    path = f"{parent.name.rstrip('/')}/{name}"
+    return MalformedH5Error(f"{parent.file.filename}: {path} {what}.")
+
+
 def _feed_node(h: "hashlib.blake2b", node: "h5py.Group | h5py.Dataset") -> None:
     for key in sorted(node.attrs.keys()):
         _feed_token(h, b"@|", key.encode("utf-8"))
@@ -266,7 +301,7 @@ def _feed_node(h: "hashlib.blake2b", node: "h5py.Group | h5py.Dataset") -> None:
     h.update(b"G|")
     for name in sorted(node.keys()):
         _feed_token(h, b"M|", name.encode("utf-8"))
-        _feed_node(h, node[name])
+        _feed_node(h, _member(node, name))
     h.update(b"E|")
 
 
@@ -281,11 +316,15 @@ def neutral_content_hash(root: "h5py.Group") -> str:
     element is ever encoded through its ``repr``.  ``/meta`` (timestamp,
     ids, name), ``/provenance`` and the other zones are not content and
     are skipped.
+
+    Raises ``MalformedH5Error`` when a hashed name, at the root or below
+    it, is a link that resolves to no object or a named datatype
+    (:func:`_member`).
     """
     h = hashlib.blake2b(digest_size=16)
     for name in sorted(k for k in root.keys() if k not in _NON_NEUTRAL_ROOTS):
         _feed_token(h, b"R|", name.encode("utf-8"))
-        _feed_node(h, root[name])
+        _feed_node(h, _member(root, name))
     return h.hexdigest()
 
 
@@ -316,7 +355,8 @@ def content_hash(fem: "FEMData") -> str:
 
 
 def artifact_content_hash(path: "str | Path") -> str:
-    """:func:`neutral_content_hash` of the artifact at ``path``."""
+    """:func:`neutral_content_hash` of the artifact at ``path``; raises
+    ``MalformedH5Error`` as it does."""
     with h5py.File(str(path), "r") as f:
         return neutral_content_hash(f)
 
@@ -343,16 +383,22 @@ def artifact_identity(path: "str | Path") -> tuple[str, frozenset[str]]:
     (``<string>``, ``<stdin>``); a notebook cell is left out, as it is
     no stable identity.  Empty when the file carries no ``/provenance``
     or names no script.
+
+    Raises ``MalformedH5Error`` when ``/meta``, ``/provenance``,
+    ``/provenance/files`` or one of its columns is a link that resolves to
+    no object or is not the group or dataset it must be (:func:`_member`).
     """
+    group, dataset = (h5py.Group,), (h5py.Dataset,)
     with h5py.File(str(path), "r") as f:
-        session_id = _attr_str(f["meta"].attrs, "session_id") if "meta" in f else ""
+        session_id = (_attr_str(_member(f, "meta", group).attrs, "session_id")
+                      if "meta" in f else "")
         scripts: set[str] = set()
-        if "provenance" in f and "files" in f["provenance"]:
-            prov = f["provenance"]
+        prov = _member(f, "provenance", group) if "provenance" in f else None
+        if prov is not None and "files" in prov:
             base_dir = _attr_str(prov.attrs, "base_dir")
-            files = prov["files"]
-            paths = files["path"].asstr()[()]
-            kinds = files["kind"].asstr()[()]
+            files = _member(prov, "files", group)
+            paths = _member(files, "path", dataset).asstr()[()]
+            kinds = _member(files, "kind", dataset).asstr()[()]
             for p, k in zip(paths, kinds):
                 if k == "script":
                     key = _script_key(str(p), base_dir)
@@ -405,6 +451,19 @@ def _refuse(message: str, skips: tuple[Path, ...]) -> Literal["refuse"]:
         )
     warnings.warn(message, stacklevel=_STACKLEVEL + 1)
     return "refuse"
+
+
+def _refuse_malformed(
+    target: Path, exc: Exception, skips: tuple[Path, ...],
+) -> Literal["refuse"]:
+    """The one warning for an artifact whose links or objects the policy
+    cannot read (:func:`_member`): it is neither replaced nor kept as this
+    run's output."""
+    return _refuse(
+        f"{target} is an apeGmsh artifact that cannot be read ({exc}); not "
+        f"overwritten. Repair or remove it, or pass save_to=.",
+        skips,
+    )
 
 
 def artifact_verdict(
@@ -463,8 +522,13 @@ def artifact_verdict(
             f"model elsewhere.",
             skips,
         )
+    from .opensees.emitter.h5_reader import MalformedH5Error
+
     held = artifact_zones(target)
-    file_session, file_scripts = artifact_identity(target)
+    try:
+        file_session, file_scripts = artifact_identity(target)
+    except MalformedH5Error as exc:
+        return _refuse_malformed(target, exc, skips)
     dropped = sorted(held - writes)
     if file_session == session_id:
         if not dropped:
@@ -474,7 +538,11 @@ def artifact_verdict(
         # whose bridge archived a ``get_fem_data(dim=...)`` view hands in
         # that view's content (:func:`bridge_view_for`), so a narrower
         # view is equal and a declaration made after the write differs.
-        if artifact_content_hash(target) == content():
+        try:
+            held_content = artifact_content_hash(target)
+        except MalformedH5Error as exc:
+            return _refuse_malformed(target, exc, skips)
+        if held_content == content():
             return "keep"
         return _refuse(
             f"{target} holds different content than this session would "
