@@ -133,6 +133,8 @@ function instanced(material: THREE.Material, attributes: string, body: string, u
   // three caches programs by `customProgramCacheKey()`, by default `onBeforeCompile.toString()`: the same
   // text for every material patched here, so the arcs and comb bars got the arrows' program. Key by the source.
   material.customProgramCacheKey = () => `${attributes}\n${body}`;
+  // ADR 0145 D4: the scene digest reads a patch's uniforms here, so a head size or thinning change asks for its frame.
+  material.userData["uniforms"] = uniforms;
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader

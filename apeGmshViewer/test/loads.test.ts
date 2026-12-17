@@ -32,6 +32,7 @@ import {
   resultsPairing,
   spotlightViewOf,
 } from "../src/state/selectors.ts";
+import { SceneDigest } from "../src/renderer/sceneDigest.ts";
 import { resolveStageSpanLoads } from "../src/state/spanLoads.ts";
 import { initialState, reduce, type State } from "../src/state/store.ts";
 import type { DefObject, Event, NeutralLoads, Table } from "../src/state/types.ts";
@@ -1513,8 +1514,11 @@ test("LoadsLayer: one instance per arrow and per comb bar; head size and thinnin
   assert.equal(heads.instanceCount, g.arrows.length / ARROW_STRIDE);
   assert.equal((layer.lines.geometry as THREE.InstancedBufferGeometry).instanceCount, g.arrows.length / ARROW_STRIDE);
   assert.equal(layer.uniforms.uHeadPx.value, 12);
+  const digest = new SceneDigest();
+  const before = digest.of(layer.root);
   const bigger = reduce(on, { type: "setLoads", headSize: 20, thin: false });
   assert.equal(sync(bigger, defBlobs), true, "a new head size redraws");
+  assert.notEqual(digest.of(layer.root), before, "and the scene digest sees it (ADR 0145 D4: the uniforms are the frame's only change)");
   assert.equal(layer.cones.geometry, heads, "and keeps the instance buffers");
   assert.deepEqual([layer.uniforms.uHeadPx.value, layer.uniforms.uThin.value], [20, 0]);
   assert.equal(sync(bigger, defBlobs), false);
