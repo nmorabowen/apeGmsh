@@ -29,17 +29,18 @@ import { elementJoinJob } from "./effects/elementJoin.ts";
 import { stepJob } from "./effects/step.ts";
 import { deformJob, type DeformRead } from "./effects/deform.ts";
 import { contourRangeJob, contourScanJob, type ScanRead, type StepRange } from "./effects/contour.ts";
+import { hingeHistoryJob } from "./effects/hinges.ts";
 import { lineRangeJob, lineScanJob, scanIds, type LineRange } from "./effects/lineDiagram.ts";
 import { materialTestJobOf } from "./state/materialTest.ts";
 import { materialTestCsvName, materialTestCsvOf, materialTestPointsOf } from "./state/materialTestForm.ts";
 import type { MaterialTestRun } from "./state/types.ts";
-import { contourView, hingeHistoryWanted, lineDiagramKeysOf, sourceFor } from "./state/selectors.ts";
+import { contourView, lineDiagramKeysOf, sourceFor } from "./state/selectors.ts";
 import type { Store } from "./state/store.ts";
 import { focusOf } from "./renderer/selection.ts";
 import { elementMaskOf, visibleMaps } from "./state/kernels/visible.ts";
 import { applyTheme } from "./theme/tokens.ts";
 import { membersOf, setKindOf } from "./state/workspace.ts";
-import type { ArtifactKind, ElementJoinVerdict, ParticleStageInfo, ResultsInfo, State, WorkspaceEdit, WorkspaceIn, WorkspacePageEdit, WorkspaceSaveIn } from "./state/types.ts";
+import type { ArtifactKind, ElementJoinVerdict, HingeHistory, ParticleStageInfo, ResultsInfo, State, WorkspaceEdit, WorkspaceIn, WorkspacePageEdit, WorkspaceSaveIn } from "./state/types.ts";
 import { VARIANT_DOORS, type Bridge, type FrameTarget, type OpenSet, type StudyFeed } from "./effects/bridge.ts";
 import { blobRefsOf, modelExtras, parseRefusal, provenanceStatus, sameArray, withNodes, type DisplacementData, type StepData } from "./effects/data.ts";
 
@@ -174,6 +175,7 @@ export class Effects {
       scan.progress(p);
       lineScan.progress(p);
     };
+    this.hingeHistory = new Job(hingeHistoryJob(bridge), store);
     this.lineRange = new Job(
       lineRangeJob(store, {
         blobs,
@@ -229,7 +231,7 @@ export class Effects {
         void this.openResults(r.path);
       }),
       this.store.subscribe((s) => this.stepJob.sync(s)),
-      this.store.subscribe((s) => this.syncHingeHistory(s)),
+      this.store.subscribe((s) => this.hingeHistory.sync(s)),
       // V4c1: the contour's step range and history scan follow what is shown (Jobs, after the step's).
       this.store.subscribe((s) => this.contourRange.sync(s)),
       this.store.subscribe((s) => this.contourScan.sync(s)),
@@ -302,9 +304,6 @@ export class Effects {
 
   private readingResults = false;
   private resultsToken = 0;
-  private hingeKey: string | null = null;
-  private hingeResults: State["results"] = null;
-  private hingeSeq = 0;
 
   /** The current step's data, or null; never a step other than the one the store shows (the step job's value: effects/step.ts). */
   currentStep(): StepData | null {
@@ -408,30 +407,6 @@ export class Effects {
         if (r && r.path === path && r.stale && r.status === "ready") void this.openResults(path);
       }
     }
-  }
-
-  /** Keep the Hinges card's history on the element and stage it plots. */
-  private syncHingeHistory(s: State): void {
-    const wanted = hingeHistoryWanted(s);
-    const target = wanted && !("refused" in wanted) ? wanted : null;
-    const key = target ? `${target.path}|${target.stageId}|${target.element}` : null;
-    // Another results object is another read of the file: its history is read again.
-    if (key === this.hingeKey && s.results === this.hingeResults) return;
-    this.hingeKey = key;
-    this.hingeResults = s.results;
-    const seq = ++this.hingeSeq;
-    if (s.hinges.history !== null) queueMicrotask(() => this.store.dispatch({ type: "setHinges", history: null }));
-    if (target && typeof this.bridge.readHingeHistory === "function") queueMicrotask(() => void this.fetchHingeHistory(target, seq));
-  }
-
-  private async fetchHingeHistory(t: { path: string; stage: number; stageId: string; element: number }, seq: number): Promise<void> {
-    const res = await this.bridge.readHingeHistory!({ path: t.path, stage: t.stageId, element: t.element, seq }).catch((err: unknown) => ({ ok: false as const, seq, error: err instanceof Error ? err.message : String(err) }));
-    if (seq !== this.hingeSeq) return;
-    if (!res.ok) {
-      this.store.dispatch({ type: "setHinges", history: null, notice: `The hinge history was not read: ${res.error}` });
-      return;
-    }
-    this.store.dispatch({ type: "setHinges", history: { stage: t.stage, element: t.element, time: Array.from(res.time), values: Array.from(res.values) } });
   }
 
   /** A loaded model with a loaded geometry sibling: their rewrites reload as one set. */
@@ -895,6 +870,8 @@ export class Effects {
   private readonly contourScan: Job<ScanRead>;
   private readonly lineRange: Job<LineRange>;
   private readonly lineScan: Job<ScanRead>;
+  /** One hinged element's history over the stage shown (effects/hinges.ts, a Job: ADR 0145 D5). */
+  private readonly hingeHistory: Job<HingeHistory>;
   private readonly scanProgress: (p: Parameters<Parameters<NonNullable<Bridge["onScanProgress"]>>[0]>[0]) => void;
 
   /**
@@ -1037,6 +1014,7 @@ export class Effects {
     this.contourScan.dispose();
     this.lineRange.dispose();
     this.lineScan.dispose();
+    this.hingeHistory.dispose();
   }
 
   /** Jump to the user code that declared something; without V2f it says so. */
