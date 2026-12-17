@@ -96,8 +96,7 @@ view.deform = Deform("displacement", 50.0)
 view.overlay = True
 ```
 
-See [Results session](../api/results-session.md) for the whole catalog
-and the legend law.
+The `ResultsSession` API left with the Qt viewers in V5.
 
 ## The one-call shortcut
 
@@ -197,8 +196,3 @@ png = s.render("tip.png", pane=view.id)
 if png is None:
     ...        # skipped: no GL, or APEGMSH_SKIP_VIEWER is set
 ```
-
----
-
-*Next: [Results session](../api/results-session.md) — the full API of
-the document you just drove.*

@@ -43,14 +43,12 @@ FROZEN: dict[str, frozenset[str]] = {
         "distributing", "embedded", "tied_contact", "mortar", "interface",
     }),
     "studio mcp tools": frozenset({
-        "status", "get_selection", "lookup", "run_until", "assess",
-        "render", "animate", "results_pin", "emit_report", "highlight",
-        "promote_selection",
+        "status", "lookup", "run_until", "assess",
+        "render", "results_pin", "emit_report",
     }),
     "habitat tools": frozenset({
-        "status", "get_selection", "run_until", "assess", "render",
-        "animate", "results_pin", "emit_report", "highlight",
-        "promote_selection",
+        "status", "run_until", "assess", "render",
+        "results_pin", "emit_report",
     }),
     "emitter verb families": frozenset({
         "model", "node", "bc", "constraint", "embed", "contact",

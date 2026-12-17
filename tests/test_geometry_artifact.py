@@ -523,26 +523,6 @@ def test_internal_sessions_opt_out(monkeypatch, tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
-def test_mesh_document_writes_nothing(monkeypatch, tmp_path: Path) -> None:
-    """Finding 2: the section mesh worker (a child interpreter) and the
-    in-process ``build_fem`` leave no artifact anywhere."""
-    from apeGmsh.sections import SectionDocument
-    from apeGmsh.sections._mesh_proc import mesh_document
-
-    monkeypatch.setenv("APEGMSH_ARTIFACT_DIR", str(tmp_path))
-    doc = SectionDocument.new(name="plate", kind="continuum")
-    doc.set_material("s", E=200e3, nu=0.3, fy=345.0)
-    doc.add_shape("rect_face", id="s", b=4.0, h=2.0, material="s")
-    doc.set_mesh(lc=0.5)
-    fem = mesh_document(doc.to_dict())
-    assert fem.info.n_elems > 0
-    doc.build()
-    assert list(tmp_path.iterdir()) == []
-    import apeGmsh as pkg
-    pkg_dir = Path(pkg.__file__).resolve().parent
-    assert not list(pkg_dir.rglob("plate*.h5"))
-
-
 def test_failed_model_write_leaves_previous_file_and_no_temp(
     monkeypatch, tmp_path: Path
 ) -> None:

@@ -5,7 +5,7 @@ Every still verb draws one ``apegmsh-view/1`` spec through
 ``agent_view.open_in_app``. No app runs here: a fake ``render_stills``
 records each spec and writes a stand-in PNG per shot, and a fake
 ``open_in_app`` records the file it was handed. The ``.ladruno`` shots
-themselves are pinned by ``tests/viewers/test_x2_golden_stills.py``,
+themselves are pinned by ``tests/results/test_app_plate_stills.py``,
 ``test_stills_gauss_components_v2.py`` and ``tests/assess/test_assess_figures_v2.py``.
 """
 from __future__ import annotations
@@ -253,7 +253,7 @@ def test_fem_viewer_opens_a_written_model_file(demo_results, opened, capsys) -> 
 
 def test_results_viewer_refuses_anything_but_ladruno(tmp_path, opened) -> None:
     from tests.conftest import _open_model_from_h5
-    from tests.viewers.test_x2_golden_stills import _write_plate_results
+    from tests.results._x2_plate import write_plate_results as _write_plate_results
 
     native = _write_plate_results(tmp_path)
     with Results.from_native(native, model=_open_model_from_h5(native)) as r:
@@ -263,7 +263,7 @@ def test_results_viewer_refuses_anything_but_ladruno(tmp_path, opened) -> None:
 
 
 def test_results_viewer_opens_the_ladruno(tmp_path, opened) -> None:
-    from tests.viewers.test_x2_golden_stills import _write_plate_ladruno
+    from tests.results._x2_plate import write_plate_ladruno as _write_plate_ladruno
 
     path = _write_plate_ladruno(tmp_path)
     with Results.from_ladruno(path) as r:
@@ -273,7 +273,7 @@ def test_results_viewer_opens_the_ladruno(tmp_path, opened) -> None:
 
 
 def test_results_viewer_needs_the_stem_model(tmp_path, opened) -> None:
-    from tests.viewers.test_x2_golden_stills import _write_plate_ladruno
+    from tests.results._x2_plate import write_plate_ladruno as _write_plate_ladruno
 
     path = _write_plate_ladruno(tmp_path)
     with Results.from_ladruno(path) as r:

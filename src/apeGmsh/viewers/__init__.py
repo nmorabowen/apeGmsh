@@ -1,40 +1,30 @@
-from .model_viewer import ModelViewer
-from .mesh_viewer import MeshViewer
+"""The apeGmshViewer launcher (V5): ``python -m apeGmsh.viewers <file>``.
 
-# Results open in a ``ResultsSession`` window (``results.viewer()``,
-# ``apeGmsh.viewers.session``); ``show_web`` runs on the
-# ``ResultsDirector`` and ``Results.export_animation`` on the session.
+apeGmshViewer is the only viewer. This package holds the command-line
+launcher (:mod:`apeGmsh.viewers.__main__`) and nothing else: no Qt, no
+VTK. The Qt model, mesh and results viewers, the preferences dialog and
+the theme editor were removed (V5, 2026-12-16); for one release the old
+names raise an ``AttributeError`` naming the replacement.
+"""
+from __future__ import annotations
 
+from typing import Any
 
-def settings() -> int:
-    """Open the global preferences editor (modal dialog).
-
-    Persists changes to the JSON file at
-    ``PreferencesManager.path`` (platform-appropriate config dir).
-    Spins up a ``QApplication`` if none exists.
-
-    Returns the dialog result code (``QDialog.Accepted`` / ``Rejected``).
-    """
-    from .ui.preferences_dialog import open_preferences_dialog
-    return open_preferences_dialog()
-
-
-def theme_editor() -> int:
-    """Open the theme editor (modal dialog with live preview).
-
-    Custom themes are persisted under ``ThemeManager.themes_dir()``
-    (platform-appropriate config dir). Spins up a ``QApplication`` if
-    none exists.
-
-    Returns the dialog result code (``QDialog.Accepted`` / ``Rejected``).
-    """
-    from .ui.theme_editor_dialog import open_theme_editor
-    return open_theme_editor()
+_REMOVED = {
+    "ModelViewer": "no replacement: apeGmsh is code first (V5)",
+    "MeshViewer": "g.mesh.viewer() or fem.viewer() opens the mesh in apeGmshViewer",
+    "settings": "no replacement: apeGmshViewer keeps its own preferences",
+    "theme_editor": "no replacement: apeGmshViewer keeps its own themes",
+}
 
 
-__all__ = [
-    "ModelViewer",
-    "MeshViewer",
-    "settings",
-    "theme_editor",
-]
+def __getattr__(name: str) -> Any:
+    use = _REMOVED.get(name)
+    if use is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    raise AttributeError(
+        f"apeGmsh.viewers.{name} was removed (apeGmshViewer is the only viewer): {use}"
+    )
+
+
+__all__: list[str] = []

@@ -352,6 +352,8 @@ function dragRig(h: H) {
   const caps = new CapLayer();
   const receiver: Record<string, unknown> = {
     renderer: { domElement: canvas },
+    // The viewport's host (renderer/viewportHost.ts): the navigator's key target.
+    page: { keys: g.window },
     raycaster: new THREE.Raycaster(),
     camera,
     gizmos,

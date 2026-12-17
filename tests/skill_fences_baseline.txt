@@ -64,13 +64,9 @@ references/rebar.md | line-citation | src/apeGmsh/_core.py:96
 references/rebar.md | line-citation | src/apeGmsh/rebar/_composite.py:89
 references/rebar.md | skill-freshness | freshness stamp
 references/results.md | fence-parse | python fence does not parse; fence opens `# Construct (model= / model_h5= REQUIRED — except from_ladru`
-references/results.md | fence-parse | python fence does not parse; fence opens `def show_web(self, *, stage=None, show=True, controls=True,`
-references/results.md | line-citation | Results.py:1559
-references/results.md | line-citation | Results.py:1608
 references/results.md | line-citation | _composites.py:883
 references/results.md | line-citation | _plot.py:159
 references/results.md | line-citation | src/apeGmsh/opensees/_internal/lineage.py:105
 references/results.md | line-citation | src/apeGmsh/opensees/_internal/lineage.py:117
-references/results.md | line-citation | src/apeGmsh/results/Results.py:1544
 references/results.md | skill-freshness | freshness stamp
 references/section-properties.md | skill-freshness | freshness stamp
