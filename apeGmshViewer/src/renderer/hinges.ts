@@ -12,7 +12,7 @@ import type { State } from "../state/types.ts";
 import { themeTokens, toHexNumber, type ThemeMode } from "../theme/tokens.ts";
 import { toLinear } from "./colormapTexture.ts";
 import type { StepValues } from "./contour.ts";
-import type { FullPositions } from "./deform.ts";
+import { overlayInputs, type FullPositions } from "./deform.ts";
 import { makeNodePoints, setNodeSize } from "./nodes.ts";
 
 /** The size until the effects have chosen one for the model. */
@@ -103,7 +103,7 @@ export class HingesLayer {
     if (key === this.appliedKey && data === this.drawnStep && stage === this.drawnStage) return this.applySize(size);
     const join = data ? hingeJoinOf(s) : null;
     const idOf = join?.ok ? (d: string) => join.byDeclPath.get(d) : null;
-    const g = buildHinges3D(s, blobs, data, idOf, full ? { drawnLinePositions: full.line, drawnTriPositions: full.tri } : undefined);
+    const g = buildHinges3D(s, blobs, data, idOf, overlayInputs(full, s.mesh, blobs));
     this.appliedKey = key;
     this.drawnStep = data;
     this.drawnStage = stage;
