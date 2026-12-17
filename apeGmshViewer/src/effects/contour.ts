@@ -131,7 +131,7 @@ export function contourRangeJob(blobs: BlobStore, step: () => StepData | null): 
   };
 }
 
-/** A scan's range and the steps it read. */
+/** A scan's range and the steps it read (the line diagram's too: effects/lineDiagram.ts). */
 export interface ScanRead {
   min: number | null;
   max: number | null;
@@ -139,7 +139,7 @@ export interface ScanRead {
 }
 
 /** A refusal of the scan; `changed` when main saw the file differ from the one indexed (it is then indexed again). */
-class ScanRefusal extends Refusal {
+export class ScanRefusal extends Refusal {
   readonly changed: boolean;
   constructor(message: string, changed = false) {
     super(message);
@@ -148,7 +148,7 @@ class ScanRefusal extends Refusal {
 }
 
 /** A running scan: its id (main echoes it), its key, and whether it was told to stop. */
-interface Active {
+export interface Active {
   id: number;
   key: string;
   cancelled: boolean;
@@ -156,7 +156,7 @@ interface Active {
   started: boolean;
 }
 
-type ScanProgress = Parameters<NonNullable<Bridge["onScanProgress"]>>[0] extends (p: infer P) => void ? P : never;
+export type ScanProgress = Parameters<NonNullable<Bridge["onScanProgress"]>>[0] extends (p: infer P) => void ? P : never;
 
 /** The scan key wanted: the history range of the field measured, or null. */
 function scanWanted(s: State): string | null {

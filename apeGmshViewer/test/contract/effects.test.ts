@@ -383,13 +383,14 @@ const effectFiles = (): string[] => ["effects.ts", ...readdirSync(`${SRC}effects
 const count = (re: RegExp) => effectFiles().reduce((n, f) => n + (readFileSync(`${SRC}${f}`, "utf8").match(re)?.length ?? 0), 0);
 
 /**
- * Baselines at S9d, after the contour's step range and history scan moved onto effects/contour.ts: before S9a,
- * 26 `queueMicrotask(` calls and 14 latest-wins fields (S9a: 25 and 14; S9b: 24 and 13; S9c: 23 and 13; S9d: 18 and 13). Each port onto a Job lowers them; a PR that
- * removes one lowers its baseline here. Raising one is a maintainer gate (ADR 0145 D8). S9d removed five `queueMicrotask(` and no latest-wins field:
- * `scanSeq` stays, as the id source the line diagram's scan shares with the contour's (main echoes the id, so a progress report is never taken for the other's).
+ * Baselines at S9e, after the line diagram's step range and history scan moved onto effects/lineDiagram.ts: before S9a,
+ * 26 `queueMicrotask(` calls and 14 latest-wins fields (S9a: 25 and 14; S9b: 24 and 13; S9c: 23 and 13; S9d: 18 and 13; S9e: 14 and 12). Each port onto a Job lowers them; a PR that
+ * removes one lowers its baseline here. Raising one is a maintainer gate (ADR 0145 D8). S9e removed four `queueMicrotask(` and `scanSeq`: the scan ids main
+ * echoes (the contour's scan and the line diagram's share one source, so a progress report is never taken for the other's) are now handed out by `scanIds()`
+ * (effects/lineDiagram.ts), one allocator the two jobs are given, not a counter an effect bumps.
  */
-const QUEUE_MICROTASK_BASELINE = 18;
-const LATEST_WINS_FIELDS_BASELINE = 13;
+const QUEUE_MICROTASK_BASELINE = 14;
+const LATEST_WINS_FIELDS_BASELINE = 12;
 
 test("(d) hand-rolled deferrals in the effects may only go down", () => {
   const n = count(/queueMicrotask\(/g);
