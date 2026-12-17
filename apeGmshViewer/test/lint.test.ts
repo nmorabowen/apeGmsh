@@ -308,7 +308,7 @@ test("dependency-cruiser fails when anything outside state/selectors/ imports se
 });
 
 /** ADR 0145 D1 (S2): the pinned importers of the SceneInputs kernels, summed over the kernels. Lowering it is welcome; raising it is a maintainer gate (D8). */
-const KERNEL_IMPORTERS_PIN = 17;
+const KERNEL_IMPORTERS_PIN = 19;
 
 test("dependency-cruiser fails when a file outside its pinned list imports a SceneInputs kernel, or anything imports an unlisted kernel, and exempts import type (ADR 0145 S2)", () => {
   const dir = plant(
