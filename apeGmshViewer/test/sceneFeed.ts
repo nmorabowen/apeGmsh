@@ -3,6 +3,7 @@
 // `feed()` keeps the previous inputs, so a second call over the same state returns the same fields (a layer that
 // keys on their identity sees "nothing changed", as it does in the viewport); `synced(layer)` is `layer.sync` over it.
 
+import type { Effects } from "../src/effects.ts";
 import type { StepValues } from "../src/renderer/contour.ts";
 import type { FullPositions } from "../src/renderer/deform.ts";
 import { nextSceneInputs, noHeldSources, scenePointsOf, type SceneInputs, type ScenePoints } from "../src/renderer/sceneInputs.ts";
@@ -32,4 +33,21 @@ export function feed(): Feed {
 export function synced(layer: { sync(s: State, blobs: BlobStore, x: SceneInputs): boolean }): (s: State, blobs: BlobStore, full?: FullPositions | null, step?: StepValues | null) => boolean {
   const f = feed();
   return (s, blobs, full, step) => layer.sync(s, blobs, f(s, blobs, full, step));
+}
+
+/**
+ * SceneInputs over the effects' held data (the step, its displacement, the line diagram's step and the beam stations),
+ * derived incrementally from the store's state as app.ts wires the viewport: the call after the effects settled a step
+ * hands a layer the line diagram, the displacement-deformed positions and the drawn set of that step.
+ */
+export function over(effects: Pick<Effects, "currentStep" | "currentDisplacement" | "currentLineDiagram" | "stationsOfStep">): (s: State, blobs: BlobStore) => SceneInputs {
+  let prev: SceneInputs | null = null;
+  return (s, blobs) =>
+    (prev = nextSceneInputs(prev, s, blobs, {
+      ...noHeldSources(),
+      step: () => effects.currentStep() as unknown as StepValues | null,
+      displacement: () => effects.currentDisplacement(),
+      lineDiagram: () => effects.currentLineDiagram(),
+      stations: () => effects.stationsOfStep(),
+    }));
 }

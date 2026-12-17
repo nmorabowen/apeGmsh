@@ -33,6 +33,7 @@ import { basePositions, type FullPositions } from "../../src/renderer/deform.ts"
 import { deformFull } from "../../src/renderer/positions.ts";
 import { nextSceneInputs, type HeldSources, type SceneDrawn, type SceneInputs } from "../../src/renderer/sceneInputs.ts";
 import { HingesLayer } from "../../src/renderer/hinges.ts";
+import { LineDiagramLayer } from "../../src/renderer/lineDiagram.ts";
 import { LoadsLayer, PrincipalLayer, ReactionsLayer, SupportsLayer, VectorsLayer } from "../../src/renderer/loads.ts";
 import { SpringsLayer } from "../../src/renderer/springs.ts";
 import { deformView } from "../../src/state/selectors.ts";
@@ -71,6 +72,13 @@ interface Registered {
   on: Event[];
   /** C4: why this layer does not follow the deformed shape (absent: it must) */
   staysUndeformed?: string;
+  /**
+   * C4: the layer's offset points turn with the deformed chord, so they are not linear in the scale (absent: they
+   * are). The exemption is a property: `risers` is the drawing (its key suffix) whose vertices pair up as (base, top)
+   * per station, and every pair keeps its length at 0, s and 2s: the offset rotates, it does not stretch. The points
+   * on nodes are checked all the same.
+   */
+  turnsWithChord?: { risers: string };
 }
 
 /** C1: the overlay layers the viewport syncs with (state, blobs, and SceneInputs' positions, held step and drawn set). */
@@ -84,6 +92,11 @@ const LAYERS: Record<string, Registered> = {
   LoadsLayer: { make: () => new LoadsLayer(), on: [{ type: "setLoads", on: true } as Event] },
   SupportsLayer: { make: () => fromParts(new SupportsLayer()), on: [{ type: "setSupports", on: true }] },
   GaussLayer: { make: gaussLayer, on: [{ type: "setGaussPoints", on: true }] },
+  LineDiagramLayer: {
+    make: () => new LineDiagramLayer(),
+    on: [{ type: "setLineDiagram", on: true }],
+    turnsWithChord: { risers: "/LineSegments#2:position" },
+  },
 };
 
 /** C1: layer classes that are not overlays on the analysis mesh, and why. */
@@ -98,7 +111,6 @@ const NOT_A_MESH_OVERLAY: Record<string, string> = {
   BuildingCamera: "camera only",
   ViewportCamera: "camera only",
   EntitiesLayer: "geometry-phase entities, no results",
-  LineDiagramLayer: "TODO: its own sync signature (key formats of its own); the next contract to join",
   ArrowLayer: "base class",
   StepGlyphLayer: "base class",
   ArcGlyphs: "part of StepGlyphLayer",
@@ -357,8 +369,22 @@ for (const [model, results] of FIXTURES) {
           failures.push(`${name}: ${k} is not drawn the same way deformed (${v0.length} / ${v1?.length} / ${v2?.length} values)`);
           continue;
         }
+        // A layer whose offsets turn with the chord: each (base, top) pair keeps its length.
+        if (r.turnsWithChord && k.endsWith(r.turnsWithChord.risers)) {
+          const len = (v: number[], i: number) => Math.hypot(v[i + 3]! - v[i]!, v[i + 4]! - v[i + 1]!, v[i + 5]! - v[i + 2]!);
+          let pairs = 0, bad = 0;
+          for (let i = 0; i + 5 < v0.length; i += 6) {
+            pairs++;
+            const l0 = len(v0, i);
+            if (Math.abs(len(v1, i) - l0) > 1e-4 * Math.max(1, l0) || Math.abs(len(v2, i) - l0) > 1e-4 * Math.max(1, l0)) {
+              if (bad++ < 3) failures.push(`${name}: ${k} pair ${i / 6} is ${l0} long at 0, ${len(v1, i)} at s and ${len(v2, i)} at 2s: the offset stretches with the scale`);
+            }
+          }
+          t.diagnostic(`C4 ${name}: ${pairs} (base, top) pairs, ${bad} change length`);
+          assert.ok(pairs > 0, `${name}: ${k} has no (base, top) pairs, so the property would be vacuous`);
+        }
         // Linear in the scale, to float32 rounding of the coordinates.
-        for (let i = 0; i < v0.length; i++) {
+        for (let i = 0; i < v0.length && !r.turnsWithChord; i++) {
           const d1 = v1[i]! - v0[i]!, d2 = v2[i]! - v0[i]!;
           if (Math.abs(d2 - 2 * d1) > F32 * 8 * Math.max(1, Math.abs(v0[i]!), Math.abs(v2[i]!))) {
             failures.push(`${name}: ${k}[${i}] moves ${d1} at scale s and ${d2} at 2s, not linearly`);

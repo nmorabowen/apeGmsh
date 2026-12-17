@@ -20,8 +20,6 @@ import { ResultsHost } from "../../src/main/results.ts";
 import { renderLineDiagram } from "../../src/panels/lineDiagram.ts";
 import { openLadruno } from "../../src/reader/ladruno.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
-import { type FullPositions } from "../../src/renderer/deform.ts";
-import { positionsFor } from "../../src/renderer/positions.ts";
 import { LineDiagramLayer } from "../../src/renderer/lineDiagram.ts";
 import {
   buildLineDiagram3D,
@@ -35,6 +33,7 @@ import {
 import { deformView, resultsPairing } from "../../src/state/selectors.ts";
 import type { Decl, DeclPath, Definitions, SequenceZone } from "../../src/state/types.ts";
 import { opened, until } from "../contour/harness.ts";
+import { over } from "../sceneFeed.ts";
 
 const SS_UDL_MODEL = fileURLToPath(new URL("../../fixtures/line_oracle_ss_udl.h5", import.meta.url));
 const SS_UDL_LADRUNO = fileURLToPath(new URL("../../fixtures/line_oracle_ss_udl.ladruno", import.meta.url));
@@ -420,10 +419,11 @@ test("E2b + Perf 1: line_oracle_ss_udl end-to-end reconstructs exact parabolic M
     camera.lookAt(3, 0, 0);
     camera.updateMatrixWorld();
     const layer = new LineDiagramLayer(camera);
+    const scene = over(h.effects);
 
     // Subscribe `layer.sync` to store updates just like `Viewport.onState` does:
     const unsubLayer = h.store.subscribe((s) => {
-      layer.sync(s, h.blobs, h.effects.currentLineDiagram(), h.effects.currentDisplacement());
+      layer.sync(s, h.blobs, scene(s, h.blobs));
     });
 
     resetLineDiagram3DBuildCount(h.store.get().decls);
@@ -570,26 +570,28 @@ test("Perf 2 & Perf 3: visibleLineMap digest invalidates LineDiagramLayer cache 
     const layer = new LineDiagramLayer(camera);
 
     let s = h.store.get();
-    const stepData = h.effects.currentLineDiagram()!;
-    assert.equal(layer.sync(s, h.blobs, stepData), true);
+    const scene = over(h.effects);
+    const x = scene(s, h.blobs);
+    assert.ok(x.held.lineDiagram);
+    assert.equal(layer.sync(s, h.blobs, x), true);
     const allRiserCount = (layer.riserLines.geometry.getAttribute("position") as THREE.BufferAttribute).count;
     assert.equal(allRiserCount, 10 * 3 * 2, "all 10 beams drawn initially");
 
-    // Perf 2a: Passing a restricted `visibleLineMap` (simulating stage element activation `elementMaskOf`
-    // while `s.visibility.hidden` is still empty `[]`) must invalidate `LineDiagramLayer.sync`'s cache key:
-    const subsetMap = new Int32Array([0, 1, 2]);
-    assert.notEqual(visibleLineDigest(subsetMap, 10), visibleLineDigest(undefined, 10));
-    assert.equal(layer.sync(s, h.blobs, stepData, null, false, subsetMap), true);
+    // Perf 2a: A restricted drawn set (simulating stage element activation while `s.visibility.hidden` is still
+    // empty `[]`) is a new `SceneInputs.drawn`, and the layer redraws on it:
+    const subset = { ...x, drawn: { ...x.drawn!, lineMap: new Int32Array([0, 1, 2]) } };
+    assert.notEqual(visibleLineDigest(subset.drawn.lineMap, 10), visibleLineDigest(x.drawn!.lineMap, 10));
+    assert.equal(layer.sync(s, h.blobs, subset), true);
     const subsetRiserCount = (layer.riserLines.geometry.getAttribute("position") as THREE.BufferAttribute).count;
-    assert.equal(subsetRiserCount, 3 * 3 * 2, "only the 3 active beams drawn when visibleLineMap changes");
+    assert.equal(subsetRiserCount, 3 * 3 * 2, "only the 3 active beams drawn when the drawn set changes");
 
-    // Calling again with the same `subsetMap` is a cache hit (returns false):
-    assert.equal(layer.sync(s, h.blobs, stepData, null, false, new Int32Array([0, 1, 2])), false);
+    // Calling again with the same inputs is a cache hit (returns false):
+    assert.equal(layer.sync(s, h.blobs, subset), false);
 
     // Perf 2b: Dispatching `isolate` on a single beam declaration with `layer.sync` subscribed
     // updates `Effects.syncLineDiagram`, `drawnBeams`, and `LineDiagramLayer` in a single `buildLineDiagram3D` build:
     const unsubLayer = h.store.subscribe((cur) => {
-      layer.sync(cur, h.blobs, h.effects.currentLineDiagram(), h.effects.currentDisplacement());
+      layer.sync(cur, h.blobs, scene(cur, h.blobs));
     });
     const firstBeam = s.mesh!.elements[0]!;
     resetLineDiagram3DBuildCount(h.store.get().decls);
@@ -682,7 +684,7 @@ test("Perf 2 & Perf 3: visibleLineMap digest invalidates LineDiagramLayer cache 
     h.store.dispatch({ type: "setLineDiagramPlane", plane: "screen" });
     await until(() => h.store.get().lineDiagram.plane === "screen", "screen plane set");
     s = h.store.get();
-    assert.equal(layer.sync(s, h.blobs, stepData), true);
+    assert.equal(layer.sync(s, h.blobs, scene(s, h.blobs)), true);
 
     resetLineDiagram3DBuildCount(h.store.get().decls);
     for (let i = 1; i <= 10; i++) {
@@ -719,7 +721,7 @@ test("Perf 2 & Perf 3: visibleLineMap digest invalidates LineDiagramLayer cache 
     assert.equal(layer.onCameraChange(), true);
     h.store.dispatch({ type: "setLineDiagramPlane", plane: "local" });
     s = h.store.get();
-    layer.sync(s, h.blobs, stepData);
+    layer.sync(s, h.blobs, scene(s, h.blobs));
     assert.equal(layer.flushCameraChange(), false, "sync clears pending cameraDirty when switching to local plane");
 
     layer.dispose();
@@ -728,22 +730,14 @@ test("Perf 2 & Perf 3: visibleLineMap digest invalidates LineDiagramLayer cache 
   }
 });
 
-// Perf 5 (VR5-e3, #3315): `Effects.syncLineDiagram` and `LineDiagramLayer.sync` share the one cache slot of
+// Perf 5 (VR5-e3, #3315; ADR 0145 S4): `Effects.syncLineDiagram` and `LineDiagramLayer.sync` share the one cache slot of
 // `buildLineDiagram3D`, so they must pass it the same drawn positions. A zero-length segment stays zero-length
-// under the deformed shape, as `Viewport` draws it (#3138). The layer is wired three ways: as `Viewport` wires it
-// (`full`: `this.full`, from `renderer/deform.ts` `positionsFor`), and through its two raw-displacement paths
-// (`displacement`: the effects' `DisplacementData`; `dispKey`: `{ dispKey, line }`). On main the effects moved the
-// segment's two ends apart, the two keys differed, and the slot alternated: 3 builds per step with the deformed
-// shape on (`full` wiring), 1 with it off.
+// under the deformed shape, as `Viewport` draws it (#3138). The layer's positions are `SceneInputs.positions`, the
+// ones the viewport draws (it once had three wirings of its own; on main the effects moved the segment's two ends
+// apart, the two keys differed, and the slot alternated: 3 builds per step with the deformed shape on, 1 with it off).
 test("Perf 5: a step scrub builds the 3-D line diagram once per step across Effects + LineDiagramLayer, deformed or not, with a zero-length segment", async () => {
-  const cases = [
-    { deformOn: false, wiring: "full" },
-    { deformOn: true, wiring: "full" },
-    { deformOn: true, wiring: "displacement" },
-    { deformOn: true, wiring: "dispKey" },
-  ] as const;
-  for (const { deformOn, wiring } of cases) {
-    const label = `deform ${deformOn}, ${wiring} wiring`;
+  for (const deformOn of [false, true]) {
+    const label = `deform ${deformOn}`;
     const h = await opened(FRAME3D_MODEL, FRAME3D_LADRUNO);
     try {
       // Segment 0's end j moved onto its end i: a zero-length segment, as a zeroLength spring draws.
@@ -753,13 +747,9 @@ test("Perf 5: a step scrub builds the 3-D line diagram once per step across Effe
       camera.lookAt(4, 0, 3);
       camera.updateMatrixWorld();
       const layer = new LineDiagramLayer(camera);
-      let full: FullPositions | null = null;
+      const scene = over(h.effects);
       const unsub = h.store.subscribe((s) => {
-        const disp = h.effects.currentDisplacement();
-        if (s.mesh) full = positionsFor(s, s.mesh, h.blobs, disp, full) ?? full;
-        const deform =
-          wiring === "full" ? (full ?? disp) : wiring === "displacement" ? disp : disp && { dispKey: disp.key, line: disp.line.d };
-        layer.sync(s, h.blobs, h.effects.currentLineDiagram(), deform);
+        layer.sync(s, h.blobs, scene(s, h.blobs));
       });
       const ready = (): boolean => {
         const cur = h.store.get();

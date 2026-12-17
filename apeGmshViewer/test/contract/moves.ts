@@ -88,7 +88,7 @@ const phaseName = (k: PhaseKey): string => (k.kind === "stage" ? `stage ${k.inde
 export function digest(s: State): string {
   return JSON.stringify([
     s.phase.at, s.stage, s.deform, s.visibility.hidden, s.contour.sourceUnits, s.contour.targetUnits,
-    s.hinges, s.springs, s.cracks, s.principal, s.vectors, s.reactions, s.loads, s.supports,
+    s.hinges, s.springs, s.cracks, s.principal, s.vectors, s.reactions, s.loads, s.supports, lineDiagramControls(s),
   ]);
 }
 
@@ -327,6 +327,76 @@ export function* atomic(state: () => State): Generator<Move> {
   if (state().visibility.hidden.length > 0) yield move("show all", { type: "showAll" });
   if (!state().deform.on) yield move("deformed shape on", { type: "setDeform", on: true });
   yield* controlSweep(state);
+  yield* lineDiagramSweep(state);
+}
+
+// ---------------------------------------------------------------------------
+// The line diagram's controls: each is an event of its own (not one card event with a key), so each has a generator.
+
+const LD_SCALES = [0.5, 1, 2, 3] as const;
+const LD_CMAPS = ["sign", "turbo", "viridis"] as const;
+const LD_FIXED = { min: -2, max: 5 } as const;
+type LineDiagramState = State["lineDiagram"];
+
+/** The controls of the line diagram the user sets (not the effects' answers: its range, scan and beams). */
+function lineDiagramControls(s: State): object {
+  const { on, component, scale, plane, cmap, fill, flipSign, range, fixed } = s.lineDiagram;
+  return { on, component, scale, plane, cmap, fill, flipSign, range, fixed };
+}
+
+/** One control of the line diagram: the events that set it to a value it does not hold, and the one that sets it back to `held`. */
+interface LineDiagramControl {
+  name: string;
+  type: Event["type"];
+  options: (s: State) => Event[];
+  back: (held: LineDiagramState) => Event;
+}
+
+const LINE_DIAGRAM_CONTROLS: readonly LineDiagramControl[] = [
+  {
+    name: "component",
+    type: "setLineDiagramComponent",
+    options: (s) => (s.results?.stages[shown(s)?.stage ?? 0]?.lineStations ?? []).filter((k) => k === "N" || k === "Vy" || k === "Vz" || k === "T" || k === "My" || k === "Mz").filter((k) => k !== s.lineDiagram.component).map((component) => ({ type: "setLineDiagramComponent", component })),
+    back: (h) => ({ type: "setLineDiagramComponent", component: h.component ?? "Mz" }),
+  },
+  { name: "scale", type: "setLineDiagramScale", options: (s) => LD_SCALES.filter((scale) => scale !== s.lineDiagram.scale).map((scale) => ({ type: "setLineDiagramScale", scale })), back: (h) => ({ type: "setLineDiagramScale", scale: h.scale }) },
+  { name: "plane", type: "setLineDiagramPlane", options: (s) => (["local", "screen"] as const).filter((plane) => plane !== s.lineDiagram.plane).map((plane) => ({ type: "setLineDiagramPlane", plane })), back: (h) => ({ type: "setLineDiagramPlane", plane: h.plane }) },
+  { name: "cmap", type: "setLineDiagramCmap", options: (s) => LD_CMAPS.filter((cmap) => cmap !== s.lineDiagram.cmap).map((cmap) => ({ type: "setLineDiagramCmap", cmap })), back: (h) => ({ type: "setLineDiagramCmap", cmap: h.cmap }) },
+  { name: "fill", type: "setLineDiagramFill", options: (s) => [{ type: "setLineDiagramFill", fill: !s.lineDiagram.fill }], back: (h) => ({ type: "setLineDiagramFill", fill: h.fill }) },
+  { name: "flip sign", type: "setLineDiagramFlipSign", options: (s) => ([null, true, false] as const).filter((flipSign) => flipSign !== s.lineDiagram.flipSign).map((flipSign) => ({ type: "setLineDiagramFlipSign", flipSign })), back: (h) => ({ type: "setLineDiagramFlipSign", flipSign: h.flipSign }) },
+  {
+    name: "range",
+    type: "setLineDiagramRange",
+    options: (s) => [
+      ...(["step", "history"] as const).filter((range) => range !== s.lineDiagram.range).map((range): Event => ({ type: "setLineDiagramRange", range })),
+      ...(s.lineDiagram.range === "fixed" ? [] : [{ type: "setLineDiagramRange", range: "fixed", fixed: LD_FIXED } as Event]),
+    ],
+    back: (h) => ({ type: "setLineDiagramRange", range: h.range, ...(h.fixed ? { fixed: h.fixed } : {}) }),
+  },
+];
+
+/** A generator for one of the line diagram's controls: a value it does not hold, else null. */
+const lineDiagramControl = (type: Event["type"]): MoveGen => (c) => {
+  const k = LINE_DIAGRAM_CONTROLS.find((x) => x.type === type)!;
+  const options = k.options(c.state);
+  return options.length === 0 ? null : move(`line diagram ${k.name}`, pick(c.rng, options));
+};
+
+/** The line diagram card on, now and then off. */
+const lineDiagramOn: MoveGen = (c) => {
+  if (!c.state.lineDiagram.on) return move("line diagram on", { type: "setLineDiagram", on: true });
+  return c.rng() < 0.1 ? move("line diagram off", { type: "setLineDiagram", on: false }) : null;
+};
+
+/** Every control of the line diagram, set to two values it does not hold and put back: the sweep that proves each is read. */
+export function* lineDiagramSweep(state: () => State): Generator<Move> {
+  yield move("line diagram on", { type: "setLineDiagram", on: true });
+  for (const k of LINE_DIAGRAM_CONTROLS) {
+    const held = state().lineDiagram;
+    const options = k.options(state()).slice(0, 2);
+    for (const e of options) yield move(`line diagram ${k.name}`, e);
+    if (options.length > 0) yield move(`line diagram ${k.name} back`, k.back(held));
+  }
 }
 
 const moves = {
@@ -403,6 +473,15 @@ const moves = {
   setSprings: tweak(cardOf("setSprings")),
   setVectors: tweak(cardOf("setVectors")),
   setLoads: tweak(cardOf("setLoads")),
+
+  setLineDiagram: lineDiagramOn,
+  setLineDiagramComponent: lineDiagramControl("setLineDiagramComponent"),
+  setLineDiagramScale: lineDiagramControl("setLineDiagramScale"),
+  setLineDiagramPlane: lineDiagramControl("setLineDiagramPlane"),
+  setLineDiagramCmap: lineDiagramControl("setLineDiagramCmap"),
+  setLineDiagramFill: lineDiagramControl("setLineDiagramFill"),
+  setLineDiagramFlipSign: lineDiagramControl("setLineDiagramFlipSign"),
+  setLineDiagramRange: lineDiagramControl("setLineDiagramRange"),
 } satisfies Partial<Record<Event["type"], MoveGen>>;
 
 // ---------------------------------------------------------------------------
@@ -555,14 +634,14 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   setShowGrid: { skip: OTHER + "building marks, a camera-space overlay" },
 
   // lineDiagram.ts
-  setLineDiagram: { skip: OTHER + "the line diagram (LineDiagramLayer, joins in S4)" },
-  setLineDiagramComponent: { skip: OTHER + "the line diagram (LineDiagramLayer, joins in S4)" },
-  setLineDiagramScale: { skip: OTHER + "the line diagram (LineDiagramLayer, joins in S4)" },
-  setLineDiagramPlane: { skip: OTHER + "the line diagram (LineDiagramLayer, joins in S4)" },
-  setLineDiagramCmap: { skip: OTHER + "the line diagram (LineDiagramLayer, joins in S4)" },
-  setLineDiagramFill: { skip: OTHER + "the line diagram (LineDiagramLayer, joins in S4)" },
-  setLineDiagramFlipSign: { skip: OTHER + "the line diagram (LineDiagramLayer, joins in S4)" },
-  setLineDiagramRange: { skip: OTHER + "the line diagram (LineDiagramLayer, joins in S4)" },
+  setLineDiagram: moves.setLineDiagram,
+  setLineDiagramComponent: moves.setLineDiagramComponent,
+  setLineDiagramScale: moves.setLineDiagramScale,
+  setLineDiagramPlane: moves.setLineDiagramPlane,
+  setLineDiagramCmap: moves.setLineDiagramCmap,
+  setLineDiagramFill: moves.setLineDiagramFill,
+  setLineDiagramFlipSign: moves.setLineDiagramFlipSign,
+  setLineDiagramRange: moves.setLineDiagramRange,
   lineDiagramStepRange: { skip: ANSWER + "the effects' range of the line diagram's step" },
   lineDiagramScan: { skip: ANSWER + "the effects' line diagram history scan" },
 

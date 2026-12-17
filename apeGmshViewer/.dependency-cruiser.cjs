@@ -45,14 +45,14 @@ const exact = (f) => `^${f.replace(/[.]/g, "\.")}$`;
 // ADR 0145 D1 (S2): the kernels that compute a viewport's SceneInputs (the drawn element set, the deformed
 // positions, the node coordinates the overlays place on) and the files that import them, pinned at today's
 // importers (value imports; `import type` is exempt). A file not listed derives what SceneInputs already holds:
-// read it from the viewport's SceneInputs instead. A list may only shrink (S3 moved cracks, Principal and Gauss onto it; S4-S5 move the line
-// diagram and the caps); growing one is a maintainer gate (ADR 0145 D8). A new module in
+// read it from the viewport's SceneInputs instead. A list may only shrink (S3 moved cracks, Principal and Gauss onto it, S4 the line diagram; S5 moves
+// the caps); growing one is a maintainer gate (ADR 0145 D8). A new module in
 // src/state/kernels/ has no importer until it is listed here.
 const KERNEL_IMPORTERS = {
   "src/state/kernels/deform.ts": [
-    "src/effects.ts", "src/effects/deform.ts", "src/renderer/caps.ts", "src/renderer/lineDiagram.ts", "src/renderer/positions.ts", "src/renderer/sceneInputs.ts",
+    "src/effects.ts", "src/effects/deform.ts", "src/renderer/caps.ts", "src/renderer/positions.ts", "src/renderer/sceneInputs.ts",
   ],
-  "src/state/kernels/visible.ts": ["src/effects.ts", "src/effects/deform.ts", "src/renderer/lineDiagram.ts", "src/renderer/sceneInputs.ts", "src/spec/manifest.ts"],
+  "src/state/kernels/visible.ts": ["src/effects.ts", "src/effects/deform.ts", "src/renderer/sceneInputs.ts", "src/spec/manifest.ts"],
   "src/state/kernels/nodeCoords.ts": [
     "src/state/hinges.ts", "src/state/loadArrows.ts", "src/state/reactions.ts", "src/state/springs.ts", "src/state/supports.ts", "src/state/vectors.ts",
   ],
