@@ -19,7 +19,8 @@
 // - a retry policy (`attempts` tries in a row), then the request fails with the
 //   error as its reason: every request settles, ready or failed, and none is
 //   left "loading" because its producer threw. A failure stands while its full
-//   key holds (a read replaced, as a results file indexed again, asks afresh);
+//   key holds (a read replaced, as a results file indexed again, asks afresh) and
+//   is forgotten once no key is wanted;
 //   a `Refusal` is a failure whose message is the reason as it is shown;
 // - a one-entry cache of the last value that landed, on the full key. Failures
 //   are never kept: a key asked again is tried again, as a fresh run would be.
@@ -55,7 +56,7 @@ const ABANDONED = null;
 
 export interface JobSpec<V> {
   /** The store slot its status is reported to (`s.jobs[name]`); a spec with a `slot` reports to that instead, and only names itself. */
-  name: JobName | "resultStep";
+  name: JobName | "resultStep" | "deform";
   /** Every store path `key` and `run` read, as data. The full key is the value at each; test/contract/effects.test.ts probes them. */
   reads: readonly StatePath[];
   /**
@@ -89,6 +90,8 @@ interface Req {
   key: string;
   full: readonly unknown[];
   async: boolean;
+  /** The value of a synchronous run that succeeded: served from the moment it is made, until its outcome lands. */
+  made: { value: unknown } | null;
 }
 
 /**
@@ -152,8 +155,15 @@ export class Job<V> {
     this.store = store;
   }
 
-  /** The value for the store's current key: null unless it landed ready and its full key still holds. */
+  /**
+   * The value for the store's current key: null unless it landed ready and its full key still holds. The value of a
+   * synchronous run is served from the moment it is made (the request is still the current one), as the effect
+   * that held it in a field served it: the outcome lands past the listener, and nothing waits on that for a value
+   * that is already here.
+   */
   value(s: State): V | null {
+    const cur = this.current;
+    if (cur?.made && cur.key === this.keyOf(s) && sameFull(cur.full, this.fullKey(s))) return cur.made.value as V;
     const c = this.cache;
     const st = this.status(s);
     return c && st?.status === "ready" && st.key === c.key && sameFull(c.full, this.fullKey(s)) ? c.value : null;
@@ -166,6 +176,8 @@ export class Job<V> {
     // An object read replaced (a model closed or read again) drops the entry, so it is not kept alive.
     if (this.cache && this.cache.full.some((x, i) => x !== full[i] && typeof x === "object" && x !== null)) this.cache = null;
     const key = this.keyOf(s);
+    // A failure is forgotten once nothing is wanted: the key asked again is tried again, as a fresh run would be (a spec whose slot the store keeps while no key is wanted).
+    if (key === null) this.failed = null;
     if (key === null || this.landed(s, key)) {
       this.current = null;
       if (key === null && this.status(s)) void this.clear();
@@ -179,11 +191,12 @@ export class Job<V> {
       return;
     }
     const hit = this.cache && sameFull(this.cache.full, full) ? this.cache : null;
-    const req: Req = { key, full, async: false };
+    const req: Req = { key, full, async: false, made: null };
     this.current = req;
     this.pending.push(req);
     const made = hit ? { ok: true as const, value: hit.value } : this.produce(s, req, 0, null);
     req.async = isThenable(made);
+    if (!isThenable(made) && made !== ABANDONED && made.ok) req.made = { value: made.value };
     if (req.async) void this.loading(req);
     void this.serve(req, made);
   }
