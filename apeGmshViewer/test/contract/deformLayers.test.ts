@@ -1,7 +1,8 @@
 // ADR 0145 S8a, O1 on the reference ghost and the missing-displacement markers (renderer/ghost.ts), on a real
 // `Viewport` in Node (test/contract/headless.ts): each gesture that changes what they draw is taken from a state A to
 // a state B and back, and
-// - at B the live scene equals the scene of a fresh run (a new store, effects and viewport) replaying the events to B;
+// - at B the live scene equals the scene of a fresh run (a new store, effects and viewport) that sets B's switches first
+//   and its phase last (`replayOf`: so a layer first built in B's theme, not built in A's and switched);
 // - back at A the live scene equals the scene drawn at A before the gesture (A -> B -> A), and A's fresh scene.
 // scene.test.ts walks the ghost too, but none of its fixtures draws a node with no displacement, and its replays carry
 // neither the frame extrusion nor the offsets: here contour_nodata's stage erect draws the markers, and ladruno_frame3d
@@ -31,6 +32,20 @@ type Gestures = (s: State) => Gesture[];
 
 const flip = (what: string, to: Event, back: Event): Gesture => ({ what, to: [to], back: [back] });
 
+/** The events that take a just-opened set straight to `s`, as far as the gestures here change it: the switches, then the phase. */
+const replayOf = (s: State): Event[] => [
+  { type: "setTheme", theme: s.theme },
+  { type: "setOpacity", value: s.visibility.opacity },
+  { type: "setEdges", on: s.visibility.edges },
+  { type: "toggleExtrudeFrames", on: s.visibility.extrudeFrames },
+  { type: "toggleShowOffsets", on: s.visibility.showOffsets },
+  ...(s.visibility.hidden.length ? [{ type: "setHidden", hidden: true, decls: [...s.visibility.hidden] } as Event] : []),
+  { type: "setDeformScale", scale: s.deform.scale },
+  { type: "setDeform", on: s.deform.on },
+  { type: "setReferenceGhost", on: s.deform.ghost },
+  { type: "setPhase", at: s.phase.at! },
+];
+
 /** O1 over `gestures` from the state `setup` makes; the failures, each naming the gesture, the side and the object. */
 async function o1(model: string, results: string, setup: readonly Event[], gestures: Gestures, drawsAtA: readonly string[]): Promise<string[]> {
   const h = withThemeTarget(await opened(fixture(model), fixture(results)));
@@ -47,18 +62,18 @@ async function o1(model: string, results: string, setup: readonly Event[], gestu
     v.frames.flush();
     return drawnBy(v.viewport);
   };
-  const fresh = async (events: readonly Event[], live: ReturnType<typeof drawnBy>, where: string) => {
-    const f = await freshHere(fixture(model), fixture(results), events);
+  const fresh = async (live: ReturnType<typeof drawnBy>, where: string) => {
+    const f = await freshHere(fixture(model), fixture(results), replayOf(h.store.get()));
     assert.deepEqual(f.state, movedState(h.store.get()), `${where}: the replay reaches the live state`);
     for (const d of differences(live, f.scene)) failures.push(`${where}, against a fresh run: ${d.at}: ${d.what}`);
   };
   const a = await at(setup, "the setup");
   // Not vacuous: A draws what the gestures are about.
   for (const root of drawsAtA) assert.ok(Object.keys(a).some((k) => k.includes(`/${root}#`)), `A draws ${root}`);
-  await fresh(setup, a, "A");
+  await fresh(a, "A");
   for (const g of gestures(h.store.get())) {
     const b = await at(g.to, g.what);
-    await fresh([...setup, ...g.to], b, `B (${g.what})`);
+    await fresh(b, `B (${g.what})`);
     const back = await at(g.back, `back from ${g.what}`);
     for (const d of differences(back, a)) failures.push(`A -> ${g.what} -> A: ${d.at}: ${d.what}`);
   }
