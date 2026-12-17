@@ -7,7 +7,7 @@
 //
 //   node scripts/gestureCost.ts --base=<tree>             the A/B over the committed fixtures; exit 1 when a gesture of
 //                                                         this tree is slower than the base's beyond the noise band
-//   node scripts/gestureCost.ts --base=<tree> --pairs=<n> pairs per gesture (default 9, at least 5)
+//   node scripts/gestureCost.ts --base=<tree> --pairs=<n> pairs per gesture (default 15, at least 5)
 //   node scripts/gestureCost.ts --base=<tree> --model=<model.h5> --results=<results>
 //                                                         one more set, A/B'd and printed, not gated (a real model)
 //
@@ -16,7 +16,8 @@
 // What is timed: the viewport's own work, `onState` (every sync pass) plus `renderNow`, summed over a gesture; the
 // reads of the step (the loader's) are not the viewport's and are left out. A sample is the fastest of `BLOCK` runs of
 // the gesture in a row (the least disturbed of them); a pair is one sample of each tree, in alternating order. The
-// gate reads, per set and gesture, the median of the pairs' ratios (head / base) and prints their spread (min, max).
+// gate reads, per set and gesture, the median of the pairs' ratios (head / base) and prints their spread (min, max). Each
+// set runs two rounds, the base's viewport opened first in one and the head's in the other (see `round`), pooled.
 // The digest walk (ADR 0145: under 1 ms at 130k cells) is printed for a tree that has `src/renderer/sceneDigest.ts`.
 
 import { existsSync } from "node:fs";
@@ -29,7 +30,7 @@ const NOISE = 0.1;
 const GESTURES = ["scrub", "play", "orbit", "scale"] as const;
 type Gesture = (typeof GESTURES)[number];
 /** runs of a gesture in a row per sample, and warm-up rounds per tree before the pairs */
-const BLOCK = 3;
+const BLOCK = 5;
 const WARMUP = 2;
 
 const head = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -185,10 +186,20 @@ interface Row {
   ratio: number[];
 }
 
-/** The pairs over one set: per gesture, `pairs` samples of each tree, the order alternating from pair to pair. */
-async function abSet(base: Tree, here: Tree, model: string, results: string, pairs: number): Promise<{ rows: Record<Gesture, Row>; info: string }> {
-  const a = await benchOf(base, model, results);
-  const b = await benchOf(here, model, results);
+/**
+ * One round over one set: per gesture, `pairs` samples of each tree, the order alternating from pair to pair. `headFirst`
+ * opens the head's viewport first: two viewports alive in one process are not alike (an A/A round measured the one opened
+ * second up to 17% slower in every pair), so the rounds swap which one that is.
+ */
+async function round(base: Tree, here: Tree, model: string, results: string, pairs: number, headFirst: boolean): Promise<{ rows: Record<Gesture, Row>; info: string }> {
+  let a: Bench, b: Bench;
+  if (headFirst) {
+    b = await benchOf(here, model, results);
+    a = await benchOf(base, model, results);
+  } else {
+    a = await benchOf(base, model, results);
+    b = await benchOf(here, model, results);
+  }
   try {
     for (let w = 0; w < WARMUP; w++) for (const g of GESTURES) for (const x of w % 2 ? [b, a] : [a, b]) await x.run(g);
     const rows = Object.fromEntries(GESTURES.map((g) => [g, { base: [], head: [], ratio: [] }])) as unknown as Record<Gesture, Row>;
@@ -216,7 +227,7 @@ const argv = process.argv.slice(2);
 const flag = (n: string) => argv.find((x) => x.startsWith(`--${n}=`))?.slice(n.length + 3);
 const baseDir = flag("base");
 if (!baseDir) throw new Error("gestureCost: --base=<the base commit's apeGmshViewer tree> is required (the gate is an A/B against it)");
-const PAIRS = Number(flag("pairs") ?? 9);
+const PAIRS = Number(flag("pairs") ?? 15);
 if (!Number.isInteger(PAIRS) || PAIRS < 5) throw new Error(`gestureCost: --pairs must be an integer of at least 5, not ${flag("pairs")}`);
 const base = await loadTree("base", resolve(baseDir));
 const here = await loadTree("head", head);
@@ -229,12 +240,15 @@ else if (extraModel || extraResults) throw new Error("gestureCost: --model and -
 
 const slower: string[] = [];
 for (const [name, m, r, gated] of sets) {
-  const { rows, info } = await abSet(base, here, m, r, PAIRS);
-  console.log(`${name} (${PAIRS} pairs; ${info})`);
+  // Two rounds, the base's viewport opened first and then the head's: the pairs of both are pooled.
+  const one = await round(base, here, m, r, PAIRS, false);
+  const two = await round(base, here, m, r, PAIRS, true);
+  console.log(`${name} (2 rounds of ${PAIRS} pairs; ${two.info})`);
   for (const g of GESTURES) {
-    const row = rows[g];
+    const row: Row = { base: [...one.rows[g].base, ...two.rows[g].base], head: [...one.rows[g].head, ...two.rows[g].head], ratio: [...one.rows[g].ratio, ...two.rows[g].ratio] };
     const ratio = median(row.ratio);
-    const line = `  ${g}: base ${median(row.base).toFixed(2)} ms, head ${median(row.head).toFixed(2)} ms; head / base ${ratio.toFixed(3)} (pairs ${Math.min(...row.ratio).toFixed(2)} to ${Math.max(...row.ratio).toFixed(2)})${gated ? "" : ", not gated"}`;
+    const rounds = `rounds ${median(one.rows[g].ratio).toFixed(3)}, ${median(two.rows[g].ratio).toFixed(3)}`;
+    const line = `  ${g}: base ${median(row.base).toFixed(2)} ms, head ${median(row.head).toFixed(2)} ms; head / base ${ratio.toFixed(3)} (pairs ${Math.min(...row.ratio).toFixed(2)} to ${Math.max(...row.ratio).toFixed(2)}; ${rounds})${gated ? "" : ", not gated"}`;
     console.log(line);
     if (gated && ratio > 1 + NOISE) slower.push(`${name} ${g}: head / base ${ratio.toFixed(3)} (allowed ${(1 + NOISE).toFixed(2)})`);
   }

@@ -40,7 +40,9 @@ event) on every contract fixture: a scrub and a scale drag build nothing and
 allocate nothing (the caps' re-slice and the cracks' count change are
 ledgered), and no gesture but the orbit asks for a frame with the scene
 unchanged. Each rule has a planted mutation it must name. O2's idle-frame pins
-fall to 0 on every fixture. `scripts/gestureCost.ts` measures the viewport's
-CPU per gesture (scrub, play, orbit, scale) against
-`scripts/gesture-baseline.json`, measured on `main` before this change, and
-fails a gesture slower than its baseline by more than the noise band.
+fall to 0 on every fixture. `scripts/gestureCost.ts --base=<tree>` measures the
+viewport's CPU per gesture (scrub, play, orbit, scale) as an interleaved A/B:
+the base commit's tree and this one are loaded in one process, their gestures
+alternate pair by pair, in two rounds that swap which viewport is opened
+first, and a gesture fails when the median of the pairs' head / base ratios
+exceeds the noise band.
