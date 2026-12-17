@@ -1,111 +1,141 @@
 ---
 name: apegmsh-viewers-visual-check
 description: >
-  Procedure for VISUALLY verifying a change to apeGmsh's viewers (results
-  session/panes, legends, docks, mesh/model viewers, stills) before claiming it
-  works or opening a viewer PR: reference vs candidate stills from the headless
-  render doors, inspecting them for clipping/overlap/stale state/contrast, live
-  windows driven programmatically and stopped by PID, and the GL/Qt traps of
-  this repo. A green test suite is not a picture. Not for end users rendering
-  their own results (that is apegmsh-helper).
+  Procedure for VISUALLY verifying a change to apeGmshViewer (the viewport,
+  layers, legends, panels, windows, agent stills) before claiming it works
+  or opening a viewer PR: reference and candidate stills from the app's
+  capture and --render modes, inspecting them for clipping, overlap, stale
+  state and contrast, the app-capture goldens and how to refresh them from
+  CI's Windows frames, live windows started and stopped by PID, and the
+  capture traps of this repo. A green test suite is not a picture. Not for
+  end users rendering their own results (that is the apegmsh skill).
 ---
 
 # Visual check for a viewer change
 
-Read this before you claim a viewer change works, or before you open a viewer PR. A green suite
-is not a picture:
-- #620's contours stayed undeformed under a green CI;
+Read this before you claim a change to apeGmshViewer works, or before you open a
+viewer PR. A green suite is not a picture:
+- #620's contours stayed undeformed under a green CI (Qt era, the same class of
+  bug the app's deform layer must not repeat);
 - a dead Add button sat "under 2333 green tests" (bb0f3388);
-- the bench transient stood still while its stills looked fine (`viewer_bench/README.md` ›
-  "`loadConst` freezes").
+- a capture can return a stale frame, which is why an app still waits for the
+  page to settle (#2696; `apeGmshViewer/test/spec/render.e2e.ts`, INV-4).
 
-Look at the pixels. For checking the code itself, see `.claude/skills/apegmsh-viewers-change/`.
+Look at the pixels. For checking the code itself, see
+`.claude/skills/apegmsh-viewers-change/`.
 
 ## 0. Environment
 
-- A venv with the viewer extras (`scripts/make-venv.bat` installs `[all]`);
-  `python -m apeGmsh doctor` checks the interpreter, path drift and GL.
-- Scripts import the editable install (the main checkout): set `PYTHONPATH=<worktree>/src` for
-  the candidate and `<clean origin/main worktree>/src` for the reference.
-- One fixture for both: `Results.demo(path="<dir>")` (writes `demo_results.ladruno` +
-  `demo_model.h5`), or a bench case (`viewer_bench/README.md` › "Running it").
-- Stills inherit the theme saved in QSettings: pin the palette and window size, and restore any
-  theme or density you change.
+- Windows. The app cannot draw WebGL2 under xvfb (#2649, #2656), so there is no
+  Linux or macOS still, locally or in CI (ADR 0144 D2).
+- Node 22.18 or newer; in `apeGmshViewer/`, `npm ci` then `node scripts/build.mjs`.
+- **Run this checkout's app, never the installed one.** The per-user install is
+  whatever build was installed last. Point `$APEGMSH_VIEWER` at a build of your
+  worktree (`npx electron-builder --win --dir --publish never` writes
+  `out/installer/win-unpacked/apeGmshViewer.exe`), or use `npm start` /
+  `npm run capture` from the checkout. The app-capture conftest refuses the
+  install for this reason: a stale one was picked up and hung.
+- Python probes import the editable install (the main checkout): set
+  `PYTHONPATH=<worktree>/src` for the candidate and a clean `origin/main`
+  worktree's `src` for the reference (AGENTS.md, "Build and test").
+- One fixture for both: `Results.demo(path="<dir>")` writes `demo_model.h5` and
+  `demo_results.ladruno`; `apeGmshViewer/fixtures/` holds a small committed
+  `model.h5` with beams; `tests/app_capture/conftest.py` builds the X2 plate.
 
-## 1. Stills: the primary oracle (headless, no window)
+## 1. Stills: the primary oracle
 
-```bash
-PYTHONPATH=<src> python -m apeGmsh.viewers render <results.h5> ref.png \
-    --view contour --component displacement_z --camera iso --window 1280x720 --json
-```
+Two doors draw a still with no visible window:
 
-- `--view` takes `mesh|contour|deformed|reactions`; `--pack DIR` writes the set. A saved
-  session pane: `python -m apeGmsh.results.session render <x.viewer-session.json> s.png`.
-- **Skip ≠ pass.** No GL (or `APEGMSH_SKIP_VIEWER=1`) exits 0 with `"written": []`: check the
-  list. `check_slots.py` prints PASS on a skipped still. `APEGMSH_EXPECT_GL=1` makes a skip
-  fail, but only `test_render.py`, `test_render_live.py` and `test_viewers_main.py` honour it.
-- **Compare.** Open both PNGs (Read tool) side by side. To compare in code, use
-  `frames_match_or_skip` or `cleared_or_skip` (tests/viewers/conftest.py (deleted in V5)), never
-  `array_equal`: Windows GL leaves residue, Mesa is exact.
-- **Measuring pixels.** `Plotter.render()` is lazy, so call `plotter.render_window.Render()`
-  first (`test_element_hide_pixels.py`).
+- **`npm run capture -- <model.h5> <out.png> [--pick=<type>]`** writes the
+  feature series the README lists under "Commands" (selection, groups, role,
+  model-definition windows, results stages, contours, deformed shapes, section
+  planes, caps, cracks, hinges). Use it for the human's view: panels and chrome
+  included.
+- **`--render <spec.json> --out <dir>`**, from Python through
+  `apeGmsh.agent_view.render_stills(spec, out)`, draws the shots of an
+  `apegmsh-view/1` spec and writes `manifest.json`. Use it for a picture you
+  want pinned by values: the manifest carries the range, the extrema and the
+  deform scale.
+
+Then:
+
+- **Compare.** Open the reference and candidate PNGs (Read tool) side by side.
+  To compare in code, block-average and compare per channel as
+  `tests/app_capture/test_app_golden_stills.py` does (its `tolerance.json`).
+  Diff in **RGB**, never RGBA: PIL's `getbbox` on an RGBA difference sees only
+  the alpha channel and calls two differently coloured stills identical.
+- **Skip is not pass.** Off the lane, a missing app skips the app-capture tests
+  and a pixel miss skips with the measured difference. Read the `-rs` output;
+  `APEGMSH_APP_CAPTURE_REQUIRED=1` turns every skip into a failure.
+- **Quote the manifest, not the pixels**, when you state a value (ADR 0128 D3).
 
 ## 2. Inspect
 
-- **Clipping.** The legend title against the top tick; pane headers at the 240 px floor; the
-  viewport must keep at least 50 % of 1280 px (ADR 0088).
-- **Stale state.** A layer at the reference configuration while the substrate deforms (#620);
-  a hidden thing that comes back; a legend with no slot behind it.
-- **Empty frame.** Assert `img.std() > 0`, and watch for the mesh vanishing when a contour is
-  hidden (adversarial review › "Contour eye → mesh vanishes").
-- **Contrast.** Check `catppuccin_mocha`, `neutral_studio` and `paper` (ADR 0087 › "INV-6").
-- **Focus.** A global shortcut must still work with focus in a dock
-  (`internal_docs/viewer_lessons.md` › "Key bindings").
-- **Invariant review.** Hand the stills to the `viewer-ui-designer` agent (`.claude/agents/`).
-  It reviews stills; it cannot capture them.
+- **Clipping and overlap.** The legend against the viewport edge and the cube;
+  cards in the left rail at the narrowest window; banner rows that wrap.
+- **Stale state.** A layer at the reference configuration while the mesh
+  deforms; a hidden group that comes back; a legend with nothing coloured
+  behind it; a result drawn on a model it does not pair with.
+- **Empty frame.** Assert the image is not flat (`std() > 0`), and check the
+  mesh did not vanish when a layer was hidden.
+- **Refusals.** A file the app cannot read shows a banner row naming it and the
+  reason, never a blank viewport.
+- **Contrast.** Colours come from `src/theme/tokens.ts`; check the chips and
+  labels you added against the viewport background (`test/tokens.test.ts`
+  reports the ratios for the palette).
+- **Invariant review.** Hand the stills to the `viewer-ui-designer` agent
+  (`.claude/agents/`). It reviews stills; it cannot capture them.
 
-## 3. Chrome, docks, layout: only a live window shows them
+## 3. A live window, and what only a live window shows
 
-- Start from `scratchpad_shots/take_pane_host_shots.py`: QApplication first, `_layout_settings`
-  on a temp ini, theme and density restored, and each pane's `plotter.screenshot()` composited
-  into `win.grab()` (`widget.grab()` leaves GL panes blank).
-- The screenshot series to capture: ADR 0088 › "D8 — Acceptance criteria", and ADR 0098 S3
-  criterion 21 (1/2/4 panes × three palettes × 240 px floor).
+- `npm start -- <model.h5>` opens the app on a file from the checkout. Drag,
+  pick, scrub and orbit by hand, then capture the window with a screenshot tool.
+- `npm run profile -- <model.h5> --scenarios=...` drives a real window over the
+  DevTools protocol through named scenarios and fails a scenario that changed
+  nothing; the README's "Commands" row names them. Use it for interaction and
+  speed claims.
+- The harness modules in `apeGmshViewer/src/renderer/harness/` are what the
+  capture and e2e scripts drive the page with; reuse them rather than writing a
+  second driver.
 
-## 4. Drive input programmatically
+## 4. The app-capture goldens
 
-- **Session.** Set `view.contour = Contour(...)` or `session.time = Instant(...)`, or call
-  `session.add_view()`. Then call `frame.pane.reconciler.flush_now()`.
-- **Widgets and Qt events.** Use `button.click()`, `slider.setValue(...)` and
-  `qtpy.QtTest.QTest`. Send keys to `QApplication.focusWidget()`.
-- **VTK gestures.** Call `iren.SetEventPosition(x, y)`, then
-  `iren.InvokeEvent("LeftButtonPressEvent")` (tests/viewers/manual_legend_gesture.py (deleted in V5)).
+- `tests/app_capture/goldens/` holds the downsampled frames of CI's
+  `windows-latest` renderer, not a developer's GPU. A local GPU draws the plate
+  within a few levels, which is why a local miss skips.
+- **Refresh them only from CI.** The `app-capture` job uploads every frame it
+  drew as the `app-capture-frames` artifact. Download it
+  (`gh run download <run id> -n app-capture-frames`), copy the frames whose
+  picture you meant to change into `goldens/`, and commit them with
+  `git add -f` (the repository ignores `*.png`). Say in the PR which run they
+  came from.
+- **Never widen `tolerance.json` to absorb a miss.** First check that the miss
+  is the same picture; `test_goldens_tell_the_views_apart` proves the tolerance
+  rejects one view drawn as another, and it must stay green.
+- A new still verb or view gets a golden and a manifest check in the same PR,
+  so the lane pins it from its first day.
 
-## 5. A live window you launched: stop it by PID
+## 5. A process you launched: stop it by PID
 
 ```python
-env = dict(os.environ); env.pop("QT_QPA_PLATFORM", None)   # never offscreen on Windows
-p = subprocess.Popen([sys.executable, "-m", "apeGmsh.viewers", "run.h5",
-                      "--restore-session", "no", "--no-save-session"], env=env)
-...                                   # drive / screenshot
-p.terminate(); p.wait(timeout=15)     # else: taskkill /PID <pid> /T /F — then confirm it is gone
+p = subprocess.Popen([os.environ["APEGMSH_VIEWER"], "model.h5"])
+...                                   # look, capture
+p.terminate(); p.wait(timeout=15)     # else: taskkill /PID <pid> /T /F, then confirm it is gone
 ```
 
-- The two flags avoid a modal prompt, and a `.viewer-session.json` written on close.
-- `results.viewer(blocking=False)` returns the same `Popen`, but it closes the parent's
-  `results`.
-- `g.mesh.viewer()` and `g.model.viewer()` always block, so wrap them in your own subprocess.
-- Never block a viewer inside a Jupyter kernel.
+- Stop only the processes you started, by their PID. Never a pattern or window
+  title filter: a reviewer's filter `taskkill` once closed every windowed
+  process on the machine.
+- `agent_view.render_stills` kills its own process tree on timeout; do not wrap
+  it in a second killer.
+- Every e2e script and capture writes under its own temp or `--out` folder;
+  delete what you made (VR5-t4, #3343).
 
-## 6. Traps
+## 6. Report
 
-Before capturing, read `internal_docs/viewer_lessons.md`
-› "Traps when capturing stills and live windows": the offscreen crash and tofu text, hard
-teardown, QSettings writes, plot panes, and `export_animation`.
-
-## 7. Report
-
-- Attach the reference and candidate stills to the PR. Don't commit them: `*.png` is
-  gitignored outside `docs/assets`.
-- Say what you inspected and what you didn't. "Not verified" is acceptable; "looks fine" with
-  no still is not.
+- Attach the reference and candidate stills to the PR. Don't commit them,
+  except new goldens (section 4) and the maintainer's approval stills under
+  `apeGmshViewer/screenshots/`, where the owner approves every screen (ADR 0112
+  D7).
+- Say what you inspected and what you didn't. "Not verified" is acceptable;
+  "looks fine" with no still is not.

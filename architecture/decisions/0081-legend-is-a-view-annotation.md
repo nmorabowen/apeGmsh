@@ -1,6 +1,6 @@
 # ADR 0081 — The scale is a view annotation, not a diagram property: `LegendController` + app-owned direct manipulation
 
-**Status:** Accepted (2026-07-25) — design ratified by the user
+**Status:** Superseded by 0144 (2026-12-16; the Qt and PyVista viewers are retired). Before that: Accepted (2026-07-25) — design ratified by the user
 2026-07-24; the full runway **L0–L3 has shipped** (PR #859).
 Ratified forks: **(F1)** drag/resize is implemented in our own event
 layer — `vtkScalarBarWidget` is dropped, not unblocked; **(F2)** the
@@ -472,3 +472,11 @@ precisely the vacuously-green shape this ADR exists to outlaw.
    `LegendController.default_font_scale` + `LegendEntry.font_scale`
    (`None` = follow the default); wiring the viewer preference into
    the default is L1.
+
+## Superseded (2026-12-16): ADR 0144
+
+[ADR 0144](0144-retire-the-qt-and-pyvista-viewers.md) retires the Qt and PyVista
+viewers on the maintainer's rulings of 2026-12-16. This ADR is superseded: the
+`LegendController` drew the VTK scalar bar of the Qt viewers, which are deleted.
+apeGmshViewer draws its own legend. The decision text above is unchanged and is kept
+as history.

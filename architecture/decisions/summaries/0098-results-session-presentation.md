@@ -1,7 +1,7 @@
 # ADR 0098 — Results presentation is a `ResultsSession` of views, not geometries of diagrams (summary)
 
-**Status:** Accepted (2026-08-16) — design ratified in the owner workshop the same day; record
-revised the same day after adversarial review. […]
+**Status:** Superseded by 0144 (2026-12-16: `ResultsSession` deleted; A7's KEEP and R32/R33
+overridden). Before that: Accepted (2026-08-16), ratified in the owner workshop. […]
 
 Supersedes ADR 0058's product ontology and one-global-time cursor; amends ADR 0088 (D1–D3,
 D6–D7), 0081, 0083, 0094 INV-10 (snapshot realization only) and narrows 0045 pick targets.

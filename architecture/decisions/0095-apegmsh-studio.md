@@ -1612,3 +1612,16 @@ in the Plastisacks case a project that does not use apeGmsh.
 - For every stamped project in the library, `status` with no `root=`
   returns that project's Studio root; with a deliberately wrong global
   env, explicit `root=` still returns the intended habitat.
+
+## Amended (2026-12-16): ADR 0144
+
+[ADR 0144](0144-retire-the-qt-and-pyvista-viewers.md) D6 is the amendment that ADR
+0112 D8 called for. The studio keeps the MCP server, `lookup`, `profile`, `assess`,
+replay and refresh, the ledger, the report bundle, the template and the case runner.
+It loses Part 2's host process: the Qt host window (`studio/_host.py`) with its phase
+modes and `.apegmsh/host.json`; the pick verbs `highlight`, `get_selection` and
+`promote_selection` with the selection envelope; the watch loop; `animate`; and the
+ADR 0098 snapshot doors of `render` and `results_pin`. Part 5 (a Qt v1 host) is
+superseded: the studio has no host. INV-10 stands, with "show" and "point" meaning
+apeGmshViewer's offers (ADR 0128 D5) and go-to-source (ADR 0112 D3). The decision text
+above is unchanged.

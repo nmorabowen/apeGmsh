@@ -1,6 +1,6 @@
 # ADR 0089 — Viewport model presentation: edge hierarchy, defaults, colors
 
-**Status:** Accepted (2026-08-04) — user signed off on the A/B sheets:
+**Status:** Superseded by 0144 (2026-12-16; the Qt and PyVista viewers are retired). Before that: Accepted (2026-08-04) — user signed off on the A/B sheets:
 SHEET 1 variant **D** (edge hierarchy + `SUBSTRATE_AMBIENT` lift) is the
 results-viewer default, with one addition to the decision: the node
 cloud and the interior mesh edges each get a **one-click toolbar
@@ -311,3 +311,10 @@ loses only if a theme needs to vary them, at which point promotion to
 `Palette` (with defaults) is mechanical. Per-theme
 `substrate_edge_color` values add three cells to every future theme
 review (ADR 0087 INV-6 canonical-palette bar applies).
+
+## Superseded (2026-12-16): ADR 0144
+
+[ADR 0144](0144-retire-the-qt-and-pyvista-viewers.md) retires the Qt and PyVista
+viewers on the maintainer's rulings of 2026-12-16. This ADR is superseded: the edge
+hierarchy and defaults were the Qt viewport's presentation, which is deleted. The
+decision text above is unchanged and is kept as history.

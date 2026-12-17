@@ -1,6 +1,6 @@
 # ADR 0042 — Rendering-backend seam: `SceneLayer` IR + `RenderBackend` Protocol
 
-**Status:** Accepted (2026-05-28, head-engineer review; three open
+**Status:** Superseded by 0144 (2026-12-16; the Qt and PyVista viewers are retired). Before that: Accepted (2026-05-28, head-engineer review; three open
 questions resolved in §Resolved decisions). Mirror of
 ADR 0026 on the *render* side: where ADR 0026 made the viewer's
 **read** path a structural Protocol so foreign-format model readers
@@ -479,3 +479,11 @@ rewrite with zero strategic payoff.
 - Viewer subsystem assessment (May 2026 head-engineer review) — the
   PyVista/ParaView/Blender three-way evaluation that motivated the
   seam over a wholesale engine swap.
+
+## Superseded (2026-12-16): ADR 0144
+
+[ADR 0144](0144-retire-the-qt-and-pyvista-viewers.md) retires the Qt and PyVista
+viewers on the maintainer's rulings of 2026-12-16. This ADR is superseded: the render
+seam served the Python viewers and their backends (Qt, trame, the VTK stills). They
+are deleted, and apeGmshViewer draws every picture with three.js inside the app. The
+decision text above is unchanged and is kept as history.

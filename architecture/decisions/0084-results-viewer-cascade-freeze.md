@@ -1,6 +1,6 @@
 # ADR 0084 — Results viewer cascade freeze: one reconciler before catalog growth
 
-**Status:** Accepted (2026-07-31) — both forks ratified by the user the
+**Status:** Superseded by 0144 (2026-12-16; the Qt and PyVista viewers are retired). Before that: Accepted (2026-07-31) — both forks ratified by the user the
 same day: **F-A(a)** id-coalesced RENDER-lane replay on batch exit and
 **F-B(a)** qt CI lane now. Evidence base: a three-document external
 assessment (`internal_docs/results_viewer_assessment.md`,
@@ -257,3 +257,10 @@ will surface; the guard allowlist adds maintenance (budgets must ratchet
 down as the shell shrinks); PR 10 carries real regression risk and is
 deliberately last — the freeze's cost is that the most-wanted fix ships
 after its net, not first.
+
+## Superseded (2026-12-16): ADR 0144
+
+[ADR 0144](0144-retire-the-qt-and-pyvista-viewers.md) retires the Qt and PyVista
+viewers on the maintainer's rulings of 2026-12-16. This ADR is superseded: the cascade
+freeze governed the Qt results viewer's reconciler, which is deleted. The decision
+text above is unchanged and is kept as history.

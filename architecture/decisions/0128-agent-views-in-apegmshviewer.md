@@ -400,3 +400,13 @@ when the human saves. ADR 0132 now governs `<stem>.workspace.h5` and the
 variants manifest `<study>.variants.json`. The decision text above is
 unchanged.
 
+## Amended (2026-12-16): ADR 0144
+
+Slice 6 is done: the ADR 0094 stills renderer is deleted under the maintainer's ruling
+of 2026-12-16, which stands in for the slice's owner checklist. The `app-capture` lane
+(#3379; windows-latest, required since 2026-12-16) pins the four ADR 0094 views and a
+mesh-only still against goldens from CI's own frames. The open question on Linux and
+CI is answered: the app captures on `windows-latest`, and on Linux and macOS there are
+no stills; the verbs refuse naming the install ([ADR
+0144](0144-retire-the-qt-and-pyvista-viewers.md) D2). The decision text above is
+unchanged.

@@ -1,106 +1,108 @@
 ---
 name: apegmsh-viewers-change
 description: >
-  Checklist for CHANGING apeGmsh's viewer code: src/apeGmsh/viewers/ (results
-  session/panes/slots, mesh/model viewers, web/trame viewer,
-  backends/, diagrams/, scene/, session/, overlays/, ui/), tests/viewers/ and
-  viewer_bench/, and the Electron app's main process (apeGmshViewer/src/main/,
-  apeGmshViewer/test/main/). Use before touching dispatcher/pumps/reconciler, a
-  diagram kind, a dock/pane/window, key bindings, a VTK/pyvista call, a viewer
-  test, or an apeGmshViewer IPC door. Every
-  item points to the ADR, test docstring or archive entry that explains it.
-  Not for USING the viewers from a model script (that is apegmsh-helper).
+  Checklist for CHANGING apeGmshViewer, apeGmsh's only viewer: the
+  TypeScript/three.js/Electron app in apeGmshViewer/ (src/reader, src/state,
+  src/renderer, src/panels, src/main IPC doors and agent modes, src/spec view
+  specs, src/tools), its tests (apeGmshViewer/test, the *.e2e.ts scripts,
+  tests/app_capture) and the Python shim apeGmsh.agent_view. Use before
+  touching a reader, the store or a selector, a panel, a layer, a key
+  binding, an IPC door, the --render spec, a ratchet baseline, or the
+  app-tests / app-capture lanes. Every item points to the ADR, test header or
+  source comment that explains it. Not for USING the viewer from a model
+  script (that is the apegmsh skill).
 ---
 
-# Changing viewer code: checklist
+# Changing apeGmshViewer: checklist
 
-Read this before changing anything under `src/apeGmsh/viewers/`, `tests/viewers/` or
-`viewer_bench/`, and the apeGmshViewer section before changing `apeGmshViewer/src/main/`.
+Read this before changing anything under `apeGmshViewer/` or
+`src/apeGmsh/agent_view.py`. The Qt and PyVista viewers this guide used to
+cover were deleted at V5 (ADR 0144); nothing under the old Python viewer
+package is a place to add a feature.
+
 - Each item names a file and a phrase to grep for. Read that entry when the item applies.
-- **[guard]** items are enforced by an AST test in `tests/viewers/`, run by CI's `suite` lane.
-- Out of scope: using the viewers (`apegmsh-helper`), and proving a change looks right
+- A path that starts `src/`, `test/` or `scripts/` without `apeGmshViewer/` is inside `apeGmshViewer/`.
+- **[guard]** items are enforced by a test or lint that CI runs (`app-tests`,
+  `static-gates` or `app-capture`).
+- Out of scope: using the viewer (the `apegmsh` skill), the Python results stack
+  (`.claude/skills/apegmsh-viewer-results/`), and proving a change looks right
   (`.claude/skills/apegmsh-viewers-visual-check/`).
 
 ## Before you start
 
 - [ ] Read the ADR that owns the surface (index: `decisions/README.md` under
-      `architecture/`): render seam 0042; pick 0045/0047; state and events 0056; concurrent
-      geometries 0058; cascade freeze 0084; design system to legend 0087–0090; stills 0094;
-      results session 0098.
-- [ ] The results viewer is where fixing one thing breaks another. Before touching pumps, the
-      dispatcher, batches or session restore, read
-      `internal_docs/results_viewer_adversarial_review.md` › "Fixing X breaks Y".
-- [ ] pytest imports the worktree (`pythonpath = ["src"]`), but a script or `python -m` imports
-      the editable main checkout. Set `PYTHONPATH=<worktree>/src`; `python -m apeGmsh doctor`
-      checks for this.
+      `architecture/`): the app itself 0112 (D4 wall, D5 stack, D6 one store, D7
+      one window); agent views and `--render` 0128; model size and tool hosting
+      0137; selection 0138; the plugin hook 0141; results formats 0122 and 0131;
+      the user results file 0130; the workspace file and variants 0132; the
+      retirement and its rulings 0144. The Python viewer ADRs (0042–0098) are
+      superseded history: never cite them as a rule for the app.
+- [ ] Read `apeGmshViewer/README.md`: "Commands", "Layout" and "How the app
+      reads a model". It is the user-facing contract of every feature, so a
+      behaviour change updates it in the same PR.
+- [ ] Node 22.18 or newer. In `apeGmshViewer/`: `npm ci`, then `npm run
+      typecheck`, `npm test` and `npm run lint`. TypeScript runs through Node's
+      type stripping; nothing is compiled for the tests.
+- [ ] The remediation plan `internal_docs/plan_apegmshviewer_remediation_2026-12.md`
+      set the layer boundaries and ratchets below; read its section 2
+      ("Principles") before moving code between layers.
 
-## State, events, rendering (ADR 0056 / 0084)
+## The wall and the layers
 
-- [ ] **[guard]** UI code does not render, flip actor flags or import a backend. It calls
-      owner mutators and fires dispatcher events. Enforced by `test_viewer_state_contract.py`
-      (G-RENDER / G-ARTIFACT / G-IMPORT). Budgets ratchet both ways; raise one only with an
-      ADR 0056 reason.
-- [ ] **[guard]** Nothing outside a diagram reads its `_actors`. It has been empty since
-      ADR 0042 R-B, so the read is a silent no-op. Enforced by G-ACTORS in the same file; it
-      bit in #593 and again in #620.
-- [ ] Don't guard the always-present dispatcher with `getattr` or `is not None`. See ADR 0084
-      › "existence checks against the always-present dispatcher".
-- [ ] Pumps must fail loudly, through `_failures.py` (ADR 0084 › "Pumps are loud"). The
-      autouse `pump_failures` fixture fails the test. `except Exception: pass` hides errors;
-      see `viewer_bench/README.md` › "Side trap found on the way".
-- [ ] Batching several geometries? First read ADR 0084 › "multi-geometry batching call site".
-- [ ] A new diagram kind lives in `diagrams/` and registers (`test_diagram_kind_registry.py`),
-      overrides `sync_substrate_points` and `set_visible` (`test_deform_follow_contract.py`;
-      the base `set_visible` walks the dead `_actors`), and imports no vtk
-      (tests/test_diagrams_pure_no_pyvista.py (deleted in V5)).
-- [ ] **Fixed one instance of a pattern? Grep for its siblings before pushing.** Every viewer
-      guard incident was a sibling site the first fix missed: #593→#620, #1122→#1123,
-      #743→#782, #781→#878, #374→184b5734.
+- [ ] **[guard]** The app never imports apeGmsh, never runs Python, never
+      spawns a process but its own Electron binary, the material tester's
+      `OpenSees.exe` (ADR 0135) and the user's editor for go-to-source (ADR 0112
+      D3, D4). `scripts/check_app_wall.py` (W1–W3, `static-gates`) has no
+      waivers. The only change that crosses the wall is a schema change, and it
+      bumps the zone version.
+- [ ] **[guard]** A panel (`src/panels/<a>`) imports only `src/state/store`,
+      `src/state/selectors`, `src/state/types`, `src/ui/` and its own
+      directory; `src/ui/` imports only itself and `src/state/types`. Panels
+      read selectors and dispatch events; no panel talks to another (ADR 0112
+      D6). W4 in `check_app_wall.py` and `npm run lint`
+      (`apeGmshViewer/.dependency-cruiser.cjs`) hold the same rule over the same
+      graph.
+- [ ] **[guard]** The reader and the state layers import no value from each
+      other (`READER_TO_STATE` and `STATE_TO_READER` are empty in the
+      dependency-cruiser config); shared vocabulary lives in `src/schema/`.
+      Every HDF5 read runs in the loader process (`src/main/loader/`); in
+      `src/main/` only the two writers bind h5wasm (`H5_IN_MAIN`). Growing any
+      allow-list is a maintainer gate.
+- [ ] **[guard]** An h5wasm `File` is opened only through `reader/h5open.ts`
+      (W5, lesson #2260).
+- [ ] **[guard]** Every colour and font comes from `src/theme/tokens.ts`;
+      `test/tokens.test.ts` greps the rest of `src/` for colour literals and
+      checks the contrast ratios.
+- [ ] **[guard]** Ratchets that only fall: the file-size ratchet
+      (`apeGmshViewer/scripts/size-baseline.json`, `apeGmshViewer/test/sizeRatchet.test.ts`) and the
+      dead-code ratchet (`apeGmshViewer/scripts/deadcode-baseline.json`,
+      `apeGmshViewer/test/deadcode.test.ts`). Lower a baseline in any PR that removes code;
+      raising one is a maintainer gate (PROGRAM.md section 4). Split a file
+      before it passes the limit, never raise the limit.
+- [ ] Mouse and key bindings live in one table, `src/renderer/bindings.ts`. A
+      new gesture is a row there, never a listener in a panel.
+- [ ] **Fixed one instance of a pattern? Grep for its siblings before
+      pushing.** The Qt viewers' guard incidents were all sibling sites a
+      first fix missed (#593→#620, #743→#782), and the app's reader and
+      door rules exist for the same reason (W5, the confinement rules below).
 
-## Qt / VTK lifecycle
+## Reading a file
 
-- [ ] Create the QApplication before any QWidget. This bit twice (b6af330a, then #246); its
-      test went with the legacy `ResultsViewer` (X3-d, #1734), so read commit b6af330a.
-- [ ] **[guard]** Every `QApplication(...)` call is preceded, in the same function, by
-      `prepare_qt_environment()`. G-QAPP-ENV in `test_viewer_recurrence_guards.py`: #743 guarded
-      three sites and #782 found the fourth.
-- [ ] Whatever opens a GL context or interactor closes it on dispose or close. See ADR 0098
-      › "Amendment 1 caution 1 in a new place". The teardown test must assert that the
-      *product* closed it, not the fixture (06f82f9a).
-- [ ] The pane host is never the central widget. See `viewer_bench/README.md`
-      › "Fixed by ADR 0098 Amendment 3".
-- [ ] Navigation docks (outline, browser) are construction-time; never `restoreDockWidget` them.
-      See `test_dock_invariant.py` › "returned 3+ times", which scans only the mesh and model
-      viewers. Session pane docks call it by design (viewers/session/_host.py (deleted in V5), ADR 0098 A3.3).
-- [ ] A key the window documents as global is a `QShortcut` with `ApplicationShortcut`, because
-      `add_key_event` only fires while the viewport has focus. Tab needs an `eventFilter`.
-      See `internal_docs/viewer_lessons.md` › "Key bindings in a VTK-hosted window". The digit
-      keys are guarded by `test_dim_filter_keys.py`.
-- [ ] **[guard]** `test_viewer_recurrence_guards.py` holds patterns a fix removed at one site
-      while a sibling survived. G-VTK-REMOVED: no method a supported VTK removed (`vtk>=9.2`
-      is unbounded; add a `REMOVED_VTK_API` row for the next one). G-GHOST-BIT: the hidden
-      bit is 0x20, so import `HIDDENCELL`. G-HASH: no builtin `hash()`; use `zlib.crc32`.
-- [ ] **[guard]** Style follows ADR 0087: no literal colours, no shouted labels, no dangling
-      QSS. See `test_viewer_style_contract.py`.
-
-## Tests
-
-- [ ] Prefer headless tests. `RecordingBackend` asserts on the emitted layers;
-      `frames_match_or_skip` compares pixels (never `array_equal`). Both are in
-      tests/viewers/conftest.py (deleted in V5).
-- [ ] A test that opens a real window is `@pytest.mark.qt` and runs one file per process:
-      `pytest -m qt tests/viewers/<file>`. A command-line `-m` replaces addopts, so repeat
-      `and not qt`; see `.github/workflows/tests.yml` › "`not qt` must be repeated".
-- [ ] Test the widget a person uses, not only the session IR (bb0f3388, "gates for the class
-      of defect the bench keeps finding"): `test_inspector_picker_law.py` asserts on the Add
-      button. A dropped capability is a row in the #1199 parity tables (the parsing guard
-      `test_session_capability_parity.py` retired with the legacy viewer, X3-d #1734).
-- [ ] Added a new open or load door? Add it to `DOORS`; see
-      `test_every_door_opens.py` › "A new door must be".
-- [ ] Break each new test once: revert the fix and watch it fail. 03666479 is
-      "mutation-proven".
-- [ ] Viewer test traps (`caplog`, `importorskip`, `timeout=`, GL exhaustion, offscreen at
-      import) are in `internal_docs/viewer_lessons.md`.
+- [ ] The app reads what the schema says, and refuses what it cannot read
+      **by name**: a banner row naming the file and the reason, never a blank
+      viewport (`apeGmshViewer/test/failclosed.test.ts`). A missing optional
+      group hides its feature, as `architecture/viewer-integration.md`
+      "Optional reads" says.
+- [ ] Pair results with their model by the provenance stamp's hashes, never
+      by name (`src/main/pairing.ts`; ADR 0122 D3, ADR 0133). Python's
+      `stamp_provenance` is the other half, and
+      `tests/test_app_ladruno_pairing_oracle.py` checks the two agree.
+- [ ] Read a value as Python reads it. Where the two languages differ (string
+      stripping, NUL bytes, reductions), pin the Python behaviour with a
+      golden from Python and say so in the test (VR5-u1, u3: #3357, #3361).
+- [ ] Measure before claiming a size or speed: `npm run measure` writes the
+      `apeGmshViewer/MEASUREMENTS.md` row, and `npm run profile` the scenario
+      profile (ADR 0112 D5, "what gets measured gets managed").
 
 ## apeGmshViewer doors (the Electron app, `apeGmshViewer/src/main/`)
 
@@ -196,12 +198,58 @@ The page is not trusted to name a path (owner ruling "option A", #2753). Read th
       `file_id` instead of throwing (`createH5` throws). Prove a new layout with h5py reading
       it back (`apeGmshViewer/test/fixtures/vu9a/README.md` has the round trip).
 
+## Agent views: `--render` and `apeGmsh.agent_view`
+
+- [ ] The spec (`apegmsh-view/1`) is compiled and validated only in the app
+      (`src/spec/`); the Python shim writes it and returns the manifest, and
+      never checks it (ADR 0128 INV-2). A new view field is a spec change in
+      the app, its `--describe` output and the skill paragraph, in one PR.
+- [ ] Exit codes are a contract (`src/main/main.ts`, `--mode=render`): 0 every
+      shot drawn, 1 a shot refused or the run failed, 2 the spec or `--out`
+      refused with no window and no PNG. `agent_view.render_stills` maps them
+      to `AgentViewError`.
+- [ ] Quote values from the manifest, never from the pixels (ADR 0128 D3).
+      The manifest's ranges and extrema are what `tests/app_capture` checks
+      against the fixture's arrays.
+- [ ] An agent mode never writes outside its `--out` folder and never changes
+      the human's open window (ADR 0128 INV-1, as narrowed by ADR 0132).
+
+## The two CI lanes
+
+- [ ] **`app-tests`** (ubuntu): `npm ci`, `npm run typecheck`, `npm test`,
+      `npm run lint`, then the pairing oracle with
+      `APEGMSH_APP_ORACLE_REQUIRED=1`. It runs when `apeGmshViewer/` or a file
+      its tests read changes; `land_pr.py` check 6 requires it then
+      (`APP_PATHS`, #2864). The app cannot draw WebGL2 under xvfb (#2649,
+      #2656), so nothing in this lane takes a picture.
+- [ ] **`app-capture`** (windows-latest, #3379, required since 2026-12-16):
+      builds the win-unpacked app from source and runs
+      `pytest -m app_capture tests/app_capture` with
+      `APEGMSH_APP_CAPTURE_REQUIRED=1`, so a skip fails. It compares the stills
+      with goldens and the manifests with the fixture. `land_pr.py` check 6
+      requires it on any PR inside `CAPTURE_PATHS`. A changed picture means
+      new goldens from CI's frames, never from your GPU: the visual-check
+      guide, section 4.
+- [ ] The `*.e2e.ts` scripts under `apeGmshViewer/test/` start Electron and are
+      not part of `npm test`. Run the ones near your change on Windows after
+      `node scripts/build.mjs` (each header names its command), and say in the
+      PR which you ran.
+- [ ] A test that starts Electron or writes a temp folder cleans up after
+      itself (`test/tmpdir.ts`; VR5-t4, #3343: 295k leaked `agv-*` folders).
+
 ## Before the PR
 
-- [ ] Run the visual-check guide, and attach its reference and candidate stills to the PR.
-- [ ] Add one `changelog.d/<slug>.md` fragment; never edit `CHANGELOG.md` (`internal_docs/changelog_workflow.md`).
-- [ ] A bench finding is a claim about code, so re-check it against the code. See
-      `viewer_bench/README.md` › "This entry was wrong for a while".
+- [ ] Run `npm run typecheck`, `npm test` and `npm run lint` in `apeGmshViewer/`, and
+      `python scripts/check_app_wall.py` from the repository root.
+- [ ] Run the visual-check guide, and attach its stills to the PR. A screen the
+      maintainer has not seen does not land (ADR 0112 D7, "The owner approves
+      every screen").
+- [ ] Add one `changelog.d/<slug>.md` fragment; never edit `CHANGELOG.md`
+      (`internal_docs/changelog_workflow.md`).
+- [ ] A review or bench finding is a claim about code, so re-check it against
+      the code before acting on it.
 
-Found a new trap? Add it to `internal_docs/viewer_lessons.md` and one pointer line here. If
-its shape can be detected mechanically, write an AST guard test in `tests/viewers/` instead.
+Found a new trap? Add one line here pointing at the test or comment that holds
+it. If its shape can be detected mechanically, make it a rule in
+`scripts/check_app_wall.py`, the dependency-cruiser config or a test under
+`apeGmshViewer/test/` instead.

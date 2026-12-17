@@ -1,6 +1,6 @@
 # ADR 0090 — Scalar bar design: typography, container chip, per-theme color routing
 
-**Status:** Proposed (2026-08-04) — awaits user veto. Design only: this
+**Status:** Superseded by 0144 (2026-12-16; the Qt and PyVista viewers are retired). Before that: Proposed (2026-08-04) — awaits user veto. Design only: this
 ADR changes no `src/`; it is the pixel-level contract for the
 implementing phase. Third leg of the viewer design series — ADR 0087
 governs the Qt chrome, ADR 0089 the model presentation in the viewport;
@@ -372,3 +372,10 @@ enough to tessellate. The swatch deferral (D6) leaves NaN/out-of-range
 values without a legend affordance for now — 0089's viewport feedback
 carries that weight, and the box-accounting design is on file for the
 slice that adds it.
+
+## Superseded (2026-12-16): ADR 0144
+
+[ADR 0144](0144-retire-the-qt-and-pyvista-viewers.md) retires the Qt and PyVista
+viewers on the maintainer's rulings of 2026-12-16. This ADR is superseded: the
+scalar-bar design was for the Qt viewers' VTK legend, which is deleted before this
+design was built. The decision text above is unchanged and is kept as history.

@@ -8,49 +8,38 @@ fixtures that will be provided.
 
 ## TL;DR for the viewer team
 
-After Phase 8.7 (May 2026 — see
-[ADR 0014](decisions/0014-viewer-is-pure-h5-consumer.md) and
-[phase-8.7-scope.md (deleted in N3, pinned at a9f8b670)](https://github.com/nmorabowen/apeGmsh/blob/a9f8b670df700dd5b1a9c40f5c7d1f25dd1d400b/src/apeGmsh/opensees/architecture/phase-8.7-scope.md)) the viewer reads its
-structural input through one adapter:
+The viewer is **apeGmshViewer** (`apeGmshViewer/`), a read-only TypeScript
+and three.js app in an Electron shell
+([ADR 0112](decisions/0112-files-are-the-model-and-a-read-only-app.md)). The
+Python Qt and PyVista viewers this document was first written for, with their
+`ViewerData` adapter, were deleted at V5
+([ADR 0144](decisions/0144-retire-the-qt-and-pyvista-viewers.md)).
 
-```python
-from apeGmsh.viewers.data import ViewerData
+The app reads the artifacts and the schema documents, and nothing else. It
+never imports apeGmsh, never runs Python, and starts no process but its own
+Electron binary (ADR 0112 D4; `scripts/check_app_wall.py` in `static-gates`
+fails on any crossing). Everything below is therefore a contract on the
+**file**: the groups the app reads, how it degrades when one is missing, and
+the invariants it can rely on. Its readers live in
+`apeGmshViewer/src/reader/`, and the schema itself is [h5-schema.md](h5-schema.md).
 
-view = ViewerData.from_fem(fem)       # live g.mesh.viewer path
-view = ViewerData.from_h5("model.h5") # post-solve / fixture path
-```
-
-Both builders produce interchangeable instances; downstream code
-treats them uniformly.  `ViewerData.from_h5(...)` is what unlocks
-"render any test fixture with no FEMData in memory" — the property
-this document originally aspired to.
-
-The viewer package itself depends on exactly two upstream packages:
-
-1. `apeGmsh.results` — for result data (slabs, components, time
-   slices, the `Results` API).
-2. `apeGmsh.opensees.emitter.h5_reader` — for the *model* (the
-   neutral and `/opensees/` zones of `model.h5`).
-
-Everything else (materials, sections, transforms with per-element
-vecxz, time series, patterns, recorders, analysis settings) the
-viewer reads through the `/opensees/` zone of `model.h5` and remains
-opt-in.  When absent, those panels are hidden — no error, no warning.
+What a script must declare for each app feature to show is tabled in
+[`v5_parity_table.md`](../internal_docs/program/v5_parity_table.md), "What a
+model must declare for the app to show it".
 
 ## File discovery
 
-The viewer accepts the H5 path through one of three channels, in
-priority order:
+The app opens a **set** of files that share a stem: `<stem>.h5` (the
+model), `<stem>.geometry.h5`, and one results file, `<stem>.ladruno` or
+`<stem>.results.h5`. Opening any member finds the others beside it. A
+results file is drawn on the model only when its provenance stamp's
+`model_hash` (else `fem_hash`) matches the model, never by name or path
+([ADR 0122](decisions/0122-ladruno-canonical-results-format.md),
+[ADR 0133](decisions/0133-fem-hash-pairing-for-femdata-archives.md)).
+`apeGmshViewer/README.md` ("The set") states the rules in full.
 
-1. **Explicit argument** — the application code passes
-   `model_h5=Path("...")` when constructing the viewer.
-2. **Sidecar to a Tcl/py deck** — if the viewer was opened on a
-   model deck `frame.tcl` or `frame.py`, look for `frame.h5` in the
-   same directory.
-3. **Sidecar to a results MPCO** — if the viewer was opened on
-   `frame.mpco`, look for `frame.h5` in the same directory.
-
-If no H5 is found, log at INFO level and continue. Do not raise.
+A missing member is not an error: the app shows what it has, and its
+banner says what it did not open and why.
 
 ## Required reads
 
@@ -103,10 +92,9 @@ zone's floor, so the file must be regenerated) or too new (newer than
 this reader knows).  Patch-version drift inside the range is silently
 tolerated.
 
-The viewer team can borrow `apeGmsh.opensees.emitter.h5_reader.open()`
-which performs the validation internally; the snippet above is the
-"do it yourself" form for teams that don't want the full reader
-surface.
+The snippet above is the Python form of the check, for Python readers.
+apeGmshViewer makes the same floor check in TypeScript, against the zone
+versions it was built for, and refuses a file outside them by name.
 
 ## Optional reads → UI features
 
@@ -206,11 +194,10 @@ geometry without an external mapping table.  Sentinel value `-1`
 marks records emitted outside a bridge fan-out (rare; only happens
 in standalone H5Emitter test cases).
 
-**Note:** today the viewer already has CSys overlays through the
-diagram path (viewers/diagrams/_beam_geometry.py (deleted in V5)). This H5
-read replaces the live-bridge dependency that overlay had — the
-viewer can show vecxz from a frozen H5 even after the bridge is
-gone.
+**Note:** the Qt viewers drew local axes through a live-bridge
+diagram path, deleted at V5 (ADR 0144). apeGmshViewer draws them from
+this H5 read alone (`apeGmshViewer/src/state/beamAxes.ts`), so the
+axes show from a frozen file with no bridge in memory.
 
 ### `/opensees/time_series/*` — Time-series plot panel
 
@@ -356,31 +343,26 @@ Each fixture has a sibling `.json` describing its expected viewer
 output (which panels populated, what counts) so the viewer team can
 write integration tests.
 
-## Integration points in the existing viewer
+## Integration points in the app
 
-After Phase 8.7 the viewer's structural consumption is uniform —
-every diagram, overlay, and UI tab in `apeGmsh/viewers/` takes a
-:class:`~apeGmsh.viewers.data.ViewerData` (the parameter is named
-``view`` in every signature).  The `model.h5` enrichment side is
-layered on top via :func:`apeGmsh.opensees.emitter.h5_reader.open`
-when a sidecar file is found.
+Each optional read above is a panel, window or layer of apeGmshViewer.
+The app's own layout is ADR 0112 D7 and
+[ADR 0137](decisions/0137-apegmshviewer-large-models-and-tool-hosting.md)
+(one model window, tool placements); its selection is
+[ADR 0138](decisions/0138-apegmshviewer-selection.md). Where the code lives:
 
-| Concern | Module | Status |
-|---|---|---|
-| Substrate (nodes + elements) | viewers/scene/fem_scene.py (deleted in V5) | Consumes `ViewerData`.  Live path wraps via `ViewerData.from_fem(fem)`; results / fixture path uses `ViewerData.from_h5(path)`. |
-| Diagrams | `viewers/diagrams/*.py` (~15 files) | `attach(plotter, view, scene)` — same shape across the hierarchy. |
-| Overlays | viewers/overlays/constraint_overlay.py (deleted in V5) | Consumes `ViewerData`; iterates the read-side row dataclasses (`NodePairRow`, `InterpolationRow`, …) defined in viewers/data/_records.py (deleted in V5). |
-| UI tabs | viewers/ui/constraints_tab.py (deleted in V5), `loads_tab.py`, `mass_tab.py` | `view=` constructor kwarg; `set_view(view)` setter. |
-| Mesh viewer (live g.mesh) | viewers/mesh_viewer.py (deleted in V5) | `view=` constructor kwarg; the lazy fallback wraps `g.mesh.queries.get_fem_data()` → `ViewerData.from_fem(...)`. |
-| Director | viewers/diagrams/_director.py (deleted in V5) | `director.view` is the cached `ViewerData`.  The legacy `director.fem` property was retired in Phase 8.7 commit 6. |
-| Future model.h5 panels | `viewers/panels/` | Material, Section, TimeSeries, Pattern, Recorder, Analysis panels read from the `/opensees/` zone via `h5_reader.H5Model`. |
-| Sidecar discovery | viewer entry point | Add `.h5` discovery (see "File discovery" above) when implementing the enrichment panels. |
+| Concern | Where |
+|---|---|
+| HDF5 reads, one module per zone or format | `apeGmshViewer/src/reader/` |
+| The one state store and its selectors (ADR 0112 D6) | `apeGmshViewer/src/state/` |
+| The viewport, layers and picking (three.js) | `apeGmshViewer/src/renderer/` |
+| Panels, which read selectors and dispatch events only | `apeGmshViewer/src/panels/` |
+| File doors, watching, pairing, agent modes | `apeGmshViewer/src/main/` |
+| Agent view specs (`--render`, ADR 0128) | `apeGmshViewer/src/spec/` |
 
-The structural contract is locked by the AST acceptance test
-[tests/test_viewers_pure_h5_consumer.py](../tests/test_viewers_pure_h5_consumer.py):
-`apeGmsh.viewers/*` may not import from `apeGmsh.mesh` and may only
-import from `apeGmsh.opensees.emitter.h5_reader` within
-`apeGmsh.opensees.*`.
+The wall is locked twice: `scripts/check_app_wall.py` (rules W1–W5, in
+`static-gates`) and the dependency-cruiser rules of `npm run lint` (in
+`app-tests`).
 
 ## Versioning policy
 
@@ -432,8 +414,8 @@ expect (each will land via minor bump, additive only):
 1. Graceful degradation for any optional group missing.
 2. Schema version check on file load.
 3. Performance budget targets met for the test fixtures.
-4. UI features wired through the existing dock/panel system, not
-   bypassed.
+4. UI features wired through the app's one store (ADR 0112 D6): a
+   panel reads selectors and dispatches events, never another panel.
 5. Integration tests against the provided fixtures.
 
 ## Out of scope for v1

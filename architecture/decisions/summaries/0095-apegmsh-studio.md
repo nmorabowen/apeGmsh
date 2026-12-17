@@ -54,6 +54,7 @@ of OCC or `model.h5`. **INV-3** names first; tags are evidence. **INV-4** last g
   side-effect writer cannot fail its host.
 - A12 (2026-08-27): INV-15 gains `APEGMSH_STUDIO_ROOT` after `APEGMSH_ROOT`; the template
   stamps both; the user-level server is unbound. Contract stays 1.8.0.
+- 2026-12-16, [ADR 0144](../0144-retire-the-qt-and-pyvista-viewers.md) D6: the host, pick verbs, watch, `animate` go; MCP, lookup, assess, replay stay.
 
 Full text: [../0095-apegmsh-studio.md](../0095-apegmsh-studio.md).
 Precedence (AGENTS.md): the code wins over the ADR, and the ADR wins over this summary.

@@ -51,6 +51,9 @@ drift (`RES.LINEAGE`). **INV-9** time: `time=-1` or `node_envelope`, never all s
   non-mode stage; planar models default to camera `xy`.
 - 2026-08-17, A4, thresholds from dogfood numbers: `RES.U_VS_DIAG` stays permanently info;
   `RES.ENERGY_ERR` skips an all-zero frame and warns above 5 %; `RES.ZERO_U` becomes warning.
+- 2026-12-16, [ADR 0144](../0144-retire-the-qt-and-pyvista-viewers.md): Part 1 stands; Part 2's VTK renderer is
+  deleted (ADR 0128 slice 6, G2 overridden). Surviving still verbs draw through apeGmshViewer
+  (`apeGmsh.agent_view`), Windows only; on Linux and macOS they refuse naming the install.
 
 Full text: [../0094-agent-assess-and-viewer-render.md](../0094-agent-assess-and-viewer-render.md).
 Precedence (AGENTS.md): the code wins over the ADR, and the ADR wins over this summary.

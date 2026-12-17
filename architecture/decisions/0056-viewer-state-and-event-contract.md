@@ -1,6 +1,6 @@
 # ADR 0056 — Viewer state & event contract: single owners, owner-fired events, reconciler-only artifact writes
 
-**Status:** Accepted (2026-06-10 — all adoption slices V0–V5 shipped;
+**Status:** Superseded by 0144 (2026-12-16; the Qt and PyVista viewers are retired). Before that: Accepted (2026-06-10 — all adoption slices V0–V5 shipped;
 open questions 1 and 3 resolved at V3/V4, question 2's widening is
 gated on the allowlist burn-down as decided below). Completes the
 viewer-discipline
@@ -458,3 +458,11 @@ V1+V2 are the load-bearing slices; V3–V5 ride the same rails.
   mechanical), and the transitional allowlist must actually be
   burned down — an allowlist that only grows is the failure mode to
   watch in review.
+
+## Superseded (2026-12-16): ADR 0144
+
+[ADR 0144](0144-retire-the-qt-and-pyvista-viewers.md) retires the Qt and PyVista
+viewers on the maintainer's rulings of 2026-12-16. This ADR is superseded: the state
+and event contract governed the Qt viewers, which are deleted. apeGmshViewer's one
+store with one-way flow is [ADR 0112](0112-files-are-the-model-and-a-read-only-app.md)
+D6. The decision text above is unchanged and is kept as history.

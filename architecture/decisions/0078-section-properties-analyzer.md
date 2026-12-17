@@ -1038,3 +1038,9 @@ the section seen looking **against** local x (member axis toward the
 viewer); a `vecxz` that maps authoring x to −local z mirrors the
 section — the transform author's responsibility, as everywhere in the
 axis contract.
+
+## Amended (2026-12-16): ADR 0144
+
+[ADR 0144](0144-retire-the-qt-and-pyvista-viewers.md) D4 deletes the S6 Qt inspector
+(`SectionProperties.viewer`). The analyzer, its slices S1–S5, Amendments A1 and A2 and
+the matplotlib figures stay. The decision text above is unchanged.

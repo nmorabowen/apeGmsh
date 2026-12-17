@@ -475,3 +475,9 @@ ADR; this one stays scoped to the model side.
 - Visualization layer assessment (May 2026 head-engineer review,
   branch `guppi/suspicious-babbage-5b8b0a`, PR #282) — the four-agent
   + red/blue critique that ranked D1 and D5 as the motivating debts.
+
+## Pointer (2026-12-16): ADR 0144
+
+[ADR 0144](0144-retire-the-qt-and-pyvista-viewers.md) deletes the Python viewers, the
+consumer this Protocol was written for. The Protocol stands for the Python readers
+that remain. The decision text above is unchanged.

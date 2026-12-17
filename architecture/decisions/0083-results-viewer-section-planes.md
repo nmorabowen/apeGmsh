@@ -1,6 +1,6 @@
 # ADR 0083 — Section planes: viewer-owned clipping across the render seam
 
-**Status:** Accepted (2026-07-28) — design ratified by the user
+**Status:** Superseded by 0144 (2026-12-16; the Qt and PyVista viewers are retired). Before that: Accepted (2026-07-28) — design ratified by the user
 2026-07-27 (three scope forks resolved: hollow-first, panel-first,
 desktop-first); **S1 shipped in #868, S2 in #870**. The interactive
 feature is complete: planes are created, dragged and rotated in the
@@ -549,3 +549,10 @@ asserts the mode it claims to test before testing it. This is the
    hits) instead of reporting a miss? Proposal: ship the miss
    behaviour, collect real usage, promote pick-through to a slice-2
    task only if the miss feels wrong in practice.
+
+## Superseded (2026-12-16): ADR 0144
+
+[ADR 0144](0144-retire-the-qt-and-pyvista-viewers.md) retires the Qt and PyVista
+viewers on the maintainer's rulings of 2026-12-16. This ADR is superseded: section
+planes in the Qt results viewer are deleted with it. apeGmshViewer's section planes
+live in its clip state. The decision text above is unchanged and is kept as history.

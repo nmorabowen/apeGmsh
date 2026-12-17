@@ -1,6 +1,6 @@
 # ADR 0058 — Concurrent geometries: a Geometry is a scene instance, deform-follow becomes universal
 
-**Status:** Accepted (2026-06-12; sequenced S0–S4 all shipped —
+**Status:** Superseded by 0144 (2026-12-16; the Qt and PyVista viewers are retired). Before that: Accepted (2026-06-12; sequenced S0–S4 all shipped —
 S0 #623, S1 #625, S2a #629, S2b #636, S2c #647, S3a #649, S3b #650,
 S3c #651, S4 retires `DeformedShapeDiagram` and makes the deform-follow
 contract unconditional. Builds on the deform-follow contract guard
@@ -279,3 +279,11 @@ just unified into two diagram classes with different rules.
    (Geometry / Composition / Diagram); no code-identifier churn.
 5. **Per-geometry time step?** → No. One global time cursor; comparing
    time points is out of scope for this ADR.
+
+## Superseded (2026-12-16): ADR 0144
+
+[ADR 0144](0144-retire-the-qt-and-pyvista-viewers.md) retires the Qt and PyVista
+viewers on the maintainer's rulings of 2026-12-16. This ADR is superseded: concurrent
+geometries were a Qt results-viewer ontology, already narrowed by ADR 0098, and are
+deleted with the director. The decision text above is unchanged and is kept as
+history.

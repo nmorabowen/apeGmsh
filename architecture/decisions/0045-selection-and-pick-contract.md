@@ -1,6 +1,6 @@
 # ADR 0045 — Selection & Pick Contract: `SelectionTarget` IR + `FilterController` + `SelectionLog` over an additively-widened `PickBackend`
 
-**Status:** Accepted (2026-05-30, head-engineer scoping session; born
+**Status:** Superseded by 0144 (2026-12-16; the Qt and PyVista viewers are retired). Before that: Accepted (2026-05-30, head-engineer scoping session; born
 from a 13-agent design workflow — 6 grounding readers, a ParaView +
 Blender prior-art pass, 3 independent contract proposals, an
 adversarial critique round, and a synthesis). The four design forks
@@ -488,3 +488,12 @@ ADR 0042 recorded its three.
   select-mode + operator-undo model — the prior art the 13-agent design
   workflow mined for the typed-decoupled selection node, frustum
   volume-select, dim-mode spine, and serialized operator log.
+
+## Superseded (2026-12-16): ADR 0144
+
+[ADR 0144](0144-retire-the-qt-and-pyvista-viewers.md) retires the Qt and PyVista
+viewers on the maintainer's rulings of 2026-12-16. This ADR is superseded: the Python
+`SelectionState`, `FilterController` and `SelectionLog` lived in the Qt viewers and
+are deleted with them. apeGmshViewer's selection is [ADR
+0138](0138-apegmshviewer-selection.md). The decision text above is unchanged and is
+kept as history.

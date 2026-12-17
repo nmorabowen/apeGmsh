@@ -360,3 +360,13 @@ rule of its own, which `src/apeGmsh/_artifact_policy.py` does not govern, and it
 pairs with its model by stem only. Like `.particles.h5`, `.user.h5`, and
 `.workspace.h5`, it is a file of the set, not a zone of `model.h5`. ADR 0142 D1
 governs the file. The decision text above is unchanged.
+
+## Amended (2026-12-16): ADR 0144
+
+D8's deletion is done: [ADR 0144](0144-retire-the-qt-and-pyvista-viewers.md) retires
+every Qt and PyVista viewer, the studio host and the VTK stills, on the maintainer's
+rulings of 2026-12-16 and the V5 parity table. Two things go further than D8 said. The
+modelling viewer goes with no replacement, and the ADR 0094 stills renderer goes even
+where the app cannot capture: the open question "agent stills after P4" is answered by
+ADR 0144 D2, apeGmshViewer only, Windows only for now. The X3 relation-table row's
+KEEP (ADR 0116 Amendment 1) is overridden. The decision text above is unchanged.
