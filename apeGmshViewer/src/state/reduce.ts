@@ -93,7 +93,6 @@ function syncContourUnits(c: ContourState, declaredUnits: UnitSystemId | null, k
   return { ...c, declaredUnits: null };
 }
 
-/** The element kind emptied; the active kind and the node kind stay (ADR 0138 D2). */
 /** The jobs' statuses without `name`'s: the same object when it has none. */
 function withoutJob(jobs: State["jobs"], name: JobName): State["jobs"] {
   if (!jobs[name]) return jobs;
@@ -101,6 +100,7 @@ function withoutJob(jobs: State["jobs"], name: JobName): State["jobs"] {
   return rest;
 }
 
+/** The element kind emptied; the active kind and the node kind stay (ADR 0138 D2). */
 const noElements = (sel: State["selection"]): State["selection"] => ({ ...sel, decls: [], picks: [] });
 
 /** A node tag as a selection holds it: a non-negative integer (a FEM id). */

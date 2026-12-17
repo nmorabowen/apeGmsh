@@ -55,8 +55,9 @@ export function hingeHistoryJob(bridge: Bridge): JobSpec<HingeHistory> {
         const res = await bridge.readHingeHistory!({ path: w.path, stage: w.stageId, element: w.element, seq }).catch((err: unknown) => ({ ok: false as const, seq, error: err instanceof Error ? err.message : String(err) }));
         if (active === me) active = null;
         if (me.cancelled) throw new Refusal("the hinge history read was stopped");
-        if (res.seq !== seq) throw new Refusal(`main answered request ${res.seq} to request ${seq}`);
+        // Main's guard refuses with seq -1 (main/ipc.ts): its reason, not a mismatched echo.
         if (!res.ok) throw new Refusal(res.error);
+        if (res.seq !== seq) throw new Refusal(`main answered request ${res.seq} to request ${seq}`);
         return { stage: w.stage, element: w.element, time: Array.from(res.time), values: Array.from(res.values) };
       })();
     },

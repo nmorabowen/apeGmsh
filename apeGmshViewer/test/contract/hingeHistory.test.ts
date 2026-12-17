@@ -497,7 +497,7 @@ test("(f) the step, the end, the axis, the colouring, the size and a pick of the
   }
 });
 
-test("(f) a card turned off and on again, and a model read again, show the history that landed without asking main", async () => {
+test("(f) a card turned off and on again shows the history that landed without asking main", async () => {
   const h = await open(FBC);
   try {
     await quiesce(h);
@@ -509,12 +509,36 @@ test("(f) a card turned off and on again, and a model read again, show the histo
     await quiesce(h);
     assert.deepEqual(seen.reads, [], "the history that landed is kept for its key");
     assert.deepEqual(observed(h.store.get()), before);
+  } finally {
+    h.effects.dispose();
+  }
+});
+
+test("(f) a model read again shows the history that landed again, without asking main", async () => {
+  const h = await open(FBC);
+  try {
+    await quiesce(h);
+    const seen = counting(h);
+    assert.ok(hingeViewOf(h.store.get()).chart, "the plot is up");
     // The model read again drops the plot with its outcome (the reducer); the history is shown again from the one entry.
     assert.ok(await h.effects.open(FILES[0]));
-    dispatchAll(h, [results(), { type: "setHinges", on: true }, menu(FBC)]);
     await quiesce(h);
     assert.ok(hingeViewOf(h.store.get()).chart, "the plot is back");
     assert.deepEqual(seen.reads, [], "and main was not asked");
+  } finally {
+    h.effects.dispose();
+  }
+});
+
+test("(c) main's guard refusing (seq -1) fails the key with its reason, not a mismatched echo", async () => {
+  const h = await open(FBC);
+  try {
+    await quiesce(h);
+    const seen = counting(h);
+    seen.fault = () => ({ ok: false, seq: -1, error: "request refused by main" }) as Awaited<Answer>;
+    h.store.dispatch(menu(DBC));
+    await quiesce(h);
+    assert.deepEqual(hingeViewOf(h.store.get()).notes, ["The hinge history was not read: request refused by main"]);
   } finally {
     h.effects.dispose();
   }
