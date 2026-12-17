@@ -571,6 +571,12 @@ function reduceEvent(s: State, e: Event): State {
       return e.paused === s.tools.paused ? s : { ...s, tools: { ...s.tools, paused: e.paused } };
     case "setPlaying":
       return e.on === s.playing ? s : { ...s, playing: e.on };
+    case "jobStatus": {
+      // ADR 0145 D5: a job's key and status (src/effects/job.ts); the same status again changes nothing.
+      const was = s.jobs[e.job];
+      if (was && was.key === e.status.key && was.status === e.status.status && was.reason === e.status.reason) return s;
+      return { ...s, jobs: { ...s.jobs, [e.job]: e.status } };
+    }
     case "zoneRefused": {
       const prev = s.artifacts[e.artifact];
       if (!prev) throw new Error(`zoneRefused for ${e.artifact} before fileOpened`);
