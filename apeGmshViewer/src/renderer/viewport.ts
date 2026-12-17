@@ -1766,7 +1766,7 @@ export class Viewport {
   }
 
   requestRender(): void {
-    this.frames.external(); // ADR 0145 D4: a frame not the scheduler's own draws a scene it did not digest
+    this.frames.external(); // D4, defensive (no viewport test): a frame not the scheduler's own drew an undigested scene
     if (this.pending || this.continuous) return;
     this.pending = true;
     this.page.frame(() => {

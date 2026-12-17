@@ -20,6 +20,10 @@
 // gate reads, per set and gesture, the median of the pairs' ratios (head / base) and prints their spread (min, max). Each
 // set runs two rounds, the base's viewport opened first in one and the head's in the other (see `round`), pooled.
 // The digest walk (ADR 0145: under 1 ms at 130k cells) is printed for a tree that has `src/renderer/sceneDigest.ts`.
+//
+// What it cannot see: the GPU (headless, no WebGL); garbage collection and allocation the fastest of a block leaves
+// out; a cost that grows with the vertex count beyond the largest gated set (contour_dense, 5875 tets) unless it is
+// over 10% there; and anything only a real model's size shows (`--model=` prints one, ungated).
 
 import { existsSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
@@ -41,6 +45,8 @@ const FIXTURES: [string, string][] = [
   ["ladruno_hinges3d.h5", "ladruno_hinges3d.ladruno"],
   ["ladruno_shells3d.h5", "ladruno_shells3d.ladruno"],
   ["contour_staged.h5", "contour_staged.results.h5"],
+  // Thousands of tets (5875; 1669 nodes): a per-vertex cost the three small sets above hide shows here.
+  ["contour_dense.h5", "contour_dense.results.h5"],
 ];
 
 /** What the bench uses of a tree; its modules are the tree's own (its three, its Viewport). */

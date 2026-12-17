@@ -289,6 +289,10 @@ export class FrameScheduler {
   }
 
   pass<T>(writes: () => T): T {
+    // Each `exact = false` below while a frame is pending is defensive: a pass's writes made while the scheduler's own
+    // frame is on its way leave that frame drawing more than the digest it asked with, so the next pass walks its start.
+    // No test drives a pass under the scheduler's own pending frame through the viewport (scheduler.test.ts holds the
+    // unit case where a pass writes under a pending frame).
     if (this.depth === 0) {
       if (this.pending()) this.exact = false;
       else if (this.known === null) this.known = this.digest();

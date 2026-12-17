@@ -38,9 +38,22 @@ function scene() {
   const pointsMaterial = new THREE.PointsMaterial({ size: 4 });
   pointsMaterial.userData["nodeUniforms"] = { nodeRim: { value: new THREE.Color(0, 0, 0) }, nodeRimAt: { value: 0.5 } };
   const points = new THREE.Points(new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(new Float32Array(3), 3)), pointsMaterial);
+  instances.setColorAt(0, new THREE.Color(1, 0, 0));
+  // An indexed geometry in groups, under a lit material, and an object placed by its matrix.
+  const indexed = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(new Float32Array(12), 3));
+  indexed.setIndex([0, 1, 2, 0, 2, 3]);
+  indexed.addGroup(0, 3, 0);
+  indexed.addGroup(3, 3, 0);
+  const lit = new THREE.MeshStandardMaterial({ emissive: 0x000000 });
+  const fixed = new THREE.Mesh(indexed, lit);
+  fixed.matrixAutoUpdate = false;
+  const dashed = new THREE.LineDashedMaterial();
+  const dashes = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(new Float32Array(6), 3)), dashed);
+  const light = new THREE.HemisphereLight(0xffffff, 0x000000, 1);
+  root.fog = new THREE.Fog(0xffffff, 1, 10);
   const camera = new THREE.PerspectiveCamera();
-  root.add(mesh, group, wideLines, instances, textured, points, new THREE.HemisphereLight(0xffffff, 0x000000, 1), camera);
-  return { root, position, geometry, shader, mesh, group, lines, linesMaterial, interleaved, wide, instances, texture, mapped, pointsMaterial, camera };
+  root.add(mesh, group, wideLines, instances, textured, points, fixed, dashes, light, camera);
+  return { root, position, geometry, shader, mesh, group, lines, linesMaterial, interleaved, wide, instances, texture, mapped, pointsMaterial, indexed, lit, fixed, dashed, light, camera };
 }
 
 test("SceneDigest: every write the GPU draws from changes the digest; a hidden object, the camera and nothing do not", () => {
@@ -79,6 +92,45 @@ test("SceneDigest: every write the GPU draws from changes the digest; a hidden o
     ["a material hidden (material.visible)", (s) => void (s.linesMaterial.visible = false), true],
     ["a material made transparent", (s) => void (s.linesMaterial.transparent = true), true],
     ["a material's side", (s) => void (s.mapped.side = THREE.DoubleSide), true],
+    // The rest of the walk's fields, each alone (round 2 of the review: a line whose deletion left every case green).
+    ["an object rotated", (s) => void s.mesh.quaternion.set(0, 0, Math.SQRT1_2, Math.SQRT1_2), true],
+    ["an object scaled", (s) => void s.mesh.scale.set(2, 1, 1), true],
+    ["an object placed by its matrix (matrixAutoUpdate off)", (s) => void s.fixed.matrix.makeTranslation(1, 0, 0), true],
+    ["an object's render order", (s) => void (s.mesh.renderOrder = 5), true],
+    ["an object replaced by one drawing the same geometry and material", (s) => {
+      s.group.remove(s.lines);
+      s.group.add(new THREE.LineSegments(s.lines.geometry, s.linesMaterial));
+    }, true],
+    ["a geometry replaced by one holding the same attributes", (s) => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", s.lines.geometry.getAttribute("position"));
+      s.lines.geometry = g;
+    }, true],
+    ["a material replaced by its clone", (s) => void (s.lines.material = s.linesMaterial.clone()), true],
+    ["an index written in place", (s) => void (s.indexed.index!.needsUpdate = true), true],
+    ["an index replaced", (s) => void s.indexed.setIndex([0, 1, 3, 0, 3, 2]), true],
+    ["a group's count", (s) => void (s.indexed.groups[1]!.count = 2), true],
+    ["a group's start", (s) => void (s.indexed.groups[1]!.start = 2), true],
+    ["a group's material index", (s) => void (s.indexed.groups[1]!.materialIndex = 1), true],
+    ["an interleaved attribute's offset", (s) => void s.wide.setAttribute("instanceEnd", new THREE.InterleavedBufferAttribute(s.interleaved, 3, 2)), true],
+    ["an interleaved attribute's item size", (s) => void s.wide.setAttribute("instanceEnd", new THREE.InterleavedBufferAttribute(s.interleaved, 2, 3)), true],
+    ["an InstancedMesh's colours written in place", (s) => void (s.instances.instanceColor!.needsUpdate = true), true],
+    ["a lit material's emissive", (s) => void s.lit.emissive.set(0x330000), true],
+    ["a light's colour", (s) => void s.light.color.set(0xff0000), true],
+    ["a light's intensity", (s) => void (s.light.intensity = 0.5), true],
+    ["a hemisphere light's ground colour", (s) => void s.light.groundColor.set(0x00ff00), true],
+    ["the fog's colour", (s) => void (s.root.fog as THREE.Fog).color.set(0x000000), true],
+    ["a line material's width", (s) => void (s.linesMaterial.linewidth = 3), true],
+    ["a material's alpha test", (s) => void (s.linesMaterial.alphaTest = 0.5), true],
+    ["a material's blending", (s) => void (s.linesMaterial.blending = THREE.AdditiveBlending), true],
+    ["a dashed line's dash", (s) => void (s.dashed.dashSize = 7), true],
+    ["a dashed line's gap", (s) => void (s.dashed.gapSize = 7), true],
+    ["a material's depth test", (s) => void (s.linesMaterial.depthTest = false), true],
+    ["a material's depth write", (s) => void (s.linesMaterial.depthWrite = false), true],
+    ["a material's vertex colours", (s) => void (s.linesMaterial.vertexColors = true), true],
+    ["a material's colour write", (s) => void (s.linesMaterial.colorWrite = false), true],
+    ["a material's wireframe", (s) => void (s.mapped.wireframe = true), true],
+    ["a points material's size attenuation", (s) => void (s.pointsMaterial.sizeAttenuation = false), true],
     ["the camera moved", (s) => void s.camera.position.set(5, 5, 5), false],
     ["a frame-driven writer's own subtree (userData.frameDriven) laid out", (s) => {
       s.group.userData["frameDriven"] = true;

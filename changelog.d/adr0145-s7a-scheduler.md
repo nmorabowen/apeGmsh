@@ -44,10 +44,15 @@ allocate nothing (the caps' re-slice and the cracks' count change are
 ledgered), and no gesture but the orbit asks for a frame with the scene
 unchanged. Each rule has a planted mutation it must name. O2's idle-frame pins
 fall to 0 on every fixture. `test/contract/missedFrame.test.ts` is O2
-unmasked: on line-only models with no card on, a deform-scale drag, a step and
-a section plane moved are each the only writer, and each must draw its frame.
-The digest's closed-form cases (`test/contract/scheduler.test.ts`) change one
-field at a time, each red with its digest line deleted. `scripts/gestureCost.ts --base=<tree>` measures the
+unmasked: one writer at a time changes the scene (the deformed lines of a
+line-only model under a scale drag and a step, the hinge markers alone, the line
+diagram alone, the cracks alone), and each change must draw its frame; a
+section plane moved over standalone particles, where no gizmo asks for a frame,
+must be drawn through the planes the digest holds. The digest's closed-form
+cases (`test/contract/scheduler.test.ts`) change one field at a time: every
+field a write can change alone has a case. The counts mixed beside a list (an
+object's children, a geometry's attributes and groups, a uniform map's
+entries) have none: a count cannot change while the members it counts stay. `scripts/gestureCost.ts --base=<tree>` measures the
 viewport's CPU per gesture (scrub, play, orbit, scale) as an interleaved A/B:
 the base commit's tree and this one are loaded in one process, their gestures
 alternate pair by pair, in two rounds that swap which viewport is opened
