@@ -69,7 +69,7 @@ export interface LayerSpec<L extends Drawing = Drawing> {
    * What a scrub, a playback or a deform-scale drag replaces of the declared reads: a declared path (`positions`), or a
    * path under one (`phase.at.step` under `phase`: the rest of `phase` stays structure). When only these changed since
    * the last sync, the sync is an update in place (no new buffer), else a build. `LayerSet` refuses an entry that is
-   * neither a declared path nor under one.
+   * neither a declared path nor under one, and one outside the cursor's domain (`CURSORS`).
    */
   readonly cursor: readonly (StatePath | ScenePath)[];
   make(): L;
@@ -91,6 +91,28 @@ const MODEL = ["decls", "blocks", "definitions"] as const;
  */
 const STEP = "phase.at.step";
 
+/**
+ * The cursor's domain (ADR 0145 D2): what a scrub, a playback or a deform-scale drag replaces. The step on screen, the
+ * step's data the store holds for it, the deformed positions and points, the deform scale, and the line diagram's
+ * fields that follow the step. A layer's cursor names only these: anything else (the mesh, a card's own slice, the
+ * whole deform slice, which turns deform on) is structure, and `LayerSet` refuses it as a cursor read, naming it.
+ */
+const CURSORS: ReadonlySet<string> = new Set([
+  STEP,
+  "resultStep",
+  "held.step",
+  "held.stations",
+  "held.lineDiagram",
+  "deform.scale",
+  "deform.measured",
+  "positions",
+  "points",
+  "lineDiagram.stepRange",
+  "lineDiagram.drawnBeams",
+  "lineDiagram.chains",
+  "lineDiagram.notice",
+]);
+
 /** The registry: every layer the viewport syncs from the store, in the order they are added to the scene and synced. */
 export const LAYER_SPECS = {
   lineDiagram: spec({
@@ -98,7 +120,7 @@ export const LAYER_SPECS = {
     reads: ["lineDiagram", "mesh", "phase.at", ...PAIRING, "decls", "definitions", "sequence", "selection.decls", "deform", "hover", "contour.reads", "contour.source", "ndm", "variants.difference", "variants.shown", "visibility.colourBy", "visibility.hidden"],
     uses: ["held.lineDiagram", "drawn", "positions", "theme"],
     viewport: [],
-    cursor: [STEP, "lineDiagram.stepRange", "lineDiagram.drawnBeams", "lineDiagram.chains", "lineDiagram.notice", "deform", "held.lineDiagram", "positions"],
+    cursor: [STEP, "lineDiagram.stepRange", "lineDiagram.drawnBeams", "lineDiagram.chains", "lineDiagram.notice", "deform.scale", "deform.measured", "held.lineDiagram", "positions"],
     make: () => new LineDiagramLayer(),
     sync: (l, s, x, c) => l.sync(s, c.blobs, x),
   }),
@@ -225,7 +247,7 @@ export const LAYER_SPECS = {
     reads: ["mesh", "phase.at", "contour", "deform", "visibility.colourBy", "visibility.hidden", "visibility.opacity", "ndm", "variants", "user", "userResult", "combination", ...PAIRING, ...MODEL],
     uses: ["planes", "drawn", "points", "positions", "held.step", "held.combination", "held.userResult", "held.difference", "theme"],
     viewport: ["dragging"],
-    cursor: [STEP, "deform", "points", "positions", "held.step"],
+    cursor: [STEP, "deform.scale", "deform.measured", "points", "positions", "held.step"],
     make: () => new CapLayer(),
     sync: (l, s, x, c) => l.sync(s, c.blobs, x, c.dragging),
   }),
@@ -290,6 +312,8 @@ function readsOf(name: string, spec: LayerSpec): Read[] {
   const under = (c: string, p: string) => c === p || c.startsWith(`${p}.`);
   const stray = spec.cursor.filter((c) => ![...spec.reads, ...spec.uses].some((p) => under(c, p)));
   if (stray.length) throw new Error(`LayerSet: ${name}'s cursor names ${stray.join(", ")}, which its reads and uses do not declare`);
+  const structure = spec.cursor.filter((c) => !CURSORS.has(c));
+  if (structure.length) throw new Error(`LayerSet: ${name}'s cursor names ${structure.join(", ")}, which is not a cursor read (the step and its data, the deformed positions, the deform scale): a change there builds`);
   const compile = (from: Read["from"], paths: readonly string[]): Read[] =>
     paths.flatMap((p): Read[] => {
       const cursor = spec.cursor.includes(p);

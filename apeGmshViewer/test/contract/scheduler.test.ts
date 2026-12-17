@@ -23,9 +23,24 @@ function scene() {
   const linesMaterial = new THREE.LineBasicMaterial();
   const lines = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(new Float32Array(6), 3)), linesMaterial);
   group.add(lines);
+  // Wide lines (LineSegments2) draw from one interleaved buffer through two attributes, instanced.
+  const interleaved = new THREE.InstancedInterleavedBuffer(new Float32Array(12), 6);
+  const wide = new THREE.InstancedBufferGeometry();
+  wide.setAttribute("instanceStart", new THREE.InterleavedBufferAttribute(interleaved, 3, 0));
+  wide.setAttribute("instanceEnd", new THREE.InterleavedBufferAttribute(interleaved, 3, 3));
+  wide.instanceCount = 2;
+  const wideLines = new THREE.Mesh(wide, new THREE.MeshBasicMaterial());
+  const instances = new THREE.InstancedMesh(new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(new Float32Array(9), 3)), new THREE.MeshBasicMaterial(), 3);
+  const texture = new THREE.Texture();
+  const mapped = new THREE.MeshBasicMaterial({ map: texture });
+  const textured = new THREE.Mesh(new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(new Float32Array(9), 3)), mapped);
+  // The node points' patch keeps its uniforms on userData.nodeUniforms (renderer/nodes.ts).
+  const pointsMaterial = new THREE.PointsMaterial({ size: 4 });
+  pointsMaterial.userData["nodeUniforms"] = { nodeRim: { value: new THREE.Color(0, 0, 0) }, nodeRimAt: { value: 0.5 } };
+  const points = new THREE.Points(new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(new Float32Array(3), 3)), pointsMaterial);
   const camera = new THREE.PerspectiveCamera();
-  root.add(mesh, group, new THREE.HemisphereLight(0xffffff, 0x000000, 1), camera);
-  return { root, position, geometry, shader, mesh, group, lines, linesMaterial, camera };
+  root.add(mesh, group, wideLines, instances, textured, points, new THREE.HemisphereLight(0xffffff, 0x000000, 1), camera);
+  return { root, position, geometry, shader, mesh, group, lines, linesMaterial, interleaved, wide, instances, texture, mapped, pointsMaterial, camera };
 }
 
 test("SceneDigest: every write the GPU draws from changes the digest; a hidden object, the camera and nothing do not", () => {
@@ -46,6 +61,24 @@ test("SceneDigest: every write the GPU draws from changes the digest; a hidden o
     ["a shader patch's uniform (userData.uniforms)", (s) => void (s.linesMaterial.userData["uniforms"] = { uHead: { value: 4 } }), true],
     ["the selection halo's layer", (s) => void s.lines.layers.enable(3), true],
     ["the clear colour (the background)", (s) => void (s.root.background = new THREE.Color(0xffffff)), true],
+    // Each field the walk mixes, alone (review of #3431: a field whose line could be deleted with every test green).
+    ["an interleaved buffer written in place (data.version: the deformed wide lines)", (s) => void (s.interleaved.needsUpdate = true), true],
+    ["an interleaved buffer replaced", (s) => {
+      const next = new THREE.InstancedInterleavedBuffer(new Float32Array(12), 6);
+      s.wide.setAttribute("instanceStart", new THREE.InterleavedBufferAttribute(next, 3, 0));
+      s.wide.setAttribute("instanceEnd", new THREE.InterleavedBufferAttribute(next, 3, 3));
+    }, true],
+    ["an instanced geometry's instance count alone", (s) => void (s.wide.instanceCount = 1), true],
+    ["an InstancedMesh's count alone", (s) => void (s.instances.count = 2), true],
+    ["an InstancedMesh's matrices written in place", (s) => void (s.instances.instanceMatrix.needsUpdate = true), true],
+    ["a material's map swapped", (s) => void (s.mapped.map = new THREE.Texture()), true],
+    ["a texture written in place (version)", (s) => void (s.texture.needsUpdate = true), true],
+    ["a node uniform (userData.nodeUniforms)", (s) => void ((s.pointsMaterial.userData["nodeUniforms"] as { nodeRimAt: { value: number } }).nodeRimAt.value = 0.75), true],
+    ["a node uniform's colour, in place", (s) => void (s.pointsMaterial.userData["nodeUniforms"] as { nodeRim: { value: THREE.Color } }).nodeRim.value.set(1, 1, 1), true],
+    ["a points material's size", (s) => void (s.pointsMaterial.size = 6), true],
+    ["a material hidden (material.visible)", (s) => void (s.linesMaterial.visible = false), true],
+    ["a material made transparent", (s) => void (s.linesMaterial.transparent = true), true],
+    ["a material's side", (s) => void (s.mapped.side = THREE.DoubleSide), true],
     ["the camera moved", (s) => void s.camera.position.set(5, 5, 5), false],
     ["a frame-driven writer's own subtree (userData.frameDriven) laid out", (s) => {
       s.group.userData["frameDriven"] = true;

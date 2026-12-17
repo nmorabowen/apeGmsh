@@ -14,7 +14,7 @@ import { withNodes } from "../src/effects.ts";
 import { renderLoads } from "../src/panels/loads.ts";
 import { view as patternsView } from "../src/panels/windows/patterns.ts";
 import { openModel } from "../src/reader/node.ts";
-import { LoadsLayer, screenArrow, SHAFT_MAX_PX, SHAFT_MIN_PX, SIZING_EXPR, SPACING_PER_HEAD } from "../src/renderer/loads.ts";
+import { ArrowLayer, LoadsLayer, screenArrow, SHAFT_MAX_PX, SHAFT_MIN_PX, SIZING_EXPR, SPACING_PER_HEAD } from "../src/renderer/loads.ts";
 import { compiledShader } from "./compiledShader.ts";
 import { BlobStore } from "../src/state/blobs.ts";
 import { shownRuleOf } from "../src/state/kernels/visible.ts";
@@ -1527,6 +1527,30 @@ test("LoadsLayer: one instance per arrow and per comb bar; head size and thinnin
   const was = colours(), version = was.version;
   sync(reduce(bigger, { type: "setLoads", colorBy: "type" }), defBlobs);
   assert.ok(colours() !== was || colours().version > version, "a new colour mode rewrites the records");
+  layer.dispose();
+});
+
+test("ADR 0145 S7a: an arrow list that shrinks to a prefix of the last one changes only the instance count, and the scene digest sees it", () => {
+  // The records left are the head of the buffer already written: no buffer is rewritten (no version bump), so the
+  // instance count is the frame's only change (review of #3431).
+  class Arrows extends ArrowLayer {
+    put(records: Float32Array): boolean {
+      return this.upload(records, new Float32Array(0), 1);
+    }
+  }
+  const layer = new Arrows();
+  const records = new Float32Array(3 * ARROW_STRIDE).map((_, i) => (i % 7) + 0.5);
+  layer.put(records);
+  const scene = new THREE.Scene().add(layer.root);
+  const digest = new SceneDigest();
+  const geometry = layer.cones.geometry as THREE.InstancedBufferGeometry;
+  const version = (geometry.getAttribute("aTip") as THREE.InterleavedBufferAttribute).data.version;
+  const before = digest.of(scene);
+  layer.put(records.slice(0, 2 * ARROW_STRIDE));
+  assert.equal(layer.cones.geometry, geometry, "the same geometry");
+  assert.equal((geometry.getAttribute("aTip") as THREE.InterleavedBufferAttribute).data.version, version, "no buffer rewritten");
+  assert.equal(geometry.instanceCount, 2);
+  assert.notEqual(digest.of(scene), before, "the digest sees 3 instances become 2");
   layer.dispose();
 });
 

@@ -657,6 +657,11 @@ test("LayerSet (ADR 0145 S7a): a structure read replaced builds, only cursor rea
   assert.deepEqual(tally(), { build: 4, update: 1 }, "a SceneInputs structure read replaced: a build");
   assert.throws(() => new LayerSet({ spec: { ...spec, cursor: ["resultStep"] } }), /spec's cursor names resultStep, which its reads and uses do not declare/);
   assert.throws(() => new LayerSet({ spec: { ...spec, cursor: ["phases.at"] } }), /spec's cursor names phases\.at/);
+  // A whole structure read named as a cursor (review of #3431: the hinges' cursor given "hinges", "mesh" and "drawn"
+  // left O7 green, as every build counted as an update): refused, outside the cursor's domain.
+  for (const whole of ["mesh", "drawn", "phase"]) {
+    assert.throws(() => new LayerSet({ spec: { ...spec, reads: [...spec.reads, whole] as typeof spec.reads, cursor: [...spec.cursor, whole] as typeof spec.cursor } }), new RegExp(`spec's cursor names ${whole}, which is not a cursor read`));
+  }
 });
 
 /**
