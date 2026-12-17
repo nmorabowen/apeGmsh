@@ -24,8 +24,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { CapLayer, solidTable, type SolidTable } from "../../src/renderer/caps.ts";
 import { contourShownKey } from "../../src/renderer/contour.ts";
-import { elementMaskOf, visibleMaps } from "../../src/state/kernels/visible.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
+import { noHeldSources } from "../../src/renderer/sceneInputs.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
 import { contourView } from "../../src/state/selectors.ts";
 import type { BlobRef, GaussMode, State } from "../../src/state/types.ts";
@@ -86,15 +86,15 @@ function viewportOn(h: H) {
     caps: new CapLayer(),
     gizmoInput: { dragging: false },
     sliding: false,
-    stepSource: () => h.effects.currentStep(),
-    combinationSource: () => null,
+    sources: { ...noHeldSources(), step: () => h.effects.currentStep() },
     requestRender: () => {},
   });
   const pass = () => {
     const s = h.store.get();
     const m = s.mesh;
     if (!m) return;
-    v.drawn = visibleMaps(m.legend, s.visibility.hidden, h.blobs.i32(m.lineGroup), h.blobs.i32(m.triGroup), elementMaskOf(s, m, h.blobs));
+    // As Viewport.onState: SceneInputs first, the content group built for its drawn set.
+    v.drawn = (v as unknown as { derive(s: State): { drawn: unknown } }).derive(s).drawn;
     v.settleCaps(s);
     v.recolour(s);
   };

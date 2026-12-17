@@ -42,6 +42,23 @@ const PANEL_REACHES_READER = [
 
 const exact = (f) => `^${f.replace(/[.]/g, "\.")}$`;
 
+// ADR 0145 D1 (S2): the kernels that compute a viewport's SceneInputs (the drawn element set, the deformed
+// positions, the node coordinates the overlays place on) and the files that import them, pinned at today's
+// importers (value imports; `import type` is exempt). A file not listed derives what SceneInputs already holds:
+// read it from the viewport's SceneInputs instead. A list may only shrink (S3-S5 move cracks, Gauss, the line
+// diagram and the caps onto SceneInputs); growing one is a maintainer gate (ADR 0145 D8). A new module in
+// src/state/kernels/ has no importer until it is listed here.
+const KERNEL_IMPORTERS = {
+  "src/state/kernels/deform.ts": [
+    "src/effects.ts", "src/renderer/caps.ts", "src/renderer/cracks.ts", "src/renderer/deform.ts", "src/renderer/lineDiagram.ts",
+    "src/renderer/loads.ts", "src/renderer/viewport.ts",
+  ],
+  "src/state/kernels/visible.ts": ["src/effects.ts", "src/renderer/lineDiagram.ts", "src/renderer/sceneInputs.ts", "src/spec/manifest.ts"],
+  "src/state/kernels/nodeCoords.ts": [
+    "src/state/hinges.ts", "src/state/loadArrows.ts", "src/state/reactions.ts", "src/state/springs.ts", "src/state/supports.ts", "src/state/vectors.ts",
+  ],
+};
+
 /** One rule for every file outside `edges`, one per listed file that allows only its pinned targets. */
 function edgeRatchet(name, comment, fromDir, toDir, edges) {
   const value = ["type-only"];
@@ -140,6 +157,20 @@ module.exports = {
       comment: "ADR 0137 D10 (H1, H2): a tool runs in its own renderer and sees only ToolContext, so src/tools/ imports src/tools/, the theme tokens and the shared chart only: no store, renderer, reader or main",
       from: { path: "^src/tools/" },
       to: { pathNot: ["^src/tools/", "^src/theme/tokens\.ts$", "^src/ui/chart\.ts$"] },
+    },
+    ...Object.entries(KERNEL_IMPORTERS).map(([kernel, importers]) => ({
+      name: "kernel-importers",
+      severity: "error",
+      comment: `ADR 0145 D1 (S2): ${kernel} is imported only by its pinned importers; anything else reads the viewport's SceneInputs`,
+      from: { pathNot: ["^src/state/kernels/", ...importers.map(exact)] },
+      to: { path: exact(kernel), dependencyTypesNot: ["type-only"] },
+    })),
+    {
+      name: "kernel-importers",
+      severity: "error",
+      comment: "ADR 0145 D1 (S2): a module in src/state/kernels/ with no KERNEL_IMPORTERS entry has no importer",
+      from: { pathNot: "^src/state/kernels/" },
+      to: { path: "^src/state/kernels/", pathNot: Object.keys(KERNEL_IMPORTERS).map(exact), dependencyTypesNot: ["type-only"] },
     },
     {
       name: "no-circular",

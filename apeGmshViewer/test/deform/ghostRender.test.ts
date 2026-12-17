@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as THREE from "three";
-import { positionsFor } from "../../src/renderer/deform.ts";
+import { noHeldSources, type SceneInputs } from "../../src/renderer/sceneInputs.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
 import { deformView } from "../../src/state/selectors.ts";
 import type { State } from "../../src/state/types.ts";
@@ -25,13 +25,12 @@ test("switching the reference ghost on or off draws a frame, in onScene's order"
       return v.state === "ready" && h.effects.currentDisplacement()?.key === v.keys.disp;
     }, "the deformed shape is ready");
     const s0 = h.store.get();
-    const full = positionsFor(s0, s0.mesh!, h.blobs, h.effects.currentDisplacement(), null);
-    assert.ok(full && full.key !== "base", "a deformed shape is drawn");
 
     let renders = 0;
     const v = Object.create(Viewport.prototype) as Record<string, unknown> & {
       onGeometry(s: State, prev: State | null): void;
       redeform(s: State): void;
+      derive(s: State): SceneInputs;
     };
     const ghost = new THREE.Group();
     Object.assign(v, {
@@ -44,13 +43,17 @@ test("switching the reference ghost on or off draws a frame, in onScene's order"
       markers: new THREE.Group(),
       ghost,
       drawn: {},
-      full,
-      dispSource: () => h.effects.currentDisplacement(),
+      sources: { ...noHeldSources(), displacement: () => h.effects.currentDisplacement() },
       requestRender: () => void renders++,
     });
+    // SceneInputs as onState derives it; the deformed positions it holds are the ones drawn.
+    const full = v.derive(s0).positions;
+    assert.ok(full && full.key !== "base", "a deformed shape is drawn");
+    v["full"] = full;
     // The state the button makes: only deform.ghost differs.
     const at = (on: boolean): State => ({ ...s0, deform: { ...s0.deform, ghost: on } });
     const toggle = (from: boolean, to: boolean) => {
+      v.derive(at(to));
       v.onGeometry(at(to), at(from));
       v.redeform(at(to));
     };

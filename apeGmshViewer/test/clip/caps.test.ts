@@ -35,6 +35,7 @@ import { toLinear } from "../../src/renderer/contour.ts";
 import { GizmoInteractor, HANDLE, PlaneGizmos } from "../../src/renderer/gizmo.ts";
 import { BuildingMarks } from "../../src/renderer/buildingMarks.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
+import { noHeldSources } from "../../src/renderer/sceneInputs.ts";
 import type { BlobStore } from "../../src/state/blobs.ts";
 import { halfSpacesOf, type HalfSpace } from "../../src/state/clip.ts";
 import { NO_DATA_RGB, rampT, sampleCmap } from "../../src/state/contour.ts";
@@ -361,9 +362,9 @@ function dragRig(h: H) {
     blobs: h.blobs,
     caps,
     sliding: false,
-    stepSource: () => h.effects.currentStep(),
-    // VU7b-2: the viewport's User Combination column; none here.
-    combinationSource: () => null,
+    // The viewport's held sources (SceneInputs.held): the step; no User Combination column here.
+    sources: { ...noHeldSources(), step: () => h.effects.currentStep() },
+    derive: (Viewport.prototype as unknown as { derive: unknown }).derive,
     geometryInfo: null,
     aim: proto.aim,
     gizmoView: (Viewport.prototype as unknown as { gizmoView: unknown }).gizmoView,
@@ -378,6 +379,7 @@ function dragRig(h: H) {
   // The viewport's onState: the gizmos follow the planes, then the caps settle.
   const onState = () => {
     gizmos.sync(h.store.get().clip, box);
+    (receiver as unknown as { derive(): void }).derive();
     proto.settleCaps.call(receiver);
   };
   const off = (h.store as Store).subscribe(onState);

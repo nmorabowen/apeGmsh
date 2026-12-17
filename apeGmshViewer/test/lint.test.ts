@@ -306,3 +306,34 @@ test("dependency-cruiser fails when anything outside state/selectors/ imports se
   assert.doesNotMatch(r.out, /selectors-internal-hidden: src\/state\/selectors\/\S+ →/, "a selector in the directory may import it");
   assert.equal(r.out.match(/error selectors-internal-hidden:/g)?.length, 2);
 });
+
+/** ADR 0145 D1 (S2): the pinned importers of the SceneInputs kernels, summed over the kernels. Lowering it is welcome; raising it is a maintainer gate (D8). */
+const KERNEL_IMPORTERS_PIN = 17;
+
+test("dependency-cruiser fails when a file outside its pinned list imports a SceneInputs kernel, or anything imports an unlisted kernel, and exempts import type (ADR 0145 S2)", () => {
+  const dir = plant(
+    "agv-lint-kernels-",
+    {
+      "src/renderer/planted.ts":
+        'import { visibleMaps } from "../state/kernels/visible.ts";\nimport { deformedPositions } from "../state/kernels/deform.ts";\nimport type { Drawn } from "../state/kernels/visible.ts";\nexport const x = [visibleMaps, deformedPositions, null as unknown as Drawn];\n',
+      "src/state/kernels/planted.ts": "export const plantedKernel = 1;\n",
+    },
+    // A pinned importer of one kernel reaching another kernel and a kernel no list names.
+    { "src/state/hinges.ts": '\nimport { deformedPositions as plantedDeform } from "./kernels/deform.ts";\nimport { plantedKernel } from "./kernels/planted.ts";\nexport const planted = [plantedDeform, plantedKernel];\n' },
+  );
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /kernel-importers: src\/renderer\/planted\.ts → src\/state\/kernels\/visible\.ts/);
+  assert.match(r.out, /kernel-importers: src\/renderer\/planted\.ts → src\/state\/kernels\/deform\.ts/);
+  assert.match(r.out, /kernel-importers: src\/state\/hinges\.ts → src\/state\/kernels\/deform\.ts/, "a list is per kernel");
+  assert.match(r.out, /kernel-importers: src\/state\/hinges\.ts → src\/state\/kernels\/planted\.ts/, "an unlisted kernel has no importer");
+  assert.equal(r.out.match(/error kernel-importers:/g)?.length, 4, "the type-only import is exempt");
+});
+
+test("the kernels' importer lists only shrink: their total is the pin (ADR 0145 S2, D8)", () => {
+  const config = createRequire(import.meta.url)(join(app, ".dependency-cruiser.cjs")) as { forbidden: { name: string; from: { pathNot?: string | string[] } }[] };
+  const listed = config.forbidden
+    .filter((r) => r.name === "kernel-importers" && Array.isArray(r.from.pathNot))
+    .flatMap((r) => (r.from.pathNot as string[]).filter((p) => p !== "^src/state/kernels/"));
+  assert.equal(listed.length, KERNEL_IMPORTERS_PIN, `the kernels have ${listed.length} pinned importers, the pin is ${KERNEL_IMPORTERS_PIN}: a dropped importer lowers the pin; adding one is a maintainer gate (ADR 0145 D8)`);
+});

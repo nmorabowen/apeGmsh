@@ -27,7 +27,7 @@ export interface SceneDrawn extends Drawn {
 }
 
 /** The data the effects (and the column feeds) hold for the step shown, as the viewport draws it. */
-export interface SceneHeld {
+interface SceneHeld {
   readonly step: StepValues | null;
   readonly displacement: DisplacementData | null;
   readonly lineDiagram: { key: string; step: LadrunoLineStationStep } | null;
