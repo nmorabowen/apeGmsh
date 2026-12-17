@@ -181,8 +181,8 @@ function rig(s0: State, camPos: readonly number[], box: Box = BOX, chrome: ((x: 
     aim: proto.aim,
     gizmoView: proto.gizmoView,
     selectAt: proto.selectAt,
-    // V4e3: a release re-settles the caps (test/clip/caps.test.ts drives the real one).
-    settleCaps: () => {},
+    // V4e3: a release re-syncs the layers, the caps among them (test/clip/caps.test.ts drives the real one).
+    syncLayers: () => {},
     pickAt: (x: number, y: number) => {
       picks.push([x, y]);
       return null;

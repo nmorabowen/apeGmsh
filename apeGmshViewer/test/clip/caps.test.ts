@@ -1,6 +1,6 @@
 // V4e3 (#1904): the cut-face caps, ADR 0083 S3's F-* contracts as tests in
 // Node (the viewport does not run here; its pieces do: CapLayer, the real
-// `renderNow`, `wireInput` and `settleCaps` on minimal receivers, and the
+// `renderNow`, `wireInput` and `syncLayers` (the registry's caps) on minimal receivers, and the
 // app's Effects over the contour fixtures):
 //
 // - F-FILLED: a solid whose field is 0 on every face shows its interior on the cap;
@@ -35,6 +35,7 @@ import { toLinear } from "../../src/renderer/contour.ts";
 import { GizmoInteractor, HANDLE, PlaneGizmos } from "../../src/renderer/gizmo.ts";
 import { BuildingMarks } from "../../src/renderer/buildingMarks.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
+import { LAYER_SPECS, LayerSet } from "../../src/renderer/layers/registry.ts";
 import { noHeldSources } from "../../src/renderer/sceneInputs.ts";
 import { capsOver } from "../sceneFeed.ts";
 import type { BlobStore } from "../../src/state/blobs.ts";
@@ -50,7 +51,7 @@ import { closedForm, NODATA, NODATA_RESULTS, opened, STAGES, until } from "../co
 const proto = Viewport.prototype as unknown as {
   renderNow(this: unknown): void;
   wireInput(this: unknown): { gizmo: GizmoInteractor };
-  settleCaps(this: unknown, s?: State): void;
+  syncLayers(this: unknown, s?: State): void;
   aim: unknown;
   selectAt: unknown;
 };
@@ -328,7 +329,7 @@ test("VF-a: inside a coarse cap triangle the colour is the ramp at the interpola
 
 // ---- F-SETTLED -------------------------------------------------------------------------
 
-/** The viewport's input wiring and settle path (`wireInput`, `settleCaps`) on a receiver over the harness store. */
+/** The viewport's input wiring and layer sync (`wireInput`, `syncLayers` over a registry of the caps alone) on a receiver over the harness store. */
 function dragRig(h: H) {
   const W = 800;
   const canvas = Object.assign(new EventTarget(), {
@@ -351,7 +352,8 @@ function dragRig(h: H) {
   camera.updateMatrixWorld();
   camera.updateProjectionMatrix();
   const gizmos = new PlaneGizmos();
-  const caps = new CapLayer();
+  const layers = new LayerSet({ caps: LAYER_SPECS.caps });
+  const caps = layers.layers.caps;
   const receiver: Record<string, unknown> = {
     renderer: { domElement: canvas },
     // The viewport's host (renderer/viewportHost.ts): the navigator's key target.
@@ -361,6 +363,7 @@ function dragRig(h: H) {
     gizmos,
     store: h.store,
     blobs: h.blobs,
+    layers,
     caps,
     sliding: false,
     // The viewport's held sources (SceneInputs.held): the step; no User Combination column here.
@@ -370,18 +373,18 @@ function dragRig(h: H) {
     aim: proto.aim,
     gizmoView: (Viewport.prototype as unknown as { gizmoView: unknown }).gizmoView,
     selectAt: proto.selectAt,
-    settleCaps: proto.settleCaps,
+    syncLayers: proto.syncLayers,
     pickAt: () => null,
     pointAt: () => null,
     requestRender: () => {},
   };
   const { gizmo } = proto.wireInput.call(receiver);
   receiver["gizmoInput"] = gizmo;
-  // The viewport's onState: the gizmos follow the planes, then the caps settle.
+  // The viewport's onState: the gizmos follow the planes, then the layers (the caps) sync.
   const onState = () => {
     gizmos.sync(h.store.get().clip, box);
     (receiver as unknown as { derive(): void }).derive();
-    proto.settleCaps.call(receiver);
+    proto.syncLayers.call(receiver);
   };
   const off = (h.store as Store).subscribe(onState);
   onState();

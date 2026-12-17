@@ -506,11 +506,11 @@ test("O3 one writer: within one sync pass, each object's visible and each buffer
 });
 
 test("O3 self-test: a third writer of a known two-writer property is a new case, not a known one", async () => {
-  // Planted under onScene's last callee: it rewrites the edges' visibility (to the same value) in every pass.
+  // Planted under onScene's last callee (the registry's sync, ADR 0145 S6): it rewrites the edges' visibility (to the same value) in every pass.
   const plant = (vp: Viewport) => {
-    const v = vp as unknown as Record<string, unknown> & { edges: THREE.Object3D | null; syncEntities: (...a: unknown[]) => unknown };
-    const orig = v.syncEntities;
-    v.syncEntities = function zPlantedWriter(this: typeof v, ...a: unknown[]) {
+    const v = vp as unknown as Record<string, unknown> & { edges: THREE.Object3D | null; syncLayers: (...a: unknown[]) => unknown };
+    const orig = v.syncLayers;
+    v.syncLayers = function zPlantedWriter(this: typeof v, ...a: unknown[]) {
       if (this.edges) this.edges.visible = this.edges.visible;
       return orig.apply(this, a);
     };
