@@ -150,12 +150,13 @@ test("IDLE_PIN names exactly the fixtures the walk runs: a key for no fixture, o
 });
 
 /**
- * Registered layers whose card the walks do not start with, and why. The walks still switch them (test/contract/moves.ts).
+ * Registered layers whose card the walks here do not start with, and why. O1's drawn walks replay only REPLAYED moves,
+ * so they never switch it either; O4's (layerReads.test.ts) and C3's (layers.test.ts) walks do (test/contract/moves.ts).
  */
 const NOT_AT_SETUP: Partial<Record<Event["type"], string>> = {
-  // Started on, O1 finds its screen-plane offsets at step 0 of the scripted walk differ (2e-4) between the live and a
-  // fresh viewport on the frame fixtures, on main as on this branch: a finding of its own, not this registry's.
-  setLineDiagram: "O1 path dependence of the line diagram's offsets when started on (pre-existing, ADR 0145 S6 report)",
+  // Started on, O1 finds its offsets at step 0 of the scripted walk differ between the live and a fresh viewport on the
+  // frame fixtures (frame3d [15]: 0.4847 live, 0.1600 fresh), identical on main: a finding of its own (#3424).
+  setLineDiagram: "O1 path dependence of the line diagram's offsets when started on (pre-existing on main, #3424)",
 };
 
 /**

@@ -21,9 +21,16 @@ changed:
   child order changes; nothing draws by it).
 - The caps read every held column up front (`capInputs`), so the user-result
   column they wait on is a declared read.
+- The layers' `setClippingPlanes` (arrows, step glyphs, cracks, hinges, the
+  line diagram, AEM) are removed: the scene's stamp is the one path.
 
 Oracle O4 (`test/contract/layerReads.test.ts`) records what each registered
-layer's sync reads over the walks of every contract fixture, and fails on a
-read its spec does not declare and on a declaration it never reads. The
-contract's layer lists (`layers.test.ts` LAYERS, `scene.test.ts` SETUP) derive
-from the registry, and the Gauss markers join the move table.
+layer's sync reads over the walks of every contract fixture (coloured by a
+contour), the variants contours as states, and a user result and a User
+Combination on real files. It fails on a read its spec does not declare, on a
+declaration it never reads, and (D7) on a declared read no move replaces
+unless a reason is named. The contract's layer lists (`layers.test.ts` LAYERS,
+`scene.test.ts` SETUP, which now holds a section plane so O1-O3 compare the
+caps) derive from the registry. The move table gains the Gauss markers, the
+contour, the selection, the hover and the reference ghost; a viewport-drawn
+skip is held to writing no declared read.
