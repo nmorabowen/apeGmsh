@@ -58,7 +58,7 @@ const ABANDONED = null;
 
 export interface JobSpec<V> {
   /** The store slot its status is reported to (`s.jobs[name]`); a spec with a `slot` reports to that instead, and only names itself. */
-  name: JobName | "resultStep" | "deform" | "contourRange" | "contourScan" | "lineRange" | "lineScan";
+  name: JobName | "resultStep" | "deform" | "contourRange" | "contourScan" | "lineRange" | "lineScan" | "particleFrame" | "particlePick" | "particleHistory";
   /** Every store path `key` and `run` read, as data. The full key is the value at each; test/contract/effects.test.ts probes them. */
   reads: readonly StatePath[];
   /**

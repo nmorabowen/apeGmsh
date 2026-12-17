@@ -63,6 +63,8 @@ export interface ParticleStageInfo {
 
 /** The particle frame the effects last pushed to the viewport (the arrays never enter the store). */
 export interface ParticleFrameInfo {
+  /** the particle-frame job's key for the request this reports (effects/particles.ts, ADR 0145 D5); the job's status slot */
+  key?: string;
   stage: number;
   output: number;
   status: "loading" | "ready" | "failed";
@@ -116,6 +118,8 @@ export interface ParticlesState {
 
 /** The picked particles at one output (main's `particles:pick`). */
 export interface ParticlePickInfo {
+  /** the pick job's key for the request this reports (effects/particles.ts, ADR 0145 D5) */
+  key?: string;
   stage: number;
   output: number;
   ids: number[];
@@ -127,6 +131,8 @@ export interface ParticlePickInfo {
 
 /** One field's history at the picked particles (main's `particles:history`): `values[i]` is (nOutputs * nComp) for `ids[i]`, NaN where absent. */
 export interface ParticleHistoryData {
+  /** the history job's key for the request this reports (effects/particles.ts, ADR 0145 D5) */
+  key?: string;
   stage: number;
   field: string;
   ids: number[];
