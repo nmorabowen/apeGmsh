@@ -21,20 +21,15 @@ import type { LadrunoLineStationStep } from "../reader/ladruno.ts";
 import { contourView, geometryPairing, legendEntryColour, selectedElementsOf } from "../state/selectors.ts";
 import { colormapTexture, NO_DATA_U, rampUv, setLineRamp } from "./colormapTexture.ts";
 import { combinationColours, contourColours, contourShownKey, differenceColours, elementColours, noDataShades, toLinear, userResultColours, type ContourShades, type StepValues } from "./contour.ts";
-import { CapLayer, releaseAware } from "./caps.ts";
+import { releaseAware } from "./caps.ts";
 import { SectionClip, sliderBox } from "./clip.ts";
 import { BuildingMarks } from "./buildingMarks.ts";
 import { BuildingCamera } from "./buildingCamera.ts";
 import { cornerNormals, slabAttribute, slabLinePositions, slabPositions, slabTopology, type SlabTopology } from "./shellSlab.ts";
 import { chromeRects, freeRectOf, GizmoInteractor, PlaneGizmos, type GizmoView } from "./gizmo.ts";
 import { applyGhostVisibility, drawnPositions, edgesShown, frameFocus, gatherInto, ghostObjects, missingMarkerObjects, writePositions, type FullPositions } from "./deform.ts";
-import { LineDiagramLayer } from "./lineDiagram.ts";
-import { EntitiesLayer } from "./entities.ts";
-import { CracksLayer } from "./cracks.ts";
-import { GaussLayer } from "./gauss.ts";
-import { LoadsLayer, PrincipalLayer, ReactionsLayer, SupportsLayer, VectorsLayer } from "./loads.ts";
-import { HingesLayer } from "./hinges.ts";
-import { AemArrowsLayer, SpringsLayer } from "./springs.ts";
+import { LAYER_SPECS, LayerSet, type LayerContext, type Layers } from "./layers/registry.ts";
+import { AemArrowsLayer } from "./springs.ts";
 import { makeNodePoints, nodePositions, setNodeSize, uniqueNodeVertices, type NodeVertices } from "./nodes.ts";
 import { AemLayer, aemLookFor, type AemFrame } from "./aem.ts";
 import { particleBounds, ParticleLayer, particleUnder, type ParticleFrame, type ParticleLook } from "./particles.ts";
@@ -121,6 +116,13 @@ function onlyCameraChanged(s: State, prev: State | null): boolean {
   return true;
 }
 
+/**
+ * ADR 0145 D3: the viewport's layers are the registry's (layers/registry.ts), each under its registry name
+ * (`viewport.hinges`, `viewport.caps`): made, added, synced and disposed by `layers`, never declared here one by one.
+ * The constructor assigns them from `layers.layers`.
+ */
+export interface Viewport extends Layers {}
+
 export class Viewport {
   readonly renderer: THREE.WebGLRenderer;
   readonly perspCamera: THREE.PerspectiveCamera;
@@ -161,8 +163,6 @@ export class Viewport {
   private offsetJointMap: Int32Array | null = null;
   private nodePoints: THREE.Points | null = null;
   private nodeVertices: NodeVertices | null = null;
-  /** The Gauss point and station markers, outside `content`: a rebuild of the mesh keeps the placed layout. */
-  private readonly gauss = new GaussLayer();
   private lineMaterials: LineMaterial[] = [];
   private index: MeshIndex | null = null;
   /** what the content group was built for: SceneInputs.drawn at the last rebuild */
@@ -181,21 +181,8 @@ export class Viewport {
   private x!: SceneInputs;
   /** V4c1: what the contour colours show now: the step, range and colormap key, or `no-data`; null when not colouring by contour. */
   contourApplied: string | null = null;
-  readonly lineDiagram: LineDiagramLayer;
-  readonly loads = new LoadsLayer();
-  readonly reactions = new ReactionsLayer();
-  readonly vectors = new VectorsLayer();
-  readonly principal = new PrincipalLayer();
-  /** The Cracks card: a disc in each crack plane at the Gauss points (renderer/cracks.ts). */
-  readonly cracks = new CracksLayer();
-  /** The Springs card: one force arrow per zero-length spring of the results step. */
-  readonly springs = new SpringsLayer();
-  /** The Hinges card: one marker per moment hinge of the Ladruno beams. */
-  readonly hinges = new HingesLayer();
-  /** The Display card's BC toggle: restraint glyphs at the supports. */
-  readonly supports = new SupportsLayer();
-  /** VU8: the `/entities` of the set's `.user.h5` (renderer/entities.ts). */
-  readonly entities = new EntitiesLayer();
+  /** ADR 0145 D3: every layer synced from the store (layers/registry.ts), each keyed on what its spec declares it reads. */
+  readonly layers = new LayerSet(LAYER_SPECS);
   /** ADR 0134 D5: the MPM particles (renderer/particles.ts), filled per output by the effects (`showParticles`). */
   readonly particles = new ParticleLayer();
   /** the last particle frame shown, so a theme change can recolour it; null with none */
@@ -216,8 +203,6 @@ export class Viewport {
   /** V4e2: the plane gizmos (clip-exempt, unpickable) and their pointer gestures, ahead of the navigator. */
   readonly gizmos = new PlaneGizmos();
   readonly gizmoInput: GizmoInteractor;
-  /** V4e3: the cut-face caps (clip-exempt, unpickable), sliced on release and on a step change (renderer/caps.ts). */
-  readonly caps = new CapLayer();
   /** ADR 0143 S3: the building cut's level traces and off-axis mark (renderer/buildingMarks.ts). */
   readonly marks = new BuildingMarks();
   /** ADR 0143 S3: the building view's camera (renderer/buildingCamera.ts); `instant` in the harness and agent renders (§4.3). */
@@ -262,18 +247,18 @@ export class Viewport {
     this.keyLight = new THREE.DirectionalLight(toHexNumber(DARK.keyLight), 1.4);
     this.keyLight.position.set(0.5, 0.8, 1);
     this.perspCamera.add(this.keyLight);
-    this.lineDiagram = new LineDiagramLayer(this.camera);
-    this.scene.add(this.content, this.highlight, this.geometryLayer, this.lineDiagram.root, this.loads.root, this.reactions.root, this.vectors.root, this.principal.root, this.cracks.root, this.springs.root, this.hinges.root, this.supports.root, this.entities.root);
+    Object.assign(this, this.layers.layers);
+    // The line diagram's screen plane follows the camera (a frame-driven writer, ADR 0145 D4).
+    this.lineDiagram.setCamera(this.camera);
+    this.scene.add(this.content, this.highlight, this.geometryLayer, ...this.layers.roots());
     // ADR 0134 D5: after the node layer's group (`content`), as the card asks.
     this.scene.add(this.particles.root);
     // ADR 0142 D5: Contract 2 AEM rigid-block and interface-crack layer.
     this.scene.add(this.aem.root, this.aemArrows.root);
     // V4d: the ghost and the missing-displacement markers (shown with the mesh, never on the geometry phase).
-    this.scene.add(this.ghost, this.markers, this.gauss.root, this.picker.hoverGroup);
+    this.scene.add(this.ghost, this.markers, this.picker.hoverGroup);
     // V4e2: the gizmos (renderer/gizmo.ts): skipped by the clip stamping, never a raycast target.
     this.scene.add(this.gizmos.root);
-    // V4e3: the caps, likewise skipped by the clip stamping (each is trimmed by the other planes itself).
-    this.scene.add(this.caps.root);
     // ADR 0143 S3: the building cut's traces, skipped by the clip stamping; its off-axis mark in an SVG layer over the canvas.
     this.scene.add(this.marks.root);
     if (this.marks.layer) host.appendChild(this.marks.layer);
@@ -347,17 +332,10 @@ export class Viewport {
     this.keyLight.intensity = mode === "light" ? 0.95 : 1.4;
     this.halo.setTheme(mode);
     // ADR 0143 S1b: the traces, handles and caps take the theme's tokens.
+    // The registered layers read the theme from SceneInputs when onScene syncs them, right after this.
     this.gizmos.setTheme(mode);
     this.marks.setTheme(mode);
-    this.loads.setTheme(mode);
-    this.reactions.setTheme(mode);
-    this.vectors.setTheme(mode);
-    this.principal.setTheme(mode);
-    this.springs.setTheme(mode);
     this.aemArrows.setTheme(mode);
-    this.hinges.setTheme(mode);
-    this.supports.setTheme(mode);
-    this.entities.setTheme(mode);
     if (this.particleFrame) this.particles.show({ ...this.particleFrame, fit: false }, this.particleLook());
     if (this.aemFrame) {
       this.aem.show({ ...this.aemFrame, fit: false }, aemLookFor(mode));
@@ -372,10 +350,7 @@ export class Viewport {
     if (s.mesh) {
       this.rebuild(s, s.mesh);
       if (s.selection.decls.length || s.selection.nodes.length) this.setHighlight(s, false);
-      this.syncLineDiagram(s);
-      this.syncLoads(s);
     }
-    this.syncEntities(s);
     this.notifyView();
     this.requestRender();
   }
@@ -437,7 +412,7 @@ export class Viewport {
     const self = this;
     const gizmo = new GizmoInteractor({
       // V4e3: a release ends the drag in the gizmo's own handler, and moves no plane; the caps are sliced right after it.
-      element: releaseAware(element, () => this.settleCaps()),
+      element: releaseAware(element, () => this.syncLayers()),
       rayAt: (x, y) => {
         this.aim(x, y);
         const r = this.raycaster.ray;
@@ -637,20 +612,9 @@ export class Viewport {
     this.nav.dispose();
     this.gizmoInput.dispose();
     this.gizmos.dispose();
-    this.caps.dispose();
+    this.layers.dispose();
     this.buildingCamera.stop();
     this.marks.dispose();
-    this.lineDiagram.dispose();
-    this.loads.dispose();
-    this.reactions.dispose();
-    this.vectors.dispose();
-    this.principal.dispose();
-    this.cracks.dispose();
-    this.springs.dispose();
-    this.gauss.dispose();
-    this.hinges.dispose();
-    this.supports.dispose();
-    this.entities.dispose();
     this.particles.dispose();
     this.aem.dispose();
     this.aemArrows.dispose();
@@ -686,25 +650,9 @@ export class Viewport {
   }
 
   private onScene(s: State, prev: State | null): void {
-    // V4e1: the planes move in place; every material already shares them.
-    if (!prev || s.clip !== prev.clip) {
-      if (this.clip.sync(s.clip)) {
-        this.lineDiagram.setClippingPlanes(this.clip.planes);
-        this.loads.setClippingPlanes(this.clip.planes);
-        this.reactions.setClippingPlanes(this.clip.planes);
-        this.vectors.setClippingPlanes(this.clip.planes);
-        this.principal.setClippingPlanes(this.clip.planes);
-        this.cracks.setClippingPlanes(this.clip.planes);
-        this.springs.setClippingPlanes(this.clip.planes);
-        this.hinges.setClippingPlanes(this.clip.planes);
-        this.supports.setClippingPlanes(this.clip.planes);
-        this.aem.setClippingPlanes(this.clip.planes);
-    this.aemArrows.setClippingPlanes(this.clip.planes);
-        this.requestRender();
-      }
-    }
+    // V4e1: the planes move in place; `clip.beforeRender` puts them on every material in the scene before each frame.
+    if ((!prev || s.clip !== prev.clip) && this.clip.sync(s.clip)) this.requestRender();
     this.syncGizmos(s, prev);
-    this.settleCaps(s);
     this.onGeometry(s, prev);
     if (!prev || s.mesh !== prev.mesh) {
       // ADR 0134 D5 / ADR 0142 D5: a mesh beside standalone particles/AEM (or its close) changes the rail's width.
@@ -712,10 +660,7 @@ export class Viewport {
       this.setMesh(s.mesh);
       this.applyVisibility(s);
       this.setHighlight(s);
-      this.syncGauss(s);
-      this.syncLineDiagram(s);
-      this.syncLoads(s);
-      this.syncEntities(s);
+      this.syncLayers(s);
       return;
     }
     if (
@@ -732,10 +677,7 @@ export class Viewport {
     if (s.selection !== prev.selection) this.setHighlight(s);
     if (s.visibility.colourBy === "contour") this.recolour(s);
     this.redeform(s);
-    this.syncGauss(s);
-    this.syncLineDiagram(s);
-    this.syncLoads(s);
-    this.syncEntities(s);
+    this.syncLayers(s);
   }
 
   /** The node markers: built on first use, then only shown, hidden and resized. */
@@ -762,12 +704,6 @@ export class Viewport {
   setStationsSource(source: () => (StationPoints & { key: string }) | null): void {
     this.sources.stations = source;
     this.derive();
-  }
-
-  /** The Gauss point and beam station markers (renderer/gauss.ts), read from this viewport's SceneInputs. */
-  private syncGauss(s: State): void {
-    const changed = this.gauss.sync(s, this.blobs, this.x, this.activeTheme, (m) => queueMicrotask(() => this.store.dispatch({ type: "gaussMeasured", ...m })));
-    if (changed) this.requestRender();
   }
 
   /** The markers of the drawn nodes, at the drawn (deformed while it shows) positions. */
@@ -845,36 +781,22 @@ export class Viewport {
   /** Where the 3-D line diagram's step data comes from (app.ts wires the effects). */
   setLineDiagramSource(source: () => { key: string; step: LadrunoLineStationStep } | null): void {
     this.sources.lineDiagram = source;
-    this.syncLineDiagram(this.store.get(), this.derive());
+    this.derive();
+    this.syncLayers();
   }
 
-  private syncLineDiagram(s: State = this.store.get(), x: SceneInputs = this.x): void {
-    if (this.lineDiagram.sync(s, this.blobs, x)) this.requestRender();
-  }
-
-  private syncEntities(s: State = this.store.get()): void {
-    if (this.entities.sync(s, this.blobs)) this.requestRender();
-  }
-
-  private syncLoads(s: State = this.store.get()): void {
-    // The overlay cards' glyphs: placed on SceneInputs.positions, coloured from its held step, on its drawn elements.
-    const x = this.x;
-    const { positions: at, held, drawn } = x;
-    const loads = this.loads.sync(s, this.blobs, x);
-    const supports = this.supports.sync(s, this.blobs, at);
-    const vectors = this.vectors.sync(s, this.blobs, at, held.step);
-    const principal = this.principal.sync(s, this.blobs, x);
-    const cracks = this.cracks.sync(s, this.blobs, x);
-    const springs = this.springs.sync(s, this.blobs, x);
-    // The card says how many springs no element could be found for (drawn anyway): reported once the build settles.
-    if (this.springs.unjoined !== s.springs.unjoined) {
-      const unjoined = this.springs.unjoined;
-      queueMicrotask(() => this.store.get().springs.unjoined !== unjoined && this.store.dispatch({ type: "setSprings", unjoined }));
-    }
-    const hinges = this.hinges.sync(s, this.blobs, at, held.step, drawn);
-    if (this.reactions.sync(s, this.blobs, at, held.step) || loads || supports || vectors || principal || cracks || springs || hinges) {
-      this.requestRender();
-    }
+  /**
+   * ADR 0145 D3: every registered layer follows the state and this viewport's SceneInputs (layers/registry.ts), each
+   * only when something it declares it reads was replaced. A count a layer measured for its card is dispatched once
+   * the pass is over.
+   */
+  private syncLayers(s: State = this.store.get()): void {
+    const c: LayerContext = {
+      blobs: this.blobs,
+      dragging: this.gizmoInput.dragging || this.sliding,
+      report: (e, due) => queueMicrotask(() => (!due || due(this.store.get())) && this.store.dispatch(e)),
+    };
+    if (this.layers.sync(s, this.x, c)) this.requestRender();
   }
 
   /**
@@ -895,21 +817,13 @@ export class Viewport {
     if (changed || this.sliding) this.requestRender();
   }
 
-  /**
-   * V4e3: the caps follow the state, hidden while a plane is dragged (a gizmo
-   * or a panel slider) and sliced again once it is released: on every state
-   * change, after a gizmo release (`releaseAware`) and a slider release.
-   */
-  private settleCaps(s: State = this.store.get()): void {
-    if (this.caps.sync(s, this.blobs, this.x, this.gizmoInput.dragging || this.sliding)) this.requestRender();
-  }
-
   /** V4e3: a panel offset slider is held (true) or released (app.ts wires the planes panel). */
   setSliding(on: boolean): void {
     if (this.sliding === on) return;
     this.sliding = on;
     if (!on) this.gizmos.setSlide(null);
-    this.settleCaps();
+    // V4e3: the caps hide while a plane is held and are sliced again once it is released.
+    this.syncLayers();
     this.requestRender();
   }
 
@@ -919,9 +833,7 @@ export class Viewport {
     const s = this.store.get();
     this.derive(s);
     this.redeform(s);
-    this.syncLineDiagram(s);
-    this.syncLoads(s);
-    this.settleCaps(s);
+    this.syncLayers(s);
   }
 
   /** The ghost shows behind a deformed mesh, when the user asked for it. */
@@ -1084,7 +996,7 @@ export class Viewport {
     this.sources.step = source;
     this.derive();
     this.recolour(this.store.get());
-    this.settleCaps();
+    this.syncLayers();
   }
 
   /** VU7b-2, VU16, VU10: where the column contours' values come from (app.ts wires the feeds). */
@@ -1092,7 +1004,7 @@ export class Viewport {
     Object.assign(this.sources, sources);
     this.derive();
     this.recolour(this.store.get());
-    this.settleCaps();
+    this.syncLayers();
   }
 
   /**

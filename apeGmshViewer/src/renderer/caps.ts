@@ -330,8 +330,8 @@ function row(step: StepValues, name: string, what: string): Float64Array {
  * column is the read shown), and the planes.
  */
 export function capInputs(s: State, blobs: BlobStore, x: SceneInputs): CapInputs {
-  const { combination, difference } = x.held;
-  const step = x.held.step;
+  // Every column the contour may colour from, read up front: the registry keys the caps on each (layers/registry.ts).
+  const { combination, difference, userResult, step } = x.held;
   const t = solidTable(s, blobs);
   if ("none" in t) return t;
   if (!x.drawn || !x.points || !x.positions) return { none: "no mesh is loaded" };
@@ -341,7 +341,7 @@ export function capInputs(s: State, blobs: BlobStore, x: SceneInputs): CapInputs
   const v = contourView(s);
   if (v.state === "combination" && combination?.key !== v.key) return { wait: true };
   if (v.state === "difference" && difference?.key !== v.key) return { wait: true };
-  if (v.state === "user" && userResultOnHand(v, x.held.userResult) === null) return { wait: true };
+  if (v.state === "user" && userResultOnHand(v, userResult) === null) return { wait: true };
   if (deformed && x.positions.disp?.key !== d.keys.disp) return { wait: true };
   if ((v.state === "ready" || v.state === "element") && !stepIsShown(s, step)) return { wait: true };
   // VR5-j8: a step whose range could not be measured is never coloured, so the caps say why instead of waiting
@@ -398,7 +398,7 @@ export function capInputs(s: State, blobs: BlobStore, x: SceneInputs): CapInputs
     }
     case "user": {
       // Checked above: the column on hand is the read shown.
-      const held = userResultOnHand(v, x.held.userResult)!;
+      const held = userResultOnHand(v, userResult)!;
       values = vertexValues(sub.cornerNodes, columnOf(held.ids), [held.values], false);
       break;
     }

@@ -266,17 +266,6 @@ export class CracksLayer {
     return true;
   }
 
-  setClippingPlanes(planes: THREE.Plane[]): void {
-    this.material.clippingPlanes = planes;
-    this.material.needsUpdate = true;
-    this.tickMaterial.clippingPlanes = planes;
-    this.tickMaterial.needsUpdate = true;
-    this.ribbonMaterial.clippingPlanes = planes;
-    this.ribbonMaterial.needsUpdate = true;
-    this.coreMaterial.clippingPlanes = planes;
-    this.coreMaterial.needsUpdate = true;
-  }
-
   dispose(): void {
     this.geometry.dispose();
     this.material.dispose();

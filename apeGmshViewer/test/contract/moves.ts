@@ -8,6 +8,7 @@
 // there. `atomic` is the deterministic part (isolate, swap: one dispatch that rewrites the whole hidden list);
 // `walk` is the seeded random part. Both are lazy, so each draw sees the state the previous move left.
 
+import { fieldsOf, gaussFields } from "../../src/state/contour.ts";
 import { collectResolvedPatterns } from "../../src/state/loadsCore.ts";
 import { principalFieldsOf } from "../../src/state/selectors.ts";
 import { vectorFieldsOf } from "../../src/state/vectors.ts";
@@ -81,6 +82,26 @@ const otherPhases = (s: State): PhaseKey[] =>
   s.phase.axis.filter((k) => k.kind !== "results" && JSON.stringify(k) !== JSON.stringify(s.phase.at));
 const phaseName = (k: PhaseKey): string => (k.kind === "stage" ? `stage ${k.index}` : k.kind);
 
+/** The elements a pick can name: the mesh's, as declarations of the loaded model. */
+const declaredElements = (s: State): DeclPath[] => elementsOf(s).filter((d) => d in s.decls);
+const pickOf = (decl: DeclPath) => ({ decl, at: null, nodes: null });
+
+/**
+ * The contour fields the stage shown offers (stage 0 off the results phases): the first two components of each nodal
+ * field and of each element field that can be drawn. An element pick is answered in two turns (the join of its rows,
+ * then the step read again with the component), so a walk compares only once both have landed (#3426).
+ */
+function contourPicks(s: State): { source: "nodal" | "element"; field: string; component: string }[] {
+  const st = s.results?.stages[shown(s)?.stage ?? 0];
+  if (!st || s.phase.at?.kind === "combination") return [];
+  return [
+    ...fieldsOf(st).flatMap((f) => f.components.slice(0, 2).map((c) => ({ source: "nodal" as const, field: f.name, component: c.key }))),
+    ...gaussFields(st.gauss)
+      .filter((f) => f.refused === null)
+      .flatMap((f) => f.components.slice(0, 2).map((c) => ({ source: "element" as const, field: f.name, component: c.key }))),
+  ];
+}
+
 /**
  * A value digest of the slices of the state the moves target (not their identity: a reducer that rebuilds an equal
  * object is not a change), so a walk can tell whether a move moved anything.
@@ -89,6 +110,8 @@ export function digest(s: State): string {
   return JSON.stringify([
     s.phase.at, s.stage, s.deform, s.visibility.hidden, s.visibility.opacity, s.clip.planes, s.clip.cutFace, s.clip.applyCuts, s.contour.sourceUnits, s.contour.targetUnits,
     s.hinges, s.springs, s.cracks, s.principal, s.vectors, s.reactions, s.loads, s.supports, lineDiagramControls(s),
+    s.visibility.colourBy, s.contour.source, s.contour.field, s.contour.component, s.contour.gauss, s.contour.range, s.contour.cmap, s.contour.levels,
+    s.selection.decls, s.hover, s.gaussPoints.on, s.gaussPoints.size,
   ]);
 }
 
@@ -550,6 +573,78 @@ const moves = {
   setLoads: tweak(cardOf("setLoads")),
 
   setLineDiagram: lineDiagramOn,
+
+  // The Gauss point and station markers (a registered layer, renderer/gauss.ts): on, now and then off; their size.
+  setGaussPoints: (c) => {
+    if (!c.state.gaussPoints.on) return move("Gauss points on", { type: "setGaussPoints", on: true });
+    return c.rng() < 0.1 ? move("Gauss points off", { type: "setGaussPoints", on: false }) : null;
+  },
+  setGaussSize: (c) => {
+    const size = pick(c.rng, [4, 8, 14].filter((v) => v !== c.state.gaussPoints.size));
+    return move(`Gauss size ${size}`, { type: "setGaussSize", size });
+  },
+  // The contour (the caps colour by it; the deformed shape and the line diagram read its source).
+  setColourBy: (c) => {
+    const by = pick(c.rng, (["group", "role", "contour"] as const).filter((b) => b !== c.state.visibility.colourBy));
+    return move(`colour by ${by}`, { type: "setColourBy", by });
+  },
+  setContourField: (c) => {
+    const options = contourPicks(c.state).filter((p) => !(p.source === c.state.contour.source && p.field === c.state.contour.field && p.component === c.state.contour.component));
+    if (options.length === 0) return null;
+    const p = pick(c.rng, options);
+    return move(`contour ${p.source} ${p.field}/${p.component}`, { type: "setContourField", ...p });
+  },
+  setContourGauss: (c) => {
+    const mode = pick(c.rng, (["cell", "cell_averaged", "node", "node_discrete"] as const).filter((m) => m !== c.state.contour.gauss));
+    return move(`contour Gauss ${mode}`, { type: "setContourGauss", mode });
+  },
+  setContourRange: (c) => {
+    const range = pick(c.rng, (["history", "step", "fixed"] as const).filter((r) => r !== c.state.contour.range));
+    return move(`contour range ${range}`, range === "fixed" ? { type: "setContourRange", range, fixed: { min: 0, max: 1 } } : { type: "setContourRange", range });
+  },
+  setContourCmap: (c) => {
+    const cmap = pick(c.rng, CMAPS.filter((m) => m !== c.state.contour.cmap));
+    return move(`contour cmap ${cmap}`, { type: "setContourCmap", cmap });
+  },
+  setContourLevels: (c) => {
+    const levels = pick(c.rng, [0, 5, 10].filter((l) => l !== c.state.contour.levels));
+    return move(`contour levels ${levels}`, { type: "setContourLevels", levels });
+  },
+  // The theme (every layer re-colours; a walk needs the harness's theme target, contour/harness.ts withThemeTarget).
+  setTheme: (c) => {
+    const theme = c.state.theme === "dark" ? "light" : "dark";
+    return move(`theme ${theme}`, { type: "setTheme", theme });
+  },
+  // The variants difference: only with a compare set open (no contract fixture has one; layerReads.test.ts opens vu10's).
+  setDifference: (c) => {
+    if (c.state.variants.compare?.status !== "open") return null;
+    const on = !c.state.variants.difference;
+    return move(`difference ${on ? "on" : "off"}`, { type: "setDifference", on });
+  },
+  setReferenceGhost: (c) => move(`reference ghost ${c.state.deform.ghost ? "off" : "on"}`, { type: "setReferenceGhost", on: !c.state.deform.ghost }),
+
+  // The selection and the hover (the line diagram draws the selected and hovered elements' diagrams).
+  hover: (c) => {
+    const decls = declaredElements(c.state);
+    if (c.state.hover !== null && c.rng() < 0.3) return move("hover off", { type: "hover", at: null });
+    return decls.length ? move("hover", { type: "hover", at: pickOf(pick(c.rng, decls)) }) : null;
+  },
+  select: (c) => {
+    const decls = declaredElements(c.state);
+    return decls.length ? move("select", { type: "select", pick: pickOf(pick(c.rng, decls)) }) : null;
+  },
+  selectAdd: (c) => {
+    const decls = declaredElements(c.state);
+    return decls.length ? move("select add", { type: "selectAdd", pick: pickOf(pick(c.rng, decls)) }) : null;
+  },
+  selectDecls: (c) => {
+    const decls = declaredElements(c.state);
+    return decls.length ? move("select elements", { type: "selectDecls", decls: sample(c.rng, decls, Math.min(decls.length, 1 + int(c.rng, 3))) }) : null;
+  },
+  clearSelection: (c) => (c.state.selection.decls.length ? move("clear selection", { type: "clearSelection" }) : null),
+  undoSelection: () => move("undo selection", { type: "undoSelection" }),
+  redoSelection: () => move("redo selection", { type: "redoSelection" }),
+
   setLineDiagramComponent: lineDiagramControl("setLineDiagramComponent"),
   setLineDiagramScale: lineDiagramControl("setLineDiagramScale"),
   setLineDiagramPlane: lineDiagramControl("setLineDiagramPlane"),
@@ -568,8 +663,13 @@ const UI = "UI only: ";
 const ANSWER = "effects answer: ";
 /** The file set itself changes; the fixtures are fixed here, and S1's re-read moves open them again. */
 const FILES = "file lifecycle: ";
-/** Drawn by the viewport itself, which no registered mesh-overlay layer reads; joins when that drawing is a layer (ADR 0145 S6, S8). */
-const VIEWPORT = "viewport-drawn, no registered layer reads it (joins in S6/S8): ";
+/**
+ * Drawn by the viewport itself (ADR 0145 S8): the event writes no path a registered layer declares, which
+ * test/contract/layerReads.test.ts checks on a sample of each such event.
+ */
+export const VIEWPORT = "viewport-drawn, writes no path a registered layer reads (joins in S8): ";
+/** A registered layer reads what it writes, but no fixture here can produce it; the reads are probed as states. */
+const NO_FIXTURE = "no fixture here produces it: ";
 /** Drawn by a layer outside C3's overlays (AEM, particles, building marks); joins when it does (S1). */
 const OTHER = "not a mesh-overlay layer (joins with its own slice): ";
 
@@ -585,30 +685,30 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   fileChanged: { skip: FILES + "a file changed on disk; the effects re-read it" },
   memoryStatus: { skip: UI + "main's memory reading, shown in the banner" },
   zoneRefused: { skip: FILES + "a refused zone, shown in the banner" },
-  select: { skip: VIEWPORT + "the selection highlight (selection.ts)" },
-  selectAdd: { skip: VIEWPORT + "the selection highlight (selection.ts)" },
-  selectDecls: { skip: VIEWPORT + "the selection highlight (selection.ts)" },
-  clearSelection: { skip: VIEWPORT + "the selection highlight (selection.ts)" },
+  select: moves.select,
+  selectAdd: moves.selectAdd,
+  selectDecls: moves.selectDecls,
+  clearSelection: moves.clearSelection,
   setWorkspaceKind: { skip: UI + "the sets panel's Nodes / Elements toggle" },
-  selectNodes: { skip: VIEWPORT + "the selection highlight (selection.ts)" },
-  undoSelection: { skip: VIEWPORT + "the selection highlight (selection.ts)" },
-  redoSelection: { skip: VIEWPORT + "the selection highlight (selection.ts)" },
+  selectNodes: { skip: VIEWPORT + "the node selection highlight (selection.nodes)" },
+  undoSelection: moves.undoSelection,
+  redoSelection: moves.redoSelection,
   setSelectThrough: { skip: UI + "a selection mode, no scene state" },
   setSelectLasso: { skip: UI + "a selection mode, no scene state" },
-  selectSet: { skip: VIEWPORT + "the selection highlight (selection.ts)" },
-  hover: { skip: VIEWPORT + "the hover halo" },
+  selectSet: { skip: NO_FIXTURE + "a sets workspace row; it resolves to selectDecls or selectNodes, which are moves or a sampled skip" },
+  hover: moves.hover,
   setHidden: moves.setHidden,
   isolate: moves.isolate,
   showAll: moves.showAll,
   setEdges: { skip: VIEWPORT + "edge lines" },
   setOpacity: moves.setOpacity,
-  setColourBy: { skip: VIEWPORT + "surface colour mode" },
+  setColourBy: moves.setColourBy,
   toggleExtrudeFrames: { skip: VIEWPORT + "frame extrusion" },
   toggleShowOffsets: { skip: VIEWPORT + "frame offsets" },
   setNodes: { skip: VIEWPORT + "node markers" },
   setNodeSize: { skip: VIEWPORT + "node marker size" },
-  setGaussPoints: { skip: VIEWPORT + "Gauss point markers" },
-  setGaussSize: { skip: VIEWPORT + "Gauss marker size" },
+  setGaussPoints: moves.setGaussPoints,
+  setGaussSize: moves.setGaussSize,
   gaussMeasured: { skip: ANSWER + "the viewport's count of the Gauss markers it placed" },
   setPhase: moves.setPhase,
   inspectorPin: { skip: UI + "the inspector's pins" },
@@ -616,7 +716,7 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   requestSource: { skip: UI + "go to source, answered by the effects" },
   sourceResult: { skip: ANSWER + "go to source" },
   frameSelection: { skip: UI + "moves the camera, which is outside the scene digest (ADR 0145 D4)" },
-  setTheme: { skip: VIEWPORT + "the theme re-colours every layer; joins with SceneInputs.theme (S2)" },
+  setTheme: moves.setTheme,
   selectStage: moves.selectStage,
 
   // results.ts
@@ -654,11 +754,11 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   variantSwitched: { skip: ANSWER + "main's answer to a variant switch" },
   variantCompare: { skip: FILES + "opens another variant as the compare set" },
   compareOpened: { skip: ANSWER + "main's answer to a compare" },
-  setDifference: { skip: VIEWPORT + "the contour shows the difference of two variants" },
+  setDifference: moves.setDifference,
   differenceRead: { skip: ANSWER + "the difference's read" },
   compareModelRead: { skip: ANSWER + "the compare model's read" },
   compareUserRead: { skip: ANSWER + "the compare user read" },
-  showCompareUser: { skip: VIEWPORT + "the contour shows a compare user result" },
+  showCompareUser: { skip: NO_FIXTURE + "a compare user result needs a compare variant; layerReads.test.ts probes it as a state" },
   compareUserResultRead: { skip: ANSWER + "a compare user result's read" },
 
   // workspace.ts
@@ -670,13 +770,13 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   dismissWorkspaceAside: { skip: UI + "a banner" },
 
   // contour.ts
-  setContourField: { skip: VIEWPORT + "the contour colours the surfaces" },
-  setContourGauss: { skip: VIEWPORT + "the contour colours the surfaces" },
+  setContourField: moves.setContourField,
+  setContourGauss: moves.setContourGauss,
   contourElementJoin: { skip: ANSWER + "the effects' join of the contour's element rows" },
   jobStatus: { skip: ANSWER + "job status (ADR 0145 D5), changes no scene input; skip proof lands with SceneInputs in S2" },
-  setContourRange: { skip: VIEWPORT + "the contour range" },
-  setContourCmap: { skip: VIEWPORT + "the contour colormap" },
-  setContourLevels: { skip: VIEWPORT + "the contour bands" },
+  setContourRange: moves.setContourRange,
+  setContourCmap: moves.setContourCmap,
+  setContourLevels: moves.setContourLevels,
   setContourUnits: moves.setContourUnits,
   contourStepRange: { skip: ANSWER + "the effects' range of the step shown" },
   contourScan: { skip: ANSWER + "the effects' history scan" },
@@ -684,7 +784,7 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   // deform.ts
   setDeform: moves.setDeform,
   setDeformScale: moves.setDeformScale,
-  setReferenceGhost: { skip: VIEWPORT + "the undeformed reference ghost" },
+  setReferenceGhost: moves.setReferenceGhost,
   deformMeasured: { skip: ANSWER + "the effects' count of nodes with no displacement" },
 
   // clip.ts
@@ -699,10 +799,10 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   setShowGizmos: moves.setShowGizmos,
   setClipGizmo: moves.setClipGizmo,
   setCutFace: moves.setCutFace,
-  chooseBuildingView: { skip: VIEWPORT + "a building view is section planes (building.ts); its cuts only trim the caps, and no fixture here has a building registration (test/building/fixture.test.ts holds the trim)" },
-  clearBuildingView: { skip: VIEWPORT + "a building view is section planes (building.ts); its cuts only trim the caps, and no fixture here has a building registration (test/building/fixture.test.ts holds the trim)" },
-  setBuildingDepth: { skip: VIEWPORT + "a building view is section planes (building.ts); its cuts only trim the caps, and no fixture here has a building registration (test/building/fixture.test.ts holds the trim)" },
-  setBuildingOffset: { skip: VIEWPORT + "a building view is section planes (building.ts); its cuts only trim the caps, and no fixture here has a building registration (test/building/fixture.test.ts holds the trim)" },
+  chooseBuildingView: { skip: NO_FIXTURE + "a building view is section planes (building.ts); its cuts only trim the caps, and no fixture here has a building registration (test/building/fixture.test.ts holds the trim)" },
+  clearBuildingView: { skip: NO_FIXTURE + "a building view is section planes (building.ts); its cuts only trim the caps, and no fixture here has a building registration (test/building/fixture.test.ts holds the trim)" },
+  setBuildingDepth: { skip: NO_FIXTURE + "a building view is section planes (building.ts); its cuts only trim the caps, and no fixture here has a building registration (test/building/fixture.test.ts holds the trim)" },
+  setBuildingOffset: { skip: NO_FIXTURE + "a building view is section planes (building.ts); its cuts only trim the caps, and no fixture here has a building registration (test/building/fixture.test.ts holds the trim)" },
   setBuildingOtherSide: moves.setBuildingOtherSide,
   setShowGrid: moves.setShowGrid,
 

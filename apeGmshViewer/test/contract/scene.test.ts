@@ -52,9 +52,10 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as THREE from "three";
+import { LAYER_SPECS } from "../../src/renderer/layers/registry.ts";
 import type { Viewport } from "../../src/renderer/viewport.ts";
 import type { Event, State } from "../../src/state/types.ts";
-import { opened, tick } from "../contour/harness.ts";
+import { opened, tick, withThemeTarget } from "../contour/harness.ts";
 import { makeReactionSet } from "../spec/reactions.ts";
 import { drawnBy, fieldNames, freshHere, freshScene, movedState, sceneOf, settle, viewportOver, type Fresh, type Opened } from "./headless.ts";
 import { BASELINE } from "./baseline.ts";
@@ -148,18 +149,28 @@ test("IDLE_PIN names exactly the fixtures the walk runs: a key for no fixture, o
   );
 });
 
-/** Every overlay card on, the deformed shape and its reference ghost on: the state each walk starts from. */
+/**
+ * Registered layers whose card the walks here do not start with, and why. O1's drawn walks replay only REPLAYED moves,
+ * so they never switch it either; O4's (layerReads.test.ts) and C3's (layers.test.ts) walks do (test/contract/moves.ts).
+ */
+const NOT_AT_SETUP: Partial<Record<Event["type"], string>> = {
+  // Started on, O1 finds its offsets at step 0 of the scripted walk differ between the live and a fresh viewport on the
+  // frame fixtures (frame3d [15]: 0.4847 live, 0.1600 fresh), identical on main: a finding of its own (#3424).
+  setLineDiagram: "O1 path dependence of the line diagram's offsets when started on (pre-existing on main, #3424)",
+};
+
+/**
+ * Every registered layer's card on (src/renderer/layers/registry.ts: a new layer is walked from its first commit, unless
+ * NOT_AT_SETUP says why not), the deformed shape and its reference ghost on, and a section plane (the caps): the state each
+ * walk starts from.
+ */
 const SETUP: Event[] = [
-  { type: "setHinges", on: true },
-  { type: "setSprings", on: true },
-  { type: "setCracks", on: true },
-  { type: "setPrincipal", on: true },
-  { type: "setVectors", on: true },
-  { type: "setReactions", on: true },
-  { type: "setLoads", on: true } as Event,
-  { type: "setSupports", on: true },
+  ...Object.values(LAYER_SPECS).flatMap((spec): Event[] => (spec.card && !(spec.card in NOT_AT_SETUP) ? [{ type: spec.card, on: true } as Event] : [])),
   { type: "setDeform", on: true },
   { type: "setReferenceGhost", on: true },
+  // A section plane, so the walks compare the caps (contour_staged's column is x in 0..1; elsewhere it trims the model).
+  { type: "addClipPlane", normal: [1, 0, 0] },
+  { type: "setClipOffset", id: "plane-1", offset: 0.5 },
 ];
 
 /** A move of the state, applied, optionally without waiting for it to settle (playback skipping). */
@@ -196,6 +207,10 @@ function movePool(s: State): Move[] {
   moves.push({ what: "edges on", events: [{ type: "setEdges", on: true }], wait: true });
   moves.push({ what: "opacity 0.5", events: [{ type: "setOpacity", value: 0.5 }], wait: true });
   moves.push({ what: "opacity 1", events: [{ type: "setOpacity", value: 1 }], wait: true });
+  // A theme switch mid-walk and back: a layer's own theme cache must follow it as a fresh layer does.
+  const theme = s.theme === "dark" ? "light" : "dark";
+  moves.push({ what: `theme ${theme}`, events: [{ type: "setTheme", theme }], wait: true });
+  moves.push({ what: `theme ${s.theme}`, events: [{ type: "setTheme", theme: s.theme }], wait: true });
   moves.push({ what: "node markers on", events: [{ type: "setNodes", on: true }], wait: true });
   moves.push({ what: "node markers off", events: [{ type: "setNodes", on: false }], wait: true });
   if (groups.length >= 2) {
@@ -216,6 +231,7 @@ function movePool(s: State): Move[] {
 function replayOf(s: State): Event[] {
   return [
     ...SETUP,
+    { type: "setTheme", theme: s.theme },
     { type: "setPhase", at: s.phase.at! },
     { type: "setDeformScale", scale: s.deform.scale },
     { type: "setDeform", on: s.deform.on },
@@ -232,11 +248,11 @@ const SCENE_SEEDS = Number(process.env["APEGMSH_SCENE_SEEDS"] ?? DEFAULT_SEEDS);
 const WALK_LENGTH = 8;
 
 /**
- * MOVES' generators whose state `replayOf` carries (the phase and step, the deformed shape, what is hidden), so O1's
+ * MOVES' generators whose state `replayOf` carries (the phase and step, the deformed shape, what is hidden, the theme), so O1's
  * fresh run reaches the walk's state. The cards', the contour units' and the stage selection's moves need a replay of
  * the whole state (movedState and replayOf grown to every MOVES dimension): ADR 0145 S2b.
  */
-const REPLAYED: ReadonlySet<Event["type"]> = new Set(["setPhase", "setResultStep", "setDeform", "setDeformScale", "setHidden", "isolate", "showAll"]);
+const REPLAYED: ReadonlySet<Event["type"]> = new Set(["setPhase", "setResultStep", "setDeform", "setDeformScale", "setHidden", "isolate", "showAll", "setTheme"]);
 const DRAWN = GENERATORS.filter(([type]) => REPLAYED.has(type));
 
 /**
@@ -399,7 +415,7 @@ for (const [model, results] of FIXTURES) {
     const workers: Promise<void>[] = [];
     let checks = 0;
     for (let seed = 0; seed <= SCENE_SEEDS; seed++) {
-      const h = await opened(path(model), path(results));
+      const h = withThemeTarget(await opened(path(model), path(results)));
       const v = viewportOver(h);
       opens.push({ h, v });
       const watch = watchFrames(h, v);
@@ -448,7 +464,7 @@ for (const [model, results] of FIXTURES) {
 /** O3 over one fixture's scripted moves: every case of a property written by more than one method in one pass. `plant` may add a writer first (the self-test). */
 async function o3Cases(model: string, results: string, plant: (v: Viewport) => void = () => {}): Promise<Set<string>> {
   const cases = new Set<string>();
-  const h = await opened(path(model), path(results));
+  const h = withThemeTarget(await opened(path(model), path(results)));
   const v = viewportOver(h);
   opens.push({ h, v });
   plant(v.viewport);
@@ -506,11 +522,11 @@ test("O3 one writer: within one sync pass, each object's visible and each buffer
 });
 
 test("O3 self-test: a third writer of a known two-writer property is a new case, not a known one", async () => {
-  // Planted under onScene's last callee: it rewrites the edges' visibility (to the same value) in every pass.
+  // Planted under onScene's last callee (the registry's sync, ADR 0145 S6): it rewrites the edges' visibility (to the same value) in every pass.
   const plant = (vp: Viewport) => {
-    const v = vp as unknown as Record<string, unknown> & { edges: THREE.Object3D | null; syncEntities: (...a: unknown[]) => unknown };
-    const orig = v.syncEntities;
-    v.syncEntities = function zPlantedWriter(this: typeof v, ...a: unknown[]) {
+    const v = vp as unknown as Record<string, unknown> & { edges: THREE.Object3D | null; syncLayers: (...a: unknown[]) => unknown };
+    const orig = v.syncLayers;
+    v.syncLayers = function zPlantedWriter(this: typeof v, ...a: unknown[]) {
       if (this.edges) this.edges.visible = this.edges.visible;
       return orig.apply(this, a);
     };

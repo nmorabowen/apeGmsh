@@ -74,7 +74,6 @@ export class AemLayer {
   readonly root = new THREE.Group();
   private stageKey: string | null = null;
   private layout: AemBlockLayout | null = null;
-  private clippingPlanes: THREE.Plane[] = [];
 
   private triBuf: Float32Array | null = null;
   private triColBuf: Float32Array | null = null;
@@ -101,15 +100,6 @@ export class AemLayer {
   /** Number of rigid blocks currently drawn. */
   get blockCount(): number {
     return this.layout?.numBlocks ?? 0;
-  }
-
-  /** Apply section clipping planes to all active AEM materials. */
-  setClippingPlanes(planes: THREE.Plane[]): void {
-    this.clippingPlanes = planes;
-    for (const mat of this.materials()) {
-      mat.clippingPlanes = planes;
-      mat.needsUpdate = true;
-    }
   }
 
   /** Draw one AEM frame in place, or clear and dispose everything when `frame === null`. */
@@ -227,7 +217,6 @@ export class AemLayer {
       polygonOffset: true,
       polygonOffsetFactor: 1,
       polygonOffsetUnits: 1,
-      clippingPlanes: this.clippingPlanes,
     });
     triMat.color.setRGB(1, 1, 1);
     const blockMesh = new THREE.Mesh(triGeo, triMat);
@@ -243,7 +232,6 @@ export class AemLayer {
       color: look.edge,
       transparent: true,
       opacity: look.theme === "light" ? 0.72 : 0.48,
-      clippingPlanes: this.clippingPlanes,
     });
     const blockEdges = new THREE.LineSegments(edgeGeo, edgeMat);
     blockEdges.name = "aem block edges";
@@ -258,7 +246,6 @@ export class AemLayer {
       color: look.ghost,
       transparent: true,
       opacity: look.theme === "light" ? 0.36 : 0.28,
-      clippingPlanes: this.clippingPlanes,
     });
     const ghostEdges = new THREE.LineSegments(ghostGeo, ghostMat);
     ghostEdges.name = "aem reference ghost";
@@ -288,7 +275,6 @@ export class AemLayer {
       vertexColors: true,
       transparent: true,
       opacity: 0.95,
-      clippingPlanes: this.clippingPlanes,
     });
     const crackLines = new THREE.LineSegments(lineGeo, lineMat);
     crackLines.name = "aem interface cracks";
@@ -311,7 +297,6 @@ export class AemLayer {
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
-      clippingPlanes: this.clippingPlanes,
     });
     const crackRibbons = new THREE.Mesh(ribbonGeo, ribbonMat);
     crackRibbons.name = "aem interface ribbons";
@@ -320,14 +305,6 @@ export class AemLayer {
     crackRibbons.raycast = () => {};
     this.crackRibbons = crackRibbons;
     this.root.add(crackRibbons);
-  }
-
-  private materials(): THREE.Material[] {
-    const out: THREE.Material[] = [];
-    for (const o of [this.blockMesh, this.blockEdges, this.ghostEdges, this.crackLines, this.crackRibbons]) {
-      if (o) out.push(o.material as THREE.Material);
-    }
-    return out;
   }
 
   private disposeStage(): void {
