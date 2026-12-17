@@ -11,10 +11,7 @@
 import type { ParticleHarnessJob } from "./main/ipc.ts";
 import type { LadrunoLineStationStep } from "./reader/ladruno.ts";
 import type { BlobStore } from "./state/blobs.ts";
-import { loadGeometry } from "./state/geometry.ts";
-import { loadModel } from "./state/load.ts";
 import { gaussFields } from "./state/contour.ts";
-import { spatialNdm } from "./state/deform.ts";
 import { collapseZeroLength } from "./state/kernels/deform.ts";
 import type { StationPoints } from "./state/gaussPoints.ts";
 import type { ParticleFrame } from "./renderer/particles.ts";
@@ -31,7 +28,8 @@ import { contourRangeJob, contourScanJob, type ScanRead, type StepRange } from "
 import { hingeHistoryJob } from "./effects/hinges.ts";
 import { gaussSizeJob, hingeSizeJob, nodeSizeJob } from "./effects/autoSize.ts";
 import { workspacePreviewJob } from "./effects/workspacePreview.ts";
-import { resultsOpenJob, resultsReading, type ResultsOpened } from "./effects/resultsOpen.ts";
+import { resultsOpenJob, type ResultsOpened } from "./effects/resultsOpen.ts";
+import { artifactReading, setOpenJob, type SetRead } from "./effects/setOpen.ts";
 import { lineRangeJob, lineScanJob, scanIds, type LineRange } from "./effects/lineDiagram.ts";
 import { materialTestJobOf } from "./state/materialTest.ts";
 import { materialTestCsvName, materialTestCsvOf, materialTestPointsOf } from "./state/materialTestForm.ts";
@@ -44,7 +42,8 @@ import { applyTheme } from "./theme/tokens.ts";
 import { membersOf, setKindOf } from "./state/workspace.ts";
 import type { ArtifactKind, ElementJoinVerdict, HingeHistory, ParticlePickInfo, ResultsInfo, State, WorkspaceEdit, WorkspaceIn, WorkspacePageEdit, WorkspaceSaveIn } from "./state/types.ts";
 import { VARIANT_DOORS, type Bridge, type FrameTarget, type OpenSet, type StudyFeed } from "./effects/bridge.ts";
-import { blobRefsOf, modelExtras, parseRefusal, provenanceStatus, sameArray, withNodes, type DisplacementData, type StepData } from "./effects/data.ts";
+import { blobRefsOf, sameArray, type DisplacementData, type StepData } from "./effects/data.ts";
+import { MAX_REREADS } from "./state/reduce.ts";
 
 // VR4-e: the bridge types and the data helpers live in effects/bridge.ts and effects/data.ts; these names stay importable from here.
 export type { Bridge, FrameTarget, OpenSet, ParticleHarnessJob } from "./effects/bridge.ts";
@@ -62,25 +61,10 @@ export class Effects {
   private readonly store: Store;
   private readonly blobs: BlobStore;
   private readonly bridge: Bridge;
-  /** The latest open wins: a read that finishes after a newer open started is dropped. */
-  private openToken = 0;
-  private reading = false;
-  /** Failed re-reads of the current path after a mid-read change; reset by a successful read or a new path. */
-  private retries = 0;
-  private retryPath: string | null = null;
   private frameTarget: FrameTarget | null = null;
   /** VA1: the document the theme effect styles (app.ts attaches `document`). */
   private themeTarget: Document | null = null;
   private readonly off: (() => void)[] = [];
-
-  /**
-   * How long a rewrite of the model or of its geometry waits for the other
-   * sibling's rewrite before both are re-read (a D1 re-run rewrites both;
-   * each run mints a new session_id, so reading one alone would pair a new
-   * file with an old one and flash the stale-geometry notice).
-   */
-  private readonly setWindowMs: number;
-  private setTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** The last beam stations read, per file and stage: a step still loading keeps them, since they do not change within a stage. */
   private lastStations: { file: string; seq: number; points: StationPoints & { key: string } } | null = null;
@@ -172,29 +156,13 @@ export class Effects {
     const aemIndex = aemIndexJob(store, bridge);
     this.aemIndex = new Job(aemIndex.spec, store);
     this.aemFrame = new Job(aemFrameJob(store, bridge, { index: aemIndex.index }), store);
-    this.setWindowMs = opts.setWindowMs ?? 1000;
+    this.setOpen = new Job(setOpenJob(store, blobs, bridge, { windowMs: opts.setWindowMs ?? 1000 }), store);
     // VU9a: the sets panel's saves reach main in every mode; main writes only from the human's window and refuses the rest.
     this.carryWorkspaceSaves();
-    // A file rewritten on disk (D1 rewrites on every run) is read again; one
-    // that changes mid-read is re-read when that read ends (see `open`).
+    // A file rewritten on disk (D1 rewrites on every run) is read again, and one that changes mid-read is read once more when
+    // that read ends: the model and geometry reads are one Job (effects/setOpen.ts), over what the store marks as being read or stale.
     this.off.push(
-      this.store.subscribe((s, prev) => {
-        const m = s.artifacts.model;
-        // Only a change of the artifact itself (a `fileChanged`) asks for a read: an event that touches nothing of it (a job landing, a camera move) never re-reads a model that stays stale after its retries ran out.
-        if (!m || !m.stale || this.reading || m === prev.artifacts.model) return;
-        if (Effects.isSet(s)) return this.scheduleSetReload();
-        // A change after the retries ran out starts a fresh count.
-        if (m.status === "failed" && m.path === this.retryPath && this.retries >= Effects.MAX_RETRIES) this.retries = 0;
-        void this.open(m.path);
-      }),
-      // The geometry sibling is re-read the same way (no retries: a failed
-      // read shows, and the next change reads it again).
-      this.store.subscribe((s, prev) => {
-        const g = s.artifacts.geometry;
-        if (!g || !g.stale || this.readingGeometry || g === prev.artifacts.geometry) return;
-        if (Effects.isSet(s)) return this.scheduleSetReload();
-        void this.openGeometry(g.path);
-      }),
+      this.store.subscribe((s) => this.setOpen.sync(s)),
       // Go-to-source: a panel dispatches `requestSource`; this answers it.
       this.store.subscribe((s) => {
         const r = s.source.request;
@@ -208,11 +176,10 @@ export class Effects {
     // fetched whenever the phase names a step that is not the one fetched.
     this.off.push(
       this.store.subscribe((s) => this.resultsOpen.sync(s)),
-      // The index read, replaced or closed: the blobs it put and the stations read from it go with it, and the state's own are kept.
+      // The index, the model or the geometry read, replaced or closed: the blobs it put go with it, and the state's own are kept; the stations read from the index go with it.
       this.store.subscribe((s, prev) => {
-        if (s.results === prev.results) return;
-        this.lastStations = null;
-        this.blobs.retain(blobRefsOf(s));
+        if (s.results !== prev.results) this.lastStations = null;
+        if (s.results !== prev.results || s.mesh !== prev.mesh || s.geometry !== prev.geometry) this.blobs.retain(blobRefsOf(s));
       }),
       this.store.subscribe((s) => this.stepJob.sync(s)),
       this.store.subscribe((s) => this.hingeHistory.sync(s)),
@@ -290,14 +257,14 @@ export class Effects {
     if (target !== null && this.aemShown !== null) this.pushAem(this.aemShown);
   }
 
-  private readingGeometry = false;
-  private geometryToken = 0;
   private sourceSeq = 0;
 
   // -- V4b: results ----------------------------------------------------------
 
-  /** Opens of the results file still waiting for their read to settle (`openResults`); `dispose` settles them false. */
+  /** Opens of a file still waiting for their read to settle (`openResults`, `open`, `openGeometry`); `dispose` settles them false. */
   private readonly resultWaiters = new Set<(ok: boolean) => void>();
+  /** The model and its geometry sibling's reads (effects/setOpen.ts, one Job: ADR 0145 D5). */
+  private readonly setOpen: Job<SetRead>;
   /** The results file's index read (effects/resultsOpen.ts, a Job: ADR 0145 D5). */
   private readonly resultsOpen: Job<ResultsOpened>;
   /** The automatic marker sizes (effects/autoSize.ts) and the workspace save's members (effects/workspacePreview.ts): Jobs, ADR 0145 D5. */
@@ -357,6 +324,11 @@ export class Effects {
    */
   openResults(path: string): Promise<boolean> {
     this.store.dispatch({ type: "fileOpened", artifact: "results", path });
+    return this.readSettled("results", path);
+  }
+
+  /** Resolve, once the read of `path` asked as `artifact` settles, with whether it is the one shown and ready (another path opened, or a close, settles it false). */
+  private readSettled(artifact: ArtifactKind, path: string): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
       let off: () => void = () => {};
       const settle = (ok: boolean): void => {
@@ -365,87 +337,14 @@ export class Effects {
         resolve(ok);
       };
       const check = (s: State): void => {
-        const r = s.artifacts.results;
-        if (r?.path === path && resultsReading(s)) return;
+        const r = s.artifacts[artifact];
+        if (r?.path === path && artifactReading(r)) return;
         settle(r?.path === path && r.status === "ready");
       };
       this.resultWaiters.add(settle);
       off = this.store.subscribe(check);
       check(this.store.get());
     });
-  }
-
-  /** A loaded model with a loaded geometry sibling: their rewrites reload as one set. */
-  private static isSet(s: State): boolean {
-    return s.artifacts.model?.status === "ready" && s.artifacts.geometry?.status === "ready";
-  }
-
-  private scheduleSetReload(): void {
-    if (this.setTimer !== null) return;
-    this.setTimer = setTimeout(() => {
-      this.setTimer = null;
-      void this.reloadSet();
-    }, this.setWindowMs);
-  }
-
-  /**
-   * Re-read whichever of the model and its geometry went stale in the window,
-   * then land them in one `setLoaded`, so the pairing is judged on the new
-   * pair only. A failed read is reported as usual and the other still lands.
-   */
-  private async reloadSet(): Promise<void> {
-    const s = this.store.get();
-    const mPath = s.artifacts.model?.stale ? s.artifacts.model.path : null;
-    const gPath = s.artifacts.geometry?.stale && typeof this.bridge.openGeometry === "function" ? s.artifacts.geometry.path : null;
-    if (!mPath && !gPath) return;
-    const mt = mPath ? ++this.openToken : -1;
-    const gt = gPath ? ++this.geometryToken : -1;
-    if (mPath) {
-      this.reading = true;
-      this.store.dispatch({ type: "fileOpened", artifact: "model", path: mPath });
-    }
-    if (gPath) {
-      this.readingGeometry = true;
-      this.store.dispatch({ type: "fileOpened", artifact: "geometry", path: gPath });
-    }
-    const fail = (artifact: "model" | "geometry", path: string, error: string) => {
-      const refusal = parseRefusal(error);
-      if (refusal) this.store.dispatch({ type: "zoneRefused", artifact, ...refusal });
-      this.store.dispatch({ type: "fileFailed", artifact, path, error });
-    };
-    const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
-    try {
-      const [mr, gr] = await Promise.all([
-        mPath ? this.bridge.openModel(mPath).catch((err: unknown) => ({ ok: false as const, error: message(err) })) : null,
-        gPath ? this.bridge.openGeometry!(gPath).catch((err: unknown) => ({ ok: false as const, error: message(err) })) : null,
-      ]);
-      let model = null, geometry = null;
-      if (mPath && mr && mt === this.openToken) {
-        if (!mr.ok) fail("model", mPath, mr.error);
-        else {
-          const prov = mr.provenance;
-          model = {
-            ...withNodes(loadModel(mr.model, this.blobs, prov?.ok ? prov.zone : null, prov && !prov.ok ? provenanceStatus(prov) : null, modelExtras(mr)), mr.model, this.blobs),
-            ndm: spatialNdm(mr.model.meta, mr.model.neutralVersion),
-          };
-        }
-      }
-      if (gPath && gr && gt === this.geometryToken) {
-        if (!gr.ok) fail("geometry", gPath, gr.error);
-        else if (!gr.geometry) fail("geometry", gPath, "the file has no /geometry zone");
-        else geometry = loadGeometry(gr.geometry, this.blobs, gr.sizeBytes, gr.readMs);
-      }
-      if (model || geometry) {
-        this.store.dispatch({ type: "setLoaded", model, geometry });
-        this.blobs.retain(blobRefsOf(this.store.get()));
-      }
-    } finally {
-      if (mt === this.openToken) this.reading = false;
-      if (gt === this.geometryToken) this.readingGeometry = false;
-      // A change that arrived during the reads starts another window.
-      const after = this.store.get();
-      if (after.artifacts.model?.stale || after.artifacts.geometry?.stale) this.scheduleSetReload();
-    }
   }
 
   /** Answer a `requestSource`: open the editor at the declaration's line, or say why not. */
@@ -459,106 +358,21 @@ export class Effects {
     this.store.dispatch({ type: "sourceResult", decl, ok: res.ok, reason: res.ok ? null : (res.reason ?? "go-to-source failed") });
   }
 
-  /** Read a geometry sibling into the store; the latest open wins. */
-  async openGeometry(path: string): Promise<boolean> {
-    const token = ++this.geometryToken;
+  /** Read a geometry sibling into the store (effects/setOpen.ts); the latest open wins. */
+  openGeometry(path: string): Promise<boolean> {
     this.store.dispatch({ type: "fileOpened", artifact: "geometry", path });
-    if (typeof this.bridge.openGeometry !== "function") return false; // a build without the reader: recorded, not read
-    this.readingGeometry = true;
-    try {
-      const res = await this.bridge.openGeometry(path);
-      if (token !== this.geometryToken) return false;
-      if (!res.ok) {
-        const refusal = parseRefusal(res.error);
-        if (refusal) this.store.dispatch({ type: "zoneRefused", artifact: "geometry", ...refusal });
-        this.store.dispatch({ type: "fileFailed", artifact: "geometry", path, error: res.error });
-        return false;
-      }
-      if (!res.geometry) {
-        this.store.dispatch({ type: "fileFailed", artifact: "geometry", path, error: "the file has no /geometry zone" });
-        return false;
-      }
-      const load = loadGeometry(res.geometry, this.blobs, res.sizeBytes, res.readMs);
-      for (const w of load.info.warnings) console.warn(w);
-      this.store.dispatch({ type: "fileLoaded", artifact: "geometry", load });
-      this.blobs.retain(blobRefsOf(this.store.get()));
-      return true;
-    } catch (err) {
-      if (token !== this.geometryToken) return false;
-      this.store.dispatch({ type: "fileFailed", artifact: "geometry", path, error: err instanceof Error ? err.message : String(err) });
-      return false;
-    } finally {
-      if (token === this.geometryToken) {
-        this.readingGeometry = false;
-        // A change that arrived during this read: read once more (a set reads with its model, so the pair lands together). The
-        // reducer keeps `stale` through the landing for it; the listener ignores events that touch nothing of the artifact.
-        const g = this.store.get().artifacts.geometry;
-        if (g && g.path === path && g.stale) {
-          if (Effects.isSet(this.store.get())) this.scheduleSetReload();
-          else void this.openGeometry(path);
-        }
-      }
-    }
+    if (typeof this.bridge.openGeometry !== "function") return Promise.resolve(false); // a build without the reader: recorded, not read
+    return this.readSettled("geometry", path);
   }
 
-  /** Open a model artifact; resolves true when it loaded and is still the latest open. */
-  async open(path: string): Promise<boolean> {
-    const token = ++this.openToken;
-    this.reading = true;
-    if (this.retryPath !== path) {
-      this.retryPath = path;
-      this.retries = 0;
-    }
+  /** Open a model artifact (effects/setOpen.ts); resolves true when it loaded and is still the latest open. */
+  open(path: string): Promise<boolean> {
     this.store.dispatch({ type: "fileOpened", artifact: "model", path });
-    let loaded = false;
-    try {
-      const res = await this.bridge.openModel(path);
-      if (token !== this.openToken) return false;
-      if (!res.ok) {
-        const refusal = parseRefusal(res.error);
-        if (refusal) this.store.dispatch({ type: "zoneRefused", artifact: "model", ...refusal });
-        this.store.dispatch({ type: "fileFailed", artifact: "model", path, error: res.error });
-        return false;
-      }
-      const prov = res.provenance;
-      // V4d: the model's spatial dimension rides with the load (state/deform.ts `spatialNdm`).
-      const load = {
-        ...withNodes(loadModel(res.model, this.blobs, prov?.ok ? prov.zone : null, prov && !prov.ok ? provenanceStatus(prov) : null, modelExtras(res)), res.model, this.blobs),
-        ndm: spatialNdm(res.model.meta, res.model.neutralVersion),
-      };
-      for (const w of load.info.warnings) console.warn(w);
-      // One line per read, so a double load shows in the Electron log.
-      console.info(`apeGmshViewer: loaded ${path} (read ${Math.round(load.info.readMs)} ms)`);
-      this.store.dispatch({ type: "fileLoaded", artifact: "model", load });
-      this.blobs.retain(blobRefsOf(this.store.get()));
-      loaded = true;
-      return true;
-    } catch (err) {
-      if (token !== this.openToken) return false;
-      const error = err instanceof Error ? err.message : String(err);
-      this.store.dispatch({ type: "fileFailed", artifact: "model", path, error });
-      return false;
-    } finally {
-      if (token === this.openToken) {
-        this.reading = false;
-        if (loaded) this.retries = 0;
-        // A fileChanged that arrived during this read: read once more. After
-        // a failed read too (it may have hit a half-written file), but at
-        // most MAX_RETRIES times in a row, so a broken file does not loop.
-        const m = this.store.get().artifacts.model;
-        if (m && m.path === path && m.stale) {
-          if (loaded) void this.open(path);
-          else if (this.retries < Effects.MAX_RETRIES) {
-            this.retries++;
-            void this.open(path);
-          } else console.warn(`apeGmshViewer: ${path} changed during ${Effects.MAX_RETRIES} failed reads; not read again until it changes`);
-        }
-      }
-    }
+    return this.readSettled("model", path);
   }
 
   /** Failed re-reads allowed in a row after a mid-read change. */
-  static readonly MAX_RETRIES = 3;
+  static readonly MAX_RETRIES = MAX_REREADS;
 
   /**
    * The files a V2f `onOpen` names: the model, the geometry and (V4b) the
@@ -566,10 +380,7 @@ export class Effects {
    */
   openSet(set: OpenSet): void {
     if (set.geometry) void this.openGeometry(set.geometry);
-    else {
-      this.geometryToken++;
-      this.store.dispatch({ type: "fileClosed", artifact: "geometry" });
-    }
+    else this.store.dispatch({ type: "fileClosed", artifact: "geometry" });
     if (set.results) void this.openResults(set.results);
     else this.store.dispatch({ type: "fileClosed", artifact: "results" });
     if (set.model) void this.open(set.model);
@@ -874,8 +685,6 @@ export class Effects {
 
   /** Detach everything `attach` and the bridge subscriptions registered. */
   dispose(): void {
-    if (this.setTimer !== null) clearTimeout(this.setTimer);
-    this.setTimer = null;
     for (const f of this.off.splice(0)) f();
     this.elementJoin.dispose();
     this.stepJob.dispose();
@@ -886,6 +695,7 @@ export class Effects {
     this.lineScan.dispose();
     this.hingeHistory.dispose();
     this.resultsOpen.dispose();
+    this.setOpen.dispose();
     this.nodeSize.dispose();
     this.hingeSize.dispose();
     this.gaussSize.dispose();

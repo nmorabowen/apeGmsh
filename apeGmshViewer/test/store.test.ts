@@ -613,7 +613,9 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 test("effects: open(A) then open(B); A resolving last does not replace B (latest wins)", async () => {
   const { reads, store, effects, modelAt } = harness();
   const pa = effects.open("A.h5");
+  await tick(); // A is asked of main past the tick of its open (S9k: opens in one tick ask for the last only); B replaces it in flight
   const pb = effects.open("B.h5");
+  await tick();
   assert.equal(reads.length, 2);
   reads[1]!.d.resolve({ ok: true, model: modelAt("B.h5") });
   assert.equal(await pb, true);
@@ -628,6 +630,7 @@ test("effects: open(A) then open(B); A resolving last does not replace B (latest
 test("effects: a fileChanged that arrives during a read is read once more afterwards", async () => {
   const { reads, store, effects, modelAt } = harness();
   const p = effects.open("A.h5");
+  await tick();
   store.dispatch({ type: "fileChanged", path: "A.h5" });
   assert.equal(reads.length, 1, "the change is queued, not read while a read runs");
   reads[0]!.d.resolve({ ok: true, model: modelAt("A.h5") });
@@ -646,6 +649,7 @@ test("effects: a fileChanged during a read that fails is retried, at most MAX_RE
   const { reads, store, effects, modelAt } = harness();
   const fail = { ok: false as const, error: "/nodes is missing" };
   const p = effects.open("A.h5");
+  await tick();
   store.dispatch({ type: "fileChanged", path: "A.h5" });
   reads[0]!.d.resolve(fail);
   assert.equal(await p, false);
@@ -678,6 +682,7 @@ test("effects: an open set with results: null closes the results artifact", asyn
   effects.openSet({ model: "A.h5", geometry: "A.geometry.h5", results: null } satisfies OpenSet);
   assert.equal(store.get().artifacts.results, null);
   assert.equal(store.get().artifacts.geometry?.path, "A.geometry.h5");
+  await tick();
   reads[0]!.d.resolve({ ok: true, model: modelAt("A.h5") });
   await tick();
   assert.equal(store.get().artifacts.model?.status, "ready");
@@ -689,6 +694,7 @@ test("effects: an open set with results: null closes the results artifact", asyn
 test("effects: a refused read records the zone and the failure; the failure is never silent", async () => {
   const { reads, store, effects } = harness();
   const p = effects.open("old.h5");
+  await tick();
   reads[0]!.d.resolve({ ok: false, error: "neutral_schema_version 3.0.0: this app reads major 2 only" });
   assert.equal(await p, false);
   assert.match(refusalsOf(store.get())[0]!, /a newer apeGmsh.*3\.0\.0.*2\.10 and any later 2\.x/);

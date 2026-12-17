@@ -37,6 +37,7 @@ test("R1 geometry: a change during a successful read is read again (it was, on t
   const effects = new Effects(store, new BlobStore(), bridge);
   try {
     const p = effects.openGeometry(GEOMETRY);
+    await tick(); // main is asked past the tick of the open (S9k: a burst of opens asks for the last only)
     store.dispatch({ type: "fileChanged", path: GEOMETRY });
     held[0]!();
     assert.equal(await p, true);

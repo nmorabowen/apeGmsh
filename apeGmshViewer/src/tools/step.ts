@@ -54,18 +54,24 @@ function mount(host: ToolHost) {
     const key = JSON.stringify([s.stage, s.step, component]);
     if (key === rangeAsked) return;
     rangeAsked = key;
-    void host.request({ kind: "stepRange", stage: s.stage, step: s.step, component }).then((a: ToolAnswer) => {
-      if (key !== rangeAsked) return;
-      if (!a.ok) {
-        if (!a.superseded) range.textContent = a.error;
-        return;
-      }
-      if (a.kind !== "stepRange") return;
-      range.textContent =
-        a.min === null || a.max === null
-          ? `At step ${a.step + 1}: no ${component} value at any node`
-          : `At step ${a.step + 1}: ${component} from ${fmt(a.min)} to ${fmt(a.max)} over ${a.nodes.toLocaleString("en-US")} nodes`;
-    });
+    // The newest key wins; every request settles the line: an answer, its error, or (a request that rejects) its reason.
+    void host.request({ kind: "stepRange", stage: s.stage, step: s.step, component }).then(
+      (a: ToolAnswer) => {
+        if (key !== rangeAsked) return;
+        if (!a.ok) {
+          if (!a.superseded) range.textContent = a.error;
+          return;
+        }
+        if (a.kind !== "stepRange") return;
+        range.textContent =
+          a.min === null || a.max === null
+            ? `At step ${a.step + 1}: no ${component} value at any node`
+            : `At step ${a.step + 1}: ${component} from ${fmt(a.min)} to ${fmt(a.max)} over ${a.nodes.toLocaleString("en-US")} nodes`;
+      },
+      (err: unknown) => {
+        if (key === rangeAsked) range.textContent = `Could not read ${component} at step ${s.step + 1}: ${err instanceof Error ? err.message : String(err)}`;
+      },
+    );
   };
 
   return {

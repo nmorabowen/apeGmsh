@@ -355,6 +355,7 @@ test("(f) a model left stale after its retries ran out is read again only by a c
   const model = fileURLToPath(new URL("../../fixtures/elem_solid.h5", import.meta.url));
   try {
     const p = x.effects.open(model);
+    await tick(); // main is asked past the tick of the open (S9k)
     x.store.dispatch({ type: "fileChanged", path: model });
     reads[0]!.release();
     assert.equal(await p, false);
@@ -409,6 +410,7 @@ test("(f) a geometry changed during a failed read is read once more at its end; 
   const geometry = "G.geometry.h5";
   try {
     const p = x.effects.openGeometry(geometry);
+    await tick(); // main is asked past the tick of the open (S9k)
     x.store.dispatch({ type: "fileChanged", path: geometry });
     reads[0]!.release();
     assert.equal(await p, false);

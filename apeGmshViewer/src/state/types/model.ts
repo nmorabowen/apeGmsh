@@ -174,6 +174,12 @@ export interface ArtifactInfo {
    * stays `ready` and the data read is kept until the new read lands. The results read is a job over it (ADR 0145 S9j).
    */
   reading?: boolean;
+  /**
+   * Failed reads of this path in a row that ended with the file changed under them (`fileFailed` over a stale artifact):
+   * a read that failed after the file changed is tried again (it may have hit a half-written file), until the count passes
+   * MAX_REREADS; a change of the file after that starts a fresh count (ADR 0145 S9k).
+   */
+  misses?: number;
   sizeBytes: number;
   readMs: number;
   zones: Record<string, ZoneStatus>;

@@ -61,7 +61,7 @@ const ABANDONED = null;
 
 export interface JobSpec<V> {
   /** The store slot its status is reported to (`s.jobs[name]`); a spec with a `slot` reports to that instead, and only names itself. */
-  name: JobName | "resultStep" | "deform" | "contourRange" | "contourScan" | "lineRange" | "lineScan" | "particleIndex" | "particleFrame" | "particlePick" | "particleHistory" | "aemIndex" | "aemFrame" | "resultsOpen";
+  name: JobName | "resultStep" | "deform" | "contourRange" | "contourScan" | "lineRange" | "lineScan" | "particleIndex" | "particleFrame" | "particlePick" | "particleHistory" | "aemIndex" | "aemFrame" | "resultsOpen" | "setOpen";
   /** Every store path `key` and `run` read, as data. The full key is the value at each; test/contract/effects.test.ts probes them. */
   reads: readonly StatePath[];
   /**
@@ -103,6 +103,11 @@ export interface JobSpec<V> {
   slot?(s: State): JobStatus | null;
   /** Events that take the spec's own slot out of loading when nothing is wanted any more (a slot's status is not cleared by the job). */
   clear?(s: State): Event[];
+  /**
+   * A request that waits before it begins (a window that coalesces the changes of a set): resolves once it has waited, and
+   * `begin` is made after it, so nothing is marked as being read, and a change in the wait is not one during a read. Null: no wait.
+   */
+  start?(key: string): Promise<void> | null;
   /** A request still out is no longer wanted (another key is, or none): stop its producer. Its outcome never lands; asked again, the key runs afresh. */
   abandon?(key: string): void;
 }
@@ -313,6 +318,11 @@ export class Job<V> {
   private async loading(req: Req): Promise<void> {
     await undefined;
     if (this.disposed || this.current !== req) return;
+    const waiting = this.spec.start?.(req.key) ?? null;
+    if (waiting) {
+      await waiting;
+      if (this.disposed || this.current !== req) return;
+    }
     this.dispatchOwn(this.spec.begin?.(req.key) ?? []);
     this.report({ key: req.key, status: "loading" });
   }

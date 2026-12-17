@@ -156,6 +156,9 @@ function withoutElements(s: State, decls: readonly DeclPath[]): State["selection
   return { ...sel, decls: next, picks };
 }
 
+/** Failed reads in a row, after the first, that a file changing under them is read again (ArtifactInfo.misses). */
+export const MAX_REREADS = 3;
+
 function opened(path: string): ArtifactInfo {
   return {
     path,
@@ -361,8 +364,8 @@ function reduceEvent(s: State, e: Event): State {
     case "fileOpened": {
       const prev = s.artifacts[e.artifact];
       // The same path again (a reload after fileChanged) keeps what was read until the new read lands.
-      // A read of the results that is out when the path is asked again is that read: a change that arrived during it stays unread (the request joins a read that predates it).
-      const joins = e.artifact === "results" && prev?.path === e.path && prev.reading === true;
+      // A read that is out when its path is asked again is that read: a change that arrived during it stays unread (the request joins a read that predates it).
+      const joins = prev?.path === e.path && prev.reading === true;
       const info: ArtifactInfo = { ...(prev && prev.path === e.path ? { ...prev, stale: joins ? prev.stale : false, error: null } : opened(e.path)), reading: true };
       // Another results file: the metadata read from the old one goes with it.
       const clearedResults = e.artifact === "results" && !(prev && prev.path === e.path);
@@ -461,7 +464,9 @@ function reduceEvent(s: State, e: Event): State {
       // A fileChanged that arrived during the failed read keeps the artifact
       // stale (the read may have hit a half-written file); the effects retry.
       const stale = prev !== null && prev.path === e.path && prev.stale;
-      const info: ArtifactInfo = { ...(prev && prev.path === e.path ? prev : opened(e.path)), status: "failed", error: e.error, stale, reading: false };
+      // A read that failed after the file changed under it is counted: the effects read it again, up to MAX_REREADS in a row.
+      const misses = stale ? (prev && prev.path === e.path ? (prev.misses ?? 0) : 0) + 1 : 0;
+      const info: ArtifactInfo = { ...(prev && prev.path === e.path ? prev : opened(e.path)), status: "failed", error: e.error, stale, reading: false, misses };
       if (e.artifact === "geometry") return withPhase({ ...s, artifacts: { ...s.artifacts, geometry: info }, geometry: null });
       if (e.artifact === "results") {
         return withPhase({
@@ -571,7 +576,10 @@ function reduceEvent(s: State, e: Event): State {
       // Only marks the file stale: the sequence shown is still the one read,
       // so the stage selection stands until the re-read lands (fileLoaded
       // keeps it only if that row still names the same stage).
-      return { ...s, artifacts: { ...s.artifacts, [k]: { ...s.artifacts[k]!, stale: true } } };
+      const a = s.artifacts[k]!;
+      // A change after the re-reads ran out (a failed read, MAX_REREADS in a row, none out now) starts a fresh count.
+      const fresh = a.status === "failed" && a.reading !== true && (a.misses ?? 0) > MAX_REREADS;
+      return { ...s, artifacts: { ...s.artifacts, [k]: { ...a, stale: true, ...(fresh ? { misses: 0 } : {}) } } };
     }
     case "memoryStatus":
       return { ...s, memory: e.status };

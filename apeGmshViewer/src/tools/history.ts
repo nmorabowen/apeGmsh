@@ -33,14 +33,22 @@ function mount(host: ToolHost) {
     if (key === asked) return;
     asked = key;
     error = null;
-    void host.request({ kind: "nodeHistory", stage, node, component }).then((a: ToolAnswer) => {
-      if (key !== asked) return;
-      if (!a.ok) {
-        if (a.superseded) return;
-        error = a.error;
-      } else if (a.kind === "nodeHistory") data = { key, values: a.values };
-      if (ctx) draw(ctx);
-    });
+    // The newest key wins; every request settles the tile: its values, its error, or (a request that rejects) its reason.
+    void host.request({ kind: "nodeHistory", stage, node, component }).then(
+      (a: ToolAnswer) => {
+        if (key !== asked) return;
+        if (!a.ok) {
+          if (a.superseded) return;
+          error = a.error;
+        } else if (a.kind === "nodeHistory") data = { key, values: a.values };
+        if (ctx) draw(ctx);
+      },
+      (err: unknown) => {
+        if (key !== asked) return;
+        error = `Could not read node ${node}'s ${component}: ${err instanceof Error ? err.message : String(err)}`;
+        if (ctx) draw(ctx);
+      },
+    );
   };
 
   const draw = (c: ToolContext) => {
