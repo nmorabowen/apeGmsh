@@ -33,7 +33,7 @@ import { ResultsHost } from "../../src/main/results.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
 import { readCaseValues } from "../../src/reader/userSpectra.ts";
 import type { CompareIn, Event, State, VariantsIn } from "../../src/state/types.ts";
-import { harness, opened, until, withThemeTarget } from "../contour/harness.ts";
+import { harness, opened, tick, until, withThemeTarget } from "../contour/harness.ts";
 import { makeReactionSet } from "../spec/reactions.ts";
 import { atomic, GENERATORS, MOVES, rngOf, seedFor, VIEWPORT, walk, type Move } from "./moves.ts";
 
@@ -203,6 +203,12 @@ function settled(h: H): boolean {
   return true;
 }
 
+/** Wait until `settled`, judged once the effects have answered what was dispatched (test/contract/layers.test.ts `settle`, #3426). */
+async function settle(h: H, what: string): Promise<void> {
+  await tick();
+  await until(() => settled(h), what);
+}
+
 /**
  * Every card the registry names on, a section plane through the column (the caps), the deformed shape on, and the
  * surfaces coloured by a nodal contour (the caps colour by it, and the deformed shape reads its source).
@@ -297,7 +303,7 @@ async function probeOn(h: H, name: string, specs: Readonly<Record<string, LayerS
   turnOn(h, specs);
   const sy = syncer(h, specs, probes);
   let ran = 0;
-  await until(() => settled(h), `${name}: turned on`);
+  await settle(h, `${name}: turned on`);
   sy.live();
   // Where every card, the plane and the contour are on (the walks may turn them off).
   sy.states(h.store.get());
@@ -308,7 +314,7 @@ async function probeOn(h: H, name: string, specs: Readonly<Record<string, LayerS
       h.store.dispatch(e);
       sy.live();
     }
-    await until(() => settled(h), `${name}: ${m.what}`);
+    await settle(h, `${name}: ${m.what}`);
     const xa = sy.live();
     sy.note(before, xb, h.store.get(), xa);
     sy.fresh();
@@ -465,7 +471,7 @@ async function probeVariants(specs: Readonly<Record<string, LayerSpec>>, probes:
     const before = h.store.get();
     const xb = sy.x();
     for (const e of offMove.events) h.store.dispatch(e);
-    await until(() => settled(h), "vu10: difference off");
+    await settle(h, "vu10: difference off");
     sy.note(before, xb, h.store.get(), sy.live());
     sy.fresh();
     sy.dispose();
@@ -676,7 +682,7 @@ test("C1: an event the move table skips as viewport-drawn writes no path a regis
   const h = withThemeTarget(await opened(model, results));
   opens.push(h);
   h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
-  await until(() => settled(h), "step 0");
+  await settle(h, "step 0");
   const s0 = h.store.get();
   const x0 = nextSceneInputs(null, s0, h.blobs, sourcesOf(h));
   const writes: string[] = [];
