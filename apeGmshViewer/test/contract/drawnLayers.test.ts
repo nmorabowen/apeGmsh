@@ -1,4 +1,4 @@
-// ADR 0145 S3 (D1 "nothing else computes these values", D6 "one rule, one module"; #3408): every overlay that places
+// ADR 0145 S3, S4 (D1 "nothing else computes these values", D6 "one rule, one module"; #3408): every overlay that places
 // glyphs on elements draws on the elements the mesh draws, and on no other. The expectation is differential: what a
 // layer draws when a step deactivates (or the hidden set hides) some elements is what it draws when the other
 // mechanism removes the same ones, and less than with all of them. A layer that filters its own way (the springs had
@@ -33,6 +33,12 @@ const gaussRoot = (vp: Viewport): THREE.Group => {
 const gaussPoints = (vp: Viewport): number => {
   const p = gaussRoot(vp).children[0] as THREE.Points | undefined;
   return p?.visible ? p.geometry.getAttribute("position").count : 0;
+};
+
+/** Beam segments the line diagram draws: its profile curve is one segment pair per drawn span piece (0 while the layer is off). */
+const diagramProfile = (vp: Viewport): number => {
+  const l = vp.lineDiagram;
+  return l.root.visible ? l.profileLines.geometry.getAttribute("position").count : 0;
 };
 
 interface Rig {
@@ -204,4 +210,12 @@ test("S3: the crack discs are those of the elements the mesh draws", async () =>
 test("S3: the Gauss markers are those of the elements the mesh draws", async () => {
   const rig = await atLastStep("ladruno_quad2d.h5", "ladruno_quad2d.ladruno", [{ type: "setGaussPoints", on: true }]);
   await agrees(rig, "gauss", () => gaussPoints(rig.v.viewport), rig.elements().slice(0, 2));
+});
+
+test("S4 (#3408): the line diagram is that of the elements the mesh draws", async () => {
+  // ladruno_frame3d: the Girder beams carry stations; the columns and slabs stay on in every comparison.
+  const rig = await atLastStep("ladruno_frame3d.h5", "ladruno_frame3d.ladruno", [{ type: "setLineDiagram", on: true }]);
+  const beams = rig.elements().filter((p) => rig.h.store.get().decls[p]?.element?.groups.some((g) => g.endsWith("/Girder")));
+  assert.ok(beams.length > 0 && beams.length < rig.elements().length, "the Girder group is some of the elements");
+  await agrees(rig, "line diagram", () => diagramProfile(rig.v.viewport), beams);
 });
