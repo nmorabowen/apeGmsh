@@ -1518,8 +1518,11 @@ test("LoadsLayer: one instance per arrow and per comb bar; head size and thinnin
   assert.equal(layer.cones.geometry, heads, "and keeps the instance buffers");
   assert.deepEqual([layer.uniforms.uHeadPx.value, layer.uniforms.uThin.value], [20, 0]);
   assert.equal(sync(bigger, defBlobs), false);
+  // ADR 0145 S7a: the records are written into the buffers the layer holds while they fit.
+  const colours = () => layer.cones.geometry.getAttribute("color") as THREE.BufferAttribute;
+  const was = colours(), version = was.version;
   sync(reduce(bigger, { type: "setLoads", colorBy: "type" }), defBlobs);
-  assert.notEqual(layer.cones.geometry, heads, "a new colour mode rebuilds the records");
+  assert.ok(colours() !== was || colours().version > version, "a new colour mode rewrites the records");
   layer.dispose();
 });
 

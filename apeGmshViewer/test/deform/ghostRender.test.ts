@@ -4,10 +4,13 @@
 // ghost's visibility without asking for a render, so redeform found the flag
 // already right and drew nothing: the canvas kept the last frame, and the ghost
 // stayed on screen after "reference ghost" was switched off until an orbit or a
-// scrub drew again. redeform alone owns the ghost's visibility now.
+// scrub drew again. redeform alone owns the ghost's visibility now, and (ADR
+// 0145 S7a) the frame comes from the digest scheduler: the toggle's pass changed
+// the scene's digest, so a frame is asked for, whoever wrote the flag.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as THREE from "three";
+import { FrameScheduler, SceneDigest } from "../../src/renderer/sceneDigest.ts";
 import { noHeldSources, type SceneInputs } from "../../src/renderer/sceneInputs.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
 import { deformView } from "../../src/state/selectors.ts";
@@ -33,6 +36,13 @@ test("switching the reference ghost on or off draws a frame, in onScene's order"
       derive(s: State): SceneInputs;
     };
     const ghost = new THREE.Group();
+    // The ghost draws something, so its visibility is a change of the scene drawn.
+    ghost.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial()));
+    const scene = new THREE.Scene();
+    scene.add(ghost);
+    const digests = new SceneDigest();
+    let pending = false;
+    const frames = new FrameScheduler(() => digests.of(scene), () => pending, () => void (renders++, (pending = true)));
     Object.assign(v, {
       store: h.store,
       blobs: h.blobs,
@@ -45,6 +55,7 @@ test("switching the reference ghost on or off draws a frame, in onScene's order"
       drawn: {},
       sources: { ...noHeldSources(), displacement: () => h.effects.currentDisplacement() },
       requestRender: () => void renders++,
+      frames,
     });
     // SceneInputs as onState derives it; the deformed positions it holds are the ones drawn.
     const full = v.derive(s0).positions;
@@ -53,11 +64,18 @@ test("switching the reference ghost on or off draws a frame, in onScene's order"
     // The state the button makes: only deform.ghost differs.
     const at = (on: boolean): State => ({ ...s0, deform: { ...s0.deform, ghost: on } });
     const toggle = (from: boolean, to: boolean) => {
-      v.derive(at(to));
-      v.onGeometry(at(to), at(from));
-      v.redeform(at(to));
+      frames.pass(() => {
+        v.derive(at(to));
+        v.onGeometry(at(to), at(from));
+        v.redeform(at(to));
+      });
+      // The frame is drawn.
+      pending = false;
+      frames.drawn();
     };
     ghost.visible = false;
+    toggle(false, false);
+    renders = 0;
     toggle(false, true);
     assert.equal(ghost.visible, true);
     assert.equal(renders, 1, "ghost on: one frame");

@@ -19,9 +19,10 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as THREE from "three";
 import { LAYER_SPECS } from "../src/renderer/layers/registry.ts";
+import { SceneDigest } from "../src/renderer/sceneDigest.ts";
 import type { Event } from "../src/state/types.ts";
 import { opened, tick, withThemeTarget } from "../test/contour/harness.ts";
-import { settle, viewportOver } from "../test/contract/headless.ts";
+import { sceneOf, settle, viewportOver } from "../test/contract/headless.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const BASELINE = join(root, "scripts", "gesture-baseline.json");
@@ -74,6 +75,11 @@ const median = (xs: number[]): number => {
 interface Measured {
   /** the fastest viewport ms per gesture over the reps: the least disturbed by the machine's other load */
   ms: Record<Gesture, number>;
+  /** one walk of the scene digest over the set-up scene, the fastest of 20 (ADR 0145: under 1 ms at 130k cells) */
+  digestMs: number;
+  /** the scene's objects and the mesh's elements, for the digest's scale */
+  objects: number;
+  cells: number;
 }
 
 async function measureSet(model: string, results: string): Promise<Measured> {
@@ -139,7 +145,22 @@ async function measureSet(model: string, results: string): Promise<Measured> {
         runs.scale.push(scale);
       }
     }
-    return { ms: { scrub: Math.min(...runs.scrub), play: Math.min(...runs.play), orbit: Math.min(...runs.orbit), scale: Math.min(...runs.scale) } };
+    const scene = sceneOf(v.viewport);
+    const digests = new SceneDigest();
+    const walks: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      const t = performance.now();
+      digests.of(scene);
+      walks.push(performance.now() - t);
+    }
+    let objects = 0;
+    scene.traverse(() => void objects++);
+    return {
+      ms: { scrub: Math.min(...runs.scrub), play: Math.min(...runs.play), orbit: Math.min(...runs.orbit), scale: Math.min(...runs.scale) },
+      digestMs: Math.min(...walks),
+      objects,
+      cells: h.store.get().mesh?.elements.length ?? 0,
+    };
   } finally {
     v.dispose();
     h.effects.dispose();
@@ -175,7 +196,7 @@ for (let run = 0; run < RUNS; run++) {
     const calib = calibrate();
     const row = (passes[name] ??= { scrub: [], play: [], orbit: [], scale: [] });
     for (const g of GESTURES) row[g].push(got.ms[g] / calib);
-    console.log(`run ${run + 1}, ${name}: ${GESTURES.map((g) => `${g} ${got.ms[g].toFixed(2)} ms (${(got.ms[g] / calib).toFixed(3)})`).join(", ")}; calibration ${calib.toFixed(2)} ms`);
+    console.log(`run ${run + 1}, ${name}: ${GESTURES.map((g) => `${g} ${got.ms[g].toFixed(2)} ms (${(got.ms[g] / calib).toFixed(3)})`).join(", ")}; calibration ${calib.toFixed(2)} ms; digest ${got.digestMs.toFixed(3)} ms over ${got.objects} objects, ${got.cells} cells`);
   }
 }
 const cost: Baseline["cost"] = Object.fromEntries(Object.entries(passes).map(([name, row]) => [name, Object.fromEntries(GESTURES.map((g) => [g, median(row[g])])) as Record<Gesture, number>]));

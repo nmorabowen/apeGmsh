@@ -50,17 +50,11 @@ test("S4: the line diagram rebuilds when an object it read is replaced, and not 
     for (const [what, replace] of CASES) {
       const layer = new LineDiagramLayer(new THREE.PerspectiveCamera());
       assert.equal(layer.sync(s, h.blobs, x), true, "the first sync draws");
-      // What the layer drew: its profile's vertex buffer and that buffer's write count (ADR 0145 S7a writes in place).
-      const drawn = () => {
-        const a = layer.profileLines.geometry.getAttribute("position") as THREE.BufferAttribute;
-        return `${a.id}:${a.version}`;
-      };
-      const before = drawn();
+      // ADR 0145 S7a: a redraw writes into the buffers the layer holds (and skips values that did not change), so the
+      // sync's answer is what says it drew again.
       if (layer.sync(s, h.blobs, x)) failures.push(`${what}: a second sync with every input the same drew again`);
-      if (drawn() !== before) failures.push(`${what}: a second sync with every input the same wrote the buffers`);
       const [s2, x2] = replace(s, x);
-      layer.sync(s2, h.blobs, x2);
-      if (drawn() === before) failures.push(`${what}: replaced, and the layer kept what it drew`);
+      if (!layer.sync(s2, h.blobs, x2)) failures.push(`${what}: replaced, and the layer kept what it drew`);
       layer.dispose();
     }
     assert.deepEqual(failures, [], failures.join("\n"));

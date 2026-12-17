@@ -74,9 +74,11 @@ test("the layer: tail-anchored arrows at the 24 Gauss points, two per in-plane p
     assert.ok(anchor, "the shader reads the anchor");
     for (let i = 0; i < g.instanceCount; i++) assert.equal(anchor.getX(i), 1);
     assert.equal(sync(h.store.get(), h.blobs, null, d), false, "the same step draws nothing new");
+    // ADR 0145 S7a: the records are written into the buffers the layer holds while they fit.
+    const records = (g.getAttribute("aTip") as THREE.InterleavedBufferAttribute).data, version = records.version;
     h.store.dispatch({ type: "setPrincipal", head: "arrow", show: [true, false, false] });
     assert.equal(sync(h.store.get(), h.blobs, null, d), true);
-    assert.ok(g !== layer.cones.geometry);
+    assert.ok(layer.cones.geometry !== g || records.version > version, "the arrows are rewritten");
     const n = (layer.cones.geometry as THREE.InstancedBufferGeometry).instanceCount;
     assert.ok(n > 0 && n <= 24, `${n}: at most one p1 arrow per point`);
     // The next step is not here yet: the last arrows stay.

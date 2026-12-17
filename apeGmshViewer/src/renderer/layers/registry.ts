@@ -332,7 +332,7 @@ function sameStructure(split: Split, a: readonly unknown[], b: readonly unknown[
 const sameKey = (a: readonly unknown[], b: readonly unknown[]): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
 
 /** How the registry synced a layer: built (a structure read was replaced, or it never synced), or updated in place. */
-export type SyncKind = "build" | "update";
+type SyncKind = "build" | "update";
 
 /** One viewport's layers: made once, synced on their declared reads, disposed together. */
 export class LayerSet<S extends Specs = typeof LAYER_SPECS> {

@@ -162,7 +162,7 @@ export function gatherInto(src: Float32Array, map: Int32Array, stride: number, d
  * `gatherInto` an existing `dst`, reporting whether any float changed: an unchanged buffer is not uploaded again, and
  * its version stays, so the scene digest asks for no frame (ADR 0145 D4).
  */
-export function regather(src: Float32Array, map: Int32Array, stride: number, dst: Float32Array): boolean {
+function regather(src: Float32Array, map: Int32Array, stride: number, dst: Float32Array): boolean {
   if (dst.length !== map.length * stride) throw new RangeError(`regather: ${dst.length} floats for ${map.length} primitives of ${stride}`);
   let changed = false;
   for (let d = 0; d < map.length; d++) {
