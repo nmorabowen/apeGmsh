@@ -737,7 +737,7 @@ the only way to select; the old entry points raise `AttributeError` /
 | `fem.nodes.get/get_ids/get_coords`, `fem.elements.get/get_ids/get_coords/resolve` | `fem.nodes.select(...)` / `fem.elements.select(...)` → `MeshSelection`; terminals `.ids` / `.coords` / `.connectivity` / `.groups()` / `.result()` / `.resolve()` |
 | `g.mesh_selection.add_nodes` / `add_elements` (spatial registrars) | `g.mesh_selection.select(...).save_as(name)` (live engine); `g.mesh_selection.add(dim, ids, name=)` / `from_physical(...)` retained for explicit ids. `filter_set` / `sort_set` / `union` / `intersection` / `difference` are **retained**. |
 | `results.<level>.select(...).get(component=)` chain terminal; the chain `.values()` | `results.<level>.select(...).values(component=)` → forwards to the **retained** typed reader `results.<sub>.get(component=, ids=, pg=, label=, selection=)` |
-| package exports of `core._selection.Selection` / `viz.Selection` | the **classes are RETAINED** by architecture (`.result()` payload / viewer pick-result type) — only the exports were dropped; reach them via `g.model.select(...).result()` / `viewer.selection` |
+| package exports of `core._selection.Selection` / `viz.Selection` | `core._selection.Selection` is **RETAINED** by architecture (the `.result()` payload) — only the export was dropped; reach it via `g.model.select(...).result()`. `viz.Selection` was deleted with the Qt viewers in V5 (ADR 0144) |
 
 **Two capability gaps with no v2 successor** (document, do not paper
 over):
@@ -749,9 +749,9 @@ over):
   (`labels=` fnmatch, `kinds=`, `length/area/volume_range=`,
   `predicate=fn`, `exclude_tags=`, `physical=`, `at_point=`) —
   `EntitySelection` has only spatial verbs + set-ops +
-  `to_label/to_physical/to_dataframe`. The retained
-  `viz.Selection.filter()` carries that grammar but is **viewer-pick
-  only**, not a `g.model.select` migration path.
+  `to_label/to_physical/to_dataframe`. `viz.Selection.filter()`
+  carried that grammar on the viewer-pick path only, and was deleted
+  with the Qt viewers in V5 (ADR 0144).
 
 The other behavioural changes you must know about: one breaking box
 default (S2), and a fail-loud end-state on three formerly-silent
@@ -1051,8 +1051,9 @@ Save as `migrate_v1.py` and run: `python migrate_v1.py /path/to/your/project`
 > was "purely additive, nothing removed". That is **no longer true**:
 > selection-unification v2 **hard-removed** all of it. See §6a for the
 > full removal, the migration table, and the two capability gaps. The
-> `core._selection.Selection` and `viz.Selection` *classes* are
-> retained by architecture (only their package exports were dropped);
+> `core._selection.Selection` *class* is retained by architecture
+> (only its package export was dropped; `viz.Selection` was deleted in
+> V5);
 > the retained typed reader `results.<sub>.get(component=)` is the
 > successor to the chain `.values()` terminal.
 

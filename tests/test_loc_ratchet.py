@@ -25,14 +25,15 @@ import pytest
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "apeGmsh"
 
-# surface -> pinned LOC (measured at the X4-b landing commit).
+# surface -> pinned LOC (measured at the X4-b landing commit; viewers, studio and
+# section_gui lowered to their counts after V5 deleted the Qt/PyVista stack).
 BASELINE: dict[str, int] = {
-    "viewers": 57489,
-    "studio": 9679,
+    "viewers": 347,
+    "studio": 7933,
     "hpc": 554,
     "ground_motions": 979,
     "from_recorders": 1237,
-    "section_gui": 1784,
+    "section_gui": 0,
     "rebar": 1924,
 }
 

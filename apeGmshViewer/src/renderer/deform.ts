@@ -34,6 +34,60 @@ export interface FullPositions {
   key: string;
   /** the displacement drawn (its `missing` flags mark nodes drawn undeformed); null for the base */
   disp: DisplacementData | null;
+  /** the scale the displacement was drawn at (absent for the base) */
+  scale?: number;
+}
+
+/** What every overlay builder reads to place itself on the model (state/loadArrows.ts `BuildLoads3DOptions`). */
+interface OverlayInputs {
+  drawnLinePositions?: Float32Array;
+  drawnTriPositions?: Float32Array;
+  deformedNodeCoords?: ReadonlyMap<number, readonly [number, number, number]>;
+}
+
+const undrawnNodesCache = new WeakMap<FullPositions, ReadonlyMap<number, readonly [number, number, number]>>();
+
+/**
+ * The nodes no line or triangle carries (a link's or a constraint's node, a
+ * solid's interior node, a node of an element drawn some other way), each at
+ * x + s u of its own displacement. The drawn vertices stay where they are drawn
+ * (a zero-length spring's collapsed end included, #3138); a node with no
+ * displacement stays undeformed, as it is drawn. Computed once per positions.
+ */
+function undrawnNodeCoords(full: FullPositions, info: MeshInfo, blobs: BlobStore): ReadonlyMap<number, readonly [number, number, number]> | undefined {
+  const n = full.disp?.nodal;
+  if (!n || full.scale === undefined || !info.nodes || !blobs.has(info.nodes.ids) || !blobs.has(info.nodes.xyz)) return undefined;
+  const cached = undrawnNodesCache.get(full);
+  if (cached) return cached;
+  const onVertex = new Set<number>();
+  for (const ref of [info.vertexNodes.line, info.vertexNodes.tri]) if (blobs.has(ref)) for (const id of blobs.get(ref) as Float64Array) onVertex.add(id);
+  const ids = blobs.get(info.nodes.ids) as Float64Array;
+  const xyz = blobs.get(info.nodes.xyz) as Float64Array;
+  const s = full.scale;
+  const out = new Map<number, readonly [number, number, number]>();
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i]!;
+    if (onVertex.has(id)) continue;
+    const r = n.column.get(id);
+    if (r === undefined) continue;
+    const ux = n.rows[0][r]!, uy = n.rows[1][r]!, uz = n.rows[2] ? n.rows[2][r]! : 0;
+    if (!Number.isFinite(ux) || !Number.isFinite(uy) || !Number.isFinite(uz)) continue;
+    out.set(id, [xyz[3 * i]! + s * ux, xyz[3 * i + 1]! + s * uy, xyz[3 * i + 2]! + s * uz]);
+  }
+  undrawnNodesCache.set(full, out);
+  return out;
+}
+
+/**
+ * The one way an overlay learns where the model is drawn: the drawn segments
+ * and triangles, and every node no primitive carries at its own deformed
+ * position. Every layer that places something on a node or a chord builds from
+ * this (test/contract/layers.test.ts C4 holds each to it).
+ */
+export function overlayInputs(full: FullPositions | null, info: MeshInfo | null, blobs: BlobStore): OverlayInputs {
+  if (!full) return {};
+  const nodes = info ? undrawnNodeCoords(full, info, blobs) : undefined;
+  return { drawnLinePositions: full.line, drawnTriPositions: full.tri, ...(nodes ? { deformedNodeCoords: nodes } : {}) };
 }
 
 /** The undeformed positions, from the mesh blobs (never written to). */
@@ -91,6 +145,7 @@ export function deformFull(base: FullPositions, disp: DisplacementData, scale: n
     ...(base.offsetJoint && disp.offsetJoint ? { offsetJoint: deformedPositions(base.offsetJoint, disp.offsetJoint.d, scale) } : {}),
     key,
     disp,
+    scale,
   };
 }
 

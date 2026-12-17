@@ -5,14 +5,12 @@ REM make-venv.bat - create a fresh apeGmsh virtualenv under C:\venv.
 REM
 REM Prompts for a name, builds C:\venv\<name>, and installs THIS checkout
 REM editable with every extra ([all] + the Studio MCP extra), so the venv
-REM covers the whole library: gmsh/h5py/numpy/pandas, openseespy, the Qt +
-REM trame viewers, plotting, dxf, and `python -m apeGmsh.studio.mcp`.
+REM covers the whole library: gmsh/h5py/numpy/pandas, openseespy, plotting,
+REM dxf, and `python -m apeGmsh.studio.mcp`. The viewer is the separate
+REM apeGmshViewer app (apeGmshViewer/README.md), not a Python extra.
 REM
-REM Why C:\venv and not %USERPROFILE%: the VTK wheels resolve their DLLs
-REM through a path baked in at venv-creation time, and a deep parent
-REM directory makes `import pyvista` die with "DLL load failed while
-REM importing vtkCommonMath: The filename or extension is too long."
-REM A short root avoids it outright.
+REM Why C:\venv and not %USERPROFILE%: a short root keeps every installed
+REM path well under the Windows path-length limit.
 REM
 REM `[all]` covers the Studio MCP extra as of 2026-08; `mcp>=1.2` is still
 REM named explicitly below so this script also works against an older
@@ -93,9 +91,9 @@ if exist "%TARGET%\Scripts\python.exe" (
 )
 
 REM -- 3. Pick a base interpreter ---------------------------------------
-REM apeGmsh needs >= 3.10; prefer a version with wheels for the whole
-REM viewer stack. Newest-first would land on a Python too new for
-REM openseespy/vtk wheels, so the order is deliberate.
+REM apeGmsh needs >= 3.10; prefer a version with wheels for every extra.
+REM Newest-first would land on a Python too new for the openseespy
+REM wheels, so the order is deliberate.
 set "BASEPY="
 for %%V in (3.12 3.11 3.13 3.10) do (
     if not defined BASEPY (
@@ -126,8 +124,8 @@ set "VPY=%TARGET%\Scripts\python.exe"
 echo [2/3] Upgrading pip ...
 "%VPY%" -m pip install --quiet --upgrade pip || (echo ERROR: pip upgrade failed. & exit /b 1)
 
-echo [3/3] Installing apeGmsh with every extra - this pulls PySide6, VTK
-echo       and gmsh, so expect a few hundred MB and several minutes ...
+echo [3/3] Installing apeGmsh with every extra - this pulls gmsh and
+echo       openseespy, so expect a few hundred MB and several minutes ...
 "%VPY%" -m pip install -e "%REPO%[all]" "mcp>=1.2" || (
     echo.
     echo ERROR: install failed. The venv at %TARGET% is left in place so you
