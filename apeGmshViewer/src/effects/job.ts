@@ -18,14 +18,17 @@
 //   for A again, and nothing is left "loading" for a request no one wants;
 // - a retry policy (`attempts` tries in a row), then the request fails with the
 //   error as its reason: every request settles, ready or failed, and none is
-//   left "loading" because its producer threw;
+//   left "loading" because its producer threw. A failure stands while its full
+//   key holds (a read replaced, as a results file indexed again, asks afresh);
+//   a `Refusal` is a failure whose message is the reason as it is shown;
 // - a one-entry cache of the last value that landed, on the full key. Failures
 //   are never kept: a key asked again is tried again, as a fresh run would be.
 //   The entry is dropped as soon as one of its object reads is replaced, so a
 //   closed model is not kept alive by it;
 // - the store holds `{ key, status, reason? }` (the `jobStatus` event); the
 //   value stays here and is served only for the store's current key, unless
-//   the spec delivers a small value to its own slot (`deliver`).
+//   the spec delivers a small value to its own slot (`deliver`). A spec whose
+//   slot already carries the status (`slot`) dispatches no `jobStatus`.
 //
 // `sync` is a store listener. It never dispatches: the outcome lands after an
 // `await`, past the listener that asked for it.
@@ -37,7 +40,10 @@ import type { Event, JobName, JobStatus, State } from "../state/types.ts";
 type StatePath = string;
 
 /** What one request ended as. */
-type Outcome<V> = { ok: true; value: V } | { ok: false; reason: string };
+type Outcome<V> = { ok: true; value: V } | { ok: false; reason: string; cause: unknown };
+
+/** A failure whose message is the reason to show as it is (a reader's refusal), not an exception to log with its name. */
+export class Refusal extends Error {}
 
 /** A request given up between tries because a newer one replaced it. */
 const ABANDONED = null;
@@ -47,6 +53,11 @@ export interface JobSpec<V> {
   name: JobName;
   /** Every store path `key` and `run` read, as data. The full key is the value at each; test/contract/effects.test.ts probes them. */
   reads: readonly StatePath[];
+  /**
+   * Which reads' replacement drops the kept value and starts a new run, beside the key itself; by default all of `reads`.
+   * A spec whose key already names the whole request lists only what the key cannot (a file read again).
+   */
+  invalidatedBy?: readonly StatePath[];
   /** The key the store sees; null when nothing is wanted. A function of `reads` only. */
   key(s: State): string | null;
   /** Make the value for `key`, synchronously or not. A throw or a rejection is a failed try. */
@@ -55,10 +66,17 @@ export interface JobSpec<V> {
   attempts: number;
   /** Named in the log of each failed try. */
   what: string;
+  /** Events that put the request in the spec's own store slot (it is loading), dispatched with the loading status. */
+  begin?(key: string): Event[];
   /** Events that put an outcome in the spec's own store slot, dispatched before the status. */
   deliver?(key: string, outcome: Outcome<V>): Event[];
   /** Whether the store holds an outcome for `key`; by default its status, ready (with the value kept) or failed. */
   landed?(s: State, key: string): boolean;
+  /**
+   * The spec's own store slot holds the job's status (a slot the effects already report to, which a reducer may reset):
+   * the job then dispatches no `jobStatus`, and `begin` and `deliver` carry the status in their events.
+   */
+  slot?(s: State): JobStatus | null;
 }
 
 /** One request: the key asked for, the full key it was asked under, and whether its producer is still out (async). */
@@ -75,6 +93,7 @@ interface Req {
  */
 export function thrownText(err: unknown): string {
   try {
+    if (err instanceof Refusal) return err.message;
     return err instanceof Error ? `${err.name}: ${err.message}` : `thrown ${String(err)}`;
   } catch {
     try {
@@ -118,6 +137,9 @@ export class Job<V> {
   private readonly pending: Req[] = [];
   /** The last value that landed, with its full key. */
   private cache: { full: readonly unknown[]; key: string; value: V } | null = null;
+  /** The last request that failed, with its full key: the failure stands while that holds. */
+  private failed: { full: readonly unknown[]; key: string } | null = null;
+  private keyed: { s: State; key: string | null } | null = null;
   private disposed = false;
 
   constructor(spec: JobSpec<V>, store: Store) {
@@ -128,7 +150,7 @@ export class Job<V> {
   /** The value for the store's current key: null unless it landed ready and its full key still holds. */
   value(s: State): V | null {
     const c = this.cache;
-    const st = s.jobs[this.spec.name];
+    const st = this.status(s);
     return c && st?.status === "ready" && st.key === c.key && sameFull(c.full, this.fullKey(s)) ? c.value : null;
   }
 
@@ -138,10 +160,10 @@ export class Job<V> {
     const full = this.fullKey(s);
     // An object read replaced (a model closed or read again) drops the entry, so it is not kept alive.
     if (this.cache && this.cache.full.some((x, i) => x !== full[i] && typeof x === "object" && x !== null)) this.cache = null;
-    const key = this.spec.key(s);
+    const key = this.keyOf(s);
     if (key === null || this.landed(s, key)) {
       this.current = null;
-      if (key === null && s.jobs[this.spec.name]) void this.clear();
+      if (key === null && this.status(s)) void this.clear();
       return;
     }
     if (this.current && sameFull(this.current.full, full)) return;
@@ -166,17 +188,31 @@ export class Job<V> {
     this.disposed = true;
     this.current = null;
     this.cache = null;
+    this.keyed = null;
+  }
+
+  /** The status the store holds for this job: its slot's, or `jobs`'. */
+  private status(s: State): JobStatus | null {
+    return (this.spec.slot ? this.spec.slot(s) : s.jobs[this.spec.name]) ?? null;
   }
 
   private fullKey(s: State): unknown[] {
-    return this.spec.reads.map((p) => readPath(s, p));
+    const by = this.spec.invalidatedBy;
+    return by ? [this.keyOf(s), ...by.map((p) => readPath(s, p))] : this.spec.reads.map((p) => readPath(s, p));
+  }
+
+  /** `spec.key` of a state, once per state: `value` asks it as often as the effects read the value. */
+  private keyOf(s: State): string | null {
+    if (this.keyed?.s !== s) this.keyed = { s, key: this.spec.key(s) };
+    return this.keyed.key;
   }
 
   private landed(s: State, key: string): boolean {
     if (this.spec.landed) return this.spec.landed(s, key);
-    const st = s.jobs[this.spec.name];
+    const st = this.status(s);
     if (st?.key !== key) return false;
-    return st.status === "failed" || (st.status === "ready" && this.cache?.key === key && sameFull(this.cache.full, this.fullKey(s)));
+    const f = this.failed;
+    return (st.status === "failed" && f?.key === key && sameFull(f.full, this.fullKey(s))) || (st.status === "ready" && this.cache?.key === key && sameFull(this.cache.full, this.fullKey(s)));
   }
 
   /**
@@ -190,7 +226,7 @@ export class Job<V> {
       try {
         r = this.spec.run(s, req.key);
       } catch (err) {
-        logThrown(this.spec.what, err);
+        if (!(err instanceof Refusal)) logThrown(this.spec.what, err);
         last = err;
         continue;
       }
@@ -198,25 +234,27 @@ export class Job<V> {
       return r.then(
         (value): Outcome<V> => ({ ok: true, value }),
         (err: unknown) => {
-          logThrown(this.spec.what, err);
+          if (!(err instanceof Refusal)) logThrown(this.spec.what, err);
           return this.disposed || this.current !== req ? ABANDONED : this.produce(s, req, i + 1, err);
         },
       );
     }
-    return { ok: false, reason: thrownText(last) };
+    return { ok: false, reason: thrownText(last), cause: last };
   }
 
   /** Report a request whose producer is out as loading, past the listener that asked for it, if it is still current. */
   private async loading(req: Req): Promise<void> {
     await undefined;
-    if (!this.disposed && this.current === req) this.report({ key: req.key, status: "loading" });
+    if (this.disposed || this.current !== req) return;
+    for (const e of this.spec.begin?.(req.key) ?? []) this.store.dispatch(e);
+    this.report({ key: req.key, status: "loading" });
   }
 
   /** Clear the job's status once nothing is wanted, past the listener that saw it, unless something is wanted again by then. */
   private async clear(): Promise<void> {
     await undefined;
     const s = this.store.get();
-    if (!this.disposed && this.current === null && this.spec.key(s) === null && s.jobs[this.spec.name]) this.report(null);
+    if (!this.disposed && this.current === null && this.keyOf(s) === null && this.status(s)) this.report(null);
   }
 
   /** Land a request's outcome if it is still the current one (latest wins). */
@@ -235,12 +273,14 @@ export class Job<V> {
     }
     if (this.current !== req) return;
     if (outcome.ok) this.cache = { full: req.full, key: req.key, value: outcome.value };
+    this.failed = outcome.ok ? null : { full: req.full, key: req.key };
     for (const e of this.spec.deliver?.(req.key, outcome) ?? []) this.store.dispatch(e);
     this.report(outcome.ok ? { key: req.key, status: "ready" } : { key: req.key, status: "failed", reason: outcome.reason });
     if (this.current === req) this.current = null;
   }
 
   private report(status: JobStatus | null): void {
+    if (this.spec.slot) return;
     this.store.dispatch({ type: "jobStatus", job: this.spec.name, status });
   }
 }

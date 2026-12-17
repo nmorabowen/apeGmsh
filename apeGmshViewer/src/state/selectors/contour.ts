@@ -1,7 +1,7 @@
 // Split from state/selectors.ts (VR4-f): a pure move; the barrel re-exports every name.
-import { type BlobRef, type Decl, type DeclPath, type ResultsInfo, type ResultsStage, type State } from "../types.ts";
+import { type BlobRef, type Decl, type DeclPath, type ElementJoinVerdict, type ResultsInfo, type ResultsStage, type State } from "../types.ts";
 import { type CrackField, crackFieldOf as stageCrackField } from "../cracks.ts";
-import { type ElementField, type NodalField, climOf, componentName, componentOf, contourKeysOf, elementComponentOf, elementContourFields, elementTopology, fieldsOf, gaussFields, isNodeTopology, rampParts, topologyLabel, withLevels } from "../contour.ts";
+import { type ElementComponent, type ElementField, type ElementTopology, type NodalField, climOf, componentName, componentOf, contourKeysOf, elementComponentOf, elementContourFields, elementTopology, fieldsOf, gaussFields, isNodeTopology, rampParts, topologyLabel, withLevels } from "../contour.ts";
 import { type PlaneStatement, type TensorField, planeStatementOf, planeWarning, tensorFields } from "../tensor.ts";
 import { type ShellCrackField, shellCrackFieldOf as stageShellCrackField } from "../shellCracks.ts";
 import { activationNow, resultsPairing } from "../activation.ts";
@@ -97,8 +97,33 @@ export function elementJoinKey(s: State): string | null {
   return `read ${c.reads}|${s.results.path}|${st.id}|elem:${f.name}|mesh ${s.mesh.triElement.id}|${ids.join(",")}`;
 }
 
+/**
+ * What an element field colours, before the scale is decided (ADR 0145 S9b): the component and
+ * the rest the view adds the keys and the scale to. It reads the pick, the rows and their join,
+ * never the scan or the ranges, so the step read can ask which component is shown without
+ * its key following every scan update.
+ */
+type ElementFallback = Exclude<Extract<ContourView, { state: "element" }>["fallback"], null>;
+
+interface ElementHead {
+  state: "head";
+  c: State["contour"];
+  hit: { field: ElementField; component: ElementComponent };
+  topology: ElementTopology;
+  fallback: ElementFallback | null;
+  groups: ElementGroupDraw[];
+  joinKey: string;
+  j: Extract<ElementJoinVerdict, { ok: true }>;
+  label: string;
+}
+
 /** What an element field colours (V4c2a), or why it cannot; `contourView` calls it once the stage is known. */
 function elementView(s: State, st: ResultsStage, label: string): ContourView {
+  const h = elementHead(s, st, label);
+  return h.state === "head" ? elementDrawn(s, h) : h;
+}
+
+function elementHead(s: State, st: ResultsStage, label: string): ContourView | ElementHead {
   const c = s.contour;
   if (c.field === null || c.component === null) return { state: "unavailable", reason: "pick a field" };
   const hit = elementComponentOf(st, c.field, c.component);
@@ -135,11 +160,17 @@ function elementView(s: State, st: ResultsStage, label: string): ContourView {
     const why = j.extrapolation.corners ?? (usesMatrix(topology) ? j.extrapolation.matrix : null);
     if (why !== null) return { state: "refused", code: "unsupported", reason: `element field ${c.field}: ${topology} is unsupported: ${why}` };
   }
+  return { state: "head", c, hit, topology, fallback, groups, joinKey, j, label };
+}
+
+/** The element field drawn: the head, with the keys and the scale the scan and the step range decide. */
+function elementDrawn(s: State, h: ElementHead): ContourView {
+  const { c, hit, topology, fallback, groups, joinKey, j, label } = h;
   const keys = contourKeysOf(s)!;
   const { measured, failed } = stepRangeOf(c, keys.step);
   return {
     state: "element",
-    field: c.field,
+    field: c.field!,
     component: hit.component,
     topology,
     topologyLabel: topologyLabel(topology, hit.field.nGauss) + (fallback ? `; group(s) ${fallback.groups.join(", ")}: each element's mean (cell_averaged), no natural coordinates` : ""),
@@ -165,19 +196,33 @@ function stepRangeOf(c: State["contour"], key: string): { measured: boolean; fai
 
 /** What the contour colours, or why it cannot (V4c1; V4c2a adds element fields). */
 export function contourView(s: State): ContourView {
-  const v = contourViewOf(s);
+  const v = contourViewOf(s, false);
   // The levels band whatever is drawn: the view carries the ramp as drawn (state/contour.ts `withLevels`).
   return "cmap" in v && s.contour.levels > 0 ? { ...v, cmap: withLevels(rampParts(v.cmap).cmap, s.contour.levels) } : v;
 }
 
-function contourViewOf(s: State): ContourView {
-  if (s.visibility.colourBy !== "contour") return { state: "off" };
-  if (s.variants.difference) return differenceContour(s);
+/**
+ * The element component the contour colours (ADR 0145 S9b), or null: the one `contourView` shows when its
+ * state is "element", decided without the scan or the ranges, which change as they are measured.
+ */
+export function elementShownOf(s: State): ElementComponent | null {
+  const v = contourViewOf(s, true);
+  return v.state === "head" ? v.hit.component : null;
+}
+
+const OFF: ContourView = { state: "off" };
+
+function contourViewOf(s: State, head: false): ContourView;
+function contourViewOf(s: State, head: true): ContourView | ElementHead;
+function contourViewOf(s: State, head: boolean): ContourView | ElementHead {
+  if (s.visibility.colourBy !== "contour") return OFF;
+  // `head` asks only which element component is shown (`elementShownOf`): every view that is not an element field's is "off" to it.
+  if (s.variants.difference) return head ? OFF : differenceContour(s);
   // VU19: a compare user result has no state either, so it is shown whatever phase is on screen.
-  if (s.variants.shown !== null) return compareUserContour(s, s.variants.shown);
-  if (s.phase.at?.kind === "combination") return combinationContour(s, s.phase.at.name);
+  if (s.variants.shown !== null) return head ? OFF : compareUserContour(s, s.variants.shown);
+  if (s.phase.at?.kind === "combination") return head ? OFF : combinationContour(s, s.phase.at.name);
   // VU16: a user result has no state, so it is shown whatever phase is on screen, with or without results.
-  if (s.contour.source === "user") return userResultContour(s);
+  if (s.contour.source === "user") return head ? OFF : userResultContour(s);
   const p = resultsPairing(s);
   if (!s.results || p.state !== "paired") return { state: "unavailable", reason: "no results file pairs with this model, so there is no field to colour by" };
   const at = s.phase.at;
@@ -185,7 +230,8 @@ function contourViewOf(s: State): ContourView {
   const st = s.results.stages[at.stage];
   if (!st) return { state: "unavailable", reason: `results stage ${at.stage} is not in the file` };
   const label = st.name || st.id;
-  if (s.contour.source === "element") return elementView(s, st, label);
+  if (s.contour.source === "element") return head ? elementHead(s, st, label) : elementView(s, st, label);
+  if (head) return OFF;
   if (fieldsOf(st).length === 0) return { state: "unavailable", reason: `stage ${label} records no nodal results` };
   const c = s.contour;
   if (c.field === null || c.component === null) return { state: "unavailable", reason: "pick a field" };

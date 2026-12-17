@@ -305,9 +305,12 @@ test("VR5-j8 (#3341 review 1): the caps slice again when the same step key later
     assert.equal(caps.count, 0, "a failed step has no cap");
     assert.equal(caps.note, NO_CAP, "the caps say why");
     assert.equal(cutFaceNote(h.store.get()), NO_CAP, "and so does the planes panel");
-    // The fault clears, and the same step key is measured again: another step, then back, without a settle between.
+    // The fault clears, and the same step key is measured again: another step, then back. The other step is read
+    // before going back (ADR 0145 D5 S9b: the step job keeps the last step that landed, and one asked again before another
+    // replaced it is served from it, as the same data: the failed range is not measured again for data it already measured).
     fault.armed = false;
     h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 1 } });
+    await until(() => h.effects.currentStep()?.step === 1, "the other step read");
     h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
     await until(() => measured(h) !== null && h.effects.currentStep()?.step === 0, "the same key measured on the refetched step");
     await settle();

@@ -303,7 +303,7 @@ test("on the deformed shape the arrows sit at the drawn nodes, and the layer reb
   }
 });
 
-test("a failed springs read says why on the card, and the next good read clears it; turning the card off re-reads nothing", async () => {
+test("a failed springs read says why on the card, and the next good read clears it; turning the card off reads the step again without them (ADR 0145 D5)", async () => {
   h.store.dispatch({ type: "setSprings", on: true });
   await atStep(0);
   const real = h.host.readStep.bind(h.host);
@@ -339,5 +339,10 @@ test("a failed springs read says why on the card, and the next good read clears 
   assert.ok(fetched?.springs);
   h.store.dispatch({ type: "setSprings", on: false });
   await new Promise((r) => setTimeout(r, 30));
-  assert.equal(h.effects.currentStep(), fetched, "off: the step held is kept, not fetched again");
+  // ADR 0145 D5: the key follows the store, so a card turned off is a new key (before, the step held with its data was kept).
+  await until(() => {
+    const d = h.effects.currentStep();
+    return d !== null && d !== fetched;
+  }, "the step read again without the springs");
+  assert.equal(h.effects.currentStep()!.springs, undefined, "off: the step is read without the springs");
 });
