@@ -63,17 +63,17 @@ export interface Known {
 export const KNOWN: readonly Known[] = [
   {
     case: "O3 edges.visible: Viewport.applyVisibility + Viewport.redeform",
-    issue: "to file: ADR 0145 S8c, the mesh edges' visibility has two writers",
+    issue: "#3406 (ADR 0145 S8c): the mesh edges' visibility has two writers",
     reason: "edgesShown() is applied by rebuild (via applyVisibility) and again by redeform in the same pass",
   },
   {
     case: "O3 ghost/LineSegments.visible: Viewport.applyVisibility + Viewport.redeform",
-    issue: "to file: ADR 0145 S8a, the reference ghost's children have two visibility writers",
+    issue: "#3406 (ADR 0145 S8a): the reference ghost's children have two visibility writers",
     reason: "applyGhostVisibility() runs in rebuild (via applyVisibility) and again in redeform in the same pass",
   },
   {
     case: "O3 ghost/Mesh.visible: Viewport.applyVisibility + Viewport.redeform",
-    issue: "to file: ADR 0145 S8a, the reference ghost's children have two visibility writers",
+    issue: "#3406 (ADR 0145 S8a): the reference ghost's children have two visibility writers",
     reason: "as the ghost's edges: applyGhostVisibility() in rebuild and in redeform",
   },
 ];
