@@ -20,7 +20,8 @@ function scene() {
   const shader = new THREE.ShaderMaterial({ uniforms: { uSize: { value: 2 }, uTint: { value: new THREE.Color(1, 0, 0) } } });
   const mesh = new THREE.Mesh(geometry, shader);
   const group = new THREE.Group();
-  const linesMaterial = new THREE.LineBasicMaterial();
+  // alphaTest above 0 already: three bumps the version when it crosses 0, which would hide the field (see its case).
+  const linesMaterial = new THREE.LineBasicMaterial({ alphaTest: 0.25 });
   const lines = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(new Float32Array(6), 3)), linesMaterial);
   group.add(lines);
   // Wide lines (LineSegments2) draw from one interleaved buffer through two attributes, instanced.
