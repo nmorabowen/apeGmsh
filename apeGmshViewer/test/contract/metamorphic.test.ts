@@ -438,48 +438,27 @@ test("M5: a plane and its flip keep complementary halves of the nodes and cut th
   assert.ok(faceA[0]!.area > 0.1, "the face is a face");
 });
 
-/** The planes' offsets this oracle cannot take to the viewport: a plane beyond the model's box (more than about 0.01 of it) makes `PlaneGizmos.place` throw (#3419; once its fix lands, the viewport test above can take -1e9 and this constant goes). */
-const KERNEL_ONLY_OFFSET = -1e9;
-
-test("M5: a plane every node survives is no plane, flipped or not (a plane just outside the model, in the viewport)", async () => {
+test("M5: a plane at infinity is no plane, and its flip keeps nothing", async () => {
   const r = await staged();
   await r.send(at(1, 1));
   const none = drawnBy(r.v.viewport);
   const noneValue = valueOf(r.x());
-  await r.send({ type: "addClipPlane", normal: [1, 0, 0] });
+  await r.send({ type: "addClipPlane", normal: [0.6, 0, 0.8] });
   const id = r.h.store.get().clip.planes.at(-1)!.id;
-  await r.send({ type: "setClipOffset", id, offset: -1e-3 });
+  await r.send({ type: "setClipOffset", id, offset: -1e9 });
   const { ids, base } = rowsOf(r);
   const hs = halfSpacesOf(r.x().planes);
   assert.equal(hs.length, 1);
-  for (let i = 0; i < ids.length; i++) assert.ok(!isClipped(hs, [base[3 * i]!, base[3 * i + 1]!, base[3 * i + 2]!]), `node ${ids[i]} is clipped by a plane 1e-3 outside the model`);
+  for (let i = 0; i < ids.length; i++) assert.ok(!isClipped(hs, [base[3 * i]!, base[3 * i + 1]!, base[3 * i + 2]!]), `node ${ids[i]} is clipped by a plane at -1e9`);
   assert.equal(r.v.viewport.capCount, 0, "a plane that cuts nothing cuts no face");
   // The plane's own trace is drawn (its gizmo); the model and every overlay are as drawn with no plane.
   assert.deepEqual(differences(drawnBy(r.v.viewport), none, 50).filter((d) => !d.at.includes("gizmo:")), [], "the scene is the scene with no plane");
   // The same plane seen from the other side keeps nothing: every node is clipped.
   await r.send({ type: "setClipFlipped", id, flipped: true });
   const gone = halfSpacesOf(r.x().planes);
-  for (let i = 0; i < ids.length; i++) assert.ok(isClipped(gone, [base[3 * i]!, base[3 * i + 1]!, base[3 * i + 2]!]), `node ${ids[i]} survives the flip of a plane outside the model`);
+  for (let i = 0; i < ids.length; i++) assert.ok(isClipped(gone, [base[3 * i]!, base[3 * i + 1]!, base[3 * i + 2]!]), `node ${ids[i]} survives the flip of a plane at -1e9`);
   await r.send({ type: "removeClipPlane", id });
   assert.deepEqual({ ...(valueOf(r.x()) as object), planes: null }, { ...(noneValue as object), planes: null }, "removing the plane gives back the inputs of no plane");
-});
-
-test("M5: a plane at infinity keeps every node and its flip keeps none (the planes the store hands the kernel, no viewport)", async () => {
-  const h = await opened(STAGED, STAGED_RESULTS);
-  try {
-    h.store.dispatch({ type: "addClipPlane", normal: [0.6, 0, 0.8] });
-    const id = h.store.get().clip.planes.at(-1)!.id;
-    h.store.dispatch({ type: "setClipOffset", id, offset: KERNEL_ONLY_OFFSET });
-    const info = h.store.get().mesh!;
-    const xyz = h.blobs.get(info.nodes!.xyz) as Float64Array;
-    const pts = Array.from({ length: xyz.length / 3 }, (_, i) => [xyz[3 * i]!, xyz[3 * i + 1]!, xyz[3 * i + 2]!]);
-    assert.ok(pts.every((q) => !isClipped(halfSpacesOf(h.store.get().clip), q)), "no node is clipped");
-    h.store.dispatch({ type: "setClipFlipped", id, flipped: true });
-    assert.ok(pts.every((q) => isClipped(halfSpacesOf(h.store.get().clip), q)), "every node is clipped by the flip");
-  } finally {
-    h.effects.dispose();
-    h.host.close();
-  }
 });
 
 // ---------------------------------------------------------------------------
