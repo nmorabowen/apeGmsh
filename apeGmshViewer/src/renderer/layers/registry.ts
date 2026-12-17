@@ -247,8 +247,9 @@ export class LayerSet<S extends Specs = typeof LAYER_SPECS> {
       const key = keyOf(spec, s, x, c);
       const was = this.keys.get(name);
       if (was && sameKey(was, key)) continue;
-      this.keys.set(name, key);
+      // Kept once the sync returns: a sync that threw runs again on the next pass, as it would have unkeyed.
       if (spec.sync(this.layers[name] as Drawing, s, x, c)) changed = true;
+      this.keys.set(name, key);
     }
     return changed;
   }

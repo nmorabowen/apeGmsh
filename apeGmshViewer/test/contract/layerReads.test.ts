@@ -17,9 +17,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import * as THREE from "three";
 import { fileURLToPath } from "node:url";
 import type { StepValues } from "../../src/renderer/contour.ts";
-import { LAYER_SPECS, type Drawing, type LayerContext, type LayerSpec } from "../../src/renderer/layers/registry.ts";
+import { LAYER_SPECS, LayerSet, type Drawing, type LayerContext, type LayerSpec } from "../../src/renderer/layers/registry.ts";
 import { nextSceneInputs, type HeldSources, type SceneInputs } from "../../src/renderer/sceneInputs.ts";
 import { deformView } from "../../src/state/selectors.ts";
 import type { Event, State } from "../../src/state/types.ts";
@@ -308,4 +309,42 @@ test("O4 self-test: a planted undeclared read and a planted unused declaration a
   const f = findingsOf(planted as LayerSpec, probes.get("hinges")!);
   assert.ok(f.undeclared.includes("s.hover"), `the planted read of s.hover is named: ${f.undeclared.join(", ")}`);
   assert.ok(f.unused.includes("s.materialTest"), `the planted declaration of materialTest is named: ${f.unused.join(", ")}`);
+});
+
+test("LayerSet: a layer syncs when a declared read is replaced, not on an undeclared one; a sync that threw runs again", () => {
+  let calls = 0;
+  let fail = false;
+  const counted: LayerSpec = {
+    card: null,
+    reads: ["hinges"],
+    uses: ["theme"],
+    viewport: ["dragging"],
+    make: () => ({ root: new THREE.Group(), dispose: () => {} }),
+    sync: () => {
+      calls++;
+      if (fail) throw new Error("planted");
+      return true;
+    },
+  };
+  const set = new LayerSet({ counted });
+  const c = (dragging: boolean): LayerContext => ({ blobs: undefined as never, dragging, report: () => {} });
+  const s = { hinges: { on: false }, hover: null } as unknown as State;
+  const x = { theme: "dark" } as unknown as SceneInputs;
+  assert.equal(set.sync(s, x, c(false)), true, "the first pass syncs");
+  assert.equal(set.sync(s, x, c(false)), false, "nothing replaced: no sync");
+  set.sync({ ...s, hover: { id: 1 } } as unknown as State, x, c(false));
+  assert.equal(calls, 1, "an undeclared path replaced: no sync");
+  set.sync({ ...s, hinges: { on: false } } as unknown as State, x, c(false));
+  assert.equal(calls, 2, "a declared store path replaced (an equal value, a new object): a sync");
+  const s2 = { ...s, hinges: { on: true } } as unknown as State;
+  set.sync(s2, { theme: "light" } as unknown as SceneInputs, c(false));
+  assert.equal(calls, 3, "a declared store path and a SceneInputs field replaced together: one sync");
+  set.sync(s2, { theme: "light" } as unknown as SceneInputs, c(true));
+  assert.equal(calls, 4, "a viewport input changed: a sync");
+  fail = true;
+  const s3 = { ...s2, hinges: { on: false } } as unknown as State;
+  assert.throws(() => set.sync(s3, { theme: "light" } as unknown as SceneInputs, c(true)), /planted/);
+  fail = false;
+  set.sync(s3, { theme: "light" } as unknown as SceneInputs, c(true));
+  assert.equal(calls, 6, "the sync that threw runs again on the next pass");
 });
