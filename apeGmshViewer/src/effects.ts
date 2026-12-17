@@ -13,10 +13,9 @@ import type { LadrunoLineStationStep } from "./reader/ladruno.ts";
 import type { BlobStore } from "./state/blobs.ts";
 import { loadGeometry } from "./state/geometry.ts";
 import { loadModel } from "./state/load.ts";
-import { finiteRange, finiteRangeOf, gaussFields } from "./state/contour.ts";
+import { gaussFields } from "./state/contour.ts";
 import { spatialNdm } from "./state/deform.ts";
 import { collapseZeroLength } from "./state/kernels/deform.ts";
-import { buildLineDiagram3D, joinLadrunoElements, stateObjectDigest, visibleLineDigest } from "./state/lineDiagram.ts";
 import type { StationPoints } from "./state/gaussPoints.ts";
 import { buildHinges3D, smartHingeSize } from "./state/hinges.ts";
 import { smartNodeSize } from "./state/nodes.ts";
@@ -30,16 +29,17 @@ import { elementJoinJob } from "./effects/elementJoin.ts";
 import { stepJob } from "./effects/step.ts";
 import { deformJob, type DeformRead } from "./effects/deform.ts";
 import { contourRangeJob, contourScanJob, type ScanRead, type StepRange } from "./effects/contour.ts";
+import { lineRangeJob, lineScanJob, scanIds, type LineRange } from "./effects/lineDiagram.ts";
 import { materialTestJobOf } from "./state/materialTest.ts";
 import { materialTestCsvName, materialTestCsvOf, materialTestPointsOf } from "./state/materialTestForm.ts";
 import type { MaterialTestRun } from "./state/types.ts";
-import { contourView, deformView, hingeHistoryWanted, lineDiagramClimOf, lineDiagramKeysOf, resultsPairing, sourceFor, summarizeDrawnBeams } from "./state/selectors.ts";
+import { contourView, hingeHistoryWanted, lineDiagramKeysOf, sourceFor } from "./state/selectors.ts";
 import type { Store } from "./state/store.ts";
 import { focusOf } from "./renderer/selection.ts";
 import { elementMaskOf, visibleMaps } from "./state/kernels/visible.ts";
 import { applyTheme } from "./theme/tokens.ts";
 import { membersOf, setKindOf } from "./state/workspace.ts";
-import type { ArtifactKind, ContourScan, ElementJoinVerdict, LineDiagramBeamSummary, LineStationComponent, ParticleStageInfo, ResultsInfo, State, WorkspaceEdit, WorkspaceIn, WorkspacePageEdit, WorkspaceSaveIn } from "./state/types.ts";
+import type { ArtifactKind, ElementJoinVerdict, ParticleStageInfo, ResultsInfo, State, WorkspaceEdit, WorkspaceIn, WorkspacePageEdit, WorkspaceSaveIn } from "./state/types.ts";
 import { VARIANT_DOORS, type Bridge, type FrameTarget, type OpenSet, type StudyFeed } from "./effects/bridge.ts";
 import { blobRefsOf, modelExtras, parseRefusal, provenanceStatus, sameArray, withNodes, type DisplacementData, type StepData } from "./effects/data.ts";
 
@@ -164,9 +164,29 @@ export class Effects {
     this.stepJob = new Job(stepJob(store, blobs, bridge), store);
     this.deformJob = new Job(deformJob(blobs, () => this.currentStep()), store);
     this.contourRange = new Job(contourRangeJob(blobs, () => this.currentStep()), store);
-    const scan = contourScanJob(store, blobs, bridge, () => ++this.scanSeq);
+    // One source of scan ids for both scans: main echoes them, so a progress report is never taken for the other's.
+    const nextScanId = scanIds();
+    const scan = contourScanJob(store, blobs, bridge, nextScanId);
     this.contourScan = new Job(scan.spec, store);
-    this.scanProgress = scan.progress;
+    const lineScan = lineScanJob(store, bridge, nextScanId);
+    this.lineScan = new Job(lineScan.spec, store);
+    this.scanProgress = (p) => {
+      scan.progress(p);
+      lineScan.progress(p);
+    };
+    this.lineRange = new Job(
+      lineRangeJob(store, {
+        blobs,
+        step: () => this.currentStep(),
+        displacement: () => this.currentDisplacement(),
+        viewDir: () => (typeof this.frameTarget?.viewNormal === "function" ? this.frameTarget.viewNormal() : [0, 0, -1]),
+        // The beams the viewport draws: the step's own element activity too (SceneInputs.drawn, #3408).
+        drawnLines: (s, active) =>
+          s.mesh ? visibleMaps(s.mesh.legend, s.visibility.hidden, blobs.i32(s.mesh.lineGroup), blobs.i32(s.mesh.triGroup), elementMaskOf(s, s.mesh, blobs, active)).lineMap : undefined,
+        collapse: (base, deformed) => void collapseZeroLength(base, deformed),
+      }),
+      store,
+    );
     this.particlePicks = new ParticlePickFeed(store, bridge, () => ({ gen: this.particleGen, setData: this.particleSetData }));
     this.setWindowMs = opts.setWindowMs ?? 1000;
     // VU9a: the sets panel's saves reach main in every mode; main writes only from the human's window and refuses the rest.
@@ -217,8 +237,9 @@ export class Effects {
       this.store.subscribe((s) => this.syncJoin(s)),
       // V4d: the displacement of the step shown, and the count of drawn nodes without one (a Job, after the step's).
       this.store.subscribe((s) => this.deformJob.sync(s)),
-      // 3-D line diagram step range and history scan.
-      this.store.subscribe((s) => this.syncLineDiagram(s)),
+      // 3-D line diagram step range and history scan (Jobs, after the step's and the displacement's).
+      this.store.subscribe((s) => this.lineRange.sync(s)),
+      this.store.subscribe((s) => this.lineScan.sync(s)),
       // The node markers' size, chosen when they turn on and the size is automatic.
       this.store.subscribe((s) => this.syncNodeSize(s)),
       this.store.subscribe((s) => this.syncHingeSize(s)),
@@ -239,13 +260,7 @@ export class Effects {
       if (typeof off === "function") this.off.push(off);
     }
     if (typeof this.bridge.onScanProgress === "function") {
-      const off = this.bridge.onScanProgress((p) => {
-        this.scanProgress(p);
-        const lineRun = this.lineScanRun;
-        if (lineRun && p.scanId === lineRun.id) {
-          this.store.dispatch({ type: "lineDiagramScan", scan: { key: lineRun.key, status: "running", done: p.done, total: p.total, min: null, max: null, error: null } });
-        }
-      });
+      const off = this.bridge.onScanProgress((p) => this.scanProgress(p));
       if (typeof off === "function") this.off.push(off);
     }
     // frameSelection: the camera frames the selection's bounds (from the
@@ -298,14 +313,7 @@ export class Effects {
 
   // -- V4c1: the contour's step range and history scan (effects/contour.ts, two Jobs: ADR 0145 D5) ----
 
-  /** The running line-diagram scans' ids come from here too (main echoes them: a progress report is never taken for the other scan's); the contour's own is effects/contour.ts. */
-  private scanSeq = 0;
-
-  // -- 3-D line diagram step range and history scan ---------------------------
-
-  private lineRangeFor: { key: string; data: StepData } | null = null;
-  private lineScanRun: { id: number; key: string } | null = null;
-  private readonly lineScanCache = new Map<string, { min: number | null; max: number | null; total: number }>();
+  // -- 3-D line diagram step range and history scan (effects/lineDiagram.ts, two Jobs: ADR 0145 D5) ----
 
   /** The current line diagram step data and its key, or null. */
   currentLineDiagram(): { key: string; step: LadrunoLineStationStep } | null {
@@ -325,216 +333,6 @@ export class Effects {
       return null;
     }
     return { key: ldKeys.step, step: data.lineDiagram };
-  }
-
-  private stopLineScan(): void {
-    const run = this.lineScanRun;
-    if (!run) return;
-    this.lineScanRun = null;
-    if (typeof this.bridge.cancelResultsScan === "function") void this.bridge.cancelResultsScan(run.id).catch(() => undefined);
-  }
-
-  private syncLineDiagram(s: State): void {
-    const ldKeys = lineDiagramKeysOf(s);
-    if (!s.lineDiagram.on || !ldKeys || s.lineDiagram.component === null) {
-      if (this.lineScanRun) this.stopLineScan();
-      return;
-    }
-    const at = s.phase.at;
-    const data = this.currentStep();
-    if (
-      at?.kind === "results" &&
-      data &&
-      data.stage === at.stage &&
-      data.step === at.step &&
-      s.resultStep?.status === "ready"
-    ) {
-      if (data.lineDiagramError) {
-        const rangeContextKey = `${ldKeys.step}|error|${data.lineDiagramError}`;
-        const stepMeasured = s.lineDiagram.stepRange?.key === ldKeys.step && this.lineRangeFor?.key === rangeContextKey;
-        if (!stepMeasured && !(this.lineRangeFor && this.lineRangeFor.key === rangeContextKey && this.lineRangeFor.data === data)) {
-          this.lineRangeFor = { key: rangeContextKey, data };
-          const key = ldKeys.step;
-          const notice = data.lineDiagramError;
-          queueMicrotask(() => this.store.dispatch({ type: "lineDiagramStepRange", key, min: null, max: null, notice }));
-        }
-      } else if (data.lineDiagram && data.lineDiagram.component === s.lineDiagram.component) {
-        const dv = deformView(s);
-        const disp = this.currentDisplacement();
-        const deformActive = s.deform.on && (dv.state === "ready" || dv.state === "partial" || dv.state === "loading");
-        const deformCtx = s.deform.on ? `def:${dv.state}:${s.deform.scale}:${disp?.key ?? "none"}` : "undef";
-        const lineElementArr = s.mesh ? this.blobs.i32(s.mesh.lineElement) : null;
-        const visibleIndices = s.mesh
-          ? visibleMaps(
-              s.mesh.legend,
-              s.visibility.hidden,
-              this.blobs.i32(s.mesh.lineGroup),
-              this.blobs.i32(s.mesh.triGroup),
-              // The beams the viewport draws: the step's own element activity too (SceneInputs.drawn, #3408).
-              elementMaskOf(s, s.mesh, this.blobs, data.elementActive ?? null),
-            ).lineMap
-          : undefined;
-        const visDigest = visibleLineDigest(visibleIndices, lineElementArr?.length);
-        const cameraViewDir: readonly [number, number, number] =
-          typeof this.frameTarget?.viewNormal === "function" ? this.frameTarget.viewNormal() : [0, 0, -1];
-        const planeKey =
-          s.lineDiagram.plane === "screen"
-            ? `screen:${cameraViewDir[0].toFixed(5)},${cameraViewDir[1].toFixed(5)},${cameraViewDir[2].toFixed(5)}`
-            : s.lineDiagram.plane;
-        const defsKey = `defs:${stateObjectDigest(s.decls, s.definitions, s.sequence)}`;
-        const clim = lineDiagramClimOf(s);
-        const climTuple: readonly [number, number] | null =
-          clim.mode !== "step" && clim.min !== null && clim.max !== null ? [clim.min, clim.max] : null;
-        const climKey =
-          clim.mode === "step"
-            ? "step-auto"
-            : climTuple
-              ? `${climTuple[0]}|${climTuple[1]}`
-              : "null|null";
-        const rangeContextKey = `${ldKeys.step}|st:${at.stage}|t:${data.lineDiagram.time}|${planeKey}|${deformCtx}|${visDigest}|${defsKey}|${s.mesh?.linePositions.id ?? "nomesh"}|${climKey}`;
-        const stepMeasured = s.lineDiagram.stepRange?.key === ldKeys.step && this.lineRangeFor?.key === rangeContextKey;
-        if (!stepMeasured && !(this.lineRangeFor && this.lineRangeFor.key === rangeContextKey && this.lineRangeFor.data === data)) {
-          this.lineRangeFor = { key: rangeContextKey, data };
-          let r: { min: number; max: number } | null;
-          let notice: string | null = null;
-          let drawnBeams: LineDiagramBeamSummary[] = [];
-          if (s.mesh && lineElementArr && s.results && resultsPairing(s).state === "paired") {
-            const join = joinLadrunoElements(s.decls, resultsPairing(s), s.results.elementIndexSpace);
-            if (!join.ok) {
-              r = null;
-              notice = join.reason;
-            } else {
-              const basePos = this.blobs.f32(s.mesh.linePositions);
-              let drawnLinePositions = basePos;
-              let deformApplied = false;
-              if (deformActive && disp && disp.key === dv.keys.disp && disp.line.d.length === basePos.length) {
-                drawnLinePositions = new Float32Array(basePos.length);
-                const scale = s.deform.scale;
-                const rawLine = disp.line.d;
-                for (let i = 0; i < basePos.length; i++) {
-                  drawnLinePositions[i] = basePos[i]! + scale * rawLine[i]!;
-                }
-                // Zero-length segments stay zero-length, as the viewport draws them (renderer/deform.ts deformFull), so
-                // LineDiagramLayer passes buildLineDiagram3D the same positions and its call hits this build (#3315).
-                collapseZeroLength(basePos, drawnLinePositions);
-                deformApplied = true;
-              }
-              if (s.deform.on && !deformApplied) {
-                r = null;
-                notice =
-                  dv.state === "unavailable" || dv.state === "refused"
-                    ? `Deformed line diagram hidden: displacement data is unavailable or does not match the drawn 1-D mesh (${dv.reason}).`
-                    : "Deformed line diagram hidden: displacement data is unavailable or does not match the drawn 1-D mesh.";
-              } else {
-                const lineNodes = this.blobs.get(s.mesh.vertexNodes.line) as Float64Array;
-                const activeTheme =
-                  typeof document !== "undefined" && document.documentElement?.dataset?.["theme"] === "light"
-                    ? "light"
-                    : "dark";
-                const geom = buildLineDiagram3D({
-                  decls: s.decls,
-                  definitions: s.definitions,
-                  sequence: s.sequence,
-                  resultsStage: s.results.stages[at.stage] ?? null,
-                  stageIndex: at.stage,
-                  stepTime: data.lineDiagram.time,
-                  meshElements: s.mesh.elements,
-                  lineElement: lineElementArr,
-                  drawnLinePositions,
-                  lineNodes,
-                  visibleLineMap: visibleIndices,
-                  stepData: data.lineDiagram,
-                  join,
-                  ndm: s.ndm.ndm,
-                  charLength: 0.8 * s.mesh.radius,
-                  deformed: deformApplied,
-                  scale: s.lineDiagram.scale,
-                  flipSign: s.lineDiagram.flipSign,
-                  cmap: s.lineDiagram.cmap,
-                  plane: s.lineDiagram.plane,
-                  cameraViewDir,
-                  clim: climTuple,
-                  theme: activeTheme,
-                });
-                r = geom.beams.length > 0 ? finiteRangeOf(geom.beams.map((b) => b.values)) : null;
-                notice = geom.notice;
-                drawnBeams = summarizeDrawnBeams(geom, lineNodes);
-              }
-            }
-          } else {
-            r = finiteRange([data.lineDiagram.values], false);
-            if (s.mesh && s.results) {
-              const p = resultsPairing(s);
-              if (p.state === "mismatch" || p.state === "unpairable") notice = p.reason;
-            } else if (!s.mesh) {
-              notice = "No model mesh is loaded to draw 1-D beam diagrams.";
-            }
-          }
-          const key = ldKeys.step;
-          queueMicrotask(() =>
-            this.store.dispatch({
-              type: "lineDiagramStepRange",
-              key,
-              min: r?.min ?? null,
-              max: r?.max ?? null,
-              notice,
-              drawnBeams,
-            }),
-          );
-        }
-      }
-    }
-    const want = s.lineDiagram.range === "history" ? ldKeys.scan : null;
-    if (want === (this.lineScanRun?.key ?? null)) return;
-    if (this.lineScanRun) this.stopLineScan();
-    if (want === null) return;
-    if (s.lineDiagram.scan?.key === want && s.lineDiagram.scan.status !== "running") return;
-    const cached = this.lineScanCache.get(want);
-    if (cached) {
-      queueMicrotask(() =>
-        this.store.dispatch({
-          type: "lineDiagramScan",
-          scan: { key: want, status: "done", done: cached.total, total: cached.total, min: cached.min, max: cached.max, error: null },
-        }),
-      );
-      return;
-    }
-    this.startLineScan(s, want, s.lineDiagram.component);
-  }
-
-  private startLineScan(s: State, key: string, component: LineStationComponent): void {
-    const info = s.results!;
-    const at = s.phase.at as { kind: "results"; stage: number };
-    const st = info.stages[at.stage]!;
-    const id = ++this.scanSeq;
-    this.lineScanRun = { id, key };
-    const total = st.time.length;
-    const report = (scan: ContourScan) =>
-      this.store.dispatch({ type: "lineDiagramScan", scan });
-    queueMicrotask(() => {
-      if (this.lineScanRun?.id !== id) return;
-      report({ key, status: "running", done: 0, total, min: null, max: null, error: null });
-      if (typeof this.bridge.scanResults !== "function") {
-        this.lineScanRun = null;
-        report({ key, status: "failed", done: 0, total, min: null, max: null, error: "this build has no history scan" });
-        return;
-      }
-      void this.bridge
-        .scanResults({ path: info.path, stage: st.id, components: [component], magnitude: false, scanId: id, source: "line" })
-        .catch((err: unknown) => ({ ok: false as const, scanId: id, error: err instanceof Error ? err.message : String(err) }))
-        .then((res) => {
-          if (this.lineScanRun?.id !== id || res.scanId !== id) return;
-          this.lineScanRun = null;
-          if (res.ok) {
-            this.lineScanCache.set(key, { min: res.min, max: res.max, total: res.steps });
-            report({ key, status: "done", done: res.steps, total: res.steps, min: res.min, max: res.max, error: null });
-            return;
-          }
-          if ("cancelled" in res && res.cancelled) return;
-          report({ key, status: "failed", done: 0, total, min: null, max: null, error: res.error });
-          if ("changed" in res && res.changed) this.store.dispatch({ type: "fileChanged", path: info.path });
-        });
-    });
   }
 
   /** V4c2a: the picked element field's rows joined to the mesh (effects/elementJoin.ts, a Job: ADR 0145 D5). */
@@ -563,10 +361,7 @@ export class Effects {
     this.readingResults = true;
     // A re-read invalidates the step on screen (the step job's value goes with the results it was read from), and the stations read from it: their data may have changed.
     this.lastStations = null;
-    // V4c1 seam "reload": the contour's scan and ranges are the jobs' (their `results` read replaced drops them); the line diagram's stop here.
-    this.stopLineScan();
-    this.lineScanCache.clear();
-    this.lineRangeFor = null;
+    // V4c1 seam "reload": the contour's and the line diagram's scans and ranges are the jobs' (their `results` read replaced drops them).
     try {
       const res = await this.bridge.openResults(path).catch((err: unknown) => ({ ok: false as const, error: err instanceof Error ? err.message : String(err) }));
       if (token !== this.resultsToken) return false;
@@ -1098,6 +893,8 @@ export class Effects {
   private readonly deformJob: Job<DeformRead>;
   private readonly contourRange: Job<StepRange>;
   private readonly contourScan: Job<ScanRead>;
+  private readonly lineRange: Job<LineRange>;
+  private readonly lineScan: Job<ScanRead>;
   private readonly scanProgress: (p: Parameters<Parameters<NonNullable<Bridge["onScanProgress"]>>[0]>[0]) => void;
 
   /**
@@ -1238,6 +1035,8 @@ export class Effects {
     this.deformJob.dispose();
     this.contourRange.dispose();
     this.contourScan.dispose();
+    this.lineRange.dispose();
+    this.lineScan.dispose();
   }
 
   /** Jump to the user code that declared something; without V2f it says so. */
