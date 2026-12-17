@@ -110,18 +110,18 @@ export function particleIndexJob(store: Store, bridge: Bridge): { spec: JobSpec<
   /** The seeded set of a read that has not landed: a read that does not is not kept (the job keeps the small read). */
   const seeded = new WeakMap<ParticleIndexRead, SetData>();
   /**
-   * What a seeded set was read for: replaced when the slot leaves the set (the particles close, another index
-   * begins), so asked again it is read again. Its arrays are not kept (a landing is dropped with its index), so
-   * the job's kept value is never served for a slot that moved on: begin would not run and nothing would land.
+   * What a seeded set's key is made over: an object, so that once another key is wanted (or none) the job's kept value
+   * is dropped (`Job` drops a kept value whose object read is replaced). A seeded set's arrays are not kept (a landing
+   * goes with its index), so a value kept for a slot that moved on would be served with no `begin` to put the slot back.
    */
-  let epoch = {};
+  const seededSet = {};
   const spec: JobSpec<ParticleIndexRead> = {
     name: "particleIndex",
     // `particleIndexKey`'s reads, and the file indexed (the results' particles are read again with the results): probed in particleIndexSpec.test.ts.
     reads: ["artifacts.results", "results", "particleSet"],
     invalidatedBy: [],
-    // The results' own particles are read again when the results are; a seeded set when the slot left it, never for the results.
-    identity: (s, key) => (key === null ? null : indexOf(key).source === "results" ? s.results : epoch),
+    // The results' own particles are read again when the results are; a seeded set never; its key leaving it drops the kept value (`seededSet`).
+    identity: (s, key) => (key === null ? null : indexOf(key).source === "results" ? s.results : seededSet),
     key: particleIndexKey,
     run: (_s, key) => {
       const { source, path } = indexOf(key);
@@ -156,10 +156,7 @@ export function particleIndexJob(store: Store, bridge: Bridge): { spec: JobSpec<
     begin: (key) => {
       // The index being read again is not the one the state holds: nothing is drawn from the last one.
       landing = null;
-      const at = indexOf(key);
-      // Another index replaces the slot: a seeded set kept by the job is no longer the one the state holds.
-      if (at.source !== "set") epoch = {};
-      return [{ type: "particlesOpened", ...at }];
+      return [{ type: "particlesOpened", ...indexOf(key) }];
     },
     deliver: (key, o) => {
       const { source, path } = indexOf(key);
@@ -172,7 +169,6 @@ export function particleIndexJob(store: Store, bridge: Bridge): { spec: JobSpec<
     },
     clear: (s) => {
       landing = null;
-      epoch = {};
       return s.particles ? [{ type: "particlesClosed" }] : [];
     },
     abandon: (key) => {
