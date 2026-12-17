@@ -50,14 +50,18 @@ const exact = (f) => `^${f.replace(/[.]/g, "\.")}$`;
 // src/state/kernels/ has no importer until it is listed here.
 const KERNEL_IMPORTERS = {
   "src/state/kernels/deform.ts": [
-    "src/effects.ts", "src/renderer/caps.ts", "src/renderer/cracks.ts", "src/renderer/deform.ts", "src/renderer/lineDiagram.ts",
-    "src/renderer/loads.ts", "src/renderer/viewport.ts",
+    "src/effects.ts", "src/renderer/caps.ts", "src/renderer/cracks.ts", "src/renderer/lineDiagram.ts", "src/renderer/loads.ts",
+    "src/renderer/positions.ts", "src/renderer/viewport.ts",
   ],
   "src/state/kernels/visible.ts": ["src/effects.ts", "src/renderer/lineDiagram.ts", "src/renderer/sceneInputs.ts", "src/spec/manifest.ts"],
   "src/state/kernels/nodeCoords.ts": [
     "src/state/hinges.ts", "src/state/loadArrows.ts", "src/state/reactions.ts", "src/state/springs.ts", "src/state/supports.ts", "src/state/vectors.ts",
   ],
 };
+
+// ADR 0145 D1 (S2, review F4): the deformed positions the state asks for (positionsFor, deformFull) wrap the deform
+// kernel, so their module is pinned as a kernel is: only the SceneInputs derivation computes them. May only shrink.
+const POSITIONS_IMPORTERS = ["src/renderer/sceneInputs.ts"];
 
 /** One rule for every file outside `edges`, one per listed file that allows only its pinned targets. */
 function edgeRatchet(name, comment, fromDir, toDir, edges) {
@@ -171,6 +175,13 @@ module.exports = {
       comment: "ADR 0145 D1 (S2): a module in src/state/kernels/ with no KERNEL_IMPORTERS entry has no importer",
       from: { pathNot: "^src/state/kernels/" },
       to: { path: "^src/state/kernels/", pathNot: Object.keys(KERNEL_IMPORTERS).map(exact), dependencyTypesNot: ["type-only"] },
+    },
+    {
+      name: "positions-importers",
+      severity: "error",
+      comment: "ADR 0145 D1 (S2): src/renderer/positions.ts (positionsFor, deformFull) is imported only by the SceneInputs derivation; anything else reads SceneInputs.positions",
+      from: { pathNot: POSITIONS_IMPORTERS.map(exact) },
+      to: { path: exact("src/renderer/positions.ts"), dependencyTypesNot: ["type-only"] },
     },
     {
       name: "no-circular",

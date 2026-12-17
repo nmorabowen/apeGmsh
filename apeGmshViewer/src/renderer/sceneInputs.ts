@@ -18,7 +18,8 @@ import { inactiveElements } from "../state/selectors.ts";
 import type { CameraPose, ClipState, DeclPath, MeshInfo, State } from "../state/types.ts";
 import type { ThemeMode } from "../theme/tokens.ts";
 import type { CombinationColumnOf, StepValues } from "./contour.ts";
-import { basePositions, positionsFor, type FullPositions } from "./deform.ts";
+import { basePositions, type FullPositions } from "./deform.ts";
+import { positionsFor } from "./positions.ts";
 
 /** The drawn primitives (renderer maps) and the elements they belong to: what the mesh draws after the hidden set, isolation and element activity. */
 export interface SceneDrawn extends Drawn {

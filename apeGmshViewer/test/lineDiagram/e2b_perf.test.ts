@@ -20,7 +20,8 @@ import { ResultsHost } from "../../src/main/results.ts";
 import { renderLineDiagram } from "../../src/panels/lineDiagram.ts";
 import { openLadruno } from "../../src/reader/ladruno.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
-import { positionsFor, type FullPositions } from "../../src/renderer/deform.ts";
+import { type FullPositions } from "../../src/renderer/deform.ts";
+import { positionsFor } from "../../src/renderer/positions.ts";
 import { LineDiagramLayer } from "../../src/renderer/lineDiagram.ts";
 import {
   buildLineDiagram3D,

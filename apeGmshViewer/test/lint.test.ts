@@ -337,3 +337,28 @@ test("the kernels' importer lists only shrink: their total is the pin (ADR 0145 
     .flatMap((r) => (r.from.pathNot as string[]).filter((p) => p !== "^src/state/kernels/"));
   assert.equal(listed.length, KERNEL_IMPORTERS_PIN, `the kernels have ${listed.length} pinned importers, the pin is ${KERNEL_IMPORTERS_PIN}: a dropped importer lowers the pin; adding one is a maintainer gate (ADR 0145 D8)`);
 });
+
+/** POSITIONS_IMPORTERS' length: only the SceneInputs derivation computes positions; lowering is welcome, raising is a maintainer gate. */
+const POSITIONS_IMPORTERS_PIN = 1;
+
+test("dependency-cruiser fails when anything but the SceneInputs derivation imports positionsFor/deformFull, and exempts import type (ADR 0145 S2, review F4)", () => {
+  const dir = plant(
+    "agv-lint-positions-",
+    {
+      "src/renderer/planted.ts":
+        'import { positionsFor } from "./positions.ts";\nimport type { deformFull } from "./positions.ts";\nexport const x = [positionsFor, null as unknown as typeof deformFull];\n',
+    },
+    {},
+  );
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /positions-importers: src\/renderer\/planted\.ts → src\/renderer\/positions\.ts/);
+  assert.equal(r.out.match(/error positions-importers:/g)?.length, 1, "the type-only import is exempt, and sceneInputs.ts is allowed");
+});
+
+test("the positions module's importer list only shrinks: its length is the pin (ADR 0145 S2, D8)", () => {
+  const config = createRequire(import.meta.url)(join(app, ".dependency-cruiser.cjs")) as { forbidden: { name: string; from: { pathNot?: string | string[] } }[] };
+  const rule = config.forbidden.find((r) => r.name === "positions-importers");
+  assert.ok(rule && Array.isArray(rule.from.pathNot), "the positions-importers rule lists its importers");
+  assert.equal(rule.from.pathNot.length, POSITIONS_IMPORTERS_PIN, `positions.ts has ${rule.from.pathNot.length} pinned importers, the pin is ${POSITIONS_IMPORTERS_PIN} (ADR 0145 D8)`);
+});
