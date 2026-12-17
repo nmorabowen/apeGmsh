@@ -12,4 +12,4 @@ export type AemEvent =
   | { type: "setAemOutput"; output: number }
   | { type: "setAemColour"; colour: AemBlockField | null }
   | { type: "setAemOn"; on: boolean }
-  | { type: "aemFrame"; frame: AemFrameInfo };
+  | { type: "aemFrame"; frame: AemFrameInfo | null };
