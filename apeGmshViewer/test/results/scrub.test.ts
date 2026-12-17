@@ -100,11 +100,13 @@ test("latest wins: an out-of-order reply for step k never paints over step k+1",
   await tick();
   assert.equal(effects.currentStep()?.step, 2, "the slow reply for step 1 did not replace step 2");
   assert.deepEqual(Array.from(effects.currentStep()!.nodal["displacement_x"]!), [2]);
-  assert.deepEqual(store.get().resultStep, { stage: 2, step: 2, status: "ready", error: null });
+  const { key, ...status } = store.get().resultStep!;
+  assert.deepEqual(status, { stage: 2, step: 2, status: "ready", error: null });
+  assert.match(key ?? "", /\|stage_2\|2\|/, "the status carries the job's key (ADR 0145 D5)");
   effects.dispose();
 });
 
-test("latest wins also across a step that comes back: k, k+1, k, with the first k replying late", async () => {
+test("latest wins also across a step that comes back: k, k+1, k waits on the first k's read (ADR 0145 D5), and k+1's late reply is dropped", async () => {
   const { store, effects, pending, reply } = harness();
   store.dispatch({ type: "setPhase", at: { kind: "results", stage: 2, step: 0 } });
   await tick();
@@ -112,15 +114,16 @@ test("latest wins also across a step that comes back: k, k+1, k, with the first 
   await tick();
   store.dispatch({ type: "setResultStep", step: 0 });
   await tick();
-  assert.deepEqual(pending.map((p) => p.req.seq), [1, 2, 3]);
-  // The first request (step 0, seq 1) replies after the third was sent: it is not the latest.
+  // Before the Job a third read was sent and the first dropped; now k asked again waits on the read still out for it.
+  assert.deepEqual(pending.map((p) => p.req.seq), [1, 2], "one read per distinct step in flight");
+  assert.equal(store.get().resultStep?.status, "loading");
   reply(0);
   await tick();
-  assert.equal(effects.currentStep(), null, "a reply to an older request is dropped even when it names the step shown");
-  assert.equal(store.get().resultStep?.status, "loading");
-  reply(2);
+  assert.equal(effects.currentStep()?.step, 0, "the first k's reply is the latest request's answer");
+  assert.equal(store.get().resultStep?.status, "ready");
+  reply(1);
   await tick();
-  assert.equal(effects.currentStep()?.step, 0);
+  assert.equal(effects.currentStep()?.step, 0, "the reply for k+1, left before it answered, is dropped");
   effects.dispose();
 });
 
@@ -146,7 +149,8 @@ test("leaving the results phases drops the step data; a failed fetch is a visibl
   await tick();
   pending[0]!.resolve({ ok: false, seq: pending[0]!.req.seq, error: "step 0 is outside stage stage_0" });
   await tick();
-  assert.deepEqual(store.get().resultStep, { stage: 0, step: 0, status: "failed", error: "step 0 is outside stage stage_0" });
+  const { key: _key, ...failed } = store.get().resultStep!;
+  assert.deepEqual(failed, { stage: 0, step: 0, status: "failed", error: "step 0 is outside stage stage_0" });
   assert.match(timelineOf(store.get())!.fetch, /^failed: step 0 is outside/);
   store.dispatch({ type: "setPhase", at: { kind: "mesh" } });
   await tick();

@@ -14,7 +14,6 @@ import type { BlobStore } from "./state/blobs.ts";
 import { loadGeometry } from "./state/geometry.ts";
 import { loadModel } from "./state/load.ts";
 import { columnOf, finiteRange, finiteRangeOf, gaussCellValues, gaussFields, isNodeTopology } from "./state/contour.ts";
-import { planeDigestOf } from "./state/tensor.ts";
 import { applyPlan, planFor, planRange, type ExtrapPlan } from "./state/extrapolation.ts";
 import { missingDrawnNodes, spatialNdm } from "./state/deform.ts";
 import { collapseZeroLength, vertexDisplacements } from "./state/kernels/deform.ts";
@@ -30,10 +29,11 @@ import type { CombinationFetch, UserResultFetch, VariantDoor } from "./renderer/
 import { UserFileFeed, userCombinationColumn, userResultColumn } from "./effects/user.ts";
 import { Job, logThrown, thrownText } from "./effects/job.ts";
 import { elementJoinJob } from "./effects/elementJoin.ts";
+import { stepJob } from "./effects/step.ts";
 import { materialTestJobOf } from "./state/materialTest.ts";
 import { materialTestCsvName, materialTestCsvOf, materialTestPointsOf } from "./state/materialTestForm.ts";
 import type { MaterialTestRun } from "./state/types.ts";
-import { contourView, crackFieldOf, shellCrackFieldOf, deformView, hingeHistoryWanted, lineDiagramClimOf, lineDiagramKeysOf, principalFieldOf, resultsPairing, sourceFor, summarizeDrawnBeams } from "./state/selectors.ts";
+import { contourView, deformView, hingeHistoryWanted, lineDiagramClimOf, lineDiagramKeysOf, resultsPairing, sourceFor, summarizeDrawnBeams } from "./state/selectors.ts";
 import type { Store } from "./state/store.ts";
 import { focusOf } from "./renderer/selection.ts";
 import { elementMaskOf, visibleMaps } from "./state/kernels/visible.ts";
@@ -96,7 +96,7 @@ export class Effects {
     if (stage === null || !st || !s.results) return null;
     // Another file, or another stage of this one, never inherits these stations.
     const file = `${s.results.path}|${st.id}`;
-    const step = this.step;
+    const step = this.currentStep();
     const last = this.lastStations?.file === file ? this.lastStations : null;
     if (step && step.stage === stage) {
       const d = step.lineDiagram;
@@ -161,6 +161,7 @@ export class Effects {
     this.user = new UserFileFeed(store, bridge);
     this.aem = new AemFeed(store, bridge);
     this.elementJoin = new Job(elementJoinJob(blobs), store);
+    this.stepJob = new Job(stepJob(store, blobs, bridge), store);
     this.particlePicks = new ParticlePickFeed(store, bridge, () => ({ gen: this.particleGen, setData: this.particleSetData }));
     this.setWindowMs = opts.setWindowMs ?? 1000;
     // VU9a: the sets panel's saves reach main in every mode; main writes only from the human's window and refuses the rest.
@@ -202,7 +203,7 @@ export class Effects {
         if (!r || !r.stale || this.readingResults) return;
         void this.openResults(r.path);
       }),
-      this.store.subscribe((s) => this.syncStep(s)),
+      this.store.subscribe((s) => this.stepJob.sync(s)),
       this.store.subscribe((s) => this.syncHingeHistory(s)),
       // V4c1: the contour's step range and history scan follow what is shown.
       this.store.subscribe((s) => this.syncContour(s)),
@@ -283,23 +284,20 @@ export class Effects {
 
   private readingResults = false;
   private resultsToken = 0;
-  /** The request number of the latest step fetch; a reply with another number is dropped (latest wins). */
-  private stepSeq = 0;
-  /** What the latest fetch asked for: `<path>|<stage id>|<step>`. */
-  private stepKey: string | null = null;
   private hingeKey: string | null = null;
   private hingeResults: State["results"] = null;
   private hingeSeq = 0;
-  private step: StepData | null = null;
 
-  /** The current step's data, or null; never a step other than the one the store shows. */
+  /** The current step's data, or null; never a step other than the one the store shows (the step job's value: effects/step.ts). */
   currentStep(): StepData | null {
-    return this.step;
+    return this.stepJob.value(this.store.get());
   }
 
   // -- V4c1: the contour's step range and history scan ------------------------
 
   /** The step data the last step range was measured on, and its key (a re-fetch or another pick measures again). */
+  /** The results step the contour last looked at, `<stage>|<step>`; a change forgets the range measured for the one before. */
+  private shownStep: string | null = null;
   private rangeFor: { key: string; data: StepData } | null = null;
   /** The running history scan: its id (main echoes it) and key. */
   private scanRun: { id: number; key: string } | null = null;
@@ -326,7 +324,7 @@ export class Effects {
     const s = this.store.get();
     const ldKeys = lineDiagramKeysOf(s);
     const at = s.phase.at;
-    const data = this.step;
+    const data = this.currentStep();
     if (
       !ldKeys ||
       at?.kind !== "results" ||
@@ -355,7 +353,7 @@ export class Effects {
       return;
     }
     const at = s.phase.at;
-    const data = this.step;
+    const data = this.currentStep();
     if (
       at?.kind === "results" &&
       data &&
@@ -555,13 +553,19 @@ export class Effects {
    * the key on screen; a new field, component, stage or file cancels it.
    */
   private syncContour(s: State): void {
+    // A step left and come back to is measured as a fresh run at it would be (ADR 0145 D5): a failed range is tried again, even when the step's data is the one kept.
+    const shown = s.phase.at?.kind === "results" ? `${s.phase.at.stage}|${s.phase.at.step}` : null;
+    if (shown !== this.shownStep) {
+      this.shownStep = shown;
+      this.rangeFor = null;
+    }
     const v = contourView(s);
     if (v.state !== "ready" && v.state !== "element") {
       if (this.scanRun) this.stopScan();
       return;
     }
     const at = s.phase.at;
-    const data = this.step;
+    const data = this.currentStep();
     if (at?.kind === "results" && data && data.stage === at.stage && data.step === at.step && s.resultStep?.status === "ready") {
       // V4c2a: an element field is measured on the step fetched with its component (a fetch without it is replaced).
       const fetched = v.state === "ready" || data.element === v.component.key;
@@ -781,7 +785,7 @@ export class Effects {
     const v = deformView(s);
     if (v.state !== "loading" && v.state !== "ready" && v.state !== "partial") return;
     const at = s.phase.at;
-    const data = this.step;
+    const data = this.currentStep();
     if (at?.kind !== "results" || !data || data.stage !== at.stage || data.step !== at.step || s.resultStep?.status !== "ready") return;
     const mesh = s.mesh!;
     if (this.disp?.key !== v.keys.disp) {
@@ -853,9 +857,7 @@ export class Effects {
       return false;
     }
     this.readingResults = true;
-    // A re-read invalidates the step on screen, and the stations read from it: their data may have changed.
-    this.step = null;
-    this.stepKey = null;
+    // A re-read invalidates the step on screen (the step job's value goes with the results it was read from), and the stations read from it: their data may have changed.
     this.lastStations = null;
     // V4c1 seam "reload": the scan of the old file stops, and its ranges are forgotten.
     this.stopScan();
@@ -909,138 +911,6 @@ export class Effects {
         const r = this.store.get().artifacts.results;
         if (r && r.path === path && r.stale && r.status === "ready") void this.openResults(path);
       }
-    }
-  }
-
-  /** Fetch the step the phase names when it is not the one fetched (latest wins). */
-  private syncStep(s: State): void {
-    const at = s.phase.at;
-    const info = s.results;
-    if (at?.kind !== "results" || !info || s.artifacts.results?.status !== "ready") {
-      if (this.stepKey !== null) {
-        this.stepKey = null;
-        this.step = null;
-        this.stepSeq++;
-      }
-      return;
-    }
-    const st = info.stages[at.stage];
-    if (!st) return;
-    // V4c2a: an element contour on screen fetches its one Gauss component with the step (only once its
-    // rows joined the mesh of a verified file: `contourView` is `element` for no other).
-    const v = contourView(s);
-    const element = v.state === "element" ? v.component.key : null;
-    // VA6d: a derived scalar is no dataset: its tensor components are read with the step (the Principal card's
-    // `tensor` read) and the scalar computed at every Gauss point when the step lands (`fetchStep`).
-    const derived = v.state === "element" ? derivedReadOf(v.component, st, s, this.blobs) : null;
-    // The Gauss markers place beam stations from any one component's slab (the stations do not depend on it).
-    const lineDiagram =
-      s.lineDiagram.on && s.lineDiagram.component !== null && st.lineStations?.includes(s.lineDiagram.component)
-        ? s.lineDiagram.component
-        : s.gaussPoints.on
-          ? (st.lineStations?.[0] ?? null)
-          : null;
-    // The Principal card reads the components of its tensor field (a verified file's only: `principalFieldOf`).
-    // The Cracks card reads its nine crack-vector components the same way.
-    const components = [
-      ...new Set([...((s.principal.on ? principalFieldOf(s)?.components : undefined) ?? []), ...((s.cracks.on ? crackFieldOf(s)?.components : undefined) ?? []), ...(derived?.components ?? [])]),
-    ];
-    const tensor = components.length ? components : null;
-    // The Cracks card's layered shells: their crack-vector components at the two outer layers.
-    const shellField = s.cracks.on ? shellCrackFieldOf(s) : null;
-    const layers = shellField && shellField.groups.length ? { components: shellField.components, pick: "faces" as const } : null;
-    const springs = s.springs.on && (st.springs ?? 0) > 0;
-    // VA6d: a derived scalar's step also names the model's plane map, so a model re-read that changes it is fetched again.
-    const plane = derived !== null ? `|plane:${planeDigestOf(s.decls)}` : "";
-    const base = `${info.path}|${st.id}|${at.step}|${element ?? ""}${plane}|${lineDiagram ?? ""}|${tensor?.join(",") ?? ""}|${layers ? `layers:${layers.components.join(",")}` : ""}`;
-    const hinges = s.hinges.on && (st.hinges ?? 0) > 0;
-    const key = `${base}|${springs ? "springs" : ""}|${hinges ? "hinges" : ""}`;
-    // A card turned off keeps the step fetched with its data: it is only not drawn, and nothing is re-read.
-    const held = this.stepKey?.startsWith(`${base}|`) ? this.stepKey.slice(base.length + 1).split("|") : null;
-    if (key === this.stepKey || (held?.length === 2 && (!springs || held[0] === "springs") && (!hinges || held[1] === "hinges"))) return;
-    this.stepKey = key;
-    const seq = ++this.stepSeq;
-    this.step = null;
-    // Not from inside this listener: the other listeners have not seen `s` yet.
-    queueMicrotask(() => void this.fetchStep(info.path, at.stage, st.id, at.step, seq, element, lineDiagram, tensor, springs, derived, hinges, layers));
-  }
-
-  private async fetchStep(
-    path: string,
-    stage: number,
-    stageId: string,
-    step: number,
-    seq: number,
-    element: string | null = null,
-    lineDiagram: LineStationComponent | null = null,
-    tensor: string[] | null = null,
-    springs = false,
-    derived: DerivedRead | null = null,
-    hinges = false,
-    layers: { components: string[]; pick: "faces" | "all" } | null = null,
-  ): Promise<void> {
-    if (seq !== this.stepSeq) return;
-    this.store.dispatch({ type: "resultStep", status: { stage, step, status: "loading", error: null } });
-    if (typeof this.bridge.readResultsStep !== "function") {
-      this.store.dispatch({ type: "resultStep", status: { stage, step, status: "failed", error: "this build has no results reader" } });
-      return;
-    }
-    const res = await this.bridge
-      .readResultsStep({
-        path,
-        stage: stageId,
-        step,
-        seq,
-        // A derived scalar is computed here from the tensor read, never asked of main by name.
-        ...(element !== null && derived === null ? { element } : {}),
-        ...(lineDiagram !== null ? { lineDiagram } : {}),
-        ...(tensor !== null ? { tensor } : {}),
-        ...(layers !== null ? { layers } : {}),
-        ...(springs ? { springs } : {}),
-        ...(hinges ? { hinges } : {}),
-      })
-      .catch((err: unknown) => ({ ok: false as const, seq, error: err instanceof Error ? err.message : String(err) }));
-    // Latest wins: a slow reply for an older request never paints over a newer step.
-    if (seq !== this.stepSeq || res.seq !== seq) return;
-    if (!res.ok) {
-      this.store.dispatch({ type: "resultStep", status: { stage, step, status: "failed", error: res.error } });
-      // The file is not the one indexed (main checked): mark it changed, so it is re-indexed and the step fetched again.
-      if ("changed" in res && res.changed) this.store.dispatch({ type: "fileChanged", path });
-      return;
-    }
-    let gauss = res.gauss ?? {};
-    if (derived !== null) {
-      // VA6d: the derived scalar at every Gauss point of each group, where the element component would be.
-      try {
-        gauss = derivedBlocks(derived, res.tensor ?? {});
-      } catch (err) {
-        this.store.dispatch({ type: "resultStep", status: { stage, step, status: "failed", error: err instanceof Error ? err.message : String(err) } });
-        return;
-      }
-    }
-    this.step = {
-      stage,
-      step,
-      nodal: res.nodal,
-      element,
-      gauss,
-      ...(res.tensor ? { tensor: res.tensor } : {}),
-      ...(res.layers ? { layers: res.layers } : {}),
-      lineDiagram: res.lineDiagram ?? null,
-      lineDiagramError: res.lineDiagramError ?? null,
-      ...(springs ? { springs: res.springs ?? null, springsError: res.springsError ?? null } : {}),
-      ...(hinges ? { hinges: res.hinges ?? null, hingesError: res.hingesError ?? null } : {}),
-      ...(res.elementActive !== undefined ? { elementActive: res.elementActive } : {}),
-    };
-    this.store.dispatch({ type: "resultStep", status: { stage, step, status: "ready", error: null } });
-    // A failed springs read says why on the card; the next good one clears it.
-    if (springs) {
-      const notice = res.springs ? null : (res.springsError ?? "the step's spring forces were not read");
-      if (this.store.get().springs.notice !== notice) this.store.dispatch({ type: "setSprings", notice });
-    }
-    if (hinges) {
-      const notice = res.hinges ? null : `The step's hingeSummary was not read: ${res.hingesError ?? "no reason given"}`;
-      if (this.store.get().hinges.notice !== notice) this.store.dispatch({ type: "setHinges", notice });
     }
   }
 
@@ -1521,6 +1391,8 @@ export class Effects {
   private readonly aem: AemFeed;
   /** ADR 0145 D5 (S9a): the element join, the first effect on a Job. */
   private readonly elementJoin: Job<ElementJoinVerdict>;
+  /** The results step the phase names (effects/step.ts, a Job: ADR 0145 D5). */
+  private readonly stepJob: Job<StepData>;
 
   /**
    * ADR 0134 D5: main's particle measure or capture run (main/modes/measure.ts). It
@@ -1656,6 +1528,7 @@ export class Effects {
     this.setTimer = null;
     for (const f of this.off.splice(0)) f();
     this.elementJoin.dispose();
+    this.stepJob.dispose();
   }
 
   /** Jump to the user code that declared something; without V2f it says so. */

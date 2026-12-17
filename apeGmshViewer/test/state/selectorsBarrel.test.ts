@@ -40,7 +40,7 @@ const BARREL_EXPORTS: readonly string[] = [
   "compareMeshOf", "compareUserName", "compareUserPickOf", "compareUserRequestOf", "computeLineDiagramHover", "contourFieldsOf", "contourView",
   "crackFieldOf", "customCmapId", "customCmapProblem", "cutFaceNote", "declOfH5", "declOfTag", "declTransformVecxz", "defaultFlipSignFor",
   "defaultLineDiagramComponent", "defaultVecxz", "deformNotice", "deformOf", "deformView", "derivedPlaneOf", "differencePlanOf", "draftJudgedOf",
-  "draftKeyOf", "draftSourcesOf", "effectiveFlipSign", "elementJoinKey", "elementTransformVecxzFromState", "elementVerdictOf", "elementsOfDecl",
+  "draftKeyOf", "draftSourcesOf", "effectiveFlipSign", "elementJoinKey", "elementShownOf", "elementTransformVecxzFromState", "elementVerdictOf", "elementsOfDecl",
   "elementsOwned", "evaluatePatternSeriesFactor", "failureOf", "fallbackNotice", "fixedRangeFrom", "fmtValue", "formatHoverReadout", "gaussNotesOf",
   "gaussUnavailable", "geometryPairing", "hiddenElementsOf", "hingeFocusOf", "hingeHistoryWanted", "hingeJoinOf", "hingeSitesOf",
   "hingeViewOf", "inactiveElements", "indexOf", "initialSearch", "initialSpotlight", "inspected", "inspectedBatchOf", "inspectedGroupsOf",

@@ -105,12 +105,12 @@ function isKnown(failure: string): boolean {
  * each to 0. Raising one is a maintainer gate.
  */
 const IDLE_PIN: Record<string, number> = {
-  "ladruno_hinges3d.ladruno": 51,
+  "ladruno_hinges3d.ladruno": 50,
   "ladruno_springs3d.ladruno": 22,
-  "ladruno_cracks3d.ladruno": 25,
+  "ladruno_cracks3d.ladruno": 24,
   "ladruno_quad2d.ladruno": 14,
   "ladruno_frame3d.ladruno": 21,
-  "ladruno_shells3d.ladruno": 31,
+  "ladruno_shells3d.ladruno": 30,
   "contour_staged.results.h5": 9,
   "reactions.results.h5": 9,
 };

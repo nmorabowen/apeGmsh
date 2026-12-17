@@ -63,7 +63,7 @@ test("-endZones are measured from the element's own I to J, also on a cell store
 test("stations with NaN element nodes keep one key: a new key per call would rebuild the markers without end", async () => {
   const { h } = await cantilever();
   try {
-    const step = (h.effects as unknown as { step: { lineDiagram: { elementNodes: Float64Array } } }).step;
+    const step = h.effects.currentStep() as unknown as { lineDiagram: { elementNodes: Float64Array } };
     step.lineDiagram.elementNodes[0] = NaN;
     const keys = [1, 2, 3].map(() => h.effects.stationsOfStep()!.key);
     assert.equal(new Set(keys).size, 1, `keys ${keys.join(" ")}`);
@@ -103,7 +103,7 @@ test("another file's stations are never placed: a stage read without stations ha
     if (!(await h.effects.openResults(STAGED_RESULTS))) throw new Error("staged results");
     h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
     if (!h.store.get().gaussPoints.on) h.store.dispatch({ type: "setGaussPoints", on: true });
-    await until(() => (h.effects as unknown as { step: { stage: number } | null }).step?.stage === 0, "staged step");
+    await until(() => h.effects.currentStep()?.stage === 0, "staged step");
     assert.equal(h.effects.stationsOfStep(), null);
   } finally {
     h.effects.dispose();
