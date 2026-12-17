@@ -385,6 +385,12 @@ test("(a) A -> B begun and never landed -> A: the index, the stage and the outpu
     assert.deepEqual(observed(st), observed(stFresh));
     assert.equal(st.store.get().aem!.stage, 0);
     assert.equal(asked(st).idx, n.idx, "the index is not read again");
+    assert.deepEqual(asked(st), n, "the stopped model read goes no further: no step is asked for it");
+    // And it did not take the model kept for the stage shown: scrubbing there asks the step alone.
+    st.dispatch(output(5));
+    await settle(st);
+    const m = asked(st);
+    assert.deepEqual([m.model - n.model, m.out - n.out], [0, 1], "the model of the stage shown was kept");
   } finally {
     done(st, stFresh);
   }
@@ -693,6 +699,24 @@ test("(h) the model of a stage is read once while its outputs are scrubbed, and 
 
 // ---- (g) a burst in one tick -----------------------------------------------------------------
 
+test("(o) a frame is pushed once per value: what is not the frame pushes none, and a target attached late is given the frame drawn", async () => {
+  const r = await open(A);
+  try {
+    const n = r.frames.length;
+    r.dispatch({ type: "setTheme", theme: "light" } as Event);
+    r.dispatch({ type: "setTheme", theme: "dark" } as Event);
+    await flush();
+    assert.equal(r.frames.length - n, 0, "a theme is not a frame");
+    const late: (AemFrame | null)[] = [];
+    r.effects.setFrameTarget(null);
+    r.effects.setFrameTarget({ frameTo: () => {}, showAem: (f) => void late.push(f) });
+    assert.equal(late.length, 1, "the frame drawn is pushed to the target attached after it");
+    assert.notEqual(late[0], null);
+  } finally {
+    done(r);
+  }
+});
+
 test("(g) a burst of outputs in one tick asks main for the last output only, and none when it ends where it began", async () => {
   const r = await open(A);
   try {
@@ -849,6 +873,21 @@ test("(l) closing the AEM keeps none of what was read: the model and the steps o
     await until(() => r.store.get().aem === null, "closed");
     await flush();
     assert.ok(await collected(watch), "the arrays read were still held after the AEM closed");
+  } finally {
+    done(r);
+  }
+});
+
+test("(l) another file's index begun drops what the first file's index read, though main never answers", async () => {
+  const watch: WeakRef<object>[] = [];
+  const r = await open(A, { record: false, watch });
+  try {
+    assert.ok(watch.length >= 2);
+    r.hold.idx = true;
+    r.effects.openSet(B);
+    await until(() => r.held.idx.length === 1 && r.store.get().aem?.path === Q, "the other file's index began");
+    await flush();
+    assert.ok(await collected(watch), "the arrays read for the first file were still held while the other's index was out");
   } finally {
     done(r);
   }

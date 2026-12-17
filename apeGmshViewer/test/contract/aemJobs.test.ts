@@ -112,7 +112,11 @@ test("(e) the frame job's key and run read only the store paths its spec declare
   try {
     const off = { ...s, aem: { ...s.aem!, on: false } };
     const colourless = { ...s, aem: { ...s.aem!, colour: null } };
-    const spec = aemFrameJob(new Store(), {} as Bridge, { index: { of: (stages) => ({ stages, gen: 1 }) } });
+    // A bridge that answers from the fixture, so the run reaches `build` and what it reads there is recorded.
+    const host = new ResultsHost(H5, h5wasm.ready, { idleMs: 5 });
+    await host.open(P);
+    const bridge = { readAemModel: async (r: Parameters<ResultsHost["readAemModel"]>[0]) => host.readAemModel(r), readAemOutput: async (r: Parameters<ResultsHost["readAemOutput"]>[0]) => host.readAemOutput(r) } as unknown as Bridge;
+    const spec = aemFrameJob(new Store(), bridge, { index: { of: (stages) => ({ stages, gen: 1 }) } });
     const paths = new Set<string>();
     const runPaths = new Set<string>();
     for (const state of [s, off, colourless]) {
@@ -120,9 +124,11 @@ test("(e) the frame job's key and run read only the store paths its spec declare
       const key = spec.key(rec.state);
       rec.paths.forEach((p) => paths.add(p));
       const run = recording(state);
-      if (key !== null) await Promise.resolve(spec.run(run.state, key)).catch(() => undefined);
+      if (key !== null) assert.ok((await spec.run(run.state, key)).frame, "the run built its frame");
       run.paths.forEach((p) => runPaths.add(p));
     }
+    host.close();
+    assert.ok([...runPaths].some((p) => p.startsWith("springs.")), "the probe reached build, where the look is read");
     assert.ok(paths.size > 10, "the probe saw the reads");
     assert.ok(runPaths.size > 10, "and the run's");
     // A read of the key or of the run is declared; the invalidation is declared reads too (the key's full value includes it).

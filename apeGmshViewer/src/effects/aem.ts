@@ -124,7 +124,11 @@ export function aemIndexJob(store: Store, bridge: Bridge): { spec: JobSpec<AemIn
     attempts: 1,
     what: "the AEM index read threw",
     slot: (s) => (s.aem ? { key: s.aem.path, status: s.aem.status, ...(s.aem.error !== null ? { reason: s.aem.error } : {}) } : null),
-    begin: (key) => [{ type: "aemOpened", path: key }],
+    begin: (key) => {
+      // Another file's index begins: what the state held of the last one is no longer shown, and is not kept till this read lands.
+      if (store.get().aem?.path !== key) landing = null;
+      return [{ type: "aemOpened", path: key }];
+    },
     deliver: (path, o) => {
       if (!o.ok) {
         landing = null;

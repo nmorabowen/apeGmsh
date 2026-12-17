@@ -16,3 +16,5 @@ reads nothing. The push to the viewport and the camera fit are `Effects.syncAemF
 - Closing the AEM, or reading its file again, keeps none of what was read; before, the effects' last
   frame and caches held it until the next read.
 - A request that is replaced and then fails is not tried again, and is not kept as the frame's failure.
+- A burst of look changes in one tick (a slider dragged, several events) now computes and pushes one frame per
+  change, in the store listener; the old microtask coalesced them into one frame. The reads stay coalesced.
