@@ -52,9 +52,13 @@ must be drawn through the planes the digest holds. The digest's closed-form
 cases (`test/contract/scheduler.test.ts`) change one field at a time: every
 field a write can change alone has a case. The counts mixed beside a list (an
 object's children, a geometry's attributes and groups, a uniform map's
-entries) have none: a count cannot change while the members it counts stay. `scripts/gestureCost.ts --base=<tree>` measures the
+entries) have none: a count cannot change while the members it counts stay.
+`scripts/gestureCost.ts --base=<tree>` measures the
 viewport's CPU per gesture (scrub, play, orbit, scale) as an interleaved A/B:
 the base commit's tree and this one are loaded in one process, their gestures
 alternate pair by pair, in two rounds that swap which viewport is opened
 first, and a gesture fails when the median of the pairs' head / base ratios
-exceeds the noise band.
+exceeds the noise band. Its gated sets include `contour_dense` (5875 tets,
+written by `make_viewer_results_fixtures.py --contour-dense`). It does not see
+the GPU, allocation and collection cost, or a per-vertex cost under the band:
+its header says what each blind spot is.

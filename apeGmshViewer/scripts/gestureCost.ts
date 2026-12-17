@@ -22,8 +22,10 @@
 // The digest walk (ADR 0145: under 1 ms at 130k cells) is printed for a tree that has `src/renderer/sceneDigest.ts`.
 //
 // What it cannot see: the GPU (headless, no WebGL); garbage collection and allocation the fastest of a block leaves
-// out; a cost that grows with the vertex count beyond the largest gated set (contour_dense, 5875 tets) unless it is
-// over 10% there; and anything only a real model's size shows (`--model=` prints one, ungated).
+// out; a per-vertex cost under 10% of a gesture's per-vertex work (a planted 20x scan in deform `regather` read
+// 1.03 on contour_dense and contour_staged alike, every round: the ratio does not grow with the mesh, so a larger set
+// would not catch it; a steady shift of the medians and pair ranges is the sign); and what only a real model's size
+// shows (`--model=` prints one, ungated).
 
 import { existsSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
@@ -45,7 +47,7 @@ const FIXTURES: [string, string][] = [
   ["ladruno_hinges3d.h5", "ladruno_hinges3d.ladruno"],
   ["ladruno_shells3d.h5", "ladruno_shells3d.ladruno"],
   ["contour_staged.h5", "contour_staged.results.h5"],
-  // Thousands of tets (5875; 1669 nodes): a per-vertex cost the three small sets above hide shows here.
+  // Thousands of tets (5875 tets, 1669 nodes; the stat counts 2254 drawn cells): the per-vertex work dominates here.
   ["contour_dense.h5", "contour_dense.results.h5"],
 ];
 
