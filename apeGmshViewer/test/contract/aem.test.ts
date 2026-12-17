@@ -277,9 +277,13 @@ test("(a) the colour and the look, A -> B -> A, equal a fresh run at A", async (
 
 test("(a) A -> another file -> A, and A -> closed -> A, equal a fresh run at A, and the file is read again each time", async () => {
   const other = await walkVsFresh(async (r) => {
+    // The results being read (the other file has no state yet) hold the AEM as it is: it never closes and opens again.
+    const closes: number[] = [];
+    r.store.subscribe((s) => void (s.aem === null && closes.push(1)));
     r.effects.openSet(B);
     await until(() => r.store.get().aem?.path === Q && r.store.get().aem?.status === "ready", "the other file opened");
     assert.equal(r.store.get().aem!.stages[0]!.ndm, 3);
+    assert.deepEqual(closes, [], "A's AEM was held until the other file's replaced it");
     r.effects.openSet(A);
   });
   assert.deepEqual(other.path, other.fresh);

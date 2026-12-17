@@ -126,14 +126,12 @@ export function aemIndexJob(store: Store, bridge: Bridge): { spec: JobSpec<AemIn
     slot: (s) => (s.aem ? { key: s.aem.path, status: s.aem.status, ...(s.aem.error !== null ? { reason: s.aem.error } : {}) } : null),
     begin: (key) => [{ type: "aemOpened", path: key }],
     deliver: (path, o) => {
-      // A slot that is not this file's (a value served from the job's cache for a slot that moved on) is opened first.
-      const opened: Event[] = store.get().aem?.path === path ? [] : [{ type: "aemOpened", path }];
       if (!o.ok) {
         landing = null;
-        return [...opened, { type: "aemFailed", path, error: o.reason }, ...(o.cause instanceof ChangedRefusal ? ([{ type: "fileChanged", path }] as Event[]) : [])];
+        return [{ type: "aemFailed", path, error: o.reason }, ...(o.cause instanceof ChangedRefusal ? ([{ type: "fileChanged", path }] as Event[]) : [])];
       }
       landing = { stages: o.value.stages, gen: o.value.gen };
-      return [...opened, { type: "aemLoaded", path, stages: o.value.stages, unread: o.value.unread }];
+      return [{ type: "aemLoaded", path, stages: o.value.stages, unread: o.value.unread }];
     },
     clear: (s) => {
       landing = null;
