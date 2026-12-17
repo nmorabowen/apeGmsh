@@ -21,7 +21,7 @@ import { ResultsHost } from "../../src/main/results.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
 import type { BlobRef, State } from "../../src/state/types.ts";
-import { harness, NODATA_RESULTS, STAGED_RESULTS, tick } from "../contour/harness.ts";
+import { harness, NODATA_RESULTS, opened, STAGED_RESULTS, tick, until } from "../contour/harness.ts";
 import { fileURLToPath } from "node:url";
 
 const SOLID_RESULTS = fileURLToPath(new URL("../../fixtures/elem_solid.results.h5", import.meta.url));
@@ -377,5 +377,21 @@ test("(f) a model left stale after its retries ran out is read again only by a c
     assert.equal(reads.length, 5, "a change of the file does");
   } finally {
     x.effects.dispose();
+  }
+});
+
+test("(g) the beam stations read from the results go with them: a results file read again has none until its step is read", async () => {
+  const fixture = (n: string) => fileURLToPath(new URL(`../../fixtures/${n}`, import.meta.url));
+  const CANTILEVER_RESULTS = fixture("line_oracle_cantilever3d.ladruno");
+  const h = await opened(fixture("line_oracle_cantilever3d.h5"), CANTILEVER_RESULTS);
+  try {
+    h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
+    h.store.dispatch({ type: "setGaussPoints", on: true });
+    await until(() => h.effects.stationsOfStep() !== null, "cantilever stations");
+    assert.equal(await h.effects.openResults(CANTILEVER_RESULTS), true);
+    assert.equal(h.effects.stationsOfStep(), null, "the stations of the index replaced are not shown for the new one");
+    await until(() => h.effects.stationsOfStep() !== null, "the stations of the step read again");
+  } finally {
+    h.effects.dispose();
   }
 });
