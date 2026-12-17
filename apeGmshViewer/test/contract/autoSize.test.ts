@@ -286,3 +286,24 @@ test("(e) each job's key and run read only the store paths its spec declares", a
     h.effects.dispose();
   }
 });
+
+test("(a) a size is measured against the window it is asked in: nothing is kept for a mesh asked again at another window size", async () => {
+  const h = await loaded(SOLID);
+  const g = globalThis as { window?: unknown };
+  try {
+    h.store.dispatch({ type: "setNodes", on: true });
+    await flush();
+    const wide = h.store.get().nodes.size;
+    g.window = { innerWidth: 120, innerHeight: 120 };
+    h.store.dispatch({ type: "setNodeSize", size: null, auto: true });
+    await flush();
+    const s = h.store.get();
+    const edges = h.blobs.f32(s.mesh!.edgePositions);
+    const want = smartNodeSize(edges.length ? edges : h.blobs.f32(s.mesh!.linePositions), s.mesh!.radius, 120);
+    assert.notEqual(want, wide, "the two window sizes are told apart by the size (the test is not vacuous)");
+    assert.equal(s.nodes.size, want);
+  } finally {
+    delete g.window;
+    h.effects.dispose();
+  }
+});

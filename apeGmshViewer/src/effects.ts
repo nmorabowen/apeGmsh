@@ -143,7 +143,7 @@ export class Effects {
       lineScan.progress(p);
     };
     this.hingeHistory = new Job(hingeHistoryJob(bridge), store);
-    this.resultsOpen = new Job(resultsOpenJob(blobs, bridge), store);
+    this.resultsOpen = new Job(resultsOpenJob(store, blobs, bridge), store);
     this.nodeSize = new Job(nodeSizeJob(blobs), store);
     this.hingeSize = new Job(hingeSizeJob(blobs), store);
     this.gaussSize = new Job(gaussSizeJob(blobs), store);
@@ -272,12 +272,6 @@ export class Effects {
         if (s.theme === prev.theme) return;
         if (!this.themeTarget) throw new Error("setTheme: no theme target is attached");
         applyTheme(this.themeTarget, s.theme);
-      }),
-      // The index is read when the store asks (`fileOpened`); a file that changed on disk and is not being read is asked for again.
-      // Last: its dispatch runs inside this notification, and a listener after it would see the state it replaced.
-      this.store.subscribe((s) => {
-        const r = s.artifacts.results;
-        if (r?.stale && !resultsReading(s)) void this.openResults(r.path);
       }),
     );
   }
@@ -494,7 +488,16 @@ export class Effects {
       this.store.dispatch({ type: "fileFailed", artifact: "geometry", path, error: err instanceof Error ? err.message : String(err) });
       return false;
     } finally {
-      if (token === this.geometryToken) this.readingGeometry = false;
+      if (token === this.geometryToken) {
+        this.readingGeometry = false;
+        // A change that arrived during this read: read once more (a set reads with its model, so the pair lands together). The
+        // reducer keeps `stale` through the landing for it; the listener ignores events that touch nothing of the artifact.
+        const g = this.store.get().artifacts.geometry;
+        if (g && g.path === path && g.stale) {
+          if (Effects.isSet(this.store.get())) this.scheduleSetReload();
+          else void this.openGeometry(path);
+        }
+      }
     }
   }
 

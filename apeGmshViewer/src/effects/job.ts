@@ -83,7 +83,9 @@ export interface JobSpec<V> {
   /**
    * `false`: nothing is kept. A request whose outcome lives in the store (a file read into its artifact, a size chosen) is
    * made afresh each time it is asked: a value kept for its full key would be served for a file that was closed and opened
-   * again, with no read. Such a spec gives `landed` when the store can hold an outcome for a key that is still wanted.
+   * again, with no read. The job still remembers, apart from any value, the full key that landed ready: a key that stays
+   * wanted after it landed is not run again for the same full key (a spec that wants a re-read says so in `landed`), and
+   * once its outcome landed the job looks again (`serve`) at what is wanted, past the listener.
    */
   cache?: false;
   /** Named in the log of each failed try. */
@@ -170,6 +172,8 @@ export class Job<V> {
    * is wanted (`forgotten`). A failure the store holds that this job did not make stands as it is: the store is the truth.
    */
   private failed: { full: readonly unknown[]; key: string; forgotten: boolean } | null = null;
+  /** For a `cache: false` spec: the full key that last landed ready (no value), so a key that stays wanted is not run again for it. */
+  private done: { full: readonly unknown[]; key: string } | null = null;
   private keyed: { s: State; key: string | null } | null = null;
   private disposed = false;
 
@@ -201,6 +205,7 @@ export class Job<V> {
     const key = this.keyOf(s);
     // A failure is forgotten once another key is wanted, or none: the key asked again is tried again, as a fresh run at it would be.
     if (this.failed && (key === null || !sameFull(this.failed.full, full))) this.failed.forgotten = true;
+    if (key === null) this.done = null;
     if (key === null || this.landed(s, key)) {
       this.release(null);
       if (key === null && this.status(s)) void this.clear();
@@ -267,7 +272,7 @@ export class Job<V> {
     if (st?.key !== key) return false;
     // A failure this job did not make (`f` is another key's or none) stands: it honours another writer of the slot. Tests inject failures that way; no production writer does today.
     const f = this.failed;
-    return (st.status === "failed" && (f?.key !== key || (!f.forgotten && sameFull(f.full, this.fullKey(s))))) || (st.status === "ready" && this.cache?.key === key && sameFull(this.cache.full, this.fullKey(s)));
+    return (st.status === "failed" && (f?.key !== key || (!f.forgotten && sameFull(f.full, this.fullKey(s))))) || (st.status === "ready" && (this.spec.cache === false ? this.done : this.cache)?.key === key && sameFull((this.spec.cache === false ? this.done : this.cache)!.full, this.fullKey(s)));
   }
 
   /**
@@ -331,10 +336,15 @@ export class Job<V> {
     }
     if (this.current !== req) return;
     if (outcome.ok && this.spec.cache !== false) this.cache = { full: req.full, key: req.key, value: outcome.value };
+    if (outcome.ok && this.spec.cache === false) this.done = { full: req.full, key: req.key };
     this.failed = outcome.ok ? null : { full: req.full, key: req.key, forgotten: false };
     for (const e of this.spec.deliver?.(req.key, outcome) ?? []) this.store.dispatch(e);
     this.report(outcome.ok ? { key: req.key, status: "ready" } : { key: req.key, status: "failed", reason: outcome.reason });
-    if (this.current === req) this.current = null;
+    if (this.current === req) {
+      this.current = null;
+      // A key still wanted whose outcome the store does not hold (a file that changed during its read) is asked now, not at the next event.
+      if (this.spec.cache === false) this.sync(this.store.get());
+    }
   }
 
   private report(status: JobStatus | null): void {

@@ -246,7 +246,7 @@ test("(e) the job's key reads only the store paths its spec declares, and its ru
     await x.effects.openResults(A);
     // Imported here, so the other cases run (and fail on their own) on code that has no such module.
     const { resultsOpenJob } = await import("../../src/effects/resultsOpen.ts");
-    const spec = resultsOpenJob(new BlobStore(), { openResults: async () => ({ ok: false, error: "x" }) } as unknown as Bridge);
+    const spec = resultsOpenJob(x.store, new BlobStore(), { openResults: async () => ({ ok: false, error: "x" }) } as unknown as Bridge);
     const opened: State = { ...x.store.get(), artifacts: { ...x.store.get().artifacts, results: { ...x.store.get().artifacts.results!, status: "opened" } } };
     const reading: State = { ...x.store.get(), artifacts: { ...x.store.get().artifacts, results: { ...x.store.get().artifacts.results!, reading: true } } };
     const paths = new Set<string>();
@@ -396,7 +396,7 @@ test("(g) the beam stations read from the results go with them: a results file r
   }
 });
 
-test("(f) a geometry left stale after a failed read is read again only by a change of the file, never by an event that touches nothing of it", async () => {
+test("(f) a geometry changed during a failed read is read once more at its end; then only a change of the file reads it, never an event that touches nothing of it", async () => {
   const reads: { release: () => void }[] = [];
   const x = harness({
     bridge: {
@@ -412,15 +412,73 @@ test("(f) a geometry left stale after a failed read is read again only by a chan
     x.store.dispatch({ type: "fileChanged", path: geometry });
     reads[0]!.release();
     assert.equal(await p, false);
-    assert.equal(x.store.get().artifacts.geometry?.status, "failed");
-    assert.equal(x.store.get().artifacts.geometry?.stale, true, "the change during the read is unread");
+    await tick();
+    assert.equal(reads.length, 2, "the change that arrived during the read is read at its end");
+    reads[1]!.release();
+    for (let i = 0; i < 4; i++) await tick();
+    assert.equal(x.store.get().artifacts.geometry?.stale, false);
     for (const on of [true, false, true]) x.store.dispatch({ type: "setPlaying", on });
     for (let i = 0; i < 4; i++) await tick();
-    assert.equal(reads.length, 1, "an event that touches nothing of the geometry does not read it again");
+    assert.equal(reads.length, 2, "an event that touches nothing of the geometry does not read it again");
     x.store.dispatch({ type: "fileChanged", path: geometry });
     await tick();
-    assert.equal(reads.length, 2, "a change of the file does");
+    assert.equal(reads.length, 3, "a change of the file does");
   } finally {
     x.effects.dispose();
   }
+});
+
+test("(g) disposing the effects settles an open still waiting for its read, false", async () => {
+  const x = open(true);
+  try {
+    const p = x.effects.openResults(A);
+    await tick();
+    x.effects.dispose();
+    const r = await Promise.race([p, new Promise<string>((res) => setTimeout(() => res("hung"), 500))]);
+    assert.equal(r, false, "the open does not wait for a read that can no longer land");
+  } finally {
+    x.done();
+  }
+});
+
+test("(c) an index the store cannot take is the file's failure, said, and nothing is left reading", async () => {
+  const host = new ResultsHost(h5wasm as unknown as ResultsH5, h5wasm.ready, { idleMs: 50 });
+  const x = harness({
+    bridge: {
+      openResults: async (path: string) => {
+        const res = await host.open(path);
+        // An id array the BlobStore refuses (no length): the index cannot be put.
+        return res.ok ? { ...res, nodeIds: Object.fromEntries(res.meta.stages.map((st) => [st.id, {} as Float64Array])) } : res;
+      },
+    },
+  });
+  try {
+    assert.equal(await Promise.race([x.effects.openResults(A), new Promise<string>((res) => setTimeout(() => res("hung"), 3000))]), false);
+    const a = x.store.get().artifacts.results;
+    assert.equal(a?.status, "failed");
+    assert.equal(a?.reading, false);
+    assert.ok(a?.error, "the failure says why");
+  } finally {
+    x.effects.dispose();
+    host.close();
+  }
+});
+
+test("(j) a job that keeps no value asks a key that stays wanted once, not at every event", async () => {
+  const { Store } = await import("../../src/state/store.ts");
+  const { Job } = await import("../../src/effects/job.ts");
+  const store = new Store();
+  let runs = 0;
+  const job = new Job<number>(
+    { name: "nodeSize", reads: ["theme"], key: () => "k", run: () => ++runs, attempts: 1, what: "toy", cache: false },
+    store,
+  );
+  store.subscribe((s) => job.sync(s));
+  for (let i = 0; i < 6; i++) {
+    store.dispatch({ type: "setPlaying", on: i % 2 === 0 });
+    await tick();
+  }
+  assert.equal(runs, 1, "the full key that landed is not run again");
+  assert.deepEqual(store.get().jobs.nodeSize, { key: "k", status: "ready" });
+  job.dispose();
 });

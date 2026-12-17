@@ -361,7 +361,9 @@ function reduceEvent(s: State, e: Event): State {
     case "fileOpened": {
       const prev = s.artifacts[e.artifact];
       // The same path again (a reload after fileChanged) keeps what was read until the new read lands.
-      const info: ArtifactInfo = { ...(prev && prev.path === e.path ? { ...prev, stale: false, error: null } : opened(e.path)), reading: true };
+      // A read of the results that is out when the path is asked again is that read: a change that arrived during it stays unread (the request joins a read that predates it).
+      const joins = e.artifact === "results" && prev?.path === e.path && prev.reading === true;
+      const info: ArtifactInfo = { ...(prev && prev.path === e.path ? { ...prev, stale: joins ? prev.stale : false, error: null } : opened(e.path)), reading: true };
       // Another results file: the metadata read from the old one goes with it.
       const clearedResults = e.artifact === "results" && !(prev && prev.path === e.path);
       const results = clearedResults ? null : s.results;

@@ -17,6 +17,7 @@
 // - the blobs the index put in the BlobStore go with the results (`Effects` retains on every results replacement),
 //   where a closed or failed results file kept them until the next model read.
 
+import type { Store } from "../state/store.ts";
 import type { BlobStore } from "../state/blobs.ts";
 import type { Event, JobStatus, State } from "../state/types.ts";
 import type { Bridge } from "./bridge.ts";
@@ -30,9 +31,15 @@ export function resultsReading(s: State): boolean {
   return r !== null && r !== undefined && (r.status === "opened" || r.reading === true);
 }
 
-/** The results file the store asks to be read: the path of `artifacts.results` while it is being read, else none. */
+/** Whether the file changed on disk and no read of it is out: its index is to be read again (the job asks, past the listener). */
+function resultsStale(s: State): boolean {
+  const r = s.artifacts.results;
+  return r !== null && r !== undefined && r.stale && !resultsReading(s);
+}
+
+/** The results file to be read: the path of `artifacts.results` while it is being read, or changed and not yet read again; else none. */
 function resultsOpenKey(s: State): string | null {
-  return resultsReading(s) ? s.artifacts.results!.path : null;
+  return resultsReading(s) || resultsStale(s) ? s.artifacts.results!.path : null;
 }
 
 /** The artifact's own status, as a job reports it. */
@@ -44,15 +51,19 @@ function statusOf(s: State): JobStatus | null {
 
 const caught = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-export function resultsOpenJob(blobs: BlobStore, bridge: Bridge): JobSpec<ResultsOpened> {
+export function resultsOpenJob(store: Store, blobs: BlobStore, bridge: Bridge): JobSpec<ResultsOpened> {
   /** The read out, stopped when its path stops being wanted. */
   let active: { key: string; cancelled: boolean } | null = null;
   return {
     name: "resultsOpen",
     // `resultsOpenKey`'s reads; the run reads nothing of the state: the key names the file (probed in resultsOpen.test.ts).
-    reads: ["artifacts.results.path", "artifacts.results.status", "artifacts.results.reading"],
+    reads: ["artifacts.results.path", "artifacts.results.status", "artifacts.results.reading", "artifacts.results.stale"],
+    // The request is the path: a flag turning (stale, then reading, by `begin`) is the same request, not a new one.
+    invalidatedBy: ["artifacts.results.path"],
     key: resultsOpenKey,
     cache: false,
+    // The store holds the outcome unless a read is still wanted: asked, or the file changed since.
+    landed: (s) => !resultsReading(s) && !resultsStale(s),
     run: (_s, path) => {
       const me = { key: path, cancelled: false };
       active = me;
@@ -72,6 +83,8 @@ export function resultsOpenJob(blobs: BlobStore, bridge: Bridge): JobSpec<Result
     attempts: 1,
     what: "the results read threw",
     slot: statusOf,
+    // A file changed on disk is opened again: the artifact says so (`fileOpened` clears `stale`), once the request is made.
+    begin: (path) => (resultsReading(store.get()) ? [] : [{ type: "fileOpened", artifact: "results", path }]),
     deliver: (path, o): Event[] => {
       if (!o.ok) return [{ type: "fileFailed", artifact: "results", path, error: o.reason }];
       const res = o.value;
