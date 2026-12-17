@@ -59,6 +59,8 @@ for (const deformOn of [false, true]) {
       let off: ReadonlySet<number> = new Set();
       deactivating(h, () => off);
       h.store.dispatch({ type: "setLineDiagram", on: true });
+      // The range of this step: the colours span the beams drawn at it (the history range spans the whole run's).
+      h.store.dispatch({ type: "setLineDiagramRange", range: "step" });
       if (deformOn) h.store.dispatch({ type: "setDeform", on: true });
       const layer = new LineDiagramLayer(new THREE.PerspectiveCamera());
       const scene = over(h.effects);

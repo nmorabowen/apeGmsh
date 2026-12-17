@@ -370,7 +370,8 @@ export class Effects {
               s.visibility.hidden,
               this.blobs.i32(s.mesh.lineGroup),
               this.blobs.i32(s.mesh.triGroup),
-              elementMaskOf(s, s.mesh, this.blobs),
+              // The beams the viewport draws: the step's own element activity too (SceneInputs.drawn, #3408).
+              elementMaskOf(s, s.mesh, this.blobs, data.elementActive ?? null),
             ).lineMap
           : undefined;
         const visDigest = visibleLineDigest(visibleIndices, lineElementArr?.length);
