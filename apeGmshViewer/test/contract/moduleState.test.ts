@@ -231,13 +231,15 @@ const KINDS: readonly Kind[] = ["let", "mutable", "memo"];
 test("module-level state in src/renderer and src/state only goes away: let, mutated containers and instances, memoSelector slots (ADR 0145 D2, D8)", () => {
   const now = scanModuleState(sources(), app.replace(/\\/g, "/").replace(/\/$/, ""), TREES);
   if (process.env["APEGMSH_PRINT_MODULE_STATE"]) writeFileSync(process.env["APEGMSH_PRINT_MODULE_STATE"], JSON.stringify(now, null, 2));
-  for (const k of KINDS) {
-    const pinned = BASELINE.moduleState[k];
-    const added = now[k].filter((x) => !pinned.includes(x));
-    const gone = pinned.filter((x) => !now[k].includes(x));
-    assert.deepEqual(added, [], `new module-level ${k}: a memo is a WeakMap keyed by object identity, or a slot one viewport owns (ADR 0145 D2); listing it in ${relative(app, BASELINE_PATH)} is a maintainer gate (D8)`);
-    assert.deepEqual(gone, [], `gone: delete these from moduleState.${k} in ${relative(app, BASELINE_PATH)}`);
-  }
+  const none = Object.fromEntries(KINDS.map((k) => [k, []]));
+  const added = Object.fromEntries(KINDS.map((k) => [k, now[k].filter((x) => !BASELINE.moduleState[k].includes(x))]));
+  const gone = Object.fromEntries(KINDS.map((k) => [k, BASELINE.moduleState[k].filter((x) => !now[k].includes(x))]));
+  const file = relative(app, BASELINE_PATH).replace(/\\/g, "/");
+  assert.deepEqual(
+    { added, gone },
+    { added: none, gone: none },
+    `added: new module-level state; a memo is a WeakMap keyed by object identity, or a slot one viewport owns (ADR 0145 D2), and listing it in ${file} is a maintainer gate (D8). gone: delete it from ${file}'s moduleState.`,
+  );
 });
 
 // ---- the scan's own probes --------------------------------------------------------------
