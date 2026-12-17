@@ -180,7 +180,7 @@ test("G3: the render mode draws a shot with no deform scale at the auto scale, a
     },
     bridge: { renderCapture: async (name: string) => ({ path: name, width: 640, height: 480 }) },
     layout: { apply: () => {}, inLayout: () => [] },
-    combination: () => null,
+    columns: () => ({ combination: null, userResult: null, difference: null }),
   } as unknown as RenderDeps;
   try {
     const v = validateSpec({ spec: "apegmsh-view/1", files: { model: "m.h5" }, size: [640, 480], shots: [{ name: "big", stage: "erect", step: 1, deform: { scale: 10 } }, { name: "auto", stage: "erect", step: 1, deform: {} }] });
@@ -321,7 +321,7 @@ test("INV-6: a shot that throws is refused and the run reaches its manifest, so 
       inLayout: () => [],
     },
     // VU7b-2: the User Combination column on screen; none here.
-    combination: () => null,
+    columns: () => ({ combination: null, userResult: null, difference: null }),
   } as unknown as RenderDeps;
   let boomed = false;
   try {

@@ -17,7 +17,7 @@ import { edgeMask, elementMaskOf, sameDrawn, visibleMaps, type Drawn } from "../
 import { inactiveElements } from "../state/selectors.ts";
 import type { CameraPose, ClipState, DeclPath, MeshInfo, State } from "../state/types.ts";
 import type { ThemeMode } from "../theme/tokens.ts";
-import type { CombinationColumnOf, StepValues } from "./contour.ts";
+import type { CombinationColumnOf, DifferenceColumnOf, HeldColumns, StepValues, UserResultColumnOf } from "./contour.ts";
 import { basePositions, type FullPositions } from "./deform.ts";
 import { positionsFor } from "./positions.ts";
 
@@ -28,11 +28,10 @@ export interface SceneDrawn extends Drawn {
 }
 
 /** The data the effects (and the column feeds) hold for the step shown, as the viewport draws it. */
-interface SceneHeld {
+interface SceneHeld extends HeldColumns {
   readonly step: StepValues | null;
   readonly displacement: DisplacementData | null;
   readonly lineDiagram: { key: string; step: LadrunoLineStationStep } | null;
-  readonly combination: CombinationColumnOf | null;
   readonly stations: (StationPoints & { key: string }) | null;
 }
 
@@ -55,10 +54,15 @@ export interface HeldSources {
   displacement: () => DisplacementData | null;
   lineDiagram: () => { key: string; step: LadrunoLineStationStep } | null;
   combination: () => CombinationColumnOf | null;
+  userResult: () => UserResultColumnOf | null;
+  difference: () => DifferenceColumnOf | null;
   stations: () => (StationPoints & { key: string }) | null;
 }
 
-export const noHeldSources = (): HeldSources => ({ step: () => null, displacement: () => null, lineDiagram: () => null, combination: () => null, stations: () => null });
+/** The column feeds' part of the sources (app.ts wires the three feeds at once). */
+export type ColumnSources = Pick<HeldSources, "combination" | "userResult" | "difference">;
+
+export const noHeldSources = (): HeldSources => ({ step: () => null, displacement: () => null, lineDiagram: () => null, combination: () => null, userResult: () => null, difference: () => null, stations: () => null });
 
 /** What each drawn set and positions object was derived from: the identity of its inputs (WeakMaps keyed by the object, never a module slot). */
 const drawnKey = new WeakMap<SceneDrawn, readonly unknown[]>();
@@ -67,13 +71,23 @@ const positionsMesh = new WeakMap<FullPositions, MeshInfo>();
 const sameKey = (a: readonly unknown[] | undefined, b: readonly unknown[]): boolean => a !== undefined && a.length === b.length && a.every((v, i) => v === b[i]);
 
 function heldOf(prev: SceneHeld | null, src: HeldSources): SceneHeld {
-  const next: SceneHeld = { step: src.step(), displacement: src.displacement(), lineDiagram: src.lineDiagram(), combination: src.combination(), stations: src.stations() };
+  const next: SceneHeld = {
+    step: src.step(),
+    displacement: src.displacement(),
+    lineDiagram: src.lineDiagram(),
+    combination: src.combination(),
+    userResult: src.userResult(),
+    difference: src.difference(),
+    stations: src.stations(),
+  };
   // The line diagram's and the stations' answers are rebuilt per call: the same key and step are the same data.
   if (
     prev &&
     prev.step === next.step &&
     prev.displacement === next.displacement &&
     prev.combination === next.combination &&
+    prev.userResult === next.userResult &&
+    prev.difference === next.difference &&
     (prev.lineDiagram === next.lineDiagram || (prev.lineDiagram?.key === next.lineDiagram?.key && prev.lineDiagram?.step === next.lineDiagram?.step)) &&
     (prev.stations === next.stations || (prev.stations !== null && prev.stations.key === next.stations?.key))
   ) {

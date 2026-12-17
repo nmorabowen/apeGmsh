@@ -228,19 +228,17 @@ function arrayDigest(arr: ArrayLike<number> | undefined | null): string {
   return `${n}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`;
 }
 
-const objIds = new WeakMap<object, number>();
-let nextObjId = 1;
+/** Each object's token: 128 random bits, so no two live objects share one (odds 2^-128 a pair) and no module counter is needed (ADR 0145 D2). */
+const objIds = new WeakMap<object, string>();
 
+/** The identities of `objs` as a string: the same objects give the same digest, any other object another one. */
 export function stateObjectDigest(...objs: readonly (object | null | undefined)[]): string {
   return objs
     .map((o) => {
       if (!o) return "0";
       let id = objIds.get(o);
-      if (id === undefined) {
-        id = nextObjId++;
-        objIds.set(o, id);
-      }
-      return String(id);
+      if (id === undefined) objIds.set(o, (id = Array.from(crypto.getRandomValues(new Uint32Array(4)), (x) => x.toString(36)).join(".")));
+      return id;
     })
     .join(":");
 }
@@ -270,21 +268,21 @@ interface LineDiagram3DCacheEntry {
   geom: LineDiagram3DGeometry;
 }
 
-// One slot, shared on purpose: Effects.syncLineDiagram and LineDiagramLayer.sync pass the same options for a step, drawn positions included, so one builds and the other hits (#3315; e2b_perf Perf 1, Perf 5).
-let lastLineDiagram3DCache: LineDiagram3DCacheEntry | null = null;
-let lineDiagram3DBuildCount = 0;
+// One slot per declarations, shared on purpose: Effects.syncLineDiagram and LineDiagramLayer.sync pass the same options
+// for a step, drawn positions included, so one builds and the other hits (#3315; e2b_perf Perf 1, Perf 5). Keyed by the
+// declarations the entry is built on (ADR 0145 D2: never a module slot every viewport and every fresh run shares).
+const builds = new WeakMap<Readonly<Record<DeclPath, Decl>>, { last: LineDiagram3DCacheEntry | null; count: number }>();
 
-/** Total number of non-cached `buildLineDiagram3D` geometry builds executed. */
-// test hook: reads the counter that buildLineDiagram3D increments at `lineDiagram3DBuildCount++` (non-cached build path)
-export function getLineDiagram3DBuildCount(): number {
-  return lineDiagram3DBuildCount;
+/** The number of non-cached `buildLineDiagram3D` geometry builds executed on `decls`. */
+// test hook: reads the count that buildLineDiagram3D increments at `slot.count++` (non-cached build path)
+export function getLineDiagram3DBuildCount(decls: Readonly<Record<DeclPath, Decl>>): number {
+  return builds.get(decls)?.count ?? 0;
 }
 
-/** Reset the `buildLineDiagram3D` build counter and memoization cache (for tests). */
-// test hook: zeroes the counter that buildLineDiagram3D increments at `lineDiagram3DBuildCount++`, and clears its cache
-export function resetLineDiagram3DBuildCount(): void {
-  lineDiagram3DBuildCount = 0;
-  lastLineDiagram3DCache = null;
+/** Reset the `buildLineDiagram3D` build count and memoization cache of `decls` (for tests). */
+// test hook: zeroes the count that buildLineDiagram3D increments at `slot.count++`, and clears its cache
+export function resetLineDiagram3DBuildCount(decls: Readonly<Record<DeclPath, Decl>>): void {
+  builds.delete(decls);
 }
 
 export const SIGN_POS_RGB: readonly [number, number, number] = hexToRgb(DARK.ok);
@@ -386,7 +384,9 @@ export function buildLineDiagram3D(opts: BuildLineDiagram3DOptions): LineDiagram
     arrayDigest(opts.stepData.companionStep?.values),
   ].join("|");
 
-  const cached = lastLineDiagram3DCache;
+  let slot = builds.get(opts.decls);
+  if (!slot) builds.set(opts.decls, (slot = { last: null, count: 0 }));
+  const cached = slot.last;
   if (
     cached &&
     cached.key === cacheKey &&
@@ -408,7 +408,7 @@ export function buildLineDiagram3D(opts: BuildLineDiagram3DOptions): LineDiagram
     }
   }
 
-  lineDiagram3DBuildCount++;
+  slot.count++;
 
   // Group station rows in `stepData` by element ID.
   const stationsByEid = new Map<
@@ -949,7 +949,7 @@ export function buildLineDiagram3D(opts: BuildLineDiagram3DOptions): LineDiagram
     spanReasons: [...spanReasonSet],
   };
 
-  lastLineDiagram3DCache = {
+  slot.last = {
     key: cacheKey,
     decls: opts.decls,
     definitions: opts.definitions ?? null,

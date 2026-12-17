@@ -756,7 +756,7 @@ test("G3: an offer with no deform scale draws the auto scale, as the still does,
   // The snapshot's manifest states the auto scale, recomputed from the step on screen.
   assert.ok(snap.ok);
   if (!snap.ok) return;
-  const m = snapshotManifest(s, snap.snapshot, { image: [900, 700], fov: 30, layout: null, blobs: r.blobs, step: r.effects.currentStep() });
+  const m = snapshotManifest(s, snap.snapshot, { image: [900, 700], fov: 30, layout: null, blobs: r.blobs, step: r.effects.currentStep(), userResult: null });
   const d = m.shots[0]!.deform;
   assert.ok(d?.state === "ready");
   assert.equal(d.scale_auto, true);
@@ -1027,7 +1027,7 @@ test("D3/D6: the snapshot's manifest is the one D3 entry, with the selection and
   const got = r.runner.snapshot([900, 700]);
   assert.ok(got.ok, got.ok ? "" : got.reason);
   if (!got.ok) return;
-  const m = snapshotManifest(r.store.get(), got.snapshot, { image: [900, 700], fov: 45, layout: null, blobs: r.blobs, step: r.effects.currentStep() });
+  const m = snapshotManifest(r.store.get(), got.snapshot, { image: [900, 700], fov: 45, layout: null, blobs: r.blobs, step: r.effects.currentStep(), userResult: null });
   assert.equal(m.manifest, MANIFEST_VERSION);
   assert.equal(m.shots.length, 1);
   const e = m.shots[0]! as ManifestEntry & { selection: string[]; outside: string[] };
@@ -1050,7 +1050,7 @@ test("D3/D6: a banded or a custom colormap is written as the spec's colormap, as
   const written = () => {
     const got = r.runner.snapshot([900, 700]);
     if (!got.ok) throw new Error(got.reason);
-    const m = snapshotManifest(r.store.get(), got.snapshot, { image: [900, 700], fov: 45, layout: null, blobs: r.blobs, step: r.effects.currentStep() });
+    const m = snapshotManifest(r.store.get(), got.snapshot, { image: [900, 700], fov: 45, layout: null, blobs: r.blobs, step: r.effects.currentStep(), userResult: null });
     const e = m.shots[0]! as ManifestEntry & { outside: string[] };
     assert.ok(e.contour?.drawn, "the contour is drawn");
     return { cmap: e.contour.cmap, view: got.snapshot.spec.shots[0]!.contour?.cmap, outside: e.outside };

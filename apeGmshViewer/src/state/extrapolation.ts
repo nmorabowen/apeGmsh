@@ -461,8 +461,10 @@ export function planFor(view: PlanView, s: { decls: Readonly<Record<DeclPath, De
   return planSlot(view, s, blobs);
 }
 
+// The declarations, blocks and blob store the plan reads are in the key by identity: a key of strings alone would hand
+// one window's (or one test run's) plan to another reading the same file (ADR 0145 D7, O1's fresh run).
 const planSlot = memoSelector(
-  (view: PlanView, _s: Parameters<typeof planFor>[1], _blobs: BlobStore) => [`${view.joinKey}|${view.topology}|mean ${view.fallback?.groups.join(",") ?? ""}`] as const,
+  (view: PlanView, s: Parameters<typeof planFor>[1], blobs: BlobStore) => [`${view.joinKey}|${view.topology}|mean ${view.fallback?.groups.join(",") ?? ""}`, s.decls, s.blocks, blobs] as const,
   (_key, view, s, blobs): ExtrapPlan => {
     const groups = view.groups.map((g) => {
       const eids = blobs.get(g.eids);
