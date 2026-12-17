@@ -20,12 +20,14 @@
 //   error as its reason: every request settles, ready or failed, and none is
 //   left "loading" because its producer threw. A failure stands while its full
 //   key holds (a read replaced, as a results file indexed again, asks afresh) and
-//   is forgotten once no key is wanted;
+//   is forgotten once a different key (or none) is wanted, so A -> B -> A tries A again, as a fresh run at A would;
 //   a `Refusal` is a failure whose message is the reason as it is shown;
 // - a one-entry cache of the last value that landed, on the full key. Failures
 //   are never kept: a key asked again is tried again, as a fresh run would be.
 //   The entry is dropped as soon as one of its object reads is replaced, so a
 //   closed model is not kept alive by it;
+// - a request still out that stops being wanted (another key asked, nothing wanted, the job disposed) is told so
+//   (`abandon`: a scan cancelled in main) and is forgotten: a key asked again runs afresh, never waits on it;
 // - the store holds `{ key, status, reason? }` (the `jobStatus` event); the
 //   value stays here and is served only for the store's current key, unless
 //   the spec delivers a small value to its own slot (`deliver`). A spec whose
@@ -56,7 +58,7 @@ const ABANDONED = null;
 
 export interface JobSpec<V> {
   /** The store slot its status is reported to (`s.jobs[name]`); a spec with a `slot` reports to that instead, and only names itself. */
-  name: JobName | "resultStep" | "deform";
+  name: JobName | "resultStep" | "deform" | "contourRange" | "contourScan";
   /** Every store path `key` and `run` read, as data. The full key is the value at each; test/contract/effects.test.ts probes them. */
   reads: readonly StatePath[];
   /**
@@ -83,6 +85,10 @@ export interface JobSpec<V> {
    * the job then dispatches no `jobStatus`, and `begin` and `deliver` carry the status in their events.
    */
   slot?(s: State): JobStatus | null;
+  /** Events that take the spec's own slot out of loading when nothing is wanted any more (a slot's status is not cleared by the job). */
+  clear?(s: State): Event[];
+  /** A request still out is no longer wanted (another key is, or none): stop its producer. Its outcome never lands; asked again, the key runs afresh. */
+  abandon?(key: string): void;
 }
 
 /** One request: the key asked for, the full key it was asked under, and whether its producer is still out (async). */
@@ -145,8 +151,11 @@ export class Job<V> {
   private readonly pending: Req[] = [];
   /** The last value that landed, with its full key. */
   private cache: { full: readonly unknown[]; key: string; value: V } | null = null;
-  /** The last request that failed, with its full key: the failure stands while that holds. */
-  private failed: { full: readonly unknown[]; key: string } | null = null;
+  /**
+   * The last request that failed, with its full key: its failure stands while that holds, and until another key (or none)
+   * is wanted (`forgotten`). A failure the store holds that this job did not make stands as it is: the store is the truth.
+   */
+  private failed: { full: readonly unknown[]; key: string; forgotten: boolean } | null = null;
   private keyed: { s: State; key: string | null } | null = null;
   private disposed = false;
 
@@ -176,23 +185,23 @@ export class Job<V> {
     // An object read replaced (a model closed or read again) drops the entry, so it is not kept alive.
     if (this.cache && this.cache.full.some((x, i) => x !== full[i] && typeof x === "object" && x !== null)) this.cache = null;
     const key = this.keyOf(s);
-    // A failure is forgotten once nothing is wanted: the key asked again is tried again, as a fresh run would be (a spec whose slot the store keeps while no key is wanted).
-    if (key === null) this.failed = null;
+    // A failure is forgotten once another key is wanted, or none: the key asked again is tried again, as a fresh run at it would be.
+    if (this.failed && (key === null || !sameFull(this.failed.full, full))) this.failed.forgotten = true;
     if (key === null || this.landed(s, key)) {
-      this.current = null;
+      this.release(null);
       if (key === null && this.status(s)) void this.clear();
       return;
     }
     if (this.current && sameFull(this.current.full, full)) return;
     const waiting = this.pending.find((r) => sameFull(r.full, full));
     if (waiting) {
-      this.current = waiting;
+      this.release(waiting);
       if (waiting.async) void this.loading(waiting);
       return;
     }
     const hit = this.cache && sameFull(this.cache.full, full) ? this.cache : null;
     const req: Req = { key, full, async: false, made: null };
-    this.current = req;
+    this.release(req);
     this.pending.push(req);
     const made = hit ? { ok: true as const, value: hit.value } : this.produce(s, req, 0, null);
     req.async = isThenable(made);
@@ -202,10 +211,21 @@ export class Job<V> {
     void this.serve(req, made);
   }
 
+  /** Make `next` the current request; a request still out that it replaces is abandoned (the spec's `abandon`), when the spec has one. */
+  private release(next: Req | null): void {
+    const old = this.current;
+    this.current = next;
+    if (!old || old === next || !this.spec.abandon || !old.async) return;
+    const at = this.pending.indexOf(old);
+    if (at < 0) return;
+    this.pending.splice(at, 1);
+    this.spec.abandon(old.key);
+  }
+
   /** Stop: nothing asked lands after this. */
   dispose(): void {
+    this.release(null);
     this.disposed = true;
-    this.current = null;
     this.cache = null;
     this.keyed = null;
   }
@@ -230,8 +250,9 @@ export class Job<V> {
     if (this.spec.landed) return this.spec.landed(s, key);
     const st = this.status(s);
     if (st?.key !== key) return false;
+    // A failure this job did not make (`f` is another key's or none) stands: it honours another writer of the slot. Tests inject failures that way; no production writer does today.
     const f = this.failed;
-    return (st.status === "failed" && f?.key === key && sameFull(f.full, this.fullKey(s))) || (st.status === "ready" && this.cache?.key === key && sameFull(this.cache.full, this.fullKey(s)));
+    return (st.status === "failed" && (f?.key !== key || (!f.forgotten && sameFull(f.full, this.fullKey(s))))) || (st.status === "ready" && this.cache?.key === key && sameFull(this.cache.full, this.fullKey(s)));
   }
 
   /**
@@ -273,14 +294,17 @@ export class Job<V> {
   private async clear(): Promise<void> {
     await undefined;
     const s = this.store.get();
-    if (!this.disposed && this.current === null && this.keyOf(s) === null && this.status(s)) this.report(null);
+    if (this.disposed || this.current !== null || this.keyOf(s) !== null || !this.status(s)) return;
+    if (!this.spec.slot) this.report(null);
+    else for (const e of this.spec.clear?.(s) ?? []) this.store.dispatch(e);
   }
 
   /** Land a request's outcome if it is still the current one (latest wins). */
   private async serve(req: Req, made: Outcome<V> | typeof ABANDONED | Promise<Outcome<V> | typeof ABANDONED>): Promise<void> {
     // Past the listener that asked: the effects never dispatch from inside one.
     const outcome = await made;
-    this.pending.splice(this.pending.indexOf(req), 1);
+    const at = this.pending.indexOf(req);
+    if (at >= 0) this.pending.splice(at, 1);
     if (this.disposed) return;
     if (outcome === ABANDONED) {
       // Given up while superseded; asked again since, it is asked afresh.
@@ -292,7 +316,7 @@ export class Job<V> {
     }
     if (this.current !== req) return;
     if (outcome.ok) this.cache = { full: req.full, key: req.key, value: outcome.value };
-    this.failed = outcome.ok ? null : { full: req.full, key: req.key };
+    this.failed = outcome.ok ? null : { full: req.full, key: req.key, forgotten: false };
     for (const e of this.spec.deliver?.(req.key, outcome) ?? []) this.store.dispatch(e);
     this.report(outcome.ok ? { key: req.key, status: "ready" } : { key: req.key, status: "failed", reason: outcome.reason });
     if (this.current === req) this.current = null;

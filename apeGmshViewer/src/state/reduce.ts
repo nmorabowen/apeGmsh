@@ -913,6 +913,8 @@ function reduceEvent(s: State, e: Event): State {
       return { ...s, contour: { ...s.contour, stepRange } };
     }
     case "contourScan":
+      // ADR 0145 S9d: null takes a scan that no one wants any more out of the slot.
+      if (e.scan === null) return s.contour.scan === null ? s : { ...s, contour: { ...s.contour, scan: null } };
       if (contourKeysOf(s)?.scan !== e.scan.key) return s;
       return { ...s, contour: { ...s.contour, scan: e.scan } };
     case "setDeform": {

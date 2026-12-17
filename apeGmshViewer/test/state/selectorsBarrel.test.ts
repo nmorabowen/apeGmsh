@@ -37,7 +37,7 @@ const BARREL_EXPORTS: readonly string[] = [
   "activeAemStage", "activeCount", "aemCracksOf", "aemScaleOf", "aemSpringsOf", "bandOf", "beamLocalAxes", "buildBeamChainPlotModel", "buildBeamChains", "buildLineDiagram3D", "buildLoads3D",
   "buildSelectedBeamChainsFromState", "cellHiddenTest", "chainOf", "classifyFieldDimension", "clauseLabel", "cmapLabel",
   "colorForValue", "colourValue", "combinationFieldsOf", "combinationRequestOf", "combinationShownOf", "combinationTableOf", "combineCannotSave", "combineEntryOf",
-  "compareMeshOf", "compareUserName", "compareUserPickOf", "compareUserRequestOf", "computeLineDiagramHover", "contourFieldsOf", "contourView",
+  "compareMeshOf", "compareUserName", "compareUserPickOf", "compareUserRequestOf", "computeLineDiagramHover", "contourFieldsOf", "contourMeasureOf", "contourView",
   "crackFieldOf", "customCmapId", "customCmapProblem", "cutFaceNote", "declOfH5", "declOfTag", "declTransformVecxz", "defaultFlipSignFor",
   "defaultLineDiagramComponent", "defaultVecxz", "deformNotice", "deformOf", "deformView", "derivedPlaneOf", "differencePlanOf", "draftJudgedOf",
   "draftKeyOf", "draftSourcesOf", "effectiveFlipSign", "elementJoinKey", "elementShownOf", "elementTransformVecxzFromState", "elementVerdictOf", "elementsOfDecl",

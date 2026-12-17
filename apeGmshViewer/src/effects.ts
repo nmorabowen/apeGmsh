@@ -13,8 +13,7 @@ import type { LadrunoLineStationStep } from "./reader/ladruno.ts";
 import type { BlobStore } from "./state/blobs.ts";
 import { loadGeometry } from "./state/geometry.ts";
 import { loadModel } from "./state/load.ts";
-import { finiteRange, finiteRangeOf, gaussCellValues, gaussFields, isNodeTopology } from "./state/contour.ts";
-import { applyPlan, planFor, planRange, type ExtrapPlan } from "./state/extrapolation.ts";
+import { finiteRange, finiteRangeOf, gaussFields } from "./state/contour.ts";
 import { spatialNdm } from "./state/deform.ts";
 import { collapseZeroLength } from "./state/kernels/deform.ts";
 import { buildLineDiagram3D, joinLadrunoElements, stateObjectDigest, visibleLineDigest } from "./state/lineDiagram.ts";
@@ -26,10 +25,11 @@ import { AemFeed } from "./effects/aem.ts";
 import { ParticlePickFeed, shownParticles, type ParticleLookAsked } from "./effects/particlePicks.ts";
 import type { CombinationFetch, UserResultFetch, VariantDoor } from "./renderer/contour.ts";
 import { UserFileFeed, userCombinationColumn, userResultColumn } from "./effects/user.ts";
-import { Job, logThrown, thrownText } from "./effects/job.ts";
+import { Job } from "./effects/job.ts";
 import { elementJoinJob } from "./effects/elementJoin.ts";
 import { stepJob } from "./effects/step.ts";
 import { deformJob, type DeformRead } from "./effects/deform.ts";
+import { contourRangeJob, contourScanJob, type ScanRead, type StepRange } from "./effects/contour.ts";
 import { materialTestJobOf } from "./state/materialTest.ts";
 import { materialTestCsvName, materialTestCsvOf, materialTestPointsOf } from "./state/materialTestForm.ts";
 import type { MaterialTestRun } from "./state/types.ts";
@@ -41,7 +41,7 @@ import { applyTheme } from "./theme/tokens.ts";
 import { membersOf, setKindOf } from "./state/workspace.ts";
 import type { ArtifactKind, ContourScan, ElementJoinVerdict, LineDiagramBeamSummary, LineStationComponent, ParticleStageInfo, ResultsInfo, State, WorkspaceEdit, WorkspaceIn, WorkspacePageEdit, WorkspaceSaveIn } from "./state/types.ts";
 import { VARIANT_DOORS, type Bridge, type FrameTarget, type OpenSet, type StudyFeed } from "./effects/bridge.ts";
-import { blobRefsOf, derivedBlocks, derivedReadOf, modelExtras, parseRefusal, provenanceStatus, sameArray, withNodes, type DerivedRead, type DisplacementData, type StepData } from "./effects/data.ts";
+import { blobRefsOf, modelExtras, parseRefusal, provenanceStatus, sameArray, withNodes, type DisplacementData, type StepData } from "./effects/data.ts";
 
 // VR4-e: the bridge types and the data helpers live in effects/bridge.ts and effects/data.ts; these names stay importable from here.
 export type { Bridge, FrameTarget, OpenSet, ParticleHarnessJob } from "./effects/bridge.ts";
@@ -163,6 +163,10 @@ export class Effects {
     this.elementJoin = new Job(elementJoinJob(blobs), store);
     this.stepJob = new Job(stepJob(store, blobs, bridge), store);
     this.deformJob = new Job(deformJob(blobs, () => this.currentStep()), store);
+    this.contourRange = new Job(contourRangeJob(blobs, () => this.currentStep()), store);
+    const scan = contourScanJob(store, blobs, bridge, () => ++this.scanSeq);
+    this.contourScan = new Job(scan.spec, store);
+    this.scanProgress = scan.progress;
     this.particlePicks = new ParticlePickFeed(store, bridge, () => ({ gen: this.particleGen, setData: this.particleSetData }));
     this.setWindowMs = opts.setWindowMs ?? 1000;
     // VU9a: the sets panel's saves reach main in every mode; main writes only from the human's window and refuses the rest.
@@ -206,8 +210,9 @@ export class Effects {
       }),
       this.store.subscribe((s) => this.stepJob.sync(s)),
       this.store.subscribe((s) => this.syncHingeHistory(s)),
-      // V4c1: the contour's step range and history scan follow what is shown.
-      this.store.subscribe((s) => this.syncContour(s)),
+      // V4c1: the contour's step range and history scan follow what is shown (Jobs, after the step's).
+      this.store.subscribe((s) => this.contourRange.sync(s)),
+      this.store.subscribe((s) => this.contourScan.sync(s)),
       // V4c2a: the picked element field's rows joined to the mesh.
       this.store.subscribe((s) => this.syncJoin(s)),
       // V4d: the displacement of the step shown, and the count of drawn nodes without one (a Job, after the step's).
@@ -235,10 +240,7 @@ export class Effects {
     }
     if (typeof this.bridge.onScanProgress === "function") {
       const off = this.bridge.onScanProgress((p) => {
-        const run = this.scanRun;
-        if (run && p.scanId === run.id) {
-          this.store.dispatch({ type: "contourScan", scan: { key: run.key, status: "running", done: p.done, total: p.total, min: null, max: null, error: null } });
-        }
+        this.scanProgress(p);
         const lineRun = this.lineScanRun;
         if (lineRun && p.scanId === lineRun.id) {
           this.store.dispatch({ type: "lineDiagramScan", scan: { key: lineRun.key, status: "running", done: p.done, total: p.total, min: null, max: null, error: null } });
@@ -294,25 +296,10 @@ export class Effects {
     return this.stepJob.value(this.store.get());
   }
 
-  // -- V4c1: the contour's step range and history scan ------------------------
+  // -- V4c1: the contour's step range and history scan (effects/contour.ts, two Jobs: ADR 0145 D5) ----
 
-  /** The step data the last step range was measured on, and its key (a re-fetch or another pick measures again). */
-  /** The results step the contour last looked at, `<stage>|<step>`; a change forgets the range measured for the one before. */
-  private shownStep: string | null = null;
-  private rangeFor: { key: string; data: StepData } | null = null;
-  /** The running history scan: its id (main echoes it) and key. */
-  private scanRun: { id: number; key: string } | null = null;
+  /** The running line-diagram scans' ids come from here too (main echoes them: a progress report is never taken for the other scan's); the contour's own is effects/contour.ts. */
   private scanSeq = 0;
-  /** Finished scans of the file read now, by key (cleared when it is read again). */
-  private readonly scanCache = new Map<string, { min: number | null; max: number | null; total: number }>();
-
-  /** Stop the running scan, in main too; its late answer is dropped. */
-  private stopScan(): void {
-    const run = this.scanRun;
-    if (!run) return;
-    this.scanRun = null;
-    if (typeof this.bridge.cancelResultsScan === "function") void this.bridge.cancelResultsScan(run.id).catch(() => undefined);
-  }
 
   // -- 3-D line diagram step range and history scan ---------------------------
 
@@ -549,220 +536,9 @@ export class Effects {
     });
   }
 
-  /**
-   * Measure the step range of the pick on screen once its step data is here,
-   * and run the history scan the range mode needs: one scan at a time, for
-   * the key on screen; a new field, component, stage or file cancels it.
-   */
-  private syncContour(s: State): void {
-    // A step left and come back to is measured as a fresh run at it would be (ADR 0145 D5): a failed range is tried again, even when the step's data is the one kept.
-    const shown = s.phase.at?.kind === "results" ? `${s.phase.at.stage}|${s.phase.at.step}` : null;
-    if (shown !== this.shownStep) {
-      this.shownStep = shown;
-      this.rangeFor = null;
-    }
-    const v = contourView(s);
-    if (v.state !== "ready" && v.state !== "element") {
-      if (this.scanRun) this.stopScan();
-      return;
-    }
-    const at = s.phase.at;
-    const data = this.currentStep();
-    if (at?.kind === "results" && data && data.stage === at.stage && data.step === at.step && s.resultStep?.status === "ready") {
-      // V4c2a: an element field is measured on the step fetched with its component (a fetch without it is replaced).
-      const fetched = v.state === "ready" || data.element === v.component.key;
-      if (fetched && !v.stepMeasured && !(this.rangeFor && this.rangeFor.key === v.keys.step && this.rangeFor.data === data)) {
-        // Set before measuring: a measure that throws is not tried again for this step (VR5-j4: it is logged, never
-        // rethrown; VR5-j8: it lands as the step range's failure for its key, so nothing waits on "loading").
-        this.rangeFor = { key: v.keys.step, data };
-        let r: { min: number; max: number } | null = null;
-        let error: string | null = null;
-        try {
-          if (v.state === "element" && isNodeTopology(v.topology)) {
-            // V4c2b: a node-located topology is measured on the values it draws (extrapolation overshoots the Gauss points).
-            const plan = planFor({ ...v, topology: v.topology }, s, this.blobs);
-            r = planRange(
-              applyPlan(
-                plan,
-                v.groups.map((g) => {
-                  const vals = data.gauss[g.id];
-                  if (!(vals instanceof Float64Array)) throw new Error(`element contour: the step data has no ${v.component.key} for group ${g.id}`);
-                  return vals;
-                }),
-              ),
-            );
-          } else if (v.state === "element") {
-            r = finiteRangeOf(
-              v.groups.map((g) => {
-                const vals = data.gauss[g.id];
-                if (!(vals instanceof Float64Array)) throw new Error(`element contour: the step data has no ${v.component.key} for group ${g.id}`);
-                return gaussCellValues(vals, g.nElements, g.nGauss);
-              }),
-            );
-          } else {
-            const rows = v.component.datasets.map((d) => data.nodal[d]);
-            r = rows.every((x): x is Float64Array => x instanceof Float64Array) ? finiteRange(rows, v.component.magnitude) : null;
-          }
-        } catch (err) {
-          logThrown("the contour's step range threw", err);
-          error = thrownText(err);
-        }
-        const key = v.keys.step;
-        queueMicrotask(() => this.store.dispatch({ type: "contourStepRange", key, min: r?.min ?? null, max: r?.max ?? null, error }));
-      }
-    }
-    const want = s.contour.range === "history" ? v.keys.scan : null;
-    if (want === (this.scanRun?.key ?? null)) return;
-    if (this.scanRun) this.stopScan();
-    if (want === null) return;
-    // A scan already in the store for this key (done or failed) is not run again.
-    if (s.contour.scan?.key === want && s.contour.scan.status !== "running") return;
-    const cached = this.scanCache.get(want);
-    if (cached) {
-      queueMicrotask(() =>
-        this.store.dispatch({ type: "contourScan", scan: { key: want, status: "done", done: cached.total, total: cached.total, min: cached.min, max: cached.max, error: null } }),
-      );
-      return;
-    }
-    try {
-      // V4c2b: a node-located topology's history scan carries the plan, so main measures the values drawn.
-      const plan = v.state === "element" && isNodeTopology(v.topology) ? planFor({ ...v, topology: v.topology }, s, this.blobs) : undefined;
-      // VA6d: main's scan reads stored components only, so a derived scalar's history is scanned here, step by step.
-      const derived = v.state === "element" ? derivedReadOf(v.component, s.results!.stages[(s.phase.at as { stage: number }).stage]!, s, this.blobs) : null;
-      if (v.state === "element" && derived !== null) this.startDerivedScan(s, want, derived, v.groups, plan);
-      else this.startScan(s, want, v.component.datasets, v.component.magnitude, v.state === "element", plan);
-    } catch (err) {
-      // VR5-j4 (#3329): a scan that cannot start fails, once for its key, as a scan that fails does; never rethrown.
-      logThrown("the contour's history scan could not start", err);
-      this.failScanStart(s, want, err);
-    }
-  }
-
-  /**
-   * VR5-j4: report a history scan that threw before it started as failed. Its
-   * key is the running scan's until the failure lands, so no event in between
-   * tries it again; the landed failure then holds it (a failed scan is not run
-   * again for its key).
-   */
-  private failScanStart(s: State, key: string, err: unknown): void {
-    const st = s.results!.stages[(s.phase.at as { stage: number }).stage]!;
-    const id = ++this.scanSeq;
-    this.scanRun = { id, key };
-    const total = st.time.length;
-    const error = `the history scan could not start (${thrownText(err)})`;
-    queueMicrotask(() => {
-      if (this.scanRun?.id !== id) return;
-      this.scanRun = null;
-      this.store.dispatch({ type: "contourScan", scan: { key, status: "failed", done: 0, total, min: null, max: null, error } });
-    });
-  }
-
   /** V4c2a: the picked element field's rows joined to the mesh (effects/elementJoin.ts, a Job: ADR 0145 D5). */
   private syncJoin(s: State): void {
     this.elementJoin.sync(s);
-  }
-
-  /**
-   * VA6d: the history range of a derived scalar. Main's scan reads one stored
-   * component, so this reads each step's tensor through the step reader (the
-   * read `fetchStep` makes), computes the scalar at every Gauss point and
-   * measures what is drawn: the element means, or the plan's node values for a
-   * node-located topology, as main's element scan does. One step at a time; a
-   * cancelled or replaced scan stops at its next step and never lands.
-   */
-  private startDerivedScan(s: State, key: string, d: DerivedRead, groups: readonly { id: string; nElements: number; nGauss: number }[], plan?: ExtrapPlan): void {
-    const info = s.results!;
-    const at = s.phase.at as { kind: "results"; stage: number };
-    const st = info.stages[at.stage]!;
-    const id = ++this.scanSeq;
-    this.scanRun = { id, key };
-    const total = st.time.length;
-    const report = (scan: ContourScan) => this.store.dispatch({ type: "contourScan", scan });
-    const fail = (error: string) => {
-      this.scanRun = null;
-      report({ key, status: "failed", done: 0, total, min: null, max: null, error });
-    };
-    const bridge = this.bridge;
-    queueMicrotask(async () => {
-      if (this.scanRun?.id !== id) return;
-      report({ key, status: "running", done: 0, total, min: null, max: null, error: null });
-      if (typeof bridge.readResultsStep !== "function") return fail("this build has no results reader");
-      let lo = Infinity;
-      let hi = -Infinity;
-      let lastProgress = performance.now();
-      for (let k = 0; k < total; k++) {
-        const res = await bridge
-          .readResultsStep({ path: info.path, stage: st.id, step: k, seq: -id, tensor: d.components })
-          .catch((err: unknown) => ({ ok: false as const, seq: -id, error: err instanceof Error ? err.message : String(err) }));
-        if (this.scanRun?.id !== id) return;
-        if (!res.ok) {
-          fail(res.error);
-          if ("changed" in res && res.changed) this.store.dispatch({ type: "fileChanged", path: info.path });
-          return;
-        }
-        let r: { min: number; max: number } | null;
-        try {
-          const blocks = derivedBlocks(d, res.tensor ?? {});
-          const ordered = groups.map((g) => {
-            const b = blocks[g.id];
-            if (!b) throw new Error(`${d.name}: no values for group ${g.id}`);
-            return b;
-          });
-          r = plan ? planRange(applyPlan(plan, ordered)) : finiteRangeOf(ordered.map((b, i) => gaussCellValues(b, groups[i]!.nElements, groups[i]!.nGauss)));
-        } catch (err) {
-          return fail(err instanceof Error ? err.message : String(err));
-        }
-        if (r && r.min < lo) lo = r.min;
-        if (r && r.max > hi) hi = r.max;
-        const now = performance.now();
-        if (k + 1 < total && now - lastProgress >= 100) {
-          lastProgress = now;
-          report({ key, status: "running", done: k + 1, total, min: null, max: null, error: null });
-        }
-      }
-      this.scanRun = null;
-      const finite = lo <= hi;
-      const min = finite ? lo : null;
-      const max = finite ? hi : null;
-      this.scanCache.set(key, { min, max, total });
-      report({ key, status: "done", done: total, total, min, max, error: null });
-    });
-  }
-
-  private startScan(s: State, key: string, components: string[], magnitude: boolean, element = false, plan?: ExtrapPlan): void {
-    const info = s.results!;
-    const at = s.phase.at as { kind: "results"; stage: number };
-    const st = info.stages[at.stage]!;
-    const id = ++this.scanSeq;
-    this.scanRun = { id, key };
-    const total = st.time.length;
-    const report = (scan: ContourScan) =>
-      this.store.dispatch({ type: "contourScan", scan });
-    queueMicrotask(() => {
-      if (this.scanRun?.id !== id) return;
-      report({ key, status: "running", done: 0, total, min: null, max: null, error: null });
-      if (typeof this.bridge.scanResults !== "function") {
-        this.scanRun = null;
-        report({ key, status: "failed", done: 0, total, min: null, max: null, error: "this build has no history scan" });
-        return;
-      }
-      void this.bridge
-        .scanResults({ path: info.path, stage: st.id, components, magnitude, scanId: id, ...(element ? { source: "element" as const } : {}), ...(plan ? { plan } : {}) })
-        .catch((err: unknown) => ({ ok: false as const, scanId: id, error: err instanceof Error ? err.message : String(err) }))
-        .then((res) => {
-          // A cancelled or replaced scan never lands.
-          if (this.scanRun?.id !== id || res.scanId !== id) return;
-          this.scanRun = null;
-          if (res.ok) {
-            this.scanCache.set(key, { min: res.min, max: res.max, total: res.steps });
-            report({ key, status: "done", done: res.steps, total: res.steps, min: res.min, max: res.max, error: null });
-            return;
-          }
-          if ("cancelled" in res && res.cancelled) return;
-          report({ key, status: "failed", done: 0, total, min: null, max: null, error: res.error });
-          if ("changed" in res && res.changed) this.store.dispatch({ type: "fileChanged", path: info.path });
-        });
-    });
   }
 
   // -- V4d: the deformed shape --------------------------------------------------
@@ -786,10 +562,7 @@ export class Effects {
     this.readingResults = true;
     // A re-read invalidates the step on screen (the step job's value goes with the results it was read from), and the stations read from it: their data may have changed.
     this.lastStations = null;
-    // V4c1 seam "reload": the scan of the old file stops, and its ranges are forgotten.
-    this.stopScan();
-    this.scanCache.clear();
-    this.rangeFor = null;
+    // V4c1 seam "reload": the contour's scan and ranges are the jobs' (their `results` read replaced drops them); the line diagram's stop here.
     this.stopLineScan();
     this.lineScanCache.clear();
     this.lineRangeFor = null;
@@ -1322,6 +1095,9 @@ export class Effects {
   private readonly stepJob: Job<StepData>;
   /** The displacement of the step shown and its count of drawn nodes without one (effects/deform.ts, a Job: ADR 0145 D5). */
   private readonly deformJob: Job<DeformRead>;
+  private readonly contourRange: Job<StepRange>;
+  private readonly contourScan: Job<ScanRead>;
+  private readonly scanProgress: (p: Parameters<Parameters<NonNullable<Bridge["onScanProgress"]>>[0]>[0]) => void;
 
   /**
    * ADR 0134 D5: main's particle measure or capture run (main/modes/measure.ts). It
@@ -1459,6 +1235,8 @@ export class Effects {
     this.elementJoin.dispose();
     this.stepJob.dispose();
     this.deformJob.dispose();
+    this.contourRange.dispose();
+    this.contourScan.dispose();
   }
 
   /** Jump to the user code that declared something; without V2f it says so. */
