@@ -5,11 +5,11 @@
   "known": 3,
   "idle": {
     "ladruno_hinges3d.ladruno": 50,
-    "ladruno_springs3d.ladruno": 22,
-    "ladruno_cracks3d.ladruno": 24,
-    "ladruno_quad2d.ladruno": 14,
-    "ladruno_frame3d.ladruno": 21,
-    "ladruno_shells3d.ladruno": 30,
+    "ladruno_springs3d.ladruno": 17,
+    "ladruno_cracks3d.ladruno": 16,
+    "ladruno_quad2d.ladruno": 8,
+    "ladruno_frame3d.ladruno": 11,
+    "ladruno_shells3d.ladruno": 20,
     "contour_staged.results.h5": 9,
     "reactions.results.h5": 9
   },

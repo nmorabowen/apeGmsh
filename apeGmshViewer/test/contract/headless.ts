@@ -18,7 +18,7 @@ import type { Halo, ViewportHost } from "../../src/renderer/viewportHost.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
 import { deformView } from "../../src/state/selectors.ts";
 import type { Event, State } from "../../src/state/types.ts";
-import { opened, until } from "../contour/harness.ts";
+import { opened, until, withThemeTarget } from "../contour/harness.ts";
 import { snapshot, type SceneSnapshot } from "./sceneSnapshot.ts";
 
 const WIDTH = 800, HEIGHT = 600;
@@ -233,7 +233,7 @@ export interface Fresh {
  * settled. `freshScene` runs the same in a worker, with its own modules.
  */
 export async function freshHere(model: string, results: string, events: readonly Event[]): Promise<Fresh> {
-  const h = await opened(model, results);
+  const h = withThemeTarget(await opened(model, results));
   const v = viewportOver(h);
   try {
     for (const e of events) h.store.dispatch(e);

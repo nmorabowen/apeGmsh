@@ -11,10 +11,10 @@
 // the surfaces (`elementColours`, through Viewport.contourFor) and by the caps
 // (`capInputs`), and `femIds` / `corners` are read beside `joins`. Both passes
 // read `contourView(s)` of the same state on the same store event
-// (Viewport.onState runs `settleCaps(s)`, then `recolour(s)`), so they ask for
+// (Viewport.onScene runs `recolour(s)`, then `syncLayers(s)`: the caps), so they ask for
 // the same join; this test measures that it is built once.
 //
-// The oracle: the viewport's own `settleCaps` and `recolour` run on every
+// The oracle: the viewport's own `recolour` and `syncLayers` run on every
 // store event of a scrub with contour and caps on, and each memo's compute is
 // counted where it reads its input (a spied blob read, a spied `forEach`, or
 // the first statement of `subsetOf`, found by its text in caps.ts), attributed
@@ -27,6 +27,7 @@ import { fileURLToPath } from "node:url";
 import { CapLayer, solidTable, type SolidTable } from "../../src/renderer/caps.ts";
 import { contourShownKey } from "../../src/renderer/contour.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
+import { LAYER_SPECS, LayerSet } from "../../src/renderer/layers/registry.ts";
 import { noHeldSources } from "../../src/renderer/sceneInputs.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
 import { contourView } from "../../src/state/selectors.ts";
@@ -65,14 +66,16 @@ function capsLine(needle: string): number {
 }
 
 /**
- * The viewport's own cap and colour passes (Viewport.prototype `settleCaps`
- * and `recolour`) over the harness's store, run on every store event in the
- * order Viewport.onState runs them, with the drawn maps of the state.
+ * The viewport's own colour and layer passes (Viewport.prototype `recolour`
+ * and `syncLayers`, over a registry of the caps alone) over the harness's
+ * store, run on every store event in the order Viewport.onScene runs them,
+ * with the drawn maps of the state.
  */
 function viewportOn(h: H) {
+  const layers = new LayerSet({ caps: LAYER_SPECS.caps });
   const v = Object.create(Viewport.prototype) as Record<string, unknown> & {
     recolour(s: State): void;
-    settleCaps(s: State): void;
+    syncLayers(s: State): void;
     caps: CapLayer;
     contourApplied: string | null;
   };
@@ -85,7 +88,8 @@ function viewportOn(h: H) {
     frameFaces: null,
     lines: null,
     contourApplied: null,
-    caps: new CapLayer(),
+    layers,
+    caps: layers.layers.caps,
     gizmoInput: { dragging: false },
     sliding: false,
     sources: { ...noHeldSources(), step: () => h.effects.currentStep() },
@@ -97,8 +101,8 @@ function viewportOn(h: H) {
     if (!m) return;
     // As Viewport.onState: SceneInputs first, the content group built for its drawn set.
     v.drawn = (v as unknown as { derive(s: State): { drawn: unknown } }).derive(s).drawn;
-    v.settleCaps(s);
     v.recolour(s);
+    v.syncLayers(s);
   };
   return { v, off: h.store.subscribe(pass), pass };
 }

@@ -28,7 +28,6 @@ export class HingesLayer {
   readonly root = new THREE.Group();
   private points: THREE.Points | null = null;
   private capacity = 0;
-  private planes: THREE.Plane[] = [];
   private theme: ThemeMode = "dark";
   private appliedKey: string | null = null;
   /** the drawn set the last build kept the hinges of (SceneInputs.drawn: its identity is its version) */
@@ -42,15 +41,6 @@ export class HingesLayer {
   constructor() {
     this.root.visible = false;
     this.root.renderOrder = 20;
-  }
-
-  setClippingPlanes(planes: THREE.Plane[]): void {
-    this.planes = planes;
-    if (this.points) {
-      const m = this.points.material as THREE.PointsMaterial;
-      m.clippingPlanes = planes;
-      m.needsUpdate = true;
-    }
   }
 
   setTheme(mode: ThemeMode): void {
@@ -127,7 +117,6 @@ export class HingesLayer {
       m.vertexColors = true;
       m.depthTest = false;
       m.transparent = true;
-      m.clippingPlanes = this.planes;
       points.frustumCulled = false;
       points.renderOrder = 20;
       this.setSize(points, size);

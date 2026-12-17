@@ -3,8 +3,9 @@
 // layer (or a new state field a layer forgets) fails here instead of in the
 // app. The rules need no knowledge of what a layer draws:
 //
-// C1 registry: every layer class under src/renderer is in LAYERS below, or in
-//    NOT_A_MESH_OVERLAY with the reason it is not one.
+// C1 registry: every layer class under src/renderer is made by the layer
+//    registry (src/renderer/layers/registry.ts, which LAYERS below is derived
+//    from), or is in NOT_A_MESH_OVERLAY with the reason it is not one.
 // C2 coverage: every registered layer draws on at least one fixture, so no
 //    rule below holds vacuously.
 // C3 fresh = incremental: after any sequence of moves (test/contract/moves.ts,
@@ -29,53 +30,40 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as THREE from "three";
 import type { StepValues } from "../../src/renderer/contour.ts";
-import { CapLayer } from "../../src/renderer/caps.ts";
-import { CracksLayer } from "../../src/renderer/cracks.ts";
-import { GaussLayer } from "../../src/renderer/gauss.ts";
-import { basePositions, type FullPositions } from "../../src/renderer/deform.ts";
+import { basePositions } from "../../src/renderer/deform.ts";
+import { LAYER_SPECS, type LayerSpec } from "../../src/renderer/layers/registry.ts";
 import { deformFull } from "../../src/renderer/positions.ts";
-import { nextSceneInputs, type HeldSources, type SceneDrawn, type SceneInputs } from "../../src/renderer/sceneInputs.ts";
-import { HingesLayer } from "../../src/renderer/hinges.ts";
-import { LineDiagramLayer } from "../../src/renderer/lineDiagram.ts";
-import { LoadsLayer, PrincipalLayer, ReactionsLayer, SupportsLayer, VectorsLayer } from "../../src/renderer/loads.ts";
-import { SpringsLayer } from "../../src/renderer/springs.ts";
+import { nextSceneInputs, type HeldSources, type SceneInputs } from "../../src/renderer/sceneInputs.ts";
 import { capHalfSpacesOf } from "../../src/state/clip.ts";
 import { deformView } from "../../src/state/selectors.ts";
 import { shownCells, solidTable, subsetOf } from "../../src/renderer/caps.ts";
 import { sliceSolids } from "../../src/state/slice.ts";
 import type { BlobStore } from "../../src/state/blobs.ts";
 import type { Event, State } from "../../src/state/types.ts";
-import { opened, until } from "../contour/harness.ts";
-import { atomic, digest, seedFor, walk, type Move } from "./moves.ts";
+import { opened, until, withThemeTarget } from "../contour/harness.ts";
+import { atomic, digest, MOVES, seedFor, walk, type Move } from "./moves.ts";
 import { makeReactionSet } from "../spec/reactions.ts";
 
 const fixture = (name: string) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
 const SRC_RENDERER = fileURLToPath(new URL("../../src/renderer/", import.meta.url));
 
-/** A layer as the contract drives it: synced from the viewport's SceneInputs (a layer not yet ported to it is wrapped by `fromParts`). */
+/** A layer as the contract drives it: synced from the viewport's SceneInputs, as the registry syncs it (no plane held, nothing reported). */
 interface Layer {
   readonly root: THREE.Object3D;
   sync(s: State, blobs: BlobStore, x: SceneInputs): boolean;
   dispose(): void;
 }
 
-/** A layer still synced from SceneInputs' parts (positions, held step, drawn set). */
-const fromParts = (l: { readonly root: THREE.Object3D; sync(s: State, blobs: BlobStore, full: FullPositions | null, step: StepValues | null, drawn: SceneDrawn | null): boolean; dispose(): void }): Layer => ({
-  root: l.root,
-  sync: (s, blobs, x) => l.sync(s, blobs, x.positions, x.held.step, x.drawn),
-  dispose: () => l.dispose(),
-});
-
-/** The Gauss markers, which also take the theme and a callback for what they placed. */
-const gaussLayer = (): Layer => {
-  const l = new GaussLayer();
-  return { root: l.root, sync: (s, blobs, x) => l.sync(s, blobs, x, s.theme, () => {}), dispose: () => l.dispose() };
+/** A registered layer made and synced through its spec. */
+const fromSpec = (spec: LayerSpec): Layer => {
+  const l = spec.make();
+  return { root: l.root, sync: (s, blobs, x) => spec.sync(l, s, x, { blobs, dragging: false, report: () => {} }), dispose: () => l.dispose() };
 };
 
-interface Registered {
-  make: () => Layer;
-  /** the events that turn the layer's card on */
-  on: Event[];
+/** What C2-C4 check of a registered layer beside its spec: how it is made to draw, and the property it holds instead of following the deformed shape linearly. */
+interface Contract {
+  /** the events beside its card's switch (the spec's `card`) that make it draw */
+  on?: Event[];
   /** C4: why this layer does not follow the deformed shape (absent: it must) */
   staysUndeformed?: string;
   /**
@@ -94,34 +82,58 @@ interface Registered {
   slicesMovedSolid?: true;
 }
 
-/** C1: the overlay layers the viewport syncs with (state, blobs, and SceneInputs' positions, held step and drawn set). */
-const LAYERS: Record<string, Registered> = {
-  HingesLayer: { make: () => fromParts(new HingesLayer()), on: [{ type: "setHinges", on: true }] },
-  SpringsLayer: { make: () => new SpringsLayer(), on: [{ type: "setSprings", on: true }] },
-  CracksLayer: { make: () => new CracksLayer(), on: [{ type: "setCracks", on: true }] },
-  PrincipalLayer: { make: () => new PrincipalLayer(), on: [{ type: "setPrincipal", on: true }] },
-  VectorsLayer: { make: () => fromParts(new VectorsLayer()), on: [{ type: "setVectors", on: true }] },
-  ReactionsLayer: { make: () => fromParts(new ReactionsLayer()), on: [{ type: "setReactions", on: true }] },
-  LoadsLayer: { make: () => new LoadsLayer(), on: [{ type: "setLoads", on: true } as Event] },
-  SupportsLayer: { make: () => fromParts(new SupportsLayer()), on: [{ type: "setSupports", on: true }] },
-  GaussLayer: { make: gaussLayer, on: [{ type: "setGaussPoints", on: true }] },
-  CapLayer: {
-    make: () => {
-      const l = new CapLayer();
-      return { root: l.root, sync: (s, blobs, x) => l.sync(s, blobs, x, false), dispose: () => l.dispose() };
-    },
+/** A registry name. */
+type LayerName = keyof typeof LAYER_SPECS;
+
+/**
+ * Every registered layer's contract, by its registry name: tsc refuses a registry layer with no entry here. A layer
+ * that is not an overlay on the analysis mesh says why, and C2-C4 do not run on it.
+ */
+const CONTRACTS: Record<LayerName, Contract | { notAMeshOverlay: string }> = {
+  lineDiagram: { turnsWithChord: { risers: "/LineSegments#2:position" } },
+  loads: {},
+  reactions: {},
+  vectors: {},
+  principal: {},
+  cracks: {},
+  springs: {},
+  hinges: {},
+  supports: {},
+  entities: { notAMeshOverlay: "the .user.h5's /entities (cuts, storeys, point sets): no results, undeformed, and no fixture here has them" },
+  gauss: {},
+  caps: {
     // A section plane through the solid (contour_staged's column is x in 0..1): the other fixtures have no solid, so it caps nothing there.
     on: [{ type: "addClipPlane", normal: [1, 0, 0] }, { type: "setClipOffset", id: "plane-1", offset: 0.5 }],
     slicesMovedSolid: true,
   },
-  LineDiagramLayer: {
-    make: () => new LineDiagramLayer(),
-    on: [{ type: "setLineDiagram", on: true }],
-    turnsWithChord: { risers: "/LineSegments#2:position" },
-  },
 };
 
-/** C1: layer classes that are not overlays on the analysis mesh, and why. */
+interface Registered extends Contract {
+  make: () => Layer;
+  /** the events that turn the layer on: its card's switch, then the contract's own */
+  on: Event[];
+}
+
+/** C1-C4's layers: the registry's mesh overlays, by registry name, each made through its spec. */
+const LAYERS: Record<string, Registered> = Object.fromEntries(
+  (Object.entries(LAYER_SPECS) as [LayerName, LayerSpec][]).flatMap(([name, spec]) => {
+    const c = CONTRACTS[name];
+    if ("notAMeshOverlay" in c) return [];
+    const on: Event[] = [...(spec.card ? [{ type: spec.card, on: true } as Event] : []), ...(c.on ?? [])];
+    return [[name, { ...c, make: () => fromSpec(spec), on }]];
+  }),
+);
+
+/** C1: the classes the registry makes. */
+const REGISTERED_CLASSES = new Set(
+  Object.values(LAYER_SPECS).map((spec) => {
+    const l = (spec as LayerSpec).make();
+    l.dispose();
+    return l.constructor.name;
+  }),
+);
+
+/** C1: layer classes the registry does not make, and why. */
 const NOT_A_MESH_OVERLAY: Record<string, string> = {
   AemLayer: "draws its own rigid blocks from an AEM frame, deformed by the frame's scale (renderer/aem.ts)",
   AemArrowsLayer: "AEM frame glyphs, from the AEM frame",
@@ -131,7 +143,6 @@ const NOT_A_MESH_OVERLAY: Record<string, string> = {
   BuildingMarks: "building levels and grids (undeformed reference)",
   BuildingCamera: "camera only",
   ViewportCamera: "camera only",
-  EntitiesLayer: "geometry-phase entities, no results",
   ArrowLayer: "base class",
   StepGlyphLayer: "base class",
   ArcGlyphs: "part of StepGlyphLayer",
@@ -318,8 +329,17 @@ test("C1: every layer class under src/renderer is registered, or named as no mes
     .filter((f) => f.endsWith(".ts"))
     .flatMap((f) => [...readFileSync(SRC_RENDERER + f, "utf8").matchAll(/^(?:export )?(?:abstract )?class (\w+)/gm)].map((m) => m[1]!))
     .filter((c) => /Layer$|Glyphs$|Clip$|Gizmos$|Marks$|Camera$/.test(c));
-  const unknown = classes.filter((c) => !(c in LAYERS) && !(c in NOT_A_MESH_OVERLAY));
-  assert.deepEqual(unknown, [], "a new layer joins LAYERS (and so every rule here), or says in NOT_A_MESH_OVERLAY why it is not a mesh overlay");
+  const unknown = classes.filter((c) => !REGISTERED_CLASSES.has(c) && !(c in NOT_A_MESH_OVERLAY));
+  assert.deepEqual(unknown, [], "a new layer joins the registry (src/renderer/layers/registry.ts, and so every rule here), or says in NOT_A_MESH_OVERLAY why it is not a mesh overlay");
+  const both = [...REGISTERED_CLASSES].filter((c) => c in NOT_A_MESH_OVERLAY);
+  assert.deepEqual(both, [], "a registered layer is not also named as one the registry does not make");
+});
+
+test("C1: every registered layer's card is a move of the walks (test/contract/moves.ts), never a skip", () => {
+  const skipped = Object.entries(LAYER_SPECS)
+    .filter(([, spec]) => spec.card !== null && typeof MOVES[spec.card] !== "function")
+    .map(([name, spec]) => `${name}: ${spec.card}`);
+  assert.deepEqual(skipped, [], "a registered layer's card needs a generator in MOVES, so the walks switch it and set its controls");
 });
 
 const drew = new Set<string>();
@@ -344,7 +364,7 @@ for (const [model, results] of FIXTURES) {
   const name = results.split(/[\\/]/).pop();
 
   test(`${name}: C3 fresh = incremental, for every layer, over the atomic moves and seeded walks`, async (t) => {
-    const h = await opened(path(model), path(results));
+    const h = withThemeTarget(await opened(path(model), path(results)));
     opens.push(h);
     turnOn(h);
     const live = Object.fromEntries(Object.entries(LAYERS).map(([n, r]) => [n, r.make()]));
@@ -396,7 +416,7 @@ for (const [model, results] of FIXTURES) {
   });
 
   test(`${name}: C4 follows the deformed shape, for every layer`, async (t) => {
-    const h = await opened(path(model), path(results));
+    const h = withThemeTarget(await opened(path(model), path(results)));
     opens.push(h);
     turnOn(h);
     const failures: string[] = [];
@@ -487,7 +507,7 @@ test("C2: every registered layer draws on at least one fixture", () => {
 
 test("C5: deformFull moves every position channel the undeformed mesh carries", async () => {
   for (const [model, results] of FIXTURES) {
-    const h = opens.find((x) => x.store.get().artifacts.model?.path === path(model)) ?? (await opened(path(model), path(results)));
+    const h = opens.find((x) => x.store.get().artifacts.model?.path === path(model)) ?? withThemeTarget(await opened(path(model), path(results)));
     const s = h.store.get();
     const disp = h.effects.currentDisplacement();
     if (!disp || !s.mesh) continue;
