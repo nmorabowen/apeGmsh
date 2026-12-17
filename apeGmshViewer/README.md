@@ -147,7 +147,8 @@ Then:
   coloured), stage activation and the time scrubber, and a click picks what
   is drawn where you click. A drawn node with no displacement (not in
   `_ids`, or NaN) is drawn undeformed and marked with a grey square, and
-  the banner says how many there are: it is never moved by a displacement
+  the banner says how many there are (**markers** in the card hides the
+  squares; the count stays): it is never moved by a displacement
   of 0. The deformed shape is refused, with the reason, when an axis was
   refused as a partial write, when the components name no axis (`[k]`),
   or when `displacement_z` is missing from a model that is not declared

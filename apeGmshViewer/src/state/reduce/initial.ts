@@ -15,7 +15,7 @@ import { initialVariants } from "./variants.ts";
 import { initialWorkspace } from "./workspace.ts";
 
 /** The deformed shape before the user turns it on: true scale, no ghost (V4d; the Qt defaults). */
-export const initialDeform: DeformState = { on: false, scale: 1, ghost: false, measured: null };
+export const initialDeform: DeformState = { on: false, scale: 1, ghost: false, markers: true, measured: null };
 
 export const initialLineDiagram: LineDiagramState = initialLineDiagramState;
 

@@ -405,7 +405,7 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
    * V4d: the deformed shape's controls and what it shows: the toggle (off
    * with the reason when there is nothing to deform by), the scale (stated
    * in words whenever it is not 1), the reference ghost, and the drawn nodes
-   * left undeformed. Shown once results are on the phase axis.
+   * left undeformed with the toggle of their markers. Shown once results are on the phase axis.
    */
   const renderDeform = (s: State) => {
     if (!s.phase.axis.some((k) => k.kind === "results") && activeAemStage(s) === null) return;
@@ -451,7 +451,12 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
       const m = el("div", "legend-row deform-missing");
       const chip = el("span", "deform-marker");
       chip.style.backgroundColor = css(NO_DATA_RGB);
-      m.append(chip, el("span", undefined, lines.partial));
+      const mode = el("div", "legend-mode");
+      const markers = el("button", "deform-markers" + (s.deform.markers ? " on" : ""), "markers");
+      markers.title = "the squares on the drawn nodes that have no displacement";
+      deformUnlisten.push(listen(markers, "click", () => store.dispatch({ type: "setMissingMarkers", on: !store.get().deform.markers })));
+      mode.append(markers);
+      m.append(chip, el("span", undefined, lines.partial), mode);
       box.append(m);
     }
   };
@@ -825,7 +830,7 @@ export function deformLines(s: State): {
     loading: v.state === "loading" ? `step ${s.phase.at?.kind === "results" ? s.phase.at.step + 1 : "?"} loading` : null,
     partial:
       v.state === "partial"
-        ? `${v.missing.toLocaleString()} of ${v.drawn.toLocaleString()} drawn nodes have no displacement: drawn undeformed, marked`
+        ? `${v.missing.toLocaleString()} of ${v.drawn.toLocaleString()} drawn nodes have no displacement: drawn undeformed, ${s.deform.markers ? "marked" : "markers off"}`
         : null,
   };
 }
@@ -833,7 +838,7 @@ export function deformLines(s: State): {
 /** What the deformed-shape section shows, as one string (the step's keys left out, so a scrub does not rebuild it). */
 function deformSignature(s: State): string {
   const aem = activeAemStage(s);
-  return JSON.stringify([s.phase.axis.some((k) => k.kind === "results"), aem?.id ?? null, aem?.ndm ?? null, s.deform.on, s.deform.scale, s.deform.ghost, { ...deformLines(s), loading: null }]);
+  return JSON.stringify([s.phase.axis.some((k) => k.kind === "results"), aem?.id ?? null, aem?.ndm ?? null, s.deform.on, s.deform.scale, s.deform.ghost, s.deform.markers, { ...deformLines(s), loading: null }]);
 }
 
 const TARGET_WORD: Readonly<Record<UserResult["target"], string>> = { nodes: "nodal", elements: "element", entities: "entity", domain: "whole model" };
