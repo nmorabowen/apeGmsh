@@ -361,7 +361,7 @@ function reduceEvent(s: State, e: Event): State {
     case "fileOpened": {
       const prev = s.artifacts[e.artifact];
       // The same path again (a reload after fileChanged) keeps what was read until the new read lands.
-      const info: ArtifactInfo = prev && prev.path === e.path ? { ...prev, stale: false, error: null } : opened(e.path);
+      const info: ArtifactInfo = { ...(prev && prev.path === e.path ? { ...prev, stale: false, error: null } : opened(e.path)), reading: true };
       // Another results file: the metadata read from the old one goes with it.
       const clearedResults = e.artifact === "results" && !(prev && prev.path === e.path);
       const results = clearedResults ? null : s.results;
@@ -459,7 +459,7 @@ function reduceEvent(s: State, e: Event): State {
       // A fileChanged that arrived during the failed read keeps the artifact
       // stale (the read may have hit a half-written file); the effects retry.
       const stale = prev !== null && prev.path === e.path && prev.stale;
-      const info: ArtifactInfo = { ...(prev && prev.path === e.path ? prev : opened(e.path)), status: "failed", error: e.error, stale };
+      const info: ArtifactInfo = { ...(prev && prev.path === e.path ? prev : opened(e.path)), status: "failed", error: e.error, stale, reading: false };
       if (e.artifact === "geometry") return withPhase({ ...s, artifacts: { ...s.artifacts, geometry: info }, geometry: null });
       if (e.artifact === "results") {
         return withPhase({
@@ -759,6 +759,7 @@ function reduceEvent(s: State, e: Event): State {
       const info: ArtifactInfo = {
         ...prev,
         status: "ready",
+        reading: false,
         error: null,
         sizeBytes: e.sizeBytes,
         readMs: e.readMs,

@@ -61,7 +61,7 @@ const ABANDONED = null;
 
 export interface JobSpec<V> {
   /** The store slot its status is reported to (`s.jobs[name]`); a spec with a `slot` reports to that instead, and only names itself. */
-  name: JobName | "resultStep" | "deform" | "contourRange" | "contourScan" | "lineRange" | "lineScan" | "particleIndex" | "particleFrame" | "particlePick" | "particleHistory" | "aemIndex" | "aemFrame";
+  name: JobName | "resultStep" | "deform" | "contourRange" | "contourScan" | "lineRange" | "lineScan" | "particleIndex" | "particleFrame" | "particlePick" | "particleHistory" | "aemIndex" | "aemFrame" | "resultsOpen";
   /** Every store path `key` and `run` read, as data. The full key is the value at each; test/contract/effects.test.ts probes them. */
   reads: readonly StatePath[];
   /**
@@ -80,6 +80,12 @@ export interface JobSpec<V> {
   run(s: State, key: string): V | Promise<V>;
   /** Tries in a row before the request fails. */
   attempts: number;
+  /**
+   * `false`: nothing is kept. A request whose outcome lives in the store (a file read into its artifact, a size chosen) is
+   * made afresh each time it is asked: a value kept for its full key would be served for a file that was closed and opened
+   * again, with no read. Such a spec gives `landed` when the store can hold an outcome for a key that is still wanted.
+   */
+  cache?: false;
   /** Named in the log of each failed try. */
   what: string;
   /** Events that put the request in the spec's own store slot (it is loading), dispatched with the loading status. */
@@ -207,7 +213,7 @@ export class Job<V> {
       if (waiting.async) void this.loading(waiting);
       return;
     }
-    const hit = this.cache && sameFull(this.cache.full, full) ? this.cache : null;
+    const hit = this.spec.cache !== false && this.cache && sameFull(this.cache.full, full) ? this.cache : null;
     const req: Req = { key, full, async: false, made: null };
     this.release(req);
     this.pending.push(req);
@@ -324,7 +330,7 @@ export class Job<V> {
       return;
     }
     if (this.current !== req) return;
-    if (outcome.ok) this.cache = { full: req.full, key: req.key, value: outcome.value };
+    if (outcome.ok && this.spec.cache !== false) this.cache = { full: req.full, key: req.key, value: outcome.value };
     this.failed = outcome.ok ? null : { full: req.full, key: req.key, forgotten: false };
     for (const e of this.spec.deliver?.(req.key, outcome) ?? []) this.store.dispatch(e);
     this.report(outcome.ok ? { key: req.key, status: "ready" } : { key: req.key, status: "failed", reason: outcome.reason });
