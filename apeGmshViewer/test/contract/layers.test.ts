@@ -7,11 +7,12 @@
 //    NOT_A_MESH_OVERLAY with the reason it is not one.
 // C2 coverage: every registered layer draws on at least one fixture, so no
 //    rule below holds vacuously.
-// C3 fresh = incremental: after any sequence of states (steps in order,
-//    steps skipped as playback skips them, a deform scale, the deformed
-//    shape off, one hidden group swapped for another), a layer draws exactly
-//    what a new layer synced once to the last state draws. Any stale cache
-//    key (a state field the key leaves out) fails here.
+// C3 fresh = incremental: after any sequence of moves (test/contract/moves.ts,
+//    one generator per store event: the atomic moves, which rewrite the whole
+//    hidden list in one dispatch (isolate, a same-size swap), then seeded
+//    random walks), a layer draws exactly what a new layer synced once to the
+//    last state draws. Any stale cache key (a state field the key leaves out)
+//    fails here.
 // C4 follows the deformed shape: what a layer places on the model moves
 //    with it, linearly in the scale: p(2s) - p(0) = 2 (p(s) - p(0)), and
 //    p(s) != p(0) where the displacement is not zero.
@@ -35,6 +36,7 @@ import { deformView } from "../../src/state/selectors.ts";
 import type { BlobStore } from "../../src/state/blobs.ts";
 import type { Event, State } from "../../src/state/types.ts";
 import { opened, until } from "../contour/harness.ts";
+import { atomic, walk, type Move } from "./moves.ts";
 import { makeReactionSet } from "../spec/reactions.ts";
 
 const fixture = (name: string) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
@@ -71,7 +73,7 @@ const NOT_A_MESH_OVERLAY: Record<string, string> = {
   AemLayer: "draws its own rigid blocks from an AEM frame, deformed by the frame's scale (renderer/aem.ts)",
   AemArrowsLayer: "AEM frame glyphs, from the AEM frame",
   ParticleLayer: "MPM particles, from the particle frame",
-  CapLayer: "section-cut caps on the undeformed reference box",
+  CapLayer: "TODO(ADR 0145 S5): it does deform: caps.ts (~305-328) deforms its cut faces on a path of its own, not through FullPositions; it joins SceneInputs and this registry in slice S5",
   SectionClip: "clip planes",
   PlaneGizmos: "clip-plane handles",
   BuildingMarks: "building levels and grids (undeformed reference)",
@@ -212,44 +214,6 @@ function nodalDisplacement(h: H): (id: number) => [number, number, number] {
 
 const step = (h: H) => h.effects.currentStep() as unknown as StepValues | null;
 
-/** A move of the state, applied, optionally without waiting for it to settle (playback skipping). */
-interface Move {
-  what: string;
-  events: Event[];
-  wait: boolean;
-}
-
-function movesFor(s: State): Move[] {
-  const stage = 0;
-  const steps = s.results!.stages[stage]!.time.length;
-  const last = steps - 1;
-  const at = (k: number): Event => ({ type: "setPhase", at: { kind: "results", stage, step: k } });
-  const groups = Object.entries(s.decls).filter(([, d]) => d.kind === "physical_group").map(([p]) => p);
-  const scale = s.deform.scale;
-  const moves: Move[] = [];
-  for (let k = 0; k < steps; k++) moves.push({ what: `step ${k}`, events: [at(k)], wait: true });
-  // Playback skips: a step requested and replaced before its read lands.
-  if (steps > 3) {
-    moves.push({ what: "skip to 1", events: [at(1)], wait: false });
-    moves.push({ what: "skip to 2", events: [at(2)], wait: false });
-    moves.push({ what: `skip to ${last}`, events: [at(last)], wait: true });
-  }
-  moves.push({ what: "scale x2", events: [{ type: "setDeformScale", scale: scale * 2 }], wait: true });
-  moves.push({ what: "deformed shape off", events: [{ type: "setDeform", on: false }], wait: true });
-  moves.push({ what: "deformed shape on", events: [{ type: "setDeform", on: true }], wait: true });
-  if (groups.length >= 2) {
-    moves.push({ what: `hide ${groups[0]}`, events: [{ type: "setHidden", hidden: true, decls: [groups[0]!] } as Event], wait: true });
-    moves.push({
-      what: `show ${groups[0]}, hide ${groups[1]}`,
-      events: [{ type: "setHidden", hidden: false, decls: [groups[0]!] } as Event, { type: "setHidden", hidden: true, decls: [groups[1]!] } as Event],
-      wait: true,
-    });
-    moves.push({ what: "show all", events: [{ type: "setHidden", hidden: false, decls: [groups[1]!] } as Event], wait: true });
-  }
-  moves.push({ what: "back to step 0", events: [at(0)], wait: true });
-  return moves;
-}
-
 // ---------------------------------------------------------------------------
 
 test("C1: every layer class under src/renderer is registered, or named as no mesh overlay", () => {
@@ -270,12 +234,22 @@ after(() => {
   }
 });
 
+/** The seeded walks C3 replays after the atomic moves: [seed, moves]. */
+const WALKS: [number, number][] = [[11, 14], [12, 14], [13, 14]];
+
+/** The cards on and the deformed shape on: the state every fixture starts from. */
+function turnOn(h: H): void {
+  for (const r of Object.values(LAYERS)) for (const e of r.on) h.store.dispatch(e);
+  h.store.dispatch({ type: "setDeform", on: true });
+}
+
 for (const [model, results] of FIXTURES) {
-  test(`${results.split(/[\\/]/).pop()}: C3 fresh = incremental, and C4 follows the deformed shape, for every layer`, async (t) => {
+  const name = results.split(/[\\/]/).pop();
+
+  test(`${name}: C3 fresh = incremental, for every layer, over the atomic moves and seeded walks`, async (t) => {
     const h = await opened(path(model), path(results));
     opens.push(h);
-    for (const r of Object.values(LAYERS)) for (const e of r.on) h.store.dispatch(e);
-    h.store.dispatch({ type: "setDeform", on: true });
+    turnOn(h);
     const live = Object.fromEntries(Object.entries(LAYERS).map(([n, r]) => [n, r.make()]));
     let full: FullPositions | null = null;
     const syncAll = () => {
@@ -284,11 +258,22 @@ for (const [model, results] of FIXTURES) {
       for (const l of Object.values(live)) l.sync(s, h.blobs, full, step(h));
     };
     const failures: string[] = [];
-    for (const m of movesFor(h.store.get())) {
+    const ran: string[] = [];
+    let changed = 0;
+    const t0 = performance.now();
+    const state = () => h.store.get();
+    const script = function* (): Generator<Move> {
+      yield* atomic(state);
+      for (const [seed, n] of WALKS) yield* walk(seed, n, state);
+    };
+    for (const m of script()) {
+      const before = h.store.get();
+      ran.push(m.what);
       for (const e of m.events) {
         h.store.dispatch(e);
         syncAll();
       }
+      if (h.store.get() !== before) changed++;
       if (!m.wait) continue;
       await until(() => settled(h), m.what);
       syncAll();
@@ -306,7 +291,18 @@ for (const [model, results] of FIXTURES) {
         fresh.dispose();
       }
     }
+    t.diagnostic(`${ran.length} moves, ${changed} changed the state, ${Math.round(performance.now() - t0)} ms`);
+    t.diagnostic(`moves: ${ran.join(" → ")}`);
+    // A walk that mostly proposes what is already there tests nothing.
+    assert.ok(changed >= 0.6 * ran.length, `only ${changed} of ${ran.length} moves changed the state: a generator proposes the current value`);
+    assert.deepEqual(failures, [], failures.join("\n"));
+  });
 
+  test(`${name}: C4 follows the deformed shape, for every layer`, async (t) => {
+    const h = await opened(path(model), path(results));
+    opens.push(h);
+    turnOn(h);
+    const failures: string[] = [];
     // C4, at the last step (the largest displacement): p(0), p(s), p(2s) of a new layer each.
     const steps = h.store.get().results!.stages[0]!.time.length;
     h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: steps - 1 } });
@@ -364,8 +360,6 @@ for (const [model, results] of FIXTURES) {
       }
       t.diagnostic(`C4 ${name}: ${onNodes} points on nodes, ${wrong} placed wrong`);
     }
-    t.diagnostic(`moves: ${movesFor(h.store.get()).map((m) => m.what).join(" → ")}`);
-    t.diagnostic(`drawn here: ${[...drew].join(", ")}`);
     assert.deepEqual(failures, [], failures.join("\n"));
   });
 }
