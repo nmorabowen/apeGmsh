@@ -231,33 +231,51 @@ export const MISSING_CORE = toHexNumber(OFFICE.muted);
 export const MISSING_PX = [13, 8] as const;
 
 /**
- * The markers of the drawn nodes that have no displacement (each node
- * once): drawn over everything, at a fixed pixel size, where those nodes
- * sit (undeformed). Empty when every drawn node has a displacement.
+ * Where the markers of the drawn nodes that have no displacement go (each node
+ * once, 3 floats each): where those nodes sit (undeformed). Empty when every
+ * drawn node has a displacement, and on the undeformed shape.
  */
-export function missingMarkerObjects(
-  full: FullPositions,
-  info: MeshInfo,
-  blobs: BlobStore,
-  drawn: { lineMap: Int32Array; triMap: Int32Array },
-  mode: ThemeMode = "dark",
-): THREE.Object3D[] {
+export function missingMarkerPoints(full: FullPositions, info: MeshInfo, blobs: BlobStore, drawn: { lineMap: Int32Array; triMap: Int32Array }): number[] {
   const disp = full.disp;
   if (!disp || (disp.line.count === 0 && disp.tri.count === 0)) return [];
   const seen = new Set<number>();
-  const pts = [
+  return [
     ...missingMarkers(full.line, blobs.get(info.vertexNodes.line) as Float64Array, disp.line.missing, drawn.lineMap, 2, seen),
     ...missingMarkers(full.tri, blobs.get(info.vertexNodes.tri) as Float64Array, disp.tri.missing, drawn.triMap, 3, seen),
   ];
-  if (!pts.length) return [];
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pts), 3));
-  const ringColour = toHexNumber(themeTokens(mode).text);
-  return [ringColour, MISSING_CORE].map((colour, i) => {
-    const p = new THREE.Points(g, new THREE.PointsMaterial({ color: colour, size: MISSING_PX[i]!, sizeAttenuation: false, depthTest: false }));
-    p.renderOrder = 20 + i;
-    return p;
-  });
+}
+
+/**
+ * The maps from what is drawn to the mesh's primitives that every drawing of the mesh shares (ADR 0145 D6: the faces,
+ * their outline edges, the extruded frames and the plain lines the viewport draws, and the reference ghost of them):
+ * - `edgeMap`: the outline edges of the drawn faces (null when no face is drawn);
+ * - `lineMap`: the plain lines, every drawn segment but the extruded ones while the frames are extruded;
+ * - `frameTriMap`, `frameEdgeMap`: the extruded frames' triangles and edges of the drawn segments (null unless the
+ *   frames are extruded; the edges also null when no triangle of them is drawn).
+ */
+export function drawnMaps(
+  info: MeshInfo,
+  blobs: BlobStore,
+  drawn: { lineMap: Int32Array; triMap: Int32Array; edgeMask: Uint8Array | null },
+  extrude: boolean,
+): { edgeMap: Int32Array | null; lineMap: Int32Array; frameTriMap: Int32Array | null; frameEdgeMap: Int32Array | null } {
+  let edgeMap: Int32Array | null = null;
+  if (drawn.triMap.length) {
+    const mask = drawn.edgeMask;
+    edgeMap = mask ? Int32Array.from(mask.reduce<number[]>((acc, v, i) => (v ? (acc.push(i), acc) : acc), [])) : Int32Array.from({ length: blobs.f32(info.edgePositions).length / 6 }, (_, i) => i);
+  }
+  const fe = extrude ? info.frameExtrusion : undefined;
+  if (!fe) return { edgeMap, lineMap: drawn.lineMap, frameTriMap: null, frameEdgeMap: null };
+  const extruded = blobs.get(fe.extrudedSegmentMask) as Uint8Array;
+  const shown = new Set<number>(drawn.lineMap);
+  const of = (segs: Int32Array) => Int32Array.from(segs.reduce<number[]>((acc, seg, i) => (shown.has(seg) ? (acc.push(i), acc) : acc), []));
+  const frameTriMap = of(blobs.i32(fe.triSegments));
+  return {
+    edgeMap,
+    lineMap: drawn.lineMap.filter((seg) => extruded[seg] === 0),
+    frameTriMap,
+    frameEdgeMap: frameTriMap.length ? of(blobs.i32(fe.edgeSegments)) : null,
+  };
 }
 
 /** The camera layer of the ghost's surfaces (selection.ts HALO_LAYER is another); the main pass never draws them. */

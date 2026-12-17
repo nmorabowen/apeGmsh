@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as THREE from "three";
-import { applyGhostVisibility, translucentSurfaces, basePositions, frameFocus, gatherInto, ghostObjects, missingMarkerObjects, type FullPositions } from "../../src/renderer/deform.ts";
+import { applyGhostVisibility, translucentSurfaces, basePositions, frameFocus, gatherInto, ghostObjects, missingMarkerPoints, type FullPositions } from "../../src/renderer/deform.ts";
 import { positionsFor } from "../../src/renderer/positions.ts";
 import { selectionBounds, type Prims } from "../../src/renderer/selection.ts";
 import { elementMaskOf, visibleMaps } from "../../src/state/kernels/visible.ts";
@@ -71,8 +71,7 @@ test("missingMarkers: only the drawn primitives' vertices are marked, each node 
 test("markers in the app: Top's nodes are marked when Top is drawn, never when it is hidden or not yet active", async () => {
   const h = await opened(NODATA, NODATA_RESULTS);
   const pts = (s: State, full: FullPositions) => {
-    const objs = missingMarkerObjects(full, s.mesh!, h.blobs, drawnOf(h, s));
-    return objs.length ? ((objs[0] as THREE.Points).geometry.getAttribute("position").array as Float32Array) : new Float32Array(0);
+    return Float32Array.from(missingMarkerPoints(full, s.mesh!, h.blobs, drawnOf(h, s)));
   };
   // Stage erect: Top is active and drawn; its own nodes (z > 3) have no displacement.
   const erect = await deformed(h, 1, 1, 10);

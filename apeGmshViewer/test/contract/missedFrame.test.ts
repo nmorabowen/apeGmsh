@@ -7,6 +7,11 @@
 // - the hinge markers alone (deform off), a step: their positions and colours written in place (hinges.ts);
 // - the line diagram alone (deform off), a scale drag: its mesh written in place (`writeVertices`);
 // - the cracks alone (deform off), a step: their ribbons and ticks written in place (`writeVertices`).
+// - ADR 0145 S8a, the reference ghost alone (a line-only model, no card): switched on, off and on, the stale-ghost bug's
+//   gesture (6bf6933a2); then, with the ghost on, a scrub and a deform-scale drag (the deformed lines move beside it).
+// - ADR 0145 S8a, the missing-displacement markers alone (contour_nodata's stage erect, surfaces off and edges off, so
+//   the mesh draws nothing): Top hidden and shown again, then stage base and erect again (its nodes leave the drawing,
+//   and the markers with them).
 // Each look while the gesture settles asks: the drawn scene (its snapshot, and the section planes, which the snapshot
 // leaves out) differs from the last one rendered ⇒ a frame is on its way. A gesture list that never changed the
 // scene is refused (vacuous). Each render asks too: a drawn buffer whose values changed since the last render has a
@@ -30,7 +35,7 @@ import { Store } from "../../src/state/store.ts";
 import type { Event } from "../../src/state/types.ts";
 import { opened, tick, withThemeTarget } from "../contour/harness.ts";
 import { drawnBy, headlessHost, sceneOf, settle, viewportOver } from "./headless.ts";
-import { digest } from "./sceneSnapshot.ts";
+import { differences, digest } from "./sceneSnapshot.ts";
 
 const fixture = (n: string) => fileURLToPath(new URL(`../../fixtures/${n}`, import.meta.url));
 const closers: (() => void)[] = [];
@@ -134,7 +139,13 @@ async function rig(model: string, results: string, setup: readonly Event[]) {
     silent.push(...stale.splice(0).map((x) => `stale upload: ${x}`));
     return silent;
   };
-  return { h, run };
+  /** What changed in the drawn scene over `events`, by where: an only-writer case names one layer's root in every entry. */
+  const changedBy = async (events: readonly Event[]): Promise<{ silent: string[]; where: string[] }> => {
+    const before = drawnBy(v.viewport);
+    const silent = await run(events);
+    return { silent, where: differences(before, drawnBy(v.viewport), 50).map((d) => d.at) };
+  };
+  return { h, run, changedBy };
 }
 
 /** Steps 1.. of the first stage (up to 7), as scrub events. */
@@ -185,6 +196,49 @@ test("O2 unmasked, ladruno_cracks3d: the cracks alone (deform off), a scrub, dra
   const { h, run } = await rig("ladruno_cracks3d.h5", "ladruno_cracks3d.ladruno", [{ type: "setCracks", on: true }, RESULTS]);
   const silent = await run(steps(h));
   assert.deepEqual(silent, [], silent.join("\n"));
+});
+
+/** Each gesture of `events` run on its own: no silent change, and every change of the drawn scene under `root` (the only writer). */
+async function onlyWriter(r: Awaited<ReturnType<typeof rig>>, root: string, events: readonly Event[]): Promise<string[]> {
+  const failures: string[] = [];
+  for (const e of events) {
+    const { silent, where } = await r.changedBy([e]);
+    failures.push(...silent, ...where.filter((at) => !at.includes(`/${root}#`)).map((at) => `${JSON.stringify(e)}: ${at} changed too, so ${root} is not the only writer`));
+  }
+  return failures;
+}
+
+test("O2 unmasked, ladruno_hinges2d: the reference ghost alone (line-only, no card), switched on, off and on, draws each frame", async () => {
+  // The stale-ghost bug's gesture (6bf6933a2): each switch must change the scene (the ghost's lines shown or hidden) and draw it.
+  const r = await rig("ladruno_hinges2d.h5", "ladruno_hinges2d.ladruno", [{ type: "setDeform", on: true }, RESULTS]);
+  const failures = await onlyWriter(r, "ghost.root", [true, false, true].map((on): Event => ({ type: "setReferenceGhost", on })));
+  assert.deepEqual(failures, [], failures.join("\n"));
+});
+
+test("O2 unmasked, ladruno_hinges2d: with the reference ghost on, a scrub and a deform-scale drag draw every change", async () => {
+  // The deformed lines move beside the ghost: it catches the ghost writing the moved positions into its own lines on an
+  // update with no upload (a stale upload), not the ghost's declared reads or a frame-driven root (they leave it green).
+  const { h, run } = await rig("ladruno_hinges2d.h5", "ladruno_hinges2d.ladruno", [{ type: "setDeform", on: true }, { type: "setReferenceGhost", on: true }, RESULTS]);
+  const scale = h.store.get().deform.scale;
+  const silent = [...(await run(steps(h).slice(0, 4))), ...(await run([1.5, 2, 1].map((k): Event => ({ type: "setDeformScale", scale: scale * k }))))];
+  assert.deepEqual(silent, [], silent.join("\n"));
+});
+
+test("O2 unmasked, contour_nodata: the missing-displacement markers alone (the mesh drawn as nothing), a group hidden and shown, a stage left and shown and three elements isolated in turn, draw and upload each frame", async () => {
+  // Stage erect draws Top, whose own nodes have no displacement; with the surfaces and edges off the mesh draws nothing.
+  // The group and the stage bring back the same markers; each isolated element draws other ones into the buffer the
+  // markers hold, so the in-place write must upload them (a dropped `needsUpdate` there reads as a stale upload).
+  const erect: Event = { type: "setPhase", at: { kind: "results", stage: 1, step: 0 } };
+  const r = await rig("contour_nodata.h5", "contour_nodata.results.h5", [{ type: "setDeform", on: true }, { type: "setOpacity", value: 0 }, { type: "setEdges", on: false }, erect]);
+  const top = Object.keys(r.h.store.get().decls).find((p) => p.endsWith("/physical_group/Top"))!;
+  const failures = await onlyWriter(r, "missingMarkers.root", [
+    { type: "setHidden", hidden: true, decls: [top] },
+    { type: "setHidden", hidden: false, decls: [top] },
+    { type: "setPhase", at: { kind: "results", stage: 0, step: 0 } },
+    erect,
+    ...["638", "640", "700"].map((id): Event => ({ type: "isolate", decls: [`mesh/element/${id}`] })),
+  ]);
+  assert.deepEqual(failures, [], failures.join("\n"));
 });
 
 test("the section planes are in the digest: a plane moved over standalone particles (no mesh, no gizmo frame) is drawn", () => {

@@ -27,7 +27,7 @@ import { BuildingMarks } from "./buildingMarks.ts";
 import { BuildingCamera } from "./buildingCamera.ts";
 import { cornerNormals, slabAttribute, slabLinePositions, slabPositions, slabTopology, type SlabTopology } from "./shellSlab.ts";
 import { chromeRects, freeRectOf, GizmoInteractor, PlaneGizmos, type GizmoView } from "./gizmo.ts";
-import { applyGhostVisibility, drawnPositions, edgesShown, frameFocus, gatherInto, ghostObjects, missingMarkerObjects, writePositions, type FullPositions } from "./deform.ts";
+import { drawnMaps, drawnPositions, edgesShown, frameFocus, gatherInto, writePositions, type FullPositions } from "./deform.ts";
 import { LAYER_SPECS, LayerSet, type LayerContext, type Layers } from "./layers/registry.ts";
 import { AemArrowsLayer } from "./springs.ts";
 import { makeNodePoints, nodePositions, setNodeSize, uniqueNodeVertices, type NodeVertices } from "./nodes.ts";
@@ -204,9 +204,6 @@ export class Viewport {
   private aemFrame: AemFrame | null = null;
   /** V4d: the positions written into the drawn buffers (SceneInputs.positions at the last rebuild or move). */
   private full: FullPositions | null = null;
-  /** V4d: the reference ghost (the undeformed mesh, faint) and the markers of drawn nodes with no displacement. */
-  private readonly ghost = new THREE.Group();
-  private readonly markers = new THREE.Group();
   /** V4e1: the section planes, on every drawn material before every render (renderer/clip.ts). */
   private readonly clip = new SectionClip();
   /** V4e2: the plane gizmos (clip-exempt, unpickable) and their pointer gestures, ahead of the navigator. */
@@ -264,8 +261,7 @@ export class Viewport {
     this.scene.add(this.particles.root);
     // ADR 0142 D5: Contract 2 AEM rigid-block and interface-crack layer.
     this.scene.add(this.aem.root, this.aemArrows.root);
-    // V4d: the ghost and the missing-displacement markers (shown with the mesh, never on the geometry phase).
-    this.scene.add(this.ghost, this.markers, this.picker.hoverGroup);
+    this.scene.add(this.picker.hoverGroup);
     // V4e2: the gizmos (renderer/gizmo.ts): skipped by the clip stamping, never a raycast target.
     this.scene.add(this.gizmos.root);
     // ADR 0143 S3: the building cut's traces, skipped by the clip stamping; its off-axis mark in an SVG layer over the canvas.
@@ -630,8 +626,6 @@ export class Viewport {
     this.clear(this.content);
     this.clear(this.highlight);
     this.clear(this.geometryLayer);
-    this.clear(this.ghost);
-    this.clear(this.markers);
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
@@ -857,16 +851,12 @@ export class Viewport {
     });
   }
 
-  /** The ghost shows behind a deformed mesh, when the user asked for it. */
-  private ghostWanted(s: State): boolean {
-    return s.deform.ghost && this.full !== null && this.full.key !== "base";
-  }
-
   /**
    * Move the drawn vertices when what the deformed shape shows changed (a
    * step, a scale, a re-read, the toggle): every primitive's positions are
    * recomputed once, then written in place into the drawn faces and lines
-   * (no rebuild), with the markers, the ghost and the selection outline.
+   * (no rebuild), with the selection outline. The reference ghost and the
+   * missing-displacement markers are layers that read the positions (renderer/ghost.ts).
    */
   private redeform(s: State): void {
     const info = s.mesh;
@@ -917,15 +907,12 @@ export class Viewport {
         a.needsUpdate = true;
         this.nodePoints.geometry.computeBoundingSphere();
       }
-      this.setMarkers(info);
       if (this.edges) this.edges.visible = edgesShown(s.visibility.edges, next, s.visibility.opacity);
       if (this.frameEdges) this.frameEdges.visible = edgesShown(s.visibility.edges, next, s.visibility.opacity);
       if (this.shellSlabEdges) this.shellSlabEdges.visible = edgesShown(s.visibility.edges, next, s.visibility.opacity);
-      if (this.ghost) applyGhostVisibility(this.ghost, s.visibility.edges, next, s.visibility.opacity);
       // The selection outline follows the moved vertices (no pulse: the selection did not change).
       if (selectedElementsOf(s).length || s.selection.nodes.length) this.setHighlight(s, false);
     }
-    if (this.ghost.visible !== (this.ghostWanted(s) && s.phase.at?.kind !== "geometry")) this.ghost.visible = !this.ghost.visible;
   }
 
   /**
@@ -997,12 +984,6 @@ export class Viewport {
       e.needsUpdate = true;
       this.shellSlabEdges.geometry.computeBoundingSphere();
     }
-  }
-
-  /** The markers of drawn nodes with no displacement at the step shown (none when undeformed). */
-  private setMarkers(info: MeshInfo): void {
-    this.clear(this.markers);
-    if (this.full && this.drawn) for (const o of missingMarkerObjects(this.full, info, this.blobs, this.drawn, this.activeTheme)) this.markers.add(o);
   }
 
   /** V4c1: where the contour's step data comes from (app.ts wires the effects). */
@@ -1121,7 +1102,6 @@ export class Viewport {
     this.geometryLayer.visible = show;
     this.content.visible = !onGeometry;
     this.highlight.visible = !onGeometry;
-    this.markers.visible = !onGeometry;
     // A geometry opened alone is framed when it first shows.
     if (show && !wasShown && !s.mesh && this.geometryInfo) this.frameGeometry(this.geometryInfo);
     if (!prev || s.geometry !== prev.geometry || s.phase !== prev.phase || s.artifacts !== prev.artifacts) this.notifyView();
@@ -1297,8 +1277,6 @@ export class Viewport {
     this.drawn = null;
     this.index = null;
     this.full = null;
-    this.clear(this.ghost);
-    this.clear(this.markers);
     this.notifyView();
     if (!info) return;
     this.indexOf(info);
@@ -1345,9 +1323,10 @@ export class Viewport {
     const source = contour ? { legend: [], line: new Int32Array(0), tri: new Int32Array(0), edge: toHexNumber(t.edge) } : this.colourSource(s, info);
     // V4d: the positions drawn are the deformed ones when the deformed shape
     // shows (copied out: writePositions later moves them in place, so they
-    // never alias a mesh blob), and the ghost is the undeformed mesh.
+    // never alias a mesh blob). The maps are the reference ghost's too (deform.ts `drawnMaps`).
     const full = this.x.positions!;
     this.full = full;
+    const maps = drawnMaps(info, this.blobs, drawn, s.visibility.extrudeFrames);
 
     const tri = gatherInto(full.tri, drawn.triMap, 9);
     if (tri.length) {
@@ -1369,12 +1348,9 @@ export class Viewport {
       });
       this.faces = new THREE.Mesh(g, m);
       this.content.add(this.faces);
-      const ep = this.blobs.f32(info.edgePositions);
-      const edgeMap = drawn.edgeMask
-        ? Int32Array.from(drawn.edgeMask.reduce<number[]>((acc, v, i) => (v ? (acc.push(i), acc) : acc), []))
-        : Int32Array.from({ length: ep.length / 6 }, (_, i) => i);
       // The drawn edges are a copy of the drawn (possibly deformed) positions,
       // moved in place with the faces (V4d); the ghost reads the blobs itself.
+      const edgeMap = maps.edgeMap!;
       this.edgeMap = edgeMap;
       const edge = gatherInto(full.edge, edgeMap, 6);
       if (edge.length) {
@@ -1391,17 +1367,11 @@ export class Viewport {
 
     const fe = info.frameExtrusion;
     const visibleSegSet = new Set<number>(drawn.lineMap);
-    const extMask = fe && s.visibility.extrudeFrames ? (this.blobs.get(fe.extrudedSegmentMask) as Uint8Array) : null;
-    const drawnLineMap = extMask ? drawn.lineMap.filter((seg) => extMask[seg] === 0) : drawn.lineMap;
+    const drawnLineMap = maps.lineMap;
     this.drawnLineMap = drawnLineMap;
 
-    if (fe && s.visibility.extrudeFrames && full.frameTri && full.frameEdge) {
-      const triSegs = this.blobs.i32(fe.triSegments);
-      const fTriIdx: number[] = [];
-      for (let i = 0; i < triSegs.length; i++) {
-        if (visibleSegSet.has(triSegs[i]!)) fTriIdx.push(i);
-      }
-      const frameTriMap = Int32Array.from(fTriIdx);
+    if (fe && maps.frameTriMap && full.frameTri && full.frameEdge) {
+      const frameTriMap = maps.frameTriMap;
       this.frameTriMap = frameTriMap;
       const fTri = gatherInto(full.frameTri, frameTriMap, 9);
       if (fTri.length) {
@@ -1431,12 +1401,7 @@ export class Viewport {
         this.frameFaces = new THREE.Mesh(fg, fm);
         this.content.add(this.frameFaces);
 
-        const edgeSegs = this.blobs.i32(fe.edgeSegments);
-        const fEdgeIdx: number[] = [];
-        for (let i = 0; i < edgeSegs.length; i++) {
-          if (visibleSegSet.has(edgeSegs[i]!)) fEdgeIdx.push(i);
-        }
-        const frameEdgeMap = Int32Array.from(fEdgeIdx);
+        const frameEdgeMap = maps.frameEdgeMap!;
         this.frameEdgeMap = frameEdgeMap;
         const fEdge = gatherInto(full.frameEdge, frameEdgeMap, 6);
         if (fEdge.length) {
@@ -1495,12 +1460,6 @@ export class Viewport {
 
     // Built only while wanted: off, the markers cost nothing.
     if (s.nodes.on) this.buildNodePoints(s, info, drawn, full);
-
-    // V4d: the ghost of what is drawn, and the markers of its nodes with no displacement.
-    this.clear(this.ghost);
-    for (const o of ghostObjects(info, this.blobs, drawn, this.edgeMap, this.activeTheme, this.frameTriMap, this.frameEdgeMap, this.drawnLineMap, s.visibility.showOffsets)) this.ghost.add(o);
-    this.ghost.visible = this.ghostWanted(s) && s.phase.at?.kind !== "geometry";
-    this.setMarkers(info);
     this.applyVisibility(s, false);
     this.applyDim(selectedElementsOf(s).length > 0);
   }
@@ -1519,7 +1478,6 @@ export class Viewport {
     if (this.edges) this.edges.visible = edgesShown(s.visibility.edges, this.full, s.visibility.opacity);
     if (this.frameEdges) this.frameEdges.visible = edgesShown(s.visibility.edges, this.full, s.visibility.opacity);
     if (this.shellSlabEdges) this.shellSlabEdges.visible = edgesShown(s.visibility.edges, this.full, s.visibility.opacity);
-    if (this.ghost) applyGhostVisibility(this.ghost, s.visibility.edges, this.full, s.visibility.opacity);
     for (const mesh of [this.faces, this.shellSlab]) {
       if (!mesh) continue;
       const opacity = s.visibility.opacity;

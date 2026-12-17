@@ -16,7 +16,7 @@
 //   whether its sync runs at all.
 // - Not here: the layers drawn from a frame the effects push (AEM blocks and arrows, MPM particles: `showAem`,
 //   `showParticles`), the section-plane gizmos and the building marks (viewport chrome, laid out per frame), and the
-//   objects viewport.ts still draws itself (surfaces, lines, edges, slab, frames, nodes, ghost, markers: ADR 0145 S8).
+//   objects viewport.ts still draws itself (surfaces, lines, edges, slab, frames, nodes: ADR 0145 S8b, S8c).
 //   Every material in the scene is cut by the section planes in `SectionClip.beforeRender`, so no layer is told them.
 
 import type * as THREE from "three";
@@ -26,6 +26,7 @@ import { CapLayer } from "../caps.ts";
 import { CracksLayer } from "../cracks.ts";
 import { EntitiesLayer } from "../entities.ts";
 import { GaussLayer } from "../gauss.ts";
+import { GhostLayer, MissingMarkersLayer } from "../ghost.ts";
 import { HingesLayer } from "../hinges.ts";
 import { LineDiagramLayer } from "../lineDiagram.ts";
 import { LoadsLayer, PrincipalLayer, ReactionsLayer, SupportsLayer, VectorsLayer } from "../loads.ts";
@@ -249,6 +250,28 @@ export const LAYER_SPECS = {
     cursor: [STEP, "deform.scale", "deform.measured", "points", "positions", "held.step"],
     make: () => new CapLayer(),
     sync: (l, s, x, c) => l.sync(s, c.blobs, x, c.dragging),
+  }),
+  // ADR 0145 S8a: the reference ghost (renderer/ghost.ts). Its switch is a control of the deformed shape's legend row, not
+  // a card of its own. Built from the drawn set and the switches that change what the viewport draws; a step, a scale
+  // or the deformed shape switched only shows or hides it.
+  ghost: spec({
+    card: null,
+    reads: ["mesh", "deform.ghost", "phase.at.kind", "visibility.edges", "visibility.opacity", "visibility.extrudeFrames", "visibility.showOffsets"],
+    uses: ["drawn", "positions", "theme"],
+    viewport: [],
+    cursor: ["positions"],
+    make: () => new GhostLayer(),
+    sync: (l, s, x, c) => l.sync(s, c.blobs, x),
+  }),
+  // ADR 0145 S8a: the markers of the drawn nodes with no displacement at the step shown (renderer/ghost.ts).
+  missingMarkers: spec({
+    card: null,
+    reads: ["mesh", "phase.at.kind"],
+    uses: ["drawn", "positions", "theme"],
+    viewport: [],
+    cursor: ["positions"],
+    make: () => new MissingMarkersLayer(),
+    sync: (l, s, x, c) => l.sync(s, c.blobs, x),
   }),
 };
 

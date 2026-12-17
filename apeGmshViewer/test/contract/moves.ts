@@ -622,6 +622,10 @@ const moves = {
     return move(`difference ${on ? "on" : "off"}`, { type: "setDifference", on });
   },
   setReferenceGhost: (c) => move(`reference ghost ${c.state.deform.ghost ? "off" : "on"}`, { type: "setReferenceGhost", on: !c.state.deform.ghost }),
+  // The switches the reference ghost is built and shown by (ADR 0145 S8a), beside the opacity.
+  setEdges: (c) => move(`edges ${c.state.visibility.edges ? "off" : "on"}`, { type: "setEdges", on: !c.state.visibility.edges }),
+  toggleExtrudeFrames: (c) => move(`extrude frames ${c.state.visibility.extrudeFrames ? "off" : "on"}`, { type: "toggleExtrudeFrames", on: !c.state.visibility.extrudeFrames }),
+  toggleShowOffsets: (c) => move(`frame offsets ${c.state.visibility.showOffsets ? "off" : "on"}`, { type: "toggleShowOffsets", on: !c.state.visibility.showOffsets }),
 
   // The selection and the hover (the line diagram draws the selected and hovered elements' diagrams).
   hover: (c) => {
@@ -700,11 +704,11 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   setHidden: moves.setHidden,
   isolate: moves.isolate,
   showAll: moves.showAll,
-  setEdges: { skip: VIEWPORT + "edge lines" },
+  setEdges: moves.setEdges,
   setOpacity: moves.setOpacity,
   setColourBy: moves.setColourBy,
-  toggleExtrudeFrames: { skip: VIEWPORT + "frame extrusion" },
-  toggleShowOffsets: { skip: VIEWPORT + "frame offsets" },
+  toggleExtrudeFrames: moves.toggleExtrudeFrames,
+  toggleShowOffsets: moves.toggleShowOffsets,
   setNodes: { skip: VIEWPORT + "node markers" },
   setNodeSize: { skip: VIEWPORT + "node marker size" },
   setGaussPoints: moves.setGaussPoints,
