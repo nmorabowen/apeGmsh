@@ -36,7 +36,7 @@ import { deformView } from "../../src/state/selectors.ts";
 import type { BlobStore } from "../../src/state/blobs.ts";
 import type { Event, State } from "../../src/state/types.ts";
 import { opened, until } from "../contour/harness.ts";
-import { atomic, walk, type Move } from "./moves.ts";
+import { atomic, digest, seedFor, walk, type Move } from "./moves.ts";
 import { makeReactionSet } from "../spec/reactions.ts";
 
 const fixture = (name: string) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
@@ -264,17 +264,16 @@ for (const [model, results] of FIXTURES) {
     const state = () => h.store.get();
     const script = function* (): Generator<Move> {
       yield* atomic(state);
-      for (const [seed, n] of WALKS) yield* walk(seed, n, state);
+      for (const [seed, n] of WALKS) yield* walk(seedFor(seed, name!), n, state);
     };
     for (const m of script()) {
-      const before = h.store.get();
+      const before = digest(h.store.get());
       ran.push(m.what);
       for (const e of m.events) {
         h.store.dispatch(e);
         syncAll();
       }
-      if (h.store.get() !== before) changed++;
-      if (!m.wait) continue;
+      if (digest(h.store.get()) !== before) changed++;
       await until(() => settled(h), m.what);
       syncAll();
       // C3: what each live layer draws now is what a new one draws.
@@ -293,8 +292,8 @@ for (const [model, results] of FIXTURES) {
     }
     t.diagnostic(`${ran.length} moves, ${changed} changed the state, ${Math.round(performance.now() - t0)} ms`);
     t.diagnostic(`moves: ${ran.join(" → ")}`);
-    // A walk that mostly proposes what is already there tests nothing.
-    assert.ok(changed >= 0.6 * ran.length, `only ${changed} of ${ran.length} moves changed the state: a generator proposes the current value`);
+    // A walk that mostly proposes what is already there tests nothing (a value digest of what the moves target, not identity).
+    assert.ok(changed >= 0.7 * ran.length, `only ${changed} of ${ran.length} moves changed the state: a generator proposes the current value`);
     assert.deepEqual(failures, [], failures.join("\n"));
   });
 

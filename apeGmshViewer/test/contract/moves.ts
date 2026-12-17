@@ -8,7 +8,10 @@
 // there. `atomic` is the deterministic part (isolate, swap: one dispatch that rewrites the whole hidden list);
 // `walk` is the seeded random part. Both are lazy, so each draw sees the state the previous move left.
 
-import type { DeclPath, Event, State } from "../../src/state/types.ts";
+import { collectResolvedPatterns } from "../../src/state/loadsCore.ts";
+import { principalFieldsOf } from "../../src/state/selectors.ts";
+import { vectorFieldsOf } from "../../src/state/vectors.ts";
+import type { DeclPath, Event, PhaseKey, State } from "../../src/state/types.ts";
 
 /** A seeded generator in [0, 1) (mulberry32). */
 export type Rng = () => number;
@@ -34,12 +37,10 @@ function sample<T>(r: Rng, a: readonly T[], k: number): T[] {
   return out;
 }
 
-/** What a move does to the store, and whether the caller waits for the reads it starts before it compares. */
+/** What a move does to the store: one or more events, dispatched in order before anything is compared. */
 export interface Move {
   what: string;
   events: Event[];
-  /** false: more moves follow before anything settles (playback skipping steps whose reads have not landed) */
-  wait: boolean;
 }
 
 export interface MoveCtx {
@@ -51,8 +52,14 @@ export interface MoveCtx {
 /** Concrete events for a state, or null when the move does not apply to it. */
 export type MoveGen = (c: MoveCtx) => Move | null;
 
-const move = (what: string, ...events: Event[]): Move => ({ what, events, wait: true });
-const ev = (e: Record<string, unknown>): Event => e as unknown as Event;
+const move = (what: string, ...events: Event[]): Move => ({ what, events });
+
+/** A seed per fixture: the same walk is not replayed on every fixture. */
+export function seedFor(seed: number, fixture: string): number {
+  let h = seed >>> 0;
+  for (let i = 0; i < fixture.length; i++) h = Math.imul(h ^ fixture.charCodeAt(i), 0x01000193) >>> 0;
+  return h;
+}
 
 // ---------------------------------------------------------------------------
 // The state a generator moves.
@@ -60,6 +67,7 @@ const ev = (e: Record<string, unknown>): Event => e as unknown as Event;
 const groupsOf = (s: State): DeclPath[] => Object.values(s.decls).filter((d) => d.kind === "physical_group").map((d) => d.path);
 const elementsOf = (s: State): readonly DeclPath[] => s.mesh?.elements ?? [];
 const stagesOf = (s: State): number[] => s.results?.stages.map((g) => g.time.length) ?? [];
+const sequenceStages = (s: State): number => (s.sequence.status === "ready" ? s.sequence.stages.rows.length : 0);
 
 /** The results step shown, or null off the results phases. */
 const shown = (s: State): { stage: number; step: number } | null => {
@@ -68,6 +76,22 @@ const shown = (s: State): { stage: number; step: number } | null => {
 };
 const at = (stage: number, step: number): Event => ({ type: "setPhase", at: { kind: "results", stage, step } });
 
+/** The phases that are not results steps: geometry, the mesh, a stage of the sequence (the layers branch on them). */
+const otherPhases = (s: State): PhaseKey[] =>
+  s.phase.axis.filter((k) => k.kind !== "results" && JSON.stringify(k) !== JSON.stringify(s.phase.at));
+const phaseName = (k: PhaseKey): string => (k.kind === "stage" ? `stage ${k.index}` : k.kind);
+
+/**
+ * A value digest of the slices of the state the moves target (not their identity: a reducer that rebuilds an equal
+ * object is not a change), so a walk can tell whether a move moved anything.
+ */
+export function digest(s: State): string {
+  return JSON.stringify([
+    s.phase.at, s.stage, s.deform, s.visibility.hidden, s.contour.sourceUnits, s.contour.targetUnits,
+    s.hinges, s.springs, s.cracks, s.principal, s.vectors, s.reactions, s.loads, s.supports,
+  ]);
+}
+
 /** The elements drawn while the hidden list is the complement of an isolate: null when it is not one. */
 function isolatedElements(s: State): DeclPath[] | null {
   const all = elementsOf(s);
@@ -75,6 +99,14 @@ function isolatedElements(s: State): DeclPath[] | null {
   if (hidden.size === 0 || ![...hidden].every((h) => all.includes(h))) return null;
   const kept = all.filter((e) => !hidden.has(e));
   return kept.length > 0 ? kept : null;
+}
+
+/** The groups that are drawn while the hidden list is the complement of an isolate of groups (else none). */
+function isolatedGroups(s: State): DeclPath[] {
+  const groups = groupsOf(s);
+  const hidden = new Set(s.visibility.hidden);
+  if (hidden.size === 0 || ![...hidden].every((h) => groups.includes(h))) return [];
+  return groups.filter((g) => !hidden.has(g));
 }
 
 // ---------------------------------------------------------------------------
@@ -123,16 +155,137 @@ export const ATOMIC = {
   },
 } satisfies Record<string, MoveGen>;
 
-/** The groups that are drawn while the hidden list is the complement of an isolate of groups (else none). */
-function isolatedGroups(s: State): DeclPath[] {
-  const groups = groupsOf(s);
-  const hidden = new Set(s.visibility.hidden);
-  if (hidden.size === 0 || ![...hidden].every((h) => groups.includes(h))) return [];
-  return groups.filter((g) => !hidden.has(g));
+// ---------------------------------------------------------------------------
+// The controls an overlay card sets, one event each. Every control a layer's key reads is listed, typed against the
+// event, so a misspelt key or a value the event refuses does not compile.
+
+type EventOf<T extends Event["type"]> = Extract<Event, { type: T }>;
+/** The controls of event T and the values a move may set them to. */
+type Controls<T extends Event["type"]> = { [K in Exclude<keyof EventOf<T>, "type">]?: readonly Exclude<EventOf<T>[K], undefined>[] };
+
+interface Card<T extends Event["type"] = Event["type"]> {
+  type: T;
+  /** the state the card's events change (to compare a value with the one held) */
+  held: (s: State) => object;
+  controls: (s: State) => Controls<T>;
+}
+const card = <T extends Event["type"]>(c: Card<T>): Card => c as unknown as Card;
+
+const SCALES = [0.5, 1, 2, 3] as const;
+const HEADS = [6, 12, 20] as const;
+const COMPONENTS = ["resultant", "xyz", "x", "y", "z"] as const;
+const COLOR_BY = ["mono", "type", "magnitude"] as const;
+const CMAPS = ["turbo", "viridis", "jet"] as const;
+const BOOL = [true, false] as const;
+
+/** The pattern keys the loads card can pick, as the state resolves them. */
+const patternsOf = (s: State): string[] => collectResolvedPatterns(s).parsed.map((p) => p.entry.id);
+
+export const CARDS: Card[] = [
+  card({ type: "setSupports", held: (s) => s.supports, controls: (): Controls<"setSupports"> => ({ scale: SCALES }) }),
+  card({
+    type: "setPrincipal",
+    held: (s) => s.principal,
+    controls: (s): Controls<"setPrincipal"> => ({ scale: SCALES, thin: BOOL, head: ["axis", "arrow"], show: [[true, true, true], [true, false, false], [false, false, true]], cmap: CMAPS, field: [null, ...principalFieldsOf(s).map((f) => f.name)], headSize: HEADS }),
+  }),
+  card({
+    type: "setCracks",
+    held: (s) => s.cracks,
+    controls: (): Controls<"setCracks"> => ({ minOpening: [0, 1e-6, 1e-3], minDamage: [0, 0.2, 0.5], aemField: ["damage", "crack_width", "state_code"], cmap: CMAPS, scale: SCALES, face: ["both", "plus", "minus"], style: ["lines", "ticks"] }),
+  }),
+  card({
+    type: "setReactions",
+    held: (s) => s.reactions,
+    controls: (): Controls<"setReactions"> => ({ scale: SCALES, headSize: HEADS, colorBy: COLOR_BY, thin: BOOL, component: COMPONENTS, allNodes: BOOL, forces: BOOL, moments: BOOL }),
+  }),
+  card({ type: "setSprings", held: (s) => s.springs, controls: (): Controls<"setSprings"> => ({ scale: SCALES, headSize: HEADS, colorBy: ["mono", "magnitude"], thin: BOOL, component: COMPONENTS }) }),
+  card({
+    type: "setHinges",
+    held: (s) => s.hinges,
+    controls: (s): Controls<"setHinges"> => ({ colorBy: ["rotation", "moment", "capacity"], size: [8, 14, 22], end: ["i", "j"], axis: ["z", "y"], element: [null, ...elementsOf(s).slice(0, 3)] }),
+  }),
+  card({
+    type: "setVectors",
+    held: (s) => s.vectors,
+    controls: (s): Controls<"setVectors"> => ({ scale: SCALES, headSize: HEADS, colorBy: COLOR_BY, thin: BOOL, component: COMPONENTS, field: [null, ...vectorFieldsOf(s).map((f) => f.name)] }),
+  }),
+  card({
+    type: "setLoads",
+    held: (s) => s.loads,
+    controls: (s): Controls<"setLoads"> => {
+      const ids = patternsOf(s);
+      return {
+        scale: SCALES,
+        headSize: HEADS,
+        thin: BOOL,
+        colorBy: COLOR_BY,
+        showNodalForces: BOOL,
+        showNodalMoments: BOOL,
+        showElementLoads: BOOL,
+        showSp: BOOL,
+        includeSupportReactions: BOOL,
+        scaleBySeries: BOOL,
+        selectedPatterns: [[], null, ids.slice(0, 1), ids],
+        togglePattern: ids.slice(0, 2),
+      };
+    },
+  }),
+];
+
+/** What a control is set to now, to compare a candidate with (a toggle has no held value). */
+const heldValue = (c: Card, s: State, key: string): unknown => (c.held(s) as Record<string, unknown>)[key];
+const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/** The values of one control that differ from what the card holds. */
+function candidates(c: Card, s: State, key: string): unknown[] {
+  const values = ((c.controls(s) as Record<string, readonly unknown[]>)[key] ?? []).filter((v) => !same(v, heldValue(c, s, key)));
+  return values;
+}
+
+function setControl(c: Card, key: string, value: unknown): Move {
+  return move(`${c.type} ${key}=${JSON.stringify(value)}`, { type: c.type, [key]: value } as unknown as Event);
+}
+
+/** One control of a card changed to a value it does not hold; the card turned on when off, now and then off. */
+function tweak(c: Card): MoveGen {
+  return (m) => {
+    const held = c.held(m.state) as { on: boolean };
+    if (!held.on) return move(`${c.type} on`, { type: c.type, on: true } as unknown as Event);
+    if (m.rng() < 0.05) return move(`${c.type} off`, { type: c.type, on: false } as unknown as Event);
+    const keys = Object.keys(c.controls(m.state)).filter((k) => candidates(c, m.state, k).length > 0);
+    if (keys.length === 0) return null;
+    const key = pick(m.rng, keys);
+    return setControl(c, key, pick(m.rng, candidates(c, m.state, key)));
+  };
+}
+const cardOf = (type: Event["type"]): Card => CARDS.find((c) => c.type === type)!;
+
+/**
+ * Every control of every card, set to values it does not hold and then put back, so a toggle goes off and on again and a
+ * card that drew nothing in between draws again: the sweep that proves each control a layer's key reads is read. A
+ * control with no held value (a pattern toggle) is toggled twice with the same value.
+ */
+export function* controlSweep(state: () => State): Generator<Move> {
+  for (const c of CARDS) {
+    yield move(`${c.type} on`, { type: c.type, on: true } as unknown as Event);
+    for (const key of Object.keys(c.controls(state()))) {
+      const original = heldValue(c, state(), key);
+      const options = candidates(c, state(), key).slice(0, 2);
+      if (options.length === 0) continue;
+      if (original === undefined) {
+        yield setControl(c, key, options[0]);
+        yield setControl(c, key, options[0]);
+        continue;
+      }
+      for (const v of options) yield setControl(c, key, v);
+      yield setControl(c, key, original);
+    }
+  }
 }
 
 /**
- * A fixed script of the atomic moves: every step in order (a playback), the group isolates, then isolates of single
+ * A fixed script of the atomic moves: every step in order (a playback), a skip, every phase that is not a results
+ * step and every stage selection (the layers branch on them), the contour units, the group isolates, isolates of single
  * elements one after another (each a same-size swap of the one before), exchanges of one member, and show all.
  */
 export function* atomic(state: () => State): Generator<Move> {
@@ -140,10 +293,21 @@ export function* atomic(state: () => State): Generator<Move> {
   const ctx = (): MoveCtx => ({ state: state(), rng });
   const s0 = ctx().state;
   const n = stagesOf(s0);
-  const first = shown(s0);
-  for (let k = 0; k < (n[first?.stage ?? 0] ?? 0); k++) yield move(`step ${k}`, at(first?.stage ?? 0, k));
+  const first = shown(s0) ?? { stage: 0, step: 0 };
+  for (let k = 0; k < (n[first.stage] ?? 0); k++) yield move(`step ${k}`, at(first.stage, k));
   const sk = ATOMIC.playbackSkip(ctx());
   if (sk) yield sk;
+  for (const k of otherPhases(s0)) {
+    yield move(`phase ${phaseName(k)}`, { type: "setPhase", at: k });
+    for (let i = 0; i < sequenceStages(s0); i++) yield move(`select stage ${i} (${phaseName(k)})`, { type: "selectStage", index: i });
+    yield move("clear stage", { type: "selectStage", index: null });
+  }
+  yield move("back to the results", at(first.stage, 0));
+  for (let i = 0; i < sequenceStages(s0); i++) yield move(`select stage ${i}`, { type: "selectStage", index: i });
+  yield move("clear stage", { type: "selectStage", index: null });
+  for (const [source, target] of [["kN_m_s", "tf_m_s"], [null, "as_stored"], ["tf_m_s", "kN_m_s"]] as const) {
+    yield move(`units ${source} -> ${target}`, { type: "setContourUnits", source, target });
+  }
   const groups = groupsOf(s0);
   if (groups.length >= 2) for (const g of groups.slice(0, 3)) yield move(`isolate ${g}`, { type: "isolate", decls: [g] });
   const all = elementsOf(s0);
@@ -157,44 +321,33 @@ export function* atomic(state: () => State): Generator<Move> {
     for (const e of all.slice(0, 3)) yield move(`hide ${e}`, { type: "setHidden", hidden: true, decls: [e] });
     yield move("show all", { type: "showAll" });
   }
+  // The sweep runs where the layers draw most: the last step, everything shown, the deformed shape on.
+  const last = Math.max(0, (n[first.stage] ?? 1) - 1);
+  yield move("last step", at(first.stage, last));
+  if (state().visibility.hidden.length > 0) yield move("show all", { type: "showAll" });
+  if (!state().deform.on) yield move("deformed shape on", { type: "setDeform", on: true });
+  yield* controlSweep(state);
 }
-
-// ---------------------------------------------------------------------------
-// The parameters an overlay card sets, one event each.
-
-type Choices = Record<string, readonly unknown[]>;
-
-/** One card control changed to a value it does not hold: the card turned on again when it is off, now and then off. */
-function tweak(type: string, card: object, choices: Choices): MoveGen {
-  return (c) => {
-    const cur = card as Record<string, unknown>;
-    if (cur.on === false) return move(`${type} on`, ev({ type, on: true }));
-    if (c.rng() < 0.08) return move(`${type} off`, ev({ type, on: false }));
-    const keys = Object.keys(choices).filter((k) => choices[k]!.some((v) => JSON.stringify(v) !== JSON.stringify(cur[k])));
-    if (keys.length === 0) return null;
-    const key = pick(c.rng, keys);
-    const value = pick(c.rng, choices[key]!.filter((v) => JSON.stringify(v) !== JSON.stringify(cur[key])));
-    return move(`${type} ${key}=${JSON.stringify(value)}`, ev({ type, [key]: value }));
-  };
-}
-
-const SCALES = [0.5, 1, 2, 3];
-const COMPONENTS = ["resultant", "xyz", "x", "y", "z"];
-const COLOR_BY = ["mono", "type", "magnitude"];
 
 const moves = {
   setPhase: (c) => {
     const here = shown(c.state);
     const n = stagesOf(c.state);
-    if (n.length === 0) return null;
     const r = c.rng();
-    // Next step in the stage (playback), a jump, another stage, or a skip burst.
-    if (here && r < 0.4 && here.step + 1 < (n[here.stage] ?? 0)) return move(`step ${here.step + 1}`, at(here.stage, here.step + 1));
-    if (r < 0.55) {
+    // Geometry, the mesh or a stage of the sequence: the phases a layer draws differently.
+    const others = otherPhases(c.state);
+    if (r < 0.15 && others.length > 0) {
+      const k = pick(c.rng, others);
+      return move(`phase ${phaseName(k)}`, { type: "setPhase", at: k });
+    }
+    if (n.length === 0) return null;
+    // Next step in the stage (playback), a skip burst, a jump, or another stage.
+    if (here && r < 0.5 && here.step + 1 < (n[here.stage] ?? 0)) return move(`step ${here.step + 1}`, at(here.stage, here.step + 1));
+    if (r < 0.62) {
       const sk = ATOMIC.playbackSkip(c);
       if (sk) return sk;
     }
-    const stage = r < 0.7 && n.length > 1 ? int(c.rng, n.length) : (here?.stage ?? 0);
+    const stage = r < 0.8 && n.length > 1 ? int(c.rng, n.length) : (here?.stage ?? 0);
     const options = [...Array(n[stage] ?? 0).keys()].filter((k) => !(here && here.stage === stage && here.step === k));
     if (options.length === 0) return null;
     const k = pick(c.rng, options);
@@ -206,11 +359,26 @@ const moves = {
     const options = [...Array(n).keys()].filter((k) => k !== here?.step);
     return here && options.length > 0 ? move("setResultStep", { type: "setResultStep", step: pick(c.rng, options) }) : null;
   },
+  selectStage: (c) => {
+    const n = sequenceStages(c.state);
+    if (n === 0) return null;
+    const options = [null, ...Array(n).keys()].filter((k) => k !== c.state.stage);
+    const index = pick(c.rng, options);
+    return move(`select stage ${index}`, { type: "selectStage", index });
+  },
+  setContourUnits: (c) => {
+    const ids = [null, "kN_m_s", "tf_m_s", "kgf_m_s"] as const;
+    const targets = ["as_stored", "kN_m_s", "tf_m_s"] as const;
+    const target = pick(c.rng, targets.filter((t) => t !== c.state.contour.targetUnits));
+    const source = pick(c.rng, ids.filter((t) => t !== c.state.contour.sourceUnits));
+    return move(`units ${source} -> ${target}`, { type: "setContourUnits", source, target });
+  },
   setDeform: (c) => move(`deformed shape ${c.state.deform.on ? "off" : "on"}`, { type: "setDeform", on: !c.state.deform.on }),
   setDeformScale: (c) => {
     const cur = c.state.deform.scale;
-    const next = cur * pick(c.rng, [0.5, 2, 3]);
-    return move(`scale ${next}`, { type: "setDeformScale", scale: Math.min(100, Math.max(0.01, next)) === cur ? cur * 2 : Math.min(100, Math.max(0.01, next)) });
+    const clamp = (x: number) => Math.min(100, Math.max(0.01, x));
+    const next = clamp(cur * pick(c.rng, [0.5, 2, 3]));
+    return move(`scale ${next}`, { type: "setDeformScale", scale: next === cur ? clamp(cur / 2) : next });
   },
   setHidden: (c) => {
     // A group, or elements (a hinge site, a spring, a crack disc is the element's).
@@ -227,30 +395,14 @@ const moves = {
   },
   showAll: (c) => (c.state.visibility.hidden.length > 0 ? move("show all", { type: "showAll" }) : null),
 
-  setSupports: (c) => tweak("setSupports", c.state.supports, { scale: SCALES })(c),
-  setPrincipal: (c) =>
-    tweak("setPrincipal", c.state.principal, {
-      scale: SCALES,
-      thin: [true, false],
-      head: ["axis", "arrow"],
-      show: [[true, true, true], [true, false, false], [false, false, true]],
-    })(c),
-  setCracks: (c) => tweak("setCracks", c.state.cracks, { minOpening: [0, 1e-6, 1e-3], scale: SCALES, face: ["both", "plus", "minus"], style: ["lines", "ticks"] })(c),
-  setReactions: (c) =>
-    tweak("setReactions", c.state.reactions, { scale: SCALES, component: COMPONENTS, allNodes: [true, false], forces: [true, false], moments: [true, false], thin: [true, false] })(c),
-  setSprings: (c) => tweak("setSprings", c.state.springs, { scale: SCALES, colorBy: ["mono", "magnitude"], component: COMPONENTS, thin: [true, false] })(c),
-  setHinges: (c) => tweak("setHinges", c.state.hinges, { colorBy: ["rotation", "moment", "capacity"], size: [8, 14, 22], end: ["i", "j"] })(c),
-  setVectors: (c) => tweak("setVectors", c.state.vectors, { scale: SCALES, colorBy: COLOR_BY, component: COMPONENTS, thin: [true, false] })(c),
-  setLoads: (c) =>
-    tweak("setLoads", c.state.loads, {
-      scale: SCALES,
-      showNodalForces: [true, false],
-      showNodalMoments: [true, false],
-      showElementLoads: [true, false],
-      showSp: [true, false],
-      scaleBySeries: [true, false],
-      colorBy: COLOR_BY,
-    })(c),
+  setSupports: tweak(cardOf("setSupports")),
+  setPrincipal: tweak(cardOf("setPrincipal")),
+  setCracks: tweak(cardOf("setCracks")),
+  setReactions: tweak(cardOf("setReactions")),
+  setHinges: tweak(cardOf("setHinges")),
+  setSprings: tweak(cardOf("setSprings")),
+  setVectors: tweak(cardOf("setVectors")),
+  setLoads: tweak(cardOf("setLoads")),
 } satisfies Partial<Record<Event["type"], MoveGen>>;
 
 // ---------------------------------------------------------------------------
@@ -311,7 +463,7 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   sourceResult: { skip: ANSWER + "go to source" },
   frameSelection: { skip: UI + "moves the camera, which is outside the scene digest (ADR 0145 D4)" },
   setTheme: { skip: VIEWPORT + "the theme re-colours every layer; joins with SceneInputs.theme (S2)" },
-  selectStage: { skip: UI + "a stage card selection (the phase is set by setPhase)" },
+  selectStage: moves.selectStage,
 
   // results.ts
   setResultStep: moves.setResultStep,
@@ -370,7 +522,7 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   setContourRange: { skip: VIEWPORT + "the contour range" },
   setContourCmap: { skip: VIEWPORT + "the contour colormap" },
   setContourLevels: { skip: VIEWPORT + "the contour bands" },
-  setContourUnits: { skip: VIEWPORT + "the contour's unit conversion" },
+  setContourUnits: moves.setContourUnits,
   contourStepRange: { skip: ANSWER + "the effects' range of the step shown" },
   contourScan: { skip: ANSWER + "the effects' history scan" },
 
