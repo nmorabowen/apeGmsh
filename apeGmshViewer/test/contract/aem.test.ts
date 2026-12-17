@@ -730,6 +730,23 @@ test("(g) a burst of files in one tick asks main for the last index only, and no
   }
 });
 
+test("(g) a file read again twice in one tick asks main for its index once, and the frame is the one of the file as it ended", async () => {
+  const r = await open(A);
+  try {
+    const n = asked(r);
+    const info = r.store.get().results!;
+    const again = { type: "resultsLoaded", info: { ...info }, sizeBytes: 0, readMs: 0, warnings: [] } as Event;
+    r.dispatch(again, { ...again } as Event);
+    await settle(r);
+    await sleep(40);
+    const m = asked(r);
+    assert.deepEqual([m.idx - n.idx, m.model - n.model, m.out - n.out], [1, 1, 1], "the index, the model and the step, each asked once for the file as it ended");
+    assert.equal(r.store.get().aem!.frame!.status, "ready");
+  } finally {
+    done(r);
+  }
+});
+
 // ---- (n) a frame turned off leaves no status behind -----------------------------------------------
 
 test("(n) the blocks turned off take the frame's status with them, loading or stale, and on again they are drawn as a fresh run would", async () => {
