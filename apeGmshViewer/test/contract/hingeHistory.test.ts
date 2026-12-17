@@ -53,20 +53,20 @@ async function open(element: string = FBC, events: readonly Event[] = []): Promi
   return h;
 }
 
-/** Whether the history shown is still out: the status of the key wanted is not settled. */
-function busy(s: State): boolean {
+/** Whether a read of the history shown is still out: the reader's call is not answered, or its answer has not landed. Read off the plot and the reader, never the job's status, so the oracle holds for any producer. */
+function busy(h: H): boolean {
+  const s = h.store.get();
   const w = hingeHistoryWanted(s);
-  const job = s.jobs.hingeHistory;
-  if (!w || "refused" in w) return job !== undefined;
-  return job?.key !== w.key || job.status === "loading";
+  if (!w || "refused" in w) return s.hinges.history !== null;
+  const hist = s.hinges.history;
+  const landed = hist !== null && hist.stage === w.stage && hist.element === w.element;
+  return !landed && hingeViewOf(s).notes.every((n) => !n.startsWith("The hinge history was not read"));
 }
 
-/** Quiescence: nothing loading, and every queued landing landed. */
+/** Quiescence: nothing wanted is still out, and every queued landing landed (a few turns of the loop either way: a producer that is slow is not mistaken for one that is done). */
 async function quiesce(h: H): Promise<void> {
-  for (let round = 0; round < 2; round++) {
-    await until(() => !busy(h.store.get()), "the hinge history to settle").catch((e: Error) => {
-      throw new Error(`${e.message}: ${JSON.stringify(h.store.get().jobs)}`);
-    });
+  for (let round = 0; round < 3; round++) {
+    await until(() => !busy(h), "the hinge history to settle");
     await flush();
   }
 }
