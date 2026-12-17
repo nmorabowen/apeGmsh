@@ -31,4 +31,4 @@ export type ContourEvent =
   /** V4c1 (effects): the finite range of the step shown, for the key it was measured on; VR5-j8: `error`, why measuring it threw */
   | { type: "contourStepRange"; key: string; min: number | null; max: number | null; error?: string | null }
   /** V4c1 (effects): the history scan started, progressed, finished or failed */
-  | { type: "contourScan"; scan: ContourScan };
+  | { type: "contourScan"; scan: ContourScan | null };

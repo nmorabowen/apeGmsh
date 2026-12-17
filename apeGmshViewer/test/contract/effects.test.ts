@@ -364,11 +364,16 @@ test("(c) a run that rejects is retried, then fails with its reason; nothing sta
     seen.map((x) => x.status),
     ["loading", "failed"],
   );
-  // A key asked again is tried again (failures are never kept), as a fresh run would be.
+  // A key asked again is tried again (failures are never kept), as a fresh run would be. S9d: also when another key was asked
+  // in between and never answered (the failure of 2 did not outlive 3's request), so 3 and the second 2 are two runs, not one.
   ask(3);
   ask(2);
   await flush();
-  assert.equal(runs.length, 3);
+  assert.equal(runs.length, 4);
+  assert.deepEqual(
+    runs.slice(2).map((r) => r.key),
+    ["scale 3", "scale 2"],
+  );
 });
 
 // ---- the ratchets ----------------------------------------------------------------------------
@@ -378,11 +383,12 @@ const effectFiles = (): string[] => ["effects.ts", ...readdirSync(`${SRC}effects
 const count = (re: RegExp) => effectFiles().reduce((n, f) => n + (readFileSync(`${SRC}${f}`, "utf8").match(re)?.length ?? 0), 0);
 
 /**
- * Baselines at S9c, after the deformed shape's displacement moved onto effects/deform.ts: before S9a,
- * 26 `queueMicrotask(` calls and 14 latest-wins fields (S9a: 25 and 14; S9b: 24 and 13; S9c: 23 and 13). Each port onto a Job lowers them; a PR that
- * removes one lowers its baseline here. Raising one is a maintainer gate (ADR 0145 D8).
+ * Baselines at S9d, after the contour's step range and history scan moved onto effects/contour.ts: before S9a,
+ * 26 `queueMicrotask(` calls and 14 latest-wins fields (S9a: 25 and 14; S9b: 24 and 13; S9c: 23 and 13; S9d: 18 and 13). Each port onto a Job lowers them; a PR that
+ * removes one lowers its baseline here. Raising one is a maintainer gate (ADR 0145 D8). S9d removed five `queueMicrotask(` and no latest-wins field:
+ * `scanSeq` stays, as the id source the line diagram's scan shares with the contour's (main echoes the id, so a progress report is never taken for the other's).
  */
-const QUEUE_MICROTASK_BASELINE = 23;
+const QUEUE_MICROTASK_BASELINE = 18;
 const LATEST_WINS_FIELDS_BASELINE = 13;
 
 test("(d) hand-rolled deferrals in the effects may only go down", () => {
