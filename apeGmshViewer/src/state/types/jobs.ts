@@ -2,7 +2,7 @@
 // its key and status, never its value. The value stays in the job and is served
 // only for the store's current key.
 
-/** The jobs the effects run; one name per port (S9a: the element join). */
+/** The jobs the effects run; one name per port that reports its status to `jobs` (S9a: the element join). */
 export type JobName = "elementJoin";
 
 /** One job's latest settled or pending request: `reason` names the error of a failed one. */

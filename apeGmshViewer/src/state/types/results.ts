@@ -168,4 +168,6 @@ export interface ResultStepStatus {
   step: number;
   status: "loading" | "ready" | "failed";
   error: string | null;
+  /** The step job's key for this read (effects/step.ts: the job's status is this slot); absent from a status no job reported (tests dispatch the slot by hand). */
+  key?: string;
 }

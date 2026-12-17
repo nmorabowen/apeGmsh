@@ -378,12 +378,12 @@ const effectFiles = (): string[] => ["effects.ts", ...readdirSync(`${SRC}effects
 const count = (re: RegExp) => effectFiles().reduce((n, f) => n + (readFileSync(`${SRC}${f}`, "utf8").match(re)?.length ?? 0), 0);
 
 /**
- * Baselines at S9a, after the element join moved onto effects/job.ts: before it,
- * 26 `queueMicrotask(` calls and 14 latest-wins fields. Each port onto a Job lowers them; a PR that
+ * Baselines at S9b, after the results step read moved onto effects/step.ts: before S9a,
+ * 26 `queueMicrotask(` calls and 14 latest-wins fields (S9a: 25 and 14; S9b: 24 and 13). Each port onto a Job lowers them; a PR that
  * removes one lowers its baseline here. Raising one is a maintainer gate (ADR 0145 D8).
  */
-const QUEUE_MICROTASK_BASELINE = 25;
-const LATEST_WINS_FIELDS_BASELINE = 14;
+const QUEUE_MICROTASK_BASELINE = 24;
+const LATEST_WINS_FIELDS_BASELINE = 13;
 
 test("(d) hand-rolled deferrals in the effects may only go down", () => {
   const n = count(/queueMicrotask\(/g);
