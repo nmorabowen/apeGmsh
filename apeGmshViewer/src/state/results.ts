@@ -364,6 +364,8 @@ export function reduceParticles(p: ParticlesState | null, e: ParticleEvent): Par
       if (!p) throw new Error("setParticlesOn: no particles are open");
       return e.on === p.on ? p : { ...p, on: e.on };
     case "particleFrame": {
+      // Nothing wanted any more (the points off): no frame is reported, none is left "loading" (ADR 0145 D5).
+      if (e.frame === null) return p && p.frame !== null ? { ...p, frame: null } : p;
       // A frame for an output no longer shown is dropped (the effects also drop replies that are not their latest).
       if (!p || p.status !== "ready" || e.frame.stage !== p.stage || e.frame.output !== p.output) return p;
       const f = e.frame;
@@ -402,10 +404,12 @@ export function reduceParticles(p: ParticlesState | null, e: ParticleEvent): Par
       if (!p || p.status !== "ready") throw new Error("setParticleHistoryRelative: no particles are read");
       return e.on === p.relative ? p : { ...p, relative: e.on };
     case "particlePick":
+      if (e.pick === null) return p && p.pickInfo !== null ? { ...p, pickInfo: null } : p;
       // A read for a stage, output or pick list no longer shown is dropped.
       if (!p || p.status !== "ready" || e.pick.stage !== p.stage || e.pick.output !== p.output || !sameIds(e.pick.ids, p.picked)) return p;
       return { ...p, pickInfo: e.pick };
     case "particleHistory": {
+      if (e.history === null) return p && p.historyData !== null ? { ...p, historyData: null } : p;
       const want = historyFieldOf(p);
       if (!p || p.status !== "ready" || want === null || e.history.stage !== p.stage || e.history.field !== want.field || !sameIds(e.history.ids, p.picked)) return p;
       return { ...p, historyData: e.history };

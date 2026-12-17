@@ -23,8 +23,8 @@ export type ResultsEvent =
   | { type: "setParticleColour"; colour: { field: string; component: number } | null }
   | { type: "setParticleGrid"; on: boolean }
   | { type: "setParticlesOn"; on: boolean }
-  /** the effects pushed (`ready`), are reading (`loading`) or could not read (`failed`) the frame the state names */
-  | { type: "particleFrame"; frame: ParticleFrameInfo }
+  /** the effects pushed (`ready`), are reading (`loading`) or could not read (`failed`) the frame the state names; null: no frame is wanted any more */
+  | { type: "particleFrame"; frame: ParticleFrameInfo | null }
   /** colour the particles by body (on) or by the colour field (off) */
   | { type: "setParticleByBody"; on: boolean }
   /** draw (and allow picking) the particles of one body, or hide them */
@@ -36,6 +36,6 @@ export type ResultsEvent =
   /** plot the history as the change from each particle's first output (on), or as stored (off) */
   | { type: "setParticleHistoryRelative"; on: boolean }
   /** the effects read (or are reading, or could not read) the picked particles at the output shown */
-  | { type: "particlePick"; pick: ParticlePickInfo }
+  | { type: "particlePick"; pick: ParticlePickInfo | null }
   /** the effects read (or are reading, or could not read) the history the state names */
-  | { type: "particleHistory"; history: ParticleHistoryData };
+  | { type: "particleHistory"; history: ParticleHistoryData | null };

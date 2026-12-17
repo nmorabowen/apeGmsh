@@ -21,7 +21,7 @@ import { buildHinges3D, smartHingeSize } from "./state/hinges.ts";
 import { smartNodeSize } from "./state/nodes.ts";
 import type { ParticleFrame } from "./renderer/particles.ts";
 import { AemFeed } from "./effects/aem.ts";
-import { ParticlePickFeed, shownParticles, type ParticleLookAsked } from "./effects/particlePicks.ts";
+import { particleFrameJob, particleFrameKey, particleHistoryJob, particlePickJob, type ParticleFrameRead, type ParticleHistoryRead, type SetData } from "./effects/particles.ts";
 import type { CombinationFetch, UserResultFetch, VariantDoor } from "./renderer/contour.ts";
 import { UserFileFeed, userCombinationColumn, userResultColumn } from "./effects/user.ts";
 import { Job } from "./effects/job.ts";
@@ -40,7 +40,7 @@ import { focusOf } from "./renderer/selection.ts";
 import { elementMaskOf, visibleMaps } from "./state/kernels/visible.ts";
 import { applyTheme } from "./theme/tokens.ts";
 import { membersOf, setKindOf } from "./state/workspace.ts";
-import type { ArtifactKind, ElementJoinVerdict, HingeHistory, ParticleStageInfo, ResultsInfo, State, WorkspaceEdit, WorkspaceIn, WorkspacePageEdit, WorkspaceSaveIn } from "./state/types.ts";
+import type { ArtifactKind, ElementJoinVerdict, HingeHistory, ParticlePickInfo, ResultsInfo, State, WorkspaceEdit, WorkspaceIn, WorkspacePageEdit, WorkspaceSaveIn } from "./state/types.ts";
 import { VARIANT_DOORS, type Bridge, type FrameTarget, type OpenSet, type StudyFeed } from "./effects/bridge.ts";
 import { blobRefsOf, modelExtras, parseRefusal, provenanceStatus, sameArray, withNodes, type DisplacementData, type StepData } from "./effects/data.ts";
 
@@ -189,7 +189,11 @@ export class Effects {
       }),
       store,
     );
-    this.particlePicks = new ParticlePickFeed(store, bridge, () => ({ gen: this.particleGen, setData: this.particleSetData }));
+    // The particle reads (effects/particles.ts): the seeded set and the read generation are the effects', the rest the state's.
+    const particleInputs = { setData: () => this.particleSetData, gen: () => this.particleGen, target: () => this.frameTarget };
+    this.particleFrame = new Job(particleFrameJob(store, bridge, particleInputs), store);
+    this.particlePick = new Job(particlePickJob(store, bridge, particleInputs), store);
+    this.particleHistory = new Job(particleHistoryJob(store, bridge, particleInputs), store);
     this.setWindowMs = opts.setWindowMs ?? 1000;
     // VU9a: the sets panel's saves reach main in every mode; main writes only from the human's window and refuses the rest.
     this.carryWorkspaceSaves();
@@ -248,8 +252,11 @@ export class Effects {
       this.store.subscribe((s) => this.syncGaussSize(s)),
       // ADR 0134 D5: the particle index the set calls for, then the frame the state names.
       this.store.subscribe((s) => this.syncParticles(s)),
+      // The frame, the picked particles and their history are Jobs (after the index's); the frame is then drawn from the job's value.
+      this.store.subscribe((s) => this.particleFrame.sync(s)),
       this.store.subscribe((s) => this.syncParticleFrame(s)),
-      this.store.subscribe((s) => this.particlePicks.sync(s)),
+      this.store.subscribe((s) => this.particlePick.sync(s)),
+      this.store.subscribe((s) => this.particleHistory.sync(s)),
       // ADR 0142 D5: the Contract 2 AEM index, static stage model, and single-output frame.
       this.store.subscribe((s) => this.aem.syncIndex(s)),
       this.store.subscribe((s) => this.aem.syncFrame(s)),
@@ -676,19 +683,20 @@ export class Effects {
   private particleFor: { source: "results" | "set"; path: string; results: ResultsInfo | null } | null = null;
   private particleToken = 0;
   /** the seeded set, read whole: served here, one output, never asked of main again */
-  private particleSetData: { path: string; ids: Float64Array; positions: Float64Array; values: Record<string, Float64Array> } | null = null;
-  /** the particle frame pushed or being read: its key, request number, and the read generation (a re-read disposes the stage's buffers) */
-  private particleKey: string | null = null;
-  private particleSeq = 0;
+  private particleSetData: SetData | null = null;
+  /** the read generation (a re-read disposes the stage's buffers; the stage key the viewport tells a new stage by) */
   private particleGen = 0;
   /** the source and path whose first frame was fitted (a set with no mesh frames the camera on its particles once) */
   private particleFitted: string | null = null;
   /** the frame pushed last (null: none drawn), kept for a target attached after it */
   private particleShown: ParticleFrame | null = null;
-  /** the output read last (before the hidden bodies are dropped), so a change of look draws it again without a read */
-  private particleRead: { key: string; positions: Float64Array; values: Float64Array | null; nComp: number; ids: Float64Array; bodies: Int32Array | null } | null = null;
-  /** Amendment 5: the picked particles' values and histories (effects/particlePicks.ts) */
-  private readonly particlePicks: ParticlePickFeed;
+  /** the frame job's value last pushed: a frame is pushed once per value, whatever else the store says */
+  private particlePushed: ParticleFrameRead | null = null;
+  /** The particle frame the state names (effects/particles.ts, a Job: ADR 0145 D5). */
+  private readonly particleFrame: Job<ParticleFrameRead>;
+  /** Amendment 5: the picked particles' values and their history (effects/particles.ts, Jobs: ADR 0145 D5). */
+  private readonly particlePick: Job<ParticlePickInfo["rows"]>;
+  private readonly particleHistory: Job<ParticleHistoryRead>;
 
   /** Which particles the store should hold: the results' particle stages, else the set's seeded set, else none. */
   private particleSource(s: State): { source: "results" | "set"; path: string } | null | "wait" {
@@ -752,96 +760,24 @@ export class Effects {
     this.store.dispatch({ type: "particlesLoaded", source, path, stages: [res.stage], unread: [] });
   }
 
-  /** Push the particle frame the state names to the viewport when it is not the one pushed (latest wins). */
+  /** Push the particle frame the job made for the state's key to the viewport, once per frame; nothing wanted takes the frame off. A frame still being read leaves the last one drawn. */
   private syncParticleFrame(s: State): void {
-    const p = s.particles;
-    const st = p?.status === "ready" ? p.stages[p.stage] : undefined;
-    if (!p || !st || !p.on || st.nOutputs === 0) {
-      if (this.particleKey !== null || this.particleShown !== null) {
-        this.particleKey = null;
-        this.particleSeq++;
+    if (particleFrameKey(s) === null) {
+      if (this.particleShown !== null || this.particlePushed !== null) {
+        this.particlePushed = null;
         this.pushParticles(null);
       }
       return;
     }
-    const colour = p.colour;
-    const look: ParticleLookAsked = { byBody: p.byBody, hidden: p.hidden, picked: p.picked, theme: s.theme === "light" ? "light" : "dark" };
-    const key = `${p.source}|${p.path}|${this.particleGen}|${st.id}|${p.output}|${colour ? `${colour.field}/${colour.component}` : "plain"}|${p.grid}|${s.contour.cmap}|${JSON.stringify(look)}`;
-    if (key === this.particleKey) return;
-    // Only the look changed (body colour, hidden bodies, picks, theme): the output read last is drawn again, not read again.
-    const sameRead = this.particleRead !== null && this.particleRead.key === `${p.source}|${p.path}|${this.particleGen}|${st.id}|${p.output}|${colour ? `${colour.field}/${colour.component}` : "plain"}`;
-    this.particleKey = key;
-    const seq = ++this.particleSeq;
-    queueMicrotask(() => void this.fetchParticleFrame(seq, p.source, p.path, p.stage, st, p.output, colour, p.grid, s.contour.cmap, s.mesh === null && s.geometry === null, look, sameRead));
-  }
-
-  private async fetchParticleFrame(
-    seq: number,
-    source: "results" | "set",
-    path: string,
-    stage: number,
-    st: ParticleStageInfo,
-    output: number,
-    colour: { field: string; component: number } | null,
-    grid: boolean,
-    cmap: State["contour"]["cmap"],
-    noScene: boolean,
-    look: ParticleLookAsked,
-    sameRead: boolean,
-  ): Promise<void> {
-    if (seq !== this.particleSeq) return;
-    const report = (status: "loading" | "ready" | "failed", error: string | null, count = 0, noValue = 0, range: { min: number; max: number } | null = null) =>
-      this.store.dispatch({ type: "particleFrame", frame: { stage, output, status, error, count, noValue, range } });
-    if (!sameRead) report("loading", null);
-    let positions: Float64Array;
-    let values: Float64Array | null = null;
-    let nComp = 0;
-    let ids: Float64Array;
-    let bodies: Int32Array | null = null;
-    const readKey = `${source}|${path}|${this.particleGen}|${st.id}|${output}|${colour ? `${colour.field}/${colour.component}` : "plain"}`;
-    try {
-      if (sameRead && this.particleRead?.key === readKey) {
-        ({ positions, values, nComp, ids, bodies } = this.particleRead);
-      } else if (source === "set") {
-        const d = this.particleSetData;
-        if (!d || d.path !== path) throw new Error(`the particle set ${path} is not read`);
-        positions = d.positions;
-        ids = d.ids;
-        const b = d.values["BODY_ID"];
-        bodies = b ? Int32Array.from(b) : null;
-        if (colour) {
-          values = d.values[colour.field] ?? null;
-          if (values === null) throw new Error(`the particle set has no ${colour.field}`);
-          nComp = values.length / (d.ids.length || 1);
-        }
-      } else {
-        if (typeof this.bridge.readParticleOutput !== "function") throw new Error("this build's bridge has no particle reader (main's particles:readOutput)");
-        const res = await this.bridge.readParticleOutput({ path, stage: st.id, output, field: colour?.field ?? null, seq });
-        if (seq !== this.particleSeq || res.seq !== seq) return;
-        if (!res.ok) {
-          report("failed", res.error);
-          if ("changed" in res && res.changed) this.store.dispatch({ type: "fileChanged", path });
-          return;
-        }
-        positions = res.positions;
-        values = res.values;
-        nComp = res.nComp;
-        ids = res.ids;
-        bodies = res.bodies;
-      }
-      if (seq !== this.particleSeq) return;
-      this.particleRead = { key: readKey, positions, values, nComp, ids, bodies };
-      const shown = shownParticles(st, { positions, values, nComp, ids, bodies }, colour, look);
-      const fitKey = `${source}|${path}`;
-      const fit = noScene && this.particleFitted !== fitKey;
-      if (fit) this.particleFitted = fitKey;
-      const { positions: shownPos, ids: shownIds, scalar, rgb, range } = shown;
-      const frame: ParticleFrame = { stageKey: `${source}|${path}|${this.particleGen}|${st.id}`, ndm: st.ndm, positions: shownPos, ids: shownIds, scalar, rgb, range, cmap, grid: grid ? st.grid : null, fit, picked: look.picked };
-      this.pushParticles(frame);
-      report("ready", null, shown.positions.length / st.ndm, shown.noValue, shown.range);
-    } catch (err) {
-      if (seq === this.particleSeq) report("failed", err instanceof Error ? err.message : String(err));
-    }
+    const v = this.particleFrame.value(s);
+    if (v === null || v === this.particlePushed) return;
+    this.particlePushed = v;
+    // A set with no mesh frames the camera on its particles once, the first frame pushed.
+    const p = s.particles!;
+    const fitKey = `${p.source}|${p.path}`;
+    const fit = s.mesh === null && s.geometry === null && this.particleFitted !== fitKey;
+    if (fit) this.particleFitted = fitKey;
+    this.pushParticles({ ...v.frame, fit });
   }
 
   /** Hand a particle frame (or none) to the frame target; a target that cannot draw particles fails loudly. */
@@ -1015,6 +951,9 @@ export class Effects {
     this.lineRange.dispose();
     this.lineScan.dispose();
     this.hingeHistory.dispose();
+    this.particleFrame.dispose();
+    this.particlePick.dispose();
+    this.particleHistory.dispose();
   }
 
   /** Jump to the user code that declared something; without V2f it says so. */
