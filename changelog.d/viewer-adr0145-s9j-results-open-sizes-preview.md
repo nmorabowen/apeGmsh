@@ -16,4 +16,7 @@ Rules that changed:
   inherits the old mesh's size. A size that cannot be measured is `failed` in `s.jobs` with its reason and asked once;
   before every later event threw it out of `dispatch`.
 - A workspace preview that cannot be made is `failed` in `s.jobs` with its reason; it was an uncaught exception in a microtask.
-- A model or geometry left stale after its retries ran out is read again by a change of the file only, not by any event.
+- A model left stale after its retries ran out, and a geometry or results file left stale, are read again by a change of the
+  file only, not by any event; a geometry that changed during its read is read once more at the end of that read (as the
+  model is; the geometry has no retries), and a results file that changed during its read is read again by the job, past
+  the notification, instead of by a listener that dispatched inside it.
