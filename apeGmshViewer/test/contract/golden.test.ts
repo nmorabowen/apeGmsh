@@ -6,8 +6,9 @@
 //
 //   - `SceneInputs.points.nodes` (every node of the model, interior ones too, at x + s u) and the drawn vertices
 //     (`SceneInputs.positions`, the nodes the primitives carry) are at the golden's deformed coordinates;
-//   - the contour's per-vertex values (`vertexValues`, what `contourColours` reads) are the golden's component and
-//     magnitude at the node;
+//   - the contour kernel (`vertexValues`, the function `contourColours` reads its values through; this test calls it
+//     itself on the step's rows, it does not read the colours drawn) gives the golden's component and magnitude at
+//     the node;
 //   - every physical group holds the elements the golden names, and isolating it draws only those.
 //
 // Not covered (ADR 0145 O6 names them; the golden does not carry them yet): hinge sites, local frames, and the
@@ -127,7 +128,7 @@ for (const g of GOLDEN.fixtures) {
       await settle(h, v.viewport, `isolate ${name}`);
       const drawn = [...x().drawn!.elements];
       assert.ok(drawn.length > 0, `isolating ${name} draws something`);
-      // An element that is in no group at all (deform_2d's boundary cells) is not hidden by the other groups' being hidden: the viewer keeps it.
+      // An element that is in no group at all (deform_2d's boundary cells) is not hidden by the other groups' being hidden: the viewer keeps it. Whether that is right is a maintainer decision (#3421); this accepts it and asserts nothing more about those elements.
       for (const p of drawn) assert.ok(python.has(byPath(p).femId!) || byPath(p).groups.length === 0, `isolating ${name} draws element ${byPath(p).femId}, which the Python side does not put in it`);
       assert.ok(drawn.some((p) => python.has(byPath(p).femId!)), `isolating ${name} draws some of its elements`);
     }

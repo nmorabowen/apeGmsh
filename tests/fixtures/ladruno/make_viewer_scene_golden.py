@@ -125,11 +125,16 @@ def _case(r, fem, case: dict[str, Any]) -> dict[str, Any]:
 
 
 def _has(nodes, component: str, step: int) -> bool:
-    try:
+    """Whether the file records ``component`` at the nodes (a 2-D model records no z: the read is empty, with a warning)."""
+    import warnings
+
+    from apeGmsh.results._composites import ComponentNotRecordedWarning
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ComponentNotRecordedWarning)
         slab = nodes.get(component=component, time=[step])
-    except Exception:
-        return False
-    return bool(np.isfinite(np.asarray(slab.values)).any())
+    values = np.asarray(slab.values)
+    return values.size > 0 and bool(np.isfinite(values).any())
 
 
 def build() -> dict[str, Any]:

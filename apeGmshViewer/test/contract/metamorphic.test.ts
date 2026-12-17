@@ -84,8 +84,6 @@ async function open(model: string, results: string): Promise<Rig> {
 }
 
 const staged = () => open(STAGED, STAGED_RESULTS);
-const stagedFixtures: [string, string] = [STAGED, STAGED_RESULTS];
-void stagedFixtures;
 
 const at = (stage: number, step: number): Event => ({ type: "setPhase", at: { kind: "results", stage, step } });
 const scaleOf = (scale: number): Event => ({ type: "setDeformScale", scale });
@@ -291,11 +289,12 @@ for (const [model, results, step, s] of LINEAR) {
     await r.send(deformOn, scaleOf(s));
     const one = arraysOf(r.x()).map(([n, a]) => [n, Float32Array.from(a)] as const);
     await r.send(scaleOf(2 * s));
-    const two = arraysOf(r.x());
+    const two = arraysOf(r.x()).map(([n, a]) => [n, Float32Array.from(a)] as const);
     let big = 0;
     for (const [n, b] of base) {
       if (b.length === 0) continue;
-      big = Math.max(big, checkLinear(b, one.find(([m]) => m === n)![1], two.find(([m]) => m === n)![0] === n ? two.find(([m]) => m === n)![1] : b, n));
+      const doubled = two.find(([m]) => m === n)![1];
+      big = Math.max(big, checkLinear(b, one.find(([m]) => m === n)![1], doubled, n));
     }
     assert.ok(big > 1e-2, `the largest displacement at 2s is ${big}: the comparison would not tell s from s squared`);
   });
@@ -321,28 +320,48 @@ test("M3: a zero-length spring stays zero-length when deformed (#3138)", async (
 /** The groups the generator's program has active at a stage (scripts/make_viewer_results_fixtures.py `staged_model`): Col from the start; Top activated by `erect`; Prop removed by `unprop`. */
 const ACTIVE: Record<number, string[]> = { 0: ["Col", "Prop"], 1: ["Col", "Prop", "Top"], 2: ["Col", "Top"] };
 
-test("M4: isolate(G) draws only G's elements that the stage has active; the isolates partition the drawn set", async () => {
+/**
+ * The elements of group `g` that carry a primitive, read from the mesh's own unfiltered index (every line and triangle
+ * the mesh builder made, before any hidden set or activity): an interior element of a solid carries none and is never
+ * drawn, so the members of the group are not the expectation.
+ */
+function groupPrimitiveElements(r: Rig, g: DeclPath): Set<DeclPath> {
+  const info = r.h.store.get().mesh!;
+  const decls = r.h.store.get().decls;
+  const out = new Set<DeclPath>();
+  for (const idx of [r.h.blobs.i32(info.lineElement), r.h.blobs.i32(info.triElement)]) {
+    for (const e of idx) {
+      const p = info.elements[e]!;
+      if (decls[p]!.element!.groups.includes(g)) out.add(p);
+    }
+  }
+  return out;
+}
+
+test("M4: isolate(G) draws all of G's elements that carry a primitive when the stage has G active, and nothing otherwise; the isolates partition the drawn set", async () => {
   const r = await staged();
-  const members = (g: DeclPath) => new Set(Object.values(r.h.store.get().decls).filter((d) => d.kind === "element" && d.element!.groups.includes(g)).map((d) => d.path));
   for (const stage of [0, 1, 2]) {
     await r.send(at(stage, 0), { type: "showAll" });
     const all = new Set(r.x().drawn!.elements);
     const union = new Set<DeclPath>();
+    const expectedUnion = new Set<DeclPath>();
     for (const g of r.groups()) {
       const name = nameOf(g);
+      const active = ACTIVE[stage]!.includes(name);
+      const want = active ? groupPrimitiveElements(r, g) : new Set<DeclPath>();
+      if (active) assert.ok(want.size > 0, `stage ${stage}: ${name} carries primitives in the mesh, so the expectation is not vacuous`);
       await r.send({ type: "isolate", decls: [g] });
       const drawn = primitiveElements(r);
-      const inG = members(g);
-      for (const e of drawn) assert.ok(inG.has(e), `stage ${stage}: isolating ${name} draws ${e}, which is not an element of it`);
+      assert.deepEqual([...drawn].sort(), [...want].sort(), `stage ${stage}: isolating ${name} (${active ? "active" : "not active, the program"}) draws these elements, the mesh's index says these`);
       assert.deepEqual([...r.x().drawn!.elements].sort(), [...drawn].sort(), `stage ${stage}: ${name}: drawn.elements is the elements of the drawn primitives`);
-      if (ACTIVE[stage]!.includes(name)) assert.ok(drawn.size > 0, `stage ${stage}: ${name} is active, and isolating it draws nothing`);
-      else assert.equal(drawn.size, 0, `stage ${stage}: ${name} is not active (the program), and isolating it draws ${drawn.size} elements`);
       for (const e of drawn) {
         assert.ok(!union.has(e), `stage ${stage}: ${e} is drawn by the isolate of two groups`);
         union.add(e);
       }
+      for (const e of want) expectedUnion.add(e);
     }
-    assert.deepEqual([...union].sort(), [...all].sort(), `stage ${stage}: the isolates of the groups draw what is drawn with nothing isolated`);
+    assert.deepEqual([...union].sort(), [...expectedUnion].sort(), `stage ${stage}: the isolates draw the active groups' primitive elements`);
+    assert.deepEqual([...union].sort(), [...all].sort(), `stage ${stage}: and those are what is drawn with nothing isolated`);
   }
 });
 
@@ -419,7 +438,7 @@ test("M5: a plane and its flip keep complementary halves of the nodes and cut th
   assert.ok(faceA[0]!.area > 0.1, "the face is a face");
 });
 
-/** The planes' offsets this oracle cannot take to the viewport: a plane beyond the model's box (more than about 0.01 of it) makes `PlaneGizmos.place` throw (reproducer in the PR that added this file). */
+/** The planes' offsets this oracle cannot take to the viewport: a plane beyond the model's box (more than about 0.01 of it) makes `PlaneGizmos.place` throw (#3419; once its fix lands, the viewport test above can take -1e9 and this constant goes). */
 const KERNEL_ONLY_OFFSET = -1e9;
 
 test("M5: a plane every node survives is no plane, flipped or not (a plane just outside the model, in the viewport)", async () => {
@@ -550,7 +569,8 @@ test("negative controls: every checker fails on data it must refuse", () => {
   const move = (s: number) => Float32Array.from(base, (b, i) => b + s * d[i]!);
   const at = (s: number) => move(s);
   const squared = (s: number) => move(s * s);
-  assert.equal(checkLinear(base, at(10), at(20), "linear"), 20 * 0.3 + 3 - 3 > 0 ? checkLinear(base, at(10), at(20), "linear") : 0);
+  // The largest coordinate at 2s moves by 20 * 0.3 = 6.
+  assert.ok(Math.abs(checkLinear(base, at(10), at(20), "linear") - 6) < 1e-5);
   assert.throws(() => checkLinear(base, squared(10), squared(20), "squared"), /twice the displacement/);
   const ids = Float64Array.from([1, 2, 3]);
   const closed = (): Xyz => [0.1, 0.2, 0.3];
