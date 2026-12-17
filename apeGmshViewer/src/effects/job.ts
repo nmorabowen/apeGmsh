@@ -28,7 +28,12 @@
 // - the store holds `{ key, status, reason? }` (the `jobStatus` event); the
 //   value stays here and is served only for the store's current key, unless
 //   the spec delivers a small value to its own slot (`deliver`). A spec whose
-//   slot already carries the status (`slot`) dispatches no `jobStatus`.
+//   slot already carries the status (`slot`) dispatches no `jobStatus`, and
+//   clearing the status when its key goes null is then the slot's reducer's job
+//   (for `resultStep`, `withPhase` resets it when the phase leaves the step).
+// - `run` may read only what `key` reads plus `invalidatedBy` (all of `reads`
+//   by default): a read outside them could change the value with no new request.
+//   test/contract/effects.test.ts and stepRead.test.ts probe it.
 //
 // `sync` is a store listener. It never dispatches: the outcome lands after an
 // `await`, past the listener that asked for it.
@@ -49,8 +54,8 @@ export class Refusal extends Error {}
 const ABANDONED = null;
 
 export interface JobSpec<V> {
-  /** The store slot its status is reported to (`s.jobs[name]`). */
-  name: JobName;
+  /** The store slot its status is reported to (`s.jobs[name]`); a spec with a `slot` reports to that instead, and only names itself. */
+  name: JobName | "resultStep";
   /** Every store path `key` and `run` read, as data. The full key is the value at each; test/contract/effects.test.ts probes them. */
   reads: readonly StatePath[];
   /**
@@ -193,7 +198,7 @@ export class Job<V> {
 
   /** The status the store holds for this job: its slot's, or `jobs`'. */
   private status(s: State): JobStatus | null {
-    return (this.spec.slot ? this.spec.slot(s) : s.jobs[this.spec.name]) ?? null;
+    return (this.spec.slot ? this.spec.slot(s) : s.jobs[this.spec.name as JobName]) ?? null;
   }
 
   private fullKey(s: State): unknown[] {
@@ -281,6 +286,6 @@ export class Job<V> {
 
   private report(status: JobStatus | null): void {
     if (this.spec.slot) return;
-    this.store.dispatch({ type: "jobStatus", job: this.spec.name, status });
+    this.store.dispatch({ type: "jobStatus", job: this.spec.name as JobName, status });
   }
 }

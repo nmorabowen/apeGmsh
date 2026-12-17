@@ -364,3 +364,33 @@ test("(e) the key follows the declared reads only: a contour scan or range updat
     h.effects.dispose();
   }
 });
+
+// ---- invalidatedBy ----------------------------------------------------------------------------
+
+test("(a) the results file read again is read again for the same key; the model read again, with the same key, is not", async () => {
+  const h = await open(...HINGES);
+  try {
+    const calls: number[] = [];
+    const real = h.host.readStep.bind(h.host);
+    h.host.readStep = (req: Req) => (calls.push(req.step), real(req));
+    at(h, 0, 2);
+    await quiesce(h);
+    const first = h.effects.currentStep();
+    assert.ok(first);
+    assert.equal(calls.length, 1);
+    // `results` is the key's one invalidating read: its replacement never serves the old data.
+    assert.ok(await h.effects.openResults(HINGES[1]));
+    await quiesce(h);
+    await until(() => h.effects.currentStep() !== null && h.effects.currentStep() !== first, "the step read again from the new index");
+    assert.equal(calls.length, 2, "one more read for the results read again");
+    const second = h.effects.currentStep();
+    // The model read again changes `decls`, which the key already names (the plane digest, when it matters): the same key is not a new read.
+    assert.ok(await h.effects.open(HINGES[0]));
+    await quiesce(h);
+    await flush();
+    assert.equal(calls.length, 2, "the model read again does not read the step again");
+    assert.equal(h.effects.currentStep(), second, "and the data kept is still served");
+  } finally {
+    h.effects.dispose();
+  }
+});

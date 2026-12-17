@@ -7,12 +7,14 @@
 // The state's `resultStep` slot (`loading`, `ready`, `failed` with its error,
 // for the step shown) stays the one the selectors and the viewport read: the
 // job's `begin` and `deliver` dispatch the same `resultStep` events the effect
-// did, and `jobs.resultStep` carries the key and the status. The step's data is
+// did; the slot, with its `key`, is the job's status, so `jobs` never holds this
+// job. The step's data is
 // the job's value (`Effects.currentStep()` serves it for the current key only).
 
 import type { BlobStore } from "../state/blobs.ts";
 import type { ElementComponent } from "../state/contour.ts";
-import { crackFieldOf, elementShownOf, principalFieldOf, shellCrackFieldOf } from "../state/selectors.ts";
+import { crackFieldOf, principalFieldOf, shellCrackFieldOf } from "../state/selectors.ts";
+import { elementShownOf } from "../state/selectors/contour.ts";
 import { planeDigestOf } from "../state/tensor.ts";
 import type { Event, LineStationComponent, State } from "../state/types.ts";
 import type { Bridge } from "./bridge.ts";

@@ -295,6 +295,8 @@ export class Effects {
   // -- V4c1: the contour's step range and history scan ------------------------
 
   /** The step data the last step range was measured on, and its key (a re-fetch or another pick measures again). */
+  /** The results step the contour last looked at, `<stage>|<step>`; a change forgets the range measured for the one before. */
+  private shownStep: string | null = null;
   private rangeFor: { key: string; data: StepData } | null = null;
   /** The running history scan: its id (main echoes it) and key. */
   private scanRun: { id: number; key: string } | null = null;
@@ -550,6 +552,12 @@ export class Effects {
    * the key on screen; a new field, component, stage or file cancels it.
    */
   private syncContour(s: State): void {
+    // A step left and come back to is measured as a fresh run at it would be (ADR 0145 D5): a failed range is tried again, even when the step's data is the one kept.
+    const shown = s.phase.at?.kind === "results" ? `${s.phase.at.stage}|${s.phase.at.step}` : null;
+    if (shown !== this.shownStep) {
+      this.shownStep = shown;
+      this.rangeFor = null;
+    }
     const v = contourView(s);
     if (v.state !== "ready" && v.state !== "element") {
       if (this.scanRun) this.stopScan();
