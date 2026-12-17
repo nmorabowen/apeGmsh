@@ -395,3 +395,32 @@ test("(g) the beam stations read from the results go with them: a results file r
     h.effects.dispose();
   }
 });
+
+test("(f) a geometry left stale after a failed read is read again only by a change of the file, never by an event that touches nothing of it", async () => {
+  const reads: { release: () => void }[] = [];
+  const x = harness({
+    bridge: {
+      openGeometry: () =>
+        new Promise((resolve) => {
+          reads.push({ release: () => resolve({ ok: false as const, error: "half written" }) });
+        }),
+    },
+  });
+  const geometry = "G.geometry.h5";
+  try {
+    const p = x.effects.openGeometry(geometry);
+    x.store.dispatch({ type: "fileChanged", path: geometry });
+    reads[0]!.release();
+    assert.equal(await p, false);
+    assert.equal(x.store.get().artifacts.geometry?.status, "failed");
+    assert.equal(x.store.get().artifacts.geometry?.stale, true, "the change during the read is unread");
+    for (const on of [true, false, true]) x.store.dispatch({ type: "setPlaying", on });
+    for (let i = 0; i < 4; i++) await tick();
+    assert.equal(reads.length, 1, "an event that touches nothing of the geometry does not read it again");
+    x.store.dispatch({ type: "fileChanged", path: geometry });
+    await tick();
+    assert.equal(reads.length, 2, "a change of the file does");
+  } finally {
+    x.effects.dispose();
+  }
+});
