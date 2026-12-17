@@ -1,0 +1,279 @@
+// O7, incremental cost (ADR 0145 D7), on a real `Viewport` driven through `onState` in Node (test/contract/headless.ts):
+// per gesture, on every fixture the scene oracles walk, what each registered layer (src/renderer/layers/registry.ts)
+// cost and how many frames were asked for.
+//
+// - builds and updates: how the registry synced each layer. A layer builds when a structure read of its spec was
+//   replaced, and updates in place when only its cursor reads were (the step on screen and its data, the deformed
+//   positions: ADR 0145 D2, ADR 0098 A4.2).
+// - allocations: the buffers a layer attached to a geometry while it synced (`setAttribute`, `setIndex`). An update in
+//   place writes into the buffers it has; a new buffer is a rebuild, whatever the registry called it.
+// - idle frames: frames asked for while the scene drawn had not changed since the last frame (ADR 0145 D4).
+//
+// The rules, each with the fix its message names:
+//
+// R1 scrub (one step within the stage, read to the end): no layer builds, and no layer allocates.
+// R2 deform-scale drag (three ticks, then settled): no layer builds, and no layer allocates.
+// R3 orbit (five turns of the navigator, the camera written back): no layer syncs or allocates.
+// R4 hide a group: a layer that reads neither the drawn set nor the hidden list does not sync.
+// R5 a card switched off, then on: no other layer builds.
+// R6 a UI-only event (`setSelectThrough`): no layer syncs, and no frame is asked for.
+// R7 every gesture but the orbit (the camera is outside the scene digest): no idle frame.
+//
+// What fails today and is not this slice's to fix is in ALLOCATES (a layer that still rebuilds its buffers on a cursor
+// update), which may only shrink: an entry no run observes fails, as scene.test.ts's KNOWN does.
+
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import * as THREE from "three";
+import { LAYER_SPECS } from "../../src/renderer/layers/registry.ts";
+import type { Viewport } from "../../src/renderer/viewport.ts";
+import type { Event, State } from "../../src/state/types.ts";
+import { opened, tick, withThemeTarget } from "../contour/harness.ts";
+import { sceneOf, settle, viewportOver, type Opened } from "./headless.ts";
+import { digest, snapshot } from "./sceneSnapshot.ts";
+
+type LayerName = keyof typeof LAYER_SPECS;
+const NAMES = Object.keys(LAYER_SPECS) as LayerName[];
+
+const fixture = (name: string) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
+
+/** scene.test.ts's fixtures (the reactions set aside: it is written per run), so every registered layer draws on one. */
+const FIXTURES: [string, string][] = [
+  ["ladruno_hinges3d.h5", "ladruno_hinges3d.ladruno"],
+  ["ladruno_springs3d.h5", "ladruno_springs3d.ladruno"],
+  ["ladruno_cracks3d.h5", "ladruno_cracks3d.ladruno"],
+  ["ladruno_quad2d.h5", "ladruno_quad2d.ladruno"],
+  ["ladruno_frame3d.h5", "ladruno_frame3d.ladruno"],
+  ["ladruno_shells3d.h5", "ladruno_shells3d.ladruno"],
+  ["contour_staged.h5", "contour_staged.results.h5"],
+];
+
+/** Every registered card on, the deformed shape and its ghost, a section plane (the caps) and the first step: the state each gesture starts from. */
+const SETUP: Event[] = [
+  ...Object.values(LAYER_SPECS).flatMap((spec): Event[] => (spec.card ? [{ type: spec.card, on: true } as Event] : [])),
+  { type: "setDeform", on: true },
+  { type: "setReferenceGhost", on: true },
+  { type: "addClipPlane", normal: [1, 0, 0] },
+  { type: "setClipOffset", id: "plane-1", offset: 0.5 },
+  { type: "setPhase", at: { kind: "results", stage: 0, step: 0 } },
+];
+
+/**
+ * Layers that still allocate new buffers on a cursor update, and why: may only shrink. Each entry names the gesture
+ * and the layer exactly as the failure does; an entry no run observes fails (it was fixed: delete it).
+ */
+const ALLOCATES: readonly { case: string; reason: string }[] = [];
+
+// ---------------------------------------------------------------------------
+// The spies: which layer is syncing, how the registry synced it, what it allocated.
+
+/** the layer whose sync is running, or null */
+let syncing: LayerName | null = null;
+const allocations = new Map<LayerName, number>();
+for (const proto of [THREE.BufferGeometry.prototype]) {
+  for (const k of ["setAttribute", "setIndex"] as const) {
+    const orig = proto[k] as (...a: unknown[]) => unknown;
+    (proto as unknown as Record<string, unknown>)[k] = function (this: unknown, ...a: unknown[]) {
+      if (syncing) allocations.set(syncing, (allocations.get(syncing) ?? 0) + 1);
+      return orig.apply(this, a);
+    };
+  }
+}
+
+/** Each layer's syncs, as the registry ran them. On a registry with no cursor reads every sync is a build. */
+const builds = new Map<LayerName, number>();
+const updates = new Map<LayerName, number>();
+for (const name of NAMES) {
+  const spec = LAYER_SPECS[name] as { sync: (...a: unknown[]) => boolean };
+  const orig = spec.sync;
+  spec.sync = (...a: unknown[]) => {
+    builds.set(name, (builds.get(name) ?? 0) + 1);
+    const was = syncing;
+    syncing = name;
+    try {
+      return orig(...a);
+    } finally {
+      syncing = was;
+    }
+  };
+}
+
+interface Cost {
+  builds: Partial<Record<LayerName, number>>;
+  updates: Partial<Record<LayerName, number>>;
+  allocations: Partial<Record<LayerName, number>>;
+  frames: number;
+  idle: number;
+}
+
+const record = (m: Map<LayerName, number>) => Object.fromEntries([...m].filter(([, n]) => n > 0)) as Partial<Record<LayerName, number>>;
+
+// ---------------------------------------------------------------------------
+
+type Rig = { h: Opened; v: ReturnType<typeof viewportOver>; watch: () => void; lastDrawn: () => string | null };
+
+const rigs: Rig[] = [];
+after(() => {
+  for (const { h, v } of rigs) {
+    v.dispose();
+    h.effects.dispose();
+    h.host.close();
+  }
+});
+
+async function rig(model: string, results: string): Promise<Rig> {
+  const h = withThemeTarget(await opened(fixture(model), fixture(results)));
+  const v = viewportOver(h);
+  const scene = sceneOf(v.viewport);
+  let lastDrawn: string | null = null;
+  v.renderer.onRender = (s) => {
+    if (s === scene) lastDrawn = digest(snapshot(scene));
+  };
+  const r: Rig = { h, v, watch: () => {}, lastDrawn: () => lastDrawn };
+  rigs.push(r);
+  for (const e of SETUP) h.store.dispatch(e);
+  await settle(h, v.viewport, "the setup", () => v.frames.flush());
+  await tick();
+  v.frames.flush();
+  return r;
+}
+
+/** Run one gesture (events dispatched in order, or an action) to its settled end, and what it cost. */
+async function measure(r: Rig, what: string, gesture: Event[] | (() => void)): Promise<Cost> {
+  const { h, v } = r;
+  const scene = sceneOf(v.viewport);
+  builds.clear();
+  updates.clear();
+  allocations.clear();
+  let frames = 0, idle = 0;
+  const look = () => {
+    if (v.frames.pending) {
+      frames++;
+      if (digest(snapshot(scene)) === r.lastDrawn()) idle++;
+    }
+    v.frames.flush();
+  };
+  const off = h.store.subscribe(() => look());
+  try {
+    if (typeof gesture === "function") {
+      gesture();
+      look();
+    } else for (const e of gesture) h.store.dispatch(e);
+    await settle(h, v.viewport, what, look);
+    // The viewport's own follow-up dispatches (a layer's report, the camera write-back) run in later tasks.
+    for (let i = 0; i < 3; i++) {
+      await tick();
+      look();
+    }
+  } finally {
+    off();
+  }
+  return { builds: record(builds), updates: record(updates), allocations: record(allocations), frames, idle };
+}
+
+const groupsOf = (s: State): string[] => Object.values(s.decls).filter((d) => d.kind === "physical_group").map((d) => d.path);
+const reads = (name: LayerName): readonly string[] => [...LAYER_SPECS[name].reads, ...LAYER_SPECS[name].uses];
+
+/** Each failure's case: the rule, the fixture, the gesture and the layer. Matched against ALLOCATES. */
+const observed = new Set<string>();
+let ran = 0;
+
+for (const [model, results] of FIXTURES) {
+  test(`O7 ${results}: builds, updates, allocations and frames per gesture`, async (t) => {
+    const r = await rig(model, results);
+    const failures: string[] = [];
+    const allocated = (rule: string, gesture: string, c: Cost) => {
+      for (const [layer, n] of Object.entries(c.allocations)) {
+        const k = `${rule} ${gesture}: ${layer} allocated`;
+        observed.add(k);
+        if (!ALLOCATES.some((a) => a.case === k)) failures.push(`${k} ${n} buffers on a cursor update: write into the buffers it has (an update in place), or list it in ALLOCATES with the issue`);
+      }
+    };
+    const built = (rule: string, gesture: string, c: Cost) => {
+      for (const [layer, n] of Object.entries(c.builds))
+        failures.push(`${rule} ${gesture}: ${layer} built ${n} times; a read the ${gesture} moves is declared as structure (name it in the spec's \`cursor\`)`);
+    };
+    const quiet = (rule: string, gesture: string, c: Cost) => {
+      if (c.idle > 0) failures.push(`${rule} ${gesture}: ${c.idle} of ${c.frames} frames asked for with the scene unchanged (ADR 0145 D4: a frame only when the scene digest differs)`);
+    };
+    const report = (gesture: string, c: Cost) => t.diagnostic(`${gesture}: ${JSON.stringify(c)}`);
+
+    const s = r.h.store.get();
+    const at = s.phase.at;
+    assert.ok(at?.kind === "results", `${results}: the setup shows a results step`);
+    const steps = s.results!.stages[at.stage]!.time.length;
+    assert.ok(steps >= 2, `${results}: a stage with at least two steps`);
+
+    // R1 scrub.
+    const scrub = await measure(r, "scrub", [{ type: "setResultStep", step: (at.step + 1) % steps }]);
+    report("scrub", scrub);
+    built("R1", "scrub", scrub);
+    allocated("R1", "scrub", scrub);
+    quiet("R7", "scrub", scrub);
+
+    // R2 deform-scale drag.
+    const scale0 = r.h.store.get().deform.scale;
+    const drag = await measure(r, "scale", [1.25, 1.5, 1.75].map((k): Event => ({ type: "setDeformScale", scale: scale0 * k })));
+    report("scale", drag);
+    built("R2", "scale", drag);
+    allocated("R2", "scale", drag);
+    quiet("R7", "scale", drag);
+
+    // R3 orbit.
+    const pivot = new THREE.Vector3(...(r.h.store.get().mesh!.center as [number, number, number]));
+    const orbit = await measure(r, "orbit", () => {
+      for (let i = 0; i < 5; i++) {
+        r.v.viewport.nav.orbit(pivot, 0.05, 0.01);
+        r.v.frames.flush();
+      }
+    });
+    report("orbit", orbit);
+    for (const layer of new Set([...Object.keys(orbit.builds), ...Object.keys(orbit.updates)])) failures.push(`R3 orbit: ${layer} synced; the camera is outside every layer's reads`);
+    for (const [layer, n] of Object.entries(orbit.allocations)) failures.push(`R3 orbit: ${layer} allocated ${n} buffers`);
+
+    // R4 hide a group.
+    const group = groupsOf(r.h.store.get())[0];
+    if (group) {
+      const hide = await measure(r, "hide", [{ type: "setHidden", hidden: true, decls: [group] }]);
+      report("hide", hide);
+      for (const layer of NAMES) {
+        const touched = (hide.builds[layer] ?? 0) + (hide.updates[layer] ?? 0);
+        const follows = reads(layer).some((p) => p === "drawn" || p === "visibility" || p === "visibility.hidden" || p === "positions" || p === "points");
+        if (touched && !follows) failures.push(`R4 hide: ${layer} synced ${touched} times, and it reads neither the drawn set nor the hidden list`);
+      }
+      quiet("R7", "hide", hide);
+      const show = await measure(r, "show", [{ type: "setHidden", hidden: false, decls: [group] }]);
+      quiet("R7", "show", show);
+    }
+
+    // R5 each card off, then on.
+    for (const name of NAMES) {
+      const card = LAYER_SPECS[name].card;
+      if (!card) continue;
+      for (const on of [false, true]) {
+        const gesture = `${card} ${on ? "on" : "off"}`;
+        const c = await measure(r, gesture, [{ type: card, on } as Event]);
+        for (const [layer, n] of Object.entries(c.builds)) if (layer !== name) failures.push(`R5 ${gesture}: ${layer} built ${n} times; only ${name} changed`);
+        quiet("R7", gesture, c);
+      }
+    }
+
+    // R6 a UI-only event.
+    const ui = await measure(r, "setSelectThrough", [{ type: "setSelectThrough", on: !r.h.store.get().selection.through }]);
+    report("setSelectThrough", ui);
+    for (const layer of new Set([...Object.keys(ui.builds), ...Object.keys(ui.updates)])) failures.push(`R6 setSelectThrough: ${layer} synced; the event draws nothing`);
+    if (ui.frames) failures.push(`R6 setSelectThrough: ${ui.frames} frames asked for; the event draws nothing`);
+
+    ran++;
+    assert.deepEqual(failures, [], failures.join("\n"));
+  });
+}
+
+test("ALLOCATES only shrinks: every entry is still observed", (t) => {
+  if (ran < FIXTURES.length) return t.skip("the O7 tests did not all run (a name filter?)");
+  const stale = ALLOCATES.filter((a) => !observed.has(a.case));
+  assert.deepEqual(stale.map((a) => a.case), [], "fixed: delete these from ALLOCATES");
+});
+
+export type { Viewport };
