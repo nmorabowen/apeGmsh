@@ -13,11 +13,10 @@ import type { LadrunoLineStationStep } from "./reader/ladruno.ts";
 import type { BlobStore } from "./state/blobs.ts";
 import { loadGeometry } from "./state/geometry.ts";
 import { loadModel } from "./state/load.ts";
-import { columnOf, finiteRange, finiteRangeOf, gaussCellValues, gaussFields, isNodeTopology } from "./state/contour.ts";
+import { finiteRange, finiteRangeOf, gaussCellValues, gaussFields, isNodeTopology } from "./state/contour.ts";
 import { applyPlan, planFor, planRange, type ExtrapPlan } from "./state/extrapolation.ts";
-import { missingDrawnNodes, spatialNdm } from "./state/deform.ts";
-import { collapseZeroLength, vertexDisplacements } from "./state/kernels/deform.ts";
-import { withGeometryNodes, type NodalRows } from "./state/geometryNodes.ts";
+import { spatialNdm } from "./state/deform.ts";
+import { collapseZeroLength } from "./state/kernels/deform.ts";
 import { buildLineDiagram3D, joinLadrunoElements, stateObjectDigest, visibleLineDigest } from "./state/lineDiagram.ts";
 import type { StationPoints } from "./state/gaussPoints.ts";
 import { buildHinges3D, smartHingeSize } from "./state/hinges.ts";
@@ -30,6 +29,7 @@ import { UserFileFeed, userCombinationColumn, userResultColumn } from "./effects
 import { Job, logThrown, thrownText } from "./effects/job.ts";
 import { elementJoinJob } from "./effects/elementJoin.ts";
 import { stepJob } from "./effects/step.ts";
+import { deformJob, type DeformRead } from "./effects/deform.ts";
 import { materialTestJobOf } from "./state/materialTest.ts";
 import { materialTestCsvName, materialTestCsvOf, materialTestPointsOf } from "./state/materialTestForm.ts";
 import type { MaterialTestRun } from "./state/types.ts";
@@ -39,7 +39,7 @@ import { focusOf } from "./renderer/selection.ts";
 import { elementMaskOf, visibleMaps } from "./state/kernels/visible.ts";
 import { applyTheme } from "./theme/tokens.ts";
 import { membersOf, setKindOf } from "./state/workspace.ts";
-import type { ArtifactKind, ContourScan, ElementJoinVerdict, LineDiagramBeamSummary, LineStationComponent, MeshInfo, ParticleStageInfo, ResultsInfo, State, WorkspaceEdit, WorkspaceIn, WorkspacePageEdit, WorkspaceSaveIn } from "./state/types.ts";
+import type { ArtifactKind, ContourScan, ElementJoinVerdict, LineDiagramBeamSummary, LineStationComponent, ParticleStageInfo, ResultsInfo, State, WorkspaceEdit, WorkspaceIn, WorkspacePageEdit, WorkspaceSaveIn } from "./state/types.ts";
 import { VARIANT_DOORS, type Bridge, type FrameTarget, type OpenSet, type StudyFeed } from "./effects/bridge.ts";
 import { blobRefsOf, derivedBlocks, derivedReadOf, modelExtras, parseRefusal, provenanceStatus, sameArray, withNodes, type DerivedRead, type DisplacementData, type StepData } from "./effects/data.ts";
 
@@ -162,6 +162,7 @@ export class Effects {
     this.aem = new AemFeed(store, bridge);
     this.elementJoin = new Job(elementJoinJob(blobs), store);
     this.stepJob = new Job(stepJob(store, blobs, bridge), store);
+    this.deformJob = new Job(deformJob(blobs, () => this.currentStep()), store);
     this.particlePicks = new ParticlePickFeed(store, bridge, () => ({ gen: this.particleGen, setData: this.particleSetData }));
     this.setWindowMs = opts.setWindowMs ?? 1000;
     // VU9a: the sets panel's saves reach main in every mode; main writes only from the human's window and refuses the rest.
@@ -209,8 +210,8 @@ export class Effects {
       this.store.subscribe((s) => this.syncContour(s)),
       // V4c2a: the picked element field's rows joined to the mesh.
       this.store.subscribe((s) => this.syncJoin(s)),
-      // V4d: the displacement of the step shown, and the count of drawn nodes without one.
-      this.store.subscribe((s) => this.syncDeform(s)),
+      // V4d: the displacement of the step shown, and the count of drawn nodes without one (a Job, after the step's).
+      this.store.subscribe((s) => this.deformJob.sync(s)),
       // 3-D line diagram step range and history scan.
       this.store.subscribe((s) => this.syncLineDiagram(s)),
       // The node markers' size, chosen when they turn on and the size is automatic.
@@ -372,8 +373,9 @@ export class Effects {
         }
       } else if (data.lineDiagram && data.lineDiagram.component === s.lineDiagram.component) {
         const dv = deformView(s);
+        const disp = this.currentDisplacement();
         const deformActive = s.deform.on && (dv.state === "ready" || dv.state === "partial" || dv.state === "loading");
-        const deformCtx = s.deform.on ? `def:${dv.state}:${s.deform.scale}:${this.disp?.key ?? "none"}` : "undef";
+        const deformCtx = s.deform.on ? `def:${dv.state}:${s.deform.scale}:${disp?.key ?? "none"}` : "undef";
         const lineElementArr = s.mesh ? this.blobs.i32(s.mesh.lineElement) : null;
         const visibleIndices = s.mesh
           ? visibleMaps(
@@ -417,10 +419,10 @@ export class Effects {
               const basePos = this.blobs.f32(s.mesh.linePositions);
               let drawnLinePositions = basePos;
               let deformApplied = false;
-              if (deformActive && this.disp && this.disp.key === dv.keys.disp && this.disp.line.d.length === basePos.length) {
+              if (deformActive && disp && disp.key === dv.keys.disp && disp.line.d.length === basePos.length) {
                 drawnLinePositions = new Float32Array(basePos.length);
                 const scale = s.deform.scale;
-                const rawLine = this.disp.line.d;
+                const rawLine = disp.line.d;
                 for (let i = 0; i < basePos.length; i++) {
                   drawnLinePositions[i] = basePos[i]! + scale * rawLine[i]!;
                 }
@@ -765,87 +767,12 @@ export class Effects {
 
   // -- V4d: the deformed shape --------------------------------------------------
 
-  /** The displacement last computed, and the count key last counted (each recomputed only when its key changes). */
-  private disp: DisplacementData | null = null;
-  private countedFor: string | null = null;
-
-  /** The displacement of the step shown (null before it is computed); the viewport checks its key against the state's. */
-  currentDisplacement(): DisplacementData | null {
-    return this.disp;
-  }
-
   /**
-   * Once the step shown is here: its displacement at every vertex (when the
-   * displacement key changed: another step, file read, mesh or axes), and the
-   * count of drawn nodes without one (when the count key changed: also the
-   * hidden set). The keys carry the results-read count, so a re-read of the
-   * same path is computed again, never reused.
+   * The displacement of the step shown, once it is made and counted (effects/deform.ts, a Job: ADR 0145 D5); null
+   * before, and for any key but the store's current one. The viewport checks its key against the state's.
    */
-  private syncDeform(s: State): void {
-    const v = deformView(s);
-    if (v.state !== "loading" && v.state !== "ready" && v.state !== "partial") return;
-    const at = s.phase.at;
-    const data = this.currentStep();
-    if (at?.kind !== "results" || !data || data.stage !== at.stage || data.step !== at.step || s.resultStep?.status !== "ready") return;
-    const mesh = s.mesh!;
-    if (this.disp?.key !== v.keys.disp) {
-      const [dx, dy, dz] = v.datasets;
-      const row = (name: string): Float64Array => {
-        const r = data.nodal[name];
-        if (!(r instanceof Float64Array)) throw new Error(`deformed shape: the step data has no ${name}`);
-        return r;
-      };
-      const recordedRows = [row(dx), row(dy), dz === null ? null : row(dz)] as const;
-      const ids = this.blobs.get(v.nodeIds);
-      if (!(ids instanceof Float64Array)) throw new TypeError(`deformed shape: ${v.nodeIds.id} is not f64`);
-      const lineNodes = this.blobs.get(mesh.vertexNodes.line) as Float64Array;
-      const triNodes = this.blobs.get(mesh.vertexNodes.tri) as Float64Array;
-      // opensees 2.41.0: the geometry nodes (no OpenSees node, so never recorded) are placed from the analysis nodes, never counted missing.
-      const { column, rows } = this.withGeometry(mesh, { column: columnOf(ids), rows: recordedRows }, triNodes);
-      const edgeNodes = this.blobs.get(mesh.vertexNodes.edge) as Float64Array;
-      const fe = mesh.frameExtrusion;
-      this.disp = {
-        key: v.keys.disp,
-        line: vertexDisplacements(lineNodes, column, rows),
-        tri: vertexDisplacements(triNodes, column, rows),
-        edge: vertexDisplacements(edgeNodes, column, rows),
-        nodal: { column, rows },
-        ...(fe
-          ? {
-              frameTri: vertexDisplacements(this.blobs.get(fe.triNodes) as Float64Array, column, rows),
-              frameEdge: vertexDisplacements(this.blobs.get(fe.edgeNodes) as Float64Array, column, rows),
-              offsetLine: vertexDisplacements(this.blobs.get(fe.offsetLineNodes) as Float64Array, column, rows),
-              offsetJoint: vertexDisplacements(this.blobs.get(fe.offsetJointNodes) as Float64Array, column, rows),
-            }
-          : {}),
-      };
-    }
-    if (s.deform.measured?.key === v.keys.count || this.countedFor === v.keys.count) return;
-    this.countedFor = v.keys.count;
-    const { lineMap, triMap } = visibleMaps(mesh.legend, s.visibility.hidden, this.blobs.i32(mesh.lineGroup), this.blobs.i32(mesh.triGroup), elementMaskOf(s, mesh, this.blobs));
-    const n = missingDrawnNodes(
-      this.blobs.get(mesh.vertexNodes.line) as Float64Array,
-      this.blobs.get(mesh.vertexNodes.tri) as Float64Array,
-      this.disp.line.missing,
-      this.disp.tri.missing,
-      lineMap,
-      triMap,
-    );
-    const key = v.keys.count;
-    queueMicrotask(() => this.store.dispatch({ type: "deformMeasured", key, drawn: n.drawn, missing: n.missing }));
-  }
-
-  /** The step's nodal rows with the model's geometry nodes placed (state/geometryNodes.ts); the rows as read when it has none. */
-  private withGeometry(mesh: MeshInfo, rec: NodalRows, triNodes: Float64Array): NodalRows {
-    const gn = mesh.geometryNodes;
-    if (!gn || !mesh.nodes) return rec;
-    const table = {
-      tags: this.blobs.get(gn.tags) as Float64Array,
-      diaphragm: this.blobs.get(gn.diaphragm) as Float64Array,
-      diaphragms: gn.diaphragms.map((d) => ({ perp: d.perp, nodes: this.blobs.get(d.nodes) as Float64Array })),
-    };
-    const nodes = { ids: this.blobs.get(mesh.nodes.ids) as Float64Array, xyz: this.blobs.get(mesh.nodes.xyz) as Float64Array };
-    return withGeometryNodes(rec, table, nodes, triNodes);
+  currentDisplacement(): DisplacementData | null {
+    return this.deformJob.value(this.store.get())?.disp ?? null;
   }
 
   /** Read a results file's index into the store; the latest open wins. */
@@ -1393,6 +1320,8 @@ export class Effects {
   private readonly elementJoin: Job<ElementJoinVerdict>;
   /** The results step the phase names (effects/step.ts, a Job: ADR 0145 D5). */
   private readonly stepJob: Job<StepData>;
+  /** The displacement of the step shown and its count of drawn nodes without one (effects/deform.ts, a Job: ADR 0145 D5). */
+  private readonly deformJob: Job<DeformRead>;
 
   /**
    * ADR 0134 D5: main's particle measure or capture run (main/modes/measure.ts). It
@@ -1529,6 +1458,7 @@ export class Effects {
     for (const f of this.off.splice(0)) f();
     this.elementJoin.dispose();
     this.stepJob.dispose();
+    this.deformJob.dispose();
   }
 
   /** Jump to the user code that declared something; without V2f it says so. */

@@ -50,10 +50,10 @@ const exact = (f) => `^${f.replace(/[.]/g, "\.")}$`;
 // src/state/kernels/ has no importer until it is listed here.
 const KERNEL_IMPORTERS = {
   "src/state/kernels/deform.ts": [
-    "src/effects.ts", "src/renderer/caps.ts", "src/renderer/cracks.ts", "src/renderer/lineDiagram.ts", "src/renderer/loads.ts",
+    "src/effects.ts", "src/effects/deform.ts", "src/renderer/caps.ts", "src/renderer/cracks.ts", "src/renderer/lineDiagram.ts", "src/renderer/loads.ts",
     "src/renderer/positions.ts", "src/renderer/viewport.ts",
   ],
-  "src/state/kernels/visible.ts": ["src/effects.ts", "src/renderer/lineDiagram.ts", "src/renderer/sceneInputs.ts", "src/spec/manifest.ts"],
+  "src/state/kernels/visible.ts": ["src/effects.ts", "src/effects/deform.ts", "src/renderer/lineDiagram.ts", "src/renderer/sceneInputs.ts", "src/spec/manifest.ts"],
   "src/state/kernels/nodeCoords.ts": [
     "src/state/hinges.ts", "src/state/loadArrows.ts", "src/state/reactions.ts", "src/state/springs.ts", "src/state/supports.ts", "src/state/vectors.ts",
   ],

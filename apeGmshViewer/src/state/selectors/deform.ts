@@ -88,6 +88,8 @@ export function deformView(s: State): DeformView {
   if (!d.ok) return { state: d.state, reason: d.reason };
   const m = s.deform.measured;
   if (!m || m.key !== d.draw.keys.count) return { state: "loading", ...d.draw };
+  // ADR 0145 D5: the displacement of the step shown could not be made; the mesh is drawn undeformed and the banner says why.
+  if (m.error !== undefined) return { state: "refused", reason: m.error };
   return m.missing > 0 ? { state: "partial", drawn: m.drawn, missing: m.missing, ...d.draw } : { state: "ready", drawn: m.drawn, ...d.draw };
 }
 

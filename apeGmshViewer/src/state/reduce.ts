@@ -937,7 +937,10 @@ function reduceEvent(s: State, e: Event): State {
       if (!Number.isInteger(e.drawn) || !Number.isInteger(e.missing) || e.missing < 0 || e.missing > e.drawn) {
         throw new RangeError(`deformMeasured: ${e.missing} missing of ${e.drawn} drawn nodes`);
       }
-      return { ...s, deform: { ...s.deform, measured: { key: e.key, drawn: e.drawn, missing: e.missing } } };
+      if (e.error !== undefined && (typeof e.error !== "string" || e.drawn !== 0 || e.missing !== 0)) {
+        throw new RangeError(`deformMeasured: a failed displacement counts no nodes and says why; got ${JSON.stringify(e)}`);
+      }
+      return { ...s, deform: { ...s.deform, measured: { key: e.key, drawn: e.drawn, missing: e.missing, ...(e.error !== undefined ? { error: e.error } : {}) } } };
     }
     case "resultStep": {
       // A status for a step that is no longer shown is dropped (the effects
