@@ -289,6 +289,7 @@ export class Viewport {
       projection: () => this.activeProjection,
       setProjection: (m) => this.setProjection(m),
       box: () => this.sliderBox(),
+      requestFrame: (fn) => this.page.frame(fn),
       // S3 review F2: an orthographic shot fits the canvas the chrome leaves, as the gizmo's handles do.
       frame: () => ({ fovDeg: this.perspCamera.fov, width: (this.host.clientWidth || 1) - this.panelWidth(), height: this.host.clientHeight || 1, ...(typeof document === "undefined" ? {} : { free: freeRectOf(this.gizmoView().width, this.gizmoView().height, chromeRects(document, this.gizmoView())) }) }),
     });

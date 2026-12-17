@@ -179,7 +179,7 @@ function loadingAt(s: State): string | null {
 /**
  * ADR 0145 D7 "settled": no read in flight anywhere in the state, the step
  * shown read (and, while the deformed shape shows, its displacement
- * computed), and no drag.
+ * computed) or its read failed, and no drag.
  */
 export function settled(h: Opened, v: Viewport): boolean {
   const s = h.store.get();
@@ -187,6 +187,9 @@ export function settled(h: Opened, v: Viewport): boolean {
   if (v.gizmoInput.dragging) return false;
   const at = s.phase.at;
   if (at?.kind !== "results") return true;
+  // A failed read of the step shown is settled too (ADR 0145 D7: ready or failed).
+  const r = s.resultStep;
+  if (r?.status === "failed" && r.stage === at.stage && r.step === at.step) return true;
   const d = h.effects.currentStep();
   if (!d || d.stage !== at.stage || d.step !== at.step) return false;
   const dv = deformView(s);

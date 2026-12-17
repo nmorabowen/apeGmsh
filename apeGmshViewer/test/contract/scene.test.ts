@@ -12,14 +12,26 @@
 //    if a frame is pending.
 // O3 one writer: within one sync pass (one `onState`), each object's
 //    `visible` and each buffer's `needsUpdate` is written by one method.
+//    Scope: only `Object3D.visible` and the `needsUpdate` of `BufferAttribute`
+//    and `InterleavedBuffer` are intercepted (not material properties,
+//    uniforms, draw ranges or instance counts), and a write is attributed to
+//    the method `onScene` called, so two sites under one callee count as one
+//    writer (e.g. rebuild's ghost.visible, reached through applyVisibility).
+//
+// O2's other half, no frame asked for when nothing changed, fails today on
+// every fixture (the guarded requestRender calls over-ask): the scripted
+// walk's count of such frames is pinned per fixture in IDLE_PIN, which ADR
+// 0145 S7 (the digest scheduler) lowers to 0.
 //
 // "Settled" is the ADR's: no read in flight in the state, the step shown read
 // (and its displacement, while the deformed shape shows), no drag.
 //
 // What fails today and cannot be fixed in this slice is in KNOWN, which may
-// only shrink: a divergence not in it fails, and an entry no run observes
-// fails too (it was fixed: delete it). Growing KNOWN_PIN is a maintainer gate
-// (ADR 0145 D8).
+// only shrink: a divergence not in it fails (an O3 case must match an entry
+// exactly, so a third writer of a known pair is new), and an entry no run
+// observes fails too (it was fixed: delete it). KNOWN_PIN equals KNOWN's
+// length: deleting an entry lowers it, and adding one is a visible pin bump,
+// a maintainer gate (ADR 0145 D8).
 //
 // Budget (per PR): DEFAULT_SEEDS = 4 random walks of WALK_LENGTH moves per
 // fixture beside the scripted walk, about 30 s for this file on the
@@ -35,7 +47,7 @@ import { fileURLToPath } from "node:url";
 import * as THREE from "three";
 import type { Viewport } from "../../src/renderer/viewport.ts";
 import type { Event, State } from "../../src/state/types.ts";
-import { opened } from "../contour/harness.ts";
+import { opened, tick } from "../contour/harness.ts";
 import { makeReactionSet } from "../spec/reactions.ts";
 import { drawnBy, fieldNames, freshHere, freshScene, movedState, sceneOf, settle, viewportOver, type Fresh, type Opened } from "./headless.ts";
 import { differences, digest, snapshot, type SceneSnapshot } from "./sceneSnapshot.ts";
@@ -78,8 +90,29 @@ export const KNOWN: readonly Known[] = [
   },
 ];
 
-/** KNOWN's length when it was last changed: lowering it is welcome, raising it is a maintainer gate (ADR 0145 D8). */
+/** KNOWN's length, exactly: lowering it with a fixed entry is welcome, raising it is a maintainer gate (ADR 0145 D8). */
 const KNOWN_PIN = 3;
+
+/** A failure KNOWN holds: an O3 case exactly, an O1 or O2 case followed by its detail. */
+function isKnown(failure: string): boolean {
+  return KNOWN.some((k) => failure === k.case || failure.startsWith(`${k.case} (`));
+}
+
+/**
+ * O2's other half (ADR 0145 D4): frames the scripted walk asks for while the
+ * scene has not changed, at most, per fixture. Measured on 9e6143d3; S7 lowers
+ * each to 0. Raising one is a maintainer gate.
+ */
+const IDLE_PIN: Record<string, number> = {
+  "ladruno_hinges3d.ladruno": 51,
+  "ladruno_springs3d.ladruno": 22,
+  "ladruno_cracks3d.ladruno": 25,
+  "ladruno_quad2d.ladruno": 14,
+  "ladruno_frame3d.ladruno": 21,
+  "ladruno_shells3d.ladruno": 31,
+  "contour_staged.results.h5": 9,
+  "reactions.results.h5": 9,
+};
 
 // ---------------------------------------------------------------------------
 // Fixtures, cards and moves.
@@ -366,8 +399,17 @@ for (const [model, results] of FIXTURES) {
         checks++;
       }
       await settle(h, v.viewport, "the walk", watch.look);
+      // A last look after the queued microtasks (the viewport's own follow-up dispatches) have run.
+      await tick();
+      watch.look();
       for (const w of new Set(watch.silent)) record(`O2 ${name}: the scene changed with no frame pending, ${w}`, `walk ${seed}: ${done.join(" → ")}`);
       t.diagnostic(`walk ${seed}: ${walk.length} moves, ${watch.idle} frames asked for with no change`);
+      if (seed === 0) {
+        const pin = IDLE_PIN[name];
+        if (pin === undefined) failures.push(`O2 ${name}: no IDLE_PIN entry (the scripted walk asked for ${watch.idle} frames with no change)`);
+        else if (watch.idle > pin) failures.push(`O2 ${name}: the scripted walk asked for ${watch.idle} frames with no change, past its pin ${pin} (ADR 0145 D4)`);
+        else if (watch.idle < pin) t.diagnostic(`the scripted walk asked for ${watch.idle} idle frames, under its pin ${pin}: lower IDLE_PIN`);
+      }
       watch.off();
       // O1 at the walk's end in a worker, with its own module instances; it runs beside the next walk.
       v.frames.flush();
@@ -378,68 +420,93 @@ for (const [model, results] of FIXTURES) {
     await Promise.all(workers);
     ran++;
     timings.push(`${name}: ${(performance.now() - t0).toFixed(0)} ms, ${checks} in-process and ${workers.length} worker O1 checks`);
-    const unknown = failures.filter((f) => !KNOWN.some((k) => f.startsWith(k.case)));
+    const unknown = failures.filter((f) => !isKnown(f));
     assert.deepEqual(unknown, [], unknown.join("\n"));
   });
 }
 
-test("O3 one writer: within one sync pass, each object's visible and each buffer's needsUpdate has one writer", async (t) => {
+/** O3 over one fixture's scripted moves: every case of a property written by more than one method in one pass. `plant` may add a writer first (the self-test). */
+async function o3Cases(model: string, results: string, plant: (v: Viewport) => void = () => {}): Promise<Set<string>> {
+  const cases = new Set<string>();
+  const h = await opened(path(model), path(results));
+  const v = viewportOver(h);
+  opens.push({ h, v });
+  plant(v.viewport);
+  const vp = v.viewport as unknown as { onState(s: State, prev: State | null): void };
+  const onState = vp.onState;
+  vp.onState = (s, prev) => {
+    const writes = new Map<object, Map<string, Set<string>>>();
+    const limit = Error.stackTraceLimit;
+    Error.stackTraceLimit = 60;
+    recording = (target, prop) => {
+      const w = writerOf(new Error().stack ?? "");
+      if (w === null) return;
+      let m = writes.get(target);
+      if (!m) writes.set(target, (m = new Map()));
+      let ws = m.get(prop);
+      if (!ws) m.set(prop, (ws = new Set()));
+      ws.add(w);
+    };
+    try {
+      onState.call(v.viewport, s, prev);
+    } finally {
+      recording = null;
+      Error.stackTraceLimit = limit;
+    }
+    const label = namer(v.viewport);
+    for (const [target, props] of writes) {
+      for (const [prop, ws] of props) {
+        if (ws.size < 2) continue;
+        const at = label(target);
+        if (at === null) continue; // no longer in the scene: a disposed object
+        cases.add(`O3 ${at}.${prop}: ${[...ws].sort().join(" + ")}`);
+      }
+    }
+  };
+  for (const e of SETUP) h.store.dispatch(e);
+  await settle(h, v.viewport, "the setup");
+  for (const m of movePool(h.store.get())) {
+    for (const e of m.events) h.store.dispatch(e);
+    if (m.wait) await settle(h, v.viewport, m.what);
+  }
+  return cases;
+}
+
+test("O3 one writer: within one sync pass, each object's visible and each buffer's needsUpdate has one writer", async () => {
   const failures: string[] = [];
   for (const [model, results] of FIXTURES) {
-    const name = results.split(/[\\/]/).pop()!;
-    const h = await opened(path(model), path(results));
-    const v = viewportOver(h);
-    opens.push({ h, v });
-    const vp = v.viewport as unknown as { onState(s: State, prev: State | null): void };
-    const onState = vp.onState;
-    vp.onState = (s, prev) => {
-      const writes = new Map<object, Map<string, Set<string>>>();
-      const limit = Error.stackTraceLimit;
-      Error.stackTraceLimit = 60;
-      recording = (target, prop) => {
-        const w = writerOf(new Error().stack ?? "");
-        if (w === null) return;
-        let m = writes.get(target);
-        if (!m) writes.set(target, (m = new Map()));
-        let ws = m.get(prop);
-        if (!ws) m.set(prop, (ws = new Set()));
-        ws.add(w);
-      };
-      try {
-        onState.call(v.viewport, s, prev);
-      } finally {
-        recording = null;
-        Error.stackTraceLimit = limit;
-      }
-      const label = namer(v.viewport);
-      for (const [target, props] of writes) {
-        for (const [prop, ws] of props) {
-          if (ws.size < 2) continue;
-          const at = label(target);
-          if (at === null) continue; // no longer in the scene: a disposed object
-          const c = `O3 ${at}.${prop}: ${[...ws].sort().join(" + ")}`;
-          if (!observed.has(c)) failures.push(c);
-          observed.add(c);
-        }
-      }
-    };
-    for (const e of SETUP) h.store.dispatch(e);
-    await settle(h, v.viewport, "the setup");
-    for (const m of movePool(h.store.get())) {
-      for (const e of m.events) h.store.dispatch(e);
-      if (m.wait) await settle(h, v.viewport, m.what);
+    for (const c of await o3Cases(model, results)) {
+      if (!observed.has(c)) failures.push(c);
+      observed.add(c);
     }
-    t.diagnostic(`${name}: done`);
   }
   ran++;
-  const unknown = failures.filter((f) => !KNOWN.some((k) => f.startsWith(k.case)));
+  const unknown = failures.filter((f) => !isKnown(f));
   assert.deepEqual(unknown, [], unknown.join("\n"));
 });
 
-test("KNOWN only shrinks: every entry is still observed, and the ledger is no longer than its pin", (t) => {
+test("O3 self-test: a third writer of a known two-writer property is a new case, not a known one", async () => {
+  // Planted under onScene's last callee: it rewrites the edges' visibility (to the same value) in every pass.
+  const plant = (vp: Viewport) => {
+    const v = vp as unknown as Record<string, unknown> & { edges: THREE.Object3D | null; syncEntities: (...a: unknown[]) => unknown };
+    const orig = v.syncEntities;
+    v.syncEntities = function zPlantedWriter(this: typeof v, ...a: unknown[]) {
+      if (this.edges) this.edges.visible = this.edges.visible;
+      return orig.apply(this, a);
+    };
+  };
+  const known = KNOWN.find((k) => k.case.startsWith("O3 edges.visible:"))!;
+  const [model, results] = FIXTURES.find(([, r]) => r === "contour_staged.results.h5")!;
+  const cases = [...(await o3Cases(model, results, plant))];
+  const third = cases.filter((c) => c.startsWith(`${known.case} + `));
+  assert.ok(third.length > 0, `the planted writer joins the known pair: ${cases.join("; ")}`);
+  for (const c of third) assert.equal(isKnown(c), false, `${c} must not pass as the known ${known.case}`);
+});
+
+test("KNOWN only shrinks: every entry is still observed, and the ledger's length is its pin", (t) => {
   for (const line of timings) t.diagnostic(line);
-  assert.ok(KNOWN.length <= KNOWN_PIN, `KNOWN has ${KNOWN.length} entries, past its pin ${KNOWN_PIN}: growing it is a maintainer gate (ADR 0145 D8)`);
+  assert.equal(KNOWN.length, KNOWN_PIN, `KNOWN has ${KNOWN.length} entries, its pin is ${KNOWN_PIN}: a fixed entry lowers the pin; growing it is a maintainer gate (ADR 0145 D8)`);
   if (ran < FIXTURES.length + 1) return t.skip("the oracle tests did not all run (a name filter?): an entry's staleness is not known");
-  const stale = KNOWN.filter((k) => ![...observed].some((o) => o.startsWith(k.case)));
+  const stale = KNOWN.filter((k) => !observed.has(k.case));
   assert.deepEqual(stale.map((k) => k.case), [], "fixed: delete these from KNOWN and lower KNOWN_PIN");
 });
