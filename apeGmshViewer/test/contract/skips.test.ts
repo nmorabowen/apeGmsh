@@ -100,6 +100,8 @@ const SAMPLES: Partial<Record<Event["type"], (s: State) => Event | { first: Even
   toolStatus: () => ({ type: "toolStatus", status: { window: "w1", title: "Tool window 1", status: "stopped", reason: "its renderer crashed" } }),
   toolsPaused: (s) => ({ type: "toolsPaused", paused: !s.tools.paused }),
   setPlaying: (s) => ({ type: "setPlaying", on: !s.playing }),
+  // ADR 0145 S9a: a job's status for a key no layer asked for (the store holds key and status, never the value).
+  jobStatus: () => ({ type: "jobStatus", job: "elementJoin", status: { key: "skip-proof", status: "failed", reason: "planted by the skip proof" } }),
 };
 
 /** Every overlay card on, the deformed shape on, at the last step: the drawn state each event is applied to. */

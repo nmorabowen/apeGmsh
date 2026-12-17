@@ -4,6 +4,7 @@
 import type { Definitions, NeutralLoads, SequenceZone } from "../../model/types.ts";
 import type { ThemeMode } from "../../theme/tokens.ts";
 import type { ToolsState } from "./tools.ts";
+import type { JobsState } from "./jobs.ts";
 import type { AemState } from "./aem.ts";
 import type { BuildingState } from "./building.ts";
 import type { CameraState } from "./camera.ts";
@@ -267,4 +268,6 @@ export interface State {
   tools: ToolsState;
   /** the step bar's playback is running (a tool's context carries it, ADR 0137 D10) */
   playing: boolean;
+  /** ADR 0145 D5: each async job's key and status (src/effects/job.ts); the values stay in the jobs */
+  jobs: JobsState;
 }

@@ -519,6 +519,7 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   setContourField: { skip: VIEWPORT + "the contour colours the surfaces" },
   setContourGauss: { skip: VIEWPORT + "the contour colours the surfaces" },
   contourElementJoin: { skip: ANSWER + "the effects' join of the contour's element rows" },
+  jobStatus: { skip: ANSWER + "job status (ADR 0145 D5), changes no scene input; skip proof lands with SceneInputs in S2" },
   setContourRange: { skip: VIEWPORT + "the contour range" },
   setContourCmap: { skip: VIEWPORT + "the contour colormap" },
   setContourLevels: { skip: VIEWPORT + "the contour bands" },

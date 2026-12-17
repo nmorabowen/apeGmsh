@@ -88,6 +88,7 @@ export const SPOTLIGHT_EVENT_LEDGER: { readonly [K in EventType]: EventLedgerEnt
   userClosed: { kind: "system", reason: "dispatched by the app's user-file feed when the set has no .user.h5" },
   resultStep: { kind: "system", reason: "dispatched by effects to report step fetch status" },
   contourElementJoin: { kind: "system", reason: "dispatched by effects after verifying element contour join" },
+  jobStatus: { kind: "system", reason: "dispatched by effects/job.ts with an async job's key and status (ADR 0145 D5)" },
   contourStepRange: { kind: "system", reason: "dispatched by effects after measuring step min/max" },
   contourScan: { kind: "system", reason: "dispatched by effects during history-range scan" },
   deformMeasured: { kind: "system", reason: "dispatched by effects after counting drawn nodes without displacement" },

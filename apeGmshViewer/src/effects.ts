@@ -13,9 +13,9 @@ import type { LadrunoLineStationStep } from "./reader/ladruno.ts";
 import type { BlobStore } from "./state/blobs.ts";
 import { loadGeometry } from "./state/geometry.ts";
 import { loadModel } from "./state/load.ts";
-import { columnOf, finiteRange, finiteRangeOf, gaussCellValues, gaussFields, isNodeTopology, joinElements } from "./state/contour.ts";
+import { columnOf, finiteRange, finiteRangeOf, gaussCellValues, gaussFields, isNodeTopology } from "./state/contour.ts";
 import { planeDigestOf } from "./state/tensor.ts";
-import { applyPlan, cellLookup, extrapolationVerdict, planFor, planRange, type ExtrapPlan } from "./state/extrapolation.ts";
+import { applyPlan, planFor, planRange, type ExtrapPlan } from "./state/extrapolation.ts";
 import { missingDrawnNodes, spatialNdm } from "./state/deform.ts";
 import { collapseZeroLength, vertexDisplacements } from "./state/kernels/deform.ts";
 import { withGeometryNodes, type NodalRows } from "./state/geometryNodes.ts";
@@ -28,10 +28,12 @@ import { AemFeed } from "./effects/aem.ts";
 import { ParticlePickFeed, shownParticles, type ParticleLookAsked } from "./effects/particlePicks.ts";
 import type { CombinationFetch, UserResultFetch, VariantDoor } from "./renderer/contour.ts";
 import { UserFileFeed, userCombinationColumn, userResultColumn } from "./effects/user.ts";
+import { Job, logThrown, thrownText } from "./effects/job.ts";
+import { elementJoinJob } from "./effects/elementJoin.ts";
 import { materialTestJobOf } from "./state/materialTest.ts";
 import { materialTestCsvName, materialTestCsvOf, materialTestPointsOf } from "./state/materialTestForm.ts";
 import type { MaterialTestRun } from "./state/types.ts";
-import { contourView, crackFieldOf, shellCrackFieldOf, deformView, elementJoinKey, hingeHistoryWanted, lineDiagramClimOf, lineDiagramKeysOf, principalFieldOf, resultsPairing, sourceFor, summarizeDrawnBeams } from "./state/selectors.ts";
+import { contourView, crackFieldOf, shellCrackFieldOf, deformView, hingeHistoryWanted, lineDiagramClimOf, lineDiagramKeysOf, principalFieldOf, resultsPairing, sourceFor, summarizeDrawnBeams } from "./state/selectors.ts";
 import type { Store } from "./state/store.ts";
 import { focusOf } from "./renderer/selection.ts";
 import { elementMaskOf, visibleMaps } from "./state/kernels/visible.ts";
@@ -48,33 +50,6 @@ export { blobRefsOf, modelExtras, parseRefusal, provenanceStatus, withNodes, typ
 
 /** Two animation frames: what was pushed before the call is on screen after it (the particle harness). */
 const painted = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
-
-/**
- * VR5-j4 (#3329): a thrown value as a reason, its name and message. Never
- * itself a throw: a value with no `toString` (`Object.create(null)`) or a
- * throwing getter falls back to the name, then to "unknown error".
- */
-function thrownText(err: unknown): string {
-  try {
-    return err instanceof Error ? `${err.name}: ${err.message}` : `thrown ${String(err)}`;
-  } catch {
-    try {
-      if (err instanceof Error && typeof err.name === "string") return err.name;
-    } catch {
-      // falls through to the last resort
-    }
-    return "unknown error";
-  }
-}
-
-/** VR5-j4: log a throw an effect caught (its stack, when it has one); the log itself never throws. */
-function logThrown(where: string, err: unknown): void {
-  try {
-    console.error(`apeGmshViewer: ${where}:`, err);
-  } catch {
-    console.error(`apeGmshViewer: ${where}: ${thrownText(err)}`);
-  }
-}
 
 // VR3-d: the `.user.h5` effects live in effects/user.ts; these names stay importable from here.
 export { checkCombinationDraft, saveCombinationEdit, userCombinationColumn, userResultColumn, type CombinationColumnRead, type UserTarget } from "./effects/user.ts";
@@ -185,6 +160,7 @@ export class Effects {
     this.bridge = bridge;
     this.user = new UserFileFeed(store, bridge);
     this.aem = new AemFeed(store, bridge);
+    this.elementJoin = new Job(elementJoinJob(blobs), store);
     this.particlePicks = new ParticlePickFeed(store, bridge, () => ({ gen: this.particleGen, setData: this.particleSetData }));
     this.setWindowMs = opts.setWindowMs ?? 1000;
     // VU9a: the sets panel's saves reach main in every mode; main writes only from the human's window and refuses the rest.
@@ -675,111 +651,9 @@ export class Effects {
     });
   }
 
-  /**
-   * The joins queued and not yet landed (their keys). VR5-j2 (#3326): only these
-   * hold back a repeat; once a verdict lands, the state's `contour.join` does, and
-   * a key the state dropped (a pick that left the field) is joined again.
-   */
-  private readonly joinsInFlight = new Set<string>();
-
-  /**
-   * VR5-j4 (#3329): the last key whose join threw, the throws in a row for it,
-   * and, from the second, the refusal that stands for it until the key changes.
-   * Any other key's attempt replaces it; a join of this key that returns clears it.
-   */
-  private joinThrew: { key: string; refused: ElementJoinVerdict | null } | null = null;
-
-  /**
-   * VR5-j5 (#3330): the last verdict made, with the `decls` and `blocks` it was
-   * made from. The key does not hold those two, and `joinElements` and
-   * `cellLookup` read them, so the verdict is reused only for its key and both
-   * objects identical; any other verdict made replaces it. One entry: element
-   * F -> nodal -> F lands it again instead of joining again (about 0.75 s per
-   * 1M elements). The entry is dropped as soon as the state's `decls` or
-   * `blocks` is another object, so a closed or replaced model is not kept
-   * alive, and a join input in neither the key nor those two (a group's
-   * `nGauss` or `naturalCoords`) is not reused across a model change.
-   */
-  private lastJoin: { verdict: ElementJoinVerdict; decls: State["decls"]; blocks: State["blocks"] } | null = null;
-
-  /**
-   * V4c2a: join the picked element field's rows to the model's cells, by FEM
-   * id (state/contour.ts `joinElements`), and report the verdict. The rows
-   * exist only for a verified file (main sends them for no other), so an
-   * unverified file is never joined.
-   *
-   * VR5-j4 (#3329, card amendment): a throw while joining never leaves the
-   * store listener, so the listeners after this one (the Viewport) still run.
-   * A first throw for a key queues nothing and holds nothing, so the next event
-   * tries again (a transient fault recovers). A second throw in a row for the
-   * same key fails closed: one refused verdict whose reason names the error,
-   * and the key is not tried again until it changes (picking the field again
-   * shows the same refusal without a retry).
-   */
+  /** V4c2a: the picked element field's rows joined to the mesh (effects/elementJoin.ts, a Job: ADR 0145 D5). */
   private syncJoin(s: State): void {
-    // Drop the kept verdict on a model change (never on a key change: one entry serves F -> nodal -> F).
-    if (this.lastJoin && (this.lastJoin.decls !== s.decls || this.lastJoin.blocks !== s.blocks)) this.lastJoin = null;
-    const key = elementJoinKey(s);
-    if (key === null || s.contour.join?.key === key || this.joinsInFlight.has(key)) return;
-    const standing = this.joinThrew?.key === key ? this.joinThrew.refused : null;
-    if (standing) {
-      this.queueJoinVerdict(standing);
-      return;
-    }
-    const last = this.lastJoin;
-    if (last && last.verdict.key === key && last.decls === s.decls && last.blocks === s.blocks) {
-      // Served as a join that returned: it ends another key's run of throws, as joining again would.
-      this.joinThrew = null;
-      this.queueJoinVerdict(last.verdict);
-      return;
-    }
-    const at = s.phase.at as { kind: "results"; stage: number };
-    const st = s.results!.stages[at.stage]!;
-    const f = gaussFields(st.gauss).find((x) => x.name === s.contour.field);
-    if (!f) return;
-    let verdict: ElementJoinVerdict;
-    try {
-      const groups: { id: string; eids: Float64Array; nElements: number; nGauss: number; naturalCoords: number[][] | null }[] = [];
-      for (const gid of f.groups) {
-        const g = st.gauss.find((x) => x.id === gid);
-        const ref = g?.elementIds;
-        if (!g || !ref) return;
-        const ids = this.blobs.get(ref);
-        if (!(ids instanceof Float64Array)) throw new TypeError(`element contour: ${ref.id} is not f64`);
-        groups.push({ id: gid, eids: ids, nElements: g.nElements, nGauss: g.nGauss, naturalCoords: g.naturalCoords });
-      }
-      const j = joinElements(s.decls, groups);
-      // V4c2b: whether the joined rows can be carried to the nodes (their element types and natural coordinates).
-      verdict = j.ok
-        ? { key, ok: true, rows: j.rows, extrapolation: extrapolationVerdict(groups, cellLookup(s.decls, s.blocks, this.blobs)) }
-        : { key, ok: false, code: j.code, reason: j.reason };
-      // Only a verdict the join returned is kept; a refusal after two throws is `joinThrew`'s.
-      this.lastJoin = { verdict, decls: s.decls, blocks: s.blocks };
-    } catch (err) {
-      logThrown("the element contour's join to the mesh threw", err);
-      if (this.joinThrew?.key !== key) {
-        // The first throw for this key: nothing queued, nothing held; the next event tries again.
-        this.joinThrew = { key, refused: null };
-        return;
-      }
-      // The second in a row. "join-failed" (VR5-j7): the join itself threw, so no id was judged unknown or duplicated.
-      verdict = { key, ok: false, code: "join-failed", reason: `the join to the mesh failed twice (${thrownText(err)}): the rows cannot be joined to the mesh` };
-      this.joinThrew = { key, refused: verdict };
-    }
-    // A join that returned (joined or refused by `joinElements`) ends the run of throws.
-    if (this.joinThrew?.refused !== verdict) this.joinThrew = null;
-    this.queueJoinVerdict(verdict);
-  }
-
-  /** Queue a join verdict to land after this dispatch; its key is in flight until then. */
-  private queueJoinVerdict(verdict: ElementJoinVerdict): void {
-    const key = verdict.key;
-    // Landed or dropped (the reducer keeps it only for the key shown), it is no longer in flight.
-    this.joinsInFlight.add(key);
-    queueMicrotask(() => {
-      this.joinsInFlight.delete(key);
-      this.store.dispatch({ type: "contourElementJoin", verdict });
-    });
+    this.elementJoin.sync(s);
   }
 
   /**
@@ -1645,6 +1519,8 @@ export class Effects {
 
   /** ADR 0142 D5: Contract 2 AEM blocks & interfaces feed (effects/aem.ts). */
   private readonly aem: AemFeed;
+  /** ADR 0145 D5 (S9a): the element join, the first effect on a Job. */
+  private readonly elementJoin: Job<ElementJoinVerdict>;
 
   /**
    * ADR 0134 D5: main's particle measure or capture run (main/modes/measure.ts). It
@@ -1779,6 +1655,7 @@ export class Effects {
     if (this.setTimer !== null) clearTimeout(this.setTimer);
     this.setTimer = null;
     for (const f of this.off.splice(0)) f();
+    this.elementJoin.dispose();
   }
 
   /** Jump to the user code that declared something; without V2f it says so. */
