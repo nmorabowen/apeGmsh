@@ -28,7 +28,9 @@ import { fileURLToPath } from "node:url";
 import * as THREE from "three";
 import type { StepValues } from "../../src/renderer/contour.ts";
 import { CracksLayer } from "../../src/renderer/cracks.ts";
-import { basePositions, deformFull, positionsFor, type FullPositions } from "../../src/renderer/deform.ts";
+import { basePositions, type FullPositions } from "../../src/renderer/deform.ts";
+import { deformFull } from "../../src/renderer/positions.ts";
+import { nextSceneInputs, type HeldSources, type SceneDrawn, type SceneInputs } from "../../src/renderer/sceneInputs.ts";
 import { HingesLayer } from "../../src/renderer/hinges.ts";
 import { LoadsLayer, PrincipalLayer, ReactionsLayer, SupportsLayer, VectorsLayer } from "../../src/renderer/loads.ts";
 import { SpringsLayer } from "../../src/renderer/springs.ts";
@@ -44,7 +46,7 @@ const SRC_RENDERER = fileURLToPath(new URL("../../src/renderer/", import.meta.ur
 
 interface Layer {
   readonly root: THREE.Object3D;
-  sync(s: State, blobs: BlobStore, full?: FullPositions | null, step?: StepValues | null): boolean;
+  sync(s: State, blobs: BlobStore, full: FullPositions | null, step: StepValues | null, drawn: SceneDrawn | null): boolean;
   dispose(): void;
 }
 
@@ -56,7 +58,7 @@ interface Registered {
   staysUndeformed?: string;
 }
 
-/** C1: the overlay layers the viewport syncs with (state, blobs, full, step). */
+/** C1: the overlay layers the viewport syncs with (state, blobs, and SceneInputs' positions, held step and drawn set). */
 const LAYERS: Record<string, Registered> = {
   HingesLayer: { make: () => new HingesLayer(), on: [{ type: "setHinges", on: true }] },
   SpringsLayer: { make: () => new SpringsLayer(), on: [{ type: "setSprings", on: true }] },
@@ -163,11 +165,17 @@ function sameDrawing(a: Map<string, number[]>, b: Map<string, number[]>, what: s
 
 type H = Awaited<ReturnType<typeof opened>>;
 
-/** The positions the viewport would hold: deformed when the state asks and the step's displacement is here. */
-function fullOf(h: H, s: State, current: FullPositions | null): FullPositions {
-  const info = s.mesh!;
-  return positionsFor(s, info, h.blobs, h.effects.currentDisplacement(), current) ?? current ?? basePositions(info, h.blobs);
-}
+/** The held data as app.ts wires the viewport's sources to the effects. */
+const sourcesOf = (h: H): HeldSources => ({
+  step: () => h.effects.currentStep() as unknown as StepValues | null,
+  displacement: () => h.effects.currentDisplacement(),
+  lineDiagram: () => h.effects.currentLineDiagram(),
+  combination: () => null,
+  stations: () => h.effects.stationsOfStep(),
+});
+
+/** A layer synced from SceneInputs, as the viewport syncs it. */
+const syncFrom = (l: Layer, s: State, h: H, x: SceneInputs) => l.sync(s, h.blobs, x.positions, x.held.step, x.drawn);
 
 /** The step shown is fully here: its read settled and, while the deformed shape shows, its displacement computed. */
 function settled(h: H): boolean {
@@ -212,8 +220,6 @@ function nodalDisplacement(h: H): (id: number) => [number, number, number] {
   };
 }
 
-const step = (h: H) => h.effects.currentStep() as unknown as StepValues | null;
-
 // ---------------------------------------------------------------------------
 
 test("C1: every layer class under src/renderer is registered, or named as no mesh overlay", () => {
@@ -251,11 +257,12 @@ for (const [model, results] of FIXTURES) {
     opens.push(h);
     turnOn(h);
     const live = Object.fromEntries(Object.entries(LAYERS).map(([n, r]) => [n, r.make()]));
-    let full: FullPositions | null = null;
+    // The live side derives SceneInputs incrementally, as the viewport does; the fresh side derives it from nothing.
+    let x: SceneInputs | null = null;
     const syncAll = () => {
       const s = h.store.get();
-      full = fullOf(h, s, full);
-      for (const l of Object.values(live)) l.sync(s, h.blobs, full, step(h));
+      x = nextSceneInputs(x, s, h.blobs, sourcesOf(h));
+      for (const l of Object.values(live)) syncFrom(l, s, h, x);
     };
     const failures: string[] = [];
     const ran: string[] = [];
@@ -280,7 +287,7 @@ for (const [model, results] of FIXTURES) {
       const s = h.store.get();
       for (const [name, r] of Object.entries(LAYERS)) {
         const fresh = r.make();
-        fresh.sync(s, h.blobs, fullOf(h, s, null), step(h));
+        syncFrom(fresh, s, h, nextSceneInputs(null, s, h.blobs, sourcesOf(h)));
         try {
           sameDrawing(drawn(live[name]!.root), drawn(fresh.root), `${name} after "${m.what}"`);
         } catch (e) {
@@ -311,7 +318,7 @@ for (const [model, results] of FIXTURES) {
     const at = (s: State, deformed: boolean): State => ({ ...s, deform: { ...s.deform, on: deformed } });
     const placed = (r: Registered, s: State) => {
       const l = r.make();
-      l.sync(s, h.blobs, fullOf(h, s, null), step(h));
+      syncFrom(l, s, h, nextSceneInputs(null, s, h.blobs, sourcesOf(h)));
       const p = drawn(l.root, true);
       l.dispose();
       return p;

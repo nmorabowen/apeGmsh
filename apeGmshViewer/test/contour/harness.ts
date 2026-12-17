@@ -51,7 +51,8 @@ export async function until(ok: () => boolean, what: string): Promise<void> {
  * Effects, and a bridge whose calls go straight to the readers. `scan` lets a
  * test hold or wrap the scan; `calls` records the cancels.
  */
-export function harness(opts: { scanOpts?: { chunkSteps?: number; paceMs?: number } } = {}) {
+/** `bridge`: doors to add to (or replace in) the harness bridge, e.g. a main that has not answered a save yet. */
+export function harness(opts: { scanOpts?: { chunkSteps?: number; paceMs?: number }; bridge?: Partial<Bridge> } = {}) {
   const host = new ResultsHost(h5wasm as unknown as ResultsH5, h5wasm.ready, { idleMs: 50 });
   const progress: ((p: ScanProgress) => void)[] = [];
   const calls = { cancels: [] as number[], scans: [] as { scanId: number; components: string[]; magnitude: boolean }[] };
@@ -83,6 +84,7 @@ export function harness(opts: { scanOpts?: { chunkSteps?: number; paceMs?: numbe
     captureStill: async () => null,
     captureDone: async () => undefined,
     fail: async () => undefined,
+    ...opts.bridge,
   };
   const store = new Store();
   const blobs = new BlobStore();

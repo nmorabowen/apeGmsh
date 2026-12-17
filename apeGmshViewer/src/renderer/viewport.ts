@@ -27,7 +27,7 @@ import { BuildingMarks } from "./buildingMarks.ts";
 import { BuildingCamera } from "./buildingCamera.ts";
 import { cornerNormals, slabAttribute, slabLinePositions, slabPositions, slabTopology, type SlabTopology } from "./shellSlab.ts";
 import { chromeRects, freeRectOf, GizmoInteractor, PlaneGizmos, type GizmoView } from "./gizmo.ts";
-import { applyGhostVisibility, basePositions, drawnPositions, edgesShown, frameFocus, gatherInto, ghostObjects, missingMarkerObjects, positionsFor, writePositions, type FullPositions } from "./deform.ts";
+import { applyGhostVisibility, drawnPositions, edgesShown, frameFocus, gatherInto, ghostObjects, missingMarkerObjects, writePositions, type FullPositions } from "./deform.ts";
 import { LineDiagramLayer } from "./lineDiagram.ts";
 import { EntitiesLayer } from "./entities.ts";
 import { CracksLayer } from "./cracks.ts";
@@ -37,7 +37,7 @@ import { AemArrowsLayer, SpringsLayer } from "./springs.ts";
 import { makeNodePoints, nodePositions, setNodeSize, uniqueNodeVertices, type NodeVertices } from "./nodes.ts";
 import { AemLayer, aemLookFor, type AemFrame } from "./aem.ts";
 import { particleBounds, ParticleLayer, particleUnder, type ParticleFrame, type ParticleLook } from "./particles.ts";
-import { deformedPositions } from "../state/deform.ts";
+import { deformedPositions } from "../state/kernels/deform.ts";
 import { dropUnplaced, gaussBasePositions, gaussDisplacements, gaussLayoutOf, type GaussLayout, type StationPoints } from "../state/gaussPoints.ts";
 import type { State, Store } from "../state/store.ts";
 import { roleColouring } from "../state/roles.ts";
@@ -59,9 +59,9 @@ import {
 import type { SelectMode } from "./bindings.ts";
 import { fitDistance, type Focus, type Hit, elementOutlines, highlightObjects, hitElement, nodeVertexPositions, SELECTION_COLOUR, selectedPrims } from "./selection.ts";
 import { pageHost, type Halo, type ViewportHost } from "./viewportHost.ts";
-import { edgeMask, elementMaskOf, sameDrawn, visibleMaps, type Drawn } from "./visible.ts";
 import { NODE_SIZE_FALLBACK, ViewportPicker, type PickContext } from "./viewportPick.ts";
 import { ViewportCamera, type CameraContext } from "./viewportCamera.ts";
+import { nextSceneInputs, noHeldSources, type SceneDrawn, type SceneInputs } from "./sceneInputs.ts";
 
 export { regionLabel } from "./viewportPick.ts";
 
@@ -165,10 +165,10 @@ export class Viewport {
   private readonly gaussGroup = new THREE.Group();
   private gaussPoints: THREE.Points | null = null;
   private gauss: { deps: unknown[]; layout: GaussLayout | null; base: Float32Array | null; posKey: string } | null = null;
-  private stationsSource: () => (StationPoints & { key: string }) | null = () => null;
   private lineMaterials: LineMaterial[] = [];
   private index: MeshIndex | null = null;
-  private drawn: Drawn | null = null;
+  /** what the content group was built for: SceneInputs.drawn at the last rebuild */
+  private drawn: SceneDrawn | null = null;
   private readonly page: ViewportHost;
   private readonly halo: Halo;
   private pending = false;
@@ -177,16 +177,12 @@ export class Viewport {
   /** CPU time of the last renderer.render call (ms). */
   lastRenderMs = 0;
   continuous = false;
-  /** V4c1: the step data the effects fetched (effects.currentStep); the contour colours from it. */
-  private stepSource: () => StepValues | null = () => null;
-  /** VU7b-2: the User Combination column on hand (renderer/contour.ts `CombinationFeed.held`); app.ts wires it. */
-  private combinationSource: () => CombinationColumnOf | null = () => null;
+  /** ADR 0145 D1: where SceneInputs.held comes from (the effects' step, displacement, line diagram and stations, the combination feed); app.ts wires each. */
+  private readonly sources = noHeldSources();
+  /** ADR 0145 D1: what this viewport draws from (sceneInputs.ts), derived once per state change; nothing here derives its fields again. */
+  private x!: SceneInputs;
   /** V4c1: what the contour colours show now: the step, range and colormap key, or `no-data`; null when not colouring by contour. */
   contourApplied: string | null = null;
-  /** V4d: the displacement the effects computed for the step shown (effects.currentDisplacement). */
-  private dispSource: () => DisplacementData | null = () => null;
-  /** 3-D line diagram step data from effects (effects.currentLineDiagram). */
-  private lineDiagramSource: () => { key: string; step: LadrunoLineStationStep } | null = () => null;
   readonly lineDiagram: LineDiagramLayer;
   readonly loads = new LoadsLayer();
   readonly reactions = new ReactionsLayer();
@@ -212,7 +208,7 @@ export class Viewport {
   readonly aemArrows = new AemArrowsLayer();
   /** the last AEM frame shown, so a theme change can recolour it; null with none */
   private aemFrame: AemFrame | null = null;
-  /** V4d: every primitive's positions as drawn now (undeformed, or deformed at the step and scale its key names). */
+  /** V4d: the positions written into the drawn buffers (SceneInputs.positions at the last rebuild or move). */
   private full: FullPositions | null = null;
   /** V4d: the reference ghost (the undeformed mesh, faint) and the markers of drawn nodes with no displacement. */
   private readonly ghost = new THREE.Group();
@@ -671,7 +667,13 @@ export class Viewport {
     this.renderer.domElement.remove();
   }
 
+  /** ADR 0145 D1: SceneInputs for `s`, its unchanged fields kept (sceneInputs.ts). */
+  private derive(s: State = this.store.get()): SceneInputs {
+    return (this.x = nextSceneInputs(this.x ?? null, s, this.blobs, this.sources));
+  }
+
   private onState(s: State, prev: State | null): void {
+    this.derive(s);
     // VA1: the theme first, so a mesh built below takes its colours.
     if (s.theme !== this.activeTheme) this.showTheme(s.theme);
     // The camera write-back (once a frame while the view moves) changes nothing the scene is built from.
@@ -746,7 +748,7 @@ export class Viewport {
     if (nodes && !this.nodePoints) {
       // Only the markers: what is drawn has not changed, so the scene is not rebuilt.
       if (!this.drawn) return;
-      this.buildNodePoints(s, s.mesh, this.drawn, this.full ?? basePositions(s.mesh, this.blobs));
+      this.buildNodePoints(s, s.mesh, this.drawn, this.full ?? this.x.positions!);
       this.requestRender();
       return;
     }
@@ -761,7 +763,8 @@ export class Viewport {
 
   /** Where the beam stations for the Gauss markers come from (app.ts wires the effects). */
   setStationsSource(source: () => (StationPoints & { key: string }) | null): void {
-    this.stationsSource = source;
+    this.sources.stations = source;
+    this.derive();
   }
 
   /**
@@ -780,7 +783,7 @@ export class Viewport {
       return;
     }
     const info = s.mesh!;
-    const stations = this.stationsSource();
+    const stations = this.x.held.stations;
     const deps = [s.results, at.stage, s.visibility.hidden, s.mesh, s.decls, s.stageElements, s.sequence, stations?.key ?? null, this.activeTheme];
     let changed = false;
     if (!this.gauss || this.gauss.deps.length !== deps.length || this.gauss.deps.some((d, i) => d !== deps[i])) {
@@ -906,17 +909,17 @@ export class Viewport {
 
   /** Where the 3-D line diagram's step data comes from (app.ts wires the effects). */
   setLineDiagramSource(source: () => { key: string; step: LadrunoLineStationStep } | null): void {
-    this.lineDiagramSource = source;
-    this.syncLineDiagram(this.store.get());
+    this.sources.lineDiagram = source;
+    this.syncLineDiagram(this.store.get(), this.derive());
   }
 
-  private syncLineDiagram(s: State = this.store.get()): void {
+  private syncLineDiagram(s: State = this.store.get(), x: SceneInputs = this.x): void {
     if (
       this.lineDiagram.sync(
         s,
         this.blobs,
-        this.lineDiagramSource(),
-        this.full ?? this.dispSource(),
+        x.held.lineDiagram,
+        x.positions ?? x.held.displacement,
         false,
         this.drawn?.lineMap,
       )
@@ -930,15 +933,16 @@ export class Viewport {
   }
 
   private syncLoads(s: State = this.store.get()): void {
-    // The Reactions, Vectors, Principal, Cracks and Springs cards' glyphs follow the same inputs, plus the step's data.
-    const loads = this.loads.sync(s, this.blobs, this.full);
-    const supports = this.supports.sync(s, this.blobs, this.full);
-    const vectors = this.vectors.sync(s, this.blobs, this.full, this.stepSource());
-    const principal = this.principal.sync(s, this.blobs, this.full, this.stepSource());
-    const cracks = this.cracks.sync(s, this.blobs, this.full, this.stepSource());
-    const springs = this.springs.sync(s, this.blobs, this.full, this.stepSource());
-    const hinges = this.hinges.sync(s, this.blobs, this.full, this.stepSource());
-    if (this.reactions.sync(s, this.blobs, this.full, this.stepSource()) || loads || supports || vectors || principal || cracks || springs || hinges) {
+    // The overlay cards' glyphs: placed on SceneInputs.positions, coloured from its held step, the hinges on its drawn elements.
+    const { positions: at, held, drawn } = this.x;
+    const loads = this.loads.sync(s, this.blobs, at);
+    const supports = this.supports.sync(s, this.blobs, at);
+    const vectors = this.vectors.sync(s, this.blobs, at, held.step);
+    const principal = this.principal.sync(s, this.blobs, at, held.step);
+    const cracks = this.cracks.sync(s, this.blobs, at, held.step);
+    const springs = this.springs.sync(s, this.blobs, at, held.step);
+    const hinges = this.hinges.sync(s, this.blobs, at, held.step, drawn);
+    if (this.reactions.sync(s, this.blobs, at, held.step) || loads || supports || vectors || principal || cracks || springs || hinges) {
       this.requestRender();
     }
   }
@@ -967,7 +971,7 @@ export class Viewport {
    * change, after a gizmo release (`releaseAware`) and a slider release.
    */
   private settleCaps(s: State = this.store.get()): void {
-    if (this.caps.sync(s, this.blobs, this.stepSource(), this.gizmoInput.dragging || this.sliding, this.combinationSource())) this.requestRender();
+    if (this.caps.sync(s, this.blobs, this.x.held.step, this.gizmoInput.dragging || this.sliding, this.x.held.combination)) this.requestRender();
   }
 
   /** V4e3: a panel offset slider is held (true) or released (app.ts wires the planes panel). */
@@ -981,8 +985,9 @@ export class Viewport {
 
   /** V4d: where the deformed shape's displacement comes from (app.ts wires the effects). */
   setDisplacementSource(source: () => DisplacementData | null): void {
-    this.dispSource = source;
+    this.sources.displacement = source;
     const s = this.store.get();
+    this.derive(s);
     this.redeform(s);
     this.syncLineDiagram(s);
     this.syncLoads(s);
@@ -1002,9 +1007,9 @@ export class Viewport {
   private redeform(s: State): void {
     const info = s.mesh;
     if (!info || !this.drawn) return;
-    const next = positionsFor(s, info, this.blobs, this.dispSource(), this.full);
+    const next = this.x.positions!;
     let changed = false;
-    if (next !== null && next !== this.full) {
+    if (next !== this.full) {
       this.full = next;
       const lineSrc = s.visibility.showOffsets && next.clearLine ? next.clearLine : next.line;
       const drawnLines = { lineMap: this.drawnLineMap ?? this.drawn.lineMap, triMap: this.drawn.triMap };
@@ -1073,7 +1078,7 @@ export class Viewport {
    * colouring reads the same on the slab. The mid-surface faces stay drawn
    * inside it, where picking and the selection outline keep reading them.
    */
-  private buildShellSlab(info: MeshInfo, drawn: Drawn, edgeColour: number): void {
+  private buildShellSlab(info: MeshInfo, drawn: SceneDrawn, edgeColour: number): void {
     const fg = this.faces!.geometry;
     const pos = fg.getAttribute("position").array as Float32Array;
     const vn = this.blobs.get(info.vertexNodes.tri) as Float64Array;
@@ -1145,14 +1150,16 @@ export class Viewport {
 
   /** V4c1: where the contour's step data comes from (app.ts wires the effects). */
   setStepSource(source: () => StepValues | null): void {
-    this.stepSource = source;
+    this.sources.step = source;
+    this.derive();
     this.recolour(this.store.get());
     this.settleCaps();
   }
 
   /** VU7b-2: where a User Combination's contour values come from (app.ts wires the feed). */
   setCombinationSource(source: () => CombinationColumnOf | null): void {
-    this.combinationSource = source;
+    this.sources.combination = source;
+    this.derive();
     this.recolour(this.store.get());
     this.settleCaps();
   }
@@ -1162,7 +1169,7 @@ export class Viewport {
    * data and range are here, no data everywhere when nothing can be coloured
    * (the legend says why), else null (the step is still loading).
    */
-  private contourFor(s: State, info: MeshInfo, drawn: Drawn): ContourShades | null {
+  private contourFor(s: State, info: MeshInfo, drawn: SceneDrawn): ContourShades | null {
     const v = contourView(s);
     if (v.state === "off") throw new Error("viewport: contour colours while not colouring by contour");
     // V4c2a: a refused element field (an unverified file, disagreeing groups, rows that do not join) and a topology
@@ -1170,11 +1177,11 @@ export class Viewport {
     if (v.state === "unavailable" || v.state === "refused" || v.state === "not-yet") {
       return noDataShades(drawn.lineMap, drawn.triMap, `no-data:${v.reason}`);
     }
-    if (v.state === "element") return elementColours(s, v, info, this.blobs, this.stepSource(), drawn.lineMap, drawn.triMap);
-    if (v.state === "combination") return combinationColours(v, info, this.blobs, this.combinationSource(), drawn.lineMap, drawn.triMap);
+    if (v.state === "element") return elementColours(s, v, info, this.blobs, this.x.held.step, drawn.lineMap, drawn.triMap);
+    if (v.state === "combination") return combinationColours(v, info, this.blobs, this.x.held.combination, drawn.lineMap, drawn.triMap);
     if (v.state === "difference") return differenceColours(v, info, this.blobs, drawn.lineMap, drawn.triMap);
     if (v.state === "user") return userResultColours(v, info, this.blobs, drawn.lineMap, drawn.triMap);
-    return contourColours(s, v, info, this.blobs, this.stepSource(), drawn.lineMap, drawn.triMap);
+    return contourColours(s, v, info, this.blobs, this.x.held.step, drawn.lineMap, drawn.triMap);
   }
 
   /**
@@ -1408,14 +1415,6 @@ export class Viewport {
     return out;
   }
 
-  /** Which original primitives the hidden set leaves visible (visible.ts). */
-  private visible(s: State, info: MeshInfo): Drawn {
-    const { lineMap, triMap } = visibleMaps(info.legend, s.visibility.hidden, this.blobs.i32(info.lineGroup), this.blobs.i32(info.triGroup), elementMaskOf(s, info, this.blobs, this.stepSource()?.elementActive));
-    const nTri = info.triPositions.shape[0]!;
-    const mask = triMap.length === nTri ? null : edgeMask(this.blobs.f32(info.triPositions), this.blobs.f32(info.edgePositions), triMap);
-    return { lineMap, triMap, edgeMask: mask };
-  }
-
   private static gather(src: Float32Array, map: Int32Array, stride: number): Float32Array {
     if (map.length * stride === src.length) return src;
     const out = new Float32Array(map.length * stride);
@@ -1483,7 +1482,7 @@ export class Viewport {
     this.offsetJointMap = null;
     this.nodePoints = null;
     this.nodeVertices = null;
-    const drawn = this.visible(s, info);
+    const drawn = this.x.drawn!;
     this.drawn = drawn;
     const t = themeTokens(this.activeTheme);
     // V4c1: a contour colours from the step on screen; until its data is
@@ -1498,7 +1497,7 @@ export class Viewport {
     // V4d: the positions drawn are the deformed ones when the deformed shape
     // shows (copied out: writePositions later moves them in place, so they
     // never alias a mesh blob), and the ghost is the undeformed mesh.
-    const full = positionsFor(s, info, this.blobs, this.dispSource(), this.full) ?? this.full ?? basePositions(info, this.blobs);
+    const full = this.x.positions!;
     this.full = full;
 
     const tri = gatherInto(full.tri, drawn.triMap, 9);
@@ -1663,10 +1662,8 @@ export class Viewport {
     const info = s.mesh;
     if (!info || !this.drawn) return;
     if (rebuild) {
-      // Compare what would be drawn with what is drawn, element by element:
-      // isolating one 22-element group after another changes no count.
-      const want = visibleMaps(info.legend, s.visibility.hidden, this.blobs.i32(info.lineGroup), this.blobs.i32(info.triGroup), elementMaskOf(s, info, this.blobs, this.stepSource()?.elementActive));
-      if (!sameDrawn(want, this.drawn)) {
+      // SceneInputs.drawn is kept (the same object) while the drawn primitives are the same ones, element by element.
+      if (this.x.drawn !== this.drawn) {
         this.rebuild(s, info);
         return;
       }

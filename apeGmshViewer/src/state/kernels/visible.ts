@@ -1,9 +1,9 @@
 // Which drawn primitives the hidden set leaves visible: pure, so the
 // viewport's rebuild decision is testable without a GPU.
 
-import type { BlobStore } from "../state/blobs.ts";
-import { hiddenElementsOf, inactiveElements } from "../state/selectors.ts";
-import type { DeclPath, LegendEntry, MeshInfo, State } from "../state/types.ts";
+import type { BlobStore } from "../blobs.ts";
+import { hiddenElementsOf, inactiveElements } from "../selectors.ts";
+import type { DeclPath, LegendEntry, MeshInfo, State } from "../types.ts";
 
 /** The stage-activation, per-step `ON_ELEMENTS/ACTIVE` mask, and hidden-declaration mask of the phase shown (V4b + Spotlight + ADR 0142 Slice 5), or null when nothing is masked. */
 export function elementMaskOf(

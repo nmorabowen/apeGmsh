@@ -549,7 +549,9 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   clearBuildingView: { skip: VIEWPORT + "a building view is section planes (building.ts)" },
   setBuildingDepth: { skip: VIEWPORT + "a building view is section planes (building.ts)" },
   setBuildingOffset: { skip: VIEWPORT + "a building view is section planes (building.ts)" },
-  setBuildingOtherSide: { skip: UI + "the elevation camera side" },
+  // Not UI only (test/contract/skips.test.ts, ADR 0145 S2): it writes the clip slice (the view's side, or a refusal's
+  // notice), and an elevation's building marks flip with it.
+  setBuildingOtherSide: { skip: VIEWPORT + "a building view is section planes (building.ts)" },
   setShowGrid: { skip: OTHER + "building marks, a camera-space overlay" },
 
   // lineDiagram.ts

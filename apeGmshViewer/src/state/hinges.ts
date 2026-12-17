@@ -17,7 +17,8 @@
 import type { Param } from "../model/types.ts";
 import type { BlobStore } from "./blobs.ts";
 import { sampleCmap } from "./contour.ts";
-import { buildNodeCoordsMap, type BuildLoads3DOptions } from "./loads.ts";
+import { type BuildLoads3DOptions } from "./loads.ts";
+import { buildNodeCoordsMap } from "./kernels/nodeCoords.ts";
 import type { Decl, DeclPath, HingeAxis, HingeEnd, HingeHistory, HingesState, State } from "./types.ts";
 
 /** One step of `hingeSummary`, as main sends it (reader/ladruno.ts `LadrunoHingeStep`). */
@@ -319,22 +320,31 @@ function nodesOf(s: State, blobs: BlobStore, d: Decl): readonly number[] {
  * The markers: one per hinge, on the element's chord between its (possibly
  * deformed) end nodes. With `step`, coloured by `s.hinges.colorBy`; `idOf` maps
  * an element to its row id in the file, null when the two cannot be joined.
+ * `shown` is the elements the mesh draws (the viewport's SceneInputs.drawn, #3403:
+ * the hidden list alone misses a hidden group, material or section and element
+ * activity), or "every site" for a measure of the whole model (the effects' size).
  */
-export function buildHinges3D(s: State, blobs: BlobStore, step: HingeStepData | null, idOf: ((decl: DeclPath) => number | undefined) | null, opts?: BuildLoads3DOptions): Hinges3D {
+export function buildHinges3D(
+  s: State,
+  blobs: BlobStore,
+  step: HingeStepData | null,
+  idOf: ((decl: DeclPath) => number | undefined) | null,
+  opts: BuildLoads3DOptions | undefined,
+  shown: ReadonlySet<DeclPath> | "every site",
+): Hinges3D {
   const none: Hinges3D = { positions: new Float32Array(0), colors: new Float32Array(0), count: 0, unplaced: 0, noValue: 0, top: null };
   if (!s.mesh) return none;
   const { sites } = hingeSitesOf(s.decls);
   if (sites.length === 0) return none;
   const coords = buildNodeCoordsMap(s, blobs, opts);
   const base = opts?.drawnLinePositions ? buildNodeCoordsMap(s, blobs) : coords;
-  const hidden = new Set(s.visibility.hidden);
   const rows = new Map<number, number>();
   if (step) step.elementIds.forEach((id, r) => rows.set(id, r));
   const by = s.hinges.colorBy;
   const placed: { p: [number, number, number]; v: number | null }[] = [];
   let unplaced = 0, noValue = 0, stepTop = 0;
   for (const site of sites) {
-    if (hidden.has(site.decl)) continue;
+    if (shown !== "every site" && !shown.has(site.decl)) continue;
     const nodes = nodesOf(s, blobs, s.decls[site.decl]!);
     const a = coords.get(nodes[0]!), b = coords.get(nodes[1]!);
     const a0 = base.get(nodes[0]!), b0 = base.get(nodes[1]!);

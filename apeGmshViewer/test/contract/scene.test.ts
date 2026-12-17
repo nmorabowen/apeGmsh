@@ -34,7 +34,7 @@
 // a maintainer gate (ADR 0145 D8).
 //
 // Budget (per PR): DEFAULT_SEEDS = 4 random walks of WALK_LENGTH moves per
-// fixture beside the scripted walk, about 30 s for this file on the
+// fixture (drawn from test/contract/moves.ts MOVES) beside the scripted walk, about 30 s for this file on the
 // maintainer's machine (2 walks: 20 s; 20 walks: 120 s). Set
 // APEGMSH_SCENE_SEEDS for a wider run (nightly).
 
@@ -50,6 +50,7 @@ import type { Event, State } from "../../src/state/types.ts";
 import { opened, tick } from "../contour/harness.ts";
 import { makeReactionSet } from "../spec/reactions.ts";
 import { drawnBy, fieldNames, freshHere, freshScene, movedState, sceneOf, settle, viewportOver, type Fresh, type Opened } from "./headless.ts";
+import { GENERATORS, rngOf, seedFor } from "./moves.ts";
 import { differences, digest, snapshot, type SceneSnapshot } from "./sceneSnapshot.ts";
 
 // ---------------------------------------------------------------------------
@@ -156,8 +157,9 @@ interface Move {
   wait: boolean;
 }
 
-// TODO(ADR 0145 S0): replace this list with test/contract/moves.ts's MOVES (the exhaustive event table) once S0 lands.
-// Until then: test/contract/layers.test.ts's movesFor, plus the reference ghost, edges, opacity, node markers and isolate.
+// The scripted walk (walk 0): every step, a skip, the deformed shape, and the viewport-drawn controls test/contract/
+// moves.ts skips as "viewport-drawn" (the reference ghost, edges, opacity, node markers: they join MOVES in S6/S8), on
+// which IDLE_PIN and KNOWN are measured. The random walks draw from MOVES (see `drawnWalk`).
 function movePool(s: State): Move[] {
   const stage = 0;
   const steps = s.results!.stages[stage]!.time.length;
@@ -217,25 +219,31 @@ const DEFAULT_SEEDS = 4;
 const SCENE_SEEDS = Number(process.env["APEGMSH_SCENE_SEEDS"] ?? DEFAULT_SEEDS);
 const WALK_LENGTH = 8;
 
-/** mulberry32: a seeded walk is the same walk on every machine. */
-function rng(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+/**
+ * MOVES' generators whose state `replayOf` carries (the phase and step, the deformed shape, what is hidden), so O1's
+ * fresh run reaches the walk's state. The cards', the contour units' and the stage selection's moves need a replay of
+ * the whole state (movedState and replayOf grown to every MOVES dimension): ADR 0145 S2b.
+ */
+const REPLAYED: ReadonlySet<Event["type"]> = new Set(["setPhase", "setResultStep", "setDeform", "setDeformScale", "setHidden", "isolate", "showAll"]);
+const DRAWN = GENERATORS.filter(([type]) => REPLAYED.has(type));
 
-/** Walk 0 is the scripted pool in order; walk n > 0 draws WALK_LENGTH moves from it with seed n, and always settles at the end. */
-function walkOf(pool: Move[], seed: number): Move[] {
-  if (seed === 0) return pool;
-  const r = rng(seed);
-  const out = Array.from({ length: WALK_LENGTH }, () => pool[Math.floor(r() * pool.length)]!);
-  out[out.length - 1] = { ...out[out.length - 1]!, wait: true };
-  return out;
+/**
+ * Walk n > 0: WALK_LENGTH moves drawn from MOVES' replayed generators with seed n, each made for the state it starts
+ * from. A move none of 40 draws applies to is dropped, and `note` says so (the walk is shorter than asked).
+ */
+function* drawnWalk(seed: number, fixture: string, state: () => State, note: (what: string) => void): Generator<Move> {
+  const r = rngOf(seedFor(seed, fixture));
+  for (let i = 0; i < WALK_LENGTH; i++) {
+    let drawn = false;
+    for (let tries = 0; tries < 40 && !drawn; tries++) {
+      const m = DRAWN[Math.floor(r() * DRAWN.length)]![1]({ state: state(), rng: r });
+      if (m) {
+        drawn = true;
+        yield { ...m, wait: true };
+      }
+    }
+    if (!drawn) note(`walk ${seed}: move ${i + 1} of ${WALK_LENGTH} dropped, no generator applied in 40 draws`);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -385,7 +393,7 @@ for (const [model, results] of FIXTURES) {
       const watch = watchFrames(h, v);
       for (const e of SETUP) h.store.dispatch(e);
       await settle(h, v.viewport, "the setup", watch.look);
-      const walk = walkOf(movePool(h.store.get()), seed);
+      const walk = seed === 0 ? movePool(h.store.get()) : drawnWalk(seed, name, () => h.store.get(), (w) => t.diagnostic(w));
       const done: string[] = [];
       for (const m of walk) {
         for (const e of m.events) h.store.dispatch(e);
@@ -403,7 +411,7 @@ for (const [model, results] of FIXTURES) {
       await tick();
       watch.look();
       for (const w of new Set(watch.silent)) record(`O2 ${name}: the scene changed with no frame pending, ${w}`, `walk ${seed}: ${done.join(" → ")}`);
-      t.diagnostic(`walk ${seed}: ${walk.length} moves, ${watch.idle} frames asked for with no change`);
+      t.diagnostic(`walk ${seed}: ${done.length} moves, ${watch.idle} frames asked for with no change`);
       if (seed === 0) {
         const pin = IDLE_PIN[name];
         if (pin === undefined) failures.push(`O2 ${name}: no IDLE_PIN entry (the scripted walk asked for ${watch.idle} frames with no change)`);

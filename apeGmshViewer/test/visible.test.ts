@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { edgeMask, sameDrawn, visibleMaps } from "../src/renderer/visible.ts";
+import { edgeMask, sameDrawn, visibleMaps } from "../src/state/kernels/visible.ts";
 import type { LegendEntry } from "../src/state/types.ts";
 
 const legend: LegendEntry[] = [

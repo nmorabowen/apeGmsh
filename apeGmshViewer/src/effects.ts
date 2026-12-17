@@ -16,7 +16,8 @@ import { loadModel } from "./state/load.ts";
 import { columnOf, finiteRange, finiteRangeOf, gaussCellValues, gaussFields, isNodeTopology } from "./state/contour.ts";
 import { planeDigestOf } from "./state/tensor.ts";
 import { applyPlan, planFor, planRange, type ExtrapPlan } from "./state/extrapolation.ts";
-import { collapseZeroLength, missingDrawnNodes, spatialNdm, vertexDisplacements } from "./state/deform.ts";
+import { missingDrawnNodes, spatialNdm } from "./state/deform.ts";
+import { collapseZeroLength, vertexDisplacements } from "./state/kernels/deform.ts";
 import { withGeometryNodes, type NodalRows } from "./state/geometryNodes.ts";
 import { buildLineDiagram3D, joinLadrunoElements, stateObjectDigest, visibleLineDigest } from "./state/lineDiagram.ts";
 import type { StationPoints } from "./state/gaussPoints.ts";
@@ -35,7 +36,7 @@ import type { MaterialTestRun } from "./state/types.ts";
 import { contourView, crackFieldOf, shellCrackFieldOf, deformView, hingeHistoryWanted, lineDiagramClimOf, lineDiagramKeysOf, principalFieldOf, resultsPairing, sourceFor, summarizeDrawnBeams } from "./state/selectors.ts";
 import type { Store } from "./state/store.ts";
 import { focusOf } from "./renderer/selection.ts";
-import { elementMaskOf, visibleMaps } from "./renderer/visible.ts";
+import { elementMaskOf, visibleMaps } from "./state/kernels/visible.ts";
 import { applyTheme } from "./theme/tokens.ts";
 import { membersOf, setKindOf } from "./state/workspace.ts";
 import type { ArtifactKind, ContourScan, ElementJoinVerdict, LineDiagramBeamSummary, LineStationComponent, MeshInfo, ParticleStageInfo, ResultsInfo, State, WorkspaceEdit, WorkspaceIn, WorkspacePageEdit, WorkspaceSaveIn } from "./state/types.ts";
@@ -135,7 +136,7 @@ export class Effects {
   private syncHingeSize(s: State): void {
     if (!s.hinges.on || s.hinges.size !== null || !s.mesh) return;
     const viewportPx = typeof window === "undefined" ? 900 : Math.min(window.innerWidth, window.innerHeight);
-    const size = smartHingeSize(buildHinges3D(s, this.blobs, null, null).positions, s.mesh.radius, viewportPx);
+    const size = smartHingeSize(buildHinges3D(s, this.blobs, null, null, undefined, "every site").positions, s.mesh.radius, viewportPx);
     queueMicrotask(() => {
       if (this.store.get().hinges.size === null) this.store.dispatch({ type: "setHinges", size, auto: true });
     });

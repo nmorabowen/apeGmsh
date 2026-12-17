@@ -38,7 +38,7 @@
 // stills are relative to the manifest, and every number comes from the files.
 
 import { userResultOnHand, type CombinationColumnOf, type DifferenceColumnOf, type StepValues } from "../renderer/contour.ts";
-import { elementMaskOf, visibleMaps } from "../renderer/visible.ts";
+import { elementMaskOf, visibleMaps } from "../state/kernels/visible.ts";
 import type { BlobStore } from "../state/blobs.ts";
 import { columnOf, gaussCellValues, isNodeTopology, meshFemIds, specCmapOf, vertexValues } from "../state/contour.ts";
 import { autoDeformScale } from "../state/deform.ts";

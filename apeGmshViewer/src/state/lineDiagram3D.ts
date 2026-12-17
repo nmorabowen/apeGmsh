@@ -148,7 +148,7 @@ export interface BuildLineDiagram3DOptions {
   lineNodes?: ArrayLike<number>;
   /** Optional OpenSees element connectivity `[iNode, jNode]` by `.ladruno` element ID, used for the P0-2 orientation check when `Decl.element.inlineNodes` is empty. */
   elementNodesById?: ReadonlyMap<number, readonly [number, number]>;
-  /** Optional indices of visible line segments (from `renderer/visible.ts`); if omitted, all segments in `lineElement` are considered. */
+  /** Optional indices of visible line segments (from `state/kernels/visible.ts`); if omitted, all segments in `lineElement` are considered. */
   visibleLineMap?: Int32Array;
   /** `.ladruno` single-step line-station data. */
   stepData: LadrunoLineStationStep;

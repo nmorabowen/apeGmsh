@@ -21,7 +21,7 @@ import type { ViewCamera } from "./navigation.ts";
 import { makeNodePoints, nodePositions, uniqueNodeVertices } from "./nodes.ts";
 import { BoxPicker, boxOf, ClickPicker, type Box as PickBox, type PickSource } from "./picking.ts";
 import { HALO_COLOUR, nearestNodeOf, nodeVertexPositions, type Hit } from "./selection.ts";
-import type { Drawn } from "./visible.ts";
+import type { Drawn } from "../state/kernels/visible.ts";
 
 /** The markers' size for the instant before the effects choose one. */
 export const NODE_SIZE_FALLBACK = 5;

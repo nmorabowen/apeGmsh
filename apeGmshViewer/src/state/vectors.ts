@@ -13,7 +13,6 @@ import {
   ANCHOR,
   ARROW,
   ARROW_STRIDE,
-  buildNodeCoordsMap,
   loadsColourPalette,
   pushArrowToPoint,
   thinningLevelsByNode,
@@ -21,6 +20,7 @@ import {
   type GlyphBuffers,
   type Vec3,
 } from "./loads.ts";
+import { buildNodeCoordsMap } from "./kernels/nodeCoords.ts";
 import type { State } from "./types.ts";
 
 const AXES = ["x", "y", "z"] as const;

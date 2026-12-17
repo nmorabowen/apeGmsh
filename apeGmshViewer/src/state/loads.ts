@@ -13,7 +13,7 @@ import type { DeclPath, DefObject, Definitions, State } from "./types.ts";
 import { collectResolvedPatterns, isNonBeamTarget, joinNotices, nodesPerElement, seriesNotice, skippedBeamNotice, undrawnNotice, type LoadsSummary } from "./loadsCore.ts";
 import { memoSelector } from "./memo.ts";
 
-export { ARROW_STRIDE, ARROW, ANCHOR, BAR, COMB_STRIDE, THIN_LEVELS, pushArrowToPoint, thinningLevels, thinningLevelsByNode, expandArrows, buildNodeCoordsMap, buildLoads3D } from "./loadArrows.ts";
+export { ARROW_STRIDE, ARROW, ANCHOR, BAR, COMB_STRIDE, THIN_LEVELS, pushArrowToPoint, thinningLevels, thinningLevelsByNode, expandArrows, buildLoads3D } from "./loadArrows.ts";
 export type { GlyphBuffers, Vec3, Loads3DGeometry, BuildLoads3DOptions } from "./loadArrows.ts";
 export { reactionComponentsOf, reactionMomentComponentsOf, REACTION_FLOOR, buildReactions3D } from "./reactions.ts";
 export type { Reactions3D } from "./reactions.ts";

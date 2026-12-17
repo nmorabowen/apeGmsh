@@ -12,7 +12,7 @@
 import * as THREE from "three";
 import type { BlobStore } from "../state/blobs.ts";
 import { ARROW, ARROW_STRIDE, buildLoads3D, buildReactions3D, buildSupports3D, COMB_STRIDE, THIN_LEVELS } from "../state/loads.ts";
-import { deformedPositions } from "../state/deform.ts";
+import { deformedPositions } from "../state/kernels/deform.ts";
 import { gaussBasePositions, gaussDisplacements } from "../state/gaussPoints.ts";
 import { buildPrincipal3D, principalPointsOf, principalTensors, type PrincipalPoints } from "../state/principal.ts";
 import { principalFieldOf, resultsPairing } from "../state/selectors.ts";

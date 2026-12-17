@@ -12,7 +12,7 @@ import type { CameraPose, CameraRequest, GeometryInfo, MeshInfo } from "../state
 import { frameFocus, type FullPositions } from "./deform.ts";
 import { VIEW_HEADINGS, type Heading, type Navigator } from "./navigation.ts";
 import { focusOf, type Focus } from "./selection.ts";
-import type { Drawn } from "./visible.ts";
+import type { Drawn } from "../state/kernels/visible.ts";
 
 /** What the camera requests read from the viewport, each read when it is used (the viewport's `cameraContext`). */
 export interface CameraContext {
