@@ -123,7 +123,7 @@ export function particleFrameJob(store: Store, bridge: Bridge, inputs: ParticleI
   const events = (e: Event | null): Event[] => (e ? [e] : []);
   return {
     name: "particleFrame",
-    // `particleFrameKey`'s reads and the run's: probed in test/contract/particleReads.test.ts.
+    // `particleFrameKey`'s reads and the run's: probed in test (e) in test/contract/particles.test.ts.
     reads: ["particles.status", "particles.source", "particles.path", "particles.stage", "particles.output", "particles.on", "particles.colour", "particles.grid", "particles.byBody", "particles.hidden", "particles.picked", "particles.stages", "contour.cmap", "theme"],
     // The key names the output, its colour and look; only the index read again (the stages replaced) is the same key on other data.
     invalidatedBy: ["particles.stages"],
@@ -132,6 +132,8 @@ export function particleFrameJob(store: Store, bridge: Bridge, inputs: ParticleI
       const w = stageShown(s);
       if (!w || particleFrameKey(s) !== key) throw new Refusal("the particle frame asked for is no longer the one shown");
       const { p, st } = w;
+      // A read of another index (a file read again, a model closed) is not kept: the arrays it holds go with it.
+      if (memo !== null && memo.stages !== p.stages) memo = null;
       const t = inputs.target();
       if (t !== null && typeof t.showParticles !== "function") throw new Refusal("the frame target draws no particles (renderer/viewport.ts showParticles)");
       const colour = p.colour;
@@ -239,7 +241,7 @@ export function particlePickJob(store: Store, bridge: Bridge, inputs: ParticleIn
   };
   return {
     name: "particlePick",
-    // `particlePickKey`'s reads: probed in test/contract/particleReads.test.ts.
+    // `particlePickKey`'s reads: probed in test (e) in test/contract/particles.test.ts.
     reads: ["particles.status", "particles.source", "particles.path", "particles.stage", "particles.output", "particles.picked", "particles.stages"],
     invalidatedBy: ["particles.stages"],
     key: particlePickKey,
@@ -295,7 +297,7 @@ export function particleHistoryJob(store: Store, bridge: Bridge, inputs: Particl
   };
   return {
     name: "particleHistory",
-    // `particleHistoryKey`'s reads (the field plotted is the history's, else the colour's, else POSITION's last component): probed in test/contract/particleReads.test.ts.
+    // `particleHistoryKey`'s reads (the field plotted is the history's, else the colour's, else POSITION's last component): probed in test (e) in test/contract/particles.test.ts.
     reads: ["particles.status", "particles.source", "particles.path", "particles.stage", "particles.picked", "particles.history", "particles.colour", "particles.stages"],
     invalidatedBy: ["particles.stages"],
     key: particleHistoryKey,

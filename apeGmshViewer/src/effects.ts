@@ -21,7 +21,7 @@ import { buildHinges3D, smartHingeSize } from "./state/hinges.ts";
 import { smartNodeSize } from "./state/nodes.ts";
 import type { ParticleFrame } from "./renderer/particles.ts";
 import { AemFeed } from "./effects/aem.ts";
-import { particleFrameJob, particleFrameKey, particleHistoryJob, particlePickJob, type ParticleFrameRead, type ParticleHistoryRead, type SetData } from "./effects/particles.ts";
+import { particleFrameJob, particleFrameKey, particleHistoryJob, particleHistoryKey, particlePickJob, particlePickKey, type ParticleFrameRead, type ParticleHistoryRead, type SetData } from "./effects/particles.ts";
 import type { CombinationFetch, UserResultFetch, VariantDoor } from "./renderer/contour.ts";
 import { UserFileFeed, userCombinationColumn, userResultColumn } from "./effects/user.ts";
 import { Job } from "./effects/job.ts";
@@ -824,8 +824,8 @@ export class Effects {
       this.until((x) => {
         const p = x.particles;
         if (p?.status === "failed") throw new Error(`the particles did not read: ${p.error}`);
-        if (p?.frame?.status === "failed") throw new Error(`the particle frame did not read: ${p.frame.error}`);
-        return p?.status === "ready" && p.frame?.status === "ready" && p.frame.stage === p.stage && p.frame.output === p.output;
+        if (p?.frame?.status === "failed" && p.frame.key === particleFrameKey(x)) throw new Error(`the particle frame did not read: ${p.frame.error}`);
+        return p?.status === "ready" && p.frame?.status === "ready" && p.frame.stage === p.stage && p.frame.output === p.output && p.frame.key === particleFrameKey(x);
       }, ms);
     /** The frame the state names read and pushed, then on screen (two animation frames). */
     const frameReady = async (ms: number): Promise<State> => {
@@ -850,9 +850,9 @@ export class Effects {
         const p = x.particles;
         const pick = p?.pickInfo;
         const hist = p?.historyData;
-        if (pick?.status === "failed") throw new Error(`the picked particles did not read: ${pick.error}`);
-        if (hist?.status === "failed") throw new Error(`the particle history did not read: ${hist.error}`);
-        return pick?.status === "ready" && pick.output === p!.output && hist?.status === "ready";
+        if (pick?.status === "failed" && pick.key === particlePickKey(x)) throw new Error(`the picked particles did not read: ${pick.error}`);
+        if (hist?.status === "failed" && hist.key === particleHistoryKey(x)) throw new Error(`the particle history did not read: ${hist.error}`);
+        return pick?.status === "ready" && pick.output === p!.output && pick.key === particlePickKey(x) && hist?.status === "ready" && hist.key === particleHistoryKey(x);
       }, 120000);
       await painted();
     }

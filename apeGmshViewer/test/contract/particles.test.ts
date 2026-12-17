@@ -46,7 +46,7 @@ const EPS = { field: "STATE_eqPlasticStrain", component: 0 };
 const POS_Y = { field: "POSITION", component: 1 };
 
 /** A fresh store and effects over main's own reader, whose three read doors the test can hold, count and fault. */
-function rig(opts: { noDoors?: Door[]; source?: "results" | "set" } = {}) {
+function rig(opts: { noDoors?: Door[]; source?: "results" | "set"; extra?: Record<string, unknown> } = {}) {
   const store = new Store();
   const host = new ResultsHost(H5, h5wasm.ready, { idleMs: 5 });
   const frames: (ParticleFrame | null)[] = [];
@@ -68,6 +68,7 @@ function rig(opts: { noDoors?: Door[]; source?: "results" | "set" } = {}) {
     readParticlePick: door<Parameters<ResultsHost["readParticlePick"]>[0]>("pick", (r) => host.readParticlePick(r)),
     readParticleHistory: door<HistReq>("hist", (r) => host.readParticleHistory(r)),
     particleSet: () => readParticleSet(H5, h5wasm.ready, SET),
+    ...opts.extra,
   } as unknown as Record<string, unknown>;
   for (const d of opts.noDoors ?? []) delete bridge[{ out: "readParticleOutput", pick: "readParticlePick", hist: "readParticleHistory" }[d]];
   const effects = new Effects(store, new BlobStore(), bridge as unknown as Bridge);
@@ -665,6 +666,35 @@ test("(g) a burst of picks in one tick reads the last pick list's rows and histo
     assert.deepEqual(r.seen.hist.map((q) => (q as HistReq).ids), [[8, 10, 11]]);
     assert.deepEqual(r.store.get().particles!.pickInfo!.ids, [8, 10, 11]);
   } finally {
+    done(r);
+  }
+});
+
+// ---- the particle harness waits for the frame of the key it asked ---------------------------------
+
+test("(h) the capture harness waits for the frame of the look it set, not the previous key's ready frame", async () => {
+  const g = globalThis as { requestAnimationFrame?: (f: () => void) => number };
+  const had = g.requestAnimationFrame;
+  g.requestAnimationFrame = (f) => setTimeout(f, 0) as unknown as number;
+  let shown: ParticleFrame | null = null;
+  let still!: () => void;
+  const stilled = new Promise<void>((res) => (still = res));
+  const ref: { r?: R } = {};
+  const r = rig({ extra: { particleHarnessDone: async () => undefined, particleHarnessStill: async () => { shown = ref.r!.frames.at(-1) ?? null; still(); } } });
+  ref.r = r;
+  try {
+    // A slow read: the colour the capture asks for is not on screen when the previous key's frame is.
+    r.fault.out = async (req: OutReq) => {
+      await new Promise((x) => setTimeout(x, 300));
+      return r.host.readParticleOutput(req);
+    };
+    const job = { op: "capture", set: { model: null, geometry: null, results: ALL, particles: null }, colour: EPS, output: null, grid: false, byBody: false, hidden: [], picked: [], history: null, relative: false, t0: Date.now(), scrubMs: 0 };
+    await r.effects.runParticleHarness(job as unknown as Parameters<Effects["runParticleHarness"]>[0]);
+    await stilled;
+    const f = shown as ParticleFrame | null;
+    assert.equal(f?.scalar?.[0], 2e-4, "coloured by the field the capture asked, not the default one");
+  } finally {
+    g.requestAnimationFrame = had;
     done(r);
   }
 });
