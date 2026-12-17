@@ -196,7 +196,8 @@ export class Job<V> {
     this.pending.push(req);
     const made = hit ? { ok: true as const, value: hit.value } : this.produce(s, req, 0, null);
     req.async = isThenable(made);
-    if (!isThenable(made) && made !== ABANDONED && made.ok) req.made = { value: made.value };
+    // Only a value freshly made: a cache hit is served once its outcome lands, as the step's data is.
+    if (!hit && !isThenable(made) && made !== ABANDONED && made.ok) req.made = { value: made.value };
     if (req.async) void this.loading(req);
     void this.serve(req, made);
   }

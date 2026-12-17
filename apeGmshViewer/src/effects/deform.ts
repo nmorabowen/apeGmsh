@@ -61,6 +61,8 @@ function withGeometry(mesh: MeshInfo, blobs: BlobStore, rec: NodalRows, triNodes
 
 /** The deform job over the BlobStore the node ids and connectivity are read from; `step` serves the step job's data. */
 export function deformJob(blobs: BlobStore, step: () => StepData | null): JobSpec<DeformRead> {
+  /** The displacement made for a step's data, with the mesh it was made over: a count asked again (the hidden set changed) reuses it, as a hide always did. */
+  const made = new WeakMap<StepData, { mesh: MeshInfo; disp: DisplacementData }>();
   return {
     name: "deform",
     // `wanted`'s and `run`'s reads (probed in test/contract/deformRead.test.ts).
@@ -89,8 +91,10 @@ export function deformJob(blobs: BlobStore, step: () => StepData | null): JobSpe
       "sequence",
       "stageElements",
     ],
-    // The key names the results read, the step, the mesh (its blob ids) and the hidden set; the model's reads the drawn set is made from are what it cannot.
-    invalidatedBy: ["mesh", "decls", "sequence", "stageElements"],
+    // The key names the results read, the step, the mesh (its blob ids) and the hidden set; what it cannot name is the model's reads the drawn set is made
+    // from (`elementMaskOf` -> `inactiveElements` -> `activationNow`): the groups and elements, and the stage activation. (`lineage` and the model's zone
+    // statuses only change with the mesh.) A replaced read counts the nodes again; the displacement is made again only for another mesh.
+    invalidatedBy: ["mesh", "decls", "sequence", "stageElements", "definitions"],
     key: (s) => wanted(s, step),
     run: (s, key) => {
       const d = deformOf(s);
@@ -98,36 +102,44 @@ export function deformJob(blobs: BlobStore, step: () => StepData | null): JobSpe
       const data = step();
       if (!data) throw new Refusal("the step shown is not read");
       const mesh = s.mesh!;
-      const [dx, dy, dz] = d.draw.datasets;
-      const row = (name: string): Float64Array => {
-        const r = data.nodal[name];
-        if (!(r instanceof Float64Array)) throw new Refusal(`the step data has no ${name}`);
-        return r;
-      };
-      const recordedRows = [row(dx), row(dy), dz === null ? null : row(dz)] as const;
-      const ids = blobs.get(d.draw.nodeIds);
-      if (!(ids instanceof Float64Array)) throw new TypeError(`deformed shape: ${d.draw.nodeIds.id} is not f64`);
+      const kept = made.get(data);
+      let disp: DisplacementData;
+      if (kept && kept.mesh === mesh && kept.disp.key === d.draw.keys.disp) disp = kept.disp;
+      else {
+        const [dx, dy, dz] = d.draw.datasets;
+        const row = (name: string): Float64Array => {
+          const r = data.nodal[name];
+          if (!(r instanceof Float64Array)) throw new Refusal(`the step data has no ${name}`);
+          return r;
+        };
+        const recordedRows = [row(dx), row(dy), dz === null ? null : row(dz)] as const;
+        const ids = blobs.get(d.draw.nodeIds);
+        if (!(ids instanceof Float64Array)) throw new TypeError(`deformed shape: ${d.draw.nodeIds.id} is not f64`);
+        const lineNodes = blobs.get(mesh.vertexNodes.line) as Float64Array;
+        const triNodes = blobs.get(mesh.vertexNodes.tri) as Float64Array;
+        // opensees 2.41.0: the geometry nodes (no OpenSees node, so never recorded) are placed from the analysis nodes, never counted missing.
+        const { column, rows } = withGeometry(mesh, blobs, { column: columnOf(ids), rows: recordedRows }, triNodes);
+        const edgeNodes = blobs.get(mesh.vertexNodes.edge) as Float64Array;
+        const fe = mesh.frameExtrusion;
+        disp = {
+          key: d.draw.keys.disp,
+          line: vertexDisplacements(lineNodes, column, rows),
+          tri: vertexDisplacements(triNodes, column, rows),
+          edge: vertexDisplacements(edgeNodes, column, rows),
+          nodal: { column, rows },
+          ...(fe
+            ? {
+                frameTri: vertexDisplacements(blobs.get(fe.triNodes) as Float64Array, column, rows),
+                frameEdge: vertexDisplacements(blobs.get(fe.edgeNodes) as Float64Array, column, rows),
+                offsetLine: vertexDisplacements(blobs.get(fe.offsetLineNodes) as Float64Array, column, rows),
+                offsetJoint: vertexDisplacements(blobs.get(fe.offsetJointNodes) as Float64Array, column, rows),
+              }
+            : {}),
+        };
+        made.set(data, { mesh, disp });
+      }
       const lineNodes = blobs.get(mesh.vertexNodes.line) as Float64Array;
       const triNodes = blobs.get(mesh.vertexNodes.tri) as Float64Array;
-      // opensees 2.41.0: the geometry nodes (no OpenSees node, so never recorded) are placed from the analysis nodes, never counted missing.
-      const { column, rows } = withGeometry(mesh, blobs, { column: columnOf(ids), rows: recordedRows }, triNodes);
-      const edgeNodes = blobs.get(mesh.vertexNodes.edge) as Float64Array;
-      const fe = mesh.frameExtrusion;
-      const disp: DisplacementData = {
-        key: d.draw.keys.disp,
-        line: vertexDisplacements(lineNodes, column, rows),
-        tri: vertexDisplacements(triNodes, column, rows),
-        edge: vertexDisplacements(edgeNodes, column, rows),
-        nodal: { column, rows },
-        ...(fe
-          ? {
-              frameTri: vertexDisplacements(blobs.get(fe.triNodes) as Float64Array, column, rows),
-              frameEdge: vertexDisplacements(blobs.get(fe.edgeNodes) as Float64Array, column, rows),
-              offsetLine: vertexDisplacements(blobs.get(fe.offsetLineNodes) as Float64Array, column, rows),
-              offsetJoint: vertexDisplacements(blobs.get(fe.offsetJointNodes) as Float64Array, column, rows),
-            }
-          : {}),
-      };
       // The drawn set is the one the scene draws: the hidden set, the stage activation and the step's own element activity (#3408).
       const { lineMap, triMap } = visibleMaps(mesh.legend, s.visibility.hidden, blobs.i32(mesh.lineGroup), blobs.i32(mesh.triGroup), elementMaskOf(s, mesh, blobs, data.elementActive ?? null));
       const n = missingDrawnNodes(lineNodes, triNodes, disp.line.missing, disp.tri.missing, lineMap, triMap);

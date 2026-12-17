@@ -492,10 +492,33 @@ test("(e) the key follows the declared reads only: a node size or a contour unit
   }
 });
 
-// Each `invalidatedBy` read, replaced while the key holds, drops the kept displacement. The model read again
-// with the same mesh blobs is the one way to replace them without changing the key (a real re-read mints new blobs).
-for (const path of ["decls", "sequence", "stageElements", "mesh"] as const) {
-  test(`(e) invalidatedBy ${path}: the read replaced with the same key makes the displacement again`, async () => {
+test("(e) a hide keeps the displacement object and counts the nodes again", async () => {
+  const h = await opened(NODATA, NODATA_RESULTS);
+  try {
+    deformOn(h);
+    at(h, 1, 1);
+    await quiesce(h);
+    const first = h.effects.currentDisplacement();
+    const measured = h.store.get().deform.measured;
+    assert.ok(first && measured);
+    const top = Object.keys(h.store.get().decls).find((p) => p.endsWith("/physical_group/Top"))!;
+    h.store.dispatch({ type: "setHidden", decls: [top], hidden: true });
+    await quiesce(h);
+    const second = h.effects.currentDisplacement();
+    assert.equal(second, first, "the same step, mesh and keys: the displacement is not made again");
+    assert.notEqual(h.store.get().deform.measured, measured);
+    assert.notEqual(h.store.get().deform.measured?.key, measured.key, "the count is for the hidden set");
+    assert.equal(deformView(h.store.get()).state, "ready");
+  } finally {
+    h.effects.dispose();
+  }
+});
+
+// Each `invalidatedBy` read, replaced while the key holds, drops the kept value and counts the drawn nodes again (a new
+// `deform.measured`); only another mesh makes the displacement itself again. The model read again with the same mesh blobs
+// is the one way to replace them without changing the key (a real re-read mints new blobs).
+for (const path of ["decls", "sequence", "stageElements", "definitions", "mesh"] as const) {
+  test(`(e) invalidatedBy ${path}: the read replaced with the same key counts again`, async () => {
     const h = await opened(STAGED, STAGED_RESULTS);
     try {
       deformOn(h);
@@ -508,8 +531,9 @@ for (const path of ["decls", "sequence", "stageElements", "mesh"] as const) {
       at(h, 0, 1);
       await quiesce(h);
       const first = h.effects.currentDisplacement();
+      const measured = h.store.get().deform.measured;
       const key = deformView(h.store.get());
-      assert.ok(first);
+      assert.ok(first && measured);
       const load = loaded.load as unknown as Record<string, unknown>;
       const old = load[path] as object;
       // The same blobs, the read replaced by an equal copy.
@@ -518,7 +542,9 @@ for (const path of ["decls", "sequence", "stageElements", "mesh"] as const) {
       await quiesce(h);
       const after = deformView(h.store.get());
       assert.deepEqual("keys" in after && after.keys, "keys" in key && key.keys, "the key did not change");
-      assert.notEqual(h.effects.currentDisplacement(), first, `${path} replaced: the displacement is made again`);
+      assert.notEqual(h.store.get().deform.measured, measured, `${path} replaced: the drawn nodes are counted again`);
+      if (path === "mesh") assert.notEqual(h.effects.currentDisplacement(), first, "another mesh: the displacement is made again");
+      else assert.equal(h.effects.currentDisplacement(), first, "the same mesh and step: the displacement is kept");
       assert.equal(deformView(h.store.get()).state, "ready");
     } finally {
       h.effects.dispose();

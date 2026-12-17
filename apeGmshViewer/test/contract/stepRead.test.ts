@@ -394,3 +394,29 @@ test("(a) the results file read again is read again for the same key; the model 
     h.effects.dispose();
   }
 });
+
+test("(a) a step served from the one entry is served once its status lands, never before (A, B held, A again)", async () => {
+  const h = await open(...HINGES);
+  try {
+    at(h, 0, 3);
+    await quiesce(h);
+    const first = h.effects.currentStep();
+    assert.ok(first);
+    const fault = faulting(h);
+    fault.now = () => new Promise<Answer>(() => undefined) as unknown as Answer;
+    goto(h, 7);
+    await flush();
+    assert.equal(h.effects.currentStep(), null);
+    const seen: (unknown | null)[] = [];
+    h.store.subscribe((s) => {
+      if (s.resultStep?.status === "loading") seen.push("loading");
+      else seen.push(h.effects.currentStep());
+    });
+    goto(h, 3);
+    await flush();
+    assert.equal(seen[0], null, "in the pass that asks A again, its data is not served: its status has not landed");
+    assert.equal(h.effects.currentStep(), first, "and once it lands, the one entry's data is");
+  } finally {
+    h.effects.dispose();
+  }
+});
