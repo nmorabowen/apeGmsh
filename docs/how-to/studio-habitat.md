@@ -1,8 +1,13 @@
 # Drive apeGmsh Studio from an out-of-process consumer
 
-**Goal:** bring up the habitat (MCP and/or Qt host) against a model
-project and poll `.apegmsh/` safely — without inventing a second API
-over `g.model.*`.
+**Goal:** bring up the habitat (the MCP server, or a replay from the
+command line) against a model project and poll `.apegmsh/` safely —
+without inventing a second API over `g.model.*`.
+
+Studio hosts no viewer. The human looks at the model in
+[apeGmshViewer](view-in-apegmshviewer.md), which reads the same files the
+replay writes; the agent reads `.apegmsh/` and, for a picture, asks the
+app for a still.
 
 This page is the S5e spawn / ownership / poll contract (ADR 0095
 Amendment 3). Identity is always labels / physical groups / phase, not
@@ -154,51 +159,32 @@ python -m apeGmsh.studio.mcp
 Cursor `mcp.json` can point at `scripts/studio-mcp.ps1` (quiet env only).
 Pass `root=` on each tool when `APEGMSH_ROOT` is unset.
 
-Needs `pip install apeGmsh[mcp]` (and usually `[viewer]` for the host).
+Needs `pip install apeGmsh[mcp]`.
 
-### Qt host (human viewport)
+### Replay from the command line (no window)
 
 ```text
-python -m apeGmsh.studio script.py --phase model --root <project>
 python -m apeGmsh.studio script.py --phase mesh --root <project>
 ```
 
-Picks write `<root>/.apegmsh/selection.json`. Replay is a subprocess /
-held-open session — agents do not share that Gmsh kernel (INV-5).
-
-The toolbar's Refresh action (or F5) re-runs the entry script at the
-current phase in the host process (ADR 0095 S6a). A live `busy.json`
-claim reports busy and does nothing (INV-18); an unchanged file is a
-no-op ("Up to date"); a failed replay keeps the previous frame
-(INV-4). Ledger records gain a `trigger` field (`open` / `refresh`).
-
-### Headless replay (no window)
-
-```text
-python -m apeGmsh.studio script.py --phase mesh --no-viewer --root <project>
-```
-
-Same gate as MCP `run_until`.
+Same gate as MCP `run_until`. Replay is a subprocess / held-open
+session — agents do not share that Gmsh kernel (INV-5).
 
 ## File ownership
 
 | File | Writer | Reader | Write style |
 |---|---|---|---|
-| `selection.json` | Qt host (picks) | MCP `get_selection` / `status` | atomic replace |
-| `names.json` | `run_until` / replay | MCP `status`, highlight resolve | atomic replace |
+| `names.json` | `run_until` / replay | MCP `status`, `lookup` | atomic replace |
 | `runs.jsonl` | `run_until`, `results_pin` | MCP `status` | append (best-effort) |
-| `highlight.json` | MCP `highlight` | Qt host (file poll) | atomic replace |
-| `host.json` | Qt host (claim / clear) | MCP `status` | atomic replace |
 | `project.json` | successful `run_until` / replay | MCP `status`, `run_until` default | atomic replace |
 | `busy.json` | `run_until` / replay (exclusive) | MCP `status` | O_EXCL create / unlink |
 | `progress.json` | the live solve's stream tee (`opensees._run`) | run monitors (poll while busy) | atomic replace |
 | `mcp_calls.jsonl` | MCP adapter (side effect) | `studio.profile` | append (best-effort) |
-| `visors/` | `render` / `animate` / assess figures | agents / reports | ordinary writes |
+| `visors/` | `render` / assess figures | agents / reports | ordinary writes |
 | `assess.json` | `--assess` / MCP `assess` | `emit_report` (via `ReportBundle`) | atomic replace |
 | `pins/<id>/assess.json` | `results_pin` (copies the live snapshot) | `emit_report` when that pin is referenced | atomic replace |
 
-Snapshot JSON (`selection` / `names` / `highlight` / `host` / `project` /
-`assess` / `progress`) is single-writer with atomic replace (INV-16). JSONL
+Snapshot JSON (`names` / `project` / `assess` / `progress`) is single-writer with atomic replace (INV-16). JSONL
 ledgers are append-best-effort: more than one tool may append (`run_until`
 and `results_pin` both write `runs.jsonl`). Authored chapters go in
 `docs/`, never under `.apegmsh/` (INV-12).
@@ -219,15 +205,10 @@ an already-pinned chapter's verdict.
 There is no event stream yet. Consumers should watch mtimes (or re-read
 after each tool call):
 
-- After a spatial pick: `selection.json`
 - After `run_until`: `names.json`, `project.json`, and the last line of
   `runs.jsonl`
-- After opening / closing the Qt host: `host.json` (also reflected in
-  `status.host`; a dead PID is reported as `running=false`, `stale=true`)
-- After `highlight`: `highlight.json` (host applies; does not rewrite
-  the envelope)
-- After `render` / `animate`: paths under `visors/` (prefer `--json`
-  `written` lists)
+- After `render`: paths under `visors/` (prefer `--json` `written`
+  lists)
 - **While a solve runs**: `progress.json` — `{i, n, t, done, warnings}`
   refreshed once per `APEGMSH_PROGRESS` marker (the emitters aim for
   ~20 per analyze, so this is a slow file, not a firehose). Read it
@@ -240,20 +221,20 @@ after each tool call):
   than the current run as history: gate on mtime freshness, or on
   `busy.busy` being true.
 
-`status` is the cheap aggregate: no replay, no Qt. MCP
+`status` is the cheap aggregate: no replay. MCP
 `status(mode="brief")` is the **default** agent shape (root, last-run
-intent, label/PG lists, counts summary, pick summary, plus CLI-shaped
+intent, label/PG lists, counts summary, plus CLI-shaped
 `text`) — keep start rituals on brief so a real model does not burn
 ~55 KB of `names.entities` every turn. Use `status(mode="full")` only
-when debugging or when a Qt-adjacent workflow needs the complete
-`collect_status` dict. **Root check → brief; entity hunting →
+when debugging or when a workflow needs the complete `collect_status`
+dict. **Root check → brief; entity hunting →
 `lookup` / `names.json`, not a full status dump.**
 
-`status` includes `host: {running, pid, phase, stale}`, `project`
-(entry script), and `busy: {busy, pid, op, phase, stale}`. Concurrent
+`status` includes `project` (entry script) and
+`busy: {busy, pid, op, phase, stale}`. Concurrent
 `run_until` calls on the same root return `error.code == "BUSY"` while
 another replay holds `.apegmsh/busy.json` (S5h). Torn snapshot JSON
-degrades to `names_error` / `selection_error`; torn or partial
+degrades to `names_error`; torn or partial
 `runs.jsonl` lines degrade to `ledger_error` (good lines are kept) —
 it does not raise. Tool-level `ok: true` means the verb ran; check
 those `*_error` fields for habitat health.
@@ -268,7 +249,7 @@ entry script.
 
 `.apegmsh/` is generated and typically gitignored. A fresh clone returns
 `status.empty == true`. Call `run_until(script, phase="model", root=…)`
-(or the CLI equivalent) before expecting names, picks, or reports.
+(or the CLI equivalent) before expecting names or reports.
 That also writes `project.json` so later `run_until(phase=…)` calls can
 omit the script path.
 
@@ -301,37 +282,6 @@ rather than written as `null` when there is no honest value, so a reader
 that finds `duration_s` can trust it. Lines written before 1.8.0 have
 neither.
 
-`render(session=…)` draws one pane of a saved ADR 0098 session snapshot
-(`<results>.viewer-session.json`) instead of a results file. Its content
-is the slot catalog the human arranged, not a view token, so `view` /
-`component` / `step` / `deform` / `pack` are refused with it
-(`INVALID_ARGS`) rather than ignored; `camera` and `output` still apply.
-
-A session written by the **retired** viewer is refused and **never
-renamed** — the rename-aside belongs to the interactive flow. Note the
-refusal is by the file's *payload shape*, not its name: the new session
-adopted `<results>.viewer-session.json` at ADR 0098 S6a, so the name
-alone no longer tells the two apart. A v13 payload carries an integer
-`schema_version` and no `kind`; a live one carries
-`kind: "apegmsh.results.session"`.
-
-The same still is available from the command line:
-
-```
-python -m apeGmsh.results.session render <results>.viewer-session.json shot.png
-```
-
-`results_pin(session_snapshot=…)` pins the ADR 0098 presentation session
-(`<results>.viewer-session.json`). Unlike `model_h5` / `results`, which
-are recorded by path and hash only, that file is **copied** into
-`.apegmsh/pins/<pin-id>/session_snapshot.json`: the live snapshot is
-rewritten every time the human saves, so a hash alone would pin content
-that is already gone. The ledger key is `session_snapshot` because
-`session` already means the run's session name. A file that is not a
-session snapshot is refused (`INVALID_ARGS`) — and the discriminating
-case is a v13 payload sitting at exactly that adopted path, not a file
-with an obviously different name.
-
 ## Trust boundary
 
 `run_until` executes the caller’s Python file on purpose. Treat it as a
@@ -340,7 +290,8 @@ with an obviously different name.
 ## What not to do
 
 - Do not wrap `g.model.*` / `apeSees` as MCP tools (INV-10).
-- Do not drive `viewer()` / `show_web` for agent diagnosis (INV-6).
+- Do not open apeGmshViewer for agent diagnosis (INV-6): its window
+  belongs to the human. Use `assess` and stills.
 - Do not treat tags or node ids as identity (INV-3).
 - Do not invent an incompatible event log before this poll contract
   proves insufficient.

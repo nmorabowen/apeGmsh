@@ -46,6 +46,7 @@ a viewer, a script) imports **main's** apeGmsh unless it runs with `PYTHONPATH=<
 | `lock-tests` | `python scripts/sync_skill.py --check`, then the lock files the job names | the locks encode contracts that were silently broken before; fix the code, never the lock |
 | `static-gates` | `ruff check src/apeGmsh/opensees` and `mypy src/apeGmsh/opensees` | ruff is a hard gate; mypy is at baseline **0**, and the tool versions are pinned in the job |
 | `suite` | `pytest tests -q -m "not live and not subprocess and not bench"` | a CLI `-m` **replaces** the `addopts` one; the `app_capture` tests it then selects skip without `$APEGMSH_VIEWER` |
+| `app-capture` (Windows) | `pytest -m app_capture tests/app_capture -q -rs` with `APEGMSH_VIEWER` naming a built `apeGmshViewer.exe` | apeGmshViewer's stills against PNG goldens; without the app the tests skip, so a local skip proves nothing (CI sets `APEGMSH_APP_CAPTURE_REQUIRED=1`) |
 | `live-stock` | `pytest tests -m "live and not subprocess and not bench"` with stock openseespy | a `live` test that skips everywhere is not a passing test; `-rs` shows why it skipped |
 | `emit-cost-gate` | `pytest -m bench tests/benchmarks/test_emit_regression_gate.py -s` | it compares emit cost normalised by parse cost against a committed baseline |
 | `docs-check` | `mkdocs build --strict` | runs on changes to `docs/`, `src/`, `README`, `CHANGELOG` and `mkdocs.yml` |
