@@ -205,7 +205,7 @@ test("VF3 (#2959): a shot refused after its view was drawn states the same banne
     },
     bridge: { renderCapture: async (name: string) => ({ path: name, width: 640, height: 480 }) },
     layout: { apply: () => {}, inLayout: () => [] },
-    combination: () => null,
+    columns: () => ({ combination: null, userResult: null, difference: null }),
   } as unknown as RenderDeps;
   try {
     const vm = { stage: "load", step: 1, camera: "top", contour: { field: "stress", component: "von_mises_stress", gauss: "node" } };

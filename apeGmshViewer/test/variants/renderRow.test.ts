@@ -207,7 +207,7 @@ test("one render call: each shot draws its row's set, a refused row writes no PN
       variants: async () => STUDY(active),
     },
     layout: { apply: () => undefined, inLayout: () => [] },
-    combination: () => null,
+    columns: () => ({ combination: null, userResult: null, difference: null }),
   } as unknown as RenderDeps;
   try {
     const v = validateSpec({
@@ -276,7 +276,7 @@ test("a spec that names no row asks main for no set: its shots render exactly as
       variants: async () => assert.fail("a spec with no row reads no study"),
     },
     layout: { apply: () => undefined, inLayout: () => [] },
-    combination: () => null,
+    columns: () => ({ combination: null, userResult: null, difference: null }),
   } as unknown as RenderDeps;
   try {
     const v = validateSpec({ spec: SPEC_VERSION, files: { model: SETS.Uncracked.model }, size: [640, 480], shots: [{ name: "a" }, { name: "b" }] });

@@ -171,6 +171,8 @@ const sourcesOf = (h: H): HeldSources => ({
   displacement: () => h.effects.currentDisplacement(),
   lineDiagram: () => h.effects.currentLineDiagram(),
   combination: () => null,
+  userResult: () => null,
+  difference: () => null,
   stations: () => h.effects.stationsOfStep(),
 });
 

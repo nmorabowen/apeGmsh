@@ -1,12 +1,19 @@
 // The scene oracles of ADR 0145 (D7), on a real `Viewport` driven through
 // `onState` in Node (the `ViewportHost` seam, test/contract/headless.ts):
 //
-// O1 path independence: after a walk of moves settles, the live scene equals
-//    the scene of a fresh run that replays only the final state: a new store,
-//    new effects and a new viewport, in a worker thread, so it has its own
-//    module instances (the module-level memos of caps.ts, contour.ts and
-//    lineDiagram3D.ts start empty there; in this process they are shared by
-//    every viewport, which would hide a stale memo).
+// O1 path independence: after every settled move of a walk, the live scene
+//    equals the scene of a fresh run that replays only the state reached: a
+//    new store, new effects, new blobs and a new viewport, in this process.
+//    It is fresh because no memo in src/renderer or src/state is a module
+//    slot (ADR 0145 D2, S2b): each is keyed by an object of its run (its
+//    declarations, mesh, blobs, node ids, positions), or is a pure function
+//    of a key that is its whole input (the colormap textures by name). The
+//    module-level state left is pinned in scripts/adr0145-baseline.json, and
+//    test/contract/moduleState.test.ts fails on a new entry, so a memo that
+//    could hand the live run's value to the fresh run cannot come back
+//    unseen (the string-keyed plan slot of state/extrapolation.ts was the
+//    last: moduleState.test.ts holds it). At each walk's end the same check
+//    also runs in a worker thread, with its own module instances.
 // O2 no silent change: after every dispatch, and on every look while a move
 //    settles, the scene differs from the scene of the last frame drawn only
 //    if a frame is pending.
@@ -20,7 +27,7 @@
 //
 // O2's other half, no frame asked for when nothing changed, fails today on
 // every fixture (the guarded requestRender calls over-ask): the scripted
-// walk's count of such frames is pinned per fixture in IDLE_PIN, which ADR
+// walk's count of such frames is pinned per fixture in IDLE_PIN (the baseline's `idle`), which ADR
 // 0145 S7 (the digest scheduler) lowers to 0.
 //
 // "Settled" is the ADR's: no read in flight in the state, the step shown read
@@ -50,6 +57,7 @@ import type { Event, State } from "../../src/state/types.ts";
 import { opened, tick } from "../contour/harness.ts";
 import { makeReactionSet } from "../spec/reactions.ts";
 import { drawnBy, fieldNames, freshHere, freshScene, movedState, sceneOf, settle, viewportOver, type Fresh, type Opened } from "./headless.ts";
+import { BASELINE } from "./baseline.ts";
 import { GENERATORS, rngOf, seedFor } from "./moves.ts";
 import { differences, digest, snapshot, type SceneSnapshot } from "./sceneSnapshot.ts";
 
@@ -91,8 +99,8 @@ export const KNOWN: readonly Known[] = [
   },
 ];
 
-/** KNOWN's length, exactly: lowering it with a fixed entry is welcome, raising it is a maintainer gate (ADR 0145 D8). */
-const KNOWN_PIN = 3;
+/** KNOWN's length, exactly (scripts/adr0145-baseline.json `known`): lowering it with a fixed entry is welcome, raising it is a maintainer gate (ADR 0145 D8). */
+const KNOWN_PIN = BASELINE.known;
 
 /** A failure KNOWN holds: an O3 case exactly, an O1 or O2 case followed by its detail. */
 function isKnown(failure: string): boolean {
@@ -101,19 +109,13 @@ function isKnown(failure: string): boolean {
 
 /**
  * O2's other half (ADR 0145 D4): frames the scripted walk asks for while the
- * scene has not changed, at most, per fixture. Measured on 9e6143d3; S7 lowers
- * each to 0. Raising one is a maintainer gate.
+ * scene has not changed, at most, per fixture (scripts/adr0145-baseline.json
+ * `idle`). Measured on 9e6143d3; S7 lowers each to 0. Exceeded fails the
+ * walk; beaten prints a diagnostic only (lower it by hand). Its keys are
+ * exactly FIXTURES' results names (the test below). Raising one is a
+ * maintainer gate.
  */
-const IDLE_PIN: Record<string, number> = {
-  "ladruno_hinges3d.ladruno": 50,
-  "ladruno_springs3d.ladruno": 22,
-  "ladruno_cracks3d.ladruno": 24,
-  "ladruno_quad2d.ladruno": 14,
-  "ladruno_frame3d.ladruno": 21,
-  "ladruno_shells3d.ladruno": 30,
-  "contour_staged.results.h5": 9,
-  "reactions.results.h5": 9,
-};
+const IDLE_PIN: Readonly<Record<string, number>> = BASELINE.idle;
 
 // ---------------------------------------------------------------------------
 // Fixtures, cards and moves.
@@ -135,6 +137,16 @@ const reactionSet = await makeReactionSet(join(tmp, "set"));
 FIXTURES.push([reactionSet.model, reactionSet.results]);
 after(() => rmSync(tmp, { recursive: true, force: true }));
 const path = (name: string) => (/[\\/]/.test(name) ? name : fixture(name));
+
+test("IDLE_PIN names exactly the fixtures the walk runs: a key for no fixture, or a fixture with no key, fails", () => {
+  const walked = FIXTURES.map(([, r]) => r.split(/[\\/]/).pop()!).sort();
+  const pinned = Object.keys(IDLE_PIN).sort();
+  assert.deepEqual(
+    { unknown: pinned.filter((k) => !walked.includes(k)), unpinned: walked.filter((k) => !pinned.includes(k)) },
+    { unknown: [], unpinned: [] },
+    "scripts/adr0145-baseline.json `idle`: delete a key no fixture walks; a new fixture needs its measured pin (a maintainer gate)",
+  );
+});
 
 /** Every overlay card on, the deformed shape and its reference ghost on: the state each walk starts from. */
 const SETUP: Event[] = [
@@ -400,7 +412,7 @@ for (const [model, results] of FIXTURES) {
         done.push(m.what);
         if (!m.wait) continue;
         await settle(h, v.viewport, m.what, watch.look);
-        // O1 at every settled prefix, in this process (module memos shared: see the header).
+        // O1 at every settled prefix, in this process: no module memo carries the live run's values (see the header).
         v.frames.flush();
         const final = h.store.get();
         compare(drawnBy(v.viewport), final, await freshHere(path(model), path(results), replayOf(final)), `walk ${seed}: ${done.join(" → ")}`);
@@ -419,7 +431,7 @@ for (const [model, results] of FIXTURES) {
         else if (watch.idle < pin) t.diagnostic(`the scripted walk asked for ${watch.idle} idle frames, under its pin ${pin}: lower IDLE_PIN`);
       }
       watch.off();
-      // O1 at the walk's end in a worker, with its own module instances; it runs beside the next walk.
+      // O1 at the walk's end in a worker too, with its own module instances; it runs beside the next walk.
       v.frames.flush();
       const live = drawnBy(v.viewport);
       const final = h.store.get();

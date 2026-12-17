@@ -47,25 +47,25 @@ export const SIZING_EXPR = {
 } as const;
 
 const SIZING_NAMES = ["len", "wpp", "L", "uHeadPx", "uMinPx", "uMaxPx", "uSpacingPx", "uRadius"] as const;
-let twin: Record<keyof typeof SIZING_EXPR, (...v: number[]) => number> | null = null;
 
 /**
  * `SIZING_EXPR` evaluated in JavaScript, for tests: the drawn shaft length and
  * head length (world units) of an arrow `len` long at `wpp` world units per
  * pixel, and whether its thinning `level` is shown. The expressions compile on
- * the first call only, so the app (which never calls this) needs no `eval`.
+ * each call (no module memo, ADR 0145 D2), so the app (which never calls this)
+ * needs no `eval`.
  * The sizing itself runs on the GPU: this evaluates the strings the shader
  * embeds, in the shader's order (`L`, then `H` from `L`, then `need`), and
  * test/loads.test.ts holds those lines of the compiled shader beside it.
  */
 // test hook: GPU mirror of the arrow shader's sizing (SIZING_EXPR)
 export function screenArrow(len: number, level: number, wpp: number, u: { headPx: number; minPx: number; maxPx: number; radius: number; thin: boolean }): { L: number; H: number; shown: boolean } {
-  twin ??= Object.fromEntries(
+  const twin = Object.fromEntries(
     Object.entries(SIZING_EXPR).map(([k, expr]) => [
       k,
       new Function(...SIZING_NAMES, `const clamp = (v, a, b) => Math.min(Math.max(v, a), b), min = Math.min, max = Math.max, floor = Math.floor, log2 = Math.log2; return (${expr});`) as (...v: number[]) => number,
     ]),
-  ) as NonNullable<typeof twin>;
+  ) as Record<keyof typeof SIZING_EXPR, (...v: number[]) => number>;
   const vars = (L: number) => [len, wpp, L, u.headPx, u.minPx, u.maxPx, u.headPx * SPACING_PER_HEAD, u.radius];
   const L = twin.shaft(...vars(0));
   const H = twin.head(...vars(L));

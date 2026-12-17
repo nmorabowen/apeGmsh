@@ -40,13 +40,13 @@ import { vertexDisplacements } from "../state/kernels/deform.ts";
 import { applyPlan, cornerVertexValues, planFor, vertexCorners } from "../state/extrapolation.ts";
 import { activationNow, ALL_SOLIDS_HIDDEN, cellHiddenTest, contourView, deformView, NO_NODE_TABLE, NO_SOLID_CELLS, type ContourView } from "../state/selectors.ts";
 import { SOLID_CORNERS, SOLID_SHAPES, sliceSolids, sliceExtent, solidShapeOf, type Slice, type Solids } from "../state/slice.ts";
-import type { Decl, DeclPath, State } from "../state/types.ts";
+import type { Decl, DeclPath, MeshInfo, State } from "../state/types.ts";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
 import { hexToRgb, themeTokens, toHexNumber, type ThemeMode } from "../theme/tokens.ts";
 import { colormapTexture, noDataRamp, primitiveRamp, rampUv, toLinear } from "./colormapTexture.ts";
-import { differenceHeld, elementJoinAt, userResultOnHand, type CombinationColumnOf, type StepValues } from "./contour.ts";
+import { elementJoinAt, userResultOnHand, type HeldColumns, type StepValues } from "./contour.ts";
 
 /** How far a cap steps into the discarded half: a fraction of its own extent (the Qt S3 measurement: less speckles against the gizmo quad). */
 export const CAP_STEP = 1e-3;
@@ -119,17 +119,23 @@ export interface SolidTable {
   xyz: Float64Array;
 }
 
-// Module scope is per window: app.ts builds one Viewport per renderer process (VR5-e2: one build per key change, test/contour/memoSlots.test.ts).
-let tableMemo: { key: readonly unknown[]; value: SolidTable | { none: string } } | null = null;
+// ADR 0145 D2: the table and the drawn subset are memos keyed by the object they are built from (one build per key
+// change, VR5-e2: test/contour/memoSlots.test.ts), never a module slot every viewport and every fresh run shares.
+
+const sameKey = (a: readonly unknown[], b: readonly unknown[]): boolean => a.length === b.length && a.every((k, i) => k === b[i]);
+
+/** The table of each mesh read, under the declarations and blocks it was built from. */
+const tables = new WeakMap<MeshInfo, { key: readonly unknown[]; value: SolidTable | { none: string } }>();
 
 /** The volumetric cells of the state's mesh (once per read), or why there are none. */
 export function solidTable(s: Pick<State, "decls" | "blocks" | "mesh">, blobs: BlobStore): SolidTable | { none: string } {
   const mesh = s.mesh;
   if (!mesh) return { none: "no mesh is loaded" };
-  const key = [s.decls, s.blocks, mesh];
-  if (tableMemo && tableMemo.key.every((k, i) => k === key[i])) return tableMemo.value;
+  const key = [s.decls, s.blocks];
+  const held = tables.get(mesh);
+  if (held && sameKey(held.key, key)) return held.value;
   const value = buildTable(s, blobs);
-  tableMemo = { key, value };
+  tables.set(mesh, { key, value });
   return value;
 }
 
@@ -219,15 +225,16 @@ export function subsetOf(t: SolidTable, mask: Uint8Array | null): { solids: Soli
   return { solids, fem: Float64Array.from(fem), cornerNodes: Float64Array.from(corner), cornerCell: cornerCellOf(solids) };
 }
 
-// Module scope is per window: app.ts builds one Viewport per renderer process (VR5-e2: one build per key change, test/contour/memoSlots.test.ts).
-let subsetMemo: { key: readonly unknown[]; value: ReturnType<typeof subsetOf> } | null = null;
+/** The drawn cells of each table, under the hidden set and the activation they were taken for. */
+const subsets = new WeakMap<SolidTable, { key: readonly unknown[]; value: ReturnType<typeof subsetOf> }>();
 
 /** The drawn cells of `t` (`shownCells`, `subsetOf`), once per table, hidden set and activation: a scrub reuses them every step. */
 function shownSubset(s: State, t: SolidTable): ReturnType<typeof subsetOf> {
-  const key = [t, s.visibility.hidden, activationNow(s)?.activation ?? null];
-  if (subsetMemo && subsetMemo.key.every((k, i) => k === key[i])) return subsetMemo.value;
+  const key = [s.visibility.hidden, activationNow(s)?.activation ?? null];
+  const held = subsets.get(t);
+  if (held && sameKey(held.key, key)) return held.value;
   const value = subsetOf(t, shownCells(s, t));
-  subsetMemo = { key, value };
+  subsets.set(t, { key, value });
   return value;
 }
 
@@ -293,12 +300,15 @@ function row(step: StepValues, name: string, what: string): Float64Array {
   return r;
 }
 
+const NO_COLUMNS: HeldColumns = Object.freeze({ combination: null, userResult: null, difference: null });
+
 /**
- * The cap pass's inputs from the state, the blobs and the effects' step data.
- * VU7b-2: `combination` is the User Combination column on hand (renderer/contour.ts
- * `CombinationFeed.held`); a combination contour waits until it is the read shown.
+ * The cap pass's inputs from the state, the blobs, the effects' step data and
+ * the column contours' values on hand (`columns`): a column contour waits until
+ * its column is the read shown.
  */
-export function capInputs(s: State, blobs: BlobStore, step: StepValues | null, combination: CombinationColumnOf | null = null): CapInputs {
+export function capInputs(s: State, blobs: BlobStore, step: StepValues | null, columns: HeldColumns = NO_COLUMNS): CapInputs {
+  const { combination, difference } = columns;
   const t = solidTable(s, blobs);
   if ("none" in t) return t;
   // Wait, before any work, while the step shown is not all here: its data, its measured range, its element component.
@@ -306,8 +316,8 @@ export function capInputs(s: State, blobs: BlobStore, step: StepValues | null, c
   const deformed = d.state === "loading" || d.state === "ready" || d.state === "partial";
   const v = contourView(s);
   if (v.state === "combination" && combination?.key !== v.key) return { wait: true };
-  if (v.state === "difference" && differenceHeld.current?.key !== v.key) return { wait: true };
-  if (v.state === "user" && userResultOnHand(v) === null) return { wait: true };
+  if (v.state === "difference" && difference?.key !== v.key) return { wait: true };
+  if (v.state === "user" && userResultOnHand(v, columns.userResult) === null) return { wait: true };
   if ((deformed || v.state === "ready" || v.state === "element") && !stepIsShown(s, step)) return { wait: true };
   // VR5-j8: a step whose range could not be measured is never coloured, so the caps say why instead of waiting
   // (the planes panel's sentence: selectors `cutFaceNote`).
@@ -366,13 +376,13 @@ export function capInputs(s: State, blobs: BlobStore, step: StepValues | null, c
     }
     case "difference": {
       // Checked above: the column on hand is the read shown.
-      const held = differenceHeld.current!;
+      const held = difference!;
       values = vertexValues(sub.cornerNodes, columnOf(held.ids), [held.values], false);
       break;
     }
     case "user": {
       // Checked above: the column on hand is the read shown.
-      const held = userResultOnHand(v)!;
+      const held = userResultOnHand(v, columns.userResult)!;
       values = vertexValues(sub.cornerNodes, columnOf(held.ids), [held.values], false);
       break;
     }
@@ -479,7 +489,7 @@ export class CapLayer {
    * the colour key did, kept while the step shown is still on its way. True
    * when the drawing changed.
    */
-  sync(s: State, blobs: BlobStore, step: StepValues | null, dragging: boolean, combination: CombinationColumnOf | null = null): boolean {
+  sync(s: State, blobs: BlobStore, step: StepValues | null, dragging: boolean, columns: HeldColumns = NO_COLUMNS): boolean {
     const keys = capKeys(s);
     if (!keys) {
       this.note = null;
@@ -505,7 +515,7 @@ export class CapLayer {
       }
       return changed;
     }
-    const inputs = capInputs(s, blobs, step, combination);
+    const inputs = capInputs(s, blobs, step, columns);
     if ("wait" in inputs) {
       // The step is on its way: keep the caps while they are still on the same planes, else hide them.
       const show = this.keys?.cuts === keys.cuts && this.caps.length > 0;

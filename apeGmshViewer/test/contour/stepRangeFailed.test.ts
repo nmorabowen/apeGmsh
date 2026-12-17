@@ -118,8 +118,8 @@ function loadingNow(h: H, what: string): void {
 
 /** Arm the fault and move to the node topology (a new step key): its plan reads the ids, and throws. */
 async function failNode(h: H, fault: { armed: boolean; reads: number }): Promise<void> {
-  // `planFor` keeps one plan in module scope (state/extrapolation.ts `planSlot`), and another test's node plan can sit
-  // under the same join key: measure the other node topology first, so the node plan is built again, and throws.
+  // `planFor` keeps one plan (state/extrapolation.ts `planSlot`, one slot): measure the other node topology first, so
+  // the node plan is built again, and throws.
   h.store.dispatch({ type: "setContourGauss", mode: "node_discrete" });
   await until(() => measured(h) !== null && contourKeysOf(h.store.get())!.step.includes("@node_discrete|"), "node_discrete measured");
   fault.armed = true;
@@ -223,7 +223,7 @@ test("VR5-j8: another step, another field, or a re-read measures again and clear
   const { h, fault } = await solid();
   const T = h.store.get().results!.stages[0]!.time.length;
   assert.ok(T >= 2, `stage 0 has at least two steps (${T})`);
-  // The node plan is memoised in one slot per topology (state/extrapolation.ts `planFor`), so a fresh failure
+  // The node plan is memoised in one slot (state/extrapolation.ts `planFor`), so a fresh failure
   // moves to the other node topology with the fault armed: its plan is built again, and throws.
   const failAt = async (mode: "node" | "node_discrete") => {
     fault.armed = true;

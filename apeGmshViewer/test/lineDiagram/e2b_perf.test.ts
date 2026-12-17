@@ -376,7 +376,7 @@ test("E2b: buildLineDiagram3D reconstructs exact parabolic Mz(x) on single-span 
   assert.match(vyWithoutMz.beams[0]?.spanReason ?? "", /requires companion moment Mz end stations/);
 
   // 6. Changing `stepData.localAxesSources` invalidates `buildLineDiagram3D`'s cache key:
-  resetLineDiagram3DBuildCount();
+  resetLineDiagram3DBuildCount(decls);
   buildLineDiagram3D({
     decls,
     definitions,
@@ -389,7 +389,7 @@ test("E2b: buildLineDiagram3D reconstructs exact parabolic Mz(x) on single-span 
     join,
     ndm: 2,
   });
-  assert.equal(getLineDiagram3DBuildCount(), 1);
+  assert.equal(getLineDiagram3DBuildCount(decls), 1);
   buildLineDiagram3D({
     decls,
     definitions,
@@ -402,7 +402,7 @@ test("E2b: buildLineDiagram3D reconstructs exact parabolic Mz(x) on single-span 
     join,
     ndm: 2,
   });
-  assert.equal(getLineDiagram3DBuildCount(), 2, "localAxesSources change must invalidate buildLineDiagram3D cache");
+  assert.equal(getLineDiagram3DBuildCount(decls), 2, "localAxesSources change must invalidate buildLineDiagram3D cache");
 });
 
 test("E2b + Perf 1: line_oracle_ss_udl end-to-end reconstructs exact parabolic Mz in Effects + LineDiagramLayer + panel badge, building 3-D geometry only once per step", async () => {
@@ -426,7 +426,7 @@ test("E2b + Perf 1: line_oracle_ss_udl end-to-end reconstructs exact parabolic M
       layer.sync(s, h.blobs, h.effects.currentLineDiagram(), h.effects.currentDisplacement());
     });
 
-    resetLineDiagram3DBuildCount();
+    resetLineDiagram3DBuildCount(h.store.get().decls);
     h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 1 } });
     h.store.dispatch({ type: "setLineDiagram", on: true });
 
@@ -444,9 +444,9 @@ test("E2b + Perf 1: line_oracle_ss_udl end-to-end reconstructs exact parabolic M
     // Perf 1: across Effects.syncLineDiagram AND LineDiagramLayer.sync (before and after lineDiagramStepRange),
     // buildLineDiagram3D executed its geometry build body ONLY ONCE!
     assert.equal(
-      getLineDiagram3DBuildCount(),
+      getLineDiagram3DBuildCount(h.store.get().decls),
       1,
-      `expected exactly 1 buildLineDiagram3D execution for step 1, got ${getLineDiagram3DBuildCount()}`,
+      `expected exactly 1 buildLineDiagram3D execution for step 1, got ${getLineDiagram3DBuildCount(h.store.get().decls)}`,
     );
 
     // Step 1 is t = 1.0 (w = -10 on L = 6 m, 4 elements of 1.5 m: E3 [0,1.5], E4 [1.5,3.0], E5 [3.0,4.5], E6 [4.5,6.0]):
@@ -592,23 +592,23 @@ test("Perf 2 & Perf 3: visibleLineMap digest invalidates LineDiagramLayer cache 
       layer.sync(cur, h.blobs, h.effects.currentLineDiagram(), h.effects.currentDisplacement());
     });
     const firstBeam = s.mesh!.elements[0]!;
-    resetLineDiagram3DBuildCount();
+    resetLineDiagram3DBuildCount(h.store.get().decls);
     h.store.dispatch({ type: "isolate", decls: [firstBeam] });
     await until(() => h.store.get().lineDiagram.drawnBeams.length === 1, "isolate updates drawnBeams to 1 beam");
     assert.equal(h.store.get().lineDiagram.drawnBeams[0]?.decl, firstBeam);
     assert.equal(
-      getLineDiagram3DBuildCount(),
+      getLineDiagram3DBuildCount(h.store.get().decls),
       1,
-      `expected exactly 1 buildLineDiagram3D execution across isolate in Effects + LineDiagramLayer, got ${getLineDiagram3DBuildCount()}`,
+      `expected exactly 1 buildLineDiagram3D execution across isolate in Effects + LineDiagramLayer, got ${getLineDiagram3DBuildCount(h.store.get().decls)}`,
     );
 
-    resetLineDiagram3DBuildCount();
+    resetLineDiagram3DBuildCount(h.store.get().decls);
     h.store.dispatch({ type: "showAll" });
     await until(() => h.store.get().lineDiagram.drawnBeams.length === 10, "showAll restores all 10 beams");
     assert.equal(
-      getLineDiagram3DBuildCount(),
+      getLineDiagram3DBuildCount(h.store.get().decls),
       1,
-      `expected exactly 1 buildLineDiagram3D execution across showAll in Effects + LineDiagramLayer, got ${getLineDiagram3DBuildCount()}`,
+      `expected exactly 1 buildLineDiagram3D execution across showAll in Effects + LineDiagramLayer, got ${getLineDiagram3DBuildCount(h.store.get().decls)}`,
     );
 
     // Perf 2c (Finding 3): When `range === "history"` and `scan` is still pending/running (`clim.mode === "step"`),
@@ -621,12 +621,12 @@ test("Perf 2 & Perf 3: visibleLineMap digest invalidates LineDiagramLayer cache 
       scan: { key: ldKeysNow.scan, status: "running", done: 1, total: 10, min: null, max: null, error: null },
     });
     assert.equal(lineDiagramClimOf(h.store.get()).mode, "step");
-    resetLineDiagram3DBuildCount();
+    resetLineDiagram3DBuildCount(h.store.get().decls);
     h.store.dispatch({ type: "isolate", decls: [firstBeam] });
     assert.equal(
-      getLineDiagram3DBuildCount(),
+      getLineDiagram3DBuildCount(h.store.get().decls),
       1,
-      `expected 1 buildLineDiagram3D execution across Effects + LineDiagramLayer on isolate while history scan is pending, got ${getLineDiagram3DBuildCount()}`,
+      `expected 1 buildLineDiagram3D execution across Effects + LineDiagramLayer on isolate while history scan is pending, got ${getLineDiagram3DBuildCount(h.store.get().decls)}`,
     );
     await until(() => h.store.get().lineDiagram.drawnBeams.length === 1, "isolate drawnBeams updated");
     h.store.dispatch({ type: "showAll" });
@@ -656,7 +656,7 @@ test("Perf 2 & Perf 3: visibleLineMap digest invalidates LineDiagramLayer cache 
       Math.abs(h.store.get().lineDiagram.stepRange?.min ?? 1),
       Math.abs(h.store.get().lineDiagram.stepRange?.max ?? 1),
     );
-    resetLineDiagram3DBuildCount();
+    resetLineDiagram3DBuildCount(h.store.get().decls);
     h.store.dispatch({
       type: "setLineDiagramRange",
       range: "fixed",
@@ -667,9 +667,9 @@ test("Perf 2 & Perf 3: visibleLineMap digest invalidates LineDiagramLayer cache 
       "drawnBeams autoScale updated to match fixed clim",
     );
     assert.equal(
-      getLineDiagram3DBuildCount(),
+      getLineDiagram3DBuildCount(h.store.get().decls),
       1,
-      `expected 1 buildLineDiagram3D execution when switching to fixed range, got ${getLineDiagram3DBuildCount()}`,
+      `expected 1 buildLineDiagram3D execution when switching to fixed range, got ${getLineDiagram3DBuildCount(h.store.get().decls)}`,
     );
     h.store.dispatch({ type: "setLineDiagramRange", range: "step" });
     await until(
@@ -684,7 +684,7 @@ test("Perf 2 & Perf 3: visibleLineMap digest invalidates LineDiagramLayer cache 
     s = h.store.get();
     assert.equal(layer.sync(s, h.blobs, stepData), true);
 
-    resetLineDiagram3DBuildCount();
+    resetLineDiagram3DBuildCount(h.store.get().decls);
     for (let i = 1; i <= 10; i++) {
       camera.position.set(4 + i, -12 + i * 0.5, 3 + i * 0.25);
       camera.lookAt(4, 0, 3);
@@ -692,15 +692,15 @@ test("Perf 2 & Perf 3: visibleLineMap digest invalidates LineDiagramLayer cache 
       assert.equal(layer.onCameraChange(), true);
     }
     // Before the animation frame flushes, 0 synchronous builds occurred during the 10 pointer events:
-    assert.equal(getLineDiagram3DBuildCount(), 0, "onCameraChange defers geometry rebuild until animation frame flush");
+    assert.equal(getLineDiagram3DBuildCount(h.store.get().decls), 0, "onCameraChange defers geometry rebuild until animation frame flush");
 
     // Flushing the animation frame executes a single rebuild for the final camera orientation:
     assert.equal(layer.flushCameraChange(), true);
-    assert.equal(getLineDiagram3DBuildCount(), 1, "flushCameraChange rebuilds exactly once per frame");
+    assert.equal(getLineDiagram3DBuildCount(h.store.get().decls), 1, "flushCameraChange rebuilds exactly once per frame");
     assert.equal(layer.flushCameraChange(), false, "second flush with no camera movement is a no-op");
 
     // Orbiting away and returning to the exact same view direction before flush cancels the dirty flag:
-    resetLineDiagram3DBuildCount();
+    resetLineDiagram3DBuildCount(h.store.get().decls);
     camera.position.set(20, -5, 8);
     camera.lookAt(4, 0, 3);
     camera.updateMatrixWorld();
@@ -710,7 +710,7 @@ test("Perf 2 & Perf 3: visibleLineMap digest invalidates LineDiagramLayer cache 
     camera.updateMatrixWorld();
     assert.equal(layer.onCameraChange(), false, "returning to lastViewDirKey clears cameraDirty");
     assert.equal(layer.flushCameraChange(), false, "no rebuild needed when camera returned to initial direction");
-    assert.equal(getLineDiagram3DBuildCount(), 0);
+    assert.equal(getLineDiagram3DBuildCount(h.store.get().decls), 0);
 
     // Switching back to "local" plane while cameraDirty is pending clears cameraDirty on sync:
     camera.position.set(20, -5, 8);
@@ -780,11 +780,11 @@ test("Perf 5: a step scrub builds the 3-D line diagram once per step across Effe
 
       const perStep: number[] = [];
       for (const step of [1, 2, 1, 0]) {
-        resetLineDiagram3DBuildCount();
+        resetLineDiagram3DBuildCount(h.store.get().decls);
         h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step } });
         await until(ready, `${label}: step ${step} drawn`);
         await settle();
-        perStep.push(getLineDiagram3DBuildCount());
+        perStep.push(getLineDiagram3DBuildCount(h.store.get().decls));
       }
       assert.deepEqual(perStep, [1, 1, 1, 1], `${label}: builds per step over the scrub 1, 2, 1, 0`);
       unsub();
