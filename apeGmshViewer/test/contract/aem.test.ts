@@ -735,8 +735,8 @@ test("(g) a file read again twice in one tick asks main for its index once, and 
   try {
     const n = asked(r);
     const info = r.store.get().results!;
-    const again = { type: "resultsLoaded", info: { ...info }, sizeBytes: 0, readMs: 0, warnings: [] } as Event;
-    r.dispatch(again, { ...again } as Event);
+    const again = () => ({ type: "resultsLoaded", info: { ...info }, sizeBytes: 0, readMs: 0, warnings: [] }) as Event;
+    r.dispatch(again(), again());
     await settle(r);
     await sleep(40);
     const m = asked(r);
