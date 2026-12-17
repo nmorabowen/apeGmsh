@@ -1262,7 +1262,6 @@ export class Viewport {
     this.content.visible = !onGeometry;
     this.highlight.visible = !onGeometry;
     this.markers.visible = !onGeometry;
-    this.ghost.visible = !onGeometry && this.ghostWanted(s);
     // A geometry opened alone is framed when it first shows.
     if (show && !wasShown && !s.mesh && this.geometryInfo) this.frameGeometry(this.geometryInfo);
     if (!prev || s.geometry !== prev.geometry || s.phase !== prev.phase || s.artifacts !== prev.artifacts) {
