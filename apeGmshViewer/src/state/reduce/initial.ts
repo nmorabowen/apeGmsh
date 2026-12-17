@@ -105,4 +105,5 @@ export const initialState: State = {
   memory: null,
   tools: initialTools,
   playing: false,
+  jobs: {},
 };
