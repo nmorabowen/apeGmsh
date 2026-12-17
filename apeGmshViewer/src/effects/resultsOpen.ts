@@ -26,7 +26,7 @@ import { Refusal, type JobSpec } from "./job.ts";
 export type ResultsOpened = Extract<Awaited<ReturnType<NonNullable<Bridge["openResults"]>>>, { ok: true }>;
 
 /** Whether a read of the results file is asked for and has not landed: `opened`, or a path read again (`reading`, its data kept until the new read lands). */
-export function resultsReading(s: State): boolean {
+function resultsReading(s: State): boolean {
   const r = s.artifacts.results;
   return r !== null && r !== undefined && (r.status === "opened" || r.reading === true);
 }
