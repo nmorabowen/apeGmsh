@@ -681,8 +681,6 @@ test("LayerSet (ADR 0145 S7a): a structure read replaced builds, only cursor rea
  */
 const VIEWPORT_SAMPLES: Readonly<Partial<Record<Event["type"], (s: State) => Event>>> = {
   selectNodes: () => ({ type: "selectNodes", tags: [1], mode: "replace" }),
-  setNodes: (s) => ({ type: "setNodes", on: !s.nodes.on }),
-  setNodeSize: () => ({ type: "setNodeSize", size: 9 }),
 };
 
 test("C1: an event the move table skips as viewport-drawn writes no path a registered layer declares", async () => {

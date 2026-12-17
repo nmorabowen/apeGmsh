@@ -12,6 +12,8 @@
 // - ADR 0145 S8a, the missing-displacement markers alone (contour_nodata's stage erect, surfaces off and edges off, so
 //   the mesh draws nothing): Top hidden and shown again, then stage base and erect again (its nodes leave the drawing,
 //   and the markers with them).
+// - ADR 0145 S8b, the node markers alone (contour_nodata, surfaces and edges off) and the Gauss points alone (ladruno_quad2d,
+//   the same): a deform-scale drag, a step, a size and the switch.
 // Each look while the gesture settles asks: the drawn scene (its snapshot, and the section planes, which the snapshot
 // leaves out) differs from the last one rendered ⇒ a frame is on its way. A gesture list that never changed the
 // scene is refused (vacuous). Each render asks too: a drawn buffer whose values changed since the last render has a
@@ -237,6 +239,39 @@ test("O2 unmasked, contour_nodata: the missing-displacement markers alone (the m
     { type: "setPhase", at: { kind: "results", stage: 0, step: 0 } },
     erect,
     ...["638", "640", "700"].map((id): Event => ({ type: "isolate", decls: [`mesh/element/${id}`] })),
+  ]);
+  assert.deepEqual(failures, [], failures.join("\n"));
+});
+
+test("O2 unmasked, contour_nodata: the node markers alone (the mesh drawn as nothing), a scrub, a deform-scale drag, a size and the switch, draw and upload each frame", async () => {
+  // ADR 0145 S8b. With the surfaces and edges off the mesh draws nothing, and the markers draw the nodes at the drawn
+  // positions: a step and a scale drag move them through the in-place write (nodeLayer.ts: a dropped `needsUpdate`
+  // reads as a stale upload), the size changes a uniform and the point size, the switch shows and hides the root.
+  const r = await rig("contour_nodata.h5", "contour_nodata.results.h5", [{ type: "setDeform", on: true }, { type: "setOpacity", value: 0 }, { type: "setEdges", on: false }, { type: "setNodes", on: true }, { type: "setNodeSize", size: 6 }, RESULTS]);
+  const scale = r.h.store.get().deform.scale;
+  const failures = await onlyWriter(r, "nodes.root", [
+    ...[1.5, 2, 1].map((k): Event => ({ type: "setDeformScale", scale: scale * k })),
+    ...steps(r.h).slice(0, 3),
+    { type: "setNodeSize", size: 11 },
+    { type: "setNodeSize", size: 4 },
+    { type: "setNodes", on: false },
+    { type: "setNodes", on: true },
+  ]);
+  assert.deepEqual(failures, [], failures.join("\n"));
+});
+
+test("O2 unmasked, ladruno_quad2d: the Gauss points alone (the mesh drawn as nothing), a scrub, a deform-scale drag, a size and the switch, draw and upload each frame", async () => {
+  // ADR 0145 S8b. As the node markers above: the Gauss points' in-place write on a step or a scale drag (gauss.ts
+  // `scene.place` into the buffer it has), then their size and their switch.
+  const r = await rig("ladruno_quad2d.h5", "ladruno_quad2d.ladruno", [{ type: "setDeform", on: true }, { type: "setOpacity", value: 0 }, { type: "setEdges", on: false }, { type: "setGaussPoints", on: true }, { type: "setGaussSize", size: 6 }, RESULTS]);
+  const scale = r.h.store.get().deform.scale;
+  const failures = await onlyWriter(r, "gauss.root", [
+    ...[1.5, 2, 1].map((k): Event => ({ type: "setDeformScale", scale: scale * k })),
+    ...steps(r.h).slice(0, 3),
+    { type: "setGaussSize", size: 11 },
+    { type: "setGaussSize", size: 4 },
+    { type: "setGaussPoints", on: false },
+    { type: "setGaussPoints", on: true },
   ]);
   assert.deepEqual(failures, [], failures.join("\n"));
 });

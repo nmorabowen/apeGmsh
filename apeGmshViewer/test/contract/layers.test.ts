@@ -107,6 +107,8 @@ const CONTRACTS: Record<LayerName, Contract | { notAMeshOverlay: string }> = {
     on: [{ type: "addClipPlane", normal: [1, 0, 0] }, { type: "setClipOffset", id: "plane-1", offset: 0.5 }],
     slicesMovedSolid: true,
   },
+  // ADR 0145 S8b: the node markers (renderer/nodeLayer.ts), a point on every drawn node: they follow the deformed shape linearly.
+  nodes: {},
   // ADR 0145 S8a: the deformed shape's own drawings (renderer/ghost.ts). The ghost's switch is a control of the deformed shape, not a card.
   ghost: { on: [{ type: "setReferenceGhost", on: true }], staysUndeformed: "the reference ghost is the undeformed mesh, drawn beside the deformed one" },
   missingMarkers: { staysUndeformed: "drawn on the deformed shape at the drawn nodes that have no displacement, which it draws where they are (contour_nodata's stage erect)" },

@@ -111,7 +111,7 @@ export function digest(s: State): string {
     s.phase.at, s.stage, s.deform, s.visibility.hidden, s.visibility.opacity, s.clip.planes, s.clip.cutFace, s.clip.applyCuts, s.contour.sourceUnits, s.contour.targetUnits,
     s.hinges, s.springs, s.cracks, s.principal, s.vectors, s.reactions, s.loads, s.supports, lineDiagramControls(s),
     s.visibility.colourBy, s.contour.source, s.contour.field, s.contour.component, s.contour.gauss, s.contour.range, s.contour.cmap, s.contour.levels,
-    s.selection.decls, s.hover, s.gaussPoints.on, s.gaussPoints.size,
+    s.selection.decls, s.hover, s.nodes.on, s.nodes.size, s.gaussPoints.on, s.gaussPoints.size,
   ]);
 }
 
@@ -574,6 +574,15 @@ const moves = {
 
   setLineDiagram: lineDiagramOn,
 
+  // The node markers (a registered layer, renderer/nodeLayer.ts): on, now and then off; their size.
+  setNodes: (c) => {
+    if (!c.state.nodes.on) return move("node markers on", { type: "setNodes", on: true });
+    return c.rng() < 0.1 ? move("node markers off", { type: "setNodes", on: false }) : null;
+  },
+  setNodeSize: (c) => {
+    const size = pick(c.rng, [4, 8, 14].filter((v) => v !== c.state.nodes.size));
+    return move(`node size ${size}`, { type: "setNodeSize", size });
+  },
   // The Gauss point and station markers (a registered layer, renderer/gauss.ts): on, now and then off; their size.
   setGaussPoints: (c) => {
     if (!c.state.gaussPoints.on) return move("Gauss points on", { type: "setGaussPoints", on: true });
@@ -709,8 +718,8 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   setColourBy: moves.setColourBy,
   toggleExtrudeFrames: moves.toggleExtrudeFrames,
   toggleShowOffsets: moves.toggleShowOffsets,
-  setNodes: { skip: VIEWPORT + "node markers" },
-  setNodeSize: { skip: VIEWPORT + "node marker size" },
+  setNodes: moves.setNodes,
+  setNodeSize: moves.setNodeSize,
   setGaussPoints: moves.setGaussPoints,
   setGaussSize: moves.setGaussSize,
   gaussMeasured: { skip: ANSWER + "the viewport's count of the Gauss markers it placed" },
