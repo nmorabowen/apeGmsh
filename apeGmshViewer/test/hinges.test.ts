@@ -181,6 +181,30 @@ test("markers sit on the chord at their hinge's position, neutral with no step",
   });
 });
 
+test("#3403: a step that deactivates an element drops its hinges, when only SceneInputs.drawn changed (no step data, same key)", () => {
+  // The mesh phase: the layer reads no hinge values, so its key, data and stage stay put and only the drawn set can
+  // ask for the rebuild. The step's element activity reaches the layer through SceneInputs alone.
+  const s = reduce(reduce(h.store.get(), { type: "setHinges", on: true }), { type: "setPhase", at: { kind: "mesh" } });
+  const dbc = O3.femIds["dbc"]!;
+  const ids = Float64Array.from(Object.values(O3.femIds));
+  const stepWith = (off: number | null) => ({ stage: 0, step: 0, elementActive: { ids, active: Uint8Array.from(ids, (id) => (id === off ? 0 : 1)) } }) as never;
+  const sources = (step: unknown) => ({ ...noHeldSources(), step: () => step as never });
+  const x0 = nextSceneInputs(null, s, h.blobs, sources(stepWith(null)));
+  const layer = new HingesLayer();
+  try {
+    assert.equal(layer.sync(s, h.blobs, null, null, x0.drawn), true);
+    assert.equal(layer.drawn.count, 6, "every element active: every hinge");
+    const x1 = nextSceneInputs(x0, s, h.blobs, sources(stepWith(dbc)));
+    assert.notEqual(x1.drawn, x0.drawn, "the step's activity changed what is drawn");
+    const onDbc = hingeSitesOf(s.decls).sites.filter((x) => x.tag === O3.elements["dbc"]).length;
+    assert.ok(onDbc > 0, "dbc carries hinges");
+    assert.equal(layer.sync(s, h.blobs, null, null, x1.drawn), true, "the drawn set alone redraws the markers");
+    assert.equal(layer.drawn.count, 6 - onDbc, "the deactivated element's hinges are gone");
+  } finally {
+    layer.dispose();
+  }
+});
+
 test("through the app: the switch reads the step, colours the markers, and plots the picked hinge against OpenSees", async () => {
   h.store.dispatch({ type: "setHinges", on: true });
   const last = O3.steps - 1;
