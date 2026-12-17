@@ -6,7 +6,9 @@
 // including the uniforms a material's own shader patch holds in `userData.uniforms` or `userData.nodeUniforms`.
 //
 // Hidden subtrees and cameras are left out: a hidden object's stale buffers draw nothing, and the camera is outside the
-// decision (ADR 0145 D4: navigation asks for its own frames). The cost is per object and per attribute, not per vertex,
+// decision (ADR 0145 D4: navigation asks for its own frames). So is a subtree marked `userData.frameDriven`: what a
+// frame-driven writer owns (D4: the gizmo handles laid out each frame, the ghost composite's triangles), whose
+// state-driven changes ask for their own frames. The cost is per object and per attribute, not per vertex,
 // so a scene of any cell count digests in a fraction of a millisecond.
 //
 // The viewport asks for a frame through `FrameScheduler`: after a pass of state-driven writes (a store event, a source
@@ -31,8 +33,10 @@ class Mix {
     this.b = Math.imul(this.b ^ x, 0x5bd1e995) >>> 0;
   }
   num(x: number): void {
+    // A small integer (an id, a count, a flag) is its own bits; any other number its two float halves.
+    if ((x | 0) === x && !Object.is(x, -0)) return this.int(x);
     this.f[0] = x;
-    this.int(this.u[0]!);
+    this.int(this.u[0]! ^ 0x9e3779b9);
     this.int(this.u[1]!);
   }
   str(s: string): void {
@@ -57,9 +61,20 @@ function value(m: Mix, v: unknown, unknown: Unknown): void {
     m.num(v.g);
     return m.num(v.b);
   }
-  if (v instanceof THREE.Vector2 || v instanceof THREE.Vector3 || v instanceof THREE.Vector4 || v instanceof THREE.Quaternion) {
-    for (const x of v.toArray()) m.num(x);
-    return;
+  if (v instanceof THREE.Vector3) {
+    m.num(v.x);
+    m.num(v.y);
+    return m.num(v.z);
+  }
+  if (v instanceof THREE.Quaternion || v instanceof THREE.Vector4) {
+    m.num(v.x);
+    m.num(v.y);
+    m.num(v.z);
+    return m.num(v.w);
+  }
+  if (v instanceof THREE.Vector2) {
+    m.num(v.x);
+    return m.num(v.y);
   }
   if (v instanceof THREE.Matrix3 || v instanceof THREE.Matrix4) {
     for (const x of v.elements) m.num(x);
@@ -82,12 +97,16 @@ function value(m: Mix, v: unknown, unknown: Unknown): void {
   m.int(unknown((v as object).constructor?.name ?? typeof v));
 }
 
+/** A uniform map's values in its keys' order (a key added or removed moves every value after it). */
 function uniforms(m: Mix, u: unknown, unknown: Unknown): void {
   if (u === null || typeof u !== "object") return;
-  for (const [k, entry] of Object.entries(u as Record<string, { value?: unknown }>)) {
-    m.str(k);
-    value(m, entry?.value, unknown);
+  const map = u as Record<string, { value?: unknown } | undefined>;
+  let n = 0;
+  for (const k in map) {
+    value(m, map[k]?.value, unknown);
+    n++;
   }
+  m.int(n);
 }
 
 const LOOK = ["visible", "opacity", "transparent", "side", "depthTest", "depthWrite", "vertexColors", "colorWrite", "wireframe", "size", "sizeAttenuation", "linewidth", "alphaTest", "blending", "dashSize", "gapSize"] as const;
@@ -105,8 +124,8 @@ function material(m: Mix, mat: THREE.Material, unknown: Unknown): void {
   uniforms(m, mat.userData["nodeUniforms"], unknown);
 }
 
-function attribute(m: Mix, name: string, a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute): void {
-  m.str(name);
+/** An attribute by identity and version; its name is its place in the geometry's attribute order. */
+function attribute(m: Mix, a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute): void {
   if ((a as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute) {
     const ia = a as THREE.InterleavedBufferAttribute;
     m.str(ia.data.uuid);
@@ -131,12 +150,18 @@ function geometry(m: Mix, g: THREE.BufferGeometry): void {
   }
   const inst = (g as THREE.InstancedBufferGeometry).instanceCount;
   if (inst !== undefined) m.num(inst);
-  if (g.index) attribute(m, "(index)", g.index);
-  for (const name in g.attributes) attribute(m, name, g.attributes[name]!);
+  if (g.index) attribute(m, g.index);
+  let n = 0;
+  for (const name in g.attributes) {
+    attribute(m, g.attributes[name]!);
+    n++;
+  }
+  m.int(n);
 }
 
 function object(m: Mix, o: THREE.Object3D, unknown: Unknown): void {
-  if (!o.visible || (o as THREE.Camera).isCamera) return;
+  // A frame-driven writer's own objects (laid out in renderNow, each asking for its own frames) are not the scene's state.
+  if (!o.visible || (o as THREE.Camera).isCamera || o.userData["frameDriven"] === true) return;
   m.int(o.id);
   m.int(o.renderOrder);
   m.int(o.layers.mask);
@@ -163,8 +188,8 @@ function object(m: Mix, o: THREE.Object3D, unknown: Unknown): void {
   const im = o as THREE.InstancedMesh;
   if (im.isInstancedMesh) {
     m.int(im.count);
-    attribute(m, "(instanceMatrix)", im.instanceMatrix);
-    if (im.instanceColor) attribute(m, "(instanceColor)", im.instanceColor);
+    attribute(m, im.instanceMatrix);
+    if (im.instanceColor) attribute(m, im.instanceColor);
   }
   m.int(o.children.length);
   for (const c of o.children) object(m, c, unknown);
@@ -193,13 +218,18 @@ export class SceneDigest {
 
 /**
  * ADR 0145 D4: the one decision of whether state-driven writes need a frame. `pass` runs writes (nested passes are one
- * pass), then asks for a frame iff the scene's digest differs from the one it had when the last frame was drawn. That
- * digest is taken lazily, at the start of the first pass after the frame (`drawn`): a frame-driven writer between the
- * frame and the pass asks for its own frame, so the scene then is the scene drawn.
+ * pass), then asks for a frame iff the scene's digest differs from the digest of the scene last drawn.
+ *
+ * That digest is known without a walk when the frame drawn was the scheduler's own: the digest it asked for the frame
+ * with is the scene the frame drew (frame-driven writers own only what the walk leaves out). Any other frame (one asked
+ * for outside a pass: navigation, a hover, the halo's pulse, a frame-driven writer; or a pass's writes while a frame
+ * was already on its way) leaves it unknown, and the next pass walks the scene it starts from.
  */
 export class FrameScheduler {
-  /** The digest of the scene as last drawn; null when a frame was drawn and it is not taken yet; "" before any frame. */
+  /** The digest of the scene last drawn; null when unknown; "" before any frame (every scene differs from it). */
   private known: string | null = "";
+  /** `known` is the digest of the scene the frame on its way will draw (the scheduler asked for it, and nothing since). */
+  private exact = false;
   private depth = 0;
   private readonly digest: () => string;
   private readonly pending: () => boolean;
@@ -213,24 +243,37 @@ export class FrameScheduler {
   }
 
   pass<T>(writes: () => T): T {
-    if (this.depth === 0 && this.known === null && !this.pending()) this.known = this.digest();
+    if (this.depth === 0) {
+      if (this.pending()) this.exact = false;
+      else if (this.known === null) this.known = this.digest();
+    }
     this.depth++;
     try {
       return writes();
     } finally {
       this.depth--;
-      if (this.depth === 0 && !this.pending()) {
-        const now = this.digest();
-        if (now !== this.known) {
-          this.known = now;
-          this.request();
+      if (this.depth === 0) {
+        if (this.pending()) this.exact = false;
+        else {
+          const now = this.digest();
+          if (now !== this.known) {
+            this.known = now;
+            this.request();
+            this.exact = true;
+          }
         }
       }
     }
   }
 
-  /** A frame was drawn: the next pass measures the scene it starts from. */
+  /** A frame was asked for outside a pass: what it draws is not the digest the scheduler holds. */
+  external(): void {
+    this.exact = false;
+  }
+
+  /** A frame was drawn: the digest held stays the scene drawn only if the frame was the scheduler's own. */
   drawn(): void {
-    this.known = null;
+    if (!this.exact) this.known = null;
+    this.exact = false;
   }
 }

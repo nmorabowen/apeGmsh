@@ -355,6 +355,8 @@ function ghostComposite(): THREE.Mesh[] {
     t.renderOrder = renderOrder;
     t.frustumCulled = false;
     t.userData["clipExempt"] = true;
+    // ADR 0145 D4: its draw range and `below` are written as it draws, each frame: outside the scene digest.
+    t.userData["frameDriven"] = true;
     return t;
   };
   const quad = triangle("ghost composite under", COMPOSITE_UNDER);

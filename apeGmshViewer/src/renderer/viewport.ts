@@ -282,6 +282,8 @@ export class Viewport {
     this.scene.add(this.ghost, this.markers, this.picker.hoverGroup);
     // V4e2: the gizmos (renderer/gizmo.ts): skipped by the clip stamping, never a raycast target.
     this.scene.add(this.gizmos.root);
+    // ADR 0145 D4: the handles are laid out each frame (renderNow); syncGizmos asks for the frames their state needs.
+    this.gizmos.root.userData["frameDriven"] = true;
     // ADR 0143 S3: the building cut's traces, skipped by the clip stamping; its off-axis mark in an SVG layer over the canvas.
     this.scene.add(this.marks.root);
     if (this.marks.layer) host.appendChild(this.marks.layer);
@@ -1787,6 +1789,8 @@ export class Viewport {
   }
 
   requestRender(): void {
+    // ADR 0145 D4: a frame asked for here (the scheduler's own excepted, which says so after) draws a scene it did not digest.
+    this.frames.external();
     if (this.pending || this.continuous) return;
     this.pending = true;
     this.page.frame(() => {

@@ -237,16 +237,6 @@ type LayersOf<S extends Specs> = { readonly [K in keyof S]: ReturnType<S[K]["mak
 /** The viewport's layers, by name (`viewport.hinges`). */
 export type Layers = LayersOf<typeof LAYER_SPECS>;
 
-/** The value at a dotted path; undefined past a missing step. */
-function readPath(root: unknown, path: string): unknown {
-  let v: unknown = root;
-  for (const k of path.split(".")) {
-    if (v === null || typeof v !== "object") return undefined;
-    v = (v as Record<string, unknown>)[k];
-  }
-  return v;
-}
-
 /** The sub-paths of a structure read that are cursor reads, as a tree: a key mapped to null is masked out whole. */
 type Mask = ReadonlyMap<string, Mask | null>;
 
@@ -284,52 +274,41 @@ function sameBut(a: unknown, b: unknown, mask: Mask): boolean {
   return true;
 }
 
-/** A structure read: its path, and the cursor sub-paths its comparison leaves out (empty: compared by identity). */
-interface Structure {
-  readonly path: string;
-  readonly mask: Mask;
+/**
+ * One declared read, compiled once: where it reads (the store, SceneInputs or the viewport's inputs), its path's keys,
+ * and whether it is a cursor read; a structure read with cursor reads under it carries their mask.
+ */
+interface Read {
+  readonly from: "state" | "scene" | "viewport";
+  readonly keys: readonly string[];
+  readonly cursor: boolean;
+  readonly mask: Mask | null;
 }
 
-/** A spec's declared reads, split: the structure reads (a change builds) and the cursor reads (a change updates in place). */
-interface Split {
-  readonly structure: { readonly state: readonly Structure[]; readonly scene: readonly Structure[]; readonly viewport: readonly (keyof ViewportInputs)[] };
-  readonly cursor: { readonly state: readonly string[]; readonly scene: readonly string[] };
-}
-
-/** `spec`'s reads split by its `cursor`; a cursor entry that is neither a declared read nor under one is refused, naming it. */
-function splitOf(name: string, spec: LayerSpec): Split {
+/** `spec`'s reads compiled, in declaration order; a cursor entry that is neither a declared read nor under one is refused, naming it. */
+function readsOf(name: string, spec: LayerSpec): Read[] {
   const under = (c: string, p: string) => c === p || c.startsWith(`${p}.`);
-  const declared = (paths: readonly string[]) => spec.cursor.filter((c) => paths.some((p) => under(c, p)));
-  const state = declared(spec.reads), scene = declared(spec.uses);
-  const stray = spec.cursor.filter((c) => !state.includes(c) && !scene.includes(c));
+  const stray = spec.cursor.filter((c) => ![...spec.reads, ...spec.uses].some((p) => under(c, p)));
   if (stray.length) throw new Error(`LayerSet: ${name}'s cursor names ${stray.join(", ")}, which its reads and uses do not declare`);
-  const structure = (paths: readonly string[]): Structure[] =>
-    paths
-      .filter((p) => !spec.cursor.includes(p))
-      .map((p) => ({ path: p, mask: maskOf(spec.cursor.filter((c) => c.startsWith(`${p}.`)).map((c) => c.slice(p.length + 1))) }));
-  return { structure: { state: structure(spec.reads), scene: structure(spec.uses), viewport: spec.viewport }, cursor: { state, scene } };
+  const compile = (from: Read["from"], paths: readonly string[]): Read[] =>
+    paths.flatMap((p): Read[] => {
+      const cursor = spec.cursor.includes(p);
+      const below = spec.cursor.filter((c) => c.startsWith(`${p}.`));
+      const whole: Read = { from, keys: p.split("."), cursor, mask: cursor || !below.length ? null : maskOf(below.map((c) => c.slice(p.length + 1))) };
+      // A cursor read under a structure read is read on its own too, so its own change is seen as a cursor change.
+      return [whole, ...(cursor ? [] : below.map((c): Read => ({ from, keys: c.split("."), cursor: true, mask: null })))];
+    });
+  return [...compile("state", spec.reads), ...compile("scene", spec.uses), ...spec.viewport.map((k): Read => ({ from: "viewport", keys: [k], cursor: false, mask: null }))];
 }
 
-/** A layer's key at a sync: the value at each structure read (compared under its mask) and at each cursor read. */
-interface Key {
-  readonly structure: readonly unknown[];
-  readonly cursor: readonly unknown[];
+function valueAt(r: Read, s: State, x: SceneInputs, v: ViewportInputs): unknown {
+  let o: unknown = r.from === "state" ? s : r.from === "scene" ? x : v;
+  for (const k of r.keys) {
+    if (o === null || typeof o !== "object") return undefined;
+    o = (o as Record<string, unknown>)[k];
+  }
+  return o;
 }
-
-function keyOf(split: Split, s: State, x: SceneInputs, v: ViewportInputs): Key {
-  return {
-    structure: [...split.structure.state.map((r) => readPath(s, r.path)), ...split.structure.scene.map((r) => readPath(x, r.path)), ...split.structure.viewport.map((k) => v[k])],
-    cursor: [...split.cursor.state.map((p) => readPath(s, p)), ...split.cursor.scene.map((p) => readPath(x, p))],
-  };
-}
-
-/** The structure reads of `split` are the same in `a` and `b`, each but for its cursor sub-paths. */
-function sameStructure(split: Split, a: readonly unknown[], b: readonly unknown[]): boolean {
-  const masks = [...split.structure.state, ...split.structure.scene].map((r) => r.mask);
-  return a.length === b.length && a.every((v, i) => (i < masks.length ? sameBut(v, b[i], masks[i]!) : v === b[i]));
-}
-
-const sameKey = (a: readonly unknown[], b: readonly unknown[]): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
 
 /** How the registry synced a layer: built (a structure read was replaced, or it never synced), or updated in place. */
 type SyncKind = "build" | "update";
@@ -340,13 +319,13 @@ export class LayerSet<S extends Specs = typeof LAYER_SPECS> {
   readonly layers: LayersOf<S>;
   /** How many times each layer was built and updated since it was made (O7 reads the counts per gesture). */
   readonly tally: { readonly [K in keyof S]: Record<SyncKind, number> };
-  private readonly splits: { readonly [K in keyof S]: Split };
-  /** each layer's key at its last sync */
-  private readonly keys = new Map<keyof S, Key>();
+  private readonly reads: { readonly [K in keyof S]: readonly Read[] };
+  /** each layer's key at its last sync: the value at each of its reads */
+  private readonly keys = new Map<keyof S, readonly unknown[]>();
 
   constructor(specs: S) {
     this.specs = specs;
-    this.splits = Object.fromEntries(Object.entries(specs).map(([name, s]) => [name, splitOf(name, s)])) as unknown as { [K in keyof S]: Split };
+    this.reads = Object.fromEntries(Object.entries(specs).map(([name, s]) => [name, readsOf(name, s)])) as unknown as { [K in keyof S]: readonly Read[] };
     this.layers = Object.fromEntries(Object.entries(specs).map(([name, s]) => [name, s.make()])) as unknown as LayersOf<S>;
     this.tally = Object.fromEntries(Object.keys(specs).map((name) => [name, { build: 0, update: 0 }])) as unknown as { [K in keyof S]: Record<SyncKind, number> };
   }
@@ -363,10 +342,20 @@ export class LayerSet<S extends Specs = typeof LAYER_SPECS> {
   sync(s: State, x: SceneInputs, c: LayerContext): boolean {
     let changed = false;
     for (const [name, spec] of Object.entries(this.specs) as [keyof S, LayerSpec][]) {
-      const key = keyOf(this.splits[name], s, x, c);
+      const reads = this.reads[name];
       const was = this.keys.get(name);
-      const split = this.splits[name];
-      const kind: SyncKind | null = !was || !sameStructure(split, was.structure, key.structure) ? "build" : !sameKey(was.cursor, key.cursor) ? "update" : null;
+      const key = new Array<unknown>(reads.length);
+      let build = !was, update = false;
+      for (let i = 0; i < reads.length; i++) {
+        const r = reads[i]!, v = valueAt(r, s, x, c);
+        key[i] = v;
+        if (!was || v === was[i]) continue;
+        // A structure read replaced builds, unless all that differs under it is its cursor reads: those are read on
+        // their own, and decide the update.
+        if (r.cursor) update = true;
+        else if (!r.mask || !sameBut(was[i], v, r.mask)) build = true;
+      }
+      const kind: SyncKind | null = build ? "build" : update ? "update" : null;
       if (kind === null) continue;
       // Kept once the sync returns: a sync that threw runs again on the next pass, as it would have unkeyed.
       if (spec.sync(this.layers[name] as Drawing, s, x, c)) changed = true;

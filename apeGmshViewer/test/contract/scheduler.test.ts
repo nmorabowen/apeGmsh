@@ -47,6 +47,13 @@ test("SceneDigest: every write the GPU draws from changes the digest; a hidden o
     ["the selection halo's layer", (s) => void s.lines.layers.enable(3), true],
     ["the clear colour (the background)", (s) => void (s.root.background = new THREE.Color(0xffffff)), true],
     ["the camera moved", (s) => void s.camera.position.set(5, 5, 5), false],
+    ["a frame-driven writer's own subtree (userData.frameDriven) laid out", (s) => {
+      s.group.userData["frameDriven"] = true;
+      const before = d.of(s.root);
+      s.lines.position.set(2, 0, 0);
+      (s.lines.geometry.getAttribute("position") as THREE.BufferAttribute).needsUpdate = true;
+      assert.equal(d.of(s.root), before, "what a frame-driven writer owns is outside the digest (ADR 0145 D4)");
+    }, true],
     ["a write under a hidden group", (s) => {
       s.group.visible = false;
       const before = d.of(s.root);
@@ -95,12 +102,18 @@ test("FrameScheduler: a frame iff a pass changed the digest; nested passes are o
     () => pending,
     () => void (requests++, (pending = true)),
   );
+  /** The frame on its way is drawn. */
+  const draw = () => {
+    pending = false;
+    f.drawn();
+  };
   f.pass(() => {});
   assert.equal(requests, 1, "nothing drawn yet: the first pass asks for the first frame");
-  pending = false;
-  f.drawn();
+  draw();
+  digests = 0;
   f.pass(() => {});
   assert.equal(requests, 1, "a pass that changed nothing asks for no frame");
+  assert.equal(digests, 1, "the frame drawn was the scheduler's own: its digest is known, one walk (the pass's end)");
   f.pass(() => {
     f.pass(() => void (value = "b"));
     assert.equal(requests, 1, "an inner pass decides nothing");
@@ -110,15 +123,24 @@ test("FrameScheduler: a frame iff a pass changed the digest; nested passes are o
   f.pass(() => void (value = "c"));
   assert.equal(requests, 2, "a frame is on its way: not asked again");
   assert.equal(digests, 0, "and the digest is not walked");
-  pending = false;
-  f.drawn();
+  draw();
+  digests = 0;
   f.pass(() => void (value = "c"));
-  assert.equal(requests, 2, "the frame drew c: a pass that leaves c asks for none");
+  assert.equal(requests, 2, "the frame drew c (written while it was on its way): a pass that leaves c asks for none");
+  assert.equal(digests, 2, "that frame drew writes the scheduler had not digested: the pass walks its start and its end");
   assert.throws(() => f.pass(() => {
     value = "d";
     throw new Error("planted");
   }), /planted/);
   assert.equal(requests, 3, "a pass that threw after writing still asks for the frame of what it wrote");
+  draw();
+  // A write outside a pass that asks for its own frame (a hover mark): the frame draws e, which the scheduler never saw.
+  value = "e";
+  f.external();
+  pending = true;
+  draw();
+  f.pass(() => {});
+  assert.equal(requests, 3, "after a frame asked for outside a pass, a pass that changed nothing asks for none");
 });
 
 const src = fileURLToPath(new URL("../../src", import.meta.url));
