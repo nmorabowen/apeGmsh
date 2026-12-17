@@ -350,7 +350,6 @@ export class Viewport {
     this.gizmos.setTheme(mode);
     this.caps.setTheme(mode);
     this.marks.setTheme(mode);
-    this.lineDiagram.setTheme(mode);
     this.loads.setTheme(mode);
     this.reactions.setTheme(mode);
     this.vectors.setTheme(mode);
@@ -851,18 +850,7 @@ export class Viewport {
   }
 
   private syncLineDiagram(s: State = this.store.get(), x: SceneInputs = this.x): void {
-    if (
-      this.lineDiagram.sync(
-        s,
-        this.blobs,
-        x.held.lineDiagram,
-        x.positions ?? x.held.displacement,
-        false,
-        this.drawn?.lineMap,
-      )
-    ) {
-      this.requestRender();
-    }
+    if (this.lineDiagram.sync(s, this.blobs, x)) this.requestRender();
   }
 
   private syncEntities(s: State = this.store.get()): void {

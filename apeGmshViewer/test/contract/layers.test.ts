@@ -33,6 +33,7 @@ import { basePositions, type FullPositions } from "../../src/renderer/deform.ts"
 import { deformFull } from "../../src/renderer/positions.ts";
 import { nextSceneInputs, type HeldSources, type SceneDrawn, type SceneInputs } from "../../src/renderer/sceneInputs.ts";
 import { HingesLayer } from "../../src/renderer/hinges.ts";
+import { LineDiagramLayer } from "../../src/renderer/lineDiagram.ts";
 import { LoadsLayer, PrincipalLayer, ReactionsLayer, SupportsLayer, VectorsLayer } from "../../src/renderer/loads.ts";
 import { SpringsLayer } from "../../src/renderer/springs.ts";
 import { deformView } from "../../src/state/selectors.ts";
@@ -71,6 +72,8 @@ interface Registered {
   on: Event[];
   /** C4: why this layer does not follow the deformed shape (absent: it must) */
   staysUndeformed?: string;
+  /** C4: why this layer's points off the nodes are not linear in the scale (absent: they are). The points on nodes are checked all the same. */
+  turnsWithChord?: string;
 }
 
 /** C1: the overlay layers the viewport syncs with (state, blobs, and SceneInputs' positions, held step and drawn set). */
@@ -84,6 +87,11 @@ const LAYERS: Record<string, Registered> = {
   LoadsLayer: { make: () => new LoadsLayer(), on: [{ type: "setLoads", on: true } as Event] },
   SupportsLayer: { make: () => fromParts(new SupportsLayer()), on: [{ type: "setSupports", on: true }] },
   GaussLayer: { make: gaussLayer, on: [{ type: "setGaussPoints", on: true }] },
+  LineDiagramLayer: {
+    make: () => new LineDiagramLayer(),
+    on: [{ type: "setLineDiagram", on: true }],
+    turnsWithChord: "the diagram stands out of the deformed chord: its offset points (ribbon, profile, riser tops) turn with the chord, a rotation that is not linear in the scale; its base points sit on the chord's nodes",
+  },
 };
 
 /** C1: layer classes that are not overlays on the analysis mesh, and why. */
@@ -98,7 +106,6 @@ const NOT_A_MESH_OVERLAY: Record<string, string> = {
   BuildingCamera: "camera only",
   ViewportCamera: "camera only",
   EntitiesLayer: "geometry-phase entities, no results",
-  LineDiagramLayer: "TODO: its own sync signature (key formats of its own); the next contract to join",
   ArrowLayer: "base class",
   StepGlyphLayer: "base class",
   ArcGlyphs: "part of StepGlyphLayer",
@@ -358,7 +365,7 @@ for (const [model, results] of FIXTURES) {
           continue;
         }
         // Linear in the scale, to float32 rounding of the coordinates.
-        for (let i = 0; i < v0.length; i++) {
+        for (let i = 0; i < v0.length && !r.turnsWithChord; i++) {
           const d1 = v1[i]! - v0[i]!, d2 = v2[i]! - v0[i]!;
           if (Math.abs(d2 - 2 * d1) > F32 * 8 * Math.max(1, Math.abs(v0[i]!), Math.abs(v2[i]!))) {
             failures.push(`${name}: ${k}[${i}] moves ${d1} at scale s and ${d2} at 2s, not linearly`);
