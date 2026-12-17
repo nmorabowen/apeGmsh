@@ -40,7 +40,7 @@ import { shownCells, solidTable, subsetOf } from "../../src/renderer/caps.ts";
 import { sliceSolids } from "../../src/state/slice.ts";
 import type { BlobStore } from "../../src/state/blobs.ts";
 import type { Event, State } from "../../src/state/types.ts";
-import { opened, until, withThemeTarget } from "../contour/harness.ts";
+import { opened, tick, until, withThemeTarget } from "../contour/harness.ts";
 import { atomic, digest, MOVES, seedFor, walk, type Move } from "./moves.ts";
 import { makeReactionSet } from "../spec/reactions.ts";
 
@@ -255,6 +255,18 @@ function settled(h: H): boolean {
   return true;
 }
 
+/**
+ * Wait until the step shown is fully here (`settled`), judged once the effects have answered what was dispatched. A
+ * job reports its request past the store listener that asked for it (src/effects/job.ts: a synchronous run's outcome
+ * and an asynchronous one's `loading` both land after an `await`), so the state right after a dispatch does not show
+ * the work it started: an element contour pick's join is not in it yet, nor the step read again with the component the
+ * join lets it ask for (#3426). Every such report is a microtask, so one macrotask later they have all landed.
+ */
+async function settle(h: H, what: string): Promise<void> {
+  await tick();
+  await until(() => settled(h), what);
+}
+
 /** One float32 ulp at 1. */
 const F32 = 2 ** -23;
 
@@ -392,7 +404,7 @@ for (const [model, results] of FIXTURES) {
         syncAll();
       }
       if (digest(h.store.get()) !== before) changed++;
-      await until(() => settled(h), m.what);
+      await settle(h, m.what);
       syncAll();
       // C3: what each live layer draws now is what a new one draws.
       const s = h.store.get();
@@ -423,7 +435,7 @@ for (const [model, results] of FIXTURES) {
     // C4, at the last step (the largest displacement): p(0), p(s), p(2s) of a new layer each.
     const steps = h.store.get().results!.stages[0]!.time.length;
     h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: steps - 1 } });
-    await until(() => settled(h), "the last step");
+    await settle(h, "the last step");
     const s1 = h.store.get();
     const scale = s1.deform.scale;
     const at = (s: State, deformed: boolean): State => ({ ...s, deform: { ...s.deform, on: deformed } });
@@ -435,7 +447,7 @@ for (const [model, results] of FIXTURES) {
       return p;
     };
     h.store.dispatch({ type: "setDeformScale", scale: 2 * scale });
-    await until(() => settled(h), "scale 2s");
+    await settle(h, "scale 2s");
     const s2 = h.store.get();
     const nodeAt = nodeLookup(h, s1);
     const u = nodalDisplacement(h);
@@ -495,6 +507,56 @@ for (const [model, results] of FIXTURES) {
         }
       }
       t.diagnostic(`C4 ${name}: ${onNodes} points on nodes, ${wrong} placed wrong`);
+    }
+    assert.deepEqual(failures, [], failures.join("\n"));
+  });
+}
+
+// #3426: the smallest walks that tripped C3, on ladruno_quad2d (shrunk from a 218-move walk). An element contour pick
+// is answered in two turns: the join of its rows to the mesh lands past the store listener (src/effects/job.ts), and
+// only then does the step shown ask for the component, so the step is read again. The comparison must wait for both:
+// while that read is out the live layers hold the last step's drawing on purpose (a scrub never flashes), and a new
+// layer has no step to draw.
+const ELEMENT_PICK: Event[] = [
+  { type: "setPhase", at: { kind: "results", stage: 0, step: 0 } },
+  { type: "setColourBy", by: "contour" },
+  { type: "setContourField", source: "element", field: "strain", component: "strain/eta22" },
+];
+const ELEMENT_PICK_CASES: [string, Event[]][] = [
+  ["the vectors on", [{ type: "setVectors", on: true }]],
+  ["the Gauss points on the deformed shape", [{ type: "setGaussPoints", on: true }, { type: "setDeform", on: true }]],
+];
+for (const [what, on] of ELEMENT_PICK_CASES) {
+  test(`ladruno_quad2d.ladruno: C3 holds once an element contour pick is answered, with ${what} (#3426)`, async () => {
+    const h = withThemeTarget(await opened(fixture("ladruno_quad2d.h5"), fixture("ladruno_quad2d.ladruno")));
+    opens.push(h);
+    const live = Object.fromEntries(Object.entries(LAYERS).map(([n, r]) => [n, r.make()]));
+    let x: SceneInputs | null = null;
+    const syncAll = () => {
+      const s = h.store.get();
+      x = nextSceneInputs(x, s, h.blobs, sourcesOf(h));
+      for (const l of Object.values(live)) syncFrom(l, s, h, x);
+    };
+    for (const e of [...on, ...ELEMENT_PICK]) {
+      h.store.dispatch(e);
+      syncAll();
+      await settle(h, e.type);
+      syncAll();
+    }
+    const s = h.store.get();
+    // Settled is the pick answered: the step shown was read with the element component picked.
+    const element = h.effects.currentStep()?.element;
+    const failures: string[] = element === "strain/eta22" ? [] : [`settled with the step shown read for the element component ${element}, not strain/eta22`];
+    for (const [name, r] of Object.entries(LAYERS)) {
+      const fresh = r.make();
+      syncFrom(fresh, s, h, nextSceneInputs(null, s, h.blobs, sourcesOf(h)));
+      try {
+        sameDrawing(drawn(live[name]!.root), drawn(fresh.root), `${name} after the element pick`);
+      } catch (e) {
+        failures.push((e as Error).message.split("\n")[0]!);
+      }
+      fresh.dispose();
+      live[name]!.dispose();
     }
     assert.deepEqual(failures, [], failures.join("\n"));
   });

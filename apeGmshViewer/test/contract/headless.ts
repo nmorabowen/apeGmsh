@@ -18,7 +18,7 @@ import type { Halo, ViewportHost } from "../../src/renderer/viewportHost.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
 import { deformView } from "../../src/state/selectors.ts";
 import type { Event, State } from "../../src/state/types.ts";
-import { opened, until, withThemeTarget } from "../contour/harness.ts";
+import { opened, tick, until, withThemeTarget } from "../contour/harness.ts";
 import { snapshot, type SceneSnapshot } from "./sceneSnapshot.ts";
 
 const WIDTH = 800, HEIGHT = 600;
@@ -198,8 +198,15 @@ export function settled(h: Opened, v: Viewport): boolean {
   return true;
 }
 
-/** Wait until the viewport is settled; `poll` runs on every look (O2 checks between dispatches). */
+/**
+ * Wait until the viewport is settled; `poll` runs on every look (O2 checks between dispatches). Judged once the effects
+ * have answered what was dispatched: a job reports its request past the store listener (src/effects/job.ts), so the
+ * state right after a dispatch shows no job loading for the work it started (an element contour pick's join, then the
+ * step read again with the component: #3426). Those reports are microtasks; one macrotask later they have all landed.
+ */
 export async function settle(h: Opened, v: Viewport, what: string, poll: () => void = () => {}): Promise<void> {
+  poll();
+  await tick();
   await until(() => {
     poll();
     return settled(h, v);
