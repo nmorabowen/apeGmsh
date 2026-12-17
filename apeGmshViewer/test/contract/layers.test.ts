@@ -40,7 +40,7 @@ import { shownCells, solidTable, subsetOf } from "../../src/renderer/caps.ts";
 import { sliceSolids } from "../../src/state/slice.ts";
 import type { BlobStore } from "../../src/state/blobs.ts";
 import type { Event, State } from "../../src/state/types.ts";
-import { opened, until, withThemeTarget } from "../contour/harness.ts";
+import { opened, tick, until, withThemeTarget } from "../contour/harness.ts";
 import { atomic, digest, MOVES, seedFor, walk, type Move } from "./moves.ts";
 import { makeReactionSet } from "../spec/reactions.ts";
 
@@ -255,8 +255,15 @@ function settled(h: H): boolean {
   return true;
 }
 
-/** Wait until the step shown is fully here (`settled`). */
+/**
+ * Wait until the step shown is fully here (`settled`), judged once the effects have answered what was dispatched. A
+ * job reports its request past the store listener that asked for it (src/effects/job.ts: a synchronous run's outcome
+ * and an asynchronous one's `loading` both land after an `await`), so the state right after a dispatch does not show
+ * the work it started: an element contour pick's join is not in it yet, nor the step read again with the component the
+ * join lets it ask for (#3426). Every such report is a microtask, so one macrotask later they have all landed.
+ */
 async function settle(h: H, what: string): Promise<void> {
+  await tick();
   await until(() => settled(h), what);
 }
 
