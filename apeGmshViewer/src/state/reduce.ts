@@ -483,6 +483,7 @@ function reduceEvent(s: State, e: Event): State {
         user: s.user,
         // ADR 0134 D5: the particles are the set's, not the model's (a particle set draws with no model).
         particles: s.particles,
+        particleSet: s.particleSet,
         // ADR 0137 D4: the memory warning of the load stays with its path (selectors.ts `noticesOf` matches it).
         memory: s.memory,
         // ADR 0137 H1: tool windows are the window's, not the model's.
@@ -534,6 +535,7 @@ function reduceEvent(s: State, e: Event): State {
         results: s.results,
         user: s.user,
         particles: s.particles,
+        particleSet: s.particleSet,
         // ADR 0137 D4: the memory warning of the load stays with its path (selectors.ts `noticesOf` matches it).
         memory: s.memory,
         // ADR 0137 H1: tool windows are the window's, not the model's.
@@ -1106,6 +1108,8 @@ function reduceEvent(s: State, e: Event): State {
       const fileChanged = e.type === "userOpened" || e.type === "userRead" || e.type === "userClosed";
       return fileChanged && s.phase.at?.kind === "combination" ? withPhase(t) : t;
     }
+    case "particleSetNamed":
+      return s.particleSet === e.path ? s : { ...s, particleSet: e.path };
     case "particlesOpened":
     case "particlesLoaded":
     case "particlesFailed":

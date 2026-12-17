@@ -101,6 +101,7 @@ export const initialState: State = {
   theme: "dark",
   offers: initialOffers,
   particles: null,
+  particleSet: null,
   aem: null,
   memory: null,
   tools: initialTools,
