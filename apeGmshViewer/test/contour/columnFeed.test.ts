@@ -165,7 +165,7 @@ async function difference(readStep?: (real: VariantDoor["readCompareStep"]) => V
     compareUserReadResult: async () => ({ slot: null, read: { ok: false, reason: "refused", detail: "not in this test" } }),
   };
   const view = { frozen: null as StepValues | null };
-  const runner = new VariantRunner(h.store, h.blobs, door, () => view.frozen ?? h.effects.currentStep());
+  const runner = new VariantRunner(h.store, h.blobs, door, () => view.frozen ?? h.effects.currentStep(), { current: null });
   const off = runner.start();
   h.store.dispatch({ type: "variantsRead", study: STUDY });
   h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
@@ -414,7 +414,7 @@ test("a card that re-fetches the window step keeps the difference shown: no comp
     compareUserRead: async () => ({ slot: null, path: null, read: { ok: false, error: "not in this test" } }),
     compareUserReadResult: async () => ({ slot: null, read: { ok: false, reason: "refused", detail: "not in this test" } }),
   };
-  const runner = new VariantRunner(h.store, h.blobs, door, () => h.effects.currentStep());
+  const runner = new VariantRunner(h.store, h.blobs, door, () => h.effects.currentStep(), { current: null });
   const off = runner.start();
   const ds = h.store.get().results!.stages[0]!.nodal.find((d) => /^DISPLACEMENT\/U[xyz]$/.test(d))!;
   h.store.dispatch({ type: "variantsRead", study: { ...STUDY, rows: [{ index: 0, label: "A", path: "a.h5", params: {} }, { index: 1, label: "B", path: "b/a.h5", params: {} }] } });
@@ -528,7 +528,7 @@ async function compareUser(readResult: VariantDoor["compareUserReadResult"]) {
     compareUserRead: async () => ({ slot: COMPARE_SLOT, path: cracked.user, read: readUserSet(H5, cracked.user, cracked.model, cracked.results, none) }),
     compareUserReadResult: readResult,
   };
-  const runner = new VariantRunner(h.store, h.blobs, door, () => h.effects.currentStep());
+  const runner = new VariantRunner(h.store, h.blobs, door, () => h.effects.currentStep(), { current: null });
   const off = runner.start();
   h.store.dispatch({ type: "variantsRead", study: STUDY });
   h.store.dispatch({ type: "variantCompare", row: COMPARE_SLOT });

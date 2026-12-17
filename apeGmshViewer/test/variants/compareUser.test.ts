@@ -494,7 +494,7 @@ test("VF2-d (#2956): a compare set that does not open refuses the compare result
   const h = harness();
   if (!(await h.effects.open(UNCRACKED.model))) throw new Error("the window model did not load");
   const { door } = compareDoor();
-  const runner = new VariantRunner(h.store, h.blobs, { ...door, variantsCompare: async () => ({ ok: false, reason: "the compare set's results did not open" }) }, () => null);
+  const runner = new VariantRunner(h.store, h.blobs, { ...door, variantsCompare: async () => ({ ok: false, reason: "the compare set's results did not open" }) }, () => null, { current: null });
   const off = runner.start();
   h.store.dispatch({ type: "variantsRead", study: STUDY });
   const v = validateSpec({ spec: "apegmsh-view/1", files: { model: UNCRACKED.model, variants: STUDY.manifest }, shots: [{ name: "s", compare: "Cracked", contour: { field: "footfall", component: "ratio", source: "user" } }] });
@@ -515,5 +515,5 @@ test("fail closed: a variant door without the compare doors is a broken build", 
   const h = harness();
   const { door } = compareDoor();
   const { compareUserRead: _drop, ...partial } = door;
-  assert.throws(() => new VariantRunner(h.store, h.blobs, partial as unknown as VariantDoor, () => null), /has no compareUserRead/);
+  assert.throws(() => new VariantRunner(h.store, h.blobs, partial as unknown as VariantDoor, () => null, { current: null }), /has no compareUserRead/);
 });

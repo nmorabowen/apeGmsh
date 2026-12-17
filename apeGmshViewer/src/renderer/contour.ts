@@ -600,9 +600,9 @@ export class VariantRunner {
 
   /**
    * `userResult` is where the compare user result is kept: the user-result feed's holder (app.ts), so the viewport
-   * draws it as any user result.
+   * draws it as any user result. Required: a holder of the runner's own would keep a column nothing draws.
    */
-  constructor(store: Store, blobs: BlobStore, door: VariantDoor, windowStep: () => StepValues | null, userResult: ColumnHolder<UserResultColumnOf> = { current: null }) {
+  constructor(store: Store, blobs: BlobStore, door: VariantDoor, windowStep: () => StepValues | null, userResult: ColumnHolder<UserResultColumnOf>) {
     // Fail closed: a door without the compare doors is a broken build, never a compare set with no user file.
     const missing = COMPARE_DOORS.filter((k) => typeof (door as unknown as Record<string, unknown>)[k] !== "function");
     if (missing.length) throw new Error(`VariantRunner: the variant door has no ${missing.join(", ")} (VU19's compare doors)`);

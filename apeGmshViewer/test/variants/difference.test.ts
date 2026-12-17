@@ -79,7 +79,7 @@ async function compared() {
   if (!(await h.effects.open(UNCRACKED.model))) throw new Error("the window model did not load");
   if (!(await h.effects.openResults(UNCRACKED.results))) throw new Error("the window results did not load");
   const { door, asked } = compareDoor();
-  const runner = new VariantRunner(h.store, h.blobs, door, () => h.effects.currentStep());
+  const runner = new VariantRunner(h.store, h.blobs, door, () => h.effects.currentStep(), { current: null });
   const off = runner.start();
   h.store.dispatch({ type: "variantsRead", study: STUDY });
   h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
