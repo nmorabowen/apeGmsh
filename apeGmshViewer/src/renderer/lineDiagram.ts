@@ -8,7 +8,7 @@ import * as THREE from "three";
 import type { DisplacementData } from "../effects.ts";
 import type { LadrunoLineStationStep } from "../reader/ladruno.ts";
 import type { BlobStore } from "../state/blobs.ts";
-import { collapseZeroLength } from "../state/deform.ts";
+import { collapseZeroLength } from "../state/kernels/deform.ts";
 import {
   buildLineDiagram3D,
   colorForValue,
@@ -26,7 +26,7 @@ import type { LineDiagramCmap, State } from "../state/types.ts";
 import type { ThemeMode } from "../theme/tokens.ts";
 import { toLinear } from "./contour.ts";
 import { SELECTION_COLOUR } from "./selection.ts";
-import { elementMaskOf, visibleMaps } from "./visible.ts";
+import { elementMaskOf, visibleMaps } from "../state/kernels/visible.ts";
 
 /** Unselected beam dimming multiplier in linear space (matches viewport.ts). */
 const DIM = 0.07;

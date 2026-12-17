@@ -27,7 +27,7 @@ import { gmshSimplexRows, LEGACY_SIMPLEX_GP_ROWS } from "../../src/reader/legacy
 import { openLadruno } from "../../src/reader/ladruno.ts";
 import { openResults, type ResultsH5 } from "../../src/reader/results.ts";
 import { elementColours, toLinear } from "../../src/renderer/contour.ts";
-import { elementMaskOf, visibleMaps } from "../../src/renderer/visible.ts";
+import { elementMaskOf, visibleMaps } from "../../src/state/kernels/visible.ts";
 import { joinElements, NO_DATA_RGB, rampT, sampleCmap } from "../../src/state/contour.ts";
 import {
   applyPlan,

@@ -13,7 +13,7 @@
 import * as THREE from "three";
 import type { BlobStore } from "../state/blobs.ts";
 import { buildCracks3D, crackHalfSize, crackVectors } from "../state/cracks.ts";
-import { deformedPositions } from "../state/deform.ts";
+import { deformedPositions } from "../state/kernels/deform.ts";
 import { gaussBasePositions, gaussDisplacements } from "../state/gaussPoints.ts";
 import { principalPointsOf, type PrincipalPoints } from "../state/principal.ts";
 import { crackFieldOf, shellCrackFieldOf } from "../state/selectors.ts";

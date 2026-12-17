@@ -20,6 +20,7 @@ import { contourLines, mountLegend, rampCss } from "../../src/panels/legend.ts";
 import { colormapTexture, NO_DATA_U, RAMP_TEXELS, shownAt, TEXTURE_WIDTH } from "../../src/renderer/colormapTexture.ts";
 import { contourColours, contourKey, toLinear } from "../../src/renderer/contour.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
+import { noHeldSources } from "../../src/renderer/sceneInputs.ts";
 import { CMAPS, CMAP_NAMES, climOf, columnOf, fieldsOf, gaussFields, LADRUNO_AXIS_MAP, MAGNITUDE, NO_DATA_RGB, nodalFields, primitiveColours, rampT, sampleCmap, vertexValues } from "../../src/state/contour.ts";
 import { classifyFieldDimension, contourFieldsOf, contourView, noticesOf, resolveFieldUnits } from "../../src/state/selectors.ts";
 import { Store } from "../../src/state/store.ts";
@@ -1002,15 +1003,18 @@ function viewportOn(h: Awaited<ReturnType<typeof opened>>): ViewportBuild {
     lineMaterials: [],
     host: { clientWidth: 800, clientHeight: 600 },
     activeTheme: "dark",
-    stepSource: () => h.effects.currentStep(),
-    combinationSource: () => null,
-    dispSource: () => null,
+    // The viewport's held sources (SceneInputs.held): the step, no displacement, no combination.
+    sources: { ...noHeldSources(), step: () => h.effects.currentStep() },
     full: null,
     drawn: null,
     contourApplied: null,
     caps: { setDim: () => {} },
     requestRender: () => {},
   });
+  // Viewport.onState derives SceneInputs first, on every store event (renderer/sceneInputs.ts).
+  const derive = (v as unknown as { derive(s: State): void }).derive.bind(v);
+  derive(h.store.get());
+  h.store.subscribe((s) => derive(s));
   return v as unknown as ViewportBuild;
 }
 

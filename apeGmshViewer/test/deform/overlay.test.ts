@@ -14,9 +14,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as THREE from "three";
-import { applyGhostVisibility, translucentSurfaces, basePositions, frameFocus, gatherInto, ghostObjects, missingMarkerObjects, positionsFor, type FullPositions } from "../../src/renderer/deform.ts";
+import { applyGhostVisibility, translucentSurfaces, basePositions, frameFocus, gatherInto, ghostObjects, missingMarkerObjects, type FullPositions } from "../../src/renderer/deform.ts";
+import { positionsFor } from "../../src/renderer/positions.ts";
 import { selectionBounds, type Prims } from "../../src/renderer/selection.ts";
-import { elementMaskOf, visibleMaps } from "../../src/renderer/visible.ts";
+import { elementMaskOf, visibleMaps } from "../../src/state/kernels/visible.ts";
 import { missingMarkers } from "../../src/state/deform.ts";
 import { deformView } from "../../src/state/selectors.ts";
 import type { State } from "../../src/state/types.ts";
@@ -41,7 +42,7 @@ async function deformed(h: H, stage: number, k: number, scale: number): Promise<
   return { s, full: positionsFor(s, s.mesh!, h.blobs, h.effects.currentDisplacement(), null)! };
 }
 
-/** The drawn maps the viewport would use (renderer/visible.ts). */
+/** The drawn maps the viewport would use (state/kernels/visible.ts). */
 const drawnOf = (h: H, s: State) =>
   visibleMaps(s.mesh!.legend, s.visibility.hidden, h.blobs.i32(s.mesh!.lineGroup), h.blobs.i32(s.mesh!.triGroup), elementMaskOf(s, s.mesh!, h.blobs));
 

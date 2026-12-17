@@ -4,6 +4,7 @@ import type { ThemeMode } from "../theme/tokens.ts";
 import { inactiveElements, inactiveMaskOver } from "./activation.ts";
 import { sampleCmap } from "./contour.ts";
 import type { BlobStore } from "./blobs.ts";
+import { buildNodeCoordsMap, type NodeCoordsOptions } from "./kernels/nodeCoords.ts";
 import { beamLocalAxes, elementTransformVecxzFromState } from "./lineDiagram.ts";
 import type { Decl, DeclPath, State } from "./types.ts";
 import { collectResolvedPatterns, isNonBeamTarget, joinNotices, loadsColourPalette, loadsUnitsOf, seriesNotice, skippedBeamNotice, undrawnNotice, type LoadsUnitLabels } from "./loadsCore.ts";
@@ -43,14 +44,8 @@ export interface Loads3DGeometry {
   readonly units: LoadsUnitLabels;
 }
 
-export interface BuildLoads3DOptions {
+export interface BuildLoads3DOptions extends NodeCoordsOptions {
   readonly theme?: ThemeMode;
-  /** Optional deformed node coordinates (`nodeId -> [x, y, z]`) when `s.deform.on` is active. */
-  readonly deformedNodeCoords?: ReadonlyMap<number, readonly [number, number, number]>;
-  /** Optional drawn line segment positions (6 floats per segment, deformed when `s.deform.on` is active). */
-  readonly drawnLinePositions?: Float32Array;
-  /** Optional drawn triangle positions (9 floats per triangle, deformed when `s.deform.on` is active). */
-  readonly drawnTriPositions?: Float32Array;
 }
 
 // ---- 3-D Arrow & Comb Primitive Geometry Builder ----------------------------
@@ -232,56 +227,6 @@ export function expandArrows(geom: Pick<Loads3DGeometry, "arrows" | "combs">, he
     lines.push(...at([c[o + 7]!, c[o + 8]!, c[o + 9]!], [c[o + 10]!, c[o + 11]!, c[o + 12]!], c[o + 13]!));
   }
   return { linePositions: new Float32Array(lines), conePositions: new Float32Array(cones) };
-}
-
-export function buildNodeCoordsMap(
-  s: State,
-  blobs: BlobStore,
-  opts?: BuildLoads3DOptions,
-): Map<number, [number, number, number]> {
-  const out = new Map<number, [number, number, number]>();
-  const mesh = s.mesh;
-  if (!mesh) return out;
-
-  if (mesh.nodes && blobs.has(mesh.nodes.ids) && blobs.has(mesh.nodes.xyz)) {
-    const ids = blobs.get(mesh.nodes.ids) as Float64Array;
-    const xyz = blobs.get(mesh.nodes.xyz) as Float64Array;
-    for (let i = 0; i < ids.length; i++) {
-      const id = ids[i]!;
-      out.set(id, [xyz[i * 3]!, xyz[i * 3 + 1]!, xyz[i * 3 + 2]!]);
-    }
-  }
-
-  // Also index drawn vertex nodes (covers synthetic test meshes without `mesh.nodes` and deformed vertex positions)
-  const linePos = opts?.drawnLinePositions ?? (blobs.has(mesh.linePositions) ? blobs.f32(mesh.linePositions) : null);
-  if (linePos && blobs.has(mesh.vertexNodes.line)) {
-    const vNodes = blobs.get(mesh.vertexNodes.line) as Float64Array;
-    const nVerts = Math.min(vNodes.length, Math.floor(linePos.length / 3));
-    for (let i = 0; i < nVerts; i++) {
-      const nid = vNodes[i]!;
-      if (opts?.drawnLinePositions || !out.has(nid)) {
-        out.set(nid, [linePos[i * 3]!, linePos[i * 3 + 1]!, linePos[i * 3 + 2]!]);
-      }
-    }
-  }
-  const triPos = opts?.drawnTriPositions ?? (blobs.has(mesh.triPositions) ? blobs.f32(mesh.triPositions) : null);
-  if (triPos && blobs.has(mesh.vertexNodes.tri)) {
-    const vNodes = blobs.get(mesh.vertexNodes.tri) as Float64Array;
-    const nVerts = Math.min(vNodes.length, Math.floor(triPos.length / 3));
-    for (let i = 0; i < nVerts; i++) {
-      const nid = vNodes[i]!;
-      if (opts?.drawnTriPositions || !out.has(nid)) {
-        out.set(nid, [triPos[i * 3]!, triPos[i * 3 + 1]!, triPos[i * 3 + 2]!]);
-      }
-    }
-  }
-
-  if (opts?.deformedNodeCoords) {
-    for (const [nid, xyz] of opts.deformedNodeCoords) {
-      out.set(nid, [xyz[0], xyz[1], xyz[2]]);
-    }
-  }
-  return out;
 }
 
 function isElementVisible(s: State, declPath: DeclPath, hiddenSet: ReadonlySet<DeclPath>, inactiveMask: Uint8Array | null, elemIndexMap: ReadonlyMap<DeclPath, number>): boolean {

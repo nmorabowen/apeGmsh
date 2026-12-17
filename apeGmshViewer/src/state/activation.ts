@@ -299,7 +299,7 @@ const inactiveSlot = memoSelector(
  * `inactive` the elements the stage does not have (a solid's interior
  * elements draw no face, so `hidden` can be the smaller). Null when the
  * phase shown has no `filtered` activation. The viewport draws through
- * renderer/visible.ts with it, the one visibility path; `selected` is
+ * state/kernels/visible.ts with it, the one visibility path; `selected` is
  * `activationNow`'s loads-overlay variant.
  */
 export function inactiveElements(s: State, selected = false): { mask: Uint8Array; hidden: number; inactive: number } | null {

@@ -16,7 +16,8 @@
 
 import type { BlobStore } from "./blobs.ts";
 import { sampleCmap } from "./contour.ts";
-import { ANCHOR, ARROW, ARROW_STRIDE, BAR, buildNodeCoordsMap, loadsColourPalette, loadsUnitsOf, thinningLevels, type BuildLoads3DOptions } from "./loads.ts";
+import { ANCHOR, ARROW, ARROW_STRIDE, BAR, loadsColourPalette, loadsUnitsOf, thinningLevels, type BuildLoads3DOptions } from "./loads.ts";
+import { buildNodeCoordsMap } from "./kernels/nodeCoords.ts";
 import type { State } from "./types.ts";
 
 /** One step of the springs, as main sends it (reader/ladruno.ts `LadrunoSpringStep`). */

@@ -25,7 +25,7 @@ import type { ModelFile } from "../../src/model/types.ts";
 import { openModel } from "../../src/reader/node.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
 import { columnOf } from "../../src/state/contour.ts";
-import { vertexDisplacements } from "../../src/state/deform.ts";
+import { vertexDisplacements } from "../../src/state/kernels/deform.ts";
 import { rigidFit, withGeometryNodes, type GeometryNodeTable, type NodalRows } from "../../src/state/geometryNodes.ts";
 import { loadModel } from "../../src/state/load.ts";
 import { withNodes } from "../../src/effects.ts";
