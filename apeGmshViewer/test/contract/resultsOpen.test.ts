@@ -482,3 +482,58 @@ test("(j) a job that keeps no value asks a key that stays wanted once, not at ev
   assert.deepEqual(store.get().jobs.nodeSize, { key: "k", status: "ready" });
   job.dispose();
 });
+
+test("(j) a job whose outcome never turns `landed` is asked once, not again after each landing", async () => {
+  const { Store } = await import("../../src/state/store.ts");
+  const { Job } = await import("../../src/effects/job.ts");
+  const store = new Store();
+  let runs = 0;
+  const job = new Job<number>(
+    // A guard of the test, not of the job: past 50 runs nothing is wanted, so a runaway ends instead of hanging the process.
+    { name: "nodeSize", reads: ["theme"], key: () => (runs > 50 ? null : "k"), run: async () => ++runs, attempts: 1, what: "toy", cache: false, slot: () => null },
+    store,
+  );
+  store.subscribe((s) => job.sync(s));
+  store.dispatch({ type: "setPlaying", on: true });
+  for (let i = 0; i < 20; i++) await tick();
+  assert.equal(runs, 1, "one landing, one run");
+  job.dispose();
+});
+
+test("(j) a request an event reached while it was out is asked again once it lands", async () => {
+  const { Store } = await import("../../src/state/store.ts");
+  const { Job } = await import("../../src/effects/job.ts");
+  const store = new Store();
+  let runs = 0;
+  let wanted = true;
+  const job = new Job<number>(
+    { name: "nodeSize", reads: ["theme"], key: () => (runs > 50 ? null : "k"), run: async () => ++runs, attempts: 1, what: "toy", cache: false, slot: () => null, landed: () => runs >= 2 || !wanted },
+    store,
+  );
+  store.subscribe((s) => job.sync(s));
+  store.dispatch({ type: "setPlaying", on: true });
+  store.dispatch({ type: "setPlaying", on: false });
+  for (let i = 0; i < 20; i++) await tick();
+  assert.equal(runs, 2, "the event that arrived during the first run asks for a second at its landing");
+  job.dispose();
+});
+
+test("(j) a key that goes away and comes back right after a landing is asked again", async () => {
+  const { Store } = await import("../../src/state/store.ts");
+  const { Job } = await import("../../src/effects/job.ts");
+  const store = new Store();
+  let runs = 0;
+  const job = new Job<number>(
+    { name: "nodeSize", reads: ["playing"], key: (s) => (s.playing ? "k" : null), run: () => ++runs, attempts: 1, what: "toy", cache: false },
+    store,
+  );
+  store.subscribe((s) => job.sync(s));
+  store.dispatch({ type: "setPlaying", on: true });
+  for (let i = 0; i < 6; i++) await tick();
+  assert.equal(runs, 1);
+  store.dispatch({ type: "setPlaying", on: false });
+  store.dispatch({ type: "setPlaying", on: true });
+  for (let i = 0; i < 6; i++) await tick();
+  assert.equal(runs, 2, "A, nothing, A asks for A again");
+  job.dispose();
+});

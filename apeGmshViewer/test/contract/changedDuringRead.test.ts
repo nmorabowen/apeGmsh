@@ -92,7 +92,8 @@ test("R2 results: a change during the read, then the same path opened again: the
     held[2]?.();
     await flush();
     const a = h.store.get().artifacts.results!;
-    assert.ok(reads >= 2, "a read asked after the change: the in-flight one may predate it");
+    assert.equal(reads, 2, "the open that joined the read out asks no read of its own; the change is read once more");
+    assert.deepEqual({ status: a.status, stale: a.stale, reading: a.reading ?? false }, { status: "ready", stale: false, reading: false });
   } finally { h.effects.dispose(); host.close(); }
 });
 
@@ -110,7 +111,6 @@ test("R3 a listener subscribed after the effects ends on the store's state when 
     held[0]!();
     await p;
     for (let i = 0; i < 4; i++) await tick();
-    console.log("R3 seen", seen.join(" | "));
     assert.equal(last, h.store.get(), "the late listener's last state is the store's");
     held[1]?.();
     for (let i = 0; i < 6; i++) await tick();

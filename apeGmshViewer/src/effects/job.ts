@@ -114,6 +114,8 @@ interface Req {
   async: boolean;
   /** The value of a synchronous run that succeeded: served from the moment it is made, until its outcome lands. */
   made: { value: unknown } | null;
+  /** An event the job did not dispatch reached `sync` while the request was out: what is wanted may have moved under it. */
+  touched: boolean;
 }
 
 /**
@@ -174,6 +176,8 @@ export class Job<V> {
   private failed: { full: readonly unknown[]; key: string; forgotten: boolean } | null = null;
   /** For a `cache: false` spec: the full key that last landed ready (no value), so a key that stays wanted is not run again for it. */
   private done: { full: readonly unknown[]; key: string } | null = null;
+  /** Depth of the job's own dispatches (its `begin`, `deliver`, status and `clear`): the events it makes are not news to it. */
+  private own = 0;
   private keyed: { s: State; key: string | null } | null = null;
   private disposed = false;
 
@@ -211,7 +215,10 @@ export class Job<V> {
       if (key === null && this.status(s)) void this.clear();
       return;
     }
-    if (this.current && sameFull(this.current.full, full)) return;
+    if (this.current && sameFull(this.current.full, full)) {
+      if (this.own === 0) this.current.touched = true;
+      return;
+    }
     const waiting = this.pending.find((r) => sameFull(r.full, full));
     if (waiting) {
       this.release(waiting);
@@ -219,7 +226,7 @@ export class Job<V> {
       return;
     }
     const hit = this.spec.cache !== false && this.cache && sameFull(this.cache.full, full) ? this.cache : null;
-    const req: Req = { key, full, async: false, made: null };
+    const req: Req = { key, full, async: false, made: null, touched: false };
     this.release(req);
     this.pending.push(req);
     const made = hit ? { ok: true as const, value: hit.value } : this.produce(s, req, 0, null);
@@ -306,7 +313,7 @@ export class Job<V> {
   private async loading(req: Req): Promise<void> {
     await undefined;
     if (this.disposed || this.current !== req) return;
-    for (const e of this.spec.begin?.(req.key) ?? []) this.store.dispatch(e);
+    this.dispatchOwn(this.spec.begin?.(req.key) ?? []);
     this.report({ key: req.key, status: "loading" });
   }
 
@@ -316,7 +323,7 @@ export class Job<V> {
     const s = this.store.get();
     if (this.disposed || this.current !== null || this.keyOf(s) !== null || !this.status(s)) return;
     if (!this.spec.slot) this.report(null);
-    else for (const e of this.spec.clear?.(s) ?? []) this.store.dispatch(e);
+    else this.dispatchOwn(this.spec.clear?.(s) ?? []);
   }
 
   /** Land a request's outcome if it is still the current one (latest wins). */
@@ -338,17 +345,26 @@ export class Job<V> {
     if (outcome.ok && this.spec.cache !== false) this.cache = { full: req.full, key: req.key, value: outcome.value };
     if (outcome.ok && this.spec.cache === false) this.done = { full: req.full, key: req.key };
     this.failed = outcome.ok ? null : { full: req.full, key: req.key, forgotten: false };
-    for (const e of this.spec.deliver?.(req.key, outcome) ?? []) this.store.dispatch(e);
+    this.dispatchOwn(this.spec.deliver?.(req.key, outcome) ?? []);
     this.report(outcome.ok ? { key: req.key, status: "ready" } : { key: req.key, status: "failed", reason: outcome.reason });
     if (this.current === req) {
       this.current = null;
-      // A key still wanted whose outcome the store does not hold (a file that changed during its read) is asked now, not at the next event.
-      if (this.spec.cache === false) this.sync(this.store.get());
+      // A key still wanted whose outcome the store does not hold (a file that changed during its read, an event the job did not make) is asked now, not at the next event; a request nothing touched is not asked again, so a spec whose outcome never turns `landed` cannot loop.
+      if (this.spec.cache === false && req.touched) this.sync(this.store.get());
     }
   }
 
   private report(status: JobStatus | null): void {
     if (this.spec.slot) return;
-    this.store.dispatch({ type: "jobStatus", job: this.spec.name as JobName, status });
+    this.dispatchOwn([{ type: "jobStatus", job: this.spec.name as JobName, status }]);
+  }
+
+  private dispatchOwn(events: readonly Event[]): void {
+    this.own++;
+    try {
+      for (const e of events) this.store.dispatch(e);
+    } finally {
+      this.own--;
+    }
   }
 }
