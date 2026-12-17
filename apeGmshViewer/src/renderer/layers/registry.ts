@@ -68,13 +68,17 @@ export interface LayerSpec<L extends Drawing = Drawing> {
 const spec = <L extends Drawing>(s: LayerSpec<L>): LayerSpec<L> => s;
 
 /** The arrow cards' units: the step's values are drawn in the contour's units. */
-const UNITS = ["contour.sourceUnits", "contour.targetUnits"] as const;
+const UNITS = ["contour.sourceUnits", "contour.targetUnits", "contour.declaredUnits"] as const;
+/** Whether the results file pairs with the model (state/selectors `resultsPairing`): its lineage against the model's. */
+const PAIRING = ["artifacts.model", "lineage", "results"] as const;
+/** The model's declarations and program (the joins of the step's rows to the elements, the load patterns, the BCs). */
+const MODEL = ["decls", "blocks", "definitions"] as const;
 
 /** The registry: every layer the viewport syncs from the store, in the order they are added to the scene and synced. */
 export const LAYER_SPECS = {
   lineDiagram: spec({
     card: "setLineDiagram",
-    reads: ["lineDiagram", "mesh", "phase", "results", "decls", "definitions", "sequence", "selection.decls", "deform", "hover"],
+    reads: ["lineDiagram", "mesh", "phase", ...PAIRING, "decls", "definitions", "sequence", "selection.decls", "deform", "hover", "contour.reads", "ndm", "variants.difference", "visibility"],
     uses: ["held.lineDiagram", "drawn", "positions", "theme"],
     viewport: [],
     make: () => new LineDiagramLayer(),
@@ -82,8 +86,8 @@ export const LAYER_SPECS = {
   }),
   loads: spec({
     card: "setLoads",
-    reads: ["loads", "mesh", "phase", "stage", ...UNITS],
-    uses: ["drawn", "positions", "theme"],
+    reads: ["loads", "mesh", "phase", "stage", ...UNITS, ...PAIRING, ...MODEL, "ndm", "neutralLoads", "sequence", "stageElements"],
+    uses: ["drawn", "positions", "points", "theme"],
     viewport: [],
     make: () => new LoadsLayer(),
     sync: (l, s, x, c) => {
@@ -93,7 +97,7 @@ export const LAYER_SPECS = {
   }),
   reactions: spec({
     card: "setReactions",
-    reads: ["reactions", "mesh", "phase", "results", "resultStep", ...UNITS],
+    reads: ["reactions", "mesh", "phase", "results", "resultStep", ...UNITS, "definitions", "neutralLoads"],
     uses: ["positions", "held.step", "theme"],
     viewport: [],
     make: () => new ReactionsLayer(),
@@ -115,18 +119,16 @@ export const LAYER_SPECS = {
   }),
   principal: spec({
     card: "setPrincipal",
-    reads: ["principal", "mesh", "phase", "results", "resultStep", "decls"],
-    uses: ["drawn", "points", "held.step"],
+    reads: ["principal", "mesh", "phase", "results", "resultStep", "decls", "blocks"],
+    uses: ["drawn", "positions", "points", "held.step"],
     viewport: [],
     make: () => new PrincipalLayer(),
-    sync: (l, s, x, c) => {
-      l.setTheme(x.theme);
-      return l.sync(s, c.blobs, x);
-    },
+    // Coloured by its own colormap: the theme draws nothing of it.
+    sync: (l, s, x, c) => l.sync(s, c.blobs, x),
   }),
   cracks: spec({
     card: "setCracks",
-    reads: ["cracks", "mesh", "phase", "results", "resultStep", "decls"],
+    reads: ["cracks", "mesh", "phase", "results", "resultStep", "decls", "blocks"],
     uses: ["drawn", "points", "held.step"],
     viewport: [],
     make: () => new CracksLayer(),
@@ -134,7 +136,7 @@ export const LAYER_SPECS = {
   }),
   springs: spec({
     card: "setSprings",
-    reads: ["springs", "mesh", "phase", "resultStep", ...UNITS],
+    reads: ["springs", "mesh", "phase", "resultStep", ...UNITS, ...PAIRING, "decls", "definitions"],
     uses: ["drawn", "positions", "held.step", "theme"],
     viewport: [],
     make: () => new SpringsLayer(),
@@ -149,8 +151,8 @@ export const LAYER_SPECS = {
   }),
   hinges: spec({
     card: "setHinges",
-    reads: ["hinges", "mesh", "phase", "results", "resultStep"],
-    uses: ["positions", "held.step", "drawn"],
+    reads: ["hinges", "mesh", "phase", "resultStep", ...PAIRING, ...MODEL],
+    uses: ["positions", "held.step", "drawn", "theme"],
     viewport: [],
     make: () => new HingesLayer(),
     sync: (l, s, x, c) => {
@@ -160,7 +162,7 @@ export const LAYER_SPECS = {
   }),
   supports: spec({
     card: "setSupports",
-    reads: ["supports", "mesh", "phase", "stage"],
+    reads: ["supports", "mesh", "phase", "stage", "results", "definitions", "ndm", "neutralLoads", "sequence"],
     uses: ["positions", "theme"],
     viewport: [],
     make: () => new SupportsLayer(),
@@ -182,7 +184,7 @@ export const LAYER_SPECS = {
   }),
   gauss: spec({
     card: "setGaussPoints",
-    reads: ["gaussPoints", "phase", "mesh", "results", "decls", "sequence"],
+    reads: ["gaussPoints", "phase", "mesh", ...PAIRING, ...MODEL, "sequence"],
     uses: ["drawn", "points", "held.stations", "theme"],
     viewport: [],
     make: () => new GaussLayer(),
@@ -190,8 +192,8 @@ export const LAYER_SPECS = {
   }),
   caps: spec({
     card: null,
-    reads: ["mesh", "decls", "blocks", "contour", "visibility.opacity"],
-    uses: ["planes", "drawn", "points", "held.step", "theme"],
+    reads: ["mesh", "phase", "contour", "deform", "visibility", "ndm", "variants.difference", ...PAIRING, ...MODEL],
+    uses: ["planes", "drawn", "points", "positions", "held.step", "held.combination", "held.userResult", "held.difference", "theme"],
     viewport: ["dragging"],
     make: () => new CapLayer(),
     sync: (l, s, x, c) => l.sync(s, c.blobs, x, c.dragging),
