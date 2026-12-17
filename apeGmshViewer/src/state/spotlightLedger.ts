@@ -29,6 +29,7 @@ export const SPOTLIGHT_EVENT_LEDGER: { readonly [K in EventType]: EventLedgerEnt
   resultsLoaded: { kind: "system", reason: "dispatched by effects when results metadata finishes reading" },
   // ADR 0134 D5 (M2-S4 #2983): the particle points layer. The effects read the index and push each frame; the
   // set* events are the Particles card's controls (Amendment 5), and the particle harness dispatches them too.
+  particleSetNamed: { kind: "system", reason: "dispatched by effects with the particle file the open set names" },
   particlesOpened: { kind: "system", reason: "dispatched by effects when the set's particles start reading" },
   particlesLoaded: { kind: "system", reason: "dispatched by effects with the particle index as read" },
   particlesFailed: { kind: "system", reason: "dispatched by effects when the particle index cannot be read" },

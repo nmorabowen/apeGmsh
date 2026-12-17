@@ -266,6 +266,8 @@ export interface State {
   offers: OffersState;
   /** ADR 0134 D5: the particles the points layer draws; null when the set has none */
   particles: ParticlesState | null;
+  /** ADR 0145 S9h: the open set's `<stem>.particles.h5`, which the particle index reads when its results hold no particle stage; null when it has none */
+  particleSet: string | null;
   /** ADR 0142 D5: the AEM blocks/interfaces layer; null when the set has none */
   aem: AemState | null;
   /** ADR 0137 D4 (#3057): the last memory reading for a model load, or null (view mode only) */

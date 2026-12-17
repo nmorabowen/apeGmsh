@@ -723,6 +723,7 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   setResultStep: moves.setResultStep,
   resultsLoaded: { skip: FILES + "a results file was read" },
   resultStep: { skip: ANSWER + "the effects' status of the step read" },
+  particleSetNamed: { skip: OTHER + "particles" },
   particlesOpened: { skip: OTHER + "particles" },
   particlesLoaded: { skip: OTHER + "particles" },
   particlesFailed: { skip: OTHER + "particles" },
