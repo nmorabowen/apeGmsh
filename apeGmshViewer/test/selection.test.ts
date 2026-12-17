@@ -482,6 +482,8 @@ test("mountLegend: exposes .legend-mesh only when 2-D/3-D cells exist, and disab
     });
     const navReceiver = {
       renderer: { domElement: canvas },
+      // The viewport's host (renderer/viewportHost.ts): the navigator's key target.
+      page: { keys: winTarget },
       camera: new THREE.PerspectiveCamera(),
       gizmos: { root: { visible: false } },
       store,

@@ -10,6 +10,7 @@ import { planeSweep } from "./planeSweep.ts";
 import { demoTarget, scriptedClick } from "./pointer.ts";
 import { contourShowsNow } from "./shown.ts";
 import { scanProblem, scanSatisfied, scrubSkipNote, type ScanWant } from "./verdicts.ts";
+import { gpuName } from "../viewportHost.ts";
 
 export async function measure(ctx: HarnessContext, t0: number, startup: { appReadyMs: number; configMs: number }) {
   const { store, viewport, bridge } = ctx;
@@ -104,7 +105,7 @@ export async function measure(ctx: HarnessContext, t0: number, startup: { appRea
           problems: chain?.problems ?? [],
         }
       : null,
-    gpu: viewport.gpuName(),
+    gpu: gpuName(viewport.renderer),
     pixelRatio: window.devicePixelRatio,
     viewport: [viewport.renderer.domElement.width, viewport.renderer.domElement.height],
     warnings: [...model.warnings],
