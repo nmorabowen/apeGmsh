@@ -537,3 +537,29 @@ test("(j) a key that goes away and comes back right after a landing is asked aga
   assert.equal(runs, 2, "A, nothing, A asks for A again");
   job.dispose();
 });
+
+test("(j) the events a job delivers are not news to it: a landing that dispatches does not ask again", async () => {
+  const { Store } = await import("../../src/state/store.ts");
+  const { Job } = await import("../../src/effects/job.ts");
+  const store = new Store();
+  let runs = 0;
+  const job = new Job<number>(
+    {
+      name: "nodeSize",
+      reads: ["theme"],
+      key: () => (runs > 50 ? null : "k"),
+      run: async () => ++runs,
+      attempts: 1,
+      what: "toy",
+      cache: false,
+      slot: () => null,
+      deliver: () => [{ type: "setPlaying", on: !store.get().playing }],
+    },
+    store,
+  );
+  store.subscribe((s) => job.sync(s));
+  store.dispatch({ type: "setPlaying", on: true });
+  for (let i = 0; i < 20; i++) await tick();
+  assert.equal(runs, 1, "its own delivery did not reach the request as news");
+  job.dispose();
+});
