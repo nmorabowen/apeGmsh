@@ -211,11 +211,14 @@ export async function settle(h: Opened, v: Viewport, what: string, poll: () => v
  * The state the scene is built from, as far as the moves change it: two runs
  * that reach the same one must draw the same scene. The node marker size
  * counts only while the markers show (turning them on chooses it), and the
- * effects' count of the displaced nodes only while the deformed shape shows
- * (it is kept, keyed, when it is turned off).
+ * effects' count of the displaced nodes only while it is the deformed shape's
+ * (it is kept, keyed, when the shape is turned off or the phase has none: a
+ * walk through the mesh phase keeps the results step's count, a fresh run in
+ * the mesh phase never made one).
  */
 export function movedState(s: State): unknown {
-  const deform = s.deform.on ? s.deform : { ...s.deform, measured: null };
+  const v = deformView(s);
+  const deform = v.state === "ready" || v.state === "partial" ? s.deform : { ...s.deform, measured: null };
   return { at: s.phase.at, deform, visibility: s.visibility, nodes: s.nodes.on ? s.nodes : { on: false } };
 }
 
