@@ -151,6 +151,8 @@ export function reduceAem(a: AemState | null, e: AemEvent): AemState | null {
       if (!a) throw new Error("setAemOn: no AEM file is open");
       return e.on === a.on ? a : { ...a, on: e.on };
     case "aemFrame": {
+      // Nothing wanted any more (the blocks off): no frame is reported, none is left "loading" (ADR 0145 D5).
+      if (e.frame === null) return a && a.frame !== null ? { ...a, frame: null } : a;
       if (!a || a.status !== "ready" || e.frame.stage !== a.stage || e.frame.output !== a.output) return a;
       const f = e.frame;
       if (!Number.isInteger(f.blocks) || f.blocks < 0 || !Number.isInteger(f.noValue) || f.noValue < 0 || f.noValue > f.blocks) {

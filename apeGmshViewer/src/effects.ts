@@ -20,7 +20,8 @@ import type { StationPoints } from "./state/gaussPoints.ts";
 import { buildHinges3D, smartHingeSize } from "./state/hinges.ts";
 import { smartNodeSize } from "./state/nodes.ts";
 import type { ParticleFrame } from "./renderer/particles.ts";
-import { AemFeed } from "./effects/aem.ts";
+import type { AemFrame } from "./renderer/aem.ts";
+import { aemFrameJob, aemFrameKey, aemIndexJob, aemIndexWaits, type AemFrameRead, type AemIndexRead } from "./effects/aem.ts";
 import { particleFrameJob, particleFrameKey, particleHistoryJob, particleHistoryKey, particleIndexJob, particleIndexWaits, particlePickJob, particlePickKey, type ParticleFrameRead, type ParticleHistoryRead, type ParticleIndexRead } from "./effects/particles.ts";
 import type { CombinationFetch, UserResultFetch, VariantDoor } from "./renderer/contour.ts";
 import { UserFileFeed, userCombinationColumn, userResultColumn } from "./effects/user.ts";
@@ -160,7 +161,6 @@ export class Effects {
     this.blobs = blobs;
     this.bridge = bridge;
     this.user = new UserFileFeed(store, bridge);
-    this.aem = new AemFeed(store, bridge);
     this.elementJoin = new Job(elementJoinJob(blobs), store);
     this.stepJob = new Job(stepJob(store, blobs, bridge), store);
     this.deformJob = new Job(deformJob(blobs, () => this.currentStep()), store);
@@ -196,6 +196,10 @@ export class Effects {
     this.particleFrame = new Job(particleFrameJob(store, bridge, particleInputs), store);
     this.particlePick = new Job(particlePickJob(store, bridge, particleInputs), store);
     this.particleHistory = new Job(particleHistoryJob(store, bridge, particleInputs), store);
+    // The AEM reads (effects/aem.ts): the index the open results file calls for, then the frame over what it landed.
+    const aemIndex = aemIndexJob(store, bridge);
+    this.aemIndex = new Job(aemIndex.spec, store);
+    this.aemFrame = new Job(aemFrameJob(store, bridge, { index: aemIndex.index }), store);
     this.setWindowMs = opts.setWindowMs ?? 1000;
     // VU9a: the sets panel's saves reach main in every mode; main writes only from the human's window and refuses the rest.
     this.carryWorkspaceSaves();
@@ -262,8 +266,11 @@ export class Effects {
       this.store.subscribe((s) => this.particlePick.sync(s)),
       this.store.subscribe((s) => this.particleHistory.sync(s)),
       // ADR 0142 D5: the Contract 2 AEM index, static stage model, and single-output frame.
-      this.store.subscribe((s) => this.aem.syncIndex(s)),
-      this.store.subscribe((s) => this.aem.syncFrame(s)),
+      this.store.subscribe((s) => {
+        if (!aemIndexWaits(s)) this.aemIndex.sync(s);
+      }),
+      this.store.subscribe((s) => this.aemFrame.sync(s)),
+      this.store.subscribe((s) => this.syncAemFrame(s)),
       // ADR 0135: the material tester run the state calls for.
       this.store.subscribe((s) => this.syncMaterialTest(s)),
       this.store.subscribe((s) => this.syncMaterialTestSave(s)),
@@ -304,7 +311,7 @@ export class Effects {
     this.frameTarget = target;
     // A particle or AEM frame pushed before the target was attached is drawn now.
     if (target !== null && this.particleShown !== null) this.pushParticles(this.particleShown);
-    this.aem.setFrameTarget(target);
+    if (target !== null && this.aemShown !== null) this.pushAem(this.aemShown);
   }
 
   private readingGeometry = false;
@@ -728,8 +735,47 @@ export class Effects {
     return this.particleShown;
   }
 
-  /** ADR 0142 D5: Contract 2 AEM blocks & interfaces feed (effects/aem.ts). */
-  private readonly aem: AemFeed;
+  // -- ADR 0142 D5: the Contract 2 AEM blocks and interfaces (effects/aem.ts, two Jobs: ADR 0145 D5) ----
+
+  /** The AEM index the open results file calls for. */
+  private readonly aemIndex: Job<AemIndexRead>;
+  /** The AEM frame the state names. */
+  private readonly aemFrame: Job<AemFrameRead>;
+  /** the path whose first frame was fitted (a file with no mesh frames the camera on its blocks once) */
+  private aemFitted: string | null = null;
+  /** the frame pushed last (null: none drawn), kept for a target attached after it */
+  private aemShown: AemFrame | null = null;
+  /** the frame job's value last pushed: a frame is pushed once per value, whatever else the store says */
+  private aemPushed: AemFrameRead | null = null;
+
+  /** Push the AEM frame the job made for the state's key to the viewport, once per frame; nothing wanted takes the frame off. A frame still being read leaves the last one drawn. */
+  private syncAemFrame(s: State): void {
+    if (s.aem === null) this.aemFitted = null;
+    if (aemFrameKey(s) === null) {
+      if (this.aemShown !== null || this.aemPushed !== null) {
+        this.aemPushed = null;
+        this.pushAem(null);
+      }
+      return;
+    }
+    const v = this.aemFrame.value(s);
+    if (v === null || v === this.aemPushed) return;
+    this.aemPushed = v;
+    // A file with no mesh frames the camera on its blocks once, the first frame pushed.
+    const path = s.aem!.path;
+    const fit = s.mesh === null && s.geometry === null && this.aemFitted !== path;
+    if (fit) this.aemFitted = path;
+    this.pushAem({ ...v.frame, fit });
+  }
+
+  /** Hand an AEM frame (or none) to the frame target, when it draws them. */
+  private pushAem(frame: AemFrame | null): void {
+    this.aemShown = frame;
+    const t = this.frameTarget;
+    if (t === null || typeof t.showAem !== "function") return;
+    t.showAem(frame);
+  }
+
   /** ADR 0145 D5 (S9a): the element join, the first effect on a Job. */
   private readonly elementJoin: Job<ElementJoinVerdict>;
   /** The results step the phase names (effects/step.ts, a Job: ADR 0145 D5). */
@@ -889,6 +935,8 @@ export class Effects {
     this.particleFrame.dispose();
     this.particlePick.dispose();
     this.particleHistory.dispose();
+    this.aemIndex.dispose();
+    this.aemFrame.dispose();
   }
 
   /** Jump to the user code that declared something; without V2f it says so. */
