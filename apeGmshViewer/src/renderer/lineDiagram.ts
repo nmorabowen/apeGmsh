@@ -434,13 +434,6 @@ export class LineDiagramLayer {
     return true;
   }
 
-  setClippingPlanes(planes: THREE.Plane[]): void {
-    for (const mat of [this.meshMaterial, this.profileMaterial, this.riserMaterial, this.hoverMaterial]) {
-      mat.clippingPlanes = planes;
-      mat.needsUpdate = true;
-    }
-  }
-
   /**
    * Mark the screen-plane extrusion dirty on camera orbit and schedule at most
    * one geometry rebuild per animation frame (`flushCameraChange`).

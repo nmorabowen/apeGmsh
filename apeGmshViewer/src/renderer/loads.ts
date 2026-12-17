@@ -296,13 +296,6 @@ export class ArrowLayer {
     return true;
   }
 
-  setClippingPlanes(planes: THREE.Plane[]): void {
-    for (const mat of [this.lineMaterial, this.coneMaterial, this.combMaterial]) {
-      mat.clippingPlanes = planes;
-      mat.needsUpdate = true;
-    }
-  }
-
   dispose(): void {
     this.lines.geometry.dispose();
     this.cones.geometry.dispose();
@@ -485,13 +478,6 @@ class ArcGlyphs {
     return n;
   }
 
-  setClippingPlanes(planes: THREE.Plane[]): void {
-    for (const mat of [this.lineMaterial, this.headMaterial]) {
-      mat.clippingPlanes = planes;
-      mat.needsUpdate = true;
-    }
-  }
-
   dispose(): void {
     this.lines.geometry.dispose();
     this.heads.geometry.dispose();
@@ -568,11 +554,6 @@ abstract class StepGlyphLayer extends ArrowLayer {
     return true;
   }
 
-  override setClippingPlanes(planes: THREE.Plane[]): void {
-    super.setClippingPlanes(planes);
-    this.arcs.setClippingPlanes(planes);
-  }
-
   override dispose(): void {
     super.dispose();
     this.arcs.dispose();
@@ -645,11 +626,6 @@ export class SupportsLayer extends ArrowLayer {
     this.upload(g.arrows, NO_RECORDS, s.mesh.radius);
     if (this.arcs.upload(g.arcs) > 0) this.root.visible = true;
     return true;
-  }
-
-  override setClippingPlanes(planes: THREE.Plane[]): void {
-    super.setClippingPlanes(planes);
-    this.arcs.setClippingPlanes(planes);
   }
 
   override dispose(): void {

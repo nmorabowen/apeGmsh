@@ -996,8 +996,6 @@ test("LoadsLayer (Three.js), renderLoads (#loads panel), and Patterns window 'sh
   assert.equal(layer.cones.visible, true);
   assert.equal(sync(sOn, shoeBlobs), false, "idempotent sync on unchanged state returns false");
 
-  const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
-  layer.setClippingPlanes([plane]);
   layer.setTheme("light");
   assert.equal(sync(sOn, shoeBlobs), true, "theme change triggers re-sync");
   layer.dispose();

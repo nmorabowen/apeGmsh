@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import * as THREE from "three";
 import { pairSet } from "../../src/main/pairing.ts";
 import { mountLineDiagram, renderLineDiagram } from "../../src/panels/lineDiagram.ts";
+import { SectionClip } from "../../src/renderer/clip.ts";
 import { contourColours } from "../../src/renderer/contour.ts";
 import { LineDiagramLayer } from "../../src/renderer/lineDiagram.ts";
 import { CMAP_NAMES, MAGNITUDE, nodalFields } from "../../src/state/contour.ts";
@@ -361,12 +362,13 @@ test("ladruno_frame3d: Effects loads 2-bay/2-story .ladruno with floor slabs, ru
     assert.equal(layer.sync(light, h.blobs, scene(light, h.blobs)), true);
     assert.equal(layer.sync(light, h.blobs, scene(light, h.blobs)), false);
 
-    // Clipping planes forward to all 3 materials:
-    const clipPlanes = [new THREE.Plane(new THREE.Vector3(0, 0, -1), 2)];
-    layer.setClippingPlanes(clipPlanes);
-    assert.equal((layer.mesh.material as THREE.Material).clippingPlanes, clipPlanes);
-    assert.equal((layer.profileLines.material as THREE.Material).clippingPlanes, clipPlanes);
-    assert.equal((layer.riserLines.material as THREE.Material).clippingPlanes, clipPlanes);
+    // The section planes reach all 3 materials through the scene's stamp before each frame (renderer/clip.ts), not a
+    // call per layer (ADR 0145 S6):
+    const clip = new SectionClip();
+    clip.beforeRender(layer.root);
+    assert.equal((layer.mesh.material as THREE.Material).clippingPlanes, clip.planes);
+    assert.equal((layer.profileLines.material as THREE.Material).clippingPlanes, clip.planes);
+    assert.equal((layer.riserLines.material as THREE.Material).clippingPlanes, clip.planes);
 
     // Switching component to Vy fetches Vy step and scans Vy history while keeping Contour ready:
     h.store.dispatch({ type: "setLineDiagramComponent", component: "Vy" });
