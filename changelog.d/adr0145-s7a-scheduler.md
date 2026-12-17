@@ -6,9 +6,14 @@ released gizmo or a particle or AEM frame is one pass of writes, and a frame is
 asked for iff the pass changed the scene's digest (every drawn object's
 placement, layer mask, geometry, attribute and texture versions, draw range,
 instance count, material version, look and uniform values, the theme and the
-section planes). The guarded `requestRender` calls of the state-driven writers
-are gone (28 call sites to 14); the frame-driven ones stay (navigation, the
-gizmo hover and slide, the halo pulse, the building marks, a resize).
+section planes). What a frame-driven writer owns is outside the digest
+(`userData.frameDriven`: the gizmo handles, laid out each frame, and the ghost
+composite's triangles). After a frame the scheduler asked for, the digest it
+asked with is the scene drawn, so a pass walks the scene once; after any other
+frame it walks the scene it starts from too. The guarded `requestRender` calls
+of the state-driven writers are gone (28 call sites to 14); the frame-driven
+ones stay (navigation, the gizmo hover and slide, the halo pulse, the building
+marks, a resize).
 
 The layer registry splits each layer's declared reads into structure and
 cursor reads (`LayerSpec.cursor`): the step on screen and its data, the
