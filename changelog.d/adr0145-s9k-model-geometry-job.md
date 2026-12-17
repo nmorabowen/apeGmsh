@@ -1,4 +1,4 @@
-### CHANGED — apeGmshViewer: the model and geometry reads and the tool tiles' reads settle (ADR 0145 S9k)
+### CHANGED â€” apeGmshViewer: the model and geometry reads and the tool tiles' reads settle (ADR 0145 S9k)
 
 `Effects.open`, `openGeometry` and the set reload (`reloadSet`) are one `Job` (`effects/setOpen.ts`), replacing `openToken`,
 `geometryToken`, `reading`, `readingGeometry`, `retries`, `retryPath` and the set timer. The request is the store's, as the
