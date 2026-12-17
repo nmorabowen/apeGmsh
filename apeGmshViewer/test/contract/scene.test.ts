@@ -25,10 +25,11 @@
 //    the method `onScene` called, so two sites under one callee count as one
 //    writer (e.g. rebuild's ghost.visible, reached through applyVisibility).
 //
-// O2's other half, no frame asked for when nothing changed, fails today on
-// every fixture (the guarded requestRender calls over-ask): the scripted
-// walk's count of such frames is pinned per fixture in IDLE_PIN (the baseline's `idle`), which ADR
-// 0145 S7 (the digest scheduler) lowers to 0.
+// O2's other half, no frame asked for when nothing changed: the scripted
+// walk's count of such frames is pinned per fixture in IDLE_PIN (the
+// baseline's `idle`). The guarded requestRender calls over-asked on every
+// fixture; ADR 0145 S7a's digest scheduler (renderer/sceneDigest.ts) lowered
+// every pin to 0, and the pins hold it there.
 //
 // "Settled" is the ADR's: no read in flight in the state, the step shown read
 // (and its displacement, while the deformed shape shows), no drag.

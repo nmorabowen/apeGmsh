@@ -844,6 +844,7 @@ export class Viewport {
       const moved = s.clip.planes.find((p) => prev.clip.planes.find((q) => q.id === p.id)?.offset !== p.offset);
       if (moved) this.gizmos.setSlide(moved.id);
     }
+    // The handles are laid out in renderNow and drawn in the HUD pass, outside the scene digest: a frame of their own.
     if (changed || this.sliding) this.requestRender();
   }
 
@@ -937,7 +938,8 @@ export class Viewport {
       // The selection outline follows the moved vertices (no pulse: the selection did not change).
       if (selectedElementsOf(s).length || s.selection.nodes.length) this.setHighlight(s, false);
     }
-    this.ghost.visible = this.ghostWanted(s) && s.phase.at?.kind !== "geometry";
+    const ghost = this.ghostWanted(s) && s.phase.at?.kind !== "geometry";
+    if (ghost !== this.ghost.visible) this.ghost.visible = ghost;
   }
 
   /**
@@ -1116,7 +1118,6 @@ export class Viewport {
     // #3195: the plain lines too, from (start, end) ramp coordinates per segment.
     if (this.lines) setLineRamp(this.lines, this.subsetLineU(info, this.drawn.lineMap, this.drawnLineMap ?? this.drawn.lineMap, c.lineU), c.cmap);
     this.contourApplied = c.key;
-    this.requestRender();
   }
 
   /** A contour surface's ramp coordinates, in place, and its material's colormap (VF-a). */

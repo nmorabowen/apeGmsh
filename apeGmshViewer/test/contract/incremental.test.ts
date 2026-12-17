@@ -20,7 +20,9 @@
 // R7 every gesture but the orbit (the camera is outside the scene digest): no idle frame.
 //
 // What fails today and is not this slice's to fix is in ALLOCATES (a layer that still rebuilds its buffers on a cursor
-// update), which may only shrink: an entry no run observes fails, as scene.test.ts's KNOWN does.
+// update), which may only shrink: an entry no run observes fails, as scene.test.ts's KNOWN does. The self-tests at the
+// end plant each mutation the rules exist to catch (a cursor read declared as structure, an update that allocates, a
+// frame asked for on every change, a layer that reads UI state) and assert the rule names it.
 
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
@@ -189,9 +191,8 @@ const reads = (name: LayerName): readonly string[] => [...LAYER_SPECS[name].read
 const observed = new Set<string>();
 let ran = 0;
 
-for (const [model, results] of FIXTURES) {
-  test(`O7 ${results}: builds, updates, allocations and frames per gesture`, async (t) => {
-    const r = await rig(model, results);
+/** Every rule over one rig's gestures; the failures, each naming its fix. */
+async function o7(r: Rig, results: string, report: (gesture: string, c: Cost) => void): Promise<string[]> {
     const failures: string[] = [];
     const allocated = (rule: string, gesture: string, c: Cost) => {
       for (const [layer, n] of Object.entries(c.allocations)) {
@@ -207,8 +208,6 @@ for (const [model, results] of FIXTURES) {
     const quiet = (rule: string, gesture: string, c: Cost) => {
       if (c.idle > 0) failures.push(`${rule} ${gesture}: ${c.idle} of ${c.frames} frames asked for with the scene unchanged (ADR 0145 D4: a frame only when the scene digest differs)`);
     };
-    const report = (gesture: string, c: Cost) => t.diagnostic(`${gesture}: ${JSON.stringify(c)}`);
-
     const s = r.h.store.get();
     const at = s.phase.at;
     assert.ok(at?.kind === "results", `${results}: the setup shows a results step`);
@@ -274,11 +273,82 @@ for (const [model, results] of FIXTURES) {
     report("setSelectThrough", ui);
     for (const layer of new Set([...Object.keys(ui.builds), ...Object.keys(ui.updates)])) failures.push(`R6 setSelectThrough: ${layer} synced; the event draws nothing`);
     if (ui.frames) failures.push(`R6 setSelectThrough: ${ui.frames} frames asked for; the event draws nothing`);
+    return failures;
+}
 
+for (const [model, results] of FIXTURES) {
+  test(`O7 ${results}: builds, updates, allocations and frames per gesture`, async (t) => {
+    const failures = await o7(await rig(model, results), results, (gesture, c) => t.diagnostic(`${gesture}: ${JSON.stringify(c)}`));
     ran++;
     assert.deepEqual(failures, [], failures.join("\n"));
   });
 }
+
+// ---------------------------------------------------------------------------
+// The self-tests: each mutation O7 exists to catch, planted on one fixture, and the rule that names it.
+
+type Spec = (typeof LAYER_SPECS)[LayerName];
+const specs = LAYER_SPECS as unknown as Record<LayerName, Spec>;
+
+/** O7 over hinges3d with `layer`'s spec replaced (the viewport made after it, so its registry takes it), then restored. */
+async function planted(layer: LayerName, replace: (spec: Spec) => Spec, onViewport: (v: Viewport) => void = () => {}): Promise<string> {
+  const was = specs[layer];
+  specs[layer] = replace(was);
+  try {
+    const r = await rig("ladruno_hinges3d.h5", "ladruno_hinges3d.ladruno");
+    onViewport(r.v.viewport);
+    return (await o7(r, "planted", () => {})).join("\n");
+  } finally {
+    specs[layer] = was;
+  }
+}
+
+test("O7 self-test: a cursor read declared as structure makes a scrub build (R1)", async () => {
+  const out = await planted("hinges", (spec) => ({ ...spec, cursor: [] }));
+  assert.match(out, /R1 scrub: hinges built \d+ times; a read the scrub moves is declared as structure/);
+  assert.match(out, /R2 scale: hinges built/);
+});
+
+test("O7 self-test: an update that attaches a new buffer is named (R1, R2)", async () => {
+  const out = await planted("hinges", (spec) => ({
+    ...spec,
+    sync: (...a: Parameters<Spec["sync"]>) => {
+      const changed = (spec.sync as (...b: unknown[]) => boolean)(...a);
+      const was = syncing;
+      syncing = "hinges";
+      try {
+        new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(new Float32Array(3), 3));
+      } finally {
+        syncing = was;
+      }
+      return changed;
+    },
+  }) as Spec);
+  assert.match(out, /R1 scrub: hinges allocated \d+ buffers on a cursor update/);
+  assert.match(out, /R2 scale: hinges allocated \d+ buffers on a cursor update/);
+});
+
+test("O7 self-test: a frame asked for on every state change is named (R6, R7)", async () => {
+  const out = await planted(
+    "hinges",
+    (spec) => spec,
+    (v) => {
+      const vp = v as unknown as { onState: (...a: unknown[]) => void; requestRender: () => void };
+      const onState = vp.onState;
+      vp.onState = (...a: unknown[]) => {
+        onState.apply(vp, a);
+        vp.requestRender();
+      };
+    },
+  );
+  assert.match(out, /R6 setSelectThrough: \d+ frames asked for; the event draws nothing/);
+  assert.match(out, /R7 scrub: \d+ of \d+ frames asked for with the scene unchanged/);
+});
+
+test("O7 self-test: a layer that declares a read of UI state syncs on a UI-only event (R6)", async () => {
+  const out = await planted("hinges", (spec) => ({ ...spec, reads: [...spec.reads, "selection.through"] }) as Spec);
+  assert.match(out, /R6 setSelectThrough: hinges synced; the event draws nothing/);
+});
 
 test("ALLOCATES only shrinks: every entry is still observed", (t) => {
   if (ran < FIXTURES.length) return t.skip("the O7 tests did not all run (a name filter?)");
