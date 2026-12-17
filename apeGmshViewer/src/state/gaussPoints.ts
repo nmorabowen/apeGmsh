@@ -10,7 +10,8 @@ import type { BlobStore } from "./blobs.ts";
 import { columnOf } from "./contour.ts";
 import { shapeOf } from "./extrapolation.ts";
 import { collectTransformJntOffsets, joinLadrunoElements, resolveElementJointOffset } from "./lineDiagram.ts";
-import { activationNow, hiddenElementsOf, resultsPairing } from "./selectors.ts";
+import type { ShownRule } from "./shownRule.ts";
+import { resultsPairing } from "./selectors.ts";
 import type { BlockInfo, Decl, DeclPath, State } from "./types.ts";
 
 /** Every placed point: its corner node ids and their weights, `offsets[i]..offsets[i+1]` for point `i`. */
@@ -146,14 +147,15 @@ export function orientStations(cellNodes: ArrayLike<number>, elementNodes: reado
 /**
  * The points of the stage shown: every Gauss group the file places (a verified
  * file with `_natural_coords`), and the beam stations when `stations` is given.
- * Hidden elements and those the stage does not have are left out, interior
- * solid elements included.
+ * Elements `shown` leaves out (hidden, not at the stage, deactivated by the
+ * step: the viewport's SceneInputs.drawn.shown) are left out, interior solid
+ * elements included.
  */
-export function gaussLayoutOf(s: State, blobs: BlobStore, stations: StationPoints | null): GaussLayout | null {
+export function gaussLayoutOf(s: State, blobs: BlobStore, stations: StationPoints | null, shown: ShownRule): GaussLayout | null {
   const at = s.phase.at;
   const stage = at?.kind === "results" ? s.results?.stages[at.stage] : undefined;
   if (!stage || !s.mesh) return null;
-  const b = new GaussLayoutBuilder(cellOfDecl(s.decls, s.blocks, blobs), shownElementOf(s));
+  const b = new GaussLayoutBuilder(cellOfDecl(s.decls, s.blocks, blobs), (p) => shown.has(p));
   for (const g of stage.gauss) {
     if (!g.elementIds) b.refuse("element ids not verified as the model's (the file's index space is not stamped)", g.nElements);
     else if (!g.naturalCoords) b.refuse("no Gauss point coordinates in the file", g.nElements);
@@ -166,16 +168,6 @@ export function gaussLayoutOf(s: State, blobs: BlobStore, stations: StationPoint
   if (stations?.error) b.note(`Beam stations not read: ${stations.error}`);
   else if (stations && s.results) addStations(s, blobs, b, stations);
   return b.build();
-}
-
-/** Whether an element's points are drawn: neither hidden nor inactive at the stage on screen. */
-export function shownElementOf(s: State): (path: DeclPath) => boolean {
-  const hidden = hiddenElementsOf(s);
-  // By the activation's own tags, so an interior element (no drawn face, absent from `mesh.elements`) is judged too.
-  const a = activationNow(s);
-  const inactiveTags = a && a.activation.state === "filtered" ? a.activation.inactiveTags : null;
-  const inactive = (p: DeclPath) => (inactiveTags ? (s.decls[p]?.element?.metas ?? []).some((m) => inactiveTags.has(m.tag)) : false);
-  return (p) => !hidden.has(p) && !inactive(p);
 }
 
 function addStations(s: State, blobs: BlobStore, b: GaussLayoutBuilder, stations: StationPoints): void {

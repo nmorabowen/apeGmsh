@@ -12,8 +12,10 @@
 import type { DisplacementData } from "../effects.ts";
 import type { LadrunoLineStationStep } from "../reader/ladruno.ts";
 import type { BlobStore } from "../state/blobs.ts";
-import type { StationPoints } from "../state/gaussPoints.ts";
-import { edgeMask, elementMaskOf, sameDrawn, visibleMaps, type Drawn } from "../state/kernels/visible.ts";
+import { gaussDisplacements, type GaussLayout, type StationPoints } from "../state/gaussPoints.ts";
+import { deformedPositions } from "../state/kernels/deform.ts";
+import { edgeMask, elementMaskOf, sameDrawn, shownRuleOf, visibleMaps, type Drawn } from "../state/kernels/visible.ts";
+import type { ShownRule } from "../state/shownRule.ts";
 import { inactiveElements } from "../state/selectors.ts";
 import type { CameraPose, ClipState, DeclPath, MeshInfo, State } from "../state/types.ts";
 import type { ThemeMode } from "../theme/tokens.ts";
@@ -25,6 +27,24 @@ import { positionsFor } from "./positions.ts";
 export interface SceneDrawn extends Drawn {
   /** every element at least one drawn line or triangle belongs to (an element with no primitive is never drawn) */
   readonly elements: ReadonlySet<DeclPath>;
+  /**
+   * The one rule of "is this element shown" (hidden set, stage activation, the step's element activity), for a layer
+   * that places glyphs on elements: it also judges the elements that draw no primitive (a solid's interior elements
+   * carry Gauss points). A new object only when it shows other elements.
+   */
+  readonly shown: ShownRule;
+}
+
+/**
+ * Where a layer's own points (Gauss points, beam stations, crack-line vertices: a layout and its undeformed positions)
+ * are as drawn: the layout's weights over the displacement `positions` was deformed by. Replaced with `positions`, so
+ * a layer keys its placement on this object's identity.
+ */
+export interface ScenePoints {
+  /** the positions these points follow */
+  readonly positions: FullPositions;
+  /** `base` moved by the displacement and scale of `positions`, or `base` itself on the undeformed shape; cached per layout, never mutated */
+  place(layout: GaussLayout, base: Float32Array): Float32Array;
 }
 
 /** The data the effects (and the column feeds) hold for the step shown, as the viewport draws it. */
@@ -40,6 +60,8 @@ export interface SceneInputs {
   readonly drawn: SceneDrawn | null;
   /** every primitive's positions as drawn: deformed at the step and scale its key names, or the base; null with no mesh */
   readonly positions: FullPositions | null;
+  /** the layers' own points on `positions`; null with no mesh */
+  readonly points: ScenePoints | null;
   readonly held: SceneHeld;
   readonly theme: ThemeMode;
   /** the section planes and cuts, as the store holds them (`s.clip`) */
@@ -113,14 +135,16 @@ function drawnOf(prev: SceneDrawn | null, s: State, info: MeshInfo, blobs: BlobS
   const key = [info, s.visibility.hidden, s.decls, inactiveElements(s), elementActive];
   if (prev && sameKey(drawnKey.get(prev), key)) return prev;
   const maps = visibleMaps(info.legend, s.visibility.hidden, blobs.i32(info.lineGroup), blobs.i32(info.triGroup), elementMaskOf(s, info, blobs, elementActive));
-  // Isolating one 22-element group after another changes no count: compared element by element.
-  if (prev && drawnKey.get(prev)?.[0] === info && sameDrawn(maps, prev)) {
+  const shown = shownRuleOf(s, elementActive);
+  // Isolating one 22-element group after another changes no count: compared element by element. The shown rule is
+  // compared too: an interior element has no primitive, so hiding it changes no map.
+  if (prev && drawnKey.get(prev)?.[0] === info && sameDrawn(maps, prev) && shown.sameAs(prev.shown)) {
     drawnKey.set(prev, key);
     return prev;
   }
   const nTri = info.triPositions.shape[0]!;
   const mask = maps.triMap.length === nTri ? null : edgeMask(blobs.f32(info.triPositions), blobs.f32(info.edgePositions), maps.triMap);
-  const drawn: SceneDrawn = Object.freeze({ lineMap: maps.lineMap, triMap: maps.triMap, edgeMask: mask, elements: elementsOf(info, blobs, maps.lineMap, maps.triMap) });
+  const drawn: SceneDrawn = Object.freeze({ lineMap: maps.lineMap, triMap: maps.triMap, edgeMask: mask, elements: elementsOf(info, blobs, maps.lineMap, maps.triMap), shown });
   drawnKey.set(drawn, key);
   return drawn;
 }
@@ -134,13 +158,31 @@ function positionsOf(prev: FullPositions | null, s: State, info: MeshInfo, blobs
   return next;
 }
 
+/** The layers' points on `positions`: each layout placed once per positions object, by its weights over the displacement's node rows (a node it has none for stays put). */
+export function scenePointsOf(positions: FullPositions): ScenePoints {
+  const placed = new WeakMap<GaussLayout, { base: Float32Array; at: Float32Array }>();
+  const nodal = positions.key !== "base" ? positions.disp?.nodal : undefined;
+  return Object.freeze({
+    positions,
+    place(layout: GaussLayout, base: Float32Array): Float32Array {
+      if (!nodal) return base;
+      const hit = placed.get(layout);
+      if (hit && hit.base === base) return hit.at;
+      const at = deformedPositions(base, gaussDisplacements(layout, nodal.column, nodal.rows), positions.scale ?? 0);
+      placed.set(layout, { base, at });
+      return at;
+    },
+  });
+}
+
 /** The viewport's inputs for `s`: `prev`'s fields kept where their inputs did not change, and `prev` itself when none did. */
 export function nextSceneInputs(prev: SceneInputs | null, s: State, blobs: BlobStore, src: HeldSources): SceneInputs {
   const held = heldOf(prev?.held ?? null, src);
   const info = s.mesh;
   const drawn = info ? drawnOf(prev?.drawn ?? null, s, info, blobs, held) : null;
   const positions = info ? positionsOf(prev?.positions ?? null, s, info, blobs, held) : null;
-  const next: SceneInputs = { drawn, positions, held, theme: s.theme, planes: s.clip, view: s.camera.pose };
+  const points = positions ? (prev?.points?.positions === positions ? prev.points : scenePointsOf(positions)) : null;
+  const next: SceneInputs = { drawn, positions, points, held, theme: s.theme, planes: s.clip, view: s.camera.pose };
   if (prev && (Object.keys(next) as (keyof SceneInputs)[]).every((k) => next[k] === prev[k])) return prev;
   return Object.freeze(next);
 }

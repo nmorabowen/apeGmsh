@@ -16,7 +16,7 @@ export const initialPrincipal: PrincipalState = { on: false, field: null, show: 
 export const initialCracks: CracksState = { on: false, minOpening: 0, minDamage: 0, aemField: "damage", cmap: "turbo", scale: 1, face: "both", style: "lines" };
 export const initialReactions: ReactionsState = { on: false, scale: 1, headSize: 12, colorBy: "mono", thin: true, component: "resultant", allNodes: false, forces: true, moments: true };
 export const initialHinges: HingesState = { on: false, colorBy: "rotation", size: null, auto: true, element: null, end: "i", axis: "z", history: null, notice: null };
-export const initialSprings: SpringsState = { on: false, scale: 1, headSize: 12, colorBy: "mono", thin: true, component: "resultant", notice: null };
+export const initialSprings: SpringsState = { on: false, scale: 1, headSize: 12, colorBy: "mono", thin: true, component: "resultant", notice: null, unjoined: 0 };
 export const initialVectors: VectorsState = { on: false, field: null, scale: 1, headSize: 12, colorBy: "mono", thin: true, component: "resultant" };
 
 export const initialLoads: LoadsState = {
@@ -150,6 +150,7 @@ export function reduceOverlays(o: Overlays, e: OverlaysEvent): Overlays {
         throw new RangeError(`setSprings: component ${JSON.stringify(e.component)}`);
       }
       if (e.notice !== undefined && e.notice !== null && typeof e.notice !== "string") throw new RangeError(`setSprings: notice ${JSON.stringify(e.notice)}`);
+      if (e.unjoined !== undefined && (!Number.isInteger(e.unjoined) || e.unjoined < 0)) throw new RangeError(`setSprings: unjoined ${JSON.stringify(e.unjoined)}`);
       const cur = o.springs;
       const next: SpringsState = {
         on: e.on ?? cur.on,
@@ -159,6 +160,7 @@ export function reduceOverlays(o: Overlays, e: OverlaysEvent): Overlays {
         thin: e.thin ?? cur.thin,
         component: e.component ?? cur.component,
         notice: e.notice !== undefined ? e.notice : cur.notice,
+        unjoined: e.unjoined ?? cur.unjoined,
       };
       return (Object.keys(next) as (keyof SpringsState)[]).every((k) => next[k] === cur[k]) ? o : { ...o, springs: next };
     }

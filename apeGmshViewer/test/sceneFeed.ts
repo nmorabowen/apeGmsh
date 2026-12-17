@@ -1,0 +1,35 @@
+// The SceneInputs a layer test hands a layer, the way the viewport derives them (src/renderer/sceneInputs.ts), for the
+// tests that drive one layer by hand over a state, a step and, where the test names one, positions of its own.
+// `feed()` keeps the previous inputs, so a second call over the same state returns the same fields (a layer that
+// keys on their identity sees "nothing changed", as it does in the viewport); `synced(layer)` is `layer.sync` over it.
+
+import type { StepValues } from "../src/renderer/contour.ts";
+import type { FullPositions } from "../src/renderer/deform.ts";
+import { nextSceneInputs, noHeldSources, scenePointsOf, type SceneInputs, type ScenePoints } from "../src/renderer/sceneInputs.ts";
+import type { BlobStore } from "../src/state/blobs.ts";
+import type { State } from "../src/state/types.ts";
+
+export type Feed = (s: State, blobs: BlobStore, full?: FullPositions | null, step?: StepValues | null) => SceneInputs;
+
+/** `full`: the positions to draw on (null: the undeformed mesh); `step`: the held step data (null: none). */
+export function feed(): Feed {
+  let prev: SceneInputs | null = null;
+  let out: { from: SceneInputs; full: FullPositions; x: SceneInputs } | null = null;
+  const points = new WeakMap<FullPositions, ScenePoints>();
+  return (s, blobs, full = null, step = null) => {
+    prev = nextSceneInputs(prev, s, blobs, { ...noHeldSources(), step: () => step });
+    if (!full || !prev.positions) return prev;
+    if (out && out.from === prev && out.full === full) return out.x;
+    let p = points.get(full);
+    if (!p) points.set(full, (p = scenePointsOf(full)));
+    const x = Object.freeze({ ...prev, positions: full, points: p });
+    out = { from: prev, full, x };
+    return x;
+  };
+}
+
+/** `layer.sync` over a `feed()`: called as `sync(s, blobs, full, step)`. */
+export function synced(layer: { sync(s: State, blobs: BlobStore, x: SceneInputs): boolean }): (s: State, blobs: BlobStore, full?: FullPositions | null, step?: StepValues | null) => boolean {
+  const f = feed();
+  return (s, blobs, full, step) => layer.sync(s, blobs, f(s, blobs, full, step));
+}

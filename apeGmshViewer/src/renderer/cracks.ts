@@ -13,8 +13,7 @@
 import * as THREE from "three";
 import type { BlobStore } from "../state/blobs.ts";
 import { buildCracks3D, crackHalfSize, crackVectors } from "../state/cracks.ts";
-import { deformedPositions } from "../state/kernels/deform.ts";
-import { gaussBasePositions, gaussDisplacements } from "../state/gaussPoints.ts";
+import { gaussBasePositions } from "../state/gaussPoints.ts";
 import { principalPointsOf, type PrincipalPoints } from "../state/principal.ts";
 import { crackFieldOf, shellCrackFieldOf } from "../state/selectors.ts";
 import { buildCrackLines, buildRibbons, type CrackLines } from "../state/crackLines.ts";
@@ -23,7 +22,7 @@ import { buildShellTicks, type ShellTickGroup } from "../state/shellCracks.ts";
 import type { State } from "../state/types.ts";
 import { toLinear } from "./colormapTexture.ts";
 import type { StepValues } from "./contour.ts";
-import type { FullPositions } from "./deform.ts";
+import type { SceneInputs, ScenePoints } from "./sceneInputs.ts";
 
 export class CracksLayer {
   readonly root = new THREE.Group();
@@ -33,7 +32,9 @@ export class CracksLayer {
   private appliedKey: string | null = null;
   private drawnStep: StepValues | null = null;
   private drawnStage: number | null = null;
-  /** The field's points, placed once per stage, field and visibility, and half a disc's width from their spacing. */
+  /** the points (SceneInputs.points: its identity is its version) the last disc build placed the discs on */
+  private placedOn: ScenePoints | null = null;
+  /** The field's points, placed once per stage, field and drawn set (SceneInputs.drawn), and half a disc's width from their spacing. */
   private points: { deps: unknown[]; gen: number; points: PrincipalPoints | null; base: Float32Array | null; half: number } | null = null;
   /** what the last build drew: discs, the points with one, and the largest opening (the colour range's top) */
   drawn = { discs: 0, points: 0, maxOpening: 0 };
@@ -43,6 +44,8 @@ export class CracksLayer {
   private tickKey: string | null = null;
   private tickStep: StepValues | null = null;
   private tickStage: number | null = null;
+  /** the points the last shell build (ticks or lines) placed its vertices on */
+  private tickPlacedOn: ScenePoints | null = null;
   private tickPoints: { deps: unknown[]; gen: number; points: ShellCrackPoints | null; base: Float32Array | null; half: number } | null = null;
   /** what the last shell build drew: ticks, the points with one, the points never drawn for want of a frame, and the largest opening */
   drawnShell = { ticks: 0, points: 0, unframed: 0, maxOpening: 0 };
@@ -92,22 +95,28 @@ export class CracksLayer {
     return was;
   }
 
-  /** Rebuild when the state, the deformed shape or the step's crack vectors change; true when the scene changed. */
-  sync(s: State, blobs: BlobStore, full: FullPositions | null = null, step: StepValues | null = null): boolean {
-    const discs = this.syncDiscs(s, blobs, full, step);
-    const ticks = this.syncTicks(s, blobs, full, step);
+  /**
+   * Rebuild when the state, the drawn set, the deformed points or the step's crack vectors change; true when the scene
+   * changed. Everything placed comes from `x`: the step is `x.held.step`, the elements `x.drawn` shows, the points `x.points`.
+   */
+  sync(s: State, blobs: BlobStore, x: SceneInputs): boolean {
+    const discs = this.syncDiscs(s, blobs, x);
+    const ticks = this.syncTicks(s, blobs, x);
     this.root.visible = this.mesh.visible || this.ticks.visible || this.ribbons.visible;
     return discs || ticks;
   }
 
   /** The layered shells' ticks (state/shellCracks.ts); true when they changed. */
-  private syncTicks(s: State, blobs: BlobStore, full: FullPositions | null, step: StepValues | null): boolean {
+  private syncTicks(s: State, blobs: BlobStore, x: SceneInputs): boolean {
     const at = s.phase.at;
     const field = s.cracks.on ? shellCrackFieldOf(s) : null;
     if (!field || field.groups.length === 0 || !s.mesh?.nodes || at?.kind !== "results") {
       this.tickPoints = null;
       return this.hideTicks();
     }
+    const { drawn, points: scene } = x;
+    if (!drawn || !scene) throw new Error("CracksLayer.sync: a mesh with no SceneInputs.drawn or points");
+    const step = x.held.step;
     const layers = step?.layers;
     const here = step && step.stage === at.stage && step.step === at.step && layers && field.groups.every((g) => layers[g.id]) ? step : null;
     if (!here) {
@@ -117,9 +126,9 @@ export class CracksLayer {
       return false;
     }
     const st = s.results!.stages[at.stage]!;
-    const deps = [s.results, at.stage, s.visibility.hidden, s.mesh, s.decls, s.stageElements, s.sequence, field.groups.map((g) => g.id).join(",")];
+    const deps = [s.results, at.stage, s.mesh, s.decls, drawn, field.groups.map((g) => g.id).join(",")];
     if (!this.tickPoints || this.tickPoints.deps.some((d, i) => d !== deps[i])) {
-      const points = shellCrackPointsOf(s, blobs, field);
+      const points = shellCrackPointsOf(s, blobs, field, drawn.shown);
       const nodes = s.mesh.nodes;
       const base = points ? gaussBasePositions(points.layout, blobs.get(nodes.ids) as Float64Array, blobs.get(nodes.xyz) as Float64Array) : null;
       // The Gauss pitch from the shells' size (state/shellCrackPoints.ts `shellPitchOf`), else from the points' spread.
@@ -129,11 +138,11 @@ export class CracksLayer {
       this.tickPoints = { deps, gen: (this.tickPoints?.gen ?? 0) + 1, points, base, half: 0.35 * pitch };
     }
     const { points, base, half } = this.tickPoints;
-    const disp = full && full.key !== "base" && full.disp?.nodal ? full.disp : null;
     const c = s.cracks;
-    const nextKey = [this.tickPoints.gen, disp ? full!.key : "base", s.deform.scale, c.minOpening, c.scale, c.face, c.style].join("|");
-    if (this.tickKey === nextKey && here === this.tickStep) return false;
+    const nextKey = [this.tickPoints.gen, c.minOpening, c.scale, c.face, c.style].join("|");
+    if (this.tickKey === nextKey && here === this.tickStep && this.tickPlacedOn === scene) return false;
     this.tickKey = nextKey;
+    this.tickPlacedOn = scene;
     this.tickStep = here;
     this.tickStage = at.stage;
     if (!points || !base) {
@@ -172,7 +181,7 @@ export class CracksLayer {
         this.traced = { key: traceKey, lines, layout, base: vbase };
       }
       const { lines, layout, base: vbase } = this.traced;
-      const placedAt = disp ? deformedPositions(vbase, gaussDisplacements(layout.layout, disp.nodal!.column, disp.nodal!.rows), s.deform.scale) : vbase;
+      const placedAt = scene.place(layout.layout, vbase);
       const atV = new Float32Array(3 * lines.elementId.length).fill(NaN);
       layout.placed.forEach((k, v) => {
         if (k >= 0) atV.set(placedAt.subarray(3 * k, 3 * k + 3), 3 * v);
@@ -193,7 +202,7 @@ export class CracksLayer {
     this.ribbons.visible = false;
     this.traced = null;
     this.drawnLines = { lines: 0, segments: 0, panels: 0, maxOpening: 0 };
-    const at3 = disp ? deformedPositions(base, gaussDisplacements(points.layout, disp.nodal!.column, disp.nodal!.rows), s.deform.scale) : base;
+    const at3 = scene.place(points.layout, base);
     const r = buildShellTicks(at3, points, groups, { face: c.face, minOpening: c.minOpening, halfLength: half * c.scale, eps: 0.02 * half });
     this.drawnShell = { ticks: r.ticks, points: r.points, unframed: r.unframed, maxOpening: r.maxOpening };
     for (let i = 0; i < r.colours.length; i++) r.colours[i] = toLinear(r.colours[i]!);
@@ -205,7 +214,7 @@ export class CracksLayer {
   }
 
   /** The solids' discs (state/cracks.ts); true when they changed. */
-  private syncDiscs(s: State, blobs: BlobStore, full: FullPositions | null, step: StepValues | null): boolean {
+  private syncDiscs(s: State, blobs: BlobStore, x: SceneInputs): boolean {
     const at = s.phase.at;
     const field = s.cracks.on ? crackFieldOf(s) : null;
     if (!field || field.groups.length === 0 || !s.mesh?.nodes || at?.kind !== "results") {
@@ -214,6 +223,9 @@ export class CracksLayer {
       this.drawnStage = null;
       return this.hide();
     }
+    const { drawn, points: scene } = x;
+    if (!drawn || !scene) throw new Error("CracksLayer.sync: a mesh with no SceneInputs.drawn or points");
+    const step = x.held.step;
     const tensor = step?.tensor;
     const here = step && step.stage === at.stage && step.step === at.step && tensor && field.components.every((c) => tensor[c]) ? step : null;
     if (!here) {
@@ -227,23 +239,23 @@ export class CracksLayer {
       }
       return false;
     }
-    const deps = [s.results, at.stage, s.visibility.hidden, s.mesh, s.decls, s.stageElements, s.sequence, field.components.join(",")];
+    const deps = [s.results, at.stage, s.mesh, s.decls, drawn, field.components.join(",")];
     if (!this.points || this.points.deps.some((d, i) => d !== deps[i])) {
-      const points = principalPointsOf(s, blobs, field);
+      const points = principalPointsOf(s, blobs, field, drawn.shown);
       const nodes = s.mesh.nodes;
       const base = points ? gaussBasePositions(points.layout, blobs.get(nodes.ids) as Float64Array, blobs.get(nodes.xyz) as Float64Array) : null;
       this.points = { deps, gen: (this.points?.gen ?? 0) + 1, points, base, half: base ? crackHalfSize(base) : 1 };
     }
     const { points, base, half } = this.points;
-    const disp = full && full.key !== "base" && full.disp?.nodal ? full.disp : null;
     const c = s.cracks;
-    const nextKey = [this.points.gen, disp ? full!.key : "base", c.minOpening, c.cmap, c.scale].join("|");
-    if (this.appliedKey === nextKey && here === this.drawnStep) return false;
+    const nextKey = [this.points.gen, c.minOpening, c.cmap, c.scale].join("|");
+    if (this.appliedKey === nextKey && here === this.drawnStep && this.placedOn === scene) return false;
+    this.placedOn = scene;
     this.drawnStep = here;
     this.drawnStage = at.stage;
     this.appliedKey = nextKey;
     if (!points || !base) return this.hide();
-    const at3 = disp ? deformedPositions(base, gaussDisplacements(points.layout, disp.nodal!.column, disp.nodal!.rows), s.deform.scale) : base;
+    const at3 = scene.place(points.layout, base);
     const r = buildCracks3D(at3, crackVectors(points, field, here.tensor!), { minOpening: c.minOpening, cmap: c.cmap, halfSize: half * c.scale });
     this.drawn = { discs: r.discs, points: r.points, maxOpening: r.maxOpening };
     for (let i = 0; i < r.colours.length; i++) r.colours[i] = toLinear(r.colours[i]!);
