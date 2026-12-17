@@ -18,6 +18,8 @@ import { nodeJTranslations, openLadruno } from "../src/reader/ladruno.ts";
 import type { ResultsH5 } from "../src/reader/results.ts";
 import { basePositions } from "../src/renderer/deform.ts";
 import { SpringsLayer } from "../src/renderer/springs.ts";
+import { shownRuleOf } from "../src/state/kernels/visible.ts";
+import { synced } from "./sceneFeed.ts";
 import { ANCHOR, ARROW, ARROW_STRIDE, BAR } from "../src/state/loads.ts";
 import { spotlightViewOf } from "../src/state/spotlight.ts";
 import { buildSprings3D, springCountOf } from "../src/state/springs.ts";
@@ -138,7 +140,7 @@ test("one arrow per spring, its tip on the spring, along node j's force, no mark
   h.store.dispatch({ type: "setSprings", on: true });
   const data = await atStep(1);
   const s = h.store.get();
-  const r = buildSprings3D(s, h.blobs, data.springs!);
+  const r = buildSprings3D(s, h.blobs, data.springs!, undefined, shownRuleOf(s));
   assert.equal(r.count, 2);
   assert.equal(r.unplaced, 0);
   const mags = LOAD.map((l) => Math.hypot(...l));
@@ -164,7 +166,7 @@ test("one arrow per spring, its tip on the spring, along node j's force, no mark
 test("components along the global axes: xyz draws each non-zero component, one axis draws ±that axis; a spring's components thin together", async () => {
   h.store.dispatch({ type: "setSprings", on: true, component: "xyz" });
   const data = await atStep(1);
-  const all = buildSprings3D(h.store.get(), h.blobs, data.springs!);
+  const all = buildSprings3D(h.store.get(), h.blobs, data.springs!, undefined, shownRuleOf(h.store.get()));
   assert.equal(all.count, 5, "three components of spring 1, two of spring 2 (its z force is 0)");
   const levels = new Map<string, Set<number>>();
   for (let i = 0; i < all.count; i++) {
@@ -173,7 +175,7 @@ test("components along the global axes: xyz draws each non-zero component, one a
   }
   for (const [tip, l] of levels) assert.equal(l.size, 1, `spring at ${tip}: one level for its components`);
   h.store.dispatch({ type: "setSprings", component: "y" });
-  const y = buildSprings3D(h.store.get(), h.blobs, data.springs!);
+  const y = buildSprings3D(h.store.get(), h.blobs, data.springs!, undefined, shownRuleOf(h.store.get()));
   assert.equal(y.count, 2);
   for (let i = 0; i < 2; i++) assert.deepEqual([0, 1, 2].map((c) => y.arrows[i * ARROW_STRIDE + ARROW.dir + c]), [0, -1, 0], "the y force is -5: along -y");
   h.store.dispatch({ type: "setSprings", on: false, component: "resultant" });
@@ -182,36 +184,37 @@ test("components along the global axes: xyz draws each non-zero component, one a
 test("noise is not a force, and a spring the model on screen has no node of is counted, not drawn", async () => {
   const s = h.store.get();
   const noisy = { nodes: Float64Array.from([1, 2, 3, 4]), force: Float64Array.from([10, 0, 0, 1e-9, 0, 0]) };
-  assert.equal(buildSprings3D(s, h.blobs, noisy).count, 1, "1e-9 against 10 is solver noise");
+  assert.equal(buildSprings3D(s, h.blobs, noisy, undefined, "every spring").count, 1, "1e-9 against 10 is solver noise");
   const away = { nodes: Float64Array.from([1, 2, 98, 99]), force: Float64Array.from([10, 0, 0, 5, 0, 0]) };
-  const r = buildSprings3D(s, h.blobs, away);
+  const r = buildSprings3D(s, h.blobs, away, undefined, "every spring");
   assert.equal(r.count, 1);
   assert.equal(r.unplaced, 1);
   // Node j missing but node i there: the arrow sits at node i (the two coincide).
   const iOnly = { nodes: Float64Array.from([3, 99]), force: Float64Array.from([0, 5, 0]) };
-  const one = buildSprings3D(s, h.blobs, iOnly);
+  const one = buildSprings3D(s, h.blobs, iOnly, undefined, "every spring");
   assert.equal(one.count, 1);
   assert.ok(Math.abs(one.arrows[ARROW.tip]! - 2) < 1e-6, "at node 3");
 });
 
 test("the Springs layer: off by default, drawn when on, rebuilt at a new step, hidden by another stage's or a failed read", async () => {
   const layer = new SpringsLayer();
+  const sync = synced(layer);
   try {
     const off = await atStep(0);
-    assert.equal(layer.sync(h.store.get(), h.blobs, null, off), false, "off by default: nothing drawn");
+    assert.equal(sync(h.store.get(), h.blobs, null, off), false, "off by default: nothing drawn");
     h.store.dispatch({ type: "setSprings", on: true, headSize: 16 });
     const data = await atStep(0);
-    assert.equal(layer.sync(h.store.get(), h.blobs, null, data), true);
+    assert.equal(sync(h.store.get(), h.blobs, null, data), true);
     assert.equal((layer.cones.geometry as THREE.InstancedBufferGeometry).instanceCount, 2);
     assert.equal(layer.uniforms.uHeadPx.value, 16, "its own head size");
-    assert.equal(layer.sync(h.store.get(), h.blobs, null, data), false, "the same step draws nothing new");
+    assert.equal(sync(h.store.get(), h.blobs, null, data), false, "the same step draws nothing new");
     const next = await atStep(1);
-    assert.equal(layer.sync(h.store.get(), h.blobs, null, next), true, "a new step rebuilds them");
+    assert.equal(sync(h.store.get(), h.blobs, null, next), true, "a new step rebuilds them");
     assert.equal(layer.root.visible, true);
-    layer.sync(h.store.get(), h.blobs, null, { ...next, springs: null });
+    sync(h.store.get(), h.blobs, null, { ...next, springs: null });
     assert.equal(layer.root.visible, false, "a failed springs read hides the last step's arrows");
     h.store.dispatch({ type: "setSprings", on: false });
-    layer.sync(h.store.get(), h.blobs, null, next);
+    sync(h.store.get(), h.blobs, null, next);
     assert.equal(layer.root.visible, false, "off again: hidden");
   } finally {
     layer.dispose();
@@ -286,15 +289,16 @@ test("on the deformed shape the arrows sit at the drawn nodes, and the layer reb
   h.store.dispatch({ type: "setSprings", on: true });
   const data = await atStep(1);
   const s = h.store.get();
-  const moved = buildSprings3D(s, h.blobs, data.springs!, { deformedNodeCoords: new Map([[2, [0, 0, 1] as const], [4, [2, 0, 3] as const]]) });
+  const moved = buildSprings3D(s, h.blobs, data.springs!, { deformedNodeCoords: new Map([[2, [0, 0, 1] as const], [4, [2, 0, 3] as const]]) }, shownRuleOf(s));
   assert.deepEqual([0, 1].map((k) => moved.arrows[k * ARROW_STRIDE + 2]), [1, 3], "each tip at its node j's drawn place");
   const layer = new SpringsLayer();
+  const sync = synced(layer);
   try {
     const base = basePositions(s.mesh!, h.blobs);
-    assert.equal(layer.sync(s, h.blobs, base, data), true);
+    assert.equal(sync(s, h.blobs, base, data), true);
     const lifted = { ...base, line: base.line.map((v, i) => (i % 3 === 2 ? v + 5 : v)), key: "probe|scale 1" };
-    assert.equal(layer.sync(s, h.blobs, lifted, data), true, "another drawn shape rebuilds the arrows");
-    assert.equal(layer.sync(s, h.blobs, lifted, data), false, "the same one does not");
+    assert.equal(sync(s, h.blobs, lifted, data), true, "another drawn shape rebuilds the arrows");
+    assert.equal(sync(s, h.blobs, lifted, data), false, "the same one does not");
     const tipZ = (layer.lines.geometry as THREE.InstancedBufferGeometry).getAttribute("aTip")!.getZ(0);
     assert.equal(tipZ, 5, "the tip follows the drawn line vertices");
   } finally {

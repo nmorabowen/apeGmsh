@@ -6,6 +6,7 @@
 // stage set in the state for the reaction records.
 
 import assert from "node:assert/strict";
+import { shownRuleOf } from "../src/state/kernels/visible.ts";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -46,7 +47,7 @@ test("the record ends with its anchor; tip is 0 and tail is 1", () => {
 });
 
 test("every builder writes tip-anchored records: the loads and the reactions point at their nodes", () => {
-  const loads = buildLoads3D(reduce(loaded, { type: "setLoads", on: true }), blobs);
+  const loads = buildLoads3D(reduce(loaded, { type: "setLoads", on: true }), blobs, { shown: shownRuleOf(reduce(loaded, { type: "setLoads", on: true })) });
   assert.ok(loads.arrows.length > 0, "the fixture has load arrows");
   const nodeIds = blobs.put("test/anchor/ids", ids);
   const stage = { id: "s0", name: "", kind: "static", time: [0], nodal: RF, refusedNodal: [], nodeIds, gauss: [], unread: [] };

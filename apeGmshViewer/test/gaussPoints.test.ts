@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { columnOf } from "../src/state/contour.ts";
+import { shownRuleOf } from "../src/state/kernels/visible.ts";
 import { gaussBasePositions, gaussDisplacements, GaussLayoutBuilder } from "../src/state/gaussPoints.ts";
 import { Store } from "../src/state/store.ts";
 
@@ -110,7 +111,7 @@ test("a staged model: elements the stage does not have get no point, interior so
       const eids = h.blobs.get(g.elementIds!) as Float64Array;
       const active = [...eids].filter((id) => !(s.decls[`mesh/element/${id}`]?.element?.metas ?? []).some((m) => tags.has(m.tag))).length;
       if (active === eids.length) continue;
-      const layout = gaussLayoutOf(s, h.blobs, null)!;
+      const layout = gaussLayoutOf(s, h.blobs, null, shownRuleOf(s))!;
       assert.equal(layout.count, active * g.nGauss, `stage ${stage}: one point per Gauss point of each active element only`);
       checked++;
     }

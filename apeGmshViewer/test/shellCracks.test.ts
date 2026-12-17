@@ -13,6 +13,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { renderCracks } from "../src/panels/cracks.ts";
 import { CracksLayer } from "../src/renderer/cracks.ts";
+import { synced } from "./sceneFeed.ts";
 import * as h5wasm from "h5wasm/node";
 import { quaternionToZRec } from "../src/reader/ladrunoLocalAxes.ts";
 import { buildShellTicks, FACE_RGB, frameRows, shellCrackFieldOf, type ShellTickGroup } from "../src/state/shellCracks.ts";
@@ -180,8 +181,9 @@ test("the ticks: in the wall's plane, along a trace normal to the wall's normal 
   h.store.dispatch({ type: "setCracks", on: true, minOpening: 0.01, style: "ticks" });
   const d = await atStep(LAST, true);
   const layer = new CracksLayer();
+  const sync = synced(layer);
   try {
-    assert.equal(layer.sync(h.store.get(), h.blobs, null, d), true);
+    assert.equal(sync(h.store.get(), h.blobs, null, d), true);
     assert.equal(layer.root.visible, true);
     assert.ok(layer.drawnShell.ticks > 0, "the wall has cracked by the last step");
     assert.equal(layer.drawnShell.unframed, 0);
@@ -200,13 +202,13 @@ test("the ticks: in the wall's plane, along a trace normal to the wall's normal 
     }
     assert.ok(red > 0 && blue > 0, `${red} red, ${blue} blue`);
     h.store.dispatch({ type: "setCracks", face: "plus" });
-    assert.equal(layer.sync(h.store.get(), h.blobs, null, d), true);
+    assert.equal(sync(h.store.get(), h.blobs, null, d), true);
     assert.equal(layer.drawnShell.ticks, red, "the red face alone");
     h.store.dispatch({ type: "setCracks", face: "minus" });
-    layer.sync(h.store.get(), h.blobs, null, d);
+    sync(h.store.get(), h.blobs, null, d);
     assert.equal(layer.drawnShell.ticks, blue, "the blue face alone");
     h.store.dispatch({ type: "setCracks", on: false });
-    layer.sync(h.store.get(), h.blobs, null, d);
+    sync(h.store.get(), h.blobs, null, d);
     assert.equal(layer.root.visible, false);
   } finally {
     layer.dispose();

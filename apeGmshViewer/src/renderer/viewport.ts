@@ -31,14 +31,14 @@ import { applyGhostVisibility, drawnPositions, edgesShown, frameFocus, gatherInt
 import { LineDiagramLayer } from "./lineDiagram.ts";
 import { EntitiesLayer } from "./entities.ts";
 import { CracksLayer } from "./cracks.ts";
+import { GaussLayer } from "./gauss.ts";
 import { LoadsLayer, PrincipalLayer, ReactionsLayer, SupportsLayer, VectorsLayer } from "./loads.ts";
 import { HingesLayer } from "./hinges.ts";
 import { AemArrowsLayer, SpringsLayer } from "./springs.ts";
 import { makeNodePoints, nodePositions, setNodeSize, uniqueNodeVertices, type NodeVertices } from "./nodes.ts";
 import { AemLayer, aemLookFor, type AemFrame } from "./aem.ts";
 import { particleBounds, ParticleLayer, particleUnder, type ParticleFrame, type ParticleLook } from "./particles.ts";
-import { deformedPositions } from "../state/kernels/deform.ts";
-import { dropUnplaced, gaussBasePositions, gaussDisplacements, gaussLayoutOf, type GaussLayout, type StationPoints } from "../state/gaussPoints.ts";
+import type { StationPoints } from "../state/gaussPoints.ts";
 import type { State, Store } from "../state/store.ts";
 import { roleColouring } from "../state/roles.ts";
 import type { Box } from "../state/clip.ts";
@@ -161,10 +161,8 @@ export class Viewport {
   private offsetJointMap: Int32Array | null = null;
   private nodePoints: THREE.Points | null = null;
   private nodeVertices: NodeVertices | null = null;
-  /** Outside `content`, so a rebuild of the mesh keeps the placed layout. */
-  private readonly gaussGroup = new THREE.Group();
-  private gaussPoints: THREE.Points | null = null;
-  private gauss: { deps: unknown[]; layout: GaussLayout | null; base: Float32Array | null; posKey: string } | null = null;
+  /** The Gauss point and station markers, outside `content`: a rebuild of the mesh keeps the placed layout. */
+  private readonly gauss = new GaussLayer();
   private lineMaterials: LineMaterial[] = [];
   private index: MeshIndex | null = null;
   /** what the content group was built for: SceneInputs.drawn at the last rebuild */
@@ -271,7 +269,7 @@ export class Viewport {
     // ADR 0142 D5: Contract 2 AEM rigid-block and interface-crack layer.
     this.scene.add(this.aem.root, this.aemArrows.root);
     // V4d: the ghost and the missing-displacement markers (shown with the mesh, never on the geometry phase).
-    this.scene.add(this.ghost, this.markers, this.gaussGroup, this.picker.hoverGroup);
+    this.scene.add(this.ghost, this.markers, this.gauss.root, this.picker.hoverGroup);
     // V4e2: the gizmos (renderer/gizmo.ts): skipped by the clip stamping, never a raycast target.
     this.scene.add(this.gizmos.root);
     // V4e3: the caps, likewise skipped by the clip stamping (each is trimmed by the other planes itself).
@@ -767,71 +765,9 @@ export class Viewport {
     this.derive();
   }
 
-  /**
-   * The Gauss point and beam station markers: the layout is placed once per
-   * stage, hidden set and model; the positions follow the deformed shape by
-   * the layout's own weights over the step's nodal displacements.
-   */
+  /** The Gauss point and beam station markers (renderer/gauss.ts), read from this viewport's SceneInputs. */
   private syncGauss(s: State): void {
-    const at = s.phase.at;
-    const want = s.gaussPoints.on && at?.kind === "results" && s.mesh !== null;
-    if (!want) {
-      if (this.gaussPoints?.visible) {
-        this.gaussPoints.visible = false;
-        this.requestRender();
-      }
-      return;
-    }
-    const info = s.mesh!;
-    const stations = this.x.held.stations;
-    const deps = [s.results, at.stage, s.visibility.hidden, s.mesh, s.decls, s.stageElements, s.sequence, stations?.key ?? null, this.activeTheme];
-    let changed = false;
-    if (!this.gauss || this.gauss.deps.length !== deps.length || this.gauss.deps.some((d, i) => d !== deps[i])) {
-      if (this.gaussPoints) {
-        this.gaussGroup.remove(this.gaussPoints);
-        this.gaussPoints.geometry.dispose();
-        (this.gaussPoints.material as THREE.Material).dispose();
-        this.gaussPoints = null;
-      }
-      let layout = info.nodes ? gaussLayoutOf(s, this.blobs, stations) : null;
-      let base = layout && info.nodes ? gaussBasePositions(layout, this.blobs.get(info.nodes.ids) as Float64Array, this.blobs.get(info.nodes.xyz) as Float64Array) : null;
-      if (layout && base) ({ layout, base } = dropUnplaced(layout, base));
-      this.gauss = { deps, layout, base, posKey: "" };
-      if (layout && base && layout.count) {
-        const t = themeTokens(this.activeTheme);
-        this.gaussPoints = makeNodePoints(base.slice(), s.gaussPoints.size ?? NODE_SIZE_FALLBACK, toHexNumber(t.accent), toHexNumber(t.bg0));
-        this.gaussGroup.add(this.gaussPoints);
-      }
-      changed = true;
-      // The Display row states what was placed and why the rest was not.
-      const stage = s.results?.stages[at.stage]?.id ?? "";
-      if (layout) {
-        const measured = { stage, count: layout.count, refused: layout.refused, notes: layout.notes };
-        queueMicrotask(() => this.store.dispatch({ type: "gaussMeasured", ...measured }));
-      }
-    }
-    const g = this.gauss;
-    if (this.gaussPoints && g.layout && g.base) {
-      const full = this.full;
-      const disp = full && full.key !== "base" && full.disp?.nodal ? full.disp : null;
-      const posKey = disp ? `${full!.key}` : "base";
-      if (posKey !== g.posKey) {
-        g.posKey = posKey;
-        const a = this.gaussPoints.geometry.getAttribute("position") as THREE.BufferAttribute;
-        const out = a.array as Float32Array;
-        if (disp) deformedPositions(g.base, gaussDisplacements(g.layout, disp.nodal!.column, disp.nodal!.rows), s.deform.scale, out);
-        else out.set(g.base);
-        a.needsUpdate = true;
-        this.gaussPoints.geometry.computeBoundingSphere();
-        changed = true;
-      }
-      const size = s.gaussPoints.size ?? NODE_SIZE_FALLBACK;
-      if (!this.gaussPoints.visible || (this.gaussPoints.material as THREE.PointsMaterial).size !== size) {
-        this.gaussPoints.visible = true;
-        setNodeSize(this.gaussPoints, size);
-        changed = true;
-      }
-    }
+    const changed = this.gauss.sync(s, this.blobs, this.x, this.activeTheme, (m) => queueMicrotask(() => this.store.dispatch({ type: "gaussMeasured", ...m })));
     if (changed) this.requestRender();
   }
 
@@ -933,14 +869,15 @@ export class Viewport {
   }
 
   private syncLoads(s: State = this.store.get()): void {
-    // The overlay cards' glyphs: placed on SceneInputs.positions, coloured from its held step, the hinges on its drawn elements.
-    const { positions: at, held, drawn } = this.x;
-    const loads = this.loads.sync(s, this.blobs, at);
+    // The overlay cards' glyphs: placed on SceneInputs.positions, coloured from its held step, on its drawn elements.
+    const x = this.x;
+    const { positions: at, held, drawn } = x;
+    const loads = this.loads.sync(s, this.blobs, x);
     const supports = this.supports.sync(s, this.blobs, at);
     const vectors = this.vectors.sync(s, this.blobs, at, held.step);
-    const principal = this.principal.sync(s, this.blobs, at, held.step);
-    const cracks = this.cracks.sync(s, this.blobs, at, held.step);
-    const springs = this.springs.sync(s, this.blobs, at, held.step);
+    const principal = this.principal.sync(s, this.blobs, x);
+    const cracks = this.cracks.sync(s, this.blobs, x);
+    const springs = this.springs.sync(s, this.blobs, x);
     const hinges = this.hinges.sync(s, this.blobs, at, held.step, drawn);
     if (this.reactions.sync(s, this.blobs, at, held.step) || loads || supports || vectors || principal || cracks || springs || hinges) {
       this.requestRender();

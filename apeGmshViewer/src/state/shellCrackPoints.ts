@@ -3,7 +3,8 @@
 // which imports the field, never reaches state/gaussPoints.ts (it imports the selectors).
 
 import type { BlobStore } from "./blobs.ts";
-import { cellOfDecl, GaussLayoutBuilder, shownElementOf, type GaussLayout } from "./gaussPoints.ts";
+import { cellOfDecl, GaussLayoutBuilder, type GaussLayout } from "./gaussPoints.ts";
+import type { ShownRule } from "./shownRule.ts";
 import type { ShellCrackField, ShellPointIndex } from "./shellCracks.ts";
 import type { State } from "./types.ts";
 
@@ -13,11 +14,11 @@ export interface ShellCrackPoints extends ShellPointIndex {
 }
 
 /** Place the field's Gauss points on the mesh (as the Principal card's points: state/principal.ts `principalPointsOf`). */
-export function shellCrackPointsOf(s: State, blobs: BlobStore, field: ShellCrackField): ShellCrackPoints | null {
+export function shellCrackPointsOf(s: State, blobs: BlobStore, field: ShellCrackField, shown: ShownRule): ShellCrackPoints | null {
   const at = s.phase.at;
   const stage = at?.kind === "results" ? s.results?.stages[at.stage] : undefined;
   if (!stage || !s.mesh) return null;
-  const b = new GaussLayoutBuilder(cellOfDecl(s.decls, s.blocks, blobs), shownElementOf(s));
+  const b = new GaussLayoutBuilder(cellOfDecl(s.decls, s.blocks, blobs), (p) => shown.has(p));
   const group: number[] = [], element: number[] = [], gauss: number[] = [];
   field.groups.forEach((fg, gi) => {
     const g = stage.layers?.find((x) => x.id === fg.id);

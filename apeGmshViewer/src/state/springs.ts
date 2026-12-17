@@ -18,6 +18,8 @@ import type { BlobStore } from "./blobs.ts";
 import { sampleCmap } from "./contour.ts";
 import { ANCHOR, ARROW, ARROW_STRIDE, BAR, loadsColourPalette, loadsUnitsOf, thinningLevels, type BuildLoads3DOptions } from "./loads.ts";
 import { buildNodeCoordsMap } from "./kernels/nodeCoords.ts";
+import type { ShownRule } from "./shownRule.ts";
+import { hingeJoinOf } from "./selectors/hinges.ts";
 import type { State } from "./types.ts";
 
 /** One step of the springs, as main sends it (reader/ladruno.ts `LadrunoSpringStep`). */
@@ -26,6 +28,8 @@ export interface SpringStepData {
   readonly nodes: Float64Array;
   /** (n * 3,) node j's force along global x, y, z */
   readonly force: Float64Array;
+  /** (n,) each spring's element id in the results file's id space (reader/ladruno.ts `LadrunoSpringStep`), which joins it to its element */
+  readonly elementIds?: Float64Array;
 }
 
 /** The zero-length springs the results stage on screen records a force for; 0 off a results phase. */
@@ -57,9 +61,12 @@ export interface Springs3D {
  * at node i when the model on screen lacks node j (a ground node the bridge
  * minted); a spring with neither is counted in `unplaced`. Lengths follow the
  * step's largest arrow; thinning is per spring, so a spring's components show
- * or hide together.
+ * or hide together. `shown` is the elements the mesh shows (the viewport's
+ * SceneInputs.drawn.shown, #3408: a hidden or deactivated spring has no arrow),
+ * or "every spring" for a measure of the whole step; a spring whose element the
+ * results file's ids do not join to the model is shown, as nothing says it is not.
  */
-export function buildSprings3D(s: State, blobs: BlobStore, step: SpringStepData, opts?: BuildLoads3DOptions): Springs3D {
+export function buildSprings3D(s: State, blobs: BlobStore, step: SpringStepData, opts: BuildLoads3DOptions | undefined, shown: ShownRule | "every spring"): Springs3D {
   const none: Springs3D = { arrows: new Float32Array(0), count: 0, unplaced: 0, maxMag: 0 };
   if (!s.mesh) return none;
   const n = Math.min(step.nodes.length / 2, step.force.length / 3);
@@ -72,7 +79,12 @@ export function buildSprings3D(s: State, blobs: BlobStore, step: SpringStepData,
   const items: Item[] = [];
   let unplaced = 0;
   let max = 0;
+  const join = shown !== "every spring" && step.elementIds ? hingeJoinOf(s) : null;
   for (let k = 0; k < n; k++) {
+    if (shown !== "every spring" && join?.ok) {
+      const path = join.byLadrunoId.get(step.elementIds![k]!);
+      if (path !== undefined && !shown.has(path)) continue;
+    }
     const tip = coords.get(step.nodes[k * 2 + 1]!) ?? coords.get(step.nodes[k * 2]!);
     if (!tip) {
       unplaced++;
