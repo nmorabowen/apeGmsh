@@ -8,6 +8,7 @@
 //   node scripts/gestureCost.ts --base=<tree>             the A/B over the committed fixtures; exit 1 when a gesture of
 //                                                         this tree is slower than the base's beyond the noise band
 //   node scripts/gestureCost.ts --base=<tree> --pairs=<n> pairs per gesture (default 15, at least 5)
+//   node scripts/gestureCost.ts --base=<tree> --fixture=<results file name>   one gated fixture only
 //   node scripts/gestureCost.ts --base=<tree> --model=<model.h5> --results=<results>
 //                                                         one more set, A/B'd and printed, not gated (a real model)
 //
@@ -233,7 +234,9 @@ const base = await loadTree("base", resolve(baseDir));
 const here = await loadTree("head", head);
 if (resolve(baseDir) === head) console.log("(base and head are the same tree: an A/A run, which measures the noise band)");
 
-const sets: [string, string, string, boolean][] = FIXTURES.map(([m, r]) => [r, fixture(m), fixture(r), true]);
+const only = flag("fixture");
+if (only !== undefined && !FIXTURES.some(([, r]) => r === only)) throw new Error(`gestureCost: --fixture=${only} names no gated fixture (${FIXTURES.map(([, r]) => r).join(", ")})`);
+const sets: [string, string, string, boolean][] = FIXTURES.filter(([, r]) => only === undefined || r === only).map(([m, r]) => [r, fixture(m), fixture(r), true]);
 const extraModel = flag("model"), extraResults = flag("results");
 if (extraModel && extraResults) sets.push([`(extra) ${extraResults.split(/[\\/]/).pop()}`, extraModel, extraResults, false]);
 else if (extraModel || extraResults) throw new Error("gestureCost: --model and --results go together");

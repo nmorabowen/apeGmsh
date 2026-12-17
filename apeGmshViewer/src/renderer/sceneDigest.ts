@@ -21,198 +21,244 @@
 
 import * as THREE from "three";
 
-/** Two 32-bit FNV-style lanes: a collision needs both to collide. */
-class Mix {
-  private a = 0x811c9dc5;
-  private b = 0x01000193;
+/** A uniform value of a kind the walk does not know: a fresh number to mix (the digest then differs on every pass). */
+type Unknown = (kind: string) => number;
+
+const LOOK_NUMBERS = ["opacity", "side", "size", "linewidth", "alphaTest", "blending", "dashSize", "gapSize"] as const;
+const LOOK_FLAGS = ["visible", "transparent", "depthTest", "depthWrite", "vertexColors", "colorWrite", "wireframe", "sizeAttenuation"] as const;
+
+/**
+ * One digest walk's state: two 32-bit FNV-style lanes (a collision needs both to collide), and the viewport's ids for
+ * interleaved buffers (three gives them a uuid only, and a 36-character string per attribute per walk is the walk's cost).
+ */
+class Walk {
+  private a = 0;
+  private b = 0;
   private readonly f = new Float64Array(1);
   private readonly u = new Uint32Array(this.f.buffer);
+  private readonly buffers = new WeakMap<THREE.InterleavedBuffer, number>();
+  private nextBuffer = 0;
+  private readonly unknown: Unknown;
 
-  int(x: number): void {
+  constructor(unknown: Unknown) {
+    this.unknown = unknown;
+  }
+
+  /** The digest of what `root` draws now, and of `extra`. */
+  of(root: THREE.Object3D, extra: readonly unknown[]): string {
+    this.a = 0x811c9dc5;
+    this.b = 0x01000193;
+    this.object(root);
+    for (const x of extra) this.value(x);
+    return `${this.a.toString(16)}.${this.b.toString(16)}`;
+  }
+
+  private int(x: number): void {
     this.a = Math.imul(this.a ^ x, 0x01000193) >>> 0;
     this.b = Math.imul(this.b ^ x, 0x5bd1e995) >>> 0;
   }
-  num(x: number): void {
+
+  private num(x: number): void {
     // A small integer (an id, a count, a flag) is its own bits; any other number its two float halves.
     if ((x | 0) === x && !Object.is(x, -0)) return this.int(x);
     this.f[0] = x;
     this.int(this.u[0]! ^ 0x9e3779b9);
     this.int(this.u[1]!);
   }
-  str(s: string): void {
+
+  private str(s: string): void {
     this.int(s.length);
     for (let i = 0; i < s.length; i++) this.int(s.charCodeAt(i));
   }
-  get value(): string {
-    return `${this.a.toString(16)}.${this.b.toString(16)}`;
-  }
-}
 
-/** A uniform value of a kind `value` does not know: a fresh number to mix (the digest then differs on every pass). */
-type Unknown = (kind: string) => number;
+  private value(v: unknown): void {
+    if (typeof v === "number") return this.num(v);
+    if (typeof v === "boolean") return this.int(v ? 1 : 2);
+    if (typeof v === "string") return this.str(v);
+    if (v === null || v === undefined) return this.int(3);
+    const o = v as Record<string, unknown>;
+    if (o["isColor"] === true) {
+      const c = v as THREE.Color;
+      this.num(c.r);
+      this.num(c.g);
+      return this.num(c.b);
+    }
+    if (o["isVector3"] === true) {
+      const c = v as THREE.Vector3;
+      this.num(c.x);
+      this.num(c.y);
+      return this.num(c.z);
+    }
+    if (o["isQuaternion"] === true || o["isVector4"] === true) {
+      const c = v as THREE.Vector4;
+      this.num(c.x);
+      this.num(c.y);
+      this.num(c.z);
+      return this.num(c.w);
+    }
+    if (o["isVector2"] === true) {
+      const c = v as THREE.Vector2;
+      this.num(c.x);
+      return this.num(c.y);
+    }
+    if (o["isMatrix3"] === true || o["isMatrix4"] === true) {
+      for (const x of (v as THREE.Matrix4).elements) this.num(x);
+      return;
+    }
+    if (o["isTexture"] === true) {
+      const t = v as THREE.Texture;
+      this.int(t.id);
+      return this.int(t.version);
+    }
+    if (v instanceof THREE.Plane) {
+      this.value(v.normal);
+      return this.num(v.constant);
+    }
+    if (Array.isArray(v) || ArrayBuffer.isView(v)) {
+      const a = v as ArrayLike<unknown>;
+      this.int(a.length);
+      for (let i = 0; i < a.length; i++) this.value(a[i]);
+      return;
+    }
+    this.int(this.unknown((v as object).constructor?.name ?? typeof v));
+  }
 
-function value(m: Mix, v: unknown, unknown: Unknown): void {
-  if (typeof v === "number") return m.num(v);
-  if (typeof v === "boolean") return m.int(v ? 1 : 2);
-  if (typeof v === "string") return m.str(v);
-  if (v === null || v === undefined) return m.int(3);
-  if (v instanceof THREE.Color) {
-    m.num(v.r);
-    m.num(v.g);
-    return m.num(v.b);
+  /** A uniform map's values in its keys' order (a key added or removed moves every value after it). */
+  private uniforms(u: unknown): void {
+    if (u === null || typeof u !== "object") return;
+    const map = u as Record<string, { value?: unknown } | undefined>;
+    let n = 0;
+    for (const k in map) {
+      this.value(map[k]?.value);
+      n++;
+    }
+    this.int(n);
   }
-  if (v instanceof THREE.Vector3) {
-    m.num(v.x);
-    m.num(v.y);
-    return m.num(v.z);
-  }
-  if (v instanceof THREE.Quaternion || v instanceof THREE.Vector4) {
-    m.num(v.x);
-    m.num(v.y);
-    m.num(v.z);
-    return m.num(v.w);
-  }
-  if (v instanceof THREE.Vector2) {
-    m.num(v.x);
-    return m.num(v.y);
-  }
-  if (v instanceof THREE.Matrix3 || v instanceof THREE.Matrix4) {
-    for (const x of v.elements) m.num(x);
-    return;
-  }
-  if (v instanceof THREE.Texture) {
-    m.int(v.id);
-    return m.int(v.version);
-  }
-  if (v instanceof THREE.Plane) {
-    value(m, v.normal, unknown);
-    return m.num(v.constant);
-  }
-  if (Array.isArray(v) || ArrayBuffer.isView(v)) {
-    const a = v as ArrayLike<unknown>;
-    m.int(a.length);
-    for (let i = 0; i < a.length; i++) value(m, a[i], unknown);
-    return;
-  }
-  m.int(unknown((v as object).constructor?.name ?? typeof v));
-}
 
-/** A uniform map's values in its keys' order (a key added or removed moves every value after it). */
-function uniforms(m: Mix, u: unknown, unknown: Unknown): void {
-  if (u === null || typeof u !== "object") return;
-  const map = u as Record<string, { value?: unknown } | undefined>;
-  let n = 0;
-  for (const k in map) {
-    value(m, map[k]?.value, unknown);
-    n++;
+  private material(mat: THREE.Material): void {
+    this.int((mat as unknown as { id: number }).id);
+    this.int(mat.version);
+    const r = mat as unknown as Record<string, unknown>;
+    for (const k of LOOK_NUMBERS) {
+      const x = r[k];
+      if (typeof x === "number") this.num(x);
+      else if (x !== undefined) this.value(x);
+      else this.int(4);
+    }
+    for (const k of LOOK_FLAGS) {
+      const x = r[k];
+      if (typeof x === "boolean") this.int(x ? 1 : 2);
+      else if (x !== undefined) this.value(x);
+      else this.int(4);
+    }
+    const color = r["color"], emissive = r["emissive"];
+    if (color !== undefined) this.value(color);
+    if (emissive !== undefined) this.value(emissive);
+    this.value(r["map"] ?? null);
+    this.uniforms((mat as THREE.ShaderMaterial).uniforms);
+    this.uniforms(mat.userData["uniforms"]);
+    this.uniforms(mat.userData["nodeUniforms"]);
   }
-  m.int(n);
-}
 
-const LOOK = ["visible", "opacity", "transparent", "side", "depthTest", "depthWrite", "vertexColors", "colorWrite", "wireframe", "size", "sizeAttenuation", "linewidth", "alphaTest", "blending", "dashSize", "gapSize"] as const;
+  /** An attribute by identity and version; its name is its place in the geometry's attribute order. */
+  private attribute(a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute): void {
+    if ((a as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute) {
+      const ia = a as THREE.InterleavedBufferAttribute;
+      let id = this.buffers.get(ia.data);
+      if (id === undefined) this.buffers.set(ia.data, (id = ++this.nextBuffer));
+      this.int(id);
+      this.int(ia.data.version);
+      this.int(ia.offset);
+      return this.int(ia.itemSize);
+    }
+    const ba = a as THREE.BufferAttribute;
+    this.int(ba.id);
+    this.int(ba.version);
+  }
 
-function material(m: Mix, mat: THREE.Material, unknown: Unknown): void {
-  m.int((mat as unknown as { id: number }).id);
-  m.int(mat.version);
-  const r = mat as unknown as Record<string, unknown>;
-  for (const k of LOOK) if (k in r) value(m, r[k], unknown);
-  if (r["color"] instanceof THREE.Color) value(m, r["color"], unknown);
-  if (r["emissive"] instanceof THREE.Color) value(m, r["emissive"], unknown);
-  value(m, r["map"] ?? null, unknown);
-  uniforms(m, (mat as THREE.ShaderMaterial).uniforms, unknown);
-  uniforms(m, mat.userData["uniforms"], unknown);
-  uniforms(m, mat.userData["nodeUniforms"], unknown);
-}
+  private geometry(g: THREE.BufferGeometry): void {
+    this.int(g.id);
+    this.num(g.drawRange.start);
+    this.num(g.drawRange.count);
+    this.int(g.groups.length);
+    for (const gr of g.groups) {
+      this.num(gr.start);
+      this.num(gr.count);
+      this.num(gr.materialIndex ?? 0);
+    }
+    const inst = (g as THREE.InstancedBufferGeometry).instanceCount;
+    if (inst !== undefined) this.num(inst);
+    if (g.index) this.attribute(g.index);
+    let n = 0;
+    for (const name in g.attributes) {
+      this.attribute(g.attributes[name]!);
+      n++;
+    }
+    this.int(n);
+  }
 
-/** An attribute by identity and version; its name is its place in the geometry's attribute order. */
-function attribute(m: Mix, a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute): void {
-  if ((a as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute) {
-    const ia = a as THREE.InterleavedBufferAttribute;
-    m.str(ia.data.uuid);
-    m.int(ia.data.version);
-    m.int(ia.offset);
-    return m.int(ia.itemSize);
+  private object(o: THREE.Object3D): void {
+    // A frame-driven writer's own objects (laid out in renderNow, each asking for its own frames) are not the scene's state.
+    if (!o.visible || (o as THREE.Camera).isCamera || o.userData["frameDriven"] === true) return;
+    this.int(o.id);
+    this.int(o.renderOrder);
+    this.int(o.layers.mask);
+    const scene = o as THREE.Scene;
+    if (scene.isScene) {
+      this.value(scene.background);
+      this.value(scene.fog ? (scene.fog as THREE.Fog).color : null);
+    }
+    if (o.matrixAutoUpdate) {
+      const p = o.position, q = o.quaternion, s = o.scale;
+      this.num(p.x);
+      this.num(p.y);
+      this.num(p.z);
+      this.num(q.x);
+      this.num(q.y);
+      this.num(q.z);
+      this.num(q.w);
+      this.num(s.x);
+      this.num(s.y);
+      this.num(s.z);
+    } else this.value(o.matrix);
+    const light = o as THREE.Light;
+    if (light.isLight) {
+      this.value(light.color);
+      this.num(light.intensity);
+      if ((o as THREE.HemisphereLight).isHemisphereLight) this.value((o as THREE.HemisphereLight).groundColor);
+    }
+    const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
+    if (g?.isBufferGeometry) this.geometry(g);
+    const mat = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+    if (Array.isArray(mat)) for (const x of mat) this.material(x);
+    else if (mat) this.material(mat);
+    const im = o as THREE.InstancedMesh;
+    if (im.isInstancedMesh) {
+      this.int(im.count);
+      this.attribute(im.instanceMatrix);
+      if (im.instanceColor) this.attribute(im.instanceColor);
+    }
+    const children = o.children;
+    this.int(children.length);
+    for (let i = 0; i < children.length; i++) this.object(children[i]!);
   }
-  const ba = a as THREE.BufferAttribute;
-  m.int(ba.id);
-  m.int(ba.version);
-}
-
-function geometry(m: Mix, g: THREE.BufferGeometry): void {
-  m.int(g.id);
-  m.num(g.drawRange.start);
-  m.num(g.drawRange.count);
-  m.int(g.groups.length);
-  for (const gr of g.groups) {
-    m.num(gr.start);
-    m.num(gr.count);
-    m.num(gr.materialIndex ?? 0);
-  }
-  const inst = (g as THREE.InstancedBufferGeometry).instanceCount;
-  if (inst !== undefined) m.num(inst);
-  if (g.index) attribute(m, g.index);
-  let n = 0;
-  for (const name in g.attributes) {
-    attribute(m, g.attributes[name]!);
-    n++;
-  }
-  m.int(n);
-}
-
-function object(m: Mix, o: THREE.Object3D, unknown: Unknown): void {
-  // A frame-driven writer's own objects (laid out in renderNow, each asking for its own frames) are not the scene's state.
-  if (!o.visible || (o as THREE.Camera).isCamera || o.userData["frameDriven"] === true) return;
-  m.int(o.id);
-  m.int(o.renderOrder);
-  m.int(o.layers.mask);
-  const scene = o as THREE.Scene;
-  if (scene.isScene) {
-    value(m, scene.background, unknown);
-    value(m, scene.fog ? (scene.fog as THREE.Fog).color : null, unknown);
-  }
-  if (o.matrixAutoUpdate) {
-    value(m, o.position, unknown);
-    value(m, o.quaternion, unknown);
-    value(m, o.scale, unknown);
-  } else value(m, o.matrix, unknown);
-  const light = o as THREE.Light;
-  if (light.isLight) {
-    value(m, light.color, unknown);
-    m.num(light.intensity);
-    if ((o as THREE.HemisphereLight).isHemisphereLight) value(m, (o as THREE.HemisphereLight).groundColor, unknown);
-  }
-  const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
-  if (g?.isBufferGeometry) geometry(m, g);
-  const mat = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
-  if (mat) for (const x of Array.isArray(mat) ? mat : [mat]) material(m, x, unknown);
-  const im = o as THREE.InstancedMesh;
-  if (im.isInstancedMesh) {
-    m.int(im.count);
-    attribute(m, im.instanceMatrix);
-    if (im.instanceColor) attribute(m, im.instanceColor);
-  }
-  m.int(o.children.length);
-  for (const c of o.children) object(m, c, unknown);
 }
 
 /** One viewport's digests: the kinds of value it reported as unknown, once each, and the count it salts them with. */
 export class SceneDigest {
   private readonly reported = new Set<string>();
   private salt = 0;
-  private readonly unknown: Unknown = (kind) => {
+  private readonly walk = new Walk((kind) => {
     if (!this.reported.has(kind)) {
       this.reported.add(kind);
       console.warn(`sceneDigest: a value of kind ${kind} is not digested; every pass asks for a frame while it is drawn`);
     }
     return ++this.salt;
-  };
+  });
 
   /** The digest of what `root` draws now, and of `extra` (state drawn outside the scene graph: the theme's clear colour, the section planes). */
   of(root: THREE.Object3D, extra: readonly unknown[] = []): string {
-    const m = new Mix();
-    object(m, root, this.unknown);
-    for (const x of extra) value(m, x, this.unknown);
-    return m.value;
+    return this.walk.of(root, extra);
   }
 }
 
