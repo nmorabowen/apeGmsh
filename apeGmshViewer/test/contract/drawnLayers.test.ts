@@ -13,6 +13,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type * as THREE from "three";
 import type { StepValues } from "../../src/renderer/contour.ts";
+import { solidTable } from "../../src/renderer/caps.ts";
 import type { Viewport } from "../../src/renderer/viewport.ts";
 import type { DeclPath, Event } from "../../src/state/types.ts";
 import { harness, opened } from "../contour/harness.ts";
@@ -40,6 +41,9 @@ const diagramProfile = (vp: Viewport): number => {
   const l = vp.lineDiagram;
   return l.root.visible ? l.profileLines.geometry.getAttribute("position").count : 0;
 };
+
+/** Triangles the section caps draw (0 while they are hidden or cleared). */
+const capTriangles = (vp: Viewport): number => (vp.caps.root.visible ? vp.caps.drawn.reduce((n, c) => n + c.slice.cell.length, 0) : 0);
 
 interface Rig {
   h: Opened;
@@ -218,4 +222,29 @@ test("S4 (#3408): the line diagram is that of the elements the mesh draws", asyn
   const beams = rig.elements().filter((p) => rig.h.store.get().decls[p]?.element?.groups.some((g) => g.endsWith("/Girder")));
   assert.ok(beams.length > 0 && beams.length < rig.elements().length, "the Girder group is some of the elements");
   await agrees(rig, "line diagram", () => diagramProfile(rig.v.viewport), beams);
+});
+
+test("S5 (#3408): the section caps are those of the elements the mesh draws", async () => {
+  // contour_staged: a column of solid hexes, cut by x = 0.5.
+  const rig = await atLastStep("contour_staged.h5", "contour_staged.results.h5", [{ type: "addClipPlane", normal: [1, 0, 0] }]);
+  const { h, v } = rig;
+  h.store.dispatch({ type: "setClipOffset", id: h.store.get().clip.planes.at(-1)!.id, offset: 0.5 });
+  await settle(h, v.viewport, "the plane");
+  // Elements the plane cuts. A step's mask names elements by fem id or by OpenSees tag, so deactivating one deactivates
+  // whichever element has its tag as an id (and the other way round): the set hidden is taken closed under that rule,
+  // so that the hidden set and the step's mask remove the same elements.
+  const table = solidTable(h.store.get(), h.blobs);
+  assert.ok(!("none" in table));
+  const cut = [...new Set(v.viewport.caps.drawn[0]!.slice.cell)].map((c) => table.decl[c]!);
+  const decls = h.store.get().decls;
+  const keys = (p: DeclPath) => [decls[p]!.element!.femId!, ...decls[p]!.element!.metas.map((m) => m.tag)];
+  let some: DeclPath[] = cut.slice(0, 1);
+  for (;;) {
+    const ids = new Set(some.flatMap(keys));
+    const next = rig.elements().filter((p) => keys(p).some((k) => ids.has(k)));
+    if (next.length === some.length) break;
+    some = next;
+  }
+  assert.ok(some.length > 1 && some.length < rig.elements().length, `the closed set is some of the ${rig.elements().length} elements (${some.length})`);
+  await agrees(rig, "caps", () => capTriangles(v.viewport), some);
 });
