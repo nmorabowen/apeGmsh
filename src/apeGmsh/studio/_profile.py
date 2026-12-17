@@ -53,15 +53,11 @@ SHELL_FAMILIES = (
 
 HABITAT_TOOLS = frozenset({
     "status",
-    "get_selection",
     "run_until",
     "assess",
     "render",
-    "animate",
     "results_pin",
     "emit_report",
-    "highlight",
-    "promote_selection",
 })
 
 _EDIT_TOOLS = frozenset({

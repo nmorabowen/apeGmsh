@@ -2,7 +2,7 @@
 // Not re-exported by src/state/types.ts, which exports only the whole union.
 
 import type { ResultStepStatus, ResultsInfo } from "../results.ts";
-import type { ParticleFrameInfo, ParticlesState, ParticleStageInfo } from "../state.ts";
+import type { ParticleFrameInfo, ParticleHistoryData, ParticlePickInfo, ParticlesState, ParticleStageInfo } from "../state.ts";
 
 export type ResultsEvent =
   | { type: "setResultStep"; step: number }
@@ -24,4 +24,18 @@ export type ResultsEvent =
   | { type: "setParticleGrid"; on: boolean }
   | { type: "setParticlesOn"; on: boolean }
   /** the effects pushed (`ready`), are reading (`loading`) or could not read (`failed`) the frame the state names */
-  | { type: "particleFrame"; frame: ParticleFrameInfo };
+  | { type: "particleFrame"; frame: ParticleFrameInfo }
+  /** colour the particles by body (on) or by the colour field (off) */
+  | { type: "setParticleByBody"; on: boolean }
+  /** draw (and allow picking) the particles of one body, or hide them */
+  | { type: "setParticleBodyShown"; body: number; shown: boolean }
+  /** pick particles by id: replace the pick list, add to it, or take out of it (`ids: []` with replace clears it) */
+  | { type: "pickParticles"; ids: number[]; mode: "replace" | "add" | "remove" }
+  /** the field and component the history chart plots; null: the colour's */
+  | { type: "setParticleHistory"; history: { field: string; component: number } | null }
+  /** plot the history as the change from each particle's first output (on), or as stored (off) */
+  | { type: "setParticleHistoryRelative"; on: boolean }
+  /** the effects read (or are reading, or could not read) the picked particles at the output shown */
+  | { type: "particlePick"; pick: ParticlePickInfo }
+  /** the effects read (or are reading, or could not read) the history the state names */
+  | { type: "particleHistory"; history: ParticleHistoryData };

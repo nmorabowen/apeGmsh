@@ -119,8 +119,8 @@ CAPTURE_PATHS = (
     ".github/workflows/tests.yml",
     "tests/app_capture/",
     "src/apeGmsh/agent_view.py",
-    "src/apeGmsh/viewers/render.py",
-    "src/apeGmsh/viewers/session/_results_stills.py",
+    "src/apeGmsh/results/_app_stills.py",
+    "src/apeGmsh/results/readers/_ladruno_app.py",
     "src/apeGmsh/results/readers/_ladruno_writer.py",
 )
 #: Each path-filtered lane check 6 adds, with its pathspec list, in the order check 6 reads them.

@@ -93,10 +93,13 @@ test("VR4-g ViewportPicker.dispose: the box, the hover mark and the click's ID i
 
 test("VR4-g: applyCamera on Viewport forwards to the camera requests", () => {
   const r = recorder();
-  const v = Object.assign(Object.create(Viewport.prototype), { cameraRequests: r.obj });
+  // ADR 0143 S3: an asked-for camera first stops a building view's move in flight.
+  let stopped = 0;
+  const v = Object.assign(Object.create(Viewport.prototype), { cameraRequests: r.obj, buildingCamera: { stop: () => stopped++ } });
   const s = initialState;
   proto["applyCamera"]!.call(v, s, "fit");
   assert.deepEqual(r.calls, [["applyCamera", [s, "fit"]]]);
+  assert.equal(stopped, 1, "the building camera's tween is stopped before the request moves the camera");
 });
 
 test("VR4-g: a navigator move counts once on the camera requests (wireInput's `changed`)", () => {
@@ -108,6 +111,8 @@ test("VR4-g: a navigator move counts once on the camera requests (wireInput's `c
   const canvas = Object.assign(new EventTarget(), { clientHeight: 600, style: { cursor: "" } });
   const receiver = {
     renderer: { domElement: canvas },
+    // The viewport's host (renderer/viewportHost.ts): the navigator's key target.
+    page: { keys: g.window },
     camera: new THREE.PerspectiveCamera(),
     gizmos: { root: { visible: false } },
     store: storeOf(initialState),
@@ -324,7 +329,9 @@ function cameraOn(s: State, over: Partial<CameraContext> = {}) {
   const r = recorder({ fitParticles: false, currentPose: { eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1] } });
   const nav = { heading: { yaw: 0.5, tilt: 0.25 }, place: (...a: unknown[]) => r.calls.push(["place", a]), snapTo: (...a: unknown[]) => r.calls.push(["snapTo", a]) };
   const calls = Object.fromEntries(["frame", "frameGeometry", "fitParticles", "frameTo", "currentPose"].map((k) => [k, r.obj[k]]));
-  const ctx = { store: storeOf(s), blobs: new BlobStore(), nav, geometryInfo: null, full: null, drawn: null, ...calls, ...over } as unknown as CameraContext;
+  // The animation frame is the host's (renderer/viewportHost.ts `frame`): the page's requestAnimationFrame, looked up when asked.
+  const animationFrame = (fn: () => void) => void requestAnimationFrame(fn);
+  const ctx = { store: storeOf(s), blobs: new BlobStore(), nav, geometryInfo: null, full: null, drawn: null, animationFrame, ...calls, ...over } as unknown as CameraContext;
   return { r, ctx, cam: new ViewportCamera(ctx) };
 }
 

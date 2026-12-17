@@ -12,6 +12,9 @@ Oracles:
   ``/provenance`` group, and changing ``session_id``, leave ``snapshot_id``,
   ``fem_hash`` and ``model_hash`` unchanged. The expected values are the ones
   the unmodified file carries, so the oracle is the file's own lineage.
+* The same for the ``/building`` zone (ADR 0143 Amendment 1, invariant 2):
+  adding, editing or removing a registration moves none of the three, in
+  memory and on file.
 """
 from __future__ import annotations
 
@@ -299,3 +302,43 @@ def test_two_sessions_write_identical_hashes(fem, tmp_path):
         assert fa["meta"].attrs["session_id"] != fb["meta"].attrs["session_id"]
         assert read_stored_lineage(fa["meta"]) == read_stored_lineage(fb["meta"])
     assert _hashes(a) == _hashes(b)
+
+
+def test_building_zone_leaves_hashes_unchanged(fem, tmp_path):
+    """ADR 0143 Amendment 1, invariant 2.  Mutation-tested: folding
+    ``fem.building`` into ``compute_snapshot_id`` fails this test."""
+    from apeGmsh._kernel.building import BuildingRegistration, GridLine
+
+    def reg(tol: float, top: float) -> BuildingRegistration:
+        return BuildingRegistration(
+            levels=(0.0, 0.5, top), names=("Base", "L1", "Roof"),
+            grids=(GridLine(name="A", family="x", p0=(0.0, 0.0), p1=(0.0, 1.0)),),
+            tol=tol)
+
+    added = fem.with_building(reg(1e-6, 1.0))
+    edited = added.with_building(reg(2e-6, 1.5))
+    removed = edited.with_building(None)
+    for other in (added, edited, removed):
+        assert other.snapshot_id == fem.snapshot_id
+
+    plain = tmp_path / "plain.h5"
+    _write_bridge(fem, plain)
+    base = _hashes(plain)
+    assert base[0] == fem.snapshot_id == base[1] == base[3]
+
+    path = tmp_path / "m.h5"
+    _write_bridge(added, path)
+    assert FEMData.from_h5(str(path)).building == added.building
+    assert _hashes(path) == base
+
+    with h5py.File(path, "r+") as f:  # edit the zone in place
+        f["building/levels/elevation"][...] = np.array([0.0, 0.5, 1.5])
+        f["building"].attrs["tol"] = np.float64(2e-6)
+    assert FEMData.from_h5(str(path)).building == edited.building
+    assert _hashes(path) == base
+
+    with h5py.File(path, "r+") as f:  # remove it
+        del f["building"]
+        del f["meta"].attrs["building_schema_version"]
+    assert FEMData.from_h5(str(path)).building is None
+    assert _hashes(path) == base

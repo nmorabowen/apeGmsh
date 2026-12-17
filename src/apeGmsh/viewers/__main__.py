@@ -1,37 +1,25 @@
-"""``python -m apeGmsh.viewers`` — interactive Results viewer, or stills.
+"""``python -m apeGmsh.viewers`` — open a file in apeGmshViewer, or write stills.
 
-``python -m apeGmsh.viewers <path>`` opens a Results file in a fresh
-Qt window. Used by ``Results.viewer(blocking=False)`` to spawn a
-subprocess that survives a notebook/kernel crash.
+``python -m apeGmsh.viewers <path>`` starts apeGmshViewer on a model file
+(``model.h5``) or a ``.ladruno`` results file and returns at once; the app
+pairs a ``.ladruno`` with the ``<stem>.h5`` beside it. Our viewer is ladruno
+only (#2655): any other results file is refused by name.
 
-ADR 0098 S6a flipped what that window is: the child calls
-``results.viewer(blocking=True)``, which now opens a ``ResultsSession``
-(``apeGmsh.viewers.session``), so this door flipped with it and needs no
-ontology of its own. ``--restore-session`` / ``--no-save-session`` carry
-the parent's open policy across the argv hop; before the flip the child
-silently used the defaults.
+``python -m apeGmsh.viewers render <path> …`` writes stills, each flag one
+``apegmsh-view/1`` shot drawn by apeGmshViewer (ADR 0128 slice 6; the parity
+plan). A standalone ``model.h5`` is ``fem.render``; results must be a
+``.ladruno`` beside its ``<stem>.h5`` (R22b, R31). The studio MCP shells here.
+The first token must be exactly ``render``; a file named ``render.h5`` still
+opens the app.
 
-``python -m apeGmsh.viewers render <path> …`` writes stills via
-``viewers.render`` (ADR 0094 S5) so a GL crash stays out of the
-kernel. In-process ``results.render`` / ``fem.render`` stay the
-default. The first token must be exactly ``render``; a file named
-``render.h5`` still opens the interactive viewer.
-
-On Windows each flag maps to one ``apegmsh-view/1`` shot drawn by
-apeGmshViewer (ADR 0128 slice 6; the parity plan). Results must be a
-``.ladruno`` beside its ``<stem>.h5``, else refused (R22b, R31); no app
-is exit 2 (G9). Linux keeps the VTK path (G2).
-
-Phase 8 (ADR 0020 INV-1) — for native ``.h5`` results the viewer reads
-the OpenSeesModel from ``Results.model`` (auto-resolved against the
-embedded ``/opensees/`` zone of the Composed-file pattern). The
-``.mpco`` path has no embedded model zone, so ``--model-h5 PATH``
-identifies the sibling ``model.h5`` and is required for that case.
+apeGmshViewer is Windows-only today. Without it either command exits 2 with
+the message saying how to install it (G9).
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Optional, Sequence
@@ -146,102 +134,57 @@ def _main_interactive(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m apeGmsh.viewers",
         description=(
-            "Open an apeGmsh Results file in the post-solve viewer. "
-            "Use `python -m apeGmsh.viewers render …` to write stills "
-            "without Qt."
+            "Open a model.h5 or a .ladruno results file in apeGmshViewer. "
+            "Use `python -m apeGmsh.viewers render …` to write stills."
         ),
     )
     parser.add_argument(
         "path",
-        help="Path to a results file (.h5 native or .mpco STKO).",
-    )
-    parser.add_argument(
-        "--title", default=None,
-        help="Window title (defaults to 'Results — <filename>').",
-    )
-    parser.add_argument(
-        "--model-h5",
-        dest="model_h5",
-        default=None,
-        type=Path,
-        help=(
-            "Path to the sibling ``model.h5`` archive. Required for "
-            ".mpco files (which carry no embedded OpenSees zone). For "
-            "native .h5 results the model is auto-resolved from the file "
-            "itself; pass this to override with a sibling archive when "
-            "the embedded ``/model`` zone is not independently readable."
-        ),
-    )
-    parser.add_argument(
-        "--defs",
-        dest="defs",
-        default=None,
-        type=Path,
-        help=(
-            "Path to a JSON sidecar of user-defined scalar expressions "
-            "(ADR 0076), written by the parent Results.viewer() launch. "
-            "Re-registered on the composites so custom scalars appear in "
-            "the picker."
-        ),
-    )
-    parser.add_argument(
-        "--restore-session",
-        dest="restore_session",
-        choices=("yes", "no", "prompt"),
-        default="prompt",
-        help=(
-            "What to do with <results>.viewer-session.json: yes restores "
-            "silently, no ignores it, prompt (default) asks. Emitted by "
-            "the parent Results.viewer(blocking=False) launch so the "
-            "child honours the same policy the caller asked for."
-        ),
-    )
-    parser.add_argument(
-        "--no-save-session",
-        dest="save_session",
-        action="store_false",
-        help=(
-            "Do not write <results>.viewer-session.json when the window "
-            "closes."
-        ),
+        help="A model.h5, or a .ladruno with its <stem>.h5 beside it.",
     )
     args = parser.parse_args(argv)
 
     path = Path(args.path)
     if not path.exists():
-        print(f"error: results file not found: {path}", file=sys.stderr)
+        print(f"error: file not found: {path}", file=sys.stderr)
         return 2
+    from apeGmsh.agent_view import ladruno_files, open_in_app
 
-    results = _open_results(path, args.model_h5)
-    _apply_defs(results, args.defs)
-    results.viewer(
-        blocking=True,
-        title=args.title,
-        restore_session={"yes": True, "no": False}.get(
-            args.restore_session, "prompt",
-        ),
-        save_session=args.save_session,
-    )
+    try:
+        if path.suffix.lower() == ".ladruno":
+            ladruno_files(path)
+        elif not _is_model_only(path):
+            raise ValueError(
+                f"{path.name} is not a model.h5 or a .ladruno: our viewer is "
+                f"ladruno only (#2655). Record the run with `recorder ladruno` "
+                f"(or convert it with Results.convert_mpco)."
+            )
+        if os.getenv("APEGMSH_SKIP_VIEWER"):
+            print("[skip viewer] APEGMSH_SKIP_VIEWER set")
+            return 0
+        open_in_app(path)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     return 0
 
 
 def _main_render(argv: Sequence[str]) -> int:
     """``python -m apeGmsh.viewers render …`` — stills, no Qt event loop."""
-    from apeGmsh.viewers.render import _CAMERAS, _DEFAULT_WINDOW, _VIEWS
+    from apeGmsh.results._app_stills import _CAMERAS, _DEFAULT_WINDOW, _VIEWS
 
     default_window = f"{_DEFAULT_WINDOW[0]}x{_DEFAULT_WINDOW[1]}"
     parser = argparse.ArgumentParser(
         prog="python -m apeGmsh.viewers render",
         description=(
-            "Write offscreen stills via viewers.render (ADR 0094 S5). "
-            "In-process results.render / fem.render stay the default; "
-            "this CLI is the out-of-kernel door."
+            "Write stills drawn by apeGmshViewer (ADR 0128), the same "
+            "shots results.render / fem.render take in-process."
         ),
     )
     parser.add_argument(
         "path",
         help=(
-            "Results file (.h5 native / .mpco / .ladruno) or a "
+            "A .ladruno results file (its <stem>.h5 beside it) or a "
             "standalone model.h5 (fem.render)."
         ),
     )
@@ -303,8 +246,8 @@ def _main_render(argv: Sequence[str]) -> int:
         default=None,
         type=Path,
         help=(
-            "Sibling model.h5. Required for .mpco files (same as the "
-            "interactive command)."
+            "The model beside the .ladruno; it must be its <stem>.h5 "
+            "(the app's stem rule)."
         ),
     )
     parser.add_argument(
@@ -333,29 +276,13 @@ def _main_render(argv: Sequence[str]) -> int:
         )
         return 2
 
-    from apeGmsh.viewers.render import _stills_backend
-
     try:
         if _is_model_only(path):
             return _render_fem(path, args)
-        if _stills_backend() == "app":
-            return _render_results_app(path, args)
-        return _render_results(_open_results(path, args.model_h5), args)
-    except FileNotFoundError as exc:
-        # No apeGmshViewer on Windows (G9), or no <stem>.h5 beside a .ladruno.
+        return _render_results_app(path, args)
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        # No apeGmshViewer (G9), no <stem>.h5 beside a .ladruno, or a refusal.
         return _exit_error(exc, args)
-    except ValueError as exc:
-        if getattr(args, "as_json", False):
-            print(json.dumps({"ok": False, "written": [], "error": str(exc)}))
-        else:
-            print(f"error: {exc}", file=sys.stderr)
-        return 2
-    except RuntimeError as exc:
-        if getattr(args, "as_json", False):
-            print(json.dumps({"ok": False, "written": [], "error": str(exc)}))
-        else:
-            print(f"error: {exc}", file=sys.stderr)
-        return 2
 
 
 def _render_fem(path: Path, args: argparse.Namespace) -> int:
@@ -369,23 +296,13 @@ def _render_fem(path: Path, args: argparse.Namespace) -> int:
         else:
             print(msg, file=sys.stderr)
         return 2
-    from apeGmsh.viewers.render import _stills_backend
-
-    if _stills_backend() == "app":
-        return _render_fem_app(path, args)
-    written = _open_fem(path).render(
-        Path(args.output),
-        camera=args.camera,
-        window_size=args.window,
-    )
-    return _exit_written(written, as_json=getattr(args, "as_json", False))
+    return _render_fem_app(path, args)
 
 
 def _render_fem_app(path: Path, args: argparse.Namespace) -> int:
     """R1: the model file on disk is the spec's ``files.model``; no copy."""
-    from apeGmsh.viewers._stills import _SKIP_ENV, _env_skips
     from apeGmsh.agent_view import mesh_spec, shoot
-    from apeGmsh.viewers.render import _app_camera, _app_size
+    from apeGmsh.results._app_stills import _SKIP_ENV, _app_camera, _app_size, _env_skips
 
     spec = mesh_spec(path, camera=_app_camera(args.camera), size=_app_size(args.window))
     if _env_skips():
@@ -396,11 +313,10 @@ def _render_fem_app(path: Path, args: argparse.Namespace) -> int:
 
 
 def _render_results_app(path: Path, args: argparse.Namespace) -> int:
-    """The Windows results door: a ``.ladruno`` and its ``<stem>.h5``; under
+    """The results door: a ``.ladruno`` and its ``<stem>.h5``; under
     ``APEGMSH_SKIP_VIEWER=1`` any source skips, as in-process ``assess`` does."""
     from apeGmsh.agent_view import ladruno_files
-    from apeGmsh.viewers._stills import _env_skips
-    from apeGmsh.viewers.session._results_stills import app_pack, app_still
+    from apeGmsh.results._app_stills import _env_skips, app_pack, app_still
 
     files = None if _env_skips() else ladruno_files(path, args.model_h5)
     results = _open_results(path, args.model_h5 if files is None else Path(files["model"]))
@@ -430,26 +346,6 @@ def _exit_error(exc: BaseException, args: argparse.Namespace) -> int:
     return 2
 
 
-def _render_results(results, args: argparse.Namespace) -> int:
-    if args.pack is not None:
-        written = results.render_pack(
-            args.pack,
-            camera=args.camera,
-            window_size=args.window,
-        )
-        return _exit_written(written, as_json=getattr(args, "as_json", False))
-    written = results.render(
-        Path(args.output),
-        view=args.view,
-        component=args.component,
-        step=args.step,
-        deform=args.deform,
-        camera=args.camera,
-        window_size=args.window,
-    )
-    return _exit_written(written, as_json=getattr(args, "as_json", False))
-
-
 def _exit_written(written, *, as_json: bool = False) -> int:
     """Skip (None / ()) is exit 0. Print each written Path (or JSON)."""
     paths: list[str] = []
@@ -465,27 +361,6 @@ def _exit_written(written, *, as_json: bool = False) -> int:
         for item in paths:
             print(item)
     return 0
-
-
-def _apply_defs(results, defs_path: Optional[Path]) -> None:
-    """Re-register custom scalar definitions from the ``--defs`` sidecar.
-
-    A malformed or invalid sidecar is a warning, not a fatal error: the
-    viewer still opens with the built-in components (the definitions are
-    a convenience overlay, not part of the result data).
-    """
-    if defs_path is None:
-        return
-    import json
-    try:
-        payload = json.loads(Path(defs_path).read_text(encoding="utf-8"))
-        results._apply_definitions_payload(payload)
-    except Exception as exc:  # noqa: BLE001 — best-effort overlay
-        print(
-            f"warning: could not apply custom scalar definitions from "
-            f"{defs_path}: {exc}",
-            file=sys.stderr,
-        )
 
 
 if __name__ == "__main__":

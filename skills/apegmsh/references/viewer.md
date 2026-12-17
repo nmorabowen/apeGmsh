@@ -14,10 +14,14 @@ Never start the app to look for yourself. Its window belongs to the human.
 ## 0. What a model must declare for the app to show it
 
 apeGmshViewer is **the** viewer: every Qt and PyVista viewer
-(`results.viewer()`, `g.model.viewer()`, `g.mesh.viewer()`, `show_web`,
-`export_animation`, `.session()`, `python -m apeGmsh.viewers`) is being
+(`g.model.viewer()`, `show_web`, `export_animation`, `.session()`) is being
 retired (maintainer ruling 2026-12-16), and the model-authoring viewer goes
 with no replacement: apeGmsh is code first. Do not point anyone at them.
+The launchers open the app instead and return at once: `results.viewer()`
+on the run's `.ladruno`, `fem.viewer()` and `g.mesh.viewer()` on the
+snapshot written to a temporary `model.h5`, and
+`python -m apeGmsh.viewers <model.h5 | run.ladruno>`. The app is
+Windows-only today.
 
 The app reads files, so nothing shows until the script writes it. Most of
 the app's features need a declaration made **while building the model**;
@@ -38,6 +42,7 @@ walk this table against what the human wants to see.
 | reactions | `nodal_responses=("reactionForce",)`, plus supports in `/opensees` |
 | zero-length spring forces (and `g.constraints.interface()` springs) | `-E force` |
 | clip planes, caps | a mesh (caps need volume cells) |
+| levels and grid lines (read into the app's state; the Building card and overlay are still to come) | `g.building.levels(...)` / `g.building.grid_lines(...)` before `get_fem_data()`, written as the `/building` zone (`references/fem-broker.md`, "`fem.building`") |
 | the pre-mesh geometry layer | nothing extra: `<stem>.geometry.h5` is written at `end()`; it draws but cannot be picked |
 
 The usual miss, in one line: the script calls `g.save()` or leaves the

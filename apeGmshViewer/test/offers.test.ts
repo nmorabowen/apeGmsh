@@ -22,10 +22,11 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { arrivalLabel, mountOfferBadge, mountOffers } from "../src/panels/offers.ts";
 import { autoScaleOf } from "../src/renderer/agentRender.ts";
-import { compileShot } from "../src/spec/compile.ts";
+import { PlaneGizmos } from "../src/renderer/gizmo.ts";
+import { BASE_EVENTS, compileShot } from "../src/spec/compile.ts";
 import { describeSet, SPEC_MAGNITUDE } from "../src/spec/describe.ts";
 import { resolveSpecFiles } from "../src/spec/files.ts";
-import { agentArgsOf, applyClip, MAX_PRESENT_SHOTS, offersOfDocument, presentDocument, OfferRunner, sameView, samePoseWithin, snapshotManifest, snapshotOf, toDocument, viewMemoOf, viewShotOf, type OfferPayload } from "../src/spec/snapshot.ts";
+import { agentArgsOf, applyClip, restoreView, MAX_PRESENT_SHOTS, offersOfDocument, presentDocument, OfferRunner, sameView, samePoseWithin, snapshotManifest, snapshotOf, toDocument, viewMemoOf, viewShotOf, type OfferPayload } from "../src/spec/snapshot.ts";
 import { manifestEntry, MANIFEST_VERSION, type ManifestEntry } from "../src/spec/manifest.ts";
 import { SPEC_VERSION, validateSpec, type SpecShot } from "../src/spec/spec.ts";
 import { customCmapId, MAGNITUDE } from "../src/state/contour.ts";
@@ -615,6 +616,40 @@ test("D5: Back returns to the view from before the last applied offer, one click
   assert.deepEqual(comparable(viewMemoOf(r.store.get(), r.camera.pose(), STAGED)), comparable(m0));
   assert.equal(r.store.get().offers.back.length, 0);
   assert.equal(r.store.get().offers.notice, null);
+});
+
+test("ADR 0143 S1b: a shot's planes draw no handle (no plane in edit) and, with Show traces off, no trace", async () => {
+  const r = await rig();
+  for (const e of BASE_EVENTS) r.store.dispatch(e);
+  applyClip(r.store, { clip: [{ normal: [0, 0, 1], offset: 0.5, flip: false }, { normal: [1, 0, 0], offset: 0.2, flip: true }] } as unknown as Parameters<typeof applyClip>[1]);
+  const clip = r.store.get().clip;
+  assert.equal(clip.planes.length, 2);
+  assert.deepEqual(clip.planes.map((p) => p.gizmo), [false, false], "no plane in edit");
+  const gizmos = new PlaneGizmos();
+  gizmos.sync(clip, { lo: [0, 0, 0], hi: [1, 1, 1] });
+  assert.equal(gizmos.handleCount, 0, "an agent's still draws no handle");
+  assert.equal(gizmos.count, 0, "nor a trace");
+  // The control: a plane in edit would draw its handles, whatever Show traces says.
+  gizmos.sync(reduce(r.store.get(), { type: "setClipGizmo", id: clip.planes[0]!.id, visible: true }).clip, { lo: [0, 0, 0], hi: [1, 1, 1] });
+  assert.equal(gizmos.handleCount, 1);
+});
+
+test("ADR 0143 S1b: Back restores which plane was in edit (edit is exclusive, and each add takes it)", async () => {
+  const r = await rig();
+  r.store.dispatch({ type: "addClipPlane", normal: [0, 0, 1] });
+  r.store.dispatch({ type: "addClipPlane", normal: [1, 0, 0] });
+  r.store.dispatch({ type: "addClipPlane", normal: [0, 1, 0] });
+  r.store.dispatch({ type: "setClipGizmo", id: r.store.get().clip.planes[0]!.id, visible: true });
+  assert.deepEqual(r.store.get().clip.planes.map((p) => p.gizmo), [true, false, false]);
+  const memo = viewMemoOf(r.store.get(), r.camera.pose(), STAGED);
+  restoreView(r.store, memo);
+  assert.deepEqual(r.store.get().clip.planes.map((p) => p.gizmo), [true, false, false], "the first plane, back in edit");
+  assert.deepEqual(comparable(viewMemoOf(r.store.get(), r.camera.pose(), STAGED)), comparable(memo));
+  // None in edit restores none.
+  r.store.dispatch({ type: "setClipGizmo", id: r.store.get().clip.planes[0]!.id, visible: false });
+  const none = viewMemoOf(r.store.get(), r.camera.pose(), STAGED);
+  restoreView(r.store, none);
+  assert.deepEqual(r.store.get().clip.planes.map((p) => p.gizmo), [false, false, false]);
 });
 
 test("D5: Back that cannot restore says so; the view is never quietly something else", async () => {

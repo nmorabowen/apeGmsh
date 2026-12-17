@@ -118,10 +118,8 @@ prints a completion marker, and the next run overwrites it.
 - **Concept:** [Obtaining the database](../concepts/results.md)
   — the five execution strategies that produce the file you read here,
   and how `reaction_force` is declared on each.
-- **Visual:** for a kernel-safe view of the same results in a notebook,
-  use `results.show_web()` (trame web viewer). `results.viewer()`
-  defaults to `blocking=None` (auto); an explicit `blocking=True`
-  still crashes the Jupyter kernel.
+- **Visual:** `results.viewer()` opens the same results in
+  apeGmshViewer and returns at once, so a notebook kernel keeps running.
 - **API:** [`apeGmsh.results.Results`](../api/results.md) — composite
   methods, the slab dataclasses, and `from_native` / `from_mpco` /
   `from_recorders` signatures.

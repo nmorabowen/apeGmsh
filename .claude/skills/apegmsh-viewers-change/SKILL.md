@@ -52,7 +52,7 @@ Read this before changing anything under `src/apeGmsh/viewers/`, `tests/viewers/
 - [ ] A new diagram kind lives in `diagrams/` and registers (`test_diagram_kind_registry.py`),
       overrides `sync_substrate_points` and `set_visible` (`test_deform_follow_contract.py`;
       the base `set_visible` walks the dead `_actors`), and imports no vtk
-      (`tests/test_diagrams_pure_no_pyvista.py`).
+      (tests/test_diagrams_pure_no_pyvista.py (deleted in V5)).
 - [ ] **Fixed one instance of a pattern? Grep for its siblings before pushing.** Every viewer
       guard incident was a sibling site the first fix missed: #593→#620, #1122→#1123,
       #743→#782, #781→#878, #374→184b5734.
@@ -71,7 +71,7 @@ Read this before changing anything under `src/apeGmsh/viewers/`, `tests/viewers/
       › "Fixed by ADR 0098 Amendment 3".
 - [ ] Navigation docks (outline, browser) are construction-time; never `restoreDockWidget` them.
       See `test_dock_invariant.py` › "returned 3+ times", which scans only the mesh and model
-      viewers. Session pane docks call it by design (`viewers/session/_host.py`, ADR 0098 A3.3).
+      viewers. Session pane docks call it by design (viewers/session/_host.py (deleted in V5), ADR 0098 A3.3).
 - [ ] A key the window documents as global is a `QShortcut` with `ApplicationShortcut`, because
       `add_key_event` only fires while the viewport has focus. Tab needs an `eventFilter`.
       See `internal_docs/viewer_lessons.md` › "Key bindings in a VTK-hosted window". The digit
@@ -87,7 +87,7 @@ Read this before changing anything under `src/apeGmsh/viewers/`, `tests/viewers/
 
 - [ ] Prefer headless tests. `RecordingBackend` asserts on the emitted layers;
       `frames_match_or_skip` compares pixels (never `array_equal`). Both are in
-      `tests/viewers/conftest.py`.
+      tests/viewers/conftest.py (deleted in V5).
 - [ ] A test that opens a real window is `@pytest.mark.qt` and runs one file per process:
       `pytest -m qt tests/viewers/<file>`. A command-line `-m` replaces addopts, so repeat
       `and not qt`; see `.github/workflows/tests.yml` › "`not qt` must be repeated".

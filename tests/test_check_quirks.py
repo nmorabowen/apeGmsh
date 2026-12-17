@@ -446,12 +446,14 @@ def test_openseespy_import_scope_exists_in_this_checkout() -> None:
         assert (quirks.REPO / path).exists(), f"{path} moved: update the openseespy-import scope"
 
 
-# --- vtk-import / render-tech-import: ADR 0116 D3/D4 (X1-c #1493, X4-d #1808) ---
+# --- viewer-stack-import / render-tech-import (V5; ADR 0116 D4, X1-c #1493) ---
 
 RENDER_ALLOW = "scripts/quirks_render_allowlist.txt"
 #: The allowlist as this rule shipped it. It may only shrink: removing a line here (after
 #: the import goes) is fine; adding one needs a superseding ADR (ADR 0116 D4).
-RENDER_ALLOWLIST_BASELINE = frozenset({"src/apeGmsh/viewers/web_viewer.py::trame"})
+RENDER_ALLOWLIST_BASELINE: frozenset[str] = frozenset()  # emptied when trame left with V5
+#: The last commit with the Qt/PyVista viewers in src/ (V5 PR3, #3392, deleted them).
+VIEWER_STACK_COMMIT = "de8539229^"
 
 
 def test_render_tech_import_flags_the_removed_plotly_preview(tmp_path: Path) -> None:
@@ -469,8 +471,6 @@ def test_render_tech_import_flags_the_removed_plotly_preview(tmp_path: Path) -> 
     "from bokeh.plotting import figure",
     "import k3d",
     "from pythreejs import Mesh",
-    "from trame.app import get_server",
-    "import trame_vtk",
     "import os, plotly.express as px",
     "px = importlib.import_module('plotly.express')",
 ])
@@ -481,7 +481,31 @@ def test_render_tech_import_flags_every_spelling_anywhere_in_src(tmp_path: Path,
     assert _found(tmp_path) == ["render-tech-import:new_web.py:2", "render-tech-import:_draw.py:2"]
 
 
-def test_vtk_import_flags_vtk_outside_the_viewers_package(tmp_path: Path) -> None:
+@pytest.mark.parametrize("statement", [
+    "import vtk",
+    "from vtkmodules.vtkCommonCore import vtkPoints",
+    "import pyvista as pv",
+    "from pyvistaqt import BackgroundPlotter",
+    "from qtpy.QtWidgets import QApplication",
+    "import PySide6.QtCore",
+    "from PySide2 import QtGui",
+    "from PyQt6.QtCore import Qt",
+    "import PyQt5",
+    "import shiboken6",
+    "from trame.app import get_server",
+    "import trame_vtk",
+    "import os, pyvista",
+    "pv = importlib.import_module('pyvista')",
+    "qt = __import__('PySide6.QtWidgets')",
+])
+def test_viewer_stack_import_flags_every_spelling_anywhere_in_src(tmp_path: Path, statement: str) -> None:
+    # No home package any more: viewers/ is refused like everything else.
+    for rel in ("src/apeGmsh/viewers/scene.py", "src/apeGmsh/results/plot/_still.py"):
+        _write(tmp_path, rel, f"def f():\n    {statement}\n")
+    assert sorted(_found(tmp_path)) == ["viewer-stack-import:_still.py:2", "viewer-stack-import:scene.py:2"]
+
+
+def test_viewer_stack_import_flags_module_level_and_nested_imports(tmp_path: Path) -> None:
     _write(tmp_path, "src/apeGmsh/results/plot/_still.py", """\
         import pyvista as pv
         from pyvistaqt import BackgroundPlotter
@@ -489,50 +513,92 @@ def test_vtk_import_flags_vtk_outside_the_viewers_package(tmp_path: Path) -> Non
 
         def draw():
             import vtk
+            if True:
+                from qtpy import QtCore
         """)
-    assert _found(tmp_path) == [f"vtk-import:_still.py:{n}" for n in (1, 2, 3, 6)]
+    assert _found(tmp_path) == [f"viewer-stack-import:_still.py:{n}" for n in (1, 2, 3, 6, 8)]
 
 
-def test_vtk_import_passes_the_viewers_package_and_non_imports(tmp_path: Path) -> None:
-    # D3 keeps VTK in viewers/; a .vtu writer, a string and a probe bind nothing.
-    _write(tmp_path, "src/apeGmsh/viewers/scene/fem_scene.py", "import pyvista as pv\nimport vtk\n")
+def test_viewer_stack_import_is_silent_on_clean_code(tmp_path: Path) -> None:
+    # A .vtu writer, prose, a string, a find_spec probe and look-alike names bind nothing.
     _write(tmp_path, "src/apeGmsh/viz/VTKExport.py", '''\
-        """Write .vtu for ParaView; ``import pyvista`` is not needed."""
+        """Write .vtu for ParaView; ``import pyvista`` is not needed, nor is PySide6."""
         from importlib.util import find_spec
         HAS_PV = find_spec("pyvista") is not None
         from .vtk_writer import write_vtu
+        from . import qtpy
         import pyvista_like
+        import vtk_tools
+        import pysidecar
+        import trameworks
+        DECK = "import vtk"
+        # import PySide6
         ''')
+    _write(tmp_path, "src/apeGmsh/agent_view.py", "import json\nimport subprocess\n")
     assert _found(tmp_path) == []
+
+
+def test_viewer_stack_import_flags_the_deleted_stack_at_its_last_commit(tmp_path: Path) -> None:
+    # The oracle: at the commit before V5 PR3 the Qt/PyVista viewers were still in src/,
+    # importing every package this rule names; the rule must find each one there.
+    import subprocess
+
+    archive = subprocess.run(
+        ["git", "archive", VIEWER_STACK_COMMIT, "src/apeGmsh/viewers", "src/apeGmsh/results/session"],
+        cwd=REPO_ROOT, capture_output=True,
+    )
+    if archive.returncode != 0:
+        pytest.skip(f"{VIEWER_STACK_COMMIT} is not in this clone")
+    import io
+    import tarfile
+
+    with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+        tar.extractall(tmp_path, filter="data")
+    found = [f for f in quirks.scan(tmp_path) if f.rule == "viewer-stack-import"]
+    tops = {f.message.rsplit("[import ", 1)[1].rstrip("]").split(".")[0] for f in found}
+    assert {"pyvista", "pyvistaqt", "vtk", "qtpy", "trame"} <= tops, tops
+    assert len(found) > 100, len(found)
 
 
 @pytest.mark.parametrize("rel", ["tests/test_scene.py", "examples/plot.py", "scripts/render.py"])
 def test_render_rules_ignore_code_outside_src(tmp_path: Path, rel: str) -> None:
-    _write(tmp_path, rel, "import pyvista\nimport plotly\n")
+    _write(tmp_path, rel, "import pyvista\nimport plotly\nimport PySide6\n")
     assert _found(tmp_path) == []
 
 
-def test_render_rules_have_no_waiver(tmp_path: Path) -> None:
-    _write(tmp_path, "src/apeGmsh/results/plot/_still.py", """\
-        # apegmsh-lint: vtk-import-ok just this once
-        import pyvista as pv
+@pytest.mark.parametrize("rule", ["viewer-stack-import", "render-tech-import"])
+def test_render_rules_have_no_waiver(tmp_path: Path, rule: str) -> None:
+    module = "pyvista as pv" if rule == "viewer-stack-import" else "plotly"
+    _write(tmp_path, "src/apeGmsh/results/plot/_still.py", f"""\
+        # apegmsh-lint: {rule}-ok just this once
+        import {module}
         """)
-    assert _found(tmp_path) == ["waiver:_still.py:1", "vtk-import:_still.py:2"]
+    assert _found(tmp_path) == ["waiver:_still.py:1", f"{rule}:_still.py:2"]
 
 
 def test_render_allowlist_holds_a_listed_import_and_rejects_a_new_one(tmp_path: Path) -> None:
     _write(tmp_path, "src/apeGmsh/viewers/web_viewer.py", """\
         def build():
-            from trame.app import get_server
             import plotly
+            import bokeh
         """)
-    _write(tmp_path, RENDER_ALLOW, "# comment\nsrc/apeGmsh/viewers/web_viewer.py::trame  # backend\n")
+    _write(tmp_path, RENDER_ALLOW, "# comment\nsrc/apeGmsh/viewers/web_viewer.py::plotly  # backend\n")
     assert _found(tmp_path) == ["render-tech-import:web_viewer.py:3"]
+
+
+def test_render_allowlist_does_not_admit_the_viewer_stack(tmp_path: Path) -> None:
+    # The allowlist is render-tech-import's alone: a listed trame import is still refused.
+    _write(tmp_path, "src/apeGmsh/viewers/web_viewer.py", "def build():\n    from trame.app import get_server\n")
+    _write(tmp_path, RENDER_ALLOW, "# comment\nsrc/apeGmsh/viewers/web_viewer.py::trame\n")
+    assert sorted(_found(tmp_path)) == [
+        "render-allowlist:quirks_render_allowlist.txt:2",
+        "viewer-stack-import:web_viewer.py:2",
+    ]
 
 
 def test_render_allowlist_line_matching_nothing_is_a_finding(tmp_path: Path) -> None:
     _write(tmp_path, "src/apeGmsh/viewers/web_viewer.py", "def build():\n    return 1\n")
-    _write(tmp_path, RENDER_ALLOW, "# comment\nsrc/apeGmsh/viewers/web_viewer.py::trame\n")
+    _write(tmp_path, RENDER_ALLOW, "# comment\nsrc/apeGmsh/viewers/web_viewer.py::plotly\n")
     assert _found(tmp_path) == ["render-allowlist:quirks_render_allowlist.txt:2"]
 
 
@@ -544,10 +610,14 @@ def test_the_checkout_render_allowlist_only_shrinks() -> None:
     )
 
 
+def test_the_checkout_src_imports_no_viewer_stack() -> None:
+    # The removed dependencies stay removed: nothing under src/ imports them.
+    assert [f for f in quirks.scan(quirks.REPO) if f.rule == "viewer-stack-import"] == []
+
+
 def test_render_rule_scope_exists_in_this_checkout() -> None:
-    # A moved viewers package would turn D3 into a blanket ban, or the scope off.
-    for path in (quirks.RENDER_SCOPE, quirks.VTK_HOME):
-        assert (quirks.REPO / path).is_dir(), f"{path} moved: update the render-rule scope"
+    # A moved src/ would turn the rules off silently.
+    assert (quirks.REPO / quirks.RENDER_SCOPE).is_dir(), f"{quirks.RENDER_SCOPE} moved: update the render-rule scope"
 
 
 # --- getattr-private / getattr-undefined: the capture outages (14445604, 7c7c1541) ---
@@ -1100,92 +1170,18 @@ def test_ratchet_baseline_waiver_suppresses_one_site(tmp_path: Path) -> None:
     assert _found(tmp_path) == []
 
 
-# --- qt-process-isolation: Qt + a thread in the shared process (#1242) -------
+# --- openseespy-unmarked: an openseespy skip in no lane (2026-11-24 review) ---
 
-B6_BUG_COMMIT = "8269206d"
-B6 = "tests/sections/test_builder_gui_b6.py"
-
-
-def _b6_at(commit: str) -> str:
+def _show(commit: str, rel: str) -> str:
     import subprocess
 
     done = subprocess.run(
-        ["git", "show", f"{commit}:{B6}"], cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8"
+        ["git", "show", f"{commit}:{rel}"], cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8"
     )
     if done.returncode != 0:
         pytest.skip(f"{commit} is not in this clone")
     return done.stdout
 
-
-def test_qt_process_isolation_flags_b6_at_the_commit_that_had_the_bug(tmp_path: Path) -> None:
-    _write(tmp_path, B6, _b6_at(B6_BUG_COMMIT))
-    assert [f.rule for f in quirks.scan(tmp_path)] == ["qt-process-isolation"]
-
-
-def test_qt_process_isolation_passes_b6_on_main(tmp_path: Path) -> None:
-    _write(tmp_path, B6, _real(B6))
-    assert quirks.scan(tmp_path) == []
-
-
-QT_THREAD = '''\
-import threading
-import pytest
-{mark}
-def test_it():
-    qt = pytest.importorskip("qtpy.QtWidgets")
-    threading.Thread(target=print).start()
-'''
-
-
-# Built by concatenation so this file never holds the literal qt marker that
-# test_qt_lane_coverage scans for (#1241); the runtime strings are unchanged.
-_QT = "pytest.mark." + "qt"
-
-
-@pytest.mark.parametrize(
-    ("mark", "flagged"),
-    [
-        ("", True),
-        ("pytestmark = pytest.mark.slow", True),
-        (f"pytestmark = {_QT}", False),
-        ("pytestmark = [pytest.mark.subprocess]", False),
-        (f"pytestmark: list = [pytest.mark.slow, {_QT}]", False),
-    ],
-)
-def test_qt_process_isolation_needs_a_module_level_mark(tmp_path: Path, mark: str, flagged: bool) -> None:
-    _write(tmp_path, "tests/a.py", QT_THREAD.format(mark=mark))
-    assert [f.rule for f in quirks.scan(tmp_path)] == (["qt-process-isolation"] if flagged else [])
-
-
-@pytest.mark.parametrize(
-    ("source", "flagged"),
-    [
-        ("import threading\ndef test_it():\n    threading.Thread(target=print)\n", False),  # a thread, no Qt
-        ("from qtpy import QtWidgets\ndef test_it():\n    pass\n", False),                  # Qt, no thread
-        (
-            "from apeGmsh.sections._properties import PropertiesController\n"
-            "def test_it():\n    PropertiesController()\n",
-            False,  # the _properties worker is a thread only: no Qt binding, not the #1242 class
-        ),
-    ],
-)
-def test_qt_process_isolation_needs_both_halves(tmp_path: Path, source: str, flagged: bool) -> None:
-    _write(tmp_path, "tests/a.py", source)
-    assert [f.rule for f in quirks.scan(tmp_path)] == (["qt-process-isolation"] if flagged else [])
-
-
-def test_qt_process_isolation_is_scoped_to_tests(tmp_path: Path) -> None:
-    _write(tmp_path, "src/apeGmsh/viewers/a.py", QT_THREAD.format(mark=""))
-    assert _found(tmp_path) == []
-
-
-def test_qt_process_isolation_passes_test_properties_from_main(tmp_path: Path) -> None:
-    rel = "tests/sections/test_properties.py"
-    _write(tmp_path, rel, _real(rel))
-    assert quirks.scan(tmp_path) == []
-
-
-# --- openseespy-unmarked: an openseespy skip in no lane (2026-11-24 review) ---
 
 #: main before the fix: every file below skipped tests that no CI lane selects.
 UNMARKED_BUG_COMMIT = "5685e046"
@@ -1204,8 +1200,10 @@ def test_openseespy_unmarked_flags_the_files_at_the_commit_that_had_the_bug(tmp_
     assert rules and set(rules) == {"openseespy-unmarked"}
 
 
-@pytest.mark.parametrize("rel", UNMARKED_FILES)
+@pytest.mark.parametrize("rel", [r for r in UNMARKED_FILES if (REPO_ROOT / r).is_file()])
 def test_openseespy_unmarked_passes_the_files_on_main(tmp_path: Path, rel: str) -> None:
+    # tests/test_reader_parity.py left with the Qt viewers (V5, 2026-12-16):
+    # the bug-commit half above still reads it from git.
     _write(tmp_path, rel, _real(rel))
     assert quirks.scan(tmp_path) == []
 
@@ -1310,87 +1308,6 @@ _FORK = "pytest.mark." + "ladruno_fork"
 def test_openseespy_gates_fork_shapes(tmp_path: Path, source: str, rules: list[str]) -> None:
     _write(tmp_path, "tests/a.py", source)
     assert [f.rule for f in quirks.scan(tmp_path)] == rules
-
-
-# --- qt-worker-gc: a worker thread that can run Qt finalizers (#1649) --------
-
-PROPERTIES = "src/apeGmsh/sections/_properties.py"
-
-
-def _show(commit: str, rel: str) -> str:
-    import subprocess
-
-    done = subprocess.run(
-        ["git", "show", f"{commit}:{rel}"], cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8"
-    )
-    if done.returncode != 0:
-        pytest.skip(f"{commit} is not in this clone")
-    return done.stdout
-
-
-@pytest.mark.parametrize(
-    "commit",
-    [
-        "47e20ca6^",  # target=self._work: the running thread owned the controller and its Qt graph
-        "8fe1efdf",   # target=_work, whose _no_cyclic_gc re-armed gc.enable() on the worker
-    ],
-)
-def test_qt_worker_gc_flags_properties_at_the_commits_that_had_the_bug(tmp_path: Path, commit: str) -> None:
-    _write(tmp_path, PROPERTIES, _show(commit, PROPERTIES))
-    assert [f.rule for f in quirks.scan(tmp_path)] == ["qt-worker-gc"]
-
-
-def test_qt_worker_gc_passes_properties_on_main(tmp_path: Path) -> None:
-    _write(tmp_path, PROPERTIES, _real(PROPERTIES))
-    assert quirks.scan(tmp_path) == []
-
-
-QT_WORKER = '''\
-import contextlib
-import gc
-import threading
-
-def _ui():
-    from qtpy.QtCore import QTimer
-    return QTimer()
-
-@contextlib.contextmanager
-def _paused():
-    gc.disable()
-    yield
-    gc.enable()
-
-def _helper():
-    gc.collect()
-
-def _plain(q):
-    q.put(1)
-
-{body}
-'''
-
-
-@pytest.mark.parametrize(
-    ("body", "flagged"),
-    [
-        ("def _w():\n    gc.enable()\nthreading.Thread(target=_w)", True),
-        ("def _w():\n    with _paused():\n        pass\nthreading.Thread(target=_w)", True),
-        ("def _w():\n    _helper()\nthreading.Thread(target=_w)", True),
-        ("class C:\n    def go(self):\n        threading.Thread(target=self.go)", True),
-        ("threading.Thread(target=_plain, args=(None,))", False),
-        ("def _w():\n    gc.disable()\nthreading.Thread(target=_w)", False),   # disabling is safe
-        ("_paused()\nthreading.Thread(target=print)", False),                # gc off the thread
-    ],
-)
-def test_qt_worker_gc_shapes(tmp_path: Path, body: str, flagged: bool) -> None:
-    _write(tmp_path, "src/apeGmsh/sections/a.py", QT_WORKER.format(body=body))
-    assert [f.rule for f in quirks.scan(tmp_path)] == (["qt-worker-gc"] if flagged else [])
-
-
-def test_qt_worker_gc_needs_a_qt_import(tmp_path: Path) -> None:
-    source = "import gc, threading\ndef _w():\n    gc.enable()\nthreading.Thread(target=_w)\n"
-    _write(tmp_path, "src/apeGmsh/sections/a.py", source)
-    assert quirks.scan(tmp_path) == []
 
 
 # --- compose-streams: keyed by package glob, so a split keeps the rule -------

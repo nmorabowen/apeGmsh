@@ -8,8 +8,8 @@ mode-F (``mpm mode explicit``, route S) two-phase column under gravity, drained 
 the top (``mpm pfix ymax 0``), written by ``mpm output -fields POSITION STRESS
 PORE_PRESSURE``. Then:
 
-* the fork's own checker at the pin (``tests/fixtures/mpm/fork_3eb195bbc/``)
-  passes the file (``validate`` returns ``[]``);
+* the fork's own checker at the pin (``tests/fixtures/mpm/fork_3775e2685/``,
+  ``ladruno-v20261216``, which admits minor 5's ON_DOMAIN global series) passes the file (``validate`` returns ``[]``);
 * the Python reader (``Results.from_ladruno``) reads ``PORE_PRESSURE/p`` as h5py
   reads it: finite, and larger at the base of the column than at its top;
 * the file's ``PORE_PRESSURE`` group has the encoding of the committed fixture
@@ -41,7 +41,7 @@ from apeGmsh.results.readers._ladruno_particles import PARTICLE_FIELDS
 pytestmark = pytest.mark.ladruno_fork
 
 _FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "mpm"
-_PIN = _FIXTURES / "fork_3eb195bbc"
+_PIN = _FIXTURES / "fork_3775e2685"
 _FIXTURE = _FIXTURES / "particles_pore_pressure_v1m2.ladruno"
 _FIXTURE_GROUP = "MODEL_STAGE[1]/RESULTS/ON_PARTICLES/PORE_PRESSURE"
 

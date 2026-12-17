@@ -26,10 +26,10 @@ Section-properties analyzer (ADR 0078)::
     from apeGmsh.sections import SectionMaterial
     from apeGmsh import SectionProperties
 
-Declarative section documents + the builder GUI (ADR 0080)::
+Declarative section documents (ADR 0080)::
 
     from apeGmsh.sections import (
-        SectionDocument, launch_builder, moment_curvature, handoff_snippet,
+        SectionDocument, moment_curvature, handoff_snippet,
     )
 """
 
@@ -54,7 +54,6 @@ from ._document import (
     SectionDocumentError,
     SectionDocumentNewerWarning,
 )
-from ._builder_gui import launch_builder
 from ._handoff import handoff_snippet
 from ._mc import MomentCurvature, MomentCurvatureError, moment_curvature
 from ._geometric import GeometricProperties
@@ -88,7 +87,6 @@ __all__ = [
     "SECTION_DOC_VERSION",
     "SECTION_DOC_FLOOR",
     "FiberRecipe",
-    "launch_builder",
     "handoff_snippet",
     "moment_curvature",
     "MomentCurvature",
@@ -102,3 +100,16 @@ __all__ = [
     "SectionAnalysisError",
     "SectionAccuracyWarning",
 ]
+
+
+# V5 (2026-12-16): the Qt section builder left with the Qt stack; the
+# section document, the analyzer and the matplotlib figures stay.
+def __getattr__(name: str):
+    if name == "launch_builder":
+        raise AttributeError(
+            "apeGmsh.sections.launch_builder was removed (apeGmshViewer is the "
+            "only viewer): build the section in code with SectionDocument "
+            "(add_* / set_* / build()), and look at it with "
+            "SectionProperties.plot_section() or .summary()"
+        )
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

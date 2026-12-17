@@ -9,7 +9,7 @@ import { buildSprings3D } from "../state/springs.ts";
 import type { State } from "../state/types.ts";
 import type { AemFrame } from "./aem.ts";
 import type { StepValues } from "./contour.ts";
-import type { FullPositions } from "./deform.ts";
+import { overlayInputs, type FullPositions } from "./deform.ts";
 import { ArrowLayer } from "./loads.ts";
 
 const NO_RECORDS = new Float32Array(0);
@@ -45,7 +45,7 @@ export class SpringsLayer extends ArrowLayer {
       return sized;
     }
     if (this.appliedKey === nextKey && here === this.drawnStep) return sized;
-    const g = buildSprings3D(s, blobs, here.springs!, { theme: this.theme, ...(full ? { drawnLinePositions: full.line, drawnTriPositions: full.tri } : {}) });
+    const g = buildSprings3D(s, blobs, here.springs!, { theme: this.theme, ...overlayInputs(full, s.mesh, blobs) });
     this.drawnStep = here;
     this.drawnStage = at.stage;
     this.appliedKey = nextKey;

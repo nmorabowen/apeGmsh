@@ -234,13 +234,10 @@ def test_app_reactions_manifest(drawn, plate) -> None:
 
 
 def test_fem_render_mesh_only_matches_golden(plate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``fem.render`` on the app path (Windows' stills backend) writes the
-    FEMData to a temporary ``model.h5`` and draws one mesh shot of it, with
-    no results file (G7, R1)."""
-    from apeGmsh.viewers import render as render_mod
-
+    """``fem.render`` (apeGmshViewer, the only stills backend since V5) writes
+    the FEMData to a temporary ``model.h5`` and draws one mesh shot of it,
+    with no results file (G7, R1)."""
     monkeypatch.delenv("APEGMSH_SKIP_VIEWER", raising=False)
-    monkeypatch.setattr(render_mod, "_stills_backend", lambda: "app")
     out = tmp_path / "fem_mesh.png"
     written = plate["fem"].render(out, camera="xy", window_size=tuple(_SIZE))
     assert written == out and out.is_file()

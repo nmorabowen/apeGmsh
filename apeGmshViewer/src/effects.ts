@@ -22,8 +22,9 @@ import { buildLineDiagram3D, joinLadrunoElements, stateObjectDigest, visibleLine
 import type { StationPoints } from "./state/gaussPoints.ts";
 import { buildHinges3D, smartHingeSize } from "./state/hinges.ts";
 import { smartNodeSize } from "./state/nodes.ts";
-import { componentOf, particleRange, type ParticleFrame } from "./renderer/particles.ts";
+import type { ParticleFrame } from "./renderer/particles.ts";
 import { AemFeed } from "./effects/aem.ts";
+import { ParticlePickFeed, shownParticles, type ParticleLookAsked } from "./effects/particlePicks.ts";
 import type { CombinationFetch, UserResultFetch, VariantDoor } from "./renderer/contour.ts";
 import { UserFileFeed, userCombinationColumn, userResultColumn } from "./effects/user.ts";
 import { materialTestJobOf } from "./state/materialTest.ts";
@@ -76,6 +77,7 @@ function logThrown(where: string, err: unknown): void {
 
 // VR3-d: the `.user.h5` effects live in effects/user.ts; these names stay importable from here.
 export { checkCombinationDraft, saveCombinationEdit, userCombinationColumn, userResultColumn, type CombinationColumnRead, type UserTarget } from "./effects/user.ts";
+
 
 export class Effects {
   private readonly store: Store;
@@ -182,6 +184,7 @@ export class Effects {
     this.bridge = bridge;
     this.user = new UserFileFeed(store, bridge);
     this.aem = new AemFeed(store, bridge);
+    this.particlePicks = new ParticlePickFeed(store, bridge, () => ({ gen: this.particleGen, setData: this.particleSetData }));
     this.setWindowMs = opts.setWindowMs ?? 1000;
     // VU9a: the sets panel's saves reach main in every mode; main writes only from the human's window and refuses the rest.
     this.carryWorkspaceSaves();
@@ -239,6 +242,7 @@ export class Effects {
       // ADR 0134 D5: the particle index the set calls for, then the frame the state names.
       this.store.subscribe((s) => this.syncParticles(s)),
       this.store.subscribe((s) => this.syncParticleFrame(s)),
+      this.store.subscribe((s) => this.particlePicks.sync(s)),
       // ADR 0142 D5: the Contract 2 AEM index, static stage model, and single-output frame.
       this.store.subscribe((s) => this.aem.syncIndex(s)),
       this.store.subscribe((s) => this.aem.syncFrame(s)),
@@ -1465,6 +1469,10 @@ export class Effects {
   private particleFitted: string | null = null;
   /** the frame pushed last (null: none drawn), kept for a target attached after it */
   private particleShown: ParticleFrame | null = null;
+  /** the output read last (before the hidden bodies are dropped), so a change of look draws it again without a read */
+  private particleRead: { key: string; positions: Float64Array; values: Float64Array | null; nComp: number; ids: Float64Array; bodies: Int32Array | null } | null = null;
+  /** Amendment 5: the picked particles' values and histories (effects/particlePicks.ts) */
+  private readonly particlePicks: ParticlePickFeed;
 
   /** Which particles the store should hold: the results' particle stages, else the set's seeded set, else none. */
   private particleSource(s: State): { source: "results" | "set"; path: string } | null | "wait" {
@@ -1541,11 +1549,14 @@ export class Effects {
       return;
     }
     const colour = p.colour;
-    const key = `${p.source}|${p.path}|${this.particleGen}|${st.id}|${p.output}|${colour ? `${colour.field}/${colour.component}` : "plain"}|${p.grid}|${s.contour.cmap}`;
+    const look: ParticleLookAsked = { byBody: p.byBody, hidden: p.hidden, picked: p.picked, theme: s.theme === "light" ? "light" : "dark" };
+    const key = `${p.source}|${p.path}|${this.particleGen}|${st.id}|${p.output}|${colour ? `${colour.field}/${colour.component}` : "plain"}|${p.grid}|${s.contour.cmap}|${JSON.stringify(look)}`;
     if (key === this.particleKey) return;
+    // Only the look changed (body colour, hidden bodies, picks, theme): the output read last is drawn again, not read again.
+    const sameRead = this.particleRead !== null && this.particleRead.key === `${p.source}|${p.path}|${this.particleGen}|${st.id}|${p.output}|${colour ? `${colour.field}/${colour.component}` : "plain"}`;
     this.particleKey = key;
     const seq = ++this.particleSeq;
-    queueMicrotask(() => void this.fetchParticleFrame(seq, p.source, p.path, p.stage, st, p.output, colour, p.grid, s.contour.cmap, s.mesh === null && s.geometry === null));
+    queueMicrotask(() => void this.fetchParticleFrame(seq, p.source, p.path, p.stage, st, p.output, colour, p.grid, s.contour.cmap, s.mesh === null && s.geometry === null, look, sameRead));
   }
 
   private async fetchParticleFrame(
@@ -1559,19 +1570,29 @@ export class Effects {
     grid: boolean,
     cmap: State["contour"]["cmap"],
     noScene: boolean,
+    look: ParticleLookAsked,
+    sameRead: boolean,
   ): Promise<void> {
     if (seq !== this.particleSeq) return;
     const report = (status: "loading" | "ready" | "failed", error: string | null, count = 0, noValue = 0, range: { min: number; max: number } | null = null) =>
       this.store.dispatch({ type: "particleFrame", frame: { stage, output, status, error, count, noValue, range } });
-    report("loading", null);
+    if (!sameRead) report("loading", null);
     let positions: Float64Array;
     let values: Float64Array | null = null;
     let nComp = 0;
+    let ids: Float64Array;
+    let bodies: Int32Array | null = null;
+    const readKey = `${source}|${path}|${this.particleGen}|${st.id}|${output}|${colour ? `${colour.field}/${colour.component}` : "plain"}`;
     try {
-      if (source === "set") {
+      if (sameRead && this.particleRead?.key === readKey) {
+        ({ positions, values, nComp, ids, bodies } = this.particleRead);
+      } else if (source === "set") {
         const d = this.particleSetData;
         if (!d || d.path !== path) throw new Error(`the particle set ${path} is not read`);
         positions = d.positions;
+        ids = d.ids;
+        const b = d.values["BODY_ID"];
+        bodies = b ? Int32Array.from(b) : null;
         if (colour) {
           values = d.values[colour.field] ?? null;
           if (values === null) throw new Error(`the particle set has no ${colour.field}`);
@@ -1589,16 +1610,19 @@ export class Effects {
         positions = res.positions;
         values = res.values;
         nComp = res.nComp;
+        ids = res.ids;
+        bodies = res.bodies;
       }
       if (seq !== this.particleSeq) return;
-      const scalar = colour && values ? componentOf(values, nComp, colour.component) : null;
-      const r = scalar ? particleRange(scalar) : { range: null, noValue: 0 };
+      this.particleRead = { key: readKey, positions, values, nComp, ids, bodies };
+      const shown = shownParticles(st, { positions, values, nComp, ids, bodies }, colour, look);
       const fitKey = `${source}|${path}`;
       const fit = noScene && this.particleFitted !== fitKey;
       if (fit) this.particleFitted = fitKey;
-      const frame: ParticleFrame = { stageKey: `${source}|${path}|${this.particleGen}|${st.id}`, ndm: st.ndm, positions, scalar, range: r.range, cmap, grid: grid ? st.grid : null, fit };
+      const { positions: shownPos, ids: shownIds, scalar, rgb, range } = shown;
+      const frame: ParticleFrame = { stageKey: `${source}|${path}|${this.particleGen}|${st.id}`, ndm: st.ndm, positions: shownPos, ids: shownIds, scalar, rgb, range, cmap, grid: grid ? st.grid : null, fit, picked: look.picked };
       this.pushParticles(frame);
-      report("ready", null, positions.length / st.ndm, r.noValue, r.range);
+      report("ready", null, shown.positions.length / st.ndm, shown.noValue, shown.range);
     } catch (err) {
       if (seq === this.particleSeq) report("failed", err instanceof Error ? err.message : String(err));
     }
@@ -1649,7 +1673,24 @@ export class Effects {
     if (job.colour) this.store.dispatch({ type: "setParticleColour", colour: job.colour });
     if (job.output !== null) this.store.dispatch({ type: "setParticleOutput", output: job.output });
     if (job.grid) this.store.dispatch({ type: "setParticleGrid", on: true });
+    // Amendment 5: body colour, hidden bodies, picks and the history field; a capture waits for the pick and history reads.
+    if (job.byBody) this.store.dispatch({ type: "setParticleByBody", on: true });
+    for (const b of job.hidden ?? []) this.store.dispatch({ type: "setParticleBodyShown", body: b, shown: false });
+    if ((job.picked ?? []).length > 0) this.store.dispatch({ type: "pickParticles", ids: job.picked, mode: "replace" });
+    if (job.history) this.store.dispatch({ type: "setParticleHistory", history: job.history });
+    if (job.relative) this.store.dispatch({ type: "setParticleHistoryRelative", on: true });
     s = await frameReady(60000);
+    if ((job.picked ?? []).length > 0) {
+      s = await this.until((x) => {
+        const p = x.particles;
+        const pick = p?.pickInfo;
+        const hist = p?.historyData;
+        if (pick?.status === "failed") throw new Error(`the picked particles did not read: ${pick.error}`);
+        if (hist?.status === "failed") throw new Error(`the particle history did not read: ${hist.error}`);
+        return pick?.status === "ready" && pick.output === p!.output && hist?.status === "ready";
+      }, 120000);
+      await painted();
+    }
     // A still is framed on the particle cloud, centred (owner D7 on #2992), as the fit view frames it.
     if (job.op === "capture") {
       this.store.dispatch({ type: "setCamera", to: "fit" });

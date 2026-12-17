@@ -20,7 +20,7 @@ import type { State } from "../state/types.ts";
 import { buildVectors3D, vectorFieldOf } from "../state/vectors.ts";
 import type { ThemeMode } from "../theme/tokens.ts";
 import { toLinear, type StepValues } from "./contour.ts";
-import type { FullPositions } from "./deform.ts";
+import { overlayInputs, type FullPositions } from "./deform.ts";
 
 /** A shaft is never drawn shorter or longer than this on screen (CSS px, times the user scale). */
 export const SHAFT_MIN_PX = 15;
@@ -315,7 +315,7 @@ export class ArrowLayer {
 
 const NO_RECORDS = new Float32Array(0);
 
-const drawnOpts = (theme: ThemeMode, full: FullPositions | null) => ({ theme, ...(full ? { drawnLinePositions: full.line, drawnTriPositions: full.tri } : {}) });
+const drawnOpts = (theme: ThemeMode, full: FullPositions | null, s: State, blobs: BlobStore) => ({ theme, ...overlayInputs(full, s.mesh, blobs) });
 
 /** The Loads & SPs card's arrows (`s.loads`). */
 export class LoadsLayer extends ArrowLayer {
@@ -359,7 +359,7 @@ export class LoadsLayer extends ArrowLayer {
       this.theme,
     ].join("|");
     if (this.root.visible && this.appliedKey === nextKey) return sized;
-    const geom = buildLoads3D(s, blobs, drawnOpts(this.theme, full));
+    const geom = buildLoads3D(s, blobs, drawnOpts(this.theme, full, s, blobs));
     this.appliedKey = geom.arrows.length || geom.combs.length ? nextKey : null;
     return this.upload(geom.arrows, geom.combs, geom.radius);
   }
@@ -545,7 +545,7 @@ abstract class StepGlyphLayer extends ArrowLayer {
       return sized;
     }
     if (this.appliedKey === nextKey && here === this.drawnStep) return sized;
-    const r = this.build(s, blobs, here.nodal, blobs.get(ids!) as Float64Array, drawnOpts(this.theme, full));
+    const r = this.build(s, blobs, here.nodal, blobs.get(ids!) as Float64Array, drawnOpts(this.theme, full, s, blobs));
     this.drawnStep = here;
     this.drawnStage = at.stage;
     this.appliedKey = nextKey;
@@ -627,7 +627,7 @@ export class SupportsLayer extends ArrowLayer {
     const phaseKey = at ? (at.kind === "results" ? `results:${at.stage}` : at.kind === "stage" ? `stage:${at.index}` : at.kind) : "none";
     const nextKey = [s.mesh.linePositions.id, full ? full.key : "base", phaseKey, s.stage ?? "", s.supports.scale, this.theme].join("|");
     if (this.root.visible && this.appliedKey === nextKey) return sized;
-    const g = buildSupports3D(s, blobs, drawnOpts(this.theme, full));
+    const g = buildSupports3D(s, blobs, drawnOpts(this.theme, full, s, blobs));
     this.appliedKey = nextKey;
     this.upload(g.arrows, NO_RECORDS, s.mesh.radius);
     if (this.arcs.upload(g.arcs) > 0) this.root.visible = true;

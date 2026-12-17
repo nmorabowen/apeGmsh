@@ -2820,7 +2820,7 @@ CAPTURE_ROWS = {
     "capture-test": [_row("tests/app_capture/test_app_golden_stills.py")],
     "capture-golden": [_row("tests/app_capture/goldens/contour.png", patch=None)],
     "agent-view": [_row("src/apeGmsh/agent_view.py")],
-    "stills-path": [_row("src/apeGmsh/viewers/session/_results_stills.py")],
+    "stills-path": [_row("src/apeGmsh/results/_app_stills.py")],
     "app-source": [_row("apeGmshViewer/src/renderer/contour.ts")],
 }
 

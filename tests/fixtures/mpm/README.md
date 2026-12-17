@@ -122,6 +122,18 @@ checker's `PARTICLE_FIELDS` as their catalogue and refuse a reserved field with 
 | `fork_3eb195bbc/ladruno_format.py` | `Ladruno_scripts/ladruno_recorder_tests/ladruno_format.py` | `3413e97d0287fb336398bc1b34f4cc291eef1f49` |
 | `fork_3eb195bbc/ladruno_basis.py` | `Ladruno_scripts/ladruno_recorder_tests/ladruno_basis.py` | `2c1f178877797e7977f66b3bf826fa8f9b1292a7` |
 
+`fork_3775e2685/` holds the checker at `ladruno-v20261216` (`3775e268551c247befb78c809ca7e9745c43cd6d`,
+the `FORK_PIN` from #3394). Fork WP-309 writes `INFO/FORMAT_MINOR_VERSION` 5: a particle-only
+stage's `RESULTS/ON_DOMAIN` holds the run's global series, where minor 4 and below keep it empty
+(C2-EMPTY), and this checker validates the series as C2-GLOB. The two live tests that validate a
+fork run (`test_mpm_deck_fork.py`, `test_mpm_pore_pressure_readers_live.py`) read it. Its
+`PARTICLE_FIELDS` equal `fork_3eb195bbc/`'s, which the suite still reads as the catalogue oracle.
+
+| File here | Fork path at `3775e2685` | git blob sha |
+|---|---|---|
+| `fork_3775e2685/ladruno_format.py` | `Ladruno_scripts/ladruno_recorder_tests/ladruno_format.py` | `730462754195acb17eb829a638b5b3ac27f83f03` |
+| `fork_3775e2685/ladruno_basis.py` | `Ladruno_scripts/ladruno_recorder_tests/ladruno_basis.py` | `2c1f178877797e7977f66b3bf826fa8f9b1292a7` |
+
 The fork commits no `.ladruno` with a `PORE_PRESSURE` field, so this one is **made** from
 `particles_v1m2.ladruno` by `make_pore_pressure_fixture.py`, which adds the group in the
 writer's encoding (`LadrunoMPMIO.cpp`'s field table at the pin). Its values are

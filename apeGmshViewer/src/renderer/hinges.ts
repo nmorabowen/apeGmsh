@@ -12,7 +12,7 @@ import type { State } from "../state/types.ts";
 import { themeTokens, toHexNumber, type ThemeMode } from "../theme/tokens.ts";
 import { toLinear } from "./colormapTexture.ts";
 import type { StepValues } from "./contour.ts";
-import type { FullPositions } from "./deform.ts";
+import { overlayInputs, type FullPositions } from "./deform.ts";
 import { makeNodePoints, setNodeSize } from "./nodes.ts";
 
 /** The size until the effects have chosen one for the model. */
@@ -30,6 +30,8 @@ export class HingesLayer {
   private planes: THREE.Plane[] = [];
   private theme: ThemeMode = "dark";
   private appliedKey: string | null = null;
+  /** the hidden list the last build filtered by: `buildHinges3D` filters by membership, so its identity is the key, not its length */
+  private appliedHidden: readonly string[] | null = null;
   private drawnStep: HingeStepData | null = null;
   private drawnStage: number | null = null;
   private drawnSize: number | null = null;
@@ -71,6 +73,7 @@ export class HingesLayer {
     const was = this.root.visible;
     this.root.visible = false;
     this.appliedKey = null;
+    this.appliedHidden = null;
     this.drawnStep = null;
     this.drawnStage = null;
     this.drawn = { count: 0, unplaced: 0, noValue: 0, top: null, size: 0 };
@@ -99,12 +102,13 @@ export class HingesLayer {
       if (this.drawnStage === at.stage && this.drawnStep && !failed) return this.applySize(size);
     }
     const data = here?.hinges ?? null;
-    const key = [s.mesh.linePositions.id, full ? full.key : "base", s.hinges.colorBy, s.visibility.hidden.length].join("|");
-    if (key === this.appliedKey && data === this.drawnStep && stage === this.drawnStage) return this.applySize(size);
+    const key = [s.mesh.linePositions.id, full ? full.key : "base", s.hinges.colorBy].join("|");
+    if (key === this.appliedKey && s.visibility.hidden === this.appliedHidden && data === this.drawnStep && stage === this.drawnStage) return this.applySize(size);
     const join = data ? hingeJoinOf(s) : null;
     const idOf = join?.ok ? (d: string) => join.byDeclPath.get(d) : null;
-    const g = buildHinges3D(s, blobs, data, idOf, full ? { drawnLinePositions: full.line, drawnTriPositions: full.tri } : undefined);
+    const g = buildHinges3D(s, blobs, data, idOf, overlayInputs(full, s.mesh, blobs));
     this.appliedKey = key;
+    this.appliedHidden = s.visibility.hidden;
     this.drawnStep = data;
     this.drawnStage = stage;
     this.drawn = { count: g.count, unplaced: g.unplaced, noValue: g.noValue, top: g.top, size };

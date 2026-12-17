@@ -3,6 +3,7 @@
 // panels import it from there. A slice file imports sibling files, never the barrel.
 
 import type { Field } from "../../chain/resolve.ts";
+import type { BuildingState } from "./building.ts";
 import type { Definitions, NeutralLoads, OpsFamily, Param, SectionProfile, SequenceZone } from "../../model/types.ts";
 
 /**
@@ -411,6 +412,8 @@ export interface ModelLoad {
   /** neutral `/loads/{nodal,element,sp}/{case}` tables; null when the file has none */
   neutralLoads?: NeutralLoads | null;
   sequence: SequenceZone;
+  /** ADR 0143: the `/building` slice derived from the zone (state/building.ts) */
+  building: BuildingState;
   lineage: Lineage | null;
   stageElements: StageElements;
   /** V4d: the model's spatial dimension; absent means not read (nothing is taken to be 2-D) */

@@ -32,6 +32,13 @@ SNAPSHOT = REPO / "tests" / "fixtures" / "mpm_fork_surface" / "surface.json"
 SOURCE = "SRC/domain/pattern/ladrunoMPM/OPS_LadrunoMPM.cpp"
 FUNCTION = "int OPS_LadrunoMPM(void)"
 
+#: Subcommands the parser dispatches but its usage line leaves out, each read
+#: by hand in the parser. At ``ladruno-v20261216`` (3775e2685) the usage line
+#: omits ``solver`` (fork WP-306, the mode-A direct or matrix-free solve). A
+#: name here that the usage line does name is refused as stale, so the entry
+#: goes once the fork's usage line catches up.
+USAGE_LINE_OMITS: frozenset[str] = frozenset({"solver"})
+
 
 class SurfaceError(RuntimeError):
     """The parser source does not read as the dispatch this script expects."""
@@ -102,6 +109,12 @@ def extract_subcommands(text: str) -> list[str]:
     usage = _usage(body)
     if not dispatch:
         raise SurfaceError(f"{SOURCE}: no `sub == \"...\"` dispatch in `{FUNCTION}`")
+    stale = USAGE_LINE_OMITS & usage
+    if stale:
+        raise SurfaceError(
+            f"{SOURCE}: the usage line now names {sorted(stale)}: remove "
+            f"{'them' if len(stale) > 1 else 'it'} from USAGE_LINE_OMITS")
+    usage |= USAGE_LINE_OMITS & dispatch
     if dispatch != usage:
         raise SurfaceError(
             f"{SOURCE}: the dispatch and the usage line disagree; only "

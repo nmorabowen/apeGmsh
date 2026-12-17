@@ -4,7 +4,8 @@ Two decks, emitted by ``apeSees.py`` with their particle sets, run on the
 pinned fork in a fresh process whose working directory is not the deck's
 folder (so the set is found only through the deck's anchored ``-file`` line).
 Each run's ``.ladruno`` passes the fork's own validator
-(``ladruno_format.validate``, vendored in ``tests/fixtures/mpm``) and is read
+(``ladruno_format.validate`` at the pin, vendored in
+``tests/fixtures/mpm/fork_3775e2685/``) and is read
 back through ``Results.particles`` (ADR 0134 D3, "after M2").
 
 * Deck A, free fall under a ramped gravity: a 1.0 x 0.4 block lattice-seeded
@@ -108,6 +109,9 @@ def ladruno_format() -> Iterator[ModuleType]:
     saved_path = list(sys.path)
     saved = {n: sys.modules.pop(n, None) for n in names}
     sys.path.insert(0, str(_FIXTURES))
+    # The checker at FORK_PIN: from minor 5 (WP-309) a particle-only stage's
+    # ON_DOMAIN holds the global series, which older copies call C2-EMPTY.
+    sys.path.insert(0, str(_FIXTURES / "fork_3775e2685"))
     try:
         yield importlib.import_module("ladruno_format")
     finally:
