@@ -57,6 +57,8 @@ import { pageHost, type Halo, type ViewportHost } from "./viewportHost.ts";
 import { NODE_SIZE_FALLBACK, ViewportPicker, type PickContext } from "./viewportPick.ts";
 import { ViewportCamera, type CameraContext } from "./viewportCamera.ts";
 import { nextSceneInputs, noHeldSources, type ColumnSources, type SceneDrawn, type SceneInputs } from "./sceneInputs.ts";
+import { FrameScheduler, SceneDigest } from "./sceneDigest.ts";
+import { setOpacity } from "./vertexBuffers.ts";
 
 export { regionLabel } from "./viewportPick.ts";
 
@@ -170,6 +172,13 @@ export class Viewport {
   private readonly page: ViewportHost;
   private readonly halo: Halo;
   private pending = false;
+  /** ADR 0145 D4: a pass of state-driven writes asks for a frame iff it changed the scene's digest (sceneDigest.ts). */
+  private readonly digests = new SceneDigest();
+  private readonly frames = new FrameScheduler(
+    () => this.digests.of(this.scene, [this.activeTheme, this.clip.planes]),
+    () => this.pending || this.continuous,
+    () => this.requestRender(),
+  );
   private readonly stopResize: () => void;
   private readonly unsubscribe: () => void;
   /** CPU time of the last renderer.render call (ms). */
@@ -352,7 +361,6 @@ export class Viewport {
       if (s.selection.decls.length || s.selection.nodes.length) this.setHighlight(s, false);
     }
     this.notifyView();
-    this.requestRender();
   }
 
   /** VA1: apply a `setCamera` request (ADR 0128 D1; viewportCamera.ts). */
@@ -412,7 +420,7 @@ export class Viewport {
     const self = this;
     const gizmo = new GizmoInteractor({
       // V4e3: a release ends the drag in the gizmo's own handler, and moves no plane; the caps are sliced right after it.
-      element: releaseAware(element, () => this.syncLayers()),
+      element: releaseAware(element, () => this.frames.pass(() => this.syncLayers())),
       rayAt: (x, y) => {
         this.aim(x, y);
         const r = this.raycaster.ray;
@@ -635,14 +643,18 @@ export class Viewport {
 
   private onState(s: State, prev: State | null): void {
     this.derive(s);
-    // VA1: the theme first, so a mesh built below takes its colours.
-    if (s.theme !== this.activeTheme) this.showTheme(s.theme);
-    // The camera write-back (once a frame while the view moves) changes nothing the scene is built from.
-    if (!onlyCameraChanged(s, prev)) {
-      this.onScene(s, prev);
-      // ADR 0143 S3: the building cut's marks, then its camera, after the scene it frames is built.
-      if (this.marks.sync(s.clip.view, s.building, s.mesh ? this.sliderBox() : null)) this.requestRender();
-      this.buildingCamera.sync(s, prev);
+    // The camera write-back (once a frame while the view moves) changes nothing the scene is built from: no pass.
+    const scene = !onlyCameraChanged(s, prev);
+    if (scene || s.theme !== this.activeTheme) {
+      this.frames.pass(() => {
+        // VA1: the theme first, so a mesh built below takes its colours.
+        if (s.theme !== this.activeTheme) this.showTheme(s.theme);
+        if (!scene) return;
+        this.onScene(s, prev);
+        // ADR 0143 S3: the cut's marks (an SVG, outside the digest), then its camera, after the scene it frames is built.
+        if (this.marks.sync(s.clip.view, s.building, s.mesh ? this.sliderBox() : null)) this.requestRender();
+        this.buildingCamera.sync(s, prev);
+      });
     }
     // VA1: each new setCamera request once, after the scene it frames is built.
     const req = s.camera.request;
@@ -650,8 +662,8 @@ export class Viewport {
   }
 
   private onScene(s: State, prev: State | null): void {
-    // V4e1: the planes move in place; `clip.beforeRender` puts them on every material in the scene before each frame.
-    if ((!prev || s.clip !== prev.clip) && this.clip.sync(s.clip)) this.requestRender();
+    // V4e1: the planes move in place (in the digest); `clip.beforeRender` puts them on every material before each frame.
+    if (!prev || s.clip !== prev.clip) this.clip.sync(s.clip);
     this.syncGizmos(s, prev);
     this.onGeometry(s, prev);
     if (!prev || s.mesh !== prev.mesh) {
@@ -688,7 +700,6 @@ export class Viewport {
       // Only the markers: what is drawn has not changed, so the scene is not rebuilt.
       if (!this.drawn) return;
       this.buildNodePoints(s, s.mesh, this.drawn, this.full ?? this.x.positions!);
-      this.requestRender();
       return;
     }
     if (!this.nodePoints) return;
@@ -697,7 +708,6 @@ export class Viewport {
     if (this.nodePoints.visible === nodes && m.size === size) return;
     this.nodePoints.visible = nodes;
     setNodeSize(this.nodePoints, size);
-    this.requestRender();
   }
 
   /** Where the beam stations for the Gauss markers come from (app.ts wires the effects). */
@@ -731,12 +741,13 @@ export class Viewport {
    * the camera on the particles.
    */
   showParticles(frame: ParticleFrame | null): void {
-    this.particleFrame = frame;
-    this.particles.show(frame, this.particleLook());
-    // Particles alone keep no width for the right rail (`panelWidth`): drawn or cleared, the frustum follows.
-    this.syncCameraFrustum();
-    if (frame?.fit) this.fitParticles(null);
-    this.requestRender();
+    this.frames.pass(() => {
+      this.particleFrame = frame;
+      this.particles.show(frame, this.particleLook());
+      // Particles alone keep no width for the right rail (`panelWidth`): drawn or cleared, the frustum follows.
+      this.syncCameraFrustum();
+      if (frame?.fit) this.fitParticles(null);
+    });
   }
 
   /**
@@ -759,12 +770,13 @@ export class Viewport {
    * or null to clear. The first frame of a standalone AEM file fits the camera once.
    */
   showAem(frame: AemFrame | null): void {
-    this.aemFrame = frame;
-    this.aem.show(frame, aemLookFor(this.activeTheme));
-    this.aemArrows.showFrame(frame, this.aem.bounds()?.radius ?? 1);
-    this.syncCameraFrustum();
-    if (frame?.fit) this.fitAem(null);
-    this.requestRender();
+    this.frames.pass(() => {
+      this.aemFrame = frame;
+      this.aem.show(frame, aemLookFor(this.activeTheme));
+      this.aemArrows.showFrame(frame, this.aem.bounds()?.radius ?? 1);
+      this.syncCameraFrustum();
+      if (frame?.fit) this.fitAem(null);
+    });
   }
 
   /** Fit the camera to the drawn AEM rigid blocks (plan view for 2-D, isometric for 3-D). */
@@ -781,14 +793,22 @@ export class Viewport {
   /** Where the 3-D line diagram's step data comes from (app.ts wires the effects). */
   setLineDiagramSource(source: () => { key: string; step: LadrunoLineStationStep } | null): void {
     this.sources.lineDiagram = source;
-    this.derive();
-    this.syncLayers();
+    this.resync(false);
+  }
+
+  /** A source the effects set changed: derive SceneInputs again and sync what reads them, as one pass. */
+  private resync(recolour: boolean): void {
+    this.frames.pass(() => {
+      this.derive();
+      if (recolour) this.recolour(this.store.get());
+      this.syncLayers();
+    });
   }
 
   /**
    * ADR 0145 D3: every registered layer follows the state and this viewport's SceneInputs (layers/registry.ts), each
    * only when something it declares it reads was replaced. A count a layer measured for its card is dispatched once
-   * the pass is over.
+   * the pass is over. Its caller's pass asks for the frame (ADR 0145 D4).
    */
   private syncLayers(s: State = this.store.get()): void {
     const c: LayerContext = {
@@ -796,7 +816,7 @@ export class Viewport {
       dragging: this.gizmoInput.dragging || this.sliding,
       report: (e, due) => queueMicrotask(() => (!due || due(this.store.get())) && this.store.dispatch(e)),
     };
-    if (this.layers.sync(s, this.x, c)) this.requestRender();
+    this.layers.sync(s, this.x, c);
   }
 
   /**
@@ -814,7 +834,7 @@ export class Viewport {
       const moved = s.clip.planes.find((p) => prev.clip.planes.find((q) => q.id === p.id)?.offset !== p.offset);
       if (moved) this.gizmos.setSlide(moved.id);
     }
-    if (changed || this.sliding) this.requestRender();
+    if (changed || this.sliding) this.requestRender(); // the handles: the HUD pass's, outside the scene digest
   }
 
   /** V4e3: a panel offset slider is held (true) or released (app.ts wires the planes panel). */
@@ -823,17 +843,19 @@ export class Viewport {
     this.sliding = on;
     if (!on) this.gizmos.setSlide(null);
     // V4e3: the caps hide while a plane is held and are sliced again once it is released.
-    this.syncLayers();
-    this.requestRender();
+    this.frames.pass(() => this.syncLayers());
+    this.requestRender(); // the slide's fill and fade: the gizmo HUD's, outside the scene digest
   }
 
   /** V4d: where the deformed shape's displacement comes from (app.ts wires the effects). */
   setDisplacementSource(source: () => DisplacementData | null): void {
     this.sources.displacement = source;
-    const s = this.store.get();
-    this.derive(s);
-    this.redeform(s);
-    this.syncLayers(s);
+    this.frames.pass(() => {
+      const s = this.store.get();
+      this.derive(s);
+      this.redeform(s);
+      this.syncLayers(s);
+    });
   }
 
   /** The ghost shows behind a deformed mesh, when the user asked for it. */
@@ -851,7 +873,6 @@ export class Viewport {
     const info = s.mesh;
     if (!info || !this.drawn) return;
     const next = this.x.positions!;
-    let changed = false;
     if (next !== this.full) {
       this.full = next;
       const lineSrc = s.visibility.showOffsets && next.clearLine ? next.clearLine : next.line;
@@ -904,14 +925,8 @@ export class Viewport {
       if (this.ghost) applyGhostVisibility(this.ghost, s.visibility.edges, next, s.visibility.opacity);
       // The selection outline follows the moved vertices (no pulse: the selection did not change).
       if (selectedElementsOf(s).length || s.selection.nodes.length) this.setHighlight(s, false);
-      changed = true;
     }
-    const ghost = this.ghostWanted(s) && s.phase.at?.kind !== "geometry";
-    if (ghost !== this.ghost.visible) {
-      this.ghost.visible = ghost;
-      changed = true;
-    }
-    if (changed) this.requestRender();
+    if (this.ghost.visible !== (this.ghostWanted(s) && s.phase.at?.kind !== "geometry")) this.ghost.visible = !this.ghost.visible;
   }
 
   /**
@@ -994,17 +1009,13 @@ export class Viewport {
   /** V4c1: where the contour's step data comes from (app.ts wires the effects). */
   setStepSource(source: () => StepValues | null): void {
     this.sources.step = source;
-    this.derive();
-    this.recolour(this.store.get());
-    this.syncLayers();
+    this.resync(true);
   }
 
   /** VU7b-2, VU16, VU10: where the column contours' values come from (app.ts wires the feeds). */
   setColumnSources(sources: ColumnSources): void {
     Object.assign(this.sources, sources);
-    this.derive();
-    this.recolour(this.store.get());
-    this.syncLayers();
+    this.resync(true);
   }
 
   /**
@@ -1086,7 +1097,6 @@ export class Viewport {
     // #3195: the plain lines too, from (start, end) ramp coordinates per segment.
     if (this.lines) setLineRamp(this.lines, this.subsetLineU(info, this.drawn.lineMap, this.drawnLineMap ?? this.drawn.lineMap, c.lineU), c.cmap);
     this.contourApplied = c.key;
-    this.requestRender();
   }
 
   /** A contour surface's ramp coordinates, in place, and its material's colormap (VF-a). */
@@ -1115,10 +1125,7 @@ export class Viewport {
     this.markers.visible = !onGeometry;
     // A geometry opened alone is framed when it first shows.
     if (show && !wasShown && !s.mesh && this.geometryInfo) this.frameGeometry(this.geometryInfo);
-    if (!prev || s.geometry !== prev.geometry || s.phase !== prev.phase || s.artifacts !== prev.artifacts) {
-      this.notifyView();
-      this.requestRender();
-    }
+    if (!prev || s.geometry !== prev.geometry || s.phase !== prev.phase || s.artifacts !== prev.artifacts) this.notifyView();
   }
 
   private setGeometry(g: GeometryInfo | null): void {
@@ -1294,7 +1301,7 @@ export class Viewport {
     this.clear(this.ghost);
     this.clear(this.markers);
     this.notifyView();
-    if (!info) return this.requestRender();
+    if (!info) return;
     this.indexOf(info);
     const s = this.store.get();
     this.rebuild(s, info);
@@ -1497,7 +1504,6 @@ export class Viewport {
     this.setMarkers(info);
     this.applyVisibility(s, false);
     this.applyDim(selectedElementsOf(s).length > 0);
-    this.requestRender();
   }
 
   /** Edges on or off, opacity, and the hidden set (a rebuild when it changed). */
@@ -1519,23 +1525,14 @@ export class Viewport {
       if (!mesh) continue;
       const opacity = s.visibility.opacity;
       mesh.visible = opacity > 0;
-      const m = mesh.material as THREE.MeshStandardMaterial;
-      m.transparent = opacity < 1;
-      m.opacity = opacity;
-      m.depthWrite = opacity >= 1;
-      m.needsUpdate = true;
+      setOpacity(mesh.material as THREE.MeshStandardMaterial, opacity);
     }
     if (this.frameFaces) {
       const baseOpacity = s.visibility.opacity;
       const effOpacity = s.lineDiagram?.on ? Math.min(baseOpacity, 0.25) : baseOpacity;
       this.frameFaces.visible = effOpacity > 0;
-      const m = this.frameFaces.material as THREE.MeshStandardMaterial;
-      m.transparent = effOpacity < 1;
-      m.opacity = effOpacity;
-      m.depthWrite = effOpacity >= 1;
-      m.needsUpdate = true;
+      setOpacity(this.frameFaces.material as THREE.MeshStandardMaterial, effOpacity);
     }
-    this.requestRender();
   }
 
   /** Dim or restore the unselected model. */
@@ -1641,7 +1638,7 @@ export class Viewport {
     this.applyDim(selected.length > 0 || nodes.length > 0);
     if (!info || !this.drawn || (selected.length === 0 && nodes.length === 0)) {
       this.halo.release();
-      return this.requestRender();
+      return;
     }
     // ADR 0138 D8: an index over what is drawn. The fill shares the faces' position buffer, so it follows the deformed shape.
     const idx = this.indexOf(info);
@@ -1674,7 +1671,6 @@ export class Viewport {
     );
     for (const o of objects) this.highlight.add(o);
     if (pulse) this.halo.pulse();
-    this.requestRender();
   }
 
   /** The element under a client-space point, or null. Lines win over faces. */
@@ -1770,6 +1766,7 @@ export class Viewport {
   }
 
   requestRender(): void {
+    this.frames.external(); // D4, defensive (no viewport test): a frame not the scheduler's own drew an undigested scene
     if (this.pending || this.continuous) return;
     this.pending = true;
     this.page.frame(() => {
@@ -1786,6 +1783,7 @@ export class Viewport {
     const view = this.gizmoView();
     const fading = this.gizmos.frame(view, typeof document === "undefined" ? null : freeRectOf(view.width, view.height, chromeRects(document, view)));
     this.renderer.render(this.scene, this.camera);
+    this.frames.drawn();
     if (this.highlight.children.length) this.halo.render(this.scene, this.camera);
     this.gizmos.renderHud(this.renderer);
     // ADR 0143 S3: the building cut's mark for this camera (hidden while the view is looked at along its axis).

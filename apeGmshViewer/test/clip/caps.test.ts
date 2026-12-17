@@ -172,6 +172,7 @@ test("F-EXEMPT: renderNow cuts the model and never a cap, by its own plane or an
   const receiver = {
     clip, scene, camera, gizmos: new PlaneGizmos(), marks: new BuildingMarks(), gizmoView: () => ({ camera, width: 1, height: 1 }),
     renderer: { render: () => {}, autoClear: true, clearDepth: () => {} }, highlight: new THREE.Group(), halo: { pulsing: false, render: () => {} }, lastRenderMs: 0, requestRender: () => {},
+    frames: { drawn: () => {} },
   };
   proto.renderNow.call(receiver);
   assert.equal((model.material as THREE.Material).clippingPlanes, clip.planes, "the model is cut");
@@ -377,6 +378,8 @@ function dragRig(h: H) {
     pickAt: () => null,
     pointAt: () => null,
     requestRender: () => {},
+    // ADR 0145 D4: a released gizmo's caps sync is one pass of the scheduler (a pass that only runs its writes here).
+    frames: { pass: (writes: () => unknown) => writes() },
   };
   const { gizmo } = proto.wireInput.call(receiver);
   receiver["gizmoInput"] = gizmo;

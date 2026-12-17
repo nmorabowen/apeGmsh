@@ -594,6 +594,7 @@ test("LayerSet: a layer syncs when a declared read is replaced, not on an undecl
     reads: ["hinges"],
     uses: ["theme"],
     viewport: ["dragging"],
+    cursor: [],
     make: () => ({ root: new THREE.Group(), dispose: () => {} }),
     sync: () => {
       calls++;
@@ -622,6 +623,45 @@ test("LayerSet: a layer syncs when a declared read is replaced, not on an undecl
   fail = false;
   set.sync(s3, { theme: "light" } as unknown as SceneInputs, c(true));
   assert.equal(calls, 6, "the sync that threw runs again on the next pass");
+});
+
+test("LayerSet (ADR 0145 S7a): a structure read replaced builds, only cursor reads replaced updates, and an undeclared cursor entry is refused", () => {
+  const spec: LayerSpec = {
+    card: null,
+    reads: ["hinges", "phase"],
+    uses: ["drawn", "positions"],
+    viewport: [],
+    cursor: ["phase.at.step", "positions"],
+    make: () => ({ root: new THREE.Group(), dispose: () => {} }),
+    sync: () => true,
+  };
+  const set = new LayerSet({ spec });
+  const c: LayerContext = { blobs: undefined as never, dragging: false, report: () => {} };
+  const tally = () => ({ ...set.tally.spec });
+  const hinges = { on: true }, axis: unknown[] = [];
+  const at = (stage: number, step: number, ax = axis) => ({ hinges, phase: { axis: ax, at: { kind: "results", stage, step } } }) as unknown as State;
+  const drawn = {}, p0 = {}, p1 = {};
+  set.sync(at(0, 0), { drawn, positions: p0 } as unknown as SceneInputs, c);
+  assert.deepEqual(tally(), { build: 1, update: 0 }, "the first sync builds");
+  set.sync(at(0, 1), { drawn, positions: p1 } as unknown as SceneInputs, c);
+  assert.deepEqual(tally(), { build: 1, update: 1 }, "a step and its positions (cursor reads) replaced: an update");
+  set.sync(at(0, 1), { drawn, positions: p1 } as unknown as SceneInputs, c);
+  assert.deepEqual(tally(), { build: 1, update: 1 }, "nothing replaced: skipped");
+  set.sync(at(0, 1), { drawn, positions: p1 } as unknown as SceneInputs, c);
+  assert.deepEqual(tally(), { build: 1, update: 1 }, "a new phase object equal but for nothing: skipped (the mask compares primitives)");
+  set.sync(at(1, 2), { drawn, positions: p0 } as unknown as SceneInputs, c);
+  assert.deepEqual(tally(), { build: 2, update: 1 }, "another stage under `phase` (its unmasked part) with the cursor reads: a build");
+  set.sync(at(1, 2, []), { drawn, positions: p0 } as unknown as SceneInputs, c);
+  assert.deepEqual(tally(), { build: 3, update: 1 }, "`phase.axis` replaced: a build");
+  set.sync(at(1, 2), { drawn: {}, positions: p0 } as unknown as SceneInputs, c);
+  assert.deepEqual(tally(), { build: 4, update: 1 }, "a SceneInputs structure read replaced: a build");
+  assert.throws(() => new LayerSet({ spec: { ...spec, cursor: ["resultStep"] } }), /spec's cursor names resultStep, which its reads and uses do not declare/);
+  assert.throws(() => new LayerSet({ spec: { ...spec, cursor: ["phases.at"] } }), /spec's cursor names phases\.at/);
+  // A whole structure read named as a cursor (review of #3431: the hinges' cursor given "hinges", "mesh" and "drawn"
+  // left O7 green, as every build counted as an update): refused, outside the cursor's domain.
+  for (const whole of ["mesh", "drawn", "phase"]) {
+    assert.throws(() => new LayerSet({ spec: { ...spec, reads: [...spec.reads, whole] as typeof spec.reads, cursor: [...spec.cursor, whole] as typeof spec.cursor } }), new RegExp(`spec's cursor names ${whole}, which is not a cursor read`));
+  }
 });
 
 /**

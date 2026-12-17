@@ -159,6 +159,32 @@ export function gatherInto(src: Float32Array, map: Int32Array, stride: number, d
 }
 
 /**
+ * `gatherInto` an existing `dst`, reporting whether any float changed: an unchanged buffer is not uploaded again, and
+ * its version stays, so the scene digest asks for no frame (ADR 0145 D4). A sparse probe of the primitives first: a
+ * changed step differs nearly everywhere, so the probe finds it and the gather is the whole cost (a model's fixed base
+ * keeps a long unchanged run a front-to-back scan would read first); only when every probe matches does a full
+ * compare decide. Two NaNs are the same float.
+ */
+function regather(src: Float32Array, map: Int32Array, stride: number, dst: Float32Array): boolean {
+  if (dst.length !== map.length * stride) throw new RangeError(`regather: ${dst.length} floats for ${map.length} primitives of ${stride}`);
+  const n = map.length;
+  const differs = (d: number): boolean => {
+    const o = map[d]! * stride, at = d * stride;
+    for (let k = 0; k < stride; k++) {
+      const v = src[o + k]!, w = dst[at + k]!;
+      if (v !== w && (v === v || w === w)) return true;
+    }
+    return false;
+  };
+  const probe = Math.max(1, n >> 6);
+  let changed = false;
+  for (let d = 0; d < n && !changed; d += probe) changed = differs(d);
+  for (let d = 0; d < n && !changed; d++) changed = differs(d);
+  if (changed) gatherInto(src, map, stride, dst);
+  return changed;
+}
+
+/**
  * Write the drawn primitives' positions into the faces and lines in place,
  * then refresh what reads them: the face normals (lighting), and both
  * objects' bounding box and sphere, which the raycaster tests before any
@@ -174,25 +200,28 @@ export function writePositions(
   if (edges) {
     // The outline edges, 6 floats each, through the same original-index map the viewport drew them with.
     const a = edges.object.geometry.getAttribute("position") as THREE.BufferAttribute;
-    gatherInto(full.edge, edges.map, 6, a.array as Float32Array);
-    a.needsUpdate = true;
-    edges.object.geometry.computeBoundingSphere();
+    if (regather(full.edge, edges.map, 6, a.array as Float32Array)) {
+      a.needsUpdate = true;
+      edges.object.geometry.computeBoundingSphere();
+    }
   }
   if (faces) {
     const a = faces.geometry.getAttribute("position") as THREE.BufferAttribute;
-    gatherInto(full.tri, drawn.triMap, 9, a.array as Float32Array);
-    a.needsUpdate = true;
-    faces.geometry.computeVertexNormals();
-    faces.geometry.computeBoundingBox();
-    faces.geometry.computeBoundingSphere();
+    if (regather(full.tri, drawn.triMap, 9, a.array as Float32Array)) {
+      a.needsUpdate = true;
+      faces.geometry.computeVertexNormals();
+      faces.geometry.computeBoundingBox();
+      faces.geometry.computeBoundingSphere();
+    }
   }
   if (lines) {
     // LineSegmentsGeometry keeps the positions as one interleaved buffer, 6 floats per segment (start xyz, end xyz).
     const a = lines.geometry.getAttribute("instanceStart") as THREE.InterleavedBufferAttribute;
-    gatherInto(full.line, drawn.lineMap, 6, a.data.array as Float32Array);
-    a.data.needsUpdate = true;
-    lines.geometry.computeBoundingBox();
-    lines.geometry.computeBoundingSphere();
+    if (regather(full.line, drawn.lineMap, 6, a.data.array as Float32Array)) {
+      a.data.needsUpdate = true;
+      lines.geometry.computeBoundingBox();
+      lines.geometry.computeBoundingSphere();
+    }
   }
 }
 
@@ -332,6 +361,8 @@ function ghostComposite(): THREE.Mesh[] {
     t.renderOrder = renderOrder;
     t.frustumCulled = false;
     t.userData["clipExempt"] = true;
+    // ADR 0145 D4: its draw range and `below` are written as it draws, each frame: outside the scene digest.
+    t.userData["frameDriven"] = true;
     return t;
   };
   const quad = triangle("ghost composite under", COMPOSITE_UNDER);

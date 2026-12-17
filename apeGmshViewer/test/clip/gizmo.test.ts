@@ -183,6 +183,8 @@ function rig(s0: State, camPos: readonly number[], box: Box = BOX, chrome: ((x: 
     selectAt: proto.selectAt,
     // V4e3: a release re-syncs the layers, the caps among them (test/clip/caps.test.ts drives the real one).
     syncLayers: () => {},
+    // ADR 0145 D4: that re-sync is one pass of the scheduler (a pass that only runs its writes here).
+    frames: { pass: (writes: () => unknown) => writes() },
     pickAt: (x: number, y: number) => {
       picks.push([x, y]);
       return null;
@@ -252,6 +254,7 @@ test("G-EXEMPT: renderNow cuts the model and never a trace or a fill, by its own
     gizmoView: () => ({ camera, width: W, height: W, left: 0, top: 0 }),
     renderer: { render: (sc: THREE.Scene) => sc === gizmos.hud && huds.push(sc), autoClear: true, clearDepth: () => {} },
     highlight: new THREE.Group(), halo: { pulsing: false, render: () => {} }, lastRenderMs: 0, requestRender: () => {},
+    frames: { drawn: () => {} },
   };
   proto.renderNow.call(receiver);
   assert.equal((model.material as THREE.Material).clippingPlanes, clip.planes, "the model is cut");

@@ -62,6 +62,11 @@ function materialLook(m: THREE.Material): string {
   if (r["map"]) parts.push(`map=${look(r["map"])}`);
   const uniforms = (m as THREE.ShaderMaterial).uniforms;
   if (uniforms) for (const k of Object.keys(uniforms).sort()) parts.push(`u.${k}=${look(uniforms[k]!.value)}`);
+  // A patched built-in material's own uniforms (renderer/loads.ts `instanced`, renderer/nodes.ts), where it keeps them.
+  for (const where of ["uniforms", "nodeUniforms"] as const) {
+    const patch = m.userData[where] as Record<string, { value: unknown }> | undefined;
+    if (patch) for (const k of Object.keys(patch).sort()) parts.push(`${where}.${k}=${look(patch[k]!.value)}`);
+  }
   return parts.join(" ");
 }
 

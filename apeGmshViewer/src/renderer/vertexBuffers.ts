@@ -1,0 +1,69 @@
+// ADR 0145 S7a: a layer's update in place. A scrub, a playback or a deform-scale drag moves a drawing's vertices, rarely
+// how many there are; writing them into the buffers the GPU already holds keeps a cursor update from allocating
+// (O7, test/contract/incremental.test.ts). A buffer is reused only at its exact size, so an attribute always holds the
+// vertices drawn and nothing else.
+
+import * as THREE from "three";
+
+/**
+ * `head` holds `values` at its start, float for float (two NaNs are the same float). A sparse probe first: values that
+ * changed differ nearly everywhere, so it finds one at once; only when every probe matches does the full compare decide.
+ */
+export function sameFloats(head: Float32Array, values: Float32Array): boolean {
+  const n = values.length;
+  const same = (i: number): boolean => {
+    const a = head[i]!, b = values[i]!;
+    return a === b || (a !== a && b !== b);
+  };
+  const probe = Math.max(1, n >> 6);
+  for (let i = 0; i < n; i += probe) if (!same(i)) return false;
+  for (let i = 0; i < n; i++) if (!same(i)) return false;
+  return true;
+}
+
+/**
+ * Draw `values` (each a vertex attribute of 3 components, all of one vertex count) with `geometry`: written into its
+ * attributes when each has that size, else into new ones (the geometry's old GPU buffers freed); an attribute whose values
+ * are unchanged is left as it is. When anything was written its bounds are cleared, so the next pick or cull measures
+ * the vertices drawn now.
+ */
+export function writeVertices(geometry: THREE.BufferGeometry, values: Readonly<Record<string, Float32Array>>): void {
+  const entries = Object.entries(values);
+  const count = entries.length ? entries[0]![1].length / 3 : 0;
+  for (const [name, v] of entries) {
+    if (v.length !== count * 3) throw new Error(`writeVertices: ${name} holds ${v.length / 3} vertices, not ${count}`);
+  }
+  const fits = entries.every(([name, v]) => {
+    const a = geometry.getAttribute(name) as THREE.BufferAttribute | undefined;
+    return a !== undefined && a.itemSize === 3 && a.array.length === v.length;
+  });
+  if (!fits) {
+    // Frees the GPU buffers of the attributes it replaces; the geometry uploads its new ones on its next draw.
+    geometry.dispose();
+    for (const [name, v] of entries) geometry.setAttribute(name, new THREE.BufferAttribute(new Float32Array(v.length), 3));
+  }
+  let written = false;
+  for (const [name, v] of entries) {
+    const a = geometry.getAttribute(name) as THREE.BufferAttribute;
+    const array = a.array as Float32Array;
+    // An attribute whose values are the same is not uploaded again, and its version stays (ADR 0145 D4: no frame).
+    if (fits && sameFloats(array, v)) continue;
+    array.set(v);
+    a.needsUpdate = true;
+    written = true;
+  }
+  if (!written) return;
+  geometry.boundingSphere = null;
+  geometry.boundingBox = null;
+}
+
+/**
+ * A face material's opacity. Only a change of `transparent` recompiles it (three's OPAQUE define), so only then is it
+ * marked for update: a material version bumped on every pass would be a frame on every pass (ADR 0145 D4).
+ */
+export function setOpacity(m: THREE.MeshStandardMaterial, opacity: number): void {
+  if (m.transparent !== opacity < 1) m.needsUpdate = true;
+  m.transparent = opacity < 1;
+  m.opacity = opacity;
+  m.depthWrite = opacity >= 1;
+}

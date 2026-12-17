@@ -608,6 +608,8 @@ export class PlaneGizmos {
     this.clock = clock;
     this.root.name = "plane-gizmos";
     this.root.userData["clipExempt"] = true;
+    // ADR 0145 D4: laid out each frame (`frame`), outside the scene digest; the viewport asks for the frames their state needs.
+    this.root.userData["frameDriven"] = true;
     this.root.raycast = NO_RAYCAST;
     this.hud.name = "plane-handles";
   }

@@ -15,6 +15,8 @@ export interface Adr0145Baseline {
   readonly positionsImporters: number;
   /** KNOWN's length (test/contract/scene.test.ts) */
   readonly known: number;
+  /** the `.requestRender()` call sites under src (test/contract/scheduler.test.ts): what asks for a frame besides the digest scheduler */
+  readonly requestRender: number;
   /** O2's idle frames of the scripted walk, at most, per fixture; exceeded fails, beaten only prints a diagnostic (test/contract/scene.test.ts) */
   readonly idle: Readonly<Record<string, number>>;
   /** module-level state in src/renderer and src/state, as `<file>:<name>` (test/contract/moduleState.test.ts) */
@@ -52,8 +54,8 @@ function exactKeys(o: unknown, keys: readonly string[], where: string): Record<s
 
 /** The baseline, checked: every key known, every count a non-negative integer, every list of names without repeats. */
 export function readBaseline(text: string = readFileSync(BASELINE_PATH, "utf8")): Adr0145Baseline {
-  const b = exactKeys(JSON.parse(text), ["comment", "kernelImporters", "positionsImporters", "known", "idle", "moduleState"], "the file");
-  for (const k of ["kernelImporters", "positionsImporters", "known"] as const) if (!isCount(b[k])) fail(`${k} is not a count`);
+  const b = exactKeys(JSON.parse(text), ["comment", "kernelImporters", "positionsImporters", "known", "requestRender", "idle", "moduleState"], "the file");
+  for (const k of ["kernelImporters", "positionsImporters", "known", "requestRender"] as const) if (!isCount(b[k])) fail(`${k} is not a count`);
   const idle = b["idle"];
   if (typeof idle !== "object" || idle === null || Array.isArray(idle)) fail("idle is not an object");
   for (const [k, v] of Object.entries(idle)) if (!isCount(v)) fail(`idle.${k} is not a count`);
