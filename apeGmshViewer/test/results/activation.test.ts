@@ -3,7 +3,7 @@
 // fixtures/staged_activation.oracle.json, written outside the app by
 // scripts/make_viewer_results_fixtures.py), and each of the four states
 // (filtered, unstaged, ambiguous, absent) has its case. The hide itself goes
-// through renderer/visible.ts: the drawn primitives of an inactive element
+// through state/kernels/visible.ts: the drawn primitives of an inactive element
 // are not drawn.
 
 import assert from "node:assert/strict";

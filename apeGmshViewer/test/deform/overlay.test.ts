@@ -42,7 +42,7 @@ async function deformed(h: H, stage: number, k: number, scale: number): Promise<
   return { s, full: positionsFor(s, s.mesh!, h.blobs, h.effects.currentDisplacement(), null)! };
 }
 
-/** The drawn maps the viewport would use (renderer/visible.ts). */
+/** The drawn maps the viewport would use (state/kernels/visible.ts). */
 const drawnOf = (h: H, s: State) =>
   visibleMaps(s.mesh!.legend, s.visibility.hidden, h.blobs.i32(s.mesh!.lineGroup), h.blobs.i32(s.mesh!.triGroup), elementMaskOf(s, s.mesh!, h.blobs));
 

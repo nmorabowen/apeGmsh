@@ -1603,7 +1603,7 @@ test("each glyph shader compiles to its own program: the comb bars and the arrow
 // overlay hides an element's load exactly when the viewport does not draw the
 // element, and a stage name is refused the same way by activation, the overlay's
 // pattern stage and the span loads. The oracle is the viewport's own selector
-// (selectors.inactiveElements, which renderer/visible.ts draws through).
+// (selectors.inactiveElements, which state/kernels/visible.ts draws through).
 
 const vr1cTag = shoeState.decls[shoeState.mesh!.elements[0]!]!.element!.metas[0]!.tag;
 

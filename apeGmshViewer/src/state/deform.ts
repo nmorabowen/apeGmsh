@@ -214,7 +214,7 @@ export function spatialNdm(meta: Readonly<Record<string, Param | Param[]>>, neut
 /**
  * The drawn nodes and those of them with no displacement: each node once,
  * over the vertices of the drawn primitives (`lineMap`, `triMap`: original
- * indices, as renderer/visible.ts gives them), so a hidden or inactive
+ * indices, as state/kernels/visible.ts gives them), so a hidden or inactive
  * element's nodes do not count.
  */
 export function missingDrawnNodes(

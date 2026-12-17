@@ -227,17 +227,22 @@ const WALK_LENGTH = 8;
 const REPLAYED: ReadonlySet<Event["type"]> = new Set(["setPhase", "setResultStep", "setDeform", "setDeformScale", "setHidden", "isolate", "showAll"]);
 const DRAWN = GENERATORS.filter(([type]) => REPLAYED.has(type));
 
-/** Walk n > 0: WALK_LENGTH moves drawn from MOVES' replayed generators with seed n, each made for the state it starts from. */
-function* drawnWalk(seed: number, fixture: string, state: () => State): Generator<Move> {
+/**
+ * Walk n > 0: WALK_LENGTH moves drawn from MOVES' replayed generators with seed n, each made for the state it starts
+ * from. A move none of 40 draws applies to is dropped, and `note` says so (the walk is shorter than asked).
+ */
+function* drawnWalk(seed: number, fixture: string, state: () => State, note: (what: string) => void): Generator<Move> {
   const r = rngOf(seedFor(seed, fixture));
   for (let i = 0; i < WALK_LENGTH; i++) {
-    for (let tries = 0; tries < 40; tries++) {
+    let drawn = false;
+    for (let tries = 0; tries < 40 && !drawn; tries++) {
       const m = DRAWN[Math.floor(r() * DRAWN.length)]![1]({ state: state(), rng: r });
       if (m) {
+        drawn = true;
         yield { ...m, wait: true };
-        break;
       }
     }
+    if (!drawn) note(`walk ${seed}: move ${i + 1} of ${WALK_LENGTH} dropped, no generator applied in 40 draws`);
   }
 }
 
@@ -388,7 +393,7 @@ for (const [model, results] of FIXTURES) {
       const watch = watchFrames(h, v);
       for (const e of SETUP) h.store.dispatch(e);
       await settle(h, v.viewport, "the setup", watch.look);
-      const walk = seed === 0 ? movePool(h.store.get()) : drawnWalk(seed, name, () => h.store.get());
+      const walk = seed === 0 ? movePool(h.store.get()) : drawnWalk(seed, name, () => h.store.get(), (w) => t.diagnostic(w));
       const done: string[] = [];
       for (const m of walk) {
         for (const e of m.events) h.store.dispatch(e);
