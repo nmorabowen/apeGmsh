@@ -2,8 +2,27 @@
 // viewport's rebuild decision is testable without a GPU.
 
 import type { BlobStore } from "../blobs.ts";
-import { hiddenElementsOf, inactiveElements } from "../selectors.ts";
-import type { DeclPath, LegendEntry, MeshInfo, State } from "../types.ts";
+import { activationNow, hiddenElementsOf, inactiveElements } from "../selectors.ts";
+import type { ShownRule } from "../shownRule.ts";
+import type { Decl, DeclPath, LegendEntry, MeshInfo, State } from "../types.ts";
+
+/** The element ids and tags a step's `ON_ELEMENTS/ACTIVE` mask switches off, or null when it switches none off. */
+function deactivatedOf(stepElementActive: { readonly ids: Float64Array; readonly active: Uint8Array } | null | undefined): Set<number> | null {
+  if (!stepElementActive) return null;
+  let out: Set<number> | null = null;
+  const n = Math.min(stepElementActive.ids.length, stepElementActive.active.length);
+  for (let k = 0; k < n; k++) {
+    if (stepElementActive.active[k] === 0) {
+      out ??= new Set<number>();
+      out.add(stepElementActive.ids[k]!);
+    }
+  }
+  return out;
+}
+
+/** Whether a step deactivates the element: by its fem id or by any of its OpenSees tags. */
+const deactivates = (deactivated: ReadonlySet<number>, ef: NonNullable<Decl["element"]>): boolean =>
+  (ef.femId !== null && deactivated.has(ef.femId)) || ef.metas.some((m) => deactivated.has(m.tag));
 
 /** The stage-activation, per-step `ON_ELEMENTS/ACTIVE` mask, and hidden-declaration mask of the phase shown (V4b + Spotlight + ADR 0142 Slice 5), or null when nothing is masked. */
 export function elementMaskOf(
@@ -18,16 +37,7 @@ export function elementMaskOf(
   const legendDecls = new Set(info.legend.map((e) => e.decl).filter((d): d is DeclPath => d !== null));
   const hasNonLegendHidden =
     s.visibility.hidden.some((p) => !legendDecls.has(p) && s.decls[p]?.kind !== "physical_group") && hiddenSet.size > 0;
-  let stepDeactivated: Set<number> | null = null;
-  if (stepElementActive) {
-    const n = Math.min(stepElementActive.ids.length, stepElementActive.active.length);
-    for (let k = 0; k < n; k++) {
-      if (stepElementActive.active[k] === 0) {
-        stepDeactivated ??= new Set<number>();
-        stepDeactivated.add(stepElementActive.ids[k]!);
-      }
-    }
-  }
+  const stepDeactivated = deactivatedOf(stepElementActive);
   if (!hasInactive && !hasNonLegendHidden && stepDeactivated === null) return null;
   let mask: Uint8Array;
   if (hasNonLegendHidden || stepDeactivated !== null) {
@@ -39,10 +49,7 @@ export function elementMaskOf(
       let deact = 0;
       if (stepDeactivated !== null) {
         const ef = s.decls[declPath]?.element;
-        if (ef) {
-          if (ef.femId !== null && stepDeactivated.has(ef.femId)) deact = 1;
-          else if (ef.metas.some((m) => stepDeactivated.has(m.tag))) deact = 1;
-        }
+        if (ef && deactivates(stepDeactivated, ef)) deact = 1;
       }
       mask[i] = inact | hid | deact;
     }
@@ -50,6 +57,41 @@ export function elementMaskOf(
     mask = inactive!.mask;
   }
   return { mask, lineElement: blobs.i32(info.lineElement), triElement: blobs.i32(info.triElement) };
+}
+
+const sameSet = (a: ReadonlySet<unknown> | null, b: ReadonlySet<unknown> | null): boolean => a === b || (a !== null && b !== null && a.size === b.size && [...a].every((v) => b.has(v)));
+
+class Shown implements ShownRule {
+  private readonly decls: State["decls"];
+  private readonly hidden: ReadonlySet<DeclPath>;
+  private readonly inactiveTags: ReadonlySet<number> | null;
+  private readonly deactivated: ReadonlySet<number> | null;
+
+  constructor(decls: State["decls"], hidden: ReadonlySet<DeclPath>, inactiveTags: ReadonlySet<number> | null, deactivated: ReadonlySet<number> | null) {
+    this.decls = decls;
+    this.hidden = hidden;
+    this.inactiveTags = inactiveTags;
+    this.deactivated = deactivated;
+    Object.freeze(this);
+  }
+
+  has(path: DeclPath): boolean {
+    if (this.hidden.has(path)) return false;
+    const ef = this.decls[path]?.element;
+    if (this.inactiveTags && (ef?.metas ?? []).some((m) => this.inactiveTags!.has(m.tag))) return false;
+    return !(this.deactivated && ef && deactivates(this.deactivated, ef));
+  }
+
+  sameAs(other: ShownRule): boolean {
+    return other instanceof Shown && other.decls === this.decls && sameSet(this.hidden, other.hidden) && sameSet(this.inactiveTags, other.inactiveTags) && sameSet(this.deactivated, other.deactivated);
+  }
+}
+
+/** The rule for `s` at a step whose `ON_ELEMENTS/ACTIVE` mask is `stepElementActive` (null: no mask). */
+export function shownRuleOf(s: State, stepElementActive?: { readonly ids: Float64Array; readonly active: Uint8Array } | null): ShownRule {
+  // By the activation's own tags, so an interior element (no drawn face, absent from `mesh.elements`) is judged too.
+  const a = activationNow(s);
+  return new Shown(s.decls, hiddenElementsOf(s), a && a.activation.state === "filtered" ? a.activation.inactiveTags : null, deactivatedOf(stepElementActive));
 }
 
 /** Original indices of the segments, triangles and outline edges to draw, in order. */

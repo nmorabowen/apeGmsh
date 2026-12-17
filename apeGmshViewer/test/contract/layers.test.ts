@@ -28,6 +28,7 @@ import { fileURLToPath } from "node:url";
 import * as THREE from "three";
 import type { StepValues } from "../../src/renderer/contour.ts";
 import { CracksLayer } from "../../src/renderer/cracks.ts";
+import { GaussLayer } from "../../src/renderer/gauss.ts";
 import { basePositions, type FullPositions } from "../../src/renderer/deform.ts";
 import { deformFull } from "../../src/renderer/positions.ts";
 import { nextSceneInputs, type HeldSources, type SceneDrawn, type SceneInputs } from "../../src/renderer/sceneInputs.ts";
@@ -44,11 +45,25 @@ import { makeReactionSet } from "../spec/reactions.ts";
 const fixture = (name: string) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
 const SRC_RENDERER = fileURLToPath(new URL("../../src/renderer/", import.meta.url));
 
+/** A layer as the contract drives it: synced from the viewport's SceneInputs (a layer not yet ported to it is wrapped by `fromParts`). */
 interface Layer {
   readonly root: THREE.Object3D;
-  sync(s: State, blobs: BlobStore, full: FullPositions | null, step: StepValues | null, drawn: SceneDrawn | null): boolean;
+  sync(s: State, blobs: BlobStore, x: SceneInputs): boolean;
   dispose(): void;
 }
+
+/** A layer still synced from SceneInputs' parts (positions, held step, drawn set). */
+const fromParts = (l: { readonly root: THREE.Object3D; sync(s: State, blobs: BlobStore, full: FullPositions | null, step: StepValues | null, drawn: SceneDrawn | null): boolean; dispose(): void }): Layer => ({
+  root: l.root,
+  sync: (s, blobs, x) => l.sync(s, blobs, x.positions, x.held.step, x.drawn),
+  dispose: () => l.dispose(),
+});
+
+/** The Gauss markers, which also take the theme and a callback for what they placed. */
+const gaussLayer = (): Layer => {
+  const l = new GaussLayer();
+  return { root: l.root, sync: (s, blobs, x) => l.sync(s, blobs, x, s.theme, () => {}), dispose: () => l.dispose() };
+};
 
 interface Registered {
   make: () => Layer;
@@ -60,14 +75,15 @@ interface Registered {
 
 /** C1: the overlay layers the viewport syncs with (state, blobs, and SceneInputs' positions, held step and drawn set). */
 const LAYERS: Record<string, Registered> = {
-  HingesLayer: { make: () => new HingesLayer(), on: [{ type: "setHinges", on: true }] },
+  HingesLayer: { make: () => fromParts(new HingesLayer()), on: [{ type: "setHinges", on: true }] },
   SpringsLayer: { make: () => new SpringsLayer(), on: [{ type: "setSprings", on: true }] },
   CracksLayer: { make: () => new CracksLayer(), on: [{ type: "setCracks", on: true }] },
   PrincipalLayer: { make: () => new PrincipalLayer(), on: [{ type: "setPrincipal", on: true }] },
-  VectorsLayer: { make: () => new VectorsLayer(), on: [{ type: "setVectors", on: true }] },
-  ReactionsLayer: { make: () => new ReactionsLayer(), on: [{ type: "setReactions", on: true }] },
+  VectorsLayer: { make: () => fromParts(new VectorsLayer()), on: [{ type: "setVectors", on: true }] },
+  ReactionsLayer: { make: () => fromParts(new ReactionsLayer()), on: [{ type: "setReactions", on: true }] },
   LoadsLayer: { make: () => new LoadsLayer(), on: [{ type: "setLoads", on: true } as Event] },
-  SupportsLayer: { make: () => new SupportsLayer(), on: [{ type: "setSupports", on: true }] },
+  SupportsLayer: { make: () => fromParts(new SupportsLayer()), on: [{ type: "setSupports", on: true }] },
+  GaussLayer: { make: gaussLayer, on: [{ type: "setGaussPoints", on: true }] },
 };
 
 /** C1: layer classes that are not overlays on the analysis mesh, and why. */
@@ -177,7 +193,7 @@ const sourcesOf = (h: H): HeldSources => ({
 });
 
 /** A layer synced from SceneInputs, as the viewport syncs it. */
-const syncFrom = (l: Layer, s: State, h: H, x: SceneInputs) => l.sync(s, h.blobs, x.positions, x.held.step, x.drawn);
+const syncFrom = (l: Layer, s: State, h: H, x: SceneInputs) => l.sync(s, h.blobs, x);
 
 /** The step shown is fully here: its read settled and, while the deformed shape shows, its displacement computed. */
 function settled(h: H): boolean {

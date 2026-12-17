@@ -5,6 +5,7 @@ import { inactiveElements, inactiveMaskOver } from "./activation.ts";
 import { sampleCmap } from "./contour.ts";
 import type { BlobStore } from "./blobs.ts";
 import { buildNodeCoordsMap, type NodeCoordsOptions } from "./kernels/nodeCoords.ts";
+import type { ShownRule } from "./shownRule.ts";
 import { beamLocalAxes, elementTransformVecxzFromState } from "./lineDiagram.ts";
 import type { Decl, DeclPath, State } from "./types.ts";
 import { collectResolvedPatterns, isNonBeamTarget, joinNotices, loadsColourPalette, loadsUnitsOf, seriesNotice, skippedBeamNotice, undrawnNotice, type LoadsUnitLabels } from "./loadsCore.ts";
@@ -229,13 +230,13 @@ export function expandArrows(geom: Pick<Loads3DGeometry, "arrows" | "combs">, he
   return { linePositions: new Float32Array(lines), conePositions: new Float32Array(cones) };
 }
 
-function isElementVisible(s: State, declPath: DeclPath, hiddenSet: ReadonlySet<DeclPath>, inactiveMask: Uint8Array | null, elemIndexMap: ReadonlyMap<DeclPath, number>): boolean {
-  if (hiddenSet.has(declPath)) return false;
-  const d = s.decls[declPath];
-  if (!d) return false;
-  if (d.element && d.element.groups.length > 0 && d.element.groups.every((g) => hiddenSet.has(g))) {
-    return false;
-  }
+/**
+ * Whether an element's loads are drawn: the element is shown (`shown`, the viewport's SceneInputs.drawn.shown: the hidden
+ * set, a group, material or section it belongs to, and the step's element activity, as the mesh draws it) and, for the
+ * overlay's own stage (a phase that is not a results one, or the stage picked in the list), the stage has it.
+ */
+function isElementVisible(s: State, declPath: DeclPath, shown: ShownRule, inactiveMask: Uint8Array | null, elemIndexMap: ReadonlyMap<DeclPath, number>): boolean {
+  if (!s.decls[declPath] || !shown.has(declPath)) return false;
   if (inactiveMask) {
     const idx = elemIndexMap.get(declPath);
     if (idx !== undefined && inactiveMask[idx] === 1) return false;
@@ -250,7 +251,7 @@ function isElementVisible(s: State, declPath: DeclPath, hiddenSet: ReadonlySet<D
 export function buildLoads3D(
   s: State,
   blobs: BlobStore,
-  opts?: BuildLoads3DOptions,
+  opts: BuildLoads3DOptions & { readonly shown: ShownRule },
 ): Loads3DGeometry {
   const units = loadsUnitsOf(s);
   const empty = (): Loads3DGeometry => {
@@ -295,7 +296,6 @@ export function buildLoads3D(
 
   const palette = loadsColourPalette(opts?.theme ?? "dark");
   const nodeCoords = buildNodeCoordsMap(s, blobs, opts);
-  const hiddenSet = new Set(s.visibility.hidden);
   // The stage on screen's inactive elements (state/activation.ts, the viewport's own), and on a picked
   // /sequence stage too: their loads are not drawn. A mask of another length than the mesh is refused.
   const inactiveMask = inactiveMaskOver(inactiveElements(s, true), s.mesh.elements.length);
@@ -575,7 +575,7 @@ export function buildLoads3D(
         }
 
         for (const decl of targetDecls) {
-          if (!isElementVisible(s, decl, hiddenSet, inactiveMask, elemIndexMap)) continue;
+          if (!isElementVisible(s, decl, opts.shown, inactiveMask, elemIndexMap)) continue;
           if (isNonBeamTarget(s, elLoad, decl)) continue;
           const d = s.decls[decl];
           if (!d) continue;

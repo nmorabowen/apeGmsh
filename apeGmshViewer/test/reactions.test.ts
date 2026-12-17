@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import type * as THREE from "three";
 import { renderReactions } from "../src/panels/reactions.ts";
+import { feed } from "./sceneFeed.ts";
 import { LoadsLayer, ReactionsLayer } from "../src/renderer/loads.ts";
 import { ARROW, ARROW_STRIDE, BAR, buildReactions3D, reactionComponentsOf, supportedNodesOf } from "../src/state/loads.ts";
 import { opened, until } from "./contour/harness.ts";
@@ -102,7 +103,7 @@ test("the Reactions layer: its own switch, independent of the loads, rebuilt at 
   const s = h.store.get();
   assert.equal(s.loads.on, false);
   assert.equal(layer.sync(s, h.blobs, null, data), true);
-  assert.equal(loads.sync(s, h.blobs), false, "the loads layer stays off");
+  assert.equal(loads.sync(s, h.blobs, feed()(s, h.blobs)), false, "the loads layer stays off");
   const count = () => (layer.cones.geometry as THREE.InstancedBufferGeometry).instanceCount;
   assert.equal(count(), set.held.size);
   assert.equal(layer.uniforms.uHeadPx.value, 16, "its own head size");

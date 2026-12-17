@@ -12,8 +12,7 @@
 import * as THREE from "three";
 import type { BlobStore } from "../state/blobs.ts";
 import { ARROW, ARROW_STRIDE, buildLoads3D, buildReactions3D, buildSupports3D, COMB_STRIDE, THIN_LEVELS } from "../state/loads.ts";
-import { deformedPositions } from "../state/kernels/deform.ts";
-import { gaussBasePositions, gaussDisplacements } from "../state/gaussPoints.ts";
+import { gaussBasePositions } from "../state/gaussPoints.ts";
 import { buildPrincipal3D, principalPointsOf, principalTensors, type PrincipalPoints } from "../state/principal.ts";
 import { principalFieldOf, resultsPairing } from "../state/selectors.ts";
 import type { State } from "../state/types.ts";
@@ -21,6 +20,7 @@ import { buildVectors3D, vectorFieldOf } from "../state/vectors.ts";
 import type { ThemeMode } from "../theme/tokens.ts";
 import { toLinear, type StepValues } from "./contour.ts";
 import { overlayInputs, type FullPositions } from "./deform.ts";
+import type { SceneDrawn, SceneInputs, ScenePoints } from "./sceneInputs.ts";
 
 /** A shaft is never drawn shorter or longer than this on screen (CSS px, times the user scale). */
 export const SHAFT_MIN_PX = 15;
@@ -317,15 +317,28 @@ const NO_RECORDS = new Float32Array(0);
 
 const drawnOpts = (theme: ThemeMode, full: FullPositions | null, s: State, blobs: BlobStore) => ({ theme, ...overlayInputs(full, s.mesh, blobs) });
 
+/** What a layer reads of SceneInputs when it needs a mesh: its absence is a wiring error, never an empty scene. */
+function sceneOf(who: string, x: SceneInputs): { drawn: NonNullable<SceneInputs["drawn"]>; positions: NonNullable<SceneInputs["positions"]>; points: ScenePoints } {
+  const { drawn, positions, points } = x;
+  if (!drawn || !positions || !points) throw new Error(`${who}.sync: a mesh with no SceneInputs.drawn, positions or points`);
+  return { drawn, positions, points };
+}
+
 /** The Loads & SPs card's arrows (`s.loads`). */
 export class LoadsLayer extends ArrowLayer {
   private appliedKey: string | null = null;
 
-  sync(s: State, blobs: BlobStore, full: FullPositions | null = null): boolean {
+  /** the drawn set the last build kept the arrows of (SceneInputs.drawn: its identity is its version) */
+  private appliedDrawn: SceneDrawn | null = null;
+
+  /** Placed on `x.positions`, and on the elements `x.drawn` shows (hidden set and the step's element activity). */
+  sync(s: State, blobs: BlobStore, x: SceneInputs): boolean {
     if (!s.loads.on || !s.mesh || s.phase.at?.kind === "geometry") {
       this.appliedKey = null;
+      this.appliedDrawn = null;
       return this.hide();
     }
+    const { drawn, positions: full } = sceneOf("LoadsLayer", x);
     const sized = this.size(s.loads);
     const phaseKey = s.phase.at
       ? s.phase.at.kind === "results"
@@ -343,8 +356,7 @@ export class LoadsLayer extends ArrowLayer {
       phaseKey,
       pairing.state === "paired" ? `paired:${pairing.by}` : pairing.state,
       s.stage ?? "",
-      full ? full.key : "base",
-      s.visibility.hidden.join(","),
+      full.key,
       s.loads.scale,
       s.loads.showNodalForces ? "F" : "",
       s.loads.showNodalMoments ? "M" : "",
@@ -358,9 +370,10 @@ export class LoadsLayer extends ArrowLayer {
       s.contour.targetUnits ?? "",
       this.theme,
     ].join("|");
-    if (this.root.visible && this.appliedKey === nextKey) return sized;
-    const geom = buildLoads3D(s, blobs, drawnOpts(this.theme, full, s, blobs));
+    if (this.root.visible && this.appliedKey === nextKey && this.appliedDrawn === drawn) return sized;
+    const geom = buildLoads3D(s, blobs, { ...drawnOpts(this.theme, full, s, blobs), shown: drawn.shown });
     this.appliedKey = geom.arrows.length || geom.combs.length ? nextKey : null;
+    this.appliedDrawn = drawn;
     return this.upload(geom.arrows, geom.combs, geom.radius);
   }
 }
@@ -655,12 +668,15 @@ export class PrincipalLayer extends ArrowLayer {
   private appliedKey: string | null = null;
   private drawnStep: StepValues | null = null;
   private drawnStage: number | null = null;
-  /** The field's points, placed once per stage, field and visibility. */
+  /** the points (SceneInputs.points: its identity is its version) the last build placed the arrows on */
+  private placedOn: ScenePoints | null = null;
+  /** The field's points, placed once per stage, field and drawn set (SceneInputs.drawn). */
   private points: { deps: unknown[]; gen: number; points: PrincipalPoints | null; base: Float32Array | null } | null = null;
   /** the points the last build drew */
   drawnPoints = 0;
 
-  sync(s: State, blobs: BlobStore, full: FullPositions | null = null, step: StepValues | null = null): boolean {
+  /** The tensor of `x.held.step`, at the Gauss points of the elements `x.drawn` shows, placed by `x.points`. */
+  sync(s: State, blobs: BlobStore, x: SceneInputs): boolean {
     const at = s.phase.at;
     const field = s.principal.on ? principalFieldOf(s) : null;
     // A field that cannot draw (every group refused) shows nothing: no step will ever carry its tensor.
@@ -671,6 +687,8 @@ export class PrincipalLayer extends ArrowLayer {
       this.drawnPoints = 0;
       return this.hide();
     }
+    const { drawn, points: scene } = sceneOf("PrincipalLayer", x);
+    const step = x.held.step;
     const sized = this.size(s.principal);
     const tensor = step?.tensor;
     const here = step && step.stage === at.stage && step.step === at.step && tensor && field.components.every((c) => tensor[c]) ? step : null;
@@ -685,26 +703,26 @@ export class PrincipalLayer extends ArrowLayer {
       }
       return sized;
     }
-    const deps = [s.results, at.stage, s.visibility.hidden, s.mesh, s.decls, s.stageElements, s.sequence, field.name];
+    const deps = [s.results, at.stage, s.mesh, s.decls, drawn, field.name];
     if (!this.points || this.points.deps.some((d, i) => d !== deps[i])) {
-      const points = principalPointsOf(s, blobs, field);
+      const points = principalPointsOf(s, blobs, field, drawn.shown);
       const nodes = s.mesh.nodes;
       const base = points ? gaussBasePositions(points.layout, blobs.get(nodes.ids) as Float64Array, blobs.get(nodes.xyz) as Float64Array) : null;
       this.points = { deps, gen: (this.points?.gen ?? 0) + 1, points, base };
     }
     const { points, base } = this.points;
-    const disp = full && full.key !== "base" && full.disp?.nodal ? full.disp : null;
     const p = s.principal;
-    const nextKey = [this.points.gen, disp ? full!.key : "base", p.show.join(","), p.head, p.cmap, p.scale, field.name].join("|");
-    if (this.appliedKey === nextKey && here === this.drawnStep) return sized;
+    const nextKey = [this.points.gen, p.show.join(","), p.head, p.cmap, p.scale, field.name].join("|");
+    if (this.appliedKey === nextKey && here === this.drawnStep && this.placedOn === scene) return sized;
     this.drawnStep = here;
     this.drawnStage = at.stage;
     this.appliedKey = nextKey;
+    this.placedOn = scene;
     if (!points || !base) {
       this.drawnPoints = 0;
       return this.hide() || sized;
     }
-    const at3 = disp ? deformedPositions(base, gaussDisplacements(points.layout, disp.nodal!.column, disp.nodal!.rows), s.deform.scale) : base;
+    const at3 = scene.place(points.layout, base);
     const r = buildPrincipal3D(at3, principalTensors(points, field, here.tensor!), { show: p.show, head: p.head, cmap: p.cmap, scale: p.scale, radius: s.mesh.radius });
     this.drawnPoints = r.points;
     this.upload(r.arrows, NO_RECORDS, s.mesh.radius);
