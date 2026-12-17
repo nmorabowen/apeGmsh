@@ -949,6 +949,11 @@ function reduceEvent(s: State, e: Event): State {
       if (typeof on !== "boolean") throw new RangeError(`setReferenceGhost: ${JSON.stringify(on)}`);
       return s.deform.ghost === on ? s : { ...s, deform: { ...s.deform, ghost: on } };
     }
+    case "setMissingMarkers": {
+      const on: unknown = e.on;
+      if (typeof on !== "boolean") throw new RangeError(`setMissingMarkers: ${JSON.stringify(on)}`);
+      return s.deform.markers === on ? s : { ...s, deform: { ...s.deform, markers: on } };
+    }
     case "deformMeasured": {
       // A count for anything but what is shown now (another step, a re-read, another hidden set) is stale.
       const d = deformOf(s);

@@ -641,6 +641,7 @@ const moves = {
   setEdges: (c) => move(`edges ${c.state.visibility.edges ? "off" : "on"}`, { type: "setEdges", on: !c.state.visibility.edges }),
   toggleExtrudeFrames: (c) => move(`extrude frames ${c.state.visibility.extrudeFrames ? "off" : "on"}`, { type: "toggleExtrudeFrames", on: !c.state.visibility.extrudeFrames }),
   toggleShowOffsets: (c) => move(`frame offsets ${c.state.visibility.showOffsets ? "off" : "on"}`, { type: "toggleShowOffsets", on: !c.state.visibility.showOffsets }),
+  setMissingMarkers: (c) => move(`missing markers ${c.state.deform.markers ? "off" : "on"}`, { type: "setMissingMarkers", on: !c.state.deform.markers }),
 
   // The selection and the hover (the line diagram draws the selected and hovered elements' diagrams).
   hover: (c) => {
@@ -817,6 +818,7 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   setDeform: moves.setDeform,
   setDeformScale: moves.setDeformScale,
   setReferenceGhost: moves.setReferenceGhost,
+  setMissingMarkers: moves.setMissingMarkers,
   deformMeasured: { skip: ANSWER + "the effects' count of nodes with no displacement" },
 
   // clip.ts
