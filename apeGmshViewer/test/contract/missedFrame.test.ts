@@ -216,14 +216,18 @@ test("O2 unmasked, ladruno_hinges2d: the reference ghost alone (line-only, no ca
 });
 
 test("O2 unmasked, ladruno_hinges2d: with the reference ghost on, a scrub and a deform-scale drag draw every change", async () => {
+  // The deformed lines move beside the ghost: it catches the ghost writing the moved positions into its own lines on an
+  // update with no upload (a stale upload), not the ghost's declared reads or a frame-driven root (they leave it green).
   const { h, run } = await rig("ladruno_hinges2d.h5", "ladruno_hinges2d.ladruno", [{ type: "setDeform", on: true }, { type: "setReferenceGhost", on: true }, RESULTS]);
   const scale = h.store.get().deform.scale;
   const silent = [...(await run(steps(h).slice(0, 4))), ...(await run([1.5, 2, 1].map((k): Event => ({ type: "setDeformScale", scale: scale * k }))))];
   assert.deepEqual(silent, [], silent.join("\n"));
 });
 
-test("O2 unmasked, contour_nodata: the missing-displacement markers alone (the mesh drawn as nothing), a group hidden and shown and a stage left and shown, draw each frame", async () => {
+test("O2 unmasked, contour_nodata: the missing-displacement markers alone (the mesh drawn as nothing), a group hidden and shown, a stage left and shown and three elements isolated in turn, draw and upload each frame", async () => {
   // Stage erect draws Top, whose own nodes have no displacement; with the surfaces and edges off the mesh draws nothing.
+  // The group and the stage bring back the same markers; each isolated element draws other ones into the buffer the
+  // markers hold, so the in-place write must upload them (a dropped `needsUpdate` there reads as a stale upload).
   const erect: Event = { type: "setPhase", at: { kind: "results", stage: 1, step: 0 } };
   const r = await rig("contour_nodata.h5", "contour_nodata.results.h5", [{ type: "setDeform", on: true }, { type: "setOpacity", value: 0 }, { type: "setEdges", on: false }, erect]);
   const top = Object.keys(r.h.store.get().decls).find((p) => p.endsWith("/physical_group/Top"))!;
@@ -232,6 +236,7 @@ test("O2 unmasked, contour_nodata: the missing-displacement markers alone (the m
     { type: "setHidden", hidden: false, decls: [top] },
     { type: "setPhase", at: { kind: "results", stage: 0, step: 0 } },
     erect,
+    ...["638", "640", "700"].map((id): Event => ({ type: "isolate", decls: [`mesh/element/${id}`] })),
   ]);
   assert.deepEqual(failures, [], failures.join("\n"));
 });
