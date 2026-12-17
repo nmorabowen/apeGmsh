@@ -6,8 +6,9 @@ seeded `<stem>.particles.h5`) moved onto the `Job` primitive (`effects/particles
 status is the particles' own slot (loading, ready, failed), as before. The two fields the index owned,
 `particleGen` and `particleSetData`, are gone: what the index landed (its generation, and the seeded
 set read whole) is looked up from the state's own `stages`, so the frame, picks and history jobs read
-a value of the state, not a field of the effects. `Job` gained `identity` (an object a key's request
-was made over, for the keys it matters to) and `resync` (ask again after an input beside the store changed).
+a value of the state, not a field of the effects. The set's particle file is now in the state
+(`particleSet`, named by `particleSetNamed` when a set is opened), so the key is a function of the store.
+`Job` gained `identity` (an object a key's request was made over, for the keys it matters to).
 Rules that changed:
 
 - A seeded set is not read again when the results are read again (the old rule held), and now says so
@@ -18,4 +19,6 @@ Rules that changed:
   used to stay until the next read.
 - A failed index read says its reason for its key and stands while its file holds, is forgotten with
   the key, and `changed` (a file that changed under the read) is told to the state after the failure.
+- A seeded set closed and opened again, or left for the results' particles and back, is read again (its arrays
+  are not kept).
 - The AEM feed's three reads are not moved yet.
