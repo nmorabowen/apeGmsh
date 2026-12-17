@@ -279,6 +279,7 @@ function snapshotReplyOf(runner: OfferRunner, image: [number, number]) {
       layout: { viewport: [canvas.x, canvas.y, canvas.width, canvas.height], panels: stillLayout.inLayout() },
       blobs,
       step: effects.currentStep(),
+      userResult: userResults.held,
     });
     return { ok: true, view: result.snapshot.view, manifest };
   } catch (err) {

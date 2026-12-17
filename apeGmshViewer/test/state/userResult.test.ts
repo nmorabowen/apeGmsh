@@ -25,7 +25,7 @@ import { readUserNodalColumn, readUserResultColumn, readUserSet, type UserH5 } f
 import { contourShownKey, UserResultFeed, userResultColours, userResultContourKey, type UserResultFetch } from "../../src/renderer/contour.ts";
 import { compileShot, type UserResultOf } from "../../src/spec/compile.ts";
 import type { SetDescription } from "../../src/spec/describe.ts";
-import { manifestEntry } from "../../src/spec/manifest.ts";
+import { snapshotManifest } from "../../src/spec/snapshot.ts";
 import { validateSpec } from "../../src/spec/spec.ts";
 import { viewVerdict } from "../../src/spec/verdict.ts";
 import { columnOf, NO_DATA_RGB, primitiveColours, vertexValues } from "../../src/state/contour.ts";
@@ -314,8 +314,14 @@ test("the compiler turns a user-result shot into the pick, and refuses one the f
   assert.equal((viewVerdict(store.get(), shot, plan.plan, { contour: false, deform: false }) as { loading: boolean }).loading, true);
   await feed.check();
   assert.deepEqual(viewVerdict(store.get(), shot, plan.plan, { contour: true, deform: false }), { kind: "shown" });
-  // The manifest states it from the column on screen.
-  const entry = manifestEntry(store.get(), { shot, png: "a.png", image: [16, 10], camera: { eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1], fov: 30 }, layout: null, blobs, step: null, userResult: feed.held });
+  // The manifest states it from the column on screen, through the `--snapshot`
+  // path's own call (app.ts snapshotReplyOf): at 93944acf0 that call passed no
+  // column and refused every snapshot of a user-result view (#3410 review).
+  const snap = { view: {}, spec: v.spec, camera: { eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1] }, selection: [], outside: [] } as Parameters<typeof snapshotManifest>[1];
+  const input = { image: [16, 10] as [number, number], fov: 30, layout: null, blobs, step: null };
+  const entry = snapshotManifest(store.get(), snap, { ...input, userResult: feed.held }).shots[0]!;
+  // Without the column on hand the manifest refuses (INV-6), never states another read.
+  assert.throws(() => snapshotManifest(store.get(), snap, { ...input, userResult: null }), /the user-result column on hand is not the read the view shows/);
   const m = entry.contour;
   assert.ok(m && m.drawn, JSON.stringify(m));
   if (!m.drawn) return;
