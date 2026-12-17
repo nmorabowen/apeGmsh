@@ -16,7 +16,7 @@ export type OverlaysEvent =
   /** The Hinges card's controls; `history` and `notice` are set by the effects */
   | ({ type: "setHinges" } & Partial<HingesState>)
   /** The Springs card's controls; `notice` is set by the effects when the step's springs' read fails */
-  | { type: "setSprings"; on?: boolean; scale?: number; headSize?: number; colorBy?: SpringsState["colorBy"]; thin?: boolean; component?: ReactionComponent; notice?: string | null }
+  | { type: "setSprings"; on?: boolean; scale?: number; headSize?: number; colorBy?: SpringsState["colorBy"]; thin?: boolean; component?: ReactionComponent; notice?: string | null; unjoined?: number }
   /** The Vectors card's controls (`field` null: the stage's first vector field) */
   | { type: "setVectors"; on?: boolean; field?: string | null; scale?: number; headSize?: number; colorBy?: LoadsColorBy; thin?: boolean; component?: ReactionComponent }
   /** 3-D structural loading and prescribed-SP visualization controls */

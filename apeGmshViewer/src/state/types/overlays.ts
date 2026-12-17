@@ -122,6 +122,8 @@ export interface SpringsState {
   readonly component: ReactionComponent;
   /** Why the step on screen draws no spring arrows (its springs' read failed), or null */
   readonly notice: string | null;
+  /** How many springs of the step on screen the results file's ids could not join to an element: drawn, as nothing says they are not shown (the viewport reports it after each build) */
+  readonly unjoined: number;
 }
 
 export type HingeEnd = "i" | "j";

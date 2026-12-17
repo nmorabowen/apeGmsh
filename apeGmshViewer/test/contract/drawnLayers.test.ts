@@ -150,6 +150,24 @@ test("#3408: the spring arrows are those of the elements the mesh draws (hidden 
   await agrees(rig, "springs", () => arrows(rig.v.viewport.springs), [els[0]!]);
 });
 
+test("#3408: springs the results ids cannot join to an element still draw under a hidden set, and the card counts them", async () => {
+  const rig = await atLastStep("ladruno_springs3d.h5", "ladruno_springs3d.ladruno", [{ type: "setSprings", on: true }]);
+  const { h, v } = rig;
+  const all = arrows(v.viewport.springs);
+  assert.ok(all > 0);
+  const real = h.effects.currentStep() as unknown as StepValues;
+  v.viewport.setStepSource(() => {
+    const step = h.effects.currentStep() as unknown as StepValues | null;
+    const sp = step?.springs;
+    return sp?.elementIds ? ({ ...step, springs: { ...sp, elementIds: Float64Array.from(sp.elementIds, (id) => id + 1000) } } as unknown as StepValues) : step;
+  });
+  assert.ok(real);
+  await rig.hide(rig.elements());
+  assert.equal(arrows(v.viewport.springs), all, "every element hidden, but no spring joins one: all still draw");
+  assert.equal(h.store.get().springs.unjoined, 2, "and the card counts them");
+  await rig.reset();
+});
+
 test("#3408: the load arrows are those of the elements the mesh draws (the step's activity, not only the hidden list)", async () => {
   const h = harness();
   assert.ok(await h.effects.open(fixture("loads3d.h5")));

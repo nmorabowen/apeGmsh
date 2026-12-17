@@ -166,3 +166,31 @@ test("gaussMeasured: the Display row lists what the viewport could not place, by
   ]);
   assert.throws(() => reduce(s, { type: "gaussMeasured", stage: "st", count: -1, refused: [], notes: [] }), RangeError);
 });
+
+test("hiding an interior solid element (no primitive of its own) is a new drawn set: the shown rule is compared, not only the maps (ADR 0145 S3)", async () => {
+  const { gaussLayoutOf } = await import("../src/state/gaussPoints.ts");
+  const { nextSceneInputs, noHeldSources } = await import("../src/renderer/sceneInputs.ts");
+  const { opened, STAGED } = await import("./contour/harness.ts");
+  const { fileURLToPath } = await import("node:url");
+  const h = await opened(STAGED, fileURLToPath(new URL("../fixtures/elem_staged.results.h5", import.meta.url)));
+  try {
+    h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
+    const s0 = h.store.get();
+    const x0 = nextSceneInputs(null, s0, h.blobs, noHeldSources());
+    const g = s0.results!.stages[0]!.gauss.find((q) => q.elementIds);
+    assert.ok(g, "stage 0 has a Gauss group with verified element ids");
+    const eids = h.blobs.get(g.elementIds!) as Float64Array;
+    const interior = [...eids].map((id) => `mesh/element/${id}` as const).find((p) => x0.drawn!.shown.has(p) && !x0.drawn!.elements.has(p));
+    assert.ok(interior, "an element the rule shows that no drawn primitive belongs to (the fixture's interior solid)");
+    const before = gaussLayoutOf(s0, h.blobs, null, x0.drawn!.shown)!.count;
+    h.store.dispatch({ type: "setHidden", hidden: true, decls: [interior] });
+    const s1 = h.store.get();
+    const x1 = nextSceneInputs(x0, s1, h.blobs, noHeldSources());
+    assert.notEqual(x1.drawn, x0.drawn, "an interior element hidden: a new drawn set, though no primitive map changed");
+    assert.equal(x1.drawn!.shown.has(interior), false);
+    assert.equal(gaussLayoutOf(s1, h.blobs, null, x1.drawn!.shown)!.count, before - g.nGauss, "its Gauss points go");
+  } finally {
+    h.effects.dispose();
+    h.host.close();
+  }
+});

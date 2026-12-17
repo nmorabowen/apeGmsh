@@ -21,6 +21,8 @@ export class SpringsLayer extends ArrowLayer {
   private drawnStep: StepValues | null = null;
   /** The results stage the arrows on screen were built for. */
   private drawnStage: number | null = null;
+  /** the springs of the last build the results file's ids could not join to an element (drawn, as nothing says they are not shown) */
+  unjoined = 0;
   /** the drawn set the last build kept the springs of (SceneInputs.drawn: its identity is its version) */
   private appliedDrawn: SceneDrawn | null = null;
 
@@ -28,6 +30,7 @@ export class SpringsLayer extends ArrowLayer {
   sync(s: State, blobs: BlobStore, x: SceneInputs): boolean {
     const at = s.phase.at;
     if (!s.springs.on || !s.mesh || at?.kind !== "results") {
+      this.unjoined = 0;
       this.appliedKey = null;
       this.appliedDrawn = null;
       this.drawnStep = null;
@@ -45,6 +48,7 @@ export class SpringsLayer extends ArrowLayer {
       // Another stage's arrows, or a step whose read failed, are not this step's springs.
       const failed = (s.resultStep?.stage === at.stage && s.resultStep.step === at.step && s.resultStep.status === "failed") || (step?.stage === at.stage && step.step === at.step && step.springs === null);
       if (this.drawnStage !== at.stage || failed) {
+        this.unjoined = 0;
         this.appliedKey = null;
         this.appliedDrawn = null;
         this.drawnStep = null;
@@ -56,6 +60,7 @@ export class SpringsLayer extends ArrowLayer {
     if (this.appliedKey === nextKey && here === this.drawnStep && this.appliedDrawn === drawn) return sized;
     const g = buildSprings3D(s, blobs, here.springs!, { theme: this.theme, ...overlayInputs(full, s.mesh, blobs) }, drawn.shown);
     this.appliedDrawn = drawn;
+    this.unjoined = g.unjoined;
     this.drawnStep = here;
     this.drawnStage = at.stage;
     this.appliedKey = nextKey;

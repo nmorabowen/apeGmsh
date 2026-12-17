@@ -163,6 +163,48 @@ test("one arrow per spring, its tip on the spring, along node j's force, no mark
   h.store.dispatch({ type: "setSprings", on: false });
 });
 
+test("a spring whose id joins no element is drawn whatever the rule says, and counted as unjoined on the card (fail visible, not silent; #3408)", async () => {
+  h.store.dispatch({ type: "setSprings", on: true });
+  const data = await atStep(1);
+  const paths = Object.values(h.store.get().decls).filter((d) => d.kind === "element").map((d) => d.path);
+  assert.ok(paths.length > 0);
+  h.store.dispatch({ type: "setHidden", hidden: true, decls: paths });
+  try {
+    const s = h.store.get();
+    const joined = buildSprings3D(s, h.blobs, data.springs!, undefined, shownRuleOf(s));
+    assert.equal(joined.count, 0, "joined: every element hidden, so no spring draws");
+    assert.equal(joined.unjoined, 0);
+    const lost = { ...data.springs!, elementIds: Float64Array.from(data.springs!.elementIds!, (id) => id + 1000) };
+    const r = buildSprings3D(s, h.blobs, lost, undefined, shownRuleOf(s));
+    assert.equal(r.count, 2, "unjoined: nothing says they are hidden, so both draw");
+    assert.equal(r.unjoined, 2, "and both are counted");
+    assert.equal(buildSprings3D(s, h.blobs, lost, undefined, "every spring").unjoined, 0, "a measure of the whole step judges nothing");
+
+    const prevDoc = (globalThis as { document?: unknown }).document;
+    const texts: string[] = [];
+    (globalThis as { document?: unknown }).document = {
+      documentElement: { dataset: { theme: "dark" } },
+      createElement: () => {
+        const e = { className: "", style: {}, dataset: {}, title: "", value: "", children: [] as unknown[], append: (...xs: unknown[]) => e.children.push(...xs), addEventListener() {}, removeEventListener() {}, setAttribute() {} };
+        Object.defineProperty(e, "textContent", { set: (v: string) => texts.push(v) });
+        return e;
+      },
+    };
+    try {
+      renderSprings(reduce(h.store.get(), { type: "setSprings", unjoined: r.unjoined }));
+      assert.ok(texts.some((x) => x.startsWith("2 springs could not be matched to an element")), `the card says so: ${texts.join(" | ")}`);
+      texts.length = 0;
+      renderSprings(h.store.get());
+      assert.ok(!texts.some((x) => x.includes("could not be matched")), "nothing unjoined: no note");
+    } finally {
+      (globalThis as { document?: unknown }).document = prevDoc;
+    }
+  } finally {
+    h.store.dispatch({ type: "showAll" });
+    h.store.dispatch({ type: "setSprings", on: false });
+  }
+});
+
 test("components along the global axes: xyz draws each non-zero component, one axis draws ±that axis; a spring's components thin together", async () => {
   h.store.dispatch({ type: "setSprings", on: true, component: "xyz" });
   const data = await atStep(1);

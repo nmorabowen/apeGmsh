@@ -649,6 +649,7 @@ export class Viewport {
     this.principal.dispose();
     this.cracks.dispose();
     this.springs.dispose();
+    this.gauss.dispose();
     this.hinges.dispose();
     this.supports.dispose();
     this.entities.dispose();
@@ -878,6 +879,11 @@ export class Viewport {
     const principal = this.principal.sync(s, this.blobs, x);
     const cracks = this.cracks.sync(s, this.blobs, x);
     const springs = this.springs.sync(s, this.blobs, x);
+    // The card says how many springs no element could be found for (drawn anyway): reported once the build settles.
+    if (this.springs.unjoined !== s.springs.unjoined) {
+      const unjoined = this.springs.unjoined;
+      queueMicrotask(() => this.store.get().springs.unjoined !== unjoined && this.store.dispatch({ type: "setSprings", unjoined }));
+    }
     const hinges = this.hinges.sync(s, this.blobs, at, held.step, drawn);
     if (this.reactions.sync(s, this.blobs, at, held.step) || loads || supports || vectors || principal || cracks || springs || hinges) {
       this.requestRender();
