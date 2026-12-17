@@ -39,8 +39,7 @@
 //   test/contract/effects.test.ts and stepRead.test.ts probe it.
 // - a key may name an object the request was made over only for some keys (`identity`: the results a
 //   particle index was read from matters to the index of the results' particles, not to a seeded set's), so
-//   that object's replacement drops the kept value for those keys alone. An input the key reads beside the
-//   store (the set's particle file the effects were handed) is not a store read: `resync` asks again after it changed.
+//   that object's replacement drops the kept value for those keys alone.
 //
 // `sync` is a store listener. It never dispatches: the outcome lands after an
 // `await`, past the listener that asked for it.
@@ -229,15 +228,6 @@ export class Job<V> {
     if (at < 0) return;
     this.pending.splice(at, 1);
     this.spec.abandon(old.key);
-  }
-
-  /**
-   * `sync` after an input the key reads beside the store changed: the key of the state already seen is made again.
-   * (`sync` itself keeps the key it made for a state, since `value` asks it as often as the effects read the value.)
-   */
-  resync(s: State): void {
-    this.keyed = null;
-    this.sync(s);
   }
 
   /** Stop: nothing asked lands after this. */

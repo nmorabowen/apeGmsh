@@ -25,7 +25,7 @@
 // (`particles.stages`: a file read again disposes the stage's buffers). The push to the viewport stays
 // `Effects.syncParticleFrame`'s: it draws the job's value, never reads.
 //
-// The index job's one input beside the state is the set's particle file the effects were handed (`setPath`).
+// The index job asks the state alone: the set's particle file is `particleSet`, named by the effects when a set is opened.
 //
 // Rules that changed with the port, each toward "A -> B -> A equals a fresh run at A":
 // - a read that failed says why for its key (the slot's `error`), and is forgotten with the key;
@@ -84,11 +84,11 @@ export function particleIndexWaits(s: State): boolean {
   return r !== null && r !== undefined && (r.status === "opened" || (r.status === "ready" && r.stale));
 }
 
-/** The index wanted: the results' particle stages, else the set's seeded set (`setPath`), else none. */
-export function particleIndexKey(s: State, setPath: string | null): string | null {
+/** The index wanted: the results' particle stages, else the set's seeded set (`particleSet`), else none. */
+export function particleIndexKey(s: State): string | null {
   const r = s.artifacts.results;
   if (r?.status === "ready" && s.results && s.results.stages.some((st) => st.unread.some((u) => u.startsWith("ON_PARTICLES")))) return indexKey("results", s.results.path);
-  return setPath !== null ? indexKey("set", setPath) : null;
+  return s.particleSet !== null ? indexKey("set", s.particleSet) : null;
 }
 
 /** An index read as main answers it, with its generation (the stage buffers of a read again are others). */
@@ -101,22 +101,28 @@ export interface ParticleIndexRead {
 /** A failure of a file that changed under the read: it is told to the state (`fileChanged`) after the failure, so the file is indexed again. */
 class ChangedRefusal extends Refusal {}
 
-/** The index job, with the landing of what it read (the state's stages hold the ones it landed). `setPath` is the one input beside the state: the set's particle file. */
-export function particleIndexJob(store: Store, bridge: Bridge, inputs: { setPath: () => string | null }): { spec: JobSpec<ParticleIndexRead>; index: ParticleIndexData } {
+/** The index job, with the landing of what it read (the state's stages hold the ones it landed). */
+export function particleIndexJob(store: Store, bridge: Bridge): { spec: JobSpec<ParticleIndexRead>; index: ParticleIndexData } {
   let generation = 0;
   let active: { key: string; cancelled: boolean } | null = null;
   /** What the state holds of the last index that landed: replaced when another is read, dropped when the particles close. */
   let landing: ParticleLanding | null = null;
   /** The seeded set of a read that has not landed: a read that does not is not kept (the job keeps the small read). */
   const seeded = new WeakMap<ParticleIndexRead, SetData>();
+  /**
+   * What a seeded set was read for: replaced when the slot leaves the set (the particles close, another index
+   * begins), so asked again it is read again. Its arrays are not kept (a landing is dropped with its index), so
+   * the job's kept value is never served for a slot that moved on: begin would not run and nothing would land.
+   */
+  let epoch = {};
   const spec: JobSpec<ParticleIndexRead> = {
     name: "particleIndex",
     // `particleIndexKey`'s reads, and the file indexed (the results' particles are read again with the results): probed in particleIndexSpec.test.ts.
-    reads: ["artifacts.results", "results"],
+    reads: ["artifacts.results", "results", "particleSet"],
     invalidatedBy: [],
-    // The results' own particles are read again when the results are; a seeded set, never.
-    identity: (s, key) => (key !== null && indexOf(key).source === "results" ? s.results : null),
-    key: (s) => particleIndexKey(s, inputs.setPath()),
+    // The results' own particles are read again when the results are; a seeded set when the slot left it, never for the results.
+    identity: (s, key) => (key === null ? null : indexOf(key).source === "results" ? s.results : epoch),
+    key: particleIndexKey,
     run: (_s, key) => {
       const { source, path } = indexOf(key);
       const me = { key, cancelled: false };
@@ -150,7 +156,10 @@ export function particleIndexJob(store: Store, bridge: Bridge, inputs: { setPath
     begin: (key) => {
       // The index being read again is not the one the state holds: nothing is drawn from the last one.
       landing = null;
-      return [{ type: "particlesOpened", ...indexOf(key) }];
+      const at = indexOf(key);
+      // Another index replaces the slot: a seeded set kept by the job is no longer the one the state holds.
+      if (at.source !== "set") epoch = {};
+      return [{ type: "particlesOpened", ...at }];
     },
     deliver: (key, o) => {
       const { source, path } = indexOf(key);
@@ -163,6 +172,7 @@ export function particleIndexJob(store: Store, bridge: Bridge, inputs: { setPath
     },
     clear: (s) => {
       landing = null;
+      epoch = {};
       return s.particles ? [{ type: "particlesClosed" }] : [];
     },
     abandon: (key) => {

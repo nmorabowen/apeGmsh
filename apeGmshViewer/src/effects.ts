@@ -190,7 +190,7 @@ export class Effects {
       store,
     );
     // The particle reads (effects/particles.ts): the index the set calls for, then the reads over what it landed.
-    const index = particleIndexJob(store, bridge, { setPath: () => this.particleSetPath });
+    const index = particleIndexJob(store, bridge);
     this.particleIndex = new Job(index.spec, store);
     const particleInputs = { index: index.index, target: () => this.frameTarget };
     this.particleFrame = new Job(particleFrameJob(store, bridge, particleInputs), store);
@@ -615,8 +615,7 @@ export class Effects {
     else this.store.dispatch({ type: "fileClosed", artifact: "model" });
     // ADR 0134 D5 (M2-S4 #2983, replacing #2985's refusal): the set's `<stem>.particles.h5` is drawn when
     // its results hold no particle stage, a set that holds nothing else too, with its notice (`syncParticles`).
-    this.particleSetPath = set.particles ?? null;
-    if (!particleIndexWaits(this.store.get())) this.particleIndex.resync(this.store.get());
+    this.store.dispatch({ type: "particleSetNamed", path: set.particles ?? null });
   }
 
   // -- ADR 0135 D5: the material tester ------------------------------------------
@@ -681,8 +680,6 @@ export class Effects {
 
   // -- ADR 0134 D5: the particles -----------------------------------------------
 
-  /** the set's `<stem>.particles.h5`, from the last `openSet`; null when the set has none */
-  private particleSetPath: string | null = null;
   /** The particle index the set calls for (effects/particles.ts, a Job: ADR 0145 D5). */
   private readonly particleIndex: Job<ParticleIndexRead>;
   /** the source and path whose first frame was fitted (a set with no mesh frames the camera on its particles once) */

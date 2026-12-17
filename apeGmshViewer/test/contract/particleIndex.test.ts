@@ -221,6 +221,43 @@ test("(a) the seeded set, then another file and back, equals a fresh run at the 
   }
 });
 
+test("(a) the seeded set, closed and opened again, equals a fresh run at the set, and is read again (its arrays are not kept)", async () => {
+  const a = await open(SEEDED);
+  const b = await open(SEEDED);
+  try {
+    a.effects.openSet(CLOSED);
+    await until(() => a.store.get().particles === null, "closed");
+    await flush();
+    a.effects.openSet(SEEDED);
+    await settle(a);
+    assert.deepEqual(observed(a), observed(b));
+    assert.equal(a.seen.set.length, 2, "read again, as a fresh run at the set would");
+  } finally {
+    done(a, b);
+  }
+});
+
+test("(a) the seeded set, then results asked and begun, then the seeded set again, equals a fresh run at the set", async () => {
+  const a = await open(SEEDED);
+  const b = await open(SEEDED);
+  try {
+    a.hold.idx = true;
+    a.effects.openSet(A);
+    await until(() => a.held.idx.length === 1 && a.store.get().particles?.path === ALL, "the results' index was asked and begun");
+    a.effects.openSet(SEEDED);
+    await flush();
+    a.held.idx[0]!.answer();
+    a.hold.idx = false;
+    await settle(a);
+    await sleep(60);
+    assert.deepEqual(observed(a), observed(b));
+    assert.equal(a.store.get().particles!.source, "set");
+    assert.equal(a.seen.set.length, 2);
+  } finally {
+    done(a, b);
+  }
+});
+
 test("(a) the file read again keeps the picks and the colour, reads the index once more, and equals a fresh run at the same state", async () => {
   const state: Event[] = [{ type: "setParticleColour", colour: { field: "STATE_eqPlasticStrain", component: 0 } }, { type: "pickParticles", ids: [10, 11], mode: "replace" }];
   const a = await open(A);

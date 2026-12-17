@@ -83,11 +83,9 @@ test("(e) the key, the identity and the run read only the store paths the spec d
   const states = [await stateOf(ALL, null), await stateOf(null, SET), await stateOf(QUAD, SET), await stateOf(QUAD, null)];
   try {
     const store = new Store();
-    let setPath: string | null = null;
-    const { spec } = particleIndexJob(store, {} as Bridge, { setPath: () => setPath });
+    const { spec } = particleIndexJob(store, {} as Bridge);
     const paths = new Set<string>();
-    for (const [i, { s }] of states.entries()) {
-      setPath = i === 1 || i === 2 ? SET : null;
+    for (const { s } of states) {
       const rec = recording(s);
       const key = spec.key(rec.state);
       spec.identity!(rec.state, key);
@@ -111,10 +109,11 @@ test("(i) the key: the results' particle stages, else the seeded set, else none;
   const withParticles = await stateOf(ALL, null);
   const noParticles = await stateOf(QUAD, null);
   try {
-    assert.equal(particleIndexKey(withParticles.s, null), JSON.stringify(["results", ALL]));
-    assert.equal(particleIndexKey(withParticles.s, SET), JSON.stringify(["results", ALL]), "the results' own stages are drawn before a set");
-    assert.equal(particleIndexKey(noParticles.s, SET), JSON.stringify(["set", SET]));
-    assert.equal(particleIndexKey(noParticles.s, null), null);
+    const named = (s: State): State => ({ ...s, particleSet: SET });
+    assert.equal(particleIndexKey(withParticles.s), JSON.stringify(["results", ALL]));
+    assert.equal(particleIndexKey(named(withParticles.s)), JSON.stringify(["results", ALL]), "the results' own stages are drawn before a set");
+    assert.equal(particleIndexKey(named(noParticles.s)), JSON.stringify(["set", SET]));
+    assert.equal(particleIndexKey(noParticles.s), null);
     assert.equal(particleIndexWaits(withParticles.s), false);
     const opened = { ...withParticles.s, artifacts: { ...withParticles.s.artifacts, results: { ...withParticles.s.artifacts.results!, status: "opened" as const } } };
     const stale = { ...withParticles.s, artifacts: { ...withParticles.s.artifacts, results: { ...withParticles.s.artifacts.results!, stale: true } } };
@@ -129,14 +128,11 @@ test("(j) the results replaced drop the kept index of the results' particles and
   const withParticles = await stateOf(ALL, null);
   const seeded = await stateOf(QUAD, SET);
   try {
-    const job = (s: State, setPath: string | null) => {
-      const store = new Store();
-      return particleIndexJob(store, {} as Bridge, { setPath: () => setPath }).spec.identity!(s, particleIndexKey(s, setPath));
-    };
+    const { spec } = particleIndexJob(new Store(), {} as Bridge);
+    const job = (s: State) => spec.identity!(s, particleIndexKey(s));
     const reread = (s: State): State => ({ ...s, results: { ...s.results! } });
-    assert.notEqual(job(reread(withParticles.s), null), job(withParticles.s, null), "the results' particles follow the results object");
-    assert.equal(job(reread(seeded.s), SET), job(seeded.s, SET), "a seeded set does not");
-    assert.equal(job(seeded.s, SET), null);
+    assert.notEqual(job(reread(withParticles.s)), job(withParticles.s), "the results' particles follow the results object");
+    assert.equal(job(reread(seeded.s)), job(seeded.s), "a seeded set does not");
   } finally {
     withParticles.done();
     seeded.done();

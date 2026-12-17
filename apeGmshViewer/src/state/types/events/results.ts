@@ -10,6 +10,8 @@ export type ResultsEvent =
   | { type: "resultsLoaded"; info: ResultsInfo; sizeBytes: number; readMs: number; warnings: string[] }
   /** V4b: the effects started (`loading`) or finished fetching the current step; they drop a reply that is not the latest */
   | { type: "resultStep"; status: ResultStepStatus }
+  /** ADR 0145 S9h: the open set names this `<stem>.particles.h5` (null: none), sent by the effects when a set is opened */
+  | { type: "particleSetNamed"; path: string | null }
   /** ADR 0134 D5: the effects started reading the particles of `path` (the `.ladruno`, or the seeded set) */
   | { type: "particlesOpened"; source: ParticlesState["source"]; path: string }
   /** the particle index as read (metadata only; the effects send it after `particlesOpened` for the same path) */
