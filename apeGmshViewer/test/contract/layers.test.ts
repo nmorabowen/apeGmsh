@@ -15,7 +15,9 @@
 //    fails here.
 // C4 follows the deformed shape: what a layer places on the model moves
 //    with it, linearly in the scale: p(2s) - p(0) = 2 (p(s) - p(0)), and
-//    p(s) != p(0) where the displacement is not zero.
+//    p(s) != p(0) where the displacement is not zero. A layer that does not
+//    move linearly names the property it holds instead (`turnsWithChord`,
+//    `slicesMovedSolid`): the contract checks the property.
 // C5 the mesh's own channels: every position channel the undeformed mesh
 //    carries (FullPositions) is moved by deformFull.
 
@@ -27,6 +29,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as THREE from "three";
 import type { StepValues } from "../../src/renderer/contour.ts";
+import { CapLayer } from "../../src/renderer/caps.ts";
 import { CracksLayer } from "../../src/renderer/cracks.ts";
 import { GaussLayer } from "../../src/renderer/gauss.ts";
 import { basePositions, type FullPositions } from "../../src/renderer/deform.ts";
@@ -36,7 +39,10 @@ import { HingesLayer } from "../../src/renderer/hinges.ts";
 import { LineDiagramLayer } from "../../src/renderer/lineDiagram.ts";
 import { LoadsLayer, PrincipalLayer, ReactionsLayer, SupportsLayer, VectorsLayer } from "../../src/renderer/loads.ts";
 import { SpringsLayer } from "../../src/renderer/springs.ts";
+import { capHalfSpacesOf } from "../../src/state/clip.ts";
 import { deformView } from "../../src/state/selectors.ts";
+import { shownCells, solidTable, subsetOf } from "../../src/renderer/caps.ts";
+import { sliceSolids } from "../../src/state/slice.ts";
 import type { BlobStore } from "../../src/state/blobs.ts";
 import type { Event, State } from "../../src/state/types.ts";
 import { opened, until } from "../contour/harness.ts";
@@ -79,6 +85,13 @@ interface Registered {
    * on nodes are checked all the same.
    */
   turnsWithChord?: { risers: string };
+  /**
+   * C4: the layer draws the cut of the solid by its planes, which slides along the cells with the scale, so it is not
+   * linear in it. The exemption is a property: its `position` attribute of every cap is `sliceSolids` of the node table
+   * of the solid moved by s u of each node's own displacement, at s = 0, the scale and twice it, the displacement being
+   * the effects' (never the layer's own).
+   */
+  slicesMovedSolid?: true;
 }
 
 /** C1: the overlay layers the viewport syncs with (state, blobs, and SceneInputs' positions, held step and drawn set). */
@@ -92,6 +105,15 @@ const LAYERS: Record<string, Registered> = {
   LoadsLayer: { make: () => new LoadsLayer(), on: [{ type: "setLoads", on: true } as Event] },
   SupportsLayer: { make: () => fromParts(new SupportsLayer()), on: [{ type: "setSupports", on: true }] },
   GaussLayer: { make: gaussLayer, on: [{ type: "setGaussPoints", on: true }] },
+  CapLayer: {
+    make: () => {
+      const l = new CapLayer();
+      return { root: l.root, sync: (s, blobs, x) => l.sync(s, blobs, x, false), dispose: () => l.dispose() };
+    },
+    // A section plane through the solid (contour_staged's column is x in 0..1): the other fixtures have no solid, so it caps nothing there.
+    on: [{ type: "addClipPlane", normal: [1, 0, 0] }, { type: "setClipOffset", id: "plane-1", offset: 0.5 }],
+    slicesMovedSolid: true,
+  },
   LineDiagramLayer: {
     make: () => new LineDiagramLayer(),
     on: [{ type: "setLineDiagram", on: true }],
@@ -104,7 +126,6 @@ const NOT_A_MESH_OVERLAY: Record<string, string> = {
   AemLayer: "draws its own rigid blocks from an AEM frame, deformed by the frame's scale (renderer/aem.ts)",
   AemArrowsLayer: "AEM frame glyphs, from the AEM frame",
   ParticleLayer: "MPM particles, from the particle frame",
-  CapLayer: "TODO(ADR 0145 S5): it does deform: caps.ts (~305-328) deforms its cut faces on a path of its own, not through FullPositions; it joins SceneInputs and this registry in slice S5",
   SectionClip: "clip planes",
   PlaneGizmos: "clip-plane handles",
   BuildingMarks: "building levels and grids (undeformed reference)",
@@ -250,6 +271,46 @@ function nodalDisplacement(h: H): (id: number) => [number, number, number] {
   };
 }
 
+/**
+ * `slicesMovedSolid`: each cap's vertices at scale `sc` are the cut of the solid table with every node at x + sc u of
+ * the displacement the effects hold, computed here (the layer's own deformation is not consulted).
+ */
+function slicedMovedSolid(h: H, s: State, name: string, at: readonly (readonly [number, Map<string, number[]>])[]): string[] {
+  const t = solidTable(s, h.blobs);
+  if ("none" in t) return [`${name}: the fixture has no solid cell to cap`];
+  // The cells the mesh draws (SceneInputs.drawn.shown, not the layer's own idea of them).
+  const sub = subsetOf(t, shownCells(nextSceneInputs(null, s, h.blobs, sourcesOf(h)).drawn!.shown, t));
+  const u = nodalDisplacement(h);
+  const { capped, uncapped } = capHalfSpacesOf(s.clip);
+  const out: string[] = [];
+  for (const [sc, drawnAt] of at) {
+    const xyz = new Float64Array(t.xyz.length);
+    for (let n = 0; n < t.ids.length; n++) {
+      const d = u(t.ids[n]!);
+      for (let c = 0; c < 3; c++) xyz[3 * n + c] = t.xyz[3 * n + c]! + sc * d[c]!;
+    }
+    capped.forEach((cut, i) => {
+      const want = sliceSolids(sub.solids, xyz, null, cut, [...capped.filter((_, j) => j !== i), ...uncapped]);
+      const got = drawnAt.get(`root/section cap#${2 * i}:position`);
+      if (!want) {
+        if (got && got.length > 0) out.push(`${name}: at s = ${sc} the plane cuts no cell, and a cap is drawn`);
+        return;
+      }
+      if (!got || got.length !== want.positions.length) {
+        out.push(`${name}: at s = ${sc} the cap of plane ${i} has ${got?.length ?? 0} coordinates, the cut of the moved solid ${want.positions.length}`);
+        return;
+      }
+      for (let k = 0; k < got.length; k++) {
+        if (Math.abs(got[k]! - want.positions[k]!) > F32 * 8 * Math.max(1, Math.abs(want.positions[k]!))) {
+          out.push(`${name}: at s = ${sc} cap vertex coordinate ${k} is ${got[k]}, the cut of the solid moved by s u gives ${want.positions[k]}`);
+          break;
+        }
+      }
+    });
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 
 test("C1: every layer class under src/renderer is registered, or named as no mesh overlay", () => {
@@ -362,6 +423,11 @@ for (const [model, results] of FIXTURES) {
       if (r.staysUndeformed) continue;
       const p0 = placed(r, at(s1, false)), p1 = placed(r, s1), p2 = placed(r, s2);
       if (p0.size === 0) continue;
+      if (r.slicesMovedSolid) {
+        failures.push(...slicedMovedSolid(h, s1, name, [[0, p0], [scale, p1], [2 * scale, p2]]));
+        t.diagnostic(`C4 ${name}: the cap is the cut of the solid moved by s u, at s = 0, ${scale} and ${2 * scale}`);
+        continue;
+      }
       let onNodes = 0, wrong = 0;
       for (const [k, v0] of p0) {
         const v1 = p1.get(k), v2 = p2.get(k);

@@ -4,6 +4,7 @@
 // keys on their identity sees "nothing changed", as it does in the viewport); `synced(layer)` is `layer.sync` over it.
 
 import type { Effects } from "../src/effects.ts";
+import type { CapLayer } from "../src/renderer/caps.ts";
 import type { StepValues } from "../src/renderer/contour.ts";
 import type { FullPositions } from "../src/renderer/deform.ts";
 import { nextSceneInputs, noHeldSources, scenePointsOf, type SceneInputs, type ScenePoints } from "../src/renderer/sceneInputs.ts";
@@ -50,4 +51,25 @@ export function over(effects: Pick<Effects, "currentStep" | "currentDisplacement
       lineDiagram: () => effects.currentLineDiagram(),
       stations: () => effects.stationsOfStep(),
     }));
+}
+
+const capFeeds = new WeakMap<object, ReturnType<typeof makeCapsOver>>();
+
+/**
+ * The caps' view of a harness: the SceneInputs over its effects' held data, and `sync(caps)` the viewport's cap pass
+ * (`Viewport.settleCaps`) over them. One per harness, whoever asks: it keeps the previous inputs, as the viewport does,
+ * so a second call over the same state sees the same objects.
+ */
+export function capsOver(h: CapsHarness): { x(): SceneInputs; sync(caps: CapLayer, dragging?: boolean): boolean } {
+  let c = capFeeds.get(h);
+  if (!c) capFeeds.set(h, (c = makeCapsOver(h)));
+  return c;
+}
+
+type CapsHarness = { store: { get(): State }; blobs: BlobStore; effects: Parameters<typeof over>[0] };
+
+function makeCapsOver(h: CapsHarness): { x(): SceneInputs; sync(caps: CapLayer, dragging?: boolean): boolean } {
+  const feedOf = over(h.effects);
+  const x = () => feedOf(h.store.get(), h.blobs);
+  return { x, sync: (caps, dragging = false) => caps.sync(h.store.get(), h.blobs, x(), dragging) };
 }

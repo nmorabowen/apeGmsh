@@ -87,7 +87,7 @@ const phaseName = (k: PhaseKey): string => (k.kind === "stage" ? `stage ${k.inde
  */
 export function digest(s: State): string {
   return JSON.stringify([
-    s.phase.at, s.stage, s.deform, s.visibility.hidden, s.contour.sourceUnits, s.contour.targetUnits,
+    s.phase.at, s.stage, s.deform, s.visibility.hidden, s.visibility.opacity, s.clip.planes, s.clip.cutFace, s.clip.applyCuts, s.contour.sourceUnits, s.contour.targetUnits,
     s.hinges, s.springs, s.cracks, s.principal, s.vectors, s.reactions, s.loads, s.supports, lineDiagramControls(s),
   ]);
 }
@@ -399,7 +399,82 @@ export function* lineDiagramSweep(state: () => State): Generator<Move> {
   }
 }
 
+// ---------------------------------------------------------------------------
+// The section planes and the cut face: what the caps read (SceneInputs.planes) beside the drawn set and the positions.
+
+/** The directions a plane is added or turned to: the axes and one oblique. */
+const PLANE_NORMALS = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [0.31, 0.47, 0.83]] as const;
+/** The most planes a walk adds (the renderer guarantees six). */
+const MAX_WALK_PLANES = 3;
+
+/** A plane of the state, or null with none. */
+const planeOf = (c: MoveCtx) => (c.state.clip.planes.length === 0 ? null : pick(c.rng, c.state.clip.planes));
+
+/** An offset along `normal` through the model, other than `held`: the plane sweeps the mesh's bounding sphere. */
+function offsetFor(c: MoveCtx, normal: readonly number[], held: number): number {
+  const m = c.state.mesh;
+  if (!m) return held + 1;
+  const along = normal[0]! * m.center[0] + normal[1]! * m.center[1] + normal[2]! * m.center[2];
+  const unit = Math.hypot(normal[0]!, normal[1]!, normal[2]!) || 1;
+  for (let i = 0; i < 8; i++) {
+    const offset = (along + (2 * c.rng() - 1) * m.radius * 0.8 * unit) / unit;
+    if (offset !== held) return offset;
+  }
+  return held + 1;
+}
+
+const clipMoves = {
+  addClipPlane: (c) => (c.state.clip.planes.length >= MAX_WALK_PLANES ? null : move("add plane", { type: "addClipPlane", normal: pick(c.rng, PLANE_NORMALS) })),
+  removeClipPlane: (c) => {
+    const p = planeOf(c);
+    return p ? move(`remove ${p.id}`, { type: "removeClipPlane", id: p.id }) : null;
+  },
+  setClipActive: (c) => {
+    const p = planeOf(c);
+    return p ? move(`${p.id} ${p.active ? "off" : "on"}`, { type: "setClipActive", id: p.id, active: !p.active }) : null;
+  },
+  setClipFlipped: (c) => {
+    const p = planeOf(c);
+    return p ? move(`flip ${p.id}`, { type: "setClipFlipped", id: p.id, flipped: !p.flipped }) : null;
+  },
+  setClipOffset: (c) => {
+    const p = planeOf(c);
+    if (!p) return null;
+    const offset = offsetFor(c, p.normal, p.offset);
+    return move(`${p.id} offset ${offset.toFixed(3)}`, { type: "setClipOffset", id: p.id, offset });
+  },
+  setClipNormal: (c) => {
+    const p = planeOf(c);
+    if (!p) return null;
+    const options = PLANE_NORMALS.filter((n) => !same(n, p.normal));
+    const normal = pick(c.rng, options);
+    return move(`${p.id} normal ${normal}`, { type: "setClipNormal", id: p.id, normal });
+  },
+  setClipPose: (c) => {
+    const p = planeOf(c);
+    if (!p) return null;
+    const normal = pick(c.rng, PLANE_NORMALS.filter((n) => !same(n, p.normal)));
+    return move(`${p.id} pose ${normal}`, { type: "setClipPose", id: p.id, normal, offset: offsetFor(c, normal, p.offset) });
+  },
+  setApplyCuts: (c) => move(`apply cuts ${c.state.clip.applyCuts ? "off" : "on"}`, { type: "setApplyCuts", on: !c.state.clip.applyCuts }),
+  setCutFace: (c) => move(`cut face ${c.state.clip.cutFace ? "off" : "on"}`, { type: "setCutFace", on: !c.state.clip.cutFace }),
+  // The events that replace the clip state and move no plane (ADR 0145 S5: the caps' cut is the half-spaces, not the state's identity).
+  setShowGizmos: (c) => move(`gizmos ${c.state.clip.showGizmos ? "off" : "on"}`, { type: "setShowGizmos", on: !c.state.clip.showGizmos }),
+  setClipGizmo: (c) => {
+    const p = planeOf(c);
+    return p ? move(`${p.id} gizmo ${p.gizmo ? "off" : "on"}`, { type: "setClipGizmo", id: p.id, visible: !p.gizmo }) : null;
+  },
+  setShowGrid: (c) => move(`grid ${c.state.clip.showGrid ? "off" : "on"}`, { type: "setShowGrid", on: !c.state.clip.showGrid }),
+  // No fixture has a building view, so the reducer refuses: the notice is set and no plane moves.
+  setBuildingOtherSide: (c) => move("other side (refused)", { type: "setBuildingOtherSide", on: true }),
+  setOpacity: (c) => {
+    const value = pick(c.rng, [0, 0.2, 1].filter((v) => v !== c.state.visibility.opacity));
+    return move(`opacity ${value}`, { type: "setOpacity", value });
+  },
+} satisfies Partial<Record<Event["type"], MoveGen>>;
+
 const moves = {
+  ...clipMoves,
   setPhase: (c) => {
     const here = shown(c.state);
     const n = stagesOf(c.state);
@@ -495,7 +570,7 @@ const ANSWER = "effects answer: ";
 const FILES = "file lifecycle: ";
 /** Drawn by the viewport itself, which no registered mesh-overlay layer reads; joins when that drawing is a layer (ADR 0145 S6, S8). */
 const VIEWPORT = "viewport-drawn, no registered layer reads it (joins in S6/S8): ";
-/** Drawn by a layer outside C3's eight overlays (line diagram, caps, AEM, particles); joins when it does (S4, S5, S1). */
+/** Drawn by a layer outside C3's overlays (AEM, particles, building marks); joins when it does (S1). */
 const OTHER = "not a mesh-overlay layer (joins with its own slice): ";
 
 export type MoveSkip = { skip: string };
@@ -526,7 +601,7 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   isolate: moves.isolate,
   showAll: moves.showAll,
   setEdges: { skip: VIEWPORT + "edge lines" },
-  setOpacity: { skip: VIEWPORT + "surface opacity" },
+  setOpacity: moves.setOpacity,
   setColourBy: { skip: VIEWPORT + "surface colour mode" },
   toggleExtrudeFrames: { skip: VIEWPORT + "frame extrusion" },
   toggleShowOffsets: { skip: VIEWPORT + "frame offsets" },
@@ -613,25 +688,23 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   deformMeasured: { skip: ANSWER + "the effects' count of nodes with no displacement" },
 
   // clip.ts
-  addClipPlane: { skip: VIEWPORT + "section planes (clip.ts, caps.ts)" },
-  removeClipPlane: { skip: VIEWPORT + "section planes (clip.ts, caps.ts)" },
-  setClipActive: { skip: VIEWPORT + "section planes (clip.ts, caps.ts)" },
-  setClipFlipped: { skip: VIEWPORT + "section planes (clip.ts, caps.ts)" },
-  setClipOffset: { skip: VIEWPORT + "section planes (clip.ts, caps.ts)" },
-  setClipNormal: { skip: VIEWPORT + "section planes (clip.ts, caps.ts)" },
-  setApplyCuts: { skip: VIEWPORT + "section planes (clip.ts, caps.ts)" },
-  setClipPose: { skip: VIEWPORT + "section planes (clip.ts, caps.ts)" },
-  setShowGizmos: { skip: VIEWPORT + "plane traces (gizmo.ts)" },
-  setClipGizmo: { skip: VIEWPORT + "plane traces (gizmo.ts)" },
-  setCutFace: { skip: OTHER + "cut-face caps (CapLayer, joins in S5)" },
-  chooseBuildingView: { skip: VIEWPORT + "a building view is section planes (building.ts)" },
-  clearBuildingView: { skip: VIEWPORT + "a building view is section planes (building.ts)" },
-  setBuildingDepth: { skip: VIEWPORT + "a building view is section planes (building.ts)" },
-  setBuildingOffset: { skip: VIEWPORT + "a building view is section planes (building.ts)" },
-  // Not UI only (test/contract/skips.test.ts, ADR 0145 S2): it writes the clip slice (the view's side, or a refusal's
-  // notice), and an elevation's building marks flip with it.
-  setBuildingOtherSide: { skip: VIEWPORT + "a building view is section planes (building.ts)" },
-  setShowGrid: { skip: OTHER + "building marks, a camera-space overlay" },
+  addClipPlane: moves.addClipPlane,
+  removeClipPlane: moves.removeClipPlane,
+  setClipActive: moves.setClipActive,
+  setClipFlipped: moves.setClipFlipped,
+  setClipOffset: moves.setClipOffset,
+  setClipNormal: moves.setClipNormal,
+  setApplyCuts: moves.setApplyCuts,
+  setClipPose: moves.setClipPose,
+  setShowGizmos: moves.setShowGizmos,
+  setClipGizmo: moves.setClipGizmo,
+  setCutFace: moves.setCutFace,
+  chooseBuildingView: { skip: VIEWPORT + "a building view is section planes (building.ts); its cuts only trim the caps, and no fixture here has a building registration (test/building/fixture.test.ts holds the trim)" },
+  clearBuildingView: { skip: VIEWPORT + "a building view is section planes (building.ts); its cuts only trim the caps, and no fixture here has a building registration (test/building/fixture.test.ts holds the trim)" },
+  setBuildingDepth: { skip: VIEWPORT + "a building view is section planes (building.ts); its cuts only trim the caps, and no fixture here has a building registration (test/building/fixture.test.ts holds the trim)" },
+  setBuildingOffset: { skip: VIEWPORT + "a building view is section planes (building.ts); its cuts only trim the caps, and no fixture here has a building registration (test/building/fixture.test.ts holds the trim)" },
+  setBuildingOtherSide: moves.setBuildingOtherSide,
+  setShowGrid: moves.setShowGrid,
 
   // lineDiagram.ts
   setLineDiagram: moves.setLineDiagram,

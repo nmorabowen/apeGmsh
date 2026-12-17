@@ -26,7 +26,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as THREE from "three";
 import { planesShapeOf } from "../../src/panels/planes.ts";
-import { capFill, capFillTexture, CAP_STEP, capKeys, CapLayer, capShade, releaseAware, solidTable } from "../../src/renderer/caps.ts";
+import { capFill, capFillTexture, CAP_STEP, capReads, CapLayer, capShade, releaseAware, solidTable } from "../../src/renderer/caps.ts";
 import type { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { themeTokens, toHexNumber } from "../../src/theme/tokens.ts";
 import { sliderBox, SectionClip } from "../../src/renderer/clip.ts";
@@ -36,6 +36,7 @@ import { GizmoInteractor, HANDLE, PlaneGizmos } from "../../src/renderer/gizmo.t
 import { BuildingMarks } from "../../src/renderer/buildingMarks.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
 import { noHeldSources } from "../../src/renderer/sceneInputs.ts";
+import { capsOver } from "../sceneFeed.ts";
 import type { BlobStore } from "../../src/state/blobs.ts";
 import { halfSpacesOf, type HalfSpace } from "../../src/state/clip.ts";
 import { NO_DATA_RGB, rampT, sampleCmap } from "../../src/state/contour.ts";
@@ -68,7 +69,7 @@ function plane(h: H, normal: [number, number, number], offset: number): string {
 
 /** The caps as the viewport would draw them now (no drag). */
 function capsNow(h: H, caps = new CapLayer()): CapLayer {
-  caps.sync(h.store.get(), h.blobs, h.effects.currentStep(), false);
+  capsOver(h).sync(caps);
   return caps;
 }
 
@@ -222,7 +223,7 @@ test("F-LUT: the cap's clim and colormap are the contour's, and its values are t
   // A colormap change recolours the same cap (no new slice).
   const slices = caps.slices;
   h.store.dispatch({ type: "setContourCmap", cmap: "viridis" });
-  assert.equal(caps.sync(h.store.get(), h.blobs, h.effects.currentStep(), false), true, "recoloured");
+  assert.equal(capsOver(h).sync(caps), true, "recoloured");
   assert.equal(caps.slices, slices, "no slice for a colormap change");
   for (let v = 0; v < cap.slice.values!.length; v++) {
     const want = colour(cap.slice.values![v]!, "viridis");
@@ -243,11 +244,11 @@ test("F-LUT: the cap's clim and colormap are the contour's, and its values are t
   const edgeColour = (mode: "dark" | "light") => new THREE.Color().setHex(toHexNumber(themeTokens(mode).capEdge));
   assert.ok((outline.material as LineMaterial).color.equals(edgeColour("dark")), "the outline is the dark capEdge");
   assert.equal((outline.material as LineMaterial).linewidth, 1, "1 px");
-  caps.setTheme("light");
+  caps.sync(h.store.get(), h.blobs, { ...capsOver(h).x(), theme: "light" }, false);
   assert.equal((caps.drawn[0]!.mesh.material as THREE.MeshStandardMaterial).map, capFillTexture("light"), "the light theme's flat fill");
   assert.ok((outline.material as LineMaterial).color.equals(edgeColour("light")), "the light capEdge");
   assert.notDeepEqual(capFill("light"), capFill("dark"), "the light fill is its own, not the dark one");
-  caps.setTheme("dark");
+  capsOver(h).sync(caps);
   assert.equal((caps.drawn[0]!.mesh.material as THREE.MeshStandardMaterial).map, capFillTexture("dark"));
 });
 
@@ -446,7 +447,8 @@ test("F-SETTLED: a scrub slices once per step, and only once the step is all her
   h.store.dispatch({ type: "setDeform", on: true });
   plane(h, [0, 0, -1], -2.2);
   const caps = new CapLayer();
-  const off = h.store.subscribe(() => caps.sync(h.store.get(), h.blobs, h.effects.currentStep(), false));
+  const feed = capsOver(h);
+  const off = h.store.subscribe(() => feed.sync(caps));
   try {
     const T = STAGES[2].T;
     const before = caps.slices;
@@ -490,7 +492,7 @@ test("surface opacity presets: caps are opaque at 1 (solid), translucent without
   plane(h, [0, 0, -1], -2.2);
   const caps = capsNow(h);
   assert.equal(caps.count, 1);
-  assert.equal(caps.settledFor(h.store.get()), true);
+  assert.equal(caps.settledFor(h.store.get(), capsOver(h).x()), true);
   const mat = caps.drawn[0]!.mesh.material as THREE.MeshStandardMaterial;
   assert.equal(mat.opacity, 1);
   assert.equal(mat.transparent, false);
@@ -499,23 +501,23 @@ test("surface opacity presets: caps are opaque at 1 (solid), translucent without
   // Switching to ghost (0.2) updates the cap material in place without slicing again.
   const slicesBeforeGhost = caps.slices;
   h.store.dispatch({ type: "setOpacity", value: 0.2 });
-  assert.equal(caps.settledFor(h.store.get()), false, "unsettled before sync reflects the new opacity");
-  assert.equal(caps.sync(h.store.get(), h.blobs, h.effects.currentStep(), false), true);
+  assert.equal(caps.settledFor(h.store.get(), capsOver(h).x()), false, "unsettled before sync reflects the new opacity");
+  assert.equal(capsOver(h).sync(caps), true);
   assert.equal(caps.slices, slicesBeforeGhost, "switching to ghost does not re-slice");
   assert.equal(caps.count, 1);
-  assert.equal(caps.settledFor(h.store.get()), true);
+  assert.equal(caps.settledFor(h.store.get(), capsOver(h).x()), true);
   assert.ok(Math.abs(mat.opacity - 0.2) < 1e-6);
   assert.equal(mat.transparent, true);
   assert.equal(mat.depthWrite, false, "ghost cap does not depth-occlude 1-D elements behind it");
 
   // Switching to off (0) hides and clears the caps so no cut face floats in space.
   h.store.dispatch({ type: "setOpacity", value: 0 });
-  assert.equal(capKeys(h.store.get()), null, "capKeys is null when surface opacity is 0");
-  assert.equal(caps.sync(h.store.get(), h.blobs, h.effects.currentStep(), false), true);
+  assert.equal(capReads(h.store.get(), capsOver(h).x()), null, "capReads is null when surface opacity is 0");
+  assert.equal(capsOver(h).sync(caps), true);
   assert.equal(caps.count, 0);
   assert.equal(caps.root.visible, false);
   assert.equal(caps.root.children.length, 0);
-  assert.equal(caps.settledFor(h.store.get()), true);
+  assert.equal(caps.settledFor(h.store.get(), capsOver(h).x()), true);
 
   // Returning to solid (1) restores the opaque cap.
   h.store.dispatch({ type: "setOpacity", value: 1 });
@@ -524,7 +526,7 @@ test("surface opacity presets: caps are opaque at 1 (solid), translucent without
   assert.equal(mat.opacity, 1);
   assert.equal(mat.transparent, false);
   assert.equal(mat.depthWrite, true);
-  assert.equal(caps.settledFor(h.store.get()), true);
+  assert.equal(caps.settledFor(h.store.get(), capsOver(h).x()), true);
 });
 
 test("F-TRIM: two planes trim each other's caps: each lies in the other's kept half", async () => {
