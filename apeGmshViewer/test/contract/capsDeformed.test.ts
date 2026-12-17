@@ -14,6 +14,7 @@ import { solidTable } from "../../src/renderer/caps.ts";
 import type { SceneInputs } from "../../src/renderer/sceneInputs.ts";
 import type { Viewport } from "../../src/renderer/viewport.ts";
 import { halfSpacesOf } from "../../src/state/clip.ts";
+import { contourView } from "../../src/state/selectors.ts";
 import { sliceSolids } from "../../src/state/slice.ts";
 import { opened, until } from "../contour/harness.ts";
 import { settle, viewportOver, type Opened } from "./headless.ts";
@@ -61,6 +62,11 @@ test("S5: the caps are the slice of the solid moved as the mesh is, also while t
   const vp = v.viewport;
   h.store.dispatch({ type: "setDeform", on: true });
   h.store.dispatch({ type: "setDeformScale", scale: 40 });
+  // A contour on: its values are read from the step's data, so the arrival of the data alone changes what the caps read,
+  // and the wait for the displacement is all that holds them (a flat fill reads neither and never reaches it).
+  h.store.dispatch({ type: "setColourBy", by: "contour" });
+  h.store.dispatch({ type: "setContourField", field: "displacement", component: "displacement_x" });
+  h.store.dispatch({ type: "setContourRange", range: "step" });
   h.store.dispatch({ type: "addClipPlane", normal: [1, 0, 0] });
   h.store.dispatch({ type: "setClipOffset", id: h.store.get().clip.planes.at(-1)!.id, offset: 0.5 });
   h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 2, step: 1 } });
@@ -70,13 +76,15 @@ test("S5: the caps are the slice of the solid moved as the mesh is, also while t
   assert.ok(first.want && first.base);
   sameSlice(vp.caps.drawn[0]!.slice, first.want, "settled at step 1");
   const shown = h.effects.currentDisplacement() as DisplacementData;
+  const slicedAtShown = vp.caps.slices;
 
   // The displacement of the next step does not arrive: the viewport is handed the one it has.
   vp.setDisplacementSource(() => shown);
   h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 2, step: 3 } });
   await until(() => {
     const st = h.effects.currentStep();
-    return st?.stage === 2 && st.step === 3 && h.store.get().resultStep?.status === "ready";
+    const c = contourView(h.store.get());
+    return st?.stage === 2 && st.step === 3 && h.store.get().resultStep?.status === "ready" && c.state === "ready" && c.stepMeasured;
   }, "the step's data");
   await until(() => h.effects.currentDisplacement()?.key !== shown.key, "the effects' displacement of the next step");
   vp.setStepSource(() => h.effects.currentStep());
@@ -85,6 +93,9 @@ test("S5: the caps are the slice of the solid moved as the mesh is, also while t
   assert.ok(lag.want);
   assert.equal(vp.capCount, 1, "a cap is still drawn: it waits for the shape, it does not vanish");
   sameSlice(vp.caps.drawn[0]!.slice, lag.want, "the displacement is on its way");
+  // The step's data and range are here and the shape is not: the caps wait for it, and say they are not what is asked for.
+  assert.equal(vp.caps.slices, slicedAtShown, "no slice while the displacement of the step is on its way (the data is here, the shape is the last one's)");
+  assert.equal(vp.capsSettled(), false, "the caps are not settled while the displacement is on its way");
 
   // It arrives: mesh and cap move together.
   vp.setDisplacementSource(() => h.effects.currentDisplacement());

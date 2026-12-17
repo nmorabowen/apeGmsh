@@ -168,11 +168,17 @@ function positionsOf(prev: FullPositions | null, s: State, info: MeshInfo, blobs
 export function scenePointsOf(positions: FullPositions): ScenePoints {
   const placed = new WeakMap<GaussLayout, { base: Float32Array; at: Float32Array }>();
   const tables = new WeakMap<Float64Array, { ids: Float64Array; at: Float64Array }>();
-  const nodal = positions.key !== "base" ? positions.disp?.nodal : undefined;
+  const deformed = positions.key !== "base";
+  const nodal = deformed ? positions.disp?.nodal : undefined;
+  // A shape that is not the base was made from a displacement and its node rows: without them the points cannot be placed on it, and returning them undeformed would draw a layer off the mesh.
+  const lacking = (what: string): Error => new Error(`scenePointsOf: ${what} on the shape ${JSON.stringify(positions.key)}, which has no nodal displacement rows to place by`);
   return Object.freeze({
     positions,
     place(layout: GaussLayout, base: Float32Array): Float32Array {
-      if (!nodal) return base;
+      if (!nodal) {
+        if (deformed) throw lacking("place");
+        return base;
+      }
       const hit = placed.get(layout);
       if (hit && hit.base === base) return hit.at;
       const at = deformedPositions(base, gaussDisplacements(layout, nodal.column, nodal.rows), positions.scale ?? 0);
@@ -180,7 +186,10 @@ export function scenePointsOf(positions: FullPositions): ScenePoints {
       return at;
     },
     nodes(ids: Float64Array, xyz: Float64Array): Float64Array {
-      if (!nodal) return xyz;
+      if (!nodal) {
+        if (deformed) throw lacking("nodes");
+        return xyz;
+      }
       const hit = tables.get(xyz);
       if (hit && hit.ids === ids) return hit.at;
       const at = movedNodes(ids, xyz, nodal.column, nodal.rows, positions.scale ?? 0);

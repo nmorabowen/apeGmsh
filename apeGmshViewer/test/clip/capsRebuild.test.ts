@@ -25,7 +25,8 @@ function withRange(s: State, c: State["contour"]): State {
 
 /** The terms of the slice, one input each: how to replace just that input. */
 const CASES: [string, Replace][] = [
-  ["the planes", (s, x) => [s, { ...x, planes: { ...x.planes } }]],
+  // A plane moved: what the planes cut is the half-spaces, so an equal copy is not a term (the test below).
+  ["the planes", (s, x) => [s, { ...x, planes: { ...x.planes, planes: x.planes.planes.map((p) => ({ ...p, offset: p.offset + 0.1 })) } }]],
   ["the mesh", (s, x) => [{ ...s, mesh: { ...s.mesh! } }, x]],
   ["the declarations", (s, x) => [{ ...s, decls: { ...s.decls } }, x]],
   ["the blocks", (s, x) => [{ ...s, blocks: { ...s.blocks } }, x]],
@@ -122,6 +123,55 @@ test("S5: an element field's caps slice again for the step's data too", async ()
     assert.equal(caps.slices, first, "nothing replaced: not sliced again");
     caps.sync(s, h.blobs, { ...x, held: { ...x.held, step: { ...x.held.step! } } }, false);
     assert.equal(caps.slices, first + 1, "the step's data replaced: sliced again");
+    caps.dispose();
+  } finally {
+    h.effects.dispose();
+    h.host.close();
+  }
+});
+
+test("S5: an event that replaces the clip state and moves no plane costs no slice, and hides no cap that waits", async () => {
+  const h = await opened();
+  try {
+    h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 2, step: 1 } });
+    h.store.dispatch({ type: "setColourBy", by: "contour" });
+    h.store.dispatch({ type: "setContourField", field: "displacement", component: "displacement_x" });
+    h.store.dispatch({ type: "setContourRange", range: "step" });
+    h.store.dispatch({ type: "addClipPlane", normal: [1, 0, 0] });
+    const id = h.store.get().clip.planes.at(-1)!.id;
+    h.store.dispatch({ type: "setClipOffset", id, offset: 0.5 });
+    await until(() => {
+      const v = contourView(h.store.get());
+      return v.state === "ready" && v.stepMeasured && h.effects.currentStep()?.step === 1 && h.store.get().resultStep?.status === "ready";
+    }, "the step shown");
+    const feed = capsOver(h);
+    const caps = new CapLayer();
+    feed.sync(caps);
+    assert.equal(caps.count, 1, "the cap is drawn");
+    const first = caps.slices;
+    const events = [
+      { type: "setClipGizmo", id, visible: false },
+      { type: "setShowGizmos", on: false },
+      { type: "setShowGrid", on: true },
+      // No building view here: refused, the clip state is replaced by one with a notice.
+      { type: "setBuildingOtherSide", on: true },
+      // A refused clip event writes the notice, too.
+      { type: "setClipNormal", id, normal: [0, 0, 0] },
+    ] as const;
+    for (const e of events) {
+      const before = h.store.get().clip;
+      h.store.dispatch(e);
+      assert.notEqual(h.store.get().clip, before, `${e.type} replaces the clip state (else this row proves nothing)`);
+      feed.sync(caps);
+      assert.equal(caps.slices, first, `${e.type}: moved no plane, so sliced no cap`);
+      assert.equal(caps.count, 1);
+    }
+    // While the next step is on its way the caps are kept: such an event hides none.
+    h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 2, step: 2 } });
+    h.store.dispatch({ type: "setShowGizmos", on: true });
+    feed.sync(caps);
+    assert.equal(caps.root.visible, true, "the caps wait for the step on their own planes, and stay on screen");
+    assert.equal(caps.slices, first, "no slice while it waits");
     caps.dispose();
   } finally {
     h.effects.dispose();

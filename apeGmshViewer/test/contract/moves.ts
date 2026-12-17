@@ -458,6 +458,15 @@ const clipMoves = {
   },
   setApplyCuts: (c) => move(`apply cuts ${c.state.clip.applyCuts ? "off" : "on"}`, { type: "setApplyCuts", on: !c.state.clip.applyCuts }),
   setCutFace: (c) => move(`cut face ${c.state.clip.cutFace ? "off" : "on"}`, { type: "setCutFace", on: !c.state.clip.cutFace }),
+  // The events that replace the clip state and move no plane (ADR 0145 S5: the caps' cut is the half-spaces, not the state's identity).
+  setShowGizmos: (c) => move(`gizmos ${c.state.clip.showGizmos ? "off" : "on"}`, { type: "setShowGizmos", on: !c.state.clip.showGizmos }),
+  setClipGizmo: (c) => {
+    const p = planeOf(c);
+    return p ? move(`${p.id} gizmo ${p.gizmo ? "off" : "on"}`, { type: "setClipGizmo", id: p.id, visible: !p.gizmo }) : null;
+  },
+  setShowGrid: (c) => move(`grid ${c.state.clip.showGrid ? "off" : "on"}`, { type: "setShowGrid", on: !c.state.clip.showGrid }),
+  // No fixture has a building view, so the reducer refuses: the notice is set and no plane moves.
+  setBuildingOtherSide: (c) => move("other side (refused)", { type: "setBuildingOtherSide", on: true }),
   setOpacity: (c) => {
     const value = pick(c.rng, [0, 0.2, 1].filter((v) => v !== c.state.visibility.opacity));
     return move(`opacity ${value}`, { type: "setOpacity", value });
@@ -687,17 +696,15 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   setClipNormal: moves.setClipNormal,
   setApplyCuts: moves.setApplyCuts,
   setClipPose: moves.setClipPose,
-  setShowGizmos: { skip: VIEWPORT + "plane traces (gizmo.ts)" },
-  setClipGizmo: { skip: VIEWPORT + "plane traces (gizmo.ts)" },
+  setShowGizmos: moves.setShowGizmos,
+  setClipGizmo: moves.setClipGizmo,
   setCutFace: moves.setCutFace,
   chooseBuildingView: { skip: VIEWPORT + "a building view is section planes (building.ts); its cuts only trim the caps, and no fixture here has a building registration (test/building/fixture.test.ts holds the trim)" },
   clearBuildingView: { skip: VIEWPORT + "a building view is section planes (building.ts); its cuts only trim the caps, and no fixture here has a building registration (test/building/fixture.test.ts holds the trim)" },
   setBuildingDepth: { skip: VIEWPORT + "a building view is section planes (building.ts); its cuts only trim the caps, and no fixture here has a building registration (test/building/fixture.test.ts holds the trim)" },
   setBuildingOffset: { skip: VIEWPORT + "a building view is section planes (building.ts); its cuts only trim the caps, and no fixture here has a building registration (test/building/fixture.test.ts holds the trim)" },
-  // Not UI only (test/contract/skips.test.ts, ADR 0145 S2): it writes the clip slice (the view's side, or a refusal's
-  // notice), and an elevation's building marks flip with it.
-  setBuildingOtherSide: { skip: VIEWPORT + "a building view is section planes (building.ts); its cuts only trim the caps, and no fixture here has a building registration (test/building/fixture.test.ts holds the trim)" },
-  setShowGrid: { skip: OTHER + "building marks, a camera-space overlay" },
+  setBuildingOtherSide: moves.setBuildingOtherSide,
+  setShowGrid: moves.setShowGrid,
 
   // lineDiagram.ts
   setLineDiagram: moves.setLineDiagram,

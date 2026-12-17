@@ -40,3 +40,20 @@ test("SceneInputs.points.nodes: the table on the base positions is the table its
   assert.notEqual(points.nodes(Float64Array.from(ids), xyz), at, "another node-id array is another table");
   assert.notEqual(scenePointsOf(moved).nodes(ids, xyz), at, "another positions object places it again");
 });
+
+test("SceneInputs.points: a shape that is not the base and has no nodal rows places nothing, it does not return the points undeformed", () => {
+  const info = { linePositions: { id: "a" }, triPositions: { id: "b" }, edgePositions: { id: "c" } } as unknown as MeshInfo;
+  const blobs = { f32: () => new Float32Array(0) } as unknown as BlobStore;
+  const base = basePositions(info, blobs);
+  const noRows = { key: "d" } as unknown as DisplacementData;
+  const layout = {} as unknown as Parameters<ReturnType<typeof scenePointsOf>["place"]>[0];
+  for (const disp of [noRows, null]) {
+    const points = scenePointsOf({ ...base, key: "d|scale 4", disp, scale: 4 });
+    assert.throws(() => points.nodes(ids, xyz), /nodes on the shape "d\|scale 4".*no nodal displacement rows/);
+    assert.throws(() => points.place(layout, new Float32Array(3)), /place on the shape/);
+  }
+  // The base needs none, and answers with what it was given.
+  const at = new Float32Array(3);
+  assert.equal(scenePointsOf(base).place(layout, at), at);
+  assert.equal(scenePointsOf(base).nodes(ids, xyz), xyz);
+});

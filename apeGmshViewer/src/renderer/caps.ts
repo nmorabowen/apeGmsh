@@ -45,7 +45,7 @@ import { applyPlan, cornerVertexValues, planFor, vertexCorners } from "../state/
 import type { ShownRule } from "../state/shownRule.ts";
 import { ALL_SOLIDS_HIDDEN, contourView, deformView, NO_NODE_TABLE, NO_SOLID_CELLS, type ContourView } from "../state/selectors.ts";
 import { SOLID_CORNERS, SOLID_SHAPES, sliceSolids, sliceExtent, solidShapeOf, type Slice, type Solids } from "../state/slice.ts";
-import type { Decl, DeclPath, MeshInfo, State } from "../state/types.ts";
+import type { ClipState, Decl, DeclPath, MeshInfo, State } from "../state/types.ts";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
@@ -246,7 +246,7 @@ function shownSubset(drawn: SceneDrawn, t: SolidTable): ReturnType<typeof subset
 
 /**
  * What the caps were drawn from, as lists of the objects they read (ADR 0145 D2), each compared by identity: `cuts`
- * (the planes), `slice` (everything the cut and its values are made of, `cuts` included) and `colour` (how values
+ * (what the planes cut), `slice` (everything the cut and its values are made of, `cuts` included) and `colour` (how values
  * become colours). A cap is sliced again when a `slice` term was replaced, recoloured when only a `colour` term was.
  */
 interface CapReads {
@@ -286,13 +286,22 @@ function valueReads(v: ContourView, x: SceneInputs): readonly unknown[] {
   }
 }
 
+/**
+ * What a clip state cuts, as a value: the half-spaces (capped, then trimming) and whether the cut face is drawn. Two
+ * states that cut alike are equal, so the gizmo, the grid, a notice or a refused event (which replace the state and
+ * move no plane) never slice a cap again. Made at each read, as the planes' own list is: no memo, so no module state.
+ */
+function cutKeyOf(c: ClipState): string {
+  return JSON.stringify([c.applyCuts, c.cutFace, capHalfSpacesOf(c)]);
+}
+
 /** What the caps show: the objects each rebuild is keyed on; null when no cap is wanted. */
 export function capReads(s: State, x: SceneInputs): CapReads | null {
   // ADR 0143 Amendment 2: only the section planes are capped; a building cut's planes only trim the caps.
   const { capped } = capHalfSpacesOf(x.planes);
   if (!x.drawn || !x.points || !x.planes.cutFace || !capped.length || s.phase.at?.kind === "geometry" || s.visibility.opacity <= 0) return null;
   const v = contourView(s);
-  const cuts = [x.planes];
+  const cuts = [cutKeyOf(x.planes)];
   const colour: readonly unknown[] =
     v.state === "off" ? ["fill"] : "clim" in v ? [v.clim.min, v.clim.max, v.cmap] : ["no-data"];
   return { cuts, colour, slice: [...cuts, s.mesh, s.decls, s.blocks, x.drawn, x.points, ...valueReads(v, x)] };
@@ -396,7 +405,7 @@ export function capInputs(s: State, blobs: BlobStore, x: SceneInputs): CapInputs
     default:
       values = new Float64Array(sub.solids.slot.length).fill(NaN);
   }
-  const { capped, uncapped } = capHalfSpacesOf(s.clip);
+  const { capped, uncapped } = capHalfSpacesOf(x.planes);
   return { solids: sub.solids, fem: sub.fem, xyz, values, cuts: capped, trims: uncapped };
 }
 
