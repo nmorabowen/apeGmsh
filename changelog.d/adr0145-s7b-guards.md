@@ -14,6 +14,8 @@ count what changes their handles (`version`), and the building marks count what
 they redraw (`version`), and the viewport mixes both, with the handles' visibility,
 into the digest as extras beside the theme and the section planes. A changed
 section plane, a handle switched on or off, the traces shown or hidden, and a
-changed building cut each draw a frame with no guard (test/contract/missedFrame.test.ts,
-with a mesh open). The tests that read a sync's answer now read the scene digest of
+panel slider held and released each draw a frame with no guard
+(test/contract/missedFrame.test.ts, with a mesh open). The handles' visibility and
+the marks' version are defensive extras: nothing at the Viewport level isolates them
+(the marks' is unit-tested in test/building/camera.test.ts). The tests that read a sync's answer now read the scene digest of
 the layer's root (`drew` in test/sceneFeed.ts), or what the layer held of its build.

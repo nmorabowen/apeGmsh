@@ -33,7 +33,7 @@ import {
 import { deformView, resultsPairing } from "../../src/state/selectors.ts";
 import type { Decl, DeclPath, Definitions, SequenceZone } from "../../src/state/types.ts";
 import { opened, until } from "../contour/harness.ts";
-import { over, drew } from "../sceneFeed.ts";
+import { over, touched } from "../sceneFeed.ts";
 
 const SS_UDL_MODEL = fileURLToPath(new URL("../../fixtures/line_oracle_ss_udl.h5", import.meta.url));
 const SS_UDL_LADRUNO = fileURLToPath(new URL("../../fixtures/line_oracle_ss_udl.ladruno", import.meta.url));
@@ -573,7 +573,7 @@ test("Perf 2 & Perf 3: visibleLineMap digest invalidates LineDiagramLayer cache 
     const scene = over(h.effects);
     const x = scene(s, h.blobs);
     assert.ok(x.held.lineDiagram);
-    assert.equal(drew(layer.root, () => layer.sync(s, h.blobs, x)), true);
+    assert.equal(touched(layer, () => layer.sync(s, h.blobs, x)), true);
     const allRiserCount = (layer.riserLines.geometry.getAttribute("position") as THREE.BufferAttribute).count;
     assert.equal(allRiserCount, 10 * 3 * 2, "all 10 beams drawn initially");
 
@@ -581,12 +581,12 @@ test("Perf 2 & Perf 3: visibleLineMap digest invalidates LineDiagramLayer cache 
     // empty `[]`) is a new `SceneInputs.drawn`, and the layer redraws on it:
     const subset = { ...x, drawn: { ...x.drawn!, lineMap: new Int32Array([0, 1, 2]) } };
     assert.notEqual(visibleLineDigest(subset.drawn.lineMap, 10), visibleLineDigest(x.drawn!.lineMap, 10));
-    assert.equal(drew(layer.root, () => layer.sync(s, h.blobs, subset)), true);
+    assert.equal(touched(layer, () => layer.sync(s, h.blobs, subset)), true);
     const subsetRiserCount = (layer.riserLines.geometry.getAttribute("position") as THREE.BufferAttribute).count;
     assert.equal(subsetRiserCount, 3 * 3 * 2, "only the 3 active beams drawn when the drawn set changes");
 
     // Calling again with the same inputs is a cache hit (returns false):
-    assert.equal(drew(layer.root, () => layer.sync(s, h.blobs, subset)), false);
+    assert.equal(touched(layer, () => layer.sync(s, h.blobs, subset)), false);
 
     // Perf 2b: Dispatching `isolate` on a single beam declaration with `layer.sync` subscribed
     // updates `Effects.syncLineDiagram`, `drawnBeams`, and `LineDiagramLayer` in a single `buildLineDiagram3D` build:
@@ -684,7 +684,7 @@ test("Perf 2 & Perf 3: visibleLineMap digest invalidates LineDiagramLayer cache 
     h.store.dispatch({ type: "setLineDiagramPlane", plane: "screen" });
     await until(() => h.store.get().lineDiagram.plane === "screen", "screen plane set");
     s = h.store.get();
-    assert.equal(drew(layer.root, () => layer.sync(s, h.blobs, scene(s, h.blobs))), true);
+    assert.equal(touched(layer, () => layer.sync(s, h.blobs, scene(s, h.blobs))), true);
 
     resetLineDiagram3DBuildCount(h.store.get().decls);
     for (let i = 1; i <= 10; i++) {

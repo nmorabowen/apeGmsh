@@ -447,6 +447,7 @@ export class LineDiagramLayer {
   /**
    * Flush a pending screen-plane camera rebuild immediately (called once per
    * animation frame by `Viewport.renderNow` or the scheduled frame callback).
+   * True when it re-synced (not that the drawing changed: a sync returns nothing, ADR 0145 D4).
    */
   flushCameraChange(): boolean {
     this.cancelPendingCameraFrame();

@@ -25,6 +25,44 @@ export function drew(root: THREE.Object3D, run: () => void): boolean {
   return digest.of(root) !== before;
 }
 
+/**
+ * Whether `layer` rebuilt what it draws during `run`: an arrow layer called `upload`, or what it holds of its build
+ * (`drawn`, `built`, `appliedKey`: each a new object per build) was replaced. An equal rewrite bumps no buffer version
+ * (ADR 0145 S7a), so the digest cannot tell a rebuild from a skipped sync: this is the oracle for "did not rebuild".
+ */
+export function rebuilt(layer: object, run: () => void): boolean {
+  const l = layer as Record<string, unknown> & { upload?: (...a: unknown[]) => unknown };
+  const held = () => [l["drawn"], l["built"], l["appliedKey"]];
+  const before = held();
+  const had = Object.prototype.hasOwnProperty.call(l, "upload");
+  const orig = l.upload;
+  let uploads = 0;
+  if (typeof orig === "function") {
+    l.upload = function (this: unknown, ...a: unknown[]) {
+      uploads++;
+      return orig.apply(this, a);
+    };
+  }
+  try {
+    run();
+  } finally {
+    if (typeof orig === "function") {
+      if (had) l.upload = orig;
+      else delete l.upload;
+    }
+  }
+  return uploads > 0 || held().some((v, i) => v !== before[i]);
+}
+
+/** The sync did something: it drew (the digest of the layer's root changed) or rebuilt (`rebuilt`). */
+export function touched(layer: { readonly root: THREE.Object3D }, run: () => void): boolean {
+  let did = false;
+  const drewIt = drew(layer.root, () => {
+    did = rebuilt(layer, run);
+  });
+  return drewIt || did;
+}
+
 export type Feed = (s: State, blobs: BlobStore, full?: FullPositions | null, step?: StepValues | null) => SceneInputs;
 
 /** `full`: the positions to draw on (null: the undeformed mesh); `step`: the held step data (null: none). */
@@ -47,7 +85,7 @@ export function feed(): Feed {
 /** `layer.sync` over a `feed()`: called as `sync(s, blobs, full, step)`. */
 export function synced(layer: { readonly root: THREE.Object3D; sync(s: State, blobs: BlobStore, x: SceneInputs): void }): (s: State, blobs: BlobStore, full?: FullPositions | null, step?: StepValues | null) => boolean {
   const f = feed();
-  return (s, blobs, full, step) => drew(layer.root, () => layer.sync(s, blobs, f(s, blobs, full, step)));
+  return (s, blobs, full, step) => touched(layer, () => layer.sync(s, blobs, f(s, blobs, full, step)));
 }
 
 /**

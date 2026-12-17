@@ -7,7 +7,7 @@
 // the run, and for the Steel01 hinge the bilinear law in closed form.
 
 import assert from "node:assert/strict";
-import { drew } from "./sceneFeed.ts";
+import { touched } from "./sceneFeed.ts";
 import { readFileSync } from "node:fs";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -193,13 +193,13 @@ test("#3403: a step that deactivates an element drops its hinges, when only Scen
   const x0 = nextSceneInputs(null, s, h.blobs, sources(stepWith(null)));
   const layer = new HingesLayer();
   try {
-    assert.equal(drew(layer.root, () => layer.sync(s, h.blobs, null, null, x0.drawn)), true);
+    assert.equal(touched(layer, () => layer.sync(s, h.blobs, null, null, x0.drawn)), true);
     assert.equal(layer.drawn.count, 6, "every element active: every hinge");
     const x1 = nextSceneInputs(x0, s, h.blobs, sources(stepWith(dbc)));
     assert.notEqual(x1.drawn, x0.drawn, "the step's activity changed what is drawn");
     const onDbc = hingeSitesOf(s.decls).sites.filter((x) => x.tag === O3.elements["dbc"]).length;
     assert.ok(onDbc > 0, "dbc carries hinges");
-    assert.equal(drew(layer.root, () => layer.sync(s, h.blobs, null, null, x1.drawn)), true, "the drawn set alone redraws the markers");
+    assert.equal(touched(layer, () => layer.sync(s, h.blobs, null, null, x1.drawn)), true, "the drawn set alone redraws the markers");
     assert.equal(layer.drawn.count, 6 - onDbc, "the deactivated element's hinges are gone");
   } finally {
     layer.dispose();
@@ -216,10 +216,10 @@ test("through the app: the switch reads the step, colours the markers, and plots
   const join = hingeJoinOf(s0);
   assert.ok(join.ok, "the stamped file joins the model");
   const layer = new HingesLayer();
-  assert.equal(drew(layer.root, () => layer.sync(s0, h.blobs, null, step as never, drawnOf(s0))), true);
+  assert.equal(touched(layer, () => layer.sync(s0, h.blobs, null, step as never, drawnOf(s0))), true);
   assert.equal(layer.drawn.count, 6);
   assert.equal(layer.drawn.noValue, 0);
-  assert.equal(drew(layer.root, () => layer.sync(s0, h.blobs, null, step as never, drawnOf(s0))), false, "nothing changed");
+  assert.equal(touched(layer, () => layer.sync(s0, h.blobs, null, step as never, drawnOf(s0))), false, "nothing changed");
   layer.dispose();
 
   const g = buildHinges3D(reduce(s0, { type: "setHinges", colorBy: "capacity" }), h.blobs, step.hinges!, (d) => (join.ok ? join.byDeclPath.get(d) : undefined), undefined, "every site");
@@ -266,12 +266,12 @@ test("playback may skip steps: markers and the plot show the step on screen, wha
     const v = hingeViewOf(s);
     assert.equal(v.chart!.step, k);
     close(v.chart!.curve.moment[k]!, live[k]![1]!, `the plot's Mz_i at step ${k}`);
-    assert.equal(drew(layer.root, () => layer.sync(s, h.blobs, null, step as never, drawnOf(s))), true, `step ${k} redraws`);
+    assert.equal(touched(layer, () => layer.sync(s, h.blobs, null, step as never, drawnOf(s))), true, `step ${k} redraws`);
     assert.equal(layer.drawn.noValue, 0);
   }
   // A step still on its way keeps the last markers; it never paints another step's values as this one's.
   const waiting = reduce(h.store.get(), { type: "setPhase", at: { kind: "results", stage: 0, step: 5 } });
-  assert.equal(drew(layer.root, () => layer.sync(waiting, h.blobs, null, null, drawnOf(waiting))), false);
+  assert.equal(touched(layer, () => layer.sync(waiting, h.blobs, null, null, drawnOf(waiting))), false);
   layer.dispose();
   h.store.dispatch({ type: "setHinges", colorBy: "rotation", element: null });
 });
@@ -392,7 +392,7 @@ test("an automatic size is chosen for the model, a user's stays until auto, and 
   assert.equal(layer.drawn.size, 5);
   h.store.dispatch({ type: "setHinges", size: 999 });
   assert.equal(h.store.get().hinges.size, 24, "clamped to the slider's range");
-  assert.equal(drew(layer.root, () => layer.sync(h.store.get(), h.blobs, null, null, drawnOf(h.store.get()))), true, "the new size reaches the markers");
+  assert.equal(touched(layer, () => layer.sync(h.store.get(), h.blobs, null, null, drawnOf(h.store.get()))), true, "the new size reaches the markers");
   assert.equal(layer.drawn.size, 24);
   layer.dispose();
   h.store.dispatch({ type: "setHinges", size: null });
