@@ -6,7 +6,9 @@
 // in orthographic, e1 right and e2 up; an elevation (and a box) looks along
 // the grid line's normal n = up × (p1 − p0) from its −n side, so p0 is on the
 // left (Other side: from +n, p1 on the left). Plan and elevation fit their
-// slab's box with an 8 % margin.
+// slab's box with an 8 % margin; a plan fits the grid lines' runs too, as far
+// as PLAN_GRID_REACH of the box's plan diagonal past it, and keeps
+// PLAN_LABEL_ROOM px past that for the bubbles (S4, review of #3396).
 //
 // `CameraTween` moves the camera there over 220 ms with a cubic ease-out:
 // the target and distance interpolate linearly, the orientation slerps. It is
@@ -20,12 +22,25 @@ import type { State } from "../state/store.ts";
 import type { BuildingState, BuildingView, CameraPose, Vec3 } from "../state/types.ts";
 import type { Box } from "../state/clip.ts";
 import type { ProjectionMode } from "./navigation.ts";
+import { OVERLAY } from "./buildingOverlay.ts";
 import { fitDistance } from "./selection.ts";
 
 type Ready = Extract<BuildingState, { status: "ready" }>;
 
 /** The plan and elevation frame's margin (§4.2): the frame is 8 % larger than the slab's box. */
 export const FRAME_MARGIN = 1.08;
+/**
+ * ADR 0143 S4 (review of #3396): the room a plan keeps outside the slab's box on every side, CSS px, so a grid
+ * line ending at the box's edge has its bubble tangent 10 px past it (22 px across) and 8 px clear of the cards
+ * or the canvas's edge (§3.4.2): 10 + 22 + 8 = 40.
+ */
+export const PLAN_LABEL_ROOM = OVERLAY.overshoot + 2 * OVERLAY.bubbleR + OVERLAY.inset;
+/**
+ * ADR 0143 S4 (ruling on #3396): how far past the slab's box a plan follows the grid lines, as a fraction of the
+ * box's plan diagonal on each side. A line's run is clipped to the box grown by this much, so a 510 m line or one
+ * 200 m away cannot shrink the model to a speck or push it into a corner; a line running past it slides its bubbles.
+ */
+export const PLAN_GRID_REACH = 0.08;
 /** The tween's length (Amendment 2). */
 export const TWEEN_MS = 220;
 
@@ -54,20 +69,21 @@ const v3 = (a: THREE.Vector3): Vec3 => [a.x, a.y, a.z];
 const freeOf = (frame: ShotFrame) => frame.free ?? { left: 0, top: 0, right: frame.width, bottom: frame.height };
 
 /**
- * The orthographic distance that fits a `w` × `h` (world) rectangle in the free canvas with the margin:
- * world per px = margin · max(w / free width, h / free height), and halfH is that times half the canvas height.
- * Without a free rectangle this is halfH = max(h / 2, w / 2 / aspect) · margin.
+ * The orthographic distance that fits a `w` × `h` (world) rectangle in the free canvas, less `room` px on every
+ * side, with the margin: world per px = margin · max(w / (free width − 2 room), h / (free height − 2 room)), and
+ * halfH is that times half the canvas height. Without a free rectangle and with no room this is
+ * halfH = max(h / 2, w / 2 / aspect) · margin.
  */
-export function orthoFitDistance(w: number, h: number, frame: ShotFrame): number {
+export function orthoFitDistance(w: number, h: number, frame: ShotFrame, room: number): number {
   const f = freeOf(frame);
-  const perPx = FRAME_MARGIN * Math.max(w / Math.max(1, f.right - f.left), h / Math.max(1, f.bottom - f.top));
+  const perPx = FRAME_MARGIN * Math.max(w / Math.max(1, f.right - f.left - 2 * room), h / Math.max(1, f.bottom - f.top - 2 * room));
   const halfH = (perPx * Math.max(1, frame.height)) / 2;
   return Math.max(halfH, 1e-9) / Math.tan(THREE.MathUtils.degToRad(frame.fovDeg / 2));
 }
 
 /** An orthographic shot of a `w` × `h` rectangle centred at `centre`, looking along `look` with `up`, fitted and centred in the free canvas. */
-function orthoShot(centre: THREE.Vector3, look: THREE.Vector3, up: THREE.Vector3, w: number, h: number, frame: ShotFrame): BuildingShot {
-  const dist = orthoFitDistance(w, h, frame);
+function orthoShot(centre: THREE.Vector3, look: THREE.Vector3, up: THREE.Vector3, w: number, h: number, frame: ShotFrame, room: number): BuildingShot {
+  const dist = orthoFitDistance(w, h, frame, room);
   const f = freeOf(frame);
   const perPx = (2 * dist * Math.tan(THREE.MathUtils.degToRad(frame.fovDeg / 2))) / Math.max(1, frame.height);
   // The view's centre is the frame's; the model's centre goes to the free rectangle's (screen y runs down).
@@ -94,6 +110,26 @@ function zRange(b: Ready, view: BuildingView, box: Box): [number, number] {
   return [st.bottom.elevation, st.top.elevation];
 }
 
+/** The part of the run p0 → p1 inside the rectangle lo … hi (Liang–Barsky): its two ends, or none. */
+function clipRun(p0: readonly number[], p1: readonly number[], lo: readonly number[], hi: readonly number[]): [number, number][] {
+  let t0 = 0, t1 = 1;
+  for (let k = 0; k < 2; k++) {
+    const d = p1[k]! - p0[k]!;
+    for (const [q, s] of [[p0[k]! - lo[k]!, -d], [hi[k]! - p0[k]!, d]] as const) {
+      if (s === 0) {
+        if (q < 0) return [];
+      } else {
+        const t = q / s;
+        if (s < 0) t0 = Math.max(t0, t);
+        else t1 = Math.min(t1, t);
+      }
+    }
+  }
+  if (t0 > t1) return [];
+  const at = (t: number): [number, number] => [p0[0]! + t * (p1[0]! - p0[0]!), p0[1]! + t * (p1[1]! - p0[1]!)];
+  return [at(t0), at(t1)];
+}
+
 /** The box's eight corners. */
 const corners = (box: Box): THREE.Vector3[] => {
   const out: THREE.Vector3[] = [];
@@ -110,8 +146,19 @@ export function buildingShot(view: BuildingView, b: Ready, box: Box, frame: Shot
   if (view.plan !== null) {
     const level = b.registration.levels.find((l) => l.name === view.plan);
     if (!level) throw new Error(`building camera: no level ${JSON.stringify(view.plan)}`);
-    const centre = new THREE.Vector3((box.lo[0] + box.hi[0]) / 2, (box.lo[1] + box.hi[1]) / 2, level.elevation + view.offset);
-    return orthoShot(centre, z.clone().negate(), new THREE.Vector3(0, 1, 0), box.hi[0] - box.lo[0], box.hi[1] - box.lo[1], frame);
+    // The slab's box with every grid line's run clipped to the box grown by PLAN_GRID_REACH of its plan diagonal
+    // (a line may run past the model, and its bubbles stand past its ends), and PLAN_LABEL_ROOM past that
+    // (S4, ruling on #3396).
+    const g = PLAN_GRID_REACH * Math.hypot(box.hi[0] - box.lo[0], box.hi[1] - box.lo[1]);
+    const lo: [number, number] = [box.lo[0] - g, box.lo[1] - g], hi: [number, number] = [box.hi[0] + g, box.hi[1] + g];
+    let x0 = box.lo[0], x1 = box.hi[0], y0 = box.lo[1], y1 = box.hi[1];
+    for (const ln of b.registration.grids) {
+      for (const p of clipRun(ln.p0, ln.p1, lo, hi)) {
+        x0 = Math.min(x0, p[0]), x1 = Math.max(x1, p[0]), y0 = Math.min(y0, p[1]), y1 = Math.max(y1, p[1]);
+      }
+    }
+    const centre = new THREE.Vector3((x0 + x1) / 2, (y0 + y1) / 2, level.elevation + view.offset);
+    return orthoShot(centre, z.clone().negate(), new THREE.Vector3(0, 1, 0), x1 - x0, y1 - y0, frame, PLAN_LABEL_ROOM);
   }
   const [z0, z1] = zRange(b, view, box);
   if (view.grid !== null) {
@@ -123,7 +170,7 @@ export function buildingShot(view: BuildingView, b: Ready, box: Box, frame: Shot
     const centre = new THREE.Vector3().addScaledVector(n, o).addScaledVector(d, (a0 + a1) / 2).addScaledVector(z, (z0 + z1) / 2);
     // The camera on the −n side looks along +n, so right = n × up = d (p0 on the left); Other side mirrors it.
     const look = n.clone().multiplyScalar(view.otherSide ? -1 : 1);
-    return orthoShot(centre, look, z, a1 - a0, z1 - z0, frame);
+    return orthoShot(centre, look, z, a1 - a0, z1 - z0, frame, 0);
   }
   // A story: the band's box, fitted about its centre at the heading shown.
   const lo = new THREE.Vector3(box.lo[0], box.lo[1], z0), hi = new THREE.Vector3(box.hi[0], box.hi[1], z1);
@@ -304,6 +351,11 @@ export class BuildingCamera {
     const shot = buildingShot(v, s.building, box, h.frame(), h.pose());
     if (shot.projection && shot.projection !== h.projection()) h.setProjection(shot.projection);
     this.tween.to(shot.pose);
+  }
+
+  /** A move is in flight (the overlay freezes its kept labels until it lands, §3.4.4 rule 6). */
+  get moving(): boolean {
+    return this.tween.running;
   }
 
   /** Stop a move in flight (an asked-for camera wins). */

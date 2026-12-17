@@ -7,6 +7,7 @@ import { captureContours, captureDeform, captureElements, captureExtrudeResults,
 import { captureCaps, captureClip } from "./sections.ts";
 import { captureCuts } from "./cuts.ts";
 import { captureBuilding } from "./building.ts";
+import { captureOverlay } from "./overlay.ts";
 import { captureCracks } from "./cracks.ts";
 import { captureHinges } from "./hinges.ts";
 import { captureMaterialTest, captureMaterialTestNd } from "./materialTest.ts";
@@ -107,6 +108,8 @@ export async function runCapture(ctx0: HarnessContext, cfg: HarnessConfig, file:
   // ADR 0143 S3: the Building card and building cut stills, both themes (on a model with no registration, the card's absence).
   // Early in the sequence: the selection step after it needs the line nearest the canvas centre unoccluded, which a 3-D frame such as building_grid does not give.
   await step(() => captureBuilding(ctx, settle));
+  // ADR 0143 S4: the overlay stills (grid lines, bubbles, level tags), at 1600 x 1000 (on a model with no registration, the check that nothing draws).
+  await step(() => captureOverlay(ctx, settle));
   await step(() => captureCamera(ctx, settle, file));
   await step(() => captureSelection(ctx, settle));
   await step(async () => {

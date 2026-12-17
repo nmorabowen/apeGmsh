@@ -251,6 +251,8 @@ export function diagramHit(layout: DiagramLayout, p: Px): DiagramLine | null {
 interface BuildingHost {
   /** the reference (undeformed) model's box: the diagram's plan rectangle; null with no mesh */
   box: () => Box | null;
+  /** the grid line hovered in the card (a list row, a diagram line), or null: the canvas overlay highlights it too (ADR 0143 S4, §3.4.2) */
+  hoverGrid: (name: string | null) => void;
 }
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -286,6 +288,7 @@ export function mountBuilding(store: Store, host: BuildingHost): () => void {
     if (hovered === name) return;
     hovered = name;
     paintHover();
+    host.hoverGrid(name);
   };
 
   const render = (s: State) => {

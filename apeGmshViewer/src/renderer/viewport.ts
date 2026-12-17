@@ -23,7 +23,7 @@ import { colormapTexture, NO_DATA_U, rampUv, setLineRamp } from "./colormapTextu
 import { combinationColours, contourColours, contourShownKey, differenceColours, elementColours, noDataShades, toLinear, userResultColours, type CombinationColumnOf, type ContourShades, type StepValues } from "./contour.ts";
 import { CapLayer, releaseAware } from "./caps.ts";
 import { SectionClip, sliderBox } from "./clip.ts";
-import { BuildingMarks } from "./buildingMarks.ts";
+import { BuildingLayers } from "./viewportBuilding.ts";
 import { BuildingCamera } from "./buildingCamera.ts";
 import { cornerNormals, slabAttribute, slabLinePositions, slabPositions, slabTopology, type SlabTopology } from "./shellSlab.ts";
 import { chromeRects, freeRectOf, GizmoInteractor, PlaneGizmos, type GizmoView } from "./gizmo.ts";
@@ -224,8 +224,8 @@ export class Viewport {
   readonly gizmoInput: GizmoInteractor;
   /** V4e3: the cut-face caps (clip-exempt, unpickable), sliced on release and on a step change (renderer/caps.ts). */
   readonly caps = new CapLayer();
-  /** ADR 0143 S3: the building cut's level traces and off-axis mark (renderer/buildingMarks.ts). */
-  readonly marks = new BuildingMarks();
+  /** ADR 0143 S3, S4: the building cut's level traces and off-axis mark, and the grid overlay (renderer/viewportBuilding.ts). */
+  readonly building = new BuildingLayers({ target: () => this.nav.target, moving: () => this.buildingCamera.moving });
   /** ADR 0143 S3: the building view's camera (renderer/buildingCamera.ts); `instant` in the harness and agent renders (§4.3). */
   readonly buildingCamera: BuildingCamera;
   /** V4e3: a panel offset slider is held: the caps wait for its release, as for a gizmo drag. */
@@ -280,9 +280,8 @@ export class Viewport {
     this.scene.add(this.gizmos.root);
     // V4e3: the caps, likewise skipped by the clip stamping (each is trimmed by the other planes itself).
     this.scene.add(this.caps.root);
-    // ADR 0143 S3: the building cut's traces, skipped by the clip stamping; its off-axis mark in an SVG layer over the canvas.
-    this.scene.add(this.marks.root);
-    if (this.marks.layer) host.appendChild(this.marks.layer);
+    // ADR 0143 S3, S4: the building cut's traces and the grid overlay's lines in the scene; their marks and labels in SVG layers over the canvas.
+    this.building.mount(this.scene, host);
     this.buildingCamera = new BuildingCamera({
       pose: () => this.currentPose(),
       place: (pose) => this.nav.place(pose),
@@ -355,7 +354,7 @@ export class Viewport {
     // ADR 0143 S1b: the traces, handles and caps take the theme's tokens.
     this.gizmos.setTheme(mode);
     this.caps.setTheme(mode);
-    this.marks.setTheme(mode);
+    this.building.setTheme(mode);
     this.lineDiagram.setTheme(mode);
     this.loads.setTheme(mode);
     this.reactions.setTheme(mode);
@@ -647,7 +646,7 @@ export class Viewport {
     this.gizmos.dispose();
     this.caps.dispose();
     this.buildingCamera.stop();
-    this.marks.dispose();
+    this.building.dispose();
     this.lineDiagram.dispose();
     this.loads.dispose();
     this.reactions.dispose();
@@ -677,8 +676,8 @@ export class Viewport {
     // The camera write-back (once a frame while the view moves) changes nothing the scene is built from.
     if (!onlyCameraChanged(s, prev)) {
       this.onScene(s, prev);
-      // ADR 0143 S3: the building cut's marks, then its camera, after the scene it frames is built.
-      if (this.marks.sync(s.clip.view, s.building, s.mesh ? this.sliderBox() : null)) this.requestRender();
+      // ADR 0143 S3, S4: the building cut's marks and the grid overlay, then its camera, after the scene it frames is built.
+      if (this.building.sync(s, s.mesh ? this.sliderBox() : null)) this.requestRender();
       this.buildingCamera.sync(s, prev);
     }
     // VA1: each new setCamera request once, after the scene it frames is built.
@@ -1943,13 +1942,14 @@ export class Viewport {
     this.lineDiagram?.flushCameraChange();
     this.clip.beforeRender(this.scene);
     // ADR 0143 S1b: the traces sized and the handles laid out for this camera, then drawn over the frame.
-    const view = this.gizmoView();
-    const fading = this.gizmos.frame(view, typeof document === "undefined" ? null : freeRectOf(view.width, view.height, chromeRects(document, view)));
+    const view = this.gizmoView(), free = typeof document === "undefined" ? null : freeRectOf(view.width, view.height, chromeRects(document, view));
+    const fading = this.gizmos.frame(view, free);
+    this.building.frame(view, free, this.clip); // ADR 0143 S4: the grid overlay's lines and labels, before the frame draws them.
     this.renderer.render(this.scene, this.camera);
     if (this.highlight.children.length) this.halo.render(this.scene, this.camera);
     this.gizmos.renderHud(this.renderer);
     // ADR 0143 S3: the building cut's mark for this camera (hidden while the view is looked at along its axis).
-    this.marks.frame(this.camera, view.width, view.height);
+    this.building.frameMarks(view);
     this.lastRenderMs = performance.now() - t;
     if (this.halo.pulsing || fading) this.requestRender();
   }

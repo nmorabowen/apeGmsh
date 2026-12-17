@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as THREE from "three";
-import { BuildingCamera, buildingShot, CameraTween, easeOut, FRAME_MARGIN, lineFrame, orthoFitDistance, posesBetween, TWEEN_MS, type ShotFrame } from "../../src/renderer/buildingCamera.ts";
+import { BuildingCamera, buildingShot, CameraTween, easeOut, FRAME_MARGIN, lineFrame, orthoFitDistance, PLAN_GRID_REACH, PLAN_LABEL_ROOM, posesBetween, TWEEN_MS, type ShotFrame } from "../../src/renderer/buildingCamera.ts";
 import { chromeRects, freeRectOf } from "../../src/renderer/gizmo.ts";
 import { angleDeg, BuildingMarks, markGeometry, markShapes, MARK, OFF_AXIS_DEG, storyTraces, viewAxis } from "../../src/renderer/buildingMarks.ts";
 import { placePose, type ProjectionMode } from "../../src/renderer/navigation.ts";
@@ -55,20 +55,81 @@ function screenOf(pose: CameraPose, w = FRAME.width, h = FRAME.height) {
   return { cam, px, perPx: (2 * halfH) / h };
 }
 
-test("plan: orthographic, looking down with e1 right and e2 up, the slab's box fitted with the 8 % margin", () => {
+test("plan: orthographic, looking down with e1 right and e2 up, the slab's box fitted with the 8 % margin and 40 px of room for the bubbles", () => {
   const shot = buildingShot(view({ plan: "L1", depth: 0.75, offset: 0.5 }), B, BOX, FRAME, POSE);
   assert.equal(shot.projection, "orthographic");
   assert.deepEqual(shot.pose.target, [5, 3, 4.5]);
   assert.deepEqual(shot.pose.up, [0, 1, 0]);
-  const d = orthoFitDistance(10, 6, FRAME);
-  // W/2 / aspect = 5 / 1.25 = 4 > H/2 = 3: the width rules.
-  assert.ok(Math.abs(d - (4 * FRAME_MARGIN) / Math.tan(THREE.MathUtils.degToRad(15))) < 1e-9);
+  const d = orthoFitDistance(10, 6, FRAME, PLAN_LABEL_ROOM);
+  // S4 (review of #3396): 40 px kept on every side (overshoot 10 + Ø 22 + 8 clear). 10 / (1000 - 80) > 6 / (800 - 80):
+  // the width rules; world per px 1.08 · 10 / 920, halfH that times 400.
+  assert.equal(PLAN_LABEL_ROOM, 40);
+  assert.ok(Math.abs(d - (((FRAME_MARGIN * 10) / 920) * 400) / Math.tan(THREE.MathUtils.degToRad(15))) < 1e-9);
   assert.deepEqual(shot.pose.eye, [5, 3, 4.5 + d]);
   // Criterion 6: grid A runs left to right on the canvas, as in the card's diagram.
   const { px } = screenOf(shot.pose);
   const a0 = px([0, 0, 4]), a1 = px([10, 0, 4]), b0 = px([0, 6, 4]);
   assert.ok(a1[0] > a0[0] && Math.abs(a1[1] - a0[1]) < 1e-6, "A is horizontal, p0 left");
   assert.ok(b0[1] < a0[1], "B (y = 6) is above A on screen: e2 up");
+});
+
+/** A registration with one level L1 at 4 m and these grid lines. */
+const withGrids = (grids: { name: string; family: string; p0: [number, number]; p1: [number, number] }[]) =>
+  buildingState({ status: "ready", version: "1", registration: { up: "+z", tol: 1e-3, levels: [{ name: "L1", elevation: 4 }], grids } }) as Extract<BuildingState, { status: "ready" }>;
+/** The box's plan diagonal times PLAN_GRID_REACH: how far past the box the plan follows a line. */
+const REACH = PLAN_GRID_REACH * Math.hypot(10, 6);
+
+test("plan (S4, review of #3396): grid lines that run past the model are fitted too, with 40 px of room past their ends for the bubbles", () => {
+  // Lines 0.5 m past the box on every side (inside the reach, 0.08 · 11.66 = 0.93 m): the plan fits x -0.5 … 10.5,
+  // y -0.5 … 6.5, centred there, with the room and the margin.
+  assert.ok(0.5 < REACH);
+  const wide = withGrids([{ name: "A", family: "X", p0: [-0.5, 0], p1: [10.5, 0] }, { name: "1", family: "Y", p0: [2, -0.5], p1: [2, 6.5] }]);
+  const shot = buildingShot(view({ plan: "L1", depth: 0.5 }), wide, BOX, FRAME, POSE);
+  assert.deepEqual(shot.pose.target, [5, 3, 4]);
+  assert.ok(Math.abs(vec(shot.pose.eye).distanceTo(vec(shot.pose.target)) - orthoFitDistance(11, 7, FRAME, PLAN_LABEL_ROOM)) < 1e-9);
+  const { px } = screenOf(shot.pose);
+  for (const p of [[-0.5, 0, 4], [10.5, 0, 4], [2, -0.5, 4], [2, 6.5, 4]]) {
+    const [x, y] = px(p);
+    assert.ok(x >= 40 - 1e-6 && x <= FRAME.width - 40 + 1e-6 && y >= 40 - 1e-6 && y <= FRAME.height - 40 + 1e-6, `line end ${p} at ${x.toFixed(1)}, ${y.toFixed(1)}: 40 px of room`);
+  }
+});
+
+test("plan (S4, ruling on #3396): a line's run is followed only as far as the box grown by 8 % of its plan diagonal; a far line leaves the model big and centred", () => {
+  const S3 = orthoFitDistance(10, 6, FRAME, 0); // S3's plan: the slab's box alone, no room.
+  const scale = (shot: ReturnType<typeof buildingShot>) => S3 / vec(shot.pose.eye).distanceTo(vec(shot.pose.target));
+  assert.equal(PLAN_GRID_REACH, 0.08);
+  // A 510 m line through the model: clipped to x -0.93 … 10.93, so the fit is 11.87 x 6, centred on the box.
+  // Unbounded, it fitted 510 m and the model drew at 0.018 of S3's scale.
+  const long = buildingShot(view({ plan: "L1", depth: 0.5 }), withGrids([{ name: "A", family: "X", p0: [-250, 3], p1: [260, 3] }]), BOX, FRAME, POSE);
+  assert.ok(Math.abs(long.pose.target[0] - 5) < 1e-9 && Math.abs(long.pose.target[1] - 3) < 1e-9, `centred: ${long.pose.target}`);
+  assert.ok(Math.abs(vec(long.pose.eye).distanceTo(vec(long.pose.target)) - orthoFitDistance(10 + 2 * REACH, 6, FRAME, PLAN_LABEL_ROOM)) < 1e-9);
+  // 0.92 (the 40 px of room, 920 / 1000) x 10 / 11.87 = 0.775 of S3 (ruling on #3396: at least 0.75).
+  assert.ok(scale(long) >= 0.75, `510 m line: ${scale(long)} of S3's scale`);
+  assert.ok(Math.abs(scale(long) - (0.92 * 10) / (10 + 2 * REACH)) < 1e-9);
+  // A line 200 m away: no part of its run is within reach, so the plan is the box's own, centred, at 0.92 of S3.
+  const far = buildingShot(view({ plan: "L1", depth: 0.5 }), withGrids([{ name: "1", family: "Y", p0: [210, 0], p1: [210, 6] }]), BOX, FRAME, POSE);
+  assert.deepEqual(far.pose.target, [5, 3, 4]);
+  assert.ok(Math.abs(vec(far.pose.eye).distanceTo(vec(far.pose.target)) - orthoFitDistance(10, 6, FRAME, PLAN_LABEL_ROOM)) < 1e-9);
+  assert.ok(Math.abs(scale(far) - 0.92) < 1e-9, `200 m away: ${scale(far)} of S3's scale`);
+  // A skew line, y = x - 9 from (0, -9) to (20, 11), is clipped where it crosses the grown box, (9 - r, -r) to
+  // (10 + r, 1 + r): the fit is x 0 … 10 + r, y -r … 6. Clamping its ends' coordinates instead would reach y = 6 + r.
+  const skew = buildingShot(view({ plan: "L1", depth: 0.5 }), withGrids([{ name: "S", family: "S", p0: [0, -9], p1: [20, 11] }]), BOX, FRAME, POSE);
+  assert.ok(Math.abs(skew.pose.target[0] - (10 + REACH) / 2) < 1e-9 && Math.abs(skew.pose.target[1] - (6 - REACH) / 2) < 1e-9, `skew: ${skew.pose.target}`);
+  assert.ok(Math.abs(vec(skew.pose.eye).distanceTo(vec(skew.pose.target)) - orthoFitDistance(10 + REACH, 6 + REACH, FRAME, PLAN_LABEL_ROOM)) < 1e-9);
+  // A skew line that misses the grown box, (30, 0) to (60, 40): no part of its run is within reach, so the plan is
+  // the box's own, centred, at 0.92 of S3 (its parameters cross, t0 > t1: nothing is clipped in).
+  const miss = buildingShot(view({ plan: "L1", depth: 0.5 }), withGrids([{ name: "M", family: "S", p0: [30, 0], p1: [60, 40] }]), BOX, FRAME, POSE);
+  assert.deepEqual(miss.pose.target, [5, 3, 4]);
+  assert.ok(Math.abs(scale(miss) - 0.92) < 1e-9, `a skew line missing the reach: ${scale(miss)} of S3's scale`);
+});
+
+test("plan (S4, ruling on #3396): building_grid's lines, 4 m past its 60 x 40 slab (a 72.1 m diagonal), are inside the reach and fitted whole", () => {
+  const box: Box = { lo: [0, 0, 0], hi: [60, 40, 41.5] };
+  assert.ok(4 < PLAN_GRID_REACH * Math.hypot(60, 40), `4 m against ${PLAN_GRID_REACH * Math.hypot(60, 40)} m of reach`);
+  const grid = withGrids([{ name: "A", family: "X", p0: [-4, 0], p1: [64, 0] }, { name: "1", family: "Y", p0: [0, -4], p1: [0, 44] }]);
+  const shot = buildingShot(view({ plan: "L1", depth: 0.5 }), grid, box, FRAME, POSE);
+  assert.deepEqual(shot.pose.target, [30, 20, 4]);
+  assert.ok(Math.abs(vec(shot.pose.eye).distanceTo(vec(shot.pose.target)) - orthoFitDistance(68, 48, FRAME, PLAN_LABEL_ROOM)) < 1e-9);
 });
 
 test("elevation: the camera on the line's -n side looks along n (p0 left); Other side mirrors it; a skew member keeps its true length (criterion 5)", () => {
@@ -103,7 +164,7 @@ test("story keeps the heading and projection and fits the band's box; a box look
   const box = buildingShot(view({ story: 2, grid: "A", depth: 1.5 }), B, BOX, FRAME, POSE);
   assert.equal(box.projection, "orthographic");
   assert.equal(box.pose.target[2], 5.5);
-  assert.ok(Math.abs(vec(box.pose.eye).distanceTo(vec(box.pose.target)) - orthoFitDistance(10, 3, FRAME)) < 1e-9);
+  assert.ok(Math.abs(vec(box.pose.eye).distanceTo(vec(box.pose.target)) - orthoFitDistance(10, 3, FRAME, 0)) < 1e-9);
 });
 
 test("the tween: 220 ms of cubic ease-out from the pose shown; instant when asked; a move by anyone else stops it", () => {
@@ -197,8 +258,11 @@ test("F2: a plan and an elevation fit and centre in the canvas the chrome leaves
     const tag = JSON.stringify(v);
     assert.ok(x0 >= free.left - 1e-6 && x1 <= free.right + 1e-6 && y0 >= free.top - 1e-6 && y1 <= free.bottom + 1e-6, `${tag}: inside the free canvas: ${[x0, x1, y0, y1].map((n) => n.toFixed(1))}`);
     assert.ok(Math.abs((x0 + x1) / 2 - (free.left + free.right) / 2) < 1e-6 && Math.abs((y0 + y1) / 2 - (free.top + free.bottom) / 2) < 1e-6, `${tag}: centred in it`);
-    const fill = Math.max((x1 - x0) / (free.right - free.left), (y1 - y0) / (free.bottom - free.top));
-    assert.ok(Math.abs(fill - 1 / FRAME_MARGIN) < 1e-6, `${tag}: the binding side fills the free canvas less the 8 % margin (${fill})`);
+    // A plan keeps PLAN_LABEL_ROOM px on every side for the bubbles (S4, review of #3396); an elevation none.
+    const room = v.plan !== null ? PLAN_LABEL_ROOM : 0;
+    const fill = Math.max((x1 - x0) / (free.right - free.left - 2 * room), (y1 - y0) / (free.bottom - free.top - 2 * room));
+    assert.ok(Math.abs(fill - 1 / FRAME_MARGIN) < 1e-6, `${tag}: the binding side fills the free canvas less the room and the 8 % margin (${fill})`);
+    if (room) assert.ok(x0 - free.left >= room - 1e-6 && free.right - x1 >= room - 1e-6 && y0 - free.top >= room - 1e-6 && free.bottom - y1 >= room - 1e-6, `${tag}: 40 px of room on every side`);
   }
 });
 

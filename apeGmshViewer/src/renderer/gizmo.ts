@@ -221,7 +221,7 @@ function swing(v: Vec3, from: readonly number[], to: readonly number[]): Vec3 | 
 // ---- the screen layout (the pixel contract) --------------------------------------
 
 /** A rectangle in canvas CSS px. */
-interface Rect {
+export interface Rect {
   left: number;
   top: number;
   right: number;
