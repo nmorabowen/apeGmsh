@@ -55,7 +55,7 @@ import * as THREE from "three";
 import { LAYER_SPECS } from "../../src/renderer/layers/registry.ts";
 import type { Viewport } from "../../src/renderer/viewport.ts";
 import type { Event, State } from "../../src/state/types.ts";
-import { opened, tick } from "../contour/harness.ts";
+import { opened, tick, withThemeTarget } from "../contour/harness.ts";
 import { makeReactionSet } from "../spec/reactions.ts";
 import { drawnBy, fieldNames, freshHere, freshScene, movedState, sceneOf, settle, viewportOver, type Fresh, type Opened } from "./headless.ts";
 import { BASELINE } from "./baseline.ts";
@@ -207,6 +207,10 @@ function movePool(s: State): Move[] {
   moves.push({ what: "edges on", events: [{ type: "setEdges", on: true }], wait: true });
   moves.push({ what: "opacity 0.5", events: [{ type: "setOpacity", value: 0.5 }], wait: true });
   moves.push({ what: "opacity 1", events: [{ type: "setOpacity", value: 1 }], wait: true });
+  // A theme switch mid-walk and back: a layer's own theme cache must follow it as a fresh layer does.
+  const theme = s.theme === "dark" ? "light" : "dark";
+  moves.push({ what: `theme ${theme}`, events: [{ type: "setTheme", theme }], wait: true });
+  moves.push({ what: `theme ${s.theme}`, events: [{ type: "setTheme", theme: s.theme }], wait: true });
   moves.push({ what: "node markers on", events: [{ type: "setNodes", on: true }], wait: true });
   moves.push({ what: "node markers off", events: [{ type: "setNodes", on: false }], wait: true });
   if (groups.length >= 2) {
@@ -227,6 +231,7 @@ function movePool(s: State): Move[] {
 function replayOf(s: State): Event[] {
   return [
     ...SETUP,
+    { type: "setTheme", theme: s.theme },
     { type: "setPhase", at: s.phase.at! },
     { type: "setDeformScale", scale: s.deform.scale },
     { type: "setDeform", on: s.deform.on },
@@ -243,11 +248,11 @@ const SCENE_SEEDS = Number(process.env["APEGMSH_SCENE_SEEDS"] ?? DEFAULT_SEEDS);
 const WALK_LENGTH = 8;
 
 /**
- * MOVES' generators whose state `replayOf` carries (the phase and step, the deformed shape, what is hidden), so O1's
+ * MOVES' generators whose state `replayOf` carries (the phase and step, the deformed shape, what is hidden, the theme), so O1's
  * fresh run reaches the walk's state. The cards', the contour units' and the stage selection's moves need a replay of
  * the whole state (movedState and replayOf grown to every MOVES dimension): ADR 0145 S2b.
  */
-const REPLAYED: ReadonlySet<Event["type"]> = new Set(["setPhase", "setResultStep", "setDeform", "setDeformScale", "setHidden", "isolate", "showAll"]);
+const REPLAYED: ReadonlySet<Event["type"]> = new Set(["setPhase", "setResultStep", "setDeform", "setDeformScale", "setHidden", "isolate", "showAll", "setTheme"]);
 const DRAWN = GENERATORS.filter(([type]) => REPLAYED.has(type));
 
 /**
@@ -410,7 +415,7 @@ for (const [model, results] of FIXTURES) {
     const workers: Promise<void>[] = [];
     let checks = 0;
     for (let seed = 0; seed <= SCENE_SEEDS; seed++) {
-      const h = await opened(path(model), path(results));
+      const h = withThemeTarget(await opened(path(model), path(results)));
       const v = viewportOver(h);
       opens.push({ h, v });
       const watch = watchFrames(h, v);
@@ -459,7 +464,7 @@ for (const [model, results] of FIXTURES) {
 /** O3 over one fixture's scripted moves: every case of a property written by more than one method in one pass. `plant` may add a writer first (the self-test). */
 async function o3Cases(model: string, results: string, plant: (v: Viewport) => void = () => {}): Promise<Set<string>> {
   const cases = new Set<string>();
-  const h = await opened(path(model), path(results));
+  const h = withThemeTarget(await opened(path(model), path(results)));
   const v = viewportOver(h);
   opens.push({ h, v });
   plant(v.viewport);

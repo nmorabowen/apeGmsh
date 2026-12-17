@@ -23,12 +23,17 @@ import { fileURLToPath } from "node:url";
 import { LAYER_SPECS, LayerSet, type Drawing, type LayerContext, type LayerSpec } from "../../src/renderer/layers/registry.ts";
 import { nextSceneInputs, type HeldSources, type SceneInputs } from "../../src/renderer/sceneInputs.ts";
 import { fieldsOf } from "../../src/state/contour.ts";
-import { combinationFieldsOf, combinationRequestOf, deformView, userResultRequestOf } from "../../src/state/selectors.ts";
+import { combinationFieldsOf, contourView, deformView } from "../../src/state/selectors.ts";
 import { reduce, userEventOf } from "../../src/state/reduce.ts";
-import { readUserResultColumn, readUserSet, type UserH5 } from "../../src/reader/userFile.ts";
-import { UserResultFeed, type StepValues } from "../../src/renderer/contour.ts";
-import type { Event, State } from "../../src/state/types.ts";
-import { harness, opened, until } from "../contour/harness.ts";
+import { readUserFile, readUserResultColumn, readUserSet, type UserH5 } from "../../src/reader/userFile.ts";
+import { CombinationFeed, UserResultFeed, VariantRunner, type StepValues, type VariantDoor } from "../../src/renderer/contour.ts";
+import { userCombinationColumn } from "../../src/effects.ts";
+import { compareStagesOf } from "../../src/main/compareStages.ts";
+import { ResultsHost } from "../../src/main/results.ts";
+import type { ResultsH5 } from "../../src/reader/results.ts";
+import { readCaseValues } from "../../src/reader/userSpectra.ts";
+import type { CompareIn, Event, State, VariantsIn } from "../../src/state/types.ts";
+import { harness, opened, until, withThemeTarget } from "../contour/harness.ts";
 import { makeReactionSet } from "../spec/reactions.ts";
 import { atomic, GENERATORS, MOVES, rngOf, seedFor, VIEWPORT, walk, type Move } from "./moves.ts";
 
@@ -215,12 +220,10 @@ function turnOn(h: H, specs: Readonly<Record<string, LayerSpec>>): void {
 }
 
 /**
- * The variants contours no fixture here can show, as states (no fixture pairs with a compare variant): a difference
- * and a compare user result. What a layer reads on their branches is read here; whether they draw right is their own
- * tests'. The user result and the User Combination are probed on real files (`probeColumns`).
+ * The compare user result, as a state: no fixture has a compare variant's .user.h5 to show one from. Over vu10's open
+ * compare set (`probeVariants`) its branch reads past the compare set; whether it draws right is its own tests'.
  */
 const variantStates = (s: State): State[] => [
-  { ...s, visibility: { ...s.visibility, colourBy: "contour" }, variants: { ...s.variants, difference: true } } as State,
   { ...s, visibility: { ...s.visibility, colourBy: "contour" }, variants: { ...s.variants, shown: { name: "probe", component: "probe" } } } as State,
 ];
 
@@ -244,20 +247,20 @@ const replaced = new Set<string>();
 
 /**
  * Syncs `specs` through their probes in `probes`: one live layer each, synced along the way, and a new one on demand.
- * `states(s)` syncs `s` in the other theme and back (the effects style a page on setTheme, and there is none here), then
- * the variants contours, then `s` again.
+ * `states(s)` syncs `s` in the other theme and back (as states, wherever the walks are; setTheme is also a move), then the
+ * compare user result, then `s` again. `src` is where the held columns come from (the effects', or a feed's).
  */
-function syncer(h: H, specs: Readonly<Record<string, LayerSpec>>, probes: Map<string, Probe>) {
+function syncer(h: H, specs: Readonly<Record<string, LayerSpec>>, probes: Map<string, Probe>, src: HeldSources = sourcesOf(h)) {
   const live = Object.fromEntries(Object.entries(specs).map(([n, sp]) => [n, sp.make()])) as Record<string, Drawing>;
   let x: SceneInputs | null = null;
   const probe = (n: string) => probes.get(n) ?? probes.set(n, newProbe()).get(n)!;
   const syncLive = (s: State = h.store.get()): SceneInputs => {
-    x = nextSceneInputs(x, s, h.blobs, sourcesOf(h));
+    x = nextSceneInputs(x, s, h.blobs, src);
     for (const [n, sp] of Object.entries(specs)) syncRecorded(sp, live[n]!, probe(n), s, x, h.blobs);
     return x;
   };
   const syncFresh = (s: State = h.store.get()) => {
-    const fx = nextSceneInputs(null, s, h.blobs, sourcesOf(h));
+    const fx = nextSceneInputs(null, s, h.blobs, src);
     for (const [n, sp] of Object.entries(specs)) {
       const l = sp.make() as Drawing;
       syncRecorded(sp as LayerSpec, l, probe(n), s, fx, h.blobs);
@@ -327,35 +330,149 @@ const list = (d: string) => readdirSync(d);
  * cleared, as columnFeed's `combinationState` does): the branches of the contour no contract fixture reaches.
  */
 async function probeColumns(specs: Readonly<Record<string, LayerSpec>>, probes: Map<string, Probe>): Promise<void> {
-  const h = harness();
+  const h = withThemeTarget(harness());
   opens.push(h);
   if (!(await h.effects.open(PLATE))) throw new Error(`plate did not load: ${h.store.get().artifacts.model?.error}`);
+  const userFeed = new UserResultFeed(h.store, async (req) => readUserResultColumn(H5, req.path, PLATE, null, list, req.name, req.component));
+  const combinationFeed = new CombinationFeed(h.store, (req) =>
+    userCombinationColumn({ readUserCase: async (r) => readCaseValues(H5, r.path, readUserFile(H5, r.path, null).spectra, r.case, r.target, r.label) }, req),
+  );
+  const sy = syncer(h, specs, probes, { ...sourcesOf(h), userResult: () => userFeed.held, combination: () => combinationFeed.held });
+  /** Dispatch `events`, let `settle` read what they ask, and note what they replaced (D7). */
+  const step = async (events: Event[], settle: () => Promise<void> | null = () => null) => {
+    const before = h.store.get();
+    const xb = sy.x();
+    for (const e of events) {
+      h.store.dispatch(e);
+      sy.live();
+    }
+    await settle();
+    const xa = sy.live();
+    sy.note(before, xb, h.store.get(), xa);
+    sy.fresh();
+  };
   h.store.dispatch({ type: "userOpened", path: PLATE_USER });
   h.store.dispatch(userEventOf(PLATE_USER, readUserSet(H5, PLATE_USER, PLATE, null, list)));
   for (const sp of Object.values(specs)) if (sp.card) h.store.dispatch({ type: sp.card, on: true } as Event);
   h.store.dispatch({ type: "addClipPlane", normal: [1, 0, 0] });
   h.store.dispatch({ type: "setColourBy", by: "contour" });
-  h.store.dispatch({ type: "setContourField", field: "footfall", component: "footfall_ratio", source: "user" });
-  assert.notEqual(userResultRequestOf(h.store.get()), null, "precondition: the plate asks for its user-result column");
-  const feed = new UserResultFeed(h.store, async (req) => readUserResultColumn(H5, req.path, PLATE, null, list, req.name, req.component));
-  await feed.check();
+  sy.live();
+  // The plate's footfall user result, read.
+  await step([{ type: "setContourField", field: "footfall", component: "footfall_ratio", source: "user" }], () => userFeed.check());
   assert.equal(h.store.get().userResult?.status, "ready", "precondition: the user result was read");
-  const sy = syncer(h, specs, probes);
-  sy.both(h.store.get());
   sy.states(h.store.get());
-  // vu7b's User Combination over the plate's state.
+  // vu7b's User Combination over the plate, evaluated.
   const read = readUserSet(H5, COMBINATIONS, null, null, list);
   if (!read.ok) throw new Error(read.error);
   const current = { ...read, staleness: { ...read.staleness, combinations: [], zones: { ...read.staleness.zones, spectra: { stale: false, reason: "" } } } };
-  let s = reduce(reduce(h.store.get(), { type: "userOpened", path: COMBINATIONS }), userEventOf(COMBINATIONS, current));
-  s = reduce(s, { type: "setPhase", at: { kind: "combination", name: "CQC Ex" } });
-  const f = combinationFieldsOf(s, "CQC Ex");
+  h.store.dispatch({ type: "userOpened", path: COMBINATIONS });
+  h.store.dispatch(userEventOf(COMBINATIONS, current));
+  const name = "CQC Ex";
+  const f = combinationFieldsOf(reduce(h.store.get(), { type: "setPhase", at: { kind: "combination", name } }), name);
   if (!f.ok) throw new Error(`precondition: the combination offers a field: ${f.reason}`);
-  s = reduce(s, { type: "setContourField", field: f.fields[0]!.name, component: f.fields[0]!.components[0]!.key });
-  assert.notEqual(combinationRequestOf(s), null, "precondition: the state asks for a combination column");
-  sy.both(s);
-  sy.both({ ...s, combination: { key: combinationRequestOf(s)!.key, status: "loading" } } as unknown as State);
+  await step(
+    [
+      { type: "setPhase", at: { kind: "combination", name } },
+      { type: "setContourField", field: f.fields[0]!.name, component: f.fields[0]!.components[0]!.key },
+    ],
+    () => combinationFeed.check(),
+  );
+  assert.ok(h.store.get().combination !== null, "precondition: the combination was asked for and answered");
+  sy.states(h.store.get());
   sy.dispose();
+}
+
+const VU10 = (p: string) => fileURLToPath(new URL(`../fixtures/vu10/${p}`, import.meta.url));
+const CRACKED = VU10("cracked/plate_cracked.ladruno");
+const STUDY: VariantsIn = {
+  manifest: VU10("study.variants.json"),
+  version: "1.0.0",
+  newer: null,
+  rows: [
+    { index: 0, label: "Uncracked", path: "plate_uncracked.h5", params: { "Ie/Ig": 1 } },
+    { index: 1, label: "Cracked", path: "cracked/plate_cracked.h5", params: { "Ie/Ig": 0.35 } },
+  ],
+  refused: [],
+  active: 0,
+  compare: null,
+};
+
+/** A VariantDoor over a second results host, as main's compare door answers (test/variants/difference.test.ts's). */
+function compareDoor(): { door: VariantDoor; close: () => void } {
+  const host = new ResultsHost(h5wasm as unknown as ResultsH5, h5wasm.ready, { idleMs: 50 });
+  const door: VariantDoor = {
+    variantsSwitch: async () => ({ ok: false, reason: "not in this probe" }),
+    variantsCompare: async (index, label) => {
+      const a = await host.open(CRACKED);
+      if (!a.ok) return { ok: false, reason: a.error };
+      const compare: CompareIn = { index, label, results: CRACKED, femHash: a.meta.lineage?.femHash ?? null, stages: compareStagesOf(a.meta) };
+      return { ok: true, compare, nodeIds: a.nodeIds };
+    },
+    compareClose: async () => host.close(),
+    readCompareStep: async (req) => {
+      const r = host.readStep({ ...req, path: CRACKED });
+      return r.ok ? { ok: true, seq: r.seq, nodal: r.nodal } : { ok: false, seq: r.seq, error: r.error };
+    },
+    compareModel: async () => ({ ok: false, slot: null, reason: "not in this probe" }),
+    compareUserRead: async () => ({ slot: null, path: null, read: { ok: false, error: "not in this probe" } }),
+    compareUserReadResult: async () => ({ slot: null, read: { ok: false, reason: "refused", detail: "not in this probe" } }),
+  };
+  return { door, close: () => host.close() };
+}
+
+/**
+ * The variants difference on vu10's pair (test/variants/difference.test.ts's set): the window set open, the compare set
+ * opened through a VariantRunner, and the move table's setDifference on, a step on, and off, each read to the end.
+ */
+async function probeVariants(specs: Readonly<Record<string, LayerSpec>>, probes: Map<string, Probe>): Promise<void> {
+  const h = withThemeTarget(await opened(VU10("plate_uncracked.h5"), VU10("plate_uncracked.ladruno")));
+  opens.push(h);
+  const { door, close } = compareDoor();
+  const runner = new VariantRunner(h.store, h.blobs, door, () => h.effects.currentStep(), { current: null });
+  const off = runner.start();
+  try {
+    for (const sp of Object.values(specs)) if (sp.card) h.store.dispatch({ type: sp.card, on: true } as Event);
+    h.store.dispatch({ type: "variantsRead", study: STUDY });
+    h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
+    h.store.dispatch({ type: "setColourBy", by: "contour" });
+    h.store.dispatch({ type: "setContourField", field: "DISPLACEMENT", component: "DISPLACEMENT/Uy" });
+    h.store.dispatch({ type: "variantCompare", row: { index: 1, label: "Cracked" } });
+    await until(() => h.store.get().variants.compare?.status === "open" && settled(h), "the compare set");
+    const sy = syncer(h, specs, probes, { ...sourcesOf(h), difference: () => runner.heldDifference });
+    sy.live();
+    const rng = rngOf(0x10);
+    const gen = MOVES.setDifference;
+    assert.equal(typeof gen, "function", "setDifference is a move");
+    const moves: Move[] = [];
+    const on = (gen as (c: { state: State; rng: () => number }) => Move | null)({ state: h.store.get(), rng });
+    assert.ok(on, "setDifference applies with the compare set open");
+    moves.push(on, { what: "step 1", events: [{ type: "setResultStep", step: 1 }] } as Move);
+    for (const m of moves) {
+      const before = h.store.get();
+      const xb = sy.x();
+      for (const e of m.events) {
+        h.store.dispatch(e);
+        sy.live();
+      }
+      await until(() => contourView(h.store.get()).state === "difference" && settled(h) && runner.heldDifference?.key === (contourView(h.store.get()) as { key?: string }).key, `vu10: ${m.what}`);
+      const xa = sy.live();
+      sy.note(before, xb, h.store.get(), xa);
+      sy.fresh();
+    }
+    sy.states(h.store.get());
+    const offMove = (gen as (c: { state: State; rng: () => number }) => Move | null)({ state: h.store.get(), rng });
+    assert.ok(offMove, "setDifference turns the difference off");
+    const before = h.store.get();
+    const xb = sy.x();
+    for (const e of offMove.events) h.store.dispatch(e);
+    await until(() => settled(h), "vu10: difference off");
+    sy.note(before, xb, h.store.get(), sy.live());
+    sy.fresh();
+    sy.dispose();
+  } finally {
+    off();
+    close();
+  }
 }
 
 /** Every generator of the move table once, in the table's order, each made for the state it starts from (D7). */
@@ -376,7 +493,7 @@ const all = (state: () => State, name: string): Iterable<Move> =>
 
 /** The ways a declared read changes that no move of a fixture produces (D7), by `s.<path>` or `x.<path>`. */
 const FILE = "set when a file is read (the fixtures are fixed here; S1's re-read moves open them again)";
-const COLUMN = "a column contour's: no contract fixture has a .user.h5, a combination or a compare variant (probeColumns and variantStates probe the reads)";
+const COMPARE_USER = "a compare user result needs a compare variant's .user.h5, and no fixture has one (variantStates probes it as a state, over vu10's open compare set)";
 const NOT_MOVED: Readonly<Record<string, string>> = {
   "s.mesh": FILE,
   "s.artifacts.model": FILE,
@@ -392,15 +509,7 @@ const NOT_MOVED: Readonly<Record<string, string>> = {
   "s.user": FILE,
   "s.contour.declaredUnits": FILE,
   "s.contour.reads": "counts the results re-reads (resultsLoaded): " + FILE,
-  "s.variants": COLUMN,
-  "s.variants.difference": COLUMN,
-  "s.variants.shown": COLUMN,
-  "s.userResult": COLUMN,
-  "s.combination": COLUMN,
-  "x.held.combination": COLUMN,
-  "x.held.userResult": COLUMN,
-  "x.held.difference": COLUMN,
-  "x.theme": "the headless harness cannot dispatch setTheme (the effects style a page); every layer is synced in both themes as states",
+  "s.variants.shown": COMPARE_USER,
 };
 
 /** The first `n` moves of a lazy script (each drawn after the one before it was applied). */
@@ -426,13 +535,14 @@ test("O4: every registered layer reads exactly what its spec declares", async (t
   const probes = new Map<string, Probe>();
   for (const [model, results] of FIXTURES) {
     const name = results.split(/[\\/]/).pop()!;
-    const h = await opened(model, results);
+    const h = withThemeTarget(await opened(model, results));
     opens.push(h);
     const t0 = performance.now();
     const ran = await probeOn(h, name, LAYER_SPECS, probes, (state) => all(state, name));
     t.diagnostic(`${name}: ${ran} moves, ${Math.round(performance.now() - t0)} ms`);
   }
   await probeColumns(LAYER_SPECS, probes);
+  await probeVariants(LAYER_SPECS, probes);
   const failures: string[] = [];
   for (const [n, sp] of Object.entries(LAYER_SPECS) as [string, LayerSpec][]) {
     const p = probes.get(n);
@@ -461,7 +571,7 @@ test("O4 self-test: a planted undeclared read and a planted unused declaration a
     },
   };
   const [model, results] = FIXTURES[0]!;
-  const h = await opened(model, results);
+  const h = withThemeTarget(await opened(model, results));
   opens.push(h);
   const probes = new Map<string, Probe>();
   await probeOn(h, "self-test", { hinges: planted as LayerSpec }, probes, (state) => take(atomic(state), 6));
@@ -528,7 +638,7 @@ test("C1: an event the move table skips as viewport-drawn writes no path a regis
     .sort();
   assert.deepEqual(skipped, Object.keys(VIEWPORT_SAMPLES).sort(), "every viewport-drawn skip has a sample here, and every sample is one");
   const [model, results] = FIXTURES[FIXTURES.length - 2]!;
-  const h = await opened(model, results);
+  const h = withThemeTarget(await opened(model, results));
   opens.push(h);
   h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
   await until(() => settled(h), "step 0");

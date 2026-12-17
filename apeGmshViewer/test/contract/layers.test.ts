@@ -40,7 +40,7 @@ import { shownCells, solidTable, subsetOf } from "../../src/renderer/caps.ts";
 import { sliceSolids } from "../../src/state/slice.ts";
 import type { BlobStore } from "../../src/state/blobs.ts";
 import type { Event, State } from "../../src/state/types.ts";
-import { opened, until } from "../contour/harness.ts";
+import { opened, until, withThemeTarget } from "../contour/harness.ts";
 import { atomic, digest, MOVES, seedFor, walk, type Move } from "./moves.ts";
 import { makeReactionSet } from "../spec/reactions.ts";
 
@@ -364,7 +364,7 @@ for (const [model, results] of FIXTURES) {
   const name = results.split(/[\\/]/).pop();
 
   test(`${name}: C3 fresh = incremental, for every layer, over the atomic moves and seeded walks`, async (t) => {
-    const h = await opened(path(model), path(results));
+    const h = withThemeTarget(await opened(path(model), path(results)));
     opens.push(h);
     turnOn(h);
     const live = Object.fromEntries(Object.entries(LAYERS).map(([n, r]) => [n, r.make()]));
@@ -416,7 +416,7 @@ for (const [model, results] of FIXTURES) {
   });
 
   test(`${name}: C4 follows the deformed shape, for every layer`, async (t) => {
-    const h = await opened(path(model), path(results));
+    const h = withThemeTarget(await opened(path(model), path(results)));
     opens.push(h);
     turnOn(h);
     const failures: string[] = [];
@@ -507,7 +507,7 @@ test("C2: every registered layer draws on at least one fixture", () => {
 
 test("C5: deformFull moves every position channel the undeformed mesh carries", async () => {
   for (const [model, results] of FIXTURES) {
-    const h = opens.find((x) => x.store.get().artifacts.model?.path === path(model)) ?? (await opened(path(model), path(results)));
+    const h = opens.find((x) => x.store.get().artifacts.model?.path === path(model)) ?? withThemeTarget(await opened(path(model), path(results)));
     const s = h.store.get();
     const disp = h.effects.currentDisplacement();
     if (!disp || !s.mesh) continue;

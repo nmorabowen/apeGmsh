@@ -603,6 +603,17 @@ const moves = {
     const levels = pick(c.rng, [0, 5, 10].filter((l) => l !== c.state.contour.levels));
     return move(`contour levels ${levels}`, { type: "setContourLevels", levels });
   },
+  // The theme (every layer re-colours; a walk needs the harness's theme target, contour/harness.ts withThemeTarget).
+  setTheme: (c) => {
+    const theme = c.state.theme === "dark" ? "light" : "dark";
+    return move(`theme ${theme}`, { type: "setTheme", theme });
+  },
+  // The variants difference: only with a compare set open (no contract fixture has one; layerReads.test.ts opens vu10's).
+  setDifference: (c) => {
+    if (c.state.variants.compare?.status !== "open") return null;
+    const on = !c.state.variants.difference;
+    return move(`difference ${on ? "on" : "off"}`, { type: "setDifference", on });
+  },
   setReferenceGhost: (c) => move(`reference ghost ${c.state.deform.ghost ? "off" : "on"}`, { type: "setReferenceGhost", on: !c.state.deform.ghost }),
 
   // The selection and the hover (the line diagram draws the selected and hovered elements' diagrams).
@@ -652,8 +663,6 @@ const FILES = "file lifecycle: ";
 export const VIEWPORT = "viewport-drawn, writes no path a registered layer reads (joins in S8): ";
 /** A registered layer reads what it writes, but no fixture here can produce it; the reads are probed as states. */
 const NO_FIXTURE = "no fixture here produces it: ";
-/** A registered layer reads what it writes, but the headless harness cannot dispatch it; the reads are probed as states. */
-const HARNESS = "the headless harness cannot dispatch it: ";
 /** Drawn by a layer outside C3's overlays (AEM, particles, building marks); joins when it does (S1). */
 const OTHER = "not a mesh-overlay layer (joins with its own slice): ";
 
@@ -700,7 +709,7 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   requestSource: { skip: UI + "go to source, answered by the effects" },
   sourceResult: { skip: ANSWER + "go to source" },
   frameSelection: { skip: UI + "moves the camera, which is outside the scene digest (ADR 0145 D4)" },
-  setTheme: { skip: HARNESS + "the effects style a page on setTheme, and the headless harness has none; test/contract/layerReads.test.ts syncs every layer in both themes, as states" },
+  setTheme: moves.setTheme,
   selectStage: moves.selectStage,
 
   // results.ts
@@ -738,7 +747,7 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   variantSwitched: { skip: ANSWER + "main's answer to a variant switch" },
   variantCompare: { skip: FILES + "opens another variant as the compare set" },
   compareOpened: { skip: ANSWER + "main's answer to a compare" },
-  setDifference: { skip: NO_FIXTURE + "a variants difference needs a compare variant; layerReads.test.ts probes it as a state" },
+  setDifference: moves.setDifference,
   differenceRead: { skip: ANSWER + "the difference's read" },
   compareModelRead: { skip: ANSWER + "the compare model's read" },
   compareUserRead: { skip: ANSWER + "the compare user read" },

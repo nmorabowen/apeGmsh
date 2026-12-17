@@ -99,3 +99,12 @@ export async function opened(model = STAGED, results = STAGED_RESULTS, opts: Par
   if (!(await h.effects.openResults(results))) throw new Error(`results ${results} did not load: ${h.store.get().artifacts.results?.error}`);
   return h;
 }
+
+/**
+ * The page the theme effect styles, as a stub (test/offers.test.ts's): `setTheme` throws until one is attached, and
+ * renderer/app.ts hands it the real document. The contract walks attach it, so setTheme is a move they draw.
+ */
+export function withThemeTarget<T extends { effects: { setThemeTarget(doc: Document): void } }>(h: T): T {
+  h.effects.setThemeTarget({ documentElement: { style: { setProperty() {} }, dataset: {}, setAttribute() {} }, getElementById: () => ({}) } as unknown as Document);
+  return h;
+}
