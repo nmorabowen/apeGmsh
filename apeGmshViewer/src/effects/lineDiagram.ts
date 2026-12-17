@@ -85,6 +85,7 @@ const RANGE_READS = [
   "lineDiagram.scale",
   "lineDiagram.flipSign",
   "lineDiagram.cmap",
+  "theme",
   // `lineDiagramClimOf`: the colour range the diagram is drawn on.
   "lineDiagram.range",
   "lineDiagram.fixed",
@@ -140,22 +141,28 @@ function contextOf(s: State, d: LineRangeDeps): Context | null {
   const c = lineDiagramClimOf(s);
   const clim: readonly [number, number] | null = c.mode !== "step" && c.min !== null && c.max !== null ? [c.min, c.max] : null;
   const climKey = c.mode === "step" ? "step-auto" : clim ? `${clim[0]}|${clim[1]}` : "null|null";
-  const look = `${s.lineDiagram.scale}|${s.lineDiagram.flipSign}|${s.lineDiagram.cmap}`;
+  const look = `${s.lineDiagram.scale}|${s.lineDiagram.flipSign}|${s.lineDiagram.cmap}|${s.theme}`;
   const key = `${ld.step}|st:${at.stage}|t:${data.lineDiagram.time}|${planeKey}|${deformCtx}|${visDigest}|${defsKey}|${s.mesh?.linePositions.id ?? "nomesh"}|${climKey}|look:${look}`;
   return { key, data, stage: at.stage, error: false, disp, deformActive, visible, lineElement, viewDir, clim };
 }
 
 /** The range job over the step job's data and the displacement job's. */
 export function lineRangeJob(store: { get(): State }, deps: LineRangeDeps): JobSpec<LineRange> {
+  // The context of the state last asked: `key` makes it, and `run` (called right after, for the same state) takes it instead of deriving the drawn set and the digests again.
+  let last: { s: State; c: Context | null } | null = null;
+  const contextFor = (s: State): Context | null => {
+    if (last?.s !== s) last = { s, c: contextOf(s, deps) };
+    return last.c;
+  };
   return {
     name: "lineRange",
     // `contextOf`'s and `run`'s reads (probed in test/contract/lineRange.test.ts).
     reads: RANGE_READS,
     // The key names the step, the beams drawn and how they are drawn; only the file read again (a new `results`) is the same key on other data.
     invalidatedBy: ["results"],
-    key: (s) => contextOf(s, deps)?.key ?? null,
+    key: (s) => contextFor(s)?.key ?? null,
     run: (s, key) => {
-      const c = contextOf(s, deps);
+      const c = contextFor(s);
       if (!c || c.key !== key) throw new Refusal("the step asked for is no longer the one shown");
       const ld = c.data.lineDiagram;
       if (c.error || !ld) return { min: null, max: null, notice: c.data.lineDiagramError ?? null };
@@ -184,7 +191,6 @@ export function lineRangeJob(store: { get(): State }, deps: LineRangeDeps): JobS
           return { min: null, max: null, notice: `Deformed line diagram hidden: displacement data is unavailable or does not match the drawn 1-D mesh${why}.`, drawnBeams };
         }
         const lineNodes = deps.blobs.get(s.mesh.vertexNodes.line) as Float64Array;
-        const activeTheme = typeof document !== "undefined" && document.documentElement?.dataset?.["theme"] === "light" ? "light" : "dark";
         const geom = buildLineDiagram3D({
           decls: s.decls,
           definitions: s.definitions,
@@ -208,7 +214,7 @@ export function lineRangeJob(store: { get(): State }, deps: LineRangeDeps): JobS
           plane: s.lineDiagram.plane,
           cameraViewDir: c.viewDir,
           clim: c.clim,
-          theme: activeTheme,
+          theme: s.theme, // the layer's too (SceneInputs.theme), so its call hits this build
         });
         r = geom.beams.length > 0 ? finiteRangeOf(geom.beams.map((b) => b.values)) : null;
         notice = geom.notice;

@@ -24,3 +24,5 @@ from one `scanIds()` allocator both scan jobs are given. Rules that changed:
 - A burst of component picks in one tick asks main for the last scan only.
 - `lineDiagramScan` may carry `scan: null`, which takes the scan out of the
   slot; `lineDiagramStepRange` may carry `context` and `error`.
+- The range is also measured again when the theme changes (the build the
+  layer reuses is made with the store's theme, not the page's).

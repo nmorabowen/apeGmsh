@@ -23,11 +23,15 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import * as THREE from "three";
 import type { Bridge } from "../../src/effects.ts";
+import { LineDiagramLayer } from "../../src/renderer/lineDiagram.ts";
 import type { JobSpec } from "../../src/effects/job.ts";
+import { getLineDiagram3DBuildCount, resetLineDiagram3DBuildCount } from "../../src/state/lineDiagram.ts";
 import { deformView, lineDiagramClimOf, lineDiagramKeysOf } from "../../src/state/selectors.ts";
 import type { BlobRef, Event, State } from "../../src/state/types.ts";
 import { opened, tick, until } from "../contour/harness.ts";
+import { over } from "../sceneFeed.ts";
 
 const fx = (name: string) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
 const FRAME = [fx("ladruno_frame3d.h5"), fx("ladruno_frame3d.ladruno")] as const;
@@ -838,7 +842,7 @@ test("(e) the scale, the sign and the colour map are in the range's key: each is
     const seen = recorded(h);
     for (const [e, what] of [
       [{ type: "setLineDiagramScale", scale: 3 }, "the scale"],
-      [{ type: "setLineDiagramFlipSign", flipSign: true }, "the sign"],
+      [{ type: "setLineDiagramFlipSign", flipSign: false }, "the sign"],
       [{ type: "setLineDiagramCmap", cmap: "viridis" }, "the colour map"],
     ] as const) {
       const n = seen.ranges.length;
@@ -849,6 +853,64 @@ test("(e) the scale, the sign and the colour map are in the range's key: each is
   } finally {
     h.effects.dispose();
   }
+});
+
+// The reason the scale, the sign and the colour map are in the range's key: `run` passes them to the build, so the layer's call is this build's cache hit.
+/** The layer's and the range's builds over `events`' drawing: `fn` counts. */
+async function withLayer(events: readonly Event[], fn: (c: { h: H; builds: () => number; quiet: () => Promise<void> }) => Promise<void>): Promise<void> {
+  const h = await open(FRAME, events);
+  const layer = new LineDiagramLayer(new THREE.PerspectiveCamera());
+  const scene = over(h.effects);
+  const unsub = h.store.subscribe((s) => layer.sync(s, h.blobs, scene(s, h.blobs)));
+  const builds = () => getLineDiagram3DBuildCount(h.store.get().decls);
+  const drawn = (): boolean => {
+    const s = h.store.get();
+    const k = lineDiagramKeysOf(s);
+    return k !== null && h.effects.currentLineDiagram()?.key === k.step && s.lineDiagram.stepRange?.context?.startsWith(`${k.step}|`) === true && layer.root.visible && s.lineDiagram.drawnBeams.length > 0;
+  };
+  const quiet = async () => {
+    await until(drawn, "the diagram drawn");
+    for (let i = 0; i < 10; i++) await tick();
+  };
+  try {
+    h.store.dispatch(at(0, 0));
+    await quiet();
+    await fn({ h, builds, quiet });
+  } finally {
+    unsub();
+    layer.dispose();
+    h.effects.dispose();
+  }
+}
+
+test("(e) the layer's build is the range's: one build per scale, sign and colour map change", async () => {
+  await withLayer([], async ({ h, builds, quiet }) => {
+    for (const [e, what] of [
+      [{ type: "setLineDiagramScale", scale: 2 }, "the scale"],
+      [{ type: "setLineDiagramFlipSign", flipSign: false }, "the sign"],
+      [{ type: "setLineDiagramCmap", cmap: "viridis" }, "the colour map"],
+    ] as const) {
+      resetLineDiagram3DBuildCount(h.store.get().decls);
+      h.store.dispatch(e);
+      await quiet();
+      assert.equal(builds(), 1, `${what}: one build across the range and the layer`);
+    }
+  });
+});
+
+test("(e) the layer's build is the range's: a scrub builds once per step at a scale that is not 1, a sign and a colour map that are not the default", async () => {
+  // Mz flips by default, so unflipped is the drawing that is not the default.
+  const drawing: Event[] = [{ type: "setLineDiagramScale", scale: 2 }, { type: "setLineDiagramFlipSign", flipSign: false }, { type: "setLineDiagramCmap", cmap: "viridis" }];
+  await withLayer(drawing, async ({ h, builds, quiet }) => {
+    const perStep: number[] = [];
+    for (const step of [1, 2, 1, 0]) {
+      resetLineDiagram3DBuildCount(h.store.get().decls);
+      h.store.dispatch(at(0, step));
+      await quiet();
+      perStep.push(builds());
+    }
+    assert.deepEqual(perStep, [1, 1, 1, 1], "builds per step over the scrub 1, 2, 1, 0");
+  });
 });
 
 // ---- invalidatedBy --------------------------------------------------------------------------
