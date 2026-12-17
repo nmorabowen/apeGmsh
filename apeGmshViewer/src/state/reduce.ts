@@ -50,7 +50,7 @@ import {
 import { initialSearch, initialSpotlight } from "./spotlight.ts";
 import { THEME_MODES } from "../theme/tokens.ts";
 import { SET_KINDS, TARGET_KINDS } from "./types.ts";
-import type { ArtifactInfo, ArtifactKind, ContourState, DeclPath, Event, MeshInfo, PhaseKey, Pick, State, UnitSystemId } from "./types.ts";
+import type { ArtifactInfo, ArtifactKind, ContourState, DeclPath, Event, JobName, JobStatus, MeshInfo, PhaseKey, Pick, State, UnitSystemId } from "./types.ts";
 import { UNIT_SYSTEM_IDS } from "./units.ts";
 
 export { canonicalPose, initialCamera, ROLL_TOLERANCE } from "./reduce/camera.ts";
@@ -574,6 +574,12 @@ function reduceEvent(s: State, e: Event): State {
     case "jobStatus": {
       // ADR 0145 D5: a job's key and status (src/effects/job.ts); the same status again changes nothing.
       const was = s.jobs[e.job];
+      if (e.status === null) {
+        if (!was) return s;
+        const jobs: Partial<Record<JobName, JobStatus>> = { ...s.jobs };
+        delete jobs[e.job];
+        return { ...s, jobs };
+      }
       if (was && was.key === e.status.key && was.status === e.status.status && was.reason === e.status.reason) return s;
       return { ...s, jobs: { ...s.jobs, [e.job]: e.status } };
     }

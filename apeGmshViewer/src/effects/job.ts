@@ -10,7 +10,12 @@
 //   reducer that drops the outcome (a pick that left the field) is answered
 //   again, and A -> B -> A equals a fresh run at A;
 // - latest wins: only the request for the current key lands; an older one that
-//   finishes later is dropped;
+//   finishes later is dropped, and one that fails is not tried again. A
+//   superseded success is not cached either: the one entry belongs to the
+//   outcome the store shows, and a late older run would evict it (the store's
+//   current key would then be run again);
+// - a key that becomes null clears the job's status, so A -> nothing -> A asks
+//   for A again, and nothing is left "loading" for a request no one wants;
 // - a retry policy (`attempts` tries in a row), then the request fails with the
 //   error as its reason: every request settles, ready or failed, and none is
 //   left "loading" because its producer threw;
@@ -33,6 +38,9 @@ type StatePath = string;
 
 /** What one request ended as. */
 type Outcome<V> = { ok: true; value: V } | { ok: false; reason: string };
+
+/** A request given up between tries because a newer one replaced it. */
+const ABANDONED = null;
 
 export interface JobSpec<V> {
   /** The store slot its status is reported to (`s.jobs[name]`). */
@@ -133,6 +141,7 @@ export class Job<V> {
     const key = this.spec.key(s);
     if (key === null || this.landed(s, key)) {
       this.current = null;
+      if (key === null && s.jobs[this.spec.name]) void this.clear();
       return;
     }
     if (this.current && sameFull(this.current.full, full)) return;
@@ -143,10 +152,11 @@ export class Job<V> {
       return;
     }
     const hit = this.cache && sameFull(this.cache.full, full) ? this.cache : null;
-    const made = hit ? { ok: true as const, value: hit.value } : this.produce(s, key, 0, null);
-    const req: Req = { key, full, async: isThenable(made) };
+    const req: Req = { key, full, async: false };
     this.current = req;
     this.pending.push(req);
+    const made = hit ? { ok: true as const, value: hit.value } : this.produce(s, req, 0, null);
+    req.async = isThenable(made);
     if (req.async) void this.loading(req);
     void this.serve(req, made);
   }
@@ -169,12 +179,16 @@ export class Job<V> {
     return st.status === "failed" || (st.status === "ready" && this.cache?.key === key && sameFull(this.cache.full, this.fullKey(s)));
   }
 
-  /** Run the tries from `from`: the first outcome made, or the last failure. A synchronous run is tried synchronously. */
-  private produce(s: State, key: string, from: number, last: unknown): Outcome<V> | Promise<Outcome<V>> {
+  /**
+   * Run the tries from `from`: the first outcome made, or the last failure. A
+   * synchronous run is tried synchronously; an asynchronous one is tried again
+   * only while its request is still the current one.
+   */
+  private produce(s: State, req: Req, from: number, last: unknown): Outcome<V> | typeof ABANDONED | Promise<Outcome<V> | typeof ABANDONED> {
     for (let i = from; i < this.spec.attempts; i++) {
       let r: V | Promise<V>;
       try {
-        r = this.spec.run(s, key);
+        r = this.spec.run(s, req.key);
       } catch (err) {
         logThrown(this.spec.what, err);
         last = err;
@@ -185,7 +199,7 @@ export class Job<V> {
         (value): Outcome<V> => ({ ok: true, value }),
         (err: unknown) => {
           logThrown(this.spec.what, err);
-          return this.produce(s, key, i + 1, err);
+          return this.disposed || this.current !== req ? ABANDONED : this.produce(s, req, i + 1, err);
         },
       );
     }
@@ -198,19 +212,35 @@ export class Job<V> {
     if (!this.disposed && this.current === req) this.report({ key: req.key, status: "loading" });
   }
 
+  /** Clear the job's status once nothing is wanted, past the listener that saw it, unless something is wanted again by then. */
+  private async clear(): Promise<void> {
+    await undefined;
+    const s = this.store.get();
+    if (!this.disposed && this.current === null && this.spec.key(s) === null && s.jobs[this.spec.name]) this.report(null);
+  }
+
   /** Land a request's outcome if it is still the current one (latest wins). */
-  private async serve(req: Req, made: Outcome<V> | Promise<Outcome<V>>): Promise<void> {
+  private async serve(req: Req, made: Outcome<V> | typeof ABANDONED | Promise<Outcome<V> | typeof ABANDONED>): Promise<void> {
     // Past the listener that asked: the effects never dispatch from inside one.
     const outcome = await made;
     this.pending.splice(this.pending.indexOf(req), 1);
-    if (this.disposed || this.current !== req) return;
+    if (this.disposed) return;
+    if (outcome === ABANDONED) {
+      // Given up while superseded; asked again since, it is asked afresh.
+      if (this.current === req) {
+        this.current = null;
+        this.sync(this.store.get());
+      }
+      return;
+    }
+    if (this.current !== req) return;
     if (outcome.ok) this.cache = { full: req.full, key: req.key, value: outcome.value };
     for (const e of this.spec.deliver?.(req.key, outcome) ?? []) this.store.dispatch(e);
     this.report(outcome.ok ? { key: req.key, status: "ready" } : { key: req.key, status: "failed", reason: outcome.reason });
     if (this.current === req) this.current = null;
   }
 
-  private report(status: JobStatus): void {
+  private report(status: JobStatus | null): void {
     this.store.dispatch({ type: "jobStatus", job: this.spec.name, status });
   }
 }

@@ -162,6 +162,21 @@ test("(a) F refused by a fault that then clears -> nodal -> F equals a fresh run
   assert.deepEqual(r.path, r.fresh);
 });
 
+test("(a) element F -> nodal equals a fresh run at nodal: the join's status is cleared", async () => {
+  const r = await pathVsFresh(
+    SOLID,
+    SOLID_RESULTS,
+    async (h) => {
+      pickF(h);
+      await quiesce(h);
+      pickNodal(h);
+    },
+    pickNodal,
+  );
+  assert.equal(r.path.job, null);
+  assert.deepEqual(r.path, r.fresh);
+});
+
 test("(c) a persistent read failure ends failed with a reason, never loading, and the view refuses", async (t) => {
   t.mock.method(console, "error", () => undefined);
   const fault: { now: Fault } = { now: null };
@@ -195,14 +210,14 @@ interface Held {
 }
 
 /** A job keyed on the deform scale, whose runs wait until the test settles them. */
-function heldJob(opts: { attempts?: number } = {}) {
+function heldJob(opts: { attempts?: number; run?: (key: string) => string } = {}) {
   const store = new Store();
   const runs: Held[] = [];
   const spec: JobSpec<string> = {
     name: "elementJoin",
     reads: ["deform.scale"],
     key: (s) => (s.deform.scale === 1 ? null : `scale ${s.deform.scale}`),
-    run: (_s, key) => new Promise<string>((resolve, reject) => runs.push({ key, resolve, reject })),
+    run: (_s, key) => opts.run?.(key) ?? new Promise<string>((resolve, reject) => runs.push({ key, resolve, reject })),
     attempts: opts.attempts ?? 1,
     what: "the held job threw",
   };
@@ -275,6 +290,61 @@ test("(b) a value that landed is served again from the one entry, and dropped fr
   ask(2);
   await flush();
   assert.equal(runs.length, 3, "2 left the entry when 3 landed, so it runs again");
+});
+
+test("(a) A fails -> nothing wanted -> the fault clears -> A equals a fresh run at A", async (t) => {
+  t.mock.method(console, "error", () => undefined);
+  let fault = true;
+  const run = () => {
+    if (fault) throw new RangeError("read fault");
+    return "ok";
+  };
+  const path = heldJob({ run });
+  path.ask(2);
+  await flush();
+  assert.deepEqual(path.store.get().jobs.elementJoin, { key: "scale 2", status: "failed", reason: "RangeError: read fault" });
+  fault = false;
+  path.ask(1);
+  await flush();
+  assert.equal(path.store.get().jobs.elementJoin, undefined, "nothing wanted: the status is cleared");
+  path.ask(2);
+  await flush();
+  const fresh = heldJob({ run });
+  fresh.ask(2);
+  await flush();
+  assert.deepEqual(path.store.get().jobs, fresh.store.get().jobs);
+  assert.equal(path.job.value(path.store.get()), "ok");
+});
+
+test("(c) a request loading when nothing is wanted any more settles to no status, as a fresh store at nothing", async () => {
+  const { store, runs, ask } = heldJob();
+  ask(2);
+  await flush();
+  assert.deepEqual(store.get().jobs.elementJoin, { key: "scale 2", status: "loading" });
+  ask(1);
+  await flush();
+  runs[0]!.resolve("late");
+  await flush();
+  assert.deepEqual(store.get().jobs, {}, "no job left loading at quiescence");
+});
+
+test("(b) a superseded run that fails is not tried again; asked again later, it runs afresh", async (t) => {
+  t.mock.method(console, "error", () => undefined);
+  const { store, runs, ask } = heldJob({ attempts: 3 });
+  ask(2);
+  ask(3);
+  await flush();
+  assert.equal(runs.length, 2);
+  runs[0]!.reject(new Error("A's first try"));
+  await flush();
+  assert.equal(runs.length, 2, "A, superseded by B, is not retried");
+  runs[1]!.resolve("three");
+  await flush();
+  assert.deepEqual(store.get().jobs.elementJoin, { key: "scale 3", status: "ready" });
+  ask(2);
+  await flush();
+  assert.equal(runs.length, 3, "A asked again runs afresh");
+  assert.equal(runs[2]!.key, "scale 2");
 });
 
 test("(c) a run that rejects is retried, then fails with its reason; nothing stays loading", async (t) => {

@@ -3,5 +3,5 @@
 
 import type { JobName, JobStatus } from "../jobs.ts";
 
-/** A job's status for its key, reported by src/effects/job.ts. */
-export type JobsEvent = { type: "jobStatus"; job: JobName; status: JobStatus };
+/** A job's status for its key, reported by src/effects/job.ts; null clears it (nothing is wanted). */
+export type JobsEvent = { type: "jobStatus"; job: JobName; status: JobStatus | null };

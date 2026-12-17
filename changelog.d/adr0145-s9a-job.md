@@ -7,7 +7,8 @@ latest request lands. A failed try is retried at once, and the last failure
 settles the request as failed with its error. One value is cached on the full
 key, and the entry is dropped when one of its object reads is replaced. The
 store holds each job's `{ key, status, reason? }` in `jobs` (the `jobStatus`
-event); the value stays in the job.
+event), cleared when nothing is wanted; the value stays in the job. A
+superseded run is not retried, and its result is not cached.
 
 The element contour's join to the mesh moved onto it (`effects/elementJoin.ts`),
 replacing `joinsInFlight`, `joinThrew` and `lastJoin` in `effects.ts`. Two rules
