@@ -21,6 +21,7 @@ import type { ThemeMode } from "../theme/tokens.ts";
 import { toLinear, type StepValues } from "./contour.ts";
 import { overlayInputs, type FullPositions } from "./deform.ts";
 import type { SceneDrawn, SceneInputs, ScenePoints } from "./sceneInputs.ts";
+import { sameFloats } from "./vertexBuffers.ts";
 
 /** A shaft is never drawn shorter or longer than this on screen (CSS px, times the user scale). */
 export const SHAFT_MIN_PX = 15;
@@ -159,12 +160,6 @@ const shaftTemplate = () => template(SHAFT_SHAPE, { aShape: SHAFT_SHAPE.flat(), 
 const headTemplate = () => template(HEAD_SHAPE, { aShape: HEAD_SHAPE.flat(), aPart: [0, 0, 0, 2, 2, 2] });
 const combTemplate = () => template([[0], [0]], { aEnd: [0, 1] });
 
-/** `head` holds `values` at its start, float for float. */
-function sameValues(head: Float32Array, values: Float32Array): boolean {
-  for (let i = 0; i < values.length; i++) if (!Object.is(head[i], values[i])) return false;
-  return true;
-}
-
 /** Where a comb record's colour starts. */
 const COMB_RGB = 14;
 
@@ -206,7 +201,7 @@ class InstanceRecords {
     }
     const buf = this.buf!.array as Float32Array;
     // The same records (a scrub over a step that moves none of them): nothing to upload, and no version bump (D4).
-    if (!grown && sameValues(buf, records)) return false;
+    if (!grown && sameFloats(buf, records)) return false;
     buf.set(records);
     const rgb = this.rgb!.array as Float32Array;
     for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) rgb[i * 3 + c] = toLinear(records[i * this.stride + this.rgbAt + c]!);

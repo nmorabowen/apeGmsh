@@ -5,8 +5,19 @@
 
 import * as THREE from "three";
 
-function sameValues(a: Float32Array, b: Float32Array): boolean {
-  for (let i = 0; i < b.length; i++) if (!Object.is(a[i], b[i])) return false;
+/**
+ * `head` holds `values` at its start, float for float (two NaNs are the same float). A sparse probe first: values that
+ * changed differ nearly everywhere, so it finds one at once; only when every probe matches does the full compare decide.
+ */
+export function sameFloats(head: Float32Array, values: Float32Array): boolean {
+  const n = values.length;
+  const same = (i: number): boolean => {
+    const a = head[i]!, b = values[i]!;
+    return a === b || (a !== a && b !== b);
+  };
+  const probe = Math.max(1, n >> 6);
+  for (let i = 0; i < n; i += probe) if (!same(i)) return false;
+  for (let i = 0; i < n; i++) if (!same(i)) return false;
   return true;
 }
 
@@ -36,7 +47,7 @@ export function writeVertices(geometry: THREE.BufferGeometry, values: Readonly<R
     const a = geometry.getAttribute(name) as THREE.BufferAttribute;
     const array = a.array as Float32Array;
     // An attribute whose values are the same is not uploaded again, and its version stays (ADR 0145 D4: no frame).
-    if (fits && sameValues(array, v)) continue;
+    if (fits && sameFloats(array, v)) continue;
     array.set(v);
     a.needsUpdate = true;
     written = true;

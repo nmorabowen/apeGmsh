@@ -160,21 +160,27 @@ export function gatherInto(src: Float32Array, map: Int32Array, stride: number, d
 
 /**
  * `gatherInto` an existing `dst`, reporting whether any float changed: an unchanged buffer is not uploaded again, and
- * its version stays, so the scene digest asks for no frame (ADR 0145 D4).
+ * its version stays, so the scene digest asks for no frame (ADR 0145 D4). A sparse probe of the primitives first: a
+ * changed step differs nearly everywhere, so the probe finds it and the gather is the whole cost (a model's fixed base
+ * keeps a long unchanged run a front-to-back scan would read first); only when every probe matches does a full
+ * compare decide. Two NaNs are the same float.
  */
 function regather(src: Float32Array, map: Int32Array, stride: number, dst: Float32Array): boolean {
   if (dst.length !== map.length * stride) throw new RangeError(`regather: ${dst.length} floats for ${map.length} primitives of ${stride}`);
-  let changed = false;
-  for (let d = 0; d < map.length; d++) {
-    const o = map[d]! * stride;
+  const n = map.length;
+  const differs = (d: number): boolean => {
+    const o = map[d]! * stride, at = d * stride;
     for (let k = 0; k < stride; k++) {
-      const v = src[o + k]!;
-      if (!Object.is(dst[d * stride + k], v)) {
-        dst[d * stride + k] = v;
-        changed = true;
-      }
+      const v = src[o + k]!, w = dst[at + k]!;
+      if (v !== w && (v === v || w === w)) return true;
     }
-  }
+    return false;
+  };
+  const probe = Math.max(1, n >> 6);
+  let changed = false;
+  for (let d = 0; d < n && !changed; d += probe) changed = differs(d);
+  for (let d = 0; d < n && !changed; d++) changed = differs(d);
+  if (changed) gatherInto(src, map, stride, dst);
   return changed;
 }
 
