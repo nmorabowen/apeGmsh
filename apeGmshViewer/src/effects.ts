@@ -21,7 +21,7 @@ import { buildHinges3D, smartHingeSize } from "./state/hinges.ts";
 import { smartNodeSize } from "./state/nodes.ts";
 import type { ParticleFrame } from "./renderer/particles.ts";
 import { AemFeed } from "./effects/aem.ts";
-import { particleFrameJob, particleFrameKey, particleHistoryJob, particleHistoryKey, particlePickJob, particlePickKey, type ParticleFrameRead, type ParticleHistoryRead, type SetData } from "./effects/particles.ts";
+import { particleFrameJob, particleFrameKey, particleHistoryJob, particleHistoryKey, particleIndexJob, particleIndexWaits, particlePickJob, particlePickKey, type ParticleFrameRead, type ParticleHistoryRead, type ParticleIndexRead } from "./effects/particles.ts";
 import type { CombinationFetch, UserResultFetch, VariantDoor } from "./renderer/contour.ts";
 import { UserFileFeed, userCombinationColumn, userResultColumn } from "./effects/user.ts";
 import { Job } from "./effects/job.ts";
@@ -189,8 +189,10 @@ export class Effects {
       }),
       store,
     );
-    // The particle reads (effects/particles.ts): the seeded set and the read generation are the effects', the rest the state's.
-    const particleInputs = { setData: () => this.particleSetData, gen: () => this.particleGen, target: () => this.frameTarget };
+    // The particle reads (effects/particles.ts): the index the set calls for, then the reads over what it landed.
+    const index = particleIndexJob(store, bridge, { setPath: () => this.particleSetPath });
+    this.particleIndex = new Job(index.spec, store);
+    const particleInputs = { index: index.index, target: () => this.frameTarget };
     this.particleFrame = new Job(particleFrameJob(store, bridge, particleInputs), store);
     this.particlePick = new Job(particlePickJob(store, bridge, particleInputs), store);
     this.particleHistory = new Job(particleHistoryJob(store, bridge, particleInputs), store);
@@ -250,8 +252,10 @@ export class Effects {
       this.store.subscribe((s) => this.syncNodeSize(s)),
       this.store.subscribe((s) => this.syncHingeSize(s)),
       this.store.subscribe((s) => this.syncGaussSize(s)),
-      // ADR 0134 D5: the particle index the set calls for, then the frame the state names.
-      this.store.subscribe((s) => this.syncParticles(s)),
+      // ADR 0134 D5: the particle index the set calls for (a Job, once the results are settled), then the frame the state names.
+      this.store.subscribe((s) => {
+        if (!particleIndexWaits(s)) this.particleIndex.sync(s);
+      }),
       // The frame, the picked particles and their history are Jobs (after the index's); the frame is then drawn from the job's value.
       this.store.subscribe((s) => this.particleFrame.sync(s)),
       this.store.subscribe((s) => this.syncParticleFrame(s)),
@@ -612,7 +616,7 @@ export class Effects {
     // ADR 0134 D5 (M2-S4 #2983, replacing #2985's refusal): the set's `<stem>.particles.h5` is drawn when
     // its results hold no particle stage, a set that holds nothing else too, with its notice (`syncParticles`).
     this.particleSetPath = set.particles ?? null;
-    this.syncParticles(this.store.get());
+    if (!particleIndexWaits(this.store.get())) this.particleIndex.resync(this.store.get());
   }
 
   // -- ADR 0135 D5: the material tester ------------------------------------------
@@ -679,13 +683,8 @@ export class Effects {
 
   /** the set's `<stem>.particles.h5`, from the last `openSet`; null when the set has none */
   private particleSetPath: string | null = null;
-  /** what the particle index was read for: the source, path and results index (a re-read results file is re-indexed) */
-  private particleFor: { source: "results" | "set"; path: string; results: ResultsInfo | null } | null = null;
-  private particleToken = 0;
-  /** the seeded set, read whole: served here, one output, never asked of main again */
-  private particleSetData: SetData | null = null;
-  /** the read generation (a re-read disposes the stage's buffers; the stage key the viewport tells a new stage by) */
-  private particleGen = 0;
+  /** The particle index the set calls for (effects/particles.ts, a Job: ADR 0145 D5). */
+  private readonly particleIndex: Job<ParticleIndexRead>;
   /** the source and path whose first frame was fitted (a set with no mesh frames the camera on its particles once) */
   private particleFitted: string | null = null;
   /** the frame pushed last (null: none drawn), kept for a target attached after it */
@@ -697,68 +696,6 @@ export class Effects {
   /** Amendment 5: the picked particles' values and their history (effects/particles.ts, Jobs: ADR 0145 D5). */
   private readonly particlePick: Job<ParticlePickInfo["rows"]>;
   private readonly particleHistory: Job<ParticleHistoryRead>;
-
-  /** Which particles the store should hold: the results' particle stages, else the set's seeded set, else none. */
-  private particleSource(s: State): { source: "results" | "set"; path: string } | null | "wait" {
-    const r = s.artifacts.results;
-    if (r && (r.status === "opened" || (r.status === "ready" && r.stale))) return "wait";
-    if (r?.status === "ready" && s.results && s.results.stages.some((st) => st.unread.some((u) => u.startsWith("ON_PARTICLES")))) return { source: "results", path: s.results.path };
-    if (this.particleSetPath !== null) return { source: "set", path: this.particleSetPath };
-    return null;
-  }
-
-  /** Read the particle index the set calls for, when it is not the one read (latest wins). */
-  private syncParticles(s: State): void {
-    const want = this.particleSource(s);
-    if (want === "wait") return;
-    const had = this.particleFor;
-    if (want === null) {
-      if (had === null && s.particles === null) return;
-      this.particleFor = null;
-      this.particleToken++;
-      this.particleSetData = null;
-      queueMicrotask(() => {
-        if (this.store.get().particles !== null) this.store.dispatch({ type: "particlesClosed" });
-      });
-      return;
-    }
-    const results = want.source === "results" ? s.results : null;
-    if (had && had.source === want.source && had.path === want.path && had.results === results) return;
-    this.particleFor = { ...want, results };
-    const token = ++this.particleToken;
-    queueMicrotask(() => void this.readParticleIndex(want.source, want.path, token));
-  }
-
-  private async readParticleIndex(source: "results" | "set", path: string, token: number): Promise<void> {
-    if (token !== this.particleToken) return;
-    this.store.dispatch({ type: "particlesOpened", source, path });
-    const failed = (error: string) => {
-      if (token === this.particleToken) this.store.dispatch({ type: "particlesFailed", path, error });
-    };
-    const caught = (err: unknown) => ({ ok: false as const, error: err instanceof Error ? err.message : String(err) });
-    if (source === "results") {
-      if (typeof this.bridge.particleIndex !== "function") return failed("this build's bridge has no particle reader (main's particles:index)");
-      const res = await this.bridge.particleIndex(path).catch(caught);
-      if (token !== this.particleToken) return;
-      if (!res.ok) {
-        failed(res.error);
-        // The file is not the one indexed: it is re-indexed, then its particles are read again.
-        if ("changed" in res && res.changed) this.store.dispatch({ type: "fileChanged", path });
-        return;
-      }
-      this.particleSetData = null;
-      this.particleGen++;
-      this.store.dispatch({ type: "particlesLoaded", source, path, stages: res.stages, unread: res.unread });
-      return;
-    }
-    if (typeof this.bridge.particleSet !== "function") return failed("this build's bridge has no particle-set reader (main's particles:set)");
-    const res = await this.bridge.particleSet().catch(caught);
-    if (token !== this.particleToken) return;
-    if (!res.ok) return failed(res.error);
-    this.particleSetData = { path: res.path, ids: res.ids, positions: res.positions, values: res.values };
-    this.particleGen++;
-    this.store.dispatch({ type: "particlesLoaded", source, path, stages: [res.stage], unread: [] });
-  }
 
   /** Push the particle frame the job made for the state's key to the viewport, once per frame; nothing wanted takes the frame off. A frame still being read leaves the last one drawn. */
   private syncParticleFrame(s: State): void {
@@ -951,6 +888,7 @@ export class Effects {
     this.lineRange.dispose();
     this.lineScan.dispose();
     this.hingeHistory.dispose();
+    this.particleIndex.dispose();
     this.particleFrame.dispose();
     this.particlePick.dispose();
     this.particleHistory.dispose();

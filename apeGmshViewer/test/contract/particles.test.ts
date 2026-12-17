@@ -30,7 +30,7 @@ import type { ResultsH5 } from "../../src/reader/results.ts";
 import type { ParticleFrame } from "../../src/renderer/particles.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
 import { Store } from "../../src/state/store.ts";
-import type { Event, State } from "../../src/state/types.ts";
+import type { Event, ParticleStageInfo, State } from "../../src/state/types.ts";
 import { tick } from "../contour/harness.ts";
 
 await h5wasm.ready;
@@ -551,7 +551,9 @@ test("(e) each particle job's key and run read only the store paths its spec dec
     } as unknown as Bridge;
     const seeded = await readParticleSet(H5, h5wasm.ready, SET);
     assert.ok(seeded.ok);
-    const inputs = { setData: () => ({ path: set.store.get().particles!.path, ids: seeded.ids, positions: seeded.positions, values: seeded.values }), gen: () => 1, target: () => null };
+    const setData = { path: set.store.get().particles!.path, ids: seeded.ids, positions: seeded.positions, values: seeded.values };
+    // The landing of the index the state holds (the probe hands the jobs a recording view of the stages, so any stages are the ones landed): the seeded set is read by the set's state only.
+    const inputs = { index: { of: (stages: ParticleStageInfo[]) => ({ stages, gen: 1, setData }) }, target: () => null };
     const specs: { name: string; spec: JobSpec<unknown> }[] = [
       { name: "frame", spec: particleFrameJob(r.store, reader, inputs) as JobSpec<unknown> },
       { name: "pick", spec: particlePickJob(r.store, reader, inputs) as JobSpec<unknown> },

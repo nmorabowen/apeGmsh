@@ -383,14 +383,14 @@ const effectFiles = (): string[] => ["effects.ts", ...readdirSync(`${SRC}effects
 const count = (re: RegExp) => effectFiles().reduce((n, f) => n + (readFileSync(`${SRC}${f}`, "utf8").match(re)?.length ?? 0), 0);
 
 /**
- * Baselines at S9g, after the particle frame, picks and history moved onto effects/particles.ts: before S9a,
- * 26 `queueMicrotask(` calls and 14 latest-wins fields (S9a: 25 and 14; S9b: 24 and 13; S9c: 23 and 13; S9d: 18 and 13; S9e: 14 and 12; S9f: 12 and 11; S9g: 9 and 9). Each port onto a Job lowers them; a PR that
+ * Baselines at S9h, after the particle index, frame, picks and history moved onto effects/particles.ts: before S9a,
+ * 26 `queueMicrotask(` calls and 14 latest-wins fields (S9a: 25 and 14; S9b: 24 and 13; S9c: 23 and 13; S9d: 18 and 13; S9e: 14 and 12; S9f: 12 and 11; S9g: 9 and 9; S9h: 7 and 8). Each port onto a Job lowers them; a PR that
  * removes one lowers its baseline here. Raising one is a maintainer gate (ADR 0145 D8). S9e removed four `queueMicrotask(` and `scanSeq`: the scan ids main
  * echoes (the contour's scan and the line diagram's share one source, so a progress report is never taken for the other's) are now handed out by `scanIds()`
  * (effects/lineDiagram.ts), one allocator the two jobs are given, not a counter an effect bumps.
  */
-const QUEUE_MICROTASK_BASELINE = 9;
-const LATEST_WINS_FIELDS_BASELINE = 9;
+const QUEUE_MICROTASK_BASELINE = 7;
+const LATEST_WINS_FIELDS_BASELINE = 8;
 
 test("(d) hand-rolled deferrals in the effects may only go down", () => {
   const n = count(/queueMicrotask\(/g);

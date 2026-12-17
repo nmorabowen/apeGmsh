@@ -37,6 +37,10 @@
 // - `run` may read only what `key` reads plus `invalidatedBy` (all of `reads`
 //   by default): a read outside them could change the value with no new request.
 //   test/contract/effects.test.ts and stepRead.test.ts probe it.
+// - a key may name an object the request was made over only for some keys (`identity`: the results a
+//   particle index was read from matters to the index of the results' particles, not to a seeded set's), so
+//   that object's replacement drops the kept value for those keys alone. An input the key reads beside the
+//   store (the set's particle file the effects were handed) is not a store read: `resync` asks again after it changed.
 //
 // `sync` is a store listener. It never dispatches: the outcome lands after an
 // `await`, past the listener that asked for it.
@@ -58,7 +62,7 @@ const ABANDONED = null;
 
 export interface JobSpec<V> {
   /** The store slot its status is reported to (`s.jobs[name]`); a spec with a `slot` reports to that instead, and only names itself. */
-  name: JobName | "resultStep" | "deform" | "contourRange" | "contourScan" | "lineRange" | "lineScan" | "particleFrame" | "particlePick" | "particleHistory";
+  name: JobName | "resultStep" | "deform" | "contourRange" | "contourScan" | "lineRange" | "lineScan" | "particleIndex" | "particleFrame" | "particlePick" | "particleHistory";
   /** Every store path `key` and `run` read, as data. The full key is the value at each; test/contract/effects.test.ts probes them. */
   reads: readonly StatePath[];
   /**
@@ -66,6 +70,11 @@ export interface JobSpec<V> {
    * A spec whose key already names the whole request lists only what the key cannot (a file read again).
    */
   invalidatedBy?: readonly StatePath[];
+  /**
+   * An object (or value) the request for `key` was made over, whose replacement drops the kept value, beside `invalidatedBy`:
+   * one that depends on the key (null for a key it does not matter to). A read it makes is a declared read.
+   */
+  identity?(s: State, key: string | null): unknown;
   /** The key the store sees; null when nothing is wanted. A function of `reads` only. */
   key(s: State): string | null;
   /** Make the value for `key`, synchronously or not. A throw or a rejection is a failed try. */
@@ -222,6 +231,15 @@ export class Job<V> {
     this.spec.abandon(old.key);
   }
 
+  /**
+   * `sync` after an input the key reads beside the store changed: the key of the state already seen is made again.
+   * (`sync` itself keeps the key it made for a state, since `value` asks it as often as the effects read the value.)
+   */
+  resync(s: State): void {
+    this.keyed = null;
+    this.sync(s);
+  }
+
   /** Stop: nothing asked lands after this. */
   dispose(): void {
     this.release(null);
@@ -237,7 +255,8 @@ export class Job<V> {
 
   private fullKey(s: State): unknown[] {
     const by = this.spec.invalidatedBy;
-    return by ? [this.keyOf(s), ...by.map((p) => readPath(s, p))] : this.spec.reads.map((p) => readPath(s, p));
+    const full = by ? [this.keyOf(s), ...by.map((p) => readPath(s, p))] : this.spec.reads.map((p) => readPath(s, p));
+    return this.spec.identity ? [...full, this.spec.identity(s, this.keyOf(s))] : full;
   }
 
   /** `spec.key` of a state, once per state: `value` asks it as often as the effects read the value. */
