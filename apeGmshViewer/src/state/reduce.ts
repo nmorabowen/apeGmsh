@@ -93,6 +93,13 @@ function syncContourUnits(c: ContourState, declaredUnits: UnitSystemId | null, k
   return { ...c, declaredUnits: null };
 }
 
+/** The jobs' statuses without `name`'s: the same object when it has none. */
+function withoutJob(jobs: State["jobs"], name: JobName): State["jobs"] {
+  if (!jobs[name]) return jobs;
+  const { [name]: _dropped, ...rest } = jobs;
+  return rest;
+}
+
 /** The element kind emptied; the active kind and the node kind stay (ADR 0138 D2). */
 const noElements = (sel: State["selection"]): State["selection"] => ({ ...sel, decls: [], picks: [] });
 
@@ -426,6 +433,8 @@ function reduceEvent(s: State, e: Event): State {
         // A chosen size belongs to the model it was chosen for; the user's own stays.
         nodes: { ...s.nodes, on: reread ? s.nodes.on : false, size: s.nodes.auto ? null : s.nodes.size },
         hinges: { ...s.hinges, on: reread ? s.hinges.on : false, size: s.hinges.auto ? null : s.hinges.size, element: reread ? s.hinges.element : null, history: null, notice: null },
+        // The history is dropped above, so the job's outcome with it: the store no longer holds one, and the job reads the history again (ADR 0145 D5).
+        jobs: withoutJob(s.jobs, "hingeHistory"),
         gaussPoints: { ...s.gaussPoints, on: reread ? s.gaussPoints.on : false, size: s.gaussPoints.auto ? null : s.gaussPoints.size, measured: null },
         inspector: { pinned: [] },
         spotlight: reread ? s.spotlight : { ...initialSpotlight, seq: s.spotlight.seq },

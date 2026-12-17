@@ -26,8 +26,8 @@ export function hingeFocusOf(s: State): DeclPath | null {
   return sites[0]?.decl ?? null;
 }
 
-/** What the effects must read for the card's plot, or null; or why nothing can be read. */
-export function hingeHistoryWanted(s: State): { path: string; stage: number; stageId: string; element: number } | { refused: string } | null {
+/** What the effects must read for the card's plot, or null; or why nothing can be read. `key` names the read: the file, the stage and the element (the hinge-history job's key, effects/hinges.ts). */
+export function hingeHistoryWanted(s: State): { path: string; stage: number; stageId: string; element: number; key: string } | { refused: string } | null {
   const at = s.phase.at;
   if (!s.hinges.on || at?.kind !== "results" || !s.results) return null;
   const stage = s.results.stages[at.stage];
@@ -37,7 +37,7 @@ export function hingeHistoryWanted(s: State): { path: string; stage: number; sta
   if (!join.ok) return { refused: join.reason };
   const element = join.byDeclPath.get(focus);
   if (element === undefined) return { refused: `${focus} has no element id in the results file's id space` };
-  return { path: s.results.path, stage: at.stage, stageId: stage.id, element };
+  return { path: s.results.path, stage: at.stage, stageId: stage.id, element, key: `${s.results.path}|${stage.id}|${element}` };
 }
 
 export interface HingeChart {
@@ -97,6 +97,9 @@ export function hingeViewOf(s: State): HingeView {
       scale = s.hinges.colorBy === "capacity" ? "colour: 0 to 1 x capacity" : `colour: 0 to the ${s.hinges.colorBy === "rotation" ? "largest rotation" : "largest moment"} of the ${stage!.hingeStageRange ? "stage" : "step on screen (this stage is too large to scan)"}`;
       const wanted = hingeHistoryWanted(s);
       if (wanted && "refused" in wanted) notes.push(`Hinge output is not joined to the model: ${wanted.refused}.`);
+      // The history job's own failure, for the history shown (ADR 0145 D5: a request that failed says why, and is forgotten with its key).
+      const job = s.jobs.hingeHistory;
+      if (wanted && !("refused" in wanted) && job?.status === "failed" && job.key === wanted.key) notes.push(`The hinge history was not read: ${job.reason ?? "no reason given"}`);
       const h = s.hinges.history;
       if (wanted && !("refused" in wanted) && h && h.stage === wanted.stage && h.element === wanted.element && end && axis) {
         chart = { curve: hingeCurveOf(h, end, axis), step: Math.min(at.step, h.time.length - 1), capacity: capacity && "value" in capacity ? capacity.value : null };
