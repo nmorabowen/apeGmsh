@@ -42,6 +42,9 @@ async function rig(model: string, results: string) {
   const setup: Event[] = [
     { type: "setDeform", on: true },
     { type: "addClipPlane", normal: [1, 0, 0] },
+    // Traces off: a plane at rest draws no trace, so its move asks for no gizmo frame, and the planes the viewport
+    // digests are the only writer of a plane moved.
+    { type: "setShowGizmos", on: false },
     { type: "setPhase", at: { kind: "results", stage: 0, step: 0 } },
   ];
   for (const e of setup) h.store.dispatch(e);

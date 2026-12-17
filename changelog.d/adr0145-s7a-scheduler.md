@@ -8,7 +8,8 @@ placement, layer mask, geometry, attribute and texture versions, draw range,
 instance count, material version, look and uniform values, the theme and the
 section planes). What a frame-driven writer owns is outside the digest
 (`userData.frameDriven`: the gizmo handles, laid out each frame, and the ghost
-composite's triangles). After a frame the scheduler asked for, the digest it
+composite's triangles, and the arrow patch's viewport height, written as it
+draws). After a frame the scheduler asked for, the digest it
 asked with is the scene drawn, so a pass walks the scene once; after any other
 frame it walks the scene it starts from too. The guarded `requestRender` calls
 of the state-driven writers are gone (28 call sites to 14); the frame-driven
@@ -17,7 +18,9 @@ marks, a resize).
 
 The layer registry splits each layer's declared reads into structure and
 cursor reads (`LayerSpec.cursor`): the step on screen and its data, the
-deformed positions and the deform scale. A layer builds when a structure read
+deformed positions and the deform scale. The cursor is a closed domain: a
+layer whose cursor names anything else (the mesh, a card's slice, the whole
+deform slice) is refused, naming it. A layer builds when a structure read
 was replaced and updates in place when only cursor reads were; `LayerSet.tally`
 counts both. The layers read `phase.at` (the step a cursor sub-path of it), not
 the whole `phase`, whose axis a step change replaces with an equal array. Rules
@@ -40,7 +43,11 @@ event) on every contract fixture: a scrub and a scale drag build nothing and
 allocate nothing (the caps' re-slice and the cracks' count change are
 ledgered), and no gesture but the orbit asks for a frame with the scene
 unchanged. Each rule has a planted mutation it must name. O2's idle-frame pins
-fall to 0 on every fixture. `scripts/gestureCost.ts --base=<tree>` measures the
+fall to 0 on every fixture. `test/contract/missedFrame.test.ts` is O2
+unmasked: on line-only models with no card on, a deform-scale drag, a step and
+a section plane moved are each the only writer, and each must draw its frame.
+The digest's closed-form cases (`test/contract/scheduler.test.ts`) change one
+field at a time, each red with its digest line deleted. `scripts/gestureCost.ts --base=<tree>` measures the
 viewport's CPU per gesture (scrub, play, orbit, scale) as an interleaved A/B:
 the base commit's tree and this one are loaded in one process, their gestures
 alternate pair by pair, in two rounds that swap which viewport is opened
