@@ -874,9 +874,12 @@ export class PlaneGizmos {
     for (let i = 0; i < t.length; i++) seg.push(...t[i]!, ...t[(i + 1) % t.length]!);
     d.trace.geometry.dispose();
     const lg = new LineSegmentsGeometry();
-    if (seg.length) lg.setPositions(seg);
     d.trace.geometry = lg;
-    d.trace.computeLineDistances();
+    // A plane beyond the model's box has an empty trace: no positions, so no line distances (paint hides the line).
+    if (seg.length) {
+      lg.setPositions(seg);
+      d.trace.computeLineDistances();
+    }
     const fan: number[] = [];
     for (let i = 1; i + 1 < t.length; i++) fan.push(...t[0]!, ...t[i]!, ...t[i + 1]!);
     d.fill.geometry.dispose();
