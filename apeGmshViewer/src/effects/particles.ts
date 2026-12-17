@@ -46,7 +46,7 @@ import { Refusal, type JobSpec } from "./job.ts";
 import { shownParticles, type ParticleLookAsked } from "./particlePicks.ts";
 
 /** The seeded set, read whole. */
-export interface SetData {
+interface SetData {
   path: string;
   ids: Float64Array;
   positions: Float64Array;
@@ -54,14 +54,14 @@ export interface SetData {
 }
 
 /** What an index read left for the stages the state holds: the read generation, and the seeded set read whole (null for results' particles). */
-export interface ParticleLanding {
+interface ParticleLanding {
   readonly stages: ParticleStageInfo[];
   readonly gen: number;
   readonly setData: SetData | null;
 }
 
 /** The landing of the index the state holds, if the stages are the ones it landed. */
-export interface ParticleIndexData {
+interface ParticleIndexData {
   of(stages: ParticleStageInfo[]): ParticleLanding | null;
 }
 
