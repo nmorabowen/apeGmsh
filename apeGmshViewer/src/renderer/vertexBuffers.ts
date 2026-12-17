@@ -45,3 +45,14 @@ export function writeVertices(geometry: THREE.BufferGeometry, values: Readonly<R
   geometry.boundingSphere = null;
   geometry.boundingBox = null;
 }
+
+/**
+ * A face material's opacity. Only a change of `transparent` recompiles it (three's OPAQUE define), so only then is it
+ * marked for update: a material version bumped on every pass would be a frame on every pass (ADR 0145 D4).
+ */
+export function setOpacity(m: THREE.MeshStandardMaterial, opacity: number): void {
+  if (m.transparent !== opacity < 1) m.needsUpdate = true;
+  m.transparent = opacity < 1;
+  m.opacity = opacity;
+  m.depthWrite = opacity >= 1;
+}

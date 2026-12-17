@@ -58,6 +58,7 @@ import { NODE_SIZE_FALLBACK, ViewportPicker, type PickContext } from "./viewport
 import { ViewportCamera, type CameraContext } from "./viewportCamera.ts";
 import { nextSceneInputs, noHeldSources, type ColumnSources, type SceneDrawn, type SceneInputs } from "./sceneInputs.ts";
 import { FrameScheduler, SceneDigest } from "./sceneDigest.ts";
+import { setOpacity } from "./vertexBuffers.ts";
 
 export { regionLabel } from "./viewportPick.ts";
 
@@ -108,18 +109,6 @@ interface MeshIndex {
   info: MeshInfo;
   byPath: Map<DeclPath, number>;
   prims: Map<number, Prims>;
-}
-
-/**
- * The surface preset's opacity on a face material. Only a change of `transparent` recompiles it (three's OPAQUE define),
- * so only then is it marked for update: a material version bumped on every pass would be a frame on every pass (D4).
- */
-function setOpacity(m: THREE.MeshStandardMaterial, opacity: number): void {
-  const transparent = opacity < 1;
-  if (m.transparent !== transparent) m.needsUpdate = true;
-  m.transparent = transparent;
-  m.opacity = opacity;
-  m.depthWrite = opacity >= 1;
 }
 
 /** VA1: `s` differs from `prev` in the camera alone (every other top-level slice is the same object). */
@@ -183,10 +172,7 @@ export class Viewport {
   private readonly page: ViewportHost;
   private readonly halo: Halo;
   private pending = false;
-  /**
-   * ADR 0145 D4: one decision for every state-driven write. A store event, a source the effects set or a released
-   * gizmo is one pass of writes, and a frame is asked for iff it changed the scene's digest (renderer/sceneDigest.ts).
-   */
+  /** ADR 0145 D4: a pass of state-driven writes asks for a frame iff it changed the scene's digest (sceneDigest.ts). */
   private readonly digests = new SceneDigest();
   private readonly frames = new FrameScheduler(
     () => this.digests.of(this.scene, [this.activeTheme, this.clip.planes]),
@@ -282,8 +268,6 @@ export class Viewport {
     this.scene.add(this.ghost, this.markers, this.picker.hoverGroup);
     // V4e2: the gizmos (renderer/gizmo.ts): skipped by the clip stamping, never a raycast target.
     this.scene.add(this.gizmos.root);
-    // ADR 0145 D4: the handles are laid out each frame (renderNow); syncGizmos asks for the frames their state needs.
-    this.gizmos.root.userData["frameDriven"] = true;
     // ADR 0143 S3: the building cut's traces, skipped by the clip stamping; its off-axis mark in an SVG layer over the canvas.
     this.scene.add(this.marks.root);
     if (this.marks.layer) host.appendChild(this.marks.layer);
@@ -667,8 +651,7 @@ export class Viewport {
         if (s.theme !== this.activeTheme) this.showTheme(s.theme);
         if (!scene) return;
         this.onScene(s, prev);
-        // ADR 0143 S3: the building cut's marks (an SVG over the canvas: outside the digest), then its camera, after the
-        // scene it frames is built.
+        // ADR 0143 S3: the cut's marks (an SVG, outside the digest), then its camera, after the scene it frames is built.
         if (this.marks.sync(s.clip.view, s.building, s.mesh ? this.sliderBox() : null)) this.requestRender();
         this.buildingCamera.sync(s, prev);
       });
@@ -679,8 +662,7 @@ export class Viewport {
   }
 
   private onScene(s: State, prev: State | null): void {
-    // V4e1: the planes move in place; `clip.beforeRender` puts them on every material in the scene before each frame.
-    // They are in the scene's digest, so a moved plane asks for its frame.
+    // V4e1: the planes move in place (in the digest); `clip.beforeRender` puts them on every material before each frame.
     if (!prev || s.clip !== prev.clip) this.clip.sync(s.clip);
     this.syncGizmos(s, prev);
     this.onGeometry(s, prev);
@@ -811,8 +793,14 @@ export class Viewport {
   /** Where the 3-D line diagram's step data comes from (app.ts wires the effects). */
   setLineDiagramSource(source: () => { key: string; step: LadrunoLineStationStep } | null): void {
     this.sources.lineDiagram = source;
+    this.resync(false);
+  }
+
+  /** A source the effects set changed: derive SceneInputs again and sync what reads them, as one pass. */
+  private resync(recolour: boolean): void {
     this.frames.pass(() => {
       this.derive();
+      if (recolour) this.recolour(this.store.get());
       this.syncLayers();
     });
   }
@@ -846,8 +834,7 @@ export class Viewport {
       const moved = s.clip.planes.find((p) => prev.clip.planes.find((q) => q.id === p.id)?.offset !== p.offset);
       if (moved) this.gizmos.setSlide(moved.id);
     }
-    // The handles are laid out in renderNow and drawn in the HUD pass, outside the scene digest: a frame of their own.
-    if (changed || this.sliding) this.requestRender();
+    if (changed || this.sliding) this.requestRender(); // the handles: the HUD pass's, outside the scene digest
   }
 
   /** V4e3: a panel offset slider is held (true) or released (app.ts wires the planes panel). */
@@ -857,8 +844,7 @@ export class Viewport {
     if (!on) this.gizmos.setSlide(null);
     // V4e3: the caps hide while a plane is held and are sliced again once it is released.
     this.frames.pass(() => this.syncLayers());
-    // The slide's fill and fade are the gizmo HUD's, drawn outside the scene: a frame of their own.
-    this.requestRender();
+    this.requestRender(); // the slide's fill and fade: the gizmo HUD's, outside the scene digest
   }
 
   /** V4d: where the deformed shape's displacement comes from (app.ts wires the effects). */
@@ -940,8 +926,7 @@ export class Viewport {
       // The selection outline follows the moved vertices (no pulse: the selection did not change).
       if (selectedElementsOf(s).length || s.selection.nodes.length) this.setHighlight(s, false);
     }
-    const ghost = this.ghostWanted(s) && s.phase.at?.kind !== "geometry";
-    if (ghost !== this.ghost.visible) this.ghost.visible = ghost;
+    if (this.ghost.visible !== (this.ghostWanted(s) && s.phase.at?.kind !== "geometry")) this.ghost.visible = !this.ghost.visible;
   }
 
   /**
@@ -1024,21 +1009,13 @@ export class Viewport {
   /** V4c1: where the contour's step data comes from (app.ts wires the effects). */
   setStepSource(source: () => StepValues | null): void {
     this.sources.step = source;
-    this.frames.pass(() => {
-      this.derive();
-      this.recolour(this.store.get());
-      this.syncLayers();
-    });
+    this.resync(true);
   }
 
   /** VU7b-2, VU16, VU10: where the column contours' values come from (app.ts wires the feeds). */
   setColumnSources(sources: ColumnSources): void {
     Object.assign(this.sources, sources);
-    this.frames.pass(() => {
-      this.derive();
-      this.recolour(this.store.get());
-      this.syncLayers();
-    });
+    this.resync(true);
   }
 
   /**
@@ -1789,8 +1766,7 @@ export class Viewport {
   }
 
   requestRender(): void {
-    // ADR 0145 D4: a frame asked for here (the scheduler's own excepted, which says so after) draws a scene it did not digest.
-    this.frames.external();
+    this.frames.external(); // ADR 0145 D4: a frame not the scheduler's own draws a scene it did not digest
     if (this.pending || this.continuous) return;
     this.pending = true;
     this.page.frame(() => {
