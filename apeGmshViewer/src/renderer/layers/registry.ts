@@ -78,7 +78,7 @@ const MODEL = ["decls", "blocks", "definitions"] as const;
 export const LAYER_SPECS = {
   lineDiagram: spec({
     card: "setLineDiagram",
-    reads: ["lineDiagram", "mesh", "phase", ...PAIRING, "decls", "definitions", "sequence", "selection.decls", "deform", "hover", "contour.reads", "ndm", "variants.difference", "visibility"],
+    reads: ["lineDiagram", "mesh", "phase", ...PAIRING, "decls", "definitions", "sequence", "selection.decls", "deform", "hover", "contour.reads", "contour.source", "ndm", "variants.difference", "variants.shown", "visibility.colourBy", "visibility.hidden"],
     uses: ["held.lineDiagram", "drawn", "positions", "theme"],
     viewport: [],
     make: () => new LineDiagramLayer(),
@@ -192,7 +192,9 @@ export const LAYER_SPECS = {
   }),
   caps: spec({
     card: null,
-    reads: ["mesh", "phase", "contour", "deform", "visibility", "ndm", "variants.difference", ...PAIRING, ...MODEL],
+    // The contour the caps colour by (`contourView`): every column it can show (a user result, a combination, a
+    // variants difference or compare user result) is read on its own branch.
+    reads: ["mesh", "phase", "contour", "deform", "visibility.colourBy", "visibility.hidden", "visibility.opacity", "ndm", "variants", "user", "userResult", "combination", ...PAIRING, ...MODEL],
     uses: ["planes", "drawn", "points", "positions", "held.step", "held.combination", "held.userResult", "held.difference", "theme"],
     viewport: ["dragging"],
     make: () => new CapLayer(),
