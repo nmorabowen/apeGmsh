@@ -1,7 +1,7 @@
 // Split from state/selectors.ts (VR4-f): a pure move; the barrel re-exports every name.
 import { type BlobRef, type Decl, type DeclPath, type ElementJoinVerdict, type ResultsInfo, type ResultsStage, type State } from "../types.ts";
 import { type CrackField, crackFieldOf as stageCrackField } from "../cracks.ts";
-import { type ElementComponent, type ElementField, type ElementTopology, type NodalField, climOf, componentName, componentOf, contourKeysOf, elementComponentOf, elementContourFields, elementTopology, fieldsOf, gaussFields, isNodeTopology, rampParts, topologyLabel, withLevels } from "../contour.ts";
+import { type ElementComponent, type ElementField, type ElementTopology, type FieldComponent, type NodalField, climOf, componentName, componentOf, contourKeysOf, elementComponentOf, elementContourFields, elementTopology, fieldsOf, gaussFields, isNodeTopology, rampParts, topologyLabel, withLevels } from "../contour.ts";
 import { type PlaneStatement, type TensorField, planeStatementOf, planeWarning, tensorFields } from "../tensor.ts";
 import { type ShellCrackField, shellCrackFieldOf as stageShellCrackField } from "../shellCracks.ts";
 import { activationNow, resultsPairing } from "../activation.ts";
@@ -213,10 +213,10 @@ export function elementShownOf(s: State): ElementComponent | null {
 const OFF: ContourView = { state: "off" };
 
 function contourViewOf(s: State, head: false): ContourView;
-function contourViewOf(s: State, head: true): ContourView | ElementHead;
-function contourViewOf(s: State, head: boolean): ContourView | ElementHead {
+function contourViewOf(s: State, head: true): ContourView | ElementHead | NodalHead;
+function contourViewOf(s: State, head: boolean): ContourView | ElementHead | NodalHead {
   if (s.visibility.colourBy !== "contour") return OFF;
-  // `head` asks only which element component is shown (`elementShownOf`): every view that is not an element field's is "off" to it.
+  // `head` asks only which field is measured (`elementShownOf`, `contourMeasureOf`): every view that is not a nodal or element field's is "off" to it.
   if (s.variants.difference) return head ? OFF : differenceContour(s);
   // VU19: a compare user result has no state either, so it is shown whatever phase is on screen.
   if (s.variants.shown !== null) return head ? OFF : compareUserContour(s, s.variants.shown);
@@ -231,7 +231,37 @@ function contourViewOf(s: State, head: boolean): ContourView | ElementHead {
   if (!st) return { state: "unavailable", reason: `results stage ${at.stage} is not in the file` };
   const label = st.name || st.id;
   if (s.contour.source === "element") return head ? elementHead(s, st, label) : elementView(s, st, label);
-  if (head) return OFF;
+  const n = nodalHead(s, st, label);
+  if (head) return n;
+  if (n.state !== "nodalHead") return n;
+  const { keys, hit } = n;
+  const { measured, failed } = stepRangeOf(s.contour, keys.step);
+  const clim = climOf(s.contour, measured ? s.contour.stepRange : null, s.contour.scan, keys.scan);
+  return {
+    state: "ready",
+    field: n.field,
+    component: hit.component,
+    stageName: label,
+    keys,
+    clim,
+    cmap: s.contour.cmap,
+    nodeIds: n.nodeIds,
+    stepMeasured: measured,
+    stepFailed: failed,
+    reads: s.contour.reads,
+  };
+}
+
+/** What a nodal field colours, before the scale is decided: the pick and its keys, never the scan or the ranges (ADR 0145 S9d). */
+interface NodalHead {
+  state: "nodalHead";
+  field: string;
+  hit: NonNullable<ReturnType<typeof componentOf>>;
+  keys: { step: string; scan: string };
+  nodeIds: BlobRef;
+}
+
+function nodalHead(s: State, st: ResultsStage, label: string): ContourView | NodalHead {
   if (fieldsOf(st).length === 0) return { state: "unavailable", reason: `stage ${label} records no nodal results` };
   const c = s.contour;
   if (c.field === null || c.component === null) return { state: "unavailable", reason: "pick a field" };
@@ -239,22 +269,23 @@ function contourViewOf(s: State, head: boolean): ContourView | ElementHead {
   if (!hit) return { state: "unavailable", reason: `stage ${label} has no ${c.field} ${componentName(c.component)}` };
   if (!st.nodeIds) return { state: "unavailable", reason: `the node ids of stage ${label} are not loaded` };
   if (!s.mesh) return { state: "unavailable", reason: "no mesh is loaded" };
-  const keys = contourKeysOf(s)!;
-  const { measured, failed } = stepRangeOf(c, keys.step);
-  const clim = climOf(c, measured ? c.stepRange : null, c.scan, keys.scan);
-  return {
-    state: "ready",
-    field: c.field,
-    component: hit.component,
-    stageName: label,
-    keys,
-    clim,
-    cmap: c.cmap,
-    nodeIds: st.nodeIds,
-    stepMeasured: measured,
-    stepFailed: failed,
-    reads: c.reads,
-  };
+  return { state: "nodalHead", field: c.field, hit, keys: contourKeysOf(s)!, nodeIds: st.nodeIds };
+}
+
+/**
+ * What the contour on screen is measured on (ADR 0145 S9d): the step range and the history scan are made for it.
+ * It decides the same as `contourView` that the field is a drawn nodal or element one, without reading the scan or
+ * the ranges they report to; null for every other view (off, refused, a combination, a difference, a user result).
+ */
+type ContourMeasure =
+  | { state: "ready"; component: FieldComponent; keys: { step: string; scan: string } }
+  | { state: "element"; component: ElementComponent; topology: ElementTopology; fallback: ElementFallback | null; groups: ElementGroupDraw[]; joinKey: string; keys: { step: string; scan: string } };
+
+export function contourMeasureOf(s: State): ContourMeasure | null {
+  const v = contourViewOf(s, true);
+  if (v.state === "nodalHead") return { state: "ready", component: v.hit.component, keys: v.keys };
+  if (v.state !== "head") return null;
+  return { state: "element", component: v.hit.component, topology: v.topology, fallback: v.fallback, groups: v.groups, joinKey: v.joinKey, keys: contourKeysOf(s)! };
 }
 
 /**
