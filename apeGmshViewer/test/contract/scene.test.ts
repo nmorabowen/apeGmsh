@@ -160,12 +160,16 @@ const NOT_AT_SETUP: Partial<Record<Event["type"], string>> = {
 
 /**
  * Every registered layer's card on (src/renderer/layers/registry.ts: a new layer is walked from its first commit, unless
- * NOT_AT_SETUP says why not), the deformed shape and its reference ghost on: the state each walk starts from.
+ * NOT_AT_SETUP says why not), the deformed shape and its reference ghost on, and a section plane (the caps): the state each
+ * walk starts from.
  */
 const SETUP: Event[] = [
   ...Object.values(LAYER_SPECS).flatMap((spec): Event[] => (spec.card && !(spec.card in NOT_AT_SETUP) ? [{ type: spec.card, on: true } as Event] : [])),
   { type: "setDeform", on: true },
   { type: "setReferenceGhost", on: true },
+  // A section plane, so the walks compare the caps (contour_staged's column is x in 0..1; elsewhere it trims the model).
+  { type: "addClipPlane", normal: [1, 0, 0] },
+  { type: "setClipOffset", id: "plane-1", offset: 0.5 },
 ];
 
 /** A move of the state, applied, optionally without waiting for it to settle (playback skipping). */
