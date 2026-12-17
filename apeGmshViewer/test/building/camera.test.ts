@@ -349,7 +349,12 @@ test("marks: the story band's two level traces; a plan's and an elevation's axis
   const m = new BuildingMarks();
   m.sync(view({ story: 2 }), B, BOX);
   assert.equal(m.traceCount, 8, "two closed rectangles, four segments each");
+  // The mark is an SVG the scene digest cannot see: its version, a digest extra (viewport.ts), moves with each redraw (ADR 0145 S7b).
+  const v0 = m.version;
+  m.sync(view({ story: 2 }), B, BOX);
+  assert.equal(m.version, v0, "the same cut redraws nothing");
   m.sync(view({ grid: "A", depth: 1 }), B, BOX);
+  assert.notEqual(m.version, v0, "a changed cut is a changed drawing");
   assert.equal(m.traceCount, 0);
   const on = buildingShot(view({ grid: "A", depth: 1 }), B, BOX, FRAME, POSE);
   m.frame(screenOf(on.pose).cam, FRAME.width, FRAME.height);

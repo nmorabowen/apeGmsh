@@ -73,8 +73,8 @@ export interface LayerSpec<L extends Drawing = Drawing> {
    */
   readonly cursor: readonly (StatePath | ScenePath)[];
   make(): L;
-  /** Follow `s`, `x` and `c`, reading only what the spec declares; true when the drawing changed. */
-  sync(layer: L, s: State, x: SceneInputs, c: LayerContext): boolean;
+  /** Follow `s`, `x` and `c`, reading only what the spec declares. It returns nothing: the frame is the scheduler's (D4). */
+  sync(layer: L, s: State, x: SceneInputs, c: LayerContext): void;
 }
 
 const spec = <L extends Drawing>(s: LayerSpec<L>): LayerSpec<L> => s;
@@ -133,7 +133,7 @@ export const LAYER_SPECS = {
     make: () => new LoadsLayer(),
     sync: (l, s, x, c) => {
       l.setTheme(x.theme);
-      return l.sync(s, c.blobs, x);
+      l.sync(s, c.blobs, x);
     },
   }),
   reactions: spec({
@@ -145,7 +145,7 @@ export const LAYER_SPECS = {
     make: () => new ReactionsLayer(),
     sync: (l, s, x, c) => {
       l.setTheme(x.theme);
-      return l.sync(s, c.blobs, x.positions, x.held.step);
+      l.sync(s, c.blobs, x.positions, x.held.step);
     },
   }),
   vectors: spec({
@@ -157,7 +157,7 @@ export const LAYER_SPECS = {
     make: () => new VectorsLayer(),
     sync: (l, s, x, c) => {
       l.setTheme(x.theme);
-      return l.sync(s, c.blobs, x.positions, x.held.step);
+      l.sync(s, c.blobs, x.positions, x.held.step);
     },
   }),
   principal: spec({
@@ -188,11 +188,10 @@ export const LAYER_SPECS = {
     make: () => new SpringsLayer(),
     sync: (l, s, x, c) => {
       l.setTheme(x.theme);
-      const changed = l.sync(s, c.blobs, x);
+      l.sync(s, c.blobs, x);
       // The card says how many springs no element could be found for (drawn anyway).
       const unjoined = l.unjoined;
       if (unjoined !== s.springs.unjoined) c.report({ type: "setSprings", unjoined }, (now) => now.springs.unjoined !== unjoined);
-      return changed;
     },
   }),
   hinges: spec({
@@ -204,7 +203,7 @@ export const LAYER_SPECS = {
     make: () => new HingesLayer(),
     sync: (l, s, x, c) => {
       l.setTheme(x.theme);
-      return l.sync(s, c.blobs, x.positions, x.held.step, x.drawn);
+      l.sync(s, c.blobs, x.positions, x.held.step, x.drawn);
     },
   }),
   supports: spec({
@@ -216,7 +215,7 @@ export const LAYER_SPECS = {
     make: () => new SupportsLayer(),
     sync: (l, s, x, c) => {
       l.setTheme(x.theme);
-      return l.sync(s, c.blobs, x.positions);
+      l.sync(s, c.blobs, x.positions);
     },
   }),
   entities: spec({
@@ -228,7 +227,7 @@ export const LAYER_SPECS = {
     make: () => new EntitiesLayer(),
     sync: (l, s, x, c) => {
       l.setTheme(x.theme);
-      return l.sync(s, c.blobs);
+      l.sync(s, c.blobs);
     },
   }),
   gauss: spec({
@@ -361,10 +360,9 @@ export class LayerSet<S extends Specs = typeof LAYER_SPECS> {
 
   /**
    * Sync every layer whose declared reads were replaced since its last sync: a build when a structure read was (or on
-   * its first sync), an update in place when only cursor reads were. True when a drawing changed.
+   * its first sync), an update in place when only cursor reads were.
    */
-  sync(s: State, x: SceneInputs, c: LayerContext): boolean {
-    let changed = false;
+  sync(s: State, x: SceneInputs, c: LayerContext): void {
     for (const [name, spec] of Object.entries(this.specs) as [keyof S, LayerSpec][]) {
       const reads = this.reads[name];
       const was = this.keys.get(name);
@@ -382,11 +380,10 @@ export class LayerSet<S extends Specs = typeof LAYER_SPECS> {
       const kind: SyncKind | null = build ? "build" : update ? "update" : null;
       if (kind === null) continue;
       // Kept once the sync returns: a sync that threw runs again on the next pass, as it would have unkeyed.
-      if (spec.sync(this.layers[name] as Drawing, s, x, c)) changed = true;
+      spec.sync(this.layers[name] as Drawing, s, x, c);
       this.keys.set(name, key);
       this.tally[name][kind]++;
     }
-    return changed;
   }
 
   dispose(): void {

@@ -255,9 +255,8 @@ export class LineDiagramLayer {
     }
   }
 
-  /** Hide the diagram and forget what was built; true when it was showing. */
-  private hide(): boolean {
-    const wasVisible = this.root.visible;
+  /** Hide the diagram and forget what was built. */
+  private hide(): void {
     this.root.visible = false;
     this.hoverNeedle.visible = false;
     this.lastBeams = [];
@@ -266,11 +265,10 @@ export class LineDiagramLayer {
     this.lastClim = null;
     this.built = null;
     this.appliedHoverKey = null;
-    return wasVisible;
   }
 
-  /** True when the scene changed. `forceCamera` rebuilds even when nothing it reads has changed (the screen plane follows the view). */
-  sync(s: State, blobs: BlobStore, x: SceneInputs, forceCamera = false): boolean {
+  /** `forceCamera` rebuilds even when nothing it reads has changed (the screen plane follows the view). */
+  sync(s: State, blobs: BlobStore, x: SceneInputs, forceCamera = false): void {
     this.cancelPendingCameraFrame();
     this.cameraDirty = false;
     this.lastState = s;
@@ -291,11 +289,15 @@ export class LineDiagramLayer {
       !x.drawn ||
       !x.positions
     ) {
-      return this.hide();
+      this.hide();
+      return;
     }
 
     const join = joinLadrunoElements(s.decls, resultsPairing(s), s.results.elementIndexSpace);
-    if (!join.ok) return this.hide();
+    if (!join.ok) {
+      this.hide();
+      return;
+    }
 
     // Where the beams are: SceneInputs.positions. While the deformed shape shows, the diagram waits for the
     // displacement of the step it draws (the positions it holds while one is on its way are another step's).
@@ -304,7 +306,10 @@ export class LineDiagramLayer {
     if (s.deform.on) {
       const dv = deformView(s);
       const live = dv.state === "ready" || dv.state === "partial" || dv.state === "loading";
-      if (!live || !deformed || pos.disp?.key !== dv.keys.disp) return this.hide();
+      if (!live || !deformed || pos.disp?.key !== dv.keys.disp) {
+        this.hide();
+        return;
+      }
     }
 
     const lineElementArr = blobs.i32(s.mesh.lineElement);
@@ -329,12 +334,10 @@ export class LineDiagramLayer {
     const hoverKey = this.hoverKeyOf(s);
 
     if (!forceCamera && this.root.visible && this.built && this.built.length === reads.length && this.built.every((v, i) => v === reads[i])) {
-      if (this.appliedHoverKey === hoverKey) {
-        return false;
-      }
+      if (this.appliedHoverKey === hoverKey) return;
       this.syncHoverNeedle(s, this.lastBeams, this.lastEffectiveScale);
       this.appliedHoverKey = hoverKey;
-      return true;
+      return;
     }
 
     const geom = buildLineDiagram3D({
@@ -363,7 +366,10 @@ export class LineDiagramLayer {
       theme,
     });
 
-    if (geom.beams.length === 0) return this.hide();
+    if (geom.beams.length === 0) {
+      this.hide();
+      return;
+    }
     this.lastBeams = geom.beams;
     this.lastEffectiveScale = geom.effectiveScale;
     this.lastStepKey = step.key;
@@ -405,7 +411,6 @@ export class LineDiagramLayer {
     this.root.visible = true;
     this.built = reads;
     this.appliedHoverKey = hoverKey;
-    return true;
   }
 
   /**
@@ -442,6 +447,7 @@ export class LineDiagramLayer {
   /**
    * Flush a pending screen-plane camera rebuild immediately (called once per
    * animation frame by `Viewport.renderNow` or the scheduled frame callback).
+   * True when it re-synced (not that the drawing changed: a sync returns nothing, ADR 0145 D4).
    */
   flushCameraChange(): boolean {
     this.cancelPendingCameraFrame();
@@ -449,7 +455,8 @@ export class LineDiagramLayer {
     this.cameraDirty = false;
     if (!this.root.visible || !this.lastState || !this.lastBlobs || !this.lastX) return false;
     if (this.lastState.lineDiagram.plane !== "screen") return false;
-    return this.sync(this.lastState, this.lastBlobs, this.lastX);
+    this.sync(this.lastState, this.lastBlobs, this.lastX);
+    return true;
   }
 
   dispose(): void {

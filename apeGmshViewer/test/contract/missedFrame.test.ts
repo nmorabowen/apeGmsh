@@ -13,9 +13,12 @@
 // higher version (three uploads a buffer only then), so a writer that wrote in place without `needsUpdate` is a
 // stale upload even when another writer's change asked for the frame.
 //
-// The section planes the viewport digests as extras have their own oracle at the end: with a mesh open, a plane
-// moved also asks for a gizmo frame (viewport.ts syncGizmos, on every clip change), which masks them; with no mesh
-// (standalone particles) the gizmos draw nothing, and the planes are the moved cut's only record.
+// The section planes the viewport digests as extras have their own oracle at the end: standalone particles (no mesh, so
+// the gizmos draw nothing), and, since S7b took the gizmo frame `syncGizmos` asked for on every clip change away, with a
+// mesh open too. The handles' own state (the gizmo `version`) is the next extra: a handle switched on or off draws a frame
+// (the mesh case below). The gizmo root's visibility and the building marks' `version` are extras too, but no Viewport
+// case isolates them (a phase change or a building cut also moves the scene or the planes): they are defensive, and the
+// marks' version is unit-tested only (test/building/camera.test.ts).
 
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
@@ -216,6 +219,81 @@ test("the section planes are in the digest: a plane moved over standalone partic
     assert.ok(hl.frames.pending, "a frame is on its way for the moved cut");
     hl.frames.flush();
     assert.ok(hl.renderer.renders > renders, "the moved cut was drawn");
+  } finally {
+    v.dispose();
+  }
+});
+
+test("with a mesh open: a section plane added, moved and its traces switched draw a frame each, with no gizmo guard (ADR 0145 S7b)", async () => {
+  const h = withThemeTarget(await opened(fixture("ladruno_hinges2d.h5"), fixture("ladruno_hinges2d.ladruno")));
+  const v = viewportOver(h);
+  closers.push(() => {
+    v.dispose();
+    h.effects.dispose();
+    h.host.close();
+  });
+  try {
+    h.store.dispatch(RESULTS);
+    await settle(h, v.viewport, "the setup", () => v.frames.flush());
+    v.frames.flush();
+    const planes = (v.viewport as unknown as { clip: { planes: { constant: number }[] } }).clip.planes;
+    /** Dispatch `e` and drain the microtasks it queued: a frame must be on its way (and is then drawn). */
+    const drawsFrame = async (e: Event, what: string) => {
+      const renders = v.renderer.renders;
+      h.store.dispatch(e);
+      await tick();
+      assert.ok(v.frames.pending, `${what}: a frame is on its way`);
+      v.frames.flush();
+      assert.ok(v.renderer.renders > renders, `${what}: it was drawn`);
+    };
+    await drawsFrame({ type: "addClipPlane", normal: [1, 0, 0] }, "a plane added");
+    assert.equal(planes.length, 1, "the plane cuts");
+    const before = planes[0]!.constant;
+    await drawsFrame({ type: "setClipOffset", id: "plane-1", offset: before + 0.1 }, "the plane moved");
+    assert.notEqual(planes[0]!.constant, before, "the cut moved");
+    // The handles are a frame-driven subtree the walk leaves out: their own state is a digest extra.
+    await drawsFrame({ type: "setClipGizmo", id: "plane-1", visible: false }, "the plane's handles switched off");
+    await drawsFrame({ type: "setShowGizmos", on: false }, "the traces hidden");
+    await drawsFrame({ type: "setShowGizmos", on: true }, "the traces shown");
+  } finally {
+    v.dispose();
+  }
+});
+
+test("a held panel slider fills the plane it moves, and its release draws the fill's removal even after an external frame (ADR 0145 S7b)", async () => {
+  const h = withThemeTarget(await opened(fixture("ladruno_hinges2d.h5"), fixture("ladruno_hinges2d.ladruno")));
+  const v = viewportOver(h);
+  closers.push(() => {
+    v.dispose();
+    h.effects.dispose();
+    h.host.close();
+  });
+  try {
+    h.store.dispatch(RESULTS);
+    await settle(h, v.viewport, "the setup", () => v.frames.flush());
+    v.frames.flush();
+    const fillTo = () => (v.viewport.gizmos as unknown as { drawn: Map<string, { fillFade: { to: number } }> }).drawn.get("plane-1")!.fillFade.to;
+    h.store.dispatch({ type: "addClipPlane", normal: [1, 0, 0] });
+    await tick();
+    v.frames.flush();
+    assert.equal(fillTo(), 0, "no fill before a slide");
+    v.viewport.setSliding(true);
+    await tick();
+    v.frames.flush();
+    h.store.dispatch({ type: "setClipOffset", id: "plane-1", offset: 0.3 });
+    await tick();
+    assert.ok(fillTo() > 0, "the held slider fills the plane it moves");
+    v.frames.flush();
+    // A frame asked for outside a pass (a hover, an orbit): the scheduler no longer knows the digest drawn.
+    v.viewport.requestRender();
+    v.frames.flush();
+    const renders = v.renderer.renders;
+    v.viewport.setSliding(false);
+    await tick();
+    assert.equal(fillTo(), 0, "the release clears the fill");
+    assert.ok(v.frames.pending, "the release asks for the frame that removes it");
+    v.frames.flush();
+    assert.ok(v.renderer.renders > renders, "and it is drawn");
   } finally {
     v.dispose();
   }

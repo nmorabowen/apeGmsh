@@ -7,6 +7,7 @@
 // native results reader, so no fixture targets it here).
 
 import assert from "node:assert/strict";
+import { touched } from "./sceneFeed.ts";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -96,7 +97,7 @@ test("the layer draws the arcs on the card's root, with no force arrows when onl
   const s = withStage(NAMES, { forces: false });
   const layer = new ReactionsLayer();
   const step = { stage: 0, step: 0, nodal: rows(3) };
-  assert.equal(layer.sync(s, blobs, null, step), true);
+  assert.equal(touched(layer, () => layer.sync(s, blobs, null, step)), true);
   assert.equal(layer.root.visible, true, "the root shows for the arcs");
   assert.equal((layer.arcs.lines.geometry as THREE.InstancedBufferGeometry).instanceCount, 3);
   assert.equal(layer.cones.visible, false, "no force heads drawn");

@@ -13,7 +13,7 @@ import type { SceneInputs } from "../../src/renderer/sceneInputs.ts";
 import { lineDiagramKeysOf } from "../../src/state/lineDiagram.ts";
 import type { State } from "../../src/state/types.ts";
 import { opened, until } from "../contour/harness.ts";
-import { over } from "../sceneFeed.ts";
+import { drew, over } from "../sceneFeed.ts";
 
 const MODEL = fileURLToPath(new URL("../../fixtures/ladruno_frame3d.h5", import.meta.url));
 const RESULTS = fileURLToPath(new URL("../../fixtures/ladruno_frame3d.ladruno", import.meta.url));
@@ -49,12 +49,17 @@ test("S4: the line diagram rebuilds when an object it read is replaced, and not 
     const failures: string[] = [];
     for (const [what, replace] of CASES) {
       const layer = new LineDiagramLayer(new THREE.PerspectiveCamera());
-      assert.equal(layer.sync(s, h.blobs, x), true, "the first sync draws");
-      // ADR 0145 S7a: a redraw writes into the buffers the layer holds (and skips values that did not change), so the
-      // sync's answer is what says it drew again.
-      if (layer.sync(s, h.blobs, x)) failures.push(`${what}: a second sync with every input the same drew again`);
+      assert.equal(drew(layer.root, () => layer.sync(s, h.blobs, x)), true, "the first sync draws");
+      // A replaced object may carry the same values, which draws the same scene (an equal write bumps no version), so a
+      // rebuild is read off what the layer holds of its last build.
+      const built = () => (layer as unknown as { built: unknown }).built;
+      const first = built();
+      layer.sync(s, h.blobs, x);
+      if (built() !== first) failures.push(`${what}: a second sync with every input the same drew again`);
       const [s2, x2] = replace(s, x);
-      if (!layer.sync(s2, h.blobs, x2)) failures.push(`${what}: replaced, and the layer kept what it drew`);
+      const second = built();
+      layer.sync(s2, h.blobs, x2);
+      if (built() === second) failures.push(`${what}: replaced, and the layer kept what it drew`);
       layer.dispose();
     }
     assert.deepEqual(failures, [], failures.join("\n"));

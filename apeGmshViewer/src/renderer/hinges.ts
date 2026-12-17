@@ -60,32 +60,32 @@ export class HingesLayer {
     uniforms.nodeRimAt.value = size >= RIM_FROM_PX ? 1 - (2 * RIM_PX) / size : 2;
   }
 
-  private hide(): boolean {
-    const was = this.root.visible;
+  private hide(): void {
     this.root.visible = false;
     this.appliedKey = null;
     this.appliedDrawn = null;
     this.drawnStep = null;
     this.drawnStage = null;
     this.drawn = { count: 0, unplaced: 0, noValue: 0, top: null, size: 0 };
-    return was;
   }
 
   /** A size change touches the material only: a dragged slider never rebuilds the markers. */
-  private applySize(size: number): boolean {
+  private applySize(size: number): void {
     this.drawn.size = size;
-    if (!this.points || size === this.drawnSize) return false;
+    if (!this.points || size === this.drawnSize) return;
     this.setSize(this.points, size);
     this.drawnSize = size;
-    return true;
   }
 
   /**
-   * True when the scene changed. `drawn` is the viewport's SceneInputs.drawn: a marker shows only on an element the
+   * `drawn` is the viewport's SceneInputs.drawn: a marker shows only on an element the
    * mesh draws (#3403), so it is required whenever there is a mesh.
    */
-  sync(s: State, blobs: BlobStore, full: FullPositions | null, step: StepValues | null, drawn: SceneDrawn | null): boolean {
-    if (!s.hinges.on || !s.mesh) return this.hide();
+  sync(s: State, blobs: BlobStore, full: FullPositions | null, step: StepValues | null, drawn: SceneDrawn | null): void {
+    if (!s.hinges.on || !s.mesh) {
+      this.hide();
+      return;
+    }
     if (!drawn) throw new Error("HingesLayer.sync: a mesh with no drawn set (SceneInputs.drawn)");
     const size = s.hinges.size ?? HINGE_SIZE_FALLBACK;
     const at = s.phase.at;
@@ -94,11 +94,17 @@ export class HingesLayer {
     if (at?.kind === "results" && !here && (s.results?.stages[at.stage]?.hinges ?? 0) > 0) {
       // Until the step arrives the last markers stay; another stage's, or a failed read, are redrawn without values.
       const failed = (s.resultStep?.stage === at.stage && s.resultStep.step === at.step && s.resultStep.status === "failed") || (step?.stage === at.stage && step.step === at.step && step.hinges === null);
-      if (this.drawnStage === at.stage && this.drawnStep && !failed) return this.applySize(size);
+      if (this.drawnStage === at.stage && this.drawnStep && !failed) {
+        this.applySize(size);
+        return;
+      }
     }
     const data = here?.hinges ?? null;
     const key = [s.mesh.linePositions.id, full ? full.key : "base", s.hinges.colorBy].join("|");
-    if (key === this.appliedKey && drawn === this.appliedDrawn && data === this.drawnStep && stage === this.drawnStage) return this.applySize(size);
+    if (key === this.appliedKey && drawn === this.appliedDrawn && data === this.drawnStep && stage === this.drawnStage) {
+      this.applySize(size);
+      return;
+    }
     const join = data ? hingeJoinOf(s) : null;
     const idOf = join?.ok ? (d: string) => join.byDeclPath.get(d) : null;
     const g = buildHinges3D(s, blobs, data, idOf, overlayInputs(full, s.mesh, blobs), drawn.elements);
@@ -147,7 +153,6 @@ export class HingesLayer {
     this.points.geometry.setDrawRange(0, g.count);
     this.applySize(size);
     this.root.visible = g.count > 0;
-    return true;
   }
 
   private disposePoints(): void {

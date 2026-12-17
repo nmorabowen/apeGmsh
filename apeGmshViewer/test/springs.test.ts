@@ -251,7 +251,12 @@ test("the Springs layer: off by default, drawn when on, rebuilt at a new step, h
     assert.equal(layer.uniforms.uHeadPx.value, 16, "its own head size");
     assert.equal(sync(h.store.get(), h.blobs, null, data), false, "the same step draws nothing new");
     const next = await atStep(1);
-    assert.equal(sync(h.store.get(), h.blobs, null, next), true, "a new step rebuilds them");
+    // The two steps may record the same values (an equal write bumps no version: no new frame), so the rebuild is read off
+    // the step the layer was drawn from.
+    const drawnStep = () => (layer as unknown as { drawnStep: unknown }).drawnStep;
+    const was = drawnStep();
+    sync(h.store.get(), h.blobs, null, next);
+    assert.notEqual(drawnStep(), was, "a new step rebuilds them");
     assert.equal(layer.root.visible, true);
     sync(h.store.get(), h.blobs, null, { ...next, springs: null });
     assert.equal(layer.root.visible, false, "a failed springs read hides the last step's arrows");
