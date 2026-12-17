@@ -28,6 +28,10 @@ import type { ThemeMode } from "../theme/tokens.ts";
 import { toLinear } from "./contour.ts";
 import { SELECTION_COLOUR } from "./selection.ts";
 import type { SceneInputs } from "./sceneInputs.ts";
+import { writeVertices } from "./vertexBuffers.ts";
+
+/** The hover needle with no beam under the pointer. */
+const NO_VERTICES = new Float32Array(0);
 
 /** Unselected beam dimming multiplier in linear space (matches viewport.ts). */
 const DIM = 0.07;
@@ -242,25 +246,11 @@ export class LineDiagramLayer {
       }
     }
 
-    const needleGeom = new THREE.BufferGeometry();
     if (pBase && pTop) {
-      const pos = new Float32Array([
-        pBase[0],
-        pBase[1],
-        pBase[2],
-        pTop[0],
-        pTop[1],
-        pTop[2],
-      ]);
-      needleGeom.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-      needleGeom.computeBoundingSphere();
-      this.hoverNeedle.geometry.dispose();
-      this.hoverNeedle.geometry = needleGeom;
+      writeVertices(this.hoverNeedle.geometry, { position: new Float32Array([...pBase, ...pTop]) });
       this.hoverNeedle.visible = true;
     } else {
-      needleGeom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(0), 3));
-      this.hoverNeedle.geometry.dispose();
-      this.hoverNeedle.geometry = needleGeom;
+      writeVertices(this.hoverNeedle.geometry, { position: NO_VERTICES });
       this.hoverNeedle.visible = false;
     }
   }
@@ -405,27 +395,11 @@ export class LineDiagramLayer {
       theme,
     );
 
-    const meshGeom = new THREE.BufferGeometry();
-    meshGeom.setAttribute("position", new THREE.BufferAttribute(geom.triPositions, 3));
-    meshGeom.setAttribute("color", new THREE.BufferAttribute(ribbonColors, 3));
-    if (geom.triPositions.length > 0) meshGeom.computeBoundingSphere();
-    this.mesh.geometry.dispose();
-    this.mesh.geometry = meshGeom;
+    // Written into the buffers drawn now while they fit: a scrub or a scale drag updates in place (ADR 0145 S7a).
+    writeVertices(this.mesh.geometry, { position: geom.triPositions, color: ribbonColors });
     this.mesh.visible = s.lineDiagram.fill;
-
-    const profGeom = new THREE.BufferGeometry();
-    profGeom.setAttribute("position", new THREE.BufferAttribute(geom.profilePositions, 3));
-    profGeom.setAttribute("color", new THREE.BufferAttribute(profileColors, 3));
-    if (geom.profilePositions.length > 0) profGeom.computeBoundingSphere();
-    this.profileLines.geometry.dispose();
-    this.profileLines.geometry = profGeom;
-
-    const riserGeom = new THREE.BufferGeometry();
-    riserGeom.setAttribute("position", new THREE.BufferAttribute(geom.riserPositions, 3));
-    riserGeom.setAttribute("color", new THREE.BufferAttribute(riserColors, 3));
-    if (geom.riserPositions.length > 0) riserGeom.computeBoundingSphere();
-    this.riserLines.geometry.dispose();
-    this.riserLines.geometry = riserGeom;
+    writeVertices(this.profileLines.geometry, { position: geom.profilePositions, color: profileColors });
+    writeVertices(this.riserLines.geometry, { position: geom.riserPositions, color: riserColors });
 
     this.syncHoverNeedle(s, geom.beams, geom.effectiveScale);
     this.root.visible = true;

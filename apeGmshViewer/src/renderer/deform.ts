@@ -159,6 +159,26 @@ export function gatherInto(src: Float32Array, map: Int32Array, stride: number, d
 }
 
 /**
+ * `gatherInto` an existing `dst`, reporting whether any float changed: an unchanged buffer is not uploaded again, and
+ * its version stays, so the scene digest asks for no frame (ADR 0145 D4).
+ */
+export function regather(src: Float32Array, map: Int32Array, stride: number, dst: Float32Array): boolean {
+  if (dst.length !== map.length * stride) throw new RangeError(`regather: ${dst.length} floats for ${map.length} primitives of ${stride}`);
+  let changed = false;
+  for (let d = 0; d < map.length; d++) {
+    const o = map[d]! * stride;
+    for (let k = 0; k < stride; k++) {
+      const v = src[o + k]!;
+      if (!Object.is(dst[d * stride + k], v)) {
+        dst[d * stride + k] = v;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+/**
  * Write the drawn primitives' positions into the faces and lines in place,
  * then refresh what reads them: the face normals (lighting), and both
  * objects' bounding box and sphere, which the raycaster tests before any
@@ -174,25 +194,28 @@ export function writePositions(
   if (edges) {
     // The outline edges, 6 floats each, through the same original-index map the viewport drew them with.
     const a = edges.object.geometry.getAttribute("position") as THREE.BufferAttribute;
-    gatherInto(full.edge, edges.map, 6, a.array as Float32Array);
-    a.needsUpdate = true;
-    edges.object.geometry.computeBoundingSphere();
+    if (regather(full.edge, edges.map, 6, a.array as Float32Array)) {
+      a.needsUpdate = true;
+      edges.object.geometry.computeBoundingSphere();
+    }
   }
   if (faces) {
     const a = faces.geometry.getAttribute("position") as THREE.BufferAttribute;
-    gatherInto(full.tri, drawn.triMap, 9, a.array as Float32Array);
-    a.needsUpdate = true;
-    faces.geometry.computeVertexNormals();
-    faces.geometry.computeBoundingBox();
-    faces.geometry.computeBoundingSphere();
+    if (regather(full.tri, drawn.triMap, 9, a.array as Float32Array)) {
+      a.needsUpdate = true;
+      faces.geometry.computeVertexNormals();
+      faces.geometry.computeBoundingBox();
+      faces.geometry.computeBoundingSphere();
+    }
   }
   if (lines) {
     // LineSegmentsGeometry keeps the positions as one interleaved buffer, 6 floats per segment (start xyz, end xyz).
     const a = lines.geometry.getAttribute("instanceStart") as THREE.InterleavedBufferAttribute;
-    gatherInto(full.line, drawn.lineMap, 6, a.data.array as Float32Array);
-    a.data.needsUpdate = true;
-    lines.geometry.computeBoundingBox();
-    lines.geometry.computeBoundingSphere();
+    if (regather(full.line, drawn.lineMap, 6, a.data.array as Float32Array)) {
+      a.data.needsUpdate = true;
+      lines.geometry.computeBoundingBox();
+      lines.geometry.computeBoundingSphere();
+    }
   }
 }
 

@@ -126,11 +126,24 @@ export class HingesLayer {
     }
     const position = this.points.geometry.getAttribute("position") as THREE.BufferAttribute;
     const color = this.points.geometry.getAttribute("color") as THREE.BufferAttribute;
-    (position.array as Float32Array).set(g.positions);
+    // Only what changed is uploaded: an unchanged buffer keeps its version, so the scene digest asks for no frame (ADR 0145 D4).
+    const xyz = position.array as Float32Array;
+    let moved = false;
+    for (let i = 0; i < g.positions.length; i++) {
+      if (Object.is(xyz[i], g.positions[i])) continue;
+      xyz[i] = g.positions[i]!;
+      moved = true;
+    }
+    if (moved) position.needsUpdate = true;
     const rgb = color.array as Float32Array;
-    for (let i = 0; i < g.colors.length; i++) rgb[i] = toLinear(g.colors[i]!);
-    position.needsUpdate = true;
-    color.needsUpdate = true;
+    let painted = false;
+    for (let i = 0; i < g.colors.length; i++) {
+      const c = Math.fround(toLinear(g.colors[i]!)); // as the Float32Array holds it
+      if (Object.is(rgb[i], c)) continue;
+      rgb[i] = c;
+      painted = true;
+    }
+    if (painted) color.needsUpdate = true;
     this.points.geometry.setDrawRange(0, g.count);
     this.applySize(size);
     this.root.visible = g.count > 0;

@@ -1,0 +1,26 @@
+{
+  "comment": "ADR 0145 S7a's performance gate (scripts/gestureCost.ts): the viewport's CPU per gesture over the committed fixtures, normalised by a fixed workload of the same run. Measured on main before the digest scheduler; a gesture whose normalised cost exceeds its row by more than `noise` fails. Lowering a row (a faster viewport) is welcome; raising one is a maintainer gate (ADR 0145 D8).",
+  "commit": "265cd2645",
+  "noise": 0.25,
+  "calibrationMs": 35.0569999999999,
+  "cost": {
+    "ladruno_hinges3d.ladruno": {
+      "scrub": 0.022988919917525965,
+      "play": 0.1386840369296686,
+      "orbit": 0.06131579737499504,
+      "scale": 0.11681530192472536
+    },
+    "ladruno_shells3d.ladruno": {
+      "scrub": 0.028975626384779872,
+      "play": 0.20465697579335407,
+      "orbit": 0.06049895490244338,
+      "scale": 0.11818311100980758
+    },
+    "contour_staged.results.h5": {
+      "scrub": 0.07589195756973786,
+      "play": 0.2369470393883784,
+      "orbit": 0.05820312733778118,
+      "scale": 0.5698032174532062
+    }
+  }
+}

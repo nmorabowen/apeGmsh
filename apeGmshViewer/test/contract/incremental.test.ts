@@ -63,7 +63,17 @@ const SETUP: Event[] = [
  * Layers that still allocate new buffers on a cursor update, and why: may only shrink. Each entry names the gesture
  * and the layer exactly as the failure does; an entry no run observes fails (it was fixed: delete it).
  */
-const ALLOCATES: readonly { case: string; reason: string }[] = [];
+const ALLOCATES: readonly { case: string; reason: string }[] = [
+  {
+    case: "R1 scrub: caps allocated",
+    reason: "the caps re-slice the deformed solids each step: a new polygon per cut, its vertex count following the deformation, and LineSegments2's outline (setPositions makes its buffers); an in-place slice is a follow-up to ADR 0145 S7a",
+  },
+  { case: "R2 scale: caps allocated", reason: "as R1 scrub: the deform scale moves the solids each cap slices" },
+  {
+    case: "R1 scrub: cracks allocated",
+    reason: "a step with another number of cracked points draws another number of vertices: writeVertices reuses a buffer at its exact size only, so an attribute never holds stale vertices past the ones drawn",
+  },
+];
 
 // ---------------------------------------------------------------------------
 // The spies: which layer is syncing, how the registry synced it, what it allocated.
@@ -81,14 +91,11 @@ for (const proto of [THREE.BufferGeometry.prototype]) {
   }
 }
 
-/** Each layer's syncs, as the registry ran them. On a registry with no cursor reads every sync is a build. */
-const builds = new Map<LayerName, number>();
-const updates = new Map<LayerName, number>();
+/** Which layer a buffer allocation belongs to: each spec's sync, wrapped (the registry reads `sync` off the spec per pass). */
 for (const name of NAMES) {
   const spec = LAYER_SPECS[name] as { sync: (...a: unknown[]) => boolean };
   const orig = spec.sync;
   spec.sync = (...a: unknown[]) => {
-    builds.set(name, (builds.get(name) ?? 0) + 1);
     const was = syncing;
     syncing = name;
     try {
@@ -108,6 +115,10 @@ interface Cost {
 }
 
 const record = (m: Map<LayerName, number>) => Object.fromEntries([...m].filter(([, n]) => n > 0)) as Partial<Record<LayerName, number>>;
+/** The registry's builds and updates (LayerSet.tally) since `from`, by layer. */
+const since = (v: Viewport, from: Record<LayerName, { build: number; update: number }>, kind: "build" | "update") =>
+  record(new Map(NAMES.map((n) => [n, v.layers.tally[n][kind] - from[n][kind]])));
+const tallyOf = (v: Viewport) => Object.fromEntries(NAMES.map((n) => [n, { ...v.layers.tally[n] }])) as Record<LayerName, { build: number; update: number }>;
 
 // ---------------------------------------------------------------------------
 
@@ -143,8 +154,7 @@ async function rig(model: string, results: string): Promise<Rig> {
 async function measure(r: Rig, what: string, gesture: Event[] | (() => void)): Promise<Cost> {
   const { h, v } = r;
   const scene = sceneOf(v.viewport);
-  builds.clear();
-  updates.clear();
+  const from = tallyOf(v.viewport);
   allocations.clear();
   let frames = 0, idle = 0;
   const look = () => {
@@ -169,7 +179,7 @@ async function measure(r: Rig, what: string, gesture: Event[] | (() => void)): P
   } finally {
     off();
   }
-  return { builds: record(builds), updates: record(updates), allocations: record(allocations), frames, idle };
+  return { builds: since(v.viewport, from, "build"), updates: since(v.viewport, from, "update"), allocations: record(allocations), frames, idle };
 }
 
 const groupsOf = (s: State): string[] => Object.values(s.decls).filter((d) => d.kind === "physical_group").map((d) => d.path);
@@ -276,4 +286,3 @@ test("ALLOCATES only shrinks: every entry is still observed", (t) => {
   assert.deepEqual(stale.map((a) => a.case), [], "fixed: delete these from ALLOCATES");
 });
 
-export type { Viewport };

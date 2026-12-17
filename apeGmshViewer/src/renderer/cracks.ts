@@ -23,6 +23,7 @@ import type { State } from "../state/types.ts";
 import { toLinear } from "./colormapTexture.ts";
 import type { StepValues } from "./contour.ts";
 import type { SceneInputs, ScenePoints } from "./sceneInputs.ts";
+import { writeVertices } from "./vertexBuffers.ts";
 
 export class CracksLayer {
   readonly root = new THREE.Group();
@@ -189,12 +190,9 @@ export class CracksLayer {
       const rb = buildRibbons(lines, atV, 0.008 * pitch * c.scale, 0.05 * pitch * c.scale, c.minOpening);
       this.drawnLines = { lines: lines.face.length, segments: rb.segments, panels: lines.panels, maxOpening: lines.maxOpening };
       for (let i = 0; i < rb.colours.length; i++) rb.colours[i] = toLinear(rb.colours[i]!);
-      this.ribbonGeometry.setAttribute("position", new THREE.BufferAttribute(rb.positions, 3));
-      this.ribbonGeometry.setAttribute("color", new THREE.BufferAttribute(rb.colours, 3));
-      this.ribbonGeometry.computeBoundingSphere();
+      writeVertices(this.ribbonGeometry, { position: rb.positions, color: rb.colours });
       for (let i = 0; i < rb.coreColours.length; i++) rb.coreColours[i] = toLinear(rb.coreColours[i]!);
-      this.coreGeometry.setAttribute("position", new THREE.BufferAttribute(rb.core, 3));
-      this.coreGeometry.setAttribute("color", new THREE.BufferAttribute(rb.coreColours, 3));
+      writeVertices(this.coreGeometry, { position: rb.core, color: rb.coreColours });
       this.core.visible = rb.segments > 0;
       this.ribbons.visible = rb.segments > 0;
       return true;
@@ -206,9 +204,7 @@ export class CracksLayer {
     const r = buildShellTicks(at3, points, groups, { face: c.face, minOpening: c.minOpening, halfLength: half * c.scale, eps: 0.02 * half });
     this.drawnShell = { ticks: r.ticks, points: r.points, unframed: r.unframed, maxOpening: r.maxOpening };
     for (let i = 0; i < r.colours.length; i++) r.colours[i] = toLinear(r.colours[i]!);
-    this.tickGeometry.setAttribute("position", new THREE.BufferAttribute(r.positions, 3));
-    this.tickGeometry.setAttribute("color", new THREE.BufferAttribute(r.colours, 3));
-    this.tickGeometry.computeBoundingSphere();
+    writeVertices(this.tickGeometry, { position: r.positions, color: r.colours });
     this.ticks.visible = r.ticks > 0;
     return true;
   }
@@ -259,9 +255,7 @@ export class CracksLayer {
     const r = buildCracks3D(at3, crackVectors(points, field, here.tensor!), { minOpening: c.minOpening, cmap: c.cmap, halfSize: half * c.scale });
     this.drawn = { discs: r.discs, points: r.points, maxOpening: r.maxOpening };
     for (let i = 0; i < r.colours.length; i++) r.colours[i] = toLinear(r.colours[i]!);
-    this.geometry.setAttribute("position", new THREE.BufferAttribute(r.positions, 3));
-    this.geometry.setAttribute("color", new THREE.BufferAttribute(r.colours, 3));
-    this.geometry.computeBoundingSphere();
+    writeVertices(this.geometry, { position: r.positions, color: r.colours });
     this.mesh.visible = r.discs > 0;
     return true;
   }
