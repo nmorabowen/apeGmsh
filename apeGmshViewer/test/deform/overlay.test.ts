@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import * as THREE from "three";
 import { applyGhostVisibility, translucentSurfaces, basePositions, frameFocus, gatherInto, ghostObjects, missingMarkerObjects, positionsFor, type FullPositions } from "../../src/renderer/deform.ts";
 import { selectionBounds, type Prims } from "../../src/renderer/selection.ts";
-import { elementMaskOf, visibleMaps } from "../../src/renderer/visible.ts";
+import { elementMaskOf, visibleMaps } from "../../src/state/kernels/visible.ts";
 import { missingMarkers } from "../../src/state/deform.ts";
 import { deformView } from "../../src/state/selectors.ts";
 import type { State } from "../../src/state/types.ts";

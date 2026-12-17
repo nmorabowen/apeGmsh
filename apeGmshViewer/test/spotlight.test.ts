@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
 import { openModel } from "../src/reader/node.ts";
 import { focusOf } from "../src/renderer/selection.ts";
-import { elementMaskOf, visibleMaps } from "../src/renderer/visible.ts";
+import { elementMaskOf, visibleMaps } from "../src/state/kernels/visible.ts";
 import { BlobStore } from "../src/state/blobs.ts";
 import { loadModel } from "../src/state/load.ts";
 import {

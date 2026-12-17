@@ -4,7 +4,7 @@ import type { ModelFile, OpsObject, SectionProfile } from "../src/model/types.ts
 import { sectionProfileOf, transformJntOffsetOf } from "../src/reader/read.ts";
 import { basePositions, deformFull } from "../src/renderer/deform.ts";
 import { BlobStore } from "../src/state/blobs.ts";
-import { vertexDisplacements } from "../src/state/deform.ts";
+import { vertexDisplacements } from "../src/state/kernels/deform.ts";
 import { buildFrameExtrusion, triangulateSectionProfile } from "../src/state/frameExtrusion.ts";
 import { buildLineDiagram3D } from "../src/state/lineDiagram.ts";
 import { loadModel } from "../src/state/load.ts";

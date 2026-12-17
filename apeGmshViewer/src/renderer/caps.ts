@@ -36,7 +36,7 @@ import * as THREE from "three";
 import type { BlobStore } from "../state/blobs.ts";
 import { capHalfSpacesOf, halfSpacesOf, type HalfSpace } from "../state/clip.ts";
 import { columnOf, elementCellValues, gaussCellValues, isNodeTopology, vertexValues } from "../state/contour.ts";
-import { vertexDisplacements } from "../state/deform.ts";
+import { vertexDisplacements } from "../state/kernels/deform.ts";
 import { applyPlan, cornerVertexValues, planFor, vertexCorners } from "../state/extrapolation.ts";
 import { activationNow, ALL_SOLIDS_HIDDEN, cellHiddenTest, contourView, deformView, NO_NODE_TABLE, NO_SOLID_CELLS, type ContourView } from "../state/selectors.ts";
 import { SOLID_CORNERS, SOLID_SHAPES, sliceSolids, sliceExtent, solidShapeOf, type Slice, type Solids } from "../state/slice.ts";

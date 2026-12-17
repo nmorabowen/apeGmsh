@@ -24,7 +24,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { CapLayer, solidTable, type SolidTable } from "../../src/renderer/caps.ts";
 import { contourShownKey } from "../../src/renderer/contour.ts";
-import { elementMaskOf, visibleMaps } from "../../src/renderer/visible.ts";
+import { elementMaskOf, visibleMaps } from "../../src/state/kernels/visible.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
 import { contourView } from "../../src/state/selectors.ts";

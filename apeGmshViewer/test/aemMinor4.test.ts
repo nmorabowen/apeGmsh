@@ -14,7 +14,7 @@ import { renderCracks } from "../src/panels/cracks.ts";
 import { renderSprings } from "../src/panels/springs.ts";
 import { openLadruno } from "../src/reader/ladruno.ts";
 import type { ResultsH5 } from "../src/reader/results.ts";
-import { elementMaskOf } from "../src/renderer/visible.ts";
+import { elementMaskOf } from "../src/state/kernels/visible.ts";
 import {
   AEM_STATE_CODE_SWATCHES,
   aemFieldsForDim,
