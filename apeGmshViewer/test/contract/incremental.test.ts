@@ -284,6 +284,23 @@ for (const [model, results] of FIXTURES) {
   });
 }
 
+test("O7 contour_nodata.results.h5 on stage erect (ADR 0145 S8a): the missing-displacement markers follow a scrub and a scale in place, under every rule", async (t) => {
+  // No fixture above draws a node with no displacement; stage erect draws Top, whose own nodes have none.
+  const r = await rig("contour_nodata.h5", "contour_nodata.results.h5");
+  r.h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 1, step: 0 } });
+  await settle(r.h, r.v.viewport, "stage erect", () => r.v.frames.flush());
+  r.v.frames.flush();
+  const markers = r.v.viewport.missingMarkers.root;
+  assert.ok(markers.visible && markers.children.length > 0, "stage erect draws the missing-displacement markers");
+  const synced: Partial<Record<string, number>> = {};
+  const failures = await o7(r, "contour_nodata.results.h5 (erect)", (gesture, c) => {
+    t.diagnostic(`${gesture}: ${JSON.stringify(c)}`);
+    synced[gesture] = c.updates.missingMarkers ?? 0;
+  });
+  assert.ok((synced["scrub"] ?? 0) > 0 && (synced["scale"] ?? 0) > 0, `the scrub and the scale updated the markers: ${JSON.stringify(synced)}`);
+  assert.deepEqual(failures, [], failures.join("\n"));
+});
+
 // ---------------------------------------------------------------------------
 // The self-tests: each mutation O7 exists to catch, planted on one fixture, and the rule that names it.
 

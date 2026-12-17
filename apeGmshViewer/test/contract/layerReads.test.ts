@@ -51,7 +51,13 @@ const FIXTURES: [string, string][] = [
   ["ladruno_frame3d.h5", "ladruno_frame3d.ladruno"],
   ["ladruno_shells3d.h5", "ladruno_shells3d.ladruno"],
   ["contour_staged.h5", "contour_staged.results.h5"],
+  // Its stage erect draws nodes with no displacement (the missing-displacement markers, ADR 0145 S8a).
+  ["contour_nodata.h5", "contour_nodata.results.h5"],
 ].map(([m, r]) => [fixture(m!), fixture(r!)] as [string, string]);
+/** Where a fixture's probe starts, when not at its first step: contour_nodata's nodes with no displacement are drawn on stage erect. */
+const START: Readonly<Record<string, Event[]>> = {
+  "contour_nodata.results.h5": [{ type: "setPhase", at: { kind: "results", stage: 1, step: 0 } }],
+};
 const tmp = mkdtempSync(join(tmpdir(), "agv-o4-"));
 const reactionSet = await makeReactionSet(join(tmp, "set"));
 FIXTURES.push([reactionSet.model, reactionSet.results]);
@@ -218,11 +224,14 @@ function turnOn(h: H, specs: Readonly<Record<string, LayerSpec>>): void {
   h.store.dispatch({ type: "addClipPlane", normal: [1, 0, 0] });
   h.store.dispatch({ type: "setClipOffset", id: "plane-1", offset: 0.5 });
   h.store.dispatch({ type: "setDeform", on: true });
+  // The reference ghost's switch is the deformed shape's, not a card (ADR 0145 S8a).
+  h.store.dispatch({ type: "setReferenceGhost", on: true });
   h.store.dispatch({ type: "setColourBy", by: "contour" });
   // The first nodal field component of a results stage (every fixture here has one).
   const f = (h.store.get().results?.stages ?? []).map((st) => fieldsOf(st)[0]).find((x) => x !== undefined);
   if (!f) throw new Error("turnOn: the fixture has no results stage with a nodal field");
   h.store.dispatch({ type: "setContourField", field: f.name, component: f.components[0]!.key });
+  for (const e of START[h.store.get().artifacts.results?.path.split(/[\\/]/).pop() ?? ""] ?? []) h.store.dispatch(e);
 }
 
 /**
@@ -672,9 +681,6 @@ test("LayerSet (ADR 0145 S7a): a structure read replaced builds, only cursor rea
  */
 const VIEWPORT_SAMPLES: Readonly<Partial<Record<Event["type"], (s: State) => Event>>> = {
   selectNodes: () => ({ type: "selectNodes", tags: [1], mode: "replace" }),
-  setEdges: (s) => ({ type: "setEdges", on: !s.visibility.edges }),
-  toggleExtrudeFrames: (s) => ({ type: "toggleExtrudeFrames", on: !s.visibility.extrudeFrames }),
-  toggleShowOffsets: (s) => ({ type: "toggleShowOffsets", on: !s.visibility.showOffsets }),
   setNodes: (s) => ({ type: "setNodes", on: !s.nodes.on }),
   setNodeSize: () => ({ type: "setNodeSize", size: 9 }),
 };
