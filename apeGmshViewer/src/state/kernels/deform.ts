@@ -74,3 +74,22 @@ export function deformedPositions(base: Float32Array, d: Float64Array, scale: nu
   for (let i = 0; i < base.length; i++) out[i] = base[i]! + scale * d[i]!;
   return out;
 }
+
+/**
+ * A node table moved by the displacement: `xyz` (3 per node, `ids` the node tags) at x + scale * u of each node's own
+ * displacement. A node with no displacement (absent from `column`, or not finite on an axis used) stays put, as it is
+ * drawn (`vertexDisplacements`' rule); f64 like the table, and a new array.
+ */
+export function movedNodes(
+  ids: Float64Array,
+  xyz: Float64Array,
+  column: ReadonlyMap<number, number>,
+  rows: readonly [Float64Array, Float64Array, Float64Array | null],
+  scale: number,
+): Float64Array {
+  if (xyz.length !== 3 * ids.length) throw new RangeError(`movedNodes: ${xyz.length} coordinates for ${ids.length} nodes`);
+  const { d } = vertexDisplacements(ids, column, rows);
+  const out = new Float64Array(xyz.length);
+  for (let i = 0; i < xyz.length; i++) out[i] = xyz[i]! + scale * d[i]!;
+  return out;
+}

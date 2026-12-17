@@ -13,7 +13,7 @@ import type { DisplacementData } from "../effects.ts";
 import type { LadrunoLineStationStep } from "../reader/ladruno.ts";
 import type { BlobStore } from "../state/blobs.ts";
 import { gaussDisplacements, type GaussLayout, type StationPoints } from "../state/gaussPoints.ts";
-import { deformedPositions } from "../state/kernels/deform.ts";
+import { deformedPositions, movedNodes } from "../state/kernels/deform.ts";
 import { edgeMask, elementMaskOf, sameDrawn, shownRuleOf, visibleMaps, type Drawn } from "../state/kernels/visible.ts";
 import type { ShownRule } from "../state/shownRule.ts";
 import { inactiveElements } from "../state/selectors.ts";
@@ -45,6 +45,12 @@ export interface ScenePoints {
   readonly positions: FullPositions;
   /** `base` moved by the displacement and scale of `positions`, or `base` itself on the undeformed shape; cached per layout, never mutated */
   place(layout: GaussLayout, base: Float32Array): Float32Array;
+  /**
+   * A node table (`ids`, and `xyz` 3 per node) as drawn: each node at x + s u of the displacement `positions` was drawn
+   * with, a node with none where it is; `xyz` itself on the undeformed shape. Cached per table, never mutated: the caps'
+   * cut meets nodes no drawn face carries (a solid's interior), so they are placed here and not from the step's rows.
+   */
+  nodes(ids: Float64Array, xyz: Float64Array): Float64Array;
 }
 
 /** The data the effects (and the column feeds) hold for the step shown, as the viewport draws it. */
@@ -161,6 +167,7 @@ function positionsOf(prev: FullPositions | null, s: State, info: MeshInfo, blobs
 /** The layers' points on `positions`: each layout placed once per positions object, by its weights over the displacement's node rows (a node it has none for stays put). */
 export function scenePointsOf(positions: FullPositions): ScenePoints {
   const placed = new WeakMap<GaussLayout, { base: Float32Array; at: Float32Array }>();
+  const tables = new WeakMap<Float64Array, { ids: Float64Array; at: Float64Array }>();
   const nodal = positions.key !== "base" ? positions.disp?.nodal : undefined;
   return Object.freeze({
     positions,
@@ -170,6 +177,14 @@ export function scenePointsOf(positions: FullPositions): ScenePoints {
       if (hit && hit.base === base) return hit.at;
       const at = deformedPositions(base, gaussDisplacements(layout, nodal.column, nodal.rows), positions.scale ?? 0);
       placed.set(layout, { base, at });
+      return at;
+    },
+    nodes(ids: Float64Array, xyz: Float64Array): Float64Array {
+      if (!nodal) return xyz;
+      const hit = tables.get(xyz);
+      if (hit && hit.ids === ids) return hit.at;
+      const at = movedNodes(ids, xyz, nodal.column, nodal.rows, positions.scale ?? 0);
+      tables.set(xyz, { ids, at });
       return at;
     },
   });

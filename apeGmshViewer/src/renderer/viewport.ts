@@ -348,7 +348,6 @@ export class Viewport {
     this.halo.setTheme(mode);
     // ADR 0143 S1b: the traces, handles and caps take the theme's tokens.
     this.gizmos.setTheme(mode);
-    this.caps.setTheme(mode);
     this.marks.setTheme(mode);
     this.loads.setTheme(mode);
     this.reactions.setTheme(mode);
@@ -902,7 +901,7 @@ export class Viewport {
    * change, after a gizmo release (`releaseAware`) and a slider release.
    */
   private settleCaps(s: State = this.store.get()): void {
-    if (this.caps.sync(s, this.blobs, this.x.held.step, this.gizmoInput.dragging || this.sliding, this.x.held)) this.requestRender();
+    if (this.caps.sync(s, this.blobs, this.x, this.gizmoInput.dragging || this.sliding)) this.requestRender();
   }
 
   /** V4e3: a panel offset slider is held (true) or released (app.ts wires the planes panel). */
@@ -922,6 +921,7 @@ export class Viewport {
     this.redeform(s);
     this.syncLineDiagram(s);
     this.syncLoads(s);
+    this.settleCaps(s);
   }
 
   /** The ghost shows behind a deformed mesh, when the user asked for it. */
@@ -1907,7 +1907,7 @@ export class Viewport {
 
   /** V4e3: the caps show what the state asks for now (measure and capture wait on it). */
   capsSettled(): boolean {
-    return this.caps.settledFor(this.store.get());
+    return this.caps.settledFor(this.store.get(), this.x);
   }
 
   /** V4e2: how many plane gizmos are drawn (and shown). */

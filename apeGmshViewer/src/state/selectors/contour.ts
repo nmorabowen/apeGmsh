@@ -342,7 +342,7 @@ function colourGroupOf(d: Decl, decls: Readonly<Record<DeclPath, Decl>>): DeclPa
 }
 
 /** Whether a cell is off the drawing (its element or colour group hidden, or inactive at this stage); null when every cell is on it. */
-export function cellHiddenTest(s: State): ((d: Decl) => boolean) | null {
+function cellHiddenTest(s: State): ((d: Decl) => boolean) | null {
   const hidden = new Set(s.visibility.hidden);
   const a = activationNow(s)?.activation;
   const inactive = a?.state === "filtered" ? a.inactiveTags : null;
