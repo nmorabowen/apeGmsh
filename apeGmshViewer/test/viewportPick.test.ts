@@ -111,6 +111,8 @@ test("VR4-g: a navigator move counts once on the camera requests (wireInput's `c
   const canvas = Object.assign(new EventTarget(), { clientHeight: 600, style: { cursor: "" } });
   const receiver = {
     renderer: { domElement: canvas },
+    // The viewport's host (renderer/viewportHost.ts): the navigator's key target.
+    page: { keys: g.window },
     camera: new THREE.PerspectiveCamera(),
     gizmos: { root: { visible: false } },
     store: storeOf(initialState),
@@ -327,7 +329,9 @@ function cameraOn(s: State, over: Partial<CameraContext> = {}) {
   const r = recorder({ fitParticles: false, currentPose: { eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1] } });
   const nav = { heading: { yaw: 0.5, tilt: 0.25 }, place: (...a: unknown[]) => r.calls.push(["place", a]), snapTo: (...a: unknown[]) => r.calls.push(["snapTo", a]) };
   const calls = Object.fromEntries(["frame", "frameGeometry", "fitParticles", "frameTo", "currentPose"].map((k) => [k, r.obj[k]]));
-  const ctx = { store: storeOf(s), blobs: new BlobStore(), nav, geometryInfo: null, full: null, drawn: null, ...calls, ...over } as unknown as CameraContext;
+  // The animation frame is the host's (renderer/viewportHost.ts `frame`): the page's requestAnimationFrame, looked up when asked.
+  const animationFrame = (fn: () => void) => void requestAnimationFrame(fn);
+  const ctx = { store: storeOf(s), blobs: new BlobStore(), nav, geometryInfo: null, full: null, drawn: null, animationFrame, ...calls, ...over } as unknown as CameraContext;
   return { r, ctx, cam: new ViewportCamera(ctx) };
 }
 

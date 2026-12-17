@@ -57,7 +57,8 @@ import {
   type ViewCamera,
 } from "./navigation.ts";
 import type { SelectMode } from "./bindings.ts";
-import { fitDistance, type Focus, type Hit, elementOutlines, highlightObjects, hitElement, nodeVertexPositions, SELECTION_COLOUR, selectedPrims, SelectionHalo } from "./selection.ts";
+import { fitDistance, type Focus, type Hit, elementOutlines, highlightObjects, hitElement, nodeVertexPositions, SELECTION_COLOUR, selectedPrims } from "./selection.ts";
+import { pageHost, type Halo, type ViewportHost } from "./viewportHost.ts";
 import { edgeMask, elementMaskOf, sameDrawn, visibleMaps, type Drawn } from "./visible.ts";
 import { NODE_SIZE_FALLBACK, ViewportPicker, type PickContext } from "./viewportPick.ts";
 import { ViewportCamera, type CameraContext } from "./viewportCamera.ts";
@@ -168,9 +169,10 @@ export class Viewport {
   private lineMaterials: LineMaterial[] = [];
   private index: MeshIndex | null = null;
   private drawn: Drawn | null = null;
-  private readonly halo: SelectionHalo;
+  private readonly page: ViewportHost;
+  private readonly halo: Halo;
   private pending = false;
-  private readonly observer: ResizeObserver;
+  private readonly stopResize: () => void;
   private readonly unsubscribe: () => void;
   /** CPU time of the last renderer.render call (ms). */
   lastRenderMs = 0;
@@ -244,15 +246,13 @@ export class Viewport {
     return this.activeProjection;
   }
 
-  constructor(host: HTMLElement, store: Store, blobs: BlobStore) {
+  /** `page`: the renderer, halo, keys, frames and resizes (viewportHost.ts); a test passes its own to run in Node. */
+  constructor(host: HTMLElement, store: Store, blobs: BlobStore, page: ViewportHost = pageHost()) {
+    this.page = page;
     this.host = host;
     this.store = store;
     this.blobs = blobs;
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
-    this.renderer.setPixelRatio(window.devicePixelRatio);
-    this.renderer.setClearColor(toHexNumber(DARK.bg0), 0);
-    // V4e1: the section planes are per material (renderer/clip.ts), never the renderer's global ones.
-    this.renderer.localClippingEnabled = true;
+    this.renderer = page.renderer();
     host.appendChild(this.renderer.domElement);
     this.picker = new ViewportPicker(this.pickContext());
     this.cameraRequests = new ViewportCamera(this.cameraContext());
@@ -289,17 +289,17 @@ export class Viewport {
       projection: () => this.activeProjection,
       setProjection: (m) => this.setProjection(m),
       box: () => this.sliderBox(),
+      requestFrame: (fn) => this.page.frame(fn),
       // S3 review F2: an orthographic shot fits the canvas the chrome leaves, as the gizmo's handles do.
       frame: () => ({ fovDeg: this.perspCamera.fov, width: (this.host.clientWidth || 1) - this.panelWidth(), height: this.host.clientHeight || 1, ...(typeof document === "undefined" ? {} : { free: freeRectOf(this.gizmoView().width, this.gizmoView().height, chromeRects(document, this.gizmoView())) }) }),
     });
 
     this.raycaster.params.Line2 = { threshold: 7 };
-    this.halo = new SelectionHalo(this.renderer);
+    this.halo = page.halo(this.renderer);
     const input = this.wireInput();
     this.gizmoInput = input.gizmo;
     this.nav = input.nav;
-    this.observer = new ResizeObserver(() => this.resize());
-    this.observer.observe(host);
+    this.stopResize = page.observeSize(host, () => this.resize());
     this.resize();
     this.unsubscribe = store.subscribe((s, prev) => this.onState(s, prev));
     this.onState(store.get(), null);
@@ -411,6 +411,7 @@ export class Viewport {
       fitAem: (heading) => this.fitAem(heading),
       frameTo: (focus) => this.frameTo(focus),
       currentPose: () => this.currentPose(),
+      animationFrame: (fn) => this.page.frame(fn),
     };
   }
 
@@ -480,7 +481,7 @@ export class Viewport {
         return self.camera;
       },
       element: this.renderer.domElement,
-      keys: window,
+      keys: this.page.keys,
       bounds: () => {
         const m = this.store.get().mesh ?? this.geometryInfo ?? this.aem?.bounds() ?? null;
         return m ? { center: new THREE.Vector3(...m.center), radius: m.radius } : null;
@@ -637,7 +638,7 @@ export class Viewport {
   /** Release the listeners, the observer, the subscription and the GPU objects. */
   dispose(): void {
     this.unsubscribe();
-    this.observer.disconnect();
+    this.stopResize();
     this.hoverCleanup?.();
     this.hoverCleanup = null;
     this.picker.dispose();
@@ -1931,7 +1932,7 @@ export class Viewport {
   requestRender(): void {
     if (this.pending || this.continuous) return;
     this.pending = true;
-    requestAnimationFrame(() => {
+    this.page.frame(() => {
       this.pending = false;
       this.renderNow();
     });
@@ -1989,11 +1990,5 @@ export class Viewport {
   /** V4e1: how many section planes cut now. */
   get clipCount(): number {
     return this.clip.count;
-  }
-
-  gpuName(): string {
-    const gl = this.renderer.getContext();
-    const ext = gl.getExtension("WEBGL_debug_renderer_info");
-    return ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : String(gl.getParameter(gl.RENDERER));
   }
 }
