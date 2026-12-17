@@ -37,7 +37,7 @@
 // Only `timing` varies between two runs of one spec on one machine: paths of
 // stills are relative to the manifest, and every number comes from the files.
 
-import { userResultOnHand, type CombinationColumnOf, type DifferenceColumnOf, type StepValues } from "../renderer/contour.ts";
+import { userResultOnHand, type CombinationColumnOf, type DifferenceColumnOf, type StepValues, type UserResultColumnOf } from "../renderer/contour.ts";
 import { elementMaskOf, visibleMaps } from "../state/kernels/visible.ts";
 import type { BlobStore } from "../state/blobs.ts";
 import { columnOf, gaussCellValues, isNodeTopology, meshFemIds, specCmapOf, vertexValues } from "../state/contour.ts";
@@ -205,8 +205,10 @@ export interface EntryInput {
   step: StepValues | null;
   /** VU7b-2: the User Combination column on screen (renderer/contour.ts `CombinationFeed.held`); a combination contour without it cannot be stated */
   combination?: CombinationColumnOf | null;
-  /** VU10: the difference column on screen (renderer/contour.ts `differenceHeld`); a difference contour without it cannot be stated */
+  /** VU10: the difference column on screen (renderer/contour.ts `VariantRunner.heldDifference`); a difference contour without it cannot be stated */
   difference?: DifferenceColumnOf | null;
+  /** VU16: the user-result column on screen (renderer/contour.ts `UserResultFeed.held`); a user-result contour without it cannot be stated */
+  userResult?: UserResultColumnOf | null;
 }
 
 function filesOf(s: State): ManifestFiles {
@@ -414,7 +416,7 @@ function elementEvidence(s: State, v: Extract<ContourView, { state: "element" }>
   };
 }
 
-function contourOf(s: State, blobs: BlobStore, step: StepValues | null, combination: CombinationColumnOf | null, difference: DifferenceColumnOf | null): ManifestContour | null {
+function contourOf(s: State, blobs: BlobStore, step: StepValues | null, combination: CombinationColumnOf | null, difference: DifferenceColumnOf | null, userResult: UserResultColumnOf | null): ManifestContour | null {
   const v = contourView(s);
   if (v.state === "off") return null;
   if (v.state === "unavailable" || v.state === "refused" || v.state === "not-yet") return { drawn: false, reason: v.reason };
@@ -426,8 +428,8 @@ function contourOf(s: State, blobs: BlobStore, step: StepValues | null, combinat
     return c.drawn ? { ...c, source: "difference", difference: { window: v.window, compare: v.compare }, range: { ...c.range, mode: v.clim.mode === "fixed" ? "fixed" : "step" } } : c;
   }
   if (v.state === "user") {
-    // VU16: a state-free user result, from the column on screen (renderer/contour.ts `userResultHeld`).
-    const held = userResultOnHand(v);
+    // VU16: a state-free user result, from the column on screen.
+    const held = userResultOnHand(v, userResult);
     if (!held) throw new Error(`manifest: the user-result column on hand is not the read the view shows (${v.key}, read ${v.read})`);
     const c = columnContour(s, v, blobs, held.ids, held.values);
     return c.drawn ? { ...c, source: "user", user: { name: v.name, basis: v.basis, ...(v.compare === null ? {} : { compare: { variant: v.compare.variant, entry: v.compare.entry } }) } } : c;
@@ -600,7 +602,7 @@ export function manifestEntry(s: State, input: EntryInput): ManifestEntry {
     files: filesOf(s),
     pairing: describeSet(s, []).pairing,
     ...placeOf(s),
-    contour: contourOf(s, input.blobs, input.step, input.combination ?? null, input.difference ?? null),
+    contour: contourOf(s, input.blobs, input.step, input.combination ?? null, input.difference ?? null, input.userResult ?? null),
     deform: deformOf(s, input.shot, input.blobs, input.step),
     banner: bannerOf(s, input.blobs),
     layout: input.layout,

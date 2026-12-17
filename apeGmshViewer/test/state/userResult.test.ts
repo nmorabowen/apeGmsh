@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
 import { deformLines, userResultsGroup } from "../../src/panels/legend.ts";
 import { readUserNodalColumn, readUserResultColumn, readUserSet, type UserH5 } from "../../src/reader/userFile.ts";
-import { contourShownKey, UserResultFeed, userResultColours, userResultContourKey, userResultHeld, type UserResultFetch } from "../../src/renderer/contour.ts";
+import { contourShownKey, UserResultFeed, userResultColours, userResultContourKey, type UserResultFetch } from "../../src/renderer/contour.ts";
 import { compileShot, type UserResultOf } from "../../src/spec/compile.ts";
 import type { SetDescription } from "../../src/spec/describe.ts";
 import { manifestEntry } from "../../src/spec/manifest.ts";
@@ -179,7 +179,7 @@ test("footfall_ratio drawn on the plate equals W3's DATA to 1e-12, and a NaN nod
   assert.equal(v.finite, finite.length);
   assert.deepEqual([v.clim.min, v.clim.max], [Math.min(...finite), Math.max(...finite)], "the range is the column's own: one state, no history");
   // The column the feed holds.
-  const held = userResultHeld.current!;
+  const held = feed.held!;
   assert.deepEqual([held.key, held.read], [v.key, v.read]);
   assert.deepEqual([...held.ids], PG.ids);
   sameColumn(held.values, PG, K, "held");
@@ -200,7 +200,7 @@ test("footfall_ratio drawn on the plate equals W3's DATA to 1e-12, and a NaN nod
   const tri = blobs.get(mesh.vertexNodes.tri) as Float64Array;
   const nTri = tri.length / 3;
   const triMap = Int32Array.from({ length: nTri }, (_, i) => i);
-  const colours = userResultColours(v, mesh, blobs, new Int32Array(0), triMap)!;
+  const colours = userResultColours(v, mesh, blobs, held, new Int32Array(0), triMap)!;
   assert.equal(colours.key, userResultContourKey(v));
   assert.equal(contourShownKey(v), colours.key);
   let touching = 0;

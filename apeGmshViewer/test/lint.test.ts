@@ -16,6 +16,7 @@ import * as schemaGeometry from "../src/schema/geometry.ts";
 import * as readerGeometry from "../src/reader/geometry.ts";
 import * as schemaProvenance from "../src/schema/provenance.ts";
 import * as readerProvenance from "../src/reader/provenance.ts";
+import { BASELINE } from "./contract/baseline.ts";
 import { tempDir } from "./tmpdir.ts";
 
 const app = fileURLToPath(new URL("..", import.meta.url));
@@ -307,8 +308,8 @@ test("dependency-cruiser fails when anything outside state/selectors/ imports se
   assert.equal(r.out.match(/error selectors-internal-hidden:/g)?.length, 2);
 });
 
-/** ADR 0145 D1 (S2): the pinned importers of the SceneInputs kernels, summed over the kernels. Lowering it is welcome; raising it is a maintainer gate (D8). */
-const KERNEL_IMPORTERS_PIN = 17;
+/** ADR 0145 D1 (S2): the pinned importers of the SceneInputs kernels, summed over the kernels (scripts/adr0145-baseline.json). Lowering it is welcome; raising it is a maintainer gate (D8). */
+const KERNEL_IMPORTERS_PIN = BASELINE.kernelImporters;
 
 test("dependency-cruiser fails when a file outside its pinned list imports a SceneInputs kernel, or anything imports an unlisted kernel, and exempts import type (ADR 0145 S2)", () => {
   const dir = plant(
@@ -338,8 +339,8 @@ test("the kernels' importer lists only shrink: their total is the pin (ADR 0145 
   assert.equal(listed.length, KERNEL_IMPORTERS_PIN, `the kernels have ${listed.length} pinned importers, the pin is ${KERNEL_IMPORTERS_PIN}: a dropped importer lowers the pin; adding one is a maintainer gate (ADR 0145 D8)`);
 });
 
-/** POSITIONS_IMPORTERS' length: only the SceneInputs derivation computes positions; lowering is welcome, raising is a maintainer gate. */
-const POSITIONS_IMPORTERS_PIN = 1;
+/** POSITIONS_IMPORTERS' length (scripts/adr0145-baseline.json): only the SceneInputs derivation computes positions; lowering is welcome, raising is a maintainer gate. */
+const POSITIONS_IMPORTERS_PIN = BASELINE.positionsImporters;
 
 test("dependency-cruiser fails when anything but the SceneInputs derivation imports positionsFor/deformFull, and exempts import type (ADR 0145 S2, review F4)", () => {
   const dir = plant(

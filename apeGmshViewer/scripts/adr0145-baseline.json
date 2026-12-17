@@ -1,0 +1,70 @@
+{
+  "comment": "ADR 0145 D8: the render contract's ratchets, in one file so that raising one is one visible diff. Every number and list here may only shrink: a test fails when one is exceeded or a name is new, and when one is beaten until it is lowered here (a count) or the name deleted (a list). Raising one is a maintainer gate (ADR 0145 D8; land_pr.py's label check on this file is S12's). Read by test/contract/baseline.ts (fail closed), for test/lint.test.ts (kernelImporters, positionsImporters), test/contract/scene.test.ts (known, idle) and test/contract/moduleState.test.ts (moduleState). src/renderer/app.ts's entries are the renderer bundle's entry module: one window's store, effects, feeds, viewport and panels, imported by no module or test.",
+  "kernelImporters": 17,
+  "positionsImporters": 1,
+  "known": 3,
+  "idle": {
+    "ladruno_hinges3d.ladruno": 51,
+    "ladruno_springs3d.ladruno": 22,
+    "ladruno_cracks3d.ladruno": 25,
+    "ladruno_quad2d.ladruno": 14,
+    "ladruno_frame3d.ladruno": 21,
+    "ladruno_shells3d.ladruno": 31,
+    "contour_staged.results.h5": 9,
+    "reactions.results.h5": 9
+  },
+  "moduleState": {
+    "let": [
+      "src/renderer/app.ts:combine"
+    ],
+    "mutable": [
+      "src/renderer/app.ts:blobs",
+      "src/renderer/app.ts:combinations",
+      "src/renderer/app.ts:effects",
+      "src/renderer/app.ts:inbox",
+      "src/renderer/app.ts:panels",
+      "src/renderer/app.ts:store",
+      "src/renderer/app.ts:userResults",
+      "src/renderer/app.ts:variantRunner",
+      "src/renderer/app.ts:viewport",
+      "src/renderer/caps.ts:FILL_TEXTURES",
+      "src/renderer/caps.ts:subsets",
+      "src/renderer/caps.ts:tables",
+      "src/renderer/clip.ts:BOXES",
+      "src/renderer/colormapTexture.ts:textures",
+      "src/renderer/contour.ts:corners",
+      "src/renderer/contour.ts:femIds",
+      "src/renderer/contour.ts:joins",
+      "src/renderer/contour.ts:nodeColumns",
+      "src/renderer/deform.ts:undrawnNodesCache",
+      "src/renderer/navigation.ts:ISO_FORWARD",
+      "src/renderer/navigation.ts:X_AXIS",
+      "src/renderer/navigation.ts:Z_UP",
+      "src/renderer/sceneInputs.ts:drawnKey",
+      "src/renderer/sceneInputs.ts:positionsMesh",
+      "src/state/contour.ts:parsedCustom",
+      "src/state/contour.ts:parts",
+      "src/state/hinges.ts:materialsMemo",
+      "src/state/hinges.ts:sitesMemo",
+      "src/state/lineDiagram3D.ts:builds",
+      "src/state/lineDiagram3D.ts:objIds",
+      "src/state/memo.ts:built",
+      "src/state/search.ts:INDEX_CACHE",
+      "src/state/selectors/hinges.ts:hingeJoinMemo",
+      "src/state/selectors/sources.ts:provenanceIndex",
+      "src/state/supports.ts:supportMemo",
+      "src/state/tensor.ts:planeCache",
+      "src/state/tensor.ts:statementCache",
+      "src/state/workspace.ts:byTag"
+    ],
+    "memo": [
+      "src/state/activation.ts:activationSlot",
+      "src/state/activation.ts:inactiveSlot",
+      "src/state/extrapolation.ts:planSlot",
+      "src/state/loads.ts:summaryOf",
+      "src/state/loadsCore.ts:parsedPatterns",
+      "src/state/selectors/combination.ts:tableOf",
+      "src/state/selectors/contour.ts:allSolidsHiddenOf"
+    ]
+  }
+}

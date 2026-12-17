@@ -20,7 +20,7 @@ import type { DisplacementData } from "../effects.ts";
 import type { LadrunoLineStationStep } from "../reader/ladruno.ts";
 import { contourView, geometryPairing, legendEntryColour, selectedElementsOf } from "../state/selectors.ts";
 import { colormapTexture, NO_DATA_U, rampUv, setLineRamp } from "./colormapTexture.ts";
-import { combinationColours, contourColours, contourShownKey, differenceColours, elementColours, noDataShades, toLinear, userResultColours, type CombinationColumnOf, type ContourShades, type StepValues } from "./contour.ts";
+import { combinationColours, contourColours, contourShownKey, differenceColours, elementColours, noDataShades, toLinear, userResultColours, type ContourShades, type StepValues } from "./contour.ts";
 import { CapLayer, releaseAware } from "./caps.ts";
 import { SectionClip, sliderBox } from "./clip.ts";
 import { BuildingMarks } from "./buildingMarks.ts";
@@ -61,7 +61,7 @@ import { fitDistance, type Focus, type Hit, elementOutlines, highlightObjects, h
 import { pageHost, type Halo, type ViewportHost } from "./viewportHost.ts";
 import { NODE_SIZE_FALLBACK, ViewportPicker, type PickContext } from "./viewportPick.ts";
 import { ViewportCamera, type CameraContext } from "./viewportCamera.ts";
-import { nextSceneInputs, noHeldSources, type SceneDrawn, type SceneInputs } from "./sceneInputs.ts";
+import { nextSceneInputs, noHeldSources, type ColumnSources, type SceneDrawn, type SceneInputs } from "./sceneInputs.ts";
 
 export { regionLabel } from "./viewportPick.ts";
 
@@ -177,7 +177,7 @@ export class Viewport {
   /** CPU time of the last renderer.render call (ms). */
   lastRenderMs = 0;
   continuous = false;
-  /** ADR 0145 D1: where SceneInputs.held comes from (the effects' step, displacement, line diagram and stations, the combination feed); app.ts wires each. */
+  /** ADR 0145 D1: where SceneInputs.held comes from (the effects' step, displacement, line diagram and stations, the column feeds); app.ts wires each. */
   private readonly sources = noHeldSources();
   /** ADR 0145 D1: what this viewport draws from (sceneInputs.ts), derived once per state change; nothing here derives its fields again. */
   private x!: SceneInputs;
@@ -971,7 +971,7 @@ export class Viewport {
    * change, after a gizmo release (`releaseAware`) and a slider release.
    */
   private settleCaps(s: State = this.store.get()): void {
-    if (this.caps.sync(s, this.blobs, this.x.held.step, this.gizmoInput.dragging || this.sliding, this.x.held.combination)) this.requestRender();
+    if (this.caps.sync(s, this.blobs, this.x.held.step, this.gizmoInput.dragging || this.sliding, this.x.held)) this.requestRender();
   }
 
   /** V4e3: a panel offset slider is held (true) or released (app.ts wires the planes panel). */
@@ -1156,9 +1156,9 @@ export class Viewport {
     this.settleCaps();
   }
 
-  /** VU7b-2: where a User Combination's contour values come from (app.ts wires the feed). */
-  setCombinationSource(source: () => CombinationColumnOf | null): void {
-    this.sources.combination = source;
+  /** VU7b-2, VU16, VU10: where the column contours' values come from (app.ts wires the feeds). */
+  setColumnSources(sources: ColumnSources): void {
+    Object.assign(this.sources, sources);
     this.derive();
     this.recolour(this.store.get());
     this.settleCaps();
@@ -1179,8 +1179,8 @@ export class Viewport {
     }
     if (v.state === "element") return elementColours(s, v, info, this.blobs, this.x.held.step, drawn.lineMap, drawn.triMap);
     if (v.state === "combination") return combinationColours(v, info, this.blobs, this.x.held.combination, drawn.lineMap, drawn.triMap);
-    if (v.state === "difference") return differenceColours(v, info, this.blobs, drawn.lineMap, drawn.triMap);
-    if (v.state === "user") return userResultColours(v, info, this.blobs, drawn.lineMap, drawn.triMap);
+    if (v.state === "difference") return differenceColours(v, info, this.blobs, this.x.held.difference, drawn.lineMap, drawn.triMap);
+    if (v.state === "user") return userResultColours(v, info, this.blobs, this.x.held.userResult, drawn.lineMap, drawn.triMap);
     return contourColours(s, v, info, this.blobs, this.x.held.step, drawn.lineMap, drawn.triMap);
   }
 

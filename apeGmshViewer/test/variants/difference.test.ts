@@ -20,7 +20,7 @@ import { compareStagesOf } from "../../src/main/compareStages.ts";
 import { ResultsHost } from "../../src/main/results.ts";
 import { openModel } from "../../src/reader/node.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
-import { differenceHeld, VariantRunner, type VariantDoor } from "../../src/renderer/contour.ts";
+import { VariantRunner, type VariantDoor } from "../../src/renderer/contour.ts";
 import { differenceColumn, MAGNITUDE } from "../../src/state/contour.ts";
 import { contourView, deformOf, differencePlanOf, noticesOf } from "../../src/state/selectors.ts";
 import { reduce } from "../../src/state/reduce.ts";
@@ -88,11 +88,11 @@ async function compared() {
   h.store.dispatch({ type: "setContourField", field: "DISPLACEMENT", component: "DISPLACEMENT/Uy" });
   h.store.dispatch({ type: "variantCompare", row: { index: 1, label: "Cracked" } });
   await until(() => h.store.get().variants.compare?.status === "open", "the compare set");
-  return { h, off, asked };
+  return { h, off, asked, runner };
 }
 
 test("the difference is the window variant minus the compare variant, node by node, at the step shown (closed form)", async () => {
-  const { h, off, asked } = await compared();
+  const { h, off, asked, runner } = await compared();
   h.store.dispatch({ type: "setDifference", on: true });
   await until(() => contourView(h.store.get()).state === "difference", "the difference view");
   const v = contourView(h.store.get());
@@ -104,7 +104,7 @@ test("the difference is the window variant minus the compare variant, node by no
   const model = await openModel(UNCRACKED.model);
   const x = new Map<number, number>();
   model.nodeIds.forEach((id, i) => x.set(id, model.nodeCoords[3 * i]!));
-  const held = differenceHeld.current!;
+  const held = runner.heldDifference!;
   assert.equal(held.key, v.key);
   assert.equal(held.ids.length, 15);
   held.ids.forEach((id, i) => {

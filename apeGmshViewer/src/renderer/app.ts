@@ -81,17 +81,23 @@ viewport.setStationsSource(() => effects.stationsOfStep());
 // VU7b-2 (ADR 0130 D4): the User Combination shown, read through main's `user:readCase` and combined by VU4's
 // evaluator (effects.ts `userCombinationColumn`); its values stay in the feed, as a step's stay in the effects.
 const combinations = new CombinationFeed(store, effects.combinationColumn);
-viewport.setCombinationSource(() => combinations.held);
 // VU16 (ADR 0130 D7): the user result picked, read through main's `user:readResult` (which refuses a stale entry);
-// its column stays in renderer/contour.ts `userResultHeld`, which the viewport, the caps and the manifest read.
+// its column stays in the feed (`held`).
 const userResults = new UserResultFeed(store, effects.userResultColumn);
 // VU10 (ADR 0132 D9): main's study, a switch, the compare set and the difference, through main's variant doors
 // (effects.ts `variantDoor`, which fails closed on a preload without them): a variant is named by row index and
 // label, never a path. The difference is subtracted from the window's own step (the effects'), and its column
-// stays in renderer/contour.ts `differenceHeld`.
-const variantRunner = new VariantRunner(store, blobs, effects.variantDoor(), () => effects.currentStep());
+// stays in the runner (`heldDifference`). VU19: the compare user result is kept in the user-result feed's holder,
+// so it is drawn as any user result.
+const variantRunner = new VariantRunner(store, blobs, effects.variantDoor(), () => effects.currentStep(), userResults.holder);
+// ADR 0145 D1: the viewport holds the three columns in SceneInputs.held (its surfaces and caps draw them); the agent
+// render's manifest reads the same three feeds.
+const columns = { combination: () => combinations.held, userResult: () => userResults.held, difference: () => variantRunner.heldDifference };
+viewport.setColumnSources(columns);
 // VU9b (ADR 0130 A4): the combination authoring panel, below the sets; the phase bar's + Combination opens it.
 // Its check is the effects' (the readers' rules, then VU4's evaluator), its save main's `combinations:save`.
+// A module `let` that stays (scripts/adr0145-baseline.json): this is the renderer bundle's entry, which no module or test
+// imports, so its scope is one window's; the panel is mounted in the list's order and the phase bar's opener reads it.
 let combine: ReturnType<typeof mountCombine> | null = null;
 const panels = [
   combinations.start(),
@@ -297,7 +303,7 @@ async function main() {
       // VU9a: the job's `<stem>.workspace.h5`, read (never written) before the shots, so a still shows its sets and verdicts.
       if (job.mode === "render") await effects.readWorkspace();
     }
-    await runAgentMode({ store, blobs, effects, viewport, bridge: renderBridge, layout: stillLayout, combination: () => combinations.held });
+    await runAgentMode({ store, blobs, effects, viewport, bridge: renderBridge, layout: stillLayout, columns: () => ({ combination: columns.combination(), userResult: columns.userResult(), difference: columns.difference() }) });
     return;
   }
   if (cfg.mode === "view") {
