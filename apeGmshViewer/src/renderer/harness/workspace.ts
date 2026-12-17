@@ -78,7 +78,8 @@ export async function captureWorkspace(ctx: HarnessContext, settle: (ms?: number
   store.dispatch({ type: "setNodes", on: false });
   // A set switch: another model opens, and the last set's workspace leaves the panel at once (nothing is saved against it).
   const model = store.get().artifacts.model?.path ?? "";
-  store.dispatch({ type: "fileOpened", artifact: "model", path: model.replace(/(\.h5)$/i, "-other$1") });
+  // The workspace leaves the panel as the reducer's `workspaceForAnotherModel` does; no read is asked for, since the path names no file (a `fileOpened` of it is a request the effects now read).
+  store.dispatch({ type: "workspaceRead", read: null });
   await shot("workspace-switch");
   // That path names no file: open the real model again, so nothing after this step runs against a model that is not there.
   if (!(await effects.open(model))) throw new Error(`capture: the model ${model} did not read again after the set switch: ${store.get().artifacts.model?.error}`);

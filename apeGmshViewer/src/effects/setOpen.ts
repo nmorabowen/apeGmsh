@@ -58,7 +58,7 @@ export function setOpenJob(store: Store, blobs: BlobStore, bridge: Bridge, opts:
   const geometryReadable = typeof bridge.openGeometry === "function";
   const geometryWanted = (s: State): boolean => geometryReadable && wants(s.artifacts.geometry);
   /** The request out, stopped when its key stops being wanted. */
-  let active: { key: string; cancelled: boolean; stop: (() => void) | null } | null = null;
+  let active: { key: string; cancelled: boolean; stop: (() => void) | null; window: Promise<void> | null } | null = null;
   const key = (s: State): string | null => {
     const parts: string[] = [];
     if (wants(s.artifacts.model)) parts.push(`model:${s.artifacts.model.path}`);
@@ -91,19 +91,22 @@ export function setOpenJob(store: Store, blobs: BlobStore, bridge: Bridge, opts:
     // What is wanted is asked and not landed: a key that is still wanted after a landing is read again (the file changed during the read).
     landed: () => false,
     run: (s, k) => {
-      const me = { key: k, cancelled: false, stop: null as (() => void) | null };
+      const me = { key: k, cancelled: false, stop: null as (() => void) | null, window: null as Promise<void> | null };
       active = me;
       const model = wants(s.artifacts.model) ? s.artifacts.model.path : null;
       const geometry = geometryWanted(s) ? s.artifacts.geometry!.path : null;
       const changed = (a: ArtifactInfo | null | undefined): boolean => wants(a) && a.stale && !artifactReading(a);
       // A set rewritten on disk (D1 rewrites both siblings every run) is read once the window has passed, so the model and its geometry land together.
       const windowed = (changed(s.artifacts.model) || changed(s.artifacts.geometry)) && s.artifacts.model?.status === "ready" && s.artifacts.geometry?.status === "ready";
-      return (async (): Promise<SetRead> => {
-        // Past the listener, as the read always started: a burst of opens in one tick asks main for the last wanted set only.
-        if (windowed) await new Promise<void>((resolve) => {
+      if (windowed) {
+        me.window = new Promise<void>((resolve) => {
           const t = setTimeout(resolve, opts.windowMs);
           me.stop = () => (clearTimeout(t), resolve());
         });
+      }
+      return (async (): Promise<SetRead> => {
+        // Past the listener, as the read always started: a burst of opens in one tick asks main for the last wanted set only.
+        if (me.window) await me.window;
         else await undefined;
         if (me.cancelled) throw new Refusal("the read was stopped");
         // A throw of the bridge is the file's failure, said: never a read left "opened".
@@ -130,6 +133,8 @@ export function setOpenJob(store: Store, blobs: BlobStore, bridge: Bridge, opts:
       const k = key(s);
       return k === null ? null : { key: k, status: "loading" };
     },
+    // A windowed request is not being read until its window has passed: a change in the window is part of it, not a change during the read.
+    start: (k) => (active?.key === k ? active.window : null),
     // The artifacts say they are being read (`fileOpened` clears `stale`), once the request is made: a file that changed on disk is opened again.
     begin: () => {
       const s = store.get();
@@ -148,11 +153,13 @@ export function setOpenJob(store: Store, blobs: BlobStore, bridge: Bridge, opts:
         return out;
       }
       const out: Event[] = [];
+      /** Failures are reported after the landing: a failed sibling replaces mesh or geometry, and an event that does so before the landing would retain away the blobs just put. */
+      const failed: Event[] = [];
       let model: Extract<Event, { type: "fileLoaded"; artifact: "model" }>["load"] | null = null;
       let geometry: Extract<Event, { type: "fileLoaded"; artifact: "geometry" }>["load"] | null = null;
       const m = o.value.model;
       if (m) {
-        if (!m.res.ok) out.push(...failure("model", m.path, m.res.error));
+        if (!m.res.ok) failed.push(...failure("model", m.path, m.res.error));
         else {
           try {
             const res = m.res;
@@ -166,20 +173,20 @@ export function setOpenJob(store: Store, blobs: BlobStore, bridge: Bridge, opts:
             // One line per read, so a double load shows in the Electron log.
             console.info(`apeGmshViewer: loaded ${m.path} (read ${Math.round(model.info.readMs)} ms)`);
           } catch (err) {
-            out.push(...failure("model", m.path, caught(err)));
+            failed.push(...failure("model", m.path, caught(err)));
           }
         }
       }
       const g = o.value.geometry;
       if (g) {
-        if (!g.res.ok) out.push(...failure("geometry", g.path, g.res.error));
-        else if (!g.res.geometry) out.push(...failure("geometry", g.path, "the file has no /geometry zone"));
+        if (!g.res.ok) failed.push(...failure("geometry", g.path, g.res.error));
+        else if (!g.res.geometry) failed.push(...failure("geometry", g.path, "the file has no /geometry zone"));
         else {
           try {
             geometry = loadGeometry(g.res.geometry, blobs, g.res.sizeBytes, g.res.readMs);
             for (const w of geometry.info.warnings) console.warn(w);
           } catch (err) {
-            out.push(...failure("geometry", g.path, caught(err)));
+            failed.push(...failure("geometry", g.path, caught(err)));
           }
         }
       }
@@ -187,7 +194,7 @@ export function setOpenJob(store: Store, blobs: BlobStore, bridge: Bridge, opts:
       if (model && geometry) out.push({ type: "setLoaded", model, geometry });
       else if (model) out.push({ type: "fileLoaded", artifact: "model", load: model });
       else if (geometry) out.push({ type: "fileLoaded", artifact: "geometry", load: geometry });
-      return out;
+      return [...out, ...failed];
     },
     abandon: (k) => {
       if (active?.key !== k) return;

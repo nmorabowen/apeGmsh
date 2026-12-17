@@ -43,6 +43,8 @@ type Answer = "ok" | "refuse" | "throw" | "reject";
 /** A bridge that records every ask, holds the answers of the paths the test says to hold, and answers the rest at once. */
 function rig(opts: { hold?: string[]; windowMs?: number; model?: Answer; geometry?: Answer } = {}) {
   const hold = new Set(opts.hold ?? []);
+  /** What each sibling answers now; a test may change it between reads. */
+  const mode = { model: opts.model, geometry: opts.geometry };
   const asked: string[] = [];
   const held: { path: string; release: () => void }[] = [];
   const answer = <T,>(path: string, kind: Answer | undefined, ok: T, bad: unknown): Promise<T> => {
@@ -56,13 +58,13 @@ function rig(opts: { hold?: string[]; windowMs?: number; model?: Answer; geometr
     return new Promise<T>((resolve, reject) => held.push({ path, release: () => settle().then(resolve, reject) }));
   };
   const bridge = {
-    openModel: (p: string) => answer(p, opts.model, { ok: true as const, model: { ...model, path: p }, provenance: { ok: true as const, zone: null } }, { ok: false as const, error: `${p} is broken` }),
-    openGeometry: (p: string) => answer(p, opts.geometry, { ok: true as const, geometry: { ...geometry, path: p }, sizeBytes: 1, readMs: 1 }, { ok: false as const, error: `${p} is broken` }),
+    openModel: (p: string) => answer(p, mode.model, { ok: true as const, model: { ...model, path: p }, provenance: { ok: true as const, zone: null } }, { ok: false as const, error: `${p} is broken` }),
+    openGeometry: (p: string) => answer(p, mode.geometry, { ok: true as const, geometry: { ...geometry, path: p }, sizeBytes: 1, readMs: 1 }, { ok: false as const, error: `${p} is broken` }),
   } as unknown as Bridge;
   const store = new Store();
   const blobs = new BlobStore();
   const effects = new Effects(store, blobs, bridge, { setWindowMs: opts.windowMs ?? 5 });
-  return { asked, held, store, blobs, effects, done: () => effects.dispose() };
+  return { asked, held, mode, store, blobs, effects, done: () => effects.dispose() };
 }
 
 /** What the store shows of the two artifacts. */
@@ -435,4 +437,53 @@ test("the store counts a failed read of a changed file, and a change after the r
   assert.equal(s.artifacts.model?.misses, 0, "a change after the re-reads ran out");
   const calm = fail(reduce(reduce(s, { type: "fileOpened", artifact: "model", path: A }), { type: "fileOpened", artifact: "model", path: A }));
   assert.equal(calm.artifacts.model?.misses, 0, "a failure the file did not change under is not counted");
+});
+
+test("(g) a loaded set reloaded with one sibling failing keeps the blobs of the sibling that loaded", async () => {
+  for (const failing of ["model", "geometry"] as const) {
+    const x = rig({ windowMs: 10 });
+    try {
+      x.effects.openSet({ model: A, geometry: GA, results: null });
+      await flush();
+      assert.equal(x.store.get().artifacts.geometry?.status, "ready");
+      x.mode[failing] = "refuse";
+      x.store.dispatch({ type: "fileChanged", path: A });
+      x.store.dispatch({ type: "fileChanged", path: GA });
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(x.store.get().artifacts[failing]?.status, "failed", failing);
+      const refs = blobRefsOf(x.store.get());
+      assert.ok(refs.length > 0);
+      assert.deepEqual(refs.filter((r) => !x.blobs.has(r)).map((r) => r.id), [], `${failing} failed: every blob the state holds is in the store`);
+    } finally {
+      x.done();
+    }
+  }
+});
+
+test("(d) changes inside the window of a loaded set cost the reads the window coalesces, and nothing is being read until it has passed", async () => {
+  const cases: [string, string[], string[]][] = [
+    ["A,A", [A, A], [A]],
+    ["A,GA,A", [A, GA, A], [A, GA]],
+    ["A,GA,GA", [A, GA, GA], [A, GA]],
+  ];
+  for (const [name, changes, extra] of cases) {
+    const x = rig({ windowMs: 80 });
+    try {
+      x.effects.openSet({ model: A, geometry: GA, results: null });
+      await flush();
+      const base = x.asked.length;
+      for (let i = 0; i < changes.length; i++) {
+        x.store.dispatch({ type: "fileChanged", path: changes[i]! });
+        await new Promise((r) => setTimeout(r, 15));
+        const a = x.store.get().artifacts;
+        assert.deepEqual([a.model?.reading ?? false, a.geometry?.reading ?? false], [false, false], `${name}: not read while the window waits`);
+      }
+      await new Promise((r) => setTimeout(r, 400));
+      assert.deepEqual(x.asked.slice(base), extra, name);
+      assert.equal(x.store.get().artifacts.model?.stale, false);
+      assert.equal(x.store.get().artifacts.geometry?.stale, false);
+    } finally {
+      x.done();
+    }
+  }
 });
