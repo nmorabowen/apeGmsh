@@ -315,7 +315,7 @@ test("the compiler turns a user-result shot into the pick, and refuses one the f
   await feed.check();
   assert.deepEqual(viewVerdict(store.get(), shot, plan.plan, { contour: true, deform: false }), { kind: "shown" });
   // The manifest states it from the column on screen.
-  const entry = manifestEntry(store.get(), { shot, png: "a.png", image: [16, 10], camera: { eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1], fov: 30 }, layout: null, blobs, step: null });
+  const entry = manifestEntry(store.get(), { shot, png: "a.png", image: [16, 10], camera: { eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1], fov: 30 }, layout: null, blobs, step: null, userResult: feed.held });
   const m = entry.contour;
   assert.ok(m && m.drawn, JSON.stringify(m));
   if (!m.drawn) return;

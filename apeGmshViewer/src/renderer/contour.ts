@@ -349,7 +349,7 @@ export class ColumnFeed<W extends { key: string }, A, R extends { key: string },
 }
 
 /** Where a feed keeps the column of its latest answer: the feed's own, or one it shares with another feed of its window. */
-export interface ColumnHolder<H> {
+interface ColumnHolder<H> {
   current: H | null;
 }
 
