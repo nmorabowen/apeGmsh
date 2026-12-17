@@ -32,7 +32,9 @@ import { columnOf, NO_DATA_RGB, primitiveColours, vertexValues } from "../../src
 import { reduce, userEventOf } from "../../src/state/reduce.ts";
 import { contourView, deformOf, deformView, differencePlanOf, noticesOf, userResultPickOf, userResultRequestOf } from "../../src/state/selectors.ts";
 import type { State } from "../../src/state/types.ts";
-import { harness } from "../contour/harness.ts";
+import type { SceneInputs } from "../../src/renderer/sceneInputs.ts";
+import { harness, until } from "../contour/harness.ts";
+import { viewportOver, type Opened } from "../contract/headless.ts";
 import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
@@ -159,6 +161,25 @@ test("the User Results group offers footfall, state-free on the nodes, with its 
   assert.deepEqual(g.rows.map((r) => [r.text, r.pick]), [["footfall (nodal, state-free)", { name: "footfall", components: PG.components }]]);
   assert.equal(g.note, null, "nothing is listed only");
   assert.deepEqual(userResultPickOf(store.get(), "footfall").ok, true);
+});
+
+test("the viewport carries the feed's column into SceneInputs.held.userResult, wired through setColumnSources as app.ts wires it (#3410 review)", async () => {
+  const h = await plateSet();
+  const v = viewportOver(h as unknown as Opened);
+  try {
+    v.viewport.setColumnSources({ combination: () => null, userResult: () => h.feed.held, difference: () => null });
+    const held = () => (v.viewport as unknown as { x: SceneInputs }).x.held;
+    assert.equal(held().userResult, null, "nothing read yet");
+    h.store.dispatch({ type: "setColourBy", by: "contour" });
+    h.store.dispatch({ type: "setContourField", field: "footfall", component: RATIO, source: "user" });
+    await h.feed.check();
+    await until(() => contourView(h.store.get()).state === "user", "the user-result view");
+    v.frames.flush();
+    assert.ok(h.feed.held !== null, "precondition: the feed holds the column");
+    assert.equal(held().userResult, h.feed.held, "the scene is coloured from the column the feed holds, the one the manifest states");
+  } finally {
+    v.dispose();
+  }
 });
 
 test("footfall_ratio drawn on the plate equals W3's DATA to 1e-12, and a NaN node is no data", async () => {

@@ -110,7 +110,9 @@ function isKnown(failure: string): boolean {
 /**
  * O2's other half (ADR 0145 D4): frames the scripted walk asks for while the
  * scene has not changed, at most, per fixture (scripts/adr0145-baseline.json
- * `idle`). Measured on 9e6143d3; S7 lowers each to 0. Raising one is a
+ * `idle`). Measured on 9e6143d3; S7 lowers each to 0. Exceeded fails the
+ * walk; beaten prints a diagnostic only (lower it by hand). Its keys are
+ * exactly FIXTURES' results names (the test below). Raising one is a
  * maintainer gate.
  */
 const IDLE_PIN: Readonly<Record<string, number>> = BASELINE.idle;
@@ -135,6 +137,16 @@ const reactionSet = await makeReactionSet(join(tmp, "set"));
 FIXTURES.push([reactionSet.model, reactionSet.results]);
 after(() => rmSync(tmp, { recursive: true, force: true }));
 const path = (name: string) => (/[\\/]/.test(name) ? name : fixture(name));
+
+test("IDLE_PIN names exactly the fixtures the walk runs: a key for no fixture, or a fixture with no key, fails", () => {
+  const walked = FIXTURES.map(([, r]) => r.split(/[\\/]/).pop()!).sort();
+  const pinned = Object.keys(IDLE_PIN).sort();
+  assert.deepEqual(
+    { unknown: pinned.filter((k) => !walked.includes(k)), unpinned: walked.filter((k) => !pinned.includes(k)) },
+    { unknown: [], unpinned: [] },
+    "scripts/adr0145-baseline.json `idle`: delete a key no fixture walks; a new fixture needs its measured pin (a maintainer gate)",
+  );
+});
 
 /** Every overlay card on, the deformed shape and its reference ghost on: the state each walk starts from. */
 const SETUP: Event[] = [

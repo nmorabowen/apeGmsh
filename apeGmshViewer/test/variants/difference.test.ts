@@ -25,7 +25,9 @@ import { differenceColumn, MAGNITUDE } from "../../src/state/contour.ts";
 import { contourView, deformOf, differencePlanOf, noticesOf } from "../../src/state/selectors.ts";
 import { reduce } from "../../src/state/reduce.ts";
 import type { CompareIn, State, VariantsIn } from "../../src/state/types.ts";
+import type { SceneInputs } from "../../src/renderer/sceneInputs.ts";
 import { harness, until } from "../contour/harness.ts";
+import { viewportOver, type Opened } from "../contract/headless.ts";
 
 const FIX = (p: string) => fileURLToPath(new URL(`../fixtures/vu10/${p}`, import.meta.url));
 const UNCRACKED = { model: FIX("plate_uncracked.h5"), results: FIX("plate_uncracked.ladruno") };
@@ -116,6 +118,23 @@ test("the difference is the window variant minus the compare variant, node by no
   // The compare step was asked by stage, step and request number only: never a path.
   assert.deepEqual(Object.keys(asked[0] as object).sort(), ["seq", "stage", "step"]);
   off();
+});
+
+test("the viewport carries the runner's difference into SceneInputs.held.difference, wired through setColumnSources as app.ts wires it (#3410 review)", async () => {
+  const { h, off, runner } = await compared();
+  const v = viewportOver(h as unknown as Opened);
+  try {
+    v.viewport.setColumnSources({ combination: () => null, userResult: () => null, difference: () => runner.heldDifference });
+    const held = () => (v.viewport as unknown as { x: SceneInputs }).x.held;
+    h.store.dispatch({ type: "setDifference", on: true });
+    await until(() => contourView(h.store.get()).state === "difference", "the difference view");
+    v.frames.flush();
+    assert.ok(runner.heldDifference !== null, "precondition: the runner holds the difference");
+    assert.equal(held().difference, runner.heldDifference, "the scene is coloured from the difference the runner holds, the one the manifest states");
+  } finally {
+    v.dispose();
+    off();
+  }
 });
 
 test("a difference is never offered as a deformed shape, and the window's own deformed shape returns with it off", async () => {
