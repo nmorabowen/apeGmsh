@@ -250,6 +250,7 @@ export class Job<V> {
     if (this.spec.landed) return this.spec.landed(s, key);
     const st = this.status(s);
     if (st?.key !== key) return false;
+    // A failure this job did not make (`f` is another key's or none) stands: it honours another writer of the slot. Tests inject failures that way; no production writer does today.
     const f = this.failed;
     return (st.status === "failed" && (f?.key !== key || (!f.forgotten && sameFull(f.full, this.fullKey(s))))) || (st.status === "ready" && this.cache?.key === key && sameFull(this.cache.full, this.fullKey(s)));
   }

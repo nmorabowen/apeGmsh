@@ -403,6 +403,67 @@ test("(b) disposing the effects cancels the scan running in main", async () => {
   assert.ok(h.calls.cancels.includes(held[0]!.req.scanId), "main is told to stop the scan of a closed window");
 });
 
+test("(b) a burst of picks in one tick asks main for the last scan only: no scan is started for an intermediate field", async () => {
+  const h = await open(STAGED, [nodal("displacement_x"), range("history")]);
+  try {
+    await quiesce(h);
+    const asked = h.calls.scans.length;
+    const cancelled = h.calls.cancels.length;
+    for (const c of ["y", "z", "x", "y", "z", "x"]) h.store.dispatch(nodal(`displacement_${c}`));
+    await quiesce(h);
+    assert.equal(h.calls.scans.length, asked, "x was scanned already, and every other pick was left before main was asked");
+    assert.equal(h.calls.cancels.length, cancelled, "nothing to cancel in main");
+    assert.equal(h.store.get().contour.scan?.status, "done");
+  } finally {
+    h.effects.dispose();
+  }
+});
+
+test("(b) a progress report for another scan id (the line diagram's) never becomes the contour's running record; its own does", async () => {
+  const h = await open(STAGED, [nodal("displacement_x")]);
+  try {
+    const seen: { req: ScanReq; progress: (p: { scanId: number; done: number; total: number }) => void }[] = [];
+    h.host.scan = ((req: ScanReq, progress: never, opts: never) => {
+      seen.push({ req, progress });
+      void opts;
+      return new Promise<ScanAnswer>(() => undefined);
+    }) as typeof h.host.scan;
+    h.store.dispatch(range("history"));
+    await flush();
+    assert.equal(seen.length, 1);
+    const { req, progress } = seen[0]!;
+    // The progress callbacks the bridge hands main are the effects'; the harness fans one report out to all of them.
+    progress({ scanId: req.scanId + 1, done: 2, total: 3 });
+    assert.equal(h.store.get().contour.scan?.done, 0, "another scan's report is not this one's");
+    progress({ scanId: req.scanId, done: 1, total: 3 });
+    assert.equal(h.store.get().contour.scan?.done, 1, "its own report is");
+  } finally {
+    h.effects.dispose();
+  }
+});
+
+test("(c) a scan main answers `changed` fails and marks the results file changed, so it is read again", async (t) => {
+  t.mock.method(console, "error", () => undefined);
+  const h = await open(STAGED, [nodal("displacement_x")]);
+  try {
+    const events: string[] = [];
+    const dispatch = h.store.dispatch.bind(h.store);
+    h.store.dispatch = ((e: Event) => (events.push(e.type), dispatch(e))) as typeof h.store.dispatch;
+    const fault = faultingScans(h);
+    // Once: the file is then read again, and the scan of the new read is the real one.
+    fault.now = (req) => {
+      fault.now = null;
+      return Promise.resolve({ ok: false, scanId: req.scanId, error: "the file changed", changed: true } as unknown as ScanAnswer);
+    };
+    h.store.dispatch(range("history"));
+    await until(() => events.includes("fileChanged"), "the file marked changed");
+    await flush();
+    assert.ok(events.includes("fileChanged"), `the file is marked changed: ${events.join(",")}`);
+  } finally {
+    h.effects.dispose();
+  }
+});
+
 // ---- (c) a persistent failure ---------------------------------------------------------------
 
 test("(c) a scan main refuses ends failed with its reason, never running, and asked again later it is tried again", async (t) => {

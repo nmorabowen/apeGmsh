@@ -152,6 +152,8 @@ interface Active {
   id: number;
   key: string;
   cancelled: boolean;
+  /** main was asked (or the first step read): before that there is nothing to cancel there */
+  started: boolean;
 }
 
 type ScanProgress = Parameters<NonNullable<Bridge["onScanProgress"]>>[0] extends (p: infer P) => void ? P : never;
@@ -179,6 +181,10 @@ export function contourScanJob(store: { get(): State; dispatch(e: Event): void }
     const st = stageOf(s)!;
     const total = st.time.length;
     if (typeof bridge.readResultsStep !== "function") throw new Refusal("this build has no results reader");
+    // Past the listener, as the scan always started: a burst of picks in one tick asks main for the last one only.
+    await undefined;
+    if (me.cancelled) throw new Refusal("the history scan was stopped");
+    me.started = true;
     let lo = Infinity;
     let hi = -Infinity;
     let lastProgress = performance.now();
@@ -187,6 +193,7 @@ export function contourScanJob(store: { get(): State; dispatch(e: Event): void }
         .readResultsStep({ path: info.path, stage: st.id, step: k, seq: -me.id, tensor: d.components })
         .catch((err: unknown) => ({ ok: false as const, seq: -me.id, error: err instanceof Error ? err.message : String(err) }));
       if (me.cancelled) throw new Refusal("the history scan was stopped");
+    me.started = true;
       if (!res.ok) throw new ScanRefusal(res.error, "changed" in res && res.changed === true);
       let r: { min: number; max: number } | null;
       try {
@@ -215,11 +222,16 @@ export function contourScanJob(store: { get(): State; dispatch(e: Event): void }
   /** Main's scan of the stored components (V4c2b: a node-located topology carries the plan, so main measures the values drawn). */
   async function mainScan(s: State, me: Active, m: ContourMeasure, plan: ExtrapPlan | undefined): Promise<ScanRead> {
     if (typeof bridge.scanResults !== "function") throw new Refusal("this build has no history scan");
+    // Past the listener, as the scan always started: a burst of picks in one tick asks main for the last one only.
+    await undefined;
+    if (me.cancelled) throw new Refusal("the history scan was stopped");
+    me.started = true;
     const st = stageOf(s)!;
     const res = await bridge
       .scanResults({ path: s.results!.path, stage: st.id, components: m.component.datasets, magnitude: m.component.magnitude, scanId: me.id, ...(m.state === "element" ? { source: "element" as const } : {}), ...(plan ? { plan } : {}) })
       .catch((err: unknown) => ({ ok: false as const, scanId: me.id, error: err instanceof Error ? err.message : String(err) }));
     if (me.cancelled) throw new Refusal("the history scan was stopped");
+    me.started = true;
     if (res.scanId !== me.id) throw new Refusal(`main answered scan ${res.scanId} to scan ${me.id}`);
     if (res.ok) return { min: res.min, max: res.max, total: res.steps };
     if ("cancelled" in res && res.cancelled) throw new Refusal("the history scan was cancelled");
@@ -239,7 +251,7 @@ export function contourScanJob(store: { get(): State; dispatch(e: Event): void }
       const kept = done.get(s.results!)?.get(key);
       if (kept) return kept;
       let go: Promise<ScanRead>;
-      const me: Active = { id: nextId(), key, cancelled: false };
+      const me: Active = { id: nextId(), key, cancelled: false, started: false };
       try {
         // VA6d: main's scan reads stored components only, so a derived scalar's history is scanned here, step by step.
         const derived = m.state === "element" ? derivedReadOf(m.component, stageOf(s)!, s, blobs) : null;
@@ -293,7 +305,7 @@ export function contourScanJob(store: { get(): State; dispatch(e: Event): void }
       if (!run || run.key !== key) return;
       run.cancelled = true;
       active = null;
-      if (typeof bridge.cancelResultsScan === "function") void bridge.cancelResultsScan(run.id).catch(() => undefined);
+      if (run.started && typeof bridge.cancelResultsScan === "function") void bridge.cancelResultsScan(run.id).catch(() => undefined);
     },
   };
   return {
