@@ -29,7 +29,7 @@ import { reduce } from "../../src/state/reduce.ts";
 import { contourView, resultsPairing } from "../../src/state/selectors.ts";
 import type { Decl, DeclPath, ResultsInfo, ResultsStage, State } from "../../src/state/types.ts";
 import { opened, until } from "../contour/harness.ts";
-import { over } from "../sceneFeed.ts";
+import { over, drew } from "../sceneFeed.ts";
 import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
@@ -526,7 +526,7 @@ test("H1: LineDiagramLayer.sync hides the diagram when s.deform.on is true and t
     const scene = over(h.effects);
 
     // Undeformed: layer is visible
-    assert.equal(layer.sync(h.store.get(), h.blobs, scene(h.store.get(), h.blobs)), true);
+    assert.equal(drew(layer.root, () => layer.sync(h.store.get(), h.blobs, scene(h.store.get(), h.blobs))), true);
     assert.equal(layer.root.visible, true);
 
     // Enable s.deform.on:
@@ -538,22 +538,22 @@ test("H1: LineDiagramLayer.sync hides the diagram when s.deform.on is true and t
     assert.notEqual(valid.key, "base", "the displacement is here: SceneInputs.positions is the deformed shape");
 
     // 1. Valid positions show the layer:
-    assert.equal(layer.sync(sDef, h.blobs, x), true);
+    assert.equal(drew(layer.root, () => layer.sync(sDef, h.blobs, x)), true);
     assert.equal(layer.root.visible, true);
 
     // 2. The undeformed mesh (the displacement is not here yet) while s.deform.on is true hides the layer:
-    assert.equal(layer.sync(sDef, h.blobs, { ...x, positions: basePositions(sDef.mesh!, h.blobs) }), true);
+    assert.equal(drew(layer.root, () => layer.sync(sDef, h.blobs, { ...x, positions: basePositions(sDef.mesh!, h.blobs) })), true);
     assert.equal(layer.root.visible, false);
 
     // 3. Positions of another displacement (a scrub: the held shape of the step before) hide it:
-    assert.equal(layer.sync(sDef, h.blobs, x), true);
+    assert.equal(drew(layer.root, () => layer.sync(sDef, h.blobs, x)), true);
     assert.equal(layer.root.visible, true);
     const stale = { ...valid, key: "stale-key", disp: { ...valid.disp!, key: "stale-key" } };
-    assert.equal(layer.sync(sDef, h.blobs, { ...x, positions: stale }), true);
+    assert.equal(drew(layer.root, () => layer.sync(sDef, h.blobs, { ...x, positions: stale })), true);
     assert.equal(layer.root.visible, false);
 
     // 4. When dv.state is unavailable/refused while s.deform.on is true, layer hides even with the deformed positions of before:
-    assert.equal(layer.sync(sDef, h.blobs, x), true);
+    assert.equal(drew(layer.root, () => layer.sync(sDef, h.blobs, x)), true);
     assert.equal(layer.root.visible, true);
     const sNoDisp: State = {
       ...sDef,
@@ -562,11 +562,11 @@ test("H1: LineDiagramLayer.sync hides the diagram when s.deform.on is true and t
         stages: sDef.results!.stages.map((st, idx) => (idx === 0 ? { ...st, nodal: [] } : st)),
       },
     };
-    assert.equal(layer.sync(sNoDisp, h.blobs, over(h.effects)(sNoDisp, h.blobs)), true);
+    assert.equal(drew(layer.root, () => layer.sync(sNoDisp, h.blobs, over(h.effects)(sNoDisp, h.blobs))), true);
     assert.equal(layer.root.visible, false);
-    assert.equal(layer.sync(sDef, h.blobs, x), true);
+    assert.equal(drew(layer.root, () => layer.sync(sDef, h.blobs, x)), true);
     assert.equal(layer.root.visible, true);
-    assert.equal(layer.sync(sNoDisp, h.blobs, { ...over(h.effects)(sNoDisp, h.blobs), positions: valid }), true);
+    assert.equal(drew(layer.root, () => layer.sync(sNoDisp, h.blobs, { ...over(h.effects)(sNoDisp, h.blobs), positions: valid })), true);
     assert.equal(layer.root.visible, false);
 
     // 5. Effects.syncLineDiagram also hides the diagram (min/max null) and emits notice when s.deform.on && dv.state is unavailable:

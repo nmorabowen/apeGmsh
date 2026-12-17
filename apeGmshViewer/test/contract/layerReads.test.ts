@@ -606,8 +606,10 @@ test("LayerSet: a layer syncs when a declared read is replaced, not on an undecl
   const c = (dragging: boolean): LayerContext => ({ blobs: undefined as never, dragging, report: () => {} });
   const s = { hinges: { on: false }, hover: null } as unknown as State;
   const x = { theme: "dark" } as unknown as SceneInputs;
-  assert.equal(set.sync(s, x, c(false)), true, "the first pass syncs");
-  assert.equal(set.sync(s, x, c(false)), false, "nothing replaced: no sync");
+  set.sync(s, x, c(false));
+  assert.equal(calls, 1, "the first pass syncs");
+  set.sync(s, x, c(false));
+  assert.equal(calls, 1, "nothing replaced: no sync");
   set.sync({ ...s, hover: { id: 1 } } as unknown as State, x, c(false));
   assert.equal(calls, 1, "an undeclared path replaced: no sync");
   set.sync({ ...s, hinges: { on: false } } as unknown as State, x, c(false));

@@ -76,15 +76,12 @@ export class CracksLayer {
     this.root.visible = false;
   }
 
-  private hide(): boolean {
-    const was = this.mesh.visible;
+  private hide(): void {
     this.mesh.visible = false;
     this.drawn = { discs: 0, points: 0, maxOpening: 0 };
-    return was;
   }
 
-  private hideTicks(): boolean {
-    const was = this.ticks.visible || this.ribbons.visible;
+  private hideTicks(): void {
     this.ticks.visible = false;
     this.ribbons.visible = false;
     this.traced = null;
@@ -93,27 +90,26 @@ export class CracksLayer {
     this.tickStep = null;
     this.tickStage = null;
     this.drawnShell = { ticks: 0, points: 0, unframed: 0, maxOpening: 0 };
-    return was;
   }
 
   /**
-   * Rebuild when the state, the drawn set, the deformed points or the step's crack vectors change; true when the scene
-   * changed. Everything placed comes from `x`: the step is `x.held.step`, the elements `x.drawn` shows, the points `x.points`.
+   * Rebuild when the state, the drawn set, the deformed points or the step's crack vectors change.
+   * Everything placed comes from `x`: the step is `x.held.step`, the elements `x.drawn` shows, the points `x.points`.
    */
-  sync(s: State, blobs: BlobStore, x: SceneInputs): boolean {
-    const discs = this.syncDiscs(s, blobs, x);
-    const ticks = this.syncTicks(s, blobs, x);
+  sync(s: State, blobs: BlobStore, x: SceneInputs): void {
+    this.syncDiscs(s, blobs, x);
+    this.syncTicks(s, blobs, x);
     this.root.visible = this.mesh.visible || this.ticks.visible || this.ribbons.visible;
-    return discs || ticks;
   }
 
-  /** The layered shells' ticks (state/shellCracks.ts); true when they changed. */
-  private syncTicks(s: State, blobs: BlobStore, x: SceneInputs): boolean {
+  /** The layered shells' ticks (state/shellCracks.ts). */
+  private syncTicks(s: State, blobs: BlobStore, x: SceneInputs): void {
     const at = s.phase.at;
     const field = s.cracks.on ? shellCrackFieldOf(s) : null;
     if (!field || field.groups.length === 0 || !s.mesh?.nodes || at?.kind !== "results") {
       this.tickPoints = null;
-      return this.hideTicks();
+      this.hideTicks();
+      return;
     }
     const { drawn, points: scene } = x;
     if (!drawn || !scene) throw new Error("CracksLayer.sync: a mesh with no SceneInputs.drawn or points");
@@ -123,8 +119,8 @@ export class CracksLayer {
     if (!here) {
       // As the discs: a scrub within the stage keeps the last ticks until the step arrives.
       const failed = s.resultStep?.stage === at.stage && s.resultStep.step === at.step && s.resultStep.status === "failed";
-      if (this.tickStage !== at.stage || failed) return this.hideTicks();
-      return false;
+      if (this.tickStage !== at.stage || failed) this.hideTicks();
+      return;
     }
     const st = s.results!.stages[at.stage]!;
     const deps = [s.results, at.stage, s.mesh, s.decls, drawn, field.groups.map((g) => g.id).join(",")];
@@ -141,7 +137,7 @@ export class CracksLayer {
     const { points, base, half } = this.tickPoints;
     const c = s.cracks;
     const nextKey = [this.tickPoints.gen, c.minOpening, c.scale, c.face, c.style].join("|");
-    if (this.tickKey === nextKey && here === this.tickStep && this.tickPlacedOn === scene) return false;
+    if (this.tickKey === nextKey && here === this.tickStep && this.tickPlacedOn === scene) return;
     this.tickKey = nextKey;
     this.tickPlacedOn = scene;
     this.tickStep = here;
@@ -149,7 +145,7 @@ export class CracksLayer {
     if (!points || !base) {
       this.ticks.visible = false;
       this.ribbons.visible = false;
-      return true;
+      return;
     }
     const groups: ShellTickGroup[] = field.groups.map((fg) => {
       const g = st.layers!.find((x) => x.id === fg.id)!;
@@ -195,7 +191,7 @@ export class CracksLayer {
       writeVertices(this.coreGeometry, { position: rb.core, color: rb.coreColours });
       this.core.visible = rb.segments > 0;
       this.ribbons.visible = rb.segments > 0;
-      return true;
+      return;
     }
     this.ribbons.visible = false;
     this.traced = null;
@@ -206,18 +202,18 @@ export class CracksLayer {
     for (let i = 0; i < r.colours.length; i++) r.colours[i] = toLinear(r.colours[i]!);
     writeVertices(this.tickGeometry, { position: r.positions, color: r.colours });
     this.ticks.visible = r.ticks > 0;
-    return true;
   }
 
-  /** The solids' discs (state/cracks.ts); true when they changed. */
-  private syncDiscs(s: State, blobs: BlobStore, x: SceneInputs): boolean {
+  /** The solids' discs (state/cracks.ts). */
+  private syncDiscs(s: State, blobs: BlobStore, x: SceneInputs): void {
     const at = s.phase.at;
     const field = s.cracks.on ? crackFieldOf(s) : null;
     if (!field || field.groups.length === 0 || !s.mesh?.nodes || at?.kind !== "results") {
       this.appliedKey = null;
       this.drawnStep = null;
       this.drawnStage = null;
-      return this.hide();
+      this.hide();
+      return;
     }
     const { drawn, points: scene } = x;
     if (!drawn || !scene) throw new Error("CracksLayer.sync: a mesh with no SceneInputs.drawn or points");
@@ -231,9 +227,10 @@ export class CracksLayer {
         this.appliedKey = null;
         this.drawnStep = null;
         this.drawnStage = null;
-        return this.hide();
+        this.hide();
+        return;
       }
-      return false;
+      return;
     }
     const deps = [s.results, at.stage, s.mesh, s.decls, drawn, field.components.join(",")];
     if (!this.points || this.points.deps.some((d, i) => d !== deps[i])) {
@@ -245,19 +242,21 @@ export class CracksLayer {
     const { points, base, half } = this.points;
     const c = s.cracks;
     const nextKey = [this.points.gen, c.minOpening, c.cmap, c.scale].join("|");
-    if (this.appliedKey === nextKey && here === this.drawnStep && this.placedOn === scene) return false;
+    if (this.appliedKey === nextKey && here === this.drawnStep && this.placedOn === scene) return;
     this.placedOn = scene;
     this.drawnStep = here;
     this.drawnStage = at.stage;
     this.appliedKey = nextKey;
-    if (!points || !base) return this.hide();
+    if (!points || !base) {
+      this.hide();
+      return;
+    }
     const at3 = scene.place(points.layout, base);
     const r = buildCracks3D(at3, crackVectors(points, field, here.tensor!), { minOpening: c.minOpening, cmap: c.cmap, halfSize: half * c.scale });
     this.drawn = { discs: r.discs, points: r.points, maxOpening: r.maxOpening };
     for (let i = 0; i < r.colours.length; i++) r.colours[i] = toLinear(r.colours[i]!);
     writeVertices(this.geometry, { position: r.positions, color: r.colours });
     this.mesh.visible = r.discs > 0;
-    return true;
   }
 
   dispose(): void {

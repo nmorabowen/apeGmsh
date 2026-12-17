@@ -284,36 +284,33 @@ export class ArrowLayer {
     this.theme = mode;
   }
 
-  /** Set the pixel sizing (uniforms: no rebuild); true when it changed. */
-  protected size(z: ArrowSizing): boolean {
-    const changed = this.uniforms.uHeadPx.value !== z.headSize || this.uniforms.uThin.value !== (z.thin ? 1 : 0) || this.uniforms.uMinPx.value !== SHAFT_MIN_PX * z.scale;
+  /** Set the pixel sizing (uniforms: no rebuild). */
+  protected size(z: ArrowSizing): void {
     this.uniforms.uHeadPx.value = z.headSize;
     this.uniforms.uSpacingPx.value = z.headSize * SPACING_PER_HEAD;
     this.uniforms.uMinPx.value = SHAFT_MIN_PX * z.scale;
     this.uniforms.uMaxPx.value = SHAFT_MAX_PX * z.scale;
     this.uniforms.uThin.value = z.thin ? 1 : 0;
-    return changed;
   }
 
-  /** Hide the layer; true when it was showing. */
-  protected hide(): boolean {
-    const was = this.root.visible;
+  /** Hide the layer. */
+  protected hide(): void {
     this.root.visible = false;
-    return was;
   }
 
   /**
-   * Draw these records (hidden when there are none); true when anything was or is now drawn. The records are written
+   * Draw these records (hidden when there are none). The records are written
    * into the buffers already on the GPU while they fit (a scrub, a deform-scale drag: an update in place, ADR 0145
    * S7a); only records that outgrow them make new geometry.
    */
-  protected upload(arrows: Float32Array, combs: Float32Array, radius: number): boolean {
+  protected upload(arrows: Float32Array, combs: Float32Array, radius: number): void {
     const nArrows = arrows.length / ARROW_STRIDE;
     const nCombs = combs.length / COMB_STRIDE;
     if (nArrows === 0 && nCombs === 0) {
       // Nothing of this kind: its meshes hide too, in case the root stays up for another kind (moment arcs).
       this.lines.visible = this.cones.visible = this.combs.visible = false;
-      return this.hide();
+      this.hide();
+      return;
     }
     this.uniforms.uRadius.value = radius > 0 ? radius : 1;
     if (this.arrowRecords.write(arrows)) {
@@ -355,7 +352,6 @@ export class ArrowLayer {
     this.cones.visible = nArrows > 0;
     this.combs.visible = nCombs > 0;
     this.root.visible = true;
-    return true;
   }
 
   dispose(): void {
@@ -387,14 +383,15 @@ export class LoadsLayer extends ArrowLayer {
   private appliedDrawn: SceneDrawn | null = null;
 
   /** Placed on `x.positions`, and on the elements `x.drawn` shows (hidden set and the step's element activity). */
-  sync(s: State, blobs: BlobStore, x: SceneInputs): boolean {
+  sync(s: State, blobs: BlobStore, x: SceneInputs): void {
     if (!s.loads.on || !s.mesh || s.phase.at?.kind === "geometry") {
       this.appliedKey = null;
       this.appliedDrawn = null;
-      return this.hide();
+      this.hide();
+      return;
     }
     const { drawn, positions: full } = sceneOf("LoadsLayer", x);
-    const sized = this.size(s.loads);
+    this.size(s.loads);
     const phaseKey = s.phase.at
       ? s.phase.at.kind === "results"
         ? `results:${s.phase.at.stage}:${s.phase.at.step}`
@@ -425,11 +422,11 @@ export class LoadsLayer extends ArrowLayer {
       s.contour.targetUnits ?? "",
       this.theme,
     ].join("|");
-    if (this.root.visible && this.appliedKey === nextKey && this.appliedDrawn === drawn) return sized;
+    if (this.root.visible && this.appliedKey === nextKey && this.appliedDrawn === drawn) return;
     const geom = buildLoads3D(s, blobs, { ...drawnOpts(this.theme, full, s, blobs), shown: drawn.shown });
     this.appliedKey = geom.arrows.length || geom.combs.length ? nextKey : null;
     this.appliedDrawn = drawn;
-    return this.upload(geom.arrows, geom.combs, geom.radius);
+    this.upload(geom.arrows, geom.combs, geom.radius);
   }
 }
 
@@ -580,16 +577,17 @@ abstract class StepGlyphLayer extends ArrowLayer {
   protected abstract settingsKey(s: State): string;
   protected abstract build(s: State, blobs: BlobStore, nodal: Readonly<Record<string, Float64Array>>, nodeIds: Float64Array, opts: ReturnType<typeof drawnOpts>): StepGlyphs;
 
-  sync(s: State, blobs: BlobStore, full: FullPositions | null = null, step: StepValues | null = null): boolean {
+  sync(s: State, blobs: BlobStore, full: FullPositions | null = null, step: StepValues | null = null): void {
     const at = s.phase.at;
     const card = this.card(s);
     if (!card.on || !s.mesh || at?.kind !== "results") {
       this.appliedKey = null;
       this.drawnStep = null;
       this.drawnStage = null;
-      return this.hide();
+      this.hide();
+      return;
     }
-    const sized = this.size(card);
+    this.size(card);
     const ids = s.results?.stages[at.stage]?.nodeIds;
     // Until the step's data is here (a scrub), the last step's glyphs stay.
     const here = step && step.stage === at.stage && step.step === at.step && ids && blobs.has(ids) ? step : null;
@@ -602,11 +600,11 @@ abstract class StepGlyphLayer extends ArrowLayer {
         this.appliedKey = null;
         this.drawnStep = null;
         this.drawnStage = null;
-        return this.hide() || sized;
+        this.hide();
       }
-      return sized;
+      return;
     }
-    if (this.appliedKey === nextKey && here === this.drawnStep) return sized;
+    if (this.appliedKey === nextKey && here === this.drawnStep) return;
     const r = this.build(s, blobs, here.nodal, blobs.get(ids!) as Float64Array, drawnOpts(this.theme, full, s, blobs));
     this.drawnStep = here;
     this.drawnStage = at.stage;
@@ -614,7 +612,6 @@ abstract class StepGlyphLayer extends ArrowLayer {
     this.upload(r.arrows, NO_RECORDS, s.mesh.radius);
     // The arcs ride on the same root: it shows when either kind has a glyph.
     if (this.arcs.upload(r.arcs) > 0) this.root.visible = true;
-    return true;
   }
 
   override dispose(): void {
@@ -674,21 +671,21 @@ export class SupportsLayer extends ArrowLayer {
     this.root.add(this.arcs.root);
   }
 
-  sync(s: State, blobs: BlobStore, full: FullPositions | null = null): boolean {
+  sync(s: State, blobs: BlobStore, full: FullPositions | null = null): void {
     if (!s.supports.on || !s.mesh || s.phase.at?.kind === "geometry") {
       this.appliedKey = null;
-      return this.hide();
+      this.hide();
+      return;
     }
-    const sized = this.size({ headSize: 10, scale: s.supports.scale, thin: true });
+    this.size({ headSize: 10, scale: s.supports.scale, thin: true });
     const at = s.phase.at;
     const phaseKey = at ? (at.kind === "results" ? `results:${at.stage}` : at.kind === "stage" ? `stage:${at.index}` : at.kind) : "none";
     const nextKey = [s.mesh.linePositions.id, full ? full.key : "base", phaseKey, s.stage ?? "", s.supports.scale, this.theme].join("|");
-    if (this.root.visible && this.appliedKey === nextKey) return sized;
+    if (this.root.visible && this.appliedKey === nextKey) return;
     const g = buildSupports3D(s, blobs, drawnOpts(this.theme, full, s, blobs));
     this.appliedKey = nextKey;
     this.upload(g.arrows, NO_RECORDS, s.mesh.radius);
     if (this.arcs.upload(g.arcs) > 0) this.root.visible = true;
-    return true;
   }
 
   override dispose(): void {
@@ -715,7 +712,7 @@ export class PrincipalLayer extends ArrowLayer {
   drawnPoints = 0;
 
   /** The tensor of `x.held.step`, at the Gauss points of the elements `x.drawn` shows, placed by `x.points`. */
-  sync(s: State, blobs: BlobStore, x: SceneInputs): boolean {
+  sync(s: State, blobs: BlobStore, x: SceneInputs): void {
     const at = s.phase.at;
     const field = s.principal.on ? principalFieldOf(s) : null;
     // A field that cannot draw (every group refused) shows nothing: no step will ever carry its tensor.
@@ -724,11 +721,12 @@ export class PrincipalLayer extends ArrowLayer {
       this.drawnStep = null;
       this.drawnStage = null;
       this.drawnPoints = 0;
-      return this.hide();
+      this.hide();
+      return;
     }
     const { drawn, points: scene } = sceneOf("PrincipalLayer", x);
     const step = x.held.step;
-    const sized = this.size(s.principal);
+    this.size(s.principal);
     const tensor = step?.tensor;
     const here = step && step.stage === at.stage && step.step === at.step && tensor && field.components.every((c) => tensor[c]) ? step : null;
     if (!here) {
@@ -738,9 +736,9 @@ export class PrincipalLayer extends ArrowLayer {
         this.appliedKey = null;
         this.drawnStep = null;
         this.drawnStage = null;
-        return this.hide() || sized;
+        this.hide();
       }
-      return sized;
+      return;
     }
     const deps = [s.results, at.stage, s.mesh, s.decls, drawn, field.name];
     if (!this.points || this.points.deps.some((d, i) => d !== deps[i])) {
@@ -752,19 +750,19 @@ export class PrincipalLayer extends ArrowLayer {
     const { points, base } = this.points;
     const p = s.principal;
     const nextKey = [this.points.gen, p.show.join(","), p.head, p.cmap, p.scale, field.name].join("|");
-    if (this.appliedKey === nextKey && here === this.drawnStep && this.placedOn === scene) return sized;
+    if (this.appliedKey === nextKey && here === this.drawnStep && this.placedOn === scene) return;
     this.drawnStep = here;
     this.drawnStage = at.stage;
     this.appliedKey = nextKey;
     this.placedOn = scene;
     if (!points || !base) {
       this.drawnPoints = 0;
-      return this.hide() || sized;
+      this.hide();
+      return;
     }
     const at3 = scene.place(points.layout, base);
     const r = buildPrincipal3D(at3, principalTensors(points, field, here.tensor!), { show: p.show, head: p.head, cmap: p.cmap, scale: p.scale, radius: s.mesh.radius });
     this.drawnPoints = r.points;
     this.upload(r.arrows, NO_RECORDS, s.mesh.radius);
-    return true;
   }
 }

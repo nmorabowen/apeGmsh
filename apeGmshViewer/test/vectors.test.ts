@@ -7,6 +7,7 @@
 // rows in; the end-to-end test opens the fork-written ladruno_frame3d pair.
 
 import assert from "node:assert/strict";
+import { drew } from "./sceneFeed.ts";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -195,7 +196,7 @@ test("the layer draws tail-anchored instances, keeps them through a scrub, and h
   const s = withStage(U);
   const layer = new VectorsLayer();
   const step = { stage: 0, step: 0, nodal: rows(U, 3) };
-  assert.equal(layer.sync(s, blobs, null, step), true);
+  assert.equal(drew(layer.root, () => layer.sync(s, blobs, null, step)), true);
   assert.equal(layer.root.visible, true);
   const g = layer.lines.geometry as THREE.InstancedBufferGeometry;
   assert.equal(g.instanceCount, 3);
@@ -204,7 +205,7 @@ test("the layer draws tail-anchored instances, keeps them through a scrub, and h
   const scrub = { ...s, phase: { ...s.phase, at: { kind: "results" as const, stage: 0, step: 1 } } };
   layer.sync(scrub, blobs, null, step);
   assert.equal(layer.root.visible, true);
-  assert.equal(layer.sync({ ...s, vectors: { ...s.vectors, on: false } }, blobs, null, step), true, "turning off hides");
+  assert.equal(drew(layer.root, () => layer.sync({ ...s, vectors: { ...s.vectors, on: false } }, blobs, null, step)), true, "turning off hides");
   assert.equal(layer.root.visible, false);
   // A rotational field rides the arcs.
   layer.sync(withStage([...U, ...R], { field: "ROTATION" }), blobs, null, { stage: 0, step: 0, nodal: rows(R, 2) });

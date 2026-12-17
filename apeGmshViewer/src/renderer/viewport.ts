@@ -175,7 +175,7 @@ export class Viewport {
   /** ADR 0145 D4: a pass of state-driven writes asks for a frame iff it changed the scene's digest (sceneDigest.ts). */
   private readonly digests = new SceneDigest();
   private readonly frames = new FrameScheduler(
-    () => this.digests.of(this.scene, [this.activeTheme, this.clip.planes]),
+    () => this.digests.of(this.scene, [this.activeTheme, this.clip.planes, this.gizmos.root.visible, this.gizmos.version, this.marks.version]),
     () => this.pending || this.continuous,
     () => this.requestRender(),
   );
@@ -652,7 +652,7 @@ export class Viewport {
         if (!scene) return;
         this.onScene(s, prev);
         // ADR 0143 S3: the cut's marks (an SVG, outside the digest), then its camera, after the scene it frames is built.
-        if (this.marks.sync(s.clip.view, s.building, s.mesh ? this.sliderBox() : null)) this.requestRender();
+        this.marks.sync(s.clip.view, s.building, s.mesh ? this.sliderBox() : null);
         this.buildingCamera.sync(s, prev);
       });
     }
@@ -826,25 +826,24 @@ export class Viewport {
    */
   private syncGizmos(s: State, prev: State | null): void {
     const show = s.mesh !== null && s.phase.at?.kind !== "geometry";
-    let changed = show !== this.gizmos.root.visible;
     this.gizmos.root.visible = show;
-    if (!prev || s.clip !== prev.clip || s.mesh !== prev.mesh) changed = this.gizmos.sync(s.clip, this.sliderBox()) || changed;
+    if (!prev || s.clip !== prev.clip || s.mesh !== prev.mesh) this.gizmos.sync(s.clip, this.sliderBox());
     // ADR 0143 S1b: a held panel slider fills the plane it moves, as a drag does.
     if (this.sliding && prev && s.clip !== prev.clip) {
       const moved = s.clip.planes.find((p) => prev.clip.planes.find((q) => q.id === p.id)?.offset !== p.offset);
       if (moved) this.gizmos.setSlide(moved.id);
     }
-    if (changed || this.sliding) this.requestRender(); // the handles: the HUD pass's, outside the scene digest
   }
 
   /** V4e3: a panel offset slider is held (true) or released (app.ts wires the planes panel). */
   setSliding(on: boolean): void {
     if (this.sliding === on) return;
     this.sliding = on;
-    if (!on) this.gizmos.setSlide(null);
-    // V4e3: the caps hide while a plane is held and are sliced again once it is released.
-    this.frames.pass(() => this.syncLayers());
-    this.requestRender(); // the slide's fill and fade: the gizmo HUD's, outside the scene digest
+    // V4e3: the caps hide while a plane is held and are sliced again once it is released; the handles' fill goes with it.
+    this.frames.pass(() => {
+      if (!on) this.gizmos.setSlide(null);
+      this.syncLayers();
+    });
   }
 
   /** V4d: where the deformed shape's displacement comes from (app.ts wires the effects). */

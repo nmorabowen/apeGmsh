@@ -95,7 +95,7 @@ for (const proto of [THREE.BufferGeometry.prototype]) {
 
 /** Which layer a buffer allocation belongs to: each spec's sync, wrapped (the registry reads `sync` off the spec per pass). */
 for (const name of NAMES) {
-  const spec = LAYER_SPECS[name] as { sync: (...a: unknown[]) => boolean };
+  const spec = LAYER_SPECS[name] as { sync: (...a: unknown[]) => void };
   const orig = spec.sync;
   spec.sync = (...a: unknown[]) => {
     const was = syncing;

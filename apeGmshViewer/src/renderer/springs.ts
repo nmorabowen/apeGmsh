@@ -27,7 +27,7 @@ export class SpringsLayer extends ArrowLayer {
   private appliedDrawn: SceneDrawn | null = null;
 
   /** Placed on `x.positions`, from `x.held.step`, on the springs of the elements `x.drawn` shows (#3408: a hidden element has no arrow). */
-  sync(s: State, blobs: BlobStore, x: SceneInputs): boolean {
+  sync(s: State, blobs: BlobStore, x: SceneInputs): void {
     const at = s.phase.at;
     if (!s.springs.on || !s.mesh || at?.kind !== "results") {
       this.unjoined = 0;
@@ -35,12 +35,13 @@ export class SpringsLayer extends ArrowLayer {
       this.appliedDrawn = null;
       this.drawnStep = null;
       this.drawnStage = null;
-      return this.hide();
+      this.hide();
+      return;
     }
     const { drawn, positions: full, held } = x;
     if (!drawn || !full) throw new Error("SpringsLayer.sync: a mesh with no SceneInputs.drawn or positions");
     const step = held.step;
-    const sized = this.size(s.springs);
+    this.size(s.springs);
     // Until the step's springs are here (a scrub), the last step's arrows stay.
     const here = step && step.stage === at.stage && step.step === at.step && step.springs ? step : null;
     const nextKey = [s.mesh.linePositions.id, full.key, s.springs.scale, s.springs.colorBy, s.springs.component, s.contour.sourceUnits ?? "", s.contour.targetUnits ?? "", this.theme].join("|");
@@ -53,11 +54,11 @@ export class SpringsLayer extends ArrowLayer {
         this.appliedDrawn = null;
         this.drawnStep = null;
         this.drawnStage = null;
-        return this.hide() || sized;
+        this.hide();
       }
-      return sized;
+      return;
     }
-    if (this.appliedKey === nextKey && here === this.drawnStep && this.appliedDrawn === drawn) return sized;
+    if (this.appliedKey === nextKey && here === this.drawnStep && this.appliedDrawn === drawn) return;
     const g = buildSprings3D(s, blobs, here.springs!, { theme: this.theme, ...overlayInputs(full, s.mesh, blobs) }, drawn.shown);
     this.appliedDrawn = drawn;
     this.unjoined = g.unjoined;
@@ -65,7 +66,6 @@ export class SpringsLayer extends ArrowLayer {
     this.drawnStage = at.stage;
     this.appliedKey = nextKey;
     this.upload(g.arrows, NO_RECORDS, s.mesh.radius);
-    return true;
   }
 }
 

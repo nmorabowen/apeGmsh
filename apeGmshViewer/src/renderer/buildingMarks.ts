@@ -191,6 +191,7 @@ export class BuildingMarks {
   private axis: Vec3 | null = null;
   private tokens: ThemeTokens = themeTokens("dark");
   private key = "";
+  private rev = 0;
   /** Whether the last frame drew the off-axis mark (for the harness and the tests). */
   shown = false;
 
@@ -212,12 +213,21 @@ export class BuildingMarks {
     this.paintTraces();
   }
 
-  /** Follow the store's building view against the reference model's box; true when what is drawn changed. */
-  sync(view: BuildingView | null, b: BuildingState, box: Box | null): boolean {
+  /**
+   * Counts what `sync` has redrawn. The mark is an SVG the scene digest cannot see, so the viewport mixes this into it
+   * as an extra (ADR 0145 D4): a changed cut draws a frame.
+   */
+  get version(): number {
+    return this.rev;
+  }
+
+  /** Follow the store's building view against the reference model's box. */
+  sync(view: BuildingView | null, b: BuildingState, box: Box | null): void {
     const ready = b.status === "ready" ? b : null;
     const key = JSON.stringify([view, ready?.registration ?? null, box]);
-    if (key === this.key) return false;
+    if (key === this.key) return;
     this.key = key;
+    this.rev++;
     const traces = view && ready && box ? storyTraces(view, ready, box) : [];
     const pos: number[] = [];
     for (const t of traces) {
@@ -233,7 +243,6 @@ export class BuildingMarks {
     this.traces.visible = pos.length > 0;
     this.mark = view && ready && box ? markGeometry(view, ready, box) : null;
     this.axis = view && ready ? viewAxis(view, ready) : null;
-    return true;
   }
 
   /** How many level traces are drawn (the story band's two, or none). */

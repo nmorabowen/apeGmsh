@@ -18,7 +18,7 @@ import { ArrowLayer, LoadsLayer, screenArrow, SHAFT_MAX_PX, SHAFT_MIN_PX, SIZING
 import { compiledShader } from "./compiledShader.ts";
 import { BlobStore } from "../src/state/blobs.ts";
 import { shownRuleOf } from "../src/state/kernels/visible.ts";
-import { synced } from "./sceneFeed.ts";
+import { drew, synced } from "./sceneFeed.ts";
 import { sampleCmap } from "../src/state/contour.ts";
 import { loadModel } from "../src/state/load.ts";
 import { ARROW, ARROW_STRIDE, COMB_STRIDE, expandArrows, loadsColourPalette, THIN_LEVELS, thinningLevels } from "../src/state/loads.ts";
@@ -1535,7 +1535,7 @@ test("ADR 0145 S7a: an arrow list that shrinks to a prefix of the last one chang
   // instance count is the frame's only change (review of #3431).
   class Arrows extends ArrowLayer {
     put(records: Float32Array): boolean {
-      return this.upload(records, new Float32Array(0), 1);
+      return drew(this.root, () => this.upload(records, new Float32Array(0), 1));
     }
   }
   const layer = new Arrows();

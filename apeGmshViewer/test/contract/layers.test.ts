@@ -43,6 +43,7 @@ import type { Event, State } from "../../src/state/types.ts";
 import { opened, tick, until, withThemeTarget } from "../contour/harness.ts";
 import { atomic, digest, MOVES, seedFor, walk, type Move } from "./moves.ts";
 import { makeReactionSet } from "../spec/reactions.ts";
+import { drew as drewFrom } from "../sceneFeed.ts";
 
 const fixture = (name: string) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
 const SRC_RENDERER = fileURLToPath(new URL("../../src/renderer/", import.meta.url));
@@ -57,7 +58,7 @@ interface Layer {
 /** A registered layer made and synced through its spec. */
 const fromSpec = (spec: LayerSpec): Layer => {
   const l = spec.make();
-  return { root: l.root, sync: (s, blobs, x) => spec.sync(l, s, x, { blobs, dragging: false, report: () => {} }), dispose: () => l.dispose() };
+  return { root: l.root, sync: (s, blobs, x) => drewFrom(l.root, () => spec.sync(l, s, x, { blobs, dragging: false, report: () => {} })), dispose: () => l.dispose() };
 };
 
 /** What C2-C4 check of a registered layer beside its spec: how it is made to draw, and the property it holds instead of following the deformed shape linearly. */
