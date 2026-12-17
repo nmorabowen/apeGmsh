@@ -52,6 +52,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as THREE from "three";
+import { LAYER_SPECS } from "../../src/renderer/layers/registry.ts";
 import type { Viewport } from "../../src/renderer/viewport.ts";
 import type { Event, State } from "../../src/state/types.ts";
 import { opened, tick } from "../contour/harness.ts";
@@ -148,16 +149,21 @@ test("IDLE_PIN names exactly the fixtures the walk runs: a key for no fixture, o
   );
 });
 
-/** Every overlay card on, the deformed shape and its reference ghost on: the state each walk starts from. */
+/**
+ * Registered layers whose card the walks do not start with, and why. The walks still switch them (test/contract/moves.ts).
+ */
+const NOT_AT_SETUP: Partial<Record<Event["type"], string>> = {
+  // Started on, O1 finds its screen-plane offsets at step 0 of the scripted walk differ (2e-4) between the live and a
+  // fresh viewport on the frame fixtures, on main as on this branch: a finding of its own, not this registry's.
+  setLineDiagram: "O1 path dependence of the line diagram's offsets when started on (pre-existing, ADR 0145 S6 report)",
+};
+
+/**
+ * Every registered layer's card on (src/renderer/layers/registry.ts: a new layer is walked from its first commit, unless
+ * NOT_AT_SETUP says why not), the deformed shape and its reference ghost on: the state each walk starts from.
+ */
 const SETUP: Event[] = [
-  { type: "setHinges", on: true },
-  { type: "setSprings", on: true },
-  { type: "setCracks", on: true },
-  { type: "setPrincipal", on: true },
-  { type: "setVectors", on: true },
-  { type: "setReactions", on: true },
-  { type: "setLoads", on: true } as Event,
-  { type: "setSupports", on: true },
+  ...Object.values(LAYER_SPECS).flatMap((spec): Event[] => (spec.card && !(spec.card in NOT_AT_SETUP) ? [{ type: spec.card, on: true } as Event] : [])),
   { type: "setDeform", on: true },
   { type: "setReferenceGhost", on: true },
 ];

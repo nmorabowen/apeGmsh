@@ -6,10 +6,10 @@
   "idle": {
     "ladruno_hinges3d.ladruno": 50,
     "ladruno_springs3d.ladruno": 17,
-    "ladruno_cracks3d.ladruno": 17,
-    "ladruno_quad2d.ladruno": 9,
+    "ladruno_cracks3d.ladruno": 16,
+    "ladruno_quad2d.ladruno": 8,
     "ladruno_frame3d.ladruno": 11,
-    "ladruno_shells3d.ladruno": 21,
+    "ladruno_shells3d.ladruno": 20,
     "contour_staged.results.h5": 9,
     "reactions.results.h5": 9
   },

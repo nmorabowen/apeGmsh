@@ -28,12 +28,12 @@ import type { SceneInputs } from "../sceneInputs.ts";
 import { SpringsLayer } from "../springs.ts";
 
 /** A store path, dotted (`hinges`, `contour.sourceUnits`). Deeper paths read primitives, so a change elsewhere in the object is not a change of key. */
-export type StatePath = string;
+type StatePath = string;
 /** A SceneInputs field, or one of the held data (`held.step`): the held record is replaced when any of them is. */
-export type ScenePath = Exclude<keyof SceneInputs, "held"> | `held.${keyof SceneInputs["held"]}`;
+type ScenePath = Exclude<keyof SceneInputs, "held"> | `held.${keyof SceneInputs["held"]}`;
 
 /** What a layer reads of the viewport itself, outside the store. */
-export interface ViewportInputs {
+interface ViewportInputs {
   /** a section plane is held by a gizmo drag or a panel slider */
   readonly dragging: boolean;
 }
@@ -200,10 +200,9 @@ export const LAYER_SPECS = {
   }),
 };
 
-export type LayerName = keyof typeof LAYER_SPECS;
 type Specs = Readonly<Record<string, LayerSpec>>;
 /** The layers a set of specs makes, by name. */
-export type LayersOf<S extends Specs> = { readonly [K in keyof S]: ReturnType<S[K]["make"]> };
+type LayersOf<S extends Specs> = { readonly [K in keyof S]: ReturnType<S[K]["make"]> };
 /** The viewport's layers, by name (`viewport.hinges`). */
 export type Layers = LayersOf<typeof LAYER_SPECS>;
 
@@ -218,7 +217,7 @@ function readPath(root: unknown, path: string): unknown {
 }
 
 /** A spec's key: the value at each declared read, in declaration order. */
-export function keyOf(spec: LayerSpec, s: State, x: SceneInputs, v: ViewportInputs): unknown[] {
+function keyOf(spec: LayerSpec, s: State, x: SceneInputs, v: ViewportInputs): unknown[] {
   return [...spec.reads.map((p) => readPath(s, p)), ...spec.uses.map((p) => readPath(x, p)), ...spec.viewport.map((k) => v[k])];
 }
 

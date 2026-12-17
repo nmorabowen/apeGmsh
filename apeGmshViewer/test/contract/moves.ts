@@ -550,6 +550,16 @@ const moves = {
   setLoads: tweak(cardOf("setLoads")),
 
   setLineDiagram: lineDiagramOn,
+
+  // The Gauss point and station markers (a registered layer, renderer/gauss.ts): on, now and then off; their size.
+  setGaussPoints: (c) => {
+    if (!c.state.gaussPoints.on) return move("Gauss points on", { type: "setGaussPoints", on: true });
+    return c.rng() < 0.1 ? move("Gauss points off", { type: "setGaussPoints", on: false }) : null;
+  },
+  setGaussSize: (c) => {
+    const size = pick(c.rng, [4, 8, 14].filter((v) => v !== c.state.gaussPoints.size));
+    return move(`Gauss size ${size}`, { type: "setGaussSize", size });
+  },
   setLineDiagramComponent: lineDiagramControl("setLineDiagramComponent"),
   setLineDiagramScale: lineDiagramControl("setLineDiagramScale"),
   setLineDiagramPlane: lineDiagramControl("setLineDiagramPlane"),
@@ -607,8 +617,8 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   toggleShowOffsets: { skip: VIEWPORT + "frame offsets" },
   setNodes: { skip: VIEWPORT + "node markers" },
   setNodeSize: { skip: VIEWPORT + "node marker size" },
-  setGaussPoints: { skip: VIEWPORT + "Gauss point markers" },
-  setGaussSize: { skip: VIEWPORT + "Gauss marker size" },
+  setGaussPoints: moves.setGaussPoints,
+  setGaussSize: moves.setGaussSize,
   gaussMeasured: { skip: ANSWER + "the viewport's count of the Gauss markers it placed" },
   setPhase: moves.setPhase,
   inspectorPin: { skip: UI + "the inspector's pins" },
