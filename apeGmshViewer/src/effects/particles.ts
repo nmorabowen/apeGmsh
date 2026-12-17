@@ -153,11 +153,7 @@ export function particleIndexJob(store: Store, bridge: Bridge): { spec: JobSpec<
     attempts: 1,
     what: "the particle index read threw",
     slot: (s) => (s.particles ? { key: indexKey(s.particles.source, s.particles.path), status: s.particles.status, ...(s.particles.error !== null ? { reason: s.particles.error } : {}) } : null),
-    begin: (key) => {
-      // The index being read again is not the one the state holds: nothing is drawn from the last one.
-      landing = null;
-      return [{ type: "particlesOpened", ...indexOf(key) }];
-    },
+    begin: (key) => [{ type: "particlesOpened", ...indexOf(key) }],
     deliver: (key, o) => {
       const { source, path } = indexOf(key);
       const p = store.get().particles;
