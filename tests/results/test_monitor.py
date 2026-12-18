@@ -7,12 +7,18 @@ runs a monitored analysis on the fork build and checks the sink against
 """
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
+import textwrap
 import threading
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+import apeGmsh.results.monitor as _monitor_module
 from apeGmsh.results import MonitorData, read_monitor, tail_monitor
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "ladruno"
@@ -203,6 +209,130 @@ def test_tail_survives_a_half_appended_frame(tmp_path: Path) -> None:
 
     assert [g[0] for g in got] == list(range(4))
     np.testing.assert_allclose([g[2][0] for g in got], [0.0, 2.0, 4.0, 6.0])
+
+
+# The two halves of the cross-process test below. Each runs in its own
+# interpreter, so neither h5py nor any file lock touches the pytest process.
+_PROC_WRITER = textwrap.dedent('''
+    import sys, time
+    from pathlib import Path
+    import numpy as np, h5py
+
+    path, go, n = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])
+    with h5py.File(path, "w", libver="latest") as f:
+        f.attrs["FORMAT"] = "ladruno-monitor"
+        f.attrs["FORMAT_VERSION"] = 1
+        f.attrs["GENERATOR"] = "Ladruno"
+        f.create_dataset(
+            "COLUMNS", data=np.array(["node1.disp.dof1"], dtype="S32"))
+        step = f.create_dataset("STEP", shape=(0,), maxshape=(None,),
+                                dtype="i4", chunks=(8,))
+        tvec = f.create_dataset("TIME", shape=(0,), maxshape=(None,),
+                                dtype="f8", chunks=(8,))
+        frames = f.create_dataset("FRAMES", shape=(0, 1), maxshape=(None, 1),
+                                  dtype="f8", chunks=(8, 1))
+        f.swmr_mode = True
+
+        def append(k):
+            # The fork's order: FRAMES, then TIME, then STEP, each flushed.
+            frames.resize((k + 1, 1))
+            frames[k, 0] = 2.0 * k
+            frames.flush()
+            tvec.resize((k + 1,))
+            tvec[k] = 0.01 * (k + 1)
+            tvec.flush()
+            step.resize((k + 1,))
+            step[k] = k
+            step.flush()
+
+        append(0)
+        print("ready", flush=True)
+        deadline = time.monotonic() + 60.0
+        while not go.exists():
+            if time.monotonic() > deadline:
+                sys.exit("writer: the reader never signalled 'go'")
+            time.sleep(0.01)
+        for k in range(1, n):
+            append(k)
+            time.sleep(0.02)
+''')
+
+_PROC_READER = textwrap.dedent('''
+    import json, sys
+    from pathlib import Path
+    from apeGmsh.results.monitor import tail_monitor
+
+    path, go, n = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])
+    gen = tail_monitor(path, timeout=10.0, poll=0.02)
+    got = [next(gen)]   # the file is open now, holding one frame
+    go.touch()          # and only now does the writer append the rest
+    for s, t, row in gen:
+        got.append((s, t, row))
+        if len(got) == n:
+            break
+    gen.close()
+    print(json.dumps([[s, t, row.tolist()] for s, t, row in got]))
+''')
+
+
+def test_tail_follows_a_writer_in_another_process(tmp_path: Path) -> None:
+    """A reader in another process sees every frame appended after it opened.
+
+    ``tail_monitor`` refreshed each dataset through its low-level id
+    (``ds.id.refresh()``). For a file opened read-only, h5py caches the
+    shape, and the dataspace its slice reader selects against, on the
+    high-level ``Dataset``; only ``Dataset.refresh()`` clears that cache.
+    The loop therefore kept the extent it saw at open, and a reader
+    tailing a live solver yielded the frames already on disk and then
+    nothing more.
+
+    The two writer-thread tests above could not see this: a reader that
+    opens a file its own process is writing shares the writer's
+    read-write handle, so h5py caches nothing. Here the writer is a
+    separate process, as the solver is. It writes frame 0 and waits; the
+    reader opens the file, takes frame 0, and only then tells the writer
+    to append frames 1..5, so the frames that must arrive are exactly the
+    ones appended after the reader opened.
+
+    ``HDF5_USE_FILE_LOCKING=FALSE`` is what the module docstring tells a
+    cross-process reader to set. On Windows the reader's lock otherwise
+    makes the writer's next flush fail with ``Permission denied``.
+    """
+    n = 6
+    path, go = tmp_path / "live.h5", tmp_path / "go"
+    src = Path(_monitor_module.__file__).resolve().parents[2]
+    env = dict(os.environ, HDF5_USE_FILE_LOCKING="FALSE")
+    env["PYTHONPATH"] = os.pathsep.join(
+        p for p in (str(src), env.get("PYTHONPATH")) if p
+    )
+
+    writer = subprocess.Popen(
+        [sys.executable, "-c", _PROC_WRITER, str(path), str(go), str(n)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+    )
+    try:
+        line = writer.stdout.readline().strip()
+        assert line == "ready", (
+            f"writer did not start: {line!r}\n{writer.stderr.read()}"
+        )
+        reader = subprocess.run(
+            [sys.executable, "-c", _PROC_READER, str(path), str(go), str(n)],
+            capture_output=True, text=True, env=env, timeout=120,
+        )
+        assert reader.returncode == 0, reader.stderr
+        _, writer_err = writer.communicate(timeout=60)
+        assert writer.returncode == 0, writer_err
+    finally:
+        if writer.poll() is None:
+            writer.kill()
+            writer.communicate()
+
+    got = json.loads(reader.stdout)
+    assert [g[0] for g in got] == list(range(n))
+    np.testing.assert_allclose([g[1] for g in got],
+                               [0.01 * (k + 1) for k in range(n)])
+    np.testing.assert_allclose([g[2][0] for g in got],
+                               [2.0 * k for k in range(n)])
 
 
 # ---------------------------------------------------------------------------
