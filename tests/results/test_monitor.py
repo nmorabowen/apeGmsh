@@ -275,6 +275,57 @@ _PROC_READER = textwrap.dedent('''
 ''')
 
 
+def _child_env(locking: "str | None") -> dict:
+    """The children's environment: this worktree's ``src`` first on the
+    path, and ``HDF5_USE_FILE_LOCKING`` set to ``locking``, or absent."""
+    src = Path(_monitor_module.__file__).resolve().parents[2]
+    env = dict(os.environ)
+    env.pop("HDF5_USE_FILE_LOCKING", None)
+    if locking is not None:
+        env["HDF5_USE_FILE_LOCKING"] = locking
+    env["PYTHONPATH"] = os.pathsep.join(
+        p for p in (str(src), env.get("PYTHONPATH")) if p
+    )
+    return env
+
+
+def _follow_a_writer_in_another_process(tmp_path: Path, env: dict) -> None:
+    """Run ``_PROC_WRITER`` and ``_PROC_READER`` in two interpreters under
+    ``env``; both must exit cleanly and the reader must get every frame."""
+    n = 6
+    path, go = tmp_path / "live.h5", tmp_path / "go"
+    writer = subprocess.Popen(
+        [sys.executable, "-c", _PROC_WRITER, str(path), str(go), str(n)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+    )
+    try:
+        line = writer.stdout.readline().strip()
+        assert line == "ready", (
+            f"writer did not start: {line!r}\n{writer.stderr.read()}"
+        )
+        reader = subprocess.run(
+            [sys.executable, "-c", _PROC_READER, str(path), str(go), str(n)],
+            capture_output=True, text=True, env=env, timeout=120,
+        )
+        _, writer_err = writer.communicate(timeout=60)
+        assert writer.returncode == 0, (
+            f"the writer died (rc {writer.returncode}) while the reader "
+            f"tailed its file:\n{writer_err}"
+        )
+        assert reader.returncode == 0, reader.stderr
+    finally:
+        if writer.poll() is None:
+            writer.kill()
+            writer.communicate()
+
+    got = json.loads(reader.stdout)
+    assert [g[0] for g in got] == list(range(n))
+    np.testing.assert_allclose([g[1] for g in got],
+                               [0.01 * (k + 1) for k in range(n)])
+    np.testing.assert_allclose([g[2][0] for g in got],
+                               [2.0 * k for k in range(n)])
+
+
 def test_tail_follows_a_writer_in_another_process(tmp_path: Path) -> None:
     """A reader in another process sees every frame appended after it opened.
 
@@ -294,45 +345,62 @@ def test_tail_follows_a_writer_in_another_process(tmp_path: Path) -> None:
     to append frames 1..5, so the frames that must arrive are exactly the
     ones appended after the reader opened.
 
-    ``HDF5_USE_FILE_LOCKING=FALSE`` is what the module docstring tells a
-    cross-process reader to set. On Windows the reader's lock otherwise
-    makes the writer's next flush fail with ``Permission denied``.
+    Both children run with ``HDF5_USE_FILE_LOCKING=FALSE`` so that this
+    test isolates the refresh; the test below drops it.
     """
-    n = 6
-    path, go = tmp_path / "live.h5", tmp_path / "go"
-    src = Path(_monitor_module.__file__).resolve().parents[2]
-    env = dict(os.environ, HDF5_USE_FILE_LOCKING="FALSE")
-    env["PYTHONPATH"] = os.pathsep.join(
-        p for p in (str(src), env.get("PYTHONPATH")) if p
-    )
+    _follow_a_writer_in_another_process(tmp_path, _child_env("FALSE"))
 
-    writer = subprocess.Popen(
-        [sys.executable, "-c", _PROC_WRITER, str(path), str(go), str(n)],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
-    )
-    try:
-        line = writer.stdout.readline().strip()
-        assert line == "ready", (
-            f"writer did not start: {line!r}\n{writer.stderr.read()}"
-        )
-        reader = subprocess.run(
-            [sys.executable, "-c", _PROC_READER, str(path), str(go), str(n)],
-            capture_output=True, text=True, env=env, timeout=120,
-        )
-        assert reader.returncode == 0, reader.stderr
-        _, writer_err = writer.communicate(timeout=60)
-        assert writer.returncode == 0, writer_err
-    finally:
-        if writer.poll() is None:
-            writer.kill()
-            writer.communicate()
 
-    got = json.loads(reader.stdout)
-    assert [g[0] for g in got] == list(range(n))
-    np.testing.assert_allclose([g[1] for g in got],
-                               [0.01 * (k + 1) for k in range(n)])
-    np.testing.assert_allclose([g[2][0] for g in got],
-                               [2.0 * k for k in range(n)])
+def test_tail_leaves_the_writer_alive_without_the_locking_env_var(
+    tmp_path: Path,
+) -> None:
+    """A tailing reader must not kill the process writing the file.
+
+    ``tail_monitor`` opened the sink with HDF5 file locking on, and HDF5
+    holds a SWMR reader's lock for as long as the file is open. On
+    Windows that lock is mandatory: the writer's next flush failed with
+    ``file write failed ... errno = 13, 'Permission denied'`` and the
+    writer process died, so a viewer tailing a live run killed the run's
+    monitor output. The old docstring's remedy, setting
+    ``HDF5_USE_FILE_LOCKING=FALSE``, works only before HDF5 initialises,
+    which a viewer or notebook that has already imported h5py cannot do.
+
+    Here neither child has the variable, as neither a solver nor a viewer
+    does by default. The test fails on Windows without the fix. On Linux
+    HDF5 locks with ``flock()``, which is advisory and never blocks a
+    write, so it passes there with or without the fix.
+    """
+    _follow_a_writer_in_another_process(tmp_path, _child_env(None))
+
+
+@pytest.mark.parametrize(
+    ("h5py_version", "hdf5_version", "expected"),
+    [
+        ((3, 4, 0), (1, 14, 6), {}),      # h5py has no locking= before 3.5
+        ((3, 15, 1), (1, 10, 6), {}),
+        ((3, 15, 1), (1, 10, 7), {"locking": False}),
+        ((3, 15, 1), (1, 12, 0), {}),     # 1.12.0 predates the property
+        ((3, 15, 1), (1, 12, 1), {"locking": False}),
+        ((3, 15, 1), (1, 14, 6), {"locking": False}),
+    ],
+)
+def test_locking_is_turned_off_only_where_h5py_and_hdf5_accept_it(
+    monkeypatch: pytest.MonkeyPatch, h5py_version, hdf5_version, expected,
+) -> None:
+    """On an older stack ``tail_monitor`` opens as it always did, rather
+    than passing a keyword h5py rejects or a property HDF5 lacks."""
+    import h5py
+
+    monkeypatch.setattr(h5py.version, "version_tuple", h5py_version)
+    monkeypatch.setattr(h5py.version, "hdf5_version_tuple", hdf5_version)
+    assert _monitor_module._no_file_locking() == expected
+
+
+def test_tail_open_error_other_than_a_locking_mismatch_propagates(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(OSError):
+        next(tail_monitor(tmp_path / "missing.h5"))
 
 
 # ---------------------------------------------------------------------------
