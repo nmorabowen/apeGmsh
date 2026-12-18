@@ -67,29 +67,29 @@ function capsLine(needle: string): number {
 
 /**
  * The viewport's own colour and layer passes (Viewport.prototype `recolour`
- * and `syncLayers`, over a registry of the caps alone) over the harness's
+ * and `syncLayers`, over a registry of the caps and the surfaces) over the harness's
  * store, run on every store event in the order Viewport.onScene runs them,
  * with the drawn maps of the state.
  */
 function viewportOn(h: H) {
-  const layers = new LayerSet({ caps: LAYER_SPECS.caps });
+  // ADR 0145 S8c: the surfaces layer beside the caps: what the contour shows (`contourApplied`) is what both drew.
+  const layers = new LayerSet({ caps: LAYER_SPECS.caps, surfaces: LAYER_SPECS.surfaces });
   const v = Object.create(Viewport.prototype) as Record<string, unknown> & {
     recolour(s: State): void;
     syncLayers(s: State): void;
     caps: CapLayer;
-    contourApplied: string | null;
+    readonly contourApplied: string | null;
   };
   Object.assign(v, {
     store: h.store,
     blobs: h.blobs,
     drawn: null,
-    faces: null,
-    shellSlab: null,
     frameFaces: null,
     lines: null,
-    contourApplied: null,
+    shadesApplied: null,
     layers,
     caps: layers.layers.caps,
+    surfaces: layers.layers.surfaces,
     gizmoInput: { dragging: false },
     sliding: false,
     sources: { ...noHeldSources(), step: () => h.effects.currentStep() },

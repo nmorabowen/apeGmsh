@@ -77,28 +77,21 @@ export interface Known {
 
 /**
  * Divergences observed today that this slice does not fix. May only shrink.
- * The O3 entry is evidence section 2's "writers per quantity": in a pass that
- * changes both what is drawn and the deformed shape, applyVisibility (through
- * rebuild) and redeform both write the visibility of the edges. They agree
- * today, so nothing is drawn wrong, but a frame guard on either would be the
- * reference-ghost bug again. ADR 0145 S8c (surfaces, lines, edges) makes it
- * one layer's; S8a made the reference ghost's children the ghost layer's
- * (renderer/ghost.ts), and their two entries went.
+ * Empty since ADR 0145 S8c: its last entry was the O3 case of the edges'
+ * visibility, written by applyVisibility (through rebuild) and by redeform in
+ * one pass (#3406). The edges are the `edges` layer's now (renderer/surfaces.ts),
+ * which writes their visibility in its sync alone; S8a made the reference
+ * ghost's children the ghost layer's (renderer/ghost.ts), and their two
+ * entries went.
  */
-export const KNOWN: readonly Known[] = [
-  {
-    case: "O3 edges.visible: Viewport.applyVisibility + Viewport.redeform",
-    issue: "#3406 (ADR 0145 S8c): the mesh edges' visibility has two writers",
-    reason: "edgesShown() is applied by rebuild (via applyVisibility) and again by redeform in the same pass",
-  },
-];
+export const KNOWN: readonly Known[] = [];
 
 /** KNOWN's length, exactly (scripts/adr0145-baseline.json `known`): lowering it with a fixed entry is welcome, raising it is a maintainer gate (ADR 0145 D8). */
 const KNOWN_PIN = BASELINE.known;
 
-/** A failure KNOWN holds: an O3 case exactly, an O1 or O2 case followed by its detail. */
-function isKnown(failure: string): boolean {
-  return KNOWN.some((k) => failure === k.case || failure.startsWith(`${k.case} (`));
+/** A failure `ledger` (KNOWN) holds: an O3 case exactly, an O1 or O2 case followed by its detail. */
+function isKnown(failure: string, ledger: readonly Known[] = KNOWN): boolean {
+  return ledger.some((k) => failure === k.case || failure.startsWith(`${k.case} (`));
 }
 
 /**
@@ -513,22 +506,28 @@ test("O3 one writer: within one sync pass, each object's visible and each buffer
   assert.deepEqual(unknown, [], unknown.join("\n"));
 });
 
-test("O3 self-test: a third writer of a known two-writer property is a new case, not a known one", async () => {
-  // Planted under onScene's last callee (the registry's sync, ADR 0145 S6): it rewrites the edges' visibility (to the same value) in every pass.
+test("O3 self-test: a planted second writer of a layer's property is a new case, and a third writer of a known pair is not the known pair", async () => {
+  // Planted under an onScene callee other than the registry's sync (ADR 0145 S6): it rewrites the visibility of the
+  // edges the edges layer draws (to the same value) in every pass, beside the layer's own write.
   const plant = (vp: Viewport) => {
-    const v = vp as unknown as Record<string, unknown> & { edges: THREE.Object3D | null; syncLayers: (...a: unknown[]) => unknown };
-    const orig = v.syncLayers;
-    v.syncLayers = function zPlantedWriter(this: typeof v, ...a: unknown[]) {
-      if (this.edges) this.edges.visible = this.edges.visible;
+    const v = vp as unknown as Record<string, unknown> & { edges: { root: THREE.Object3D }; redeform: (...a: unknown[]) => unknown };
+    const orig = v.redeform;
+    v.redeform = function zPlantedWriter(this: typeof v, ...a: unknown[]) {
+      for (const o of this.edges.root.children) o.visible = o.visible;
       return orig.apply(this, a);
     };
   };
-  const known = KNOWN.find((k) => k.case.startsWith("O3 edges.visible:"))!;
   const [model, results] = FIXTURES.find(([, r]) => r === "contour_staged.results.h5")!;
   const cases = [...(await o3Cases(model, results, plant))];
-  const third = cases.filter((c) => c.startsWith(`${known.case} + `));
-  assert.ok(third.length > 0, `the planted writer joins the known pair: ${cases.join("; ")}`);
-  for (const c of third) assert.equal(isKnown(c), false, `${c} must not pass as the known ${known.case}`);
+  const planted = cases.filter((c) => c.startsWith("O3 edges.root/LineSegments.visible: ") && c.includes("zPlantedWriter"));
+  assert.ok(planted.length > 0, `the planted writer is caught beside the layer's: ${cases.join("; ")}`);
+  for (const c of planted) {
+    assert.equal(isKnown(c), false, `${c} is not in KNOWN`);
+    // A ledger holding the pair without the planted writer does not hold it either: an O3 case matches exactly.
+    const pair = c.replace(/ \+ [\w.$<>]*zPlantedWriter[\w.$<>]*|[\w.$<>]*zPlantedWriter[\w.$<>]* \+ /, "");
+    assert.notEqual(pair, c, `the planted writer is named in ${c}`);
+    assert.equal(isKnown(c, [{ case: pair, issue: "self-test", reason: "self-test" }]), false, `${c} must not pass as the known ${pair}`);
+  }
 });
 
 test("KNOWN only shrinks: every entry is still observed, and the ledger's length is its pin", (t) => {

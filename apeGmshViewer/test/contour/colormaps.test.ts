@@ -16,7 +16,8 @@ import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js
 import { colormapTexture, MAX_TEXTURES, NO_DATA_U, primitiveRamp, rampTexels, RAMP_TEXELS, rampU, setLineRamp, shownAt, TEXTURE_WIDTH } from "../../src/renderer/colormapTexture.ts";
 import { contourColours, toLinear } from "../../src/renderer/contour.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
-import { noHeldSources } from "../../src/renderer/sceneInputs.ts";
+import { noHeldSources, type SceneInputs } from "../../src/renderer/sceneInputs.ts";
+import { SurfacesLayer } from "../../src/renderer/surfaces.ts";
 import type { MeshInfo, RampId, State } from "../../src/state/types.ts";
 import {
   bandOf,
@@ -430,9 +431,9 @@ function viewportOn(h: Awaited<ReturnType<typeof opened>>): LineBuild {
     store: h.store,
     blobs: h.blobs,
     content: new THREE.Group(),
-    highlight: new THREE.Group(),
-    ghost: new THREE.Group(),
-    markers: new THREE.Group(),
+    // ADR 0145 S8c: the faces and their slab are the surfaces layer's, synced after the viewport's own passes below.
+    surfaces: new SurfacesLayer(),
+    shadesApplied: null,
     lineMaterials: [],
     host: { clientWidth: 800, clientHeight: 600 },
     activeTheme: "dark",
@@ -440,9 +441,22 @@ function viewportOn(h: Awaited<ReturnType<typeof opened>>): LineBuild {
     sources: { ...noHeldSources(), step: () => h.effects.currentStep() },
     full: null,
     drawn: null,
-    contourApplied: null,
-    caps: { setDim: () => {} },
     requestRender: () => {},
+  });
+  // As Viewport.onScene: the viewport's own passes, then the registry's (here the surfaces layer alone).
+  const own = Viewport.prototype as unknown as { rebuild(s: State, info: MeshInfo): void; recolour(): void };
+  const layer = v as unknown as { surfaces: SurfacesLayer; x: SceneInputs };
+  const syncSurfaces = (s: State) => layer.surfaces.sync(s, h.blobs, layer.x);
+  Object.defineProperty(v, "faces", { get: () => layer.surfaces.faces });
+  Object.assign(v, {
+    rebuild(s: State, info: MeshInfo) {
+      own.rebuild.call(v, s, info);
+      syncSurfaces(s);
+    },
+    recolour(s: State) {
+      own.recolour.call(v);
+      syncSurfaces(s);
+    },
   });
   // Viewport.onState derives SceneInputs first, on every store event (renderer/sceneInputs.ts).
   const derive = (v as unknown as { derive(s: State): void }).derive.bind(v);

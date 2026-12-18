@@ -232,6 +232,8 @@ export function movedState(s: State): unknown {
 export interface Fresh {
   scene: SceneSnapshot;
   state: unknown;
+  /** what `reach` read of the settled state (o1.ts: the slices its gestures move beside movedState's) */
+  reached?: unknown;
 }
 
 /**
@@ -239,14 +241,14 @@ export interface Fresh {
  * viewport; the module-level memos shared) replaying `events` draws once
  * settled. `freshScene` runs the same in a worker, with its own modules.
  */
-export async function freshHere(model: string, results: string, events: readonly Event[]): Promise<Fresh> {
+export async function freshHere(model: string, results: string, events: readonly Event[], reach: (s: State) => unknown = () => undefined): Promise<Fresh> {
   const h = withThemeTarget(await opened(model, results));
   const v = viewportOver(h);
   try {
     for (const e of events) h.store.dispatch(e);
     await settle(h, v.viewport, "the fresh run");
     v.frames.flush();
-    return { scene: drawnBy(v.viewport), state: movedState(h.store.get()) };
+    return { scene: drawnBy(v.viewport), state: movedState(h.store.get()), reached: reach(h.store.get()) };
   } finally {
     v.dispose();
     h.effects.dispose();
