@@ -2336,7 +2336,10 @@ class H5Model:
                 mat_tag = self._material_tag_from_ref(
                     _decode_bytes(row["material_ref"])
                 )
-                coords = [float(c) for c in row["coords"]]
+                coords = _strip_nan_pad(
+                    [float(c) for c in row["coords"]],
+                    _PATCH_COORD_ARITY.get(str(kind), 0),
+                )
                 patches.append(PatchRecord(
                     kind=str(kind),
                     args=(int(mat_tag), int(row["ny"]), int(row["nz"]),
@@ -2359,7 +2362,10 @@ class H5Model:
                 mat_tag = self._material_tag_from_ref(
                     _decode_bytes(row["material_ref"])
                 )
-                line = [float(v) for v in row["line"]]
+                line = _strip_nan_pad(
+                    [float(v) for v in row["line"]],
+                    _LAYER_LINE_ARITY.get(str(kind), 0),
+                )
                 layers.append(LayerRecord(
                     kind=str(kind),
                     args=(int(mat_tag), int(row["n_bars"]),
@@ -3613,12 +3619,30 @@ def _rayleigh_tail_as_floats(
 
 def _is_nan(value: Any) -> bool:
     """Return ``True`` iff ``value`` is a NaN (used to strip the
-    schema's NaN-padded ``forces`` slots from typed
-    :class:`PatternRecord` loads)."""
+    schema's NaN padding: the ``forces`` slots of typed
+    :class:`PatternRecord` loads, and Fiber ``coords`` / ``line``)."""
     try:
         return bool(value != value)
     except Exception:
         return False
+
+
+#: Coordinates each Fiber ``patch`` / ``layer`` kind takes (the
+#: schema's Fiber section). The writer pads ``coords`` to 8 and
+#: ``line`` to 6 with NaN; a circ layer's two angles are optional.
+_PATCH_COORD_ARITY = {"rect": 4, "quad": 8, "circ": 6}
+_LAYER_LINE_ARITY = {"straight": 4, "circ": 4}
+
+
+def _strip_nan_pad(values: "list[float]", arity: int) -> "list[float]":
+    """Drop the writer's trailing NaN padding from a ``patches/coords``
+    or ``layers/line`` row, never below the kind's ``arity``: a NaN among
+    the real coordinates is a bad value, and stays for the emitters'
+    non-finite guard (#1356) to refuse."""
+    n = len(values)
+    while n > arity and _is_nan(values[n - 1]):
+        n -= 1
+    return values[:n]
 
 
 def _parse_repr(s: str) -> int | float | str:
