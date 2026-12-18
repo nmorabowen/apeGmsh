@@ -176,9 +176,16 @@ def tail_monitor(
         n = int(start)
         idle = 0.0
         while True:
-            step_ds.id.refresh()
-            time_ds.id.refresh()
-            frame_ds.id.refresh()
+            # ``Dataset.refresh()``, never ``ds.id.refresh()``. For a file
+            # opened read-only, h5py caches the shape and the dataspace its
+            # slice reader selects against on the high-level Dataset, and
+            # only the high-level refresh clears that cache. Refreshing the
+            # id alone kept the extent seen at open, so a reader in another
+            # process never saw a new frame; reading the extent off the id
+            # instead still slices against the stale dataspace.
+            step_ds.refresh()
+            time_ds.refresh()
+            frame_ds.refresh()
             # A frame is three separate appends on the writer's side —
             # STEP, then TIME, then FRAMES — and SWMR gives no atomicity
             # across them. A refresh landing inside that window sees a
