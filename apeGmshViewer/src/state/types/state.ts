@@ -17,7 +17,7 @@ import type { BugState } from "./bug.ts";
 import type { MaterialTestState } from "./materialTest.ts";
 import type { OffersState } from "./offers.ts";
 import type { CracksState, HingesState, LoadsState, PrincipalState, ReactionsState, SpringsState, SupportsState, VectorsState } from "./overlays.ts";
-import type { ResultStepStatus, ResultsInfo } from "./results.ts";
+import type { ResultStepStatus, ResultsInfo, ResultsReference } from "./results.ts";
 import type { CombinationRead, UserFileState, UserResultRead } from "./user.ts";
 import type { VariantsState } from "./variants.ts";
 import type { Visibility } from "./visibility.ts";
@@ -221,6 +221,8 @@ export interface State {
   stageElements: StageElements;
   /** the results artifact's metadata (V4b); null until a results file is read. Paired with the model by selectors.resultsPairing */
   results: ResultsInfo | null;
+  /** the results step the deformed shape and the contours are relative to; null: the values as stored */
+  reference: ResultsReference | null;
   /** the fetch of the current results step; null when the phase is not a results step */
   resultStep: ResultStepStatus | null;
   /** ADR 0130: the set's `.user.h5` (the phase bar's Spectra and User Combinations, the User Results group); null when the set has none */

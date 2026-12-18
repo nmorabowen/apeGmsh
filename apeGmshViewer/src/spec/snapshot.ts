@@ -447,6 +447,7 @@ export function viewShotOf(s: State, pose: CameraPose): { shot: SpecShot; outsid
   // apegmsh-view/1 names a built-in colormap and draws it continuous.
   if (drawsContour && !isBuiltinCmap(c.cmap)) outside.push(`the contour colormap is the custom ${cmapLabel(c.cmap)}; the spec names jet`);
   if (drawsContour && c.levels > 0) outside.push(`the contour is drawn in ${c.levels} levels`);
+  if (s.reference !== null) outside.push("the deformed shape and the contours are relative to a pinned reference step; apegmsh-view/1 draws the values as stored");
 
   // Maintainer ruling on #2651: v1 refuses the reference ghost, so a snapshot cannot carry it.
   if (s.deform.on && s.deform.ghost) outside.push("the reference ghost is on; apegmsh-view/1 does not draw it");

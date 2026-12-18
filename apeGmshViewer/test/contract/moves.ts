@@ -533,6 +533,11 @@ const moves = {
     const options = [...Array(n).keys()].filter((k) => k !== here?.step);
     return here && options.length > 0 ? move("setResultStep", { type: "setResultStep", step: pick(c.rng, options) }) : null;
   },
+  setReference: (c) => {
+    const here = shown(c.state);
+    if (c.state.reference !== null && (!here || int(c.rng, 2) === 0)) return move("unpin the reference", { type: "setReference", at: null });
+    return here ? move(`pin ${here.stage}/${here.step}`, { type: "setReference", at: { stage: here.stage, step: here.step } }) : null;
+  },
   selectStage: (c) => {
     const n = sequenceStages(c.state);
     if (n === 0) return null;
@@ -752,6 +757,7 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
 
   // results.ts
   setResultStep: moves.setResultStep,
+  setReference: moves.setReference,
   resultsLoaded: { skip: FILES + "a results file was read" },
   resultStep: { skip: ANSWER + "the effects' status of the step read" },
   particleSetNamed: { skip: OTHER + "particles" },

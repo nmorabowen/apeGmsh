@@ -293,6 +293,7 @@ code { font-family: var(--mono); }
   background: transparent; border: 1px solid transparent;
 }
 .phase.active { color: var(--accent-ink); background: var(--accent); }
+.phase.reference-pin { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 #banner .notice { color: var(--interp-text); font-weight: 600; }
 .source {
   padding: 0 6px; border-radius: 4px; cursor: pointer;

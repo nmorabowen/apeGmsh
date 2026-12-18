@@ -24,7 +24,7 @@
 // VU9b: a `+` beside the families opens the authoring panel (panels/combine.ts)
 // while the set's `.user.h5` is read and its `/combinations` is not refused.
 
-import { activeAemStage, combinationShownOf, combineEntryOf, inactiveElements, PLAY_SPEEDS, playMove, SCRUBBER_TOP_PX, scrubberRow, timelineOf, type PlayClock, type PlaySpeed, type Timeline } from "../state/selectors.ts";
+import { activeAemStage, combinationShownOf, referenceLabelOf, combineEntryOf, inactiveElements, PLAY_SPEEDS, playMove, SCRUBBER_TOP_PX, scrubberRow, timelineOf, type PlayClock, type PlaySpeed, type Timeline } from "../state/selectors.ts";
 import type { State, Store } from "../state/store.ts";
 import type { PhaseKey, StaleMark } from "../state/types.ts";
 import { byId, el, listen } from "../ui/dom.ts";
@@ -264,7 +264,7 @@ function activeTimeline(s: State): { t: Timeline; isAem: boolean } | null {
 function sameScrubber(s: State, prev: State): boolean {
   const a = s.phase.at, b = prev.phase.at;
   if (a?.kind === "results" && b?.kind === "results") {
-    return a.stage === b.stage && s.phase.axis.length === prev.phase.axis.length && s.results === prev.results && s.user === prev.user && s.mesh === prev.mesh;
+    return a.stage === b.stage && s.phase.axis.length === prev.phase.axis.length && s.results === prev.results && s.user === prev.user && s.mesh === prev.mesh && s.reference === prev.reference;
   }
   if (!a && !b && s.aem?.status === "ready" && prev.aem?.status === "ready") {
     return s.aem.path === prev.aem.path && s.aem.stage === prev.aem.stage && s.aem.stages === prev.aem.stages;
@@ -379,7 +379,7 @@ export function mountPhase(store: Store, opts: { newCombination?: () => void } =
     return true;
   };
   const render = (s: State, prev: State | null) => {
-    if (prev && s.phase === prev.phase && s.resultStep === prev.resultStep && s.results === prev.results && s.user === prev.user && s.mesh === prev.mesh && s.aem === prev.aem) return;
+    if (prev && s.phase === prev.phase && s.resultStep === prev.resultStep && s.results === prev.results && s.user === prev.user && s.mesh === prev.mesh && s.aem === prev.aem && s.reference === prev.reference) return;
     const cur = activeTimeline(s);
     const t = cur?.t ?? null;
     const isAem = cur?.isAem ?? false;
@@ -613,8 +613,24 @@ export function mountPhase(store: Store, opts: { newCombination?: () => void } =
         frame = nextFrame(tick);
       }),
     );
-    for (const b of [pick, back, play, fwd, pace, pending]) rigid(b);
-    box.append(pick, back, play, fwd, pace, slider, readout, pending);
+    // The reference pin: the step shown becomes the zero of the deformed shape and the contours; pinned, a click unpins it.
+    const ref = isAem ? null : referenceLabelOf(s);
+    const pin = el("button", ref !== null ? "phase reference-pin active" : "phase reference-pin", ref !== null ? `Δ from ${ref} ✕` : "pin ref");
+    pin.title =
+      ref !== null
+        ? `The deformed shape and the contours show the change from ${ref}. Click to show the values as stored.`
+        : "Pin this step as the reference: the deformed shape and the contours then show the change from it, by node and element";
+    pin.hidden = isAem;
+    unlisten.push(
+      listen(pin, "click", () => {
+        const now = store.get();
+        const at = now.phase.at;
+        if (now.reference !== null) store.dispatch({ type: "setReference", at: null });
+        else if (at?.kind === "results") store.dispatch({ type: "setReference", at: { stage: at.stage, step: at.step } });
+      }),
+    );
+    for (const b of [pick, back, play, fwd, pace, pending, pin]) rigid(b);
+    box.append(pick, back, play, fwd, pace, slider, readout, pending, pin);
     live = { back, fwd, play, slider, readout, pending };
     syncPending(t);
     return [box];
