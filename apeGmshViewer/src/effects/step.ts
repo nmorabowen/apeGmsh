@@ -15,11 +15,13 @@ import type { BlobStore } from "../state/blobs.ts";
 import type { ElementComponent } from "../state/contour.ts";
 import { crackFieldOf, principalFieldOf, shellCrackFieldOf } from "../state/selectors.ts";
 import { elementShownOf } from "../state/selectors/contour.ts";
+import { referenceKeyOf } from "../state/reference.ts";
 import { planeDigestOf } from "../state/tensor.ts";
 import type { Event, LineStationComponent, State } from "../state/types.ts";
 import type { Bridge } from "./bridge.ts";
 import { derivedBlocks, derivedReadOf, type StepData } from "./data.ts";
 import { Refusal, type JobSpec } from "./job.ts";
+import { relativeGauss, relativeNodal, relativeTensor, type ReferenceRead } from "./reference.ts";
 
 /** A refusal of the read; `changed` when main saw the file differ from the one indexed (it is then indexed again). */
 class StepRefusal extends Refusal {
@@ -45,6 +47,8 @@ interface StepAsk {
   layers: { components: string[]; pick: "faces" | "all" } | null;
   springs: boolean;
   hinges: boolean;
+  /** the pinned reference step (its stage index and id), read beside the step and subtracted from it; null: none */
+  reference: { stage: number; stageId: string; step: number } | null;
 }
 
 /** The read the store asks for, or null when no results step is shown (not the results phase, or its file not read). */
@@ -84,6 +88,7 @@ function askOf(s: State): StepAsk | null {
     layers: shellField && shellField.groups.length ? { components: shellField.components, pick: "faces" } : null,
     springs: s.springs.on && (st.springs ?? 0) > 0,
     hinges: s.hinges.on && (st.hinges ?? 0) > 0,
+    reference: s.reference,
   };
 }
 
@@ -91,13 +96,15 @@ function askOf(s: State): StepAsk | null {
 function keyOf(s: State, a: StepAsk): string {
   const plane = a.derived ? `|plane:${planeDigestOf(s.decls)}` : "";
   const layers = a.layers ? `layers:${a.layers.components.join(",")}` : "";
-  return `${a.path}|${a.stageId}|${a.step}|${a.element ?? ""}${plane}|${a.lineDiagram ?? ""}|${a.tensor?.join(",") ?? ""}|${layers}|${a.springs ? "springs" : ""}|${a.hinges ? "hinges" : ""}`;
+  return `${a.path}|${a.stageId}|${a.step}|${a.element ?? ""}${plane}|${a.lineDiagram ?? ""}|${a.tensor?.join(",") ?? ""}|${layers}|${a.springs ? "springs" : ""}|${a.hinges ? "hinges" : ""}${referenceKeyOf(s)}`;
 }
 
 /** The step-read job over the bridge's reader; `store` is read only to say, at landing, which step the request was for. */
 export function stepJob(store: { get(): State }, blobs: BlobStore, bridge: Bridge): JobSpec<StepData> {
   /** A request number main echoes: what a reply answers. */
   let asked = 0;
+  /** The reference step last read, under the key of its read: scrubbing reads only the step shown. */
+  let held: { key: string; read: ReferenceRead } | null = null;
   /** The step slot's event for the request shown, or none when the store has moved on (the reducer would drop it too). */
   const slot = (key: string, status: "loading" | "ready" | "failed", error: string | null): Event[] => {
     const s = store.get();
@@ -140,6 +147,7 @@ export function stepJob(store: { get(): State }, blobs: BlobStore, bridge: Bridg
       "cracks.on",
       "springs.on",
       "hinges.on",
+      "reference",
     ],
     // The key names the whole read; only the file read again (a new `results`) makes the same key a new request.
     invalidatedBy: ["results"],
@@ -178,11 +186,46 @@ export function stepJob(store: { get(): State }, blobs: BlobStore, bridge: Bridg
         });
       if (!res.ok) throw new StepRefusal(res.error, "changed" in res && res.changed === true);
       if (res.seq !== seq) throw new StepRefusal(`main answered request ${res.seq} to request ${seq}`);
+      let nodal = res.nodal;
       let gauss = res.gauss ?? {};
+      let tensor = res.tensor;
+      if (a.reference !== null) {
+        // The change from the reference: its step read with the same element and tensor parts, subtracted by id.
+        const r = a.reference;
+        const refSt = s.results!.stages[r.stage];
+        if (!refSt || refSt.id !== r.stageId) throw new StepRefusal(`the reference stage ${r.stageId} is no longer in the file`);
+        const refKey = JSON.stringify([a.path, r.stageId, r.step, a.element !== null && derived === null ? a.element : null, a.tensor, s.contour.reads]);
+        if (held?.key !== refKey) {
+          const rseq = ++asked;
+          const ref = await bridge
+            .readResultsStep({
+              path: a.path,
+              stage: r.stageId,
+              step: r.step,
+              seq: rseq,
+              ...(a.element !== null && derived === null ? { element: a.element } : {}),
+              ...(a.tensor !== null ? { tensor: a.tensor } : {}),
+            })
+            .catch((err: unknown) => {
+              throw new StepRefusal(err instanceof Error ? err.message : String(err));
+            });
+          if (!ref.ok) throw new StepRefusal(`the reference step: ${ref.error}`, "changed" in ref && ref.changed === true);
+          if (ref.seq !== rseq) throw new StepRefusal(`main answered request ${ref.seq} to request ${rseq}`);
+          held = { key: refKey, read: { nodal: ref.nodal, gauss: ref.gauss ?? {}, ...(ref.tensor ? { tensor: ref.tensor } : {}) } };
+        }
+        const ref = held.read;
+        try {
+          nodal = relativeNodal(nodal, st, ref.nodal, refSt, blobs);
+          gauss = relativeGauss(gauss, st, ref.gauss, refSt, blobs);
+          if (tensor) tensor = relativeTensor(tensor, st, ref.tensor ?? {}, refSt, blobs);
+        } catch (err) {
+          throw new StepRefusal(err instanceof Error ? err.message : String(err));
+        }
+      }
       if (derived !== null) {
         // VA6d: the derived scalar at every Gauss point of each group, where the element component would be.
         try {
-          gauss = derivedBlocks(derived, res.tensor ?? {});
+          gauss = derivedBlocks(derived, tensor ?? {});
         } catch (err) {
           throw new StepRefusal(err instanceof Error ? err.message : String(err));
         }
@@ -190,10 +233,10 @@ export function stepJob(store: { get(): State }, blobs: BlobStore, bridge: Bridg
       return {
         stage: a.stage,
         step: a.step,
-        nodal: res.nodal,
+        nodal,
         element: a.element,
         gauss,
-        ...(res.tensor ? { tensor: res.tensor } : {}),
+        ...(tensor ? { tensor } : {}),
         ...(res.layers ? { layers: res.layers } : {}),
         lineDiagram: res.lineDiagram ?? null,
         lineDiagramError: res.lineDiagramError ?? null,
