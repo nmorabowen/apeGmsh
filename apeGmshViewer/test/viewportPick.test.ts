@@ -143,7 +143,7 @@ test("VR4-g: the pick context reads the viewport's fields when it is used, and f
   const v = Object.assign(Object.create(Viewport.prototype), {
     store, blobs, renderer,
     activeProjection: "perspective", perspCamera: "persp", orthoCamera: "ortho",
-    activeTheme: "dark", drawn: null, full: null, lines: null, drawnLineMap: null, faces: null, frameFaces: null, frameTriMap: null,
+    activeTheme: "dark", drawn: null, full: null, lines: null, drawnLineMap: null, surfaces: { faces: null }, frameFaces: null, frameTriMap: null,
     clip: { planes: [] },
     indexOf: (i: MeshInfo) => (i === info ? { prims: new Map([[4, prims]]) } : assert.fail("indexOf of another mesh")),
     hitAt: (...a: unknown[]) => (r.obj["hitAt"] as Fn)(...a),
@@ -159,13 +159,17 @@ test("VR4-g: the pick context reads the viewport's fields when it is used, and f
   // Each field changed after the context was built: the context sees the new value.
   const later: Record<string, [string, unknown]> = {
     theme: ["activeTheme", "light"], drawn: ["drawn", { d: 1 }], full: ["full", { f: 1 }], lines: ["lines", { l: 1 }],
-    drawnLineMap: ["drawnLineMap", new Int32Array(1)], faces: ["faces", { fa: 1 }], frameFaces: ["frameFaces", { ff: 1 }],
+    drawnLineMap: ["drawnLineMap", new Int32Array(1)], frameFaces: ["frameFaces", { ff: 1 }],
     frameTriMap: ["frameTriMap", new Int32Array(2)],
   };
   for (const [key, [field, value]] of Object.entries(later)) {
     v[field] = value;
     assert.equal((ctx as unknown as Record<string, unknown>)[key], value, `ctx.${key} reads viewport.${field} now`);
   }
+  // ADR 0145 S8c: the faces are the surfaces layer's, read through it when used.
+  const fa = { fa: 1 };
+  v.surfaces = { faces: fa };
+  assert.equal(ctx.faces, fa, "ctx.faces reads the surfaces layer's faces now");
   assert.equal(ctx.camera, "persp");
   v.activeProjection = "orthographic";
   assert.equal(ctx.camera, "ortho", "ctx.camera is the active camera now");

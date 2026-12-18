@@ -49,7 +49,7 @@ test("renderNow: a material created after a plane exists carries the planes when
     marks: new BuildingMarks(),
     gizmoView: () => ({ camera: new THREE.PerspectiveCamera(), width: 1, height: 1 }),
     renderer: { render: () => (seen = (late.material as THREE.Material).clippingPlanes), autoClear: true, clearDepth: () => {} },
-    highlight: new THREE.Group(),
+    highlight: { shows: false },
     halo: { pulsing: false, render: () => {} },
     lastRenderMs: 0,
     requestRender: () => {},
@@ -86,7 +86,8 @@ test("pickAt: a click on cut-away geometry is a miss; the same click with the cu
     blobs,
     drawn: { lineMap: new Int32Array(0), triMap: Int32Array.from([0, 1]), edgeMask: null },
     lines: null,
-    faces,
+    // ADR 0145 S8c: the faces are the surfaces layer's.
+    surfaces: { faces },
     clip,
     camera,
     raycaster: new THREE.Raycaster(),

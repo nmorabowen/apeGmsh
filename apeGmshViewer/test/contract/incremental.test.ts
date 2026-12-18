@@ -315,6 +315,25 @@ test("O7 ladruno_quad2d (ADR 0145 S8b): the node markers and the Gauss points fo
   assert.deepEqual(failures, [], failures.join("\n"));
 });
 
+test("O7 ladruno_quad2d with a selection (ADR 0145 S8c): the faces, their edges and the highlight follow a scrub and a scale in place, under every rule", async (t) => {
+  // SETUP selects nothing, so the highlight draws nothing in the runs above: two elements and two nodes selected here,
+  // a step and a scale drag move the highlight's fill, outline and points through the buffers it has.
+  const r = await rig("ladruno_quad2d.h5", "ladruno_quad2d.ladruno");
+  const elements = r.h.store.get().mesh!.elements.filter((p) => p in r.h.store.get().decls).slice(0, 2);
+  r.h.store.dispatch({ type: "selectNodes", tags: [1, 2], mode: "replace" });
+  r.h.store.dispatch({ type: "selectDecls", decls: elements });
+  await settle(r.h, r.v.viewport, "the selection", () => r.v.frames.flush());
+  r.v.frames.flush();
+  assert.ok(r.v.viewport.highlight.shows, "the selection is highlighted");
+  const synced: Record<string, Partial<Record<string, number>>> = {};
+  const failures = await o7(r, "ladruno_quad2d.ladruno (selection)", (gesture, c) => {
+    t.diagnostic(`${gesture}: ${JSON.stringify(c)}`);
+    synced[gesture] = { surfaces: c.updates.surfaces ?? 0, edges: c.updates.edges ?? 0, highlight: c.updates.highlight ?? 0 };
+  });
+  for (const g of ["scrub", "scale"]) for (const l of ["surfaces", "edges", "highlight"]) assert.ok((synced[g]![l] ?? 0) > 0, `${g} updated ${l}: ${JSON.stringify(synced[g])}`);
+  assert.deepEqual(failures, [], failures.join("\n"));
+});
+
 // ---------------------------------------------------------------------------
 // The self-tests: each mutation O7 exists to catch, planted on one fixture, and the rule that names it.
 

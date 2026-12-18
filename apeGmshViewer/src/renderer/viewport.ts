@@ -6,10 +6,15 @@
 //
 // Selection (R1 on #1283, and its follow-up on #1308): the selected element
 // is drawn as a thick outline in the selection colour over everything (no
-// depth test), its faces filled in that colour, a screen-space halo of fixed
-// pixel width around all of it (selection.ts), and the rest of the model is
-// dimmed. That reads at full-model zoom for a beam and for a shell alike;
-// `F` frames the selection.
+// depth test), its faces filled in that colour (the `highlight` layer,
+// renderer/highlight.ts), a screen-space halo of fixed pixel width around all
+// of it (selection.ts, frame-driven here), and the rest of the model is
+// dimmed (each drawing its own, meshColours.ts). That reads at full-model
+// zoom for a beam and for a shell alike; `F` frames the selection.
+//
+// ADR 0145 S8c: the faces, their slab and their outline edges are the
+// `surfaces` and `edges` layers (renderer/surfaces.ts); the lines, the
+// extruded frames and the offsets are still drawn here, in `content`.
 
 import * as THREE from "three";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
@@ -18,26 +23,26 @@ import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js
 import type { BlobStore } from "../state/blobs.ts";
 import type { DisplacementData } from "../effects.ts";
 import type { LadrunoLineStationStep } from "../reader/ladruno.ts";
-import { contourView, geometryPairing, legendEntryColour, selectedElementsOf } from "../state/selectors.ts";
+import { geometryPairing, selectedElementsOf } from "../state/selectors.ts";
 import { colormapTexture, NO_DATA_U, rampUv, setLineRamp } from "./colormapTexture.ts";
-import { combinationColours, contourColours, contourShownKey, differenceColours, elementColours, noDataShades, toLinear, userResultColours, type ContourShades, type StepValues } from "./contour.ts";
+import type { StepValues } from "./contour.ts";
 import { releaseAware } from "./caps.ts";
 import { SectionClip, sliderBox } from "./clip.ts";
 import { BuildingMarks } from "./buildingMarks.ts";
 import { BuildingCamera } from "./buildingCamera.ts";
-import { cornerNormals, slabAttribute, slabLinePositions, slabPositions, slabTopology, type SlabTopology } from "./shellSlab.ts";
 import { chromeRects, freeRectOf, GizmoInteractor, PlaneGizmos, type GizmoView } from "./gizmo.ts";
 import { drawnMaps, drawnPositions, edgesShown, frameFocus, gatherInto, writePositions, type FullPositions } from "./deform.ts";
+import { colours, colourSource, DIM, DIM_EDGE_OPACITY, edgeColour, edgeOpacity, selectionDims } from "./meshColours.ts";
+import { setRamp } from "./surfaces.ts";
 import { LAYER_SPECS, LayerSet, type LayerContext, type Layers } from "./layers/registry.ts";
 import { AemArrowsLayer } from "./springs.ts";
-import { makeNodePoints } from "./nodes.ts";
 import { AemLayer, aemLookFor, type AemFrame } from "./aem.ts";
 import { particleBounds, ParticleLayer, particleUnder, type ParticleFrame, type ParticleLook } from "./particles.ts";
 import type { StationPoints } from "../state/gaussPoints.ts";
 import type { State, Store } from "../state/store.ts";
 import { roleColouring } from "../state/roles.ts";
 import type { Box } from "../state/clip.ts";
-import type { CameraPose, CameraRequest, DeclPath, GeometryInfo, LegendEntry, MeshInfo, Pick } from "../state/types.ts";
+import type { CameraPose, CameraRequest, DeclPath, GeometryInfo, MeshInfo, Pick } from "../state/types.ts";
 import { DARK, themeTokens, toHexNumber, type ThemeMode } from "../theme/tokens.ts";
 import {
   DEFAULT_FOV_DEG,
@@ -52,11 +57,11 @@ import {
   type ViewCamera,
 } from "./navigation.ts";
 import type { SelectMode } from "./bindings.ts";
-import { fitDistance, type Focus, type Hit, elementOutlines, highlightObjects, hitElement, nodeVertexPositions, SELECTION_COLOUR, selectedPrims } from "./selection.ts";
+import { fitDistance, type Focus, type Hit, hitElement } from "./selection.ts";
 import { pageHost, type Halo, type ViewportHost } from "./viewportHost.ts";
-import { NODE_SIZE_FALLBACK, ViewportPicker, type PickContext } from "./viewportPick.ts";
+import { ViewportPicker, type PickContext } from "./viewportPick.ts";
 import { ViewportCamera, type CameraContext } from "./viewportCamera.ts";
-import { nextSceneInputs, noHeldSources, type ColumnSources, type SceneDrawn, type SceneInputs } from "./sceneInputs.ts";
+import { nextSceneInputs, noHeldSources, type ColumnSources, type SceneDrawn, type SceneInputs, type SceneShades } from "./sceneInputs.ts";
 import { FrameScheduler, SceneDigest } from "./sceneDigest.ts";
 import { setOpacity } from "./vertexBuffers.ts";
 
@@ -91,12 +96,6 @@ export function railKeptPx(width: number, railCollapsed: boolean, particlesAlone
 }
 
 export { SELECTION_COLOUR } from "./selection.ts";
-/**
- * What the unselected model's colours are multiplied by while something is
- * selected. Material colours are linear; the renderer writes sRGB, so 0.07
- * reads as about 30 % brightness on screen.
- */
-const DIM = 0.07;
 
 /** The drawn primitives of one element. */
 interface Prims {
@@ -140,25 +139,17 @@ export class Viewport {
   private readonly host: HTMLElement;
   private readonly store: Store;
   private readonly blobs: BlobStore;
+  /** the lines, the extruded frames and the offsets (ADR 0145 S8c-2 moves them to layers) */
   private readonly content = new THREE.Group();
-  private readonly highlight = new THREE.Group();
   /** V2f: the /geometry sibling (curves, faint surfaces, points), drawn on the geometry phase or alone. */
   private readonly geometryLayer = new THREE.Group();
   private geometryInfo: GeometryInfo | null = null;
   private lines: LineSegments2 | null = null;
   private drawnLineMap: Int32Array | null = null;
-  private faces: THREE.Mesh | null = null;
-  private edges: THREE.LineSegments | null = null;
-  /** V4d: the original index of every drawn outline edge (what writePositions gathers the moved edges through). */
-  private edgeMap: Int32Array | null = null;
   private frameFaces: THREE.Mesh | null = null;
   private frameEdges: THREE.LineSegments | null = null;
   private frameTriMap: Int32Array | null = null;
   private frameEdgeMap: Int32Array | null = null;
-  /** The thickness slab of the drawn shell and membrane faces (built only while the extrude toggle is on), its rims and topology. */
-  private shellSlab: THREE.Mesh | null = null;
-  private shellSlabEdges: THREE.LineSegments | null = null;
-  private slabTopo: SlabTopology | null = null;
   private offsetLines: LineSegments2 | null = null;
   private offsetLineMap: Int32Array | null = null;
   private offsetJoints: THREE.Points | null = null;
@@ -186,8 +177,16 @@ export class Viewport {
   private readonly sources = noHeldSources();
   /** ADR 0145 D1: what this viewport draws from (sceneInputs.ts), derived once per state change; nothing here derives its fields again. */
   private x!: SceneInputs;
-  /** V4c1: what the contour colours show now: the step, range and colormap key, or `no-data`; null when not colouring by contour. */
-  contourApplied: string | null = null;
+  /** the contour's colours the lines and the extruded frames were last written with; null while not coloured by the contour */
+  private shadesApplied: SceneShades | null = null;
+  /**
+   * V4c1: what the contour colours show now on every drawing of the mesh (the step, range and colormap key, or
+   * `no-data`); null when not colouring by contour, and while the surfaces and the lines show different ones.
+   */
+  get contourApplied(): string | null {
+    const k = this.shadesApplied?.key ?? null;
+    return this.surfaces.contourShown === k ? k : null;
+  }
   /** ADR 0145 D3: every layer synced from the store (layers/registry.ts), each keyed on what its spec declares it reads. */
   readonly layers = new LayerSet(LAYER_SPECS);
   /** ADR 0134 D5: the MPM particles (renderer/particles.ts), filled per output by the effects (`showParticles`). */
@@ -254,7 +253,7 @@ export class Viewport {
     Object.assign(this, this.layers.layers);
     // The line diagram's screen plane follows the camera (a frame-driven writer, ADR 0145 D4).
     this.lineDiagram.setCamera(this.camera);
-    this.scene.add(this.content, this.highlight, this.geometryLayer, ...this.layers.roots());
+    this.scene.add(this.content, this.geometryLayer, ...this.layers.roots());
     // ADR 0134 D5: after the registry's roots (the node markers among them), as the card asks.
     this.scene.add(this.particles.root);
     // ADR 0142 D5: Contract 2 AEM rigid-block and interface-crack layer.
@@ -350,10 +349,7 @@ export class Viewport {
       const onGeometry = s.phase.at?.kind === "geometry";
       this.geometryLayer.visible = geometryPairing(s).draw && (onGeometry || !s.mesh);
     }
-    if (s.mesh) {
-      this.rebuild(s, s.mesh);
-      if (s.selection.decls.length || s.selection.nodes.length) this.setHighlight(s, false);
-    }
+    if (s.mesh) this.rebuild(s, s.mesh);
     this.notifyView();
   }
 
@@ -591,7 +587,7 @@ export class Viewport {
       get full() { return self.full; },
       get lines() { return self.lines; },
       get drawnLineMap() { return self.drawnLineMap; },
-      get faces() { return self.faces; },
+      get faces() { return self.surfaces.faces; },
       get frameFaces() { return self.frameFaces; },
       get frameTriMap() { return self.frameTriMap; },
       get planes() { return self.clip.planes; },
@@ -622,7 +618,6 @@ export class Viewport {
     this.aemArrows.dispose();
     this.halo.dispose();
     this.clear(this.content);
-    this.clear(this.highlight);
     this.clear(this.geometryLayer);
     this.renderer.dispose();
     this.renderer.domElement.remove();
@@ -663,8 +658,9 @@ export class Viewport {
       if (this.particleFrame || this.aemFrame) this.syncCameraFrustum();
       this.setMesh(s.mesh);
       this.applyVisibility(s);
-      this.setHighlight(s);
+      this.applyDim(s);
       this.syncLayers(s);
+      this.syncHalo(s, prev);
       return;
     }
     if (
@@ -677,10 +673,20 @@ export class Viewport {
     } else if (s.visibility !== prev.visibility || s.phase !== prev.phase || s.lineDiagram.on !== prev.lineDiagram.on || s.resultStep !== prev.resultStep) {
       this.applyVisibility(s);
     }
-    if (s.selection !== prev.selection) this.setHighlight(s);
-    if (s.visibility.colourBy === "contour") this.recolour(s);
+    if (s.visibility.colourBy === "contour") this.recolour();
     this.redeform(s);
+    this.applyDim(s);
     this.syncLayers(s);
+    this.syncHalo(s, prev);
+  }
+
+  /**
+   * The halo rings what the highlight layer draws (frame-driven, ADR 0145 D4): it pulses when the selection changed
+   * and something is highlighted, and lets its mask go when nothing is.
+   */
+  private syncHalo(s: State, prev: State | null): void {
+    if (!this.highlight.shows) this.halo.release();
+    else if (!prev || s.mesh !== prev.mesh || s.selection.decls !== prev.selection.decls || s.selection.nodes !== prev.selection.nodes) this.halo.pulse();
   }
 
   /** Where the beam stations for the Gauss markers come from (app.ts wires the effects). */
@@ -760,7 +766,7 @@ export class Viewport {
   private resync(recolour: boolean): void {
     this.frames.pass(() => {
       this.derive();
-      if (recolour) this.recolour(this.store.get());
+      if (recolour) this.recolour();
       this.syncLayers();
     });
   }
@@ -820,9 +826,10 @@ export class Viewport {
   /**
    * Move the drawn vertices when what the deformed shape shows changed (a
    * step, a scale, a re-read, the toggle): every primitive's positions are
-   * recomputed once, then written in place into the drawn faces and lines
-   * (no rebuild), with the selection outline. The reference ghost and the
-   * missing-displacement markers are layers that read the positions (renderer/ghost.ts).
+   * recomputed once, then written in place into the drawn lines, frames and
+   * offsets (no rebuild). The faces, their edges, the selection highlight,
+   * the reference ghost and the missing-displacement markers are layers that
+   * read the positions (renderer/surfaces.ts, highlight.ts, ghost.ts).
    */
   private redeform(s: State): void {
     const info = s.mesh;
@@ -832,14 +839,7 @@ export class Viewport {
       this.full = next;
       const lineSrc = s.visibility.showOffsets && next.clearLine ? next.clearLine : next.line;
       const drawnLines = { lineMap: this.drawnLineMap ?? this.drawn.lineMap, triMap: this.drawn.triMap };
-      writePositions(
-        this.faces,
-        this.lines,
-        { line: lineSrc, tri: next.tri, edge: next.edge },
-        drawnLines,
-        this.edges && this.edgeMap ? { object: this.edges, map: this.edgeMap } : null,
-      );
-      this.moveShellSlab();
+      writePositions(null, this.lines, { line: lineSrc, tri: next.tri, edge: next.edge }, drawnLines);
       if (this.frameFaces && this.frameTriMap && next.frameTri) {
         const a = this.frameFaces.geometry.getAttribute("position") as THREE.BufferAttribute;
         gatherInto(next.frameTri, this.frameTriMap, 9, a.array as Float32Array);
@@ -867,82 +867,6 @@ export class Viewport {
         a.needsUpdate = true;
         this.offsetJoints.geometry.computeBoundingSphere();
       }
-      if (this.edges) this.edges.visible = edgesShown(s.visibility.edges, next, s.visibility.opacity);
-      if (this.frameEdges) this.frameEdges.visible = edgesShown(s.visibility.edges, next, s.visibility.opacity);
-      if (this.shellSlabEdges) this.shellSlabEdges.visible = edgesShown(s.visibility.edges, next, s.visibility.opacity);
-      // The selection outline follows the moved vertices (no pulse: the selection did not change).
-      if (selectedElementsOf(s).length || s.selection.nodes.length) this.setHighlight(s, false);
-    }
-  }
-
-  /**
-   * The thickness slab of the drawn shell and membrane faces, from the faces
-   * as drawn (deformed while the deformed shape shows). Its colours are the
-   * faces' own, copied corner by corner, so a contour, a group or a role
-   * colouring reads the same on the slab. The mid-surface faces stay drawn
-   * inside it, where picking and the selection outline keep reading them.
-   */
-  private buildShellSlab(info: MeshInfo, drawn: SceneDrawn, edgeColour: number): void {
-    const fg = this.faces!.geometry;
-    const pos = fg.getAttribute("position").array as Float32Array;
-    const vn = this.blobs.get(info.vertexNodes.tri) as Float64Array;
-    // The outline edges drawn on the faces, by their node tags: the slab draws them on its top and bottom faces.
-    const edgeNodes = this.blobs.get(info.vertexNodes.edge) as Float64Array;
-    const edgeMap = this.edgeMap ?? new Int32Array(0);
-    const outlineTags = new Float64Array(2 * edgeMap.length);
-    edgeMap.forEach((e, i) => {
-      outlineTags[2 * i] = edgeNodes[2 * e]!;
-      outlineTags[2 * i + 1] = edgeNodes[2 * e + 1]!;
-    });
-    const thick = this.blobs.f32(info.shellThickness!.tri);
-    const cornerTags = new Float64Array(3 * drawn.triMap.length);
-    const drawnThick = new Float32Array(drawn.triMap.length);
-    drawn.triMap.forEach((t, d) => {
-      drawnThick[d] = thick[t]!;
-      for (let k = 0; k < 3; k++) cornerTags[3 * d + k] = vn[3 * t + k]!;
-    });
-    const topo = slabTopology(pos, cornerTags, drawnThick, outlineTags);
-    if (!topo) return;
-    this.slabTopo = topo;
-    const g = new THREE.BufferGeometry();
-    const normals = cornerNormals(topo, pos);
-    const slab = slabPositions(topo, pos, undefined, normals);
-    g.setAttribute("position", new THREE.BufferAttribute(slab, 3));
-    const uv = fg.getAttribute("uv");
-    const colour = fg.getAttribute("color");
-    if (uv) g.setAttribute("uv", new THREE.BufferAttribute(slabAttribute(topo, uv.array as Float32Array, 2), 2));
-    if (colour) g.setAttribute("color", new THREE.BufferAttribute(slabAttribute(topo, colour.array as Float32Array, 3), 3));
-    g.computeVertexNormals();
-    const fm = this.faces!.material as THREE.MeshStandardMaterial;
-    // No polygon offset: the mid-surface faces (offset back) never show through a face of the slab.
-    const m = new THREE.MeshStandardMaterial({ vertexColors: fm.vertexColors, map: fm.map, side: THREE.DoubleSide, flatShading: true, roughness: 0.75, metalness: 0.0 });
-    this.shellSlab = new THREE.Mesh(g, m);
-    this.content.add(this.shellSlab);
-    if (topo.lineSrc.length) {
-      const eg = new THREE.BufferGeometry();
-      eg.setAttribute("position", new THREE.BufferAttribute(slabLinePositions(topo, pos, undefined, normals), 3));
-      const em = new THREE.LineBasicMaterial({ color: edgeColour, transparent: true, opacity: this.activeTheme === "light" ? 0.72 : 0.45 });
-      this.shellSlabEdges = new THREE.LineSegments(eg, em);
-      this.content.add(this.shellSlabEdges);
-    }
-  }
-
-  /** Move the slab and its rims with the drawn faces (after writePositions moved them in place). */
-  private moveShellSlab(): void {
-    if (!this.shellSlab || !this.slabTopo || !this.faces) return;
-    const pos = this.faces.geometry.getAttribute("position").array as Float32Array;
-    const a = this.shellSlab.geometry.getAttribute("position") as THREE.BufferAttribute;
-    const normals = cornerNormals(this.slabTopo, pos);
-    slabPositions(this.slabTopo, pos, a.array as Float32Array, normals);
-    a.needsUpdate = true;
-    this.shellSlab.geometry.computeVertexNormals();
-    this.shellSlab.geometry.computeBoundingBox();
-    this.shellSlab.geometry.computeBoundingSphere();
-    if (this.shellSlabEdges) {
-      const e = this.shellSlabEdges.geometry.getAttribute("position") as THREE.BufferAttribute;
-      slabLinePositions(this.slabTopo, pos, e.array as Float32Array, normals);
-      e.needsUpdate = true;
-      this.shellSlabEdges.geometry.computeBoundingSphere();
     }
   }
 
@@ -956,26 +880,6 @@ export class Viewport {
   setColumnSources(sources: ColumnSources): void {
     Object.assign(this.sources, sources);
     this.resync(true);
-  }
-
-  /**
-   * The contour colours of the drawn primitives: the step on screen once its
-   * data and range are here, no data everywhere when nothing can be coloured
-   * (the legend says why), else null (the step is still loading).
-   */
-  private contourFor(s: State, info: MeshInfo, drawn: SceneDrawn): ContourShades | null {
-    const v = contourView(s);
-    if (v.state === "off") throw new Error("viewport: contour colours while not colouring by contour");
-    // V4c2a: a refused element field (an unverified file, disagreeing groups, rows that do not join) and a topology
-    // not built yet are drawn as no data, never coloured "with a warning".
-    if (v.state === "unavailable" || v.state === "refused" || v.state === "not-yet") {
-      return noDataShades(drawn.lineMap, drawn.triMap, `no-data:${v.reason}`);
-    }
-    if (v.state === "element") return elementColours(s, v, info, this.blobs, this.x.held.step, drawn.lineMap, drawn.triMap);
-    if (v.state === "combination") return combinationColours(v, info, this.blobs, this.x.held.combination, drawn.lineMap, drawn.triMap);
-    if (v.state === "difference") return differenceColours(v, info, this.blobs, this.x.held.difference, drawn.lineMap, drawn.triMap);
-    if (v.state === "user") return userResultColours(v, info, this.blobs, this.x.held.userResult, drawn.lineMap, drawn.triMap);
-    return contourColours(s, v, info, this.blobs, this.x.held.step, drawn.lineMap, drawn.triMap);
   }
 
   /**
@@ -1021,31 +925,18 @@ export class Viewport {
     return out;
   }
 
-  /** Update the colour attributes in place when what the contour shows changed (a scrub: no rebuild). */
-  private recolour(s: State): void {
-    const info = s.mesh;
-    if (!info || !this.drawn || s.visibility.colourBy !== "contour") return;
-    // Most state changes (a hover, a panel) leave what the contour shows alone: compare keys before computing colours.
-    const v = contourView(s);
-    if (contourShownKey(v) === this.contourApplied) return;
-    const c = this.contourFor(s, info, this.drawn);
-    if (!c || c.key === this.contourApplied) return;
-    // VF-a: the surfaces take the ramp coordinates and sample the colormap per fragment.
-    if (this.faces) this.setRamp(this.faces, c.triU, c);
-    if (this.shellSlab && this.slabTopo) this.setRamp(this.shellSlab, slabAttribute(this.slabTopo, c.triU, 1), c);
-    if (this.frameFaces && this.frameTriMap) this.setRamp(this.frameFaces, this.frameTriContourU(info, this.drawn.lineMap, c.lineU, this.frameTriMap), c);
+  /**
+   * The contour's colours (SceneInputs.shades) on the lines and the extruded frames, in place, when they were replaced
+   * (a scrub: no rebuild). The faces and their slab take theirs in the surfaces layer.
+   */
+  private recolour(): void {
+    const info = this.store.get().mesh, shades = this.x.shades;
+    if (!info || !this.drawn || !shades || shades === this.shadesApplied || shades.drawn !== this.drawn) return;
+    const c = shades.colours;
+    if (this.frameFaces && this.frameTriMap) setRamp(this.frameFaces, this.frameTriContourU(info, this.drawn.lineMap, c.lineU, this.frameTriMap), c);
     // #3195: the plain lines too, from (start, end) ramp coordinates per segment.
     if (this.lines) setLineRamp(this.lines, this.subsetLineU(info, this.drawn.lineMap, this.drawnLineMap ?? this.drawn.lineMap, c.lineU), c.cmap);
-    this.contourApplied = c.key;
-  }
-
-  /** A contour surface's ramp coordinates, in place, and its material's colormap (VF-a). */
-  private setRamp(mesh: THREE.Mesh, u: Float32Array, c: ContourShades): void {
-    const a = mesh.geometry.getAttribute("uv") as THREE.BufferAttribute | undefined;
-    if (!a || a.count !== u.length) throw new Error(`viewport: a contour surface has ${a?.count ?? "no"} ramp coordinates for ${u.length} vertices`);
-    (a.array as Float32Array).set(rampUv(u));
-    a.needsUpdate = true;
-    (mesh.material as THREE.MeshStandardMaterial).map = colormapTexture(c.cmap);
+    this.shadesApplied = shades;
   }
 
   /**
@@ -1061,7 +952,6 @@ export class Viewport {
     const wasShown = this.geometryLayer.visible && this.geometryLayer.children.length > 0;
     this.geometryLayer.visible = show;
     this.content.visible = !onGeometry;
-    this.highlight.visible = !onGeometry;
     // A geometry opened alone is framed when it first shows.
     if (show && !wasShown && !s.mesh && this.geometryInfo) this.frameGeometry(this.geometryInfo);
     if (!prev || s.geometry !== prev.geometry || s.phase !== prev.phase || s.artifacts !== prev.artifacts) this.notifyView();
@@ -1130,6 +1020,7 @@ export class Viewport {
     this.syncCameraFrustum();
     for (const m of this.lineMaterials) m.resolution.set(w, h);
     this.caps.setSize(w, h);
+    this.highlight.setSize(w, h);
     this.halo.resize(w, h, this.renderer.getPixelRatio());
     this.requestRender();
   }
@@ -1173,61 +1064,16 @@ export class Viewport {
     return this.index;
   }
 
-  /**
-   * What colours the primitives: by physical group (the loader's legend and
-   * per-primitive group blobs) or by the structural role the file records
-   * (state/roles.ts, per element, mapped to the primitives here).
-   */
-  private colourSource(s: State, info: MeshInfo): { legend: readonly LegendEntry[]; line: Int32Array; tri: Int32Array; edge: number } {
-    const t = themeTokens(this.activeTheme);
-    if (s.visibility.colourBy === "group") {
-      return { legend: info.legend, line: this.blobs.i32(info.lineGroup), tri: this.blobs.i32(info.triGroup), edge: toHexNumber(t.edge) };
-    }
-    const r = roleColouring(s);
-    if (!r) throw new Error("viewport: colour by role with no mesh");
-    const perPrim = (element: Int32Array) => Int32Array.from(element, (e) => r.byElement[e]!);
-    return { legend: r.legend, line: perPrim(this.blobs.i32(info.lineElement)), tri: perPrim(this.blobs.i32(info.triElement)), edge: toHexNumber(t.edgeRole) };
-  }
-
-  /** Vertex colours of the drawn primitives from a legend and a per-primitive row index. */
-  private colours(legend: readonly LegendEntry[], group: Int32Array, map: Int32Array, perPrim: number): Float32Array {
-    const out = new Float32Array(map.length * perPrim * 3);
-    // LineMaterial (perPrim === 2) is unlit and runs linearToSRGB on output; linearising in light mode keeps 1-D beams true to their legend chip.
-    const linearise = perPrim === 2 && this.activeTheme === "light";
-    for (let d = 0; d < map.length; d++) {
-      const entry = legend[group[map[d]!]!];
-      if (!entry) throw new Error(`viewport: primitive ${map[d]} has no legend row`);
-      const srgb = legendEntryColour(entry, this.activeTheme);
-      const c = linearise ? [toLinear(srgb[0]), toLinear(srgb[1]), toLinear(srgb[2])] : srgb;
-      for (let v = 0; v < perPrim; v++) out.set(c, (d * perPrim + v) * 3);
-    }
-    return out;
-  }
-
-  private static gather(src: Float32Array, map: Int32Array, stride: number): Float32Array {
-    if (map.length * stride === src.length) return src;
-    const out = new Float32Array(map.length * stride);
-    map.forEach((o, d) => out.set(src.subarray(o * stride, (o + 1) * stride), d * stride));
-    return out;
-  }
-
   private setMesh(info: MeshInfo | null): void {
     this.clearHoverTarget();
     this.clear(this.content);
-    this.clear(this.highlight);
     this.lineMaterials = [];
     this.lines = null;
     this.drawnLineMap = null;
-    this.faces = null;
-    this.edges = null;
-    this.edgeMap = null;
     this.frameFaces = null;
     this.frameEdges = null;
     this.frameTriMap = null;
     this.frameEdgeMap = null;
-    this.shellSlab = null;
-    this.shellSlabEdges = null;
-    this.slabTopo = null;
     this.offsetLines = null;
     this.offsetLineMap = null;
     this.offsetJoints = null;
@@ -1235,6 +1081,7 @@ export class Viewport {
     this.drawn = null;
     this.index = null;
     this.full = null;
+    this.shadesApplied = null;
     this.notifyView();
     if (!info) return;
     this.indexOf(info);
@@ -1245,81 +1092,36 @@ export class Viewport {
     else this.nav.updated();
   }
 
-  /** (Re)build the content group for the current hidden set. */
+  /** (Re)build the content group (the lines, the extruded frames, the offsets) for the current drawn set. */
   private rebuild(s: State, info: MeshInfo): void {
     this.clear(this.content);
-    this.lineMaterials = this.lineMaterials.filter((m) => this.highlight.children.some((o) => (o as THREE.Mesh).material === m));
+    this.lineMaterials = [];
     this.lines = null;
     this.drawnLineMap = null;
-    this.faces = null;
-    this.edges = null;
-    this.edgeMap = null;
     this.frameFaces = null;
     this.frameEdges = null;
     this.frameTriMap = null;
     this.frameEdgeMap = null;
-    this.shellSlab = null;
-    this.shellSlabEdges = null;
-    this.slabTopo = null;
     this.offsetLines = null;
     this.offsetLineMap = null;
     this.offsetJoints = null;
     this.offsetJointMap = null;
     const drawn = this.x.drawn!;
     this.drawn = drawn;
-    const t = themeTokens(this.activeTheme);
-    // V4c1: a contour colours from the step on screen; until its data is
-    // here, every drawn primitive is no data (never a group colour). VF-a: the
-    // surfaces sample the colormap per fragment from per-vertex ramp
-    // coordinates (a `uv` attribute and the colormap texture as `map`); the
-    // group and role colours stay vertex colours.
-    const contour = s.visibility.colourBy === "contour";
-    const cc = contour ? (this.contourFor(s, info, drawn) ?? noDataShades(drawn.lineMap, drawn.triMap, "no-data:loading")) : null;
-    this.contourApplied = cc?.key ?? null;
-    const source = contour ? { legend: [], line: new Int32Array(0), tri: new Int32Array(0), edge: toHexNumber(t.edge) } : this.colourSource(s, info);
+    // V4c1: a contour colours from the step on screen (no data until its data is here: SceneInputs.shades). VF-a: the
+    // frames sample the colormap per fragment from per-vertex ramp coordinates (a `uv` attribute and the colormap
+    // texture as `map`); the group and role colours stay vertex colours.
+    const shades = s.visibility.colourBy === "contour" ? this.x.shades : null;
+    this.shadesApplied = shades;
+    const cc = shades?.colours ?? null;
+    const source = cc ? { legend: [], line: new Int32Array(0), tri: new Int32Array(0) } : colourSource(s, info, this.blobs);
+    const edge = edgeColour(s.visibility.colourBy, this.activeTheme);
     // V4d: the positions drawn are the deformed ones when the deformed shape
     // shows (copied out: writePositions later moves them in place, so they
     // never alias a mesh blob). The maps are the reference ghost's too (deform.ts `drawnMaps`).
     const full = this.x.positions!;
     this.full = full;
     const maps = drawnMaps(info, this.blobs, drawn, s.visibility.extrudeFrames);
-
-    const tri = gatherInto(full.tri, drawn.triMap, 9);
-    if (tri.length) {
-      const g = new THREE.BufferGeometry();
-      g.setAttribute("position", new THREE.BufferAttribute(tri, 3));
-      if (cc) g.setAttribute("uv", new THREE.BufferAttribute(rampUv(cc.triU), 2));
-      else g.setAttribute("color", new THREE.BufferAttribute(this.colours(source.legend, source.tri, drawn.triMap, 3), 3));
-      g.computeVertexNormals();
-      const m = new THREE.MeshStandardMaterial({
-        vertexColors: !cc,
-        map: cc ? colormapTexture(cc.cmap) : null,
-        side: THREE.DoubleSide,
-        flatShading: true,
-        roughness: 0.75,
-        metalness: 0.0,
-        polygonOffset: true,
-        polygonOffsetFactor: 1,
-        polygonOffsetUnits: 1,
-      });
-      this.faces = new THREE.Mesh(g, m);
-      this.content.add(this.faces);
-      // The drawn edges are a copy of the drawn (possibly deformed) positions,
-      // moved in place with the faces (V4d); the ghost reads the blobs itself.
-      const edgeMap = maps.edgeMap!;
-      this.edgeMap = edgeMap;
-      const edge = gatherInto(full.edge, edgeMap, 6);
-      if (edge.length) {
-        const eg = new THREE.BufferGeometry();
-        eg.setAttribute("position", new THREE.BufferAttribute(edge, 3));
-        const edgeOpacity = this.activeTheme === "light" ? 0.72 : 0.45;
-        const em = new THREE.LineBasicMaterial({ color: source.edge, transparent: true, opacity: edgeOpacity });
-        this.edges = new THREE.LineSegments(eg, em);
-        this.content.add(this.edges);
-      }
-    }
-
-    if (s.visibility.extrudeFrames && info.shellThickness && this.faces) this.buildShellSlab(info, drawn, source.edge);
 
     const fe = info.frameExtrusion;
     const visibleSegSet = new Set<number>(drawn.lineMap);
@@ -1338,9 +1140,9 @@ export class Viewport {
         } else if (s.visibility.colourBy === "role") {
           const r = roleColouring(s)!;
           const roleTri = Int32Array.from(this.blobs.i32(fe.triElement), (e) => r.byElement[e]!);
-          fg.setAttribute("color", new THREE.BufferAttribute(this.colours(r.legend, roleTri, frameTriMap, 3), 3));
+          fg.setAttribute("color", new THREE.BufferAttribute(colours(r.legend, roleTri, frameTriMap, 3, this.activeTheme), 3));
         } else {
-          fg.setAttribute("color", new THREE.BufferAttribute(this.colours(source.legend, this.blobs.i32(fe.triGroup), frameTriMap, 3), 3));
+          fg.setAttribute("color", new THREE.BufferAttribute(colours(source.legend, this.blobs.i32(fe.triGroup), frameTriMap, 3, this.activeTheme), 3));
         }
         fg.computeVertexNormals();
         const fm = new THREE.MeshStandardMaterial({
@@ -1363,8 +1165,7 @@ export class Viewport {
         if (fEdge.length) {
           const feg = new THREE.BufferGeometry();
           feg.setAttribute("position", new THREE.BufferAttribute(fEdge, 3));
-          const edgeOpacity = this.activeTheme === "light" ? 0.72 : 0.45;
-          const fem = new THREE.LineBasicMaterial({ color: source.edge, transparent: true, opacity: edgeOpacity });
+          const fem = new THREE.LineBasicMaterial({ color: edge, transparent: true, opacity: edgeOpacity(this.activeTheme) });
           this.frameEdges = new THREE.LineSegments(feg, fem);
           this.content.add(this.frameEdges);
         }
@@ -1374,7 +1175,7 @@ export class Viewport {
     const lineSrc = s.visibility.showOffsets && full.clearLine ? full.clearLine : full.line;
     const line = gatherInto(lineSrc, drawnLineMap, 6);
     if (line.length) {
-      this.lines = this.makeLines(line, cc ? null : this.colours(source.legend, source.line, drawnLineMap, 2), 3);
+      this.lines = this.makeLines(line, cc ? null : colours(source.legend, source.line, drawnLineMap, 2, this.activeTheme), 3);
       if (cc) setLineRamp(this.lines, this.subsetLineU(info, drawn.lineMap, drawnLineMap, cc.lineU), cc.cmap);
       this.content.add(this.lines);
     }
@@ -1415,7 +1216,7 @@ export class Viewport {
     }
 
     this.applyVisibility(s, false);
-    this.applyDim(selectedElementsOf(s).length > 0);
+    this.applyDim(s);
   }
 
   /** Edges on or off, opacity, and the hidden set (a rebuild when it changed). */
@@ -1429,15 +1230,7 @@ export class Viewport {
         return;
       }
     }
-    if (this.edges) this.edges.visible = edgesShown(s.visibility.edges, this.full, s.visibility.opacity);
     if (this.frameEdges) this.frameEdges.visible = edgesShown(s.visibility.edges, this.full, s.visibility.opacity);
-    if (this.shellSlabEdges) this.shellSlabEdges.visible = edgesShown(s.visibility.edges, this.full, s.visibility.opacity);
-    for (const mesh of [this.faces, this.shellSlab]) {
-      if (!mesh) continue;
-      const opacity = s.visibility.opacity;
-      mesh.visible = opacity > 0;
-      setOpacity(mesh.material as THREE.MeshStandardMaterial, opacity);
-    }
     if (this.frameFaces) {
       const baseOpacity = s.visibility.opacity;
       const effOpacity = s.lineDiagram?.on ? Math.min(baseOpacity, 0.25) : baseOpacity;
@@ -1446,20 +1239,14 @@ export class Viewport {
     }
   }
 
-  /** Dim or restore the unselected model. */
-  private applyDim(on: boolean): void {
-    const k = on ? DIM : 1;
-    if (this.faces) (this.faces.material as THREE.MeshStandardMaterial).color.setScalar(k);
+  /** Dim or restore the lines, the extruded frames and the offsets with the selection (meshColours.ts `selectionDims`). */
+  private applyDim(s: State): void {
+    const on = selectionDims(s), k = on ? DIM : 1;
     if (this.frameFaces) (this.frameFaces.material as THREE.MeshStandardMaterial).color.setScalar(k);
-    if (this.shellSlab) (this.shellSlab.material as THREE.MeshStandardMaterial).color.setScalar(k);
     if (this.lines) (this.lines.material as LineMaterial).color.setScalar(k);
     if (this.offsetLines) (this.offsetLines.material as LineMaterial).color.setScalar(k);
     if (this.offsetJoints) (this.offsetJoints.material as THREE.PointsMaterial).color.setScalar(k);
-    const restOpacity = this.activeTheme === "light" ? 0.72 : 0.45;
-    if (this.edges) (this.edges.material as THREE.LineBasicMaterial).opacity = on ? 0.2 : restOpacity;
-    if (this.frameEdges) (this.frameEdges.material as THREE.LineBasicMaterial).opacity = on ? 0.2 : restOpacity;
-    if (this.shellSlabEdges) (this.shellSlabEdges.material as THREE.LineBasicMaterial).opacity = on ? 0.2 : restOpacity;
-    this.caps.setDim(k);
+    if (this.frameEdges) (this.frameEdges.material as THREE.LineBasicMaterial).opacity = on ? DIM_EDGE_OPACITY : edgeOpacity(this.activeTheme);
   }
 
   /**
@@ -1518,7 +1305,8 @@ export class Viewport {
   pointAt(clientX: number, clientY: number): THREE.Vector3 | null {
     const targets: THREE.Object3D[] = [];
     if (this.lines && this.lines.visible) targets.push(this.lines);
-    if (this.faces && this.faces.visible) targets.push(this.faces);
+    const faces = this.surfaces.faces;
+    if (faces && faces.visible) targets.push(faces);
     if (this.frameFaces && this.frameFaces.visible) targets.push(this.frameFaces);
     if (!targets.length) return null;
     this.aim(clientX, clientY);
@@ -1538,50 +1326,6 @@ export class Viewport {
       return p ? [p] : [];
     });
     this.frame(info, this.nav.heading, frameFocus(this.full, info, this.blobs, this.drawn, selected, focus));
-  }
-
-  private setHighlight(s: State, pulse = true): void {
-    this.clear(this.highlight);
-    this.lineMaterials = this.lineMaterials.filter((m) => this.lines?.material === m || this.offsetLines?.material === m);
-    const info = s.mesh;
-    const selected = selectedElementsOf(s);
-    const nodes = s.selection.nodes;
-    this.applyDim(selected.length > 0 || nodes.length > 0);
-    if (!info || !this.drawn || (selected.length === 0 && nodes.length === 0)) {
-      this.halo.release();
-      return;
-    }
-    // ADR 0138 D8: an index over what is drawn. The fill shares the faces' position buffer, so it follows the deformed shape.
-    const idx = this.indexOf(info);
-    const mask = new Uint8Array(info.elements.length);
-    for (const path of selected) {
-      const e = idx.byPath.get(path);
-      if (e !== undefined) mask[e] = 1;
-    }
-    const prims = selectedPrims(this.drawn, this.blobs.i32(info.lineElement), this.blobs.i32(info.triElement), mask);
-    const pos = drawnPositions(this.full, info, this.blobs);
-    const linePos = s.visibility.showOffsets && pos.clearLine ? pos.clearLine : pos.line;
-    const segs = new Float32Array(6 * prims.segments.length);
-    prims.segments.forEach((seg, k) => segs.set(linePos.subarray(6 * seg, 6 * seg + 6), 6 * k));
-    const vertexNodes = { line: this.blobs.get(info.vertexNodes.line) as Float64Array, tri: this.blobs.get(info.vertexNodes.tri) as Float64Array };
-    const faces = this.faces ? (this.faces.geometry.getAttribute("position") as THREE.BufferAttribute) : null;
-    const nodePos = nodes.length ? nodeVertexPositions(nodes, vertexNodes, this.drawn, pos) : new Float32Array(0);
-    const outline = this.faces ? elementOutlines(this.drawn.triMap, this.blobs.i32(info.triElement), mask, vertexNodes.tri, faces!.array as Float32Array) : new Float32Array(0);
-    const rim = toHexNumber(themeTokens(this.activeTheme).bg0);
-    // Twice a marker, so a selected node reads at a glance among the markers.
-    const size = Math.max(14, 2 * (s.nodes.size ?? NODE_SIZE_FALLBACK) + 2);
-    const objects = highlightObjects(
-      faces,
-      prims.triIndex,
-      segs,
-      outline,
-      nodePos,
-      (p, width) => this.makeLines(p, null, width, SELECTION_COLOUR),
-      (p) => makeNodePoints(p, size, SELECTION_COLOUR, rim),
-      s.selection.active !== "element",
-    );
-    for (const o of objects) this.highlight.add(o);
-    if (pulse) this.halo.pulse();
   }
 
   /** The element under a client-space point, or null. Lines win over faces. */
@@ -1614,7 +1358,7 @@ export class Viewport {
     return hitElement(
       this.raycaster,
       this.lines,
-      this.faces,
+      this.surfaces.faces,
       drawnForPick,
       info.elements,
       lineElement,
@@ -1695,7 +1439,7 @@ export class Viewport {
     const fading = this.gizmos.frame(view, typeof document === "undefined" ? null : freeRectOf(view.width, view.height, chromeRects(document, view)));
     this.renderer.render(this.scene, this.camera);
     this.frames.drawn();
-    if (this.highlight.children.length) this.halo.render(this.scene, this.camera);
+    if (this.highlight.shows) this.halo.render(this.scene, this.camera);
     this.gizmos.renderHud(this.renderer);
     // ADR 0143 S3: the building cut's mark for this camera (hidden while the view is looked at along its axis).
     this.marks.frame(this.camera, view.width, view.height);
