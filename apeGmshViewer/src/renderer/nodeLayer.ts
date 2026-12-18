@@ -43,6 +43,7 @@ export class NodesLayer {
       const vertices = uniqueNodeVertices(blobs.get(info.vertexNodes.line) as Float64Array, blobs.get(info.vertexNodes.tri) as Float64Array, drawn.lineMap, drawn.triMap);
       const t = themeTokens(x.theme);
       const points = makeNodePoints(nodePositions(vertices, full.line, full.tri), size, toHexNumber(t.text), toHexNumber(t.bg0));
+      points.name = "nodePoints";
       this.root.add(points);
       this.built = { from, points, vertices };
       this.movedTo = full;

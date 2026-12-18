@@ -255,7 +255,7 @@ export class Viewport {
     // The line diagram's screen plane follows the camera (a frame-driven writer, ADR 0145 D4).
     this.lineDiagram.setCamera(this.camera);
     this.scene.add(this.content, this.highlight, this.geometryLayer, ...this.layers.roots());
-    // ADR 0134 D5: after the node layer's group (`content`), as the card asks.
+    // ADR 0134 D5: after the registry's roots (the node markers among them), as the card asks.
     this.scene.add(this.particles.root);
     // ADR 0142 D5: Contract 2 AEM rigid-block and interface-crack layer.
     this.scene.add(this.aem.root, this.aemArrows.root);
