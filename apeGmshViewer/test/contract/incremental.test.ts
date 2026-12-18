@@ -301,6 +301,20 @@ test("O7 contour_nodata.results.h5 on stage erect (ADR 0145 S8a): the missing-di
   assert.deepEqual(failures, [], failures.join("\n"));
 });
 
+test("O7 ladruno_quad2d (ADR 0145 S8b): the node markers and the Gauss points follow a scrub and a scale in place, under every rule", async (t) => {
+  // Every card is on in SETUP, so the node markers and the Gauss points sync on each gesture: a step and a scale drag
+  // replace only the positions (and the stations), an update that writes the buffer it has.
+  const r = await rig("ladruno_quad2d.h5", "ladruno_quad2d.ladruno");
+  assert.ok(r.v.viewport.nodes.root.visible && r.v.viewport.nodes.root.children.length > 0, "the node markers are drawn");
+  const synced: Record<string, { nodes: number; gauss: number }> = {};
+  const failures = await o7(r, "ladruno_quad2d.ladruno", (gesture, c) => {
+    t.diagnostic(`${gesture}: ${JSON.stringify(c)}`);
+    synced[gesture] = { nodes: c.updates.nodes ?? 0, gauss: c.updates.gauss ?? 0 };
+  });
+  for (const g of ["scrub", "scale"]) assert.ok(synced[g]!.nodes > 0 && synced[g]!.gauss > 0, `${g} updated the node markers and the Gauss points: ${JSON.stringify(synced[g])}`);
+  assert.deepEqual(failures, [], failures.join("\n"));
+});
+
 // ---------------------------------------------------------------------------
 // The self-tests: each mutation O7 exists to catch, planted on one fixture, and the rule that names it.
 

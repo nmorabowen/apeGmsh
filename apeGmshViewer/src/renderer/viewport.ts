@@ -30,7 +30,7 @@ import { chromeRects, freeRectOf, GizmoInteractor, PlaneGizmos, type GizmoView }
 import { drawnMaps, drawnPositions, edgesShown, frameFocus, gatherInto, writePositions, type FullPositions } from "./deform.ts";
 import { LAYER_SPECS, LayerSet, type LayerContext, type Layers } from "./layers/registry.ts";
 import { AemArrowsLayer } from "./springs.ts";
-import { makeNodePoints, nodePositions, setNodeSize, uniqueNodeVertices, type NodeVertices } from "./nodes.ts";
+import { makeNodePoints } from "./nodes.ts";
 import { AemLayer, aemLookFor, type AemFrame } from "./aem.ts";
 import { particleBounds, ParticleLayer, particleUnder, type ParticleFrame, type ParticleLook } from "./particles.ts";
 import type { StationPoints } from "../state/gaussPoints.ts";
@@ -163,8 +163,6 @@ export class Viewport {
   private offsetLineMap: Int32Array | null = null;
   private offsetJoints: THREE.Points | null = null;
   private offsetJointMap: Int32Array | null = null;
-  private nodePoints: THREE.Points | null = null;
-  private nodeVertices: NodeVertices | null = null;
   private lineMaterials: LineMaterial[] = [];
   private index: MeshIndex | null = null;
   /** what the content group was built for: SceneInputs.drawn at the last rebuild */
@@ -257,7 +255,7 @@ export class Viewport {
     // The line diagram's screen plane follows the camera (a frame-driven writer, ADR 0145 D4).
     this.lineDiagram.setCamera(this.camera);
     this.scene.add(this.content, this.highlight, this.geometryLayer, ...this.layers.roots());
-    // ADR 0134 D5: after the node layer's group (`content`), as the card asks.
+    // ADR 0134 D5: after the registry's roots (the node markers among them), as the card asks.
     this.scene.add(this.particles.root);
     // ADR 0142 D5: Contract 2 AEM rigid-block and interface-crack layer.
     this.scene.add(this.aem.root, this.aemArrows.root);
@@ -679,48 +677,16 @@ export class Viewport {
     } else if (s.visibility !== prev.visibility || s.phase !== prev.phase || s.lineDiagram.on !== prev.lineDiagram.on || s.resultStep !== prev.resultStep) {
       this.applyVisibility(s);
     }
-    this.syncNodes(s);
     if (s.selection !== prev.selection) this.setHighlight(s);
     if (s.visibility.colourBy === "contour") this.recolour(s);
     this.redeform(s);
     this.syncLayers(s);
   }
 
-  /** The node markers: built on first use, then only shown, hidden and resized. */
-  private syncNodes(s: State): void {
-    if (!s.mesh) return;
-    const { on: nodes, size: nodeSize } = s.nodes;
-    if (nodes && !this.nodePoints) {
-      // Only the markers: what is drawn has not changed, so the scene is not rebuilt.
-      if (!this.drawn) return;
-      this.buildNodePoints(s, s.mesh, this.drawn, this.full ?? this.x.positions!);
-      return;
-    }
-    if (!this.nodePoints) return;
-    const size = nodeSize ?? NODE_SIZE_FALLBACK;
-    const m = this.nodePoints.material as THREE.PointsMaterial;
-    if (this.nodePoints.visible === nodes && m.size === size) return;
-    this.nodePoints.visible = nodes;
-    setNodeSize(this.nodePoints, size);
-  }
-
   /** Where the beam stations for the Gauss markers come from (app.ts wires the effects). */
   setStationsSource(source: () => (StationPoints & { key: string }) | null): void {
     this.sources.stations = source;
     this.derive();
-  }
-
-  /** The markers of the drawn nodes, at the drawn (deformed while it shows) positions. */
-  private buildNodePoints(s: State, info: MeshInfo, drawn: { lineMap: Int32Array; triMap: Int32Array }, full: { line: Float32Array; tri: Float32Array }): void {
-    this.nodeVertices = uniqueNodeVertices(
-      this.blobs.get(info.vertexNodes.line) as Float64Array,
-      this.blobs.get(info.vertexNodes.tri) as Float64Array,
-      drawn.lineMap,
-      drawn.triMap,
-    );
-    const t = themeTokens(this.activeTheme);
-    this.nodePoints = makeNodePoints(nodePositions(this.nodeVertices, full.line, full.tri), s.nodes.size ?? NODE_SIZE_FALLBACK, toHexNumber(t.text), toHexNumber(t.bg0));
-    this.content.add(this.nodePoints);
   }
 
   /** ADR 0134 D5: the particle layer's colours from the theme (the node markers' plain colour and rim). */
@@ -900,12 +866,6 @@ export class Viewport {
         gatherInto(next.offsetJoint, this.offsetJointMap, 3, a.array as Float32Array);
         a.needsUpdate = true;
         this.offsetJoints.geometry.computeBoundingSphere();
-      }
-      if (this.nodePoints && this.nodeVertices) {
-        const a = this.nodePoints.geometry.getAttribute("position") as THREE.BufferAttribute;
-        nodePositions(this.nodeVertices, next.line, next.tri, a.array as Float32Array);
-        a.needsUpdate = true;
-        this.nodePoints.geometry.computeBoundingSphere();
       }
       if (this.edges) this.edges.visible = edgesShown(s.visibility.edges, next, s.visibility.opacity);
       if (this.frameEdges) this.frameEdges.visible = edgesShown(s.visibility.edges, next, s.visibility.opacity);
@@ -1272,8 +1232,6 @@ export class Viewport {
     this.offsetLineMap = null;
     this.offsetJoints = null;
     this.offsetJointMap = null;
-    this.nodePoints = null;
-    this.nodeVertices = null;
     this.drawn = null;
     this.index = null;
     this.full = null;
@@ -1307,8 +1265,6 @@ export class Viewport {
     this.offsetLineMap = null;
     this.offsetJoints = null;
     this.offsetJointMap = null;
-    this.nodePoints = null;
-    this.nodeVertices = null;
     const drawn = this.x.drawn!;
     this.drawn = drawn;
     const t = themeTokens(this.activeTheme);
@@ -1458,8 +1414,6 @@ export class Viewport {
       }
     }
 
-    // Built only while wanted: off, the markers cost nothing.
-    if (s.nodes.on) this.buildNodePoints(s, info, drawn, full);
     this.applyVisibility(s, false);
     this.applyDim(selectedElementsOf(s).length > 0);
   }

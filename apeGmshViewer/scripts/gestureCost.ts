@@ -21,6 +21,10 @@
 // set runs two rounds, the base's viewport opened first in one and the head's in the other (see `round`), pooled.
 // The digest walk (ADR 0145: under 1 ms at 130k cells) is printed for a tree that has `src/renderer/sceneDigest.ts`.
 //
+// A slice that gives a layer a card makes head and base run different setups: the setup below switches on every card of
+// each tree's own LAYER_SPECS, so a head layer with a card draws in head and not in base. Compare such a slice with a setup
+// both trees share (a local `{ type: <card>, on: true }` for the base too), as S8b's review did for the node markers.
+//
 // What it cannot see: the GPU (headless, no WebGL); garbage collection and allocation the fastest of a block leaves
 // out; a per-vertex cost under 10% of a gesture's per-vertex work (a planted 20x scan in deform `regather` read
 // 1.03 on contour_dense and contour_staged alike, every round: the ratio does not grow with the mesh, so a larger set

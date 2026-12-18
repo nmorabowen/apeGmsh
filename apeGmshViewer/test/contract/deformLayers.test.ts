@@ -10,75 +10,14 @@
 
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { fileURLToPath } from "node:url";
-import type { Event, State } from "../../src/state/types.ts";
-import { opened, withThemeTarget } from "../contour/harness.ts";
-import { drawnBy, freshHere, movedState, settle, viewportOver } from "./headless.ts";
-import { differences } from "./sceneSnapshot.ts";
+import type { Event } from "../../src/state/types.ts";
+import { flip, o1 as run, type Gestures } from "./o1.ts";
 
-const fixture = (n: string) => fileURLToPath(new URL(`../../fixtures/${n}`, import.meta.url));
 const closers: (() => void)[] = [];
 after(() => closers.forEach((close) => close()));
 
-/** A gesture: the events that take A to B, and those that take B back to A. */
-interface Gesture {
-  what: string;
-  to: Event[];
-  back: Event[];
-}
-
-/** The gestures of a fixture whose state A is `s`. */
-type Gestures = (s: State) => Gesture[];
-
-const flip = (what: string, to: Event, back: Event): Gesture => ({ what, to: [to], back: [back] });
-
-/** The events that take a just-opened set straight to `s`, as far as the gestures here change it: the switches, then the phase. */
-const replayOf = (s: State): Event[] => [
-  { type: "setTheme", theme: s.theme },
-  { type: "setOpacity", value: s.visibility.opacity },
-  { type: "setEdges", on: s.visibility.edges },
-  { type: "toggleExtrudeFrames", on: s.visibility.extrudeFrames },
-  { type: "toggleShowOffsets", on: s.visibility.showOffsets },
-  ...(s.visibility.hidden.length ? [{ type: "setHidden", hidden: true, decls: [...s.visibility.hidden] } as Event] : []),
-  { type: "setDeformScale", scale: s.deform.scale },
-  { type: "setDeform", on: s.deform.on },
-  { type: "setReferenceGhost", on: s.deform.ghost },
-  { type: "setPhase", at: s.phase.at! },
-];
-
 /** O1 over `gestures` from the state `setup` makes; the failures, each naming the gesture, the side and the object. */
-async function o1(model: string, results: string, setup: readonly Event[], gestures: Gestures, drawsAtA: readonly string[]): Promise<string[]> {
-  const h = withThemeTarget(await opened(fixture(model), fixture(results)));
-  const v = viewportOver(h);
-  closers.push(() => {
-    v.dispose();
-    h.effects.dispose();
-    h.host.close();
-  });
-  const failures: string[] = [];
-  const at = async (events: readonly Event[], what: string) => {
-    for (const e of events) h.store.dispatch(e);
-    await settle(h, v.viewport, what, () => v.frames.flush());
-    v.frames.flush();
-    return drawnBy(v.viewport);
-  };
-  const fresh = async (live: ReturnType<typeof drawnBy>, where: string) => {
-    const f = await freshHere(fixture(model), fixture(results), replayOf(h.store.get()));
-    assert.deepEqual(f.state, movedState(h.store.get()), `${where}: the replay reaches the live state`);
-    for (const d of differences(live, f.scene)) failures.push(`${where}, against a fresh run: ${d.at}: ${d.what}`);
-  };
-  const a = await at(setup, "the setup");
-  // Not vacuous: A draws what the gestures are about.
-  for (const root of drawsAtA) assert.ok(Object.keys(a).some((k) => k.includes(`/${root}#`)), `A draws ${root}`);
-  await fresh(a, "A");
-  for (const g of gestures(h.store.get())) {
-    const b = await at(g.to, g.what);
-    await fresh(b, `B (${g.what})`);
-    const back = await at(g.back, `back from ${g.what}`);
-    for (const d of differences(back, a)) failures.push(`A -> ${g.what} -> A: ${d.at}: ${d.what}`);
-  }
-  return failures;
-}
+const o1 = (model: string, results: string, setup: readonly Event[], gestures: Gestures, drawsAtA: readonly string[]) => run(closers, model, results, setup, gestures, drawsAtA);
 
 const deformed: Event[] = [{ type: "setDeform", on: true }, { type: "setReferenceGhost", on: true }];
 

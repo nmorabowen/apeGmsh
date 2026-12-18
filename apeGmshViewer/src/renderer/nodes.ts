@@ -41,17 +41,31 @@ export function uniqueNodeVertices(lineNodes: Float64Array, triNodes: Float64Arr
   return { line: Int32Array.from(line), tri: Int32Array.from(tri) };
 }
 
-/** The markers' xyz from the drawn positions, into `out` (a new array when absent). */
-export function nodePositions(v: NodeVertices, line: Float32Array, tri: Float32Array, out: Float32Array = new Float32Array((v.line.length + v.tri.length) * 3)): Float32Array {
+/**
+ * The markers' xyz from the drawn positions, written into `out`: true when a value changed (a marker moved), so a
+ * caller uploads a buffer only then (ADR 0145 D4: the same markers draw no new frame).
+ */
+export function writeNodePositions(v: NodeVertices, line: Float32Array, tri: Float32Array, out: Float32Array): boolean {
+  let moved = false;
   let o = 0;
   for (const [offsets, src] of [[v.line, line], [v.tri, tri]] as const) {
     for (let i = 0; i < offsets.length; i++) {
       const p = offsets[i]!;
-      out[o++] = src[p]!;
-      out[o++] = src[p + 1]!;
-      out[o++] = src[p + 2]!;
+      for (let k = 0; k < 3; k++, o++) {
+        const x = src[p + k]!;
+        if (out[o] !== x) {
+          out[o] = x;
+          moved = true;
+        }
+      }
     }
   }
+  return moved;
+}
+
+/** The markers' xyz from the drawn positions, into `out` (a new array when absent). */
+export function nodePositions(v: NodeVertices, line: Float32Array, tri: Float32Array, out: Float32Array = new Float32Array((v.line.length + v.tri.length) * 3)): Float32Array {
+  writeNodePositions(v, line, tri, out);
   return out;
 }
 

@@ -16,7 +16,7 @@
 //   whether its sync runs at all.
 // - Not here: the layers drawn from a frame the effects push (AEM blocks and arrows, MPM particles: `showAem`,
 //   `showParticles`), the section-plane gizmos and the building marks (viewport chrome, laid out per frame), and the
-//   objects viewport.ts still draws itself (surfaces, lines, edges, slab, frames, nodes: ADR 0145 S8b, S8c).
+//   objects viewport.ts still draws itself (surfaces, lines, edges, slab, frames: ADR 0145 S8c).
 //   Every material in the scene is cut by the section planes in `SectionClip.beforeRender`, so no layer is told them.
 
 import type * as THREE from "three";
@@ -30,6 +30,7 @@ import { GhostLayer, MissingMarkersLayer } from "../ghost.ts";
 import { HingesLayer } from "../hinges.ts";
 import { LineDiagramLayer } from "../lineDiagram.ts";
 import { LoadsLayer, PrincipalLayer, ReactionsLayer, SupportsLayer, VectorsLayer } from "../loads.ts";
+import { NodesLayer } from "../nodeLayer.ts";
 import type { SceneInputs } from "../sceneInputs.ts";
 import { SpringsLayer } from "../springs.ts";
 
@@ -233,7 +234,7 @@ export const LAYER_SPECS = {
   }),
   gauss: spec({
     card: "setGaussPoints",
-    reads: ["gaussPoints", "phase.at", "mesh", ...PAIRING, ...MODEL, "sequence"],
+    reads: ["gaussPoints.on", "gaussPoints.size", "phase.at", "mesh", ...PAIRING, ...MODEL, "sequence"],
     uses: ["drawn", "points", "held.stations", "theme"],
     viewport: [],
     cursor: [STEP, "points", "held.stations"],
@@ -261,6 +262,17 @@ export const LAYER_SPECS = {
     viewport: [],
     cursor: ["positions"],
     make: () => new GhostLayer(),
+    sync: (l, s, x, c) => l.sync(s, c.blobs, x),
+  }),
+  // ADR 0145 S8b: the node markers (renderer/nodeLayer.ts). Built while on from the drawn set; a step, a scale or the
+  // deformed shape switched moves them in place, the size resizes them, the switch shows them.
+  nodes: spec({
+    card: "setNodes",
+    reads: ["nodes.on", "nodes.size", "mesh", "phase.at.kind"],
+    uses: ["drawn", "positions", "theme"],
+    viewport: [],
+    cursor: ["positions"],
+    make: () => new NodesLayer(),
     sync: (l, s, x, c) => l.sync(s, c.blobs, x),
   }),
   // ADR 0145 S8a: the markers of the drawn nodes with no displacement at the step shown (renderer/ghost.ts).
