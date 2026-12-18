@@ -52,6 +52,7 @@ export async function resetView(ctx: HarnessContext): Promise<void> {
   store.dispatch({ type: "setDeform", on: initialDeform.on });
   store.dispatch({ type: "setDeformScale", scale: initialDeform.scale });
   store.dispatch({ type: "setReferenceGhost", on: initialDeform.ghost });
+  store.dispatch({ type: "setMissingMarkers", on: initialDeform.markers });
   store.dispatch({ type: "setContourRange", range: initialContour.range });
   store.dispatch({ type: "setContourGauss", mode: initialContour.gauss });
   store.dispatch({ type: "setContourCmap", cmap: initialContour.cmap });

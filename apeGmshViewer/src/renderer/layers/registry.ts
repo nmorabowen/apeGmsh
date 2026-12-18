@@ -119,7 +119,7 @@ const CURSORS: ReadonlySet<string> = new Set([
 export const LAYER_SPECS = {
   lineDiagram: spec({
     card: "setLineDiagram",
-    reads: ["lineDiagram", "mesh", "phase.at", ...PAIRING, "decls", "definitions", "sequence", "selection.decls", "deform", "hover", "contour.reads", "contour.source", "ndm", "variants.difference", "variants.shown", "visibility.colourBy", "visibility.hidden"],
+    reads: ["lineDiagram", "mesh", "phase.at", ...PAIRING, "decls", "definitions", "sequence", "selection.decls", "deform.on", "deform.scale", "deform.ghost", "deform.measured", "hover", "contour.reads", "contour.source", "ndm", "variants.difference", "variants.shown", "visibility.colourBy", "visibility.hidden"],
     uses: ["held.lineDiagram", "drawn", "positions", "theme"],
     viewport: [],
     cursor: [STEP, "lineDiagram.stepRange", "lineDiagram.drawnBeams", "lineDiagram.chains", "lineDiagram.notice", "deform.scale", "deform.measured", "held.lineDiagram", "positions"],
@@ -245,7 +245,7 @@ export const LAYER_SPECS = {
     card: null,
     // The contour the caps colour by (`contourView`): every column it can show (a user result, a combination, a
     // variants difference or compare user result) is read on its own branch.
-    reads: ["mesh", "phase.at", "contour", "deform", "visibility.colourBy", "visibility.hidden", "visibility.opacity", "ndm", "variants", "user", "userResult", "combination", ...PAIRING, ...MODEL],
+    reads: ["mesh", "phase.at", "contour", "deform.on", "deform.scale", "deform.ghost", "deform.measured", "visibility.colourBy", "visibility.hidden", "visibility.opacity", "ndm", "variants", "user", "userResult", "combination", ...PAIRING, ...MODEL],
     uses: ["planes", "drawn", "points", "positions", "held.step", "held.combination", "held.userResult", "held.difference", "theme"],
     viewport: ["dragging"],
     cursor: [STEP, "deform.scale", "deform.measured", "points", "positions", "held.step"],
@@ -277,8 +277,8 @@ export const LAYER_SPECS = {
   }),
   // ADR 0145 S8a: the markers of the drawn nodes with no displacement at the step shown (renderer/ghost.ts).
   missingMarkers: spec({
-    card: null,
-    reads: ["mesh", "phase.at.kind"],
+    card: "setMissingMarkers",
+    reads: ["mesh", "phase.at.kind", "deform.markers"],
     uses: ["drawn", "positions", "theme"],
     viewport: [],
     cursor: ["positions"],
