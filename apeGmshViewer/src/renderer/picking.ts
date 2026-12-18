@@ -23,6 +23,7 @@
 // test/picking.test.ts; the GPU part is proven by the capture stills.
 
 import * as THREE from "three";
+import { borrowPositions } from "./sharedPositions.ts";
 
 export type PickKind = "element" | "node";
 
@@ -163,7 +164,7 @@ function pickScene(kind: PickKind, src: PickSource, pixelRatio: number, owned: {
     const tex = idTexture(Int32Array.from(f.element, (e) => e + 1));
     const m = primMaterial(tex, 3, true, planes);
     m.colorWrite = kind !== "node";
-    const g = new THREE.BufferGeometry().setAttribute("position", f.positions);
+    const g = borrowPositions(f.positions);
     add(new THREE.Mesh(g, m), tex, m, g);
   };
   if (faces) facesOf(faces);

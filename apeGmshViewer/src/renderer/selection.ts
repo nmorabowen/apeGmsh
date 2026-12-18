@@ -17,6 +17,7 @@ import type { BlobStore } from "../state/blobs.ts";
 import { selectedElementsOf } from "../state/selectors.ts";
 import type { State } from "../state/types.ts";
 import { DARK, themeTokens, toHexNumber, type ThemeMode } from "../theme/tokens.ts";
+import { borrowPositions } from "./sharedPositions.ts";
 
 /** The layer the highlight objects also live on; the mask pass renders it alone. */
 export const HALO_LAYER = 1;
@@ -195,8 +196,7 @@ export function highlightObjects(
   if (segmentPositions.length) elementParts.push(noDepth(makeLines(segmentPositions, quiet ? 4 : 9), 10));
   if (outlinePositions.length && !quiet) elementParts.push(noDepth(makeLines(outlinePositions, 6), 10));
   if (facePositions && triIndex.length) {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", facePositions);
+    const g = borrowPositions(facePositions);
     g.setIndex(new THREE.BufferAttribute(triIndex, 1));
     const fill = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: SELECTION_COLOUR, side: THREE.DoubleSide, transparent: true, opacity: quiet ? 0.2 : 0.6 }));
     fill.frustumCulled = false;
