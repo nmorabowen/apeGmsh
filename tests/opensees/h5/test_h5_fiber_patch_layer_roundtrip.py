@@ -123,10 +123,10 @@ def test_nan_inside_a_patch_arity_still_refused(tmp_path: Path) -> None:
 def test_build_live_accepts_replayed_fiber_section(tmp_path: Path) -> None:
     """OpenSees itself accepts the replayed section in-process.
 
-    The live emitter has no non-finite guard, and a padded NaN reaching
-    openseespy ends the process. ``build('py')`` runs first so a reader
-    regression fails here as a ``BridgeError`` instead of killing the
-    shared pytest process."""
+    A padded NaN that reaches openseespy can end the process.
+    ``build('py')`` runs first, so a reader regression fails here as the
+    deck emitter's ``BridgeError`` and never puts the shared pytest
+    process at the mercy of the live path."""
     src, _ = _write(tmp_path)
     model = OpenSeesModel.from_h5(src)
     model.build("py")
