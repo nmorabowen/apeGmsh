@@ -6,6 +6,18 @@ import type { ProgramDecls } from "../../model/types.ts";
 import type { LineStationComponent } from "./lineDiagram.ts";
 import type { BlobRef, Lineage, UnitSystemId } from "./model.ts";
 
+/**
+ * The results step pinned as the reference (the phase bar's pin): the deformed
+ * shape and every contour of a results step show the change from it, by node
+ * and by element id. `stageId` is the stage's id when it was pinned, so a re-read
+ * keeps the pin only while that index still names that stage.
+ */
+export interface ResultsReference {
+  stage: number;
+  stageId: string;
+  step: number;
+}
+
 /** One `/stages/{id}` of a results file, as the store holds it: metadata only, never a component array. */
 export interface ResultsStage {
   id: string;

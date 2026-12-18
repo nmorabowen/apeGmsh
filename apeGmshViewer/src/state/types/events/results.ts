@@ -6,6 +6,8 @@ import type { ParticleFrameInfo, ParticleHistoryData, ParticlePickInfo, Particle
 
 export type ResultsEvent =
   | { type: "setResultStep"; step: number }
+  /** pin a results step as the reference the deformed shape and the contours are measured from; null: the values as stored */
+  | { type: "setReference"; at: { stage: number; step: number } | null }
   /** V4b: a results file was read (metadata only); the effects send it after `fileOpened` */
   | { type: "resultsLoaded"; info: ResultsInfo; sizeBytes: number; readMs: number; warnings: string[] }
   /** V4b: the effects started (`loading`) or finished fetching the current step; they drop a reply that is not the latest */

@@ -75,6 +75,7 @@ export const initialState: State = {
   lineage: null,
   stageElements: { status: "none" },
   results: null,
+  reference: null,
   resultStep: null,
   user: null,
   combination: null,
