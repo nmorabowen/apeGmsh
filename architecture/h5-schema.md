@@ -573,6 +573,14 @@ are attribute-only, like materials. Every section group is named
 `"/opensees/materials/uniaxial/Steel_S420"`.  Readers resolve by
 `f[material_ref]`.
 
+`coords` and `line` are fixed-width, so every kind shorter than the
+field carries trailing `NaN` padding: `rect` takes 4 coords, `circ` 6
+(`yC zC intRad extRad startAng endAng`), `quad` all 8; a `straight`
+layer takes 4 line floats and a `circ` layer 4 or 6 (its angles are
+optional). A reader that replays a section drops the trailing `NaN`s,
+but never below the kind's count: a `NaN` among the real coordinates is
+a bad value, not padding, and the deck emitters refuse it.
+
 ### Plate / shell section
 
 ```
