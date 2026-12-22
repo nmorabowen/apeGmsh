@@ -29,6 +29,7 @@ export const SPOTLIGHT_EVENT_LEDGER: { readonly [K in EventType]: EventLedgerEnt
   resultsLoaded: { kind: "system", reason: "dispatched by effects when results metadata finishes reading" },
   // ADR 0134 D5 (M2-S4 #2983): the particle points layer. The effects read the index and push each frame; the
   // set* events are the Particles card's controls (Amendment 5), and the particle harness dispatches them too.
+  particleSetNamed: { kind: "system", reason: "dispatched by effects with the particle file the open set names" },
   particlesOpened: { kind: "system", reason: "dispatched by effects when the set's particles start reading" },
   particlesLoaded: { kind: "system", reason: "dispatched by effects with the particle index as read" },
   particlesFailed: { kind: "system", reason: "dispatched by effects when the particle index cannot be read" },
@@ -88,6 +89,7 @@ export const SPOTLIGHT_EVENT_LEDGER: { readonly [K in EventType]: EventLedgerEnt
   userClosed: { kind: "system", reason: "dispatched by the app's user-file feed when the set has no .user.h5" },
   resultStep: { kind: "system", reason: "dispatched by effects to report step fetch status" },
   contourElementJoin: { kind: "system", reason: "dispatched by effects after verifying element contour join" },
+  jobStatus: { kind: "system", reason: "dispatched by effects/job.ts with an async job's key and status (ADR 0145 D5)" },
   contourStepRange: { kind: "system", reason: "dispatched by effects after measuring step min/max" },
   contourScan: { kind: "system", reason: "dispatched by effects during history-range scan" },
   deformMeasured: { kind: "system", reason: "dispatched by effects after counting drawn nodes without displacement" },

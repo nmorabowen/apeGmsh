@@ -16,6 +16,7 @@ import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js
 import { colormapTexture, MAX_TEXTURES, NO_DATA_U, primitiveRamp, rampTexels, RAMP_TEXELS, rampU, setLineRamp, shownAt, TEXTURE_WIDTH } from "../../src/renderer/colormapTexture.ts";
 import { contourColours, toLinear } from "../../src/renderer/contour.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
+import { noHeldSources } from "../../src/renderer/sceneInputs.ts";
 import type { MeshInfo, RampId, State } from "../../src/state/types.ts";
 import {
   bandOf,
@@ -435,15 +436,18 @@ function viewportOn(h: Awaited<ReturnType<typeof opened>>): LineBuild {
     lineMaterials: [],
     host: { clientWidth: 800, clientHeight: 600 },
     activeTheme: "dark",
-    stepSource: () => h.effects.currentStep(),
-    combinationSource: () => null,
-    dispSource: () => null,
+    // The viewport's held sources (SceneInputs.held): the step, no displacement, no combination.
+    sources: { ...noHeldSources(), step: () => h.effects.currentStep() },
     full: null,
     drawn: null,
     contourApplied: null,
     caps: { setDim: () => {} },
     requestRender: () => {},
   });
+  // Viewport.onState derives SceneInputs first, on every store event (renderer/sceneInputs.ts).
+  const derive = (v as unknown as { derive(s: State): void }).derive.bind(v);
+  derive(h.store.get());
+  h.store.subscribe((s) => derive(s));
   return v as unknown as LineBuild;
 }
 

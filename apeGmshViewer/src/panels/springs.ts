@@ -154,5 +154,6 @@ export function renderSprings(s: State, dispatch: (e: Event) => void = () => {},
     box.append(aRow);
   }
   if (r.on && r.notice) box.append(el("div", "legend-note springs-notice", r.notice));
+  if (r.on && r.unjoined > 0) box.append(el("div", "legend-note springs-unjoined", `${r.unjoined} ${r.unjoined === 1 ? "spring" : "springs"} could not be matched to an element, so the hidden set and the step's element activity cannot hide ${r.unjoined === 1 ? "it" : "them"}`));
   return box;
 }

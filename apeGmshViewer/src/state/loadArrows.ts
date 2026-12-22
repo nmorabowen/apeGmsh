@@ -4,6 +4,8 @@ import type { ThemeMode } from "../theme/tokens.ts";
 import { inactiveElements, inactiveMaskOver } from "./activation.ts";
 import { sampleCmap } from "./contour.ts";
 import type { BlobStore } from "./blobs.ts";
+import { buildNodeCoordsMap, type NodeCoordsOptions } from "./kernels/nodeCoords.ts";
+import type { ShownRule } from "./shownRule.ts";
 import { beamLocalAxes, elementTransformVecxzFromState } from "./lineDiagram.ts";
 import type { Decl, DeclPath, State } from "./types.ts";
 import { collectResolvedPatterns, isNonBeamTarget, joinNotices, loadsColourPalette, loadsUnitsOf, seriesNotice, skippedBeamNotice, undrawnNotice, type LoadsUnitLabels } from "./loadsCore.ts";
@@ -43,14 +45,8 @@ export interface Loads3DGeometry {
   readonly units: LoadsUnitLabels;
 }
 
-export interface BuildLoads3DOptions {
+export interface BuildLoads3DOptions extends NodeCoordsOptions {
   readonly theme?: ThemeMode;
-  /** Optional deformed node coordinates (`nodeId -> [x, y, z]`) when `s.deform.on` is active. */
-  readonly deformedNodeCoords?: ReadonlyMap<number, readonly [number, number, number]>;
-  /** Optional drawn line segment positions (6 floats per segment, deformed when `s.deform.on` is active). */
-  readonly drawnLinePositions?: Float32Array;
-  /** Optional drawn triangle positions (9 floats per triangle, deformed when `s.deform.on` is active). */
-  readonly drawnTriPositions?: Float32Array;
 }
 
 // ---- 3-D Arrow & Comb Primitive Geometry Builder ----------------------------
@@ -234,63 +230,13 @@ export function expandArrows(geom: Pick<Loads3DGeometry, "arrows" | "combs">, he
   return { linePositions: new Float32Array(lines), conePositions: new Float32Array(cones) };
 }
 
-export function buildNodeCoordsMap(
-  s: State,
-  blobs: BlobStore,
-  opts?: BuildLoads3DOptions,
-): Map<number, [number, number, number]> {
-  const out = new Map<number, [number, number, number]>();
-  const mesh = s.mesh;
-  if (!mesh) return out;
-
-  if (mesh.nodes && blobs.has(mesh.nodes.ids) && blobs.has(mesh.nodes.xyz)) {
-    const ids = blobs.get(mesh.nodes.ids) as Float64Array;
-    const xyz = blobs.get(mesh.nodes.xyz) as Float64Array;
-    for (let i = 0; i < ids.length; i++) {
-      const id = ids[i]!;
-      out.set(id, [xyz[i * 3]!, xyz[i * 3 + 1]!, xyz[i * 3 + 2]!]);
-    }
-  }
-
-  // Also index drawn vertex nodes (covers synthetic test meshes without `mesh.nodes` and deformed vertex positions)
-  const linePos = opts?.drawnLinePositions ?? (blobs.has(mesh.linePositions) ? blobs.f32(mesh.linePositions) : null);
-  if (linePos && blobs.has(mesh.vertexNodes.line)) {
-    const vNodes = blobs.get(mesh.vertexNodes.line) as Float64Array;
-    const nVerts = Math.min(vNodes.length, Math.floor(linePos.length / 3));
-    for (let i = 0; i < nVerts; i++) {
-      const nid = vNodes[i]!;
-      if (opts?.drawnLinePositions || !out.has(nid)) {
-        out.set(nid, [linePos[i * 3]!, linePos[i * 3 + 1]!, linePos[i * 3 + 2]!]);
-      }
-    }
-  }
-  const triPos = opts?.drawnTriPositions ?? (blobs.has(mesh.triPositions) ? blobs.f32(mesh.triPositions) : null);
-  if (triPos && blobs.has(mesh.vertexNodes.tri)) {
-    const vNodes = blobs.get(mesh.vertexNodes.tri) as Float64Array;
-    const nVerts = Math.min(vNodes.length, Math.floor(triPos.length / 3));
-    for (let i = 0; i < nVerts; i++) {
-      const nid = vNodes[i]!;
-      if (opts?.drawnTriPositions || !out.has(nid)) {
-        out.set(nid, [triPos[i * 3]!, triPos[i * 3 + 1]!, triPos[i * 3 + 2]!]);
-      }
-    }
-  }
-
-  if (opts?.deformedNodeCoords) {
-    for (const [nid, xyz] of opts.deformedNodeCoords) {
-      out.set(nid, [xyz[0], xyz[1], xyz[2]]);
-    }
-  }
-  return out;
-}
-
-function isElementVisible(s: State, declPath: DeclPath, hiddenSet: ReadonlySet<DeclPath>, inactiveMask: Uint8Array | null, elemIndexMap: ReadonlyMap<DeclPath, number>): boolean {
-  if (hiddenSet.has(declPath)) return false;
-  const d = s.decls[declPath];
-  if (!d) return false;
-  if (d.element && d.element.groups.length > 0 && d.element.groups.every((g) => hiddenSet.has(g))) {
-    return false;
-  }
+/**
+ * Whether an element's loads are drawn: the element is shown (`shown`, the viewport's SceneInputs.drawn.shown: the hidden
+ * set, a group, material or section it belongs to, and the step's element activity, as the mesh draws it) and, for the
+ * overlay's own stage (a phase that is not a results one, or the stage picked in the list), the stage has it.
+ */
+function isElementVisible(s: State, declPath: DeclPath, shown: ShownRule, inactiveMask: Uint8Array | null, elemIndexMap: ReadonlyMap<DeclPath, number>): boolean {
+  if (!s.decls[declPath] || !shown.has(declPath)) return false;
   if (inactiveMask) {
     const idx = elemIndexMap.get(declPath);
     if (idx !== undefined && inactiveMask[idx] === 1) return false;
@@ -305,7 +251,7 @@ function isElementVisible(s: State, declPath: DeclPath, hiddenSet: ReadonlySet<D
 export function buildLoads3D(
   s: State,
   blobs: BlobStore,
-  opts?: BuildLoads3DOptions,
+  opts: BuildLoads3DOptions & { readonly shown: ShownRule },
 ): Loads3DGeometry {
   const units = loadsUnitsOf(s);
   const empty = (): Loads3DGeometry => {
@@ -350,7 +296,6 @@ export function buildLoads3D(
 
   const palette = loadsColourPalette(opts?.theme ?? "dark");
   const nodeCoords = buildNodeCoordsMap(s, blobs, opts);
-  const hiddenSet = new Set(s.visibility.hidden);
   // The stage on screen's inactive elements (state/activation.ts, the viewport's own), and on a picked
   // /sequence stage too: their loads are not drawn. A mask of another length than the mesh is refused.
   const inactiveMask = inactiveMaskOver(inactiveElements(s, true), s.mesh.elements.length);
@@ -630,7 +575,7 @@ export function buildLoads3D(
         }
 
         for (const decl of targetDecls) {
-          if (!isElementVisible(s, decl, hiddenSet, inactiveMask, elemIndexMap)) continue;
+          if (!isElementVisible(s, decl, opts.shown, inactiveMask, elemIndexMap)) continue;
           if (isNonBeamTarget(s, elLoad, decl)) continue;
           const d = s.decls[decl];
           if (!d) continue;

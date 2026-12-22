@@ -27,7 +27,17 @@ export class Store {
     const next = reduce(prev, e);
     if (next === prev) return;
     this.state = next;
-    for (const l of this.listeners) l(next, prev);
+    // One listener throwing never stops the ones after it (ADR 0145 D5): all run, then the error is thrown, so it stays loud.
+    const errors: unknown[] = [];
+    for (const l of this.listeners) {
+      try {
+        l(next, prev);
+      } catch (err) {
+        errors.push(err);
+      }
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, `${errors.length} listeners threw on "${e.type}"`);
   }
 
   /** Subscribe; the returned function unsubscribes. */

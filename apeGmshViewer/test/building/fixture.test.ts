@@ -9,8 +9,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { restoreView, viewMemoOf } from "../../src/spec/snapshot.ts";
-import { capKeys } from "../../src/renderer/caps.ts";
-import { halfSpacesOf, isClipped } from "../../src/state/clip.ts";
+import { capReads } from "../../src/renderer/caps.ts";
+import { capsOver } from "../sceneFeed.ts";
+import { capHalfSpacesOf, halfSpacesOf, isClipped } from "../../src/state/clip.ts";
 import type { HarnessContext } from "../../src/renderer/harness/context.ts";
 import { resetView } from "../../src/renderer/harness/reset.ts";
 import { harness } from "../contour/harness.ts";
@@ -91,11 +92,13 @@ test("Amendment 2: a building cut alone draws no cap (it only trims); a section 
     assert.equal(h.store.get().clip.cutFace, true, "cut faces on, as the app starts");
     d({ type: "chooseBuildingView", part: { kind: "story", index: 3 } });
     assert.equal(halfSpacesOf(h.store.get().clip).length, 2, "the story's band cuts");
-    assert.equal(capKeys(h.store.get()), null, "no cap for the building cut");
+    const inputs = capsOver(h);
+    assert.equal(capReads(h.store.get(), inputs.x()), null, "no cap for the building cut");
     d({ type: "addClipPlane", normal: [1, 0, 0] });
-    const keys = capKeys(h.store.get());
-    assert.ok(keys, "the section plane is capped");
-    assert.equal((JSON.parse(keys.cuts) as unknown[]).length, 3, "the cap key holds the plane and the band's two half-spaces, which trim the plane's cap");
+    assert.ok(capReads(h.store.get(), inputs.x()), "the section plane is capped");
+    const { capped, uncapped } = capHalfSpacesOf(h.store.get().clip);
+    assert.equal(capped.length, 1, "the plane is capped");
+    assert.equal(uncapped.length, 2, "the band's two half-spaces trim the plane's cap");
   } finally {
     h.effects.dispose();
   }

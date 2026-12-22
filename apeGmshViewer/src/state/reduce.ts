@@ -50,7 +50,7 @@ import {
 import { initialSearch, initialSpotlight } from "./spotlight.ts";
 import { THEME_MODES } from "../theme/tokens.ts";
 import { SET_KINDS, TARGET_KINDS } from "./types.ts";
-import type { ArtifactInfo, ArtifactKind, ContourState, DeclPath, Event, MeshInfo, PhaseKey, Pick, State, UnitSystemId } from "./types.ts";
+import type { ArtifactInfo, ArtifactKind, ContourState, DeclPath, Event, JobName, JobStatus, MeshInfo, PhaseKey, Pick, State, UnitSystemId } from "./types.ts";
 import { UNIT_SYSTEM_IDS } from "./units.ts";
 
 export { canonicalPose, initialCamera, ROLL_TOLERANCE } from "./reduce/camera.ts";
@@ -91,6 +91,13 @@ function syncContourUnits(c: ContourState, declaredUnits: UnitSystemId | null, k
     return { ...c, declaredUnits: null, sourceUnits: null, targetUnits: "as_stored" };
   }
   return { ...c, declaredUnits: null };
+}
+
+/** The jobs' statuses without `name`'s: the same object when it has none. */
+function withoutJob(jobs: State["jobs"], name: JobName): State["jobs"] {
+  if (!jobs[name]) return jobs;
+  const { [name]: _dropped, ...rest } = jobs;
+  return rest;
 }
 
 /** The element kind emptied; the active kind and the node kind stay (ADR 0138 D2). */
@@ -354,7 +361,9 @@ function reduceEvent(s: State, e: Event): State {
     case "fileOpened": {
       const prev = s.artifacts[e.artifact];
       // The same path again (a reload after fileChanged) keeps what was read until the new read lands.
-      const info: ArtifactInfo = prev && prev.path === e.path ? { ...prev, stale: false, error: null } : opened(e.path);
+      // A read of the results that is out when the path is asked again is that read: a change that arrived during it stays unread (the request joins a read that predates it).
+      const joins = e.artifact === "results" && prev?.path === e.path && prev.reading === true;
+      const info: ArtifactInfo = { ...(prev && prev.path === e.path ? { ...prev, stale: joins ? prev.stale : false, error: null } : opened(e.path)), reading: true };
       // Another results file: the metadata read from the old one goes with it.
       const clearedResults = e.artifact === "results" && !(prev && prev.path === e.path);
       const results = clearedResults ? null : s.results;
@@ -426,6 +435,8 @@ function reduceEvent(s: State, e: Event): State {
         // A chosen size belongs to the model it was chosen for; the user's own stays.
         nodes: { ...s.nodes, on: reread ? s.nodes.on : false, size: s.nodes.auto ? null : s.nodes.size },
         hinges: { ...s.hinges, on: reread ? s.hinges.on : false, size: s.hinges.auto ? null : s.hinges.size, element: reread ? s.hinges.element : null, history: null, notice: null },
+        // The history is dropped above, so the job's outcome with it: the store no longer holds one, and the job reads the history again (ADR 0145 D5).
+        jobs: withoutJob(s.jobs, "hingeHistory"),
         gaussPoints: { ...s.gaussPoints, on: reread ? s.gaussPoints.on : false, size: s.gaussPoints.auto ? null : s.gaussPoints.size, measured: null },
         inspector: { pinned: [] },
         spotlight: reread ? s.spotlight : { ...initialSpotlight, seq: s.spotlight.seq },
@@ -450,7 +461,7 @@ function reduceEvent(s: State, e: Event): State {
       // A fileChanged that arrived during the failed read keeps the artifact
       // stale (the read may have hit a half-written file); the effects retry.
       const stale = prev !== null && prev.path === e.path && prev.stale;
-      const info: ArtifactInfo = { ...(prev && prev.path === e.path ? prev : opened(e.path)), status: "failed", error: e.error, stale };
+      const info: ArtifactInfo = { ...(prev && prev.path === e.path ? prev : opened(e.path)), status: "failed", error: e.error, stale, reading: false };
       if (e.artifact === "geometry") return withPhase({ ...s, artifacts: { ...s.artifacts, geometry: info }, geometry: null });
       if (e.artifact === "results") {
         return withPhase({
@@ -474,6 +485,7 @@ function reduceEvent(s: State, e: Event): State {
         user: s.user,
         // ADR 0134 D5: the particles are the set's, not the model's (a particle set draws with no model).
         particles: s.particles,
+        particleSet: s.particleSet,
         // ADR 0137 D4: the memory warning of the load stays with its path (selectors.ts `noticesOf` matches it).
         memory: s.memory,
         // ADR 0137 H1: tool windows are the window's, not the model's.
@@ -525,6 +537,7 @@ function reduceEvent(s: State, e: Event): State {
         results: s.results,
         user: s.user,
         particles: s.particles,
+        particleSet: s.particleSet,
         // ADR 0137 D4: the memory warning of the load stays with its path (selectors.ts `noticesOf` matches it).
         memory: s.memory,
         // ADR 0137 H1: tool windows are the window's, not the model's.
@@ -571,6 +584,18 @@ function reduceEvent(s: State, e: Event): State {
       return e.paused === s.tools.paused ? s : { ...s, tools: { ...s.tools, paused: e.paused } };
     case "setPlaying":
       return e.on === s.playing ? s : { ...s, playing: e.on };
+    case "jobStatus": {
+      // ADR 0145 D5: a job's key and status (src/effects/job.ts); the same status again changes nothing.
+      const was = s.jobs[e.job];
+      if (e.status === null) {
+        if (!was) return s;
+        const jobs: Partial<Record<JobName, JobStatus>> = { ...s.jobs };
+        delete jobs[e.job];
+        return { ...s, jobs };
+      }
+      if (was && was.key === e.status.key && was.status === e.status.status && was.reason === e.status.reason) return s;
+      return { ...s, jobs: { ...s.jobs, [e.job]: e.status } };
+    }
     case "zoneRefused": {
       const prev = s.artifacts[e.artifact];
       if (!prev) throw new Error(`zoneRefused for ${e.artifact} before fileOpened`);
@@ -736,6 +761,7 @@ function reduceEvent(s: State, e: Event): State {
       const info: ArtifactInfo = {
         ...prev,
         status: "ready",
+        reading: false,
         error: null,
         sizeBytes: e.sizeBytes,
         readMs: e.readMs,
@@ -901,6 +927,8 @@ function reduceEvent(s: State, e: Event): State {
       return { ...s, contour: { ...s.contour, stepRange } };
     }
     case "contourScan":
+      // ADR 0145 S9d: null takes a scan that no one wants any more out of the slot.
+      if (e.scan === null) return s.contour.scan === null ? s : { ...s, contour: { ...s.contour, scan: null } };
       if (contourKeysOf(s)?.scan !== e.scan.key) return s;
       return { ...s, contour: { ...s.contour, scan: e.scan } };
     case "setDeform": {
@@ -925,7 +953,10 @@ function reduceEvent(s: State, e: Event): State {
       if (!Number.isInteger(e.drawn) || !Number.isInteger(e.missing) || e.missing < 0 || e.missing > e.drawn) {
         throw new RangeError(`deformMeasured: ${e.missing} missing of ${e.drawn} drawn nodes`);
       }
-      return { ...s, deform: { ...s.deform, measured: { key: e.key, drawn: e.drawn, missing: e.missing } } };
+      if (e.error !== undefined && (typeof e.error !== "string" || e.drawn !== 0 || e.missing !== 0)) {
+        throw new RangeError(`deformMeasured: a failed displacement counts no nodes and says why; got ${JSON.stringify(e)}`);
+      }
+      return { ...s, deform: { ...s.deform, measured: { key: e.key, drawn: e.drawn, missing: e.missing, ...(e.error !== undefined ? { error: e.error } : {}) } } };
     }
     case "resultStep": {
       // A status for a step that is no longer shown is dropped (the effects
@@ -1080,6 +1111,8 @@ function reduceEvent(s: State, e: Event): State {
       const fileChanged = e.type === "userOpened" || e.type === "userRead" || e.type === "userClosed";
       return fileChanged && s.phase.at?.kind === "combination" ? withPhase(t) : t;
     }
+    case "particleSetNamed":
+      return s.particleSet === e.path ? s : { ...s, particleSet: e.path };
     case "particlesOpened":
     case "particlesLoaded":
     case "particlesFailed":

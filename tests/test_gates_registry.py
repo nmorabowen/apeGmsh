@@ -26,13 +26,13 @@ def test_every_rule_has_a_row():
 
 def test_hand_deleted_quirk_row_fails_check(tmp_path, monkeypatch, capsys):
     text = (ROOT / gates_registry.GATES).read_text(encoding="utf-8")
-    kept = [ln for ln in text.splitlines() if not ln.startswith("| quirk `vtk-import`")]
+    kept = [ln for ln in text.splitlines() if not ln.startswith("| quirk `viewer-stack-import`")]
     assert len(kept) == len(text.splitlines()) - 1
     fake = tmp_path / "gates.md"
     fake.write_text("\n".join(kept) + "\n", encoding="utf-8")
     monkeypatch.setattr(gates_registry, "GATES", fake)
     assert gates_registry.main(["--check"]) == 1
-    assert "missing row: quirk `vtk-import`" in capsys.readouterr().out
+    assert "missing row: quirk `viewer-stack-import`" in capsys.readouterr().out
 
 
 def test_edited_waiver_count_fails_check(tmp_path, monkeypatch):

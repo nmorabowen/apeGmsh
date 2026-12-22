@@ -9,8 +9,9 @@ import { buildSprings3D } from "../state/springs.ts";
 import type { State } from "../state/types.ts";
 import type { AemFrame } from "./aem.ts";
 import type { StepValues } from "./contour.ts";
-import type { FullPositions } from "./deform.ts";
+import { overlayInputs } from "./deform.ts";
 import { ArrowLayer } from "./loads.ts";
+import type { SceneDrawn, SceneInputs } from "./sceneInputs.ts";
 
 const NO_RECORDS = new Float32Array(0);
 
@@ -20,37 +21,51 @@ export class SpringsLayer extends ArrowLayer {
   private drawnStep: StepValues | null = null;
   /** The results stage the arrows on screen were built for. */
   private drawnStage: number | null = null;
+  /** the springs of the last build the results file's ids could not join to an element (drawn, as nothing says they are not shown) */
+  unjoined = 0;
+  /** the drawn set the last build kept the springs of (SceneInputs.drawn: its identity is its version) */
+  private appliedDrawn: SceneDrawn | null = null;
 
-  sync(s: State, blobs: BlobStore, full: FullPositions | null = null, step: StepValues | null = null): boolean {
+  /** Placed on `x.positions`, from `x.held.step`, on the springs of the elements `x.drawn` shows (#3408: a hidden element has no arrow). */
+  sync(s: State, blobs: BlobStore, x: SceneInputs): void {
     const at = s.phase.at;
     if (!s.springs.on || !s.mesh || at?.kind !== "results") {
+      this.unjoined = 0;
       this.appliedKey = null;
+      this.appliedDrawn = null;
       this.drawnStep = null;
       this.drawnStage = null;
-      return this.hide();
+      this.hide();
+      return;
     }
-    const sized = this.size(s.springs);
+    const { drawn, positions: full, held } = x;
+    if (!drawn || !full) throw new Error("SpringsLayer.sync: a mesh with no SceneInputs.drawn or positions");
+    const step = held.step;
+    this.size(s.springs);
     // Until the step's springs are here (a scrub), the last step's arrows stay.
     const here = step && step.stage === at.stage && step.step === at.step && step.springs ? step : null;
-    const nextKey = [s.mesh.linePositions.id, full ? full.key : "base", s.springs.scale, s.springs.colorBy, s.springs.component, s.contour.sourceUnits ?? "", s.contour.targetUnits ?? "", this.theme].join("|");
+    const nextKey = [s.mesh.linePositions.id, full.key, s.springs.scale, s.springs.colorBy, s.springs.component, s.contour.sourceUnits ?? "", s.contour.targetUnits ?? "", this.theme].join("|");
     if (!here) {
       // Another stage's arrows, or a step whose read failed, are not this step's springs.
       const failed = (s.resultStep?.stage === at.stage && s.resultStep.step === at.step && s.resultStep.status === "failed") || (step?.stage === at.stage && step.step === at.step && step.springs === null);
       if (this.drawnStage !== at.stage || failed) {
+        this.unjoined = 0;
         this.appliedKey = null;
+        this.appliedDrawn = null;
         this.drawnStep = null;
         this.drawnStage = null;
-        return this.hide() || sized;
+        this.hide();
       }
-      return sized;
+      return;
     }
-    if (this.appliedKey === nextKey && here === this.drawnStep) return sized;
-    const g = buildSprings3D(s, blobs, here.springs!, { theme: this.theme, ...(full ? { drawnLinePositions: full.line, drawnTriPositions: full.tri } : {}) });
+    if (this.appliedKey === nextKey && here === this.drawnStep && this.appliedDrawn === drawn) return;
+    const g = buildSprings3D(s, blobs, here.springs!, { theme: this.theme, ...overlayInputs(full, s.mesh, blobs) }, drawn.shown);
+    this.appliedDrawn = drawn;
+    this.unjoined = g.unjoined;
     this.drawnStep = here;
     this.drawnStage = at.stage;
     this.appliedKey = nextKey;
     this.upload(g.arrows, NO_RECORDS, s.mesh.radius);
-    return true;
   }
 }
 

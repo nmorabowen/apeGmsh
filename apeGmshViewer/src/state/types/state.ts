@@ -4,6 +4,7 @@
 import type { Definitions, NeutralLoads, SequenceZone } from "../../model/types.ts";
 import type { ThemeMode } from "../../theme/tokens.ts";
 import type { ToolsState } from "./tools.ts";
+import type { JobsState } from "./jobs.ts";
 import type { AemState } from "./aem.ts";
 import type { BuildingState } from "./building.ts";
 import type { CameraState } from "./camera.ts";
@@ -62,6 +63,8 @@ export interface ParticleStageInfo {
 
 /** The particle frame the effects last pushed to the viewport (the arrays never enter the store). */
 export interface ParticleFrameInfo {
+  /** the particle-frame job's key for the request this reports (effects/particles.ts, ADR 0145 D5); the job's status slot */
+  key?: string;
   stage: number;
   output: number;
   status: "loading" | "ready" | "failed";
@@ -115,6 +118,8 @@ export interface ParticlesState {
 
 /** The picked particles at one output (main's `particles:pick`). */
 export interface ParticlePickInfo {
+  /** the pick job's key for the request this reports (effects/particles.ts, ADR 0145 D5) */
+  key?: string;
   stage: number;
   output: number;
   ids: number[];
@@ -126,6 +131,8 @@ export interface ParticlePickInfo {
 
 /** One field's history at the picked particles (main's `particles:history`): `values[i]` is (nOutputs * nComp) for `ids[i]`, NaN where absent. */
 export interface ParticleHistoryData {
+  /** the history job's key for the request this reports (effects/particles.ts, ADR 0145 D5) */
+  key?: string;
   stage: number;
   field: string;
   ids: number[];
@@ -259,6 +266,8 @@ export interface State {
   offers: OffersState;
   /** ADR 0134 D5: the particles the points layer draws; null when the set has none */
   particles: ParticlesState | null;
+  /** ADR 0145 S9h: the open set's `<stem>.particles.h5`, which the particle index reads when its results hold no particle stage; null when it has none */
+  particleSet: string | null;
   /** ADR 0142 D5: the AEM blocks/interfaces layer; null when the set has none */
   aem: AemState | null;
   /** ADR 0137 D4 (#3057): the last memory reading for a model load, or null (view mode only) */
@@ -267,4 +276,6 @@ export interface State {
   tools: ToolsState;
   /** the step bar's playback is running (a tool's context carries it, ADR 0137 D10) */
   playing: boolean;
+  /** ADR 0145 D5: each async job's key and status (src/effects/job.ts); the values stay in the jobs */
+  jobs: JobsState;
 }

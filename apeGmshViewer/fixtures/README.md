@@ -221,6 +221,18 @@ these two pairs as well: `contour_staged` for `x + s u` in 3-D, and
 `contour_nodata` for the `partial` state (the `Top` box's own nodes have no
 displacement once `Top` is active).
 
+## `contour_dense.*`
+
+ADR 0145 S7a's gated perf pair: the `contour_staged` model meshed at 0.18
+instead of 0.5 (1669 nodes, 5875 tets) with the same three program stages and
+closed forms in `contour_dense.results.h5`. `scripts/gestureCost.ts` runs it
+beside the small sets so a cost per vertex shows in the A/B.
+
+```powershell
+$env:PYTHONPATH = "src"
+& C:\Users\nmb\venv\opensees_venv\Scripts\python.exe scripts/make_viewer_results_fixtures.py --contour-dense
+```
+
 ## `deform_2d.*`
 
 The V4d 2-D pair (#1765). `deform_2d.h5` is composed by the bridge with

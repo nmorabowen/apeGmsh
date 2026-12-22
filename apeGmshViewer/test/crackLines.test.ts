@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { CracksLayer } from "../src/renderer/cracks.ts";
+import { synced } from "./sceneFeed.ts";
 import { buildCrackLines, buildRibbons, invertQuad } from "../src/state/crackLines.ts";
 import { crackHalfSize } from "../src/state/cracks.ts";
 import { shellPitchOf } from "../src/state/shellCrackPoints.ts";
@@ -178,8 +179,9 @@ test("the layer draws the wall's crack lines as ribbons on its faces: red at +y,
   await until(() => !!h.effects.currentStep()?.layers, "the layer step");
   const d = h.effects.currentStep()!;
   const layer = new CracksLayer();
+  const sync = synced(layer);
   try {
-    assert.equal(layer.sync(h.store.get(), h.blobs, null, d), true);
+    assert.equal(sync(h.store.get(), h.blobs, null, d), true);
     assert.ok(layer.drawnLines.lines > 0 && layer.drawnLines.segments > 0, JSON.stringify(layer.drawnLines));
     assert.equal(layer.drawnLines.panels, 1, "one wall, one panel");
     const mesh = layer.root.children[2] as unknown as { visible: boolean; geometry: { getAttribute(n: string): { array: Float32Array } } };
@@ -191,7 +193,7 @@ test("the layer draws the wall's crack lines as ribbons on its faces: red at +y,
       assert.ok(isRed ? pos[3 * v + 1]! > 100 : pos[3 * v + 1]! < -100, `vertex ${v} y = ${pos[3 * v + 1]}: on its face, t/2 off the mid-surface`);
     }
     h.store.dispatch({ type: "setCracks", style: "ticks" });
-    layer.sync(h.store.get(), h.blobs, null, d);
+    sync(h.store.get(), h.blobs, null, d);
     assert.equal(mesh.visible, false);
     assert.ok(layer.drawnShell.ticks > 0);
   } finally {

@@ -9,6 +9,9 @@ export interface DeformState {
   scale: number;
   /** the undeformed mesh drawn faint behind the deformed one (Qt `add_reference_ghost`) */
   ghost: boolean;
-  /** the drawn nodes and those with no displacement at the step shown; `key` is selectors `deformView(...).keys.count` */
-  measured: { key: string; drawn: number; missing: number } | null;
+  /**
+   * the drawn nodes and those with no displacement at the step shown; `key` is selectors `deformView(...).keys.count`.
+   * `error` (ADR 0145 D5): the displacement of that key could not be made (the job failed), with the reason; `drawn` and `missing` are then 0.
+   */
+  measured: { key: string; drawn: number; missing: number; error?: string } | null;
 }

@@ -29,7 +29,7 @@ import { openModel } from "../../src/reader/node.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
 import { readUserFile, readUserResultColumn, readUserSet, type UserH5 } from "../../src/reader/userFile.ts";
 import { readCaseValues } from "../../src/reader/userSpectra.ts";
-import { CombinationFeed, differenceHeld, UserResultFeed, userResultHeld, VariantRunner, type CombinationFetch, type StepValues, type UserResultFetch, type VariantDoor } from "../../src/renderer/contour.ts";
+import { CombinationFeed, UserResultFeed, VariantRunner, type CombinationFetch, type StepValues, type UserResultFetch, type VariantDoor } from "../../src/renderer/contour.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
 import { initialState, reduce, userEventOf } from "../../src/state/reduce.ts";
 import { combinationRequestOf, compareUserRequestOf, contourView, differencePlanOf, userResultRequestOf } from "../../src/state/selectors.ts";
@@ -42,9 +42,8 @@ const H5 = h5wasm as unknown as UserH5;
 const fixture = (p: string) => fileURLToPath(new URL(`../fixtures/${p}`, import.meta.url));
 const list = (d: string) => readdirSync(d);
 const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
-/** The module holders, read through a call (a direct read after the test empties one narrows it to null). */
-const heldUser = () => userResultHeld.current;
-const heldDifference = () => differenceHeld.current;
+/** The runner's difference column, read through a call (a direct read after an assertion of null narrows it to never). */
+const heldDifference = (r: VariantRunner) => r.heldDifference;
 
 /** A gate a fetch waits on, opened by the test. */
 function gate(): { wait: Promise<void>; open: () => void } {
@@ -166,7 +165,7 @@ async function difference(readStep?: (real: VariantDoor["readCompareStep"]) => V
     compareUserReadResult: async () => ({ slot: null, read: { ok: false, reason: "refused", detail: "not in this test" } }),
   };
   const view = { frozen: null as StepValues | null };
-  const runner = new VariantRunner(h.store, h.blobs, door, () => view.frozen ?? h.effects.currentStep());
+  const runner = new VariantRunner(h.store, h.blobs, door, () => view.frozen ?? h.effects.currentStep(), { current: null });
   const off = runner.start();
   h.store.dispatch({ type: "variantsRead", study: STUDY });
   h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
@@ -179,7 +178,6 @@ async function difference(readStep?: (real: VariantDoor["readCompareStep"]) => V
   // The runner answers check() alone from here, so each test says when a read starts.
   off();
   await Promise.all(runner.check());
-  differenceHeld.current = null;
   h.store.dispatch({ type: "setDifference", on: true });
   const key = () => {
     const p = differencePlanOf(h.store.get());
@@ -213,7 +211,7 @@ test("a fetch that throws at once is the failed read of every feed, never an esc
   assert.doesNotThrow(() => (running = d.runner.check()), "check() starts a read and never throws the door's error");
   await Promise.all(running);
   assert.deepEqual(d.h.store.get().variants.read, { key: d.key(), status: "refused", reason: "this build's bridge has no door" });
-  assert.equal(differenceHeld.current, null);
+  assert.equal(d.runner.heldDifference, null);
 });
 
 test("a fetch that rejects is the same failed read, and no rejection is left unhandled", async () => {
@@ -256,7 +254,6 @@ test("two reads in flight answering out of order: only the latest asked is appli
     await gates.get(req.component)!.wait;
     return readResult(req);
   });
-  userResultHeld.current = null;
   const first = feed.check()!;
   u.store.dispatch({ type: "setContourField", field: "footfall", component: "footfall_ap", source: "user" });
   const latest = userResultRequestOf(u.store.get())!.key;
@@ -267,7 +264,7 @@ test("two reads in flight answering out of order: only the latest asked is appli
   await first;
   const r = u.store.get().userResult;
   assert.ok(r?.status === "ready" && r.key === latest, JSON.stringify(r));
-  const held = heldUser();
+  const held = feed.held;
   assert.equal(held?.key, latest, "the earlier read, answering last, did not replace the latest column");
   const want = readUserResultColumn(H5, PLATE_USER, PLATE, null, list, "footfall", "footfall_ap");
   assert.ok(want.ok);
@@ -289,7 +286,7 @@ test("a step change while the difference's read is pending drops its answer; the
   await Promise.all(d.runner.check());
   g.open();
   await Promise.all(pending);
-  assert.equal(heldDifference(), null, "the answer for the step left was dropped, never held under its old key");
+  assert.equal(heldDifference(d.runner), null, "the answer for the step left was dropped, never held under its old key");
   assert.deepEqual(d.h.store.get().variants.read, { key: stale, status: "loading" }, "the store never took it either");
   // The window's step arrives: the difference of the new step is read and held.
   d.view.frozen = null;
@@ -299,7 +296,7 @@ test("a step change while the difference's read is pending drops its answer; the
   assert.notEqual(fresh, stale);
   const r = d.h.store.get().variants.read;
   assert.ok(r?.status === "ready" && r.key === fresh, JSON.stringify(r));
-  assert.equal(heldDifference()?.key, fresh);
+  assert.equal(heldDifference(d.runner)?.key, fresh);
 });
 
 test("a re-read of the user file while the combination's read is in flight drops its answer", async () => {
@@ -417,7 +414,8 @@ test("a card that re-fetches the window step keeps the difference shown: no comp
     compareUserRead: async () => ({ slot: null, path: null, read: { ok: false, error: "not in this test" } }),
     compareUserReadResult: async () => ({ slot: null, read: { ok: false, reason: "refused", detail: "not in this test" } }),
   };
-  const off = new VariantRunner(h.store, h.blobs, door, () => h.effects.currentStep()).start();
+  const runner = new VariantRunner(h.store, h.blobs, door, () => h.effects.currentStep(), { current: null });
+  const off = runner.start();
   const ds = h.store.get().results!.stages[0]!.nodal.find((d) => /^DISPLACEMENT\/U[xyz]$/.test(d))!;
   h.store.dispatch({ type: "variantsRead", study: { ...STUDY, rows: [{ index: 0, label: "A", path: "a.h5", params: {} }, { index: 1, label: "B", path: "b/a.h5", params: {} }] } });
   h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
@@ -441,7 +439,7 @@ test("a card that re-fetches the window step keeps the difference shown: no comp
     assert.equal((differencePlanOf(h.store.get()) as { key: string }).key, key, `${e.type}: the plan's key is unchanged`);
     assert.equal(compareReads, 1, `${e.type}: no compare step is read again (window step dropped: ${dropped})`);
     assert.deepEqual([...seen], ["ready/difference"], `${e.type}: the difference stays on screen`);
-    assert.equal(heldDifference()?.key, key);
+    assert.equal(runner.heldDifference?.key, key);
   }
   assert.ok(drops[0], "precondition: turning Springs on drops the window step while it is read again");
   off();
@@ -530,7 +528,7 @@ async function compareUser(readResult: VariantDoor["compareUserReadResult"]) {
     compareUserRead: async () => ({ slot: COMPARE_SLOT, path: cracked.user, read: readUserSet(H5, cracked.user, cracked.model, cracked.results, none) }),
     compareUserReadResult: readResult,
   };
-  const runner = new VariantRunner(h.store, h.blobs, door, () => h.effects.currentStep());
+  const runner = new VariantRunner(h.store, h.blobs, door, () => h.effects.currentStep(), { current: null });
   const off = runner.start();
   h.store.dispatch({ type: "variantsRead", study: STUDY });
   h.store.dispatch({ type: "variantCompare", row: COMPARE_SLOT });

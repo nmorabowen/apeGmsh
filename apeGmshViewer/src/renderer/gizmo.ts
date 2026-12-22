@@ -593,6 +593,7 @@ export class PlaneGizmos {
   private synced = new Map<string, Synced>();
   private clipLook: Pick<ClipState, "applyCuts" | "showGizmos"> = { applyCuts: true, showGizmos: true };
   private key = "";
+  private rev = 0;
   private tokens: ThemeTokens = themeTokens("dark");
   private hovered: string | null = null;
   /** when a hover that left its handles lets them go (the grace) */
@@ -608,6 +609,8 @@ export class PlaneGizmos {
     this.clock = clock;
     this.root.name = "plane-gizmos";
     this.root.userData["clipExempt"] = true;
+    // ADR 0145 D4: laid out each frame (`frame`), outside the scene digest; the viewport asks for the frames their state needs.
+    this.root.userData["frameDriven"] = true;
     this.root.raycast = NO_RAYCAST;
     this.hud.name = "plane-handles";
   }
@@ -642,11 +645,19 @@ export class PlaneGizmos {
     return this.shown(id) || this.slide === id;
   }
 
-  /** Follow the clip state against `box` (no planes without a box); true when anything changed. */
-  sync(clip: Pick<ClipState, "planes" | "applyCuts" | "showGizmos">, box: Box | null): boolean {
+  /**
+   * Counts what the handles' own state has changed (the planes followed, a hover, a drag, a slide): the handles are a
+   * frame-driven subtree the scene digest leaves out, so the viewport mixes this into it as an extra (ADR 0145 D4).
+   */
+  get version(): number {
+    return this.rev;
+  }
+
+  /** Follow the clip state against `box` (no planes without a box). */
+  sync(clip: Pick<ClipState, "planes" | "applyCuts" | "showGizmos">, box: Box | null): void {
     const want = box ? clip.planes.map((p) => ({ geom: gizmoGeometry(p, box), active: p.active, edit: p.gizmo })) : [];
     const key = JSON.stringify([want, clip.applyCuts, clip.showGizmos]);
-    if (key === this.key) return false;
+    if (key === this.key) return;
     this.key = key;
     this.clipLook = { applyCuts: clip.applyCuts, showGizmos: clip.showGizmos };
     this.synced = new Map(want.map((w) => [w.geom.id, w]));
@@ -660,7 +671,6 @@ export class PlaneGizmos {
     if (this.hovered && !this.synced.has(this.hovered)) this.hovered = null;
     for (const w of want) this.place(this.drawn.get(w.geom.id) ?? this.make(w.geom.id), w.geom);
     this.restyle();
-    return true;
   }
 
   /** The theme's colours on every part. */
@@ -823,6 +833,7 @@ export class PlaneGizmos {
 
   /** Each plane's trace look and fades from the state, the hover and the drag. */
   private restyle(): void {
+    this.rev++;
     const now = this.clock();
     for (const [id, d] of this.drawn) {
       const s = this.synced.get(id)!;
@@ -874,9 +885,12 @@ export class PlaneGizmos {
     for (let i = 0; i < t.length; i++) seg.push(...t[i]!, ...t[(i + 1) % t.length]!);
     d.trace.geometry.dispose();
     const lg = new LineSegmentsGeometry();
-    if (seg.length) lg.setPositions(seg);
     d.trace.geometry = lg;
-    d.trace.computeLineDistances();
+    // A plane beyond the model's box has an empty trace: no positions, so no line distances (paint hides the line).
+    if (seg.length) {
+      lg.setPositions(seg);
+      d.trace.computeLineDistances();
+    }
     const fan: number[] = [];
     for (let i = 1; i + 1 < t.length; i++) fan.push(...t[0]!, ...t[i]!, ...t[i + 1]!);
     d.fill.geometry.dispose();

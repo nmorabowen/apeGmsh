@@ -602,6 +602,13 @@ interface SnapshotInput {
   layout: ManifestEntry["layout"];
   blobs: BlobStore;
   step: EntryInput["step"];
+  /**
+   * The user-result column on screen (the UserResultFeed's `held`), or null.
+   * Required, not optional: a snapshot of a user-result view is stated from
+   * the column the window drew, and a caller that forgets it fails to compile
+   * rather than refusing every such snapshot (#3410 review).
+   */
+  userResult: NonNullable<EntryInput["userResult"]> | null;
 }
 
 /**
@@ -611,7 +618,7 @@ interface SnapshotInput {
  */
 export function snapshotManifest(s: State, snap: Snapshot, input: SnapshotInput): Manifest {
   const shot = snap.spec.shots[0]!;
-  const entry = manifestEntry(s, { shot, png: SNAPSHOT_PNG, image: input.image, camera: { ...snap.camera, fov: input.fov }, layout: input.layout, blobs: input.blobs, step: input.step });
+  const entry = manifestEntry(s, { shot, png: SNAPSHOT_PNG, image: input.image, camera: { ...snap.camera, fov: input.fov }, layout: input.layout, blobs: input.blobs, step: input.step, userResult: input.userResult });
   return manifestOf(snap.spec, [{ entry: { ...entry, selection: snap.selection, outside: snap.outside } as ManifestEntry, ms: 0, shownMs: null }]);
 }
 

@@ -36,7 +36,7 @@ import { autoDeformScale } from "../state/deform.ts";
 import { combinationFieldsOf, contourView, deformView, userResultPickOf, variantRowOf } from "../state/selectors.ts";
 import type { Store } from "../state/store.ts";
 import type { State, VariantsIn } from "../state/types.ts";
-import { combinationContourKey, contourKey, differenceContourKey, differenceHeld, elementContourKey, userResultContourKey, type CombinationColumnOf } from "./contour.ts";
+import { combinationContourKey, contourKey, differenceContourKey, elementContourKey, userResultContourKey, type HeldColumns } from "./contour.ts";
 import { composeStill, loadStillFonts, type ScaleBar } from "./stillLayers.ts";
 import type { Viewport } from "./viewport.ts";
 
@@ -78,8 +78,8 @@ export interface RenderDeps {
   viewport: Viewport;
   bridge: RenderBridge;
   layout: Layout;
-  /** VU7b-2: the User Combination column on screen (renderer/contour.ts `CombinationFeed.held`), for the manifest */
-  combination: () => CombinationColumnOf | null;
+  /** VU7b-2, VU16, VU10: the column contours' values on screen (the feeds' `held`, as the viewport holds them), for the manifest */
+  columns: () => HeldColumns;
 }
 
 /** One shot of the run: its D3 entry, and the shot's time, with the part spent until its view was on screen (the rest paints, composes and writes). */
@@ -247,8 +247,7 @@ async function takeShot(deps: RenderDeps, spec: ViewSpec, shot: SpecShot, d: Set
       layout: { viewport: r, panels },
       blobs,
       step: effects.currentStep(),
-      combination: deps.combination(),
-      difference: differenceHeld.current,
+      ...deps.columns(),
     });
   } catch (err) {
     return refuse(`the manifest cannot state this view: ${err instanceof Error ? err.message : String(err)}`);
