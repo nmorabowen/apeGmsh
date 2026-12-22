@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -3004,3 +3005,151 @@ def test_check_card_exits_0_when_every_skipped_line_is_prose_3025(monkeypatch, c
     assert "  added scripts/e.py" in out
     assert "may hold paths" not in out and "dropped by a negation" not in out
 
+
+
+# --- check 13 (ADR 0145 D8): the render contract's ratchets only go down without the label ------------
+RATCHET = land_pr.RATCHET_FILE
+RATCHET_BASE = "b" * 40
+MERGE_BASE_CALL = f"merge-base origin/main {PR_1218['headRefOid']}"
+BASELINE_ON_DISK = SCRIPT.parents[1] / RATCHET
+
+
+def _baseline(**over):
+    """A baseline of the committed file's shape; `over` replaces a top-level key or a moduleState list."""
+    state = {"let": ["a:x"], "mutable": ["a:y"], "weak": ["a:w"], "memo": ["a:m"]}
+    state.update({k: over.pop(k) for k in list(over) if k in state})
+    doc = {"comment": "c", "kernelImporters": 14, "positionsImporters": 1, "known": 1, "requestRender": 11,
+           "idle": {"f.h5": 2}, "moduleState": state}
+    return json.dumps({**doc, **over})
+
+
+def _ratchet_pr(head, base=None, *, labels=(), row=None):
+    """#1218 changing the baseline file from `base` to `head` (None: git cannot show it there)."""
+    lanes = (*land_pr.REQUIRED_CHECKS, land_pr.APP_CHECK, land_pr.CAPTURE_CHECK)  # the file is the app's
+    pr = {**PR_1218, "labels": [{"name": name} for name in labels], "statusCheckRollup": _rollup(names=lanes)}
+    gh, git = _recording(1218, pr, SQUASH_1218, rows=[row or _row(RATCHET)])
+    git.responses[MERGE_BASE_CALL] = RATCHET_BASE + "\n"
+    sides = {RATCHET_BASE: _baseline() if base is None else base, pr["headRefOid"]: head}
+    for rev, text in sides.items():
+        if text is not None:
+            git.responses[f"show {rev}:{RATCHET}"] = text
+
+    def show(args, replay=git):
+        if args[0] == "show" and " ".join(args) not in replay.responses:
+            raise subprocess.CalledProcessError(128, ["git", *args])
+        return replay(args)
+
+    return gh, show
+
+
+@pytest.mark.parametrize("head", [
+    pytest.param(_baseline(), id="unchanged-values"),
+    pytest.param(_baseline(comment="reworded"), id="comment"),
+    pytest.param(_baseline(kernelImporters=13, positionsImporters=0, known=0, requestRender=9), id="counts-lowered"),
+    pytest.param(_baseline(idle={"f.h5": 0}), id="idle-lowered"),
+    pytest.param(_baseline(idle={}), id="idle-removed"),
+    pytest.param(_baseline(idle={"f.h5": 2, "new.h5": 0}), id="idle-new-fixture-at-zero"),
+    pytest.param(_baseline(let=[], mutable=[], memo=[]), id="names-removed"),
+    pytest.param(_baseline(weak=["a:w", "a:other"]), id="weak-grows"),
+])
+def test_a_ratchet_that_does_not_rise_lands_without_a_label(head, capsys):
+    gh, git = _ratchet_pr(head)
+    assert _run(1218, gh, git) == 0
+    assert _merged(gh)
+    assert "check 13: " in capsys.readouterr().out
+
+
+RAISES = {
+    "kernelImporters": (_baseline(kernelImporters=15), r"kernelImporters 14 -> 15"),
+    "positionsImporters": (_baseline(positionsImporters=2), r"positionsImporters 1 -> 2"),
+    "known": (_baseline(known=2), r"known 1 -> 2"),
+    "requestRender": (_baseline(requestRender=12), r"requestRender 11 -> 12"),
+    "idle": (_baseline(idle={"f.h5": 3}), r"idle\.f\.h5 2 -> 3"),
+    "idle-new-fixture": (_baseline(idle={"f.h5": 2, "new.h5": 1}), r"idle\.new\.h5 0 -> 1"),
+    "let": (_baseline(let=["a:x", "a:z"]), r"moduleState\.let gains a:z"),
+    "mutable": (_baseline(mutable=["a:z"]), r"moduleState\.mutable gains a:z"),  # swapped: the same length
+    "memo": (_baseline(memo=["a:m", "a:z"]), r"moduleState\.memo gains a:z"),
+    "weak-to-mutable": (_baseline(weak=[], mutable=["a:y", "a:w"]), r"moduleState\.mutable gains a:w"),
+}
+
+
+@pytest.mark.parametrize("head, message", RAISES.values(), ids=RAISES)
+def test_a_raised_ratchet_is_refused(head, message):
+    """Revert-proof: with check 13's comparison removed, every case merges."""
+    gh, git = _ratchet_pr(head)
+    with pytest.raises(land_pr.LandError, match=rf"check 13: #1218 raises .*{message}.*'ratchet-ok' label"):
+        _run(1218, gh, git)
+    assert not _merged(gh)
+
+
+def _without(key):
+    doc = json.loads(_baseline())
+    del doc[key]
+    return json.dumps(doc)
+
+
+UNREADABLE = {
+    "not-json": "{",
+    "not-an-object": "[]",
+    "count-gone": _without("known"),
+    "moduleState-gone": _without("moduleState"),
+    "unknown-key": _baseline(newRatchet=3),
+    "count-is-a-string": _baseline(known="1"),
+    "count-is-a-bool": _baseline(known=True),
+    "count-is-negative": _baseline(known=-1),
+    "idle-is-a-list": _baseline(idle=[]),
+    "names-not-a-list": _baseline(memo="a:m"),
+    "weak-not-a-list": _baseline(weak=None),
+    "absent": None,
+}
+
+
+@pytest.mark.parametrize("side", ["head", "base"])
+@pytest.mark.parametrize("text", UNREADABLE.values(), ids=UNREADABLE)
+def test_a_missing_or_unparseable_baseline_is_refused(text, side):
+    gh, git = _ratchet_pr(text) if side == "head" else _ratchet_pr(_baseline(), base=text if text is not None else "")
+    rev = PR_1218["headRefOid"] if side == "head" else RATCHET_BASE
+    with pytest.raises(land_pr.LandError, match=rf"check 13: .*missing or unparseable at {rev[:12]}"):
+        _run(1218, gh, git)
+    assert not _merged(gh)
+
+
+@pytest.mark.parametrize("row", [
+    pytest.param(_row(RATCHET, "removed"), id="deleted"),
+    pytest.param(_row("apeGmshViewer/scripts/other.json", "renamed", RATCHET), id="renamed-away"),
+])
+def test_deleting_or_renaming_the_baseline_is_refused(row):
+    gh, git = _ratchet_pr(None, row=row)
+    with pytest.raises(land_pr.LandError, match=r"check 13: .*missing or unparseable"):
+        _run(1218, gh, git)
+    assert not _merged(gh)
+
+
+def test_an_unreadable_merge_base_is_refused():
+    gh, git = _ratchet_pr(_baseline())
+
+    def no_base(args):
+        if args[0] == "merge-base":
+            raise subprocess.CalledProcessError(1, ["git", *args])
+        return git(args)
+
+    with pytest.raises(land_pr.LandError, match=r"check 13: the merge base .*refusing"):
+        _run(1218, gh, no_base)
+    assert not _merged(gh)
+
+
+def test_the_ratchet_label_admits_a_raise_and_no_other_label_does(capsys):
+    raised = _baseline(known=2)
+    gh, git = _ratchet_pr(raised, labels=["ratchet-ok"])
+    assert _run(1218, gh, git) == 0
+    assert "check 13: OVERRIDDEN by the 'ratchet-ok' label" in capsys.readouterr().out
+    gh, git = _ratchet_pr(raised, labels=["human-gate", "scope-ok", "fixes-red-main"])
+    with pytest.raises(land_pr.LandError, match=r"check 13: "):
+        _run(1218, gh, git)
+
+
+def test_check_13_reads_the_committed_baseline():
+    """A new ratchet key in the file must join check 13's tuples, or every PR that touches the file refuses."""
+    counts, names = land_pr._ratchets(BASELINE_ON_DISK.read_text(encoding="utf-8"))
+    assert set(land_pr.RATCHET_COUNTS) <= set(counts)
+    assert set(names) == set(land_pr.RATCHET_NAMES)

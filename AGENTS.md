@@ -88,6 +88,8 @@ a viewer, a script) imports **main's** apeGmsh unless it runs with `PYTHONPATH=<
   - **`main` is green** (check 10, lesson #1877): G, the latest commit with a completed Tests run, is green on the required jobs. While the run on `main`'s head H is in progress, a PR lands
     if its checks ran on a base that contains H, or as one of at most three landings on G (#2919): at most two commits in G..H, each run there a first attempt still queued or running with no required job finished other than green, and no file shared with G..H.
     The script reads G..H by SHA when it lands and re-reads H before the merge. Only `fixes-red-main` overrides it, for the fix or the revert.
+  - **No render-contract ratchet is raised** (check 13, ADR 0145 D8): a value raised or a name added in
+    `apeGmshViewer/scripts/adr0145-baseline.json`, or a file that cannot be read, needs the maintainer's `ratchet-ok` label.
   - **After the merge, `compare/main...<merge-sha>` reads `behind` or `identical`**; `diverged`
     means it did not reach `main` (#858), and `git merge-base --is-ancestor` cannot tell once the
     head branch is deleted. A nightly Action (`orphans.yml`, `scripts/find_orphans.py`) repeats
@@ -127,6 +129,7 @@ Read the guide before starting that kind of work. Each is a checklist that point
 |---|---|
 | Adding or changing an OpenSees primitive, a fork (Ladruno) feature, the emit path, a FEMData stream or the H5 schema | [`.claude/skills/apegmsh-bridge-feature/SKILL.md`](.claude/skills/apegmsh-bridge-feature/SKILL.md) |
 | Changing `results/` or `viewers/`: readers, derived results, the results↔viewer boundary | [`.claude/skills/apegmsh-viewer-results/SKILL.md`](.claude/skills/apegmsh-viewer-results/SKILL.md) |
+| Changing apeGmshViewer: what it draws, its async reads, its main process (the render contract, ADR 0145) | [`.claude/skills/apegmsh-viewers-change/SKILL.md`](.claude/skills/apegmsh-viewers-change/SKILL.md) |
 | Writing an ADR, a plan, a CHANGELOG section, a docs page, an example or the skill | [`.claude/skills/apegmsh-adr-docs/SKILL.md`](.claude/skills/apegmsh-adr-docs/SKILL.md) |
 | Running a remediation-program link as orchestrator (`/apegmsh-program <link>`), or working a program slice issue | [`.claude/skills/apegmsh-program/SKILL.md`](.claude/skills/apegmsh-program/SKILL.md) (orchestrator); [PROGRAM.md](internal_docs/program/PROGRAM.md) §7 (worker protocol) |
 

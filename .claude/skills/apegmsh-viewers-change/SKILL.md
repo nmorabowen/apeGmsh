@@ -4,18 +4,20 @@ description: >
   Checklist for CHANGING apeGmsh's viewer code: src/apeGmsh/viewers/ (results
   session/panes/slots, mesh/model viewers, web/trame viewer,
   backends/, diagrams/, scene/, session/, overlays/, ui/), tests/viewers/ and
-  viewer_bench/, and the Electron app's main process (apeGmshViewer/src/main/,
-  apeGmshViewer/test/main/). Use before touching dispatcher/pumps/reconciler, a
+  viewer_bench/, and the Electron app (apeGmshViewer/): what it draws
+  (src/renderer/), its async reads (src/effects/) and its main process
+  (src/main/). Use before touching dispatcher/pumps/reconciler, a
   diagram kind, a dock/pane/window, key bindings, a VTK/pyvista call, a viewer
-  test, or an apeGmshViewer IPC door. Every
-  item points to the ADR, test docstring or archive entry that explains it.
+  test, an apeGmshViewer layer, overlay or async read, or an IPC door. Every
+  item points to the ADR, test, PR or archive entry that explains it.
   Not for USING the viewers from a model script (that is apegmsh-helper).
 ---
 
 # Changing viewer code: checklist
 
 Read this before changing anything under `src/apeGmsh/viewers/`, `tests/viewers/` or
-`viewer_bench/`, and the apeGmshViewer section before changing `apeGmshViewer/src/main/`.
+`viewer_bench/`. Under `apeGmshViewer/`, read the renderer and effects section before changing
+`src/renderer/`, `src/effects/` or `src/state/`, and the doors section before changing `src/main/`.
 - Each item names a file and a phrase to grep for. Read that entry when the item applies.
 - **[guard]** items are enforced by an AST test in `tests/viewers/`, run by CI's `suite` lane.
 - Out of scope: using the viewers (`apegmsh-helper`), and proving a change looks right
@@ -101,6 +103,80 @@ Read this before changing anything under `src/apeGmsh/viewers/`, `tests/viewers/
       "mutation-proven".
 - [ ] Viewer test traps (`caplog`, `importorskip`, `timeout=`, GL exhaustion, offscreen at
       import) are in `internal_docs/viewer_lessons.md`.
+
+## apeGmshViewer renderer and effects (the render contract, ADR 0145)
+
+The decision is `architecture/decisions/0145-apegmshviewer-render-contract.md`, which lands with
+#3401 (until it merges, read it there). `apeGmshViewer/test/contract/` is the specification:
+each file's header says what it holds, and where the ADR differs, the code and those tests win.
+Paths below are under `apeGmshViewer/`. Run `npm run typecheck`, `npm run lint` and `npm test`.
+
+### Something drawn is a `LayerSpec`
+
+- [ ] Add it to `LAYER_SPECS` in `src/renderer/layers/registry.ts`; the file header is the
+      contract. The viewport makes, syncs and disposes it from there. A frame comes from the scene
+      digest (`src/renderer/sceneDigest.ts`), so `sync` asks for none.
+- [ ] Declare every read (`reads`, `uses`, `viewport`), and only what the layer reads, down to the
+      field: a whole slice re-syncs on fields it ignores (#3439). Derived values (the drawn set,
+      the positions) come from `SceneInputs` (`src/renderer/sceneInputs.ts`), never a derivation
+      of your own.
+- [ ] `cursor` is only what a scrub, a playback or a deform-scale drag replaces (`CURSORS`).
+      A cursor change updates in place: no new buffer, `needsUpdate` set, and no version bumped
+      when no value changed (#3431, #3439). Everything else builds.
+- [ ] One writer per property. A second write of `visible` or a material, from the viewport or
+      another layer, is the stale-ghost bug (O3 in `test/contract/scene.test.ts`; #3437, #3440).
+- [ ] A fixture really shows it, in the state where it draws. A rule no walked fixture reaches is
+      untested: add the fixture, or sync the layer in that state (`test/contract/geometryPhase.test.ts`;
+      #3437, #3439).
+- [ ] It passes, and is covered by: `layers.test.ts` (a `CONTRACTS` entry: coverage, fresh equals
+      incremental, follows the deformed shape), `layerReads.test.ts` (undeclared and unused reads),
+      `scene.test.ts` (O1 to O3), `incremental.test.ts` (no build or allocation on a scrub),
+      `missedFrame.test.ts` (its own case, below), and O1 gestures of its own through `o1.ts`.
+      A new store event gets a generator or a reasoned skip in `moves.ts`.
+
+### An async read is a `Job`
+
+- [ ] Use `src/effects/job.ts`, not a counter, an in-flight set or a remembered last key. `reads`
+      lists what `key` and `run` read, and the key is read from the store alone (#3434, #3435).
+- [ ] Every request settles, ready or failed, and a failure carries its reason.
+- [ ] Test path dependence through the real effects over a reader whose answers the test holds,
+      each against a fresh run: A -> B -> A; A, closed, A; B begun and never landed; a file that
+      changed during its read (`test/contract/resultsOpen.test.ts`,
+      `test/contract/changedDuringRead.test.ts`; #3434, #3435).
+- [ ] No dispatch inside a store listener: the outcome lands after an `await`. A stale re-read is
+      the job's request, so a later subscriber sees the store's state (#3434).
+
+### Proving it
+
+- [ ] Every claim has a test that goes red when its line is deleted. Delete the line, run, record
+      the red in the PR, restore. Look hardest at `needsUpdate`, a declared read and a key field
+      (#3431, #3437).
+- [ ] A missed-frame case where your change is the ONLY writer and its values really change.
+      Another writer's change in the same pass, or gestures that bring back the same values, keep
+      the suite green with the upload deleted (`test/contract/missedFrame.test.ts`; #3431, #3437).
+- [ ] Test visibility rules directly (geometry phase, results stage, hide, isolate, and the
+      switches): A -> B -> A and fresh-equals-live cannot catch a wrong constant, because both
+      sides share it (#3439, #3440).
+
+### Speed
+
+- [ ] From `apeGmshViewer/`: `node scripts/gestureCost.ts --base=<checkout of the base commit>`,
+      with `npm ci` run in that checkout. It A/Bs scrub, play, orbit and scale and exits 1 on a
+      slowdown past its noise band. Run it by hand and quote the table in the PR.
+- [ ] It switches on every card of each tree's own `LAYER_SPECS`: a change that adds a card needs
+      the same setup on both sides (#3439).
+- [ ] It cannot see the GPU, garbage collection, a small per-vertex cost or a real model's size
+      (`--model=` and `--results=` print one, ungated). The script's header lists the limits (#3431).
+
+### Ratchets only go down
+
+- [ ] `scripts/adr0145-baseline.json` (its `comment` says what each entry counts): lower a count
+      or delete a name when you beat it. Raising a count, or a new name in `moduleState.let`,
+      `mutable` or `memo`, needs the maintainer's `ratchet-ok` label (`land_pr.py` check 13).
+      `moduleState.weak` is not gated; review checks its key.
+- [ ] The ledgers inside the tests shrink only too (`KNOWN`, `ALLOCATES`, `NOT_MOVED`, the
+      baselines in `effects.test.ts`). `land_pr.py` does not read them: raising one is still the
+      maintainer's call, so ask first.
 
 ## apeGmshViewer doors (the Electron app, `apeGmshViewer/src/main/`)
 
