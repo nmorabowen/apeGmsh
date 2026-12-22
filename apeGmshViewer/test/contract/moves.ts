@@ -111,7 +111,7 @@ export function digest(s: State): string {
     s.phase.at, s.stage, s.deform, s.visibility.hidden, s.visibility.opacity, s.clip.planes, s.clip.cutFace, s.clip.applyCuts, s.contour.sourceUnits, s.contour.targetUnits,
     s.hinges, s.springs, s.cracks, s.principal, s.vectors, s.reactions, s.loads, s.supports, lineDiagramControls(s),
     s.visibility.colourBy, s.contour.source, s.contour.field, s.contour.component, s.contour.gauss, s.contour.range, s.contour.cmap, s.contour.levels,
-    s.selection.decls, s.hover, s.nodes.on, s.nodes.size, s.gaussPoints.on, s.gaussPoints.size,
+    s.selection.decls, s.selection.nodes, s.selection.active, s.hover, s.nodes.on, s.nodes.size, s.gaussPoints.on, s.gaussPoints.size,
   ]);
 }
 
@@ -349,6 +349,12 @@ export function* atomic(state: () => State): Generator<Move> {
   yield move("last step", at(first.stage, last));
   if (state().visibility.hidden.length > 0) yield move("show all", { type: "showAll" });
   if (!state().deform.on) yield move("deformed shape on", { type: "setDeform", on: true });
+  // The marker switches (no card in CARDS): off, then on, so a declared read of the switch is turned whatever a seeded
+  // walk draws (ADR 0145 D7).
+  for (const type of ["setNodes", "setGaussPoints"] as const) {
+    yield move(`${type} off`, { type, on: false });
+    yield move(`${type} on`, { type, on: true });
+  }
   yield* controlSweep(state);
   yield* lineDiagramSweep(state);
 }
@@ -654,7 +660,18 @@ const moves = {
     const decls = declaredElements(c.state);
     return decls.length ? move("select elements", { type: "selectDecls", decls: sample(c.rng, decls, Math.min(decls.length, 1 + int(c.rng, 3))) }) : null;
   },
-  clearSelection: (c) => (c.state.selection.decls.length ? move("clear selection", { type: "clearSelection" }) : null),
+  clearSelection: (c) => (c.state.selection.decls.length || c.state.selection.nodes.length ? move("clear selection", { type: "clearSelection" }) : null),
+  // ADR 0145 S8c: the node selection, drawn by the highlight layer and dimming every drawing of the mesh. Tags from 1 to
+  // the model's node count (gmsh numbers its nodes from 1; a tag the mesh does not hold is drawn as nothing and still dims).
+  selectNodes: (c) => {
+    const n = c.state.artifacts.model?.counts.nodes ?? 0;
+    if (!n) return null;
+    const held = c.state.selection.nodes;
+    if (held.length && c.rng() < 0.3) return move("unselect nodes", { type: "selectNodes", tags: [...held], mode: "remove" });
+    const tags = Array.from({ length: 1 + int(c.rng, 3) }, () => 1 + int(c.rng, n));
+    const mode = pick(c.rng, ["replace", "add", "toggle"] as const);
+    return move(`select nodes (${mode})`, { type: "selectNodes", tags, mode });
+  },
   undoSelection: () => move("undo selection", { type: "undoSelection" }),
   redoSelection: () => move("redo selection", { type: "redoSelection" }),
 
@@ -703,7 +720,7 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   selectDecls: moves.selectDecls,
   clearSelection: moves.clearSelection,
   setWorkspaceKind: { skip: UI + "the sets panel's Nodes / Elements toggle" },
-  selectNodes: { skip: VIEWPORT + "the node selection highlight (selection.nodes)" },
+  selectNodes: moves.selectNodes,
   undoSelection: moves.undoSelection,
   redoSelection: moves.redoSelection,
   setSelectThrough: { skip: UI + "a selection mode, no scene state" },

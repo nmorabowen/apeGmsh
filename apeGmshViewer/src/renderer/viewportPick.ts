@@ -26,6 +26,12 @@ import type { Drawn } from "../state/kernels/visible.ts";
 /** The markers' size for the instant before the effects choose one. */
 export const NODE_SIZE_FALLBACK = 5;
 
+/**
+ * A marked node's size (CSS px): the hover mark's and the selected node's alike, so a hover ring keeps its size on the
+ * click that selects it (ADR 0138 D6). At least 14 px, and twice the node markers' size and more, so it reads among them.
+ */
+export const markedNodePx = (size: number | null | undefined): number => Math.max(14, 2 * (size ?? NODE_SIZE_FALLBACK) + 2);
+
 /** ADR 0138 D7: what a box or lasso would take, as its label says while it is dragged. */
 export function regionLabel(count: number, kind: "element" | "node", mode: SelectMode, crossing: boolean, through: boolean): string {
   const noun = kind === "node" ? (count === 1 ? "node" : "nodes") : count === 1 ? "element" : "elements";
@@ -273,7 +279,7 @@ export class ViewportPicker {
           const vn = { line: c.blobs.get(info.vertexNodes.line) as Float64Array, tri: c.blobs.get(info.vertexNodes.tri) as Float64Array };
           const p = nodeVertexPositions([tag], vn, c.drawn!, pos);
           const t = themeTokens(c.theme);
-          return p.length ? [makeNodePoints(p, Math.max(14, 2 * (s.nodes.size ?? NODE_SIZE_FALLBACK) + 2), toHexNumber(t.bg0), HALO_COLOUR)] : [];
+          return p.length ? [makeNodePoints(p, markedNodePx(s.nodes.size), toHexNumber(t.bg0), HALO_COLOUR)] : [];
         };
       }
     } else {

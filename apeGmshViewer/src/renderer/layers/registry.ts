@@ -16,7 +16,7 @@
 //   whether its sync runs at all.
 // - Not here: the layers drawn from a frame the effects push (AEM blocks and arrows, MPM particles: `showAem`,
 //   `showParticles`), the section-plane gizmos and the building marks (viewport chrome, laid out per frame), and the
-//   objects viewport.ts still draws itself (surfaces, lines, edges, slab, frames: ADR 0145 S8c).
+//   objects viewport.ts still draws itself (the lines, the extruded frames and the offsets: ADR 0145 S8c-2).
 //   Every material in the scene is cut by the section planes in `SectionClip.beforeRender`, so no layer is told them.
 
 import type * as THREE from "three";
@@ -27,12 +27,14 @@ import { CracksLayer } from "../cracks.ts";
 import { EntitiesLayer } from "../entities.ts";
 import { GaussLayer } from "../gauss.ts";
 import { GhostLayer, MissingMarkersLayer } from "../ghost.ts";
+import { HighlightLayer } from "../highlight.ts";
 import { HingesLayer } from "../hinges.ts";
 import { LineDiagramLayer } from "../lineDiagram.ts";
 import { LoadsLayer, PrincipalLayer, ReactionsLayer, SupportsLayer, VectorsLayer } from "../loads.ts";
 import { NodesLayer } from "../nodeLayer.ts";
 import type { SceneInputs } from "../sceneInputs.ts";
 import { SpringsLayer } from "../springs.ts";
+import { EdgesLayer, SurfacesLayer } from "../surfaces.ts";
 
 /** A store path, dotted (`hinges`, `contour.sourceUnits`). Deeper paths read primitives, so a change elsewhere in the object is not a change of key. */
 type StatePath = string;
@@ -88,6 +90,11 @@ const PAIRING = ["artifacts.model", "lineage", "results"] as const;
 /** The model's declarations and program (the joins of the step's rows to the elements, the load patterns, the BCs). */
 const MODEL = ["decls", "blocks", "definitions"] as const;
 /**
+ * The selection's dim (meshColours.ts `selectionDims`): the selected declarations and nodes, and the elements each
+ * declaration holds. Never the whole `selection`, whose select-through switch and active kind dim nothing.
+ */
+const DIMS = ["selection.decls", "selection.nodes", "decls"] as const;
+/**
  * The step within the results stage: what a scrub moves of `phase.at` (its kind and stage stay structure). The layers
  * read `phase.at`, never the axis, which a step change replaces with an equal array.
  */
@@ -109,6 +116,11 @@ const CURSORS: ReadonlySet<string> = new Set([
   "deform.measured",
   "positions",
   "points",
+  // ADR 0145 S8c: the contour's colours of the drawn set, replaced by a scrub (sceneInputs.ts `SceneShades`).
+  "shades",
+  // ADR 0145 S8c: the node markers' size, which the selected nodes' marker follows in place (highlight.ts): a resize
+  // updates the highlight, never rebuilds it (O7 R5).
+  "nodes.size",
   "lineDiagram.stepRange",
   "lineDiagram.drawnBeams",
   "lineDiagram.chains",
@@ -117,6 +129,38 @@ const CURSORS: ReadonlySet<string> = new Set([
 
 /** The registry: every layer the viewport syncs from the store, in the order they are added to the scene and synced. */
 export const LAYER_SPECS = {
+  // ADR 0145 S8c: the drawn faces and their thickness slab (renderer/surfaces.ts). Built from the drawn set, the theme,
+  // what colours them and the extrusion switch; a step, a scale or the deformed shape moves them in place, a contour
+  // step writes their ramp coordinates in place.
+  surfaces: spec({
+    card: null,
+    reads: ["mesh", "phase.at.kind", "visibility.colourBy", "visibility.extrudeFrames", "visibility.opacity", "visibility.edges", ...DIMS],
+    uses: ["drawn", "positions", "shades", "theme"],
+    viewport: [],
+    cursor: ["positions", "shades"],
+    make: () => new SurfacesLayer(),
+    sync: (l, s, x, c) => l.sync(s, c.blobs, x),
+  }),
+  // ADR 0145 S8c: the outline edges of the drawn faces (renderer/surfaces.ts): their only writer, #3406.
+  edges: spec({
+    card: null,
+    reads: ["mesh", "phase.at.kind", "visibility.colourBy", "visibility.edges", "visibility.opacity", ...DIMS],
+    uses: ["drawn", "positions", "theme"],
+    viewport: [],
+    cursor: ["positions"],
+    make: () => new EdgesLayer(),
+    sync: (l, s, x, c) => l.sync(s, c.blobs, x),
+  }),
+  // ADR 0145 S8c: the selection highlight (renderer/highlight.ts): its own buffers, never the faces'.
+  highlight: spec({
+    card: null,
+    reads: ["mesh", "phase.at.kind", "selection.decls", "selection.nodes", "selection.active", "decls", "visibility.showOffsets", "nodes.size"],
+    uses: ["drawn", "positions", "theme"],
+    viewport: [],
+    cursor: ["positions", "nodes.size"],
+    make: () => new HighlightLayer(),
+    sync: (l, s, x, c) => l.sync(s, c.blobs, x),
+  }),
   lineDiagram: spec({
     card: "setLineDiagram",
     reads: ["lineDiagram", "mesh", "phase.at", ...PAIRING, "decls", "definitions", "sequence", "selection.decls", "deform", "hover", "contour.reads", "contour.source", "ndm", "variants.difference", "variants.shown", "visibility.colourBy", "visibility.hidden"],
@@ -245,7 +289,7 @@ export const LAYER_SPECS = {
     card: null,
     // The contour the caps colour by (`contourView`): every column it can show (a user result, a combination, a
     // variants difference or compare user result) is read on its own branch.
-    reads: ["mesh", "phase.at", "contour", "deform", "visibility.colourBy", "visibility.hidden", "visibility.opacity", "ndm", "variants", "user", "userResult", "combination", ...PAIRING, ...MODEL],
+    reads: ["mesh", "phase.at", "contour", "deform", "visibility.colourBy", "visibility.hidden", "visibility.opacity", "ndm", "variants", "user", "userResult", "combination", ...PAIRING, ...MODEL, "selection.decls", "selection.nodes"],
     uses: ["planes", "drawn", "points", "positions", "held.step", "held.combination", "held.userResult", "held.difference", "theme"],
     viewport: ["dragging"],
     cursor: [STEP, "deform.scale", "deform.measured", "points", "positions", "held.step"],
