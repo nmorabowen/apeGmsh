@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import * as THREE from "three";
 import { fieldsOf } from "../../src/state/contour.ts";
+import type { ParticleFrame } from "../../src/renderer/particles.ts";
 import type { Event } from "../../src/state/types.ts";
 import { drawnBy } from "./headless.ts";
 import { groupsOf, viewportOn } from "./meshDrawings.ts";
@@ -84,6 +85,32 @@ for (const opacity of [1, 0.4]) {
       await r.go(events);
       check(what);
     }
+  });
+}
+
+for (const first of ["the mesh", "the particles"] as const) {
+  test(`particles beside a model draw over its faces and lines and their grid over them, ${first} made first, after each switch`, async () => {
+    const r = await viewportOn(closers, "ladruno_frame3d.h5", "ladruno_frame3d.ladruno");
+    const frame = (stageKey: string, n: number): ParticleFrame => ({ stageKey, ndm: 3, positions: new Float64Array(3 * n), ids: new Float64Array(n), scalar: null, rgb: null, picked: [], range: null, cmap: "viridis", grid: { origin: [0, 0, 0], cellSize: [1, 1, 1], numCells: [1, 1, 1] }, fit: false });
+    const over = new Set<string>();
+    const check = (after: string) => {
+      const { opaque } = order(r), mesh = opaque.filter((n) => ["lines", "frameFaces", "faces"].includes(n));
+      for (const n of mesh) over.add(n);
+      inOrder(opaque, [...mesh, "particles", "particle grid"], after);
+    };
+    r.v.viewport.showParticles(frame("a", 4));
+    // The mesh's materials made after the particles', then the particles' again after them.
+    if (first === "the particles") await r.go([{ type: "setTheme", theme: "light" }, { type: "setTheme", theme: "dark" }]);
+    check("both drawn");
+    for (const [after, events] of switches(r)) {
+      await r.go(events);
+      check(after);
+    }
+    r.v.viewport.showParticles(frame("a", 9));
+    check("more particles");
+    r.v.viewport.showParticles(frame("b", 4));
+    check("another stage");
+    assert.deepEqual([...over].sort(), ["faces", "frameFaces", "lines"], "each drawing of the mesh was drawn under them");
   });
 }
 

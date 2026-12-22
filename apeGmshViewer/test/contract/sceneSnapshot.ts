@@ -68,7 +68,9 @@ function materialLook(m: THREE.Material): string {
   for (const k of MATERIAL_KEYS) if (k in r) parts.push(`${k}=${look(r[k])}`);
   if (r["map"]) parts.push(`map=${look(r["map"])}`);
   const uniforms = (m as THREE.ShaderMaterial).uniforms;
-  if (uniforms) for (const k of Object.keys(uniforms).sort()) parts.push(`u.${k}=${look(uniforms[k]!.value)}`);
+  // A solid line keeps the dashes it last had, and draws none of them.
+  const solid = r["dashed"] === false;
+  if (uniforms) for (const k of Object.keys(uniforms).sort()) if (!(solid && /^(dash|gap)/.test(k))) parts.push(`u.${k}=${look(uniforms[k]!.value)}`);
   // A patched built-in material's own uniforms (renderer/loads.ts `instanced`, renderer/nodes.ts), where it keeps them.
   for (const where of ["uniforms", "nodeUniforms"] as const) {
     const patch = m.userData[where] as Record<string, { value: unknown }> | undefined;
@@ -200,6 +202,45 @@ export function digest(s: SceneSnapshot): string {
   return `${Object.keys(s).length}:${h.toString(16)}`;
 }
 
+/** Two numbers the drawing cannot tell apart: float32 rounding (relative 1e-6). */
+const near = (x: number, y: number): boolean => Object.is(x, y) || Math.abs(x - y) <= 1e-6 * Math.max(1, Math.abs(y));
+
+const NUMBER = /-?\d+(?:\.\d+)?(?:e[+-]?\d+)?/gi;
+/** Whether two values of a look are one: the same text but for its numbers, and those `near`; a colour's hex digits are text. */
+function sameLook(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (a.includes("#") || a.replace(NUMBER, "") !== b.replace(NUMBER, "")) return false;
+  const x = a.match(NUMBER) ?? [], y = b.match(NUMBER) ?? [];
+  return x.length === y.length && x.every((v, i) => near(Number(v), Number(y[i])));
+}
+
+/** The fields of an object's look (`Drawable.meta`) by name; a second material's `color` is `color 2`, and a word without a value is its own name. */
+function lookFields(meta: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const word of meta.split(/ \| | /)) {
+    const [name, value] = word.includes("=") ? [word.slice(0, word.indexOf("=")), word.slice(word.indexOf("=") + 1)] : [word, "yes"];
+    let key = name;
+    for (let n = 2; out.has(key); n++) key = `${name} ${n}`;
+    out.set(key, value);
+  }
+  return out;
+}
+
+/** Where two looks differ, field by field (null where a side lacks it); long values are cut to where they part. */
+export function lookApart(live: string, fresh: string): { field: string; live: string | null; fresh: string | null }[] {
+  if (live === fresh) return [];
+  const a = lookFields(live), b = lookFields(fresh);
+  return [...new Set([...a.keys(), ...b.keys()])].flatMap((field) => {
+    const x = a.get(field) ?? null, y = b.get(field) ?? null;
+    if (x === null || y === null) return [{ field, live: x, fresh: y }];
+    if (sameLook(x, y)) return [];
+    let i = 0;
+    while (x[i] === y[i]) i++;
+    const cut = (v: string) => (v.length <= 60 ? v : `${i > 20 ? "..." : ""}${v.slice(Math.max(0, i - 20), i + 40)}...`);
+    return [{ field, live: cut(x), fresh: cut(y) }];
+  });
+}
+
 /** One difference between two snapshots: where (an object, or an object's attribute) and what. */
 export interface Difference {
   at: string;
@@ -208,8 +249,8 @@ export interface Difference {
 
 /**
  * The differences between two snapshots, at most `limit`: an object drawn on
- * one side only, a different look, or a value off by more than float32
- * rounding (relative 1e-6).
+ * one side only, a different look, or a value (of the look too) off by more
+ * than float32 rounding (relative 1e-6).
  */
 export function differences(live: SceneSnapshot, fresh: SceneSnapshot, limit = 8): Difference[] {
   const out: Difference[] = [];
@@ -223,7 +264,8 @@ export function differences(live: SceneSnapshot, fresh: SceneSnapshot, limit = 8
       for (const [p, q] of swapped(a.meta, b.meta)) add(k, `${p} before ${q} live, after it fresh`);
       continue;
     }
-    if (a.meta !== b.meta) add(k, `looks ${a.meta.slice(0, 300)} live, ${b.meta.slice(0, 300)} fresh`);
+    const looks = lookApart(a.meta, b.meta);
+    if (looks.length) add(k, `looks ${looks.map((l) => `${l.field}=${l.live ?? "(none)"} live, ${l.fresh ?? "(none)"} fresh`).join("; ")}`);
     for (const n of new Set([...Object.keys(a.values), ...Object.keys(b.values)])) {
       const va = a.values[n], vb = b.values[n];
       if (!va || !vb) add(`${k}:${n}`, "drawn on one side only");
@@ -231,7 +273,7 @@ export function differences(live: SceneSnapshot, fresh: SceneSnapshot, limit = 8
       else {
         for (let i = 0; i < va.length; i++) {
           const x = va[i]!, y = vb[i]!;
-          if (!(Object.is(x, y) || Math.abs(x - y) <= 1e-6 * Math.max(1, Math.abs(y)))) {
+          if (!near(x, y)) {
             add(`${k}:${n}`, `[${i}] is ${x} live, ${y} fresh`);
             break;
           }

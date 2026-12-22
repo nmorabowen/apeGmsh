@@ -111,8 +111,9 @@ The decision is `architecture/decisions/0145-apegmshviewer-render-contract.md`.
 each file's header says what it holds, and where the ADR differs, the code and those tests win.
 Paths below are under `apeGmshViewer/`. Run `npm run typecheck`, `npm run lint` and `npm test`.
 
-A bug report comes as `.apebug.json` (Amendment 1): JSON with what was open, the gestures, the page's errors and a picture. It names
-the user's files, so it is never committed.
+A bug report comes as `.apebug.json` (Amendment 1): replay it first, with `node scripts/replayBug.ts <file>`. It names
+the user's files, so it is never committed; `apeGmshViewer/test/replay/bugs/README.md` says how to keep one as a test on a fixture.
+"Nothing found" covers only what its last lines name: look at the picture (`--png=`) too. "Nothing proven" (exit code 3) names the layers to look at first.
 A new event needs a row in `EVENT_KIND` (`src/state/bugLog.ts`): a gesture that is replayed, or an answer that is not. One a drag or playback sends many of, setting its value whole, also goes in `CONTINUOUS`.
 
 ### Something drawn is a `LayerSpec`
@@ -141,7 +142,7 @@ A new event needs a row in `EVENT_KIND` (`src/state/bugLog.ts`): a gesture that 
 - [ ] A fixture really shows it, in the state where it draws. A rule no walked fixture reaches is
       untested: add the fixture, or sync the layer in that state (`test/contract/geometryPhase.test.ts`;
       #3437, #3439).
-- [ ] It passes, and is covered by: `layers.test.ts` (a `CONTRACTS` entry: coverage, fresh equals
+- [ ] It passes, and is covered by: `layers.test.ts` (a `CONTRACTS` entry in `layerContracts.ts`: coverage, fresh equals
       incremental, follows the deformed shape), `layerReads.test.ts` (undeclared and unused reads),
       `scene.test.ts` (O1 to O3), `incremental.test.ts` (no build or allocation on a scrub),
       `missedFrame.test.ts` (its own case, below), and O1 gestures of its own through `o1.ts`.
@@ -191,9 +192,10 @@ A new event needs a row in `EVENT_KIND` (`src/state/bugLog.ts`): a gesture that 
       or delete a name when you beat it. Raising a count, or a new name in `moduleState.let`, `mutable`
       or `memo`, in `layerExemptions`, `allocates` or `orderByHistory`, needs the maintainer's
       `ratchet-ok` label (`land_pr.py` check 13). `moduleState.weak` is not gated; review checks its key.
-- [ ] `layerExemptions` names what `layers.test.ts` exempts and `allocates` the cases of `ALLOCATES`
-      (`incremental.test.ts`). Why an entry stands is said in the test, which fails when the two
-      differ, so change both. `orderByHistory` is `ORDER_BY_HISTORY` itself (`sceneSnapshot.ts` reads it).
+- [ ] `layerExemptions` names what `CONTRACTS` (`layerContracts.ts`) and `NOT_A_MESH_OVERLAY` (`layers.test.ts`)
+      exempt, and `allocates` the cases of `ALLOCATES` (`incremental.test.ts`). Why an entry stands is
+      said there, and the tests fail when the two differ (`layerContracts.ts` does not load, so the
+      replay of a saved bug fails too), so change both. `orderByHistory` is `ORDER_BY_HISTORY` itself (`sceneSnapshot.ts` reads it).
 - [ ] A new ratchet in that file joins `RATCHET_COUNTS` or `RATCHET_NAMES` in `land_pr.py`. `main`'s copy of the
       script does not know the key yet, so the PR that adds it needs `ratchet-ok`.
 - [ ] Moving a module that holds listed state reads as a new name (`<file>:<name>`); so does renaming an

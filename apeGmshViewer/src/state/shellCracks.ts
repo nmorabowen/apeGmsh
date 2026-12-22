@@ -125,69 +125,138 @@ export interface ShellTicks {
   maxOpening: number;
 }
 
+/** What the shells' frames say of each element, which no step changes: computed once per stage (renderer/cracks.ts), never per step. */
+export interface ShellFrames {
+  /** per group: the frame rows e1, e2, e3 (`frameRows`), 9 per element */
+  readonly rows: readonly Float64Array[];
+  /** per group and element: 1 when the +e3 (last) layer faces the positive side of the axis the normal is most along */
+  readonly lastIsPlus: readonly Uint8Array[];
+}
+
+/** The frames of the groups' elements. */
+export function shellFramesOf(groups: readonly Pick<ShellTickGroup, "quaternions">[]): ShellFrames {
+  const rows: Float64Array[] = [], lastIsPlus: Uint8Array[] = [];
+  for (const { quaternions: q } of groups) {
+    const nE = q.length / 4;
+    const r = new Float64Array(9 * nE), plus = new Uint8Array(nE);
+    for (let e = 0; e < nE; e++) {
+      const [e1, e2, e3] = frameRows(q[4 * e]!, q[4 * e + 1]!, q[4 * e + 2]!, q[4 * e + 3]!);
+      r.set(e1, 9 * e);
+      r.set(e2, 9 * e + 3);
+      r.set(e3, 9 * e + 6);
+      // The global axis the normal is most along; the +e3 layer faces its positive side when e3 points that way.
+      const k = [0, 1, 2].reduce((a, b) => (Math.abs(e3[b]!) > Math.abs(e3[a]!) ? b : a), 0);
+      plus[e] = e3[k]! > 0 ? 1 : 0;
+    }
+    rows.push(r);
+    lastIsPlus.push(plus);
+  }
+  return { rows, lastIsPlus };
+}
+
+/**
+ * The points with a crack recorded on a layer read, in order: the ones a step can draw a tick at, so the only ones it
+ * need place (most of a building is not cracked).
+ */
+export function crackedPoints(points: ShellPointIndex, groups: readonly Pick<ShellTickGroup, "values" | "layers" | "nGauss">[]): Int32Array {
+  const n = points.group.length;
+  const out = new Int32Array(n);
+  let m = 0;
+  for (let i = 0; i < n; i++) {
+    const g = groups[points.group[i]!]!;
+    const width = 9 * g.layers.length, v = g.values;
+    for (let k = (points.element[i]! * g.nGauss + points.gauss[i]!) * width, end = k + width; k < end; k++) {
+      if (v[k] === 0) continue;
+      out[m++] = i;
+      break;
+    }
+  }
+  return out.slice(0, m);
+}
+
+/** `a`'s values in an array twice as long. */
+function doubled(a: Float32Array): Float32Array<ArrayBuffer> {
+  const out = new Float32Array(2 * a.length);
+  out.set(a);
+  return out;
+}
+
 /**
  * The ticks of one step: at each placed Gauss point (`base`, deformed or not), on each face asked, one tick per crack
  * with an opening > 0 and >= `minOpening`, along its trace, `halfLength` each way, offset along e3 to its face: t/2 + eps
  * off the mid-surface, where the outer layer is (the face of the slab renderer/shellSlab.ts draws when the shells are
  * extruded); eps alone when the section's thickness is not known. Drawn at the face whether or not the slab is, a
  * tick on the far face stays behind the mid-surface, never through it.
+ *
+ * With `pick` (`crackedPoints`) only those points are looked at and `base` holds theirs alone, in that order; `frames`
+ * are the groups' (`shellFramesOf`), when the caller keeps them.
  */
-export function buildShellTicks(base: Float32Array, points: ShellPointIndex, groups: readonly ShellTickGroup[], opts: ShellTickOptions): ShellTicks {
-  const pos: number[] = [];
-  const col: number[] = [];
-  const hit = new Set<number>();
-  let unframed = 0;
-  let maxOpening = 0;
-  const n = points.group.length;
-  for (let i = 0; i < n; i++) {
-    const px = base[3 * i]!, py = base[3 * i + 1]!, pz = base[3 * i + 2]!;
+export function buildShellTicks(
+  base: Float32Array,
+  points: ShellPointIndex,
+  groups: readonly ShellTickGroup[],
+  opts: ShellTickOptions,
+  frames: ShellFrames = shellFramesOf(groups),
+  pick: Int32Array | null = null,
+): ShellTicks {
+  const n = pick ? pick.length : points.group.length;
+  // Room for two ticks a point, doubled when a step has more; trimmed to what was drawn.
+  let pos = new Float32Array(12 * n), col = new Float32Array(12 * n);
+  let at0 = 0, hits = 0, unframed = 0, maxOpening = 0;
+  const h = opts.halfLength;
+  for (let o = 0; o < n; o++) {
+    const i = pick ? pick[o]! : o;
+    const px = base[3 * o]!, py = base[3 * o + 1]!, pz = base[3 * o + 2]!;
     if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) continue;
-    const g = groups[points.group[i]!]!;
-    const e = points.element[i]!;
+    const gi = points.group[i]!, e = points.element[i]!;
+    const g = groups[gi]!;
     if (!g.recorded[e]) {
       unframed++;
       continue;
     }
-    const q = g.quaternions;
-    const [e1, e2, e3] = frameRows(q[4 * e]!, q[4 * e + 1]!, q[4 * e + 2]!, q[4 * e + 3]!);
-    // The global axis the normal is most along; the +e3 layer faces its positive side when e3 points that way.
-    const k = [0, 1, 2].reduce((a, b) => (Math.abs(e3[b]!) > Math.abs(e3[a]!) ? b : a), 0);
-    const lastIsPlus = e3[k]! > 0;
+    const f = frames.rows[gi]!, r = 9 * e;
+    const e3x = f[r + 6]!, e3y = f[r + 7]!, e3z = f[r + 8]!;
+    const lastIsPlus = frames.lastIsPlus[gi]![e] === 1;
     const nRead = g.layers.length;
     const lastAt = nRead - 1;
-    // Each face: which read layer, its side along e3 (+1 for the +e3 layer), and its colour.
-    const faces: { at: number; side: number; rgb: readonly number[] }[] = [];
-    const plus = { at: lastIsPlus ? lastAt : 0, side: lastIsPlus ? 1 : -1, rgb: FACE_RGB.plus };
-    const minus = { at: lastIsPlus ? 0 : lastAt, side: lastIsPlus ? -1 : 1, rgb: FACE_RGB.minus };
-    if (opts.face !== "minus") faces.push(plus);
-    if (opts.face !== "plus" && (nRead > 1 || opts.face === "minus")) faces.push(minus);
     const half = g.thickness ? g.thickness[e]! / 2 : 0;
-    const gp = points.gauss[i]!;
-    for (const f of faces) {
-      const lift = f.side * (half + opts.eps);
-      const cx = px + lift * e3[0]!, cy = py + lift * e3[1]!, cz = pz + lift * e3[2]!;
-      const at = ((e * g.nGauss + gp) * nRead + f.at) * 9;
+    const first = at0;
+    // The two faces, plus then minus: which read layer each is, and its side along e3 (+1 for the +e3 layer).
+    for (let face = 0; face < 2; face++) {
+      if (face === 0 ? opts.face === "minus" : opts.face === "plus" || !(nRead > 1 || opts.face === "minus")) continue;
+      const onLast = (face === 0) === lastIsPlus;
+      const rgb = face === 0 ? FACE_RGB.plus : FACE_RGB.minus;
+      const lift = (onLast ? 1 : -1) * (half + opts.eps);
+      const cx = px + lift * e3x, cy = py + lift * e3y, cz = pz + lift * e3z;
+      const at = ((e * g.nGauss + points.gauss[i]!) * nRead + (onLast ? lastAt : 0)) * 9;
       for (let j = 0; j < 3; j++) {
         const a = g.values[at + 3 * j]!, b = g.values[at + 3 * j + 1]!, c = g.values[at + 3 * j + 2]!;
+        if (a === 0 && b === 0 && c === 0) continue;
         const open = Math.hypot(a, b, c);
         if (!(open > 0) || open < opts.minOpening) continue;
         // The crack normal in world axes, then its trace on the shell surface.
-        const nx = (a * e1[0]! + b * e2[0]! + c * e3[0]!) / open;
-        const ny = (a * e1[1]! + b * e2[1]! + c * e3[1]!) / open;
-        const nz = (a * e1[2]! + b * e2[2]! + c * e3[2]!) / open;
-        let tx = e3[1]! * nz - e3[2]! * ny, ty = e3[2]! * nx - e3[0]! * nz, tz = e3[0]! * ny - e3[1]! * nx;
+        const nx = (a * f[r]! + b * f[r + 3]! + c * e3x) / open;
+        const ny = (a * f[r + 1]! + b * f[r + 4]! + c * e3y) / open;
+        const nz = (a * f[r + 2]! + b * f[r + 5]! + c * e3z) / open;
+        let tx = e3y * nz - e3z * ny, ty = e3z * nx - e3x * nz, tz = e3x * ny - e3y * nx;
         const tl = Math.hypot(tx, ty, tz);
         if (!(tl > 1e-9)) continue;
         tx /= tl;
         ty /= tl;
         tz /= tl;
-        const h = opts.halfLength;
-        pos.push(cx - h * tx, cy - h * ty, cz - h * tz, cx + h * tx, cy + h * ty, cz + h * tz);
-        col.push(...f.rgb, ...f.rgb);
-        hit.add(i);
+        if (at0 === pos.length) [pos, col] = [doubled(pos), doubled(col)];
+        pos[at0] = cx - h * tx;
+        pos[at0 + 1] = cy - h * ty;
+        pos[at0 + 2] = cz - h * tz;
+        pos[at0 + 3] = cx + h * tx;
+        pos[at0 + 4] = cy + h * ty;
+        pos[at0 + 5] = cz + h * tz;
+        for (let k = 0; k < 6; k++) col[at0 + k] = rgb[k % 3]!;
+        at0 += 6;
         maxOpening = Math.max(maxOpening, open);
       }
     }
+    if (at0 > first) hits++;
   }
-  return { positions: Float32Array.from(pos), colours: Float32Array.from(col), ticks: pos.length / 6, points: hit.size, unframed, maxOpening };
+  return { positions: pos.slice(0, at0), colours: col.slice(0, at0), ticks: at0 / 6, points: hits, unframed, maxOpening };
 }

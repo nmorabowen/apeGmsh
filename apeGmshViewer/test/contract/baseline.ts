@@ -1,9 +1,9 @@
 // ADR 0145 D8: the render contract's ratchets live in one file, scripts/adr0145-baseline.json, so raising any of
 // them is one visible diff of that file, which `land_pr.py` check 13 gates on a maintainer label (except
 // moduleState.weak, which review checks). Each test that holds a ratchet reads its number or list here. The tests
-// that say why each exemption stands (layers.test.ts, incremental.test.ts) keep their own entries, and fail when the
-// names differ from the file's. A new key joins check 13's tuples too. The file is read fail-closed: a key this reader
-// does not know, or a value of the wrong shape, throws. The idle keys are fixture names, which only
+// that say why each exemption stands (layerContracts.ts, layers.test.ts, incremental.test.ts) keep their own entries,
+// and fail when the names differ from the file's. A new key joins check 13's tuples too. The file is read fail-closed: a
+// key this reader does not know, or a value of the wrong shape, throws. The idle keys are fixture names, which only
 // test/contract/scene.test.ts knows: it fails an idle key that names no fixture it walks, and a fixture with no key.
 
 import { readFileSync } from "node:fs";
@@ -31,7 +31,7 @@ export interface Adr0145Baseline {
     /** top-level `memoSelector` slots */
     readonly memo: readonly string[];
   };
-  /** what the overlay-layer contract exempts, by the exemption (test/contract/layers.test.ts, which says why) */
+  /** what the overlay-layer contract exempts, by the exemption (test/contract/layerContracts.ts, and layers.test.ts for the classes, which say why) */
   readonly layerExemptions: Readonly<Record<(typeof LAYER_EXEMPTIONS)[number], readonly string[]>>;
   /** ALLOCATES' cases (test/contract/incremental.test.ts, which says why) */
   readonly allocates: readonly string[];
