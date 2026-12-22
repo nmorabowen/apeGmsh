@@ -455,6 +455,8 @@ function reduceEvent(s: State, e: Event): State {
     case "setLoaded": {
       // Geometry first, then the model: the pairing is judged once, on the pair.
       let t = s;
+      // The sibling that did not load fails in the same event: no state shows the new one beside the old one.
+      if (e.failed) t = reduce(t, { type: "fileFailed", ...e.failed });
       if (e.geometry) t = reduce(t, { type: "fileLoaded", artifact: "geometry", load: e.geometry });
       if (e.model) t = reduce(t, { type: "fileLoaded", artifact: "model", load: e.model });
       return t;

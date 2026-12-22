@@ -18,7 +18,9 @@
 // - a file that changed during its read is read once more after it, never served the pre-change data; a failed read of
 //   it is read again at most MAX_REREADS times in a row (`ArtifactInfo.misses`, in the store); a change after that starts
 //   a fresh count, and no other event reads a stale file again;
-// - a stale file of a loaded set is read after a window (`windowMs`), so the rewrite of both siblings is one read.
+// - a stale file of a loaded set is read after a window (`windowMs`), so the rewrite of both siblings is one read; an
+//   explicit open cuts the window short (`hurry`) and reads at once;
+// - when one sibling of a pair fails, its failure rides in the other's `setLoaded`, so no state shows a mixed pair.
 
 import type { BlobStore } from "../state/blobs.ts";
 import { loadGeometry } from "../state/geometry.ts";
@@ -53,7 +55,7 @@ const wants = (a: ArtifactInfo | null | undefined): a is ArtifactInfo => a !== n
 
 const caught = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-export function setOpenJob(store: Store, blobs: BlobStore, bridge: Bridge, opts: { windowMs: number }): JobSpec<SetRead> {
+export function setOpenJob(store: Store, blobs: BlobStore, bridge: Bridge, opts: { windowMs: number }): JobSpec<SetRead> & { hurry(): void } {
   /** A build with no geometry reader records the sibling and reads nothing of it. */
   const geometryReadable = typeof bridge.openGeometry === "function";
   const geometryWanted = (s: State): boolean => geometryReadable && wants(s.artifacts.geometry);
@@ -70,6 +72,8 @@ export function setOpenJob(store: Store, blobs: BlobStore, bridge: Bridge, opts:
     return [...(refusal ? [{ type: "zoneRefused" as const, artifact, ...refusal }] : []), { type: "fileFailed", artifact, path, error }];
   };
   return {
+    // An explicit open does not wait out a set's window: the request reads now, over everything it was made for.
+    hurry: () => active?.stop?.(),
     name: "setOpen",
     // `key`'s reads, and the set's window reads the same flags; the run reads nothing else of the state (probed in setOpen.test.ts).
     reads: [
@@ -153,13 +157,16 @@ export function setOpenJob(store: Store, blobs: BlobStore, bridge: Bridge, opts:
         return out;
       }
       const out: Event[] = [];
-      /** Failures are reported after the landing: a failed sibling replaces mesh or geometry, and an event that does so before the landing would retain away the blobs just put. */
-      const failed: Event[] = [];
+      /** The siblings that failed. A refusal replaces neither mesh nor geometry, so it goes ahead; beside a landing, the failure rides in its event. */
+      const failed: Extract<Event, { type: "fileFailed" }>[] = [];
+      const fail = (artifact: "model" | "geometry", path: string, error: string): void => {
+        for (const e of failure(artifact, path, error)) e.type === "fileFailed" ? failed.push(e) : out.push(e);
+      };
       let model: Extract<Event, { type: "fileLoaded"; artifact: "model" }>["load"] | null = null;
       let geometry: Extract<Event, { type: "fileLoaded"; artifact: "geometry" }>["load"] | null = null;
       const m = o.value.model;
       if (m) {
-        if (!m.res.ok) failed.push(...failure("model", m.path, m.res.error));
+        if (!m.res.ok) fail("model", m.path, m.res.error);
         else {
           try {
             const res = m.res;
@@ -173,28 +180,32 @@ export function setOpenJob(store: Store, blobs: BlobStore, bridge: Bridge, opts:
             // One line per read, so a double load shows in the Electron log.
             console.info(`apeGmshViewer: loaded ${m.path} (read ${Math.round(model.info.readMs)} ms)`);
           } catch (err) {
-            failed.push(...failure("model", m.path, caught(err)));
+            fail("model", m.path, caught(err));
           }
         }
       }
       const g = o.value.geometry;
       if (g) {
-        if (!g.res.ok) failed.push(...failure("geometry", g.path, g.res.error));
-        else if (!g.res.geometry) failed.push(...failure("geometry", g.path, "the file has no /geometry zone"));
+        if (!g.res.ok) fail("geometry", g.path, g.res.error);
+        else if (!g.res.geometry) fail("geometry", g.path, "the file has no /geometry zone");
         else {
           try {
             geometry = loadGeometry(g.res.geometry, blobs, g.res.sizeBytes, g.res.readMs);
             for (const w of geometry.info.warnings) console.warn(w);
           } catch (err) {
-            failed.push(...failure("geometry", g.path, caught(err)));
+            fail("geometry", g.path, caught(err));
           }
         }
       }
-      // The pair lands in one event, so the pairing is judged on the new pair only; a failed read is reported as usual and the other still lands.
-      if (model && geometry) out.push({ type: "setLoaded", model, geometry });
+      // The pair lands in one event, so the pairing is judged on the new pair only, and every listener (the blob retain too) sees the final state only.
+      const [lost] = failed;
+      if (lost && (model || geometry)) {
+        out.push({ type: "setLoaded", model, geometry, failed: { artifact: lost.artifact as "model" | "geometry", path: lost.path, error: lost.error } });
+      } else if (model && geometry) out.push({ type: "setLoaded", model, geometry });
       else if (model) out.push({ type: "fileLoaded", artifact: "model", load: model });
       else if (geometry) out.push({ type: "fileLoaded", artifact: "geometry", load: geometry });
-      return [...out, ...failed];
+      else out.push(...failed);
+      return out;
     },
     abandon: (k) => {
       if (active?.key !== k) return;

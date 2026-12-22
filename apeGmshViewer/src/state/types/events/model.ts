@@ -7,7 +7,7 @@ import type { ArtifactKind, ColourBy, DeclPath, GeometryLoad, MemoryStatus, Mode
 
 export type ModelEvent =
   | { type: "fileOpened"; artifact: ArtifactKind; path: string }
-  | { type: "setLoaded"; model: ModelLoad | null; geometry: GeometryLoad | null }
+  | { type: "setLoaded"; model: ModelLoad | null; geometry: GeometryLoad | null; failed?: { artifact: "model" | "geometry"; path: string; error: string } }
   | { type: "fileLoaded"; artifact: "model"; load: ModelLoad }
   | { type: "fileLoaded"; artifact: "geometry"; load: GeometryLoad }
   | { type: "fileFailed"; artifact: ArtifactKind; path: string; error: string }

@@ -156,7 +156,9 @@ export class Effects {
     const aemIndex = aemIndexJob(store, bridge);
     this.aemIndex = new Job(aemIndex.spec, store);
     this.aemFrame = new Job(aemFrameJob(store, bridge, { index: aemIndex.index }), store);
-    this.setOpen = new Job(setOpenJob(store, blobs, bridge, { windowMs: opts.setWindowMs ?? 1000 }), store);
+    const setOpen = setOpenJob(store, blobs, bridge, { windowMs: opts.setWindowMs ?? 1000 });
+    this.setOpen = new Job(setOpen, store);
+    this.hurrySet = setOpen.hurry;
     // VU9a: the sets panel's saves reach main in every mode; main writes only from the human's window and refuses the rest.
     this.carryWorkspaceSaves();
     // A file rewritten on disk (D1 rewrites on every run) is read again, and one that changes mid-read is read once more when
@@ -265,6 +267,8 @@ export class Effects {
   private readonly resultWaiters = new Set<(ok: boolean) => void>();
   /** The model and its geometry sibling's reads (effects/setOpen.ts, one Job: ADR 0145 D5). */
   private readonly setOpen: Job<SetRead>;
+  /** An explicit open cuts a set's pending window short. */
+  private readonly hurrySet: () => void;
   /** The results file's index read (effects/resultsOpen.ts, a Job: ADR 0145 D5). */
   private readonly resultsOpen: Job<ResultsOpened>;
   /** The automatic marker sizes (effects/autoSize.ts) and the workspace save's members (effects/workspacePreview.ts): Jobs, ADR 0145 D5. */
@@ -362,12 +366,14 @@ export class Effects {
   openGeometry(path: string): Promise<boolean> {
     this.store.dispatch({ type: "fileOpened", artifact: "geometry", path });
     if (typeof this.bridge.openGeometry !== "function") return Promise.resolve(false); // a build without the reader: recorded, not read
+    this.hurrySet();
     return this.readSettled("geometry", path);
   }
 
   /** Open a model artifact (effects/setOpen.ts); resolves true when it loaded and is still the latest open. */
   open(path: string): Promise<boolean> {
     this.store.dispatch({ type: "fileOpened", artifact: "model", path });
+    this.hurrySet();
     return this.readSettled("model", path);
   }
 

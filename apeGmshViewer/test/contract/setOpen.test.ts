@@ -487,3 +487,50 @@ test("(d) changes inside the window of a loaded set cost the reads the window co
     }
   }
 });
+
+test("(d) a set reloaded with one sibling failing shows no state that pairs a new sibling with the one before the reload", async () => {
+  for (const failing of ["model", "geometry"] as const) {
+    const x = rig({ windowMs: 10 });
+    try {
+      x.effects.openSet({ model: A, geometry: GA, results: null });
+      await flush();
+      const before = x.store.get();
+      const mixed: string[] = [];
+      x.store.subscribe((s) => {
+        const newModel = s.mesh !== null && s.mesh !== before.mesh;
+        const newGeometry = s.geometry !== null && s.geometry !== before.geometry;
+        if ((newModel && s.geometry === before.geometry) || (newGeometry && s.mesh === before.mesh)) mixed.push(`${newModel}/${newGeometry}`);
+      });
+      x.mode[failing] = "refuse";
+      x.store.dispatch({ type: "fileChanged", path: A });
+      x.store.dispatch({ type: "fileChanged", path: GA });
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(x.store.get().artifacts[failing]?.status, "failed", failing);
+      assert.equal(x.store.get().artifacts[failing === "model" ? "geometry" : "model"]?.status, "ready", failing);
+      assert.deepEqual(mixed, [], `${failing} failed: a mixed pair was shown`);
+    } finally {
+      x.done();
+    }
+  }
+});
+
+test("(d) an explicit open during a set's pending window reads at once, and once", async () => {
+  for (const which of ["model", "geometry"] as const) {
+    const path = which === "model" ? A : GA;
+    const x = rig({ windowMs: 60_000 });
+    try {
+      x.effects.openSet({ model: A, geometry: GA, results: null });
+      await flush();
+      const base = x.asked.length;
+      x.store.dispatch({ type: "fileChanged", path });
+      await tick();
+      const p = which === "model" ? x.effects.open(path) : x.effects.openGeometry(path);
+      assert.equal(await Promise.race([p, new Promise<string>((res) => setTimeout(() => res("still waiting"), 500))]), true, which);
+      await flush();
+      assert.deepEqual(x.asked.slice(base), [path], which);
+      assert.equal(x.store.get().artifacts[which]?.stale, false);
+    } finally {
+      x.done();
+    }
+  }
+});
