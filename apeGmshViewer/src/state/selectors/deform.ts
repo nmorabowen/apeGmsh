@@ -86,6 +86,13 @@ export function deformView(s: State): DeformView {
   if (!s.deform.on) return { state: "off" };
   const d = deformOf(s);
   if (!d.ok) return { state: d.state, reason: d.reason };
+  // #3412: the read of the step shown failed, so no count is coming (the job waits for a step that is read). Before
+  // `measured`, whose key does not name everything a read asks for. The slot names its step: an older step's failure is not this one's.
+  const at = s.phase.at;
+  const read = s.resultStep;
+  if (at?.kind === "results" && read?.status === "failed" && read.stage === at.stage && read.step === at.step) {
+    return { state: "refused", reason: read.error ?? "the results step could not be read" };
+  }
   const m = s.deform.measured;
   if (!m || m.key !== d.draw.keys.count) return { state: "loading", ...d.draw };
   // ADR 0145 D5: the displacement of the step shown could not be made; the mesh is drawn undeformed and the banner says why.
