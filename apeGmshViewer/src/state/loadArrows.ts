@@ -114,7 +114,8 @@ function pushComb(g: GlyphBuffers, a: { tip: Vec3; dir: Vec3; len: number }, b: 
  * stronger arrow within it, so a curve thins evenly instead of in the grid's
  * pattern. The renderer shows the arrows whose level reaches the one its zoom
  * needs, so a dense load thins to one arrow per few pixels with no work on the
- * CPU per frame. Done once per rebuild.
+ * CPU per frame. Done once per rebuild, which for a results step's glyphs is
+ * every step (#3459): it allocates the same few arrays whatever the levels drop.
  */
 export function thinningLevels(arrows: Float32Array, radius: number): void {
   const n = arrows.length / ARROW_STRIDE;
@@ -122,29 +123,32 @@ export function thinningLevels(arrows: Float32Array, radius: number): void {
   let min = [Infinity, Infinity, Infinity];
   for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) min[c] = Math.min(min[c]!, arrows[i * ARROW_STRIDE + c]!);
   min = min.map((v) => (Number.isFinite(v) ? v : 0));
-  // Highest priority first, so a cluster keeps its largest load.
-  let alive = Array.from({ length: n }, (_, i) => i).sort((a, b) => arrows[b * ARROW_STRIDE + ARROW.priority]! - arrows[a * ARROW_STRIDE + ARROW.priority]!);
+  const [x0, y0, z0] = min as [number, number, number];
+  // The arrows the last level kept, in priority order: the first `alive` of `kept`.
+  const kept = byPriority(arrows, n);
+  let alive = n;
   // Cells twice the distance wide: the ball of radius d around a point lies in the 2×2×2 block of cells on
-  // the point's side of its own cell's centre, so 8 cells are searched, not 27.
-  // Each cell holds the first kept arrow in it; `next` chains the others (no array per cell).
-  const cells = new Map<number, number>();
-  const next = new Int32Array(n);
-  for (let k = 1; k <= THIN_LEVELS && alive.length > 0; k++) {
+  // the point's side of its own cell's centre, so 8 cells are searched, not 27. A cell's kept arrows are chained
+  // (`next`) from its slot in `first`; two cells may share a slot, which only puts more arrows to the distance test.
+  const mask = 2 ** Math.ceil(Math.log2(2 * n)) - 1;
+  const first = new Int32Array(mask + 1), next = new Int32Array(n);
+  /** Keep, in `kept`, the arrows with no stronger one within level k's distance; how many, or -1 at the first dropped when `all` are to be. */
+  const pass = (k: number, all: boolean): number => {
     const d = radius * 2 ** (k - THIN_LEVELS);
     const d2 = d * d;
     const w = 2 * d;
-    const span = 2 ** (THIN_LEVELS - k + 1) + 4; // cells across the model's bounding box, with margin
-    cells.clear();
-    const kept: number[] = [];
-    for (const i of alive) {
+    first.fill(-1);
+    let m = 0;
+    for (let a = 0; a < alive; a++) {
+      const i = kept[a]!;
       const o = i * ARROW_STRIDE;
       const x = arrows[o]!, y = arrows[o + 1]!, z = arrows[o + 2]!;
-      const fx = (x - min[0]!) / w + 1, fy = (y - min[1]!) / w + 1, fz = (z - min[2]!) / w + 1;
+      const fx = (x - x0) / w, fy = (y - y0) / w, fz = (z - z0) / w;
       const ix = Math.floor(fx), iy = Math.floor(fy), iz = Math.floor(fz);
       const sx = fx - ix < 0.5 ? -1 : 1, sy = fy - iy < 0.5 ? -1 : 1, sz = fz - iz < 0.5 ? -1 : 1;
       let near = false;
-      for (let m = 0; m < 8 && !near; m++) {
-        for (let j = cells.get(((ix + (m & 1 ? sx : 0)) * span + (iy + (m & 2 ? sy : 0))) * span + (iz + (m & 4 ? sz : 0))) ?? -1; j >= 0; j = next[j]!) {
+      for (let c = 0; c < 8 && !near; c++) {
+        for (let j = first[slotOf(c & 1 ? ix + sx : ix, c & 2 ? iy + sy : iy, c & 4 ? iz + sz : iz) & mask]!; j >= 0; j = next[j]!) {
           const p = j * ARROW_STRIDE;
           const dx = arrows[p]! - x, dy = arrows[p + 1]! - y, dz = arrows[p + 2]! - z;
           if (dx * dx + dy * dy + dz * dz < d2) {
@@ -153,15 +157,45 @@ export function thinningLevels(arrows: Float32Array, radius: number): void {
           }
         }
       }
-      if (near) continue;
-      const own = (ix * span + iy) * span + iz;
-      next[i] = cells.get(own) ?? -1;
-      cells.set(own, i);
-      kept.push(i);
-      arrows[o + ARROW.level] = k;
+      if (near) {
+        if (all) return -1;
+        continue;
+      }
+      const own = slotOf(ix, iy, iz) & mask;
+      next[i] = first[own]!;
+      first[own] = i;
+      kept[m++] = i;
     }
-    alive = kept;
+    return m;
+  };
+  // A level that keeps every arrow has them all twice as far apart as the level below needs: the levels below keep them
+  // all too. The first such one from the top is found at the cost of one level, since one that drops stops where it does.
+  let k = THIN_LEVELS;
+  while (k > 0 && pass(k, true) < 0) k--;
+  for (let i = 0; k > 0 && i < n; i++) arrows[i * ARROW_STRIDE + ARROW.level] = k;
+  for (k++; k <= THIN_LEVELS && alive > 0; k++) {
+    alive = pass(k, false);
+    for (let a = 0; a < alive; a++) arrows[kept[a]! * ARROW_STRIDE + ARROW.level] = k;
   }
+}
+
+/** A cell's slot in a table of cells, before the table's mask. */
+const slotOf = (ix: number, iy: number, iz: number): number => {
+  const h = Math.imul(ix, 73856093) ^ Math.imul(iy, 19349663) ^ Math.imul(iz, 83492791);
+  return h ^ (h >>> 15);
+};
+
+/** The records' indices, highest priority first (so a cluster keeps its largest load), equal ones in record order. */
+function byPriority(arrows: Float32Array, n: number): Int32Array {
+  const priority = new Float32Array(n);
+  for (let i = 0; i < n; i++) priority[i] = arrows[i * ARROW_STRIDE + ARROW.priority]! + 0; // -0 is 0
+  // Floats >= 0 order as their bits do: each (bits, index) pair packed in one double, sorted natively.
+  const bits = new Int32Array(priority.buffer);
+  if (n > 2 ** 22 || priority.some((p) => !(p >= 0))) return Int32Array.from({ length: n }, (_, i) => i).sort((a, b) => priority[b]! - priority[a]! || a - b);
+  const keys = new Float64Array(n);
+  for (let i = 0; i < n; i++) keys[i] = (0x7f800000 - bits[i]!) * n + i;
+  keys.sort();
+  return Int32Array.from(keys, (key) => key % n);
 }
 
 /**
@@ -170,7 +204,7 @@ export function thinningLevels(arrows: Float32Array, radius: number): void {
  * and its moment show or hide together. `records` are views of one record each
  * (into any buffers), `nodes` the node each belongs to.
  */
-export function thinningLevelsByNode(records: readonly Float32Array[], nodes: readonly number[], radius: number): void {
+export function thinningLevelsByNode(records: readonly Float32Array[], nodes: ArrayLike<number>, radius: number): void {
   const firstOf = new Map<number, number>();
   records.forEach((r, i) => {
     const k = firstOf.get(nodes[i]!);

@@ -94,10 +94,13 @@ export function shellPitchOf(elementIds: Iterable<ArrayLike<number>>, corners: (
 export function lineVertexLayoutOf(s: State, blobs: BlobStore, elementId: Float64Array, xi: Float64Array): { layout: GaussLayout; placed: Int32Array } {
   const b = new GaussLayoutBuilder(cellOfDecl(s.decls, s.blocks, blobs), () => true);
   const placed = new Int32Array(elementId.length).fill(-1);
-  for (let v = 0; v < elementId.length; v++) {
+  // A line crosses an element in several vertices, one after the other: the element is looked up once for them.
+  for (let v = 0, end = 0; v < elementId.length; v = end) {
+    const at: [number, number][] = [];
+    for (; end < elementId.length && elementId[end] === elementId[v]; end++) at.push([xi[2 * end]!, xi[2 * end + 1]!]);
     const n0 = b.count;
-    b.add(`mesh/element/${elementId[v]}`, [[xi[2 * v]!, xi[2 * v + 1]!]]);
-    if (b.count > n0) placed[v] = n0;
+    b.add(`mesh/element/${elementId[v]}`, at);
+    if (b.count > n0) for (let k = v; k < end; k++) placed[k] = n0 + k - v;
   }
   return { layout: b.build(), placed };
 }

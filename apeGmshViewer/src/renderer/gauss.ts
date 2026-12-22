@@ -8,8 +8,9 @@ import { dropUnplaced, gaussBasePositions, gaussLayoutOf, type GaussLayout } fro
 import type { BlobStore } from "../state/blobs.ts";
 import type { State } from "../state/types.ts";
 import { themeTokens, toHexNumber, type ThemeMode } from "../theme/tokens.ts";
-import { makeNodePoints, setNodeSize } from "./nodes.ts";
+import { GAUSS_ORDER, makeNodePoints, setNodeSize } from "./nodes.ts";
 import type { SceneInputs, ScenePoints } from "./sceneInputs.ts";
+import { boundPoints } from "./vertexBuffers.ts";
 import { NODE_SIZE_FALLBACK } from "./viewportPick.ts";
 
 /** What a sync placed, for the Display row: the stage, the points drawn, the groups refused and the notes. */
@@ -50,6 +51,7 @@ export class GaussLayer {
       if (layout && base && layout.count) {
         const t = themeTokens(theme);
         this.points = makeNodePoints(base.slice(), s.gaussPoints.size ?? NODE_SIZE_FALLBACK, toHexNumber(t.accent), toHexNumber(t.bg0));
+        this.points.renderOrder = GAUSS_ORDER;
         this.root.add(this.points);
       }
       // The Display row states what was placed and why the rest was not.
@@ -60,9 +62,10 @@ export class GaussLayer {
       if (this.movedTo !== scene) {
         this.movedTo = scene;
         const a = this.points.geometry.getAttribute("position") as THREE.BufferAttribute;
-        (a.array as Float32Array).set(scene.place(layout, base));
+        const at = a.array as Float32Array;
+        scene.placeInto(layout, base, at);
         a.needsUpdate = true;
-        this.points.geometry.computeBoundingSphere();
+        boundPoints(this.points.geometry, at);
       }
       const size = s.gaussPoints.size ?? NODE_SIZE_FALLBACK;
       if (!this.points.visible || (this.points.material as THREE.PointsMaterial).size !== size) {

@@ -125,6 +125,13 @@ test("components: xyz draws one arrow per recorded non-zero axis; one axis draws
   const y = buildVectors3D(withStage(U, { component: "y" }), blobs, rows(U, 2), ids);
   assert.equal(y.count, 2);
   assert.equal(y.maxMag, 4);
+  // A component against its axis is as long, and points the other way.
+  const back = rows(U, 2);
+  back[U[1]!]![0] = -2;
+  const against = buildVectors3D(withStage(U, { component: "y" }), blobs, back, ids);
+  assert.equal(against.count, 2);
+  assert.deepEqual([rec(against.arrows, 0, ARROW.dir, 3), rec(against.arrows, 1, ARROW.dir, 3)], [[0, -1, 0], [0, 1, 0]]);
+  assert.deepEqual(rec(against.arrows, 0, ARROW.len), rec(y.arrows, 0, ARROW.len));
   const U2 = U.slice(0, 2);
   const z2 = buildVectors3D(withStage(U2, { component: "z" }), blobs, rows(U2, 2), ids);
   assert.equal(z2.count, 2, "Z after a 3-D file, on a 2-D one: the resultant, as the card shows");

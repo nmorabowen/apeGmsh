@@ -136,7 +136,7 @@ const CURSORS: ReadonlySet<string> = new Set([
 export const LAYER_SPECS = {
   // The mesh's own drawings first, in the order they draw over each other where they tie: three orders objects of one
   // render order by when they (blended) or their materials (opaque) were made. So those of one pass are made here in this
-  // order, and each is built again by whatever builds one before it (test/contract/lineLayers.test.ts, the draw order).
+  // order, and each is built again by whatever builds one before it (test/contract/drawOrder.test.ts).
   // ADR 0145 S8c: the frames drawn as solids, and their outline edges (renderer/extrudedFrames.ts). Built from the drawn
   // set, the theme, what colours them and the extrusion switch; a step, a scale or the deformed shape moves them in
   // place, a contour step writes their ramp coordinates in place. Faint while the line diagram is on.

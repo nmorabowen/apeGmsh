@@ -56,11 +56,11 @@ function mount(host: ToolHost) {
       token++;
       return;
     }
-    const key = JSON.stringify([s.stage, s.step, component]);
+    const key = JSON.stringify([s.reading, s.stage, s.step, component]);
     if (key === rangeAsked) return;
     rangeAsked = key;
     const mine = ++token;
-    void host.request({ kind: "stepRange", stage: s.stage, step: s.step, component }).then(
+    void host.request({ kind: "stepRange", stage: s.stage, step: s.step, component, reading: s.reading }).then(
       (a: ToolAnswer) => {
         if (mine !== token) return;
         if (!a.ok) {

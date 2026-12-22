@@ -70,6 +70,32 @@ export function writeVertices(geometry: THREE.BufferGeometry, values: Readonly<R
 }
 
 /**
+ * `geometry`'s bounding sphere from its `positions` (3 per vertex): what `computeBoundingSphere` measures, without a
+ * method call per vertex (a million Gauss points, moved every step). Its rule, so its floats: the box's centre, and the
+ * farthest vertex from it.
+ */
+export function boundPoints(geometry: THREE.BufferGeometry, positions: Float32Array): void {
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  for (let i = 0; i < positions.length; i += 3) {
+    const x = positions[i]!, y = positions[i + 1]!, z = positions[i + 2]!;
+    x0 = Math.min(x0, x);
+    y0 = Math.min(y0, y);
+    z0 = Math.min(z0, z);
+    x1 = Math.max(x1, x);
+    y1 = Math.max(y1, y);
+    z1 = Math.max(z1, z);
+  }
+  const sphere = (geometry.boundingSphere ??= new THREE.Sphere());
+  const { x, y, z } = sphere.center.set((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
+  let far = 0;
+  for (let i = 0; i < positions.length; i += 3) {
+    const dx = x - positions[i]!, dy = y - positions[i + 1]!, dz = z - positions[i + 2]!;
+    far = Math.max(far, dx * dx + dy * dy + dz * dz);
+  }
+  sphere.radius = Math.sqrt(far);
+}
+
+/**
  * A face material's opacity. Only a change of `transparent` recompiles it (three's OPAQUE define), so only then is it
  * marked for update: a material version bumped on every pass would be a frame on every pass (ADR 0145 D4).
  */

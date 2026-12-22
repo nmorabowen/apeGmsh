@@ -488,11 +488,12 @@ function reduceEvent(s: State, e: Event): State {
         particleSet: s.particleSet,
         // ADR 0137 D4: the memory warning of the load stays with its path (selectors.ts `noticesOf` matches it).
         memory: s.memory,
-        // ADR 0137 H1: tool windows are the window's, not the model's.
+        // ADR 0137 H1: tool windows are the window's, not the model's; so is the bug report (a failed load is when one is saved).
         tools: s.tools,
+        bug: s.bug,
         // The runs leave with the model, the ids go on: a late answer of a run the switch cancelled cannot finish a new run (architecture review 2026-11-24, finding 8).
         materialTest: materialTestForAnotherModel(s.materialTest),
-        contour: syncContourUnits(initialState.contour, s.results?.units ?? particleSystemOf(s.particles), false),
+        contour: syncContourUnits({ ...initialState.contour, reads: s.contour.reads }, s.results?.units ?? particleSystemOf(s.particles), false),
         spotlight: { ...initialSpotlight, seq: s.spotlight.seq },
         search: { ...initialSearch, seq: s.search.seq },
         source: { ...initialState.source, seq: s.source.seq },
@@ -540,11 +541,12 @@ function reduceEvent(s: State, e: Event): State {
         particleSet: s.particleSet,
         // ADR 0137 D4: the memory warning of the load stays with its path (selectors.ts `noticesOf` matches it).
         memory: s.memory,
-        // ADR 0137 H1: tool windows are the window's, not the model's.
+        // ADR 0137 H1: tool windows are the window's, not the model's; so is the bug report (a failed load is when one is saved).
         tools: s.tools,
+        bug: s.bug,
         // The runs leave with the model, the ids go on: a late answer of a run the switch cancelled cannot finish a new run (architecture review 2026-11-24, finding 8).
         materialTest: materialTestForAnotherModel(s.materialTest),
-        contour: syncContourUnits(initialState.contour, s.results?.units ?? particleSystemOf(s.particles), false),
+        contour: syncContourUnits({ ...initialState.contour, reads: s.contour.reads }, s.results?.units ?? particleSystemOf(s.particles), false),
         spotlight: { ...initialSpotlight, seq: s.spotlight.seq },
         search: { ...initialSearch, seq: s.search.seq },
         source: { ...initialState.source, seq: s.source.seq },
@@ -582,6 +584,10 @@ function reduceEvent(s: State, e: Event): State {
       return { ...s, tools: { ...s.tools, windows: { ...s.tools.windows, [e.status.window]: e.status } } };
     case "toolsPaused":
       return e.paused === s.tools.paused ? s : { ...s, tools: { ...s.tools, paused: e.paused } };
+    case "saveBug":
+      return s.bug === null || s.bug.status === "saving" ? s : { ...s, bug: { status: "saving", note: null } };
+    case "bugStatus":
+      return { ...s, bug: e.status };
     case "setPlaying":
       return e.on === s.playing ? s : { ...s, playing: e.on };
     case "jobStatus": {

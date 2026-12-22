@@ -1,6 +1,6 @@
 # ADR 0145 — apeGmshViewer render contract: one derivation per value, frames follow the scene, oracles that agents cannot skip
 
-**Status:** Accepted (2026-12-16; approved by the owner). Merging the PR that carries this Status is the acceptance.
+**Status:** Accepted (2026-12-16; approved by the owner), with Amendment 1 (2026-12-22). Merging the PR that carries this Status is the acceptance.
 The open questions of the review take their stated defaults: reads are declared as dotted paths; S1 may land with a
 shrink-only `KNOWN` ledger linked to issues; growing an exemption, a `skip` or a size pin needs a maintainer label; a
 small seed set runs per PR and a wide one nightly. Whether stills may wait on "rendered digest = current" instead of
@@ -229,3 +229,52 @@ reasoning.
   properties); trivial generators could satisfy discovery (D7 sensitivity rule); three of four oracles compared the
   code with itself (O5, O6 added; O8 picks); no performance guard (O7). After these changes it estimates 7–8 of 18
   caught outright; the rest are reducer meaning, main-process races (now in D5's scope), camera and panels.
+
+## Amendment 1 (2026-12-22): "Save this bug", a session as a file that replays
+
+The oracles above look at what a generator or a table reaches. A bug a person meets is reached by neither, and a
+description of it is not something an agent can run. So the human's window saves one: a button beside the Search pill,
+Ctrl+Shift+B, and a Spotlight command, which also work with no model open.
+
+**What it records.** `Store.dispatch` has one observer, told of every event and of who sent it (`user`, or `app` for
+the effects and the column feeds, which get the store through `asApp`, and for what the viewport's layers report). `src/state/bugLog.ts` keeps the person's gestures
+whole and everything else as time, type and a short key, by a total table (`EVENT_KIND`), so a new event is
+given its kind or does not compile. A run of `cameraMoved` is its last pose: it is all the store hears of the mouse. The
+log begins again when another model is opened, with the settings that outlive one. At its cap it first folds the older
+drags and playback into where they ended, so minutes of playback do not push out the setup, then lets the oldest go;
+it counts both.
+
+**What it writes.** `<model>-<date>-<time>.apebug.json`: the log, a few facts of the final state, the page's last errors,
+the open set's paths with size and mtime, the build, and the window's picture. The page sends its part as text; main adds
+the files, the build and the picture, and writes where its save dialog says, as ADR 0135 D7's CSV is written
+(`src/main/saveBug.ts`). It holds the names of the user's files and groups, so it stays where it is saved and the app sends it nowhere. This is a new
+file the user asks for, not the script, the CAD or `model.h5`, so ADR 0095 INV-2 and ADR 0112 stand as they are. No agent
+mode saves one.
+
+**The replay.** `node scripts/replayBug.ts <file>` runs the gestures twice on a headless `Viewport`, one at a time and as
+recorded (gaps capped at 20 ms, and a read asked first answered last, which is how an older read used to win), and
+reports a throw, a run that never settles, a missed frame (O2), two ends that differ and an end whose state is not the
+session's. Then it asks two questions of the settled end:
+
+- *Is it what a new viewport draws (O1)?* A second `Viewport` is built over the same store, blobs and effects, given the
+  camera, and settled. The state is the same by construction, so a layer that kept something from the path differs. Nothing
+  rebuilds the state from a list of what to set: such a list blames a sound app for what it forgets.
+- *Does each layer move with the shape?* A layer wrong every time passes any comparison. The deformed shape is turned on
+  and its scale changed: a layer that stays, with no exemption in `test/contract/layerContracts.ts`, on nodes that move, is
+  a finding. One drawn on no node (a hinge, along its member) is a lead: where to look first, not a proof. A replay with
+  only leads says so in its last line, by layer, and has an exit code of its own: it never says "nothing found".
+
+Each run's viewport is built over the state the log began at, so what an earlier model left (a section plane, the
+extrusion, an opacity) is there with no event to say so, as it was in the window. A finding is a sentence per layer (what
+differs and by how much), then where.
+
+A file the session's run wrote again is read again at the same place. Its earlier content is gone, so what only that
+could explain is a warning. A run stops after three throws of one kind and says how much it left out. A bug fixed is kept
+as a file in `test/replay/bugs/`, which the suite replays, with seeded walks over the fixture pairs that must find nothing.
+
+**Its limits.** It sees the scene handed to three.js, not the GPU, the window, a tool window or anything drawn in HTML; it
+opens no user file, variant or offer. The session's own scene is not in the file, so "nothing found" says what was
+compared and points to the picture. What is wrong alike in every run (a value, a colour, a layer that never shows) and a
+wrong value in the state itself (a contour range left from another step) are not seen, but for the movement above. A log
+cut at its cap, or a gesture today's app refuses, is reported as found, never passed over. A file that changed since, and
+a checkout that is not the build that saved the bug, are warnings.
