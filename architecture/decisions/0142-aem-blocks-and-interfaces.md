@@ -304,3 +304,11 @@ A minor-4 stage is a **static topology superset plus per-step `ACTIVE` masks**: 
    - **`LadrunoRecorder` minor-4 writer (the centre of the PR):** emits `MODEL/AEM_BLOCKS` (`ID` = Domain node tag `<i4`, `-aemModel` exact geometry or deterministic fallback), `MODEL/AEM_INTERFACES` (`ID` = Domain element tag `<i4`), `MODEL/AEM_REBARS`, `RESULTS/ON_AEM_BLOCKS` (with `shuffle+deflate` `ACTIVE`), `RESULTS/ON_AEM_INTERFACES` (`DAMAGE`, `SEPARATED`, `CRACK_WIDTH`, `FORCE`, `STATE_CODE`), `RESULTS/ON_AEM_REBARS`, `RESULTS/ON_ELEMENTS/ACTIVE` (`shuffle+deflate`, `-active` opt-in / mixed stages), and canonical `RESULTS/ON_DOMAIN/energyBalance` via `EnergyBalanceSource`/`StreamingSink` — bumping `FORMAT_MINOR_VERSION` to `4` only when AEM or `-active` is present (FE-only runs without `-active` stay byte-identical at minor `1`);
    - **Mode F minimal scope (stays at minor `3`):** Contract 1 `<i4`/`SET_ID` reader update in `LadrunoAEMIO::readAEMModel2D` + the R4-9 `removedEnergy_` bug fix in `LadrunoAEMPattern{,3D}` verified by a round-off `RES`-continuity test across `removeInterface` and `removeBlock`.
 3. **`apeGmsh` Slice 5 PR (base `main`):** Python reader (`_ladruno_aem.py`, `_aem.py`, `_ladruno.py`) and `apeGmshViewer` TypeScript reader (`ladrunoAem.ts`, `ladruno.ts`, `ladrunoElements.ts`) minor-4 support (including `ON_ELEMENTS/ACTIVE` and `ON_AEM_BLOCKS/ACTIVE` hiding, `ON_DOMAIN/energyBalance` direct path, `CRACK_WIDTH` and categorical `STATE_CODE` swatches on `#cracks`, Springs-card `ArrowLayer` glyphs for rebars and contacts, Mode-A minor-4 fork fixtures + Mode-F minor-3 parity checks, appended `MEASUREMENTS.md` rows, and `apegmsh-viewers-visual-check` stills).
+
+## Pointer (2026-12-21): ADR 0146
+
+[ADR 0146](0146-aem-model-side.md) (Accepted 2026-12-21) specifies the model side and supersedes four
+clauses here. **D1:** `<deck stem>.aem.h5` is written whenever the model has an AEM region, not only for
+Mode F. **D7:** the Mode-F conditions no longer gate Mode A authoring. **D8:** the `aem` family also
+holds the AEM region declaration; there is still no new registry entry. **Slice 6:** its model-side part
+moves to ADR 0146's slices. The decision text above is unchanged.
