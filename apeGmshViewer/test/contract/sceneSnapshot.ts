@@ -67,7 +67,9 @@ function materialLook(m: THREE.Material): string {
   for (const k of MATERIAL_KEYS) if (k in r) parts.push(`${k}=${look(r[k])}`);
   if (r["map"]) parts.push(`map=${look(r["map"])}`);
   const uniforms = (m as THREE.ShaderMaterial).uniforms;
-  if (uniforms) for (const k of Object.keys(uniforms).sort()) parts.push(`u.${k}=${look(uniforms[k]!.value)}`);
+  // A solid line keeps the dashes it last had, and draws none of them.
+  const solid = r["dashed"] === false;
+  if (uniforms) for (const k of Object.keys(uniforms).sort()) if (!(solid && /^(dash|gap)/.test(k))) parts.push(`u.${k}=${look(uniforms[k]!.value)}`);
   // A patched built-in material's own uniforms (renderer/loads.ts `instanced`, renderer/nodes.ts), where it keeps them.
   for (const where of ["uniforms", "nodeUniforms"] as const) {
     const patch = m.userData[where] as Record<string, { value: unknown }> | undefined;
