@@ -111,6 +111,10 @@ The decision is `architecture/decisions/0145-apegmshviewer-render-contract.md`.
 each file's header says what it holds, and where the ADR differs, the code and those tests win.
 Paths below are under `apeGmshViewer/`. Run `npm run typecheck`, `npm run lint` and `npm test`.
 
+A bug report comes as `.apebug.json` (Amendment 1): JSON with what was open, the gestures, the page's errors and a picture. It names
+the user's files, so it is never committed.
+A new event needs a row in `EVENT_KIND` (`src/state/bugLog.ts`): a gesture that is replayed, or an answer that is not. One a drag or playback sends many of, setting its value whole, also goes in `CONTINUOUS`.
+
 ### Something drawn is a `LayerSpec`
 
 - [ ] Add it to `LAYER_SPECS` in `src/renderer/layers/registry.ts`; the file header is the

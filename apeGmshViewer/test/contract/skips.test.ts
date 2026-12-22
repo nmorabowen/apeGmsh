@@ -98,6 +98,7 @@ const SAMPLES: Partial<Record<Event["type"], (s: State) => Event | { first: Even
   setSelectLasso: (s) => ({ type: "setSelectLasso", on: !s.selection.lasso }),
   inspectorPin: (s) => ({ type: "inspectorPin", decl: elementOf(s) }),
   inspectorUnpin: (s) => ({ type: "inspectorUnpin", decl: elementOf(s) }),
+  saveBug: () => ({ first: [{ type: "bugStatus", status: { status: "ready", note: null } }], event: { type: "saveBug" } }),
   requestSource: (s) => ({ type: "requestSource", decl: elementOf(s) }),
   frameSelection: () => ({ type: "frameSelection" }),
   workspaceSave: () => ({ first: [WORKSPACE], event: { type: "workspaceSave", edit: { op: "delete", table: "plots", name: "drift" } } }),

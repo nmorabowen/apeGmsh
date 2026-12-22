@@ -104,8 +104,37 @@ test("the shell slab draws after the faces it thickens and its rims after it, wi
   }
 });
 
+const NODES: Event = { type: "setNodes", on: true }, GAUSS: Event = { type: "setGaussPoints", on: true };
+// ladruno_hinges3d draws lines, extruded frames and offsets; ladruno_frame3d lines, extruded frames and faces. Both have
+// beam stations on their nodes: a node marker and a Gauss marker of one depth.
+for (const [model, mesh] of [["ladruno_hinges3d", ["lines", "extrudedFrames", "offsets"]], ["ladruno_frame3d", ["lines", "extrudedFrames", "surfaces"]]] as const) {
+  for (const [what, cards] of [["the nodes switched on first", [NODES, GAUSS]], ["the Gauss points first", [GAUSS, NODES]]] as const) {
+    test(`${model}, ${what}: the node markers draw over the mesh (#3456) and the Gauss markers over them, after each switch`, async () => {
+      const r = await viewportOn(closers, `${model}.h5`, `${model}.ladruno`);
+      for (const e of cards) await r.go([e]);
+      const over = new Set<string>();
+      const check = (after: string) => {
+        const drawn = drawnBy(r.v.viewport)[DRAW_ORDER[0]]!.meta.split(" > ").map((p) => /\/(\w+)\.root#0\//.exec(p)?.[1] ?? p);
+        const nodes = drawn.indexOf("nodes"), gauss = drawn.indexOf("gauss");
+        assert.ok(nodes >= 0 && gauss >= 0, `${after}: both markers are drawn`);
+        assert.ok(gauss > nodes, `${after}: the Gauss markers draw after the node markers (${drawn})`);
+        for (const layer of mesh) {
+          if (!drawn.includes(layer)) continue;
+          over.add(layer);
+          assert.ok(nodes > drawn.lastIndexOf(layer), `${after}: the node markers draw after ${layer} (${drawn})`);
+        }
+      };
+      check("both on");
+      for (const [after, events] of switches(r)) {
+        await r.go(events);
+        if (after !== "a group hidden") check(after); // its nodes or its stations may go with it
+      }
+      assert.deepEqual([...over].sort(), [...mesh].sort(), "each drawing of the mesh was drawn under the markers");
+    });
+  }
+}
+
 test("ORDER_BY_HISTORY only shrinks: each pair of layers is drawn in both orders, by two ways to one state", async () => {
-  const NODES: Event = { type: "setNodes", on: true }, GAUSS: Event = { type: "setGaussPoints", on: true };
   const wayOf = async (model: string, events: Event[]) => {
     const r = await viewportOn(closers, `${model}.h5`, `${model}.ladruno`);
     for (const e of events) await r.go([e]);
@@ -113,10 +142,6 @@ test("ORDER_BY_HISTORY only shrinks: each pair of layers is drawn in both orders
   };
   const ways: Record<string, [string, Event[], Event[]]> = {
     "lines,surfaces": ["deform_2d", [OFFSETS(false)], [OFFSETS(true), OFFSETS(false)]],
-    "nodes,lines": ["deform_2d", [EXTRUDE(true), NODES], [NODES, EXTRUDE(true)]],
-    "nodes,extrudedFrames": ["deform_2d", [EXTRUDE(true), NODES], [NODES, EXTRUDE(true)]],
-    "nodes,surfaces": ["deform_2d", [EXTRUDE(true), NODES], [NODES, EXTRUDE(true)]],
-    "nodes,gauss": ["ladruno_quad2d", [NODES, GAUSS], [GAUSS, NODES]],
   };
   assert.deepEqual(ORDER_BY_HISTORY.map(String).sort(), Object.keys(ways).sort(), "each pair has its two ways here");
   assert.deepEqual([...BASELINE.orderByHistory].sort(), Object.keys(ways).sort(), "each pair is one scripts/adr0145-baseline.json `orderByHistory` names");
@@ -127,6 +152,29 @@ test("ORDER_BY_HISTORY only shrinks: each pair of layers is drawn in both orders
     const layers = (s: typeof a) => s[DRAW_ORDER[0]]!.meta.split(" > ").flatMap((p) => pair.filter((l) => p.includes(`/${l}.root#0/`)));
     assert.deepEqual([...new Set(layers(a))].sort(), [...pair].sort(), `${pair}: both are drawn`);
     assert.notDeepEqual(layers(a), layers(b), `${pair}: fixed, delete it from scripts/adr0145-baseline.json \`orderByHistory\`, and its two ways here`);
+  }
+});
+
+test("self-test: ORDER_BY_HISTORY excuses the order of its two layers only, never the order inside one of them", () => {
+  const scene = (first: string, then: string) => {
+    const root = new THREE.Scene(), made = new Map<string, THREE.Group>();
+    for (const path of [first, then]) {
+      const [layer, name] = path.split("/") as [string, string];
+      const group = made.get(layer) ?? new THREE.Group(), mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+      group.name = `${layer}.root`;
+      mesh.name = name;
+      made.set(layer, group);
+      root.add(group.add(mesh));
+    }
+    return snapshot(root);
+  };
+  const swap = (a: string, b: string) => differences(scene(a, b), scene(b, a)).map((d) => d.at);
+  for (const [a, b] of ORDER_BY_HISTORY) {
+    assert.deepEqual(swap(`${a}/x`, `${b}/y`), [], `${a} and ${b}: excused`);
+    for (const layer of [a, b]) {
+      assert.deepEqual(swap(`${layer}/x`, `${layer}/y`), [DRAW_ORDER[0]], `two objects of ${layer}: reported`);
+      assert.deepEqual(swap(`${layer}/x`, "other/y"), [DRAW_ORDER[0]], `${layer} and a layer of no pair: reported`);
+    }
   }
 });
 

@@ -108,6 +108,15 @@ export function nodeClipZ(projection: ArrayLike<number>, mv: readonly [number, n
   return (z - NODE_DEPTH_ORTHO * w) / w;
 }
 
+/**
+ * What the node markers and the Gauss markers draw after (`renderOrder`). A beam's end station sits on its node, both
+ * under the same pull, so their depths are equal and the later one covers the other: the Gauss markers, the smaller of
+ * the two by default, over the node markers, over the mesh (0). Below 1, where the cap outlines and what draws over the
+ * model (`depthTest` off: the hover needle, the highlight, the hinges) begin.
+ */
+export const NODE_ORDER = 0.1;
+export const GAUSS_ORDER = 0.2;
+
 /** Thickness of the dark rim in pixels; at or under 3 px a marker is all fill, because a rim would swallow it. */
 const RIM_PX = 1.25;
 const rimAt = (size: number): number => (size > 3 ? 1 - (2 * RIM_PX) / size : 2);

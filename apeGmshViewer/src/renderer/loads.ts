@@ -204,7 +204,15 @@ class InstanceRecords {
     if (!grown && sameFloats(buf, records)) return false;
     buf.set(records);
     const rgb = this.rgb!.array as Float32Array;
-    for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) rgb[i * 3 + c] = toLinear(records[i * this.stride + this.rgbAt + c]!);
+    for (let c = 0; c < 3; c++) {
+      // Converted where it changes: a card's glyphs mostly share one colour.
+      let from = NaN, to = NaN;
+      for (let i = 0; i < n; i++) {
+        const v = records[i * this.stride + this.rgbAt + c]!;
+        if (v !== from) [from, to] = [v, toLinear(v)];
+        rgb[i * 3 + c] = to;
+      }
+    }
     this.buf!.needsUpdate = true;
     this.rgb!.needsUpdate = true;
     return grown;

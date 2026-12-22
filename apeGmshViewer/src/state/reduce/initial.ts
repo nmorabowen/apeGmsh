@@ -107,4 +107,5 @@ export const initialState: State = {
   tools: initialTools,
   playing: false,
   jobs: {},
+  bug: null,
 };

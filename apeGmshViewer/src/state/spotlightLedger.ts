@@ -22,6 +22,8 @@ export const SPOTLIGHT_EVENT_LEDGER: { readonly [K in EventType]: EventLedgerEnt
   zoneRefused: { kind: "system", reason: "dispatched by the loader when a schema zone version is refused" },
   memoryStatus: { kind: "system", reason: "dispatched by effects with main's memory reading for a model load (ADR 0137 D4)" },
   openTool: { kind: "expose", command: "open-tool", description: "Open a tool window beside the model window (ADR 0137)" },
+  saveBug: { kind: "expose", command: "save-bug", description: "Save what is open and what was done as an .apebug.json to replay (ADR 0145 Amendment 1)" },
+  bugStatus: { kind: "system", reason: "dispatched by the bug report's effect with how the save ended" },
   toolStatus: { kind: "system", reason: "dispatched by the tool links with main's report of a tool window's status" },
   toolsPaused: { kind: "system", reason: "dispatched by the tool links when main pauses tool updates for memory (ADR 0137 D4)" },
   setPlaying: { kind: "gesture", reason: "the step bar's play and pause button; playback itself is the step bar's clock" },

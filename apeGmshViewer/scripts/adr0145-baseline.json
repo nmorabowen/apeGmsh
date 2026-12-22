@@ -104,10 +104,6 @@
     "R2 scale: caps allocated"
   ],
   "orderByHistory": [
-    "lines,surfaces",
-    "nodes,lines",
-    "nodes,extrudedFrames",
-    "nodes,surfaces",
-    "nodes,gauss"
+    "lines,surfaces"
   ]
 }
