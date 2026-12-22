@@ -87,23 +87,6 @@ for (const opacity of [1, 0.4]) {
   });
 }
 
-test("the shell slab draws after the faces it thickens and its rims after it, with the outline edges last, after each switch", async () => {
-  const shim = thick(200);
-  try {
-    const r = await viewportOn(closers, "ladruno_shells3d.h5", "ladruno_shells3d.ladruno");
-    await r.go([EXTRUDE(true), { type: "setOpacity", value: 0.4 }]);
-    const slab = ["faces", "shellSlab", "shellSlabEdges", "edges"];
-    inOrder(order(r).blended, slab, "extruded");
-    for (const [what, events] of switches(r)) {
-      await r.go(events);
-      if (what === "a group hidden") continue;
-      inOrder(order(r).blended, r.h.store.get().visibility.extrudeFrames ? slab : ["faces", "edges"], what);
-    }
-  } finally {
-    shim.off();
-  }
-});
-
 for (const first of ["the mesh", "the particles"] as const) {
   test(`particles beside a model draw over its faces and lines and their grid over them, ${first} made first, after each switch`, async () => {
     const r = await viewportOn(closers, "ladruno_frame3d.h5", "ladruno_frame3d.ladruno");
@@ -129,6 +112,23 @@ for (const first of ["the mesh", "the particles"] as const) {
     assert.deepEqual([...over].sort(), ["faces", "frameFaces", "lines"], "each drawing of the mesh was drawn under them");
   });
 }
+
+test("the shell slab draws after the faces it thickens and its rims after it, with the outline edges last, after each switch", async () => {
+  const shim = thick(200);
+  try {
+    const r = await viewportOn(closers, "ladruno_shells3d.h5", "ladruno_shells3d.ladruno");
+    await r.go([EXTRUDE(true), { type: "setOpacity", value: 0.4 }]);
+    const slab = ["faces", "shellSlab", "shellSlabEdges", "edges"];
+    inOrder(order(r).blended, slab, "extruded");
+    for (const [what, events] of switches(r)) {
+      await r.go(events);
+      if (what === "a group hidden") continue;
+      inOrder(order(r).blended, r.h.store.get().visibility.extrudeFrames ? slab : ["faces", "edges"], what);
+    }
+  } finally {
+    shim.off();
+  }
+});
 
 test("ORDER_BY_HISTORY only shrinks: each pair of layers is drawn in both orders, by two ways to one state", async () => {
   const NODES: Event = { type: "setNodes", on: true }, GAUSS: Event = { type: "setGaussPoints", on: true };
