@@ -250,7 +250,7 @@ file the user asks for, not the script, the CAD or `model.h5`, so ADR 0095 INV-2
 mode saves one.
 
 **The replay.** `node scripts/replayBug.ts <file>` runs the gestures twice on a headless `Viewport`, one at a time and as
-recorded, and reports a throw, a run that never settles, a missed frame (O2), two ends that differ, an end
+recorded (gaps capped at 20 ms, and a read asked first answered last, which is how an older read used to win), and reports a throw, a run that never settles, a missed frame (O2), two ends that differ, an end
 a fresh run does not draw (O1), and an end that is not the session's. A bug fixed is kept as a file in
 `test/replay/bugs/`, which the suite replays.
 
