@@ -279,8 +279,10 @@ caught, and a picture of the window. It names your files and groups, and the pic
 nowhere, so think before you pass it on.
 
 `node scripts/replayBug.ts <file>` does the same things again without a window and reports what goes wrong. It
-prints what was done, and what it cannot see (the GPU, the real window, the panels). When the files are somewhere else,
-name them with `--model=` and `--results=`. A fixed bug can be kept as a test: see `test/replay/bugs/README.md`.
+prints what was done, what it found, what to look at first when that is not certain, what it compared, and what it cannot
+see (the GPU, the real window, the panels). Finding nothing does not say the window was right: look at the picture
+(`--png=`). Run it on the commit that saved the bug; it warns when the checkout is another. When the files are somewhere
+else, name them with `--model=` and `--results=`. A fixed bug can be kept as a test: see `test/replay/bugs/README.md`.
 
 ## How the app reads a model
 

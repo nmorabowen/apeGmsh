@@ -8,5 +8,6 @@ files and groups, and the app sends it nowhere.
 
 `node scripts/replayBug.ts <file.apebug.json>` replays it without a window, one
 gesture at a time and at the recorded pace, and reports a throw, a run that never
-settles, a missed frame, two runs that end differently, an end that a fresh run
-does not draw, or an end that is not the session's (ADR 0145, Amendment 1).
+settles, a missed frame, two runs that end differently, a scene that a new
+viewport over the same state does not draw, a layer that stays while its nodes
+move, or a state that is not the session's (ADR 0145, Amendment 1).
