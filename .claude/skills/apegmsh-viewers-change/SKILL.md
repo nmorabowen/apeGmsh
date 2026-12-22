@@ -111,8 +111,9 @@ The decision is `architecture/decisions/0145-apegmshviewer-render-contract.md`.
 each file's header says what it holds, and where the ADR differs, the code and those tests win.
 Paths below are under `apeGmshViewer/`. Run `npm run typecheck`, `npm run lint` and `npm test`.
 
-A bug report comes as `.apebug.json` (Amendment 1): JSON with what was open, the gestures, the page's errors and a picture. It names
-the user's files, so it is never committed.
+A bug report comes as `.apebug.json` (Amendment 1): replay it first, with `node scripts/replayBug.ts <file>`. It names
+the user's files, so it is never committed; `apeGmshViewer/test/replay/bugs/README.md` says how to keep one as a test on a fixture.
+"Nothing found" covers only what its last lines name: look at the picture (`--png=`) too. "Nothing proven" (exit code 3) names the layers to look at first.
 A new event needs a row in `EVENT_KIND` (`src/state/bugLog.ts`): a gesture that is replayed, or an answer that is not. One a drag or playback sends many of, setting its value whole, also goes in `CONTINUOUS`.
 
 ### Something drawn is a `LayerSpec`
@@ -141,7 +142,7 @@ A new event needs a row in `EVENT_KIND` (`src/state/bugLog.ts`): a gesture that 
 - [ ] A fixture really shows it, in the state where it draws. A rule no walked fixture reaches is
       untested: add the fixture, or sync the layer in that state (`test/contract/geometryPhase.test.ts`;
       #3437, #3439).
-- [ ] It passes, and is covered by: `layers.test.ts` (a `CONTRACTS` entry: coverage, fresh equals
+- [ ] It passes, and is covered by: `layers.test.ts` (a `CONTRACTS` entry in `layerContracts.ts`: coverage, fresh equals
       incremental, follows the deformed shape), `layerReads.test.ts` (undeclared and unused reads),
       `scene.test.ts` (O1 to O3), `incremental.test.ts` (no build or allocation on a scrub),
       `missedFrame.test.ts` (its own case, below), and O1 gestures of its own through `o1.ts`.
@@ -197,7 +198,7 @@ A new event needs a row in `EVENT_KIND` (`src/state/bugLog.ts`): a gesture that 
       an entry is ungated. Also ungated, though they should only shrink (ask the maintainer
       before adding to one): `ALLOCATES` (`incremental.test.ts`), `NOT_MOVED`
       (`layerReads.test.ts`), the baselines in `effects.test.ts`, the exemptions in
-      `layers.test.ts` (`staysUndeformed`, `turnsWithChord`, `slicesMovedSolid`,
+      `layerContracts.ts` (`staysUndeformed`, `turnsWithChord`, `slicesMovedSolid`,
       `notAMeshOverlay`, `NOT_A_MESH_OVERLAY`), the skips in `moves.ts`,
       `apeGmshViewer/scripts/size-baseline.json` and
       `apeGmshViewer/scripts/deadcode-baseline.json`.
