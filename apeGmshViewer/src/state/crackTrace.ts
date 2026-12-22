@@ -10,6 +10,11 @@
 //   W_j / (|P_j - q| + soft), so wide cracks steer and a point right on the path does not dominate;
 // - a line stops where the nearest Gauss point is farther than rmax or uncracked (W < wMin): holes and uncracked
 //   zones need no special case; where it turns sharper than maxTurn in one step; and within dsep / 2 of another line;
+// - a line that comes back to itself ends: heading as it did (within maxTurn) at a point it has passed, and after a whole
+//   net turn within dsep / 2 of it, as near as another line may come (a ring, or a spiral with its turns closer than
+//   that), or within one step of it whatever the turn (a figure of eight). A ring ends at its start, joined to it unless
+//   the join would turn sharper than maxTurn, and is not traced the other way. A hairpin, an S, a line that crosses itself
+//   and one that comes back the other way have made no whole turn, or head elsewhere: they go on;
 // - seeds are every cracked point, widest first, skipped within dsep of a line already drawn; each is traced both
 //   ways and kept when at least minLen long.
 // The spacing is a drawing choice, not a predicted crack spacing; the direction and the cracked extent are the model's.
@@ -29,7 +34,7 @@ export interface TraceParams {
   wMin: number;
   /** the distance softening of the weights */
   soft: number;
-  /** the most steps one way from a seed (a guard: a closed loop never ends otherwise) */
+  /** the most steps one way from a seed (a guard: a line that comes back to itself has ended there) */
   maxSteps?: number;
 }
 
@@ -169,9 +174,33 @@ export function traceCracks(P: ArrayLike<number>, T: ArrayLike<number>, W: Array
     return false;
   };
 
-  /** One way from (x, y) along (dx, dy): the points after the start, and their openings. */
-  const oneWay = (x: number, y: number, dx: number, dy: number): { xy: number[]; w: number[] } => {
+  // The line being traced, both ways from its seed (point 0): its points, and its heading there along its first way, counted
+  // on from the seed's without a wrap, so that the heading of two points differs by the net turn between them. It cannot
+  // come back while it has turned less than 120 degrees in all: every step is then within 60 of one direction, and any two
+  // of them carry it a step or more along that. The grid takes its points from there on.
+  const beside = 0.5 * p.dsep;
+  let own = new Grid(Math.max(beside, p.step)), inGrid = 0, turned = 0, ownXY: number[] = [], ownHeading: number[] = [];
+  /**
+   * The nearest point where the line has come back to itself at (x, y), or -1: one it passed the same way, within a step of
+   * (x, y), or within `beside` when it has made a whole turn since. The point just left (`left`) is none.
+   */
+  const met = (x: number, y: number, heading: number, left: number): number => {
+    let at = -1, best2 = Infinity;
+    if (turned < (2 * Math.PI) / 3) return at;
+    for (; inGrid < ownHeading.length; inGrid++) own.add(ownXY[2 * inGrid]!, ownXY[2 * inGrid + 1]!, inGrid);
+    for (const k of own.near(x, y, buf2)) {
+      const ex = ownXY[2 * k]! - x, ey = ownXY[2 * k + 1]! - y, d2 = ex * ex + ey * ey;
+      const net = heading - ownHeading[k]!;
+      const r = Math.abs(net) > Math.PI ? beside : p.step;
+      if (k !== left && d2 < best2 && d2 < r * r && Math.cos(net) > cosTurn) [best2, at] = [d2, k];
+    }
+    return at;
+  };
+
+  /** One way from the seed (x, y) along (dx, dy): the points after the start, their openings, and whether the line closed. */
+  const oneWay = (x: number, y: number, dx: number, dy: number): Polyline & { closed: boolean } => {
     const xy: number[] = [], w: number[] = [];
+    let left = 0, heading = 0;
     for (let s = 0; s < maxSteps; s++) {
       const f1 = field(x, y, dx, dy);
       if (!f1) break;
@@ -180,11 +209,28 @@ export function traceCracks(P: ArrayLike<number>, T: ArrayLike<number>, W: Array
       const nx = x + p.step * f2[0], ny = y + p.step * f2[1];
       // A point that left the field ends the line at the next step's own field evaluation.
       if (occupied(nx, ny, 0.5 * p.dsep)) break;
+      const turn = Math.atan2(dx * f2[1] - dy * f2[0], dx * f2[0] + dy * f2[1]);
+      heading += turn;
+      turned += Math.abs(turn);
       [x, y, dx, dy] = [nx, ny, f2[0], f2[1]];
       xy.push(x, y);
       w.push(f2[2]);
+      const k = met(x, y, heading, left);
+      if (k >= 0) {
+        // Back at its start: a ring, joined there unless the join would turn sharper than a step may.
+        const ex = ownXY[0]! - x, ey = ownXY[1]! - y;
+        const closed = k === 0 && ex * dx + ey * dy >= cosTurn * Math.hypot(ex, ey);
+        if (closed) {
+          xy.push(ownXY[0]!, ownXY[1]!);
+          w.push(f2[2]);
+        }
+        return { xy, w, closed };
+      }
+      left = ownHeading.length;
+      ownXY.push(x, y);
+      ownHeading.push(heading);
     }
-    return { xy, w };
+    return { xy, w, closed: false };
   };
 
   const seeds = Array.from({ length: n }, (_, i) => i).filter((i) => W[i]! >= p.wMin).sort((a, b) => W[b]! - W[a]!);
@@ -195,8 +241,9 @@ export function traceCracks(P: ArrayLike<number>, T: ArrayLike<number>, W: Array
     // An axis has no sign: give the seed's a canonical one (x > 0, else y > 0), so a line never depends on it.
     const flip = T[2 * i]! < 0 || (T[2 * i]! === 0 && T[2 * i + 1]! < 0) ? -1 : 1;
     const tx = flip * T[2 * i]!, ty = flip * T[2 * i + 1]!;
+    [own, inGrid, turned, ownXY, ownHeading] = [new Grid(own.size), 0, 0, [sx, sy], [0]];
     const fwd = oneWay(sx, sy, tx, ty);
-    const back = oneWay(sx, sy, -tx, -ty);
+    const back = fwd.closed ? { xy: [], w: [] } : oneWay(sx, sy, -tx, -ty);
     const xy: number[] = [], w: number[] = [];
     for (let k = back.w.length - 1; k >= 0; k--) {
       xy.push(back.xy[2 * k]!, back.xy[2 * k + 1]!);
@@ -204,8 +251,11 @@ export function traceCracks(P: ArrayLike<number>, T: ArrayLike<number>, W: Array
     }
     xy.push(sx, sy);
     w.push(W[i]!);
-    xy.push(...fwd.xy);
-    w.push(...fwd.w);
+    // Not `push(...)`: its arguments go on the stack, which a long line overflows.
+    for (let k = 0; k < fwd.w.length; k++) {
+      xy.push(fwd.xy[2 * k]!, fwd.xy[2 * k + 1]!);
+      w.push(fwd.w[k]!);
+    }
     let len = 0;
     for (let k = 1; k < w.length; k++) len += Math.hypot(xy[2 * k]! - xy[2 * k - 2]!, xy[2 * k + 1]! - xy[2 * k - 1]!);
     if (len < p.minLen) continue;

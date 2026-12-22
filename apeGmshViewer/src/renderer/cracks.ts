@@ -62,6 +62,9 @@ export class CracksLayer {
   /** what the last line build drew: lines, ribbon segments, panels, and the largest opening on a line */
   drawnLines = { lines: 0, segments: 0, panels: 0, maxOpening: 0 };
 
+  /** why the last sync drew no shell cracks: what their build threw; null when it drew them, or had none to draw */
+  notice: string | null = null;
+
   constructor() {
     this.mesh.frustumCulled = false;
     this.ticks.frustumCulled = false;
@@ -98,7 +101,14 @@ export class CracksLayer {
    */
   sync(s: State, blobs: BlobStore, x: SceneInputs): void {
     this.syncDiscs(s, blobs, x);
-    this.syncTicks(s, blobs, x);
+    this.notice = null;
+    try {
+      this.syncTicks(s, blobs, x);
+    } catch (err) {
+      // What is drawn is another step's: hidden, and built again at the next sync.
+      this.hideTicks();
+      this.notice = `this step's shell cracks (${err instanceof Error ? err.message : String(err)})`;
+    }
     this.root.visible = this.mesh.visible || this.ticks.visible || this.ribbons.visible;
   }
 
