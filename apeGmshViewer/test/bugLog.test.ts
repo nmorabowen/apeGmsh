@@ -3,7 +3,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { followBugSaves, recordBugs } from "../src/effects/bugReport.ts";
+import { mountSaveBug } from "../src/panels/saveBug.ts";
 import { BUG_LOG_CAPS, BugLog, bugNameOf, EVENT_KIND } from "../src/state/bugLog.ts";
+import { buildRootCommands } from "../src/state/spotlightCommands.ts";
 import { SPOTLIGHT_EVENT_LEDGER } from "../src/state/spotlightLedger.ts";
 import { asApp, initialState, Store } from "../src/state/store.ts";
 import type { Event } from "../src/state/types.ts";
@@ -141,4 +143,66 @@ test("saveBug asks the door once with the log, the facts and the page's errors; 
   answer = async () => Promise.reject(new Error("the door is gone"));
   assert.deepEqual(await save(), { status: "failed", note: "Error: the door is gone" });
   off();
+});
+
+/** An element of a page: what the panel sets on one, and its listeners. */
+class FakeEl extends EventTarget {
+  className = "";
+  textContent = "";
+  title = "";
+  hidden = false;
+  disabled = false;
+  children: FakeEl[] = [];
+  classList = { toggle: () => {} };
+  setAttribute() {}
+  remove() {}
+  append(...els: FakeEl[]) {
+    this.children.push(...els);
+  }
+}
+
+test("the button, Ctrl+Shift+B and Spotlight each ask for a save, also after a model failed to open; the note says where it went, or why not", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const g = globalThis as { document?: unknown; window?: unknown };
+  const was = { document: g.document, window: g.window };
+  const header = new FakeEl(), body = new FakeEl(), window = new EventTarget();
+  g.document = { getElementById: () => header, createElement: () => new FakeEl(), body };
+  g.window = window;
+  t.after(() => Object.assign(g, was));
+  const store = new Store();
+  const command = () => buildRootCommands(store.get()).find((c) => c.item.id === "cmd:save-bug");
+  assert.equal(command(), undefined, "no command where the window saves none");
+  const ready = () => store.dispatch({ type: "bugStatus", status: { status: "ready", note: null } });
+  ready();
+  store.dispatch({ type: "fileOpened", artifact: "model", path: "a.h5" });
+  store.dispatch({ type: "fileFailed", artifact: "model", path: "a.h5", error: "planted" });
+  store.dispatch({ type: "fileClosed", artifact: "model" });
+  assert.ok(command(), "a failed or closed model leaves the save as it was");
+  const unmount = mountSaveBug(store);
+  const [button] = header.children, [note] = body.children;
+  assert.ok(note!.hidden && !button!.disabled);
+
+  const key = (k: string, mods: object) => {
+    const e = Object.assign(new globalThis.Event("keydown", { cancelable: true }), { key: k, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, repeat: false, ...mods });
+    window.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  assert.deepEqual([key("b", {}), key("b", { ctrlKey: true }), key("K", { ctrlKey: true, shiftKey: true }), store.get().bug?.status], [false, false, false, "ready"]);
+  assert.ok(key("B", { ctrlKey: true, shiftKey: true }));
+  assert.equal(store.get().bug?.status, "saving");
+  assert.ok(button!.disabled, "one save at a time");
+  store.dispatch({ type: "bugStatus", status: { status: "saved", note: "C:\\x\\a.apebug.json" } });
+  assert.deepEqual([note!.hidden, note!.textContent], [false, "Bug saved to C:\\x\\a.apebug.json"]);
+  t.mock.timers.tick(8000);
+  assert.ok(note!.hidden, "and goes by itself");
+  button!.dispatchEvent(new globalThis.Event("click"));
+  assert.equal(store.get().bug?.status, "saving");
+  store.dispatch({ type: "bugStatus", status: { status: "failed", note: "the disk is full" } });
+  t.mock.timers.tick(60_000);
+  assert.deepEqual([note!.hidden, note!.textContent], [false, "The bug was not saved: the disk is full"], "a failure stays until it is clicked");
+  note!.dispatchEvent(new globalThis.Event("click"));
+  assert.ok(note!.hidden);
+  for (const e of command()!.item.events ?? []) store.dispatch(e);
+  assert.equal(store.get().bug?.status, "saving");
+  unmount();
 });

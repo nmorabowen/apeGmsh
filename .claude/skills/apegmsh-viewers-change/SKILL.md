@@ -112,7 +112,7 @@ each file's header says what it holds, and where the ADR differs, the code and t
 Paths below are under `apeGmshViewer/`. Run `npm run typecheck`, `npm run lint` and `npm test`.
 
 A bug report comes as `.apebug.json` (Amendment 1): replay it first, with `node scripts/replayBug.ts <file>`. It names
-the user's files, so it is never committed; `test/replay/bugs/README.md` says how to keep one as a test on a fixture.
+the user's files, so it is never committed; `apeGmshViewer/test/replay/bugs/README.md` says how to keep one as a test on a fixture.
 A new event needs a row in `EVENT_KIND` (`src/state/bugLog.ts`): a gesture that is replayed, or an answer that is not.
 
 ### Something drawn is a `LayerSpec`

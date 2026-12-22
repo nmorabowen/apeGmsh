@@ -9,7 +9,7 @@ import { byId, el, listen } from "../ui/dom.ts";
 const NOTE_MS = 8000;
 
 /** What the note says, or null for none. */
-export function bugNoteOf(bug: State["bug"]): string | null {
+function bugNoteOf(bug: State["bug"]): string | null {
   if (bug?.status === "saved") return `Bug saved to ${bug.note}`;
   return bug?.status === "failed" ? `The bug was not saved: ${bug.note}` : null;
 }
