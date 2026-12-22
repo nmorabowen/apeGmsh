@@ -17,9 +17,11 @@ import { manifestEntry, refusedEntry, type ManifestEntry } from "../../src/spec/
 import { validateSpec, type SpecShot } from "../../src/spec/spec.ts";
 import { viewVerdict } from "../../src/spec/verdict.ts";
 import { takeShots, type RenderDeps } from "../../src/renderer/agentRender.ts";
+import { meshFemIds } from "../../src/state/contour.ts";
 import { autoDeformScale } from "../../src/state/deform.ts";
 import { deformView } from "../../src/state/selectors.ts";
 import { opened, until } from "../contour/harness.ts";
+import { deactivated } from "./deactivated.ts";
 import { caseShot, ORACLE, sameAsOracle } from "./manifestOracle.ts";
 
 const fx = (name: string) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
@@ -379,3 +381,56 @@ test("VF #2940 (#2924 item 2): a gauss_node shot on a group with no natural coor
     h.host.close();
   }
 });
+
+// #3408: a step that deactivates elements (`ON_ELEMENTS/ACTIVE`): the manifest measures what the mesh still draws.
+for (const name of ["nodal_axis", "element_mean"]) {
+  test(`#3408: ${name} on a step that deactivates elements states the values of SceneInputs.drawn only`, async () => {
+    const c = ORACLE.cases.find((x) => x.name === name)!;
+    const h = await setOf(c.set);
+    const shot = shotOf(caseShot(c));
+    const { entry } = await entryOf(h, shot);
+    const whole = entry.contour;
+    assert.ok(whole?.drawn);
+    const s = h.store.get();
+    const step = h.effects.currentStep()!;
+    const at = (dead: (femId: number) => boolean) => {
+      const off = deactivated(s, h.blobs, step, dead);
+      const k = manifestEntry(s, { shot, png: "s.png", image: [1, 1], camera: entry.camera!, layout: null, blobs: h.blobs, step: off.step }).contour;
+      assert.ok(k?.drawn, JSON.stringify(k));
+      return { ...off, k };
+    };
+    // Deactivate the element (a nodal field: every element of the node) holding the drawn maximum.
+    const max = whole.extrema.drawn!.max;
+    const holders = new Set<number>();
+    if (max.element !== null) holders.add(max.element);
+    else {
+      const mesh = s.mesh!;
+      const femIds = meshFemIds(mesh.elements, s.decls);
+      for (const [per, vertices, owner] of [
+        [2, h.blobs.get(mesh.vertexNodes.line), h.blobs.i32(mesh.lineElement)],
+        [3, h.blobs.get(mesh.vertexNodes.tri), h.blobs.i32(mesh.triElement)],
+      ] as const) {
+        for (let k = 0; k < vertices.length; k++) if (vertices[k] === max.node) holders.add(femIds[owner[Math.floor(k / per)]!]!);
+      }
+    }
+    const part = at((id) => holders.has(id));
+    assert.ok(part.elements.size > 0, "some elements are still drawn");
+    assert.equal(part.k.no_data.of, part.k.no_data.kind === "nodes" ? part.nodes.size : part.elements.size);
+    const drawn = part.k.extrema.drawn!;
+    if (part.k.no_data.kind === "cells") {
+      for (const end of [drawn.min, drawn.max]) assert.ok(part.elements.has(end.element!), `element ${end.element} is not drawn`);
+      assert.notEqual(drawn.max.element, max.element);
+    } else {
+      const ids = h.blobs.get(s.results!.stages[entry.stage!.index]!.nodeIds!) as Float64Array;
+      const row = step.nodal[whole.component]!;
+      const values = [...ids.keys()].filter((i) => part.nodes.has(ids[i]!) && Number.isFinite(row[i]!)).map((i) => row[i]!);
+      assert.deepEqual([drawn.min.value, drawn.max.value], [Math.min(...values), Math.max(...values)]);
+      assert.notEqual(drawn.max.node, max.node);
+    }
+    assert.deepEqual(part.k.extrema.recorded, whole.extrema.recorded, "the recorded field does not depend on what is drawn");
+    // Every element deactivated: nothing is drawn.
+    const none = at(() => true);
+    assert.equal(none.k.extrema.drawn, null);
+    assert.equal(none.k.no_data.of, 0);
+  });
+}

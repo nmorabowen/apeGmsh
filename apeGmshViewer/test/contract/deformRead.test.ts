@@ -12,7 +12,8 @@
 // (b) latest wins: under every completion order of 2-3 held step reads, only the
 //     latest request's count lands;
 // (c) a persistent failure ends `refused` with its reason, never `loading`, and the banner
-//     says why; a transient one is tried again at once;
+//     says why; a transient one is tried again at once. A failed read of the step shown is a
+//     refusal too, with the read's reason, and only of that step (#3412);
 // (d) the drawn set is the scene's: a step that deactivates elements counts only the nodes
 //     of the elements drawn (#3408), as `SceneInputs.drawn` says;
 // (e) declared reads: the job's key and run read only the store paths its spec declares, and
@@ -348,6 +349,89 @@ test("(c) a step read without the displacement refuses with that reason; a trans
   }
 });
 
+// ---- (c) a failed read of the step shown (#3412) --------------------------------------------
+
+/** Answer the read of step `bad` with a refusal; every other step is read. */
+function failingStep(h: H, bad: number) {
+  const ctl = reading(h);
+  ctl.now = (req) => (req.step === bad ? ({ ok: false, seq: req.seq, error: "the step is truncated" } as Answer) : ctl.real(req));
+  return ctl;
+}
+
+const stepFailed = (h: H) => until(() => h.store.get().resultStep?.status === "failed", "the step read to fail");
+
+test("(c) a failed step read refuses the deformed shape with the read's reason, never loading; another step then works", async () => {
+  const h = await opened(STAGED, STAGED_RESULTS);
+  try {
+    deformOn(h);
+    failingStep(h, 1);
+    at(h, 0, 1);
+    await stepFailed(h);
+    await flush();
+    const s = h.store.get();
+    assert.deepEqual(deformView(s), { state: "refused", reason: "the step is truncated" });
+    assert.equal(deformNotice(s), "Deformed shape not drawn: the step is truncated.");
+    assert.equal(h.effects.currentDisplacement(), null);
+    goto(h, 2);
+    await quiesce(h);
+    assert.equal(deformView(h.store.get()).state, "ready");
+    assert.equal(deformNotice(h.store.get()), null);
+  } finally {
+    h.effects.dispose();
+  }
+});
+
+test("(c) a failed step read of a step already counted refuses it: a count of an earlier read does not stand", async () => {
+  const h = await opened(STAGED, STAGED_RESULTS);
+  try {
+    deformOn(h);
+    at(h, 0, 1);
+    await quiesce(h);
+    assert.equal(deformView(h.store.get()).state, "ready");
+    // The same step read again (something else asked of it) and refused: the count's key does not name what is read.
+    h.store.dispatch({ type: "resultStep", status: { stage: 0, step: 1, status: "failed", error: "the step is truncated", key: "another read of step 1" } });
+    assert.deepEqual(deformView(h.store.get()), { state: "refused", reason: "the step is truncated" });
+  } finally {
+    h.effects.dispose();
+  }
+});
+
+test("(c) a step still loading after an older step's failed read is loading, with no notice", async () => {
+  const h = await opened(STAGED, STAGED_RESULTS);
+  try {
+    deformOn(h);
+    const ctl = failingStep(h, 1);
+    at(h, 0, 1);
+    await stepFailed(h);
+    ctl.now = never;
+    goto(h, 2);
+    await flush();
+    const s = h.store.get();
+    assert.equal(s.resultStep?.status, "loading");
+    assert.equal(deformView(s).state, "loading");
+    assert.equal(deformNotice(s), null);
+  } finally {
+    h.effects.dispose();
+  }
+});
+
+test("(a) step A's read fails -> B -> A with the fault cleared equals a fresh run at A", async () => {
+  const r = await pathVsFresh(
+    async (h) => {
+      const ctl = failingStep(h, 1);
+      at(h, 0, 1);
+      await stepFailed(h);
+      ctl.now = null;
+      goto(h, 2);
+      await quiesce(h);
+      goto(h, 1);
+    },
+    (h) => at(h, 0, 1),
+  );
+  assert.equal(r.fresh.view.state, "ready");
+  assert.deepEqual(r.path, r.fresh);
+});
+
 // ---- (d) the drawn set is the scene's (#3408) -----------------------------------------------
 
 test("(d) a step that deactivates elements counts the nodes of the elements drawn, as SceneInputs.drawn does", async () => {
@@ -551,3 +635,41 @@ for (const path of ["decls", "sequence", "stageElements", "definitions", "mesh"]
     }
   });
 }
+
+// ---- (c) a failed read leaves the other reasons alone (#3412) -------------------------------
+
+test("(c) with the deformed shape off, a failed step read is off and says nothing", async () => {
+  const h = await opened(STAGED, STAGED_RESULTS);
+  try {
+    failingStep(h, 1);
+    at(h, 0, 1);
+    await stepFailed(h);
+    assert.deepEqual(deformView(h.store.get()), { state: "off" });
+    assert.equal(deformNotice(h.store.get()), null);
+  } finally {
+    h.effects.dispose();
+  }
+});
+
+test("(c) a user result, a difference and a compare result refuse with their own reason over a failed read's", async () => {
+  const h = await opened(STAGED, STAGED_RESULTS);
+  try {
+    deformOn(h);
+    failingStep(h, 1);
+    at(h, 0, 1);
+    await stepFailed(h);
+    const s = h.store.get();
+    const reason = (x: State) => {
+      const v = deformView(x);
+      assert.ok(v.state === "refused", v.state);
+      return v.reason;
+    };
+    assert.equal(reason(s), "the step is truncated");
+    const contour = { ...s, visibility: { ...s.visibility, colourBy: "contour" as const } };
+    assert.match(reason({ ...contour, contour: { ...s.contour, source: "user" as const } }), /^a user result is shown as a contour only/);
+    assert.match(reason({ ...contour, variants: { ...s.variants, shown: { name: "footfall", component: "ratio" } } }), /^a compare variant's user result is shown/);
+    assert.match(reason({ ...s, variants: { ...s.variants, difference: {} as never } }), /^the difference of two variants is shown/);
+  } finally {
+    h.effects.dispose();
+  }
+});

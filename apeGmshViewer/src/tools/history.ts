@@ -26,6 +26,13 @@ function mount(host: ToolHost) {
   let asked: string | null = null;
   let data: { key: string; values: ArrayLike<number> } | null = null;
   let error: string | null = null;
+  /** the number of the newest request: only its answer is taken (a key asked again is a new request) */
+  let token = 0;
+  /** Nothing is wanted: what was asked is left, so asking it again (after a failure too) reads afresh. */
+  const leave = () => {
+    asked = null;
+    token++;
+  };
 
   const nodeOf = (c: ToolContext) => (c.targets.nodes > 0 ? c.targets.nodeTags[0]! : null);
 
@@ -33,20 +40,32 @@ function mount(host: ToolHost) {
     if (key === asked) return;
     asked = key;
     error = null;
-    void host.request({ kind: "nodeHistory", stage, node, component }).then((a: ToolAnswer) => {
-      if (key !== asked) return;
-      if (!a.ok) {
-        if (a.superseded) return;
-        error = a.error;
-      } else if (a.kind === "nodeHistory") data = { key, values: a.values };
-      if (ctx) draw(ctx);
-    });
+    const mine = ++token;
+    void host.request({ kind: "nodeHistory", stage, node, component }).then(
+      (a: ToolAnswer) => {
+        if (mine !== token) return;
+        if (!a.ok) {
+          if (a.superseded) return;
+          error = a.error;
+        } else if (a.kind === "nodeHistory") {
+          data = { key, values: a.values };
+          error = null;
+        }
+        if (ctx) draw(ctx);
+      },
+      (err: unknown) => {
+        if (mine !== token) return;
+        error = `Could not read node ${node}'s ${component}: ${err instanceof Error ? err.message : String(err)}`;
+        if (ctx) draw(ctx);
+      },
+    );
   };
 
   const draw = (c: ToolContext) => {
     const s = c.step;
     pickRow.hidden = !s;
     if (!s) {
+      leave();
       note.textContent = "No results stage shown in the model window.";
       plotBox.replaceChildren();
       return;
@@ -54,6 +73,7 @@ function mount(host: ToolHost) {
     const component = picker.sync(s.components);
     const node = nodeOf(c);
     if (node === null || component === null) {
+      leave();
       note.textContent = "Pick a node in the model window (the selection bar's Nodes) to chart its history here.";
       plotBox.replaceChildren();
       return;

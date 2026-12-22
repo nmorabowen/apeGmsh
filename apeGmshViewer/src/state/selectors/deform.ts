@@ -2,7 +2,7 @@
 import { type BlobRef, type State } from "../types.ts";
 import { displacementAxes } from "../deform.ts";
 import { resultsPairing } from "../activation.ts";
-import { combinationDeform, combinationSign } from "./internal.ts";
+import { combinationDeform, combinationSign, stepReadFailure } from "./internal.ts";
 
 // -- V4d: the deformed shape ----------------------------------------------------
 
@@ -86,6 +86,10 @@ export function deformView(s: State): DeformView {
   if (!s.deform.on) return { state: "off" };
   const d = deformOf(s);
   if (!d.ok) return { state: d.state, reason: d.reason };
+  // #3412: no count is coming for a step whose read failed for good (the job waits for a step that is read). Before
+  // `measured`, whose key does not name everything a read asks for.
+  const failed = stepReadFailure(s);
+  if (failed !== null) return { state: "refused", reason: failed };
   const m = s.deform.measured;
   if (!m || m.key !== d.draw.keys.count) return { state: "loading", ...d.draw };
   // ADR 0145 D5: the displacement of the step shown could not be made; the mesh is drawn undeformed and the banner says why.

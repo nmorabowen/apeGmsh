@@ -14,6 +14,10 @@
 // or a file, no longer shown is dropped; a missing door is the named error it
 // was. The user-file feed's late answer for another set is dropped (#2737 F1).
 
+import { cutFaceNote } from "../../src/state/selectors.ts";
+import { manifestEntry } from "../../src/spec/manifest.ts";
+import { validateSpec } from "../../src/spec/spec.ts";
+import { deactivated } from "../spec/deactivated.ts";
 import assert from "node:assert/strict";
 import { copyFileSync, cpSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -540,3 +544,36 @@ async function compareUser(readResult: VariantDoor["compareUserReadResult"]) {
   assert.notEqual(compareUserRequestOf(h.store.get()), null, "precondition: the state asks for the compare user result");
   return { h, runner };
 }
+
+test("#3408: the manifest's difference contour measures what the window step on screen leaves drawn", async () => {
+  const d = await difference();
+  await Promise.all(d.runner.check());
+  const s = d.h.store.get();
+  assert.equal(contourView(s).state, "difference");
+  const v = validateSpec({ spec: "apegmsh-view/1", files: { model: "m.h5" }, shots: [{ name: "s" }] });
+  assert.ok(v.ok);
+  const step = d.h.effects.currentStep()!;
+  const noneOf = (off: StepValues) => {
+    const k = manifestEntry(s, { shot: v.spec.shots[0]!, png: "s.png", image: [8, 8], camera: { eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1], fov: 30 }, layout: null, blobs: d.h.blobs, step: off, difference: d.runner.heldDifference }).contour;
+    assert.ok(k?.drawn && k.source === "difference", JSON.stringify(k));
+    return k.no_data.of;
+  };
+  const whole = noneOf(step);
+  const half = deactivated(s, d.h.blobs, step, (id) => id % 2 === 0);
+  assert.ok(half.nodes.size > 0 && half.nodes.size < whole, `${half.nodes.size} of ${whole} nodes drawn`);
+  assert.equal(noneOf(half.step), half.nodes.size);
+  d.h.effects.dispose();
+});
+
+test("#3412: a column contour is capped from its own column, so a failed step read gives no cap note", async () => {
+  const d = await difference();
+  await Promise.all(d.runner.check());
+  const { step, stage } = d.h.store.get().phase.at as { step: number; stage: number };
+  d.h.store.dispatch({ type: "resultStep", status: { stage, step, status: "failed", error: "truncated", key: "k" } });
+  const s = d.h.store.get();
+  assert.equal(contourView(s).state, "difference", "precondition: the difference is still shown");
+  // The plate is shells: the note is asked of it as of a model with solid cells.
+  const solid = { ...s, mesh: { ...s.mesh!, counts: { ...s.mesh!.counts, solidCells: 1 } } };
+  assert.equal(cutFaceNote(solid), null);
+  d.h.effects.dispose();
+});

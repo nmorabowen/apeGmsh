@@ -490,6 +490,36 @@ async function probeVariants(specs: Readonly<Record<string, LayerSpec>>, probes:
   }
 }
 
+/**
+ * A step whose read failed (#3412), which no move reaches: the caps then ask why (selectors `stepReadFailure`), and
+ * that follows the results file, so the file's change and its read again are synced too, as states of the reducer's own.
+ */
+async function probeFailedStep(specs: Readonly<Record<string, LayerSpec>>, probes: Map<string, Probe>): Promise<void> {
+  const [model, results] = FIXTURES.find(([, r]) => r.endsWith("contour_staged.results.h5"))!;
+  const h = withThemeTarget(await opened(model, results));
+  opens.push(h);
+  h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
+  turnOn(h, specs);
+  const sy = syncer(h, specs, probes);
+  await settle(h, "failed step: turned on");
+  sy.live();
+  const real = h.host.readStep.bind(h.host);
+  h.host.readStep = ((req: Parameters<typeof real>[0]) => ({ ok: false, seq: req.seq, error: "truncated" })) as unknown as typeof real;
+  h.store.dispatch({ type: "setResultStep", step: 1 });
+  await until(() => h.store.get().resultStep?.status === "failed", "the step read to fail");
+  sy.live();
+  sy.fresh();
+  const path = h.store.get().artifacts.results!.path;
+  let was = h.store.get();
+  for (const e of [{ type: "fileChanged", path }, { type: "fileOpened", artifact: "results", path }] as Event[]) {
+    const next = reduce(was, e);
+    sy.note(was, sy.x(), next, sy.x()!);
+    sy.both(next);
+    was = next;
+  }
+  sy.dispose();
+}
+
 /** Every generator of the move table once, in the table's order, each made for the state it starts from (D7). */
 function* everyMove(state: () => State): Generator<Move> {
   const rng = rngOf(0xd7);
@@ -558,6 +588,7 @@ test("O4: every registered layer reads exactly what its spec declares", async (t
   }
   await probeColumns(LAYER_SPECS, probes);
   await probeVariants(LAYER_SPECS, probes);
+  await probeFailedStep(LAYER_SPECS, probes);
   const failures: string[] = [];
   for (const [n, sp] of Object.entries(LAYER_SPECS) as [string, LayerSpec][]) {
     const p = probes.get(n);

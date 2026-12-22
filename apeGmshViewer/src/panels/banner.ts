@@ -62,6 +62,8 @@ export function mountBanner(store: Store, planeLine?: PlaneLineOf): () => void {
       s.results === prev.results &&
       s.lineage === prev.lineage &&
       s.phase === prev.phase &&
+      // #3412: a failed read of the step shown refuses the deformed shape, and may change nothing else.
+      s.resultStep === prev.resultStep &&
       // V4d: the deformed shape's partial or refused line follows its state, the hidden set and the model's ndm.
       s.deform === prev.deform &&
       s.visibility === prev.visibility &&
