@@ -41,6 +41,14 @@ a PR that changes a ``ladruno_fork``-marked test, a file under ``tests/opensees/
 ``src/`` path containing ``ladruno``: those skip on the stock lanes (#2889 merged green and left ``live-fork``
 red on ``main``, #2907). No label overrides it, ``fixes-red-main`` included.
 
+Check 13 (ADR 0145 D8) guards the apeGmshViewer render contract's ratchets in
+``apeGmshViewer/scripts/adr0145-baseline.json``. A PR that changes that file is compared by VALUE: the file in
+the merge of origin/main and the PR head (``git merge-tree``, what the squash would put on main) against
+origin/main's. A count that goes up (an ``idle`` pin included), a new name in ``moduleState.let``,
+``mutable`` or ``memo``, a merge that cannot be computed, or a file that is missing, unparseable or of another
+shape on either side refuses, unless the maintainer applied the ``ratchet-ok`` label. Lowering a count or removing a name needs no label, and
+``moduleState.weak`` is not gated.
+
 Whatever copy is invoked, the rules that run are origin/main's: ``main``
 fetches origin/main and re-executes ``git show origin/main:scripts/land_pr.py``
 from a temp file (maintainer ruling 2 on #1686), so a PR that edits this file
@@ -153,6 +161,14 @@ BASELINE = (
     "tests/lazy_import_snapshot.txt",
 )
 HUMAN_GATE = "human-gate"
+#: Check 13 (ADR 0145 D8): the apeGmshViewer render contract's ratchets, and the label that admits raising one.
+#: The shape is test/contract/baseline.ts's reader: a key it does not know, or one that is gone, refuses, so a new
+#: ratchet joins these tuples (tests/test_land_pr.py parses the committed file with `_ratchets`).
+RATCHET_FILE = "apeGmshViewer/scripts/adr0145-baseline.json"
+RATCHET_OK = "ratchet-ok"
+RATCHET_COUNTS = ("kernelImporters", "positionsImporters", "known", "requestRender")
+#: moduleState's gated lists; `weak` (ADR 0145 D2's allowed memo form) is read for its shape only.
+RATCHET_NAMES = ("let", "mutable", "memo")
 ADR_FILE = re.compile(r"architecture/decisions/\d{4}-[^/]*\.md")
 #: `scripts/adr_index.py::parse_adr` reads the Status line from the first 30 lines.
 ADR_HEADER_LINES = 30
@@ -1245,8 +1261,79 @@ def _required_checks(number: int, rows: list[FileRow]) -> tuple[str, ...]:
     return required
 
 
+def _ratchets(text: str) -> tuple[dict[str, int], dict[str, set[str]]]:
+    """The baseline's counts (`idle.<fixture>` among them) and gated name lists; ValueError on any other shape."""
+
+    def keys(value: Any, expected: tuple[str, ...], where: str) -> dict[str, Any]:
+        if not isinstance(value, dict) or set(value) != set(expected):
+            found = sorted(value) if isinstance(value, dict) else type(value).__name__
+            raise ValueError(f"{where} must hold exactly {sorted(expected)}, found {found}")
+        return value
+
+    def count(value: Any, where: str) -> int:
+        if type(value) is not int or value < 0:  # a bool is an int to Python, not to the contract
+            raise ValueError(f"{where} is not a count: {value!r}")
+        return value
+
+    top = keys(json.loads(text), ("comment", *RATCHET_COUNTS, "idle", "moduleState"), "the file")
+    counts = {name: count(top[name], name) for name in RATCHET_COUNTS}
+    if not isinstance(top["idle"], dict):
+        raise ValueError("idle is not an object")
+    counts.update({f"idle.{name}": count(value, f"idle.{name}") for name, value in top["idle"].items()})
+    state = keys(top["moduleState"], (*RATCHET_NAMES, "weak"), "moduleState")
+    for kind, names in state.items():
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise ValueError(f"moduleState.{kind} is not a list of names")
+    return counts, {kind: set(state[kind]) for kind in RATCHET_NAMES}
+
+
+def check_ratchets(number: int, pr: dict[str, Any], rows: list[FileRow], git: Runner) -> None:
+    """Check 13 (ADR 0145 D8). A PR that changes RATCHET_FILE may lower its ratchets freely; raising one needs
+    the RATCHET_OK label.
+
+    What is compared is main before and after the landing: origin/main's file against the file in
+    ``git merge-tree origin/main head``. The merge base alone calls a raise that already reached main
+    this PR's (a stacked PR), and cannot parse a base older than a ratchet main has since added; head
+    against main and base misses a name main removed that the PR's reorder brings back. A merge or a
+    side that cannot be read refuses."""
+    if not any(RATCHET_FILE in (row[0], row[2]) for row in rows):
+        return
+    if RATCHET_OK in {lab["name"] for lab in pr["labels"]}:
+        print(f"check 13: OVERRIDDEN by the {RATCHET_OK!r} label; {RATCHET_FILE} is not compared.")
+        return
+    head = pr["headRefOid"]
+    remedy = f"Raising a ratchet is the maintainer's call (ADR 0145 D8): they apply the {RATCHET_OK!r} label."
+    unread = f"Merge origin/main into the branch and push; only if it still refuses: {remedy}"
+
+    def read(rev: str, where: str) -> tuple[dict[str, int], dict[str, set[str]]]:
+        try:
+            return _ratchets(git(["show", f"{rev}:{RATCHET_FILE}"]))
+        except (*_UNREADABLE, RecursionError) as exc:
+            raise LandError(
+                f"check 13: {RATCHET_FILE} is missing or unparseable {where} ({exc!r}), so whether "
+                f"#{number} raises a ratchet is unknown; refusing. {unread}"
+            ) from exc
+
+    try:
+        # Exit 1 is a conflict: there is no merged file to judge.
+        merged = git(["merge-tree", "--write-tree", "origin/main", head]).split()[0]
+    except _UNREADABLE as exc:
+        raise LandError(
+            f"check 13: origin/main and {head[:12]} could not be merged ({exc!r}), so whether #{number} "
+            f"raises a ratchet is unknown; refusing. {unread}"
+        ) from exc
+    was, had = read("origin/main", "on origin/main")
+    now, has = read(merged, f"in the merge of origin/main and {head[:12]}")
+    # An `idle` fixture with no pin on main was pinned at nothing: only 0 adds one freely.
+    raised = [f"{name} {was.get(name, 0)} -> {value}" for name, value in now.items() if value > was.get(name, 0)]
+    raised += [f"moduleState.{kind} gains {name}" for kind in RATCHET_NAMES for name in sorted(has[kind] - had[kind])]
+    if raised:
+        raise LandError(f"check 13: #{number} raises {RATCHET_FILE}: {'; '.join(raised)}. {remedy}")
+    print(f"check 13: {RATCHET_FILE} changed; no ratchet raised.")
+
+
 def check(number: int, gh: Runner, git: Runner) -> dict[str, Any]:
-    """Checks 1-12, in order. Returns the PR record, or raises LandError."""
+    """Checks 1-13, in order. Returns the PR record, or raises LandError."""
     pr = json.loads(gh(["pr", "view", str(number), "--json", PR_FIELDS]))
     head = pr["headRefOid"]
     if pr["baseRefName"] != "main":
@@ -1310,6 +1397,7 @@ def check(number: int, gh: Runner, git: Runner) -> dict[str, Any]:
     check_main_green(number, pr, rows, gh, bases)
     check_fresh_base(number, rows, gh, bases)
     check_fork_pin(number, pr, rows, gh, git)
+    check_ratchets(number, pr, rows, git)
     return pr
 
 
@@ -1437,7 +1525,7 @@ def land(
     pr = check(number, gh, git)
     head = pr["headRefOid"]
     if dry_run:
-        print(f"dry-run: #{number} passes checks 1-12 at {head[:12]}; not merging.")
+        print(f"dry-run: #{number} passes checks 1-13 at {head[:12]}; not merging.")
         return 0
     confirm_group_tip(number, pr, gh)
     gh(["pr", "merge", str(number), "--squash", "--match-head-commit", head])  # never retried
