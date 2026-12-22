@@ -33,6 +33,27 @@ export interface NodalRows {
   rows: readonly [Float64Array, Float64Array, Float64Array | null];
 }
 
+/** The table `column` with the nodes `placed` after its first `n` columns. */
+type ExtendColumn = (column: ReadonlyMap<number, number>, n: number, placed: readonly number[]) => ReadonlyMap<number, number>;
+
+const extendColumn: ExtendColumn = (column, n, placed) => {
+  const out = new Map(column);
+  placed.forEach((id, g) => out.set(id, n + g));
+  return out;
+};
+
+/**
+ * `extendColumn` that hands back its last table while it is the one asked for: the same recorded table and the same nodes
+ * placed. Not the stage's: which nodes a step places depends on the values it recorded.
+ */
+export function columnExtender(): ExtendColumn {
+  let last: { from: ReadonlyMap<number, number>; n: number; placed: readonly number[]; column: ReadonlyMap<number, number> } | null = null;
+  return (from, n, placed) => {
+    if (!last || last.from !== from || last.n !== n || last.placed.length !== placed.length || last.placed.some((id, g) => id !== placed[g])) last = { from, n, placed, column: extendColumn(from, n, placed) };
+    return last.column;
+  };
+}
+
 /** Over-relaxation factor and the sweep cap of the harmonic fill. */
 const OMEGA = 1.6;
 const MAX_SWEEPS = 2000;
@@ -42,13 +63,15 @@ const MAX_SWEEPS = 2000;
  * recorded ones). `xyz` gives a node's coordinates (`nodes`: ids, xyz 3 per
  * node); `cells` are the node tags of the drawn triangles, 3 per triangle,
  * whose edges are the graph the fill runs on. A geometry node the results
- * already hold keeps its recorded value.
+ * already hold keeps its recorded value. `extend` gives the extended column
+ * table: the caller may hand back the last one (`columnExtender`).
  */
 export function withGeometryNodes(
   rec: NodalRows,
   geo: GeometryNodeTable,
   nodes: { ids: ArrayLike<number>; xyz: ArrayLike<number> },
   cells: ArrayLike<number>,
+  extend: ExtendColumn = extendColumn,
 ): NodalRows {
   const [rx, ry, rz] = rec.rows;
   const comps = rz ? 3 : 2;
@@ -152,15 +175,13 @@ export function withGeometryNodes(
 
   // The rows, extended.
   const n = rx.length;
-  const column = new Map(rec.column);
   const grow = (r: Float64Array, c: number): Float64Array => {
     const out = new Float64Array(n + G);
     out.set(r);
     for (let g = 0; g < G; g++) out[n + g] = value[3 * g + c]!;
     return out;
   };
-  for (let g = 0; g < G; g++) column.set(geo.tags[place[g]!]!, n + g);
-  return { column, rows: [grow(rx, 0), grow(ry, 1), rz ? grow(rz, 2) : null] };
+  return { column: extend(rec.column, n, place.map((i) => geo.tags[i]!)), rows: [grow(rx, 0), grow(ry, 1), rz ? grow(rz, 2) : null] };
 }
 
 /**

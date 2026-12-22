@@ -13,14 +13,15 @@
 import * as THREE from "three";
 import type { BlobStore } from "../state/blobs.ts";
 import { buildCracks3D, crackHalfSize, crackVectors } from "../state/cracks.ts";
+import { columnOf } from "../state/contour.ts";
 import { gaussBasePositions } from "../state/gaussPoints.ts";
 import { principalPointsOf, type PrincipalPoints } from "../state/principal.ts";
 import { crackFieldOf, shellCrackFieldOf } from "../state/selectors.ts";
-import { buildCrackLines, buildRibbons, type CrackLines } from "../state/crackLines.ts";
+import { buildCrackLines, buildRibbons, crackPanelsOf, type CrackLines, type CrackPanels } from "../state/crackLines.ts";
 import { elementCornersOf, lineVertexLayoutOf, shellCrackPointsOf, shellPitchOf, type ShellCrackPoints } from "../state/shellCrackPoints.ts";
-import { buildShellTicks, type ShellTickGroup } from "../state/shellCracks.ts";
+import { buildShellTicks, crackedPoints, shellFramesOf, type ShellFrames, type ShellTickGroup } from "../state/shellCracks.ts";
 import type { State } from "../state/types.ts";
-import { toLinear } from "./colormapTexture.ts";
+import { toLinearAll } from "./colormapTexture.ts";
 import type { StepValues } from "./contour.ts";
 import type { SceneInputs, ScenePoints } from "./sceneInputs.ts";
 import { writeVertices } from "./vertexBuffers.ts";
@@ -47,7 +48,20 @@ export class CracksLayer {
   private tickStage: number | null = null;
   /** the points the last shell build (ticks or lines) placed its vertices on */
   private tickPlacedOn: ScenePoints | null = null;
-  private tickPoints: { deps: unknown[]; gen: number; points: ShellCrackPoints | null; base: Float32Array | null; half: number } | null = null;
+  /**
+   * The shells' points and what is read of their elements, once per stage, field and drawn set; what one style alone
+   * reads is made when it first draws. `column`: each node's row in the node table.
+   */
+  private tickPoints: {
+    deps: unknown[];
+    gen: number;
+    points: ShellCrackPoints | null;
+    base: Float32Array | null;
+    half: number;
+    column: ReadonlyMap<number, number>;
+    ticks: { frames: ShellFrames; unframed: number } | null;
+    panels: CrackPanels | null;
+  } | null = null;
   /** what the last shell build drew: ticks, the points with one, the points never drawn for want of a frame, and the largest opening */
   drawnShell = { ticks: 0, points: 0, unframed: 0, maxOpening: 0 };
   private readonly ribbonGeometry = new THREE.BufferGeometry();
@@ -127,12 +141,13 @@ export class CracksLayer {
     if (!this.tickPoints || this.tickPoints.deps.some((d, i) => d !== deps[i])) {
       const points = shellCrackPointsOf(s, blobs, field, drawn.shown);
       const nodes = s.mesh.nodes;
-      const base = points ? gaussBasePositions(points.layout, blobs.get(nodes.ids) as Float64Array, blobs.get(nodes.xyz) as Float64Array) : null;
+      const column = columnOf(blobs.get(nodes.ids) as Float64Array);
+      const base = points ? gaussBasePositions(points.layout, blobs.get(nodes.ids) as Float64Array, blobs.get(nodes.xyz) as Float64Array, column) : null;
       // The Gauss pitch from the shells' size (state/shellCrackPoints.ts `shellPitchOf`), else from the points' spread.
       const ids = field.groups.map((fg) => blobs.get(st.layers!.find((x) => x.id === fg.id)!.elementIds!) as Float64Array);
       const pitch = base ? (shellPitchOf(ids, elementCornersOf(s, blobs)) ?? crackHalfSize(base) / 0.4) : 1 / 0.35;
       // A tick is 0.35 x the element across (CRACK_PLOTS_SPEC.md §3.2): 0.7 x the Gauss pitch, half of it each way.
-      this.tickPoints = { deps, gen: (this.tickPoints?.gen ?? 0) + 1, points, base, half: 0.35 * pitch };
+      this.tickPoints = { deps, gen: (this.tickPoints?.gen ?? 0) + 1, points, base, half: 0.35 * pitch, column, ticks: null, panels: null };
     }
     const { points, base, half } = this.tickPoints;
     const c = s.cracks;
@@ -168,27 +183,24 @@ export class CracksLayer {
       const traceKey = [this.tickPoints.gen, here, c.minOpening, c.face];
       if (!this.traced || this.traced.key.some((k, i) => k !== traceKey[i])) {
         const elementIds = field.groups.map((fg) => blobs.get(st.layers!.find((x) => x.id === fg.id)!.elementIds!) as Float64Array);
-        const lines = buildCrackLines(
-          { base, points, groups, elementIds, corners: elementCornersOf(s, blobs) },
-          { face: c.face, minOpening: c.minOpening, pitch, eps: 0.02 * half },
-        );
+        const input = { base, points, groups, elementIds };
+        this.tickPoints.panels ??= crackPanelsOf({ ...input, corners: elementCornersOf(s, blobs) }, pitch);
+        const lines = buildCrackLines(input, { face: c.face, minOpening: c.minOpening, pitch, eps: 0.02 * half }, this.tickPoints.panels);
         const layout = lineVertexLayoutOf(s, blobs, lines.elementId, lines.xi);
         const nodes = s.mesh.nodes;
-        const vbase = gaussBasePositions(layout.layout, blobs.get(nodes.ids) as Float64Array, blobs.get(nodes.xyz) as Float64Array);
+        const vbase = gaussBasePositions(layout.layout, blobs.get(nodes.ids) as Float64Array, blobs.get(nodes.xyz) as Float64Array, this.tickPoints.column);
         this.traced = { key: traceKey, lines, layout, base: vbase };
       }
       const { lines, layout, base: vbase } = this.traced;
       const placedAt = scene.place(layout.layout, vbase);
       const atV = new Float32Array(3 * lines.elementId.length).fill(NaN);
       layout.placed.forEach((k, v) => {
-        if (k >= 0) atV.set(placedAt.subarray(3 * k, 3 * k + 3), 3 * v);
+        if (k >= 0) for (let c = 0; c < 3; c++) atV[3 * v + c] = placedAt[3 * k + c]!;
       });
       const rb = buildRibbons(lines, atV, 0.008 * pitch * c.scale, 0.05 * pitch * c.scale, c.minOpening);
       this.drawnLines = { lines: lines.face.length, segments: rb.segments, panels: lines.panels, maxOpening: lines.maxOpening };
-      for (let i = 0; i < rb.colours.length; i++) rb.colours[i] = toLinear(rb.colours[i]!);
-      writeVertices(this.ribbonGeometry, { position: rb.positions, color: rb.colours });
-      for (let i = 0; i < rb.coreColours.length; i++) rb.coreColours[i] = toLinear(rb.coreColours[i]!);
-      writeVertices(this.coreGeometry, { position: rb.core, color: rb.coreColours });
+      writeVertices(this.ribbonGeometry, { position: rb.positions, color: toLinearAll(rb.colours) });
+      writeVertices(this.coreGeometry, { position: rb.core, color: toLinearAll(rb.coreColours) });
       this.core.visible = rb.segments > 0;
       this.ribbons.visible = rb.segments > 0;
       return;
@@ -196,11 +208,17 @@ export class CracksLayer {
     this.ribbons.visible = false;
     this.traced = null;
     this.drawnLines = { lines: 0, segments: 0, panels: 0, maxOpening: 0 };
-    const at3 = scene.place(points.layout, base);
-    const r = buildShellTicks(at3, points, groups, { face: c.face, minOpening: c.minOpening, halfLength: half * c.scale, eps: 0.02 * half });
-    this.drawnShell = { ticks: r.ticks, points: r.points, unframed: r.unframed, maxOpening: r.maxOpening };
-    for (let i = 0; i < r.colours.length; i++) r.colours[i] = toLinear(r.colours[i]!);
-    writeVertices(this.tickGeometry, { position: r.positions, color: r.colours });
+    const { frames, unframed } = (this.tickPoints.ticks ??= {
+      frames: shellFramesOf(groups),
+      unframed: points.group.reduce((n, g, i) => n + (Number.isFinite(base[3 * i]!) && !groups[g]!.recorded[points.element[i]!] ? 1 : 0), 0),
+    });
+    // Only the cracked points are placed: most of a building is not.
+    const cracked = crackedPoints(points, groups);
+    const at3 = new Float32Array(3 * cracked.length);
+    scene.placeInto(points.layout, base, at3, cracked);
+    const r = buildShellTicks(at3, points, groups, { face: c.face, minOpening: c.minOpening, halfLength: half * c.scale, eps: 0.02 * half }, frames, cracked);
+    this.drawnShell = { ticks: r.ticks, points: r.points, unframed, maxOpening: r.maxOpening };
+    writeVertices(this.tickGeometry, { position: r.positions, color: toLinearAll(r.colours) });
     this.ticks.visible = r.ticks > 0;
   }
 
@@ -254,8 +272,7 @@ export class CracksLayer {
     const at3 = scene.place(points.layout, base);
     const r = buildCracks3D(at3, crackVectors(points, field, here.tensor!), { minOpening: c.minOpening, cmap: c.cmap, halfSize: half * c.scale });
     this.drawn = { discs: r.discs, points: r.points, maxOpening: r.maxOpening };
-    for (let i = 0; i < r.colours.length; i++) r.colours[i] = toLinear(r.colours[i]!);
-    writeVertices(this.geometry, { position: r.positions, color: r.colours });
+    writeVertices(this.geometry, { position: r.positions, color: toLinearAll(r.colours) });
     this.mesh.visible = r.discs > 0;
   }
 

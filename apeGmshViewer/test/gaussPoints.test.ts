@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { columnOf } from "../src/state/contour.ts";
 import { shownRuleOf } from "../src/state/kernels/visible.ts";
-import { gaussBasePositions, gaussDisplacements, GaussLayoutBuilder } from "../src/state/gaussPoints.ts";
+import { gaussBasePositions, GaussLayoutBuilder, layoutSlots, placeGauss, slotDisplacements, type GaussLayout } from "../src/state/gaussPoints.ts";
 import { Store } from "../src/state/store.ts";
 
 // A 2 x 1 quad (gmsh 3) on nodes 1-4, a beam (gmsh 1) on nodes 4-5, and a 10-node tet (gmsh 11, placed on its corners).
@@ -17,6 +17,9 @@ const cells: Record<string, { code: number; nodes: number[] }> = {
   "mesh/element/30": { code: 11, nodes: [1, 6, 7, 8, 0, 0, 0, 0, 0, 0] },
   "mesh/element/40": { code: 99, nodes: [1] },
 };
+/** Each point's displacement: where it is placed from the origin, at scale 1. */
+const moved = (layout: GaussLayout, rows: Parameters<typeof slotDisplacements>[0]): number[] =>
+  [...placeGauss(layout, layoutSlots(layout, columnOf(ids)), slotDisplacements(rows), 1, new Float32Array(3 * layout.count), new Float32Array(3 * layout.count))];
 const builder = (hidden: string[] = []) =>
   new GaussLayoutBuilder(
     (p) => cells[p] ?? null,
@@ -72,12 +75,11 @@ test("a point moves by the same weights over its corners' displacements, and sta
   b.add("mesh/element/20", [[0]]);
   b.add("mesh/element/10", [[0, 0]]);
   const layout = b.build();
-  const column = columnOf(ids);
   const ux = Float64Array.from([0, 0, 0, 2, 4, 0, 0, 0]);
   const zero = new Float64Array(8);
-  assert.deepEqual([...gaussDisplacements(layout, column, [ux, zero, null])], [3, 0, 0, 0.5, 0, 0]);
+  assert.deepEqual(moved(layout, [ux, zero, null]), [3, 0, 0, 0.5, 0, 0]);
   const withNaN = Float64Array.from([NaN, 0, 0, 2, 4, 0, 0, 0]);
-  assert.deepEqual([...gaussDisplacements(layout, column, [withNaN, zero, null])], [3, 0, 0, 0, 0, 0], "node 1 has none: the quad's point stays");
+  assert.deepEqual(moved(layout, [withNaN, zero, null]), [3, 0, 0, 0, 0, 0], "node 1 has none: the quad's point stays");
 });
 
 test("setGaussPoints and setGaussSize follow the node markers' size rules, separately from them", () => {
@@ -137,7 +139,7 @@ test("a beam's points shift to the clear span between its joint offsets; the shi
   const p = gaussBasePositions(layout, ids, xyz);
   assert.deepEqual([...p], [0, 1, 0.5, 0, 1, 1.75, 0, 1, 3], "node 4 at z 0 + 0.5, node 5 at z 4 - 1, mid-span between them");
   const zero = new Float64Array(8);
-  assert.deepEqual([...gaussDisplacements(layout, columnOf(ids), [zero, zero, null])], new Array(9).fill(0));
+  assert.deepEqual(moved(layout, [zero, zero, null]), new Array(9).fill(0));
 });
 
 test("dropUnplaced: a point whose corner is not in the node table is dropped and counted, never drawn at NaN", async () => {
