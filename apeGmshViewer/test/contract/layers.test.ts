@@ -372,6 +372,8 @@ test("C1: every layer class under src/renderer is registered, or named as no mes
 
 test("the exemptions are the ones scripts/adr0145-baseline.json `layerExemptions` names", () => {
   const contracts = Object.entries(CONTRACTS) as [string, Contract & { notAMeshOverlay?: string }][];
+  const unpinned = contracts.flatMap(([name, c]) => Object.keys(c).filter((k) => k !== "on" && !(k in BASELINE.layerExemptions)).map((k) => `${name}: ${k}`));
+  assert.deepEqual(unpinned, [], "a new kind of exemption gets its list in `layerExemptions` (baseline.ts, land_pr.py RATCHET_NAMES) and its line below");
   const having = (key: keyof Contract | "notAMeshOverlay") => contracts.filter(([, c]) => key in c).map(([name]) => name).sort();
   assert.deepEqual(
     {

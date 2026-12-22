@@ -10,6 +10,7 @@ import { fieldsOf } from "../../src/state/contour.ts";
 import type { Event } from "../../src/state/types.ts";
 import { drawnBy } from "./headless.ts";
 import { groupsOf, viewportOn } from "./meshDrawings.ts";
+import { BASELINE } from "./baseline.ts";
 import { differences, DRAW_ORDER, ORDER_BY_HISTORY, snapshot } from "./sceneSnapshot.ts";
 import { thick } from "./shellThickness.ts";
 
@@ -118,6 +119,7 @@ test("ORDER_BY_HISTORY only shrinks: each pair of layers is drawn in both orders
     "nodes,gauss": ["ladruno_quad2d", [NODES, GAUSS], [GAUSS, NODES]],
   };
   assert.deepEqual(ORDER_BY_HISTORY.map(String).sort(), Object.keys(ways).sort(), "each pair has its two ways here");
+  assert.deepEqual([...BASELINE.orderByHistory].sort(), Object.keys(ways).sort(), "each pair is one scripts/adr0145-baseline.json `orderByHistory` names");
   for (const pair of ORDER_BY_HISTORY) {
     const [model, one, other] = ways[String(pair)]!;
     const a = await wayOf(model, one), b = await wayOf(model, other);

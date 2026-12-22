@@ -192,8 +192,10 @@ Paths below are under `apeGmshViewer/`. Run `npm run typecheck`, `npm run lint` 
       differ, so change both. `orderByHistory` is `ORDER_BY_HISTORY` itself (`sceneSnapshot.ts` reads it).
 - [ ] A new ratchet in that file joins `RATCHET_COUNTS` or `RATCHET_NAMES` in `land_pr.py`. `main`'s copy of the
       script does not know the key yet, so the PR that adds it needs `ratchet-ok`.
-- [ ] Moving a module that holds listed state reads as a new name (`<file>:<name>`). A revert of
+- [ ] Moving a module that holds listed state reads as a new name (`<file>:<name>`); so does renaming an
+      exempt layer or class, or renumbering a drawing a name ends in (`LineSegments#2`). A revert of
       a PR that lowered a ratchet raises it: it needs `ratchet-ok` as well as `fixes-red-main`.
+- [ ] A skip hard-coded inside a rule of a contract test is in no list, so nothing gates it: review looks for it.
 - [ ] `land_pr.py` reads only that file. `KNOWN`'s length is held to its `known`, so only swapping
       an entry is ungated. Also ungated, though they should only shrink (ask the maintainer
       before adding to one): `NOT_MOVED` (`layerReads.test.ts`), the baselines in
