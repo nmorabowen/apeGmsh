@@ -33,6 +33,7 @@ const reached = (s: State): unknown => ({
   colourBy: s.visibility.colourBy,
   contour: s.visibility.colourBy === "contour" ? [s.contour.source, s.contour.field, s.contour.component, s.contour.cmap] : null,
   stage: s.stage,
+  lineDiagram: s.lineDiagram.on,
   planes: s.clip.planes.map((p) => [p.normal, p.offset]),
 });
 
@@ -84,7 +85,7 @@ export async function o1(closers: (() => void)[], model: string, results: string
   const fresh = async (live: ReturnType<typeof drawnBy>, where: string) => {
     const f = await freshHere(fixture(model), fixture(results), replayOf(h.store.get()), reached);
     assert.deepEqual(f.state, movedState(h.store.get()), `${where}: the replay reaches the live state`);
-    assert.deepEqual(f.reached, reached(h.store.get()), `${where}: the replay reaches the live selection, colours, stage and planes`);
+    assert.deepEqual(f.reached, reached(h.store.get()), `${where}: the replay reaches the live selection, colours, stage, line diagram and planes`);
     for (const d of differences(live, f.scene)) failures.push(`${where}, against a fresh run: ${d.at}: ${d.what}`);
   };
   const a = await at(setup, "the setup");
