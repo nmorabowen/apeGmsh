@@ -33,7 +33,7 @@ const SESSIONS: Record<string, [FileSet, Doing[]]> = {
   "a building's story": [{ model: fixture("building_grid.h5"), results: null }, [{ type: "chooseBuildingView", part: { kind: "story", index: 0 } }]],
   "a model coloured by contour, then another opened": [HINGES, [RESULTS, ...UX, { type: "setWorkspaceKind", kind: "nodes" }, (h) => h.effects.openSet({ ...SPRINGS, geometry: null }), RESULTS, { type: "setSprings", on: true }]],
   "a line diagram's scale, then hinges and springs deformed": [HINGES, [DEFORMED, RESULTS, { type: "setHinges", on: true }, { type: "setLineDiagram", on: true }, { type: "setLineDiagramScale", scale: 2 }, { type: "setSupports", on: true }, step(9), { type: "setDeformScale", scale: 7 }]],
-  "a selection dropped under a line diagram": [HINGES, [RESULTS, { type: "setLineDiagram", on: true }, { type: "setLineDiagramScale", scale: 2 }, { type: "selectNodes", tags: [1, 2], mode: "replace" }, { type: "clearSelection" }]],
+  "a selection dropped under a line diagram": [HINGES, [RESULTS, { type: "setLineDiagram", on: true }, { type: "setLineDiagramScale", scale: 2 }, { type: "selectNodes", tags: [1, 2], mode: "replace" }, { type: "selectNodes", tags: [], mode: "replace" }]],
   "a card on and off": [SPRINGS, [RESULTS, DEFORMED, { type: "setSprings", on: true }, { type: "setNodes", on: true }, { type: "setSprings", on: false }]],
 };
 test("a sound app: one gesture and another", { concurrency: 4 }, async (t) => {
@@ -46,6 +46,12 @@ test("a sound app: one gesture and another", { concurrency: 4 }, async (t) => {
       }),
     ),
   );
+});
+
+test("a diagram that faces the camera, in a log that holds no pose: the new viewport looks from where the live one does", async () => {
+  const bug = readBug((await session("faces", HINGES, [RESULTS, { type: "setLineDiagram", on: true }, { type: "setLineDiagramPlane", plane: "screen" }])).file);
+  bug.log.actions = bug.log.actions.filter((a) => a.e.type !== "cameraMoved");
+  assert.deepEqual((await replayBug(bug, dir, { settleMs: 20_000 })).findings, []);
 });
 
 test("files written again during the session are read again at the same place; what only the earlier ones explain is a warning", async () => {

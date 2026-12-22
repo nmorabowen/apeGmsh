@@ -78,20 +78,21 @@ test("past a cap the oldest go, counted: gestures, answers, and the names they l
   assert.equal(log().actions.length, 1);
 });
 
-test("eight minutes of playback keep the setup before them: the older steps fold into where they ended, and the files read stay in the timeline", () => {
+test("a long drag keeps the setup before them: the older gestures fold into where they ended, and the files read stay in the timeline", () => {
   const { own, log, at } = recorded();
   at(0, { type: "fileOpened", artifact: "model", path: "a.h5" }, own);
   at(1, { type: "fileFailed", artifact: "model", path: "a.h5", error: "planted" }, own);
   const setup: Event[] = [{ type: "setTheme", theme: "light" }, { type: "setDeform", on: true }, { type: "addClipPlane", normal: [1, 0, 0] }];
   setup.forEach((e, i) => at(2 + i, e));
-  // A plane and the shape's scale dragged among the steps, and the camera moved: each ends somewhere of its own.
-  const dragged = (i: number): Event => (i % 100 === 0 ? { type: "setDeformScale", scale: 1 + i } : i % 100 === 1 ? { type: "setClipOffset", id: "plane-1", offset: i } : { type: "cameraMoved", pose: pose(1 + i) });
+  // As many as eight minutes of playback send, of two kinds in turn: neither is a run the log makes one of as it goes.
+  const dragged = (i: number): Event => (i % 2 === 0 ? { type: "setDeformScale", scale: 1 + i } : { type: "setClipOffset", id: "plane-1", offset: i });
   for (let i = 0; i < 14_000; i++) {
     at(10 + i, dragged(i));
     at(10 + i, { type: "toolsPaused", paused: i % 2 === 0 }, own);
   }
   const l = log();
   assert.equal(l.dropped.actions, 0);
+  assert.ok(l.folded > 0);
   assert.ok(l.actions.length <= BUG_LOG_CAPS.actions);
   assert.deepEqual(l.actions.slice(0, 3).map((a) => a.e), setup);
   assert.deepEqual(l.answers.slice(0, 2).map((x) => x.type), ["fileOpened", "fileFailed"]);
