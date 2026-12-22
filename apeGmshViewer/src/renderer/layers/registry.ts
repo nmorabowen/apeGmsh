@@ -134,6 +134,9 @@ const CURSORS: ReadonlySet<string> = new Set([
 
 /** The registry: every layer the viewport syncs from the store, in the order they are added to the scene and synced. */
 export const LAYER_SPECS = {
+  // The mesh's own drawings first, in the order they draw over each other where they tie: three orders objects of one
+  // render order by when they (blended) or their materials (opaque) were made. So those of one pass are made here in this
+  // order, and each is built again by whatever builds one before it (test/contract/lineLayers.test.ts, the draw order).
   // ADR 0145 S8c: the frames drawn as solids, and their outline edges (renderer/extrudedFrames.ts). Built from the drawn
   // set, the theme, what colours them and the extrusion switch; a step, a scale or the deformed shape moves them in
   // place, a contour step writes their ramp coordinates in place. Faint while the line diagram is on.
@@ -156,11 +159,12 @@ export const LAYER_SPECS = {
     make: () => new LinesLayer(),
     sync: (l, s, x, c) => l.sync(s, c.blobs, x),
   }),
-  // ADR 0145 S8c: the rigid offsets of the drawn segments and their joints, while shown (renderer/lines.ts).
+  // ADR 0145 S8c: the rigid offsets of the drawn segments and their joints, while shown (renderer/lines.ts). Built again
+  // whenever the lines are, so they stay drawn after them.
   offsets: spec({
     card: null,
-    reads: ["mesh", "phase.at.kind", "visibility.showOffsets", ...DIMS],
-    uses: ["drawn", "positions"],
+    reads: ["mesh", "phase.at.kind", "visibility.colourBy", "visibility.extrudeFrames", "visibility.showOffsets", ...DIMS],
+    uses: ["drawn", "positions", "theme"],
     viewport: [],
     cursor: ["positions"],
     make: () => new OffsetsLayer(),
@@ -181,7 +185,7 @@ export const LAYER_SPECS = {
   // ADR 0145 S8c: the outline edges of the drawn faces (renderer/surfaces.ts): their only writer, #3406.
   edges: spec({
     card: null,
-    reads: ["mesh", "phase.at.kind", "visibility.colourBy", "visibility.edges", "visibility.opacity", ...DIMS],
+    reads: ["mesh", "phase.at.kind", "visibility.colourBy", "visibility.extrudeFrames", "visibility.edges", "visibility.opacity", ...DIMS],
     uses: ["drawn", "positions", "theme"],
     viewport: [],
     cursor: ["positions"],

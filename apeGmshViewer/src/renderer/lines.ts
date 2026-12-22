@@ -191,7 +191,12 @@ export class OffsetsLayer {
     setLineSize(this.root, size);
   }
 
-  /** Built from the drawn set while the offsets are shown; moved in place by a step, a scale or the deformed shape. */
+  /**
+   * Built from the drawn set while the offsets are shown; moved in place by a step, a scale or the deformed shape. Built
+   * again too with what rebuilds the lines (the theme, the colouring, the extrusion), though it draws none of it: three
+   * draws opaque objects of one render order in the order their materials were made, and the offsets draw after the lines
+   * they share end points with.
+   */
   sync(s: State, blobs: BlobStore, x: SceneInputs): void {
     const info = s.mesh, drawn = x.drawn, full = x.positions;
     if (!info || !drawn || !full || !s.visibility.showOffsets) {
@@ -199,7 +204,7 @@ export class OffsetsLayer {
       this.root.visible = false;
       return;
     }
-    const from = [info, drawn];
+    const from = [info, drawn, x.theme, s.visibility.colourBy, s.visibility.extrudeFrames];
     if (!this.built || from.some((v, i) => v !== this.built!.from[i])) this.build(blobs, from, info, drawn, full);
     else if (this.movedTo !== full) {
       this.movedTo = full;

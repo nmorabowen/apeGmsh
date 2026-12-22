@@ -250,8 +250,9 @@ export class EdgesLayer {
   }
 
   /**
-   * Built from the drawn set and the theme (and whether the model is coloured by role, which draws them in the role
-   * edge colour); kept while those are. A step, a scale or the deformed shape moves them in place. Shown while the edges
+   * Built from the drawn set, the theme and the colouring (by role they take the role edge colour); kept while those are.
+   * Built again with the extrusion switch too, as the faces and the extruded frames are: three draws blended objects of
+   * one render order in the order they were made, and the edges draw after the faces they outline. A step, a scale or the deformed shape moves them in place. Shown while the edges
    * switch is on and the surfaces are (opacity above 0); dimmed with the selection.
    */
   sync(s: State, blobs: BlobStore, x: SceneInputs): void {
@@ -261,8 +262,7 @@ export class EdgesLayer {
       this.root.visible = false;
       return;
     }
-    const byRole = s.visibility.colourBy === "role";
-    const from = [info, drawn, x.theme, byRole];
+    const from = [info, drawn, x.theme, s.visibility.colourBy, s.visibility.extrudeFrames];
     if (!this.built || from.some((v, i) => v !== this.built!.from[i])) {
       this.clear();
       // The drawn edges are a copy of the drawn (possibly deformed) positions, moved in place with the faces (V4d).

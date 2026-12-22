@@ -4,7 +4,8 @@
 // - O1 (path independence) on a real `Viewport` in Node (./o1.ts): each gesture that changes what the mesh's drawings
 //   show, from A to B and back, on fixtures that draw each object (`drawsAtA` refuses one that does not);
 // - what O1 cannot see, as both its runs share it: the widths, sizes, materials, draw order and depth test, the colours,
-//   and the rules of what shows, fades and dims, each against what it must be;
+//   and the rules of what shows, fades and dims, each against what it must be (what draws over what: drawOrder.test.ts);
+// - that a rebuild, closing the model and disposing the viewport dispose what they drew;
 // - the picking through the lines and the frame faces.
 // The geometry phase is geometryPhase.test.ts's, the missed frames and uploads missedFrame.test.ts's, the reads O4
 // (layerReads.test.ts) and the cost O7 (incremental.test.ts).
@@ -14,6 +15,7 @@ import { after, test } from "node:test";
 import * as THREE from "three";
 import type { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { colours, DIM, DIM_EDGE_OPACITY } from "../../src/renderer/meshColours.ts";
+import { clearGroup } from "../../src/renderer/vertexBuffers.ts";
 import { roleColouring } from "../../src/state/roles.ts";
 import type { Event, State } from "../../src/state/types.ts";
 import { themeTokens, toHexNumber } from "../../src/theme/tokens.ts";
@@ -304,4 +306,80 @@ test("picking: a click picks the element and one of its nodes through the lines 
     if (layer === "lines") picksAll("surfaces off");
     else assert.equal(vp.pickAt(at.x, at.y), null, "the extruded frames at opacity 0 are not picked");
   }
+});
+
+/** Every geometry and material under `roots` the test saw, until it is disposed. */
+function tracked(roots: () => THREE.Object3D[]) {
+  const live = new Map<object, string>();
+  const under = () => {
+    const out = new Set<THREE.BufferGeometry | THREE.Material>();
+    for (const root of roots()) root.traverse((o) => ("geometry" in o ? [(o as THREE.Mesh).geometry, (o as THREE.Mesh).material as THREE.Material].forEach((x) => out.add(x)) : undefined));
+    return out;
+  };
+  return {
+    /** Follow what is drawn now; returns how many geometries and materials that is. */
+    see: () => {
+      const now = under();
+      for (const x of now) if (!live.has(x)) {
+        live.set(x, x.type);
+        (x as THREE.Material).addEventListener("dispose", () => live.delete(x));
+      }
+      return now.size;
+    },
+    /** Seen, not drawn any more and never disposed. */
+    leaked: () => {
+      const now = under();
+      return [...live].filter(([x]) => !now.has(x as THREE.Material)).map(([, type]) => type);
+    },
+  };
+}
+
+for (const [model, setup, drawn] of [
+  // Two geometries and materials of the extruded frames, two of the offsets; then one of the lines beside the frames'.
+  ["ladruno_hinges3d", [EXTRUDED], 8],
+  ["deform_2d", [EXTRUDED], 6],
+] as [string, Event[], number][]) {
+  test(`${model}: a rebuild and closing the model dispose the lines, the frames and the offsets drawn before, and leave none drawn`, async () => {
+    const own: (() => void)[] = [];
+    const r = await viewportOn(own, `${model}.h5`, `${model}.ladruno`);
+    const vp = r.v.viewport, layers = [vp.lines, vp.extrudedFrames, vp.offsets];
+    const t = tracked(() => layers.map((l) => l.root));
+    await r.go(setup);
+    assert.equal(t.see(), drawn, "what is drawn");
+    for (const e of [{ type: "setTheme", theme: "light" }, { type: "setColourBy", by: "role" }, { type: "toggleExtrudeFrames", on: false }, { type: "toggleExtrudeFrames", on: true }, { type: "toggleShowOffsets", on: false }, { type: "toggleShowOffsets", on: true }] as Event[]) {
+      await r.go([e]);
+      assert.deepEqual(t.leaked(), [], `${JSON.stringify(e)}: what it replaced is disposed`);
+      t.see();
+    }
+    for (const artifact of ["results", "model"] as const) r.h.store.dispatch({ type: "fileClosed", artifact });
+    assert.equal(r.h.store.get().mesh, null, "the model is closed");
+    assert.deepEqual(layers.map((l) => [l.root.children.length, l.root.visible]), [[0, false], [0, false], [0, false]], "closed: none is drawn");
+    assert.deepEqual([vp.lines.lines, vp.lines.map, vp.extrudedFrames.faces, vp.extrudedFrames.triMap, vp.contourApplied], [null, null, null, null, null], "closed: nothing to pick");
+    assert.deepEqual(t.leaked(), [], "closed: all disposed");
+    own.forEach((close) => close());
+  });
+
+  test(`${model}: disposing the viewport disposes the lines, the frames and the offsets`, async () => {
+    const own: (() => void)[] = [];
+    const r = await viewportOn(own, `${model}.h5`, `${model}.ladruno`);
+    const layers = [r.v.viewport.lines, r.v.viewport.extrudedFrames, r.v.viewport.offsets];
+    const t = tracked(() => layers.map((l) => l.root));
+    await r.go(setup);
+    assert.equal(t.see(), drawn);
+    own.forEach((close) => close());
+    assert.deepEqual([layers.map((l) => l.root.children.length), t.leaked()], [[0, 0, 0], []]);
+  });
+}
+
+test("clearGroup empties a group and disposes every geometry and material under it, a list of materials too", () => {
+  const root = new THREE.Group(), inner = new THREE.Group(), gone: string[] = [];
+  const watch = <T extends THREE.BufferGeometry | THREE.Material>(x: T, name: string): T => {
+    (x as THREE.Material).addEventListener("dispose", () => gone.push(name));
+    return x;
+  };
+  const material = (name: string) => watch(new THREE.MeshBasicMaterial(), name);
+  root.add(new THREE.Mesh(watch(new THREE.BufferGeometry(), "g1"), material("m1")), inner.add(new THREE.Mesh(watch(new THREE.BufferGeometry(), "g2"), [material("m2"), material("m3")])));
+  clearGroup(root);
+  assert.deepEqual(gone.sort(), ["g1", "g2", "m1", "m2", "m3"]);
+  assert.equal(root.children.length, 0);
 });
