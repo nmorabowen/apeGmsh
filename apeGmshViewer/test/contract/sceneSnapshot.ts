@@ -136,21 +136,14 @@ function drawOrder(root: THREE.Object3D, drawn: readonly { o: THREE.Object3D; pa
 }
 
 /**
- * The layers (layers/registry.ts) whose draw order against each other still goes by which was switched on or built again
- * last, so two ways to one state may differ in it: `differences` leaves out these pairs, and no other. Each was so before
- * the mesh's lines were a layer (#3455), and none decides a pixel by depth alone: the marker shader pulls the markers in
- * front of what they sit on (NODE_DEPTH_PULL, renderer/nodes.ts), and the faces are offset behind the lines on them
- * (polygonOffset). May only shrink: test/contract/drawOrder.test.ts shows each pair in both orders, so a fixed one fails.
+ * The layers (layers/registry.ts) whose draw order against each other still goes by which was built again last, so two
+ * ways to one state may differ in it: `differences` leaves out these pairs, and no other. It was so before the mesh's lines
+ * were a layer (#3455). It shows only where the two tie in depth, 4 pixels at most (#3456): the faces are offset behind the
+ * lines on them (polygonOffset). May only shrink: test/contract/drawOrder.test.ts shows each pair in both orders, so a fixed one fails.
  */
 export const ORDER_BY_HISTORY: readonly (readonly [string, string])[] = [
   // The offsets switch builds the lines again (they run between their clear ends), not the faces.
   ["lines", "surfaces"],
-  // The markers' card builds them; so do the mesh's switches the mesh's drawings, not the markers.
-  ["nodes", "lines"],
-  ["nodes", "extrudedFrames"],
-  ["nodes", "surfaces"],
-  // Two cards.
-  ["nodes", "gauss"],
 ];
 const layerOf = (path: string): string => /\/(\w+)\.root#0\//.exec(path)?.[1] ?? path;
 const byHistory = (p: string, q: string): boolean => ORDER_BY_HISTORY.some((pair) => pair.includes(layerOf(p)) && pair.includes(layerOf(q)) && layerOf(p) !== layerOf(q));
