@@ -118,13 +118,15 @@ test("the colours: the lines and the frame faces take their group's or their rol
     assert.deepEqual([lines.material.color.getHex(), faces.material.color.getHex()], [0xffffff, 0xffffff], `${what}: undimmed`);
   };
   assert.ok(new Set(i32(info.lineGroup)).size > 1, "the segments are of more than one group: a wrong row shows");
-  for (const theme of ["dark", "light"] as const) {
-    await r.go([{ type: "setTheme", theme }, { type: "setColourBy", by: "group" }]);
-    check(r.h.store.get(), info.legend, i32(info.lineGroup), i32(fe.triGroup), toHexNumber(themeTokens(theme).edge), `${theme}, by group`);
-    await r.go([{ type: "setColourBy", by: "role" }]);
-    const s = r.h.store.get(), role = roleColouring(s)!;
-    const rows = (el: Int32Array) => Int32Array.from(el, (e) => role.byElement[e]!);
-    check(s, role.legend, rows(i32(info.lineElement)), rows(i32(fe.triElement)), toHexNumber(themeTokens(theme).edgeRole), `${theme}, by role`);
+  // The theme and the colouring change one at a time: each alone recolours what is drawn.
+  for (const e of [{ type: "setTheme", theme: "dark" }, { type: "setColourBy", by: "role" }, { type: "setTheme", theme: "light" }, { type: "setColourBy", by: "group" }, { type: "setTheme", theme: "dark" }] as const) {
+    await r.go([e]);
+    const s = r.h.store.get(), { edge, edgeRole } = themeTokens(s.theme);
+    if (s.visibility.colourBy === "group") check(s, info.legend, i32(info.lineGroup), i32(fe.triGroup), toHexNumber(edge), `${s.theme}, by group`);
+    else {
+      const role = roleColouring(s)!, rows = (el: Int32Array) => Int32Array.from(el, (e) => role.byElement[e]!);
+      check(s, role.legend, rows(i32(info.lineElement)), rows(i32(fe.triElement)), toHexNumber(edgeRole), `${s.theme}, by role`);
+    }
   }
 });
 
@@ -134,9 +136,25 @@ test("where each is drawn: the plain lines and the frame faces share the segment
   const mask = mixed.h.blobs.get(mixed.h.store.get().mesh!.frameExtrusion!.extrudedSegmentMask) as Uint8Array;
   assert.equal(mixed.v.viewport.lines.map!.length, mask.length, "not extruded: every segment is a plain line");
   assert.equal(drawings(mixed).faces, null, "not extruded: no frame faces");
+  /** The segments whose element is not hidden (the mesh's own numbers: not what the layers were handed). */
+  const shownOf = (r: typeof mixed): number[] => {
+    const { mesh, visibility } = r.h.store.get(), of = r.h.blobs.i32(mesh!.lineElement);
+    return Array.from(of.keys()).filter((i) => !visibility.hidden.includes(mesh!.elements[of[i]!]!));
+  };
   await mixed.go([EXTRUDED]);
   assert.deepEqual(Array.from(mixed.v.viewport.lines.map!), Array.from(mask.keys()).filter((i) => !mask[i]), "extruded: the plain lines are the segments with no section");
   assert.deepEqual(new Set(Array.from(mixed.v.viewport.extrudedFrames.triMap!, (t) => mixed.h.blobs.i32(mixed.h.store.get().mesh!.frameExtrusion!.triSegments)[t]!)), new Set(Array.from(mask.keys()).filter((i) => mask[i])), "extruded: the frame faces are the others'");
+
+  // One element of each kind hidden, and shown again: each drawing follows.
+  const triSegments = mixed.h.blobs.i32(mixed.h.store.get().mesh!.frameExtrusion!.triSegments);
+  const element = (extruded: boolean) => mixed.h.store.get().mesh!.elements[mixed.h.blobs.i32(mixed.h.store.get().mesh!.lineElement)[Array.from(mask.keys()).find((i) => !!mask[i] === extruded)!]!]!;
+  for (const [what, e] of [["a plain element hidden", { type: "setHidden", hidden: true, decls: [element(false)] }], ["an extruded one too", { type: "setHidden", hidden: true, decls: [element(true)] }], ["all shown", { type: "showAll" }]] as [string, Event][]) {
+    await mixed.go([e]);
+    const shown = shownOf(mixed);
+    assert.equal(shown.length < mask.length, what !== "all shown", what);
+    assert.deepEqual(Array.from(mixed.v.viewport.lines.map!), shown.filter((i) => !mask[i]), `${what}: the lines`);
+    assert.deepEqual([...new Set(Array.from(mixed.v.viewport.extrudedFrames.triMap!, (t) => triSegments[t]!))].sort((a, b) => a - b), shown.filter((i) => mask[i]), `${what}: the frames`);
+  }
 
   const r = await viewportOn(closers, "ladruno_hinges3d.h5", "ladruno_hinges3d.ladruno");
   const info = r.h.store.get().mesh!, fe = info.frameExtrusion!;
@@ -148,7 +166,7 @@ test("where each is drawn: the plain lines and the frame faces share the segment
   assert.deepEqual(segments(drawings(r).lines!), gather(at(r).clearLine, r.v.viewport.lines.map!, 6), "offsets shown: the lines run between their clear ends");
   /** Every offset and joint of the drawn segments, at the positions shown. */
   const offsetsAre = (what: string) => {
-    const shown = new Set(r.v.viewport.lines.map!);
+    const shown = new Set(shownOf(r));
     const of = (segs: Int32Array) => Array.from(segs.keys()).filter((i) => shown.has(segs[i]!));
     const lines = of(r.h.blobs.i32(fe.offsetLineSegments)), joints = of(r.h.blobs.i32(fe.offsetJointSegments));
     const d = drawings(r);
