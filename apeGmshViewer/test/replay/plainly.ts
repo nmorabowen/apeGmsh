@@ -67,7 +67,7 @@ export function layersApart(a: SceneSnapshot, b: SceneSnapshot, [inA, inB]: read
     if (recoloured) parts.push(`${recoloured} of ${colours} colours are not the same`);
     if (looks.size) parts.push(`another look (${[...looks].join(", ")})`);
     if (others.size) parts.push(`other drawn values are not the same (${[...others].join(", ")})`);
-    if (orders.has(layer)) parts.push(`drawn before ${[...orders.get(layer)!].join(", ")} ${inA} and after ${inB}, so what covers what may change`);
+    if (orders.has(layer)) parts.push(`drawn under ${[...orders.get(layer)!].join(", ")} ${inA} and over ${inB}, where they meet`);
     return {
       plain: `${inWords(layer)}, ${inA} and ${inB}: ${parts.join("; ")}`,
       details: [...details.slice(0, DETAILS), ...(details.length > DETAILS ? [`and ${details.length - DETAILS} more`] : [])],

@@ -380,8 +380,8 @@ export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions =
       v.viewport.setProjection(rig.v.viewport.projection);
       v.viewport.nav.place(rig.v.viewport.currentPose());
       await settle({ ...rig, v, frames: watchFrames(v) });
-      for (const d of layersApart(live, drawnBy(v.viewport), ["after these gestures", "drawn afresh"], rig.store.get().mesh?.radius ?? null)) found(d.plain, d.details);
-      if (planesOf(v) !== planes) found("the section planes do not cut where the state says", [`${planes || "none"} after these gestures, ${planesOf(v) || "none"} drawn afresh`]);
+      for (const d of layersApart(live, drawnBy(v.viewport), ["after these gestures", "in a new view"], rig.store.get().mesh?.radius ?? null)) found(d.plain, d.details);
+      if (planesOf(v) !== planes) found("the section planes do not cut where the state says", [`${planes || "none"} after these gestures, ${planesOf(v) || "none"} in a new view`]);
     } finally {
       v.dispose();
       rig.effects.setFrameTarget(rig.v.viewport);

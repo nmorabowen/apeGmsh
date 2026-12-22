@@ -25,6 +25,7 @@ const SESSIONS: Record<string, [FileSet, Doing[]]> = {
   "the cut face off": [SOLID, [RESULTS, ...CUT, { type: "setCutFace", on: false }]],
   "a contour of an element field at the nodes": [pair("elem_mixed", "elem_mixed.results.h5"), [RESULTS, { type: "setContourField", source: "element", field: "stress", component: "stress_xx" }, { type: "setContourGauss", mode: "node" }, { type: "setColourBy", by: "contour" }]],
   "a plane's eye off": [SOLID, [RESULTS, ...CUT, { type: "setClipActive", id: "plane-1", active: false }]],
+  "a plane's eye off and on, beside another": [SOLID, [RESULTS, ...CUT, { type: "addClipPlane", normal: [0, 1, 0] }, { type: "setClipActive", id: "plane-1", active: false }, { type: "setClipActive", id: "plane-1", active: true }]],
   "a plane's handle hidden": [SOLID, [RESULTS, ...CUT, { type: "setClipGizmo", id: "plane-1", visible: false }]],
   "two planes, the first removed": [SOLID, [RESULTS, ...CUT, { type: "addClipPlane", normal: [0, 1, 0] }, { type: "removeClipPlane", id: "plane-1" }]],
   "particles off": [{ model: null, results: repo("mpm/particles_v1m2.ladruno") }, [{ type: "setParticleOutput", output: 1 }, { type: "setParticlesOn", on: false }]],

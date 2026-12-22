@@ -95,7 +95,7 @@ test("a planted race (an older step's read wins) is found, by the burst alone; a
   const single = await session("single", FRAMES, [...deformed, step(3), step(9)]);
   assert.deepEqual((await replayed(single.file)).findings, [], "sound without the plant");
   const stale = (await replayed(single.file, { plant: hingesIgnorePositions })).findings;
-  assert.ok(stale.some((f) => /^hinges, after these gestures and drawn afresh: /.test(f) && f.includes("(the end of the settled run against a new viewport over the same state)")), `the hinge layer is named: ${stale.join("\n")}`);
+  assert.ok(stale.some((f) => /^hinges, after these gestures and in a new view: /.test(f) && f.includes("(the end of the settled run against a new viewport over the same state)")), `the hinge layer is named: ${stale.join("\n")}`);
 });
 
 /** `layer` drawn at the undeformed positions, whatever the shape: in every run, and in a new viewport too. */
