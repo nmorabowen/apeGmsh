@@ -12,18 +12,17 @@
 // writes the buffers it has. The halo's ring and pulse are the viewport's, frame-driven (D4), around what this draws.
 
 import * as THREE from "three";
-import { LineMaterial } from "three/addons/lines/LineMaterial.js";
-import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
-import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
+import type { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import type { BlobStore } from "../state/blobs.ts";
 import { selectedElementsOf } from "../state/selectors.ts";
 import type { DeclPath, MeshInfo, State } from "../state/types.ts";
 import { themeTokens, toHexNumber } from "../theme/tokens.ts";
 import { gatherInto, type FullPositions } from "./deform.ts";
+import { setLineSize, thickLines } from "./lines.ts";
 import { makeNodePoints, setNodeSize } from "./nodes.ts";
 import type { SceneDrawn, SceneInputs } from "./sceneInputs.ts";
 import { elementOutlineCorners, highlightObjects, nodeVertexPositions, SELECTION_COLOUR, selectedPrims } from "./selection.ts";
-import { sameFloats } from "./vertexBuffers.ts";
+import { clearGroup, sameFloats } from "./vertexBuffers.ts";
 import { markedNodePx } from "./viewportPick.ts";
 
 /** What each drawn part was built from, so an update rewrites its positions in place. */
@@ -85,12 +84,9 @@ export class HighlightLayer {
   }
 
   /** The thick lines' resolution (the viewport's resize): a uniform of their material, not state the sync reads. */
-  setSize(width: number, height: number): void {
-    this.resolution.set(width, height);
-    this.root.traverse((o) => {
-      const m = (o as LineSegments2).material;
-      if (m instanceof LineMaterial) m.resolution.copy(this.resolution);
-    });
+  setSize(size: THREE.Vector2): void {
+    this.resolution.copy(size);
+    setLineSize(this.root, size);
   }
 
   /**
@@ -150,11 +146,7 @@ export class HighlightLayer {
       cornerPositions(full.tri, corners),
       tags.length ? nodeVertexPositions(tags, vertexNodes, drawn, full) : new Float32Array(0),
       (p, width) => {
-        const g = new LineSegmentsGeometry();
-        g.setPositions(p);
-        const m = new LineMaterial({ linewidth: width, vertexColors: false, color: SELECTION_COLOUR, worldUnits: false });
-        m.resolution.copy(this.resolution);
-        const l = new LineSegments2(g, m);
+        const l = thickLines(p, null, width, SELECTION_COLOUR, this.resolution);
         made.push(l);
         return l;
       },
@@ -189,14 +181,7 @@ export class HighlightLayer {
   }
 
   private clear(): void {
-    this.root.traverse((o) => {
-      const m = o as THREE.Mesh;
-      m.geometry?.dispose();
-      const mat = m.material as THREE.Material | THREE.Material[] | undefined;
-      if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
-      else mat?.dispose();
-    });
-    this.root.clear();
+    clearGroup(this.root);
     this.built = null;
     this.movedTo = null;
   }

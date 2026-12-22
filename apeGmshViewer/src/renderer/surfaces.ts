@@ -24,19 +24,7 @@ import { drawnMaps, edgesShown, gatherInto, writePositions, type FullPositions }
 import { colours, colourSource, DIM, DIM_EDGE_OPACITY, edgeColour, edgeOpacity, selectionDims } from "./meshColours.ts";
 import type { SceneDrawn, SceneInputs, SceneShades } from "./sceneInputs.ts";
 import { cornerNormals, slabAttribute, slabLinePositions, slabPositions, slabTopology, type SlabTopology } from "./shellSlab.ts";
-import { setOpacity } from "./vertexBuffers.ts";
-
-/** Release the GPU objects under `root` and empty it. */
-function clearGroup(root: THREE.Group): void {
-  root.traverse((o) => {
-    const m = o as THREE.Mesh;
-    m.geometry?.dispose();
-    const mat = m.material as THREE.Material | THREE.Material[] | undefined;
-    if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
-    else mat?.dispose();
-  });
-  root.clear();
-}
+import { clearGroup, setOpacity } from "./vertexBuffers.ts";
 
 /** A contour surface's ramp coordinates, written in place, and its material's colormap (VF-a). */
 export function setRamp(mesh: THREE.Mesh, u: Float32Array, c: ContourShades): void {

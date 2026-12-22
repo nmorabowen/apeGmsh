@@ -94,6 +94,10 @@ const CONTRACTS: Record<LayerName, Contract | { notAMeshOverlay: string }> = {
   // ADR 0145 S8c: the faces (and, with the frames extruded, their slab) and their outline edges, on every drawn vertex.
   surfaces: {},
   edges: {},
+  // ADR 0145 S8c: the segments, as thick lines or as the solids of the extruded frames, and their rigid offsets.
+  lines: {},
+  extrudedFrames: { on: [{ type: "toggleExtrudeFrames", on: true }] },
+  offsets: { on: [{ type: "toggleShowOffsets", on: true }] },
   // ADR 0145 S8c: the selection highlight: the walks select elements and nodes (test/contract/moves.ts).
   highlight: {},
   lineDiagram: { turnsWithChord: { risers: "/LineSegments#2:position" } },

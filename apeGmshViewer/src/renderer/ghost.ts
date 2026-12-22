@@ -14,18 +14,7 @@ import type { State } from "../state/types.ts";
 import { themeTokens, toHexNumber } from "../theme/tokens.ts";
 import { applyGhostVisibility, drawnMaps, ghostObjects, MISSING_CORE, MISSING_PX, missingMarkerPoints } from "./deform.ts";
 import type { SceneInputs } from "./sceneInputs.ts";
-
-/** Release the GPU objects under `root` and empty it. */
-function clearGroup(root: THREE.Group): void {
-  root.traverse((o) => {
-    const m = o as THREE.Mesh;
-    m.geometry?.dispose();
-    const mat = m.material as THREE.Material | THREE.Material[] | undefined;
-    if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
-    else mat?.dispose();
-  });
-  root.clear();
-}
+import { clearGroup } from "./vertexBuffers.ts";
 
 /** The reference ghost of what is drawn (deform.ts `ghostObjects`). */
 export class GhostLayer {
@@ -38,7 +27,7 @@ export class GhostLayer {
   }
 
   /**
-   * Built while the user asks for the ghost (`deform.ghost`), from the maps the viewport draws by (`drawnMaps`); shown
+   * Built while the user asks for the ghost (`deform.ghost`), from the maps the layers draw by (`drawnMaps`); shown
    * while the deformed shape is drawn (the positions are not the base), off the geometry phase. Its surfaces and
    * outline edges follow the surface opacity and the edges switch (`applyGhostVisibility`). The objects are kept while
    * what they were built from is: a step, a scale, an opacity or the edges switch changes only what is shown.

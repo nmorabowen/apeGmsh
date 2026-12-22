@@ -16,74 +16,22 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import * as THREE from "three";
-import type { PickSource } from "../../src/renderer/picking.ts";
 import type { SceneInputs } from "../../src/renderer/sceneInputs.ts";
 import { DIM, DIM_EDGE_OPACITY } from "../../src/renderer/meshColours.ts";
 import { SurfacesLayer } from "../../src/renderer/surfaces.ts";
 import { markedNodePx } from "../../src/renderer/viewportPick.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
-import { fieldsOf } from "../../src/state/contour.ts";
 import { initialState } from "../../src/state/store.ts";
 import type { Event, MeshInfo, State } from "../../src/state/types.ts";
 import { opened, withThemeTarget } from "../contour/harness.ts";
 import { settle, viewportOver } from "./headless.ts";
 import { thick } from "./shellThickness.ts";
-import { fixture, flip, o1 as run, type Gesture, type Gestures } from "./o1.ts";
+import { CpuClickPicker, elementsOf, groupsOf, results0, selectThenHide, stepOf, surfaceGestures, viewportOn } from "./meshDrawings.ts";
+import { fixture, flip, o1 as run, type Gestures } from "./o1.ts";
 
 const closers: (() => void)[] = [];
 after(() => closers.forEach((close) => close()));
 const o1 = (model: string, results: string, setup: readonly Event[], gestures: Gestures, drawsAtA: readonly string[]) => run(closers, model, results, setup, gestures, drawsAtA);
-
-const groupsOf = (s: State): string[] => Object.values(s.decls).filter((d) => d.kind === "physical_group").map((d) => d.path);
-const elementsOf = (s: State): string[] => (s.mesh?.elements ?? []).filter((p) => p in s.decls);
-
-/** The gestures every surface fixture takes from A (deformed, coloured by group, nothing selected) and back. */
-function surfaceGestures(s: State, step: (k: number) => Event): Gesture[] {
-  const groups = groupsOf(s), elements = elementsOf(s);
-  const other = s.theme === "dark" ? "light" : "dark";
-  const nodes = s.artifacts.model!.counts.nodes;
-  const field = s.results?.stages[0] ? fieldsOf(s.results.stages[0])[0] : undefined;
-  const out: Gesture[] = [
-    flip("a step", step(1), step(0)),
-    flip("scale x2", { type: "setDeformScale", scale: 2 * s.deform.scale }, { type: "setDeformScale", scale: s.deform.scale }),
-    flip("deformed shape off", { type: "setDeform", on: false }, { type: "setDeform", on: true }),
-    flip(`theme ${other}`, { type: "setTheme", theme: other }, { type: "setTheme", theme: s.theme }),
-    flip("surfaces 0.35", { type: "setOpacity", value: 0.35 }, { type: "setOpacity", value: s.visibility.opacity }),
-    flip("surfaces off", { type: "setOpacity", value: 0 }, { type: "setOpacity", value: s.visibility.opacity }),
-    flip("edges off", { type: "setEdges", on: false }, { type: "setEdges", on: true }),
-    flip("frames extruded", { type: "toggleExtrudeFrames", on: !s.visibility.extrudeFrames }, { type: "toggleExtrudeFrames", on: s.visibility.extrudeFrames }),
-    flip("offsets shown", { type: "toggleShowOffsets", on: !s.visibility.showOffsets }, { type: "toggleShowOffsets", on: s.visibility.showOffsets }),
-    flip("coloured by role", { type: "setColourBy", by: "role" }, { type: "setColourBy", by: s.visibility.colourBy }),
-    flip("a section plane", { type: "addClipPlane", normal: [1, 0, 0] }, { type: "removeClipPlane", id: "plane-1" }),
-    // The selection dims every drawing of the mesh, and the highlight draws it.
-    { what: "two elements selected", to: [{ type: "selectDecls", decls: elements.slice(0, 2) }], back: [{ type: "clearSelection", kind: "element" }] },
-    { what: "nodes selected", to: [{ type: "selectNodes", tags: [1, Math.min(nodes, 3)], mode: "replace" }], back: [{ type: "clearSelection", kind: "node" }] },
-    selectThenHide(elements),
-  ];
-  if (groups.length >= 2) {
-    out.push(flip(`${groups[0]} hidden`, { type: "setHidden", hidden: true, decls: [groups[0]!] }, { type: "setHidden", hidden: false, decls: [groups[0]!] }));
-    out.push(flip(`${groups[1]} isolated`, { type: "isolate", decls: [groups[1]!] }, { type: "showAll" }));
-  }
-  // A results stage draws the elements active in it (the stage's activation).
-  if ((s.results?.stages.length ?? 0) > 1) out.push(flip("results stage 1", { type: "setPhase", at: { kind: "results", stage: 1, step: 0 } }, step(0)));
-  if (field) {
-    const contour: Event[] = [{ type: "setContourField", field: field.name, component: field.components[0]!.key }, { type: "setColourBy", by: "contour" }];
-    out.push({ what: "coloured by the contour", to: contour, back: [{ type: "setColourBy", by: s.visibility.colourBy }] });
-    out.push({ what: "the contour at another step", to: [...contour, step(1)], back: [step(0), { type: "setColourBy", by: s.visibility.colourBy }] });
-    out.push({ what: "the contour's colormap", to: [...contour, { type: "setContourCmap", cmap: s.contour.cmap === "jet" ? "viridis" : "jet" }], back: [{ type: "setContourCmap", cmap: s.contour.cmap }, { type: "setColourBy", by: s.visibility.colourBy }] });
-  }
-  return out;
-}
-
-/** A selection, then one of its elements hidden under it: the highlight follows the drawn set, not the one it was made on. */
-const selectThenHide = (elements: readonly string[]): Gesture => ({
-  what: "two elements selected, then one of them hidden",
-  to: [{ type: "selectDecls", decls: elements.slice(0, 2) }, { type: "setHidden", hidden: true, decls: [elements[0]!] }],
-  back: [{ type: "setHidden", hidden: false, decls: [elements[0]!] }, { type: "clearSelection", kind: "element" }],
-});
-
-const results0: Event = { type: "setPhase", at: { kind: "results", stage: 0, step: 0 } };
-const stepOf = (k: number): Event => ({ type: "setPhase", at: { kind: "results", stage: 0, step: k } });
 
 for (const [model, results] of [
   ["contour_staged.h5", "contour_staged.results.h5"],
@@ -113,7 +61,7 @@ test("O1, ladruno_shells3d with a shell thickness: the faces, the slab and its r
 test("the shell slab and its rims: drawn while the frames are extruded, hidden with the faces and the edges, and dimmed with the selection", async () => {
   const shim = thick(200);
   try {
-    const r = await viewportOn("ladruno_shells3d.h5", "ladruno_shells3d.ladruno");
+    const r = await viewportOn(closers, "ladruno_shells3d.h5", "ladruno_shells3d.ladruno");
     await r.go([{ type: "toggleExtrudeFrames", on: true }]);
     const root = (r.v.viewport as unknown as { surfaces: SurfacesLayer }).surfaces.root;
     const slab = () => root.children.find((o) => o.name === "shellSlab") as THREE.Mesh;
@@ -236,24 +184,6 @@ test("the visibility rules: the opacity, the edges switch, a hidden group, an is
 // ---------------------------------------------------------------------------
 // The highlight's constants: O1 compares two runs of the same code, so a constant both get wrong alike passes it.
 
-/** A viewport over `model` (deformed, first step) and a `go` that dispatches events and settles them. */
-async function viewportOn(model: string, results: string) {
-  const h = withThemeTarget(await opened(fixture(model), fixture(results)));
-  const v = viewportOver(h);
-  closers.push(() => {
-    v.dispose();
-    h.effects.dispose();
-    h.host.close();
-  });
-  const go = async (events: readonly Event[]) => {
-    for (const e of events) h.store.dispatch(e);
-    await settle(h, v.viewport, "a gesture", () => v.frames.flush());
-    v.frames.flush();
-  };
-  await go([{ type: "setDeform", on: true }, results0]);
-  return { h, v, go, highlight: (v.viewport as unknown as { highlight: { root: THREE.Group } }).highlight.root };
-}
-
 /** Each highlight object: its kind, draw order, depth test and (for thick lines) width, (for the fill) opacity, (for points) size. */
 const looks = (root: THREE.Group) =>
   root.children.map((o) => {
@@ -267,7 +197,7 @@ const looks = (root: THREE.Group) =>
   });
 
 test("the selection highlight draws over the model: the fill at order 9, the lines at 10, the nodes at 11, none depth-tested; the element kind faint while the node kind is active", async () => {
-  const solid = await viewportOn("contour_staged.h5", "contour_staged.results.h5");
+  const solid = await viewportOn(closers, "contour_staged.h5", "contour_staged.results.h5");
   await solid.go([{ type: "selectDecls", decls: elementsOf(solid.h.store.get()).slice(0, 2) }, { type: "selectNodes", tags: [1], mode: "replace" }]);
   assert.deepEqual(looks(solid.highlight), [
     { kind: "lines", order: 10, depthTest: false, width: 6 },
@@ -280,7 +210,7 @@ test("the selection highlight draws over the model: the fill at order 9, the lin
     { kind: "points", order: 11, depthTest: false, size: 14 },
   ], "node kind active: no outline, the fill faint");
   // The segments: a frame model's beams.
-  const frame = await viewportOn("ladruno_frame3d.h5", "ladruno_frame3d.ladruno");
+  const frame = await viewportOn(closers, "ladruno_frame3d.h5", "ladruno_frame3d.ladruno");
   await frame.go([{ type: "selectDecls", decls: elementsOf(frame.h.store.get()).slice(0, 2) }]);
   assert.deepEqual(looks(frame.highlight).filter((l) => l.kind === "lines"), [{ kind: "lines", order: 10, depthTest: false, width: 9 }], "element kind active: the segments 9 px");
   await frame.go([{ type: "setWorkspaceKind", kind: "nodes" }]);
@@ -288,7 +218,7 @@ test("the selection highlight draws over the model: the fill at order 9, the lin
 });
 
 test("the selected nodes' marker follows the node markers' size, as the hover mark does, resized in place", async () => {
-  const r = await viewportOn("ladruno_quad2d.h5", "ladruno_quad2d.ladruno");
+  const r = await viewportOn(closers, "ladruno_quad2d.h5", "ladruno_quad2d.ladruno");
   await r.go([{ type: "setNodeSize", size: 10 }, { type: "selectNodes", tags: [1, 2], mode: "replace" }]);
   const points = r.highlight.children.find((o) => o instanceof THREE.Points) as THREE.Points;
   assert.equal((points.material as THREE.PointsMaterial).size, markedNodePx(10), "node size 10: the selected nodes are 22 px");
@@ -302,47 +232,6 @@ test("the selected nodes' marker follows the node markers' size, as the hover ma
 
 // ---------------------------------------------------------------------------
 // Picking through the layers.
-
-/**
- * A CPU stand-in for the click's element ID image (picking.ts `ClickPicker`, which needs WebGL): the element of the
- * nearest triangle of the pick source under the click, read from the same source the image is drawn from, and drawn
- * again only when the picker's key is replaced (as the image is).
- */
-class CpuClickPicker {
-  sources = 0;
-  private key: readonly unknown[] = [];
-  private src: PickSource | null = null;
-  private readonly raycaster = new THREE.Raycaster();
-
-  elementAt(camera: THREE.Camera, key: readonly unknown[], source: () => PickSource | null, x: number, y: number, cssWidth: number): { element: number; x: number; y: number } | null {
-    if (key.length !== this.key.length || key.some((k, i) => k !== this.key[i])) {
-      this.key = key;
-      this.src = source();
-      this.sources++;
-    }
-    if (!this.src) return null;
-    const cssHeight = 600; // test/contract/headless.ts's canvas
-    this.raycaster.setFromCamera(new THREE.Vector2((x / cssWidth) * 2 - 1, -(y / cssHeight) * 2 + 1), camera);
-    const ray = this.raycaster.ray;
-    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), at = new THREE.Vector3();
-    let best: { element: number; d: number } | null = null;
-    for (const f of [this.src.faces, this.src.frameFaces]) {
-      if (!f) continue;
-      const p = f.positions;
-      for (let t = 0; t < p.count / 3; t++) {
-        a.fromBufferAttribute(p, 3 * t);
-        b.fromBufferAttribute(p, 3 * t + 1);
-        c.fromBufferAttribute(p, 3 * t + 2);
-        if (!ray.intersectTriangle(a, b, c, false, at)) continue;
-        const d = at.distanceTo(ray.origin);
-        if (!best || d < best.d) best = { element: f.element[t]!, d };
-      }
-    }
-    return best && { element: best.element, x, y };
-  }
-
-  dispose(): void {}
-}
 
 test("picking: a click picks the element and the node under it through the faces the surfaces layer draws, before and after they move, a rebuild and the opacity", async () => {
   const h = withThemeTarget(await opened(fixture("ladruno_quad2d.h5"), fixture("ladruno_quad2d.ladruno")));

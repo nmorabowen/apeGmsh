@@ -260,7 +260,8 @@ test("surfaces & edges layers & hitElement: opacity 1 / 0.35 / 0 controls faces.
   lines.updateMatrixWorld();
   const receiver = {
     surfaces,
-    lines,
+    lines: { lines },
+    extrudedFrames: { faces: null },
     drawn,
     camera,
     raycaster: new THREE.Raycaster(),

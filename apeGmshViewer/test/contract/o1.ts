@@ -51,6 +51,7 @@ export const replayOf = (s: State): Event[] => [
   { type: "toggleExtrudeFrames", on: s.visibility.extrudeFrames },
   { type: "toggleShowOffsets", on: s.visibility.showOffsets },
   ...(s.visibility.hidden.length ? [{ type: "setHidden", hidden: true, decls: [...s.visibility.hidden] } as Event] : []),
+  { type: "setLineDiagram", on: s.lineDiagram.on },
   { type: "setNodes", on: s.nodes.on },
   ...(s.nodes.size === null ? [] : [{ type: "setNodeSize", size: s.nodes.size, auto: s.nodes.auto } as Event]),
   { type: "setGaussPoints", on: s.gaussPoints.on },

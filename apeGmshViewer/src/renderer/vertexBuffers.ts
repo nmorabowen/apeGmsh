@@ -5,6 +5,18 @@
 
 import * as THREE from "three";
 
+/** Release the GPU objects under `root` and empty it. */
+export function clearGroup(root: THREE.Group): void {
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    m.geometry?.dispose();
+    const mat = m.material as THREE.Material | THREE.Material[] | undefined;
+    if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
+    else mat?.dispose();
+  });
+  root.clear();
+}
+
 /**
  * `head` holds `values` at its start, float for float (two NaNs are the same float). A sparse probe first: values that
  * changed differ nearly everywhere, so it finds one at once; only when every probe matches does the full compare decide.

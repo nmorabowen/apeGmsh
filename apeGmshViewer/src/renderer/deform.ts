@@ -245,13 +245,31 @@ export function missingMarkerPoints(full: FullPositions, info: MeshInfo, blobs: 
   ];
 }
 
+/** The plain lines: every drawn segment but the extruded ones while the frames are extruded (`extrude`). */
+export function plainLineMap(info: MeshInfo, blobs: BlobStore, drawn: { lineMap: Int32Array }, extrude: boolean): Int32Array {
+  const fe = extrude ? info.frameExtrusion : undefined;
+  if (!fe) return drawn.lineMap;
+  const extruded = blobs.get(fe.extrudedSegmentMask) as Uint8Array;
+  return drawn.lineMap.filter((seg) => extruded[seg] === 0);
+}
+
+/** The extruded frames' triangles and outline edges of the drawn segments; null for a mesh with no frame sections. */
+export function frameMaps(info: MeshInfo, blobs: BlobStore, drawn: { lineMap: Int32Array }): { triMap: Int32Array; edgeMap: Int32Array } | null {
+  const fe = info.frameExtrusion;
+  if (!fe) return null;
+  const shown = new Set<number>(drawn.lineMap);
+  const of = (segs: Int32Array) => Int32Array.from(segs.reduce<number[]>((acc, seg, i) => (shown.has(seg) ? (acc.push(i), acc) : acc), []));
+  return { triMap: of(blobs.i32(fe.triSegments)), edgeMap: of(blobs.i32(fe.edgeSegments)) };
+}
+
 /**
- * The maps from what is drawn to the mesh's primitives that every drawing of the mesh shares (ADR 0145 D6: the faces,
- * their outline edges, the extruded frames and the plain lines the viewport draws, and the reference ghost of them):
+ * The maps from what is drawn to the mesh's primitives that every drawing of the mesh shares (ADR 0145 D6: the faces
+ * and their outline edges, renderer/surfaces.ts; the extruded frames, renderer/extrudedFrames.ts; the plain lines,
+ * renderer/lines.ts; and the reference ghost of them all):
  * - `edgeMap`: the outline edges of the drawn faces (null when no face is drawn);
- * - `lineMap`: the plain lines, every drawn segment but the extruded ones while the frames are extruded;
- * - `frameTriMap`, `frameEdgeMap`: the extruded frames' triangles and edges of the drawn segments (null unless the
- *   frames are extruded; the edges also null when no triangle of them is drawn).
+ * - `lineMap`: the plain lines (`plainLineMap`);
+ * - `frameTriMap`, `frameEdgeMap`: the extruded frames' triangles and edges (`frameMaps`; null unless the frames are
+ *   extruded, and the edges also null when no triangle of them is drawn).
  */
 export function drawnMaps(
   info: MeshInfo,
@@ -264,17 +282,12 @@ export function drawnMaps(
     const mask = drawn.edgeMask;
     edgeMap = mask ? Int32Array.from(mask.reduce<number[]>((acc, v, i) => (v ? (acc.push(i), acc) : acc), [])) : Int32Array.from({ length: blobs.f32(info.edgePositions).length / 6 }, (_, i) => i);
   }
-  const fe = extrude ? info.frameExtrusion : undefined;
-  if (!fe) return { edgeMap, lineMap: drawn.lineMap, frameTriMap: null, frameEdgeMap: null };
-  const extruded = blobs.get(fe.extrudedSegmentMask) as Uint8Array;
-  const shown = new Set<number>(drawn.lineMap);
-  const of = (segs: Int32Array) => Int32Array.from(segs.reduce<number[]>((acc, seg, i) => (shown.has(seg) ? (acc.push(i), acc) : acc), []));
-  const frameTriMap = of(blobs.i32(fe.triSegments));
+  const frames = extrude ? frameMaps(info, blobs, drawn) : null;
   return {
     edgeMap,
-    lineMap: drawn.lineMap.filter((seg) => extruded[seg] === 0),
-    frameTriMap,
-    frameEdgeMap: frameTriMap.length ? of(blobs.i32(fe.edgeSegments)) : null,
+    lineMap: plainLineMap(info, blobs, drawn, extrude),
+    frameTriMap: frames && frames.triMap,
+    frameEdgeMap: frames && frames.triMap.length ? frames.edgeMap : null,
   };
 }
 

@@ -660,7 +660,7 @@ test("G-PICK: a click on a handle, and one inside the trace, pick the model unde
   const clip = new SectionClip();
   clip.sync(s.clip);
   Object.assign(r.receiver, {
-    blobs, surfaces: { faces }, lines: null, clip,
+    blobs, surfaces: { faces }, lines: { lines: null, map: null }, extrudedFrames: { faces: null, triMap: null }, clip,
     drawn: { lineMap: new Int32Array(0), triMap: Int32Array.from([0, 1]), edgeMask: null },
     pickAt: proto.pickAt, pickOf: proto.pickOf, hitAt: proto.hitAt,
     // The click's ID image (ADR 0138 D5) needs WebGL; this stands in for it and names the face.

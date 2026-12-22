@@ -16,7 +16,7 @@
 //   whether its sync runs at all.
 // - Not here: the layers drawn from a frame the effects push (AEM blocks and arrows, MPM particles: `showAem`,
 //   `showParticles`), the section-plane gizmos and the building marks (viewport chrome, laid out per frame), and the
-//   objects viewport.ts still draws itself (the lines, the extruded frames and the offsets: ADR 0145 S8c-2).
+//   /geometry sibling, which viewport.ts draws itself.
 //   Every material in the scene is cut by the section planes in `SectionClip.beforeRender`, so no layer is told them.
 
 import type * as THREE from "three";
@@ -25,11 +25,13 @@ import type { Event, State } from "../../state/types.ts";
 import { CapLayer } from "../caps.ts";
 import { CracksLayer } from "../cracks.ts";
 import { EntitiesLayer } from "../entities.ts";
+import { ExtrudedFramesLayer } from "../extrudedFrames.ts";
 import { GaussLayer } from "../gauss.ts";
 import { GhostLayer, MissingMarkersLayer } from "../ghost.ts";
 import { HighlightLayer } from "../highlight.ts";
 import { HingesLayer } from "../hinges.ts";
 import { LineDiagramLayer } from "../lineDiagram.ts";
+import { LinesLayer, OffsetsLayer } from "../lines.ts";
 import { LoadsLayer, PrincipalLayer, ReactionsLayer, SupportsLayer, VectorsLayer } from "../loads.ts";
 import { NodesLayer } from "../nodeLayer.ts";
 import type { SceneInputs } from "../sceneInputs.ts";
@@ -121,6 +123,9 @@ const CURSORS: ReadonlySet<string> = new Set([
   // ADR 0145 S8c: the node markers' size, which the selected nodes' marker follows in place (highlight.ts): a resize
   // updates the highlight, never rebuilds it (O7 R5).
   "nodes.size",
+  // ADR 0145 S8c: the line diagram's switch, which fades the extruded frames in place (extrudedFrames.ts): its card
+  // updates them, never rebuilds them (O7 R5). It is structure to the diagram itself.
+  "lineDiagram.on",
   "lineDiagram.stepRange",
   "lineDiagram.drawnBeams",
   "lineDiagram.chains",
@@ -129,6 +134,38 @@ const CURSORS: ReadonlySet<string> = new Set([
 
 /** The registry: every layer the viewport syncs from the store, in the order they are added to the scene and synced. */
 export const LAYER_SPECS = {
+  // ADR 0145 S8c: the frames drawn as solids, and their outline edges (renderer/extrudedFrames.ts). Built from the drawn
+  // set, the theme, what colours them and the extrusion switch; a step, a scale or the deformed shape moves them in
+  // place, a contour step writes their ramp coordinates in place. Faint while the line diagram is on.
+  extrudedFrames: spec({
+    card: null,
+    reads: ["mesh", "phase.at.kind", "visibility.colourBy", "visibility.extrudeFrames", "visibility.opacity", "visibility.edges", "lineDiagram.on", ...DIMS],
+    uses: ["drawn", "positions", "shades", "theme"],
+    viewport: [],
+    cursor: ["positions", "shades", "lineDiagram.on"],
+    make: () => new ExtrudedFramesLayer(),
+    sync: (l, s, x, c) => l.sync(s, c.blobs, x),
+  }),
+  // ADR 0145 S8c: the drawn segments as thick lines, but the extruded ones (renderer/lines.ts).
+  lines: spec({
+    card: null,
+    reads: ["mesh", "phase.at.kind", "visibility.colourBy", "visibility.extrudeFrames", "visibility.showOffsets", ...DIMS],
+    uses: ["drawn", "positions", "shades", "theme"],
+    viewport: [],
+    cursor: ["positions", "shades"],
+    make: () => new LinesLayer(),
+    sync: (l, s, x, c) => l.sync(s, c.blobs, x),
+  }),
+  // ADR 0145 S8c: the rigid offsets of the drawn segments and their joints, while shown (renderer/lines.ts).
+  offsets: spec({
+    card: null,
+    reads: ["mesh", "phase.at.kind", "visibility.showOffsets", ...DIMS],
+    uses: ["drawn", "positions"],
+    viewport: [],
+    cursor: ["positions"],
+    make: () => new OffsetsLayer(),
+    sync: (l, s, x, c) => l.sync(s, c.blobs, x),
+  }),
   // ADR 0145 S8c: the drawn faces and their thickness slab (renderer/surfaces.ts). Built from the drawn set, the theme,
   // what colours them and the extrusion switch; a step, a scale or the deformed shape moves them in place, a contour
   // step writes their ramp coordinates in place.
