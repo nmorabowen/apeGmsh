@@ -573,7 +573,7 @@ export class Viewport {
       primsOf: (info, element) => this.indexOf(info).prims.get(element),
       hitAt: (x, y) => this.hitAt(x, y),
       pickAt: (x, y) => this.pickAt(x, y),
-      thickLines: (pos, width, colour) => thickLines(pos, null, width, colour, this.canvasSize()),
+      thickLines: (pos, width, colour) => thickLines(pos, colour, width, this.canvasSize()),
       requestRender: () => this.requestRender(),
     };
   }

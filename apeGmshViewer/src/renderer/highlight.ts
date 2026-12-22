@@ -146,7 +146,7 @@ export class HighlightLayer {
       cornerPositions(full.tri, corners),
       tags.length ? nodeVertexPositions(tags, vertexNodes, drawn, full) : new Float32Array(0),
       (p, width) => {
-        const l = thickLines(p, null, width, SELECTION_COLOUR, this.resolution);
+        const l = thickLines(p, SELECTION_COLOUR, width, this.resolution);
         made.push(l);
         return l;
       },

@@ -29,12 +29,17 @@ const LINE_PX = 3;
 const OFFSET_PX = 4;
 const JOINT_PX = 6;
 
-/** Segments (`pos`: 6 floats each) as lines `width` CSS px wide on a canvas of `size`, in `colour` times their vertex colours (`col`, or none). */
-export function thickLines(pos: Float32Array, col: Float32Array | null, width: number, colour: number, size: THREE.Vector2): LineSegments2 {
+/**
+ * Segments (`pos`: 6 floats each) as lines `width` CSS px wide on a canvas of `size`, in `colour`: a colour per vertex, one
+ * for all, or none (white: what a ramp or the selection's dim multiplies).
+ */
+export function thickLines(pos: Float32Array, colour: Float32Array | number | null, width: number, size: THREE.Vector2): LineSegments2 {
   const g = new LineSegmentsGeometry();
   g.setPositions(pos);
-  if (col) g.setColors(col);
-  const m = new LineMaterial({ linewidth: width, vertexColors: col !== null, color: colour, worldUnits: false });
+  const perVertex = colour instanceof Float32Array;
+  if (perVertex) g.setColors(colour);
+  const m = new LineMaterial({ linewidth: width, vertexColors: perVertex, worldUnits: false });
+  if (typeof colour === "number") m.color.setHex(colour);
   m.resolution.copy(size);
   return new LineSegments2(g, m);
 }
@@ -139,11 +144,11 @@ export class LinesLayer {
       // The positions are a copy (the deformed ones when the deformed shape shows): they are written in place later.
       const pos = gatherInto(segmentPositions(s, full), map, 6);
       if (shades) {
-        lines = thickLines(pos, null, LINE_PX, 0xffffff, this.size);
+        lines = thickLines(pos, null, LINE_PX, this.size);
         setLineRamp(lines, plainLineU(info, drawn, map, shades.colours.lineU), shades.colours.cmap);
       } else {
         const src = colourSource(s, info, blobs);
-        lines = thickLines(pos, colours(src.legend, src.line, map, 2, x.theme), LINE_PX, 0xffffff, this.size);
+        lines = thickLines(pos, colours(src.legend, src.line, map, 2, x.theme), LINE_PX, this.size);
       }
       lines.name = "lines";
       this.root.add(lines);
@@ -221,7 +226,7 @@ export class OffsetsLayer {
     const of = (segs: Int32Array) => Int32Array.from(Array.from(segs.keys()).filter((i) => shown.has(segs[i]!)));
     const lineMap = of(blobs.i32(fe.offsetLineSegments));
     if (full.offsetLine && lineMap.length) {
-      const object = thickLines(gatherInto(full.offsetLine, lineMap, 6), null, OFFSET_PX, 0xffffff, this.size);
+      const object = thickLines(gatherInto(full.offsetLine, lineMap, 6), null, OFFSET_PX, this.size);
       object.name = "offsetLines";
       this.root.add(object);
       this.built.lines = { object, map: lineMap };
