@@ -425,3 +425,25 @@ test("ADR 0137: the banner follows a memory reading and a tool window's status w
     b.close();
   }
 });
+
+test("#3412: the banner says why the deformed shape is not drawn when the step read fails, which changes nothing else", async () => {
+  const h = await openSet("contour_staged");
+  h.store.dispatch({ type: "setDeform", on: true });
+  h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
+  await until(() => h.store.get().resultStep?.status === "ready", "the step");
+  const real = h.host.readStep.bind(h.host);
+  type Req = Parameters<typeof real>[0];
+  h.host.readStep = ((req: Req) => ({ ok: false, seq: req.seq, error: "the step is truncated" })) as unknown as typeof real;
+  const b = mounted(h.store);
+  try {
+    h.store.dispatch({ type: "setResultStep", step: 1 });
+    await until(() => h.store.get().resultStep?.status === "failed", "the step read to fail");
+    assert.ok(b.lines().includes("Deformed shape not drawn: the step is truncated."), JSON.stringify(b.lines()));
+    h.host.readStep = real;
+    h.store.dispatch({ type: "setResultStep", step: 2 });
+    await until(() => h.store.get().resultStep?.status === "ready", "the next step");
+    assert.ok(!b.lines().some((l) => l.startsWith("Deformed shape not drawn")), JSON.stringify(b.lines()));
+  } finally {
+    b.close();
+  }
+});

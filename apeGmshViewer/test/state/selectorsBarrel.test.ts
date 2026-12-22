@@ -39,7 +39,7 @@ const BARREL_EXPORTS: readonly string[] = [
   "colorForValue", "colourValue", "combinationFieldsOf", "combinationRequestOf", "combinationShownOf", "combinationTableOf", "combineCannotSave", "combineEntryOf",
   "compareMeshOf", "compareUserName", "compareUserPickOf", "compareUserRequestOf", "computeLineDiagramHover", "contourFieldsOf", "contourMeasureOf", "contourView",
   "crackFieldOf", "customCmapId", "customCmapProblem", "cutFaceNote", "declOfH5", "declOfTag", "declTransformVecxz", "defaultFlipSignFor",
-  "defaultLineDiagramComponent", "defaultVecxz", "deformNotice", "deformOf", "deformView", "derivedPlaneOf", "differencePlanOf", "draftJudgedOf",
+  "defaultLineDiagramComponent", "defaultVecxz", "deformNotice", "deformOf", "deformShapeView", "deformView", "derivedPlaneOf", "differencePlanOf", "draftJudgedOf",
   "draftKeyOf", "draftSourcesOf", "effectiveFlipSign", "elementJoinKey", "elementShownOf", "elementTransformVecxzFromState", "elementVerdictOf", "elementsOfDecl",
   "elementsOwned", "evaluatePatternSeriesFactor", "failureOf", "fallbackNotice", "fixedRangeFrom", "fmtValue", "formatHoverReadout", "gaussNotesOf",
   "gaussUnavailable", "geometryPairing", "hiddenElementsOf", "hingeFocusOf", "hingeHistoryWanted", "hingeJoinOf", "hingeSitesOf",
