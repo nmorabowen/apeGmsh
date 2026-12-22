@@ -44,7 +44,8 @@ interface OverlayInputs {
   deformedNodeCoords?: ReadonlyMap<number, readonly [number, number, number]>;
 }
 
-const undrawnNodesCache = new WeakMap<FullPositions, ReadonlyMap<number, readonly [number, number, number]>>();
+/** Per mesh: the rows of its node table no drawn vertex carries (no step changes them), and where they are on the last positions asked for. */
+const undrawnNodesCache = new WeakMap<MeshInfo, { rows: Int32Array; full: FullPositions | null; at: ReadonlyMap<number, readonly [number, number, number]> }>();
 
 /**
  * The nodes no line or triangle carries (a link's or a constraint's node, a
@@ -56,24 +57,29 @@ const undrawnNodesCache = new WeakMap<FullPositions, ReadonlyMap<number, readonl
 function undrawnNodeCoords(full: FullPositions, info: MeshInfo, blobs: BlobStore): ReadonlyMap<number, readonly [number, number, number]> | undefined {
   const n = full.disp?.nodal;
   if (!n || full.scale === undefined || !info.nodes || !blobs.has(info.nodes.ids) || !blobs.has(info.nodes.xyz)) return undefined;
-  const cached = undrawnNodesCache.get(full);
-  if (cached) return cached;
-  const onVertex = new Set<number>();
-  for (const ref of [info.vertexNodes.line, info.vertexNodes.tri]) if (blobs.has(ref)) for (const id of blobs.get(ref) as Float64Array) onVertex.add(id);
   const ids = blobs.get(info.nodes.ids) as Float64Array;
+  let cached = undrawnNodesCache.get(info);
+  if (!cached) {
+    const onVertex = new Set<number>();
+    for (const ref of [info.vertexNodes.line, info.vertexNodes.tri]) if (blobs.has(ref)) for (const id of blobs.get(ref) as Float64Array) onVertex.add(id);
+    const rows: number[] = [];
+    ids.forEach((id, i) => !onVertex.has(id) && rows.push(i));
+    undrawnNodesCache.set(info, (cached = { rows: Int32Array.from(rows), full: null, at: new Map() }));
+  }
+  if (cached.full === full) return cached.at;
   const xyz = blobs.get(info.nodes.xyz) as Float64Array;
   const s = full.scale;
   const out = new Map<number, readonly [number, number, number]>();
-  for (let i = 0; i < ids.length; i++) {
+  for (const i of cached.rows) {
     const id = ids[i]!;
-    if (onVertex.has(id)) continue;
     const r = n.column.get(id);
     if (r === undefined) continue;
     const ux = n.rows[0][r]!, uy = n.rows[1][r]!, uz = n.rows[2] ? n.rows[2][r]! : 0;
     if (!Number.isFinite(ux) || !Number.isFinite(uy) || !Number.isFinite(uz)) continue;
     out.set(id, [xyz[3 * i]! + s * ux, xyz[3 * i + 1]! + s * uy, xyz[3 * i + 2]! + s * uz]);
   }
-  undrawnNodesCache.set(full, out);
+  cached.full = full;
+  cached.at = out;
   return out;
 }
 
