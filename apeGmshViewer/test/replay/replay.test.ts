@@ -3,72 +3,20 @@
 // (replay.ts). A sound app has nothing found; a planted race and a planted layer that ignores its positions are named.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { followBugSaves, recordBugs } from "../../src/effects/bugReport.ts";
+import { recordBugs } from "../../src/effects/bugReport.ts";
 import type { StepAnswer } from "../../src/main/results.ts";
-import { saveBug } from "../../src/main/saveBug.ts";
 import type { BugFile } from "../../src/state/bugLog.ts";
-import { asApp } from "../../src/state/store.ts";
 import type { Event } from "../../src/state/types.ts";
-import { harness, tick, until, withThemeTarget } from "../contour/harness.ts";
-import { drawnBy, settle, viewportOver } from "../contract/headless.ts";
+import { harness, until, withThemeTarget } from "../contour/harness.ts";
 import { differences } from "../contract/sceneSnapshot.ts";
 import { readBug, replayBug, replayFile, type ReplayOptions } from "./replay.ts";
+import { dir, type Doing, fixture, session } from "./session.ts";
 
-const fixture = (n: string) => fileURLToPath(new URL(`../../fixtures/${n}`, import.meta.url));
-const dir = mkdtempSync(join(tmpdir(), "apebug-"));
-after(() => rmSync(dir, { recursive: true, force: true }));
-
-/** A gesture, or several made in one tick; settled after each unless `burst`. */
-type Doing = Event | Event[];
-
-/** A session in the window's wiring: what it drew at its end, and the file it saved. */
-async function session(name: string, model: string, results: string, doing: readonly Doing[]) {
-  const h = withThemeTarget(harness());
-  const page = new EventTarget();
-  const report = recordBugs(h.store, page);
-  const v = viewportOver(h);
-  const out = join(dir, `${name}.apebug.json`);
-  const off = followBugSaves(
-    asApp(h.store),
-    (text, suggested) =>
-      saveBug(text, suggested, {
-        cannotWrite: null,
-        set: { model, results, geometry: null, user: null, workspace: null, particles: null },
-        app: { version: "0.0.0", commit: null },
-        picture: async () => new Uint8Array([1, 2, 3]),
-        choose: async () => out,
-      }),
-    report,
-  );
-  try {
-    h.effects.openSet({ model, results, geometry: null });
-    await settle(h, v.viewport, "the files", () => v.frames.flush());
-    await until(() => h.store.get().results !== null, "the results");
-    for (const d of doing) {
-      for (const e of Array.isArray(d) ? d : [d]) h.store.dispatch(e);
-      await settle(h, v.viewport, "a gesture", () => v.frames.flush());
-      await tick();
-      v.frames.flush();
-    }
-    const scene = drawnBy(v.viewport), state = h.store.get();
-    h.store.dispatch({ type: "saveBug" });
-    await until(() => h.store.get().bug?.status !== "saving", "the save");
-    assert.deepEqual(h.store.get().bug, { status: "saved", note: out });
-    return { file: out, scene, state };
-  } finally {
-    off();
-    v.dispose();
-    h.effects.dispose();
-    h.host.close();
-  }
-}
-
-const FRAMES = [fixture("ladruno_hinges3d.h5"), fixture("ladruno_hinges3d.ladruno")] as const;
+const FRAMES = { model: fixture("ladruno_hinges3d.h5"), results: fixture("ladruno_hinges3d.ladruno") };
 const RESULTS: Event = { type: "setPhase", at: { kind: "results", stage: 0, step: 0 } };
 const step = (n: number): Event => ({ type: "setResultStep", step: n });
 /** Shown deformed, coloured, scrubbed in a burst, hinges and nodes on, something selected and hidden, the other theme, a cut, a pose. */
@@ -93,11 +41,11 @@ const VARIED: Doing[] = [
 const replayed = (file: string, opts?: ReplayOptions) => replayFile(file, { settleMs: 20_000, ...opts });
 
 test("a session of varied gestures, saved and replayed, ends in the same state and scene, and nothing is found", async () => {
-  const s = await session("varied", ...FRAMES, VARIED);
+  const s = await session("varied", FRAMES, VARIED);
   const bug = readBug(s.file);
   assert.equal(bug.picture, "AQID");
   assert.ok(bug.log.actions.length >= VARIED.length, "the gestures are in the log");
-  assert.equal(bug.files.model?.path, FRAMES[0]);
+  assert.equal(bug.files.model?.path, FRAMES.model);
   // The effects chose the marker sizes in the session, as they do in the replay: no gesture says so.
   assert.ok(bug.log.answers.some((x) => x.type === "setNodeSize"), "the effect's own setNodeSize is in the timeline");
   assert.ok(!bug.log.actions.some((a) => a.e.type === "setNodeSize"), "and is not replayed a second time");
@@ -133,18 +81,18 @@ const hingesIgnorePositions: ReplayOptions["plant"] = (rig) => {
   reads["hinges"] = reads["hinges"]!.filter((r) => r.from !== "scene" && !["phase", "resultStep"].includes(r.keys[0]!));
 };
 
-test("a planted race (an older step's read wins) is found, by the burst alone; a layer planted to ignore its positions is found against the fresh run", async () => {
+test("a planted race (an older step's read wins) is found, by the burst alone; a layer planted to ignore its positions is found against a new viewport", async () => {
   const deformed: Doing[] = [{ type: "setDeform", on: true }, { type: "setHinges", on: true }, RESULTS];
-  const burst = await session("burst", ...FRAMES, [...deformed, [step(3), step(9)]]);
+  const burst = await session("burst", FRAMES, [...deformed, [step(3), step(9)]]);
   assert.deepEqual((await replayed(burst.file)).findings, [], "sound without the plant");
   const raced = (await replayed(burst.file, { plant: olderStepWins })).findings;
   assert.ok(raced.some((f) => f.startsWith("the end of the recorded run against the settled one's: ")), `the two runs' ends differ: ${raced.join("\n")}`);
   assert.ok(!raced.some((f) => f.startsWith("settled run") || f.startsWith("the end of the settled run against the session's")), "one gesture at a time ends where the session did");
 
-  const single = await session("single", ...FRAMES, [...deformed, step(3), step(9)]);
+  const single = await session("single", FRAMES, [...deformed, step(3), step(9)]);
   assert.deepEqual((await replayed(single.file)).findings, [], "sound without the plant");
   const stale = (await replayed(single.file, { plant: hingesIgnorePositions })).findings;
-  assert.ok(stale.some((f) => f.startsWith("the end of the settled run against a fresh run taken straight there: ") && f.includes("inge")), `the hinge layer is named: ${stale.join("\n")}`);
+  assert.ok(stale.some((f) => f.startsWith("the end of the settled run against a new viewport over the same state: ") && f.includes("inge")), `the hinge layer is named: ${stale.join("\n")}`);
 });
 
 /** A saved bug, changed by `edit`, written beside the others. */
@@ -158,8 +106,8 @@ function edited(from: string, name: string, edit: (b: BugFile) => void): string 
 
 test("a replay that cannot be the session says so: a cut log, a recorder that failed, an event gone or refused, a file changed or missing", async () => {
   const model = join(dir, "changed.h5");
-  copyFileSync(FRAMES[0], model);
-  const { file } = await session("honest", model, FRAMES[1], [{ type: "setDeform", on: true }, RESULTS]);
+  copyFileSync(FRAMES.model, model);
+  const { file } = await session("honest", { ...FRAMES, model }, [{ type: "setDeform", on: true }, RESULTS]);
   const found = async (name: string, edit: (b: BugFile) => void) => (await replayed(edited(file, name, edit))).findings;
 
   assert.match((await found("cut", (b) => (b.log.dropped.actions = 3))).join("\n"), /NOT THE WHOLE SESSION: the log let go of its 3 oldest gestures/);
@@ -176,7 +124,7 @@ test("a replay that cannot be the session says so: a cut log, a recorder that fa
   assert.match(r.warnings.join("\n"), /the model file changed\.h5 changed since the bug was saved: \d+ bytes then, \d+ now; written .* then, .* now/);
   rmSync(model);
   await assert.rejects(replayed(file), /the model file is not there: .*changed\.h5 \(give it with --model=<path>\)/);
-  assert.deepEqual((await replayed(file, { model: FRAMES[0] })).findings, [], "another file given in its place");
+  assert.deepEqual((await replayed(file, { model: FRAMES.model })).findings, [], "another file given in its place");
   assert.throws(() => readBug(edited(file, "other", (b) => ((b as { version: number }).version = 2))), /version 2 of the format; this replay reads version 1/);
 });
 
@@ -185,10 +133,10 @@ test("a session that failed to open its results replays to the same failure", as
   writeFileSync(results, "not HDF5");
   const h = withThemeTarget(harness());
   const report = recordBugs(h.store, new EventTarget());
-  h.effects.openSet({ model: FRAMES[0], results, geometry: null });
+  h.effects.openSet({ model: FRAMES.model, results, geometry: null });
   await until(() => h.store.get().artifacts.results?.status === "failed" && h.store.get().artifacts.model?.status === "ready", "the failed open");
   h.store.dispatch({ type: "setTheme", theme: "light" });
-  const bug = { ...JSON.parse(report().text), files: { model: { path: FRAMES[0], size: null, mtimeMs: null }, results: { path: results, size: null, mtimeMs: null } } } as BugFile;
+  const bug = { ...JSON.parse(report().text), files: { model: { path: FRAMES.model, size: null, mtimeMs: null }, results: { path: results, size: null, mtimeMs: null } } } as BugFile;
   h.effects.dispose();
   h.host.close();
   assert.equal(bug.facts.files.results?.status, "failed");

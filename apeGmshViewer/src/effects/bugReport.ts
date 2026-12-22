@@ -16,6 +16,8 @@ export function recordBugs(store: Store, page: Pick<EventTarget, "addEventListen
   store.observe(log.observe);
   const errors: PageError[] = [];
   const keep = (err: unknown, said?: string) => {
+    // The browser's notice that a resize will be told next frame, not a failure.
+    if (said?.startsWith("ResizeObserver loop")) return;
     const stack = err instanceof Error && err.stack ? err.stack.slice(0, STACK_CHARS) : null;
     errors.push({ t: Math.round(performance.now()), message: (said || thrownText(err)).slice(0, MESSAGE_CHARS), stack });
     if (errors.length > MAX_ERRORS) errors.shift();

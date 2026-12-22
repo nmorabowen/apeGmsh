@@ -49,10 +49,12 @@ function staleUploads(scene: THREE.Object3D, seen: WeakMap<object, { version: nu
   return stale;
 }
 
+/** The section planes `v` cuts what it draws with, as one string. */
+export const planesOf = (v: ReturnType<typeof viewportOver>): string => (v.viewport as unknown as { clip: { planes: { normal: { x: number; y: number; z: number }; constant: number }[] } }).clip.planes.map((p) => `${p.normal.x},${p.normal.y},${p.normal.z},${p.constant}`).join(";");
+
 /** Watch `v`'s renders from now on. */
 export function watchFrames(v: ReturnType<typeof viewportOver>): { changed(): boolean; stale: string[] } {
-  const planes = () => (v.viewport as unknown as { clip: { planes: { normal: { x: number; y: number; z: number }; constant: number }[] } }).clip.planes.map((p) => `${p.normal.x},${p.normal.y},${p.normal.z},${p.constant}`).join(";");
-  const now = () => `${digest(drawnBy(v.viewport))}|${planes()}`;
+  const now = () => `${digest(drawnBy(v.viewport))}|${planesOf(v)}`;
   let drawn = now();
   const uploads = new WeakMap<object, { version: number; bytes: number }>();
   const stale: string[] = [];

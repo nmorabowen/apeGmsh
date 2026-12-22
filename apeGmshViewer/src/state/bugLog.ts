@@ -4,8 +4,8 @@
 // - the rest, what the effects and the viewport report and the actions the effects send on their own, as time, type
 //   and a short key only: a timeline to read. Payloads are never kept (a model, a step), and a replay's own effects
 //   and viewport send those again.
-// The log starts again when another model is opened. What it can no longer hold is counted (`dropped`), so a replay of
-// a cut log says so.
+// The log starts again when another model is opened. At its cap it folds the older drags and playback to where they ended
+// (`folded`), then lets the oldest go (`dropped`), so a replay of such a log says so.
 
 import { initialState } from "./reduce/initial.ts";
 import type { Origin } from "./store.ts";
@@ -83,7 +83,7 @@ export interface BugAction {
   e: Event;
   /** it changed nothing (a no-op, or the reducer refused it) */
   noop?: true;
-  /** the consecutive ones of its type this one, the last, stands for */
+  /** the ones of its type (and plane) this one, the last of a run, stands for */
   of?: number;
 }
 
@@ -95,16 +95,18 @@ export interface BugAnswer {
   key: string;
 }
 
-/** The slices that outlive the model they were set on, so a session on a second model may not start at the defaults. */
+/** The slices that outlive the model they were set on, so a session on a second model may not start at the defaults; and how the selection picks (`selectionKept`). */
 const KEPT = ["theme", "visibility", "deform", "clip", "contour", "lineDiagram", "nodes", "gaussPoints", "supports", "principal", "cracks", "reactions", "vectors", "springs", "hinges", "loads", "windows"] as const satisfies readonly (keyof State)[];
 
 interface BugLogData {
   /** the kept slices that were not at their defaults when the log began */
-  start: Partial<Pick<State, (typeof KEPT)[number]>>;
+  start: Partial<Pick<State, (typeof KEPT)[number] | "selection">>;
   actions: BugAction[];
   answers: BugAnswer[];
   /** the oldest entries let go at the cap; a replay of a log with dropped actions is not the session */
   dropped: { actions: number; answers: number };
+  /** the gestures folded at the cap into a later one of their run (`CONTINUOUS`): the setup stays, how the time passed is gone */
+  folded: number;
   /** why the recorder missed an event, the first time it did; null when it never did */
   broken: string | null;
 }
@@ -113,6 +115,13 @@ interface BugLogData {
 export const BUG_LOG_CAPS = { actions: 5000, answers: 5000, names: 1_000_000 };
 /** A run of these is one gesture: only where the pointer or the camera ended matters. */
 const RUNS: ReadonlySet<EventType> = new Set(["hover", "cameraMoved"]);
+/** What a drag or playback sends many of, each setting its value whole: in a run of these the last of each kind (and plane) says where it ended. */
+const CONTINUOUS: ReadonlySet<EventType> = new Set([...RUNS, "setResultStep", "setAemOutput", "setParticleOutput", "setDeformScale", "setLineDiagramScale", "setOpacity", "setNodeSize", "setGaussSize", "setClipOffset", "setClipPose", "setBuildingDepth", "setBuildingOffset"]);
+/** The answers a replay waits by: they stay when the timeline is cut. */
+const FILE_ANSWERS: ReadonlySet<EventType> = new Set(["fileOpened", "setLoaded", "fileLoaded", "fileFailed", "resultsLoaded", "particlesLoaded", "particlesFailed", "aemLoaded", "aemFailed"]);
+
+/** `s.selection` as a session on another model meets it: what is picked goes with the model, how it is picked stays. */
+const selectionKept = (s: State): State["selection"] => ({ ...initialState.selection, active: s.selection.active, through: s.selection.through, lasso: s.selection.lasso });
 
 const namesIn = (e: Event): number => Object.values(e).reduce<number>((n, v) => n + (Array.isArray(v) ? v.length : 0), 0);
 
@@ -157,8 +166,10 @@ export class BugLog {
   }
 
   private begin(s: State): void {
-    const start = Object.fromEntries(KEPT.filter((k) => s[k] !== initialState[k]).map((k) => [k, s[k]]));
-    this.data = { start, actions: [], answers: [], dropped: { actions: 0, answers: 0 }, broken: this.data?.broken ?? null };
+    const start: BugLogData["start"] = Object.fromEntries(KEPT.filter((k) => s[k] !== initialState[k]).map((k) => [k, s[k]]));
+    const { active, through, lasso } = initialState.selection;
+    if (s.selection.active !== active || s.selection.through !== through || s.selection.lasso !== lasso) start.selection = selectionKept(s);
+    this.data = { start, actions: [], answers: [], dropped: { actions: 0, answers: 0 }, folded: 0, broken: null };
     this.began = this.now();
     this.count = this.names = 0;
     this.last = null;
@@ -174,7 +185,7 @@ export class BugLog {
       else {
         this.data.answers.push({ n, t, type: e.type, key: keyOf(e) });
         if (this.data.answers.length > this.caps.answers) {
-          this.data.answers.shift();
+          this.data.answers.splice(Math.max(0, this.data.answers.findIndex((x) => !FILE_ANSWERS.has(x.type))), 1);
           this.data.dropped.answers++;
         }
       }
@@ -199,10 +210,31 @@ export class BugLog {
     actions.push(a);
     this.last = { action: a, met: s };
     this.names += namesIn(a.e);
+    if (actions.length > this.caps.actions) this.fold();
     while (actions.length > this.caps.actions || (this.names > this.caps.names && actions.length > 1)) {
       this.names -= namesIn(actions.shift()!.e);
       dropped.actions++;
     }
+  }
+
+  /** The older half of the log, its runs of `CONTINUOUS` gestures folded to the last of each kind (and plane). */
+  private fold(): void {
+    const { actions } = this.data;
+    const kept: BugAction[] = [], run = new Map<string, BugAction>();
+    for (const a of actions.splice(0, actions.length >> 1).reverse()) {
+      if (!CONTINUOUS.has(a.e.type)) run.clear();
+      const kind = `${a.e.type}|${"id" in a.e ? a.e.id : ""}`;
+      const later = run.get(kind);
+      if (later === undefined) {
+        kept.push(a);
+        if (CONTINUOUS.has(a.e.type)) run.set(kind, a);
+      } else {
+        later.of = (later.of ?? 1) + (a.of ?? 1);
+        this.names -= namesIn(a.e);
+        this.data.folded++;
+      }
+    }
+    actions.unshift(...kept.reverse());
   }
 
   /** The log as it stands; `s` is the state now. */
