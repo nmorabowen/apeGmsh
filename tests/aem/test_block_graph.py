@@ -14,6 +14,7 @@ from apeGmsh.mesh.aem import AEMBar, AEMMeshWarning, AEMRegion, build_block_grap
 from apeGmsh.mesh.aem._pairs import box_pairs
 from apeGmsh.mesh.FEMData import FEMData
 
+SQUARE = [(0, 0), (1, 0), (1, 1), (0, 1)]
 WALL = AEMRegion("Wall", material="concrete", density=2400.0, thickness=0.2)
 
 
@@ -163,10 +164,32 @@ def test_coincident_faces_with_separate_nodes_are_reported():
         assert build_block_graph(fem, [WALL], bond_nonconforming=False).num_interfaces == 0
 
 
+def _turned(xy, degrees, about):
+    a = np.radians(degrees)
+    rot = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+    return (np.asarray(xy, float) - about) @ rot.T + about
+
+
+def test_a_corner_that_grazes_a_face_is_not_bonded():
+    corner = np.array([1.0, 1.0 - 5e-6])
+    wedge = _turned([(1, 1), (2, 1), (2, 2), (1, 2)] + np.array([0, -5e-6]), -7.0, corner)
+    xy = np.vstack([SQUARE, wedge])
+    xy[4:, 0] += 1.0 - xy[4:, 0].min()
+    assert _quiet(_fem(xy, [(0, 1, 2, 3), (4, 5, 6, 7)]), [WALL]).num_interfaces == 0
+    xy = SQUARE + [(-1.4557, -20.0), (-0.4557, -20.0), (1.2, -0.1), (1.000000614, 5e-6)]
+    assert _quiet(_fem(xy, [(0, 1, 2, 3), (4, 5, 6, 7)]), [WALL]).num_interfaces == 0
+
+
+def test_a_support_on_a_bonded_seam_is_refused_like_one_on_a_shared_face():
+    xy = [(0, 0), (1, 0), (1, 1), (0, 1), (1, 0), (2, 0), (2, 1), (1, 1)]
+    fem = _fem(xy, [(0, 1, 2, 3), (4, 5, 6, 7)], nodes={"Seam": [2, 3, 5, 8]})
+    with pytest.raises(ValueError, match="AEM.SUPPORT"):
+        _quiet(fem, [WALL], supports={"Seam": (1, 1, 1)})
+    g = _quiet(fem, [WALL], supports={"Seam": (1, 1, 1)}, bond_nonconforming=False)
+    assert g.fixity.all()
+
+
 # --- G3: bad cells are refused by name -------------------------------------
-
-SQUARE = [(0, 0), (1, 0), (1, 1), (0, 1)]
-
 
 @pytest.mark.parametrize("code, xy, cells, named", [
     ("CONCAVE_CELL", [(0, 0), (1, 0), (0.2, 0.2), (0, 1), (1, 1)], [(0, 1, 2, 3), (1, 4, 3, 2)],
@@ -176,6 +199,11 @@ SQUARE = [(0, 0), (1, 0), (1, 1), (0, 1)]
     ("SLIVER_CELL", [(0, 0), (1, 0), (1, 1), (1e-3, 1), (0, 1)], [(0, 1, 2, 3), (0, 3, 4)],
      r": 1$"),
     ("SLIVER_CELL", SQUARE[:1] * 3, [(0, 1, 2)], r": 1$"),
+    ("SLIVER_CELL", [(0, 0), (1, 0), (0.5, 1), (0.5, 1)], [(0, 1, 2, 3)], r": 1$"),
+    ("SLIVER_CELL", SQUARE, [(0, 1, 2, 2)], r": 1$"),
+    ("OVERLAP", [(0, 0), (1e3, 0), (1e3, 1e3), (0, 1e3), (999.9998, 500), (1000.0008, 500),
+                 (1000.0008, 500.001), (999.9998, 500.001)], [(0, 1, 2, 3), (4, 5, 6, 7)],
+     r": 1/2$"),
     ("OVERLAP", SQUARE + [(0.5, 0), (1.5, 0), (1.5, 1), (0.5, 1)], [(0, 1, 2, 3), (4, 5, 6, 7)],
      r": 1/2$"),
     ("OVERLAP", SQUARE, [(0, 1, 2, 3), (0, 1, 2, 3)], r": 1/2$"),
@@ -239,25 +267,22 @@ def test_crossings_form_a_path_from_the_first_block_to_the_last(mesh):
     rng = np.random.default_rng(11)
     centre = np.array([xy[list(c)].mean(axis=0) for c in cells])
     bars, ends = [], []
-    while len(bars) < 200:
+    while len(ends) < 200:
         a, b = rng.choice(len(cells), 2, replace=False)
         path = [centre[a], centre[b]]
-        if len(bars) % 2:
+        if len(ends) % 2:
             path.insert(1, xy[rng.integers(len(xy))])
-        bars.append(AEMBar(path, 1e-4, "steel"))
+        # A quarter of the paths are two bars that meet at the node.
+        parts = [path[:2], path[1:]] if len(ends) % 4 == 3 else [path]
+        bars += [AEMBar(p, 1e-4, "steel", str(len(ends))) for p in parts]
         ends.append((a, b))
     fem = _fem(xy, cells)
     g = _quiet(fem, [WALL], bars=bars)
-    checked = 0
+    owner = np.array([int(name) for name in g.bar_names])[g.crossing_bars]
     for k, (a, b) in enumerate(ends):
-        hit = g.interface_blocks[g.crossing_interfaces[g.crossing_bars == k]]
+        hit = g.interface_blocks[g.crossing_interfaces[owner == k]]
         degree = np.bincount(hit.ravel(), minlength=g.num_blocks) % 2
-        middle = bars[k].points[1]
-        if len(bars[k].points) == 3 and (min(middle) == 0.0 or max(middle) == 1.0):
-            continue  # a node on the outline may put part of the bar outside
         assert set(np.flatnonzero(degree)) == {a, b}
-        checked += 1
-    assert checked > 150
 
 
 def test_bars_meeting_on_a_face_give_one_crossing():
@@ -267,11 +292,78 @@ def test_bars_meeting_on_a_face_give_one_crossing():
     assert _steel_across(g, axis=0, at=0.5) == pytest.approx(1e-4)
 
 
+def _cuts(g):
+    """Bar area across x = 0.5 and across y = 0.5 of a 2x2 unit grid."""
+    return [_steel_across(g, axis=k, at=0.5) for k in (0, 1)]
+
+
+@pytest.mark.parametrize("turn", range(4))
+@pytest.mark.parametrize("back", [False, True])
+@pytest.mark.parametrize("points, cuts", [
+    ([(0, 0), (1, 0), (1, 1), (0, 1), (0, 0)], (2, 2)),        # a closed stirrup
+    ([(0, 1), (0, 0), (1, 0), (1, 1)], (1, 2)),                # a U-bar
+    ([(0.4995, 0), (0.4995, 1), (0.501, 1)], (1, 1)),          # a short hook on the outline
+    ([(0.4996, 1), (0.5004, 1)], (1, 0)),                      # a short bar on the outline
+    ([(x, 1) for x in np.linspace(0.1, 0.9, 802)], (1, 0)),    # an outline bar in many pieces
+])
+def test_every_leg_on_the_outline_counts(points, cuts, turn, back):
+    path = _turned(points, 90.0 * turn, np.array([0.5, 0.5]))[::-1 if back else 1]
+    g = _quiet(_fem(*_grid(2, 2)), [WALL], bars=[AEMBar(path, 1.0, "steel")])
+    assert _cuts(g) == pytest.approx(cuts[::-1] if turn % 2 else cuts)
+
+
+@pytest.mark.parametrize("start", range(4))
+def test_a_ring_around_an_opening_keeps_all_its_legs(start):
+    xy, cells = _grid(6, 6, lx=3.0, ly=3.0)
+    centre = np.array([xy[list(c)].mean(axis=0) for c in cells])
+    cells = [c for c, m in zip(cells, centre) if not (1 < m[0] < 2 and 1 < m[1] < 2)]
+    ring = [(1, 1), (2, 1), (2, 2), (1, 2)]
+    ring = ring[start:] + ring[:start + 1]
+    line = AEMBar([(0.2, 1), (2.8, 1)], 1.0, "steel")   # and a bar along one edge of it
+    g = _quiet(_fem(xy, cells), [WALL], bars=[AEMBar(ring, 1.0, "steel")])
+    assert [_steel_across(g, axis=k, at=1.5) for k in (0, 1)] == [2.0, 2.0]
+    g = _quiet(_fem(xy, cells), [WALL], bars=[line])
+    assert [_steel_across(g, axis=0, at=x) for x in (0.5, 1.0, 1.5, 2.0, 2.5)] == [1.0] * 5
+
+
+@pytest.mark.parametrize("swap", [False, True])
+@pytest.mark.parametrize("one, other", [
+    ([(0.1, 1.0), (0.4, 1.0), (0.5, 0.6)], [(0.5, 0.6), (0.9, 0.6)]),
+    ([(0.1, 0.6), (0.5, 0.6)], [(0.5, 0.6), (1.0, 0.6), (1.0, 0.1)]),
+    ([(0.1, 1.0), (0.5, 1.0)], [(0.5, 1.0), (0.9, 0.7)]),
+    ([(0.1, 1.0), (0.5, 1.0)], [(0.9, 1.0), (0.5, 1.0)]),
+])
+def test_two_bars_that_meet_act_as_one(one, other, swap):
+    """Wherever the joint falls, and whichever leg is on the outline."""
+    bars = [AEMBar(p, 1.0, "steel") for p in ((other, one) if swap else (one, other))]
+    g = _quiet(_fem(*_grid(2, 2)), [WALL], bars=bars)
+    assert _cuts(g)[0] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("degrees", [0.0, 37.2011, 37.2, 45.0, 52.8, 127.2])
+def test_a_bar_on_a_mesh_line_never_crosses_the_line_itself(degrees):
+    xy, cells = _grid(2, 2)
+    xy = _turned(xy, degrees, np.zeros(2))
+    path = _turned([(0.1, 0.5), (0.9, 0.5)], degrees, np.zeros(2))
+    g = _quiet(_fem(xy, cells), [WALL], bars=[AEMBar(path, 1.0, "steel")])
+    assert len(g.crossing_areas) == 1
+
+
 def test_a_hairpin_crosses_the_same_face_twice():
     pin = AEMBar([(0.2, 0.1), (0.8, 0.1), (0.8, 0.4), (0.2, 0.4)], 1e-4, "steel", "pin")
     g = build_block_graph(_fem(*_grid(2, 2)), [WALL], bars=[pin])
     np.testing.assert_allclose(g.crossing_points, [(0.5, 0.1), (0.5, 0.4)], atol=1e-3)
     np.testing.assert_allclose(g.crossing_axes, [(1, 0), (-1, 0)], atol=1e-12)
+
+
+@pytest.mark.parametrize("tip", [(0.5, 0.25), (0.25, 0.5), (0.5, 0.5)])
+@pytest.mark.parametrize("sx, sy", [(1, 1), (-1, 1), (1, -1), (-1, -1)])
+def test_a_bend_that_only_touches_a_face_does_not_cross_it(tip, sx, sy):
+    """Both ends are in one block, so no crack separates them."""
+    end = np.array(tip) + 0.1 * np.array([sx, sy])
+    bar = [end, tip, end + [0.05 * sx, 0.0]]
+    g = _quiet(_fem(*_grid(2, 2)), [WALL], bars=[AEMBar(bar, 1.0, "steel")])
+    assert len(g.crossing_areas) == 0
 
 
 def test_a_bar_that_crosses_nothing_is_reported():
@@ -325,6 +417,12 @@ def test_cells_outside_the_regions_are_left_alone():
     assert g.interface_thickness.tolist() == [0.2]
     assert g.material_names == ("concrete",)
     assert g.block_tags.tolist() == [9, 10] and g.interface_tags.tolist() == [4]
+
+
+def test_each_region_keeps_its_own_material():
+    pair = [AEMRegion("A", "brick", 1800.0, 0.2), AEMRegion("B", "concrete", 2400.0, 0.2)]
+    g = build_block_graph(_two_regions(), pair, joints={("concrete", "brick"): "mortar"})
+    assert g.region_materials == ("brick", "concrete") and g.material_names == ("mortar",)
 
 
 def test_two_materials_need_a_joint_rule():

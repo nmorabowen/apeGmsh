@@ -25,6 +25,7 @@ _CELL_TYPES = ("tri3", "quad4")
 # Lengths below are fractions of the local face length, so no result depends on
 # the unit system.
 _BOND_TOL = 1e-6   # faces closer than this touch
+_BOND_COS = 1.0 - 1e-6  # and are parallel within 0.08 degrees
 _GAP_WARN = 1e-2   # unbonded faces closer than this are reported
 # The least shape measure of a cell: the smaller of area / diameter**2 and
 # shortest edge / diameter. An equilateral triangle has 0.43, a 1:20 brick 0.05.
@@ -83,8 +84,8 @@ def _group_ids(fem: FEMData, name: str, *, cells: bool) -> set[int] | None:
 
 def _collect_cells(
     fem: FEMData, regions: Sequence[AEMRegion],
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Cell ids, corner node ids (a triangle repeats its last) and regions, by cell id."""
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Cell ids, corner node ids (a triangle repeats its last), is-triangle, regions; by id."""
     region_of: dict[int, int] = {}
     for r, region in enumerate(regions):
         ids = _group_ids(fem, region.target, cells=True)
@@ -96,7 +97,7 @@ def _collect_cells(
         region_of.update(dict.fromkeys(ids, r))
 
     wanted = np.fromiter(region_of, dtype=np.int64, count=len(region_of))
-    all_ids, all_nodes = [], []
+    all_ids, all_nodes, all_tri = [], [], []
     for group in fem.elements:
         if group.dim != 2:
             continue
@@ -109,14 +110,17 @@ def _collect_cells(
         conn = group.connectivity[mask]
         all_ids.append(group.ids[mask])
         all_nodes.append(conn[:, [0, 1, 2, 2]] if conn.shape[1] == 3 else conn)
+        all_tri.append(np.full(len(conn), conn.shape[1] == 3))
     cells = np.concatenate(all_ids)
     order = np.argsort(cells)
     cells = cells[order]
     region = np.array([region_of[int(c)] for c in cells], dtype=np.int64)
-    return cells, np.concatenate(all_nodes)[order], region
+    return cells, np.concatenate(all_nodes)[order], np.concatenate(all_tri)[order], region
 
 
-def _check_shape(cells: np.ndarray, quads: np.ndarray, area: np.ndarray) -> None:
+def _check_shape(
+    cells: np.ndarray, quads: np.ndarray, triangle: np.ndarray, area: np.ndarray,
+) -> None:
     """Refuse cells that are not convex, or too thin."""
     edges = np.roll(quads, -1, axis=1) - quads
     length = np.linalg.norm(edges, axis=2)
@@ -128,8 +132,7 @@ def _check_shape(cells: np.ndarray, quads: np.ndarray, area: np.ndarray) -> None
     if concave.any():
         _refuse("CONCAVE_CELL", "blocks must be convex, but these cells are concave or "
                 "cross themselves", cells[concave])
-    tri = quads[:, 2] == quads[:, 3]
-    length[tri.all(axis=1), 2] = np.inf  # the repeated corner of a triangle
+    length[triangle, 2] = np.inf  # the repeated corner of a triangle
     with np.errstate(divide="ignore", invalid="ignore"):
         shape = np.minimum(area / diameter**2, length.min(axis=1) / diameter)
     thin = ~(shape >= MIN_SHAPE)
@@ -141,12 +144,15 @@ def _check_shape(cells: np.ndarray, quads: np.ndarray, area: np.ndarray) -> None
 def _check_overlap(cells: np.ndarray, quads: np.ndarray) -> None:
     """Refuse cells that share area. Convex shapes overlap iff no edge separates them."""
     lo, hi = quads.min(axis=1), quads.max(axis=1)
-    # Boxes that only touch cannot hold overlapping cells; dropping them here
-    # leaves almost nothing to test on a regular grid.
-    pad = 0.5 * _BOND_TOL * (hi - lo).max(axis=1)[:, None]
-    i, j = box_pairs(lo + pad, hi - pad, lo + pad, hi - pad)
+    i, j = box_pairs(lo, hi, lo, hi)
     keep = i < j
     i, j = i[keep], j[keep]
+    # Boxes that only touch cannot hold overlapping cells; dropping them here
+    # leaves almost nothing to test on a regular grid. The smaller cell sets the scale.
+    size = np.minimum(*((hi - lo).max(axis=1)[k] for k in (i, j)))
+    shared = (np.minimum(hi[i], hi[j]) - np.maximum(lo[i], lo[j])).min(axis=1)
+    keep = shared > _BOND_TOL * size
+    i, j, size = i[keep], j[keep], size[keep]
     depth = np.full(len(i), np.inf)
     for own, other in ((i, j), (j, i)):
         for m in range(4):
@@ -157,7 +163,6 @@ def _check_overlap(cells: np.ndarray, quads: np.ndarray) -> None:
             normal = np.stack([edge[:, 1], -edge[:, 0]], axis=1)[ok] / length[ok, None]
             reach = np.einsum("nvk,nk->nv", quads[other[ok]] - p[ok, None], normal).min(axis=1)
             depth[ok] = np.minimum(depth[ok], -reach)
-    size = np.minimum(*((hi - lo).max(axis=1)[k] for k in (i, j)))
     bad = depth > _BOND_TOL * size
     if bad.any():
         _refuse("OVERLAP", "cells overlap",
@@ -195,7 +200,11 @@ def _match_edges(edges: _Edges) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 def _facing_edges(edges: _Edges) -> tuple[np.ndarray, ...]:
-    """Overlapping, opposite outline edges: ``i, j``, the overlap on ``i``, gap, short length."""
+    """Overlapping, opposite outline edges.
+
+    Returns ``i, j``, the overlap on ``i``, the gap, the shorter length, and
+    whether the two are parallel enough to be one face.
+    """
     p, d = edges.p[:, 0], edges.p[:, 1] - edges.p[:, 0]
     length = np.linalg.norm(d, axis=1)
     pad = (_GAP_WARN * length)[:, None]
@@ -204,20 +213,22 @@ def _facing_edges(edges: _Edges) -> tuple[np.ndarray, ...]:
     keep = edges.block[i] < edges.block[j]
     i, j = i[keep], j[keep]
     t = d / length[:, None]
-    keep = np.einsum("nk,nk->n", t[i], t[j]) < -0.99
-    i, j = i[keep], j[keep]
+    cosine = -np.einsum("nk,nk->n", t[i], t[j])
+    keep = cosine > 0.99
+    i, j, cosine = i[keep], j[keep], cosine[keep]
     along = np.stack([np.einsum("nk,nk->n", edges.p[j, m] - p[i], t[i]) for m in (1, 0)], axis=1)
     s0, s1 = np.maximum(along[:, 0], 0.0), np.minimum(along[:, 1], length[i])
     short = np.minimum(length[i], length[j])
     keep = s1 - s0 > _BOND_TOL * short
-    i, j, along, s0, s1, short = (v[keep] for v in (i, j, along, s0, s1, short))
+    i, j, along, s0, s1, short, cosine = (
+        v[keep] for v in (i, j, along, s0, s1, short, cosine))
     # Distance from edge i to edge j at the two ends of the overlap.
     normal = np.stack([t[i, 1], -t[i, 0]], axis=1)
     off = np.stack([np.einsum("nk,nk->n", edges.p[j, m] - p[i], normal) for m in (1, 0)], axis=1)
     slope = (off[:, 1] - off[:, 0]) / (along[:, 1] - along[:, 0])
     ends = np.stack([off[:, 0] + (s - along[:, 0]) * slope for s in (s0, s1)], axis=1)
     overlap = np.stack([p[i] + s[:, None] * t[i] for s in (s0, s1)], axis=1)
-    return i, j, overlap, np.abs(ends).max(axis=1), short
+    return i, j, overlap, np.abs(ends).max(axis=1), short, cosine >= _BOND_COS
 
 
 def _apply_supports(
@@ -317,7 +328,7 @@ def build_block_graph(
         _positive(r.thickness, f"thickness of region {r.target!r}")
 
     # Blocks.
-    cells, nodes, region = _collect_cells(fem, regions)
+    cells, nodes, triangle, region = _collect_cells(fem, regions)
     node_ids = np.asarray(fem.nodes.ids, dtype=np.int64)
     by_id = np.argsort(node_ids)
     xyz = np.asarray(fem.nodes.coords, dtype=np.float64)[
@@ -327,7 +338,6 @@ def build_block_graph(
     if tilted.any():
         _refuse("NOT_IN_XY", "2D cells must lie in the plane z = 0", cells[tilted])
     quads = xyz[..., :2]
-    triangle = nodes[:, 2] == nodes[:, 3]
 
     local = quads - quads[:, :1]  # keeps the integrals exact far from the origin
     following = np.roll(local, -1, axis=1)
@@ -339,7 +349,7 @@ def build_block_graph(
     quads = np.take_along_axis(quads, flip[..., None], axis=1)
     nodes = np.take_along_axis(nodes, flip, axis=1)
     area = np.abs(area)
-    _check_shape(cells, quads, area)
+    _check_shape(cells, quads, triangle, area)
     _check_overlap(cells, quads)
 
     local = quads - quads[:, :1]
@@ -363,8 +373,8 @@ def build_block_graph(
     faces = edges.p[i]
     clipped = np.zeros(len(pairs), dtype=bool)
     if bond_nonconforming:
-        i, j, overlap, gap, short = _facing_edges(outline)
-        touch = gap <= _BOND_TOL * short
+        i, j, overlap, gap, short, parallel = _facing_edges(outline)
+        touch = parallel & (gap <= _BOND_TOL * short)
         whole = np.linalg.norm(overlap[:, 1] - overlap[:, 0], axis=1)
         full = [np.linalg.norm(outline.p[k, 1] - outline.p[k, 0], axis=1) for k in (i, j)]
         seam = touch & (np.abs(whole - np.maximum(*full)) <= _BOND_TOL * short)
@@ -383,6 +393,11 @@ def build_block_graph(
             pairs, np.stack([outline.block[i[touch]], outline.block[j[touch]]], axis=1)])
         faces = np.concatenate([faces, overlap[touch]])
         clipped = np.concatenate([clipped, np.ones(int(touch.sum()), dtype=bool)])
+        # A face bonded over its whole length is no longer outline.
+        ends = np.concatenate([i[touch], j[touch]])
+        bonded = np.bincount(ends, np.tile(whole[touch], 2), len(alone))
+        length = np.linalg.norm(outline.p[:, 1] - outline.p[:, 0], axis=1)
+        outline = outline[bonded < (1.0 - 10.0 * _BOND_TOL) * length]
     order = np.lexsort((faces[:, 0, 1], faces[:, 0, 0], pairs[:, 1], pairs[:, 0]))
     pairs, faces, clipped = pairs[order], faces[order], clipped[order]
     d = faces[:, 1] - faces[:, 0]
@@ -409,7 +424,7 @@ def build_block_graph(
             raise ValueError(f"bar {label} repeats a point")
         paths.append(path)
     names = tuple(bar.name or f"#{k}" for k, bar in enumerate(bars))
-    hit, which, points, axes = bar_crossings(paths, faces, quads)
+    hit, which, points, axes = bar_crossings(paths, faces, pairs, quads)
     missed = [names[k] for k in np.setdiff1d(np.arange(len(bars)), which)]
     if missed:
         notes.append(f"AEM.REBAR_NO_HIT: {len(missed)} bar(s) cross no interface, for example "
@@ -444,7 +459,8 @@ def build_block_graph(
         interface_clipped=clipped,
         crossing_interfaces=hit, crossing_bars=which, crossing_points=points, crossing_axes=axes,
         crossing_areas=np.array([float(bar.area) for bar in bars])[which],
-        region_names=tuple(r.target for r in regions), material_names=material_names,
+        region_names=tuple(r.target for r in regions),
+        region_materials=tuple(r.material for r in regions), material_names=material_names,
         bar_names=names, bar_materials=tuple(bar.material for bar in bars), warnings=tuple(notes))
     for note in notes:
         warnings.warn(note, AEMMeshWarning, stacklevel=2)

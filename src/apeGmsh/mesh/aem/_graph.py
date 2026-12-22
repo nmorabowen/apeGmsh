@@ -68,7 +68,8 @@ class BlockGraph:
     crossing_areas: np.ndarray       # (nr,)
 
     region_names: tuple[str, ...]
-    material_names: tuple[str, ...]  # matrix material labels
+    region_materials: tuple[str, ...]  # matrix material label of each region
+    material_names: tuple[str, ...]  # interface material labels
     bar_names: tuple[str, ...]
     bar_materials: tuple[str, ...]   # one label per bar
     warnings: tuple[str, ...]
@@ -118,12 +119,16 @@ class BlockGraph:
             need(np.all(np.diff(tags) > 0), f"{name} tags are not strictly increasing")
             need(not len(tags) or (tags[0] >= 1 and tags[-1] <= MAX_TAG),
                  f"{name} tags leave the range 1 to {MAX_TAG}")
-        for name in ("centroids", "vertices", "face_points", "crossing_points"):
+        for name in ("centroids", "vertices", "face_points", "crossing_points", "support_offset"):
             need(np.all(np.isfinite(getattr(self, name))), f"{name} has a non-finite value")
         for name in ("thickness", "density", "volume", "mass", "inertia",
-                     "interface_springs", "lengths", "crossing_areas"):
+                     "interface_springs", "interface_thickness", "lengths", "crossing_areas"):
             need(np.all(getattr(self, name) > 0), f"{name} has a value that is not positive")
         pairs = self.interface_blocks
         need(np.all((pairs[:, 0] < pairs[:, 1]) & (pairs[:, 0] >= 0)
                     & (pairs[:, 1] < self.num_blocks)), "an interface names a bad block pair")
-        need(np.allclose(np.linalg.norm(self.normals, axis=1), 1.0), "a normal is not a unit vector")
+        need(np.all(self.support_offset >= 0), "support_offset has a negative value")
+        need(len(self.region_materials) == len(self.region_names), "a region has no material")
+        for name in ("normals", "crossing_axes"):
+            need(np.allclose(np.linalg.norm(getattr(self, name), axis=1), 1.0),
+                 f"{name} has a vector that is not a unit vector")

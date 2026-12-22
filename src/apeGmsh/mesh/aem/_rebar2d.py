@@ -3,10 +3,11 @@
 A bar can pass exactly through a mesh node, lie on a mesh line or end on a face.
 Deciding those cases one face at a time loses steel: a bar through the corner of
 four blocks belongs to both mesh lines, and one of the two cuts would be left
-without it. So the bar is followed as a path. Each bar is moved, whole, by a
-distance far below the block size, in a direction no mesh is aligned with. It
-then crosses faces one at a time, and any crack that separates its two ends
-cuts the full bar area.
+without it. So the bar is followed as a path, moved off the mesh by a distance
+far below the block size. Every segment moves the same way, except one that would
+leave the blocks: it takes the other side of its own line. Corners follow from
+the segments they join. The path then crosses faces one at a time, and any crack
+that separates its two ends cuts the full bar area.
 """
 from __future__ import annotations
 
@@ -14,10 +15,12 @@ import numpy as np
 
 from ._pairs import box_pairs
 
-# Shift as a fraction of the median face length. It must stay well above the
-# tolerance that bonds faces (1e-6) and well below any real cover.
-_SHIFT = 1e-4
-_DIRECTIONS = np.array([[1, 1], [-1, -1], [1, -1], [-1, 1]]) * [0.7965, 0.6046]
+# Shift as a fraction of the median face length. It must stay above the tolerance
+# that bonds faces (1e-6) and well below any real cover.
+_SHIFT = 1e-5
+_ANGLES = np.radians(37.2 + np.arange(37) * 180.0 / 37)  # directions to choose from
+_CLEAR = np.radians(1.0)
+_PARALLEL = 0.2  # two directions with a smaller sine count as parallel
 
 
 def _cross(u: np.ndarray, v: np.ndarray) -> np.ndarray:
@@ -56,11 +59,154 @@ def _inside_length(a: np.ndarray, b: np.ndarray, quads: np.ndarray, size: float)
     return np.bincount(s, inside, len(a)) * np.linalg.norm(b - a, axis=1)
 
 
+def _in_a_block(points: np.ndarray, quads: np.ndarray) -> np.ndarray:
+    n, k = box_pairs(points, points, quads.min(axis=1), quads.max(axis=1))
+    ok = np.ones(len(n), dtype=bool)
+    for m in range(4):
+        p = quads[k, m]
+        ok &= _cross(quads[k, (m + 1) % 4] - p, points[n] - p) >= 0
+    return np.bincount(n[ok], minlength=len(points)) > 0
+
+
+def _shift_direction(lines: np.ndarray) -> np.ndarray:
+    """A unit vector that is parallel to none of ``lines``, or as far from them as can be."""
+    angle = np.unique(np.arctan2(lines[:, 1], lines[:, 0]) % np.pi)
+    angle = np.concatenate([[angle[-1] - np.pi], angle, [angle[0] + np.pi]])
+    trial = _ANGLES % np.pi
+    k = np.searchsorted(angle, trial)
+    clear = np.minimum(trial - angle[k - 1], angle[k] - trial)
+    best = _ANGLES[np.argmax(clear >= min(_CLEAR, clear.max()))]
+    return np.array([np.cos(best), np.sin(best)])
+
+
+def _corner(
+    move: np.ndarray, normal: np.ndarray, turned: np.ndarray, k: np.ndarray, m: np.ndarray,
+) -> np.ndarray:
+    """Shift of the point shared by segments ``k`` and ``m``: it lies on both shifted lines."""
+    swap = turned[m] & ~turned[k]
+    k, m = np.where(swap, m, k), np.where(swap, k, m)
+    det = _cross(normal[k], normal[m])
+    flat = np.abs(det) < _PARALLEL
+    det = np.where(flat, 1.0, det)
+    ck, cm = (np.einsum("nk,nk->n", move[v], normal[v]) for v in (k, m))
+    x = (ck * normal[m, 1] - cm * normal[k, 1]) / det
+    y = (cm * normal[k, 0] - ck * normal[m, 0]) / det
+    return np.where(flat[:, None], move[k], np.stack([x, y], axis=1))
+
+
+def _keep_inside(
+    points: np.ndarray, shift: np.ndarray, move: np.ndarray, normal: np.ndarray,
+    k: np.ndarray, m: np.ndarray, quads: np.ndarray,
+) -> np.ndarray:
+    """Shifts of the points where ``k`` and ``m`` meet, none of which leaves the blocks.
+
+    A bar bent at the outline would otherwise pass from one block to the next
+    outside the model, and cross nothing.
+    """
+    shift = shift.copy()
+    out = np.flatnonzero(~_in_a_block(points + shift, quads))
+    trials = []
+    for v in (k[out], m[out]):  # first the shifts that keep a segment on its side
+        across = np.einsum("nk,nk->n", move[v], normal[v])[:, None] * normal[v]
+        trials += [move[v], 2.0 * across - move[v]]
+    for turn in np.arange(1, 16) * np.pi / 8:
+        c, s = np.cos(turn), np.sin(turn)
+        trials.append(move[k[out]] @ np.array([[c, s], [-s, c]]))
+    if len(out):
+        each = np.array(trials)
+        good = _in_a_block((points[out] + each).reshape(-1, 2), quads).reshape(len(each), -1)
+        found = good.any(axis=0)
+        shift[out[found]] = each[np.argmax(good, axis=0), np.arange(len(out))][found]
+    return shift
+
+
+def _off_the_mesh(
+    start: np.ndarray, end: np.ndarray, bar: np.ndarray, faces: np.ndarray, quads: np.ndarray,
+    size: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """The bar segments, moved off the mesh lines and nodes. Bars stay connected paths."""
+    d = end - start
+    length = np.linalg.norm(d, axis=1)
+    normal = np.stack([d[:, 1], -d[:, 0]], axis=1) / length[:, None]
+    base = _SHIFT * size * _shift_direction(np.concatenate([faces[:, 1] - faces[:, 0], d]))
+    off = (normal @ base)[:, None] * normal
+
+    # A segment on the outline takes the side with blocks. The slack ignores what
+    # a sideways move changes at the two ends.
+    slack = np.minimum(20.0 * _SHIFT * size, 0.5 * length)
+    inside = _inside_length(start + off, end + off, quads, size)
+    out = np.flatnonzero(inside < length - slack)
+    other = _inside_length(start[out] - off[out], end[out] - off[out], quads, size)
+    turned = np.zeros(len(start), dtype=bool)
+    turned[out] = other > inside[out] + slack[out]
+    move = np.where(turned[:, None], base - 2.0 * off, base)
+
+    at_start, at_end = move.copy(), move.copy()
+    k = np.flatnonzero(bar[1:] == bar[:-1])
+    at_end[k] = at_start[k + 1] = _keep_inside(
+        end[k], _corner(move, normal, turned, k, k + 1), move, normal, k, k + 1, quads)
+
+    # Bar ends at the same place move together, so bars that meet act as one. A
+    # closed stirrup meets itself.
+    first = np.flatnonzero(np.diff(bar, prepend=-1))
+    last = np.append(first[1:], len(bar)) - 1
+    segment = np.concatenate([first, last])
+    place = np.round(np.concatenate([start[first], end[last]]) / (1e-6 * size))
+    _, group = np.unique(place, axis=0, return_inverse=True)
+    order = np.argsort(group.ravel(), kind="stable")
+    met = []
+    for ends in np.split(order, np.flatnonzero(np.diff(group.ravel()[order])) + 1):
+        if len(ends) > 1:
+            ends = ends[np.argsort(~turned[segment[ends]], kind="stable")]
+            across = np.abs(_cross(normal[segment[ends[0]]], normal[segment[ends]])) >= _PARALLEL
+            met.append((ends, segment[ends[0]], segment[ends[np.argmax(across)]]))
+    if met:
+        k, m = (np.array([row[c] for row in met]) for c in (1, 2))
+        points = np.concatenate([start[first], end[last]])[[row[0][0] for row in met]]
+        shifts = _keep_inside(
+            points, _corner(move, normal, turned, k, m), move, normal, k, m, quads)
+        for (ends, _, _), shift in zip(met, shifts):
+            at_start[segment[ends[ends < len(first)]]] = shift
+            at_end[segment[ends[ends >= len(first)]]] = shift
+    return start + at_start, end + at_end
+
+
+def _drop_loops(
+    order: np.ndarray, bar: np.ndarray, blocks: np.ndarray, point: np.ndarray, near: float,
+) -> np.ndarray:
+    """``order`` (along the bars) without tiny loops that return to the block they left.
+
+    A bar bent on a mesh line or node only touches it there, but the shift can
+    push the bend through. ``blocks`` holds the block before and after each
+    crossing, so dropping a loop leaves the path connected.
+    """
+    step = np.linalg.norm(np.diff(point[order], axis=0), axis=1)
+    apart = (step >= near) | (np.diff(bar[order]) != 0)
+    # Crossings at one point can sort in the wrong order; those are not a loop.
+    apart |= blocks[order[1:], 0] != blocks[order[:-1], 1]
+    place = np.concatenate([[0], np.cumsum(apart)])
+    size = 2
+    while size <= int(np.bincount(place).max(initial=0)):
+        i = np.arange(len(order) - size + 1)
+        j = i + size - 1
+        loops = i[(place[i] == place[j]) & (blocks[order[i], 0] == blocks[order[j], 1])]
+        if len(loops):
+            keep = np.ones(len(order), dtype=bool)
+            for k in loops:
+                if keep[k:k + size].all():
+                    keep[k:k + size] = False
+            order, place, size = order[keep], place[keep], 2
+        else:
+            size += 1
+    return order
+
+
 def bar_crossings(
-    bars: list[np.ndarray], faces: np.ndarray, quads: np.ndarray,
+    bars: list[np.ndarray], faces: np.ndarray, pairs: np.ndarray, quads: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Crossings of polylines ``bars`` with ``faces`` (ni, 2, 2).
 
+    ``pairs`` holds the two blocks of each face; the first is on its left.
     Returns the interface, the bar, the point and the bar axis of each crossing,
     ordered by interface and bar, and along the bar where one crosses a face twice.
     """
@@ -71,22 +217,7 @@ def bar_crossings(
     end = np.concatenate([p[1:] for p in bars])
     bar = np.repeat(np.arange(len(bars)), [len(p) - 1 for p in bars])
     size = float(np.median(np.linalg.norm(faces[:, 1] - faces[:, 0], axis=1)))
-    shifts = _SHIFT * size * _DIRECTIONS
-
-    # A bar on the outline of the model must move inwards, or it would miss every
-    # face. Every other bar takes the first direction, so two bars that meet end
-    # to end on a face move together and give one crossing.
-    n = len(bars)
-    slack = 20.0 * _SHIFT * size * np.bincount(bar)
-    inside = np.zeros((len(shifts), n))
-    inside[0] = np.bincount(bar, _inside_length(start + shifts[0], end + shifts[0], quads, size), n)
-    total = np.bincount(bar, np.linalg.norm(end - start, axis=1), n)
-    partly_out = (inside[0] < total - slack)[bar]
-    for k in range(1, len(shifts)):
-        a, b = start[partly_out] + shifts[k], end[partly_out] + shifts[k]
-        inside[k] = np.bincount(bar[partly_out], _inside_length(a, b, quads, size), n)
-    shift = shifts[np.argmax(inside >= inside.max(axis=0) - slack, axis=0)][bar]
-    a, b = start + shift, end + shift
+    a, b = _off_the_mesh(start, end, bar, faces, quads, size)
 
     s, f = _segment_pairs(a, b, faces.min(axis=1), faces.max(axis=1), size)
     p, edge, d = faces[f, 0], faces[f, 1] - faces[f, 0], b[s] - a[s]
@@ -99,6 +230,10 @@ def bar_crossings(
     along_bar = face_a[hit] / (face_a[hit] - face_b[hit])
     on_face = bar_0[hit] / (bar_0[hit] - bar_1[hit])
     point = faces[f, 0] + on_face[:, None] * edge[hit]
-    axis = d[hit] / np.linalg.norm(d[hit], axis=1)[:, None]
-    order = np.lexsort((along_bar, s, bar[s], f))
+    axis = end[s] - start[s]
+    axis /= np.linalg.norm(axis, axis=1)[:, None]
+    from_first = face_a[hit] >= 0
+    blocks = np.where(from_first[:, None], pairs[f], pairs[f][:, ::-1])
+    order = _drop_loops(np.lexsort((along_bar, s)), bar[s], blocks, point, 50.0 * _SHIFT * size)
+    order = order[np.lexsort((along_bar[order], s[order], bar[s[order]], f[order]))]
     return f[order], bar[s][order], point[order], axis[order]
