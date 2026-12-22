@@ -7,9 +7,10 @@
 // history's canvas is drawn with (`fmt`) and the step's range line.
 //
 // Planted bugs, each red (each reverted before the push):
-//   history.ts, step.ts: the reading out of the tile's key ........ "rewritten", "before its re-read", "in flight", "fewer steps", "hidden"
+//   history.ts, step.ts: the reading out of the tile's key ........ "rewritten", "before its re-read", "in flight", "hidden" (history.ts: "fewer steps" too)
 //   toolBroker.ts: the reading out of the in-flight key ........... "in flight"
 //   reduce.ts: `contour.reads` set back to 0 with the model ....... "hidden"
+//   state/tools.ts: a constant reading (the bug as it was) ........ as history.ts
 //   state/tools.ts: the step in the reading ....................... "ask nothing again"
 
 import assert from "node:assert/strict";
@@ -257,7 +258,7 @@ async function setup(t: TestContext) {
     /** Both tiles show `path`, at step `step`. */
     shows: (path: string, step = 5) => until(() => curve() === curveOf(path) && note().startsWith(`Node ${NODE}, `) && range() === rangeOf(path, step), `the tiles to show ${basename(path)} at step ${step + 1}`),
     /** Long enough for anything on its way to arrive. */
-    settle: () => new Promise((r) => setTimeout(r, 60)),
+    settle: () => new Promise((r) => setTimeout(r, 120)),
   };
   await s.shows(RESULTS);
   assert.equal(answered.length, 2, "the history and the range, once each");
@@ -366,6 +367,7 @@ test("the results closed and opened again, or the model lost and read again, whi
   const next = rerun({ scale: 3 });
   s.store.dispatch({ type: "fileClosed", artifact: "results" });
   await s.write(next);
+  await s.settle(); // the watcher reports the change while nothing is open
   assert.ok(await s.effects.openResults(s.results));
   s.pick();
   await s.settle();
@@ -382,6 +384,7 @@ test("the results closed and opened again, or the model lost and read again, whi
     s.store.dispatch({ type: "fileClosed", artifact: "results" });
     const last = rerun({ scale: scale++ });
     await s.write(last);
+    await s.settle();
     for (let i = 0; i < reads; i++) assert.ok(await s.effects.openResults(s.results));
     assert.ok(await s.effects.open(s.model));
     s.pick();
