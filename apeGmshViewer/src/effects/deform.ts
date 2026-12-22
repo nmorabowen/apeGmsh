@@ -63,6 +63,13 @@ function withGeometry(mesh: MeshInfo, blobs: BlobStore, rec: NodalRows, triNodes
 export function deformJob(blobs: BlobStore, step: () => StepData | null): JobSpec<DeformRead> {
   /** The displacement made for a step's data, with the mesh it was made over: a count asked again (the hidden set changed) reuses it, as a hide always did. */
   const made = new WeakMap<StepData, { mesh: MeshInfo; disp: DisplacementData }>();
+  /** Each stage's node columns, one table for all its steps: what is looked up in it (renderer/sceneInputs.ts `Slots`) holds from step to step. */
+  const columns = new WeakMap<Float64Array, ReadonlyMap<number, number>>();
+  const columnFor = (ids: Float64Array): ReadonlyMap<number, number> => {
+    let c = columns.get(ids);
+    if (!c) columns.set(ids, (c = columnOf(ids)));
+    return c;
+  };
   return {
     name: "deform",
     // `wanted`'s and `run`'s reads (probed in test/contract/deformRead.test.ts).
@@ -118,7 +125,7 @@ export function deformJob(blobs: BlobStore, step: () => StepData | null): JobSpe
         const lineNodes = blobs.get(mesh.vertexNodes.line) as Float64Array;
         const triNodes = blobs.get(mesh.vertexNodes.tri) as Float64Array;
         // opensees 2.41.0: the geometry nodes (no OpenSees node, so never recorded) are placed from the analysis nodes, never counted missing.
-        const { column, rows } = withGeometry(mesh, blobs, { column: columnOf(ids), rows: recordedRows }, triNodes);
+        const { column, rows } = withGeometry(mesh, blobs, { column: columnFor(ids), rows: recordedRows }, triNodes);
         const edgeNodes = blobs.get(mesh.vertexNodes.edge) as Float64Array;
         const fe = mesh.frameExtrusion;
         disp = {

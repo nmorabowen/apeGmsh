@@ -279,38 +279,47 @@ export function dropUnplaced(layout: GaussLayout, base: Float32Array): { layout:
   };
 }
 
+/** One more than each layout node's row in the displacement's node table (`column`), 0 for a node it has none for: a layout's, for as long as the table is the same. */
+export function layoutSlots(layout: GaussLayout, column: ReadonlyMap<number, number>): Int32Array {
+  return Int32Array.from(layout.nodes, (id) => (column.get(id) ?? -1) + 1);
+}
+
+/** The displacement of every slot (`layoutSlots`), 3 per slot; x is NaN where there is none (no row, or not finite on an axis). z is 0 in a 2-D model. */
+export function slotDisplacements(rows: readonly [Float64Array, Float64Array, Float64Array | null]): Float64Array {
+  const [rx, ry, rz] = rows;
+  const u = new Float64Array(3 * (rx.length + 1));
+  u[0] = NaN;
+  for (let j = 0; j < rx.length; j++) {
+    const ux = rx[j]!, uy = ry[j]!, uz = rz ? rz[j]! : 0;
+    u[3 * j + 3] = Number.isFinite(ux) && Number.isFinite(uy) && Number.isFinite(uz) ? ux : NaN;
+    u[3 * j + 4] = uy;
+    u[3 * j + 5] = uz;
+  }
+  return u;
+}
+
 /**
- * Each point's displacement: the same weights over its corners' displacements.
- * A point with a corner that has none is left in place (0), as the mesh leaves
- * such a vertex (never moved by a displacement of 0 it does not have). The
+ * The points of `pick` (all of them when null) moved from `base` by `scale` times their displacement, written to `out` in
+ * that order: a point's displacement is the same weights over its corners' (`slots`, `u`). A point with a corner that
+ * has none is left in place, as the mesh leaves such a vertex (never moved by a displacement of 0 it does not have). The
  * joint-offset shift is rigid, so it does not change.
  */
-export function gaussDisplacements(
-  layout: GaussLayout,
-  column: ReadonlyMap<number, number>,
-  rows: readonly [Float64Array, Float64Array, Float64Array | null],
-): Float64Array {
-  const d = new Float64Array(layout.count * 3);
-  const [rx, ry, rz] = rows;
-  for (let i = 0; i < layout.count; i++) {
+export function placeGauss(layout: GaussLayout, slots: Int32Array, u: Float64Array, scale: number, base: Float32Array, out: Float32Array, pick: Int32Array | null = null): Float32Array {
+  const { offsets, weights } = layout;
+  const n = pick ? pick.length : layout.count;
+  for (let o = 0; o < n; o++) {
+    const i = pick ? pick[o]! : o;
     let x = 0, y = 0, z = 0;
-    let ok = true;
-    for (let k = layout.offsets[i]!; k < layout.offsets[i + 1]!; k++) {
-      const j = column.get(layout.nodes[k]!);
-      const ux = j === undefined ? NaN : rx[j]!, uy = j === undefined ? NaN : ry[j]!, uz = j === undefined ? NaN : rz ? rz[j]! : 0;
-      if (!Number.isFinite(ux) || !Number.isFinite(uy) || !Number.isFinite(uz)) {
-        ok = false;
-        break;
-      }
-      const w = layout.weights[k]!;
-      x += w * ux;
-      y += w * uy;
-      z += w * uz;
+    for (let k = offsets[i]!, end = offsets[i + 1]!; k < end; k++) {
+      const j = 3 * slots[k]!, w = weights[k]!;
+      x += w * u[j]!;
+      y += w * u[j + 1]!;
+      z += w * u[j + 2]!;
     }
-    if (!ok) continue;
-    d[3 * i] = x;
-    d[3 * i + 1] = y;
-    d[3 * i + 2] = z;
+    if (x !== x) x = y = z = 0;
+    out[3 * o] = base[3 * i]! + scale * x;
+    out[3 * o + 1] = base[3 * i + 1]! + scale * y;
+    out[3 * o + 2] = base[3 * i + 2]! + scale * z;
   }
-  return d;
+  return out;
 }

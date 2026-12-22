@@ -6,7 +6,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { CracksLayer } from "../src/renderer/cracks.ts";
 import { synced } from "./sceneFeed.ts";
-import { buildCrackLines, buildRibbons, invertQuad } from "../src/state/crackLines.ts";
+import { buildCrackLines, buildRibbons, crackPanelsOf, invertQuad, type CrackLineInput, type CrackLineOptions } from "../src/state/crackLines.ts";
 import { crackHalfSize } from "../src/state/cracks.ts";
 import { shellPitchOf } from "../src/state/shellCrackPoints.ts";
 import { FACE_RGB, type ShellTickGroup } from "../src/state/shellCracks.ts";
@@ -32,6 +32,9 @@ test("shellPitchOf: half the shells' size, where the points' bounding box overst
   assert.ok(old > 1.5 * pitch, `the box estimate ${old} against ${pitch}`);
   assert.equal(shellPitchOf([Float64Array.of(1)], () => null), null);
 });
+
+/** The lines of `input` in one go: its panels, then a step's trace. */
+const traced = (input: CrackLineInput, opts: CrackLineOptions) => buildCrackLines(input, opts, crackPanelsOf(input, opts.pitch));
 
 // -- a hand-made slab ------------------------------------------------------------------------
 
@@ -100,7 +103,7 @@ test("invertQuad: the natural coordinates of a point, back through the bilinear 
 
 test("a slab cracked with normals along x: lines along y on the +z face (red), each vertex inside its element", () => {
   const { input, corners } = slab(12, 12, (_x, _y, layer) => (layer === 1 ? [0.5, 0, 0] : [0, 0, 0]));
-  const lines = buildCrackLines(input, { face: "both", minOpening: 0.05, pitch: 0.5, eps: 0.001 });
+  const lines = traced(input, { face: "both", minOpening: 0.05, pitch: 0.5, eps: 0.001 });
   assert.equal(lines.panels, 1);
   assert.ok(lines.face.length >= 4, `${lines.face.length} lines`);
   assert.ok(lines.face.every((f) => f === "plus"), "the -z layer is uncracked: no blue line");
@@ -120,15 +123,15 @@ test("a slab cracked with normals along x: lines along y on the +z face (red), e
 
 test("faces: a crack on the -z layer only is blue, lifted to -z; face \"plus\" then draws nothing", () => {
   const { input } = slab(8, 8, (_x, _y, layer) => (layer === 0 ? [0, 0.4, 0] : [0, 0, 0]));
-  const both = buildCrackLines(input, { face: "both", minOpening: 0.05, pitch: 0.5, eps: 0 });
+  const both = traced(input, { face: "both", minOpening: 0.05, pitch: 0.5, eps: 0 });
   assert.ok(both.face.length > 0 && both.face.every((f) => f === "minus"));
   assert.ok(Array.from({ length: both.w.length }, (_, v) => both.lift[3 * v + 2]!).every((z) => Math.abs(z + 0.1) < 1e-6));
-  assert.equal(buildCrackLines(input, { face: "plus", minOpening: 0.05, pitch: 0.5, eps: 0 }).face.length, 0);
+  assert.equal(traced(input, { face: "plus", minOpening: 0.05, pitch: 0.5, eps: 0 }).face.length, 0);
 });
 
 test("ribbons: two triangles per segment, lying in the face, wider where the crack opens more, in the face's colour", () => {
   const { input, corners } = slab(10, 4, (x, _y, layer) => (layer === 1 ? [0, 0.05 + 2 * x, 0] : [0, 0, 0]));
-  const lines = buildCrackLines(input, { face: "both", minOpening: 0.01, pitch: 0.5, eps: 0 });
+  const lines = traced(input, { face: "both", minOpening: 0.01, pitch: 0.5, eps: 0 });
   const at = new Float32Array(3 * lines.w.length);
   for (let v = 0; v < lines.w.length; v++) at.set(place(corners, lines.elementId[v]!, lines.xi[2 * v]!, lines.xi[2 * v + 1]!), 3 * v);
   const r = buildRibbons(lines, at, 0.01, 0.1, 0.01);
@@ -156,7 +159,7 @@ test("ribbons: two triangles per segment, lying in the face, wider where the cra
 test("scale: a 24 000-point fully cracked slab (6 000 elements) traces both faces; a runaway guard, the time is logged", () => {
   const { input } = slab(100, 60, (x, y, layer) => (layer === 1 ? [Math.cos(0.02 * y), Math.sin(0.02 * y), 0] : [0.3 * Math.sin(0.1 * x), 0.3, 0]).map((v) => v * (1 + 0.01 * x)) as [number, number, number]);
   const t0 = performance.now();
-  const lines = buildCrackLines(input, { face: "both", minOpening: 0.05, pitch: 0.5, eps: 0.001 });
+  const lines = traced(input, { face: "both", minOpening: 0.05, pitch: 0.5, eps: 0.001 });
   const ms = performance.now() - t0;
   assert.ok(lines.face.length > 50, `${lines.face.length} lines`);
   // A guard against an accidentally quadratic path, not a budget: ~1 s alone on the maintainer's machine (2026-11-20).
