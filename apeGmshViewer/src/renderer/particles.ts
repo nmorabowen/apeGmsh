@@ -209,6 +209,14 @@ export function particleBounds(positions: Float64Array, ndm: 2 | 3): { center: [
   return { center, radius };
 }
 
+/**
+ * What the particles, and the grid's wire box after them, draw after (`renderOrder`): the mesh (0), as when a set is
+ * opened. With one order three goes by when the materials were made, so a theme switch or another set would swap them.
+ * Below the node markers beside a mesh (0.1, #3456) and the cap outlines (1).
+ */
+const PARTICLE_ORDER = 0.05;
+const GRID_ORDER = 0.06;
+
 /** The particles of one stage, as one `THREE.Points` whose buffers are refilled per output. */
 export class ParticleLayer {
   readonly root = new THREE.Group();
@@ -254,6 +262,7 @@ export class ParticleLayer {
       m.vertexColors = true;
       m.needsUpdate = true;
       pts.name = "particles";
+      pts.renderOrder = PARTICLE_ORDER;
       // The points span what the file says; a scrub moves them, so the bounds are not cached for culling.
       pts.frustumCulled = false;
       this.points = pts;
@@ -329,6 +338,7 @@ export class ParticleLayer {
     g.setAttribute("position", new THREE.BufferAttribute(gridBoxSegments(frame.grid, frame.ndm), 3));
     this.box = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: look.grid }));
     this.box.name = "particle grid";
+    this.box.renderOrder = GRID_ORDER;
     this.box.raycast = () => {};
     this.boxKey = key;
     this.root.add(this.box);
