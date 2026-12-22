@@ -32,6 +32,7 @@ import { LAYER_SPECS } from "../../src/renderer/layers/registry.ts";
 import type { Viewport } from "../../src/renderer/viewport.ts";
 import type { Event, State } from "../../src/state/types.ts";
 import { opened, tick, withThemeTarget } from "../contour/harness.ts";
+import { BASELINE } from "./baseline.ts";
 import { sceneOf, settle, viewportOver, type Opened } from "./headless.ts";
 import { digest, snapshot } from "./sceneSnapshot.ts";
 import { thick } from "./shellThickness.ts";
@@ -64,7 +65,8 @@ const SETUP: Event[] = [
 
 /**
  * Layers that still allocate new buffers on a cursor update, and why: may only shrink. Each entry names the gesture
- * and the layer exactly as the failure does; an entry no run observes fails (it was fixed: delete it).
+ * and the layer exactly as the failure does; an entry no run observes fails (it was fixed: delete it, here and in scripts/adr0145-baseline.json
+ * `allocates`, which names the cases: a new one is a maintainer gate).
  */
 const ALLOCATES: readonly { case: string; reason: string }[] = [
   {
@@ -436,6 +438,10 @@ test("O7 self-test: a frame asked for on every state change is named (R6, R7)", 
 test("O7 self-test: a layer that declares a read of UI state syncs on a UI-only event (R6)", async () => {
   const out = await planted("hinges", (spec) => ({ ...spec, reads: [...spec.reads, "selection.through"] }) as Spec);
   assert.match(out, /R6 setSelectThrough: hinges synced; the event draws nothing/);
+});
+
+test("ALLOCATES' cases are the ones scripts/adr0145-baseline.json `allocates` names", () => {
+  assert.deepEqual(ALLOCATES.map((a) => a.case).sort(), [...BASELINE.allocates].sort(), "delete there the case that went; a new one is a maintainer gate (ADR 0145 D8)");
 });
 
 test("ALLOCATES only shrinks: every entry is still observed", (t) => {

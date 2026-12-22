@@ -41,6 +41,7 @@ import { sliceSolids } from "../../src/state/slice.ts";
 import type { BlobStore } from "../../src/state/blobs.ts";
 import type { Event, State } from "../../src/state/types.ts";
 import { opened, tick, until, withThemeTarget } from "../contour/harness.ts";
+import { BASELINE } from "./baseline.ts";
 import { atomic, digest, MOVES, seedFor, walk, type Move } from "./moves.ts";
 import { makeReactionSet } from "../spec/reactions.ts";
 import { drew as drewFrom } from "../sceneFeed.ts";
@@ -88,7 +89,8 @@ type LayerName = keyof typeof LAYER_SPECS;
 
 /**
  * Every registered layer's contract, by its registry name: tsc refuses a registry layer with no entry here. A layer
- * that is not an overlay on the analysis mesh says why, and C2-C4 do not run on it.
+ * that is not an overlay on the analysis mesh says why, and C2-C4 do not run on it. The exemptions may only shrink:
+ * the test below holds them to scripts/adr0145-baseline.json `layerExemptions`.
  */
 const CONTRACTS: Record<LayerName, Contract | { notAMeshOverlay: string }> = {
   // ADR 0145 S8c: the faces (and, with the frames extruded, their slab) and their outline edges, on every drawn vertex.
@@ -148,7 +150,7 @@ const REGISTERED_CLASSES = new Set(
   }),
 );
 
-/** C1: layer classes the registry does not make, and why. */
+/** C1: layer classes the registry does not make, and why. May only shrink (`layerExemptions.notMadeByTheRegistry`). */
 const NOT_A_MESH_OVERLAY: Record<string, string> = {
   AemLayer: "draws its own rigid blocks from an AEM frame, deformed by the frame's scale (renderer/aem.ts)",
   AemArrowsLayer: "AEM frame glyphs, from the AEM frame",
@@ -366,6 +368,22 @@ test("C1: every layer class under src/renderer is registered, or named as no mes
   assert.deepEqual(unknown, [], "a new layer joins the registry (src/renderer/layers/registry.ts, and so every rule here), or says in NOT_A_MESH_OVERLAY why it is not a mesh overlay");
   const both = [...REGISTERED_CLASSES].filter((c) => c in NOT_A_MESH_OVERLAY);
   assert.deepEqual(both, [], "a registered layer is not also named as one the registry does not make");
+});
+
+test("the exemptions are the ones scripts/adr0145-baseline.json `layerExemptions` names", () => {
+  const contracts = Object.entries(CONTRACTS) as [string, Contract & { notAMeshOverlay?: string }][];
+  const having = (key: keyof Contract | "notAMeshOverlay") => contracts.filter(([, c]) => key in c).map(([name]) => name).sort();
+  assert.deepEqual(
+    {
+      staysUndeformed: having("staysUndeformed"),
+      turnsWithChord: contracts.flatMap(([name, c]) => (c.turnsWithChord ? [name + c.turnsWithChord.risers] : [])).sort(),
+      slicesMovedSolid: having("slicesMovedSolid"),
+      notAMeshOverlay: having("notAMeshOverlay"),
+      notMadeByTheRegistry: Object.keys(NOT_A_MESH_OVERLAY).sort(),
+    },
+    Object.fromEntries(Object.entries(BASELINE.layerExemptions).map(([k, names]) => [k, [...names].sort()])),
+    "delete there the name of an exemption that went; a new one is a maintainer gate (ADR 0145 D8)",
+  );
 });
 
 test("C1: every registered layer's card is a move of the walks (test/contract/moves.ts), never a skip", () => {
