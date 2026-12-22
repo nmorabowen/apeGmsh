@@ -22,7 +22,7 @@ import {
   projectHoverNeedle,
   type BeamDiagramSpan3D,
 } from "../state/lineDiagram.ts";
-import { deformShapeView, resultsPairing } from "../state/selectors.ts";
+import { deformView, resultsPairing } from "../state/selectors.ts";
 import type { LineDiagramCmap, State } from "../state/types.ts";
 import type { ThemeMode } from "../theme/tokens.ts";
 import { toLinear } from "./contour.ts";
@@ -304,7 +304,7 @@ export class LineDiagramLayer {
     const pos = x.positions;
     const deformed = pos.key !== "base";
     if (s.deform.on) {
-      const dv = deformShapeView(s);
+      const dv = deformView(s);
       const live = dv.state === "ready" || dv.state === "partial" || dv.state === "loading";
       if (!live || !deformed || pos.disp?.key !== dv.keys.disp) {
         this.hide();

@@ -169,3 +169,17 @@ export function differenceContour(s: State): ContourView {
     c.range === "fixed" ? climOf(c, null, null, "") : { min: r.range?.min ?? null, max: r.range?.max ?? null, mode: c.range, label: "range: this difference (the step shown)" };
   return { state: "difference", window: p.window, compare: p.compare, field: p.field, component: p.component, stageName: p.stageName, key: p.key, clim, cmap: c.cmap, nodes: r.nodes, missing: r.missing };
 }
+
+/**
+ * #3412: why the read of the results step shown failed, when that is final; null otherwise (no failure, or another
+ * step's). A file that changed on disk (`fileChanged`) is read again and its step asked again, so while that read is
+ * due or out the step is still on its way and what is drawn is held. `resultsLoaded` drops the old file's failure.
+ */
+export function stepReadFailure(s: State): string | null {
+  const at = s.phase.at;
+  const read = s.resultStep;
+  if (at?.kind !== "results" || read?.status !== "failed" || read.stage !== at.stage || read.step !== at.step) return null;
+  const file = s.artifacts.results;
+  if (file && (file.stale || file.reading === true)) return null;
+  return read.error ?? "the results step could not be read";
+}

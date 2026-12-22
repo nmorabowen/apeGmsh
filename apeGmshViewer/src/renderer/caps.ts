@@ -43,7 +43,7 @@ import { capHalfSpacesOf, halfSpacesOf, type HalfSpace } from "../state/clip.ts"
 import { columnOf, elementCellValues, gaussCellValues, isNodeTopology, vertexValues } from "../state/contour.ts";
 import { applyPlan, cornerVertexValues, planFor, vertexCorners } from "../state/extrapolation.ts";
 import type { ShownRule } from "../state/shownRule.ts";
-import { ALL_SOLIDS_HIDDEN, contourView, deformShapeView, NO_NODE_TABLE, NO_SOLID_CELLS, type ContourView } from "../state/selectors.ts";
+import { ALL_SOLIDS_HIDDEN, capStepReadNote, contourView, deformView, NO_NODE_TABLE, NO_SOLID_CELLS, type ContourView } from "../state/selectors.ts";
 import { SOLID_CORNERS, SOLID_SHAPES, sliceSolids, sliceExtent, solidShapeOf, type Slice, type Solids } from "../state/slice.ts";
 import type { ClipState, Decl, DeclPath, MeshInfo, State } from "../state/types.ts";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
@@ -337,15 +337,18 @@ export function capInputs(s: State, blobs: BlobStore, x: SceneInputs): CapInputs
   if ("none" in t) return t;
   if (!x.drawn || !x.points || !x.positions) return { none: "no mesh is loaded" };
   // Wait, before any work, while the shape shown is not that of the step shown (the mesh holds the last one it drew until the displacement is made), and while the step's data and measured range are not all here.
-  const d = deformShapeView(s);
+  const d = deformView(s);
   const deformed = d.state === "loading" || d.state === "ready" || d.state === "partial";
   const v = contourView(s);
   if (v.state === "combination" && combination?.key !== v.key) return { wait: true };
   if (v.state === "difference" && difference?.key !== v.key) return { wait: true };
   if (v.state === "user" && userResultOnHand(v, userResult) === null) return { wait: true };
-  // Base positions under a shape still `loading` are what the mesh draws (a failed step read leaves them so, #3412): the cap is theirs.
-  if (deformed && x.positions.key !== "base" && x.positions.disp?.key !== d.keys.disp) return { wait: true };
-  if ((v.state === "ready" || v.state === "element") && !stepIsShown(s, step)) return { wait: true };
+  if (deformed && x.positions.disp?.key !== d.keys.disp) return { wait: true };
+  if ((v.state === "ready" || v.state === "element") && !stepIsShown(s, step)) {
+    // #3412: a step whose read failed for good never arrives, so the cap says so instead of keeping the last step's.
+    const unread = capStepReadNote(s);
+    return unread === null ? { wait: true } : { none: unread };
+  }
   // VR5-j8: a step whose range could not be measured is never coloured, so the caps say why instead of waiting
   // (the planes panel's sentence: selectors `cutFaceNote`).
   if ((v.state === "ready" || v.state === "element") && v.stepFailed !== null) return { none: `No cap: the contour's step range could not be measured: ${v.stepFailed}` };

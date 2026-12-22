@@ -635,3 +635,41 @@ for (const path of ["decls", "sequence", "stageElements", "definitions", "mesh"]
     }
   });
 }
+
+// ---- (c) a failed read leaves the other reasons alone (#3412) -------------------------------
+
+test("(c) with the deformed shape off, a failed step read is off and says nothing", async () => {
+  const h = await opened(STAGED, STAGED_RESULTS);
+  try {
+    failingStep(h, 1);
+    at(h, 0, 1);
+    await stepFailed(h);
+    assert.deepEqual(deformView(h.store.get()), { state: "off" });
+    assert.equal(deformNotice(h.store.get()), null);
+  } finally {
+    h.effects.dispose();
+  }
+});
+
+test("(c) a user result, a difference and a compare result refuse with their own reason over a failed read's", async () => {
+  const h = await opened(STAGED, STAGED_RESULTS);
+  try {
+    deformOn(h);
+    failingStep(h, 1);
+    at(h, 0, 1);
+    await stepFailed(h);
+    const s = h.store.get();
+    const reason = (x: State) => {
+      const v = deformView(x);
+      assert.ok(v.state === "refused", v.state);
+      return v.reason;
+    };
+    assert.equal(reason(s), "the step is truncated");
+    const contour = { ...s, visibility: { ...s.visibility, colourBy: "contour" as const } };
+    assert.match(reason({ ...contour, contour: { ...s.contour, source: "user" as const } }), /^a user result is shown as a contour only/);
+    assert.match(reason({ ...contour, variants: { ...s.variants, shown: { name: "footfall", component: "ratio" } } }), /^a compare variant's user result is shown/);
+    assert.match(reason({ ...s, variants: { ...s.variants, difference: {} as never } }), /^the difference of two variants is shown/);
+  } finally {
+    h.effects.dispose();
+  }
+});

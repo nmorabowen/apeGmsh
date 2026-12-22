@@ -2,7 +2,7 @@
 import { type BlobRef, type State } from "../types.ts";
 import { displacementAxes } from "../deform.ts";
 import { resultsPairing } from "../activation.ts";
-import { combinationDeform, combinationSign } from "./internal.ts";
+import { combinationDeform, combinationSign, stepReadFailure } from "./internal.ts";
 
 // -- V4d: the deformed shape ----------------------------------------------------
 
@@ -83,26 +83,13 @@ export function deformOf(s: State): { ok: true; draw: DeformDraw } | { ok: false
 
 /** What the deformed shape draws, or why it does not (V4d). */
 export function deformView(s: State): DeformView {
-  const v = deformShapeView(s);
-  if (v.state === "off" || v.state === "unavailable" || (v.state === "refused" && !deformOf(s).ok)) return v;
-  // #3412: the read of the step shown failed, so no count is coming (the job waits for a step that is read). Over a
-  // count too, whose key does not name everything a read asks for. The slot names its step: an older step's failure is not this one's.
-  const at = s.phase.at;
-  const read = s.resultStep;
-  if (at?.kind === "results" && read?.status === "failed" && read.stage === at.stage && read.step === at.step) {
-    return { state: "refused", reason: read.error ?? "the results step could not be read" };
-  }
-  return v;
-}
-
-/**
- * `deformView` without the step read's outcome, for the layers: they go by the positions they are handed, which a
- * failed read leaves at the base mesh (positions.ts asks `deformView`), and so do not read `resultStep`.
- */
-export function deformShapeView(s: State): DeformView {
   if (!s.deform.on) return { state: "off" };
   const d = deformOf(s);
   if (!d.ok) return { state: d.state, reason: d.reason };
+  // #3412: no count is coming for a step whose read failed for good (the job waits for a step that is read). Before
+  // `measured`, whose key does not name everything a read asks for.
+  const failed = stepReadFailure(s);
+  if (failed !== null) return { state: "refused", reason: failed };
   const m = s.deform.measured;
   if (!m || m.key !== d.draw.keys.count) return { state: "loading", ...d.draw };
   // ADR 0145 D5: the displacement of the step shown could not be made; the mesh is drawn undeformed and the banner says why.

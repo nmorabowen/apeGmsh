@@ -809,6 +809,8 @@ function reduceEvent(s: State, e: Event): State {
           ...s,
           artifacts: { ...s.artifacts, results: info },
           results: e.info,
+          // #3412: a failed step read was of the file replaced; the step is asked again.
+          resultStep: s.resultStep?.status === "failed" ? null : s.resultStep,
           phase: keep ? s.phase : { ...s.phase, at: null },
           // V4c2a: the element join is checked again on the re-read's rows.
           contour: syncContourUnits(
