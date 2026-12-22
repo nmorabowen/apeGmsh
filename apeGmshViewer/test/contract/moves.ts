@@ -904,6 +904,10 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   toolsPaused: { skip: UI + "tool windows (ADR 0141)" },
   setPlaying: { skip: UI + "the step bar's play state, which the moves replace by setPhase" },
 
+  // bug.ts
+  saveBug: { skip: UI + "the bug report" },
+  bugStatus: { skip: ANSWER + "the bug report" },
+
   // aem.ts
   aemOpened: { skip: OTHER + "AEM frames" },
   aemLoaded: { skip: OTHER + "AEM frames" },

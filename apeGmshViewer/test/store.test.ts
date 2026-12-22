@@ -240,6 +240,8 @@ const EVERY: Record<EventType, Event> = {
   materialTestFormSet: { type: "materialTestFormSet", form: null },
   materialTestRemoved: { type: "materialTestRemoved", id: 1 },
   materialTestSaveRequested: { type: "materialTestSaveRequested", id: 1 },
+  saveBug: { type: "saveBug" },
+  bugStatus: { type: "bugStatus", status: { status: "failed", note: "no" } },
   materialTestSaved: { type: "materialTestSaved", id: 1, notice: "saved" },
   userOpened: { type: "userOpened", path: "x.user.h5" },
   userRead: { type: "userRead", path: "x.user.h5", read: { ok: false, error: "no such file: x.user.h5" } },

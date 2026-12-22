@@ -44,6 +44,7 @@ import type {
 } from "../state/types.ts";
 import type { ToolAnswer } from "../tools/contract.ts";
 import type { MaterialTestAnswer } from "./materialTest.ts";
+import type { SaveBugAnswer } from "./saveBug.ts";
 import type { OpenSet } from "./pairing.ts";
 import type { ModelOpened } from "./loader/protocol.ts";
 import type {
@@ -190,6 +191,8 @@ export interface Invoke {
   "materialTest:run": { req: [job: MaterialTestJob, seq: number]; res: MaterialTestAnswer };
   "materialTest:cancel": { req: []; res: void };
   "materialTest:saveCsv": { req: [text: string, name: string]; res: { ok: true; path: string } | { ok: false; cancelled?: true; error: string } };
+  /** ADR 0145 Amendment 1: "Save this bug", written where main's save dialog says (main/saveBug.ts) */
+  "bug:save": { req: [text: string, name: string]; res: SaveBugAnswer };
   "tool:open": { req: [tool: string]; res: { ok: true } | { ok: false; reason: string } };
 }
 
@@ -534,6 +537,7 @@ export const REQUEST_GUARDS = {
   },
   "materialTest:cancel": { unchecked: "takes no argument" },
   "materialTest:saveCsv": { unchecked: "checked by main/materialTest.ts saveCsv before any dialog opens" },
+  "bug:save": { unchecked: "checked by main/saveBug.ts saveBug before any dialog opens" },
   "tool:open": { unchecked: "checked by main/toolWindows.ts ToolWindows.openTool, which answers its own refusal" },
   "tool:request": {
     check: ([q, seq, tile]) => {
@@ -670,4 +674,5 @@ export interface PreloadApi {
   materialTestRun: Call<"materialTest:run">;
   materialTestCancel: Call<"materialTest:cancel">;
   materialTestSaveCsv: Call<"materialTest:saveCsv">;
+  saveBug: Call<"bug:save">;
 }

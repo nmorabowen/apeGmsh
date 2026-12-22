@@ -2,6 +2,7 @@
 // src/state/types.ts re-exports `Event` and `EventType`, not the slice unions.
 
 import type { AemEvent } from "./events/aem.ts";
+import type { BugEvent } from "./events/bug.ts";
 import type { CameraEvent } from "./events/camera.ts";
 import type { ClipEvent } from "./events/clip.ts";
 import type { ContourEvent } from "./events/contour.ts";
@@ -45,6 +46,7 @@ export type Event =
   | MaterialTestEvent
   | ToolsEvent
   | JobsEvent
+  | BugEvent
   | AemEvent;
 
 export type EventType = Event["type"];

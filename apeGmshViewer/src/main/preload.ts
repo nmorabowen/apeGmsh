@@ -242,6 +242,8 @@ const api = {
   materialTestRun: (job: Invoke["materialTest:run"]["req"][0], seq: number) => invoke(ipcRenderer, "materialTest:run", job, seq),
   materialTestCancel: () => invoke(ipcRenderer, "materialTest:cancel"),
   materialTestSaveCsv: (text: string, name: string) => invoke(ipcRenderer, "materialTest:saveCsv", text, name),
+  // ADR 0145 Amendment 1: "Save this bug". Text and a suggested name; main's save dialog names the path.
+  saveBug: (text: string, name: string) => invoke(ipcRenderer, "bug:save", text, name),
 } satisfies PreloadApi;
 
 contextBridge.exposeInMainWorld("viewer", api);

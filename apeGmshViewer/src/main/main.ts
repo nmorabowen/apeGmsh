@@ -67,6 +67,7 @@ import type { CaseRead } from "../reader/userSpectra.ts";
 import { candidates, classify, FOLD_CASE, fileFromArgv, listDir, pairSet, samePath, type Kind, type OpenSet } from "./pairing.ts";
 import { compareStagesOf } from "./compareStages.ts";
 import { MaterialTestRunner, saveCsv } from "./materialTest.ts";
+import { saveBug } from "./saveBug.ts";
 import { OpenSession, Study } from "./session.ts";
 import { confinedToStudy, isManifestPath, readVariants, resolveRow, type VariantsFs } from "../reader/variants.ts";
 import { goToSource, provenanceSources, type SourceScope } from "./source.ts";
@@ -658,6 +659,24 @@ handle(ipcMain, "materialTest:saveCsv")((e, text, name) =>
     return r.canceled || !r.filePath ? null : r.filePath;
   }),
 );
+
+// ADR 0145 Amendment 1: "Save this bug" (./saveBug.ts), the same gesture: the dialog names the path.
+/** The commit this build was made from (scripts/build.mjs `define`); undeclared when main runs unbundled. */
+declare const __APP_COMMIT__: string | null | undefined;
+handle(ipcMain, "bug:save")((e, text, name) => {
+  const w = BrowserWindow.fromWebContents(e.sender);
+  const set = windowSet();
+  return saveBug(text, name, {
+    cannotWrite: mode === "view" && w ? null : `--mode=${mode} saves no bug report: only the human's window does`,
+    set: "reason" in set ? null : set,
+    app: { version: app.getVersion(), commit: typeof __APP_COMMIT__ === "undefined" ? null : (__APP_COMMIT__ ?? null) },
+    picture: async () => (await w!.webContents.capturePage()).toPNG(),
+    choose: async (suggested) => {
+      const r = await dialog.showSaveDialog(w!, { title: "Save this bug", defaultPath: suggested, filters: [{ name: "apeGmshViewer bug", extensions: ["apebug.json", "json"] }] });
+      return r.canceled || !r.filePath ? null : r.filePath;
+    },
+  });
+});
 
 // VU10 (ADR 0132 D9): the variant doors. Each names a manifest row by index and
 // label (`study.row`, which refuses a mismatch); none takes a path. A switch

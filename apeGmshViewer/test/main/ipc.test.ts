@@ -29,7 +29,7 @@ const INVOKE = {
   "viewer:snapshotReply": true, "render:job": true, "render:variant": true, "render:png": true, "render:capture": true,
   "render:done": true, "capture:still": true, "capture:done": true, "capture:resize": true, "measure:metrics": true,
   "measure:done": true, "measure:cpu": true, "measure:memory": true, "materialTest:run": true, "materialTest:cancel": true,
-  "materialTest:saveCsv": true, "tool:open": true, "tool:request": true,
+  "materialTest:saveCsv": true, "bug:save": true, "tool:open": true, "tool:request": true,
 } satisfies Record<keyof Invoke | keyof ToolInvoke, true>;
 const SEND = { "viewer:dropped": true, "viewer:subscribe": true, "viewer:unsubscribe": true, "viewer:offersReady": true, "tool:ready": true } satisfies Record<keyof Send | "tool:ready", true>;
 

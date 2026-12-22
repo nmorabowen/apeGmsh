@@ -13,6 +13,7 @@ import type { ContourState } from "./contour.ts";
 import type { DeformState } from "./deform.ts";
 import type { LineDiagramState } from "./lineDiagram.ts";
 import type { ArtifactInfo, ArtifactKind, BlockInfo, Decl, DeclPath, GeometryInfo, Lineage, MemoryStatus, MeshInfo, PhaseKey, Pick, ProvenanceEntry, SelectionState, SelectionStep, SpatialNdm, StageElements, UnitSystemId } from "./model.ts";
+import type { BugState } from "./bug.ts";
 import type { MaterialTestState } from "./materialTest.ts";
 import type { OffersState } from "./offers.ts";
 import type { CracksState, HingesState, LoadsState, PrincipalState, ReactionsState, SpringsState, SupportsState, VectorsState } from "./overlays.ts";
@@ -278,4 +279,6 @@ export interface State {
   playing: boolean;
   /** ADR 0145 D5: each async job's key and status (src/effects/job.ts); the values stay in the jobs */
   jobs: JobsState;
+  /** ADR 0145 Amendment 1: "Save this bug"; null where the window saves none */
+  bug: BugState;
 }
