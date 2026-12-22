@@ -106,7 +106,7 @@ Read this before changing anything under `src/apeGmsh/viewers/`, `tests/viewers/
 
 ## apeGmshViewer renderer and effects (the render contract, ADR 0145)
 
-The decision is `architecture/decisions/0145-apegmshviewer-render-contract.md`, which lands with
+The decision is architecture/decisions/0145-apegmshviewer-render-contract.md, which lands with
 #3401 (until it merges, read it there). `apeGmshViewer/test/contract/` is the specification:
 each file's header says what it holds, and where the ADR differs, the code and those tests win.
 Paths below are under `apeGmshViewer/`. Run `npm run typecheck`, `npm run lint` and `npm test`.
@@ -170,7 +170,7 @@ Paths below are under `apeGmshViewer/`. Run `npm run typecheck`, `npm run lint` 
 
 ### Ratchets only go down
 
-- [ ] `scripts/adr0145-baseline.json` (its `comment` says what each entry counts): lower a count
+- [ ] `apeGmshViewer/scripts/adr0145-baseline.json` (its `comment` says what each entry counts): lower a count
       or delete a name when you beat it. Raising a count, or a new name in `moduleState.let`,
       `mutable` or `memo`, needs the maintainer's `ratchet-ok` label (`land_pr.py` check 13).
       `moduleState.weak` is not gated; review checks its key.
