@@ -3,8 +3,9 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import type { SceneInputs } from "../../src/renderer/sceneInputs.ts";
-import { cutFaceNote, deformView } from "../../src/state/selectors.ts";
+import { contourFieldsOf, contourView, cutFaceNote, deformView } from "../../src/state/selectors.ts";
 import { opened, until } from "../contour/harness.ts";
 import { settle, viewportOver } from "./headless.ts";
 
@@ -105,6 +106,29 @@ test("#3412: the file read again fails: nothing stays loading", async () => {
   await until(() => h.store.get().artifacts.results?.status === "failed" && v.viewport.capsSettled(), "the failed re-read");
   const d = deformView(h.store.get());
   assert.equal(d.state, "unavailable", JSON.stringify(d));
+  v.dispose();
+  h.effects.dispose();
+});
+
+test("#3412: an element contour's cap after a failed step read is gone, and the panel says why", async () => {
+  const at = (n: string) => fileURLToPath(new URL(`../../fixtures/${n}`, import.meta.url));
+  const h = await opened(at("elem_solid.h5"), at("elem_solid.results.h5"));
+  const v = viewportOver(h);
+  const field = contourFieldsOf({ ...h.store.get(), phase: { ...h.store.get().phase, at: { kind: "results", stage: 0, step: 0 } } })!.elements[0]!;
+  h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
+  h.store.dispatch({ type: "addClipPlane", normal: [1, 0, 0] });
+  h.store.dispatch({ type: "setColourBy", by: "contour" });
+  h.store.dispatch({ type: "setContourField", field: field.name, component: field.components[0]!.key, source: "element" });
+  h.store.dispatch({ type: "setContourRange", range: "step" });
+  await settle(h, v.viewport, "the element contour");
+  await until(() => v.viewport.capsSettled() && v.viewport.capCount === 1, "the element contour's cap");
+  assert.equal(contourView(h.store.get()).state, "element", "precondition");
+  readingSteps(h, [{ error: "the step is truncated" }]);
+  h.store.dispatch({ type: "setResultStep", step: 1 });
+  await until(() => h.store.get().resultStep?.status === "failed" && v.viewport.capsSettled(), "the step read to fail");
+  assert.equal(contourView(h.store.get()).state, "element", "precondition: still an element contour");
+  assert.equal(v.viewport.capCount, 0);
+  assert.equal(cutFaceNote(h.store.get()), "No cap: the results step could not be read: the step is truncated");
   v.dispose();
   h.effects.dispose();
 });

@@ -14,6 +14,7 @@
 // or a file, no longer shown is dropped; a missing door is the named error it
 // was. The user-file feed's late answer for another set is dropped (#2737 F1).
 
+import { cutFaceNote } from "../../src/state/selectors.ts";
 import { manifestEntry } from "../../src/spec/manifest.ts";
 import { validateSpec } from "../../src/spec/spec.ts";
 import { deactivated } from "../spec/deactivated.ts";
@@ -561,5 +562,18 @@ test("#3408: the manifest's difference contour measures what the window step on 
   const half = deactivated(s, d.h.blobs, step, (id) => id % 2 === 0);
   assert.ok(half.nodes.size > 0 && half.nodes.size < whole, `${half.nodes.size} of ${whole} nodes drawn`);
   assert.equal(noneOf(half.step), half.nodes.size);
+  d.h.effects.dispose();
+});
+
+test("#3412: a column contour is capped from its own column, so a failed step read gives no cap note", async () => {
+  const d = await difference();
+  await Promise.all(d.runner.check());
+  const { step, stage } = d.h.store.get().phase.at as { step: number; stage: number };
+  d.h.store.dispatch({ type: "resultStep", status: { stage, step, status: "failed", error: "truncated", key: "k" } });
+  const s = d.h.store.get();
+  assert.equal(contourView(s).state, "difference", "precondition: the difference is still shown");
+  // The plate is shells: the note is asked of it as of a model with solid cells.
+  const solid = { ...s, mesh: { ...s.mesh!, counts: { ...s.mesh!.counts, solidCells: 1 } } };
+  assert.equal(cutFaceNote(solid), null);
   d.h.effects.dispose();
 });
