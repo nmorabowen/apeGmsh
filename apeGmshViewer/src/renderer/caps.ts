@@ -485,15 +485,14 @@ export class CapLayer {
     return this.caps;
   }
 
-  /** The theme's `capFill` and `capEdge` (ADR 0143 S1b; read from `SceneInputs.theme`): a flat cap repainted, every outline recoloured. True when it changed. */
-  private applyTheme(mode: ThemeMode): boolean {
-    if (mode === this.mode) return false;
+  /** The theme's `capFill` and `capEdge` (ADR 0143 S1b; read from `SceneInputs.theme`): a flat cap repainted, every outline recoloured. */
+  private applyTheme(mode: ThemeMode): void {
+    if (mode === this.mode) return;
     const was = this.mode;
     this.mode = mode;
     this.edgeMaterial.color.setHex(toHexNumber(themeTokens(mode).capEdge));
     // A flat cap samples the fill texture: the new theme's. A contoured one keeps its colormap.
     if (this.material.map === capFillTexture(was)) this.material.map = capFillTexture(mode);
-    return this.caps.length > 0;
   }
 
   /** The outlines' resolution: the canvas in CSS px, so 1 px is one CSS px at any DPR. */
@@ -504,49 +503,43 @@ export class CapLayer {
   /**
    * Follow the scene: hidden while a plane is dragged, sliced again when what
    * is cut changed (planes, cells, positions, values), recoloured when only
-   * the colour did, kept while the step shown is still on its way. True
-   * when the drawing changed.
+   * the colour did, kept while the step shown is still on its way.
    */
-  sync(s: State, blobs: BlobStore, x: SceneInputs, dragging: boolean): boolean {
-    const themed = this.applyTheme(x.theme);
+  sync(s: State, blobs: BlobStore, x: SceneInputs, dragging: boolean): void {
+    this.applyTheme(x.theme);
     const reads = capReads(s, x);
     if (!reads) {
       this.note = null;
-      const had = this.caps.length > 0 || this.root.visible;
       this.clear();
       this.built = null;
-      return had;
+      return;
     }
     if (dragging) {
-      if (!this.root.visible) return themed;
       this.root.visible = false;
-      return true;
+      return;
     }
-    const opacityChanged = this.applyOpacity(s.visibility.opacity);
+    this.applyOpacity(s.visibility.opacity);
     if (sameReads(this.built?.slice, reads.slice)) {
-      let changed = themed || (!this.root.visible && this.caps.length > 0) || (this.caps.length > 0 && opacityChanged);
       this.root.visible = this.caps.length > 0;
       if (!sameReads(this.built?.colour, reads.colour)) {
         const view = contourView(s);
         for (const c of this.caps) this.paint(c, view);
         this.built = reads;
-        changed = true;
       }
-      return changed;
+      return;
     }
     const inputs = capInputs(s, blobs, x);
     if ("wait" in inputs) {
       // The step is on its way: keep the caps while they are still on the same planes, else hide them.
       const show = sameReads(this.built?.cuts, reads.cuts) && this.caps.length > 0;
-      const changed = themed || show !== this.root.visible || (show && opacityChanged);
       this.root.visible = show;
-      return changed;
+      return;
     }
     this.clear();
     this.built = reads;
     if ("none" in inputs) {
       this.note = inputs.none;
-      return true;
+      return;
     }
     this.note = null;
     const view = contourView(s);
@@ -583,15 +576,14 @@ export class CapLayer {
       this.root.add(mesh, outline);
     });
     this.root.visible = this.caps.length > 0;
-    return true;
   }
 
   /** Match the caps' opacity and depth-writing to the 2-D/3-D surface preset (`solid` 1, `ghost` 0.2). */
-  private applyOpacity(opacity: number): boolean {
+  private applyOpacity(opacity: number): void {
     const transparent = opacity < 1;
     const depthWrite = opacity >= 1;
     if (this.material.opacity === opacity && this.material.transparent === transparent && this.material.depthWrite === depthWrite) {
-      return false;
+      return;
     }
     this.material.transparent = transparent;
     this.material.opacity = opacity;
@@ -600,7 +592,6 @@ export class CapLayer {
     this.edgeMaterial.transparent = transparent;
     this.edgeMaterial.opacity = opacity;
     this.edgeMaterial.needsUpdate = true;
-    return true;
   }
 
   /** Dim the caps with the unselected model (viewport `applyDim`). */

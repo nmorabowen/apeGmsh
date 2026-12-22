@@ -43,6 +43,7 @@ import type { Event, State } from "../../src/state/types.ts";
 import { opened, tick, until, withThemeTarget } from "../contour/harness.ts";
 import { atomic, digest, MOVES, seedFor, walk, type Move } from "./moves.ts";
 import { makeReactionSet } from "../spec/reactions.ts";
+import { drew as drewFrom } from "../sceneFeed.ts";
 
 const fixture = (name: string) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
 const SRC_RENDERER = fileURLToPath(new URL("../../src/renderer/", import.meta.url));
@@ -57,7 +58,7 @@ interface Layer {
 /** A registered layer made and synced through its spec. */
 const fromSpec = (spec: LayerSpec): Layer => {
   const l = spec.make();
-  return { root: l.root, sync: (s, blobs, x) => spec.sync(l, s, x, { blobs, dragging: false, report: () => {} }), dispose: () => l.dispose() };
+  return { root: l.root, sync: (s, blobs, x) => drewFrom(l.root, () => spec.sync(l, s, x, { blobs, dragging: false, report: () => {} })), dispose: () => l.dispose() };
 };
 
 /** What C2-C4 check of a registered layer beside its spec: how it is made to draw, and the property it holds instead of following the deformed shape linearly. */
@@ -106,6 +107,11 @@ const CONTRACTS: Record<LayerName, Contract | { notAMeshOverlay: string }> = {
     on: [{ type: "addClipPlane", normal: [1, 0, 0] }, { type: "setClipOffset", id: "plane-1", offset: 0.5 }],
     slicesMovedSolid: true,
   },
+  // ADR 0145 S8b: the node markers (renderer/nodeLayer.ts), a point on every drawn node: they follow the deformed shape linearly.
+  nodes: {},
+  // ADR 0145 S8a: the deformed shape's own drawings (renderer/ghost.ts). The ghost's switch is a control of the deformed shape, not a card.
+  ghost: { on: [{ type: "setReferenceGhost", on: true }], staysUndeformed: "the reference ghost is the undeformed mesh, drawn beside the deformed one" },
+  missingMarkers: { staysUndeformed: "drawn on the deformed shape at the drawn nodes that have no displacement, which it draws where they are (contour_nodata's stage erect)" },
 };
 
 interface Registered extends Contract {
@@ -157,7 +163,13 @@ const FIXTURES: [string, string][] = [
   ["ladruno_frame3d.h5", "ladruno_frame3d.ladruno"],
   ["ladruno_shells3d.h5", "ladruno_shells3d.ladruno"],
   ["contour_staged.h5", "contour_staged.results.h5"],
+  // Its stage erect draws nodes with no displacement: the fixture that draws the missing-displacement markers.
+  ["contour_nodata.h5", "contour_nodata.results.h5"],
 ];
+/** Where a fixture's walks start, when not at its first step: contour_nodata's nodes with no displacement are drawn on stage erect. */
+const START: Readonly<Record<string, Event[]>> = {
+  "contour_nodata.results.h5": [{ type: "setPhase", at: { kind: "results", stage: 1, step: 0 } }],
+};
 // contour_staged with reaction forces at its held nodes (test/spec/reactions.ts): the fixture that draws reactions.
 const tmp = mkdtempSync(join(tmpdir(), "agv-contract-"));
 const reactionSet = await makeReactionSet(join(tmp, "set"));
@@ -367,9 +379,10 @@ after(() => {
 const WALKS: [number, number][] = [[11, 14], [12, 14], [13, 14]];
 
 /** The cards on and the deformed shape on: the state every fixture starts from. */
-function turnOn(h: H): void {
+function turnOn(h: H, name: string): void {
   for (const r of Object.values(LAYERS)) for (const e of r.on) h.store.dispatch(e);
   h.store.dispatch({ type: "setDeform", on: true });
+  for (const e of START[name] ?? []) h.store.dispatch(e);
 }
 
 for (const [model, results] of FIXTURES) {
@@ -378,7 +391,7 @@ for (const [model, results] of FIXTURES) {
   test(`${name}: C3 fresh = incremental, for every layer, over the atomic moves and seeded walks`, async (t) => {
     const h = withThemeTarget(await opened(path(model), path(results)));
     opens.push(h);
-    turnOn(h);
+    turnOn(h, name!);
     const live = Object.fromEntries(Object.entries(LAYERS).map(([n, r]) => [n, r.make()]));
     // The live side derives SceneInputs incrementally, as the viewport does; the fresh side derives it from nothing.
     let x: SceneInputs | null = null;
@@ -430,7 +443,7 @@ for (const [model, results] of FIXTURES) {
   test(`${name}: C4 follows the deformed shape, for every layer`, async (t) => {
     const h = withThemeTarget(await opened(path(model), path(results)));
     opens.push(h);
-    turnOn(h);
+    turnOn(h, name!);
     const failures: string[] = [];
     // C4, at the last step (the largest displacement): p(0), p(s), p(2s) of a new layer each.
     const steps = h.store.get().results!.stages[0]!.time.length;

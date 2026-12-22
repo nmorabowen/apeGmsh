@@ -159,6 +159,32 @@ export function gatherInto(src: Float32Array, map: Int32Array, stride: number, d
 }
 
 /**
+ * `gatherInto` an existing `dst`, reporting whether any float changed: an unchanged buffer is not uploaded again, and
+ * its version stays, so the scene digest asks for no frame (ADR 0145 D4). A sparse probe of the primitives first: a
+ * changed step differs nearly everywhere, so the probe finds it and the gather is the whole cost (a model's fixed base
+ * keeps a long unchanged run a front-to-back scan would read first); only when every probe matches does a full
+ * compare decide. Two NaNs are the same float.
+ */
+function regather(src: Float32Array, map: Int32Array, stride: number, dst: Float32Array): boolean {
+  if (dst.length !== map.length * stride) throw new RangeError(`regather: ${dst.length} floats for ${map.length} primitives of ${stride}`);
+  const n = map.length;
+  const differs = (d: number): boolean => {
+    const o = map[d]! * stride, at = d * stride;
+    for (let k = 0; k < stride; k++) {
+      const v = src[o + k]!, w = dst[at + k]!;
+      if (v !== w && (v === v || w === w)) return true;
+    }
+    return false;
+  };
+  const probe = Math.max(1, n >> 6);
+  let changed = false;
+  for (let d = 0; d < n && !changed; d += probe) changed = differs(d);
+  for (let d = 0; d < n && !changed; d++) changed = differs(d);
+  if (changed) gatherInto(src, map, stride, dst);
+  return changed;
+}
+
+/**
  * Write the drawn primitives' positions into the faces and lines in place,
  * then refresh what reads them: the face normals (lighting), and both
  * objects' bounding box and sphere, which the raycaster tests before any
@@ -174,25 +200,28 @@ export function writePositions(
   if (edges) {
     // The outline edges, 6 floats each, through the same original-index map the viewport drew them with.
     const a = edges.object.geometry.getAttribute("position") as THREE.BufferAttribute;
-    gatherInto(full.edge, edges.map, 6, a.array as Float32Array);
-    a.needsUpdate = true;
-    edges.object.geometry.computeBoundingSphere();
+    if (regather(full.edge, edges.map, 6, a.array as Float32Array)) {
+      a.needsUpdate = true;
+      edges.object.geometry.computeBoundingSphere();
+    }
   }
   if (faces) {
     const a = faces.geometry.getAttribute("position") as THREE.BufferAttribute;
-    gatherInto(full.tri, drawn.triMap, 9, a.array as Float32Array);
-    a.needsUpdate = true;
-    faces.geometry.computeVertexNormals();
-    faces.geometry.computeBoundingBox();
-    faces.geometry.computeBoundingSphere();
+    if (regather(full.tri, drawn.triMap, 9, a.array as Float32Array)) {
+      a.needsUpdate = true;
+      faces.geometry.computeVertexNormals();
+      faces.geometry.computeBoundingBox();
+      faces.geometry.computeBoundingSphere();
+    }
   }
   if (lines) {
     // LineSegmentsGeometry keeps the positions as one interleaved buffer, 6 floats per segment (start xyz, end xyz).
     const a = lines.geometry.getAttribute("instanceStart") as THREE.InterleavedBufferAttribute;
-    gatherInto(full.line, drawn.lineMap, 6, a.data.array as Float32Array);
-    a.data.needsUpdate = true;
-    lines.geometry.computeBoundingBox();
-    lines.geometry.computeBoundingSphere();
+    if (regather(full.line, drawn.lineMap, 6, a.data.array as Float32Array)) {
+      a.data.needsUpdate = true;
+      lines.geometry.computeBoundingBox();
+      lines.geometry.computeBoundingSphere();
+    }
   }
 }
 
@@ -202,33 +231,51 @@ export const MISSING_CORE = toHexNumber(OFFICE.muted);
 export const MISSING_PX = [13, 8] as const;
 
 /**
- * The markers of the drawn nodes that have no displacement (each node
- * once): drawn over everything, at a fixed pixel size, where those nodes
- * sit (undeformed). Empty when every drawn node has a displacement.
+ * Where the markers of the drawn nodes that have no displacement go (each node
+ * once, 3 floats each): where those nodes sit (undeformed). Empty when every
+ * drawn node has a displacement, and on the undeformed shape.
  */
-export function missingMarkerObjects(
-  full: FullPositions,
-  info: MeshInfo,
-  blobs: BlobStore,
-  drawn: { lineMap: Int32Array; triMap: Int32Array },
-  mode: ThemeMode = "dark",
-): THREE.Object3D[] {
+export function missingMarkerPoints(full: FullPositions, info: MeshInfo, blobs: BlobStore, drawn: { lineMap: Int32Array; triMap: Int32Array }): number[] {
   const disp = full.disp;
   if (!disp || (disp.line.count === 0 && disp.tri.count === 0)) return [];
   const seen = new Set<number>();
-  const pts = [
+  return [
     ...missingMarkers(full.line, blobs.get(info.vertexNodes.line) as Float64Array, disp.line.missing, drawn.lineMap, 2, seen),
     ...missingMarkers(full.tri, blobs.get(info.vertexNodes.tri) as Float64Array, disp.tri.missing, drawn.triMap, 3, seen),
   ];
-  if (!pts.length) return [];
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pts), 3));
-  const ringColour = toHexNumber(themeTokens(mode).text);
-  return [ringColour, MISSING_CORE].map((colour, i) => {
-    const p = new THREE.Points(g, new THREE.PointsMaterial({ color: colour, size: MISSING_PX[i]!, sizeAttenuation: false, depthTest: false }));
-    p.renderOrder = 20 + i;
-    return p;
-  });
+}
+
+/**
+ * The maps from what is drawn to the mesh's primitives that every drawing of the mesh shares (ADR 0145 D6: the faces,
+ * their outline edges, the extruded frames and the plain lines the viewport draws, and the reference ghost of them):
+ * - `edgeMap`: the outline edges of the drawn faces (null when no face is drawn);
+ * - `lineMap`: the plain lines, every drawn segment but the extruded ones while the frames are extruded;
+ * - `frameTriMap`, `frameEdgeMap`: the extruded frames' triangles and edges of the drawn segments (null unless the
+ *   frames are extruded; the edges also null when no triangle of them is drawn).
+ */
+export function drawnMaps(
+  info: MeshInfo,
+  blobs: BlobStore,
+  drawn: { lineMap: Int32Array; triMap: Int32Array; edgeMask: Uint8Array | null },
+  extrude: boolean,
+): { edgeMap: Int32Array | null; lineMap: Int32Array; frameTriMap: Int32Array | null; frameEdgeMap: Int32Array | null } {
+  let edgeMap: Int32Array | null = null;
+  if (drawn.triMap.length) {
+    const mask = drawn.edgeMask;
+    edgeMap = mask ? Int32Array.from(mask.reduce<number[]>((acc, v, i) => (v ? (acc.push(i), acc) : acc), [])) : Int32Array.from({ length: blobs.f32(info.edgePositions).length / 6 }, (_, i) => i);
+  }
+  const fe = extrude ? info.frameExtrusion : undefined;
+  if (!fe) return { edgeMap, lineMap: drawn.lineMap, frameTriMap: null, frameEdgeMap: null };
+  const extruded = blobs.get(fe.extrudedSegmentMask) as Uint8Array;
+  const shown = new Set<number>(drawn.lineMap);
+  const of = (segs: Int32Array) => Int32Array.from(segs.reduce<number[]>((acc, seg, i) => (shown.has(seg) ? (acc.push(i), acc) : acc), []));
+  const frameTriMap = of(blobs.i32(fe.triSegments));
+  return {
+    edgeMap,
+    lineMap: drawn.lineMap.filter((seg) => extruded[seg] === 0),
+    frameTriMap,
+    frameEdgeMap: frameTriMap.length ? of(blobs.i32(fe.edgeSegments)) : null,
+  };
 }
 
 /** The camera layer of the ghost's surfaces (selection.ts HALO_LAYER is another); the main pass never draws them. */
@@ -332,6 +379,8 @@ function ghostComposite(): THREE.Mesh[] {
     t.renderOrder = renderOrder;
     t.frustumCulled = false;
     t.userData["clipExempt"] = true;
+    // ADR 0145 D4: its draw range and `below` are written as it draws, each frame: outside the scene digest.
+    t.userData["frameDriven"] = true;
     return t;
   };
   const quad = triangle("ghost composite under", COMPOSITE_UNDER);

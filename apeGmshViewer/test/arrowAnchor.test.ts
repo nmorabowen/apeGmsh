@@ -19,6 +19,7 @@ import { BlobStore } from "../src/state/blobs.ts";
 import { loadModel } from "../src/state/load.ts";
 import { ANCHOR, ARROW, ARROW_STRIDE, BAR, buildLoads3D, buildReactions3D, buildSupports3D, COMB_STRIDE, expandArrows, THIN_LEVELS } from "../src/state/loads.ts";
 import { initialState, reduce, type State } from "../src/state/store.ts";
+import { drew } from "./sceneFeed.ts";
 
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures");
 const model = await openModel(join(fixtures, "loads3d.h5"));
@@ -100,7 +101,7 @@ test("the CPU twin: a tip-anchored arrow ends at its point, a tail-anchored one 
 test("the CPU twin is the instance shader at nominal size: the layer's own template vertices, placed by the compiled shader's formula", () => {
   class Probe extends ArrowLayer {
     draw(a: Float32Array, c: Float32Array) {
-      return this.upload(a, c, 1);
+      return drew(this.root, () => this.upload(a, c, 1));
     }
   }
   const layer = new Probe();
@@ -198,7 +199,7 @@ test("the shader moves a tail-anchored tip by the drawn shaft L, so SIZING_EXPR 
 test("the layer uploads a tail-anchored record's anchor to the shader", () => {
   class Probe extends ArrowLayer {
     draw(a: Float32Array) {
-      return this.upload(a, new Float32Array(0), 1);
+      return drew(this.root, () => this.upload(a, new Float32Array(0), 1));
     }
   }
   const layer = new Probe();

@@ -23,12 +23,14 @@
 //    and `InterleavedBuffer` are intercepted (not material properties,
 //    uniforms, draw ranges or instance counts), and a write is attributed to
 //    the method `onScene` called, so two sites under one callee count as one
-//    writer (e.g. rebuild's ghost.visible, reached through applyVisibility).
+//    writer (e.g. rebuild's edges.visible, reached through applyVisibility;
+//    every registered layer's writes come through `syncLayers`).
 //
-// O2's other half, no frame asked for when nothing changed, fails today on
-// every fixture (the guarded requestRender calls over-ask): the scripted
-// walk's count of such frames is pinned per fixture in IDLE_PIN (the baseline's `idle`), which ADR
-// 0145 S7 (the digest scheduler) lowers to 0.
+// O2's other half, no frame asked for when nothing changed: the scripted
+// walk's count of such frames is pinned per fixture in IDLE_PIN (the
+// baseline's `idle`). The guarded requestRender calls over-asked on every
+// fixture; ADR 0145 S7a's digest scheduler (renderer/sceneDigest.ts) lowered
+// every pin to 0, and the pins hold it there.
 //
 // "Settled" is the ADR's: no read in flight in the state, the step shown read
 // (and its displacement, while the deformed shape shows), no drag.
@@ -75,28 +77,19 @@ export interface Known {
 
 /**
  * Divergences observed today that this slice does not fix. May only shrink.
- * The three O3 entries are evidence section 2's "writers per quantity": in a
- * pass that changes both what is drawn and the deformed shape, applyVisibility
- * (through rebuild) and redeform both write the visibility of the edges and of
- * the ghost's children. They agree today, so nothing is drawn wrong, but a
- * frame guard on either would be the reference-ghost bug again. ADR 0145 S8a
- * (ghost and markers) and S8c (surfaces, lines, edges) make each one layer's.
+ * The O3 entry is evidence section 2's "writers per quantity": in a pass that
+ * changes both what is drawn and the deformed shape, applyVisibility (through
+ * rebuild) and redeform both write the visibility of the edges. They agree
+ * today, so nothing is drawn wrong, but a frame guard on either would be the
+ * reference-ghost bug again. ADR 0145 S8c (surfaces, lines, edges) makes it
+ * one layer's; S8a made the reference ghost's children the ghost layer's
+ * (renderer/ghost.ts), and their two entries went.
  */
 export const KNOWN: readonly Known[] = [
   {
     case: "O3 edges.visible: Viewport.applyVisibility + Viewport.redeform",
     issue: "#3406 (ADR 0145 S8c): the mesh edges' visibility has two writers",
     reason: "edgesShown() is applied by rebuild (via applyVisibility) and again by redeform in the same pass",
-  },
-  {
-    case: "O3 ghost/LineSegments.visible: Viewport.applyVisibility + Viewport.redeform",
-    issue: "#3406 (ADR 0145 S8a): the reference ghost's children have two visibility writers",
-    reason: "applyGhostVisibility() runs in rebuild (via applyVisibility) and again in redeform in the same pass",
-  },
-  {
-    case: "O3 ghost/Mesh.visible: Viewport.applyVisibility + Viewport.redeform",
-    issue: "#3406 (ADR 0145 S8a): the reference ghost's children have two visibility writers",
-    reason: "as the ghost's edges: applyGhostVisibility() in rebuild and in redeform",
   },
 ];
 
@@ -180,9 +173,8 @@ interface Move {
   wait: boolean;
 }
 
-// The scripted walk (walk 0): every step, a skip, the deformed shape, and the viewport-drawn controls test/contract/
-// moves.ts skips as "viewport-drawn" (the reference ghost, edges, opacity, node markers: they join MOVES in S6/S8), on
-// which IDLE_PIN and KNOWN are measured. The random walks draw from MOVES (see `drawnWalk`).
+// The scripted walk (walk 0): every step, a skip, the deformed shape, and the controls of what the viewport draws (the
+// reference ghost, edges, opacity, node markers), on which IDLE_PIN and KNOWN are measured. The random walks draw from MOVES (see `drawnWalk`).
 function movePool(s: State): Move[] {
   const stage = 0;
   const steps = s.results!.stages[stage]!.time.length;

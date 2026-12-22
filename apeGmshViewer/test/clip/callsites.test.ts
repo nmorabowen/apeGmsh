@@ -53,6 +53,8 @@ test("renderNow: a material created after a plane exists carries the planes when
     halo: { pulsing: false, render: () => {} },
     lastRenderMs: 0,
     requestRender: () => {},
+    // ADR 0145 D4: a frame drawn is told to the scheduler.
+    frames: { drawn: () => {} },
   };
   proto.renderNow.call(receiver);
   assert.equal(seen, clip.planes, "the render saw the shared planes on the new material");

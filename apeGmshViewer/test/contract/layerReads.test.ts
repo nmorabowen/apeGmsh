@@ -51,7 +51,13 @@ const FIXTURES: [string, string][] = [
   ["ladruno_frame3d.h5", "ladruno_frame3d.ladruno"],
   ["ladruno_shells3d.h5", "ladruno_shells3d.ladruno"],
   ["contour_staged.h5", "contour_staged.results.h5"],
+  // Its stage erect draws nodes with no displacement (the missing-displacement markers, ADR 0145 S8a).
+  ["contour_nodata.h5", "contour_nodata.results.h5"],
 ].map(([m, r]) => [fixture(m!), fixture(r!)] as [string, string]);
+/** Where a fixture's probe starts, when not at its first step: contour_nodata's nodes with no displacement are drawn on stage erect. */
+const START: Readonly<Record<string, Event[]>> = {
+  "contour_nodata.results.h5": [{ type: "setPhase", at: { kind: "results", stage: 1, step: 0 } }],
+};
 const tmp = mkdtempSync(join(tmpdir(), "agv-o4-"));
 const reactionSet = await makeReactionSet(join(tmp, "set"));
 FIXTURES.push([reactionSet.model, reactionSet.results]);
@@ -218,11 +224,14 @@ function turnOn(h: H, specs: Readonly<Record<string, LayerSpec>>): void {
   h.store.dispatch({ type: "addClipPlane", normal: [1, 0, 0] });
   h.store.dispatch({ type: "setClipOffset", id: "plane-1", offset: 0.5 });
   h.store.dispatch({ type: "setDeform", on: true });
+  // The reference ghost's switch is the deformed shape's, not a card (ADR 0145 S8a).
+  h.store.dispatch({ type: "setReferenceGhost", on: true });
   h.store.dispatch({ type: "setColourBy", by: "contour" });
   // The first nodal field component of a results stage (every fixture here has one).
   const f = (h.store.get().results?.stages ?? []).map((st) => fieldsOf(st)[0]).find((x) => x !== undefined);
   if (!f) throw new Error("turnOn: the fixture has no results stage with a nodal field");
   h.store.dispatch({ type: "setContourField", field: f.name, component: f.components[0]!.key });
+  for (const e of START[h.store.get().artifacts.results?.path.split(/[\\/]/).pop() ?? ""] ?? []) h.store.dispatch(e);
 }
 
 /**
@@ -594,6 +603,7 @@ test("LayerSet: a layer syncs when a declared read is replaced, not on an undecl
     reads: ["hinges"],
     uses: ["theme"],
     viewport: ["dragging"],
+    cursor: [],
     make: () => ({ root: new THREE.Group(), dispose: () => {} }),
     sync: () => {
       calls++;
@@ -605,8 +615,10 @@ test("LayerSet: a layer syncs when a declared read is replaced, not on an undecl
   const c = (dragging: boolean): LayerContext => ({ blobs: undefined as never, dragging, report: () => {} });
   const s = { hinges: { on: false }, hover: null } as unknown as State;
   const x = { theme: "dark" } as unknown as SceneInputs;
-  assert.equal(set.sync(s, x, c(false)), true, "the first pass syncs");
-  assert.equal(set.sync(s, x, c(false)), false, "nothing replaced: no sync");
+  set.sync(s, x, c(false));
+  assert.equal(calls, 1, "the first pass syncs");
+  set.sync(s, x, c(false));
+  assert.equal(calls, 1, "nothing replaced: no sync");
   set.sync({ ...s, hover: { id: 1 } } as unknown as State, x, c(false));
   assert.equal(calls, 1, "an undeclared path replaced: no sync");
   set.sync({ ...s, hinges: { on: false } } as unknown as State, x, c(false));
@@ -624,17 +636,51 @@ test("LayerSet: a layer syncs when a declared read is replaced, not on an undecl
   assert.equal(calls, 6, "the sync that threw runs again on the next pass");
 });
 
+test("LayerSet (ADR 0145 S7a): a structure read replaced builds, only cursor reads replaced updates, and an undeclared cursor entry is refused", () => {
+  const spec: LayerSpec = {
+    card: null,
+    reads: ["hinges", "phase"],
+    uses: ["drawn", "positions"],
+    viewport: [],
+    cursor: ["phase.at.step", "positions"],
+    make: () => ({ root: new THREE.Group(), dispose: () => {} }),
+    sync: () => true,
+  };
+  const set = new LayerSet({ spec });
+  const c: LayerContext = { blobs: undefined as never, dragging: false, report: () => {} };
+  const tally = () => ({ ...set.tally.spec });
+  const hinges = { on: true }, axis: unknown[] = [];
+  const at = (stage: number, step: number, ax = axis) => ({ hinges, phase: { axis: ax, at: { kind: "results", stage, step } } }) as unknown as State;
+  const drawn = {}, p0 = {}, p1 = {};
+  set.sync(at(0, 0), { drawn, positions: p0 } as unknown as SceneInputs, c);
+  assert.deepEqual(tally(), { build: 1, update: 0 }, "the first sync builds");
+  set.sync(at(0, 1), { drawn, positions: p1 } as unknown as SceneInputs, c);
+  assert.deepEqual(tally(), { build: 1, update: 1 }, "a step and its positions (cursor reads) replaced: an update");
+  set.sync(at(0, 1), { drawn, positions: p1 } as unknown as SceneInputs, c);
+  assert.deepEqual(tally(), { build: 1, update: 1 }, "nothing replaced: skipped");
+  set.sync(at(0, 1), { drawn, positions: p1 } as unknown as SceneInputs, c);
+  assert.deepEqual(tally(), { build: 1, update: 1 }, "a new phase object equal but for nothing: skipped (the mask compares primitives)");
+  set.sync(at(1, 2), { drawn, positions: p0 } as unknown as SceneInputs, c);
+  assert.deepEqual(tally(), { build: 2, update: 1 }, "another stage under `phase` (its unmasked part) with the cursor reads: a build");
+  set.sync(at(1, 2, []), { drawn, positions: p0 } as unknown as SceneInputs, c);
+  assert.deepEqual(tally(), { build: 3, update: 1 }, "`phase.axis` replaced: a build");
+  set.sync(at(1, 2), { drawn: {}, positions: p0 } as unknown as SceneInputs, c);
+  assert.deepEqual(tally(), { build: 4, update: 1 }, "a SceneInputs structure read replaced: a build");
+  assert.throws(() => new LayerSet({ spec: { ...spec, cursor: ["resultStep"] } }), /spec's cursor names resultStep, which its reads and uses do not declare/);
+  assert.throws(() => new LayerSet({ spec: { ...spec, cursor: ["phases.at"] } }), /spec's cursor names phases\.at/);
+  // A whole structure read named as a cursor (review of #3431: the hinges' cursor given "hinges", "mesh" and "drawn"
+  // left O7 green, as every build counted as an update): refused, outside the cursor's domain.
+  for (const whole of ["mesh", "drawn", "phase"]) {
+    assert.throws(() => new LayerSet({ spec: { ...spec, reads: [...spec.reads, whole] as typeof spec.reads, cursor: [...spec.cursor, whole] as typeof spec.cursor } }), new RegExp(`spec's cursor names ${whole}, which is not a cursor read`));
+  }
+});
+
 /**
  * A sample of each event the move table skips as viewport-drawn (test/contract/moves.ts `VIEWPORT`): the skip says it
  * writes no path a registered layer declares, and this holds it to that. A new viewport-drawn skip needs a sample here.
  */
 const VIEWPORT_SAMPLES: Readonly<Partial<Record<Event["type"], (s: State) => Event>>> = {
   selectNodes: () => ({ type: "selectNodes", tags: [1], mode: "replace" }),
-  setEdges: (s) => ({ type: "setEdges", on: !s.visibility.edges }),
-  toggleExtrudeFrames: (s) => ({ type: "toggleExtrudeFrames", on: !s.visibility.extrudeFrames }),
-  toggleShowOffsets: (s) => ({ type: "toggleShowOffsets", on: !s.visibility.showOffsets }),
-  setNodes: (s) => ({ type: "setNodes", on: !s.nodes.on }),
-  setNodeSize: () => ({ type: "setNodeSize", size: 9 }),
 };
 
 test("C1: an event the move table skips as viewport-drawn writes no path a registered layer declares", async () => {

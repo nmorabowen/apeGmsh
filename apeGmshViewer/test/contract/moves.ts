@@ -111,7 +111,7 @@ export function digest(s: State): string {
     s.phase.at, s.stage, s.deform, s.visibility.hidden, s.visibility.opacity, s.clip.planes, s.clip.cutFace, s.clip.applyCuts, s.contour.sourceUnits, s.contour.targetUnits,
     s.hinges, s.springs, s.cracks, s.principal, s.vectors, s.reactions, s.loads, s.supports, lineDiagramControls(s),
     s.visibility.colourBy, s.contour.source, s.contour.field, s.contour.component, s.contour.gauss, s.contour.range, s.contour.cmap, s.contour.levels,
-    s.selection.decls, s.hover, s.gaussPoints.on, s.gaussPoints.size,
+    s.selection.decls, s.hover, s.nodes.on, s.nodes.size, s.gaussPoints.on, s.gaussPoints.size,
   ]);
 }
 
@@ -574,6 +574,15 @@ const moves = {
 
   setLineDiagram: lineDiagramOn,
 
+  // The node markers (a registered layer, renderer/nodeLayer.ts): on, now and then off; their size.
+  setNodes: (c) => {
+    if (!c.state.nodes.on) return move("node markers on", { type: "setNodes", on: true });
+    return c.rng() < 0.1 ? move("node markers off", { type: "setNodes", on: false }) : null;
+  },
+  setNodeSize: (c) => {
+    const size = pick(c.rng, [4, 8, 14].filter((v) => v !== c.state.nodes.size));
+    return move(`node size ${size}`, { type: "setNodeSize", size });
+  },
   // The Gauss point and station markers (a registered layer, renderer/gauss.ts): on, now and then off; their size.
   setGaussPoints: (c) => {
     if (!c.state.gaussPoints.on) return move("Gauss points on", { type: "setGaussPoints", on: true });
@@ -622,6 +631,10 @@ const moves = {
     return move(`difference ${on ? "on" : "off"}`, { type: "setDifference", on });
   },
   setReferenceGhost: (c) => move(`reference ghost ${c.state.deform.ghost ? "off" : "on"}`, { type: "setReferenceGhost", on: !c.state.deform.ghost }),
+  // The switches the reference ghost is built and shown by (ADR 0145 S8a), beside the opacity.
+  setEdges: (c) => move(`edges ${c.state.visibility.edges ? "off" : "on"}`, { type: "setEdges", on: !c.state.visibility.edges }),
+  toggleExtrudeFrames: (c) => move(`extrude frames ${c.state.visibility.extrudeFrames ? "off" : "on"}`, { type: "toggleExtrudeFrames", on: !c.state.visibility.extrudeFrames }),
+  toggleShowOffsets: (c) => move(`frame offsets ${c.state.visibility.showOffsets ? "off" : "on"}`, { type: "toggleShowOffsets", on: !c.state.visibility.showOffsets }),
 
   // The selection and the hover (the line diagram draws the selected and hovered elements' diagrams).
   hover: (c) => {
@@ -700,13 +713,13 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   setHidden: moves.setHidden,
   isolate: moves.isolate,
   showAll: moves.showAll,
-  setEdges: { skip: VIEWPORT + "edge lines" },
+  setEdges: moves.setEdges,
   setOpacity: moves.setOpacity,
   setColourBy: moves.setColourBy,
-  toggleExtrudeFrames: { skip: VIEWPORT + "frame extrusion" },
-  toggleShowOffsets: { skip: VIEWPORT + "frame offsets" },
-  setNodes: { skip: VIEWPORT + "node markers" },
-  setNodeSize: { skip: VIEWPORT + "node marker size" },
+  toggleExtrudeFrames: moves.toggleExtrudeFrames,
+  toggleShowOffsets: moves.toggleShowOffsets,
+  setNodes: moves.setNodes,
+  setNodeSize: moves.setNodeSize,
   setGaussPoints: moves.setGaussPoints,
   setGaussSize: moves.setGaussSize,
   gaussMeasured: { skip: ANSWER + "the viewport's count of the Gauss markers it placed" },

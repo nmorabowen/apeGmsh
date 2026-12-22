@@ -5,6 +5,7 @@
 // otherwise 1..3 = x, y, z and 4..6 the rotations.
 
 import assert from "node:assert/strict";
+import { touched } from "./sceneFeed.ts";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -67,9 +68,9 @@ test("a restrained rotation is a half circle about its axis: z in 2-D, x, y or z
 test("the layer: off by default, on with the BC switch, hidden on the geometry phase; its arcs have no heads", () => {
   const layer = new SupportsLayer();
   const off = { ...def.s, supports: { ...def.s.supports, on: false } };
-  assert.equal(layer.sync(off, def.blobs), false, "off by default draws nothing");
+  assert.equal(touched(layer, () => layer.sync(off, def.blobs)), false, "off by default draws nothing");
   const rot = onlyFix(def.s, [["node", String((def.blobs.get(def.s.mesh!.nodes!.ids) as Float64Array)[0]), [1, 0, 1]]]);
-  assert.equal(layer.sync(rot, def.blobs), true);
+  assert.equal(touched(layer, () => layer.sync(rot, def.blobs)), true);
   assert.equal(layer.root.visible, true);
   assert.equal((layer.cones.geometry as THREE.InstancedBufferGeometry).instanceCount, 1, "one translation arrow");
   assert.equal((layer.arcs.lines.geometry as THREE.InstancedBufferGeometry).instanceCount, 1, "one rotation arc");

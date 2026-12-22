@@ -57,7 +57,7 @@ test("halfSpacesOf: section planes first, then each building cut's planes in ord
   assert.deepEqual(halfSpacesOf({ ...c, applyCuts: false }), []);
   // The renderer stamps that list, and its pick filter reads it.
   const clip = new SectionClip();
-  assert.equal(clip.sync(c), true);
+  clip.sync(c);
   assert.deepEqual(clip.planes.map((p) => [p.normal.toArray(), p.constant]), [[[1, 0, 0], -4], [[0, 0, 1], -3.5], [[-0, -0, -1], 7]]);
   assert.equal(clip.clipped(new THREE.Vector3(5, 0, 5), 0), false);
   assert.equal(clip.clipped(new THREE.Vector3(5, 0, 8), 0), true, "above L2: the band cuts it");

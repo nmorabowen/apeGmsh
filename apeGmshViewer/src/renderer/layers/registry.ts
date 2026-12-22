@@ -7,11 +7,16 @@
 //   input, compared with `===` (state/memo.ts's rule). A sync runs only when one of them was replaced, so a read the
 //   spec does not declare is a stale layer. test/contract/layerReads.test.ts (O4) syncs every registered layer
 //   through recording proxies and fails on a read it does not declare, and on a declaration it never reads.
+// - ADR 0145 S7a: the registry decides how: a layer builds when a structure read was replaced, updates in place when
+//   only its `cursor` reads were (the step on screen and its data, the deformed positions: what a scrub, a playback or
+//   a deform-scale drag moves, ADR 0098 A4.2), and is skipped otherwise. `LayerSet.tally` counts each, and O7
+//   (test/contract/incremental.test.ts) holds every gesture to it: a scrub builds nothing, and an update allocates no
+//   buffer. Frames are not asked for here: the viewport's scheduler draws when the scene digest changed (D4).
 // - A layer may still hold a key of its own (most do, finer than the registry's); the registry's key only decides
 //   whether its sync runs at all.
 // - Not here: the layers drawn from a frame the effects push (AEM blocks and arrows, MPM particles: `showAem`,
 //   `showParticles`), the section-plane gizmos and the building marks (viewport chrome, laid out per frame), and the
-//   objects viewport.ts still draws itself (surfaces, lines, edges, slab, frames, nodes, ghost, markers: ADR 0145 S8).
+//   objects viewport.ts still draws itself (surfaces, lines, edges, slab, frames: ADR 0145 S8c).
 //   Every material in the scene is cut by the section planes in `SectionClip.beforeRender`, so no layer is told them.
 
 import type * as THREE from "three";
@@ -21,9 +26,11 @@ import { CapLayer } from "../caps.ts";
 import { CracksLayer } from "../cracks.ts";
 import { EntitiesLayer } from "../entities.ts";
 import { GaussLayer } from "../gauss.ts";
+import { GhostLayer, MissingMarkersLayer } from "../ghost.ts";
 import { HingesLayer } from "../hinges.ts";
 import { LineDiagramLayer } from "../lineDiagram.ts";
 import { LoadsLayer, PrincipalLayer, ReactionsLayer, SupportsLayer, VectorsLayer } from "../loads.ts";
+import { NodesLayer } from "../nodeLayer.ts";
 import type { SceneInputs } from "../sceneInputs.ts";
 import { SpringsLayer } from "../springs.ts";
 
@@ -60,9 +67,16 @@ export interface LayerSpec<L extends Drawing = Drawing> {
   readonly uses: readonly ScenePath[];
   /** every viewport input `sync` reads */
   readonly viewport: readonly (keyof ViewportInputs)[];
+  /**
+   * What a scrub, a playback or a deform-scale drag replaces of the declared reads: a declared path (`positions`), or a
+   * path under one (`phase.at.step` under `phase`: the rest of `phase` stays structure). When only these changed since
+   * the last sync, the sync is an update in place (no new buffer), else a build. `LayerSet` refuses an entry that is
+   * neither a declared path nor under one, and one outside the cursor's domain (`CURSORS`).
+   */
+  readonly cursor: readonly (StatePath | ScenePath)[];
   make(): L;
-  /** Follow `s`, `x` and `c`, reading only what the spec declares; true when the drawing changed. */
-  sync(layer: L, s: State, x: SceneInputs, c: LayerContext): boolean;
+  /** Follow `s`, `x` and `c`, reading only what the spec declares. It returns nothing: the frame is the scheduler's (D4). */
+  sync(layer: L, s: State, x: SceneInputs, c: LayerContext): void;
 }
 
 const spec = <L extends Drawing>(s: LayerSpec<L>): LayerSpec<L> => s;
@@ -73,120 +87,157 @@ const UNITS = ["contour.sourceUnits", "contour.targetUnits", "contour.declaredUn
 const PAIRING = ["artifacts.model", "lineage", "results"] as const;
 /** The model's declarations and program (the joins of the step's rows to the elements, the load patterns, the BCs). */
 const MODEL = ["decls", "blocks", "definitions"] as const;
+/**
+ * The step within the results stage: what a scrub moves of `phase.at` (its kind and stage stay structure). The layers
+ * read `phase.at`, never the axis, which a step change replaces with an equal array.
+ */
+const STEP = "phase.at.step";
+
+/**
+ * The cursor's domain (ADR 0145 D2): what a scrub, a playback or a deform-scale drag replaces. The step on screen, the
+ * step's data the store holds for it, the deformed positions and points, the deform scale, and the line diagram's
+ * fields that follow the step. A layer's cursor names only these: anything else (the mesh, a card's own slice, the
+ * whole deform slice, which turns deform on) is structure, and `LayerSet` refuses it as a cursor read, naming it.
+ */
+const CURSORS: ReadonlySet<string> = new Set([
+  STEP,
+  "resultStep",
+  "held.step",
+  "held.stations",
+  "held.lineDiagram",
+  "deform.scale",
+  "deform.measured",
+  "positions",
+  "points",
+  "lineDiagram.stepRange",
+  "lineDiagram.drawnBeams",
+  "lineDiagram.chains",
+  "lineDiagram.notice",
+]);
 
 /** The registry: every layer the viewport syncs from the store, in the order they are added to the scene and synced. */
 export const LAYER_SPECS = {
   lineDiagram: spec({
     card: "setLineDiagram",
-    reads: ["lineDiagram", "mesh", "phase", ...PAIRING, "decls", "definitions", "sequence", "selection.decls", "deform", "hover", "contour.reads", "contour.source", "ndm", "variants.difference", "variants.shown", "visibility.colourBy", "visibility.hidden"],
+    reads: ["lineDiagram", "mesh", "phase.at", ...PAIRING, "decls", "definitions", "sequence", "selection.decls", "deform", "hover", "contour.reads", "contour.source", "ndm", "variants.difference", "variants.shown", "visibility.colourBy", "visibility.hidden"],
     uses: ["held.lineDiagram", "drawn", "positions", "theme"],
     viewport: [],
+    cursor: [STEP, "lineDiagram.stepRange", "lineDiagram.drawnBeams", "lineDiagram.chains", "lineDiagram.notice", "deform.scale", "deform.measured", "held.lineDiagram", "positions"],
     make: () => new LineDiagramLayer(),
     sync: (l, s, x, c) => l.sync(s, c.blobs, x),
   }),
   loads: spec({
     card: "setLoads",
-    reads: ["loads", "mesh", "phase", "stage", ...UNITS, ...PAIRING, ...MODEL, "ndm", "neutralLoads", "sequence", "stageElements"],
+    reads: ["loads", "mesh", "phase.at", "stage", ...UNITS, ...PAIRING, ...MODEL, "ndm", "neutralLoads", "sequence", "stageElements"],
     uses: ["drawn", "positions", "points", "theme"],
     viewport: [],
+    cursor: [STEP, "positions", "points"],
     make: () => new LoadsLayer(),
     sync: (l, s, x, c) => {
       l.setTheme(x.theme);
-      return l.sync(s, c.blobs, x);
+      l.sync(s, c.blobs, x);
     },
   }),
   reactions: spec({
     card: "setReactions",
-    reads: ["reactions", "mesh", "phase", "results", "resultStep", ...UNITS, "definitions", "neutralLoads"],
+    reads: ["reactions", "mesh", "phase.at", "results", "resultStep", ...UNITS, "definitions", "neutralLoads"],
     uses: ["positions", "held.step", "theme"],
     viewport: [],
+    cursor: [STEP, "resultStep", "positions", "held.step"],
     make: () => new ReactionsLayer(),
     sync: (l, s, x, c) => {
       l.setTheme(x.theme);
-      return l.sync(s, c.blobs, x.positions, x.held.step);
+      l.sync(s, c.blobs, x.positions, x.held.step);
     },
   }),
   vectors: spec({
     card: "setVectors",
-    reads: ["vectors", "mesh", "phase", "results", "resultStep"],
+    reads: ["vectors", "mesh", "phase.at", "results", "resultStep"],
     uses: ["positions", "held.step", "theme"],
     viewport: [],
+    cursor: [STEP, "resultStep", "positions", "held.step"],
     make: () => new VectorsLayer(),
     sync: (l, s, x, c) => {
       l.setTheme(x.theme);
-      return l.sync(s, c.blobs, x.positions, x.held.step);
+      l.sync(s, c.blobs, x.positions, x.held.step);
     },
   }),
   principal: spec({
     card: "setPrincipal",
-    reads: ["principal", "mesh", "phase", "results", "resultStep", "decls", "blocks"],
+    reads: ["principal", "mesh", "phase.at", "results", "resultStep", "decls", "blocks"],
     uses: ["drawn", "positions", "points", "held.step"],
     viewport: [],
+    cursor: [STEP, "resultStep", "positions", "points", "held.step"],
     make: () => new PrincipalLayer(),
     // Coloured by its own colormap: the theme draws nothing of it.
     sync: (l, s, x, c) => l.sync(s, c.blobs, x),
   }),
   cracks: spec({
     card: "setCracks",
-    reads: ["cracks", "mesh", "phase", "results", "resultStep", "decls", "blocks"],
+    reads: ["cracks", "mesh", "phase.at", "results", "resultStep", "decls", "blocks"],
     uses: ["drawn", "points", "held.step"],
     viewport: [],
+    cursor: [STEP, "resultStep", "points", "held.step"],
     make: () => new CracksLayer(),
     sync: (l, s, x, c) => l.sync(s, c.blobs, x),
   }),
   springs: spec({
     card: "setSprings",
-    reads: ["springs", "mesh", "phase", "resultStep", ...UNITS, ...PAIRING, "decls", "definitions"],
+    reads: ["springs", "mesh", "phase.at", "resultStep", ...UNITS, ...PAIRING, "decls", "definitions"],
     uses: ["drawn", "positions", "held.step", "theme"],
     viewport: [],
+    cursor: [STEP, "resultStep", "positions", "held.step"],
     make: () => new SpringsLayer(),
     sync: (l, s, x, c) => {
       l.setTheme(x.theme);
-      const changed = l.sync(s, c.blobs, x);
+      l.sync(s, c.blobs, x);
       // The card says how many springs no element could be found for (drawn anyway).
       const unjoined = l.unjoined;
       if (unjoined !== s.springs.unjoined) c.report({ type: "setSprings", unjoined }, (now) => now.springs.unjoined !== unjoined);
-      return changed;
     },
   }),
   hinges: spec({
     card: "setHinges",
-    reads: ["hinges", "mesh", "phase", "resultStep", ...PAIRING, ...MODEL],
+    reads: ["hinges", "mesh", "phase.at", "resultStep", ...PAIRING, ...MODEL],
     uses: ["positions", "held.step", "drawn", "theme"],
     viewport: [],
+    cursor: [STEP, "resultStep", "positions", "held.step"],
     make: () => new HingesLayer(),
     sync: (l, s, x, c) => {
       l.setTheme(x.theme);
-      return l.sync(s, c.blobs, x.positions, x.held.step, x.drawn);
+      l.sync(s, c.blobs, x.positions, x.held.step, x.drawn);
     },
   }),
   supports: spec({
     card: "setSupports",
-    reads: ["supports", "mesh", "phase", "stage", "results", "definitions", "ndm", "neutralLoads", "sequence"],
+    reads: ["supports", "mesh", "phase.at", "stage", "results", "definitions", "ndm", "neutralLoads", "sequence"],
     uses: ["positions", "theme"],
     viewport: [],
+    cursor: [STEP, "positions"],
     make: () => new SupportsLayer(),
     sync: (l, s, x, c) => {
       l.setTheme(x.theme);
-      return l.sync(s, c.blobs, x.positions);
+      l.sync(s, c.blobs, x.positions);
     },
   }),
   entities: spec({
     card: null,
-    reads: ["user", "mesh", "phase"],
+    reads: ["user", "mesh", "phase.at"],
     uses: ["theme"],
     viewport: [],
+    cursor: [STEP],
     make: () => new EntitiesLayer(),
     sync: (l, s, x, c) => {
       l.setTheme(x.theme);
-      return l.sync(s, c.blobs);
+      l.sync(s, c.blobs);
     },
   }),
   gauss: spec({
     card: "setGaussPoints",
-    reads: ["gaussPoints", "phase", "mesh", ...PAIRING, ...MODEL, "sequence"],
+    reads: ["gaussPoints.on", "gaussPoints.size", "phase.at", "mesh", ...PAIRING, ...MODEL, "sequence"],
     uses: ["drawn", "points", "held.stations", "theme"],
     viewport: [],
+    cursor: [STEP, "points", "held.stations"],
     make: () => new GaussLayer(),
     sync: (l, s, x, c) => l.sync(s, c.blobs, x, x.theme, (m) => c.report({ type: "gaussMeasured", ...m })),
   }),
@@ -194,11 +245,45 @@ export const LAYER_SPECS = {
     card: null,
     // The contour the caps colour by (`contourView`): every column it can show (a user result, a combination, a
     // variants difference or compare user result) is read on its own branch.
-    reads: ["mesh", "phase", "contour", "deform", "visibility.colourBy", "visibility.hidden", "visibility.opacity", "ndm", "variants", "user", "userResult", "combination", ...PAIRING, ...MODEL],
+    reads: ["mesh", "phase.at", "contour", "deform", "visibility.colourBy", "visibility.hidden", "visibility.opacity", "ndm", "variants", "user", "userResult", "combination", ...PAIRING, ...MODEL],
     uses: ["planes", "drawn", "points", "positions", "held.step", "held.combination", "held.userResult", "held.difference", "theme"],
     viewport: ["dragging"],
+    cursor: [STEP, "deform.scale", "deform.measured", "points", "positions", "held.step"],
     make: () => new CapLayer(),
     sync: (l, s, x, c) => l.sync(s, c.blobs, x, c.dragging),
+  }),
+  // ADR 0145 S8a: the reference ghost (renderer/ghost.ts). Its switch is a control of the deformed shape's legend row, not
+  // a card of its own. Built from the drawn set and the switches that change what the viewport draws; a step, a scale
+  // or the deformed shape switched only shows or hides it.
+  ghost: spec({
+    card: null,
+    reads: ["mesh", "deform.ghost", "phase.at.kind", "visibility.edges", "visibility.opacity", "visibility.extrudeFrames", "visibility.showOffsets"],
+    uses: ["drawn", "positions", "theme"],
+    viewport: [],
+    cursor: ["positions"],
+    make: () => new GhostLayer(),
+    sync: (l, s, x, c) => l.sync(s, c.blobs, x),
+  }),
+  // ADR 0145 S8b: the node markers (renderer/nodeLayer.ts). Built while on from the drawn set; a step, a scale or the
+  // deformed shape switched moves them in place, the size resizes them, the switch shows them.
+  nodes: spec({
+    card: "setNodes",
+    reads: ["nodes.on", "nodes.size", "mesh", "phase.at.kind"],
+    uses: ["drawn", "positions", "theme"],
+    viewport: [],
+    cursor: ["positions"],
+    make: () => new NodesLayer(),
+    sync: (l, s, x, c) => l.sync(s, c.blobs, x),
+  }),
+  // ADR 0145 S8a: the markers of the drawn nodes with no displacement at the step shown (renderer/ghost.ts).
+  missingMarkers: spec({
+    card: null,
+    reads: ["mesh", "phase.at.kind"],
+    uses: ["drawn", "positions", "theme"],
+    viewport: [],
+    cursor: ["positions"],
+    make: () => new MissingMarkersLayer(),
+    sync: (l, s, x, c) => l.sync(s, c.blobs, x),
   }),
 };
 
@@ -208,33 +293,99 @@ type LayersOf<S extends Specs> = { readonly [K in keyof S]: ReturnType<S[K]["mak
 /** The viewport's layers, by name (`viewport.hinges`). */
 export type Layers = LayersOf<typeof LAYER_SPECS>;
 
-/** The value at a dotted path; undefined past a missing step. */
-function readPath(root: unknown, path: string): unknown {
-  let v: unknown = root;
-  for (const k of path.split(".")) {
-    if (v === null || typeof v !== "object") return undefined;
-    v = (v as Record<string, unknown>)[k];
+/** The sub-paths of a structure read that are cursor reads, as a tree: a key mapped to null is masked out whole. */
+type Mask = ReadonlyMap<string, Mask | null>;
+
+function maskOf(paths: readonly string[]): Mask {
+  const root = new Map<string, Map<string, unknown> | null>();
+  for (const p of paths) {
+    const keys = p.split(".");
+    let at = root;
+    keys.forEach((k, i) => {
+      if (i === keys.length - 1) at.set(k, null);
+      else {
+        let next = at.get(k);
+        if (next === null) return; // a shorter mask already covers it
+        if (next === undefined) at.set(k, (next = new Map()));
+        at = next as Map<string, Map<string, unknown> | null>;
+      }
+    });
   }
-  return v;
+  return root as unknown as Mask;
 }
 
-/** A spec's key: the value at each declared read, in declaration order. */
-function keyOf(spec: LayerSpec, s: State, x: SceneInputs, v: ViewportInputs): unknown[] {
-  return [...spec.reads.map((p) => readPath(s, p)), ...spec.uses.map((p) => readPath(x, p)), ...spec.viewport.map((k) => v[k])];
+/** `a` and `b` are the same but for what `mask` masks: compared by identity, descending only along the mask's paths. */
+function sameBut(a: unknown, b: unknown, mask: Mask): boolean {
+  if (a === b) return true;
+  if (mask.size === 0 || a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  const ra = a as Record<string, unknown>, rb = b as Record<string, unknown>;
+  const ka = Object.keys(ra);
+  if (ka.length !== Object.keys(rb).length) return false;
+  for (const k of ka) {
+    if (!(k in rb)) return false;
+    const sub = mask.get(k);
+    if (sub === null) continue;
+    if (sub === undefined ? ra[k] !== rb[k] : !sameBut(ra[k], rb[k], sub)) return false;
+  }
+  return true;
 }
 
-const sameKey = (a: readonly unknown[], b: readonly unknown[]): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
+/**
+ * One declared read, compiled once: where it reads (the store, SceneInputs or the viewport's inputs), its path's keys,
+ * and whether it is a cursor read; a structure read with cursor reads under it carries their mask.
+ */
+interface Read {
+  readonly from: "state" | "scene" | "viewport";
+  readonly keys: readonly string[];
+  readonly cursor: boolean;
+  readonly mask: Mask | null;
+}
+
+/** `spec`'s reads compiled, in declaration order; a cursor entry that is neither a declared read nor under one is refused, naming it. */
+function readsOf(name: string, spec: LayerSpec): Read[] {
+  const under = (c: string, p: string) => c === p || c.startsWith(`${p}.`);
+  const stray = spec.cursor.filter((c) => ![...spec.reads, ...spec.uses].some((p) => under(c, p)));
+  if (stray.length) throw new Error(`LayerSet: ${name}'s cursor names ${stray.join(", ")}, which its reads and uses do not declare`);
+  const structure = spec.cursor.filter((c) => !CURSORS.has(c));
+  if (structure.length) throw new Error(`LayerSet: ${name}'s cursor names ${structure.join(", ")}, which is not a cursor read (the step and its data, the deformed positions, the deform scale): a change there builds`);
+  const compile = (from: Read["from"], paths: readonly string[]): Read[] =>
+    paths.flatMap((p): Read[] => {
+      const cursor = spec.cursor.includes(p);
+      const below = spec.cursor.filter((c) => c.startsWith(`${p}.`));
+      const whole: Read = { from, keys: p.split("."), cursor, mask: cursor || !below.length ? null : maskOf(below.map((c) => c.slice(p.length + 1))) };
+      // A cursor read under a structure read is read on its own too, so its own change is seen as a cursor change.
+      return [whole, ...(cursor ? [] : below.map((c): Read => ({ from, keys: c.split("."), cursor: true, mask: null })))];
+    });
+  return [...compile("state", spec.reads), ...compile("scene", spec.uses), ...spec.viewport.map((k): Read => ({ from: "viewport", keys: [k], cursor: false, mask: null }))];
+}
+
+function valueAt(r: Read, s: State, x: SceneInputs, v: ViewportInputs): unknown {
+  let o: unknown = r.from === "state" ? s : r.from === "scene" ? x : v;
+  for (const k of r.keys) {
+    if (o === null || typeof o !== "object") return undefined;
+    o = (o as Record<string, unknown>)[k];
+  }
+  return o;
+}
+
+/** How the registry synced a layer: built (a structure read was replaced, or it never synced), or updated in place. */
+type SyncKind = "build" | "update";
 
 /** One viewport's layers: made once, synced on their declared reads, disposed together. */
 export class LayerSet<S extends Specs = typeof LAYER_SPECS> {
   readonly specs: S;
   readonly layers: LayersOf<S>;
-  /** each layer's key at its last sync */
+  /** How many times each layer was built and updated since it was made (O7 reads the counts per gesture). */
+  readonly tally: { readonly [K in keyof S]: Record<SyncKind, number> };
+  private readonly reads: { readonly [K in keyof S]: readonly Read[] };
+  /** each layer's key at its last sync: the value at each of its reads */
   private readonly keys = new Map<keyof S, readonly unknown[]>();
 
   constructor(specs: S) {
     this.specs = specs;
+    this.reads = Object.fromEntries(Object.entries(specs).map(([name, s]) => [name, readsOf(name, s)])) as unknown as { [K in keyof S]: readonly Read[] };
     this.layers = Object.fromEntries(Object.entries(specs).map(([name, s]) => [name, s.make()])) as unknown as LayersOf<S>;
+    this.tally = Object.fromEntries(Object.keys(specs).map((name) => [name, { build: 0, update: 0 }])) as unknown as { [K in keyof S]: Record<SyncKind, number> };
   }
 
   /** The roots, in the registry's order. */
@@ -242,18 +393,32 @@ export class LayerSet<S extends Specs = typeof LAYER_SPECS> {
     return Object.values(this.layers).map((l) => (l as Drawing).root);
   }
 
-  /** Sync every layer whose declared reads were replaced since its last sync; true when a drawing changed. */
-  sync(s: State, x: SceneInputs, c: LayerContext): boolean {
-    let changed = false;
+  /**
+   * Sync every layer whose declared reads were replaced since its last sync: a build when a structure read was (or on
+   * its first sync), an update in place when only cursor reads were.
+   */
+  sync(s: State, x: SceneInputs, c: LayerContext): void {
     for (const [name, spec] of Object.entries(this.specs) as [keyof S, LayerSpec][]) {
-      const key = keyOf(spec, s, x, c);
+      const reads = this.reads[name];
       const was = this.keys.get(name);
-      if (was && sameKey(was, key)) continue;
+      const key = new Array<unknown>(reads.length);
+      let build = !was, update = false;
+      for (let i = 0; i < reads.length; i++) {
+        const r = reads[i]!, v = valueAt(r, s, x, c);
+        key[i] = v;
+        if (!was || v === was[i]) continue;
+        // A structure read replaced builds, unless all that differs under it is its cursor reads: those are read on
+        // their own, and decide the update.
+        if (r.cursor) update = true;
+        else if (!r.mask || !sameBut(was[i], v, r.mask)) build = true;
+      }
+      const kind: SyncKind | null = build ? "build" : update ? "update" : null;
+      if (kind === null) continue;
       // Kept once the sync returns: a sync that threw runs again on the next pass, as it would have unkeyed.
-      if (spec.sync(this.layers[name] as Drawing, s, x, c)) changed = true;
+      spec.sync(this.layers[name] as Drawing, s, x, c);
       this.keys.set(name, key);
+      this.tally[name][kind]++;
     }
-    return changed;
   }
 
   dispose(): void {

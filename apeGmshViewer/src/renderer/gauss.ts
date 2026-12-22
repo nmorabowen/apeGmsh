@@ -28,20 +28,18 @@ export class GaussLayer {
   /** the points (SceneInputs.points: its identity is its version) the markers were last moved to */
   private movedTo: ScenePoints | null = null;
 
-  /** True when the scene changed. `measured` is set when the points were placed anew. */
-  sync(s: State, blobs: BlobStore, x: SceneInputs, theme: ThemeMode, measured: (m: GaussMeasured) => void): boolean {
+  /** `measured` is set when the points were placed anew. */
+  sync(s: State, blobs: BlobStore, x: SceneInputs, theme: ThemeMode, measured: (m: GaussMeasured) => void): void {
     const at = s.phase.at;
     const info = s.mesh;
     if (!(s.gaussPoints.on && at?.kind === "results" && info !== null)) {
-      if (!this.points?.visible) return false;
-      this.points.visible = false;
-      return true;
+      if (this.points) this.points.visible = false;
+      return;
     }
     const { drawn, points: scene } = x;
     if (!drawn || !scene) throw new Error("GaussLayer.sync: a mesh with no SceneInputs.drawn or points");
     const stations = x.held.stations;
     const deps = [s.results, at.stage, info, s.decls, s.sequence, drawn, stations?.key ?? null, theme];
-    let changed = false;
     if (!this.placed || this.placed.deps.length !== deps.length || this.placed.deps.some((d, i) => d !== deps[i])) {
       this.dispose();
       let layout = info.nodes ? gaussLayoutOf(s, blobs, stations, drawn.shown) : null;
@@ -54,7 +52,6 @@ export class GaussLayer {
         this.points = makeNodePoints(base.slice(), s.gaussPoints.size ?? NODE_SIZE_FALLBACK, toHexNumber(t.accent), toHexNumber(t.bg0));
         this.root.add(this.points);
       }
-      changed = true;
       // The Display row states what was placed and why the rest was not.
       if (layout) measured({ stage: s.results?.stages[at.stage]?.id ?? "", count: layout.count, refused: layout.refused, notes: layout.notes });
     }
@@ -66,16 +63,13 @@ export class GaussLayer {
         (a.array as Float32Array).set(scene.place(layout, base));
         a.needsUpdate = true;
         this.points.geometry.computeBoundingSphere();
-        changed = true;
       }
       const size = s.gaussPoints.size ?? NODE_SIZE_FALLBACK;
       if (!this.points.visible || (this.points.material as THREE.PointsMaterial).size !== size) {
         this.points.visible = true;
         setNodeSize(this.points, size);
-        changed = true;
       }
     }
-    return changed;
   }
 
   dispose(): void {

@@ -27,10 +27,10 @@ import { BuildingMarks } from "./buildingMarks.ts";
 import { BuildingCamera } from "./buildingCamera.ts";
 import { cornerNormals, slabAttribute, slabLinePositions, slabPositions, slabTopology, type SlabTopology } from "./shellSlab.ts";
 import { chromeRects, freeRectOf, GizmoInteractor, PlaneGizmos, type GizmoView } from "./gizmo.ts";
-import { applyGhostVisibility, drawnPositions, edgesShown, frameFocus, gatherInto, ghostObjects, missingMarkerObjects, writePositions, type FullPositions } from "./deform.ts";
+import { drawnMaps, drawnPositions, edgesShown, frameFocus, gatherInto, writePositions, type FullPositions } from "./deform.ts";
 import { LAYER_SPECS, LayerSet, type LayerContext, type Layers } from "./layers/registry.ts";
 import { AemArrowsLayer } from "./springs.ts";
-import { makeNodePoints, nodePositions, setNodeSize, uniqueNodeVertices, type NodeVertices } from "./nodes.ts";
+import { makeNodePoints } from "./nodes.ts";
 import { AemLayer, aemLookFor, type AemFrame } from "./aem.ts";
 import { particleBounds, ParticleLayer, particleUnder, type ParticleFrame, type ParticleLook } from "./particles.ts";
 import type { StationPoints } from "../state/gaussPoints.ts";
@@ -57,6 +57,8 @@ import { pageHost, type Halo, type ViewportHost } from "./viewportHost.ts";
 import { NODE_SIZE_FALLBACK, ViewportPicker, type PickContext } from "./viewportPick.ts";
 import { ViewportCamera, type CameraContext } from "./viewportCamera.ts";
 import { nextSceneInputs, noHeldSources, type ColumnSources, type SceneDrawn, type SceneInputs } from "./sceneInputs.ts";
+import { FrameScheduler, SceneDigest } from "./sceneDigest.ts";
+import { setOpacity } from "./vertexBuffers.ts";
 
 export { regionLabel } from "./viewportPick.ts";
 
@@ -161,8 +163,6 @@ export class Viewport {
   private offsetLineMap: Int32Array | null = null;
   private offsetJoints: THREE.Points | null = null;
   private offsetJointMap: Int32Array | null = null;
-  private nodePoints: THREE.Points | null = null;
-  private nodeVertices: NodeVertices | null = null;
   private lineMaterials: LineMaterial[] = [];
   private index: MeshIndex | null = null;
   /** what the content group was built for: SceneInputs.drawn at the last rebuild */
@@ -170,6 +170,13 @@ export class Viewport {
   private readonly page: ViewportHost;
   private readonly halo: Halo;
   private pending = false;
+  /** ADR 0145 D4: a pass of state-driven writes asks for a frame iff it changed the scene's digest (sceneDigest.ts). */
+  private readonly digests = new SceneDigest();
+  private readonly frames = new FrameScheduler(
+    () => this.digests.of(this.scene, [this.activeTheme, this.clip.planes, this.gizmos.root.visible, this.gizmos.version, this.marks.version]),
+    () => this.pending || this.continuous,
+    () => this.requestRender(),
+  );
   private readonly stopResize: () => void;
   private readonly unsubscribe: () => void;
   /** CPU time of the last renderer.render call (ms). */
@@ -195,9 +202,6 @@ export class Viewport {
   private aemFrame: AemFrame | null = null;
   /** V4d: the positions written into the drawn buffers (SceneInputs.positions at the last rebuild or move). */
   private full: FullPositions | null = null;
-  /** V4d: the reference ghost (the undeformed mesh, faint) and the markers of drawn nodes with no displacement. */
-  private readonly ghost = new THREE.Group();
-  private readonly markers = new THREE.Group();
   /** V4e1: the section planes, on every drawn material before every render (renderer/clip.ts). */
   private readonly clip = new SectionClip();
   /** V4e2: the plane gizmos (clip-exempt, unpickable) and their pointer gestures, ahead of the navigator. */
@@ -251,12 +255,11 @@ export class Viewport {
     // The line diagram's screen plane follows the camera (a frame-driven writer, ADR 0145 D4).
     this.lineDiagram.setCamera(this.camera);
     this.scene.add(this.content, this.highlight, this.geometryLayer, ...this.layers.roots());
-    // ADR 0134 D5: after the node layer's group (`content`), as the card asks.
+    // ADR 0134 D5: after the registry's roots (the node markers among them), as the card asks.
     this.scene.add(this.particles.root);
     // ADR 0142 D5: Contract 2 AEM rigid-block and interface-crack layer.
     this.scene.add(this.aem.root, this.aemArrows.root);
-    // V4d: the ghost and the missing-displacement markers (shown with the mesh, never on the geometry phase).
-    this.scene.add(this.ghost, this.markers, this.picker.hoverGroup);
+    this.scene.add(this.picker.hoverGroup);
     // V4e2: the gizmos (renderer/gizmo.ts): skipped by the clip stamping, never a raycast target.
     this.scene.add(this.gizmos.root);
     // ADR 0143 S3: the building cut's traces, skipped by the clip stamping; its off-axis mark in an SVG layer over the canvas.
@@ -352,7 +355,6 @@ export class Viewport {
       if (s.selection.decls.length || s.selection.nodes.length) this.setHighlight(s, false);
     }
     this.notifyView();
-    this.requestRender();
   }
 
   /** VA1: apply a `setCamera` request (ADR 0128 D1; viewportCamera.ts). */
@@ -412,7 +414,7 @@ export class Viewport {
     const self = this;
     const gizmo = new GizmoInteractor({
       // V4e3: a release ends the drag in the gizmo's own handler, and moves no plane; the caps are sliced right after it.
-      element: releaseAware(element, () => this.syncLayers()),
+      element: releaseAware(element, () => this.frames.pass(() => this.syncLayers())),
       rayAt: (x, y) => {
         this.aim(x, y);
         const r = this.raycaster.ray;
@@ -622,8 +624,6 @@ export class Viewport {
     this.clear(this.content);
     this.clear(this.highlight);
     this.clear(this.geometryLayer);
-    this.clear(this.ghost);
-    this.clear(this.markers);
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
@@ -635,14 +635,18 @@ export class Viewport {
 
   private onState(s: State, prev: State | null): void {
     this.derive(s);
-    // VA1: the theme first, so a mesh built below takes its colours.
-    if (s.theme !== this.activeTheme) this.showTheme(s.theme);
-    // The camera write-back (once a frame while the view moves) changes nothing the scene is built from.
-    if (!onlyCameraChanged(s, prev)) {
-      this.onScene(s, prev);
-      // ADR 0143 S3: the building cut's marks, then its camera, after the scene it frames is built.
-      if (this.marks.sync(s.clip.view, s.building, s.mesh ? this.sliderBox() : null)) this.requestRender();
-      this.buildingCamera.sync(s, prev);
+    // The camera write-back (once a frame while the view moves) changes nothing the scene is built from: no pass.
+    const scene = !onlyCameraChanged(s, prev);
+    if (scene || s.theme !== this.activeTheme) {
+      this.frames.pass(() => {
+        // VA1: the theme first, so a mesh built below takes its colours.
+        if (s.theme !== this.activeTheme) this.showTheme(s.theme);
+        if (!scene) return;
+        this.onScene(s, prev);
+        // ADR 0143 S3: the cut's marks (an SVG, outside the digest), then its camera, after the scene it frames is built.
+        this.marks.sync(s.clip.view, s.building, s.mesh ? this.sliderBox() : null);
+        this.buildingCamera.sync(s, prev);
+      });
     }
     // VA1: each new setCamera request once, after the scene it frames is built.
     const req = s.camera.request;
@@ -650,8 +654,8 @@ export class Viewport {
   }
 
   private onScene(s: State, prev: State | null): void {
-    // V4e1: the planes move in place; `clip.beforeRender` puts them on every material in the scene before each frame.
-    if ((!prev || s.clip !== prev.clip) && this.clip.sync(s.clip)) this.requestRender();
+    // V4e1: the planes move in place (in the digest); `clip.beforeRender` puts them on every material before each frame.
+    if (!prev || s.clip !== prev.clip) this.clip.sync(s.clip);
     this.syncGizmos(s, prev);
     this.onGeometry(s, prev);
     if (!prev || s.mesh !== prev.mesh) {
@@ -673,50 +677,16 @@ export class Viewport {
     } else if (s.visibility !== prev.visibility || s.phase !== prev.phase || s.lineDiagram.on !== prev.lineDiagram.on || s.resultStep !== prev.resultStep) {
       this.applyVisibility(s);
     }
-    this.syncNodes(s);
     if (s.selection !== prev.selection) this.setHighlight(s);
     if (s.visibility.colourBy === "contour") this.recolour(s);
     this.redeform(s);
     this.syncLayers(s);
   }
 
-  /** The node markers: built on first use, then only shown, hidden and resized. */
-  private syncNodes(s: State): void {
-    if (!s.mesh) return;
-    const { on: nodes, size: nodeSize } = s.nodes;
-    if (nodes && !this.nodePoints) {
-      // Only the markers: what is drawn has not changed, so the scene is not rebuilt.
-      if (!this.drawn) return;
-      this.buildNodePoints(s, s.mesh, this.drawn, this.full ?? this.x.positions!);
-      this.requestRender();
-      return;
-    }
-    if (!this.nodePoints) return;
-    const size = nodeSize ?? NODE_SIZE_FALLBACK;
-    const m = this.nodePoints.material as THREE.PointsMaterial;
-    if (this.nodePoints.visible === nodes && m.size === size) return;
-    this.nodePoints.visible = nodes;
-    setNodeSize(this.nodePoints, size);
-    this.requestRender();
-  }
-
   /** Where the beam stations for the Gauss markers come from (app.ts wires the effects). */
   setStationsSource(source: () => (StationPoints & { key: string }) | null): void {
     this.sources.stations = source;
     this.derive();
-  }
-
-  /** The markers of the drawn nodes, at the drawn (deformed while it shows) positions. */
-  private buildNodePoints(s: State, info: MeshInfo, drawn: { lineMap: Int32Array; triMap: Int32Array }, full: { line: Float32Array; tri: Float32Array }): void {
-    this.nodeVertices = uniqueNodeVertices(
-      this.blobs.get(info.vertexNodes.line) as Float64Array,
-      this.blobs.get(info.vertexNodes.tri) as Float64Array,
-      drawn.lineMap,
-      drawn.triMap,
-    );
-    const t = themeTokens(this.activeTheme);
-    this.nodePoints = makeNodePoints(nodePositions(this.nodeVertices, full.line, full.tri), s.nodes.size ?? NODE_SIZE_FALLBACK, toHexNumber(t.text), toHexNumber(t.bg0));
-    this.content.add(this.nodePoints);
   }
 
   /** ADR 0134 D5: the particle layer's colours from the theme (the node markers' plain colour and rim). */
@@ -731,12 +701,13 @@ export class Viewport {
    * the camera on the particles.
    */
   showParticles(frame: ParticleFrame | null): void {
-    this.particleFrame = frame;
-    this.particles.show(frame, this.particleLook());
-    // Particles alone keep no width for the right rail (`panelWidth`): drawn or cleared, the frustum follows.
-    this.syncCameraFrustum();
-    if (frame?.fit) this.fitParticles(null);
-    this.requestRender();
+    this.frames.pass(() => {
+      this.particleFrame = frame;
+      this.particles.show(frame, this.particleLook());
+      // Particles alone keep no width for the right rail (`panelWidth`): drawn or cleared, the frustum follows.
+      this.syncCameraFrustum();
+      if (frame?.fit) this.fitParticles(null);
+    });
   }
 
   /**
@@ -759,12 +730,13 @@ export class Viewport {
    * or null to clear. The first frame of a standalone AEM file fits the camera once.
    */
   showAem(frame: AemFrame | null): void {
-    this.aemFrame = frame;
-    this.aem.show(frame, aemLookFor(this.activeTheme));
-    this.aemArrows.showFrame(frame, this.aem.bounds()?.radius ?? 1);
-    this.syncCameraFrustum();
-    if (frame?.fit) this.fitAem(null);
-    this.requestRender();
+    this.frames.pass(() => {
+      this.aemFrame = frame;
+      this.aem.show(frame, aemLookFor(this.activeTheme));
+      this.aemArrows.showFrame(frame, this.aem.bounds()?.radius ?? 1);
+      this.syncCameraFrustum();
+      if (frame?.fit) this.fitAem(null);
+    });
   }
 
   /** Fit the camera to the drawn AEM rigid blocks (plan view for 2-D, isometric for 3-D). */
@@ -781,14 +753,22 @@ export class Viewport {
   /** Where the 3-D line diagram's step data comes from (app.ts wires the effects). */
   setLineDiagramSource(source: () => { key: string; step: LadrunoLineStationStep } | null): void {
     this.sources.lineDiagram = source;
-    this.derive();
-    this.syncLayers();
+    this.resync(false);
+  }
+
+  /** A source the effects set changed: derive SceneInputs again and sync what reads them, as one pass. */
+  private resync(recolour: boolean): void {
+    this.frames.pass(() => {
+      this.derive();
+      if (recolour) this.recolour(this.store.get());
+      this.syncLayers();
+    });
   }
 
   /**
    * ADR 0145 D3: every registered layer follows the state and this viewport's SceneInputs (layers/registry.ts), each
    * only when something it declares it reads was replaced. A count a layer measured for its card is dispatched once
-   * the pass is over.
+   * the pass is over. Its caller's pass asks for the frame (ADR 0145 D4).
    */
   private syncLayers(s: State = this.store.get()): void {
     const c: LayerContext = {
@@ -796,7 +776,7 @@ export class Viewport {
       dragging: this.gizmoInput.dragging || this.sliding,
       report: (e, due) => queueMicrotask(() => (!due || due(this.store.get())) && this.store.dispatch(e)),
     };
-    if (this.layers.sync(s, this.x, c)) this.requestRender();
+    this.layers.sync(s, this.x, c);
   }
 
   /**
@@ -806,52 +786,48 @@ export class Viewport {
    */
   private syncGizmos(s: State, prev: State | null): void {
     const show = s.mesh !== null && s.phase.at?.kind !== "geometry";
-    let changed = show !== this.gizmos.root.visible;
     this.gizmos.root.visible = show;
-    if (!prev || s.clip !== prev.clip || s.mesh !== prev.mesh) changed = this.gizmos.sync(s.clip, this.sliderBox()) || changed;
+    if (!prev || s.clip !== prev.clip || s.mesh !== prev.mesh) this.gizmos.sync(s.clip, this.sliderBox());
     // ADR 0143 S1b: a held panel slider fills the plane it moves, as a drag does.
     if (this.sliding && prev && s.clip !== prev.clip) {
       const moved = s.clip.planes.find((p) => prev.clip.planes.find((q) => q.id === p.id)?.offset !== p.offset);
       if (moved) this.gizmos.setSlide(moved.id);
     }
-    if (changed || this.sliding) this.requestRender();
   }
 
   /** V4e3: a panel offset slider is held (true) or released (app.ts wires the planes panel). */
   setSliding(on: boolean): void {
     if (this.sliding === on) return;
     this.sliding = on;
-    if (!on) this.gizmos.setSlide(null);
-    // V4e3: the caps hide while a plane is held and are sliced again once it is released.
-    this.syncLayers();
-    this.requestRender();
+    // V4e3: the caps hide while a plane is held and are sliced again once it is released; the handles' fill goes with it.
+    this.frames.pass(() => {
+      if (!on) this.gizmos.setSlide(null);
+      this.syncLayers();
+    });
   }
 
   /** V4d: where the deformed shape's displacement comes from (app.ts wires the effects). */
   setDisplacementSource(source: () => DisplacementData | null): void {
     this.sources.displacement = source;
-    const s = this.store.get();
-    this.derive(s);
-    this.redeform(s);
-    this.syncLayers(s);
-  }
-
-  /** The ghost shows behind a deformed mesh, when the user asked for it. */
-  private ghostWanted(s: State): boolean {
-    return s.deform.ghost && this.full !== null && this.full.key !== "base";
+    this.frames.pass(() => {
+      const s = this.store.get();
+      this.derive(s);
+      this.redeform(s);
+      this.syncLayers(s);
+    });
   }
 
   /**
    * Move the drawn vertices when what the deformed shape shows changed (a
    * step, a scale, a re-read, the toggle): every primitive's positions are
    * recomputed once, then written in place into the drawn faces and lines
-   * (no rebuild), with the markers, the ghost and the selection outline.
+   * (no rebuild), with the selection outline. The reference ghost and the
+   * missing-displacement markers are layers that read the positions (renderer/ghost.ts).
    */
   private redeform(s: State): void {
     const info = s.mesh;
     if (!info || !this.drawn) return;
     const next = this.x.positions!;
-    let changed = false;
     if (next !== this.full) {
       this.full = next;
       const lineSrc = s.visibility.showOffsets && next.clearLine ? next.clearLine : next.line;
@@ -891,27 +867,12 @@ export class Viewport {
         a.needsUpdate = true;
         this.offsetJoints.geometry.computeBoundingSphere();
       }
-      if (this.nodePoints && this.nodeVertices) {
-        const a = this.nodePoints.geometry.getAttribute("position") as THREE.BufferAttribute;
-        nodePositions(this.nodeVertices, next.line, next.tri, a.array as Float32Array);
-        a.needsUpdate = true;
-        this.nodePoints.geometry.computeBoundingSphere();
-      }
-      this.setMarkers(info);
       if (this.edges) this.edges.visible = edgesShown(s.visibility.edges, next, s.visibility.opacity);
       if (this.frameEdges) this.frameEdges.visible = edgesShown(s.visibility.edges, next, s.visibility.opacity);
       if (this.shellSlabEdges) this.shellSlabEdges.visible = edgesShown(s.visibility.edges, next, s.visibility.opacity);
-      if (this.ghost) applyGhostVisibility(this.ghost, s.visibility.edges, next, s.visibility.opacity);
       // The selection outline follows the moved vertices (no pulse: the selection did not change).
       if (selectedElementsOf(s).length || s.selection.nodes.length) this.setHighlight(s, false);
-      changed = true;
     }
-    const ghost = this.ghostWanted(s) && s.phase.at?.kind !== "geometry";
-    if (ghost !== this.ghost.visible) {
-      this.ghost.visible = ghost;
-      changed = true;
-    }
-    if (changed) this.requestRender();
   }
 
   /**
@@ -985,26 +946,16 @@ export class Viewport {
     }
   }
 
-  /** The markers of drawn nodes with no displacement at the step shown (none when undeformed). */
-  private setMarkers(info: MeshInfo): void {
-    this.clear(this.markers);
-    if (this.full && this.drawn) for (const o of missingMarkerObjects(this.full, info, this.blobs, this.drawn, this.activeTheme)) this.markers.add(o);
-  }
-
   /** V4c1: where the contour's step data comes from (app.ts wires the effects). */
   setStepSource(source: () => StepValues | null): void {
     this.sources.step = source;
-    this.derive();
-    this.recolour(this.store.get());
-    this.syncLayers();
+    this.resync(true);
   }
 
   /** VU7b-2, VU16, VU10: where the column contours' values come from (app.ts wires the feeds). */
   setColumnSources(sources: ColumnSources): void {
     Object.assign(this.sources, sources);
-    this.derive();
-    this.recolour(this.store.get());
-    this.syncLayers();
+    this.resync(true);
   }
 
   /**
@@ -1086,7 +1037,6 @@ export class Viewport {
     // #3195: the plain lines too, from (start, end) ramp coordinates per segment.
     if (this.lines) setLineRamp(this.lines, this.subsetLineU(info, this.drawn.lineMap, this.drawnLineMap ?? this.drawn.lineMap, c.lineU), c.cmap);
     this.contourApplied = c.key;
-    this.requestRender();
   }
 
   /** A contour surface's ramp coordinates, in place, and its material's colormap (VF-a). */
@@ -1112,13 +1062,9 @@ export class Viewport {
     this.geometryLayer.visible = show;
     this.content.visible = !onGeometry;
     this.highlight.visible = !onGeometry;
-    this.markers.visible = !onGeometry;
     // A geometry opened alone is framed when it first shows.
     if (show && !wasShown && !s.mesh && this.geometryInfo) this.frameGeometry(this.geometryInfo);
-    if (!prev || s.geometry !== prev.geometry || s.phase !== prev.phase || s.artifacts !== prev.artifacts) {
-      this.notifyView();
-      this.requestRender();
-    }
+    if (!prev || s.geometry !== prev.geometry || s.phase !== prev.phase || s.artifacts !== prev.artifacts) this.notifyView();
   }
 
   private setGeometry(g: GeometryInfo | null): void {
@@ -1286,15 +1232,11 @@ export class Viewport {
     this.offsetLineMap = null;
     this.offsetJoints = null;
     this.offsetJointMap = null;
-    this.nodePoints = null;
-    this.nodeVertices = null;
     this.drawn = null;
     this.index = null;
     this.full = null;
-    this.clear(this.ghost);
-    this.clear(this.markers);
     this.notifyView();
-    if (!info) return this.requestRender();
+    if (!info) return;
     this.indexOf(info);
     const s = this.store.get();
     this.rebuild(s, info);
@@ -1323,8 +1265,6 @@ export class Viewport {
     this.offsetLineMap = null;
     this.offsetJoints = null;
     this.offsetJointMap = null;
-    this.nodePoints = null;
-    this.nodeVertices = null;
     const drawn = this.x.drawn!;
     this.drawn = drawn;
     const t = themeTokens(this.activeTheme);
@@ -1339,9 +1279,10 @@ export class Viewport {
     const source = contour ? { legend: [], line: new Int32Array(0), tri: new Int32Array(0), edge: toHexNumber(t.edge) } : this.colourSource(s, info);
     // V4d: the positions drawn are the deformed ones when the deformed shape
     // shows (copied out: writePositions later moves them in place, so they
-    // never alias a mesh blob), and the ghost is the undeformed mesh.
+    // never alias a mesh blob). The maps are the reference ghost's too (deform.ts `drawnMaps`).
     const full = this.x.positions!;
     this.full = full;
+    const maps = drawnMaps(info, this.blobs, drawn, s.visibility.extrudeFrames);
 
     const tri = gatherInto(full.tri, drawn.triMap, 9);
     if (tri.length) {
@@ -1363,12 +1304,9 @@ export class Viewport {
       });
       this.faces = new THREE.Mesh(g, m);
       this.content.add(this.faces);
-      const ep = this.blobs.f32(info.edgePositions);
-      const edgeMap = drawn.edgeMask
-        ? Int32Array.from(drawn.edgeMask.reduce<number[]>((acc, v, i) => (v ? (acc.push(i), acc) : acc), []))
-        : Int32Array.from({ length: ep.length / 6 }, (_, i) => i);
       // The drawn edges are a copy of the drawn (possibly deformed) positions,
       // moved in place with the faces (V4d); the ghost reads the blobs itself.
+      const edgeMap = maps.edgeMap!;
       this.edgeMap = edgeMap;
       const edge = gatherInto(full.edge, edgeMap, 6);
       if (edge.length) {
@@ -1385,17 +1323,11 @@ export class Viewport {
 
     const fe = info.frameExtrusion;
     const visibleSegSet = new Set<number>(drawn.lineMap);
-    const extMask = fe && s.visibility.extrudeFrames ? (this.blobs.get(fe.extrudedSegmentMask) as Uint8Array) : null;
-    const drawnLineMap = extMask ? drawn.lineMap.filter((seg) => extMask[seg] === 0) : drawn.lineMap;
+    const drawnLineMap = maps.lineMap;
     this.drawnLineMap = drawnLineMap;
 
-    if (fe && s.visibility.extrudeFrames && full.frameTri && full.frameEdge) {
-      const triSegs = this.blobs.i32(fe.triSegments);
-      const fTriIdx: number[] = [];
-      for (let i = 0; i < triSegs.length; i++) {
-        if (visibleSegSet.has(triSegs[i]!)) fTriIdx.push(i);
-      }
-      const frameTriMap = Int32Array.from(fTriIdx);
+    if (fe && maps.frameTriMap && full.frameTri && full.frameEdge) {
+      const frameTriMap = maps.frameTriMap;
       this.frameTriMap = frameTriMap;
       const fTri = gatherInto(full.frameTri, frameTriMap, 9);
       if (fTri.length) {
@@ -1425,12 +1357,7 @@ export class Viewport {
         this.frameFaces = new THREE.Mesh(fg, fm);
         this.content.add(this.frameFaces);
 
-        const edgeSegs = this.blobs.i32(fe.edgeSegments);
-        const fEdgeIdx: number[] = [];
-        for (let i = 0; i < edgeSegs.length; i++) {
-          if (visibleSegSet.has(edgeSegs[i]!)) fEdgeIdx.push(i);
-        }
-        const frameEdgeMap = Int32Array.from(fEdgeIdx);
+        const frameEdgeMap = maps.frameEdgeMap!;
         this.frameEdgeMap = frameEdgeMap;
         const fEdge = gatherInto(full.frameEdge, frameEdgeMap, 6);
         if (fEdge.length) {
@@ -1487,17 +1414,8 @@ export class Viewport {
       }
     }
 
-    // Built only while wanted: off, the markers cost nothing.
-    if (s.nodes.on) this.buildNodePoints(s, info, drawn, full);
-
-    // V4d: the ghost of what is drawn, and the markers of its nodes with no displacement.
-    this.clear(this.ghost);
-    for (const o of ghostObjects(info, this.blobs, drawn, this.edgeMap, this.activeTheme, this.frameTriMap, this.frameEdgeMap, this.drawnLineMap, s.visibility.showOffsets)) this.ghost.add(o);
-    this.ghost.visible = this.ghostWanted(s) && s.phase.at?.kind !== "geometry";
-    this.setMarkers(info);
     this.applyVisibility(s, false);
     this.applyDim(selectedElementsOf(s).length > 0);
-    this.requestRender();
   }
 
   /** Edges on or off, opacity, and the hidden set (a rebuild when it changed). */
@@ -1514,28 +1432,18 @@ export class Viewport {
     if (this.edges) this.edges.visible = edgesShown(s.visibility.edges, this.full, s.visibility.opacity);
     if (this.frameEdges) this.frameEdges.visible = edgesShown(s.visibility.edges, this.full, s.visibility.opacity);
     if (this.shellSlabEdges) this.shellSlabEdges.visible = edgesShown(s.visibility.edges, this.full, s.visibility.opacity);
-    if (this.ghost) applyGhostVisibility(this.ghost, s.visibility.edges, this.full, s.visibility.opacity);
     for (const mesh of [this.faces, this.shellSlab]) {
       if (!mesh) continue;
       const opacity = s.visibility.opacity;
       mesh.visible = opacity > 0;
-      const m = mesh.material as THREE.MeshStandardMaterial;
-      m.transparent = opacity < 1;
-      m.opacity = opacity;
-      m.depthWrite = opacity >= 1;
-      m.needsUpdate = true;
+      setOpacity(mesh.material as THREE.MeshStandardMaterial, opacity);
     }
     if (this.frameFaces) {
       const baseOpacity = s.visibility.opacity;
       const effOpacity = s.lineDiagram?.on ? Math.min(baseOpacity, 0.25) : baseOpacity;
       this.frameFaces.visible = effOpacity > 0;
-      const m = this.frameFaces.material as THREE.MeshStandardMaterial;
-      m.transparent = effOpacity < 1;
-      m.opacity = effOpacity;
-      m.depthWrite = effOpacity >= 1;
-      m.needsUpdate = true;
+      setOpacity(this.frameFaces.material as THREE.MeshStandardMaterial, effOpacity);
     }
-    this.requestRender();
   }
 
   /** Dim or restore the unselected model. */
@@ -1641,7 +1549,7 @@ export class Viewport {
     this.applyDim(selected.length > 0 || nodes.length > 0);
     if (!info || !this.drawn || (selected.length === 0 && nodes.length === 0)) {
       this.halo.release();
-      return this.requestRender();
+      return;
     }
     // ADR 0138 D8: an index over what is drawn. The fill shares the faces' position buffer, so it follows the deformed shape.
     const idx = this.indexOf(info);
@@ -1674,7 +1582,6 @@ export class Viewport {
     );
     for (const o of objects) this.highlight.add(o);
     if (pulse) this.halo.pulse();
-    this.requestRender();
   }
 
   /** The element under a client-space point, or null. Lines win over faces. */
@@ -1770,6 +1677,7 @@ export class Viewport {
   }
 
   requestRender(): void {
+    this.frames.external(); // D4, defensive (no viewport test): a frame not the scheduler's own drew an undigested scene
     if (this.pending || this.continuous) return;
     this.pending = true;
     this.page.frame(() => {
@@ -1786,6 +1694,7 @@ export class Viewport {
     const view = this.gizmoView();
     const fading = this.gizmos.frame(view, typeof document === "undefined" ? null : freeRectOf(view.width, view.height, chromeRects(document, view)));
     this.renderer.render(this.scene, this.camera);
+    this.frames.drawn();
     if (this.highlight.children.length) this.halo.render(this.scene, this.camera);
     this.gizmos.renderHud(this.renderer);
     // ADR 0143 S3: the building cut's mark for this camera (hidden while the view is looked at along its axis).
