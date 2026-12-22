@@ -35,7 +35,7 @@ const BARREL_EXPORTS: readonly string[] = [
   "SIGN_ZERO_RGB", "SPOTLIGHT_EVENT_LEDGER", "SearchSummary", "ShellCrackField", "SourceRow", "SpotlightItem", "SpotlightView",
   "Stops", "TERM_KINDS", "Timeline", "UNIT_DISPLAY_OPTIONS", "UNIT_SYSTEMS", "UNIT_SYSTEM_IDS", "Vec3", "VectorField", "ZRecSource", "activationNow",
   "activeAemStage", "activeCount", "aemCracksOf", "aemScaleOf", "aemSpringsOf", "bandOf", "beamLocalAxes", "buildBeamChainPlotModel", "buildBeamChains", "buildLineDiagram3D", "buildLoads3D",
-  "buildSelectedBeamChainsFromState", "chainOf", "classifyFieldDimension", "clauseLabel", "cmapLabel",
+  "buildSelectedBeamChainsFromState", "capStepReadNote", "chainOf", "classifyFieldDimension", "clauseLabel", "cmapLabel",
   "colorForValue", "colourValue", "combinationFieldsOf", "combinationRequestOf", "combinationShownOf", "combinationTableOf", "combineCannotSave", "combineEntryOf",
   "compareMeshOf", "compareUserName", "compareUserPickOf", "compareUserRequestOf", "computeLineDiagramHover", "contourFieldsOf", "contourMeasureOf", "contourView",
   "crackFieldOf", "customCmapId", "customCmapProblem", "cutFaceNote", "declOfH5", "declOfTag", "declTransformVecxz", "defaultFlipSignFor",
