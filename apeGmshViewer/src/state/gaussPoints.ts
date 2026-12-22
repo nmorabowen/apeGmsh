@@ -281,7 +281,10 @@ export function dropUnplaced(layout: GaussLayout, base: Float32Array): { layout:
 
 /** One more than each layout node's row in the displacement's node table (`column`), 0 for a node it has none for: a layout's, for as long as the table is the same. */
 export function layoutSlots(layout: GaussLayout, column: ReadonlyMap<number, number>): Int32Array {
-  return Int32Array.from(layout.nodes, (id) => (column.get(id) ?? -1) + 1);
+  // A loop, not `Int32Array.from(nodes, f)`, which costs several times as much: a hide makes a new layout of millions of corners.
+  const { nodes } = layout, out = new Int32Array(nodes.length);
+  for (let k = 0; k < nodes.length; k++) out[k] = (column.get(nodes[k]!) ?? -1) + 1;
+  return out;
 }
 
 /** The displacement of every slot (`layoutSlots`), 3 per slot; x is NaN where there is none (no row, or not finite on an axis). z is 0 in a 2-D model. */

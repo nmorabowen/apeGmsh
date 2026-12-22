@@ -9,7 +9,11 @@
 
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import * as h5wasm from "h5wasm/node";
 import * as THREE from "three";
 import { toLinear, toLinearAll } from "../../src/renderer/colormapTexture.ts";
 import type { CracksLayer } from "../../src/renderer/cracks.ts";
@@ -32,7 +36,9 @@ const inputsOf = (v: ReturnType<typeof viewportOver>): SceneInputs => (v.viewpor
 const fixture = (name: string) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
 
 const open: { h: Opened; v: ReturnType<typeof viewportOver> }[] = [];
+const dir = mkdtempSync(join(tmpdir(), "agv-step-"));
 after(() => {
+  rmSync(dir, { recursive: true, force: true });
   for (const { h, v } of open) {
     v.dispose();
     h.effects.dispose();
@@ -41,8 +47,8 @@ after(() => {
 });
 
 /** The layered shells' fixture, deformed, at its first step, with one card on; `step` goes to a step and settles. */
-async function shells(card: Event) {
-  const h = withThemeTarget(await opened(fixture("ladruno_shells3d.h5"), fixture("ladruno_shells3d.ladruno")));
+async function shells(card: Event, [model, results] = [fixture("ladruno_shells3d.h5"), fixture("ladruno_shells3d.ladruno")] as [string, string]) {
+  const h = withThemeTarget(await opened(model, results));
   const v = viewportOver(h);
   open.push({ h, v });
   const go = async (what: string, ...events: Event[]) => {
@@ -54,6 +60,30 @@ async function shells(card: Event) {
   const steps = h.store.get().results!.stages[0]!.time.length;
   assert.ok(steps >= 3, "the fixture has steps to walk");
   return { h, v, steps, step: (step: number) => go(`step ${step}`, { type: "setResultStep", step }) };
+}
+
+/** The nodes `geometrySet` leaves without a recorded displacement at every step, and the one more it leaves without at step LATE alone. */
+const PLACED = [2, 5], ALSO = 8, LATE = 4;
+
+/** A copy of the shells' fixture whose nodes PLACED and ALSO are geometry nodes (state/geometryNodes.ts): a step places those it records no displacement for. */
+async function geometrySet(): Promise<[string, string]> {
+  await h5wasm.ready;
+  const model = join(dir, "geometry.h5"), results = join(dir, "geometry.ladruno");
+  copyFileSync(fixture("ladruno_shells3d.h5"), model);
+  copyFileSync(fixture("ladruno_shells3d.ladruno"), results);
+  const m = new h5wasm.File(model, "a");
+  const g = m.create_group("opensees").create_group("geometry_nodes"), tags = [...PLACED, ALSO];
+  g.create_dataset({ name: "tags", data: BigInt64Array.from(tags, BigInt), shape: [3], dtype: "<q" });
+  g.create_dataset({ name: "diaphragm", data: new BigInt64Array(3).fill(-1n), shape: [3], dtype: "<q" });
+  m.close();
+  const f = new h5wasm.File(results, "a");
+  const at = "MODEL_STAGE[1]/RESULTS/ON_NODES/DISPLACEMENT", d = f.get(`${at}/DATA`) as h5wasm.Dataset;
+  const ids = Array.from((f.get(`${at}/ID`) as h5wasm.Dataset).value as Int32Array), [steps, n] = d.shape as [number, number, number];
+  const u = Float64Array.from(d.value as Float64Array);
+  for (let k = 0; k < steps; k++) for (const id of k === LATE ? tags : PLACED) u.fill(NaN, 3 * (k * n + ids.indexOf(id)), 3 * (k * n + ids.indexOf(id)) + 3);
+  d.write_slice([[], [], []], u);
+  f.close();
+  return [model, results];
 }
 
 /** The lengths of the float arrays `run` makes by size (`new Float32Array(n)`, `new Float64Array(n)`). */
@@ -93,6 +123,10 @@ test("#3459: a step moves the Gauss points in the buffer they have, and makes no
     for (let k = 1; k < steps; k++) {
       await step(k);
       seen.add(Array.from(buffer.array).join());
+      // three culls the points by their sphere: it is the one of where they are now.
+      const { center, radius } = points.geometry.boundingSphere!, now = new THREE.BufferGeometry().setAttribute("position", buffer);
+      now.computeBoundingSphere();
+      assert.deepEqual([...center.toArray(), radius], [...now.boundingSphere!.center.toArray(), now.boundingSphere!.radius], `step ${k}: the points' sphere`);
     }
     assert.ok(seen.size > 1, "the points moved");
   } finally {
@@ -115,6 +149,53 @@ test("#3459: a node's row in the results is looked up once per stage, not per st
     assert.equal(at().column, first.column, `step ${k}: the same table of node rows`);
     assert.equal(at().slots, first.slots, `step ${k}: the layouts' rows, handed on`);
   }
+});
+
+test("#3459: with geometry nodes too, a node's row is looked up again only when a step places other nodes", async () => {
+  const files = await geometrySet();
+  for (const card of [{ type: "setGaussPoints", on: true }, { type: "setCracks", on: true, style: "ticks" }] as Event[]) {
+    const { v, steps, step } = await shells(card, files);
+    assert.ok(steps > LATE + 1);
+    const layers = v.viewport.layers.layers as unknown as { gauss: { placed: { layout: GaussLayout } }; cracks: { tickPoints: { points: { layout: GaussLayout } } } };
+    const layout = card.type === "setGaussPoints" ? layers.gauss.placed.layout : layers.cracks.tickPoints.points.layout;
+    const tables = [], looked = [];
+    for (let k = 1; k < steps; k++) {
+      await step(k);
+      const { column, rows } = inputsOf(v).positions!.disp!.nodal!;
+      const placed = [...PLACED, ALSO].filter((id) => column.get(id)! >= rows[0].length - (k === LATE ? 3 : 2));
+      assert.deepEqual(placed, k === LATE ? [...PLACED, ALSO] : PLACED, `step ${k}: the nodes placed`);
+      const at = inputsOf(v).points!.slots.get(layout)!;
+      assert.equal(at.column, column);
+      assert.deepEqual([...at.slots], Array.from(layout.nodes, (id) => column.get(id)! + 1), `step ${k}: the rows looked up are this step's`);
+      tables.push(column);
+      looked.push(at.slots);
+    }
+    // Steps 1 to 3 place the same nodes; step LATE places one more, and the step after it the first ones again.
+    assert.equal(new Set(tables).size, 3, `${card.type}: tables made`);
+    assert.equal(new Set(looked).size, 3, `${card.type}: lookups made`);
+  }
+});
+
+test("the crack ticks sit on the undeformed shape with the deformed one off, at every step", async () => {
+  const { h, v, steps, step } = await shells({ type: "setCracks", on: true, style: "ticks" });
+  const layer = v.viewport.layers.layers.cracks as unknown as { tickGeometry: THREE.BufferGeometry };
+  const ticksAt = async (what: string, ...events: Event[]) => {
+    for (const e of events) h.store.dispatch(e);
+    await settle(h, v.viewport, what);
+    return Array.from(layer.tickGeometry.getAttribute("position").array);
+  };
+  let drawn = 0;
+  for (let k = 1; k < steps; k++) {
+    await step(k);
+    // A tick moves with its point, x + s u, and keeps its direction: from two scales, where it is at s = 0 (mm, held to the floats' rounding).
+    const one = await ticksAt("scale 1", { type: "setDeform", on: true }, { type: "setDeformScale", scale: 1 });
+    const two = await ticksAt("scale 2", { type: "setDeformScale", scale: 2 });
+    const off = await ticksAt("off", { type: "setDeform", on: false });
+    assert.equal(off.length, one.length);
+    off.forEach((x, i) => assert.ok(Math.abs(x - (2 * one[i]! - two[i]!)) < 1e-3, `step ${k}, float ${i}: ${x}, not ${2 * one[i]! - two[i]!}`));
+    drawn += off.length;
+  }
+  assert.ok(drawn > 0);
 });
 
 test("#3459: the crack ticks place only the step's cracked points, and the shells' frames are made once", async () => {
