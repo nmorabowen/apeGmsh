@@ -251,25 +251,7 @@ the files, the build and the picture, and writes where its save dialog says, as 
 file the user asks for, not the script, the CAD or `model.h5`, so ADR 0095 INV-2 and ADR 0112 stand as they are. No agent
 mode saves one.
 
-**The replay.** `node scripts/replayBug.ts <file>` runs the gestures twice on a headless `Viewport`, one at a time and as
-recorded (gaps capped at 20 ms, and a read asked first answered last, which is how an older read used to win), and
-reports a throw, a run that never settles, a missed frame (O2), two ends that differ and an end whose state is not the
-session's. Then it asks two questions of the settled end:
-
-- *Is it what a new viewport draws (O1)?* A second `Viewport` is built over the same store, blobs and effects, given the
-  camera, and settled. The state is the same by construction, so a layer that kept something from the path differs. Nothing
-  rebuilds the state from a list of what to set: such a list blames a sound app for what it forgets.
-- *Does each layer move with the shape?* A layer wrong every time passes any comparison. The deformed shape is turned on
-  and its scale changed: a layer that stays, with no exemption in `test/contract/layerContracts.ts`, on nodes that move, is
-  a finding. One drawn on no node (a hinge, along its member) is a lead: where to look first, not a proof.
-
-A file the session's run wrote again is read again at the same place. Its earlier content is gone, so what only that
-could explain is a warning. A run stops after three throws of one kind and says how much it left out. A bug fixed is kept
-as a file in `test/replay/bugs/`, which the suite replays, with seeded walks over the fixture pairs that must find nothing.
-
-**Its limits.** It sees the scene handed to three.js, not the GPU, the window, a tool window or anything drawn in HTML; it
-opens no user file, variant or offer. The session's own scene is not in the file, so "nothing found" says what was
-compared and points to the picture. What is wrong alike in every run (a value, a colour, a layer that never shows) and a
-wrong value in the state itself (a contour range left from another step) are not seen, but for the movement above. A log
-cut at its cap, or a gesture today's app refuses, is reported as found, never passed over. A file that changed since, and
-a checkout that is not the build that saved the bug, are warnings.
+**The replay follows in its own PR**: a script that dispatches the recorded gestures again on a headless `Viewport` and
+says what goes wrong. The format is made for it: the gestures are whole, and everything else is told apart from them. What
+the file does not hold, a replay cannot know: the scene the session drew (only its picture and the facts), and the
+content of a file the session's run wrote again. A log cut at its cap or a recorder that failed says so in the file.

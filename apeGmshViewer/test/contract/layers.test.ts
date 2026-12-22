@@ -41,7 +41,6 @@ import { sliceSolids } from "../../src/state/slice.ts";
 import type { BlobStore } from "../../src/state/blobs.ts";
 import type { Event, State } from "../../src/state/types.ts";
 import { opened, tick, until, withThemeTarget } from "../contour/harness.ts";
-import { CONTRACTS, type Contract, type LayerName, nodalDisplacement, nodeLookup, POSITION_ATTRS } from "./layerContracts.ts";
 import { atomic, digest, MOVES, seedFor, walk, type Move } from "./moves.ts";
 import { makeReactionSet } from "../spec/reactions.ts";
 import { drew as drewFrom } from "../sceneFeed.ts";
@@ -60,6 +59,68 @@ interface Layer {
 const fromSpec = (spec: LayerSpec): Layer => {
   const l = spec.make();
   return { root: l.root, sync: (s, blobs, x) => drewFrom(l.root, () => spec.sync(l, s, x, { blobs, dragging: false, report: () => {} })), dispose: () => l.dispose() };
+};
+
+/** What C2-C4 check of a registered layer beside its spec: how it is made to draw, and the property it holds instead of following the deformed shape linearly. */
+interface Contract {
+  /** the events beside its card's switch (the spec's `card`) that make it draw */
+  on?: Event[];
+  /** C4: why this layer does not follow the deformed shape (absent: it must) */
+  staysUndeformed?: string;
+  /**
+   * C4: the layer's offset points turn with the deformed chord, so they are not linear in the scale (absent: they
+   * are). The exemption is a property: `risers` is the drawing (its key suffix) whose vertices pair up as (base, top)
+   * per station, and every pair keeps its length at 0, s and 2s: the offset rotates, it does not stretch. The points
+   * on nodes are checked all the same.
+   */
+  turnsWithChord?: { risers: string };
+  /**
+   * C4: the layer draws the cut of the solid by its planes, which slides along the cells with the scale, so it is not
+   * linear in it. The exemption is a property: its `position` attribute of every cap is `sliceSolids` of the node table
+   * of the solid moved by s u of each node's own displacement, at s = 0, the scale and twice it, the displacement being
+   * the effects' (never the layer's own).
+   */
+  slicesMovedSolid?: true;
+}
+
+/** A registry name. */
+type LayerName = keyof typeof LAYER_SPECS;
+
+/**
+ * Every registered layer's contract, by its registry name: tsc refuses a registry layer with no entry here. A layer
+ * that is not an overlay on the analysis mesh says why, and C2-C4 do not run on it.
+ */
+const CONTRACTS: Record<LayerName, Contract | { notAMeshOverlay: string }> = {
+  // ADR 0145 S8c: the faces (and, with the frames extruded, their slab) and their outline edges, on every drawn vertex.
+  surfaces: {},
+  edges: {},
+  // ADR 0145 S8c: the segments, as thick lines or as the solids of the extruded frames, and their rigid offsets.
+  lines: {},
+  extrudedFrames: { on: [{ type: "toggleExtrudeFrames", on: true }] },
+  offsets: { on: [{ type: "toggleShowOffsets", on: true }] },
+  // ADR 0145 S8c: the selection highlight: the walks select elements and nodes (test/contract/moves.ts).
+  highlight: {},
+  lineDiagram: { turnsWithChord: { risers: "/LineSegments#2:position" } },
+  loads: {},
+  reactions: {},
+  vectors: {},
+  principal: {},
+  cracks: {},
+  springs: {},
+  hinges: {},
+  supports: {},
+  entities: { notAMeshOverlay: "the .user.h5's /entities (cuts, storeys, point sets): no results, undeformed, and no fixture here has them" },
+  gauss: {},
+  caps: {
+    // A section plane through the solid (contour_staged's column is x in 0..1): the other fixtures have no solid, so it caps nothing there.
+    on: [{ type: "addClipPlane", normal: [1, 0, 0] }, { type: "setClipOffset", id: "plane-1", offset: 0.5 }],
+    slicesMovedSolid: true,
+  },
+  // ADR 0145 S8b: the node markers (renderer/nodeLayer.ts), a point on every drawn node: they follow the deformed shape linearly.
+  nodes: {},
+  // ADR 0145 S8a: the deformed shape's own drawings (renderer/ghost.ts). The ghost's switch is a control of the deformed shape, not a card.
+  ghost: { on: [{ type: "setReferenceGhost", on: true }], staysUndeformed: "the reference ghost is the undeformed mesh, drawn beside the deformed one" },
+  missingMarkers: { staysUndeformed: "drawn on the deformed shape at the drawn nodes that have no displacement, which it draws where they are (contour_nodata's stage erect)" },
 };
 
 interface Registered extends Contract {
@@ -127,6 +188,8 @@ const path = (name: string) => (/[\\/]/.test(name) ? name : fixture(name));
 
 // ---------------------------------------------------------------------------
 // What a layer draws, read from its scene graph alone.
+
+const POSITION_ATTRS = new Set(["position", "aTip", "aTipA", "aTipB", "instanceStart", "instanceEnd"]);
 
 type Attr = THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
 const isInstanced = (a: Attr): boolean =>
@@ -227,6 +290,30 @@ async function settle(h: H, what: string): Promise<void> {
 
 /** One float32 ulp at 1. */
 const F32 = 2 ** -23;
+
+/** The mesh nodes at a point (exactly, to float32 rounding): coincident nodes all answer. */
+function nodeLookup(h: H, s: State): (x: number, y: number, z: number) => number[] {
+  const ids = h.blobs.get(s.mesh!.nodes!.ids) as Float64Array;
+  const xyz = h.blobs.get(s.mesh!.nodes!.xyz) as Float64Array;
+  const q = (v: number) => Math.round(Math.fround(v) * 1e4) / 1e4;
+  const at = new Map<string, number[]>();
+  for (let i = 0; i < ids.length; i++) {
+    const k = `${q(xyz[3 * i]!)},${q(xyz[3 * i + 1]!)},${q(xyz[3 * i + 2]!)}`;
+    at.set(k, [...(at.get(k) ?? []), ids[i]!]);
+  }
+  return (x, y, z) => at.get(`${q(x)},${q(y)},${q(z)}`) ?? [];
+}
+
+/** A node's recorded displacement at the step shown ([0, 0, 0] when it has none: it is drawn undeformed). */
+function nodalDisplacement(h: H): (id: number) => [number, number, number] {
+  const n = h.effects.currentDisplacement()?.nodal;
+  return (id) => {
+    const r = n?.column.get(id);
+    if (r === undefined || !n) return [0, 0, 0];
+    const v = (a: Float64Array | null) => (a && Number.isFinite(a[r]!) ? a[r]! : 0);
+    return [v(n.rows[0]), v(n.rows[1]), v(n.rows[2])];
+  };
+}
 
 /**
  * `slicesMovedSolid`: each cap's vertices at scale `sc` are the cut of the solid table with every node at x + sc u of

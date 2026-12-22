@@ -15,7 +15,7 @@ import { openLineage, openStageElements } from "../../src/main/loader/zones.ts";
 import { openModel } from "../../src/reader/node.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
-import { asApp, Store } from "../../src/state/store.ts";
+import { Store } from "../../src/state/store.ts";
 
 export const STAGED = fileURLToPath(new URL("../../fixtures/contour_staged.h5", import.meta.url));
 export const STAGED_RESULTS = fileURLToPath(new URL("../../fixtures/contour_staged.results.h5", import.meta.url));
@@ -88,8 +88,7 @@ export function harness(opts: { scanOpts?: { chunkSteps?: number; paceMs?: numbe
   };
   const store = new Store();
   const blobs = new BlobStore();
-  // As app.ts: what the effects send is marked theirs (store.ts `asApp`).
-  const effects = new Effects(asApp(store), blobs, bridge);
+  const effects = new Effects(store, blobs, bridge);
   return { host, store, blobs, effects, calls };
 }
 

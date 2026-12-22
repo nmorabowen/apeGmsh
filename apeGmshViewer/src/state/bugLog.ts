@@ -1,6 +1,6 @@
 // "Save this bug" (ADR 0145 Amendment 1): the log of what was done since the model was opened, and the
 // `.apebug.json` it is saved in. `BugLog` hears every dispatch (store.ts `observe`) and keeps
-// - the person's gestures, whole: a replay (test/replay/) dispatches them again;
+// - the person's gestures, whole: a replay dispatches them again (it follows in its own PR);
 // - the rest, what the effects and the viewport report and the actions the effects send on their own, as time, type
 //   and a short key only: a timeline to read. Payloads are never kept (a model, a step), and a replay's own effects
 //   and viewport send those again.
@@ -75,7 +75,7 @@ export const EVENT_KIND: Readonly<Record<EventType, Kind>> = {
 };
 
 /** A gesture, to be dispatched again. */
-export interface BugAction {
+interface BugAction {
   /** its place among all the dispatches of the log */
   n: number;
   /** ms since the log began */
@@ -88,7 +88,7 @@ export interface BugAction {
 }
 
 /** Something reported, or done by the app on its own: to be read, never dispatched again. */
-export interface BugAnswer {
+interface BugAnswer {
   n: number;
   t: number;
   type: EventType;

@@ -38,7 +38,6 @@ import { fieldsOf } from "../../src/state/contour.ts";
 import { Store } from "../../src/state/store.ts";
 import type { Event } from "../../src/state/types.ts";
 import { opened, tick, withThemeTarget } from "../contour/harness.ts";
-import { watchFrames } from "./frameWatch.ts";
 import { drawnBy, headlessHost, sceneOf, settle, viewportOver } from "./headless.ts";
 import { differences, digest } from "./sceneSnapshot.ts";
 import { thick } from "./shellThickness.ts";
@@ -49,6 +48,47 @@ after(() => closers.forEach((close) => close()));
 
 const RESULTS: Event = { type: "setPhase", at: { kind: "results", stage: 0, step: 0 } };
 
+/** A hash of a buffer's bytes (FNV-1a over its 32-bit words). */
+function bytes(a: ArrayLike<number> & { buffer: ArrayBufferLike; byteOffset: number; byteLength: number }): number {
+  const u = new Uint32Array(a.buffer, a.byteOffset, a.byteLength >> 2);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < u.length; i++) h = Math.imul(h ^ u[i]!, 0x01000193) >>> 0;
+  return h;
+}
+
+/**
+ * The stale uploads of a render: every buffer a drawn object draws from whose bytes changed since the last render
+ * while its version did not (three would draw its old upload).
+ */
+function staleUploads(scene: THREE.Object3D, seen: WeakMap<object, { version: number; bytes: number }>): string[] {
+  const stale: string[] = [];
+  const check = (name: string, owner: object, version: number, array: Parameters<typeof bytes>[0]) => {
+    const now = { version, bytes: bytes(array) };
+    const was = seen.get(owner);
+    if (was && was.version === now.version && was.bytes !== now.bytes) stale.push(`${name}: values changed, version ${version} unchanged`);
+    seen.set(owner, now);
+  };
+  const attribute = (name: string, a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute) => {
+    const ia = a as THREE.InterleavedBufferAttribute;
+    if (ia.isInterleavedBufferAttribute) check(name, ia.data, ia.data.version, ia.data.array as Float32Array);
+    else check(name, a, (a as THREE.BufferAttribute).version, (a as THREE.BufferAttribute).array as Float32Array);
+  };
+  const walk = (o: THREE.Object3D, path: string) => {
+    if (!o.visible) return;
+    const at = `${path}/${o.name || o.type}`;
+    const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
+    if (g?.isBufferGeometry) for (const [n, a] of Object.entries(g.attributes)) attribute(`${at}.${n}`, a);
+    const im = o as THREE.InstancedMesh;
+    if (im.isInstancedMesh) {
+      attribute(`${at}.instanceMatrix`, im.instanceMatrix);
+      if (im.instanceColor) attribute(`${at}.instanceColor`, im.instanceColor);
+    }
+    for (const c of o.children) walk(c, at);
+  };
+  walk(scene, "");
+  return stale;
+}
+
 /** A viewport over `model` set up by `setup`; `gesture` dispatches an event and reports its silent changes. */
 async function rig(model: string, results: string, setup: readonly Event[]) {
   const h = withThemeTarget(await opened(fixture(model), fixture(results)));
@@ -58,7 +98,16 @@ async function rig(model: string, results: string, setup: readonly Event[]) {
     h.effects.dispose();
     h.host.close();
   });
-  const frames = watchFrames(v), stale = frames.stale;
+  const planes = () => (v.viewport as unknown as { clip: { planes: { normal: { x: number; y: number; z: number }; constant: number }[] } }).clip.planes.map((p) => `${p.normal.x},${p.normal.y},${p.normal.z},${p.constant}`).join(";");
+  const now = () => `${digest(drawnBy(v.viewport))}|${planes()}`;
+  let drawn = "";
+  const uploads = new WeakMap<object, { version: number; bytes: number }>();
+  const stale: string[] = [];
+  v.renderer.onRender = (s) => {
+    if (s !== sceneOf(v.viewport)) return;
+    drawn = now();
+    stale.push(...staleUploads(s, uploads));
+  };
   for (const e of setup) h.store.dispatch(e);
   await settle(h, v.viewport, "the setup", () => v.frames.flush());
   await tick();
@@ -69,7 +118,8 @@ async function rig(model: string, results: string, setup: readonly Event[]) {
   const gesture = async (e: Event): Promise<string[]> => {
     const silent: string[] = [];
     const look = (when: string) => {
-      if (frames.changed()) {
+      const scene = now();
+      if (scene !== drawn) {
         changed++;
         if (!v.frames.pending) silent.push(`${JSON.stringify(e)}: the scene changed at ${when} with no frame on its way`);
       }
