@@ -18,7 +18,7 @@ import { colours, DIM, DIM_EDGE_OPACITY } from "../../src/renderer/meshColours.t
 import { clearGroup } from "../../src/renderer/vertexBuffers.ts";
 import { roleColouring } from "../../src/state/roles.ts";
 import type { Event, State } from "../../src/state/types.ts";
-import { themeTokens, toHexNumber } from "../../src/theme/tokens.ts";
+import { hexToRgb, LIGHT, LIGHT_MAIN, LIGHT_MAIN_RING2, LIGHT_ROLE, oklabDistance, simulateCvd, themeTokens, toHexNumber } from "../../src/theme/tokens.ts";
 import { CpuClickPicker, elementsOf, groupsOf, results0, stepOf, surfaceGestures, viewportOn } from "./meshDrawings.ts";
 import { o1 } from "./o1.ts";
 
@@ -85,6 +85,46 @@ test("how each is drawn: the lines 3 px and the offsets 4 px wide with 6 px join
   );
   assert.deepEqual(order(faces), PLAIN, "the frame faces are depth-tested, in the scene's order");
   assert.deepEqual({ order: edges.renderOrder, depthTest: edges.material.depthTest, transparent: edges.material.transparent }, { order: 0, depthTest: true, transparent: true }, "the frame edges blend, depth-tested, in the scene's order");
+});
+
+test("the offsets and their joints: white on the dark theme, the warning ink on the light one, each dimmed with the selection and not replaced by it", async () => {
+  const r = await viewportOn(closers, "ladruno_hinges3d.h5", "ladruno_hinges3d.ladruno");
+  const white = new THREE.Color(1, 1, 1), ink = new THREE.Color(LIGHT.interpText);
+  const are = (want: THREE.Color, what: string) => {
+    const { offsets, joints } = drawings(r);
+    assert.deepEqual([offsets!.material.color.toArray(), joints!.material.color.toArray()], [want.toArray(), want.toArray()], what);
+  };
+  const theme = (t: State["theme"]): Event => ({ type: "setTheme", theme: t });
+  const select: Event = { type: "selectNodes", tags: [1], mode: "replace" }, clear: Event = { type: "clearSelection", kind: "node" };
+  const dimmed = (c: THREE.Color) => c.clone().multiplyScalar(DIM);
+  are(white, "dark");
+  for (const [e, want, what] of [
+    [select, dimmed(white), "dark, a node selected"],
+    [theme("light"), dimmed(ink), "light, still selected"],
+    [clear, ink, "light, deselected"],
+    [select, dimmed(ink), "light, selected"],
+    [clear, ink, "light, deselected again"],
+    [theme("dark"), white, "back to dark"],
+  ] as const) {
+    await r.go([e]);
+    are(want, what);
+  }
+});
+
+test("the light theme's offset colour shows on its paper (WCAG 3:1) and is told from every line colour, as a protanope and a deuteranope see them too", () => {
+  const linear = (hex: string) => new THREE.Color(hex);
+  const luminance = (hex: string) => 0.2126 * linear(hex).r + 0.7152 * linear(hex).g + 0.0722 * linear(hex).b;
+  for (const paper of [LIGHT.bg0, LIGHT.bg1]) {
+    const ratio = (luminance(paper) + 0.05) / (luminance(LIGHT.interpText) + 0.05);
+    assert.ok(ratio >= 3, `${ratio.toFixed(2)}:1 on ${paper}`);
+  }
+  // 0.05 OKLab: the least distance between two group colours (theme/tokens.ts, DARK_L1).
+  for (const [seen, by] of [["as it is", (c) => c], ["protanopia", (c) => simulateCvd("protanopia", c)], ["deuteranopia", (c) => simulateCvd("deuteranopia", c)]] as [string, (c: ReturnType<typeof hexToRgb>) => ReturnType<typeof hexToRgb>][]) {
+    for (const line of [...LIGHT_MAIN, ...LIGHT_MAIN_RING2, ...Object.values(LIGHT_ROLE), LIGHT.noGroup, LIGHT.opsOnly, LIGHT.unassigned]) {
+      const d = oklabDistance(by(hexToRgb(LIGHT.interpText)), by(hexToRgb(line)));
+      assert.ok(d >= 0.05, `${seen}: ${d.toFixed(3)} from ${line}`);
+    }
+  }
 });
 
 test("a resized canvas re-measures the lines, the offsets, the selection highlight and the hover mark", async () => {

@@ -18,6 +18,7 @@ import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
 import type { BlobStore } from "../state/blobs.ts";
 import type { MeshInfo, State } from "../state/types.ts";
+import { themeTokens, toHexNumber, type ThemeMode } from "../theme/tokens.ts";
 import { setLineRamp } from "./colormapTexture.ts";
 import { gatherInto, plainLineMap, writePositions, type FullPositions } from "./deform.ts";
 import { colours, colourSource, DIM, selectionDims } from "./meshColours.ts";
@@ -170,6 +171,17 @@ export class LinesLayer {
   }
 }
 
+/**
+ * Colour the offsets or their joints for `theme`, times the selection's dim `k`. They are white on the dark theme, which
+ * does not show on the light theme's paper: there they take its warning ink. `warn` itself is under 3:1 on that paper and
+ * is the selection's colour, and `interp` is close to a group's red as a deuteranope sees them.
+ */
+function setOffsetColour(color: THREE.Color, theme: ThemeMode, k: number): void {
+  if (theme === "light") color.setHex(toHexNumber(themeTokens(theme).interpText));
+  else color.setScalar(1);
+  color.multiplyScalar(k);
+}
+
 /** The rigid offsets of the drawn segments (`fe.offsetLine*`), and their joints. */
 export class OffsetsLayer {
   readonly root = new THREE.Group();
@@ -193,7 +205,7 @@ export class OffsetsLayer {
 
   /**
    * Built from the drawn set while the offsets are shown; moved in place by a step, a scale or the deformed shape. Built
-   * again too with what rebuilds the lines (the theme, the colouring, the extrusion), though it draws none of it: three
+   * again too with what rebuilds the lines (the theme, the colouring, the extrusion), though it needs none of it: three
    * draws opaque objects of one render order in the order their materials were made, and the offsets draw after the lines
    * they share end points with.
    */
@@ -214,8 +226,8 @@ export class OffsetsLayer {
     }
     const k = selectionDims(s) ? DIM : 1;
     const { lines, joints } = this.built!;
-    if (lines) lines.object.material.color.setScalar(k);
-    if (joints) (joints.object.material as THREE.PointsMaterial).color.setScalar(k);
+    if (lines) setOffsetColour(lines.object.material.color, x.theme, k);
+    if (joints) setOffsetColour((joints.object.material as THREE.PointsMaterial).color, x.theme, k);
     // Shown only with something in it: the switch on a model with no offsets draws nothing, so it asks for no frame (D4).
     this.root.visible = this.root.children.length > 0 && s.phase.at?.kind !== "geometry";
   }
