@@ -855,9 +855,9 @@ body[data-rail-collapsed="true"] #windows { right: 24px; }
   background: var(--hover); border: 1px solid var(--line);
 }
 .spotlight-pill:hover { border-color: var(--accent); color: var(--accent); }
-/* ADR 0145 Amendment 1: where a saved bug went, or why it was not: under the header's place, over what is there. */
+/* ADR 0145 Amendment 1: where a saved bug went, or why it was not: over the viewport, clear of the header, the phase strip and the left column. */
 .bug-note {
-  position: fixed; top: 58px; left: 16px; z-index: 30; max-width: min(720px, calc(100vw - 32px));
+  position: fixed; top: 102px; left: 324px; z-index: 30; max-width: min(560px, calc(100vw - 348px));
   padding: 8px 12px; border-radius: 9px; cursor: pointer;
   background: var(--panel); border: 1px solid var(--accent);
   color: var(--text); font-size: 13px; overflow-wrap: anywhere;

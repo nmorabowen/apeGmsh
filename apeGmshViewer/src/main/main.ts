@@ -672,7 +672,7 @@ handle(ipcMain, "bug:save")((e, text, name) => {
     app: { version: app.getVersion(), commit: typeof __APP_COMMIT__ === "undefined" ? null : (__APP_COMMIT__ ?? null) },
     picture: async () => (await w!.webContents.capturePage()).toPNG(),
     choose: async (suggested) => {
-      const r = await dialog.showSaveDialog(w!, { title: "Save this bug", defaultPath: suggested, filters: [{ name: "apeGmshViewer bug", extensions: ["apebug.json", "json"] }] });
+      const r = await dialog.showSaveDialog(w!, { title: "Save this bug", defaultPath: suggested, filters: [{ name: "apeGmshViewer bug", extensions: ["json"] }] });
       return r.canceled || !r.filePath ? null : r.filePath;
     },
   });
