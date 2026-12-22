@@ -118,8 +118,8 @@ function firstLast<A, R>(door: (a: A) => Promise<R>): (a: A) => Promise<R> {
   };
 }
 
-/** The app over main's readers, as headless.ts wires it, with the doors of the geometry, the particles and AEM too; `late` as `firstLast`. */
-function rigOver(paths: Paths, late: boolean) {
+/** The store and effects over main's readers (test/contour/harness.ts), with the doors of the geometry, the particles and AEM too; `late` as `firstLast`. */
+export function appOver(particles: string | undefined, late: boolean) {
   const read = late ? firstLast : <A, R>(door: (a: A) => Promise<R>) => door;
   const h5 = h5wasm as unknown as ResultsH5;
   const doors: Partial<Bridge> = {
@@ -130,12 +130,18 @@ function rigOver(paths: Paths, late: boolean) {
     readParticleOutput: read(async (r) => h.host.readParticleOutput(r)),
     readParticlePick: read(async (r) => h.host.readParticlePick(r)),
     readParticleHistory: read(async (r) => h.host.readParticleHistory(r)),
-    particleSet: () => readParticleSet(h5, h5wasm.ready, paths.particles!),
+    particleSet: () => readParticleSet(h5, h5wasm.ready, particles!),
     aemIndex: async (path) => h.host.aemIndex(path),
     readAemModel: read(async (r) => h.host.readAemModel(r)),
     readAemOutput: read(async (r) => h.host.readAemOutput(r)),
   };
   const h: ReturnType<typeof harness> = withThemeTarget(harness({ bridge: doors }));
+  return h;
+}
+
+/** `appOver` with a viewport, as headless.ts wires it. */
+function rigOver(paths: Paths, late: boolean) {
+  const h = appOver(paths.particles, late);
   const v = viewportOver(h);
   v.viewport.buildingCamera.instant = true;
   return {

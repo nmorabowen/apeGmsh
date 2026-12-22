@@ -11,8 +11,9 @@ import { followBugSaves, recordBugs } from "../../src/effects/bugReport.ts";
 import { saveBug } from "../../src/main/saveBug.ts";
 import { asApp } from "../../src/state/store.ts";
 import type { Event, State } from "../../src/state/types.ts";
-import { harness, tick, until, withThemeTarget } from "../contour/harness.ts";
+import { tick, until } from "../contour/harness.ts";
 import { drawnBy, settle, viewportOver } from "../contract/headless.ts";
+import { appOver } from "./replay.ts";
 
 export const fixture = (n: string) => fileURLToPath(new URL(`../../fixtures/${n}`, import.meta.url));
 /** Where the sessions are saved; gone after the test file. */
@@ -26,11 +27,11 @@ export interface FileSet {
   particles?: string;
 }
 /** A gesture, or several made in one tick, or something done beside the window (a file written again); settled after each. */
-export type Doing = Event | readonly Event[] | ((h: ReturnType<typeof harness>) => void | Promise<void>);
+export type Doing = Event | readonly Event[] | ((h: ReturnType<typeof appOver>) => void | Promise<void>);
 
 /** `doing` on `files` (gestures, or a walk that looks at the state before each): what was drawn at the end, and the file saved. */
-export async function session(name: string, files: FileSet, doing: readonly Doing[] | ((state: () => State) => Iterable<Doing>), bridge: Parameters<typeof harness>[0] = {}) {
-  const h = withThemeTarget(harness(bridge));
+export async function session(name: string, files: FileSet, doing: readonly Doing[] | ((state: () => State) => Iterable<Doing>)) {
+  const h = appOver(files.particles, false);
   const report = recordBugs(h.store, new EventTarget());
   const v = viewportOver(h);
   const out = join(dir, `${name}.apebug.json`);
