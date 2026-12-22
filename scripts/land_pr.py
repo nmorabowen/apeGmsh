@@ -42,10 +42,11 @@ a PR that changes a ``ladruno_fork``-marked test, a file under ``tests/opensees/
 red on ``main``, #2907). No label overrides it, ``fixes-red-main`` included.
 
 Check 13 (ADR 0145 D8) guards the apeGmshViewer render contract's ratchets in
-``apeGmshViewer/scripts/adr0145-baseline.json``. A PR that changes that file is compared by VALUE with the file
-at its merge base: a count that goes up (an ``idle`` pin included), a new name in ``moduleState.let``,
-``mutable`` or ``memo``, or a file that is missing, unparseable or of another shape on either side refuses,
-unless the maintainer applied the ``ratchet-ok`` label. Lowering a count or removing a name needs no label, and
+``apeGmshViewer/scripts/adr0145-baseline.json``. A PR that changes that file is compared by VALUE: the file in
+the merge of origin/main and the PR head (``git merge-tree``, what the squash would put on main) against
+origin/main's. A count that goes up (an ``idle`` pin included), a new name in ``moduleState.let``,
+``mutable`` or ``memo``, a merge that cannot be computed, or a file that is missing, unparseable or of another
+shape on either side refuses, unless the maintainer applied the ``ratchet-ok`` label. Lowering a count or removing a name needs no label, and
 ``moduleState.weak`` is not gated.
 
 Whatever copy is invoked, the rules that run are origin/main's: ``main``
@@ -1288,8 +1289,13 @@ def _ratchets(text: str) -> tuple[dict[str, int], dict[str, set[str]]]:
 
 def check_ratchets(number: int, pr: dict[str, Any], rows: list[FileRow], git: Runner) -> None:
     """Check 13 (ADR 0145 D8). A PR that changes RATCHET_FILE may lower its ratchets freely; raising one needs
-    the RATCHET_OK label. The comparison is head against the merge base, the PR's own change: a ratchet main
-    lowered since the branch point is not the PR's raise. A side that cannot be read refuses."""
+    the RATCHET_OK label.
+
+    What is compared is main before and after the landing: origin/main's file against the file in
+    ``git merge-tree origin/main head``. The merge base alone calls a raise that already reached main
+    this PR's (a stacked PR), and cannot parse a base older than a ratchet main has since added; head
+    against main and base misses a name main removed that the PR's reorder brings back. A merge or a
+    side that cannot be read refuses."""
     if not any(RATCHET_FILE in (row[0], row[2]) for row in rows):
         return
     if RATCHET_OK in {lab["name"] for lab in pr["labels"]}:
@@ -1297,25 +1303,28 @@ def check_ratchets(number: int, pr: dict[str, Any], rows: list[FileRow], git: Ru
         return
     head = pr["headRefOid"]
     remedy = f"Raising a ratchet is the maintainer's call (ADR 0145 D8): they apply the {RATCHET_OK!r} label."
+    unread = f"Merge origin/main into the branch and push; only if it still refuses: {remedy}"
 
-    def read(rev: str) -> tuple[dict[str, int], dict[str, set[str]]]:
+    def read(rev: str, where: str) -> tuple[dict[str, int], dict[str, set[str]]]:
         try:
             return _ratchets(git(["show", f"{rev}:{RATCHET_FILE}"]))
         except (*_UNREADABLE, RecursionError) as exc:
             raise LandError(
-                f"check 13: {RATCHET_FILE} is missing or unparseable at {rev[:12]} ({exc!r}), so whether "
-                f"#{number} raises a ratchet is unknown; refusing. {remedy}"
+                f"check 13: {RATCHET_FILE} is missing or unparseable {where} ({exc!r}), so whether "
+                f"#{number} raises a ratchet is unknown; refusing. {unread}"
             ) from exc
 
     try:
-        base = git(["merge-base", "origin/main", head]).strip()
+        # Exit 1 is a conflict: there is no merged file to judge.
+        merged = git(["merge-tree", "--write-tree", "origin/main", head]).split()[0]
     except _UNREADABLE as exc:
         raise LandError(
-            f"check 13: the merge base of origin/main and {head[:12]} could not be read ({exc!r}), so whether "
-            f"#{number} raises a ratchet is unknown; refusing."
+            f"check 13: origin/main and {head[:12]} could not be merged ({exc!r}), so whether #{number} "
+            f"raises a ratchet is unknown; refusing. {unread}"
         ) from exc
-    (was, had), (now, has) = read(base), read(head)
-    # An `idle` fixture with no pin at the base was pinned at nothing: only 0 adds one freely.
+    was, had = read("origin/main", "on origin/main")
+    now, has = read(merged, f"in the merge of origin/main and {head[:12]}")
+    # An `idle` fixture with no pin on main was pinned at nothing: only 0 adds one freely.
     raised = [f"{name} {was.get(name, 0)} -> {value}" for name, value in now.items() if value > was.get(name, 0)]
     raised += [f"moduleState.{kind} gains {name}" for kind in RATCHET_NAMES for name in sorted(has[kind] - had[kind])]
     if raised:

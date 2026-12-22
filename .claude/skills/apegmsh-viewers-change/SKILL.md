@@ -106,8 +106,8 @@ Read this before changing anything under `src/apeGmsh/viewers/`, `tests/viewers/
 
 ## apeGmshViewer renderer and effects (the render contract, ADR 0145)
 
-The decision is architecture/decisions/0145-apegmshviewer-render-contract.md, which lands with
-#3401 (until it merges, read it there). `apeGmshViewer/test/contract/` is the specification:
+The decision is `architecture/decisions/0145-apegmshviewer-render-contract.md`.
+`apeGmshViewer/test/contract/` is the specification:
 each file's header says what it holds, and where the ADR differs, the code and those tests win.
 Paths below are under `apeGmshViewer/`. Run `npm run typecheck`, `npm run lint` and `npm test`.
 
@@ -120,11 +120,20 @@ Paths below are under `apeGmshViewer/`. Run `npm run typecheck`, `npm run lint` 
       field: a whole slice re-syncs on fields it ignores (#3439). Derived values (the drawn set,
       the positions) come from `SceneInputs` (`src/renderer/sceneInputs.ts`), never a derivation
       of your own.
-- [ ] `cursor` is only what a scrub, a playback or a deform-scale drag replaces (`CURSORS`).
-      A cursor change updates in place: no new buffer, `needsUpdate` set, and no version bumped
-      when no value changed (#3431, #3439). Everything else builds.
-- [ ] One writer per property. A second write of `visible` or a material, from the viewport or
-      another layer, is the stale-ghost bug (O3 in `test/contract/scene.test.ts`; #3437, #3440).
+- [ ] `cursor` names the reads that update in place; everything else builds. `CURSORS` in
+      `registry.ts` is the list of what may be one (the step and its data, the positions, the
+      marker size, ...): a new cursor path joins it, or `LayerSet` throws. An update makes no new
+      buffer, sets `needsUpdate`, and bumps no version when no value changed (#3431, #3439).
+- [ ] One writer per property: a second one is the stale-ghost bug (#3437, #3440). O3 in
+      `test/contract/scene.test.ts` sees only `Object3D.visible` and buffers' `needsUpdate`.
+      For material properties, uniforms, draw ranges and instance counts no test counts writers:
+      O1 and O2 compare what is drawn (`sceneSnapshot.ts`), so hold "one writer" by review.
+- [ ] A `card` is switched on by `{ type: card, on: true }` (the contract tests and
+      `gestureCost.ts` dispatch just that).
+- [ ] Add the layer's name to the list in `test/contract/geometryPhase.test.ts`, with a setup that
+      draws it: a layer that ignores the geometry phase can pass every other test (#3439).
+- [ ] A new state slice the layer draws from joins `replayOf` and `reached` in
+      `test/contract/o1.ts`, so the fresh run reaches it.
 - [ ] A fixture really shows it, in the state where it draws. A rule no walked fixture reaches is
       untested: add the fixture, or sync the layer in that state (`test/contract/geometryPhase.test.ts`;
       #3437, #3439).
@@ -137,12 +146,16 @@ Paths below are under `apeGmshViewer/`. Run `npm run typecheck`, `npm run lint` 
 ### An async read is a `Job`
 
 - [ ] Use `src/effects/job.ts`, not a counter, an in-flight set or a remembered last key. `reads`
-      lists what `key` and `run` read, and the key is read from the store alone (#3434, #3435).
+      lists what `key` and `run` read, and the key is read from the store alone (#3434).
+- [ ] Wire it. A status kept in `s.jobs` adds the name to `JobName`
+      (`src/state/types/jobs.ts`); a spec with its own `slot` adds it to the `JobSpec.name` union
+      in `job.ts`. In `src/effects.ts`: construct it, subscribe its `sync` after the jobs it
+      depends on, and dispose it in `dispose()`.
 - [ ] Every request settles, ready or failed, and a failure carries its reason.
 - [ ] Test path dependence through the real effects over a reader whose answers the test holds,
       each against a fresh run: A -> B -> A; A, closed, A; B begun and never landed; a file that
       changed during its read (`test/contract/resultsOpen.test.ts`,
-      `test/contract/changedDuringRead.test.ts`; #3434, #3435).
+      `test/contract/changedDuringRead.test.ts`; #3434, and the review on #3435).
 - [ ] No dispatch inside a store listener: the outcome lands after an `await`. A stale re-read is
       the job's request, so a later subscriber sees the store's state (#3434).
 
@@ -161,7 +174,7 @@ Paths below are under `apeGmshViewer/`. Run `npm run typecheck`, `npm run lint` 
 ### Speed
 
 - [ ] From `apeGmshViewer/`: `node scripts/gestureCost.ts --base=<checkout of the base commit>`,
-      with `npm ci` run in that checkout. It A/Bs scrub, play, orbit and scale and exits 1 on a
+      with `npm ci` run in `<checkout>/apeGmshViewer`. It A/Bs scrub, play, orbit and scale and exits 1 on a
       slowdown past its noise band. Run it by hand and quote the table in the PR.
 - [ ] It switches on every card of each tree's own `LAYER_SPECS`: a change that adds a card needs
       the same setup on both sides (#3439).
@@ -174,9 +187,16 @@ Paths below are under `apeGmshViewer/`. Run `npm run typecheck`, `npm run lint` 
       or delete a name when you beat it. Raising a count, or a new name in `moduleState.let`,
       `mutable` or `memo`, needs the maintainer's `ratchet-ok` label (`land_pr.py` check 13).
       `moduleState.weak` is not gated; review checks its key.
-- [ ] The ledgers inside the tests shrink only too (`KNOWN`, `ALLOCATES`, `NOT_MOVED`, the
-      baselines in `effects.test.ts`). `land_pr.py` does not read them: raising one is still the
-      maintainer's call, so ask first.
+- [ ] Moving a module that holds listed state reads as a new name (`<file>:<name>`). A revert of
+      a PR that lowered a ratchet raises it: it needs `ratchet-ok` as well as `fixes-red-main`.
+- [ ] `land_pr.py` reads only that file. `KNOWN`'s length is held to its `known`, so only swapping
+      an entry is ungated. Also ungated, though they should only shrink (ask the maintainer
+      before adding to one): `ALLOCATES` (`incremental.test.ts`), `NOT_MOVED`
+      (`layerReads.test.ts`), the baselines in `effects.test.ts`, the exemptions in
+      `layers.test.ts` (`staysUndeformed`, `turnsWithChord`, `slicesMovedSolid`,
+      `notAMeshOverlay`, `NOT_A_MESH_OVERLAY`), the skips in `moves.ts`,
+      `apeGmshViewer/scripts/size-baseline.json` and
+      `apeGmshViewer/scripts/deadcode-baseline.json`.
 
 ## apeGmshViewer doors (the Electron app, `apeGmshViewer/src/main/`)
 
