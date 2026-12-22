@@ -103,6 +103,10 @@ test("a resized canvas re-measures the lines, the offsets, the selection highlig
   // A line built after the resize is on the canvas as it is now.
   await r.go([{ type: "setColourBy", by: "role" }]);
   assert.deepEqual(drawings(r).lines!.material.resolution.toArray(), [1024, 700]);
+  // The hover mark outlives a rebuild of the mesh, and still follows the canvas.
+  Object.assign(vp.host, { clientWidth: 640, clientHeight: 480 });
+  vp.resize();
+  assert.deepEqual([drawings(r).lines!, hover].map((l) => l.material.resolution.toArray()), Array(2).fill([640, 480]), "after a rebuild");
 });
 
 test("the colours: the lines and the frame faces take their group's or their role's row, the frame edges the theme's edge colour, at rest white over them", async () => {
