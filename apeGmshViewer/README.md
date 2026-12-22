@@ -270,6 +270,13 @@ through Node's type stripping; nothing is compiled for the tests).
 | `fixtures/` | a small committed `model.h5` with beams; its README names the command that made it |
 | `screenshots/` | stills for the maintainer to approve |
 
+## When something looks wrong
+
+Press **Save bug** in the header (or Ctrl+Shift+B, which works with no model open too) and choose where the
+`.apebug.json` goes. It holds which files were open, what you did since the model was opened, the errors the window
+caught, and a picture of the window. It names your files and groups, and the picture shows the model: the app sends it
+nowhere, so think before you pass it on.
+
 ## How the app reads a model
 
 - Every inspector value names its source as an HDF5 path, with `@attr` for an

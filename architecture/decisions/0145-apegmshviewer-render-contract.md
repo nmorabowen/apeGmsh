@@ -1,6 +1,6 @@
 # ADR 0145 — apeGmshViewer render contract: one derivation per value, frames follow the scene, oracles that agents cannot skip
 
-**Status:** Accepted (2026-12-16; approved by the owner). Merging the PR that carries this Status is the acceptance.
+**Status:** Accepted (2026-12-16; approved by the owner), with Amendment 1 (2026-12-22). Merging the PR that carries this Status is the acceptance.
 The open questions of the review take their stated defaults: reads are declared as dotted paths; S1 may land with a
 shrink-only `KNOWN` ledger linked to issues; growing an exemption, a `skip` or a size pin needs a maintainer label; a
 small seed set runs per PR and a wide one nightly. Whether stills may wait on "rendered digest = current" instead of
@@ -229,3 +229,29 @@ reasoning.
   properties); trivial generators could satisfy discovery (D7 sensitivity rule); three of four oracles compared the
   code with itself (O5, O6 added; O8 picks); no performance guard (O7). After these changes it estimates 7–8 of 18
   caught outright; the rest are reducer meaning, main-process races (now in D5's scope), camera and panels.
+
+## Amendment 1 (2026-12-22): "Save this bug", a session as a file that replays
+
+The oracles above look at what a generator or a table reaches. A bug a person meets is reached by neither, and a
+description of it is not something an agent can run. So the human's window saves one: a button beside the Search pill,
+Ctrl+Shift+B, and a Spotlight command, which also work with no model open.
+
+**What it records.** `Store.dispatch` has one observer, told of every event and of who sent it (`user`, or `app` for
+the effects and the column feeds, which get the store through `asApp`, and for what the viewport's layers report). `src/state/bugLog.ts` keeps the person's gestures
+whole and everything else as time, type and a short key, by a total table (`EVENT_KIND`), so a new event is
+given its kind or does not compile. A run of `cameraMoved` is its last pose: it is all the store hears of the mouse. The
+log begins again when another model is opened, with the settings that outlive one. At its cap it first folds the older
+drags and playback into where they ended, so minutes of playback do not push out the setup, then lets the oldest go;
+it counts both.
+
+**What it writes.** `<model>-<date>-<time>.apebug.json`: the log, a few facts of the final state, the page's last errors,
+the open set's paths with size and mtime, the build, and the window's picture. The page sends its part as text; main adds
+the files, the build and the picture, and writes where its save dialog says, as ADR 0135 D7's CSV is written
+(`src/main/saveBug.ts`). It holds the names of the user's files and groups, so it stays where it is saved and the app sends it nowhere. This is a new
+file the user asks for, not the script, the CAD or `model.h5`, so ADR 0095 INV-2 and ADR 0112 stand as they are. No agent
+mode saves one.
+
+**The replay follows in its own PR**: a script that dispatches the recorded gestures again on a headless `Viewport` and
+says what goes wrong. The format is made for it: the gestures are whole, and everything else is told apart from them. What
+the file does not hold, a replay cannot know: the scene the session drew (only its picture and the facts), and the
+content of a file the session's run wrote again. A log cut at its cap or a recorder that failed says so in the file.

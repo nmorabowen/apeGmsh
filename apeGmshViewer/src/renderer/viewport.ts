@@ -738,7 +738,8 @@ export class Viewport {
     const c: LayerContext = {
       blobs: this.blobs,
       dragging: this.gizmoInput.dragging || this.sliding,
-      report: (e, due) => queueMicrotask(() => (!due || due(this.store.get())) && this.store.dispatch(e)),
+      // The viewport's word, not the person's (ADR 0145 Amendment 1): a replay's own viewport sends it again.
+      report: (e, due) => queueMicrotask(() => (!due || due(this.store.get())) && this.store.dispatch(e, "app")),
     };
     this.layers.sync(s, this.x, c);
     this.drawn = this.x.drawn;
