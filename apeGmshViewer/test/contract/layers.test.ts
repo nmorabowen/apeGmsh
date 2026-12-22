@@ -91,6 +91,11 @@ type LayerName = keyof typeof LAYER_SPECS;
  * that is not an overlay on the analysis mesh says why, and C2-C4 do not run on it.
  */
 const CONTRACTS: Record<LayerName, Contract | { notAMeshOverlay: string }> = {
+  // ADR 0145 S8c: the faces (and, with the frames extruded, their slab) and their outline edges, on every drawn vertex.
+  surfaces: {},
+  edges: {},
+  // ADR 0145 S8c: the selection highlight: the walks select elements and nodes (test/contract/moves.ts).
+  highlight: {},
   lineDiagram: { turnsWithChord: { risers: "/LineSegments#2:position" } },
   loads: {},
   reactions: {},

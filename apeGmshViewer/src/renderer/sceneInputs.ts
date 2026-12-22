@@ -16,10 +16,24 @@ import { gaussDisplacements, type GaussLayout, type StationPoints } from "../sta
 import { deformedPositions, movedNodes } from "../state/kernels/deform.ts";
 import { edgeMask, elementMaskOf, sameDrawn, shownRuleOf, visibleMaps, type Drawn } from "../state/kernels/visible.ts";
 import type { ShownRule } from "../state/shownRule.ts";
-import { inactiveElements } from "../state/selectors.ts";
+import { contourView, inactiveElements } from "../state/selectors.ts";
 import type { CameraPose, ClipState, DeclPath, MeshInfo, State } from "../state/types.ts";
 import type { ThemeMode } from "../theme/tokens.ts";
-import type { CombinationColumnOf, DifferenceColumnOf, HeldColumns, StepValues, UserResultColumnOf } from "./contour.ts";
+import {
+  combinationColours,
+  contourColours,
+  contourShownKey,
+  differenceColours,
+  elementColours,
+  noDataShades,
+  userResultColours,
+  type CombinationColumnOf,
+  type ContourShades,
+  type DifferenceColumnOf,
+  type HeldColumns,
+  type StepValues,
+  type UserResultColumnOf,
+} from "./contour.ts";
 import { basePositions, type FullPositions } from "./deform.ts";
 import { positionsFor } from "./positions.ts";
 
@@ -61,6 +75,21 @@ interface SceneHeld extends HeldColumns {
   readonly stations: (StationPoints & { key: string }) | null;
 }
 
+/**
+ * ADR 0145 S8c: what the contour colours the drawn primitives with, once for every drawing of the mesh (the faces, their
+ * slab, the lines and the extruded frames each take their share): the step on screen once its data and range are here,
+ * no data everywhere when nothing can be coloured (the legend says why). While the step's data is on its way the colours
+ * shown are kept (a scrub never flashes no data); a drawn set with none yet is no data (`no-data:loading`).
+ */
+export interface SceneShades {
+  /** what the colours show (contour.ts `contourShownKey`), or `no-data:loading` */
+  readonly key: string;
+  readonly colours: ContourShades;
+  /** what they colour: the drawn set and the mesh they were computed for */
+  readonly drawn: SceneDrawn;
+  readonly info: MeshInfo;
+}
+
 export interface SceneInputs {
   /** null with no mesh */
   readonly drawn: SceneDrawn | null;
@@ -68,6 +97,8 @@ export interface SceneInputs {
   readonly positions: FullPositions | null;
   /** the layers' own points on `positions`; null with no mesh */
   readonly points: ScenePoints | null;
+  /** the contour's colours of `drawn`; null with no mesh or while the mesh is not coloured by the contour */
+  readonly shades: SceneShades | null;
   readonly held: SceneHeld;
   readonly theme: ThemeMode;
   /** the section planes and cuts, as the store holds them (`s.clip`) */
@@ -164,6 +195,48 @@ function positionsOf(prev: FullPositions | null, s: State, info: MeshInfo, blobs
   return next;
 }
 
+/** The contour's colours of the drawn primitives for `view` (null while the step's data or its range is not here). */
+function contourOf(s: State, view: ReturnType<typeof contourView>, info: MeshInfo, blobs: BlobStore, held: SceneHeld, drawn: SceneDrawn): ContourShades | null {
+  const { lineMap, triMap } = drawn;
+  switch (view.state) {
+    case "off":
+      throw new Error("sceneInputs: contour colours while not colouring by contour");
+    // V4c2a: a refused element field (an unverified file, disagreeing groups, rows that do not join) and a topology
+    // not built yet are drawn as no data, never coloured "with a warning".
+    case "unavailable":
+    case "refused":
+    case "not-yet":
+      return noDataShades(lineMap, triMap, `no-data:${view.reason}`);
+    case "element":
+      return elementColours(s, view, info, blobs, held.step, lineMap, triMap);
+    case "combination":
+      return combinationColours(view, info, blobs, held.combination, lineMap, triMap);
+    case "difference":
+      return differenceColours(view, info, blobs, held.difference, lineMap, triMap);
+    case "user":
+      return userResultColours(view, info, blobs, held.userResult, lineMap, triMap);
+    default:
+      return contourColours(s, view, info, blobs, held.step, lineMap, triMap);
+  }
+}
+
+/**
+ * `prev` while it shows what the contour shows now (its key, on the same drawn set and mesh: computed once per key, as
+ * the viewport's recolour skipped a pass with the key it had applied), else the colours of the step on screen; while
+ * they are not here, `prev` on the same drawn set, else no data.
+ */
+function shadesOf(prev: SceneShades | null, s: State, info: MeshInfo, blobs: BlobStore, held: SceneHeld, drawn: SceneDrawn): SceneShades | null {
+  if (s.visibility.colourBy !== "contour") return null;
+  const view = contourView(s);
+  const same = prev !== null && prev.drawn === drawn && prev.info === info;
+  if (same && prev.key === contourShownKey(view)) return prev;
+  const colours = contourOf(s, view, info, blobs, held, drawn);
+  if (colours) return same && prev.key === colours.key ? prev : Object.freeze({ key: colours.key, colours, drawn, info });
+  if (same) return prev;
+  const key = "no-data:loading";
+  return Object.freeze({ key, colours: noDataShades(drawn.lineMap, drawn.triMap, key), drawn, info });
+}
+
 /** The layers' points on `positions`: each layout placed once per positions object, by its weights over the displacement's node rows (a node it has none for stays put). */
 export function scenePointsOf(positions: FullPositions): ScenePoints {
   const placed = new WeakMap<GaussLayout, { base: Float32Array; at: Float32Array }>();
@@ -206,7 +279,8 @@ export function nextSceneInputs(prev: SceneInputs | null, s: State, blobs: BlobS
   const drawn = info ? drawnOf(prev?.drawn ?? null, s, info, blobs, held) : null;
   const positions = info ? positionsOf(prev?.positions ?? null, s, info, blobs, held) : null;
   const points = positions ? (prev?.points?.positions === positions ? prev.points : scenePointsOf(positions)) : null;
-  const next: SceneInputs = { drawn, positions, points, held, theme: s.theme, planes: s.clip, view: s.camera.pose };
+  const shades = info && drawn ? shadesOf(prev?.shades ?? null, s, info, blobs, held, drawn) : null;
+  const next: SceneInputs = { drawn, positions, points, shades, held, theme: s.theme, planes: s.clip, view: s.camera.pose };
   if (prev && (Object.keys(next) as (keyof SceneInputs)[]).every((k) => next[k] === prev[k])) return prev;
   return Object.freeze(next);
 }

@@ -253,7 +253,7 @@ test("G-EXEMPT: renderNow cuts the model and never a trace or a fill, by its own
     clip, scene, camera, gizmos, marks: new BuildingMarks(),
     gizmoView: () => ({ camera, width: W, height: W, left: 0, top: 0 }),
     renderer: { render: (sc: THREE.Scene) => sc === gizmos.hud && huds.push(sc), autoClear: true, clearDepth: () => {} },
-    highlight: new THREE.Group(), halo: { pulsing: false, render: () => {} }, lastRenderMs: 0, requestRender: () => {},
+    highlight: { shows: false }, halo: { pulsing: false, render: () => {} }, lastRenderMs: 0, requestRender: () => {},
     frames: { drawn: () => {} },
   };
   proto.renderNow.call(receiver);
@@ -660,7 +660,7 @@ test("G-PICK: a click on a handle, and one inside the trace, pick the model unde
   const clip = new SectionClip();
   clip.sync(s.clip);
   Object.assign(r.receiver, {
-    blobs, faces, lines: null, clip,
+    blobs, surfaces: { faces }, lines: null, clip,
     drawn: { lineMap: new Int32Array(0), triMap: Int32Array.from([0, 1]), edgeMask: null },
     pickAt: proto.pickAt, pickOf: proto.pickOf, hitAt: proto.hitAt,
     // The click's ID image (ADR 0138 D5) needs WebGL; this stands in for it and names the face.

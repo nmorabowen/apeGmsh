@@ -679,9 +679,8 @@ test("LayerSet (ADR 0145 S7a): a structure read replaced builds, only cursor rea
  * A sample of each event the move table skips as viewport-drawn (test/contract/moves.ts `VIEWPORT`): the skip says it
  * writes no path a registered layer declares, and this holds it to that. A new viewport-drawn skip needs a sample here.
  */
-const VIEWPORT_SAMPLES: Readonly<Partial<Record<Event["type"], (s: State) => Event>>> = {
-  selectNodes: () => ({ type: "selectNodes", tags: [1], mode: "replace" }),
-};
+// ADR 0145 S8c: the last one, selectNodes, is a move: the highlight layer draws the node selection.
+const VIEWPORT_SAMPLES: Readonly<Partial<Record<Event["type"], (s: State) => Event>>> = {};
 
 test("C1: an event the move table skips as viewport-drawn writes no path a registered layer declares", async () => {
   const skipped = (Object.entries(MOVES) as [Event["type"], (typeof MOVES)[Event["type"]]][])

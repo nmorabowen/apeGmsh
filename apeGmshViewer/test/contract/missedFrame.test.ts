@@ -33,6 +33,7 @@ import { fileURLToPath } from "node:url";
 import * as THREE from "three";
 import { Viewport } from "../../src/renderer/viewport.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
+import { fieldsOf } from "../../src/state/contour.ts";
 import { Store } from "../../src/state/store.ts";
 import type { Event } from "../../src/state/types.ts";
 import { opened, tick, withThemeTarget } from "../contour/harness.ts";
@@ -273,6 +274,48 @@ test("O2 unmasked, ladruno_quad2d: the Gauss points alone (the mesh drawn as not
     { type: "setGaussPoints", on: false },
     { type: "setGaussPoints", on: true },
   ]);
+  assert.deepEqual(failures, [], failures.join("\n"));
+});
+
+// ADR 0145 S8c: the faces, their edges and the selection highlight write their moved positions (and the faces their
+// contour's uv) into the buffers they have; each write must upload (a dropped `needsUpdate` reads as a stale upload) and
+// ask for its frame (a change with no frame on its way reads as silent).
+
+test("O2 unmasked, ladruno_quad2d: the faces alone (edges off), a deform-scale drag and a scrub, draw and upload each frame", async () => {
+  const r = await rig("ladruno_quad2d.h5", "ladruno_quad2d.ladruno", [{ type: "setDeform", on: true }, { type: "setEdges", on: false }, RESULTS]);
+  const scale = r.h.store.get().deform.scale;
+  const failures = await onlyWriter(r, "surfaces.root", [...[1.5, 2, 1].map((k): Event => ({ type: "setDeformScale", scale: scale * k })), ...steps(r.h).slice(0, 3)]);
+  assert.deepEqual(failures, [], failures.join("\n"));
+});
+
+test("O2 unmasked, contour_staged: the faces' contour alone (undeformed, edges off), a scrub, draws and uploads each step's colours", async () => {
+  // Undeformed, a step moves nothing: the contour's uv (surfaces.ts `setRamp`, written in place) is the only change.
+  const r = await rig("contour_staged.h5", "contour_staged.results.h5", [{ type: "setEdges", on: false }, RESULTS]);
+  const field = fieldsOf(r.h.store.get().results!.stages[0]!)[0]!;
+  const setup = await r.run([{ type: "setContourField", field: field.name, component: field.components[0]!.key }, { type: "setColourBy", by: "contour" }]);
+  assert.deepEqual(setup, [], setup.join("\n"));
+  const failures = await onlyWriter(r, "surfaces.root", steps(r.h).slice(0, 3));
+  assert.deepEqual(failures, [], failures.join("\n"));
+});
+
+test("O2 unmasked, ladruno_quad2d: the faces' edges, a deform-scale drag and a scrub, draw and upload each frame", async () => {
+  // The faces move with the edges (the edges show only over drawn faces); the stale-upload check sees an edge buffer
+  // written without its upload all the same.
+  const r = await rig("ladruno_quad2d.h5", "ladruno_quad2d.ladruno", [{ type: "setDeform", on: true }, RESULTS]);
+  const scale = r.h.store.get().deform.scale;
+  const silent = [...(await r.run([1.5, 2, 1].map((k): Event => ({ type: "setDeformScale", scale: scale * k })))), ...(await r.run(steps(r.h).slice(0, 3)))];
+  assert.deepEqual(silent, [], silent.join("\n"));
+});
+
+test("O2 unmasked, ladruno_quad2d: the selection highlight alone (the mesh drawn as nothing), a deform-scale drag and a scrub, draw and upload each frame", async () => {
+  // Two elements and two nodes selected over faces drawn at opacity 0 with the edges off: the highlight's fill, outline
+  // and node points move through its in-place writes (highlight.ts), the only thing drawn that moves.
+  const r = await rig("ladruno_quad2d.h5", "ladruno_quad2d.ladruno", [{ type: "setDeform", on: true }, { type: "setOpacity", value: 0 }, { type: "setEdges", on: false }, RESULTS]);
+  const elements = r.h.store.get().mesh!.elements.filter((p) => p in r.h.store.get().decls).slice(0, 2);
+  const setup = await r.run([{ type: "selectNodes", tags: [1, 2], mode: "replace" }, { type: "selectDecls", decls: elements }]);
+  assert.deepEqual(setup, [], setup.join("\n"));
+  const scale = r.h.store.get().deform.scale;
+  const failures = await onlyWriter(r, "highlight.root", [...[1.5, 2, 1].map((k): Event => ({ type: "setDeformScale", scale: scale * k })), ...steps(r.h).slice(0, 3)]);
   assert.deepEqual(failures, [], failures.join("\n"));
 });
 

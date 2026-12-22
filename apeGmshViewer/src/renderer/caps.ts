@@ -53,6 +53,7 @@ import { hexToRgb, themeTokens, toHexNumber, type ThemeMode } from "../theme/tok
 import { colormapTexture, noDataRamp, primitiveRamp, rampUv, toLinear } from "./colormapTexture.ts";
 import { elementJoinAt, userResultOnHand, type StepValues } from "./contour.ts";
 import type { SceneDrawn, SceneInputs } from "./sceneInputs.ts";
+import { DIM, selectionDims } from "./meshColours.ts";
 
 /** How far a cap steps into the discarded half: a fraction of its own extent (the Qt S3 measurement: less speckles against the gizmo quad). */
 export const CAP_STEP = 1e-3;
@@ -507,6 +508,8 @@ export class CapLayer {
    */
   sync(s: State, blobs: BlobStore, x: SceneInputs, dragging: boolean): void {
     this.applyTheme(x.theme);
+    // ADR 0145 S8c: the caps dim with the unselected model, by the rule every drawing of the mesh dims by.
+    this.material.color.setScalar(selectionDims(s) ? DIM : 1);
     const reads = capReads(s, x);
     if (!reads) {
       this.note = null;
@@ -592,11 +595,6 @@ export class CapLayer {
     this.edgeMaterial.transparent = transparent;
     this.edgeMaterial.opacity = opacity;
     this.edgeMaterial.needsUpdate = true;
-  }
-
-  /** Dim the caps with the unselected model (viewport `applyDim`). */
-  setDim(k: number): void {
-    this.material.color.setScalar(k);
   }
 
   private paint(c: Cap, view: ContourView): void {

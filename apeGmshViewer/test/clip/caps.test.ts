@@ -171,7 +171,7 @@ test("F-EXEMPT: renderNow cuts the model and never a cap, by its own plane or an
   // ADR 0143 S1b: a frame also lays out the plane handles (none here) and draws them over the frame.
   const receiver = {
     clip, scene, camera, gizmos: new PlaneGizmos(), marks: new BuildingMarks(), gizmoView: () => ({ camera, width: 1, height: 1 }),
-    renderer: { render: () => {}, autoClear: true, clearDepth: () => {} }, highlight: new THREE.Group(), halo: { pulsing: false, render: () => {} }, lastRenderMs: 0, requestRender: () => {},
+    renderer: { render: () => {}, autoClear: true, clearDepth: () => {} }, highlight: { shows: false }, halo: { pulsing: false, render: () => {} }, lastRenderMs: 0, requestRender: () => {},
     frames: { drawn: () => {} },
   };
   proto.renderNow.call(receiver);

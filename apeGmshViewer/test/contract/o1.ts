@@ -3,7 +3,8 @@
 // - at B the live scene equals the scene of a fresh run (a new store, effects and viewport) that sets B's switches first
 //   and its phase last (`replayOf`: so a layer first built in B's theme, not built in A's and switched);
 // - back at A the live scene equals the scene drawn at A before the gesture (A -> B -> A), and A's fresh scene.
-// Shared by deformLayers.test.ts (the ghost and the markers, S8a) and markerLayers.test.ts (the node and Gauss markers, S8b).
+// Shared by deformLayers.test.ts (the ghost and the markers, S8a), markerLayers.test.ts (the node and Gauss markers, S8b)
+// and surfaceLayers.test.ts (the faces, their edges and the selection highlight, S8c).
 
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
@@ -26,9 +27,25 @@ export type Gestures = (s: State) => Gesture[];
 
 export const flip = (what: string, to: Event, back: Event): Gesture => ({ what, to: [to], back: [back] });
 
+/** What `replayOf` replays beside movedState's slices: the selection, what colours the mesh, the stage drawn and the section planes. */
+const reached = (s: State): unknown => ({
+  selection: [s.selection.decls, s.selection.nodes],
+  colourBy: s.visibility.colourBy,
+  contour: s.visibility.colourBy === "contour" ? [s.contour.source, s.contour.field, s.contour.component, s.contour.cmap] : null,
+  stage: s.stage,
+  planes: s.clip.planes.map((p) => [p.normal, p.offset]),
+});
+
 /** The events that take a just-opened set straight to `s`, as far as the gestures here change it: the switches, then the phase. */
 export const replayOf = (s: State): Event[] => [
   { type: "setTheme", theme: s.theme },
+  // ADR 0145 S8c: what colours the mesh (the contour's field and colormap first), the stage drawn, the section planes and the selection.
+  ...(s.visibility.colourBy === "contour" ? [{ type: "setContourField", source: s.contour.source, field: s.contour.field!, component: s.contour.component! } as Event, { type: "setContourCmap", cmap: s.contour.cmap } as Event] : []),
+  { type: "setColourBy", by: s.visibility.colourBy },
+  { type: "selectStage", index: s.stage },
+  ...s.clip.planes.flatMap((p, i): Event[] => [{ type: "addClipPlane", normal: p.normal }, { type: "setClipOffset", id: `plane-${i + 1}`, offset: p.offset }]),
+  ...(s.selection.decls.length ? [{ type: "selectDecls", decls: [...s.selection.decls] } as Event] : []),
+  ...(s.selection.nodes.length ? [{ type: "selectNodes", tags: [...s.selection.nodes], mode: "replace" } as Event] : []),
   { type: "setOpacity", value: s.visibility.opacity },
   { type: "setEdges", on: s.visibility.edges },
   { type: "toggleExtrudeFrames", on: s.visibility.extrudeFrames },
@@ -64,8 +81,9 @@ export async function o1(closers: (() => void)[], model: string, results: string
     return drawnBy(v.viewport);
   };
   const fresh = async (live: ReturnType<typeof drawnBy>, where: string) => {
-    const f = await freshHere(fixture(model), fixture(results), replayOf(h.store.get()));
+    const f = await freshHere(fixture(model), fixture(results), replayOf(h.store.get()), reached);
     assert.deepEqual(f.state, movedState(h.store.get()), `${where}: the replay reaches the live state`);
+    assert.deepEqual(f.reached, reached(h.store.get()), `${where}: the replay reaches the live selection, colours, stage and planes`);
     for (const d of differences(live, f.scene)) failures.push(`${where}, against a fresh run: ${d.at}: ${d.what}`);
   };
   const a = await at(setup, "the setup");
