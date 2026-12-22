@@ -24,19 +24,7 @@ import { drawnMaps, edgesShown, gatherInto, writePositions, type FullPositions }
 import { colours, colourSource, DIM, DIM_EDGE_OPACITY, edgeColour, edgeOpacity, selectionDims } from "./meshColours.ts";
 import type { SceneDrawn, SceneInputs, SceneShades } from "./sceneInputs.ts";
 import { cornerNormals, slabAttribute, slabLinePositions, slabPositions, slabTopology, type SlabTopology } from "./shellSlab.ts";
-import { setOpacity } from "./vertexBuffers.ts";
-
-/** Release the GPU objects under `root` and empty it. */
-function clearGroup(root: THREE.Group): void {
-  root.traverse((o) => {
-    const m = o as THREE.Mesh;
-    m.geometry?.dispose();
-    const mat = m.material as THREE.Material | THREE.Material[] | undefined;
-    if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
-    else mat?.dispose();
-  });
-  root.clear();
-}
+import { clearGroup, setOpacity } from "./vertexBuffers.ts";
 
 /** A contour surface's ramp coordinates, written in place, and its material's colormap (VF-a). */
 export function setRamp(mesh: THREE.Mesh, u: Float32Array, c: ContourShades): void {
@@ -262,8 +250,9 @@ export class EdgesLayer {
   }
 
   /**
-   * Built from the drawn set and the theme (and whether the model is coloured by role, which draws them in the role
-   * edge colour); kept while those are. A step, a scale or the deformed shape moves them in place. Shown while the edges
+   * Built from the drawn set, the theme and the colouring (by role they take the role edge colour); kept while those are.
+   * Built again with the extrusion switch too, as the faces and the extruded frames are: three draws blended objects of
+   * one render order in the order they were made, and the edges draw after the faces they outline. A step, a scale or the deformed shape moves them in place. Shown while the edges
    * switch is on and the surfaces are (opacity above 0); dimmed with the selection.
    */
   sync(s: State, blobs: BlobStore, x: SceneInputs): void {
@@ -273,8 +262,7 @@ export class EdgesLayer {
       this.root.visible = false;
       return;
     }
-    const byRole = s.visibility.colourBy === "role";
-    const from = [info, drawn, x.theme, byRole];
+    const from = [info, drawn, x.theme, s.visibility.colourBy, s.visibility.extrudeFrames];
     if (!this.built || from.some((v, i) => v !== this.built!.from[i])) {
       this.clear();
       // The drawn edges are a copy of the drawn (possibly deformed) positions, moved in place with the faces (V4d).

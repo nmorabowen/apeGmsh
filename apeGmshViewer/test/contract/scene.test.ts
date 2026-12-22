@@ -23,8 +23,7 @@
 //    and `InterleavedBuffer` are intercepted (not material properties,
 //    uniforms, draw ranges or instance counts), and a write is attributed to
 //    the method `onScene` called, so two sites under one callee count as one
-//    writer (e.g. rebuild's edges.visible, reached through applyVisibility;
-//    every registered layer's writes come through `syncLayers`).
+//    writer (every registered layer's writes come through `syncLayers`).
 //
 // O2's other half, no frame asked for when nothing changed: the scripted
 // walk's count of such frames is pinned per fixture in IDLE_PIN (the
@@ -510,9 +509,9 @@ test("O3 self-test: a planted second writer of a layer's property is a new case,
   // Planted under an onScene callee other than the registry's sync (ADR 0145 S6): it rewrites the visibility of the
   // edges the edges layer draws (to the same value) in every pass, beside the layer's own write.
   const plant = (vp: Viewport) => {
-    const v = vp as unknown as Record<string, unknown> & { edges: { root: THREE.Object3D }; redeform: (...a: unknown[]) => unknown };
-    const orig = v.redeform;
-    v.redeform = function zPlantedWriter(this: typeof v, ...a: unknown[]) {
+    const v = vp as unknown as Record<string, unknown> & { edges: { root: THREE.Object3D }; syncHalo: (...a: unknown[]) => unknown };
+    const orig = v.syncHalo;
+    v.syncHalo = function zPlantedWriter(this: typeof v, ...a: unknown[]) {
       for (const o of this.edges.root.children) o.visible = o.visible;
       return orig.apply(this, a);
     };

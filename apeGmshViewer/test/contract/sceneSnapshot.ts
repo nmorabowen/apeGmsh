@@ -9,10 +9,16 @@
 // frame by clip.beforeRender, a frame-driven writer, ADR 0145 D4) and the
 // gizmo HUD scene (drawn in its own pass).
 //
+// The order the objects are drawn in is recorded beside them (`drawOrder`), by three's own render list: opaque objects of
+// one render order go by their material's id, blended ones by their object's, so what was built last draws last, over
+// what it ties with in depth, whatever built it. Which of two blended objects is farther from the camera is the
+// camera's, so every depth is left a tie here and the ids decide.
+//
 // A snapshot is a plain object, so it crosses a worker boundary
 // (test/contract/freshScene.ts) as it is.
 
 import * as THREE from "three";
+import { WebGLRenderLists } from "three/src/renderers/webgl/WebGLRenderLists.js";
 
 export interface Drawable {
   /** type, placement, draw range, instance count and material look, as one string */
@@ -107,23 +113,72 @@ function drawable(o: THREE.Object3D): Drawable {
   return { meta: meta.join(" | "), values: out };
 }
 
+/** The snapshot's two entries that are no object: the paths of the opaque and of the blended objects, in draw order. */
+export const DRAW_ORDER = ["(draw order) opaque", "(draw order) blended"] as const;
+const THEN = " > ";
+
+/** The objects of `drawn` (each with its path and the render order of the group it is in) in the order three draws them. */
+function drawOrder(root: THREE.Object3D, drawn: readonly { o: THREE.Object3D; path: string; groupOrder: number }[]): SceneSnapshot {
+  type List = { init(): void; sort(): void; push(o: THREE.Object3D, g: unknown, m: THREE.Material, groupOrder: number, z: number, group: null, camera: THREE.Camera): void } & Record<"opaque" | "transparent", { object: THREE.Object3D }[]>;
+  const list = new (WebGLRenderLists as unknown as new () => { get(s: THREE.Object3D, depth: number): List })().get(root, 0);
+  const camera = new THREE.Camera(), at = new Map<THREE.Object3D, string>();
+  list.init();
+  for (const { o, path, groupOrder } of drawn) {
+    at.set(o, path);
+    const m = (o as THREE.Mesh).material;
+    for (const x of Array.isArray(m) ? m : [m]) list.push(o, (o as THREE.Mesh).geometry, x, groupOrder, 0, null, camera);
+  }
+  list.sort();
+  const paths = (items: { object: THREE.Object3D }[]) => ({ meta: items.map((i) => at.get(i.object)!).join(THEN), values: {} });
+  return { [DRAW_ORDER[0]]: paths(list.opaque), [DRAW_ORDER[1]]: paths(list.transparent) };
+}
+
+/**
+ * The layers (layers/registry.ts) whose draw order against each other still goes by which was switched on or built again
+ * last, so two ways to one state may differ in it: `differences` leaves out these pairs, and no other. Each was so before
+ * the mesh's lines were a layer (#3455), and none decides a pixel by depth alone: the marker shader pulls the markers in
+ * front of what they sit on (NODE_DEPTH_PULL, renderer/nodes.ts), and the faces are offset behind the lines on them
+ * (polygonOffset). May only shrink: test/contract/drawOrder.test.ts shows each pair in both orders, so a fixed one fails.
+ */
+export const ORDER_BY_HISTORY: readonly (readonly [string, string])[] = [
+  // The offsets switch builds the lines again (they run between their clear ends), not the faces.
+  ["lines", "surfaces"],
+  // The markers' card builds them; so do the mesh's switches the mesh's drawings, not the markers.
+  ["nodes", "lines"],
+  ["nodes", "extrudedFrames"],
+  ["nodes", "surfaces"],
+  // Two cards.
+  ["nodes", "gauss"],
+];
+const layerOf = (path: string): string => /\/(\w+)\.root#0\//.exec(path)?.[1] ?? path;
+const byHistory = (p: string, q: string): boolean => ORDER_BY_HISTORY.some((pair) => pair.includes(layerOf(p)) && pair.includes(layerOf(q)) && layerOf(p) !== layerOf(q));
+
+/** The pairs both orders hold whose order differs (but ORDER_BY_HISTORY's): [first live, first fresh]. */
+function swapped(live: string, fresh: string): [string, string][] {
+  const b = new Map(fresh.split(THEN).map((p, i) => [p, i])), a = live.split(THEN).filter((p) => b.has(p));
+  return a.flatMap((p, i) => a.slice(i + 1).filter((q) => b.get(q)! < b.get(p)! && !byHistory(p, q)).map((q): [string, string] => [p, q]));
+}
+
 /** What `root` draws now; an object `names` holds is labelled by its name there (a viewport field), any other by its name or type. */
 export function snapshot(root: THREE.Object3D, names: ReadonlyMap<object, string> = new Map()): SceneSnapshot {
-  const out: SceneSnapshot = {};
-  const walk = (o: THREE.Object3D, path: string) => {
+  const out: SceneSnapshot = {}, drawn: { o: THREE.Object3D; path: string; groupOrder: number }[] = [];
+  const walk = (o: THREE.Object3D, path: string, above: number) => {
     if (!o.visible || o instanceof THREE.Camera) return;
     out[path] = drawable(o);
+    // A group's own render order goes before its objects', as three's projectObject takes it.
+    const groupOrder = o instanceof THREE.Group ? o.renderOrder : above;
+    if ((o as THREE.Mesh).material) drawn.push({ o, path, groupOrder });
     const seen = new Map<string, number>();
     for (const c of o.children) {
       if (!c.visible) continue;
       const label = names.get(c) ?? (c.name || c.type);
       const i = seen.get(label) ?? 0;
       seen.set(label, i + 1);
-      walk(c, `${path}/${label}#${i}`);
+      walk(c, `${path}/${label}#${i}`, groupOrder);
     }
   };
-  walk(root, root.name || root.type);
-  return out;
+  walk(root, root.name || root.type, 0);
+  return { ...out, ...drawOrder(root, drawn) };
 }
 
 /** A digest of a snapshot: equal snapshots give equal digests (exact values: any write that changes a value changes it). */
@@ -171,6 +226,10 @@ export function differences(live: SceneSnapshot, fresh: SceneSnapshot, limit = 8
   for (const [k, a] of Object.entries(live)) {
     const b = fresh[k];
     if (!b) continue;
+    if ((DRAW_ORDER as readonly string[]).includes(k)) {
+      for (const [p, q] of swapped(a.meta, b.meta)) add(k, `${p} before ${q} live, after it fresh`);
+      continue;
+    }
     if (a.meta !== b.meta) add(k, `looks ${a.meta.slice(0, 300)} live, ${b.meta.slice(0, 300)} fresh`);
     for (const n of new Set([...Object.keys(a.values), ...Object.keys(b.values)])) {
       const va = a.values[n], vb = b.values[n];

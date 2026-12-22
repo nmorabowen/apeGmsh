@@ -34,6 +34,7 @@ import type { Event, State } from "../../src/state/types.ts";
 import { opened, tick, withThemeTarget } from "../contour/harness.ts";
 import { sceneOf, settle, viewportOver, type Opened } from "./headless.ts";
 import { digest, snapshot } from "./sceneSnapshot.ts";
+import { thick } from "./shellThickness.ts";
 
 type LayerName = keyof typeof LAYER_SPECS;
 const NAMES = Object.keys(LAYER_SPECS) as LayerName[];
@@ -333,6 +334,43 @@ test("O7 ladruno_quad2d with a selection (ADR 0145 S8c): the faces, their edges 
   for (const g of ["scrub", "scale"]) for (const l of ["surfaces", "edges", "highlight"]) assert.ok((synced[g]![l] ?? 0) > 0, `${g} updated ${l}: ${JSON.stringify(synced[g])}`);
   assert.deepEqual(failures, [], failures.join("\n"));
 });
+
+// ADR 0145 S8c: SETUP does not extrude the frames, and no fixture carries a shell thickness, so the runs above draw neither
+// the frames nor the slab. Then coloured by the contour: a scrub writes their ramp coordinates too. That scrub is
+// held on these layers alone: the caps read the whole contour slice as structure, so they build at each measured step.
+for (const [model, setup, draws] of [
+  ["ladruno_hinges3d", [{ type: "toggleExtrudeFrames", on: true }], { extrudedFrames: ["frameFaces", "frameEdges"], offsets: ["offsetLines", "offsetJoints"] }],
+  ["deform_2d", [{ type: "toggleExtrudeFrames", on: true }], { extrudedFrames: ["frameFaces", "frameEdges"], lines: ["lines"], surfaces: ["faces"] }],
+  ["ladruno_shells3d", [{ type: "toggleExtrudeFrames", on: true }], { surfaces: ["faces", "shellSlab", "shellSlabEdges"] }],
+] as [string, Event[], Partial<Record<LayerName, string[]>>][]) {
+  test(`O7 ${model}, frames extruded (ADR 0145 S8c): ${Object.values(draws).flat().join(", ")} follow a scrub and a scale in place, under every rule`, async (t) => {
+    const shim = model === "ladruno_shells3d" ? thick(200) : null;
+    try {
+      const r = await rig(`${model}.h5`, `${model}.ladruno`);
+      for (const e of setup) r.h.store.dispatch(e);
+      await settle(r.h, r.v.viewport, "the setup", () => r.v.frames.flush());
+      await tick();
+      r.v.frames.flush();
+      const names = Object.keys(draws) as LayerName[];
+      for (const l of names) assert.deepEqual(r.v.viewport[l].root.children.map((o) => o.name), draws[l], `${l} draws them`);
+      const synced: Record<string, Partial<Record<LayerName, number>>> = {};
+      const failures = await o7(r, `${model}.ladruno (extruded)`, (gesture, c) => {
+        t.diagnostic(`${gesture}: ${JSON.stringify(c)}`);
+        synced[gesture] = c.updates;
+      });
+      for (const g of ["scrub", "scale"]) for (const l of names) assert.ok((synced[g]![l] ?? 0) > 0, `${g} updated ${l}: ${JSON.stringify(synced[g])}`);
+      assert.deepEqual(failures, [], failures.join("\n"));
+      r.h.store.dispatch({ type: "setColourBy", by: "contour" });
+      await settle(r.h, r.v.viewport, "the contour", () => r.v.frames.flush());
+      const shown = r.v.viewport.contourApplied;
+      const c = await measure(r, "contour scrub", [{ type: "setResultStep", step: 0 }]);
+      assert.ok(shown && r.v.viewport.contourApplied && r.v.viewport.contourApplied !== shown, "the scrub shows another step's colours");
+      for (const l of names) assert.deepEqual([c.builds[l], c.allocations[l], (c.updates[l] ?? 0) > 0], [undefined, undefined, true], `contour scrub: ${l} updates in place`);
+    } finally {
+      shim?.off();
+    }
+  });
+}
 
 // ---------------------------------------------------------------------------
 // The self-tests: each mutation O7 exists to catch, planted on one fixture, and the rule that names it.

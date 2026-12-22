@@ -85,9 +85,10 @@ test("pickAt: a click on cut-away geometry is a miss; the same click with the cu
     store: { get: () => state },
     blobs,
     drawn: { lineMap: new Int32Array(0), triMap: Int32Array.from([0, 1]), edgeMask: null },
-    lines: null,
-    // ADR 0145 S8c: the faces are the surfaces layer's.
+    // ADR 0145 S8c: what is drawn is the layers'.
+    lines: { lines: null, map: null },
     surfaces: { faces },
+    extrudedFrames: { faces: null, triMap: null },
     clip,
     camera,
     raycaster: new THREE.Raycaster(),

@@ -22,6 +22,7 @@ import { makeNodePoints, nodePositions, uniqueNodeVertices } from "./nodes.ts";
 import { BoxPicker, boxOf, ClickPicker, type Box as PickBox, type PickSource } from "./picking.ts";
 import { HALO_COLOUR, nearestNodeOf, nodeVertexPositions, type Hit } from "./selection.ts";
 import type { Drawn } from "../state/kernels/visible.ts";
+import { clearGroup } from "./vertexBuffers.ts";
 
 /** The markers' size for the instant before the effects choose one. */
 export const NODE_SIZE_FALLBACK = 5;
@@ -60,8 +61,8 @@ export interface PickContext {
   primsOf(info: MeshInfo, element: number): { lines: number[]; tris: number[] } | undefined;
   hitAt(x: number, y: number): Hit | null;
   pickAt(x: number, y: number): Pick | null;
-  makeLines(pos: Float32Array, col: Float32Array | null, width: number, colour?: number): LineSegments2;
-  clear(group: THREE.Group): void;
+  /** segments `width` CSS px wide on the canvas (renderer/lines.ts) */
+  thickLines(pos: Float32Array, width: number, colour: number): LineSegments2;
   requestRender(): void;
 }
 
@@ -297,7 +298,7 @@ export class ViewportPicker {
           if (prims.lines.length) {
             const segs = new Float32Array(6 * prims.lines.length);
             prims.lines.forEach((l, k) => segs.set(linePos.subarray(6 * l, 6 * l + 6), 6 * k));
-            out.push(c.makeLines(segs, null, 5, HALO_COLOUR));
+            out.push(c.thickLines(segs, 5, HALO_COLOUR));
           }
           if (prims.tris.length) {
             const tri = new Float32Array(9 * prims.tris.length);
@@ -312,7 +313,7 @@ export class ViewportPicker {
     this.showHoverTag(x, y, label);
     if (key === this.hoverKey) return;
     this.hoverKey = key;
-    c.clear(this.hoverGroup);
+    clearGroup(this.hoverGroup);
     for (const o of mark()) {
       o.renderOrder = 12;
       const m = (o as THREE.Mesh).material as THREE.Material | undefined;
@@ -344,7 +345,7 @@ export class ViewportPicker {
     this.showHoverTag(0, 0, "");
     if (this.hoverKey === null) return;
     this.hoverKey = null;
-    this.ctx.clear(this.hoverGroup);
+    clearGroup(this.hoverGroup);
     this.ctx.requestRender();
   }
 

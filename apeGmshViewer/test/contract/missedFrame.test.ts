@@ -14,6 +14,7 @@
 //   and the markers with them).
 // - ADR 0145 S8b, the node markers alone (contour_nodata, surfaces and edges off) and the Gauss points alone (ladruno_quad2d,
 //   the same): a deform-scale drag, a step, a size and the switch.
+// - ADR 0145 S8c, the faces, their edges, the highlight, the lines, the extruded frames, the offsets and the shell slab.
 // Each look while the gesture settles asks: the drawn scene (its snapshot, and the section planes, which the snapshot
 // leaves out) differs from the last one rendered ⇒ a frame is on its way. A gesture list that never changed the
 // scene is refused (vacuous). Each render asks too: a drawn buffer whose values changed since the last render has a
@@ -39,6 +40,7 @@ import type { Event } from "../../src/state/types.ts";
 import { opened, tick, withThemeTarget } from "../contour/harness.ts";
 import { drawnBy, headlessHost, sceneOf, settle, viewportOver } from "./headless.ts";
 import { differences, digest } from "./sceneSnapshot.ts";
+import { thick } from "./shellThickness.ts";
 
 const fixture = (n: string) => fileURLToPath(new URL(`../../fixtures/${n}`, import.meta.url));
 const closers: (() => void)[] = [];
@@ -148,7 +150,7 @@ async function rig(model: string, results: string, setup: readonly Event[]) {
     const silent = await run(events);
     return { silent, where: differences(before, drawnBy(v.viewport), 50).map((d) => d.at) };
   };
-  return { h, run, changedBy };
+  return { h, v, run, changedBy };
 }
 
 /** Steps 1.. of the first stage (up to 7), as scrub events. */
@@ -317,6 +319,59 @@ test("O2 unmasked, ladruno_quad2d: the selection highlight alone (the mesh drawn
   const scale = r.h.store.get().deform.scale;
   const failures = await onlyWriter(r, "highlight.root", [...[1.5, 2, 1].map((k): Event => ({ type: "setDeformScale", scale: scale * k })), ...steps(r.h).slice(0, 3)]);
   assert.deepEqual(failures, [], failures.join("\n"));
+});
+
+// ADR 0145 S8c (part 2): the lines, the extruded frames and the offsets, by the same rule.
+
+const EXTRUDED: Event = { type: "toggleExtrudeFrames", on: true };
+const drag = (r: Awaited<ReturnType<typeof rig>>): Event[] => [1.5, 2, 1].map((k): Event => ({ type: "setDeformScale", scale: k * r.h.store.get().deform.scale }));
+/** The names of what is drawn under `root`: a case that draws nothing of its object proves nothing. */
+const drawnUnder = (r: Awaited<ReturnType<typeof rig>>, root: string): string[] =>
+  Object.keys(drawnBy(r.v.viewport)).flatMap((k) => (k.includes(`/${root}#0/`) ? [k.split("/").at(-1)!.split("#")[0]!] : []));
+
+for (const [what, model, setup, root, draws] of [
+  ["the lines", "ladruno_hinges2d", [], "lines.root", ["lines"]],
+  ["the extruded frames and their edges", "ladruno_hinges2d", [EXTRUDED], "extrudedFrames.root", ["frameFaces", "frameEdges"]],
+] as [string, string, Event[], string, string[]][]) {
+  test(`O2 unmasked, ${model}: ${what} alone, a deform-scale drag and a scrub, draw and upload each frame`, async () => {
+    const r = await rig(`${model}.h5`, `${model}.ladruno`, [{ type: "setDeform", on: true }, ...setup, RESULTS]);
+    assert.deepEqual(drawnUnder(r, root), draws);
+    const failures = await onlyWriter(r, root, [...drag(r), ...steps(r.h).slice(0, 3)]);
+    assert.deepEqual(failures, [], failures.join("\n"));
+  });
+
+  test(`O2 unmasked, ${model}: the contour of ${what} alone (undeformed), a scrub, draws and uploads each step's colours`, async () => {
+    // Undeformed, a step moves nothing: the ramp coordinates written in place (`setLineRamp`, `setRamp`) are the only change.
+    const r = await rig(`${model}.h5`, `${model}.ladruno`, [...setup, RESULTS]);
+    const field = fieldsOf(r.h.store.get().results!.stages[0]!)[0]!;
+    const on = await r.run([{ type: "setContourField", field: field.name, component: field.components[0]!.key }, { type: "setColourBy", by: "contour" }]);
+    assert.deepEqual(on, [], on.join("\n"));
+    const failures = await onlyWriter(r, root, steps(r.h).slice(0, 3));
+    assert.deepEqual(failures, [], failures.join("\n"));
+  });
+}
+
+test("O2 unmasked, ladruno_hinges3d: the offsets and their joints, a deform-scale drag and a scrub, draw and upload each frame", async () => {
+  // The lines move with the offsets (they start where the offsets end); the stale-upload check sees an offset buffer
+  // written without its upload all the same.
+  const r = await rig("ladruno_hinges3d.h5", "ladruno_hinges3d.ladruno", [{ type: "setDeform", on: true }, { type: "toggleShowOffsets", on: true }, RESULTS]);
+  assert.deepEqual(drawnUnder(r, "offsets.root"), ["offsetLines", "offsetJoints"]);
+  const silent = [...(await r.run(drag(r))), ...(await r.run(steps(r.h).slice(0, 3)))];
+  assert.deepEqual(silent, [], silent.join("\n"));
+});
+
+test("O2 unmasked, ladruno_shells3d with a shell thickness: the slab and its rims beside the faces, a deform-scale drag, a scrub and the contour's scrub, draw and upload each frame", async () => {
+  const shim = thick(200);
+  try {
+    const r = await rig("ladruno_shells3d.h5", "ladruno_shells3d.ladruno", [{ type: "setDeform", on: true }, EXTRUDED, RESULTS]);
+    assert.deepEqual(drawnUnder(r, "surfaces.root"), ["faces", "shellSlab", "shellSlabEdges"]);
+    const silent = [...(await r.run(drag(r))), ...(await r.run(steps(r.h).slice(0, 3)))];
+    const field = fieldsOf(r.h.store.get().results!.stages[0]!)[0]!;
+    silent.push(...(await r.run([{ type: "setContourField", field: field.name, component: field.components[0]!.key }, { type: "setColourBy", by: "contour" }])), ...(await r.run([RESULTS, ...steps(r.h).slice(0, 2)])));
+    assert.deepEqual(silent, [], silent.join("\n"));
+  } finally {
+    shim.off();
+  }
 });
 
 test("the section planes are in the digest: a plane moved over standalone particles (no mesh, no gizmo frame) is drawn", () => {

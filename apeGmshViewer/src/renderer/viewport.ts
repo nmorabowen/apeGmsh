@@ -12,35 +12,30 @@
 // dimmed (each drawing its own, meshColours.ts). That reads at full-model
 // zoom for a beam and for a shell alike; `F` frames the selection.
 //
-// ADR 0145 S8c: the faces, their slab and their outline edges are the
-// `surfaces` and `edges` layers (renderer/surfaces.ts); the lines, the
-// extruded frames and the offsets are still drawn here, in `content`.
+// ADR 0145 S8c: the mesh itself is drawn by registry layers: the faces,
+// their slab and their outline edges (renderer/surfaces.ts), the extruded
+// frames (renderer/extrudedFrames.ts), the lines and the offsets
+// (renderer/lines.ts). Drawn here still: the /geometry sibling.
 
 import * as THREE from "three";
-import { LineMaterial } from "three/addons/lines/LineMaterial.js";
-import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
-import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
 import type { BlobStore } from "../state/blobs.ts";
 import type { DisplacementData } from "../effects.ts";
 import type { LadrunoLineStationStep } from "../reader/ladruno.ts";
 import { geometryPairing, selectedElementsOf } from "../state/selectors.ts";
-import { colormapTexture, NO_DATA_U, rampUv, setLineRamp } from "./colormapTexture.ts";
 import type { StepValues } from "./contour.ts";
 import { releaseAware } from "./caps.ts";
 import { SectionClip, sliderBox } from "./clip.ts";
 import { BuildingMarks } from "./buildingMarks.ts";
 import { BuildingCamera } from "./buildingCamera.ts";
 import { chromeRects, freeRectOf, GizmoInteractor, PlaneGizmos, type GizmoView } from "./gizmo.ts";
-import { drawnMaps, drawnPositions, edgesShown, frameFocus, gatherInto, writePositions, type FullPositions } from "./deform.ts";
-import { colours, colourSource, DIM, DIM_EDGE_OPACITY, edgeColour, edgeOpacity, selectionDims } from "./meshColours.ts";
-import { setRamp } from "./surfaces.ts";
+import { drawnPositions, frameFocus, type FullPositions } from "./deform.ts";
+import { setLineSize, thickLines } from "./lines.ts";
 import { LAYER_SPECS, LayerSet, type LayerContext, type Layers } from "./layers/registry.ts";
 import { AemArrowsLayer } from "./springs.ts";
 import { AemLayer, aemLookFor, type AemFrame } from "./aem.ts";
 import { particleBounds, ParticleLayer, particleUnder, type ParticleFrame, type ParticleLook } from "./particles.ts";
 import type { StationPoints } from "../state/gaussPoints.ts";
 import type { State, Store } from "../state/store.ts";
-import { roleColouring } from "../state/roles.ts";
 import type { Box } from "../state/clip.ts";
 import type { CameraPose, CameraRequest, DeclPath, GeometryInfo, MeshInfo, Pick } from "../state/types.ts";
 import { DARK, themeTokens, toHexNumber, type ThemeMode } from "../theme/tokens.ts";
@@ -61,9 +56,9 @@ import { fitDistance, type Focus, type Hit, hitElement } from "./selection.ts";
 import { pageHost, type Halo, type ViewportHost } from "./viewportHost.ts";
 import { ViewportPicker, type PickContext } from "./viewportPick.ts";
 import { ViewportCamera, type CameraContext } from "./viewportCamera.ts";
-import { nextSceneInputs, noHeldSources, type ColumnSources, type SceneDrawn, type SceneInputs, type SceneShades } from "./sceneInputs.ts";
+import { nextSceneInputs, noHeldSources, type ColumnSources, type SceneDrawn, type SceneInputs } from "./sceneInputs.ts";
 import { FrameScheduler, SceneDigest } from "./sceneDigest.ts";
-import { setOpacity } from "./vertexBuffers.ts";
+import { clearGroup } from "./vertexBuffers.ts";
 
 export { regionLabel } from "./viewportPick.ts";
 
@@ -139,24 +134,11 @@ export class Viewport {
   private readonly host: HTMLElement;
   private readonly store: Store;
   private readonly blobs: BlobStore;
-  /** the lines, the extruded frames and the offsets (ADR 0145 S8c-2 moves them to layers) */
-  private readonly content = new THREE.Group();
   /** V2f: the /geometry sibling (curves, faint surfaces, points), drawn on the geometry phase or alone. */
   private readonly geometryLayer = new THREE.Group();
   private geometryInfo: GeometryInfo | null = null;
-  private lines: LineSegments2 | null = null;
-  private drawnLineMap: Int32Array | null = null;
-  private frameFaces: THREE.Mesh | null = null;
-  private frameEdges: THREE.LineSegments | null = null;
-  private frameTriMap: Int32Array | null = null;
-  private frameEdgeMap: Int32Array | null = null;
-  private offsetLines: LineSegments2 | null = null;
-  private offsetLineMap: Int32Array | null = null;
-  private offsetJoints: THREE.Points | null = null;
-  private offsetJointMap: Int32Array | null = null;
-  private lineMaterials: LineMaterial[] = [];
   private index: MeshIndex | null = null;
-  /** what the content group was built for: SceneInputs.drawn at the last rebuild */
+  /** what the layers draw: SceneInputs.drawn at their last sync (`x` may be derived ahead of it) */
   private drawn: SceneDrawn | null = null;
   private readonly page: ViewportHost;
   private readonly halo: Halo;
@@ -177,15 +159,13 @@ export class Viewport {
   private readonly sources = noHeldSources();
   /** ADR 0145 D1: what this viewport draws from (sceneInputs.ts), derived once per state change; nothing here derives its fields again. */
   private x!: SceneInputs;
-  /** the contour's colours the lines and the extruded frames were last written with; null while not coloured by the contour */
-  private shadesApplied: SceneShades | null = null;
   /**
    * V4c1: what the contour colours show now on every drawing of the mesh (the step, range and colormap key, or
-   * `no-data`); null when not colouring by contour, and while the surfaces and the lines show different ones.
+   * `no-data`); null when not colouring by contour, and while two of them show different ones.
    */
   get contourApplied(): string | null {
-    const k = this.shadesApplied?.key ?? null;
-    return this.surfaces.contourShown === k ? k : null;
+    const k = this.surfaces.contourShown;
+    return this.lines.contourShown === k && this.extrudedFrames.contourShown === k ? k : null;
   }
   /** ADR 0145 D3: every layer synced from the store (layers/registry.ts), each keyed on what its spec declares it reads. */
   readonly layers = new LayerSet(LAYER_SPECS);
@@ -199,7 +179,7 @@ export class Viewport {
   readonly aemArrows = new AemArrowsLayer();
   /** the last AEM frame shown, so a theme change can recolour it; null with none */
   private aemFrame: AemFrame | null = null;
-  /** V4d: the positions written into the drawn buffers (SceneInputs.positions at the last rebuild or move). */
+  /** V4d: the positions the layers draw at (SceneInputs.positions at their last sync). */
   private full: FullPositions | null = null;
   /** V4e1: the section planes, on every drawn material before every render (renderer/clip.ts). */
   private readonly clip = new SectionClip();
@@ -253,7 +233,7 @@ export class Viewport {
     Object.assign(this, this.layers.layers);
     // The line diagram's screen plane follows the camera (a frame-driven writer, ADR 0145 D4).
     this.lineDiagram.setCamera(this.camera);
-    this.scene.add(this.content, this.geometryLayer, ...this.layers.roots());
+    this.scene.add(this.geometryLayer, ...this.layers.roots());
     // ADR 0134 D5: after the registry's roots (the node markers among them), as the card asks.
     this.scene.add(this.particles.root);
     // ADR 0142 D5: Contract 2 AEM rigid-block and interface-crack layer.
@@ -349,7 +329,6 @@ export class Viewport {
       const onGeometry = s.phase.at?.kind === "geometry";
       this.geometryLayer.visible = geometryPairing(s).draw && (onGeometry || !s.mesh);
     }
-    if (s.mesh) this.rebuild(s, s.mesh);
     this.notifyView();
   }
 
@@ -585,17 +564,16 @@ export class Viewport {
       get theme() { return self.activeTheme; },
       get drawn() { return self.drawn; },
       get full() { return self.full; },
-      get lines() { return self.lines; },
-      get drawnLineMap() { return self.drawnLineMap; },
+      get lines() { return self.lines.lines; },
+      get drawnLineMap() { return self.lines.map; },
       get faces() { return self.surfaces.faces; },
-      get frameFaces() { return self.frameFaces; },
-      get frameTriMap() { return self.frameTriMap; },
+      get frameFaces() { return self.extrudedFrames.faces; },
+      get frameTriMap() { return self.extrudedFrames.triMap; },
       get planes() { return self.clip.planes; },
       primsOf: (info, element) => this.indexOf(info).prims.get(element),
       hitAt: (x, y) => this.hitAt(x, y),
       pickAt: (x, y) => this.pickAt(x, y),
-      makeLines: (pos, col, width, colour) => this.makeLines(pos, col, width, colour),
-      clear: (group) => this.clear(group),
+      thickLines: (pos, width, colour) => thickLines(pos, colour, width, this.canvasSize()),
       requestRender: () => this.requestRender(),
     };
   }
@@ -617,8 +595,7 @@ export class Viewport {
     this.aem.dispose();
     this.aemArrows.dispose();
     this.halo.dispose();
-    this.clear(this.content);
-    this.clear(this.geometryLayer);
+    clearGroup(this.geometryLayer);
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
@@ -657,25 +634,7 @@ export class Viewport {
       // ADR 0134 D5 / ADR 0142 D5: a mesh beside standalone particles/AEM (or its close) changes the rail's width.
       if (this.particleFrame || this.aemFrame) this.syncCameraFrustum();
       this.setMesh(s.mesh);
-      this.applyVisibility(s);
-      this.applyDim(s);
-      this.syncLayers(s);
-      this.syncHalo(s, prev);
-      return;
     }
-    if (
-      (s.visibility.colourBy !== prev.visibility.colourBy ||
-        s.visibility.extrudeFrames !== prev.visibility.extrudeFrames ||
-        s.visibility.showOffsets !== prev.visibility.showOffsets) &&
-      s.mesh
-    ) {
-      this.rebuild(s, s.mesh);
-    } else if (s.visibility !== prev.visibility || s.phase !== prev.phase || s.lineDiagram.on !== prev.lineDiagram.on || s.resultStep !== prev.resultStep) {
-      this.applyVisibility(s);
-    }
-    if (s.visibility.colourBy === "contour") this.recolour();
-    this.redeform(s);
-    this.applyDim(s);
     this.syncLayers(s);
     this.syncHalo(s, prev);
   }
@@ -759,14 +718,13 @@ export class Viewport {
   /** Where the 3-D line diagram's step data comes from (app.ts wires the effects). */
   setLineDiagramSource(source: () => { key: string; step: LadrunoLineStationStep } | null): void {
     this.sources.lineDiagram = source;
-    this.resync(false);
+    this.resync();
   }
 
   /** A source the effects set changed: derive SceneInputs again and sync what reads them, as one pass. */
-  private resync(recolour: boolean): void {
+  private resync(): void {
     this.frames.pass(() => {
       this.derive();
-      if (recolour) this.recolour();
       this.syncLayers();
     });
   }
@@ -783,6 +741,8 @@ export class Viewport {
       report: (e, due) => queueMicrotask(() => (!due || due(this.store.get())) && this.store.dispatch(e)),
     };
     this.layers.sync(s, this.x, c);
+    this.drawn = this.x.drawn;
+    this.full = this.x.positions;
   }
 
   /**
@@ -815,128 +775,19 @@ export class Viewport {
   /** V4d: where the deformed shape's displacement comes from (app.ts wires the effects). */
   setDisplacementSource(source: () => DisplacementData | null): void {
     this.sources.displacement = source;
-    this.frames.pass(() => {
-      const s = this.store.get();
-      this.derive(s);
-      this.redeform(s);
-      this.syncLayers(s);
-    });
-  }
-
-  /**
-   * Move the drawn vertices when what the deformed shape shows changed (a
-   * step, a scale, a re-read, the toggle): every primitive's positions are
-   * recomputed once, then written in place into the drawn lines, frames and
-   * offsets (no rebuild). The faces, their edges, the selection highlight,
-   * the reference ghost and the missing-displacement markers are layers that
-   * read the positions (renderer/surfaces.ts, highlight.ts, ghost.ts).
-   */
-  private redeform(s: State): void {
-    const info = s.mesh;
-    if (!info || !this.drawn) return;
-    const next = this.x.positions!;
-    if (next !== this.full) {
-      this.full = next;
-      const lineSrc = s.visibility.showOffsets && next.clearLine ? next.clearLine : next.line;
-      const drawnLines = { lineMap: this.drawnLineMap ?? this.drawn.lineMap, triMap: this.drawn.triMap };
-      writePositions(null, this.lines, { line: lineSrc, tri: next.tri, edge: next.edge }, drawnLines);
-      if (this.frameFaces && this.frameTriMap && next.frameTri) {
-        const a = this.frameFaces.geometry.getAttribute("position") as THREE.BufferAttribute;
-        gatherInto(next.frameTri, this.frameTriMap, 9, a.array as Float32Array);
-        a.needsUpdate = true;
-        this.frameFaces.geometry.computeVertexNormals();
-        this.frameFaces.geometry.computeBoundingBox();
-        this.frameFaces.geometry.computeBoundingSphere();
-      }
-      if (this.frameEdges && this.frameEdgeMap && next.frameEdge) {
-        const a = this.frameEdges.geometry.getAttribute("position") as THREE.BufferAttribute;
-        gatherInto(next.frameEdge, this.frameEdgeMap, 6, a.array as Float32Array);
-        a.needsUpdate = true;
-        this.frameEdges.geometry.computeBoundingSphere();
-      }
-      if (this.offsetLines && this.offsetLineMap && next.offsetLine) {
-        const a = this.offsetLines.geometry.getAttribute("instanceStart") as THREE.InterleavedBufferAttribute;
-        gatherInto(next.offsetLine, this.offsetLineMap, 6, a.data.array as Float32Array);
-        a.data.needsUpdate = true;
-        this.offsetLines.geometry.computeBoundingBox();
-        this.offsetLines.geometry.computeBoundingSphere();
-      }
-      if (this.offsetJoints && this.offsetJointMap && next.offsetJoint) {
-        const a = this.offsetJoints.geometry.getAttribute("position") as THREE.BufferAttribute;
-        gatherInto(next.offsetJoint, this.offsetJointMap, 3, a.array as Float32Array);
-        a.needsUpdate = true;
-        this.offsetJoints.geometry.computeBoundingSphere();
-      }
-    }
+    this.resync();
   }
 
   /** V4c1: where the contour's step data comes from (app.ts wires the effects). */
   setStepSource(source: () => StepValues | null): void {
     this.sources.step = source;
-    this.resync(true);
+    this.resync();
   }
 
   /** VU7b-2, VU16, VU10: where the column contours' values come from (app.ts wires the feeds). */
   setColumnSources(sources: ColumnSources): void {
     Object.assign(this.sources, sources);
-    this.resync(true);
-  }
-
-  /**
-   * Map per-segment start/end contour ramp coordinates (`lineU` on `drawnLineMap`, 2 per segment) onto the
-   * extruded prism triangles (`frameTriMap`, 3 per triangle): the fill samples the colormap per fragment (VF-a).
-   */
-  private frameTriContourU(info: MeshInfo, drawnLineMap: Int32Array, lineU: Float32Array, frameTriMap: Int32Array): Float32Array {
-    const fe = info.frameExtrusion!;
-    const nSegs = info.linePositions.shape[0]!;
-    const segToDrawn = new Int32Array(nSegs).fill(-1);
-    drawnLineMap.forEach((seg, d) => {
-      segToDrawn[seg] = d;
-    });
-    const lineNodes = this.blobs.get(info.vertexNodes.line) as Float64Array;
-    const triSegs = this.blobs.i32(fe.triSegments);
-    const triNodes = this.blobs.get(fe.triNodes) as Float64Array;
-    // A triangle of a segment that is not drawn stays no data (frameTriMap holds only drawn segments' triangles).
-    const out = new Float32Array(frameTriMap.length * 3).fill(NO_DATA_U);
-    for (let dTri = 0; dTri < frameTriMap.length; dTri++) {
-      const t = frameTriMap[dTri]!;
-      const seg = triSegs[t]!;
-      const d = segToDrawn[seg]!;
-      if (d < 0) continue;
-      const nodeI = lineNodes[2 * seg]!;
-      for (let v = 0; v < 3; v++) out[3 * dTri + v] = lineU[2 * d + (triNodes[3 * t + v] === nodeI ? 0 : 1)]!;
-    }
-    return out;
-  }
-
-  /** The drawn segments' (start, end) ramp coordinates (`lineU`) on the plain lines only (`subLineMap`: no extruded ones). */
-  private subsetLineU(info: MeshInfo, drawnLineMap: Int32Array, subLineMap: Int32Array, lineU: Float32Array): Float32Array {
-    if (subLineMap.length === drawnLineMap.length) return lineU;
-    const nSegs = info.linePositions.shape[0]!;
-    const segToDrawn = new Int32Array(nSegs).fill(-1);
-    drawnLineMap.forEach((seg, d) => {
-      segToDrawn[seg] = d;
-    });
-    const out = new Float32Array(subLineMap.length * 2).fill(NO_DATA_U);
-    for (let i = 0; i < subLineMap.length; i++) {
-      const d = segToDrawn[subLineMap[i]!]!;
-      if (d >= 0) out.set(lineU.subarray(2 * d, 2 * d + 2), 2 * i);
-    }
-    return out;
-  }
-
-  /**
-   * The contour's colours (SceneInputs.shades) on the lines and the extruded frames, in place, when they were replaced
-   * (a scrub: no rebuild). The faces and their slab take theirs in the surfaces layer.
-   */
-  private recolour(): void {
-    const info = this.store.get().mesh, shades = this.x.shades;
-    if (!info || !this.drawn || !shades || shades === this.shadesApplied || shades.drawn !== this.drawn) return;
-    const c = shades.colours;
-    if (this.frameFaces && this.frameTriMap) setRamp(this.frameFaces, this.frameTriContourU(info, this.drawn.lineMap, c.lineU, this.frameTriMap), c);
-    // #3195: the plain lines too, from (start, end) ramp coordinates per segment.
-    if (this.lines) setLineRamp(this.lines, this.subsetLineU(info, this.drawn.lineMap, this.drawnLineMap ?? this.drawn.lineMap, c.lineU), c.cmap);
-    this.shadesApplied = shades;
+    this.resync();
   }
 
   /**
@@ -951,14 +802,13 @@ export class Viewport {
     const show = this.geometryInfo !== null && geometryPairing(s).draw && (onGeometry || !s.mesh);
     const wasShown = this.geometryLayer.visible && this.geometryLayer.children.length > 0;
     this.geometryLayer.visible = show;
-    this.content.visible = !onGeometry;
     // A geometry opened alone is framed when it first shows.
     if (show && !wasShown && !s.mesh && this.geometryInfo) this.frameGeometry(this.geometryInfo);
     if (!prev || s.geometry !== prev.geometry || s.phase !== prev.phase || s.artifacts !== prev.artifacts) this.notifyView();
   }
 
   private setGeometry(g: GeometryInfo | null): void {
-    this.clear(this.geometryLayer);
+    clearGroup(this.geometryLayer);
     this.geometryLayer.visible = false;
     this.geometryInfo = g;
     // ADR 0134 D5 / ADR 0142 D5: a geometry beside standalone particles/AEM (or its close) changes the rail's width.
@@ -1018,37 +868,17 @@ export class Viewport {
     const w = this.host.clientWidth || 1, h = this.host.clientHeight || 1;
     this.renderer.setSize(w, h);
     this.syncCameraFrustum();
-    for (const m of this.lineMaterials) m.resolution.set(w, h);
     this.caps.setSize(w, h);
-    this.highlight.setSize(w, h);
+    const size = this.canvasSize();
+    for (const l of [this.lines, this.offsets, this.highlight]) l.setSize(size);
+    setLineSize(this.picker.hoverGroup, size);
     this.halo.resize(w, h, this.renderer.getPixelRatio());
     this.requestRender();
   }
 
-  private makeLines(pos: Float32Array, col: Float32Array | null, width: number, colour?: number): LineSegments2 {
-    const g = new LineSegmentsGeometry();
-    g.setPositions(pos);
-    if (col) g.setColors(col);
-    const m = new LineMaterial({
-      linewidth: width,
-      vertexColors: col !== null,
-      color: colour ?? toHexNumber(themeTokens(this.activeTheme).keyLight),
-      worldUnits: false,
-    });
-    m.resolution.set(this.host.clientWidth || 1, this.host.clientHeight || 1);
-    this.lineMaterials.push(m);
-    return new LineSegments2(g, m);
-  }
-
-  private clear(group: THREE.Group): void {
-    group.traverse((o) => {
-      const any = o as THREE.Mesh;
-      any.geometry?.dispose();
-      const mat = any.material as THREE.Material | THREE.Material[] | undefined;
-      if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-      else mat?.dispose();
-    });
-    group.clear();
+  /** The canvas in CSS px: what a thick line's width is measured on. */
+  private canvasSize(): THREE.Vector2 {
+    return new THREE.Vector2(this.host.clientWidth || 1, this.host.clientHeight || 1);
   }
 
   /** The viewport's own index of a mesh, built once per MeshInfo. */
@@ -1066,187 +896,15 @@ export class Viewport {
 
   private setMesh(info: MeshInfo | null): void {
     this.clearHoverTarget();
-    this.clear(this.content);
-    this.lineMaterials = [];
-    this.lines = null;
-    this.drawnLineMap = null;
-    this.frameFaces = null;
-    this.frameEdges = null;
-    this.frameTriMap = null;
-    this.frameEdgeMap = null;
-    this.offsetLines = null;
-    this.offsetLineMap = null;
-    this.offsetJoints = null;
-    this.offsetJointMap = null;
     this.drawn = null;
     this.index = null;
     this.full = null;
-    this.shadesApplied = null;
     this.notifyView();
     if (!info) return;
     this.indexOf(info);
-    const s = this.store.get();
-    this.rebuild(s, info);
     // VA1: a new model opens framed; a re-read keeps the camera the store holds (and the view with it).
-    if (s.camera.pose === null) this.frame(info);
+    if (this.store.get().camera.pose === null) this.frame(info);
     else this.nav.updated();
-  }
-
-  /** (Re)build the content group (the lines, the extruded frames, the offsets) for the current drawn set. */
-  private rebuild(s: State, info: MeshInfo): void {
-    this.clear(this.content);
-    this.lineMaterials = [];
-    this.lines = null;
-    this.drawnLineMap = null;
-    this.frameFaces = null;
-    this.frameEdges = null;
-    this.frameTriMap = null;
-    this.frameEdgeMap = null;
-    this.offsetLines = null;
-    this.offsetLineMap = null;
-    this.offsetJoints = null;
-    this.offsetJointMap = null;
-    const drawn = this.x.drawn!;
-    this.drawn = drawn;
-    // V4c1: a contour colours from the step on screen (no data until its data is here: SceneInputs.shades). VF-a: the
-    // frames sample the colormap per fragment from per-vertex ramp coordinates (a `uv` attribute and the colormap
-    // texture as `map`); the group and role colours stay vertex colours.
-    const shades = s.visibility.colourBy === "contour" ? this.x.shades : null;
-    this.shadesApplied = shades;
-    const cc = shades?.colours ?? null;
-    const source = cc ? { legend: [], line: new Int32Array(0), tri: new Int32Array(0) } : colourSource(s, info, this.blobs);
-    const edge = edgeColour(s.visibility.colourBy, this.activeTheme);
-    // V4d: the positions drawn are the deformed ones when the deformed shape
-    // shows (copied out: writePositions later moves them in place, so they
-    // never alias a mesh blob). The maps are the reference ghost's too (deform.ts `drawnMaps`).
-    const full = this.x.positions!;
-    this.full = full;
-    const maps = drawnMaps(info, this.blobs, drawn, s.visibility.extrudeFrames);
-
-    const fe = info.frameExtrusion;
-    const visibleSegSet = new Set<number>(drawn.lineMap);
-    const drawnLineMap = maps.lineMap;
-    this.drawnLineMap = drawnLineMap;
-
-    if (fe && maps.frameTriMap && full.frameTri && full.frameEdge) {
-      const frameTriMap = maps.frameTriMap;
-      this.frameTriMap = frameTriMap;
-      const fTri = gatherInto(full.frameTri, frameTriMap, 9);
-      if (fTri.length) {
-        const fg = new THREE.BufferGeometry();
-        fg.setAttribute("position", new THREE.BufferAttribute(fTri, 3));
-        if (cc) {
-          fg.setAttribute("uv", new THREE.BufferAttribute(rampUv(this.frameTriContourU(info, drawn.lineMap, cc.lineU, frameTriMap)), 2));
-        } else if (s.visibility.colourBy === "role") {
-          const r = roleColouring(s)!;
-          const roleTri = Int32Array.from(this.blobs.i32(fe.triElement), (e) => r.byElement[e]!);
-          fg.setAttribute("color", new THREE.BufferAttribute(colours(r.legend, roleTri, frameTriMap, 3, this.activeTheme), 3));
-        } else {
-          fg.setAttribute("color", new THREE.BufferAttribute(colours(source.legend, this.blobs.i32(fe.triGroup), frameTriMap, 3, this.activeTheme), 3));
-        }
-        fg.computeVertexNormals();
-        const fm = new THREE.MeshStandardMaterial({
-          vertexColors: !cc,
-          map: cc ? colormapTexture(cc.cmap) : null,
-          side: THREE.DoubleSide,
-          flatShading: true,
-          roughness: 0.72,
-          metalness: 0.05,
-          polygonOffset: true,
-          polygonOffsetFactor: 1,
-          polygonOffsetUnits: 1,
-        });
-        this.frameFaces = new THREE.Mesh(fg, fm);
-        this.content.add(this.frameFaces);
-
-        const frameEdgeMap = maps.frameEdgeMap!;
-        this.frameEdgeMap = frameEdgeMap;
-        const fEdge = gatherInto(full.frameEdge, frameEdgeMap, 6);
-        if (fEdge.length) {
-          const feg = new THREE.BufferGeometry();
-          feg.setAttribute("position", new THREE.BufferAttribute(fEdge, 3));
-          const fem = new THREE.LineBasicMaterial({ color: edge, transparent: true, opacity: edgeOpacity(this.activeTheme) });
-          this.frameEdges = new THREE.LineSegments(feg, fem);
-          this.content.add(this.frameEdges);
-        }
-      }
-    }
-
-    const lineSrc = s.visibility.showOffsets && full.clearLine ? full.clearLine : full.line;
-    const line = gatherInto(lineSrc, drawnLineMap, 6);
-    if (line.length) {
-      this.lines = this.makeLines(line, cc ? null : colours(source.legend, source.line, drawnLineMap, 2, this.activeTheme), 3);
-      if (cc) setLineRamp(this.lines, this.subsetLineU(info, drawn.lineMap, drawnLineMap, cc.lineU), cc.cmap);
-      this.content.add(this.lines);
-    }
-
-    if (fe && s.visibility.showOffsets) {
-      const offsetColour = toHexNumber(themeTokens(this.activeTheme).warn);
-      if (full.offsetLine) {
-        const offLineSegs = this.blobs.i32(fe.offsetLineSegments);
-        const offLineIdx: number[] = [];
-        for (let i = 0; i < offLineSegs.length; i++) {
-          if (visibleSegSet.has(offLineSegs[i]!)) offLineIdx.push(i);
-        }
-        const offsetLineMap = Int32Array.from(offLineIdx);
-        this.offsetLineMap = offsetLineMap;
-        const oLine = gatherInto(full.offsetLine, offsetLineMap, 6);
-        if (oLine.length) {
-          this.offsetLines = this.makeLines(oLine, null, 4, offsetColour);
-          this.content.add(this.offsetLines);
-        }
-      }
-      if (full.offsetJoint) {
-        const offJointSegs = this.blobs.i32(fe.offsetJointSegments);
-        const offJointIdx: number[] = [];
-        for (let i = 0; i < offJointSegs.length; i++) {
-          if (visibleSegSet.has(offJointSegs[i]!)) offJointIdx.push(i);
-        }
-        const offsetJointMap = Int32Array.from(offJointIdx);
-        this.offsetJointMap = offsetJointMap;
-        const oJoint = gatherInto(full.offsetJoint, offsetJointMap, 3);
-        if (oJoint.length) {
-          const jg = new THREE.BufferGeometry();
-          jg.setAttribute("position", new THREE.BufferAttribute(oJoint, 3));
-          const jm = new THREE.PointsMaterial({ color: offsetColour, size: 6, sizeAttenuation: false });
-          this.offsetJoints = new THREE.Points(jg, jm);
-          this.content.add(this.offsetJoints);
-        }
-      }
-    }
-
-    this.applyVisibility(s, false);
-    this.applyDim(s);
-  }
-
-  /** Edges on or off, opacity, and the hidden set (a rebuild when it changed). */
-  private applyVisibility(s: State, rebuild = true): void {
-    const info = s.mesh;
-    if (!info || !this.drawn) return;
-    if (rebuild) {
-      // SceneInputs.drawn is kept (the same object) while the drawn primitives are the same ones, element by element.
-      if (this.x.drawn !== this.drawn) {
-        this.rebuild(s, info);
-        return;
-      }
-    }
-    if (this.frameEdges) this.frameEdges.visible = edgesShown(s.visibility.edges, this.full, s.visibility.opacity);
-    if (this.frameFaces) {
-      const baseOpacity = s.visibility.opacity;
-      const effOpacity = s.lineDiagram?.on ? Math.min(baseOpacity, 0.25) : baseOpacity;
-      this.frameFaces.visible = effOpacity > 0;
-      setOpacity(this.frameFaces.material as THREE.MeshStandardMaterial, effOpacity);
-    }
-  }
-
-  /** Dim or restore the lines, the extruded frames and the offsets with the selection (meshColours.ts `selectionDims`). */
-  private applyDim(s: State): void {
-    const on = selectionDims(s), k = on ? DIM : 1;
-    if (this.frameFaces) (this.frameFaces.material as THREE.MeshStandardMaterial).color.setScalar(k);
-    if (this.lines) (this.lines.material as LineMaterial).color.setScalar(k);
-    if (this.offsetLines) (this.offsetLines.material as LineMaterial).color.setScalar(k);
-    if (this.offsetJoints) (this.offsetJoints.material as THREE.PointsMaterial).color.setScalar(k);
-    if (this.frameEdges) (this.frameEdges.material as THREE.LineBasicMaterial).opacity = on ? DIM_EDGE_OPACITY : edgeOpacity(this.activeTheme);
   }
 
   /**
@@ -1304,10 +962,7 @@ export class Viewport {
   /** The nearest drawn mesh point under a client-space point, or null on a miss. */
   pointAt(clientX: number, clientY: number): THREE.Vector3 | null {
     const targets: THREE.Object3D[] = [];
-    if (this.lines && this.lines.visible) targets.push(this.lines);
-    const faces = this.surfaces.faces;
-    if (faces && faces.visible) targets.push(faces);
-    if (this.frameFaces && this.frameFaces.visible) targets.push(this.frameFaces);
+    for (const o of [this.lines.lines, this.surfaces.faces, this.extrudedFrames.faces]) if (o?.visible) targets.push(o);
     if (!targets.length) return null;
     this.aim(clientX, clientY);
     return nearestHit(this.raycaster, targets);
@@ -1350,14 +1005,14 @@ export class Viewport {
     const at = this.idAt(clientX, clientY);
     if (!at) return null;
     const lineElement = this.blobs.i32(info.lineElement), triElement = this.blobs.i32(info.triElement);
-    const drawnForPick = { lineMap: this.drawnLineMap ?? drawn.lineMap, triMap: drawn.triMap };
+    const drawnForPick = { lineMap: this.lines.map ?? drawn.lineMap, triMap: drawn.triMap };
     const frameTriElement = info.frameExtrusion ? this.blobs.i32(info.frameExtrusion.triElement) : null;
     this.aim(at.x, at.y);
     // The objects hold the drawn positions (deformed when the deformed shape shows, V4d).
     // V4e1: a hit the section planes cut away is a miss (C-PICK).
     return hitElement(
       this.raycaster,
-      this.lines,
+      this.lines.lines,
       this.surfaces.faces,
       drawnForPick,
       info.elements,
@@ -1365,8 +1020,8 @@ export class Viewport {
       triElement,
       info.radius,
       (p) => this.clip.clipped(p, 1e-6 * info.radius),
-      this.frameFaces,
-      this.frameTriMap,
+      this.extrudedFrames.faces,
+      this.extrudedFrames.triMap,
       frameTriElement,
       at.element,
     );
