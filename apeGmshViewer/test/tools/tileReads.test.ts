@@ -75,7 +75,7 @@ function mount(tool: ToolDefinition, request?: ToolHost["request"]) {
 /** Step `step` shown with node `node` picked; null: nothing shown, or nothing picked. */
 const context = (step: number | null, node: number | null = 7): ToolContext => ({
   model: "m.h5",
-  step: step === null ? null : { stage: "s0", stageName: "Gravity", step, steps: 9, playing: false, components: ["Ux"] },
+  step: step === null ? null : { stage: "s0", stageName: "Gravity", step, steps: 9, playing: false, components: ["Ux"], reading: 1 },
   targets: { elements: 0, nodes: node === null ? 0 : 1, decls: [], nodeTags: node === null ? [] : [node] },
   params: {},
   theme: "dark",

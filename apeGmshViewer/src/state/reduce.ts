@@ -492,7 +492,7 @@ function reduceEvent(s: State, e: Event): State {
         tools: s.tools,
         // The runs leave with the model, the ids go on: a late answer of a run the switch cancelled cannot finish a new run (architecture review 2026-11-24, finding 8).
         materialTest: materialTestForAnotherModel(s.materialTest),
-        contour: syncContourUnits(initialState.contour, s.results?.units ?? particleSystemOf(s.particles), false),
+        contour: syncContourUnits({ ...initialState.contour, reads: s.contour.reads }, s.results?.units ?? particleSystemOf(s.particles), false),
         spotlight: { ...initialSpotlight, seq: s.spotlight.seq },
         search: { ...initialSearch, seq: s.search.seq },
         source: { ...initialState.source, seq: s.source.seq },
@@ -544,7 +544,7 @@ function reduceEvent(s: State, e: Event): State {
         tools: s.tools,
         // The runs leave with the model, the ids go on: a late answer of a run the switch cancelled cannot finish a new run (architecture review 2026-11-24, finding 8).
         materialTest: materialTestForAnotherModel(s.materialTest),
-        contour: syncContourUnits(initialState.contour, s.results?.units ?? particleSystemOf(s.particles), false),
+        contour: syncContourUnits({ ...initialState.contour, reads: s.contour.reads }, s.results?.units ?? particleSystemOf(s.particles), false),
         spotlight: { ...initialSpotlight, seq: s.spotlight.seq },
         search: { ...initialSearch, seq: s.search.seq },
         source: { ...initialState.source, seq: s.source.seq },
