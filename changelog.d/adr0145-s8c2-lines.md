@@ -1,4 +1,4 @@
-### apeGmshViewer: the lines, the extruded frames and the offsets are registry layers (ADR 0145 S8c, part 2)
+### CHANGED - apeGmshViewer: the lines, the extruded frames and the offsets are registry layers (ADR 0145 S8c, part 2)
 
 The rest of the mesh's scene objects leave `renderer/viewport.ts` (1487 to 1142
 lines). Each is a layer of `layers/registry.ts` that owns its root and is its only
