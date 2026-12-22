@@ -261,7 +261,12 @@ session's. Then it asks two questions of the settled end:
   rebuilds the state from a list of what to set: such a list blames a sound app for what it forgets.
 - *Does each layer move with the shape?* A layer wrong every time passes any comparison. The deformed shape is turned on
   and its scale changed: a layer that stays, with no exemption in `test/contract/layerContracts.ts`, on nodes that move, is
-  a finding. One drawn on no node (a hinge, along its member) is a lead: where to look first, not a proof.
+  a finding. One drawn on no node (a hinge, along its member) is a lead: where to look first, not a proof. A replay with
+  only leads says so in its last line, by layer, and has an exit code of its own: it never says "nothing found".
+
+Each run's viewport is built over the state the log began at, so what an earlier model left (a section plane, the
+extrusion, an opacity) is there with no event to say so, as it was in the window. A finding is a sentence per layer (what
+differs and by how much), then where.
 
 A file the session's run wrote again is read again at the same place. Its earlier content is gone, so what only that
 could explain is a warning. A run stops after three throws of one kind and says how much it left out. A bug fixed is kept

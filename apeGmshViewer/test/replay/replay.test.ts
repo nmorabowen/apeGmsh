@@ -16,7 +16,7 @@ import { basePositions } from "../../src/renderer/deform.ts";
 import { LAYER_SPECS, type LayerSpec } from "../../src/renderer/layers/registry.ts";
 import { harness, until, withThemeTarget } from "../contour/harness.ts";
 import { differences } from "../contract/sceneSnapshot.ts";
-import { otherBuild, readBug, replayBug, replayFile, type ReplayOptions } from "./replay.ts";
+import { otherBuild, readBug, replayBug, replayFile, type ReplayOptions, verdict } from "./replay.ts";
 import { dir, type Doing, fixture, session } from "./session.ts";
 
 const FRAMES = { model: fixture("ladruno_hinges3d.h5"), results: fixture("ladruno_hinges3d.ladruno") };
@@ -89,13 +89,13 @@ test("a planted race (an older step's read wins) is found, by the burst alone; a
   const burst = await session("burst", FRAMES, [...deformed, [step(3), step(9)]]);
   assert.deepEqual((await replayed(burst.file)).findings, [], "sound without the plant");
   const raced = (await replayed(burst.file, { plant: olderStepWins })).findings;
-  assert.ok(raced.some((f) => f.startsWith("the end of the recorded run against the settled one's: ")), `the two runs' ends differ: ${raced.join("\n")}`);
-  assert.ok(!raced.some((f) => f.startsWith("settled run") || f.startsWith("the end of the settled run against the session's")), "one gesture at a time ends where the session did");
+  assert.ok(raced.some((f) => /^hinges, at the recorded pace and one gesture at a time: 6 of 6 points are elsewhere, by up to /.test(f) && f.includes("(the end of the recorded run against the settled one's)")), `the two runs' ends differ: ${raced.join("\n")}`);
+  assert.ok(!raced.some((f) => f.includes("(settled run") || f.includes("(the end of the settled run against the session's)")), "one gesture at a time ends where the session did");
 
   const single = await session("single", FRAMES, [...deformed, step(3), step(9)]);
   assert.deepEqual((await replayed(single.file)).findings, [], "sound without the plant");
   const stale = (await replayed(single.file, { plant: hingesIgnorePositions })).findings;
-  assert.ok(stale.some((f) => f.startsWith("the end of the settled run against a new viewport over the same state: ") && f.includes("inge")), `the hinge layer is named: ${stale.join("\n")}`);
+  assert.ok(stale.some((f) => /^hinges, after these gestures and drawn afresh: /.test(f) && f.includes("(the end of the settled run against a new viewport over the same state)")), `the hinge layer is named: ${stale.join("\n")}`);
 });
 
 /** `layer` drawn at the undeformed positions, whatever the shape: in every run, and in a new viewport too. */
@@ -125,13 +125,17 @@ test("hinges and springs that never deform, wrong alike in every run, are found 
     const sound = await replayed(file);
     assert.deepEqual([sound.findings, sound.leads], [[], []], "sound without the plant");
     await undeformed(layer, async () => {
-      const { findings, leads } = await replayed(file);
-      const said = {
-        springs: [["the end of the settled run, the deformed shape at another scale: springs did not move when the scale changed, and is drawn on nodes that do"], []],
-        // A hinge is drawn along its member, not at its node.
-        hinges: [[], ["hinges did not move when the scale of the deformed shape changed. It is drawn on no node, so this is a lead, not a proof"]],
-      };
-      assert.deepEqual([findings, leads], said[layer]);
+      const r = await replayed(file);
+      if (layer === "springs") {
+        assert.deepEqual([r.findings.map((f) => f.split("\n")[0]), r.leads], [["springs: did not move when the scale of the deformed shape changed, though the nodes under them did"], []]);
+        assert.equal(verdict(r).code, 1);
+        return;
+      }
+      // A hinge is drawn along its member, not at its node: a lead, and the last line sends the reader to the hinges.
+      assert.deepEqual([r.findings, r.leads.map((l) => l.layer)], [[], ["hinges"]]);
+      assert.match(r.leads[0]!.what, /^did not move when the scale of the deformed shape changed, while .*lines.* did\. No node is under them/);
+      assert.match(verdict(r).says, /^Nothing proven; 1 lead above: look at the hinges first\.\n/);
+      assert.equal(verdict(r).code, 3);
     });
   }
   const stale = (await replayed(h.file, { plant: hingesIgnorePositions })).findings;
@@ -157,9 +161,9 @@ test("a replay that cannot be the session says so: a cut log, a recorder that fa
   assert.match((await found("broken", (b) => (b.log.broken = "select: planted"))).join("\n"), /NOT THE WHOLE SESSION: the recorder failed in the window \(select: planted\)/);
   const gone = await found("gone", (b) => ((b.log.actions.find((a) => a.e.type === "setDeform")!.e as { type: string }).type = "setSomethingOld"));
   assert.match(gone.join("\n"), /today's app has no event "setSomethingOld"/);
-  assert.ok(gone.some((f) => f.startsWith("the end of the settled run against the session's") && f.includes("deform.on")), "and the state it set is missed at the end");
+  assert.ok(gone.some((f) => f.startsWith("deform.on is true in the session, false in the replay") && f.includes("against the session's")), "and the state it set is missed at the end");
   assert.match((await found("refused", (b) => (b.log.actions.push({ n: 9998, t: 9998, e: { type: "setTheme", theme: "dark" } })))).join("\n"), /changed something in the session, and nothing here/);
-  assert.match((await found("throws", (b) => b.log.actions.push({ n: 9999, t: 9999, e: { type: "setContourField", source: "nodal", field: "gone", component: "gone" } }))).join("\n"), /threw: setContourField: gone/);
+  assert.match((await found("throws", (b) => b.log.actions.push({ n: 9999, t: 9999, e: { type: "setContourField", source: "nodal", field: "gone", component: "gone" } }))).join("\n"), /the app threw on setContourField: setContourField: gone/);
 
   assert.match((await replayed(edited(file, "folded", (b) => (b.log.folded = 7)))).warnings.join("\n"), /the log folded 7 of its older drags and steps into where they ended/);
   const bug = readBug(file);

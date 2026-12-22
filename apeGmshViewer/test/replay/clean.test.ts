@@ -32,6 +32,9 @@ const SESSIONS: Record<string, [FileSet, Doing[]]> = {
   "rigid blocks in the light theme": [{ model: null, results: repo("aem/fork_9b0265edc_v1m4/aem_2d_v1m4.ladruno") }, [{ type: "setAemOutput", output: 1 }, { type: "setTheme", theme: "light" }]],
   "a building's story": [{ model: fixture("building_grid.h5"), results: null }, [{ type: "chooseBuildingView", part: { kind: "story", index: 0 } }]],
   "a model coloured by contour, then another opened": [HINGES, [RESULTS, ...UX, { type: "setWorkspaceKind", kind: "nodes" }, (h) => h.effects.openSet({ ...SPRINGS, geometry: null }), RESULTS, { type: "setSprings", on: true }]],
+  "a plane, the extrusion, an opacity and a hidden handle kept from an earlier model": [HINGES, [RESULTS, ...CUT, { type: "setClipGizmo", id: "plane-1", visible: false }, { type: "toggleExtrudeFrames", on: true }, { type: "setOpacity", value: 0.4 }, { type: "setTheme", theme: "light" }, (h) => h.effects.openSet({ ...SOLID, geometry: null }), RESULTS]],
+  "a plane kept from an earlier model, the later one opened and nothing else": [SOLID, [...CUT, (h) => h.effects.openSet({ ...HINGES, geometry: null })]],
+  "two planes alike, the cuts off": [pair("extrap_tet", "extrap_tet.results.h5"), [RESULTS, { type: "setApplyCuts", on: false }, { type: "addClipPlane", normal: [0, 0, 1] }, { type: "addClipPlane", normal: [0, 0, 1] }]],
   "a line diagram's scale, then hinges and springs deformed": [HINGES, [DEFORMED, RESULTS, { type: "setHinges", on: true }, { type: "setLineDiagram", on: true }, { type: "setLineDiagramScale", scale: 2 }, { type: "setSupports", on: true }, step(9), { type: "setDeformScale", scale: 7 }]],
   "a selection dropped under a line diagram": [HINGES, [RESULTS, { type: "setLineDiagram", on: true }, { type: "setLineDiagramScale", scale: 2 }, { type: "selectNodes", tags: [1, 2], mode: "replace" }, { type: "selectNodes", tags: [], mode: "replace" }]],
   "a card on and off": [SPRINGS, [RESULTS, DEFORMED, { type: "setSprings", on: true }, { type: "setNodes", on: true }, { type: "setSprings", on: false }]],
@@ -81,13 +84,13 @@ test("files written again during the session are read again at the same place; w
   bug.log.actions.splice(i, 0, ...[1, 2, 3, 4, 5].map((k) => ({ n: n - 1 + k / 10, t, e: step(90 + k) })));
   const shorter = await replayBug(bug, dir, opts);
   assert.deepEqual(shorter.findings, []);
-  assert.match(shorter.warnings.join("\n"), /threw: setResultStep: step 91 .*the earlier ones are gone/);
+  assert.match(shorter.warnings.join("\n"), /the app threw on setResultStep: setResultStep: step 91 .*the earlier ones are gone/);
   assert.match(shorter.warnings.join("\n"), /2 more gestures \(setResultStep\) threw like that/);
 
   // The same gestures with no file written again: the run stops, and says how much it did not do.
   bug.log.answers = bug.log.answers.filter((x) => x.n < n);
   const stopped = await replayBug(bug, dir, opts);
-  assert.equal(stopped.findings.filter((f) => f.startsWith("settled run") && f.includes(": threw: ")).length, 3);
+  assert.equal(stopped.findings.filter((f) => f.startsWith("the app threw on setResultStep: ") && f.includes("(settled run, ")).length, 3);
   assert.match(stopped.findings.join("\n"), /stopped here: 3 gestures \(setResultStep\) threw; the \d+ that followed were not replayed/);
   assert.deepEqual(stopped.compared, []);
 });

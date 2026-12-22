@@ -2,21 +2,22 @@
 //
 //   node scripts/replayBug.ts <file.apebug.json> [--model=<model.h5>] [--results=<results>] [--png=<out.png>]
 //
-// Exit code 1 when something is found, 2 when it cannot be replayed at all. `--png` writes the picture of the window
+// Exit code 0 when nothing is found, 1 when something is, 2 when it cannot be replayed at all, 3 when there are only leads:
+// layers that look wrong and are not proven to be. `--png` writes the picture of the window
 // the bug was saved with. The logic, and what each finding means, is test/replay/replay.ts.
 
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CANNOT_SEE, otherBuild, readBug, replayFile } from "../test/replay/replay.ts";
+import { CANNOT_SEE, otherBuild, readBug, replayFile, verdict } from "../test/replay/replay.ts";
 
 const args = process.argv.slice(2);
 const file = args.find((a) => !a.startsWith("--"));
 const option = (name: string) => args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
 const unknown = args.filter((a) => a !== file && !/^--(model|results|png)=./.test(a));
 if (file === undefined || unknown.length) {
-  console.error(`usage: node scripts/replayBug.ts <file.apebug.json> [--model=<model.h5>] [--results=<results>] [--png=<out.png>]${unknown.length ? `\nnot understood: ${unknown.join(" ")}` : ""}`);
+  console.error(`usage: node scripts/replayBug.ts <file.apebug.json> [--model=<model.h5>] [--results=<results>] [--png=<out.png>]\nexit code: 0 nothing found, 1 found, 2 cannot be replayed, 3 leads only (not proven: look at the layers they name)${unknown.length ? `\nnot understood: ${unknown.join(" ")}` : ""}`);
   process.exit(2);
 }
 const list = (title: string, lines: readonly string[]) => lines.length && console.log(`\n${title}\n${lines.map((l) => `  ${l}`).join("\n")}`);
@@ -37,10 +38,11 @@ try {
   list("Errors the window caught in the session:", bug.errors.map((e) => `${(e.t / 1000).toFixed(2)} s after the page opened: ${e.stack ?? e.message}`));
   list("What the replay cannot see:", CANNOT_SEE);
   list("Warnings (the replay is not quite the session):", [...(build === null ? [] : [build]), ...r.warnings]);
-  list("LEADS (not proofs):", r.leads);
   list("FOUND:", r.findings);
-  if (!r.findings.length) console.log(`\nNothing found. Compared: ${r.compared.join("; ")}.\nWhat the session itself drew is not in the file: look at its picture (--png).`);
-  process.exit(r.findings.length ? 1 : 0);
+  list("LEADS (look here first; not proven):", r.leads.map((l) => `${l.layer}: ${l.what}`));
+  const { says, code } = verdict(r);
+  console.log(`\n${says}`);
+  process.exit(code);
 } catch (e) {
   console.error(`cannot replay ${file}: ${e instanceof Error ? e.message : String(e)}`);
   process.exit(2);

@@ -113,7 +113,7 @@ Paths below are under `apeGmshViewer/`. Run `npm run typecheck`, `npm run lint` 
 
 A bug report comes as `.apebug.json` (Amendment 1): replay it first, with `node scripts/replayBug.ts <file>`. It names
 the user's files, so it is never committed; `apeGmshViewer/test/replay/bugs/README.md` says how to keep one as a test on a fixture.
-"Nothing found" covers only what its last lines name: look at the picture (`--png=`) too, and at the leads.
+"Nothing found" covers only what its last lines name: look at the picture (`--png=`) too. "Nothing proven" (exit code 3) names the layers to look at first.
 A new event needs a row in `EVENT_KIND` (`src/state/bugLog.ts`): a gesture that is replayed, or an answer that is not. One a drag or playback sends many of, setting its value whole, also goes in `CONTINUOUS`.
 
 ### Something drawn is a `LayerSpec`

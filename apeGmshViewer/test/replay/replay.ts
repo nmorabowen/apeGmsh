@@ -27,6 +27,7 @@ import { planesOf, watchFrames } from "../contract/frameWatch.ts";
 import { drawnBy, settled, viewportOver } from "../contract/headless.ts";
 import { CONTRACTS, type LayerName, nodalDisplacement, nodeLookup, POSITION_ATTRS } from "../contract/layerContracts.ts";
 import { differences, type SceneSnapshot, snapshot } from "../contract/sceneSnapshot.ts";
+import { inWords, layersApart } from "./plainly.ts";
 
 /** What this replay does not look at, said with every report. */
 export const CANNOT_SEE = [
@@ -70,9 +71,10 @@ export interface ReplayOptions {
 }
 
 export interface ReplayReport {
+  /** each a plain sentence, then a line for where and one per detail */
   findings: string[];
-  /** what may be wrong and cannot be told from here: where to look first when nothing is found */
-  leads: string[];
+  /** what may be wrong and cannot be told from here, by layer: where to look first when nothing is found */
+  leads: { layer: string; what: string }[];
   warnings: string[];
   /** what was compared to find them: nothing else is known to be right */
   compared: string[];
@@ -141,9 +143,13 @@ export function appOver(particles: string | undefined, late: boolean) {
   return h;
 }
 
-/** `appOver` with a viewport, as headless.ts wires it. */
-function rigOver(paths: Paths, late: boolean) {
+/**
+ * `appOver` with a viewport, as headless.ts wires it, in the state the session's log began at. The viewport is built over
+ * that state: a section plane, a switch or an opacity kept from an earlier model is there when it opens, and no event says so.
+ */
+function rigOver(paths: Paths, late: boolean, start: Partial<State>) {
   const h = appOver(paths.particles, late);
+  (h.store as unknown as { state: State }).state = { ...initialState, ...start };
   const v = viewportOver(h);
   v.viewport.buildingCamera.instant = true;
   return {
@@ -185,7 +191,7 @@ function loadOf(type: EventType, key: string): string | null {
 export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions = {}): Promise<ReplayReport> {
   const settleMs = opts.settleMs ?? 60_000;
   const { log } = bug;
-  const findings: string[] = [], leads: string[] = [], warnings: string[] = [], compared: string[] = [];
+  const findings: string[] = [], leads: ReplayReport["leads"] = [], warnings: string[] = [], compared: string[] = [];
   const paths = pathsOf(bug, dir, opts, warnings);
   sayWhatTheLogLost(bug, findings, warnings);
 
@@ -208,21 +214,20 @@ export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions =
 
   const rigs: Rig[] = [];
   let where = "";
-  const tell = (list: string[], what: string) => {
-    const f = `${where}: ${what}`;
+  const tell = (list: string[], what: string, details: readonly string[] = []) => {
+    const f = [what, `(${where})`, ...details].join("\n    ");
     if (!list.includes(f)) list.push(f);
   };
-  const found = (what: string) => tell(findings, what);
+  const found = (what: string, details?: readonly string[]) => tell(findings, what, details);
   /** What the session's earlier files may explain is a warning: they were written over. */
   const apart = (what: string, before = rereads.length > 0) => (before ? tell(warnings, `${what} (the files were written again in the session; the earlier ones are gone)`) : found(what));
-  const rejected = (e: unknown) => found(`an unhandled rejection: ${say(e)}`);
+  const rejected = (e: unknown) => found(`the app threw where nothing caught it (an unhandled rejection): ${say(e)}`);
   process.on("unhandledRejection", rejected);
 
   /** A rig with the bug's files asked for, in the state the session's log began at; `seen` is what it has loaded. */
   const open = (run: Run) => {
-    const rig = rigOver(paths, run === "recorded");
+    const rig = rigOver(paths, run === "recorded", log.start);
     rigs.push(rig);
-    (rig.store as unknown as { state: State }).state = { ...initialState, ...log.start };
     const own = new BugLog(() => performance.now());
     rig.store.observe(own.observe);
     opts.plant?.(rig, run);
@@ -236,17 +241,17 @@ export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions =
       fn();
       return true;
     } catch (e) {
-      found(`threw: ${say(e)}`);
+      found(`the app threw: ${say(e)}`);
       return false;
     }
   };
   /** O2: a change of the scene since its last render has a frame on its way; then draw it. */
   const look = (rig: Rig) => {
     guarded(() => {
-      if (!rig.v.frames.pending && rig.frames.changed()) found("the scene changed with no frame on its way (a missed frame)");
+      if (!rig.v.frames.pending && rig.frames.changed()) found("what is drawn changed and nothing asked for a redraw: the window keeps the old picture (a missed frame)");
       rig.v.frames.flush();
     });
-    for (const s of rig.frames.stale.splice(0)) found(`stale upload: ${s}`);
+    for (const s of rig.frames.stale.splice(0)) found(`new values were written and not sent to the GPU, which draws the old ones (a stale upload): ${s}`);
   };
   const waitFor = async (rig: Rig, ok: () => boolean, what: string): Promise<boolean> => {
     const until = performance.now() + settleMs;
@@ -254,7 +259,7 @@ export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions =
     while (!ok()) {
       look(rig);
       if (performance.now() > until) {
-        found(`${what} in ${settleMs / 1000} s`);
+        found(`${what} within ${settleMs / 1000} s`);
         return false;
       }
       await new Promise((r) => setTimeout(r, 5));
@@ -265,13 +270,13 @@ export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions =
   const settle = async (rig: Rig) => {
     // A file told changed is read a moment later: until then it is stale, and nothing is in flight.
     const quiet = () => settled(rig, rig.v.viewport) && !Object.values(rig.store.get().artifacts).some((x) => x?.stale && x.status !== "failed");
-    const ok = await waitFor(rig, quiet, "never settled");
+    const ok = await waitFor(rig, quiet, "the app never settled: a read or a redraw was still out");
     // What lands after the state says it is settled (an index dispatched a turn later): three more turns.
     for (let i = 0; i < 3; i++) {
       await tick();
       look(rig);
     }
-    return ok && (quiet() || waitFor(rig, quiet, "never settled"));
+    return ok && (quiet() || waitFor(rig, quiet, "the app never settled: a read or a redraw was still out"));
   };
 
   /** The run of the gestures; `whole` is false when it stopped before the last. */
@@ -285,7 +290,7 @@ export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions =
       if (landed) {
         waited = before.length;
         const missing = () => before.filter((w) => !seen().has(w));
-        if (!(await waitFor(rig, () => missing().length === 0, "a file read before this gesture was not read here"))) waited = Infinity;
+        if (!(await waitFor(rig, () => missing().length === 0, "a file the session read before this gesture was not read here"))) waited = Infinity;
       }
       for (; rereads[reread] && rereads[reread]!.n < a.n; reread++) {
         const path = paths[rereads[reread]!.what];
@@ -302,20 +307,21 @@ export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions =
       const met = rig.store.get();
       const e: Event = a.e.type === "cameraMoved" ? { type: "setCamera", to: a.e.pose } : a.e;
       const off = run === "settled" ? rig.store.subscribe(() => look(rig)) : () => {};
-      let wrong: string | null = null;
+      let wrong: string | null = null, threw = false;
       try {
         rig.store.dispatch(e);
-        if (!a.noop && a.of === undefined && a.e.type !== "cameraMoved" && rig.store.get() === met) wrong = "changed something in the session, and nothing here (refused, or already so)";
+        if (!a.noop && a.of === undefined && a.e.type !== "cameraMoved" && rig.store.get() === met) wrong = `${a.e.type} changed something in the session, and nothing here (refused, or already so)`;
       } catch (err) {
-        wrong = `threw: ${say(err)}`;
+        threw = true;
+        wrong = `the app threw on ${a.e.type}: ${say(err)}`;
       }
       off();
       if (wrong === null) continue;
-      const earlier = a.n < (rereads.at(-1)?.n ?? -1), kind = `(${a.e.type}) ${wrong.startsWith("threw") ? "threw" : "changed nothing here"}`, key = `${kind}|${earlier}`;
+      const earlier = a.n < (rereads.at(-1)?.n ?? -1), kind = `(${a.e.type}) ${threw ? "threw" : "changed nothing here"}`, key = `${kind}|${earlier}`;
       const n = (same.get(key)?.n ?? 0) + 1;
       same.set(key, { n, earlier });
       if (n <= SAME) apart(wrong, earlier);
-      if (n >= SAME && !earlier && kind.endsWith("threw")) {
+      if (n >= SAME && !earlier && threw) {
         found(`stopped here: ${n} gestures ${kind}; the ${actions.length - i - 1} that followed were not replayed`);
         return { rig, whole: false };
       }
@@ -339,12 +345,13 @@ export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions =
     if (settledRun.whole && recordedRun.whole) {
       compared.push("the state and the scene at the end, played one gesture at a time and at the recorded pace");
       where = "the end of the recorded run against the settled one's";
-      for (const d of differences(scene, drawnBy(a.v.viewport))) found(`${d.at}: ${named(d.what, "recorded", "settled")}`);
+      const speeds = ["at the recorded pace", "one gesture at a time"] as const;
+      for (const d of layersApart(scene, drawnBy(a.v.viewport), speeds, a.store.get().mesh?.radius ?? null)) found(d.plain, d.details);
       const facts = { a: bugFactsOf(a.store.get()), b: bugFactsOf(b.store.get()) };
-      for (const d of factsApart(facts.b, facts.a)) found(d);
+      for (const d of factsApart(facts.b, facts.a, speeds)) found(d);
       compared.push("the state at the end and the session's");
-      where = "the end of the settled run against the session's (recorded, replayed)";
-      for (const d of factsApart(bug.facts, facts.a)) {
+      where = "the end of the settled run against the session's";
+      for (const d of factsApart(bug.facts, facts.a, ["in the session", "in the replay"])) {
         // The window fits the camera to its own size, so a pose no gesture recorded may differ.
         if (d.startsWith("camera")) warnings.push(`the camera is not where the session left it: ${d}`);
         else apart(d);
@@ -373,8 +380,8 @@ export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions =
       v.viewport.setProjection(rig.v.viewport.projection);
       v.viewport.nav.place(rig.v.viewport.currentPose());
       await settle({ ...rig, v, frames: watchFrames(v) });
-      for (const d of differences(live, drawnBy(v.viewport))) found(`${d.at}: ${named(d.what, "in the live one", "in the new one")}`);
-      if (planesOf(v) !== planes) found(`the section planes: ${planes} in the live one, ${planesOf(v)} in the new one`);
+      for (const d of layersApart(live, drawnBy(v.viewport), ["after these gestures", "drawn afresh"], rig.store.get().mesh?.radius ?? null)) found(d.plain, d.details);
+      if (planesOf(v) !== planes) found("the section planes do not cut where the state says", [`${planes || "none"} after these gestures, ${planesOf(v) || "none"} drawn afresh`]);
     } finally {
       v.dispose();
       rig.effects.setFrameTarget(rig.v.viewport);
@@ -407,14 +414,17 @@ export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions =
     await settle(rig);
     const now = drawn(), nodesAt = nodeLookup(rig, s);
     const still = [...was].filter(([name, one]) => pointsOf(one).length > 0 && differences(one, now.get(name)!, 1).length === 0);
-    const others = [...was].some(([name, one]) => pointsOf(one).length > 0 && !still.some(([n]) => n === name));
+    const others = [...was].filter(([name, one]) => pointsOf(one).length > 0 && !still.some(([n]) => n === name)).map(([name]) => inWords(name));
     for (const [name, one] of still) {
       const points = pointsOf(one);
       const on = points.map((p) => nodesAt(...p)).filter((ids) => ids.length > 0);
       const moves = (id: number) => Math.hypot(...u(id)) > 1e-3 * largest;
-      if (on.some((ids) => ids.every(moves))) found(`${name} did not move when the scale changed, and is drawn on nodes that do`);
+      if (on.some((ids) => ids.every(moves))) found(`${inWords(name)}: did not move when the scale of the deformed shape changed, though the nodes under them did`);
       // Where nothing drawn moves, the layer agrees with the mesh under it: springs to the ground are drawn at their held end.
-      else if (others && (on.length === 0 || on.some((ids) => ids.some(moves)))) leads.push(`${name} did not move when the scale of the deformed shape changed. ${on.length === 0 ? "It is drawn on no node" : "It is drawn where a node that moves and one that stands still meet"}, so this is a lead, not a proof`);
+      else if (others.length && (on.length === 0 || on.some((ids) => ids.some(moves)))) {
+        const why = on.length === 0 ? "No node is under them" : "They are where a node that moves and one that stands still meet";
+        leads.push({ layer: inWords(name), what: `did not move when the scale of the deformed shape changed, while ${others.join(", ")} did. ${why}, so the replay cannot prove they should have. In the window: show the deformed shape, change its scale, and see whether they stay behind` });
+      }
     }
     compared.push("each drawn layer before and after a change of the deformed shape's scale");
   }
@@ -429,7 +439,6 @@ const pointsOf = (s: SceneSnapshot): [number, number, number][] =>
   );
 
 const at = (a: BugAction): string => `gesture ${a.n} at ${(a.t / 1000).toFixed(2)} s, ${short(a.e)}`;
-const named = (what: string, live: string, fresh: string): string => what.replace(/\blive\b/g, live).replace(/\bfresh\b/g, fresh);
 
 /** The files to open; warns of the ones that are not as they were, and throws when one is not there. */
 function pathsOf(bug: BugFile, dir: string, opts: ReplayOptions, warnings: string[]): Paths {
@@ -467,8 +476,8 @@ function sayWhatTheLogLost(bug: BugFile, findings: string[], warnings: string[])
   if (results.size > 1) warnings.push("the session opened more than one results file; the replay opens only the last");
 }
 
-/** Where two plain values differ, as `path: a, b`, at most 8; numbers to a relative 1e-6. */
-function factsApart(a: unknown, b: unknown): string[] {
+/** Where two states differ, as `path is a inA, b inB`, at most 8; numbers to a relative 1e-6. */
+function factsApart(a: unknown, b: unknown, [inA, inB]: readonly [string, string]): string[] {
   const out: string[] = [];
   const text = (v: unknown) => (v === undefined ? "nothing" : JSON.stringify(v).slice(0, 120));
   const walk = (x: unknown, y: unknown, path: string) => {
@@ -477,7 +486,7 @@ function factsApart(a: unknown, b: unknown): string[] {
     if (x !== null && y !== null && typeof x === "object" && typeof y === "object" && Array.isArray(x) === Array.isArray(y) && !(Array.isArray(x) && x.length !== (y as unknown[]).length)) {
       // An error names the file by its path, which a replay may read elsewhere: the status says the read failed.
       for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) if (k !== "error") walk((x as Record<string, unknown>)[k], (y as Record<string, unknown>)[k], path ? `${path}.${k}` : k);
-    } else out.push(`${path}: ${text(x)}, ${text(y)}`);
+    } else out.push(`${path} is ${text(x)} ${inA}, ${text(y)} ${inB}`);
   };
   walk(a, b, "");
   return out;
@@ -505,6 +514,15 @@ function timelineOf(bug: BugFile): string[] {
 export function otherBuild(bug: BugFile, here: string): string | null {
   if (bug.app.commit === here && !here.endsWith("-dirty")) return null;
   return `the bug was saved by the build ${bug.app.commit ?? "of an unknown commit"}, and this is ${here}: what was fixed or broken between them is not the session's`;
+}
+
+/** The last line of a report, and the exit code of scripts/replayBug.ts: a lead alone is neither a finding nor a clean replay. */
+export function verdict({ findings, leads, compared }: Pick<ReplayReport, "findings" | "leads" | "compared">): { says: string; code: 0 | 1 | 3 } {
+  const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+  const first = leads.length ? `${count(leads.length, "lead")} above: look at the ${[...new Set(leads.map((l) => l.layer))].join(", then the ")} first` : "";
+  if (findings.length) return { says: `${count(findings.length, "finding")} above${leads.length ? `, and ${first}` : ""}.`, code: 1 };
+  const rest = `Compared: ${compared.join("; ")}.\nWhat the session itself drew is not in the file: look at its picture (--png).`;
+  return leads.length ? { says: `Nothing proven; ${first}.\n${rest}`, code: 3 } : { says: `Nothing found. ${rest}`, code: 0 };
 }
 
 /** `file` replayed: `readBug` and `replayBug` with its folder, for a test. */
