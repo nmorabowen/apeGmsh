@@ -71,6 +71,8 @@ export interface ReplayOptions {
 
 export interface ReplayReport {
   findings: string[];
+  /** what may be wrong and cannot be told from here: where to look first when nothing is found */
+  leads: string[];
   warnings: string[];
   /** what was compared to find them: nothing else is known to be right */
   compared: string[];
@@ -183,7 +185,7 @@ function loadOf(type: EventType, key: string): string | null {
 export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions = {}): Promise<ReplayReport> {
   const settleMs = opts.settleMs ?? 60_000;
   const { log } = bug;
-  const findings: string[] = [], warnings: string[] = [], compared: string[] = [];
+  const findings: string[] = [], leads: string[] = [], warnings: string[] = [], compared: string[] = [];
   const paths = pathsOf(bug, dir, opts, warnings);
   sayWhatTheLogLost(bug, findings, warnings);
 
@@ -276,10 +278,7 @@ export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions =
   const play = async (run: Run): Promise<{ rig: Rig; whole: boolean }> => {
     const { rig, seen } = open(run);
     let t = 0, waited = 0, reread = 0;
-    const same = new Map<string, number>();
-    const toldTheRest = () => {
-      for (const [kind, n] of same) if (n > SAME) found(`${n - SAME} more gestures ${kind} like that`);
-    };
+    const same = new Map<string, { n: number; earlier: boolean }>();
     for (const [i, a] of actions.entries()) {
       where = `${run} run, ${at(a)}`;
       const before = loads.filter((l) => l.n < a.n).map((l) => l.what), reading = readingAt(a.n), landed = before.length > waited;
@@ -312,8 +311,9 @@ export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions =
       }
       off();
       if (wrong === null) continue;
-      const earlier = a.n < (rereads.at(-1)?.n ?? -1), kind = `(${a.e.type}) ${wrong.startsWith("threw") ? "threw" : "changed nothing here"}`, n = (same.get(kind) ?? 0) + 1;
-      same.set(kind, n);
+      const earlier = a.n < (rereads.at(-1)?.n ?? -1), kind = `(${a.e.type}) ${wrong.startsWith("threw") ? "threw" : "changed nothing here"}`, key = `${kind}|${earlier}`;
+      const n = (same.get(key)?.n ?? 0) + 1;
+      same.set(key, { n, earlier });
       if (n <= SAME) apart(wrong, earlier);
       if (n >= SAME && !earlier && kind.endsWith("threw")) {
         found(`stopped here: ${n} gestures ${kind}; the ${actions.length - i - 1} that followed were not replayed`);
@@ -321,7 +321,7 @@ export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions =
       }
     }
     where = `${run} run, the end`;
-    toldTheRest();
+    for (const [key, { n, earlier }] of same) if (n > SAME) apart(`${n - SAME} more gestures ${key.split("|")[0]} like that`, earlier);
     for (; rereads[reread]; reread++) {
       const path = paths[rereads[reread]!.what];
       if (path !== undefined) guarded(() => rig.store.dispatch({ type: "fileChanged", path }, "app"));
@@ -385,7 +385,8 @@ export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions =
   /**
    * What stays where it is when the deformed shape's scale changes, though a layer follows the shape unless its contract
    * says why not (layerContracts.ts): wrong the same way in every run, so no comparison shows it. A layer drawn on nodes that
-   * move is a finding; one whose points are on no node is a lead; one on nodes that stand still (a support) is right.
+   * move is a finding; one on no node, or where a node that moves and one that stands still meet (a spring to the ground), is
+   * a lead; one on nodes that stand still (a support) is right.
    */
   async function movement(rig: Rig): Promise<void> {
     where = "the end of the settled run, the deformed shape at another scale";
@@ -405,17 +406,20 @@ export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions =
     guarded(() => rig.store.dispatch({ type: "setDeformScale", scale: Math.abs(to / s.deform.scale - 1) < 0.5 ? 3 * to : to }));
     await settle(rig);
     const now = drawn(), nodesAt = nodeLookup(rig, s);
-    for (const [name, one] of was) {
+    const still = [...was].filter(([name, one]) => pointsOf(one).length > 0 && differences(one, now.get(name)!, 1).length === 0);
+    const others = [...was].some(([name, one]) => pointsOf(one).length > 0 && !still.some(([n]) => n === name));
+    for (const [name, one] of still) {
       const points = pointsOf(one);
-      if (points.length === 0 || differences(one, now.get(name)!, 1).length > 0) continue;
       const on = points.map((p) => nodesAt(...p)).filter((ids) => ids.length > 0);
-      if (on.some((ids) => ids.every((id) => Math.hypot(...u(id)) > 1e-3 * largest))) found(`${name} did not move when the scale changed, and is drawn on nodes that do`);
-      else if (on.length === 0) warnings.push(`${name} did not move when the scale of the deformed shape changed: a lead, not a proof (its points are on no node, so what they should follow is not known)`);
+      const moves = (id: number) => Math.hypot(...u(id)) > 1e-3 * largest;
+      if (on.some((ids) => ids.every(moves))) found(`${name} did not move when the scale changed, and is drawn on nodes that do`);
+      // Where nothing drawn moves, the layer agrees with the mesh under it: springs to the ground are drawn at their held end.
+      else if (others && (on.length === 0 || on.some((ids) => ids.some(moves)))) leads.push(`${name} did not move when the scale of the deformed shape changed. ${on.length === 0 ? "It is drawn on no node" : "It is drawn where a node that moves and one that stands still meet"}, so this is a lead, not a proof`);
     }
     compared.push("each drawn layer before and after a change of the deformed shape's scale");
   }
 
-  return { findings, warnings, compared, timeline: timelineOf(bug), scene };
+  return { findings, leads, warnings, compared, timeline: timelineOf(bug), scene };
 }
 
 /** The points a layer's drawing places (an instanced glyph's own template is not one). */
@@ -495,6 +499,12 @@ function timelineOf(bug: BugFile): string[] {
     }
   }
   return out;
+}
+
+/** Why a replay by the build `here` (what `git describe` says of this checkout) may not be the app the bug was saved from; null when it is that one. */
+export function otherBuild(bug: BugFile, here: string): string | null {
+  if (bug.app.commit === here && !here.endsWith("-dirty")) return null;
+  return `the bug was saved by the build ${bug.app.commit ?? "of an unknown commit"}, and this is ${here}: what was fixed or broken between them is not the session's`;
 }
 
 /** `file` replayed: `readBug` and `replayBug` with its folder, for a test. */

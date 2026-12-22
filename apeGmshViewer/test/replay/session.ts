@@ -41,7 +41,7 @@ export async function session(name: string, files: FileSet, doing: readonly Doin
     (text, suggested) =>
       saveBug(text, suggested, {
         cannotWrite: null,
-        set: { user: null, workspace: null, ...shown },
+        set: { user: null, workspace: null, ...shown, model: h.store.get().artifacts.model?.path ?? null, results: h.store.get().artifacts.results?.path ?? null },
         app: { version: "0.0.0", commit: null },
         picture: async () => new Uint8Array([1, 2, 3]),
         choose: async () => out,

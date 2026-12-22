@@ -7,13 +7,16 @@ import { copyFileSync, readdirSync, readFileSync, rmSync, writeFileSync } from "
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import * as h5wasm from "h5wasm/node";
 import { recordBugs } from "../../src/effects/bugReport.ts";
 import type { StepAnswer } from "../../src/main/results.ts";
 import type { BugFile } from "../../src/state/bugLog.ts";
 import type { Event } from "../../src/state/types.ts";
+import { basePositions } from "../../src/renderer/deform.ts";
+import { LAYER_SPECS, type LayerSpec } from "../../src/renderer/layers/registry.ts";
 import { harness, until, withThemeTarget } from "../contour/harness.ts";
 import { differences } from "../contract/sceneSnapshot.ts";
-import { readBug, replayBug, replayFile, type ReplayOptions } from "./replay.ts";
+import { otherBuild, readBug, replayBug, replayFile, type ReplayOptions } from "./replay.ts";
 import { dir, type Doing, fixture, session } from "./session.ts";
 
 const FRAMES = { model: fixture("ladruno_hinges3d.h5"), results: fixture("ladruno_hinges3d.ladruno") };
@@ -95,6 +98,46 @@ test("a planted race (an older step's read wins) is found, by the burst alone; a
   assert.ok(stale.some((f) => f.startsWith("the end of the settled run against a new viewport over the same state: ") && f.includes("inge")), `the hinge layer is named: ${stale.join("\n")}`);
 });
 
+/** `layer` drawn at the undeformed positions, whatever the shape: in every run, and in a new viewport too. */
+async function undeformed(layer: "hinges" | "springs", run: () => Promise<void>): Promise<void> {
+  const spec = LAYER_SPECS[layer] as { sync: LayerSpec["sync"] }, real = spec.sync;
+  spec.sync = (l, s, x, c) => real(l, s, { ...x, positions: s.mesh && basePositions(s.mesh, c.blobs) }, c);
+  try {
+    await run();
+  } finally {
+    spec.sync = real;
+  }
+}
+
+test("hinges and springs that never deform, wrong alike in every run, are found by moving the shape; a stale layer with a line diagram in the session, against a new viewport", async () => {
+  // The shape is off in one session and on in the other: the probe turns it on.
+  const springs = { model: fixture("ladruno_springs3d.h5"), results: join(dir, "moving.ladruno") };
+  // The fixture's springs are drawn at their held end: here that end moves too.
+  copyFileSync(fixture("ladruno_springs3d.ladruno"), springs.results);
+  await h5wasm.ready;
+  const f = new h5wasm.File(springs.results, "a");
+  const u = f.get("MODEL_STAGE[1]/RESULTS/ON_NODES/DISPLACEMENT/DATA") as h5wasm.Dataset;
+  u.write_slice([], Float64Array.from(u.value as Float64Array, (v) => v + 0.03));
+  f.close();
+  const s = await session("undeformed-springs", springs, [RESULTS, { type: "setSprings", on: true }]);
+  const h = await session("undeformed-hinges", FRAMES, [{ type: "setDeform", on: true }, RESULTS, { type: "setHinges", on: true }, { type: "setLineDiagram", on: true }, { type: "setLineDiagramScale", scale: 2 }, step(9), { type: "setDeformScale", scale: 5 }]);
+  for (const [layer, { file }] of [["springs", s], ["hinges", h]] as const) {
+    const sound = await replayed(file);
+    assert.deepEqual([sound.findings, sound.leads], [[], []], "sound without the plant");
+    await undeformed(layer, async () => {
+      const { findings, leads } = await replayed(file);
+      const said = {
+        springs: [["the end of the settled run, the deformed shape at another scale: springs did not move when the scale changed, and is drawn on nodes that do"], []],
+        // A hinge is drawn along its member, not at its node.
+        hinges: [[], ["hinges did not move when the scale of the deformed shape changed. It is drawn on no node, so this is a lead, not a proof"]],
+      };
+      assert.deepEqual([findings, leads], said[layer]);
+    });
+  }
+  const stale = (await replayed(h.file, { plant: hingesIgnorePositions })).findings;
+  assert.ok(stale.some((f) => f.includes("against a new viewport") && f.includes("hinges.root")), stale.join("\n"));
+});
+
 /** A saved bug, changed by `edit`, written beside the others. */
 function edited(from: string, name: string, edit: (b: BugFile) => void): string {
   const bug = readBug(from);
@@ -117,6 +160,12 @@ test("a replay that cannot be the session says so: a cut log, a recorder that fa
   assert.ok(gone.some((f) => f.startsWith("the end of the settled run against the session's") && f.includes("deform.on")), "and the state it set is missed at the end");
   assert.match((await found("refused", (b) => (b.log.actions.push({ n: 9998, t: 9998, e: { type: "setTheme", theme: "dark" } })))).join("\n"), /changed something in the session, and nothing here/);
   assert.match((await found("throws", (b) => b.log.actions.push({ n: 9999, t: 9999, e: { type: "setContourField", source: "nodal", field: "gone", component: "gone" } }))).join("\n"), /threw: setContourField: gone/);
+
+  assert.match((await replayed(edited(file, "folded", (b) => (b.log.folded = 7)))).warnings.join("\n"), /the log folded 7 of its older drags and steps into where they ended/);
+  const bug = readBug(file);
+  assert.equal(otherBuild({ ...bug, app: { version: "1", commit: "abc" } }, "abc"), null);
+  assert.match(otherBuild({ ...bug, app: { version: "1", commit: "abc" } }, "abd")!, /saved by the build abc, and this is abd/);
+  assert.match(otherBuild({ ...bug, app: { version: "1", commit: "abc-dirty" } }, "abc-dirty")!, /saved by the build abc-dirty/);
 
   // The model rewritten since: a warning, with the size and the date. Not there: no replay, and which option names another.
   writeFileSync(model, Buffer.concat([readFileSync(model), Buffer.alloc(8)]));
@@ -147,9 +196,9 @@ test("a session that failed to open its results replays to the same failure", as
 const BUGS = fileURLToPath(new URL("bugs/", import.meta.url));
 for (const name of readdirSync(BUGS).filter((n) => n.endsWith(".apebug.json"))) {
   test(`the saved bug ${name} replays with nothing found`, async () => {
-    const { findings, warnings, timeline } = await replayed(join(BUGS, name));
+    const { findings, leads, warnings, timeline } = await replayed(join(BUGS, name));
     assert.ok(timeline.some((l) => l.includes("  > ")), "it has gestures to replay");
-    assert.deepEqual(findings, []);
-    assert.deepEqual(warnings, [], "its fixtures are the ones it was saved on, and its end is compared with a fresh run");
+    assert.deepEqual([findings, leads], [[], []]);
+    assert.deepEqual(warnings, [], "its fixtures are the ones it was saved on");
   });
 }

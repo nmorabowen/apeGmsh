@@ -1,14 +1,19 @@
 // "Save this bug", the recorder (ADR 0145 Amendment 1, src/state/bugLog.ts): what it keeps of each dispatch, and what it admits to have lost.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { followBugSaves, recordBugs } from "../src/effects/bugReport.ts";
 import { mountSaveBug } from "../src/panels/saveBug.ts";
+import type { LayerContext } from "../src/renderer/layers/registry.ts";
+import { Viewport } from "../src/renderer/viewport.ts";
+import { BlobStore } from "../src/state/blobs.ts";
 import { BUG_LOG_CAPS, BugLog, bugNameOf, EVENT_KIND } from "../src/state/bugLog.ts";
 import { buildRootCommands } from "../src/state/spotlightCommands.ts";
 import { SPOTLIGHT_EVENT_LEDGER } from "../src/state/spotlightLedger.ts";
 import { asApp, initialState, Store } from "../src/state/store.ts";
 import type { Event } from "../src/state/types.ts";
+import { headlessHost } from "./contract/headless.ts";
 
 function recorded(caps = BUG_LOG_CAPS) {
   let clock = 1000;
@@ -63,14 +68,48 @@ test("a run of camera poses or hovers is its last; a gesture that changed nothin
 
 test("past a cap the oldest go, counted: gestures, answers, and the names they list", () => {
   const { own, log, at } = recorded({ actions: 3, answers: 2, names: 10 });
-  for (let i = 0; i < 5; i++) at(i, { type: "setOpacity", value: i / 10 });
+  for (let i = 0; i < 5; i++) at(i, { type: "setSearchText", text: String(i) });
   for (let i = 0; i < 3; i++) at(10 + i, { type: "toolsPaused", paused: i % 2 === 0 }, own);
   assert.deepEqual(log().dropped, { actions: 2, answers: 1 });
-  assert.deepEqual(log().actions.map((a) => (a.e as { value: number }).value), [0.2, 0.3, 0.4]);
+  assert.deepEqual(log().actions.map((a) => (a.e as { text: string }).text), ["2", "3", "4"]);
   at(20, { type: "selectNodes", tags: [1, 2, 3, 4, 5, 6], mode: "replace" });
   at(21, { type: "selectNodes", tags: [1, 2, 3, 4, 5, 6], mode: "add" });
   assert.deepEqual(log().dropped.actions, 6, "twelve names are over ten: the first selection went too");
   assert.equal(log().actions.length, 1);
+});
+
+test("eight minutes of playback keep the setup before them: the older steps fold into where they ended, and the files read stay in the timeline", () => {
+  const { own, log, at } = recorded();
+  at(0, { type: "fileOpened", artifact: "model", path: "a.h5" }, own);
+  at(1, { type: "fileFailed", artifact: "model", path: "a.h5", error: "planted" }, own);
+  const setup: Event[] = [{ type: "setTheme", theme: "light" }, { type: "setDeform", on: true }, { type: "addClipPlane", normal: [1, 0, 0] }];
+  setup.forEach((e, i) => at(2 + i, e));
+  // A plane and the shape's scale dragged among the steps, and the camera moved: each ends somewhere of its own.
+  const dragged = (i: number): Event => (i % 100 === 0 ? { type: "setDeformScale", scale: 1 + i } : i % 100 === 1 ? { type: "setClipOffset", id: "plane-1", offset: i } : { type: "cameraMoved", pose: pose(1 + i) });
+  for (let i = 0; i < 14_000; i++) {
+    at(10 + i, dragged(i));
+    at(10 + i, { type: "toolsPaused", paused: i % 2 === 0 }, own);
+  }
+  const l = log();
+  assert.equal(l.dropped.actions, 0);
+  assert.ok(l.actions.length <= BUG_LOG_CAPS.actions);
+  assert.deepEqual(l.actions.slice(0, 3).map((a) => a.e), setup);
+  assert.deepEqual(l.answers.slice(0, 2).map((x) => x.type), ["fileOpened", "fileFailed"]);
+  assert.ok(l.dropped.answers > 0);
+});
+
+test("folding keeps the last of each kind (and plane) of an unbroken run, in order, and counts what it folded", () => {
+  const { log, at } = recorded({ ...BUG_LOG_CAPS, actions: 11 });
+  const offset = (id: string, o: number): Event => ({ type: "setClipOffset", id, offset: o });
+  const sent: Event[] = [
+    { type: "addClipPlane", normal: [1, 0, 0] }, { type: "addClipPlane", normal: [0, 1, 0] },
+    offset("plane-1", 1), offset("plane-2", 1), offset("plane-1", 2),
+    { type: "setTheme", theme: "light" },
+    offset("plane-1", 3), offset("plane-1", 4), offset("plane-1", 5), offset("plane-1", 6), offset("plane-1", 7), offset("plane-1", 8),
+  ];
+  sent.forEach((e, i) => at(i, e));
+  assert.deepEqual(log().actions.map((a) => [a.n, a.of ?? 1]), [[0, 1], [1, 1], [3, 1], [4, 2], [5, 1], [6, 1], [7, 1], [8, 1], [9, 1], [10, 1], [11, 1]]);
+  assert.deepEqual([log().folded, log().dropped.actions], [1, 0]);
 });
 
 test("the log begins again when another model is opened, with the settings that outlive the last one; the same model read again keeps it", () => {
@@ -85,6 +124,13 @@ test("the log begins again when another model is opened, with the settings that 
   at(53, { type: "setTheme", theme: "dark" });
   assert.deepEqual(log().actions, [{ n: 1, t: 3, e: { type: "setTheme", theme: "dark" } }]);
   assert.deepEqual(log().start, { theme: "light" }, "and only what is not at its default");
+
+  // How the selection picks outlives a model; what is selected does not.
+  at(60, { type: "setWorkspaceKind", kind: "nodes" });
+  at(61, { type: "setSelectLasso", on: true });
+  at(62, { type: "setSelectThrough", on: true });
+  at(63, { type: "fileOpened", artifact: "model", path: "c.h5" }, own);
+  assert.deepEqual(log().start.selection, { ...initialState.selection, active: "node", lasso: true, through: true });
 });
 
 test("a recorder that fails never throws into the dispatch, and the file says it failed", () => {
@@ -99,6 +145,28 @@ test("a recorder that fails never throws into the dispatch, and the file says it
   store.dispatch({ type: "setTheme", theme: "light" });
   assert.equal(store.get().theme, "light");
   assert.equal(log.snapshot(store.get()).broken, "setTheme: planted");
+  fail = false;
+  store.dispatch({ type: "fileOpened", artifact: "model", path: "a.h5" });
+  assert.equal(log.snapshot(store.get()).broken, null, "another model's log is whole");
+});
+
+test("app.ts gives the effects, the feeds and the variants the store that marks what they send as the app's, and the viewport marks what its layers report", () => {
+  const app = readFileSync(new URL("../src/renderer/app.ts", import.meta.url), "utf8");
+  assert.match(app, /const own = asApp\(store\);/);
+  for (const made of ["Effects", "CombinationFeed", "UserResultFeed", "VariantRunner"]) assert.equal(new RegExp(`new ${made}\\((\\w+)`).exec(app)?.[1], "own", made);
+
+  const store = new Store(), log = new BugLog(() => 0), hl = headlessHost();
+  store.observe(log.observe);
+  const v = new Viewport(hl.element, store, new BlobStore(), hl.host);
+  const report = (v as unknown as { layers: { sync(s: unknown, x: unknown, c: LayerContext): void } }).layers;
+  report.sync = (_s, _x, c) => c.report({ type: "setSprings", unjoined: 3 });
+  store.dispatch({ type: "setEdges", on: false });
+  return Promise.resolve().then(() => {
+    v.dispose();
+    assert.equal(store.get().springs.unjoined, 3);
+    assert.deepEqual(log.snapshot(store.get()).actions.map((a) => a.e.type), ["setEdges"]);
+    assert.ok(log.snapshot(store.get()).answers.some((x) => x.type === "setSprings"));
+  });
 });
 
 test("the name is the model's, the date and the time, in the characters main accepts", () => {
@@ -127,6 +195,7 @@ test("saveBug asks the door once with the log, the facts and the page's errors; 
     return store.get().bug;
   };
   for (let i = 0; i < 25; i++) page.dispatchEvent(Object.assign(new globalThis.Event("error"), { message: `boom ${i}`, error: new Error(`boom ${i}`) }));
+  page.dispatchEvent(Object.assign(new globalThis.Event("error"), { message: "ResizeObserver loop completed with undelivered notifications." }));
   page.dispatchEvent(Object.assign(new globalThis.Event("unhandledrejection"), { reason: "y".repeat(9000) }));
   assert.deepEqual(await save(), { status: "saved", note: "C:\\x\\a.apebug.json" });
   assert.equal(asked.length, 1, "one save at a time");
