@@ -118,13 +118,15 @@ const namesIn = (e: Event): number => Object.values(e).reduce<number>((n, v) => 
 
 const KEY_CHARS = 160;
 const KEY_FIELDS = ["artifact", "path", "job", "key", "status", "stage", "step", "output", "id", "index", "decl", "size", "scale", "on", "to", "count", "drawn", "missing", "done", "total", "min", "max", "ok", "error", "reason"];
+/** The folders of an absolute path, alone or as a part of a key (`<path>|<stage>|<step>`). */
+const FOLDERS = /(?<=^|\|)(?:[A-Za-z]:|)[\\/][^|]*[\\/]/g;
 /** An event told in a few words: the scalars of `KEY_FIELDS` it holds, and those one level down (a job's status). */
 function keyOf(e: Event): string {
   const out: string[] = [];
   const take = (o: object) => {
     for (const k of KEY_FIELDS) {
       const v = (o as Record<string, unknown>)[k];
-      if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") out.push(`${k}=${k === "path" ? String(v).split(/[\\/]/).pop() : v}`);
+      if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") out.push(`${k}=${String(v).replace(FOLDERS, "")}`);
     }
   };
   take(e);
