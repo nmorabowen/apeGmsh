@@ -264,7 +264,12 @@ export const LAYER_SPECS = {
     viewport: [],
     cursor: [STEP, "resultStep", "points", "held.step"],
     make: () => new CracksLayer(),
-    sync: (l, s, x, c) => l.sync(s, c.blobs, x),
+    sync: (l, s, x, c) => {
+      l.sync(s, c.blobs, x);
+      // The card says why the step's shell cracks are not drawn.
+      const notice = l.notice;
+      if (notice !== s.cracks.notice) c.report({ type: "setCracks", notice }, (now) => now.cracks.notice !== notice);
+    },
   }),
   springs: spec({
     card: "setSprings",
