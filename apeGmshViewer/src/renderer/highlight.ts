@@ -20,17 +20,11 @@ import { selectedElementsOf } from "../state/selectors.ts";
 import type { DeclPath, MeshInfo, State } from "../state/types.ts";
 import { themeTokens, toHexNumber } from "../theme/tokens.ts";
 import { gatherInto, type FullPositions } from "./deform.ts";
-import { makeNodePoints } from "./nodes.ts";
+import { makeNodePoints, setNodeSize } from "./nodes.ts";
 import type { SceneDrawn, SceneInputs } from "./sceneInputs.ts";
 import { elementOutlineCorners, highlightObjects, nodeVertexPositions, SELECTION_COLOUR, selectedPrims } from "./selection.ts";
 import { sameFloats } from "./vertexBuffers.ts";
-
-/**
- * A selected node's marker size (CSS px): twice the default node marker and more, so a selected node reads at a glance
- * among the markers. Fixed: the node markers' size is their card's, and a card switched or resized rebuilds no other
- * layer (O7 R5).
- */
-const SELECTED_NODE_PX = 14;
+import { markedNodePx } from "./viewportPick.ts";
 
 /** What each drawn part was built from, so an update rewrites its positions in place. */
 interface Parts {
@@ -100,8 +94,9 @@ export class HighlightLayer {
   }
 
   /**
-   * Built from the selection (its elements, nodes and active kind), the drawn set, the theme and the offsets switch (which positions the segments take); kept while those are. A step, a scale or the deformed shape
-   * moves every part in place. Hidden on the geometry phase, as the mesh is.
+   * Built from the selection (its elements, nodes and active kind), the drawn set, the theme and the offsets switch
+   * (which positions the segments take); kept while those are. A step, a scale or the deformed shape moves every part
+   * in place, and the node markers' size resizes the selected nodes in place. Hidden on the geometry phase, as the mesh is.
    */
   sync(s: State, blobs: BlobStore, x: SceneInputs): void {
     const info = s.mesh, drawn = x.drawn, full = x.positions;
@@ -113,6 +108,9 @@ export class HighlightLayer {
     }
     if (!this.built || from.some((v, i) => v !== this.built!.from[i])) this.build(s, blobs, x, from, info, drawn, full);
     else if (this.movedTo !== full) this.move(s, blobs, info, drawn, full);
+    // The selected nodes' size follows the node markers' (a cursor read: resized in place, never rebuilt, O7 R5).
+    const nodes = this.built!.parts.nodes, px = markedNodePx(s.nodes.size);
+    if (nodes && (nodes.points.material as THREE.PointsMaterial).size !== px) setNodeSize(nodes.points, px);
     this.root.visible = s.phase.at?.kind !== "geometry";
   }
 
@@ -160,7 +158,7 @@ export class HighlightLayer {
         made.push(l);
         return l;
       },
-      (p) => (points = makeNodePoints(p, SELECTED_NODE_PX, SELECTION_COLOUR, rim)),
+      (p) => (points = makeNodePoints(p, markedNodePx(s.nodes.size), SELECTION_COLOUR, rim)),
       s.selection.active !== "element",
     );
     for (const o of objects) this.root.add(o);

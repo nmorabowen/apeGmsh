@@ -20,12 +20,14 @@ import type { PickSource } from "../../src/renderer/picking.ts";
 import type { SceneInputs } from "../../src/renderer/sceneInputs.ts";
 import { DIM, DIM_EDGE_OPACITY } from "../../src/renderer/meshColours.ts";
 import { SurfacesLayer } from "../../src/renderer/surfaces.ts";
+import { markedNodePx } from "../../src/renderer/viewportPick.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
 import { fieldsOf } from "../../src/state/contour.ts";
 import { initialState } from "../../src/state/store.ts";
 import type { Event, MeshInfo, State } from "../../src/state/types.ts";
 import { opened, withThemeTarget } from "../contour/harness.ts";
 import { settle, viewportOver } from "./headless.ts";
+import { thick } from "./shellThickness.ts";
 import { fixture, flip, o1 as run, type Gesture, type Gestures } from "./o1.ts";
 
 const closers: (() => void)[] = [];
@@ -93,6 +95,49 @@ for (const [model, results] of [
     assert.deepEqual(failures, [], failures.join("\n"));
   });
 }
+
+// The shell slab: ladruno_shells3d given a thickness as it loads (./shellThickness.ts), its frames extruded at A.
+test("O1, ladruno_shells3d with a shell thickness: the faces, the slab and its rims, A -> B -> A and B fresh", async () => {
+  const shim = thick(200);
+  try {
+    const failures = await o1("ladruno_shells3d.h5", "ladruno_shells3d.ladruno", [{ type: "setDeform", on: true }, { type: "toggleExtrudeFrames", on: true }, results0], (s) => {
+      assert.ok(s.mesh?.shellThickness, "the model loaded with a shell thickness");
+      return surfaceGestures(s, stepOf);
+    }, ["surfaces.root", "edges.root"]);
+    assert.deepEqual(failures, [], failures.join("\n"));
+  } finally {
+    shim.off();
+  }
+});
+
+test("the shell slab and its rims: drawn while the frames are extruded, hidden with the faces and the edges, and dimmed with the selection", async () => {
+  const shim = thick(200);
+  try {
+    const r = await viewportOn("ladruno_shells3d.h5", "ladruno_shells3d.ladruno");
+    await r.go([{ type: "toggleExtrudeFrames", on: true }]);
+    const root = (r.v.viewport as unknown as { surfaces: SurfacesLayer }).surfaces.root;
+    const slab = () => root.children.find((o) => o.name === "shellSlab") as THREE.Mesh;
+    const rims = () => root.children.find((o) => o.name === "shellSlabEdges") as THREE.LineSegments;
+    assert.ok(slab() && rims(), "the slab and its rims are drawn");
+    const dims = () => ({ slab: (slab().material as THREE.MeshStandardMaterial).color.r, rims: (rims().material as THREE.LineBasicMaterial).opacity });
+    const lit = dims();
+    assert.equal(lit.slab, 1, "nothing selected: the slab is lit");
+    await r.go([{ type: "selectDecls", decls: elementsOf(r.h.store.get()).slice(0, 1) }]);
+    assert.deepEqual(dims(), { slab: DIM, rims: DIM_EDGE_OPACITY }, "an element selected: the slab and its rims dim");
+    await r.go([{ type: "clearSelection", kind: "element" }, { type: "selectNodes", tags: [1], mode: "replace" }]);
+    assert.deepEqual(dims(), { slab: DIM, rims: DIM_EDGE_OPACITY }, "a node selected: the slab and its rims dim");
+    await r.go([{ type: "clearSelection", kind: "node" }]);
+    assert.deepEqual(dims(), lit, "the selection cleared: lit again");
+    await r.go([{ type: "setEdges", on: false }]);
+    assert.deepEqual([slab().visible, rims().visible], [true, false], "edges off: the rims hide, the slab stays");
+    await r.go([{ type: "setEdges", on: true }, { type: "setOpacity", value: 0 }]);
+    assert.deepEqual([slab().visible, rims().visible], [false, false], "surfaces off: the slab and its rims hide");
+    await r.go([{ type: "setOpacity", value: 1 }, { type: "toggleExtrudeFrames", on: false }]);
+    assert.equal(slab(), undefined, "the frames not extruded: no slab");
+  } finally {
+    shim.off();
+  }
+});
 
 test("O1, contour_staged: the selection highlight (elements and nodes selected), A -> B -> A and B fresh", async () => {
   const failures = await o1(
@@ -186,6 +231,73 @@ test("the visibility rules: the opacity, the edges switch, a hidden group, an is
   // A rebuild under the node selection keeps the dim (the rebuild dimmed for elements only).
   await go([{ type: "setHidden", hidden: true, decls: [groups[0]!] }]);
   assert.deepEqual(dims(), { faces: DIM, edges: DIM_EDGE_OPACITY, caps: DIM }, "a node selected, a group hidden: still dimmed");
+});
+
+// ---------------------------------------------------------------------------
+// The highlight's constants: O1 compares two runs of the same code, so a constant both get wrong alike passes it.
+
+/** A viewport over `model` (deformed, first step) and a `go` that dispatches events and settles them. */
+async function viewportOn(model: string, results: string) {
+  const h = withThemeTarget(await opened(fixture(model), fixture(results)));
+  const v = viewportOver(h);
+  closers.push(() => {
+    v.dispose();
+    h.effects.dispose();
+    h.host.close();
+  });
+  const go = async (events: readonly Event[]) => {
+    for (const e of events) h.store.dispatch(e);
+    await settle(h, v.viewport, "a gesture", () => v.frames.flush());
+    v.frames.flush();
+  };
+  await go([{ type: "setDeform", on: true }, results0]);
+  return { h, v, go, highlight: (v.viewport as unknown as { highlight: { root: THREE.Group } }).highlight.root };
+}
+
+/** Each highlight object: its kind, draw order, depth test and (for thick lines) width, (for the fill) opacity, (for points) size. */
+const looks = (root: THREE.Group) =>
+  root.children.map((o) => {
+    const m = (o as THREE.Mesh).material as THREE.Material & { linewidth?: number; size?: number };
+    return {
+      kind: o instanceof THREE.Points ? "points" : o instanceof THREE.Mesh && !("isLineSegments2" in o) ? "fill" : "lines",
+      order: o.renderOrder,
+      depthTest: m.depthTest,
+      ...(o instanceof THREE.Points ? { size: m.size } : o instanceof THREE.Mesh && !("isLineSegments2" in o) ? { opacity: m.opacity } : { width: m.linewidth }),
+    };
+  });
+
+test("the selection highlight draws over the model: the fill at order 9, the lines at 10, the nodes at 11, none depth-tested; the element kind faint while the node kind is active", async () => {
+  const solid = await viewportOn("contour_staged.h5", "contour_staged.results.h5");
+  await solid.go([{ type: "selectDecls", decls: elementsOf(solid.h.store.get()).slice(0, 2) }, { type: "selectNodes", tags: [1], mode: "replace" }]);
+  assert.deepEqual(looks(solid.highlight), [
+    { kind: "lines", order: 10, depthTest: false, width: 6 },
+    { kind: "fill", order: 9, depthTest: false, opacity: 0.6 },
+    { kind: "points", order: 11, depthTest: false, size: 14 },
+  ], "element kind active: the outline, the fill and the node");
+  await solid.go([{ type: "setWorkspaceKind", kind: "nodes" }]);
+  assert.deepEqual(looks(solid.highlight), [
+    { kind: "fill", order: 9, depthTest: false, opacity: 0.2 },
+    { kind: "points", order: 11, depthTest: false, size: 14 },
+  ], "node kind active: no outline, the fill faint");
+  // The segments: a frame model's beams.
+  const frame = await viewportOn("ladruno_frame3d.h5", "ladruno_frame3d.ladruno");
+  await frame.go([{ type: "selectDecls", decls: elementsOf(frame.h.store.get()).slice(0, 2) }]);
+  assert.deepEqual(looks(frame.highlight).filter((l) => l.kind === "lines"), [{ kind: "lines", order: 10, depthTest: false, width: 9 }], "element kind active: the segments 9 px");
+  await frame.go([{ type: "setWorkspaceKind", kind: "nodes" }]);
+  assert.deepEqual(looks(frame.highlight).filter((l) => l.kind === "lines"), [{ kind: "lines", order: 10, depthTest: false, width: 4 }], "node kind active: the segments faint, 4 px");
+});
+
+test("the selected nodes' marker follows the node markers' size, as the hover mark does, resized in place", async () => {
+  const r = await viewportOn("ladruno_quad2d.h5", "ladruno_quad2d.ladruno");
+  await r.go([{ type: "setNodeSize", size: 10 }, { type: "selectNodes", tags: [1, 2], mode: "replace" }]);
+  const points = r.highlight.children.find((o) => o instanceof THREE.Points) as THREE.Points;
+  assert.equal((points.material as THREE.PointsMaterial).size, markedNodePx(10), "node size 10: the selected nodes are 22 px");
+  assert.equal(markedNodePx(10), 22);
+  await r.go([{ type: "setNodeSize", size: 12 }]);
+  assert.equal(r.highlight.children.find((o) => o instanceof THREE.Points), points, "resized in place, not rebuilt");
+  assert.equal((points.material as THREE.PointsMaterial).size, 26, "node size 12: 26 px, with no step");
+  await r.go([{ type: "setNodeSize", size: 3 }]);
+  assert.equal((points.material as THREE.PointsMaterial).size, 14, "node size 3: the 14 px floor");
 });
 
 // ---------------------------------------------------------------------------

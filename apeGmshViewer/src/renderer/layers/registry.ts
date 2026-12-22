@@ -118,6 +118,9 @@ const CURSORS: ReadonlySet<string> = new Set([
   "points",
   // ADR 0145 S8c: the contour's colours of the drawn set, replaced by a scrub (sceneInputs.ts `SceneShades`).
   "shades",
+  // ADR 0145 S8c: the node markers' size, which the selected nodes' marker follows in place (highlight.ts): a resize
+  // updates the highlight, never rebuilds it (O7 R5).
+  "nodes.size",
   "lineDiagram.stepRange",
   "lineDiagram.drawnBeams",
   "lineDiagram.chains",
@@ -151,10 +154,10 @@ export const LAYER_SPECS = {
   // ADR 0145 S8c: the selection highlight (renderer/highlight.ts): its own buffers, never the faces'.
   highlight: spec({
     card: null,
-    reads: ["mesh", "phase.at.kind", "selection.decls", "selection.nodes", "selection.active", "decls", "visibility.showOffsets"],
+    reads: ["mesh", "phase.at.kind", "selection.decls", "selection.nodes", "selection.active", "decls", "visibility.showOffsets", "nodes.size"],
     uses: ["drawn", "positions", "theme"],
     viewport: [],
-    cursor: ["positions"],
+    cursor: ["positions", "nodes.size"],
     make: () => new HighlightLayer(),
     sync: (l, s, x, c) => l.sync(s, c.blobs, x),
   }),
