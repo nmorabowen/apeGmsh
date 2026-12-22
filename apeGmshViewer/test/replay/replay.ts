@@ -3,8 +3,8 @@
 //
 // The person's gestures are dispatched twice, each time into a new store, effects and viewport:
 //   settled   every read answered and every frame drawn between two gestures;
-//   recorded  the gestures of one tick together, the gaps between the others as recorded but at most `gapMs`: a read is
-//             still out when the next gesture comes, as in the window.
+//   recorded  the gestures of one tick together, the gaps between the others as recorded but at most `GAP_MS`: a read is
+//             still out when the next gesture comes, as in the window, and one asked first is answered last (`firstLast`).
 // What is wrong is a finding: a throw, a run that never settles, a change drawn by no frame (O2, frameWatch.ts), two
 // ends that differ, an end that a fresh run taken straight there does not draw (O1, o1.ts `replayOf`), a gesture today's
 // app does not know or refuses, and a replay that does not end where the session did.
@@ -57,8 +57,6 @@ export interface ReplayOptions {
   /** other files than the ones the bug names */
   model?: string;
   results?: string;
-  /** the longest gap kept between two gestures of the `recorded` run (ms) */
-  gapMs?: number;
   /** how long a run may take to settle after a gesture (ms) */
   settleMs?: number;
   /** a test's way in: what it breaks in each run before the first gesture */
@@ -88,19 +86,44 @@ export function readBug(file: string): BugFile {
   return bug;
 }
 
-/** The app over main's readers, as headless.ts wires it, with the doors of the geometry, the particles and AEM too. */
-function rigOver(paths: Paths) {
+/** How much later than its data a read asked while no other was out answers (ms): past the next gestures of a scrub, whose gaps are at most `GAP_MS`. */
+const LATE_MS = 60;
+/** The longest gap kept between two gestures of the recorded run (ms). */
+const GAP_MS = 20;
+/**
+ * `door`, a read asked while none is out answered after the ones asked during it: main's readers answer in the order
+ * asked when they run in this process, so an app that lets an older read win would never show it.
+ */
+function firstLast<A, R>(door: (a: A) => Promise<R>): (a: A) => Promise<R> {
+  let out = 0;
+  return async (a) => {
+    const first = out++ === 0;
+    try {
+      const answer = await door(a);
+      if (first) await new Promise((r) => setTimeout(r, LATE_MS));
+      return answer;
+    } finally {
+      out--;
+    }
+  };
+}
+
+/** The app over main's readers, as headless.ts wires it, with the doors of the geometry, the particles and AEM too; `late` as `firstLast`. */
+function rigOver(paths: Paths, late: boolean) {
+  const read = late ? firstLast : <A, R>(door: (a: A) => Promise<R>) => door;
   const h5 = h5wasm as unknown as ResultsH5;
   const doors: Partial<Bridge> = {
     openGeometry,
+    readResultsStep: read(async (r) => h.host.readStep(r)),
+    readHingeHistory: read(async (r) => h.host.readHingeHistory(r)),
     particleIndex: async (path) => h.host.particleIndex(path),
-    readParticleOutput: async (r) => h.host.readParticleOutput(r),
-    readParticlePick: async (r) => h.host.readParticlePick(r),
-    readParticleHistory: async (r) => h.host.readParticleHistory(r),
+    readParticleOutput: read(async (r) => h.host.readParticleOutput(r)),
+    readParticlePick: read(async (r) => h.host.readParticlePick(r)),
+    readParticleHistory: read(async (r) => h.host.readParticleHistory(r)),
     particleSet: () => readParticleSet(h5, h5wasm.ready, paths.particles!),
     aemIndex: async (path) => h.host.aemIndex(path),
-    readAemModel: async (r) => h.host.readAemModel(r),
-    readAemOutput: async (r) => h.host.readAemOutput(r),
+    readAemModel: read(async (r) => h.host.readAemModel(r)),
+    readAemOutput: read(async (r) => h.host.readAemOutput(r)),
   };
   const h: ReturnType<typeof harness> = withThemeTarget(harness({ bridge: doors }));
   const v = viewportOver(h);
@@ -139,7 +162,7 @@ function loadOf(type: EventType, key: string): string | null {
 
 /** Replay `bug`, whose relative paths are read from `dir` (the bug file's folder). */
 export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions = {}): Promise<ReplayReport> {
-  const gapMs = opts.gapMs ?? 20, settleMs = opts.settleMs ?? 60_000;
+  const settleMs = opts.settleMs ?? 60_000;
   const { log } = bug;
   const findings: string[] = [], warnings: string[] = [];
   const paths = pathsOf(bug, dir, opts, warnings);
@@ -168,7 +191,7 @@ export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions =
 
   /** A rig with the bug's files asked for, in the state the session's log began at; `seen` is what it has loaded. */
   const open = (run: "settled" | "recorded" | "fresh", start: BugFile["log"]["start"]) => {
-    const rig = rigOver(paths);
+    const rig = rigOver(paths, run === "recorded");
     rigs.push(rig);
     (rig.store as unknown as { state: State }).state = { ...initialState, ...start };
     const own = new BugLog(() => performance.now());
@@ -236,7 +259,7 @@ export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions =
       // A gesture made while the files were still being read is made here too before they are.
       if (run === "settled" && !loading) await settle(rig);
       else if (run === "recorded" && a.t - t > 1) {
-        await new Promise((r) => setTimeout(r, Math.min(a.t - t, gapMs)));
+        await new Promise((r) => setTimeout(r, Math.min(a.t - t, GAP_MS)));
         look(rig);
       }
       t = a.t;
@@ -268,7 +291,7 @@ export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions =
       else found(d);
     }
     scene = ends.b;
-    await againstFresh(b, scene);
+    await againstFresh(b.store.get(), { recorded: ends.b, settled: ends.a });
   } finally {
     // A rejection is told a turn after it happened.
     await tick();
@@ -276,9 +299,8 @@ export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions =
     for (const r of rigs) r.dispose();
   }
 
-  /** O1: what a fresh run taken straight to `live`'s state draws; said, and not compared, where it does not get there. */
-  async function againstFresh(live: Rig, drawn: SceneSnapshot): Promise<void> {
-    const s = live.store.get();
+  /** O1: what a fresh run taken straight to `s` draws, against both runs' ends; said, and not compared, where it does not get there. */
+  async function againstFresh(s: State, ends: Record<string, SceneSnapshot>): Promise<void> {
     if (s.phase.at === null) {
       warnings.push("no fresh run to compare with: no model is shown at the end");
       return;
@@ -293,8 +315,11 @@ export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions =
       warnings.push(`the end was not compared with a fresh run: the direct path does not set ${[...new Set(apart.map((d) => d.split(":")[0]))].join(", ")}`);
       return;
     }
-    where = "the end of the recorded run against a fresh run taken straight there";
-    for (const d of differences(drawn, drawnBy(rig.v.viewport))) found(`${d.at}: ${named(d.what, "recorded", "fresh")}`);
+    const fresh = drawnBy(rig.v.viewport);
+    for (const [run, drawn] of Object.entries(ends)) {
+      where = `the end of the ${run} run against a fresh run taken straight there`;
+      for (const d of differences(drawn, fresh)) found(`${d.at}: ${named(d.what, run, "fresh")}`);
+    }
   }
 
   return { findings, warnings, timeline: timelineOf(bug), scene };

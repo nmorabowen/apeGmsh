@@ -98,7 +98,7 @@ export interface BugAnswer {
 /** The slices that outlive the model they were set on, so a session on a second model may not start at the defaults. */
 const KEPT = ["theme", "visibility", "deform", "clip", "contour", "lineDiagram", "nodes", "gaussPoints", "supports", "principal", "cracks", "reactions", "vectors", "springs", "hinges", "loads", "windows"] as const satisfies readonly (keyof State)[];
 
-export interface BugLogData {
+interface BugLogData {
   /** the kept slices that were not at their defaults when the log began */
   start: Partial<Pick<State, (typeof KEPT)[number]>>;
   actions: BugAction[];

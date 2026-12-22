@@ -118,7 +118,7 @@ const olderStepWins: ReplayOptions["plant"] = (rig) => {
   bridge.readResultsStep = (r) => {
     if (out) return out.then((a) => (a.ok ? { ...a, seq: r.seq, step: r.step } : a));
     const mine = read(r).then(async (a) => {
-      await new Promise((ok) => setTimeout(ok, 5));
+      await new Promise((ok) => setTimeout(ok, 60));
       out = null;
       return a;
     });
@@ -139,12 +139,12 @@ test("a planted race (an older step's read wins) is found, by the burst alone; a
   assert.deepEqual((await replayed(burst.file)).findings, [], "sound without the plant");
   const raced = (await replayed(burst.file, { plant: olderStepWins })).findings;
   assert.ok(raced.some((f) => f.startsWith("the end of the recorded run against the settled one's: ")), `the two runs' ends differ: ${raced.join("\n")}`);
-  assert.ok(!raced.some((f) => f.startsWith("settled run") || f.startsWith("the end of the settled run")), "one gesture at a time ends where the session did");
+  assert.ok(!raced.some((f) => f.startsWith("settled run") || f.startsWith("the end of the settled run against the session's")), "one gesture at a time ends where the session did");
 
   const single = await session("single", ...FRAMES, [...deformed, step(3), step(9)]);
   assert.deepEqual((await replayed(single.file)).findings, [], "sound without the plant");
   const stale = (await replayed(single.file, { plant: hingesIgnorePositions })).findings;
-  assert.ok(stale.some((f) => f.startsWith("the end of the recorded run against a fresh run taken straight there: ") && f.includes("inge")), `the hinge layer is named: ${stale.join("\n")}`);
+  assert.ok(stale.some((f) => f.startsWith("the end of the settled run against a fresh run taken straight there: ") && f.includes("inge")), `the hinge layer is named: ${stale.join("\n")}`);
 });
 
 /** A saved bug, changed by `edit`, written beside the others. */
