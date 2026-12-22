@@ -175,7 +175,7 @@ RATCHET_NAMES = (
     "moduleState.let", "moduleState.mutable", "moduleState.memo",
     "layerExemptions.staysUndeformed", "layerExemptions.turnsWithChord", "layerExemptions.slicesMovedSolid",
     "layerExemptions.notAMeshOverlay", "layerExemptions.notMadeByTheRegistry",
-    "allocates",
+    "allocates", "orderByHistory",
 )
 RATCHET_UNGATED = "moduleState.weak"
 ADR_FILE = re.compile(r"architecture/decisions/\d{4}-[^/]*\.md")

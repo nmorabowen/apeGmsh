@@ -185,19 +185,19 @@ Paths below are under `apeGmshViewer/`. Run `npm run typecheck`, `npm run lint` 
 
 - [ ] `apeGmshViewer/scripts/adr0145-baseline.json` (its `comment` says what each entry counts): lower a count
       or delete a name when you beat it. Raising a count, or a new name in `moduleState.let`, `mutable`
-      or `memo`, in `layerExemptions` or in `allocates`, needs the maintainer's `ratchet-ok` label
-      (`land_pr.py` check 13). `moduleState.weak` is not gated; review checks its key.
+      or `memo`, in `layerExemptions`, `allocates` or `orderByHistory`, needs the maintainer's
+      `ratchet-ok` label (`land_pr.py` check 13). `moduleState.weak` is not gated; review checks its key.
 - [ ] `layerExemptions` names what `layers.test.ts` exempts and `allocates` the cases of `ALLOCATES`
       (`incremental.test.ts`). Why an entry stands is said in the test, which fails when the two
-      differ, so change both.
+      differ, so change both. `orderByHistory` is `ORDER_BY_HISTORY` itself (`sceneSnapshot.ts` reads it).
 - [ ] A new ratchet in that file joins `RATCHET_COUNTS` or `RATCHET_NAMES` in `land_pr.py`. `main`'s copy of the
       script does not know the key yet, so the PR that adds it needs `ratchet-ok`.
 - [ ] Moving a module that holds listed state reads as a new name (`<file>:<name>`). A revert of
       a PR that lowered a ratchet raises it: it needs `ratchet-ok` as well as `fixes-red-main`.
 - [ ] `land_pr.py` reads only that file. `KNOWN`'s length is held to its `known`, so only swapping
       an entry is ungated. Also ungated, though they should only shrink (ask the maintainer
-      before adding to one): `ORDER_BY_HISTORY` (`sceneSnapshot.ts`), `NOT_MOVED`
-      (`layerReads.test.ts`), the baselines in `effects.test.ts`, the skips in `moves.ts`,
+      before adding to one): `NOT_MOVED` (`layerReads.test.ts`), the baselines in
+      `effects.test.ts`, the skips in `moves.ts`,
       `apeGmshViewer/scripts/size-baseline.json` and
       `apeGmshViewer/scripts/deadcode-baseline.json`.
 

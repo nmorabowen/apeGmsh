@@ -19,6 +19,7 @@
 
 import * as THREE from "three";
 import { WebGLRenderLists } from "three/src/renderers/webgl/WebGLRenderLists.js";
+import { BASELINE } from "./baseline.ts";
 
 export interface Drawable {
   /** type, placement, draw range, instance count and material look, as one string */
@@ -139,17 +140,13 @@ function drawOrder(root: THREE.Object3D, drawn: readonly { o: THREE.Object3D; pa
  * the mesh's lines were a layer (#3455), and none decides a pixel by depth alone: the marker shader pulls the markers in
  * front of what they sit on (NODE_DEPTH_PULL, renderer/nodes.ts), and the faces are offset behind the lines on them
  * (polygonOffset). May only shrink: test/contract/drawOrder.test.ts shows each pair in both orders, so a fixed one fails.
+ * The pairs are scripts/adr0145-baseline.json `orderByHistory` (a new one is a maintainer gate):
+ * - lines and surfaces: the offsets switch builds the lines again (they run between their clear ends), not the faces;
+ * - nodes with lines, extrudedFrames and surfaces: the markers' card builds them; so do the mesh's switches the mesh's
+ *   drawings, not the markers;
+ * - nodes and gauss: two cards.
  */
-export const ORDER_BY_HISTORY: readonly (readonly [string, string])[] = [
-  // The offsets switch builds the lines again (they run between their clear ends), not the faces.
-  ["lines", "surfaces"],
-  // The markers' card builds them; so do the mesh's switches the mesh's drawings, not the markers.
-  ["nodes", "lines"],
-  ["nodes", "extrudedFrames"],
-  ["nodes", "surfaces"],
-  // Two cards.
-  ["nodes", "gauss"],
-];
+export const ORDER_BY_HISTORY: readonly (readonly string[])[] = BASELINE.orderByHistory.map((pair) => pair.split(","));
 const layerOf = (path: string): string => /\/(\w+)\.root#0\//.exec(path)?.[1] ?? path;
 const byHistory = (p: string, q: string): boolean => ORDER_BY_HISTORY.some((pair) => pair.includes(layerOf(p)) && pair.includes(layerOf(q)) && layerOf(p) !== layerOf(q));
 

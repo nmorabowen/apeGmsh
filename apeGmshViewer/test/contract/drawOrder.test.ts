@@ -124,7 +124,7 @@ test("ORDER_BY_HISTORY only shrinks: each pair of layers is drawn in both orders
     assert.deepEqual(differences(a, b), [], `${pair}: one state, but for the order`);
     const layers = (s: typeof a) => s[DRAW_ORDER[0]]!.meta.split(" > ").flatMap((p) => pair.filter((l) => p.includes(`/${l}.root#0/`)));
     assert.deepEqual([...new Set(layers(a))].sort(), [...pair].sort(), `${pair}: both are drawn`);
-    assert.notDeepEqual(layers(a), layers(b), `${pair}: fixed, delete it from ORDER_BY_HISTORY`);
+    assert.notDeepEqual(layers(a), layers(b), `${pair}: fixed, delete it from scripts/adr0145-baseline.json \`orderByHistory\`, and its two ways here`);
   }
 });
 

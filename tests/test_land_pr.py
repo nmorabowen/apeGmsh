@@ -3024,7 +3024,8 @@ def _baseline(**over):
         group.update({k: over.pop(k) for k in list(over) if k in group})
     doc = {"comment": "c", "kernelImporters": 14, "positionsImporters": 1, "known": 1, "requestRender": 11,
            "idle": {"f.h5": 2}, "moduleState": state, "layerExemptions": exempt,
-           "allocates": ["R1 scrub: caps allocated", "R2 scale: caps allocated"]}
+           "allocates": ["R1 scrub: caps allocated", "R2 scale: caps allocated"],
+           "orderByHistory": ["lines,surfaces", "nodes,lines"]}
     return json.dumps({**doc, **over})
 
 
@@ -3060,6 +3061,7 @@ def _ratchet_pr(head, base=None, *, labels=(), row=None):
     pytest.param(_baseline(staysUndeformed=[], turnsWithChord=[], slicesMovedSolid=[], notAMeshOverlay=[],
                            notMadeByTheRegistry=["BuildingCamera"]), id="layer-exemptions-shrink"),
     pytest.param(_baseline(allocates=["R2 scale: caps allocated"]), id="allocates-shrinks"),
+    pytest.param(_baseline(orderByHistory=["nodes,lines"]), id="orderByHistory-shrinks"),
     pytest.param(_baseline(notMadeByTheRegistry=["BuildingCamera", "ArrowLayer"]), id="names-reordered"),
 ])
 def test_a_ratchet_that_does_not_rise_lands_without_a_label(head, capsys):
@@ -3089,6 +3091,8 @@ RAISES = {
                              r"layerExemptions\.notMadeByTheRegistry gains NewLayer"),
     "allocates": (_baseline(allocates=["R1 scrub: caps allocated", "R1 scrub: loads allocated", "R2 scale: caps allocated"]),
                   r"allocates gains R1 scrub: loads allocated"),
+    "orderByHistory": (_baseline(orderByHistory=["lines,surfaces", "nodes,lines", "nodes,gauss"]),
+                       r"orderByHistory gains nodes,gauss"),
     # One out, one in: the same length.
     "staysUndeformed-swapped": (_baseline(staysUndeformed=["nodes"]), r"layerExemptions\.staysUndeformed gains nodes"),
     "turnsWithChord-swapped": (_baseline(turnsWithChord=["lineDiagram/b:position"]),
@@ -3099,6 +3103,8 @@ RAISES = {
                                      r"layerExemptions\.notMadeByTheRegistry gains NewLayer"),
     "allocates-swapped": (_baseline(allocates=["R1 scrub: caps allocated", "R1 scrub: loads allocated"]),
                           r"allocates gains R1 scrub: loads allocated"),
+    "orderByHistory-swapped": (_baseline(orderByHistory=["lines,surfaces", "nodes,gauss"]),
+                               r"orderByHistory gains nodes,gauss"),
     "exemption-moved": (_baseline(slicesMovedSolid=[], staysUndeformed=["ghost", "caps"]),
                         r"layerExemptions\.staysUndeformed gains caps"),
     "weak-to-mutable": (_baseline(weak=[], mutable=["a:y", "a:w"]), r"moduleState\.mutable gains a:w"),
@@ -3130,6 +3136,7 @@ UNREADABLE = {
     "unknown-key": _baseline(newRatchet=3),
     "layerExemptions-gone": _without("layerExemptions"),
     "allocates-gone": _without("allocates"),
+    "orderByHistory-gone": _without("orderByHistory"),
     "unknown-exemption": _baseline(layerExemptions={**json.loads(_baseline())["layerExemptions"], "drawsNothing": []}),
     "exemption-gone": _baseline(layerExemptions={"staysUndeformed": ["ghost"]}),
     "layerExemptions-is-a-list": _baseline(layerExemptions=["ghost"]),

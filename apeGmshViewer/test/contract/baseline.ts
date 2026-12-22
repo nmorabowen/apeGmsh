@@ -34,6 +34,8 @@ export interface Adr0145Baseline {
   readonly layerExemptions: Readonly<Record<(typeof LAYER_EXEMPTIONS)[number], readonly string[]>>;
   /** ALLOCATES' cases (test/contract/incremental.test.ts, which says why) */
   readonly allocates: readonly string[];
+  /** ORDER_BY_HISTORY's pairs of layers, as `a,b` (test/contract/sceneSnapshot.ts, which says why) */
+  readonly orderByHistory: readonly string[];
 }
 
 export const BASELINE_PATH = fileURLToPath(new URL("../../scripts/adr0145-baseline.json", import.meta.url));
@@ -61,7 +63,7 @@ function exactKeys(o: unknown, keys: readonly string[], where: string): Record<s
 
 /** The baseline, checked: every key known, every count a non-negative integer, every list of names without repeats. */
 export function readBaseline(text: string = readFileSync(BASELINE_PATH, "utf8")): Adr0145Baseline {
-  const b = exactKeys(JSON.parse(text), ["comment", "kernelImporters", "positionsImporters", "known", "requestRender", "idle", "moduleState", "layerExemptions", "allocates"], "the file");
+  const b = exactKeys(JSON.parse(text), ["comment", "kernelImporters", "positionsImporters", "known", "requestRender", "idle", "moduleState", "layerExemptions", "allocates", "orderByHistory"], "the file");
   for (const k of ["kernelImporters", "positionsImporters", "known", "requestRender"] as const) if (!isCount(b[k])) fail(`${k} is not a count`);
   const idle = b["idle"];
   if (typeof idle !== "object" || idle === null || Array.isArray(idle)) fail("idle is not an object");
@@ -75,6 +77,7 @@ export function readBaseline(text: string = readFileSync(BASELINE_PATH, "utf8"))
   const x = exactKeys(b["layerExemptions"], LAYER_EXEMPTIONS, "layerExemptions");
   for (const k of LAYER_EXEMPTIONS) names(x[k], `layerExemptions.${k}`);
   names(b["allocates"], "allocates");
+  names(b["orderByHistory"], "orderByHistory");
   return b as unknown as Adr0145Baseline;
 }
 

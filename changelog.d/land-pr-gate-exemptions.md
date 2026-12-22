@@ -2,5 +2,6 @@
 
 `scripts/land_pr.py` check 13 refuses a pull request that raises a pin in
 `apeGmshViewer/scripts/adr0145-baseline.json` without the maintainer's `ratchet-ok` label. That file now also
-names the layers and classes `layers.test.ts` exempts (`layerExemptions`) and the cases of `ALLOCATES`
-(`allocates`), so a new exemption, or one swapped for another, needs the label. Removing one does not.
+names the layers and classes `layers.test.ts` exempts (`layerExemptions`), the cases of `ALLOCATES`
+(`allocates`) and the pairs of `ORDER_BY_HISTORY` (`orderByHistory`), so a new exemption, or one swapped for
+another, needs the label. Removing one does not.
