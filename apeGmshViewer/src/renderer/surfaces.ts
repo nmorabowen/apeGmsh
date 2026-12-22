@@ -252,8 +252,9 @@ export class EdgesLayer {
   /**
    * Built from the drawn set, the theme and the colouring (by role they take the role edge colour); kept while those are.
    * Built again with the extrusion switch too, as the faces and the extruded frames are: three draws blended objects of
-   * one render order in the order they were made, and the edges draw after the faces they outline. A step, a scale or the deformed shape moves them in place. Shown while the edges
-   * switch is on and the surfaces are (opacity above 0); dimmed with the selection.
+   * one render order in the order they were made, and the edges draw after the faces they outline. A step, a scale or
+   * the deformed shape moves them in place. Shown while the edges switch is on and the surfaces are (opacity above 0);
+   * dimmed with the selection.
    */
   sync(s: State, blobs: BlobStore, x: SceneInputs): void {
     const info = s.mesh, drawn = x.drawn, full = x.positions;

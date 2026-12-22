@@ -225,6 +225,11 @@ test("the visibility rules: the opacity and the edges switch over the frames and
     const f = drawings(r), o = drawings(h);
     return { lines: f.lines!.material.color.r, frames: f.faces!.material.color.r, frameEdges: f.edges!.material.opacity, offsets: o.offsets!.material.color.r, joints: o.joints!.material.color.r };
   };
+  /** The drawings that blend: dimmed or not, only the frame edges do (a blended line draws after every opaque face). */
+  const blended = () => {
+    const f = drawings(r), o = drawings(h);
+    return Object.entries({ lines: f.lines, frames: f.faces, frameEdges: f.edges, offsets: o.offsets, joints: o.joints }).filter(([, d]) => (d!.material as THREE.Material).transparent).map(([name]) => name);
+  };
   const lit = { lines: 1, frames: 1, frameEdges: 0.45, offsets: 1, joints: 1 }, dimmed = { lines: DIM, frames: DIM, frameEdges: DIM_EDGE_OPACITY, offsets: DIM, joints: DIM };
   assert.deepEqual([DIM, DIM_EDGE_OPACITY], [0.07, 0.2]);
   assert.deepEqual(dims(), lit, "nothing selected");
@@ -234,6 +239,7 @@ test("the visibility rules: the opacity and the edges switch over the frames and
   ] as [string, (s: State) => Event, Event][]) {
     for (const x of [r, h]) await x.go([select(x.h.store.get())]);
     assert.deepEqual(dims(), dimmed, `${what} selected`);
+    assert.deepEqual(blended(), ["frameEdges"], `${what} selected: the dim is in the colour, not a blend`);
     for (const x of [r, h]) await x.go([clear]);
     assert.deepEqual(dims(), lit, `${what} deselected`);
   }

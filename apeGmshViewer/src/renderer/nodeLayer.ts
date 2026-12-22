@@ -9,7 +9,7 @@ import * as THREE from "three";
 import type { BlobStore } from "../state/blobs.ts";
 import type { State } from "../state/types.ts";
 import { themeTokens, toHexNumber } from "../theme/tokens.ts";
-import { makeNodePoints, nodePositions, setNodeSize, uniqueNodeVertices, writeNodePositions, type NodeVertices } from "./nodes.ts";
+import { makeNodePoints, NODE_ORDER, nodePositions, setNodeSize, uniqueNodeVertices, writeNodePositions, type NodeVertices } from "./nodes.ts";
 import type { SceneInputs } from "./sceneInputs.ts";
 import type { FullPositions } from "./deform.ts";
 import { NODE_SIZE_FALLBACK } from "./viewportPick.ts";
@@ -44,6 +44,7 @@ export class NodesLayer {
       const t = themeTokens(x.theme);
       const points = makeNodePoints(nodePositions(vertices, full.line, full.tri), size, toHexNumber(t.text), toHexNumber(t.bg0));
       points.name = "nodePoints";
+      points.renderOrder = NODE_ORDER;
       this.root.add(points);
       this.built = { from, points, vertices };
       this.movedTo = full;
