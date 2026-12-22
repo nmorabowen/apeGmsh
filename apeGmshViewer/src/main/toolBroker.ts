@@ -60,9 +60,11 @@ export class ToolBroker {
       this.reads++;
       pending = this.read(path, q);
       this.inFlight.set(key, pending);
-      void pending.finally(() => {
+      // Both ways: `finally` would hand a failed read on as a rejection nobody takes (the askers get it below).
+      const done = () => {
         if (this.inFlight.get(key) === pending) this.inFlight.delete(key);
-      });
+      };
+      void pending.then(done, done);
     }
     const a = await pending;
     if ((byKind.get(stream) ?? seq) > seq) return { ok: false, superseded: true, error: "superseded by a newer request from this tool" };
