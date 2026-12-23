@@ -30,7 +30,6 @@ _GAP_WARN = 1e-2   # unbonded faces closer than this are reported
 # The least shape measure of a cell: the smaller of area / diameter**2 and
 # shortest edge / diameter. An equilateral triangle has 0.43, a 1:20 brick 0.05.
 MIN_SHAPE = 0.01
-_REGULAR_DEG = 1.0  # centroid lines within this angle of the normal are regular
 # Faces of a block this far apart cross. 45 degrees does not count, and the
 # tenth keeps rounding in the mesh coordinates from deciding.
 _CROSSED_DEG = 45.1
@@ -546,14 +545,6 @@ def build_block_graph(
         first_block_tag = int(node_ids.max()) + 1
     if first_interface_tag is None:
         first_interface_tag = max(int(g.ids.max()) for g in fem.elements if len(g)) + 1
-
-    angle = np.degrees(np.arccos(np.clip(
-        lengths / np.linalg.norm(centroids[b] - centroids[a], axis=1), -1.0, 1.0)))
-    if len(angle) and angle.max() > _REGULAR_DEG:
-        notes.append(
-            "AEM.IRREGULAR_CELLS: this is not a regular quad grid, so the elastic response is too "
-            "soft: up to about 20% on Delaunay triangles and 10% on Voronoi cells (ADR 0146 D2, "
-            "finding P5). Refining the mesh does not help")
 
     graph = BlockGraph(
         ndm=2,

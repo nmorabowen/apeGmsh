@@ -26,7 +26,9 @@ from apeGmsh.opensees._internal.replay_types import ReplaySlotTypeWarning
 from apeGmsh.opensees.aem import ALL_AEM, Blocks, Concrete, Elastic, Steel
 from apeGmsh.opensees.emitter import live
 
-from ._walls import CONCRETE, ELASTIC, RHO, STEEL, T, E, G, chain, seam_mesh, wall, wall_mesh
+from ._walls import (
+    CONCRETE, ELASTIC, RHO, STEEL, T, E, G, chain, frame_mesh, seam_mesh, wall, wall_mesh,
+)
 
 
 def _deck(ops: apeSees, folder: Path, name: str = "case.tcl") -> list[str]:
@@ -296,6 +298,31 @@ def test_g6_the_model_file_carries_the_deck_tags(tmp_path: Path, route: str) -> 
             CONCRETE.mu, 0.25, 0.1, 1.0e-4, 0.002, CONCRETE.Gf, CONCRETE.w_sep)
         assert tuple(f["INTERFACES/REBARS/MAT_PARAMS"][0]) == STEEL.row()
         assert len(f["INTERFACES/REBARS/IFACE_IDX"]) == 2
+
+
+@pytest.mark.parametrize("keep_bars", [False, True])
+@pytest.mark.parametrize("route", ["tcl", "py"])
+def test_the_deck_and_the_model_file_agree_on_2g_face_by_face(
+    tmp_path: Path, route: str, keep_bars: bool,
+) -> None:
+    ops, _ = wall(frame_mesh(0.25), bars=True, keep_bars=keep_bars)
+    deck = tmp_path / f"case.{route}"
+    getattr(ops, route)(str(deck))
+    rows = [re.findall(r"[^\s,'()]+", line) for line in deck.read_text(encoding="utf-8").splitlines()
+            if "LadrunoAEMInterface2D" in line]
+    # Only the three faces inside the column, which is one block wide, keep G.
+    level = np.array([(float(r[6]) + float(r[8])) / 2.0 for r in rows])
+    grid = np.array(["-gridShear" in r for r in rows])
+    assert np.array_equal(grid, level > 3.5 * 0.25) and (~grid).sum() == 3
+    # The engine doubles G itself, and the bars keep their own.
+    assert {float(r[r.index("-G") + 1]) for r in rows} == {G}
+    assert {tuple(map(float, r[r.index("-rebar") + 6:][:8])) for r in rows if "-rebar" in r} == {
+        STEEL.row()}
+    with h5py.File(tmp_path / "case.aem.h5") as f:
+        assert f["INTERFACES/ID"][:].tolist() == [int(r[2]) for r in rows]
+        assert f["INTERFACES/FLAGS"][:].tolist() == [
+            (4 if g else 0) + (0 if keep_bars else 2) for g in grid]
+        assert set(f["INTERFACES/MAT_PARAMS"][:, 1]) == {G}
 
 
 def test_a_foreign_model_file_stops_the_deck_too(tmp_path: Path) -> None:

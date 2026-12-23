@@ -584,15 +584,13 @@ def test_a_cell_cannot_be_in_two_regions():
 # --- The graph itself -------------------------------------------------------
 
 
-def test_a_regular_grid_is_silent_and_an_irregular_one_warns_once():
+def test_regular_and_irregular_grids_are_silent():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         g = build_block_graph(_fem(*_grid(4, 4)), [WALL])
-    assert g.warnings == () and g.quality().max_angle_deg == pytest.approx(0.0, abs=1e-5)
-    with pytest.warns(AEMMeshWarning) as seen:
-        g = build_block_graph(_fem(*_grid(4, 4, jitter=0.25)), [WALL])
-    assert len(seen) == 1 and "IRREGULAR_CELLS" in str(seen[0].message)
-    assert g.quality().max_angle_deg > 5.0
+        assert g.warnings == () and g.quality().max_angle_deg == pytest.approx(0.0, abs=1e-5)
+        g = build_block_graph(_fem(*_grid(4, 4, jitter=0.25, triangles=True)), [WALL])
+    assert g.warnings == () and g.quality().max_angle_deg > 5.0
 
 
 def test_the_graph_is_read_only_and_repeatable():

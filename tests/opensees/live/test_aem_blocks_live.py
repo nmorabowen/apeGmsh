@@ -7,9 +7,31 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from tests.opensees.aem._walls import CONCRETE, ELASTIC, T, E, chain, pull, wall, wall_mesh
+from apeGmsh.mesh.FEMData import FEMData
+from apeGmsh.opensees.aem import Elastic
+from tests.opensees.aem._walls import (
+    CONCRETE, ELASTIC, STEEL, T, E, G, chain, frame_mesh, pull, wall, wall_mesh,
+)
 
 pytestmark = pytest.mark.live
+
+
+@pytest.fixture
+def grid_shear() -> None:
+    """Skip on a fork build from before ``-gridShear`` (OpenSees#1430), which
+    says so and refuses every grid of blocks. A single row runs on it."""
+    from apeGmsh.opensees.emitter.live import get_ops
+
+    ops, _ = wall(wall_mesh(2, 2, 1.0, 1.0), material=ELASTIC)
+    chain(ops)
+    try:
+        ops.analyze(steps=1)
+    except RuntimeError as refusal:
+        if "option -gridShear is not supported by this build" not in str(refusal):
+            raise
+        pytest.skip(str(refusal))
+    finally:
+        get_ops().wipe()
 
 
 def test_live_emitter_refuses_aem_blocks_on_stock() -> None:
@@ -23,19 +45,163 @@ def test_live_emitter_refuses_aem_blocks_on_stock() -> None:
         ops.analyze(steps=1)
 
 
-@pytest.mark.ladruno_fork
-def test_a_pulled_strip_of_blocks_stretches_by_e_on_the_fork() -> None:
-    """Between two block rows: u = sigma * h / E, exact for a quad grid."""
+def _stretch(width: int) -> list[float]:
+    """Top displacements of a pulled strip, 6 blocks high and ``width`` wide."""
     from apeGmsh.opensees.emitter.live import get_ops
 
-    ops, blocks = wall(wall_mesh(3, 6, 0.6, 1.2), material=ELASTIC)
+    ops, blocks = wall(wall_mesh(width, 6, 0.2 * width, 1.2), material=ELASTIC)
     pull(ops, blocks, (0.0, 1.0e6))
     chain(ops)
     assert ops.analyze(steps=1) == 0
     live = get_ops()
     top = [live.nodeDisp(n, 2) for n in blocks.on("Top")]
     live.wipe()
-    assert top == pytest.approx([1.0e6 * 1.0 / E] * 3, rel=1e-3)
+    return top
+
+
+@pytest.mark.ladruno_fork
+def test_a_pulled_column_of_blocks_stretches_by_e_on_the_fork() -> None:
+    """The warrant row of the element: one block wide, so FORK_PIN can run it."""
+    assert _stretch(1) == pytest.approx([1.0e6 * 1.0 / E], rel=1e-3)
+
+
+@pytest.mark.ladruno_fork
+def test_a_pulled_strip_of_blocks_stretches_by_e_on_the_fork(grid_shear: None) -> None:
+    """Between two block rows: u = sigma * h / E, exact for a quad grid."""
+    assert _stretch(3) == pytest.approx([1.0e6 * 1.0 / E] * 3, rel=1e-3)
+
+
+# -- P5: the shear stiffness of a grid --------------------------------------------
+
+def _equilateral(n: int) -> FEMData:
+    """A parallelogram of ``2 n^2`` equilateral triangles."""
+    i, j = np.meshgrid(np.arange(n + 1.0), np.arange(n + 1.0), indexing="ij")
+    xy = np.column_stack([(i + 0.5 * j).ravel(), (j * math.sqrt(0.75)).ravel()]) / n
+    a = (np.arange(n)[:, None] * (n + 1) + np.arange(n)).ravel() + 1
+    b, c, d = a + n + 1, a + n + 2, a + 1
+    tri = np.concatenate([np.column_stack([a, b, d]), np.column_stack([b, c, d])])
+    return FEMData.from_arrays(xy, {"tri3": tri}, groups={"Wall": np.arange(1, len(tri) + 1)})
+
+
+def _moduli(fem: FEMData, nu: float) -> tuple[float, float, float]:
+    """``E_x``, ``E_y`` and ``G_xy`` of a patch over the moduli of its material.
+
+    The outer blocks follow a uniform strain and the others are free. The
+    stress is the mean of force times lever arm over the blocks two rings in.
+    """
+    from apeGmsh.opensees.emitter.live import get_ops
+
+    shear = E / (2.0 * (1.0 + nu))
+    stress = []
+    for exx, eyy, gxy in np.eye(3) * 1.0e-6:
+        ops, blocks = wall(fem, material=Elastic(E=E, G=shear), supports={})
+        g = blocks.graph
+        i, j = g.interface_blocks.T
+        inner = np.bincount(g.interface_blocks.ravel()) == np.diff(g.vertex_offsets)
+        with ops.pattern.Plain(series=ops.timeSeries.Linear()) as p:
+            for tag, (x, y) in zip(g.block_tags[~inner], g.centroids[~inner]):
+                p.sp(node=int(tag), dof=1, value=exx * x + gxy * y / 2.0)
+                p.sp(node=int(tag), dof=2, value=eyy * y + gxy * x / 2.0)
+        ops.fix(nodes=[int(n) for n in g.block_tags[~inner]], dofs=(0, 0, 1))
+        for _ in range(2):
+            edge = np.concatenate([i[~inner[j]], j[~inner[i]]])
+            inner[edge] = False
+        chain(ops, handler="Transformation")
+        assert ops.analyze(steps=1) == 0
+        live = get_ops()
+        force = np.array([live.eleResponse(e, "forces") for e in live.getEleTags()])
+        live.wipe()
+        middle, s = g.face_points.mean(axis=1), np.zeros((2, 2))
+        for block, f in ((i, force[:, 0:2]), (j, force[:, 3:5])):
+            s -= np.einsum("n,nk,nm->km", inner[block], f, middle - g.centroids[block])
+        s /= g.volume[inner].sum()
+        stress.append((s[0, 0], s[1, 1], (s[0, 1] + s[1, 0]) / 2.0))
+    soft = np.linalg.inv(np.array(stress).T / 1.0e-6)
+    return 1.0 / soft[0, 0] / E, 1.0 / soft[1, 1] / E, 1.0 / soft[2, 2] / shear
+
+
+@pytest.mark.ladruno_fork
+@pytest.mark.parametrize("nu, on_e, on_g", [(0.0, 0.03, 0.03), (0.2, 0.06, 0.10)])
+@pytest.mark.parametrize("cells", ["squares", "distorted quads", "right triangles",
+                                   "irregular triangles", "equilateral triangles"])
+def test_g2_a_patch_has_the_moduli_of_its_material(
+    grid_shear: None, cells: str, nu: float, on_e: float, on_g: float,
+) -> None:
+    """The lattice cannot hold Poisson's ratio, so the error grows with it."""
+    n = 14
+    fem = {"squares": lambda: wall_mesh(n, n, 1.0, 1.0),
+           "distorted quads": lambda: wall_mesh(n, n, 1.0, 1.0, jitter=0.25),
+           "right triangles": lambda: wall_mesh(n, n, 1.0, 1.0, triangles=True),
+           "irregular triangles": lambda: wall_mesh(n, n, 1.0, 1.0, triangles=True, jitter=0.2),
+           "equilateral triangles": lambda: _equilateral(n)}[cells]()
+    e_x, e_y, g_xy = _moduli(fem, nu)
+    print(f"{cells}, nu={nu}: E_x {e_x:.3f}, E_y {e_y:.3f}, G_xy {g_xy:.3f}")
+    assert (e_x, e_y) == pytest.approx((1.0, 1.0), abs=on_e)
+    assert g_xy == pytest.approx(1.0, abs=on_g)
+
+
+@pytest.mark.ladruno_fork
+def test_a_squat_wall_sways_like_a_timoshenko_beam(grid_shear: None) -> None:
+    """Eight blocks wide and as high, from the held centroids to the loaded ones."""
+    from apeGmsh.opensees.emitter.live import get_ops
+
+    n, h = 8, 0.125
+    ops, blocks = wall(wall_mesh(n, n + 1, 1.0, (n + 1) * h), material=ELASTIC)
+    pull(ops, blocks, (1.0e5, 0.0))
+    chain(ops)
+    assert ops.analyze(steps=1) == 0
+    live = get_ops()
+    sway = np.mean([live.nodeDisp(t, 1) for t in blocks.on("Top")])
+    live.wipe()
+    # The load acts on the top face, half a block above the last centroids.
+    force, length = 1.0e5 * T, n * h
+    bend = force * length**3 / 3.0 + force * h / 2.0 * length**2 / 2.0
+    exact = bend / (E * T / 12.0) + 1.2 * force * length / (G * T)
+    print(f"sway / Timoshenko {sway / exact:.3f}")
+    assert sway == pytest.approx(exact, rel=0.05)
+
+
+@pytest.mark.ladruno_fork
+@pytest.mark.parametrize("bars", [False, True])
+def test_the_engine_uses_what_the_graph_and_the_file_say(
+    grid_shear: None, tmp_path: Path, bars: bool,
+) -> None:
+    """Face by face in a frame: the shear force over the slip is ``G A / L``,
+    twice that in a grid, plus the dowel of a bar, which is never doubled."""
+    import h5py
+
+    from apeGmsh.opensees.emitter.live import get_ops
+
+    ops, blocks = wall(frame_mesh(0.25), material=ELASTIC, bars=bars)
+    ops.recorder.Ladruno(file=str(tmp_path / "out.ladruno"), nodal_responses=("displacement",))
+    pull(ops, blocks, (1.0e3, 0.0))
+    chain(ops)
+    assert ops.analyze(steps=1) == 0
+    live, g = get_ops(), blocks.graph
+    with h5py.File(tmp_path / "out.aem.h5") as f:
+        tags, flags = f["INTERFACES/ID"][:].tolist(), f["INTERFACES/FLAGS"][:]
+    grid = g.face_points.mean(axis=1)[:, 1] > 3.5 * 0.25
+    assert np.array_equal(flags, np.where(grid, 6, 2)) and (~grid).sum() == 3
+    moved = np.array([live.nodeDisp(int(n)) for n in g.block_tags])
+    i, j = g.interface_blocks.T
+    middle, along = g.face_points.mean(axis=1), np.column_stack([-g.normals[:, 1], g.normals[:, 0]])
+    at = [moved[k, :2] + moved[k, 2:] * np.column_stack([-(middle - g.centroids[k])[:, 1],
+                                                         (middle - g.centroids[k])[:, 0]])
+          for k in (i, j)]
+    slip = np.einsum("nk,nk->n", at[1] - at[0], along)
+    force = np.array([live.eleResponse(e, "forces") for e in tags])[:, 3:5]
+    live.wipe()
+    dowel = STEEL.G * np.bincount(g.crossing_interfaces, g.crossing_areas, len(tags))
+    assert np.count_nonzero(dowel) == (5 if bars else 0)
+    want = (np.where(grid, 2.0, 1.0) * G * T * 0.25 + dowel) / g.lengths * slip
+    assert np.abs(want).min() > 1.0e-3 * np.abs(want).max()
+    assert np.abs(np.einsum("nk,nk->n", force, along)) == pytest.approx(np.abs(want), rel=1e-4)
+
+    # Mode F reads the same bits, so it must take the file.
+    live.model("basic", "-ndm", 2, "-ndf", 3)
+    live.aem("init", 1)
+    live.aem("model", "-file", str(tmp_path / "out.aem.h5"))
+    live.wipe()
 
 
 @pytest.mark.ladruno_fork
@@ -92,7 +258,9 @@ def test_the_time_step_is_below_the_exact_limit(bars: bool, shape: str) -> None:
 
 @pytest.mark.ladruno_fork
 @pytest.mark.parametrize("triangles", [False, True])
-def test_g6_the_results_carry_the_model_tags(tmp_path: Path, triangles: bool) -> None:
+def test_g6_the_results_carry_the_model_tags(
+    grid_shear: None, tmp_path: Path, triangles: bool,
+) -> None:
     import h5py
 
     from apeGmsh.opensees.emitter.live import get_ops
