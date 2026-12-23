@@ -111,6 +111,10 @@ The decision is `architecture/decisions/0145-apegmshviewer-render-contract.md`.
 each file's header says what it holds, and where the ADR differs, the code and those tests win.
 Paths below are under `apeGmshViewer/`. Run `npm run typecheck`, `npm run lint` and `npm test`.
 
+- [ ] Fixed a real bug? Add it to `apeGmshViewer/test/planted.json` (the text to break and what breaks it):
+      the nightly `viewer-mutation.yml` then proves the tests still catch it. A planted bug whose
+      text moved is rewritten against the new code, never deleted.
+
 A bug report comes as `.apebug.json` (Amendment 1): replay it first, with `node scripts/replayBug.ts <file>`. It names
 the user's files, so it is never committed; `apeGmshViewer/test/replay/bugs/README.md` says how to keep one as a test on a fixture.
 "Nothing found" covers only what its last lines name: look at the picture (`--png=`) too. "Nothing proven" (exit code 3) names the layers to look at first.
@@ -192,17 +196,23 @@ A new event needs a row in `EVENT_KIND` (`src/state/bugLog.ts`): a gesture that 
 ### Ratchets only go down
 
 - [ ] `apeGmshViewer/scripts/adr0145-baseline.json` (its `comment` says what each entry counts): lower a count
-      or delete a name when you beat it. Raising a count, or a new name in `moduleState.let`,
-      `mutable` or `memo`, needs the maintainer's `ratchet-ok` label (`land_pr.py` check 13).
-      `moduleState.weak` is not gated; review checks its key.
-- [ ] Moving a module that holds listed state reads as a new name (`<file>:<name>`). A revert of
+      or delete a name when you beat it. Raising a count, or a new name in `moduleState.let`, `mutable`
+      or `memo`, in `layerExemptions`, `allocates` or `orderByHistory`, needs the maintainer's
+      `ratchet-ok` label (`land_pr.py` check 13). `moduleState.weak` is not gated; review checks its key.
+- [ ] `layerExemptions` names what `CONTRACTS` (`layerContracts.ts`) and `NOT_A_MESH_OVERLAY` (`layers.test.ts`)
+      exempt, and `allocates` the cases of `ALLOCATES` (`incremental.test.ts`). Why an entry stands is
+      said there, and the tests fail when the two differ (`layerContracts.ts` does not load, so the
+      replay of a saved bug fails too), so change both. `orderByHistory` is `ORDER_BY_HISTORY` itself (`sceneSnapshot.ts` reads it).
+- [ ] A new ratchet in that file joins `RATCHET_COUNTS` or `RATCHET_NAMES` in `land_pr.py`. `main`'s copy of the
+      script does not know the key yet, so the PR that adds it needs `ratchet-ok`.
+- [ ] Moving a module that holds listed state reads as a new name (`<file>:<name>`); so does renaming an
+      exempt layer or class, or renumbering a drawing a name ends in (`LineSegments#2`). A revert of
       a PR that lowered a ratchet raises it: it needs `ratchet-ok` as well as `fixes-red-main`.
+- [ ] A skip hard-coded inside a rule of a contract test is in no list, so nothing gates it: review looks for it.
 - [ ] `land_pr.py` reads only that file. `KNOWN`'s length is held to its `known`, so only swapping
       an entry is ungated. Also ungated, though they should only shrink (ask the maintainer
-      before adding to one): `ALLOCATES` (`incremental.test.ts`), `NOT_MOVED`
-      (`layerReads.test.ts`), the baselines in `effects.test.ts`, the exemptions in
-      `layerContracts.ts` (`staysUndeformed`, `turnsWithChord`, `slicesMovedSolid`,
-      `notAMeshOverlay`, `NOT_A_MESH_OVERLAY`), the skips in `moves.ts`,
+      before adding to one): `NOT_MOVED` (`layerReads.test.ts`), the baselines in
+      `effects.test.ts`, the skips in `moves.ts`,
       `apeGmshViewer/scripts/size-baseline.json` and
       `apeGmshViewer/scripts/deadcode-baseline.json`.
 

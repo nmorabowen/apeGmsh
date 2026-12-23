@@ -60,7 +60,7 @@ FROZEN: dict[str, frozenset[str]] = {
 }
 
 ADMITTED: dict[str, dict[str, str]] = {
-    "primitive families": {"modal basis": "0127", "mpm": "0134"},
+    "primitive families": {"modal basis": "0127", "mpm": "0134", "aem": "0142"},
     "constraint kinds": {},
     "studio mcp tools": {},
     "habitat tools": {},

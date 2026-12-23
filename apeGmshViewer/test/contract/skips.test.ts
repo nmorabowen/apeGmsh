@@ -35,6 +35,7 @@ const FIXTURES: [string, string][] = [
   ["ladruno_frame3d.h5", "ladruno_frame3d.ladruno"],
   ["ladruno_shells3d.h5", "ladruno_shells3d.ladruno"],
   ["contour_staged.h5", "contour_staged.results.h5"],
+  ["office_building.h5", "office_building.ladruno"],
 ].map(([m, r]) => [fixture(m!), fixture(r!)] as [string, string]);
 const tmp = mkdtempSync(join(tmpdir(), "agv-skips-"));
 const reactionSet = await makeReactionSet(join(tmp, "set"));

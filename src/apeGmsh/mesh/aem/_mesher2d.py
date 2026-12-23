@@ -231,6 +231,88 @@ def _facing_edges(edges: _Edges) -> tuple[np.ndarray, ...]:
     return i, j, overlap, np.abs(ends).max(axis=1), short, cosine >= _BOND_COS
 
 
+def _free_parts(
+    graph: BlockGraph, block: np.ndarray, points: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """What the bonded seams leave free of block edges: ``(edge positions, part ends)``.
+
+    An edge gives no row when it is bonded over its whole length, and more
+    than one when the bond is in its middle.
+    """
+    seam = np.flatnonzero(graph.interface_clipped)
+    owner = graph.interface_blocks[seam].ravel()
+    order = np.argsort(owner, kind="stable")
+    owner, bonded = owner[order], graph.face_points[seam[order // 2]]
+    first, last = (np.searchsorted(owner, block, side=s) for s in ("left", "right"))
+    edges: list[int] = []
+    parts: list[np.ndarray] = []
+    for k, (a, b) in enumerate(zip(first, last)):
+        p, d = points[k, 0], points[k, 1] - points[k, 0]
+        size = float(d @ d)
+        away = bonded[a:b] - p
+        on = (np.abs(_cross(d, away)) <= 10.0 * _BOND_TOL * size).all(axis=1)
+        covered = np.sort(np.clip(away[on] @ d / size, 0.0, 1.0), axis=1)
+        if not len(covered):
+            edges.append(k)
+            parts.append(points[k])
+            continue
+        done = 0.0
+        for s0, s1 in (*sorted(covered.tolist()), (1.0, 1.0)):
+            if s0 - done > 10.0 * _BOND_TOL:
+                edges.append(k)
+                parts.append(p + np.array([[done], [s0]]) * d)
+            done = max(done, s1)
+    return np.array(edges, dtype=np.int64), np.array(parts).reshape(-1, 2, 2)
+
+
+def faces_on(
+    fem: FEMData, graph: BlockGraph, group: str,
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """Blocks on ``group``: ``(block positions, face ends)``.
+
+    For a group of cells, its blocks and None. For a group of edges, one row
+    per free part of the block edges that lie on it: an edge shared with
+    another block has none, and a seam bonded without shared mesh nodes takes
+    away the length it covers.
+    """
+    ids = _group_ids(fem, group, cells=True)
+    if ids:
+        held = np.flatnonzero(np.isin(graph.block_cells, list(ids)))
+        if not len(held):
+            raise ValueError(f"{group!r} is a group of cells, and none of them is a block")
+        return held, None
+    on_group = _group_ids(fem, group, cells=False)
+    if on_group is None:
+        raise KeyError(f"{group!r} is not a label or physical group")
+    count = np.diff(graph.vertex_offsets)
+    ends = np.empty((int(count.sum()), 2), dtype=np.int64)
+    points = np.empty((len(ends), 2, 2))
+    node_ids = np.asarray(fem.nodes.ids, dtype=np.int64)
+    by_id = np.argsort(node_ids)
+    xyz = np.asarray(fem.nodes.coords, dtype=np.float64)[:, :2]
+    for cells in fem.elements:
+        row = np.flatnonzero(np.isin(graph.block_cells, np.asarray(cells.ids, dtype=np.int64)))
+        if not len(row):
+            continue
+        order = np.argsort(np.asarray(cells.ids, dtype=np.int64))
+        at = order[np.searchsorted(
+            np.asarray(cells.ids, dtype=np.int64), graph.block_cells[row], sorter=order)]
+        conn = np.asarray(cells.connectivity, dtype=np.int64)[at]
+        pair = np.stack([conn, np.roll(conn, -1, axis=1)], axis=2)
+        slot = np.asarray(graph.vertex_offsets)[row][:, None] + np.arange(conn.shape[1])
+        ends[slot] = pair
+        points[slot] = xyz[by_id[np.searchsorted(node_ids, pair, sorter=by_id)]]
+    block = np.repeat(np.arange(len(count)), count)
+    _, first, times = np.unique(np.sort(ends, axis=1), axis=0, return_index=True,
+                                return_counts=True)
+    outline = np.sort(first[times == 1])
+    outline = outline[np.isin(ends[outline], list(on_group)).all(axis=1)]
+    part, free = _free_parts(graph, block[outline], points[outline])
+    if not len(part):
+        raise ValueError(f"no block has a free face on {group!r}")
+    return block[outline[part]], free
+
+
 def _apply_supports(
     fem: FEMData, supports: Mapping[str, Sequence[int]], cells: np.ndarray,
     outline: _Edges, centroids: np.ndarray,

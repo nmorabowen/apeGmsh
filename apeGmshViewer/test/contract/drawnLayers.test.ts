@@ -42,6 +42,12 @@ const diagramProfile = (vp: Viewport): number => {
   return l.root.visible ? l.profileLines.geometry.getAttribute("position").count : 0;
 };
 
+/** Hinge points drawn (0 while the layer is off). */
+const hingePoints = (vp: Viewport): number => {
+  const p = vp.hinges.root.children[0] as THREE.Points | undefined;
+  return vp.hinges.root.visible && p?.visible ? p.geometry.drawRange.count : 0;
+};
+
 /** Triangles the section caps draw (0 while they are hidden or cleared). */
 const capTriangles = (vp: Viewport): number => (vp.caps.root.visible ? vp.caps.drawn.reduce((n, c) => n + c.slice.cell.length, 0) : 0);
 
@@ -222,6 +228,20 @@ test("S4 (#3408): the line diagram is that of the elements the mesh draws", asyn
   const beams = rig.elements().filter((p) => rig.h.store.get().decls[p]?.element?.groups.some((g) => g.endsWith("/Girder")));
   assert.ok(beams.length > 0 && beams.length < rig.elements().length, "the Girder group is some of the elements");
   await agrees(rig, "line diagram", () => diagramProfile(rig.v.viewport), beams);
+});
+
+test("the hinge points are those of the elements the mesh draws, and a storey not yet built has none", async () => {
+  const rig = await atLastStep("office_building.h5", "office_building.ladruno", [{ type: "setHinges", on: true }]);
+  const { h, v } = rig;
+  const inGroup = (g: string) => rig.elements().filter((p) => h.store.get().decls[p]?.element?.groups.some((x) => x.endsWith(`/${g}`)));
+  await agrees(rig, "hinges", () => hingePoints(v.viewport), inGroup("Columns_1"));
+  // Two hinges a column: the third storey's columns arrive with the second stage.
+  const [one, two, three] = [1, 2, 3].map((k) => inGroup(`Columns_${k}`).length) as [number, number, number];
+  assert.ok(three > 0);
+  assert.equal(hingePoints(v.viewport), 2 * (one + two), "stage two_storeys: the hinges of two storeys");
+  h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 1, step: 0 } });
+  await settle(h, v.viewport, "the third storey");
+  assert.equal(hingePoints(v.viewport), 2 * (one + two + three), "stage third_storey: and the third's");
 });
 
 test("S5 (#3408): the section caps are those of the elements the mesh draws", async () => {

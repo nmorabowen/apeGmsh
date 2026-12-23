@@ -63,6 +63,7 @@ from .base import DroppedAxisGuard, StrategySpec, command_row, plain_scalar
 from .caps import CHAIN_ATTRS, TargetCaps, is_fork_chain
 
 if TYPE_CHECKING:
+    from .._internal.aem_file import AEMFile
     from types import ModuleType
 
 
@@ -199,7 +200,7 @@ _FORK_ONLY_ELEMENTS = frozenset(
      "LadrunoKinematicCoupling", "LadrunoDistributingCoupling",
      "LadrunoEmbeddedNode", "LadrunoRigidBody",
      "LadrunoDispBeamColumn", "LadrunoForceBeamColumn", "LadrunoIMKBeam",
-     "LadrunoMembrane"})
+     "LadrunoMembrane", "LadrunoAEMInterface2D"})
 
 #: The fork-only integrator *members* (bridge class names), the inventory
 #: the capability map (``docs/concepts/backend-capabilities.md``) and the
@@ -1842,7 +1843,19 @@ class LiveOpsEmitter:
                 from .._internal.build.errors import BridgeError
 
                 raise BridgeError(LADRUNO_NODE_REGION_GUARD.message)
+        if kind == "ladruno" and self._aem_file is not None:
+            if self._aem_file.path is None:
+                from .._internal.aem_file import file_for
+
+                self._aem_file.place(file_for(str(args[0])))
+                # Once: a second write would give the file a new SET_ID while
+                # an earlier recorder still names it.
+                self._aem_file.write()
+            args = (args[0], "-aemModel", str(self._aem_file.path), *args[1:])
         self._ops.recorder(kind, *args)
+
+    #: The model file of an emit with AEM blocks (ADR 0146 D4).
+    _aem_file: "AEMFile | None" = None
 
     def recorder_declaration_begin(
         self,

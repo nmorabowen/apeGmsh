@@ -44,10 +44,12 @@ red on ``main``, #2907). No label overrides it, ``fixes-red-main`` included.
 Check 13 (ADR 0145 D8) guards the apeGmshViewer render contract's ratchets in
 ``apeGmshViewer/scripts/adr0145-baseline.json``. A PR that changes that file is compared by VALUE: the file in
 the merge of origin/main and the PR head (``git merge-tree``, what the squash would put on main) against
-origin/main's. A count that goes up (an ``idle`` pin included), a new name in ``moduleState.let``,
-``mutable`` or ``memo``, a merge that cannot be computed, or a file that is missing, unparseable or of another
-shape on either side refuses, unless the maintainer applied the ``ratchet-ok`` label. Lowering a count or removing a name needs no label, and
-``moduleState.weak`` is not gated.
+origin/main's. A count that goes up (an ``idle`` pin included), a new name in a list of ``RATCHET_NAMES``
+(``moduleState``'s, and the contract tests' exemptions: #3458), a merge that cannot be computed, or a file that
+is missing, unparseable or of another shape on either side refuses, unless the maintainer applied the
+``ratchet-ok`` label. Lowering a count or removing a name needs no label, and
+``moduleState.weak`` is not gated. A PR that adds a ratchet to the file is refused too: origin/main's copy does not
+know its key, and nothing here can say what its first value should be, so the maintainer reads it and labels.
 
 Whatever copy is invoked, the rules that run are origin/main's: ``main``
 fetches origin/main and re-executes ``git show origin/main:scripts/land_pr.py``
@@ -113,6 +115,7 @@ APP_PATHS = (
     "tests/results/user/test_user_fingerprint.py",
     "src/apeGmsh/results/_gauss_extrapolation.py",
     "examples/shoebuckle_arch.py",
+    "scripts/make_viewer_large_model.py",
     "*.ladruno",
     "tests/test_app_ladruno_pairing_oracle.py",
     "src/apeGmsh/results/readers/_ladruno_provenance.py",
@@ -167,8 +170,15 @@ HUMAN_GATE = "human-gate"
 RATCHET_FILE = "apeGmshViewer/scripts/adr0145-baseline.json"
 RATCHET_OK = "ratchet-ok"
 RATCHET_COUNTS = ("kernelImporters", "positionsImporters", "known", "requestRender")
-#: moduleState's gated lists; `weak` (ADR 0145 D2's allowed memo form) is read for its shape only.
-RATCHET_NAMES = ("let", "mutable", "memo")
+#: The gated name lists, `<group>.<list>` or a top-level list; `moduleState.weak` (ADR 0145 D2's
+#: allowed memo form) is read for its shape only.
+RATCHET_NAMES = (
+    "moduleState.let", "moduleState.mutable", "moduleState.memo",
+    "layerExemptions.staysUndeformed", "layerExemptions.turnsWithChord", "layerExemptions.slicesMovedSolid",
+    "layerExemptions.notAMeshOverlay", "layerExemptions.notMadeByTheRegistry",
+    "allocates", "orderByHistory",
+)
+RATCHET_UNGATED = "moduleState.weak"
 ADR_FILE = re.compile(r"architecture/decisions/\d{4}-[^/]*\.md")
 #: `scripts/adr_index.py::parse_adr` reads the Status line from the first 30 lines.
 ADR_HEADER_LINES = 30
@@ -1275,16 +1285,25 @@ def _ratchets(text: str) -> tuple[dict[str, int], dict[str, set[str]]]:
             raise ValueError(f"{where} is not a count: {value!r}")
         return value
 
-    top = keys(json.loads(text), ("comment", *RATCHET_COUNTS, "idle", "moduleState"), "the file")
+    groups: dict[str, list[str]] = {}
+    for name in (*RATCHET_NAMES, RATCHET_UNGATED):
+        group, _, member = name.partition(".")
+        groups.setdefault(group, []).extend([member] if member else [])
+    top = keys(json.loads(text), ("comment", *RATCHET_COUNTS, "idle", *groups), "the file")
     counts = {name: count(top[name], name) for name in RATCHET_COUNTS}
     if not isinstance(top["idle"], dict):
         raise ValueError("idle is not an object")
     counts.update({f"idle.{name}": count(value, f"idle.{name}") for name, value in top["idle"].items()})
-    state = keys(top["moduleState"], (*RATCHET_NAMES, "weak"), "moduleState")
-    for kind, names in state.items():
-        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
-            raise ValueError(f"moduleState.{kind} is not a list of names")
-    return counts, {kind: set(state[kind]) for kind in RATCHET_NAMES}
+    lists: dict[str, Any] = {}
+    for group, members in groups.items():
+        if members:
+            lists.update({f"{group}.{k}": v for k, v in keys(top[group], tuple(members), group).items()})
+        else:
+            lists[group] = top[group]
+    for name, held in lists.items():
+        if not isinstance(held, list) or not all(isinstance(n, str) for n in held):
+            raise ValueError(f"{name} is not a list of names")
+    return counts, {name: set(lists[name]) for name in RATCHET_NAMES}
 
 
 def check_ratchets(number: int, pr: dict[str, Any], rows: list[FileRow], git: Runner) -> None:
@@ -1326,7 +1345,7 @@ def check_ratchets(number: int, pr: dict[str, Any], rows: list[FileRow], git: Ru
     now, has = read(merged, f"in the merge of origin/main and {head[:12]}")
     # An `idle` fixture with no pin on main was pinned at nothing: only 0 adds one freely.
     raised = [f"{name} {was.get(name, 0)} -> {value}" for name, value in now.items() if value > was.get(name, 0)]
-    raised += [f"moduleState.{kind} gains {name}" for kind in RATCHET_NAMES for name in sorted(has[kind] - had[kind])]
+    raised += [f"{held} gains {name}" for held in RATCHET_NAMES for name in sorted(has[held] - had[held])]
     if raised:
         raise LandError(f"check 13: #{number} raises {RATCHET_FILE}: {'; '.join(raised)}. {remedy}")
     print(f"check 13: {RATCHET_FILE} changed; no ratchet raised.")

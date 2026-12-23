@@ -51,6 +51,7 @@ const FIXTURES: [string, string][] = [
   ["ladruno_frame3d.h5", "ladruno_frame3d.ladruno"],
   ["ladruno_shells3d.h5", "ladruno_shells3d.ladruno"],
   ["contour_staged.h5", "contour_staged.results.h5"],
+  ["office_building.h5", "office_building.ladruno"],
   // Its stage erect draws nodes with no displacement (the missing-displacement markers, ADR 0145 S8a).
   ["contour_nodata.h5", "contour_nodata.results.h5"],
 ].map(([m, r]) => [fixture(m!), fixture(r!)] as [string, string]);

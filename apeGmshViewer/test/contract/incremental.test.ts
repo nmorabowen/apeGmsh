@@ -32,6 +32,8 @@ import { LAYER_SPECS } from "../../src/renderer/layers/registry.ts";
 import type { Viewport } from "../../src/renderer/viewport.ts";
 import type { Event, State } from "../../src/state/types.ts";
 import { opened, tick, withThemeTarget } from "../contour/harness.ts";
+import { BASELINE } from "./baseline.ts";
+import { LARGE } from "./largeModel.ts";
 import { sceneOf, settle, viewportOver, type Opened } from "./headless.ts";
 import { digest, snapshot } from "./sceneSnapshot.ts";
 import { thick } from "./shellThickness.ts";
@@ -40,6 +42,8 @@ type LayerName = keyof typeof LAYER_SPECS;
 const NAMES = Object.keys(LAYER_SPECS) as LayerName[];
 
 const fixture = (name: string) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
+
+const path = (name: string) => (/[\\/]/.test(name) ? name : fixture(name));
 
 /** scene.test.ts's fixtures (the reactions set aside: it is written per run), so every registered layer draws on one. */
 const FIXTURES: [string, string][] = [
@@ -50,6 +54,8 @@ const FIXTURES: [string, string][] = [
   ["ladruno_frame3d.h5", "ladruno_frame3d.ladruno"],
   ["ladruno_shells3d.h5", "ladruno_shells3d.ladruno"],
   ["contour_staged.h5", "contour_staged.results.h5"],
+  ["office_building.h5", "office_building.ladruno"],
+  ...LARGE,
 ];
 
 /** Every registered card on, the deformed shape and its ghost, a section plane (the caps) and the first step: the state each gesture starts from. */
@@ -64,7 +70,8 @@ const SETUP: Event[] = [
 
 /**
  * Layers that still allocate new buffers on a cursor update, and why: may only shrink. Each entry names the gesture
- * and the layer exactly as the failure does; an entry no run observes fails (it was fixed: delete it).
+ * and the layer exactly as the failure does; an entry no run observes fails (it was fixed: delete it, here and in scripts/adr0145-baseline.json
+ * `allocates`, which names the cases: a new one is a maintainer gate).
  */
 const ALLOCATES: readonly { case: string; reason: string }[] = [
   {
@@ -137,7 +144,7 @@ after(() => {
 });
 
 async function rig(model: string, results: string): Promise<Rig> {
-  const h = withThemeTarget(await opened(fixture(model), fixture(results)));
+  const h = withThemeTarget(await opened(path(model), path(results)));
   const v = viewportOver(h);
   const scene = sceneOf(v.viewport);
   let lastDrawn: string | null = null;
@@ -278,7 +285,7 @@ async function o7(r: Rig, results: string, report: (gesture: string, c: Cost) =>
 }
 
 for (const [model, results] of FIXTURES) {
-  test(`O7 ${results}: builds, updates, allocations and frames per gesture`, async (t) => {
+  test(`O7 ${results.split(/[\\/]/).pop()}: builds, updates, allocations and frames per gesture`, async (t) => {
     const failures = await o7(await rig(model, results), results, (gesture, c) => t.diagnostic(`${gesture}: ${JSON.stringify(c)}`));
     ran++;
     assert.deepEqual(failures, [], failures.join("\n"));
@@ -335,7 +342,7 @@ test("O7 ladruno_quad2d with a selection (ADR 0145 S8c): the faces, their edges 
   assert.deepEqual(failures, [], failures.join("\n"));
 });
 
-// ADR 0145 S8c: SETUP does not extrude the frames, and no fixture carries a shell thickness, so the runs above draw neither
+// ADR 0145 S8c: SETUP does not extrude the frames, and the three below carry no shell thickness of their own, so the runs above draw neither
 // the frames nor the slab. Then coloured by the contour: a scrub writes their ramp coordinates too. That scrub is
 // held on these layers alone: the caps read the whole contour slice as structure, so they build at each measured step.
 for (const [model, setup, draws] of [
@@ -436,6 +443,10 @@ test("O7 self-test: a frame asked for on every state change is named (R6, R7)", 
 test("O7 self-test: a layer that declares a read of UI state syncs on a UI-only event (R6)", async () => {
   const out = await planted("hinges", (spec) => ({ ...spec, reads: [...spec.reads, "selection.through"] }) as Spec);
   assert.match(out, /R6 setSelectThrough: hinges synced; the event draws nothing/);
+});
+
+test("ALLOCATES' cases are the ones scripts/adr0145-baseline.json `allocates` names", () => {
+  assert.deepEqual(ALLOCATES.map((a) => a.case).sort(), [...BASELINE.allocates].sort(), "delete there the case that went; a new one is a maintainer gate (ADR 0145 D8)");
 });
 
 test("ALLOCATES only shrinks: every entry is still observed", (t) => {

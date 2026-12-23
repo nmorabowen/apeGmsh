@@ -112,6 +112,11 @@ _VERBS: dict[str, frozenset[str]] = {
     "element": frozenset({"element"}),
 }
 
+#: Elements no archive replays (``OpenSeesModel.build`` refuses them), so their
+#: slot types are not needed: an AEM interface reads the block graph, which the
+#: archive holds by name only (ADR 0146 D4).
+_NEVER_REPLAYED = frozenset({"LadrunoAEMInterface2D"})
+
 #: The placeholder tag every stub reference resolves to.
 _STUB_TAG = 1
 
@@ -279,7 +284,7 @@ class SlotTypes:
         unchanged when nothing is known (see the module docstring).
         """
         out = tuple(args)
-        if not self._runs:
+        if not self._runs or type_token in _NEVER_REPLAYED:
             return out
         decl = self._decl_of(kind, int(tag))
         if decl is None:
