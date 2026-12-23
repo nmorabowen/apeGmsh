@@ -282,6 +282,11 @@ export function elementsOfDecl(s: State, path: DeclPath): readonly DeclPath[] {
   return indexOfModel(s).elementsByDecl.get(path) ?? [];
 }
 
+/** The elements in no physical group: an isolate of groups hides them too (#3421). */
+export function ungroupedElementsOf(s: State): DeclPath[] {
+  return Object.values(s.decls).filter((d) => d.element?.groups.length === 0).map((d) => d.path);
+}
+
 /**
  * Every element `DeclPath` that the current `s.selection.decls` highlights and
  * frames in the 3D viewport (expanding any selected group, label, material,

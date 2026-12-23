@@ -437,6 +437,32 @@ for (const [title, view] of Object.entries(VIEWS)) {
   });
 }
 
+test("#3421: an isolate of groups hides the elements in no group, reads back as that isolate, and show all brings them back", async () => {
+  // deform_2d: 18 boundary cells in no physical group.
+  const h = await opened(join(STAGED, "..", "deform_2d.h5"), join(STAGED, "..", "deform_2d.ladruno"));
+  const groups = Object.values(h.store.get().decls).filter((d) => d.kind === "physical_group").map((d) => d.path);
+  const loose = Object.values(h.store.get().decls).filter((d) => d.element?.groups.length === 0).map((d) => d.path);
+  assert.equal(loose.length, 18);
+  const pose = { eye: [0, 0, 10], target: [0, 0, 0], up: [0, 1, 0] } as CameraPose;
+  const back = () => viewShotOf(h.store.get(), pose);
+  const all = back().shot;
+  h.store.dispatch({ type: "isolate", decls: [groups[0]!] });
+  assert.ok(loose.every((e) => h.store.get().visibility.hidden.includes(e)));
+  assert.deepEqual([back().shot.isolate, back().outside.filter((o) => o.includes("hidden"))], [[groups[0]], []]);
+  // Every group: the ungrouped elements are hidden, so it is not the view of the whole model.
+  h.store.dispatch({ type: "isolate", decls: groups });
+  assert.deepEqual(back().shot.isolate, groups);
+  const d = describeSet(h.store.get(), []);
+  assert.deepEqual([sameView(back().shot, all, d, true), sameView(back().shot, all, d)], [false, true]);
+  // One of them shown again is a view no isolate says.
+  h.store.dispatch({ type: "setHidden", decls: [loose[0]!], hidden: false });
+  assert.deepEqual([back().shot.isolate, back().outside.some((o) => o.includes("not an isolate"))], [[], true]);
+  h.store.dispatch({ type: "showAll" });
+  assert.deepEqual(h.store.get().visibility.hidden, []);
+  h.effects.dispose();
+  h.host.close();
+});
+
 test("INV-3: an isolate reads back as an isolate", async () => {
   const r = await rig();
   const paths = describeSet(r.store.get(), []).groups.map((g) => g.path);

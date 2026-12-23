@@ -128,7 +128,7 @@ function isolatedElements(s: State): DeclPath[] | null {
 function isolatedGroups(s: State): DeclPath[] {
   const groups = groupsOf(s);
   const hidden = new Set(s.visibility.hidden);
-  if (hidden.size === 0 || ![...hidden].every((h) => groups.includes(h))) return [];
+  if (hidden.size === 0 || ![...hidden].every((h) => groups.includes(h) || s.decls[h]?.element?.groups.length === 0)) return [];
   return groups.filter((g) => !hidden.has(g));
 }
 
