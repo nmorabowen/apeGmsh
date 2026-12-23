@@ -63,9 +63,8 @@ a viewer, a script) imports **main's** apeGmsh unless it runs with `PYTHONPATH=<
   `gmsh.finalize()` in a fixture, and keep `tests/__init__.py` (without it `tests/opensees`
   shadowed the `opensees` module: #1055; guarded by `tests/test_import_namespacing.py`).
   Earlier leaks: 624a9c2c (gmsh refcount), #742 (a live-ops cache).
-- **Never run a process-killing native call in the shared pytest process**: a 3-D global
-  `recombine()`, or gmsh/openseespy from a worker thread. Use a subprocess or skip (3165568c, 06f82f9a: Linux
-  CI segfaults, 2026-08-17).
+- **Never run a process-killing native call in the shared pytest process**: a 3-D global `recombine()`, or
+  gmsh/openseespy from a worker thread. Use a subprocess or skip (3165568c, 06f82f9a: Linux CI segfaults, 2026-08-17).
 
 ## How work lands
 
