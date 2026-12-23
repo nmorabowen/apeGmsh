@@ -36,7 +36,7 @@ task, not just the ones with a tidy page yet.
 ## Solve (the OpenSees bridge)
 
 - **[Compute section properties for a custom section](section-properties.md)** — mesh a flat face, run `SectionProperties` (geometric / warping / plastic / stress), and bind it to the bridge with `ComputedSection`.
-- **[Author a section document](author-a-section-document.md)** — build a section as saveable, re-editable JSON (`SectionDocument`), open it in the Qt builder, run moment–curvature, and hand it to a frame model.
+- **[Author a section document](author-a-section-document.md)** — build a section as saveable, re-editable JSON (`SectionDocument`), run moment–curvature, and hand it to a frame model.
 - **[Run a static analysis](../concepts/opensees-bridge.md)** — drive a gravity/lateral static solve through `apeSees(fem)`.
 - **[Run a modal (eigenvalue) analysis](../examples/modal-analysis.md)** — set up mass, call `ops.eigen`, and pull periods and mode shapes.
 - **[Run a pushover](../concepts/opensees-bridge.md)** — displacement-controlled nonlinear static analysis to a target drift.
@@ -47,12 +47,11 @@ task, not just the ones with a tidy page yet.
 ## Results
 
 - **[Read a node's displacement and reactions](read-results.md)** — pull nodal results back by physical-group name.
-- **[Plot a deformed shape or contour](render-a-still.md)** — fill a slot, set the pose, `render()` a still off `results.session()` with no Qt.
-- **[Arrange panes, slots and time in code](../api/results-session.md)** — the `ResultsSession` document `results.viewer()` opens: panes, the seven-slot catalog, legends, snapshots.
-- **[View results in a notebook](../concepts/results.md)** — the kernel-safe `show_web` viewer.
+- **[Open a model or a run in apeGmshViewer](view-in-apegmshviewer.md)** — `g.mesh.viewer()`, `fem.viewer()`, `results.viewer()`, the files the app reads, and what a model must declare for each picture.
+- **[Render a deformed shape or contour](render-a-still.md)** — `fem.render`, `results.render` and `render_pack`: PNGs drawn by apeGmshViewer from a script.
 - **[Get results via MPCO (STKO)](results-mpco.md)** — record to `.mpco` and read with `Results.from_mpco(model_h5=...)`.
 - **[Choose how to get results](choose-results-strategy.md)** — the run × read decision: in-process vs export, and `from_native` / `from_recorders` / `from_mpco`.
-- **[Drive Studio / MCP habitat](studio-habitat.md)** — spawn MCP + Qt host, project root, file ownership, poll contract, cold start.
+- **[Drive Studio / MCP habitat](studio-habitat.md)** — spawn the MCP server, project root, file ownership, poll contract, cold start.
 
 ---
 

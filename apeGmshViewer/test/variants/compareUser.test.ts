@@ -53,6 +53,7 @@ import {
 } from "../../src/state/selectors.ts";
 import type { CompareIn, State, VariantsIn } from "../../src/state/types.ts";
 import { harness, until } from "../contour/harness.ts";
+import { deactivated } from "../spec/deactivated.ts";
 
 const VU10 = fileURLToPath(new URL("../fixtures/vu10/", import.meta.url));
 const VU19 = fileURLToPath(new URL("../fixtures/vu19/", import.meta.url));
@@ -141,12 +142,13 @@ async function compared(opts: { userFile?: string; study?: VariantsIn } = {}) {
     return readUserResultColumn(h5, req.path, UNCRACKED.model, UNCRACKED.results, list, req.name, req.component);
   });
   const { door, asked } = compareDoor(opts);
-  const runner = new VariantRunner(h.store, h.blobs, door, () => h.effects.currentStep());
+  // As app.ts wires them: the compare user result is kept in the window feed's holder, and drawn as any user result.
+  const runner = new VariantRunner(h.store, h.blobs, door, () => h.effects.currentStep(), feed.holder);
   const offs = [feed.start(), runner.start()];
   h.store.dispatch({ type: "variantsRead", study: opts.study ?? STUDY });
   h.store.dispatch({ type: "variantCompare", row: SLOT });
   await until(() => h.store.get().variants.compareUser?.status !== "reading" && h.store.get().variants.compareModel?.status === "ready", "the compare set's model and user file");
-  return { h, asked, windowReads, off: () => offs.forEach((o) => o()) };
+  return { h, asked, windowReads, held: () => feed.held, off: () => offs.forEach((o) => o()) };
 }
 
 const column = (g: { data: (number | null)[][] }) => g.data.map((row) => (row[0] === null ? NaN : row[0]!));
@@ -173,14 +175,14 @@ test("the compare slot lists the compare set's own cases, each with its own A6 v
 });
 
 test("Draw: the compare file's footfall ratio on the window's mesh by node id, never the window file's under the same name", async () => {
-  const { h, off, windowReads, asked } = await compared();
+  const { h, off, windowReads, asked, held: onHand } = await compared();
   // The window's own footfall is drawn first, through the window feed.
   h.store.dispatch({ type: "setColourBy", by: "contour" });
   h.store.dispatch({ type: "setContourField", field: "footfall", component: "ratio", source: "user" });
   await until(() => contourView(h.store.get()).state === "user", "the window's user result");
   const w = contourView(h.store.get());
   assert.equal(w.state === "user" && w.name, "footfall");
-  assert.deepEqual(Array.from(userResultOnHand(w as Extract<typeof w, { state: "user" }>)!.values), column(GOLDEN.window_footfall));
+  assert.deepEqual(Array.from(userResultOnHand(w as Extract<typeof w, { state: "user" }>, onHand())!.values), column(GOLDEN.window_footfall));
   // Now the compare set's footfall.
   h.store.dispatch({ type: "showCompareUser", pick: { name: "footfall", component: "ratio" } });
   assert.equal(userResultRequestOf(h.store.get()), null, "the window file is not read under a compare result");
@@ -189,7 +191,7 @@ test("Draw: the compare file's footfall ratio on the window's mesh by node id, n
     return v.state === "user" && v.name === "Cracked: footfall";
   }, "the compare user result");
   const v = contourView(h.store.get()) as Extract<ReturnType<typeof contourView>, { state: "user" }>;
-  const held = userResultOnHand(v)!;
+  const held = userResultOnHand(v, onHand())!;
   assert.deepEqual(Array.from(held.ids), GOLDEN.compare_footfall.ids);
   assert.deepEqual(Array.from(held.values), column(GOLDEN.compare_footfall));
   assert.equal(v.clim.min, Math.min(...column(GOLDEN.compare_footfall)));
@@ -204,19 +206,19 @@ test("Draw: the compare file's footfall ratio on the window's mesh by node id, n
   h.store.dispatch({ type: "showCompareUser", pick: null });
   await until(() => {
     const x = contourView(h.store.get());
-    return x.state === "user" && x.name === "footfall" && userResultOnHand(x) !== null;
+    return x.state === "user" && x.name === "footfall" && userResultOnHand(x, onHand()) !== null;
   }, "the window's user result again");
   assert.deepEqual(windowReads, ["footfall ratio", "footfall ratio"], "read again through the window's own door");
-  assert.deepEqual(Array.from(userResultOnHand(contourView(h.store.get()) as Extract<ReturnType<typeof contourView>, { state: "user" }>)!.values), column(GOLDEN.window_footfall));
+  assert.deepEqual(Array.from(userResultOnHand(contourView(h.store.get()) as Extract<ReturnType<typeof contourView>, { state: "user" }>, onHand())!.values), column(GOLDEN.window_footfall));
   off();
 });
 
 test("a legend field pick replaces a compare user result drawn, the same field as under it too; a refused pick keeps it (#2943)", async () => {
-  const { h, off } = await compared();
+  const { h, off, held: onHand } = await compared();
   const PICK = { name: "footfall", component: "ratio" };
   const compareDrawn = () => {
     const v = contourView(h.store.get());
-    return v.state === "user" && v.name === "Cracked: footfall" && userResultOnHand(v) !== null;
+    return v.state === "user" && v.name === "Cracked: footfall" && userResultOnHand(v, onHand()) !== null;
   };
   h.store.dispatch({ type: "setColourBy", by: "contour" });
   h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
@@ -233,10 +235,10 @@ test("a legend field pick replaces a compare user result drawn, the same field a
   assert.deepEqual([h.store.get().variants.shown, h.store.get().variants.shownRead], [null, null]);
   await until(() => {
     const x = contourView(h.store.get());
-    return x.state === "user" && x.name === "footfall" && userResultOnHand(x) !== null;
+    return x.state === "user" && x.name === "footfall" && userResultOnHand(x, onHand()) !== null;
   }, "the window's user result after the pick");
   const w = contourView(h.store.get()) as Extract<ReturnType<typeof contourView>, { state: "user" }>;
-  assert.deepEqual(Array.from(userResultOnHand(w)!.values), column(GOLDEN.window_footfall));
+  assert.deepEqual(Array.from(userResultOnHand(w, onHand())!.values), column(GOLDEN.window_footfall));
   // Draw the compare result again, then pick a nodal field from the legend's own rows.
   h.store.dispatch({ type: "showCompareUser", pick: PICK });
   await until(compareDrawn, "the compare user result again");
@@ -253,11 +255,11 @@ test("a legend field pick replaces a compare user result drawn, the same field a
 });
 
 test("Back's restoreView draws again the compare user result its memo held, and hides one drawn since (#2943 review F1)", async () => {
-  const { h, off } = await compared();
+  const { h, off, held: onHand } = await compared();
   const PICK = { name: "footfall", component: "ratio" };
   const compareDrawn = () => {
     const v = contourView(h.store.get());
-    return v.state === "user" && v.name === "Cracked: footfall" && userResultOnHand(v) !== null;
+    return v.state === "user" && v.name === "Cracked: footfall" && userResultOnHand(v, onHand()) !== null;
   };
   h.store.dispatch({ type: "setColourBy", by: "contour" });
   h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
@@ -289,14 +291,14 @@ test("Back's restoreView draws again the compare user result its memo held, and 
 test("Back draws a compare user result again only on the compare set it was drawn from, never on another holding the same name (#2943 delta review F1)", async () => {
   const OTHER = { index: 2, label: "Other" };
   const study: VariantsIn = { ...STUDY, rows: [...STUDY.rows, { index: 2, label: "Other", path: "other/plate_other.h5", params: { "Ie/Ig": 0.5 } }] };
-  const { h, off } = await compared({ study });
+  const { h, off, held: onHand } = await compared({ study });
   const PICK = { name: "footfall", component: "ratio" };
   h.store.dispatch({ type: "setColourBy", by: "contour" });
   h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
   h.store.dispatch({ type: "showCompareUser", pick: PICK });
   await until(() => {
     const v = contourView(h.store.get());
-    return v.state === "user" && v.name === "Cracked: footfall" && userResultOnHand(v) !== null;
+    return v.state === "user" && v.name === "Cracked: footfall" && userResultOnHand(v, onHand()) !== null;
   }, "Cracked's footfall");
   const memo = viewMemoOf(h.store.get(), null, UNCRACKED.model);
   // An offer whose shot names `compare: Other` opens that set (spec/compile.ts), and its user file lists footfall too.
@@ -410,7 +412,7 @@ test("VF2-d (#2956): a render spec names the compare result by variant plus entr
   h.store.dispatch({ type: "userRead", path: UNCRACKED.user, read: renamed(readUserSet(h5, UNCRACKED.user, UNCRACKED.model, UNCRACKED.results, list), "footfall", SHOWN) });
   const feed = new UserResultFeed(h.store, async (req) => readUserResultColumn(h5, req.path, UNCRACKED.model, UNCRACKED.results, list, req.name === SHOWN ? "footfall" : req.name, req.component));
   const { door } = compareDoor();
-  const runner = new VariantRunner(h.store, h.blobs, door, () => h.effects.currentStep());
+  const runner = new VariantRunner(h.store, h.blobs, door, () => h.effects.currentStep(), feed.holder);
   const offs = [feed.start(), runner.start()];
   h.store.dispatch({ type: "variantsRead", study: STUDY });
   assert.equal(h.store.get().variants.compare, null, "precondition: no compare set is open; the shot opens it");
@@ -439,11 +441,11 @@ test("VF2-d (#2956): a render spec names the compare result by variant plus entr
     return shownView(wait, shot, c.plan);
   };
   const entryOf = (shot: SpecShot) => {
-    const k = manifestEntry(h.store.get(), { shot, png: "s.png", image: [8, 8], camera: { eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1], fov: 30 }, layout: null, blobs: h.blobs, step: h.effects.currentStep() }).contour;
+    const k = manifestEntry(h.store.get(), { shot, png: "s.png", image: [8, 8], camera: { eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1], fov: 30 }, layout: null, blobs: h.blobs, step: h.effects.currentStep(), userResult: feed.held }).contour;
     assert.ok(k?.drawn, JSON.stringify(k));
     return k;
   };
-  const values = () => Array.from(userResultOnHand(contourView(h.store.get()) as Extract<ReturnType<typeof contourView>, { state: "user" }>)!.values);
+  const values = () => Array.from(userResultOnHand(contourView(h.store.get()) as Extract<ReturnType<typeof contourView>, { state: "user" }>, feed.held)!.values);
 
   // Cracked's footfall, by variant plus entry: the compare set is opened, its file read, and its column drawn.
   const cmp = shotOf({ compare: "Cracked", contour: { field: "footfall", component: "ratio", source: "user" } });
@@ -452,6 +454,12 @@ test("VF2-d (#2956): a render spec names the compare result by variant plus entr
   assert.deepEqual(values(), column(GOLDEN.compare_footfall), "the compare file's values");
   const a = entryOf(cmp);
   assert.deepEqual(a.user, { name: SHOWN, basis: "model", compare: { variant: "Cracked", entry: "footfall" } });
+  // #3408: a column contour (a user result's, as a combination's and a difference's) measures what the step on screen leaves drawn.
+  const half = deactivated(h.store.get(), h.blobs, h.effects.currentStep() ?? { stage: 0, step: 0, nodal: {} }, (id) => id % 2 === 0);
+  const k = manifestEntry(h.store.get(), { shot: cmp, png: "s.png", image: [8, 8], camera: { eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1], fov: 30 }, layout: null, blobs: h.blobs, step: half.step, userResult: feed.held }).contour;
+  assert.ok(k?.drawn, JSON.stringify(k));
+  assert.ok(half.nodes.size > 0 && half.nodes.size < a.no_data.of, `the step leaves ${half.nodes.size} of ${a.no_data.of} nodes drawn`);
+  assert.equal(k.no_data.of, half.nodes.size);
 
   // The next shot starts with no compare result (BASE_EVENTS' showCompareUser(null)): a shot with no contour
   // picks no field, so nothing but the base view can end it.
@@ -493,7 +501,7 @@ test("VF2-d (#2956): a compare set that does not open refuses the compare result
   const h = harness();
   if (!(await h.effects.open(UNCRACKED.model))) throw new Error("the window model did not load");
   const { door } = compareDoor();
-  const runner = new VariantRunner(h.store, h.blobs, { ...door, variantsCompare: async () => ({ ok: false, reason: "the compare set's results did not open" }) }, () => null);
+  const runner = new VariantRunner(h.store, h.blobs, { ...door, variantsCompare: async () => ({ ok: false, reason: "the compare set's results did not open" }) }, () => null, { current: null });
   const off = runner.start();
   h.store.dispatch({ type: "variantsRead", study: STUDY });
   const v = validateSpec({ spec: "apegmsh-view/1", files: { model: UNCRACKED.model, variants: STUDY.manifest }, shots: [{ name: "s", compare: "Cracked", contour: { field: "footfall", component: "ratio", source: "user" } }] });
@@ -514,5 +522,5 @@ test("fail closed: a variant door without the compare doors is a broken build", 
   const h = harness();
   const { door } = compareDoor();
   const { compareUserRead: _drop, ...partial } = door;
-  assert.throws(() => new VariantRunner(h.store, h.blobs, partial as unknown as VariantDoor, () => null), /has no compareUserRead/);
+  assert.throws(() => new VariantRunner(h.store, h.blobs, partial as unknown as VariantDoor, () => null, { current: null }), /has no compareUserRead/);
 });

@@ -89,10 +89,14 @@ from ._composites import (
     NodeResultsComposite,
 )
 from ._inspect import ResultsInspect
+from .._removed import removed_attributes
+from ._aem import AemResultsComposite
 from ._particles import ParticleResultsComposite
 from .readers._protocol import EigenMode, ResultsReader, StageInfo
 
 if TYPE_CHECKING:
+    import subprocess
+
     from apeGmsh.assess import AssessmentReport
     from ..mesh.FEMData import FEMData
     from ..opensees._internal.lineage import Lineage
@@ -281,68 +285,6 @@ def _resolve_results_kind(kind: str, path: Any) -> str:
     )
 
 
-def _start_subprocess_monitor(handle: Any, args: list[str]) -> None:
-    """Spawn a daemon thread that waits on ``handle`` and surfaces
-    a non-zero exit code to stderr.
-
-    Closes the silent-failure window the May 2026 audit identified:
-    :meth:`Results._spawn_viewer_subprocess` returns a fire-and-forget
-    :class:`subprocess.Popen`; without this monitor, a child failure
-    (corrupt file, missing dependency, ``__main__.sys.exit(2)``) is
-    invisible to the parent kernel.  PR1 fixed the specific
-    MPCO-without-model-h5 path; this monitor catches the general case.
-
-    The monitor uses :meth:`Popen.wait` (no busy-poll, no CPU cost) on
-    a daemon thread (dies with the parent — no shutdown hook needed).
-    Exit code 0 is silent; non-zero prints a single line with the
-    code and the argv that was launched.  Crucially, the monitor
-    never *raises* — surfacing-to-stderr is the right escalation
-    level for a fire-and-forget IPC pattern.
-    """
-    import sys
-    import threading
-
-    def _wait_and_report() -> None:
-        try:
-            rc = handle.wait()
-        except Exception as exc:
-            print(
-                f"[apeGmsh] viewer subprocess monitor failed: {exc!r}",
-                file=sys.stderr, flush=True,
-            )
-            return
-        if rc != 0:
-            print(
-                f"[apeGmsh] viewer subprocess exited with code {rc}; "
-                f"argv={args!r}",
-                file=sys.stderr, flush=True,
-            )
-
-    threading.Thread(
-        target=_wait_and_report,
-        daemon=True,
-        name="apeGmsh-viewer-monitor",
-    ).start()
-
-
-def _in_notebook_kernel() -> bool:
-    """True when running inside a Jupyter / IPython ZMQ kernel.
-
-    The blocking Qt viewer freezes (and often kills) such a kernel, so
-    :meth:`Results.viewer` defaults to the subprocess path there.
-    The class-name probe is the standard idiom: ``ZMQInteractiveShell``
-    is the notebook / lab / VS Code kernel, ``TerminalInteractiveShell``
-    is plain ``ipython`` in a terminal — where blocking is fine and the
-    subprocess hop would only cost ergonomics.
-    """
-    try:
-        from IPython import get_ipython
-    except Exception:
-        return False
-    shell = get_ipython()
-    return type(shell).__name__ == "ZMQInteractiveShell"
-
-
 def _same_file(a: Path, b: Path) -> bool:
     """Whether two paths name one file; a path that cannot be read is not the same."""
     try:
@@ -363,6 +305,17 @@ class Results:
     instances additionally expose ``.eigenvalue``, ``.frequency_hz``,
     ``.period_s``, ``.mode_index``.
     """
+
+    # V5 (2026-12-16): the Qt results session, the VTK animation export
+    # and the trame web viewer left with the Qt/PyVista stack.
+    __getattr__ = removed_attributes("results", {
+        "session": "results.viewer() opens the results in apeGmshViewer; "
+                   "results.render(path) or results.render_pack(dir) writes stills",
+        "export_animation": "no replacement yet: results.render(path, step=N) "
+                            "writes one still per step",
+        "show_web": "results.viewer() opens the results in apeGmshViewer",
+        "serve_web": "results.viewer() opens the results in apeGmshViewer",
+    })
 
     def __init__(
         self,
@@ -410,6 +363,8 @@ class Results:
         self.elements = ElementResultsComposite(self)
         # MPM particle outputs of a .ladruno (ADR 0134 D4).
         self.particles = ParticleResultsComposite(self)
+        # AEM rigid-block and dual-interface outputs of a .ladruno (ADR 0142 D4).
+        self.aem = AemResultsComposite(self)
         self.inspect = ResultsInspect(self)
         self._plot: Optional["ResultsPlot"] = None
 
@@ -919,9 +874,9 @@ class Results:
         ``from_fem`` materialises a neutral-only ``model.h5`` from ``fem``
         (cached, keyed by ``fem.snapshot_id``) and binds it to the reader
         for ``path``.  Materialising a file — rather than an in-memory
-        model — is deliberate: it sets ``model_path`` so the non-blocking
-        / web viewers work (they forward ``--model-h5``), not just data
-        access.
+        model — is deliberate: it sets ``model_path`` so a reader that
+        needs the model file (the stills, ``--model-h5``) works, not just
+        data access.
 
         Parameters
         ----------
@@ -1780,6 +1735,22 @@ class Results:
         if hasattr(self._reader, "close"):
             self._reader.close()
 
+    def reopen(self) -> None:
+        """Re-open a live results file and re-scan ``INFO`` and stages.
+
+        Handles in-place SWMR upgrades where a later stage adds AEM or
+        ``-active`` and updates ``INFO/FORMAT_MINOR_VERSION`` from ``1`` to
+        ``4`` (ADR 0142 Slice 5 / Round 14).
+        """
+        reopen = getattr(self._reader, "reopen", None)
+        if reopen is None:
+            raise TypeError(
+                f"Results.reopen() is not supported by reader "
+                f"{type(self._reader).__name__}."
+            )
+        reopen()
+        self._stages_cache = None
+
     def __enter__(self) -> "Results":
         return self
 
@@ -1794,10 +1765,8 @@ class Results:
     def demo(cls, **kwargs) -> "Results":
         """Return a ready-to-view demo :class:`Results` (cantilever pushover).
 
-        Zero-setup sample data so ``Results.demo().show_web()`` (or
-        ``.viewer()``) renders without supplying an ``.mpco`` /
-        ``model.h5`` pair — handy for docs, smoke tests, and trying the
-        viewer. A real ``apeSees``-emitted model with a synthetic, ramped
+        Zero-setup sample data without supplying an ``.mpco`` /
+        ``model.h5`` pair — handy for docs and smoke tests. A real ``apeSees``-emitted model with a synthetic, ramped
         cantilever deflection (no OpenSees solve). See
         :func:`apeGmsh.results.make_demo_results` for the keyword options
         (``length`` / ``n_elements`` / ``n_steps`` / ``tip_drift`` /
@@ -1849,231 +1818,25 @@ class Results:
     # Viewer
     # ------------------------------------------------------------------
 
-    def session(self):
-        """The presentation session for these results (ADR 0098 §1).
+    def viewer(self) -> "Optional[subprocess.Popen[bytes]]":
+        """Open these results in apeGmshViewer and return at once.
 
-        Presentation with no window: a ``ResultsSession`` (from
-        ``apeGmsh.results.session``) bound to this broker, booted with
-        the default picture — ONE empty mesh view (grey analysis mesh,
-        no slots, no legends). Configure it (slots, deform, time), then
-        ``s.render("a.png")`` for a still; the Qt client (``s.show()``)
-        arrives at S2 and ``viewer()`` flips onto it at S6.
+        Starts the app on the ``.ladruno`` :attr:`path` names; the app
+        pairs it with the ``<stem>.h5`` model beside it (write that with
+        ``ops.h5(path)``). Our viewer is ladruno only (#2655): any other
+        source, and an in-memory Results, is refused with
+        :class:`ValueError` naming the way to a ``.ladruno``. Returns the
+        app's process, or ``None`` (and the ``[skip viewer]`` notice)
+        under ``APEGMSH_SKIP_VIEWER=1``.
 
-        **Persisted section cuts boot as view clips** (ADR 0098 S6b).
-        The retired ``section_cut`` diagram kind took its auto-load
-        contract with it, but not the contract itself: cuts persisted
-        under ``/opensees/cuts/`` come back on the booted view as
-        clips. Only the ones that translate honestly do — a cut that
-        named a strict subset of the model's elements, or that carries
-        a bounding polygon, cuts LESS than a view clip does, so it is
-        skipped with one ``[session]`` line rather than silently
-        widening what disappears from the screen. Reading the cuts can
-        never fail this call: a bad zone is a line, not a traceback.
+        The app is Windows-only today: elsewhere, or when it is not
+        installed, this raises ``FileNotFoundError`` saying how to
+        install it (:func:`apeGmsh.agent_view.find_viewer`). For a
+        picture in a script, use :meth:`render` or :meth:`render_pack`.
         """
-        from .session import ResultsSession
-        from .session._cuts import attach_persisted_cuts
+        from ._app_stills import open_results
+        return open_results(self)
 
-        s = ResultsSession(results=self)
-        view = s.add_view()
-        try:
-            notices = attach_persisted_cuts(self, view)
-        except Exception as exc:  # noqa: BLE001 - the session always boots
-            notices = (
-                f"persisted section cuts could not be loaded as view "
-                f"clips: {type(exc).__name__}: {exc}",
-            )
-        for notice in notices:
-            print(f"[session] {notice}")
-        return s
-
-    def viewer(
-        self,
-        *,
-        blocking: "Optional[bool]" = None,
-        title: Optional[str] = None,
-        restore_session: "bool | str" = "prompt",
-        save_session: bool = True,
-    ):
-        """Open the post-solve results window on a ``ResultsSession``.
-
-        Sugar for :meth:`session` + ``show()`` (ADR 0098 §1, flipped at
-        S6a). The one-liner is unchanged; what it opens is not. A
-        :class:`~apeGmsh.results.session.ResultsSession` is the
-        document — tiled mesh and plot panes, each with the closed §4
-        slot catalog — and the window is a client that projects it. The
-        retired Geometry / Composition / Diagram window is gone from
-        this door. Everything the window does, a script can do to the
-        same object::
-
-            s = results.session()   # the document, no window
-            s.render("a.png")       # a still, no Qt
-            results.viewer()        # the human one-liner
-
-        Parameters
-        ----------
-        blocking
-            ``None`` (default) — auto: ``True`` in scripts and the
-            plain CLI, ``False`` inside a Jupyter / IPython ZMQ kernel,
-            where the blocking Qt loop would freeze (often kill) the
-            kernel. A hand-built, in-memory Results (no backing file)
-            in a notebook cannot spawn a subprocess and raises
-            :class:`RuntimeError` naming the ``from_*`` constructors to
-            open it from a file instead. The notebook path announces
-            itself with one line.
-            ``True`` — open the window in-process and block the calling
-            thread until it closes. Matches the signature of
-            :meth:`g.mesh.viewer` and :meth:`g.model.viewer`.
-            ``False`` — spawn a subprocess via
-            ``python -m apeGmsh.viewers <path>`` so the notebook /
-            kernel can keep running. Requires that the Results was
-            opened from disk (``self._path`` is set); raises
-            :class:`RuntimeError` for in-memory Results.
-        title
-            Optional window title; defaults to ``"Results — <filename>"``.
-        restore_session
-            What to do with a session snapshot saved beside the results
-            file. ``True`` restores silently, ``False`` ignores it,
-            ``"prompt"`` (default) asks. No effect for in-memory
-            Results, which have no file to sit beside.
-        save_session
-            If ``True`` (default), the session — panes, slots, pose,
-            time link, selection — is written to
-            ``<results>.viewer-session.json`` when the window closes.
-            ``False`` disables auto-save. Auto-save also disarms itself
-            for a window that could not read an existing file there, so
-            the unreadable file survives (INV-SESSION-OPEN, see
-            ``apeGmsh.results.session._boot``).
-
-        Returns
-        -------
-        ResultsSession
-            The session the window projected, **after** the window
-            closes (blocking). Still live: query it, render stills off
-            it, snapshot it.
-        subprocess.Popen
-            The spawned process handle (non-blocking). Deliberately not
-            unified with the blocking return — a session in this
-            process is not what the child window is showing.
-        None
-            If ``APEGMSH_SKIP_VIEWER`` is set in the environment. This
-            lets the same cell run under ``jupyter nbconvert --execute``
-            or in CI without spawning a GUI window.
-
-        Raises
-        ------
-        RuntimeError
-            Auto mode (``blocking=None``) inside a notebook kernel on an
-            in-memory Results (``_path is None``): there is no file for
-            ``python -m apeGmsh.viewers`` to open. Open the results with
-            :meth:`from_native`, :meth:`from_mpco`, :meth:`from_ladruno`,
-            :meth:`from_recorders` or :meth:`from_fem`. Nothing is
-            converted to a temporary file: the reader protocol does not
-            carry everything a native ``.h5`` needs, so a conversion
-            would lose data (#1664).
-
-        Notes
-        -----
-        The v13 ``<results>.viewer-session.json`` written by the retired
-        window is not restorable (ADR 0098 Consequences). The first
-        flipped open says so in one line and renames it aside to
-        ``.legacy`` — never overwriting it, and never overwriting an
-        aside that is already there.
-
-        ``cuts=`` is retired with the diagram ontology (§1): a cut plane
-        is clip state on a view. Build cuts with :mod:`apeGmsh.cuts` and
-        add them as clips — ``results.session()`` then ``view.add_clip``.
-        """
-        import os
-        if os.environ.get("APEGMSH_SKIP_VIEWER"):
-            print("[skip viewer] APEGMSH_SKIP_VIEWER set")
-            return None
-        if blocking is None:
-            if not _in_notebook_kernel():
-                blocking = True
-            elif self._path is None:
-                raise RuntimeError(
-                    "Results.viewer(): a notebook kernel needs the viewer "
-                    "in a separate process, and this Results is in-memory "
-                    "(no backing file) so there is nothing for that "
-                    "process to open. Open it from a file with "
-                    "Results.from_native(path), Results.from_mpco(path), "
-                    "Results.from_recorders(spec, output_dir, fem=fem), "
-                    "Results.from_fem(fem, path) or another "
-                    "Results.from_* constructor, then call viewer() again. "
-                    "(blocking=True opens the Qt window in-process, but "
-                    "that kills a Jupyter kernel.)"
-                )
-            else:
-                print(
-                    "[viewer] notebook kernel detected — spawning the "
-                    "viewer as a separate process so the kernel keeps "
-                    "running (pass blocking=True to open it in-process)."
-                )
-                blocking = False
-        if not blocking:
-            handle = self._spawn_viewer_subprocess(
-                title=title,
-                restore_session=restore_session,
-                save_session=save_session,
-            )
-            # The subprocess opens its own NativeReader against the
-            # path; the parent kernel's reader is no longer needed for
-            # rendering. Close it here so the user can re-run a capture
-            # script (which deletes / recreates the same .h5) without
-            # hitting ``PermissionError: file is being used by another
-            # process`` — Windows refuses to unlink a file that any
-            # process has open, even read-only.
-            #
-            # If the user wants to keep querying ``results`` after the
-            # spawn, they can re-bind via ``Results.from_native(path)``.
-            try:
-                self.close()
-            except Exception:
-                pass
-            return handle
-        return self._show_session_window(
-            title=title,
-            restore_session=restore_session,
-            save_session=save_session,
-        )
-
-    def _show_session_window(
-        self,
-        *,
-        title: Optional[str],
-        restore_session: "bool | str",
-        save_session: bool,
-    ):
-        """The blocking half of :meth:`viewer` — boot, show, save.
-
-        Split out so the S6a open policy has one body whether it is
-        reached from ``viewer()`` or from the ``python -m
-        apeGmsh.viewers`` child, and so a test can drive the policy
-        without going through the notebook / subprocess branching
-        above.
-
-        Save-on-close needs no Qt hook: ``show(blocking=True)`` returns
-        once the window has closed, and closing disposes WIDGETS — the
-        session IR is untouched — so writing here writes what was on
-        screen.
-        """
-        from .session._boot import announce, boot_session, save_on_close
-
-        confirm = None
-        if restore_session == "prompt":
-            from ..viewers.session._restore_prompt import confirm_restore
-            confirm = confirm_restore
-
-        boot = boot_session(
-            self,
-            restore=restore_session,
-            save=save_session,
-            confirm=confirm,
-        )
-        announce(boot)
-        boot.session.show(blocking=True, title=title)
-        save_on_close(boot)
-        return boot.session
 
     def render(
         self,
@@ -2086,18 +1849,19 @@ class Results:
         camera: "Optional[str]" = None,
         window_size: tuple[int, int] = (1280, 720),
     ) -> "Optional[Path]":
-        """Write one offscreen still (ADR 0094 S1).
+        """Write one still drawn by apeGmshViewer (ADR 0094 S1, ADR 0128).
 
-        Drawn by :meth:`ResultsSession.render` (X2-d): ``view`` is
-        translated into one session mesh view (slots, pose, instant)
-        and rendered VTK-offscreen — no Qt window, no event loop, no
-        ``setup(plotter, director)``. ``view`` is a closed set:
-        ``mesh`` / ``contour`` / ``deformed`` / ``reactions``.
+        ``view`` is a closed set: ``mesh`` / ``contour`` / ``deformed``
+        (``reactions`` is refused, parity plan G1). Each still is one
+        ``apegmsh-view/1`` shot of the ``.ladruno`` :attr:`path` names
+        and the ``<stem>.h5`` beside it; any other source is refused
+        (R22b). ``deform=`` warps by displacement only; ``deformed`` with
+        no scale is auto-scaled.
 
         The stage drawn is the scope of ``results.stage(s)`` (or
         ``results.modes[i]``), else the only stage; an unscoped
-        multi-stage Results draws its LAST stage. ``step`` indexes that
-        stage.
+        multi-stage Results draws its LAST stage and warns. ``step``
+        indexes that stage.
 
         ``camera=`` defaults to ``xy`` for a planar model, ``iso``
         otherwise (ADR 0094 Amendment 3); pass it explicitly to
@@ -2105,11 +1869,11 @@ class Results:
 
         Returns the written :class:`~pathlib.Path`, or ``None`` (and
         prints the ``[skip viewer]`` notice) under
-        ``APEGMSH_SKIP_VIEWER=1`` or with no GL.
+        ``APEGMSH_SKIP_VIEWER=1``. Raises ``FileNotFoundError`` without
+        the app (Windows-only today) and ``AgentViewError`` when the app
+        refuses the shot.
         """
-        from apeGmsh.viewers.session._results_stills import (
-            render_results_still,
-        )
+        from ._app_stills import render_results_still
         return render_results_still(
             self, path,
             view=view, component=component, step=step,
@@ -2123,229 +1887,24 @@ class Results:
         camera: "Optional[str]" = None,
         window_size: tuple[int, int] = (1280, 720),
     ) -> tuple[Path, ...]:
-        """Write the canned report pack (ADR 0094 S3).
+        """Write the canned report pack, drawn by apeGmshViewer (ADR 0094 S3).
 
-        Each still is a :meth:`render` call, so the pack is drawn by
-        :meth:`ResultsSession.render` too. Returns the tuple of written paths, or ``()`` under
-        ``APEGMSH_SKIP_VIEWER=1`` / no GL (and prints the
-        ``[skip viewer]`` notice). Closed ``view=`` set only; no
-        ``setup()``. There is no ``fem.render_pack``. The stage is
-        :meth:`render`'s: a stage-scoped Results packs that stage.
+        One ``apegmsh-view/1`` spec: ``mesh.png``, then ``contour.png``
+        and ``deformed.png`` (default component, last step; the deformed
+        still only with a recorded displacement), the app's
+        ``manifest.json``, and ``history.png`` (matplotlib, at the
+        extrema node). Returns the written PNG paths, or ``()`` under
+        ``APEGMSH_SKIP_VIEWER=1`` (and prints the ``[skip viewer]``
+        notice). The source and the stage are :meth:`render`'s. There is
+        no ``fem.render_pack``.
 
         ``camera=`` defaults to ``xy`` for a planar model, ``iso``
         otherwise (ADR 0094 Amendment 3); pass it explicitly to
         override.
         """
-        from apeGmsh.viewers.session._results_stills import (
-            render_results_pack,
-        )
+        from ._app_stills import render_results_pack
         return render_results_pack(
             self, out_dir, camera=camera, window_size=window_size,
-        )
-
-    def export_animation(
-        self,
-        path: "str | Any",
-        *,
-        fps: int = 30,
-        step_stride: int = 1,
-        stage: "Optional[str]" = None,
-        deform: "Optional[Any]" = None,
-        camera: "Optional[Any]" = None,
-        window_size: "Optional[tuple[int, int]]" = (1280, 720),
-        setup: "Optional[Any]" = None,
-    ):
-        """Render the time history to a video / GIF without a GUI session.
-
-        Re-steps one :class:`~apeGmsh.results.session.ResultsSession`
-        mesh view (the ``results.session()`` picture) through an
-        offscreen plotter: the scene is realized once, then each
-        captured step moves the session instant and re-steps the pane
-        in place. No Qt window and no event loop. Frames are encoded to
-        the format chosen by ``path``'s suffix: ``.mp4`` (H.264, needs
-        the ``apegmsh[animation]`` extra) or ``.gif`` (Pillow, no
-        extra). A failed frame leaves no file at ``path``.
-
-        Parameters
-        ----------
-        path
-            Output file. Suffix selects the format (``.mp4`` / ``.gif``).
-        fps
-            Frames per second of the output.
-        step_stride
-            Capture every N-th step (plus always the last). Useful to
-            keep long histories short.
-        stage
-            Stage id/name to animate. Defaults to this Results' own
-            stage (``results.stage(...)``), else the only stage; with
-            several stages and none picked it raises.
-        deform
-            Deformed-shape scaling. A number applies that scale to the
-            ``"displacement"`` field; a ``(field, scale)`` pair selects
-            another field. ``None`` (default) renders the undeformed
-            mesh.
-        camera
-            ``"iso"`` / ``"xy"`` / ``"xz"`` / ``"yz"``, or an explicit
-            value assigned to ``plotter.camera_position``. ``None``
-            uses the still rule: ``xy`` for a planar model, ``iso``
-            otherwise.
-        window_size
-            ``(width, height)`` of the rendered frames. ``None`` uses
-            ``(1280, 720)``.
-        setup
-            Optional ``callback(plotter, view)`` invoked once after the
-            first frame's scene is built and the camera applied, before
-            capture. ``view`` is the session's
-            :class:`~apeGmsh.results.session.MeshView`: fill a slot
-            (``view.contour = Contour("displacement_x")``) and the
-            pane is realized again before the first frame. Before
-            X2-b (#1663) the second argument was the retired
-            ``ResultsDirector``; a callback still written against it
-            fails loudly.
-
-        Returns
-        -------
-        pathlib.Path
-            The resolved output path, or ``None`` when
-            ``APEGMSH_SKIP_VIEWER`` is set or no GL context is
-            available.
-        """
-        import os
-        if os.environ.get("APEGMSH_SKIP_VIEWER"):
-            print("[skip viewer] APEGMSH_SKIP_VIEWER set")
-            return None
-        from apeGmsh.viewers.session._animation import (
-            export_session_animation,
-        )
-
-        from .session import Deform
-
-        if stage == "__all__":
-            # The director's combined stage (every stage on one
-            # concatenated time axis). The session has one instant per
-            # (stage, step), so there is no combined animation to draw.
-            names = [s.name for s in self._all_stages()]
-            raise ValueError(
-                "export_animation: stage='__all__' (all stages on one "
-                "time axis) is no longer supported. Animate one stage "
-                f"at a time with stage=<id or name> (have: {names})."
-            )
-        # stage= wins, then this Results' own scope (``.stage()``), then
-        # the only stage; several stages and no pick refuse and name
-        # ``stage=`` (the director animated nothing there either).
-        try:
-            stage_id = self._resolve_stage(stage)
-        except RuntimeError as exc:
-            raise RuntimeError(
-                f"export_animation: no stage to animate — {exc}"
-            ) from exc
-        session = self.session()
-        view = session.panes[0]
-        if deform is not None:
-            if isinstance(deform, (tuple, list)):
-                d_field, d_scale = deform[0], float(deform[1])
-            else:
-                d_field, d_scale = "displacement", float(deform)
-            view.deform = Deform(field=d_field, scale=d_scale)
-        return export_session_animation(
-            session, view, path,
-            stage_id=stage_id, fps=fps, step_stride=step_stride,
-            camera=camera, window_size=window_size, setup=setup,
-        )
-
-    def show_web(
-        self,
-        *,
-        stage: "Optional[str]" = None,
-        show: bool = True,
-        controls: bool = True,
-        render_mode: str = "client",
-    ):
-        """Open the view-only web / Jupyter results viewer (ADR 0042 R-C).
-
-        Renders the FEM substrate plus any diagrams the director holds
-        through a ``pyvista.trame`` backend — the kernel-safe path that
-        replaces the blocking Qt :meth:`viewer` in a notebook. View-only
-        (picking is deferred to R-D), but with a step slider + per-layer
-        visibility checkboxes when ``ipywidgets`` is available.
-
-        No results file handy? ``Results.demo().show_web()`` renders a
-        zero-setup cantilever-pushover sample.
-
-        Parameters
-        ----------
-        stage
-            Stage id or name to activate; defaults to the first stage.
-        show
-            When ``True`` (default), display inline immediately. When
-            ``False``, return the :class:`~apeGmsh.viewers.web_viewer.WebViewer`
-            unshown so diagrams can be added via ``viewer.director`` first.
-        controls
-            When ``True`` (default), stack an ``ipywidgets`` control panel
-            (step slider + layer toggles) above the view. Degrades to a
-            bare view if ``ipywidgets`` is absent.
-        render_mode
-            ``"client"`` (default) renders in the browser via WebGL — fast
-            camera interaction. ``"server"`` renders on the kernel and
-            streams images (laggy, most VTK-feature-complete; for very
-            large models). ``"hybrid"`` is pyvista's ``trame`` backend with
-            a local/remote toggle in the toolbar.
-
-        Returns
-        -------
-        WebViewer
-            The viewer handle (``.director`` / ``.set_step`` / ``.show``).
-        """
-        from ..viewers.web_viewer import show_web as _show_web
-        return _show_web(
-            self, stage=stage, show=show, controls=controls,
-            render_mode=render_mode,
-        )
-
-    def serve_web(
-        self,
-        *,
-        stage: "Optional[str]" = None,
-        render_mode: str = "client",
-        port: "Optional[int]" = None,
-        open_browser: bool = True,
-        title: str = "apeGmsh",
-        **start_kwargs,
-    ):
-        """Serve the results as a standalone trame web app (ADR 0042 R-C).
-
-        The non-Jupyter counterpart of :meth:`show_web`: builds a vuetify3
-        single-page app (the FEM view plus a step slider and per-layer
-        switches) and serves it at a local URL, opening a browser tab and
-        blocking until stopped (Ctrl-C). In a notebook use :meth:`show_web`
-        instead.
-
-        Parameters
-        ----------
-        stage
-            Stage id or name to activate; defaults to the first stage.
-        render_mode
-            ``"client"`` (default), ``"server"``, or ``"hybrid"`` — see
-            :meth:`show_web`.
-        port
-            Port to serve on; ``None`` lets trame pick one.
-        open_browser
-            Open a browser tab at the served URL.
-        title
-            App title shown in the toolbar.
-        **start_kwargs
-            Passed through to the trame ``server.start`` (e.g.
-            ``exec_mode``).
-
-        Returns
-        -------
-        WebViewer
-            The viewer handle.
-        """
-        from ..viewers.web_viewer import serve_web as _serve_web
-        return _serve_web(
-            self, stage=stage, render_mode=render_mode, port=port,
-            open_browser=open_browser, title=title, **start_kwargs,
         )
 
     # ------------------------------------------------------------------
@@ -2404,7 +1963,7 @@ class Results:
         sidecar (default ``<results>.defs.json``).
 
         Reloaded automatically by :meth:`from_native` / :meth:`from_mpco`
-        / :meth:`from_ladruno`, and carried to the subprocess viewer.
+        / :meth:`from_ladruno`.
         Raises for an in-memory Results with no ``path=`` given.
         """
         import json
@@ -2453,97 +2012,10 @@ class Results:
 
     @staticmethod
     def _default_defs_path(results_path: "str | Path") -> Path:
-        """Sidecar path carrying custom definitions to the subprocess —
-        deliberately NOT ``<results>.viewer-session.json`` (owned by the
-        diagram session machinery, overwritten on close)."""
+        """Default sidecar path of the custom scalar definitions:
+        ``<results>.defs.json``."""
         return Path(str(results_path) + ".defs.json")
 
-    def _build_viewer_argv(
-        self,
-        *,
-        title: Optional[str],
-        python_exe: Optional[str] = None,
-        defs_path: "Optional[Path]" = None,
-        restore_session: "bool | str" = "prompt",
-        save_session: bool = True,
-    ) -> list[str]:
-        """Build the argv for ``python -m apeGmsh.viewers``.
-
-        Factored out of :meth:`_spawn_viewer_subprocess` so the wire
-        contract between parent and child is testable without
-        launching a real subprocess.  Emits ``--model-h5`` iff
-        :attr:`_model_path` is set (MPCO-opened Results) — the
-        child's ``__main__.py`` exits(2) on ``.mpco`` paths without
-        that flag.  Emits ``--defs`` iff ``defs_path`` is supplied
-        (custom scalar definitions, ADR 0076).
-
-        ``--restore-session`` / ``--no-save-session`` carry the S6a
-        open policy across the argv hop. Before the flip they did not
-        exist and the child silently used the defaults, so
-        ``viewer(blocking=False, save_session=False)`` saved anyway —
-        a documented promise the subprocess path did not keep. Only
-        the non-default values are emitted, so the common argv is
-        unchanged.
-        """
-        import sys
-        if self._path is None:
-            raise RuntimeError(
-                "In-memory Results cannot launch in a subprocess. Open "
-                "the Results from disk via Results.from_native(path) or "
-                "Results.from_mpco(path), or open the window in-process "
-                "with results.viewer(blocking=True) outside a notebook "
-                "kernel."
-            )
-        args = [
-            python_exe or sys.executable,
-            "-m", "apeGmsh.viewers",
-            str(self._path),
-        ]
-        if title is not None:
-            args.extend(["--title", title])
-        if self._model_path is not None:
-            args.extend(["--model-h5", str(self._model_path)])
-        if defs_path is not None:
-            args.extend(["--defs", str(defs_path)])
-        if restore_session != "prompt":
-            args.extend([
-                "--restore-session",
-                {True: "yes", False: "no"}[bool(restore_session)],
-            ])
-        if not save_session:
-            args.append("--no-save-session")
-        return args
-
-    def _spawn_viewer_subprocess(
-        self,
-        *,
-        title: Optional[str],
-        restore_session: "bool | str" = "prompt",
-        save_session: bool = True,
-    ):
-        """Launch ``python -m apeGmsh.viewers <path>`` and return the Popen.
-
-        A daemon thread monitors the child's exit code and surfaces
-        non-zero exits to stderr (see :func:`_monitor_subprocess`).
-        Without this, a child failure (corrupt file, missing dep,
-        ``sys.exit(2)`` from ``__main__``) is invisible to the
-        parent — the fire-and-forget ``Popen`` swallows the failure
-        entirely.  PR1 fixed the specific MPCO-without-model-h5
-        case; this monitor catches the general case.
-        """
-        import subprocess
-        defs_path: "Optional[Path]" = None
-        if self._definitions_payload():
-            defs_path = self.save_definitions()
-        args = self._build_viewer_argv(
-            title=title,
-            defs_path=defs_path,
-            restore_session=restore_session,
-            save_session=save_session,
-        )
-        handle = subprocess.Popen(args)
-        _start_subprocess_monitor(handle, args)
-        return handle
 
     # ------------------------------------------------------------------
     # Display
@@ -2677,6 +2149,7 @@ class Results:
         new.nodes = NodeResultsComposite(new)
         new.elements = ElementResultsComposite(new)
         new.particles = ParticleResultsComposite(new)
+        new.aem = AemResultsComposite(new)
         new.inspect = ResultsInspect(new)
         new._plot = None
         # Custom scalar definitions (ADR 0076) follow stage / mode

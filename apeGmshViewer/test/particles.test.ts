@@ -12,7 +12,7 @@ import { componentOf, fillColours, fillPositions, gridBoxSegments, particleBound
 import { particleFitSphere, railKeptPx } from "../src/renderer/viewport.ts";
 import { NO_DATA_RGB, sampleCmap } from "../src/state/contour.ts";
 
-const LOOK = { plain: 0xe69f00, rim: 0x121418, grid: 0x8b919c };
+const LOOK = { plain: 0xe69f00, rim: 0x121418, grid: 0x8b919c, pick: 0xe6e8ec };
 const lin = (c: readonly number[]) => c.map((x) => toLinear(x));
 const close = (a: ArrayLike<number>, b: ArrayLike<number>) => {
   assert.equal(a.length, b.length);
@@ -23,7 +23,10 @@ const frame = (over: Partial<ParticleFrame> = {}): ParticleFrame => ({
   stageKey: "results|x.ladruno|1|stage_0",
   ndm: 2,
   positions: new Float64Array([0, 0, 1, 0, 1, 1]),
+  ids: new Float64Array([1, 2, 3]),
   scalar: new Float64Array([0, 0.5, NaN]),
+  rgb: null,
+  picked: [],
   range: { min: 0, max: 1 },
   cmap: "jet",
   grid: null,
@@ -111,7 +114,7 @@ test("#2992 review: the rim follows the theme; the same stage re-shown with anot
   const pts = layer.drawn!;
   const rim = () => ((pts.material as THREE.PointsMaterial).userData["nodeUniforms"] as { nodeRim: { value: THREE.Color } }).nodeRim.value.getHex();
   assert.equal(rim(), new THREE.Color(LOOK.rim).getHex());
-  const light = { plain: 0x0072b2, rim: 0xf4f6f8, grid: 0x454d59 };
+  const light = { plain: 0x0072b2, rim: 0xf4f6f8, grid: 0x454d59, pick: 0x181b20 };
   layer.show(frame({ scalar: null, range: null }), light);
   assert.equal(layer.drawn, pts, "the same stage: the same Points");
   assert.equal(rim(), new THREE.Color(light.rim).getHex());

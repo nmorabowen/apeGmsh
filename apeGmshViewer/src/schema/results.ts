@@ -18,6 +18,14 @@
 export const PARTICLES_UNREAD = "ON_PARTICLES (particle results: read by the particle reader, not as FE results)";
 
 /**
+ * A `.ladruno` stage's `unread` entry for its RESULTS/ON_AEM_BLOCKS bucket when
+ * the file is read at FORMAT_MINOR_VERSION >= 3 and the stage's AEM groups were
+ * read (reader/ladruno.ts writes it): the FE stage does not read them,
+ * reader/ladrunoAem.ts does (ADR 0142 D3).
+ */
+export const AEM_UNREAD = "ON_AEM_BLOCKS (AEM results: read by the AEM reader, not as FE results)";
+
+/**
  * The opensees schema step at which the side-channel calls' declaration ids
  * entered the hashed `/opensees/program` `decl` column (#1853). The
  * `program_decl` marker reads "complete" on both sides of it, so

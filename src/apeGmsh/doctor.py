@@ -15,11 +15,10 @@ Finding codes
 ``D2``  apeGmsh import path — the imported package tree vs the
         pip-registered editable install (PYTHONPATH / cwd drift).
 ``D3``  ``import gmsh`` works (hard dependency).
-``D4``  Viewer stack / GL: Qt binding + pyvista/pyvistaqt presence and
-        the ``QT_QPA_PLATFORM=offscreen`` trap — on Windows the
-        offscreen platform cannot host the VTK render window, and
-        ``ViewerWindow`` refuses to start (see the guard in
-        ``apeGmsh/viewers/ui/viewer_window.py``).
+``D4``  The apeGmshViewer app, apeGmsh's only viewer and still renderer:
+        the executable :func:`apeGmsh.agent_view.find_viewer` resolves
+        (``$APEGMSH_VIEWER``, else the per-user install), or the install
+        hint. The app is Windows-only today; elsewhere D4 says so.
 ``D5``  Ladruno OpenSees fork importable as the live backend.
 ``D6``  Version agreement for the distributions named by
         ``APEGMSH_SHARED_PACKAGES`` across this interpreter and the
@@ -70,9 +69,9 @@ Design notes
   Note the codes here (``D1`` …) are the doctor's own catalog, not
   entries in that ADR's closed catalog (INV-6); folding them in would
   mean renaming to its dotted form.
-* No Qt / VTK / GL imports, module level or otherwise: the viewer
-  check (D4) only inspects ``importlib.util.find_spec`` and
-  environment variables, so the doctor runs on GL-less CI.
+* Module-level imports are stdlib only. The viewer check (D4) imports
+  :mod:`apeGmsh.agent_view` (stdlib only itself) inside the check and
+  only looks for the executable, so the doctor runs on GL-less CI.
 * Native-backend probes (D5, and the D6 counterparts) run in
   subprocesses, so a hard-crashing DLL import (access violation from a
   stale ``opensees.pyd``) cannot take the doctor down with it.
@@ -254,15 +253,6 @@ def _linked_worktree_gitdir(pkg_dir: Path) -> Path | None:
             return None
         return Path(text.split(":", 1)[1].strip())
     return None
-
-
-def _find_spec_ok(name: str) -> bool:
-    import importlib.util
-
-    try:
-        return importlib.util.find_spec(name) is not None
-    except (ImportError, ValueError):
-        return False
 
 
 # --------------------------------------------------------------------- #
@@ -499,78 +489,52 @@ def _check_gmsh() -> list[DoctorFinding]:
     )]
 
 
-def _check_viewer_gl() -> list[DoctorFinding]:
-    """D4 — viewer stack presence + Qt platform / display sanity.
+def _check_viewer() -> list[DoctorFinding]:
+    """D4 — the apeGmshViewer app, found by :func:`apeGmsh.agent_view.find_viewer`.
 
-    Inspects only ``find_spec`` and environment variables — never
-    imports Qt or creates a GL context, so it is safe on GL-less CI.
+    apeGmshViewer is apeGmsh's only viewer and still renderer. The check
+    only looks for the executable (``$APEGMSH_VIEWER``, else the per-user
+    install); it never starts the app.
     """
-    qt_platform = os.environ.get("QT_QPA_PLATFORM", "")
-    missing = [n for n in ("qtpy", "pyvista", "pyvistaqt") if not _find_spec_ok(n)]
-    bindings = [n for n in ("PySide6", "PyQt6", "PySide2", "PyQt5")
-                if _find_spec_ok(n)]
+    try:
+        from apeGmsh.agent_view import VIEWER_ENV, find_viewer
+    except Exception as exc:
+        return [DoctorFinding(
+            code="D4",
+            severity="warning",
+            message=(
+                "Cannot look for apeGmshViewer: `apeGmsh.agent_view` did not "
+                f"import ({type(exc).__name__}: {exc}). See D2."
+            ),
+        )]
     detail: dict[str, object] = {
-        "missing": tuple(missing),
-        "qt_bindings": tuple(bindings),
-        "QT_QPA_PLATFORM": qt_platform or None,
+        VIEWER_ENV: os.environ.get(VIEWER_ENV) or None,
+        "platform": sys.platform,
     }
-
-    # Exactly one finding, so the report never pairs an "installed, ok"
-    # line with a warning that the viewer cannot actually open.
-    if missing or not bindings:
-        gaps = list(missing) + ([] if bindings else ["a Qt binding (PySide6)"])
+    try:
+        exe = find_viewer()
+    except FileNotFoundError as exc:
+        detail["error"] = str(exc)
+        if sys.platform == "win32":
+            return [DoctorFinding(
+                code="D4", severity="warning", message=str(exc), detail=detail,
+            )]
         return [DoctorFinding(
             code="D4",
-            severity="warning",
+            severity="info",
             message=(
-                f"Viewer stack incomplete — missing: {', '.join(gaps)}. "
-                "The Qt viewers will not open; install with "
-                "`pip install apeGmsh[viewer]`."
+                "apeGmshViewer is Windows-only today, so this platform "
+                f"({sys.platform}) has no viewer and no still renderer: open "
+                "model.h5 and .ladruno files on a Windows machine. "
+                f"(find_viewer: {exc})"
             ),
             detail=detail,
         )]
-
-    if sys.platform == "win32" and "offscreen" in qt_platform.lower():
-        return [DoctorFinding(
-            code="D4",
-            severity="warning",
-            message=(
-                f"Viewer stack present ({bindings[0]}) but "
-                f"QT_QPA_PLATFORM={qt_platform!r} is set: on Windows the "
-                "offscreen platform cannot host the VTK render window, so "
-                "ViewerWindow refuses to start (RuntimeError guard in "
-                "apeGmsh/viewers/ui/viewer_window.py). Unset it before "
-                "opening a viewer; offscreen pyvista screenshots are "
-                "unaffected."
-            ),
-            detail=detail,
-        )]
-
-    if (
-        sys.platform.startswith("linux")
-        and "offscreen" not in qt_platform.lower()
-        and not os.environ.get("DISPLAY")
-        and not os.environ.get("WAYLAND_DISPLAY")
-    ):
-        return [DoctorFinding(
-            code="D4",
-            severity="warning",
-            message=(
-                f"Viewer stack present ({bindings[0]}) but no display "
-                "detected (DISPLAY/WAYLAND_DISPLAY unset) — windowed "
-                "viewers need a display or xvfb; offscreen screenshots "
-                "still work."
-            ),
-            detail=detail,
-        )]
-
+    detail["executable"] = str(exe)
     return [DoctorFinding(
         code="D4",
         severity="info",
-        message=(
-            f"Viewer stack present (Qt binding: {bindings[0]}; "
-            f"QT_QPA_PLATFORM={qt_platform or 'unset'})."
-        ),
+        message=f"apeGmshViewer found at {exe}.",
         detail=detail,
     )]
 
@@ -852,7 +816,7 @@ _CHECKS: tuple[Callable[[], list[DoctorFinding]], ...] = (
     _check_interpreter,
     _check_import_path,
     _check_gmsh,
-    _check_viewer_gl,
+    _check_viewer,
     _check_opensees,
     _check_shared_packages,
 )

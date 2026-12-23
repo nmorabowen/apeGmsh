@@ -4,7 +4,7 @@ import { type Decl, type DeclPath, type LegendEntry, type Pick, type State } fro
 import { type Lookup, elementFields, elementLinks } from "../decls.ts";
 import { type OpsFamily } from "../../model/types.ts";
 import { type SpotlightView, spotlightViewOf as spotlightViewWith } from "../spotlight.ts";
-import { elementsOfDecl } from "../search.ts";
+import { elementsOfDecl, ungroupedElementsOf } from "../search.ts";
 import { roleColouring } from "../roles.ts";
 import { fixedRangeFrom } from "./contour.ts";
 
@@ -203,4 +203,18 @@ export const roleLegendOf = (s: State): { legend: LegendEntry[]; fileHasRoles: b
   return r ? { legend: r.legend, fileHasRoles: r.fileHasRoles } : null;
 };
 
-export const isHidden = (s: State, decl: DeclPath | null): boolean => decl !== null && s.visibility.hidden.includes(decl);
+/** What a legend row hides and shows: its group, or the elements themselves of the two rows with no group (with a cell, and OpenSees-only). */
+export const legendRowDecls = (s: State, e: LegendEntry): DeclPath[] => {
+  if (e.decl !== null) return [e.decl];
+  const opsOnly = e.name === "(OpenSees-only, no cell)";
+  return ungroupedElementsOf(s).filter((p) => (s.decls[p]!.element!.femId === null) === opsOnly);
+};
+
+/** Whether everything a legend row stands for is hidden. */
+export const legendRowHidden = (s: State, e: LegendEntry): boolean => {
+  if (s.visibility.hidden.length === 0) return false;
+  if (e.decl !== null) return s.visibility.hidden.includes(e.decl);
+  const hidden = new Set(s.visibility.hidden);
+  const decls = legendRowDecls(s, e);
+  return decls.length > 0 && decls.every((d) => hidden.has(d));
+};

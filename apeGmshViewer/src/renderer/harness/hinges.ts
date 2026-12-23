@@ -7,7 +7,7 @@ import { painted, until, type HarnessContext } from "./context.ts";
 /**
  * With the card open:
  * (1) `hinges-1-model`: the markers on the model, no results step;
- * and, when a stage records `hingeSummary`, at its last step on the deformed shape:
+ * and, when a stage records `hingeSummary`, at the last step of the last one (every storey built) on the deformed shape:
  * (2) `hinges-2-rotation`: markers by rotation, the first element's curves;
  * (3) `hinges-3-capacity`: markers by moment/capacity, the last element's end j;
  * (4) `hinges-4-mid-step`: the same at the middle step, the marker partway along the curve.
@@ -36,7 +36,7 @@ export async function captureHinges(ctx: HarnessContext, settle: (ms?: number) =
   store.dispatch({ type: "setCamera", to: "iso" });
   store.dispatch({ type: "setPhase", at: { kind: "mesh" } });
   await still("hinges-1-model", () => true);
-  const stage = s0.results?.stages.findIndex((st) => (st.hinges ?? 0) > 0) ?? -1;
+  const stage = s0.results?.stages.findLastIndex((st) => (st.hinges ?? 0) > 0) ?? -1;
   if (stage >= 0) {
     const last = Math.max(0, s0.results!.stages[stage]!.time.length - 1);
     const charted = () => store.get().resultStep?.status === "ready" && hingeViewOf(store.get()).chart !== null;

@@ -743,7 +743,13 @@ master must carry the exact ndf (6 in 3D / 3 in 2D) and every constrained DOF
 must fit the endpoint ndf, **G3** a `mass`/`load` vector must EQUAL the node ndf
 and a `fix`/`sp` DOF must fit it — OpenSees silently drops each of these
 otherwise. The resolved per-node `ndf` (inferred ∪ stated) persists to
-`/opensees/nodes_ndf` and round-trips through `model.h5`.
+`/opensees/nodes_ndf` and round-trips through `model.h5`. From opensees 2.41.0
+it lists only the nodes the deck declares: the interior points of a
+`LadrunoMembrane(pg=...)` slab are no OpenSees node (no recorder has a result
+for them) and are listed in `/opensees/geometry_nodes` instead, with the
+`rigid_diaphragm` whose plane holds each; apeGmshViewer moves them with that
+diaphragm (else interpolates them) and never reports them missing
+(`tests/opensees/h5/test_h5_geometry_nodes.py`).
 
 ## Staged analysis — `ops.stage(name)` (ADR 0028/0029/0030/0034)
 
@@ -1243,8 +1249,8 @@ eids — hence under `/opensees/`). They are stamped with the current bridge
 
 Persisted cuts are read back with `cuts.load_cuts_from_h5(path)`. The
 `viewer(cuts=[…])` kwarg is **retired** (ADR 0098 §1) — a cut plane is
-clip state on a view now: `results.session()` → `view.add_clip(normal,
-offset=…)`. The h5 auto-load-as-view-clips contract is owed by ADR 0098
+clip state on a view now (`results.session()` → `view.add_clip(normal,
+offset=…)`, a Qt-era surface that is retiring; apeGmshViewer has its own clip planes, `viewer.md`). The h5 auto-load-as-view-clips contract is owed by ADR 0098
 S6b, not wired yet.
 <!-- verified: tests/opensees/h5/test_h5_apesees_cuts.py::test_apesees_h5_with_cuts_writes_groups, ::test_apesees_h5_bumps_schema_version_to_2_5_0 -->
 

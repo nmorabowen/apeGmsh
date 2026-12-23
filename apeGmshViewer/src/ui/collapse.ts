@@ -10,7 +10,7 @@
 
 import { el, listen } from "./dom.ts";
 
-export const DEFAULT_PANEL_IDS = ["planes", "inspector", "sources", "legend"] as const;
+export const DEFAULT_PANEL_IDS = ["building", "planes", "inspector", "sources", "legend"] as const;
 
 /** Toggle `data-collapsed="true"` on a panel `<aside>`. Returns the new collapsed state. */
 export function toggleCardCollapse(panel: HTMLElement): boolean {

@@ -12,15 +12,16 @@
 import * as THREE from "three";
 import type { BlobStore } from "../state/blobs.ts";
 import { ARROW, ARROW_STRIDE, buildLoads3D, buildReactions3D, buildSupports3D, COMB_STRIDE, THIN_LEVELS } from "../state/loads.ts";
-import { deformedPositions } from "../state/deform.ts";
-import { gaussBasePositions, gaussDisplacements } from "../state/gaussPoints.ts";
+import { gaussBasePositions } from "../state/gaussPoints.ts";
 import { buildPrincipal3D, principalPointsOf, principalTensors, type PrincipalPoints } from "../state/principal.ts";
 import { principalFieldOf, resultsPairing } from "../state/selectors.ts";
 import type { State } from "../state/types.ts";
 import { buildVectors3D, vectorFieldOf } from "../state/vectors.ts";
 import type { ThemeMode } from "../theme/tokens.ts";
 import { toLinear, type StepValues } from "./contour.ts";
-import type { FullPositions } from "./deform.ts";
+import { overlayInputs, type FullPositions } from "./deform.ts";
+import type { SceneDrawn, SceneInputs, ScenePoints } from "./sceneInputs.ts";
+import { sameFloats } from "./vertexBuffers.ts";
 
 /** A shaft is never drawn shorter or longer than this on screen (CSS px, times the user scale). */
 export const SHAFT_MIN_PX = 15;
@@ -47,25 +48,25 @@ export const SIZING_EXPR = {
 } as const;
 
 const SIZING_NAMES = ["len", "wpp", "L", "uHeadPx", "uMinPx", "uMaxPx", "uSpacingPx", "uRadius"] as const;
-let twin: Record<keyof typeof SIZING_EXPR, (...v: number[]) => number> | null = null;
 
 /**
  * `SIZING_EXPR` evaluated in JavaScript, for tests: the drawn shaft length and
  * head length (world units) of an arrow `len` long at `wpp` world units per
  * pixel, and whether its thinning `level` is shown. The expressions compile on
- * the first call only, so the app (which never calls this) needs no `eval`.
+ * each call (no module memo, ADR 0145 D2), so the app (which never calls this)
+ * needs no `eval`.
  * The sizing itself runs on the GPU: this evaluates the strings the shader
  * embeds, in the shader's order (`L`, then `H` from `L`, then `need`), and
  * test/loads.test.ts holds those lines of the compiled shader beside it.
  */
 // test hook: GPU mirror of the arrow shader's sizing (SIZING_EXPR)
 export function screenArrow(len: number, level: number, wpp: number, u: { headPx: number; minPx: number; maxPx: number; radius: number; thin: boolean }): { L: number; H: number; shown: boolean } {
-  twin ??= Object.fromEntries(
+  const twin = Object.fromEntries(
     Object.entries(SIZING_EXPR).map(([k, expr]) => [
       k,
       new Function(...SIZING_NAMES, `const clamp = (v, a, b) => Math.min(Math.max(v, a), b), min = Math.min, max = Math.max, floor = Math.floor, log2 = Math.log2; return (${expr});`) as (...v: number[]) => number,
     ]),
-  ) as NonNullable<typeof twin>;
+  ) as Record<keyof typeof SIZING_EXPR, (...v: number[]) => number>;
   const vars = (L: number) => [len, wpp, L, u.headPx, u.minPx, u.maxPx, u.headPx * SPACING_PER_HEAD, u.radius];
   const L = twin.shaft(...vars(0));
   const H = twin.head(...vars(L));
@@ -133,6 +134,9 @@ function instanced(material: THREE.Material, attributes: string, body: string, u
   // three caches programs by `customProgramCacheKey()`, by default `onBeforeCompile.toString()`: the same
   // text for every material patched here, so the arcs and comb bars got the arrows' program. Key by the source.
   material.customProgramCacheKey = () => `${attributes}\n${body}`;
+  // ADR 0145 D4: the scene digest reads a patch's state-driven uniforms here, so a head size or thinning change asks for
+  // its frame. uViewportH is frame-driven (written as the patch draws, from the canvas size) and left out.
+  material.userData["uniforms"] = Object.fromEntries(Object.entries(uniforms).filter(([k]) => k !== "uViewportH"));
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
@@ -155,6 +159,65 @@ const HEAD_SHAPE = [[0, 0, 0], [0, 1, -0.25], [0, 1, 0.25], [0, 0.72, 0], [0, 1.
 const shaftTemplate = () => template(SHAFT_SHAPE, { aShape: SHAFT_SHAPE.flat(), aPart: [0, 0, 1, 1, 3, 3] });
 const headTemplate = () => template(HEAD_SHAPE, { aShape: HEAD_SHAPE.flat(), aPart: [0, 0, 0, 2, 2, 2] });
 const combTemplate = () => template([[0], [0]], { aEnd: [0, 1] });
+
+/** Where a comb record's colour starts. */
+const COMB_RGB = 14;
+
+/**
+ * One kind of instanced glyph's records on the GPU: an interleaved buffer and their linear colours, written in place
+ * while the records fit (ADR 0145 S7a: an update allocates nothing), and replaced, half as large again, when they
+ * outgrow it.
+ */
+class InstanceRecords {
+  private buf: THREE.InstancedInterleavedBuffer | null = null;
+  private rgb: THREE.InstancedBufferAttribute | null = null;
+  private readonly stride: number;
+  private readonly rgbAt: number;
+
+  constructor(stride: number, rgbAt: number) {
+    this.stride = stride;
+    this.rgbAt = rgbAt;
+  }
+
+  get buffer(): THREE.InstancedInterleavedBuffer {
+    if (!this.buf) throw new Error("InstanceRecords: no records written yet");
+    return this.buf;
+  }
+
+  get colours(): THREE.InstancedBufferAttribute {
+    if (!this.rgb) throw new Error("InstanceRecords: no records written yet");
+    return this.rgb;
+  }
+
+  /** Write `records`; true when the buffers were replaced, so the geometry must take them. */
+  write(records: Float32Array): boolean {
+    const n = records.length / this.stride;
+    const capacity = this.buf ? this.buf.count : 0;
+    const grown = !this.buf || n > capacity;
+    if (grown) {
+      const size = Math.max(n, Math.ceil(capacity * 1.5), 1);
+      this.buf = new THREE.InstancedInterleavedBuffer(new Float32Array(size * this.stride), this.stride, 1);
+      this.rgb = new THREE.InstancedBufferAttribute(new Float32Array(size * 3), 3);
+    }
+    const buf = this.buf!.array as Float32Array;
+    // The same records (a scrub over a step that moves none of them): nothing to upload, and no version bump (D4).
+    if (!grown && sameFloats(buf, records)) return false;
+    buf.set(records);
+    const rgb = this.rgb!.array as Float32Array;
+    for (let c = 0; c < 3; c++) {
+      // Converted where it changes: a card's glyphs mostly share one colour.
+      let from = NaN, to = NaN;
+      for (let i = 0; i < n; i++) {
+        const v = records[i * this.stride + this.rgbAt + c]!;
+        if (v !== from) [from, to] = [v, toLinear(v)];
+        rgb[i * 3 + c] = to;
+      }
+    }
+    this.buf!.needsUpdate = true;
+    this.rgb!.needsUpdate = true;
+    return grown;
+  }
+}
 
 /** How a card sizes its arrows: the head in pixels, the shaft band's multiplier, and thinning. */
 export interface ArrowSizing {
@@ -195,6 +258,9 @@ export class ArrowLayer {
     polygonOffsetUnits: -1,
   });
   private readonly combMaterial = new THREE.LineBasicMaterial({ vertexColors: true });
+  /** The arrow and comb records on the GPU, written in place while they fit. */
+  private readonly arrowRecords = new InstanceRecords(ARROW_STRIDE, ARROW.rgb);
+  private readonly combRecords = new InstanceRecords(COMB_STRIDE, COMB_RGB);
   protected theme: ThemeMode = "dark";
 
   constructor() {
@@ -226,81 +292,74 @@ export class ArrowLayer {
     this.theme = mode;
   }
 
-  /** Set the pixel sizing (uniforms: no rebuild); true when it changed. */
-  protected size(z: ArrowSizing): boolean {
-    const changed = this.uniforms.uHeadPx.value !== z.headSize || this.uniforms.uThin.value !== (z.thin ? 1 : 0) || this.uniforms.uMinPx.value !== SHAFT_MIN_PX * z.scale;
+  /** Set the pixel sizing (uniforms: no rebuild). */
+  protected size(z: ArrowSizing): void {
     this.uniforms.uHeadPx.value = z.headSize;
     this.uniforms.uSpacingPx.value = z.headSize * SPACING_PER_HEAD;
     this.uniforms.uMinPx.value = SHAFT_MIN_PX * z.scale;
     this.uniforms.uMaxPx.value = SHAFT_MAX_PX * z.scale;
     this.uniforms.uThin.value = z.thin ? 1 : 0;
-    return changed;
   }
 
-  /** Hide the layer; true when it was showing. */
-  protected hide(): boolean {
-    const was = this.root.visible;
+  /** Hide the layer. */
+  protected hide(): void {
     this.root.visible = false;
-    return was;
   }
 
-  /** Draw these records (hidden when there are none); true when anything was or is now drawn. */
-  protected upload(arrows: Float32Array, combs: Float32Array, radius: number): boolean {
+  /**
+   * Draw these records (hidden when there are none). The records are written
+   * into the buffers already on the GPU while they fit (a scrub, a deform-scale drag: an update in place, ADR 0145
+   * S7a); only records that outgrow them make new geometry.
+   */
+  protected upload(arrows: Float32Array, combs: Float32Array, radius: number): void {
     const nArrows = arrows.length / ARROW_STRIDE;
     const nCombs = combs.length / COMB_STRIDE;
     if (nArrows === 0 && nCombs === 0) {
       // Nothing of this kind: its meshes hide too, in case the root stays up for another kind (moment arcs).
       this.lines.visible = this.cones.visible = this.combs.visible = false;
-      return this.hide();
+      this.hide();
+      return;
     }
     this.uniforms.uRadius.value = radius > 0 ? radius : 1;
-    // The records are read in place: one interleaved buffer, one attribute view per field.
-    const arrowBuf = new THREE.InstancedInterleavedBuffer(arrows, ARROW_STRIDE, 1);
-    const arrowColours = new Float32Array(nArrows * 3);
-    for (let i = 0; i < nArrows; i++) for (let c = 0; c < 3; c++) arrowColours[i * 3 + c] = toLinear(arrows[i * ARROW_STRIDE + ARROW.rgb + c]!);
-    // Fresh templates per rebuild: disposing the old geometry frees its GPU buffers, which replacing attributes would not.
-    this.lines.geometry.dispose();
-    this.cones.geometry.dispose();
-    this.combs.geometry.dispose();
-    this.lines.geometry = shaftTemplate();
-    this.cones.geometry = headTemplate();
-    this.combs.geometry = combTemplate();
-    for (const o of [this.lines, this.cones]) {
-      const g = o.geometry as THREE.InstancedBufferGeometry;
-      g.setAttribute("aTip", new THREE.InterleavedBufferAttribute(arrowBuf, 3, ARROW.tip));
-      g.setAttribute("aDir", new THREE.InterleavedBufferAttribute(arrowBuf, 3, ARROW.dir));
-      g.setAttribute("aLen", new THREE.InterleavedBufferAttribute(arrowBuf, 1, ARROW.len));
-      g.setAttribute("aHeads", new THREE.InterleavedBufferAttribute(arrowBuf, 1, ARROW.heads));
-      g.setAttribute("aBar", new THREE.InterleavedBufferAttribute(arrowBuf, 1, ARROW.bar));
-      g.setAttribute("aLevel", new THREE.InterleavedBufferAttribute(arrowBuf, 1, ARROW.level));
-      g.setAttribute("aAnchor", new THREE.InterleavedBufferAttribute(arrowBuf, 1, ARROW.anchor));
-      g.setAttribute("color", new THREE.InstancedBufferAttribute(arrowColours, 3));
-      g.instanceCount = nArrows;
+    if (this.arrowRecords.write(arrows)) {
+      // Fresh templates for grown buffers: disposing the old geometry frees its GPU buffers, which replacing attributes would not.
+      this.lines.geometry.dispose();
+      this.cones.geometry.dispose();
+      this.lines.geometry = shaftTemplate();
+      this.cones.geometry = headTemplate();
+      const buf = this.arrowRecords.buffer;
+      for (const o of [this.lines, this.cones]) {
+        const g = o.geometry as THREE.InstancedBufferGeometry;
+        g.setAttribute("aTip", new THREE.InterleavedBufferAttribute(buf, 3, ARROW.tip));
+        g.setAttribute("aDir", new THREE.InterleavedBufferAttribute(buf, 3, ARROW.dir));
+        g.setAttribute("aLen", new THREE.InterleavedBufferAttribute(buf, 1, ARROW.len));
+        g.setAttribute("aHeads", new THREE.InterleavedBufferAttribute(buf, 1, ARROW.heads));
+        g.setAttribute("aBar", new THREE.InterleavedBufferAttribute(buf, 1, ARROW.bar));
+        g.setAttribute("aLevel", new THREE.InterleavedBufferAttribute(buf, 1, ARROW.level));
+        g.setAttribute("aAnchor", new THREE.InterleavedBufferAttribute(buf, 1, ARROW.anchor));
+        g.setAttribute("color", this.arrowRecords.colours);
+      }
     }
-    const combBuf = new THREE.InstancedInterleavedBuffer(combs, COMB_STRIDE, 1);
-    const combColours = new Float32Array(nCombs * 3);
-    for (let i = 0; i < nCombs; i++) for (let c = 0; c < 3; c++) combColours[i * 3 + c] = toLinear(combs[i * COMB_STRIDE + 14 + c]!);
-    const cg = this.combs.geometry as THREE.InstancedBufferGeometry;
-    cg.setAttribute("aTipA", new THREE.InterleavedBufferAttribute(combBuf, 3, 0));
-    cg.setAttribute("aDirA", new THREE.InterleavedBufferAttribute(combBuf, 3, 3));
-    cg.setAttribute("aLenA", new THREE.InterleavedBufferAttribute(combBuf, 1, 6));
-    cg.setAttribute("aTipB", new THREE.InterleavedBufferAttribute(combBuf, 3, 7));
-    cg.setAttribute("aDirB", new THREE.InterleavedBufferAttribute(combBuf, 3, 10));
-    cg.setAttribute("aLenB", new THREE.InterleavedBufferAttribute(combBuf, 1, 13));
-    cg.setAttribute("color", new THREE.InstancedBufferAttribute(combColours, 3));
-    cg.instanceCount = nCombs;
+    (this.lines.geometry as THREE.InstancedBufferGeometry).instanceCount = nArrows;
+    (this.cones.geometry as THREE.InstancedBufferGeometry).instanceCount = nArrows;
+    if (this.combRecords.write(combs)) {
+      this.combs.geometry.dispose();
+      this.combs.geometry = combTemplate();
+      const buf = this.combRecords.buffer;
+      const cg = this.combs.geometry as THREE.InstancedBufferGeometry;
+      cg.setAttribute("aTipA", new THREE.InterleavedBufferAttribute(buf, 3, 0));
+      cg.setAttribute("aDirA", new THREE.InterleavedBufferAttribute(buf, 3, 3));
+      cg.setAttribute("aLenA", new THREE.InterleavedBufferAttribute(buf, 1, 6));
+      cg.setAttribute("aTipB", new THREE.InterleavedBufferAttribute(buf, 3, 7));
+      cg.setAttribute("aDirB", new THREE.InterleavedBufferAttribute(buf, 3, 10));
+      cg.setAttribute("aLenB", new THREE.InterleavedBufferAttribute(buf, 1, 13));
+      cg.setAttribute("color", this.combRecords.colours);
+    }
+    (this.combs.geometry as THREE.InstancedBufferGeometry).instanceCount = nCombs;
     this.lines.visible = nArrows > 0;
     this.cones.visible = nArrows > 0;
     this.combs.visible = nCombs > 0;
     this.root.visible = true;
-    return true;
-  }
-
-  setClippingPlanes(planes: THREE.Plane[]): void {
-    for (const mat of [this.lineMaterial, this.coneMaterial, this.combMaterial]) {
-      mat.clippingPlanes = planes;
-      mat.needsUpdate = true;
-    }
   }
 
   dispose(): void {
@@ -315,18 +374,32 @@ export class ArrowLayer {
 
 const NO_RECORDS = new Float32Array(0);
 
-const drawnOpts = (theme: ThemeMode, full: FullPositions | null) => ({ theme, ...(full ? { drawnLinePositions: full.line, drawnTriPositions: full.tri } : {}) });
+const drawnOpts = (theme: ThemeMode, full: FullPositions | null, s: State, blobs: BlobStore) => ({ theme, ...overlayInputs(full, s.mesh, blobs) });
+
+/** What a layer reads of SceneInputs when it needs a mesh: its absence is a wiring error, never an empty scene. */
+function sceneOf(who: string, x: SceneInputs): { drawn: NonNullable<SceneInputs["drawn"]>; positions: NonNullable<SceneInputs["positions"]>; points: ScenePoints } {
+  const { drawn, positions, points } = x;
+  if (!drawn || !positions || !points) throw new Error(`${who}.sync: a mesh with no SceneInputs.drawn, positions or points`);
+  return { drawn, positions, points };
+}
 
 /** The Loads & SPs card's arrows (`s.loads`). */
 export class LoadsLayer extends ArrowLayer {
   private appliedKey: string | null = null;
 
-  sync(s: State, blobs: BlobStore, full: FullPositions | null = null): boolean {
+  /** the drawn set the last build kept the arrows of (SceneInputs.drawn: its identity is its version) */
+  private appliedDrawn: SceneDrawn | null = null;
+
+  /** Placed on `x.positions`, and on the elements `x.drawn` shows (hidden set and the step's element activity). */
+  sync(s: State, blobs: BlobStore, x: SceneInputs): void {
     if (!s.loads.on || !s.mesh || s.phase.at?.kind === "geometry") {
       this.appliedKey = null;
-      return this.hide();
+      this.appliedDrawn = null;
+      this.hide();
+      return;
     }
-    const sized = this.size(s.loads);
+    const { drawn, positions: full } = sceneOf("LoadsLayer", x);
+    this.size(s.loads);
     const phaseKey = s.phase.at
       ? s.phase.at.kind === "results"
         ? `results:${s.phase.at.stage}:${s.phase.at.step}`
@@ -343,8 +416,7 @@ export class LoadsLayer extends ArrowLayer {
       phaseKey,
       pairing.state === "paired" ? `paired:${pairing.by}` : pairing.state,
       s.stage ?? "",
-      full ? full.key : "base",
-      s.visibility.hidden.join(","),
+      full.key,
       s.loads.scale,
       s.loads.showNodalForces ? "F" : "",
       s.loads.showNodalMoments ? "M" : "",
@@ -358,10 +430,11 @@ export class LoadsLayer extends ArrowLayer {
       s.contour.targetUnits ?? "",
       this.theme,
     ].join("|");
-    if (this.root.visible && this.appliedKey === nextKey) return sized;
-    const geom = buildLoads3D(s, blobs, drawnOpts(this.theme, full));
+    if (this.root.visible && this.appliedKey === nextKey && this.appliedDrawn === drawn) return;
+    const geom = buildLoads3D(s, blobs, { ...drawnOpts(this.theme, full, s, blobs), shown: drawn.shown });
     this.appliedKey = geom.arrows.length || geom.combs.length ? nextKey : null;
-    return this.upload(geom.arrows, geom.combs, geom.radius);
+    this.appliedDrawn = drawn;
+    this.upload(geom.arrows, geom.combs, geom.radius);
   }
 }
 
@@ -430,6 +503,7 @@ class ArcGlyphs {
 
   /** False draws the half circle alone: a restraint (the BC glyphs) has no turning sense. */
   private readonly withHeads: boolean;
+  private readonly records = new InstanceRecords(ARROW_STRIDE, ARROW.rgb);
 
   constructor(uniforms: Uniforms, withHeads = true) {
     this.withHeads = withHeads;
@@ -447,36 +521,29 @@ class ArcGlyphs {
     this.root.add(this.lines, this.heads);
   }
 
-  /** Draw these records; returns how many arcs. */
+  /** Draw these records, written in place while they fit (as ArrowLayer's); returns how many arcs. */
   upload(arcs: Float32Array): number {
     const n = arcs.length / ARROW_STRIDE;
-    this.lines.geometry.dispose();
-    this.heads.geometry.dispose();
-    this.lines.geometry = arcLineTemplate();
-    this.heads.geometry = arcHeadTemplate();
-    const buf = new THREE.InstancedInterleavedBuffer(arcs, ARROW_STRIDE, 1);
-    const colours = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) colours[i * 3 + c] = toLinear(arcs[i * ARROW_STRIDE + ARROW.rgb + c]!);
-    for (const o of [this.lines, this.heads]) {
-      const g = o.geometry as THREE.InstancedBufferGeometry;
-      g.setAttribute("aTip", new THREE.InterleavedBufferAttribute(buf, 3, ARROW.tip));
-      g.setAttribute("aDir", new THREE.InterleavedBufferAttribute(buf, 3, ARROW.dir));
-      g.setAttribute("aLen", new THREE.InterleavedBufferAttribute(buf, 1, ARROW.len));
-      g.setAttribute("aBar", new THREE.InterleavedBufferAttribute(buf, 1, ARROW.bar));
-      g.setAttribute("aLevel", new THREE.InterleavedBufferAttribute(buf, 1, ARROW.level));
-      g.setAttribute("color", new THREE.InstancedBufferAttribute(colours, 3));
-      g.instanceCount = n;
+    if (this.records.write(arcs)) {
+      this.lines.geometry.dispose();
+      this.heads.geometry.dispose();
+      this.lines.geometry = arcLineTemplate();
+      this.heads.geometry = arcHeadTemplate();
+      const buf = this.records.buffer;
+      for (const o of [this.lines, this.heads]) {
+        const g = o.geometry as THREE.InstancedBufferGeometry;
+        g.setAttribute("aTip", new THREE.InterleavedBufferAttribute(buf, 3, ARROW.tip));
+        g.setAttribute("aDir", new THREE.InterleavedBufferAttribute(buf, 3, ARROW.dir));
+        g.setAttribute("aLen", new THREE.InterleavedBufferAttribute(buf, 1, ARROW.len));
+        g.setAttribute("aBar", new THREE.InterleavedBufferAttribute(buf, 1, ARROW.bar));
+        g.setAttribute("aLevel", new THREE.InterleavedBufferAttribute(buf, 1, ARROW.level));
+        g.setAttribute("color", this.records.colours);
+      }
     }
+    for (const o of [this.lines, this.heads]) (o.geometry as THREE.InstancedBufferGeometry).instanceCount = n;
     this.heads.visible = this.withHeads;
     this.root.visible = n > 0;
     return n;
-  }
-
-  setClippingPlanes(planes: THREE.Plane[]): void {
-    for (const mat of [this.lineMaterial, this.headMaterial]) {
-      mat.clippingPlanes = planes;
-      mat.needsUpdate = true;
-    }
   }
 
   dispose(): void {
@@ -518,16 +585,17 @@ abstract class StepGlyphLayer extends ArrowLayer {
   protected abstract settingsKey(s: State): string;
   protected abstract build(s: State, blobs: BlobStore, nodal: Readonly<Record<string, Float64Array>>, nodeIds: Float64Array, opts: ReturnType<typeof drawnOpts>): StepGlyphs;
 
-  sync(s: State, blobs: BlobStore, full: FullPositions | null = null, step: StepValues | null = null): boolean {
+  sync(s: State, blobs: BlobStore, full: FullPositions | null = null, step: StepValues | null = null): void {
     const at = s.phase.at;
     const card = this.card(s);
     if (!card.on || !s.mesh || at?.kind !== "results") {
       this.appliedKey = null;
       this.drawnStep = null;
       this.drawnStage = null;
-      return this.hide();
+      this.hide();
+      return;
     }
-    const sized = this.size(card);
+    this.size(card);
     const ids = s.results?.stages[at.stage]?.nodeIds;
     // Until the step's data is here (a scrub), the last step's glyphs stay.
     const here = step && step.stage === at.stage && step.step === at.step && ids && blobs.has(ids) ? step : null;
@@ -540,24 +608,18 @@ abstract class StepGlyphLayer extends ArrowLayer {
         this.appliedKey = null;
         this.drawnStep = null;
         this.drawnStage = null;
-        return this.hide() || sized;
+        this.hide();
       }
-      return sized;
+      return;
     }
-    if (this.appliedKey === nextKey && here === this.drawnStep) return sized;
-    const r = this.build(s, blobs, here.nodal, blobs.get(ids!) as Float64Array, drawnOpts(this.theme, full));
+    if (this.appliedKey === nextKey && here === this.drawnStep) return;
+    const r = this.build(s, blobs, here.nodal, blobs.get(ids!) as Float64Array, drawnOpts(this.theme, full, s, blobs));
     this.drawnStep = here;
     this.drawnStage = at.stage;
     this.appliedKey = nextKey;
     this.upload(r.arrows, NO_RECORDS, s.mesh.radius);
     // The arcs ride on the same root: it shows when either kind has a glyph.
     if (this.arcs.upload(r.arcs) > 0) this.root.visible = true;
-    return true;
-  }
-
-  override setClippingPlanes(planes: THREE.Plane[]): void {
-    super.setClippingPlanes(planes);
-    this.arcs.setClippingPlanes(planes);
   }
 
   override dispose(): void {
@@ -617,26 +679,21 @@ export class SupportsLayer extends ArrowLayer {
     this.root.add(this.arcs.root);
   }
 
-  sync(s: State, blobs: BlobStore, full: FullPositions | null = null): boolean {
+  sync(s: State, blobs: BlobStore, full: FullPositions | null = null): void {
     if (!s.supports.on || !s.mesh || s.phase.at?.kind === "geometry") {
       this.appliedKey = null;
-      return this.hide();
+      this.hide();
+      return;
     }
-    const sized = this.size({ headSize: 10, scale: s.supports.scale, thin: true });
+    this.size({ headSize: 10, scale: s.supports.scale, thin: true });
     const at = s.phase.at;
     const phaseKey = at ? (at.kind === "results" ? `results:${at.stage}` : at.kind === "stage" ? `stage:${at.index}` : at.kind) : "none";
     const nextKey = [s.mesh.linePositions.id, full ? full.key : "base", phaseKey, s.stage ?? "", s.supports.scale, this.theme].join("|");
-    if (this.root.visible && this.appliedKey === nextKey) return sized;
-    const g = buildSupports3D(s, blobs, drawnOpts(this.theme, full));
+    if (this.root.visible && this.appliedKey === nextKey) return;
+    const g = buildSupports3D(s, blobs, drawnOpts(this.theme, full, s, blobs));
     this.appliedKey = nextKey;
     this.upload(g.arrows, NO_RECORDS, s.mesh.radius);
     if (this.arcs.upload(g.arcs) > 0) this.root.visible = true;
-    return true;
-  }
-
-  override setClippingPlanes(planes: THREE.Plane[]): void {
-    super.setClippingPlanes(planes);
-    this.arcs.setClippingPlanes(planes);
   }
 
   override dispose(): void {
@@ -655,12 +712,15 @@ export class PrincipalLayer extends ArrowLayer {
   private appliedKey: string | null = null;
   private drawnStep: StepValues | null = null;
   private drawnStage: number | null = null;
-  /** The field's points, placed once per stage, field and visibility. */
+  /** the points (SceneInputs.points: its identity is its version) the last build placed the arrows on */
+  private placedOn: ScenePoints | null = null;
+  /** The field's points, placed once per stage, field and drawn set (SceneInputs.drawn). */
   private points: { deps: unknown[]; gen: number; points: PrincipalPoints | null; base: Float32Array | null } | null = null;
   /** the points the last build drew */
   drawnPoints = 0;
 
-  sync(s: State, blobs: BlobStore, full: FullPositions | null = null, step: StepValues | null = null): boolean {
+  /** The tensor of `x.held.step`, at the Gauss points of the elements `x.drawn` shows, placed by `x.points`. */
+  sync(s: State, blobs: BlobStore, x: SceneInputs): void {
     const at = s.phase.at;
     const field = s.principal.on ? principalFieldOf(s) : null;
     // A field that cannot draw (every group refused) shows nothing: no step will ever carry its tensor.
@@ -669,9 +729,12 @@ export class PrincipalLayer extends ArrowLayer {
       this.drawnStep = null;
       this.drawnStage = null;
       this.drawnPoints = 0;
-      return this.hide();
+      this.hide();
+      return;
     }
-    const sized = this.size(s.principal);
+    const { drawn, points: scene } = sceneOf("PrincipalLayer", x);
+    const step = x.held.step;
+    this.size(s.principal);
     const tensor = step?.tensor;
     const here = step && step.stage === at.stage && step.step === at.step && tensor && field.components.every((c) => tensor[c]) ? step : null;
     if (!here) {
@@ -681,33 +744,33 @@ export class PrincipalLayer extends ArrowLayer {
         this.appliedKey = null;
         this.drawnStep = null;
         this.drawnStage = null;
-        return this.hide() || sized;
+        this.hide();
       }
-      return sized;
+      return;
     }
-    const deps = [s.results, at.stage, s.visibility.hidden, s.mesh, s.decls, s.stageElements, s.sequence, field.name];
+    const deps = [s.results, at.stage, s.mesh, s.decls, drawn, field.name];
     if (!this.points || this.points.deps.some((d, i) => d !== deps[i])) {
-      const points = principalPointsOf(s, blobs, field);
+      const points = principalPointsOf(s, blobs, field, drawn.shown);
       const nodes = s.mesh.nodes;
       const base = points ? gaussBasePositions(points.layout, blobs.get(nodes.ids) as Float64Array, blobs.get(nodes.xyz) as Float64Array) : null;
       this.points = { deps, gen: (this.points?.gen ?? 0) + 1, points, base };
     }
     const { points, base } = this.points;
-    const disp = full && full.key !== "base" && full.disp?.nodal ? full.disp : null;
     const p = s.principal;
-    const nextKey = [this.points.gen, disp ? full!.key : "base", p.show.join(","), p.head, p.cmap, p.scale, field.name].join("|");
-    if (this.appliedKey === nextKey && here === this.drawnStep) return sized;
+    const nextKey = [this.points.gen, p.show.join(","), p.head, p.cmap, p.scale, field.name].join("|");
+    if (this.appliedKey === nextKey && here === this.drawnStep && this.placedOn === scene) return;
     this.drawnStep = here;
     this.drawnStage = at.stage;
     this.appliedKey = nextKey;
+    this.placedOn = scene;
     if (!points || !base) {
       this.drawnPoints = 0;
-      return this.hide() || sized;
+      this.hide();
+      return;
     }
-    const at3 = disp ? deformedPositions(base, gaussDisplacements(points.layout, disp.nodal!.column, disp.nodal!.rows), s.deform.scale) : base;
+    const at3 = scene.place(points.layout, base);
     const r = buildPrincipal3D(at3, principalTensors(points, field, here.tensor!), { show: p.show, head: p.head, cmap: p.cmap, scale: p.scale, radius: s.mesh.radius });
     this.drawnPoints = r.points;
     this.upload(r.arrows, NO_RECORDS, s.mesh.radius);
-    return true;
   }
 }

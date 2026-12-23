@@ -7,6 +7,7 @@
 // the kept side. Each drawn coordinate is compared exactly.
 
 import assert from "node:assert/strict";
+import { touched } from "./sceneFeed.ts";
 import { test } from "node:test";
 import * as THREE from "three";
 import { boxOf, drawnEntities, EntitiesLayer, entityDrawing, planeInBox, planHull, type Box, type EntitiesIn } from "../src/renderer/entities.ts";
@@ -134,10 +135,10 @@ test("EntitiesLayer: a stale zone hides the layer, and a rebuild disposes and re
   });
   const layer = new EntitiesLayer();
   assert.equal(layer.root.visible, false);
-  assert.equal(layer.sync(at(e), new BlobStore()), true);
+  assert.equal(touched(layer, () => layer.sync(at(e), new BlobStore())), true);
   assert.equal(layer.root.visible, true);
   assert.ok(layer.root.children.length >= 3, "the cut's face, its outline and the points");
-  assert.equal(layer.sync(at(e), new BlobStore()), false, "an unchanged state draws nothing new");
+  assert.equal(touched(layer, () => layer.sync(at(e), new BlobStore())), false, "an unchanged state draws nothing new");
 
   // A rebuild (a theme change) disposes every geometry and material it drew, and leaves none of it in the scene.
   const before = [...layer.root.children] as THREE.Mesh[];
@@ -147,7 +148,7 @@ test("EntitiesLayer: a stale zone hides the layer, and a rebuild disposes and re
     (o.material as THREE.Material).addEventListener("dispose", () => disposed.add(o.material));
   }
   layer.setTheme("light");
-  assert.equal(layer.sync(at(e), new BlobStore()), true);
+  assert.equal(touched(layer, () => layer.sync(at(e), new BlobStore())), true);
   for (const o of before) {
     assert.ok(!layer.root.children.includes(o), "the old object left the layer");
     assert.ok(disposed.has(o.geometry) && disposed.has(o.material), "the old geometry and material are disposed");
@@ -155,9 +156,9 @@ test("EntitiesLayer: a stale zone hides the layer, and a rebuild disposes and re
   assert.equal(layer.root.children.length, before.length);
 
   // A zone that goes stale hides the layer (A6), and says the scene changed.
-  assert.equal(layer.sync(at({ ...e, stale: { stale: true, reason: "fem_hash differs" } }), new BlobStore()), true);
+  assert.equal(touched(layer, () => layer.sync(at({ ...e, stale: { stale: true, reason: "fem_hash differs" } }), new BlobStore())), true);
   assert.equal(layer.root.visible, false);
-  assert.equal(layer.sync(at({ ...e, stale: { stale: true, reason: "fem_hash differs" } }), new BlobStore()), false);
+  assert.equal(touched(layer, () => layer.sync(at({ ...e, stale: { stale: true, reason: "fem_hash differs" } }), new BlobStore())), false);
   layer.dispose();
 });
 

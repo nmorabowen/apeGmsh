@@ -1,14 +1,15 @@
-"""``python -m apeGmsh.studio SCRIPT.py`` — open the studio host.
+"""``python -m apeGmsh.studio SCRIPT.py`` — replay a script up to a phase.
 
-Replays the script with the Gmsh session held open up to ``--phase``,
-then opens the Qt host: MeshViewer if the script generated a mesh,
-otherwise ModelViewer. Picks write ``.apegmsh/selection.json`` under
-the resolved project root (``--root`` / ``APEGMSH_ROOT`` / nearest
-``.apegmsh/`` / cwd — INV-15). A successful stop writes
-``.apegmsh/names.json`` and appends ``.apegmsh/runs.jsonl``.
+Replays the script with the Gmsh session held open up to ``--phase``
+and reports where it stopped. A successful stop writes
+``.apegmsh/names.json`` and appends ``.apegmsh/runs.jsonl`` under the
+resolved project root (``--root`` / ``APEGMSH_ROOT`` / nearest
+``.apegmsh/`` / cwd — INV-15). The Qt host that used to open after the
+replay, and its pick sharing, left in V5 (2026-12-16): apeGmshViewer is
+the only viewer (``g.mesh.viewer()``, ``results.viewer()``).
 
 ``python -m apeGmsh.studio --status`` reads those files without replay.
-``--assess PATH`` / ``--animate PATH`` are S4b/S4d workers.
+``--assess PATH`` is the S4b worker; ``--animate`` was removed in V5.
 ``--pin`` / ``--emit-report`` are S4c/Amendment 2 (ledger pin + docs/
 Markdown archive; ``--format html|canvas`` are skins of the same bundle).
 Stills go through ``python -m apeGmsh.viewers render``.
@@ -52,14 +53,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m apeGmsh.studio",
         description=(
-            "Replay an apeGmsh script (session held open) up to --phase "
-            "and open the Qt host (MeshViewer if meshed, else ModelViewer). "
-            "Picks write .apegmsh/selection.json; a successful stop writes "
+            "Replay an apeGmsh script (session held open) up to --phase. "
+            "A successful stop writes "
             ".apegmsh/names.json and appends .apegmsh/runs.jsonl under the "
             "resolved project root (--root / APEGMSH_ROOT / nearest "
             ".apegmsh/ / cwd). "
             "--status prints that state without replaying. "
-            "--assess / --animate are headless S4b/S4d workers. "
+            "--assess is the headless S4b worker. "
             "--pin / --emit-report are S4c (docs/ markdown archive; "
             "html/canvas are skins of the same bundle)."
         ),
@@ -83,15 +83,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ),
     )
     parser.add_argument(
-        "--envelope",
-        type=Path,
-        default=None,
-        help=(
-            "Envelope JSON path (default: .apegmsh/selection.json under "
-            "the resolved project root)."
-        ),
-    )
-    parser.add_argument(
         "--phase",
         choices=("model", "mesh", "results"),
         default="model",
@@ -104,22 +95,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument(
         "--no-viewer",
         action="store_true",
-        help="Replay only; do not open the Qt host (for tests / headless).",
-    )
-    parser.add_argument(
-        "--no-watch",
-        dest="no_watch",
-        action="store_true",
         help=(
-            "Disable the auto-refresh file watch (on by default, ADR 0095 "
-            "S6b). The host's 'Watch' toolbar toggle can still enable it "
-            "live."
+            "Accepted and ignored: the replay never opens a viewer since "
+            "V5 (the Qt host was removed)."
         ),
     )
     parser.add_argument(
         "--status",
         action="store_true",
-        help="Print last run + names + pick from .apegmsh/ (no replay).",
+        help="Print last run + names from .apegmsh/ (no replay).",
     )
     parser.add_argument(
         "--assess",
@@ -141,32 +125,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         type=Path,
         default=None,
         metavar="PATH",
-        help="Export results.export_animation (kind=history|yield). No setup=.",
+        help="Removed in V5 (the VTK animation export went with PyVista).",
     )
     parser.add_argument(
         "--output",
         type=Path,
         default=None,
-        help="Output gif/mp4 for --animate, or chapter path for --emit-report.",
-    )
-    parser.add_argument(
-        "--kind",
-        choices=("history", "yield", "formation"),
-        default="history",
-        help="animate(kind=) catalog token (S4d ships history and yield).",
-    )
-    parser.add_argument(
-        "--fps",
-        type=int,
-        default=30,
-        help="With --animate, frames per second (default: 30).",
-    )
-    parser.add_argument(
-        "--step-stride",
-        dest="step_stride",
-        type=int,
-        default=1,
-        help="With --animate, capture every Nth step (default: 1).",
+        help="Chapter path for --emit-report.",
     )
     parser.add_argument(
         "--model-h5",
@@ -174,7 +139,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         type=Path,
         default=None,
         help=(
-            "Sibling model.h5 for .mpco (assess/animate), or the model "
+            "Sibling model.h5 for .mpco (assess), or the model "
             "archive to pin with --pin."
         ),
     )
@@ -182,7 +147,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "--json",
         action="store_true",
         dest="as_json",
-        help="With --status, --assess, --pin, --emit-report, or --animate, print JSON.",
+        help="With --status, --assess, --pin, or --emit-report, print JSON.",
     )
     parser.add_argument(
         "--pin",
@@ -224,18 +189,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     root = resolve_root(args.root)
 
+    if args.animate is not None:
+        print(
+            "error: --animate was removed (apeGmshViewer is the only viewer): "
+            "no replacement yet; `python -m apeGmsh.viewers render RUN.ladruno "
+            "OUT.png --step N` writes one still per step",
+            file=sys.stderr,
+        )
+        return 2
+
     n_modes = sum(
         (
             bool(args.status),
             args.assess is not None,
-            args.animate is not None,
             bool(args.pin),
             bool(args.emit_report),
         )
     )
     if n_modes > 1:
         print(
-            "error: pass only one of --status, --assess, --animate, "
+            "error: pass only one of --status, --assess, "
             "--pin, --emit-report",
             file=sys.stderr,
         )
@@ -245,8 +218,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return _print_status(as_json=args.as_json, root=root)
     if args.assess is not None:
         return _run_assess(args, root=root)
-    if args.animate is not None:
-        return _run_animate(args, root=root)
     if args.pin:
         return _run_pin(args, root=root)
     if args.emit_report:
@@ -264,7 +235,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if script is None:
             print(
                 "error: no script= and no .apegmsh/project.json entry "
-                "(or pass --status / --assess / --animate / --pin / "
+                "(or pass --status / --assess / --pin / "
                 "--emit-report)",
                 file=sys.stderr,
             )
@@ -277,10 +248,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"error: script not found: {script}", file=sys.stderr)
         return 2
 
-    from apeGmsh.studio._paths import envelope_path
     from apeGmsh.studio._replay import ReplayRunner
 
-    dest = Path(args.envelope) if args.envelope is not None else envelope_path(root)
     runner = ReplayRunner(root=root)
     result = runner.run_until(script, phase=args.phase)
     if not result.ok:
@@ -296,31 +265,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         return 2
 
-    if args.no_viewer:
-        print(
-            f"replay ok  phase={result.phase}  "
-            f"stopped_at={result.stopped_at!r}  "
-            f"session={result.session.name!r}  hash={result.geometry_hash}"
-        )
-        if result.session.is_active:
-            result.session.end()
-        return 0
-
-    from apeGmsh.studio._host import open_host
-
-    try:
-        open_host(
-            result.session,
-            envelope_path=dest,
-            title=f"apeGmsh.studio — {script.name}",
-            root=root,
-            script=script,
-            runner=runner,
-            watch=not args.no_watch,
-        )
-    finally:
-        if result.session is not None and getattr(result.session, "is_active", False):
-            result.session.end()
+    print(
+        f"replay ok  phase={result.phase}  "
+        f"stopped_at={result.stopped_at!r}  "
+        f"session={result.session.name!r}  hash={result.geometry_hash}"
+    )
+    if result.session.is_active:
+        result.session.end()
     return 0
 
 
@@ -374,56 +325,6 @@ def _run_assess(args: argparse.Namespace, *, root: Path) -> int:
     else:
         print(payload.get("error") or "assess failed", file=sys.stderr)
     return int(payload.get("returncode") or (0 if payload.get("ok") else 1))
-
-
-def _run_animate(args: argparse.Namespace, *, root: Path) -> int:
-    import contextlib
-
-    from apeGmsh.studio._paths import visors_path
-    from apeGmsh.studio._verbs import animate_artifact
-
-    dest = (
-        args.output if args.output is not None else visors_path(root) / f"{args.kind}.gif"
-    )
-    try:
-        with contextlib.redirect_stdout(sys.stderr):
-            payload = animate_artifact(
-                args.animate,
-                dest,
-                kind=args.kind,
-                model_h5=args.model_h5,
-                fps=args.fps,
-                step_stride=args.step_stride,
-            )
-    except ValueError as exc:
-        if args.as_json:
-            print(json.dumps({"ok": False, "written": [], "error": str(exc)}))
-        else:
-            print(f"error: {exc}", file=sys.stderr)
-        return 2
-    except (OSError, TypeError, RuntimeError) as exc:
-        if args.as_json:
-            print(json.dumps({"ok": False, "written": [], "error": str(exc)}))
-        else:
-            print(f"error: {exc}", file=sys.stderr)
-        return 1
-    if not payload.get("ok"):
-        if args.as_json:
-            print(json.dumps({
-                "ok": False,
-                "written": [],
-                "error": payload.get("error") or "animate failed",
-            }))
-        else:
-            print(payload.get("error") or "animate failed", file=sys.stderr)
-        return int(payload.get("returncode") or 1)
-    out = payload.get("output")
-    if args.as_json:
-        written = [str(out)] if out else []
-        print(json.dumps({"ok": True, "written": written}))
-    elif out:
-        print(out)
-    return 0
 
 
 def _run_pin(args: argparse.Namespace, *, root: Path) -> int:

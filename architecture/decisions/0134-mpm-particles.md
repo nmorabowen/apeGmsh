@@ -584,3 +584,64 @@ the staged run, by its path rather than in closed form: a level, laterally confi
 one static state on the cone, and the two runs differ because the control yields under the
 dynamic overshoot of its suddenly applied weight and then unloads. At the pin the final stresses
 differ by up to 1.4 kPa, and the test asserts more than 1 % of the base stress.
+
+## Amendment 5 (2026-12-16): particle pick, particle history, and colour and filter by body
+
+**Status:** Proposed. The owner accepts it by merging the PR that lands it; until then the top Status stands.
+
+The validation campaign (fork WP-308, V1–V6) needs what D5 left out. Its gates read curves at
+particles: V6 velocity histories at three stations, V5 the slide of a block, V1 the advance of a
+front. V5 also has two bodies, a wedge and a block, which D5's colour could tell apart only by
+position. The points layer gains a pick, a history and the body as a colour and a filter. The
+Particles card in apeGmshViewer's left rail (`panels/particles.ts`) holds them, with the stage,
+output, colour and grid controls that D5's events had without a panel.
+
+- **A particle is named by its id, never by its row.** A particle keeps its id across outputs
+  (Contract 2 §2.4), so one pick list names the same particles at every output. Main finds each
+  one's row per output (`reader/ladrunoParticles.ts` `rowOf`). It reads one `ID` row at the row a
+  fixed population puts it, and when that misses, a binary search over the output's rows, which
+  `ID` allows because it is strictly increasing within an output (C2-ID). Nothing reads an
+  output's whole arrays for a pick. A pick list holds at most 16 particles: a few stations, not
+  a selection of the cloud.
+- **Two doors, both through `setFile`**, as every `results:*` door is (VU12).
+  `particles:pick` returns each picked particle's body and every field's values at one output,
+  with `present: false` where the particle is absent. `particles:history` returns one field at
+  the picked particles over the stage's outputs, with `NaN` where a particle is absent. The
+  answers are the reduced values the card draws (ADR 0137 D10), and the store keeps them.
+- **The body is the file's.** Colour and filter use the registry's `BODY_ID` and
+  `MODEL/PARTICLES/BODIES` names (Contract 2 §2.4); the viewer invents no body or set. A body's
+  colour is the group palette's slot for its place in the stage's body list (`state/palette.ts`),
+  so one file always gets the same colours. With colour by body there is no colour scale. A hidden
+  body is neither drawn nor picked, and the colour range covers only the particles drawn. The
+  banner names what is hidden.
+- **The history** plots one field component against output `TIME`, on the shared chart (ADR 0137
+  H2). The first pick is the main curve, and each other pick is a dashed curve whose dash its
+  pick row repeats. The output shown is marked. A switch plots the change from each particle's
+  first output, which turns `POSITION` into displacement, the quantity V5 and V1 are judged on.
+- **A click** picks the drawn particle nearest the pointer, within its marker size plus 4 pixels
+  (the nearer to the eye among equals). Shift adds a particle and Ctrl takes one out, as for the
+  selection (ADR 0138 D6). With no mesh, a click on empty space clears the picks. A picked
+  particle is drawn again on top of the cloud, larger, in the theme's text colour.
+- **Capture** takes `--colour=body`, `--particles=ID,ID`, `--history=FIELD/COMPONENT`,
+  `--hide=BODY,BODY` and `--relative=1`. It waits for the pick and history reads before the still.
+
+**Global series.** Values that are not particle fields, such as footing reactions and contact
+tallies, are the fork's to write (WP-309, fork PR #1335). They are agreed at
+`MODEL_STAGE[i]/RESULTS/ON_DOMAIN/<series>`, laid out as the AEM minor-4 `energyBalance` is, one
+row per particle output, at `FORMAT_MINOR_VERSION` 5. Today's reader opens such a file unchanged:
+a synthetic minor-5 copy of V5 with two series opened with the same notices as the minor-2 file.
+Plotting those series in the same history panel is the next slice. It is not in this amendment.
+
+**Oracles.** On the fork fixture `particles_v1m2.ladruno`:
+- `rowOf`, `readRow` and `readHistory` agree with `readOutput` at every output, and particle
+  11's `NaN` after output 1 shows where it is absent. `findRow` costs one read when the guess
+  holds and searches when it does not.
+- Through the real main-side host, the effects colour the soil and the block from their palette
+  slots, draw only the soil when the block is hidden, and read particle 10's body, every field
+  and its history.
+- The reducer keeps the pick list within the cap, drops a read for a pick list, output or field
+  no longer shown, and clears picks and hidden bodies on another stage.
+
+Each oracle was mutation-checked: with the hidden-body filter broken two tests fail, and with the
+history's `NaN` fill removed one fails. Stills of V5 (body colour, the block's slide history) and
+V6 (velocity at three stations) are in the MPM Habitat, `Plan/validation/`.

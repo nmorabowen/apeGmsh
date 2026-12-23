@@ -121,7 +121,6 @@ _ALL_EXCLUSIONS = {
     "docs": "build-only, never a user runtime dep",
     "section-oracle": "dev-only oracle for the section analyzer (ADR 0078)",
     "vtk": "empty marker extra",
-    "animation": "imageio-ffmpeg is a large binary payload",
     "partition-pymetis": "no PyPI Windows wheel; conda-forge only",
     "partition-networkx": "inert without nxmetis, which is git-install only",
     "stko": "cadquery-ocp is a large OCC binary wheel; only write_brep needs it",

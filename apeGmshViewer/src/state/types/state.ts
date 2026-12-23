@@ -4,12 +4,16 @@
 import type { Definitions, NeutralLoads, SequenceZone } from "../../model/types.ts";
 import type { ThemeMode } from "../../theme/tokens.ts";
 import type { ToolsState } from "./tools.ts";
+import type { JobsState } from "./jobs.ts";
+import type { AemState } from "./aem.ts";
+import type { BuildingState } from "./building.ts";
 import type { CameraState } from "./camera.ts";
 import type { ClipState } from "./clip.ts";
 import type { ContourState } from "./contour.ts";
 import type { DeformState } from "./deform.ts";
 import type { LineDiagramState } from "./lineDiagram.ts";
-import type { ArtifactInfo, ArtifactKind, BlockInfo, Decl, DeclPath, GeometryInfo, Lineage, MemoryStatus, MeshInfo, PhaseKey, Pick, ProvenanceEntry, SelectionState, SelectionStep, SpatialNdm, StageElements, UnitSystemId } from "./model.ts";
+import type { ArtifactInfo, ArtifactKind, BlockInfo, Decl, DeclPath, GeometryInfo, LayerFailure, Lineage, MemoryStatus, MeshInfo, PhaseKey, Pick, ProvenanceEntry, SelectionState, SelectionStep, SpatialNdm, StageElements, UnitSystemId } from "./model.ts";
+import type { BugState } from "./bug.ts";
 import type { MaterialTestState } from "./materialTest.ts";
 import type { OffersState } from "./offers.ts";
 import type { CracksState, HingesState, LoadsState, PrincipalState, ReactionsState, SpringsState, SupportsState, VectorsState } from "./overlays.ts";
@@ -60,6 +64,8 @@ export interface ParticleStageInfo {
 
 /** The particle frame the effects last pushed to the viewport (the arrays never enter the store). */
 export interface ParticleFrameInfo {
+  /** the particle-frame job's key for the request this reports (effects/particles.ts, ADR 0145 D5); the job's status slot */
+  key?: string;
   stage: number;
   output: number;
   status: "loading" | "ready" | "failed";
@@ -95,6 +101,46 @@ export interface ParticlesState {
   grid: boolean;
   on: boolean;
   frame: ParticleFrameInfo | null;
+  /** colour every particle by its body (the registry's BODY_ID) instead of by `colour` */
+  byBody: boolean;
+  /** body ids not drawn (and not pickable) */
+  hidden: number[];
+  /** the particles picked, by id, in pick order (at most state/particlePick.ts PARTICLE_PICK_MAX) */
+  picked: number[];
+  /** what the history chart plots; null: the colour's field and component */
+  history: { field: string; component: number } | null;
+  /** the history is plotted as the change from each particle's first output (POSITION becomes displacement) */
+  relative: boolean;
+  /** the picked particles at the output shown, as main read them (body, every field's values); null until read */
+  pickInfo: ParticlePickInfo | null;
+  /** the history of `history` at the picked particles, as main read it; null until read */
+  historyData: ParticleHistoryData | null;
+}
+
+/** The picked particles at one output (main's `particles:pick`). */
+export interface ParticlePickInfo {
+  /** the pick job's key for the request this reports (effects/particles.ts, ADR 0145 D5) */
+  key?: string;
+  stage: number;
+  output: number;
+  ids: number[];
+  status: "loading" | "ready" | "failed";
+  error: string | null;
+  /** one per picked id, in `ids` order; `present: false` where the particle is absent from that output */
+  rows: { id: number; body: number; present: boolean; fields: Record<string, number[]> }[];
+}
+
+/** One field's history at the picked particles (main's `particles:history`): `values[i]` is (nOutputs * nComp) for `ids[i]`, NaN where absent. */
+export interface ParticleHistoryData {
+  /** the history job's key for the request this reports (effects/particles.ts, ADR 0145 D5) */
+  key?: string;
+  stage: number;
+  field: string;
+  ids: number[];
+  status: "loading" | "ready" | "failed";
+  error: string | null;
+  nComp: number;
+  values: number[][];
 }
 
 export interface State {
@@ -159,6 +205,8 @@ export interface State {
   neutralLoads: NeutralLoads | null;
   /** the model's root /sequence zone; `absent` when the file has none (or no model is loaded) */
   sequence: SequenceZone;
+  /** ADR 0143: the model's `/building` registration, its families and stories; `absent` when the file has none (or no model is loaded) */
+  building: BuildingState;
   /**
    * The selected stage: a row index into `/sequence/stages` (0-based, file
    * order), or null. A selection of its own, not a phase: the phase axis is
@@ -219,10 +267,20 @@ export interface State {
   offers: OffersState;
   /** ADR 0134 D5: the particles the points layer draws; null when the set has none */
   particles: ParticlesState | null;
+  /** ADR 0145 S9h: the open set's `<stem>.particles.h5`, which the particle index reads when its results hold no particle stage; null when it has none */
+  particleSet: string | null;
+  /** ADR 0142 D5: the AEM blocks/interfaces layer; null when the set has none */
+  aem: AemState | null;
   /** ADR 0137 D4 (#3057): the last memory reading for a model load, or null (view mode only) */
   memory: MemoryStatus | null;
+  /** #3471: the layers not drawn because drawing them threw, and why */
+  layerFailures: readonly LayerFailure[];
   /** ADR 0137 H1: the tool windows the model window shows the status of */
   tools: ToolsState;
   /** the step bar's playback is running (a tool's context carries it, ADR 0137 D10) */
   playing: boolean;
+  /** ADR 0145 D5: each async job's key and status (src/effects/job.ts); the values stay in the jobs */
+  jobs: JobsState;
+  /** ADR 0145 Amendment 1: "Save this bug"; null where the window saves none */
+  bug: BugState;
 }

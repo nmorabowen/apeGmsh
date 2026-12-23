@@ -1,10 +1,6 @@
 # Known findings of tests/test_skill_fences.py, one per line: <file> | <rule> | <detail>.
 # Shrink-only: the line count is pinned to SKILL_FENCES_BASELINE. When you clear a
 # finding, delete its line and lower the pin. Never add a line (maintainer gate).
-SKILL.md | description-size | description over 1,024 characters
-SKILL.md | skill-freshness | freshness stamp
-SKILL.md | skill-size | SKILL.md over 200 lines
-mirror:apegmsh-helper/SKILL.md | description-size | description over 1,024 characters
 references/api-cheatsheet.md | fence-parse | python fence does not parse; fence opens `# apeGmsh.hpc — remote SLURM submission (ADR 0060). Pairs wi`
 references/api-cheatsheet.md | fence-parse | python fence does not parse; fence opens `from apeGmsh import SectionProperties`
 references/api-cheatsheet.md | fence-parse | python fence does not parse; fence opens `ops = apeSees(fem, *, default_orientation=None, opensees=Non`
@@ -68,14 +64,9 @@ references/rebar.md | line-citation | src/apeGmsh/_core.py:96
 references/rebar.md | line-citation | src/apeGmsh/rebar/_composite.py:89
 references/rebar.md | skill-freshness | freshness stamp
 references/results.md | fence-parse | python fence does not parse; fence opens `# Construct (model= / model_h5= REQUIRED — except from_ladru`
-references/results.md | fence-parse | python fence does not parse; fence opens `def show_web(self, *, stage=None, show=True, controls=True,`
-references/results.md | fence-parse | python fence does not parse; fence opens `def viewer(self, *, blocking=None, title=None,`
-references/results.md | line-citation | Results.py:1559
-references/results.md | line-citation | Results.py:1608
 references/results.md | line-citation | _composites.py:883
 references/results.md | line-citation | _plot.py:159
 references/results.md | line-citation | src/apeGmsh/opensees/_internal/lineage.py:105
 references/results.md | line-citation | src/apeGmsh/opensees/_internal/lineage.py:117
-references/results.md | line-citation | src/apeGmsh/results/Results.py:1544
 references/results.md | skill-freshness | freshness stamp
 references/section-properties.md | skill-freshness | freshness stamp

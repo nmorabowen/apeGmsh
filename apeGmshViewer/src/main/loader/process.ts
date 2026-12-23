@@ -291,6 +291,11 @@ const CALLS: { [K in ResultsCall]: (h: ResultsHost, host: ResultsHostName, ...ar
   cancelScan: (h, _host, scanId) => h.cancelScan(scanId),
   particleIndex: (h, _host, path) => h.particleIndex(path),
   readParticleOutput: (h, _host, req) => h.readParticleOutput(req),
+  readParticlePick: (h, _host, req) => h.readParticlePick(req),
+  readParticleHistory: (h, _host, req) => h.readParticleHistory(req),
+  aemIndex: (h, _host, path) => h.aemIndex(path),
+  readAemModel: (h, _host, req) => h.readAemModel(req),
+  readAemOutput: (h, _host, req) => h.readAemOutput(req),
   close: (h) => h.close(),
 };
 

@@ -26,9 +26,10 @@ import type { ResolvedFiles } from "./files.ts";
 import { defaultOpacity } from "../state/reduce.ts";
 import type { BlobStore } from "../state/blobs.ts";
 import { cmapLabel, isBuiltinCmap, MAGNITUDE, specCmapOf } from "../state/contour.ts";
+import { hiddenByIsolate, hiddenElementsOf, elementsOfDecl } from "../state/search.ts";
 import { compareUserPickOf, compareUserRequestOf } from "../state/selectors.ts";
 import type { Store } from "../state/store.ts";
-import type { CameraPose, DeclPath, Event, Offer, OfferIn, State, Vec3, ViewMemo } from "../state/types.ts";
+import type { BuildingView, CameraPose, DeclPath, Event, Offer, OfferIn, State, Vec3, ViewMemo } from "../state/types.ts";
 import type { ThemeMode } from "../theme/tokens.ts";
 import { compileShot, type CombinationFields, type Compiled, type ShotPlan } from "./compile.ts";
 import { describeSet, SPEC_MAGNITUDE, type SetDescription } from "./describe.ts";
@@ -219,6 +220,8 @@ function freshViewEvents(s: State): Event[] {
     { type: "setLoads", on: false },
     { type: "setApplyCuts", on: true },
     { type: "setCutFace", on: true },
+    // ADR 0143 S3: a new window shows the full model; apegmsh-view/1 has no building view.
+    { type: "clearBuildingView" },
     { type: "setContourUnits", source: declared, target: declared ?? "as_stored" },
   ];
 }
@@ -233,7 +236,7 @@ export function viewMemoOf(s: State, pose: CameraPose | null, model: string): Vi
     visibility: s.visibility,
     contour: { source: c.source, field: c.field, component: c.component, gauss: c.gauss, range: c.range, fixed: c.fixed, cmap: c.cmap, levels: c.levels, sourceUnits: c.sourceUnits, targetUnits: c.targetUnits },
     deform: { on: s.deform.on, scale: s.deform.scale, ghost: s.deform.ghost },
-    clip: { planes: s.clip.planes, applyCuts: s.clip.applyCuts, showGizmos: s.clip.showGizmos, cutFace: s.clip.cutFace },
+    clip: { planes: s.clip.planes, applyCuts: s.clip.applyCuts, showGizmos: s.clip.showGizmos, cutFace: s.clip.cutFace, view: s.clip.view, showGrid: s.clip.showGrid },
     lineDiagram: s.lineDiagram.on,
     loads: s.loads.on,
     camera: pose,
@@ -264,7 +267,27 @@ export function applyClip(store: Store, plan: ShotPlan): void {
     // D1: the plane is normal . x = offset with the normal as given; the state keeps it as a unit normal.
     store.dispatch({ type: "setClipOffset", id, offset: c.offset / Math.hypot(...c.normal) });
     if (c.flip) store.dispatch({ type: "setClipFlipped", id, flipped: true });
+    // ADR 0143 S1b: a new plane enters edit, and edit shows its handles whatever "Show traces" says. A shot is
+    // not a human editing a plane: no handle in an agent's still or an offered view.
+    store.dispatch({ type: "setClipGizmo", id, visible: false });
   }
+}
+
+/**
+ * ADR 0143 S3: put a building view back through the Building card's events: the full model, then its story and
+ * its plan or grid line (composed as clicks compose them), then its nudge. The memo was this window's, so every part
+ * is one its registration has; a refusal leaves the notice set, as any refused event does.
+ */
+function restoreBuildingView(store: Store, view: BuildingView | null): void {
+  const d = (e: Event) => store.dispatch(e);
+  d({ type: "clearBuildingView" });
+  if (view === null) return;
+  if (view.story !== null) d({ type: "chooseBuildingView", part: { kind: "story", index: view.story } });
+  if (view.plan !== null) d({ type: "chooseBuildingView", part: { kind: "plan", level: view.plan } });
+  if (view.grid !== null) d({ type: "chooseBuildingView", part: { kind: "grid", name: view.grid } });
+  if (view.depth !== null) d({ type: "setBuildingDepth", depth: view.depth });
+  if (view.depth !== null) d({ type: "setBuildingOffset", offset: view.offset });
+  if (view.grid !== null) d({ type: "setBuildingOtherSide", on: view.otherSide });
 }
 
 /** Put the view of `memo` back, through the same events a human's panels send. The set must be the memo's. */
@@ -295,15 +318,23 @@ export function restoreView(store: Store, memo: ViewMemo): void {
   d({ type: "setDeform", on: memo.deform.on });
   d({ type: "setDeformScale", scale: memo.deform.scale });
   d({ type: "setReferenceGhost", on: memo.deform.ghost });
+  // ADR 0143 S3: the building view goes first, so the memo's planes never meet the budget with the view shown now.
+  d({ type: "clearBuildingView" });
   for (const p of store.get().clip.planes) d({ type: "removeClipPlane", id: p.id });
+  const edited: string[] = [];
   for (const p of clip.planes) {
     d({ type: "addClipPlane", normal: p.normal });
     const id = store.get().clip.planes.at(-1)!.id;
     d({ type: "setClipOffset", id, offset: p.offset });
     if (p.flipped) d({ type: "setClipFlipped", id, flipped: true });
-    if (!p.gizmo) d({ type: "setClipGizmo", id, visible: false });
+    // Each add puts its plane in edit (ADR 0143 S1b, exclusive): out of it here, and the memo's plane back in after the loop.
+    d({ type: "setClipGizmo", id, visible: false });
+    if (p.gizmo) edited.push(id);
     if (!p.active) d({ type: "setClipActive", id, active: false });
   }
+  for (const id of edited) d({ type: "setClipGizmo", id, visible: true });
+  restoreBuildingView(store, clip.view);
+  d({ type: "setShowGrid", on: clip.showGrid });
   d({ type: "setApplyCuts", on: clip.applyCuts });
   d({ type: "setShowGizmos", on: clip.showGizmos });
   d({ type: "setCutFace", on: clip.cutFace });
@@ -423,15 +454,19 @@ export function viewShotOf(s: State, pose: CameraPose): { shot: SpecShot; outsid
   const deform: SpecShot["deform"] = s.deform.on && results ? { scale: s.deform.scale, ghost: false } : null;
 
   const hidden = new Set(s.visibility.hidden);
-  const groups = groupPaths(s);
-  const kept = groups.filter((p) => !hidden.has(p));
-  const isolates = hidden.size > 0 && kept.length > 0 && groups.length - kept.length === hidden.size;
+  // An isolate leaves drawn exactly what is: of the groups drawn whole.
+  const off = hiddenElementsOf(s);
+  const kept = hidden.size > 0 ? groupPaths(s).filter((p) => !hidden.has(p) && !elementsOfDecl(s, p).some((e) => off.has(e))) : [];
+  const would = kept.length > 0 ? hiddenElementsOf({ ...s, visibility: { ...s.visibility, hidden: hiddenByIsolate(s, kept) } }) : null;
+  const isolates = would !== null && would.size === off.size && [...would].every((p) => off.has(p));
   if (hidden.size > 0 && !isolates) outside.push(`${hidden.size} hidden declarations that are not an isolate of physical groups`);
 
   const cuts = s.clip.applyCuts ? s.clip.planes.filter((p) => p.active) : [];
   if (!s.clip.applyCuts && s.clip.planes.length) outside.push("section planes with Apply cuts off");
   if (s.clip.applyCuts && cuts.length !== s.clip.planes.length) outside.push(`${s.clip.planes.length - cuts.length} inactive section planes`);
   if (!s.clip.cutFace) outside.push("the contour on the cut face is off");
+  // ADR 0143 S1: a building cut has no key in apegmsh-view/1 (S5 adds them); say so rather than drop it.
+  if (s.clip.cuts.length) outside.push(`${s.clip.cuts.length} building cuts; apegmsh-view/1 has no key for them`);
 
   if (!s.visibility.edges) outside.push("the mesh edges are off");
   if (s.mesh && s.visibility.opacity !== defaultOpacity(s.mesh)) outside.push(`the opacity is ${s.visibility.opacity}`);
@@ -468,25 +503,31 @@ function unitPlane(c: { normal: Vec3; offset: number; flip: boolean }): { normal
   return { normal: c.normal.map((x) => x / m), offset: c.offset / m, flip: c.flip };
 }
 
-/** A plan's view without its planes: an isolate as a set, and an isolate of every group as what it is, no isolate. */
-function planKey(p: ShotPlan, groups: readonly string[]): string {
-  const everyGroup = (decls: readonly string[]) => groups.length > 0 && groups.every((g) => decls.includes(g));
+/** What an isolate of `decls` hides. */
+type Hides = (decls: readonly string[]) => readonly string[];
+
+/** A plan's view without its planes: an isolate as what it hides, so one that hides nothing is no isolate. */
+function planKey(p: ShotPlan, hides: Hides): string {
   return JSON.stringify({
     phase: p.phase,
-    events: p.events.filter((e) => !(e.type === "isolate" && everyGroup(e.decls))).map((e) => (e.type === "isolate" ? { ...e, decls: [...e.decls].sort() } : e)),
+    events: p.events.flatMap((e): unknown[] => {
+      if (e.type !== "isolate") return [e];
+      const hidden = [...hides(e.decls)].sort();
+      return hidden.length ? [{ type: e.type, hidden }] : [];
+    }),
     contour: p.contour,
     compareUser: p.compareUser,
     deform: p.deform,
   });
 }
 
-/** Two shots of one set draw one view (INV-2), the camera aside. */
-export function sameView(a: SpecShot, b: SpecShot, d: SetDescription): boolean {
+/** Two shots of one set draw one view (INV-2), the camera aside. `hides`: the model's `hiddenByIsolate`; without it, the other groups. */
+export function sameView(a: SpecShot, b: SpecShot, d: SetDescription, hides?: Hides): boolean {
   const pa = compileShot(a, d);
   const pb = compileShot(b, d);
   if (!pa.ok || !pb.ok) return false;
-  const groups = d.groups.map((g) => g.path);
-  if (planKey(pa.plan, groups) !== planKey(pb.plan, groups) || pa.plan.clip.length !== pb.plan.clip.length) return false;
+  const of: Hides = hides ?? ((decls) => d.groups.map((g) => g.path).filter((g) => !decls.includes(g)));
+  if (planKey(pa.plan, of) !== planKey(pb.plan, of) || pa.plan.clip.length !== pb.plan.clip.length) return false;
   return pa.plan.clip.every((c, i) => {
     const u = unitPlane(c);
     const v = unitPlane(pb.plan.clip[i]!);
@@ -548,7 +589,7 @@ export function snapshotOf(s: State, pose: CameraPose | null, size: [number, num
     same(applied.files.results, results, applied.fold) &&
     samePoseWithin(applied.pose, pose) &&
     // G3: the window draws an auto-scaled deform at the number; the offer's words leave it out, and the manifest recomputes it.
-    sameView(drawnShot(applied), derived, describe(s))
+    sameView(drawnShot(applied), derived, describe(s), (decls) => hiddenByIsolate(s, decls as DeclPath[]))
   ) {
     shot = { ...applied.shot, chrome: "app", layers: WINDOW_LAYERS, background: "theme" };
   }
@@ -570,6 +611,13 @@ interface SnapshotInput {
   layout: ManifestEntry["layout"];
   blobs: BlobStore;
   step: EntryInput["step"];
+  /**
+   * The user-result column on screen (the UserResultFeed's `held`), or null.
+   * Required, not optional: a snapshot of a user-result view is stated from
+   * the column the window drew, and a caller that forgets it fails to compile
+   * rather than refusing every such snapshot (#3410 review).
+   */
+  userResult: NonNullable<EntryInput["userResult"]> | null;
 }
 
 /**
@@ -579,7 +627,7 @@ interface SnapshotInput {
  */
 export function snapshotManifest(s: State, snap: Snapshot, input: SnapshotInput): Manifest {
   const shot = snap.spec.shots[0]!;
-  const entry = manifestEntry(s, { shot, png: SNAPSHOT_PNG, image: input.image, camera: { ...snap.camera, fov: input.fov }, layout: input.layout, blobs: input.blobs, step: input.step });
+  const entry = manifestEntry(s, { shot, png: SNAPSHOT_PNG, image: input.image, camera: { ...snap.camera, fov: input.fov }, layout: input.layout, blobs: input.blobs, step: input.step, userResult: input.userResult });
   return manifestOf(snap.spec, [{ entry: { ...entry, selection: snap.selection, outside: snap.outside } as ManifestEntry, ms: 0, shownMs: null }]);
 }
 

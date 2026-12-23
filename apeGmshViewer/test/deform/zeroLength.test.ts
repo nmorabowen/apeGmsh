@@ -6,8 +6,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DisplacementData } from "../../src/effects.ts";
-import { deformFull, type FullPositions } from "../../src/renderer/deform.ts";
-import { collapseZeroLength } from "../../src/state/deform.ts";
+import { type FullPositions } from "../../src/renderer/deform.ts";
+import { deformFull } from "../../src/renderer/positions.ts";
+import { collapseZeroLength } from "../../src/state/kernels/deform.ts";
 
 test("#3138: a segment of coincident ends keeps its J end on its deformed I end; a real segment deforms end by end", () => {
   const base = new Float32Array([

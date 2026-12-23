@@ -1,7 +1,9 @@
 // VR5-j4 (#3329, with the card amendment): a throw inside the element join
-// never escapes the store listener. A first throw for a key is retried on the
-// next event; a second in a row fails closed with one refused verdict, and the
-// key is not tried again until it changes.
+// never escapes the store listener. A first throw for a key is retried; a
+// second in a row fails closed with one refused verdict, which stands while the
+// key holds. ADR 0145 D5 (S9a) moved the join onto effects/job.ts: the retry
+// runs at once instead of on the next event, and a key asked again (F -> nodal
+// -> F) is tried again, as a fresh run at F would be.
 //
 // `Effects.syncJoin` reads the groups' element-id blobs, joins them to the
 // model's cells and checks the extrapolation. Any of these can throw (the
@@ -178,7 +180,7 @@ for (const { name, reason, fault } of FAULTS) {
   });
 }
 
-test("VR5-j4: a refused key is not tried again until it changes: F -> nodal -> F shows the refusal, a re-read joins", async (t) => {
+test("VR5-j4, ADR 0145 D5: a refusal stands while the key holds; F -> nodal -> F tries F again, as a fresh run would, and a re-read joins", async (t) => {
   t.mock.method(console, "error", () => undefined);
   const { h, n } = await solid(() => {
     throw new RangeError("id blob evicted");
@@ -190,13 +192,13 @@ test("VR5-j4: a refused key is not tried again until it changes: F -> nodal -> F
     const key = elementJoinKey(h.store.get());
     assert.ok(refused && !refused.ok);
     assert.equal(n.faulted, 2);
-    // The same key again: the refusal comes back, and the join is not tried.
+    // The same key asked again is a new request: tried twice, and the persisting fault refuses it again.
     pickNodal(h);
     assert.equal(h.store.get().contour.join, null, "leaving the element field drops its verdict");
     pickF(h);
     assert.equal(elementJoinKey(h.store.get()), key);
     await until(() => viewOf(h).state === "refused", "the refusal shown again");
-    assert.equal(n.faulted, 2, "no retry on the same key");
+    assert.equal(n.faulted, 4, "F asked again is tried again (twice), as a fresh run at F");
     assert.equal(n.verdicts, 2);
     assert.match((h.store.get().contour.join as { reason: string }).reason, /RangeError: id blob evicted/);
     // A re-read changes the key (its blobs read normally here): the join is tried, and joins.
@@ -211,7 +213,7 @@ test("VR5-j4: a refused key is not tried again until it changes: F -> nodal -> F
   }
 });
 
-test("VR5-j4: a single transient throw lands no verdict and holds nothing; the next event joins", async (t) => {
+test("VR5-j4, ADR 0145 D5: a single transient throw is retried at once and lands no refusal; no later event is needed", async (t) => {
   t.mock.method(console, "error", () => undefined);
   let fail = true;
   const { h, n } = await solid((ref, real) => {
@@ -223,10 +225,9 @@ test("VR5-j4: a single transient throw lands no verdict and holds nothing; the n
   });
   try {
     pickF(h);
-    assert.equal(n.faulted, 1, "the pick tried the join, and it threw");
-    assert.equal(h.store.get().contour.join, null, "no verdict for a first throw");
-    // The next event retries (the step the pick fetches, or this one, whichever comes first), and the fault is gone.
-    h.store.dispatch({ type: "setContourGauss", mode: "cell_averaged" });
+    // Within the pick's own listener: the try that threw and the retry, which read the ids normally.
+    assert.equal(n.faulted, 2, "the pick tried the join, it threw, and the retry ran at once");
+    assert.equal(h.store.get().contour.join, null, "the verdict lands after the listener, never inside it");
     await until(() => h.store.get().contour.join?.ok === true && viewOf(h).state === "element", "F joined after the fault");
     await settle();
     assert.equal(n.verdicts, 1, "the only verdict that landed is the join: the first throw queued nothing");

@@ -22,17 +22,19 @@ import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
 import { deformLines, userResultsGroup } from "../../src/panels/legend.ts";
 import { readUserNodalColumn, readUserResultColumn, readUserSet, type UserH5 } from "../../src/reader/userFile.ts";
-import { contourShownKey, UserResultFeed, userResultColours, userResultContourKey, userResultHeld, type UserResultFetch } from "../../src/renderer/contour.ts";
+import { contourShownKey, UserResultFeed, userResultColours, userResultContourKey, type UserResultFetch } from "../../src/renderer/contour.ts";
 import { compileShot, type UserResultOf } from "../../src/spec/compile.ts";
 import type { SetDescription } from "../../src/spec/describe.ts";
-import { manifestEntry } from "../../src/spec/manifest.ts";
+import { snapshotManifest } from "../../src/spec/snapshot.ts";
 import { validateSpec } from "../../src/spec/spec.ts";
 import { viewVerdict } from "../../src/spec/verdict.ts";
 import { columnOf, NO_DATA_RGB, primitiveColours, vertexValues } from "../../src/state/contour.ts";
 import { reduce, userEventOf } from "../../src/state/reduce.ts";
 import { contourView, deformOf, deformView, differencePlanOf, noticesOf, userResultPickOf, userResultRequestOf } from "../../src/state/selectors.ts";
 import type { State } from "../../src/state/types.ts";
-import { harness } from "../contour/harness.ts";
+import type { SceneInputs } from "../../src/renderer/sceneInputs.ts";
+import { harness, until } from "../contour/harness.ts";
+import { viewportOver, type Opened } from "../contract/headless.ts";
 import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
@@ -161,6 +163,25 @@ test("the User Results group offers footfall, state-free on the nodes, with its 
   assert.deepEqual(userResultPickOf(store.get(), "footfall").ok, true);
 });
 
+test("the viewport carries the feed's column into SceneInputs.held.userResult, wired through setColumnSources as app.ts wires it (#3410 review)", async () => {
+  const h = await plateSet();
+  const v = viewportOver(h as unknown as Opened);
+  try {
+    v.viewport.setColumnSources({ combination: () => null, userResult: () => h.feed.held, difference: () => null });
+    const held = () => (v.viewport as unknown as { x: SceneInputs }).x.held;
+    assert.equal(held().userResult, null, "nothing read yet");
+    h.store.dispatch({ type: "setColourBy", by: "contour" });
+    h.store.dispatch({ type: "setContourField", field: "footfall", component: RATIO, source: "user" });
+    await h.feed.check();
+    await until(() => contourView(h.store.get()).state === "user", "the user-result view");
+    v.frames.flush();
+    assert.ok(h.feed.held !== null, "precondition: the feed holds the column");
+    assert.equal(held().userResult, h.feed.held, "the scene is coloured from the column the feed holds, the one the manifest states");
+  } finally {
+    v.dispose();
+  }
+});
+
 test("footfall_ratio drawn on the plate equals W3's DATA to 1e-12, and a NaN node is no data", async () => {
   const { store, blobs, feed, reads } = await plateSet();
   store.dispatch({ type: "setColourBy", by: "contour" });
@@ -179,7 +200,7 @@ test("footfall_ratio drawn on the plate equals W3's DATA to 1e-12, and a NaN nod
   assert.equal(v.finite, finite.length);
   assert.deepEqual([v.clim.min, v.clim.max], [Math.min(...finite), Math.max(...finite)], "the range is the column's own: one state, no history");
   // The column the feed holds.
-  const held = userResultHeld.current!;
+  const held = feed.held!;
   assert.deepEqual([held.key, held.read], [v.key, v.read]);
   assert.deepEqual([...held.ids], PG.ids);
   sameColumn(held.values, PG, K, "held");
@@ -200,7 +221,7 @@ test("footfall_ratio drawn on the plate equals W3's DATA to 1e-12, and a NaN nod
   const tri = blobs.get(mesh.vertexNodes.tri) as Float64Array;
   const nTri = tri.length / 3;
   const triMap = Int32Array.from({ length: nTri }, (_, i) => i);
-  const colours = userResultColours(v, mesh, blobs, new Int32Array(0), triMap)!;
+  const colours = userResultColours(v, mesh, blobs, held, new Int32Array(0), triMap)!;
   assert.equal(colours.key, userResultContourKey(v));
   assert.equal(contourShownKey(v), colours.key);
   let touching = 0;
@@ -314,8 +335,14 @@ test("the compiler turns a user-result shot into the pick, and refuses one the f
   assert.equal((viewVerdict(store.get(), shot, plan.plan, { contour: false, deform: false }) as { loading: boolean }).loading, true);
   await feed.check();
   assert.deepEqual(viewVerdict(store.get(), shot, plan.plan, { contour: true, deform: false }), { kind: "shown" });
-  // The manifest states it from the column on screen.
-  const entry = manifestEntry(store.get(), { shot, png: "a.png", image: [16, 10], camera: { eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1], fov: 30 }, layout: null, blobs, step: null });
+  // The manifest states it from the column on screen, through the `--snapshot`
+  // path's own call (app.ts snapshotReplyOf): at 93944acf0 that call passed no
+  // column and refused every snapshot of a user-result view (#3410 review).
+  const snap = { view: {}, spec: v.spec, camera: { eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1] }, selection: [], outside: [] } as Parameters<typeof snapshotManifest>[1];
+  const input = { image: [16, 10] as [number, number], fov: 30, layout: null, blobs, step: null };
+  const entry = snapshotManifest(store.get(), snap, { ...input, userResult: feed.held }).shots[0]!;
+  // Without the column on hand the manifest refuses (INV-6), never states another read.
+  assert.throws(() => snapshotManifest(store.get(), snap, { ...input, userResult: null }), /the user-result column on hand is not the read the view shows/);
   const m = entry.contour;
   assert.ok(m && m.drawn, JSON.stringify(m));
   if (!m.drawn) return;

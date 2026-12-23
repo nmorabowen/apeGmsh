@@ -1,0 +1,111 @@
+{
+  "comment": "ADR 0145 D8: the render contract's ratchets, in one file so that raising one is one visible diff. What fails: a count exceeded (kernelImporters, positionsImporters, known, requestRender, idle) or a new name in a list (moduleState, layerExemptions, allocates, orderByHistory); a count beaten for kernelImporters, positionsImporters, known and requestRender, and a list's name gone, until it is lowered or deleted here; an idle key that names no fixture scene.test walks, and a fixture with no idle key. A beaten idle pin fails nothing: the walk prints a diagnostic to lower it. Raising a count, or a new name in any list but moduleState.weak, is a maintainer gate (ADR 0145 D8; land_pr.py check 13 and its `ratchet-ok` label). moduleState.weak (WeakMap/WeakSet memos keyed by an object of the run, D2's allowed form) is not label-gated: a new name there is a visible diff review checks for its key. Read by test/contract/baseline.ts (fail closed), for test/lint.test.ts (kernelImporters, positionsImporters), test/contract/scene.test.ts (known, idle), test/contract/scheduler.test.ts (requestRender: the `.requestRender()` call sites under src, which ADR 0145 S7a's digest scheduler lowered from 28 to 14 and S7b to 11), test/contract/moduleState.test.ts (moduleState), test/contract/layerContracts.ts and layers.test.ts (layerExemptions: the layers the contract exempts, by the exemption, and notMadeByTheRegistry, the layer classes the registry does not make; turnsWithChord's names end in the drawing whose risers are checked), test/contract/incremental.test.ts (allocates: ALLOCATES' cases) and test/contract/sceneSnapshot.ts (orderByHistory: ORDER_BY_HISTORY, each pair of layers as `a,b`). Why each exemption stands is said in the test that holds it. src/renderer/app.ts's entries are the renderer bundle's entry module: one window's store, effects, feeds, viewport and panels, imported by no module or test.",
+  "kernelImporters": 14,
+  "positionsImporters": 1,
+  "known": 0,
+  "requestRender": 11,
+  "idle": {
+    "ladruno_hinges3d.ladruno": 0,
+    "ladruno_springs3d.ladruno": 0,
+    "ladruno_cracks3d.ladruno": 0,
+    "ladruno_quad2d.ladruno": 0,
+    "ladruno_frame3d.ladruno": 0,
+    "ladruno_shells3d.ladruno": 0,
+    "contour_staged.results.h5": 0,
+    "office_building.ladruno": 0,
+    "reactions.results.h5": 0
+  },
+  "moduleState": {
+    "let": [
+      "src/renderer/app.ts:combine"
+    ],
+    "mutable": [
+      "src/renderer/app.ts:blobs",
+      "src/renderer/app.ts:combinations",
+      "src/renderer/app.ts:effects",
+      "src/renderer/app.ts:inbox",
+      "src/renderer/app.ts:panels",
+      "src/renderer/app.ts:store",
+      "src/renderer/app.ts:userResults",
+      "src/renderer/app.ts:variantRunner",
+      "src/renderer/app.ts:viewport",
+      "src/renderer/caps.ts:FILL_TEXTURES",
+      "src/renderer/colormapTexture.ts:textures",
+      "src/renderer/navigation.ts:ISO_FORWARD",
+      "src/renderer/navigation.ts:X_AXIS",
+      "src/renderer/navigation.ts:Z_UP",
+      "src/state/contour.ts:parsedCustom",
+      "src/state/contour.ts:parts",
+      "src/state/memo.ts:built"
+    ],
+    "weak": [
+      "src/renderer/caps.ts:subsets",
+      "src/renderer/caps.ts:tables",
+      "src/renderer/clip.ts:BOXES",
+      "src/renderer/contour.ts:corners",
+      "src/renderer/contour.ts:femIds",
+      "src/renderer/contour.ts:joins",
+      "src/renderer/contour.ts:nodeColumns",
+      "src/renderer/deform.ts:undrawnNodesCache",
+      "src/renderer/sceneInputs.ts:drawnKey",
+      "src/renderer/sceneInputs.ts:positionsMesh",
+      "src/state/hinges.ts:materialsMemo",
+      "src/state/hinges.ts:sitesMemo",
+      "src/state/lineDiagram3D.ts:builds",
+      "src/state/lineDiagram3D.ts:objIds",
+      "src/state/search.ts:INDEX_CACHE",
+      "src/state/selectors/deform.ts:hiddenKeys",
+      "src/state/selectors/hinges.ts:hingeJoinMemo",
+      "src/state/selectors/sources.ts:provenanceIndex",
+      "src/state/supports.ts:supportMemo",
+      "src/state/tensor.ts:planeCache",
+      "src/state/tensor.ts:statementCache",
+      "src/state/workspace.ts:byTag"
+    ],
+    "memo": [
+      "src/state/activation.ts:activationSlot",
+      "src/state/activation.ts:inactiveSlot",
+      "src/state/extrapolation.ts:planSlot",
+      "src/state/loads.ts:summaryOf",
+      "src/state/loadsCore.ts:parsedPatterns",
+      "src/state/selectors/combination.ts:tableOf",
+      "src/state/selectors/contour.ts:allSolidsHiddenOf"
+    ]
+  },
+  "layerExemptions": {
+    "staysUndeformed": [
+      "ghost",
+      "missingMarkers"
+    ],
+    "turnsWithChord": [
+      "lineDiagram/LineSegments#2:position"
+    ],
+    "slicesMovedSolid": [
+      "caps"
+    ],
+    "notAMeshOverlay": [
+      "entities"
+    ],
+    "notMadeByTheRegistry": [
+      "AemArrowsLayer",
+      "AemLayer",
+      "ArcGlyphs",
+      "ArrowLayer",
+      "BuildingCamera",
+      "BuildingMarks",
+      "ParticleLayer",
+      "PlaneGizmos",
+      "SectionClip",
+      "StepGlyphLayer",
+      "ViewportCamera"
+    ]
+  },
+  "allocates": [
+    "R1 scrub: caps allocated",
+    "R1 scrub: cracks allocated",
+    "R2 scale: caps allocated"
+  ],
+  "orderByHistory": [
+    "lines,surfaces"
+  ]
+}

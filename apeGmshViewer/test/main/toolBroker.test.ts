@@ -17,11 +17,11 @@ import type { ToolAnswer, ToolRequest } from "../../src/tools/contract.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
 import { defaultComponent } from "../../src/tools/step.ts";
 
-const q = (node: number, component = "displacement_x") => ({ kind: "nodeHistory" as const, stage: "stage_0", node, component });
+const q = (node: number, component = "displacement_x") => ({ kind: "nodeHistory" as const, stage: "stage_0", node, component, reading: 1 });
 
 test("only a well-formed nodeHistory request passes", () => {
   assert.deepEqual(checkToolRequest(q(3)), { ok: true, q: q(3) });
-  for (const bad of [null, 7, { kind: "readFile", path: "C:/x" }, { ...q(3), path: "C:/elsewhere.ladruno" }, { ...q(3), node: 1.5 }, { ...q(3), node: "3" }, { kind: "nodeHistory", stage: "s", node: 3 }]) {
+  for (const bad of [null, 7, { kind: "readFile", path: "C:/x" }, { ...q(3), path: "C:/elsewhere.ladruno" }, { ...q(3), node: 1.5 }, { ...q(3), node: "3" }, { ...q(3), reading: -1 }, { ...q(3), reading: "1" }, { ...q(3), reading: undefined }, { kind: "nodeHistory", stage: "s", node: 3, reading: 1 }, { kind: "nodeHistory", stage: "s", node: 3, component: "c" }]) {
     assert.equal(checkToolRequest(bad).ok, false, JSON.stringify(bad));
   }
 });
@@ -63,6 +63,19 @@ test("the same data asked twice while it is read is read once; other data reads 
   assert.equal(b.reads, 3);
   m.finish[2]!(m.ok(m.asked[2]!));
   assert.equal((await p4).ok, true);
+});
+
+test("the same data of a newer reading of the file is read apart: it never takes the older reading's answer", async () => {
+  const m = manualRead();
+  const b = new ToolBroker(m.read);
+  const tool = {};
+  const before = b.request(tool, "/r.ladruno", q(3), 1);
+  const after = b.request(tool, "/r.ladruno", { ...q(3), reading: 2 }, 2);
+  assert.equal(b.reads, 2);
+  m.finish[0]!(m.ok(m.asked[0]!));
+  m.finish[1]!({ ok: false, error: "stage_0 records no node 3" });
+  assert.ok(!(await before).ok, "superseded");
+  assert.deepEqual(await after, { ok: false, error: "stage_0 records no node 3" });
 });
 
 test("newest wins per tool: the older answer is superseded, the newer one arrives", async () => {
@@ -117,9 +130,9 @@ test("the history starts on the stage's x displacement, else its first component
 });
 
 test("H3: a well-formed stepRange request passes; a bad step or an extra field does not", () => {
-  const r = { kind: "stepRange", stage: "stage_0", step: 4, component: "displacement_x" };
+  const r = { kind: "stepRange", stage: "stage_0", step: 4, component: "displacement_x", reading: 1 };
   assert.deepEqual(checkToolRequest(r), { ok: true, q: r });
-  for (const bad of [{ ...r, step: -1 }, { ...r, step: 2.5 }, { ...r, node: 3 }, { kind: "stepRange", stage: "s", component: "c" }]) {
+  for (const bad of [{ ...r, step: -1 }, { ...r, step: 2.5 }, { ...r, node: 3 }, { ...r, reading: 1.5 }, { kind: "stepRange", stage: "s", component: "c", reading: 1 }, { kind: "stepRange", stage: "s", step: 1, component: "c" }]) {
     assert.equal(checkToolRequest(bad).ok, false, JSON.stringify(bad));
   }
 });
@@ -131,7 +144,7 @@ test("H3: a stepRange and a nodeHistory for the same stage and component are dif
     return q.kind === "stepRange" ? { ok: true, kind: "stepRange", stage: q.stage, step: q.step, component: q.component, min: 0, max: 1, nodes: 2 } : { ok: false, error: "x" };
   });
   const tool = {};
-  await Promise.all([b.request(tool, "/r", { kind: "stepRange", stage: "s", step: 1, component: "c" }, 1), b.request({}, "/r", { kind: "nodeHistory", stage: "s", node: 1, component: "c" }, 1)]);
+  await Promise.all([b.request(tool, "/r", { kind: "stepRange", stage: "s", step: 1, component: "c", reading: 1 }, 1), b.request({}, "/r", { kind: "nodeHistory", stage: "s", node: 1, component: "c", reading: 1 }, 1)]);
   assert.deepEqual(seen.sort(), ["nodeHistory", "stepRange"]);
 });
 
@@ -145,8 +158,8 @@ test("H3: newest wins per kind: a tool's step range never supersedes its history
   );
   const tool = {};
   // The Step readout's order: the history (seq 1), then the range of the step on screen (seq 2).
-  const history = b.request(tool, "/r", { kind: "nodeHistory", stage: "s", node: 91, component: "c" }, 1);
-  const range = b.request(tool, "/r", { kind: "stepRange", stage: "s", step: 1, component: "c" }, 2);
+  const history = b.request(tool, "/r", { kind: "nodeHistory", stage: "s", node: 91, component: "c", reading: 1 }, 1);
+  const range = b.request(tool, "/r", { kind: "stepRange", stage: "s", step: 1, component: "c", reading: 1 }, 2);
   finish.forEach((f) => f());
   const [h, r] = await Promise.all([history, range]);
   assert.equal(h.ok && h.kind, "nodeHistory", JSON.stringify(h));
@@ -162,10 +175,10 @@ test("H4: newest wins per tile: two Node history tiles of one window never super
       ),
   );
   const window = {};
-  const tileA = b.request(window, "/r", { kind: "nodeHistory", stage: "s", node: 1, component: "ux" }, 1, 1);
-  const tileB = b.request(window, "/r", { kind: "nodeHistory", stage: "s", node: 1, component: "uy" }, 2, 2);
+  const tileA = b.request(window, "/r", { kind: "nodeHistory", stage: "s", node: 1, component: "ux", reading: 1 }, 1, 1);
+  const tileB = b.request(window, "/r", { kind: "nodeHistory", stage: "s", node: 1, component: "uy", reading: 1 }, 2, 2);
   // Tile A asks again: its first request is superseded, tile B's is not.
-  const tileA2 = b.request(window, "/r", { kind: "nodeHistory", stage: "s", node: 1, component: "uz" }, 3, 1);
+  const tileA2 = b.request(window, "/r", { kind: "nodeHistory", stage: "s", node: 1, component: "uz", reading: 1 }, 3, 1);
   finish.forEach((f) => f());
   const [a, bb, a2] = await Promise.all([tileA, tileB, tileA2]);
   assert.ok(!a.ok && a.superseded, "tile A's older request");

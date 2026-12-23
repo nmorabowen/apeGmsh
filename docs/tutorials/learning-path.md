@@ -20,7 +20,7 @@ remain.
 | 1 | [Your first model in 10 minutes](first-model.md) | the whole spine in under 40 lines: geometry → mesh → typed `apeSees` bridge → solve → results in the browser | tip deflection $\delta = PL^3/3EI$ |
 | 2 | [A plate in tension](plate-in-tension.md) | the same bridge on a 2D solid: `nDMaterial`, elements by physical group, reading a field, a contour | $u_x = \sigma L / E$ |
 | 3 | [A simply-supported beam, the apeGmsh way](beam-and-composites.md) | the composites — `g.loads`, `g.masses`, `ops.section` — declare on the geometry, resolve at the bridge | $\delta = 5wL^4/384EI$, $M = wL^2/8$ |
-| 4 | [Save, reload, view](save-reload-view.md) | persistence (`save_to` / `from_h5`) and the notebook-safe results loop | the reloaded model reproduces tutorial 3's deflection |
+| 4 | [Save, reload, view](save-reload-view.md) | persistence (`save_to` / `from_h5`) and the results loop | the reloaded model reproduces tutorial 3's deflection |
 
 ## Examples — the ladder
 

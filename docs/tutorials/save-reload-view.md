@@ -351,24 +351,22 @@ we loaded* — and `slab.values[-1, 0]` is the last step at the one midspan
 node. Magnitude, print, compare to `PL³/48EI`. 2.00 mm, dead on, from a
 model that has been to disk and back.
 
-### See it — the notebook-safe way
+### See it
 
 ```python
-results.show_web()
+results.viewer()
 ```
 
-`results.show_web()` launches the **notebook-safe** web viewer — an
-interactive 3-D view of the deformed beam, rendered right in your Jupyter
-output cell. In a notebook, this is the one to reach for.
-
-!!! warning "Don't pass `blocking=True` in a notebook"
-    `results.viewer()` defaults to `blocking=None` (auto): scripts get
-    the in-process Qt window; a Jupyter / VS Code kernel spawns a
-    subprocess — the same
-    hazard T1 used to warn about under the old default. An **explicit**
-    `blocking=True` still **crashes the kernel**. In a notebook, use
-    `results.show_web()`. (At a real terminal, the desktop viewer is
-    fine; `results.viewer(blocking=False)` still forces the subprocess.)
+`results.viewer()` opens the run in **apeGmshViewer**, the desktop app
+that reads the files you just wrote: the model archive and the run's
+`.ladruno` results. That is the point of this tutorial seen
+from the other side. The app never sees your Python objects, only the
+files, so a model that survives the round-trip to disk is exactly a model
+the viewer can show. It opens a separate window and returns at once, so a
+notebook kernel is never at risk. On a build that records classic files
+instead of a `.ladruno`, `fem2.viewer()` shows the reloaded model;
+[Open a model or a run in apeGmshViewer](../how-to/view-in-apegmshviewer.md)
+has the rest.
 
 ## What you just learned
 
@@ -391,8 +389,8 @@ reloaded model reproduced the answer *exactly*:
   back into your physical-group names. `emit_default` requires `model_h5=`,
   and every `Results.from_*` reader takes the model too; it is not a
   convenience.
-- **`show_web()` for the picture in a notebook** — and never the blocking
-  `results.viewer()`, which crashes the kernel.
+- **The viewer reads files.** `results.viewer()` opens what the run wrote
+  in apeGmshViewer, a separate app, so what you saved is what you see.
 
 And the round-trip *checks out*: the same `snapshot_id`, and 2.00 mm —
 exactly `PL³/48EI` — after the model has been saved and reopened.

@@ -140,6 +140,19 @@ const shown = (h: Opened, component: string, step: number) => () => {
   return v.state === "element" && v.component.key === component && at?.kind === "results" && at.step === step && h.effects.currentStep()?.step === step;
 };
 
+test("#3471: a layer that could not be drawn is a refusal on the banner, and leaves it when it is drawn again", () => {
+  const store = new Store();
+  const b = mounted(store);
+  try {
+    store.dispatch({ type: "layerFailures", failures: [{ layer: "hinges", why: "planted" }] });
+    assert.deepEqual(b.lines(), ["Not drawn, because of an error in the app: hinges (planted). The rest of the picture is up to date."]);
+    store.dispatch({ type: "layerFailures", failures: [] });
+    assert.deepEqual(b.lines(), []);
+  } finally {
+    b.close();
+  }
+});
+
 test("VF2: a derived contour on unclassified elements puts the manifest's plane line on the banner; a stored component, another step and contours off follow", async () => {
   const h = await openSet("extrap_plane");
   const b = mounted(h.store, (s) => derivedPlaneOf(s, h.blobs)?.warning ?? null);
@@ -200,12 +213,13 @@ test("VF3 (#2959): a shot refused after its view was drawn states the same banne
         return v.state === "element" ? elementContourKey(v) : null;
       },
       deformApplied: null,
+      layers: { failures: [] },
       renderNow: () => {},
       currentPose: () => ({ eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1] }),
     },
     bridge: { renderCapture: async (name: string) => ({ path: name, width: 640, height: 480 }) },
     layout: { apply: () => {}, inLayout: () => [] },
-    combination: () => null,
+    columns: () => ({ combination: null, userResult: null, difference: null }),
   } as unknown as RenderDeps;
   try {
     const vm = { stage: "load", step: 1, camera: "top", contour: { field: "stress", component: "von_mises_stress", gauss: "node" } };
@@ -421,6 +435,28 @@ test("ADR 0137: the banner follows a memory reading and a tool window's status w
     assert.ok(b.lines().some((l) => l.startsWith('Tool window 1 stopped: its renderer crashed.')), JSON.stringify(b.lines()));
     store.dispatch({ type: "toolsPaused", paused: true });
     assert.ok(b.lines().some((l) => l.startsWith("Tool windows are paused")));
+  } finally {
+    b.close();
+  }
+});
+
+test("#3412: the banner says why the deformed shape is not drawn when the step read fails, which changes nothing else", async () => {
+  const h = await openSet("contour_staged");
+  h.store.dispatch({ type: "setDeform", on: true });
+  h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
+  await until(() => h.store.get().resultStep?.status === "ready", "the step");
+  const real = h.host.readStep.bind(h.host);
+  type Req = Parameters<typeof real>[0];
+  h.host.readStep = ((req: Req) => ({ ok: false, seq: req.seq, error: "the step is truncated" })) as unknown as typeof real;
+  const b = mounted(h.store);
+  try {
+    h.store.dispatch({ type: "setResultStep", step: 1 });
+    await until(() => h.store.get().resultStep?.status === "failed", "the step read to fail");
+    assert.ok(b.lines().includes("Deformed shape not drawn: the step is truncated."), JSON.stringify(b.lines()));
+    h.host.readStep = real;
+    h.store.dispatch({ type: "setResultStep", step: 2 });
+    await until(() => h.store.get().resultStep?.status === "ready", "the next step");
+    assert.ok(!b.lines().some((l) => l.startsWith("Deformed shape not drawn")), JSON.stringify(b.lines()));
   } finally {
     b.close();
   }

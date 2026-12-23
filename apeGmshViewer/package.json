@@ -1,6 +1,6 @@
 {
   "name": "apegmsh-viewer",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "private": true,
   "description": "apeGmshViewer: a read-only desktop app that opens model.h5 files (ADR 0112, P0 spike).",
   "license": "UNLICENSED",

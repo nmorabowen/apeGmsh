@@ -445,9 +445,15 @@ class MassesComposite(_DeclarationsMixin):
             ``t`` and material density ``ρ``, pass ``ρ * t``.
         rotational : (Ixx, Iyy, Izz), optional
             Fixed rotational inertia attached to every node receiving
-            mass from this def. apeGmsh does not derive rotational
-            inertia from ``areal_density`` — the user supplies it.
-            Default ``None`` (no rotational mass).
+            mass from this def. Default ``None`` (no rotational mass).
+        derive_rotational : bool, default ``False``
+            Compute the nodal rotational inertia from the element shape
+            functions. Needs ``reduction="consistent"`` and excludes
+            ``rotational``. The values do not depend on the position of
+            the global origin. The assembled inertia is exact about any
+            point on triangles and parallelograms; on others a small error
+            remains and falls as the mesh is refined. Nodal values are
+            usually negative; only the assembled total is physical.
         dofs : list[int], optional
             Translational DOF mask (subset of ``{1, 2, 3}``). Default
             ``None`` applies to all three.
@@ -524,10 +530,15 @@ class MassesComposite(_DeclarationsMixin):
             Material density (mass per unit volume).
         rotational : (Ixx, Iyy, Izz), optional
             Fixed rotational inertia attached to every node receiving
-            mass from this def. apeGmsh does not derive rotational
-            inertia from ``density × volume`` — the user supplies it
-            (deriving it properly would need a moment-of-inertia
-            integration over the element). Default ``None``.
+            mass from this def. Default ``None``.
+        derive_rotational : bool, default ``False``
+            Compute the nodal rotational inertia from the element shape
+            functions. Needs ``reduction="consistent"`` and excludes
+            ``rotational``. The values do not depend on the position of
+            the global origin. The assembled inertia is exact about any
+            point on straight tets and parallelepipeds; on others a small error
+            remains and falls as the mesh is refined. Nodal values are
+            usually negative; only the assembled total is physical.
         dofs : list[int], optional
             Translational DOF mask (subset of ``{1, 2, 3}``). Default
             ``None`` applies to all three (1=ux, 2=uy, 3=uz).

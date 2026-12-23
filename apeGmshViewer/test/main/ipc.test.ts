@@ -21,15 +21,15 @@ import type { Invoke, Send, ToolInvoke } from "../../src/main/ipc.ts";
 const INVOKE = {
   "app:config": true, "app:fail": true, "model:open": true, "geometry:open": true, "results:open": true, "results:readStep": true,
   "results:hingeHistory": true, "results:scan": true, "results:scanCancel": true, "results:close": true, "results:step": true,
-  "particles:index": true, "particles:readOutput": true, "particles:set": true, "particles:harness": true, "particles:harnessStill": true,
-  "particles:harnessDone": true, "source:goto": true, "user:read": true, "user:readCase": true, "user:readResult": true,
+  "particles:index": true, "particles:readOutput": true, "particles:pick": true, "particles:history": true, "particles:set": true, "particles:harness": true, "particles:harnessStill": true,
+  "particles:harnessDone": true, "aem:index": true, "aem:readModel": true, "aem:readOutput": true, "source:goto": true, "user:read": true, "user:readCase": true, "user:readResult": true,
   "workspace:read": true, "workspace:save": true, "combinations:save": true, "variants:current": true, "variants:switch": true,
   "variants:compare": true, "compare:readStep": true, "compare:close": true, "compare:model": true, "compare:userRead": true,
   "compare:userReadResult": true, "viewer:currentSet": true, "viewer:requestOpen": true, "viewer:offerOpen": true,
   "viewer:snapshotReply": true, "render:job": true, "render:variant": true, "render:png": true, "render:capture": true,
   "render:done": true, "capture:still": true, "capture:done": true, "capture:resize": true, "measure:metrics": true,
   "measure:done": true, "measure:cpu": true, "measure:memory": true, "materialTest:run": true, "materialTest:cancel": true,
-  "materialTest:saveCsv": true, "tool:open": true, "tool:request": true,
+  "materialTest:saveCsv": true, "bug:save": true, "tool:open": true, "tool:request": true,
 } satisfies Record<keyof Invoke | keyof ToolInvoke, true>;
 const SEND = { "viewer:dropped": true, "viewer:subscribe": true, "viewer:unsubscribe": true, "viewer:offersReady": true, "tool:ready": true } satisfies Record<keyof Send | "tool:ready", true>;
 

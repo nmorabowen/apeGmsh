@@ -22,17 +22,19 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { arrivalLabel, mountOfferBadge, mountOffers } from "../src/panels/offers.ts";
 import { autoScaleOf } from "../src/renderer/agentRender.ts";
-import { compileShot } from "../src/spec/compile.ts";
+import { PlaneGizmos } from "../src/renderer/gizmo.ts";
+import { BASE_EVENTS, compileShot } from "../src/spec/compile.ts";
 import { describeSet, SPEC_MAGNITUDE } from "../src/spec/describe.ts";
 import { resolveSpecFiles } from "../src/spec/files.ts";
-import { agentArgsOf, applyClip, MAX_PRESENT_SHOTS, offersOfDocument, presentDocument, OfferRunner, sameView, samePoseWithin, snapshotManifest, snapshotOf, toDocument, viewMemoOf, viewShotOf, type OfferPayload } from "../src/spec/snapshot.ts";
+import { agentArgsOf, applyClip, restoreView, MAX_PRESENT_SHOTS, offersOfDocument, presentDocument, OfferRunner, sameView, samePoseWithin, snapshotManifest, snapshotOf, toDocument, viewMemoOf, viewShotOf, type OfferPayload } from "../src/spec/snapshot.ts";
 import { manifestEntry, MANIFEST_VERSION, type ManifestEntry } from "../src/spec/manifest.ts";
 import { SPEC_VERSION, validateSpec, type SpecShot } from "../src/spec/spec.ts";
 import { customCmapId, MAGNITUDE } from "../src/state/contour.ts";
-import { contourView } from "../src/state/selectors.ts";
+import { hiddenByIsolate, hiddenElementsOf } from "../src/state/search.ts";
+import { contourView, legendOf, legendRowDecls, legendRowHidden } from "../src/state/selectors.ts";
 import { canonicalPose, initialState, MAX_OFFERS, reduce } from "../src/state/reduce.ts";
 import { Store, type Event, type State } from "../src/state/store.ts";
-import type { CameraPose, CameraRequest, ClipPlane, OfferIn, Vec3, ViewMemo } from "../src/state/types.ts";
+import type { CameraPose, CameraRequest, ClipPlane, DeclPath, OfferIn, Vec3, ViewMemo } from "../src/state/types.ts";
 import { opened, STAGED, STAGED_RESULTS, until } from "./contour/harness.ts";
 
 const FIX = fileURLToPath(new URL("../fixtures/", import.meta.url));
@@ -436,6 +438,46 @@ for (const [title, view] of Object.entries(VIEWS)) {
   });
 }
 
+test("#3421: an isolate of groups hides the elements in no group, reads back as that isolate, and show all brings them back", async () => {
+  // deform_2d: 18 boundary cells in no physical group.
+  const h = await opened(join(STAGED, "..", "deform_2d.h5"), join(STAGED, "..", "deform_2d.ladruno"));
+  const groups = Object.values(h.store.get().decls).filter((d) => d.kind === "physical_group").map((d) => d.path);
+  const loose = Object.values(h.store.get().decls).filter((d) => d.element?.groups.length === 0).map((d) => d.path);
+  assert.equal(loose.length, 18);
+  const pose = { eye: [0, 0, 10], target: [0, 0, 0], up: [0, 1, 0] } as CameraPose;
+  const back = () => viewShotOf(h.store.get(), pose);
+  const all = back().shot;
+  h.store.dispatch({ type: "isolate", decls: [groups[0]!] });
+  assert.ok(loose.every((e) => h.store.get().visibility.hidden.includes(e)));
+  assert.deepEqual([back().shot.isolate, back().outside.filter((o) => o.includes("hidden"))], [[groups[0]], []]);
+  // Every group: the ungrouped elements are hidden, so it is not the view of the whole model.
+  h.store.dispatch({ type: "isolate", decls: groups });
+  assert.deepEqual(back().shot.isolate, groups);
+  const d = describeSet(h.store.get(), []);
+  assert.deepEqual([sameView(back().shot, all, d, (g) => hiddenByIsolate(h.store.get(), g as DeclPath[])), sameView(back().shot, all, d)], [false, true]);
+  // One of them shown again is a view no isolate says, nor is it one with an element of the group hidden in its place.
+  const noIsolate = () => assert.deepEqual([back().shot.isolate, back().outside.some((o) => o.includes("not an isolate"))], [[], true]);
+  h.store.dispatch({ type: "setHidden", decls: [loose[0]!], hidden: false });
+  noIsolate();
+  const grouped = Object.values(h.store.get().decls).find((x) => x.element?.groups.length)!.path;
+  h.store.dispatch({ type: "setHidden", decls: [grouped], hidden: true });
+  noIsolate();
+  // The legend's row for them is off after an isolate, and turns on and off on its own.
+  const row = legendOf(h.store.get()).find((e) => e.decl === null)!;
+  h.store.dispatch({ type: "isolate", decls: [groups[0]!] });
+  const drawn = () => [legendRowHidden(h.store.get(), row), loose.filter((e) => hiddenElementsOf(h.store.get()).has(e)).length];
+  const decls = legendRowDecls(h.store.get(), row);
+  assert.deepEqual(drawn(), [true, 18]);
+  h.store.dispatch({ type: "setHidden", decls, hidden: false });
+  assert.deepEqual(drawn(), [false, 0]);
+  h.store.dispatch({ type: "setHidden", decls, hidden: true });
+  assert.deepEqual(drawn(), [true, 18]);
+  h.store.dispatch({ type: "showAll" });
+  assert.deepEqual(h.store.get().visibility.hidden, []);
+  h.effects.dispose();
+  h.host.close();
+});
+
 test("INV-3: an isolate reads back as an isolate", async () => {
   const r = await rig();
   const paths = describeSet(r.store.get(), []).groups.map((g) => g.path);
@@ -450,6 +492,24 @@ test("INV-3: an isolate reads back as an isolate", async () => {
   const { shot, outside } = viewShotOf(r.store.get(), r.camera.pose());
   assert.deepEqual(outside, []);
   assert.deepEqual([...shot.isolate].sort(), [paths[0], paths[1]].sort());
+});
+
+test("#3421: an offer that isolates every group is not what the window shows after show all", async () => {
+  const files = [join(FIX, "deform_2d.h5"), join(FIX, "deform_2d.ladruno")] as const;
+  const r = await rig(...files);
+  const isolate = describeSet(r.store.get(), []).groups.map((g) => g.path);
+  r.runner.receive(offers([{ name: "all", isolate }], {}, ...files));
+  await r.tick();
+  await r.tick();
+  await r.click(offerNamed(r.store.get(), "all").id);
+  const said = () => {
+    const got = r.runner.snapshot([800, 600]);
+    assert.ok(got.ok, got.ok ? "" : got.reason);
+    return got.ok ? (got.snapshot.view["shots"] as { isolate?: string[] }[])[0]!.isolate : null;
+  };
+  assert.deepEqual(said(), isolate);
+  r.store.dispatch({ type: "showAll" });
+  assert.equal(said(), undefined);
 });
 
 test("INV-3: an element contour reads back as itself", async () => {
@@ -617,6 +677,40 @@ test("D5: Back returns to the view from before the last applied offer, one click
   assert.equal(r.store.get().offers.notice, null);
 });
 
+test("ADR 0143 S1b: a shot's planes draw no handle (no plane in edit) and, with Show traces off, no trace", async () => {
+  const r = await rig();
+  for (const e of BASE_EVENTS) r.store.dispatch(e);
+  applyClip(r.store, { clip: [{ normal: [0, 0, 1], offset: 0.5, flip: false }, { normal: [1, 0, 0], offset: 0.2, flip: true }] } as unknown as Parameters<typeof applyClip>[1]);
+  const clip = r.store.get().clip;
+  assert.equal(clip.planes.length, 2);
+  assert.deepEqual(clip.planes.map((p) => p.gizmo), [false, false], "no plane in edit");
+  const gizmos = new PlaneGizmos();
+  gizmos.sync(clip, { lo: [0, 0, 0], hi: [1, 1, 1] });
+  assert.equal(gizmos.handleCount, 0, "an agent's still draws no handle");
+  assert.equal(gizmos.count, 0, "nor a trace");
+  // The control: a plane in edit would draw its handles, whatever Show traces says.
+  gizmos.sync(reduce(r.store.get(), { type: "setClipGizmo", id: clip.planes[0]!.id, visible: true }).clip, { lo: [0, 0, 0], hi: [1, 1, 1] });
+  assert.equal(gizmos.handleCount, 1);
+});
+
+test("ADR 0143 S1b: Back restores which plane was in edit (edit is exclusive, and each add takes it)", async () => {
+  const r = await rig();
+  r.store.dispatch({ type: "addClipPlane", normal: [0, 0, 1] });
+  r.store.dispatch({ type: "addClipPlane", normal: [1, 0, 0] });
+  r.store.dispatch({ type: "addClipPlane", normal: [0, 1, 0] });
+  r.store.dispatch({ type: "setClipGizmo", id: r.store.get().clip.planes[0]!.id, visible: true });
+  assert.deepEqual(r.store.get().clip.planes.map((p) => p.gizmo), [true, false, false]);
+  const memo = viewMemoOf(r.store.get(), r.camera.pose(), STAGED);
+  restoreView(r.store, memo);
+  assert.deepEqual(r.store.get().clip.planes.map((p) => p.gizmo), [true, false, false], "the first plane, back in edit");
+  assert.deepEqual(comparable(viewMemoOf(r.store.get(), r.camera.pose(), STAGED)), comparable(memo));
+  // None in edit restores none.
+  r.store.dispatch({ type: "setClipGizmo", id: r.store.get().clip.planes[0]!.id, visible: false });
+  const none = viewMemoOf(r.store.get(), r.camera.pose(), STAGED);
+  restoreView(r.store, none);
+  assert.deepEqual(r.store.get().clip.planes.map((p) => p.gizmo), [false, false, false]);
+});
+
 test("D5: Back that cannot restore says so; the view is never quietly something else", async () => {
   const r = await rig();
   r.runner.receive(offers([{ name: "a" }]));
@@ -721,7 +815,7 @@ test("G3: an offer with no deform scale draws the auto scale, as the still does,
   // The snapshot's manifest states the auto scale, recomputed from the step on screen.
   assert.ok(snap.ok);
   if (!snap.ok) return;
-  const m = snapshotManifest(s, snap.snapshot, { image: [900, 700], fov: 30, layout: null, blobs: r.blobs, step: r.effects.currentStep() });
+  const m = snapshotManifest(s, snap.snapshot, { image: [900, 700], fov: 30, layout: null, blobs: r.blobs, step: r.effects.currentStep(), userResult: null });
   const d = m.shots[0]!.deform;
   assert.ok(d?.state === "ready");
   assert.equal(d.scale_auto, true);
@@ -992,7 +1086,7 @@ test("D3/D6: the snapshot's manifest is the one D3 entry, with the selection and
   const got = r.runner.snapshot([900, 700]);
   assert.ok(got.ok, got.ok ? "" : got.reason);
   if (!got.ok) return;
-  const m = snapshotManifest(r.store.get(), got.snapshot, { image: [900, 700], fov: 45, layout: null, blobs: r.blobs, step: r.effects.currentStep() });
+  const m = snapshotManifest(r.store.get(), got.snapshot, { image: [900, 700], fov: 45, layout: null, blobs: r.blobs, step: r.effects.currentStep(), userResult: null });
   assert.equal(m.manifest, MANIFEST_VERSION);
   assert.equal(m.shots.length, 1);
   const e = m.shots[0]! as ManifestEntry & { selection: string[]; outside: string[] };
@@ -1015,7 +1109,7 @@ test("D3/D6: a banded or a custom colormap is written as the spec's colormap, as
   const written = () => {
     const got = r.runner.snapshot([900, 700]);
     if (!got.ok) throw new Error(got.reason);
-    const m = snapshotManifest(r.store.get(), got.snapshot, { image: [900, 700], fov: 45, layout: null, blobs: r.blobs, step: r.effects.currentStep() });
+    const m = snapshotManifest(r.store.get(), got.snapshot, { image: [900, 700], fov: 45, layout: null, blobs: r.blobs, step: r.effects.currentStep(), userResult: null });
     const e = m.shots[0]! as ManifestEntry & { outside: string[] };
     assert.ok(e.contour?.drawn, "the contour is drawn");
     return { cmap: e.contour.cmap, view: got.snapshot.spec.shots[0]!.contour?.cmap, outside: e.outside };

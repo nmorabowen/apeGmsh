@@ -9,8 +9,11 @@ import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
 import { mountLegend, SURFACE_OPACITY_PRESETS } from "../src/panels/legend.ts";
 import { edgesShown, type FullPositions } from "../src/renderer/deform.ts";
-import { elementOutlines, fitDistance, HALO_COLOUR, HALO_LAYER, HALO_PX, highlightObjects, hitElement, maskSize, nearestNodeOf, nodeVertexPositions, pulseAt, PULSE_MS, PULSE_SCALE, SelectionHalo, SELECTION_COLOUR, selectedPrims, selectionBounds } from "../src/renderer/selection.ts";
+import { elementOutlineCorners, fitDistance, HALO_COLOUR, HALO_LAYER, HALO_PX, highlightObjects, hitElement, maskSize, nearestNodeOf, nodeVertexPositions, pulseAt, PULSE_MS, PULSE_SCALE, SelectionHalo, SELECTION_COLOUR, selectedPrims, selectionBounds } from "../src/renderer/selection.ts";
+import type { SceneInputs } from "../src/renderer/sceneInputs.ts";
+import { EdgesLayer, SurfacesLayer } from "../src/renderer/surfaces.ts";
 import { Viewport } from "../src/renderer/viewport.ts";
+import { BlobStore } from "../src/state/blobs.ts";
 import { initialState, reduce, Store } from "../src/state/store.ts";
 import type { Event, MeshInfo, Pick, State } from "../src/state/types.ts";
 import { DARK, OFFICE } from "../src/theme/tokens.ts";
@@ -59,16 +62,18 @@ test("ADR 0138 D8: the selected primitives are what is drawn of the selected ele
 test("each selected element's outline is the edges only one of its triangles has, keyed by node tags", () => {
   // Element 0: a quad of two triangles on nodes 1-2-3-4 (diagonal 1-3). Element 1: one triangle, not selected.
   const triNodes = Float64Array.from([1, 2, 3, 1, 3, 4, 3, 2, 5]);
-  const triPos = new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 2, 0, 0]);
   const map = Int32Array.from([0, 1, 2]), el = Int32Array.from([0, 0, 1]);
-  assert.equal(elementOutlines(map, el, Uint8Array.from([1, 0]), triNodes, triPos).length / 6, 4, "the quad's four sides, not its diagonal");
-  assert.equal(elementOutlines(map, el, Uint8Array.from([1, 1]), triNodes, triPos).length / 6, 7, "each element outlined on its own");
+  const quad = elementOutlineCorners(map, el, Uint8Array.from([1, 0]), triNodes);
+  assert.equal(quad.length / 2, 4, "the quad's four sides, not its diagonal");
+  const sides = [...Array(quad.length / 2).keys()].map((i) => [triNodes[quad[2 * i]!]!, triNodes[quad[2 * i + 1]!]!].sort().join("-")).sort();
+  assert.deepEqual(sides, ["1-2", "1-4", "2-3", "3-4"], "each side as a pair of drawn corners, by their node tags");
+  assert.equal(elementOutlineCorners(map, el, Uint8Array.from([1, 1]), triNodes).length / 2, 7, "each element outlined on its own");
   // 130,000 one-triangle elements, all selected: one small map per element.
-  const n = 130000, nodes = new Float64Array(3 * n), pos = new Float32Array(9 * n);
+  const n = 130000, nodes = new Float64Array(3 * n);
   for (let i = 0; i < 3 * n; i++) nodes[i] = i;
   const t = performance.now();
-  const out = elementOutlines(Int32Array.from({ length: n }, (_, i) => i), Int32Array.from({ length: n }, (_, i) => i), new Uint8Array(n).fill(1), nodes, pos);
-  assert.equal(out.length, 18 * n);
+  const out = elementOutlineCorners(Int32Array.from({ length: n }, (_, i) => i), Int32Array.from({ length: n }, (_, i) => i), new Uint8Array(n).fill(1), nodes);
+  assert.equal(out.length, 6 * n);
   assert.ok(performance.now() - t < 1500, `took ${(performance.now() - t).toFixed(0)} ms`);
 });
 
@@ -168,7 +173,6 @@ test("fit distance: the sphere touches the narrower half-angle of the view, with
 
 const proto = Viewport.prototype as unknown as {
   selectAt(this: unknown, x: number, y: number, mode?: "replace" | "add" | "remove"): void;
-  applyVisibility(this: unknown, s: State, rebuild?: boolean): void;
   pointAt(this: unknown, x: number, y: number): THREE.Vector3 | null;
   aim(this: unknown, x: number, y: number): void;
   wireInput(this: unknown): { nav: { dispose(): void } };
@@ -212,20 +216,38 @@ test("ADR 0138 D6 selectAt: a click replaces (a miss clears), Shift adds (a miss
   assert.deepEqual(state.selection.decls, []);
 });
 
-test("applyVisibility & hitElement: opacity 1 / 0.35 / 0 controls faces.visible and edges.visible, and opacity 0 lets clicks pick 1-D beams behind slabs", () => {
-  const full = { line: new Float32Array(0), tri: new Float32Array(0), edge: new Float32Array(0), key: "base", disp: null } satisfies FullPositions;
+test("surfaces & edges layers & hitElement: opacity 1 / 0.35 / 0 controls faces.visible and edges.visible, and opacity 0 lets clicks pick 1-D beams behind slabs", () => {
+  const blobs = new BlobStore();
+  // A 2x2 slab face at z = 1 in front of a 1-D beam along y = 1 at z = 0, viewed from z = 10 looking down -Z.
+  const slabPos = new Float32Array([0, 0, 1, 2, 0, 1, 2, 2, 1, 0, 0, 1, 2, 2, 1, 0, 2, 1]);
+  const edgePos = new Float32Array([0, 0, 1, 2, 0, 1, 2, 0, 1, 2, 2, 1]);
+  const full = { line: new Float32Array([0, 1, 0, 2, 1, 0]), tri: slabPos, edge: edgePos, key: "base", disp: null } satisfies FullPositions;
   assert.equal(edgesShown(true, full, 1), true);
   assert.equal(edgesShown(true, full, 0.35), true);
   assert.equal(edgesShown(true, full, 0), false, "edges are hidden when surface opacity is 0");
   assert.equal(edgesShown(false, full, 1), false);
 
-  // A 2x2 slab face at z = 1 in front of a 1-D beam along y = 1 at z = 0, viewed from z = 10 looking down -Z.
-  const slabPos = new Float32Array([0, 0, 1, 2, 0, 1, 2, 2, 1, 0, 0, 1, 2, 2, 1, 0, 2, 1]);
-  const faces = new THREE.Mesh(
-    new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(slabPos, 3)),
-    new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }),
-  );
-  const edges = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial());
+  const meshOf = (counts: Record<string, number>) =>
+    ({
+      counts,
+      linePositions: { id: "lp", dtype: "f32", shape: [1, 6] },
+      triPositions: { id: "tp", dtype: "f32", shape: [2, 9] },
+      legend: [{ decl: null, name: "g", color: [0.5, 0.5, 0.5], elements: 2, cue: null, slot: null }],
+      lineGroup: blobs.put("lineGroup", Int32Array.from([0])),
+      triGroup: blobs.put("triGroup", Int32Array.from([0, 0])),
+      edgePositions: blobs.put("edgePositions", edgePos),
+    }) as unknown as MeshInfo;
+  const mesh = meshOf({ nodes: 6, cells: 2, lineCells: 1, surfaceCells: 1, solidCells: 0, opsOnly: 0 });
+  const drawn = { lineMap: Int32Array.from([0]), triMap: Int32Array.from([0, 1]), edgeMask: null };
+  const x = { drawn, positions: full, shades: null, theme: "dark" } as unknown as SceneInputs;
+  // ADR 0145 S8c: the faces and their edges are the surfaces and edges layers', synced from the state and SceneInputs.
+  const surfaces = new SurfacesLayer(), edgesLayer = new EdgesLayer();
+  const show = (s: State) => {
+    surfaces.sync(s, blobs, x);
+    edgesLayer.sync(s, blobs, x);
+    for (const r of [surfaces.root, edgesLayer.root]) r.updateMatrixWorld(true);
+    return { faces: surfaces.faces!, edges: edgesLayer.root.children[0]! };
+  };
   const lg = new LineSegmentsGeometry();
   lg.setPositions(new Float32Array([0, 1, 0, 2, 1, 0]));
   const lm = new LineMaterial({ linewidth: 3, worldUnits: false });
@@ -235,20 +257,12 @@ test("applyVisibility & hitElement: opacity 1 / 0.35 / 0 controls faces.visible 
   camera.position.set(1, 1, 10);
   camera.lookAt(1, 1, 0);
   camera.updateMatrixWorld();
-  faces.updateMatrixWorld();
   lines.updateMatrixWorld();
-
-  const mesh = {
-    counts: { nodes: 6, cells: 2, lineCells: 1, surfaceCells: 1, solidCells: 0, opsOnly: 0 },
-    linePositions: { id: "lp", dtype: "f32", shape: [1, 6] },
-    triPositions: { id: "tp", dtype: "f32", shape: [2, 9] },
-  } as unknown as MeshInfo;
   const receiver = {
-    faces,
-    edges,
-    lines,
-    full,
-    drawn: { lineMap: Int32Array.from([0]), triMap: Int32Array.from([0, 1]), edgeMask: null },
+    surfaces,
+    lines: { lines },
+    extrudedFrames: { faces: null },
+    drawn,
     camera,
     raycaster: new THREE.Raycaster(),
     renderer: { domElement: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 800 }) } },
@@ -258,7 +272,7 @@ test("applyVisibility & hitElement: opacity 1 / 0.35 / 0 controls faces.visible 
 
   let s: State = { ...initialState, mesh };
   // Preset "solid" (opacity 1, edges on):
-  proto.applyVisibility.call(receiver, s, false);
+  let { faces, edges } = show(s);
   assert.equal(faces.visible, true);
   assert.equal(edges.visible, true);
   assert.equal((faces.material as THREE.MeshStandardMaterial).opacity, 1);
@@ -267,7 +281,7 @@ test("applyVisibility & hitElement: opacity 1 / 0.35 / 0 controls faces.visible 
 
   // Preset "ghost" (opacity 0.35):
   s = reduce(s, { type: "setOpacity", value: 0.35 });
-  proto.applyVisibility.call(receiver, s, false);
+  ({ faces, edges } = show(s));
   assert.equal(faces.visible, true);
   assert.equal(edges.visible, true);
   close((faces.material as THREE.MeshStandardMaterial).opacity, 0.35, 1e-6, "ghost opacity");
@@ -288,7 +302,7 @@ test("applyVisibility & hitElement: opacity 1 / 0.35 / 0 controls faces.visible 
 
   // Preset "off" (opacity 0): faces.visible and edges.visible both become false!
   s = reduce(s, { type: "setOpacity", value: 0 });
-  proto.applyVisibility.call(receiver, s, false);
+  ({ faces, edges } = show(s));
   assert.equal(faces.visible, false, "faces.visible is false at opacity 0");
   assert.equal(edges.visible, false, "edges.visible is false at opacity 0");
   proto.aim.call(receiver, sx, sy);
@@ -312,28 +326,25 @@ test("applyVisibility & hitElement: opacity 1 / 0.35 / 0 controls faces.visible 
 
   // Mixed solid + 1-D model (solidCells > 0 && lineCells > 0): preset "solid" (opacity = 1) must be truly opaque (opacity 1, not clamped to 0.35),
   // while "ghost" (0.35) is translucent and "off" (0) hides surfaces.
-  const mixedSolidMesh = {
-    counts: { lineCells: 1, faceCells: 0, solidCells: 1, opsOnly: 0, points: 0 },
-    linePositions: { id: "lp", dtype: "f32", shape: [1, 6] },
-    triPositions: { id: "tp", dtype: "f32", shape: [2, 9] },
-  } as unknown as MeshInfo;
-  let sMixed: State = { ...initialState, mesh: mixedSolidMesh };
-  proto.applyVisibility.call(receiver, sMixed, false);
+  let sMixed: State = { ...initialState, mesh: meshOf({ lineCells: 1, faceCells: 0, solidCells: 1, opsOnly: 0, points: 0 }) };
+  ({ faces, edges } = show(sMixed));
   assert.equal(faces.visible, true);
   assert.equal((faces.material as THREE.MeshStandardMaterial).opacity, 1, "solid preset on solid+line mesh is truly opaque (1)");
   assert.equal((faces.material as THREE.MeshStandardMaterial).transparent, false);
   assert.equal((faces.material as THREE.MeshStandardMaterial).depthWrite, true);
 
   sMixed = reduce(sMixed, { type: "setOpacity", value: 0.35 });
-  proto.applyVisibility.call(receiver, sMixed, false);
+  ({ faces, edges } = show(sMixed));
   close((faces.material as THREE.MeshStandardMaterial).opacity, 0.35, 1e-6, "ghost preset on solid+line mesh is 0.35");
   assert.equal((faces.material as THREE.MeshStandardMaterial).transparent, true);
   assert.equal((faces.material as THREE.MeshStandardMaterial).depthWrite, false);
 
   sMixed = reduce(sMixed, { type: "setOpacity", value: 0 });
-  proto.applyVisibility.call(receiver, sMixed, false);
+  ({ faces, edges } = show(sMixed));
   assert.equal(faces.visible, false, "off preset on solid+line mesh hides faces");
   assert.equal(edges.visible, false, "off preset on solid+line mesh hides edges");
+  surfaces.dispose();
+  edgesLayer.dispose();
 });
 
 class FakeLegendEl {
@@ -482,6 +493,8 @@ test("mountLegend: exposes .legend-mesh only when 2-D/3-D cells exist, and disab
     });
     const navReceiver = {
       renderer: { domElement: canvas },
+      // The viewport's host (renderer/viewportHost.ts): the navigator's key target.
+      page: { keys: winTarget },
       camera: new THREE.PerspectiveCamera(),
       gizmos: { root: { visible: false } },
       store,

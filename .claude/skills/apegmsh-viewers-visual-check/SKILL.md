@@ -45,7 +45,7 @@ PYTHONPATH=<src> python -m apeGmsh.viewers render <results.h5> ref.png \
   list. `check_slots.py` prints PASS on a skipped still. `APEGMSH_EXPECT_GL=1` makes a skip
   fail, but only `test_render.py`, `test_render_live.py` and `test_viewers_main.py` honour it.
 - **Compare.** Open both PNGs (Read tool) side by side. To compare in code, use
-  `frames_match_or_skip` or `cleared_or_skip` (`tests/viewers/conftest.py`), never
+  `frames_match_or_skip` or `cleared_or_skip` (tests/viewers/conftest.py (deleted in V5)), never
   `array_equal`: Windows GL leaves residue, Mesa is exact.
 - **Measuring pixels.** `Plotter.render()` is lazy, so call `plotter.render_window.Render()`
   first (`test_element_hide_pixels.py`).
@@ -79,7 +79,7 @@ PYTHONPATH=<src> python -m apeGmsh.viewers render <results.h5> ref.png \
 - **Widgets and Qt events.** Use `button.click()`, `slider.setValue(...)` and
   `qtpy.QtTest.QTest`. Send keys to `QApplication.focusWidget()`.
 - **VTK gestures.** Call `iren.SetEventPosition(x, y)`, then
-  `iren.InvokeEvent("LeftButtonPressEvent")` (`tests/viewers/manual_legend_gesture.py`).
+  `iren.InvokeEvent("LeftButtonPressEvent")` (tests/viewers/manual_legend_gesture.py (deleted in V5)).
 
 ## 5. A live window you launched: stop it by PID
 

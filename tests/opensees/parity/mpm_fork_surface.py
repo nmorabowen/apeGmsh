@@ -91,6 +91,11 @@ NOT_OFFERED: dict[str, str] = {
     "plate": f"a rigid plate's total normal force on a face: {_232L}",
     "traction": f"a named traction on a face box: {_232L}",
     "kinematics": f"the small or hypoelastic kinematics switch: {_232L}",
+    "contact": ("frictional contact between two particle bodies (fork WP-232m): "
+                "no apeGmsh member yet, and offering it is a follow-up with no "
+                "ADR decision"),
+    "solver": ("the direct or matrix-free Newton-Krylov solve (fork WP-306), "
+               f"which the fork refuses in explicit mode: {_MODE_A}"),
 }
 
 

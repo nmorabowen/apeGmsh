@@ -1,6 +1,8 @@
 // The store's Event union, composed from each slice's events (types/events/<slice>.ts).
 // src/state/types.ts re-exports `Event` and `EventType`, not the slice unions.
 
+import type { AemEvent } from "./events/aem.ts";
+import type { BugEvent } from "./events/bug.ts";
 import type { CameraEvent } from "./events/camera.ts";
 import type { ClipEvent } from "./events/clip.ts";
 import type { ContourEvent } from "./events/contour.ts";
@@ -11,6 +13,7 @@ import type { ModelEvent } from "./events/model.ts";
 import type { OffersEvent } from "./events/offers.ts";
 import type { OverlaysEvent } from "./events/overlays.ts";
 import type { ToolsEvent } from "./events/tools.ts";
+import type { JobsEvent } from "./events/jobs.ts";
 import type { ResultsEvent } from "./events/results.ts";
 import type { UserEvent } from "./events/user.ts";
 import type { VariantsEvent } from "./events/variants.ts";
@@ -41,6 +44,9 @@ export type Event =
   | OffersEvent
   | CameraEvent
   | MaterialTestEvent
-  | ToolsEvent;
+  | ToolsEvent
+  | JobsEvent
+  | BugEvent
+  | AemEvent;
 
 export type EventType = Event["type"];

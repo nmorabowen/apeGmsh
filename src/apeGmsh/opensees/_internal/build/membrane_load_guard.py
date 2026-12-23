@@ -51,6 +51,7 @@ from ...section.plate import ElasticMembranePlateSection
 from ..types import Recorder
 from .errors import BridgeError
 from .ndf import (
+    aem_mesh_nodes,
     membrane_interior_nodes,
     validate_membrane_interior_untargeted,
     warn_membrane_hole_nodes_free,
@@ -243,8 +244,12 @@ def guard_membrane_interior(
     the staged constraints, ``mass_from_model`` and the recorders' node
     lists. Each node-emit site calls it once and skips what it returns.
     """
+    from ...aem import _AEMInterface2D
+
     fem = bm.fem
     skip = membrane_interior_nodes(fem, elements)
+    aem = frozenset(n for s in elements if isinstance(s, _AEMInterface2D)
+                    for n in aem_mesh_nodes(s.blocks))
     if not archival:
         warn_membrane_hole_nodes_free(fem, elements)
     if not skip:
@@ -283,5 +288,6 @@ def guard_membrane_interior(
         mass_from_model=bm.mass_from_model,
         node_targets=tuple(
             t for r in recorders for t in recorder_node_targets(r, fem)),
+        aem_nodes=aem,
     )
     return skip

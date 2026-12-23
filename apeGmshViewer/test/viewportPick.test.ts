@@ -78,7 +78,7 @@ test("VR4-g: Viewport.dispose releases the picker after the pointer listeners an
 });
 
 test("VR4-g ViewportPicker.dispose: the box, the hover mark and the click's ID image go", () => {
-  const { picker } = pickerOn(initialState, { clear: () => assert.fail("no mark to clear") });
+  const { picker } = pickerOn(initialState, { requestRender: () => assert.fail("no mark to clear") });
   const log: string[] = [];
   const p = picker as unknown as { boxPicker: unknown; clickPicker: unknown; lassoPath: number[] };
   p.boxPicker = { dispose: () => log.push("box") };
@@ -93,10 +93,13 @@ test("VR4-g ViewportPicker.dispose: the box, the hover mark and the click's ID i
 
 test("VR4-g: applyCamera on Viewport forwards to the camera requests", () => {
   const r = recorder();
-  const v = Object.assign(Object.create(Viewport.prototype), { cameraRequests: r.obj });
+  // ADR 0143 S3: an asked-for camera first stops a building view's move in flight.
+  let stopped = 0;
+  const v = Object.assign(Object.create(Viewport.prototype), { cameraRequests: r.obj, buildingCamera: { stop: () => stopped++ } });
   const s = initialState;
   proto["applyCamera"]!.call(v, s, "fit");
   assert.deepEqual(r.calls, [["applyCamera", [s, "fit"]]]);
+  assert.equal(stopped, 1, "the building camera's tween is stopped before the request moves the camera");
 });
 
 test("VR4-g: a navigator move counts once on the camera requests (wireInput's `changed`)", () => {
@@ -108,6 +111,8 @@ test("VR4-g: a navigator move counts once on the camera requests (wireInput's `c
   const canvas = Object.assign(new EventTarget(), { clientHeight: 600, style: { cursor: "" } });
   const receiver = {
     renderer: { domElement: canvas },
+    // The viewport's host (renderer/viewportHost.ts): the navigator's key target.
+    page: { keys: g.window },
     camera: new THREE.PerspectiveCamera(),
     gizmos: { root: { visible: false } },
     store: storeOf(initialState),
@@ -134,17 +139,17 @@ test("VR4-g: the pick context reads the viewport's fields when it is used, and f
   const store = storeOf(initialState), blobs = new BlobStore(), renderer = {};
   const info = {} as MeshInfo;
   const prims = { lines: [1], tris: [] };
-  const r = recorder({ hitAt: "hit", pickAt: "pick", makeLines: "lines" });
+  const r = recorder({ hitAt: "hit", pickAt: "pick" });
   const v = Object.assign(Object.create(Viewport.prototype), {
     store, blobs, renderer,
     activeProjection: "perspective", perspCamera: "persp", orthoCamera: "ortho",
-    activeTheme: "dark", drawn: null, full: null, lines: null, drawnLineMap: null, faces: null, frameFaces: null, frameTriMap: null,
+    activeTheme: "dark", drawn: null, full: null,
+    lines: { lines: null, map: null }, surfaces: { faces: null }, extrudedFrames: { faces: null, triMap: null },
+    host: { clientWidth: 640, clientHeight: 480 },
     clip: { planes: [] },
     indexOf: (i: MeshInfo) => (i === info ? { prims: new Map([[4, prims]]) } : assert.fail("indexOf of another mesh")),
     hitAt: (...a: unknown[]) => (r.obj["hitAt"] as Fn)(...a),
     pickAt: (...a: unknown[]) => (r.obj["pickAt"] as Fn)(...a),
-    makeLines: (...a: unknown[]) => (r.obj["makeLines"] as Fn)(...a),
-    clear: (...a: unknown[]) => (r.obj["clear"] as Fn)(...a),
     requestRender: () => (r.obj["requestRender"] as Fn)(),
   });
   const ctx = proto["pickContext"]!.call(v) as PickContext;
@@ -153,14 +158,20 @@ test("VR4-g: the pick context reads the viewport's fields when it is used, and f
   assert.equal(ctx.renderer, renderer);
   // Each field changed after the context was built: the context sees the new value.
   const later: Record<string, [string, unknown]> = {
-    theme: ["activeTheme", "light"], drawn: ["drawn", { d: 1 }], full: ["full", { f: 1 }], lines: ["lines", { l: 1 }],
-    drawnLineMap: ["drawnLineMap", new Int32Array(1)], faces: ["faces", { fa: 1 }], frameFaces: ["frameFaces", { ff: 1 }],
-    frameTriMap: ["frameTriMap", new Int32Array(2)],
+    theme: ["activeTheme", "light"], drawn: ["drawn", { d: 1 }], full: ["full", { f: 1 }],
   };
   for (const [key, [field, value]] of Object.entries(later)) {
     v[field] = value;
     assert.equal((ctx as unknown as Record<string, unknown>)[key], value, `ctx.${key} reads viewport.${field} now`);
   }
+  // ADR 0145 S8c: the faces, the lines and the frame faces are their layers', read through them when used.
+  const fa = { fa: 1 }, ff = { ff: 1 }, l = { l: 1 }, lineMap = new Int32Array(1), triMap = new Int32Array(2);
+  Object.assign(v, { surfaces: { faces: fa }, extrudedFrames: { faces: ff, triMap }, lines: { lines: l, map: lineMap } });
+  assert.equal(ctx.faces, fa, "ctx.faces reads the surfaces layer's faces now");
+  assert.equal(ctx.frameFaces, ff, "ctx.frameFaces reads the extruded frames layer's faces now");
+  assert.equal(ctx.frameTriMap, triMap, "ctx.frameTriMap reads the extruded frames layer's map now");
+  assert.equal(ctx.lines, l, "ctx.lines reads the lines layer's lines now");
+  assert.equal(ctx.drawnLineMap, lineMap, "ctx.drawnLineMap reads the lines layer's map now");
   assert.equal(ctx.camera, "persp");
   v.activeProjection = "orthographic";
   assert.equal(ctx.camera, "ortho", "ctx.camera is the active camera now");
@@ -171,21 +182,13 @@ test("VR4-g: the pick context reads the viewport's fields when it is used, and f
   assert.equal(ctx.primsOf(info, 5), undefined);
   assert.equal(ctx.hitAt(1, 2), "hit");
   assert.equal(ctx.pickAt(3, 4), "pick");
-  const group = new THREE.Group();
-  const pos = new Float32Array(6), col = new Float32Array(6);
-  // Distinct values in every slot, so a swapped or dropped argument shows.
-  assert.equal(ctx.makeLines(pos, col, 5, 0xff), "lines");
-  ctx.clear(group);
   ctx.requestRender();
-  assert.equal(r.calls.length, 5);
-  assert.deepEqual(r.calls[0], ["hitAt", [1, 2]], "hitAt forwards x then y");
-  assert.deepEqual(r.calls[1], ["pickAt", [3, 4]], "pickAt forwards x then y");
-  assert.equal(r.calls[2]![0], "makeLines");
-  const [mPos, mCol, mWidth, mColour] = r.calls[2]![1];
-  assert.ok(mPos === pos && mCol === col && mWidth === 5 && mColour === 0xff, "makeLines forwards pos, col, width, colour in order");
-  assert.equal(r.calls[3]![0], "clear");
-  assert.equal(r.calls[3]![1][0], group);
-  assert.deepEqual(r.calls[4], ["requestRender", []]);
+  assert.deepEqual(r.calls, [["hitAt", [1, 2]], ["pickAt", [3, 4]], ["requestRender", []]], "each forwards its arguments in order");
+  // The hover mark's lines: on the canvas as it is now, in the asked width and colour.
+  const mark = ctx.thickLines(Float32Array.from([1, 2, 3, 4, 5, 6]), 5, 0x3366ff);
+  assert.deepEqual(Array.from((mark.geometry.getAttribute("instanceStart") as THREE.InterleavedBufferAttribute).data.array), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual([mark.material.linewidth, mark.material.color.getHex(), mark.material.vertexColors], [5, 0x3366ff, false]);
+  assert.deepEqual(mark.material.resolution.toArray(), [640, 480]);
 });
 
 test("VR4-g: the camera context reads the viewport's fields when it is used, and forwards its calls", () => {
@@ -324,7 +327,9 @@ function cameraOn(s: State, over: Partial<CameraContext> = {}) {
   const r = recorder({ fitParticles: false, currentPose: { eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1] } });
   const nav = { heading: { yaw: 0.5, tilt: 0.25 }, place: (...a: unknown[]) => r.calls.push(["place", a]), snapTo: (...a: unknown[]) => r.calls.push(["snapTo", a]) };
   const calls = Object.fromEntries(["frame", "frameGeometry", "fitParticles", "frameTo", "currentPose"].map((k) => [k, r.obj[k]]));
-  const ctx = { store: storeOf(s), blobs: new BlobStore(), nav, geometryInfo: null, full: null, drawn: null, ...calls, ...over } as unknown as CameraContext;
+  // The animation frame is the host's (renderer/viewportHost.ts `frame`): the page's requestAnimationFrame, looked up when asked.
+  const animationFrame = (fn: () => void) => void requestAnimationFrame(fn);
+  const ctx = { store: storeOf(s), blobs: new BlobStore(), nav, geometryInfo: null, full: null, drawn: null, animationFrame, ...calls, ...over } as unknown as CameraContext;
   return { r, ctx, cam: new ViewportCamera(ctx) };
 }
 

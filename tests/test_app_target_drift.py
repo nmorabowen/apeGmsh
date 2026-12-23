@@ -4,7 +4,7 @@ The app (``apeGmshViewer/``) hard-codes the version of each zone it was
 written against as ``<ZONE>_TARGET = { major, minor }`` in its reader
 (``read.ts`` for neutral, opensees, geometry, provenance, sequence and the
 ``.user.h5`` zones user_meta, combinations, user_results, modes, spectra and
-entities; ``results.ts``
+entities, and building; ``results.ts``
 for results). A file newer than a target opens with a
 "newer than this app" banner, so a target that lags its Python writer
 puts that banner on every file fresh from main (V4t, #1821).
@@ -35,6 +35,7 @@ import pytest
 from apeGmsh.opensees._internal.schema_version import (
     _ZONE_KEY,
     ASSEMBLY,
+    BUILDING,
     COMBINATIONS,
     ENTITIES,
     GEOMETRY,
@@ -69,6 +70,7 @@ EXPECTED_HOME: dict[str, str] = {
     MODES: "apeGmshViewer/src/reader/read.ts",
     SPECTRA: "apeGmshViewer/src/reader/read.ts",
     ENTITIES: "apeGmshViewer/src/reader/read.ts",
+    BUILDING: "apeGmshViewer/src/reader/read.ts",
 }
 
 #: Python zones the app does not read, each with the reason. A zone here

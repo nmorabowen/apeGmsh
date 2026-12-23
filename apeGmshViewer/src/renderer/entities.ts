@@ -214,17 +214,16 @@ export class EntitiesLayer {
     this.theme = mode;
   }
 
-  /** Draw `s`'s entities; true when what is drawn changed. */
-  sync(s: State, blobs: BlobStore): boolean {
+  /** Draw `s`'s entities. */
+  sync(s: State, blobs: BlobStore): void {
     const e = drawnEntities(s);
     if (e === null) {
-      const was = this.root.visible;
       this.root.visible = false;
       this.appliedKey = null;
-      return was;
+      return;
     }
     const key = [e, s.mesh, this.theme];
-    if (this.root.visible && this.appliedKey?.every((k, i) => k === key[i])) return false;
+    if (this.root.visible && this.appliedKey?.every((k, i) => k === key[i])) return;
     const nodes = nodeMap(s, blobs);
     const box = (nodes && boxOf([...nodes.values()].flat())) ?? sphereBox(s.mesh!.center, s.mesh!.radius);
     const d = entityDrawing(e, nodes, box);
@@ -233,7 +232,6 @@ export class EntitiesLayer {
     this.build(d);
     this.root.visible = true;
     this.appliedKey = key;
-    return true;
   }
 
   private build(d: EntityDrawing): void {

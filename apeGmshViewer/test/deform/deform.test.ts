@@ -28,13 +28,15 @@ import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
 import { deformLines } from "../../src/panels/legend.ts";
 import { openModel } from "../../src/reader/node.ts";
-import { basePositions, deformFull, edgesShown, gatherInto, positionsFor, writePositions } from "../../src/renderer/deform.ts";
+import { basePositions, edgesShown, gatherInto, writePositions } from "../../src/renderer/deform.ts";
+import { deformFull, positionsFor } from "../../src/renderer/positions.ts";
 import { hitElement } from "../../src/renderer/selection.ts";
 import type { ModelFile } from "../../src/model/types.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
 import * as h5wasm from "h5wasm/node";
 import { columnOf, nodalFields } from "../../src/state/contour.ts";
-import { displacementAxes, LADRUNO_TRANSLATION, modeNote, spatialNdm, vertexDisplacements } from "../../src/state/deform.ts";
+import { displacementAxes, LADRUNO_TRANSLATION, modeNote, spatialNdm } from "../../src/state/deform.ts";
+import { vertexDisplacements } from "../../src/state/kernels/deform.ts";
 import { loadModel } from "../../src/state/load.ts";
 import { deformView, noticesOf, resultsPairing } from "../../src/state/selectors.ts";
 import type { ResultsStage, SpatialNdm } from "../../src/state/types.ts";
@@ -221,7 +223,7 @@ test("coincident nodes deform independently: each vertex moves by its own node's
       { alias: "quad4", code: 3, dim: 2, npe: 4, ids: new Float64Array([1, 2]), connectivity: new Float64Array([1, 2, 3, 4, 5, 6, 7, 8]) },
       { alias: "line2", code: 1, dim: 1, npe: 2, ids: new Float64Array([3]), connectivity: new Float64Array([13, 14]) },
     ],
-    physicalGroups: [], labels: [], opensees: null, sequence: { status: "absent" }, warnings: [], readMs: 0,
+    physicalGroups: [], labels: [], opensees: null, sequence: { status: "absent" }, building: { status: "absent" }, warnings: [], readMs: 0,
   };
   const blobs = new BlobStore();
   const load = loadModel(model, blobs);
@@ -251,7 +253,7 @@ test("outline edges follow their own nodes (coincident nodes included), are draw
     path: "edges.h5", sizeBytes: 0, neutralVersion: "2.35.0", meta: {},
     nodeIds: new Float64Array(ids), nodeCoords: new Float64Array(ids.flatMap((i) => XYZ[i]!)),
     blocks: [{ alias: "quad4", code: 3, dim: 2, npe: 4, ids: new Float64Array([1, 2]), connectivity: new Float64Array([1, 2, 3, 4, 5, 6, 7, 8]) }],
-    physicalGroups: [], labels: [], opensees: null, sequence: { status: "absent" }, warnings: [], readMs: 0,
+    physicalGroups: [], labels: [], opensees: null, sequence: { status: "absent" }, building: { status: "absent" }, warnings: [], readMs: 0,
   };
   const blobs = new BlobStore();
   const mesh = loadModel(model, blobs).mesh;

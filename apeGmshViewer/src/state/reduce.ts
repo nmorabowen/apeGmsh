@@ -14,6 +14,8 @@
 // `withLineDiagramPick`, `syncLineDiagramDerived`).
 
 import { reduceClip } from "./clip.ts";
+import { clipForBuilding, reduceBuildingView } from "./buildingView.ts";
+import { reduceAem } from "./aem.ts";
 import { particleSystemOf, reduceParticles } from "./results.ts";
 import { componentName, contourKeysOf, defaultPick, hasPick, isContourCmap, isLevels, MAX_LEVELS } from "./contour.ts";
 import { defaultLineDiagramComponent, lineDiagramKeysOf } from "./lineDiagram.ts";
@@ -29,7 +31,7 @@ import { reduceVariants } from "./reduce/variants.ts";
 import { reduceWindows } from "./reduce/windows.ts";
 import { reduceWorkspace, workspaceForAnotherModel } from "./reduce/workspace.ts";
 import { savedSets, setTargets } from "./workspace.ts";
-import { elementsOfDecl, selectedElementsOf } from "./search.ts";
+import { colouredBy, elementsOfDecl, hiddenByIsolate, selectedElementsOf } from "./search.ts";
 import {
   combinationFieldsOf,
   combinationRequestOf,
@@ -48,7 +50,7 @@ import {
 import { initialSearch, initialSpotlight } from "./spotlight.ts";
 import { THEME_MODES } from "../theme/tokens.ts";
 import { SET_KINDS, TARGET_KINDS } from "./types.ts";
-import type { ArtifactInfo, ArtifactKind, ContourState, DeclPath, Event, MeshInfo, PhaseKey, Pick, State, UnitSystemId } from "./types.ts";
+import type { ArtifactInfo, ArtifactKind, ContourState, DeclPath, Event, JobName, JobStatus, MeshInfo, PhaseKey, Pick, State, UnitSystemId } from "./types.ts";
 import { UNIT_SYSTEM_IDS } from "./units.ts";
 
 export { canonicalPose, initialCamera, ROLL_TOLERANCE } from "./reduce/camera.ts";
@@ -89,6 +91,13 @@ function syncContourUnits(c: ContourState, declaredUnits: UnitSystemId | null, k
     return { ...c, declaredUnits: null, sourceUnits: null, targetUnits: "as_stored" };
   }
   return { ...c, declaredUnits: null };
+}
+
+/** The jobs' statuses without `name`'s: the same object when it has none. */
+function withoutJob(jobs: State["jobs"], name: JobName): State["jobs"] {
+  if (!jobs[name]) return jobs;
+  const { [name]: _dropped, ...rest } = jobs;
+  return rest;
 }
 
 /** The element kind emptied; the active kind and the node kind stay (ADR 0138 D2). */
@@ -204,11 +213,6 @@ function checkStep(s: State, stage: number, step: number, who: string): void {
 function artifactAt(s: State, path: string): ArtifactKind | null {
   for (const k of ["geometry", "model", "results"] as const) if (s.artifacts[k]?.path === path) return k;
   return null;
-}
-
-/** The decl paths of every colour group (physical groups), the unit `isolate` and `showAll` work on. */
-function groupPaths(s: State): DeclPath[] {
-  return Object.values(s.decls).filter((d) => d.kind === "physical_group").map((d) => d.path);
 }
 
 const uniq = (a: readonly DeclPath[]): DeclPath[] => [...new Set(a)];
@@ -352,7 +356,9 @@ function reduceEvent(s: State, e: Event): State {
     case "fileOpened": {
       const prev = s.artifacts[e.artifact];
       // The same path again (a reload after fileChanged) keeps what was read until the new read lands.
-      const info: ArtifactInfo = prev && prev.path === e.path ? { ...prev, stale: false, error: null } : opened(e.path);
+      // A read of the results that is out when the path is asked again is that read: a change that arrived during it stays unread (the request joins a read that predates it).
+      const joins = e.artifact === "results" && prev?.path === e.path && prev.reading === true;
+      const info: ArtifactInfo = { ...(prev && prev.path === e.path ? { ...prev, stale: joins ? prev.stale : false, error: null } : opened(e.path)), reading: true };
       // Another results file: the metadata read from the old one goes with it.
       const clearedResults = e.artifact === "results" && !(prev && prev.path === e.path);
       const results = clearedResults ? null : s.results;
@@ -406,6 +412,9 @@ function reduceEvent(s: State, e: Event): State {
         definitions,
         neutralLoads: e.load.neutralLoads ?? null,
         sequence,
+        building: e.load.building,
+        // ADR 0143 S3: the registration's planes; a re-read keeps the building view its new registration still has, another model shows the full model.
+        clip: clipForBuilding(s.clip, e.load.building, reread),
         lineage,
         stageElements,
         ndm: e.load.ndm ?? { ndm: null, reason: "the model's /meta/ndm was not read" },
@@ -421,6 +430,8 @@ function reduceEvent(s: State, e: Event): State {
         // A chosen size belongs to the model it was chosen for; the user's own stays.
         nodes: { ...s.nodes, on: reread ? s.nodes.on : false, size: s.nodes.auto ? null : s.nodes.size },
         hinges: { ...s.hinges, on: reread ? s.hinges.on : false, size: s.hinges.auto ? null : s.hinges.size, element: reread ? s.hinges.element : null, history: null, notice: null },
+        // The history is dropped above, so the job's outcome with it: the store no longer holds one, and the job reads the history again (ADR 0145 D5).
+        jobs: withoutJob(s.jobs, "hingeHistory"),
         gaussPoints: { ...s.gaussPoints, on: reread ? s.gaussPoints.on : false, size: s.gaussPoints.auto ? null : s.gaussPoints.size, measured: null },
         inspector: { pinned: [] },
         spotlight: reread ? s.spotlight : { ...initialSpotlight, seq: s.spotlight.seq },
@@ -445,7 +456,7 @@ function reduceEvent(s: State, e: Event): State {
       // A fileChanged that arrived during the failed read keeps the artifact
       // stale (the read may have hit a half-written file); the effects retry.
       const stale = prev !== null && prev.path === e.path && prev.stale;
-      const info: ArtifactInfo = { ...(prev && prev.path === e.path ? prev : opened(e.path)), status: "failed", error: e.error, stale };
+      const info: ArtifactInfo = { ...(prev && prev.path === e.path ? prev : opened(e.path)), status: "failed", error: e.error, stale, reading: false };
       if (e.artifact === "geometry") return withPhase({ ...s, artifacts: { ...s.artifacts, geometry: info }, geometry: null });
       if (e.artifact === "results") {
         return withPhase({
@@ -469,20 +480,22 @@ function reduceEvent(s: State, e: Event): State {
         user: s.user,
         // ADR 0134 D5: the particles are the set's, not the model's (a particle set draws with no model).
         particles: s.particles,
+        particleSet: s.particleSet,
         // ADR 0137 D4: the memory warning of the load stays with its path (selectors.ts `noticesOf` matches it).
         memory: s.memory,
-        // ADR 0137 H1: tool windows are the window's, not the model's.
+        // ADR 0137 H1: tool windows are the window's, not the model's; so is the bug report (a failed load is when one is saved).
         tools: s.tools,
+        bug: s.bug,
         // The runs leave with the model, the ids go on: a late answer of a run the switch cancelled cannot finish a new run (architecture review 2026-11-24, finding 8).
         materialTest: materialTestForAnotherModel(s.materialTest),
-        contour: syncContourUnits(initialState.contour, s.results?.units ?? particleSystemOf(s.particles), false),
+        contour: syncContourUnits({ ...initialState.contour, reads: s.contour.reads }, s.results?.units ?? particleSystemOf(s.particles), false),
         spotlight: { ...initialSpotlight, seq: s.spotlight.seq },
         search: { ...initialSearch, seq: s.search.seq },
         source: { ...initialState.source, seq: s.source.seq },
         // V4d: the user's deformed-shape settings stand; the count was for the old model.
         deform: { ...s.deform, measured: null },
-        // V4e1: the section planes stand too (the slider re-derives its range from the next mesh).
-        clip: s.clip,
+        // V4e1: the section planes stand too (the slider re-derives its range from the next mesh); ADR 0143 S3: the building view and its planes go with the model.
+        clip: clipForBuilding(s.clip, { status: "absent" }, false),
         // VA1: the theme is the window's. The camera stands through a failed
         // re-read of the model shown; a failed first read of a path drops a
         // pose moved while it loaded (the model shown then was another one),
@@ -520,20 +533,22 @@ function reduceEvent(s: State, e: Event): State {
         results: s.results,
         user: s.user,
         particles: s.particles,
+        particleSet: s.particleSet,
         // ADR 0137 D4: the memory warning of the load stays with its path (selectors.ts `noticesOf` matches it).
         memory: s.memory,
-        // ADR 0137 H1: tool windows are the window's, not the model's.
+        // ADR 0137 H1: tool windows are the window's, not the model's; so is the bug report (a failed load is when one is saved).
         tools: s.tools,
+        bug: s.bug,
         // The runs leave with the model, the ids go on: a late answer of a run the switch cancelled cannot finish a new run (architecture review 2026-11-24, finding 8).
         materialTest: materialTestForAnotherModel(s.materialTest),
-        contour: syncContourUnits(initialState.contour, s.results?.units ?? particleSystemOf(s.particles), false),
+        contour: syncContourUnits({ ...initialState.contour, reads: s.contour.reads }, s.results?.units ?? particleSystemOf(s.particles), false),
         spotlight: { ...initialSpotlight, seq: s.spotlight.seq },
         search: { ...initialSearch, seq: s.search.seq },
         source: { ...initialState.source, seq: s.source.seq },
         // V4d: the user's deformed-shape settings stand; the count was for the old model.
         deform: { ...s.deform, measured: null },
-        // V4e1: the section planes stand too (the slider re-derives its range from the next mesh).
-        clip: s.clip,
+        // V4e1: the section planes stand too (the slider re-derives its range from the next mesh); ADR 0143 S3: the building view and its planes go with the model.
+        clip: clipForBuilding(s.clip, { status: "absent" }, false),
         // VA1: the camera and the theme are the window's, not the model's.
         camera: s.camera,
         theme: s.theme,
@@ -557,6 +572,8 @@ function reduceEvent(s: State, e: Event): State {
     }
     case "memoryStatus":
       return { ...s, memory: e.status };
+    case "layerFailures":
+      return { ...s, layerFailures: e.failures };
     // ADR 0137 H1: the tool windows. The request is the effect's (renderer/tools.ts); the statuses and the pause are main's.
     case "openTool":
       return { ...s, tools: { ...s.tools, request: { tool: e.tool, seq: (s.tools.request?.seq ?? 0) + 1, newWindow: e.newWindow === true } } };
@@ -564,8 +581,24 @@ function reduceEvent(s: State, e: Event): State {
       return { ...s, tools: { ...s.tools, windows: { ...s.tools.windows, [e.status.window]: e.status } } };
     case "toolsPaused":
       return e.paused === s.tools.paused ? s : { ...s, tools: { ...s.tools, paused: e.paused } };
+    case "saveBug":
+      return s.bug === null || s.bug.status === "saving" ? s : { ...s, bug: { status: "saving", note: null } };
+    case "bugStatus":
+      return { ...s, bug: e.status };
     case "setPlaying":
       return e.on === s.playing ? s : { ...s, playing: e.on };
+    case "jobStatus": {
+      // ADR 0145 D5: a job's key and status (src/effects/job.ts); the same status again changes nothing.
+      const was = s.jobs[e.job];
+      if (e.status === null) {
+        if (!was) return s;
+        const jobs: Partial<Record<JobName, JobStatus>> = { ...s.jobs };
+        delete jobs[e.job];
+        return { ...s, jobs };
+      }
+      if (was && was.key === e.status.key && was.status === e.status.status && was.reason === e.status.reason) return s;
+      return { ...s, jobs: { ...s.jobs, [e.job]: e.status } };
+    }
     case "zoneRefused": {
       const prev = s.artifacts[e.artifact];
       if (!prev) throw new Error(`zoneRefused for ${e.artifact} before fileOpened`);
@@ -647,17 +680,15 @@ function reduceEvent(s: State, e: Event): State {
     case "hover":
       return syncLineDiagramDerived({ ...s, hover: e.at });
     case "setHidden": {
-      const hidden = e.hidden
-        ? uniq([...s.visibility.hidden, ...e.decls])
-        : s.visibility.hidden.filter((d) => !e.decls.includes(d));
-      return { ...s, visibility: { ...s.visibility, hidden } };
+      if (e.hidden) return { ...s, visibility: { ...s.visibility, hidden: uniq([...s.visibility.hidden, ...e.decls]) } };
+      // Showing a group shows all it colours, also what an isolate hid by name.
+      const shown = new Set(e.decls);
+      for (const d of e.decls) if (s.decls[d]?.kind === "physical_group") for (const el of colouredBy(s, d)) shown.add(el);
+      return { ...s, visibility: { ...s.visibility, hidden: s.visibility.hidden.filter((d) => !shown.has(d)) } };
     }
     case "isolate": {
       const allGroups = e.decls.length > 0 && e.decls.every((d) => s.decls[d]?.kind === "physical_group");
-      if (allGroups) {
-        const keep = new Set(e.decls);
-        return { ...s, visibility: { ...s.visibility, hidden: groupPaths(s).filter((p) => !keep.has(p)) } };
-      }
+      if (allGroups) return { ...s, visibility: { ...s.visibility, hidden: hiddenByIsolate(s, e.decls) } };
       const keepElems = new Set<DeclPath>();
       for (const d of e.decls) {
         for (const el of elementsOfDecl(s, d)) keepElems.add(el);
@@ -731,6 +762,7 @@ function reduceEvent(s: State, e: Event): State {
       const info: ArtifactInfo = {
         ...prev,
         status: "ready",
+        reading: false,
         error: null,
         sizeBytes: e.sizeBytes,
         readMs: e.readMs,
@@ -778,6 +810,8 @@ function reduceEvent(s: State, e: Event): State {
           ...s,
           artifacts: { ...s.artifacts, results: info },
           results: e.info,
+          // #3412: a failed step read was of the file replaced; the step is asked again.
+          resultStep: s.resultStep?.status === "failed" ? null : s.resultStep,
           phase: keep ? s.phase : { ...s.phase, at: null },
           // V4c2a: the element join is checked again on the re-read's rows.
           contour: syncContourUnits(
@@ -896,6 +930,8 @@ function reduceEvent(s: State, e: Event): State {
       return { ...s, contour: { ...s.contour, stepRange } };
     }
     case "contourScan":
+      // ADR 0145 S9d: null takes a scan that no one wants any more out of the slot.
+      if (e.scan === null) return s.contour.scan === null ? s : { ...s, contour: { ...s.contour, scan: null } };
       if (contourKeysOf(s)?.scan !== e.scan.key) return s;
       return { ...s, contour: { ...s.contour, scan: e.scan } };
     case "setDeform": {
@@ -920,7 +956,10 @@ function reduceEvent(s: State, e: Event): State {
       if (!Number.isInteger(e.drawn) || !Number.isInteger(e.missing) || e.missing < 0 || e.missing > e.drawn) {
         throw new RangeError(`deformMeasured: ${e.missing} missing of ${e.drawn} drawn nodes`);
       }
-      return { ...s, deform: { ...s.deform, measured: { key: e.key, drawn: e.drawn, missing: e.missing } } };
+      if (e.error !== undefined && (typeof e.error !== "string" || e.drawn !== 0 || e.missing !== 0)) {
+        throw new RangeError(`deformMeasured: a failed displacement counts no nodes and says why; got ${JSON.stringify(e)}`);
+      }
+      return { ...s, deform: { ...s.deform, measured: { key: e.key, drawn: e.drawn, missing: e.missing, ...(e.error !== undefined ? { error: e.error } : {}) } } };
     }
     case "resultStep": {
       // A status for a step that is no longer shown is dropped (the effects
@@ -951,9 +990,10 @@ function reduceEvent(s: State, e: Event): State {
       return { ...s, view: { frameSeq: s.view.frameSeq + 1 } };
     case "setCamera":
     case "cameraMoved": {
-      // ADR 0134 D5: particles drawn with no mesh are something to frame too (renderer/viewport.ts `fitParticles`).
+      // ADR 0134 D5 / ADR 0142 D5: standalone particles or AEM blocks are drawn scenes to frame too.
       const particles = s.particles?.status === "ready" && s.particles.on && s.particles.stages.length > 0;
-      const camera = reduceCamera(s.camera, e, { drawn: s.mesh !== null || s.geometry !== null || particles, nothingSelected: () => selectedElementsOf(s).length === 0 });
+      const aem = s.aem?.status === "ready" && s.aem.on && s.aem.stages.length > 0;
+      const camera = reduceCamera(s.camera, e, { drawn: s.mesh !== null || s.geometry !== null || particles || aem, nothingSelected: () => selectedElementsOf(s).length === 0 });
       return camera === s.camera ? s : { ...s, camera };
     }
     case "setTheme":
@@ -980,6 +1020,16 @@ function reduceEvent(s: State, e: Event): State {
     case "setCutFace": {
       // V4e1: planes are world-space; a new one passes through the reference (undeformed) mesh centre.
       const clip = reduceClip(s.clip, e, s.mesh?.center ?? [0, 0, 0]);
+      return clip === s.clip ? s : { ...s, clip };
+    }
+    case "chooseBuildingView":
+    case "clearBuildingView":
+    case "setBuildingDepth":
+    case "setBuildingOffset":
+    case "setBuildingOtherSide":
+    case "setShowGrid": {
+      // ADR 0143 S3: the Building card's view; the model's diagonal sizes a slab with no neighbour (Amendment 2).
+      const clip = reduceBuildingView(s.clip, e, s.building, s.mesh ? 2 * s.mesh.radius : null);
       return clip === s.clip ? s : { ...s, clip };
     }
     case "setLineDiagram":
@@ -1064,6 +1114,8 @@ function reduceEvent(s: State, e: Event): State {
       const fileChanged = e.type === "userOpened" || e.type === "userRead" || e.type === "userClosed";
       return fileChanged && s.phase.at?.kind === "combination" ? withPhase(t) : t;
     }
+    case "particleSetNamed":
+      return s.particleSet === e.path ? s : { ...s, particleSet: e.path };
     case "particlesOpened":
     case "particlesLoaded":
     case "particlesFailed":
@@ -1073,13 +1125,42 @@ function reduceEvent(s: State, e: Event): State {
     case "setParticleColour":
     case "setParticleGrid":
     case "setParticlesOn":
-    case "particleFrame": {
+    case "particleFrame":
+    case "setParticleByBody":
+    case "setParticleBodyShown":
+    case "pickParticles":
+    case "setParticleHistory":
+    case "setParticleHistoryRelative":
+    case "particlePick":
+    case "particleHistory": {
       const particles = reduceParticles(s.particles, e);
       if (particles === s.particles) return s;
       // The header's Native units: the model's, else the results', else the particle stage's UNIT_SYSTEM (ADR 0134 D5).
       const declared = s.units ?? s.results?.units ?? particleSystemOf(particles);
       const contour = declared === s.contour.declaredUnits ? s.contour : syncContourUnits(s.contour, declared, true);
       return { ...s, particles, contour };
+    }
+    case "aemOpened":
+    case "aemLoaded":
+    case "aemFailed":
+    case "aemClosed":
+    case "setAemStage":
+    case "setAemOutput":
+    case "setAemColour":
+    case "setAemOn":
+    case "aemFrame": {
+      const wasInitialized = s.aem?.initialized === true;
+      const aem = reduceAem(s.aem, e);
+      if (aem === s.aem) return s;
+      // On the first load of a new standalone AEM path (never on same-path re-reads / live tails),
+      // enable deformed motion at true scale (1.0) and show interface cracks when present.
+      if (e.type === "aemLoaded" && !wasInitialized && aem && aem.stages.length > 0 && s.mesh === null) {
+        const st0 = aem.stages[aem.stage];
+        const deform = s.deform.on && s.deform.scale === 1 ? s.deform : { ...s.deform, on: true, scale: 1 };
+        const cracks = st0?.hasInterfaces && !s.cracks.on ? { ...s.cracks, on: true } : s.cracks;
+        return { ...s, aem, deform, cracks };
+      }
+      return { ...s, aem };
     }
     case "variantsRead":
     case "variantSwitch":

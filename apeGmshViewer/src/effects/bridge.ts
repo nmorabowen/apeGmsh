@@ -1,6 +1,7 @@
 // VR4-e: the renderer bridge `window.viewer` as effects.ts calls it: the door lists and the types around them. Moved from effects.ts unchanged; imports nothing from it.
 
 import type { Invoke, PreloadApi } from "../main/ipc.ts";
+import type { AemFrame } from "../renderer/aem.ts";
 import type { ParticleFrame } from "../renderer/particles.ts";
 import type { Focus } from "../renderer/selection.ts";
 
@@ -11,6 +12,8 @@ export interface FrameTarget {
   viewNormal?(): [number, number, number];
   /** ADR 0134 D5: draw one particle frame, or none (renderer/viewport.ts `showParticles`) */
   showParticles?(frame: ParticleFrame | null): void;
+  /** ADR 0142 D5: draw one AEM rigid-block / interface frame, or none (renderer/viewport.ts `showAem`) */
+  showAem?(frame: AemFrame | null): void;
 }
 
 export interface OpenSet {
@@ -58,9 +61,14 @@ type DetectedDoors =
   | "combinationsSave"
   | "particleIndex"
   | "readParticleOutput"
+  | "readParticlePick"
+  | "readParticleHistory"
   | "particleSet"
   | "particleHarness"
   | "particleHarnessStill"
+  | "aemIndex"
+  | "readAemModel"
+  | "readAemOutput"
   | "particleHarnessDone"
   | "materialTestRun"
   | "materialTestCancel"

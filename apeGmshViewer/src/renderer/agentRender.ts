@@ -36,7 +36,8 @@ import { autoDeformScale } from "../state/deform.ts";
 import { combinationFieldsOf, contourView, deformView, userResultPickOf, variantRowOf } from "../state/selectors.ts";
 import type { Store } from "../state/store.ts";
 import type { State, VariantsIn } from "../state/types.ts";
-import { combinationContourKey, contourKey, differenceContourKey, differenceHeld, elementContourKey, userResultContourKey, type CombinationColumnOf } from "./contour.ts";
+import { combinationContourKey, contourKey, differenceContourKey, elementContourKey, userResultContourKey, type HeldColumns } from "./contour.ts";
+import { awaitsStep } from "./layers/registry.ts";
 import { composeStill, loadStillFonts, type ScaleBar } from "./stillLayers.ts";
 import type { Viewport } from "./viewport.ts";
 
@@ -78,8 +79,8 @@ export interface RenderDeps {
   viewport: Viewport;
   bridge: RenderBridge;
   layout: Layout;
-  /** VU7b-2: the User Combination column on screen (renderer/contour.ts `CombinationFeed.held`), for the manifest */
-  combination: () => CombinationColumnOf | null;
+  /** VU7b-2, VU16, VU10: the column contours' values on screen (the feeds' `held`, as the viewport holds them), for the manifest */
+  columns: () => HeldColumns;
 }
 
 /** One shot of the run: its D3 entry, and the shot's time, with the part spent until its view was on screen (the rest paints, composes and writes). */
@@ -118,7 +119,9 @@ function deformOnScreen(s: State, viewport: Viewport, effects: Effects): boolean
 
 /** What the viewport shows now, for the verdict (ADR 0128 D2): the render mode and an applied offer ask the same question. */
 export function onScreenOf(s: State, viewport: Viewport, effects: Effects): OnScreen {
-  return { contour: contourOnScreen(s, viewport, effects), deform: deformOnScreen(s, viewport, effects) };
+  // #3471: while the step is on its way, a layer that failed at the last one has not been tried on this one.
+  const failures = awaitsStep(s, { step: effects.currentStep(), displacement: effects.currentDisplacement() }) ? [] : viewport.layers.failures;
+  return { contour: contourOnScreen(s, viewport, effects), deform: deformOnScreen(s, viewport, effects), failures };
 }
 
 /** Each world axis's direction on screen (x right, y up) through the camera's rotation. */
@@ -247,8 +250,7 @@ async function takeShot(deps: RenderDeps, spec: ViewSpec, shot: SpecShot, d: Set
       layout: { viewport: r, panels },
       blobs,
       step: effects.currentStep(),
-      combination: deps.combination(),
-      difference: differenceHeld.current,
+      ...deps.columns(),
     });
   } catch (err) {
     return refuse(`the manifest cannot state this view: ${err instanceof Error ? err.message : String(err)}`);

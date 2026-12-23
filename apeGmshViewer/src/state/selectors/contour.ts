@@ -1,7 +1,7 @@
 // Split from state/selectors.ts (VR4-f): a pure move; the barrel re-exports every name.
-import { type BlobRef, type Decl, type DeclPath, type ResultsInfo, type ResultsStage, type State } from "../types.ts";
+import { type BlobRef, type Decl, type DeclPath, type ElementJoinVerdict, type ResultsInfo, type ResultsStage, type State } from "../types.ts";
 import { type CrackField, crackFieldOf as stageCrackField } from "../cracks.ts";
-import { type ElementField, type NodalField, climOf, componentName, componentOf, contourKeysOf, elementComponentOf, elementContourFields, elementTopology, fieldsOf, gaussFields, isNodeTopology, rampParts, topologyLabel, withLevels } from "../contour.ts";
+import { type ElementComponent, type ElementField, type ElementTopology, type FieldComponent, type NodalField, climOf, componentName, componentOf, contourKeysOf, elementComponentOf, elementContourFields, elementTopology, fieldsOf, gaussFields, isNodeTopology, rampParts, topologyLabel, withLevels } from "../contour.ts";
 import { type PlaneStatement, type TensorField, planeStatementOf, planeWarning, tensorFields } from "../tensor.ts";
 import { type ShellCrackField, shellCrackFieldOf as stageShellCrackField } from "../shellCracks.ts";
 import { activationNow, resultsPairing } from "../activation.ts";
@@ -11,7 +11,7 @@ import { meanFallbackGroups, usesMatrix } from "../extrapolation.ts";
 import { solidShapeOf } from "../slice.ts";
 import { type ContourView, type ElementGroupDraw, baseName } from "./base.ts";
 import { combinationFieldsOf } from "./combination.ts";
-import { combinationContour, compareUserContour, differenceContour, userResultContour } from "./internal.ts";
+import { combinationContour, compareUserContour, differenceContour, userResultContour, stepReadFailure } from "./internal.ts";
 
 /** VA6d / VF2: a derived contour's stored components, its out-of-plane statement by element, and the line it warns with (null: none). */
 export interface DerivedPlane {
@@ -97,8 +97,33 @@ export function elementJoinKey(s: State): string | null {
   return `read ${c.reads}|${s.results.path}|${st.id}|elem:${f.name}|mesh ${s.mesh.triElement.id}|${ids.join(",")}`;
 }
 
+/**
+ * What an element field colours, before the scale is decided (ADR 0145 S9b): the component and
+ * the rest the view adds the keys and the scale to. It reads the pick, the rows and their join,
+ * never the scan or the ranges, so the step read can ask which component is shown without
+ * its key following every scan update.
+ */
+type ElementFallback = Exclude<Extract<ContourView, { state: "element" }>["fallback"], null>;
+
+interface ElementHead {
+  state: "head";
+  c: State["contour"];
+  hit: { field: ElementField; component: ElementComponent };
+  topology: ElementTopology;
+  fallback: ElementFallback | null;
+  groups: ElementGroupDraw[];
+  joinKey: string;
+  j: Extract<ElementJoinVerdict, { ok: true }>;
+  label: string;
+}
+
 /** What an element field colours (V4c2a), or why it cannot; `contourView` calls it once the stage is known. */
 function elementView(s: State, st: ResultsStage, label: string): ContourView {
+  const h = elementHead(s, st, label);
+  return h.state === "head" ? elementDrawn(s, h) : h;
+}
+
+function elementHead(s: State, st: ResultsStage, label: string): ContourView | ElementHead {
   const c = s.contour;
   if (c.field === null || c.component === null) return { state: "unavailable", reason: "pick a field" };
   const hit = elementComponentOf(st, c.field, c.component);
@@ -135,11 +160,17 @@ function elementView(s: State, st: ResultsStage, label: string): ContourView {
     const why = j.extrapolation.corners ?? (usesMatrix(topology) ? j.extrapolation.matrix : null);
     if (why !== null) return { state: "refused", code: "unsupported", reason: `element field ${c.field}: ${topology} is unsupported: ${why}` };
   }
+  return { state: "head", c, hit, topology, fallback, groups, joinKey, j, label };
+}
+
+/** The element field drawn: the head, with the keys and the scale the scan and the step range decide. */
+function elementDrawn(s: State, h: ElementHead): ContourView {
+  const { c, hit, topology, fallback, groups, joinKey, j, label } = h;
   const keys = contourKeysOf(s)!;
   const { measured, failed } = stepRangeOf(c, keys.step);
   return {
     state: "element",
-    field: c.field,
+    field: c.field!,
     component: hit.component,
     topology,
     topologyLabel: topologyLabel(topology, hit.field.nGauss) + (fallback ? `; group(s) ${fallback.groups.join(", ")}: each element's mean (cell_averaged), no natural coordinates` : ""),
@@ -165,19 +196,33 @@ function stepRangeOf(c: State["contour"], key: string): { measured: boolean; fai
 
 /** What the contour colours, or why it cannot (V4c1; V4c2a adds element fields). */
 export function contourView(s: State): ContourView {
-  const v = contourViewOf(s);
+  const v = contourViewOf(s, false);
   // The levels band whatever is drawn: the view carries the ramp as drawn (state/contour.ts `withLevels`).
   return "cmap" in v && s.contour.levels > 0 ? { ...v, cmap: withLevels(rampParts(v.cmap).cmap, s.contour.levels) } : v;
 }
 
-function contourViewOf(s: State): ContourView {
-  if (s.visibility.colourBy !== "contour") return { state: "off" };
-  if (s.variants.difference) return differenceContour(s);
+/**
+ * The element component the contour colours (ADR 0145 S9b), or null: the one `contourView` shows when its
+ * state is "element", decided without the scan or the ranges, which change as they are measured.
+ */
+export function elementShownOf(s: State): ElementComponent | null {
+  const v = contourViewOf(s, true);
+  return v.state === "head" ? v.hit.component : null;
+}
+
+const OFF: ContourView = { state: "off" };
+
+function contourViewOf(s: State, head: false): ContourView;
+function contourViewOf(s: State, head: true): ContourView | ElementHead | NodalHead;
+function contourViewOf(s: State, head: boolean): ContourView | ElementHead | NodalHead {
+  if (s.visibility.colourBy !== "contour") return OFF;
+  // `head` asks only which field is measured (`elementShownOf`, `contourMeasureOf`): every view that is not a nodal or element field's is "off" to it.
+  if (s.variants.difference) return head ? OFF : differenceContour(s);
   // VU19: a compare user result has no state either, so it is shown whatever phase is on screen.
-  if (s.variants.shown !== null) return compareUserContour(s, s.variants.shown);
-  if (s.phase.at?.kind === "combination") return combinationContour(s, s.phase.at.name);
+  if (s.variants.shown !== null) return head ? OFF : compareUserContour(s, s.variants.shown);
+  if (s.phase.at?.kind === "combination") return head ? OFF : combinationContour(s, s.phase.at.name);
   // VU16: a user result has no state, so it is shown whatever phase is on screen, with or without results.
-  if (s.contour.source === "user") return userResultContour(s);
+  if (s.contour.source === "user") return head ? OFF : userResultContour(s);
   const p = resultsPairing(s);
   if (!s.results || p.state !== "paired") return { state: "unavailable", reason: "no results file pairs with this model, so there is no field to colour by" };
   const at = s.phase.at;
@@ -185,7 +230,38 @@ function contourViewOf(s: State): ContourView {
   const st = s.results.stages[at.stage];
   if (!st) return { state: "unavailable", reason: `results stage ${at.stage} is not in the file` };
   const label = st.name || st.id;
-  if (s.contour.source === "element") return elementView(s, st, label);
+  if (s.contour.source === "element") return head ? elementHead(s, st, label) : elementView(s, st, label);
+  const n = nodalHead(s, st, label);
+  if (head) return n;
+  if (n.state !== "nodalHead") return n;
+  const { keys, hit } = n;
+  const { measured, failed } = stepRangeOf(s.contour, keys.step);
+  const clim = climOf(s.contour, measured ? s.contour.stepRange : null, s.contour.scan, keys.scan);
+  return {
+    state: "ready",
+    field: n.field,
+    component: hit.component,
+    stageName: label,
+    keys,
+    clim,
+    cmap: s.contour.cmap,
+    nodeIds: n.nodeIds,
+    stepMeasured: measured,
+    stepFailed: failed,
+    reads: s.contour.reads,
+  };
+}
+
+/** What a nodal field colours, before the scale is decided: the pick and its keys, never the scan or the ranges (ADR 0145 S9d). */
+interface NodalHead {
+  state: "nodalHead";
+  field: string;
+  hit: NonNullable<ReturnType<typeof componentOf>>;
+  keys: { step: string; scan: string };
+  nodeIds: BlobRef;
+}
+
+function nodalHead(s: State, st: ResultsStage, label: string): ContourView | NodalHead {
   if (fieldsOf(st).length === 0) return { state: "unavailable", reason: `stage ${label} records no nodal results` };
   const c = s.contour;
   if (c.field === null || c.component === null) return { state: "unavailable", reason: "pick a field" };
@@ -193,22 +269,23 @@ function contourViewOf(s: State): ContourView {
   if (!hit) return { state: "unavailable", reason: `stage ${label} has no ${c.field} ${componentName(c.component)}` };
   if (!st.nodeIds) return { state: "unavailable", reason: `the node ids of stage ${label} are not loaded` };
   if (!s.mesh) return { state: "unavailable", reason: "no mesh is loaded" };
-  const keys = contourKeysOf(s)!;
-  const { measured, failed } = stepRangeOf(c, keys.step);
-  const clim = climOf(c, measured ? c.stepRange : null, c.scan, keys.scan);
-  return {
-    state: "ready",
-    field: c.field,
-    component: hit.component,
-    stageName: label,
-    keys,
-    clim,
-    cmap: c.cmap,
-    nodeIds: st.nodeIds,
-    stepMeasured: measured,
-    stepFailed: failed,
-    reads: c.reads,
-  };
+  return { state: "nodalHead", field: c.field, hit, keys: contourKeysOf(s)!, nodeIds: st.nodeIds };
+}
+
+/**
+ * What the contour on screen is measured on (ADR 0145 S9d): the step range and the history scan are made for it.
+ * It decides the same as `contourView` that the field is a drawn nodal or element one, without reading the scan or
+ * the ranges they report to; null for every other view (off, refused, a combination, a difference, a user result).
+ */
+type ContourMeasure =
+  | { state: "ready"; component: FieldComponent; keys: { step: string; scan: string } }
+  | { state: "element"; component: ElementComponent; topology: ElementTopology; fallback: ElementFallback | null; groups: ElementGroupDraw[]; joinKey: string; keys: { step: string; scan: string } };
+
+export function contourMeasureOf(s: State): ContourMeasure | null {
+  const v = contourViewOf(s, true);
+  if (v.state === "nodalHead") return { state: "ready", component: v.hit.component, keys: v.keys };
+  if (v.state !== "head") return null;
+  return { state: "element", component: v.hit.component, topology: v.topology, fallback: v.fallback, groups: v.groups, joinKey: v.joinKey, keys: contourKeysOf(s)! };
 }
 
 /**
@@ -265,7 +342,7 @@ function colourGroupOf(d: Decl, decls: Readonly<Record<DeclPath, Decl>>): DeclPa
 }
 
 /** Whether a cell is off the drawing (its element or colour group hidden, or inactive at this stage); null when every cell is on it. */
-export function cellHiddenTest(s: State): ((d: Decl) => boolean) | null {
+function cellHiddenTest(s: State): ((d: Decl) => boolean) | null {
   const hidden = new Set(s.visibility.hidden);
   const a = activationNow(s)?.activation;
   const inactive = a?.state === "filtered" ? a.inactiveTags : null;
@@ -299,6 +376,12 @@ function allSolidsHidden(s: State): boolean {
   return off ? allSolidsHiddenOf(s, off) : false;
 }
 
+/** #3412: why a contoured cap has no step to colour by (renderer/caps.ts `capInputs` and `cutFaceNote`), or null. */
+export function capStepReadNote(s: State): string | null {
+  const failed = stepReadFailure(s);
+  return failed === null ? null : `No cap: the results step could not be read: ${failed}`;
+}
+
 /** V4e3: what the planes panel says under "Contour on cut face": why no cap can be drawn, or null when one can (or no mesh is loaded). */
 export function cutFaceNote(s: State): string | null {
   if (!s.mesh) return null;
@@ -308,6 +391,8 @@ export function cutFaceNote(s: State): string | null {
   if (s.visibility.colourBy === "contour") {
     const v = contourView(s);
     if ((v.state === "ready" || v.state === "element") && v.stepFailed !== null) return `No cap: the contour's step range could not be measured: ${v.stepFailed}`;
+    const unread = v.state === "ready" || v.state === "element" ? capStepReadNote(s) : null;
+    if (unread !== null) return unread;
   }
   return allSolidsHidden(s) ? ALL_SOLIDS_HIDDEN : null;
 }

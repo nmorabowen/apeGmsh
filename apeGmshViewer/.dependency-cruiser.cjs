@@ -31,14 +31,36 @@ const STATE_TO_READER = {};
 const H5_IN_MAIN = ["src/main/combinations.ts", "src/main/workspace.ts"];
 // Reader modules a panel reaches transitively today (every panel, through
 // state/store -> reduce and state/selectors). VR3-f (#3191) dropped geometry
-// and provenance, which a panel reached only through selectors.ts.
+// and provenance, which a panel reached only through selectors.ts. ADR 0143 S2c
+// added building: read.ts reads the /building zone with it, and a panel reaches
+// read.ts already (through results.ts); no panel imports it.
 const PANEL_REACHES_READER = [
-  "h5open", "h5util", "ladruno", "ladrunoChecks", "ladrunoElements", "ladrunoGauss",
-  "ladrunoHinges", "ladrunoInfo", "ladrunoLayers", "ladrunoLineStations", "ladrunoLocalAxes", "ladrunoNodal", "ladrunoParticles", "ladrunoParts", "ladrunoProvenance", "ladrunoTypes",
+  "building", "h5open", "h5util", "ladruno", "ladrunoChecks", "ladrunoElements", "ladrunoGauss",
+  "ladrunoHinges", "ladrunoInfo", "ladrunoLayers", "ladrunoLineStations", "ladrunoLocalAxes", "ladrunoNodal", "ladrunoParticles", "ladrunoAem", "ladrunoParts", "ladrunoProvenance", "ladrunoTypes",
   "layerVariants", "legacySimplex", "read", "results", "rf1", "userRules",
 ].map((m) => `^src/reader/${m}\.ts$`);
 
 const exact = (f) => `^${f.replace(/[.]/g, "\.")}$`;
+
+// ADR 0145 D1 (S2): the kernels that compute a viewport's SceneInputs (the drawn element set, the deformed
+// positions, the node coordinates the overlays place on) and the files that import them, pinned at today's
+// importers (value imports; `import type` is exempt). A file not listed derives what SceneInputs already holds:
+// read it from the viewport's SceneInputs instead. A list may only shrink (S3 moved cracks, Principal and Gauss onto it, S4 the line
+// diagram, S5 the caps); growing one is a maintainer gate (ADR 0145 D8). A new module in src/state/kernels/ has no importer until it
+// is listed here.
+const KERNEL_IMPORTERS = {
+  "src/state/kernels/deform.ts": [
+    "src/effects.ts", "src/effects/deform.ts", "src/renderer/positions.ts", "src/renderer/sceneInputs.ts",
+  ],
+  "src/state/kernels/visible.ts": ["src/effects.ts", "src/effects/deform.ts", "src/renderer/sceneInputs.ts", "src/spec/manifest.ts"],
+  "src/state/kernels/nodeCoords.ts": [
+    "src/state/hinges.ts", "src/state/loadArrows.ts", "src/state/reactions.ts", "src/state/springs.ts", "src/state/supports.ts", "src/state/vectors.ts",
+  ],
+};
+
+// ADR 0145 D1 (S2, review F4): the deformed positions the state asks for (positionsFor, deformFull) wrap the deform
+// kernel, so their module is pinned as a kernel is: only the SceneInputs derivation computes them. May only shrink.
+const POSITIONS_IMPORTERS = ["src/renderer/sceneInputs.ts"];
 
 /** One rule for every file outside `edges`, one per listed file that allows only its pinned targets. */
 function edgeRatchet(name, comment, fromDir, toDir, edges) {
@@ -138,6 +160,27 @@ module.exports = {
       comment: "ADR 0137 D10 (H1, H2): a tool runs in its own renderer and sees only ToolContext, so src/tools/ imports src/tools/, the theme tokens and the shared chart only: no store, renderer, reader or main",
       from: { path: "^src/tools/" },
       to: { pathNot: ["^src/tools/", "^src/theme/tokens\.ts$", "^src/ui/chart\.ts$"] },
+    },
+    ...Object.entries(KERNEL_IMPORTERS).map(([kernel, importers]) => ({
+      name: "kernel-importers",
+      severity: "error",
+      comment: `ADR 0145 D1 (S2): ${kernel} is imported only by its pinned importers; anything else reads the viewport's SceneInputs`,
+      from: { pathNot: ["^src/state/kernels/", ...importers.map(exact)] },
+      to: { path: exact(kernel), dependencyTypesNot: ["type-only"] },
+    })),
+    {
+      name: "kernel-importers",
+      severity: "error",
+      comment: "ADR 0145 D1 (S2): a module in src/state/kernels/ with no KERNEL_IMPORTERS entry has no importer",
+      from: { pathNot: "^src/state/kernels/" },
+      to: { path: "^src/state/kernels/", pathNot: Object.keys(KERNEL_IMPORTERS).map(exact), dependencyTypesNot: ["type-only"] },
+    },
+    {
+      name: "positions-importers",
+      severity: "error",
+      comment: "ADR 0145 D1 (S2): src/renderer/positions.ts (positionsFor, deformFull) is imported only by the SceneInputs derivation; anything else reads SceneInputs.positions",
+      from: { pathNot: POSITIONS_IMPORTERS.map(exact) },
+      to: { path: exact("src/renderer/positions.ts"), dependencyTypesNot: ["type-only"] },
     },
     {
       name: "no-circular",

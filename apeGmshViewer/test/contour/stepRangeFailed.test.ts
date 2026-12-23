@@ -26,6 +26,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { contourLines, mountLegend } from "../../src/panels/legend.ts";
 import { capInputs, CapLayer } from "../../src/renderer/caps.ts";
+import { capsOver, over } from "../sceneFeed.ts";
 import { compileShot } from "../../src/spec/compile.ts";
 import { describeSet } from "../../src/spec/describe.ts";
 import { shownView } from "../../src/spec/snapshot.ts";
@@ -118,8 +119,8 @@ function loadingNow(h: H, what: string): void {
 
 /** Arm the fault and move to the node topology (a new step key): its plan reads the ids, and throws. */
 async function failNode(h: H, fault: { armed: boolean; reads: number }): Promise<void> {
-  // `planFor` keeps one plan in module scope (state/extrapolation.ts `planSlot`), and another test's node plan can sit
-  // under the same join key: measure the other node topology first, so the node plan is built again, and throws.
+  // `planFor` keeps one plan (state/extrapolation.ts `planSlot`, one slot): measure the other node topology first, so
+  // the node plan is built again, and throws.
   h.store.dispatch({ type: "setContourGauss", mode: "node_discrete" });
   await until(() => measured(h) !== null && contourKeysOf(h.store.get())!.step.includes("@node_discrete|"), "node_discrete measured");
   fault.armed = true;
@@ -191,7 +192,7 @@ test("VR5-j8: a step range that throws is a failure for its key: the legend says
     assert.equal(l.state, "step 1: its range could not be measured (RangeError: plan ids evicted)");
     assert.equal(l.loading, false);
     // The caps: they report the failure instead of waiting for a range that never comes.
-    assert.deepEqual(capInputs(s, h.blobs, h.effects.currentStep()), { none: NO_CAP });
+    assert.deepEqual(capInputs(s, h.blobs, over(h.effects)(s, h.blobs)), { none: NO_CAP });
     // The planes panel prints `cutFaceNote` under "Contour on cut face" (panels/planes.ts): the same sentence. Only
     // while coloured by contour, and after the mesh's own reasons (a mesh with no node table says that first).
     assert.equal(cutFaceNote(s), NO_CAP, "the planes panel says why there is no cap");
@@ -201,7 +202,7 @@ test("VR5-j8: a step range that throws is a failure for its key: the legend says
     const hidden: State = { ...s, visibility: { ...s.visibility, hidden: Object.keys(s.decls) } };
     assert.equal(cutFaceNote({ ...hidden, visibility: { ...hidden.visibility, colourBy: "group" } }), ALL_SOLIDS_HIDDEN, "precondition: every solid is hidden");
     assert.equal(cutFaceNote(hidden), NO_CAP, "the failure first, before every solid hidden");
-    assert.deepEqual(capInputs(hidden, h.blobs, h.effects.currentStep()), { none: NO_CAP }, "the caps say the same first");
+    assert.deepEqual(capInputs(hidden, h.blobs, over(h.effects)(hidden, h.blobs)), { none: NO_CAP }, "the caps say the same first");
     // The render mode's waiter: refused at once with the reason (before, the 30 s timeout with no reason).
     const w = await waited(h, false);
     assert.deepEqual(w, { result: REASON, ms: 0 });
@@ -223,7 +224,7 @@ test("VR5-j8: another step, another field, or a re-read measures again and clear
   const { h, fault } = await solid();
   const T = h.store.get().results!.stages[0]!.time.length;
   assert.ok(T >= 2, `stage 0 has at least two steps (${T})`);
-  // The node plan is memoised in one slot per topology (state/extrapolation.ts `planFor`), so a fresh failure
+  // The node plan is memoised in one slot (state/extrapolation.ts `planFor`), so a fresh failure
   // moves to the other node topology with the fault armed: its plan is built again, and throws.
   const failAt = async (mode: "node" | "node_discrete") => {
     fault.armed = true;
@@ -293,7 +294,8 @@ test("VR5-j8 (#3341 review 1): the caps slice again when the same step key later
   // The viewport's own cap layer, following the store, with one plane through the solid.
   h.store.dispatch({ type: "addClipPlane", normal: [1, 0, 0] });
   const caps = new CapLayer();
-  const sync = () => caps.sync(h.store.get(), h.blobs, h.effects.currentStep(), false);
+  const feed = capsOver(h);
+  const sync = () => feed.sync(caps);
   const off = h.store.subscribe(sync);
   try {
     sync();
@@ -313,12 +315,12 @@ test("VR5-j8 (#3341 review 1): the caps slice again when the same step key later
     await settle();
     assert.equal(contourKeysOf(h.store.get())!.step, k, "the same step key as the failure's");
     const fresh = new CapLayer();
-    fresh.sync(h.store.get(), h.blobs, h.effects.currentStep(), false);
+    capsOver(h).sync(fresh);
     assert.equal(fresh.count, 1, "a fresh layer draws the cap");
     assert.equal(caps.count, 1, "the layer that showed the failure draws it again (its slice key named the failure)");
     assert.equal(caps.note, null, "and its note is cleared");
     assert.equal(cutFaceNote(h.store.get()), null, "the planes panel no longer says it");
-    assert.ok(caps.settledFor(h.store.get()), "settled on the measured step");
+    assert.ok(caps.settledFor(h.store.get(), feed.x()), "settled on the measured step");
   } finally {
     off();
     h.effects.dispose();
@@ -341,7 +343,8 @@ test("VR5-j8 (#3341 re-review note 3): a nodal (ready) step that fails drops its
   await until(() => ready()?.stepMeasured === true && h.effects.currentStep()?.step === 0, "displacement_x measured");
   h.store.dispatch({ type: "addClipPlane", normal: [1, 0, 0] });
   const caps = new CapLayer();
-  const sync = () => caps.sync(h.store.get(), h.blobs, h.effects.currentStep(), false);
+  const feed = capsOver(h);
+  const sync = () => feed.sync(caps);
   const off = h.store.subscribe(sync);
   try {
     sync();

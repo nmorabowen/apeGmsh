@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DECISIONS = ROOT / "architecture" / "decisions"
 
 #: sha256 of ``FROZEN`` at the freeze point (see ``_digest``).
-FREEZE_POINT_DIGEST = "aab89c40784a30bd7e55ff980381675c26870052d95e8a5117521f37b45bf307"
+FREEZE_POINT_DIGEST = "598b9079a9becef8776da77c48a20a7d6a6cd384b7935ea636dc4de643655dfc"
 
 _spec = importlib.util.spec_from_file_location(
     "adr_index", ROOT / "scripts" / "adr_index.py")
