@@ -170,11 +170,12 @@ class WarnDxfLayerMismatch(UserWarning):
     """Advisory: :meth:`_IO.load_dxf` could not map every DXF curve to
     exactly one layer after OCC's duplicate removal (#1532).
 
-    Two cases, one warning each: a DXF curve that left no curve in the
+    Three cases, one warning each: a DXF curve that left no curve in the
     model (its layer PG is short one curve, or absent when the layer
-    lost every curve), and a surviving curve that descends from entities
-    on several layers (drawn twice, or overlapping, on two layers: the
-    curve joins every such layer PG).  The geometry itself is imported
+    lost every curve); a surviving curve that descends from entities on
+    several layers (drawn twice, or overlapping, on two layers: the curve
+    joins every such layer PG); and a curve whose origin is unknown (it
+    joins the ``_unmatched`` PG).  The geometry itself is imported
     either way, so this is a warning and not an error: raising here would
     leave the OCC writes already made in the model with no layer PGs at
     all.
