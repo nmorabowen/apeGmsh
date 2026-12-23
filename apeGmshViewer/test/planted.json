@@ -40,5 +40,11 @@
     "file": "src/state/lineDiagram3D.ts",
     "from": "const baseLine = opts.baseLinePositions ?? opts.drawnLinePositions;",
     "to": "const baseLine = opts.drawnLinePositions;"
+  },
+  {
+    "name": "isolating a group hides the elements it shares with a smaller one",
+    "file": "src/state/search.ts",
+    "from": "if (own.some((e) => drawn.has(e))) for",
+    "to": "if (false) for"
   }
 ]

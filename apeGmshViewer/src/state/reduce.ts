@@ -31,7 +31,7 @@ import { reduceVariants } from "./reduce/variants.ts";
 import { reduceWindows } from "./reduce/windows.ts";
 import { reduceWorkspace, workspaceForAnotherModel } from "./reduce/workspace.ts";
 import { savedSets, setTargets } from "./workspace.ts";
-import { elementsOfDecl, selectedElementsOf, ungroupedElementsOf } from "./search.ts";
+import { colouredBy, elementsOfDecl, hiddenByIsolate, selectedElementsOf } from "./search.ts";
 import {
   combinationFieldsOf,
   combinationRequestOf,
@@ -213,11 +213,6 @@ function checkStep(s: State, stage: number, step: number, who: string): void {
 function artifactAt(s: State, path: string): ArtifactKind | null {
   for (const k of ["geometry", "model", "results"] as const) if (s.artifacts[k]?.path === path) return k;
   return null;
-}
-
-/** The decl paths of every colour group (physical groups), the unit `isolate` and `showAll` work on. */
-function groupPaths(s: State): DeclPath[] {
-  return Object.values(s.decls).filter((d) => d.kind === "physical_group").map((d) => d.path);
 }
 
 const uniq = (a: readonly DeclPath[]): DeclPath[] => [...new Set(a)];
@@ -685,18 +680,15 @@ function reduceEvent(s: State, e: Event): State {
     case "hover":
       return syncLineDiagramDerived({ ...s, hover: e.at });
     case "setHidden": {
-      const named = new Set(e.decls);
-      const hidden = e.hidden
-        ? uniq([...s.visibility.hidden, ...e.decls])
-        : s.visibility.hidden.filter((d) => !named.has(d));
-      return { ...s, visibility: { ...s.visibility, hidden } };
+      if (e.hidden) return { ...s, visibility: { ...s.visibility, hidden: uniq([...s.visibility.hidden, ...e.decls]) } };
+      // Showing a group shows all it colours, also what an isolate hid by name.
+      const shown = new Set(e.decls);
+      for (const d of e.decls) if (s.decls[d]?.kind === "physical_group") for (const el of colouredBy(s, d)) shown.add(el);
+      return { ...s, visibility: { ...s.visibility, hidden: s.visibility.hidden.filter((d) => !shown.has(d)) } };
     }
     case "isolate": {
       const allGroups = e.decls.length > 0 && e.decls.every((d) => s.decls[d]?.kind === "physical_group");
-      if (allGroups) {
-        const keep = new Set(e.decls);
-        return { ...s, visibility: { ...s.visibility, hidden: [...groupPaths(s).filter((p) => !keep.has(p)), ...ungroupedElementsOf(s)] } };
-      }
+      if (allGroups) return { ...s, visibility: { ...s.visibility, hidden: hiddenByIsolate(s, e.decls) } };
       const keepElems = new Set<DeclPath>();
       for (const d of e.decls) {
         for (const el of elementsOfDecl(s, d)) keepElems.add(el);
