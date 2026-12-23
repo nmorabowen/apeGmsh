@@ -33,7 +33,7 @@ import {
 import { deformView, resultsPairing } from "../../src/state/selectors.ts";
 import type { Decl, DeclPath, Definitions, SequenceZone } from "../../src/state/types.ts";
 import { opened, until } from "../contour/harness.ts";
-import { over } from "../sceneFeed.ts";
+import { over, touched } from "../sceneFeed.ts";
 
 const SS_UDL_MODEL = fileURLToPath(new URL("../../fixtures/line_oracle_ss_udl.h5", import.meta.url));
 const SS_UDL_LADRUNO = fileURLToPath(new URL("../../fixtures/line_oracle_ss_udl.ladruno", import.meta.url));
@@ -278,6 +278,21 @@ test("E2b: buildLineDiagram3D reconstructs exact parabolic Mz(x) on single-span 
   assert.ok(exactGeom.beams[0]!.xi.length > 2, "expected dense reconstructed stations");
   assert.ok(Math.abs(exactGeom.peakAbsValue - 45000) < 1e-6, `expected peak Mz = 45000, got ${exactGeom.peakAbsValue}`);
   assert.ok(Math.abs(exactGeom.clim[1] - 45000) < 1e-6, `expected clim[1] = 45000, got ${exactGeom.clim[1]}`);
+
+  // 2b. On the deformed shape the beam is drawn 7.5 m long; it is still a 6 m beam: the same parabola, the same length.
+  const deformed = {
+    decls, definitions, sequence, meshElements, lineElement, lineNodes, join,
+    drawnLinePositions: new Float32Array([0, 0, 0, 6, 4.5, 0]),
+    deformed: true,
+    stepData: mzStep,
+    ndm: 2 as const,
+  };
+  const stretched = buildLineDiagram3D({ ...deformed, baseLinePositions: drawnLinePositions });
+  assert.equal(stretched.beams[0]?.spanMode, "exact", `${stretched.beams[0]?.spanReason}`);
+  assert.equal(stretched.beams[0]?.length, 6);
+  assert.deepEqual([...stretched.beams[0]!.values], [...exactGeom.beams[0]!.values]);
+  assert.deepEqual(stretched.beams[0]!.xLocal, [0.8, 0.6, 0], "drawn along the deformed chord");
+  assert.throws(() => buildLineDiagram3D(deformed), /baseLinePositions/, "the drawn shape alone never gives a length");
 
   // 3. When `companionStep` (`Vy`) is absent on a loaded span, `buildLineDiagram3D` fails closed to "interpolated"
   //    rather than inferring `Vy(0)` from `Mz(0)` and `Mz(L)` (which would make `Mz(L) === Mz_J` a tautology):
@@ -573,7 +588,7 @@ test("Perf 2 & Perf 3: visibleLineMap digest invalidates LineDiagramLayer cache 
     const scene = over(h.effects);
     const x = scene(s, h.blobs);
     assert.ok(x.held.lineDiagram);
-    assert.equal(layer.sync(s, h.blobs, x), true);
+    assert.equal(touched(layer, () => layer.sync(s, h.blobs, x)), true);
     const allRiserCount = (layer.riserLines.geometry.getAttribute("position") as THREE.BufferAttribute).count;
     assert.equal(allRiserCount, 10 * 3 * 2, "all 10 beams drawn initially");
 
@@ -581,12 +596,12 @@ test("Perf 2 & Perf 3: visibleLineMap digest invalidates LineDiagramLayer cache 
     // empty `[]`) is a new `SceneInputs.drawn`, and the layer redraws on it:
     const subset = { ...x, drawn: { ...x.drawn!, lineMap: new Int32Array([0, 1, 2]) } };
     assert.notEqual(visibleLineDigest(subset.drawn.lineMap, 10), visibleLineDigest(x.drawn!.lineMap, 10));
-    assert.equal(layer.sync(s, h.blobs, subset), true);
+    assert.equal(touched(layer, () => layer.sync(s, h.blobs, subset)), true);
     const subsetRiserCount = (layer.riserLines.geometry.getAttribute("position") as THREE.BufferAttribute).count;
     assert.equal(subsetRiserCount, 3 * 3 * 2, "only the 3 active beams drawn when the drawn set changes");
 
     // Calling again with the same inputs is a cache hit (returns false):
-    assert.equal(layer.sync(s, h.blobs, subset), false);
+    assert.equal(touched(layer, () => layer.sync(s, h.blobs, subset)), false);
 
     // Perf 2b: Dispatching `isolate` on a single beam declaration with `layer.sync` subscribed
     // updates `Effects.syncLineDiagram`, `drawnBeams`, and `LineDiagramLayer` in a single `buildLineDiagram3D` build:
@@ -684,7 +699,7 @@ test("Perf 2 & Perf 3: visibleLineMap digest invalidates LineDiagramLayer cache 
     h.store.dispatch({ type: "setLineDiagramPlane", plane: "screen" });
     await until(() => h.store.get().lineDiagram.plane === "screen", "screen plane set");
     s = h.store.get();
-    assert.equal(layer.sync(s, h.blobs, scene(s, h.blobs)), true);
+    assert.equal(touched(layer, () => layer.sync(s, h.blobs, scene(s, h.blobs))), true);
 
     resetLineDiagram3DBuildCount(h.store.get().decls);
     for (let i = 1; i <= 10; i++) {

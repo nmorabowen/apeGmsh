@@ -26,6 +26,7 @@ import type { ResolvedFiles } from "./files.ts";
 import { defaultOpacity } from "../state/reduce.ts";
 import type { BlobStore } from "../state/blobs.ts";
 import { cmapLabel, isBuiltinCmap, MAGNITUDE, specCmapOf } from "../state/contour.ts";
+import { hiddenByIsolate, hiddenElementsOf, elementsOfDecl } from "../state/search.ts";
 import { compareUserPickOf, compareUserRequestOf } from "../state/selectors.ts";
 import type { Store } from "../state/store.ts";
 import type { BuildingView, CameraPose, DeclPath, Event, Offer, OfferIn, State, Vec3, ViewMemo } from "../state/types.ts";
@@ -453,9 +454,11 @@ export function viewShotOf(s: State, pose: CameraPose): { shot: SpecShot; outsid
   const deform: SpecShot["deform"] = s.deform.on && results ? { scale: s.deform.scale, ghost: false } : null;
 
   const hidden = new Set(s.visibility.hidden);
-  const groups = groupPaths(s);
-  const kept = groups.filter((p) => !hidden.has(p));
-  const isolates = hidden.size > 0 && kept.length > 0 && groups.length - kept.length === hidden.size;
+  // An isolate leaves drawn exactly what is: of the groups drawn whole.
+  const off = hiddenElementsOf(s);
+  const kept = hidden.size > 0 ? groupPaths(s).filter((p) => !hidden.has(p) && !elementsOfDecl(s, p).some((e) => off.has(e))) : [];
+  const would = kept.length > 0 ? hiddenElementsOf({ ...s, visibility: { ...s.visibility, hidden: hiddenByIsolate(s, kept) } }) : null;
+  const isolates = would !== null && would.size === off.size && [...would].every((p) => off.has(p));
   if (hidden.size > 0 && !isolates) outside.push(`${hidden.size} hidden declarations that are not an isolate of physical groups`);
 
   const cuts = s.clip.applyCuts ? s.clip.planes.filter((p) => p.active) : [];
@@ -500,25 +503,31 @@ function unitPlane(c: { normal: Vec3; offset: number; flip: boolean }): { normal
   return { normal: c.normal.map((x) => x / m), offset: c.offset / m, flip: c.flip };
 }
 
-/** A plan's view without its planes: an isolate as a set, and an isolate of every group as what it is, no isolate. */
-function planKey(p: ShotPlan, groups: readonly string[]): string {
-  const everyGroup = (decls: readonly string[]) => groups.length > 0 && groups.every((g) => decls.includes(g));
+/** What an isolate of `decls` hides. */
+type Hides = (decls: readonly string[]) => readonly string[];
+
+/** A plan's view without its planes: an isolate as what it hides, so one that hides nothing is no isolate. */
+function planKey(p: ShotPlan, hides: Hides): string {
   return JSON.stringify({
     phase: p.phase,
-    events: p.events.filter((e) => !(e.type === "isolate" && everyGroup(e.decls))).map((e) => (e.type === "isolate" ? { ...e, decls: [...e.decls].sort() } : e)),
+    events: p.events.flatMap((e): unknown[] => {
+      if (e.type !== "isolate") return [e];
+      const hidden = [...hides(e.decls)].sort();
+      return hidden.length ? [{ type: e.type, hidden }] : [];
+    }),
     contour: p.contour,
     compareUser: p.compareUser,
     deform: p.deform,
   });
 }
 
-/** Two shots of one set draw one view (INV-2), the camera aside. */
-export function sameView(a: SpecShot, b: SpecShot, d: SetDescription): boolean {
+/** Two shots of one set draw one view (INV-2), the camera aside. `hides`: the model's `hiddenByIsolate`; without it, the other groups. */
+export function sameView(a: SpecShot, b: SpecShot, d: SetDescription, hides?: Hides): boolean {
   const pa = compileShot(a, d);
   const pb = compileShot(b, d);
   if (!pa.ok || !pb.ok) return false;
-  const groups = d.groups.map((g) => g.path);
-  if (planKey(pa.plan, groups) !== planKey(pb.plan, groups) || pa.plan.clip.length !== pb.plan.clip.length) return false;
+  const of: Hides = hides ?? ((decls) => d.groups.map((g) => g.path).filter((g) => !decls.includes(g)));
+  if (planKey(pa.plan, of) !== planKey(pb.plan, of) || pa.plan.clip.length !== pb.plan.clip.length) return false;
   return pa.plan.clip.every((c, i) => {
     const u = unitPlane(c);
     const v = unitPlane(pb.plan.clip[i]!);
@@ -580,7 +589,7 @@ export function snapshotOf(s: State, pose: CameraPose | null, size: [number, num
     same(applied.files.results, results, applied.fold) &&
     samePoseWithin(applied.pose, pose) &&
     // G3: the window draws an auto-scaled deform at the number; the offer's words leave it out, and the manifest recomputes it.
-    sameView(drawnShot(applied), derived, describe(s))
+    sameView(drawnShot(applied), derived, describe(s), (decls) => hiddenByIsolate(s, decls as DeclPath[]))
   ) {
     shot = { ...applied.shot, chrome: "app", layers: WINDOW_LAYERS, background: "theme" };
   }

@@ -12,14 +12,28 @@
 import type { DisplacementData } from "../effects.ts";
 import type { LadrunoLineStationStep } from "../reader/ladruno.ts";
 import type { BlobStore } from "../state/blobs.ts";
-import { gaussDisplacements, type GaussLayout, type StationPoints } from "../state/gaussPoints.ts";
-import { deformedPositions, movedNodes } from "../state/kernels/deform.ts";
+import { layoutSlots, placeGauss, slotDisplacements, type GaussLayout, type StationPoints } from "../state/gaussPoints.ts";
+import { movedNodes } from "../state/kernels/deform.ts";
 import { edgeMask, elementMaskOf, sameDrawn, shownRuleOf, visibleMaps, type Drawn } from "../state/kernels/visible.ts";
 import type { ShownRule } from "../state/shownRule.ts";
-import { inactiveElements } from "../state/selectors.ts";
+import { contourView, inactiveElements } from "../state/selectors.ts";
 import type { CameraPose, ClipState, DeclPath, MeshInfo, State } from "../state/types.ts";
 import type { ThemeMode } from "../theme/tokens.ts";
-import type { CombinationColumnOf, DifferenceColumnOf, HeldColumns, StepValues, UserResultColumnOf } from "./contour.ts";
+import {
+  combinationColours,
+  contourColours,
+  contourShownKey,
+  differenceColours,
+  elementColours,
+  noDataShades,
+  userResultColours,
+  type CombinationColumnOf,
+  type ContourShades,
+  type DifferenceColumnOf,
+  type HeldColumns,
+  type StepValues,
+  type UserResultColumnOf,
+} from "./contour.ts";
 import { basePositions, type FullPositions } from "./deform.ts";
 import { positionsFor } from "./positions.ts";
 
@@ -43,8 +57,12 @@ export interface SceneDrawn extends Drawn {
 export interface ScenePoints {
   /** the positions these points follow */
   readonly positions: FullPositions;
+  /** what placing a layout looked up and a step does not change: the next step's points take it over */
+  readonly slots: Slots;
   /** `base` moved by the displacement and scale of `positions`, or `base` itself on the undeformed shape; cached per layout, never mutated */
   place(layout: GaussLayout, base: Float32Array): Float32Array;
+  /** `place` written into `out`, a buffer of the layer's own, for the points of `pick` in its order (all when absent). Nothing is kept of it. */
+  placeInto(layout: GaussLayout, base: Float32Array, out: Float32Array, pick?: Int32Array): void;
   /**
    * A node table (`ids`, and `xyz` 3 per node) as drawn: each node at x + s u of the displacement `positions` was drawn
    * with, a node with none where it is; `xyz` itself on the undeformed shape. Cached per table, never mutated: the caps'
@@ -61,6 +79,21 @@ interface SceneHeld extends HeldColumns {
   readonly stations: (StationPoints & { key: string }) | null;
 }
 
+/**
+ * ADR 0145 S8c: what the contour colours the drawn primitives with, once for every drawing of the mesh (the faces, their
+ * slab, the lines and the extruded frames each take their share): the step on screen once its data and range are here,
+ * no data everywhere when nothing can be coloured (the legend says why). While the step's data is on its way the colours
+ * shown are kept (a scrub never flashes no data); a drawn set with none yet is no data (`no-data:loading`).
+ */
+export interface SceneShades {
+  /** what the colours show (contour.ts `contourShownKey`), or `no-data:loading` */
+  readonly key: string;
+  readonly colours: ContourShades;
+  /** what they colour: the drawn set and the mesh they were computed for */
+  readonly drawn: SceneDrawn;
+  readonly info: MeshInfo;
+}
+
 export interface SceneInputs {
   /** null with no mesh */
   readonly drawn: SceneDrawn | null;
@@ -68,6 +101,8 @@ export interface SceneInputs {
   readonly positions: FullPositions | null;
   /** the layers' own points on `positions`; null with no mesh */
   readonly points: ScenePoints | null;
+  /** the contour's colours of `drawn`; null with no mesh or while the mesh is not coloured by the contour */
+  readonly shades: SceneShades | null;
   readonly held: SceneHeld;
   readonly theme: ThemeMode;
   /** the section planes and cuts, as the store holds them (`s.clip`) */
@@ -164,16 +199,72 @@ function positionsOf(prev: FullPositions | null, s: State, info: MeshInfo, blobs
   return next;
 }
 
-/** The layers' points on `positions`: each layout placed once per positions object, by its weights over the displacement's node rows (a node it has none for stays put). */
-export function scenePointsOf(positions: FullPositions): ScenePoints {
+/** The contour's colours of the drawn primitives for `view` (null while the step's data or its range is not here). */
+function contourOf(s: State, view: ReturnType<typeof contourView>, info: MeshInfo, blobs: BlobStore, held: SceneHeld, drawn: SceneDrawn): ContourShades | null {
+  const { lineMap, triMap } = drawn;
+  switch (view.state) {
+    case "off":
+      throw new Error("sceneInputs: contour colours while not colouring by contour");
+    // V4c2a: a refused element field (an unverified file, disagreeing groups, rows that do not join) and a topology
+    // not built yet are drawn as no data, never coloured "with a warning".
+    case "unavailable":
+    case "refused":
+    case "not-yet":
+      return noDataShades(lineMap, triMap, `no-data:${view.reason}`);
+    case "element":
+      return elementColours(s, view, info, blobs, held.step, lineMap, triMap);
+    case "combination":
+      return combinationColours(view, info, blobs, held.combination, lineMap, triMap);
+    case "difference":
+      return differenceColours(view, info, blobs, held.difference, lineMap, triMap);
+    case "user":
+      return userResultColours(view, info, blobs, held.userResult, lineMap, triMap);
+    default:
+      return contourColours(s, view, info, blobs, held.step, lineMap, triMap);
+  }
+}
+
+/**
+ * `prev` while it shows what the contour shows now (its key, on the same drawn set and mesh: computed once per key, as
+ * the viewport's recolour skipped a pass with the key it had applied), else the colours of the step on screen; while
+ * they are not here, `prev` on the same drawn set, else no data.
+ */
+function shadesOf(prev: SceneShades | null, s: State, info: MeshInfo, blobs: BlobStore, held: SceneHeld, drawn: SceneDrawn): SceneShades | null {
+  if (s.visibility.colourBy !== "contour") return null;
+  const view = contourView(s);
+  const same = prev !== null && prev.drawn === drawn && prev.info === info;
+  if (same && prev.key === contourShownKey(view)) return prev;
+  const colours = contourOf(s, view, info, blobs, held, drawn);
+  if (colours) return same && prev.key === colours.key ? prev : Object.freeze({ key: colours.key, colours, drawn, info });
+  if (same) return prev;
+  const key = "no-data:loading";
+  return Object.freeze({ key, colours: noDataShades(drawn.lineMap, drawn.triMap, key), drawn, info });
+}
+
+/** Each layout's rows in the displacement's node table (state/gaussPoints.ts `layoutSlots`), and the table they are in: the same table step after step, so one lookup per layout. */
+type Slots = WeakMap<GaussLayout, { column: ReadonlyMap<number, number>; slots: Int32Array }>;
+
+/**
+ * The layers' points on `positions`: each layout placed once per positions object, by its weights over the displacement's
+ * node rows (a node it has none for stays put). `slots` holds what the step does not change, handed on by the viewport.
+ */
+export function scenePointsOf(positions: FullPositions, slots: Slots = new WeakMap()): ScenePoints {
   const placed = new WeakMap<GaussLayout, { base: Float32Array; at: Float32Array }>();
   const tables = new WeakMap<Float64Array, { ids: Float64Array; at: Float64Array }>();
   const deformed = positions.key !== "base";
   const nodal = deformed ? positions.disp?.nodal : undefined;
   // A shape that is not the base was made from a displacement and its node rows: without them the points cannot be placed on it, and returning them undeformed would draw a layer off the mesh.
+  let u: Float64Array | null = null;
+  const placeInto = (layout: GaussLayout, base: Float32Array, out: Float32Array, pick: Int32Array | null): Float32Array => {
+    const n = nodal!;
+    let at = slots.get(layout);
+    if (!at || at.column !== n.column) slots.set(layout, (at = { column: n.column, slots: layoutSlots(layout, n.column) }));
+    return placeGauss(layout, at.slots, (u ??= slotDisplacements(n.rows)), positions.scale ?? 0, base, out, pick);
+  };
   const lacking = (what: string): Error => new Error(`scenePointsOf: ${what} on the shape ${JSON.stringify(positions.key)}, which has no nodal displacement rows to place by`);
   return Object.freeze({
     positions,
+    slots,
     place(layout: GaussLayout, base: Float32Array): Float32Array {
       if (!nodal) {
         if (deformed) throw lacking("place");
@@ -181,9 +272,15 @@ export function scenePointsOf(positions: FullPositions): ScenePoints {
       }
       const hit = placed.get(layout);
       if (hit && hit.base === base) return hit.at;
-      const at = deformedPositions(base, gaussDisplacements(layout, nodal.column, nodal.rows), positions.scale ?? 0);
+      const at = placeInto(layout, base, new Float32Array(base.length), null);
       placed.set(layout, { base, at });
       return at;
+    },
+    placeInto(layout: GaussLayout, base: Float32Array, out: Float32Array, pick?: Int32Array): void {
+      if (nodal) placeInto(layout, base, out, pick ?? null);
+      else if (deformed) throw lacking("placeInto");
+      else if (!pick) out.set(base);
+      else for (let o = 0; o < pick.length; o++) for (let c = 0; c < 3; c++) out[3 * o + c] = base[3 * pick[o]! + c]!;
     },
     nodes(ids: Float64Array, xyz: Float64Array): Float64Array {
       if (!nodal) {
@@ -205,8 +302,9 @@ export function nextSceneInputs(prev: SceneInputs | null, s: State, blobs: BlobS
   const info = s.mesh;
   const drawn = info ? drawnOf(prev?.drawn ?? null, s, info, blobs, held) : null;
   const positions = info ? positionsOf(prev?.positions ?? null, s, info, blobs, held) : null;
-  const points = positions ? (prev?.points?.positions === positions ? prev.points : scenePointsOf(positions)) : null;
-  const next: SceneInputs = { drawn, positions, points, held, theme: s.theme, planes: s.clip, view: s.camera.pose };
+  const points = positions ? (prev?.points?.positions === positions ? prev.points : scenePointsOf(positions, prev?.points?.slots)) : null;
+  const shades = info && drawn ? shadesOf(prev?.shades ?? null, s, info, blobs, held, drawn) : null;
+  const next: SceneInputs = { drawn, positions, points, shades, held, theme: s.theme, planes: s.clip, view: s.camera.pose };
   if (prev && (Object.keys(next) as (keyof SceneInputs)[]).every((k) => next[k] === prev[k])) return prev;
   return Object.freeze(next);
 }

@@ -188,17 +188,25 @@ missing. Print first, query second.
 
 ## Seeing it
 
-The same object opens the viewer. `results.viewer()` starts
-apeGmshViewer on the `.ladruno` and returns at once, so a notebook kernel
-keeps running:
+The picture comes from apeGmshViewer, a separate read-only desktop app
+that opens the files the run wrote. `results.viewer()` hands it this run,
+and returns at once: the window is its own process, so a script or a
+notebook kernel carries on. Because the app reads files rather than this
+object, it sees what the run recorded and what the model declared, which
+is why a recorder you left out is a contour you cannot draw. The viewer
+reads `.ladruno` results with the `<stem>.h5` model beside them, and it is
+Windows-only for now. `results.render(...)` draws a PNG through the same
+app with no window shown.
 
 ```python
-results.viewer()                  # apeGmshViewer on the .ladruno; kernel keeps running
+results.viewer()                                   # open the run in apeGmshViewer
+results.render("uy.png", view="deformed", component="displacement_y")
 ```
 
-To try it with nothing solved yet, `Results.demo().viewer()` opens a
-built-in cantilever-pushover sample. The viewer gets a fuller treatment in the
-[save-reload-view tutorial](../tutorials/save-reload-view.md).
+[Open a model or a run in apeGmshViewer](../how-to/view-in-apegmshviewer.md)
+lists what a model must declare for each picture, and
+[Render a deformed shape or contour](../how-to/render-a-still.md) covers
+the stills.
 
 That closes the loop the mental model opened: names go in at geometry time,
 survive meshing, drive the solver, and come back out of `Results` — one

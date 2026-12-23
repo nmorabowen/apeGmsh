@@ -43,7 +43,7 @@ import { capHalfSpacesOf, halfSpacesOf, type HalfSpace } from "../state/clip.ts"
 import { columnOf, elementCellValues, gaussCellValues, isNodeTopology, vertexValues } from "../state/contour.ts";
 import { applyPlan, cornerVertexValues, planFor, vertexCorners } from "../state/extrapolation.ts";
 import type { ShownRule } from "../state/shownRule.ts";
-import { ALL_SOLIDS_HIDDEN, contourView, deformView, NO_NODE_TABLE, NO_SOLID_CELLS, type ContourView } from "../state/selectors.ts";
+import { ALL_SOLIDS_HIDDEN, capStepReadNote, contourView, deformView, NO_NODE_TABLE, NO_SOLID_CELLS, type ContourView } from "../state/selectors.ts";
 import { SOLID_CORNERS, SOLID_SHAPES, sliceSolids, sliceExtent, solidShapeOf, type Slice, type Solids } from "../state/slice.ts";
 import type { ClipState, Decl, DeclPath, MeshInfo, State } from "../state/types.ts";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
@@ -53,6 +53,7 @@ import { hexToRgb, themeTokens, toHexNumber, type ThemeMode } from "../theme/tok
 import { colormapTexture, noDataRamp, primitiveRamp, rampUv, toLinear } from "./colormapTexture.ts";
 import { elementJoinAt, userResultOnHand, type StepValues } from "./contour.ts";
 import type { SceneDrawn, SceneInputs } from "./sceneInputs.ts";
+import { DIM, selectionDims } from "./meshColours.ts";
 
 /** How far a cap steps into the discarded half: a fraction of its own extent (the Qt S3 measurement: less speckles against the gizmo quad). */
 export const CAP_STEP = 1e-3;
@@ -343,7 +344,11 @@ export function capInputs(s: State, blobs: BlobStore, x: SceneInputs): CapInputs
   if (v.state === "difference" && difference?.key !== v.key) return { wait: true };
   if (v.state === "user" && userResultOnHand(v, userResult) === null) return { wait: true };
   if (deformed && x.positions.disp?.key !== d.keys.disp) return { wait: true };
-  if ((v.state === "ready" || v.state === "element") && !stepIsShown(s, step)) return { wait: true };
+  if ((v.state === "ready" || v.state === "element") && !stepIsShown(s, step)) {
+    // #3412: a step whose read failed for good never arrives, so the cap says so instead of keeping the last step's.
+    const unread = capStepReadNote(s);
+    return unread === null ? { wait: true } : { none: unread };
+  }
   // VR5-j8: a step whose range could not be measured is never coloured, so the caps say why instead of waiting
   // (the planes panel's sentence: selectors `cutFaceNote`).
   if ((v.state === "ready" || v.state === "element") && v.stepFailed !== null) return { none: `No cap: the contour's step range could not be measured: ${v.stepFailed}` };
@@ -485,15 +490,14 @@ export class CapLayer {
     return this.caps;
   }
 
-  /** The theme's `capFill` and `capEdge` (ADR 0143 S1b; read from `SceneInputs.theme`): a flat cap repainted, every outline recoloured. True when it changed. */
-  private applyTheme(mode: ThemeMode): boolean {
-    if (mode === this.mode) return false;
+  /** The theme's `capFill` and `capEdge` (ADR 0143 S1b; read from `SceneInputs.theme`): a flat cap repainted, every outline recoloured. */
+  private applyTheme(mode: ThemeMode): void {
+    if (mode === this.mode) return;
     const was = this.mode;
     this.mode = mode;
     this.edgeMaterial.color.setHex(toHexNumber(themeTokens(mode).capEdge));
     // A flat cap samples the fill texture: the new theme's. A contoured one keeps its colormap.
     if (this.material.map === capFillTexture(was)) this.material.map = capFillTexture(mode);
-    return this.caps.length > 0;
   }
 
   /** The outlines' resolution: the canvas in CSS px, so 1 px is one CSS px at any DPR. */
@@ -504,49 +508,45 @@ export class CapLayer {
   /**
    * Follow the scene: hidden while a plane is dragged, sliced again when what
    * is cut changed (planes, cells, positions, values), recoloured when only
-   * the colour did, kept while the step shown is still on its way. True
-   * when the drawing changed.
+   * the colour did, kept while the step shown is still on its way.
    */
-  sync(s: State, blobs: BlobStore, x: SceneInputs, dragging: boolean): boolean {
-    const themed = this.applyTheme(x.theme);
+  sync(s: State, blobs: BlobStore, x: SceneInputs, dragging: boolean): void {
+    this.applyTheme(x.theme);
+    // ADR 0145 S8c: the caps dim with the unselected model, by the rule every drawing of the mesh dims by.
+    this.material.color.setScalar(selectionDims(s) ? DIM : 1);
     const reads = capReads(s, x);
     if (!reads) {
       this.note = null;
-      const had = this.caps.length > 0 || this.root.visible;
       this.clear();
       this.built = null;
-      return had;
+      return;
     }
     if (dragging) {
-      if (!this.root.visible) return themed;
       this.root.visible = false;
-      return true;
+      return;
     }
-    const opacityChanged = this.applyOpacity(s.visibility.opacity);
+    this.applyOpacity(s.visibility.opacity);
     if (sameReads(this.built?.slice, reads.slice)) {
-      let changed = themed || (!this.root.visible && this.caps.length > 0) || (this.caps.length > 0 && opacityChanged);
       this.root.visible = this.caps.length > 0;
       if (!sameReads(this.built?.colour, reads.colour)) {
         const view = contourView(s);
         for (const c of this.caps) this.paint(c, view);
         this.built = reads;
-        changed = true;
       }
-      return changed;
+      return;
     }
     const inputs = capInputs(s, blobs, x);
     if ("wait" in inputs) {
       // The step is on its way: keep the caps while they are still on the same planes, else hide them.
       const show = sameReads(this.built?.cuts, reads.cuts) && this.caps.length > 0;
-      const changed = themed || show !== this.root.visible || (show && opacityChanged);
       this.root.visible = show;
-      return changed;
+      return;
     }
     this.clear();
     this.built = reads;
     if ("none" in inputs) {
       this.note = inputs.none;
-      return true;
+      return;
     }
     this.note = null;
     const view = contourView(s);
@@ -583,15 +583,14 @@ export class CapLayer {
       this.root.add(mesh, outline);
     });
     this.root.visible = this.caps.length > 0;
-    return true;
   }
 
   /** Match the caps' opacity and depth-writing to the 2-D/3-D surface preset (`solid` 1, `ghost` 0.2). */
-  private applyOpacity(opacity: number): boolean {
+  private applyOpacity(opacity: number): void {
     const transparent = opacity < 1;
     const depthWrite = opacity >= 1;
     if (this.material.opacity === opacity && this.material.transparent === transparent && this.material.depthWrite === depthWrite) {
-      return false;
+      return;
     }
     this.material.transparent = transparent;
     this.material.opacity = opacity;
@@ -600,12 +599,6 @@ export class CapLayer {
     this.edgeMaterial.transparent = transparent;
     this.edgeMaterial.opacity = opacity;
     this.edgeMaterial.needsUpdate = true;
-    return true;
-  }
-
-  /** Dim the caps with the unselected model (viewport `applyDim`). */
-  setDim(k: number): void {
-    this.material.color.setScalar(k);
   }
 
   private paint(c: Cap, view: ContourView): void {

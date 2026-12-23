@@ -11,10 +11,10 @@
 // the surfaces (`elementColours`, through Viewport.contourFor) and by the caps
 // (`capInputs`), and `femIds` / `corners` are read beside `joins`. Both passes
 // read `contourView(s)` of the same state on the same store event
-// (Viewport.onScene runs `recolour(s)`, then `syncLayers(s)`: the caps), so they ask for
+// (Viewport.onScene runs `syncLayers(s)`: the surfaces, then the caps), so they ask for
 // the same join; this test measures that it is built once.
 //
-// The oracle: the viewport's own `recolour` and `syncLayers` run on every
+// The oracle: the viewport's own `syncLayers` runs on every
 // store event of a scrub with contour and caps on, and each memo's compute is
 // counted where it reads its input (a spied blob read, a spied `forEach`, or
 // the first statement of `subsetOf`, found by its text in caps.ts), attributed
@@ -66,30 +66,24 @@ function capsLine(needle: string): number {
 }
 
 /**
- * The viewport's own colour and layer passes (Viewport.prototype `recolour`
- * and `syncLayers`, over a registry of the caps alone) over the harness's
- * store, run on every store event in the order Viewport.onScene runs them,
- * with the drawn maps of the state.
+ * The viewport's own layer pass (Viewport.prototype `syncLayers`, over a registry of the caps and the drawings of the
+ * mesh) over the harness's store, run on every store event as Viewport.onScene runs it.
  */
 function viewportOn(h: H) {
-  const layers = new LayerSet({ caps: LAYER_SPECS.caps });
+  // ADR 0145 S8c: the drawings of the mesh beside the caps: what the contour shows (`contourApplied`) is what each drew.
+  const { extrudedFrames, lines, surfaces, caps } = LAYER_SPECS;
+  const layers = new LayerSet({ extrudedFrames, lines, surfaces, caps });
   const v = Object.create(Viewport.prototype) as Record<string, unknown> & {
-    recolour(s: State): void;
+    derive(s: State): void;
     syncLayers(s: State): void;
     caps: CapLayer;
-    contourApplied: string | null;
+    readonly contourApplied: string | null;
   };
   Object.assign(v, {
     store: h.store,
     blobs: h.blobs,
-    drawn: null,
-    faces: null,
-    shellSlab: null,
-    frameFaces: null,
-    lines: null,
-    contourApplied: null,
     layers,
-    caps: layers.layers.caps,
+    ...layers.layers,
     gizmoInput: { dragging: false },
     sliding: false,
     sources: { ...noHeldSources(), step: () => h.effects.currentStep() },
@@ -97,11 +91,9 @@ function viewportOn(h: H) {
   });
   const pass = () => {
     const s = h.store.get();
-    const m = s.mesh;
-    if (!m) return;
-    // As Viewport.onState: SceneInputs first, the content group built for its drawn set.
-    v.drawn = (v as unknown as { derive(s: State): { drawn: unknown } }).derive(s).drawn;
-    v.recolour(s);
+    if (!s.mesh) return;
+    // As Viewport.onState: SceneInputs first, then the layers.
+    v.derive(s);
     v.syncLayers(s);
   };
   return { v, off: h.store.subscribe(pass), pass };

@@ -32,3 +32,7 @@ Top-level helpers re-exported from `apeGmsh` that don't have a
 dedicated composite page:
 
 - `apeGmsh.workdir` — context manager for the working directory.
+- `apeGmsh.agent_view` — stills drawn by apeGmshViewer from a view spec
+  (`render_stills`); the methods that open the app are on their owners
+  (`g.mesh.viewer()`, `FEMData.viewer()`, `Results.viewer()`). See
+  [Open a model or a run in apeGmshViewer](../how-to/view-in-apegmshviewer.md).

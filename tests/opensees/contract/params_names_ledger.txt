@@ -15,7 +15,7 @@
 # may only go down (name the argv, or add a roster sample, and delete
 # the line); N_NOSTORE pins the nostore lines exactly.
 N_LEDGER = 58
-N_NOSTORE = 128
+N_NOSTORE = 130
 unnamed damping.URD
 unnamed damping.URDbeta
 unnamed nDMaterial.DruckerPrager
@@ -74,6 +74,7 @@ uncheckable timeSeries.MomentStep: no contract sample
 uncheckable timeSeries.Yoffe: no contract sample
 uncheckable uniaxialMaterial.ASDConcrete1D: no contract sample
 uncheckable uniaxialMaterial.LadrunoCohesiveHinge: no contract sample
+nostore aem.Blocks
 nostore algorithm.BFGS
 nostore algorithm.Broyden
 nostore algorithm.KrylovNewton
@@ -124,6 +125,7 @@ nostore element.Truss
 nostore element.TwoNodeLink
 nostore element.ZeroLength
 nostore element.ZeroLengthSection
+nostore element._AEMInterface2D
 nostore element.dispBeamColumn
 nostore element.elasticBeamColumn
 nostore element.forceBeamColumn

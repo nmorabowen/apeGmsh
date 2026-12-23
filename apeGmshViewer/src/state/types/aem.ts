@@ -62,6 +62,8 @@ export interface AemStageInfo {
 
 /** Status and scalar summary of the AEM frame last pushed to the viewport. */
 export interface AemFrameInfo {
+  /** The frame the effects asked for (effects/aem.ts `aemFrameKey`): what a status is a status of (ADR 0145 D5). */
+  readonly key?: string;
   readonly stage: number;
   readonly output: number;
   readonly status: "loading" | "ready" | "failed";

@@ -53,6 +53,7 @@ import {
 } from "../../src/state/selectors.ts";
 import type { CompareIn, State, VariantsIn } from "../../src/state/types.ts";
 import { harness, until } from "../contour/harness.ts";
+import { deactivated } from "../spec/deactivated.ts";
 
 const VU10 = fileURLToPath(new URL("../fixtures/vu10/", import.meta.url));
 const VU19 = fileURLToPath(new URL("../fixtures/vu19/", import.meta.url));
@@ -453,6 +454,12 @@ test("VF2-d (#2956): a render spec names the compare result by variant plus entr
   assert.deepEqual(values(), column(GOLDEN.compare_footfall), "the compare file's values");
   const a = entryOf(cmp);
   assert.deepEqual(a.user, { name: SHOWN, basis: "model", compare: { variant: "Cracked", entry: "footfall" } });
+  // #3408: a column contour (a user result's, as a combination's and a difference's) measures what the step on screen leaves drawn.
+  const half = deactivated(h.store.get(), h.blobs, h.effects.currentStep() ?? { stage: 0, step: 0, nodal: {} }, (id) => id % 2 === 0);
+  const k = manifestEntry(h.store.get(), { shot: cmp, png: "s.png", image: [8, 8], camera: { eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1], fov: 30 }, layout: null, blobs: h.blobs, step: half.step, userResult: feed.held }).contour;
+  assert.ok(k?.drawn, JSON.stringify(k));
+  assert.ok(half.nodes.size > 0 && half.nodes.size < a.no_data.of, `the step leaves ${half.nodes.size} of ${a.no_data.of} nodes drawn`);
+  assert.equal(k.no_data.of, half.nodes.size);
 
   // The next shot starts with no compare result (BASE_EVENTS' showCompareUser(null)): a shot with no contour
   // picks no field, so nothing but the base view can end it.

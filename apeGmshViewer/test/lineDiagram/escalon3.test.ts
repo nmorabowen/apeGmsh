@@ -35,7 +35,7 @@ import type { Event, ResultsStage, State } from "../../src/state/types.ts";
 import { DARK, hexToRgb, LIGHT } from "../../src/theme/tokens.ts";
 import { isHeadingToggleTarget, toggleCardCollapse } from "../../src/ui/collapse.ts";
 import { opened, until } from "../contour/harness.ts";
-import { over } from "../sceneFeed.ts";
+import { over, touched } from "../sceneFeed.ts";
 
 const FRAME3D_MODEL = fileURLToPath(new URL("../../fixtures/ladruno_frame3d.h5", import.meta.url));
 const FRAME3D_LADRUNO = fileURLToPath(new URL("../../fixtures/ladruno_frame3d.ladruno", import.meta.url));
@@ -290,7 +290,7 @@ test("ladruno_frame3d: Effects loads 2-bay/2-story .ladruno with floor slabs, ru
     const layer = new LineDiagramLayer(camera);
     const scene = over(h.effects);
     assert.equal((layer.mesh.material as THREE.MeshBasicMaterial).opacity, 0.55);
-    const changed = layer.sync(s, h.blobs, scene(s, h.blobs));
+    const changed = touched(layer, () => layer.sync(s, h.blobs, scene(s, h.blobs)));
     assert.equal(changed, true);
     assert.equal(layer.root.visible, true);
     assert.equal(layer.mesh.visible, true);
@@ -306,12 +306,12 @@ test("ladruno_frame3d: Effects loads 2-bay/2-story .ladruno with floor slabs, ru
     assert.equal(riserPos.count, 10 * 3 * 2, "10 beams x 3 stations x 2 vertices per riser");
 
     // Calling sync again with identical inputs is a no-op:
-    assert.equal(layer.sync(s, h.blobs, scene(s, h.blobs)), false);
+    assert.equal(touched(layer, () => layer.sync(s, h.blobs, scene(s, h.blobs))), false);
 
     // Toggling fill hides the ribbon mesh while keeping profile and risers visible:
     h.store.dispatch({ type: "setLineDiagramFill", fill: false });
     s = h.store.get();
-    assert.equal(layer.sync(s, h.blobs, scene(s, h.blobs)), true);
+    assert.equal(touched(layer, () => layer.sync(s, h.blobs, scene(s, h.blobs))), true);
     assert.equal(layer.mesh.visible, false);
     assert.equal(layer.root.visible, true);
 
@@ -322,7 +322,7 @@ test("ladruno_frame3d: Effects loads 2-bay/2-story .ladruno with floor slabs, ru
     const firstBeamDecl = s.mesh!.elements[0]!;
     h.store.dispatch({ type: "select", pick: { decl: firstBeamDecl, at: null, nodes: null } });
     s = h.store.get();
-    assert.equal(layer.sync(s, h.blobs, scene(s, h.blobs)), true);
+    assert.equal(touched(layer, () => layer.sync(s, h.blobs, scene(s, h.blobs))), true);
     const dimmedColors = (layer.mesh.geometry.getAttribute("color") as THREE.BufferAttribute).array as Float32Array;
     const lastIdx = dimmedColors.length - 3;
     assert.ok(
@@ -339,7 +339,7 @@ test("ladruno_frame3d: Effects loads 2-bay/2-story .ladruno with floor slabs, ru
     const riserBefore = new Float32Array(
       (layer.riserLines.geometry.getAttribute("position") as THREE.BufferAttribute).array as Float32Array,
     );
-    assert.equal(layer.sync(s, h.blobs, scene(s, h.blobs)), true);
+    assert.equal(touched(layer, () => layer.sync(s, h.blobs, scene(s, h.blobs))), true);
     const riserAfter = (layer.riserLines.geometry.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
     let maxDiff = 0;
     for (let i = 0; i < riserBefore.length; i++) {
@@ -350,7 +350,7 @@ test("ladruno_frame3d: Effects loads 2-bay/2-story .ladruno with floor slabs, ru
     // Screen-plane mode updates when camera direction changes:
     h.store.dispatch({ type: "setLineDiagramPlane", plane: "screen" });
     s = h.store.get();
-    assert.equal(layer.sync(s, h.blobs, scene(s, h.blobs)), true);
+    assert.equal(touched(layer, () => layer.sync(s, h.blobs, scene(s, h.blobs))), true);
     camera.position.set(10, 0, 2);
     camera.lookAt(3, 0, 2);
     camera.updateMatrixWorld();
@@ -359,8 +359,8 @@ test("ladruno_frame3d: Effects loads 2-bay/2-story .ladruno with floor slabs, ru
     // Theme switch rebuilds geometry when theme changes:
     // (the harness has no theme target, so the state is the store's with `theme` set)
     const light: State = { ...s, theme: "light" };
-    assert.equal(layer.sync(light, h.blobs, scene(light, h.blobs)), true);
-    assert.equal(layer.sync(light, h.blobs, scene(light, h.blobs)), false);
+    assert.equal(touched(layer, () => layer.sync(light, h.blobs, scene(light, h.blobs))), true);
+    assert.equal(touched(layer, () => layer.sync(light, h.blobs, scene(light, h.blobs))), false);
 
     // The section planes reach all 3 materials through the scene's stamp before each frame (renderer/clip.ts), not a
     // call per layer (ADR 0145 S6):

@@ -171,7 +171,8 @@ test("F-EXEMPT: renderNow cuts the model and never a cap, by its own plane or an
   // ADR 0143 S1b: a frame also lays out the plane handles (none here) and draws them over the frame.
   const receiver = {
     clip, scene, camera, gizmos: new PlaneGizmos(), marks: new BuildingMarks(), gizmoView: () => ({ camera, width: 1, height: 1 }),
-    renderer: { render: () => {}, autoClear: true, clearDepth: () => {} }, highlight: new THREE.Group(), halo: { pulsing: false, render: () => {} }, lastRenderMs: 0, requestRender: () => {},
+    renderer: { render: () => {}, autoClear: true, clearDepth: () => {} }, highlight: { shows: false }, halo: { pulsing: false, render: () => {} }, lastRenderMs: 0, requestRender: () => {},
+    frames: { drawn: () => {} },
   };
   proto.renderNow.call(receiver);
   assert.equal((model.material as THREE.Material).clippingPlanes, clip.planes, "the model is cut");
@@ -377,6 +378,8 @@ function dragRig(h: H) {
     pickAt: () => null,
     pointAt: () => null,
     requestRender: () => {},
+    // ADR 0145 D4: a released gizmo's caps sync is one pass of the scheduler (a pass that only runs its writes here).
+    frames: { pass: (writes: () => unknown) => writes() },
   };
   const { gizmo } = proto.wireInput.call(receiver);
   receiver["gizmoInput"] = gizmo;
@@ -770,4 +773,27 @@ test("releaseAware: the release listeners run first, then `after`; removing one 
   w.removeEventListener("pointerup", up);
   t.dispatchEvent(new Event("pointerup"));
   assert.deepEqual(log, ["move", "up", "after"], "removed with its wrapper");
+});
+
+test("#3412: after a failed step read the mesh is drawn undeformed, and so is its cap", async () => {
+  const h = await opened();
+  h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 2, step: 2 } });
+  h.store.dispatch({ type: "setDeform", on: true });
+  h.store.dispatch({ type: "setDeformScale", scale: 40 });
+  plane(h, [1, 0, 0], 0.5);
+  await stepShown(h);
+  await until(() => deformView(h.store.get()).state === "ready", "the deformed shape");
+  const t = solidTable(h.store.get(), h.blobs);
+  assert.ok(!("none" in t));
+  const base = sliceSolids(t.solids, t.xyz, null, { normal: [1, 0, 0], constant: -0.5 })!;
+  const caps = capsNow(h);
+  assert.ok(Math.abs(capArea(caps) - base.area) > 1e-3, "the deformed cap first");
+  const real = h.host.readStep.bind(h.host);
+  type Req = Parameters<typeof real>[0];
+  h.host.readStep = ((req: Req) => ({ ok: false, seq: req.seq, error: "the step is truncated" })) as unknown as typeof real;
+  h.store.dispatch({ type: "setResultStep", step: 3 });
+  await until(() => h.store.get().resultStep?.status === "failed", "the step read to fail");
+  capsNow(h, caps);
+  assert.ok(Math.abs(capArea(caps) - base.area) < 1e-9 * base.area, `the undeformed section: ${capArea(caps)} vs ${base.area}`);
+  h.effects.dispose();
 });

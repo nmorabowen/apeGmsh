@@ -3,7 +3,8 @@
 // - Main checks the sender before this (a window main made for a tool, ./toolWindows.ts) and
 //   names the file: the model window's results file. A tool never names a path.
 // - `checkToolRequest` refuses anything but a well-formed request.
-// - Requests for the same data while one is being read share that read.
+// - Requests for the same data of the same reading of the file (`ToolRequest.reading`) while one is
+//   being read share that read; a request made after the file was read again never takes an older answer.
 // - Newest wins, per tile and per kind of request: a request answered after the same tile asked
 //   again for the same kind is answered `superseded`, so a tool never draws an answer it no longer
 //   wants. Another kind, or another tile of the same window (H4), is another stream.
@@ -22,15 +23,19 @@ export function checkToolRequest(q: unknown): { ok: true; q: ToolRequest } | { o
   if (r === null || typeof r !== "object") return { ok: false, error: `tool:request: unknown request ${JSON.stringify(r)}` };
   const keys = Object.keys(r).sort().join(",");
   if (typeof r["stage"] !== "string" || typeof r["component"] !== "string") return { ok: false, error: "tool:request: stage and component are strings" };
+  const reading = r["reading"];
+  const badReading = { ok: false as const, error: "tool:request: reading is a non-negative integer" };
   if (r["kind"] === "nodeHistory") {
-    if (keys !== "component,kind,node,stage") return { ok: false, error: `tool:request: a nodeHistory request takes kind, stage, node and component; got ${keys}` };
+    if (keys !== "component,kind,node,reading,stage") return { ok: false, error: `tool:request: a nodeHistory request takes kind, stage, node, component and reading; got ${keys}` };
     if (!isInt(r["node"])) return { ok: false, error: "tool:request: node is an integer" };
-    return { ok: true, q: { kind: "nodeHistory", stage: r["stage"], node: r["node"], component: r["component"] } };
+    if (!isInt(reading) || reading < 0) return badReading;
+    return { ok: true, q: { kind: "nodeHistory", stage: r["stage"], node: r["node"], component: r["component"], reading } };
   }
   if (r["kind"] === "stepRange") {
-    if (keys !== "component,kind,stage,step") return { ok: false, error: `tool:request: a stepRange request takes kind, stage, step and component; got ${keys}` };
+    if (keys !== "component,kind,reading,stage,step") return { ok: false, error: `tool:request: a stepRange request takes kind, stage, step, component and reading; got ${keys}` };
     if (!isInt(r["step"]) || r["step"] < 0) return { ok: false, error: "tool:request: step is a non-negative integer" };
-    return { ok: true, q: { kind: "stepRange", stage: r["stage"], step: r["step"], component: r["component"] } };
+    if (!isInt(reading) || reading < 0) return badReading;
+    return { ok: true, q: { kind: "stepRange", stage: r["stage"], step: r["step"], component: r["component"], reading } };
   }
   return { ok: false, error: `tool:request: unknown request ${JSON.stringify(r["kind"])}` };
 }
@@ -60,9 +65,11 @@ export class ToolBroker {
       this.reads++;
       pending = this.read(path, q);
       this.inFlight.set(key, pending);
-      void pending.finally(() => {
+      // Both ways: `finally` would hand a failed read on as a rejection nobody takes (the askers get it below).
+      const done = () => {
         if (this.inFlight.get(key) === pending) this.inFlight.delete(key);
-      });
+      };
+      void pending.then(done, done);
     }
     const a = await pending;
     if ((byKind.get(stream) ?? seq) > seq) return { ok: false, superseded: true, error: "superseded by a newer request from this tool" };

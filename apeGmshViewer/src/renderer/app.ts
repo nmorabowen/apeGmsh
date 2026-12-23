@@ -5,6 +5,7 @@
 import * as THREE from "three";
 import type { Invoke, PreloadApi } from "../main/ipc.ts";
 import { BulkInbox } from "../bulk.ts";
+import { followBugSaves, recordBugs } from "../effects/bugReport.ts";
 import { checkCombinationDraft, Effects, saveCombinationEdit, type Bridge } from "../effects.ts";
 import { mountCombine } from "../panels/combine.ts";
 import { mountToolLinks, type ToolBridge } from "./tools.ts";
@@ -33,10 +34,11 @@ import { mountSources } from "../panels/sources.ts";
 import { mountSpotlight } from "../panels/spotlight.ts";
 import { mountWindows } from "../panels/windows/frame.ts";
 import { mountSelectionBar } from "../panels/selectionBar.ts";
+import { mountSaveBug } from "../panels/saveBug.ts";
 import { BlobStore } from "../state/blobs.ts";
 import { userPathOf } from "../state/reduce.ts";
-import { derivedPlaneOf } from "../state/selectors.ts";
-import { Store } from "../state/store.ts";
+import { derivedPlaneOf, layerFailureLine } from "../state/selectors.ts";
+import { asApp, Store } from "../state/store.ts";
 import { DEFAULT_PANEL_IDS, mountCollapsibleChrome } from "../ui/collapse.ts";
 import { OfferRunner, snapshotManifest } from "../spec/snapshot.ts";
 import { APP_LAYERS, type AppLayer } from "../spec/spec.ts";
@@ -64,8 +66,13 @@ const bridge: Bridge = {
 };
 
 const store = new Store();
+// ADR 0145 Amendment 1: "Save this bug" hears every dispatch from the first on. What the effects and the column feeds send
+// on their own goes through `own`, so a replay, whose own effects send it again, does not send it twice. The offer runner
+// keeps `store`: it carries out the person's Apply, and a replay has no runner to do it.
+const bugReport = recordBugs(store, window);
+const own = asApp(store);
 const blobs = new BlobStore();
-const effects = new Effects(store, blobs, bridge);
+const effects = new Effects(own, blobs, bridge);
 // VA1: the theme is the store's; the effect styles the page with it (and does so now).
 effects.setThemeTarget(document);
 const viewport = new Viewport(document.getElementById("viewport")!, store, blobs);
@@ -80,16 +87,16 @@ viewport.setStationsSource(() => effects.stationsOfStep());
 // The column feeds (renderer/contour.ts `ColumnFeed`, VR3-d) fetch through the effects, which alone call the bridge.
 // VU7b-2 (ADR 0130 D4): the User Combination shown, read through main's `user:readCase` and combined by VU4's
 // evaluator (effects.ts `userCombinationColumn`); its values stay in the feed, as a step's stay in the effects.
-const combinations = new CombinationFeed(store, effects.combinationColumn);
+const combinations = new CombinationFeed(own, effects.combinationColumn);
 // VU16 (ADR 0130 D7): the user result picked, read through main's `user:readResult` (which refuses a stale entry);
 // its column stays in the feed (`held`).
-const userResults = new UserResultFeed(store, effects.userResultColumn);
+const userResults = new UserResultFeed(own, effects.userResultColumn);
 // VU10 (ADR 0132 D9): main's study, a switch, the compare set and the difference, through main's variant doors
 // (effects.ts `variantDoor`, which fails closed on a preload without them): a variant is named by row index and
 // label, never a path. The difference is subtracted from the window's own step (the effects'), and its column
 // stays in the runner (`heldDifference`). VU19: the compare user result is kept in the user-result feed's holder,
 // so it is drawn as any user result.
-const variantRunner = new VariantRunner(store, blobs, effects.variantDoor(), () => effects.currentStep(), userResults.holder);
+const variantRunner = new VariantRunner(own, blobs, effects.variantDoor(), () => effects.currentStep(), userResults.holder);
 // ADR 0145 D1: the viewport holds the three columns in SceneInputs.held (its surfaces and caps draw them); the agent
 // render's manifest reads the same three feeds.
 const columns = { combination: () => combinations.held, userResult: () => userResults.held, difference: () => variantRunner.heldDifference };
@@ -201,7 +208,7 @@ const PANEL_LAYERS: Readonly<Record<AppLayer, readonly string[]>> = {
   // #scale-stack holds the contour's and line diagram's colour bars, which #2701 moved off their left-rail cards, and the particles'.
   left_rail: ["left-rail", "scale-stack"],
   rail: ["rail", "rail-toggle"],
-  windows: ["windows-menu", "windows"],
+  windows: ["windows-menu", "windows", "selection-bar"],
   banner: ["banner"],
 };
 
@@ -308,10 +315,13 @@ async function main() {
     return;
   }
   if (cfg.mode === "view") {
+    // style.css: the Ladruño corner mark is drawn in a person's window only, never in a still.
+    document.body.dataset["mode"] = "view";
     effects.attach();
     // After the effects' own onOpen, so a set's model read has started before the user feed looks at it.
     effects.followUser();
     mountOfferFlow();
+    panels.push(followBugSaves(own, viewerDoor.saveBug, bugReport), mountSaveBug(store));
     // With V2f's `onOpen`, main replays the open set on subscription; loading
     // `config().file` here as well would read the model twice.
     if (cfg.file && !effects.hasOpenFeed()) await effects.open(cfg.file);
@@ -321,6 +331,8 @@ async function main() {
     await bridge.fail(store.get().artifacts.model?.error ?? "no --file given");
     return;
   }
+  // #3471: a run nobody watches ends when a layer cannot be drawn; the window carries on without it.
+  store.subscribe((s) => void (s.layerFailures[0] && bridge.fail(layerFailureLine(s.layerFailures[0]))));
   // The measure and capture harness (renderer/harness/): a throw inside it reaches the catch below.
   const harness: HarnessContext = { store, blobs, effects, viewport, bridge, ...(combine ? { combine } : {}) };
   if (cfg.mode === "measure") await runMeasure(harness, cfg);

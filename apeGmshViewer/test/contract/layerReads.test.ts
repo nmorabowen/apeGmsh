@@ -51,7 +51,14 @@ const FIXTURES: [string, string][] = [
   ["ladruno_frame3d.h5", "ladruno_frame3d.ladruno"],
   ["ladruno_shells3d.h5", "ladruno_shells3d.ladruno"],
   ["contour_staged.h5", "contour_staged.results.h5"],
+  ["office_building.h5", "office_building.ladruno"],
+  // Its stage erect draws nodes with no displacement (the missing-displacement markers, ADR 0145 S8a).
+  ["contour_nodata.h5", "contour_nodata.results.h5"],
 ].map(([m, r]) => [fixture(m!), fixture(r!)] as [string, string]);
+/** Where a fixture's probe starts, when not at its first step: contour_nodata's nodes with no displacement are drawn on stage erect. */
+const START: Readonly<Record<string, Event[]>> = {
+  "contour_nodata.results.h5": [{ type: "setPhase", at: { kind: "results", stage: 1, step: 0 } }],
+};
 const tmp = mkdtempSync(join(tmpdir(), "agv-o4-"));
 const reactionSet = await makeReactionSet(join(tmp, "set"));
 FIXTURES.push([reactionSet.model, reactionSet.results]);
@@ -218,11 +225,14 @@ function turnOn(h: H, specs: Readonly<Record<string, LayerSpec>>): void {
   h.store.dispatch({ type: "addClipPlane", normal: [1, 0, 0] });
   h.store.dispatch({ type: "setClipOffset", id: "plane-1", offset: 0.5 });
   h.store.dispatch({ type: "setDeform", on: true });
+  // The reference ghost's switch is the deformed shape's, not a card (ADR 0145 S8a).
+  h.store.dispatch({ type: "setReferenceGhost", on: true });
   h.store.dispatch({ type: "setColourBy", by: "contour" });
   // The first nodal field component of a results stage (every fixture here has one).
   const f = (h.store.get().results?.stages ?? []).map((st) => fieldsOf(st)[0]).find((x) => x !== undefined);
   if (!f) throw new Error("turnOn: the fixture has no results stage with a nodal field");
   h.store.dispatch({ type: "setContourField", field: f.name, component: f.components[0]!.key });
+  for (const e of START[h.store.get().artifacts.results?.path.split(/[\\/]/).pop() ?? ""] ?? []) h.store.dispatch(e);
 }
 
 /**
@@ -481,6 +491,36 @@ async function probeVariants(specs: Readonly<Record<string, LayerSpec>>, probes:
   }
 }
 
+/**
+ * A step whose read failed (#3412), which no move reaches: the caps then ask why (selectors `stepReadFailure`), and
+ * that follows the results file, so the file's change and its read again are synced too, as states of the reducer's own.
+ */
+async function probeFailedStep(specs: Readonly<Record<string, LayerSpec>>, probes: Map<string, Probe>): Promise<void> {
+  const [model, results] = FIXTURES.find(([, r]) => r.endsWith("contour_staged.results.h5"))!;
+  const h = withThemeTarget(await opened(model, results));
+  opens.push(h);
+  h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
+  turnOn(h, specs);
+  const sy = syncer(h, specs, probes);
+  await settle(h, "failed step: turned on");
+  sy.live();
+  const real = h.host.readStep.bind(h.host);
+  h.host.readStep = ((req: Parameters<typeof real>[0]) => ({ ok: false, seq: req.seq, error: "truncated" })) as unknown as typeof real;
+  h.store.dispatch({ type: "setResultStep", step: 1 });
+  await until(() => h.store.get().resultStep?.status === "failed", "the step read to fail");
+  sy.live();
+  sy.fresh();
+  const path = h.store.get().artifacts.results!.path;
+  let was = h.store.get();
+  for (const e of [{ type: "fileChanged", path }, { type: "fileOpened", artifact: "results", path }] as Event[]) {
+    const next = reduce(was, e);
+    sy.note(was, sy.x(), next, sy.x()!);
+    sy.both(next);
+    was = next;
+  }
+  sy.dispose();
+}
+
 /** Every generator of the move table once, in the table's order, each made for the state it starts from (D7). */
 function* everyMove(state: () => State): Generator<Move> {
   const rng = rngOf(0xd7);
@@ -549,6 +589,7 @@ test("O4: every registered layer reads exactly what its spec declares", async (t
   }
   await probeColumns(LAYER_SPECS, probes);
   await probeVariants(LAYER_SPECS, probes);
+  await probeFailedStep(LAYER_SPECS, probes);
   const failures: string[] = [];
   for (const [n, sp] of Object.entries(LAYER_SPECS) as [string, LayerSpec][]) {
     const p = probes.get(n);
@@ -586,14 +627,16 @@ test("O4 self-test: a planted undeclared read and a planted unused declaration a
   assert.ok(f.unused.includes("s.materialTest"), `the planted declaration of materialTest is named: ${f.unused.join(", ")}`);
 });
 
-test("LayerSet: a layer syncs when a declared read is replaced, not on an undeclared one; a sync that threw runs again", () => {
+test("LayerSet: a layer syncs when a declared read is replaced, not on an undeclared one; one that threw runs again when a read is replaced", () => {
   let calls = 0;
   let fail = false;
   const counted: LayerSpec = {
+    label: "counted",
     card: null,
     reads: ["hinges"],
     uses: ["theme"],
     viewport: ["dragging"],
+    cursor: [],
     make: () => ({ root: new THREE.Group(), dispose: () => {} }),
     sync: () => {
       calls++;
@@ -605,8 +648,10 @@ test("LayerSet: a layer syncs when a declared read is replaced, not on an undecl
   const c = (dragging: boolean): LayerContext => ({ blobs: undefined as never, dragging, report: () => {} });
   const s = { hinges: { on: false }, hover: null } as unknown as State;
   const x = { theme: "dark" } as unknown as SceneInputs;
-  assert.equal(set.sync(s, x, c(false)), true, "the first pass syncs");
-  assert.equal(set.sync(s, x, c(false)), false, "nothing replaced: no sync");
+  set.sync(s, x, c(false));
+  assert.equal(calls, 1, "the first pass syncs");
+  set.sync(s, x, c(false));
+  assert.equal(calls, 1, "nothing replaced: no sync");
   set.sync({ ...s, hover: { id: 1 } } as unknown as State, x, c(false));
   assert.equal(calls, 1, "an undeclared path replaced: no sync");
   set.sync({ ...s, hinges: { on: false } } as unknown as State, x, c(false));
@@ -619,23 +664,60 @@ test("LayerSet: a layer syncs when a declared read is replaced, not on an undecl
   fail = true;
   const s3 = { ...s2, hinges: { on: false } } as unknown as State;
   assert.throws(() => set.sync(s3, { theme: "light" } as unknown as SceneInputs, c(true)), /planted/);
+  assert.deepEqual([calls, set.failures], [6, [{ layer: "counted", why: "planted" }]], "it threw, and again when told to forget");
   fail = false;
   set.sync(s3, { theme: "light" } as unknown as SceneInputs, c(true));
-  assert.equal(calls, 6, "the sync that threw runs again on the next pass");
+  assert.equal(calls, 6, "nothing replaced: the same inputs would throw again, so no sync");
+  set.sync({ ...s3, hinges: { on: true } } as unknown as State, { theme: "light" } as unknown as SceneInputs, c(true));
+  assert.deepEqual([calls, set.failures], [8, []], "a read replaced: it forgets, then syncs");
+});
+
+test("LayerSet (ADR 0145 S7a): a structure read replaced builds, only cursor reads replaced updates, and an undeclared cursor entry is refused", () => {
+  const spec: LayerSpec = {
+    label: "planted",
+    card: null,
+    reads: ["hinges", "phase"],
+    uses: ["drawn", "positions"],
+    viewport: [],
+    cursor: ["phase.at.step", "positions"],
+    make: () => ({ root: new THREE.Group(), dispose: () => {} }),
+    sync: () => true,
+  };
+  const set = new LayerSet({ spec });
+  const c: LayerContext = { blobs: undefined as never, dragging: false, report: () => {} };
+  const tally = () => ({ ...set.tally.spec });
+  const hinges = { on: true }, axis: unknown[] = [];
+  const at = (stage: number, step: number, ax = axis) => ({ hinges, phase: { axis: ax, at: { kind: "results", stage, step } } }) as unknown as State;
+  const drawn = {}, p0 = {}, p1 = {};
+  set.sync(at(0, 0), { drawn, positions: p0 } as unknown as SceneInputs, c);
+  assert.deepEqual(tally(), { build: 1, update: 0 }, "the first sync builds");
+  set.sync(at(0, 1), { drawn, positions: p1 } as unknown as SceneInputs, c);
+  assert.deepEqual(tally(), { build: 1, update: 1 }, "a step and its positions (cursor reads) replaced: an update");
+  set.sync(at(0, 1), { drawn, positions: p1 } as unknown as SceneInputs, c);
+  assert.deepEqual(tally(), { build: 1, update: 1 }, "nothing replaced: skipped");
+  set.sync(at(0, 1), { drawn, positions: p1 } as unknown as SceneInputs, c);
+  assert.deepEqual(tally(), { build: 1, update: 1 }, "a new phase object equal but for nothing: skipped (the mask compares primitives)");
+  set.sync(at(1, 2), { drawn, positions: p0 } as unknown as SceneInputs, c);
+  assert.deepEqual(tally(), { build: 2, update: 1 }, "another stage under `phase` (its unmasked part) with the cursor reads: a build");
+  set.sync(at(1, 2, []), { drawn, positions: p0 } as unknown as SceneInputs, c);
+  assert.deepEqual(tally(), { build: 3, update: 1 }, "`phase.axis` replaced: a build");
+  set.sync(at(1, 2), { drawn: {}, positions: p0 } as unknown as SceneInputs, c);
+  assert.deepEqual(tally(), { build: 4, update: 1 }, "a SceneInputs structure read replaced: a build");
+  assert.throws(() => new LayerSet({ spec: { ...spec, cursor: ["resultStep"] } }), /spec's cursor names resultStep, which its reads and uses do not declare/);
+  assert.throws(() => new LayerSet({ spec: { ...spec, cursor: ["phases.at"] } }), /spec's cursor names phases\.at/);
+  // A whole structure read named as a cursor (review of #3431: the hinges' cursor given "hinges", "mesh" and "drawn"
+  // left O7 green, as every build counted as an update): refused, outside the cursor's domain.
+  for (const whole of ["mesh", "drawn", "phase"]) {
+    assert.throws(() => new LayerSet({ spec: { ...spec, reads: [...spec.reads, whole] as typeof spec.reads, cursor: [...spec.cursor, whole] as typeof spec.cursor } }), new RegExp(`spec's cursor names ${whole}, which is not a cursor read`));
+  }
 });
 
 /**
  * A sample of each event the move table skips as viewport-drawn (test/contract/moves.ts `VIEWPORT`): the skip says it
  * writes no path a registered layer declares, and this holds it to that. A new viewport-drawn skip needs a sample here.
  */
-const VIEWPORT_SAMPLES: Readonly<Partial<Record<Event["type"], (s: State) => Event>>> = {
-  selectNodes: () => ({ type: "selectNodes", tags: [1], mode: "replace" }),
-  setEdges: (s) => ({ type: "setEdges", on: !s.visibility.edges }),
-  toggleExtrudeFrames: (s) => ({ type: "toggleExtrudeFrames", on: !s.visibility.extrudeFrames }),
-  toggleShowOffsets: (s) => ({ type: "toggleShowOffsets", on: !s.visibility.showOffsets }),
-  setNodes: (s) => ({ type: "setNodes", on: !s.nodes.on }),
-  setNodeSize: () => ({ type: "setNodeSize", size: 9 }),
-};
+// ADR 0145 S8c: the last one, selectNodes, is a move: the highlight layer draws the node selection.
+const VIEWPORT_SAMPLES: Readonly<Partial<Record<Event["type"], (s: State) => Event>>> = {};
 
 test("C1: an event the move table skips as viewport-drawn writes no path a registered layer declares", async () => {
   const skipped = (Object.entries(MOVES) as [Event["type"], (typeof MOVES)[Event["type"]]][])

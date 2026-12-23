@@ -11,7 +11,7 @@ import { meanFallbackGroups, usesMatrix } from "../extrapolation.ts";
 import { solidShapeOf } from "../slice.ts";
 import { type ContourView, type ElementGroupDraw, baseName } from "./base.ts";
 import { combinationFieldsOf } from "./combination.ts";
-import { combinationContour, compareUserContour, differenceContour, userResultContour } from "./internal.ts";
+import { combinationContour, compareUserContour, differenceContour, userResultContour, stepReadFailure } from "./internal.ts";
 
 /** VA6d / VF2: a derived contour's stored components, its out-of-plane statement by element, and the line it warns with (null: none). */
 export interface DerivedPlane {
@@ -376,6 +376,12 @@ function allSolidsHidden(s: State): boolean {
   return off ? allSolidsHiddenOf(s, off) : false;
 }
 
+/** #3412: why a contoured cap has no step to colour by (renderer/caps.ts `capInputs` and `cutFaceNote`), or null. */
+export function capStepReadNote(s: State): string | null {
+  const failed = stepReadFailure(s);
+  return failed === null ? null : `No cap: the results step could not be read: ${failed}`;
+}
+
 /** V4e3: what the planes panel says under "Contour on cut face": why no cap can be drawn, or null when one can (or no mesh is loaded). */
 export function cutFaceNote(s: State): string | null {
   if (!s.mesh) return null;
@@ -385,6 +391,8 @@ export function cutFaceNote(s: State): string | null {
   if (s.visibility.colourBy === "contour") {
     const v = contourView(s);
     if ((v.state === "ready" || v.state === "element") && v.stepFailed !== null) return `No cap: the contour's step range could not be measured: ${v.stepFailed}`;
+    const unread = v.state === "ready" || v.state === "element" ? capStepReadNote(s) : null;
+    if (unread !== null) return unread;
   }
   return allSolidsHidden(s) ? ALL_SOLIDS_HIDDEN : null;
 }

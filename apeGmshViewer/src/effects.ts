@@ -17,10 +17,9 @@ import { gaussFields } from "./state/contour.ts";
 import { spatialNdm } from "./state/deform.ts";
 import { collapseZeroLength } from "./state/kernels/deform.ts";
 import type { StationPoints } from "./state/gaussPoints.ts";
-import { buildHinges3D, smartHingeSize } from "./state/hinges.ts";
-import { smartNodeSize } from "./state/nodes.ts";
 import type { ParticleFrame } from "./renderer/particles.ts";
-import { AemFeed } from "./effects/aem.ts";
+import type { AemFrame } from "./renderer/aem.ts";
+import { aemFrameJob, aemFrameKey, aemIndexJob, aemIndexWaits, type AemFrameRead, type AemIndexRead } from "./effects/aem.ts";
 import { particleFrameJob, particleFrameKey, particleHistoryJob, particleHistoryKey, particleIndexJob, particleIndexWaits, particlePickJob, particlePickKey, type ParticleFrameRead, type ParticleHistoryRead, type ParticleIndexRead } from "./effects/particles.ts";
 import type { CombinationFetch, UserResultFetch, VariantDoor } from "./renderer/contour.ts";
 import { UserFileFeed, userCombinationColumn, userResultColumn } from "./effects/user.ts";
@@ -30,6 +29,9 @@ import { stepJob } from "./effects/step.ts";
 import { deformJob, type DeformRead } from "./effects/deform.ts";
 import { contourRangeJob, contourScanJob, type ScanRead, type StepRange } from "./effects/contour.ts";
 import { hingeHistoryJob } from "./effects/hinges.ts";
+import { gaussSizeJob, hingeSizeJob, nodeSizeJob } from "./effects/autoSize.ts";
+import { workspacePreviewJob } from "./effects/workspacePreview.ts";
+import { resultsOpenJob, resultsReading, type ResultsOpened } from "./effects/resultsOpen.ts";
 import { lineRangeJob, lineScanJob, scanIds, type LineRange } from "./effects/lineDiagram.ts";
 import { materialTestJobOf } from "./state/materialTest.ts";
 import { materialTestCsvName, materialTestCsvOf, materialTestPointsOf } from "./state/materialTestForm.ts";
@@ -121,46 +123,11 @@ export class Effects {
     return last ? last.points : null;
   }
 
-  private syncGaussSize(s: State): void {
-    const { on, size: chosen } = s.gaussPoints;
-    if (!on || chosen !== null || !s.mesh) return;
-    const edges = this.blobs.f32(s.mesh.edgePositions);
-    const segments = edges.length ? edges : this.blobs.f32(s.mesh.linePositions);
-    const viewportPx = typeof window === "undefined" ? 900 : Math.min(window.innerWidth, window.innerHeight);
-    // Smaller than the nodes', so the two read apart when both are on.
-    const size = Math.max(2, smartNodeSize(segments, s.mesh.radius, viewportPx) - 2);
-    queueMicrotask(() => {
-      if (this.store.get().gaussPoints.size === null) this.store.dispatch({ type: "setGaussSize", size, auto: true });
-    });
-  }
-
-  private syncHingeSize(s: State): void {
-    if (!s.hinges.on || s.hinges.size !== null || !s.mesh) return;
-    const viewportPx = typeof window === "undefined" ? 900 : Math.min(window.innerWidth, window.innerHeight);
-    const size = smartHingeSize(buildHinges3D(s, this.blobs, null, null, undefined, "every site").positions, s.mesh.radius, viewportPx);
-    queueMicrotask(() => {
-      if (this.store.get().hinges.size === null) this.store.dispatch({ type: "setHinges", size, auto: true });
-    });
-  }
-
-  private syncNodeSize(s: State): void {
-    const { on, size: chosen } = s.nodes;
-    if (!on || chosen !== null || !s.mesh) return;
-    const edges = this.blobs.f32(s.mesh.edgePositions);
-    const segments = edges.length ? edges : this.blobs.f32(s.mesh.linePositions);
-    const viewportPx = typeof window === "undefined" ? 900 : Math.min(window.innerWidth, window.innerHeight);
-    const size = smartNodeSize(segments, s.mesh.radius, viewportPx);
-    queueMicrotask(() => {
-      if (this.store.get().nodes.size === null) this.store.dispatch({ type: "setNodeSize", size, auto: true });
-    });
-  }
-
   constructor(store: Store, blobs: BlobStore, bridge: Bridge, opts: { setWindowMs?: number } = {}) {
     this.store = store;
     this.blobs = blobs;
     this.bridge = bridge;
     this.user = new UserFileFeed(store, bridge);
-    this.aem = new AemFeed(store, bridge);
     this.elementJoin = new Job(elementJoinJob(blobs), store);
     this.stepJob = new Job(stepJob(store, blobs, bridge), store);
     this.deformJob = new Job(deformJob(blobs, () => this.currentStep()), store);
@@ -176,6 +143,11 @@ export class Effects {
       lineScan.progress(p);
     };
     this.hingeHistory = new Job(hingeHistoryJob(bridge), store);
+    this.resultsOpen = new Job(resultsOpenJob(store, blobs, bridge), store);
+    this.nodeSize = new Job(nodeSizeJob(blobs), store);
+    this.hingeSize = new Job(hingeSizeJob(blobs), store);
+    this.gaussSize = new Job(gaussSizeJob(blobs), store);
+    this.workspacePreview = new Job(workspacePreviewJob(blobs), store);
     this.lineRange = new Job(
       lineRangeJob(store, {
         blobs,
@@ -196,16 +168,20 @@ export class Effects {
     this.particleFrame = new Job(particleFrameJob(store, bridge, particleInputs), store);
     this.particlePick = new Job(particlePickJob(store, bridge, particleInputs), store);
     this.particleHistory = new Job(particleHistoryJob(store, bridge, particleInputs), store);
+    // The AEM reads (effects/aem.ts): the index the open results file calls for, then the frame over what it landed.
+    const aemIndex = aemIndexJob(store, bridge);
+    this.aemIndex = new Job(aemIndex.spec, store);
+    this.aemFrame = new Job(aemFrameJob(store, bridge, { index: aemIndex.index }), store);
     this.setWindowMs = opts.setWindowMs ?? 1000;
     // VU9a: the sets panel's saves reach main in every mode; main writes only from the human's window and refuses the rest.
     this.carryWorkspaceSaves();
-    this.previewWorkspace();
     // A file rewritten on disk (D1 rewrites on every run) is read again; one
     // that changes mid-read is re-read when that read ends (see `open`).
     this.off.push(
-      this.store.subscribe((s) => {
+      this.store.subscribe((s, prev) => {
         const m = s.artifacts.model;
-        if (!m || !m.stale || this.reading) return;
+        // Only a change of the artifact itself (a `fileChanged`) asks for a read: an event that touches nothing of it (a job landing, a camera move) never re-reads a model that stays stale after its retries ran out.
+        if (!m || !m.stale || this.reading || m === prev.artifacts.model) return;
         if (Effects.isSet(s)) return this.scheduleSetReload();
         // A change after the retries ran out starts a fresh count.
         if (m.status === "failed" && m.path === this.retryPath && this.retries >= Effects.MAX_RETRIES) this.retries = 0;
@@ -213,9 +189,9 @@ export class Effects {
       }),
       // The geometry sibling is re-read the same way (no retries: a failed
       // read shows, and the next change reads it again).
-      this.store.subscribe((s) => {
+      this.store.subscribe((s, prev) => {
         const g = s.artifacts.geometry;
-        if (!g || !g.stale || this.readingGeometry) return;
+        if (!g || !g.stale || this.readingGeometry || g === prev.artifacts.geometry) return;
         if (Effects.isSet(s)) return this.scheduleSetReload();
         void this.openGeometry(g.path);
       }),
@@ -231,10 +207,12 @@ export class Effects {
     // selector, so the re-read re-pairs); the current results step is
     // fetched whenever the phase names a step that is not the one fetched.
     this.off.push(
-      this.store.subscribe((s) => {
-        const r = s.artifacts.results;
-        if (!r || !r.stale || this.readingResults) return;
-        void this.openResults(r.path);
+      this.store.subscribe((s) => this.resultsOpen.sync(s)),
+      // The index read, replaced or closed: the blobs it put and the stations read from it go with it, and the state's own are kept.
+      this.store.subscribe((s, prev) => {
+        if (s.results === prev.results) return;
+        this.lastStations = null;
+        this.blobs.retain(blobRefsOf(s));
       }),
       this.store.subscribe((s) => this.stepJob.sync(s)),
       this.store.subscribe((s) => this.hingeHistory.sync(s)),
@@ -249,9 +227,11 @@ export class Effects {
       this.store.subscribe((s) => this.lineRange.sync(s)),
       this.store.subscribe((s) => this.lineScan.sync(s)),
       // The node markers' size, chosen when they turn on and the size is automatic.
-      this.store.subscribe((s) => this.syncNodeSize(s)),
-      this.store.subscribe((s) => this.syncHingeSize(s)),
-      this.store.subscribe((s) => this.syncGaussSize(s)),
+      this.store.subscribe((s) => this.nodeSize.sync(s)),
+      this.store.subscribe((s) => this.hingeSize.sync(s)),
+      this.store.subscribe((s) => this.gaussSize.sync(s)),
+      // VU9a: the members a workspace save would take, for the sets panel.
+      this.store.subscribe((s) => this.workspacePreview.sync(s)),
       // ADR 0134 D5: the particle index the set calls for (a Job, once the results are settled), then the frame the state names.
       this.store.subscribe((s) => {
         if (!particleIndexWaits(s)) this.particleIndex.sync(s);
@@ -262,8 +242,11 @@ export class Effects {
       this.store.subscribe((s) => this.particlePick.sync(s)),
       this.store.subscribe((s) => this.particleHistory.sync(s)),
       // ADR 0142 D5: the Contract 2 AEM index, static stage model, and single-output frame.
-      this.store.subscribe((s) => this.aem.syncIndex(s)),
-      this.store.subscribe((s) => this.aem.syncFrame(s)),
+      this.store.subscribe((s) => {
+        if (!aemIndexWaits(s)) this.aemIndex.sync(s);
+      }),
+      this.store.subscribe((s) => this.aemFrame.sync(s)),
+      this.store.subscribe((s) => this.syncAemFrame(s)),
       // ADR 0135: the material tester run the state calls for.
       this.store.subscribe((s) => this.syncMaterialTest(s)),
       this.store.subscribe((s) => this.syncMaterialTestSave(s)),
@@ -304,7 +287,7 @@ export class Effects {
     this.frameTarget = target;
     // A particle or AEM frame pushed before the target was attached is drawn now.
     if (target !== null && this.particleShown !== null) this.pushParticles(this.particleShown);
-    this.aem.setFrameTarget(target);
+    if (target !== null && this.aemShown !== null) this.pushAem(this.aemShown);
   }
 
   private readingGeometry = false;
@@ -313,8 +296,15 @@ export class Effects {
 
   // -- V4b: results ----------------------------------------------------------
 
-  private readingResults = false;
-  private resultsToken = 0;
+  /** Opens of the results file still waiting for their read to settle (`openResults`); `dispose` settles them false. */
+  private readonly resultWaiters = new Set<(ok: boolean) => void>();
+  /** The results file's index read (effects/resultsOpen.ts, a Job: ADR 0145 D5). */
+  private readonly resultsOpen: Job<ResultsOpened>;
+  /** The automatic marker sizes (effects/autoSize.ts) and the workspace save's members (effects/workspacePreview.ts): Jobs, ADR 0145 D5. */
+  private readonly nodeSize: Job<number>;
+  private readonly hingeSize: Job<number>;
+  private readonly gaussSize: Job<number>;
+  private readonly workspacePreview: Job<NonNullable<State["workspace"]["preview"]>>;
 
   /** The current step's data, or null; never a step other than the one the store shows (the step job's value: effects/step.ts). */
   currentStep(): StepData | null {
@@ -360,64 +350,29 @@ export class Effects {
     return this.deformJob.value(this.store.get())?.disp ?? null;
   }
 
-  /** Read a results file's index into the store; the latest open wins. */
-  async openResults(path: string): Promise<boolean> {
-    const token = ++this.resultsToken;
+  /**
+   * Read a results file's index into the store (effects/resultsOpen.ts, a Job: ADR 0145 D5): the open is the store's
+   * `fileOpened`, and this resolves, once the read settles, with whether the file is the one shown and ready. Another
+   * path opened (or the results closed) meanwhile settles it false; the same path asked again is the same read.
+   */
+  openResults(path: string): Promise<boolean> {
     this.store.dispatch({ type: "fileOpened", artifact: "results", path });
-    if (typeof this.bridge.openResults !== "function") {
-      this.store.dispatch({ type: "fileFailed", artifact: "results", path, error: "this build has no results reader" });
-      return false;
-    }
-    this.readingResults = true;
-    // A re-read invalidates the step on screen (the step job's value goes with the results it was read from), and the stations read from it: their data may have changed.
-    this.lastStations = null;
-    // V4c1 seam "reload": the contour's and the line diagram's scans and ranges are the jobs' (their `results` read replaced drops them).
-    try {
-      const res = await this.bridge.openResults(path).catch((err: unknown) => ({ ok: false as const, error: err instanceof Error ? err.message : String(err) }));
-      if (token !== this.resultsToken) return false;
-      if (!res.ok) {
-        this.store.dispatch({ type: "fileFailed", artifact: "results", path, error: res.error });
-        return false;
-      }
-      for (const w of res.warnings) console.warn(w);
-      // V4c1: each stage's nodal `_ids` into the BlobStore; the store holds the ref.
-      // V4c2a: each gauss group's element ids too (main sends them for a verified file only).
-      const stages = res.meta.stages.map((st) => {
-        const ids = res.nodeIds?.[st.id];
-        const eids = res.elementIds?.[st.id];
-        const gauss = st.gauss.map((g) => {
-          const e = eids?.[g.id];
-          return e ? { ...g, elementIds: this.blobs.put(`results/${st.id}/gauss/${g.id}/elementIds`, e) } : g;
-        });
-        // Layer groups: their element rows, frames and thickness (a verified .ladruno's only).
-        const larr = res.layers?.[st.id];
-        const layers = st.layers?.map((g) => {
-          const a = larr?.[g.id];
-          if (!a) return g;
-          const at = `results/${st.id}/layers/${g.id}`;
-          return {
-            ...g,
-            elementIds: this.blobs.put(`${at}/elementIds`, a.elementIds),
-            quaternions: this.blobs.put(`${at}/quaternions`, a.quaternions),
-            recorded: this.blobs.put(`${at}/recorded`, a.recorded),
-            unframed: a.recorded.reduce((n, r) => n + (r ? 0 : 1), 0),
-            ...(a.thickness ? { thickness: this.blobs.put(`${at}/thickness`, a.thickness) } : {}),
-          };
-        });
-        const withLayers = layers ? { gauss, layers } : { gauss };
-        return ids ? { ...st, ...withLayers, nodeIds: this.blobs.put(`results/${st.id}/nodeIds`, ids) } : { ...st, ...withLayers };
-      });
-      this.store.dispatch({ type: "resultsLoaded", info: { ...res.meta, stages }, sizeBytes: res.sizeBytes, readMs: res.readMs, warnings: res.warnings });
-      this.blobs.retain(blobRefsOf(this.store.get()));
-      return true;
-    } finally {
-      if (token === this.resultsToken) {
-        this.readingResults = false;
-        // A change during the read: read once more (the writer may still be going).
-        const r = this.store.get().artifacts.results;
-        if (r && r.path === path && r.stale && r.status === "ready") void this.openResults(path);
-      }
-    }
+    return new Promise<boolean>((resolve) => {
+      let off: () => void = () => {};
+      const settle = (ok: boolean): void => {
+        this.resultWaiters.delete(settle);
+        off();
+        resolve(ok);
+      };
+      const check = (s: State): void => {
+        const r = s.artifacts.results;
+        if (r?.path === path && resultsReading(s)) return;
+        settle(r?.path === path && r.status === "ready");
+      };
+      this.resultWaiters.add(settle);
+      off = this.store.subscribe(check);
+      check(this.store.get());
+    });
   }
 
   /** A loaded model with a loaded geometry sibling: their rewrites reload as one set. */
@@ -533,7 +488,16 @@ export class Effects {
       this.store.dispatch({ type: "fileFailed", artifact: "geometry", path, error: err instanceof Error ? err.message : String(err) });
       return false;
     } finally {
-      if (token === this.geometryToken) this.readingGeometry = false;
+      if (token === this.geometryToken) {
+        this.readingGeometry = false;
+        // A change that arrived during this read: read once more (a set reads with its model, so the pair lands together). The
+        // reducer keeps `stale` through the landing for it; the listener ignores events that touch nothing of the artifact.
+        const g = this.store.get().artifacts.geometry;
+        if (g && g.path === path && g.stale) {
+          if (Effects.isSet(this.store.get())) this.scheduleSetReload();
+          else void this.openGeometry(path);
+        }
+      }
     }
   }
 
@@ -607,10 +571,7 @@ export class Effects {
       this.store.dispatch({ type: "fileClosed", artifact: "geometry" });
     }
     if (set.results) void this.openResults(set.results);
-    else {
-      this.resultsToken++;
-      this.store.dispatch({ type: "fileClosed", artifact: "results" });
-    }
+    else this.store.dispatch({ type: "fileClosed", artifact: "results" });
     if (set.model) void this.open(set.model);
     else this.store.dispatch({ type: "fileClosed", artifact: "model" });
     // ADR 0134 D5 (M2-S4 #2983, replacing #2985's refusal): the set's `<stem>.particles.h5` is drawn when
@@ -728,8 +689,47 @@ export class Effects {
     return this.particleShown;
   }
 
-  /** ADR 0142 D5: Contract 2 AEM blocks & interfaces feed (effects/aem.ts). */
-  private readonly aem: AemFeed;
+  // -- ADR 0142 D5: the Contract 2 AEM blocks and interfaces (effects/aem.ts, two Jobs: ADR 0145 D5) ----
+
+  /** The AEM index the open results file calls for. */
+  private readonly aemIndex: Job<AemIndexRead>;
+  /** The AEM frame the state names. */
+  private readonly aemFrame: Job<AemFrameRead>;
+  /** the path whose first frame was fitted (a file with no mesh frames the camera on its blocks once) */
+  private aemFitted: string | null = null;
+  /** the frame pushed last (null: none drawn), kept for a target attached after it */
+  private aemShown: AemFrame | null = null;
+  /** the frame job's value last pushed: a frame is pushed once per value, whatever else the store says */
+  private aemPushed: AemFrameRead | null = null;
+
+  /** Push the AEM frame the job made for the state's key to the viewport, once per frame; nothing wanted takes the frame off. A frame still being read leaves the last one drawn. */
+  private syncAemFrame(s: State): void {
+    if (s.aem === null) this.aemFitted = null;
+    if (aemFrameKey(s) === null) {
+      if (this.aemShown !== null || this.aemPushed !== null) {
+        this.aemPushed = null;
+        this.pushAem(null);
+      }
+      return;
+    }
+    const v = this.aemFrame.value(s);
+    if (v === null || v === this.aemPushed) return;
+    this.aemPushed = v;
+    // A file with no mesh frames the camera on its blocks once, the first frame pushed.
+    const path = s.aem!.path;
+    const fit = s.mesh === null && s.geometry === null && this.aemFitted !== path;
+    if (fit) this.aemFitted = path;
+    this.pushAem({ ...v.frame, fit });
+  }
+
+  /** Hand an AEM frame (or none) to the frame target, when it draws them. */
+  private pushAem(frame: AemFrame | null): void {
+    this.aemShown = frame;
+    const t = this.frameTarget;
+    if (t === null || typeof t.showAem !== "function") return;
+    t.showAem(frame);
+  }
+
   /** ADR 0145 D5 (S9a): the element join, the first effect on a Job. */
   private readonly elementJoin: Job<ElementJoinVerdict>;
   /** The results step the phase names (effects/step.ts, a Job: ADR 0145 D5). */
@@ -885,10 +885,18 @@ export class Effects {
     this.lineRange.dispose();
     this.lineScan.dispose();
     this.hingeHistory.dispose();
+    this.resultsOpen.dispose();
+    this.nodeSize.dispose();
+    this.hingeSize.dispose();
+    this.gaussSize.dispose();
+    this.workspacePreview.dispose();
+    for (const settle of [...this.resultWaiters]) settle(false);
     this.particleIndex.dispose();
     this.particleFrame.dispose();
     this.particlePick.dispose();
     this.particleHistory.dispose();
+    this.aemIndex.dispose();
+    this.aemFrame.dispose();
   }
 
   /** Jump to the user code that declared something; without V2f it says so. */
@@ -1003,21 +1011,6 @@ export class Effects {
   /** The node table of the model on screen, from the BlobStore; null when the mesh was built without it. */
   private nodeTable(s: State): { ids: ArrayLike<number>; xyz: ArrayLike<number> } | null {
     return s.mesh?.nodes ? { ids: this.blobs.get(s.mesh.nodes.ids) as ArrayLike<number>, xyz: this.blobs.get(s.mesh.nodes.xyz) as ArrayLike<number> } : null;
-  }
-
-  /** VU9a: the members a save would take, recomputed when the selection, the kind or the mesh changes, so the panel lists them. */
-  private previewWorkspace(): void {
-    this.off.push(
-      this.store.subscribe((s, prev) => {
-        if (s.selection === prev.selection && s.mesh === prev.mesh && s.decls === prev.decls) return;
-        queueMicrotask(() => {
-          const now = this.store.get();
-          const kind = setKindOf(now);
-          const m = membersOf(now, kind, this.nodeTable(now));
-          this.store.dispatch({ type: "workspacePreview", preview: m.ok ? { kind, ids: m.ids, notes: m.notes } : { kind, reason: m.reason } });
-        });
-      }),
-    );
   }
 
   /** VU9a: a `workspaceSave` request the effects have not carried yet goes to main (every mode: main refuses where only the human's window writes). */

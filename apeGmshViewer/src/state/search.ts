@@ -282,6 +282,33 @@ export function elementsOfDecl(s: State, path: DeclPath): readonly DeclPath[] {
   return indexOfModel(s).elementsByDecl.get(path) ?? [];
 }
 
+/** The elements in no physical group. */
+export function ungroupedElementsOf(s: State): DeclPath[] {
+  return Object.values(s.decls).filter((d) => d.element?.groups.length === 0).map((d) => d.path);
+}
+
+/** The elements a physical group colours: those a hidden group takes, and a shown one gives back. */
+export const colouredBy = (s: State, group: DeclPath): DeclPath[] => elementsOfDecl(s, group).filter((e) => colourGroupOfElement(s, s.decls[e]!) === group);
+
+/**
+ * What an isolate of physical groups hides, so that exactly their elements stay drawn (ADR 0145 D7): the elements in no
+ * group (#3421), and every other group. A hidden group takes the elements it colours, so a group that colours one of
+ * the isolated elements is not hidden whole: only the others it colours are, by name.
+ */
+export function hiddenByIsolate(s: State, groups: readonly DeclPath[]): DeclPath[] {
+  const keep = new Set(groups);
+  const drawn = new Set(groups.flatMap((g) => elementsOfDecl(s, g)));
+  const out = new Set<DeclPath>();
+  for (const d of Object.values(s.decls)) {
+    if (d.kind !== "physical_group" || keep.has(d.path)) continue;
+    const own = colouredBy(s, d.path);
+    if (own.some((e) => drawn.has(e))) for (const e of own) drawn.has(e) || out.add(e);
+    else out.add(d.path);
+  }
+  for (const e of ungroupedElementsOf(s)) out.add(e);
+  return [...out];
+}
+
 /**
  * Every element `DeclPath` that the current `s.selection.decls` highlights and
  * frames in the 3D viewport (expanding any selected group, label, material,
@@ -307,7 +334,7 @@ export function selectedElementsOf(s: State): DeclPath[] {
  * physical group holding it, ties broken by name (`mesh/build.ts` `colourGroups`
  * and `renderer/caps.ts` `colourGroupOf`).
  */
-function colourGroupOfElement(s: State, d: Decl): DeclPath | null {
+export function colourGroupOfElement(s: State, d: Decl): DeclPath | null {
   let best: Decl | null = null;
   for (const p of d.element?.groups ?? []) {
     const g = s.decls[p];
@@ -765,7 +792,7 @@ function matchTermOnDecl(s: State, idx: ModelIndex, hiddenSet: ReadonlySet<DeclP
       return false;
     }
     case "visibility": {
-      const isHid = s.visibility.hidden.includes(d.path) || (d.kind === "element" && hiddenSet.has(d.path));
+      const isHid = (d.kind === "element" ? hiddenSet.has(d.path) : s.visibility.hidden.includes(d.path));
       if (low === "hidden" || low === "off") {
         return isHid;
       }
@@ -800,10 +827,10 @@ function matchTermOnDecl(s: State, idx: ModelIndex, hiddenSet: ReadonlySet<DeclP
         if (matchString(d.type, "force", ":") || d.element?.metas.some((m) => matchString(m.type, "force", ":"))) return true;
       }
       if (low === "hidden") {
-        return s.visibility.hidden.includes(d.path) || (d.kind === "element" && hiddenSet.has(d.path));
+        return (d.kind === "element" ? hiddenSet.has(d.path) : s.visibility.hidden.includes(d.path));
       }
       if (low === "visible" || low === "shown") {
-        return !(s.visibility.hidden.includes(d.path) || (d.kind === "element" && hiddenSet.has(d.path)));
+        return !((d.kind === "element" ? hiddenSet.has(d.path) : s.visibility.hidden.includes(d.path)));
       }
       if (matchString(d.name, val, ":") || matchString(d.type, val, ":") || matchString(d.path, val, ":") || matchString(d.kind, val, "=")) {
         return true;

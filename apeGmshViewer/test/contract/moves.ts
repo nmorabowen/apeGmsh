@@ -111,7 +111,7 @@ export function digest(s: State): string {
     s.phase.at, s.stage, s.deform, s.visibility.hidden, s.visibility.opacity, s.clip.planes, s.clip.cutFace, s.clip.applyCuts, s.contour.sourceUnits, s.contour.targetUnits,
     s.hinges, s.springs, s.cracks, s.principal, s.vectors, s.reactions, s.loads, s.supports, lineDiagramControls(s),
     s.visibility.colourBy, s.contour.source, s.contour.field, s.contour.component, s.contour.gauss, s.contour.range, s.contour.cmap, s.contour.levels,
-    s.selection.decls, s.hover, s.gaussPoints.on, s.gaussPoints.size,
+    s.selection.decls, s.selection.nodes, s.selection.active, s.hover, s.nodes.on, s.nodes.size, s.gaussPoints.on, s.gaussPoints.size,
   ]);
 }
 
@@ -128,7 +128,7 @@ function isolatedElements(s: State): DeclPath[] | null {
 function isolatedGroups(s: State): DeclPath[] {
   const groups = groupsOf(s);
   const hidden = new Set(s.visibility.hidden);
-  if (hidden.size === 0 || ![...hidden].every((h) => groups.includes(h))) return [];
+  if (hidden.size === 0 || ![...hidden].every((h) => groups.includes(h) || s.decls[h]?.element?.groups.length === 0)) return [];
   return groups.filter((g) => !hidden.has(g));
 }
 
@@ -349,6 +349,12 @@ export function* atomic(state: () => State): Generator<Move> {
   yield move("last step", at(first.stage, last));
   if (state().visibility.hidden.length > 0) yield move("show all", { type: "showAll" });
   if (!state().deform.on) yield move("deformed shape on", { type: "setDeform", on: true });
+  // The marker switches (no card in CARDS): off, then on, so a declared read of the switch is turned whatever a seeded
+  // walk draws (ADR 0145 D7).
+  for (const type of ["setNodes", "setGaussPoints"] as const) {
+    yield move(`${type} off`, { type, on: false });
+    yield move(`${type} on`, { type, on: true });
+  }
   yield* controlSweep(state);
   yield* lineDiagramSweep(state);
 }
@@ -574,6 +580,15 @@ const moves = {
 
   setLineDiagram: lineDiagramOn,
 
+  // The node markers (a registered layer, renderer/nodeLayer.ts): on, now and then off; their size.
+  setNodes: (c) => {
+    if (!c.state.nodes.on) return move("node markers on", { type: "setNodes", on: true });
+    return c.rng() < 0.1 ? move("node markers off", { type: "setNodes", on: false }) : null;
+  },
+  setNodeSize: (c) => {
+    const size = pick(c.rng, [4, 8, 14].filter((v) => v !== c.state.nodes.size));
+    return move(`node size ${size}`, { type: "setNodeSize", size });
+  },
   // The Gauss point and station markers (a registered layer, renderer/gauss.ts): on, now and then off; their size.
   setGaussPoints: (c) => {
     if (!c.state.gaussPoints.on) return move("Gauss points on", { type: "setGaussPoints", on: true });
@@ -622,6 +637,10 @@ const moves = {
     return move(`difference ${on ? "on" : "off"}`, { type: "setDifference", on });
   },
   setReferenceGhost: (c) => move(`reference ghost ${c.state.deform.ghost ? "off" : "on"}`, { type: "setReferenceGhost", on: !c.state.deform.ghost }),
+  // The switches the reference ghost is built and shown by (ADR 0145 S8a), beside the opacity.
+  setEdges: (c) => move(`edges ${c.state.visibility.edges ? "off" : "on"}`, { type: "setEdges", on: !c.state.visibility.edges }),
+  toggleExtrudeFrames: (c) => move(`extrude frames ${c.state.visibility.extrudeFrames ? "off" : "on"}`, { type: "toggleExtrudeFrames", on: !c.state.visibility.extrudeFrames }),
+  toggleShowOffsets: (c) => move(`frame offsets ${c.state.visibility.showOffsets ? "off" : "on"}`, { type: "toggleShowOffsets", on: !c.state.visibility.showOffsets }),
 
   // The selection and the hover (the line diagram draws the selected and hovered elements' diagrams).
   hover: (c) => {
@@ -641,7 +660,18 @@ const moves = {
     const decls = declaredElements(c.state);
     return decls.length ? move("select elements", { type: "selectDecls", decls: sample(c.rng, decls, Math.min(decls.length, 1 + int(c.rng, 3))) }) : null;
   },
-  clearSelection: (c) => (c.state.selection.decls.length ? move("clear selection", { type: "clearSelection" }) : null),
+  clearSelection: (c) => (c.state.selection.decls.length || c.state.selection.nodes.length ? move("clear selection", { type: "clearSelection" }) : null),
+  // ADR 0145 S8c: the node selection, drawn by the highlight layer and dimming every drawing of the mesh. Tags from 1 to
+  // the model's node count (gmsh numbers its nodes from 1; a tag the mesh does not hold is drawn as nothing and still dims).
+  selectNodes: (c) => {
+    const n = c.state.artifacts.model?.counts.nodes ?? 0;
+    if (!n) return null;
+    const held = c.state.selection.nodes;
+    if (held.length && c.rng() < 0.3) return move("unselect nodes", { type: "selectNodes", tags: [...held], mode: "remove" });
+    const tags = Array.from({ length: 1 + int(c.rng, 3) }, () => 1 + int(c.rng, n));
+    const mode = pick(c.rng, ["replace", "add", "toggle"] as const);
+    return move(`select nodes (${mode})`, { type: "selectNodes", tags, mode });
+  },
   undoSelection: () => move("undo selection", { type: "undoSelection" }),
   redoSelection: () => move("redo selection", { type: "redoSelection" }),
 
@@ -684,13 +714,14 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   fileClosed: { skip: FILES + "closes an artifact" },
   fileChanged: { skip: FILES + "a file changed on disk; the effects re-read it" },
   memoryStatus: { skip: UI + "main's memory reading, shown in the banner" },
+  layerFailures: { skip: UI + "the viewport's word on the layers it could not draw, shown in the banner" },
   zoneRefused: { skip: FILES + "a refused zone, shown in the banner" },
   select: moves.select,
   selectAdd: moves.selectAdd,
   selectDecls: moves.selectDecls,
   clearSelection: moves.clearSelection,
   setWorkspaceKind: { skip: UI + "the sets panel's Nodes / Elements toggle" },
-  selectNodes: { skip: VIEWPORT + "the node selection highlight (selection.nodes)" },
+  selectNodes: moves.selectNodes,
   undoSelection: moves.undoSelection,
   redoSelection: moves.redoSelection,
   setSelectThrough: { skip: UI + "a selection mode, no scene state" },
@@ -700,13 +731,13 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   setHidden: moves.setHidden,
   isolate: moves.isolate,
   showAll: moves.showAll,
-  setEdges: { skip: VIEWPORT + "edge lines" },
+  setEdges: moves.setEdges,
   setOpacity: moves.setOpacity,
   setColourBy: moves.setColourBy,
-  toggleExtrudeFrames: { skip: VIEWPORT + "frame extrusion" },
-  toggleShowOffsets: { skip: VIEWPORT + "frame offsets" },
-  setNodes: { skip: VIEWPORT + "node markers" },
-  setNodeSize: { skip: VIEWPORT + "node marker size" },
+  toggleExtrudeFrames: moves.toggleExtrudeFrames,
+  toggleShowOffsets: moves.toggleShowOffsets,
+  setNodes: moves.setNodes,
+  setNodeSize: moves.setNodeSize,
   setGaussPoints: moves.setGaussPoints,
   setGaussSize: moves.setGaussSize,
   gaussMeasured: { skip: ANSWER + "the viewport's count of the Gauss markers it placed" },
@@ -873,6 +904,10 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   toolStatus: { skip: UI + "tool windows (ADR 0141)" },
   toolsPaused: { skip: UI + "tool windows (ADR 0141)" },
   setPlaying: { skip: UI + "the step bar's play state, which the moves replace by setPhase" },
+
+  // bug.ts
+  saveBug: { skip: UI + "the bug report" },
+  bugStatus: { skip: ANSWER + "the bug report" },
 
   // aem.ts
   aemOpened: { skip: OTHER + "AEM frames" },

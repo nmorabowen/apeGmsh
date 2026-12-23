@@ -28,6 +28,10 @@ import type { ThemeMode } from "../theme/tokens.ts";
 import { toLinear } from "./contour.ts";
 import { SELECTION_COLOUR } from "./selection.ts";
 import type { SceneInputs } from "./sceneInputs.ts";
+import { writeVertices } from "./vertexBuffers.ts";
+
+/** The hover needle with no beam under the pointer. */
+const NO_VERTICES = new Float32Array(0);
 
 /** Unselected beam dimming multiplier in linear space (matches viewport.ts). */
 const DIM = 0.07;
@@ -242,32 +246,17 @@ export class LineDiagramLayer {
       }
     }
 
-    const needleGeom = new THREE.BufferGeometry();
     if (pBase && pTop) {
-      const pos = new Float32Array([
-        pBase[0],
-        pBase[1],
-        pBase[2],
-        pTop[0],
-        pTop[1],
-        pTop[2],
-      ]);
-      needleGeom.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-      needleGeom.computeBoundingSphere();
-      this.hoverNeedle.geometry.dispose();
-      this.hoverNeedle.geometry = needleGeom;
+      writeVertices(this.hoverNeedle.geometry, { position: new Float32Array([...pBase, ...pTop]) });
       this.hoverNeedle.visible = true;
     } else {
-      needleGeom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(0), 3));
-      this.hoverNeedle.geometry.dispose();
-      this.hoverNeedle.geometry = needleGeom;
+      writeVertices(this.hoverNeedle.geometry, { position: NO_VERTICES });
       this.hoverNeedle.visible = false;
     }
   }
 
-  /** Hide the diagram and forget what was built; true when it was showing. */
-  private hide(): boolean {
-    const wasVisible = this.root.visible;
+  /** Hide the diagram and forget what was built. */
+  private hide(): void {
     this.root.visible = false;
     this.hoverNeedle.visible = false;
     this.lastBeams = [];
@@ -276,11 +265,10 @@ export class LineDiagramLayer {
     this.lastClim = null;
     this.built = null;
     this.appliedHoverKey = null;
-    return wasVisible;
   }
 
-  /** True when the scene changed. `forceCamera` rebuilds even when nothing it reads has changed (the screen plane follows the view). */
-  sync(s: State, blobs: BlobStore, x: SceneInputs, forceCamera = false): boolean {
+  /** `forceCamera` rebuilds even when nothing it reads has changed (the screen plane follows the view). */
+  sync(s: State, blobs: BlobStore, x: SceneInputs, forceCamera = false): void {
     this.cancelPendingCameraFrame();
     this.cameraDirty = false;
     this.lastState = s;
@@ -301,11 +289,15 @@ export class LineDiagramLayer {
       !x.drawn ||
       !x.positions
     ) {
-      return this.hide();
+      this.hide();
+      return;
     }
 
     const join = joinLadrunoElements(s.decls, resultsPairing(s), s.results.elementIndexSpace);
-    if (!join.ok) return this.hide();
+    if (!join.ok) {
+      this.hide();
+      return;
+    }
 
     // Where the beams are: SceneInputs.positions. While the deformed shape shows, the diagram waits for the
     // displacement of the step it draws (the positions it holds while one is on its way are another step's).
@@ -314,7 +306,10 @@ export class LineDiagramLayer {
     if (s.deform.on) {
       const dv = deformView(s);
       const live = dv.state === "ready" || dv.state === "partial" || dv.state === "loading";
-      if (!live || !deformed || pos.disp?.key !== dv.keys.disp) return this.hide();
+      if (!live || !deformed || pos.disp?.key !== dv.keys.disp) {
+        this.hide();
+        return;
+      }
     }
 
     const lineElementArr = blobs.i32(s.mesh.lineElement);
@@ -339,12 +334,10 @@ export class LineDiagramLayer {
     const hoverKey = this.hoverKeyOf(s);
 
     if (!forceCamera && this.root.visible && this.built && this.built.length === reads.length && this.built.every((v, i) => v === reads[i])) {
-      if (this.appliedHoverKey === hoverKey) {
-        return false;
-      }
+      if (this.appliedHoverKey === hoverKey) return;
       this.syncHoverNeedle(s, this.lastBeams, this.lastEffectiveScale);
       this.appliedHoverKey = hoverKey;
-      return true;
+      return;
     }
 
     const geom = buildLineDiagram3D({
@@ -357,6 +350,7 @@ export class LineDiagramLayer {
       meshElements: s.mesh.elements,
       lineElement: lineElementArr,
       drawnLinePositions: pos.line,
+      baseLinePositions: blobs.f32(s.mesh.linePositions),
       lineNodes: blobs.get(s.mesh.vertexNodes.line) as Float64Array,
       visibleLineMap: visibleIndices,
       stepData: step.step,
@@ -373,7 +367,10 @@ export class LineDiagramLayer {
       theme,
     });
 
-    if (geom.beams.length === 0) return this.hide();
+    if (geom.beams.length === 0) {
+      this.hide();
+      return;
+    }
     this.lastBeams = geom.beams;
     this.lastEffectiveScale = geom.effectiveScale;
     this.lastStepKey = step.key;
@@ -405,34 +402,20 @@ export class LineDiagramLayer {
       theme,
     );
 
-    const meshGeom = new THREE.BufferGeometry();
-    meshGeom.setAttribute("position", new THREE.BufferAttribute(geom.triPositions, 3));
-    meshGeom.setAttribute("color", new THREE.BufferAttribute(ribbonColors, 3));
-    if (geom.triPositions.length > 0) meshGeom.computeBoundingSphere();
-    this.mesh.geometry.dispose();
-    this.mesh.geometry = meshGeom;
+    // Written into the buffers drawn now while they fit: a scrub or a scale drag updates in place (ADR 0145 S7a).
+    writeVertices(this.mesh.geometry, { position: geom.triPositions, color: ribbonColors });
     this.mesh.visible = s.lineDiagram.fill;
-
-    const profGeom = new THREE.BufferGeometry();
-    profGeom.setAttribute("position", new THREE.BufferAttribute(geom.profilePositions, 3));
-    profGeom.setAttribute("color", new THREE.BufferAttribute(profileColors, 3));
-    if (geom.profilePositions.length > 0) profGeom.computeBoundingSphere();
-    this.profileLines.geometry.dispose();
-    this.profileLines.geometry = profGeom;
-
-    const riserGeom = new THREE.BufferGeometry();
-    riserGeom.setAttribute("position", new THREE.BufferAttribute(geom.riserPositions, 3));
-    riserGeom.setAttribute("color", new THREE.BufferAttribute(riserColors, 3));
-    if (geom.riserPositions.length > 0) riserGeom.computeBoundingSphere();
-    this.riserLines.geometry.dispose();
-    this.riserLines.geometry = riserGeom;
+    writeVertices(this.profileLines.geometry, { position: geom.profilePositions, color: profileColors });
+    writeVertices(this.riserLines.geometry, { position: geom.riserPositions, color: riserColors });
 
     this.syncHoverNeedle(s, geom.beams, geom.effectiveScale);
     this.root.visible = true;
     this.built = reads;
     this.appliedHoverKey = hoverKey;
-    return true;
   }
+
+  /** `flushCameraChange` as a frame runs it: the viewport puts it under the layers' guard (#3471). */
+  redraw: () => void = () => void this.flushCameraChange();
 
   /**
    * Mark the screen-plane extrusion dirty on camera orbit and schedule at most
@@ -453,12 +436,12 @@ export class LineDiagramLayer {
       if (typeof globalThis.requestAnimationFrame === "function") {
         this.cameraRafId = globalThis.requestAnimationFrame(() => {
           this.cameraRafId = null;
-          this.flushCameraChange();
+          this.redraw();
         });
       } else {
         this.cameraRafId = setTimeout(() => {
           this.cameraRafId = null;
-          this.flushCameraChange();
+          this.redraw();
         }, 16);
       }
     }
@@ -468,6 +451,7 @@ export class LineDiagramLayer {
   /**
    * Flush a pending screen-plane camera rebuild immediately (called once per
    * animation frame by `Viewport.renderNow` or the scheduled frame callback).
+   * True when it re-synced (not that the drawing changed: a sync returns nothing, ADR 0145 D4).
    */
   flushCameraChange(): boolean {
     this.cancelPendingCameraFrame();
@@ -475,7 +459,8 @@ export class LineDiagramLayer {
     this.cameraDirty = false;
     if (!this.root.visible || !this.lastState || !this.lastBlobs || !this.lastX) return false;
     if (this.lastState.lineDiagram.plane !== "screen") return false;
-    return this.sync(this.lastState, this.lastBlobs, this.lastX);
+    this.sync(this.lastState, this.lastBlobs, this.lastX);
+    return true;
   }
 
   dispose(): void {

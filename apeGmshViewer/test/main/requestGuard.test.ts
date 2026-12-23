@@ -172,13 +172,13 @@ test("tool:request (a tool window's): seq, an integer tile and the request are c
     ran.push(args);
     return "ran";
   });
-  const q = { kind: "stepRange", stage: "s", step: 0, component: "c" };
+  const q = { kind: "stepRange", stage: "s", step: 0, component: "c", reading: 1 };
   const ask = (...args: unknown[]) => g({} as never, ...args);
   assert.deepEqual(ask(q, "1", 0), { ok: false, error: "tool:request: malformed request number '1'" });
   assert.deepEqual(ask(q, 1, Number.NaN), { ok: false, error: "tool:request: malformed tile NaN" });
   assert.deepEqual(ask(q, 1, 1.5), { ok: false, error: "tool:request: malformed tile 1.5" });
   assert.deepEqual(ask(q, 1, "0"), { ok: false, error: "tool:request: malformed tile '0'" });
-  assert.deepEqual(ask({ ...q, path: P }, 1, 0), { ok: false, error: "tool:request: a stepRange request takes kind, stage, step and component; got component,kind,path,stage,step" });
+  assert.deepEqual(ask({ ...q, path: P }, 1, 0), { ok: false, error: "tool:request: a stepRange request takes kind, stage, step, component and reading; got component,kind,path,reading,stage,step" });
   // checkToolRequest JSON-encodes a BigInt and throws: refused, where the invoke used to reject
   assert.match(String((ask(5n, 1, 0) as Answer).error), /^tool:request: the request cannot be checked \(.*BigInt.*\); got 5n, 1, 0$/);
   assert.equal(ran.length, 0);

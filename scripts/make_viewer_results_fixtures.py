@@ -181,8 +181,8 @@ def write(path: Path, fem, n_steps: int, stress: list[str], gp: np.ndarray, clas
 STAGED_STEPS = {"base": 3, "erect": 2, "unprop": 4}
 
 
-def staged_model(out_dir: Path, name: str):
-    """The three-box staged model (see the docstring), written to ``out_dir/<name>.h5``; returns ``(fem, path)``."""
+def staged_model(out_dir: Path, name: str, size: float = 0.5):
+    """The three-box staged model (see the docstring), meshed at ``size``, written to ``out_dir/<name>.h5``; returns ``(fem, path)``."""
     from apeGmsh.opensees import apeSees
 
     with apeGmsh(model_name=name, verbose=False, save_to=SESSION_DIR / f"{name}.h5") as g:
@@ -193,7 +193,7 @@ def staged_model(out_dir: Path, name: str):
         g.physical.add_volume("col", name="Col")
         g.physical.add_volume("prop", name="Prop")
         g.physical.add_volume("top", name="Top")
-        g.mesh.sizing.set_global_size(0.5)
+        g.mesh.sizing.set_global_size(size)
         g.mesh.generation.generate(dim=3)
         fem = g.mesh.queries.get_fem_data(dim=3)
 
@@ -306,6 +306,28 @@ def contour_fixtures(out_dir: Path) -> None:
                               components={c: np.stack([st[c] for st in steps]) for c in steps[0]})
                 w.end_stage()
         print(f"wrote {res_path.name}: {ids.size} of {node_ids.size} nodes")
+
+
+def contour_dense_fixture(out_dir: Path) -> None:
+    """ADR 0145 S7a's gated perf fixture: ``contour_staged`` meshed at 0.18 instead of 0.5 (a few thousand tets).
+
+    ``contour_dense.h5`` is the three-box staged model at the finer size, and ``contour_dense.results.h5`` holds the
+    same three program stages and closed forms as ``contour_staged.results.h5`` (``contour_values``). The A/B gesture
+    gate (``apeGmshViewer/scripts/gestureCost.ts``) runs it so a per-vertex cost shows where the smaller fixtures hide it.
+    """
+    fem, model_path = staged_model(out_dir, "contour_dense", size=0.18)
+    node_ids = np.asarray(fem.nodes.ids, dtype=np.int64)
+    xyz = np.asarray(fem.nodes.coords, dtype=np.float64).reshape(-1, 3)
+    res_path = out_dir / "contour_dense.results.h5"
+    with NativeWriter(res_path) as w:
+        w.open(fem=fem, source_type="domain_capture", analysis_label="ADR 0145 S7a perf fixture (synthetic)", model_h5_src=model_path)
+        for si, (name, n) in enumerate(STAGED_STEPS.items()):
+            k = np.arange(n, dtype=np.float64)
+            sid = w.begin_stage(name=name, kind="static", time=(k + 1) / n)
+            steps = [contour_values(xyz, si, kk, n) for kk in range(n)]
+            w.write_nodes(sid, "partition_0", node_ids=node_ids, components={c: np.stack([st[c] for st in steps]) for c in steps[0]})
+            w.end_stage()
+    print(f"wrote {res_path.name}: {node_ids.size} nodes")
 
 
 DEFORM_STEPS = 3
@@ -953,6 +975,28 @@ def building_fixtures(out_dir: Path) -> None:
     stress.with_building(reg).to_h5(str(out_dir / "building_stress.h5"), model_name="building_stress")
 
 
+def overlap_fixture(out_dir: Path) -> None:
+    """``overlap_groups.h5``: a two-bay frame whose groups share elements, as office models' do (a storey, all beams, all frames)."""
+    with apeGmsh(model_name="overlap_groups", save_to=SESSION_DIR / "overlap_groups.h5", verbose=False) as g:
+        geo = g.model.geometry
+        pts = {(i, k): geo.add_point(3.0 * i, 0.0, 3.0 * k) for i in range(3) for k in range(3)}
+        col = {(i, k): geo.add_line(pts[i, k], pts[i, k + 1]) for i in range(3) for k in range(2)}
+        beam = {(i, k): geo.add_line(pts[i, k], pts[i + 1, k]) for i in range(2) for k in (1, 2)}
+        loose = geo.add_line(pts[0, 0], geo.add_point(-1.0, 0.0, 0.0))
+        for line in (*col.values(), *beam.values(), loose):
+            gmsh.model.mesh.setTransfiniteCurve(line, 3)
+        g.physical.add(1, [*col.values(), *beam.values()], name="Frames")
+        g.physical.add(1, [*beam.values()], name="Beams")
+        g.physical.add(1, [t for (_, k), t in col.items() if k == 0] + [t for (_, k), t in beam.items() if k == 1], name="Storey 1")
+        g.physical.add(1, [beam[0, 2]], name="Roof beam")
+        # Two of one size that share a member: the tie the colour breaks by name.
+        g.physical.add(1, [col[0, 0], col[0, 1]], name="Left line")
+        g.physical.add(1, [col[0, 0], beam[0, 1]], name="Corner")
+        g.mesh.generation.generate(dim=1)
+        fem = g.mesh.queries.get_fem_data(dim=1)
+    fem.to_h5(str(out_dir / "overlap_groups.h5"), model_name="overlap_groups")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--measure", type=Path, help="write the measured files a, b, c into this directory")
@@ -960,6 +1004,7 @@ def main() -> None:
     ap.add_argument("--tet-size", type=float, default=0.0335)
     ap.add_argument("--staged", action="store_true", help="write the V4b staged pair (staged_activation.h5 + .results.h5)")
     ap.add_argument("--contour", action="store_true", help="write the V4c1 contour pairs (contour_staged.*, contour_nodata.*)")
+    ap.add_argument("--contour-dense", action="store_true", help="write the ADR 0145 S7a perf pair (contour_dense.*)")
     ap.add_argument("--deform", action="store_true", help="write the V4d 2-D pair (deform_2d.h5 + .ladruno)")
     ap.add_argument("--deform-ladruno", action="store_true", help="write deform_2d.ladruno only, stamped against the existing deform_2d.h5 (V1a)")
     ap.add_argument("--stamped", action="store_true", help="write results_stamped.h5, the small file with element_index_space='fem' (V4g)")
@@ -968,7 +1013,11 @@ def main() -> None:
     ap.add_argument("--elements-measure", type=Path, help="write the V4c2a measured solid (stamped, G = 6) into this directory")
     ap.add_argument("--extrapolation", action="store_true", help="write the V4c2b extrapolation pairs (extrap_*.h5 + .results.h5) and Python's oracle")
     ap.add_argument("--building", action="store_true", help="write the ADR 0143 S3 building_* model.h5 files (a mesh with a /building registration)")
+    ap.add_argument("--overlap", action="store_true", help="write overlap_groups.h5, a frame whose physical groups share elements (#3421)")
     args = ap.parse_args()
+    if args.overlap:
+        overlap_fixture(HERE)
+        return
     if args.building:
         building_fixtures(HERE)
         return
@@ -987,6 +1036,9 @@ def main() -> None:
         fem = wedge_mesh(13, 21, "v4c2a_solid")
         write(out / "e_solid_100.results.h5", fem, 100, ["stress_xx", "stress_yy"], WEDGE_GP, 0, stamp=True)
         fem.to_h5(str(out / "e_solid_100.h5"), model_name="v4c2a_solid")
+        return
+    if args.contour_dense:
+        contour_dense_fixture(HERE)
         return
     if args.deform:
         deform_fixtures(HERE)

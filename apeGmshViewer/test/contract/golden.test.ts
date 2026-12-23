@@ -128,8 +128,8 @@ for (const g of GOLDEN.fixtures) {
       await settle(h, v.viewport, `isolate ${name}`);
       const drawn = [...x().drawn!.elements];
       assert.ok(drawn.length > 0, `isolating ${name} draws something`);
-      // An element that is in no group at all (deform_2d's boundary cells) is not hidden by the other groups' being hidden: the viewer keeps it. Whether that is right is a maintainer decision (#3421); this accepts it and asserts nothing more about those elements.
-      for (const p of drawn) assert.ok(python.has(byPath(p).femId!) || byPath(p).groups.length === 0, `isolating ${name} draws element ${byPath(p).femId}, which the Python side does not put in it`);
+      // Nor an element in no group at all (deform_2d's boundary cells, #3421).
+      for (const p of drawn) assert.ok(python.has(byPath(p).femId!), `isolating ${name} draws element ${byPath(p).femId}, which the Python side does not put in it`);
       assert.ok(drawn.some((p) => python.has(byPath(p).femId!)), `isolating ${name} draws some of its elements`);
     }
   });

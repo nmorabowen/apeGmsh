@@ -23,12 +23,13 @@
 //    and `InterleavedBuffer` are intercepted (not material properties,
 //    uniforms, draw ranges or instance counts), and a write is attributed to
 //    the method `onScene` called, so two sites under one callee count as one
-//    writer (e.g. rebuild's ghost.visible, reached through applyVisibility).
+//    writer (every registered layer's writes come through `syncLayers`).
 //
-// O2's other half, no frame asked for when nothing changed, fails today on
-// every fixture (the guarded requestRender calls over-ask): the scripted
-// walk's count of such frames is pinned per fixture in IDLE_PIN (the baseline's `idle`), which ADR
-// 0145 S7 (the digest scheduler) lowers to 0.
+// O2's other half, no frame asked for when nothing changed: the scripted
+// walk's count of such frames is pinned per fixture in IDLE_PIN (the
+// baseline's `idle`). The guarded requestRender calls over-asked on every
+// fixture; ADR 0145 S7a's digest scheduler (renderer/sceneDigest.ts) lowered
+// every pin to 0, and the pins hold it there.
 //
 // "Settled" is the ADR's: no read in flight in the state, the step shown read
 // (and its displacement, while the deformed shape shows), no drag.
@@ -75,37 +76,21 @@ export interface Known {
 
 /**
  * Divergences observed today that this slice does not fix. May only shrink.
- * The three O3 entries are evidence section 2's "writers per quantity": in a
- * pass that changes both what is drawn and the deformed shape, applyVisibility
- * (through rebuild) and redeform both write the visibility of the edges and of
- * the ghost's children. They agree today, so nothing is drawn wrong, but a
- * frame guard on either would be the reference-ghost bug again. ADR 0145 S8a
- * (ghost and markers) and S8c (surfaces, lines, edges) make each one layer's.
+ * Empty since ADR 0145 S8c: its last entry was the O3 case of the edges'
+ * visibility, written by applyVisibility (through rebuild) and by redeform in
+ * one pass (#3406). The edges are the `edges` layer's now (renderer/surfaces.ts),
+ * which writes their visibility in its sync alone; S8a made the reference
+ * ghost's children the ghost layer's (renderer/ghost.ts), and their two
+ * entries went.
  */
-export const KNOWN: readonly Known[] = [
-  {
-    case: "O3 edges.visible: Viewport.applyVisibility + Viewport.redeform",
-    issue: "#3406 (ADR 0145 S8c): the mesh edges' visibility has two writers",
-    reason: "edgesShown() is applied by rebuild (via applyVisibility) and again by redeform in the same pass",
-  },
-  {
-    case: "O3 ghost/LineSegments.visible: Viewport.applyVisibility + Viewport.redeform",
-    issue: "#3406 (ADR 0145 S8a): the reference ghost's children have two visibility writers",
-    reason: "applyGhostVisibility() runs in rebuild (via applyVisibility) and again in redeform in the same pass",
-  },
-  {
-    case: "O3 ghost/Mesh.visible: Viewport.applyVisibility + Viewport.redeform",
-    issue: "#3406 (ADR 0145 S8a): the reference ghost's children have two visibility writers",
-    reason: "as the ghost's edges: applyGhostVisibility() in rebuild and in redeform",
-  },
-];
+export const KNOWN: readonly Known[] = [];
 
 /** KNOWN's length, exactly (scripts/adr0145-baseline.json `known`): lowering it with a fixed entry is welcome, raising it is a maintainer gate (ADR 0145 D8). */
 const KNOWN_PIN = BASELINE.known;
 
-/** A failure KNOWN holds: an O3 case exactly, an O1 or O2 case followed by its detail. */
-function isKnown(failure: string): boolean {
-  return KNOWN.some((k) => failure === k.case || failure.startsWith(`${k.case} (`));
+/** A failure `ledger` (KNOWN) holds: an O3 case exactly, an O1 or O2 case followed by its detail. */
+function isKnown(failure: string, ledger: readonly Known[] = KNOWN): boolean {
+  return ledger.some((k) => failure === k.case || failure.startsWith(`${k.case} (`));
 }
 
 /**
@@ -132,6 +117,7 @@ const FIXTURES: [string, string][] = [
   ["ladruno_frame3d.h5", "ladruno_frame3d.ladruno"],
   ["ladruno_shells3d.h5", "ladruno_shells3d.ladruno"],
   ["contour_staged.h5", "contour_staged.results.h5"],
+  ["office_building.h5", "office_building.ladruno"],
 ];
 const tmp = mkdtempSync(join(tmpdir(), "agv-scene-"));
 const reactionSet = await makeReactionSet(join(tmp, "set"));
@@ -180,9 +166,8 @@ interface Move {
   wait: boolean;
 }
 
-// The scripted walk (walk 0): every step, a skip, the deformed shape, and the viewport-drawn controls test/contract/
-// moves.ts skips as "viewport-drawn" (the reference ghost, edges, opacity, node markers: they join MOVES in S6/S8), on
-// which IDLE_PIN and KNOWN are measured. The random walks draw from MOVES (see `drawnWalk`).
+// The scripted walk (walk 0): every step, a skip, the deformed shape, and the controls of what the viewport draws (the
+// reference ghost, edges, opacity, node markers), on which IDLE_PIN and KNOWN are measured. The random walks draw from MOVES (see `drawnWalk`).
 function movePool(s: State): Move[] {
   const stage = 0;
   const steps = s.results!.stages[stage]!.time.length;
@@ -521,22 +506,28 @@ test("O3 one writer: within one sync pass, each object's visible and each buffer
   assert.deepEqual(unknown, [], unknown.join("\n"));
 });
 
-test("O3 self-test: a third writer of a known two-writer property is a new case, not a known one", async () => {
-  // Planted under onScene's last callee (the registry's sync, ADR 0145 S6): it rewrites the edges' visibility (to the same value) in every pass.
+test("O3 self-test: a planted second writer of a layer's property is a new case, and a third writer of a known pair is not the known pair", async () => {
+  // Planted under an onScene callee other than the registry's sync (ADR 0145 S6): it rewrites the visibility of the
+  // edges the edges layer draws (to the same value) in every pass, beside the layer's own write.
   const plant = (vp: Viewport) => {
-    const v = vp as unknown as Record<string, unknown> & { edges: THREE.Object3D | null; syncLayers: (...a: unknown[]) => unknown };
-    const orig = v.syncLayers;
-    v.syncLayers = function zPlantedWriter(this: typeof v, ...a: unknown[]) {
-      if (this.edges) this.edges.visible = this.edges.visible;
+    const v = vp as unknown as Record<string, unknown> & { edges: { root: THREE.Object3D }; syncHalo: (...a: unknown[]) => unknown };
+    const orig = v.syncHalo;
+    v.syncHalo = function zPlantedWriter(this: typeof v, ...a: unknown[]) {
+      for (const o of this.edges.root.children) o.visible = o.visible;
       return orig.apply(this, a);
     };
   };
-  const known = KNOWN.find((k) => k.case.startsWith("O3 edges.visible:"))!;
   const [model, results] = FIXTURES.find(([, r]) => r === "contour_staged.results.h5")!;
   const cases = [...(await o3Cases(model, results, plant))];
-  const third = cases.filter((c) => c.startsWith(`${known.case} + `));
-  assert.ok(third.length > 0, `the planted writer joins the known pair: ${cases.join("; ")}`);
-  for (const c of third) assert.equal(isKnown(c), false, `${c} must not pass as the known ${known.case}`);
+  const planted = cases.filter((c) => c.startsWith("O3 edges.root/LineSegments.visible: ") && c.includes("zPlantedWriter"));
+  assert.ok(planted.length > 0, `the planted writer is caught beside the layer's: ${cases.join("; ")}`);
+  for (const c of planted) {
+    assert.equal(isKnown(c), false, `${c} is not in KNOWN`);
+    // A ledger holding the pair without the planted writer does not hold it either: an O3 case matches exactly.
+    const pair = c.replace(/ \+ [\w.$<>]*zPlantedWriter[\w.$<>]*|[\w.$<>]*zPlantedWriter[\w.$<>]* \+ /, "");
+    assert.notEqual(pair, c, `the planted writer is named in ${c}`);
+    assert.equal(isKnown(c, [{ case: pair, issue: "self-test", reason: "self-test" }]), false, `${c} must not pass as the known ${pair}`);
+  }
 });
 
 test("KNOWN only shrinks: every entry is still observed, and the ledger's length is its pin", (t) => {

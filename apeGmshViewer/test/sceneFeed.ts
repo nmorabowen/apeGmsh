@@ -3,13 +3,65 @@
 // `feed()` keeps the previous inputs, so a second call over the same state returns the same fields (a layer that
 // keys on their identity sees "nothing changed", as it does in the viewport); `synced(layer)` is `layer.sync` over it.
 
+import type * as THREE from "three";
 import type { Effects } from "../src/effects.ts";
 import type { CapLayer } from "../src/renderer/caps.ts";
 import type { StepValues } from "../src/renderer/contour.ts";
 import type { FullPositions } from "../src/renderer/deform.ts";
+import { SceneDigest } from "../src/renderer/sceneDigest.ts";
 import { nextSceneInputs, noHeldSources, scenePointsOf, type SceneInputs, type ScenePoints } from "../src/renderer/sceneInputs.ts";
 import type { BlobStore } from "../src/state/blobs.ts";
 import type { State } from "../src/state/types.ts";
+
+const digest = new SceneDigest();
+
+/**
+ * Whether `run` changed what `root` draws: the scene digest (src/renderer/sceneDigest.ts) before and after. A sync no
+ * longer says whether it drew (ADR 0145 D4: the scheduler asks for the frame); the digest is the measure a test uses.
+ */
+export function drew(root: THREE.Object3D, run: () => void): boolean {
+  const before = digest.of(root);
+  run();
+  return digest.of(root) !== before;
+}
+
+/**
+ * Whether `layer` rebuilt what it draws during `run`: an arrow layer called `upload`, or what it holds of its build
+ * (`drawn`, `built`, `appliedKey`: each a new object per build) was replaced. An equal rewrite bumps no buffer version
+ * (ADR 0145 S7a), so the digest cannot tell a rebuild from a skipped sync: this is the oracle for "did not rebuild".
+ */
+export function rebuilt(layer: object, run: () => void): boolean {
+  const l = layer as Record<string, unknown> & { upload?: (...a: unknown[]) => unknown };
+  const held = () => [l["drawn"], l["built"], l["appliedKey"]];
+  const before = held();
+  const had = Object.prototype.hasOwnProperty.call(l, "upload");
+  const orig = l.upload;
+  let uploads = 0;
+  if (typeof orig === "function") {
+    l.upload = function (this: unknown, ...a: unknown[]) {
+      uploads++;
+      return orig.apply(this, a);
+    };
+  }
+  try {
+    run();
+  } finally {
+    if (typeof orig === "function") {
+      if (had) l.upload = orig;
+      else delete l.upload;
+    }
+  }
+  return uploads > 0 || held().some((v, i) => v !== before[i]);
+}
+
+/** The sync did something: it drew (the digest of the layer's root changed) or rebuilt (`rebuilt`). */
+export function touched(layer: { readonly root: THREE.Object3D }, run: () => void): boolean {
+  let did = false;
+  const drewIt = drew(layer.root, () => {
+    did = rebuilt(layer, run);
+  });
+  return drewIt || did;
+}
 
 export type Feed = (s: State, blobs: BlobStore, full?: FullPositions | null, step?: StepValues | null) => SceneInputs;
 
@@ -31,9 +83,9 @@ export function feed(): Feed {
 }
 
 /** `layer.sync` over a `feed()`: called as `sync(s, blobs, full, step)`. */
-export function synced(layer: { sync(s: State, blobs: BlobStore, x: SceneInputs): boolean }): (s: State, blobs: BlobStore, full?: FullPositions | null, step?: StepValues | null) => boolean {
+export function synced(layer: { readonly root: THREE.Object3D; sync(s: State, blobs: BlobStore, x: SceneInputs): void }): (s: State, blobs: BlobStore, full?: FullPositions | null, step?: StepValues | null) => boolean {
   const f = feed();
-  return (s, blobs, full, step) => layer.sync(s, blobs, f(s, blobs, full, step));
+  return (s, blobs, full, step) => touched(layer, () => layer.sync(s, blobs, f(s, blobs, full, step)));
 }
 
 /**
@@ -71,5 +123,5 @@ type CapsHarness = { store: { get(): State }; blobs: BlobStore; effects: Paramet
 function makeCapsOver(h: CapsHarness): { x(): SceneInputs; sync(caps: CapLayer, dragging?: boolean): boolean } {
   const feedOf = over(h.effects);
   const x = () => feedOf(h.store.get(), h.blobs);
-  return { x, sync: (caps, dragging = false) => caps.sync(h.store.get(), h.blobs, x(), dragging) };
+  return { x, sync: (caps, dragging = false) => drew(caps.root, () => caps.sync(h.store.get(), h.blobs, x(), dragging)) };
 }

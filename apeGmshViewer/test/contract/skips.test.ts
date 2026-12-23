@@ -35,6 +35,7 @@ const FIXTURES: [string, string][] = [
   ["ladruno_frame3d.h5", "ladruno_frame3d.ladruno"],
   ["ladruno_shells3d.h5", "ladruno_shells3d.ladruno"],
   ["contour_staged.h5", "contour_staged.results.h5"],
+  ["office_building.h5", "office_building.ladruno"],
 ].map(([m, r]) => [fixture(m!), fixture(r!)] as [string, string]);
 const tmp = mkdtempSync(join(tmpdir(), "agv-skips-"));
 const reactionSet = await makeReactionSet(join(tmp, "set"));
@@ -93,11 +94,13 @@ function readyRun(s: State): Event[] | null {
  */
 const SAMPLES: Partial<Record<Event["type"], (s: State) => Event | { first: Event[]; event: Event } | null>> = {
   memoryStatus: () => ({ type: "memoryStatus", status: { path: "/m.h5", phase: "before", cells: 1000, estimateMB: 910, availableMB: 1500, commitHeadroomMB: 4000, reasons: ["1.5 GB of RAM is available, under 2.0 GB"] } }),
+  layerFailures: () => ({ type: "layerFailures", failures: [{ layer: "hinges", why: "planted" }] }),
   setWorkspaceKind: (s) => ({ type: "setWorkspaceKind", kind: s.selection.active === "node" ? "elements" : "nodes" }),
   setSelectThrough: (s) => ({ type: "setSelectThrough", on: !s.selection.through }),
   setSelectLasso: (s) => ({ type: "setSelectLasso", on: !s.selection.lasso }),
   inspectorPin: (s) => ({ type: "inspectorPin", decl: elementOf(s) }),
   inspectorUnpin: (s) => ({ type: "inspectorUnpin", decl: elementOf(s) }),
+  saveBug: () => ({ first: [{ type: "bugStatus", status: { status: "ready", note: null } }], event: { type: "saveBug" } }),
   requestSource: (s) => ({ type: "requestSource", decl: elementOf(s) }),
   frameSelection: () => ({ type: "frameSelection" }),
   workspaceSave: () => ({ first: [WORKSPACE], event: { type: "workspaceSave", edit: { op: "delete", table: "plots", name: "drift" } } }),

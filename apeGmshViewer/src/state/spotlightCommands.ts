@@ -79,6 +79,13 @@ export function buildRootCommands(s: State): { item: SpotlightItem; keywords: st
     keywords: "help ? how guide tutorial examples syntax procedure instructions",
   });
 
+  if (s.bug !== null) {
+    out.push({
+      item: commandItem("cmd:save-bug", "bug", "Save Bug… (Ctrl+Shift+B)", "Save what is open and what you did since, as an .apebug.json an agent can replay", [{ type: "saveBug" }]),
+      keywords: "save bug report problem wrong broken replay record",
+    });
+  }
+
   if (hasMesh) {
     out.push({
       item: commandItem(

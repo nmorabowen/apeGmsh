@@ -46,6 +46,7 @@ a viewer, a script) imports **main's** apeGmsh unless it runs with `PYTHONPATH=<
 | `lock-tests` | `python scripts/sync_skill.py --check`, then the lock files the job names | the locks encode contracts that were silently broken before; fix the code, never the lock |
 | `static-gates` | `ruff check src/apeGmsh/opensees` and `mypy src/apeGmsh/opensees` | ruff is a hard gate; mypy is at baseline **0**, and the tool versions are pinned in the job |
 | `suite` | `pytest tests -q -m "not live and not subprocess and not bench"` | a CLI `-m` **replaces** the `addopts` one; the `app_capture` tests it then selects skip without `$APEGMSH_VIEWER` |
+| `app-capture` (Windows) | `pytest -m app_capture tests/app_capture -q -rs` with `APEGMSH_VIEWER` naming a built `apeGmshViewer.exe` | apeGmshViewer's stills against PNG goldens; without the app the tests skip, so a local skip proves nothing (CI sets `APEGMSH_APP_CAPTURE_REQUIRED=1`) |
 | `live-stock` | `pytest tests -m "live and not subprocess and not bench"` with stock openseespy | a `live` test that skips everywhere is not a passing test; `-rs` shows why it skipped |
 | `emit-cost-gate` | `pytest -m bench tests/benchmarks/test_emit_regression_gate.py -s` | it compares emit cost normalised by parse cost against a committed baseline |
 | `docs-check` | `mkdocs build --strict` | runs on changes to `docs/`, `src/`, `README`, `CHANGELOG` and `mkdocs.yml` |
@@ -62,9 +63,8 @@ a viewer, a script) imports **main's** apeGmsh unless it runs with `PYTHONPATH=<
   `gmsh.finalize()` in a fixture, and keep `tests/__init__.py` (without it `tests/opensees`
   shadowed the `opensees` module: #1055; guarded by `tests/test_import_namespacing.py`).
   Earlier leaks: 624a9c2c (gmsh refcount), #742 (a live-ops cache).
-- **Never run a process-killing native call in the shared pytest process**: a 3-D global
-  `recombine()`, or gmsh/openseespy from a worker thread. Use a subprocess or skip (3165568c, 06f82f9a: Linux
-  CI segfaults, 2026-08-17).
+- **Never run a process-killing native call in the shared pytest process**: a 3-D global `recombine()`, or
+  gmsh/openseespy from a worker thread. Use a subprocess or skip (3165568c, 06f82f9a: Linux CI segfaults, 2026-08-17).
 
 ## How work lands
 
@@ -88,6 +88,7 @@ a viewer, a script) imports **main's** apeGmsh unless it runs with `PYTHONPATH=<
   - **`main` is green** (check 10, lesson #1877): G, the latest commit with a completed Tests run, is green on the required jobs. While the run on `main`'s head H is in progress, a PR lands
     if its checks ran on a base that contains H, or as one of at most three landings on G (#2919): at most two commits in G..H, each run there a first attempt still queued or running with no required job finished other than green, and no file shared with G..H.
     The script reads G..H by SHA when it lands and re-reads H before the merge. Only `fixes-red-main` overrides it, for the fix or the revert.
+  - **No ratchet raised in `apeGmshViewer/scripts/adr0145-baseline.json`** (check 13, ADR 0145) without the `ratchet-ok` label.
   - **After the merge, `compare/main...<merge-sha>` reads `behind` or `identical`**; `diverged`
     means it did not reach `main` (#858), and `git merge-base --is-ancestor` cannot tell once the
     head branch is deleted. A nightly Action (`orphans.yml`, `scripts/find_orphans.py`) repeats
@@ -127,6 +128,7 @@ Read the guide before starting that kind of work. Each is a checklist that point
 |---|---|
 | Adding or changing an OpenSees primitive, a fork (Ladruno) feature, the emit path, a FEMData stream or the H5 schema | [`.claude/skills/apegmsh-bridge-feature/SKILL.md`](.claude/skills/apegmsh-bridge-feature/SKILL.md) |
 | Changing `results/` or `viewers/`: readers, derived results, the results↔viewer boundary | [`.claude/skills/apegmsh-viewer-results/SKILL.md`](.claude/skills/apegmsh-viewer-results/SKILL.md) |
+| Changing apeGmshViewer: what it draws, its async reads, its main process (the render contract, ADR 0145) | [`.claude/skills/apegmsh-viewers-change/SKILL.md`](.claude/skills/apegmsh-viewers-change/SKILL.md) |
 | Writing an ADR, a plan, a CHANGELOG section, a docs page, an example or the skill | [`.claude/skills/apegmsh-adr-docs/SKILL.md`](.claude/skills/apegmsh-adr-docs/SKILL.md) |
 | Running a remediation-program link as orchestrator (`/apegmsh-program <link>`), or working a program slice issue | [`.claude/skills/apegmsh-program/SKILL.md`](.claude/skills/apegmsh-program/SKILL.md) (orchestrator); [PROGRAM.md](internal_docs/program/PROGRAM.md) §7 (worker protocol) |
 

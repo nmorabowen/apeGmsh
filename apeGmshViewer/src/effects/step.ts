@@ -216,7 +216,8 @@ export function stepJob(store: { get(): State }, blobs: BlobStore, bridge: Bridg
         // The file is not the one indexed (main checked): mark it changed, so it is re-indexed and the step fetched again.
         const changed = o.cause instanceof StepRefusal && o.cause.changed;
         const path = askOf(store.get())?.path;
-        return [...slot(key, "failed", o.reason), ...(changed && path !== undefined ? [{ type: "fileChanged", path } as const] : [])];
+        // The mark first: between the two events the failure would read as final (selectors `stepReadFailure`).
+        return [...(changed && path !== undefined ? [{ type: "fileChanged", path } as const] : []), ...slot(key, "failed", o.reason)];
       }
       const events = slot(key, "ready", null);
       const s = store.get();

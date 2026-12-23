@@ -33,11 +33,11 @@ export class SectionClip {
   private cuts: HalfSpace[] = [];
   private key = "";
 
-  /** Follow the store's clip slice; true when the cut changed (the viewport renders again). */
-  sync(clip: ClipState): boolean {
+  /** Follow the store's clip slice; the planes move in place, and the digest sees their constants. */
+  sync(clip: ClipState): void {
     const cuts = halfSpacesOf(clip);
     const key = JSON.stringify(cuts);
-    if (key === this.key) return false;
+    if (key === this.key) return;
     this.key = key;
     this.cuts = cuts;
     this.planes.length = cuts.length;
@@ -47,7 +47,6 @@ export class SectionClip {
       p.constant = c.constant;
       this.planes[i] = p;
     });
-    return true;
   }
 
   /** How many planes cut now. */

@@ -222,7 +222,7 @@ test("C-REBUILD: an object created after a plane exists is clipped at its first 
   scene.add(content, new THREE.HemisphereLight());
   content.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial()));
   let s = run(withCenter([0, 0, 0]), { type: "addClipPlane", normal: [0, 0, 1] });
-  assert.equal(clip.sync(s.clip), true);
+  clip.sync(s.clip);
   assert.equal(clip.beforeRender(scene), 1);
   // A rebuild after the plane exists: new faces, thick lines, ghost lines and the markers (points), each new material.
   const lg = new LineSegmentsGeometry();
@@ -247,7 +247,7 @@ test("C-REBUILD: an object created after a plane exists is clipped at its first 
   // A plane change moves the shared array in place: no re-stamp, the same Plane objects.
   const before = clip.planes[0]!;
   s = run(s, { type: "setClipOffset", id: "plane-1", offset: 2.5 });
-  assert.equal(clip.sync(s.clip), true);
+  clip.sync(s.clip);
   assert.equal(clip.planes[0], before);
   assert.equal(before.constant, -2.5);
   assert.equal(clip.beforeRender(scene), 0);

@@ -830,7 +830,7 @@ class H5DeclParamsError(TypeError):
     """
 
 
-#: The non-dataclass objects a primitive field may hold, by qualified
+#: The objects a primitive field may hold, by qualified
 #: class name, stored as ``{"$opaque": <class>}``: their lowering lives in
 #: the hashed stores (a transform's per-element ``vecxz``, the
 #: ``computed_sections`` sidecar), so the name is the whole record. Any
@@ -841,6 +841,9 @@ _OPAQUE_FIELD_TYPES: frozenset[str] = frozenset({
     "apeGmsh.opensees._orientation.Spherical",
     "apeGmsh.opensees._orientation.AlongBeam",
     "apeGmsh.sections._analysis.SectionProperties",
+    # The blocks are the archive's own nodes, masses, fixes and elements.
+    "apeGmsh.mesh.aem._graph.BlockGraph",
+    "apeGmsh.mesh.FEMData.FEMData",
 })
 
 #: The ``decls`` families a ``*_ref`` column of ``decl_params`` names:
@@ -962,6 +965,8 @@ def _encode_field(
                     "str that do not start with '$'.")
             out[k] = _encode_field(v, key_of, f"{where}[{k!r}]")
         return out
+    if _qualname(value) in _OPAQUE_FIELD_TYPES:
+        return {"$opaque": type(value).__name__}
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return {
             "$struct": type(value).__name__,
@@ -971,8 +976,6 @@ def _encode_field(
                 for f in dataclasses.fields(value)
             },
         }
-    if _qualname(value) in _OPAQUE_FIELD_TYPES:
-        return {"$opaque": type(value).__name__}
     raise H5DeclParamsError(
         f"decl_params: {where} holds a {_qualname(value)}, a shape "
         "/opensees/decl_params does not store by name (scalars, "

@@ -268,9 +268,12 @@ function nodePosition(mesh: MeshInfo, blobs: BlobStore): (id: number) => Vec3 {
   };
 }
 
-/** What the visible primitives show: their nodes, and their elements as indices into `mesh.elements` with those elements' FEM ids. */
-function visibleOf(s: State, mesh: MeshInfo, blobs: BlobStore): { nodes: Set<number>; elements: Set<number>; femIds: Float64Array } {
-  const { lineMap, triMap } = visibleMaps(mesh.legend, s.visibility.hidden, blobs.i32(mesh.lineGroup), blobs.i32(mesh.triGroup), elementMaskOf(s, mesh, blobs));
+/**
+ * What the visible primitives show: their nodes, and their elements as indices into `mesh.elements` with those elements' FEM ids.
+ * `step` is the step data on screen: what it deactivates is not drawn (#3408, as SceneInputs.drawn).
+ */
+function visibleOf(s: State, mesh: MeshInfo, blobs: BlobStore, step: StepValues | null): { nodes: Set<number>; elements: Set<number>; femIds: Float64Array } {
+  const { lineMap, triMap } = visibleMaps(mesh.legend, s.visibility.hidden, blobs.i32(mesh.lineGroup), blobs.i32(mesh.triGroup), elementMaskOf(s, mesh, blobs, step?.elementActive ?? null));
   const nodes = new Set<number>();
   const elements = new Set<number>();
   const take = (map: Int32Array, per: number, vertexNodes: ArrayLike<number>, primElement: Int32Array) => {
@@ -420,34 +423,34 @@ function contourOf(s: State, blobs: BlobStore, step: StepValues | null, combinat
   const v = contourView(s);
   if (v.state === "off") return null;
   if (v.state === "unavailable" || v.state === "refused" || v.state === "not-yet") return { drawn: false, reason: v.reason };
-  if (v.state === "combination") return combinationContour(s, v, blobs, combination);
+  if (v.state === "combination") return combinationContour(s, v, blobs, step, combination);
   if (v.state === "difference") {
     // VU10: the window variant minus the compare variant at the step shown, from the column on screen.
     if (!difference || difference.key !== v.key) throw new Error(`manifest: the difference column on hand is not the read the view shows (${difference ? difference.key : "none"})`);
-    const c = columnContour(s, v, blobs, difference.ids, difference.values);
+    const c = columnContour(s, v, blobs, step, difference.ids, difference.values);
     return c.drawn ? { ...c, source: "difference", difference: { window: v.window, compare: v.compare }, range: { ...c.range, mode: v.clim.mode === "fixed" ? "fixed" : "step" } } : c;
   }
   if (v.state === "user") {
     // VU16: a state-free user result, from the column on screen.
     const held = userResultOnHand(v, userResult);
     if (!held) throw new Error(`manifest: the user-result column on hand is not the read the view shows (${v.key}, read ${v.read})`);
-    const c = columnContour(s, v, blobs, held.ids, held.values);
+    const c = columnContour(s, v, blobs, step, held.ids, held.values);
     return c.drawn ? { ...c, source: "user", user: { name: v.name, basis: v.basis, ...(v.compare === null ? {} : { compare: { variant: v.compare.variant, entry: v.compare.entry } }) } } : c;
   }
   return drawnContour(s, v, blobs, step);
 }
 
 /** VU7b-2: a User Combination's contour, from the column on screen (one state: no step, no history scan). */
-function combinationContour(s: State, v: Extract<ContourView, { state: "combination" }>, blobs: BlobStore, held: CombinationColumnOf | null): ManifestContour {
+function combinationContour(s: State, v: Extract<ContourView, { state: "combination" }>, blobs: BlobStore, step: StepValues | null, held: CombinationColumnOf | null): ManifestContour {
   if (!held || held.key !== v.key) throw new Error(`manifest: the combination column on hand is not the read the view shows (${held ? held.key : "none"})`);
-  return columnContour(s, v, blobs, held.column.ids, held.column.values);
+  return columnContour(s, v, blobs, step, held.column.ids, held.column.values);
 }
 
 /** A contour from a column of node values on screen (a User Combination's, VU10's difference): no step data and no history scan. */
-function columnContour(s: State, v: Extract<ContourView, { state: "combination" | "difference" | "user" }>, blobs: BlobStore, ids: Float64Array, values: Float64Array): ManifestContour {
+function columnContour(s: State, v: Extract<ContourView, { state: "combination" | "difference" | "user" }>, blobs: BlobStore, step: StepValues | null, ids: Float64Array, values: Float64Array): ManifestContour {
   const mesh = s.mesh;
   if (!mesh) throw new Error("manifest: a contour is drawn with no mesh");
-  const seen = visibleOf(s, mesh, blobs);
+  const seen = visibleOf(s, mesh, blobs, step);
   const column = columnOf(ids);
   const c: Candidates = { count: ids.length, value: (i) => values[i]!, node: (i) => ids[i]!, element: () => null, visible: (i) => seen.nodes.has(ids[i]!) };
   const at = nodePosition(mesh, blobs);
@@ -498,7 +501,7 @@ function drawnContour(s: State, v: DrawnContour, blobs: BlobStore, step: StepVal
   }
   const mesh = s.mesh;
   if (!mesh) throw new Error("manifest: a contour is drawn with no mesh");
-  const seen = visibleOf(s, mesh, blobs);
+  const seen = visibleOf(s, mesh, blobs, step);
   const evidence = v.state === "ready" ? nodalEvidence(v, mesh, blobs, step, seen) : elementEvidence(s, v, mesh, blobs, step, seen);
   const scan = s.contour.scan?.key === v.keys.scan ? s.contour.scan : null;
   const cut = cutting(s);

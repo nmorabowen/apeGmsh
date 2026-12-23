@@ -44,42 +44,53 @@ interface OverlayInputs {
   deformedNodeCoords?: ReadonlyMap<number, readonly [number, number, number]>;
 }
 
-const undrawnNodesCache = new WeakMap<FullPositions, ReadonlyMap<number, readonly [number, number, number]>>();
+/** Per mesh: the rows of its node table no drawn vertex places (no step changes them), and where they are on the last positions asked for. */
+const undrawnNodesCache = new WeakMap<MeshInfo, { rows: Int32Array; full: FullPositions | null; at: ReadonlyMap<number, readonly [number, number, number]> }>();
 
 /**
  * The nodes no line or triangle carries (a link's or a constraint's node, a
  * solid's interior node, a node of an element drawn some other way), each at
- * x + s u of its own displacement. The drawn vertices stay where they are drawn
- * (a zero-length spring's collapsed end included, #3138); a node with no
- * displacement stays undeformed, as it is drawn. Computed once per positions.
+ * x + s u of its own displacement. So is the second node of a zero-length
+ * segment: the segment draws collapsed on its first node (#3138), which says
+ * nothing of where the second is (a column's base over its fixed ground). A
+ * node with no displacement stays undeformed. Computed once per positions.
  */
 function undrawnNodeCoords(full: FullPositions, info: MeshInfo, blobs: BlobStore): ReadonlyMap<number, readonly [number, number, number]> | undefined {
   const n = full.disp?.nodal;
   if (!n || full.scale === undefined || !info.nodes || !blobs.has(info.nodes.ids) || !blobs.has(info.nodes.xyz)) return undefined;
-  const cached = undrawnNodesCache.get(full);
-  if (cached) return cached;
-  const onVertex = new Set<number>();
-  for (const ref of [info.vertexNodes.line, info.vertexNodes.tri]) if (blobs.has(ref)) for (const id of blobs.get(ref) as Float64Array) onVertex.add(id);
   const ids = blobs.get(info.nodes.ids) as Float64Array;
+  let cached = undrawnNodesCache.get(info);
+  if (!cached) {
+    const onVertex = new Set<number>();
+    for (const ref of [info.vertexNodes.line, info.vertexNodes.tri]) if (blobs.has(ref)) for (const id of blobs.get(ref) as Float64Array) onVertex.add(id);
+    const collapsed = new Set<number>();
+    if (blobs.has(info.vertexNodes.line)) {
+      const line = blobs.f32(info.linePositions), at = blobs.get(info.vertexNodes.line) as Float64Array;
+      for (let o = 0; o < line.length; o += 6) if (line[o] === line[o + 3] && line[o + 1] === line[o + 4] && line[o + 2] === line[o + 5]) collapsed.add(at[o / 3 + 1]!);
+    }
+    const rows: number[] = [];
+    ids.forEach((id, i) => (!onVertex.has(id) || collapsed.has(id)) && rows.push(i));
+    undrawnNodesCache.set(info, (cached = { rows: Int32Array.from(rows), full: null, at: new Map() }));
+  }
+  if (cached.full === full) return cached.at;
   const xyz = blobs.get(info.nodes.xyz) as Float64Array;
   const s = full.scale;
   const out = new Map<number, readonly [number, number, number]>();
-  for (let i = 0; i < ids.length; i++) {
+  for (const i of cached.rows) {
     const id = ids[i]!;
-    if (onVertex.has(id)) continue;
     const r = n.column.get(id);
-    if (r === undefined) continue;
-    const ux = n.rows[0][r]!, uy = n.rows[1][r]!, uz = n.rows[2] ? n.rows[2][r]! : 0;
-    if (!Number.isFinite(ux) || !Number.isFinite(uy) || !Number.isFinite(uz)) continue;
-    out.set(id, [xyz[3 * i]! + s * ux, xyz[3 * i + 1]! + s * uy, xyz[3 * i + 2]! + s * uz]);
+    const ux = r === undefined ? NaN : n.rows[0][r]!, uy = r === undefined ? NaN : n.rows[1][r]!, uz = r === undefined ? NaN : n.rows[2] ? n.rows[2][r]! : 0;
+    const k = Number.isFinite(ux) && Number.isFinite(uy) && Number.isFinite(uz) ? s : 0;
+    out.set(id, k ? [xyz[3 * i]! + k * ux, xyz[3 * i + 1]! + k * uy, xyz[3 * i + 2]! + k * uz] : [xyz[3 * i]!, xyz[3 * i + 1]!, xyz[3 * i + 2]!]);
   }
-  undrawnNodesCache.set(full, out);
+  cached.full = full;
+  cached.at = out;
   return out;
 }
 
 /**
  * The one way an overlay learns where the model is drawn: the drawn segments
- * and triangles, and every node no primitive carries at its own deformed
+ * and triangles, and every node no primitive places at its own deformed
  * position. Every layer that places something on a node or a chord builds from
  * this (test/contract/layers.test.ts C4 holds each to it).
  */
@@ -159,6 +170,32 @@ export function gatherInto(src: Float32Array, map: Int32Array, stride: number, d
 }
 
 /**
+ * `gatherInto` an existing `dst`, reporting whether any float changed: an unchanged buffer is not uploaded again, and
+ * its version stays, so the scene digest asks for no frame (ADR 0145 D4). A sparse probe of the primitives first: a
+ * changed step differs nearly everywhere, so the probe finds it and the gather is the whole cost (a model's fixed base
+ * keeps a long unchanged run a front-to-back scan would read first); only when every probe matches does a full
+ * compare decide. Two NaNs are the same float.
+ */
+function regather(src: Float32Array, map: Int32Array, stride: number, dst: Float32Array): boolean {
+  if (dst.length !== map.length * stride) throw new RangeError(`regather: ${dst.length} floats for ${map.length} primitives of ${stride}`);
+  const n = map.length;
+  const differs = (d: number): boolean => {
+    const o = map[d]! * stride, at = d * stride;
+    for (let k = 0; k < stride; k++) {
+      const v = src[o + k]!, w = dst[at + k]!;
+      if (v !== w && (v === v || w === w)) return true;
+    }
+    return false;
+  };
+  const probe = Math.max(1, n >> 6);
+  let changed = false;
+  for (let d = 0; d < n && !changed; d += probe) changed = differs(d);
+  for (let d = 0; d < n && !changed; d++) changed = differs(d);
+  if (changed) gatherInto(src, map, stride, dst);
+  return changed;
+}
+
+/**
  * Write the drawn primitives' positions into the faces and lines in place,
  * then refresh what reads them: the face normals (lighting), and both
  * objects' bounding box and sphere, which the raycaster tests before any
@@ -174,25 +211,28 @@ export function writePositions(
   if (edges) {
     // The outline edges, 6 floats each, through the same original-index map the viewport drew them with.
     const a = edges.object.geometry.getAttribute("position") as THREE.BufferAttribute;
-    gatherInto(full.edge, edges.map, 6, a.array as Float32Array);
-    a.needsUpdate = true;
-    edges.object.geometry.computeBoundingSphere();
+    if (regather(full.edge, edges.map, 6, a.array as Float32Array)) {
+      a.needsUpdate = true;
+      edges.object.geometry.computeBoundingSphere();
+    }
   }
   if (faces) {
     const a = faces.geometry.getAttribute("position") as THREE.BufferAttribute;
-    gatherInto(full.tri, drawn.triMap, 9, a.array as Float32Array);
-    a.needsUpdate = true;
-    faces.geometry.computeVertexNormals();
-    faces.geometry.computeBoundingBox();
-    faces.geometry.computeBoundingSphere();
+    if (regather(full.tri, drawn.triMap, 9, a.array as Float32Array)) {
+      a.needsUpdate = true;
+      faces.geometry.computeVertexNormals();
+      faces.geometry.computeBoundingBox();
+      faces.geometry.computeBoundingSphere();
+    }
   }
   if (lines) {
     // LineSegmentsGeometry keeps the positions as one interleaved buffer, 6 floats per segment (start xyz, end xyz).
     const a = lines.geometry.getAttribute("instanceStart") as THREE.InterleavedBufferAttribute;
-    gatherInto(full.line, drawn.lineMap, 6, a.data.array as Float32Array);
-    a.data.needsUpdate = true;
-    lines.geometry.computeBoundingBox();
-    lines.geometry.computeBoundingSphere();
+    if (regather(full.line, drawn.lineMap, 6, a.data.array as Float32Array)) {
+      a.data.needsUpdate = true;
+      lines.geometry.computeBoundingBox();
+      lines.geometry.computeBoundingSphere();
+    }
   }
 }
 
@@ -202,33 +242,64 @@ export const MISSING_CORE = toHexNumber(OFFICE.muted);
 export const MISSING_PX = [13, 8] as const;
 
 /**
- * The markers of the drawn nodes that have no displacement (each node
- * once): drawn over everything, at a fixed pixel size, where those nodes
- * sit (undeformed). Empty when every drawn node has a displacement.
+ * Where the markers of the drawn nodes that have no displacement go (each node
+ * once, 3 floats each): where those nodes sit (undeformed). Empty when every
+ * drawn node has a displacement, and on the undeformed shape.
  */
-export function missingMarkerObjects(
-  full: FullPositions,
-  info: MeshInfo,
-  blobs: BlobStore,
-  drawn: { lineMap: Int32Array; triMap: Int32Array },
-  mode: ThemeMode = "dark",
-): THREE.Object3D[] {
+export function missingMarkerPoints(full: FullPositions, info: MeshInfo, blobs: BlobStore, drawn: { lineMap: Int32Array; triMap: Int32Array }): number[] {
   const disp = full.disp;
   if (!disp || (disp.line.count === 0 && disp.tri.count === 0)) return [];
   const seen = new Set<number>();
-  const pts = [
+  return [
     ...missingMarkers(full.line, blobs.get(info.vertexNodes.line) as Float64Array, disp.line.missing, drawn.lineMap, 2, seen),
     ...missingMarkers(full.tri, blobs.get(info.vertexNodes.tri) as Float64Array, disp.tri.missing, drawn.triMap, 3, seen),
   ];
-  if (!pts.length) return [];
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pts), 3));
-  const ringColour = toHexNumber(themeTokens(mode).text);
-  return [ringColour, MISSING_CORE].map((colour, i) => {
-    const p = new THREE.Points(g, new THREE.PointsMaterial({ color: colour, size: MISSING_PX[i]!, sizeAttenuation: false, depthTest: false }));
-    p.renderOrder = 20 + i;
-    return p;
-  });
+}
+
+/** The plain lines: every drawn segment but the extruded ones while the frames are extruded (`extrude`). */
+export function plainLineMap(info: MeshInfo, blobs: BlobStore, drawn: { lineMap: Int32Array }, extrude: boolean): Int32Array {
+  const fe = extrude ? info.frameExtrusion : undefined;
+  if (!fe) return drawn.lineMap;
+  const extruded = blobs.get(fe.extrudedSegmentMask) as Uint8Array;
+  return drawn.lineMap.filter((seg) => extruded[seg] === 0);
+}
+
+/** The extruded frames' triangles and outline edges of the drawn segments; null for a mesh with no frame sections. */
+export function frameMaps(info: MeshInfo, blobs: BlobStore, drawn: { lineMap: Int32Array }): { triMap: Int32Array; edgeMap: Int32Array } | null {
+  const fe = info.frameExtrusion;
+  if (!fe) return null;
+  const shown = new Set<number>(drawn.lineMap);
+  const of = (segs: Int32Array) => Int32Array.from(segs.reduce<number[]>((acc, seg, i) => (shown.has(seg) ? (acc.push(i), acc) : acc), []));
+  return { triMap: of(blobs.i32(fe.triSegments)), edgeMap: of(blobs.i32(fe.edgeSegments)) };
+}
+
+/**
+ * The maps from what is drawn to the mesh's primitives that every drawing of the mesh shares (ADR 0145 D6: the faces
+ * and their outline edges, renderer/surfaces.ts; the extruded frames, renderer/extrudedFrames.ts; the plain lines,
+ * renderer/lines.ts; and the reference ghost of them all):
+ * - `edgeMap`: the outline edges of the drawn faces (null when no face is drawn);
+ * - `lineMap`: the plain lines (`plainLineMap`);
+ * - `frameTriMap`, `frameEdgeMap`: the extruded frames' triangles and edges (`frameMaps`; null unless the frames are
+ *   extruded, and the edges also null when no triangle of them is drawn).
+ */
+export function drawnMaps(
+  info: MeshInfo,
+  blobs: BlobStore,
+  drawn: { lineMap: Int32Array; triMap: Int32Array; edgeMask: Uint8Array | null },
+  extrude: boolean,
+): { edgeMap: Int32Array | null; lineMap: Int32Array; frameTriMap: Int32Array | null; frameEdgeMap: Int32Array | null } {
+  let edgeMap: Int32Array | null = null;
+  if (drawn.triMap.length) {
+    const mask = drawn.edgeMask;
+    edgeMap = mask ? Int32Array.from(mask.reduce<number[]>((acc, v, i) => (v ? (acc.push(i), acc) : acc), [])) : Int32Array.from({ length: blobs.f32(info.edgePositions).length / 6 }, (_, i) => i);
+  }
+  const frames = extrude ? frameMaps(info, blobs, drawn) : null;
+  return {
+    edgeMap,
+    lineMap: plainLineMap(info, blobs, drawn, extrude),
+    frameTriMap: frames && frames.triMap,
+    frameEdgeMap: frames && frames.triMap.length ? frames.edgeMap : null,
+  };
 }
 
 /** The camera layer of the ghost's surfaces (selection.ts HALO_LAYER is another); the main pass never draws them. */
@@ -332,6 +403,8 @@ function ghostComposite(): THREE.Mesh[] {
     t.renderOrder = renderOrder;
     t.frustumCulled = false;
     t.userData["clipExempt"] = true;
+    // ADR 0145 D4: its draw range and `below` are written as it draws, each frame: outside the scene digest.
+    t.userData["frameDriven"] = true;
     return t;
   };
   const quad = triangle("ghost composite under", COMPOSITE_UNDER);

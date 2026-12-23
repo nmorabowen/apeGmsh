@@ -14,6 +14,7 @@ import { captureSelection } from "./selection.ts";
 import { captureWorkspace } from "./workspace.ts";
 import { captureCombine } from "./combine.ts";
 import { resetView } from "./reset.ts";
+import { PULSE_MS } from "../selection.ts";
 
 /**
  * VA1 (D7): `<out>.camera-plus-x.png`, the `+x` named view through the store;
@@ -60,7 +61,8 @@ export async function runCapture(ctx0: HarnessContext, cfg: HarnessConfig, file:
   // capture: select the scripted target and let main grab the page; when the
   // chain is taller than the window, a second still shows its end; a third,
   // `<out>.framed.png`, shows the view after `F` framed the selection.
-  const settle = (ms = 300) => new Promise((r) => setTimeout(r, ms));
+  // By default past the halo's pulse: a still taken during it never settles on a fast machine.
+  const settle = (ms = PULSE_MS + 100) => new Promise((r) => setTimeout(r, ms));
   viewport.renderNow();
   // The viewport frames the model and writes the pose back to the store: the baseline is the pose it opened on.
   await until("capture: the store to hold the camera after the model was framed", () => store.get().camera.pose !== null, 10000);

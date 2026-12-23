@@ -62,6 +62,8 @@ export function mountBanner(store: Store, planeLine?: PlaneLineOf): () => void {
       s.results === prev.results &&
       s.lineage === prev.lineage &&
       s.phase === prev.phase &&
+      // #3412: a failed read of the step shown refuses the deformed shape, and may change nothing else.
+      s.resultStep === prev.resultStep &&
       // V4d: the deformed shape's partial or refused line follows its state, the hidden set and the model's ndm.
       s.deform === prev.deform &&
       s.visibility === prev.visibility &&
@@ -83,6 +85,7 @@ export function mountBanner(store: Store, planeLine?: PlaneLineOf): () => void {
       s.aem === prev.aem &&
       // ADR 0137 D4 (#3057): the memory line follows each reading, which arrives during a load as well as with it.
       s.memory === prev.memory &&
+      s.layerFailures === prev.layerFailures &&
       // ADR 0137 H1: a tool window that stopped, was refused, or is paused.
       s.tools === prev.tools
     ) return;

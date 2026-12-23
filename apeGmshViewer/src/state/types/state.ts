@@ -12,7 +12,8 @@ import type { ClipState } from "./clip.ts";
 import type { ContourState } from "./contour.ts";
 import type { DeformState } from "./deform.ts";
 import type { LineDiagramState } from "./lineDiagram.ts";
-import type { ArtifactInfo, ArtifactKind, BlockInfo, Decl, DeclPath, GeometryInfo, Lineage, MemoryStatus, MeshInfo, PhaseKey, Pick, ProvenanceEntry, SelectionState, SelectionStep, SpatialNdm, StageElements, UnitSystemId } from "./model.ts";
+import type { ArtifactInfo, ArtifactKind, BlockInfo, Decl, DeclPath, GeometryInfo, LayerFailure, Lineage, MemoryStatus, MeshInfo, PhaseKey, Pick, ProvenanceEntry, SelectionState, SelectionStep, SpatialNdm, StageElements, UnitSystemId } from "./model.ts";
+import type { BugState } from "./bug.ts";
 import type { MaterialTestState } from "./materialTest.ts";
 import type { OffersState } from "./offers.ts";
 import type { CracksState, HingesState, LoadsState, PrincipalState, ReactionsState, SpringsState, SupportsState, VectorsState } from "./overlays.ts";
@@ -272,10 +273,14 @@ export interface State {
   aem: AemState | null;
   /** ADR 0137 D4 (#3057): the last memory reading for a model load, or null (view mode only) */
   memory: MemoryStatus | null;
+  /** #3471: the layers not drawn because drawing them threw, and why */
+  layerFailures: readonly LayerFailure[];
   /** ADR 0137 H1: the tool windows the model window shows the status of */
   tools: ToolsState;
   /** the step bar's playback is running (a tool's context carries it, ADR 0137 D10) */
   playing: boolean;
   /** ADR 0145 D5: each async job's key and status (src/effects/job.ts); the values stay in the jobs */
   jobs: JobsState;
+  /** ADR 0145 Amendment 1: "Save this bug"; null where the window saves none */
+  bug: BugState;
 }
