@@ -166,6 +166,7 @@ test("G3: the render mode draws a shot with no deform scale at the auto scale, a
   const frame = globalThis.requestAnimationFrame;
   globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => setTimeout(() => cb(0), 0)) as unknown as typeof requestAnimationFrame;
   const canvas = { width: 640, height: 480, getBoundingClientRect: () => ({ x: 0, y: 0, width: 640, height: 480 }) };
+  const failures: { layer: string; why: string }[] = [];
   const deps = {
     store: h.store,
     blobs: h.blobs,
@@ -173,6 +174,7 @@ test("G3: the render mode draws a shot with no deform scale at the auto scale, a
     viewport: {
       renderer: { domElement: canvas },
       camera: {},
+      layers: { failures },
       renderNow: () => {},
       currentPose: () => ({ eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1] }),
       // The viewport applies the displacement on hand at the state's scale (renderer/agentRender.ts `deformOnScreen`).
@@ -193,6 +195,11 @@ test("G3: the render mode draws a shot with no deform scale at the auto scale, a
     assert.ok(d?.state === "ready");
     assert.equal(d.scale_auto, true, "the manifest says the scale was automatic");
     assert.ok(Math.abs(d.scale - PY_AUTO_ERECT_1) <= 1e-12 * PY_AUTO_ERECT_1, `drawn at ${d.scale}; Python's auto scale is ${PY_AUTO_ERECT_1}`);
+    // #3471: a layer that is not drawn refuses the shot.
+    failures.push({ layer: "hinges", why: "planted" });
+    const [without] = await takeShots(deps, v.spec, describeSet(h.store.get(), []), null);
+    assert.equal(without!.entry.status, "refused");
+    assert.match(without!.entry.reason!, /hinges \(planted\)/);
   } finally {
     globalThis.requestAnimationFrame = frame;
   }
@@ -311,7 +318,7 @@ test("INV-6: a shot that throws is refused and the run reaches its manifest, so 
     store: h.store,
     blobs: h.blobs,
     effects: h.effects,
-    viewport: { renderer: { domElement: canvas }, camera: {}, renderNow: () => {}, currentPose: () => ({ eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1] }) },
+    viewport: { renderer: { domElement: canvas }, camera: {}, layers: { failures: [] }, renderNow: () => {}, currentPose: () => ({ eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1] }) },
     bridge: { renderCapture: async (name: string) => (written.push(name), { path: name, width: 640, height: 480 }) },
     layout: {
       apply: () => {

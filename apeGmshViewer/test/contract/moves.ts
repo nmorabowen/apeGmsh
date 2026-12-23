@@ -714,6 +714,7 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
   fileClosed: { skip: FILES + "closes an artifact" },
   fileChanged: { skip: FILES + "a file changed on disk; the effects re-read it" },
   memoryStatus: { skip: UI + "main's memory reading, shown in the banner" },
+  layerFailures: { skip: UI + "the viewport's word on the layers it could not draw, shown in the banner" },
   zoneRefused: { skip: FILES + "a refused zone, shown in the banner" },
   select: moves.select,
   selectAdd: moves.selectAdd,

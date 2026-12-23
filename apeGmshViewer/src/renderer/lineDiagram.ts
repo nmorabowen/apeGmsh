@@ -413,6 +413,9 @@ export class LineDiagramLayer {
     this.appliedHoverKey = hoverKey;
   }
 
+  /** `flushCameraChange` as a frame runs it: the viewport puts it under the layers' guard (#3471). */
+  redraw: () => void = () => void this.flushCameraChange();
+
   /**
    * Mark the screen-plane extrusion dirty on camera orbit and schedule at most
    * one geometry rebuild per animation frame (`flushCameraChange`).
@@ -432,12 +435,12 @@ export class LineDiagramLayer {
       if (typeof globalThis.requestAnimationFrame === "function") {
         this.cameraRafId = globalThis.requestAnimationFrame(() => {
           this.cameraRafId = null;
-          this.flushCameraChange();
+          this.redraw();
         });
       } else {
         this.cameraRafId = setTimeout(() => {
           this.cameraRafId = null;
-          this.flushCameraChange();
+          this.redraw();
         }, 16);
       }
     }

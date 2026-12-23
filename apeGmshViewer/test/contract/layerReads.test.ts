@@ -626,10 +626,11 @@ test("O4 self-test: a planted undeclared read and a planted unused declaration a
   assert.ok(f.unused.includes("s.materialTest"), `the planted declaration of materialTest is named: ${f.unused.join(", ")}`);
 });
 
-test("LayerSet: a layer syncs when a declared read is replaced, not on an undeclared one; a sync that threw runs again", () => {
+test("LayerSet: a layer syncs when a declared read is replaced, not on an undeclared one; one that threw runs again when a read is replaced", () => {
   let calls = 0;
   let fail = false;
   const counted: LayerSpec = {
+    label: "counted",
     card: null,
     reads: ["hinges"],
     uses: ["theme"],
@@ -662,13 +663,17 @@ test("LayerSet: a layer syncs when a declared read is replaced, not on an undecl
   fail = true;
   const s3 = { ...s2, hinges: { on: false } } as unknown as State;
   assert.throws(() => set.sync(s3, { theme: "light" } as unknown as SceneInputs, c(true)), /planted/);
+  assert.deepEqual([calls, set.failures], [6, [{ layer: "counted", why: "planted" }]], "it threw, and again when told to forget");
   fail = false;
   set.sync(s3, { theme: "light" } as unknown as SceneInputs, c(true));
-  assert.equal(calls, 6, "the sync that threw runs again on the next pass");
+  assert.equal(calls, 6, "nothing replaced: the same inputs would throw again, so no sync");
+  set.sync({ ...s3, hinges: { on: true } } as unknown as State, { theme: "light" } as unknown as SceneInputs, c(true));
+  assert.deepEqual([calls, set.failures], [8, []], "a read replaced: it forgets, then syncs");
 });
 
 test("LayerSet (ADR 0145 S7a): a structure read replaced builds, only cursor reads replaced updates, and an undeclared cursor entry is refused", () => {
   const spec: LayerSpec = {
+    label: "planted",
     card: null,
     reads: ["hinges", "phase"],
     uses: ["drawn", "positions"],

@@ -93,6 +93,7 @@ function readyRun(s: State): Event[] | null {
  */
 const SAMPLES: Partial<Record<Event["type"], (s: State) => Event | { first: Event[]; event: Event } | null>> = {
   memoryStatus: () => ({ type: "memoryStatus", status: { path: "/m.h5", phase: "before", cells: 1000, estimateMB: 910, availableMB: 1500, commitHeadroomMB: 4000, reasons: ["1.5 GB of RAM is available, under 2.0 GB"] } }),
+  layerFailures: () => ({ type: "layerFailures", failures: [{ layer: "hinges", why: "planted" }] }),
   setWorkspaceKind: (s) => ({ type: "setWorkspaceKind", kind: s.selection.active === "node" ? "elements" : "nodes" }),
   setSelectThrough: (s) => ({ type: "setSelectThrough", on: !s.selection.through }),
   setSelectLasso: (s) => ({ type: "setSelectLasso", on: !s.selection.lasso }),

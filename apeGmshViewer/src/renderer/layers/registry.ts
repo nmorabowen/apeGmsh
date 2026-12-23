@@ -17,11 +17,16 @@
 // - Not here: the layers drawn from a frame the effects push (AEM blocks and arrows, MPM particles: `showAem`,
 //   `showParticles`), the section-plane gizmos and the building marks (viewport chrome, laid out per frame), and the
 //   /geometry sibling, which viewport.ts draws itself.
+// - A layer whose sync throws draws nothing, and the others go on (#3471): `LayerSet` hides it, makes it forget what it
+//   drew, says which and why (`failures`: the store's `layerFailures`, the banner's line) and builds it again when
+//   something it reads is replaced. So with no mesh a sync drops all it holds and hides its root, and with one it writes
+//   `root.visible` (test/contract/layerFailure.test.ts makes every layer throw).
 //   Every material in the scene is cut by the section planes in `SectionClip.beforeRender`, so no layer is told them.
 
 import type * as THREE from "three";
 import type { BlobStore } from "../../state/blobs.ts";
-import type { Event, State } from "../../state/types.ts";
+import { deformView } from "../../state/selectors.ts";
+import type { Event, LayerFailure, State } from "../../state/types.ts";
 import { CapLayer } from "../caps.ts";
 import { CracksLayer } from "../cracks.ts";
 import { EntitiesLayer } from "../entities.ts";
@@ -63,6 +68,8 @@ export interface Drawing {
 }
 
 export interface LayerSpec<L extends Drawing = Drawing> {
+  /** what the user calls it, for the line that says it is not drawn */
+  readonly label: string;
   /** the store event of the layer's card (its switch and its controls), or null for a layer with none of its own */
   readonly card: Event["type"] | null;
   /** every store path `sync` reads */
@@ -141,6 +148,7 @@ export const LAYER_SPECS = {
   // set, the theme, what colours them and the extrusion switch; a step, a scale or the deformed shape moves them in
   // place, a contour step writes their ramp coordinates in place. Faint while the line diagram is on.
   extrudedFrames: spec({
+    label: "extruded frames",
     card: null,
     reads: ["mesh", "phase.at.kind", "visibility.colourBy", "visibility.extrudeFrames", "visibility.opacity", "visibility.edges", "lineDiagram.on", ...DIMS],
     uses: ["drawn", "positions", "shades", "theme"],
@@ -151,6 +159,7 @@ export const LAYER_SPECS = {
   }),
   // ADR 0145 S8c: the drawn segments as thick lines, but the extruded ones (renderer/lines.ts).
   lines: spec({
+    label: "lines",
     card: null,
     reads: ["mesh", "phase.at.kind", "visibility.colourBy", "visibility.extrudeFrames", "visibility.showOffsets", ...DIMS],
     uses: ["drawn", "positions", "shades", "theme"],
@@ -162,6 +171,7 @@ export const LAYER_SPECS = {
   // ADR 0145 S8c: the rigid offsets of the drawn segments and their joints, while shown (renderer/lines.ts). Built again
   // whenever the lines are, so they stay drawn after them.
   offsets: spec({
+    label: "rigid offsets",
     card: null,
     reads: ["mesh", "phase.at.kind", "visibility.colourBy", "visibility.extrudeFrames", "visibility.showOffsets", ...DIMS],
     uses: ["drawn", "positions", "theme"],
@@ -174,6 +184,7 @@ export const LAYER_SPECS = {
   // what colours them and the extrusion switch; a step, a scale or the deformed shape moves them in place, a contour
   // step writes their ramp coordinates in place.
   surfaces: spec({
+    label: "surfaces",
     card: null,
     reads: ["mesh", "phase.at.kind", "visibility.colourBy", "visibility.extrudeFrames", "visibility.opacity", "visibility.edges", ...DIMS],
     uses: ["drawn", "positions", "shades", "theme"],
@@ -184,6 +195,7 @@ export const LAYER_SPECS = {
   }),
   // ADR 0145 S8c: the outline edges of the drawn faces (renderer/surfaces.ts): their only writer, #3406.
   edges: spec({
+    label: "edges",
     card: null,
     reads: ["mesh", "phase.at.kind", "visibility.colourBy", "visibility.extrudeFrames", "visibility.edges", "visibility.opacity", ...DIMS],
     uses: ["drawn", "positions", "theme"],
@@ -194,6 +206,7 @@ export const LAYER_SPECS = {
   }),
   // ADR 0145 S8c: the selection highlight (renderer/highlight.ts): its own buffers, never the faces'.
   highlight: spec({
+    label: "selection highlight",
     card: null,
     reads: ["mesh", "phase.at.kind", "selection.decls", "selection.nodes", "selection.active", "decls", "visibility.showOffsets", "nodes.size"],
     uses: ["drawn", "positions", "theme"],
@@ -203,6 +216,7 @@ export const LAYER_SPECS = {
     sync: (l, s, x, c) => l.sync(s, c.blobs, x),
   }),
   lineDiagram: spec({
+    label: "line diagram",
     card: "setLineDiagram",
     reads: ["lineDiagram", "mesh", "phase.at", ...PAIRING, "decls", "definitions", "sequence", "selection.decls", "deform", "resultStep", "hover", "contour.reads", "contour.source", "ndm", "variants.difference", "variants.shown", "visibility.colourBy", "visibility.hidden"],
     uses: ["held.lineDiagram", "drawn", "positions", "theme"],
@@ -212,6 +226,7 @@ export const LAYER_SPECS = {
     sync: (l, s, x, c) => l.sync(s, c.blobs, x),
   }),
   loads: spec({
+    label: "loads",
     card: "setLoads",
     reads: ["loads", "mesh", "phase.at", "stage", ...UNITS, ...PAIRING, ...MODEL, "ndm", "neutralLoads", "sequence", "stageElements"],
     uses: ["drawn", "positions", "points", "theme"],
@@ -224,6 +239,7 @@ export const LAYER_SPECS = {
     },
   }),
   reactions: spec({
+    label: "reactions",
     card: "setReactions",
     reads: ["reactions", "mesh", "phase.at", "results", "resultStep", ...UNITS, "definitions", "neutralLoads"],
     uses: ["positions", "held.step", "theme"],
@@ -236,6 +252,7 @@ export const LAYER_SPECS = {
     },
   }),
   vectors: spec({
+    label: "vectors",
     card: "setVectors",
     reads: ["vectors", "mesh", "phase.at", "results", "resultStep"],
     uses: ["positions", "held.step", "theme"],
@@ -248,6 +265,7 @@ export const LAYER_SPECS = {
     },
   }),
   principal: spec({
+    label: "principal directions",
     card: "setPrincipal",
     reads: ["principal", "mesh", "phase.at", "results", "resultStep", "decls", "blocks"],
     uses: ["drawn", "positions", "points", "held.step"],
@@ -258,6 +276,7 @@ export const LAYER_SPECS = {
     sync: (l, s, x, c) => l.sync(s, c.blobs, x),
   }),
   cracks: spec({
+    label: "cracks",
     card: "setCracks",
     reads: ["cracks", "mesh", "phase.at", "results", "resultStep", "decls", "blocks"],
     uses: ["drawn", "points", "held.step"],
@@ -272,6 +291,7 @@ export const LAYER_SPECS = {
     },
   }),
   springs: spec({
+    label: "springs",
     card: "setSprings",
     reads: ["springs", "mesh", "phase.at", "resultStep", ...UNITS, ...PAIRING, "decls", "definitions"],
     uses: ["drawn", "positions", "held.step", "theme"],
@@ -287,6 +307,7 @@ export const LAYER_SPECS = {
     },
   }),
   hinges: spec({
+    label: "hinges",
     card: "setHinges",
     reads: ["hinges", "mesh", "phase.at", "resultStep", ...PAIRING, ...MODEL],
     uses: ["positions", "held.step", "drawn", "theme"],
@@ -299,6 +320,7 @@ export const LAYER_SPECS = {
     },
   }),
   supports: spec({
+    label: "supports",
     card: "setSupports",
     reads: ["supports", "mesh", "phase.at", "stage", "results", "definitions", "ndm", "neutralLoads", "sequence"],
     uses: ["positions", "theme"],
@@ -311,6 +333,7 @@ export const LAYER_SPECS = {
     },
   }),
   entities: spec({
+    label: "cuts, storeys and point sets",
     card: null,
     reads: ["user", "mesh", "phase.at"],
     uses: ["theme"],
@@ -323,6 +346,7 @@ export const LAYER_SPECS = {
     },
   }),
   gauss: spec({
+    label: "Gauss points",
     card: "setGaussPoints",
     reads: ["gaussPoints.on", "gaussPoints.size", "phase.at", "mesh", ...PAIRING, ...MODEL, "sequence"],
     uses: ["drawn", "points", "held.stations", "theme"],
@@ -332,6 +356,7 @@ export const LAYER_SPECS = {
     sync: (l, s, x, c) => l.sync(s, c.blobs, x, x.theme, (m) => c.report({ type: "gaussMeasured", ...m })),
   }),
   caps: spec({
+    label: "section caps",
     card: null,
     // The contour the caps colour by (`contourView`): every column it can show (a user result, a combination, a
     // variants difference or compare user result) is read on its own branch.
@@ -346,6 +371,7 @@ export const LAYER_SPECS = {
   // a card of its own. Built from the drawn set and the switches that change what the viewport draws; a step, a scale
   // or the deformed shape switched only shows or hides it.
   ghost: spec({
+    label: "reference ghost",
     card: null,
     reads: ["mesh", "deform.ghost", "phase.at.kind", "visibility.edges", "visibility.opacity", "visibility.extrudeFrames", "visibility.showOffsets"],
     uses: ["drawn", "positions", "theme"],
@@ -357,6 +383,7 @@ export const LAYER_SPECS = {
   // ADR 0145 S8b: the node markers (renderer/nodeLayer.ts). Built while on from the drawn set; a step, a scale or the
   // deformed shape switched moves them in place, the size resizes them, the switch shows them.
   nodes: spec({
+    label: "node markers",
     card: "setNodes",
     reads: ["nodes.on", "nodes.size", "mesh", "phase.at.kind"],
     uses: ["drawn", "positions", "theme"],
@@ -367,6 +394,7 @@ export const LAYER_SPECS = {
   }),
   // ADR 0145 S8a: the markers of the drawn nodes with no displacement at the step shown (renderer/ghost.ts).
   missingMarkers: spec({
+    label: "markers of nodes with no displacement",
     card: null,
     reads: ["mesh", "phase.at.kind"],
     uses: ["drawn", "positions", "theme"],
@@ -462,6 +490,17 @@ function valueAt(r: Read, s: State, x: SceneInputs, v: ViewportInputs): unknown 
 type SyncKind = "build" | "update";
 
 /** One viewport's layers: made once, synced on their declared reads, disposed together. */
+/** Whether the step shown, or its displacement while the deformed shape shows, is still to come (a failed read is not). */
+export function awaitsStep(s: State, held: Pick<SceneInputs["held"], "step" | "displacement">): boolean {
+  const at = s.phase?.at;
+  if (!s.mesh || at?.kind !== "results" || !s.results?.stages[at.stage] || s.artifacts.results?.status !== "ready") return false;
+  const isShown = (r: { stage: number; step: number } | null) => r?.stage === at.stage && r.step === at.step;
+  if (s.resultStep?.status === "failed" && isShown(s.resultStep)) return false;
+  if (!isShown(held.step)) return true;
+  const d = deformView(s);
+  return d.state === "loading" || ((d.state === "ready" || d.state === "partial") && held.displacement?.key !== d.keys.disp);
+}
+
 export class LayerSet<S extends Specs = typeof LAYER_SPECS> {
   readonly specs: S;
   readonly layers: LayersOf<S>;
@@ -470,9 +509,15 @@ export class LayerSet<S extends Specs = typeof LAYER_SPECS> {
   private readonly reads: { readonly [K in keyof S]: readonly Read[] };
   /** each layer's key at its last sync: the value at each of its reads */
   private readonly keys = new Map<keyof S, readonly unknown[]>();
+  /** what the last sync of each layer that is failing threw */
+  private readonly failing = new Map<keyof S, LayerFailure>();
+  private readonly failed: (label: string, err: unknown) => void;
+  private last: [State, SceneInputs, LayerContext] | null = null;
 
-  constructor(specs: S) {
+  /** `failed` hears each throw, once the layer is hidden; a set given none throws it, so it stops who synced. */
+  constructor(specs: S, failed: (label: string, err: unknown) => void = (_, err) => { throw err; }) {
     this.specs = specs;
+    this.failed = failed;
     this.reads = Object.fromEntries(Object.entries(specs).map(([name, s]) => [name, readsOf(name, s)])) as unknown as { [K in keyof S]: readonly Read[] };
     this.layers = Object.fromEntries(Object.entries(specs).map(([name, s]) => [name, s.make()])) as unknown as LayersOf<S>;
     this.tally = Object.fromEntries(Object.keys(specs).map((name) => [name, { build: 0, update: 0 }])) as unknown as { [K in keyof S]: Record<SyncKind, number> };
@@ -483,12 +528,25 @@ export class LayerSet<S extends Specs = typeof LAYER_SPECS> {
     return Object.values(this.layers).map((l) => (l as Drawing).root);
   }
 
+  /** The layers that are not drawn because their last sync threw, in the registry's order. */
+  get failures(): readonly LayerFailure[] {
+    return Object.keys(this.specs).flatMap((name) => this.failing.get(name) ?? []);
+  }
+
   /**
    * Sync every layer whose declared reads were replaced since its last sync: a build when a structure read was (or on
-   * its first sync), an update in place when only cursor reads were.
+   * its first sync), an update in place when only cursor reads were. A layer that throws is hidden, and built again when
+   * one of its reads is replaced; the ones after it are built again with it, as they draw in the order they were built.
+   * Not while the step's data is on its way: a layer then keeps what it shows or draws nothing, so the one that failed
+   * would pass for drawn, and one built again would have nothing to keep.
    */
   sync(s: State, x: SceneInputs, c: LayerContext): void {
+    this.last = [s, x, c];
+    const retry = this.failing.size > 0 && !awaitsStep(s, x.held);
+    let recovered = false;
     for (const [name, spec] of Object.entries(this.specs) as [keyof S, LayerSpec][]) {
+      const failing = this.failing.has(name);
+      if (failing && !retry) continue;
       const reads = this.reads[name];
       const was = this.keys.get(name);
       const key = new Array<unknown>(reads.length);
@@ -502,13 +560,50 @@ export class LayerSet<S extends Specs = typeof LAYER_SPECS> {
         if (r.cursor) update = true;
         else if (!r.mask || !sameBut(was[i], v, r.mask)) build = true;
       }
-      const kind: SyncKind | null = build ? "build" : update ? "update" : null;
-      if (kind === null) continue;
-      // Kept once the sync returns: a sync that threw runs again on the next pass, as it would have unkeyed.
-      spec.sync(this.layers[name] as Drawing, s, x, c);
+      const changed = build || update;
+      const again = failing ? changed : recovered;
+      if (!changed && !again) continue;
       this.keys.set(name, key);
-      this.tally[name][kind]++;
+      try {
+        if (again) this.forget(name, s, x, c);
+        spec.sync(this.layers[name] as Drawing, s, x, c);
+      } catch (err) {
+        this.fail(name, err, s, x, c);
+        continue;
+      }
+      this.tally[name][build || again ? "build" : "update"]++;
+      if (failing) {
+        this.failing.delete(name);
+        recovered = true;
+      }
     }
+  }
+
+  /** Run what a layer draws outside its sync (the line diagram on a camera move): a throw fails the layer as its sync's would. */
+  guard(name: keyof S, draw: () => void): void {
+    try {
+      draw();
+    } catch (err) {
+      if (!this.last) throw err;
+      this.fail(name, err, ...this.last);
+    }
+  }
+
+  /** Make a layer drop all it holds, its own keys too (a throw may have left them ahead of what it drew): the sync of a closed model. */
+  private forget(name: keyof S, s: State, x: SceneInputs, c: LayerContext): void {
+    this.specs[name]!.sync(this.layers[name] as Drawing, { ...s, mesh: null }, { ...x, drawn: null, positions: null, points: null, shades: null }, { ...c, report: () => {} });
+  }
+
+  private fail(name: keyof S, err: unknown, s: State, x: SceneInputs, c: LayerContext): void {
+    const { label } = this.specs[name]!;
+    this.failing.set(name, { layer: label, why: err instanceof Error ? err.message : String(err) });
+    try {
+      this.forget(name, s, x, c);
+    } catch {
+      // Hidden below all the same, and forgotten before its next sync.
+    }
+    (this.layers[name] as Drawing).root.visible = false;
+    this.failed(label, err);
   }
 
   dispose(): void {

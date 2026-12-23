@@ -1,5 +1,5 @@
 // Split from state/selectors.ts (VR4-f): a pure move; the barrel re-exports every name.
-import { type ArtifactInfo, type SequenceZone, type State, type ZoneStatus } from "../types.ts";
+import { type ArtifactInfo, type LayerFailure, type SequenceZone, type State, type ZoneStatus } from "../types.ts";
 import { activationNotice, activationNow, resultsPairing } from "../activation.ts";
 import { indexOf } from "../search.ts";
 import { memoryNotice } from "../memory.ts";
@@ -41,7 +41,7 @@ export function warningsOf(s: State): string[] {
 /**
  * The zones a reader refused, as one sentence each (never a blank view), then
  * (VR5-u7, #3275) a results file the results host refused, with its reason
- * verbatim. A failed model has its own surface (`failureOf`, the empty card).
+ * verbatim, then (#3471) the layers that could not be drawn. A failed model has its own surface (`failureOf`, the empty card).
  */
 export function refusalsOf(s: State): string[] {
   const out: string[] = [];
@@ -57,8 +57,12 @@ export function refusalsOf(s: State): string[] {
   }
   const r = s.artifacts.results;
   if (r?.status === "failed") out.push(`results file ${baseName(r.path)} was not read: ${r.error ?? "no reason was given"}`);
+  out.push(...s.layerFailures.map(layerFailureLine));
   return out;
 }
+
+/** #3471: the line for a layer that threw while it was drawn, and so is hidden. */
+export const layerFailureLine = (f: LayerFailure): string => `Not drawn, because of an error in the app: ${f.layer} (${f.why}). The rest of the picture is up to date.`;
 
 /**
  * Whether the geometry sibling may be drawn, and the notice when it may not

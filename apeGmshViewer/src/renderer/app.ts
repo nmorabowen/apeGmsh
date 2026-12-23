@@ -37,7 +37,7 @@ import { mountSelectionBar } from "../panels/selectionBar.ts";
 import { mountSaveBug } from "../panels/saveBug.ts";
 import { BlobStore } from "../state/blobs.ts";
 import { userPathOf } from "../state/reduce.ts";
-import { derivedPlaneOf } from "../state/selectors.ts";
+import { derivedPlaneOf, layerFailureLine } from "../state/selectors.ts";
 import { asApp, Store } from "../state/store.ts";
 import { DEFAULT_PANEL_IDS, mountCollapsibleChrome } from "../ui/collapse.ts";
 import { OfferRunner, snapshotManifest } from "../spec/snapshot.ts";
@@ -329,6 +329,8 @@ async function main() {
     await bridge.fail(store.get().artifacts.model?.error ?? "no --file given");
     return;
   }
+  // #3471: a run nobody watches ends when a layer cannot be drawn; the window carries on without it.
+  store.subscribe((s) => void (s.layerFailures[0] && bridge.fail(layerFailureLine(s.layerFailures[0]))));
   // The measure and capture harness (renderer/harness/): a throw inside it reaches the catch below.
   const harness: HarnessContext = { store, blobs, effects, viewport, bridge, ...(combine ? { combine } : {}) };
   if (cfg.mode === "measure") await runMeasure(harness, cfg);
