@@ -5,11 +5,15 @@ Deciding those cases one face at a time loses steel: a bar through the corner of
 four blocks belongs to both mesh lines, and one of the two cuts would be left
 without it. So the bar is followed as a path, moved off the mesh by a distance
 far below the block size. Every segment moves the same way, except one that would
-leave the blocks: it takes the other side of its own line. Corners follow from
-the segments they join. The path then crosses faces one at a time, and any crack
-that separates its two ends cuts the full bar area.
+leave the blocks: it takes the other side of its own line. A segment that has
+blocks on one side here and on the other side there changes sides in between,
+where it crosses the face it lies on. Corners follow from the segments they join.
+The path then crosses faces one at a time, and any crack that separates its two
+ends cuts the full bar area.
 """
 from __future__ import annotations
+
+from itertools import pairwise
 
 import numpy as np
 
@@ -42,8 +46,10 @@ def _segment_pairs(
     return key // len(lo), key % len(lo)
 
 
-def _inside_length(a: np.ndarray, b: np.ndarray, quads: np.ndarray, size: float) -> np.ndarray:
-    """Length of each segment that lies inside the blocks (convex, no overlaps)."""
+def _inside_spans(
+    a: np.ndarray, b: np.ndarray, quads: np.ndarray, size: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The parts of segments inside blocks: segment, and where it enters and leaves (0 to 1)."""
     s, k = _segment_pairs(a, b, quads.min(axis=1), quads.max(axis=1), size)
     enter, leave = np.zeros(len(s)), np.ones(len(s))
     d = (b - a)[s]
@@ -55,8 +61,58 @@ def _inside_length(a: np.ndarray, b: np.ndarray, quads: np.ndarray, size: float)
         enter = np.where(slope > 0, np.maximum(enter, t), enter)
         leave = np.where(slope < 0, np.minimum(leave, t), leave)
         leave = np.where((slope == 0) & (c0 < 0), -1.0, leave)
-    inside = np.maximum(0.0, leave - enter)
-    return np.bincount(s, inside, len(a)) * np.linalg.norm(b - a, axis=1)
+    some = leave > enter
+    return s[some], enter[some], leave[some]
+
+
+def _sides(
+    start: np.ndarray, end: np.ndarray, off: np.ndarray, quads: np.ndarray, size: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Pieces of the segments, each with one side of its line: segment, from, to, turned.
+
+    ``off`` is the usual side. A segment that leaves the blocks there takes the
+    other one, for its whole length if it can.
+    """
+    n = len(start)
+    length = np.linalg.norm(end - start, axis=1)
+    # The slack ignores what a sideways move changes at the two ends.
+    slack = np.minimum(20.0 * _SHIFT * size / length, 0.5)
+    s, enter, leave = _inside_spans(start + off, end + off, quads, size)
+    out = np.flatnonzero(np.bincount(s, leave - enter, n) < 1.0 - slack)
+    turned = np.zeros(n, dtype=bool)
+    pieces = {}
+    if len(out):
+        spans = [(out[t], e, v) for t, e, v in [
+            _inside_spans(start[out] + sign * off[out], end[out] + sign * off[out], quads, size)
+            for sign in (1.0, -1.0)]]
+        for i in out:
+            here = [(e[t == i], v[t == i]) for t, e, v in spans]
+            cut = np.unique(np.concatenate([[0.0, 1.0], *(x for pair in here for x in pair)]))
+            cut = np.append(cut[:-1][np.diff(cut) > 1e-3 * slack[i]], 1.0)
+            mid, width = 0.5 * (cut[1:] + cut[:-1]), np.diff(cut)
+            usual, other = (
+                ((e[:, None] < mid) & (mid < v[:, None])).any(axis=0) for e, v in here)
+            gain = width[other & ~usual].sum()
+            lost = width[usual & ~other].sum()
+            if min(gain, lost) <= slack[i]:
+                turned[i] = gain > lost + slack[i]
+                continue
+            # Follow the segment and change sides only where the other one is needed.
+            only = np.flatnonzero((usual != other) & (width > slack[i]))
+            at, side = [0.0], [bool(other[only[0]])]
+            for c, d in pairwise(only):
+                if other[d] != side[-1]:
+                    # In the last stretch before it that has both sides, or neither.
+                    at.append(mid[d - 1] if d - c > 1 else cut[d])
+                    side.append(bool(other[d]))
+            pieces[i] = (at, side)
+    if not pieces:
+        return np.arange(n), np.zeros(n), np.ones(n), turned
+    rows = [(i, t, u, w) for i in range(n)
+            for at, side in [pieces.get(i, ([0.0], [turned[i]]))]
+            for t, u, w in zip(at, [*at[1:], 1.0], side)]
+    k, t, u, w = zip(*rows)
+    return np.array(k), np.array(t), np.array(u), np.array(w, dtype=bool)
 
 
 def _in_a_block(points: np.ndarray, quads: np.ndarray) -> np.ndarray:
@@ -123,65 +179,106 @@ def _keep_inside(
 def _off_the_mesh(
     start: np.ndarray, end: np.ndarray, bar: np.ndarray, faces: np.ndarray, quads: np.ndarray,
     size: float,
-) -> tuple[np.ndarray, np.ndarray]:
-    """The bar segments, moved off the mesh lines and nodes. Bars stay connected paths."""
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """The bars as paths moved off the mesh lines and nodes.
+
+    Returns the two ends of each piece, the segment it belongs to, and where on
+    that segment it starts and stops (0 to 1). A piece that changes sides starts
+    and stops at the same place.
+    """
     d = end - start
     length = np.linalg.norm(d, axis=1)
     normal = np.stack([d[:, 1], -d[:, 0]], axis=1) / length[:, None]
     base = _SHIFT * size * _shift_direction(np.concatenate([faces[:, 1] - faces[:, 0], d]))
     off = (normal @ base)[:, None] * normal
 
-    # A segment on the outline takes the side with blocks. The slack ignores what
-    # a sideways move changes at the two ends.
-    slack = np.minimum(20.0 * _SHIFT * size, 0.5 * length)
-    inside = _inside_length(start + off, end + off, quads, size)
-    out = np.flatnonzero(inside < length - slack)
-    other = _inside_length(start[out] - off[out], end[out] - off[out], quads, size)
-    turned = np.zeros(len(start), dtype=bool)
-    turned[out] = other > inside[out] + slack[out]
+    of, t0, t1, turned = _sides(start, end, off, quads, size)
+    start, end = start[of] + t0[:, None] * d[of], start[of] + t1[:, None] * d[of]
+    bar, normal, off = bar[of], normal[of], off[of]
     move = np.where(turned[:, None], base - 2.0 * off, base)
+    across = np.where(turned[:, None], -off, off)
+
+    def own(points: np.ndarray, k: np.ndarray, other: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Shifts that keep ``k`` and ``other`` on their own sides, both within the blocks."""
+        u, v = move[k], move[other]
+        back_u, back_v = 2.0 * across[k] - u, 2.0 * across[other] - v
+        good = _in_a_block(points + u, quads) & _in_a_block(points + v, quads)
+        back = _in_a_block(points + back_u, quads) & _in_a_block(points + back_v, quads)
+        swap = (back & ~good)[:, None]
+        return np.where(swap, back_u, u), np.where(swap, back_v, v)
+
+    def opposed(k: np.ndarray, m: np.ndarray) -> np.ndarray:
+        """Whether two pieces run along one line on different sides of it."""
+        return (turned[k] != turned[m]) & (np.abs(_cross(normal[k], normal[m])) < _PARALLEL)
 
     at_start, at_end = move.copy(), move.copy()
     k = np.flatnonzero(bar[1:] == bar[:-1])
+    side = opposed(k, k + 1)
+    j, k = k[side], k[~side]
     at_end[k] = at_start[k + 1] = _keep_inside(
         end[k], _corner(move, normal, turned, k, k + 1), move, normal, k, k + 1, quads)
+    at_end[j], at_start[j + 1] = own(end[j], j, j + 1)
+    # Pieces that change sides: sort key, the two ends, segment and place.
+    changes = [(i + 0.5, end[i] + at_end[i], end[i] + at_start[i + 1], of[i], t1[i]) for i in j]
 
     # Bar ends at the same place move together, so bars that meet act as one. A
     # closed stirrup meets itself.
     first = np.flatnonzero(np.diff(bar, prepend=-1))
     last = np.append(first[1:], len(bar)) - 1
     segment = np.concatenate([first, last])
-    place = np.round(np.concatenate([start[first], end[last]]) / (1e-6 * size))
+    points = np.concatenate([start[first], end[last]])
+    place = np.round(points / (1e-6 * size))
     _, group = np.unique(place, axis=0, return_inverse=True)
     order = np.argsort(group.ravel(), kind="stable")
     met = []
     for ends in np.split(order, np.flatnonzero(np.diff(group.ravel()[order])) + 1):
         if len(ends) > 1:
             ends = ends[np.argsort(~turned[segment[ends]], kind="stable")]
-            across = np.abs(_cross(normal[segment[ends[0]]], normal[segment[ends]])) >= _PARALLEL
-            met.append((ends, segment[ends[0]], segment[ends[np.argmax(across)]]))
+            sine = np.abs(_cross(normal[segment[ends[0]]], normal[segment[ends]])) >= _PARALLEL
+            met.append((ends, segment[ends[0]], segment[ends[np.argmax(sine)]]))
     if met:
         k, m = (np.array([row[c] for row in met]) for c in (1, 2))
-        points = np.concatenate([start[first], end[last]])[[row[0][0] for row in met]]
         shifts = _keep_inside(
-            points, _corner(move, normal, turned, k, m), move, normal, k, m, quads)
-        for (ends, _, _), shift in zip(met, shifts):
-            at_start[segment[ends[ends < len(first)]]] = shift
-            at_end[segment[ends[ends >= len(first)]]] = shift
-    return start + at_start, end + at_end
+            points[[row[0][0] for row in met]], _corner(move, normal, turned, k, m),
+            move, normal, k, m, quads)
+        for (ends, lead, _), shift in zip(met, shifts):
+            here = points[ends[:1]]
+            facing = segment[ends[opposed(lead, segment[ends])]]
+            if len(facing) and (np.abs(_cross(normal[lead], normal[segment[ends]])) < _PARALLEL).all():
+                shift = own(here, np.array([lead]), facing[:1])[0][0]
+            for e in ends:
+                i, starts, mine = segment[e], e < len(first), shift
+                if opposed(lead, i):
+                    # It keeps its side, and a change of sides joins it to the others.
+                    mine = own(here, np.array([i]), np.array([lead]))[0][0]
+                    path = (here[0] + shift, here[0] + mine)
+                    changes.append((i - 0.25, *path, of[i], t0[i]) if starts
+                                   else (i + 0.25, *path[::-1], of[i], t1[i]))
+                (at_start if starts else at_end)[i] = mine
+    a, b = start + at_start, end + at_end
+    if changes:
+        key, ja, jb, js, jt = (np.array(c) for c in zip(*changes))
+        order = np.argsort(np.concatenate([np.arange(len(a)), key]), kind="stable")
+        a, b = np.concatenate([a, ja])[order], np.concatenate([b, jb])[order]
+        of = np.concatenate([of, js])[order]
+        t0, t1 = np.concatenate([t0, jt])[order], np.concatenate([t1, jt])[order]
+    return a, b, of, t0, t1
 
 
 def _drop_loops(
-    order: np.ndarray, bar: np.ndarray, blocks: np.ndarray, point: np.ndarray, near: float,
+    order: np.ndarray, bar: np.ndarray, blocks: np.ndarray, point: np.ndarray,
+    along: np.ndarray, size: float,
 ) -> np.ndarray:
     """``order`` (along the bars) without tiny loops that return to the block they left.
 
     A bar bent on a mesh line or node only touches it there, but the shift can
-    push the bend through. ``blocks`` holds the block before and after each
-    crossing, so dropping a loop leaves the path connected.
+    push the bend through. A loop is tiny in space and ``along`` the bar, so the two
+    legs of a narrow hairpin are none. ``blocks`` holds the block before and after
+    each crossing, so dropping a loop leaves the path connected.
     """
     step = np.linalg.norm(np.diff(point[order], axis=0), axis=1)
-    apart = (step >= near) | (np.diff(bar[order]) != 0)
+    apart = (step >= 50.0 * _SHIFT * size) | (np.diff(along[order]) >= 2000.0 * _SHIFT * size)
+    apart |= np.diff(bar[order]) != 0
     # Crossings at one point can sort in the wrong order; those are not a loop.
     apart |= blocks[order[1:], 0] != blocks[order[:-1], 1]
     place = np.concatenate([[0], np.cumsum(apart)])
@@ -216,8 +313,22 @@ def bar_crossings(
     start = np.concatenate([p[:-1] for p in bars])
     end = np.concatenate([p[1:] for p in bars])
     bar = np.repeat(np.arange(len(bars)), [len(p) - 1 for p in bars])
+    # Points along a straight part of a bar are no joints.
+    d = end - start
+    length = np.linalg.norm(d, axis=1)
+    unit = d / length[:, None]
+    joint = (np.diff(bar) != 0) | (np.abs(_cross(unit[1:], unit[:-1])) > 1e-9)
+    joint |= np.einsum("nk,nk->n", unit[1:], unit[:-1]) < 0
+    first = np.append(0, np.flatnonzero(joint) + 1)
+    start, end = start[first], end[np.append(first[1:], len(end)) - 1]
+    bar = bar[first]
+    length = np.linalg.norm(end - start, axis=1)
+    before = np.cumsum(length) - length
+
     size = float(np.median(np.linalg.norm(faces[:, 1] - faces[:, 0], axis=1)))
-    a, b = _off_the_mesh(start, end, bar, faces, quads, size)
+    a, b, of, t0, t1 = _off_the_mesh(start, end, bar, faces, quads, size)
+    axes = ((end - start) / length[:, None])[of]
+    bar = bar[of]
 
     s, f = _segment_pairs(a, b, faces.min(axis=1), faces.max(axis=1), size)
     p, edge, d = faces[f, 0], faces[f, 1] - faces[f, 0], b[s] - a[s]
@@ -230,10 +341,9 @@ def bar_crossings(
     along_bar = face_a[hit] / (face_a[hit] - face_b[hit])
     on_face = bar_0[hit] / (bar_0[hit] - bar_1[hit])
     point = faces[f, 0] + on_face[:, None] * edge[hit]
-    axis = end[s] - start[s]
-    axis /= np.linalg.norm(axis, axis=1)[:, None]
+    along = before[of[s]] + (t0[s] + along_bar * (t1 - t0)[s]) * length[of[s]]
     from_first = face_a[hit] >= 0
     blocks = np.where(from_first[:, None], pairs[f], pairs[f][:, ::-1])
-    order = _drop_loops(np.lexsort((along_bar, s)), bar[s], blocks, point, 50.0 * _SHIFT * size)
+    order = _drop_loops(np.lexsort((along_bar, s)), bar[s], blocks, point, along, size)
     order = order[np.lexsort((along_bar[order], s[order], bar[s[order]], f[order]))]
-    return f[order], bar[s][order], point[order], axis[order]
+    return f[order], bar[s][order], point[order], axes[s][order]
