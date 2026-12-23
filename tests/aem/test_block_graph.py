@@ -189,6 +189,91 @@ def test_a_support_on_a_bonded_seam_is_refused_like_one_on_a_shared_face():
     assert g.fixity.all()
 
 
+# --- P5: a face in a grid takes 2G, a face in a row takes G -----------------
+
+
+def _unit_cells(*corners):
+    """Unit squares with their low corner at each of ``corners``, sharing nodes."""
+    at = {}
+    cells = [tuple(at.setdefault((x + a, y + b), len(at)) for a, b in SQUARE) for x, y in corners]
+    return np.array(list(at), float), cells
+
+
+@pytest.mark.parametrize("supports", [None, {"Base": (1, 1, 1)},
+                                      {"Base": (1, 1, 1), "Tip": (1, 1, 0)}])
+@pytest.mark.parametrize("angle", [0.0, 0.61, np.pi / 4])
+def test_a_row_of_blocks_keeps_g(angle, supports):
+    xy, cells = _unit_cells(*((0, y) for y in range(5)))
+    ends = {"Base": np.flatnonzero(xy[:, 1] == 0) + 1, "Tip": np.flatnonzero(xy[:, 1] == 5) + 1}
+    g = _quiet(_fem(_turned(xy, np.degrees(angle), (0, 0)), cells, nodes=ends), [WALL],
+               supports=supports)
+    assert g.interface_grid.tolist() == [False] * 4
+
+
+@pytest.mark.parametrize("nx, ny", [(2, 2), (2, 9), (9, 2), (5, 6)])
+@pytest.mark.parametrize("jitter", [0.0, 0.25])
+def test_a_wall_two_blocks_wide_takes_2g_everywhere(nx, ny, jitter):
+    assert _quiet(_fem(*_grid(nx, ny, jitter=jitter)), [WALL]).interface_grid.all()
+
+
+def test_in_a_frame_only_the_deep_part_takes_2g():
+    """A column one block wide under a beam two blocks deep, on a base two deep."""
+    column = [(1, y) for y in range(2, 6)]
+    deep = [(x, y) for x in range(4) for y in (0, 1, 6, 7)]
+    g = _quiet(_fem(*_unit_cells(*column, *deep)), [WALL])
+    middle = g.face_points.mean(axis=1)
+    in_column = (middle[:, 0] == 1.5) & (middle[:, 1] > 2) & (middle[:, 1] < 6)
+    assert in_column.sum() == 3
+    # The faces at y = 2 and y = 6 belong to a block of the base or the beam too.
+    assert np.array_equal(g.interface_grid, ~in_column)
+
+
+def test_a_face_bonded_without_shared_nodes_counts():
+    fem = _fem(*_two_columns())
+    assert _quiet(fem, [WALL]).interface_grid.tolist() == [True] * 3
+    alone = _quiet(fem, [WALL], bond_nonconforming=False)
+    assert alone.interface_grid.tolist() == [False]
+    # A row stays a row when its blocks are meshed one by one.
+    xy = np.concatenate([np.array(SQUARE, float) + [0, y] for y in range(3)])
+    row = _quiet(_fem(xy, np.arange(12).reshape(3, 4).tolist()), [WALL])
+    assert row.interface_clipped.all() and row.interface_grid.tolist() == [False] * 2
+
+
+@pytest.mark.parametrize("error", [0.0, 1e-9, 1e-4])
+@pytest.mark.parametrize("angle", [0.0, 0.61, 2.0])
+def test_rounding_does_not_decide_for_a_strip_of_right_triangles(angle, error):
+    """The faces of its blocks are exactly 45 degrees apart: a row, so G."""
+    xy, cells = _grid(1, 40, ly=40.0, triangles=True)
+    xy = xy + np.random.default_rng(5).uniform(-error, error, xy.shape)
+    g = _quiet(_fem(_turned(xy, np.degrees(angle), (0, 0)) + [5.0e3, -2.0e3], cells), [WALL])
+    assert g.num_interfaces == 79 and not g.interface_grid.any()
+
+
+def test_the_diagonals_of_right_triangles_take_2g_inside_a_wall():
+    """45 degrees from both legs, but the legs cross, so the blocks are in a grid."""
+    g = _quiet(_fem(*_grid(6, 6, triangles=True)), [WALL])
+    middle = g.face_points.mean(axis=1)
+    inside = ((middle > 1 / 6) & (middle < 5 / 6)).all(axis=1)
+    diagonal = np.isclose(np.abs(g.normals[:, 0]), np.sqrt(0.5))
+    assert (inside & diagonal).sum() == 16 and g.interface_grid[inside].all()
+
+
+def test_the_grid_choice_matches_its_definition():
+    """A thin strip of irregular triangles, so that both answers occur."""
+    g = _quiet(_fem(*_grid(60, 2, ly=2.0, jitter=0.3, triangles=True, seed=11)), [WALL])
+    line = np.degrees(np.arctan2(g.normals[:, 1], g.normals[:, 0]))
+    crossed = set()
+    for k in range(g.num_blocks):
+        faces = np.flatnonzero((g.interface_blocks == k).any(axis=1))
+        for a in faces:
+            for b in faces:
+                apart = abs(line[a] - line[b]) % 180.0
+                if min(apart, 180.0 - apart) > 45.1:
+                    crossed.add(k)
+    want = [bool(crossed & {i, j}) for i, j in g.interface_blocks.tolist()]
+    assert g.interface_grid.tolist() == want and 0 < sum(want) < len(want)
+
+
 # --- G3: bad cells are refused by name -------------------------------------
 
 @pytest.mark.parametrize("code, xy, cells, named", [

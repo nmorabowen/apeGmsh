@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, NoReturn
 import numpy as np
 
 from ._graph import AEMMeshWarning, BlockGraph
-from ._pairs import box_pairs
+from ._pairs import box_pairs, expand_ranges
 from ._rebar2d import bar_crossings
 
 if TYPE_CHECKING:
@@ -31,6 +31,9 @@ _GAP_WARN = 1e-2   # unbonded faces closer than this are reported
 # shortest edge / diameter. An equilateral triangle has 0.43, a 1:20 brick 0.05.
 MIN_SHAPE = 0.01
 _REGULAR_DEG = 1.0  # centroid lines within this angle of the normal are regular
+# Faces of a block this far apart cross. 45 degrees does not count, and the
+# tenth keeps rounding in the mesh coordinates from deciding.
+_CROSSED_DEG = 45.1
 
 
 @dataclass(frozen=True)
@@ -346,6 +349,27 @@ def _apply_supports(
     return fixity, offset
 
 
+def _in_a_grid(pairs: np.ndarray, normals: np.ndarray) -> np.ndarray:
+    """Which faces need 2G in their shear springs (ADR 0146, "P5: shear stiffness").
+
+    A rigid block in a sheared grid turns by half the shear angle, so each face
+    sees only half of it. In a single row nothing makes the block turn, and G is
+    right. A block is in a grid when two of its bonded faces cross, and a face
+    when either of its blocks is.
+    """
+    # At twice the angle, the sign of a normal has no effect.
+    c, s = normals.T
+    twice = np.stack([c * c - s * s, 2.0 * c * s], axis=1)
+    order = np.argsort(pairs.ravel(), kind="stable")
+    block, face = pairs.ravel()[order], order // 2
+    count = np.bincount(block)
+    one, other = expand_ranges((np.cumsum(count) - count)[block], count[block])
+    cosine = np.einsum("nk,nk->n", twice[face[one]], twice[face[other]])
+    crossed = np.zeros(len(count), dtype=bool)
+    crossed[block[one[cosine < math.cos(2.0 * math.radians(_CROSSED_DEG))]]] = True
+    return crossed[pairs].any(axis=1)
+
+
 def _interface_materials(
     regions: Sequence[AEMRegion], joints: Mapping[tuple[str, str], str],
     region_a: np.ndarray, region_b: np.ndarray,
@@ -542,7 +566,7 @@ def build_block_graph(
         face_points=faces, normals=normals, lengths=lengths,
         interface_thickness=np.minimum(thickness[a], thickness[b]),
         interface_springs=np.full(len(pairs), int(springs)), interface_materials=materials,
-        interface_clipped=clipped,
+        interface_clipped=clipped, interface_grid=_in_a_grid(pairs, normals),
         crossing_interfaces=hit, crossing_bars=which, crossing_points=points, crossing_axes=axes,
         crossing_areas=np.array([float(bar.area) for bar in bars])[which],
         region_names=tuple(r.target for r in regions),
