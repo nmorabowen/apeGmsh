@@ -76,10 +76,10 @@ export const CONTRACTS: Record<LayerName, Contract | { notAMeshOverlay: string }
   missingMarkers: { staysUndeformed: "drawn on the deformed shape at the drawn nodes that have no displacement, which it draws where they are (contour_nodata's stage erect)" },
 };
 
-/** Where `contracts` and scripts/adr0145-baseline.json `layerExemptions` differ: every key of an entry but `on` is an exemption, so a new kind counts too. */
+/** Where `contracts` and scripts/adr0145-baseline.json `layerExemptions` differ: every key of an entry is an exemption, so a new kind counts too, but `on` and `onMovingNode`, which asks for more. */
 export function exemptionDrift(contracts: Readonly<Record<string, object>>): string[] {
   const held = Object.entries(contracts).flatMap(([name, c]) =>
-    Object.entries(c as Contract).filter(([kind]) => kind !== "on").map(([kind, v]) => `${kind}: ${name}${kind === "turnsWithChord" ? (v as { risers: string }).risers : ""}`),
+    Object.entries(c as Contract).filter(([kind]) => kind !== "on" && kind !== "onMovingNode").map(([kind, v]) => `${kind}: ${name}${kind === "turnsWithChord" ? (v as { risers: string }).risers : ""}`),
   );
   const { notMadeByTheRegistry: _classes, ...byLayer } = BASELINE.layerExemptions; // layers.test.ts holds these
   const named = Object.entries(byLayer).flatMap(([kind, names]) => names.map((n) => `${kind}: ${n}`));
