@@ -112,7 +112,7 @@ async function undeformed(layer: "hinges" | "springs", run: () => Promise<void>)
 test("hinges and springs that never deform, wrong alike in every run, are found by moving the shape; a stale layer with a line diagram in the session, against a new viewport", async () => {
   // The shape is off in one session and on in the other: the probe turns it on.
   const springs = { model: fixture("ladruno_springs3d.h5"), results: join(dir, "moving.ladruno") };
-  // The fixture's springs are drawn at their held end: here that end moves too.
+  // The fixture's springs stand over held grounds, where a layer that never moves is a lead: here the grounds move too, so it is a finding.
   copyFileSync(fixture("ladruno_springs3d.ladruno"), springs.results);
   await h5wasm.ready;
   const f = new h5wasm.File(springs.results, "a");

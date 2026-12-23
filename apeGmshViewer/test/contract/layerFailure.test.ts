@@ -116,6 +116,8 @@ const FIXTURES: [string, string, number, Event[]][] = [
   ["ladruno_quad2d.h5", "ladruno_quad2d.ladruno", 0, []],
   [reactions.model, reactions.results, 0, []],
   ["contour_nodata.h5", "contour_nodata.results.h5", 1, []],
+  // Every kind of element at once, on its last stage: a storey added, a shore removed, the wall cracked.
+  ["office_building.h5", "office_building.ladruno", 2, []],
 ];
 
 for (const [model, results, stage, setup] of FIXTURES) {

@@ -279,6 +279,21 @@ test("E2b: buildLineDiagram3D reconstructs exact parabolic Mz(x) on single-span 
   assert.ok(Math.abs(exactGeom.peakAbsValue - 45000) < 1e-6, `expected peak Mz = 45000, got ${exactGeom.peakAbsValue}`);
   assert.ok(Math.abs(exactGeom.clim[1] - 45000) < 1e-6, `expected clim[1] = 45000, got ${exactGeom.clim[1]}`);
 
+  // 2b. On the deformed shape the beam is drawn 7.5 m long; it is still a 6 m beam: the same parabola, the same length.
+  const deformed = {
+    decls, definitions, sequence, meshElements, lineElement, lineNodes, join,
+    drawnLinePositions: new Float32Array([0, 0, 0, 6, 4.5, 0]),
+    deformed: true,
+    stepData: mzStep,
+    ndm: 2 as const,
+  };
+  const stretched = buildLineDiagram3D({ ...deformed, baseLinePositions: drawnLinePositions });
+  assert.equal(stretched.beams[0]?.spanMode, "exact", `${stretched.beams[0]?.spanReason}`);
+  assert.equal(stretched.beams[0]?.length, 6);
+  assert.deepEqual([...stretched.beams[0]!.values], [...exactGeom.beams[0]!.values]);
+  assert.deepEqual(stretched.beams[0]!.xLocal, [0.8, 0.6, 0], "drawn along the deformed chord");
+  assert.throws(() => buildLineDiagram3D(deformed), /baseLinePositions/, "the drawn shape alone never gives a length");
+
   // 3. When `companionStep` (`Vy`) is absent on a loaded span, `buildLineDiagram3D` fails closed to "interpolated"
   //    rather than inferring `Vy(0)` from `Mz(0)` and `Mz(L)` (which would make `Mz(L) === Mz_J` a tautology):
   const mzStepWithoutVy = { ...mzStep, companionStep: null };

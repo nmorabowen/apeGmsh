@@ -201,6 +201,7 @@ export function lineRangeJob(store: { get(): State }, deps: LineRangeDeps): JobS
           meshElements: s.mesh.elements,
           lineElement: c.lineElement,
           drawnLinePositions,
+          baseLinePositions: basePos,
           lineNodes,
           visibleLineMap: c.visible,
           stepData: ld,
