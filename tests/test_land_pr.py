@@ -3015,11 +3015,17 @@ BASELINE_ON_DISK = SCRIPT.parents[1] / RATCHET
 
 
 def _baseline(**over):
-    """A baseline of the committed file's shape; `over` replaces a top-level key or a moduleState list."""
+    """A baseline of the committed file's shape; `over` replaces a top-level key, or a moduleState or
+    layerExemptions list."""
     state = {"let": ["a:x"], "mutable": ["a:y"], "weak": ["a:w"], "memo": ["a:m"]}
-    state.update({k: over.pop(k) for k in list(over) if k in state})
+    exempt = {"staysUndeformed": ["ghost"], "turnsWithChord": ["lineDiagram/a:position"], "slicesMovedSolid": ["caps"],
+              "notAMeshOverlay": ["entities"], "notMadeByTheRegistry": ["ArrowLayer", "BuildingCamera"]}
+    for group in (state, exempt):
+        group.update({k: over.pop(k) for k in list(over) if k in group})
     doc = {"comment": "c", "kernelImporters": 14, "positionsImporters": 1, "known": 1, "requestRender": 11,
-           "idle": {"f.h5": 2}, "moduleState": state}
+           "idle": {"f.h5": 2}, "moduleState": state, "layerExemptions": exempt,
+           "allocates": ["R1 scrub: caps allocated", "R2 scale: caps allocated"],
+           "orderByHistory": ["lines,surfaces", "nodes,lines"]}
     return json.dumps({**doc, **over})
 
 
@@ -3052,6 +3058,11 @@ def _ratchet_pr(head, base=None, *, labels=(), row=None):
     pytest.param(_baseline(idle={"f.h5": 2, "new.h5": 0}), id="idle-new-fixture-at-zero"),
     pytest.param(_baseline(let=[], mutable=[], memo=[]), id="names-removed"),
     pytest.param(_baseline(weak=["a:w", "a:other"]), id="weak-grows"),
+    pytest.param(_baseline(staysUndeformed=[], turnsWithChord=[], slicesMovedSolid=[], notAMeshOverlay=[],
+                           notMadeByTheRegistry=["BuildingCamera"]), id="layer-exemptions-shrink"),
+    pytest.param(_baseline(allocates=["R2 scale: caps allocated"]), id="allocates-shrinks"),
+    pytest.param(_baseline(orderByHistory=["nodes,lines"]), id="orderByHistory-shrinks"),
+    pytest.param(_baseline(notMadeByTheRegistry=["BuildingCamera", "ArrowLayer"]), id="names-reordered"),
 ])
 def test_a_ratchet_that_does_not_rise_lands_without_a_label(head, capsys):
     gh, git = _ratchet_pr(head)
@@ -3070,6 +3081,32 @@ RAISES = {
     "let": (_baseline(let=["a:x", "a:z"]), r"moduleState\.let gains a:z"),
     "mutable": (_baseline(mutable=["a:z"]), r"moduleState\.mutable gains a:z"),  # swapped: the same length
     "memo": (_baseline(memo=["a:m", "a:z"]), r"moduleState\.memo gains a:z"),
+    "staysUndeformed": (_baseline(staysUndeformed=["ghost", "nodes"]), r"layerExemptions\.staysUndeformed gains nodes"),
+    "turnsWithChord": (_baseline(turnsWithChord=["lineDiagram/a:position", "loads/a:position"]),
+                       r"layerExemptions\.turnsWithChord gains loads/a:position"),
+    "slicesMovedSolid": (_baseline(slicesMovedSolid=["caps", "gauss"]), r"layerExemptions\.slicesMovedSolid gains gauss"),
+    "notAMeshOverlay": (_baseline(notAMeshOverlay=["entities", "loads"]),
+                        r"layerExemptions\.notAMeshOverlay gains loads"),
+    "notMadeByTheRegistry": (_baseline(notMadeByTheRegistry=["ArrowLayer", "BuildingCamera", "NewLayer"]),
+                             r"layerExemptions\.notMadeByTheRegistry gains NewLayer"),
+    "allocates": (_baseline(allocates=["R1 scrub: caps allocated", "R1 scrub: loads allocated", "R2 scale: caps allocated"]),
+                  r"allocates gains R1 scrub: loads allocated"),
+    "orderByHistory": (_baseline(orderByHistory=["lines,surfaces", "nodes,lines", "nodes,gauss"]),
+                       r"orderByHistory gains nodes,gauss"),
+    # One out, one in: the same length.
+    "staysUndeformed-swapped": (_baseline(staysUndeformed=["nodes"]), r"layerExemptions\.staysUndeformed gains nodes"),
+    "turnsWithChord-swapped": (_baseline(turnsWithChord=["lineDiagram/b:position"]),
+                               r"layerExemptions\.turnsWithChord gains lineDiagram/b:position"),
+    "slicesMovedSolid-swapped": (_baseline(slicesMovedSolid=["gauss"]), r"layerExemptions\.slicesMovedSolid gains gauss"),
+    "notAMeshOverlay-swapped": (_baseline(notAMeshOverlay=["loads"]), r"layerExemptions\.notAMeshOverlay gains loads"),
+    "notMadeByTheRegistry-swapped": (_baseline(notMadeByTheRegistry=["ArrowLayer", "NewLayer"]),
+                                     r"layerExemptions\.notMadeByTheRegistry gains NewLayer"),
+    "allocates-swapped": (_baseline(allocates=["R1 scrub: caps allocated", "R1 scrub: loads allocated"]),
+                          r"allocates gains R1 scrub: loads allocated"),
+    "orderByHistory-swapped": (_baseline(orderByHistory=["lines,surfaces", "nodes,gauss"]),
+                               r"orderByHistory gains nodes,gauss"),
+    "exemption-moved": (_baseline(slicesMovedSolid=[], staysUndeformed=["ghost", "caps"]),
+                        r"layerExemptions\.staysUndeformed gains caps"),
     "weak-to-mutable": (_baseline(weak=[], mutable=["a:y", "a:w"]), r"moduleState\.mutable gains a:w"),
 }
 
@@ -3077,6 +3114,8 @@ RAISES = {
 @pytest.mark.parametrize("head, message", RAISES.values(), ids=RAISES)
 def test_a_raised_ratchet_is_refused(head, message):
     """Revert-proof: with check 13's comparison removed, every case merges."""
+    gh, git = _ratchet_pr(head, labels=["ratchet-ok"])
+    assert _run(1218, gh, git) == 0
     gh, git = _ratchet_pr(head)
     with pytest.raises(land_pr.LandError, match=rf"check 13: #1218 raises .*{message}.*'ratchet-ok' label"):
         _run(1218, gh, git)
@@ -3095,6 +3134,13 @@ UNREADABLE = {
     "count-gone": _without("known"),
     "moduleState-gone": _without("moduleState"),
     "unknown-key": _baseline(newRatchet=3),
+    "layerExemptions-gone": _without("layerExemptions"),
+    "allocates-gone": _without("allocates"),
+    "orderByHistory-gone": _without("orderByHistory"),
+    "unknown-exemption": _baseline(layerExemptions={**json.loads(_baseline())["layerExemptions"], "drawsNothing": []}),
+    "exemption-gone": _baseline(layerExemptions={"staysUndeformed": ["ghost"]}),
+    "layerExemptions-is-a-list": _baseline(layerExemptions=["ghost"]),
+    "allocates-is-an-object": _baseline(allocates={"R1 scrub: caps allocated": "why"}),
     "count-is-a-string": _baseline(known="1"),
     "count-is-a-bool": _baseline(known=True),
     "count-is-negative": _baseline(known=-1),

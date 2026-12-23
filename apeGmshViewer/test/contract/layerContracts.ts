@@ -1,9 +1,11 @@
 // What each registered layer (src/renderer/layers/registry.ts) owes the deformed shape, and where a node is and goes: the
 // table and the two lookups layers.test.ts holds its rules C2-C4 with, and the replay of a saved bug (test/replay/replay.ts)
-// its movement probe.
+// its movement probe. The table's exemptions are held to scripts/adr0145-baseline.json `layerExemptions` when this module
+// loads, so neither reads one the file (and `land_pr.py` check 13) does not name.
 
 import type { LAYER_SPECS } from "../../src/renderer/layers/registry.ts";
 import type { Event, State } from "../../src/state/types.ts";
+import { BASELINE } from "./baseline.ts";
 import type { Opened } from "./headless.ts";
 
 /** What C2-C4 check of a registered layer beside its spec: how it is made to draw, and the property it holds instead of following the deformed shape linearly. */
@@ -38,7 +40,7 @@ export type LayerName = keyof typeof LAYER_SPECS;
 
 /**
  * Every registered layer's contract, by its registry name: tsc refuses a registry layer with no entry here. A layer
- * that is not an overlay on the analysis mesh says why, and C2-C4 do not run on it.
+ * that is not an overlay on the analysis mesh says why, and C2-C4 do not run on it. The exemptions may only shrink.
  */
 export const CONTRACTS: Record<LayerName, Contract | { notAMeshOverlay: string }> = {
   // ADR 0145 S8c: the faces (and, with the frames extruded, their slab) and their outline edges, on every drawn vertex.
@@ -73,6 +75,21 @@ export const CONTRACTS: Record<LayerName, Contract | { notAMeshOverlay: string }
   ghost: { on: [{ type: "setReferenceGhost", on: true }], staysUndeformed: "the reference ghost is the undeformed mesh, drawn beside the deformed one" },
   missingMarkers: { staysUndeformed: "drawn on the deformed shape at the drawn nodes that have no displacement, which it draws where they are (contour_nodata's stage erect)" },
 };
+
+/** Where `contracts` and scripts/adr0145-baseline.json `layerExemptions` differ: every key of an entry is an exemption, so a new kind counts too, but `on` and `onMovingNode`, which asks for more. */
+export function exemptionDrift(contracts: Readonly<Record<string, object>>): string[] {
+  const held = Object.entries(contracts).flatMap(([name, c]) =>
+    Object.entries(c as Contract).filter(([kind]) => kind !== "on" && kind !== "onMovingNode").map(([kind, v]) => `${kind}: ${name}${kind === "turnsWithChord" ? (v as { risers: string }).risers : ""}`),
+  );
+  const { notMadeByTheRegistry: _classes, ...byLayer } = BASELINE.layerExemptions; // layers.test.ts holds these
+  const named = Object.entries(byLayer).flatMap(([kind, names]) => names.map((n) => `${kind}: ${n}`));
+  return [
+    ...held.filter((x) => !named.includes(x)).map((x) => `new ${x}: a maintainer gate (ADR 0145 D8)`),
+    ...named.filter((x) => !held.includes(x)).map((x) => `gone ${x}: delete it from the file`),
+  ];
+}
+const drift = exemptionDrift(CONTRACTS);
+if (drift.length) throw new Error(`layerContracts.ts and scripts/adr0145-baseline.json layerExemptions differ: ${drift.join("; ")}`);
 
 /** The attributes that place a drawing. */
 export const POSITION_ATTRS = new Set(["position", "aTip", "aTipA", "aTipB", "instanceStart", "instanceEnd"]);

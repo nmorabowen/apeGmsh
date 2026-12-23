@@ -42,7 +42,8 @@ import { sliceSolids } from "../../src/state/slice.ts";
 import type { BlobStore } from "../../src/state/blobs.ts";
 import type { Event, State } from "../../src/state/types.ts";
 import { opened, tick, until, withThemeTarget } from "../contour/harness.ts";
-import { CONTRACTS, type Contract, type LayerName, nodalDisplacement, nodeLookup, POSITION_ATTRS } from "./layerContracts.ts";
+import { BASELINE } from "./baseline.ts";
+import { CONTRACTS, type Contract, exemptionDrift, type LayerName, nodalDisplacement, nodeLookup, POSITION_ATTRS } from "./layerContracts.ts";
 import { atomic, digest, MOVES, seedFor, walk, type Move } from "./moves.ts";
 import { LARGE } from "./largeModel.ts";
 import { makeReactionSet } from "../spec/reactions.ts";
@@ -89,7 +90,7 @@ const REGISTERED_CLASSES = new Set(
   }),
 );
 
-/** C1: layer classes the registry does not make, and why. */
+/** C1: layer classes the registry does not make, and why. May only shrink (`layerExemptions.notMadeByTheRegistry`). */
 const NOT_A_MESH_OVERLAY: Record<string, string> = {
   AemLayer: "draws its own rigid blocks from an AEM frame, deformed by the frame's scale (renderer/aem.ts)",
   AemArrowsLayer: "AEM frame glyphs, from the AEM frame",
@@ -282,6 +283,20 @@ test("C1: every layer class under src/renderer is registered, or named as no mes
   assert.deepEqual(unknown, [], "a new layer joins the registry (src/renderer/layers/registry.ts, and so every rule here), or says in NOT_A_MESH_OVERLAY why it is not a mesh overlay");
   const both = [...REGISTERED_CLASSES].filter((c) => c in NOT_A_MESH_OVERLAY);
   assert.deepEqual(both, [], "a registered layer is not also named as one the registry does not make");
+});
+
+test("the exemptions are the ones scripts/adr0145-baseline.json `layerExemptions` names", () => {
+  assert.deepEqual(exemptionDrift(CONTRACTS), []);
+  assert.deepEqual(Object.keys(NOT_A_MESH_OVERLAY).sort(), [...BASELINE.layerExemptions.notMadeByTheRegistry].sort(), "delete there the class that went; a new one is a maintainer gate (ADR 0145 D8)");
+});
+
+test("self-test: an exemption past the file, one that went and a new kind of one are each named", () => {
+  const drift = (over: Record<string, object>) => exemptionDrift({ ...CONTRACTS, ...over }).map((d) => d.split(":").slice(0, 2).join(":"));
+  assert.deepEqual(drift({ nodes: { staysUndeformed: "x" } }), ["new staysUndeformed: nodes"]);
+  assert.deepEqual(drift({ hinges: { notAMeshOverlay: "x" } }), ["new notAMeshOverlay: hinges"]);
+  assert.deepEqual(drift({ gauss: { skipsC4: true } }), ["new skipsC4: gauss"]);
+  assert.deepEqual(drift({ caps: {} }), ["gone slicesMovedSolid: caps"]);
+  assert.deepEqual(drift({ lineDiagram: { turnsWithChord: { risers: "/LineSegments#1:position" } } }), ["new turnsWithChord: lineDiagram/LineSegments#1", "gone turnsWithChord: lineDiagram/LineSegments#2"]);
 });
 
 test("C1: every registered layer's card is a move of the walks (test/contract/moves.ts), never a skip", () => {

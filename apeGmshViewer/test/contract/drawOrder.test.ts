@@ -11,6 +11,7 @@ import type { ParticleFrame } from "../../src/renderer/particles.ts";
 import type { Event } from "../../src/state/types.ts";
 import { drawnBy } from "./headless.ts";
 import { groupsOf, viewportOn } from "./meshDrawings.ts";
+import { BASELINE } from "./baseline.ts";
 import { differences, DRAW_ORDER, ORDER_BY_HISTORY, snapshot } from "./sceneSnapshot.ts";
 import { thick } from "./shellThickness.ts";
 
@@ -170,13 +171,14 @@ test("ORDER_BY_HISTORY only shrinks: each pair of layers is drawn in both orders
     "lines,surfaces": ["deform_2d", [OFFSETS(false)], [OFFSETS(true), OFFSETS(false)]],
   };
   assert.deepEqual(ORDER_BY_HISTORY.map(String).sort(), Object.keys(ways).sort(), "each pair has its two ways here");
+  assert.deepEqual([...BASELINE.orderByHistory].sort(), Object.keys(ways).sort(), "each pair is one scripts/adr0145-baseline.json `orderByHistory` names");
   for (const pair of ORDER_BY_HISTORY) {
     const [model, one, other] = ways[String(pair)]!;
     const a = await wayOf(model, one), b = await wayOf(model, other);
     assert.deepEqual(differences(a, b), [], `${pair}: one state, but for the order`);
     const layers = (s: typeof a) => s[DRAW_ORDER[0]]!.meta.split(" > ").flatMap((p) => pair.filter((l) => p.includes(`/${l}.root#0/`)));
     assert.deepEqual([...new Set(layers(a))].sort(), [...pair].sort(), `${pair}: both are drawn`);
-    assert.notDeepEqual(layers(a), layers(b), `${pair}: fixed, delete it from ORDER_BY_HISTORY`);
+    assert.notDeepEqual(layers(a), layers(b), `${pair}: fixed, delete it from scripts/adr0145-baseline.json \`orderByHistory\`, and its two ways here`);
   }
 });
 

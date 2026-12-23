@@ -19,6 +19,7 @@
 
 import * as THREE from "three";
 import { WebGLRenderLists } from "three/src/renderers/webgl/WebGLRenderLists.js";
+import { BASELINE } from "./baseline.ts";
 
 export interface Drawable {
   /** type, placement, draw range, instance count and material look, as one string */
@@ -140,11 +141,10 @@ function drawOrder(root: THREE.Object3D, drawn: readonly { o: THREE.Object3D; pa
  * ways to one state may differ in it: `differences` leaves out these pairs, and no other. It was so before the mesh's lines
  * were a layer (#3455). It shows only where the two tie in depth, 4 pixels at most (#3456): the faces are offset behind the
  * lines on them (polygonOffset). May only shrink: test/contract/drawOrder.test.ts shows each pair in both orders, so a fixed one fails.
+ * The pairs are scripts/adr0145-baseline.json `orderByHistory` (a new one is a maintainer gate):
+ * - lines and surfaces: the offsets switch builds the lines again (they run between their clear ends), not the faces.
  */
-export const ORDER_BY_HISTORY: readonly (readonly [string, string])[] = [
-  // The offsets switch builds the lines again (they run between their clear ends), not the faces.
-  ["lines", "surfaces"],
-];
+export const ORDER_BY_HISTORY: readonly (readonly string[])[] = BASELINE.orderByHistory.map((pair) => pair.split(","));
 const layerOf = (path: string): string => /\/(\w+)\.root#0\//.exec(path)?.[1] ?? path;
 const byHistory = (p: string, q: string): boolean => ORDER_BY_HISTORY.some((pair) => pair.includes(layerOf(p)) && pair.includes(layerOf(q)) && layerOf(p) !== layerOf(q));
 
