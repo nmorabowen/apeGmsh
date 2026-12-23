@@ -253,9 +253,9 @@ td.f-value { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 }
 body[data-mode="view"]:has(#empty[hidden]) #brand-mark { display: block; }
 body[data-rail-collapsed="true"] #brand-mark { right: 24px; }
-/* Where the Windows menu moves against the rail (#1762, below), the mark steps above it. */
-@media (min-width: 1060px) and (max-width: 1560px) {
-  body:not([data-rail-collapsed="true"]) #brand-mark { bottom: 60px; }
+/* With the rail open there is room beside the Windows menu and the selection bar only in a wide window; else it sits above them. */
+@media (max-width: 1660px) {
+  body:not([data-rail-collapsed="true"]) #brand-mark { bottom: 100px; }
 }
 .empty-card {
   padding: 26px 34px; border-radius: 14px; text-align: center;
