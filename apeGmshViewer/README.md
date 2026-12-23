@@ -23,7 +23,7 @@ this directory, then run the `.exe` it writes:
 cd apeGmshViewer
 npm ci
 npm run dist        # writes out/installer/apeGmshViewer Setup <version>.exe
-& ".\out\installer\apeGmshViewer Setup 0.0.1.exe"
+& ".\out\installer\apeGmshViewer Setup 0.1.0.exe"
 ```
 
 To try it without installing, `npm start -- path\to\model.h5` runs it from the
