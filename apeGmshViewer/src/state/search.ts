@@ -282,6 +282,11 @@ export function elementsOfDecl(s: State, path: DeclPath): readonly DeclPath[] {
   return indexOfModel(s).elementsByDecl.get(path) ?? [];
 }
 
+/** The elements in no physical group: an isolate of groups hides them too (#3421). */
+export function ungroupedElementsOf(s: State): DeclPath[] {
+  return Object.values(s.decls).filter((d) => d.element?.groups.length === 0).map((d) => d.path);
+}
+
 /**
  * Every element `DeclPath` that the current `s.selection.decls` highlights and
  * frames in the 3D viewport (expanding any selected group, label, material,
@@ -765,7 +770,7 @@ function matchTermOnDecl(s: State, idx: ModelIndex, hiddenSet: ReadonlySet<DeclP
       return false;
     }
     case "visibility": {
-      const isHid = s.visibility.hidden.includes(d.path) || (d.kind === "element" && hiddenSet.has(d.path));
+      const isHid = (d.kind === "element" ? hiddenSet.has(d.path) : s.visibility.hidden.includes(d.path));
       if (low === "hidden" || low === "off") {
         return isHid;
       }
@@ -800,10 +805,10 @@ function matchTermOnDecl(s: State, idx: ModelIndex, hiddenSet: ReadonlySet<DeclP
         if (matchString(d.type, "force", ":") || d.element?.metas.some((m) => matchString(m.type, "force", ":"))) return true;
       }
       if (low === "hidden") {
-        return s.visibility.hidden.includes(d.path) || (d.kind === "element" && hiddenSet.has(d.path));
+        return (d.kind === "element" ? hiddenSet.has(d.path) : s.visibility.hidden.includes(d.path));
       }
       if (low === "visible" || low === "shown") {
-        return !(s.visibility.hidden.includes(d.path) || (d.kind === "element" && hiddenSet.has(d.path)));
+        return !((d.kind === "element" ? hiddenSet.has(d.path) : s.visibility.hidden.includes(d.path)));
       }
       if (matchString(d.name, val, ":") || matchString(d.type, val, ":") || matchString(d.path, val, ":") || matchString(d.kind, val, "=")) {
         return true;

@@ -26,6 +26,7 @@ import type { ResolvedFiles } from "./files.ts";
 import { defaultOpacity } from "../state/reduce.ts";
 import type { BlobStore } from "../state/blobs.ts";
 import { cmapLabel, isBuiltinCmap, MAGNITUDE, specCmapOf } from "../state/contour.ts";
+import { ungroupedElementsOf } from "../state/search.ts";
 import { compareUserPickOf, compareUserRequestOf } from "../state/selectors.ts";
 import type { Store } from "../state/store.ts";
 import type { BuildingView, CameraPose, DeclPath, Event, Offer, OfferIn, State, Vec3, ViewMemo } from "../state/types.ts";
@@ -455,7 +456,8 @@ export function viewShotOf(s: State, pose: CameraPose): { shot: SpecShot; outsid
   const hidden = new Set(s.visibility.hidden);
   const groups = groupPaths(s);
   const kept = groups.filter((p) => !hidden.has(p));
-  const isolates = hidden.size > 0 && kept.length > 0 && groups.length - kept.length === hidden.size;
+  const loose = ungroupedElementsOf(s);
+  const isolates = hidden.size > 0 && kept.length > 0 && groups.length - kept.length + loose.length === hidden.size && loose.every((e) => hidden.has(e));
   if (hidden.size > 0 && !isolates) outside.push(`${hidden.size} hidden declarations that are not an isolate of physical groups`);
 
   const cuts = s.clip.applyCuts ? s.clip.planes.filter((p) => p.active) : [];
@@ -500,9 +502,9 @@ function unitPlane(c: { normal: Vec3; offset: number; flip: boolean }): { normal
   return { normal: c.normal.map((x) => x / m), offset: c.offset / m, flip: c.flip };
 }
 
-/** A plan's view without its planes: an isolate as a set, and an isolate of every group as what it is, no isolate. */
-function planKey(p: ShotPlan, groups: readonly string[]): string {
-  const everyGroup = (decls: readonly string[]) => groups.length > 0 && groups.every((g) => decls.includes(g));
+/** A plan's view without its planes: an isolate as a set, and an isolate of every group as what it is, no isolate, unless the model has `ungrouped` elements for it to hide. */
+function planKey(p: ShotPlan, groups: readonly string[], ungrouped: boolean): string {
+  const everyGroup = (decls: readonly string[]) => !ungrouped && groups.length > 0 && groups.every((g) => decls.includes(g));
   return JSON.stringify({
     phase: p.phase,
     events: p.events.filter((e) => !(e.type === "isolate" && everyGroup(e.decls))).map((e) => (e.type === "isolate" ? { ...e, decls: [...e.decls].sort() } : e)),
@@ -512,13 +514,13 @@ function planKey(p: ShotPlan, groups: readonly string[]): string {
   });
 }
 
-/** Two shots of one set draw one view (INV-2), the camera aside. */
-export function sameView(a: SpecShot, b: SpecShot, d: SetDescription): boolean {
+/** Two shots of one set draw one view (INV-2), the camera aside. `ungrouped`: the model has elements in no group. */
+export function sameView(a: SpecShot, b: SpecShot, d: SetDescription, ungrouped = false): boolean {
   const pa = compileShot(a, d);
   const pb = compileShot(b, d);
   if (!pa.ok || !pb.ok) return false;
   const groups = d.groups.map((g) => g.path);
-  if (planKey(pa.plan, groups) !== planKey(pb.plan, groups) || pa.plan.clip.length !== pb.plan.clip.length) return false;
+  if (planKey(pa.plan, groups, ungrouped) !== planKey(pb.plan, groups, ungrouped) || pa.plan.clip.length !== pb.plan.clip.length) return false;
   return pa.plan.clip.every((c, i) => {
     const u = unitPlane(c);
     const v = unitPlane(pb.plan.clip[i]!);
@@ -580,7 +582,7 @@ export function snapshotOf(s: State, pose: CameraPose | null, size: [number, num
     same(applied.files.results, results, applied.fold) &&
     samePoseWithin(applied.pose, pose) &&
     // G3: the window draws an auto-scaled deform at the number; the offer's words leave it out, and the manifest recomputes it.
-    sameView(drawnShot(applied), derived, describe(s))
+    sameView(drawnShot(applied), derived, describe(s), ungroupedElementsOf(s).length > 0)
   ) {
     shot = { ...applied.shot, chrome: "app", layers: WINDOW_LAYERS, background: "theme" };
   }

@@ -31,7 +31,7 @@ import { reduceVariants } from "./reduce/variants.ts";
 import { reduceWindows } from "./reduce/windows.ts";
 import { reduceWorkspace, workspaceForAnotherModel } from "./reduce/workspace.ts";
 import { savedSets, setTargets } from "./workspace.ts";
-import { elementsOfDecl, selectedElementsOf } from "./search.ts";
+import { elementsOfDecl, selectedElementsOf, ungroupedElementsOf } from "./search.ts";
 import {
   combinationFieldsOf,
   combinationRequestOf,
@@ -685,16 +685,17 @@ function reduceEvent(s: State, e: Event): State {
     case "hover":
       return syncLineDiagramDerived({ ...s, hover: e.at });
     case "setHidden": {
+      const named = new Set(e.decls);
       const hidden = e.hidden
         ? uniq([...s.visibility.hidden, ...e.decls])
-        : s.visibility.hidden.filter((d) => !e.decls.includes(d));
+        : s.visibility.hidden.filter((d) => !named.has(d));
       return { ...s, visibility: { ...s.visibility, hidden } };
     }
     case "isolate": {
       const allGroups = e.decls.length > 0 && e.decls.every((d) => s.decls[d]?.kind === "physical_group");
       if (allGroups) {
         const keep = new Set(e.decls);
-        return { ...s, visibility: { ...s.visibility, hidden: groupPaths(s).filter((p) => !keep.has(p)) } };
+        return { ...s, visibility: { ...s.visibility, hidden: [...groupPaths(s).filter((p) => !keep.has(p)), ...ungroupedElementsOf(s)] } };
       }
       const keepElems = new Set<DeclPath>();
       for (const d of e.decls) {
