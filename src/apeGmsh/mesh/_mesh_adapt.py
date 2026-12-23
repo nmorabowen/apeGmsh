@@ -53,6 +53,7 @@ import gmsh
 import numpy as np
 from numpy import ndarray
 
+from ..core._compose_errors import chain_phase_guard, raise_if_no_live_kernel
 from ._element_types import TOPOLOGY_BY_CODE
 
 if TYPE_CHECKING:
@@ -923,10 +924,6 @@ class _Adapt:
             anything is written.
         """
         parent = self._mesh._parent
-        from apeGmsh.core._compose_errors import (
-            chain_phase_guard,
-            raise_if_no_live_kernel,
-        )
         chain_phase_guard(parent, "g.mesh.adapt.apply")
         raise_if_no_live_kernel(parent, "g.mesh.adapt.apply()")
 
@@ -1229,10 +1226,6 @@ class _Adapt:
         nothing.  Refuses an order-2 mesh: optimise, then raise the order.
         """
         parent = self._mesh._parent
-        from apeGmsh.core._compose_errors import (
-            chain_phase_guard,
-            raise_if_no_live_kernel,
-        )
         chain_phase_guard(parent, "g.mesh.adapt.optimize_slivers")
         raise_if_no_live_kernel(parent, "g.mesh.adapt.optimize_slivers()")
         if isinstance(niter, bool) or not isinstance(niter, int) or niter < 1:
@@ -1258,7 +1251,6 @@ class _Adapt:
         Returns the worst value.  The error names the worst element and
         how many sit below the floor.
         """
-        from apeGmsh.core._compose_errors import raise_if_no_live_kernel
         raise_if_no_live_kernel(self._mesh._parent, "g.mesh.adapt.check_quality()")
         if isinstance(floor, bool) or not isinstance(floor, (int, float)):
             raise TypeError(f"check_quality: floor must be a number, got {floor!r}.")
@@ -1296,7 +1288,6 @@ class _Adapt:
         mesh has nothing to check.  Returns the number of mid-edge nodes
         checked.
         """
-        from apeGmsh.core._compose_errors import raise_if_no_live_kernel
         raise_if_no_live_kernel(
             self._mesh._parent, "g.mesh.adapt.check_straight_order2()")
         hoo = gmsh.option.getNumber("Mesh.HighOrderOptimize")
