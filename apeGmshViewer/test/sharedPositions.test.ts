@@ -1,20 +1,27 @@
-// The faces follow the deformed shape after a selection is cleared and after a pick image is dropped (2026-12-17).
+// Who frees which position buffer on the GPU when a drawing over the faces goes away.
 //
-// Both draw from the faces' own position attribute. Disposing them made three delete the faces' GPU buffer: the
-// faces kept drawing the deleted one, at the old scale, while every later move went to a new buffer. The oracle is
-// three's own bookkeeping (WebGLAttributes, WebGLGeometries) over a GL that records what is created and deleted.
+// The pick image draws from the faces' own position attribute. Disposing it made three delete the faces' GPU buffer: the
+// faces kept drawing the deleted one, at the old scale, while every later move went to a new buffer (2026-12-17). The
+// selection's fill has positions of its own (highlight.ts, #3440), so clearing it must free them: borrowed, they would
+// stay on the GPU after every selection. The oracle is three's own bookkeeping (WebGLAttributes, WebGLGeometries) over a
+// GL that records what is created and deleted.
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import * as THREE from "three";
 import { WebGLAttributes } from "three/src/renderers/webgl/WebGLAttributes.js";
 import { WebGLGeometries } from "three/src/renderers/webgl/WebGLGeometries.js";
+import { HighlightLayer } from "../src/renderer/highlight.ts";
 import { ClickPicker, type PickSource } from "../src/renderer/picking.ts";
-import { highlightObjects } from "../src/renderer/selection.ts";
+import { elementsOf, viewportOn } from "./contract/meshDrawings.ts";
 
-/** three's GPU bookkeeping, with the faces uploaded; `draw` is what a frame does to a geometry's buffers. */
-function gpu() {
+const closers: (() => void)[] = [];
+after(() => closers.forEach((close) => close()));
+
+/** three's GPU bookkeeping, with `faces` uploaded; `draw` is what a frame does to a geometry's buffers, `live` the buffers not deleted. */
+function gpu(faces = new THREE.Mesh(new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(new Float32Array(18), 3)))) {
   const deleted: object[] = [];
-  const gl = { ARRAY_BUFFER: 1, FLOAT: 2, UNSIGNED_INT: 3, createBuffer: () => ({}), bindBuffer() {}, bufferData() {}, bufferSubData() {}, deleteBuffer: (b: object) => void deleted.push(b) };
+  let created = 0;
+  const gl = { ARRAY_BUFFER: 1, FLOAT: 2, UNSIGNED_INT: 3, createBuffer: () => ({ id: created++ }), bindBuffer() {}, bufferData() {}, bufferSubData() {}, deleteBuffer: (b: object) => void deleted.push(b) };
   const attributes = new (WebGLAttributes as unknown as new (gl: unknown) => { get(a: unknown): { buffer: object } | undefined; update(a: unknown, t: number): void })(gl);
   const geometries = new (WebGLGeometries as unknown as new (...a: unknown[]) => { get(o: unknown, g: THREE.BufferGeometry): void; update(g: THREE.BufferGeometry): void })(
     gl,
@@ -29,7 +36,6 @@ function gpu() {
     geometries.update(g);
     if (g.index) attributes.update(g.index, 1);
   };
-  const faces = new THREE.Mesh(new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(new Float32Array(18), 3)));
   draw(faces);
   const positions = faces.geometry.getAttribute("position") as THREE.BufferAttribute;
   const buffer = attributes.get(positions)!.buffer;
@@ -37,22 +43,30 @@ function gpu() {
     assert.ok(!deleted.includes(buffer), `${what}: the faces' buffer is not deleted`);
     assert.equal(attributes.get(positions)?.buffer, buffer, `${what}: a move still reaches the buffer the faces draw from`);
   };
-  return { draw, faces, positions, deleted, kept };
+  return { draw, positions, deleted, kept, bufferOf: (a: unknown) => attributes.get(a)?.buffer, live: () => created - deleted.length };
 }
 
-test("clearing a selection leaves the faces' buffer to the faces", () => {
-  const { draw, positions, deleted, kept, faces } = gpu();
-  const none = new Float32Array(0);
-  const unused = () => assert.fail("no line and no point is selected");
-  const [fill] = highlightObjects(positions, Uint32Array.from([0, 1, 2]), none, none, none, unused, unused);
-  assert.equal((fill as THREE.Mesh).geometry.getAttribute("position"), positions, "the fill draws from the faces' buffer");
-  draw(fill!);
-  (fill as THREE.Mesh).geometry.dispose();
-  assert.equal(deleted.length, 1, "the fill's own index goes");
-  kept("selection cleared");
-  // The owner still frees it.
-  faces.geometry.dispose();
-  assert.equal(deleted.length, 2, "the faces' dispose deletes their buffer");
+test("clearing a selection frees the highlight's fill and leaves the faces' buffer to the faces", async () => {
+  const { h, v, go } = await viewportOn(closers, "contour_staged.h5", "contour_staged.results.h5");
+  const { surfaces, highlight } = v.viewport.layers.layers;
+  assert.ok(highlight instanceof HighlightLayer, "the viewport's own highlight layer");
+  const { draw, positions, deleted, kept, bufferOf, live } = gpu(surfaces.faces!);
+  const before = live();
+  const decls = elementsOf(h.store.get()).slice(0, 2);
+  for (let cycle = 1; cycle <= 20; cycle++) {
+    await go([{ type: "selectDecls", decls }]);
+    highlight.root.traverse(draw);
+    const fill = highlight.root.children.find((o) => o instanceof THREE.Mesh && !("isLineSegments2" in o)) as THREE.Mesh;
+    const own = fill.geometry.getAttribute("position");
+    assert.notEqual(own, positions, "the fill has positions of its own");
+    const buffer = bufferOf(own);
+    assert.ok(buffer && !deleted.includes(buffer), "the fill is on the GPU");
+    await go([{ type: "clearSelection", kind: "element" }]);
+    assert.equal(highlight.root.children.length, 0, "nothing is highlighted");
+    assert.ok(deleted.includes(buffer), `selection ${cycle} cleared: the fill's positions are freed`);
+    assert.equal(live(), before, `selection ${cycle} cleared: no buffer is left behind`);
+    kept(`selection ${cycle} cleared`);
+  }
 });
 
 test("dropping a pick image leaves the faces' buffer to the faces", () => {
