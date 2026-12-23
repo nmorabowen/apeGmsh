@@ -53,7 +53,6 @@ import gmsh
 import numpy as np
 from numpy import ndarray
 
-from ..core._compose_errors import chain_phase_guard, raise_if_no_live_kernel
 from ._element_types import TOPOLOGY_BY_CODE
 
 if TYPE_CHECKING:
@@ -654,6 +653,27 @@ class _Adapt:
     def __init__(self, parent_mesh: "Mesh") -> None:
         self._mesh = parent_mesh
 
+    def _guard(self, op: str, *, mutates: bool) -> None:
+        """Refuse a session whose gmsh model is not this mesh's to use.
+
+        A verb that mutates the mesh or its size sources is refused once
+        the session has a broker (INV-1); every verb is refused on an
+        ``apeGmsh.from_h5`` session, which has no gmsh model of its own.
+
+        The one place this module imports the guards, and it does so
+        lazily: a module-level import adds a ``mesh -> core`` edge
+        (``tests/test_import_dag_polarity.py``), and one import per verb
+        grows the lazy share (``tests/test_lazy_import_ratchet.py``).
+        """
+        from apeGmsh.core._compose_errors import (
+            chain_phase_guard,
+            raise_if_no_live_kernel,
+        )
+        parent = self._mesh._parent
+        if mutates:
+            chain_phase_guard(parent, f"g.mesh.adapt.{op}")
+        raise_if_no_live_kernel(parent, f"g.mesh.adapt.{op}()")
+
     # ------------------------------------------------------------------
     # size_field — a read of iteration k's broker
     # ------------------------------------------------------------------
@@ -923,9 +943,7 @@ class _Adapt:
             session that has not ended).  Every warning fires before
             anything is written.
         """
-        parent = self._mesh._parent
-        chain_phase_guard(parent, "g.mesh.adapt.apply")
-        raise_if_no_live_kernel(parent, "g.mesh.adapt.apply()")
+        self._guard("apply", mutates=True)
 
         model_dim = int(gmsh.model.getDimension())
         recipe = self._mesh.recipe
@@ -1225,9 +1243,7 @@ class _Adapt:
         :meth:`size_field` reads it.  3-D only; on a 2-D mesh it does
         nothing.  Refuses an order-2 mesh: optimise, then raise the order.
         """
-        parent = self._mesh._parent
-        chain_phase_guard(parent, "g.mesh.adapt.optimize_slivers")
-        raise_if_no_live_kernel(parent, "g.mesh.adapt.optimize_slivers()")
+        self._guard("optimize_slivers", mutates=True)
         if isinstance(niter, bool) or not isinstance(niter, int) or niter < 1:
             raise ValueError(f"optimize_slivers: niter must be an int >= 1, got {niter!r}.")
         types, _, _ = gmsh.model.mesh.getElements(3)
@@ -1251,7 +1267,7 @@ class _Adapt:
         Returns the worst value.  The error names the worst element and
         how many sit below the floor.
         """
-        raise_if_no_live_kernel(self._mesh._parent, "g.mesh.adapt.check_quality()")
+        self._guard("check_quality", mutates=False)
         if isinstance(floor, bool) or not isinstance(floor, (int, float)):
             raise TypeError(f"check_quality: floor must be a number, got {floor!r}.")
         if not (0.0 < float(floor) <= 1.0):
@@ -1288,8 +1304,7 @@ class _Adapt:
         mesh has nothing to check.  Returns the number of mid-edge nodes
         checked.
         """
-        raise_if_no_live_kernel(
-            self._mesh._parent, "g.mesh.adapt.check_straight_order2()")
+        self._guard("check_straight_order2", mutates=False)
         hoo = gmsh.option.getNumber("Mesh.HighOrderOptimize")
         if hoo != 0:
             raise MeshAdaptError(

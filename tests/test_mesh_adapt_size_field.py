@@ -1435,3 +1435,20 @@ class TestQuality:
             g.mesh.queries.get_fem_data()
             with pytest.raises(ChainPhaseError, match="optimize_slivers"):
                 g.mesh.adapt.optimize_slivers()
+
+    def test_check_quality_refuses_a_session_loaded_from_h5(self, tmp_path):
+        """It has no gmsh model: it must not grade another session's mesh."""
+        path = tmp_path / "saved.h5"
+        with _session("adapt_saved") as g:
+            _box_plate()
+            g.mesh.generation.generate(3)
+            g.mesh.queries.get_fem_data().to_h5(str(path))
+        loaded = apeGmsh.from_h5(path)
+        with _session("adapt_other") as other:
+            _box_plate()
+            other.mesh.generation.generate(3)
+            # gmsh holds a mesh this check would accept.
+            assert other.mesh.adapt.check_quality(1e-6) > 0
+            with pytest.raises(ChainPhaseError,
+                               match=r"check_quality\(\) requires a live gmsh"):
+                loaded.mesh.adapt.check_quality(1e-6)

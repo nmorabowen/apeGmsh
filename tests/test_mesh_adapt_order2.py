@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 
 from apeGmsh import apeGmsh
+from apeGmsh.core._compose_errors import ChainPhaseError
 from apeGmsh.mesh._mesh_adapt import MeshAdaptError
 
 #: gmsh's tet10 and tri6 mid-edge nodes, by the corner pair they split.
@@ -178,6 +179,25 @@ class TestStraightTet10:
             g.mesh.generation.set_order(2)
             with pytest.raises(MeshAdaptError, match="then raise the order"):
                 g.mesh.adapt.optimize_slivers()
+
+    def test_refuses_a_session_loaded_from_h5(self, tmp_path):
+        """It has no gmsh model: it must not vouch for another session's mesh."""
+        path = tmp_path / "saved.h5"
+        with _session("o2_saved") as g:
+            _box_plate()
+            g.mesh.generation.generate(3)
+            g.mesh.queries.get_fem_data().to_h5(str(path))
+        loaded = apeGmsh.from_h5(path)
+        with _session("o2_other") as other:
+            _box_plate()
+            other.mesh.generation.generate(3)
+            other.mesh.generation.set_order(2)
+            # gmsh holds a mesh this check would accept.
+            assert other.mesh.adapt.check_straight_order2() > 0
+            with pytest.raises(
+                    ChainPhaseError,
+                    match=r"check_straight_order2\(\) requires a live gmsh"):
+                loaded.mesh.adapt.check_straight_order2()
 
 
 class TestStraightTri6:
