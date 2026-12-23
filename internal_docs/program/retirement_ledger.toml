@@ -26,41 +26,6 @@
 # charter, "policy" when it is a proposed default the maintainer has not ruled
 # on (X4-a anchors those to 2026-10-12). source names where it comes from.
 
-# --- V4 KEEP: leaves when apeGmshViewer hosts interactive results ---------
-
-# --- V5 / known gaps -------------------------------------------------------
-
-[[row]]
-id = "modeldata-gaps-g1-g5"
-kind = "gap"
-symbols = ["src/apeGmsh/opensees/model_data.py::ModelData"]
-paths = ["internal_docs/program/x1_modeldata_inventory.md"]
-trigger = "K19 decision on ModelData (PROGRAM.md section 10); gaps G1-G5 close with the class"
-review_by = 2027-01-10
-basis = "policy"
-source = "x1_modeldata_inventory.md G1-G5; review_by proposed by X4-a"
-
-# --- Inventory -------------------------------------------------------------
-
-[[row]]
-id = "grandfathered-fork-members"
-kind = "inventory"
-symbols = ["tests/opensees/warrant_rows.py::GRANDFATHERED_FORK_MEMBERS"]
-trigger = "each member leaves or gains a warrant row (ADR 0121 D4); the set reaches empty"
-review_by = 2027-01-10
-basis = "policy"
-source = "#1199 X4 ruling 1 (must be dated); review_by proposed by X4-a"
-
-# --- Studio spin-out -------------------------------------------------------
-
-[[row]]
-id = "studio-spin-out"
-kind = "spin-out"
-paths = ["src/apeGmsh/studio/"]
-expires = 2027-01-12
-basis = "ruling"
-source = "#1199 X4 ruling 5: X4-a landed 2026-10-13 (6e14c894), so landing date + 60 days = 2026-12-12 (coordinator amendment on #1807); re-dated +30 days to 2027-01-12 by the maintainer on 2026-12-13 (spin-out not done)"
-
 # --- Facades and deprecated aliases ----------------------------------------
 
 [[row]]
@@ -74,14 +39,6 @@ paths = [
 expires = 2027-01-10
 basis = "policy"
 source = "card #1806 seed row; expiry = 90 days, proposed by X4-a"
-
-[[row]]
-id = "facade-core-rebar-composite"
-kind = "facade"
-paths = ["src/apeGmsh/core/RebarComposite.py"]
-expires = 2027-01-11
-basis = "ruling"
-source = "maintainer ruling on #1809 (2026-10-13): g.rebar moved to rebar/_composite.py (X4-e); expiry = landing + 90 days, dated from PR open 2026-10-13 (re-date to the merge day + 90 if it lands later)"
 
 [[row]]
 id = "deprecated-constraints-mortar"
@@ -103,26 +60,3 @@ symbols = [
 expires = 2027-01-10
 basis = "policy"
 source = "card #1806 seed row; expiry = 90 days, proposed by X4-a"
-
-# --- Shadow paths (PROGRAM.md section 8: 30 days without a flip) -----------
-
-# --- xfail ledger (KC4: shrink-only, zero within 60 days) ------------------
-
-[[row]]
-id = "xfail-tag-plan-oracle"
-kind = "xfail"
-texts = [
-    'tests/opensees/contract/test_tag_plan_oracle.py::reason=f"{family}: tags still minted at emit time"',
-    'tests/opensees/contract/test_tag_plan_oracle.py::reason="families still pending: "',
-]
-expires = 2027-01-11
-basis = "ruling"
-source = "maintainer re-date 2026-12-12 (human-gate): expired 2026-12-11 with its xfails still present; first date from the maintainer ruling on #1819 (2026-10-12, recorded on #1199)"
-
-[[row]]
-id = "xfail-partitioned-parallel-plain"
-kind = "xfail"
-texts = ['tests/opensees/integration/test_emit_partitioned_auto_numberer_and_system.py::"ADR 0027 INV-5 amendment 2026-05-26: numberer ParallelPlain "']
-expires = 2027-01-11
-basis = "ruling"
-source = "maintainer re-date 2026-12-12 (human-gate): expired 2026-12-11 with its xfail still present; first date from PROGRAM.md section 8 KC4 (60 days from 2026-10-12, X4-a)"

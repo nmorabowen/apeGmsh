@@ -50,7 +50,6 @@ _FILES = {
         "sections/_inspector.py",
         "sections/_properties.py",
     ),
-    "rebar": ("core/RebarComposite.py",),
 }
 _TRANSCODERS = "results/transcoders"
 _RESULTS = "results/Results.py"
