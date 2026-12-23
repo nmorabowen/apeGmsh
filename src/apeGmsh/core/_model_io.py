@@ -480,7 +480,12 @@ class _DXFImporter:
                 if entity.dxftype() in self._CONVERTERS
             } | {"_unmatched"})
 
-        before = {dt for dt in gmsh.model.occ.getEntities() if dt[0] < 2}
+        # Both lists: the kernel's may be ahead of the last synchronize,
+        # and an imported mesh is in the model's only.
+        before = {
+            dt for dt in gmsh.model.occ.getEntities() + gmsh.model.getEntities()
+            if dt[0] < 2
+        }
 
         # Convert entities
         for entity in msp:
@@ -607,7 +612,7 @@ class _DXFImporter:
         inherited: dict[tuple[int, int], dict] = {}
         for tag in (t for d, t in before if d == 1 and images is not None):
             old_meta = meta.pop((1, tag), None)
-            for t in images.get(tag, []):
+            for t in images.get(tag, [tag]):
                 prior.add(t)
                 if old_meta is not None:
                     inherited[(1, t)] = old_meta
@@ -1233,7 +1238,20 @@ class _IO:
         automatically.
 
         Supported DXF entity types: ``LINE``, ``ARC``, ``CIRCLE``,
-        ``LWPOLYLINE``, ``POLYLINE``, ``SPLINE``, ``POINT``.
+        ``ELLIPSE``, ``LWPOLYLINE`` and ``POLYLINE`` (arc segments
+        included), ``SPLINE``, ``POINT``.  Curves are placed by their
+        extrusion vector, so a mirrored drawing imports where CAD shows
+        it.  A spline given by fit points only is interpolated the way
+        ``ezdxf`` reproduces CAD's.
+
+        Anything else in the drawing is not imported, and a
+        ``WarnDxfEntitySkipped`` names it: one warning per entity type
+        with its count and layers, and one for all text, dimensions,
+        hatches and block references together.  Blocks are not expanded.
+
+        Curves that cross or meet are split there.  Each piece stays on
+        its parent's layer, and a physical group the model already had
+        follows the pieces of its curves.
 
         Parameters
         ----------
@@ -1255,7 +1273,8 @@ class _IO:
             ``{layer_name: {dim: [tag, ...]}}``
 
             Each key is a DXF layer name.  Values map entity dimension
-            to lists of Gmsh tags created from that layer.
+            to lists of Gmsh tags created from that layer.  Curves that
+            were in the model before the import are not listed.
 
         Example
         -------
