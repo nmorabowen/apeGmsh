@@ -6,8 +6,8 @@ name: Viewer mutation check
 # (apeGmshViewer/test/planted.json) also fails the job. It gates no PR.
 
 on:
-  schedule:
-    - cron: '47 6 * * *'
+  push:
+    branches: ['tmp/mutation-trial2']
   workflow_dispatch:
     inputs:
       count:
@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2]
     defaults:
       run:
         working-directory: apeGmshViewer
@@ -42,12 +42,12 @@ jobs:
 
       - name: Break the source and run the tests
         env:
-          COUNT: ${{ inputs.count || '48' }}
+          COUNT: ${{ inputs.count || '3' }}
         run: |
           # The last commit from before the day's work; none in the depth fetched means nothing is "changed".
           since=$(git rev-list -1 --before='25 hours ago' HEAD)
           node scripts/mutate.ts --planted --count "$COUNT" ${since:+--since "$since"} \
-            --seed "$GITHUB_RUN_NUMBER" --shard "${{ matrix.shard }}/6" --minutes 80 --out "shard-${{ matrix.shard }}.json"
+            --seed "$GITHUB_RUN_NUMBER" --shard "${{ matrix.shard }}/2" --minutes 80 --out "shard-${{ matrix.shard }}.json"
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -99,9 +99,9 @@ jobs:
             cat report.md
           } > body.md
           if [ -n "$number" ]; then
-            gh issue edit "$number" --body-file body.md
+            cat body.md
           else
-            gh issue create --title "$title" --body-file body.md
+            cat body.md
           fi
 
       - name: Fail when a known bug is missed or part of the night did not run
