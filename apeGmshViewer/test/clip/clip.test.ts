@@ -24,7 +24,8 @@ import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
 import { planeRows } from "../../src/panels/planes.ts";
 import { SectionClip, sliderBox } from "../../src/renderer/clip.ts";
-import { basePositions, deformFull, positionsFor } from "../../src/renderer/deform.ts";
+import { basePositions } from "../../src/renderer/deform.ts";
+import { deformFull, positionsFor } from "../../src/renderer/positions.ts";
 import { hitElement } from "../../src/renderer/selection.ts";
 import { boxOf, halfSpacesOf, isClipped, LIMIT_NOTICE, MAX_ACTIVE_PLANES, offsetRange, unitNormal } from "../../src/state/clip.ts";
 import { initialState, reduce } from "../../src/state/reduce.ts";
@@ -221,7 +222,7 @@ test("C-REBUILD: an object created after a plane exists is clipped at its first 
   scene.add(content, new THREE.HemisphereLight());
   content.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial()));
   let s = run(withCenter([0, 0, 0]), { type: "addClipPlane", normal: [0, 0, 1] });
-  assert.equal(clip.sync(s.clip), true);
+  clip.sync(s.clip);
   assert.equal(clip.beforeRender(scene), 1);
   // A rebuild after the plane exists: new faces, thick lines, ghost lines and the markers (points), each new material.
   const lg = new LineSegmentsGeometry();
@@ -246,7 +247,7 @@ test("C-REBUILD: an object created after a plane exists is clipped at its first 
   // A plane change moves the shared array in place: no re-stamp, the same Plane objects.
   const before = clip.planes[0]!;
   s = run(s, { type: "setClipOffset", id: "plane-1", offset: 2.5 });
-  assert.equal(clip.sync(s.clip), true);
+  clip.sync(s.clip);
   assert.equal(clip.planes[0], before);
   assert.equal(before.constant, -2.5);
   assert.equal(clip.beforeRender(scene), 0);

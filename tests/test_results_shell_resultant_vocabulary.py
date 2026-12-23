@@ -189,44 +189,6 @@ def _two_family_file(tmp_path: Path) -> Path:
     return path
 
 
-def test_scoped_components_separate_shell_from_solid(tmp_path: Path) -> None:
-    """The A6.6 picker law, on the two-family case it exists for.
-
-    One file, two gauss groups: a brick carrying ``stress_*`` and a
-    shell carrying the resultants. A pane scoped to the shell must be
-    offered the resultants and NOT ``stress_zz``; a pane scoped to the
-    brick, the reverse. This is the synthetic fixture A6.6 asked for —
-    the bench is too expensive to be a gate.
-    """
-    path = _two_family_file(tmp_path)
-
-    from apeGmsh.results import Results
-    from apeGmsh.viewers.session._realize import _components_in_scope
-    with Results.from_native(path, model=_open_model_from_h5(path)) as r:
-        stage_id = r.stages[0].id
-        # Asked through the SAME helper the inspector's pickers use,
-        # not the reader directly — a reader that answers correctly
-        # behind a picker that never calls it is the A6.6 defect.
-        whole = set(r._reader.available_components(
-            stage_id, _gauss_level(),
-        ))
-        on_shell = _components_in_scope(
-            r, stage_id, np.array([_SHELL_EID], dtype=np.int64),
-        )["gauss"]
-        on_solid = _components_in_scope(
-            r, stage_id, np.array([_BRICK_EID], dtype=np.int64),
-        )["gauss"]
-
-    resultants = set(SHELL_STRESS_RESULTANTS)
-    assert resultants <= whole and "stress_zz" in whole, (
-        f"the fixture must record both families; got {sorted(whole)}"
-    )
-    assert on_shell == resultants
-    assert "stress_zz" not in on_shell
-    assert "stress_zz" in on_solid
-    assert not (resultants & on_solid)
-
-
 # =====================================================================
 # #1992 — the stale probe is an algorithm-Linear effect, on every route
 # =====================================================================

@@ -89,6 +89,7 @@ from ._composites import (
     NodeResultsComposite,
 )
 from ._inspect import ResultsInspect
+from .._removed import removed_attributes
 from ._aem import AemResultsComposite
 from ._particles import ParticleResultsComposite
 from .readers._protocol import EigenMode, ResultsReader, StageInfo
@@ -304,6 +305,17 @@ class Results:
     instances additionally expose ``.eigenvalue``, ``.frequency_hz``,
     ``.period_s``, ``.mode_index``.
     """
+
+    # V5 (2026-12-16): the Qt results session, the VTK animation export
+    # and the trame web viewer left with the Qt/PyVista stack.
+    __getattr__ = removed_attributes("results", {
+        "session": "results.viewer() opens the results in apeGmshViewer; "
+                   "results.render(path) or results.render_pack(dir) writes stills",
+        "export_animation": "no replacement yet: results.render(path, step=N) "
+                            "writes one still per step",
+        "show_web": "results.viewer() opens the results in apeGmshViewer",
+        "serve_web": "results.viewer() opens the results in apeGmshViewer",
+    })
 
     def __init__(
         self,
@@ -862,9 +874,9 @@ class Results:
         ``from_fem`` materialises a neutral-only ``model.h5`` from ``fem``
         (cached, keyed by ``fem.snapshot_id``) and binds it to the reader
         for ``path``.  Materialising a file — rather than an in-memory
-        model — is deliberate: it sets ``model_path`` so the non-blocking
-        / web viewers work (they forward ``--model-h5``), not just data
-        access.
+        model — is deliberate: it sets ``model_path`` so a reader that
+        needs the model file (the stills, ``--model-h5``) works, not just
+        data access.
 
         Parameters
         ----------
@@ -1753,10 +1765,8 @@ class Results:
     def demo(cls, **kwargs) -> "Results":
         """Return a ready-to-view demo :class:`Results` (cantilever pushover).
 
-        Zero-setup sample data so ``Results.demo().show_web()`` (or
-        ``.viewer()``) renders without supplying an ``.mpco`` /
-        ``model.h5`` pair — handy for docs, smoke tests, and trying the
-        viewer. A real ``apeSees``-emitted model with a synthetic, ramped
+        Zero-setup sample data without supplying an ``.mpco`` /
+        ``model.h5`` pair — handy for docs and smoke tests. A real ``apeSees``-emitted model with a synthetic, ramped
         cantilever deflection (no OpenSees solve). See
         :func:`apeGmsh.results.make_demo_results` for the keyword options
         (``length`` / ``n_elements`` / ``n_steps`` / ``tip_drift`` /
@@ -1807,43 +1817,6 @@ class Results:
     # ------------------------------------------------------------------
     # Viewer
     # ------------------------------------------------------------------
-
-    def session(self):
-        """The presentation session for these results (ADR 0098 §1).
-
-        Presentation with no window: a ``ResultsSession`` (from
-        ``apeGmsh.results.session``) bound to this broker, booted with
-        the default picture — ONE empty mesh view (grey analysis mesh,
-        no slots, no legends). Configure it (slots, deform, time), then
-        ``s.render("a.png")`` for a still; the Qt client (``s.show()``)
-        arrives at S2 and ``viewer()`` flips onto it at S6.
-
-        **Persisted section cuts boot as view clips** (ADR 0098 S6b).
-        The retired ``section_cut`` diagram kind took its auto-load
-        contract with it, but not the contract itself: cuts persisted
-        under ``/opensees/cuts/`` come back on the booted view as
-        clips. Only the ones that translate honestly do — a cut that
-        named a strict subset of the model's elements, or that carries
-        a bounding polygon, cuts LESS than a view clip does, so it is
-        skipped with one ``[session]`` line rather than silently
-        widening what disappears from the screen. Reading the cuts can
-        never fail this call: a bad zone is a line, not a traceback.
-        """
-        from .session import ResultsSession
-        from .session._cuts import attach_persisted_cuts
-
-        s = ResultsSession(results=self)
-        view = s.add_view()
-        try:
-            notices = attach_persisted_cuts(self, view)
-        except Exception as exc:  # noqa: BLE001 - the session always boots
-            notices = (
-                f"persisted section cuts could not be loaded as view "
-                f"clips: {type(exc).__name__}: {exc}",
-            )
-        for notice in notices:
-            print(f"[session] {notice}")
-        return s
 
     def viewer(self) -> "Optional[subprocess.Popen[bytes]]":
         """Open these results in apeGmshViewer and return at once.
@@ -1932,211 +1905,6 @@ class Results:
         from ._app_stills import render_results_pack
         return render_results_pack(
             self, out_dir, camera=camera, window_size=window_size,
-        )
-
-    def export_animation(
-        self,
-        path: "str | Any",
-        *,
-        fps: int = 30,
-        step_stride: int = 1,
-        stage: "Optional[str]" = None,
-        deform: "Optional[Any]" = None,
-        camera: "Optional[Any]" = None,
-        window_size: "Optional[tuple[int, int]]" = (1280, 720),
-        setup: "Optional[Any]" = None,
-    ):
-        """Render the time history to a video / GIF without a GUI session.
-
-        Re-steps one :class:`~apeGmsh.results.session.ResultsSession`
-        mesh view (the ``results.session()`` picture) through an
-        offscreen plotter: the scene is realized once, then each
-        captured step moves the session instant and re-steps the pane
-        in place. No Qt window and no event loop. Frames are encoded to
-        the format chosen by ``path``'s suffix: ``.mp4`` (H.264, needs
-        the ``apegmsh[animation]`` extra) or ``.gif`` (Pillow, no
-        extra). A failed frame leaves no file at ``path``.
-
-        Parameters
-        ----------
-        path
-            Output file. Suffix selects the format (``.mp4`` / ``.gif``).
-        fps
-            Frames per second of the output.
-        step_stride
-            Capture every N-th step (plus always the last). Useful to
-            keep long histories short.
-        stage
-            Stage id/name to animate. Defaults to this Results' own
-            stage (``results.stage(...)``), else the only stage; with
-            several stages and none picked it raises.
-        deform
-            Deformed-shape scaling. A number applies that scale to the
-            ``"displacement"`` field; a ``(field, scale)`` pair selects
-            another field. ``None`` (default) renders the undeformed
-            mesh.
-        camera
-            ``"iso"`` / ``"xy"`` / ``"xz"`` / ``"yz"``, or an explicit
-            value assigned to ``plotter.camera_position``. ``None``
-            uses the still rule: ``xy`` for a planar model, ``iso``
-            otherwise.
-        window_size
-            ``(width, height)`` of the rendered frames. ``None`` uses
-            ``(1280, 720)``.
-        setup
-            Optional ``callback(plotter, view)`` invoked once after the
-            first frame's scene is built and the camera applied, before
-            capture. ``view`` is the session's
-            :class:`~apeGmsh.results.session.MeshView`: fill a slot
-            (``view.contour = Contour("displacement_x")``) and the
-            pane is realized again before the first frame. Before
-            X2-b (#1663) the second argument was the retired
-            ``ResultsDirector``; a callback still written against it
-            fails loudly.
-
-        Returns
-        -------
-        pathlib.Path
-            The resolved output path, or ``None`` when
-            ``APEGMSH_SKIP_VIEWER`` is set or no GL context is
-            available.
-        """
-        import os
-        if os.environ.get("APEGMSH_SKIP_VIEWER"):
-            print("[skip viewer] APEGMSH_SKIP_VIEWER set")
-            return None
-        from apeGmsh.viewers.session._animation import (
-            export_session_animation,
-        )
-
-        from .session import Deform
-
-        if stage == "__all__":
-            # The director's combined stage (every stage on one
-            # concatenated time axis). The session has one instant per
-            # (stage, step), so there is no combined animation to draw.
-            names = [s.name for s in self._all_stages()]
-            raise ValueError(
-                "export_animation: stage='__all__' (all stages on one "
-                "time axis) is no longer supported. Animate one stage "
-                f"at a time with stage=<id or name> (have: {names})."
-            )
-        # stage= wins, then this Results' own scope (``.stage()``), then
-        # the only stage; several stages and no pick refuse and name
-        # ``stage=`` (the director animated nothing there either).
-        try:
-            stage_id = self._resolve_stage(stage)
-        except RuntimeError as exc:
-            raise RuntimeError(
-                f"export_animation: no stage to animate — {exc}"
-            ) from exc
-        session = self.session()
-        view = session.panes[0]
-        if deform is not None:
-            if isinstance(deform, (tuple, list)):
-                d_field, d_scale = deform[0], float(deform[1])
-            else:
-                d_field, d_scale = "displacement", float(deform)
-            view.deform = Deform(field=d_field, scale=d_scale)
-        return export_session_animation(
-            session, view, path,
-            stage_id=stage_id, fps=fps, step_stride=step_stride,
-            camera=camera, window_size=window_size, setup=setup,
-        )
-
-    def show_web(
-        self,
-        *,
-        stage: "Optional[str]" = None,
-        show: bool = True,
-        controls: bool = True,
-        render_mode: str = "client",
-    ):
-        """Open the view-only web / Jupyter results viewer (ADR 0042 R-C).
-
-        Renders the FEM substrate plus any diagrams the director holds
-        through a ``pyvista.trame`` backend — the kernel-safe path that
-        replaces the blocking Qt :meth:`viewer` in a notebook. View-only
-        (picking is deferred to R-D), but with a step slider + per-layer
-        visibility checkboxes when ``ipywidgets`` is available.
-
-        No results file handy? ``Results.demo().show_web()`` renders a
-        zero-setup cantilever-pushover sample.
-
-        Parameters
-        ----------
-        stage
-            Stage id or name to activate; defaults to the first stage.
-        show
-            When ``True`` (default), display inline immediately. When
-            ``False``, return the :class:`~apeGmsh.viewers.web_viewer.WebViewer`
-            unshown so diagrams can be added via ``viewer.director`` first.
-        controls
-            When ``True`` (default), stack an ``ipywidgets`` control panel
-            (step slider + layer toggles) above the view. Degrades to a
-            bare view if ``ipywidgets`` is absent.
-        render_mode
-            ``"client"`` (default) renders in the browser via WebGL — fast
-            camera interaction. ``"server"`` renders on the kernel and
-            streams images (laggy, most VTK-feature-complete; for very
-            large models). ``"hybrid"`` is pyvista's ``trame`` backend with
-            a local/remote toggle in the toolbar.
-
-        Returns
-        -------
-        WebViewer
-            The viewer handle (``.director`` / ``.set_step`` / ``.show``).
-        """
-        from ..viewers.web_viewer import show_web as _show_web
-        return _show_web(
-            self, stage=stage, show=show, controls=controls,
-            render_mode=render_mode,
-        )
-
-    def serve_web(
-        self,
-        *,
-        stage: "Optional[str]" = None,
-        render_mode: str = "client",
-        port: "Optional[int]" = None,
-        open_browser: bool = True,
-        title: str = "apeGmsh",
-        **start_kwargs,
-    ):
-        """Serve the results as a standalone trame web app (ADR 0042 R-C).
-
-        The non-Jupyter counterpart of :meth:`show_web`: builds a vuetify3
-        single-page app (the FEM view plus a step slider and per-layer
-        switches) and serves it at a local URL, opening a browser tab and
-        blocking until stopped (Ctrl-C). In a notebook use :meth:`show_web`
-        instead.
-
-        Parameters
-        ----------
-        stage
-            Stage id or name to activate; defaults to the first stage.
-        render_mode
-            ``"client"`` (default), ``"server"``, or ``"hybrid"`` — see
-            :meth:`show_web`.
-        port
-            Port to serve on; ``None`` lets trame pick one.
-        open_browser
-            Open a browser tab at the served URL.
-        title
-            App title shown in the toolbar.
-        **start_kwargs
-            Passed through to the trame ``server.start`` (e.g.
-            ``exec_mode``).
-
-        Returns
-        -------
-        WebViewer
-            The viewer handle.
-        """
-        from ..viewers.web_viewer import serve_web as _serve_web
-        return _serve_web(
-            self, stage=stage, render_mode=render_mode, port=port,
-            open_browser=open_browser, title=title, **start_kwargs,
         )
 
     # ------------------------------------------------------------------
@@ -2244,9 +2012,8 @@ class Results:
 
     @staticmethod
     def _default_defs_path(results_path: "str | Path") -> Path:
-        """Sidecar path carrying custom definitions to the subprocess —
-        deliberately NOT ``<results>.viewer-session.json`` (owned by the
-        diagram session machinery, overwritten on close)."""
+        """Default sidecar path of the custom scalar definitions:
+        ``<results>.defs.json``."""
         return Path(str(results_path) + ".defs.json")
 
 

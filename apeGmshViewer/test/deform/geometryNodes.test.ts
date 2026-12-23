@@ -25,8 +25,8 @@ import type { ModelFile } from "../../src/model/types.ts";
 import { openModel } from "../../src/reader/node.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
 import { columnOf } from "../../src/state/contour.ts";
-import { vertexDisplacements } from "../../src/state/deform.ts";
-import { rigidFit, withGeometryNodes, type GeometryNodeTable, type NodalRows } from "../../src/state/geometryNodes.ts";
+import { vertexDisplacements } from "../../src/state/kernels/deform.ts";
+import { columnExtender, rigidFit, withGeometryNodes, type GeometryNodeTable, type NodalRows } from "../../src/state/geometryNodes.ts";
 import { loadModel } from "../../src/state/load.ts";
 import { withNodes } from "../../src/effects.ts";
 
@@ -186,4 +186,14 @@ test("a model with no geometry node keeps its rows as read", async () => {
   const rec = recordedRows(m, () => [1, 2, 3]);
   const none: GeometryNodeTable = { tags: new Float64Array(0), diaphragm: new Float64Array(0), diaphragms: [] };
   assert.equal(withGeometryNodes(rec, none, nodeTable(m), slabCells()), rec);
+});
+
+test("columnExtender: the last table while the recorded one and the nodes placed are the same, else a new one", () => {
+  const extend = columnExtender(), stage1 = columnOf(Float64Array.of(1, 2, 3)), stage2 = columnOf(Float64Array.of(3, 2, 1));
+  const first = extend(stage1, 3, [6, 7]);
+  assert.deepEqual([...first], [[1, 0], [2, 1], [3, 2], [6, 3], [7, 4]]);
+  assert.equal(extend(stage1, 3, [6, 7]), first);
+  assert.deepEqual([...extend(stage1, 3, [6, 8])].slice(3), [[6, 3], [8, 4]], "as many nodes, others");
+  assert.deepEqual([...extend(stage1, 3, [6])], [[1, 0], [2, 1], [3, 2], [6, 3]], "a node recorded at this step");
+  assert.deepEqual([...extend(stage2, 3, [6])], [[3, 0], [2, 1], [1, 2], [6, 3]], "another stage's recorded nodes");
 });

@@ -17,7 +17,6 @@ from apeGmsh.studio._busy import (
     try_acquire_busy,
 )
 from apeGmsh.studio._contract import CONTRACT_VERSION, load_fixture
-from apeGmsh.studio._host_state import claim_host, clear_host, read_host
 from apeGmsh.studio._mcp import run_until
 from apeGmsh.studio._project import (
     OutsideRootError,
@@ -87,58 +86,6 @@ def test_release_busy_ignores_foreign_pid(tmp_path: Path, monkeypatch) -> None:
     data = json.loads((habitat / "busy.json").read_text(encoding="utf-8"))
     assert data["busy"] is True
     assert data["pid"] == foreign
-
-
-def test_clear_host_ignores_foreign_live_pid(tmp_path: Path, monkeypatch) -> None:
-    habitat = tmp_path / ".apegmsh"
-    habitat.mkdir()
-    foreign = os.getpid() + 1_000_007
-    (habitat / "host.json").write_text(
-        json.dumps(
-            {
-                "schema": 1,
-                "running": True,
-                "pid": foreign,
-                "phase": "model",
-                "ts": "2026-08-16T06:00:00Z",
-            }
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(
-        "apeGmsh.studio._host_state.pid_alive",
-        lambda pid: pid == foreign,
-    )
-    assert clear_host(tmp_path) is None
-    host = read_host(tmp_path)
-    assert host["running"] is True
-    assert host["pid"] == foreign
-
-
-def test_claim_host_refuses_foreign_live(tmp_path: Path, monkeypatch) -> None:
-    habitat = tmp_path / ".apegmsh"
-    habitat.mkdir()
-    foreign = os.getpid() + 1_000_009
-    (habitat / "host.json").write_text(
-        json.dumps(
-            {
-                "schema": 1,
-                "running": True,
-                "pid": foreign,
-                "phase": "mesh",
-                "ts": "2026-08-16T06:00:00Z",
-            }
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(
-        "apeGmsh.studio._host_state.pid_alive",
-        lambda pid: pid == foreign,
-    )
-    assert claim_host(tmp_path, phase="model") is None
-    assert read_host(tmp_path)["pid"] == foreign
 
 
 def test_project_outside_root_refused(tmp_path: Path) -> None:

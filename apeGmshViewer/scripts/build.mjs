@@ -3,6 +3,7 @@
 // with three.js), plus the static page.
 
 import { build } from "esbuild";
+import { execFileSync } from "node:child_process";
 import { copyFileSync, cpSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +11,15 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = join(root, "dist");
 mkdirSync(dist, { recursive: true });
+
+/** The commit built, marked when the tree is not it; null outside a checkout (a bug report states it, src/main/saveBug.ts). */
+function commit() {
+  try {
+    return execFileSync("git", ["describe", "--always", "--dirty", "--exclude=*"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return null;
+  }
+}
 
 const common = { bundle: true, sourcemap: true, logLevel: "warning", absWorkingDir: root };
 
@@ -22,6 +32,7 @@ await Promise.all([
     format: "esm",
     target: "node22",
     external: ["electron", "h5wasm"],
+    define: { __APP_COMMIT__: JSON.stringify(commit()) },
   }),
   build({
     ...common,

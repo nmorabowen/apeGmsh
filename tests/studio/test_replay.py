@@ -160,12 +160,26 @@ ops = apeSees(fem)
 """
 
 
+def session_has_mesh() -> bool:
+    """True when the live Gmsh kernel already has 1-D/2-D/3-D elements
+    (the check the Qt host used to pick its viewer, before V5)."""
+    import gmsh
+
+    try:
+        for dim in (3, 2, 1):
+            _etypes, etags, _enodes = gmsh.model.mesh.getElements(dim)
+            if any(len(t) > 0 for t in etags):
+                return True
+    except Exception:
+        return False
+    return False
+
+
 def test_model_phase_does_not_generate(tmp_path: Path, monkeypatch) -> None:
     import json
 
     import gmsh
 
-    from apeGmsh.studio._host import session_has_mesh
     from apeGmsh.studio._paths import names_path
 
     script = tmp_path / "box.py"
@@ -200,7 +214,6 @@ def test_model_phase_does_not_generate(tmp_path: Path, monkeypatch) -> None:
 def test_mesh_phase_generates_but_skips_apesees(tmp_path: Path, monkeypatch) -> None:
     import json
 
-    from apeGmsh.studio._host import session_has_mesh
     from apeGmsh.studio._paths import names_path
 
     script = tmp_path / "box.py"

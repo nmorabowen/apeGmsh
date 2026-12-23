@@ -3,12 +3,15 @@
 // (`state/lineDiagram.ts`) and renders them in a single `THREE.Group` with
 // sign-based or continuous colormaps, selection dimming, deformed baseline
 // support, and section-clip plane forwarding.
+//
+// ADR 0145 S4: everything it reads of the scene is the viewport's SceneInputs: the beams drawn (`x.drawn.lineMap`,
+// after the hidden set, isolation and the step's element activity), where they are (`x.positions`), the step data
+// (`x.held.lineDiagram`) and the theme. It derives none of them, and it rebuilds when one of those objects is
+// replaced (or a state field it reads changes), not on a key of its own. The camera is its own input (the screen
+// plane extrudes along the view, a frame-driven writer, ADR 0145 D4).
 
 import * as THREE from "three";
-import type { DisplacementData } from "../effects.ts";
-import type { LadrunoLineStationStep } from "../reader/ladruno.ts";
 import type { BlobStore } from "../state/blobs.ts";
-import { collapseZeroLength } from "../state/deform.ts";
 import {
   buildLineDiagram3D,
   colorForValue,
@@ -17,8 +20,6 @@ import {
   lineDiagramClimOf,
   lineDiagramKeysOf,
   projectHoverNeedle,
-  stateObjectDigest,
-  visibleLineDigest,
   type BeamDiagramSpan3D,
 } from "../state/lineDiagram.ts";
 import { deformView, resultsPairing } from "../state/selectors.ts";
@@ -26,17 +27,14 @@ import type { LineDiagramCmap, State } from "../state/types.ts";
 import type { ThemeMode } from "../theme/tokens.ts";
 import { toLinear } from "./contour.ts";
 import { SELECTION_COLOUR } from "./selection.ts";
-import { elementMaskOf, visibleMaps } from "./visible.ts";
+import type { SceneInputs } from "./sceneInputs.ts";
+import { writeVertices } from "./vertexBuffers.ts";
+
+/** The hover needle with no beam under the pointer. */
+const NO_VERTICES = new Float32Array(0);
 
 /** Unselected beam dimming multiplier in linear space (matches viewport.ts). */
 const DIM = 0.07;
-
-export type LineDiagramDeformInput =
-  | { dispKey: string; line: Float64Array | Float32Array }
-  | { key: string; line: Float32Array }
-  | DisplacementData
-  | null
-  | undefined;
 
 function buildTriLinearColors(
   srgbTriColors: Float32Array,
@@ -105,19 +103,18 @@ export class LineDiagramLayer {
   private readonly riserMaterial: THREE.LineBasicMaterial;
   private readonly hoverMaterial: THREE.LineBasicMaterial;
   private camera: THREE.Camera | null;
-  private theme: ThemeMode = "dark";
 
+  /** The state and SceneInputs of the last sync (the camera flush rebuilds from them). */
   private lastState: State | null = null;
   private lastBlobs: BlobStore | null = null;
-  private lastStep: { key: string; step: LadrunoLineStationStep } | null = null;
-  private lastDeform: LineDiagramDeformInput = null;
-  private lastVisibleLineMap: Int32Array | undefined = undefined;
+  private lastX: SceneInputs | null = null;
   private lastBeams: readonly BeamDiagramSpan3D[] = [];
   private lastEffectiveScale = 0;
   private lastStepKey: string | null = null;
   private lastClim: readonly [number, number] | null = null;
   private lastViewDirKey = "";
-  private appliedKey: string | null = null;
+  /** What the geometry on screen was built from: the SceneInputs objects and the state it reads, each compared by `===`. */
+  private built: readonly unknown[] | null = null;
   private appliedHoverKey: string | null = null;
   private cameraDirty = false;
   private cameraRafId: ReturnType<typeof setTimeout> | number | null = null;
@@ -160,10 +157,6 @@ export class LineDiagramLayer {
 
   setCamera(camera: THREE.Camera | null): void {
     this.camera = camera;
-  }
-
-  setTheme(mode: ThemeMode): void {
-    this.theme = mode;
   }
 
   private cancelPendingCameraFrame(): void {
@@ -253,45 +246,36 @@ export class LineDiagramLayer {
       }
     }
 
-    const needleGeom = new THREE.BufferGeometry();
     if (pBase && pTop) {
-      const pos = new Float32Array([
-        pBase[0],
-        pBase[1],
-        pBase[2],
-        pTop[0],
-        pTop[1],
-        pTop[2],
-      ]);
-      needleGeom.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-      needleGeom.computeBoundingSphere();
-      this.hoverNeedle.geometry.dispose();
-      this.hoverNeedle.geometry = needleGeom;
+      writeVertices(this.hoverNeedle.geometry, { position: new Float32Array([...pBase, ...pTop]) });
       this.hoverNeedle.visible = true;
     } else {
-      needleGeom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(0), 3));
-      this.hoverNeedle.geometry.dispose();
-      this.hoverNeedle.geometry = needleGeom;
+      writeVertices(this.hoverNeedle.geometry, { position: NO_VERTICES });
       this.hoverNeedle.visible = false;
     }
   }
 
-  sync(
-    s: State,
-    blobs: BlobStore,
-    step: { key: string; step: LadrunoLineStationStep } | null,
-    deform?: LineDiagramDeformInput,
-    forceCamera = false,
-    visibleLineMap?: Int32Array,
-  ): boolean {
+  /** Hide the diagram and forget what was built. */
+  private hide(): void {
+    this.root.visible = false;
+    this.hoverNeedle.visible = false;
+    this.lastBeams = [];
+    this.lastEffectiveScale = 0;
+    this.lastStepKey = null;
+    this.lastClim = null;
+    this.built = null;
+    this.appliedHoverKey = null;
+  }
+
+  /** `forceCamera` rebuilds even when nothing it reads has changed (the screen plane follows the view). */
+  sync(s: State, blobs: BlobStore, x: SceneInputs, forceCamera = false): void {
     this.cancelPendingCameraFrame();
     this.cameraDirty = false;
     this.lastState = s;
     this.lastBlobs = blobs;
-    this.lastStep = step;
-    this.lastDeform = deform;
-    this.lastVisibleLineMap = visibleLineMap;
+    this.lastX = x;
 
+    const step = x.held.lineDiagram;
     const ldKeys = lineDiagramKeysOf(s);
     if (
       !s.lineDiagram.on ||
@@ -301,111 +285,35 @@ export class LineDiagramLayer {
       resultsPairing(s).state !== "paired" ||
       !step ||
       !ldKeys ||
-      step.key !== ldKeys.step
+      step.key !== ldKeys.step ||
+      !x.drawn ||
+      !x.positions
     ) {
-      const wasVisible = this.root.visible;
-      this.root.visible = false;
-      this.hoverNeedle.visible = false;
-      this.lastBeams = [];
-      this.lastStepKey = null;
-      this.lastClim = null;
-      this.appliedKey = null;
-      this.appliedHoverKey = null;
-      return wasVisible;
+      this.hide();
+      return;
     }
 
     const join = joinLadrunoElements(s.decls, resultsPairing(s), s.results.elementIndexSpace);
     if (!join.ok) {
-      const wasVisible = this.root.visible;
-      this.root.visible = false;
-      this.hoverNeedle.visible = false;
-      this.lastBeams = [];
-      this.lastStepKey = null;
-      this.lastClim = null;
-      this.appliedKey = null;
-      this.appliedHoverKey = null;
-      return wasVisible;
+      this.hide();
+      return;
     }
 
-    const basePos = blobs.f32(s.mesh.linePositions);
-    let deformKey = "undeformed";
-    let drawnLinePositions = basePos;
-    let deformApplied = false;
+    // Where the beams are: SceneInputs.positions. While the deformed shape shows, the diagram waits for the
+    // displacement of the step it draws (the positions it holds while one is on its way are another step's).
+    const pos = x.positions;
+    const deformed = pos.key !== "base";
     if (s.deform.on) {
       const dv = deformView(s);
-      if (deform) {
-        if ("dispKey" in deform) {
-          const rawKey = deform.dispKey;
-          const rawLine = deform.line;
-          const validDeform =
-            dv.state === "ready" || dv.state === "partial" || dv.state === "loading"
-              ? rawKey === dv.keys.disp
-              : false;
-          if (validDeform && rawLine.length === basePos.length) {
-            deformKey = `${rawKey}|${s.deform.scale}`;
-            drawnLinePositions = new Float32Array(basePos.length);
-            const scale = s.deform.scale;
-            for (let i = 0; i < basePos.length; i++) {
-              drawnLinePositions[i] = basePos[i]! + scale * rawLine[i]!;
-            }
-            collapseZeroLength(basePos, drawnLinePositions);
-            deformApplied = true;
-          }
-        } else if (deform.line instanceof Float32Array) {
-          // Pre-deformed full-mesh positions from Viewport (`this.full`)
-          const validDeform =
-            deform.key !== "base" &&
-            (dv.state === "ready" || dv.state === "partial" || dv.state === "loading"
-              ? deform.key === dv.keys.disp || deform.key === `${dv.keys.disp}|scale ${s.deform.scale}`
-              : false);
-          if (validDeform && deform.line.length === basePos.length) {
-            deformKey = deform.key;
-            drawnLinePositions = deform.line;
-            deformApplied = true;
-          }
-        } else {
-          const rawKey = deform.key;
-          const rawLine = deform.line.d;
-          const validDeform =
-            dv.state === "ready" || dv.state === "partial" || dv.state === "loading"
-              ? rawKey === dv.keys.disp
-              : false;
-          if (validDeform && rawLine.length === basePos.length) {
-            deformKey = `${rawKey}|${s.deform.scale}`;
-            drawnLinePositions = new Float32Array(basePos.length);
-            const scale = s.deform.scale;
-            for (let i = 0; i < basePos.length; i++) {
-              drawnLinePositions[i] = basePos[i]! + scale * rawLine[i]!;
-            }
-            collapseZeroLength(basePos, drawnLinePositions);
-            deformApplied = true;
-          }
-        }
-      }
-      if (!deformApplied) {
-        const wasVisible = this.root.visible;
-        this.root.visible = false;
-        this.hoverNeedle.visible = false;
-        this.lastBeams = [];
-        this.lastStepKey = null;
-        this.lastClim = null;
-        this.appliedKey = null;
-        this.appliedHoverKey = null;
-        return wasVisible;
+      const live = dv.state === "ready" || dv.state === "partial" || dv.state === "loading";
+      if (!live || !deformed || pos.disp?.key !== dv.keys.disp) {
+        this.hide();
+        return;
       }
     }
 
     const lineElementArr = blobs.i32(s.mesh.lineElement);
-    const visibleIndices =
-      visibleLineMap ??
-      visibleMaps(
-        s.mesh.legend,
-        s.visibility.hidden,
-        blobs.i32(s.mesh.lineGroup),
-        blobs.i32(s.mesh.triGroup),
-        elementMaskOf(s, s.mesh, blobs),
-      ).lineMap;
-    const visDigest = visibleLineDigest(visibleIndices, lineElementArr.length);
+    const visibleIndices = x.drawn.lineMap;
 
     const viewDir = this.getViewDir();
     const viewDirStr = `${viewDir[0].toFixed(5)},${viewDir[1].toFixed(5)},${viewDir[2].toFixed(5)}`;
@@ -413,40 +321,23 @@ export class LineDiagramLayer {
     const clim = lineDiagramClimOf(s);
     const climTuple: readonly [number, number] | null =
       clim.mode !== "step" && clim.min !== null && clim.max !== null ? [clim.min, clim.max] : null;
-    const climKey =
-      clim.mode === "step"
-        ? "step-auto"
-        : climTuple
-          ? `${climTuple[0]}|${climTuple[1]}`
-          : "null|null";
-    const defsKey = `defs:${stateObjectDigest(s.decls, s.definitions, s.sequence)}`;
+    const theme = x.theme;
 
-    const nextKeyPrefix = [
-      step.key,
-      `st:${s.phase.at.stage}`,
-      `t:${step.step.time}`,
-      s.mesh.linePositions.id,
-      visDigest,
-      defsKey,
-      s.selection.decls.join(","),
-      viewKey,
-      s.lineDiagram.scale,
-      s.lineDiagram.cmap,
-      s.lineDiagram.fill ? "fill" : "nofill",
-      String(s.lineDiagram.flipSign),
-      deformKey,
-      this.theme,
-    ].join("|");
-    const nextKey = `${nextKeyPrefix}|${climKey}`;
+    // Everything the build below reads, each by identity: a rebuild is due iff one of these is not what the last build
+    // was made from (the step's data carries its key, stage and step: a new one is a new object).
+    const reads: readonly unknown[] = [
+      step.step, s.mesh, s.decls, s.definitions, s.sequence, s.results,
+      x.drawn, pos, theme, s.selection.decls,
+      viewKey, s.lineDiagram.scale, s.lineDiagram.cmap, s.lineDiagram.fill, s.lineDiagram.flipSign,
+      clim.mode, climTuple?.[0] ?? null, climTuple?.[1] ?? null,
+    ];
     const hoverKey = this.hoverKeyOf(s);
 
-    if (!forceCamera && this.root.visible && this.appliedKey === nextKey) {
-      if (this.appliedHoverKey === hoverKey) {
-        return false;
-      }
+    if (!forceCamera && this.root.visible && this.built && this.built.length === reads.length && this.built.every((v, i) => v === reads[i])) {
+      if (this.appliedHoverKey === hoverKey) return;
       this.syncHoverNeedle(s, this.lastBeams, this.lastEffectiveScale);
       this.appliedHoverKey = hoverKey;
-      return true;
+      return;
     }
 
     const geom = buildLineDiagram3D({
@@ -458,34 +349,27 @@ export class LineDiagramLayer {
       stepTime: step.step.time,
       meshElements: s.mesh.elements,
       lineElement: lineElementArr,
-      drawnLinePositions,
+      drawnLinePositions: pos.line,
+      baseLinePositions: blobs.f32(s.mesh.linePositions),
       lineNodes: blobs.get(s.mesh.vertexNodes.line) as Float64Array,
       visibleLineMap: visibleIndices,
       stepData: step.step,
       join,
       ndm: s.ndm.ndm,
       charLength: 0.8 * s.mesh.radius,
-      deformed: deformApplied,
+      deformed,
       scale: s.lineDiagram.scale,
       flipSign: s.lineDiagram.flipSign,
       cmap: s.lineDiagram.cmap,
       plane: s.lineDiagram.plane,
       cameraViewDir: viewDir,
       clim: climTuple,
-      theme: this.theme,
+      theme,
     });
 
     if (geom.beams.length === 0) {
-      const wasVisible = this.root.visible;
-      this.root.visible = false;
-      this.hoverNeedle.visible = false;
-      this.lastBeams = [];
-      this.lastEffectiveScale = 0;
-      this.lastStepKey = null;
-      this.lastClim = null;
-      this.appliedKey = null;
-      this.appliedHoverKey = null;
-      return wasVisible;
+      this.hide();
+      return;
     }
     this.lastBeams = geom.beams;
     this.lastEffectiveScale = geom.effectiveScale;
@@ -506,7 +390,7 @@ export class LineDiagramLayer {
       s.selection.decls,
       s.lineDiagram.cmap,
       geom.clim,
-      this.theme,
+      theme,
     );
     const riserColors = buildSegmentLinearColors(
       geom.riserValues,
@@ -515,51 +399,30 @@ export class LineDiagramLayer {
       s.selection.decls,
       s.lineDiagram.cmap,
       geom.clim,
-      this.theme,
+      theme,
     );
 
-    const meshGeom = new THREE.BufferGeometry();
-    meshGeom.setAttribute("position", new THREE.BufferAttribute(geom.triPositions, 3));
-    meshGeom.setAttribute("color", new THREE.BufferAttribute(ribbonColors, 3));
-    if (geom.triPositions.length > 0) meshGeom.computeBoundingSphere();
-    this.mesh.geometry.dispose();
-    this.mesh.geometry = meshGeom;
+    // Written into the buffers drawn now while they fit: a scrub or a scale drag updates in place (ADR 0145 S7a).
+    writeVertices(this.mesh.geometry, { position: geom.triPositions, color: ribbonColors });
     this.mesh.visible = s.lineDiagram.fill;
-
-    const profGeom = new THREE.BufferGeometry();
-    profGeom.setAttribute("position", new THREE.BufferAttribute(geom.profilePositions, 3));
-    profGeom.setAttribute("color", new THREE.BufferAttribute(profileColors, 3));
-    if (geom.profilePositions.length > 0) profGeom.computeBoundingSphere();
-    this.profileLines.geometry.dispose();
-    this.profileLines.geometry = profGeom;
-
-    const riserGeom = new THREE.BufferGeometry();
-    riserGeom.setAttribute("position", new THREE.BufferAttribute(geom.riserPositions, 3));
-    riserGeom.setAttribute("color", new THREE.BufferAttribute(riserColors, 3));
-    if (geom.riserPositions.length > 0) riserGeom.computeBoundingSphere();
-    this.riserLines.geometry.dispose();
-    this.riserLines.geometry = riserGeom;
+    writeVertices(this.profileLines.geometry, { position: geom.profilePositions, color: profileColors });
+    writeVertices(this.riserLines.geometry, { position: geom.riserPositions, color: riserColors });
 
     this.syncHoverNeedle(s, geom.beams, geom.effectiveScale);
     this.root.visible = true;
-    this.appliedKey = nextKey;
+    this.built = reads;
     this.appliedHoverKey = hoverKey;
-    return true;
   }
 
-  setClippingPlanes(planes: THREE.Plane[]): void {
-    for (const mat of [this.meshMaterial, this.profileMaterial, this.riserMaterial, this.hoverMaterial]) {
-      mat.clippingPlanes = planes;
-      mat.needsUpdate = true;
-    }
-  }
+  /** `flushCameraChange` as a frame runs it: the viewport puts it under the layers' guard (#3471). */
+  redraw: () => void = () => void this.flushCameraChange();
 
   /**
    * Mark the screen-plane extrusion dirty on camera orbit and schedule at most
    * one geometry rebuild per animation frame (`flushCameraChange`).
    */
   onCameraChange(): boolean {
-    if (!this.root.visible || !this.lastState || !this.lastBlobs || !this.lastStep) return false;
+    if (!this.root.visible || !this.lastState || !this.lastBlobs || !this.lastX) return false;
     if (this.lastState.lineDiagram.plane !== "screen") return false;
     const viewDir = this.getViewDir();
     const viewDirStr = `${viewDir[0].toFixed(5)},${viewDir[1].toFixed(5)},${viewDir[2].toFixed(5)}`;
@@ -573,12 +436,12 @@ export class LineDiagramLayer {
       if (typeof globalThis.requestAnimationFrame === "function") {
         this.cameraRafId = globalThis.requestAnimationFrame(() => {
           this.cameraRafId = null;
-          this.flushCameraChange();
+          this.redraw();
         });
       } else {
         this.cameraRafId = setTimeout(() => {
           this.cameraRafId = null;
-          this.flushCameraChange();
+          this.redraw();
         }, 16);
       }
     }
@@ -588,14 +451,16 @@ export class LineDiagramLayer {
   /**
    * Flush a pending screen-plane camera rebuild immediately (called once per
    * animation frame by `Viewport.renderNow` or the scheduled frame callback).
+   * True when it re-synced (not that the drawing changed: a sync returns nothing, ADR 0145 D4).
    */
   flushCameraChange(): boolean {
     this.cancelPendingCameraFrame();
     if (!this.cameraDirty) return false;
     this.cameraDirty = false;
-    if (!this.root.visible || !this.lastState || !this.lastBlobs || !this.lastStep) return false;
+    if (!this.root.visible || !this.lastState || !this.lastBlobs || !this.lastX) return false;
     if (this.lastState.lineDiagram.plane !== "screen") return false;
-    return this.sync(this.lastState, this.lastBlobs, this.lastStep, this.lastDeform, false, this.lastVisibleLineMap);
+    this.sync(this.lastState, this.lastBlobs, this.lastX);
+    return true;
   }
 
   dispose(): void {

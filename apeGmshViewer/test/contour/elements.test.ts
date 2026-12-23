@@ -24,7 +24,7 @@ import * as h5wasm from "h5wasm/node";
 import { openModel } from "../../src/reader/node.ts";
 import { applyPlan, planFor } from "../../src/state/extrapolation.ts";
 import { contourShownKey, elementColours, toLinear } from "../../src/renderer/contour.ts";
-import { elementMaskOf, visibleMaps } from "../../src/renderer/visible.ts";
+import { elementMaskOf, visibleMaps } from "../../src/state/kernels/visible.ts";
 import { gaussCellValues, gaussFields, joinElements, NO_DATA_RGB, rampT, sampleCmap } from "../../src/state/contour.ts";
 import { contourFieldsOf, contourView, deformView, fallbackNotice, noticesOf } from "../../src/state/selectors.ts";
 import type { GaussGroup, State } from "../../src/state/types.ts";

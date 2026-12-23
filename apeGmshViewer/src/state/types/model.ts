@@ -169,6 +169,11 @@ export interface ArtifactInfo {
   error: string | null;
   /** the file changed on disk after it was read (fileChanged); the effects reload it */
   stale: boolean;
+  /**
+   * A read of this path is asked for (`fileOpened`) and has not landed: what a re-read of the same path says, where `status`
+   * stays `ready` and the data read is kept until the new read lands. The results read is a job over it (ADR 0145 S9j).
+   */
+  reading?: boolean;
   sizeBytes: number;
   readMs: number;
   zones: Record<string, ZoneStatus>;
@@ -426,4 +431,12 @@ export interface ModelLoad {
 export interface GeometryLoad {
   info: ArtifactInfo;
   geometry: GeometryInfo;
+}
+
+/** #3471: a layer that is not drawn because drawing it threw (renderer/layers/registry.ts). */
+export interface LayerFailure {
+  /** what the user calls it */
+  readonly layer: string;
+  /** the error's message */
+  readonly why: string;
 }

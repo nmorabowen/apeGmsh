@@ -27,6 +27,11 @@
 // - When: on drag-release and on a step change, never per drag tick; mid-drag
 //   the caps are hidden. A change of clim or colormap alone recolours the
 //   caps without slicing again.
+// - ADR 0145 S5: everything a cap reads of the scene is the viewport's SceneInputs: the nodes where the mesh draws them
+//   (`x.points.nodes`, the solid table moved by the displacement the positions were drawn with), the cells the mesh
+//   shows (`x.drawn.shown`: the hidden set, stage activation and the step's own deactivation), the planes (`x.planes`),
+//   the held step and columns, and the theme. A cap holds no key of its own: it is built from a list of the objects it
+//   read (`capReads`), compared by identity, and re-sliced when one is replaced.
 // - ADR 0143 S1b (D5, design brief §3.1.4): the flat fill is the active
 //   theme's `capFill`, and each cap draws its cut outline (the slice's
 //   boundary edges, 1 px `capEdge`), so the cut reads as a section in a
@@ -36,17 +41,19 @@ import * as THREE from "three";
 import type { BlobStore } from "../state/blobs.ts";
 import { capHalfSpacesOf, halfSpacesOf, type HalfSpace } from "../state/clip.ts";
 import { columnOf, elementCellValues, gaussCellValues, isNodeTopology, vertexValues } from "../state/contour.ts";
-import { vertexDisplacements } from "../state/deform.ts";
 import { applyPlan, cornerVertexValues, planFor, vertexCorners } from "../state/extrapolation.ts";
-import { activationNow, ALL_SOLIDS_HIDDEN, cellHiddenTest, contourView, deformView, NO_NODE_TABLE, NO_SOLID_CELLS, type ContourView } from "../state/selectors.ts";
+import type { ShownRule } from "../state/shownRule.ts";
+import { ALL_SOLIDS_HIDDEN, capStepReadNote, contourView, deformView, NO_NODE_TABLE, NO_SOLID_CELLS, type ContourView } from "../state/selectors.ts";
 import { SOLID_CORNERS, SOLID_SHAPES, sliceSolids, sliceExtent, solidShapeOf, type Slice, type Solids } from "../state/slice.ts";
-import type { Decl, DeclPath, State } from "../state/types.ts";
+import type { ClipState, Decl, DeclPath, MeshInfo, State } from "../state/types.ts";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
 import { hexToRgb, themeTokens, toHexNumber, type ThemeMode } from "../theme/tokens.ts";
 import { colormapTexture, noDataRamp, primitiveRamp, rampUv, toLinear } from "./colormapTexture.ts";
-import { differenceHeld, elementJoinAt, userResultOnHand, type CombinationColumnOf, type StepValues } from "./contour.ts";
+import { elementJoinAt, userResultOnHand, type StepValues } from "./contour.ts";
+import type { SceneDrawn, SceneInputs } from "./sceneInputs.ts";
+import { DIM, selectionDims } from "./meshColours.ts";
 
 /** How far a cap steps into the discarded half: a fraction of its own extent (the Qt S3 measurement: less speckles against the gizmo quad). */
 export const CAP_STEP = 1e-3;
@@ -119,17 +126,23 @@ export interface SolidTable {
   xyz: Float64Array;
 }
 
-// Module scope is per window: app.ts builds one Viewport per renderer process (VR5-e2: one build per key change, test/contour/memoSlots.test.ts).
-let tableMemo: { key: readonly unknown[]; value: SolidTable | { none: string } } | null = null;
+// ADR 0145 D2: the table and the drawn subset are memos keyed by the object they are built from (one build per key
+// change, VR5-e2: test/contour/memoSlots.test.ts), never a module slot every viewport and every fresh run shares.
+
+const sameKey = (a: readonly unknown[], b: readonly unknown[]): boolean => a.length === b.length && a.every((k, i) => k === b[i]);
+
+/** The table of each mesh read, under the declarations and blocks it was built from. */
+const tables = new WeakMap<MeshInfo, { key: readonly unknown[]; value: SolidTable | { none: string } }>();
 
 /** The volumetric cells of the state's mesh (once per read), or why there are none. */
 export function solidTable(s: Pick<State, "decls" | "blocks" | "mesh">, blobs: BlobStore): SolidTable | { none: string } {
   const mesh = s.mesh;
   if (!mesh) return { none: "no mesh is loaded" };
-  const key = [s.decls, s.blocks, mesh];
-  if (tableMemo && tableMemo.key.every((k, i) => k === key[i])) return tableMemo.value;
+  const key = [s.decls, s.blocks];
+  const held = tables.get(mesh);
+  if (held && sameKey(held.key, key)) return held.value;
   const value = buildTable(s, blobs);
-  tableMemo = { key, value };
+  tables.set(mesh, { key, value });
   return value;
 }
 
@@ -184,15 +197,16 @@ function buildTable(s: Pick<State, "decls" | "blocks" | "mesh">, blobs: BlobStor
   };
 }
 
-/** Which cells are drawn (1) given the hidden legend rows and the stage's activation; null when every cell is. */
-export function shownCells(s: State, t: SolidTable): Uint8Array | null {
-  const off = cellHiddenTest(s);
-  if (!off) return null;
+/** Which cells are drawn (1) under the mesh's own rule `shown`; null when every cell is. */
+export function shownCells(shown: ShownRule, t: SolidTable): Uint8Array | null {
   const out = new Uint8Array(t.decl.length);
+  let off = false;
   t.decl.forEach((p, i) => {
-    out[i] = off(s.decls[p]!) ? 0 : 1;
+    const on = shown.has(p);
+    out[i] = on ? 1 : 0;
+    if (!on) off = true;
   });
-  return out;
+  return off ? out : null;
 }
 
 /** The cells of `t` that `mask` keeps (all when null), with their FEM ids and corner node tags. */
@@ -219,61 +233,79 @@ export function subsetOf(t: SolidTable, mask: Uint8Array | null): { solids: Soli
   return { solids, fem: Float64Array.from(fem), cornerNodes: Float64Array.from(corner), cornerCell: cornerCellOf(solids) };
 }
 
-// Module scope is per window: app.ts builds one Viewport per renderer process (VR5-e2: one build per key change, test/contour/memoSlots.test.ts).
-let subsetMemo: { key: readonly unknown[]; value: ReturnType<typeof subsetOf> } | null = null;
+/** The drawn cells of each table, under the drawn set they were taken for. */
+const subsets = new WeakMap<SolidTable, { drawn: SceneDrawn; value: ReturnType<typeof subsetOf> }>();
 
-/** The drawn cells of `t` (`shownCells`, `subsetOf`), once per table, hidden set and activation: a scrub reuses them every step. */
-function shownSubset(s: State, t: SolidTable): ReturnType<typeof subsetOf> {
-  const key = [t, s.visibility.hidden, activationNow(s)?.activation ?? null];
-  if (subsetMemo && subsetMemo.key.every((k, i) => k === key[i])) return subsetMemo.value;
-  const value = subsetOf(t, shownCells(s, t));
-  subsetMemo = { key, value };
+/** The drawn cells of `t` (`shownCells`, `subsetOf`), once per table and drawn set: a scrub reuses them every step. */
+function shownSubset(drawn: SceneDrawn, t: SolidTable): ReturnType<typeof subsetOf> {
+  const held = subsets.get(t);
+  if (held && held.drawn === drawn) return held.value;
+  const value = subsetOf(t, shownCells(drawn.shown, t));
+  subsets.set(t, { drawn, value });
   return value;
 }
 
-/** What the caps show: a slice key (what is cut, where, and which values) and a colour key (how values become colours); null when no cap is wanted. */
-export function capKeys(s: State): { cuts: string; slice: string; colour: string } | null {
-  // ADR 0143 Amendment 2: only the section planes are capped; a building cut's planes only trim the caps.
-  const { capped } = capHalfSpacesOf(s.clip);
-  if (!s.mesh || !s.clip.cutFace || !capped.length || s.phase.at?.kind === "geometry" || s.visibility.opacity <= 0) return null;
-  const cutKey = JSON.stringify(halfSpacesOf(s.clip));
-  const a = activationNow(s)?.activation;
-  const shown = `hidden ${s.visibility.hidden.join(",")}|act ${a?.state === "filtered" ? `${a.row}:${a.name}` : "all"}`;
-  const d = deformView(s);
-  const deform = d.state === "loading" || d.state === "ready" || d.state === "partial" ? `${d.keys.disp}|scale ${d.scale}` : "base";
-  const v = contourView(s);
-  let values: string, colour: string;
+/**
+ * What the caps were drawn from, as lists of the objects they read (ADR 0145 D2), each compared by identity: `cuts`
+ * (what the planes cut), `slice` (everything the cut and its values are made of, `cuts` included) and `colour` (how values
+ * become colours). A cap is sliced again when a `slice` term was replaced, recoloured when only a `colour` term was.
+ */
+interface CapReads {
+  cuts: readonly unknown[];
+  slice: readonly unknown[];
+  colour: readonly unknown[];
+}
+
+/** Whether two reads lists hold the same objects (`Object.is`: a NaN range is the same range). */
+const sameReads = (a: readonly unknown[] | undefined, b: readonly unknown[]): boolean => a !== undefined && a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+
+/**
+ * What the contour's values (and so the cap's slice) are made of, by the objects the pass reads. The step's data only
+ * where a value comes from it: a flat fill, and the shape (which `x.points` names), do not follow the step. A column
+ * contour (a combination, a difference, a user result) is named by its key, and `capInputs` waits until the column
+ * on hand (`SceneInputs.held`) is the one the key names: while it waits nothing is kept as built, so each sync asks again.
+ */
+function valueReads(v: ContourView, x: SceneInputs): readonly unknown[] {
   switch (v.state) {
     case "off":
-      values = "fill";
-      colour = "fill";
-      break;
-    // VR5-j8: a failed step range is a slice key of its own, so the same key measured later is sliced again.
+      return ["fill"];
+    // VR5-j8: a failed step range is a slice term of its own, so the same key measured later is sliced again. The
+    // step key names the file, stage, step, field, component and (an element field) the node-located mode; the join
+    // of an element field's rows is named by those, the mesh and the read count.
     case "ready":
-      values = `read ${v.reads}|${v.keys.step}${v.stepFailed === null ? "" : `|failed ${v.stepFailed}`}`;
-      colour = `${v.clim.min}|${v.clim.max}|${v.cmap}`;
-      break;
+      return ["ready", x.held.step, v.reads, v.keys.step, v.stepFailed];
     case "element":
-      values = `read ${v.reads}|${v.keys.step}|${v.topology}|join ${v.joinKey}${v.stepFailed === null ? "" : `|failed ${v.stepFailed}`}`;
-      colour = `${v.clim.min}|${v.clim.max}|${v.cmap}`;
-      break;
+      return ["element", x.held.step, v.reads, v.keys.step, v.stepFailed];
     case "combination":
-      values = `combination ${v.key}`;
-      colour = `${v.clim.min}|${v.clim.max}|${v.cmap}`;
-      break;
+      return ["combination", v.key];
     case "difference":
-      values = `difference ${v.key}`;
-      colour = `${v.clim.min}|${v.clim.max}|${v.cmap}`;
-      break;
+      return ["difference", v.key];
     case "user":
-      values = `user ${v.key}|read ${v.read}`;
-      colour = `${v.clim.min}|${v.clim.max}|${v.cmap}`;
-      break;
+      return ["user", v.key, v.read];
     default:
-      values = `no-data:${v.reason}`;
-      colour = "no-data";
+      return ["no-data", v.reason];
   }
-  return { cuts: cutKey, slice: `${cutKey}|mesh ${s.mesh.triPositions.id}|${shown}|${deform}|${values}`, colour };
+}
+
+/**
+ * What a clip state cuts, as a value: the half-spaces (capped, then trimming) and whether the cut face is drawn. Two
+ * states that cut alike are equal, so the gizmo, the grid, a notice or a refused event (which replace the state and
+ * move no plane) never slice a cap again. Made at each read, as the planes' own list is: no memo, so no module state.
+ */
+function cutKeyOf(c: ClipState): string {
+  return JSON.stringify([c.applyCuts, c.cutFace, capHalfSpacesOf(c)]);
+}
+
+/** What the caps show: the objects each rebuild is keyed on; null when no cap is wanted. */
+export function capReads(s: State, x: SceneInputs): CapReads | null {
+  // ADR 0143 Amendment 2: only the section planes are capped; a building cut's planes only trim the caps.
+  const { capped } = capHalfSpacesOf(x.planes);
+  if (!x.drawn || !x.points || !x.planes.cutFace || !capped.length || s.phase.at?.kind === "geometry" || s.visibility.opacity <= 0) return null;
+  const v = contourView(s);
+  const cuts = [cutKeyOf(x.planes)];
+  const colour: readonly unknown[] =
+    v.state === "off" ? ["fill"] : "clim" in v ? [v.clim.min, v.clim.max, v.cmap] : ["no-data"];
+  return { cuts, colour, slice: [...cuts, s.mesh, s.decls, s.blocks, x.drawn, x.points, ...valueReads(v, x)] };
 }
 
 /** The positions, values and cuts of one cap pass, or `wait` while the step shown is not all here, or why there is no cap. */
@@ -294,39 +326,38 @@ function row(step: StepValues, name: string, what: string): Float64Array {
 }
 
 /**
- * The cap pass's inputs from the state, the blobs and the effects' step data.
- * VU7b-2: `combination` is the User Combination column on hand (renderer/contour.ts
- * `CombinationFeed.held`); a combination contour waits until it is the read shown.
+ * The cap pass's inputs from the state, the blobs and the viewport's SceneInputs: the node table where the mesh draws
+ * it, the cells it draws, the held step and the column contours' values on hand (a column contour waits until its
+ * column is the read shown), and the planes.
  */
-export function capInputs(s: State, blobs: BlobStore, step: StepValues | null, combination: CombinationColumnOf | null = null): CapInputs {
+export function capInputs(s: State, blobs: BlobStore, x: SceneInputs): CapInputs {
+  // Every column the contour may colour from, read up front: the registry keys the caps on each (layers/registry.ts).
+  const { combination, difference, userResult, step } = x.held;
   const t = solidTable(s, blobs);
   if ("none" in t) return t;
-  // Wait, before any work, while the step shown is not all here: its data, its measured range, its element component.
+  if (!x.drawn || !x.points || !x.positions) return { none: "no mesh is loaded" };
+  // Wait, before any work, while the shape shown is not that of the step shown (the mesh holds the last one it drew until the displacement is made), and while the step's data and measured range are not all here.
   const d = deformView(s);
   const deformed = d.state === "loading" || d.state === "ready" || d.state === "partial";
   const v = contourView(s);
   if (v.state === "combination" && combination?.key !== v.key) return { wait: true };
-  if (v.state === "difference" && differenceHeld.current?.key !== v.key) return { wait: true };
-  if (v.state === "user" && userResultOnHand(v) === null) return { wait: true };
-  if ((deformed || v.state === "ready" || v.state === "element") && !stepIsShown(s, step)) return { wait: true };
+  if (v.state === "difference" && difference?.key !== v.key) return { wait: true };
+  if (v.state === "user" && userResultOnHand(v, userResult) === null) return { wait: true };
+  if (deformed && x.positions.disp?.key !== d.keys.disp) return { wait: true };
+  if ((v.state === "ready" || v.state === "element") && !stepIsShown(s, step)) {
+    // #3412: a step whose read failed for good never arrives, so the cap says so instead of keeping the last step's.
+    const unread = capStepReadNote(s);
+    return unread === null ? { wait: true } : { none: unread };
+  }
   // VR5-j8: a step whose range could not be measured is never coloured, so the caps say why instead of waiting
   // (the planes panel's sentence: selectors `cutFaceNote`).
   if ((v.state === "ready" || v.state === "element") && v.stepFailed !== null) return { none: `No cap: the contour's step range could not be measured: ${v.stepFailed}` };
   if ((v.state === "ready" || v.state === "element") && !v.stepMeasured) return { wait: true };
   if (v.state === "element" && (step!.element !== v.component.key || !step!.gauss)) return { wait: true };
-  const sub = shownSubset(s, t);
+  const sub = shownSubset(x.drawn, t);
   if (!sub.solids.shape.length) return { none: ALL_SOLIDS_HIDDEN };
-  // Positions: the node table, deformed as the surfaces are (a node with no displacement stays put, as it is drawn).
-  let xyz = t.xyz;
-  if (deformed && stepIsShown(s, step)) {
-    const [dx, dy, dz] = d.datasets;
-    const rows = [row(step, dx, "deformed shape"), row(step, dy, "deformed shape"), dz === null ? null : row(step, dz, "deformed shape")] as const;
-    const ids = blobs.get(d.nodeIds);
-    if (!(ids instanceof Float64Array)) throw new TypeError(`deformed shape: ${d.nodeIds.id} is not f64`);
-    const u = vertexDisplacements(t.ids, columnOf(ids), rows).d;
-    xyz = new Float64Array(t.xyz.length);
-    for (let i = 0; i < xyz.length; i++) xyz[i] = t.xyz[i]! + d.scale * u[i]!;
-  }
+  // Positions: the node table where the mesh draws it (a node with no displacement stays put, as it is drawn).
+  const xyz = x.points.nodes(t.ids, t.xyz);
   let values: Float64Array | null;
   switch (v.state) {
     case "off":
@@ -366,20 +397,20 @@ export function capInputs(s: State, blobs: BlobStore, step: StepValues | null, c
     }
     case "difference": {
       // Checked above: the column on hand is the read shown.
-      const held = differenceHeld.current!;
+      const held = difference!;
       values = vertexValues(sub.cornerNodes, columnOf(held.ids), [held.values], false);
       break;
     }
     case "user": {
       // Checked above: the column on hand is the read shown.
-      const held = userResultOnHand(v)!;
+      const held = userResultOnHand(v, userResult)!;
       values = vertexValues(sub.cornerNodes, columnOf(held.ids), [held.values], false);
       break;
     }
     default:
       values = new Float64Array(sub.solids.slot.length).fill(NaN);
   }
-  const { capped, uncapped } = capHalfSpacesOf(s.clip);
+  const { capped, uncapped } = capHalfSpacesOf(x.planes);
   return { solids: sub.solids, fem: sub.fem, xyz, values, cuts: capped, trims: uncapped };
 }
 
@@ -427,7 +458,8 @@ export class CapLayer {
   /** why there is no cap although one is wanted (a shell model, every cell hidden); null otherwise */
   note: string | null = null;
   private caps: Cap[] = [];
-  private keys: { cuts: string; slice: string; colour: string } | null = null;
+  /** What the caps on screen were drawn from (`capReads` at the last sync that drew them). */
+  private built: CapReads | null = null;
   /** One material for every cap (a re-slice makes geometry only); its colour dims them with the model, its map is the shade's texture. */
   private readonly material = new THREE.MeshStandardMaterial({ map: capFillTexture("dark"), side: THREE.DoubleSide, roughness: 0.75, metalness: 0 });
   /** One material for every cap's outline: 1 px `capEdge`, in CSS px (resolution from the viewport's `setSize`). */
@@ -446,11 +478,11 @@ export class CapLayer {
     return this.root.visible ? this.caps.length : 0;
   }
 
-  /** The caps show what `s` asks for: none when it wants none, else its slice and colour keys (not waiting on a step, not held by a drag). */
-  settledFor(s: State): boolean {
-    const k = capKeys(s);
+  /** The caps show what `s` and `x` ask for: none when they want none, else what they read is what the caps were drawn from (not waiting on a step, not held by a drag). */
+  settledFor(s: State, x: SceneInputs): boolean {
+    const k = capReads(s, x);
     if (!k) return this.caps.length === 0 && !this.root.visible;
-    return this.keys?.slice === k.slice && this.keys.colour === k.colour && this.material.opacity === s.visibility.opacity;
+    return sameReads(this.built?.slice, k.slice) && sameReads(this.built?.colour, k.colour) && this.material.opacity === s.visibility.opacity;
   }
 
   /** The caps as drawn (tests, capture). */
@@ -458,8 +490,8 @@ export class CapLayer {
     return this.caps;
   }
 
-  /** The theme's `capFill` and `capEdge` (ADR 0143 S1b): a flat cap repainted, every outline recoloured. */
-  setTheme(mode: ThemeMode): void {
+  /** The theme's `capFill` and `capEdge` (ADR 0143 S1b; read from `SceneInputs.theme`): a flat cap repainted, every outline recoloured. */
+  private applyTheme(mode: ThemeMode): void {
     if (mode === this.mode) return;
     const was = this.mode;
     this.mode = mode;
@@ -474,50 +506,47 @@ export class CapLayer {
   }
 
   /**
-   * Follow the state: hidden while a plane is dragged, sliced again when what
+   * Follow the scene: hidden while a plane is dragged, sliced again when what
    * is cut changed (planes, cells, positions, values), recoloured when only
-   * the colour key did, kept while the step shown is still on its way. True
-   * when the drawing changed.
+   * the colour did, kept while the step shown is still on its way.
    */
-  sync(s: State, blobs: BlobStore, step: StepValues | null, dragging: boolean, combination: CombinationColumnOf | null = null): boolean {
-    const keys = capKeys(s);
-    if (!keys) {
+  sync(s: State, blobs: BlobStore, x: SceneInputs, dragging: boolean): void {
+    this.applyTheme(x.theme);
+    // ADR 0145 S8c: the caps dim with the unselected model, by the rule every drawing of the mesh dims by.
+    this.material.color.setScalar(selectionDims(s) ? DIM : 1);
+    const reads = capReads(s, x);
+    if (!reads) {
       this.note = null;
-      const had = this.caps.length > 0 || this.root.visible;
       this.clear();
-      this.keys = null;
-      return had;
+      this.built = null;
+      return;
     }
     if (dragging) {
-      if (!this.root.visible) return false;
       this.root.visible = false;
-      return true;
+      return;
     }
-    const opacityChanged = this.applyOpacity(s.visibility.opacity);
-    if (this.keys?.slice === keys.slice) {
-      let changed = (!this.root.visible && this.caps.length > 0) || (this.caps.length > 0 && opacityChanged);
+    this.applyOpacity(s.visibility.opacity);
+    if (sameReads(this.built?.slice, reads.slice)) {
       this.root.visible = this.caps.length > 0;
-      if (this.keys.colour !== keys.colour) {
+      if (!sameReads(this.built?.colour, reads.colour)) {
         const view = contourView(s);
         for (const c of this.caps) this.paint(c, view);
-        this.keys = keys;
-        changed = true;
+        this.built = reads;
       }
-      return changed;
+      return;
     }
-    const inputs = capInputs(s, blobs, step, combination);
+    const inputs = capInputs(s, blobs, x);
     if ("wait" in inputs) {
       // The step is on its way: keep the caps while they are still on the same planes, else hide them.
-      const show = this.keys?.cuts === keys.cuts && this.caps.length > 0;
-      const changed = show !== this.root.visible || (show && opacityChanged);
+      const show = sameReads(this.built?.cuts, reads.cuts) && this.caps.length > 0;
       this.root.visible = show;
-      return changed;
+      return;
     }
     this.clear();
-    this.keys = keys;
+    this.built = reads;
     if ("none" in inputs) {
       this.note = inputs.none;
-      return true;
+      return;
     }
     this.note = null;
     const view = contourView(s);
@@ -554,15 +583,14 @@ export class CapLayer {
       this.root.add(mesh, outline);
     });
     this.root.visible = this.caps.length > 0;
-    return true;
   }
 
   /** Match the caps' opacity and depth-writing to the 2-D/3-D surface preset (`solid` 1, `ghost` 0.2). */
-  private applyOpacity(opacity: number): boolean {
+  private applyOpacity(opacity: number): void {
     const transparent = opacity < 1;
     const depthWrite = opacity >= 1;
     if (this.material.opacity === opacity && this.material.transparent === transparent && this.material.depthWrite === depthWrite) {
-      return false;
+      return;
     }
     this.material.transparent = transparent;
     this.material.opacity = opacity;
@@ -571,12 +599,6 @@ export class CapLayer {
     this.edgeMaterial.transparent = transparent;
     this.edgeMaterial.opacity = opacity;
     this.edgeMaterial.needsUpdate = true;
-    return true;
-  }
-
-  /** Dim the caps with the unselected model (viewport `applyDim`). */
-  setDim(k: number): void {
-    this.material.color.setScalar(k);
   }
 
   private paint(c: Cap, view: ContourView): void {

@@ -6,6 +6,7 @@
 // stage set in the state for the reaction records.
 
 import assert from "node:assert/strict";
+import { shownRuleOf } from "../src/state/kernels/visible.ts";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -18,6 +19,7 @@ import { BlobStore } from "../src/state/blobs.ts";
 import { loadModel } from "../src/state/load.ts";
 import { ANCHOR, ARROW, ARROW_STRIDE, BAR, buildLoads3D, buildReactions3D, buildSupports3D, COMB_STRIDE, expandArrows, THIN_LEVELS } from "../src/state/loads.ts";
 import { initialState, reduce, type State } from "../src/state/store.ts";
+import { drew } from "./sceneFeed.ts";
 
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures");
 const model = await openModel(join(fixtures, "loads3d.h5"));
@@ -46,7 +48,7 @@ test("the record ends with its anchor; tip is 0 and tail is 1", () => {
 });
 
 test("every builder writes tip-anchored records: the loads and the reactions point at their nodes", () => {
-  const loads = buildLoads3D(reduce(loaded, { type: "setLoads", on: true }), blobs);
+  const loads = buildLoads3D(reduce(loaded, { type: "setLoads", on: true }), blobs, { shown: shownRuleOf(reduce(loaded, { type: "setLoads", on: true })) });
   assert.ok(loads.arrows.length > 0, "the fixture has load arrows");
   const nodeIds = blobs.put("test/anchor/ids", ids);
   const stage = { id: "s0", name: "", kind: "static", time: [0], nodal: RF, refusedNodal: [], nodeIds, gauss: [], unread: [] };
@@ -99,7 +101,7 @@ test("the CPU twin: a tip-anchored arrow ends at its point, a tail-anchored one 
 test("the CPU twin is the instance shader at nominal size: the layer's own template vertices, placed by the compiled shader's formula", () => {
   class Probe extends ArrowLayer {
     draw(a: Float32Array, c: Float32Array) {
-      return this.upload(a, c, 1);
+      return drew(this.root, () => this.upload(a, c, 1));
     }
   }
   const layer = new Probe();
@@ -197,7 +199,7 @@ test("the shader moves a tail-anchored tip by the drawn shaft L, so SIZING_EXPR 
 test("the layer uploads a tail-anchored record's anchor to the shader", () => {
   class Probe extends ArrowLayer {
     draw(a: Float32Array) {
-      return this.upload(a, new Float32Array(0), 1);
+      return drew(this.root, () => this.upload(a, new Float32Array(0), 1));
     }
   }
   const layer = new Probe();

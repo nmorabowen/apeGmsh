@@ -744,12 +744,6 @@
       "skill": "references/results.md",
       "symbol": "Results.energy_regions"
     },
-    "Results.export_animation": {
-      "doc": "Render the time history to a video / GIF without a GUI session.",
-      "signature": "export_animation(path: \"'str | Any'\", *, fps: 'int' = 30, step_stride: 'int' = 1, stage: \"'Optional[str]'\" = None, deform: \"'Optional[Any]'\" = None, camera: \"'Optional[Any]'\" = None, window_size: \"'Optional[tuple[int, int]]'\" = (1280, 720), setup: \"'Optional[Any]'\" = None)",
-      "skill": "references/results.md",
-      "symbol": "Results.export_animation"
-    },
     "Results.from_fem": {
       "doc": "Open a results file against a bare :class:`FEMData` snapshot.",
       "signature": "from_fem(fem: \"'FEMData'\", path: \"'str | Path | list[str | Path]'\", *, kind: 'str' = 'auto', merge_partitions: 'bool' = True, cache_root: \"'str | Path | None'\" = None) -> \"'Results'\"",
@@ -815,24 +809,6 @@
       "signature": "save_definitions(path: \"'Optional[str | Path]'\" = None) -> 'Path'",
       "skill": "references/results.md",
       "symbol": "Results.save_definitions"
-    },
-    "Results.serve_web": {
-      "doc": "Serve the results as a standalone trame web app (ADR 0042 R-C).",
-      "signature": "serve_web(*, stage: \"'Optional[str]'\" = None, render_mode: 'str' = 'client', port: \"'Optional[int]'\" = None, open_browser: 'bool' = True, title: 'str' = 'apeGmsh', **start_kwargs)",
-      "skill": "references/results.md",
-      "symbol": "Results.serve_web"
-    },
-    "Results.session": {
-      "doc": "The presentation session for these results (ADR 0098 §1).",
-      "signature": "session()",
-      "skill": "references/results.md",
-      "symbol": "Results.session"
-    },
-    "Results.show_web": {
-      "doc": "Open the view-only web / Jupyter results viewer (ADR 0042 R-C).",
-      "signature": "show_web(*, stage: \"'Optional[str]'\" = None, show: 'bool' = True, controls: 'bool' = True, render_mode: 'str' = 'client')",
-      "skill": "references/results.md",
-      "symbol": "Results.show_web"
     },
     "Results.stage": {
       "doc": "Return a Results scoped to a stage (matched by id, name or alias).",
@@ -2628,12 +2604,6 @@
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.model.transforms.translate"
     },
-    "g.model.viewer": {
-      "doc": "Open the interactive Qt model viewer.",
-      "signature": "viewer(**kwargs)",
-      "skill": "references/api-cheatsheet.md",
-      "symbol": "g.model.viewer"
-    },
     "g.parts.add": {
       "doc": "Import a saved Part into the session.",
       "signature": "add(part: \"'Part'\", *, label: 'str | None' = None, translate: 'tuple[float, float, float]' = (0.0, 0.0, 0.0), rotate: 'tuple[float, ...] | None' = None, highest_dim_only: 'bool' = False) -> 'Instance'",
@@ -3209,6 +3179,12 @@
       "signature": "list_views() -> 'dict[Tag, str]'",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.view.list_views"
+    },
+    "ops.aem.blocks": {
+      "doc": "Turn the 2D cells of ``regions`` into rigid blocks and interfaces.",
+      "signature": "blocks(regions: 'Iterable[AEMRegion]', *, materials: 'Mapping[str, Elastic | Concrete | Steel]', supports: 'Mapping[str, Sequence[int]] | None' = None, bars: 'Iterable[AEMBar]' = (), joints: 'Mapping[tuple[str, str], str] | None' = None, springs: 'int' = 10, bond_nonconforming: 'bool' = True, keep_bars: 'bool' = False, name: 'str' = 'aem') -> 'Blocks'",
+      "skill": "references/opensees-bridge.md",
+      "symbol": "ops.aem.blocks"
     },
     "ops.algorithm.BFGS": {
       "doc": "``algorithm BFGS [count]`` — quasi-Newton rank-2 update.",

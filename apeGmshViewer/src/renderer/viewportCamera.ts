@@ -12,7 +12,7 @@ import type { CameraPose, CameraRequest, GeometryInfo, MeshInfo } from "../state
 import { frameFocus, type FullPositions } from "./deform.ts";
 import { VIEW_HEADINGS, type Heading, type Navigator } from "./navigation.ts";
 import { focusOf, type Focus } from "./selection.ts";
-import type { Drawn } from "./visible.ts";
+import type { Drawn } from "../state/kernels/visible.ts";
 
 /** What the camera requests read from the viewport, each read when it is used (the viewport's `cameraContext`). */
 export interface CameraContext {
@@ -28,6 +28,8 @@ export interface CameraContext {
   fitAem?(heading: Heading | null): boolean;
   frameTo(focus: Focus | null): void;
   currentPose(): CameraPose;
+  /** run `fn` before the next paint (the viewport's host: viewportHost.ts) */
+  animationFrame(fn: () => void): void;
 }
 
 export class ViewportCamera {
@@ -106,7 +108,7 @@ export class ViewportCamera {
       // Moved since the last look (or this is the first): look again next frame.
       if (this.cameraMoves !== seen) {
         seen = this.cameraMoves;
-        requestAnimationFrame(tick);
+        this.ctx.animationFrame(tick);
         return;
       }
       this.cameraWritePending = false;
@@ -116,6 +118,6 @@ export class ViewportCamera {
       this.ctx.store.dispatch({ type: "cameraMoved", pose });
       this.cameraWritten = seen;
     };
-    requestAnimationFrame(tick);
+    this.ctx.animationFrame(tick);
   }
 }

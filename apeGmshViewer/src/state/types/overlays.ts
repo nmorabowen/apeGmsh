@@ -79,6 +79,8 @@ export interface CracksState {
    * CRACK_PLOTS_SPEC.md §3.3) or one tick per crack at each Gauss point (`ticks`, §3.2)
    */
   readonly style: "lines" | "ticks";
+  /** Why the step on screen draws no shell cracks though they are on (their build failed; the viewport reports it), or null */
+  readonly notice: string | null;
 }
 
 /** `axis`: two heads, one each way from the point (a direction is an axis); `arrow`: one along the sign-canonical direction (Qt). */
@@ -122,6 +124,8 @@ export interface SpringsState {
   readonly component: ReactionComponent;
   /** Why the step on screen draws no spring arrows (its springs' read failed), or null */
   readonly notice: string | null;
+  /** How many springs of the step on screen the results file's ids could not join to an element: drawn, as nothing says they are not shown (the viewport reports it after each build) */
+  readonly unjoined: number;
 }
 
 export type HingeEnd = "i" | "j";

@@ -758,8 +758,12 @@ for step, t, row in tail_monitor("live.h5", timeout=2.0):   # follow a growing s
     ...                              # row is [nCols] in m.columns order
 ```
 
-For a reader in a *separate process* from the solver, set
-`HDF5_USE_FILE_LOCKING=FALSE` before `h5py` is imported (the SWMR/libhdf5 quirk).
+`tail_monitor` opens the sink with HDF5 file locking off, so a viewer or notebook in
+another process follows a running solver with no environment setup. Do not set
+`HDF5_USE_FILE_LOCKING=TRUE`: HDF5 lets the variable override the per-file setting,
+and on Windows a locking reader makes the writer's next flush fail with
+`Permission denied`, which kills the run. On h5py before 3.5, or HDF5 before 1.10.7
+(or 1.12.0), start the reader's process with `HDF5_USE_FILE_LOCKING=FALSE` instead.
 
 ## LadrunoPorousOverlay (persistent-fluid staggered u-p) — no emitter yet
 

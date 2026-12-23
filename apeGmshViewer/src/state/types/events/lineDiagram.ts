@@ -20,5 +20,10 @@ export type LineDiagramEvent =
       max: number | null;
       notice?: string | null;
       drawnBeams?: readonly LineDiagramBeamSummary[];
+      /** ADR 0145 S9e: the full key the range was measured on (the step key alone when absent) */
+      context?: string;
+      /** ADR 0145 S9e: why measuring it threw */
+      error?: string;
     }
-  | { type: "lineDiagramScan"; scan: ContourScan };
+  /** the history scan started, progressed, finished or failed; null (S9e) takes a scan no one wants any more out of the slot */
+  | { type: "lineDiagramScan"; scan: ContourScan | null };

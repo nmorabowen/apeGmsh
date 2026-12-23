@@ -25,6 +25,19 @@ import type { RampId } from "../state/types/contour.ts";
 /** sRGB (0..1) to linear, per channel (the sRGB transfer function); renderer/contour.ts re-exports it. */
 export const toLinear = (c: number): number => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 
+/** `rgb` (3 per vertex) from sRGB to linear, in place: a colour is converted where it changes, since a glyph's vertices share one. */
+export function toLinearAll(rgb: Float32Array): Float32Array {
+  for (let c = 0; c < 3; c++) {
+    let from = NaN, to = NaN;
+    for (let i = c; i < rgb.length; i += 3) {
+      const v = rgb[i]!;
+      if (v !== from) [from, to] = [v, toLinear(v)];
+      rgb[i] = to;
+    }
+  }
+  return rgb;
+}
+
 /** Ramp samples in the texture (the last texel after them is no data): 1 / 2046 of the range apart, below a screen's 8-bit step. */
 export const RAMP_TEXELS = 2047;
 /** The texture's width: the ramp samples, then the no-data texel. */

@@ -221,6 +221,32 @@ these two pairs as well: `contour_staged` for `x + s u` in 3-D, and
 `contour_nodata` for the `partial` state (the `Top` box's own nodes have no
 displacement once `Top` is active).
 
+## `contour_dense.*`
+
+ADR 0145 S7a's gated perf pair: the `contour_staged` model meshed at 0.18
+instead of 0.5 (1669 nodes, 5875 tets) with the same three program stages and
+closed forms in `contour_dense.results.h5`. `scripts/gestureCost.ts` runs it
+beside the small sets so a cost per vertex shows in the A/B.
+
+```powershell
+$env:PYTHONPATH = "src"
+& C:\Users\nmb\venv\opensees_venv\Scripts\python.exe scripts/make_viewer_results_fixtures.py --contour-dense
+```
+
+## `overlap_groups.h5`
+
+A two-bay, two-storey frame of 22 line cells whose physical groups share
+elements, as office models' do: `Frames` holds every member but one, `Beams`
+and `Storey 1` share the first storey's beams, and `Roof beam` lies inside
+`Beams`. `Corner` and `Left line` are of one size and share a column, the tie
+the colour breaks by name. One member is in no group. No results. `test/contract/isolateGroups.test.ts`
+isolates every combination of the six (#3421).
+
+```powershell
+$env:PYTHONPATH = "src"
+& C:\Users\nmora\venv\opensees_venv\Scripts\python.exe scripts/make_viewer_results_fixtures.py --overlap
+```
+
 ## `deform_2d.*`
 
 The V4d 2-D pair (#1765). `deform_2d.h5` is composed by the bridge with
@@ -693,3 +719,26 @@ $env:PYTHONPATH = "src"
 `test/deform/geometryNodes.test.ts` reads it and checks the placement of the
 interior points against closed forms (a rigid in-plane motion, a linear
 field), not against values copied from the app.
+
+## `office_building.h5` and `office_building.ladruno`
+
+An invented three-storey building in three stages (`two_storeys`,
+`third_storey`, `push`): what an office model does, together in one file. A
+layered concrete wall that cracks, shell slabs, hinged columns
+(`LadrunoIMKBeam`), beams on rigid joint offsets, a facade beam on rigid links,
+diaphragm mass centres and spring grounds (nodes of no mesh cell), a storey
+activated and a shore removed. Its docstring lists the parts. A real run of the
+Ladruno fork, from the repository root:
+
+```powershell
+$env:PYTHONPATH = "src"
+& C:\Users\nmora\venv\opensees_venv\Scripts\python.exe tests/fixtures/ladruno/make_viewer_office_fixture.py
+```
+
+The layer suites of `test/contract/` (`scene`, `layers`, `layerReads`, `skips`,
+`incremental`, `layerFailure`, `drawnLayers`) run on it; `layers` holds every
+layer to the deformed shape at every stage. A
+new kind of element or mark that an office model carries belongs in it.
+
+The model near 100k cells is not here: `scripts/make_viewer_large_model.py`
+writes it and `test/contract/largeModel.ts` says how the suites take it.

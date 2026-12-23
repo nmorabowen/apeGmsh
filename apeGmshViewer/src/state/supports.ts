@@ -4,7 +4,8 @@ import { resolveActiveStage } from "./activation.ts";
 import type { BlobStore } from "./blobs.ts";
 import type { State, Table } from "./types.ts";
 import { loadsColourPalette, resolveTargetNodes } from "./loadsCore.ts";
-import { ARROW, ARROW_STRIDE, buildNodeCoordsMap, pushArrowToPoint, thinningLevels, type BuildLoads3DOptions, type GlyphBuffers, type Vec3 } from "./loadArrows.ts";
+import { ARROW, ARROW_STRIDE, pushArrowToPoint, thinningLevels, type BuildLoads3DOptions, type GlyphBuffers, type Vec3 } from "./loadArrows.ts";
+import { buildNodeCoordsMap } from "./kernels/nodeCoords.ts";
 
 /** The supported nodes, memoised on the definitions, the neutral loads and the stage they are read at. */
 const supportMemo = new WeakMap<object, { neutral: unknown; stage: number | null; held: ReadonlyMap<number, ReadonlySet<number>>; nodes: ReadonlySet<number>; maskNdf: number }>();

@@ -480,7 +480,11 @@ log("D2 refusals: ok");
 
 {
   const port = 9300 + Math.floor(Math.random() * 500);
-  const human = spawn(electron, [APP, `--user-data-dir=${join(OUT, "users", "human")}`, "--mode=view", `--file=${join(FIX, "shoebuckle.h5")}`, `--remote-debugging-port=${port}`], { stdio: "ignore" });
+  // A model with slabs, which the grid of clicks below cannot miss, and no results beside it.
+  mkdirSync(join(OUT, "sets", "human"), { recursive: true });
+  const model = join(OUT, "sets", "human", "building.h5");
+  copyFileSync(join(FIX, "office_building.h5"), model);
+  const human = spawn(electron, [APP, `--user-data-dir=${join(OUT, "users", "human")}`, "--mode=view", `--file=${model}`, `--remote-debugging-port=${port}`], { stdio: "ignore" });
   try {
     let ws: WebSocket | null = null;
     for (let i = 0; i < 100 && !ws; i++) {

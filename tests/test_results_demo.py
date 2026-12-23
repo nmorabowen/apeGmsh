@@ -209,21 +209,3 @@ def test_demo_model_archive_is_readable():
         r.close()
 
 
-def test_demo_viewer_data_reads_model_archive():
-    """The blocking desktop viewer's read seam — `ViewerData.from_h5` →
-    `h5_reader.open` — opens the demo's model archive: the `.ladruno`'s
-    element reads are fem-keyed against `demo_model.h5`, so the scene
-    source is that archive (formerly the composed native results file)."""
-    from apeGmsh.results import make_demo_results
-    from apeGmsh.viewers.data._h5_probe import resolve_orientation_source
-    from apeGmsh.viewers.data._viewer_data import ViewerData
-
-    r = make_demo_results(n_elements=4, n_steps=3)
-    try:
-        source = resolve_orientation_source(r)
-        assert source is not None and str(source) == str(r._model_path)
-        vd = ViewerData.from_h5(str(source))
-        assert vd.nodes.ids.size > 0
-        assert vd.snapshot_id
-    finally:
-        r.close()

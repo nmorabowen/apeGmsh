@@ -7,7 +7,7 @@ import type { BlobStore } from "../state/blobs.ts";
 import type { loadModel } from "../state/load.ts";
 import type { ElementComponent } from "./../state/contour.ts";
 import { derivedGroupValues, planeMapOf, type DerivedName, type PlaneRecovery, type TensorGroup } from "../state/tensor.ts";
-import type { VertexDisplacement } from "../state/deform.ts";
+import type { VertexDisplacement } from "../state/kernels/deform.ts";
 import type { BlobRef, Lineage, ResultsStage, StageElements, State, ZoneStatus } from "../state/types.ts";
 
 const TARGET = { neutral: NEUTRAL_TARGET, opensees: OPENSEES_TARGET, geometry: GEOMETRY_TARGET, provenance: PROVENANCE_TARGET } as const;

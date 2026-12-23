@@ -18,7 +18,6 @@ from typing import Any
 from ._busy import read_busy
 from ._envelope import read_envelope
 from ._contract import CONTRACT_VERSION
-from ._host_state import read_host
 from ._ledger import read_runs_safe
 from ._paths import envelope_path, ledger_path, names_path, resolve_root
 from ._project import read_project
@@ -54,7 +53,6 @@ def collect_status(root: Path | str | None = None) -> dict[str, Any]:
         "selection": selection,
         "selection_error": selection_error,
         "ledger_error": ledger_error,
-        "host": read_host(base),
         "project": read_project(base),
         "busy": read_busy(base),
     }
@@ -104,7 +102,6 @@ def brief_status(
     if isinstance(proj, dict) and proj.get("script"):
         project = {"script": proj.get("script")}
 
-    host = full.get("host") if isinstance(full.get("host"), dict) else {}
     busy = full.get("busy") if isinstance(full.get("busy"), dict) else {}
 
     last_brief = None
@@ -135,12 +132,6 @@ def brief_status(
         "physical_groups": pgs,
         "counts": counts,
         "pick": pick,
-        "host": {
-            "running": bool(host.get("running")),
-            "pid": host.get("pid"),
-            "phase": host.get("phase"),
-            "stale": bool(host.get("stale")),
-        },
         "busy": {
             "busy": bool(busy.get("busy")),
             "pid": busy.get("pid"),
@@ -185,17 +176,6 @@ def format_status(payload: dict[str, Any]) -> str:
         f"  elements: {_fmt_counts(counts.get('elements'))}",
         f"  pick: {_fmt_pick(payload)}",
     ]
-    host = payload.get("host") or {}
-    if host.get("running"):
-        lines.append(
-            f"  host: running pid={host.get('pid')} phase={host.get('phase')}"
-        )
-    elif host.get("stale"):
-        lines.append(
-            f"  host: stale (dead pid={host.get('pid')})"
-        )
-    else:
-        lines.append("  host: (not running)")
     busy = payload.get("busy") or {}
     if busy.get("busy"):
         lines.append(

@@ -14,9 +14,11 @@ import { withNodes } from "../src/effects.ts";
 import { renderLoads } from "../src/panels/loads.ts";
 import { view as patternsView } from "../src/panels/windows/patterns.ts";
 import { openModel } from "../src/reader/node.ts";
-import { LoadsLayer, screenArrow, SHAFT_MAX_PX, SHAFT_MIN_PX, SIZING_EXPR, SPACING_PER_HEAD } from "../src/renderer/loads.ts";
+import { ArrowLayer, LoadsLayer, screenArrow, SHAFT_MAX_PX, SHAFT_MIN_PX, SIZING_EXPR, SPACING_PER_HEAD } from "../src/renderer/loads.ts";
 import { compiledShader } from "./compiledShader.ts";
 import { BlobStore } from "../src/state/blobs.ts";
+import { shownRuleOf } from "../src/state/kernels/visible.ts";
+import { drew, synced } from "./sceneFeed.ts";
 import { sampleCmap } from "../src/state/contour.ts";
 import { loadModel } from "../src/state/load.ts";
 import { ARROW, ARROW_STRIDE, COMB_STRIDE, expandArrows, loadsColourPalette, THIN_LEVELS, thinningLevels } from "../src/state/loads.ts";
@@ -30,13 +32,17 @@ import {
   resultsPairing,
   spotlightViewOf,
 } from "../src/state/selectors.ts";
+import { SceneDigest } from "../src/renderer/sceneDigest.ts";
 import { resolveStageSpanLoads } from "../src/state/spanLoads.ts";
 import { initialState, reduce, type State } from "../src/state/store.ts";
 import type { DefObject, Event, NeutralLoads, Table } from "../src/state/types.ts";
 
+/** `buildLoads3D` with every element the state shows (the viewport hands it SceneInputs.drawn.shown). */
+const loads3D = (s: State, b: BlobStore) => buildLoads3D(s, b, { shown: shownRuleOf(s) });
+
 /** The geometry with its arrows drawn at their nominal size (`expandArrows`), a head 0.3 of the reference arrow long. */
 const nominal3D = (s: State, b: BlobStore) => {
-  const g = buildLoads3D(s, b);
+  const g = loads3D(s, b);
   return { ...g, ...expandArrows(g, g.refLen * 0.3) };
 };
 
@@ -980,20 +986,19 @@ test("unit awareness: loadsUnitsOf and buildLoads3D convert load magnitudes via 
 
 test("LoadsLayer (Three.js), renderLoads (#loads panel), and Patterns window 'show in 3D' button", () => {
   const layer = new LoadsLayer();
+  const sync = synced(layer);
   assert.equal(layer.root.visible, false);
 
   const sOn = reduce(shoeState, { type: "setLoads", on: true });
-  const changed = layer.sync(sOn, shoeBlobs);
+  const changed = sync(sOn, shoeBlobs);
   assert.equal(changed, true);
   assert.equal(layer.root.visible, true);
   assert.equal(layer.lines.visible, true);
   assert.equal(layer.cones.visible, true);
-  assert.equal(layer.sync(sOn, shoeBlobs), false, "idempotent sync on unchanged state returns false");
+  assert.equal(sync(sOn, shoeBlobs), false, "idempotent sync on unchanged state returns false");
 
-  const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
-  layer.setClippingPlanes([plane]);
   layer.setTheme("light");
-  assert.equal(layer.sync(sOn, shoeBlobs), true, "theme change triggers re-sync");
+  assert.equal(sync(sOn, shoeBlobs), true, "theme change triggers re-sync");
   layer.dispose();
 
   // DOM test for renderLoads and patternsView
@@ -1409,7 +1414,7 @@ test("one record per arrow: tip, unit direction, nominal length, colour, one or 
   assert.equal(initialState.loads.headSize, 12, "the head is 12 px by default");
   assert.equal(initialState.loads.thin, true);
   const s = reduce(defState, { type: "setLoads", on: true });
-  const g = buildLoads3D(s, defBlobs);
+  const g = loads3D(s, defBlobs);
   const n = g.arrows.length / ARROW_STRIDE;
   assert.ok(n > 0 && Number.isInteger(n));
   for (let i = 0; i < n; i++) {
@@ -1433,11 +1438,11 @@ test("the arrow colour: one colour for every load by default, the load type's co
     for (let o = 0; o < g.arrows.length; o += ARROW_STRIDE) out.add(key(Array.from(g.arrows.subarray(o + ARROW.rgb, o + ARROW.rgb + 3))));
     return out;
   };
-  assert.deepEqual([...colours(buildLoads3D(on, defBlobs))], [key(pal.mono)], "monochrome: every arrow is the theme's text colour");
-  const byType = colours(buildLoads3D(reduce(on, { type: "setLoads", colorBy: "type" }), defBlobs));
+  assert.deepEqual([...colours(loads3D(on, defBlobs))], [key(pal.mono)], "monochrome: every arrow is the theme's text colour");
+  const byType = colours(loads3D(reduce(on, { type: "setLoads", colorBy: "type" }), defBlobs));
   assert.ok(byType.size >= 1 && !byType.has(key(pal.mono)));
   for (const c of byType) assert.ok([pal.force, pal.moment, pal.elementLoad, pal.sp].some((p) => key(p) === c), `by type: ${c} is a load type's colour`);
-  assert.ok(colours(buildLoads3D(reduce(on, { type: "setLoads", colorBy: "magnitude" }), defBlobs)).has(key(sampleCmap("jet", 1))), "by magnitude: each kind's peak is jet's top colour");
+  assert.ok(colours(loads3D(reduce(on, { type: "setLoads", colorBy: "magnitude" }), defBlobs)).has(key(sampleCmap("jet", 1))), "by magnitude: each kind's peak is jet's top colour");
 });
 
 test("thinning: level k keeps, by priority, the arrows with no stronger kept arrow within radius·2^(k−12); an arrow's level is the last level that kept it", () => {
@@ -1452,7 +1457,7 @@ test("thinning: level k keeps, by priority, the arrows with no stronger kept arr
   assert.equal(level(2), THIN_LEVELS, "the strongest arrow survives every level");
   // On a real model, at each level k with d = radius·2^(k−12): the arrows kept are at least d apart, and
   // every arrow dropped at k has a kept arrow of at least its priority within d (a distance, not a grid).
-  const g = buildLoads3D(reduce(defState, { type: "setLoads", on: true }), defBlobs);
+  const g = loads3D(reduce(defState, { type: "setLoads", on: true }), defBlobs);
   const n = g.arrows.length / ARROW_STRIDE;
   const at = (i: number, f: number) => g.arrows[i * ARROW_STRIDE + f]!;
   const dist = (i: number, j: number) => Math.hypot(at(i, 0) - at(j, 0), at(i, 1) - at(j, 1), at(i, 2) - at(j, 2));
@@ -1501,26 +1506,58 @@ test("on screen: a head of headSize px, a shaft clamped to [15, 80] px, and the 
 
 test("LoadsLayer: one instance per arrow and per comb bar; head size and thinning are uniforms, so changing them rebuilds nothing", () => {
   const layer = new LoadsLayer();
+  const sync = synced(layer);
   const on = reduce(defState, { type: "setLoads", on: true });
-  assert.equal(layer.sync(on, defBlobs), true);
-  const g = buildLoads3D(on, defBlobs);
+  assert.equal(sync(on, defBlobs), true);
+  const g = loads3D(on, defBlobs);
   const heads = layer.cones.geometry as THREE.InstancedBufferGeometry;
   assert.equal(heads.instanceCount, g.arrows.length / ARROW_STRIDE);
   assert.equal((layer.lines.geometry as THREE.InstancedBufferGeometry).instanceCount, g.arrows.length / ARROW_STRIDE);
   assert.equal(layer.uniforms.uHeadPx.value, 12);
+  const digest = new SceneDigest();
+  const before = digest.of(layer.root);
   const bigger = reduce(on, { type: "setLoads", headSize: 20, thin: false });
-  assert.equal(layer.sync(bigger, defBlobs), true, "a new head size redraws");
+  assert.equal(sync(bigger, defBlobs), true, "a new head size redraws");
+  assert.notEqual(digest.of(layer.root), before, "and the scene digest sees it (ADR 0145 D4: the uniforms are the frame's only change)");
   assert.equal(layer.cones.geometry, heads, "and keeps the instance buffers");
   assert.deepEqual([layer.uniforms.uHeadPx.value, layer.uniforms.uThin.value], [20, 0]);
-  assert.equal(layer.sync(bigger, defBlobs), false);
-  layer.sync(reduce(bigger, { type: "setLoads", colorBy: "type" }), defBlobs);
-  assert.notEqual(layer.cones.geometry, heads, "a new colour mode rebuilds the records");
+  assert.equal(sync(bigger, defBlobs), false);
+  // ADR 0145 S7a: the records are written into the buffers the layer holds while they fit.
+  const colours = () => layer.cones.geometry.getAttribute("color") as THREE.BufferAttribute;
+  const was = colours(), version = was.version;
+  sync(reduce(bigger, { type: "setLoads", colorBy: "type" }), defBlobs);
+  assert.ok(colours() !== was || colours().version > version, "a new colour mode rewrites the records");
+  layer.dispose();
+});
+
+test("ADR 0145 S7a: an arrow list that shrinks to a prefix of the last one changes only the instance count, and the scene digest sees it", () => {
+  // The records left are the head of the buffer already written: no buffer is rewritten (no version bump), so the
+  // instance count is the frame's only change (review of #3431).
+  class Arrows extends ArrowLayer {
+    put(records: Float32Array): boolean {
+      return drew(this.root, () => this.upload(records, new Float32Array(0), 1));
+    }
+  }
+  const layer = new Arrows();
+  const records = new Float32Array(3 * ARROW_STRIDE).map((_, i) => (i % 7) + 0.5);
+  layer.put(records);
+  const scene = new THREE.Scene().add(layer.root);
+  const digest = new SceneDigest();
+  const geometry = layer.cones.geometry as THREE.InstancedBufferGeometry;
+  const version = (geometry.getAttribute("aTip") as THREE.InterleavedBufferAttribute).data.version;
+  const before = digest.of(scene);
+  layer.put(records.slice(0, 2 * ARROW_STRIDE));
+  assert.equal(layer.cones.geometry, geometry, "the same geometry");
+  assert.equal((geometry.getAttribute("aTip") as THREE.InterleavedBufferAttribute).data.version, version, "no buffer rewritten");
+  assert.equal(geometry.instanceCount, 2);
+  assert.notEqual(digest.of(scene), before, "the digest sees 3 instances become 2");
   layer.dispose();
 });
 
 test("the sizing is written once: the arrow shader embeds each SIZING_EXPR verbatim, and screenArrow evaluates the same strings", () => {
   // The shader as three compiles it: the layer's own patch on three's shader for a line (and for the heads, a basic mesh).
   const layer = new LoadsLayer();
+  const sync = synced(layer);
   const compiled = compiledShader(layer.lines);
   const glsl = compiled.vertexShader;
   assert.equal(compiledShader(layer.cones).vertexShader, glsl, "the heads compile the shafts' source");
@@ -1551,7 +1588,7 @@ test("the sizing is written once: the arrow shader embeds each SIZING_EXPR verba
     const u = compiledShader(o).uniforms;
     for (const [k, v] of Object.entries(layer.uniforms)) assert.equal(u[k], v, `uniform ${k}`);
   }
-  layer.sync(reduce(reduce(defState, { type: "setLoads", on: true }), { type: "setLoads", headSize: 20 }), defBlobs);
+  sync(reduce(reduce(defState, { type: "setLoads", on: true }), { type: "setLoads", headSize: 20 }), defBlobs);
   assert.equal(layer.uniforms.uSpacingPx.value, 20 * SPACING_PER_HEAD);
   layer.dispose();
   // The twin is the expressions: a shaft at 1 px per mm, under, inside and over the [15, 80] px band.
@@ -1562,6 +1599,7 @@ test("the sizing is written once: the arrow shader embeds each SIZING_EXPR verba
 test("VR5-i #3256: the arrow shader's worldPerPixel is the world height of one pixel, against a perspective and an orthographic camera", () => {
   // The compiled shader's own function, run in JavaScript: GLSL's m[col][row] is three's column-major elements[col * 4 + row].
   const layer = new LoadsLayer();
+  const sync = synced(layer);
   const glsl = compiledShader(layer.lines).vertexShader;
   layer.dispose();
   const m = /\nfloat worldPerPixel\(vec4 mv\) \{\n([\s\S]*?)\n\}\n/.exec(glsl);
@@ -1591,6 +1629,7 @@ test("each glyph shader compiles to its own program: the comb bars and the arrow
   // three caches a program by customProgramCacheKey(), by default onBeforeCompile.toString(): the same text for
   // every material instanced() patches, so the comb bars were drawn by the arrows' program (their tails never met).
   const layer = new LoadsLayer();
+  const sync = synced(layer);
   const key = (o: { material: THREE.Material | THREE.Material[] }) => (o.material as THREE.Material).customProgramCacheKey();
   assert.notEqual(key(layer.lines), key(layer.combs), "shafts and comb bars: two programs");
   assert.equal(key(layer.lines), key(layer.cones), "shafts and heads share the custom key (one shader source); three still keys the double-sided heads apart");
@@ -1603,7 +1642,7 @@ test("each glyph shader compiles to its own program: the comb bars and the arrow
 // overlay hides an element's load exactly when the viewport does not draw the
 // element, and a stage name is refused the same way by activation, the overlay's
 // pattern stage and the span loads. The oracle is the viewport's own selector
-// (selectors.inactiveElements, which renderer/visible.ts draws through).
+// (selectors.inactiveElements, which state/kernels/visible.ts draws through).
 
 const vr1cTag = shoeState.decls[shoeState.mesh!.elements[0]!]!.element!.metas[0]!.tag;
 
@@ -1754,7 +1793,7 @@ test("VR1-c: the loads layer redraws when a results re-read re-pairs the same fi
   assert.equal(inactiveElements(byFem, true), null);
   assert.equal(nominal3D(byModel, shoeBlobs).maxElementLoadMag, 3);
   assert.equal(nominal3D(byFem, shoeBlobs).maxElementLoadMag, 10);
-  const combs = (st: State) => buildLoads3D(st, shoeBlobs).combs.length / COMB_STRIDE;
+  const combs = (st: State) => loads3D(st, shoeBlobs).combs.length / COMB_STRIDE;
   assert.notEqual(combs(byModel), combs(byFem));
   const drawn = (l: LoadsLayer) => (l.combs.geometry as THREE.InstancedBufferGeometry).instanceCount;
   for (const [first, second] of [
@@ -1762,9 +1801,10 @@ test("VR1-c: the loads layer redraws when a results re-read re-pairs the same fi
     [byFem, byModel],
   ] as const) {
     const layer = new LoadsLayer();
-    assert.equal(layer.sync(first, shoeBlobs), true);
+    const sync = synced(layer);
+    assert.equal(sync(first, shoeBlobs), true);
     assert.equal(drawn(layer), combs(first));
-    assert.equal(layer.sync(second, shoeBlobs), true, "the re-paired state is rebuilt, never kept from the cache");
+    assert.equal(sync(second, shoeBlobs), true, "the re-paired state is rebuilt, never kept from the cache");
     assert.equal(drawn(layer), combs(second));
     layer.dispose();
   }

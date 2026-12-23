@@ -171,6 +171,8 @@ function rig(s0: State, camPos: readonly number[], box: Box = BOX, chrome: ((x: 
   g.document = { elementFromPoint: (x: number, y: number) => (chrome?.(x, y) ? legend : canvas) };
   const receiver: Record<string, unknown> = {
     renderer: { domElement: canvas },
+    // The viewport's host (renderer/viewportHost.ts): the navigator's key target.
+    page: { keys: g.window },
     raycaster: new THREE.Raycaster(),
     camera,
     gizmos,
@@ -179,8 +181,10 @@ function rig(s0: State, camPos: readonly number[], box: Box = BOX, chrome: ((x: 
     aim: proto.aim,
     gizmoView: proto.gizmoView,
     selectAt: proto.selectAt,
-    // V4e3: a release re-settles the caps (test/clip/caps.test.ts drives the real one).
-    settleCaps: () => {},
+    // V4e3: a release re-syncs the layers, the caps among them (test/clip/caps.test.ts drives the real one).
+    syncLayers: () => {},
+    // ADR 0145 D4: that re-sync is one pass of the scheduler (a pass that only runs its writes here).
+    frames: { pass: (writes: () => unknown) => writes() },
     pickAt: (x: number, y: number) => {
       picks.push([x, y]);
       return null;
@@ -249,7 +253,8 @@ test("G-EXEMPT: renderNow cuts the model and never a trace or a fill, by its own
     clip, scene, camera, gizmos, marks: new BuildingMarks(),
     gizmoView: () => ({ camera, width: W, height: W, left: 0, top: 0 }),
     renderer: { render: (sc: THREE.Scene) => sc === gizmos.hud && huds.push(sc), autoClear: true, clearDepth: () => {} },
-    highlight: new THREE.Group(), halo: { pulsing: false, render: () => {} }, lastRenderMs: 0, requestRender: () => {},
+    highlight: { shows: false }, halo: { pulsing: false, render: () => {} }, lastRenderMs: 0, requestRender: () => {},
+    frames: { drawn: () => {} },
   };
   proto.renderNow.call(receiver);
   assert.equal((model.material as THREE.Material).clippingPlanes, clip.planes, "the model is cut");
@@ -655,7 +660,7 @@ test("G-PICK: a click on a handle, and one inside the trace, pick the model unde
   const clip = new SectionClip();
   clip.sync(s.clip);
   Object.assign(r.receiver, {
-    blobs, faces, lines: null, clip,
+    blobs, surfaces: { faces }, lines: { lines: null, map: null }, extrudedFrames: { faces: null, triMap: null }, clip,
     drawn: { lineMap: new Int32Array(0), triMap: Int32Array.from([0, 1]), edgeMask: null },
     pickAt: proto.pickAt, pickOf: proto.pickOf, hitAt: proto.hitAt,
     // The click's ID image (ADR 0138 D5) needs WebGL; this stands in for it and names the face.

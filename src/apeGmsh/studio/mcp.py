@@ -1,9 +1,9 @@
 """``python -m apeGmsh.studio.mcp`` — Cursor stdio adapter (ADR 0095 S4a–S4e / S5a).
 
-Tools: ``status``, ``get_selection``, ``lookup``, ``run_until``, ``assess``,
-``render``, ``animate(kind=history|yield)``, ``results_pin``,
-``emit_report(format=markdown|html|canvas)``, ``highlight``,
-``promote_selection``.
+Tools: ``status``, ``lookup``, ``run_until``, ``assess``, ``render``,
+``results_pin``, ``emit_report(format=markdown|html|canvas)``. The
+pick-sharing tools (``get_selection``, ``highlight``,
+``promote_selection``) and ``animate`` left with the Qt host in V5.
 Requires the optional extra ``pip install mcp`` (or ``apeGmsh[mcp]``).
 
 Every tool accepts optional ``root`` (INV-15): explicit project directory
@@ -58,13 +58,9 @@ def _require_fastmcp() -> Any:
 def build_server() -> Any:
     """Return a FastMCP server wired to the S4a–S4e / 0096 S3 / S5a tool bodies."""
     Server = _require_fastmcp()
-    from apeGmsh.studio._mcp import animate as _animate
     from apeGmsh.studio._mcp import assess as _assess
     from apeGmsh.studio._mcp import emit_report as _emit_report
-    from apeGmsh.studio._mcp import get_selection as _get_selection
-    from apeGmsh.studio._mcp import highlight as _highlight
     from apeGmsh.studio._mcp import lookup as _lookup
-    from apeGmsh.studio._mcp import promote_selection as _promote_selection
     from apeGmsh.studio._mcp import render as _render
     from apeGmsh.studio._mcp import results_pin as _results_pin
     from apeGmsh.studio._mcp import run_until as _run_until
@@ -81,33 +77,15 @@ def build_server() -> Any:
             ".apegmsh/; else APEGmSH_ROOT; else nearest .apegmsh/ ancestor; "
             "else cwd. One server may serve multiple projects via root=. "
             "status(mode=brief|full) defaults to brief (root / last-run / "
-            "labels / PGs / counts summary / pick); use mode=full only for "
+            "labels / PGs / counts summary); use mode=full only for "
             "debugging. Root check → brief; entity hunting → lookup or "
             "names.json, not a full status dump. "
             "lookup(symbol) is See-family inspect of the generated index "
             "(~20 lines); it is not CAD and does not grep src/. "
-            "animate kind=history|yield; no setup=. formation is later. "
-            "kind=yield is a von Mises contour on auto-scaled deform, "
-            "not an iso-clip. "
-            "render(session=<results>.viewer-session.json) draws one pane "
-            "of a "
-            "saved ADR 0098 session — the picture a human arranged. Its "
-            "content is the slot catalog, not a view token, so view / "
-            "component / step / deform / pack are refused with it, and "
-            "a v13 session from the retired window is refused by its "
-            "PAYLOAD shape, never by its filename, and is never "
-            "renamed. "
-            "results_pin(session_snapshot=) pins an ADR 0098 session "
-            "snapshot (<results>.viewer-session.json) — stamped in the "
-            "ledger "
-            "under session_snapshot and COPIED into the pin; a v13 payload "
-            "is refused. "
+            "render(path=) draws one still with apeGmshViewer through "
+            "the closed view vocabulary. "
             "emit_report format=markdown|html|canvas; markdown is the archive; "
             "html is docs/ print; canvas is IDE canvases/ (not git-portable). "
-            "highlight writes .apegmsh/highlight.json only (file poll, "
-            "not a Qt highlight(names) mutator); "
-            "promote_selection suggests g.model.select(None, dim=)"
-            ".in_box(lo, hi).to_label() and does not write the .py. "
             "Authored chapters go in docs/, not .apegmsh/. "
             "Do not add a profiler MCP tool; python -m apeGmsh.studio.profile "
             "is the sidecar; --promote prints eligibility and writes nothing."
@@ -121,11 +99,6 @@ def build_server() -> Any:
     ) -> dict[str, Any]:
         """Habitat snapshot. Default mode=brief (token budget). mode=full for names.entities."""
         return logged("status", _status, root=root, mode=mode)
-
-    @mcp.tool()
-    def get_selection(root: str | None = None) -> dict[str, Any]:
-        """Names-first pick envelope written by the Qt host."""
-        return logged("get_selection", _get_selection, root=root)
 
     @mcp.tool()
     def lookup(symbol: str, root: str | None = None) -> dict[str, Any]:
@@ -157,7 +130,6 @@ def build_server() -> Any:
     def render(
         path: str | None = None,
         output: str | None = None,
-        session: str | None = None,
         view: str | None = None,
         component: str | None = None,
         step: int | None = None,
@@ -167,13 +139,12 @@ def build_server() -> Any:
         model_h5: str | None = None,
         root: str | None = None,
     ) -> dict[str, Any]:
-        """Write a still under .apegmsh/visors/. path= + closed view=, OR session= for a saved ADR 0098 snapshot."""
+        """Write a still under .apegmsh/visors/: path= (results or model.h5) + closed view=."""
         return logged(
             "render",
             _render,
             path,
             output,
-            session=session,
             view=view,
             component=component,
             step=step,
@@ -185,42 +156,17 @@ def build_server() -> Any:
         )
 
     @mcp.tool()
-    def animate(
-        path: str,
-        output: str | None = None,
-        kind: str = "history",
-        model_h5: str | None = None,
-        fps: int = 30,
-        step_stride: int = 1,
-        root: str | None = None,
-    ) -> dict[str, Any]:
-        """kind=history|yield. yield = von Mises contour on auto-scaled deform. No setup=."""
-        return logged(
-            "animate",
-            _animate,
-            path,
-            output,
-            kind=kind,
-            model_h5=model_h5,
-            fps=fps,
-            step_stride=step_stride,
-            root=root,
-        )
-
-    @mcp.tool()
     def results_pin(
         model_h5: str | None = None,
         results: str | None = None,
-        session_snapshot: str | None = None,
         root: str | None = None,
     ) -> dict[str, Any]:
-        """Stamp model.h5 / results path+hash into the ledger. session_snapshot= also copies that file into the pin."""
+        """Stamp model.h5 / results path+hash into the ledger."""
         return logged(
             "results_pin",
             _results_pin,
             model_h5=model_h5,
             results=results,
-            session_snapshot=session_snapshot,
             root=root,
         )
 
@@ -240,16 +186,6 @@ def build_server() -> Any:
             pin_id=pin_id,
             root=root,
         )
-
-    @mcp.tool()
-    def highlight(names: list[str], root: str | None = None) -> dict[str, Any]:
-        """Point at named faces/groups. Writes highlight.json only. No Gmsh."""
-        return logged("highlight", _highlight, names, root=root)
-
-    @mcp.tool()
-    def promote_selection(root: str | None = None) -> dict[str, Any]:
-        """Suggested select(None, dim=).in_box(lo, hi).to_label() edits. Does not write .py."""
-        return logged("promote_selection", _promote_selection, root=root)
 
     return mcp
 

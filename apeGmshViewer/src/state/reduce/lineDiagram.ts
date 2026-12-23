@@ -218,12 +218,14 @@ export function reduceLineDiagram(ld: LineDiagramState, e: LineDiagramEvent, inp
             : ld.drawnBeams;
       return {
         ...ld,
-        stepRange: { key: e.key, min: e.min, max: e.max },
+        stepRange: { key: e.key, min: e.min, max: e.max, ...(e.context !== undefined ? { context: e.context } : {}), ...(e.error !== undefined ? { error: e.error } : {}) },
         notice: nextNotice,
         drawnBeams,
       };
     }
     case "lineDiagramScan":
+      // ADR 0145 S9e: null takes a scan that no one wants any more out of the slot.
+      if (e.scan === null) return ld.scan === null ? ld : { ...ld, scan: null };
       if (inputs.keys()?.scan !== e.scan.key) return ld;
       return { ...ld, scan: e.scan };
     default: {
