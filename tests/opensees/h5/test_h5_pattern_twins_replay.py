@@ -503,7 +503,7 @@ def _content(path: Path) -> "dict[str, Any]":
 def _old_writer(monkeypatch: pytest.MonkeyPatch) -> None:
     """The writer before #3231: the keys name the line only (occurrence
     pinned at 0), and ``load`` is deduped under such a key too."""
-    new_load = _H5ModelVerbsMixin.load
+    new_load = H5Emitter.load
 
     def load(self: Any, tag: int, *forces: float) -> None:
         blk = self._stage_current
@@ -515,7 +515,7 @@ def _old_writer(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(_H5ModelVerbsMixin, "_rank_occurrence",
                         lambda self, line: 0)
-    monkeypatch.setattr(_H5ModelVerbsMixin, "load", load)
+    monkeypatch.setattr(H5Emitter, "load", load)
 
 
 def _distinct(p: Any) -> None:
