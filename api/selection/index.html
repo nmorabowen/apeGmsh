@@ -1230,6 +1230,8 @@
       
         
       
+        
+      
     
     
     
@@ -1287,6 +1289,34 @@
     
   
     Read displacement & reactions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../how-to/view-in-apegmshviewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Open a model or a run in apeGmshViewer
   
 
     
@@ -4521,11 +4551,12 @@ deprecation shim</strong> (project-owner-ratified full removal; no
 backward-compat). <code>.select()</code> is now the <em>only</em> idiom. See
 <a href="#migration-from-the-legacy-surface-v2-breaking">Migration</a> and
 <a href="#incomplete-unification-pending-v2-successors">pending v2 successors</a>
-below. The classes
-<code>core._selection.Selection</code> and <code>viz.Selection</code> are <strong>retained by
-architecture</strong> (terminal-payload / viewer-pick-result types) — but
-only as internal payloads, <strong>not</strong> user entry points; their package
-exports were dropped.</p>
+below. The class
+<code>core._selection.Selection</code> is <strong>retained by architecture</strong> (the
+terminal-payload type) — but only as an internal payload, <strong>not</strong> a
+user entry point; its package export was dropped. The viewer
+pick-result type <code>viz.Selection</code> was deleted with the Qt viewers in
+V5 (ADR 0144).</p>
 </div>
 <h2 id="entry-points">Entry points<a class="headerlink" href="#entry-points" title="Permanent link">&para;</a></h2>
 <p><code>.select()</code> is available at six entry points across the four levels.
@@ -4898,7 +4929,7 @@ removal). Map every old call to its v2 successor:</p>
 </tr>
 <tr>
 <td><code>g.model.selection</code> / <code>SelectionComposite</code>; the <code>Selection</code> / <code>SelectionComposite</code> package exports</td>
-<td><code>g.model.select(...) → EntitySelection</code>. The <code>core._selection.Selection</code> (<code>.result()</code> payload) and <code>viz.Selection</code> (viewer pick-result) <strong>classes are retained by architecture</strong> — internal payload types, not user entry points; only their exports were dropped.</td>
+<td><code>g.model.select(...) → EntitySelection</code>. The <code>core._selection.Selection</code> (<code>.result()</code> payload) <strong>class is retained by architecture</strong> — an internal payload type, not a user entry point; only its export was dropped. <code>viz.Selection</code> (viewer pick-result) was deleted in V5 (ADR 0144).</td>
 </tr>
 <tr>
 <td><code>fem.nodes.get(...)</code> <code>for nid, xyz in …</code> iteration</td>
@@ -4906,7 +4937,7 @@ removal). Map every old call to its v2 successor:</p>
 </tr>
 <tr>
 <td>Retained (NOT removed — do not migrate)</td>
-<td><code>g.mesh_selection.add</code> / <code>from_physical</code> / <code>filter_set</code> / <code>sort_set</code> / <code>union</code> / <code>intersection</code> / <code>difference</code>; the typed <code>results.&lt;sub&gt;.get(component=)</code> reader; the <code>core._selection.Selection</code> / <code>viz.Selection</code> classes</td>
+<td><code>g.mesh_selection.add</code> / <code>from_physical</code> / <code>filter_set</code> / <code>sort_set</code> / <code>union</code> / <code>intersection</code> / <code>difference</code>; the typed <code>results.&lt;sub&gt;.get(component=)</code> reader; the <code>core._selection.Selection</code> class</td>
 </tr>
 </tbody>
 </table>
@@ -4941,8 +4972,8 @@ decision (2026-05-19).</p>
    <code>EntitySelection</code> (<code>g.model.select(...)</code>) exposes only spatial verbs</li>
 <li>set algebra + <code>to_label</code>/<code>to_physical</code>/<code>to_dataframe</code>/<code>result</code> and
    has <strong>no</strong> declarative entity-attribute filter equivalent. The filter
-   <em>engine</em> still exists (<code>viz.Selection.filter()</code>), but only on the
-   <em>viewer pick-result</em> path — that programmatic-vs-interactive
+   <em>engine</em> lived on (<code>viz.Selection.filter()</code>) only on the
+   <em>viewer pick-result</em> path until V5 deleted it (ADR 0144) — that programmatic-vs-interactive
    asymmetry <strong>is itself the kind of inconsistency v2 exists to
    eliminate</strong>, so a v2-native successor on <code>EntitySelection</code>
    (composing with the existing verbs/set-algebra; <strong>not</strong> a resurrected

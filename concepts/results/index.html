@@ -1230,6 +1230,8 @@
       
         
       
+        
+      
     
     
     
@@ -1287,6 +1289,34 @@
     
   
     Read displacement & reactions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../how-to/view-in-apegmshviewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Open a model or a run in apeGmshViewer
   
 
     
@@ -3795,14 +3825,22 @@ component comes back empty, <code>results.inspect.diagnose("stress_xx")</code> p
 a per-level routing report showing where the component lives or why it's
 missing. Print first, query second.</p>
 <h2 id="seeing-it">Seeing it<a class="headerlink" href="#seeing-it" title="Permanent link">&para;</a></h2>
-<p>The same object opens the viewer. <code>results.viewer()</code> starts
-apeGmshViewer on the <code>.ladruno</code> and returns at once, so a notebook kernel
-keeps running:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="n">results</span><span class="o">.</span><span class="n">viewer</span><span class="p">()</span>                  <span class="c1"># apeGmshViewer on the .ladruno; kernel keeps running</span>
+<p>The picture comes from apeGmshViewer, a separate read-only desktop app
+that opens the files the run wrote. <code>results.viewer()</code> hands it this run,
+and returns at once: the window is its own process, so a script or a
+notebook kernel carries on. Because the app reads files rather than this
+object, it sees what the run recorded and what the model declared, which
+is why a recorder you left out is a contour you cannot draw. The viewer
+reads <code>.ladruno</code> results with the <code>&lt;stem&gt;.h5</code> model beside them, and it is
+Windows-only for now. <code>results.render(...)</code> draws a PNG through the same
+app with no window shown.</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="n">results</span><span class="o">.</span><span class="n">viewer</span><span class="p">()</span>                                   <span class="c1"># open the run in apeGmshViewer</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="n">results</span><span class="o">.</span><span class="n">render</span><span class="p">(</span><span class="s2">"uy.png"</span><span class="p">,</span> <span class="n">view</span><span class="o">=</span><span class="s2">"deformed"</span><span class="p">,</span> <span class="n">component</span><span class="o">=</span><span class="s2">"displacement_y"</span><span class="p">)</span>
 </span></code></pre></div>
-<p>To try it with nothing solved yet, <code>Results.demo().viewer()</code> opens a
-built-in cantilever-pushover sample. The viewer gets a fuller treatment in the
-<a href="../../tutorials/save-reload-view/">save-reload-view tutorial</a>.</p>
+<p><a href="../../how-to/view-in-apegmshviewer/">Open a model or a run in apeGmshViewer</a>
+lists what a model must declare for each picture, and
+<a href="../../how-to/render-a-still/">Render a deformed shape or contour</a> covers
+the stills.</p>
 <p>That closes the loop the mental model opened: names go in at geometry time,
 survive meshing, drive the solver, and come back out of <code>Results</code> — one
 vocabulary from the first <code>label=</code> to the last slab.</p>

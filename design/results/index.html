@@ -1230,6 +1230,8 @@
       
         
       
+        
+      
     
     
     
@@ -1287,6 +1289,34 @@
     
   
     Read displacement & reactions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../how-to/view-in-apegmshviewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Open a model or a run in apeGmshViewer
   
 
     
@@ -2964,21 +2994,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#the-viewer-behind-its-seams" class="md-nav__link">
+  <a href="#the-viewer-is-a-reader-of-files" class="md-nav__link">
     <span class="md-ellipsis">
       
-        The viewer behind its seams
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#the-session-is-the-document" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        The session is the document
+        The viewer is a reader of files
       
     </span>
   </a>
@@ -3618,21 +3637,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#the-viewer-behind-its-seams" class="md-nav__link">
+  <a href="#the-viewer-is-a-reader-of-files" class="md-nav__link">
     <span class="md-ellipsis">
       
-        The viewer behind its seams
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#the-session-is-the-document" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        The session is the document
+        The viewer is a reader of files
       
     </span>
   </a>
@@ -3663,9 +3671,8 @@
 <p>This page explains how the results system is engineered beneath the
 <code>Results</code> API — the three-broker chain that pairs numbers with the model
 they came from, the reader protocol behind the constructors, the
-recorder-spec seam and transcoder on the write side, the seams that
-keep the viewer's renderer and pickers replaceable, and the session
-value the window projects.</p>
+recorder-spec seam and transcoder on the write side, and why the viewer
+is a separate app that reads files.</p>
 <p>The <a href="../../concepts/results/">concepts page</a> covers what a <code>Results</code>
 object does; this one covers why it is shaped that way. It is written
 for contributors: every mechanism named here has an ADR, and the ADR
@@ -3701,10 +3708,10 @@ model?", so a file emailed to a colleague is self-sufficient. MPCO is
 the deliberate exception: it is the third-party-file case, the broker
 is rehydrated in memory from the sibling <code>model.h5</code> you point at, and
 nothing is copied into a derived file.</p>
-<p>Second, the subprocess viewer is <strong>file-mediated</strong>. When
-<code>results.viewer(blocking=False)</code> spawns a child process, only paths
-cross the boundary — the child re-opens the file and re-rehydrates the
-broker itself. The broker object is never pickled across.</p>
+<p>Second, the viewer is <strong>file-mediated</strong>. <code>results.viewer()</code> hands
+apeGmshViewer paths, never objects: the app opens the model and the
+results itself, in its own process, and pairs them by stem. Nothing of
+the broker crosses that boundary.</p>
 <h2 id="one-spec-every-write-strategy">One spec, every write strategy<a class="headerlink" href="#one-spec-every-write-strategy" title="Permanent link">&para;</a></h2>
 <p>On the write side the pattern is declare → resolve → execute. Recorder
 declarations are pure data — category, components, a <code>pg=</code>/<code>label=</code>/
@@ -3839,112 +3846,31 @@ cache key hashes the source files' mtime and size together with the
 parser version and the fem <code>snapshot_id</code>. Unchanged inputs open the
 cached HDF5 directly; touching a source file or bumping the parser
 re-transcodes; a different fem simply keys a different cache entry.</p>
-<h2 id="the-viewer-behind-its-seams">The viewer behind its seams<a class="headerlink" href="#the-viewer-behind-its-seams" title="Permanent link">&para;</a></h2>
-<p>The viewer package is deliberately boxed in by three structural
-contracts — one per boundary — each enforced by an AST guard test
-rather than by convention.</p>
-<p><strong>Read seam.</strong> <code>apeGmsh.viewers</code> is a pure <code>model.h5</code> consumer
-(ADR 0014): it imports <code>apeGmsh.results</code> and the emitter's <code>h5_reader</code>,
-and nothing else from the broker layers. All structural data flows
-through one adapter, <code>ViewerData</code>, with interchangeable builders
-(<code>from_fem</code>, <code>from_h5</code>, <code>from_reader</code>) — downstream viewer code never
-learns which source a snapshot came from. The shape of "a model file
-the viewer can read" is codified as the <code>H5ModelReader</code> contract
-(ADR 0026): identity and capability probes (<code>has_opensees_orientation</code>,
-<code>has_neutral_zone</code>), neutral-zone and bridge-zone accessors, a
-lifecycle. The emitter's <code>H5Model</code> implements it structurally, and a
-future foreign-format adapter (d3plot, Exodus, xDMF) drops in by
-satisfying the same contract, touching no viewer code.</p>
-<p><strong>Render seam.</strong> Everything the viewer draws goes through a two-part
-seam (ADR 0042). <code>viewers/scene_ir/</code> defines a declarative <strong>SceneLayer
-IR</strong> — frozen value types (<code>MeshLayer</code>, <code>GlyphLayer</code>, <code>LabelLayer</code>,
-typed array bundles like <code>PointSet</code> / <code>CellBlocks</code> / <code>ScalarField</code>,
-plus <code>ColorSpec</code> and <code>VisibilityMask</code>) that carry plain numpy and
-import neither vtk nor pyvista. The <strong><code>RenderBackend</code> Protocol</strong>
-consumes them: <code>add_layer</code> / <code>update_layer</code> / <code>remove_layer</code> /
-<code>set_visibility</code> / <code>render</code>, with <code>supports_picking()</code> as a capability
-probe. Diagrams and overlays emit IR and call the Protocol; all VTK
-construction lives inside a backend. <code>PyVistaQtBackend</code> is the desktop
-reference; <code>TrameBackend</code> is the web/Jupyter implementation behind
-<code>show_web()</code> / <code>serve_web()</code>. Two payoffs drove this: visibility
-<em>semantics</em> live in the IR rather than in backend tricks, and every
-diagram became headlessly testable by asserting on the layers it emits
-— no GPU, no pixels, which matters in CI environments that cannot get
-an OpenGL context.</p>
-<p><strong>Pick seam.</strong> Picking is optional by design — a view-only backend is
-legal. The geometric core is the <code>PickBackend</code> Protocol (ADR 0047): a
-stateless <code>resolve_pick(PickRequest) → PickHit</code> shared by the desktop's
-event-driven face and the web's request/response face, plus projection
-primitives (<code>project_points</code>, <code>frustum_planes</code>) for box selection. The
-hit carries only geometry (<code>prop_id</code>, <code>cell_id</code>, world point); what a
-pick <em>means</em> is domain logic layered above it (ADR 0045): a VTK-free
-<code>SelectionTarget</code> keyed per substrate (BREP / mesh topology / results
-topology), one canonical <code>BBox</code> type, a <code>FilterController</code> owning the
-dimensional 0/1/2/3/4 filter, and a serialized <code>SelectionLog</code> of
-per-gesture operations giving undo, redo, and replay across all three
-viewers.</p>
-<p>Above the seams, ADR 0056 fixes <em>when the picture changes</em>: every piece
-of view state has exactly one owner, derived state is recomputed by a
-reconciler rather than stored, and every gesture funnels through one
-dispatcher whose four primitives (STEP / DEFORM / GATE / RENDER)
-coalesce into a single render per event. Anything more specific than
-that (dock layouts, panel widgets, dialog flows) is implementation, not
-architecture, and is deliberately not documented here.</p>
-<h2 id="the-session-is-the-document">The session is the document<a class="headerlink" href="#the-session-is-the-document" title="Permanent link">&para;</a></h2>
-<p>What the window shows is a value, and the window is one of its clients.
-<code>ResultsSession</code> (ADR 0098) is that value: <code>Results</code> answers "what did
-the solver write?", and the session answers "what is on screen, at
-which time, with which pictures, with which pick?". <code>results.session()</code>
-constructs one with no window at all; <code>results.viewer()</code> is sugar for
-<code>session().show()</code>. VTK actors, docks and widgets are not truth —
-tessellation is a projection — so a script and the Qt app write the
-<em>same</em> object, and <code>session.render(path, pane)</code> draws a still of it
-without a Qt event loop. The presentation library is Qt- and VTK-free
-by construction (a purity test enforces it); realizing a pane into
-scene IR is a separate viewers-side client.</p>
-<p>A session is panes, one time link, and one selection. A <code>MeshView</code>
-pane draws the <strong>analysis mesh</strong> — there is no BRep in Results — and
-owns its scope (one composition axis, physical groups <em>or</em> materials
-<em>or</em> element types, plus the names checked on it, never a boolean
-<code>concrete AND hex</code>), its pose, its instant, its four style buttons, its
-section clips and its result slots. A <code>PlotView</code> pane resolves its
-series to arrays and needs no render backend at all: its client draws
-the numbers. Per-pane time is what replaced a single global cursor —
-<code>session.time_linked</code> gives every pane one <code>(stage, step)</code> instant, and
-unlinking lets a pane sit at its own — so comparing two states of one
-model is two panes, not two scene instances of one substrate.
-Selection stays ADR 0045's one store, narrowed here to nodes <em>or</em>
-Gauss with the kind following the last writer.</p>
-<p><strong>Slots are a closed catalog.</strong> Seven categories — contour, vector,
-gauss, line, sand, loads, reactions — at most one occupant per category
-per pane; different categories stack, and filling an occupied slot
-<em>replaces</em> its occupant. Closure is the load-bearing part: it bounds
-what a picture can be, so a snapshot has a finite grammar and a restore
-can refuse an unknown category outright. An eighth slot is an amendment
-to the ADR, argued on evidence, never a subclass someone adds. Deform
-sits deliberately outside the catalog — a pose, not a picture.</p>
-<p><strong>Legends are derived, never stored.</strong> A scale is caused by an occupied
-colour-mapped slot and belongs to the pane (INV-LEGEND-1, INV-LEGEND-5):
-filling one creates the scale, clearing it destroys the scale, and two
-slots naming the same quantity share a single scale. Hiding a scale is
-view chrome and touches neither the slot nor the picture
-(INV-LEGEND-3). A warped mesh with every slot empty therefore carries
-no scale at all — the causation the older per-diagram
-<code>(geometry, component)</code> register/unregister contract could not state.</p>
-<p>Because the session is a plain value, serialising it is unremarkable:
-the snapshot writes panes, slots, pose, the time link and every pane's
-own instant, plus the one selection — nothing derived, nothing about a
-window. That is what lets a third author exist. Python and the Qt app
-write the session; the Studio MCP only <em>reads</em> snapshots and realizes
-them into stills, pins and reports, so an agent can show what a human
-arranged without ever opening Qt.</p>
+<h2 id="the-viewer-is-a-reader-of-files">The viewer is a reader of files<a class="headerlink" href="#the-viewer-is-a-reader-of-files" title="Permanent link">&para;</a></h2>
+<p>apeGmshViewer is a separate desktop app (ADR 0112): read-only, written
+against the HDF5 schema, and unable to import apeGmsh or run Python. It
+reads results as a <code>.ladruno</code> only (ADR 0122), with the model beside it
+under the same stem, and it trusts the pair only when the results carry
+the provenance stamp that ties them to that model's hashes. A user file
+(<code>&lt;stem&gt;.user.h5</code>) adds what Python computed after the run, such as
+combinations, user results and modal tables, with staleness judged against
+the same hashes.</p>
+<p>This moves the seam that used to sit inside the viewer package out to the
+file format. There is no scene IR and no render backend on the Python
+side any more: what a picture can be is decided by what the files hold, so
+a feature the app needs is a field a writer adds and the schema
+documents. The stills follow the same road. <code>results.render(...)</code> and its
+siblings write an <code>apegmsh-view/1</code> spec, run the app hidden
+(<code>apeGmsh.agent_view.render_stills</code>), and read back the PNGs and a
+manifest; the app's validator is the only judge of a spec, and its
+refusals come back as Python errors with the reason.</p>
 <p>The through-line of the whole system is the same move made four times:
 freeze a contract at the boundary — the recorder spec, the reader
-protocol, the model-reader contract, the scene IR — and let both sides
-vary independently. Adding a write strategy means consuming the spec;
-adding a results format means implementing the reader protocol; adding
-a renderer means implementing <code>RenderBackend</code>. None of them touches the
-layers on the other side of the seam.</p>
+protocol, the model-reader contract, the file the viewer reads — and let
+both sides vary independently. Adding a write strategy means consuming
+the spec; adding a results format means implementing the reader
+protocol; showing something new means writing it where the app reads.
+None of them touches the layers on the other side of the seam.</p>
 <hr />
 <p><em>Next: <a href="../">back to the Design overview</a>.</em></p>
 

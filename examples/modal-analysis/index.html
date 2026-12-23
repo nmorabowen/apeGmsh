@@ -1230,6 +1230,8 @@
       
         
       
+        
+      
     
     
     
@@ -1287,6 +1289,34 @@
     
   
     Read displacement & reactions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../how-to/view-in-apegmshviewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Open a model or a run in apeGmshViewer
   
 
     
@@ -3737,7 +3767,7 @@ vibrations textbooks for a century.</p>
 <video autoplay muted loop playsinline width="100%">
   <source src="../assets/anim/modal-sweep.mp4" type="video/mp4">
 </video>
-<p style="margin-top:0.3em"><em>The first three cantilever modes, each swinging at its own verified frequency — produced by the 188-line script <code>scripts/render_showcase/modal_sweep.py</code>.</em></p>
+<p style="margin-top:0.3em"><em>The first three cantilever modes, each swinging at its own verified frequency — the example on this page, animated by a script since retired with the VTK viewers.</em></p>
 
 <p>This is your first taste of <em>dynamics</em> in apeGmsh, and it introduces three
 things every later dynamic model reuses: <strong>mass</strong> on the model, the <strong>eigen</strong>
@@ -4026,11 +4056,13 @@ frequencies aren't a fluke: each curve is a genuine bending mode of the clamped
 beam.</p>
 <div class="admonition tip">
 <p class="admonition-title">See it move, interactively</p>
-<p>For an interactive, animated view of the deformed mode shapes in a notebook,
-<code>results.show_web()</code> launches the kernel-safe web viewer — scrub between
-modes and orbit the geometry in 3-D. (The static PNG above is what we use in
-docs, since it renders headless; <code>show_web()</code> is the tool you'll reach for
-at your own desk.)</p>
+<p>For an interactive view of the mode shapes, <code>results.viewer()</code> opens the
+run in apeGmshViewer: its Modes button steps between modes, and you orbit
+the geometry in 3-D. (The static PNG above is matplotlib, which runs
+anywhere; the viewer is a separate Windows app that needs the run
+recorded as a <code>.ladruno</code>, as
+<a href="../../how-to/view-in-apegmshviewer/">Open a model or a run in apeGmshViewer</a>
+explains.)</p>
 </div>
 <h2 id="what-you-just-learned">What you just learned<a class="headerlink" href="#what-you-just-learned" title="Permanent link">&para;</a></h2>
 <p>You ran the full apeGmsh dynamics spine on a beam you can check by hand:</p>

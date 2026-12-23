@@ -1339,6 +1339,8 @@
       
         
       
+        
+      
     
     
     
@@ -1396,6 +1398,34 @@
     
   
     Read displacement & reactions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="how-to/view-in-apegmshviewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Open a model or a run in apeGmshViewer
   
 
     
@@ -3676,15 +3706,17 @@ whenever you need it.</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"apeGmsh[all]"</span>
 </span></code></pre></div>
 <p>The <code>[all]</code> extra pulls in the OpenSees bridge (via
-<a href="https://pypi.org/project/openseespy/">openseespy</a>), the web viewer, and
-plotting — everything the tutorials use. Want just the modelling core?
-Drop the <code>[all]</code>. To track unreleased work, install from the repo instead:</p>
+<a href="https://pypi.org/project/openseespy/">openseespy</a>) and plotting —
+everything the tutorials use. Want just the modelling core? Drop the
+<code>[all]</code>. Pictures come from
+<a href="how-to/view-in-apegmshviewer/">apeGmshViewer</a>, a separate desktop app
+that reads the files a run writes. To track unreleased work, install from the repo instead:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"apeGmsh[all] @ git+https://github.com/nmorabowen/apeGmsh.git@main"</span>
 </span></code></pre></div>
 <video autoplay muted loop playsinline width="100%">
   <source src="assets/anim/moment-tensor.mp4" type="video/mp4">
 </video>
-<p style="margin-top:0.3em"><em>A double-couple seismic source radiating through a solid block — solved and rendered by the 165-line script <code>scripts/render_showcase/moment_tensor.py</code>.</em></p>
+<p style="margin-top:0.3em"><em>A double-couple seismic source radiating through a solid block — the <a href="examples/moment-tensor-source/">moment-tensor example</a>, animated by a script since retired with the VTK viewers.</em></p>
 
 <div class="admonition tip">
 <p class="admonition-title">New here? Build a model in 10 minutes</p>
@@ -3730,7 +3762,7 @@ built end to end and checked against known answers.</p>
 <hr />
 <p><em>Look up a method.</em></p>
 <p>Complete API surface — session composites, mesh, OpenSees bridge,
-parts, constraints, loads, masses, results, viewers.</p>
+parts, constraints, loads, masses, results.</p>
 </li>
 </ul>
 </div>

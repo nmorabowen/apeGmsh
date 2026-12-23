@@ -1230,6 +1230,8 @@
       
         
       
+        
+      
     
     
     
@@ -1287,6 +1289,34 @@
     
   
     Read displacement & reactions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../how-to/view-in-apegmshviewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Open a model or a run in apeGmshViewer
   
 
     
@@ -4216,20 +4246,12 @@ pulls only <code>gmsh</code>, <code>h5py</code>, <code>numpy</code> and <code>pa
 <td>Stock <code>openseespy</code> — tier 1</td>
 </tr>
 <tr>
-<td><code>viewer</code></td>
-<td>Qt + web viewers (<code>PySide6</code>, <code>pyvista</code>, <code>vtk</code>, <code>trame</code>)</td>
-</tr>
-<tr>
 <td><code>plot</code></td>
 <td><code>matplotlib</code> / <code>scipy</code> plotting helpers</td>
 </tr>
 <tr>
 <td><code>dxf</code></td>
 <td>DXF import / export</td>
-</tr>
-<tr>
-<td><code>animation</code></td>
-<td>Video export from the results viewer</td>
 </tr>
 <tr>
 <td><code>mcp</code></td>
@@ -4241,10 +4263,13 @@ pulls only <code>gmsh</code>, <code>h5py</code>, <code>numpy</code> and <code>pa
 </tr>
 <tr>
 <td><code>all</code></td>
-<td><code>opensees</code> + <code>viewer</code> + <code>plot</code> + <code>dxf</code> + <code>mcp</code></td>
+<td><code>opensees</code> + <code>plot</code> + <code>dxf</code> + <code>mcp</code></td>
 </tr>
 </tbody>
 </table>
+<p>No extra installs a viewer. The viewer is apeGmshViewer, a separate
+desktop app (Windows-only for now) that reads the files a run writes; see
+<a href="../../how-to/view-in-apegmshviewer/">Open a model or a run in apeGmshViewer</a>.</p>
 <p><code>all</code> covers everything that installs cleanly everywhere, Studio
 included:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"apeGmsh[all]"</span>
@@ -4252,17 +4277,15 @@ included:</p>
 <p><code>scripts/make-venv.bat</code> builds a venv this way under <code>C:\venv\&lt;name&gt;</code>.</p>
 <div class="admonition note">
 <p class="admonition-title">What <code>all</code> leaves out, and why</p>
-<p><code>animation</code> (ffmpeg is a large binary payload) and the two
-<code>partition-*</code> extras. <code>pymetis</code> has no PyPI Windows wheel — it comes
+<p>The two <code>partition-*</code> extras. <code>pymetis</code> has no PyPI Windows wheel — it comes
 from conda-forge — so folding it into <code>all</code> would break
 <code>pip install "apeGmsh[all]"</code> on Windows; <code>partition-networkx</code> is
 inert without <code>nxmetis</code>, which installs only from git. Ask for those
 by name when you need them.</p>
-<p>Going the other way, <code>all</code> is broad: the Qt and VTK render stack, and
-through <code>mcp</code> a small server stack (<code>uvicorn</code>, <code>starlette</code>,
-<code>pydantic</code>, <code>opentelemetry-api</code>). Narrow it when you do not need all
-of that:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"apeGmsh[viewer,opensees]"</span>
+<p>Going the other way, <code>all</code> pulls in, through <code>mcp</code>, a small server
+stack (<code>uvicorn</code>, <code>starlette</code>, <code>pydantic</code>, <code>opentelemetry-api</code>).
+Narrow it when you do not need Studio:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"apeGmsh[opensees,plot]"</span>
 </span></code></pre></div>
 <p>Before 2026-08 <code>all</code> also omitted <code>mcp</code>, installing the Studio package
 without the SDK to start it. On an older release, add <code>"mcp&gt;=1.2"</code>

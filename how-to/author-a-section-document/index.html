@@ -82,7 +82,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#author-a-section-document-and-open-the-builder" class="md-skip">
+        <a href="#author-a-section-document" class="md-skip">
           Skip to content
         </a>
       
@@ -1206,17 +1206,6 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#open-the-builder" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Open the builder
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
   <a href="#gotchas" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1347,6 +1336,8 @@
       
         
       
+        
+      
     
     
     
@@ -1404,6 +1395,34 @@
     
   
     Read displacement & reactions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../view-in-apegmshviewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Open a model or a run in apeGmshViewer
   
 
     
@@ -3620,17 +3639,6 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#open-the-builder" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Open the builder
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
   <a href="#gotchas" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3661,17 +3669,15 @@
   
 
 
-<h1 id="author-a-section-document-and-open-the-builder">Author a section document (and open the builder)<a class="headerlink" href="#author-a-section-document-and-open-the-builder" title="Permanent link">&para;</a></h1>
+<h1 id="author-a-section-document">Author a section document<a class="headerlink" href="#author-a-section-document" title="Permanent link">&para;</a></h1>
 <p>Build a cross-section as a <strong>saveable, re-editable artifact</strong> instead of a
 script that only runs once: a <code>SectionDocument</code> is versioned JSON that
 describes one section completely, in either the continuum lane (shapes +
 booleans + mesh → <code>SectionProperties</code>) or the fiber lane (patches + layers +
-points + RC templates → a fiber recipe). Open it in the Qt builder, tweak a
-bar diameter, re-analyze, hand it to a frame model — the round-trip section
-design actually is.</p>
-<p>The headless API below is the whole API. <code>launch_builder()</code> is an <em>editor</em>
-for it: every GUI action calls one of these methods, so nothing in the window
-is unreachable from a script.</p>
+points + RC templates → a fiber recipe). Save it, change a bar diameter in
+the next script, re-analyze, hand it to a frame model — the round-trip
+section design actually is. The document is written in code; the API below
+is all there is.</p>
 <h2 id="recipe-an-rc-column-fiber-lane">Recipe — an RC column (fiber lane)<a class="headerlink" href="#recipe-an-rc-column-fiber-lane" title="Permanent link">&para;</a></h2>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">apeGmsh.sections</span><span class="w"> </span><span class="kn">import</span> <span class="n">SectionDocument</span>
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>
@@ -3772,39 +3778,12 @@ worker: openseespy is a C++ runtime with no reentrancy.</p>
 </span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="n">girder</span> <span class="o">=</span> <span class="n">doc</span><span class="o">.</span><span class="n">to_section</span><span class="p">(</span><span class="n">ops</span><span class="p">)</span>
 </span></code></pre></div>
 <p><code>handoff_snippet(doc, path="col500.section.json")</code> renders exactly those
-lines as paste-ready text (the builder's <strong>Copy handoff</strong> button); the
-continuum form re-opens the document by path and lowers it late, so numbers
-are never hand-copied out of the GUI.</p>
+lines as paste-ready text; the continuum form re-opens the document by path
+and lowers it late, so numbers are never hand-copied between scripts.</p>
 <p><code>doc.export_script("col500_build.py")</code> is the other direction: the plain
 apeGmsh script the document is equivalent to. It is <strong>one-way</strong> by design —
 round-trip editing is the JSON document's job — but it is the escape hatch
 if you ever want out of the format.</p>
-<h2 id="open-the-builder">Open the builder<a class="headerlink" href="#open-the-builder" title="Permanent link">&para;</a></h2>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">apeGmsh.sections</span><span class="w"> </span><span class="kn">import</span> <span class="n">launch_builder</span>
-</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>
-</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="n">launch_builder</span><span class="p">()</span>                          <span class="c1"># blank continuum document</span>
-</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="n">launch_builder</span><span class="p">(</span><span class="s2">"col500.section.json"</span><span class="p">)</span>     <span class="c1"># edit an existing one</span>
-</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="n">launch_builder</span><span class="p">(</span><span class="n">doc</span><span class="p">,</span> <span class="n">blocking</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>       <span class="c1"># notebooks: %gui qt first</span>
-</span></code></pre></div>
-<ul>
-<li><strong>Canvas</strong> (left) — outlines pre-mesh, patch/layer/bar glyphs in the fiber
-  lane. The freehand polygon tool has AutoCAD drafting aids: <strong>F7</strong> grid
-  snap, <strong>F9</strong> object snap (endpoint / midpoint / centre / quadrant /
-  intersection), <strong>F8</strong> ortho, and typed exact input accepting
-  <code>length&lt;angle</code>, <code>dx,dy</code>, and absolute <code>x,y</code>.</li>
-<li><strong>Palette</strong> (right) — per-lane forms for shapes, booleans, bars, mesh
-  preferences, fiber items, and the materials table. With apeSteel
-  installed, a catalog box prefills the <code>W_face</code> form from any AISC v16 or
-  EN designation (in <strong>millimetres</strong>, apeSteel's base — and its <code>h</code> is the
-  <em>clear web height</em>, not the catalog depth <code>d</code>).</li>
-<li><strong>Properties dock</strong> — tick <strong>Live</strong> to build + analyze after each edit on
-  a worker thread (never the UI thread), and <strong>Run M–κ</strong> for the curve
-  above.</li>
-<li><strong>Toolbar</strong> — Open / Save / Undo (Ctrl+Z) / Redo (Ctrl+Y) / Copy handoff.</li>
-</ul>
-<p>Both optional dependencies fail soft: without apeSteel the catalog box is
-absent, without an OpenSees backend the M–κ button is greyed with guidance,
-and neither is ever required headlessly.</p>
 <h2 id="gotchas">Gotchas<a class="headerlink" href="#gotchas" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong><code>cover</code> is to the bar centre</strong>, not to the stirrup face — adjust for the
@@ -3813,8 +3792,8 @@ and neither is ever required headlessly.</p>
   not 16: the top and bottom rows are straight layers of 4, and each side
   contributes <code>bars_y - 2</code> interior points.</li>
 <li><strong><code>W_face</code>'s <code>h</code> is the clear web height</strong> (total depth is <code>h + 2·tf</code>).
-  The catalog picker maps this for you; typing a catalog <code>d</code> by hand builds
-  a section two flange thicknesses too deep.</li>
+  Typing a catalog <code>d</code> as <code>h</code> builds a section two flange thicknesses too
+  deep.</li>
 <li><strong><code>units</code> is a label.</strong> apeGmsh is unit-agnostic; the field documents your
   choice, it never converts.</li>
 <li><strong>Version floor.</strong> A document opens in any loader of the same major whose

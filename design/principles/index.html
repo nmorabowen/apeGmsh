@@ -1230,6 +1230,8 @@
       
         
       
+        
+      
     
     
     
@@ -1287,6 +1289,34 @@
     
   
     Read displacement & reactions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../how-to/view-in-apegmshviewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Open a model or a run in apeGmshViewer
   
 
     
@@ -3771,14 +3801,16 @@ tab-completion, and dot-paths over clever shortcuts — a newcomer should guess
 what <code>g.mesh.queries.get_fem_data(dim=3)</code> does without opening the docs. It
 also imposes concrete obligations. Sessions, composites, and result objects
 carry meaningful <code>__repr__</code>s (and <code>_repr_html_</code> where it helps), so the
-library is usable without ever calling <code>print</code>. The viewer is core, not an
-add-on — 3D FEM is unreviewable without one — but heavyweight optional
-dependencies (Qt, plotting backends, openseespy) are imported at call time,
-never at module load. <code>from apeGmsh import apeGmsh</code> must succeed on a
-headless Colab kernel with no Qt and no display; viewer entry points detect
-the environment and route to a web backend when Qt is absent. This is the
-difference between <em>works in notebooks</em> and <em>works in the notebook
-environment half the engineering world uses</em>.</p>
+library is usable without ever calling <code>print</code>. Optional dependencies
+(plotting backends, openseespy) are imported at call time, never at module
+load: <code>from apeGmsh import apeGmsh</code> must succeed on a headless Colab kernel
+with no display. This is the difference between <em>works in notebooks</em> and
+<em>works in the notebook environment half the engineering world uses</em>.</p>
+<p>apeGmsh is code first. A model is built in the script and nowhere else;
+there is no window to author one in. Looking at it is a separate act in a
+separate program: 3D FEM is unreviewable without a viewer, so apeGmshViewer
+reads the files every run writes, and the script's only duty is to write
+them with the declarations the picture needs.</p>
 <h2 id="what-apegmsh-refuses-to-be">What apeGmsh refuses to be<a class="headerlink" href="#what-apegmsh-refuses-to-be" title="Permanent link">&para;</a></h2>
 <p>The non-goals are as binding as the goals. apeGmsh is not a mesh generator —
 Gmsh is; it adds workflow, not algorithms. It is not a solver — it never

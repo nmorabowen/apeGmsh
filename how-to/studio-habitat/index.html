@@ -1234,6 +1234,8 @@
       
         
       
+        
+      
     
     
     
@@ -1291,6 +1293,34 @@
     
   
     Read displacement & reactions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../view-in-apegmshviewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Open a model or a run in apeGmshViewer
   
 
     
@@ -1528,21 +1558,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#qt-host-human-viewport" class="md-nav__link">
+  <a href="#replay-from-the-command-line-no-window" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Qt host (human viewport)
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#headless-replay-no-window" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Headless replay (no window)
+        Replay from the command line (no window)
       
     </span>
   </a>
@@ -3738,21 +3757,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#qt-host-human-viewport" class="md-nav__link">
+  <a href="#replay-from-the-command-line-no-window" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Qt host (human viewport)
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#headless-replay-no-window" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Headless replay (no window)
+        Replay from the command line (no window)
       
     </span>
   </a>
@@ -3840,9 +3848,13 @@
 
 
 <h1 id="drive-apegmsh-studio-from-an-out-of-process-consumer">Drive apeGmsh Studio from an out-of-process consumer<a class="headerlink" href="#drive-apegmsh-studio-from-an-out-of-process-consumer" title="Permanent link">&para;</a></h1>
-<p><strong>Goal:</strong> bring up the habitat (MCP and/or Qt host) against a model
-project and poll <code>.apegmsh/</code> safely — without inventing a second API
-over <code>g.model.*</code>.</p>
+<p><strong>Goal:</strong> bring up the habitat (the MCP server, or a replay from the
+command line) against a model project and poll <code>.apegmsh/</code> safely —
+without inventing a second API over <code>g.model.*</code>.</p>
+<p>Studio hosts no viewer. The human looks at the model in
+<a href="../view-in-apegmshviewer/">apeGmshViewer</a>, which reads the same files the
+replay writes; the agent reads <code>.apegmsh/</code> and, for a picture, asks the
+app for a still.</p>
 <p>This page is the S5e spawn / ownership / poll contract (ADR 0095
 Amendment 3). Identity is always labels / physical groups / phase, not
 tags.</p>
@@ -3966,22 +3978,12 @@ library already covers.</p>
 </span></code></pre></div>
 <p>Cursor <code>mcp.json</code> can point at <code>scripts/studio-mcp.ps1</code> (quiet env only).
 Pass <code>root=</code> on each tool when <code>APEGMSH_ROOT</code> is unset.</p>
-<p>Needs <code>pip install apeGmsh[mcp]</code> (and usually <code>[viewer]</code> for the host).</p>
-<h3 id="qt-host-human-viewport">Qt host (human viewport)<a class="headerlink" href="#qt-host-human-viewport" title="Permanent link">&para;</a></h3>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>python -m apeGmsh.studio script.py --phase model --root &lt;project&gt;
-</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>python -m apeGmsh.studio script.py --phase mesh --root &lt;project&gt;
+<p>Needs <code>pip install apeGmsh[mcp]</code>.</p>
+<h3 id="replay-from-the-command-line-no-window">Replay from the command line (no window)<a class="headerlink" href="#replay-from-the-command-line-no-window" title="Permanent link">&para;</a></h3>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>python -m apeGmsh.studio script.py --phase mesh --root &lt;project&gt;
 </span></code></pre></div>
-<p>Picks write <code>&lt;root&gt;/.apegmsh/selection.json</code>. Replay is a subprocess /
-held-open session — agents do not share that Gmsh kernel (INV-5).</p>
-<p>The toolbar's Refresh action (or F5) re-runs the entry script at the
-current phase in the host process (ADR 0095 S6a). A live <code>busy.json</code>
-claim reports busy and does nothing (INV-18); an unchanged file is a
-no-op ("Up to date"); a failed replay keeps the previous frame
-(INV-4). Ledger records gain a <code>trigger</code> field (<code>open</code> / <code>refresh</code>).</p>
-<h3 id="headless-replay-no-window">Headless replay (no window)<a class="headerlink" href="#headless-replay-no-window" title="Permanent link">&para;</a></h3>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>python -m apeGmsh.studio script.py --phase mesh --no-viewer --root &lt;project&gt;
-</span></code></pre></div>
-<p>Same gate as MCP <code>run_until</code>.</p>
+<p>Same gate as MCP <code>run_until</code>. Replay is a subprocess / held-open
+session — agents do not share that Gmsh kernel (INV-5).</p>
 <h2 id="file-ownership">File ownership<a class="headerlink" href="#file-ownership" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -3994,15 +3996,9 @@ no-op ("Up to date"); a failed replay keeps the previous frame
 </thead>
 <tbody>
 <tr>
-<td><code>selection.json</code></td>
-<td>Qt host (picks)</td>
-<td>MCP <code>get_selection</code> / <code>status</code></td>
-<td>atomic replace</td>
-</tr>
-<tr>
 <td><code>names.json</code></td>
 <td><code>run_until</code> / replay</td>
-<td>MCP <code>status</code>, highlight resolve</td>
+<td>MCP <code>status</code>, <code>lookup</code></td>
 <td>atomic replace</td>
 </tr>
 <tr>
@@ -4010,18 +4006,6 @@ no-op ("Up to date"); a failed replay keeps the previous frame
 <td><code>run_until</code>, <code>results_pin</code></td>
 <td>MCP <code>status</code></td>
 <td>append (best-effort)</td>
-</tr>
-<tr>
-<td><code>highlight.json</code></td>
-<td>MCP <code>highlight</code></td>
-<td>Qt host (file poll)</td>
-<td>atomic replace</td>
-</tr>
-<tr>
-<td><code>host.json</code></td>
-<td>Qt host (claim / clear)</td>
-<td>MCP <code>status</code></td>
-<td>atomic replace</td>
 </tr>
 <tr>
 <td><code>project.json</code></td>
@@ -4049,7 +4033,7 @@ no-op ("Up to date"); a failed replay keeps the previous frame
 </tr>
 <tr>
 <td><code>visors/</code></td>
-<td><code>render</code> / <code>animate</code> / assess figures</td>
+<td><code>render</code> / assess figures</td>
 <td>agents / reports</td>
 <td>ordinary writes</td>
 </tr>
@@ -4067,8 +4051,7 @@ no-op ("Up to date"); a failed replay keeps the previous frame
 </tr>
 </tbody>
 </table>
-<p>Snapshot JSON (<code>selection</code> / <code>names</code> / <code>highlight</code> / <code>host</code> / <code>project</code> /
-<code>assess</code> / <code>progress</code>) is single-writer with atomic replace (INV-16). JSONL
+<p>Snapshot JSON (<code>names</code> / <code>project</code> / <code>assess</code> / <code>progress</code>) is single-writer with atomic replace (INV-16). JSONL
 ledgers are append-best-effort: more than one tool may append (<code>run_until</code>
 and <code>results_pin</code> both write <code>runs.jsonl</code>). Authored chapters go in
 <code>docs/</code>, never under <code>.apegmsh/</code> (INV-12).</p>
@@ -4086,15 +4069,10 @@ an already-pinned chapter's verdict.</p>
 <p>There is no event stream yet. Consumers should watch mtimes (or re-read
 after each tool call):</p>
 <ul>
-<li>After a spatial pick: <code>selection.json</code></li>
 <li>After <code>run_until</code>: <code>names.json</code>, <code>project.json</code>, and the last line of
   <code>runs.jsonl</code></li>
-<li>After opening / closing the Qt host: <code>host.json</code> (also reflected in
-  <code>status.host</code>; a dead PID is reported as <code>running=false</code>, <code>stale=true</code>)</li>
-<li>After <code>highlight</code>: <code>highlight.json</code> (host applies; does not rewrite
-  the envelope)</li>
-<li>After <code>render</code> / <code>animate</code>: paths under <code>visors/</code> (prefer <code>--json</code>
-  <code>written</code> lists)</li>
+<li>After <code>render</code>: paths under <code>visors/</code> (prefer <code>--json</code> <code>written</code>
+  lists)</li>
 <li><strong>While a solve runs</strong>: <code>progress.json</code> — <code>{i, n, t, done, warnings}</code>
   refreshed once per <code>APEGMSH_PROGRESS</code> marker (the emitters aim for
   ~20 per analyze, so this is a slow file, not a firehose). Read it
@@ -4107,19 +4085,19 @@ after each tool call):</p>
   than the current run as history: gate on mtime freshness, or on
   <code>busy.busy</code> being true.</li>
 </ul>
-<p><code>status</code> is the cheap aggregate: no replay, no Qt. MCP
+<p><code>status</code> is the cheap aggregate: no replay. MCP
 <code>status(mode="brief")</code> is the <strong>default</strong> agent shape (root, last-run
-intent, label/PG lists, counts summary, pick summary, plus CLI-shaped
+intent, label/PG lists, counts summary, plus CLI-shaped
 <code>text</code>) — keep start rituals on brief so a real model does not burn
 ~55 KB of <code>names.entities</code> every turn. Use <code>status(mode="full")</code> only
-when debugging or when a Qt-adjacent workflow needs the complete
-<code>collect_status</code> dict. <strong>Root check → brief; entity hunting →
+when debugging or when a workflow needs the complete <code>collect_status</code>
+dict. <strong>Root check → brief; entity hunting →
 <code>lookup</code> / <code>names.json</code>, not a full status dump.</strong></p>
-<p><code>status</code> includes <code>host: {running, pid, phase, stale}</code>, <code>project</code>
-(entry script), and <code>busy: {busy, pid, op, phase, stale}</code>. Concurrent
+<p><code>status</code> includes <code>project</code> (entry script) and
+<code>busy: {busy, pid, op, phase, stale}</code>. Concurrent
 <code>run_until</code> calls on the same root return <code>error.code == "BUSY"</code> while
 another replay holds <code>.apegmsh/busy.json</code> (S5h). Torn snapshot JSON
-degrades to <code>names_error</code> / <code>selection_error</code>; torn or partial
+degrades to <code>names_error</code>; torn or partial
 <code>runs.jsonl</code> lines degrade to <code>ledger_error</code> (good lines are kept) —
 it does not raise. Tool-level <code>ok: true</code> means the verb ran; check
 those <code>*_error</code> fields for habitat health.</p>
@@ -4130,7 +4108,7 @@ entry script.</p>
 <h2 id="cold-start">Cold start<a class="headerlink" href="#cold-start" title="Permanent link">&para;</a></h2>
 <p><code>.apegmsh/</code> is generated and typically gitignored. A fresh clone returns
 <code>status.empty == true</code>. Call <code>run_until(script, phase="model", root=…)</code>
-(or the CLI equivalent) before expecting names, picks, or reports.
+(or the CLI equivalent) before expecting names or reports.
 That also writes <code>project.json</code> so later <code>run_until(phase=…)</code> calls can
 omit the script path.</p>
 <p><code>status.contract_version</code> is the habitat semver (<code>1.8.0</code> today). Published
@@ -4159,38 +4137,14 @@ of the run — so the two are not redundant. Both keys are <strong>omitted</stro
 rather than written as <code>null</code> when there is no honest value, so a reader
 that finds <code>duration_s</code> can trust it. Lines written before 1.8.0 have
 neither.</p>
-<p><code>render(session=…)</code> draws one pane of a saved ADR 0098 session snapshot
-(<code>&lt;results&gt;.viewer-session.json</code>) instead of a results file. Its content
-is the slot catalog the human arranged, not a view token, so <code>view</code> /
-<code>component</code> / <code>step</code> / <code>deform</code> / <code>pack</code> are refused with it
-(<code>INVALID_ARGS</code>) rather than ignored; <code>camera</code> and <code>output</code> still apply.</p>
-<p>A session written by the <strong>retired</strong> viewer is refused and <strong>never
-renamed</strong> — the rename-aside belongs to the interactive flow. Note the
-refusal is by the file's <em>payload shape</em>, not its name: the new session
-adopted <code>&lt;results&gt;.viewer-session.json</code> at ADR 0098 S6a, so the name
-alone no longer tells the two apart. A v13 payload carries an integer
-<code>schema_version</code> and no <code>kind</code>; a live one carries
-<code>kind: "apegmsh.results.session"</code>.</p>
-<p>The same still is available from the command line:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>python -m apeGmsh.results.session render &lt;results&gt;.viewer-session.json shot.png
-</span></code></pre></div>
-<p><code>results_pin(session_snapshot=…)</code> pins the ADR 0098 presentation session
-(<code>&lt;results&gt;.viewer-session.json</code>). Unlike <code>model_h5</code> / <code>results</code>, which
-are recorded by path and hash only, that file is <strong>copied</strong> into
-<code>.apegmsh/pins/&lt;pin-id&gt;/session_snapshot.json</code>: the live snapshot is
-rewritten every time the human saves, so a hash alone would pin content
-that is already gone. The ledger key is <code>session_snapshot</code> because
-<code>session</code> already means the run's session name. A file that is not a
-session snapshot is refused (<code>INVALID_ARGS</code>) — and the discriminating
-case is a v13 payload sitting at exactly that adopted path, not a file
-with an obviously different name.</p>
 <h2 id="trust-boundary">Trust boundary<a class="headerlink" href="#trust-boundary" title="Permanent link">&para;</a></h2>
 <p><code>run_until</code> executes the caller’s Python file on purpose. Treat it as a
 <strong>local trust boundary</strong> — not a service to expose on a network port.</p>
 <h2 id="what-not-to-do">What not to do<a class="headerlink" href="#what-not-to-do" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Do not wrap <code>g.model.*</code> / <code>apeSees</code> as MCP tools (INV-10).</li>
-<li>Do not drive <code>viewer()</code> / <code>show_web</code> for agent diagnosis (INV-6).</li>
+<li>Do not open apeGmshViewer for agent diagnosis (INV-6): its window
+  belongs to the human. Use <code>assess</code> and stills.</li>
 <li>Do not treat tags or node ids as identity (INV-3).</li>
 <li>Do not invent an incompatible event log before this poll contract
   proves insufficient.</li>

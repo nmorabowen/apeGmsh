@@ -1325,6 +1325,8 @@
       
         
       
+        
+      
     
     
     
@@ -1382,6 +1384,34 @@
     
   
     Read displacement & reactions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../view-in-apegmshviewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Open a model or a run in apeGmshViewer
   
 
     
@@ -3665,23 +3695,21 @@ numbers directly or bind the analyzer to the OpenSees bridge with
 </span><span id="__span-0-38"><a id="__codelineno-0-38" name="__codelineno-0-38" href="#__codelineno-0-38"></a><span class="n">sec</span><span class="o">.</span><span class="n">plot_warping</span><span class="p">()</span>                         <span class="c1"># Saint-Venant omega contour</span>
 </span><span id="__span-0-39"><a id="__codelineno-0-39" name="__codelineno-0-39" href="#__codelineno-0-39"></a><span class="n">sec</span><span class="o">.</span><span class="n">plot</span><span class="p">()</span>                                 <span class="c1"># one-call overview figure</span>
 </span><span id="__span-0-40"><a id="__codelineno-0-40" name="__codelineno-0-40" href="#__codelineno-0-40"></a><span class="nb">print</span><span class="p">(</span><span class="n">sec</span><span class="o">.</span><span class="n">summary</span><span class="p">())</span>                       <span class="c1"># plain-text report</span>
-</span><span id="__span-0-41"><a id="__codelineno-0-41" name="__codelineno-0-41" href="#__codelineno-0-41"></a><span class="c1"># sec.viewer()                             # Qt inspector (notebooks:</span>
-</span><span id="__span-0-42"><a id="__codelineno-0-42" name="__codelineno-0-42" href="#__codelineno-0-42"></a>                                           <span class="c1">#   sec.viewer(blocking=False))</span>
-</span><span id="__span-0-43"><a id="__codelineno-0-43" name="__codelineno-0-43" href="#__codelineno-0-43"></a>
-</span><span id="__span-0-44"><a id="__codelineno-0-44" name="__codelineno-0-44" href="#__codelineno-0-44"></a><span class="c1"># 5. OpenSees handoff — the frame model references the DECLARATION;</span>
-</span><span id="__span-0-45"><a id="__codelineno-0-45" name="__codelineno-0-45" href="#__codelineno-0-45"></a><span class="c1">#    properties resolve at emit time into a plain `section Elastic` line.</span>
-</span><span id="__span-0-46"><a id="__codelineno-0-46" name="__codelineno-0-46" href="#__codelineno-0-46"></a><span class="kn">from</span><span class="w"> </span><span class="nn">apeGmsh.opensees</span><span class="w"> </span><span class="kn">import</span> <span class="n">apeSees</span>
-</span><span id="__span-0-47"><a id="__codelineno-0-47" name="__codelineno-0-47" href="#__codelineno-0-47"></a>
-</span><span id="__span-0-48"><a id="__codelineno-0-48" name="__codelineno-0-48" href="#__codelineno-0-48"></a><span class="n">p</span> <span class="o">=</span> <span class="n">apeSees</span><span class="p">(</span><span class="n">frame_fem</span><span class="p">)</span>                     <span class="c1"># your separate frame model</span>
-</span><span id="__span-0-49"><a id="__codelineno-0-49" name="__codelineno-0-49" href="#__codelineno-0-49"></a><span class="n">transf</span> <span class="o">=</span> <span class="n">p</span><span class="o">.</span><span class="n">geomTransf</span><span class="o">.</span><span class="n">Linear</span><span class="p">(</span><span class="n">vecxz</span><span class="o">=</span><span class="p">(</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">))</span>
-</span><span id="__span-0-50"><a id="__codelineno-0-50" name="__codelineno-0-50" href="#__codelineno-0-50"></a><span class="n">girder</span> <span class="o">=</span> <span class="n">p</span><span class="o">.</span><span class="n">section</span><span class="o">.</span><span class="n">ComputedSection</span><span class="p">(</span><span class="n">analysis</span><span class="o">=</span><span class="n">sec</span><span class="p">)</span>   <span class="c1"># E/G default from steel</span>
-</span><span id="__span-0-51"><a id="__codelineno-0-51" name="__codelineno-0-51" href="#__codelineno-0-51"></a><span class="n">integ</span>  <span class="o">=</span> <span class="n">p</span><span class="o">.</span><span class="n">beamIntegration</span><span class="o">.</span><span class="n">Lobatto</span><span class="p">(</span><span class="n">section</span><span class="o">=</span><span class="n">girder</span><span class="p">,</span> <span class="n">n_ip</span><span class="o">=</span><span class="mi">5</span><span class="p">)</span>
-</span><span id="__span-0-52"><a id="__codelineno-0-52" name="__codelineno-0-52" href="#__codelineno-0-52"></a><span class="n">p</span><span class="o">.</span><span class="n">element</span><span class="o">.</span><span class="n">forceBeamColumn</span><span class="p">(</span><span class="n">pg</span><span class="o">=</span><span class="s2">"girders"</span><span class="p">,</span> <span class="n">transf</span><span class="o">=</span><span class="n">transf</span><span class="p">,</span> <span class="n">integration</span><span class="o">=</span><span class="n">integ</span><span class="p">)</span>
-</span><span id="__span-0-53"><a id="__codelineno-0-53" name="__codelineno-0-53" href="#__codelineno-0-53"></a><span class="n">p</span><span class="o">.</span><span class="n">tcl</span><span class="p">(</span><span class="s2">"frame.tcl"</span><span class="p">)</span>
-</span><span id="__span-0-54"><a id="__codelineno-0-54" name="__codelineno-0-54" href="#__codelineno-0-54"></a><span class="c1"># -&gt; section Elastic $tag 200000.0 $A $Iz $Iy 76923.1 $J $alphaY $alphaZ</span>
-</span><span id="__span-0-55"><a id="__codelineno-0-55" name="__codelineno-0-55" href="#__codelineno-0-55"></a>
-</span><span id="__span-0-56"><a id="__codelineno-0-56" name="__codelineno-0-56" href="#__codelineno-0-56"></a><span class="n">es</span> <span class="o">=</span> <span class="n">sec</span><span class="o">.</span><span class="n">to_elastic_section</span><span class="p">()</span>              <span class="c1"># eager escape hatch: a plain</span>
-</span><span id="__span-0-57"><a id="__codelineno-0-57" name="__codelineno-0-57" href="#__codelineno-0-57"></a>                                           <span class="c1">#   populated ElasticSection</span>
+</span><span id="__span-0-41"><a id="__codelineno-0-41" name="__codelineno-0-41" href="#__codelineno-0-41"></a>
+</span><span id="__span-0-42"><a id="__codelineno-0-42" name="__codelineno-0-42" href="#__codelineno-0-42"></a><span class="c1"># 5. OpenSees handoff — the frame model references the DECLARATION;</span>
+</span><span id="__span-0-43"><a id="__codelineno-0-43" name="__codelineno-0-43" href="#__codelineno-0-43"></a><span class="c1">#    properties resolve at emit time into a plain `section Elastic` line.</span>
+</span><span id="__span-0-44"><a id="__codelineno-0-44" name="__codelineno-0-44" href="#__codelineno-0-44"></a><span class="kn">from</span><span class="w"> </span><span class="nn">apeGmsh.opensees</span><span class="w"> </span><span class="kn">import</span> <span class="n">apeSees</span>
+</span><span id="__span-0-45"><a id="__codelineno-0-45" name="__codelineno-0-45" href="#__codelineno-0-45"></a>
+</span><span id="__span-0-46"><a id="__codelineno-0-46" name="__codelineno-0-46" href="#__codelineno-0-46"></a><span class="n">p</span> <span class="o">=</span> <span class="n">apeSees</span><span class="p">(</span><span class="n">frame_fem</span><span class="p">)</span>                     <span class="c1"># your separate frame model</span>
+</span><span id="__span-0-47"><a id="__codelineno-0-47" name="__codelineno-0-47" href="#__codelineno-0-47"></a><span class="n">transf</span> <span class="o">=</span> <span class="n">p</span><span class="o">.</span><span class="n">geomTransf</span><span class="o">.</span><span class="n">Linear</span><span class="p">(</span><span class="n">vecxz</span><span class="o">=</span><span class="p">(</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">))</span>
+</span><span id="__span-0-48"><a id="__codelineno-0-48" name="__codelineno-0-48" href="#__codelineno-0-48"></a><span class="n">girder</span> <span class="o">=</span> <span class="n">p</span><span class="o">.</span><span class="n">section</span><span class="o">.</span><span class="n">ComputedSection</span><span class="p">(</span><span class="n">analysis</span><span class="o">=</span><span class="n">sec</span><span class="p">)</span>   <span class="c1"># E/G default from steel</span>
+</span><span id="__span-0-49"><a id="__codelineno-0-49" name="__codelineno-0-49" href="#__codelineno-0-49"></a><span class="n">integ</span>  <span class="o">=</span> <span class="n">p</span><span class="o">.</span><span class="n">beamIntegration</span><span class="o">.</span><span class="n">Lobatto</span><span class="p">(</span><span class="n">section</span><span class="o">=</span><span class="n">girder</span><span class="p">,</span> <span class="n">n_ip</span><span class="o">=</span><span class="mi">5</span><span class="p">)</span>
+</span><span id="__span-0-50"><a id="__codelineno-0-50" name="__codelineno-0-50" href="#__codelineno-0-50"></a><span class="n">p</span><span class="o">.</span><span class="n">element</span><span class="o">.</span><span class="n">forceBeamColumn</span><span class="p">(</span><span class="n">pg</span><span class="o">=</span><span class="s2">"girders"</span><span class="p">,</span> <span class="n">transf</span><span class="o">=</span><span class="n">transf</span><span class="p">,</span> <span class="n">integration</span><span class="o">=</span><span class="n">integ</span><span class="p">)</span>
+</span><span id="__span-0-51"><a id="__codelineno-0-51" name="__codelineno-0-51" href="#__codelineno-0-51"></a><span class="n">p</span><span class="o">.</span><span class="n">tcl</span><span class="p">(</span><span class="s2">"frame.tcl"</span><span class="p">)</span>
+</span><span id="__span-0-52"><a id="__codelineno-0-52" name="__codelineno-0-52" href="#__codelineno-0-52"></a><span class="c1"># -&gt; section Elastic $tag 200000.0 $A $Iz $Iy 76923.1 $J $alphaY $alphaZ</span>
+</span><span id="__span-0-53"><a id="__codelineno-0-53" name="__codelineno-0-53" href="#__codelineno-0-53"></a>
+</span><span id="__span-0-54"><a id="__codelineno-0-54" name="__codelineno-0-54" href="#__codelineno-0-54"></a><span class="n">es</span> <span class="o">=</span> <span class="n">sec</span><span class="o">.</span><span class="n">to_elastic_section</span><span class="p">()</span>              <span class="c1"># eager escape hatch: a plain</span>
+</span><span id="__span-0-55"><a id="__codelineno-0-55" name="__codelineno-0-55" href="#__codelineno-0-55"></a>                                           <span class="c1">#   populated ElasticSection</span>
 </span></code></pre></div>
 <h2 id="recipe-composite-src-column-steel-w-inside-concrete">Recipe — composite (SRC column: steel W inside concrete)<a class="headerlink" href="#recipe-composite-src-column-steel-w-inside-concrete" title="Permanent link">&para;</a></h2>
 <p>Material PGs must <strong>partition</strong> the face — every 2-D element covered by

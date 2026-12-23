@@ -1230,6 +1230,8 @@
       
         
       
+        
+      
     
     
     
@@ -1287,6 +1289,34 @@
     
   
     Read displacement & reactions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../how-to/view-in-apegmshviewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Open a model or a run in apeGmshViewer
   
 
     
@@ -3819,8 +3849,8 @@ three analyses split by cost: <code>geometric()</code> is pure quadrature (area,
 centroid, inertias, elastic moduli), <code>warping()</code> is the FE solve (torsion
 constant, shear center, shear areas), <code>plastic()</code> locates the plastic
 neutral axes (plastic moduli, <code>Mp</code>, shape factors). Stress recovery and a
-family of matplotlib plots — von Mises contours, shear-flow quivers, a Qt
-inspector via <code>sec.viewer()</code> — hang off the same object.</p>
+family of matplotlib plots — von Mises contours, shear-flow quivers — hang
+off the same object.</p>
 <p>Materials make it composite-aware: <code>materials=</code> maps physical-group names to
 <code>SectionMaterial</code>s, so an SRC column is just a face partitioned into a
 <code>"concrete"</code> PG and a <code>"steel"</code> PG. Composites impose one naming law worth
@@ -3855,8 +3885,8 @@ wrote, as primitives you declared, as a face you meshed. The fourth layer is
 about <em>building</em> it, and about the section surviving the script that built
 it.</p>
 <p>A <code>SectionDocument</code> is a versioned JSON description of one cross-section,
-and it is the source of truth: the headless API and the Qt builder GUI are
-both clients of it. It comes in the same two lanes the rest of this page
+and it is the source of truth for that section: you write it from a script,
+save it, and build from it again in the next one. It comes in the same two lanes the rest of this page
 does — a <strong>continuum</strong> document (parametric shapes, freehand polygons,
 booleans, per-region materials, mesh preferences) that builds into a
 <code>SectionProperties</code>, and a <strong>fiber</strong> document (patches, layers, points, and
@@ -3882,14 +3912,9 @@ document owns the composite-partition law: <code>add_embed(outer, inner)</code> 
 cut-then-fragment as one step, so the double-cover trap that
 <a href="../../how-to/section-properties/">Compute section properties</a> warns about
 is not expressible.</p>
-<p>The builder GUI (<code>launch_builder()</code>) is an editor for that document, with
-AutoCAD-style drafting aids for the freehand polygon tool — grid and object
-snap, ortho, typed <code>length&lt;angle</code> input. Its governing rule is the <strong>parity
-law</strong>: every GUI action is a document mutation, so a script can do anything
-the window can. What the window adds is convenience — a live properties
-panel that rebuilds off the UI thread, an apeSteel catalog picker that
-prefills a <code>W_face</code> form, and one-click moment–curvature.</p>
-<p>That last one is also a headless API:</p>
+<p>The document is edited in code; apeGmsh has no section-drawing window.
+Moment–curvature, the check you most often want on a fiber section, runs
+straight off it:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">apeGmsh.sections</span><span class="w"> </span><span class="kn">import</span> <span class="n">moment_curvature</span>
 </span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>
 </span><span id="__span-9-3"><a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="n">mc</span> <span class="o">=</span> <span class="n">moment_curvature</span><span class="p">(</span><span class="n">doc</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="s2">"z"</span><span class="p">,</span> <span class="n">kappa_max</span><span class="o">=</span><span class="mf">8e-5</span><span class="p">,</span> <span class="n">n_steps</span><span class="o">=</span><span class="mi">60</span><span class="p">,</span> <span class="n">axial</span><span class="o">=-</span><span class="mf">1500e3</span><span class="p">)</span>

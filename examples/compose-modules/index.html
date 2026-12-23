@@ -1230,6 +1230,8 @@
       
         
       
+        
+      
     
     
     
@@ -1287,6 +1289,34 @@
     
   
     Read displacement & reactions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../how-to/view-in-apegmshviewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Open a model or a run in apeGmshViewer
   
 
     
@@ -4011,11 +4041,9 @@ two bays.</p>
 <p>Two portals, 10 m apart, each leaning right by the same amount — the E1 sway
 mode, stamped twice. Nothing crosses the gap: the bays deform as if the other
 weren't there, which is precisely why each drift lands on 8.39 mm.</p>
-<p>For an interactive 3-D view in a notebook, reach for
-<strong><code>results.show_web()</code></strong> — the kernel-safe web viewer. (Never call
-<code>results.viewer()</code> in a notebook; its blocking VTK+Qt loop crashes the
-kernel.) The composed viewer can even colour by source module
-(<code>set_mode('Module')</code>) so each bay gets its own hue.</p>
+<p>For an interactive 3-D view, <code>results.viewer()</code> opens the run in
+apeGmshViewer, a separate window that is safe from a notebook; it needs
+the run recorded as a <code>.ladruno</code> (<a href="../../how-to/view-in-apegmshviewer/">Open a model or a run in apeGmshViewer</a>).</p>
 <h2 id="what-you-just-learned">What you just learned<a class="headerlink" href="#what-you-just-learned" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Build once, save, reuse.</strong> A bridge with <code>ops.model(ndm=..., ndf=...)</code>

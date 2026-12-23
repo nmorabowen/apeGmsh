@@ -1462,6 +1462,8 @@
       
         
       
+        
+      
     
     
     
@@ -1519,6 +1521,34 @@
     
   
     Read displacement & reactions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../how-to/view-in-apegmshviewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Open a model or a run in apeGmshViewer
   
 
     
@@ -4331,20 +4361,16 @@ $w(x) = \dfrac{w\,x}{24EI}\,(L^3 - 2Lx^2 + x^3)$:</p>
 <p>Every FEM node lands on the analytical curve — the 0.2 % we saw is in the
 <em>midspan magnitude</em>, not the shape.</p>
 <h2 id="see-it">See it<a class="headerlink" href="#see-it" title="Permanent link">&para;</a></h2>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="n">results</span><span class="o">.</span><span class="n">show_web</span><span class="p">()</span>
+<p>The static figure above is plain matplotlib over the recorded slab, which
+is the right tool for a report and runs anywhere. For the 3-D deformed
+shape, open the run in apeGmshViewer:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="n">results</span><span class="o">.</span><span class="n">viewer</span><span class="p">()</span>
 </span></code></pre></div>
-<p><code>results.show_web()</code> launches the <strong>notebook-safe</strong> web viewer — an interactive
-deformed-shape view right in your Jupyter cell. (The static figure above is plain
-matplotlib over the recorded slab — the right tool in scripts and CI; <code>show_web()</code>
-is the interactive one for notebooks.)</p>
-<div class="admonition warning">
-<p class="admonition-title">Don't pass <code>blocking=True</code> in a notebook</p>
-<p><code>results.viewer()</code> defaults to <code>blocking=None</code> (auto): scripts get
-the in-process Qt window; a Jupyter / VS Code kernel spawns a
-subprocess. An <strong>explicit</strong>
-<code>blocking=True</code> still runs a native VTK + Qt loop that <strong>crashes
-the kernel</strong>. In a notebook, reach for <code>results.show_web()</code>.</p>
-</div>
+<p>It opens in its own window and returns at once, so it is safe from a
+notebook. The usual condition holds: the viewer reads <code>.ladruno</code> results,
+and on a build that recorded classic files <code>fem.viewer()</code> still shows you
+the beam, its loads and its supports. See
+<a href="../../how-to/view-in-apegmshviewer/">Open a model or a run in apeGmshViewer</a>.</p>
 <h2 id="a-peek-ahead-mass-for-a-modal-analysis">A peek ahead — mass for a modal analysis<a class="headerlink" href="#a-peek-ahead-mass-for-a-modal-analysis" title="Permanent link">&para;</a></h2>
 <p>The same describe-once habit covers <em>mass</em>, which you'll need the moment you go
 from static to dynamic. <code>g.masses</code> mirrors <code>g.loads</code>:</p>
@@ -4378,7 +4404,7 @@ at midspan.</p>
 <h2 id="where-next">Where next<a class="headerlink" href="#where-next" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong><a href="../save-reload-view/">Save, reload, view</a></strong> — persist this model to <code>model.h5</code>, reopen it in a
-  fresh session, and run the full notebook-safe results loop.</li>
+  fresh session, and run the full results loop.</li>
 <li><strong><a href="../plate-in-tension/">A plate in tension</a></strong> — the typed bridge on a 2-D <em>solid</em>: <code>nDMaterial</code>,
   a surface load via <code>g.loads.surface</code>, and a stress field read back by group.</li>
 <li><strong><a href="../../examples/modal-analysis/">Modal analysis</a></strong> — put the <code>g.masses</code> one-liner above to work: an eigen

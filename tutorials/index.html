@@ -1232,6 +1232,8 @@
       
         
       
+        
+      
     
     
     
@@ -1289,6 +1291,34 @@
     
   
     Read displacement & reactions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../how-to/view-in-apegmshviewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Open a model or a run in apeGmshViewer
   
 
     
@@ -3525,9 +3555,8 @@ reading order.</p>
 <p>Build an end-loaded cantilever start to finish in under 40 lines: open a
 session, draw geometry, tag a physical group, mesh, snapshot the
 <code>FEMData</code>, drive OpenSees through the typed <code>apeSees(fem)</code> bridge, read
-results with <code>Results.from_native</code>, and view them in the browser with
-<code>show_web</code>. You'll verify the tip deflection against <strong>δ = PL³/3EI</strong> and
-see the deformed shape render inline. Zero Parts, zero naming theory, zero
+results back by name, and open the model in apeGmshViewer. You'll verify
+the tip deflection against <strong>δ = PL³/3EI</strong>. Zero Parts, zero naming theory, zero
 strategy forks — just the spine, working.</p>
 <h2 id="the-track">The track<a class="headerlink" href="#the-track" title="Permanent link">&para;</a></h2>
 <table>
@@ -3556,7 +3585,7 @@ strategy forks — just the spine, working.</p>
 </tr>
 <tr>
 <td><strong><a href="save-reload-view/">T4 · Save, reload, view</a></strong></td>
-<td>Native persistence (<code>save_to</code> / <code>from_h5</code>) and the notebook-safe results loop — why <code>Results</code> needs <code>model=</code>, and why <code>show_web</code> is the viewer that doesn't crash your kernel.</td>
+<td>Native persistence (<code>save_to</code> / <code>from_h5</code>) and the results loop — why <code>Results</code> needs <code>model=</code>, and why a model that survives the disk is the model apeGmshViewer shows.</td>
 <td>Reloaded model reproduces δ</td>
 </tr>
 </tbody>

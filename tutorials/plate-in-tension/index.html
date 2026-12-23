@@ -1406,6 +1406,8 @@
       
         
       
+        
+      
     
     
     
@@ -1463,6 +1465,34 @@
     
   
     Read displacement & reactions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../how-to/view-in-apegmshviewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Open a model or a run in apeGmshViewer
   
 
     
@@ -4133,11 +4163,11 @@ gradients in $y$ on this problem, something's wrong with the supports or the
 load.</p>
 <div class="admonition tip">
 <p class="admonition-title">The interactive view</p>
-<p>For a 3-D, rotatable, deform-on-slider view — great in a Jupyter notebook —
-call <code>results.show_web()</code> instead. It launches the kernel-safe web viewer
-right in your output cell. (As in the cantilever tutorial, never call the
-blocking desktop <code>results.viewer()</code> inside a notebook — it crashes the
-kernel.)</p>
+<p>For a rotatable view with the deformed shape on a slider, open the run
+in apeGmshViewer with <code>results.viewer()</code> (or the model alone with
+<code>fem.viewer()</code>). It is a separate window, so it is safe from a
+notebook too; <a href="../../how-to/view-in-apegmshviewer/">Open a model or a run in
+apeGmshViewer</a> says what it needs.</p>
 </div>
 <h2 id="what-you-just-learned">What you just learned<a class="headerlink" href="#what-you-just-learned" title="Permanent link">&para;</a></h2>
 <p>Same spine as the cantilever, pushed one dimension up:</p>
@@ -4165,7 +4195,7 @@ exactly $\sigma L/E$ and $-\nu\sigma L/E$.</p>
   <em>composites</em>: declare a distributed load once and let apeGmsh resolve the
   tributary work for you (no more hand-lumping like we did on the edge here).</li>
 <li><strong><a href="../save-reload-view/">Save, reload, view</a></strong> — persist a model to disk and reopen it, and the
-  full notebook-safe results loop.</li>
+  full results loop.</li>
 <li><strong><a href="../../concepts/mental-model/">Core mental model</a></strong> — the six ideas behind
   everything you just did, on one page.</li>
 </ul>

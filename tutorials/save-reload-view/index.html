@@ -626,10 +626,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#see-it-the-notebook-safe-way" class="md-nav__link">
+  <a href="#see-it" class="md-nav__link">
     <span class="md-ellipsis">
       
-        See it — the notebook-safe way
+        See it
       
     </span>
   </a>
@@ -1401,6 +1401,8 @@
       
         
       
+        
+      
     
     
     
@@ -1458,6 +1460,34 @@
     
   
     Read displacement & reactions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../how-to/view-in-apegmshviewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Open a model or a run in apeGmshViewer
   
 
     
@@ -3714,10 +3744,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#see-it-the-notebook-safe-way" class="md-nav__link">
+  <a href="#see-it" class="md-nav__link">
     <span class="md-ellipsis">
       
-        See it — the notebook-safe way
+        See it
       
     </span>
   </a>
@@ -4074,18 +4104,19 @@ hands back the vertical displacement at the <code>"Mid"</code> group — <em>the
 we loaded</em> — and <code>slab.values[-1, 0]</code> is the last step at the one midspan
 node. Magnitude, print, compare to <code>PL³/48EI</code>. 2.00 mm, dead on, from a
 model that has been to disk and back.</p>
-<h3 id="see-it-the-notebook-safe-way">See it — the notebook-safe way<a class="headerlink" href="#see-it-the-notebook-safe-way" title="Permanent link">&para;</a></h3>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="n">results</span><span class="o">.</span><span class="n">show_web</span><span class="p">()</span>
+<h3 id="see-it">See it<a class="headerlink" href="#see-it" title="Permanent link">&para;</a></h3>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="n">results</span><span class="o">.</span><span class="n">viewer</span><span class="p">()</span>
 </span></code></pre></div>
-<p><code>results.show_web()</code> launches the <strong>notebook-safe</strong> web viewer — an
-interactive 3-D view of the deformed beam, rendered right in your Jupyter
-output cell. In a notebook, this is the one to reach for.</p>
-<div class="admonition note">
-<p class="admonition-title"><code>results.viewer()</code> opens apeGmshViewer</p>
-<p><code>results.viewer()</code> starts the apeGmshViewer desktop app on the
-run's <code>.ladruno</code> and returns at once, so it is safe in a notebook
-too. The app is Windows-only today.</p>
-</div>
+<p><code>results.viewer()</code> opens the run in <strong>apeGmshViewer</strong>, the desktop app
+that reads the files you just wrote: the model archive and the run's
+<code>.ladruno</code> results. That is the point of this tutorial seen
+from the other side. The app never sees your Python objects, only the
+files, so a model that survives the round-trip to disk is exactly a model
+the viewer can show. It opens a separate window and returns at once, so a
+notebook kernel is never at risk. On a build that records classic files
+instead of a <code>.ladruno</code>, <code>fem2.viewer()</code> shows the reloaded model;
+<a href="../../how-to/view-in-apegmshviewer/">Open a model or a run in apeGmshViewer</a>
+has the rest.</p>
 <h2 id="what-you-just-learned">What you just learned<a class="headerlink" href="#what-you-just-learned" title="Permanent link">&para;</a></h2>
 <p>You did a full <strong>build → save → reload → solve → view</strong> loop, and the
 reloaded model reproduced the answer <em>exactly</em>:</p>
@@ -4106,8 +4137,8 @@ reloaded model reproduced the answer <em>exactly</em>:</p>
   back into your physical-group names. <code>emit_default</code> requires <code>model_h5=</code>,
   and every <code>Results.from_*</code> reader takes the model too; it is not a
   convenience.</li>
-<li><strong><code>show_web()</code> for the picture in a notebook</strong>, or <code>results.viewer()</code>
-  to open a <code>.ladruno</code> run in apeGmshViewer.</li>
+<li><strong>The viewer reads files.</strong> <code>results.viewer()</code> opens what the run wrote
+  in apeGmshViewer, a separate app, so what you saved is what you see.</li>
 </ul>
 <p>And the round-trip <em>checks out</em>: the same <code>snapshot_id</code>, and 2.00 mm —
 exactly <code>PL³/48EI</code> — after the model has been saved and reopened.</p>

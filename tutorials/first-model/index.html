@@ -1417,6 +1417,8 @@
       
         
       
+        
+      
     
     
     
@@ -1474,6 +1476,34 @@
     
   
     Read displacement & reactions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../how-to/view-in-apegmshviewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Open a model or a run in apeGmshViewer
   
 
     
@@ -3847,8 +3877,7 @@ geometry is in metres.</p>
 <h2 id="install">Install<a class="headerlink" href="#install" title="Permanent link">&para;</a></h2>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"apeGmsh[all] @ git+https://github.com/nmorabowen/apeGmsh.git@main"</span>
 </span></code></pre></div>
-<p>The <code>[all]</code> extra pulls in everything you need for this tutorial, including the
-web viewer. You also need <strong>OpenSees</strong> — apeGmsh drives it through
+<p>The <code>[all]</code> extra pulls in everything you need for this tutorial. You also need <strong>OpenSees</strong> — apeGmsh drives it through
 <a href="https://pypi.org/project/openseespy/">openseespy</a>, which <code>[all]</code> installs for
 you. (Not on PyPI yet — the line installs from the repo.) If you only want the
 modelling core, drop the <code>[all]</code>, but
@@ -4116,20 +4145,19 @@ next to <code>PL³/3EI</code>, and watch them match.</p>
 number. The model, the load, and the readout all speak the same language —
 your physical-group names.</p>
 <h2 id="see-it">See it<a class="headerlink" href="#see-it" title="Permanent link">&para;</a></h2>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="n">results</span><span class="o">.</span><span class="n">show_web</span><span class="p">()</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="n">fem</span><span class="o">.</span><span class="n">viewer</span><span class="p">()</span>          <span class="c1"># the model: mesh, groups, the tip load and the fixed base</span>
+</span><span id="__span-13-2"><a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="n">results</span><span class="o">.</span><span class="n">viewer</span><span class="p">()</span>      <span class="c1"># the run, when it was recorded as run.ladruno</span>
 </span></code></pre></div>
-<p><code>results.show_web()</code> launches the <strong>notebook-safe</strong> web viewer — an interactive
-3-D view of the deformed shape, right in your Jupyter output cell. Use this one
-in notebooks.</p>
-<div class="admonition warning">
-<p class="admonition-title">Don't pass <code>blocking=True</code> in a notebook</p>
-<p><code>results.viewer()</code> defaults to <code>blocking=None</code> (auto): scripts get
-the in-process Qt window; a Jupyter / VS Code kernel spawns a
-subprocess. An <strong>explicit</strong>
-<code>blocking=True</code> still runs a native VTK + Qt event loop that
-<strong>crashes the kernel</strong>. In a notebook, <code>results.show_web()</code> is the
-interactive choice.</p>
-</div>
+<p>Both calls open <strong>apeGmshViewer</strong>, the desktop app apeGmsh uses for every
+picture. It is a separate window in its own process, so the call returns
+at once and a notebook kernel keeps running. <code>fem.viewer()</code> works on any
+build. <code>results.viewer()</code> needs the run recorded as a <code>.ladruno</code>, which
+the Ladruno fork writes; on pip openseespy the route recorded classic
+files, so you look at the model in the app and read the numbers, as you
+just did, in Python. The app is Windows-only for now and installs once,
+on its own: <a href="../../how-to/view-in-apegmshviewer/">Open a model or a run in
+apeGmshViewer</a> has the install and
+what each picture needs the script to declare.</p>
 <h2 id="what-you-just-learned">What you just learned<a class="headerlink" href="#what-you-just-learned" title="Permanent link">&para;</a></h2>
 <p>In one short script you ran the entire apeGmsh spine:</p>
 <ul>
@@ -4144,8 +4172,8 @@ interactive choice.</p>
 <li><strong>Record → <code>Results</code> → read by name.</strong> <code>spec.emit_default(...)</code> records
   the solve on the route your build supports; <code>run.results()</code> reads it back;
   <code>results.nodes.get(pg=...)</code> pulls displacements out by physical-group name.</li>
-<li><strong><code>show_web()</code> for the picture</strong>, and it's the kernel-safe choice in
-  notebooks.</li>
+<li><strong>apeGmshViewer for the picture.</strong> <code>fem.viewer()</code> and
+  <code>results.viewer()</code> open the files the run wrote in a separate app.</li>
 </ul>
 <p>And the model <em>checks out</em> — 6.75 mm, exactly <code>PL³/3EI</code>.</p>
 <h2 id="where-next">Where next<a class="headerlink" href="#where-next" title="Permanent link">&para;</a></h2>
@@ -4157,7 +4185,7 @@ interactive choice.</p>
   loads/masses/sections <em>composites</em>: declare a distributed load once and let
   apeGmsh resolve the tributary work for you.</li>
 <li><strong><a href="../save-reload-view/">Save, reload, view</a></strong> — persist a model to disk and
-  reopen it, and the full notebook-safe results loop.</li>
+  reopen it, and the full results loop.</li>
 <li><strong><a href="../../concepts/mental-model/">Core mental model</a></strong> — the six ideas behind
   everything you just did, on one page.</li>
 </ul>

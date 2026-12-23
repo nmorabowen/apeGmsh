@@ -1230,6 +1230,8 @@
       
         
       
+        
+      
     
     
     
@@ -1287,6 +1289,34 @@
     
   
     Read displacement & reactions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../how-to/view-in-apegmshviewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Open a model or a run in apeGmshViewer
   
 
     
@@ -4496,6 +4526,17 @@ legacy deprecation removals).</p>
 migrate in one pass with a single search across the project.</p>
 <p><strong>If you were on v0.3.0 (last <code>pyGmsh</code> release)</strong>, apply all sections below.
 <strong>If you were on v0.3.1 (the transitional <code>apeGmsh</code> rename)</strong>, skip section 1.</p>
+<div class="admonition warning">
+<p class="admonition-title">The viewers this guide names are gone</p>
+<p>This guide records the v1.0 move, so it still names the Qt viewers of
+that time: <code>g.model.viewer()</code>, <code>g.mesh.viewer()</code> as a Qt window,
+<code>g.mesh.results_viewer()</code> and <code>apeGmsh.viewers.ui.theme</code>. In December
+2026 every Qt and PyVista viewer left apeGmsh. <code>g.model.viewer()</code> has
+no replacement, and <code>g.mesh.viewer()</code>, <code>fem.viewer()</code> and
+<code>results.viewer()</code> now open apeGmshViewer, a separate desktop app; see
+<a href="../how-to/view-in-apegmshviewer/">Open a model or a run in apeGmshViewer</a>.
+Drop the <code>viewers.ui.theme</code> import.</p>
+</div>
 <hr />
 <h2 id="1-package-rename-pygmsh-apegmsh">1. Package rename: <code>pyGmsh</code> → <code>apeGmsh</code><a class="headerlink" href="#1-package-rename-pygmsh-apegmsh" title="Permanent link">&para;</a></h2>
 <div class="language-diff highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="gd">-from pyGmsh import pyGmsh</span>
@@ -5093,7 +5134,7 @@ the only way to select; the old entry points raise <code>AttributeError</code> /
 </tr>
 <tr>
 <td>package exports of <code>core._selection.Selection</code> / <code>viz.Selection</code></td>
-<td>the <strong>classes are RETAINED</strong> by architecture (<code>.result()</code> payload / viewer pick-result type) — only the exports were dropped; reach them via <code>g.model.select(...).result()</code> / <code>viewer.selection</code></td>
+<td><code>core._selection.Selection</code> is <strong>RETAINED</strong> by architecture (the <code>.result()</code> payload) — only the export was dropped; reach it via <code>g.model.select(...).result()</code>. <code>viz.Selection</code> was deleted with the Qt viewers in V5 (ADR 0144)</td>
 </tr>
 </tbody>
 </table>
@@ -5107,9 +5148,9 @@ over):</p>
   (<code>labels=</code> fnmatch, <code>kinds=</code>, <code>length/area/volume_range=</code>,
   <code>predicate=fn</code>, <code>exclude_tags=</code>, <code>physical=</code>, <code>at_point=</code>) —
   <code>EntitySelection</code> has only spatial verbs + set-ops +
-  <code>to_label/to_physical/to_dataframe</code>. The retained
-  <code>viz.Selection.filter()</code> carries that grammar but is <strong>viewer-pick
-  only</strong>, not a <code>g.model.select</code> migration path.</li>
+  <code>to_label/to_physical/to_dataframe</code>. <code>viz.Selection.filter()</code>
+  carried that grammar on the viewer-pick path only, and was deleted
+  with the Qt viewers in V5 (ADR 0144).</li>
 </ul>
 <p>The other behavioural changes you must know about: one breaking box
 default (S2), and a fail-loud end-state on three formerly-silent
@@ -5388,8 +5429,9 @@ this guide stated the legacy selection surface
 was "purely additive, nothing removed". That is <strong>no longer true</strong>:
 selection-unification v2 <strong>hard-removed</strong> all of it. See §6a for the
 full removal, the migration table, and the two capability gaps. The
-<code>core._selection.Selection</code> and <code>viz.Selection</code> <em>classes</em> are
-retained by architecture (only their package exports were dropped);
+<code>core._selection.Selection</code> <em>class</em> is retained by architecture
+(only its package export was dropped; <code>viz.Selection</code> was deleted in
+V5);
 the retained typed reader <code>results.&lt;sub&gt;.get(component=)</code> is the
 successor to the chain <code>.values()</code> terminal.</p>
 </blockquote>
