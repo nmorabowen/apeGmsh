@@ -1083,6 +1083,25 @@ class TclEmitter:
         if beam3d_guard is not None:
             self._require_fork_floors((beam3d_guard,))
         prefix = "    " if self._open_block_pattern else ""
+        if beam3d_guard is not None:
+            # Classic OpenSees.exe reads the end values of a 3-D
+            # ``-beamUniform wy wz wx aL bL wyb wzb wxb`` only when
+            # ``aL > 0 || bL < 1`` (TclModelBuilder.cpp, eleLoad): a
+            # full-span trapezoid is applied as its start values (#3180).
+            # Two half-span lines that meet at the midspan value are the
+            # same load. An end value left out is the start value.
+            at = args.index("-beamUniform") + 1
+            head, w = args[:at], args[at:]
+            if len(w) > 5 and w[3] == 0.0 and w[4] == 1.0:
+                start, end = w[:3], w[5:8] + w[len(w) - 5:3]
+                if end != start:
+                    mid = tuple(0.5 * (float(a) + float(b))
+                                for a, b in zip(start, end))
+                    for half in ((*start, 0.0, 0.5, *mid),
+                                 (*mid, 0.5, 1.0, *end)):
+                        self._lines.append(
+                            prefix + _join("eleLoad", *head, *half))
+                    return
         self._lines.append(prefix + _join("eleLoad", *args))
 
     def sp(self, tag: int, dof: int, value: float) -> None:
