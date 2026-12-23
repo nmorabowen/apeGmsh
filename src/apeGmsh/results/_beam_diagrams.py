@@ -554,10 +554,8 @@ def _extract_beam_local_forces(
     # 1. Check results.elements
     elems = getattr(results, "elements", None)
     if elems is not None:
-        try:
-            avail = set(elems.available_components())
-        except Exception:  # noqa: BLE001
-            avail = set()
+        # A refusal (an unreadable file, no single stage) is the caller's to see.
+        avail = set(elems.available_components())
 
         if "localForce" in avail:
             slab = elems.get(component="localForce", time=step)
@@ -626,10 +624,7 @@ def _extract_beam_local_forces(
         # 2. Fallback: check results.elements.line_stations
         line_st = getattr(elems, "line_stations", None)
         if line_st is not None:
-            try:
-                ls_avail = set(line_st.available_components())
-            except Exception:  # noqa: BLE001
-                ls_avail = set()
+            ls_avail = set(line_st.available_components())
             req_3d = {
                 "axial_force", "shear_y", "shear_z",
                 "torsion", "bending_moment_y", "bending_moment_z",
@@ -795,13 +790,15 @@ def reconstruct_beam_span_diagrams(
         Time step index to evaluate (default ``-1``, the final step).
     n_sub
         Number of uniform subdivisions inside each critical sub-interval.
+
+    Returns
+    -------
+    dict
+        One :class:`BeamSpanDiagram` per beam element; empty when the results
+        hold no beam end forces. A file the reader refuses, or a file with no
+        single stage to read, raises the reader's own error instead.
     """
-    resolved_model = model
-    if resolved_model is None:
-        try:
-            resolved_model = results.model
-        except Exception:  # noqa: BLE001
-            resolved_model = None
+    resolved_model = model if model is not None else results.model
 
     ndm = 3
     if resolved_model is not None and getattr(resolved_model, "ndm", None) is not None:

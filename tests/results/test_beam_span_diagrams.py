@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import math
+import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
+import h5py
 import numpy as np
 import pytest
 
@@ -20,6 +23,7 @@ from apeGmsh.results import (
     BeamSpanSegmentLoad,
     ElementSlab,
     LineStationSlab,
+    Results,
     parse_ele_load_beam_uniform,
     parse_membrane_subsegment_loads,
     reconstruct_beam_element_diagram,
@@ -1019,3 +1023,89 @@ class TestBeamDiagramsEdgeCases:
                 ("-ele", 1, "-type", "-beamUniform", -1.0, 0.0, 0.8, 0.2), ndm=2,
             )
 
+
+
+# ===========================================================================
+# Refusals reach the caller; an empty dict means "no beam end forces" (#2700)
+# ===========================================================================
+
+_LADRUNO = Path(__file__).parents[1] / "fixtures" / "ladruno"
+
+
+class _Refused(Exception):
+    """A reader's named refusal."""
+
+
+def _refuse(*args: Any, **kwargs: Any) -> Any:
+    raise _Refused("run.ladruno: refused by name")
+
+
+class TestRefusalsReachTheCaller:
+    @pytest.mark.parametrize("where", ["elements", "line_stations"])
+    def test_a_component_listing_that_refuses(self, where: str) -> None:
+        results = _StubResults(fem=_single_beam_fem(), model=None, slabs={})
+        host: Any = results.elements
+        if where == "line_stations":
+            host = host.line_stations
+        host.available_components = _refuse
+        with pytest.raises(_Refused, match="refused by name"):
+            reconstruct_beam_span_diagrams(cast(Any, results))
+
+    def test_a_model_that_refuses(self) -> None:
+        class _ModelRefuses(_StubResults):
+            model = property(_refuse, lambda self, value: None)
+
+        results = _ModelRefuses(fem=_single_beam_fem(), model=None, slabs={})
+        with pytest.raises(_Refused, match="refused by name"):
+            reconstruct_beam_span_diagrams(cast(Any, results))
+        # A model= argument is used instead, so nothing asks the results.
+        model = cast(Any, SimpleNamespace(ndm=2))
+        assert reconstruct_beam_span_diagrams(cast(Any, results), model=model) == {}
+
+    @pytest.mark.parametrize("level", ["elements", "line_stations"])
+    def test_a_reader_refusal_under_a_real_results(
+        self, level: str, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """``fiberbeam`` lists no element forces, so both levels are asked."""
+        with Results.from_ladruno(_LADRUNO / "fiberbeam.ladruno") as results:
+            listing = results._reader.available_components
+
+            def refuse_at(stage_id: str, asked: Any) -> list[str]:
+                return _refuse() if asked.value == level else listing(stage_id, asked)
+
+            monkeypatch.setattr(results._reader, "available_components", refuse_at)
+            with pytest.raises(_Refused, match="refused by name"):
+                reconstruct_beam_span_diagrams(results)
+
+    def test_a_file_with_two_stages_asks_for_one(self, tmp_path: Path) -> None:
+        """A real file: two stages and none picked used to read as no beams."""
+        path = tmp_path / "two.ladruno"
+        shutil.copy(_LADRUNO / "beam3d.ladruno", path)
+        with h5py.File(path, "r+") as f:
+            f.copy("MODEL_STAGE[1]", "MODEL_STAGE[2]")
+        with Results.from_ladruno(path) as results:
+            with pytest.raises(RuntimeError, match="Multiple stages present"):
+                reconstruct_beam_span_diagrams(results)
+            picked = results.stage(results.stages[0].id)
+            assert list(reconstruct_beam_span_diagrams(picked)) == [1]
+
+
+class TestNothingToDrawIsEmpty:
+    @pytest.mark.parametrize("name", ["quad2d", "truss2d", "fiberbeam"])
+    def test_a_file_with_no_beam_end_forces(self, name: str) -> None:
+        with Results.from_ladruno(_LADRUNO / f"{name}.ladruno") as results:
+            assert reconstruct_beam_span_diagrams(results) == {}
+
+    def test_results_with_no_bound_model_draw_without_span_loads(self) -> None:
+        """No model: lengths come from the FEM and the only loads are the
+        caller's, so an unloaded span is constant shear, linear moment."""
+        local = np.array([[[0.0, 5.0, 10.0, 0.0, -5.0, 20.0]]])
+        slab = ElementSlab(
+            component="localForce", values=local,
+            element_ids=np.array([10], dtype=np.int64), time=np.array([1.0]),
+        )
+        results = _StubResults(
+            fem=_single_beam_fem(length=6.0), model=None, slabs={"localForce": slab})
+        diagram = reconstruct_beam_span_diagrams(cast(Any, results))[10]
+        np.testing.assert_allclose(diagram.Vy, 5.0)
+        np.testing.assert_allclose(diagram.Mz, -10.0 + 5.0 * diagram.x, atol=1e-12)
