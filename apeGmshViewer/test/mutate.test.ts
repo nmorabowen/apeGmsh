@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { applied, bugsOf, changedLines, pick, plantedBug, report, type Bug, type Outcome, type Planted } from "../scripts/mutate.ts";
+import { applied, bugsOf, changedLines, pick, plantedBug, report, testFiles, type Bug, type Outcome, type Planted } from "../scripts/mutate.ts";
 
 const read = (file: string): string => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
 
@@ -17,6 +17,13 @@ test("every planted bug still fits the code it breaks, exactly once", () => {
   }
   assert.throws(() => plantedBug({ name: "gone", file: "a.ts", from: "x", to: "" }, "y"), /matches nowhere/);
   assert.throws(() => plantedBug({ name: "twice", file: "a.ts", from: "x", to: "" }, "x x"), /more than once/);
+});
+
+test("this file is not one of the tests that may catch a bug: it fails on every planted one", () => {
+  const files = testFiles();
+  assert.ok(!files.includes("test/mutate.test.ts"));
+  assert.ok(files.includes("test/contract/layers.test.ts") && files.length > 100, `${files.length} files`);
+  assert.ok(files[0]!.startsWith("test/contract/"));
 });
 
 test("each kind of bug is made once, and never in a message or a guard that throws", () => {

@@ -104,7 +104,8 @@ jobs:
             gh issue create --title "$title" --body-file body.md
           fi
 
-      - name: Fail when a known bug is missed or a shard did not finish
+      - name: Fail when a known bug is missed or part of the night did not run
         run: |
           if grep -q '^### Known bugs' report.md; then echo '::error::the tests no longer catch a known bug'; exit 1; fi
+          if grep -q 'picked and not tried' report.md; then echo '::error::the time ran out before every bug was tried'; exit 1; fi
           if [ '${{ needs.mutate.result }}' != success ]; then echo '::error::a shard failed: see its log'; exit 1; fi

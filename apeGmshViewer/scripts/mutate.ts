@@ -167,7 +167,7 @@ const git = (...args: string[]): string => execFileSync("git", args, { cwd: ROOT
 const read = (file: string): string => readFileSync(ROOT + file, "utf8");
 
 const live = new Set<ChildProcess>();
-/** One command to its end: null when it passed, else why not. */
+/** One command to its end: null when it passed, else why not. A test file runs without `--test`, whose child a kill would leave running. */
 function run(args: string[]): Promise<string | null> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, args, { cwd: ROOT, stdio: ["ignore", "pipe", "ignore"] });
@@ -189,9 +189,13 @@ function run(args: string[]): Promise<string | null> {
   });
 }
 
+/** The tests that may catch a bug, the contract's first. Not this script's own: it fails on every planted bug, whose text is gone. */
+export const testFiles = (): string[] =>
+  globSync("test/**/*.test.ts", { cwd: ROOT }).map((f) => f.replaceAll("\\", "/")).filter((f) => f !== "test/mutate.test.ts").sort((a, b) => Number(b.startsWith("test/contract/")) - Number(a.startsWith("test/contract/")) || a.localeCompare(b));
+
 /** The test files, those that caught a bug last at the front, and what one bug does to them. */
 class Tests {
-  private order = globSync("test/**/*.test.ts", { cwd: ROOT }).map((f) => f.replaceAll("\\", "/")).sort((a, b) => Number(b.startsWith("test/contract/")) - Number(a.startsWith("test/contract/")) || a.localeCompare(b));
+  private order = testFiles();
 
   /** The first test that fails, or null when all pass. Stops at the first failure. */
   async firstFailure(): Promise<{ file: string; test: string } | null> {
@@ -199,7 +203,7 @@ class Tests {
     let failed: { file: string; test: string } | null = null;
     const worker = async (): Promise<void> => {
       for (let f = queue.shift(); f && !failed; f = queue.shift()) {
-        const why = await run(["--test", "--test-reporter=tap", f]);
+        const why = await run(["--test-reporter=tap", f]);
         if (why !== null && !failed) {
           failed = { file: f, test: why };
           for (const c of live) c.kill("SIGKILL");
@@ -213,8 +217,10 @@ class Tests {
   }
 }
 
-/** What notices the bug: a test, or for one no test notices, the type check. */
-async function tryBug(tests: Tests, b: Bug): Promise<{ verdict: Verdict; by: string }> {
+const typecheck = (): Promise<string | null> => run(["node_modules/typescript/bin/tsc", "-p", "tsconfig.json"]);
+
+/** What notices the bug: a test, or for a generated one no test notices, the type check. A known bug is the tests' to catch. */
+async function tryBug(tests: Tests, b: Bug, kind: Outcome["kind"]): Promise<{ verdict: Verdict; by: string }> {
   const source = read(b.file);
   const restore = (): void => writeFileSync(ROOT + b.file, source);
   const stop = (): never => (restore(), process.exit(130));
@@ -223,7 +229,7 @@ async function tryBug(tests: Tests, b: Bug): Promise<{ verdict: Verdict; by: str
     writeFileSync(ROOT + b.file, applied(source, b));
     const f = await tests.firstFailure();
     if (f) return { verdict: "caught", by: `${f.file}: ${f.test}` };
-    const types = await run(["node_modules/typescript/bin/tsc", "-p", "tsconfig.json"]);
+    const types = kind === "planted" ? null : await typecheck();
     return types === null ? { verdict: "missed", by: "" } : { verdict: "caught", by: "typecheck" };
   } finally {
     restore();
@@ -253,22 +259,23 @@ async function main(): Promise<void> {
   if (v.planted) for (const p of JSON.parse(read("test/planted.json")) as Planted[]) work.push({ bug: plantedBug(p, read(p.file)), kind: "planted" });
   if (Number(v.count) > 0) {
     const files = globSync(SCOPE, { cwd: ROOT }).map((f) => f.replaceAll("\\", "/")).filter((f) => !OUT_OF_SCOPE.test(f)).sort();
-    const changed = changedLines(v.since ? git("diff", "-U0", "--relative", "--no-color", "--no-ext-diff", v.since, "HEAD", "--", "src") : "");
+    const changed = changedLines(v.since ? git("diff", "-U0", "--relative", "--no-color", "--no-ext-diff", "--merge-base", v.since, "HEAD", "--", "src") : "");
     work.push(...pick(files.flatMap((f) => bugsOf(f, read(f))), changed, Number(v.count), Number(v.seed)));
   }
   const [k, n] = v.shard.split("/").map(Number) as [number, number];
   const mine = work.filter((_, i) => i % n === k - 1);
 
   const tests = new Tests();
-  // With a test that fails anyway, every bug would look caught.
+  // With a test or a type check that fails anyway, every bug would look caught.
   const before = await tests.firstFailure();
   if (before) throw new Error(`the tests fail without any bug: ${before.file}: ${before.test}`);
+  if ((await typecheck()) !== null) throw new Error("the type check fails without any bug");
 
   const done: Run = { outcomes: [], notRun: mine.length };
   for (const { bug, kind } of mine) {
     if (Date.now() > deadline) break;
     const t = Date.now();
-    const r = await tryBug(tests, bug);
+    const r = await tryBug(tests, bug, kind);
     const name = bug.what;
     done.outcomes.push({ kind, name, file: bug.file, line: bug.line, ...r, before: read(bug.file).slice(bug.start, bug.end), after: bug.text });
     done.notRun--;
