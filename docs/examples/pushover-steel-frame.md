@@ -14,7 +14,7 @@ plastic plateau.
 <video autoplay muted loop playsinline width="100%">
   <source src="../assets/anim/pushover-frame.mp4" type="video/mp4">
 </video>
-<p style="margin-top:0.3em"><em>The W14×90 fiber frame pushed into its four-hinge column-sway mechanism — produced by the 235-line script <code>scripts/render_showcase/pushover_frame.py</code>.</em></p>
+<p style="margin-top:0.3em"><em>The W14×90 fiber frame pushed into its four-hinge column-sway mechanism — the example on this page, animated by a script since retired with the VTK viewers.</em></p>
 
 
 The model is a single-bay portal **moment frame**. The two columns carry
@@ -474,10 +474,9 @@ plateau** that crosses the dashed **$V_p = 4M_p/H$** line right around
 that it keeps creeping upward — the strain-hardening climb — reaching
 ≈ 1090 kN by 2.5 % drift.
 
-For an interactive 3-D view of the swaying frame in a notebook, reach for
-**`results.show_web()`** — the kernel-safe web viewer. (Never call
-`results.viewer()` in a notebook; its blocking VTK+Qt loop crashes the
-kernel.)
+For an interactive 3-D view of the swaying frame, `results.viewer()`
+opens the run in apeGmshViewer, a separate window that is safe from a
+notebook; it needs the run recorded as a `.ladruno` ([Open a model or a run in apeGmshViewer](../how-to/view-in-apegmshviewer.md)).
 
 ## The two gaps are the lesson
 

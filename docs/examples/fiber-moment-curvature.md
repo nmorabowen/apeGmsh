@@ -369,10 +369,11 @@ gap between the two dashed lines *is* the shape factor — the extra 10 %
 the section delivers between first yield and full plastification.
 
 !!! tip "Seeing it move"
-    A single section has no shape to orbit, so there's no `show_web()`
-    view here — the M–κ curve *is* the visualisation. Where `show_web()`
-    earns its keep is on the member-level examples (a frame swaying, a
-    plate's stress field), such as the nonlinear **pushover** capstone.
+    A single section has no shape to orbit, so there's no apeGmshViewer
+    view here — the M–κ curve *is* the visualisation. Where
+    `results.viewer()` earns its keep is on the member-level examples (a
+    frame swaying, a plate's stress field), such as the nonlinear
+    **pushover** capstone.
 
 ## What you just learned
 

@@ -237,8 +237,8 @@ three analyses split by cost: `geometric()` is pure quadrature (area,
 centroid, inertias, elastic moduli), `warping()` is the FE solve (torsion
 constant, shear center, shear areas), `plastic()` locates the plastic
 neutral axes (plastic moduli, `Mp`, shape factors). Stress recovery and a
-family of matplotlib plots — von Mises contours, shear-flow quivers, a Qt
-inspector via `sec.viewer()` — hang off the same object.
+family of matplotlib plots — von Mises contours, shear-flow quivers — hang
+off the same object.
 
 Materials make it composite-aware: `materials=` maps physical-group names to
 `SectionMaterial`s, so an SRC column is just a face partitioned into a
@@ -281,8 +281,8 @@ about *building* it, and about the section surviving the script that built
 it.
 
 A `SectionDocument` is a versioned JSON description of one cross-section,
-and it is the source of truth: the headless API and the Qt builder GUI are
-both clients of it. It comes in the same two lanes the rest of this page
+and it is the source of truth for that section: you write it from a script,
+save it, and build from it again in the next one. It comes in the same two lanes the rest of this page
 does — a **continuum** document (parametric shapes, freehand polygons,
 booleans, per-region materials, mesh preferences) that builds into a
 `SectionProperties`, and a **fiber** document (patches, layers, points, and
@@ -312,15 +312,9 @@ cut-then-fragment as one step, so the double-cover trap that
 [Compute section properties](../how-to/section-properties.md) warns about
 is not expressible.
 
-The builder GUI (`launch_builder()`) is an editor for that document, with
-AutoCAD-style drafting aids for the freehand polygon tool — grid and object
-snap, ortho, typed `length<angle` input. Its governing rule is the **parity
-law**: every GUI action is a document mutation, so a script can do anything
-the window can. What the window adds is convenience — a live properties
-panel that rebuilds off the UI thread, an apeSteel catalog picker that
-prefills a `W_face` form, and one-click moment–curvature.
-
-That last one is also a headless API:
+The document is edited in code; apeGmsh has no section-drawing window.
+Moment–curvature, the check you most often want on a fiber section, runs
+straight off it:
 
 ```python
 from apeGmsh.sections import moment_curvature

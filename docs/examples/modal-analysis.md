@@ -10,7 +10,7 @@ vibrations textbooks for a century.
 <video autoplay muted loop playsinline width="100%">
   <source src="../assets/anim/modal-sweep.mp4" type="video/mp4">
 </video>
-<p style="margin-top:0.3em"><em>The first three cantilever modes, each swinging at its own verified frequency — produced by the 188-line script <code>scripts/render_showcase/modal_sweep.py</code>.</em></p>
+<p style="margin-top:0.3em"><em>The first three cantilever modes, each swinging at its own verified frequency — the example on this page, animated by a script since retired with the VTK viewers.</em></p>
 
 
 This is your first taste of *dynamics* in apeGmsh, and it introduces three
@@ -318,11 +318,13 @@ frequencies aren't a fluke: each curve is a genuine bending mode of the clamped
 beam.
 
 !!! tip "See it move, interactively"
-    For an interactive, animated view of the deformed mode shapes in a notebook,
-    `results.show_web()` launches the kernel-safe web viewer — scrub between
-    modes and orbit the geometry in 3-D. (The static PNG above is what we use in
-    docs, since it renders headless; `show_web()` is the tool you'll reach for
-    at your own desk.)
+    For an interactive view of the mode shapes, `results.viewer()` opens the
+    run in apeGmshViewer: its Modes button steps between modes, and you orbit
+    the geometry in 3-D. (The static PNG above is matplotlib, which runs
+    anywhere; the viewer is a separate Windows app that needs the run
+    recorded as a `.ladruno`, as
+    [Open a model or a run in apeGmshViewer](../how-to/view-in-apegmshviewer.md)
+    explains.)
 
 ## What you just learned
 
