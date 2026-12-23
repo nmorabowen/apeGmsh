@@ -276,7 +276,7 @@ def test_plan_with_one_flat_arc_keeps_its_layers(load):
     assert _physical_layers() == {n: set(d[1]) for n, d in layers.items()}
 
 
-@pytest.mark.parametrize("bulge", [1.0, -1.0, 2.5])
+@pytest.mark.parametrize("bulge", [1.0, -1.0, 2.5, 0.41, -0.3])
 def test_bulge_far_from_the_origin(load, bulge):
     """UTM coordinates in millimetres: a double holds them to 1e-7, which
     is all OCC lets the end of a circle miss its point by."""
@@ -328,6 +328,64 @@ def test_flat_arc_split_by_other_layers(load, g):
     assert sorted(pts[:, 0].min() for pts in pieces) == pytest.approx(
         [0.0, 7500.0, 15000.0], abs=1e-6)
     g.mesh.generation.generate(1)
+
+
+@pytest.mark.parametrize("bulge", [1.5e-5, -1.5e-5, 5e-6])
+@pytest.mark.parametrize("p, q", [
+    ((0, 0), (6000, 6000)),
+    ((8000, 6000), (18000, 16000)),
+    ((20000, 12000), (12000, 20000)),
+    ((0, 0), (6000, 6040)),  # 0.2 degrees off
+])
+def test_flat_arc_crossed_at_its_middle(load, g, p, q, bulge):
+    """At 45 degrees, by a line at right angles.  The merge joined neither
+    curve to the other, and said nothing, when the arc was a spline of
+    two spans that meet there."""
+    (cx, cy), (dx, dy) = 0.5 * np.add(p, q), np.subtract(q, p) / 5
+
+    def draw(m):
+        m.add_lwpolyline([(*p, bulge), (*q, 0)], format="xyb",
+                         dxfattribs={"layer": "Wall"})
+        m.add_line((cx + dy, cy - dx), (cx - dy, cy + dx), {"layer": "Beam"})
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        layers, _ = load(draw)
+    assert {n: len(d[1]) for n, d in layers.items()} == {"Wall": 2, "Beam": 2}
+    # All four pieces end at one point, the arc's middle.
+    middle = 0.5 * np.add(p, q) + 0.5 * bulge * np.subtract(q, p)[::-1] * (1, -1)
+    shared = set.intersection(*(_ends(t) for d in layers.values() for t in d[1]))
+    assert [xyz[:2] for xyz in shared] == [pytest.approx(middle, abs=2e-6)]
+    assert _off_the_arc(np.concatenate([_curve_points(t) for t in layers["Wall"][1]]),
+                        p, q, bulge) < 1e-8
+    g.mesh.generation.generate(1)
+
+
+@pytest.mark.parametrize("northing, far", [
+    (1_073_000_000, False), (1_074_000_000, True), (9_900_000_000, True)])
+def test_far_drawing_warns_that_crossings_may_be_lost(load, northing, far):
+    """Past 2^30 a double rounds by more than OCC's 1e-7, and its merge
+    misses crossings without a word."""
+    from apeGmsh.core._model_io import WarnDxfFarFromOrigin
+
+    def draw(m):
+        m.add_lwpolyline([(5e8, northing, 0.41), (5e8 + 3000, northing + 3000, 0)],
+                         format="xyb", dxfattribs={"layer": "Wall"})
+        m.add_line((5e8, northing + 3000), (5e8 + 3000, northing), {"layer": "Beam"})
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        layers, _ = load(draw)
+    assert set(layers) == {"Wall", "Beam"}
+    assert [(w.category, w.filename) for w in caught] == (
+        [(WarnDxfFarFromOrigin, __file__)] if far else [])
+
+
+def test_far_points_alone_do_not_warn(load):
+    """They cross nothing."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        load(lambda m: m.add_point((5e8, 9.9e9, 0)))
 
 
 def test_flat_arc_between_points_the_tolerance_joins(load, g, tmp_path):

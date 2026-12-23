@@ -32,3 +32,9 @@ a T-junction or a crossing keeps its layer on every piece; it went to
 listed in `_unmatched`, and a second drawing that crosses the first no longer
 empties the first one's layer groups. A drawing of lines, arcs and circles
 in plain orientation gives the same curves, layers and tags as before.
+
+Coordinates past about 1.07e9 drawing units, as in a plan in UTM millimetres,
+raise the new `WarnDxfFarFromOrigin`, for a drawing of lines only too. A double
+no longer holds OCC's tolerance there, and curves that cross can stay unjoined
+with no shared node, arcs more often than lines. Move such a drawing near the
+origin, or draw it in metres, before importing it.

@@ -198,6 +198,19 @@ class WarnDxfEntitySkipped(UserWarning):
     """
 
 
+class WarnDxfFarFromOrigin(UserWarning):
+    """Advisory: after :meth:`_IO.load_dxf` the model reaches so far from
+    the origin that OCC may leave crossing curves unjoined (#3487).
+
+    The limit is :data:`_MAX_COORDINATE`.  The curves themselves are
+    placed as well as a double allows; what is unreliable is the merge
+    that splits them where they meet.
+
+    Subclass of :class:`UserWarning` so it can be silenced with
+    ``warnings.simplefilter('ignore', WarnDxfFarFromOrigin)``.
+    """
+
+
 #: DXF entity types that carry no geometry of their own to import, or
 #: refer to a block.  ``load_dxf`` reports them in one summary warning.
 _DXF_ANNOTATION: frozenset[str] = frozenset({
@@ -217,6 +230,11 @@ _MIN_BULGE: float = 1e-6
 #: and a double no longer places a circle that well from about 2e8.  A
 #: nearly straight segment (radius chord / (4 bulge)) gets there.
 _MAX_CIRCLE_RADIUS: float = 1e8
+
+#: Largest coordinate at which rounding to a double (half a unit in the
+#: last place) stays within OCC's 1e-7.  Farther out, as in a plan in UTM
+#: millimetres, the merge misses some crossings and reports none of them.
+_MAX_COORDINATE: float = 2.0 ** 30
 
 _Point3 = tuple[float, float, float]
 
@@ -283,12 +301,11 @@ class _DXFImporter:
             chord[2] * normal[0] - chord[0] * normal[2],
             chord[0] * normal[1] - chord[1] * normal[0],
         ]
+        half = [0.5 * (u + v) for u, v in zip(a, b)]
         # The bulge is the tangent of a quarter of the arc's angle,
         # positive counter-clockwise: the arc's midpoint is half the
         # bulge times the chord to the right of it.
-        mid = [
-            0.5 * (u + v) + 0.5 * bulge * w for u, v, w in zip(a, b, right)
-        ]
+        mid = [h + 0.5 * bulge * w for h, w in zip(half, right)]
         square = 1.0 + bulge * bulge
         radius = math.hypot(*chord) * square / (4.0 * abs(bulge))
         occ = gmsh.model.occ
@@ -301,9 +318,24 @@ class _DXFImporter:
                 # Coordinates from about 1e9 (UTM in millimetres) round
                 # by more than the 1e-7 too, so OCC refuses some circles.
                 pass
-        if tag is None:
-            # One quadratic span per half.  The tangents at a half's ends
-            # meet on the line through the midpoint parallel to the
+        if tag is None and abs(bulge) < 0.5:
+            # One quadratic span.  The tangents at the ends meet
+            # bulge / (1 - bulge^2) chords to the right of the chord's
+            # middle; the weight there is the cosine of half the arc's
+            # angle.  Not two spans for every arc: OCC's merge misses a
+            # line that crosses a flat one at the joint between them.
+            rest = 1.0 - bulge * bulge
+            scaffold.append(occ.addPoint(
+                *(h + bulge / rest * w for h, w in zip(half, right))))
+            tag = occ.addBSpline(
+                [p1, scaffold[1], p2],
+                degree=2, weights=[1.0, rest / square, 1.0],
+                knots=[0.0, 1.0], multiplicities=[3, 3],
+            )
+        elif tag is None:
+            # Near a half circle and past it those tangents meet far away
+            # or not at all: one span per half.  The tangents at a half's
+            # ends meet on the line through the midpoint parallel to the
             # chord, (1 + bulge^2) / 4 chords from it; the weight there
             # is the cosine of a quarter of the arc's angle.
             for k in (-0.25 * square, 0.25 * square):
@@ -572,6 +604,8 @@ class _DXFImporter:
             else:
                 self._skip(etype, entity)
 
+        reach = self._reach()
+
         # Merge duplicates & synchronise, then rebuild the layer mapping
         # from the surviving entities
         layers = self._rebuild_layers(before, self._merge_duplicates())
@@ -592,6 +626,7 @@ class _DXFImporter:
         }
         self._model._log(f"loaded DXF <- {file_path.name}  layers={layer_summary}")
         self._warn_skipped()
+        self._warn_far(reach)
         return layers
 
     def _refuse_layer_pg_names(self, names: set[str]) -> None:
@@ -625,6 +660,16 @@ class _DXFImporter:
                 f"dimension: rename the layer(s) or those groups, or pass "
                 f"create_physical_groups=False."
             )
+
+    def _reach(self) -> float:
+        """Largest coordinate, in size, of the curves about to be merged:
+        the model's own too, but 0 when the drawing added none."""
+        occ = gmsh.model.occ
+        curves = occ.getEntities(1) if self._records else []
+        return max(
+            (abs(v) for dt in curves for v in occ.getBoundingBox(*dt)),
+            default=0.0,
+        )
 
     @staticmethod
     def _merge_duplicates() -> dict[Tag, list[Tag]] | None:
@@ -749,6 +794,16 @@ class _DXFImporter:
                 f"entities on several layers (duplicates drawn on more than "
                 f"one layer); each joins every such layer group: {shown}{more}."
             ), stacklevel=5)
+
+    def _warn_far(self, reach: float) -> None:
+        if reach > _MAX_COORDINATE:
+            warnings.warn(WarnDxfFarFromOrigin(
+                f"load_dxf: the curves reach coordinate {reach:.4g}.  Past "
+                f"{_MAX_COORDINATE:.4g} drawing units a double cannot hold "
+                f"the 1e-7 OCC works to, so curves that cross or meet may "
+                f"be left unjoined, sharing no node.  Move the drawing near "
+                f"the origin, or draw it in a larger unit, and import again."
+            ), stacklevel=4)
 
     def _warn_skipped(self) -> None:
         annotation: list[str] = []
@@ -1330,7 +1385,10 @@ class _IO:
 
         Curves that cross or meet are split there.  Each piece stays on
         its parent's layer, and a physical group the model already had
-        follows the pieces of its curves.
+        follows the pieces of its curves.  At coordinates past about 1e9
+        drawing units (a plan in UTM millimetres) crossings can be missed,
+        and a ``WarnDxfFarFromOrigin`` says so: move the drawing near the
+        origin.
 
         Parameters
         ----------
