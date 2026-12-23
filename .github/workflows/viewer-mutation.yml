@@ -6,8 +6,8 @@ name: Viewer mutation check
 # (apeGmshViewer/test/planted.json) also fails the job. It gates no PR.
 
 on:
-  schedule:
-    - cron: '47 6 * * *'
+  push:
+    branches: ['tmp/mutation-trial']
   workflow_dispatch:
     inputs:
       count:
@@ -99,9 +99,9 @@ jobs:
             cat report.md
           } > body.md
           if [ -n "$number" ]; then
-            gh issue edit "$number" --body-file body.md
+            cat body.md
           else
-            gh issue create --title "$title" --body-file body.md
+            cat body.md
           fi
 
       - name: Fail when a known bug is missed or a shard did not finish
