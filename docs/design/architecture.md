@@ -200,16 +200,18 @@ record type. And **results** is a three-reader post-processing system:
 `Results.from_native(...)` for the library's own recorder stream,
 `from_mpco(...)` for STKO/MPCO HDF5 output, and `from_ladruno(...)`
 for the Ladruno fork's format — all normalizing into one query and
-plotting surface with an interactive viewer and a shareable web view.
+plotting surface.
 
-The interactive viewers (Qt + PyVista, an optional install) are the
-one sanctioned exception to the broker boundary: scene builders read
-gmsh directly, because geometry views exist before any broker does and
-mesh views would otherwise copy large arrays. The rule they observe is
-read-only — viewers may read gmsh for scene construction but never
-mutate model state. All heavy dependencies (Qt, PyVista, openseespy,
+Looking at a model is not apeGmsh's job in-process. The viewer is
+apeGmshViewer, a separate read-only desktop app that knows a model only
+through the files a run writes: `model.h5`, its `.geometry.h5` sibling and
+the `.ladruno` results. It never imports apeGmsh and never runs Python,
+so the file format is the whole contract between the two, and a feature
+the app cannot find in a file does not exist for it. apeGmsh's side is
+small: the calls that open the app on those files, and the stills it asks
+the app to draw. The heavy dependencies that remain (openseespy,
 matplotlib) are imported lazily at call time, so the core installs and
-runs headless with only gmsh, numpy, and pandas.
+runs headless with only gmsh, h5py, numpy and pandas.
 
 ## Where the decisions live
 

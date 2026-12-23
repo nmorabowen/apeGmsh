@@ -266,7 +266,7 @@ export function renderCracks(s: State, dispatch: (e: Event) => void = () => {}, 
           : "shells: one tick per crack at each Gauss point, on the outer concrete layer of each face; the tick length is a drawing choice, the direction and the cracked extent are the model's",
       ),
     );
-    for (const why of shells.refused) box.append(el("div", "legend-note cracks-note", `not drawn: ${why}`));
+    for (const why of c.notice === null ? shells.refused : [...shells.refused, c.notice]) box.append(el("div", "legend-note cracks-note", `not drawn: ${why}`));
   }
   if (aem) {
     appendAemControls();

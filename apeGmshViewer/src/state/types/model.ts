@@ -432,3 +432,11 @@ export interface GeometryLoad {
   info: ArtifactInfo;
   geometry: GeometryInfo;
 }
+
+/** #3471: a layer that is not drawn because drawing it threw (renderer/layers/registry.ts). */
+export interface LayerFailure {
+  /** what the user calls it */
+  readonly layer: string;
+  /** the error's message */
+  readonly why: string;
+}

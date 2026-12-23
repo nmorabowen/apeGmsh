@@ -386,13 +386,15 @@ pulls only `gmsh`, `h5py`, `numpy` and `pandas`.
 | Extra | Enables |
 |---|---|
 | `opensees` | Stock `openseespy` — tier 1 |
-| `viewer` | Qt + web viewers (`PySide6`, `pyvista`, `vtk`, `trame`) |
 | `plot` | `matplotlib` / `scipy` plotting helpers |
 | `dxf` | DXF import / export |
-| `animation` | Video export from the results viewer |
 | `mcp` | The Studio MCP server (`python -m apeGmsh.studio.mcp`) |
 | `partition-pymetis` | Weighted mesh partitioning (no Windows wheel) |
-| `all` | `opensees` + `viewer` + `plot` + `dxf` + `mcp` |
+| `all` | `opensees` + `plot` + `dxf` + `mcp` |
+
+No extra installs a viewer. The viewer is apeGmshViewer, a separate
+desktop app (Windows-only for now) that reads the files a run writes; see
+[Open a model or a run in apeGmshViewer](../how-to/view-in-apegmshviewer.md).
 
 `all` covers everything that installs cleanly everywhere, Studio
 included:
@@ -405,20 +407,18 @@ pip install "apeGmsh[all]"
 
 !!! note "What `all` leaves out, and why"
 
-    `animation` (ffmpeg is a large binary payload) and the two
-    `partition-*` extras. `pymetis` has no PyPI Windows wheel — it comes
+    The two `partition-*` extras. `pymetis` has no PyPI Windows wheel — it comes
     from conda-forge — so folding it into `all` would break
     `pip install "apeGmsh[all]"` on Windows; `partition-networkx` is
     inert without `nxmetis`, which installs only from git. Ask for those
     by name when you need them.
 
-    Going the other way, `all` is broad: the Qt and VTK render stack, and
-    through `mcp` a small server stack (`uvicorn`, `starlette`,
-    `pydantic`, `opentelemetry-api`). Narrow it when you do not need all
-    of that:
+    Going the other way, `all` pulls in, through `mcp`, a small server
+    stack (`uvicorn`, `starlette`, `pydantic`, `opentelemetry-api`).
+    Narrow it when you do not need Studio:
 
     ```bash
-    pip install "apeGmsh[viewer,opensees]"
+    pip install "apeGmsh[opensees,plot]"
     ```
 
     Before 2026-08 `all` also omitted `mcp`, installing the Studio package

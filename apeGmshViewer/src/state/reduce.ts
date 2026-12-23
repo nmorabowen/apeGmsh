@@ -577,6 +577,8 @@ function reduceEvent(s: State, e: Event): State {
     }
     case "memoryStatus":
       return { ...s, memory: e.status };
+    case "layerFailures":
+      return { ...s, layerFailures: e.failures };
     // ADR 0137 H1: the tool windows. The request is the effect's (renderer/tools.ts); the statuses and the pause are main's.
     case "openTool":
       return { ...s, tools: { ...s.tools, request: { tool: e.tool, seq: (s.tools.request?.seq ?? 0) + 1, newWindow: e.newWindow === true } } };

@@ -133,6 +133,9 @@ A new event needs a row in `EVENT_KIND` (`src/state/bugLog.ts`): a gesture that 
       `test/contract/scene.test.ts` sees only `Object3D.visible` and buffers' `needsUpdate`.
       For material properties, uniforms, draw ranges and instance counts no test counts writers:
       O1 and O2 compare what is drawn (`sceneSnapshot.ts`), so hold "one writer" by review.
+- [ ] A sync that throws hides its layer and names it in the banner by its `label`; the others go on (#3471).
+      For that to recover, `sync` with no mesh drops everything the layer holds, its keys too, and hides its root,
+      and with one it writes `root.visible`. `test/contract/layerFailure.test.ts` makes every layer throw.
 - [ ] A `card` is switched on by `{ type: card, on: true }` (the contract tests and
       `gestureCost.ts` dispatch just that).
 - [ ] Add the layer's name to the list in `test/contract/geometryPhase.test.ts`, with a setup that

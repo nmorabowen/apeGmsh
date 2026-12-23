@@ -349,10 +349,67 @@ def test_a_bar_on_a_mesh_line_never_crosses_the_line_itself(degrees):
     assert len(g.crossing_areas) == 1
 
 
-def test_a_hairpin_crosses_the_same_face_twice():
-    pin = AEMBar([(0.2, 0.1), (0.8, 0.1), (0.8, 0.4), (0.2, 0.4)], 1e-4, "steel", "pin")
+def _wall_with_holes(nx, ny, holes, degrees=0.0):
+    """A wall of unit cells without the cells ``(column, row)`` in ``holes``."""
+    xy, cells = _grid(nx, ny, lx=nx, ly=ny)
+    cells = [c for k, c in enumerate(cells) if divmod(k, ny) not in holes]
+    return _turned(xy, degrees, np.zeros(2)), cells
+
+
+STAGGERED = {(1, 1), (2, 1), (5, 0), (6, 0)}  # an opening above y = 1, then one below it
+
+
+@pytest.mark.parametrize("swap", [False, True])
+@pytest.mark.parametrize("bars", [
+    [[(0.5, 1), (7.5, 1)]],
+    [[(0.5, 1), (4, 1), (7.5, 1)]],
+    [[(0.5, 1), (4, 1)], [(4, 1), (7.5, 1)]],
+    [[(0.5, 1), (4, 1)], [(7.5, 1), (4, 1)]],
+    [[(0.5, 1), (3, 1)], [(3, 1), (7.5, 1)]],
+])
+def test_a_bar_between_staggered_openings_changes_sides(bars, swap):
+    bars = [AEMBar(p, 1.0, "steel") for p in (bars[::-1] if swap else bars)]
+    g = _quiet(_fem(*_wall_with_holes(8, 2, STAGGERED)), [WALL], bars=bars)
+    assert [_steel_across(g, axis=0, at=x) for x in range(1, 8)] == [1.0] * 7
+
+
+def test_a_bar_stays_on_its_side_where_it_can():
+    """Beside a notch the bar runs below the line, and has no need to cross it after."""
+    bar = AEMBar([(0.2, 2), (1, 2), (3.8, 2)], 1.0, "steel")
+    g = _quiet(_fem(*_wall_with_holes(4, 3, {(0, 2)})), [WALL], bars=[bar])
+    assert [_steel_across(g, axis=0, at=x) for x in (1, 2, 3)] == [1.0] * 3
+    assert _steel_across(g, axis=1, at=2) == 0.0
+
+
+@pytest.mark.parametrize("degrees", [0.0, 90.0, 201.3])
+@pytest.mark.parametrize("parts", ["one bar", "pieces", "bars"])
+def test_a_bar_on_a_mesh_line_meets_every_cut_that_has_a_face(parts, degrees):
+    """Random holes on both sides of the line; the holes alone give the expected cuts."""
+    rng = np.random.default_rng(5)
+    for _ in range(40):
+        n = 10
+        solid = rng.random((n, 2)) < 0.65
+        holes = {(int(i), int(j)) for i, j in np.argwhere(~solid)}
+        inner = np.sort(rng.choice(np.arange(1, 2 * n), 3, replace=False)) / 2.0
+        x = [0.0, *inner, float(n)] if parts != "one bar" else [0.0, float(n)]
+        path = _turned([(v, 1.0) for v in x], degrees, np.zeros(2))
+        paths = [path] if parts != "bars" else [path[k:k + 2] for k in range(len(path) - 1)]
+        g = _quiet(_fem(*_wall_with_holes(n, 2, holes, degrees)), [WALL],
+                   bars=[AEMBar(p, 1.0, "steel") for p in paths])
+        face = (solid[1:] & solid[:-1]).any(axis=1)
+        edge = np.diff(g.face_points[g.crossing_interfaces], axis=1)[:, 0]
+        across = np.abs(edge @ (path[-1] - path[0])) < 0.5 * n
+        at = (g.crossing_points[across] - path[0]) @ (path[-1] - path[0]) / n
+        got = np.bincount(np.rint(at).astype(int), minlength=n)[1:n]
+        np.testing.assert_array_equal(got, face.astype(int), err_msg=f"{holes} {x}")
+
+
+@pytest.mark.parametrize("gap", [3e-4, 0.3])
+def test_a_hairpin_crosses_the_same_face_twice(gap):
+    pin = AEMBar([(0.2, 0.1), (0.8, 0.1), (0.8, 0.1 + gap), (0.2, 0.1 + gap)], 1e-4,
+                 "steel", "pin")
     g = build_block_graph(_fem(*_grid(2, 2)), [WALL], bars=[pin])
-    np.testing.assert_allclose(g.crossing_points, [(0.5, 0.1), (0.5, 0.4)], atol=1e-3)
+    np.testing.assert_allclose(g.crossing_points, [(0.5, 0.1), (0.5, 0.1 + gap)], atol=1e-4)
     np.testing.assert_allclose(g.crossing_axes, [(1, 0), (-1, 0)], atol=1e-12)
 
 

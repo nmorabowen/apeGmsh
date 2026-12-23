@@ -30,13 +30,14 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as THREE from "three";
 import type { StepValues } from "../../src/renderer/contour.ts";
-import { basePositions } from "../../src/renderer/deform.ts";
+import { basePositions, overlayInputs } from "../../src/renderer/deform.ts";
 import { LAYER_SPECS, type LayerSpec } from "../../src/renderer/layers/registry.ts";
 import { deformFull } from "../../src/renderer/positions.ts";
 import { nextSceneInputs, type HeldSources, type SceneInputs } from "../../src/renderer/sceneInputs.ts";
 import { capHalfSpacesOf } from "../../src/state/clip.ts";
 import { deformView } from "../../src/state/selectors.ts";
 import { shownCells, solidTable, subsetOf } from "../../src/renderer/caps.ts";
+import { buildNodeCoordsMap } from "../../src/state/kernels/nodeCoords.ts";
 import { sliceSolids } from "../../src/state/slice.ts";
 import type { BlobStore } from "../../src/state/blobs.ts";
 import type { Event, State } from "../../src/state/types.ts";
@@ -44,6 +45,7 @@ import { opened, tick, until, withThemeTarget } from "../contour/harness.ts";
 import { BASELINE } from "./baseline.ts";
 import { CONTRACTS, type Contract, exemptionDrift, type LayerName, nodalDisplacement, nodeLookup, POSITION_ATTRS } from "./layerContracts.ts";
 import { atomic, digest, MOVES, seedFor, walk, type Move } from "./moves.ts";
+import { LARGE } from "./largeModel.ts";
 import { makeReactionSet } from "../spec/reactions.ts";
 import { drew as drewFrom } from "../sceneFeed.ts";
 
@@ -112,6 +114,7 @@ const FIXTURES: [string, string][] = [
   ["ladruno_frame3d.h5", "ladruno_frame3d.ladruno"],
   ["ladruno_shells3d.h5", "ladruno_shells3d.ladruno"],
   ["contour_staged.h5", "contour_staged.results.h5"],
+  ["office_building.h5", "office_building.ladruno"],
   // Its stage erect draws nodes with no displacement: the fixture that draws the missing-displacement markers.
   ["contour_nodata.h5", "contour_nodata.results.h5"],
 ];
@@ -122,7 +125,7 @@ const START: Readonly<Record<string, Event[]>> = {
 // contour_staged with reaction forces at its held nodes (test/spec/reactions.ts): the fixture that draws reactions.
 const tmp = mkdtempSync(join(tmpdir(), "agv-contract-"));
 const reactionSet = await makeReactionSet(join(tmp, "set"));
-FIXTURES.push([reactionSet.model, reactionSet.results]);
+FIXTURES.push([reactionSet.model, reactionSet.results], ...LARGE);
 after(() => rmSync(tmp, { recursive: true, force: true }));
 const path = (name: string) => (/[\\/]/.test(name) ? name : fixture(name));
 
@@ -322,10 +325,60 @@ function turnOn(h: H, name: string): void {
   for (const e of START[name] ?? []) h.store.dispatch(e);
 }
 
+/**
+ * The thick shell's points: `v0` near a node each, then drawn at each scale: every one still as far from that node, moved
+ * by the scale times its displacement, and off it along the normal of the faces there as they are drawn: the mean over
+ * the node's faces within 30 degrees of one of them (renderer/shellSlab.ts `cornerNormals`, worked out here again).
+ */
+function keepsStandOff(h: H, s: State, what: string, v0: readonly number[], drawnAt: readonly (readonly [number, readonly number[]])[]): string[] {
+  const at = new Map<number, [number, number, number]>();
+  const id = h.blobs.get(s.mesh!.vertexNodes.tri) as ArrayLike<number>, x = h.blobs.f32(s.mesh!.triPositions);
+  for (let i = 0; i < id.length; i++) at.set(id[i]!, [x[3 * i]!, x[3 * i + 1]!, x[3 * i + 2]!]);
+  const u = nodalDisplacement(h);
+  const facesAt = new Map<number, number[]>();
+  // The faces drawn at this stage alone: a storey not yet built bends nothing.
+  for (const t of nextSceneInputs(null, s, h.blobs, sourcesOf(h)).drawn!.triMap) for (const k of [0, 1, 2]) facesAt.set(id[3 * t + k]!, [...(facesAt.get(id[3 * t + k]!) ?? []), t]);
+  const unit = (v: THREE.Vector3) => v.divideScalar(v.length() || 1);
+  /** the directions a point of `node` may stand off along, one per face there taken as its own */
+  const directions = (node: number, scale: number): THREE.Vector3[] => {
+    const moved = (n: number) => new THREE.Vector3(...([0, 1, 2].map((c) => at.get(n)![c]! + scale * u(n)[c]!) as [number, number, number]));
+    const normals = facesAt.get(node)!.map((t) => {
+      const [a, b, c] = [0, 1, 2].map((k) => moved(id[3 * t + k]!)) as [THREE.Vector3, THREE.Vector3, THREE.Vector3];
+      return unit(b.sub(a).cross(c.sub(a)));
+    });
+    return normals.map((own) => {
+      const mean = new THREE.Vector3();
+      for (const n of normals) if (Math.abs(n.dot(own)) >= Math.cos(Math.PI / 6)) mean.addScaledVector(n, Math.sign(n.dot(own)));
+      return unit(mean);
+    });
+  };
+  const known = new Map<string, THREE.Vector3[]>();
+  const list = [...at].filter(([n]) => facesAt.has(n));
+  let bad = 0, worst = "";
+  for (let i = 0; i + 2 < v0.length; i += 3) {
+    let own = list[0]!, d0 = Infinity;
+    for (const n of list) {
+      const d = Math.hypot(v0[i]! - n[1][0], v0[i + 1]! - n[1][1], v0[i + 2]! - n[1][2]);
+      if (d < d0) (own = n), (d0 = d);
+    }
+    const d = u(own[0]);
+    for (const [scale, v] of drawnAt) {
+      const off = new THREE.Vector3(...([0, 1, 2].map((c) => v[i + c]! - own[1][c]! - scale * d[c]!) as [number, number, number])), now = off.length();
+      const key = `${own[0]}@${scale}`;
+      if (!known.has(key)) known.set(key, directions(own[0], scale));
+      const turn = Math.min(...known.get(key)!.map((n) => Math.asin(Math.min(1, off.clone().cross(n).length() / (now || 1)))));
+      if (turn > 1e-3 && !bad++) worst = `point ${i / 3} stands ${turn} rad off the normal of the faces at node ${own[0]} at scale ${scale}`;
+      if (Math.abs(now - d0) > 1e-4 * Math.max(1, d0) && !bad++) worst = `point ${i / 3} is ${d0} from node ${own[0]} undeformed and ${now} at scale ${scale}`;
+    }
+  }
+  return bad ? [`${what}: ${bad} points do not stand off their node as the faces do; ${worst}`] : [];
+}
+
 for (const [model, results] of FIXTURES) {
   const name = results.split(/[\\/]/).pop();
 
-  test(`${name}: C3 fresh = incremental, for every layer, over the atomic moves and seeded walks`, async (t) => {
+  // C3 makes every layer again after each of some 200 moves: hours at 100k cells, so the large model is C4's alone.
+  if (!LARGE.some(([m]) => m === model)) test(`${name}: C3 fresh = incremental, for every layer, over the atomic moves and seeded walks`, async (t) => {
     const h = withThemeTarget(await opened(path(model), path(results)));
     opens.push(h);
     turnOn(h, name!);
@@ -382,81 +435,115 @@ for (const [model, results] of FIXTURES) {
     opens.push(h);
     turnOn(h, name!);
     const failures: string[] = [];
-    // C4, at the last step (the largest displacement): p(0), p(s), p(2s) of a new layer each.
-    const steps = h.store.get().results!.stages[0]!.time.length;
-    h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: steps - 1 } });
-    await settle(h, "the last step");
-    const s1 = h.store.get();
-    const scale = s1.deform.scale;
-    const at = (s: State, deformed: boolean): State => ({ ...s, deform: { ...s.deform, on: deformed } });
-    const placed = (r: Registered, s: State) => {
-      const l = r.make();
-      syncFrom(l, s, h, nextSceneInputs(null, s, h.blobs, sourcesOf(h)));
-      const p = drawn(l.root, true);
-      l.dispose();
-      return p;
-    };
-    h.store.dispatch({ type: "setDeformScale", scale: 2 * scale });
-    await settle(h, "scale 2s");
-    const s2 = h.store.get();
-    const nodeAt = nodeLookup(h, s1);
-    const u = nodalDisplacement(h);
-    for (const [name, r] of Object.entries(LAYERS)) {
-      if (r.staysUndeformed) continue;
-      const p0 = placed(r, at(s1, false)), p1 = placed(r, s1), p2 = placed(r, s2);
-      if (p0.size === 0) continue;
-      if (r.slicesMovedSolid) {
-        failures.push(...slicedMovedSolid(h, s1, name, [[0, p0], [scale, p1], [2 * scale, p2]]));
-        t.diagnostic(`C4 ${name}: the cap is the cut of the solid moved by s u, at s = 0, ${scale} and ${2 * scale}`);
-        continue;
-      }
-      let onNodes = 0, wrong = 0;
-      for (const [k, v0] of p0) {
-        const v1 = p1.get(k), v2 = p2.get(k);
-        if (!v1 || !v2 || v1.length !== v0.length || v2.length !== v0.length) {
-          failures.push(`${name}: ${k} is not drawn the same way deformed (${v0.length} / ${v1?.length} / ${v2?.length} values)`);
+    const scale = h.store.get().deform.scale;
+    // Every stage: a later one draws what the first does not (elements it activates, cracks).
+    for (const [stage, { time }] of h.store.get().results!.stages.entries()) {
+      // C4, at the stage's last step (its largest displacement): p(0), p(s), p(2s) of a new layer each.
+      h.store.dispatch({ type: "setPhase", at: { kind: "results", stage, step: time.length - 1 } });
+      h.store.dispatch({ type: "setDeformScale", scale });
+      await settle(h, `the last step of stage ${stage}`);
+      const s1 = h.store.get();
+      const at = (s: State, deformed: boolean): State => ({ ...s, deform: { ...s.deform, on: deformed } });
+      const placed = (r: Registered, s: State) => {
+        const l = r.make();
+        syncFrom(l, s, h, nextSceneInputs(null, s, h.blobs, sourcesOf(h)));
+        const p = drawn(l.root, true);
+        l.dispose();
+        return p;
+      };
+      h.store.dispatch({ type: "setDeformScale", scale: 2 * scale });
+      await settle(h, "scale 2s");
+      const s2 = h.store.get();
+      const nodeAt = nodeLookup(h, s1);
+      const u = nodalDisplacement(h);
+      // Where the overlays take each node to be, by its tag, so coincident nodes cannot answer for each other.
+      const ids = h.blobs.get(s2.mesh!.nodes!.ids) as Float64Array, xyz = h.blobs.get(s2.mesh!.nodes!.xyz) as Float64Array;
+      const coords = buildNodeCoordsMap(s2, h.blobs, overlayInputs(nextSceneInputs(null, s2, h.blobs, sourcesOf(h)).positions, s2.mesh, h.blobs));
+      ids.forEach((id, i) => {
+        const p = coords.get(id)!, d = u(id);
+        const off = Math.max(...[0, 1, 2].map((c) => Math.abs(p[c]! - xyz[3 * i + c]! - 2 * scale * d[c]!) / Math.max(1, Math.abs(p[c]!), Math.abs(xyz[3 * i + c]!))));
+        if (off > F32 * 8 && failures.length < 20) failures.push(`stage ${stage}: the overlays take node ${id} to be at [${p}], not its own x + s u (u = [${d}], s = ${2 * scale})`);
+      });
+      for (const [name, r] of Object.entries(LAYERS)) {
+        if (r.staysUndeformed) continue;
+        const p0 = placed(r, at(s1, false)), p1 = placed(r, s1), p2 = placed(r, s2);
+        if (p0.size === 0) continue;
+        if (r.slicesMovedSolid) {
+          failures.push(...slicedMovedSolid(h, s1, name, [[0, p0], [scale, p1], [2 * scale, p2]]));
+          t.diagnostic(`C4 ${name}: the cap is the cut of the solid moved by s u, at s = 0, ${scale} and ${2 * scale}`);
           continue;
         }
-        // A layer whose offsets turn with the chord: each (base, top) pair keeps its length.
-        if (r.turnsWithChord && k.endsWith(r.turnsWithChord.risers)) {
-          const len = (v: number[], i: number) => Math.hypot(v[i + 3]! - v[i]!, v[i + 4]! - v[i + 1]!, v[i + 5]! - v[i + 2]!);
-          let pairs = 0, bad = 0;
-          for (let i = 0; i + 5 < v0.length; i += 6) {
-            pairs++;
-            const l0 = len(v0, i);
-            if (Math.abs(len(v1, i) - l0) > 1e-4 * Math.max(1, l0) || Math.abs(len(v2, i) - l0) > 1e-4 * Math.max(1, l0)) {
-              if (bad++ < 3) failures.push(`${name}: ${k} pair ${i / 6} is ${l0} long at 0, ${len(v1, i)} at s and ${len(v2, i)} at 2s: the offset stretches with the scale`);
+        let onNodes = 0, wrong = 0;
+        const slab = new Map<string, number[]>();
+        for (const [k, v0] of p0) {
+          const v1 = p1.get(k), v2 = p2.get(k);
+          if (!v1 || !v2 || v1.length !== v0.length || v2.length !== v0.length) {
+            failures.push(`${name}: ${k} is not drawn the same way deformed (${v0.length} / ${v1?.length} / ${v2?.length} values)`);
+            continue;
+          }
+          // A layer whose offsets turn with the chord: each (base, top) pair keeps its length.
+          if (r.turnsWithChord && k.endsWith(r.turnsWithChord.risers)) {
+            const len = (v: number[], i: number) => Math.hypot(v[i + 3]! - v[i]!, v[i + 4]! - v[i + 1]!, v[i + 5]! - v[i + 2]!);
+            let pairs = 0, bad = 0;
+            for (let i = 0; i + 5 < v0.length; i += 6) {
+              pairs++;
+              const l0 = len(v0, i);
+              if (Math.abs(len(v1, i) - l0) > 1e-4 * Math.max(1, l0) || Math.abs(len(v2, i) - l0) > 1e-4 * Math.max(1, l0)) {
+                if (bad++ < 3) failures.push(`${name}: ${k} pair ${i / 6} is ${l0} long at 0, ${len(v1, i)} at s and ${len(v2, i)} at 2s: the offset stretches with the scale`);
+              }
+            }
+            t.diagnostic(`C4 ${name}: ${pairs} (base, top) pairs, ${bad} change length`);
+            assert.ok(pairs > 0, `${name}: ${k} has no (base, top) pairs, so the property would be vacuous`);
+          }
+          // The thick shell's faces stand off along its normal, which turns as it bends: held below, on a shape that bends visibly.
+          if (k.includes("/shellSlab")) {
+            slab.set(k, v0);
+            continue;
+          }
+          // Linear in the scale, to float32 rounding of the point: by its largest coordinate, since a mark laid across a panel
+          // (a crack's ribbon) has each coordinate computed from all three. 100k cells over 45 m measured 3.9 units, of the 8 allowed.
+          for (let i = 0; i < v0.length && !r.turnsWithChord; i++) {
+            const d1 = v1[i]! - v0[i]!, d2 = v2[i]! - v0[i]!;
+            const j = i - (i % 3);
+            if (Math.abs(d2 - 2 * d1) > F32 * 8 * Math.max(1, ...[j, j + 1, j + 2].flatMap((c) => [Math.abs(v0[c]!), Math.abs(v2[c]!)]))) {
+              failures.push(`${name}: ${k}[${i}] moves ${d1} at scale s and ${d2} at 2s, not linearly`);
+              break;
             }
           }
-          t.diagnostic(`C4 ${name}: ${pairs} (base, top) pairs, ${bad} change length`);
-          assert.ok(pairs > 0, `${name}: ${k} has no (base, top) pairs, so the property would be vacuous`);
-        }
-        // Linear in the scale, to float32 rounding of the coordinates.
-        for (let i = 0; i < v0.length && !r.turnsWithChord; i++) {
-          const d1 = v1[i]! - v0[i]!, d2 = v2[i]! - v0[i]!;
-          if (Math.abs(d2 - 2 * d1) > F32 * 8 * Math.max(1, Math.abs(v0[i]!), Math.abs(v2[i]!))) {
-            failures.push(`${name}: ${k}[${i}] moves ${d1} at scale s and ${d2} at 2s, not linearly`);
-            break;
+          // A point that sits on a node moves by exactly s u of that node (any of coincident nodes).
+          for (let i = 0; i + 2 < v0.length; i += 3) {
+            const here = nodeAt(v0[i]!, v0[i + 1]!, v0[i + 2]!);
+            if (!here.length) continue;
+            const moving = r.onMovingNode ? here.filter((id) => u(id).some((x) => x !== 0)) : [];
+            const ids = moving.length ? moving : here;
+            onNodes++;
+            const fits = ids.some((id) => {
+              const d = u(id);
+              return [0, 1, 2].every((c) => Math.abs(v1[i + c]! - v0[i + c]! - scale * d[c]!) <= F32 * 8 * Math.max(1, Math.abs(v0[i + c]!), Math.abs(v1[i + c]!)));
+            });
+            if (!fits && wrong++ < 3) {
+              const d = u(ids[0]!);
+              failures.push(
+                `${name}: ${k} point ${i / 3} sits on node ${ids.join("/")} but moves [${[0, 1, 2].map((c) => v1[i + c]! - v0[i + c]!)}], not s u = [${d.map((x) => scale * x)}]`,
+              );
+            }
           }
         }
-        // A point that sits on a node moves by exactly s u of that node (any of coincident nodes).
-        for (let i = 0; i + 2 < v0.length; i += 3) {
-          const ids = nodeAt(v0[i]!, v0[i + 1]!, v0[i + 2]!);
-          if (!ids.length) continue;
-          onNodes++;
-          const fits = ids.some((id) => {
-            const d = u(id);
-            return [0, 1, 2].every((c) => Math.abs(v1[i + c]! - v0[i + c]! - scale * d[c]!) <= F32 * 8 * Math.max(1, Math.abs(v0[i + c]!), Math.abs(v1[i + c]!)));
-          });
-          if (!fits && wrong++ < 3) {
-            const d = u(ids[0]!);
-            failures.push(
-              `${name}: ${k} point ${i / 3} sits on node ${ids.join("/")} but moves [${[0, 1, 2].map((c) => v1[i + c]! - v0[i + c]!)}], not s u = [${d.map((x) => scale * x)}]`,
-            );
-          }
+        if (slab.size) {
+          let largest = 0;
+          for (const id of ids) largest = Math.max(largest, Math.hypot(...u(id)));
+          // Not further: a flat panel bent past 30 degrees gets a wall at the fold, and the points no longer pair up.
+          const far = (0.1 * s1.mesh!.radius) / largest;
+          h.store.dispatch({ type: "setDeformScale", scale: far });
+          await settle(h, "a scale that bends the shell visibly");
+          const p3 = placed(r, h.store.get());
+          for (const [k, v0] of slab) failures.push(...keepsStandOff(h, s1, `${name}: ${k}`, v0, [[scale, p1.get(k)!], [2 * scale, p2.get(k)!], [far, p3.get(k)!]]));
+          t.diagnostic(`C4 stage ${stage} ${name}: ${slab.size} drawings of the thick shell stand off along its normal, up to scale ${far}`);
+          h.store.dispatch({ type: "setDeformScale", scale: 2 * scale });
+          await settle(h, "scale 2s again");
         }
+        t.diagnostic(`C4 stage ${stage} ${name}: ${onNodes} points on nodes, ${wrong} placed wrong`);
       }
-      t.diagnostic(`C4 ${name}: ${onNodes} points on nodes, ${wrong} placed wrong`);
     }
     assert.deepEqual(failures, [], failures.join("\n"));
   });

@@ -847,6 +847,7 @@ const CONTOUR_GOLDEN: Readonly<Record<string, string>> = {
   "ladruno_hinges3d.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz]",
   "ladruno_springs3d.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz]",
   "ladruno_cracks3d.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz]",
+  "office_building.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz] REACTION_FORCE[magnitude x=RFx y=RFy z=RFz] ROTATION[x=Rx y=Ry z=Rz] | DISPLACEMENT[magnitude x=Ux y=Uy z=Uz] REACTION_FORCE[magnitude x=RFx y=RFy z=RFz] ROTATION[x=Rx y=Ry z=Rz] | DISPLACEMENT[magnitude x=Ux y=Uy z=Uz] REACTION_FORCE[magnitude x=RFx y=RFy z=RFz] ROTATION[x=Rx y=Ry z=Rz]",
   "ladruno_shells3d.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz] ROTATION[x=Rx y=Ry z=Rz]",
   "ladruno_shells3d.noframes.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz] ROTATION[x=Rx y=Ry z=Rz]",
   "ladruno_shellparts.part-0.ladruno": "refused: part 0 of ladruno_shellparts",

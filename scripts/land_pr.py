@@ -115,6 +115,7 @@ APP_PATHS = (
     "tests/results/user/test_user_fingerprint.py",
     "src/apeGmsh/results/_gauss_extrapolation.py",
     "examples/shoebuckle_arch.py",
+    "scripts/make_viewer_large_model.py",
     "*.ladruno",
     "tests/test_app_ladruno_pairing_oracle.py",
     "src/apeGmsh/results/readers/_ladruno_provenance.py",

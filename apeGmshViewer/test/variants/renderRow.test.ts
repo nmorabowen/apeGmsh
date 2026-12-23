@@ -200,7 +200,7 @@ test("one render call: each shot draws its row's set, a refused row writes no PN
     store: h.store,
     blobs: h.blobs,
     effects: h.effects,
-    viewport: { renderer: { domElement: canvas }, camera: {}, renderNow: () => {}, currentPose: () => ({ eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1] }) },
+    viewport: { renderer: { domElement: canvas }, camera: {}, layers: { failures: [] }, renderNow: () => {}, currentPose: () => ({ eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1] }) },
     bridge: {
       renderCapture: async (name: string) => (written.push(name), { path: name, width: 640, height: 480 }),
       renderVariant,
@@ -269,7 +269,7 @@ test("a spec that names no row asks main for no set: its shots render exactly as
     store: h.store,
     blobs: h.blobs,
     effects: h.effects,
-    viewport: { renderer: { domElement: canvas }, camera: {}, renderNow: () => {}, currentPose: () => ({ eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1] }) },
+    viewport: { renderer: { domElement: canvas }, camera: {}, layers: { failures: [] }, renderNow: () => {}, currentPose: () => ({ eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1] }) },
     bridge: {
       renderCapture: async (name: string) => ({ path: name, width: 640, height: 480 }),
       renderVariant: async () => assert.fail("a spec with no row asks for no set"),

@@ -35,6 +35,11 @@ export class GaussLayer {
     const info = s.mesh;
     if (!(s.gaussPoints.on && at?.kind === "results" && info !== null)) {
       if (this.points) this.points.visible = false;
+      this.root.visible = false;
+      if (info === null) {
+        this.dispose();
+        this.placed = null;
+      }
       return;
     }
     const { drawn, points: scene } = x;
@@ -57,6 +62,7 @@ export class GaussLayer {
       // The Display row states what was placed and why the rest was not.
       if (layout) measured({ stage: s.results?.stages[at.stage]?.id ?? "", count: layout.count, refused: layout.refused, notes: layout.notes });
     }
+    this.root.visible = true;
     const { layout, base } = this.placed;
     if (this.points && layout && base) {
       if (this.movedTo !== scene) {

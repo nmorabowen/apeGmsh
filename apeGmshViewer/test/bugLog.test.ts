@@ -170,6 +170,13 @@ test("app.ts gives the effects, the feeds and the variants the store that marks 
   });
 });
 
+test("a layer that could not be drawn is an answer of the log, with its name and why (#3471)", () => {
+  const store = new Store(), log = new BugLog(() => 0);
+  store.observe(log.observe);
+  store.dispatch({ type: "layerFailures", failures: [{ layer: "hinges", why: "planted" }] }, "app");
+  assert.deepEqual(log.snapshot(store.get()).answers.map((a) => [a.type, a.key]), [["layerFailures", "layer=hinges why=planted"]]);
+});
+
 test("the name is the model's, the date and the time, in the characters main accepts", () => {
   const at = new Date(2026, 1, 3, 4, 5, 6);
   assert.equal(bugNameOf(initialState, at), "no-model-20260203-040506.apebug.json");

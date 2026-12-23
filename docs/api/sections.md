@@ -44,7 +44,7 @@ Mid-surface geometry for shell elements (dim=2).
 ## Section documents
 
 Declarative, versioned JSON descriptions of a cross-section — the source of
-truth a section is built from. See
+truth a script writes, saves and builds from. See
 [Author a section document](../how-to/author-a-section-document.md).
 
 ::: apeGmsh.sections._document.SectionDocument

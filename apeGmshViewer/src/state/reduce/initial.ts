@@ -104,6 +104,7 @@ export const initialState: State = {
   particleSet: null,
   aem: null,
   memory: null,
+  layerFailures: [],
   tools: initialTools,
   playing: false,
   jobs: {},

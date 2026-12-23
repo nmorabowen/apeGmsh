@@ -118,12 +118,13 @@ prints a completion marker, and the next run overwrites it.
 - **Concept:** [Obtaining the database](../concepts/results.md)
   — the five execution strategies that produce the file you read here,
   and how `reaction_force` is declared on each.
-- **Visual:** `results.viewer()` opens the same results in
-  apeGmshViewer and returns at once, so a notebook kernel keeps running.
+- **Visual:** `results.viewer()` opens the same run in apeGmshViewer
+  when it was recorded as a `.ladruno`; see
+  [Open a model or a run in apeGmshViewer](view-in-apegmshviewer.md).
 - **API:** [`apeGmsh.results.Results`](../api/results.md) — composite
   methods, the slab dataclasses, and `from_native` / `from_mpco` /
   `from_recorders` signatures.
 
 ---
 
-*Next: [Get results via MPCO (STKO)](results-mpco.md).*
+*Next: [Open a model or a run in apeGmshViewer](view-in-apegmshviewer.md).*

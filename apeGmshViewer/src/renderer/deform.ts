@@ -44,15 +44,16 @@ interface OverlayInputs {
   deformedNodeCoords?: ReadonlyMap<number, readonly [number, number, number]>;
 }
 
-/** Per mesh: the rows of its node table no drawn vertex carries (no step changes them), and where they are on the last positions asked for. */
+/** Per mesh: the rows of its node table no drawn vertex places (no step changes them), and where they are on the last positions asked for. */
 const undrawnNodesCache = new WeakMap<MeshInfo, { rows: Int32Array; full: FullPositions | null; at: ReadonlyMap<number, readonly [number, number, number]> }>();
 
 /**
  * The nodes no line or triangle carries (a link's or a constraint's node, a
  * solid's interior node, a node of an element drawn some other way), each at
- * x + s u of its own displacement. The drawn vertices stay where they are drawn
- * (a zero-length spring's collapsed end included, #3138); a node with no
- * displacement stays undeformed, as it is drawn. Computed once per positions.
+ * x + s u of its own displacement. So is the second node of a zero-length
+ * segment: the segment draws collapsed on its first node (#3138), which says
+ * nothing of where the second is (a column's base over its fixed ground). A
+ * node with no displacement stays undeformed. Computed once per positions.
  */
 function undrawnNodeCoords(full: FullPositions, info: MeshInfo, blobs: BlobStore): ReadonlyMap<number, readonly [number, number, number]> | undefined {
   const n = full.disp?.nodal;
@@ -62,8 +63,13 @@ function undrawnNodeCoords(full: FullPositions, info: MeshInfo, blobs: BlobStore
   if (!cached) {
     const onVertex = new Set<number>();
     for (const ref of [info.vertexNodes.line, info.vertexNodes.tri]) if (blobs.has(ref)) for (const id of blobs.get(ref) as Float64Array) onVertex.add(id);
+    const collapsed = new Set<number>();
+    if (blobs.has(info.vertexNodes.line)) {
+      const line = blobs.f32(info.linePositions), at = blobs.get(info.vertexNodes.line) as Float64Array;
+      for (let o = 0; o < line.length; o += 6) if (line[o] === line[o + 3] && line[o + 1] === line[o + 4] && line[o + 2] === line[o + 5]) collapsed.add(at[o / 3 + 1]!);
+    }
     const rows: number[] = [];
-    ids.forEach((id, i) => !onVertex.has(id) && rows.push(i));
+    ids.forEach((id, i) => (!onVertex.has(id) || collapsed.has(id)) && rows.push(i));
     undrawnNodesCache.set(info, (cached = { rows: Int32Array.from(rows), full: null, at: new Map() }));
   }
   if (cached.full === full) return cached.at;
@@ -73,10 +79,9 @@ function undrawnNodeCoords(full: FullPositions, info: MeshInfo, blobs: BlobStore
   for (const i of cached.rows) {
     const id = ids[i]!;
     const r = n.column.get(id);
-    if (r === undefined) continue;
-    const ux = n.rows[0][r]!, uy = n.rows[1][r]!, uz = n.rows[2] ? n.rows[2][r]! : 0;
-    if (!Number.isFinite(ux) || !Number.isFinite(uy) || !Number.isFinite(uz)) continue;
-    out.set(id, [xyz[3 * i]! + s * ux, xyz[3 * i + 1]! + s * uy, xyz[3 * i + 2]! + s * uz]);
+    const ux = r === undefined ? NaN : n.rows[0][r]!, uy = r === undefined ? NaN : n.rows[1][r]!, uz = r === undefined ? NaN : n.rows[2] ? n.rows[2][r]! : 0;
+    const k = Number.isFinite(ux) && Number.isFinite(uy) && Number.isFinite(uz) ? s : 0;
+    out.set(id, k ? [xyz[3 * i]! + k * ux, xyz[3 * i + 1]! + k * uy, xyz[3 * i + 2]! + k * uz] : [xyz[3 * i]!, xyz[3 * i + 1]!, xyz[3 * i + 2]!]);
   }
   cached.full = full;
   cached.at = out;
@@ -85,7 +90,7 @@ function undrawnNodeCoords(full: FullPositions, info: MeshInfo, blobs: BlobStore
 
 /**
  * The one way an overlay learns where the model is drawn: the drawn segments
- * and triangles, and every node no primitive carries at its own deformed
+ * and triangles, and every node no primitive places at its own deformed
  * position. Every layer that places something on a node or a chord builds from
  * this (test/contract/layers.test.ts C4 holds each to it).
  */

@@ -37,7 +37,7 @@ import { particleBounds, ParticleLayer, particleUnder, type ParticleFrame, type 
 import type { StationPoints } from "../state/gaussPoints.ts";
 import type { State, Store } from "../state/store.ts";
 import type { Box } from "../state/clip.ts";
-import type { CameraPose, CameraRequest, DeclPath, GeometryInfo, MeshInfo, Pick } from "../state/types.ts";
+import type { CameraPose, CameraRequest, DeclPath, GeometryInfo, LayerFailure, MeshInfo, Pick } from "../state/types.ts";
 import { DARK, themeTokens, toHexNumber, type ThemeMode } from "../theme/tokens.ts";
 import {
   DEFAULT_FOV_DEG,
@@ -112,6 +112,15 @@ function onlyCameraChanged(s: State, prev: State | null): boolean {
   return true;
 }
 
+const sameFailures = (a: readonly LayerFailure[], b: readonly LayerFailure[]): boolean =>
+  a.length === b.length && a.every((f, i) => f.layer === b[i]!.layer && f.why === b[i]!.why);
+
+/** #3471: tell the store which layers are not drawn and why, for the banner, once the pass is over. */
+function reportFailures({ failures }: { readonly failures: readonly LayerFailure[] }, store: Store): void {
+  const news = () => !sameFailures(failures, store.get().layerFailures);
+  if (news()) queueMicrotask(() => news() && store.dispatch({ type: "layerFailures", failures }, "app"));
+}
+
 /**
  * ADR 0145 D3: the viewport's layers are the registry's (layers/registry.ts), each under its registry name
  * (`viewport.hinges`, `viewport.caps`): made, added, synced and disposed by `layers`, never declared here one by one.
@@ -168,7 +177,7 @@ export class Viewport {
     return this.lines.contourShown === k && this.extrudedFrames.contourShown === k ? k : null;
   }
   /** ADR 0145 D3: every layer synced from the store (layers/registry.ts), each keyed on what its spec declares it reads. */
-  readonly layers = new LayerSet(LAYER_SPECS);
+  readonly layers = new LayerSet(LAYER_SPECS, (label, err) => this.page.layerFailed(label, err));
   /** ADR 0134 D5: the MPM particles (renderer/particles.ts), filled per output by the effects (`showParticles`). */
   readonly particles = new ParticleLayer();
   /** the last particle frame shown, so a theme change can recolour it; null with none */
@@ -233,6 +242,10 @@ export class Viewport {
     Object.assign(this, this.layers.layers);
     // The line diagram's screen plane follows the camera (a frame-driven writer, ADR 0145 D4).
     this.lineDiagram.setCamera(this.camera);
+    this.lineDiagram.redraw = () => {
+      this.layers.guard("lineDiagram", () => void this.lineDiagram.flushCameraChange());
+      reportFailures(this.layers, this.store);
+    };
     this.scene.add(this.geometryLayer, ...this.layers.roots());
     // ADR 0134 D5: after the registry's roots (the node markers among them), as the card asks.
     this.scene.add(this.particles.root);
@@ -742,6 +755,7 @@ export class Viewport {
       report: (e, due) => queueMicrotask(() => (!due || due(this.store.get())) && this.store.dispatch(e, "app")),
     };
     this.layers.sync(s, this.x, c);
+    reportFailures(this.layers, this.store);
     this.drawn = this.x.drawn;
     this.full = this.x.positions;
   }
@@ -1088,7 +1102,7 @@ export class Viewport {
 
   renderNow(): void {
     const t = performance.now();
-    this.lineDiagram?.flushCameraChange();
+    this.lineDiagram?.redraw();
     this.clip.beforeRender(this.scene);
     // ADR 0143 S1b: the traces sized and the handles laid out for this camera, then drawn over the frame.
     const view = this.gizmoView();

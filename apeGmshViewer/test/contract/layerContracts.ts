@@ -28,6 +28,11 @@ export interface Contract {
    * the effects' (never the layer's own).
    */
   slicesMovedSolid?: true;
+  /**
+   * C4: of coincident nodes, the layer draws on one that moves. Without it a point on a spring's node may answer for its
+   * ground, which stands at the same place, so a layer that never moves passes.
+   */
+  onMovingNode?: true;
 }
 
 /** A registry name. */
@@ -53,7 +58,8 @@ export const CONTRACTS: Record<LayerName, Contract | { notAMeshOverlay: string }
   vectors: {},
   principal: {},
   cracks: {},
-  springs: {},
+  // The arrow's tip is the spring's second node, over its ground in the fixtures.
+  springs: { onMovingNode: true },
   hinges: {},
   supports: {},
   entities: { notAMeshOverlay: "the .user.h5's /entities (cuts, storeys, point sets): no results, undeformed, and no fixture here has them" },

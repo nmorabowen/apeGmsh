@@ -25,9 +25,11 @@ pip install "apeGmsh[all]"
 ```
 
 The `[all]` extra pulls in the OpenSees bridge (via
-[openseespy](https://pypi.org/project/openseespy/)), the web viewer, and
-plotting — everything the tutorials use. Want just the modelling core?
-Drop the `[all]`. To track unreleased work, install from the repo instead:
+[openseespy](https://pypi.org/project/openseespy/)) and plotting —
+everything the tutorials use. Want just the modelling core? Drop the
+`[all]`. Pictures come from
+[apeGmshViewer](how-to/view-in-apegmshviewer.md), a separate desktop app
+that reads the files a run writes. To track unreleased work, install from the repo instead:
 
 ```bash
 pip install "apeGmsh[all] @ git+https://github.com/nmorabowen/apeGmsh.git@main"
@@ -35,7 +37,7 @@ pip install "apeGmsh[all] @ git+https://github.com/nmorabowen/apeGmsh.git@main"
 <video autoplay muted loop playsinline width="100%">
   <source src="assets/anim/moment-tensor.mp4" type="video/mp4">
 </video>
-<p style="margin-top:0.3em"><em>A double-couple seismic source radiating through a solid block — solved and rendered by the 165-line script <code>scripts/render_showcase/moment_tensor.py</code>.</em></p>
+<p style="margin-top:0.3em"><em>A double-couple seismic source radiating through a solid block — the <a href="examples/moment-tensor-source/">moment-tensor example</a>, animated by a script since retired with the VTK viewers.</em></p>
 
 
 !!! tip "New here? Build a model in 10 minutes"
@@ -92,7 +94,7 @@ pip install "apeGmsh[all] @ git+https://github.com/nmorabowen/apeGmsh.git@main"
     *Look up a method.*
 
     Complete API surface — session composites, mesh, OpenSees bridge,
-    parts, constraints, loads, masses, results, viewers.
+    parts, constraints, loads, masses, results.
 
 </div>
 

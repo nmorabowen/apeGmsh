@@ -21,6 +21,7 @@ export const SPOTLIGHT_EVENT_LEDGER: { readonly [K in EventType]: EventLedgerEnt
   fileChanged: { kind: "system", reason: "dispatched by the file watcher when an artifact changes on disk" },
   zoneRefused: { kind: "system", reason: "dispatched by the loader when a schema zone version is refused" },
   memoryStatus: { kind: "system", reason: "dispatched by effects with main's memory reading for a model load (ADR 0137 D4)" },
+  layerFailures: { kind: "system", reason: "dispatched by the viewport with the layers it could not draw and why (#3471)" },
   openTool: { kind: "expose", command: "open-tool", description: "Open a tool window beside the model window (ADR 0137)" },
   saveBug: { kind: "expose", command: "save-bug", description: "Save what is open and what was done as an .apebug.json to replay (ADR 0145 Amendment 1)" },
   bugStatus: { kind: "system", reason: "dispatched by the bug report's effect with how the save ended" },

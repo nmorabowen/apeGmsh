@@ -500,21 +500,19 @@ Every FEM node lands on the analytical curve — the 0.2 % we saw is in the
 
 ## See it
 
+The static figure above is plain matplotlib over the recorded slab, which
+is the right tool for a report and runs anywhere. For the 3-D deformed
+shape, open the run in apeGmshViewer:
+
 ```python
-results.show_web()
+results.viewer()
 ```
 
-`results.show_web()` launches the **notebook-safe** web viewer — an interactive
-deformed-shape view right in your Jupyter cell. (The static figure above is plain
-matplotlib over the recorded slab — the right tool in scripts and CI; `show_web()`
-is the interactive one for notebooks.)
-
-!!! warning "Don't pass `blocking=True` in a notebook"
-    `results.viewer()` defaults to `blocking=None` (auto): scripts get
-    the in-process Qt window; a Jupyter / VS Code kernel spawns a
-    subprocess. An **explicit**
-    `blocking=True` still runs a native VTK + Qt loop that **crashes
-    the kernel**. In a notebook, reach for `results.show_web()`.
+It opens in its own window and returns at once, so it is safe from a
+notebook. The usual condition holds: the viewer reads `.ladruno` results,
+and on a build that recorded classic files `fem.viewer()` still shows you
+the beam, its loads and its supports. See
+[Open a model or a run in apeGmshViewer](../how-to/view-in-apegmshviewer.md).
 
 ## A peek ahead — mass for a modal analysis
 
@@ -555,7 +553,7 @@ at midspan.
 ## Where next
 
 - **[Save, reload, view](save-reload-view.md)** — persist this model to `model.h5`, reopen it in a
-  fresh session, and run the full notebook-safe results loop.
+  fresh session, and run the full results loop.
 - **[A plate in tension](plate-in-tension.md)** — the typed bridge on a 2-D *solid*: `nDMaterial`,
   a surface load via `g.loads.surface`, and a stress field read back by group.
 - **[Modal analysis](../examples/modal-analysis.md)** — put the `g.masses` one-liner above to work: an eigen
