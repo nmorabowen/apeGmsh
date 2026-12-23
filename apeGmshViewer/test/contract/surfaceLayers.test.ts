@@ -8,7 +8,7 @@
 // - the picking: a click picks the element and the node under it, through the faces the surfaces layer draws, before
 //   and after the deformed shape moves them, a rebuild and the opacity (the click's ID image needs WebGL: a CPU
 //   stand-in reads the same pick source the image is drawn from);
-// - the slab's in-place write (no contract fixture carries a shell thickness): a deformed shape moves it in place, and
+// - the slab's in-place write (on the smallest slab; office_building's is C4's): a deformed shape moves it in place, and
 //   uploads it.
 // The geometry phase is test/contract/geometryPhase.test.ts's, the one-writer and missed-frame oracles are scene.test.ts
 // (O3) and missedFrame.test.ts's, the reads O4 (layerReads.test.ts) and the cost O7 (incremental.test.ts).
@@ -284,7 +284,7 @@ test("picking: a click picks the element and the node under it through the faces
 });
 
 // ---------------------------------------------------------------------------
-// The slab (no contract fixture carries a shell thickness).
+// The slab, on its smallest drawing (office_building's is layers.test.ts C4's).
 
 /** A unit square of two shell triangles at z = 0, 0.2 thick, on nodes 1-4: the slab's smallest drawing. */
 function shellSquare() {

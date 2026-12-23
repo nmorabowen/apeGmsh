@@ -350,6 +350,7 @@ export class LineDiagramLayer {
       meshElements: s.mesh.elements,
       lineElement: lineElementArr,
       drawnLinePositions: pos.line,
+      baseLinePositions: blobs.f32(s.mesh.linePositions),
       lineNodes: blobs.get(s.mesh.vertexNodes.line) as Float64Array,
       visibleLineMap: visibleIndices,
       stepData: step.step,

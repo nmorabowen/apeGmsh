@@ -1,4 +1,4 @@
-// A shell thickness for a committed fixture, test-side: no committed fixture carries one (`MeshInfo.shellThickness`),
+// A shell thickness for a committed fixture, test-side: only office_building carries its own (`MeshInfo.shellThickness`),
 // so the shell slab (renderer/surfaces.ts) is walked by giving a model a thickness as it loads. While `thick(t)` is on,
 // a model's `fileLoaded` event is dispatched with every triangle `t` thick, its blob put in the BlobStore the open
 // filled. It patches the prototypes, so the live run and a fresh run in this process (o1.ts `freshHere`) load alike.

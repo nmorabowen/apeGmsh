@@ -705,3 +705,26 @@ $env:PYTHONPATH = "src"
 `test/deform/geometryNodes.test.ts` reads it and checks the placement of the
 interior points against closed forms (a rigid in-plane motion, a linear
 field), not against values copied from the app.
+
+## `office_building.h5` and `office_building.ladruno`
+
+An invented three-storey building in three stages (`two_storeys`,
+`third_storey`, `push`): what an office model does, together in one file. A
+layered concrete wall that cracks, shell slabs, hinged columns
+(`LadrunoIMKBeam`), beams on rigid joint offsets, a facade beam on rigid links,
+diaphragm mass centres and spring grounds (nodes of no mesh cell), a storey
+activated and a shore removed. Its docstring lists the parts. A real run of the
+Ladruno fork, from the repository root:
+
+```powershell
+$env:PYTHONPATH = "src"
+& C:\Users\nmora\venv\opensees_venv\Scripts\python.exe tests/fixtures/ladruno/make_viewer_office_fixture.py
+```
+
+The layer suites of `test/contract/` (`scene`, `layers`, `layerReads`, `skips`,
+`incremental`, `layerFailure`, `drawnLayers`) run on it; `layers` holds every
+layer to the deformed shape at every stage. A
+new kind of element or mark that an office model carries belongs in it.
+
+The model near 100k cells is not here: `scripts/make_viewer_large_model.py`
+writes it and `test/contract/largeModel.ts` says how the suites take it.

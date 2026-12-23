@@ -345,6 +345,7 @@ test("H1: buildLineDiagram3D reports zero-beams-drawn, non-finite/out-of-range s
   const geomDefRef = buildLineDiagram3D({
     ...scene,
     deformed: true,
+    baseLinePositions: scene.drawnLinePositions,
     stepData: {
       component: "Mz",
       elementIndex: new Float64Array([10, 10]),
@@ -368,6 +369,7 @@ test("H1: buildLineDiagram3D reports zero-beams-drawn, non-finite/out-of-range s
   const geomDefStep = buildLineDiagram3D({
     ...scene,
     deformed: true,
+    baseLinePositions: scene.drawnLinePositions,
     stepData: {
       component: "Mz",
       elementIndex: new Float64Array([10, 10]),

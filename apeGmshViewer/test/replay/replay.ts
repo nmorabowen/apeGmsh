@@ -415,13 +415,17 @@ export async function replayBug(bug: BugFile, dir: string, opts: ReplayOptions =
     const now = drawn(), nodesAt = nodeLookup(rig, s);
     const still = [...was].filter(([name, one]) => pointsOf(one).length > 0 && differences(one, now.get(name)!, 1).length === 0);
     const others = [...was].filter(([name, one]) => pointsOf(one).length > 0 && !still.some(([n]) => n === name)).map(([name]) => inWords(name));
+    // A model whose only segments are zero-length springs draws each collapsed on its first node (#3138), which may be the ground:
+    // no lead there, and a finding all the same where both nodes move.
+    const line = rig.blobs.f32(s.mesh.linePositions);
+    const collapsed = line.every((_, i) => i % 6 > 2 || line[i] === line[i + 3]);
     for (const [name, one] of still) {
       const points = pointsOf(one);
       const on = points.map((p) => nodesAt(...p)).filter((ids) => ids.length > 0);
       const moves = (id: number) => Math.hypot(...u(id)) > 1e-3 * largest;
       if (on.some((ids) => ids.every(moves))) found(`${inWords(name)}: did not move when the scale of the deformed shape changed, though the nodes under them did`);
-      // Where nothing drawn moves, the layer agrees with the mesh under it: springs to the ground are drawn at their held end.
-      else if (others.length && (on.length === 0 || on.some((ids) => ids.some(moves)))) {
+      // Where nothing drawn moves, the layer agrees with the mesh under it.
+      else if (!(name === "lines" && collapsed) && others.length && (on.length === 0 || on.some((ids) => ids.some(moves)))) {
         const why = on.length === 0 ? "No node is under them" : "They are where a node that moves and one that stands still meet";
         leads.push({ layer: inWords(name), what: `did not move when the scale of the deformed shape changed, while ${others.join(", ")} did. ${why}, so the replay cannot prove they should have. In the window: show the deformed shape, change its scale, and see whether they stay behind` });
       }
