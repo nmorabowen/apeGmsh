@@ -282,9 +282,28 @@ export function elementsOfDecl(s: State, path: DeclPath): readonly DeclPath[] {
   return indexOfModel(s).elementsByDecl.get(path) ?? [];
 }
 
-/** The elements in no physical group: an isolate of groups hides them too (#3421). */
+/** The elements in no physical group. */
 export function ungroupedElementsOf(s: State): DeclPath[] {
   return Object.values(s.decls).filter((d) => d.element?.groups.length === 0).map((d) => d.path);
+}
+
+/**
+ * What an isolate of physical groups hides, so that exactly their elements stay drawn (ADR 0145 D7): the elements in no
+ * group (#3421), and every other group. A hidden group takes the elements it colours, so a group that colours one of
+ * the isolated elements is not hidden whole: only the others it colours are, by name.
+ */
+export function hiddenByIsolate(s: State, groups: readonly DeclPath[]): DeclPath[] {
+  const keep = new Set(groups);
+  const drawn = new Set(groups.flatMap((g) => elementsOfDecl(s, g)));
+  const out = new Set<DeclPath>();
+  for (const d of Object.values(s.decls)) {
+    if (d.kind !== "physical_group" || keep.has(d.path)) continue;
+    const own = elementsOfDecl(s, d.path).filter((e) => colourGroupOfElement(s, s.decls[e]!) === d.path);
+    if (own.some((e) => drawn.has(e))) for (const e of own) drawn.has(e) || out.add(e);
+    else out.add(d.path);
+  }
+  for (const e of ungroupedElementsOf(s)) out.add(e);
+  return [...out];
 }
 
 /**
@@ -312,7 +331,7 @@ export function selectedElementsOf(s: State): DeclPath[] {
  * physical group holding it, ties broken by name (`mesh/build.ts` `colourGroups`
  * and `renderer/caps.ts` `colourGroupOf`).
  */
-function colourGroupOfElement(s: State, d: Decl): DeclPath | null {
+export function colourGroupOfElement(s: State, d: Decl): DeclPath | null {
   let best: Decl | null = null;
   for (const p of d.element?.groups ?? []) {
     const g = s.decls[p];

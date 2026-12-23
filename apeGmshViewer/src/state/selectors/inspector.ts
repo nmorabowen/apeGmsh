@@ -4,7 +4,7 @@ import { type Decl, type DeclPath, type LegendEntry, type Pick, type State } fro
 import { type Lookup, elementFields, elementLinks } from "../decls.ts";
 import { type OpsFamily } from "../../model/types.ts";
 import { type SpotlightView, spotlightViewOf as spotlightViewWith } from "../spotlight.ts";
-import { elementsOfDecl, ungroupedElementsOf } from "../search.ts";
+import { colourGroupOfElement, elementsOfDecl, ungroupedElementsOf } from "../search.ts";
 import { roleColouring } from "../roles.ts";
 import { fixedRangeFrom } from "./contour.ts";
 
@@ -203,18 +203,22 @@ export const roleLegendOf = (s: State): { legend: LegendEntry[]; fileHasRoles: b
   return r ? { legend: r.legend, fileHasRoles: r.fileHasRoles } : null;
 };
 
-/** What a legend row hides and shows: its group, or the elements themselves of the two rows with no group (with a cell, and OpenSees-only). */
-export const legendRowDecls = (s: State, e: LegendEntry): DeclPath[] => {
-  if (e.decl !== null) return [e.decl];
+/** The elements a legend row colours: its group's own, or those of the two rows with no group (with a cell, and OpenSees-only). */
+const legendRowElements = (s: State, e: LegendEntry): DeclPath[] => {
+  if (e.decl !== null) return elementsOfDecl(s, e.decl).filter((p) => colourGroupOfElement(s, s.decls[p]!) === e.decl);
   const opsOnly = e.name === "(OpenSees-only, no cell)";
   return ungroupedElementsOf(s).filter((p) => (s.decls[p]!.element!.femId === null) === opsOnly);
 };
 
-/** Whether everything a legend row stands for is hidden. */
+/** What a click on a legend row hides or shows. A group hides by its own path; showing it also shows its elements an isolate hid by name. */
+export const legendRowDecls = (s: State, e: LegendEntry, hide: boolean): DeclPath[] =>
+  e.decl === null ? legendRowElements(s, e) : hide ? [e.decl] : [e.decl, ...legendRowElements(s, e)];
+
+/** Whether a legend row is off: its group is hidden, or, with no group, every element it stands for. */
 export const legendRowHidden = (s: State, e: LegendEntry): boolean => {
   if (s.visibility.hidden.length === 0) return false;
   if (e.decl !== null) return s.visibility.hidden.includes(e.decl);
   const hidden = new Set(s.visibility.hidden);
-  const decls = legendRowDecls(s, e);
-  return decls.length > 0 && decls.every((d) => hidden.has(d));
+  const own = legendRowElements(s, e);
+  return own.length > 0 && own.every((p) => hidden.has(p));
 };

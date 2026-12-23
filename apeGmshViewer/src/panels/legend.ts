@@ -394,7 +394,10 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
       row.append(chip, el("span", undefined, e.name), el("span", "legend-count", e.elements.toLocaleString()));
       if (!byRole) {
         row.title = "click to hide or show";
-        unlisten.push(listen(row, "click", () => store.dispatch({ type: "setHidden", decls: legendRowDecls(store.get(), e), hidden: !legendRowHidden(store.get(), e) })));
+        unlisten.push(listen(row, "click", () => {
+          const hide = !legendRowHidden(store.get(), e);
+          store.dispatch({ type: "setHidden", decls: legendRowDecls(store.get(), e, hide), hidden: hide });
+        }));
       }
       legend.append(row);
     }

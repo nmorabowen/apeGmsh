@@ -30,11 +30,11 @@ import { agentArgsOf, applyClip, restoreView, MAX_PRESENT_SHOTS, offersOfDocumen
 import { manifestEntry, MANIFEST_VERSION, type ManifestEntry } from "../src/spec/manifest.ts";
 import { SPEC_VERSION, validateSpec, type SpecShot } from "../src/spec/spec.ts";
 import { customCmapId, MAGNITUDE } from "../src/state/contour.ts";
-import { hiddenElementsOf } from "../src/state/search.ts";
+import { hiddenByIsolate, hiddenElementsOf } from "../src/state/search.ts";
 import { contourView, legendOf, legendRowDecls, legendRowHidden } from "../src/state/selectors.ts";
 import { canonicalPose, initialState, MAX_OFFERS, reduce } from "../src/state/reduce.ts";
 import { Store, type Event, type State } from "../src/state/store.ts";
-import type { CameraPose, CameraRequest, ClipPlane, OfferIn, Vec3, ViewMemo } from "../src/state/types.ts";
+import type { CameraPose, CameraRequest, ClipPlane, DeclPath, OfferIn, Vec3, ViewMemo } from "../src/state/types.ts";
 import { opened, STAGED, STAGED_RESULTS, until } from "./contour/harness.ts";
 
 const FIX = fileURLToPath(new URL("../fixtures/", import.meta.url));
@@ -454,7 +454,7 @@ test("#3421: an isolate of groups hides the elements in no group, reads back as 
   h.store.dispatch({ type: "isolate", decls: groups });
   assert.deepEqual(back().shot.isolate, groups);
   const d = describeSet(h.store.get(), []);
-  assert.deepEqual([sameView(back().shot, all, d, true), sameView(back().shot, all, d)], [false, true]);
+  assert.deepEqual([sameView(back().shot, all, d, (g) => hiddenByIsolate(h.store.get(), g as DeclPath[])), sameView(back().shot, all, d)], [false, true]);
   // One of them shown again is a view no isolate says, nor is it one with an element of the group hidden in its place.
   const noIsolate = () => assert.deepEqual([back().shot.isolate, back().outside.some((o) => o.includes("not an isolate"))], [[], true]);
   h.store.dispatch({ type: "setHidden", decls: [loose[0]!], hidden: false });
@@ -466,7 +466,7 @@ test("#3421: an isolate of groups hides the elements in no group, reads back as 
   const row = legendOf(h.store.get()).find((e) => e.decl === null)!;
   h.store.dispatch({ type: "isolate", decls: [groups[0]!] });
   const drawn = () => [legendRowHidden(h.store.get(), row), loose.filter((e) => hiddenElementsOf(h.store.get()).has(e)).length];
-  const decls = legendRowDecls(h.store.get(), row);
+  const decls = legendRowDecls(h.store.get(), row, true);
   assert.deepEqual(drawn(), [true, 18]);
   h.store.dispatch({ type: "setHidden", decls, hidden: false });
   assert.deepEqual(drawn(), [false, 0]);

@@ -975,6 +975,25 @@ def building_fixtures(out_dir: Path) -> None:
     stress.with_building(reg).to_h5(str(out_dir / "building_stress.h5"), model_name="building_stress")
 
 
+def overlap_fixture(out_dir: Path) -> None:
+    """``overlap_groups.h5``: a two-bay frame whose groups share elements, as office models' do (a storey, all beams, all frames)."""
+    with apeGmsh(model_name="overlap_groups", verbose=False) as g:
+        geo = g.model.geometry
+        pts = {(i, k): geo.add_point(3.0 * i, 0.0, 3.0 * k) for i in range(3) for k in range(3)}
+        col = {(i, k): geo.add_line(pts[i, k], pts[i, k + 1]) for i in range(3) for k in range(2)}
+        beam = {(i, k): geo.add_line(pts[i, k], pts[i + 1, k]) for i in range(2) for k in (1, 2)}
+        loose = geo.add_line(pts[0, 0], geo.add_point(-1.0, 0.0, 0.0))
+        for line in (*col.values(), *beam.values(), loose):
+            gmsh.model.mesh.setTransfiniteCurve(line, 3)
+        g.physical.add(1, [*col.values(), *beam.values()], name="Frames")
+        g.physical.add(1, [*beam.values()], name="Beams")
+        g.physical.add(1, [t for (_, k), t in col.items() if k == 0] + [t for (_, k), t in beam.items() if k == 1], name="Storey 1")
+        g.physical.add(1, [beam[0, 2]], name="Roof beam")
+        g.mesh.generation.generate(dim=1)
+        fem = g.mesh.queries.get_fem_data(dim=1)
+    fem.to_h5(str(out_dir / "overlap_groups.h5"), model_name="overlap_groups")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--measure", type=Path, help="write the measured files a, b, c into this directory")
@@ -991,7 +1010,11 @@ def main() -> None:
     ap.add_argument("--elements-measure", type=Path, help="write the V4c2a measured solid (stamped, G = 6) into this directory")
     ap.add_argument("--extrapolation", action="store_true", help="write the V4c2b extrapolation pairs (extrap_*.h5 + .results.h5) and Python's oracle")
     ap.add_argument("--building", action="store_true", help="write the ADR 0143 S3 building_* model.h5 files (a mesh with a /building registration)")
+    ap.add_argument("--overlap", action="store_true", help="write overlap_groups.h5, a frame whose physical groups share elements (#3421)")
     args = ap.parse_args()
+    if args.overlap:
+        overlap_fixture(HERE)
+        return
     if args.building:
         building_fixtures(HERE)
         return
