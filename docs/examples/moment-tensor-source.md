@@ -8,7 +8,7 @@ the FE basis is the **consistent nodal force**
 <video autoplay muted loop playsinline width="100%">
   <source src="../assets/anim/moment-tensor.mp4" type="video/mp4">
 </video>
-<p style="margin-top:0.3em"><em>A double-couple source radiating its four-lobed pattern through the solid block — produced by the 165-line script <code>scripts/render_showcase/moment_tensor.py</code>.</em></p>
+<p style="margin-top:0.3em"><em>A double-couple source radiating its four-lobed pattern through the solid block — the example on this page, animated by a script since retired with the VTK viewers.</em></p>
 
 
 $$

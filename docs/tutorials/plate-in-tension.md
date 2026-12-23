@@ -412,11 +412,11 @@ gradients in $y$ on this problem, something's wrong with the supports or the
 load.
 
 !!! tip "The interactive view"
-    For a 3-D, rotatable, deform-on-slider view — great in a Jupyter notebook —
-    call `results.show_web()` instead. It launches the kernel-safe web viewer
-    right in your output cell. (As in the cantilever tutorial, never call the
-    blocking desktop `results.viewer()` inside a notebook — it crashes the
-    kernel.)
+    For a rotatable view with the deformed shape on a slider, open the run
+    in apeGmshViewer with `results.viewer()` (or the model alone with
+    `fem.viewer()`). It is a separate window, so it is safe from a
+    notebook too; [Open a model or a run in
+    apeGmshViewer](../how-to/view-in-apegmshviewer.md) says what it needs.
 
 ## What you just learned
 
@@ -446,7 +446,7 @@ exactly $\sigma L/E$ and $-\nu\sigma L/E$.
   *composites*: declare a distributed load once and let apeGmsh resolve the
   tributary work for you (no more hand-lumping like we did on the edge here).
 - **[Save, reload, view](save-reload-view.md)** — persist a model to disk and reopen it, and the
-  full notebook-safe results loop.
+  full results loop.
 - **[Core mental model](../concepts/mental-model.md)** — the six ideas behind
   everything you just did, on one page.
 
