@@ -25,6 +25,8 @@ export interface ViewportHost {
   frame(fn: () => void): void;
   /** call `fn` whenever `element` changes size; the returned function stops it */
   observeSize(element: HTMLElement, fn: () => void): () => void;
+  /** a layer threw and is hidden (layers/registry.ts): the app logs it and goes on, a test's host throws it */
+  layerFailed(label: string, err: unknown): void;
 }
 
 /** The page's host: a WebGL canvas at the device pixel ratio, the window's keys, `requestAnimationFrame` and a `ResizeObserver`. */
@@ -46,6 +48,7 @@ export function pageHost(): ViewportHost {
       o.observe(element);
       return () => o.disconnect();
     },
+    layerFailed: (label, err) => console.error(`apeGmshViewer: not drawn: ${label}:`, err),
   };
 }
 

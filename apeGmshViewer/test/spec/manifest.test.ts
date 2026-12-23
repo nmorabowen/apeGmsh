@@ -173,6 +173,7 @@ test("G3: the render mode draws a shot with no deform scale at the auto scale, a
     viewport: {
       renderer: { domElement: canvas },
       camera: {},
+      layers: { failures: [] },
       renderNow: () => {},
       currentPose: () => ({ eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1] }),
       // The viewport applies the displacement on hand at the state's scale (renderer/agentRender.ts `deformOnScreen`).
@@ -311,7 +312,7 @@ test("INV-6: a shot that throws is refused and the run reaches its manifest, so 
     store: h.store,
     blobs: h.blobs,
     effects: h.effects,
-    viewport: { renderer: { domElement: canvas }, camera: {}, renderNow: () => {}, currentPose: () => ({ eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1] }) },
+    viewport: { renderer: { domElement: canvas }, camera: {}, layers: { failures: [] }, renderNow: () => {}, currentPose: () => ({ eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1] }) },
     bridge: { renderCapture: async (name: string) => (written.push(name), { path: name, width: 640, height: 480 }) },
     layout: {
       apply: () => {

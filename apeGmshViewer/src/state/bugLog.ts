@@ -23,7 +23,7 @@ const action = "action", answer = "answer";
 export const EVENT_KIND: Readonly<Record<EventType, Kind>> = {
   // files and jobs
   fileOpened: answer, setLoaded: answer, fileLoaded: answer, fileFailed: answer, fileClosed: answer, fileChanged: answer,
-  memoryStatus: answer, zoneRefused: answer, jobStatus: answer, requestSource: action, sourceResult: answer,
+  memoryStatus: answer, layerFailures: answer, zoneRefused: answer, jobStatus: answer, requestSource: action, sourceResult: answer,
   // the selection, what is drawn, the phase
   select: action, selectAdd: action, selectDecls: action, clearSelection: action, selectNodes: action, selectSet: action,
   undoSelection: action, redoSelection: action, setSelectThrough: action, setSelectLasso: action, setWorkspaceKind: action,
@@ -126,7 +126,7 @@ const selectionKept = (s: State): State["selection"] => ({ ...initialState.selec
 const namesIn = (e: Event): number => Object.values(e).reduce<number>((n, v) => n + (Array.isArray(v) ? v.length : 0), 0);
 
 const KEY_CHARS = 160;
-const KEY_FIELDS = ["artifact", "path", "job", "key", "status", "stage", "step", "output", "id", "index", "decl", "size", "scale", "on", "to", "count", "drawn", "missing", "done", "total", "min", "max", "ok", "error", "reason"];
+const KEY_FIELDS = ["artifact", "path", "job", "key", "status", "stage", "step", "output", "id", "index", "decl", "size", "scale", "on", "to", "count", "drawn", "missing", "done", "total", "min", "max", "ok", "error", "reason", "layer", "why"];
 /** The folders of an absolute path, alone or as a part of a key (`<path>|<stage>|<step>`). */
 const FOLDERS = /(?<=^|\|)(?:[A-Za-z]:|)[\\/][^|]*[\\/]/g;
 /** An event told in a few words: the scalars of `KEY_FIELDS` it holds, and those one level down (a job's status). */
@@ -140,6 +140,7 @@ function keyOf(e: Event): string {
   };
   take(e);
   for (const v of Object.values(e)) if (v !== null && typeof v === "object" && !Array.isArray(v)) take(v);
+  if (e.type === "layerFailures") for (const f of e.failures) take(f);
   return out.join(" ").slice(0, KEY_CHARS);
 }
 

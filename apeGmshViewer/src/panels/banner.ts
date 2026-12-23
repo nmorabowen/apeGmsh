@@ -85,6 +85,7 @@ export function mountBanner(store: Store, planeLine?: PlaneLineOf): () => void {
       s.aem === prev.aem &&
       // ADR 0137 D4 (#3057): the memory line follows each reading, which arrives during a load as well as with it.
       s.memory === prev.memory &&
+      s.layerFailures === prev.layerFailures &&
       // ADR 0137 H1: a tool window that stopped, was refused, or is paused.
       s.tools === prev.tools
     ) return;

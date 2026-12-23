@@ -116,6 +116,10 @@ export function headlessHost(): Headless {
     keys: new EventTarget(),
     frame: (fn) => frames.push(fn),
     observeSize: () => () => {},
+    // A layer that throws fails the test: it reaches whoever dispatched.
+    layerFailed: (_, err) => {
+      throw err;
+    },
   };
   const element = { clientWidth: WIDTH, clientHeight: HEIGHT, appendChild() {} } as unknown as HTMLElement;
   return { host, renderer, frames, element };

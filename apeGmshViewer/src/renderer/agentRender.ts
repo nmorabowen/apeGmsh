@@ -118,7 +118,7 @@ function deformOnScreen(s: State, viewport: Viewport, effects: Effects): boolean
 
 /** What the viewport shows now, for the verdict (ADR 0128 D2): the render mode and an applied offer ask the same question. */
 export function onScreenOf(s: State, viewport: Viewport, effects: Effects): OnScreen {
-  return { contour: contourOnScreen(s, viewport, effects), deform: deformOnScreen(s, viewport, effects) };
+  return { contour: contourOnScreen(s, viewport, effects), deform: deformOnScreen(s, viewport, effects), failures: viewport.layers.failures };
 }
 
 /** Each world axis's direction on screen (x right, y up) through the camera's rotation. */
