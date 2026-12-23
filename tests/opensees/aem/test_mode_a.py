@@ -252,6 +252,16 @@ def test_the_time_step_counts_the_whole_dowel(weight: float) -> None:
     assert blocks.time_step() == pytest.approx(2.0 / math.sqrt(w2), rel=1e-6)
 
 
+def test_the_time_step_counts_2g_in_a_grid() -> None:
+    """In a wide grid of squares the fastest motion is every block spinning alike:
+    four faces of stiffness ``2 G T`` slip, so ``w^2 = 24 G / (rho h^2)``. The
+    step leaves some room, so ``G = E`` here: at ``E / 2`` it hides a missing 2."""
+    h = 0.1
+    _, blocks = wall(wall_mesh(8, 8, 8 * h, 8 * h), material=Elastic(E=E, G=E), supports={})
+    limit = 2.0 / math.sqrt(24.0 * E / (RHO * h**2))
+    assert 0.7 * limit < blocks.time_step() <= limit
+
+
 def test_the_time_step_without_shear_stiffness_is_quiet() -> None:
     _, blocks = wall(wall_mesh(2, 2, 1.0, 1.0), material=Elastic(E=E, G=0.0))
     with warnings.catch_warnings():

@@ -217,6 +217,7 @@ class Blocks(AEM):
         n_spring = int(g.interface_springs.max())
         s = (np.arange(n_spring) + 0.5) / n_spring
         E, G = (np.array([getattr(self.matrix(e), v) for e in range(len(n))]) for v in "EG")
+        G = G * (1 + g.interface_grid)  # as -gridShear does; not the dowels
         size = np.linalg.norm(g.face_points[:, 1] - g.face_points[:, 0], axis=1)
         each = size * g.interface_thickness / (n_spring * g.lengths)
 

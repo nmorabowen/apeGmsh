@@ -229,16 +229,29 @@ def test_opening_one_face_costs_the_fracture_energy() -> None:
 
 @pytest.mark.ladruno_fork
 @pytest.mark.parametrize("bars", [False, True])
-@pytest.mark.parametrize("shape", ["quads", "triangles", "one dowel"])
-def test_the_time_step_is_below_the_exact_limit(bars: bool, shape: str) -> None:
+@pytest.mark.parametrize("shape", ["squares", "stiff in shear", "quads", "right triangles",
+                                   "triangles", "row", "one dowel", "dowels in a grid"])
+def test_the_time_step_is_below_the_exact_limit(
+    request: pytest.FixtureRequest, bars: bool, shape: str,
+) -> None:
     from apeGmsh.opensees.emitter.live import get_ops
 
-    if shape == "one dowel":  # with the bar, its shear stiffness sets the step
+    if shape not in ("row", "one dowel"):
+        request.getfixturevalue("grid_shear")
+    if shape == "row":
+        fem = wall_mesh(1, 6, 0.2, 1.2)
+    elif shape == "one dowel":  # with the bar, its shear stiffness sets the step
         fem = wall_mesh(1, 2, 0.1, 0.8)
+    elif shape == "dowels in a grid":  # here too
+        fem = wall_mesh(2, 3, 0.2, 1.2)
     else:
-        fem = wall_mesh(3, 5, 0.6, 1.0, triangles=shape == "triangles", jitter=0.25)
-    ops, blocks = wall(fem, material=ELASTIC, bars=bars,
-                       bar_area=2.0e-3 if shape == "one dowel" else 2.0e-4)
+        fem = wall_mesh(3, 5, 0.6, 1.0, triangles="triangles" in shape,
+                        jitter=0.25 if shape in ("quads", "triangles") else 0.0)
+    # The step leaves some room, and only a stiff G shows that it counts 2G.
+    material = Elastic(E=E, G=E) if shape == "stiff in shear" else ELASTIC
+    ops, blocks = wall(fem, material=material, bars=bars,
+                       bar_area=1.0e-2 if shape == "dowels in a grid" else
+                       2.0e-3 if shape == "one dowel" else 2.0e-4)
     chain(ops, "FullGeneral")
     ops.analyze(steps=1)
     live = get_ops()
