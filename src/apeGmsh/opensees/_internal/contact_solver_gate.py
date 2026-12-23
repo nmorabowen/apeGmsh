@@ -28,11 +28,11 @@ from .build.errors import BridgeError
 from .build.contacts import contact_records
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from apeGmsh.mesh.FEMData import FEMData
 
-__all__ = ["validate_consistent_tan_solver"]
+__all__ = ["refuse_symmetric_system", "validate_consistent_tan_solver"]
 
 #: The systems whose symmetry is a constructor option: judged by the
 #: configured ``matrix_type``, not the class name.
@@ -94,10 +94,26 @@ def validate_consistent_tan_solver(
             f"symmetric tangent is correct on any solver)."
         )
 
+    refuse_symmetric_system(
+        _why, enforce=enforce, staged=staged, partitioned=partitioned,
+        flat_systems=flat_systems, stage_systems=stage_systems)
+
+
+def refuse_symmetric_system(
+    why: "Callable[[str, str, str], str]",
+    *,
+    enforce: bool,
+    staged: bool,
+    partitioned: bool,
+    flat_systems: "Sequence[Any]",
+    stage_systems: "Sequence[tuple[str, Any | None]]",
+) -> None:
+    """Raise :class:`BridgeError` when the model would solve on a system that
+    stores half the matrix. ``why(token, where, detail)`` words the refusal."""
     def _check(system: Any, where: str) -> None:
         token = type(system).__name__
         if token not in _UNSYMMETRIC_SAFE_SYSTEMS:
-            raise BridgeError(_why(
+            raise BridgeError(why(
                 repr(token), where, f"{token} does not store the full matrix.",
             ))
         if token not in _CONFIGURABLE_SYMMETRY:
@@ -108,14 +124,14 @@ def validate_consistent_tan_solver(
         # matrix_type is refused, never assumed unsymmetric.
         mtype = getattr(system, "matrix_type", None)
         if mtype is None:
-            raise BridgeError(_why(
+            raise BridgeError(why(
                 f"{token}(matrix_type=<unreadable>)", where,
                 f"{token} carries no readable matrix_type, so its configured "
                 f"symmetry is unknown and the gate refuses rather than "
                 f"assume it is unsymmetric.",
             ))
         if mtype != "unsymmetric":
-            raise BridgeError(_why(
+            raise BridgeError(why(
                 f"{token}(matrix_type={mtype!r})", where,
                 f"matrix_type={mtype!r} stores only the upper triangle.",
             ))
@@ -127,7 +143,7 @@ def validate_consistent_tan_solver(
         if enforce:
             for name, system in stage_systems:
                 if system is None:
-                    raise BridgeError(_why(
+                    raise BridgeError(why(
                         "'ProfileSPD'", f"stage {name}, undeclared",
                         "the stage analyzes with no linear system, so it "
                         "runs on the OpenSees ProfileSPD default after the "
@@ -143,7 +159,7 @@ def validate_consistent_tan_solver(
         # Never solves (archival / eigen-only / model-only), or rides the
         # ADR-0027 INV-5 general auto-emit.
         return
-    raise BridgeError(_why(
+    raise BridgeError(why(
         "'ProfileSPD'", "undeclared",
         "no linear system is declared, so the deck runs on the OpenSees "
         "no-`system` default, ProfileSPD.",

@@ -314,6 +314,11 @@ class ModalBasis(Primitive):
     built, never registered on a bridge."""
 
 
+class AEM(Primitive):
+    """Abstract base for the Applied Element Method part of a model
+    (ADR 0142 D8, ADR 0146 D3)."""
+
+
 class MPM(Primitive):
     """Abstract base for the fork's ``mpm`` sub-commands (ADR 0134 D8):
     the background grid, the bodies seeded into the deck's particle set,

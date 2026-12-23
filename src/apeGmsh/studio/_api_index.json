@@ -3180,6 +3180,12 @@
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.view.list_views"
     },
+    "ops.aem.blocks": {
+      "doc": "Turn the 2D cells of ``regions`` into rigid blocks and interfaces.",
+      "signature": "blocks(regions: 'Iterable[AEMRegion]', *, materials: 'Mapping[str, Elastic | Concrete | Steel]', supports: 'Mapping[str, Sequence[int]] | None' = None, bars: 'Iterable[AEMBar]' = (), joints: 'Mapping[tuple[str, str], str] | None' = None, springs: 'int' = 10, bond_nonconforming: 'bool' = True, keep_bars: 'bool' = False, name: 'str' = 'aem') -> 'Blocks'",
+      "skill": "references/opensees-bridge.md",
+      "symbol": "ops.aem.blocks"
+    },
     "ops.algorithm.BFGS": {
       "doc": "``algorithm BFGS [count]`` — quasi-Newton rank-2 update.",
       "signature": "BFGS(*, count: 'int | None' = None) -> 'BFGS'",

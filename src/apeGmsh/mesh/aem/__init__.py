@@ -6,8 +6,8 @@
 ...     supports={"Base": (1, 1, 1)})
 >>> graph.quality().max_angle_deg
 
-This is the 2D mesher (``tri3`` and ``quad4``). Writing the deck and the
-``.aem.h5`` file from the graph is a later slice of ADR 0146.
+This is the 2D mesher (``tri3`` and ``quad4``). ``ops.aem.blocks`` on the
+OpenSees bridge calls it and writes the model.
 """
 from __future__ import annotations
 

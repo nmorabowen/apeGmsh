@@ -2523,6 +2523,7 @@ class OpenSeesModel(_WeakReferenceable):
         from ._target import OpenSeesTarget
         from .emitter.tcl import deck_backend
 
+        self._refuse_aem_replay(kind)
         # The archive keeps the target's mode, never its machine paths
         # (opensees 2.36.0): the rebuilt deck stamps as the bridge's did.
         backend = deck_backend(OpenSeesTarget(mode=self._target_mode))
@@ -2573,6 +2574,15 @@ class OpenSeesModel(_WeakReferenceable):
             write_deck_then_remove(str(out), lambda f: f.write(text), stale)
         return text
 
+    def _refuse_aem_replay(self, kind: str) -> None:
+        """ADR 0146 D4: an AEM model always comes with its ``.aem.h5``, and the
+        archive does not hold the block shapes that file needs."""
+        if any(e.type_token == "LadrunoAEMInterface2D" for e in self._elements):
+            raise NotImplementedError(
+                f"OpenSeesModel.build({kind!r}): the archive declares AEM blocks, and a "
+                "rebuilt deck would lack its .aem.h5. Emit it from the script that made the "
+                "model")
+
     def _mpm_rows(self) -> "tuple[tuple[int | float | str, ...], ...]":
         """The archived ``mpm`` rows (ADR 0134 D2), the arguments after
         the token, in emit order."""
@@ -2606,6 +2616,7 @@ class OpenSeesModel(_WeakReferenceable):
             get_backend_info,
         )
 
+        self._refuse_aem_replay("live")
         # ADR 0134 D1/D7: MPM is deck-only; refuse before the wipe.
         if self._mpm_rows():
             raise RuntimeError(
