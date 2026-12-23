@@ -77,8 +77,11 @@ class SurfaceMassDef(MassDef):
 
     ``rotational`` (optional) attaches a fixed rotational inertia
     triple ``(Ixx, Iyy, Izz)`` to **every** node receiving mass from
-    this def.  apeGmsh does not derive rotational inertia from
-    ``areal_density`` — the user supplies the value.
+    this def; the user supplies the value.
+
+    ``derive_rotational`` (optional, default ``False``) computes the
+    per-node values from the element shape functions instead.  See
+    :class:`VolumeMassDef` for the formula and what it guarantees.
     """
     kind: str = field(init=False, default="surface")
     areal_density: float = 0.0
@@ -96,22 +99,23 @@ class VolumeMassDef(MassDef):
 
     ``rotational`` (optional) attaches a fixed rotational inertia
     triple ``(Ixx, Iyy, Izz)`` to **every** node receiving mass from
-    this def.  apeGmsh does not derive rotational inertia from
-    ``density × volume`` — that would need a moment-of-inertia
-    integration over the element, which is element-shape aware.
-    Until that's implemented, this kwarg lets the user attach a
-    pre-computed rotational inertia uniformly.
+    this def; the user supplies the value.
 
     ``derive_rotational`` (optional, default ``False``) instead
     *computes* per-node rotational inertia from the element shape
     functions: ``I_xx^(I) = ∫ρ N_I (y²+z²) dV − M_I (y_I²+z_I²)``
-    (and cyclic), the about-node parallel-axis form whose assembled
-    sum reproduces the continuum rigid-rotation kinetic energy
-    exactly.  Requires ``reduction='consistent'`` and is mutually
-    exclusive with a fixed ``rotational=`` tuple.  Per-node emitted
-    values may be negative (they are parallel-axis corrections, not
-    standalone inertias); the physical guarantee is on the assembled
-    total.
+    (and cyclic), with ``x, y, z`` measured from the mean of the
+    element's node coordinates.  The values do not depend on where the
+    model sits relative to the global origin.  Together with the nodal
+    masses they reproduce the continuum rotary inertia about any point
+    exactly on affine elements (straight-sided triangles and tets,
+    parallelograms, parallelepipeds).  On other quads and hexes, and on
+    curved order-2 elements, a small error remains; it falls as the
+    mesh is refined.  Requires ``reduction='consistent'`` and is
+    mutually exclusive with a fixed ``rotational=`` tuple.  Per-node
+    values are usually negative (they are parallel-axis corrections,
+    not standalone inertias); the physical guarantee is on the
+    assembled total.
 
     Note
     ----
