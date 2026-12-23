@@ -287,6 +287,9 @@ export function ungroupedElementsOf(s: State): DeclPath[] {
   return Object.values(s.decls).filter((d) => d.element?.groups.length === 0).map((d) => d.path);
 }
 
+/** The elements a physical group colours: those a hidden group takes, and a shown one gives back. */
+export const colouredBy = (s: State, group: DeclPath): DeclPath[] => elementsOfDecl(s, group).filter((e) => colourGroupOfElement(s, s.decls[e]!) === group);
+
 /**
  * What an isolate of physical groups hides, so that exactly their elements stay drawn (ADR 0145 D7): the elements in no
  * group (#3421), and every other group. A hidden group takes the elements it colours, so a group that colours one of
@@ -298,7 +301,7 @@ export function hiddenByIsolate(s: State, groups: readonly DeclPath[]): DeclPath
   const out = new Set<DeclPath>();
   for (const d of Object.values(s.decls)) {
     if (d.kind !== "physical_group" || keep.has(d.path)) continue;
-    const own = elementsOfDecl(s, d.path).filter((e) => colourGroupOfElement(s, s.decls[e]!) === d.path);
+    const own = colouredBy(s, d.path);
     if (own.some((e) => drawn.has(e))) for (const e of own) drawn.has(e) || out.add(e);
     else out.add(d.path);
   }

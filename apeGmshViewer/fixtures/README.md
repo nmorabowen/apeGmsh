@@ -238,8 +238,9 @@ $env:PYTHONPATH = "src"
 A two-bay, two-storey frame of 22 line cells whose physical groups share
 elements, as office models' do: `Frames` holds every member but one, `Beams`
 and `Storey 1` share the first storey's beams, and `Roof beam` lies inside
-`Beams`. One member is in no group. No results. `test/contract/isolateGroups.test.ts`
-isolates every combination of the four (#3421).
+`Beams`. `Corner` and `Left line` are of one size and share a column, the tie
+the colour breaks by name. One member is in no group. No results. `test/contract/isolateGroups.test.ts`
+isolates every combination of the six (#3421).
 
 ```powershell
 $env:PYTHONPATH = "src"

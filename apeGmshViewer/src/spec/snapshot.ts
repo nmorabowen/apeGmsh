@@ -454,11 +454,11 @@ export function viewShotOf(s: State, pose: CameraPose): { shot: SpecShot; outsid
   const deform: SpecShot["deform"] = s.deform.on && results ? { scale: s.deform.scale, ghost: false } : null;
 
   const hidden = new Set(s.visibility.hidden);
-  // An isolate is what hides exactly this: of the groups drawn whole.
+  // An isolate leaves drawn exactly what is: of the groups drawn whole.
   const off = hiddenElementsOf(s);
   const kept = hidden.size > 0 ? groupPaths(s).filter((p) => !hidden.has(p) && !elementsOfDecl(s, p).some((e) => off.has(e))) : [];
-  const would = kept.length > 0 ? hiddenByIsolate(s, kept) : [];
-  const isolates = would.length > 0 && would.length === hidden.size && would.every((p) => hidden.has(p));
+  const would = kept.length > 0 ? hiddenElementsOf({ ...s, visibility: { ...s.visibility, hidden: hiddenByIsolate(s, kept) } }) : null;
+  const isolates = would !== null && would.size === off.size && [...would].every((p) => off.has(p));
   if (hidden.size > 0 && !isolates) outside.push(`${hidden.size} hidden declarations that are not an isolate of physical groups`);
 
   const cuts = s.clip.applyCuts ? s.clip.planes.filter((p) => p.active) : [];

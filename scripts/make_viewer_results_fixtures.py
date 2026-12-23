@@ -977,7 +977,7 @@ def building_fixtures(out_dir: Path) -> None:
 
 def overlap_fixture(out_dir: Path) -> None:
     """``overlap_groups.h5``: a two-bay frame whose groups share elements, as office models' do (a storey, all beams, all frames)."""
-    with apeGmsh(model_name="overlap_groups", verbose=False) as g:
+    with apeGmsh(model_name="overlap_groups", save_to=SESSION_DIR / "overlap_groups.h5", verbose=False) as g:
         geo = g.model.geometry
         pts = {(i, k): geo.add_point(3.0 * i, 0.0, 3.0 * k) for i in range(3) for k in range(3)}
         col = {(i, k): geo.add_line(pts[i, k], pts[i, k + 1]) for i in range(3) for k in range(2)}
@@ -989,6 +989,9 @@ def overlap_fixture(out_dir: Path) -> None:
         g.physical.add(1, [*beam.values()], name="Beams")
         g.physical.add(1, [t for (_, k), t in col.items() if k == 0] + [t for (_, k), t in beam.items() if k == 1], name="Storey 1")
         g.physical.add(1, [beam[0, 2]], name="Roof beam")
+        # Two of one size that share a member: the tie the colour breaks by name.
+        g.physical.add(1, [col[0, 0], col[0, 1]], name="Left line")
+        g.physical.add(1, [col[0, 0], beam[0, 1]], name="Corner")
         g.mesh.generation.generate(dim=1)
         fem = g.mesh.queries.get_fem_data(dim=1)
     fem.to_h5(str(out_dir / "overlap_groups.h5"), model_name="overlap_groups")

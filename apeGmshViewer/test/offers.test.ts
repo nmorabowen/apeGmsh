@@ -466,7 +466,7 @@ test("#3421: an isolate of groups hides the elements in no group, reads back as 
   const row = legendOf(h.store.get()).find((e) => e.decl === null)!;
   h.store.dispatch({ type: "isolate", decls: [groups[0]!] });
   const drawn = () => [legendRowHidden(h.store.get(), row), loose.filter((e) => hiddenElementsOf(h.store.get()).has(e)).length];
-  const decls = legendRowDecls(h.store.get(), row, true);
+  const decls = legendRowDecls(h.store.get(), row);
   assert.deepEqual(drawn(), [true, 18]);
   h.store.dispatch({ type: "setHidden", decls, hidden: false });
   assert.deepEqual(drawn(), [false, 0]);
