@@ -3813,14 +3813,16 @@ class LadrunoConcrete3D(NDMaterial):
         Supplying both an explicit ``e`` and a non-default ``kupfer`` is a
         construction error.
     Df
-        Dilatancy / flow-shape factor (``-Df``; ``> 0``, default 1.0, the
-        fork's constructor default). Always emitted, so the deck runs the
-        value Python reports even if the fork default changes.
+        Dilatancy / flow-shape factor (``-Df``; ``> 0``, default 0.85, the
+        CDPM2 value and the fork's parser default). Always emitted, so the
+        deck runs the value Python reports even if the fork default changes.
     As
         Compression-ductility amplitude (``-As``; ``>= 1``, default 2.0).
     hardening
         Pre-peak hardening ``(qh0, Hp)`` (``-hardening``; default
-        ``(0.3, 0.5)``, the fork's constructor default). Always emitted.
+        ``(0.3, 0.01)``, the CDPM2 values and the fork's parser default).
+        Always emitted. apeGmsh defaulted to ``Df = 1.0`` / ``Hp = 0.5``
+        before; pass those to reproduce an older run.
     ductility
         Compression post-peak ductility coefficients
         ``(Ah, Bh, Ch, Dh)`` (``-ductility``; default
@@ -3886,10 +3888,10 @@ class LadrunoConcrete3D(NDMaterial):
     Gc: float | None = None
     e: float | None = None
     kupfer: float = 1.16
-    Df: float = 1.0
+    Df: float = 0.85
     As: float = 2.0
     rho: float = 0.0
-    hardening: tuple[float, float] = (0.3, 0.5)
+    hardening: tuple[float, float] = (0.3, 0.01)
     ductility: tuple[float, float, float, float] = (0.08, 0.003, 2.0, 1.0e-6)
     lch: float = 1.0
     auto_regularize: bool = False
@@ -4118,10 +4120,8 @@ class LadrunoConcrete3D(NDMaterial):
         cites each source); any of them can be overridden by keyword.
         ``units`` is an explicit preset (``"MPa-mm-N"``, ``"Pa-m-N"``,
         ``"kPa-m-kN"``, ``"psi-in-lbf"``, ``"ksi-in-kip"``). The CDPM2
-        ``Df = 0.85`` / ``Hp = 0.01`` differ from the fork's constructor
-        defaults and reach the deck because ``-Df`` / ``-hardening`` are
-        always emitted. ``flow_potential`` is left to the build (the pinned
-        fork does not parse ``-flowPotential``).
+        ``Df = 0.85`` / ``Hp = 0.01`` are the constructor's defaults too.
+        ``flow_potential`` is left to the build.
         """
         params = _laws.fib_mc2010_concrete_params(
             fc, units=units, aggregate=aggregate
@@ -4229,7 +4229,11 @@ class _LadrunoRC(NDMaterial):
         the stronger ones; emitted here verbatim as set.
     agg, crack_strain, crack_spacing, lch, beta_sr_min
         Interlock geometry / state inputs (``-agg`` 16.0, ``-crackStrain``
-        0, ``-crackSpacing`` 0, ``-lch`` 0, ``-betaSrMin`` 0.01).
+        0, ``-crackSpacing`` 0, ``-lch`` 0, ``-betaSrMin`` 0.01). Interlock
+        needs ``crack_spacing`` or ``lch`` (in the model's length unit):
+        with neither, the fork takes a crack spacing of 1.0 unit (not the
+        element size), so construction raises ``ValueError``.
+        ``shear_retention="rots"`` skips the fixed crack and needs neither.
     shear_retention, shear_ret_factor
         Crack-shear retention curve ``{"mcft" (default), "const", "dsfm",
         "rots"}`` (``-shearRetention``) and the ``const``-mode retention
@@ -4471,6 +4475,18 @@ class _LadrunoRC(NDMaterial):
             raise ValueError(
                 f"{self._type}: tens_stiff must be one of "
                 f"{sorted(_TENS_STIFF)}, got {self.tens_stiff!r}"
+            )
+        # The fork builds the crack width from crack_spacing, else lch, else
+        # 1.0 length unit (LadrunoRCKernel.h); "rots" never builds it.
+        fixed_crack = (
+            self.interlock or self.cyclic or self.xcrack
+            or self.shear_retention in ("const", "dsfm")
+        ) and self.shear_retention != "rots"
+        if fixed_crack and self.crack_spacing <= 0 and self.lch <= 0:
+            raise ValueError(
+                f"{self._type}: aggregate interlock needs a crack spacing. "
+                "Pass crack_spacing (or lch) in the model's length unit; "
+                "without it the fork assumes 1.0 length unit."
             )
         if (
             self.tens_stiff == "vc"

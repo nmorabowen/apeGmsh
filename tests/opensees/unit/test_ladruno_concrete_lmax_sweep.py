@@ -27,7 +27,7 @@ from apeGmsh.opensees.material.nd import (
 )
 
 # l_max_t = (20/21) E Gf / ft^2 = (20/21) * 30000 * 0.1 / 9 = 317.46 mm;
-# l_max_c = 2 E Gc / (fc^2 (1 + Hp)) = 2 * 30000 * 25 / (900 * 1.5) = 1111 mm.
+# l_max_c = 2 E Gc / (fc^2 (1 + Hp)) = 2 * 30000 * 25 / (900 * 1.01) = 1650 mm.
 _E, _FC, _FT, _GF = 30_000.0, 30.0, 3.0, 0.1
 _LMAX_T = (20.0 / 21.0) * _E * _GF / _FT**2
 
