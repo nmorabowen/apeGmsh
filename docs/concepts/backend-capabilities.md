@@ -344,8 +344,14 @@ with ops.pattern.Plain(series=ramp) as p:
 - `wall.time_step()` is a safe explicit step for the undamped blocks.
 - Finite elements beside blocks are not joined to them yet, and a model with
   blocks cannot be partitioned or replayed from `model.h5`.
-- A mesh that is not a regular quad grid is too soft: about 19% on right
-  triangles. Refining does not help.
+- Give the material's `G`. The mesher doubles the shear springs wherever blocks
+  form a grid, because blocks in a grid turn when it is sheared, and leaves them in a
+  single row, such as a column one block wide. This needs a Ladruno build with
+  `-gridShear` (nmorabowen/OpenSees#1430); an older one refuses it by name.
+- Use four or more blocks across a member where shear matters. In shear, four are
+  3% too stiff, two are 12% and one is 20%. For one across, use quads, not
+  triangles. Courses of blocks offset by half a block are too stiff along the
+  course, by 25% for square blocks.
 
 Read block and interface results with `results.aem`.
 
