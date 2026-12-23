@@ -42,6 +42,12 @@ _BEAM_NODAL_3D_LOCAL: tuple[str, ...] = (
     "nodal_resisting_moment_local_y",
     "nodal_resisting_moment_local_z",
 )
+_LINE_STATION_2D: frozenset[str] = frozenset(
+    {"axial_force", "shear_y", "bending_moment_z"},
+)
+_LINE_STATION_3D: frozenset[str] = _LINE_STATION_2D | {
+    "shear_z", "torsion", "bending_moment_y",
+}
 
 
 @dataclass(frozen=True)
@@ -545,6 +551,15 @@ def _select_time_row(arr: ndarray, step: int) -> ndarray:
     return arr[step]
 
 
+def _stage_lists_beam_forces(results: Results, stage_id: str) -> bool:
+    """Whether a stage lists a component set the extraction can read."""
+    avail = set(results.elements.available_components(stage=stage_id))
+    if "localForce" in avail or avail.issuperset(_BEAM_NODAL_2D_LOCAL):
+        return True
+    stations = results.elements.line_stations.available_components(stage=stage_id)
+    return _LINE_STATION_2D.issubset(stations)
+
+
 def _extract_beam_local_forces(
     results: Results, step: int,
 ) -> dict[int, ndarray]:
@@ -625,12 +640,7 @@ def _extract_beam_local_forces(
         line_st = getattr(elems, "line_stations", None)
         if line_st is not None:
             ls_avail = set(line_st.available_components())
-            req_3d = {
-                "axial_force", "shear_y", "shear_z",
-                "torsion", "bending_moment_y", "bending_moment_z",
-            }
-            req_2d = {"axial_force", "shear_y", "bending_moment_z"}
-            if req_3d.issubset(ls_avail):
+            if _LINE_STATION_3D.issubset(ls_avail):
                 s_n = line_st.get(component="axial_force", time=step)
                 s_vy = line_st.get(component="shear_y", time=step)
                 s_vz = line_st.get(component="shear_z", time=step)
@@ -668,7 +678,7 @@ def _extract_beam_local_forces(
                     )
                 if out:
                     return out
-            elif req_2d.issubset(ls_avail):
+            elif _LINE_STATION_2D.issubset(ls_avail):
                 s_n = line_st.get(component="axial_force", time=step)
                 s_vy = line_st.get(component="shear_y", time=step)
                 s_mz = line_st.get(component="bending_moment_z", time=step)
@@ -795,14 +805,21 @@ def reconstruct_beam_span_diagrams(
     -------
     dict
         One :class:`BeamSpanDiagram` per beam element; empty when the results
-        hold no beam end forces. A file the reader refuses, or a file with no
-        single stage to read, raises the reader's own error instead.
+        hold no beam end forces in any stage. A file the reader refuses raises
+        the reader's own error instead. So does a file with several stages, none
+        picked, when at least one of them lists beam end forces.
     """
     resolved_model = model if model is not None else results.model
 
     ndm = 3
     if resolved_model is not None and getattr(resolved_model, "ndm", None) is not None:
         ndm = int(resolved_model.ndm)  # type: ignore[arg-type]
+
+    # With several stages and none picked the read below raises. That is wrong
+    # when no stage has a beam to draw: the answer is empty whichever is picked.
+    if results._stage_id is None and len(results.stages) > 1:
+        if not any(_stage_lists_beam_forces(results, s.id) for s in results.stages):
+            return {}
 
     local_forces = _extract_beam_local_forces(results, step=step)
     if not local_forces:

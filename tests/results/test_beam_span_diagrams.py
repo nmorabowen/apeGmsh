@@ -350,6 +350,10 @@ class _StubLineStationsComposite:
 
 
 class _StubResults:
+    # One stage, nothing to pick: the diagrams read it as it is.
+    _stage_id = None
+    stages = ("only",)
+
     def __init__(
         self,
         *,
@@ -1089,12 +1093,67 @@ class TestRefusalsReachTheCaller:
             picked = results.stage(results.stages[0].id)
             assert list(reconstruct_beam_span_diagrams(picked)) == [1]
 
+    @pytest.mark.parametrize("components", [
+        ("elements", {"localForce"}),
+        ("elements", {"nodal_resisting_force_local_x",
+                      "nodal_resisting_force_local_y",
+                      "nodal_resisting_moment_local_z"}),
+        ("line_stations", {"axial_force", "shear_y", "bending_moment_z"}),
+    ], ids=["localForce", "nodal", "line_stations"])
+    def test_one_stage_of_several_with_beam_forces_asks_for_it(
+        self, components: "tuple[str, set[str]]", monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Only the last stage lists beam end forces, in each of the forms the
+        extraction reads. ``{}`` would hide it."""
+        level, names = components
+        path = _LADRUNO.parent / "mpm" / "particles_two_stages_v1m2.ladruno"
+        with Results.from_ladruno(path) as results:
+            last = results.stages[-1].id
+            monkeypatch.setattr(
+                results._reader, "available_components",
+                lambda sid, asked: sorted(names)
+                if sid == last and asked.value == level else [])
+            with pytest.raises(RuntimeError, match="Multiple stages present"):
+                reconstruct_beam_span_diagrams(results)
+
+    @pytest.mark.parametrize("level", ["elements", "line_stations"])
+    def test_a_refusal_in_one_stage_of_several(
+        self, level: str, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A stage that cannot be listed is not a stage with no beams."""
+        path = _LADRUNO.parent / "mpm" / "particles_two_stages_v1m2.ladruno"
+        with Results.from_ladruno(path) as results:
+            last = results.stages[-1].id
+            listing = results._reader.available_components
+
+            def refuse_at(stage_id: str, asked: Any) -> list[str]:
+                if stage_id == last and asked.value == level:
+                    return _refuse()
+                return listing(stage_id, asked)
+
+            monkeypatch.setattr(results._reader, "available_components", refuse_at)
+            with pytest.raises(_Refused, match="refused by name"):
+                reconstruct_beam_span_diagrams(results)
+
 
 class TestNothingToDrawIsEmpty:
     @pytest.mark.parametrize("name", ["quad2d", "truss2d", "fiberbeam"])
     def test_a_file_with_no_beam_end_forces(self, name: str) -> None:
         with Results.from_ladruno(_LADRUNO / f"{name}.ladruno") as results:
             assert reconstruct_beam_span_diagrams(results) == {}
+
+    @pytest.mark.parametrize("name", [
+        "mpm/particles_two_stages_v1m2.ladruno",
+        "ladruno_killed/killed_swmr.ladruno",
+    ])
+    def test_several_stages_with_no_beam_end_forces(self, name: str) -> None:
+        """Committed files with two and four stages, none picked: no stage has
+        a beam to draw, so there is nothing to pick."""
+        with Results.from_ladruno(_LADRUNO.parent / name) as results:
+            assert len(results.stages) > 1
+            assert reconstruct_beam_span_diagrams(results) == {}
+            for stage in results.stages:
+                assert reconstruct_beam_span_diagrams(results.stage(stage.id)) == {}
 
     def test_results_with_no_bound_model_draw_without_span_loads(self) -> None:
         """No model: lengths come from the FEM and the only loads are the
