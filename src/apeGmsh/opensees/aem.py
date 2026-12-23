@@ -97,6 +97,10 @@ class Concrete:
                ("G", "tau0", "mu", "residual_shear", "min_stiffness"))
         if self.eps_cu < self.eps_c0:
             raise ValueError("Concrete.eps_cu must be at least eps_c0")
+        if self.E * self.eps_c0 < self.fc * (1.0 - 1.0e-9):
+            raise ValueError(
+                f"Concrete cannot reach fc={self.fc:g} at eps_c0={self.eps_c0:g} with "
+                f"E={self.E:g}: E * eps_c0 must be at least fc")
 
     @property
     def longest_spring(self) -> float:

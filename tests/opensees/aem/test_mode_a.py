@@ -303,7 +303,7 @@ def test_a_refused_call_leaves_nothing_behind() -> None:
 
 
 @pytest.mark.parametrize("bad", [{"ft": 0.0}, {"Gf": -1.0}, {"E": float("nan")}, {"mu": -0.1},
-                                 {"eps_cu": 0.001}, {"w_sep": "2"}])
+                                 {"eps_cu": 0.001}, {"E": 1.4e10}, {"w_sep": "2"}])
 def test_concrete_refuses_bad_values(bad: dict[str, object]) -> None:
     good = {"E": E, "G": G, "ft": 2.5e6, "fc": 30e6, "Gf": 100.0, "w_sep": 2e-3, "tau0": 3e6,
             "mu": 0.7}
