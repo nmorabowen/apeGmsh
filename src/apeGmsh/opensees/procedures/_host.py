@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from .._internal.build.element_emit import ElementTagMode
     from .._internal.types import Primitive
     from ..pattern.pattern import Plain
-    from .._target import OpenSeesCapabilities
+    from .._target import OpenSeesCapabilities, OpenSeesTarget
     from ..apesees import BuiltModel
     from ..emitter.live import LiveOpsEmitter
     from ...cuts import SectionCutDef, SectionSweepDef
@@ -47,6 +47,7 @@ class _ProcedureHost:
         _fem: "FEMData"
         _provenance: "ProvenanceStore"
         _live_emitter: "LiveOpsEmitter | None"
+        _opensees: "OpenSeesTarget | None"
         _primitives: list[Primitive]
         _names: dict[str, Primitive]
         _default_orientation: "Orientation | None"
