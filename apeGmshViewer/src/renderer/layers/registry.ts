@@ -25,6 +25,7 @@
 
 import type * as THREE from "three";
 import type { BlobStore } from "../../state/blobs.ts";
+import { deformView } from "../../state/selectors.ts";
 import type { Event, LayerFailure, State } from "../../state/types.ts";
 import { CapLayer } from "../caps.ts";
 import { CracksLayer } from "../cracks.ts";
@@ -489,6 +490,17 @@ function valueAt(r: Read, s: State, x: SceneInputs, v: ViewportInputs): unknown 
 type SyncKind = "build" | "update";
 
 /** One viewport's layers: made once, synced on their declared reads, disposed together. */
+/** Whether the step shown, or its displacement while the deformed shape shows, is still to come (a failed read is not). */
+function awaitsStep(s: State, x: SceneInputs): boolean {
+  const at = s.phase?.at;
+  if (!s.mesh || at?.kind !== "results" || !s.results?.stages[at.stage] || s.artifacts.results?.status !== "ready") return false;
+  const isShown = (r: { stage: number; step: number } | null) => r?.stage === at.stage && r.step === at.step;
+  if (s.resultStep?.status === "failed" && isShown(s.resultStep)) return false;
+  if (!isShown(x.held.step)) return true;
+  const d = deformView(s);
+  return d.state === "loading" || ((d.state === "ready" || d.state === "partial") && x.held.displacement?.key !== d.keys.disp);
+}
+
 export class LayerSet<S extends Specs = typeof LAYER_SPECS> {
   readonly specs: S;
   readonly layers: LayersOf<S>;
@@ -500,6 +512,7 @@ export class LayerSet<S extends Specs = typeof LAYER_SPECS> {
   /** what the last sync of each layer that is failing threw */
   private readonly failing = new Map<keyof S, LayerFailure>();
   private readonly failed: (label: string, err: unknown) => void;
+  private last: [State, SceneInputs, LayerContext] | null = null;
 
   /** `failed` hears each throw, once the layer is hidden; a set given none throws it, so it stops who synced. */
   constructor(specs: S, failed: (label: string, err: unknown) => void = (_, err) => { throw err; }) {
@@ -524,11 +537,16 @@ export class LayerSet<S extends Specs = typeof LAYER_SPECS> {
    * Sync every layer whose declared reads were replaced since its last sync: a build when a structure read was (or on
    * its first sync), an update in place when only cursor reads were. A layer that throws is hidden, and built again when
    * one of its reads is replaced; the ones after it are built again with it, as they draw in the order they were built.
+   * Not while the step's data is on its way: a layer then keeps what it shows or draws nothing, so the one that failed
+   * would pass for drawn, and one built again would have nothing to keep.
    */
   sync(s: State, x: SceneInputs, c: LayerContext): void {
+    this.last = [s, x, c];
+    const retry = this.failing.size > 0 && !awaitsStep(s, x);
     let recovered = false;
     for (const [name, spec] of Object.entries(this.specs) as [keyof S, LayerSpec][]) {
       const failing = this.failing.has(name);
+      if (failing && !retry) continue;
       const reads = this.reads[name];
       const was = this.keys.get(name);
       const key = new Array<unknown>(reads.length);
@@ -558,6 +576,16 @@ export class LayerSet<S extends Specs = typeof LAYER_SPECS> {
         this.failing.delete(name);
         recovered = true;
       }
+    }
+  }
+
+  /** Run what a layer draws outside its sync (the line diagram on a camera move): a throw fails the layer as its sync's would. */
+  guard(name: keyof S, draw: () => void): void {
+    try {
+      draw();
+    } catch (err) {
+      if (!this.last) throw err;
+      this.fail(name, err, ...this.last);
     }
   }
 

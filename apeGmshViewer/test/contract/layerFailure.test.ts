@@ -145,7 +145,7 @@ for (const [model, results, stage, setup] of FIXTURES) {
           real(l, s, x, c);
           boom();
         }],
-        ...[0.3, 0.6, 1].map((f): [string, (real: LayerSpec["sync"]) => LayerSpec["sync"]] => {
+        ...[0.3, 0.6, 0.9].map((f): [string, (real: LayerSpec["sync"]) => LayerSpec["sync"]] => {
           const k = Math.max(1, Math.round(f * last));
           return [`at read ${k} of ${last}`, (real) => reading(real, (n) => void (n >= k && boom()))];
         }),
@@ -185,6 +185,117 @@ for (const [model, results, stage, setup] of FIXTURES) {
     assert.deepEqual(failures, [], failures.join("\n"));
   });
 }
+
+/** The layers drawn at every look and every dispatch while `run` runs, and every failure the store named meanwhile (`none` for none). */
+async function watched(r: Awaited<ReturnType<typeof rig>>, events: readonly Event[]) {
+  const layers = r.v.viewport.layers.layers as unknown as Record<LayerName, { root: { visible: boolean } }>;
+  const visible = () => SPECS.map(([name]) => name).filter((name) => layers[name].root.visible);
+  let kept = visible();
+  const named = new Set<string>();
+  const look = () => {
+    const now = visible();
+    kept = kept.filter((name) => now.includes(name));
+    named.add(r.h.store.get().layerFailures.map((f) => f.layer).join() || "none");
+  };
+  const stop = r.h.store.subscribe(look);
+  for (const e of events) r.h.store.dispatch(e);
+  await settle(r.h, r.v.viewport, "a step watched", () => {
+    r.v.frames.flush();
+    look();
+  });
+  stop();
+  return { kept, named: [...named] };
+}
+
+for (const [model, results, setup] of [
+  ["ladruno_cracks3d.h5", "ladruno_cracks3d.ladruno", []],
+  ["ladruno_springs3d.h5", "ladruno_springs3d.ladruno", []],
+  ["ladruno_hinges3d.h5", "ladruno_hinges3d.ladruno", []],
+  ["contour_staged.h5", "contour_staged.results.h5", [CONTOUR]],
+] as [string, string, Event[]][]) {
+  test(`${model}: a layer that throws at every step stays named while the next step is read, and the others stay on screen`, async () => {
+    const r = await rig(model, results, [...setup, STEP(0, 0)]);
+    const steps = r.h.store.get().results!.stages[0]!.time.length;
+    const healthy = [await watched(r, [STEP(0, 1)]), await watched(r, [STEP(0, 2 % steps)])];
+    await r.go("the start", [STEP(0, 0)]);
+    const wrong: string[] = [];
+    let tried = 0;
+    for (const [name, spec] of SPECS) {
+      const l = r.v.viewport.layers.layers[name] as { root: { visible: boolean } };
+      if (!l.root.visible) continue;
+      tried++;
+      // It throws when it has drawn something, and not while it waits with nothing on screen.
+      const sync = (real: LayerSpec["sync"]): LayerSpec["sync"] => (layer, s, x, c) => {
+        real(layer, s, x, c);
+        if (layer.root.visible) boom();
+      };
+      const lost = (was: { kept: LayerName[] }, now: { kept: LayerName[] }) => was.kept.filter((n) => n !== name && !now.kept.includes(n)).join();
+      await planted(spec, sync, async () => {
+        await r.go("it fails", [STEP(0, 1)]);
+        const at2 = await watched(r, [STEP(0, 2 % steps)]);
+        if (lost(healthy[1]!, at2)) wrong.push(`${name} failing: ${lost(healthy[1]!, at2)} left the screen`);
+        if (at2.named.join("; ") !== spec.label) wrong.push(`${name} failing: the store said ${at2.named.join("; ")}`);
+      });
+      await r.go("back", [STEP(0, 0)]);
+      await planted(spec, sync, () => r.go("it fails", [{ type: "setDeformScale", scale: 3 }]));
+      const back = await watched(r, [STEP(0, 1)]);
+      if (lost(healthy[0]!, back)) wrong.push(`${name} coming back: ${lost(healthy[0]!, back)} left the screen`);
+      if (r.h.store.get().layerFailures.length || !l.root.visible) wrong.push(`${name} did not come back`);
+      await r.go("the start", [STEP(0, 0), { type: "setDeformScale", scale: 5 }]);
+    }
+    assert.ok(tried > 5, `${tried} layers drew`);
+    assert.deepEqual(wrong, []);
+  });
+}
+
+test("two layers fail together: each is named, and one comes back while the other stays out", async () => {
+  const { h, v, go } = await rig("ladruno_hinges3d.h5", "ladruno_hinges3d.ladruno", [STEP(0, 0)]);
+  const { vectors, hinges } = LAYER_SPECS as unknown as Record<"vectors" | "hinges", LayerSpec>;
+  const said = () => h.store.get().layerFailures.map((f) => f.layer);
+  await planted(vectors, () => boom, async () => {
+    await planted(hinges, () => boom, () => go("both fail", [STEP(0, 1)]));
+    assert.deepEqual(said(), ["vectors", "hinges"]);
+    await go("the hinges come back", [STEP(0, 2)]);
+    assert.deepEqual([said(), v.viewport.hinges.root.visible, v.viewport.vectors.root.visible], [["vectors"], true, false]);
+  });
+  await go("the vectors come back", [STEP(0, 1)]);
+  assert.deepEqual([said(), v.viewport.hinges.root.visible, v.viewport.vectors.root.visible], [[], true, true]);
+});
+
+test("a layer that cannot even forget what it drew is hidden and named", async () => {
+  const { h, v, go } = await rig("ladruno_hinges3d.h5", "ladruno_hinges3d.ladruno", [STEP(0, 0)]);
+  const it = LAYER_SPECS.hinges as { sync: LayerSpec["sync"] }, real = it.sync;
+  it.sync = boom;
+  try {
+    await go("it fails", [STEP(0, 1)]);
+  } finally {
+    it.sync = real;
+  }
+  assert.deepEqual([v.viewport.hinges.root.visible, h.store.get().layerFailures], [false, [{ layer: "hinges", why: "planted" }]]);
+  await go("the next step", [STEP(0, 2)]);
+  assert.deepEqual([v.viewport.hinges.root.visible, h.store.get().layerFailures], [true, []]);
+});
+
+test("the line diagram's redraw on a camera move is under the same guard: the frame is drawn without it", async () => {
+  const { h, v, go } = await rig("ladruno_hinges3d.h5", "ladruno_hinges3d.ladruno", [STEP(0, 0), { type: "setLineDiagramPlane", plane: "screen" }]);
+  const diagram = v.viewport.lineDiagram as unknown as { root: { visible: boolean }; syncHoverNeedle?: () => void; onCameraChange(): boolean };
+  assert.ok(diagram.root.visible);
+  diagram.syncHoverNeedle = boom;
+  const turn = () => {
+    v.viewport.camera.rotateY(0.3);
+    v.viewport.camera.updateMatrixWorld();
+    return diagram.onCameraChange();
+  };
+  assert.ok(turn());
+  const before = v.renderer.renders;
+  v.viewport.renderNow();
+  assert.ok(v.renderer.renders > before, "the frame was drawn");
+  await go("the report", []);
+  assert.deepEqual([diagram.root.visible, h.store.get().layerFailures], [false, [{ layer: "line diagram", why: "planted" }]]);
+  delete diagram.syncHoverNeedle;
+  await go("the next step", [STEP(0, 1)]);
+  assert.deepEqual([diagram.root.visible, h.store.get().layerFailures], [true, []]);
+});
 
 test("every registered layer was made to throw on some fixture", () => {
   assert.deepEqual(SPECS.map(([name]) => name).filter((name) => !thrown.has(name)), []);
