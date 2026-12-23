@@ -11,6 +11,9 @@ import { basename, isAbsolute, join } from "node:path";
 import { after, test } from "node:test";
 import { LAYER_SPECS, type LayerContext, type LayerSpec } from "../../src/renderer/layers/registry.ts";
 import type { SceneInputs } from "../../src/renderer/sceneInputs.ts";
+import { takeShots, type RenderDeps } from "../../src/renderer/agentRender.ts";
+import { describeSet } from "../../src/spec/describe.ts";
+import { validateSpec } from "../../src/spec/spec.ts";
 import { viewVerdict } from "../../src/spec/verdict.ts";
 import { layerFailureLine, refusalsOf } from "../../src/state/selectors.ts";
 import type { Event, State } from "../../src/state/types.ts";
@@ -299,6 +302,38 @@ test("the line diagram's redraw on a camera move is under the same guard: the fr
 
 test("every registered layer was made to throw on some fixture", () => {
   assert.deepEqual(SPECS.map(([name]) => name).filter((name) => !thrown.has(name)), []);
+});
+
+test("a still is refused for the layer that fails at its step, and the stills of the next steps are drawn", async () => {
+  const { h, v } = await rig("contour_staged.h5", "contour_staged.results.h5", [CONTOUR, STEP(0, 0)]);
+  const stage = h.store.get().results!.stages.findIndex((st) => st.name === "unprop");
+  const shot = (step: number) => ({ name: `s${step}`, stage: "unprop", step, contour: { field: "displacement", component: "displacement_z" }, deform: { scale: 5 } });
+  const spec = validateSpec({ spec: "apegmsh-view/1", files: { model: "m.h5" }, size: [800, 600], shots: [0, 1, 2, 3].map(shot) });
+  if (!spec.ok) throw new Error(spec.reason);
+  const deps = {
+    store: h.store,
+    blobs: h.blobs,
+    effects: h.effects,
+    viewport: v.viewport,
+    bridge: { renderCapture: async (name: string) => ({ path: name, width: 800, height: 600 }) },
+    layout: { apply: () => {}, inLayout: () => [] },
+    columns: () => ({ combination: null, userResult: null, difference: null }),
+  } as unknown as RenderDeps;
+  const frame = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => setTimeout(() => cb(0), 0)) as unknown as typeof requestAnimationFrame;
+  const atStep1 = (real: LayerSpec["sync"]): LayerSpec["sync"] => (l, s, x, c) => {
+    real(l, s, x, c);
+    if (x.held.step?.stage === stage && x.held.step.step === 1) boom();
+  };
+  try {
+    await planted(LAYER_SPECS.surfaces as unknown as LayerSpec, atStep1, async () => {
+      const shots = await takeShots(deps, spec.spec, describeSet(h.store.get(), []), null);
+      assert.deepEqual(shots.map((r) => r.entry.status), ["ok", "refused", "ok", "ok"], shots.map((r) => r.entry.reason).join("; "));
+      assert.match(shots[1]!.entry.reason!, /surfaces \(planted\)/);
+    });
+  } finally {
+    globalThis.requestAnimationFrame = frame;
+  }
 });
 
 test("a still is refused while a layer is not drawn", async () => {

@@ -491,14 +491,14 @@ type SyncKind = "build" | "update";
 
 /** One viewport's layers: made once, synced on their declared reads, disposed together. */
 /** Whether the step shown, or its displacement while the deformed shape shows, is still to come (a failed read is not). */
-function awaitsStep(s: State, x: SceneInputs): boolean {
+export function awaitsStep(s: State, held: Pick<SceneInputs["held"], "step" | "displacement">): boolean {
   const at = s.phase?.at;
   if (!s.mesh || at?.kind !== "results" || !s.results?.stages[at.stage] || s.artifacts.results?.status !== "ready") return false;
   const isShown = (r: { stage: number; step: number } | null) => r?.stage === at.stage && r.step === at.step;
   if (s.resultStep?.status === "failed" && isShown(s.resultStep)) return false;
-  if (!isShown(x.held.step)) return true;
+  if (!isShown(held.step)) return true;
   const d = deformView(s);
-  return d.state === "loading" || ((d.state === "ready" || d.state === "partial") && x.held.displacement?.key !== d.keys.disp);
+  return d.state === "loading" || ((d.state === "ready" || d.state === "partial") && held.displacement?.key !== d.keys.disp);
 }
 
 export class LayerSet<S extends Specs = typeof LAYER_SPECS> {
@@ -542,7 +542,7 @@ export class LayerSet<S extends Specs = typeof LAYER_SPECS> {
    */
   sync(s: State, x: SceneInputs, c: LayerContext): void {
     this.last = [s, x, c];
-    const retry = this.failing.size > 0 && !awaitsStep(s, x);
+    const retry = this.failing.size > 0 && !awaitsStep(s, x.held);
     let recovered = false;
     for (const [name, spec] of Object.entries(this.specs) as [keyof S, LayerSpec][]) {
       const failing = this.failing.has(name);
