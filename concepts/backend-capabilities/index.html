@@ -3907,8 +3907,8 @@ in them is fork-only. See <a href="#stock-engine-defects">Stock engine defects</
 <h2 id="the-fork-only-surface">The fork-only surface<a class="headerlink" href="#the-fork-only-surface" title="Permanent link">&para;</a></h2>
 <h3 id="elements">Elements<a class="headerlink" href="#elements" title="Permanent link">&para;</a></h3>
 <!-- capability-map:elements -->
-<p><code>BezierTet10</code>, <code>BezierTri6</code>, <code>LadrunoBrick</code>, <code>LadrunoBrick20</code>,
-<code>LadrunoCST</code>, <code>LadrunoDispBeamColumn</code>, <code>LadrunoDistributingCoupling</code>,
+<p><code>BezierTet10</code>, <code>BezierTri6</code>, <code>LadrunoAEMInterface2D</code>, <code>LadrunoBrick</code>,
+<code>LadrunoBrick20</code>, <code>LadrunoCST</code>, <code>LadrunoDispBeamColumn</code>, <code>LadrunoDistributingCoupling</code>,
 <code>LadrunoEmbeddedNode</code>, <code>LadrunoEmbeddedRebar</code>, <code>LadrunoForceBeamColumn</code>,
 <code>LadrunoIMKBeam</code>, <code>LadrunoKinematicCoupling</code>, <code>LadrunoLST</code>,
 <code>LadrunoMembrane</code>, <code>LadrunoQuad</code>, <code>LadrunoRigidBody</code>, <code>LadrunoUP</code></p>
@@ -4097,6 +4097,41 @@ build.</p>
 feature: the fork splits them into <code>material &lt;k&gt; &lt;token&gt;</code> per Gauss point.
 The bare spelling records nothing, so <code>ops.recorder.Ladruno</code> / <code>MPCO</code>
 refuse it and name the prefixed form.</p>
+<h3 id="aem-blocks-joined-by-springs">AEM (blocks joined by springs)<a class="headerlink" href="#aem-blocks-joined-by-springs" title="Permanent link">&para;</a></h3>
+<p><code>ops.aem.blocks(regions, materials=, supports=, bars=)</code> turns 2D mesh regions
+into rigid blocks for the Applied Element Method
+(<a href="https://github.com/nmorabowen/apeGmsh/blob/main/architecture/decisions/0146-aem-model-side.md">ADR 0146</a>).
+Each block is a node with its mass, and each face between two blocks is a
+<code>LadrunoAEMInterface2D</code> element, so loads, recorders and the analysis are the
+usual ones, in Tcl, Python and in process.</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">apeGmsh.mesh.aem</span><span class="w"> </span><span class="kn">import</span> <span class="n">AEMRegion</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">apeGmsh.opensees.aem</span><span class="w"> </span><span class="kn">import</span> <span class="n">Concrete</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="n">ops</span> <span class="o">=</span> <span class="n">apeSees</span><span class="p">(</span><span class="n">fem</span><span class="p">,</span> <span class="n">units</span><span class="o">=</span><span class="s2">"N_m_s"</span><span class="p">)</span>
+</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="n">ops</span><span class="o">.</span><span class="n">model</span><span class="p">(</span><span class="n">ndm</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span> <span class="n">ndf</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span>
+</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="n">wall</span> <span class="o">=</span> <span class="n">ops</span><span class="o">.</span><span class="n">aem</span><span class="o">.</span><span class="n">blocks</span><span class="p">(</span>
+</span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a>    <span class="p">[</span><span class="n">AEMRegion</span><span class="p">(</span><span class="s2">"Wall"</span><span class="p">,</span> <span class="n">material</span><span class="o">=</span><span class="s2">"concrete"</span><span class="p">,</span> <span class="n">density</span><span class="o">=</span><span class="mf">2400.0</span><span class="p">,</span> <span class="n">thickness</span><span class="o">=</span><span class="mf">0.2</span><span class="p">)],</span>
+</span><span id="__span-5-8"><a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a>    <span class="n">materials</span><span class="o">=</span><span class="p">{</span><span class="s2">"concrete"</span><span class="p">:</span> <span class="n">Concrete</span><span class="p">(</span><span class="n">E</span><span class="o">=</span><span class="mf">30e9</span><span class="p">,</span> <span class="n">G</span><span class="o">=</span><span class="mf">12.5e9</span><span class="p">,</span> <span class="n">ft</span><span class="o">=</span><span class="mf">2.5e6</span><span class="p">,</span> <span class="n">fc</span><span class="o">=</span><span class="mf">30e6</span><span class="p">,</span>
+</span><span id="__span-5-9"><a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a>                                    <span class="n">Gf</span><span class="o">=</span><span class="mf">100.0</span><span class="p">,</span> <span class="n">w_sep</span><span class="o">=</span><span class="mf">2e-3</span><span class="p">,</span> <span class="n">tau0</span><span class="o">=</span><span class="mf">3e6</span><span class="p">,</span> <span class="n">mu</span><span class="o">=</span><span class="mf">0.7</span><span class="p">)},</span>
+</span><span id="__span-5-10"><a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a>    <span class="n">supports</span><span class="o">=</span><span class="p">{</span><span class="s2">"Base"</span><span class="p">:</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">)})</span>
+</span><span id="__span-5-11"><a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a><span class="k">with</span> <span class="n">ops</span><span class="o">.</span><span class="n">pattern</span><span class="o">.</span><span class="n">Plain</span><span class="p">(</span><span class="n">series</span><span class="o">=</span><span class="n">ramp</span><span class="p">)</span> <span class="k">as</span> <span class="n">p</span><span class="p">:</span>
+</span><span id="__span-5-12"><a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a>    <span class="k">for</span> <span class="n">tag</span><span class="p">,</span> <span class="n">force</span> <span class="ow">in</span> <span class="n">wall</span><span class="o">.</span><span class="n">face_loads</span><span class="p">(</span><span class="s2">"Top"</span><span class="p">,</span> <span class="p">(</span><span class="mf">1.0e5</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">)):</span>
+</span><span id="__span-5-13"><a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a>        <span class="n">p</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">node</span><span class="o">=</span><span class="n">tag</span><span class="p">,</span> <span class="n">forces</span><span class="o">=</span><span class="n">force</span><span class="p">)</span>
+</span></code></pre></div>
+<ul>
+<li>A deck comes with <code>&lt;deck stem&gt;.aem.h5</code>, the block shapes, and every
+  <code>ladruno</code> recorder line names it. The bridge needs <code>units=</code> for that file.</li>
+<li>The corners of blocks are not nodes of the model, so a load or a fix on
+  them is refused. Use <code>face_loads</code>, <code>weights</code>, <code>on</code> and <code>supports=</code>.</li>
+<li>Concrete needs a solver that stores the full matrix, such as <code>UmfPack</code>. An
+  explicit integrator can use any.</li>
+<li><code>wall.time_step()</code> is a safe explicit step for the undamped blocks.</li>
+<li>Finite elements beside blocks are not joined to them yet, and a model with
+  blocks cannot be partitioned or replayed from <code>model.h5</code>.</li>
+<li>A mesh that is not a regular quad grid is too soft: about 19% on right
+  triangles. Refining does not help.</li>
+</ul>
+<p>Read block and interface results with <code>results.aem</code>.</p>
 <h3 id="mpm-the-mpm-engine">MPM (the <code>mpm</code> engine)<a class="headerlink" href="#mpm-the-mpm-engine" title="Permanent link">&para;</a></h3>
 <p>The fork's Material Point Method engine is driven by <code>ops.mpm.*</code>, one
 member per <code>mpm</code> sub-command
@@ -4272,7 +4307,7 @@ desktop app (Windows-only for now) that reads the files a run writes; see
 <a href="../../how-to/view-in-apegmshviewer/">Open a model or a run in apeGmshViewer</a>.</p>
 <p><code>all</code> covers everything that installs cleanly everywhere, Studio
 included:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"apeGmsh[all]"</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"apeGmsh[all]"</span>
 </span></code></pre></div>
 <p><code>scripts/make-venv.bat</code> builds a venv this way under <code>C:\venv\&lt;name&gt;</code>.</p>
 <div class="admonition note">
@@ -4285,7 +4320,7 @@ by name when you need them.</p>
 <p>Going the other way, <code>all</code> pulls in, through <code>mcp</code>, a small server
 stack (<code>uvicorn</code>, <code>starlette</code>, <code>pydantic</code>, <code>opentelemetry-api</code>).
 Narrow it when you do not need Studio:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"apeGmsh[opensees,plot]"</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"apeGmsh[opensees,plot]"</span>
 </span></code></pre></div>
 <p>Before 2026-08 <code>all</code> also omitted <code>mcp</code>, installing the Studio package
 without the SDK to start it. On an older release, add <code>"mcp&gt;=1.2"</code>
