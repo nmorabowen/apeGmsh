@@ -239,16 +239,22 @@ class _H5ModelVerbsMixin(_H5Host):
             tag=int(tag), values=tuple(float(v) for v in values),
         )
         blk = self._stage_current
+        # #3231: the key carries the line's occurrence on its rank
+        # (:meth:`_rank_occurrence`), so a rank's second equal line is a
+        # row of its own. The declaration is noted and claimed under the
+        # same key, which joins it to that row.
         if blk is not None:
-            key: "tuple[Any, ...]" = (
+            line: "tuple[Any, ...]" = (
                 "stage_mass", blk.name, rec.tag, rec.values)
+            key = (*line, self._rank_occurrence(line))
             if self._partition_dup(key):
                 self._decl_claim(key)
                 return
             self._decl_note(key, blk.mass_decls)
             blk.masses.append(rec)
             return
-        key = ("mass", rec.tag, rec.values)
+        line = ("mass", rec.tag, rec.values)
+        key = (*line, self._rank_occurrence(line))
         if self._partition_dup(key):
             self._decl_claim(key)
             return
@@ -1042,14 +1048,14 @@ class _H5ModelVerbsMixin(_H5Host):
         # every owning rank's copy of the pattern (global AND stage
         # patterns); the merged capture keeps one row.  The scope slot
         # keeps a stage-pattern line distinct from a same-shaped
-        # global-pattern line.
+        # global-pattern line, and the line's occurrence on its rank
+        # keeps a rank's second equal line (#3231).
         scope = (
             self._stage_current.name
             if self._stage_current is not None else None
         )
-        if self._partition_dup(
-            ("load", scope, pat.tag, rec.target, rec.forces),
-        ):
+        line = ("load", scope, pat.tag, rec.target, rec.forces)
+        if self._partition_dup((*line, self._rank_occurrence(line))):
             return
         pat.loads.append(rec)
 
@@ -1062,7 +1068,8 @@ class _H5ModelVerbsMixin(_H5Host):
             self._stage_current.name
             if self._stage_current is not None else None
         )
-        if self._partition_dup(("eleLoad", scope, pat.tag, args_tuple)):
+        line = ("eleLoad", scope, pat.tag, args_tuple)
+        if self._partition_dup((*line, self._rank_occurrence(line))):
             return
         pat.ele_loads.append(_EleLoadRecord(args=args_tuple))
 
@@ -1074,9 +1081,8 @@ class _H5ModelVerbsMixin(_H5Host):
             self._stage_current.name
             if self._stage_current is not None else None
         )
-        if self._partition_dup(
-            ("sp", scope, pat.tag, rec.target, rec.dof, rec.value),
-        ):
+        line = ("sp", scope, pat.tag, rec.target, rec.dof, rec.value)
+        if self._partition_dup((*line, self._rank_occurrence(line))):
             return
         pat.sps.append(rec)
 
