@@ -419,6 +419,8 @@ const lineDiagramOn: MoveGen = (c) => {
 
 /** Every control of the line diagram, set to two values it does not hold and put back: the sweep that proves each is read. */
 export function* lineDiagramSweep(state: () => State): Generator<Move> {
+  // Off first when a seeded walk left it on, so "on" turns the switch whatever the walk drew (ADR 0145 D7).
+  if (state().lineDiagram.on) yield move("line diagram off", { type: "setLineDiagram", on: false });
   yield move("line diagram on", { type: "setLineDiagram", on: true });
   for (const k of LINE_DIAGRAM_CONTROLS) {
     const held = state().lineDiagram;
