@@ -505,10 +505,11 @@ class ModelData:
             The file's opensees zone is below the floor or newer than this
             reader.
         MalformedH5Error
-            ``/opensees`` exists but ``/meta`` stamps no opensees version.
-        ValueError
-            A ``/opensees/transforms`` group carries no tag (neither
-            ``per_element_emitted_tag`` nor attr ``tag``).
+            ``/opensees`` exists but ``/meta`` stamps no opensees version,
+            or a ``/opensees/transforms`` group cannot be carried by
+            :meth:`write`: it lacks ``per_element_emitted_tag`` or
+            ``per_element_vecxz``, or its vector has fewer than three
+            components (a 2-D line's empty vector is the one exception).
         """
         import h5py
         import numpy as np
@@ -598,48 +599,46 @@ class ModelData:
                 t_grp = ops_grp["transforms"]
                 for tname in t_grp:
                     g = t_grp[tname]
-                    # Every transform group's tag moves the transform
-                    # counter, before any skip below: a group this reader
-                    # does not carry (a 2-D line's (1, 0) vecxz) still
-                    # holds its tag in the elements' transf slot, so a
-                    # later oriented_elements must not take it.
-                    held = [
-                        int(t) for t in (
-                            np.asarray(g["per_element_emitted_tag"][...])
-                            .reshape(-1)
-                            if "per_element_emitted_tag" in g else ())
-                    ]
-                    if "tag" in g.attrs:
-                        held.append(int(g.attrs["tag"]))
-                    if not held:
-                        raise ValueError(
-                            f"ModelData.from_h5: /opensees/transforms/"
-                            f"{tname} carries no tag (neither "
-                            f"per_element_emitted_tag nor attr 'tag'), so a "
-                            f"later oriented_elements cannot keep its "
-                            f"transform tag clear of it."
-                        )
-                    if max(held) > md._em._orientation_tag_counter:
-                        md._em._orientation_tag_counter = max(held)
-                    if "per_element_vecxz" not in g:
-                        continue
-                    if "per_element_emitted_tag" not in g:
-                        continue
+                    # The writer puts both datasets in every group, so one
+                    # without them is refused: skipping it would drop the
+                    # transform from the next write() while the element
+                    # rows still name its tag.
+                    for ds in ("per_element_emitted_tag", "per_element_vecxz"):
+                        if ds not in g:
+                            raise MalformedH5Error(
+                                f"ModelData.from_h5: /opensees/transforms/"
+                                f"{tname} has no {ds}; every geomTransf the "
+                                f"library writes carries one."
+                            )
                     vec_arr = np.asarray(g["per_element_vecxz"][...]).reshape(-1)
                     tag_arr = np.asarray(g["per_element_emitted_tag"][...]).reshape(-1)
-                    if vec_arr.size < 3 or tag_arr.size < 1:
-                        continue
+                    if tag_arr.size < 1:
+                        raise MalformedH5Error(
+                            f"ModelData.from_h5: /opensees/transforms/"
+                            f"{tname}/per_element_emitted_tag is empty."
+                        )
+                    # A 2-D geomTransf has no vecxz, stored as (1, 0).
+                    if vec_arr.size < 3 and not (ndm == 2 and vec_arr.size == 0):
+                        raise MalformedH5Error(
+                            f"ModelData.from_h5: /opensees/transforms/"
+                            f"{tname}/per_element_vecxz has {vec_arr.size} "
+                            f"component(s) in an ndm={ndm} archive; a "
+                            f"geomTransf has three, or none in 2-D."
+                        )
+                    # Every transform group's tag moves the transform
+                    # counter, so a later oriented_elements stays clear.
+                    held = [int(t) for t in tag_arr]
+                    if "tag" in g.attrs:
+                        held.append(int(g.attrs["tag"]))
+                    if max(held) > md._em._orientation_tag_counter:
+                        md._em._orientation_tag_counter = max(held)
                     ttype_attr = g.attrs.get("type", "Linear")
                     if isinstance(ttype_attr, bytes):
                         ttype = ttype_attr.decode("utf-8", "replace")
                     else:
                         ttype = str(ttype_attr)
                     ttag = int(tag_arr[0])
-                    vec = (
-                        float(vec_arr[0]),
-                        float(vec_arr[1]),
-                        float(vec_arr[2]),
-                    )
+                    vec = tuple(float(v) for v in vec_arr[:3])
                     # Append the same record-shape the writer produces.
                     from ._internal.typed_records import TransformRecord as _TransformRecord  # local
                     # Carry the line's -jntOffset (opensees 2.37.0) so a
@@ -753,7 +752,7 @@ class ModelData:
                         #
                         # The row's transf slot DOES move it: a transform
                         # whose group the archive lacks (a 2-D bridge
-                        # archive re-written by ModelData.write) still
+                        # archive whose transforms an old rewrite dropped) still
                         # holds its tag there, so a later
                         # oriented_elements must not reuse it and join
                         # these rows to its own vecxz.  NaN (an orientation
