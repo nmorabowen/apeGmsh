@@ -63,12 +63,16 @@ def test_opening_one_face_costs_the_fracture_energy() -> None:
 
 @pytest.mark.ladruno_fork
 @pytest.mark.parametrize("bars", [False, True])
-@pytest.mark.parametrize("triangles", [False, True])
-def test_the_time_step_is_below_the_exact_limit(bars: bool, triangles: bool) -> None:
+@pytest.mark.parametrize("shape", ["quads", "triangles", "one dowel"])
+def test_the_time_step_is_below_the_exact_limit(bars: bool, shape: str) -> None:
     from apeGmsh.opensees.emitter.live import get_ops
 
-    fem = wall_mesh(3, 5, 0.6, 1.0, triangles=triangles, jitter=0.25)
-    ops, blocks = wall(fem, material=ELASTIC, bars=bars)
+    if shape == "one dowel":  # with the bar, its shear stiffness sets the step
+        fem = wall_mesh(1, 2, 0.1, 0.8)
+    else:
+        fem = wall_mesh(3, 5, 0.6, 1.0, triangles=shape == "triangles", jitter=0.25)
+    ops, blocks = wall(fem, material=ELASTIC, bars=bars,
+                       bar_area=2.0e-3 if shape == "one dowel" else 2.0e-4)
     chain(ops, "FullGeneral")
     ops.analyze(steps=1)
     live = get_ops()

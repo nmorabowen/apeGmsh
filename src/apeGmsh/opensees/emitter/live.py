@@ -1848,7 +1848,9 @@ class LiveOpsEmitter:
                 from .._internal.aem_file import file_for
 
                 self._aem_file.place(file_for(str(args[0])))
-            self._aem_file.write()
+                # Once: a second write would give the file a new SET_ID while
+                # an earlier recorder still names it.
+                self._aem_file.write()
             args = (args[0], "-aemModel", str(self._aem_file.path), *args[1:])
         self._ops.recorder(kind, *args)
 

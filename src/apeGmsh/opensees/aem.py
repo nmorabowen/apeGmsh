@@ -110,8 +110,14 @@ class Concrete:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Steel:
-    """Reinforcement. ``shear_weight`` scales the dowel stiffness, and
-    ``softening`` sets how fast a bar loses its force after ``eps_u``."""
+    """Reinforcement. Across a face a bar is an axial spring ``E A / L`` and a
+    dowel ``G A / L``.
+
+    A bar ruptures at the strain ``eps_u``, or when the stress
+    ``hypot(sigma, shear_weight * tau)`` reaches ``fu``. ``shear_weight`` has
+    no effect on the stiffness. ``softening`` sets how fast a bar loses its
+    force after rupture.
+    """
 
     E: float
     G: float
@@ -162,15 +168,18 @@ class Blocks(AEM):
         return self.materials[label]  # type: ignore[return-value]
 
     def on(self, group: str) -> tuple[int, ...]:
-        """Node tags of the blocks with a face on ``group``, or in it."""
+        """Node tags of the blocks with a free face on ``group``, or in it."""
         held, _ = faces_on(self.fem, self.graph, group)
         return tuple(int(t) for t in self.graph.block_tags[np.unique(held)])
 
     def face_loads(
         self, group: str, traction: Sequence[float],
     ) -> list[tuple[int, tuple[float, float, float]]]:
-        """A uniform traction (force per area) on the faces that lie on ``group``,
-        as ``(node tag, (Fx, Fy, Mz))`` about each block's centroid."""
+        """A uniform traction (force per area) on the free faces that lie on
+        ``group``, as ``(node tag, (Fx, Fy, Mz))`` about each block's centroid.
+
+        A face that is bonded to another block over part of its length takes
+        the traction on the rest of it only."""
         tx, ty = (float(v) for v in traction)
         held, faces = faces_on(self.fem, self.graph, group)
         if faces is None:
@@ -227,8 +236,7 @@ class Blocks(AEM):
             rows = g.crossing_interfaces
             steel = [self.materials[g.bar_materials[b]] for b in g.crossing_bars]
             axial = np.array([m.E for m in steel]) * g.crossing_areas / g.lengths[rows]
-            dowel = np.array([m.G * m.shear_weight for m in steel  # type: ignore[union-attr]
-                              ]) * g.crossing_areas / g.lengths[rows]
+            dowel = np.array([m.G for m in steel]) * g.crossing_areas / g.lengths[rows]
             a = g.crossing_axes
             add(g.crossing_points, a, axial, rows)
             add(g.crossing_points, np.column_stack([-a[:, 1], a[:, 0]]), dowel, rows)
@@ -236,7 +244,6 @@ class Blocks(AEM):
         # share of the stiffness there. The shares add up to the block, so no
         # element frequency is below the assembled one.
         mass = np.column_stack([g.mass, g.mass, g.inertia])
-        mass[g.fixity.astype(bool)] = np.inf
         diagonal = np.einsum("nii->ni", k)
         total = np.zeros_like(mass)
         np.add.at(total, i, diagonal[:, :3])
@@ -244,7 +251,8 @@ class Blocks(AEM):
         ends = np.concatenate([total[i], total[j]], axis=1)
         m = np.concatenate([mass[i], mass[j]], axis=1) * np.divide(
             diagonal, ends, out=np.ones_like(ends), where=ends > 0)
-        root = np.sqrt(np.divide(1.0, m, out=np.zeros_like(m), where=m > 0))
+        free = np.concatenate([g.fixity[i], g.fixity[j]], axis=1) == 0
+        root = np.sqrt(np.divide(1.0, m, out=np.zeros_like(m), where=free & (m > 0)))
         w2 = float(np.linalg.eigvalsh(k * root[:, :, None] * root[:, None, :])[:, -1].max())
         return 2.0 / math.sqrt(w2) if w2 > 0 else math.inf
 

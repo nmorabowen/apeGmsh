@@ -5,20 +5,27 @@ documented command line, never from the block graph alone.
 """
 from __future__ import annotations
 
+import math
 import re
+import types
+import warnings
 from pathlib import Path
 
 import h5py
 import numpy as np
 import pytest
 
-from apeGmsh.mesh.aem import AEMRegion
+from apeGmsh.mesh.aem import AEMMeshWarning, AEMRegion, build_block_graph
+from apeGmsh.mesh.aem._mesher2d import faces_on
 from apeGmsh.opensees import OpenSeesModel, apeSees
+from apeGmsh.opensees._internal.aem_file import AEMFile
 from apeGmsh.opensees._internal.aem_gate import AEMUnweldedWarning
 from apeGmsh.opensees._internal.build.errors import BridgeError
+from apeGmsh.opensees._internal.replay_types import ReplaySlotTypeWarning
 from apeGmsh.opensees.aem import ALL_AEM, Blocks, Concrete, Elastic, Steel
+from apeGmsh.opensees.emitter import live
 
-from ._walls import CONCRETE, ELASTIC, RHO, STEEL, T, E, G, chain, wall, wall_mesh
+from ._walls import CONCRETE, ELASTIC, RHO, STEEL, T, E, G, chain, seam_mesh, wall, wall_mesh
 
 
 def _deck(ops: apeSees, folder: Path, name: str = "case.tcl") -> list[str]:
@@ -147,6 +154,93 @@ def test_a_traction_on_cells_is_refused() -> None:
     assert len(blocks.on("Wall")) == 4
 
 
+@pytest.mark.parametrize("turn, origin", [(0.0, (0.0, 0.0)), (0.6, (5.0e4, -2.0e4))])
+@pytest.mark.parametrize("spans, free", [
+    (((0.0, 0.4),), ((0.4, 1.0),)),
+    (((0.2, 0.5),), ((0.0, 0.2), (0.5, 1.0))),            # the bond is in the middle
+    (((0.1, 0.3), (0.3, 0.6)), ((0.0, 0.1), (0.6, 1.0))),  # two bonds that meet
+    (((0.6, 0.9), (0.0, 0.3)), ((0.3, 0.6), (0.9, 1.0))),  # not in order along the face
+])
+def test_a_partly_bonded_face_is_loaded_where_it_is_free(
+    spans: tuple[tuple[float, float], ...], free: tuple[tuple[float, float], ...],
+    turn: float, origin: tuple[float, float],
+) -> None:
+    _, blocks = wall(seam_mesh(*spans, turn=turn, origin=origin))
+    c, s = math.cos(turn), math.sin(turn)
+    # The traction pushes against the face, and turns with it.
+    ((tag, force),) = blocks.face_loads("Seam", (1.0e5 * s, -1.0e5 * c))
+    total = -1.0e5 * T * sum(b - a for a, b in free)
+    # About the centroid of the lower block, at x = 0.5 of its face.
+    moment = -1.0e5 * T * sum((b - a) * ((a + b) / 2.0 - 0.5) for a, b in free)
+    assert force == pytest.approx((-s * total, c * total, moment), rel=1e-6, abs=1e-3)
+    assert blocks.on("Seam") == (tag,) == (int(blocks.graph.block_tags[0]),)
+
+
+@pytest.mark.parametrize("spans", [((0.0, 1.0),), ((0.0, 0.5), (0.5, 1.0))])
+def test_a_bonded_seam_is_not_a_free_face(spans: tuple[tuple[float, float], ...]) -> None:
+    fem = seam_mesh(*spans)
+    _, blocks = wall(fem)
+    with pytest.raises(ValueError, match="no block has a free face on 'Seam'"):
+        blocks.face_loads("Seam", (0.0, -1.0e5))
+    with pytest.raises(ValueError, match="no block has a free face on 'Seam'"):
+        blocks.on("Seam")
+    # supports= reads the same graph the same way.
+    with pytest.raises(ValueError, match="AEM.SUPPORT"):
+        wall(fem, supports={"Seam": (1, 1, 1)})
+
+
+def test_an_open_seam_is_loaded_on_both_sides() -> None:
+    fem = seam_mesh((0.0, 0.5), (0.5, 1.0))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", AEMMeshWarning)
+        graph = build_block_graph(fem, [AEMRegion("Wall", "concrete", RHO, T)],
+                                  bond_nonconforming=False)
+    held, faces = faces_on(fem, graph, "Seam")
+    assert held.tolist() == [0, 1, 2]
+    assert np.linalg.norm(faces[:, 1] - faces[:, 0], axis=1) == pytest.approx([1.0, 0.5, 0.5])
+
+
+def test_a_group_of_other_cells_is_refused() -> None:
+    _, blocks = wall(wall_mesh(2, 2, 1.0, 1.0, column=True))
+    for call in (lambda: blocks.face_loads("Column", (1.0e5, 0.0)), lambda: blocks.on("Column")):
+        with pytest.raises(ValueError, match="none of them is a block"):
+            call()
+
+
+# -- the explicit step ----------------------------------------------------------
+
+@pytest.mark.parametrize("weight", [0.0, 0.2, 1.0])
+def test_the_time_step_counts_the_whole_dowel(weight: float) -> None:
+    """One free 0.1 x 0.4 block on a fixed one, with a thick bar at mid-width.
+
+    With one free block the step is exact, so it equals ``2 / w_max`` of the
+    two coupled motions, sway and rotation, or of the axial one.
+    """
+    b, h, area = 0.1, 0.4, 2.0e-3
+    steel = Steel(E=200.0e9, G=77.0e9, fy=420.0e6, fu=550.0e6, shear_weight=weight)
+    _, blocks = wall(wall_mesh(1, 2, b, 2.0 * h), material=ELASTIC, bars=True, bar_area=area,
+                     steel=steel)
+    x = (np.arange(10) + 0.5) / 10.0 * b - b / 2.0
+    axial = (E * T * b + steel.E * area) / h
+    shear = (G * T * b + steel.G * area) / h
+    bend = E * T * b / h * np.mean(x**2)
+    mass = RHO * T * b * h
+    inertia = mass * (b**2 + h**2) / 12.0
+    k = np.array([[shear, shear * h / 2.0], [shear * h / 2.0, shear * h**2 / 4.0 + bend]])
+    m = np.array([mass, inertia])
+    w2 = max(axial / mass, np.linalg.eigvalsh(k / np.sqrt(np.outer(m, m)))[-1])
+    assert w2 > axial / mass  # the dowel is in the governing motion
+    assert blocks.time_step() == pytest.approx(2.0 / math.sqrt(w2), rel=1e-6)
+
+
+def test_the_time_step_without_shear_stiffness_is_quiet() -> None:
+    _, blocks = wall(wall_mesh(2, 2, 1.0, 1.0), material=Elastic(E=E, G=0.0))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        step = blocks.time_step()
+    assert 0.0 < step < math.inf
+
+
 # -- the model file -------------------------------------------------------------
 
 @pytest.mark.parametrize("route", ["tcl", "py"])
@@ -217,11 +311,36 @@ def test_a_deck_needs_units(tmp_path: Path) -> None:
 def test_the_archive_holds_the_blocks_and_refuses_a_replay(tmp_path: Path) -> None:
     ops, blocks = wall(wall_mesh(2, 2, 1.0, 1.0), bars=True)
     ops.h5(str(tmp_path / "model.h5"))
-    model = OpenSeesModel.from_h5(str(tmp_path / "model.h5"))
+    with warnings.catch_warnings():
+        # Nothing to recover: the archive is never replayed.
+        warnings.simplefilter("error", ReplaySlotTypeWarning)
+        model = OpenSeesModel.from_h5(str(tmp_path / "model.h5"))
     assert len(model.elements()) == len(blocks.graph.interface_tags)
     for kind in ("tcl", "py"):
         with pytest.raises(NotImplementedError, match="archive declares AEM blocks"):
             model.build(kind)
+
+
+def test_a_live_run_writes_one_model_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second recorder must not change the file the first one names."""
+    calls: list[tuple[object, ...]] = []
+    engine = types.ModuleType("engine")
+    engine.recorder = lambda *args: calls.append(args)  # type: ignore[attr-defined]
+    monkeypatch.setattr(live, "_get_ops", lambda: engine)
+    _, blocks = wall(wall_mesh(2, 2, 1.0, 1.0))
+    emitter = live.LiveOpsEmitter(wipe=False)
+    emitter._aem_file = AEMFile.of(blocks, blocks.fem)
+    emitter._aem_file.tags = {k: k + 1 for k in range(len(blocks.graph.interface_tags))}
+    model, ids = tmp_path / "r1.aem.h5", []
+    for name in ("r1", "r2"):
+        emitter.recorder("ladruno", str(tmp_path / f"{name}.ladruno"), "-N", "displacement")
+        with h5py.File(model) as f:
+            ids.append(f.attrs["SET_ID"][0])
+    assert ids[0] == ids[1]
+    assert [c[2:4] for c in calls] == [("-aemModel", str(model))] * 2
+    assert [p.name for p in tmp_path.iterdir()] == ["r1.aem.h5"]
 
 
 # -- refusals -------------------------------------------------------------------

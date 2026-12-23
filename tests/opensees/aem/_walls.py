@@ -43,7 +43,25 @@ def wall_mesh(nx: int, ny: int, lx: float, ly: float, *, triangles: bool = False
     return FEMData.from_arrays(xy, {"quad4": quads}, groups=groups, node_groups=ends)
 
 
+def seam_mesh(*spans: tuple[float, float], turn: float = 0.0,
+              origin: tuple[float, float] = (0.0, 0.0)) -> FEMData:
+    """A 1 x 0.5 quad and, on its top face, one quad over each span of it.
+
+    They share no mesh nodes. All are in ``Wall``; ``Seam`` holds every node at
+    that level. ``turn`` rotates the whole and ``origin`` then moves it.
+    """
+    boxes = [(0.0, 1.0, 0.0, 0.5), *((a, b, 0.5, 1.0) for a, b in spans)]
+    xy = np.array([p for a, b, lo, hi in boxes for p in ((a, lo), (b, lo), (b, hi), (a, hi))])
+    ids = np.arange(1, len(xy) + 1)
+    groups = {"Base": ids[xy[:, 1] == 0.0], "Seam": ids[xy[:, 1] == 0.5]}
+    c, s = np.cos(turn), np.sin(turn)
+    return FEMData.from_arrays(
+        xy @ np.array([[c, s], [-s, c]]) + origin, {"quad4": ids.reshape(-1, 4)},
+        groups={"Wall": np.arange(1, len(boxes) + 1)}, node_groups=groups)
+
+
 def wall(fem: FEMData, *, material: Concrete | Elastic = CONCRETE, bars: bool = False,
+         bar_area: float = 2.0e-4, steel: Steel = STEEL,
          supports: dict[str, tuple[int, int, int]] | None = None,
          units: str | None = "N_m_s") -> tuple[apeSees, Blocks]:
     ops = apeSees(fem, units=units, _artifacts=False)
@@ -53,9 +71,9 @@ def wall(fem: FEMData, *, material: Concrete | Elastic = CONCRETE, bars: bool = 
         warnings.simplefilter("ignore", AEMMeshWarning)
         blocks = ops.aem.blocks(
             [AEMRegion("Wall", material="concrete", density=RHO, thickness=T)],
-            materials={"concrete": material, "steel": STEEL},
+            materials={"concrete": material, "steel": steel},
             supports={"Base": (1, 1, 1)} if supports is None else supports,
-            bars=[AEMBar([(0.05, 0.05), (0.05, ly - 0.05)], 2.0e-4, "steel")] if bars else [])
+            bars=[AEMBar([(0.05, 0.05), (0.05, ly - 0.05)], bar_area, "steel")] if bars else [])
     return ops, blocks
 
 
