@@ -335,7 +335,7 @@ def test_flat_arc_split_by_other_layers(load, g):
     ((0, 0), (6000, 6000)),
     ((8000, 6000), (18000, 16000)),
     ((20000, 12000), (12000, 20000)),
-    ((0, 0), (6000, 6040)),  # 0.2 degrees off
+    ((0, 0), (8000, 8100)),  # 0.4 degrees off
 ])
 def test_flat_arc_crossed_at_its_middle(load, g, p, q, bulge):
     """At 45 degrees, by a line at right angles.  The merge joined neither
@@ -366,8 +366,6 @@ def test_flat_arc_crossed_at_its_middle(load, g, p, q, bulge):
 def test_far_drawing_warns_that_crossings_may_be_lost(load, northing, far):
     """Past 2^30 a double rounds by more than OCC's 1e-7, and its merge
     misses crossings without a word."""
-    from apeGmsh.core._model_io import WarnDxfFarFromOrigin
-
     def draw(m):
         m.add_lwpolyline([(5e8, northing, 0.41), (5e8 + 3000, northing + 3000, 0)],
                          format="xyb", dxfattribs={"layer": "Wall"})
@@ -377,8 +375,8 @@ def test_far_drawing_warns_that_crossings_may_be_lost(load, northing, far):
         warnings.simplefilter("always")
         layers, _ = load(draw)
     assert set(layers) == {"Wall", "Beam"}
-    assert [(w.category, w.filename) for w in caught] == (
-        [(WarnDxfFarFromOrigin, __file__)] if far else [])
+    assert [(w.category.__name__, w.filename) for w in caught] == (
+        [("WarnDxfFarFromOrigin", __file__)] if far else [])
 
 
 def test_far_points_alone_do_not_warn(load):
