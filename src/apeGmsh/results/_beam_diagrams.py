@@ -18,6 +18,7 @@ from numpy import ndarray
 
 if TYPE_CHECKING:
     from ..opensees.opensees_model import OpenSeesModel
+    from .readers._protocol import StageInfo
     from .Results import Results
 
 __all__ = [
@@ -551,15 +552,6 @@ def _select_time_row(arr: ndarray, step: int) -> ndarray:
     return arr[step]
 
 
-def _stage_lists_beam_forces(results: Results, stage_id: str) -> bool:
-    """Whether a stage lists a component set the extraction can read."""
-    avail = set(results.elements.available_components(stage=stage_id))
-    if "localForce" in avail or avail.issuperset(_BEAM_NODAL_2D_LOCAL):
-        return True
-    stations = results.elements.line_stations.available_components(stage=stage_id)
-    return _LINE_STATION_2D.issubset(stations)
-
-
 def _extract_beam_local_forces(
     results: Results, step: int,
 ) -> dict[int, ndarray]:
@@ -708,6 +700,21 @@ def _extract_beam_local_forces(
     return out
 
 
+def _stage_holds_beam_forces(results: Results, stage: StageInfo) -> bool:
+    """Whether the extraction finds beam end forces in ``stage``.
+
+    Its listing cannot tell: a spring records ``localForce`` too. The last step
+    is read, because the caller's ``step`` may not exist in every stage.
+    """
+    picked = results.stage(stage.id)
+    if stage.n_steps == 0:
+        # Nothing to read, but a listing that refuses is still the caller's to see.
+        picked.elements.available_components()
+        picked.elements.line_stations.available_components()
+        return False
+    return bool(_extract_beam_local_forces(picked, step=-1))
+
+
 def _call_or_attr(obj: Any, name: str, default: Any = ()) -> Any:
     """Return ``getattr(obj, name)()`` when callable, else the attribute value."""
     val = getattr(obj, name, default)
@@ -804,10 +811,11 @@ def reconstruct_beam_span_diagrams(
     Returns
     -------
     dict
-        One :class:`BeamSpanDiagram` per beam element; empty when the results
-        hold no beam end forces in any stage. A file the reader refuses raises
-        the reader's own error instead. So does a file with several stages, none
-        picked, when at least one of them lists beam end forces.
+        One :class:`BeamSpanDiagram` per beam element; empty when no stage of
+        the results holds beam end forces, which includes a file with no stages.
+        A file the reader refuses raises the reader's own error instead. With
+        several stages and none picked, it raises when at least one of them
+        holds beam end forces.
     """
     resolved_model = model if model is not None else results.model
 
@@ -815,10 +823,10 @@ def reconstruct_beam_span_diagrams(
     if resolved_model is not None and getattr(resolved_model, "ndm", None) is not None:
         ndm = int(resolved_model.ndm)  # type: ignore[arg-type]
 
-    # With several stages and none picked the read below raises. That is wrong
-    # when no stage has a beam to draw: the answer is empty whichever is picked.
-    if results._stage_id is None and len(results.stages) > 1:
-        if not any(_stage_lists_beam_forces(results, s.id) for s in results.stages):
+    # Without a single stage to read, the read below raises. That is wrong when
+    # no stage holds beam end forces: the answer is empty whichever is picked.
+    if results._stage_id is None and len(results.stages) != 1:
+        if not any(_stage_holds_beam_forces(results, s) for s in results.stages):
             return {}
 
     local_forces = _extract_beam_local_forces(results, step=step)
