@@ -14,8 +14,8 @@ kN, m, tonne. Two bays of 5 m by one of 4 m, three storeys of 3 m:
 * columns with a hinge at each end (`Columns_1` .. `Columns_3`, `LadrunoIMKBeam`), one element each;
 * beams on the slabs' edges, 0.25 m under them by a rigid joint offset (`Beams_1` .. `Beams_3`);
 * a facade beam 0.6 m outside the first floor (`Facade`), held by a rigid link at each end;
-* a mass centre per diaphragm floor (`Centre_2`, `Centre_3`): a node of no element, which carries the push;
-* a spring under each outer column, down to a ground node of no element;
+* a mass centre per diaphragm floor (`Centre_2`, `Centre_3`): a node of no mesh cell, which carries the push;
+* a spring under each outer column, down to a ground node of no mesh cell;
 * a shore under the first floor's second bay (`Shore`).
 
 The stages: `two_storeys` (their weight), `third_storey` (activates it, and its weight), `push` (the shore removed, the

@@ -340,7 +340,7 @@ test("O7 ladruno_quad2d with a selection (ADR 0145 S8c): the faces, their edges 
   assert.deepEqual(failures, [], failures.join("\n"));
 });
 
-// ADR 0145 S8c: SETUP does not extrude the frames, and no fixture carries a shell thickness, so the runs above draw neither
+// ADR 0145 S8c: SETUP does not extrude the frames, and the three below carry no shell thickness of their own, so the runs above draw neither
 // the frames nor the slab. Then coloured by the contour: a scrub writes their ramp coordinates too. That scrub is
 // held on these layers alone: the caps read the whole contour slice as structure, so they build at each measured step.
 for (const [model, setup, draws] of [

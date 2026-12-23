@@ -229,6 +229,7 @@ jobs:
           #   src/apeGmsh/results/_gauss_extrapolation.py   test/meshFileCoded.test.ts
           #   examples/shoebuckle_arch.py                   test/zones/provenance.test.ts
           #   *.ladruno anywhere (git ls-files)             test/contour/contour.test.ts
+          #   scripts/make_viewer_large_model.py            test/contract/largeModel.ts (the last step)
           # The pairing oracle (#2129) runs here too: it fires on its test, its
           # input fixture and stamp_provenance, the Python half of what it checks.
           changed=$(git diff --name-only "$range" -- apeGmshViewer/ \
@@ -241,6 +242,7 @@ jobs:
             tests/results/user/test_user_fingerprint.py \
             src/apeGmsh/results/_gauss_extrapolation.py \
             examples/shoebuckle_arch.py \
+            scripts/make_viewer_large_model.py \
             '*.ladruno' \
             tests/test_app_ladruno_pairing_oracle.py \
             src/apeGmsh/results/readers/_ladruno_provenance.py)

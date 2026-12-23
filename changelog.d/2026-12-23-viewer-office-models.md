@@ -11,8 +11,9 @@
   on a column's base over a fixed ground stayed at the ground. Each node is now
   at its own displacement; the spring still draws collapsed (#3138).
 - New fixture `office_building` (staged; shells, hinged frames, springs, links,
-  diaphragms, cracks), in every viewer contract suite and on every stage, and a
-  generated model near 100k cells that CI runs through the deformed-shape and
+  diaphragms, cracks) in the viewer's layer suites, held to the deformed shape
+  at every stage, and a generated model near 100k cells that CI runs through the deformed-shape and
   cost-per-gesture checks.
 - New checks: every node by its own tag, spring arrows on the node that moves,
-  and hinges only on the elements the mesh draws.
+  hinges only on the elements the mesh draws, and a thick shell's faces along
+  its deformed normal.

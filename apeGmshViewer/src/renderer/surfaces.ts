@@ -87,8 +87,8 @@ export class SurfacesLayer {
     }
     const { faces, slab } = this.built!;
     const opacity = s.visibility.opacity, k = selectionDims(s) ? DIM : 1;
-    // The slab's rims show with the edges switch. Read on every sync, as the edges layer reads it: no contract fixture
-    // carries a shell thickness, so the slab is built only in its own tests (test/shellExtrusion.test.ts).
+    // The slab's rims show with the edges switch. Read on every sync, as the edges layer reads it: most
+    // models carry no shell thickness, so a read made only with a slab would not show on them.
     const rimsShown = edgesShown(s.visibility.edges, full, opacity);
     // A surface shown at `opacity`: hidden at 0, blended below 1 (the faces and the slab alike).
     for (const mesh of [faces, slab?.mesh]) {

@@ -99,7 +99,7 @@ test("a planted race (an older step's read wins) is found, by the burst alone; a
 });
 
 /** `layer` drawn at the undeformed positions, whatever the shape: in every run, and in a new viewport too. */
-async function undeformed(layer: "hinges" | "springs", run: () => Promise<void>): Promise<void> {
+async function undeformed(layer: "hinges" | "springs" | "lines", run: () => Promise<void>): Promise<void> {
   const spec = LAYER_SPECS[layer] as { sync: LayerSpec["sync"] }, real = spec.sync;
   spec.sync = (l, s, x, c) => real(l, s, { ...x, positions: s.mesh && basePositions(s.mesh, c.blobs) }, c);
   try {
@@ -121,6 +121,10 @@ test("hinges and springs that never deform, wrong alike in every run, are found 
   f.close();
   const s = await session("undeformed-springs", springs, [RESULTS, { type: "setSprings", on: true }]);
   const h = await session("undeformed-hinges", FRAMES, [{ type: "setDeform", on: true }, RESULTS, { type: "setHinges", on: true }, { type: "setLineDiagram", on: true }, { type: "setLineDiagramScale", scale: 2 }, step(9), { type: "setDeformScale", scale: 5 }]);
+  // The springs' own segments draw collapsed: left undeformed while both their nodes move, they are a finding too.
+  await undeformed("lines", async () => {
+    assert.deepEqual((await replayed(s.file)).findings.map((f) => f.split("\n")[0]), ["lines: did not move when the scale of the deformed shape changed, though the nodes under them did"]);
+  });
   for (const [layer, { file }] of [["springs", s], ["hinges", h]] as const) {
     const sound = await replayed(file);
     assert.deepEqual([sound.findings, sound.leads], [[], []], "sound without the plant");

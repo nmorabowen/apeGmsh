@@ -310,13 +310,35 @@ function turnOn(h: H, name: string): void {
   for (const e of START[name] ?? []) h.store.dispatch(e);
 }
 
-/** Points `v0` near a node each, then drawn at each scale: every one still as far from that node, moved by the scale times its displacement. */
+/**
+ * The thick shell's points: `v0` near a node each, then drawn at each scale: every one still as far from that node, moved
+ * by the scale times its displacement, and off it along the normal of the faces there as they are drawn: the mean over
+ * the node's faces within 30 degrees of one of them (renderer/shellSlab.ts `cornerNormals`, worked out here again).
+ */
 function keepsStandOff(h: H, s: State, what: string, v0: readonly number[], drawnAt: readonly (readonly [number, readonly number[]])[]): string[] {
   const at = new Map<number, [number, number, number]>();
   const id = h.blobs.get(s.mesh!.vertexNodes.tri) as ArrayLike<number>, x = h.blobs.f32(s.mesh!.triPositions);
   for (let i = 0; i < id.length; i++) at.set(id[i]!, [x[3 * i]!, x[3 * i + 1]!, x[3 * i + 2]!]);
   const u = nodalDisplacement(h);
-  const list = [...at];
+  const facesAt = new Map<number, number[]>();
+  // The faces drawn at this stage alone: a storey not yet built bends nothing.
+  for (const t of nextSceneInputs(null, s, h.blobs, sourcesOf(h)).drawn!.triMap) for (const k of [0, 1, 2]) facesAt.set(id[3 * t + k]!, [...(facesAt.get(id[3 * t + k]!) ?? []), t]);
+  const unit = (v: THREE.Vector3) => v.divideScalar(v.length() || 1);
+  /** the directions a point of `node` may stand off along, one per face there taken as its own */
+  const directions = (node: number, scale: number): THREE.Vector3[] => {
+    const moved = (n: number) => new THREE.Vector3(...([0, 1, 2].map((c) => at.get(n)![c]! + scale * u(n)[c]!) as [number, number, number]));
+    const normals = facesAt.get(node)!.map((t) => {
+      const [a, b, c] = [0, 1, 2].map((k) => moved(id[3 * t + k]!)) as [THREE.Vector3, THREE.Vector3, THREE.Vector3];
+      return unit(b.sub(a).cross(c.sub(a)));
+    });
+    return normals.map((own) => {
+      const mean = new THREE.Vector3();
+      for (const n of normals) if (Math.abs(n.dot(own)) >= Math.cos(Math.PI / 6)) mean.addScaledVector(n, Math.sign(n.dot(own)));
+      return unit(mean);
+    });
+  };
+  const known = new Map<string, THREE.Vector3[]>();
+  const list = [...at].filter(([n]) => facesAt.has(n));
   let bad = 0, worst = "";
   for (let i = 0; i + 2 < v0.length; i += 3) {
     let own = list[0]!, d0 = Infinity;
@@ -326,11 +348,15 @@ function keepsStandOff(h: H, s: State, what: string, v0: readonly number[], draw
     }
     const d = u(own[0]);
     for (const [scale, v] of drawnAt) {
-      const now = Math.hypot(...[0, 1, 2].map((c) => v[i + c]! - own[1][c]! - scale * d[c]!));
+      const off = new THREE.Vector3(...([0, 1, 2].map((c) => v[i + c]! - own[1][c]! - scale * d[c]!) as [number, number, number])), now = off.length();
+      const key = `${own[0]}@${scale}`;
+      if (!known.has(key)) known.set(key, directions(own[0], scale));
+      const turn = Math.min(...known.get(key)!.map((n) => Math.asin(Math.min(1, off.clone().cross(n).length() / (now || 1)))));
+      if (turn > 1e-3 && !bad++) worst = `point ${i / 3} stands ${turn} rad off the normal of the faces at node ${own[0]} at scale ${scale}`;
       if (Math.abs(now - d0) > 1e-4 * Math.max(1, d0) && !bad++) worst = `point ${i / 3} is ${d0} from node ${own[0]} undeformed and ${now} at scale ${scale}`;
     }
   }
-  return bad ? [`${what}: ${bad} points leave their node; ${worst}`] : [];
+  return bad ? [`${what}: ${bad} points do not stand off their node as the faces do; ${worst}`] : [];
 }
 
 for (const [model, results] of FIXTURES) {
@@ -433,6 +459,7 @@ for (const [model, results] of FIXTURES) {
           continue;
         }
         let onNodes = 0, wrong = 0;
+        const slab = new Map<string, number[]>();
         for (const [k, v0] of p0) {
           const v1 = p1.get(k), v2 = p2.get(k);
           if (!v1 || !v2 || v1.length !== v0.length || v2.length !== v0.length) {
@@ -453,9 +480,9 @@ for (const [model, results] of FIXTURES) {
             t.diagnostic(`C4 ${name}: ${pairs} (base, top) pairs, ${bad} change length`);
             assert.ok(pairs > 0, `${name}: ${k} has no (base, top) pairs, so the property would be vacuous`);
           }
-          // The thick shell's faces stand off along its normal, which turns as it bends: each point keeps its distance to its own node.
+          // The thick shell's faces stand off along its normal, which turns as it bends: held below, on a shape that bends visibly.
           if (k.includes("/shellSlab")) {
-            failures.push(...keepsStandOff(h, s1, `${name}: ${k}`, v0, [[scale, v1], [2 * scale, v2]]));
+            slab.set(k, v0);
             continue;
           }
           // Linear in the scale, to float32 rounding of the point: by its largest coordinate, since a mark laid across a panel
@@ -486,6 +513,19 @@ for (const [model, results] of FIXTURES) {
               );
             }
           }
+        }
+        if (slab.size) {
+          let largest = 0;
+          for (const id of ids) largest = Math.max(largest, Math.hypot(...u(id)));
+          // Not further: a flat panel bent past 30 degrees gets a wall at the fold, and the points no longer pair up.
+          const far = (0.1 * s1.mesh!.radius) / largest;
+          h.store.dispatch({ type: "setDeformScale", scale: far });
+          await settle(h, "a scale that bends the shell visibly");
+          const p3 = placed(r, h.store.get());
+          for (const [k, v0] of slab) failures.push(...keepsStandOff(h, s1, `${name}: ${k}`, v0, [[scale, p1.get(k)!], [2 * scale, p2.get(k)!], [far, p3.get(k)!]]));
+          t.diagnostic(`C4 stage ${stage} ${name}: ${slab.size} drawings of the thick shell stand off along its normal, up to scale ${far}`);
+          h.store.dispatch({ type: "setDeformScale", scale: 2 * scale });
+          await settle(h, "scale 2s again");
         }
         t.diagnostic(`C4 stage ${stage} ${name}: ${onNodes} points on nodes, ${wrong} placed wrong`);
       }
