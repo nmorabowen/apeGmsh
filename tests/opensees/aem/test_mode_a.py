@@ -17,6 +17,7 @@ import pytest
 
 from apeGmsh.mesh.aem import AEMMeshWarning, AEMRegion, build_block_graph
 from apeGmsh.mesh.aem._mesher2d import faces_on
+from apeGmsh.mesh.FEMData import FEMData
 from apeGmsh.opensees import OpenSeesModel, apeSees
 from apeGmsh.opensees._internal.aem_file import AEMFile
 from apeGmsh.opensees._internal.aem_gate import AEMUnweldedWarning
@@ -187,6 +188,22 @@ def test_a_bonded_seam_is_not_a_free_face(spans: tuple[tuple[float, float], ...]
     # supports= reads the same graph the same way.
     with pytest.raises(ValueError, match="AEM.SUPPORT"):
         wall(fem, supports={"Seam": (1, 1, 1)})
+
+
+def test_a_short_seam_at_a_sharp_corner_leaves_the_other_edge_whole() -> None:
+    """Both ends of the seam are within the bond tolerance of the slanted edge,
+    but the seam runs along the edge below it."""
+    long, short = 1.0, 4.0e-4
+    xy = np.array([
+        (0.0, 0.5), (long, 0.5), (long, 0.521),  # a triangle with a corner of 1.2 degrees
+        (0.0, 0.5 - short), (short, 0.5 - short), (short, 0.5), (0.0, 0.5)])
+    fem = FEMData.from_arrays(
+        xy, {"tri3": np.array([[1, 2, 3]]), "quad4": np.array([[4, 5, 6, 7]])},
+        groups={"Wall": [1, 2]}, node_groups={"Base": [4, 5], "Slant": [1, 3], "Under": [1, 2]})
+    _, blocks = wall(fem)
+    for group, length in (("Slant", math.hypot(long, 0.021)), ("Under", long - short)):
+        ((_, force),) = blocks.face_loads(group, (0.0, -1.0e5))
+        assert force[1] == pytest.approx(-1.0e5 * T * length, rel=1e-9), group
 
 
 def test_an_open_seam_is_loaded_on_both_sides() -> None:

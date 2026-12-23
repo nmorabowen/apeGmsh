@@ -251,6 +251,10 @@ def _free_parts(
         size = float(d @ d)
         away = bonded[a:b] - p
         on = (np.abs(_cross(d, away)) <= 10.0 * _BOND_TOL * size).all(axis=1)
+        # A short seam of the next edge is also this close, at a sharp corner.
+        seam = bonded[a:b, 1] - bonded[a:b, 0]
+        cosine = np.abs(seam @ d) / (np.linalg.norm(seam, axis=1) * math.sqrt(size))
+        on &= cosine >= 1.0 - 10.0 * (1.0 - _BOND_COS)
         covered = np.sort(np.clip(away[on] @ d / size, 0.0, 1.0), axis=1)
         if not len(covered):
             edges.append(k)
