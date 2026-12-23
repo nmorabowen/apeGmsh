@@ -1087,7 +1087,7 @@ class TclEmitter:
             # Classic OpenSees.exe reads the end values of a 3-D
             # ``-beamUniform wy wz wx aL bL wyb wzb wxb`` only when
             # ``aL > 0 || bL < 1`` (TclModelBuilder.cpp, eleLoad): a
-            # full-span trapezoid is applied as its start values (#3180).
+            # full-span trapezoid is applied as its start values.
             # Two half-span lines that meet at the midspan value are the
             # same load. An end value left out is the start value.
             at = args.index("-beamUniform") + 1
