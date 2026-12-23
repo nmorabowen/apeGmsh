@@ -209,9 +209,15 @@ _DXF_ANNOTATION: frozenset[str] = frozenset({
 })
 
 #: A bulge below this is a straight segment, as in ezdxf: the arc leaves
-#: its chord by under 5e-7 of the chord's length, and OCC builds no
-#: circle through three nearly collinear points.
+#: its chord by under 5e-7 of the chord's length.
 _MIN_BULGE: float = 1e-6
+
+#: Largest radius or coordinate at which a bulge becomes an OCC circle.
+#: OCC wants the ends of an edge within 1e-7 of its curve, whatever the
+#: drawing's unit, and a double no longer places a circle that well from
+#: about 2e8: a nearly straight segment (radius chord / (4 bulge)) or a
+#: plan in millimetres at UTM coordinates gets there.
+_MAX_CIRCLE: float = 1e8
 
 _Point3 = tuple[float, float, float]
 
@@ -227,6 +233,7 @@ class _DXFImporter:
         self._model = model
         self._tol = tol
         self._pt_cache: dict[tuple[int, int, int], Tag] = {}
+        self._pt_xyz: dict[Tag, _Point3] = {}
         #: ``(layer, tag)`` of every curve a converter created.
         self._records: list[tuple[str, Tag]] = []
         #: ``{kind: {layer: count}}`` of the entities not imported.
@@ -245,6 +252,7 @@ class _DXFImporter:
             return self._pt_cache[key]
         tag = gmsh.model.occ.addPoint(x, y, z)
         self._pt_cache[key] = tag
+        self._pt_xyz[tag] = (x, y, z)
         self._model._register(0, tag, None, 'dxf_point')
         return tag
 
@@ -260,6 +268,51 @@ class _DXFImporter:
         if not ocs.transform:
             return {}
         return {'zAxis': list(ocs.uz), 'xAxis': list(ocs.ux)}
+
+    def _add_bulge_arc(
+        self, p1: Tag, p2: Tag, bulge: float, normal: _Point3,
+    ) -> Tag:
+        """The arc of a polyline segment, from *p1* to *p2* about
+        *normal*: a circle, or beyond :data:`_MAX_CIRCLE` the same arc as
+        a rational B-spline, whose ends are the points themselves."""
+        # From the points, not the vertices they stand for: the tolerance
+        # may have moved them, by more than a flat arc leaves its chord.
+        a, b = self._pt_xyz[p1], self._pt_xyz[p2]
+        chord = [v - u for u, v in zip(a, b)]
+        right = [
+            chord[1] * normal[2] - chord[2] * normal[1],
+            chord[2] * normal[0] - chord[0] * normal[2],
+            chord[0] * normal[1] - chord[1] * normal[0],
+        ]
+        # The bulge is the tangent of a quarter of the arc's angle,
+        # positive counter-clockwise: the arc's midpoint is half the
+        # bulge times the chord to the right of it.
+        mid = [
+            0.5 * (u + v) + 0.5 * bulge * w for u, v, w in zip(a, b, right)
+        ]
+        square = 1.0 + bulge * bulge
+        radius = math.hypot(*chord) * square / (4.0 * abs(bulge))
+        occ = gmsh.model.occ
+        if max(radius, *map(abs, a), *map(abs, b)) <= _MAX_CIRCLE:
+            scaffold = [occ.addPoint(*mid)]
+            tag = occ.addCircleArc(p1, scaffold[0], p2, center=False)
+        else:
+            # One quadratic span per half.  The tangents at a half's ends
+            # meet on the line through the midpoint parallel to the
+            # chord, (1 + bulge^2) / 4 chords from it; the weight there
+            # is the cosine of a quarter of the arc's angle.
+            before, after = (
+                [m + k * 0.25 * square * c for m, c in zip(mid, chord)]
+                for k in (-1.0, 1.0)
+            )
+            scaffold = [occ.addPoint(*p) for p in (before, mid, after)]
+            w = 1.0 / math.sqrt(square)
+            tag = occ.addBSpline(
+                [p1, *scaffold, p2], degree=2, weights=[1.0, w, 1.0, w, 1.0],
+                knots=[0.0, 0.5, 1.0], multiplicities=[3, 2, 3],
+            )
+        occ.remove([(0, p) for p in scaffold])
+        return tag
 
     # -- per-entity-type converters ---------------------------------------
     #
@@ -357,6 +410,9 @@ class _DXFImporter:
             w = ocs.to_wcs(p)
             return (w.x, w.y, w.z)
 
+        normal: _Point3 = (0.0, 0.0, 1.0)
+        if ocs is not None and ocs.transform:
+            normal = (ocs.uz.x, ocs.uz.y, ocs.uz.z)
         vertices = [to_wcs(p) for p in local]
         pts = [self._get_or_add_point(*v) for v in vertices]
 
@@ -369,18 +425,7 @@ class _DXFImporter:
 
         for i, j in segments:
             if bulges[i]:
-                # The bulge is the tangent of a quarter of the arc's
-                # angle, positive counter-clockwise: the arc's midpoint
-                # is half the bulge times the chord to the right of it.
-                (x1, y1, z1), (x2, y2, z2) = local[i], local[j]
-                h = 0.5 * bulges[i]
-                mid = gmsh.model.occ.addPoint(*to_wcs((
-                    0.5 * (x1 + x2) + h * (y2 - y1),
-                    0.5 * (y1 + y2) - h * (x2 - x1),
-                    0.5 * (z1 + z2),
-                )))
-                tag = gmsh.model.occ.addCircleArc(pts[i], mid, pts[j], center=False)
-                gmsh.model.occ.remove([(0, mid)])
+                tag = self._add_bulge_arc(pts[i], pts[j], bulges[i], normal)
             else:
                 tag = gmsh.model.occ.addLine(pts[i], pts[j])
             self._records.append((entity.dxf.layer, tag))
@@ -399,12 +444,17 @@ class _DXFImporter:
                 return
         try:
             tool = entity.construction_tool()
-        except ValueError:  # ezdxf: too few points, wrong knot or weight count
+        except (ValueError, ZeroDivisionError):
+            # ezdxf: too few points, wrong knot or weight count, or a fit
+            # point given twice in a row.
             self._skip("SPLINE (invalid definition)", entity)
             return
 
         degree = tool.degree
         knots = [float(k) for k in tool.knots()]
+        if knots != sorted(knots):
+            self._skip("SPLINE (invalid definition)", entity)
+            return
         cps: list[_Point3] = [(p.x, p.y, p.z) for p in tool.control_points]
         # The curve runs over [knots[degree], knots[-degree - 1]].  A
         # clamped one starts and ends at its end control points.
@@ -424,16 +474,28 @@ class _DXFImporter:
         # curves.  The rest are scaffolding: they are not in the drawing,
         # and OCC gives a closed or unclamped curve its own end vertices.
         shared = {0, len(cps) - 1} if clamped and not returns else set()
+        fresh = [i for i in shared if self._point_key(*cps[i]) not in self._pt_cache]
         pts = [
             self._get_or_add_point(*p) if i in shared else gmsh.model.occ.addPoint(*p)
             for i, p in enumerate(cps)
         ]
         distinct = sorted(set(knots))
-        tag = gmsh.model.occ.addBSpline(
-            pts, degree=degree, weights=[float(w) for w in tool.weights()],
-            knots=distinct, multiplicities=[knots.count(k) for k in distinct],
-        )
-        gmsh.model.occ.remove([(0, p) for i, p in enumerate(pts) if i not in shared])
+        scaffold = [(0, p) for i, p in enumerate(pts) if i not in shared]
+        try:
+            tag = gmsh.model.occ.addBSpline(
+                pts, degree=degree, weights=[float(w) for w in tool.weights()],
+                knots=distinct, multiplicities=[knots.count(k) for k in distinct],
+            )
+        except Exception:
+            # gmsh or OCC refuses the numbers (a weight of zero, an inner
+            # knot repeated more than degree times).  Nothing of the
+            # spline may stay behind.
+            for i in fresh:
+                del self._pt_cache[self._point_key(*cps[i])]
+            gmsh.model.occ.remove(scaffold + [(0, pts[i]) for i in fresh])
+            self._skip("SPLINE (invalid definition)", entity)
+            return
+        gmsh.model.occ.remove(scaffold)
         self._records.append((entity.dxf.layer, tag))
 
     # -- dispatch table ---------------------------------------------------
@@ -596,6 +658,7 @@ class _DXFImporter:
         meta = self._model._metadata
 
         parents: dict[Tag, set[str]] = {}
+        unknown: list[Tag] = []
         lost: dict[str, int] = {}
         for layer, tag in self._records:
             pieces = [
@@ -623,6 +686,7 @@ class _DXFImporter:
             for d, t in live:
                 if d == 1 and t not in parents and t not in prior:
                     parents[t] = {"_unmatched"}
+                    unknown.append(t)
 
         layers: dict[str, dict[int, list[Tag]]] = {}
         multi_layer: list[tuple[Tag, list[str]]] = []
@@ -641,13 +705,14 @@ class _DXFImporter:
         for dt in [dt for dt in meta if dt[0] < 2 and dt not in live]:
             del meta[dt]
 
-        self._warn_mismatches(lost, multi_layer, layers)
+        self._warn_mismatches(lost, multi_layer, sorted(unknown), layers)
         return layers
 
     def _warn_mismatches(
         self,
         lost: dict[str, int],
         multi_layer: list[tuple[Tag, list[str]]],
+        unknown: list[Tag],
         layers: dict[str, dict[int, list[Tag]]],
     ) -> None:
         if lost:
@@ -657,9 +722,9 @@ class _DXFImporter:
                 f"in the model, per layer {lost}; layer(s) {empty} matched "
                 f"nothing and get no physical group."
             ), stacklevel=5)
-        if "_unmatched" in layers:
+        if unknown:  # not ``layers``: a drawing may name a layer that way
             warnings.warn(WarnDxfLayerMismatch(
-                f"load_dxf: curve(s) {layers['_unmatched'][1]} descend from "
+                f"load_dxf: curve(s) {unknown} descend from "
                 f"no DXF entity and from no curve that was in the model; "
                 f"they are in the '_unmatched' group."
             ), stacklevel=5)
