@@ -296,6 +296,11 @@ CORPUS: tuple[Model, ...] = (
     *(_m("test_h5_pattern_twins_replay", "_twins_bridge",
          verbs="load,sp,eleLoad,mass", partitioned=p, staged=True)
       for p in _B),
+    # ... and two equal loads on one joint, one from each of two ranks: the
+    # rigid end-zone shares of the two columns that meet there.
+    *(_m("test_h5_pattern_twins_replay", "_end_zone_bridge",
+         partitioned=p, staged=s)
+      for p in _B for s in _B),
     # #2440: the ManzariDafalias ``-stage 0`` line is the deck emitter's, so
     # the archive stores none of it and the replay writes it back: before
     # the analyze of the stage that adds the upper quad, then the user's 1.

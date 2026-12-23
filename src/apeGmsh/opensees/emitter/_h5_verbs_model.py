@@ -171,7 +171,8 @@ class _H5ModelVerbsMixin(_H5Host):
         P5.0a (ADR 0055 Phase 5 groundwork): the partitioned global
         pass replicates fix / mass / MP-constraint / pattern-line
         emission across owning ranks (ADR 0027 INV-1/INV-4); the flat
-        H5 capture must record each logical record once.  Outside a
+        H5 capture must record each logical record once.  :meth:`load`
+        is the exception: no rank replicates one.  Outside a
         partition bracket this never reports a duplicate — flat-build
         capture (including genuine user duplicates) is unchanged.
 
@@ -1043,21 +1044,12 @@ class _H5ModelVerbsMixin(_H5Host):
         rec = _LoadRecord(
             target=int(tag), forces=tuple(float(f) for f in forces),
         )
-        pat = self._active_pattern("load")
-        # P5.0a/P5.1: a load on a cross-rank SHARED node emits inside
-        # every owning rank's copy of the pattern (global AND stage
-        # patterns); the merged capture keeps one row.  The scope slot
-        # keeps a stage-pattern line distinct from a same-shaped
-        # global-pattern line, and the line's occurrence on its rank
-        # keeps a rank's second equal line.
-        scope = (
-            self._stage_current.name
-            if self._stage_current is not None else None
-        )
-        line = ("load", scope, pat.tag, rec.target, rec.forces)
-        if self._partition_dup((*line, self._rank_occurrence(line))):
-            return
-        pat.loads.append(rec)
+        # Never deduped across ranks: a load adds up, so the partitioned
+        # emit writes no replica of one. A nodal load comes from its node's
+        # primary rank, a line load's rigid end-zone share from its
+        # element's rank. An equal line on another rank is the share of
+        # another element that meets at the node.
+        self._active_pattern("load").loads.append(rec)
 
     def eleLoad(self, *args: int | float | str) -> None:
         pat = self._active_pattern("eleLoad")
@@ -1076,7 +1068,12 @@ class _H5ModelVerbsMixin(_H5Host):
     def sp(self, tag: int, dof: int, value: float) -> None:
         rec = _SPRecord(target=int(tag), dof=int(dof), value=float(value))
         pat = self._active_pattern("sp")
-        # P5.0a/P5.1: mirror of :meth:`load` — shared-node sp captures once.
+        # P5.0a/P5.1: an sp on a cross-rank SHARED node emits inside every
+        # owning rank's copy of the pattern (global AND stage patterns);
+        # the merged capture keeps one row.  The scope slot keeps a
+        # stage-pattern line distinct from a same-shaped global-pattern
+        # line, and the line's occurrence on its rank keeps a rank's
+        # second equal line.
         scope = (
             self._stage_current.name
             if self._stage_current is not None else None
