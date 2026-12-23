@@ -602,7 +602,7 @@ class ModelData:
                     # The writer puts both datasets in every group, so one
                     # without them is refused: skipping it would drop the
                     # transform from the next write() while the element
-                    # rows still name its tag (#3244).
+                    # rows still name its tag.
                     for ds in ("per_element_emitted_tag", "per_element_vecxz"):
                         if ds not in g:
                             raise MalformedH5Error(
@@ -752,7 +752,7 @@ class ModelData:
                         #
                         # The row's transf slot DOES move it: a transform
                         # whose group the archive lacks (a 2-D bridge
-                        # archive re-written by ModelData before #3244) still
+                        # archive whose transforms an old rewrite dropped) still
                         # holds its tag there, so a later
                         # oriented_elements must not reuse it and join
                         # these rows to its own vecxz.  NaN (an orientation
