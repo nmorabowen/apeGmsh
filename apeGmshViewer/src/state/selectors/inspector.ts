@@ -213,6 +213,7 @@ export const legendRowDecls = (s: State, e: LegendEntry): DeclPath[] => {
 /** Whether everything a legend row stands for is hidden. */
 export const legendRowHidden = (s: State, e: LegendEntry): boolean => {
   if (s.visibility.hidden.length === 0) return false;
+  if (e.decl !== null) return s.visibility.hidden.includes(e.decl);
   const hidden = new Set(s.visibility.hidden);
   const decls = legendRowDecls(s, e);
   return decls.length > 0 && decls.every((d) => hidden.has(d));
