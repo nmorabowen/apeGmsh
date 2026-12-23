@@ -61,8 +61,9 @@ jobs:
           path: freeze-suite.txt
 
       # A hung test must fail the run with its stacks, not run into
-      # timeout-minutes, which leaves neither (#3449). 300 s is 10x the
-      # slowest healthy test seen on a runner (~30 s).
+      # timeout-minutes, which leaves neither (#3449). 300 s is about 4x
+      # the slowest healthy test seen on a runner (~72 s,
+      # test_purge_survives_a_finalizer_firing_mid_snapshot).
       - name: Run curated suite (same selection as tests.yml)
         run: |
           pytest tests -q -p no:cacheprovider \
