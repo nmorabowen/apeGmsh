@@ -53,6 +53,7 @@ from .._target import BackendInfo, OpenSeesTarget
 import math
 import os
 from typing import (
+    TYPE_CHECKING,
     IO, Any, Callable, Literal, NamedTuple, Sequence, SupportsIndex,
 )
 
@@ -66,6 +67,9 @@ from .base import (
     plain_scalar,
 )
 
+
+if TYPE_CHECKING:
+    from .._internal.aem_file import AEMFile
 
 __all__ = [
     "DECK_BANNER",
@@ -442,6 +446,10 @@ def _refuse_nonfinite_ramp(
             "parse a non-finite float (nan/inf), so the deck would fail at "
             "run time. Fix the value at its source (#1356)."
         )
+
+
+#: Stands for the AEM model file until the line is rendered.
+_AEM_PATH = "@aem-model@"
 
 
 def _join(*parts: Any) -> str:
@@ -1104,7 +1112,17 @@ class TclEmitter:
 
             for line in deck_run_unlink("tcl", str(args[0])):
                 self._lines.append(line)
+        if kind == "ladruno" and self._aem_file is not None and self._aem_file.path:
+            # Beside the deck, whatever the working directory (ADR 0146 D4).
+            args = (args[0], "-aemModel", _AEM_PATH, *args[1:])
+            self._lines.append(_join("recorder", kind, *args).replace(
+                _AEM_PATH, "[file join [file dirname [info script]] "
+                           f"{{{self._aem_file.path.name}}}]"))
+            return
         self._lines.append(_join("recorder", kind, *args))
+
+    #: The model file of an emit with AEM blocks (ADR 0146 D4).
+    _aem_file: "AEMFile | None" = None
 
     def recorder_declaration_begin(
         self,

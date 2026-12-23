@@ -231,6 +231,50 @@ def _facing_edges(edges: _Edges) -> tuple[np.ndarray, ...]:
     return i, j, overlap, np.abs(ends).max(axis=1), short, cosine >= _BOND_COS
 
 
+def faces_on(
+    fem: FEMData, graph: BlockGraph, group: str,
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """Blocks on ``group``: ``(block positions, face ends)``.
+
+    For a group of cells, its blocks and None. For a group of edges, one row
+    per outline edge of the blocks that lies on it.
+    """
+    ids = _group_ids(fem, group, cells=True)
+    if ids:
+        held = np.flatnonzero(np.isin(graph.block_cells, list(ids)))
+        if len(held):
+            return held, None
+    on_group = _group_ids(fem, group, cells=False)
+    if on_group is None:
+        raise KeyError(f"{group!r} is not a label or physical group")
+    count = np.diff(graph.vertex_offsets)
+    ends = np.empty((int(count.sum()), 2), dtype=np.int64)
+    points = np.empty((len(ends), 2, 2))
+    node_ids = np.asarray(fem.nodes.ids, dtype=np.int64)
+    by_id = np.argsort(node_ids)
+    xyz = np.asarray(fem.nodes.coords, dtype=np.float64)[:, :2]
+    for cells in fem.elements:
+        row = np.flatnonzero(np.isin(graph.block_cells, np.asarray(cells.ids, dtype=np.int64)))
+        if not len(row):
+            continue
+        order = np.argsort(np.asarray(cells.ids, dtype=np.int64))
+        at = order[np.searchsorted(
+            np.asarray(cells.ids, dtype=np.int64), graph.block_cells[row], sorter=order)]
+        conn = np.asarray(cells.connectivity, dtype=np.int64)[at]
+        pair = np.stack([conn, np.roll(conn, -1, axis=1)], axis=2)
+        slot = np.asarray(graph.vertex_offsets)[row][:, None] + np.arange(conn.shape[1])
+        ends[slot] = pair
+        points[slot] = xyz[by_id[np.searchsorted(node_ids, pair, sorter=by_id)]]
+    block = np.repeat(np.arange(len(count)), count)
+    _, first, times = np.unique(np.sort(ends, axis=1), axis=0, return_index=True,
+                                return_counts=True)
+    outline = np.sort(first[times == 1])
+    outline = outline[np.isin(ends[outline], list(on_group)).all(axis=1)]
+    if not len(outline):
+        raise ValueError(f"no block has a face on {group!r}")
+    return block[outline], points[outline]
+
+
 def _apply_supports(
     fem: FEMData, supports: Mapping[str, Sequence[int]], cells: np.ndarray,
     outline: _Edges, centroids: np.ndarray,

@@ -112,8 +112,8 @@ in them is fork-only. See [Stock engine defects](#stock-engine-defects).
 ### Elements
 
 <!-- capability-map:elements -->
-`BezierTet10`, `BezierTri6`, `LadrunoBrick`, `LadrunoBrick20`,
-`LadrunoCST`, `LadrunoDispBeamColumn`, `LadrunoDistributingCoupling`,
+`BezierTet10`, `BezierTri6`, `LadrunoAEMInterface2D`, `LadrunoBrick`,
+`LadrunoBrick20`, `LadrunoCST`, `LadrunoDispBeamColumn`, `LadrunoDistributingCoupling`,
 `LadrunoEmbeddedNode`, `LadrunoEmbeddedRebar`, `LadrunoForceBeamColumn`,
 `LadrunoIMKBeam`, `LadrunoKinematicCoupling`, `LadrunoLST`,
 `LadrunoMembrane`, `LadrunoQuad`, `LadrunoRigidBody`, `LadrunoUP`
@@ -309,6 +309,45 @@ Material-level response tokens (`material.<token>`) are a fork-recorder
 feature: the fork splits them into `material <k> <token>` per Gauss point.
 The bare spelling records nothing, so `ops.recorder.Ladruno` / `MPCO`
 refuse it and name the prefixed form.
+
+### AEM (blocks joined by springs)
+
+`ops.aem.blocks(regions, materials=, supports=, bars=)` turns 2D mesh regions
+into rigid blocks for the Applied Element Method
+([ADR 0146](https://github.com/nmorabowen/apeGmsh/blob/main/architecture/decisions/0146-aem-model-side.md)).
+Each block is a node with its mass, and each face between two blocks is a
+`LadrunoAEMInterface2D` element, so loads, recorders and the analysis are the
+usual ones, in Tcl, Python and in process.
+
+```python
+from apeGmsh.mesh.aem import AEMRegion
+from apeGmsh.opensees.aem import Concrete
+
+ops = apeSees(fem, units="N_m_s")
+ops.model(ndm=2, ndf=3)
+wall = ops.aem.blocks(
+    [AEMRegion("Wall", material="concrete", density=2400.0, thickness=0.2)],
+    materials={"concrete": Concrete(E=30e9, G=12.5e9, ft=2.5e6, fc=30e6,
+                                    Gf=100.0, w_sep=2e-3, tau0=3e6, mu=0.7)},
+    supports={"Base": (1, 1, 1)})
+with ops.pattern.Plain(series=ramp) as p:
+    for tag, force in wall.face_loads("Top", (1.0e5, 0.0)):
+        p.load(node=tag, forces=force)
+```
+
+- A deck comes with `<deck stem>.aem.h5`, the block shapes, and every
+  `ladruno` recorder line names it. The bridge needs `units=` for that file.
+- The corners of blocks are not nodes of the model, so a load or a fix on
+  them is refused. Use `face_loads`, `weights`, `on` and `supports=`.
+- Concrete needs a solver that stores the full matrix, such as `UmfPack`. An
+  explicit integrator can use any.
+- `wall.time_step()` is a safe explicit step for the undamped blocks.
+- Finite elements beside blocks are not joined to them yet, and a model with
+  blocks cannot be partitioned or replayed from `model.h5`.
+- A mesh that is not a regular quad grid is too soft: about 19% on right
+  triangles. Refining does not help.
+
+Read block and interface results with `results.aem`.
 
 ### MPM (the `mpm` engine)
 

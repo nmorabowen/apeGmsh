@@ -217,6 +217,8 @@ from ._internal.ns import (
     _TimeSeriesNS,
     _UniaxialMaterialNS,
 )
+from ._internal.aem_gate import begin_aem, validate_aem_solver
+from .aem import _AEMNS, Blocks as _AEMBlocks
 from .mpm import Grid as _MPMGrid
 from .mpm import MPMError, _MPMNS, mpm_block
 from .mpm import host_tag as _mpm_host_tag
@@ -239,6 +241,7 @@ from ._internal.types import (
     Integrator,
     LinearSystem,
     ModalBasis,
+    AEM,
     MPM,
     NDMaterial,
     Numberer,
@@ -306,6 +309,7 @@ if TYPE_CHECKING:
     from apeGmsh.hpc import Cluster, Job
 
     from .emitter.live import LiveOpsEmitter
+    from ._internal.aem_file import AEMFile
     from ._mpm import PreparedParticleSet
     from ._internal.tag_plan import NamedMembers, NamedRegion, RegionSite
     from apeGmsh._kernel.defs.decoupled import DecoupledNodeSetDef
@@ -399,6 +403,7 @@ _KIND_BY_FAMILY: tuple[tuple[type[Primitive], str], ...] = (
     (Analysis,         "analysis"),
     (ModalBasis,       "modalBasis"),
     (MPM,              "mpm"),
+    (AEM,              "aem"),
 )
 
 
@@ -1406,6 +1411,16 @@ class BuiltModel:
             "staged (per-stage patterns) — never both."
         )
 
+    def aem_file(self, deck: str) -> "AEMFile | None":
+        """The AEM model file that goes beside ``deck`` (ADR 0146 D4), checked
+        and not yet written; None without AEM blocks."""
+        from ._internal.aem_file import AEMFile, file_for
+
+        for p in self.primitives:
+            if isinstance(p, _AEMBlocks):
+                return AEMFile.of(p, self.fem, file_for(deck))
+        return None
+
     # -- MPM (ADR 0134) -----------------------------------------------------
 
     def mpm_members(self) -> tuple[MPM, ...]:
@@ -1584,6 +1599,7 @@ class BuiltModel:
         rest:       list[Primitive]  = []
         # ADR 0134: the ``mpm`` members emit as one block after the model.
         mpm_members: list[MPM] = []
+        aem_blocks: _AEMBlocks | None = None
         for p in ordered:
             if isinstance(p, GeomTransf):
                 transforms.append(p)
@@ -1591,8 +1607,13 @@ class BuiltModel:
                 elements.append(p)
             elif isinstance(p, MPM):
                 mpm_members.append(p)
+            elif isinstance(p, _AEMBlocks):
+                # ADR 0146: its interfaces are among the elements.
+                aem_blocks = p
             else:
                 rest.append(p)
+        if aem_blocks is not None:
+            begin_aem(self, aem_blocks, elements, emitter)
         # Declaration order, not the topological one: a member's
         # dependency (a material, a series) is emitted before the block
         # anyway, and the user's order of the settings is the deck's.
@@ -1728,6 +1749,28 @@ class BuiltModel:
                 ],
             ),
         )
+
+        # ADR 0146 D3: the same rule for a cracked AEM face.
+        if aem_blocks is not None:
+            _blocks = aem_blocks
+            _solve_gate(
+                "aem_solver",
+                enforce=_has_analysis_chain and not _emitter_is_archival,
+                enforce_on_solve=_has_analysis_chain,
+                partitioned=False,
+                flat_partitioned=False,
+                run=lambda enforce, partitioned: validate_aem_solver(
+                    _blocks,
+                    enforce=enforce,
+                    staged=_staged,
+                    flat_systems=[
+                        p for p in ordered if isinstance(p, LinearSystem)],
+                    flat_integrators=[
+                        p for p in ordered if isinstance(p, Integrator)],
+                    stages=self.stage_records,
+                    is_explicit=_is_explicit_integrator,
+                ),
+            )
 
         # ADR 0106 D5: an explicit `system Mumps` on a serial (non-
         # partitioned) deck is refused at build time. The fork's desktop
@@ -8973,6 +9016,8 @@ class apeSees(
         self.profiler         = _ProfilerNS(self)
         # ADR 0134: the fork's MPM engine (deck-only).
         self.mpm              = _MPMNS(self)
+        # ADR 0146: Applied Element Method blocks.
+        self.aem              = _AEMNS(self)
         self.damping          = _DampingNS(self)
 
         # FEM-aware aggregates (Phase 5A) — query-and-act over fem.nodes.
@@ -10301,6 +10346,7 @@ class apeSees(
             emitter.bind_particle_set(str(particles.path))
         else:
             stale = stale_particle_set(path)
+        emitter._aem_file = aem_file = bm.aem_file(path)
         # ADR 0099 S5: ``per_rank`` is applied around / after ``bm.emit``
         # (live fragment routing under ``stream``, post-hoc span slicing
         # otherwise), so the INV-4 gate inside emit cannot see it. Stamp
@@ -10338,6 +10384,8 @@ class apeSees(
                 # The deck emitted whole; the set lands before the deck is
                 # promoted, so no deck exists without its set (ADR 0134 D1).
                 write_particle_set(particles)
+            if aem_file is not None:
+                aem_file.write()
             if stream:
                 # Promotion runs INSIDE the guarded region (review
                 # hardening): a failing os.replace mid-promotion
@@ -10893,11 +10941,14 @@ class apeSees(
             emitter.bind_particle_set(str(particles.path))
         else:
             stale = stale_particle_set(path)
+        emitter._aem_file = aem_file = bm.aem_file(path)
         pre_prof, post_prof = self._split_profiler_records()
         emit_deck_tail(self, emitter, bm, pre_prof, post_prof,
                        analyze_steps, analyze_dt, path)
         if particles is not None:
             write_particle_set(particles)
+        if aem_file is not None:
+            aem_file.write()
         # ADR 0134 D1: a stale set goes only once its deck is replaced.
         write_deck_then_remove(path, emitter.write_to, stale)
         self._artifacts.after_emit(self)
