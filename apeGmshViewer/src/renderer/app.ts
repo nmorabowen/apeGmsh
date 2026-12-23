@@ -208,7 +208,7 @@ const PANEL_LAYERS: Readonly<Record<AppLayer, readonly string[]>> = {
   // #scale-stack holds the contour's and line diagram's colour bars, which #2701 moved off their left-rail cards, and the particles'.
   left_rail: ["left-rail", "scale-stack"],
   rail: ["rail", "rail-toggle"],
-  windows: ["windows-menu", "windows"],
+  windows: ["windows-menu", "windows", "selection-bar"],
   banner: ["banner"],
 };
 
