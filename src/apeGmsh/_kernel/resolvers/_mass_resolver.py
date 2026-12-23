@@ -443,14 +443,17 @@ class MassResolver:
         leaves every nodal value unchanged.
 
         Per element, ``Σ M_I r⊥,I² + Σ I^(I)`` equals ``ρ ∫ r⊥² dΩ``
-        about the reference point (the N_I sum to one).  About any
+        about the reference point (the N_I sum to one), as far as the
+        element's quadrature rule integrates it.  About any
         other point it is exact when the HRZ masses reproduce the
         element's centre of mass: affine elements.  On the others
         (non-parallelogram quads, tapered hexes, curved order-2
         elements) the assembled inertia keeps a small error, linear in
         the offset between the HRZ centre and the true centre of mass
         and in the distance from the element to the point.  That error
-        belongs to the translational masses, not to these values.
+        belongs to the translational masses, not to these values.  A
+        hex tapered along its height adds a smaller one: the 2-point
+        rule under-integrates its second moments.
 
         Per-node emitted Ixx/Iyy/Izz are usually **negative** — they
         are parallel-axis corrections, not standalone inertias.  The
