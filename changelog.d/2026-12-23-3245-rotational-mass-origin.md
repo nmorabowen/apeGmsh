@@ -7,9 +7,8 @@ every model without `derive_rotational=True`.
 
 What changes in a model that uses the flag:
 
-- **Every element type:** the nodal `Ixx, Iyy, Izz` change, mostly on the boundary nodes, because the old
-  values depended on the origin. On first-order meshes they are now all negative (before, about half
-  were). They are corrections to `M r²`, not standalone inertias.
+- **Every element type:** the nodal `Ixx, Iyy, Izz` change, near the origin too, because the old values
+  depended on it. On the first-order meshes tested they are now all negative (before, about half were). They are corrections to `M r²`, not standalone inertias.
 - **Non-affine quads and hexes, and curved order-2 elements:** the assembled inertia about the model's
   centre was wrong in proportion to the distance from the origin. For a 2 x 1 holed plate of 189 quads the
   error was 0.32 % at a shift of 100 and 342 % at 1e5. It is now 0.02 % at every shift. That
