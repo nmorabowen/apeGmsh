@@ -4,7 +4,9 @@
 These entities import differently now; re-import a drawing that has them:
 
 - `LWPOLYLINE` and 2-D `POLYLINE` with bulges: the arc segments are arcs.
-  They were straight lines.
+  They were straight lines. An arc too flat for an OCC circle (radius over
+  1e8 drawing units), or one OCC refuses at coordinates of about 1e9 and
+  more, is the same arc as a rational B-spline.
 - `ARC`, `CIRCLE`, `LWPOLYLINE` and 2-D `POLYLINE` with an extrusion other
   than (0, 0, 1), as mirroring leaves behind: placed by their object
   coordinate system. An `ARC` centred at x = 5 with extrusion (0, 0, -1)
@@ -20,8 +22,9 @@ These entities import differently now; re-import a drawing that has them:
 
 What is not imported raises the new `WarnDxfEntitySkipped`: one warning per
 entity type with its count and layers (`3DFACE`, `SOLID`, `MLINE`, ..., and
-a spline or ellipse with no exact conversion), and a single one for text,
-dimensions, hatches and block references. Blocks are not expanded.
+a spline or ellipse that is malformed or has no exact conversion), and a
+single one for text, dimensions, hatches and block references. Blocks are
+not expanded.
 
 Layers follow the curves through the merge that splits them. A line split at
 a T-junction or a crossing keeps its layer on every piece; it went to

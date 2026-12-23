@@ -212,12 +212,11 @@ _DXF_ANNOTATION: frozenset[str] = frozenset({
 #: its chord by under 5e-7 of the chord's length.
 _MIN_BULGE: float = 1e-6
 
-#: Largest radius or coordinate at which a bulge becomes an OCC circle.
-#: OCC wants the ends of an edge within 1e-7 of its curve, whatever the
-#: drawing's unit, and a double no longer places a circle that well from
-#: about 2e8: a nearly straight segment (radius chord / (4 bulge)) or a
-#: plan in millimetres at UTM coordinates gets there.
-_MAX_CIRCLE: float = 1e8
+#: Largest radius at which a bulge becomes an OCC circle.  OCC wants the
+#: ends of an edge within 1e-7 of its curve, whatever the drawing's unit,
+#: and a double no longer places a circle that well from about 2e8.  A
+#: nearly straight segment (radius chord / (4 bulge)) gets there.
+_MAX_CIRCLE_RADIUS: float = 1e8
 
 _Point3 = tuple[float, float, float]
 
@@ -273,7 +272,7 @@ class _DXFImporter:
         self, p1: Tag, p2: Tag, bulge: float, normal: _Point3,
     ) -> Tag:
         """The arc of a polyline segment, from *p1* to *p2* about
-        *normal*: a circle, or beyond :data:`_MAX_CIRCLE` the same arc as
+        *normal*: a circle, or where OCC cannot build one the same arc as
         a rational B-spline, whose ends are the points themselves."""
         # From the points, not the vertices they stand for: the tolerance
         # may have moved them, by more than a flat arc leaves its chord.
@@ -293,22 +292,27 @@ class _DXFImporter:
         square = 1.0 + bulge * bulge
         radius = math.hypot(*chord) * square / (4.0 * abs(bulge))
         occ = gmsh.model.occ
-        if max(radius, *map(abs, a), *map(abs, b)) <= _MAX_CIRCLE:
-            scaffold = [occ.addPoint(*mid)]
-            tag = occ.addCircleArc(p1, scaffold[0], p2, center=False)
-        else:
+        scaffold = [occ.addPoint(*mid)]
+        tag: Tag | None = None
+        if radius <= _MAX_CIRCLE_RADIUS:
+            try:
+                tag = occ.addCircleArc(p1, scaffold[0], p2, center=False)
+            except Exception:
+                # Coordinates from about 1e9 (UTM in millimetres) round
+                # by more than the 1e-7 too, so OCC refuses some circles.
+                pass
+        if tag is None:
             # One quadratic span per half.  The tangents at a half's ends
             # meet on the line through the midpoint parallel to the
             # chord, (1 + bulge^2) / 4 chords from it; the weight there
             # is the cosine of a quarter of the arc's angle.
-            before, after = (
-                [m + k * 0.25 * square * c for m, c in zip(mid, chord)]
-                for k in (-1.0, 1.0)
-            )
-            scaffold = [occ.addPoint(*p) for p in (before, mid, after)]
+            for k in (-0.25 * square, 0.25 * square):
+                scaffold.append(
+                    occ.addPoint(*(m + k * c for m, c in zip(mid, chord))))
             w = 1.0 / math.sqrt(square)
             tag = occ.addBSpline(
-                [p1, *scaffold, p2], degree=2, weights=[1.0, w, 1.0, w, 1.0],
+                [p1, scaffold[1], scaffold[0], scaffold[2], p2],
+                degree=2, weights=[1.0, w, 1.0, w, 1.0],
                 knots=[0.0, 0.5, 1.0], multiplicities=[3, 2, 3],
             )
         occ.remove([(0, p) for p in scaffold])
@@ -354,7 +358,11 @@ class _DXFImporter:
         self._records.append((entity.dxf.layer, tag))
 
     def _convert_ellipse(self, entity) -> None:
-        tool = entity.construction_tool()
+        try:
+            tool = entity.construction_tool()
+        except ValueError:  # ezdxf: a major axis of zero length
+            self._skip("ELLIPSE (invalid definition)", entity)
+            return
         span = tool.param_span
         if span < 1e-9:
             self._skip("ELLIPSE (zero length)", entity)
@@ -368,11 +376,15 @@ class _DXFImporter:
         major = tool.major_axis
         c = tool.center
         r1 = major.magnitude
-        tag = gmsh.model.occ.addEllipse(
-            c.x, c.y, c.z, r1, r1 * abs(tool.ratio),
-            angle1=tool.start_param, angle2=tool.start_param + span,
-            zAxis=list(tool.extrusion), xAxis=list(major),
-        )
+        try:
+            tag = gmsh.model.occ.addEllipse(
+                c.x, c.y, c.z, r1, r1 * abs(tool.ratio),
+                angle1=tool.start_param, angle2=tool.start_param + span,
+                zAxis=list(tool.extrusion), xAxis=list(major),
+            )
+        except Exception:  # an axis ratio of 0, or above 1
+            self._skip("ELLIPSE (invalid definition)", entity)
+            return
         self._records.append((entity.dxf.layer, tag))
 
     def _convert_polyline(self, entity) -> None:
@@ -424,7 +436,8 @@ class _DXFImporter:
             segments.append((n - 1, 0))
 
         for i, j in segments:
-            if bulges[i]:
+            # A segment of zero length has no arc; addLine refuses it.
+            if bulges[i] and pts[i] != pts[j]:
                 tag = self._add_bulge_arc(pts[i], pts[j], bulges[i], normal)
             else:
                 tag = gmsh.model.occ.addLine(pts[i], pts[j])
@@ -444,25 +457,25 @@ class _DXFImporter:
                 return
         try:
             tool = entity.construction_tool()
-        except (ValueError, ZeroDivisionError):
-            # ezdxf: too few points, wrong knot or weight count, or a fit
-            # point given twice in a row.
+            degree = tool.degree
+            knots = [float(k) for k in tool.knots()]
+            if knots != sorted(knots):
+                raise ValueError("a knot is less than the one before it")
+            cps: list[_Point3] = [(p.x, p.y, p.z) for p in tool.control_points]
+            # The curve runs over [knots[degree], knots[-degree - 1]].  A
+            # clamped one starts and ends at its end control points.
+            clamped = knots[0] == knots[degree] and knots[-1] == knots[-degree - 1]
+            start, end = (
+                (cps[0], cps[-1]) if clamped
+                else (tuple(tool.point(knots[degree])),
+                      tuple(tool.point(knots[-degree - 1])))
+            )
+        except (ArithmeticError, LookupError, ValueError):
+            # ezdxf refuses too few points or a wrong knot or weight
+            # count; it divides by zero on a fit point given twice in a
+            # row and on some repeated knots.
             self._skip("SPLINE (invalid definition)", entity)
             return
-
-        degree = tool.degree
-        knots = [float(k) for k in tool.knots()]
-        if knots != sorted(knots):
-            self._skip("SPLINE (invalid definition)", entity)
-            return
-        cps: list[_Point3] = [(p.x, p.y, p.z) for p in tool.control_points]
-        # The curve runs over [knots[degree], knots[-degree - 1]].  A
-        # clamped one starts and ends at its end control points.
-        clamped = knots[0] == knots[degree] and knots[-1] == knots[-degree - 1]
-        start, end = (
-            (cps[0], cps[-1]) if clamped
-            else (tuple(tool.point(knots[degree])), tuple(tool.point(knots[-degree - 1])))
-        )
         returns = self._point_key(*start) == self._point_key(*end)
         if entity.closed and not returns:
             self._skip("SPLINE (closed, but its ends do not meet)", entity)

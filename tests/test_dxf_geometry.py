@@ -205,6 +205,150 @@ def test_polyline_3d_keeps_world_coordinates(load):
     _check_one(load, lambda m: m.add_polyline3d([(0, 0, 0), (1, 0, 2), (3, 1, 5)]))
 
 
+# -- bulges OCC builds no circle for -----------------------------------
+
+
+def _off_the_arc(points: np.ndarray, p, q, bulge: float) -> float:
+    """Largest distance of *points* from the circle of the plan segment
+    *p* to *q*, in closed form.
+
+    With s along the chord (length L) and d to the right of it, the
+    circle is d^2 + s^2 - L s + 2 e d = 0, e = L (1 / bulge - bulge) / 4.
+    The left side over 2 R is the distance to first order.  Neither term
+    needs the centre, which a double cannot place at these radii.
+    """
+    chord = np.subtract(q, p)
+    length = float(np.hypot(*chord))
+    ux, uy = chord / length
+    rel = points[:, :2] - np.asarray(p, dtype=float)
+    s, d = rel @ (ux, uy), rel @ (uy, -ux)
+    e = 0.25 * length * (1.0 / bulge - bulge)
+    radius = 0.25 * length * (1.0 + bulge ** 2) / abs(bulge)
+    return float(np.abs(d * d + s * s - length * s + 2 * e * d).max() / (2 * radius))
+
+
+#: Radii 1.5e9, 7.5e8 and 1e9: far beyond what OCC closes a circle at.
+FLAT = [(6000.0, 1e-6), (30000.0, -1e-5), (400000.0, 1e-4)]
+
+
+@pytest.mark.parametrize("chord, bulge", FLAT)
+@pytest.mark.parametrize("angle", [0.0, 0.7, 2.1, 4.0])
+def test_flat_arc_in_millimetres(load, chord, bulge, angle):
+    """A segment drawn nearly straight in a plan in millimetres aborted
+    the import ("Could not create circle arc")."""
+    p = (8000.0, 6000.0)
+    q = (p[0] + chord * math.cos(angle), p[1] + chord * math.sin(angle))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        layers, _ = load(lambda m: m.add_lwpolyline(
+            [(*p, bulge), (*q, 0)], format="xyb"))
+    (tag,) = layers["0"][1]
+    points = _curve_points(tag)
+    assert _off_the_arc(points, p, q, bulge) < 1e-8
+    # From p to q, and past the right (bulge > 0) or left of the chord.
+    assert points[[0, -1], :2] == pytest.approx(np.array([p, q]), abs=1e-9)
+    middle = points[len(points) // 2, :2] - 0.5 * np.add(p, q)
+    right = np.array([q[1] - p[1], p[0] - q[0]])
+    assert middle == pytest.approx(0.5 * bulge * right, abs=1e-8)
+    _assert_no_stray_points()
+
+
+@pytest.mark.parametrize("extrusion", [MIRRORED, TILTED])
+def test_flat_arc_with_extrusion(load, extrusion):
+    _check_one(load, lambda m: m.add_lwpolyline(
+        [(1000, 0, 0), (4000, 0, 5e-6), (30000, 9000, 0)], format="xyb",
+        dxfattribs={"elevation": 2500, "extrusion": extrusion}))
+
+
+def test_plan_with_one_flat_arc_keeps_its_layers(load):
+    """The review's drawing: ten beams were lost with the wall."""
+    def draw(m):
+        for i in range(10):
+            m.add_line((1000 * i, -5000), (1000 * i, -2000), {"layer": "Beam"})
+        m.add_lwpolyline(
+            [(8000, 0, 0), (8000, 6000, 1e-6), (18000, 6000, 0), (18000, 0, 0)],
+            format="xyb", dxfattribs={"layer": "Wall"})
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        layers, _ = load(draw)
+    assert {n: len(d[1]) for n, d in layers.items()} == {"Beam": 10, "Wall": 3}
+    assert _physical_layers() == {n: set(d[1]) for n, d in layers.items()}
+
+
+@pytest.mark.parametrize("bulge", [1.0, -1.0, 2.5])
+def test_bulge_far_from_the_origin(load, bulge):
+    """UTM coordinates in millimetres: a double holds them to 1e-7, which
+    is all OCC lets the end of a circle miss its point by."""
+    origin = np.array([500_000_123.0, 1_000_000_456.0])
+    chords = [(length * math.cos(a), length * math.sin(a))
+              for a in range(6) for length in (400.0, 3000.0, 9000.0)]
+    # Far enough apart that the major arcs do not cross.
+    ends = [(origin + (1e5 * i, 0), origin + (1e5 * i, 0) + c)
+            for i, c in enumerate(chords)]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        layers, _ = load(lambda m: [
+            m.add_lwpolyline([(*p, bulge), (*q, 0)], format="xyb",
+                             dxfattribs={"layer": str(i)})
+            for i, (p, q) in enumerate(ends)])
+    assert len(layers) == len(ends) == 18
+    for i, (p, q) in enumerate(ends):
+        (tag,) = layers[str(i)][1]
+        points = _curve_points(tag)
+        length = float(np.hypot(*(q - p)))
+        assert _off_the_arc(points, p, q, bulge) < 1e-6
+        assert _length(points) == pytest.approx(
+            length * 2 * math.atan(abs(bulge)) / math.sin(2 * math.atan(abs(bulge))),
+            rel=1e-5)
+
+
+def test_flat_arc_split_by_other_layers(load, g):
+    """A line across it, one that stops on it and one that starts at its
+    end: the pieces stay on the arc and on its layer."""
+    p, q, bulge = (0.0, 0.0), (30000.0, 0.0), 1e-5
+    sag = 0.5 * bulge * 30000
+    # On the arc a quarter of the chord from its middle: 3/4 of the sag.
+    tee = (7500.0, -0.75 * sag)
+
+    def draw(m):
+        m.add_lwpolyline([(*p, bulge), (*q, 0)], format="xyb",
+                         dxfattribs={"layer": "Wall"})
+        m.add_line((15000, -900), (15000, 900), {"layer": "Cross"})
+        m.add_line(tee, (tee[0], 3000), {"layer": "Tee"})
+        m.add_line(q, (30000, 5000), {"layer": "End"})
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        layers, _ = load(draw)
+    assert {n: len(d[1]) for n, d in layers.items()} == {
+        "Wall": 3, "Cross": 2, "Tee": 1, "End": 1}
+    pieces = [_curve_points(t) for t in layers["Wall"][1]]
+    assert _off_the_arc(np.concatenate(pieces), p, q, bulge) < 1e-8
+    assert sorted(pts[:, 0].min() for pts in pieces) == pytest.approx(
+        [0.0, 7500.0, 15000.0], abs=1e-6)
+    g.mesh.generation.generate(1)
+
+
+def test_flat_arc_between_points_the_tolerance_joins(load, g, tmp_path):
+    """``point_tolerance`` moves an arc's ends onto the points of other
+    curves, here by more than the arc leaves its chord."""
+    doc = ezdxf.new()
+    m = doc.modelspace()
+    m.add_line((0, 0), (0, -5000))
+    m.add_line((8000, 0), (8000, -5000))
+    # A bulge of 5e-5 passes 0.2 below its chord.  Its ends are drawn 0.2
+    # above the lines', so its middle is on the line between those.
+    m.add_lwpolyline([(0, 0.2, 5e-5), (8000, 0.2, 0)], format="xyb",
+                     dxfattribs={"layer": "Arc"})
+    path = tmp_path / "loose.dxf"
+    doc.saveas(str(path))
+    layers = g.model.io.load_dxf(path, point_tolerance=1.0)
+    (tag,) = layers["Arc"][1]
+    assert _ends(tag) == {(0.0, 0.0, 0.0), (8000.0, 0.0, 0.0)}
+    assert _off_the_arc(_curve_points(tag), (0, 0), (8000, 0), 5e-5) < 1e-7
+
+
 # -- object coordinate system ------------------------------------------
 
 
@@ -381,11 +525,33 @@ def _short_knots(m):
     _add_spline(m, CPS, [0, 0, 0, 0.5, 1, 1, 1], 3, layer="S")
 
 
+def _spline_on_s(cps, knots, weights=()):
+    return lambda m: _add_spline(m, cps, knots, 3, weights, layer="S")
+
+
+CLAMPED = [0, 0, 0, 0, 0.5, 1, 1, 1, 1]
+
+
 @pytest.mark.parametrize("draw, kind", [
     (_closed_fit, "SPLINE (closed, given by fit points only)"),
     (_one_tangent, "SPLINE (fit points with one end tangent)"),
     (_open_ends_flagged_closed, "SPLINE (closed, but its ends do not meet)"),
     (_short_knots, "SPLINE (invalid definition)"),
+    # gmsh or OCC refuses these, and the import went down with them.
+    (_spline_on_s([(i, i % 3, 0) for i in range(8)], [0] * 4 + [1] * 4 + [2] * 4),
+     "SPLINE (invalid definition)"),
+    (_spline_on_s(CPS, CLAMPED, (1, 1, 0, 1, 1)), "SPLINE (invalid definition)"),
+    (_spline_on_s(CPS, CLAMPED, (1, 1, -1, 1, 1)), "SPLINE (invalid definition)"),
+    (_spline_on_s(CPS, [0] * 9), "SPLINE (invalid definition)"),
+    # Knots that go back were sorted, into another curve.
+    (_spline_on_s(CPS, [0, 0, 0, 0, 0.5, 1, 1, 1, 0.9]), "SPLINE (invalid definition)"),
+    (lambda m: m.add_spline([(0, 0), (0, 0), (3, 1)], dxfattribs={"layer": "S"}),
+     "SPLINE (invalid definition)"),
+    (lambda m: m.add_spline([(1, 1), (1, 1)], dxfattribs={"layer": "S"}),
+     "SPLINE (invalid definition)"),
+    # ezdxf divides by zero at the end of this one's domain.
+    (_spline_on_s(CPS + [(6, 0, 0)], [0.1, 0.2, 0.3, 0.5, 0.6, 0.7, 0.7, 0.7, 0.7, 1]),
+     "SPLINE (invalid definition)"),
     (lambda m: m.add_ellipse((0, 0), (3, 0), -0.5, 0, 1, dxfattribs={"layer": "S"}),
      "ELLIPSE (arc with a negative axis ratio)"),
     (lambda m: m.add_ellipse((0, 0), (3, 0), 0.5, 1, 1, dxfattribs={"layer": "S"}),
@@ -397,6 +563,45 @@ def test_inexact_conversion_is_refused_by_name(load, draw, kind):
     assert layers == {} and gmsh.model.getEntities() == []
     (message,) = messages
     assert f"1 {kind}" in message and "'S': 1" in message
+
+
+@pytest.mark.parametrize("code, value", [
+    (40, "2.0"), (40, "0.0"), (40, "-3.0"), (11, "0.0"),  # axis ratio, major axis
+])
+def test_malformed_ellipse_is_refused_by_name(g, tmp_path, code, value):
+    """ezdxf writes no such ellipse, so the file is edited."""
+    from apeGmsh.core._model_io import WarnDxfEntitySkipped
+
+    doc = ezdxf.new()
+    doc.modelspace().add_ellipse((1, 2), (3, 0), 0.5, dxfattribs={"layer": "S"})
+    doc.modelspace().add_line((0, 0), (1, 0), {"layer": "Beam"})
+    path = tmp_path / "ellipse.dxf"
+    doc.saveas(str(path))
+    lines = path.read_text().split("\n")
+    start = len(lines) - 1 - lines[::-1].index("ELLIPSE")
+    at = next(i for i in range(start + 1, len(lines), 2) if lines[i].strip() == str(code))
+    lines[at + 1] = value
+    path.write_text("\n".join(lines))
+
+    with pytest.warns(WarnDxfEntitySkipped, match=r"1 ELLIPSE \(invalid definition\)"):
+        layers = g.model.io.load_dxf(path)
+    assert set(layers) == {"Beam"} and len(gmsh.model.getEntities(1)) == 1
+
+
+def test_refused_spline_leaves_the_rest_of_the_drawing(load):
+    """The curves around it import, share their points and keep their
+    layers; the spline leaves no point of its own."""
+    def draw(m):
+        m.add_line((-2, 0), (0, 0), {"layer": "Beam"})  # ends where it starts
+        _add_spline(m, CPS, CLAMPED, 3, (1, 1, 0, 1, 1), layer="S")
+        m.add_line((5, 0), (9, 0), {"layer": "Beam"})  # starts where it ends
+
+    messages, layers = _skip_messages(load, draw)
+    (message,) = messages
+    assert "1 SPLINE (invalid definition)" in message
+    assert set(layers) == {"Beam"}
+    assert _segments(layers["Beam"][1]) == _seg(((-2, 0), (0, 0)), ((5, 0), (9, 0)))
+    _assert_no_stray_points()
 
 
 # -- layers of split curves --------------------------------------------
@@ -468,6 +673,15 @@ def test_second_import_leaves_the_first_ones_curves_alone(load):
     assert set(groups) == {"Beam", "Wall"}
     assert groups["Wall"] == set(second["Wall"][1])
     assert _segments(groups["Beam"]) == _seg(((0, 0), (1, 0)), ((1, 0), (4, 0)))
+
+
+def test_layer_named_unmatched_is_a_layer(load):
+    """``_unmatched`` is also the group of a curve of unknown origin; a
+    drawing that uses the name has none, so nothing warns."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        layers, _ = load(lambda m: m.add_line((0, 0), (1, 0), {"layer": "_unmatched"}))
+    assert layers == {"_unmatched": {1: [1]}}
 
 
 def test_import_next_to_a_mesh_only_curve(load):
