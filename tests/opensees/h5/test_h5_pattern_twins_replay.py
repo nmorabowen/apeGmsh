@@ -330,6 +330,27 @@ def test_a_replica_is_no_row_and_a_twin_is_one(verb, brackets, rows, staged):
     assert _rows(_drive(verb, staged, brackets), verb, staged) == rows
 
 
+@_SCOPE
+def test_a_replica_claims_the_row_of_its_own_occurrence(staged):
+    # Rank 1 writes the pair with no declaration open; rank 2's copies come
+    # with declarations 0 and 1 open and give each row its own.
+    em = H5Emitter(model_name="twins", snapshot_id="")
+    if staged:
+        em.stage_open("s0")
+    none_open = em._decl_open
+    for rank, decls in ((1, (none_open, none_open)), (2, (0, 1))):
+        em.partition_open(rank)
+        for decl in decls:
+            em._decl_open = decl
+            em.mass(3, 1.0, 1.0)
+        em._decl_open = none_open
+        em.partition_close()
+    if staged:
+        em.stage_close()
+    assert (em._stage_blocks[0].mass_decls if staged
+            else em._mass_decls) == [0, 1]
+
+
 def test_the_keys_do_not_collide_across_verbs():
     # Every verb's twins in one bracket, with the MP verbs' next to them:
     # the shared marker set keeps each line's own count.

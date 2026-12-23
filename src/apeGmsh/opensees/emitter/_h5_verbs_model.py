@@ -239,7 +239,7 @@ class _H5ModelVerbsMixin(_H5Host):
             tag=int(tag), values=tuple(float(v) for v in values),
         )
         blk = self._stage_current
-        # #3231: the key carries the line's occurrence on its rank
+        # The key carries the line's occurrence on its rank
         # (:meth:`_rank_occurrence`), so a rank's second equal line is a
         # row of its own. The declaration is noted and claimed under the
         # same key, which joins it to that row.
@@ -1049,7 +1049,7 @@ class _H5ModelVerbsMixin(_H5Host):
         # patterns); the merged capture keeps one row.  The scope slot
         # keeps a stage-pattern line distinct from a same-shaped
         # global-pattern line, and the line's occurrence on its rank
-        # keeps a rank's second equal line (#3231).
+        # keeps a rank's second equal line.
         scope = (
             self._stage_current.name
             if self._stage_current is not None else None

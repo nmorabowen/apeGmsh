@@ -11,7 +11,7 @@ then B, then A again with `overwrite=True` replayed with B.
 
 The capture now tells a copy on another rank from a second equal line on
 the same rank, as it already did for the constraint verbs (#2531, #2970),
-so the archive stores one row per line. The bridge's own decks and live
+so the archive stores one row per line. The bridge's own decks were always
 right.
 
 **Write these archives again:** any `model.h5` written by `ops.h5()` from a
