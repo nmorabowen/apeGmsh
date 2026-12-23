@@ -21,9 +21,10 @@ import {
   deformView,
   fmtValue,
   GHOST_OPACITY,
-  isHidden,
   legendEntryColour,
   legendOf,
+  legendRowDecls,
+  legendRowHidden,
   NO_DATA_RGB,
   gaussNotesOf,
   gaussUnavailable,
@@ -385,16 +386,15 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
       }
     } else rows = legendOf(s);
     for (const e of rows) {
-      const hidden = !byRole && isHidden(s, e.decl);
-      const row = el("div", "legend-row" + (hidden ? " hidden-group" : "") + (!byRole && e.decl ? " clickable" : ""));
+      const hidden = !byRole && legendRowHidden(s, e);
+      const row = el("div", "legend-row" + (hidden ? " hidden-group" : "") + (!byRole ? " clickable" : ""));
       const chip = el("span", "chip" + (e.cue ? ` ${e.cue}` : ""));
       const rgb = legendEntryColour(e, theme);
       chip.style.backgroundColor = css(rgb);
       row.append(chip, el("span", undefined, e.name), el("span", "legend-count", e.elements.toLocaleString()));
-      if (!byRole && e.decl) {
-        const decl = e.decl;
+      if (!byRole) {
         row.title = "click to hide or show";
-        unlisten.push(listen(row, "click", () => store.dispatch({ type: "setHidden", decls: [decl], hidden: !isHidden(store.get(), decl) })));
+        unlisten.push(listen(row, "click", () => store.dispatch({ type: "setHidden", decls: legendRowDecls(store.get(), e), hidden: !legendRowHidden(store.get(), e) })));
       }
       legend.append(row);
     }

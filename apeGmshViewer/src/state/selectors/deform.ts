@@ -76,9 +76,17 @@ export function deformOf(s: State): { ok: true; draw: DeformDraw } | { ok: false
       ghost: s.deform.ghost,
       stageName: st.name || st.id,
       nodeIds: st.nodeIds,
-      keys: { disp, count: `${disp}|hidden ${s.visibility.hidden.join(",")}` },
+      keys: { disp, count: `${disp}|hidden ${hiddenKey(s.visibility.hidden)}` },
     },
   };
+}
+
+/** The hidden list as one string, made once per list: an isolate can hide every element, and this is asked on each hover. */
+const hiddenKeys = new WeakMap<readonly string[], string>();
+function hiddenKey(hidden: readonly string[]): string {
+  let key = hiddenKeys.get(hidden);
+  if (key === undefined) hiddenKeys.set(hidden, (key = hidden.join(",")));
+  return key;
 }
 
 /** What the deformed shape draws, or why it does not (V4d). */

@@ -770,7 +770,7 @@ function matchTermOnDecl(s: State, idx: ModelIndex, hiddenSet: ReadonlySet<DeclP
       return false;
     }
     case "visibility": {
-      const isHid = s.visibility.hidden.includes(d.path) || (d.kind === "element" && hiddenSet.has(d.path));
+      const isHid = (d.kind === "element" ? hiddenSet.has(d.path) : s.visibility.hidden.includes(d.path));
       if (low === "hidden" || low === "off") {
         return isHid;
       }
@@ -805,10 +805,10 @@ function matchTermOnDecl(s: State, idx: ModelIndex, hiddenSet: ReadonlySet<DeclP
         if (matchString(d.type, "force", ":") || d.element?.metas.some((m) => matchString(m.type, "force", ":"))) return true;
       }
       if (low === "hidden") {
-        return s.visibility.hidden.includes(d.path) || (d.kind === "element" && hiddenSet.has(d.path));
+        return (d.kind === "element" ? hiddenSet.has(d.path) : s.visibility.hidden.includes(d.path));
       }
       if (low === "visible" || low === "shown") {
-        return !(s.visibility.hidden.includes(d.path) || (d.kind === "element" && hiddenSet.has(d.path)));
+        return !((d.kind === "element" ? hiddenSet.has(d.path) : s.visibility.hidden.includes(d.path)));
       }
       if (matchString(d.name, val, ":") || matchString(d.type, val, ":") || matchString(d.path, val, ":") || matchString(d.kind, val, "=")) {
         return true;

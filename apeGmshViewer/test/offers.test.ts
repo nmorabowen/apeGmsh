@@ -30,7 +30,8 @@ import { agentArgsOf, applyClip, restoreView, MAX_PRESENT_SHOTS, offersOfDocumen
 import { manifestEntry, MANIFEST_VERSION, type ManifestEntry } from "../src/spec/manifest.ts";
 import { SPEC_VERSION, validateSpec, type SpecShot } from "../src/spec/spec.ts";
 import { customCmapId, MAGNITUDE } from "../src/state/contour.ts";
-import { contourView } from "../src/state/selectors.ts";
+import { hiddenElementsOf } from "../src/state/search.ts";
+import { contourView, legendOf, legendRowDecls, legendRowHidden } from "../src/state/selectors.ts";
 import { canonicalPose, initialState, MAX_OFFERS, reduce } from "../src/state/reduce.ts";
 import { Store, type Event, type State } from "../src/state/store.ts";
 import type { CameraPose, CameraRequest, ClipPlane, OfferIn, Vec3, ViewMemo } from "../src/state/types.ts";
@@ -454,9 +455,23 @@ test("#3421: an isolate of groups hides the elements in no group, reads back as 
   assert.deepEqual(back().shot.isolate, groups);
   const d = describeSet(h.store.get(), []);
   assert.deepEqual([sameView(back().shot, all, d, true), sameView(back().shot, all, d)], [false, true]);
-  // One of them shown again is a view no isolate says.
+  // One of them shown again is a view no isolate says, nor is it one with an element of the group hidden in its place.
+  const noIsolate = () => assert.deepEqual([back().shot.isolate, back().outside.some((o) => o.includes("not an isolate"))], [[], true]);
   h.store.dispatch({ type: "setHidden", decls: [loose[0]!], hidden: false });
-  assert.deepEqual([back().shot.isolate, back().outside.some((o) => o.includes("not an isolate"))], [[], true]);
+  noIsolate();
+  const grouped = Object.values(h.store.get().decls).find((x) => x.element?.groups.length)!.path;
+  h.store.dispatch({ type: "setHidden", decls: [grouped], hidden: true });
+  noIsolate();
+  // The legend's row for them is off after an isolate, and turns on and off on its own.
+  const row = legendOf(h.store.get()).find((e) => e.decl === null)!;
+  h.store.dispatch({ type: "isolate", decls: [groups[0]!] });
+  const drawn = () => [legendRowHidden(h.store.get(), row), loose.filter((e) => hiddenElementsOf(h.store.get()).has(e)).length];
+  const decls = legendRowDecls(h.store.get(), row);
+  assert.deepEqual(drawn(), [true, 18]);
+  h.store.dispatch({ type: "setHidden", decls, hidden: false });
+  assert.deepEqual(drawn(), [false, 0]);
+  h.store.dispatch({ type: "setHidden", decls, hidden: true });
+  assert.deepEqual(drawn(), [true, 18]);
   h.store.dispatch({ type: "showAll" });
   assert.deepEqual(h.store.get().visibility.hidden, []);
   h.effects.dispose();
@@ -477,6 +492,24 @@ test("INV-3: an isolate reads back as an isolate", async () => {
   const { shot, outside } = viewShotOf(r.store.get(), r.camera.pose());
   assert.deepEqual(outside, []);
   assert.deepEqual([...shot.isolate].sort(), [paths[0], paths[1]].sort());
+});
+
+test("#3421: an offer that isolates every group is not what the window shows after show all", async () => {
+  const files = [join(FIX, "deform_2d.h5"), join(FIX, "deform_2d.ladruno")] as const;
+  const r = await rig(...files);
+  const isolate = describeSet(r.store.get(), []).groups.map((g) => g.path);
+  r.runner.receive(offers([{ name: "all", isolate }], {}, ...files));
+  await r.tick();
+  await r.tick();
+  await r.click(offerNamed(r.store.get(), "all").id);
+  const said = () => {
+    const got = r.runner.snapshot([800, 600]);
+    assert.ok(got.ok, got.ok ? "" : got.reason);
+    return got.ok ? (got.snapshot.view["shots"] as { isolate?: string[] }[])[0]!.isolate : null;
+  };
+  assert.deepEqual(said(), isolate);
+  r.store.dispatch({ type: "showAll" });
+  assert.equal(said(), undefined);
 });
 
 test("INV-3: an element contour reads back as itself", async () => {

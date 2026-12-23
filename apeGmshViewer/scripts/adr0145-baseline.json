@@ -53,6 +53,7 @@
       "src/state/lineDiagram3D.ts:builds",
       "src/state/lineDiagram3D.ts:objIds",
       "src/state/search.ts:INDEX_CACHE",
+      "src/state/selectors/deform.ts:hiddenKeys",
       "src/state/selectors/hinges.ts:hingeJoinMemo",
       "src/state/selectors/sources.ts:provenanceIndex",
       "src/state/supports.ts:supportMemo",

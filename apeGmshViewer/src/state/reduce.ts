@@ -685,9 +685,10 @@ function reduceEvent(s: State, e: Event): State {
     case "hover":
       return syncLineDiagramDerived({ ...s, hover: e.at });
     case "setHidden": {
+      const named = new Set(e.decls);
       const hidden = e.hidden
         ? uniq([...s.visibility.hidden, ...e.decls])
-        : s.visibility.hidden.filter((d) => !e.decls.includes(d));
+        : s.visibility.hidden.filter((d) => !named.has(d));
       return { ...s, visibility: { ...s.visibility, hidden } };
     }
     case "isolate": {

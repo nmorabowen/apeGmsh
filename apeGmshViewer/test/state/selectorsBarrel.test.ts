@@ -44,7 +44,7 @@ const BARREL_EXPORTS: readonly string[] = [
   "elementsOwned", "evaluatePatternSeriesFactor", "failureOf", "fallbackNotice", "fixedRangeFrom", "fmtValue", "formatHoverReadout", "gaussNotesOf",
   "gaussUnavailable", "geometryPairing", "hiddenElementsOf", "hingeFocusOf", "hingeHistoryWanted", "hingeJoinOf", "hingeSitesOf",
   "hingeViewOf", "inactiveElements", "indexOf", "initialSearch", "initialSpotlight", "inspected", "inspectedBatchOf", "inspectedGroupsOf",
-  "interpolateStationValue", "isBuiltinCmap", "isContourCmap", "isHidden", "isLevels", "joinLadrunoElements", "layerFailureLine", "legendEntryColour", "legendOf",
+  "interpolateStationValue", "isBuiltinCmap", "isContourCmap", "isLevels", "joinLadrunoElements", "layerFailureLine", "legendEntryColour", "legendOf", "legendRowDecls", "legendRowHidden",
   "lineDiagramClimOf", "lineDiagramFieldsOf", "lineDiagramKeys", "lineDiagramKeysOf", "loadsColourPalette", "loadsSummaryOf", "loadsUnitsOf",
   "localAxisForComponent", "materialTestAxesOf", "materialTestFormFor", "materialTestOverrideText", "materialTestOverridesOf",
   "materialTestProtocolOf", "materialTestProtocolText", "materialTestSlotsOf", "materialTestStepsOf", "modelSummary", "noticesOf", "offsetRange",
