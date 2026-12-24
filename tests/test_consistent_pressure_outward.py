@@ -569,12 +569,18 @@ def test_shell_taken_from_a_cad_volume(tmp_path):
     """The base of a meshed box, analysed as a shell.  By hand, P * A = 8:
     tributary pushes into the CAD volume (+z), consistent against the
     element normal (-z).  The file that ``end()`` writes holds the volume,
-    so there both push into it."""
+    so there both push into it, and one warning names the consistent one."""
     path = tmp_path / "m.h5"
-    with apeGmsh(model_name="shell", save_to=path) as g:
-        _extruded_base(g, 2, 1)
-        fem, recs = _press_silently(g, "Base", dim=2)
-        assert {t.name for t in fem.elements.types} == {"tri3"}
+    with pytest.warns(PressureDirectionWarning) as caught:
+        with apeGmsh(model_name="shell", save_to=path) as g:
+            _extruded_base(g, 2, 1)
+            fem, recs = _press_silently(g, "Base", dim=2)
+            assert {t.name for t in fem.elements.types} == {"tri3"}
+            n = len(g.loads._target_faces("Base"))
+    text, = _direction_warnings(caught)
+    assert "'Base' in case 'consistent' (consistent reduction)" in text
+    assert str(path) in text and f"on {n} of its {n} faces" in text
+    assert "fem.to_h5(path)" in text
     saved = FEMData.from_h5(str(path))
     for red, analysed in (("tributary", 8.0), ("consistent", -8.0)):
         np.testing.assert_allclose(
@@ -588,17 +594,18 @@ def _direction_warnings(caught):
             if issubclass(w.category, PressureDirectionWarning)]
 
 
-@pytest.mark.parametrize("how, name, saved", [
-    ("to_h5", "other.h5", -8.0),
-    ("to_h5", "own.h5", 8.0),
-    ("g.save", "other.h5", 8.0),
+@pytest.mark.parametrize("how, name, saved, warned", [
+    ("to_h5", "other.h5", -8.0, ["own.h5"]),
+    ("to_h5", "own.h5", 8.0, ["own.h5"]),
+    ("g.save", "other.h5", 8.0, ["other.h5", "own.h5"]),
 ])
-def test_which_file_holds_the_analysed_shell_load(tmp_path, how, name, saved):
+def test_which_file_holds_the_analysed_shell_load(
+        tmp_path, how, name, saved, warned):
     """The changelog and ``docs/how-to/face-pressure.md`` say how to save the
     analysed load (P * A = 8, -z): ``fem.to_h5`` on a file that the session
     does not write.  ``end()`` replaces the session's own file, and
-    ``g.save()`` writes the volume too, both without a warning.  If a row
-    changes, correct both texts."""
+    ``g.save()`` writes the volume too; each file they write is named in a
+    warning.  If a row changes, correct both texts."""
     path = tmp_path / name
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -619,7 +626,10 @@ def test_which_file_holds_the_analysed_shell_load(tmp_path, how, name, saved):
     np.testing.assert_allclose(
         _total(_records(FEMData.from_h5(str(path)))),
         [0.0, 0.0, saved], atol=1e-9)
-    assert _direction_warnings(caught) == []
+    said = _direction_warnings(caught)
+    assert len(said) == len(warned)
+    for text, file in zip(said, warned):
+        assert f"{tmp_path / file} holds this load" in text
 
 
 @pytest.mark.parametrize("extracted", [True, False])
@@ -679,3 +689,189 @@ def test_each_definition_is_seen_under_the_default_filter(g):
     assert len(said) == 4, said
     assert ["'live'" in t for t in said] == [False, False, False, True]
     assert ["'soil'" in t for t in said] == [False, False, True, False]
+
+
+# ---------------------------------------------------------------------
+# A saved file that holds a pressure in the other direction (#3531).
+# ---------------------------------------------------------------------
+
+def _session(script, path=None, **kw):
+    """Run ``script(g)`` in a session; return what its saves warned of."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with apeGmsh(model_name="m", save_to=path, **kw) as g:
+            script(g)
+    # "is not clear" is the other warning of this category.
+    return [t for t in _direction_warnings(caught) if "holds this load" in t]
+
+
+def _base_pressure(g, **kw):
+    _extruded_base(g, 2, 1)
+    g.loads.surface.pressure(
+        "Base", **{"magnitude": P, "reduction": "consistent", **kw})
+
+
+@pytest.mark.parametrize("dims, n", [
+    ([], 0),            # nothing was extracted before
+    ([2], 1),
+    ([3], 0),
+    ([None], 0),
+    ([2, 3], 0),        # a helper view before the analysed solid
+    ([3, 2], 1),        # the last one counts
+    ([None, 2], 1),     # the save returns the cached first one
+    ([None, 2, None], 0),   # and so does the last extraction
+    ([2, 1], 1),
+])
+def test_save_is_compared_with_the_last_extraction(tmp_path, dims, n):
+    def script(g):
+        _base_pressure(g)
+        for dim in dims:
+            g.mesh.queries.get_fem_data(dim=dim)
+    assert len(_session(script, tmp_path / "m.h5")) == n
+
+
+def test_helper_view_of_a_solid_that_agrees_is_silent(tmp_path):
+    """The outer faces of ``add_box`` have their connectivity outwards, so
+    a dim=2 view after the solid pushes the same way."""
+    def script(g):
+        g.model.geometry.add_box(0, 0, 0, 2, 2, 1, label="box")
+        gmsh.model.addPhysicalGroup(
+            2, [t for _, t in gmsh.model.getEntities(2)], name="All")
+        g.mesh.sizing.set_global_size(1.0)
+        g.mesh.generation.generate(dim=3)
+        _press(g, "All", dim=3)
+        _press(g, "All", dim=2)
+    assert _session(script, tmp_path / "m.h5") == []
+
+
+def test_closed_cavity_is_compared_face_by_face(tmp_path):
+    """The resultant over a closed wall is zero in both directions."""
+    fems = []
+
+    def script(g):
+        _cavity(g, 1)
+        fems.append(_press(g, "Wall", dim=2)[0])
+    text, = _session(script, tmp_path / "m.h5")
+    saved = FEMData.from_h5(str(tmp_path / "m.h5"))
+    ours, theirs = ({r.node_id: r.force_xyz
+                     for r in _records(f, "consistent")}
+                    for f in (fems[0], saved))
+    assert ours.keys() == theirs.keys()
+    for node, force in ours.items():
+        np.testing.assert_allclose(theirs[node], np.negative(force), atol=1e-12)
+    np.testing.assert_allclose(np.sum(list(ours.values()), axis=0), 0, atol=1e-9)
+    assert "'consistent'" in text
+
+
+def _deck(g, folder):
+    from apeGmsh.opensees import apeSees
+
+    fem = g.mesh.queries.get_fem_data(dim=2)
+    ops = apeSees(fem)
+    ops.model(ndm=3, ndf=6)
+    ops.element.ASDShellT3(pg="Base", section=(
+        ops.section.ElasticMembranePlateSection(E=2e7, nu=0.2, h=0.2)))
+    with ops.pattern.Plain(series=ops.timeSeries.Linear()) as p:
+        p.from_model("default")
+    ops.tcl(str(folder / "deck.tcl"))
+
+
+@pytest.mark.parametrize("save_to", [False, True])
+def test_file_of_the_bridge_is_kept_silently(tmp_path, monkeypatch, save_to):
+    """The bridge writes the analysed view to the conventional path, and
+    ``end()`` keeps it.  A file named in ``save_to=`` is the full model."""
+    monkeypatch.setenv("APEGMSH_ARTIFACT_DIR", str(tmp_path))
+    own = tmp_path / "own.h5"
+
+    def script(g):
+        _base_pressure(g)
+        _deck(g, tmp_path)
+    said = _session(script, own if save_to else None)
+    np.testing.assert_allclose(
+        _total(_records(FEMData.from_h5(str(tmp_path / "m.h5")))),
+        [0.0, 0.0, -8.0], atol=1e-9)
+    assert len(said) == (1 if save_to else 0), said
+    if save_to:
+        assert str(own) in said[0]
+
+
+def test_no_warning_when_no_file_is_written(tmp_path):
+    path = tmp_path / "m.h5"
+    path.write_bytes(b"mine")
+
+    def script(g):
+        _base_pressure(g)
+        g.mesh.queries.get_fem_data(dim=2)
+    assert _session(script, path, overwrite=False) == []
+    assert path.read_bytes() == b"mine"
+
+
+def test_viewer_extraction_is_not_the_users(tmp_path, monkeypatch):
+    """``g.mesh.viewer()`` reads the full model after the analysed view."""
+    from apeGmsh.results import _app_stills
+
+    monkeypatch.setattr(_app_stills, "open_fem", lambda fem, name: None)
+
+    def script(g):
+        _base_pressure(g)
+        g.mesh.queries.get_fem_data(dim=2)
+        g.mesh.viewer()
+    assert len(_session(script, tmp_path / "m.h5")) == 1
+
+    def viewer_only(g):
+        _base_pressure(g)
+        g.mesh.viewer()
+    assert _session(viewer_only, tmp_path / "n.h5") == []
+
+
+def test_reloaded_session_is_silent(tmp_path):
+    def script(g):
+        _base_pressure(g)
+    _session(script, tmp_path / "m.h5")
+    g = apeGmsh.from_h5(tmp_path / "m.h5")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", PressureDirectionWarning)
+        g.mesh.queries.get_fem_data()
+        g.save(tmp_path / "again.h5")
+
+
+def test_renumbered_mesh_is_not_compared_with_other_faces(tmp_path):
+    """After ``renumber`` the same three tags can name a face elsewhere."""
+    def script(g):
+        _extruded_base(g, 2, 1)
+        gmsh.model.addPhysicalGroup(
+            2, [t for _, t in gmsh.model.getEntities(2)], name="All")
+        g.loads.surface.pressure("All", magnitude=P)
+        g.mesh.queries.get_fem_data(dim=3)
+        g.mesh.partitioning.renumber(dim=3, base=1)
+    assert _session(script, tmp_path / "m.h5") == []
+
+
+def test_each_definition_has_its_own_warning_under_the_default_filter(
+        tmp_path):
+    """One name on three definitions: two differ in the file, and the third
+    is the tributary one, which pushes into the CAD volume in both."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("default")
+        with apeGmsh(model_name="m", save_to=tmp_path / "m.h5") as g:
+            _base_pressure(g, name="wind")
+            g.loads.surface.pressure(
+                "Base", magnitude=3.0, reduction="consistent", name="wind")
+            g.loads.surface.pressure("Base", magnitude=5.0, name="wind")
+            g.mesh.queries.get_fem_data(dim=2)
+    said = _direction_warnings(caught)
+    assert len(said) == 2, said
+    for text, magnitude in zip(said, (P, 3.0)):
+        assert f"surface.pressure 'wind' of magnitude {magnitude} " in text
+
+
+def test_warning_as_an_error_leaves_both_files(tmp_path):
+    """``-W error``: the error reaches the user, after the files."""
+    with pytest.raises(PressureDirectionWarning, match="holds this load"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", PressureDirectionWarning)
+            with apeGmsh(model_name="m", save_to=tmp_path / "m.h5") as g:
+                _base_pressure(g)
+                g.mesh.queries.get_fem_data(dim=2)
+    assert {p.name for p in tmp_path.iterdir()} == {"m.h5", "m.geometry.h5"}
+    assert not gmsh.isInitialized()
