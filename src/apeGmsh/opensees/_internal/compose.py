@@ -16,7 +16,7 @@ from __future__ import annotations
 import os
 import warnings
 from collections import Counter
-from typing import TYPE_CHECKING, Any, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 if TYPE_CHECKING:
     import h5py
@@ -636,8 +636,7 @@ def _mp_row_keys(rows: "Sequence[Any]") -> "Counter[tuple[Any, ...]]":
             keys[("rigid_diaphragm", int(r.master),
                   tuple(sorted(int(n) for n in r.slaves)))] += 1
         elif isinstance(r, EmbeddedNodeRecord):
-            keys[("embedded_node", int(r.cnode),
-                  tuple(int(n) for n in r.args))] += 1
+            keys[_embedded_line_key(r.cnode, r.args)] += 1
         else:
             raise TypeError(
                 f"replay: {type(r).__name__} is no MP-constraint row.")
@@ -746,6 +745,69 @@ def refuse_archived_partly_fixed_diaphragms(
         staged_removals=[(n, d) for st in stages for n, d in st.remove_sps],
         pattern_sps=[*sps(patterns),
                      *(x for st in stages for x in sps(st.patterns))])
+
+
+class ArchivedTieWeightsWarning(UserWarning):
+    """An archived ``ASDEmbeddedNodeElement`` ties a node to three nodes of
+    a triangle that is not horizontal, where the element uses wrong
+    weights (#3547). The replay writes the line as archived."""
+
+
+def warn_archived_tie_weights(
+    *, ndm: int, fem: Any, nodes_ndf: "Mapping[int, int]", ndf: int,
+    mp_constraints: "Sequence[Any]", stages: "Sequence[Any]" = (),
+) -> None:
+    """Warn, naming the ties, when the archive holds an
+    ``ASDEmbeddedNodeElement`` that uses wrong weights.
+
+    The bridge gives such a tie a fourth retained node
+    (``build.embedded_host``); a file written before that holds the
+    three-node line, and a replay writes the lines the archive holds. Called by
+    ``OpenSeesModel.build`` for every target, over the global rows and
+    every stage's.
+    """
+
+    import numpy as np
+
+    from .build.embedded_host import (
+        WEIGHT_TOL, _Coords, triangle_weight_error,
+    )
+    from .typed_records import EmbeddedNodeRecord
+
+    rows = [
+        r for r in (*(row for _i, row in mp_constraints),
+                    *(row for st in stages for row in st.embedded_nodes))
+        if isinstance(r, EmbeddedNodeRecord) and len(r.args) == 3
+        # -rot on a 6-DOF slave: the branch of the element that is right.
+        and not (r.rotational
+                 and int(nodes_ndf.get(int(r.cnode), ndf)) == 6)
+    ]
+    if int(ndm) != 3 or not rows:
+        return
+    xyz = _Coords(fem)
+    err = triangle_weight_error(
+        xyz([[int(n) for n in r.args] for r in rows]),
+        xyz([int(r.cnode) for r in rows]))
+    bad = [rows[i] for i in np.flatnonzero(~(err <= WEIGHT_TOL)).tolist()]
+    if not bad:
+        return
+    parent = {int(s.slave_node): str(c.name)
+              for c in fem.elements.constraints.couplings() if c.name
+              for s in c.slave_records}
+    ties: "Counter[str]" = Counter(
+        r.name or parent.get(int(r.cnode), "<unnamed>") for r in bad)
+    named = ", ".join(f"{n!r} ({k} nodes)" for n, k in sorted(ties.items()))
+    warnings.warn(
+        f"OpenSeesModel.build: {len(bad)} tied node(s) of this archive use "
+        f"wrong interpolation weights: {named}. First slave nodes: "
+        f"{sorted(int(r.cnode) for r in bad)[:5]}. The archive ties them "
+        "to three nodes of a face that is not horizontal, where the "
+        "OpenSees ASDEmbeddedNodeElement drops the height of the tied node "
+        "(#3547). The replay writes those lines as archived. Build the "
+        "model again with this version of apeGmsh and rerun it: the bridge "
+        "gives each such tie a fourth node.",
+        ArchivedTieWeightsWarning, stacklevel=3,
+    )
 
 
 def refuse_archived_stage_routes(
@@ -1004,12 +1066,24 @@ def _interpolation_stage_keys(rec: Any) -> "list[tuple[Any, ...]]":
     The key carries the retained nodes the forward emit writes
     (``_embedded_retained_nodes``): a quad tie goes out on the triangle of
     its face that holds the point, three of the record's four corners."""
-    from .build.constraints import _embedded_retained_nodes
+    from .build.embedded_host import _embedded_retained_nodes
 
     if rec.enforce == "equation":
         return _equation_tie_keys(rec)
-    return [("embedded_node", int(rec.slave_node),
-             tuple(int(n) for n in _embedded_retained_nodes(rec)))]
+    return [_embedded_line_key(
+        rec.slave_node, _embedded_retained_nodes(rec))]
+
+
+def _embedded_line_key(
+    cnode: Any, retained: "Sequence[Any]",
+) -> "tuple[Any, ...]":
+    """The key of one ``embeddedNode`` line: the slave and the first three
+    retained nodes, in any order. A fourth node is left out: a tie on a
+    face that is not horizontal is archived with one that its record does
+    not hold, and with its face turned to suit it
+    (``EmbeddedHosts.retained``)."""
+    return ("embedded_node", int(cnode),
+            tuple(sorted(int(n) for n in retained[:3])))
 
 
 def _equation_line_key(

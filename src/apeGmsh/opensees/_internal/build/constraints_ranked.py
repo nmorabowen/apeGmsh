@@ -2,7 +2,7 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Iterable, Iterator, Mapping, Sequence, cast
 from apeGmsh._kernel.record_sets import PartitionSet
 
@@ -21,6 +21,7 @@ from .ownership import (
     runtime_rank_from_partition_record,
 )
 from .constraints_plan import (
+    _interpolation_route,
     _mp_element_tagger,
     _mp_plan,
     mp_constraint_pools,
@@ -34,9 +35,11 @@ from .constraints import (
     _emit_rigid_diaphragms,
     _emit_rigid_links,
     _gather_phantom_nodes,
+    _retained_nodes_of,
     _write_one_interpolation,
 )
 from .element_emit import _node_coords_safe
+from .embedded_host import embedded_hosts, planned_stage_records
 from .stage_emit import GhostSPOp, emit_ghost_sp_ops
 
 
@@ -286,7 +289,7 @@ def _emit_foreign_node_declarations(
         )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class StageConstraintRankPlan:
     """One rank's share of a stage's stage-claimed MP constraints.
 
@@ -295,11 +298,18 @@ class StageConstraintRankPlan:
     :func:`emit_stage_mp_constraints_partitioned` *inside* it, so the
     per-rank participation decision is made exactly once (ADR 0034
     empty-bracket skip needs it early; the emit needs it late).
+
+    The emit adds to ``plan`` the ghosts of the fourth nodes of its ties
+    (:func:`_with_host_ghosts`), which take the tag plan to know; the
+    caller reads ``plan.foreign_node_tags`` after the emit.
     """
 
     adapter: "_StageConstraintAdapter"
     phantom_coords: "dict[int, tuple[float, float, float]]"
     plan: "_RankConstraintPlan"
+    partition_rank: int
+    node_owners: "NodePartitionOwners"
+    element_owner: "SortedIntToInt"
 
 
 def plan_stage_mp_constraints_partitioned(
@@ -342,7 +352,9 @@ def plan_stage_mp_constraints_partitioned(
     )
     if not plan.any():
         return None
-    return StageConstraintRankPlan(adapter, phantom_coords, plan)
+    return StageConstraintRankPlan(
+        adapter, phantom_coords, plan, partition_rank, node_owners,
+        element_owner)
 
 
 def emit_stage_mp_constraints_partitioned(
@@ -379,7 +391,14 @@ def emit_stage_mp_constraints_partitioned(
 
     adapter = rank_plan.adapter
     phantom_coords = rank_plan.phantom_coords
+    staged = fixed_dofs.in_stage() if fixed_dofs is not None else None
     plan = rank_plan.plan
+    if embedded_hosts(tag_plan).any_fourth:
+        held = _ghosts_before(rank_plan, fem, tag_plan, fixed_dofs)
+        plan = _with_host_ghosts(
+            plan, fem, rank_plan.partition_rank, tag_plan, staged)
+        plan = rank_plan.plan = replace(
+            plan, foreign_node_tags=plan.foreign_node_tags - held)
 
     if phantom_coords:
         existing: frozenset[int] = getattr(emitter, ATTR_PHANTOM_NODE_TAGS, frozenset())
@@ -397,7 +416,6 @@ def emit_stage_mp_constraints_partitioned(
 
     # Constraint emission — same ordering as the unpartitioned path.
     ids = plan.allowed_record_ids
-    staged = fixed_dofs.in_stage() if fixed_dofs is not None else None
     _emit_rigid_links(emitter, adapter, allowed_ids=ids, fixed=staged)
     _emit_rigid_body_elements(emitter, adapter, tag_plan, allowed_ids=ids)
     _emit_equal_dofs(emitter, adapter, allowed_ids=ids, fixed=staged)
@@ -411,7 +429,7 @@ def emit_stage_mp_constraints_partitioned(
         _emit_surface_couplings_for_rank(
             emitter, plan.embedded_records, tag_plan,
             fem_eid_to_ops_tag=fem_eid_to_ops_tag,
-            stiffness_resolver=stiffness_resolver,
+            stiffness_resolver=stiffness_resolver, fixed_dofs=staged,
         )
 
     # equationConstraint (ADR 0068 Open item 2), as the global pass writes
@@ -495,6 +513,8 @@ def emit_mp_constraints_partitioned(
     # tags they reference (replicate-on-both / replicate-everywhere-
     # with-a-slave rules from ADR 0027), and the phantom nodes.
     phantom_coords, plan = mp_plan.rank_constraints(partition_rank)
+    plan = _with_host_ghosts(
+        plan, fem, partition_rank, tag_plan, fixed_dofs)
 
     # Pre-load the phantom-tag predicate on the emitter (ADR 0033 —
     # stateless replacement for the prior phantom-mode flag).
@@ -539,7 +559,7 @@ def emit_mp_constraints_partitioned(
         _emit_surface_couplings_for_rank(
             emitter, plan.embedded_records, tag_plan,
             fem_eid_to_ops_tag=fem_eid_to_ops_tag,
-            stiffness_resolver=stiffness_resolver,
+            stiffness_resolver=stiffness_resolver, fixed_dofs=fixed_dofs,
         )
 
     # equationConstraint (ADR 0068 Open item 2): replicated on every rank
@@ -745,6 +765,70 @@ class _RankConstraintPlan:
             or bool(self.embedded_records)
             or bool(self.equation_records)
         )
+
+
+def _with_host_ghosts(
+    plan: _RankConstraintPlan, fem: "FEMData", rank: int,
+    tag_plan: "TagPlan", fixed_dofs: "FixedDofs | None",
+) -> _RankConstraintPlan:
+    """``plan`` with the fourth nodes of its ``ASDEmbeddedNodeElement``
+    lines among the foreign nodes the rank declares.
+
+    The rank that writes such a line holds the corners of the face, but
+    not always the solid behind it, whose corner is the fourth node
+    (:meth:`~.embedded_host.EmbeddedHosts.retained`).
+    """
+    from apeGmsh._kernel.records._constraints import InterpolationRecord
+
+    if not embedded_hosts(tag_plan).any_fourth:
+        return plan
+    retained_of = _retained_nodes_of(tag_plan, fixed_dofs)
+    fourth: set[int] = set()
+    for rec in plan.embedded_records:
+        if (isinstance(rec, InterpolationRecord)
+                and _interpolation_route(rec) == "embedded"):
+            fourth.update(set(retained_of(rec)) - {
+                int(n) for n in rec.master_nodes})
+    if not fourth:
+        return plan
+    owned = next(
+        {int(n) for n in part.node_ids}
+        for i, part in enumerate(fem.partitions)
+        if runtime_rank_from_partition_record(part, i) == rank)
+    return replace(plan, foreign_node_tags=(
+        plan.foreign_node_tags | (fourth - owned)))
+
+
+def _ghosts_before(
+    rank_plan: StageConstraintRankPlan, fem: "FEMData",
+    tag_plan: "TagPlan", fixed_dofs: "FixedDofs | None",
+) -> "frozenset[int]":
+    """The ghosts the constraints of the model and of the earlier stages
+    left on this rank: a second ``node`` line for one of them stops the
+    run."""
+    rank = rank_plan.partition_rank
+    held: "frozenset[int]" = frozenset()
+    mp_plan = _mp_plan(tag_plan, fem)
+    if mp_plan.rank_plans:
+        held = _with_host_ghosts(
+            mp_plan.rank_constraints(rank)[1], fem, rank, tag_plan,
+            fixed_dofs).foreign_node_tags
+    staged = fixed_dofs.in_stage() if fixed_dofs is not None else None
+    mine = {id(rec) for rec in rank_plan.adapter._records}
+    for stage in planned_stage_records(tag_plan):
+        if any(id(rec) in mine for rec in stage.stage_constraint_records):
+            return held
+        earlier = plan_stage_mp_constraints_partitioned(
+            stage.stage_constraint_records, partition_rank=rank,
+            node_owners=rank_plan.node_owners,
+            element_owner=rank_plan.element_owner)
+        if earlier is not None:
+            held |= _with_host_ghosts(
+                earlier.plan, fem, rank, tag_plan, staged).foreign_node_tags
+    raise BridgeError(
+        "the tag plan holds no stage with the constraints this emit "
+        "writes: the plan was not made for this emit."
+    )
 
 
 def _constraint_node_ids(rec: object) -> "Iterator[int]":
@@ -1177,6 +1261,7 @@ def _emit_surface_couplings_for_rank(
     *,
     fem_eid_to_ops_tag: "FemToOpsTagMap | None" = None,
     stiffness_resolver: "StiffnessResolver | None" = None,
+    fixed_dofs: "FixedDofs | None" = None,
 ) -> None:
     """Emit ASDEmbeddedNodeElement lines for the host-rank surface couplings.
 
@@ -1192,10 +1277,12 @@ def _emit_surface_couplings_for_rank(
     from apeGmsh._kernel.records._constraints import InterpolationRecord
 
     tag_of = _mp_element_tagger(tag_plan)
+    retained_of = _retained_nodes_of(tag_plan, fixed_dofs)
     for rec in records:
         if not isinstance(rec, InterpolationRecord):
             continue
         _write_one_interpolation(
-            emitter, rec, tag_of, fem_eid_to_ops_tag=fem_eid_to_ops_tag,
+            emitter, rec, tag_of, retained_of,
+            fem_eid_to_ops_tag=fem_eid_to_ops_tag,
             stiffness_resolver=stiffness_resolver,
         )
