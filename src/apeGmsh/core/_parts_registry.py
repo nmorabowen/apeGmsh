@@ -1397,11 +1397,17 @@ class PartsRegistry(_PartsFragmentationMixin):
         what = f"Target {inst.label!r}"
         for s in inst._shapes:
             if s.replaced_by:
+                d, t = s.entity
+                now = (f"{name(s)} is another one now"
+                       if model.form(s.entity) is not None
+                       else f"{_NOUN[d]}s [{t}] come from partition()"
+                       if s.entity in gmsh.model.getEntities(d)
+                       else f"{name(s)} is not in the model")
                 raise ValueError(
-                    f"{what}: {s.replaced_by} replaced {name(s)}, and what "
-                    f"became of it is not known, because it bounded another "
-                    f"entity. Put it in a physical group or a label: they "
-                    f"follow it.")
+                    f"{what}: {now}. {s.replaced_by} replaced the one of the "
+                    f"part, and what became of it is not known, because it "
+                    f"bounded another entity. Use a physical group or a "
+                    f"label, which follow it.")
         self._refuse_emptied(inst)
         if not inst._shapes:
             raise ValueError(f"{what}: the part has no entities.")

@@ -199,22 +199,24 @@ instance is made of or that bound its solids. Where an instance stands
 plays no part: a node of another instance inside its bounding box is not
 its own.
 
-The shapes are recorded at registration, with their volume, centre and
-box. The booleans of `g.model.boolean` and `g.parts` update the record from
-the OCC result map, and `inst.edit` reads it again. `slice()`,
-`cut_by_plane()`, `cut_by_surface()`, `remove_duplicates()` and
-`make_conformal()` do not tell the registry anything, and Gmsh gives freed
-tags to other entities, so a tag that still exists proves nothing. The
-registry compares each shape with its record, and if it is not there takes
-the entities that fill its place exactly. What `remove()` or a later boolean
-left of a shape is taken too, if no other part can own it. If the registry
-cannot tell, the part raises when it is used, or warns if the entities are more
-likely right than wrong: a piece is missing, and an entity that no part
-accounts for could be that piece.
+The shapes are recorded at registration. Gmsh gives freed tags to other
+entities, so a tag that still exists proves nothing. That is why every
+operation that replaces, deletes or moves shapes runs in `parts_told()`,
+which gives the registry the OCC result map: the booleans, `slice()`, the
+cuts, `remove_duplicates()`, `make_conformal()`, `remove()` and the moves. A
+new operation of that kind must do the same. `parts_told()` corrects what OCC
+leaves out: a fuse of solids has an empty map, and the map of a cut or an
+intersection can name the tag of an input that is gone.
 
-One case is wrong and silent. Two parts of the same form change places with
-`g.model.transforms` and are cut after that. Each then finds the pieces of the
-other in its place, and nothing in the model says otherwise.
+`heal_shapes()` and direct calls of `gmsh.model.occ` tell nothing. To notice
+them, each shape is recorded with its size, centre and box. If the entity with
+its tag no longer has these, the instance falls back to the nodes in the box it
+had and warns (`PartShapeChangedWarning`). The registry does not look for the
+shape anywhere else.
+
+The map covers only the entities that were given to the operation, not those
+that bound them. An instance that is a face or an edge of a solid is therefore
+lost when a boolean of that solid replaces it, and raises when it is used.
 
 `FEMData.from_gmsh` snapshots the node map into
 the broker, which is why `fem.nodes.select(target="col_A")` still works after
