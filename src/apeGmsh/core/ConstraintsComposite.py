@@ -55,6 +55,9 @@ from apeGmsh._kernel.resolvers._constraint_resolver import (
     ConstraintResolver,
     collapse_periodic_pairs,
 )
+from apeGmsh._kernel.resolvers._constraint_resolver._footprint import (
+    polygon_frame,
+)
 from apeGmsh._kernel.record_sets import NodeConstraintSet as ConstraintSet
 from apeGmsh._kernel.records._constraints import (
     ConstraintRecord, ContactRecord, ContactPlaneRecord, InterfaceRecord,
@@ -150,9 +153,6 @@ def _footprint_polygon(weighting: str, footprint):
             "distributing_coupling: weighting='footprint' needs footprint=, "
             "the polygon (x, y, z) vertices in order."
         )
-    from apeGmsh._kernel.resolvers._constraint_resolver._footprint import (
-        polygon_frame,
-    )
     if len(footprint) == 0:
         raise ValueError("distributing_coupling: footprint= is empty.")
     one = np.asarray(footprint[0], dtype=float).ndim == 1
