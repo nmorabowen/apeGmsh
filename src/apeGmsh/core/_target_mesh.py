@@ -11,15 +11,14 @@ plain mesh and on a partitioned one.  Asking Gmsh with
   still names the emptied entity.  And a node where partitions meet can sit
   on an entity that is in the boundary of no partition around it.
 
-An entity of a dimension that the mesh has can lack elements of its own: it
-was never meshed, or the ``.msh`` file it came from does not have them.  What
-it adds to the target is then not known, and it raises ``ValueError``.  Only
-:meth:`TargetMesh.nodes` on a plain mesh lets some through: points and curves,
-which Gmsh reads right, and a surface if the elements of a volume behind it show
-that Gmsh gives all of its nodes.
+An entity can lack elements although the mesh has its dimension: it was never
+meshed, or the ``.msh`` file it came from does not have them.  It raises
+``ValueError``.  Only :meth:`TargetMesh.nodes` on a plain mesh takes the nodes
+that Gmsh gives and warns, unless the entity is a point without a node.
 """
 from __future__ import annotations
 
+import warnings
 from collections.abc import Iterable, Sequence
 
 import gmsh
@@ -28,6 +27,10 @@ import numpy as np
 DimTag = tuple[int, int]
 
 _NOUN = ("Point", "Curve", "Surface", "Volume")
+
+
+class TargetWithoutElementsWarning(UserWarning):
+    """Entities of a target have no elements, so nodes of it may be missing."""
 
 
 class TargetMesh:
@@ -61,7 +64,7 @@ class TargetMesh:
             for d, t in named:
                 if d == dim and not any(
                         _meshed(*e) for e in self._own((d, t))) \
-                        and not (d == 1 and _no_length(t)):
+                        and not _no_length(d, t):
                     raise _no_elements(what, d, t)
         given = set(named)
         return [e for dt in named for e in (
@@ -71,9 +74,8 @@ class TargetMesh:
         """The mesh nodes of *dts*, boundary and embedded ones too, each once.
 
         In first-seen order without partitions, and ascending with them.
-        Empty if there is no mesh on *dts*.  Raises ``ValueError`` if an
-        entity lacks the elements that would name its nodes, with the
-        exceptions in the module docstring.
+        An entity without elements raises with partitions and warns without
+        them (module docstring).  A curve without length gives its end node.
         """
         named = self._named(dts, what)
         # A volume of a 2-D mesh has no elements, and its faces do.
@@ -89,13 +91,21 @@ class TargetMesh:
         blocks = [gmsh.model.mesh.getNodes(
             d, t, includeBoundary=True, returnParametricCoord=False)[0]
             for d, t in named]
+        bare: list[DimTag] = []
         for d, t in meshed:
-            if d < 2:  # nothing can be embedded in these
-                continue
             if _meshed(d, t):
-                blocks.extend(gmsh.model.mesh.getElements(d, t)[2])
-            elif d == 3 or not _keeps_its_nodes(t):
+                if d >= 2:  # nothing can be embedded in points and curves
+                    blocks.extend(gmsh.model.mesh.getElements(d, t)[2])
+            elif d == 0 and not len(gmsh.model.mesh.getNodes(
+                    0, t, returnParametricCoord=False)[0]):
                 raise _no_elements(what, d, t)
+            elif not _no_length(d, t):
+                bare.append((d, t))
+        if bare:
+            have = "has" if len(bare) == 1 else "have"
+            warnings.warn(_message(what, bare, (
+                f"{have} no elements in the mesh, so nodes may be missing")),
+                TargetWithoutElementsWarning, stacklevel=2)
         ids, first = np.unique(_joined(blocks), return_index=True)
         return ids[np.argsort(first)]
 
@@ -141,7 +151,7 @@ class TargetMesh:
         for d, t in meshed:
             if elements((d, t)):
                 continue
-            if d == 1 and _no_length(t) and elements(_boundary([(d, t)])[0]):
+            if _no_length(d, t) and elements(_boundary([(d, t)])[0]):
                 continue
             raise _no_elements(what, d, t)
         return [conn for blocks in read.values() for conn in blocks]
@@ -157,84 +167,36 @@ def _meshed(dim: int, tag: int) -> bool:
     return len(gmsh.model.mesh.getElementTypes(dim, tag)) > 0
 
 
-def _above(dim: int, tag: int) -> list[int]:
-    """The entities of dimension ``dim + 1`` that *tag* is a boundary of."""
-    return [int(t) for t in gmsh.model.getAdjacencies(dim, tag)[0]]
+def _no_length(dim: int, tag: int) -> bool:
+    """Whether this is the pole of a sphere or the tip of a cone.
 
-
-def _no_length(curve: int) -> bool:
-    """Whether *curve* is the pole of a sphere or the tip of a cone.
-
-    Gmsh does not mesh such a curve, and its one node is its end.  In a mesh
-    read from a file it looks like a closed curve whose elements are missing.
-    That one has nodes of its own if a surface or volume around it is meshed.
-    ``partition()`` takes them away, so this cannot tell the two apart then.
+    Gmsh does not mesh such a curve, and its one node is its end.  A mesh read
+    from a ``.msh`` file does not show it.
     """
-    if len(set(_boundary([(1, curve)]))) != 1:
-        return False
-    if gmsh.model.getType(1, curve) == "Unknown":
-        return True
-    return (not gmsh.model.getNumberOfPartitions()
-            and not len(gmsh.model.mesh.getNodes(1, curve)[0])
-            and any(_meshed(2, s) or any(_meshed(3, v) for v in _above(2, s))
-                    for s in _above(1, curve)))
-
-
-def _keeps_its_nodes(surface: int) -> bool:
-    """Whether Gmsh gives all nodes of a *surface* without elements.
-
-    It leaves out those of entities embedded in it.  After a reload from a
-    file ``getEmbedded`` no longer names an embedded point, nor anything from
-    a binary file, so the facets of the volume behind the surface decide.
-    """
-    volumes = [v for v in _above(2, surface) if _meshed(3, v)]
-    if not volumes:
-        return False
-    mesh, volume = gmsh.model.mesh, volumes[0]
-    types, _, conns = mesh.getElements(3, volume)
-    embedded = np.setdiff1d(
-        _joined(conns), mesh.getNodes(3, volume, includeBoundary=True)[0])
-    if not len(embedded):
-        return True
-    # Each of those nodes is inside the volume or on one of its surfaces.  In
-    # the second case it is in facets of one element only, and all of their
-    # nodes are on that surface.
-    here = np.union1d(
-        embedded, mesh.getNodes(2, surface, includeBoundary=True)[0])
-    outside, elsewhere = [], []
-    for corners in (3, 4):
-        found = []
-        for etype in types:
-            n = len(mesh.getElementFaceNodes(
-                etype, corners, volume, primary=True)) // corners
-            if n:
-                facets = mesh.getElementFaceNodes(
-                    etype, corners, volume).reshape(n, -1)
-                found.append(facets[np.isin(facets, embedded).any(axis=1)])
-        if found:
-            facets, count = np.unique(
-                np.sort(np.concatenate(found), axis=1), axis=0,
-                return_counts=True)
-            facets = facets[count == 1]
-            outside.append(facets.ravel())
-            elsewhere.append(
-                facets[~np.isin(facets, here).all(axis=1)].ravel())
-    lost = np.setdiff1d(
-        np.intersect1d(embedded, _joined(outside)), _joined(elsewhere))
-    return not len(lost)
+    return (dim == 1 and gmsh.model.getType(dim, tag) == "Unknown"
+            and len(set(_boundary([(dim, tag)]))) == 1)
 
 
 def _no_elements(what: str, dim: int, tag: int) -> ValueError:
-    text = (f"{what}: {_NOUN[dim]} {tag} has no elements of its own, so what "
-            f"it adds to the target is not known. Mesh it, or leave it out "
-            f"of the target. A .msh file may lack its elements: if the model "
-            f"has physical groups, Gmsh writes only their elements, unless "
-            f"Mesh.SaveAll is set.")
-    if dim == 1:
+    fault = ("has no node that Gmsh knows" if dim == 0 else
+             "has no elements of its own")
+    return ValueError(_message(what, [(dim, tag)], (
+        f"{fault}, so what it adds to the target is not known")))
+
+
+def _message(what: str, bare: list[DimTag], fault: str) -> str:
+    names = ", ".join(f"{_NOUN[d]} {t}" for d, t in bare[:10])
+    if len(bare) > 10:
+        names += f" and {len(bare) - 10} more"
+    text = (f"{what}: {names} {fault}. Mesh what is missing, or leave it out "
+            f"of the target. If it was read from a .msh file, save that file "
+            f"with Mesh.SaveAll set: without it, Gmsh writes only the "
+            f"elements of the physical groups, if the model has any.")
+    if any(d == 1 for d, _ in bare):
         text += (" A curve without length, such as the pole of a sphere or "
                  "the tip of a cone, never has any: leave it out. Its node "
                  "is on the curves that end there.")
-    return ValueError(text)
+    return text
 
 
 def _boundary(entities: list[DimTag]) -> list[DimTag]:
