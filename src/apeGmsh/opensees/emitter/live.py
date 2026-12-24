@@ -35,6 +35,11 @@ import numpy as np
 
 from .._internal.analyze_rc import check_analyze_rc
 from .._internal.build.errors import BridgeError
+from .._internal.build.fork_types import (
+    TET10_STOCK_MESSAGE,
+    UNSTAMPED_FORK_NOTE,
+    integrator_stock_message,
+)
 from .._internal.build.stage_emit import (
     ASDSHELL_PDELTA_MESSAGE,
     BEAM3D_PARTIAL_LOAD_GUARD,
@@ -535,24 +540,12 @@ def _fork_element_required(ele_type: str) -> str:
     )
 
 
-def _fork_integrator_required(i_type: str) -> str:
-    return (
-        f"integrator {i_type} requires the Ladruno fork build of OpenSees "
-        f"(fork-only) — the live build is stock openseespy, whose "
-        f"'integrator' command accepts an unknown type without error and "
-        f"leaves the previous integrator in place. Deck emission via "
-        f"ops.tcl(...) / ops.py(...) works on any build; only running the "
-        f"deck in-process needs the fork. On a stock build use Newmark / "
-        f"HHT / CentralDifference / ExplicitDifference instead."
-    )
-
-
 def _fork_chain_message(family: str, c_type: str) -> str:
     """The refusal of fork-only chain type ``c_type`` on a stock build."""
     if family == "constraints" and c_type == "LadrunoProjection":
         return _LADRUNO_PROJECTION_FORK_REQUIRED
     if family == "integrator":
-        return _fork_integrator_required(c_type)
+        return integrator_stock_message(c_type)
     return _fork_chain_required(family, c_type)
 
 
@@ -702,32 +695,11 @@ _STOCK_EQ_ROWS_LIVE = False
 #: Appended to every "needs the fork" refusal the live gates raise, since
 #: the gates read :class:`~apeGmsh.opensees._target.BackendInfo` (one
 #: signal, ``ladrunoBuild()``) and an older fork build fails it.
-_UNSTAMPED_FORK_NOTE = (
-    " A Ladruno fork build predating the ladrunoBuild stamp (fork PR #718, "
-    "2026-08-10) reads as stock here: rebuild the fork."
-)
+_UNSTAMPED_FORK_NOTE = UNSTAMPED_FORK_NOTE
 
-
-#: Raised by :meth:`LiveOpsEmitter.element` for ``TenNodeTetrahedron`` on a
-#: stock build. Upstream ``TenNodeTetrahedron::shp3d`` sets ``xsj = Jdet``
-#: where ``Jdet`` already carries the tetrahedral 1/6 (it is the element
-#: volume), and the Gauss weights sum to 1/6 again — so every volume
-#: integral, stiffness, mass, body force and hence every reaction, is exactly
-#: 6x too small. Every stock release through openseespy 3.8.0 has it, as does
-#: upstream master 93f7e8e58 (2026-09-25); the fork fixed it in PR #520
-#: (``ee942546c``, ``xsj = 6.0*Jdet``, 2026-07-07). Stock accepts the element
-#: and converges, so nothing else says so.
-_TET10_STOCK_DEFECT = (
-    "TenNodeTetrahedron is refused on stock OpenSees: upstream's element "
-    "applies the tetrahedral 1/6 volume factor twice, so its stiffness, "
-    "mass, body force and reactions are all exactly 6x too small (every "
-    "stock release through openseespy 3.8.0; upstream master as of "
-    "2026-09-25). It converges to that answer without a warning. The "
-    "Ladruno fork carries the fix (fork PR #520). On stock, mesh tet4 "
-    "(FourNodeTetrahedron) or hexahedra (stdBrick). "
-    "Deck emission via ops.tcl(...) / ops.py(...) works on any build."
-    + _UNSTAMPED_FORK_NOTE
-)
+#: The refusal text a deck's check prints too; the divergence roster cites it
+#: under this name.
+_TET10_STOCK_DEFECT = TET10_STOCK_MESSAGE
 
 
 def _tet10_volume_fixed(ops: Any) -> bool:

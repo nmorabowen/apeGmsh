@@ -19,6 +19,7 @@ from typing import (
 
 from ..tag_allocator import TagAllocator
 from .errors import BridgeError, TagPlanMiss, plan_owner
+from .fork_types import ForkOnlyType, fork_only_lines
 from .records import (
     ActivateAbsorbingRecord,
     InitialStressRecord,
@@ -893,7 +894,7 @@ class ForkBuildAllowlist(NamedTuple):
 
 #: A check an emitted deck runs on the build at its start.
 ForkBuildGuard: TypeAlias = (
-    "ForkBuildFloor | ForkBuildAllowlist | ForkBuildCapability")
+    "ForkBuildFloor | ForkBuildAllowlist | ForkBuildCapability | ForkOnlyType")
 
 
 #: The error :data:`MD_STATIC_RESET_GUARD` stops a deck with, and the live
@@ -1614,8 +1615,12 @@ def fork_guard_lines(
     ``ladrunoBuild`` and it does not answer a listed sha, or lacks it and
     the guard is not ``stock_runs``; a :class:`ForkBuildCapability` when
     the build has ``ladrunoBuild`` and its ``ladrunoSchema`` is not a v1
-    schema listing the capability.  Any other object raises.
+    schema listing the capability; a :class:`~.fork_types.ForkOnlyType`
+    when the build is not the fork.  Any other object raises.
     """
+    if isinstance(guard, ForkOnlyType):
+        _refuse_tcl_syntax("ForkOnlyType", guard.message)
+        return fork_only_lines(guard, dialect)
     if isinstance(guard, ForkBuildCapability):
         return _capability_lines(guard, dialect)
     if isinstance(guard, ForkBuildFloor):
@@ -1666,7 +1671,8 @@ def fork_guard_lines(
                 f"        raise SystemExit({guard.message!r})"]
     raise BridgeError(
         f"fork_guard_lines: {type(guard).__name__} is not a fork build "
-        "guard (ForkBuildFloor, ForkBuildAllowlist or ForkBuildCapability).")
+        "guard (ForkBuildFloor, ForkBuildAllowlist, ForkBuildCapability or "
+        "ForkOnlyType).")
 
 
 #: A capability name the guards can quote as is: in a Tcl regexp, in a
