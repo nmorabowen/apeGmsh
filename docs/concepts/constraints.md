@@ -223,7 +223,7 @@ one tied model per process, because stock `wipe()` keeps the rows
 
 A penalty tie on a face that is not horizontal needs a solid behind that
 face. On such a face `ASDEmbeddedNodeElement` uses wrong weights when it holds
-three face nodes, in every OpenSees release up to 3.8.0 and in the fork, so
+three face nodes, in OpenSees 3.8.0 and in the fork, so
 the bridge gives it a fourth: another corner of the solid. The fourth node is
 one your mesh already has, and nothing in the model is added or renumbered. A
 tie onto a shell or a membrane has no such corner; unless the face is

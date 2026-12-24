@@ -516,6 +516,11 @@ def _embedded_text(deck: str) -> list[list[str]]:
             for ln in deck.splitlines() if "ASDEmbeddedNodeElement" in ln]
 
 
+def _node_text(deck: str) -> list[str]:
+    return [ln.split("#")[0].strip() for ln in deck.splitlines()
+            if ln.strip().startswith(("node ", "ops.node("))]
+
+
 def _replay(path: Path, how: str) -> str:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -527,17 +532,24 @@ def _replay(path: Path, how: str) -> str:
     return out
 
 
+@pytest.mark.parametrize("split", [False, True])
 @pytest.mark.parametrize("plan", ["flat", "claimed"])
 @pytest.mark.parametrize("how", ["tcl", "py"])
-def test_the_decks_and_the_replay_write_the_four_nodes(how, plan, tmp_path):
-    fem = blocks("vertical", "tie", stiffness=1e9)
+def test_the_decks_and_the_replay_write_the_four_nodes(
+        how, plan, split, tmp_path):
+    fem = blocks("vertical", "tie", split=split, stiffness=1e9)
     ops = bridge(fem) if plan == "flat" else _staged(fem, plan)
     want = {s: n for s, n, _k in _lines(ops)}
     deck, path = _decks(ops, tmp_path, how)
     lines = _embedded_text(deck)
     assert {int(ln[2]): [int(n) for n in ln[3:ln.index("-K")]]
             for ln in lines} == want
-    assert _embedded_text(_replay(path, how)) == lines
+    replay = _replay(path, how)
+    assert _embedded_text(replay) == lines
+    if how == "tcl":
+        # Ghosts included: a rank declares the fourth nodes it does not own.
+        # (A Python replay of a partitioned archive has no rank blocks.)
+        assert _node_text(replay) == _node_text(deck)
 
 
 def _old_archive(ops: Any, tmp_path: Path) -> Path:
