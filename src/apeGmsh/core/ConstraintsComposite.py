@@ -25,6 +25,7 @@ Usage::
 from __future__ import annotations
 
 import math
+from itertools import groupby
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import numpy as np
@@ -4016,9 +4017,8 @@ class ConstraintsComposite(_DeclarationsMixin):
             else self._entities_for_label(defn.slave_label)
         )
 
-        host_elems = self._collect_host_subelements(mesh.entities(
-            host_entities, f"embedded host {defn.master_label!r}",
-            max(int(d) for d, _ in host_entities)))
+        host_elems = self._collect_host_subelements(
+            host_entities, mesh, f"embedded host {defn.master_label!r}")
         if host_elems.size == 0:
             raise ValueError(
                 f"embedded: host label {defn.master_label!r} resolved "
@@ -4099,6 +4099,8 @@ class ConstraintsComposite(_DeclarationsMixin):
     @staticmethod
     def _collect_host_subelements(
         entities: list[tuple[int, int]],
+        mesh: TargetMesh | None = None,
+        what: str = "embedded host",
     ) -> np.ndarray:
         """Gather virtual tri3 / tet4 sub-element rows from *entities*.
 
@@ -4125,7 +4127,6 @@ class ConstraintsComposite(_DeclarationsMixin):
         per ``(etype, target-label)`` since entity tags don't exist in
         chain phase (ADR 0041 §"Decision 8").
         """
-        import gmsh
         import warnings as _warnings
 
         # Dispatch one decomposition call per entity so the
@@ -4140,22 +4141,12 @@ class ConstraintsComposite(_DeclarationsMixin):
         sub_arrays: list[np.ndarray] = []
         had_tri = False
         had_tet = False
-        for dim, tag in entities:
-            try:
-                etypes, _, enodes = gmsh.model.mesh.getElements(
-                    dim=int(dim), tag=int(tag))
-            except Exception:
-                continue
-            d, t = int(dim), int(tag)
-            entity_groups: list[tuple[int, np.ndarray]] = []
-            for etype, nodes in zip(etypes, enodes):
-                if len(nodes) == 0:
-                    continue
-                entity_groups.append(
-                    (int(etype), np.asarray(nodes, dtype=int))
-                )
-            if not entity_groups:
-                continue
+        blocks = (mesh or TargetMesh()).elements(
+            entities, what, max((int(d) for d, _ in entities), default=0))
+        for (d, t), rows in groupby(blocks, key=lambda b: b[:2]):
+            entity_groups = [
+                (etype, np.asarray(nodes, dtype=int))
+                for _, _, etype, nodes in rows]
 
             def _warn_for_entity(
                 code: int, name: str, *, _d: int = d, _t: int = t,

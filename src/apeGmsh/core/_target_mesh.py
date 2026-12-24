@@ -80,6 +80,35 @@ class TargetMesh:
         return [e for dt in named for e in (
             dt, *(p for p in self._own(dt)[1:] if p not in given))]
 
+    def elements(self, dts: Iterable[Sequence[int]], what: str,
+                 dim: int) -> list[tuple[int, int, int, np.ndarray]]:
+        """The elements of :meth:`entities`: ``(dim, tag, type, nodes)`` for
+        each model entity and Gmsh element type in it.
+
+        A partitioned mesh gives them in the order of the plain one, by
+        element tag: a search for the nearest host takes the first of those
+        that are equally near.
+        """
+        found = self.entities(dts, what, dim)
+        read = gmsh.model.mesh.getElements
+        if not gmsh.model.getNumberOfPartitions():
+            return [(d, t, int(etype), nodes) for d, t in found
+                    for etype, _, nodes in zip(*read(d, t))]
+        blocks: dict[DimTag, dict[int, list[tuple[np.ndarray, np.ndarray]]]] = {
+            source: {} for source in self.sources(found, what)}
+        for e in dict.fromkeys(found):
+            for etype, tags, nodes in zip(*read(*e)):
+                blocks[self._source.get(e, e)].setdefault(
+                    int(etype), []).append((tags, nodes))
+        rows = []
+        for (d, t), types in blocks.items():
+            for etype, pieces in sorted(types.items()):
+                tags = _joined([p[0] for p in pieces])
+                nodes = _joined([p[1] for p in pieces])
+                rows.append((d, t, etype, nodes.reshape(len(tags), -1)[
+                    np.argsort(tags)].ravel()))
+        return rows
+
     def nodes(self, dts: Iterable[Sequence[int]], what: str, *,
               own_curves: Literal["none", "bounded", "all"] = "none",
               ) -> np.ndarray:

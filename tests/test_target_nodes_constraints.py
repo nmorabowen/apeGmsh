@@ -407,6 +407,52 @@ def test_a_part_gives_the_same_nodes_after_partition(g, build, verb, n_parts):
     assert _pairs(after) == _pairs(before)
 
 
+def _bricks(g):
+    """2 x 2 x 2 exact cubes, with a bar and points where they meet: each
+    node of those is equally near to several hosts."""
+    add = g.model.geometry
+    box = add.add_box(0, 0, 0, 1, 1, 1)
+    bar = add.add_line(add.add_point(0, .5, .5), add.add_point(1, .5, .5))
+    for _, t in gmsh.model.getEntities(1):
+        gmsh.model.mesh.setTransfiniteCurve(t, 3)
+    for _, t in gmsh.model.getEntities(2):
+        gmsh.model.mesh.setTransfiniteSurface(t)
+        gmsh.model.mesh.setRecombine(2, t)
+    gmsh.model.mesh.setTransfiniteVolume(box)
+    return _finish(g, 3, {"Lo": [(3, box)], "Bar": [(1, bar)]})
+
+
+HOST_VERBS = {
+    "embed": lambda g: g.embed.embed("Lo", "Bar", k=1e6, tolerance=.3),
+    "embedded": lambda g: g.constraints.embedded("Lo", "Bar"),
+    "reinforce": lambda g: g.reinforce.reinforce(
+        "Lo", "Bar", perfect=1e6, bar_diameter=.02, kt=1e6),
+}
+
+
+@pytest.mark.parametrize("partition", (
+    _metis(1), _metis(2), _metis(6), _scattered(3)),
+    ids=("1", "2", "6", "scattered"))
+@pytest.mark.parametrize("verb", HOST_VERBS)
+def test_a_node_between_two_hosts_takes_the_same_one_after_partition(
+        g, verb, partition):
+    m = _bricks(g)
+    HOST_VERBS[verb](g)
+
+    def hosts():
+        e = m.fem().elements
+        return {*((r.slave_node, *r.master_nodes)
+                  for r in _flat(e.constraints)),
+                *((r.node, *r.host_nodes) for r in e.embed_ties or ()),
+                *((r.rebar_node, *r.host_nodes)
+                  for r in e.reinforce_ties or ())}
+
+    before = hosts()
+    assert len(before) == 3
+    partition(g)
+    assert hosts() == before
+
+
 def _ties(fem):
     return [r for r in _flat(fem.elements.constraints)
             if getattr(r, "weights", None) is not None]
@@ -709,6 +755,95 @@ def test_nodes_left_out_of_a_slave_curve_stay_out(g, n_parts):
     assert sorted(got) == own
     assert sorted(collect([(1, 50)], "Arch", TargetMesh(),
                           role="master")) == nodes
+
+
+def _chain(g):
+    """A curve built by hand inside a plate, whose ends the mesh records.
+    The middle node of its elements is on another curve, to leave it out.
+    ``Side`` is the edge of a second plate that faces it."""
+    g.model.geometry.add_rectangle(0, 0, 0, 1, 1)
+    below = g.model.geometry.add_rectangle(0, -1, 0, 1, .9)
+    side, = _side((2, int(below)), 1, -.1)
+    g.mesh.sizing.set_global_size(.5)
+    g.mesh.generation.generate(dim=2)
+    mesh, first = gmsh.model.mesh, int(max(gmsh.model.mesh.getNodes()[0])) + 1
+    nodes = [first + i for i in range(7)]
+    for dim, tag, some, ends in ((0, 40, [0], []), (0, 41, [6], []),
+                                 (1, 42, [3], []), (1, 50, [1, 2, 4, 5], [40, 41])):
+        gmsh.model.addDiscreteEntity(dim, tag, ends)
+        mesh.addNodes(dim, tag, [nodes[i] for i in some],
+                      [x for i in some for x in (.13 + .1 * i, .31, 0.)])
+    for tag, node in ((40, nodes[0]), (41, nodes[6])):
+        mesh.addElementsByType(tag, 15, [], [node])
+    mesh.addElementsByType(
+        50, 1, [], [n for pair in zip(nodes, nodes[1:]) for n in pair])
+    mesh.addElementsByType(42, 1, [], [nodes[0], nodes[3], nodes[3], nodes[6]])
+    g.physical.add_surface([1], name="Plate")
+    g.physical.add_curve([side[1]], name="Side")
+    g.physical.add_curve([50], name="Chain")
+    return nodes, {n for n in nodes if n != nodes[3]}
+
+
+#: verb -> declare(g), with the chain as the side that gives nodes.
+CHAIN_VERBS = {
+    "bc": lambda c, g: c.bc(pg="Chain"),
+    "bc tag": lambda c, g: c.bc(tag=[(1, 50)]),
+    "rigid_link": lambda c, g: c.rigid_link(
+        "Side", "Chain", slave_entities=[(1, 50)]),
+    "contact": lambda c, g: c.contact(
+        "Side", "Chain", kn=1e6, outward="winding"),
+    "contact_plane": lambda c, g: c.contact_plane(
+        "Chain", normal=(0., 1.), point=(0., 0.), kn=1e6),
+    "embedded": lambda c, g: c.embedded("Plate", "Chain"),
+    "embed": lambda c, g: g.embed.embed("Plate", "Chain", k=1e6),
+}
+
+
+@pytest.mark.parametrize("n_parts", (0, 1, 2))
+@pytest.mark.parametrize("verb", CHAIN_VERBS)
+def test_a_node_left_out_of_a_curve_with_ends_stays_out(g, verb, n_parts):
+    """For every verb, as on a mesh without partitions before #3525."""
+    _, want = _chain(g)
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+    CHAIN_VERBS[verb](g.constraints, g)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert _bound(g.mesh.queries.get_fem_data(dim=2))[0] == want
+    # Gmsh may have moved the node, so it says what it leaves out.
+    assert sum("of Curve 50 on another entity, so they are left out (1 in"
+               in str(w.message) for w in caught) == bool(n_parts)
+
+
+@pytest.mark.parametrize("n_parts", (0, 2))
+def test_a_master_curve_with_ends_leaves_the_node_out_too(g, n_parts):
+    """And its elements, which other callers read, still have it."""
+    nodes, want = _chain(g)
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        assert set(g.constraints._collect_node_set(
+            [(1, 50)], "Chain", TargetMesh(), role="master")) == want
+    assert sorted(TargetMesh().nodes([(1, 50)], "Chain")) == nodes
+
+
+@pytest.mark.parametrize("partition", (_metis(2), _metis(7), _scattered(3)),
+                         ids=("2", "7", "scattered"))
+@pytest.mark.parametrize("build", (_hexahedra, _embedded, _plates),
+                         ids=("hexahedra", "embedded", "plates"))
+def test_no_node_of_a_geometry_curve_looks_left_out(g, build, partition):
+    """partition() moves nodes, but none off a curve of the geometry."""
+    build(g)
+    curves = gmsh.model.getEntities(1)
+    want = [_own_nodes([c]) for c in curves]
+    partition(g)
+    mesh = TargetMesh()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for own_curves in ("bounded", "all"):
+            assert [set(mesh.nodes([c], "Curve", own_curves=own_curves))
+                    for c in curves] == want
 
 
 def test_a_slave_curve_without_own_nodes_gives_those_of_its_elements(g):

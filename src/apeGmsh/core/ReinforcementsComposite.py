@@ -266,45 +266,33 @@ class ReinforcementsComposite(_DeclarationsMixin):
         corner nodes). Unsupported host kinds (prism / pyramid in v1)
         fail loud.
         """
-        import gmsh
         from apeGmsh.mesh._element_types import element_topology
 
         host_node_ids: list[list[int]] = []
         host_node_coords: list[np.ndarray] = []
         host_kinds: list[str] = []
 
-        for dim, tag in mesh.entities(entities, f"reinforce host {label!r}",
-                                      max(int(d) for d, _ in entities)):
-            try:
-                etypes, _, enodes = gmsh.model.mesh.getElements(
-                    dim=int(dim), tag=int(tag))
-            except Exception as exc:
+        for dim, _, code, nodes in mesh.elements(
+                entities, f"reinforce host {label!r}",
+                max(int(d) for d, _ in entities)):
+            if code not in _GMSH_HOST_KIND:
                 raise ValueError(
-                    f"reinforce: cannot get mesh elements for host entity "
-                    f"(dim={dim}, tag={tag}) of label {label!r}: {exc}"
-                ) from exc
-            for etype, nodes in zip(etypes, enodes):
-                if len(nodes) == 0:
-                    continue
-                code = int(etype)
-                if code not in _GMSH_HOST_KIND:
-                    raise ValueError(
-                        f"reinforce: host label {label!r} carries gmsh "
-                        f"element type {code}, which is not a supported "
-                        f"straight-sided host. v1 supports tri3/quad4 (2-D) "
-                        f"and tet4/hex8 (3-D), plus their straight-sided "
-                        f"higher-order forms (tri6/quad8/quad9/tet10/hex20). "
-                        f"Prism / pyramid hosts are deferred."
-                    )
-                kind = _GMSH_HOST_KIND[code]
-                topo = element_topology(code, dim=int(dim))
-                conn = np.asarray(nodes, dtype=int).reshape(-1, topo.npe)
-                for row in conn:
-                    corners = [int(n) for n in row[:topo.n_corner]]
-                    host_node_ids.append(corners)
-                    host_node_coords.append(
-                        np.vstack([coord_of[n] for n in corners]))
-                    host_kinds.append(kind)
+                    f"reinforce: host label {label!r} carries gmsh "
+                    f"element type {code}, which is not a supported "
+                    f"straight-sided host. v1 supports tri3/quad4 (2-D) "
+                    f"and tet4/hex8 (3-D), plus their straight-sided "
+                    f"higher-order forms (tri6/quad8/quad9/tet10/hex20). "
+                    f"Prism / pyramid hosts are deferred."
+                )
+            kind = _GMSH_HOST_KIND[code]
+            topo = element_topology(code, dim=int(dim))
+            conn = np.asarray(nodes, dtype=int).reshape(-1, topo.npe)
+            for row in conn:
+                corners = [int(n) for n in row[:topo.n_corner]]
+                host_node_ids.append(corners)
+                host_node_coords.append(
+                    np.vstack([coord_of[n] for n in corners]))
+                host_kinds.append(kind)
 
         if not host_node_ids:
             raise ValueError(

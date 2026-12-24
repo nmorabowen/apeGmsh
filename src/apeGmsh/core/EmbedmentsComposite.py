@@ -276,7 +276,6 @@ class EmbedmentsComposite(_DeclarationsMixin):
         host kinds (prism / pyramid) fail loud. Mirrors
         ``ReinforcementsComposite._collect_hosts``.
         """
-        import gmsh
         import warnings as _warnings
         from apeGmsh.mesh._element_types import element_topology
 
@@ -285,62 +284,51 @@ class EmbedmentsComposite(_DeclarationsMixin):
         host_kinds: list[str] = []
         curved_warned = False
 
-        for dim, tag in mesh.entities(entities, f"embed host {label!r}",
-                                      max(int(d) for d, _ in entities)):
-            try:
-                etypes, _, enodes = gmsh.model.mesh.getElements(
-                    dim=int(dim), tag=int(tag))
-            except Exception as exc:
+        for dim, _, code, nodes in mesh.elements(
+                entities, f"embed host {label!r}",
+                max(int(d) for d, _ in entities)):
+            if code not in _GMSH_HOST_KIND:
                 raise ValueError(
-                    f"embed: cannot get mesh elements for host entity "
-                    f"(dim={dim}, tag={tag}) of label {label!r}: {exc}"
-                ) from exc
-            for etype, nodes in zip(etypes, enodes):
-                if len(nodes) == 0:
-                    continue
-                code = int(etype)
-                if code not in _GMSH_HOST_KIND:
-                    raise ValueError(
-                        f"embed: host label {label!r} carries gmsh element "
-                        f"type {code}, which is not a supported straight-sided "
-                        f"host. v1 supports tri3/quad4 (2-D) and tet4/hex8 "
-                        f"(3-D), plus their straight-sided higher-order forms "
-                        f"(tri6/quad8/quad9/tet10/hex20). Prism / pyramid "
-                        f"hosts are deferred."
-                    )
-                kind = _GMSH_HOST_KIND[code]
-                topo = element_topology(code, dim=int(dim))
-                n_corner, full_npe = topo.n_corner, topo.npe
-                conn = np.asarray(nodes, dtype=int).reshape(-1, full_npe)
-                for row in conn:
-                    corners = [int(n) for n in row[:n_corner]]
-                    cc = np.vstack([coord_of[n] for n in corners])
-                    host_node_ids.append(corners)
-                    host_node_coords.append(cc)
-                    host_kinds.append(kind)
-                    # Straight-sided check (warn once): compare each EDGE
-                    # mid-side node to the midpoint of its two corner endpoints
-                    # — a deviation in ANY direction means a curved edge (the
-                    # corner linearisation then mislocates embedded nodes). The
-                    # edge→corner-pair association is discovered generically
-                    # from gmsh's reference parametric coords (an edge node sits
-                    # at the parametric midpoint of its two corners), so this
-                    # works for tri6/quad8/quad9/tet10/hex20 with no hardcoded
-                    # edge tables. Face/centre nodes (no corner pair) are
-                    # skipped — edge curvature is the signal.
-                    if full_npe > n_corner and not curved_warned:
-                        if _host_has_curved_edge(code, full_npe, row, coord_of):
-                            _warnings.warn(
-                                f"embed: host label {label!r} has CURVED "
-                                f"higher-order elements (an edge mid-side node "
-                                f"is off its corner-pair midpoint). g.embed "
-                                f"linearises hosts to corner sub-elements, so "
-                                f"embedded-node location may be inaccurate on a "
-                                f"curved host. Use a straight-sided mesh for the "
-                                f"host, or verify the resolved ties.",
-                                stacklevel=2,
-                            )
-                            curved_warned = True
+                    f"embed: host label {label!r} carries gmsh element "
+                    f"type {code}, which is not a supported straight-sided "
+                    f"host. v1 supports tri3/quad4 (2-D) and tet4/hex8 "
+                    f"(3-D), plus their straight-sided higher-order forms "
+                    f"(tri6/quad8/quad9/tet10/hex20). Prism / pyramid "
+                    f"hosts are deferred."
+                )
+            kind = _GMSH_HOST_KIND[code]
+            topo = element_topology(code, dim=int(dim))
+            n_corner, full_npe = topo.n_corner, topo.npe
+            conn = np.asarray(nodes, dtype=int).reshape(-1, full_npe)
+            for row in conn:
+                corners = [int(n) for n in row[:n_corner]]
+                cc = np.vstack([coord_of[n] for n in corners])
+                host_node_ids.append(corners)
+                host_node_coords.append(cc)
+                host_kinds.append(kind)
+                # Straight-sided check (warn once): compare each EDGE
+                # mid-side node to the midpoint of its two corner endpoints
+                # — a deviation in ANY direction means a curved edge (the
+                # corner linearisation then mislocates embedded nodes). The
+                # edge→corner-pair association is discovered generically
+                # from gmsh's reference parametric coords (an edge node sits
+                # at the parametric midpoint of its two corners), so this
+                # works for tri6/quad8/quad9/tet10/hex20 with no hardcoded
+                # edge tables. Face/centre nodes (no corner pair) are
+                # skipped — edge curvature is the signal.
+                if full_npe > n_corner and not curved_warned:
+                    if _host_has_curved_edge(code, full_npe, row, coord_of):
+                        _warnings.warn(
+                            f"embed: host label {label!r} has CURVED "
+                            f"higher-order elements (an edge mid-side node "
+                            f"is off its corner-pair midpoint). g.embed "
+                            f"linearises hosts to corner sub-elements, so "
+                            f"embedded-node location may be inaccurate on a "
+                            f"curved host. Use a straight-sided mesh for the "
+                            f"host, or verify the resolved ties.",
+                            stacklevel=2,
+                        )
+                        curved_warned = True
 
         if not host_node_ids:
             raise ValueError(
