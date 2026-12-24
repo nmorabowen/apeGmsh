@@ -2461,9 +2461,11 @@ g.masses.volume("Concrete", density=2400)
 
 ### 14.3  The rotational-inertia argument
 
-Only `point()` accepts rotational inertia. The other three derive
-rotational moments from the translational integration and the
-geometry's shape functions — you don't set them explicitly.
+Give rotational inertia on a `point()` mass. The other three do not
+derive a rotary inertia from the density: unless you pass
+`rotational=`, `Ixx=Iyy=Izz=0` at their nodes. The nodal masses at
+their positions already give a meshed body its rotary inertia, and
+the error falls as the mesh is refined.
 
 ```python
 # 6-DOF mass: mx=my=mz=1500, Ixx=50, Iyy=50, Izz=100
@@ -2595,11 +2597,12 @@ ops.mass(pg="Steel",    values=(m, m, m))
   If you built geometry in millimetres, your density needs to be
   kg/mm³ (density × 1e-9) or your `total_mass()` comes out wrong
   by a factor of 10⁹. apeGmsh does not convert for you.
-- **`rotational=` is only accepted by `point()`.** The other
-  three factories compute rotational moments from the mass
-  distribution implicitly. For a specific rotational inertia on
-  a distributed mass, convert to an equivalent point mass at the
-  centroid.
+- **Line, surface and volume masses derive no nodal rotary
+  inertia.** The density gives translational mass only. For a rigid part
+  whose nodes have six DOFs, use one point mass with `rotational=`
+  at the centre of mass instead of the distributed mass, and tie the
+  part to that node (the docstring of `g.masses.point` has the
+  recipe).
 - **Accumulation is not idempotent.** Declaring
   `g.masses.volume("Concrete", density=2400)` twice gives you
   double mass. Review `summary()` or `total_mass()` to catch

@@ -65,9 +65,10 @@ any of five things, resolved in this order by
 1. **A raw list of `(dim, tag)` tuples.** Escape hatch for low-level
    code. `g.loads.point.force([(0, 12)], (0, 0, -1000))`.
 2. **A mesh selection name.** If `g.mesh_selection` has a stored set
-   under that name, the load attaches to its nodes or elements directly.
-   This is the only way to load a subset of an entity that was carved
-   out by a post-mesh selection.
+   under that name, the load attaches to its nodes. Only point loads, and
+   face resultants without a normal magnitude, read a selection. Line,
+   surface and body loads, and any normal magnitude, raise a `ValueError`
+   on one, whether it is a node set or an element set.
 3. **A label name (Tier 1).** A `_label:`-prefixed physical group
    produced by `g.labels` / part labels. Checked against
    `gmsh.model.getPhysicalGroups()` after the prefix is added.

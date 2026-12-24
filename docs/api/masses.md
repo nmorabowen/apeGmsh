@@ -77,6 +77,34 @@ Targets follow the same flexible scheme as
 [`LoadsComposite`](loads.md). Pass `pg=` / `label=` / `tag=` to
 bypass auto-resolution.
 
+`line`, `surface` and `volume` do not read mesh selections (node sets or
+element sets) and raise a `ValueError` on one. `point` accepts one, and
+puts its whole `mass` at every node. On a physical group, a label or a raw
+tag, `point` takes every node of the target's elements, those of lines and
+points embedded in it too, and the same ones after
+`g.mesh.partitioning.partition()`. A target with no mesh nodes or elements to
+take the mass raises a `ValueError` too: in `get_fem_data`, or at the call for
+a `point` mass in a session loaded with `apeGmsh.from_h5`.
+
+An entity of the target may have no elements, although the mesh has its
+dimension: it was never meshed, or it was read from a `.msh` file that does not
+have them. If the model has physical groups, Gmsh writes only their elements,
+unless `Mesh.SaveAll` is set. Then:
+
+- `line`, `surface` and `volume` raise a `ValueError` that names the entity,
+  because its share of the mass would be lost.
+- `point` takes the nodes that Gmsh gives and warns
+  (`TargetWithoutElementsWarning`) that nodes may be missing. A point that has
+  its node is complete, and gives no warning. On a partitioned mesh `point`
+  raises instead, also for such a point, because Gmsh no longer knows those
+  nodes. It also raises, on any mesh, for a point that has no node. A part given
+  by its name is not checked: `point` takes all mesh nodes in the part's bounding
+  box.
+- The curve at the pole of a sphere or the tip of a cone never has elements. It
+  is accepted without a warning in a model that has its geometry. In a mesh read
+  from a `.msh` file it is treated like any other curve without elements: leave
+  it out of the target.
+
 ## Worked example
 
 ```python
