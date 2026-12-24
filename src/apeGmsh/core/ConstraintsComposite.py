@@ -2073,23 +2073,25 @@ class ConstraintsComposite(_DeclarationsMixin):
         """The mesh-node tags of *entities* (unique, in a stable order).
 
         They are the nodes of the entities' own elements, except on a
-        slave curve:
+        curve built by hand:
 
         A discrete curve may ``addElements`` that cite nodes classified
         on another entity (so a FaceWalls sub-chain can be named as
         ``master_entities`` without ``addNodes`` duplicating those tags
         in the OpenSees deck). ``getNodes`` is empty on that host;
         the stretch is the unique connectivity of its line elements.
-        On a slave that is only used when ``getNodes`` returned nothing —
+        That is only used when ``getNodes`` returned nothing —
         a classified slave (Arch with feet/fuse omitted from
         ``addNodes``) must NOT expand to element connectivity, or the
         omitted stations would re-enter the slave set.  So a slave curve
         from a mesh that does not record its ends (a ``.msh`` file of
         version 2.2, the STKO import) misses an end node that Gmsh puts
-        on another entity: Gmsh shows both cases alike.
+        on another entity: Gmsh shows both cases alike.  A master keeps
+        that end, as the targets of the other verbs do.
         """
         nodes = mesh.nodes(entities, f"{kind} {role} {label!r}",
-                           own_curves=role == "slave").tolist()
+                           own_curves="all" if role == "slave" else "bounded"
+                           ).tolist()
         if not nodes:
             raise ValueError(
                 f"{kind}: {role} label {label!r} resolved to entities but "
@@ -2364,7 +2366,8 @@ class ConstraintsComposite(_DeclarationsMixin):
                 nodes = loads._target_nodes(
                     target, node_map, all_nodes, source=source)
             else:
-                nodes = set(mesh.nodes(dts, f"bc target {target!r}").tolist())
+                nodes = set(mesh.nodes(dts, f"bc target {target!r}",
+                                       own_curves="bounded").tolist())
             if not nodes:
                 raise ValueError(
                     f"bc: target {defn.target!r} (source="
@@ -3774,7 +3777,8 @@ class ConstraintsComposite(_DeclarationsMixin):
         in the model or a zero-node result raises (a stale/wrong-dim
         reference must not be swallowed).
         """
-        tags = set(mesh.nodes(selected, f"{kind} {role}, {source}").tolist())
+        tags = set(mesh.nodes(selected, f"{kind} {role}, {source}",
+                              own_curves="bounded").tolist())
         if not tags:
             raise ValueError(
                 f"{kind} {role}: {source} resolved to zero mesh nodes "
@@ -4029,8 +4033,8 @@ class ConstraintsComposite(_DeclarationsMixin):
                 f"built; fix the host mesh rather than skipping it.")
 
         embedded_nodes = set(mesh.nodes(
-            embedded_entities, f"embedded label {defn.slave_label!r}"
-        ).tolist())
+            embedded_entities, f"embedded label {defn.slave_label!r}",
+            own_curves="bounded").tolist())
         if not embedded_nodes:
             raise ValueError(
                 f"embedded: embedded label {defn.slave_label!r} "

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Iterable, Sequence
+from typing import Literal
 
 import gmsh
 import numpy as np
@@ -80,7 +81,8 @@ class TargetMesh:
             dt, *(p for p in self._own(dt)[1:] if p not in given))]
 
     def nodes(self, dts: Iterable[Sequence[int]], what: str, *,
-              own_curves: bool = False) -> np.ndarray:
+              own_curves: Literal["none", "bounded", "all"] = "none",
+              ) -> np.ndarray:
         """The mesh nodes of *dts*, boundary and embedded ones too, each once.
 
         In first-seen order without partitions, and ascending with them.
@@ -88,10 +90,13 @@ class TargetMesh:
         them; for a point see the module docstring.  A curve without length
         gives its end node.
 
-        With *own_curves* a curve gives only the nodes that Gmsh puts on it
-        and on its ends, if there are any: someone who builds a curve by hand
-        can leave out a node that its elements use.  See :meth:`_own_nodes`
-        for a partitioned mesh.
+        Someone who builds a curve by hand can leave out a node that its
+        elements use, by putting it on another entity.  *own_curves* says
+        which curves of *dts* then give only the nodes that Gmsh puts on them
+        and on their ends, if there are any: with ``"bounded"`` those whose
+        ends the mesh records, and with ``"all"`` the others too, although an
+        end of those can look left out when it is not.  See
+        :meth:`_own_nodes` for a partitioned mesh.
         """
         named = self._named(dts, what)
         # A volume of a 2-D mesh has no elements, and its faces do.
@@ -103,7 +108,8 @@ class TargetMesh:
             above = [e for e in layer if e[0] > top]
             layer = _boundary(above) if above else []
         if gmsh.model.getNumberOfPartitions():
-            loose = [e for e in meshed if own_curves and self._unbounded(e)]
+            loose = [e for e in dict.fromkeys(named)
+                     if e in meshed and self._gives_own(e, own_curves)]
             for e in loose:
                 del meshed[e]
             # a curve covers the partition entities cut from it
@@ -118,7 +124,7 @@ class TargetMesh:
                 d, t, includeBoundary=True, returnParametricCoord=False)[0]
             if len(found):
                 blocks.append(found)
-                if own_curves and d == 1:
+                if self._gives_own((d, t), own_curves):
                     own.add((d, t))
             else:
                 blocks.extend(gmsh.model.mesh.getElements(d, t)[2])
@@ -168,42 +174,58 @@ class TargetMesh:
                     self._source[d, t] = (d, source)
         return set(entities)
 
-    def _unbounded(self, entity: DimTag) -> bool:
-        """Whether *entity* is a curve and the mesh does not record its ends."""
-        return entity[0] == 1 and not _boundary(
-            [self._source.get(entity, entity)])
+    def _gives_own(self, entity: DimTag, own_curves: str) -> bool:
+        """Whether *own_curves* of :meth:`nodes` holds for *entity*."""
+        return entity[0] == 1 and (own_curves == "all" or (
+            own_curves == "bounded"
+            and bool(_boundary([self._source.get(entity, entity)]))))
 
     def _own_nodes(self, curves: list[DimTag], others: np.ndarray,
                    what: str) -> np.ndarray:
-        """``own_curves`` of a partitioned mesh, for *curves* without ends.
+        """``own_curves`` of a partitioned mesh, for *curves*.
 
         ``partition()`` puts each node on the first entity whose elements use
-        it, so a node that was left out may now be on its curve, and one that
-        was not may be on another.  This warns of the nodes it leaves out;
-        *others* are nodes that the target has anyway.
+        it, points first, then by tag.  So a node that was left out may now be
+        on its curve, and one that was not may be on another.  This warns of
+        the nodes it leaves out; *others* are nodes that the target has anyway.
         """
         from apeGmsh.mesh._fem_extract import _model_entity
 
-        sources = {self._source.get(c, c) for c in curves}
-        used, kept = others, others
+        model: dict[DimTag, DimTag] = {}
+
+        def entity_of(node: int) -> DimTag:
+            d, t = gmsh.model.mesh.getNode(node)[2:4]
+            at = (int(d), int(t))
+            if at not in model:
+                model[at] = _model_entity(*at)
+            return model[at]
+
+        kept = [others]
+        off: dict[int, list[np.ndarray]] = {}
         for curve in curves:
+            source = self._source.get(curve, curve)
+            own = {source, *_boundary([source])}
             conn = np.unique(_joined(self._partitioned([curve], what)))
-            on = np.array([_model_entity(*(
-                int(x) for x in gmsh.model.mesh.getNode(n)[2:4])) in sources
-                for n in conn], dtype=bool)
-            used = np.union1d(used, conn)
-            kept = np.union1d(kept, conn[on] if on.any() else conn)
-        out = np.setdiff1d(used, kept)
-        if len(out):
-            names = ", ".join(f"Curve {t}" for _, t in sorted(sources))
+            on = np.array([entity_of(int(n)) in own for n in conn], dtype=bool)
+            if on.any() and not on.all():
+                off.setdefault(source[1], []).append(conn[~on])
+                conn = conn[on]
+            kept.append(conn)
+        ids = np.unique(_joined(kept))
+        lost = {t: np.setdiff1d(_joined(nodes), ids) for t, nodes in off.items()}
+        lost = {t: nodes for t, nodes in lost.items() if len(nodes)}
+        if lost:
+            out = np.unique(_joined(list(lost.values())))
+            names = ", ".join(f"Curve {t}" for t in sorted(lost)[:10])
+            names += ", ..." * (len(lost) > 10)
             warnings.warn(
                 f"{what}: Gmsh puts nodes {out[:10].tolist()} of {names} on "
                 f"another entity, so they are left out ({len(out)} in all). "
-                f"This mesh does not record the ends of its curves, and after "
-                f"partition() Gmsh no longer knows if a node was left out on "
-                f"purpose. Compare with the same model without partitions.",
+                f"After partition() Gmsh no longer knows if a node was left "
+                f"out of its curve on purpose. Compare with the same model "
+                f"without partitions.",
                 UserWarning, stacklevel=3)
-        return kept
+        return ids
 
     def _partitioned(self, meshed: Iterable[DimTag],
                      what: str) -> list[np.ndarray]:
