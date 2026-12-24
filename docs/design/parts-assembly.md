@@ -199,7 +199,9 @@ instance is made of or that bound its solids. Where an instance stands
 plays no part: a node of another instance inside its bounding box is not
 its own.
 
-The shapes are recorded at registration. Gmsh gives freed tags to other
+The shapes are recorded at registration, those that are in the model then: a
+section that is placed with `translate=`, `rotate=`, `anchor=` or `align=` still
+lists the points and curves that the move replaced. Gmsh gives freed tags to other
 entities, so a tag that still exists proves nothing. That is why every
 operation that replaces, deletes or moves shapes runs in `parts_told()`,
 which gives the registry the OCC result map: the booleans, `slice()`, the
