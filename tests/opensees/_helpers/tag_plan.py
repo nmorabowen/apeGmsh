@@ -20,6 +20,7 @@ from typing import Any, Iterable, Iterator, Sequence
 
 import numpy as np
 
+from apeGmsh.opensees._internal.build.pg_expand import ElementPlanRows
 from apeGmsh.opensees._internal.tag_allocator import TagAllocator
 from apeGmsh.opensees._internal.tag_plan import (
     ContactTagPlan,
@@ -75,6 +76,7 @@ def emit_tags(
     stages: Iterable[StageClaims] = (),
     recorders: Iterable[Any] = (),
     tags: TagAllocator | None = None,
+    elements: tuple[tuple[Any, ElementPlanRows], ...] = (),
 ) -> TagPlan:
     """The tag plan of a flat emit over ``fem``.
 
@@ -90,7 +92,8 @@ def emit_tags(
     ``tags`` seeds the planner: the plan continues its counters, as a
     bridge plan continues the seeded primitive and element tags. A fresh
     allocator is used when it is ``None``. The planner is frozen once
-    planned, so the plan mints nothing.
+    planned, so the plan mints nothing. ``elements`` are the planned element
+    specs, which the plan holds as given (:func:`solid_rows`).
     """
     planner = TagAllocator() if tags is None else tags
     inputs = _PlanInputs(fem=fem, stage_records=tuple(stages))
@@ -106,7 +109,7 @@ def emit_tags(
     return TagPlan(
         mode=mode,
         allocator=planner,
-        elements=ElementTagPlan(),
+        elements=ElementTagPlan(specs=elements),
         transforms=TransformTagPlan(),
         regions=RegionTagPlan(regions=regions, fem=fem),
         parameters=ParameterTagPlan(),
@@ -114,6 +117,15 @@ def emit_tags(
         interfaces=InterfaceTagPlan(interfaces=interfaces),
         contacts=ContactTagPlan(contacts=contacts),
     )
+
+
+def solid_rows(fem: Any) -> tuple[tuple[Any, ElementPlanRows], ...]:
+    """One element spec per solid group of ``fem``: every solid is
+    written."""
+    return tuple(
+        (None, ElementPlanRows(
+            np.asarray(g.ids), np.asarray(g.connectivity), 1))
+        for g in fem.elements if int(g.dim) == 3)
 
 
 def parameter_plan(
