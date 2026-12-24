@@ -18,17 +18,13 @@ A tapped row of a derived verb (``VERB_KIND``) then belongs to:
 * nobody, when it is a registered primitive's own tag (a material, a
   transform's first ``geomTransf``);
 * the family whose function minted it at emit time;
-* while the element family is pending, the element family, for an
-  ``element`` row nobody minted inside the emit's reserved range (a FEM
-  id under ``element_tags="fem"``);
 * otherwise the plan: a tag the emit read rather than minted, which some
   migrated family's plan must hold.
 
-``test_plan_equals_tapped_stream`` runs per family. A pending family's
-case is ``xfail(strict=True)``: its ``stream()`` raises. A migrated
-family's case fails if the emit still mints any of its tags, and otherwise
+``test_plan_equals_tapped_stream`` runs per family. A family's case
+fails if the emit still mints any of its tags, and otherwise
 compares its plan, exactly, with the planned rows of its kinds less the
-other migrated families' plans in those kinds. Rows compare by
+other families' plans in those kinds. Rows compare by
 ``(verb, tag)``: an element spec picks its type token in its own
 ``_emit``, so the plan's element rows carry the bare verb. A partitioned
 deck writes one region tag in every rank block that holds the region's
@@ -37,9 +33,7 @@ a flat deck's compare as a multiset. An initial stress declares its three
 ``parameter`` tags through ``step_hook_ramp``'s targets, which the K1-3 tap
 does not see, so the oracle's own tap (``_ramp_tapped``) records one
 ``("step_hook_ramp", tag)`` row per target; ``addToParameter`` only
-references those tags. The
-``MIGRATED`` flag in ``tag_plan.py`` drives the marker, so a migration
-slice turns its cases into real comparisons in the same commit;
+references those tags.
 ``test_every_family_has_rows`` keeps every family's comparison
 non-vacuous, and ``test_short_or_empty_element_plan_fails_the_oracle``
 proves the comparison catches a plan that drops rows.
@@ -787,16 +781,6 @@ def _family_mismatch(
     return None
 
 
-def _family_param(name: str, family: str) -> Any:
-    marks = []
-    if not FAMILY_PLANS[family].MIGRATED:
-        marks.append(pytest.mark.xfail(
-            raises=NotImplementedError, strict=True,
-            reason=f"{family}: tags still minted at emit time",
-        ))
-    return pytest.param(name, family, marks=marks, id=f"{name}-{family}")
-
-
 # ---------------------------------------------------------------------------
 # The oracle
 # ---------------------------------------------------------------------------
@@ -804,7 +788,7 @@ def _family_param(name: str, family: str) -> Any:
 
 @pytest.mark.parametrize(
     "name, family",
-    [_family_param(n, f) for n in CASES for f in FAMILIES],
+    [pytest.param(n, f, id=f"{n}-{f}") for n in CASES for f in FAMILIES],
 )
 def test_plan_equals_tapped_stream(name: str, family: str) -> None:
     case = _case(name)
@@ -2438,17 +2422,7 @@ def test_mp_and_interface_plans_derive_their_rows() -> None:
         InterfaceTagPlan().stream()
 
 
-_ALL_MIGRATED = all(cls.MIGRATED for cls in FAMILY_PLANS.values())
-
-
-@pytest.mark.parametrize("name", [
-    pytest.param(n, marks=[] if _ALL_MIGRATED else [pytest.mark.xfail(
-        raises=NotImplementedError, strict=True,
-        reason="families still pending: " + ", ".join(
-            f for f in FAMILIES if not FAMILY_PLANS[f].MIGRATED),
-    )])
-    for n in CASES
-])
+@pytest.mark.parametrize("name", CASES)
 def test_whole_plan_equals_tapped_stream(name: str) -> None:
     """``sorted(plan.stream())`` is every derived row the emit writes."""
     case = _case(name)
