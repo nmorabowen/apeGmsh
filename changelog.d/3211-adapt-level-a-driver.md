@@ -10,8 +10,9 @@ remeshed, so every load, constraint and label resolves again on each mesh.
 
 - The estimate is any callable that returns one finite, non-negative value per
   broker element; a wrong length, a negative entry, NaN, inf or a complex
-  value raises before anything is meshed again. `adapt.zz(step)` and `adapt.indicator(field,
-  kind=...)` wrap `results.error`, and refuse by name until that lands (S1).
+  value raises before anything is meshed again. `adapt.zz(step)` and
+  `adapt.indicator(field, kind=...)` wrap `results.error`, and refuse by name
+  until that lands (S1).
 - `run` may return anything; it reaches `estimate` and `stop` unchanged. A run
   that returns `adapt.RunFailed(reason)` is recorded, shown to `stop` in the
   history (`history[-1].failed`), and, unless `stop` ends the loop, followed
@@ -40,12 +41,13 @@ remeshed, so every load, constraint and label resolves again on each mesh.
   inertia, must stay within `load_rtol` times iteration 0's gross magnitude
   (the sum of the nodal force magnitudes, so a pressure on a closed surface,
   whose net is about zero, is held to its own scale) of iteration 0's total
-  (INV-2); otherwise `InvariantBroken` names the declaration. A point load, a
-  point mass or a fixed `rotational=` on a distributed mass grows with the
-  node count, and fails this check. The levels and grid lines of `g.building`
+  (INV-2); otherwise `InvariantBroken` names the declaration. A point load
+  or a point mass on a target that gains nodes as the mesh refines, and a
+  fixed `rotational=` on a distributed mass, grow with the node count and
+  fail this check. The levels and grid lines of `g.building`
   must stay as they were declared.
-  Contact, `g.embed`, `g.reinforce` and `g.rebar` declarations, which INV-2 cannot
-  check, are refused by name.
+  Contact, `g.embed`, `g.reinforce` and `g.rebar` declarations, which INV-2
+  cannot check, are refused by name.
   A pair count may change: refining an interface surface is allowed.
   `load_rtol` is required and bounds the discretisation error of a total (a
   load on a curved boundary changes with the chord length); it is not a

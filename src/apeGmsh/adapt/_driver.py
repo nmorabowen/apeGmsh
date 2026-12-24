@@ -408,9 +408,9 @@ def converge(
         may change. Contact, ``g.embed``, ``g.reinforce`` and ``g.rebar``
         declarations are refused (``unchecked-declaration``). A mass
         (``g.masses``) is held as a load is, its total mass and its summed
-        nodal rotary inertia in place of the force and moment: a point mass,
-        or a fixed ``rotational=`` on a distributed mass, grows with the node
-        count and fails. ``g.building`` must declare the same levels and grid
+        nodal rotary inertia in place of the force and moment: a point mass
+        on a target that gains nodes, or a fixed ``rotational=`` on a
+        distributed mass, grows with the node count and fails. ``g.building`` must declare the same levels and grid
         lines on every iteration.
     target, stop
         ``stop(history) -> bool`` ends the loop (R3). Without ``stop`` the
