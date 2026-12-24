@@ -572,6 +572,25 @@ def test_a_part_inside_another_one_that_is_cut_after_that(g, verb):
     assert nodes["outer"] == _inside(_box(0, 0, 0, 2, 2, 2))
 
 
+@pytest.mark.parametrize("times", (1, 2))
+def test_one_boolean_for_each_part_after_remove_duplicates(g, times):
+    """The first one gives the piece of both parts an entry in the model.
+    That it is beside the other piece says that it is of the second part."""
+    for name, size in (("in", (1, .5, .5)), ("out", (1, 1, 1))):
+        with g.parts.part(name):
+            g.model.geometry.add_box(0, 0, 0, *size)
+    for _ in range(times):
+        g.model.queries.remove_duplicates()
+    small, large = sorted(_solids(), key=lambda t: gmsh.model.occ.getMass(3, t))
+    for solid in (small, large):
+        g.model.boolean.cut(
+            [solid], [g.model.geometry.add_box(5, 0, 0, 1, 1, 1)], dim=3)
+    _mesh(g, .25)
+    nodes, _ = _maps(g)
+    assert nodes["in"] == _inside(_box(0, 0, 0, 1, .5, .5))
+    assert nodes["out"] == _inside(_box(0, 0, 0))
+
+
 def test_a_part_that_loses_a_piece_by_its_edit_raises(g):
     """``edit`` moves one of the two pieces."""
     _crossed_x(g)
@@ -579,6 +598,39 @@ def test_a_part_that_loses_a_piece_by_its_edit_raises(g):
     g.parts.get("a").edit.translate(0, 0, 3)
     with pytest.raises(ValueError, match="^Target 'a'"):
         g.parts._made_of(g.parts.get("a"))
+
+
+@pytest.mark.parametrize("post", ((1, 1, 0, 1, 1, 1), (.7, .7, 0, 1, 1, 1)),
+                         ids=("beside", "overlap"))
+@pytest.mark.parametrize("verb", ("cut", "fragment"))
+def test_a_post_in_the_corner_of_a_cut_part(g, verb, post):
+    """What the boolean leaves of the post is in the box of the other part.
+    It does not fit in that part, so it is no piece of it."""
+    geo = g.model.geometry
+    with g.parts.part("ell"):
+        g.model.boolean.cut(geo.add_box(0, 0, 0, 2, 2, 1),
+                            geo.add_box(1, 1, -1, 2, 2, 3), dim=3)
+    with g.parts.part("post"):
+        geo.add_box(*post)
+    getattr(g.model.boolean, verb)(
+        _solids(), geo.add_box(.2, .2, .8, .2, .2, 1), dim=3)
+    made_of = g.parts._made_of(g.parts.get("ell"))
+    assert sum(gmsh.model.occ.getMass(*e) for e in made_of) == pytest.approx(
+        3 if verb == "fragment" else 3 - .2 ** 3)
+
+
+def test_an_edit_after_make_conformal(g):
+    """It splits the solids and tells the lists of the parts.  Both parts have
+    the piece in the middle, and ``edit`` takes it from the other one."""
+    _crossed_x(g)
+    g.model.queries.make_conformal()
+    g.parts.get("a").edit.translate(0, 0, 3)
+    g.model.geometry.remove_orphans()
+    _mesh(g)
+    nodes, _ = _maps(g)
+    assert nodes["a"] == _inside(_box(0, 0, 3))
+    with pytest.raises(ValueError, match="^Target 'b'"):
+        nodes["b"]
 
 
 @pytest.mark.parametrize("how", ("translate", "scale"))
@@ -788,6 +840,88 @@ def test_a_missing_solid_that_can_be_elsewhere_warns(g):
     for name, x in (("p", 0), ("q", 6)):
         with pytest.warns(UserWarning, match=f"^Target '{name}'.*transforms"):
             assert nodes[name] == _inside(_box(x, 0, 0))
+
+
+def test_a_whole_part_elsewhere_does_not_take_what_is_in_its_place(g):
+    """It was moved.  Without its tag it looks like a part that lost half."""
+    for name, y in (("big", 2), ("small", 1)):
+        with g.parts.part(name):
+            g.model.geometry.add_box(0, 0, 0, 1, y, 1)
+    g.model.transforms.translate(1, 6, 0, 0)
+    g.model.geometry.slice(axis="x", offset=9)
+    g.model.geometry.slice(2, axis="z", offset=.5)
+    with pytest.raises(ValueError, match="^Target 'big'"):
+        g.parts._made_of(g.parts.get("big"))
+
+
+def test_the_solid_of_another_part_among_those_of_a_part(g):
+    """It was moved there, and cut.  It is not the solid that is missing."""
+    with g.parts.part("p"):
+        for x in (0, 2, 6):
+            g.model.geometry.add_box(x, 0, 0, 1, 1, 1)
+    with g.parts.part("q"):
+        g.model.geometry.add_box(2, 5, 0, 1, 1, .8)
+    g.model.transforms.translate(4, 1.5, -5, 0)
+    g.model.queries.remove(2, recursive=True)
+    _z_half(g)
+    for name in "pq":
+        with pytest.raises(ValueError, match=f"^Target '{name}'"):
+            g.parts._made_of(g.parts.get(name))
+
+
+def test_a_solid_that_was_moved_and_not_cut(g):
+    """slice() cut the others of its part, and made a new entry for it."""
+    with g.parts.part("p"):
+        g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+        g.model.geometry.add_box(2, 0, 0, 1, 1, .4)
+        g.model.geometry.add_box(6, 0, 0, 1, 1, 1)
+    g.model.transforms.translate(2, 1.5, 0, 0)
+    _z_half(g)
+    _mesh(g)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        assert _maps(g)[0]["p"] == _inside(
+            _box(0, 0, 0), _box(3.5, 0, 0, 1, 1, .4), _box(6, 0, 0))
+
+
+def test_a_removed_part_does_not_take_a_part_that_was_inside_it(g):
+    for name, a in (("outer", 2), ("inner", .5)):
+        with g.parts.part(name):
+            g.model.geometry.add_box(0, 0, 0, a, a, a)
+    g.model.queries.remove(1, recursive=True)
+    assert g.parts._made_of(g.parts.get("inner")) == [(3, 2)]
+    with pytest.raises(ValueError, match="^Target 'outer'"):
+        g.parts._made_of(g.parts.get("outer"))
+
+
+def test_what_is_left_of_a_part_with_a_post_in_its_corner(g):
+    """The pieces of the post are in the box of the part, and they would fit
+    in what is missing of it."""
+    geo = g.model.geometry
+    with g.parts.part("ell"):
+        g.model.boolean.cut(geo.add_box(0, 0, 0, 2, 2, 1),
+                            geo.add_box(1, 1, -1, 2, 2, 3), dim=3)
+    with g.parts.part("post"):
+        geo.add_box(1.4, 1.4, 0, .5, .5, 1)
+    _z_half(g)
+    g.model.queries.remove([t for t in _solids() if gmsh.model.occ.getMass(
+        3, t) > 1 and gmsh.model.occ.getCenterOfMass(3, t)[2] > .5],
+        recursive=True)
+    assert sum(gmsh.model.occ.getMass(*e) for e in g.parts._made_of(
+        g.parts.get("post"))) == pytest.approx(.25)
+    with pytest.raises(ValueError, match="^Target 'ell'"):
+        g.parts._made_of(g.parts.get("ell"))
+
+
+def test_a_removed_part_has_no_sides_if_something_is_in_its_place(g):
+    """The pieces there can be its own."""
+    for name, y in (("a", 0), ("b", .5)):
+        with g.parts.part(name):
+            g.model.geometry.add_box(0, y, 0, 1, 1, 1)
+    g.model.queries.remove(1)
+    with pytest.raises(ValueError, match="^Target 'a'"):
+        g.parts._made_of(g.parts.get("a"))
+    assert g.parts._made_of(g.parts.get("b")) == [(3, 2)]
 
 
 def test_a_solid_that_was_moved_between_the_others_of_its_part(g):

@@ -1952,9 +1952,7 @@ class PartsRegistry(_PartsFragmentationMixin):
             near = np.array([bool(ok) and _is_loose(dim, int(t))
                              for t, ok in zip(tags, near)], dtype=bool)
         others = np.isin(tags, [t for d, t in by_tag if d == dim])
-        if alone:
-            near &= ~others
-        elif not form.is_brick(dim) or (near & others).any():
+        if not alone and (not form.is_brick(dim) or (near & others).any()):
             return
         size = float(sizes[near].sum())
         if not 0 < size <= form.size * (1 + 1e-6) or (
@@ -1996,14 +1994,12 @@ class PartsRegistry(_PartsFragmentationMixin):
         return _boundary_closure(mesh.sources(shapes, f"Target {label!r}"))
 
     def _was_cut_before(self, shape: _Shape, became: list[int],
-                        source: dict[DimTag, set[int]], tools: set[DimTag],
-                        model: _Entities) -> bool:
+                        source: dict[DimTag, set[int]], model: _Entities) -> bool:
         """Whether *shape* had lost pieces before a boolean that turned its
         tag into *became*, and still has them beside those.
 
         Nothing else says so after ``remove_duplicates()``.  *source* gives
-        the tags that an entity came from, and *tools* are those that the
-        boolean did not consume.
+        the tags that an entity came from.
         """
         dim, form = shape.dim, shape.form
         tags, sizes, _, boxes = model.table(dim)
@@ -2011,7 +2007,7 @@ class PartsRegistry(_PartsFragmentationMixin):
             return False
         mine = np.isin(tags, became)
         held = form.holds(boxes)
-        rest = held & ~mine & ~np.isin(tags, [t for d, t in tools if d == dim])
+        rest = held & ~mine
         inside = not (mine & ~held).any()
         if inside:
             rest &= sizes + sizes[mine].sum() <= form.size * (1 + 1e-6)
@@ -2037,8 +2033,6 @@ class PartsRegistry(_PartsFragmentationMixin):
             for e in new:
                 if e[0] == d:
                     source.setdefault((int(d), int(e[1])), set()).add(int(old))
-        tools = set(source) - {
-            (int(d), int(t)) for d, t in how.get("result") or source}
         model = _Entities()
         # one stand-in for each shape that the boolean had as input
         stand_ins: dict[tuple[str, int], Instance] = {}
@@ -2063,17 +2057,13 @@ class PartsRegistry(_PartsFragmentationMixin):
         for label, inst in parts.items():
             shapes: list[_Shape] = []
             for i, s in enumerate(_shapes_of(inst)):
-                # the others keep what they had beside them, with new tags
-                s.beside = {t for t in s.beside if (s.dim, t) not in given} | {
-                    t for (d, t), old in source.items()
-                    if d == s.dim and old & s.beside}
                 became = [s]
                 if (label, i) in stand_ins:
                     tags = stand_ins[label, i].entities[s.dim]
                     # g.parts.fragment_all() and fragment_pair() give no
                     # keywords, and they take nothing away
                     if s.form is not None and (self._was_cut_before(
-                            s, tags, source, tools, model) if how else abs(sum(
+                            s, tags, source, model) if how else abs(sum(
                                 form.size for t in tags
                                 if (form := model.form(s.dim, t)) is not None)
                                 - s.form.size) > 1e-3 * s.form.size):
