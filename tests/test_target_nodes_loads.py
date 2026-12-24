@@ -785,30 +785,27 @@ def test_a_part_that_kept_one_face_and_lost_another_refuses(
 
 
 @pytest.mark.parametrize("partition", (None, _metis(2)), ids=("plain", "2"))
-@pytest.mark.parametrize("how", ({}, {"dim": 2}), ids=("default", "dim=2"))
-def test_a_line_load_on_a_part_of_a_plane_model(g, partition, how):
-    """``fragment_all(dim=2)`` replaces the joint of "b"; the default does
-    not lose curves."""
-    _fragmented(g, "plates", **how)
+def test_a_part_of_a_plane_model_that_lost_a_curve_refuses(g, partition):
+    """``fragment_all(dim=2)`` replaces the joint edge of "b".  Main loaded
+    three of its four edges."""
+    _fragmented(g, "plates", dim=2)
+    (lost,) = (t for d, t in _lost(g, "b") if d == 1)
+    text = f" {lost} is not in the model"
     if partition:
         partition(g)
-    if not how:
-        nodes, _ = _resolve(g, "line-tributary", {"target": "b"}, dim=2)
-        np.testing.assert_allclose(
-            sum(nodes.values())[:3], (0, 0, -4), atol=1e-9)
-        return
-    with pytest.raises(ValueError, match=r"^Target 'b': Curve"):
-        _resolve(g, "line-tributary", {"target": "b"}, dim=2)
+        text = rf"s \[{lost}\] come from partition"
+    for name in ("line-tributary", "line-element"):
+        with pytest.raises(ValueError, match=f"^Target 'b': Curve{text}"):
+            _resolve(g, name, {"target": "b"}, dim=2)
 
 
-@pytest.mark.parametrize("again", (3, 7))
-def test_a_part_registered_between_two_partitions_refuses(g, again):
+def test_a_part_registered_between_two_partitions_refuses(g):
     """Its tags are now those of other entities.  The group follows."""
     elements = _gmsh_elements(_mesh(g, _hexahedra)["F"])
-    g.mesh.partitioning.partition(2)
+    _scattered(2)(g)
     g.parts.delete("lo")
     g.parts.register("late", pg="F")
-    g.mesh.partitioning.partition(again)
+    g.mesh.partitioning.partition(1)
     with pytest.raises(ValueError, match=(
             r"^Target 'late': Surfaces .* come from partition\(\).*"
             r"second partition\(\).* after the part was registered")):

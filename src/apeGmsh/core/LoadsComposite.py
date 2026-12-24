@@ -128,9 +128,11 @@ def entities_of_part(
     the stored box is not enough: a partition entity can be a piece of what
     replaced the entity.  Anything else is foreign.
 
-    One case passes for the first kind: the replaced entities were inside the
-    box of those that are left, and all the pieces of these now have tags of
-    the replaced ones.  Only a note made at registration could tell.
+    Two cases pass, and only a note made at registration could tell.  In the
+    first kind the replaced entities were inside the box of those that are
+    left, and all the pieces of these now have tags of the replaced ones.  In
+    the second kind a later ``partition()`` gave the tags to other pieces with
+    the same box.
 
     *present* is every entity of the model, ``gmsh.model.getEntities()``.
     """

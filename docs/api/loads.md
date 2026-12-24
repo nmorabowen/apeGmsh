@@ -115,14 +115,18 @@ line or surface load on that part raises a `ValueError`, also if the part is a
 face or a curve itself: name the curves or faces with a physical group or a
 label. Gravity and volume loads need only the volumes, which the part keeps.
 
-One case does not raise: on a partitioned mesh, a lost face that lies inside
-the bounding box of the faces that the part still has. An example is a part of
-the wall and an end face of a cylinder, when another cylinder on that end
-replaced the face. The load can then act on the wall only.
+Three loads on a part can be wrong **without a message**. Use a physical group
+or a label for them:
 
-A part that was registered on a partitioned mesh can hold the tags of other
-entities after a second `partition()`. A line, surface or body load on it then
-raises too. Use a physical group or a label, which follow the partitions.
+- The default `g.parts.fragment_all()` can take a face or curve that two parts
+  share out of one of them. A line or surface load on that part leaves it out.
+- On a partitioned mesh, a lost face can lie inside the bounding box of the
+  faces that the part still has. An example is a part of the wall and an end
+  face of a cylinder, when another cylinder replaced that end face. The load
+  can then act on the wall only.
+- A part can be registered from partition entities, and the model partitioned
+  again. Its tags can then be those of other pieces. A part registered from a
+  physical group on a partitioned mesh raises if its tags no longer fit.
 
 An entity of the target may have no elements, although the mesh has its
 dimension: it was never meshed, or it was read from a `.msh` file that does not

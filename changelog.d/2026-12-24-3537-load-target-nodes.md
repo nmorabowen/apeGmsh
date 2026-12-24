@@ -28,14 +28,17 @@ same order, except for the loads below that now raise.
 - `g.loads.line(normal=True)` works on a partitioned mesh, where it could stop with "bounds 2 surfaces". A curve that does
   lie between two surfaces still raises.
 - **A line or surface load on a part that lost curves or faces now raises.** `g.parts.fragment_all(dim=3)` and the booleans
-  of volumes can replace them without telling the part. In a plane model `g.parts.fragment_all(dim=2)` and the booleans
-  of surfaces do the same with curves; the default `fragment_all()` does not. The load left them out before, or was
-  zero, or went to another face or curve on a partitioned mesh. That holds for a part that is itself a face or a curve
-  too. Name the target with a physical group or a label. Gravity and volume loads on such a part work, on a partitioned
-  mesh too. **One case is still missed:** on a partitioned mesh, a lost face inside the bounding box of the faces that
-  the part still has. Its share can be left out without a message.
-- **A line, surface or body load on a part that was registered on a partitioned mesh raises after a second
-  `partition()`**, unless its tags still fit. They can be those of other entities then, and the total was wrong.
+  of volumes can replace them without telling the part. In a plane model `g.parts.fragment_all(dim=2)` can do
+  the same with curves. The load left them out before, or was zero, or went to another face or curve on a partitioned
+  mesh. That holds for a part that is itself a face or a curve too. Name the target with a physical group or a label.
+  Gravity and volume loads on such a part work, on a partitioned mesh too.
+- **Three loads on a part can still be wrong without a message.** Use a physical group or a label for them:
+  - The default `g.parts.fragment_all()` can take a face or curve that two parts share out of one of them. A line or
+    surface load on that part leaves it out, as before.
+  - On a partitioned mesh, a lost face can be inside the bounding box of the faces that the part still has. The load
+    can then leave it out.
+  - A part can be registered from partition entities, and the model partitioned again. Its tags can then be those of
+    other pieces. A part registered from a physical group raises if its tags no longer fit.
 - **The direction of a normal load can still change after `partition()`**, on a face with a solid on both sides and on a
   curved face whose mean normal is close to zero, such as the whole wall of a cylinder.
   `g.loads.surface.force_resultant_center_mass(normal=True)` and `g.displacements.surface(normal=True)` do not warn
