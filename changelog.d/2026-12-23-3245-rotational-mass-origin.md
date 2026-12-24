@@ -1,9 +1,9 @@
 ### FIXED — derived nodal rotary inertia no longer depends on the global origin (#3245)
 
 `g.masses.surface` and `g.masses.volume` with `derive_rotational` (now spelled
-`derive_rotational="rigid_body"`, #3491) measured second moments from the global origin. They now measure them from each element's own reference point, so
-shifting a model does not change its nodal rotary inertia. The translational masses are unchanged, and so is
-every model that leaves `derive_rotational` off.
+`derive_rotational="rigid_body"`, #3491) measured second moments from the global origin. They now measure them
+from each element's own reference point, so shifting a model does not change its nodal rotary inertia. The
+translational masses are unchanged, and so is every model that leaves `derive_rotational` off.
 
 What changes in a model that uses the option:
 
