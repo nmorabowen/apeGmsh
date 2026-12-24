@@ -222,11 +222,11 @@ one tied model per process, because stock `wipe()` keeps the rows
 ([Backend capabilities](backend-capabilities.md)).
 
 A penalty tie on a face that is not horizontal needs a solid behind that
-face, unless it sets `rotational=True` and its slave nodes have 6 DOFs. On such a face `ASDEmbeddedNodeElement` uses wrong weights when it holds
-three face nodes, in OpenSees 3.8.0 and in the fork, so
-the bridge gives it a fourth: another corner of the solid. The fourth node is
-one your mesh already has, and nothing in the model is added or renumbered. A
-tie onto a shell or a membrane has no such corner; unless the face is
+face, unless it sets `rotational=True` and its slave nodes have 6 DOFs. On such
+a face `ASDEmbeddedNodeElement` uses wrong weights when it holds three face
+nodes, in OpenSees 3.8.0 and in the fork, so the bridge gives it a fourth:
+another corner of the solid. The fourth node is one your mesh already has, and
+nothing in the model is added or renumbered. A tie onto a shell or a membrane has no such corner; unless the face is
 horizontal the build stops and names the tie. The same holds for `tied_contact`
 and for `embedded` in a surface.
 

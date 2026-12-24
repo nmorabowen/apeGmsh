@@ -641,9 +641,10 @@ raises `BridgeError` naming the tie. For a 6-DOF slave (shell to shell) set
 `rotational=True` with a numeric `stiffness=`; `enforce="equation"` ties
 translations only, so there it makes a hinge. For a 3-DOF slave use
 `enforce="equation"`; for a node `embedded` in a shell, declare a
-`tie(..., enforce="equation")` instead. With a gap the 4-node line follows the solid's linear field at the slave's true
-position (a rigid motion is exact), where `"equation"`, a horizontal penalty
-tie and `rotational=True` on a 6-DOF slave project. The answers part in proportion to the gap, and the mesh and the
+`tie(..., enforce="equation")` instead. With a gap the 4-node line follows the
+solid's linear field at the slave's true position (a rigid motion is exact),
+where `"equation"`, a horizontal penalty tie and `rotational=True` on a 6-DOF
+slave project. The answers part in proportion to the gap, and the mesh and the
 load set by how much: in two tied tet4 unit blocks, 0.3 to 2 % at a gap of 1 %
 of the master element face size and 3 to 21 % at 10 %, more on a coarser master.
 Those are examples, not a limit; close the gap if it matters. A `model.h5`
