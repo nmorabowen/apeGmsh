@@ -670,14 +670,21 @@ def test_a_slave_surface_leaves_out_nothing(g):
 # ---------------------------------------------------------------------
 
 def _solve(g, pair):
-    """The stack tied through *pair*, held at the base, pushed at the top."""
+    """The stack tied through *pair*, held at the base, pushed at the top.
+
+    ``ASDEmbeddedNodeElement`` computes the weights itself.  On a triangle that
+    is not horizontal they are wrong, unless its first node is as high as the
+    slave.  An edge node of a part can be tied to such a face, so the node with
+    the greatest weight comes first.
+    """
     ops = pytest.importorskip("openseespy.opensees")
     g.constraints.clear()
     g.constraints.tie(*pair, tolerance=.01)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         fem = g.mesh.queries.get_fem_data()
-    ties = [(int(r.slave_node), [int(n) for n in r.master_nodes])
+    ties = [(int(r.slave_node), [int(r.master_nodes[i])
+                                 for i in np.argsort(-np.asarray(r.weights))])
             for r in _flat(fem.elements.constraints)
             if getattr(r, "weights", None) is not None]
     xyz = dict(zip(np.asarray(fem.nodes.ids).tolist(), fem.nodes.coords))
@@ -697,6 +704,7 @@ def _solve(g, pair):
         for i, conn in tets:
             ops.element("FourNodeTetrahedron", i, *conn, 1)
         for i, (slave, masters) in enumerate(ties, 1 + max(i for i, _ in tets)):
+            assert abs(xyz[masters[0]][2] - xyz[slave][2]) < 1e-6
             ops.element("ASDEmbeddedNodeElement", i, slave, *masters, "-K", 1e7)
         ops.timeSeries("Linear", 1)
         ops.pattern("Plain", 1, 1)
@@ -725,6 +733,5 @@ def test_a_tie_by_part_moves_as_the_tie_by_group(g, fine):
     assert n_part == n_group == len(b)
     assert max(u[0] for u in want.values()) > .01
     for n, u in want.items():
-        # A node on an edge of two facets can take either, with the same
-        # masters; the element is not exactly the same then.
-        np.testing.assert_allclose(got[n], u, rtol=0, atol=1e-7)
+        # The stiffness of a tie depends on the size of its face.
+        np.testing.assert_allclose(got[n], u, rtol=0, atol=1e-6)
