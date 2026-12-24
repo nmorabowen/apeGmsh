@@ -112,11 +112,14 @@ for example, or a line load on a surface tag.
 A part can lose curves and faces when a boolean replaces them, for example in
 `g.parts.fragment_all(dim=3)`, or `fragment_all(dim=2)` in a plane model. A
 line or surface load on that part raises a `ValueError`, also if the part is a
-face or a curve itself: name the curves or faces with a physical group or a
-label. Gravity and volume loads need only the volumes, which the part keeps.
+face or a curve itself. Name the curves or faces with a physical group or a
+label **made after the boolean**, for example from the boundary of the part's
+volumes. One made before the boolean can lose the same face or curve, often
+without a warning, and the load on it is then too small. Gravity and volume
+loads need only the volumes, which the part keeps.
 
-Three loads on a part can be wrong **without a message**. Use a physical group
-or a label for them:
+Four known loads on a part can be wrong **without a message**. For the first
+three, use a physical group or a label made after the boolean, as above:
 
 - The default `g.parts.fragment_all()` can take a face or curve that two parts
   share out of one of them. A line or surface load on that part leaves it out.
@@ -127,6 +130,14 @@ or a label for them:
 - A part can be registered from partition entities, and the model partitioned
   again. Its tags can then be those of other pieces. A part registered from a
   physical group on a partitioned mesh raises if its tags no longer fit.
+- A part of solids that overlap holds the volume they share twice after
+  `g.parts.fragment_all()`, so a gravity or volume load counts it twice. Use a
+  physical group that names each volume once.
+
+A load on a part that holds partition entities, such as one registered from a
+physical group on a partitioned mesh, also raises if the mesh is moved
+afterwards, for example with `g.mesh.editing.affine_transform`. Delete the part
+and register it again, or give the load the group.
 
 An entity of the target may have no elements, although the mesh has its
 dimension: it was never meshed, or it was read from a `.msh` file that does not

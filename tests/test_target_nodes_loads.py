@@ -799,6 +799,80 @@ def test_a_part_of_a_plane_model_that_lost_a_curve_refuses(g, partition):
             _resolve(g, name, {"target": "b"}, dim=2)
 
 
+@pytest.mark.parametrize(
+    "partition", (None, _metis(2), _metis(6)), ids=("plain", "2", "6"))
+@pytest.mark.parametrize("how", ("fragment_all", "dim", "fragment"))
+@pytest.mark.parametrize("model", ("stacked", "plates"))
+def test_a_group_made_after_the_boolean_has_the_whole_boundary(
+        g, model, how, partition):
+    """The advice for a part that lost a face or an edge.  A group made before
+    the boolean can lose the same one (#3544), so the message says when."""
+    boxes = FRAGMENTED[model][0]
+    dim = 3 if len(boxes[0]) == 6 else 2
+    for name, box in zip("ab", boxes):
+        with g.parts.part(name):
+            if dim == 3:
+                g.model.geometry.add_box(*box)
+            else:
+                g.model.geometry.add_rectangle(*box)
+    if how == "fragment":
+        g.model.boolean.fragment([1], [2], dim=dim)
+    else:
+        g.parts.fragment_all(**({"dim": dim} if how == "dim" else {}))
+
+    def boundary(part):
+        return [t for _, t in g.model.queries.boundary(
+            [(dim, t) for t in g.parts.get(part).entities[dim]])]
+
+    for part in "ab":
+        g.physical.add(dim - 1, boundary(part), name=f"unmeshed_{part}")
+    g.mesh.sizing.set_global_size(0.4)
+    g.mesh.generation.generate(dim=dim)
+    if partition:
+        partition(g)
+    verb = {3: "surface.traction-tributary", 2: "line-tributary"}[dim]
+    if how != "fragment_all":  # which takes the entity out of the part
+        with pytest.raises(ValueError, match="^Target 'b'") as error:
+            _resolve(g, verb, {"target": "b"}, dim)
+        if partition:
+            assert ("a physical group or a label made after the boolean, for "
+                    "example from the boundary of the part's volumes"
+                    ) in str(error.value)
+    for part in "ab":  # and here, where the message is read
+        g.labels.add(dim - 1, boundary(part), name=f"meshed_{part}")
+        for target in ({"pg": f"unmeshed_{part}"}, {"label": f"meshed_{part}"}):
+            nodes, _ = _resolve(g, verb, target, dim)
+            np.testing.assert_allclose(
+                sum(nodes.values())[:3], (0, 0, -2 * dim), atol=1e-9)
+
+
+def test_a_part_registered_on_a_partitioned_mesh_that_is_moved(g):
+    """Its box no longer fits, so its load refuses.  Registered again it
+    works, and so does the group."""
+    g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    g.physical.add_surface(
+        [t for _, t in gmsh.model.getEntities(2)], name="F")
+    g.mesh.sizing.set_global_size(0.4)
+    g.mesh.generation.generate(dim=3)
+    g.mesh.partitioning.partition(2)
+    g.parts.register("late", pg="F")
+
+    def total(**target):
+        nodes, _ = _resolve(g, "surface.traction-tributary", target)
+        return sum(nodes.values())[:3]
+
+    np.testing.assert_allclose(total(target="late"), (0, 0, -6), atol=1e-9)
+    g.mesh.editing.affine_transform([1, 0, 0, 2, 0, 1, 0, 3, 0, 0, 1, 4])
+    with pytest.raises(ValueError, match=(
+            "^Target 'late': Surfaces .* a change of the mesh, after the "
+            "part was registered")):
+        total(target="late")
+    np.testing.assert_allclose(total(pg="F"), (0, 0, -6), atol=1e-9)
+    g.parts.delete("late")
+    g.parts.register("late", pg="F")
+    np.testing.assert_allclose(total(target="late"), (0, 0, -6), atol=1e-9)
+
+
 def test_a_part_registered_between_two_partitions_refuses(g):
     """Its tags are now those of other entities.  The group follows."""
     g.model.geometry.add_box(0, 0, 0, 1, 1, 1)

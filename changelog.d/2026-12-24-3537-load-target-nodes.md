@@ -30,15 +30,23 @@ same order, except for the loads below that now raise.
 - **A line or surface load on a part that lost curves or faces now raises.** `g.parts.fragment_all(dim=3)` and the booleans
   of volumes can replace them without telling the part. In a plane model `g.parts.fragment_all(dim=2)` can do
   the same with curves. The load left them out before, or was zero, or went to another face or curve on a partitioned
-  mesh. That holds for a part that is itself a face or a curve too. Name the target with a physical group or a label.
+  mesh. That holds for a part that is itself a face or a curve too. Name the target with a physical group or a label
+  **made after the boolean**, for example from the boundary of the part's volumes. One made before the boolean can lose
+  the same face or curve, often without a warning, and its load is then too small, as before.
   Gravity and volume loads on such a part work, on a partitioned mesh too.
-- **Three loads on a part can still be wrong without a message.** Use a physical group or a label for them:
+- **Four known loads on a part can still be wrong without a message.** For the first three, use a physical group or a
+  label made after the boolean, as above:
   - The default `g.parts.fragment_all()` can take a face or curve that two parts share out of one of them. A line or
     surface load on that part leaves it out, as before.
   - On a partitioned mesh, a lost face can be inside the bounding box of the faces that the part still has. The load
     can then leave it out.
   - A part can be registered from partition entities, and the model partitioned again. Its tags can then be those of
     other pieces. A part registered from a physical group raises if its tags no longer fit.
+  - A part of solids that overlap holds the volume they share twice after `g.parts.fragment_all()`. A gravity or volume
+    load counts it twice, as before. Use a physical group that names each volume once.
+- **A load on a part that holds partition entities raises if the mesh is moved afterwards**, for example with
+  `g.mesh.editing.affine_transform`. A part registered from a physical group on a partitioned mesh is one, and its load
+  was right before. Delete the part and register it again, or give the load the group.
 - **The direction of a normal load can still change after `partition()`**, on a face with a solid on both sides and on a
   curved face whose mean normal is close to zero, such as the whole wall of a cylinder.
   `g.loads.surface.force_resultant_center_mass(normal=True)` and `g.displacements.surface(normal=True)` do not warn

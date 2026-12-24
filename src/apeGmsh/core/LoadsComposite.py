@@ -965,7 +965,9 @@ class LoadsComposite(_DeclarationsMixin):
                     f"tag to an entity somewhere else. So can a second "
                     f"partition(), or a change of the mesh, after the part "
                     f"was registered. Give the load a physical group or a "
-                    f"label.")
+                    f"label made after the boolean, for example from the "
+                    f"boundary of the part's volumes. One made before the "
+                    f"boolean can lack the same curve or face.")
             entities = mesh.entities(
                 [e for e in kept if e[0] == dim], what, dim)
         blocks = [
