@@ -629,7 +629,6 @@ interface(master, slave, *, normal, tangential, thickness, tolerance=1e-6, slave
 #   normal=NormalLaw(kind="ent"|"epp_gap"|"elastic", k_per_area, tau_b_n=None, gap=None)
 #   tangential=TangentialLaw(kind="epp"|"elastic", k_per_area, tau_b=None)
 #   from apeGmsh import NormalLaw, TangentialLaw
-mortar(master_label, slave_label, *, eps_n="auto", outward, ...)   # DEPRECATED alias → contact(formulation="mortar", tie=True)
 
 # Fork coupling elements (RBE2 / RBE3) — shared control knobs:
 kinematic_coupling(master_label, slave_label, *, master_point=(0,0,0), dofs=None,   # RBE2 → LadrunoKinematicCoupling (tag 33012)
@@ -768,7 +767,7 @@ both "not in contact" and "no engine", so gate on `info.total_contacts` and
 mortar-only model reads `n_contacts == 0` (measured, fork `b17e8bd82`); and a
 released **3D** pair reports its last-active force forever (known deferred fork
 defect; the 2D lane has the fix).
-`# src/apeGmsh/core/ConstraintsComposite.py:624 (contact), :989 (contact_plane), :2865 (mortar); EmbedmentsComposite.py:129 (embed); _kernel/geometry/_boundary_chain.py (2D chain + winding)`
+`# src/apeGmsh/core/ConstraintsComposite.py:624 (contact), :989 (contact_plane); EmbedmentsComposite.py:129 (embed); _kernel/geometry/_boundary_chain.py (2D chain + winding)`
 
 **Interface springs (ADR 0093) — the only NON-BOND in `g.constraints`.**
 `interface()` emits one **stock-OpenSees** `zeroLength` per coincident

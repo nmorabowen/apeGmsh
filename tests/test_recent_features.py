@@ -15,10 +15,15 @@ implementation details.
 """
 from __future__ import annotations
 
+import contextlib
+import io
+import re
 import unittest
+from pathlib import Path
 
 import numpy as np
 
+from apeGmsh import apeGmsh
 from apeGmsh.core.constraints import (
     NodeToSurfaceSpringDef,
     TiedContactDef,
@@ -545,6 +550,74 @@ class TestResolveNodeToSurfaceSpring(unittest.TestCase):
             slave_xyz = np.asarray(coords[edof.slave_node])
             expected = slave_xyz - master_xyz
             np.testing.assert_allclose(pair.offset, expected, atol=1e-12)
+
+
+class TestPagesNameCallsThatExist(unittest.TestCase):
+    """The pages that replaced the retired names (#3506) call real things."""
+
+    ROOT = Path(__file__).resolve().parents[1]
+
+    def _guide(self):
+        return (self.ROOT / "docs" / "migration.md").read_text(encoding="utf-8")
+
+    def _blocks(self):
+        return re.findall(r"```python\n(.*?)```", self._guide(), re.S)
+
+    def _transform(self):
+        script = next(b for b in self._blocks() if "def transform(" in b)
+        namespace: dict = {}
+        exec(script.split("SKIP = ")[0], namespace)
+        return namespace["transform"]
+
+    def test_codemod_output_of_the_old_example_runs(self):
+        old = next(b for b in self._blocks() if "from pyGmsh import pyGmsh" in b)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            exec(self._transform()(old), {})
+        self.assertIn("total mass: 2400 kg", out.getvalue())
+
+    def test_codemod_renames_a_group_passed_by_keyword(self):
+        transform = self._transform()
+        calls = [
+            'set_algorithm_by_physical(name="W", algorithm="quads")',
+            'set_transfinite_by_physical(name="W", dim=2)',
+            'set_recombine_by_physical(name="W")',
+            'set_smoothing_by_physical(name="W", val=3)',
+        ]
+        with apeGmsh(model_name="codemod", verbose=False) as g:
+            face = g.model.geometry.add_rectangle(0, 0, 0, 1, 1)
+            g.physical.add_surface([face], name="W")
+            for call in calls:
+                with self.subTest(call=call):
+                    exec(transform(f"g.mesh.{call}"), {"g": g})
+
+    def test_import_lines_the_guide_adds_resolve(self):
+        lines = re.findall(r"^\+(from \S+ import .+)$", self._guide(), re.M)
+        self.assertIn("from apeGmsh import apeGmsh", lines)
+        for line in lines:
+            with self.subTest(line=line):
+                exec(line, {})
+
+    def test_names_listed_as_staying_on_model_exist(self):
+        section = self._guide().split("### What stays on `Model` directly")[1]
+        names = re.findall(r"^- `g\.model\.(\w+)\(", section.split("\n## ")[0], re.M)
+        self.assertIn("sync", names)
+        with apeGmsh(model_name="stays", verbose=False) as g:
+            for name in names:
+                with self.subTest(name=name):
+                    self.assertTrue(callable(getattr(g.model, name)))
+
+    def test_skill_constraint_signatures_are_real_verbs(self):
+        text = (
+            self.ROOT / "skills" / "apegmsh" / "references" / "api-cheatsheet.md"
+        ).read_text(encoding="utf-8")
+        section = text.split("## `g.constraints`")[1]
+        block = section.split("\n```")[1]
+        names = re.findall(r"^(\w+)\(", block, re.M)
+        self.assertIn("contact", names)
+        with apeGmsh(model_name="skill", verbose=False) as g:
+            missing = [n for n in names if not hasattr(g.constraints, n)]
+        self.assertEqual(missing, [])
 
 
 if __name__ == "__main__":

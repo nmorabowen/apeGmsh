@@ -41,8 +41,7 @@ migrate in one pass with a single search across the project.
 -from pyGmsh import Part, PartsRegistry, Instance
 +from apeGmsh import Part, PartsRegistry, Instance
 
--from pyGmsh.viewers.ui.theme import STYLESHEET
-+from apeGmsh.viewers.ui.theme import STYLESHEET
+-from pyGmsh.viewers.ui.theme import STYLESHEET   # no replacement: delete it
 
 -g = pyGmsh(model_name="bridge")
 +g = apeGmsh(model_name="bridge")
@@ -53,20 +52,10 @@ The class name stays lowercase to match the package (`from apeGmsh import apeGms
 **Install:** uninstall the old wheel (`pip uninstall pyGmsh`) and install the
 new one (`pip install -e .` from the repo root).
 
-**Companion app rename:** the standalone results viewer was also renamed
-from `pyGmshViewer` → `apeGmshViewer` (directory + package + console
-script).  Update imports and command-line invocations accordingly:
-
-```diff
--from pyGmshViewer import show
-+from apeGmshViewer import show
-
--python -m pyGmshViewer results.vtu
-+python -m apeGmshViewer results.vtu
-
--pygmsh-viewer results.vtu
-+apegmsh-viewer results.vtu
-```
+**Companion app:** the standalone `pyGmshViewer` package and its
+`pygmsh-viewer` script have no Python replacement. apeGmshViewer is now a
+desktop app, not a package to import; delete those imports and commands.
+The script below leaves them as they are.
 
 ---
 
@@ -213,7 +202,6 @@ All 19 methods move: `add_point`, `add_line`, `add_arc`, `add_circle`,
 These methods remain flat on `g.model`:
 
 - `g.model.sync()`
-- `g.model.viewer(fem=...)`
 - `g.model.gui()`
 - `g.model.launch_picker()`
 - `g.model.select(...)` — fluent entity selection (the
@@ -329,7 +317,9 @@ The `*_by_physical` names are gone: each setter takes the physical-group name
 where it takes a tag. For the transfinite one, `dim` picks the setter: 1 is
 `set_transfinite_curve`, 2 is `set_transfinite_surface`, 3 is
 `set_transfinite_volume`. The script below rewrites it when `dim=` is a literal
-right after the group name; rewrite any other form by hand.
+right after the group name; rewrite any other form by hand. The setters call
+the group `tag`, not `name`: the script renames a `name=` passed as the first
+argument, and one passed later is renamed by hand.
 
 ### Editing (`g.mesh.editing.*`)
 
@@ -806,6 +796,12 @@ pat_rename = re.compile(
     r'(?<!_)\bmesh\.(?:(?:generation|structured)\.)?(' +
     '|'.join(MESH_RENAMES) + r')(?=\()'
 )
+# The removed wrappers called the group `name`; the setters call it `tag`
+pat_keyword = re.compile(
+    r'(?<!_)(\bmesh\.(?:(?:generation|structured)\.)?'
+    r'set_(?:algorithm|transfinite|recombine|smoothing)_by_physical\(\s*)'
+    r'name(?=\s*=)'
+)
 pat_transfinite = re.compile(
     r'(?<!_)\bmesh\.(?:structured\.)?set_transfinite_by_physical'
     r'\(\s*([^,()]+?),\s*dim\s*=\s*([123])(?=\s*[,)])'
@@ -829,19 +825,16 @@ def transform(src):
 
     out = pat_model.sub(model_repl, src)
     out = pat_mesh.sub(mesh_repl, out)
+    out = pat_keyword.sub(r'\1tag', out)
     out = pat_rename.sub(rename_repl, out)
     out = pat_transfinite.sub(transfinite_repl, out)
-    # pyGmsh → apeGmsh  (the longer viewer name is caught by the
-    # prefix match: `from pyGmshViewer` → `from apeGmshViewer`)
-    out = out.replace('from pyGmsh', 'from apeGmsh')
-    out = out.replace('import pyGmsh', 'import apeGmsh')
+    # pyGmsh → apeGmsh  (\b leaves `pyGmshViewer` alone: it has no successor)
+    out = re.sub(r'\bfrom pyGmsh\b', 'from apeGmsh', out)
+    out = re.sub(r'\bimport pyGmsh\b', 'import apeGmsh', out)
     out = re.sub(r'\bpyGmsh\(', 'apeGmsh(', out)
-    # Viewer-specific names the line above does not catch
-    out = out.replace('-m pyGmshViewer', '-m apeGmshViewer')
-    out = out.replace('pygmsh-viewer', 'apegmsh-viewer')
     # Renames elsewhere in the v1.0 API
     out = re.sub(r'\bg\.mass\.', 'g.masses.', out)
-    out = re.sub(r'\bfem\.mass\b', 'fem.masses', out)
+    out = re.sub(r'\bfem\.mass\b', 'fem.nodes.masses', out)
     # FEMData sub-broker restructure
     out = re.sub(r'\bfem\.node_ids\b', 'fem.nodes.ids', out)
     out = re.sub(r'\bfem\.node_coords\b', 'fem.nodes.coords', out)

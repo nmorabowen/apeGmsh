@@ -13,6 +13,9 @@ The last three items of the retirement ledger are deleted.
 | `g.mesh.structured.set_recombine_by_physical(name, ...)` | `g.mesh.structured.set_recombine(name, ...)` |
 | `g.mesh.structured.set_smoothing_by_physical(name, val, ...)` | `g.mesh.structured.set_smoothing(name, val, ...)` |
 
+The mesh setters call the group `tag`, not `name`: pass it first, or as
+`tag=`.
+
 A missing `outward=` on the mortar tie now raises `ValueError` (it was a
 `TypeError` from `mortar()`). `set_size_by_physical` is not deprecated and
 stays. `docs/migration.md` now names calls that exist, including the move from
