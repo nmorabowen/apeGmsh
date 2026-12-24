@@ -35,7 +35,11 @@ module from `get_ops()` in the same file, never `import openseespy.opensees`:
 beside a fork build that name is a second module with its own, empty domain. Running a fork-only element (`_FORK_ONLY_ELEMENTS`:
 `LadrunoBrick`, `LadrunoDispBeamColumn`, `LadrunoIMKBeam`, `LadrunoRigidBody`,
 Bézier, …) on a stock build fails loud at the live boundary; deck emission
-(`.tcl`/`.py`) works on any build.
+(`.tcl`/`.py`) needs no fork installed. A deck with a type stock accepts and
+gets wrong (`TenNodeTetrahedron`, any fork-only integrator) checks for the fork
+at its start and stops on stock; under `OpenSeesTarget(mode="stock")`
+`ops.tcl` / `ops.py` raise `BridgeError` for it and write nothing.
+<!-- verified: tests/opensees/unit/test_stock_deck_guard.py -->
 
 ### Which *build* — pinning the engine (not just the flavour)
 
@@ -97,7 +101,9 @@ The three **explicit integrators** are emittable via typed primitives:
 option grammar (`cfl` / `cfl_abort` / `tangent` / `recompute=N` /
 `lump="rowsum"|"diagonal"` / `verbose` / `divergence=f`). Emission works on **any**
 build (it's just an `integrator <Type> ...` line); the fork is required only to
-*run* the deck — stock OpenSees raises "unknown integrator" at `ops.analyze(...)`.
+*run* the deck. Stock OpenSees does **not** refuse the line: it prints a warning
+and solves with another integrator. So the live run refuses it, and the deck
+stops itself on a stock binary (`OpenSeesTarget(mode="stock")`: not written).
 Defaults: Bathe `p∈(0,1)`=0.54, LNVD `alpha∈[0,1)`=0.80; `lump` defaults to RowSum
 on the Bathe schemes and Diagonal on CentralDifferenceLadruno (omit to inherit).
 Pair with `ops.system.Diagonal()` (lumped diagonal mass) for explicit runs.

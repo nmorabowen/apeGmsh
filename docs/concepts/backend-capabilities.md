@@ -14,13 +14,16 @@ The short version:
 | **1** | stock `openseespy` | In-process solving: `ops.run()`, `ops.analyze()`, `ops.eigen()`, recording a run with `emit_default` |
 | **2** | the **Ladruno fork** build | The primitives listed under [The fork-only surface](#the-fork-only-surface) |
 
-!!! tip "Deck emission is never gated"
+!!! tip "You can write a deck without the backend it needs"
 
-    `ops.tcl(...)` and `ops.py(...)` write a runnable deck for **every**
-    primitive on **every** build, fork-only ones included. You can model
-    and emit on a laptop with stock openseespy — or with no OpenSees at
-    all — and run the deck on a machine that has the fork. Only the
-    *in-process* run (`ops.run()` / `ops.analyze()`) is gated.
+    `ops.tcl(...)` and `ops.py(...)` write the deck for every primitive,
+    fork-only ones included, whatever build you have installed. You can
+    model and emit on a laptop with stock openseespy — or with no OpenSees
+    at all — and run the deck on a machine that has the fork. The one
+    exception is a deck you pin to stock with
+    `OpenSeesTarget(mode="stock")`: a type that stock accepts and gets
+    wrong is refused before the file is written. See
+    [Decks](#decks).
 
 ## Which build am I on?
 
@@ -106,6 +109,25 @@ an error. The gates convert that into a refusal.
 
 A few stock behaviours are refused for the same reason even though nothing
 in them is fork-only. See [Stock engine defects](#stock-engine-defects).
+
+### Decks
+
+A deck runs where apeGmsh cannot see it, so it carries its own check. When
+the model has a type that stock accepts and gets wrong — a fork-only
+integrator, or `TenNodeTetrahedron` — the deck starts by asking the running
+binary for `ladrunoBuild`. On stock it stops there with the message the
+in-process run raises, before it builds anything. A streamed Tcl deck
+(`stream=True`) checks just before the line that needs the fork. A model
+without such a type gets no check.
+
+If you know the deck is for stock, say so with
+`apeSees(fem, opensees=OpenSeesTarget(mode="stock"))`. Then `ops.tcl(...)`
+and `ops.py(...)` raise a `BridgeError` for those types and leave no file.
+A deck rebuilt from `model.h5` with `OpenSeesModel.from_h5(...).build(...)`
+follows the same rules, because the archive keeps the pinned mode.
+
+Every other fork-only type is left to the engine: stock stops at its line
+with an error of its own.
 
 ## The fork-only surface
 
@@ -395,14 +417,15 @@ with `ops.fix`.
 
 Two stock OpenSees behaviours give a converged wrong answer with no warning,
 so the in-process run refuses them on a stock build. Both are fixed on the
-fork; deck emission is unaffected.
+fork.
 
 **`TenNodeTetrahedron` is 6× too soft.** Upstream's element applies the
 tetrahedral 1/6 volume factor twice, so its stiffness, mass, body force and
 reactions are all exactly 6× too small. That holds for every stock release
 through openseespy 3.8.0, and for upstream master as of 2026-09-25. The
 fork fixed it in PR #520. On stock, `ops.element.TenNodeTetrahedron` raises
-in the live run; mesh tet4 (`FourNodeTetrahedron`) or hexahedra instead. A
+in the live run, and a deck with it stops on a stock binary (see
+[Decks](#decks)); mesh tet4 (`FourNodeTetrahedron`) or hexahedra instead. A
 fork build without the `ladrunoBuild` stamp (older than 2026-08-10) reads
 as stock, so it is refused the same way; rebuild the fork.
 
