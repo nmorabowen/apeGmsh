@@ -508,6 +508,8 @@ def _from_gmsh(
         parts = getattr(session, "parts", None)
         if parts is not None and getattr(parts, "_instances", None):
             import gmsh  # local import — gmsh is alive during factory
+
+            from apeGmsh.core._target_mesh import TargetMesh
             # Fail loud, mirroring the constraint-path policy above
             # (the same build_node_map call there is deliberately not
             # swallowed): a part-map build failure must surface with
@@ -527,17 +529,23 @@ def _from_gmsh(
             # by pre-filtering against the live model — not via a
             # blanket ``except`` — so a genuine getElements failure on
             # an entity the model DOES have still fails loud.
+            #
+            # partition() moves the elements to partition entities, which
+            # the TargetMesh finds.  No entity has dimension 4: the map
+            # demands elements of none, because the model may be right
+            # without them and nobody has selected the part yet.
             present = set(gmsh.model.getEntities())
+            mesh = TargetMesh()
             for label, inst in parts._instances.items():
                 e_ids: set[int] = set()
-                for d in sorted(inst.entities.keys(), reverse=True):
-                    for t in inst.entities[d]:
-                        if (int(d), int(t)) not in present:
-                            continue
-                        _, etags_list, _ = gmsh.model.mesh.getElements(
-                            int(d), int(t))
-                        for arr in etags_list:
-                            e_ids.update(int(x) for x in arr)
+                own = [(int(d), int(t))
+                       for d in sorted(inst.entities.keys(), reverse=True)
+                       for t in inst.entities[d]
+                       if (int(d), int(t)) in present]
+                for d, t in mesh.entities(own, f"Part {label!r}", dim=4):
+                    _, etags_list, _ = gmsh.model.mesh.getElements(d, t)
+                    for arr in etags_list:
+                        e_ids.update(int(x) for x in arr)
                 if e_ids:
                     part_elem_map[label] = e_ids
 

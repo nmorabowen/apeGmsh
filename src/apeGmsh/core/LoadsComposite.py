@@ -41,6 +41,7 @@ from apeGmsh._kernel.record_sets import NodalLoadSet as LoadSet
 from apeGmsh._kernel.records._loads import LoadRecord
 
 from ._declarations import _DeclarationsMixin
+from ._target_mesh import TargetMesh
 
 
 # (LoadDefType, reduction, target_form) -> method name on LoadsComposite
@@ -159,6 +160,9 @@ class LoadsComposite(_DeclarationsMixin):
     """
 
     _DECLARATION_STORES = {"load_defs": tuple(_DISPATCH)}
+
+    #: The lookup of the resolve that is running, ``None`` outside one.
+    _target_mesh: TargetMesh | None = None
 
     def __init__(self, parent: "_ApeGmshSession") -> None:
         self._parent = parent
@@ -833,6 +837,53 @@ class LoadsComposite(_DeclarationsMixin):
         )
         return dts
 
+    @contextmanager
+    def _one_target_mesh(self) -> Iterator[None]:
+        """One :class:`TargetMesh` for all the target lookups of the block.
+
+        A lookup outside such a block makes its own, and on a partitioned
+        mesh each of them walks every entity of the model.
+        """
+        before, self._target_mesh = self._target_mesh, TargetMesh()
+        try:
+            yield
+        finally:
+            self._target_mesh = before
+
+    def _element_blocks(self, dts, target, dim: int) -> list[tuple]:
+        """The elements of dimension *dim* of the entities *dts* of *target*.
+
+        One ``(curve/surface/volume tag, element type, element tags, node
+        tags)`` per entity and type.  On a partitioned mesh the tag is that
+        of a partition entity.  Raises ``ValueError`` when an entity lacks
+        its elements, and when there are none at all.
+        """
+        import gmsh
+        mesh = self._target_mesh or TargetMesh()
+        what = f"Target {target!r}"
+        blocks = [
+            (t, *block)
+            for d, t in mesh.entities(dts, what, dim) if d == dim
+            for block in zip(*gmsh.model.mesh.getElements(d, t))]
+        if not blocks:
+            noun = {1: "line", 2: "surface", 3: "volume"}[dim]
+            raise ValueError(
+                f"{what} has no mesh {noun} elements to take the load. "
+                f"Check the target, its dimension, and that the mesh was "
+                f"generated at that dimension."
+            )
+        return blocks
+
+    @staticmethod
+    def _require_nodes(nodes, target):
+        """*nodes*, unless there are none: then ``ValueError``."""
+        if not nodes:
+            raise ValueError(
+                f"Target {target!r} has no mesh nodes. Check the target, and "
+                f"that its mesh was generated."
+            )
+        return nodes
+
     def _target_nodes(self, target, node_map, all_nodes,
                       source: str = "auto", *,
                       expected_dim: int | None = None) -> set[int]:
@@ -841,6 +892,9 @@ class LoadsComposite(_DeclarationsMixin):
         ``expected_dim`` scopes a name-resolved target to one
         dimension (e.g. 2 for a face load); ``None`` (point loads)
         gathers nodes from whatever dims the name covers.
+
+        The nodes are those of the target's own elements, on a plain and
+        on a partitioned mesh (:mod:`apeGmsh.core._target_mesh`).
         """
         dts = self._resolve_target(target, source=source,
                                    expected_dim=expected_dim)
@@ -869,63 +923,36 @@ class LoadsComposite(_DeclarationsMixin):
                 if node_map is not None and target in node_map:
                     return set(node_map[target])
 
-        # General path: query gmsh for nodes of each entity
-        import gmsh
-        nodes: set[int] = set()
-        for d, t in dts:
-            try:
-                nt, _, _ = gmsh.model.mesh.getNodes(
-                    dim=int(d), tag=int(t),
-                    includeBoundary=True, returnParametricCoord=False,
-                )
-                nodes.update(int(n) for n in nt)
-            except Exception:
-                pass
-        return nodes
+        mesh = self._target_mesh or TargetMesh()
+        return set(mesh.nodes(dts, f"Target {target!r}").tolist())
 
     def _target_edges(self, target, source: str = "auto") -> list[tuple[int, int]]:
         """Resolve target to a list of (n1, n2) line edges."""
         dts = self._resolve_entities(target, source=source, expected_dim=1)
-        import gmsh
         from apeGmsh.mesh._element_types import element_topology
         edges: list[tuple[int, int]] = []
-        for d, t in dts:
-            if d != 1:
-                continue
-            try:
-                etypes, _, enodes_list = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etype, enodes in zip(etypes, enodes_list):
-                topo = element_topology(etype, dim=1,
-                                        context=f"load target {target!r}")
-                arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
-                for row in arr:
-                    # gmsh lists a line's two end nodes first; a
-                    # higher-order line is treated end-to-end
-                    edges.append((int(row[0]), int(row[1])))
+        for _, etype, _, enodes in self._element_blocks(dts, target, 1):
+            topo = element_topology(etype, dim=1,
+                                    context=f"load target {target!r}")
+            arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
+            for row in arr:
+                # gmsh lists a line's two end nodes first; a
+                # higher-order line is treated end-to-end
+                edges.append((int(row[0]), int(row[1])))
         return edges
 
     def _target_faces(self, target, source: str = "auto") -> list[list[int]]:
         """Resolve target to a list of node-id lists (one per face element)."""
         dts = self._resolve_entities(target, source=source, expected_dim=2)
-        import gmsh
         from apeGmsh.mesh._element_types import element_topology
         faces: list[list[int]] = []
-        for d, t in dts:
-            if d != 2:
-                continue
-            try:
-                etypes, _, enodes_list = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etype, enodes in zip(etypes, enodes_list):
-                topo = element_topology(etype, dim=2,
-                                        context=f"load target {target!r}")
-                arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
-                # Use only corner nodes for face area / normal
-                for row in arr:
-                    faces.append([int(n) for n in row[:topo.n_corner]])
+        for _, etype, _, enodes in self._element_blocks(dts, target, 2):
+            topo = element_topology(etype, dim=2,
+                                    context=f"load target {target!r}")
+            arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
+            # Use only corner nodes for face area / normal
+            for row in arr:
+                faces.append([int(n) for n in row[:topo.n_corner]])
         return faces
 
     def _target_edges_full(self, target, source: str = "auto") -> list[list[int]]:
@@ -936,24 +963,16 @@ class LoadsComposite(_DeclarationsMixin):
         consistent-reduction path where midside nodes participate.
         """
         dts = self._resolve_entities(target, source=source, expected_dim=1)
-        import gmsh
         from apeGmsh.mesh._element_types import element_topology
         edges: list[list[int]] = []
-        for d, t in dts:
-            if d != 1:
-                continue
-            try:
-                etypes, _, enodes_list = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etype, enodes in zip(etypes, enodes_list):
-                # A line's width is unambiguous, so the edge integrator
-                # itself refuses the widths it lacks (line4 and up).
-                topo = element_topology(etype, dim=1,
-                                        context=f"load target {target!r}")
-                arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
-                for row in arr:
-                    edges.append([int(n) for n in row])
+        for _, etype, _, enodes in self._element_blocks(dts, target, 1):
+            # A line's width is unambiguous, so the edge integrator
+            # itself refuses the widths it lacks (line4 and up).
+            topo = element_topology(etype, dim=1,
+                                    context=f"load target {target!r}")
+            arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
+            for row in arr:
+                edges.append([int(n) for n in row])
         return edges
 
     def _target_faces_full(self, target, source: str = "auto") -> list[list[int]]:
@@ -964,22 +983,14 @@ class LoadsComposite(_DeclarationsMixin):
         consistent-reduction path.
         """
         dts = self._resolve_entities(target, source=source, expected_dim=2)
-        import gmsh
         from apeGmsh.mesh._element_types import element_topology
         faces: list[list[int]] = []
-        for d, t in dts:
-            if d != 2:
-                continue
-            try:
-                etypes, _, enodes_list = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etype, enodes in zip(etypes, enodes_list):
-                topo = element_topology(etype, dim=2, integrable=True,
-                                        context=f"load target {target!r}")
-                arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
-                for row in arr:
-                    faces.append([int(n) for n in row])
+        for _, etype, _, enodes in self._element_blocks(dts, target, 2):
+            topo = element_topology(etype, dim=2, integrable=True,
+                                    context=f"load target {target!r}")
+            arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
+            for row in arr:
+                faces.append([int(n) for n in row])
         return faces
 
     def _face_outward_normals(
@@ -1285,26 +1296,18 @@ class LoadsComposite(_DeclarationsMixin):
                 f"(a surface dim=2 or volume dim=3 region)."
             )
         dim = cont[-1]
-        import gmsh
         from apeGmsh.mesh._element_types import element_topology
         eids: list[int] = []
         conns: list[np.ndarray] = []
-        for d, t in dts:
-            if d != dim:
-                continue
-            try:
-                etypes, etags_list, enodes_list = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etype, etags, enodes in zip(etypes, etags_list, enodes_list):
-                # The rows go whole to the gravity / body resolvers,
-                # which integrate them by node count.
-                topo = element_topology(etype, dim=dim, integrable=True,
-                                        context=f"load target {target!r}")
-                arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
-                for tag, row in zip(etags, arr):
-                    eids.append(int(tag))
-                    conns.append(row)
+        for _, etype, etags, enodes in self._element_blocks(dts, target, dim):
+            # The rows go whole to the gravity / body resolvers,
+            # which integrate them by node count.
+            topo = element_topology(etype, dim=dim, integrable=True,
+                                    context=f"load target {target!r}")
+            arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
+            for tag, row in zip(etags, arr):
+                eids.append(int(tag))
+                conns.append(row)
         return eids, conns, dim
 
     # ------------------------------------------------------------------
@@ -1327,18 +1330,19 @@ class LoadsComposite(_DeclarationsMixin):
         )
         all_nodes = set(int(t) for t in node_tags)
         records: list = []
-        for defn in self.load_defs:
-            cfg = _DISPATCH[type(defn)]
-            key = (defn.reduction, defn.target_form)
-            method_name = cfg.get(key)
-            if method_name is None:
-                raise ValueError(
-                    f"{type(defn).__name__} does not support "
-                    f"reduction={defn.reduction!r}, target_form={defn.target_form!r}"
-                )
-            method = getattr(self, method_name)
-            result = method(resolver, defn, node_map, all_nodes)
-            records.extend(result)
+        with self._one_target_mesh():
+            for defn in self.load_defs:
+                cfg = _DISPATCH[type(defn)]
+                key = (defn.reduction, defn.target_form)
+                method_name = cfg.get(key)
+                if method_name is None:
+                    raise ValueError(
+                        f"{type(defn).__name__} does not support "
+                        f"reduction={defn.reduction!r}, target_form={defn.target_form!r}"
+                    )
+                method = getattr(self, method_name)
+                result = method(resolver, defn, node_map, all_nodes)
+                records.extend(result)
         self.load_records = records
         return LoadSet(records)
 
@@ -1349,7 +1353,8 @@ class LoadsComposite(_DeclarationsMixin):
     def _resolve_point(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')
         nodes = self._target_nodes(defn.target, node_map, all_nodes, source=src)
-        return resolver.resolve_point(defn, nodes)
+        return resolver.resolve_point(
+            defn, self._require_nodes(nodes, defn.target))
 
     def _snap_node_xyz(self, xyz, within, within_source, tol,
                        resolver, node_map):
@@ -1368,7 +1373,7 @@ class LoadsComposite(_DeclarationsMixin):
                                         source=within_source)
             if not wnodes:
                 raise ValueError(
-                    "point_closest: 'within' resolved to 0 nodes")
+                    f"point_closest: 'within' {within!r} resolved to 0 nodes")
             idx = np.fromiter(
                 (resolver._node_to_idx[n] for n in wnodes
                  if n in resolver._node_to_idx),
@@ -1512,6 +1517,10 @@ class LoadsComposite(_DeclarationsMixin):
         use ``direction=``/``q_xyz=``.
         """
         import gmsh
+        from apeGmsh.mesh._fem_extract import _source_entity
+        # A partition entity bounds the pieces of the surface, and maybe a
+        # cut.  The model's own curve still bounds the surface itself.
+        curve_tag = _source_entity(1, int(curve_tag))
         upward, _ = gmsh.model.getAdjacencies(1, int(curve_tag))
         surfaces = [int(s) for s in upward]
         if len(surfaces) == 0:
@@ -1618,29 +1627,20 @@ class LoadsComposite(_DeclarationsMixin):
         spatially varying magnitude, element form) so the Gmsh element
         walk lives in one place.
         """
-        import gmsh
         from apeGmsh.mesh._element_types import element_topology
         dts = self._resolve_entities(defn.target, source=src, expected_dim=1)
-        for d, t in dts:
-            if d != 1:
-                continue
-            try:
-                etypes, etags_list, enodes_list = \
-                    gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etype, etags, enodes in zip(
-                    etypes, etags_list, enodes_list):
-                topo = element_topology(
-                    etype, dim=1, context=f"load target {defn.target!r}")
-                arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
-                tags = np.asarray(etags, dtype=np.int64)
-                for eid, row in zip(tags, arr):
-                    # gmsh lists a line's two end nodes first
-                    n_first, n_last = int(row[0]), int(row[1])
-                    yield (int(eid), row, n_first, n_last,
-                           resolver.coords_of(n_first),
-                           resolver.coords_of(n_last), int(t))
+        for t, etype, etags, enodes in self._element_blocks(
+                dts, defn.target, 1):
+            topo = element_topology(
+                etype, dim=1, context=f"load target {defn.target!r}")
+            arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
+            tags = np.asarray(etags, dtype=np.int64)
+            for eid, row in zip(tags, arr):
+                # gmsh lists a line's two end nodes first
+                n_first, n_last = int(row[0]), int(row[1])
+                yield (int(eid), row, n_first, n_last,
+                       resolver.coords_of(n_first),
+                       resolver.coords_of(n_last), int(t))
 
     def _collect_line_normal_items(self, defn, src, resolver, *,
                                    full: bool, varying: bool = False):
@@ -1748,17 +1748,8 @@ class LoadsComposite(_DeclarationsMixin):
                     (eid, (float(q[0]), float(q[1]), float(q[2]))))
             return resolver.resolve_line_element_varying(defn, items)
         dts = self._resolve_entities(defn.target, source=src, expected_dim=1)
-        import gmsh
-        eids: list[int] = []
-        for d, t in dts:
-            if d != 1:
-                continue
-            try:
-                _, etags_list, _ = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etags in etags_list:
-                eids.extend(int(e) for e in etags)
+        eids = [int(e) for _, _, etags, _ in self._element_blocks(
+            dts, defn.target, 1) for e in etags]
         return resolver.resolve_line_element(defn, eids)
 
     def _resolve_surface_tributary(self, resolver, defn, node_map, all_nodes):
@@ -1789,17 +1780,8 @@ class LoadsComposite(_DeclarationsMixin):
     def _resolve_surface_element(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')
         dts = self._resolve_entities(defn.target, source=src, expected_dim=2)
-        import gmsh
-        eids: list[int] = []
-        for d, t in dts:
-            if d != 2:
-                continue
-            try:
-                _, etags_list, _ = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etags in etags_list:
-                eids.extend(int(e) for e in etags)
+        eids = [int(e) for _, _, etags, _ in self._element_blocks(
+            dts, defn.target, 2) for e in etags]
         return resolver.resolve_surface_element(defn, eids)
 
     def _resolve_gravity_tributary(self, resolver, defn, node_map, all_nodes):
@@ -1829,8 +1811,9 @@ class LoadsComposite(_DeclarationsMixin):
 
     def _resolve_face_load(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')
-        nodes = self._target_nodes(defn.target, node_map, all_nodes,
-                                   source=src, expected_dim=2)
+        nodes = self._require_nodes(
+            self._target_nodes(defn.target, node_map, all_nodes,
+                               source=src, expected_dim=2), defn.target)
         faces: list[list[int]] | None = None
         outwards: list[np.ndarray] | None = None
         if defn.magnitude != 0.0 and defn.normal:
