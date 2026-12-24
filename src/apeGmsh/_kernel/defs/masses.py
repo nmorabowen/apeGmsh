@@ -55,10 +55,12 @@ def check_derive_rotational(
         f"enough: it ties the in-plane motion only. Leave the option off "
         f"(the error of plain lumping falls as the mesh is refined), or pass "
         f"derive_rotational=\"rigid_body\" if every node that carries this "
-        f"mass is tied to one rigid body in all six DOFs and the elements "
-        f"are rectangles or boxes with edges along the global axes. On other "
-        f"elements it corrects Ixx, Iyy and Izz but not the products of "
-        f"inertia, and a false mode with a negative eigenvalue can remain."
+        f"mass is tied to one rigid body in all six DOFs, the mass acts in "
+        f"all three translational directions (no dofs= mask that drops one), "
+        f"and the elements are rectangles or boxes with edges along the "
+        f"global axes. Otherwise a false mode with a negative eigenvalue can "
+        f"remain: the derived values correct the inertia of the full mass, "
+        f"and they correct Ixx, Iyy and Izz but not the products of inertia."
     )
 
 
@@ -130,10 +132,12 @@ class SurfaceMassDef(MassDef):
     ``derive_rotational="rigid_body"`` (default ``False``) computes the
     per-node values from the element shape functions instead.  It is
     right only when every node that carries the mass is tied to one
-    rigid body in all six DOFs (a rigid diaphragm is not enough) and the
-    elements are rectangles with edges along the global axes.  See
-    :class:`VolumeMassDef` for the reason, the formula and what it
-    guarantees.
+    rigid body in all six DOFs (a rigid diaphragm is not enough), the
+    mass acts in all three translational directions (``dofs=None`` or
+    ``[1, 2, 3]``) and the elements are rectangles with edges along the
+    global axes.  A slab with plan mass only, ``dofs=[1, 2]``, must leave
+    it off.  See :class:`VolumeMassDef` for the reason, the formula and
+    what it guarantees.
     """
     kind: str = field(init=False, default="surface")
     areal_density: float = 0.0
@@ -176,12 +180,21 @@ class VolumeMassDef(MassDef):
     The formula is ``I_xx^(I) = ∫ρ N_I (y²+z²) dV − M_I (y_I²+z_I²)``
     (and cyclic), with ``x, y, z`` measured from the mean of the
     element's node coordinates.  The values do not depend on where the
-    model sits relative to the global origin.  Together with the nodal
-    masses they reproduce the continuum ``Ixx``, ``Iyy`` and ``Izz``
+    model sits relative to the global origin.  Together with nodal
+    masses that act in all three translational directions they
+    reproduce the continuum ``Ixx``, ``Iyy`` and ``Izz``
     about any point exactly on affine elements (straight-sided
     triangles and tets, parallelograms, parallelepipeds).  On other
     quads and hexes, and on curved order-2 elements, a small error
     remains; it falls as the mesh is refined.
+
+    A ``dofs=`` mask that drops a direction does **not** go with the
+    option.  The mask removes nodal mass, but the derived values still
+    take off the excess of the full mass.  On a horizontal slab the
+    total ``Ixx`` and ``Iyy`` are then negative with ``dofs=[1, 2]``,
+    and the total ``Izz`` with ``dofs=[3]``: false modes with a negative
+    eigenvalue on a fully tied part, on any mesh.  With such a mask,
+    leave the option off.
 
     The products of inertia ``Ixy``, ``Ixz`` and ``Iyz`` are **not**
     corrected: a diagonal nodal mass cannot carry them, so they keep

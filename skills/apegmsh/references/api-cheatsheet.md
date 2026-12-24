@@ -863,6 +863,8 @@ rigid diaphragm alone, the frequencies are wrong: leave the option off. `True` r
 corrects `Ixx, Iyy, Izz` about the global axes, not the products of inertia. So use it on rectangles or
 boxes with edges along the global axes; on an inclined part, or on triangles and tets, a tied part can
 still get a false mode with a negative eigenvalue: leave the option off there and refine the mesh.
+It also needs the mass in all three directions. With a `dofs=` mask that drops one, such as plan mass
+`dofs=[1, 2]` on a slab, the total inertia can be negative on any mesh: leave the option off.
 
 ## `g.mesh_selection` — post-mesh selection sets
 

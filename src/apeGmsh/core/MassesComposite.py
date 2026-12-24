@@ -436,6 +436,15 @@ class MassesComposite(_DeclarationsMixin):
             plain lumping falls with the element size. ``True`` is
             refused.
 
+            The mass must act in all three translational directions:
+            ``dofs=None`` or ``[1, 2, 3]``. A mask that drops a direction
+            removes nodal mass but not the correction, and the total
+            inertia of a horizontal slab is then negative: about x and y
+            with ``dofs=[1, 2]`` (plan mass only), about z with
+            ``dofs=[3]``. That gives false modes with a negative
+            eigenvalue on a fully tied part. With such a mask, keep
+            ``False``.
+
             Only ``Ixx``, ``Iyy`` and ``Izz`` about the global axes are
             corrected, not the products of inertia. Use rectangles with
             edges along the global axes. On a part inclined in the global
@@ -446,12 +455,14 @@ class MassesComposite(_DeclarationsMixin):
 
             Needs ``reduction="consistent"`` and excludes ``rotational``.
             The values do not depend on the position of the global
-            origin. The assembled ``Ixx``, ``Iyy`` and ``Izz`` are exact
-            about any point on triangles and parallelograms; on others a
-            small error remains and falls as the mesh is refined.
+            origin. With mass in all three directions, the assembled
+            ``Ixx``, ``Iyy`` and ``Izz`` are exact about any point on
+            triangles and parallelograms; on others a small error remains
+            and falls as the mesh is refined.
         dofs : list[int], optional
             Translational DOF mask (subset of ``{1, 2, 3}``). Default
-            ``None`` applies to all three.
+            ``None`` applies to all three. Do not drop a direction
+            together with ``derive_rotational="rigid_body"``.
         reduction : ``"lumped"`` or ``"consistent"``, default
             ``"lumped"``
             Lumping scheme.
@@ -545,6 +556,14 @@ class MassesComposite(_DeclarationsMixin):
             plain lumping falls with the element size. ``True`` is
             refused.
 
+            The mass must act in all three translational directions:
+            ``dofs=None`` or ``[1, 2, 3]``. A mask that drops a direction
+            removes nodal mass but not the correction, and the total
+            inertia of the body can then be negative or far too small.
+            That gives false modes with a negative eigenvalue, or
+            rotation frequencies far too high, on a fully tied part.
+            With such a mask, keep ``False``.
+
             Only ``Ixx``, ``Iyy`` and ``Izz`` about the global axes are
             corrected, not the products of inertia. Use boxes with
             edges along the global axes. On a part inclined in the global
@@ -555,12 +574,15 @@ class MassesComposite(_DeclarationsMixin):
 
             Needs ``reduction="consistent"`` and excludes ``rotational``.
             The values do not depend on the position of the global
-            origin. The assembled ``Ixx``, ``Iyy`` and ``Izz`` are exact
-            about any point on straight tets and parallelepipeds; on
-            others a small error remains and falls as the mesh is refined.
+            origin. With mass in all three directions, the assembled
+            ``Ixx``, ``Iyy`` and ``Izz`` are exact about any point on
+            straight tets and parallelepipeds; on others a small error
+            remains and falls as the mesh is refined.
         dofs : list[int], optional
             Translational DOF mask (subset of ``{1, 2, 3}``). Default
-            ``None`` applies to all three (1=ux, 2=uy, 3=uz).
+            ``None`` applies to all three (1=ux, 2=uy, 3=uz). Do not
+            drop a direction together with
+            ``derive_rotational="rigid_body"``.
         reduction : ``"lumped"`` or ``"consistent"``, default
             ``"lumped"``
             Lumping scheme.

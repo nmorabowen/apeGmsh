@@ -16,7 +16,8 @@ continuum value,
     Σ_I [ M_I r⊥,I² + I_⊥⊥^(I) ]  ==  ρ ∫_Ω r⊥² dΩ
 
 about any axis parallel to a global one on affine elements, and about
-those through the element's own reference point on the others.  The
+those through the element's own reference point on the others, provided
+that no ``dofs=`` mask drops a direction of ``M_I``.  The
 products of inertia are not corrected; they are exact only on rectangles
 and boxes with edges along the global axes.  Away from that point a non-affine
 element keeps a small error, because its HRZ masses do not reproduce
@@ -492,6 +493,7 @@ def _assert_refusal(exc, value):
     for part in ("negative at the nodes", "eigen and transient",
                  "rigid diaphragm is not enough", "Leave the option off",
                  'derive_rotational="rigid_body"', "all six DOFs",
+                 "all three translational directions", "no dofs= mask",
                  "edges along the global axes", "not the products of inertia",
                  "negative eigenvalue"):
         assert part in text
@@ -685,6 +687,50 @@ def test_a_right_triangle_can_have_a_negative_principal_inertia():
     assert np.linalg.eigvalsh(got)[0] < -1e-3 * np.abs(got).max()
 
 
+def _masked_inertia(M, sides, n, dofs):
+    """Diagonal of the opted-in inertia tensor, about its centre, of an
+    aligned box or plate of ``n`` elements a side, mass in *dofs* only.
+
+    The nodal masses alone give the second moments ``M a²/12 (1 + 2/n²)``.
+    The opt-in brings the full mass down to ``M a²/12``; a mask takes off
+    the whole nodal moment of each direction it drops.
+    """
+    s2 = np.asarray(sides, dtype=float) ** 2 / 12 * M
+    nodal = s2 * (1 + 2 / n**2)
+    out = s2.sum() - s2
+    for i in range(3):
+        for a, d in ((i + 1, i + 2), (i + 2, i + 1)):
+            if d % 3 + 1 not in dofs:       # m_d · x_a² turns about axis i
+                out[i] -= nodal[a % 3]
+    return out
+
+
+@pytest.mark.parametrize("sides", [(4.0, 4.0, 0.0), _BLOCK])
+@pytest.mark.parametrize("dofs", [None, [1, 2, 3], [1, 2], [3], [1]])
+def test_a_dofs_mask_does_not_mask_the_correction(sides, dofs):
+    """The other limit the docstrings state: the opt-in needs the mass in
+    all three directions.  With one dropped, a principal inertia of these
+    one-element parts is negative."""
+    dim = 3 if sides[2] else 2
+    corners = (_CUBE - 0.5) if dim == 3 else (_QUAD - [0.5, 0.5, 0])
+    coords = corners * sides
+    nodal = _nodal(coords, [np.arange(1, len(coords) + 1)], dim, dofs=dofs)
+    M = nodal[:, :3].max(axis=1).sum()
+    m, x2 = nodal[:, :3], coords ** 2
+    got = np.array([
+        (m[:, (i + 1) % 3] * x2[:, (i + 2) % 3]
+         + m[:, (i + 2) % 3] * x2[:, (i + 1) % 3] + nodal[:, 3 + i]).sum()
+        for i in range(3)])
+    exact = _masked_inertia(M, sides, 1, (1, 2, 3))
+    np.testing.assert_allclose(
+        got, _masked_inertia(M, sides, 1, dofs or (1, 2, 3)),
+        rtol=0, atol=1e-12 * exact.max())
+    if dofs in (None, [1, 2, 3]):
+        np.testing.assert_allclose(got, exact, rtol=1e-12)
+    else:
+        assert got.min() < 0
+
+
 def _tied_eigenvalues(ops, nodes, masses, centre, k, kr, rotary, quads=()):
     """The six eigenvalues of *nodes* tied by ``rigidLink beam`` to a hub at
     *centre* on six springs; *rotary* scales the nodal inertias."""
@@ -764,6 +810,50 @@ def test_inclined_block_keeps_a_false_mode(g, degrees):
     assert (plain > 0).all() and (plain <= exact * (1 + 1e-6)).all()
 
 
+def _tied_plate(g, L, n, rho, centre, **mass_kw):
+    """``(nodes, quads, masses)`` of an opted-in square plate."""
+    plate = g.model.geometry.add_rectangle(
+        centre[0] - L / 2, centre[1] - L / 2, centre[2], L, L)
+    g.physical.add_surface(plate, name="Plate")
+    g.mesh.structured.set_transfinite("Plate", n=n + 1, dim=2)
+    opted = g.masses.surface(
+        "Plate", areal_density=rho, reduction="consistent",
+        derive_rotational="rigid_body", **mass_kw,
+    )
+    assert opted.derive_rotational == "rigid_body"
+    g.mesh.generation.generate(dim=2)
+    fem = g.mesh.queries.get_fem_data(dim=2)
+    nodes = {int(t): x for t, x in zip(fem.nodes.ids, fem.nodes.coords)}
+    quads = [[int(t) for t in c] for grp in fem.elements
+             for c in grp.connectivity]
+    assert (len(nodes), len(quads)) == ((n + 1) ** 2, n * n)
+    masses = {int(m.node_id): np.array(m.mass) for m in fem.nodes.masses}
+    return nodes, quads, masses
+
+
+@pytest.mark.live
+@pytest.mark.parametrize("dofs, negative", [
+    ([1, 2, 3], 0), ([1, 2], 2), ([3], 1),
+])
+def test_masked_plate_keeps_false_modes(g, dofs, negative):
+    """The plate of the next test with a ``dofs=`` mask: aligned and fully
+    tied, but plan mass alone leaves both rockings with a negative
+    eigenvalue, and vertical mass alone leaves the torsion with one."""
+    ops = pytest.importorskip("openseespy.opensees")
+    L, n, rho, k, kr = 4.0, 8, 480.0, 4.0e6, 2.0e7
+    centre = np.array([12.0, -3.0, 5.0])
+    nodes, quads, masses = _tied_plate(g, L, n, rho, centre, dofs=dofs)
+    M = rho * L * L
+    expected = np.sort(
+        [k / M] * len(dofs)
+        + list(kr / _masked_inertia(M, (L, L, 0.0), n, dofs)))
+    got = _tied_eigenvalues(ops, nodes, masses, centre, k, kr, 1.0, quads)
+    # A direction without mass gives an infinite eigenvalue.
+    got = got[np.abs(got) < 1e12]
+    np.testing.assert_allclose(got, expected, rtol=1e-6)
+    assert (got < 0).sum() == negative
+
+
 @pytest.mark.live
 def test_rigid_plate_frequencies_match_the_closed_form(g):
     """A 4 x 4 plate of 8 x 8 shells, every node tied to its centre by
@@ -777,23 +867,7 @@ def test_rigid_plate_frequencies_match_the_closed_form(g):
     ops = pytest.importorskip("openseespy.opensees")
     L, n, rho, k, kr = 4.0, 8, 480.0, 4.0e6, 2.0e7
     centre = np.array([12.0, -3.0, 5.0])
-
-    plate = g.model.geometry.add_rectangle(
-        centre[0] - L / 2, centre[1] - L / 2, centre[2], L, L)
-    g.physical.add_surface(plate, name="Plate")
-    g.mesh.structured.set_transfinite("Plate", n=n + 1, dim=2)
-    opted = g.masses.surface(
-        "Plate", areal_density=rho, reduction="consistent",
-        derive_rotational="rigid_body",
-    )
-    assert opted.derive_rotational == "rigid_body"
-    g.mesh.generation.generate(dim=2)
-    fem = g.mesh.queries.get_fem_data(dim=2)
-    nodes = {int(t): x for t, x in zip(fem.nodes.ids, fem.nodes.coords)}
-    quads = [[int(t) for t in c] for grp in fem.elements
-             for c in grp.connectivity]
-    assert (len(nodes), len(quads)) == ((n + 1) ** 2, n * n)
-    masses = {int(m.node_id): np.array(m.mass) for m in fem.nodes.masses}
+    nodes, quads, masses = _tied_plate(g, L, n, rho, centre)
 
     def frequencies(rotary):
         return np.sqrt(_tied_eigenvalues(

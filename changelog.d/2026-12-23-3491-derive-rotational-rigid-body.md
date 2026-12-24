@@ -15,12 +15,18 @@ g.masses.surface("Slab", areal_density=480.0, reduction="consistent", derive_rot
 g.masses.surface("Slab", areal_density=480.0, reduction="consistent")
 
 # after, when every node that carries the mass is tied to one rigid body in all six DOFs,
-# and the elements are rectangles or boxes with edges along the global axes: the same values as before.
+# the mass acts in all three directions (no `dofs=` mask that drops one), and the elements are
+# rectangles or boxes with edges along the global axes: the same values as before.
 g.masses.surface("Slab", areal_density=480.0, reduction="consistent", derive_rotational="rigid_body")
 ```
 
 - The option takes `False` (the default, unchanged) or `"rigid_body"`. Any other value raises, `None` and `1` included.
-- The bridge does not check that the part is tied or aligned. `"rigid_body"` is your statement that it is.
+- Nothing checks that the part is tied, that it is aligned, or that its mass acts in all three directions.
+  `"rigid_body"` is your statement that all three hold.
+- Do not combine the option with a `dofs=` mask that drops a direction. The mask removes nodal mass but not the
+  correction. On a horizontal slab the total `Ixx` and `Iyy` are then negative with `dofs=[1, 2]`, and the total
+  `Izz` with `dofs=[3]`: false modes with a negative eigenvalue on a fully tied part. Leave the option off there.
+  This was already so with `True`.
 - The option corrects `Ixx`, `Iyy` and `Izz` about the global axes, not the products of inertia. On a part
   inclined in the global axes, or on triangles and tets, the rocking and torsion frequencies can be off, and a
   coarse mesh can still give a false mode with a negative eigenvalue on a fully tied part. For such a part, leave

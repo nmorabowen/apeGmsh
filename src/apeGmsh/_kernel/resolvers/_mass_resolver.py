@@ -466,6 +466,11 @@ class MassResolver:
         node, so the caller must have opted in with ``"rigid_body"``:
         every node tied to one rigid body in all six DOFs.
 
+        ``dofs`` masks the translational masses only; the inertias are
+        those that correct the full ``M_I``.  With a direction masked
+        the assembled Ixx, Iyy and Izz are not the continuum ones, and
+        some can be negative.
+
         The products of inertia keep the excess of plain lumping, which
         a diagonal nodal mass cannot take off.  It is zero on rectangles
         and boxes with edges along the global axes.  On other elements
