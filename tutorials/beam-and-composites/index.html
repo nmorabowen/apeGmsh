@@ -4374,11 +4374,14 @@ the beam, its loads and its supports. See
 <h2 id="a-peek-ahead-mass-for-a-modal-analysis">A peek ahead — mass for a modal analysis<a class="headerlink" href="#a-peek-ahead-mass-for-a-modal-analysis" title="Permanent link">&para;</a></h2>
 <p>The same describe-once habit covers <em>mass</em>, which you'll need the moment you go
 from static to dynamic. <code>g.masses</code> mirrors <code>g.loads</code>:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="c1"># Lumped mass from the beam's own weight, declared once by name:</span>
-</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a><span class="n">g</span><span class="o">.</span><span class="n">masses</span><span class="o">.</span><span class="n">line</span><span class="p">(</span><span class="s2">"Span"</span><span class="p">,</span> <span class="n">mass_per_length</span><span class="o">=</span><span class="n">rho</span> <span class="o">*</span> <span class="n">A</span><span class="p">,</span> <span class="n">density</span><span class="o">=</span><span class="n">rho</span><span class="p">)</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="c1"># Lumped mass from the beam's own weight, declared once by name. Like the load,</span>
+</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a><span class="c1"># it goes inside the session, before get_fem_data:</span>
+</span><span id="__span-17-3"><a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a><span class="n">rho</span> <span class="o">=</span> <span class="mf">7850.0</span>    <span class="c1"># steel density [kg/m^3]</span>
+</span><span id="__span-17-4"><a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a><span class="n">g</span><span class="o">.</span><span class="n">masses</span><span class="o">.</span><span class="n">line</span><span class="p">(</span><span class="s2">"Span"</span><span class="p">,</span> <span class="n">linear_density</span><span class="o">=</span><span class="n">rho</span> <span class="o">*</span> <span class="n">A</span><span class="p">)</span>
 </span></code></pre></div>
 <p>Like loads, masses you declare on the session resolve into the snapshot
-(<code>fem.nodes.masses</code>) and flow to the solver. With mass in place you'd swap the
+(<code>fem.nodes.masses</code>), and they are opt-in on the bridge: <code>ops.mass_from_model()</code>
+takes them into the deck. With mass in place you'd swap the
 static chain for an eigen solve (<code>ops.eigen(...)</code>) and read mode shapes back
 through <code>results.modes</code>. That's a tutorial of its own — but the <em>declaration</em>
 is the same one-liner you just learned.</p>

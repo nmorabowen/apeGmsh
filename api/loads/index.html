@@ -5554,10 +5554,11 @@ context manager (geometry-side <strong>case</strong> vs bridge-side OpenSees
 <strong>pattern</strong>, per ADR 0051):</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="k">with</span> <span class="n">g</span><span class="o">.</span><span class="n">loads</span><span class="o">.</span><span class="n">case</span><span class="p">(</span><span class="s2">"Dead"</span><span class="p">):</span>
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    <span class="n">g</span><span class="o">.</span><span class="n">loads</span><span class="o">.</span><span class="n">gravity</span><span class="p">(</span><span class="s2">"Slab"</span><span class="p">,</span> <span class="n">density</span><span class="o">=</span><span class="mi">2400</span><span class="p">)</span>
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    <span class="n">g</span><span class="o">.</span><span class="n">loads</span><span class="o">.</span><span class="n">line</span><span class="p">(</span><span class="s2">"BeamEdge"</span><span class="p">,</span> <span class="n">magnitude</span><span class="o">=-</span><span class="mf">15e3</span><span class="p">)</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    <span class="n">g</span><span class="o">.</span><span class="n">loads</span><span class="o">.</span><span class="n">line</span><span class="p">(</span><span class="s2">"BeamEdge"</span><span class="p">,</span> <span class="n">magnitude</span><span class="o">=</span><span class="mf">15e3</span><span class="p">)</span>    <span class="c1"># default direction is -z</span>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>
 </span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="k">with</span> <span class="n">g</span><span class="o">.</span><span class="n">loads</span><span class="o">.</span><span class="n">case</span><span class="p">(</span><span class="s2">"Live"</span><span class="p">):</span>
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    <span class="n">g</span><span class="o">.</span><span class="n">loads</span><span class="o">.</span><span class="n">surface</span><span class="o">.</span><span class="n">pressure</span><span class="p">(</span><span class="s2">"Slab"</span><span class="p">,</span> <span class="o">-</span><span class="mf">2.5e3</span><span class="p">)</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    <span class="n">g</span><span class="o">.</span><span class="n">loads</span><span class="o">.</span><span class="n">surface</span><span class="o">.</span><span class="n">pressure</span><span class="p">(</span><span class="s2">"Slab"</span><span class="p">,</span> <span class="mf">2.5e3</span><span class="p">)</span>     <span class="c1"># into the face; on a shell</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>                                                <span class="c1"># the sign follows its normals</span>
 </span></code></pre></div>
 <p>Defs declared outside any <code>case</code> block belong to the implicit
 <code>"default"</code> case. Downstream solvers emit one
@@ -5619,7 +5620,7 @@ class docstring for the full disambiguation rules.</p>
 </span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>
 </span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>    <span class="k">with</span> <span class="n">g</span><span class="o">.</span><span class="n">loads</span><span class="o">.</span><span class="n">case</span><span class="p">(</span><span class="s2">"Dead"</span><span class="p">):</span>
 </span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>        <span class="n">g</span><span class="o">.</span><span class="n">loads</span><span class="o">.</span><span class="n">gravity</span><span class="p">(</span><span class="s2">"Slab"</span><span class="p">,</span> <span class="n">density</span><span class="o">=</span><span class="mi">2400</span><span class="p">)</span>            <span class="c1"># body load</span>
-</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>        <span class="n">g</span><span class="o">.</span><span class="n">loads</span><span class="o">.</span><span class="n">line</span><span class="p">(</span><span class="s2">"BeamEdge"</span><span class="p">,</span> <span class="n">magnitude</span><span class="o">=-</span><span class="mf">15e3</span><span class="p">,</span>        <span class="c1"># distributed</span>
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>        <span class="n">g</span><span class="o">.</span><span class="n">loads</span><span class="o">.</span><span class="n">line</span><span class="p">(</span><span class="s2">"BeamEdge"</span><span class="p">,</span> <span class="n">magnitude</span><span class="o">=</span><span class="mf">15e3</span><span class="p">,</span>         <span class="c1"># distributed</span>
 </span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a>                     <span class="n">direction</span><span class="o">=</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">),</span>               <span class="c1"># line load</span>
 </span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a>                     <span class="n">reduction</span><span class="o">=</span><span class="s2">"tributary"</span><span class="p">)</span>
 </span><span id="__span-1-11"><a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a>
@@ -5802,7 +5803,7 @@ bridge when the case is imported (ADR 0051).</p>
     g.loads.line("beams", magnitude=-2e3, direction="z")
 
 with g.loads.case("live"):
-    g.loads.surface.pressure("slabs", magnitude=-3e3)
+    g.loads.surface.pressure("slabs", magnitude=3e3)
 </code></pre></div>
 
 
@@ -5849,7 +5850,7 @@ with g.loads.case("live"):
 </span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__span-0-215"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__codelineno-0-215" name="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__codelineno-0-215"></a><span class="sd">            g.loads.line("beams", magnitude=-2e3, direction="z")</span>
 </span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__span-0-216"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__codelineno-0-216" name="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__codelineno-0-216"></a>
 </span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__span-0-217"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__codelineno-0-217" name="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__codelineno-0-217"></a><span class="sd">        with g.loads.case("live"):</span>
-</span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__span-0-218"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__codelineno-0-218" name="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__codelineno-0-218"></a><span class="sd">            g.loads.surface.pressure("slabs", magnitude=-3e3)</span>
+</span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__span-0-218"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__codelineno-0-218" name="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__codelineno-0-218"></a><span class="sd">            g.loads.surface.pressure("slabs", magnitude=3e3)</span>
 </span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__span-0-219"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__codelineno-0-219" name="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__codelineno-0-219"></a><span class="sd">    """</span>
 </span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__span-0-220"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__codelineno-0-220" name="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__codelineno-0-220"></a>    <span class="n">prev</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_active_case</span>
 </span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__span-0-221"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__codelineno-0-221" name="apeGmsh.core.LoadsComposite.LoadsComposite.case--source--__codelineno-0-221"></a>    <span class="bp">self</span><span class="o">.</span><span class="n">_active_case</span> <span class="o">=</span> <span class="n">name</span>
@@ -5999,7 +6000,7 @@ KeyError
 <p>Uniform vertical line load on a beam edge::</p>
 <div class="language-text highlight"><pre><span></span><code>g.loads.line(
     "BeamEdge",
-    magnitude=-15e3,
+    magnitude=15e3,
     direction=(0, 0, -1),
 )
 </code></pre></div>
@@ -6015,7 +6016,7 @@ KeyError
 per element::</p>
 <div class="language-text highlight"><pre><span></span><code>g.loads.line(
     "Girder",
-    magnitude=-25e3,
+    magnitude=25e3,
     direction=(0, 0, -1),
     target_form="element",
 )
@@ -6387,7 +6388,7 @@ per element::</p>
 </span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__span-0-391"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-391" name="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-391"></a>
 </span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__span-0-392"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-392" name="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-392"></a><span class="sd">        g.loads.line(</span>
 </span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__span-0-393"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-393" name="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-393"></a><span class="sd">            "BeamEdge",</span>
-</span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__span-0-394"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-394" name="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-394"></a><span class="sd">            magnitude=-15e3,</span>
+</span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__span-0-394"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-394" name="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-394"></a><span class="sd">            magnitude=15e3,</span>
 </span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__span-0-395"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-395" name="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-395"></a><span class="sd">            direction=(0, 0, -1),</span>
 </span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__span-0-396"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-396" name="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-396"></a><span class="sd">        )</span>
 </span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__span-0-397"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-397" name="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-397"></a>
@@ -6405,7 +6406,7 @@ per element::</p>
 </span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__span-0-409"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-409" name="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-409"></a>
 </span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__span-0-410"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-410" name="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-410"></a><span class="sd">        g.loads.line(</span>
 </span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__span-0-411"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-411" name="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-411"></a><span class="sd">            "Girder",</span>
-</span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__span-0-412"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-412" name="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-412"></a><span class="sd">            magnitude=-25e3,</span>
+</span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__span-0-412"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-412" name="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-412"></a><span class="sd">            magnitude=25e3,</span>
 </span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__span-0-413"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-413" name="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-413"></a><span class="sd">            direction=(0, 0, -1),</span>
 </span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__span-0-414"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-414" name="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-414"></a><span class="sd">            target_form="element",</span>
 </span><span id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__span-0-415"><a id="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-415" name="apeGmsh.core.LoadsComposite.LoadsComposite.line--source--__codelineno-0-415"></a><span class="sd">        )</span>
