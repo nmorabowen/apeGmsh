@@ -110,10 +110,19 @@ A target with no mesh nodes or elements to take the load raises a
 for example, or a line load on a surface tag.
 
 A part can lose curves and faces when a boolean replaces them, for example in
-`g.parts.fragment_all(dim=3)`. A line or surface load on that part raises a
-`ValueError`, also if the part is a face or a curve itself: name the curves or
-faces with a physical group or a label. Gravity and volume loads need only the
-volumes, which the part keeps.
+`g.parts.fragment_all(dim=3)`, or `fragment_all(dim=2)` in a plane model. A
+line or surface load on that part raises a `ValueError`, also if the part is a
+face or a curve itself: name the curves or faces with a physical group or a
+label. Gravity and volume loads need only the volumes, which the part keeps.
+
+One case does not raise: on a partitioned mesh, a lost face that lies inside
+the bounding box of the faces that the part still has. An example is a part of
+the wall and an end face of a cylinder, when another cylinder on that end
+replaced the face. The load can then act on the wall only.
+
+A part that was registered on a partitioned mesh can hold the tags of other
+entities after a second `partition()`. A line, surface or body load on it then
+raises too. Use a physical group or a label, which follow the partitions.
 
 An entity of the target may have no elements, although the mesh has its
 dimension: it was never meshed, or it was read from a `.msh` file that does not

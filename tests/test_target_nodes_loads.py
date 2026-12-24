@@ -734,6 +734,89 @@ def test_a_part_of_faces_that_lost_some_refuses(g, n_parts):
         _resolve(g, "surface.traction-tributary", {"target": "skin"})
 
 
+def _by_height(g):
+    """What is at or under z = 1 goes to partition 1, the rest to 2."""
+    read = gmsh.model.mesh
+    tags = [int(t) for block in read.getElements()[1] for t in block]
+    height = {int(n): z for n, z in zip(
+        read.getNodes()[0], read.getNodes()[1].reshape(-1, 3)[:, 2])}
+    g.mesh.partitioning.partition_explicit(2, tags, [
+        1 if max(height[int(n)] for n in read.getElement(t)[1]) < 1 + 1e-6
+        else 2 for t in tags])
+
+
+@pytest.mark.parametrize("how", ("fragment_all", "fragment"))
+@pytest.mark.parametrize(
+    "partition, alone", (
+        (None, False), (_metis(1), True), (_metis(2), False),
+        (_by_height, True)),
+    ids=("plain", "1", "2", "by-height"))
+def test_a_part_that_kept_one_face_and_lost_another_refuses(
+        g, how, partition, alone):
+    """Partitioned, the tag of the lost roof can be that of the only piece of
+    the face that is left.  The part then looks like a physical group with
+    all its pieces, and half of the load was gone."""
+    kept, lost = (2, 1), (2, 12)
+    for i, box in enumerate((_LOWER, _UPPER), 1):
+        g.model.geometry.add_box(*box)
+        g.parts.register(f"solid{i}", [(3, i)])
+    g.parts.register("it", [kept, lost])
+    if how == "fragment_all":
+        g.parts.fragment_all(dim=3)
+    else:
+        g.model.boolean.fragment([1], [2], dim=3)
+    assert lost not in gmsh.model.getEntities()
+    g.mesh.sizing.set_global_size(0.4)
+    g.mesh.generation.generate(dim=3)
+    want = _gmsh_elements([kept])
+    if partition:
+        partition(g)
+        pieces = [dt for dt in gmsh.model.getEntities(2)
+                  if gmsh.model.getParent(*dt) == kept]
+        assert (pieces == [lost]) is alone
+    text = r"s \[12\] come from partition" if partition else " 12 is not in"
+    for name in ("surface.traction-tributary", "surface.traction-element",
+                 "surface.pressure-consistent"):
+        with pytest.raises(ValueError, match=f"^Target 'it': Surface{text}"):
+            _resolve(g, name, {"target": "it"})
+    g.loads.load_defs.clear()
+    fem = g.mesh.queries.get_fem_data(dim=None)
+    assert set(fem.elements.select("it").ids) == want
+
+
+@pytest.mark.parametrize("partition", (None, _metis(2)), ids=("plain", "2"))
+@pytest.mark.parametrize("how", ({}, {"dim": 2}), ids=("default", "dim=2"))
+def test_a_line_load_on_a_part_of_a_plane_model(g, partition, how):
+    """``fragment_all(dim=2)`` replaces the joint of "b"; the default does
+    not lose curves."""
+    _fragmented(g, "plates", **how)
+    if partition:
+        partition(g)
+    if not how:
+        nodes, _ = _resolve(g, "line-tributary", {"target": "b"}, dim=2)
+        np.testing.assert_allclose(
+            sum(nodes.values())[:3], (0, 0, -4), atol=1e-9)
+        return
+    with pytest.raises(ValueError, match=r"^Target 'b': Curve"):
+        _resolve(g, "line-tributary", {"target": "b"}, dim=2)
+
+
+@pytest.mark.parametrize("again", (3, 7))
+def test_a_part_registered_between_two_partitions_refuses(g, again):
+    """Its tags are now those of other entities.  The group follows."""
+    elements = _gmsh_elements(_mesh(g, _hexahedra)["F"])
+    g.mesh.partitioning.partition(2)
+    g.parts.delete("lo")
+    g.parts.register("late", pg="F")
+    g.mesh.partitioning.partition(again)
+    with pytest.raises(ValueError, match=(
+            r"^Target 'late': Surfaces .* come from partition\(\).*"
+            r"second partition\(\).* after the part was registered")):
+        _resolve(g, "surface.traction-element", {"target": "late"})
+    assert set(_resolve(
+        g, "surface.traction-element", {"pg": "F"})[1]) == elements
+
+
 def test_a_part_registered_after_partition(g):
     """Its group holds the faces and all the partition entities of them."""
     elements = _gmsh_elements(_mesh(g, _hexahedra)["F"])

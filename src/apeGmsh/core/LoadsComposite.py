@@ -120,13 +120,17 @@ def entities_of_part(
     A part registered after ``partition()`` does hold partition entities, and
     lacks nothing.  Two kinds are known.  One has model entities and all that
     was cut from them, as a physical group does; the model entities say it
-    all.  The other has partition entities only.  Their bounding box is then
-    the one stored when the part was registered, to the last digit.  That of
-    a replaced entity is not: Open CASCADE adds 1e-7 on every side (with
-    ``Geometry.OCCBoundsUseStl`` off, the default), and the box of a partition
-    entity is that of its mesh nodes.  Being inside the stored box is not
-    enough: a partition entity can be a piece of what replaced the entity.
-    Anything else is foreign.
+    all.  The other has partition entities only.  In both the bounding box is
+    the one stored when the part was registered, to the last digit.  With a
+    partition entity in place of a replaced one it is not: Open CASCADE adds
+    1e-7 on every side (with ``Geometry.OCCBoundsUseStl`` off, the default),
+    and the box of a partition entity is that of its mesh nodes.  Being inside
+    the stored box is not enough: a partition entity can be a piece of what
+    replaced the entity.  Anything else is foreign.
+
+    One case passes for the first kind: the replaced entities were inside the
+    box of those that are left, and all the pieces of these now have tags of
+    the replaced ones.  Only a note made at registration could tell.
 
     *present* is every entity of the model, ``gmsh.model.getEntities()``.
     """
@@ -144,14 +148,14 @@ def entities_of_part(
     cut = [e for e in found if source[e] != e[1]]
     if not cut:
         return model, []
-    if len(found) == len(held):
+    if len(found) == len(held) \
+            and part.bbox == PartsRegistry._compute_bbox(found):
         pieces = [e for e in cut if source[e] != -1]
         # no entity has dimension 4: this asks for no elements
         if model and set(mesh.entities(model, "", dim=4)) == {
                 *model, *pieces}:
             return model, []
-        if not model and pieces == cut \
-                and part.bbox == PartsRegistry._compute_bbox(cut):
+        if not model and pieces == cut:
             return cut, []
     return model, cut
 
@@ -956,8 +960,10 @@ class LoadsComposite(_DeclarationsMixin):
                     f"part does not seem to have been registered with them. "
                     f"A boolean can replace a curve or a face, for example "
                     f"fragment_all(dim=3), and partition() can then give its "
-                    f"tag to an entity somewhere else. Give the load a "
-                    f"physical group or a label.")
+                    f"tag to an entity somewhere else. So can a second "
+                    f"partition(), or a change of the mesh, after the part "
+                    f"was registered. Give the load a physical group or a "
+                    f"label.")
             entities = mesh.entities(
                 [e for e in kept if e[0] == dim], what, dim)
         blocks = [
