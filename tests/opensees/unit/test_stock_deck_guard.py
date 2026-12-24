@@ -239,7 +239,8 @@ def _run_tcl(
     done = subprocess.run(
         [sys.executable, "-S", "-c", _TCL_RUNNER, script.as_posix(), build or "-",
          *([str(r) for r in ranks] or ["-"])],
-        capture_output=True, text=True, encoding="utf-8", check=False)
+        cwd=script.parent, capture_output=True, text=True, encoding="utf-8",
+        check=False)
     assert done.returncode == 0, done.stderr
     return [tuple(run) for run in json.loads(done.stdout)]
 
@@ -264,6 +265,7 @@ def _run_py(
     package.opensees = ops  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "openseespy", package)
     monkeypatch.setitem(sys.modules, "openseespy.opensees", ops)
+    monkeypatch.chdir(script.parent)  # a modal deck writes beside itself
     code: object = None
     try:
         exec(compile(script.read_text(encoding="utf-8"), str(script), "exec"),

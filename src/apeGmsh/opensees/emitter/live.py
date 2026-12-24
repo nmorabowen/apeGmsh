@@ -656,7 +656,7 @@ _LADRUNO_LOAD_CONTROL_REQUIRED = (
 #: digits once the plate is not a TenNodeTetrahedron
 #: (tests/test_meshable_part_route.py). The "71 % soft on stock" once
 #: blamed on the stock tie was 2/7 — one 6x-soft tet10 block in series (see
-#: :data:`~.fork_types.TET10_STOCK_MESSAGE`).
+#: :data:`_TET10_STOCK_DEFECT`).
 _EQUATION_CONSTRAINT_MISSING = (
     "enforce='equation' ties and ops.equation_constraint(...) need an "
     "OpenSees build with the equationConstraint command (upstream since "
@@ -697,6 +697,10 @@ _STOCK_EQ_ROWS_LIVE = False
 #: signal, ``ladrunoBuild()``) and an older fork build fails it.
 _UNSTAMPED_FORK_NOTE = UNSTAMPED_FORK_NOTE
 
+#: The refusal text a deck's check prints too; the divergence roster cites it
+#: under this name.
+_TET10_STOCK_DEFECT = TET10_STOCK_MESSAGE
+
 
 def _tet10_volume_fixed(ops: Any) -> bool:
     """Whether ``ops``'s ``TenNodeTetrahedron`` integrates its volume right.
@@ -705,7 +709,7 @@ def _tet10_volume_fixed(ops: Any) -> bool:
     ``ladrunoBuild()`` answers a sha): fork PR #718, which added the
     stamp (2026-08-10), postdates the element fix, fork PR #520
     (2026-07-07). Every other build, including a fork build without the
-    stamp, is ``False`` and refused (``TET10_STOCK_MESSAGE``).
+    stamp, is ``False`` and refused (:data:`_TET10_STOCK_DEFECT`).
     Reads the resolver's cached verdict for the bound module, so a mesh of
     many tet10 elements does not re-probe the build per element.
     """
@@ -1567,7 +1571,7 @@ class LiveOpsEmitter:
             and not self._in_partition
             and not _tet10_volume_fixed(self._ops)
         ):
-            raise RuntimeError(TET10_STOCK_MESSAGE)
+            raise RuntimeError(_TET10_STOCK_DEFECT)
         if is_asdshell_p_delta(ele_type, args) and not fork_build_has_c83(
                 self._backend().build):
             raise RuntimeError(ASDSHELL_PDELTA_MESSAGE)

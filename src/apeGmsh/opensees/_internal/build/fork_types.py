@@ -34,10 +34,8 @@ UNSTAMPED_FORK_NOTE = (
 #: Upstream ``TenNodeTetrahedron::shp3d`` sets ``xsj = Jdet`` where ``Jdet``
 #: already carries the tetrahedral 1/6 (it is the element volume), and the
 #: Gauss weights sum to 1/6 again, so every volume integral, stiffness,
-#: mass, body force and hence every reaction, is exactly 6x too small. Every
-#: stock release through openseespy 3.8.0 has it, as does upstream master
-#: 93f7e8e58 (2026-09-25); the fork fixed it in PR #520 (``ee942546c``,
-#: ``xsj = 6.0*Jdet``, 2026-07-07), before it stamped its builds, so every
+#: mass, body force and hence every reaction, is exactly 6x too small. The
+#: fork sets ``xsj = 6.0*Jdet``. Its fix predates its build stamp, so every
 #: build that reads as the fork is right.
 TET10_STOCK_MESSAGE = (
     "TenNodeTetrahedron is refused on stock OpenSees: upstream's element "
