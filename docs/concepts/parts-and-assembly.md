@@ -155,7 +155,16 @@ nodes of the part's own elements, so the nodes of an interface belong to both
 parts: a support or load on either one acts on them. Nodes of another part that
 only lie in the same bounding box are never included. The mesh has joined the
 parts, so do not tie them as well; a `tie` or `equal_dof` between two parts that
-share all the nodes of their joint raises. Sometimes that's
+share all the nodes of their joint raises.
+
+A part follows its shape through `slice()`, `cut_by_plane()`,
+`cut_by_surface()`, `remove_duplicates()` and `make_conformal()` too: it gives
+the nodes of the pieces that fill the place it had. To move a part, use
+`g.parts.get(label).edit`. A part that `g.model.transforms` moved and that was
+cut after that is not found again, and a constraint, support or nodal load on
+it raises. Name it with a physical group or a label then.
+
+Sometimes separate bodies are
 wrong: two placed volumes are really one continuous body, and the boundary
 between them is an artifact of how you modeled it. Then you **fuse**:
 

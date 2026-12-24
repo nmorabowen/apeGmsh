@@ -1015,6 +1015,23 @@ def test_a_part_as_host_is_its_group(g, dim):
     assert ties[0] == ties[1] and set(ties[0]) == _own_nodes([bar])
 
 
+def test_a_shell_part_in_a_contact_is_its_group(g):
+    """Its curves and points were refused as sides of the contact."""
+    add = g.model.geometry
+    for name, args in (("m", (0, 0, 0, 1, 1)), ("s", (.2, .2, .1, .5, .5))):
+        with g.parts.part(name):
+            face = add.add_rectangle(*args)
+        g.physical.add(2, [int(face)], name=name.upper())
+    add.add_box(0, 0, -2, 1, 1, 1)      # a contact of faces needs a 3-D model
+    _mesh(g)
+    got = []
+    for pair in (("M", "S"), ("m", "s")):
+        g.constraints.clear()
+        g.constraints.contact(*pair, kn=1e6)
+        got.append(_bound(g.mesh.queries.get_fem_data()))
+    assert got[0] == got[1] and all(got[0])
+
+
 # ---------------------------------------------------------------------
 # A contact slave curve that leaves out a node
 # ---------------------------------------------------------------------

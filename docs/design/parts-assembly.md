@@ -197,7 +197,19 @@ Two instances that share an interface after a fragment both get its nodes.
 `build_face_map` gives the surface elements on the surfaces that an
 instance is made of or that bound its solids. Where an instance stands
 plays no part: a node of another instance inside its bounding box is not
-its own. `FEMData.from_gmsh` snapshots the node map into
+its own.
+
+The shapes are recorded at registration, with their volume, centre and
+box. The booleans of `g.model.boolean` and `g.parts` update the record from
+the OCC result map, and `inst.edit` reads it again. `slice()`,
+`cut_by_plane()`, `cut_by_surface()`, `remove_duplicates()` and
+`make_conformal()` do not tell the registry anything, and Gmsh gives freed
+tags to other entities, so a tag that still exists proves nothing. The
+registry compares each shape with its record, and if it is not there takes
+the entities that fill its place exactly. If it cannot tell, the part raises
+when it is used.
+
+`FEMData.from_gmsh` snapshots the node map into
 the broker, which is why `fem.nodes.select(target="col_A")` still works after
 the Gmsh session is gone. The umbrella and prefixed labels take the other
 route — they are ordinary Tier 1 names, promoted and persisted like any

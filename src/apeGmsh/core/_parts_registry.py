@@ -1712,11 +1712,12 @@ class PartsRegistry(_PartsFragmentationMixin):
         here = [] if fill is None else [(dim, int(t)) for t in tags[fill]]
         if moved is not None:
             if form.same_kind(moved) and len(here) < 2:
-                # another one like it can stand in the place it had
+                # Another one like it can stand in the place it had.  Pieces
+                # there say that it was cut, and that the tag is of a piece.
                 return _Found([(dim, tag)], moved=True)
             if not here and form.holds(moved.box[None])[0] and (
                     tags[inside].tolist() == [tag]):
-                return _Found([(dim, tag)])     # smaller, and still alone
+                return _Found([(dim, tag)])     # scaled down, and alone
         if here:
             return _Found(here, by_place=True)
         return _Found(None, gone=bool(
