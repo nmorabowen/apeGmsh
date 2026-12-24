@@ -11,6 +11,7 @@ Same defect and same message as the distributed loads
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
 
 import gmsh
 import numpy as np
@@ -382,6 +383,27 @@ def test_a_curve_without_length_gives_its_end_node(g, n_parts):
     assert len(pole) == 1 and pole[0] in want
 
 
+@contextmanager
+def _mesh_options(**options):
+    """Set Mesh.* options, which would outlive the session, for a while."""
+    before = {k: gmsh.option.getNumber(f"Mesh.{k}") for k in options}
+    try:
+        for k, value in options.items():
+            gmsh.option.setNumber(f"Mesh.{k}", value)
+        yield
+    finally:
+        for k, value in before.items():
+            gmsh.option.setNumber(f"Mesh.{k}", value)
+
+
+def _reload(g, path, *, save_all=0, binary=0):
+    """Write the mesh to a .msh file and read it into an empty model."""
+    with _mesh_options(SaveAll=save_all, Binary=binary):
+        gmsh.write(str(path))
+    gmsh.clear()
+    g.model.io.load_msh(path)
+
+
 def test_a_surface_without_elements_refuses_on_a_partitioned_mesh(
         g, tmp_path):
     """Gmsh writes only the elements of physical groups to a .msh file.
@@ -395,12 +417,8 @@ def test_a_surface_without_elements_refuses_on_a_partitioned_mesh(
     g.physical.add_surface([1], name="Kept")
     g.mesh.sizing.set_global_size(0.4)
     g.mesh.generation.generate(dim=3)
-    path = str(tmp_path / "box.msh")
     kept, lost = (_element_nodes([(2, t)], 3) for t in (1, 2))
-    gmsh.option.setNumber("Mesh.SaveAll", 0)
-    gmsh.write(path)
-    gmsh.clear()
-    g.model.io.load_msh(path)
+    _reload(g, tmp_path / "box.msh")
     g.physical.add_surface([1, 2], name="Both")
     assert len(gmsh.model.mesh.getElements(2, 2)[0]) == 0
     assert _point_mass_nodes(g, tag=[(2, 2)]) == lost
@@ -412,15 +430,6 @@ def test_a_surface_without_elements_refuses_on_a_partitioned_mesh(
         with pytest.raises(ValueError, match="^" + re.escape(
                 f"Mass target {name}: Surface 2 has no elements of its own")):
             _point_mass_nodes(g, **target)
-
-
-def _reload(g, path, *, save_all=0, binary=0):
-    """Write the mesh to a .msh file and read it into an empty model."""
-    for name, value in (("SaveAll", save_all), ("Binary", binary)):
-        gmsh.option.setNumber(f"Mesh.{name}", value)
-    gmsh.write(str(path))
-    gmsh.clear()
-    g.model.io.load_msh(path)
 
 
 def _refuses(target, noun, tag):
@@ -442,9 +451,8 @@ def test_a_surface_without_elements_refuses_if_it_loses_embedded_nodes(
     """
     _embedded(g)
     g.physical.add_volume([1], name=BODY)
-    if recombined:
-        gmsh.option.setNumber("Mesh.SubdivisionAlgorithm", 2)
-    g.mesh.generation.generate(dim=3)
+    with _mesh_options(SubdivisionAlgorithm=2 if recombined else 0):
+        g.mesh.generation.generate(dim=3)
     gmsh.model.mesh.setOrder(order)
     lossy = {_face(2, 0), _face(2, 1)}
     want = {t: _element_nodes([(2, t)], 3)
