@@ -471,8 +471,9 @@ def test_each_chain_deck_runs_iff_its_stamp_says_so(
         if ran:
             continue
         where = _failure(log)
-        stopped = (where.startswith(f"integrator {command} requires the "
-                                    "Ladruno fork build of OpenSees")
+        # ``\w*``: a ``[consistent]`` row's type is ``<command>Consistent``.
+        stopped = (re.match(rf"integrator {command}\w* requires the Ladruno "
+                            "fork build of OpenSees", where) is not None
                    if family == "integrator" else
                    f"ops.{family}({command!r}" in where)
         assert stopped, (
