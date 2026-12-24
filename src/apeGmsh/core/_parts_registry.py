@@ -28,6 +28,7 @@ Usage::
 """
 from __future__ import annotations
 
+import warnings
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -86,11 +87,8 @@ class Instance:
     label_names: list[str] = field(default_factory=list)
     labels: "_InstanceLabels" = field(init=False, repr=False)
     edit: "InstanceEdit" = field(init=False, repr=False, default=None)  # type: ignore[assignment]
-    #: Those of ``entities`` that bound no other of them, and ``entities``
-    #: when that was recorded: see ``PartsRegistry._made_of``.
-    _shapes: dict[int, list[int]] | None = field(
-        init=False, repr=False, compare=False, default=None)
-    _shapes_when: dict[int, list[int]] | None = field(
+    #: What the part is made of: see ``PartsRegistry._made_of``.
+    _shapes: "_Shapes | None" = field(
         init=False, repr=False, compare=False, default=None)
 
     def __post_init__(self) -> None:
@@ -98,6 +96,16 @@ class Instance:
         # ``edit`` is attached by the registry at registration time —
         # see ``PartsRegistry._register_instance``.  Defaults to None
         # for unregistered Instances (e.g. during construction).
+
+
+@dataclass
+class _Shapes:
+    """The entities of a part that bound no other of its entities."""
+    tags: dict[int, list[int]]
+    #: ``Instance.entities`` when this was recorded
+    when: dict[int, list[int]]
+    #: ``(dim, bounding box)`` of those below the part's highest dimension
+    boxes: list[tuple[int, tuple[float, ...]]]
 
 
 class _InstanceLabels:
@@ -166,12 +174,23 @@ class _PartMap(dict[str, Any]):
     A part whose nodes or faces are not known is in :attr:`refused`, with the
     reason.  ``map[label]`` raises it, and ``label in map`` is true, so that no
     verb goes on to look for another target of that name.  Iteration and
-    ``get`` leave the part out: a model that does not use it is right.
+    ``get`` leave the part out: a model that does not use it is right.  For
+    the same reason ``map[label]`` gives the warnings about a part that are in
+    :attr:`doubts`, and building the map does not.
     """
 
     def __init__(self) -> None:
         super().__init__()
         self.refused: dict[str, str] = {}
+        self.doubts: dict[str, list[Warning]] = {}
+
+    def __bool__(self) -> bool:
+        return bool(len(self) or self.refused)
+
+    def __getitem__(self, label: str) -> Any:
+        for doubt in self.doubts.get(label, ()):
+            warnings.warn(doubt, stacklevel=2)
+        return super().__getitem__(label)
 
     def __contains__(self, label: object) -> bool:
         return super().__contains__(label) or label in self.refused
@@ -1362,10 +1381,14 @@ class PartsRegistry(_PartsFragmentationMixin):
     # Node / face maps (for constraint resolution)
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _record_shapes(inst: Instance, shapes: dict[int, list[int]]) -> None:
-        inst._shapes = shapes
-        inst._shapes_when = {d: list(ts) for d, ts in inst.entities.items()}
+    def _record_shapes(self, inst: Instance,
+                       tags: dict[int, list[int]]) -> None:
+        top = max((d for d, ts in tags.items() if ts), default=0)
+        boxes = [(d, self._compute_bbox([(d, t)]))
+                 for d, ts in tags.items() if d < top for t in ts]
+        inst._shapes = _Shapes(
+            tags, {d: list(ts) for d, ts in inst.entities.items()},
+            [(d, box) for d, box in boxes if box is not None])
 
     def _made_of(self, inst: Instance) -> list[DimTag]:
         """The entities that *inst* is made of: those that bound no other of
@@ -1377,21 +1400,22 @@ class PartsRegistry(_PartsFragmentationMixin):
         the part is registered, and every boolean updates them.
 
         ``g.model.queries.make_conformal()`` rewrites ``inst.entities`` by
-        itself.  The highest dimension is right then too.  A part that also
-        has shapes of a lower dimension gets every entity of that dimension
-        that is in the model and in the part's bounding box.
+        itself.  The highest dimension is right then too.  Of a lower one
+        this gives the entities that lie in the bounding box of a shape of
+        that dimension.
         """
         shapes = inst._shapes
-        if shapes is not None and inst.entities == inst._shapes_when:
-            return [(d, t) for d, ts in shapes.items() for t in ts]
-        before = inst._shapes_when or {}
-        dims = [d for d, ts in inst.entities.items() if ts and (
-            shapes is None or shapes.get(d) or not before.get(d))]
-        return [(d, t) for d in dims for t in inst.entities[d]
-                if d == max(dims) or self._in_box((d, t), inst.bbox)]
+        if shapes is not None and inst.entities == shapes.when:
+            return [(d, t) for d, ts in shapes.tags.items() for t in ts]
+        top = max((d for d, ts in inst.entities.items() if ts), default=0)
+        return [(d, t) for d, ts in inst.entities.items() for t in ts
+                if d == top or self._lies_in((d, t), None if (
+                    shapes is None or not shapes.when.get(d))
+                    else [box for dim, box in shapes.boxes if dim == d])]
 
-    def _in_box(self, entity: DimTag, box: Any) -> bool:
-        """Whether *entity* is an entity of the model, and in *box*."""
+    def _lies_in(self, entity: DimTag,
+                 boxes: list[tuple[float, ...]] | None) -> bool:
+        """Whether *entity* is in the model, and in one of *boxes*."""
         from apeGmsh.mesh._fem_extract import _source_entity
 
         if entity not in gmsh.model.getEntities(entity[0]):
@@ -1399,11 +1423,11 @@ class PartsRegistry(_PartsFragmentationMixin):
         if _source_entity(*entity) != entity[1]:
             return False        # partition() made it, with the old tag
         own = self._compute_bbox([entity])
-        if box is None or own is None:
+        if boxes is None or own is None:
             return True
-        tol = 1e-6 * max(1.0, *(box[i + 3] - box[i] for i in range(3)))
-        return all(own[i] >= box[i] - tol and own[i + 3] <= box[i + 3] + tol
-                   for i in range(3))
+        tol = 1e-6 * max(1.0, *(own[i + 3] - own[i] for i in range(3)))
+        return any(all(own[i] >= box[i] - tol and own[i + 3] <= box[i + 3] + tol
+                       for i in range(3)) for box in boxes)
 
     def _own_entities(self, inst: Instance) -> list[DimTag]:
         """``inst.entities`` without the old tags of :meth:`_made_of`."""
@@ -1455,7 +1479,7 @@ class PartsRegistry(_PartsFragmentationMixin):
         *node_coords* is not used.
 
         An entity of a part can have no elements.  On a plain mesh this takes
-        the nodes that Gmsh has for it and warns
+        the nodes that Gmsh has for it, and ``map[label]`` warns
         (``TargetWithoutElementsWarning``).  A part whose nodes are not known,
         such as one with that entity in a partitioned mesh, is not in the
         items of the map; ``map[label]`` raises ``ValueError`` with the
@@ -1469,11 +1493,15 @@ class PartsRegistry(_PartsFragmentationMixin):
             try:
                 if not shapes:
                     raise ValueError(f"Part {label!r} has no entities.")
-                own = mesh.nodes(shapes, f"Part {label!r}")
+                with warnings.catch_warnings(record=True) as doubts:
+                    warnings.simplefilter("always")
+                    own = mesh.nodes(shapes, f"Part {label!r}")
             except ValueError as why:
                 out.refused[label] = str(why)
                 continue
             out[label] = set(int(t) for t in tags[np.isin(tags, own)])
+            out.doubts[label] = [
+                w.message for w in doubts if isinstance(w.message, Warning)]
         return out
 
     def build_face_map(
@@ -1502,8 +1530,9 @@ class PartsRegistry(_PartsFragmentationMixin):
         if isinstance(node_map, _PartMap):
             out.refused.update(node_map.refused)
         for label, nodes in node_map.items():
-            own = self._bounded_by(self._made_of(self.get(label)), mesh, label)
             try:
+                own = self._bounded_by(
+                    self._made_of(self.get(label)), mesh, label)
                 faces = self._collect_surface_faces(
                     [e for e in surfaces if e in own], mesh, f"Part {label!r}")
             except ValueError as why:
