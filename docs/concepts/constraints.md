@@ -224,8 +224,10 @@ one tied model per process, because stock `wipe()` keeps the rows
 A penalty tie on a face that is not horizontal needs a solid behind that
 face, unless it sets `rotational=True` and its slave nodes have 6 DOFs. On such
 a face `ASDEmbeddedNodeElement` uses wrong weights when it holds three face
-nodes, in OpenSees 3.8.0 and in the fork, so the bridge gives it a fourth:
-another corner of the solid. The fourth node is one your mesh already has, and
+nodes, in OpenSees 3.8.0 and in older fork builds
+([Backend capabilities](backend-capabilities.md#stock-engine-defects)), so the
+bridge gives it a fourth: another corner of the solid. The fourth node is one
+your mesh already has, and
 nothing in the model is added or renumbered. A tie onto a shell or a membrane has no such corner; unless the face is
 horizontal the build stops and names the tie. The same holds for `tied_contact`
 and for `embedded` in a surface.
@@ -234,7 +236,11 @@ and for `embedded` in a surface.
 plane: the element then works in the axes of the triangle, and the line keeps
 its three nodes. It is the tie to use between two shells, because it ties the
 rotations too. `enforce="equation"` ties translations only. That is all a solid
-slave has, but the edge of a slab tied that way is a hinge.
+slave has, but the edge of a slab tied that way is a hinge. Between shells,
+`rotational=True` has a limit: with master elements smaller than the shell
+thickness the joint gets softer at each refinement (a slab tied to a wall,
+both 0.1 thick, deflected about 7 % more than in one mesh with elements of
+0.0625, 20 to 23 % with about 0.03 and 43 to 46 % with about 0.016).
 
 The fourth node also decides what a small gap between the two faces does.
 `"equation"` ties the slave to the foot of its projection. With four nodes the
