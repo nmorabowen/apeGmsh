@@ -44,7 +44,7 @@ def read_fem_from_mpco(group: "h5py.Group") -> "FEMData":
     container — typically the **last** stage's MODEL (the most
     up-to-date geometry).
     """
-    from ._element_types import ElementGroup, ElementTypeInfo, make_type_info
+    from ._element_types import ElementGroup, add_class_group, make_type_info
     from ._group_set import LabelSet, PhysicalGroupSet
     from .FEMData import ElementComposite, FEMData, MeshInfo, NodeComposite
 
@@ -66,7 +66,6 @@ def read_fem_from_mpco(group: "h5py.Group") -> "FEMData":
 
     # Per-class element groups
     element_groups: dict[int, ElementGroup] = {}
-    types_meta: list[ElementTypeInfo] = []
     guessed: set[tuple[str, int]] = set()
     elements_grp = (group["ELEMENTS"] if "ELEMENTS" in group else None)
     if elements_grp is not None:
@@ -95,10 +94,7 @@ def read_fem_from_mpco(group: "h5py.Group") -> "FEMData":
                 npe=npe,
                 count=ids.size,
             )
-            types_meta.append(info)
-            element_groups[info.code] = ElementGroup(
-                element_type=info, ids=ids, connectivity=connectivity,
-            )
+            add_class_group(element_groups, info, ids, connectivity)
     warn_unknown_dims(guessed, source="MPCO MODEL")
 
     # Physical groups from MPCO regions (MODEL/SETS/SET_<tag>).
@@ -152,7 +148,7 @@ def read_fem_from_mpco(group: "h5py.Group") -> "FEMData":
         n_nodes=len(node_ids),
         n_elems=n_elems,
         bandwidth=0,
-        types=types_meta,
+        types=[g.element_type for g in element_groups.values()],
     )
     return FEMData(nodes=nodes, elements=elements, info=info)
 

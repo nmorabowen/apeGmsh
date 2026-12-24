@@ -672,17 +672,43 @@ def _class_prefix(bucket_key: str) -> str:
     return bucket_key[:idx] if idx >= 0 else bucket_key
 
 
+def _bracket_fields(key: str) -> list[str]:
+    """``64-DispBeamColumn3d[1000:2:0]`` → ``["1000", "2", "0"]``."""
+    _, bracket, fields = key.partition("[")
+    return fields.rstrip("]").split(":") if bracket else []
+
+
+def _model_groups_for(
+    model_elements: "h5py.Group", bucket_key: str,
+) -> list[str]:
+    """The ``MODEL/ELEMENTS`` groups that hold the bucket's elements.
+
+    One class has a group per integration rule, so the class alone does
+    not name the bucket's group: ``[<rule>:<cust>]`` must open the
+    bucket's ``[<rule>:<cust>:<hdr>]``. A class with one group holds
+    every element of the class, whatever its bracket says. No match among
+    several groups returns none: a sibling's positions are not the
+    bucket's.
+    """
+    prefix = _class_prefix(bucket_key)
+    same_class = [n for n in model_elements if _class_prefix(n) == prefix]
+    if len(same_class) < 2:
+        return same_class
+    want = _bracket_fields(bucket_key)
+    return [
+        n for n in same_class
+        if (have := _bracket_fields(n)) and want[:len(have)] == have
+    ]
+
+
 def _gp_param_for(
     model_elements: "Optional[h5py.Group]", bucket_key: str,
 ) -> Optional[ndarray]:
-    """``QUADRATURE/GP_PARAM`` for the bucket's element class, in gmsh
+    """``QUADRATURE/GP_PARAM`` of the bucket's own element group, in gmsh
     reference coordinates (see :func:`gp_param_to_gmsh`)."""
     if model_elements is None:
         return None
-    prefix = _class_prefix(bucket_key)
-    for name in model_elements:
-        if _class_prefix(name) != prefix:
-            continue
+    for name in _model_groups_for(model_elements, bucket_key):
         grp = model_elements[name]
         if "QUADRATURE" in grp and "GP_PARAM" in grp["QUADRATURE"]:
             gp = np.asarray(

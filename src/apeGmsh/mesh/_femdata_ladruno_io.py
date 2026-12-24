@@ -59,7 +59,7 @@ def read_fem_from_ladruno(group: "h5py.Group") -> "FEMData":
     container — typically the **last** stage's MODEL (the most
     up-to-date geometry).
     """
-    from ._element_types import ElementGroup, ElementTypeInfo, make_type_info
+    from ._element_types import ElementGroup, add_class_group, make_type_info
     from ._group_set import LabelSet, PhysicalGroupSet
     from .FEMData import ElementComposite, FEMData, MeshInfo, NodeComposite
 
@@ -83,7 +83,6 @@ def read_fem_from_ladruno(group: "h5py.Group") -> "FEMData":
     )
 
     element_groups: dict[int, ElementGroup] = {}
-    types_meta: list[ElementTypeInfo] = []
     guessed: set[tuple[str, int]] = set()
     contradicted: set[tuple[str, int, int]] = set()
     elements_grp = (group["ELEMENTS"] if "ELEMENTS" in group else None)
@@ -119,10 +118,7 @@ def read_fem_from_ladruno(group: "h5py.Group") -> "FEMData":
                 npe=npe,
                 count=ids.size,
             )
-            types_meta.append(info)
-            element_groups[info.code] = ElementGroup(
-                element_type=info, ids=ids, connectivity=connectivity,
-            )
+            add_class_group(element_groups, info, ids, connectivity)
     warn_unknown_dims(guessed, source="fork-recorder MODEL")
     warn_dim_contradictions(contradicted, source="fork-recorder MODEL")
 
@@ -170,7 +166,8 @@ def read_fem_from_ladruno(group: "h5py.Group") -> "FEMData":
     )
     n_elems = sum(len(g) for g in element_groups.values())
     mesh_info = MeshInfo(
-        n_nodes=len(node_ids), n_elems=n_elems, bandwidth=0, types=types_meta,
+        n_nodes=len(node_ids), n_elems=n_elems, bandwidth=0,
+        types=[g.element_type for g in element_groups.values()],
     )
     return FEMData(nodes=nodes, elements=elements, info=mesh_info)
 
