@@ -18,6 +18,7 @@ Targets accept any of:
 """
 from __future__ import annotations
 
+import weakref
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Iterator, TypeVar
 
@@ -84,6 +85,8 @@ _DISPATCH: dict[type, dict[tuple[str, str], str]] = {
 }
 
 _LoadT = TypeVar("_LoadT", bound=LoadDef)
+_Pressed = dict[
+    int, tuple["weakref.ref[LoadDef]", np.ndarray, np.ndarray, np.ndarray]]
 
 
 class PressureDirectionWarning(UserWarning):
@@ -93,7 +96,13 @@ class PressureDirectionWarning(UserWarning):
     nodal form whose target has a face with a solid on both sides, has
     faces with a solid behind them and others without, or has neighbouring
     faces that are pushed from opposite sides.  The load is applied all the
-    same.  Once its direction is checked, silence it with
+    same.
+
+    Also one per pressure that ``g.end()`` or ``g.save()`` writes with the
+    opposite direction to the one in the last FEMData you extracted: the
+    file holds the whole meshed model, solids included.
+
+    Once the direction is checked, silence it with
     ``warnings.filterwarnings("ignore", category=PressureDirectionWarning)``.
     """
 
@@ -176,7 +185,20 @@ class LoadsComposite(_DeclarationsMixin):
         self.load_defs: list[LoadDef] = []
         # What each resolved pressure was told about its direction
         # (``None``: nothing), so that the same text is not repeated.
-        self._direction_said: list[tuple[LoadDef, str | None]] = []
+        self._direction_said: list[
+            tuple[weakref.ref[LoadDef], str | None]] = []
+        # Which way each pressure pushes on each face, by ``id`` of its
+        # definition: the definition, the corner nodes (n, 4), in one (n, 6)
+        # array the centres and the directions of a positive magnitude, and
+        # the factor (3,) of the magnitude at that time.  In turn: of the
+        # resolve that is running, of the last one while nobody has claimed
+        # it, of the full model that a save writes, and of the last
+        # extraction of the user that resolved it.  The references are weak,
+        # so that a definition that was replaced does not keep its arrays.
+        self._noted: _Pressed = {}
+        self._pressed: _Pressed = {}
+        self._pressed_full: _Pressed = {}
+        self._pressed_by_user: _Pressed = {}
         self.load_records: list[LoadRecord] = []
         self._active_case: str = "default"
         # Dimension-indexed verb namespaces (ADR 0050).
@@ -1187,8 +1209,9 @@ class LoadsComposite(_DeclarationsMixin):
 
         The autosave of ``end()`` takes every dimension, so a shell model
         cut from CAD volumes has solids there that were not analysed.  It
-        does not warn about a pressure that an extraction of the user has
-        already resolved.
+        does not warn here about a pressure that an extraction of the user
+        has already resolved; :meth:`_warn_saved_directions` does when the
+        file holds it with another direction.
         """
         faces = self._target_faces(
             defn.target, source=getattr(defn, "target_source", "auto"))
@@ -1201,7 +1224,8 @@ class LoadsComposite(_DeclarationsMixin):
             outwards = [n * s for n, (s,) in zip(normals, sides)]
             n_solids_turn = self._n_opposed(faces, vector_areas, outwards)
             if not n_solids_turn:
-                self._direction_said.append((defn, None))
+                self._direction_said.append((weakref.ref(defn), None))
+                self._note_directions(resolver, defn, faces, outwards)
                 return outwards
 
         used = (self._face_outward_normals(faces)
@@ -1221,24 +1245,129 @@ class LoadsComposite(_DeclarationsMixin):
                        f"side to that of a neighbouring face")
         text = None
         if why:
-            named = f" {defn.name!r}" if defn.name else ""
             text = (
-                f"surface.pressure{named} of magnitude {defn.magnitude} on "
-                f"target {defn.target!r} in case {defn.pattern!r} "
-                f"({defn.reduction} reduction): the direction is not clear. "
+                f"{self._describe_pressure(defn)}: the direction is not clear. "
                 f"Of its {len(faces)} faces, {'; '.join(why)}. The load is "
                 f"applied with the same result as in earlier versions. Check "
                 f"the direction of its resultant. If the target is flat, "
                 f"g.loads.surface.traction on the same target, with "
                 f"vector=(tx, ty, tz), lets you give the direction.")
-            said = [t for d, t in self._direction_said if d is defn]
+            said = [t for d, t in self._direction_said if d() is defn]
             if text not in said and not (said and self._parent._autosaving):
                 import warnings
                 # user -> get_fem_data -> from_gmsh -> _from_gmsh -> resolve
                 # -> _resolve_surface_* -> here
                 warnings.warn(text, PressureDirectionWarning, stacklevel=7)
-        self._direction_said.append((defn, text))
+        self._direction_said.append((weakref.ref(defn), text))
+        self._note_directions(
+            resolver, defn, faces, vector_areas if used is None else used)
         return used
+
+    @staticmethod
+    def _describe_pressure(defn) -> str:
+        named = f" {defn.name!r}" if defn.name else ""
+        return (f"surface.pressure{named} of magnitude {defn.magnitude} on "
+                f"target {defn.target!r} in case {defn.pattern!r} "
+                f"({defn.reduction} reduction)")
+
+    def _note_directions(self, resolver, defn, faces, directions) -> None:
+        # A triangle repeats its first node; its "centre" is then not the
+        # centroid, but still a point fixed to the face.
+        rows = [[*face, face[0]][:4] for face in faces]
+        centres = np.reshape(
+            [resolver.coords_of(n) for row in rows for n in row],
+            (-1, 4, 3)).mean(axis=1)
+        self._noted[id(defn)] = (
+            weakref.ref(defn),
+            np.array(rows, dtype=np.int64).reshape(-1, 4),
+            np.hstack([centres, np.reshape(directions, (-1, 3))]),
+            # As in the resolvers, so that what they accept (one value in
+            # an array, a bool) is accepted here too.  Without faces they
+            # do not read it.
+            np.asarray(-defn.magnitude * np.ones(3)) if faces else np.ones(3))
+
+    def _settle_directions(self, pressed: _Pressed | None = None) -> None:
+        """Remember *pressed* as the user's last extraction.
+
+        By default it is the last resolve, if :meth:`_claimed_directions`
+        did not claim it: the user called ``FEMData.from_gmsh`` directly.
+        """
+        seen = self._pressed_by_user
+        seen.update(self._pressed if pressed is None else pressed)
+        for key in [k for k, (ref, *_) in seen.items() if ref() is None]:
+            del seen[key]
+        self._pressed = {}
+
+    @contextmanager
+    def _claimed_directions(
+        self, *, full: bool, by_user: bool,
+    ) -> Iterator[None]:
+        """Around the extraction that ``get_fem_data`` makes.
+
+        *full* is the default ``get_fem_data()``, the one a save writes.
+        An extraction that fails is not remembered.
+        """
+        self._settle_directions()
+        try:
+            yield
+            if full:
+                self._pressed_full = self._pressed
+            if by_user:
+                self._settle_directions()
+        finally:
+            self._pressed = {}
+
+    def _n_turned(self, defn) -> tuple[int, int]:
+        """How many faces of *defn* the full model pushes the other way
+        than the user's last extraction, and how many it has.
+
+        Face by face: over a closed surface the resultant is zero either
+        way.  A face counts only while it is in the same place, so a mesh
+        renumbered since then is not compared with other faces.  None when
+        the script changed the sign of the magnitude in between, or made it
+        zero: that difference is not the one of the solids, and with both
+        the load is the same again.
+        """
+        saved = self._pressed_full.get(id(defn))
+        seen = self._pressed_by_user.get(id(defn))
+        if (saved is None or seen is None or saved is seen
+                or saved[0]() is not defn or seen[0]() is not defn):
+            return 0, 0
+        row_of = {frozenset(f): i for i, f in enumerate(seen[1].tolist())}
+        rows = np.array([row_of.get(frozenset(f), -1)
+                         for f in saved[1].tolist()], dtype=np.int64)
+        ours, theirs = seen[2][rows[rows >= 0]], saved[2][rows >= 0]
+        agree = ours[:, 3:] * theirs[:, 3:]
+        turned = ((ours[:, :3] == theirs[:, :3]).all(axis=1)
+                  & (agree.sum(axis=1) < 0.0)
+                  & ((agree * saved[3] * seen[3]).sum(axis=1) < 0.0))
+        return int(turned.sum()), len(rows)
+
+    def _warn_saved_directions(self, path, stacklevel: int) -> None:
+        """Warn of each pressure that the file just written at *path*
+        holds with another direction than the user's last extraction."""
+        import warnings
+        said: list[str] = []
+        for defn in self.load_defs:
+            n, n_faces = self._n_turned(defn)
+            if not n:
+                continue
+            text = (
+                f"{self._describe_pressure(defn)}: {path} holds this load "
+                f"with the opposite direction to the model you extracted "
+                f"last, on {n} of its {n_faces} faces. The file holds "
+                f"the whole meshed model, so it also has solids that were "
+                f"not in that model, and there the pressure pushes into "
+                f"them. The model you extracted is not changed. To save "
+                f"that one, call its fem.to_h5(path) with a file "
+                f"name that the session does not use.")
+            said.append(text)
+            # Python's default filter shows one text only once.
+            if said.count(text) > 1:
+                text += (f" This is load number {said.count(text)} with "
+                         f"this same description.")
+            warnings.warn(
+                text, PressureDirectionWarning, stacklevel=stacklevel + 1)
 
     @staticmethod
     def _solid_sides(faces, elem_tags):
@@ -1384,6 +1513,8 @@ class LoadsComposite(_DeclarationsMixin):
         )
         all_nodes = set(int(t) for t in node_tags)
         records: list = []
+        self._settle_directions()
+        self._noted = {}
         for defn in self.load_defs:
             cfg = _DISPATCH[type(defn)]
             key = (defn.reduction, defn.target_form)
@@ -1397,6 +1528,7 @@ class LoadsComposite(_DeclarationsMixin):
             result = method(resolver, defn, node_map, all_nodes)
             records.extend(result)
         self.load_records = records
+        self._pressed, self._noted = self._noted, {}
         return LoadSet(records)
 
     # ------------------------------------------------------------------
@@ -2050,7 +2182,9 @@ class _SurfaceLoads:
         if the shell is a face of a CAD volume that is meshed but not
         analysed (``get_fem_data(dim=2)``), the tributary reduction pushes
         into that volume.  The two reductions can then have opposite signs,
-        without a warning.
+        without a warning.  The file that ``g.end()`` or ``g.save()`` writes
+        holds that volume, and a :class:`PressureDirectionWarning` says when
+        the load has the opposite direction there.
 
         This holds for the nodal form.  ``target_form="element"`` records
         the magnitude on each face element and does not look at the solids.

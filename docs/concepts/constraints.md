@@ -51,6 +51,34 @@ the projections, computes the interpolation weights, and lands concrete records
 on the snapshot — node-level constraints on `fem.nodes.constraints`,
 surface-coupling records on `fem.elements.constraints`.
 
+A target gives **the nodes of its own elements**, with or without partitions.
+That includes the nodes of a line, wall or point embedded in it: a support on a
+slab face also holds the foot of a wall embedded in that face. If an entity of
+the target has no elements, because it was never meshed or its `.msh` file does
+not have them, nodes may be missing. A verb that needs nodes then warns with
+`TargetWithoutElementsWarning`, and raises on a partitioned mesh. A verb that
+needs faces or segments, such as `tie` for its master, always raises.
+
+The rule also holds for a mesh that you edited. After
+`g.mesh.editing.remove_duplicate_nodes()` two entities that touch both give the
+nodes they share. After `g.mesh.editing.crack()` a target beside the crack gives
+the nodes of its own side only.
+
+There is one exception: a **curve on the slave side** of `contact`,
+`contact_plane` or `interface`. It leaves out a node that its elements use but
+that Gmsh puts on another entity. With a curve built by hand you can so keep a
+node out of the contact. Gmsh shows some other curves the same way, and as a
+slave they miss a node without a warning:
+
+- after `remove_duplicate_nodes()`, a corner that was merged into the other
+  part;
+- after `crack()`, the end where the crack opens;
+- in a mesh that does not record the ends of its curves (a `.msh` file of
+  version 2.2, the STKO import), an end.
+
+`partition()` can move such a node onto the curve, and then it comes back. If
+it does not, a warning names it.
+
 Then the third stage happens without you: the typed `apeSees(fem)` bridge reads
 those records and **emits the solver commands automatically** — `equalDOF`,
 `rigidLink`, `rigidDiaphragm`, the `ASDEmbeddedNodeElement` penalty elements,

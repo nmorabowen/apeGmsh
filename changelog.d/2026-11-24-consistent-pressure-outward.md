@@ -52,14 +52,13 @@ elements: the two can have opposite signs, without a warning.
 The files that the session writes do change: the `model.h5` that `g.end()`
 writes on its own, and any file you write with `g.save()`. They hold every
 dimension, volumes included, so there `consistent` pushes into the volume, and
-the load can have the opposite sign to the one you analysed. `g.end()` does not
-warn about a pressure that your script has already extracted, and `g.save()`
-does not warn when the volumes make the direction clear.
+the load can have the opposite sign to the one you analysed. A
+`PressureDirectionWarning` then names the load and the file.
 
 To save the analysed model, call `fem.to_h5(path)` with a file name that the
 session does not use. The session's own file is the one in `save_to=`, or
 `<model_name>.h5` beside the script when you give none. `g.end()` replaces what
-you saved there before it, without a message.
+you saved there before it.
 
 The rule is for the default nodal form, and `target_form="element"` does not
 change. Neither do

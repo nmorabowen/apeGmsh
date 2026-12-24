@@ -67,12 +67,16 @@ ops.run()
   element normal. The two can have opposite signs, and nothing warns.
   The `model.h5` that `g.end()` writes on its own, and any file you write
   with `g.save()`, hold every dimension, volumes included. With `consistent`
-  their load can have the opposite sign to the one you analysed, also without
-  a warning. To save the analysed model, call `fem.to_h5(path)` on the `fem`
-  you extracted, with a file name that the session does not use. The session's
-  own file is the one in `save_to=`, or `<model_name>.h5` beside the script
-  when you give none: `g.end()` replaces what you saved there before it,
-  without a message.
+  their load can have the opposite sign to the one you analysed. A
+  `PressureDirectionWarning` then names the load and the file, and says on how
+  many faces the direction differs from the last `fem` you extracted. Your
+  analysis is not affected. To save the analysed model, call
+  `fem.to_h5(path)` on the `fem` you extracted, with a file name that the
+  session does not use. The session's own file is the one in `save_to=`, or
+  `<model_name>.h5` beside the script when you give none: `g.end()` replaces
+  what you saved there before it. When `apeSees(fem)` has already written
+  `<model_name>.h5` with your deck, that file holds the analysed model:
+  `g.end()` keeps it and does not warn.
 - **Loads are opt-in — no double-count trap.** A surface load on
   `g.loads.*` does **not** auto-emit; it reaches the deck only when a
   pattern imports its case with `p.from_model(case)`. The deck is
