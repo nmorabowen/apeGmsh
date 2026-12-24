@@ -30,7 +30,7 @@ from apeGmsh.opensees._response_catalog import (
 from apeGmsh.results import Results
 from apeGmsh.results.readers._buckets import MPCOBucketSkippedWarning
 from apeGmsh.results.readers._mpco import MPCOReader
-from tests.conftest import _stub_model_h5_path
+from tests.test_results_tag_offset_uncomposed import _unpaired_stub_model_h5_path
 from tests.results.test_mpco_custom_rule_discovery import (
     _add_damage,
     _add_tet_stress,
@@ -388,7 +388,7 @@ def test_a_composite_listing_before_a_filtered_read_is_quiet(
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")   # the stub model's mismatch notice
         r = Results.from_mpco(
-            str(composite_stress_file), model_h5=_stub_model_h5_path(),
+            str(composite_stress_file), model_h5=_unpaired_stub_model_h5_path(),
         )
     try:
         _, skips = _record(
@@ -414,7 +414,7 @@ def test_a_shell_derived_listing_before_a_filtered_read_is_quiet(
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")   # the stub model's mismatch notice
         r = Results.from_mpco(
-            str(composite_stress_file), model_h5=_stub_model_h5_path(),
+            str(composite_stress_file), model_h5=_unpaired_stub_model_h5_path(),
         )
     try:
         with warnings.catch_warnings(record=True) as record:
@@ -438,12 +438,6 @@ def only_skipped_stress_file(tmp_path: Path) -> Path:
     f, stage = _skeleton(path)
     try:
         _add_tet_stress(f[stage], _CUSTOM, 2)
-        # An element the stub model does not know, outside every Gauss
-        # token: the stub archive then does not describe the file, so ids
-        # pass through untranslated, as in the other composite fixtures.
-        f[stage]["RESULTS/ON_ELEMENTS"].require_group("globalForce") \
-            .create_group("5-ElasticBeam3d[1:0:0]") \
-            .create_dataset("ID", data=np.array([[999]], dtype=np.int32))
     finally:
         f.close()
     return path
@@ -485,7 +479,7 @@ def test_a_composite_refusal_names_the_requested_skipped_bucket(
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")   # the stub model's mismatch notice
         r = Results.from_mpco(
-            str(only_skipped_stress_file), model_h5=_stub_model_h5_path(),
+            str(only_skipped_stress_file), model_h5=_unpaired_stub_model_h5_path(),
         )
     try:
         with warnings.catch_warnings(record=True) as record:

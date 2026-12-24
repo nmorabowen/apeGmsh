@@ -45,7 +45,8 @@ authors = [
 ]
 
 dependencies = [
-    "gmsh",
+    # Capped: gmsh 5.0 is not supported yet (#3483).
+    "gmsh<5",
     "h5py",
     "numpy",
     "pandas",
@@ -64,26 +65,11 @@ Changelog = "https://github.com/nmorabowen/apeGmsh/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 plot = ["matplotlib", "scipy"]
+# apeGmsh.voxel: scipy.ndimage labels the 6-connected components (ADR 0139).
+voxel = ["scipy"]
 opensees = ["openseespy"]
 vtk = []  # VTKExport uses only numpy + stdlib
 dxf = ["ezdxf"]
-# ADR 0042 R-C: trame/trame-vtk render the web/Jupyter TrameBackend
-# (results.show_web); ipywidgets drives the in-notebook control panel
-# (step slider + layer toggles); nest_asyncio2 lets pyvista launch the
-# trame server inline (without it pyvista degrades to a static image).
-# trame-vuetify provides trame.ui.vuetify3 / trame.widgets.vuetify3 — the
-# SinglePageLayout + widgets for the standalone web app (results.serve_web);
-# it is NOT pulled transitively by trame, so it must be listed explicitly.
-# trame-pyvista: since pyvista 0.49 `pyvista.trame` imports PyVistaLocalView
-# from it and pyvista does not declare it as a base dependency.
-# Folded into [viewer] rather than a hard base dep or a separate [web]
-# extra — the whole render stack (pyvista/vtk/PySide6) is already an
-# opt-in here, so one render-install story stays consistent.
-viewer = ["PySide6>=6.5,<6.12",  # Qt viewers in sunset (ADR 0112): PySide 6.12 double-deletes widgets at exit; pin holds until V5 removes Qt (#1571)
-          "pyvista>=0.43", "pyvistaqt>=0.11", "vtk>=9.2", "qtpy",
-          "trame>=3.0", "trame-vtk>=2.6", "trame-vuetify>=2.6", "trame-pyvista",
-          "ipywidgets>=8.0", "nest_asyncio2"]
-animation = ["imageio>=2.30", "imageio-ffmpeg>=0.4"]
 # STKO interop: `apeGmsh.interop.stko.write_brep` reads the .scd's binary
 # BRep geometry through OpenCASCADE's Python bindings. read_scd needs
 # only h5py.
@@ -119,7 +105,7 @@ docs = [
 # `python -m apeGmsh.studio.mcp`, so the Studio door failed at launch and
 # nowhere earlier. It drags a server stack (uvicorn / starlette /
 # sse-starlette) plus pydantic, opentelemetry-api and pyjwt in behind it;
-# take the narrower extras (`apeGmsh[viewer,opensees]`) to avoid that.
+# take the narrower extras (`apeGmsh[plot,opensees]`) to avoid that.
 #
 # Deliberately still OUT, and why — do not "complete" this list without
 # reading these:
@@ -128,17 +114,10 @@ docs = [
 #                       `pip install apeGmsh[all]` on Windows outright.
 #   partition-networkx  inert without nxmetis, which is git-install only
 #                       (see the note on the extra above).
-#   animation           imageio + imageio-ffmpeg; ffmpeg is a large
-#                       binary payload and only the video export needs it.
 #   stko                cadquery-ocp is a large OCC binary wheel and only
 #                       write_brep needs it.
 #   docs, section-oracle  build/CI-only, never a user runtime dep.
-all = ["matplotlib", "scipy", "openseespy", "ezdxf",
-       "PySide6>=6.5,<6.12",  # Qt viewers in sunset (ADR 0112): PySide 6.12 double-deletes widgets at exit; pin holds until V5 removes Qt (#1571)
-       "pyvista>=0.43", "pyvistaqt>=0.11", "vtk>=9.2", "qtpy",
-       "trame>=3.0", "trame-vtk>=2.6", "trame-vuetify>=2.6", "trame-pyvista",
-       "ipywidgets>=8.0", "nest_asyncio2",
-       "mcp>=1.2"]
+all = ["matplotlib", "scipy", "openseespy", "ezdxf", "mcp>=1.2"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -183,27 +162,15 @@ pythonpath = ["src"]
 # process) is ``tests/__init__.py``, which roots the walk one level
 # higher. Gated by tests/test_import_namespacing.py — read it before
 # deleting that file.
-# ``-m "not qt"`` deselects the real-window Qt lifecycle tests from the
-# default run: mixing pyvistaqt QtInteractor windows with the suite's
-# hundreds of offscreen pv.Plotter constructions (or with another qt
-# test FILE in the same process) hits a native access violation in
-# interactor init (VTK/Qt state pollution). Every qt test passes when
-# its file runs in a fresh process — run them per-file:
-#   pytest -m qt tests/viewers/test_session_window.py
-#   pytest -m qt tests/viewers/test_pane_host_window_qt.py
-# A CLI ``-m`` overrides this default (last -m wins) — so any CI lane
-# passing its own marker expression must repeat ``and not qt``, or it
-# silently runs the real-window tests. It does NOT save you that these
-# tests skip without pytest-qt: they gate on ``qtpy`` / ``pyvistaqt``,
-# both of which the suite lane installs via the ``viewer`` extra, so
-# they run there and one of them hung the job for 6 h once ADR 0089
-# added a ``show()``-until-closed test (fixed in tests.yml).
-# ``-p no:pytest-qt`` keeps the pytest-qt PLUGIN out of every run: its
-# global excepthook capture breaks test_log_router's excepthook test,
-# and the qt-marked tests don't use its fixtures anyway — they only
-# ``importorskip("pytestqt")`` as an availability gate (still
-# satisfied: the module stays importable with the plugin disabled).
-addopts = ["--import-mode=importlib", "-m", "not qt", "-p", "no:pytest-qt"]
+# ``-m "not app_capture"`` deselects the app-capture tests from the default
+# run: they drive the built apeGmshViewer and run in tests.yml's
+# ``app-capture`` job (``pytest -m app_capture tests/app_capture``). A CLI
+# ``-m`` overrides this default (last -m wins); without ``$APEGMSH_VIEWER``
+# those tests skip, so a lane with its own marker expression stays safe.
+# ``-p no:pytest-qt`` keeps the pytest-qt plugin out of every run, for a
+# venv that still has it installed from before the Qt viewers left: its
+# global excepthook capture breaks test_log_router's excepthook test.
+addopts = ["--import-mode=importlib", "-m", "not app_capture", "-p", "no:pytest-qt"]
 markers = [
     "live: requires openseespy",
     "ladruno_fork: end-to-end test requiring the Ladruno fork OpenSees backend (set APEGMSH_OPENSEES_BIN; auto-skips on stock/no backend)",
@@ -212,7 +179,7 @@ markers = [
     "h5: HDF5 tests",
     "slow: > 1 second",
     "bench: opt-in performance benchmarks (run with `pytest -m bench`)",
-    "qt: opens a real Qt window; excluded from the default run (native VTK/Qt pollution) — run per-FILE in a fresh process: `pytest -m qt <file>`",
+    "app_capture: draws stills with the built apeGmshViewer (needs $APEGMSH_VIEWER and a WebGL2-capable Windows); excluded from the default run, run by tests.yml's app-capture job: `pytest -m app_capture tests/app_capture`",
     "allow_pump_failures: test intentionally trips a results-viewer pump catch site; opts out of the strict pump-failure fixture (ADR 0084 D4)",
 ]
 # Silence specific MP-aware advisory warnings by default. These are
@@ -239,7 +206,7 @@ filterwarnings = [
 
 [tool.pyright]
 pythonVersion = "3.10"
-# Point pyright at the project's opensees_venv so Qt/PyVista imports resolve.
+# Point pyright at the project's opensees_venv so third-party imports resolve.
 # Path is machine-specific — adjust (or move to a gitignored pyrightconfig.json)
 # if the repo is cloned elsewhere.
 venvPath = "C:/Users/nmora/venv"
@@ -247,10 +214,6 @@ venv = "opensees_venv"
 typeCheckingMode = "basic"
 reportMissingImports = true
 reportMissingTypeStubs = false
-# qtpy re-exports PySide6/PyQt symbols lazily; the stubs flag every
-# `from qtpy.QtGui import QAction` as a private-import access. The rule
-# fundamentally conflicts with using qtpy as a Qt-binding abstraction.
-reportPrivateImportUsage = false
 
 # ─────────────────────────────────────────────────────────────────────
 # mypy: the library ``src/apeGmsh/`` aims for strict typing, but is

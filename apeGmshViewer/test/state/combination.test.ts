@@ -19,8 +19,7 @@
 // marked current, or stale where a test says so.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -45,6 +44,7 @@ import { initialState, reduce, userEventOf } from "../../src/state/reduce.ts";
 import { combinationFieldsOf, combinationRequestOf, combinationTableOf, contourFieldsOf, contourView, deformOf, deformView, noticesOf } from "../../src/state/selectors.ts";
 import type { Store } from "../../src/state/store.ts";
 import type { Event, MeshInfo, State, UserReadIn } from "../../src/state/types.ts";
+import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
 const H5 = h5wasm as unknown as UserH5;
@@ -479,7 +479,7 @@ test("#2748: `Ux` and `ux` in one result are two columns for one quantity, refus
 test("#2772 review: Python reads a column by its axis, so `Ux` beside `X` is ambiguous: refused in Python's own words, never drawn", async () => {
   // The review's repro: a copy of the fixture with both COMPONENTS set to `Ux,Uy,X`. Python's UserSpectra answers, on that
   // file (probe in the PR body): case 'NEC-15 Ex (synthetic nodal)' holds 2 results for nodes quantity 'displacement_x'; ...
-  const dir = mkdtempSync(join(tmpdir(), "vu7b2-axis-"));
+  const dir = tempDir("vu7b2-axis-");
   const copy = join(dir, "sanramon_case.user.h5");
   copyFileSync(USER, copy);
   const f = new h5wasm.File(copy, "a");

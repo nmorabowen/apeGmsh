@@ -134,7 +134,7 @@ def _results_figures(
         return (), None
     if results.fem is None:
         return (), NO_STILLS
-    # Broker method — lazy-imports viewers.render (INV-1). On Windows it
+    # Broker method — drawn by apeGmshViewer (results._app_stills, INV-1). It
     # draws the one v2 pack spec (G5); a refusal propagates (G9).
     written = results.render_pack(resolve_out_dir(out_dir))
     if not written:

@@ -8,6 +8,7 @@
 </head>
 <body>
   <div id="viewport"></div>
+  <div id="brand-mark" aria-hidden="true"></div>
   <header id="header" hidden>
     <span id="file-name"></span>
     <span id="file-stats"></span>
@@ -17,6 +18,7 @@
   <aside id="viewcube" hidden></aside>
   <div id="left-rail">
     <aside id="display" hidden data-collapsed="true"></aside>
+    <aside id="particles" hidden></aside>
     <aside id="deform" hidden data-collapsed="true"></aside>
     <aside id="line-diagram" hidden data-collapsed="true"></aside>
     <aside id="contour" hidden data-collapsed="true"></aside>
@@ -30,6 +32,7 @@
     <aside id="legend" hidden data-collapsed="true"></aside>
   </div>
   <div id="rail">
+    <aside id="building" hidden></aside>
     <aside id="planes" hidden></aside>
     <aside id="inspector" hidden></aside>
     <aside id="sources" hidden></aside>
@@ -37,9 +40,11 @@
   <div id="scale-stack">
     <div id="viewport-scale" class="viewport-scale" hidden data-orient="horizontal"></div>
     <div id="line-diagram-scale" class="viewport-scale" hidden data-orient="horizontal"></div>
+    <div id="aem-scale" class="viewport-scale" hidden data-orient="horizontal"></div>
     <div id="particle-scale" class="viewport-scale" hidden data-orient="horizontal"></div>
   </div>
   <div id="empty">
+    <div class="empty-mark" aria-hidden="true"></div>
     <div class="empty-card">
       <div class="empty-title">Drop a model.h5 here</div>
       <div class="empty-sub">or run <code>npm start -- path/to/model.h5</code></div>

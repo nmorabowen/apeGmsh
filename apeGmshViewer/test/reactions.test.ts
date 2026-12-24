@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import type * as THREE from "three";
 import { renderReactions } from "../src/panels/reactions.ts";
+import { feed, touched } from "./sceneFeed.ts";
 import { LoadsLayer, ReactionsLayer } from "../src/renderer/loads.ts";
 import { ARROW, ARROW_STRIDE, BAR, buildReactions3D, reactionComponentsOf, supportedNodesOf } from "../src/state/loads.ts";
 import { opened, until } from "./contour/harness.ts";
@@ -97,20 +98,25 @@ test("the Reactions layer: its own switch, independent of the loads, rebuilt at 
   const layer = new ReactionsLayer();
   const loads = new LoadsLayer();
   assert.equal(h.store.get().reactions.on, false);
-  assert.equal(layer.sync(h.store.get(), h.blobs, null, data), false, "off by default: nothing drawn");
+  assert.equal(touched(layer, () => layer.sync(h.store.get(), h.blobs, null, data)), false, "off by default: nothing drawn");
   h.store.dispatch({ type: "setReactions", on: true, headSize: 16 });
   const s = h.store.get();
   assert.equal(s.loads.on, false);
-  assert.equal(layer.sync(s, h.blobs, null, data), true);
-  assert.equal(loads.sync(s, h.blobs), false, "the loads layer stays off");
+  assert.equal(touched(layer, () => layer.sync(s, h.blobs, null, data)), true);
+  assert.equal(touched(loads, () => loads.sync(s, h.blobs, feed()(s, h.blobs))), false, "the loads layer stays off");
   const count = () => (layer.cones.geometry as THREE.InstancedBufferGeometry).instanceCount;
   assert.equal(count(), set.held.size);
   assert.equal(layer.uniforms.uHeadPx.value, 16, "its own head size");
-  assert.equal(layer.sync(s, h.blobs, null, data), false, "the same step draws nothing new");
+  assert.equal(touched(layer, () => layer.sync(s, h.blobs, null, data)), false, "the same step draws nothing new");
   const next = await atStep(2, 2);
-  assert.equal(layer.sync(h.store.get(), h.blobs, null, next), true, "a new step rebuilds them");
+  // The two steps may record the same values (an equal write bumps no version: no new frame), so the rebuild is read off the
+  // step the layer was drawn from.
+  const drawnStep = () => (layer as unknown as { drawnStep: unknown }).drawnStep;
+  const was = drawnStep();
+  layer.sync(h.store.get(), h.blobs, null, next);
+  assert.notEqual(drawnStep(), was, "a new step rebuilds them");
   h.store.dispatch({ type: "setReactions", on: false });
-  assert.equal(layer.sync(h.store.get(), h.blobs, null, next), true);
+  assert.equal(touched(layer, () => layer.sync(h.store.get(), h.blobs, null, next)), true);
   assert.equal(layer.root.visible, false, "off again: hidden");
   layer.dispose();
   loads.dispose();
@@ -239,7 +245,7 @@ test("another stage's arrows never stay: a stage change hides them until its ste
   const data = await atStep(2, 3);
   h.store.dispatch({ type: "setReactions", on: true });
   const layer = new ReactionsLayer();
-  assert.equal(layer.sync(h.store.get(), h.blobs, null, data), true);
+  assert.equal(touched(layer, () => layer.sync(h.store.get(), h.blobs, null, data)), true);
   assert.equal(layer.root.visible, true);
   h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 1, step: 0 } });
   layer.sync(h.store.get(), h.blobs, null, null);

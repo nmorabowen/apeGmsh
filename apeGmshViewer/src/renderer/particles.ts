@@ -11,7 +11,10 @@
 // - Colour: one component of one field through the contour's ramp (state/contour.ts
 //   `sampleCmap`, `rampT`), linearised as the contour texture is; a NaN (a `STATE_*`
 //   field on a particle whose material does not answer) is the contour's no-value
-//   colour (`NO_DATA_RGB`). With no field the points take one plain colour.
+//   colour (`NO_DATA_RGB`). With no field the points take one plain colour. By body
+//   (Amendment 5) the effects hand each particle's body colour (`rgb`, sRGB), which wins.
+// - Picks (Amendment 5): the picked particles drawn again on top, larger, in the theme's
+//   text colour, so a picked particle shows whatever it is coloured by.
 // - The grid (`MODEL/PARTICLES/GRID`) is an optional wire box: its outline, at z = 0 in 2-D.
 // - Seams: a new stage key (another stage, file, or a re-read of it) disposes the old
 //   stage's geometry and material before the new one is made; `show(null)` disposes
@@ -30,8 +33,14 @@ export interface ParticleFrame {
   ndm: 2 | 3;
   /** (n * ndm,) row-major */
   positions: Float64Array;
+  /** (n,) the particle ids, in `positions` order (a click picks by them) */
+  ids: Float64Array;
   /** (n,) the colour component, or null for one plain colour */
   scalar: Float64Array | null;
+  /** (n * 3,) sRGB per particle (colour by body), which wins over `scalar`; null otherwise */
+  rgb: Float32Array | null;
+  /** the picked particle ids: those drawn here are marked */
+  picked: readonly number[];
   /** the colour range (finite ends), or null: every point is no value when `scalar` is set */
   range: { min: number; max: number } | null;
   cmap: ContourCmap;
@@ -46,6 +55,8 @@ export interface ParticleLook {
   plain: number;
   rim: number;
   grid: number;
+  /** the picked particles' marker colour */
+  pick: number;
 }
 
 /** Point size in pixels by count: big enough to read a few points, small enough not to merge a million. */
@@ -135,6 +146,51 @@ export function gridBoxSegments(grid: { origin: number[]; cellSize: number[]; nu
   return Float32Array.from(edges);
 }
 
+/**
+ * Amendment 5: the particle a click at canvas pixel (x, y) picks: the nearest one whose projected
+ * centre lies within `radius` pixels, the one nearest the eye among equals; -1 for none.
+ * `project` maps a world xyz to canvas pixels and a depth (NDC z), or null when it is behind the eye.
+ */
+export function nearestParticle(
+  positions: Float64Array,
+  ndm: 2 | 3,
+  project: (x: number, y: number, z: number) => { x: number; y: number; z: number } | null,
+  x: number,
+  y: number,
+  radius: number,
+): number {
+  const n = positions.length / ndm;
+  let best = -1;
+  let bestD = radius * radius;
+  let bestZ = Infinity;
+  for (let i = 0; i < n; i++) {
+    const p = project(positions[ndm * i]!, positions[ndm * i + 1]!, ndm === 3 ? positions[ndm * i + 2]! : 0);
+    if (p === null) continue;
+    const d = (p.x - x) ** 2 + (p.y - y) ** 2;
+    if (d < bestD - 1e-9 || (Math.abs(d - bestD) <= 1e-9 && p.z < bestZ)) {
+      best = i;
+      bestD = d;
+      bestZ = p.z;
+    }
+  }
+  return best;
+}
+
+/** Amendment 5: the id of the drawn particle under a client point (within its marker plus a few pixels), or null. */
+export function particleUnder(f: ParticleFrame, camera: THREE.Camera, canvas: HTMLElement, clientX: number, clientY: number): number | null {
+  if (f.ids.length === 0) return null;
+  const rect = canvas.getBoundingClientRect();
+  const v = new THREE.Vector3();
+  camera.updateMatrixWorld();
+  const project = (x: number, y: number, z: number) => {
+    v.set(x, y, z).project(camera);
+    if (v.z < -1 || v.z > 1) return null;
+    return { x: ((v.x + 1) / 2) * rect.width, y: ((1 - v.y) / 2) * rect.height, z: v.z };
+  };
+  const i = nearestParticle(f.positions, f.ndm, project, clientX - rect.left, clientY - rect.top, particleSize(f.positions.length / f.ndm) / 2 + 4);
+  return i < 0 ? null : f.ids[i]!;
+}
+
 /** The bounding sphere of the particles (xyz, z = 0 in 2-D), or null with none. */
 export function particleBounds(positions: Float64Array, ndm: 2 | 3): { center: [number, number, number]; radius: number } | null {
   const n = positions.length / ndm;
@@ -153,6 +209,14 @@ export function particleBounds(positions: Float64Array, ndm: 2 | 3): { center: [
   return { center, radius };
 }
 
+/**
+ * What the particles, and the grid's wire box after them, draw after (`renderOrder`): the mesh (0), as when a set is
+ * opened. With one order three goes by when the materials were made, so a theme switch or another set would swap them.
+ * Below the node markers beside a mesh (0.1, #3456) and the cap outlines (1).
+ */
+const PARTICLE_ORDER = 0.05;
+const GRID_ORDER = 0.06;
+
 /** The particles of one stage, as one `THREE.Points` whose buffers are refilled per output. */
 export class ParticleLayer {
   readonly root = new THREE.Group();
@@ -161,6 +225,7 @@ export class ParticleLayer {
   private capacity = 0;
   private box: THREE.LineSegments | null = null;
   private boxKey: string | null = null;
+  private pickedPoints: THREE.Points | null = null;
 
   constructor() {
     this.root.name = "particles";
@@ -181,6 +246,7 @@ export class ParticleLayer {
     if (frame === null) {
       this.disposePoints();
       this.disposeBox();
+      this.disposePicked();
       return;
     }
     const n = frame.positions.length / frame.ndm;
@@ -196,6 +262,7 @@ export class ParticleLayer {
       m.vertexColors = true;
       m.needsUpdate = true;
       pts.name = "particles";
+      pts.renderOrder = PARTICLE_ORDER;
       // The points span what the file says; a scrub moves them, so the bounds are not cached for culling.
       pts.frustumCulled = false;
       this.points = pts;
@@ -208,7 +275,11 @@ export class ParticleLayer {
     const col = g.getAttribute("color") as THREE.BufferAttribute;
     fillPositions(frame.positions, frame.ndm, pos.array as Float32Array);
     const plain = new THREE.Color(look.plain);
-    fillColours(n, frame.scalar, frame.range, frame.cmap, [plain.r, plain.g, plain.b], col.array as Float32Array);
+    if (frame.rgb !== null) {
+      if (frame.rgb.length !== n * 3) throw new RangeError(`particle colours: ${frame.rgb.length / 3} body colours for ${n} particles`);
+      const out = col.array as Float32Array;
+      for (let i = 0; i < n * 3; i++) out[i] = toLinear(frame.rgb[i]!);
+    } else fillColours(n, frame.scalar, frame.range, frame.cmap, [plain.r, plain.g, plain.b], col.array as Float32Array);
     pos.needsUpdate = true;
     col.needsUpdate = true;
     g.setDrawRange(0, n);
@@ -218,6 +289,41 @@ export class ParticleLayer {
     if (!uniforms) throw new Error("particle points: makeNodePoints made no nodeUniforms (renderer/nodes.ts)");
     uniforms.nodeRim.value.setHex(look.rim);
     this.showBox(frame, look);
+    this.showPicked(frame, look);
+  }
+
+  /** The picked particles drawn now (tests): their xyz, or null with none. */
+  get pickedDrawn(): THREE.Points | null {
+    return this.pickedPoints;
+  }
+
+  private showPicked(frame: ParticleFrame, look: ParticleLook): void {
+    this.disposePicked();
+    if (frame.picked.length === 0) return;
+    const xyz: number[] = [];
+    for (let i = 0; i < frame.ids.length; i++) {
+      if (!frame.picked.includes(frame.ids[i]!)) continue;
+      for (let a = 0; a < 3; a++) xyz.push(a < frame.ndm ? frame.positions[frame.ndm * i + a]! : 0);
+    }
+    if (xyz.length === 0) return;
+    const n = frame.positions.length / frame.ndm;
+    const pts = makeNodePoints(Float32Array.from(xyz), particleSize(n) + 8, look.pick, look.rim);
+    const m = pts.material as THREE.PointsMaterial;
+    // Over every particle: a picked one stays visible inside the cloud.
+    m.depthTest = false;
+    pts.renderOrder = 10;
+    pts.name = "picked particles";
+    pts.frustumCulled = false;
+    this.pickedPoints = pts;
+    this.root.add(pts);
+  }
+
+  private disposePicked(): void {
+    if (!this.pickedPoints) return;
+    this.root.remove(this.pickedPoints);
+    this.pickedPoints.geometry.dispose();
+    (this.pickedPoints.material as THREE.Material).dispose();
+    this.pickedPoints = null;
   }
 
   private showBox(frame: ParticleFrame, look: ParticleLook): void {
@@ -232,6 +338,7 @@ export class ParticleLayer {
     g.setAttribute("position", new THREE.BufferAttribute(gridBoxSegments(frame.grid, frame.ndm), 3));
     this.box = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: look.grid }));
     this.box.name = "particle grid";
+    this.box.renderOrder = GRID_ORDER;
     this.box.raycast = () => {};
     this.boxKey = key;
     this.root.add(this.box);
@@ -259,5 +366,6 @@ export class ParticleLayer {
   dispose(): void {
     this.disposePoints();
     this.disposeBox();
+    this.disposePicked();
   }
 }

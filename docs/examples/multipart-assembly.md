@@ -284,8 +284,8 @@ fig.savefig("assembly-columns.png", dpi=120)
 ![Three vertical columns side by side, each clamped at the base and bent to the right at the tip; the right-most carries the most load and leans the most.](../assets/tut/assembly-columns.png)
 
 There they are — the same column, three times, each leaning by an amount set
-by *its* load, drawn straight from its label's slab. (`results.show_web()`
-gives the interactive 3-D version in a notebook.) Stamp once, read each
+by *its* load, drawn straight from its label's slab. (`results.viewer()`
+opens the interactive 3-D version in apeGmshViewer.) Stamp once, read each
 copy by name.
 
 ## What you just learned

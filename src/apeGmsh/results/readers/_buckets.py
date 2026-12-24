@@ -1297,7 +1297,6 @@ def _continuum_classes() -> "frozenset[str]":
     pressure DOF in a slot the recorder writes as a rotation.
     """
     from ...opensees._element_capabilities import _ELEM_REGISTRY
-    from ...opensees._response_catalog import RESPONSE_CATALOG
 
     catalog = {
         cls for (cls, _rule, token), layout in RESPONSE_CATALOG.items()

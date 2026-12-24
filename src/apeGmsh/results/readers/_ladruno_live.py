@@ -17,6 +17,7 @@ fork-token ratchet exempts (``readers/_ladruno*``):
 """
 from __future__ import annotations
 
+import glob
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
@@ -66,7 +67,8 @@ def fork_recorder_args(
 def existing_fork_files(target: Path) -> "list[Path]":
     """``target`` and any ``<stem>.part-<N>`` file of it that exist."""
     found = [target] if target.exists() else []
-    found += sorted(target.parent.glob(f"{target.stem}.part-*{FORK_SUFFIX}"))
+    found += sorted(target.parent.glob(
+        f"{glob.escape(target.stem)}.part-*{FORK_SUFFIX}"))
     return found
 
 

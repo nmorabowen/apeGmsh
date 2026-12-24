@@ -1442,47 +1442,6 @@ class _Structured:
         )
         return max(2, round(L / spec) + 1)
 
-    def set_transfinite_by_physical(
-        self,
-        name : str,
-        *,
-        dim  : int,
-        **kwargs,
-    ) -> "_Structured":
-        """
-        Deprecated.  ``set_transfinite_curve/surface/volume`` already
-        accept a label or physical-group name directly — pass it as
-        ``tag``.
-
-        Example
-        -------
-        ::
-
-            # old
-            g.mesh.structured.set_transfinite_by_physical("flange", dim=2,
-                                                          arrangement="Left")
-            # new
-            g.mesh.structured.set_transfinite_surface("flange",
-                                                      arrangement="Left")
-        """
-        import warnings
-        warnings.warn(
-            "set_transfinite_by_physical is deprecated; "
-            "set_transfinite_curve/surface/volume already accept a "
-            "physical-group name as tag.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        if dim == 1:
-            return self.set_transfinite_curve(name, **kwargs)
-        if dim == 2:
-            return self.set_transfinite_surface(name, **kwargs)
-        if dim == 3:
-            return self.set_transfinite_volume(name, **kwargs)
-        raise ValueError(
-            f"set_transfinite_by_physical: dim must be 1, 2, or 3, got {dim!r}"
-        )
-
     # ------------------------------------------------------------------
     # Recombination
     # ------------------------------------------------------------------
@@ -1553,23 +1512,6 @@ class _Structured:
         self._mesh._log("recombine()")
         return self
 
-    def set_recombine_by_physical(
-        self,
-        name : str,
-        *,
-        dim  : int = 2,
-        angle: float = 45.0,
-    ) -> "_Structured":
-        """Deprecated.  ``set_recombine`` accepts a PG name directly."""
-        import warnings
-        warnings.warn(
-            "set_recombine_by_physical is deprecated; pass the "
-            "physical-group name to set_recombine() as tag.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return self.set_recombine(name, dim=dim, angle=angle)
-
     # ------------------------------------------------------------------
     # Smoothing
     # ------------------------------------------------------------------
@@ -1583,23 +1525,6 @@ class _Structured:
             })
             self._mesh._log(f"set_smoothing(dim={dim}, tag={t}, val={val})")
         return self
-
-    def set_smoothing_by_physical(
-        self,
-        name: str,
-        val : int,
-        *,
-        dim : int = 2,
-    ) -> "_Structured":
-        """Deprecated.  ``set_smoothing`` accepts a PG name directly."""
-        import warnings
-        warnings.warn(
-            "set_smoothing_by_physical is deprecated; pass the "
-            "physical-group name to set_smoothing() as tag.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return self.set_smoothing(name, val, dim=dim)
 
     # ------------------------------------------------------------------
     # Compound + constraint removal

@@ -37,14 +37,11 @@
 //
 // Browser-safe: no Node import, and no import of reader/ladruno.ts (it imports this).
 
+import { indexOfSorted } from "../mesh/numeric.ts";
 import type { UnitSystemId } from "../state/types.ts";
-import { UNIT_SYSTEMS } from "../state/units.ts";
+import { UNIT_SYSTEMS } from "../schema/units.ts";
 import { H5ReadError, readRows, type H5ReadModule, type H5RowsDataset } from "./h5open.ts";
-
-/** HDF5 type classes, as h5wasm reports `metadata.type`. */
-const H5T_INTEGER = 0;
-const H5T_FLOAT = 1;
-const H5T_STRING = 3;
+import { H5T_FLOAT, H5T_INTEGER, H5T_STRING, trimNul } from "./h5util.ts";
 
 /** Field names: §2.5 C2-NAME. */
 const FIELD_NAME = /^[A-Z][A-Z0-9_]*$/;
@@ -262,6 +259,22 @@ export function hasParticleGroups(stage: PGroup, ctors: PCtors): boolean {
 }
 
 /**
+ * The row of `id` in rows `[a, b)` of a strictly increasing id column read one row at a time by
+ * `at`, or -1: first the `guess` (where a fixed population puts it), then a binary search.
+ */
+export function findRow(at: (row: number) => number, a: number, b: number, guess: number, id: number): number {
+  if (guess >= a && guess < b && at(guess) === id) return guess;
+  let lo = a;
+  let hi = b;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (at(mid) < id) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < b && at(lo) === id ? lo : -1;
+}
+
+/**
  * The particle stages of one `.ladruno`. `stages` are its MODEL_STAGE groups, in id
  * order, with the stage ids reader/ladruno.ts gave them, `ndm` its `INFO@SPATIAL_DIM`,
  * `fileKinds` each stage's `KIND`, and `openStep` the reader-rule step that opened the
@@ -360,6 +373,56 @@ export class LadrunoParticles {
     const values = floatsOf(this.ctors, dataDs, a, b);
     if (values.length !== (b - a) * nComp) throw new ParticleContractError("C2-DATA", `${dataDs.path}: rows ${a}..${b} read ${values.length} values, not ${(b - a) * nComp}`);
     return { ids, rows, values, nComp, step: s.steps[k]!, time: s.time[k]! };
+  }
+
+  /**
+   * The row of particle `id` in output `k` (an index into `ID` and every field's `DATA`), or -1
+   * when the particle is absent from that output. Never the whole output: one `ID` row is read at
+   * the row a fixed population puts it (its registry index), and when that is not the particle, a
+   * binary search over the output's rows (`ID` is strictly increasing within an output, C2-ID)
+   * reads about log2(n) more. A particle pick and a history read through this.
+   */
+  rowOf(stageId: string, k: number, id: number): number {
+    const s = this.stage(stageId);
+    const [a, b] = this.rows(s, k);
+    if (b === a) return -1;
+    const idDs = this.dataset(`${s.group}/RESULTS/ON_PARTICLES/ID`);
+    const reg = indexOfSorted(s.registry.ids, id);
+    if (reg < 0) return -1;
+    return findRow((r) => idsOf(this.ctors, idDs, r, r + 1)[0]!, a, b, a + reg, id);
+  }
+
+  /** One row of `field` (the values of one particle at one output), as stored, widened to float64. */
+  readRow(stageId: string, field: string, row: number): Float64Array {
+    const s = this.stage(stageId);
+    const f = s.fields.find((x) => x.name === field);
+    if (!f) throw new RangeError(`stage ${stageId} records no particle field ${JSON.stringify(field)}`);
+    const end = s.offsets[s.nOutputs]!;
+    if (!Number.isInteger(row) || row < 0 || row >= end) throw new RangeError(`row ${row} is outside stage ${stageId}'s ${end} committed rows`);
+    const ds = this.dataset(`${s.group}/RESULTS/ON_PARTICLES/${field}/DATA`);
+    const v = floatsOf(this.ctors, ds, row, row + 1);
+    if (v.length !== f.components.length) throw new ParticleContractError("C2-DATA", `${ds.path}: row ${row} read ${v.length} values, not ${f.components.length}`);
+    return v;
+  }
+
+  /**
+   * The history of `field` at each particle of `ids` over the stage's outputs: per particle,
+   * (nOutputs * nComp) row-major, NaN at an output the particle is absent from. Rows are found by
+   * `rowOf`, so the history costs a few row reads per output, never an output's whole arrays.
+   */
+  readHistory(stageId: string, ids: readonly number[], field: string): { nComp: number; values: Float64Array[] } {
+    const s = this.stage(stageId);
+    const f = s.fields.find((x) => x.name === field);
+    if (!f) throw new RangeError(`stage ${stageId} records no particle field ${JSON.stringify(field)}; it has ${s.fields.map((x) => x.name).join(", ")}`);
+    const nComp = f.components.length;
+    const values = ids.map(() => new Float64Array(s.nOutputs * nComp).fill(NaN));
+    for (let k = 0; k < s.nOutputs; k++) {
+      ids.forEach((id, i) => {
+        const r = this.rowOf(stageId, k, id);
+        if (r >= 0) values[i]!.set(this.readRow(stageId, field, r), k * nComp);
+      });
+    }
+    return { nComp, values };
   }
 
   /** Output `k`'s row range `[OFFSETS[k], OFFSETS[k+1])`. */
@@ -876,15 +939,9 @@ export function registryRows(registry: Float64Array, ids: Float64Array, where: s
   const rows = new Int32Array(ids.length);
   for (let i = 0; i < ids.length; i++) {
     const id = ids[i]!;
-    let lo = 0;
-    let hi = registry.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (registry[mid]! < id) lo = mid + 1;
-      else hi = mid;
-    }
-    if (lo >= registry.length || registry[lo] !== id) throw new ParticleContractError("C2-ID", `${where}: particle ${id} is not in the stage registry`);
-    rows[i] = lo;
+    const row = indexOfSorted(registry, id);
+    if (row < 0) throw new ParticleContractError("C2-ID", `${where}: particle ${id} is not in the stage registry`);
+    rows[i] = row;
   }
   return rows;
 }
@@ -923,7 +980,7 @@ function one(v: unknown, where: string, code: string): unknown {
 /** A string value with the NUL padding of a fixed-length string removed. */
 function trimText(v: unknown): string {
   if (typeof v !== "string") throw new ParticleContractError("C2-ATTR", `a string attribute read as ${typeof v}`);
-  return v.replace(/\0+$/, "");
+  return trimNul(v);
 }
 
 function safe(x: bigint, where: string): number {

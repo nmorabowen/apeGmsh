@@ -215,7 +215,7 @@ test("effects: a refused geometry zone is a refusal sentence, not a blank view",
 test("effects: a refused /provenance does not stop the model; go-to-source says why", async () => {
   const { store, effects } = harness({
     openModel: async () => ({ ok: true, model, provenance: { ok: false, error: "provenance_schema_version 2.0.0: this app reads major 1 only" } }),
-  } as Partial<Bridge>);
+  } as unknown as Partial<Bridge>);
   assert.equal(await effects.open(MODEL), true);
   const s = store.get();
   assert.equal(s.artifacts.model?.status, "ready");
@@ -254,7 +254,7 @@ test("review 2: a newer same-major /provenance minor opens with exactly one bann
 
 test("review 3: a malformed /provenance reports as malformed, naming the path, never as an older apeGmsh", async () => {
   const error = "/provenance/files/sha256[0] is not a hex sha256";
-  const { store, effects } = harness({ openModel: async () => ({ ok: true, model, provenance: { ok: false, error } }) } as Partial<Bridge>);
+  const { store, effects } = harness({ openModel: async () => ({ ok: true, model, provenance: { ok: false, error } }) } as unknown as Partial<Bridge>);
   assert.equal(await effects.open(MODEL), true);
   const s = store.get();
   assert.deepEqual(s.artifacts.model!.zones["provenance"], { status: "malformed", reason: error });

@@ -8,7 +8,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from apeGmsh.core.loads.defs import LineLoadDef, SurfaceLoadDef
+from apeGmsh.core.loads import LineLoadDef, SurfaceLoadDef
 from apeGmsh._kernel._consistent_quadrature import (
     integrate_edge,
     integrate_face,
@@ -518,7 +518,7 @@ class TestRecordBasisTag:
         s_defn = SurfaceLoadDef(target="x", magnitude=5.0, mode="pressure")
         recs = r.resolve_surface_tributary(s_defn, [[1, 2, 3, 4, 5, 6]])
         assert recs and all(rec.basis is None for rec in recs)
-        from apeGmsh.core.loads.defs import GravityLoadDef
+        from apeGmsh.core.loads import GravityLoadDef
         g_defn = GravityLoadDef(target="x", density=1.0, g=(0, 0, -1))
         g_recs = r.resolve_gravity_consistent(
             g_defn, [np.array([1, 2, 3])], dim=2,

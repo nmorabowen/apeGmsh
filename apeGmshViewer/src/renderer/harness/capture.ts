@@ -4,7 +4,9 @@ import { WINDOW_KINDS } from "../../state/types.ts";
 import { until, type HarnessConfig, type HarnessContext } from "./context.ts";
 import { demoTarget } from "./pointer.ts";
 import { captureContours, captureDeform, captureElements, captureExtrudeResults, captureLineDiagrams, captureResults } from "./results.ts";
-import { captureCaps, captureClip, captureGizmo } from "./sections.ts";
+import { captureCaps, captureClip } from "./sections.ts";
+import { captureCuts } from "./cuts.ts";
+import { captureBuilding } from "./building.ts";
 import { captureCracks } from "./cracks.ts";
 import { captureHinges } from "./hinges.ts";
 import { captureMaterialTest, captureMaterialTestNd } from "./materialTest.ts";
@@ -12,6 +14,7 @@ import { captureSelection } from "./selection.ts";
 import { captureWorkspace } from "./workspace.ts";
 import { captureCombine } from "./combine.ts";
 import { resetView } from "./reset.ts";
+import { PULSE_MS } from "../selection.ts";
 
 /**
  * VA1 (D7): `<out>.camera-plus-x.png`, the `+x` named view through the store;
@@ -58,7 +61,8 @@ export async function runCapture(ctx0: HarnessContext, cfg: HarnessConfig, file:
   // capture: select the scripted target and let main grab the page; when the
   // chain is taller than the window, a second still shows its end; a third,
   // `<out>.framed.png`, shows the view after `F` framed the selection.
-  const settle = (ms = 300) => new Promise((r) => setTimeout(r, ms));
+  // By default past the halo's pulse: a still taken during it never settles on a fast machine.
+  const settle = (ms = PULSE_MS + 100) => new Promise((r) => setTimeout(r, ms));
   viewport.renderNow();
   // The viewport frames the model and writes the pose back to the store: the baseline is the pose it opened on.
   await until("capture: the store to hold the camera after the model was framed", () => store.get().camera.pose !== null, 10000);
@@ -102,6 +106,9 @@ export async function runCapture(ctx0: HarnessContext, cfg: HarnessConfig, file:
   await settle();
   viewport.renderNow();
   await bridge.captureStill("groups");
+  // ADR 0143 S3: the Building card and building cut stills, both themes (on a model with no registration, the card's absence).
+  // Early in the sequence: the selection step after it needs the line nearest the canvas centre unoccluded, which a 3-D frame such as building_grid does not give.
+  await step(() => captureBuilding(ctx, settle));
   await step(() => captureCamera(ctx, settle, file));
   await step(() => captureSelection(ctx, settle));
   await step(async () => {
@@ -183,8 +190,8 @@ export async function runCapture(ctx0: HarnessContext, cfg: HarnessConfig, file:
     await step(() => captureCaps(ctx, settle, width, height));
     // V4e1 (D7): the section-plane stills, at the capture window's own width, then 1280 px.
     await step(() => captureClip(ctx, settle, width, height));
-    // V4e2 (D7): the plane-gizmo stills, at the capture window's own width.
-    await step(() => captureGizmo(ctx, settle, width, height));
+    // ADR 0143 S1b (D5): the plane-visual stills (trace, handles, drag fill, caps), both themes, at the capture window's own width.
+    await step(() => captureCuts(ctx, settle, width, height));
     // The Cracks card's stills, only on a stage that records a crack pattern (./cracks.ts).
     await step(() => captureCracks(ctx, settle, width, height));
   } else await step(() => captureHinges(ctx, settle, width, height));

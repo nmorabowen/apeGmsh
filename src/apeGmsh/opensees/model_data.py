@@ -213,6 +213,11 @@ class ModelData:
         produces one ``/opensees/transforms/{type}_{tag}/`` group and
         appends to ``/opensees/element_meta/{type_token}/``.
 
+        Each element is written with its ``fem_eid`` as its tag
+        (``element_meta/ids``), the deck tag under the ``tag == fem_eid``
+        convention, so a results read through the archive lands on the
+        right rows.  Transform tags are numbered separately.
+
         Parameters
         ----------
         pg
@@ -231,7 +236,10 @@ class ModelData:
         ------
         ValueError
             ``pg`` resolves to no elements; ``ele_type`` is unknown /
-            has no transf slot; ``vecxz`` is not three components.
+            has no transf slot; ``vecxz`` is not three components; an
+            element of ``pg`` is already oriented, or its tag is held by
+            another element's record (an archive whose element tags are
+            not the fem ids).
         """
         # selection-unification v2: delegate PG → (eid, conn) expansion
         # to the bridge's canonical helper, which uses
@@ -497,7 +505,11 @@ class ModelData:
             The file's opensees zone is below the floor or newer than this
             reader.
         MalformedH5Error
-            ``/opensees`` exists but ``/meta`` stamps no opensees version.
+            ``/opensees`` exists but ``/meta`` stamps no opensees version,
+            or a ``/opensees/transforms`` group cannot be carried by
+            :meth:`write`: it lacks ``per_element_emitted_tag`` or
+            ``per_element_vecxz``, or its vector has fewer than three
+            components (a 2-D line's empty vector is the one exception).
         """
         import h5py
         import numpy as np
@@ -587,25 +599,46 @@ class ModelData:
                 t_grp = ops_grp["transforms"]
                 for tname in t_grp:
                     g = t_grp[tname]
-                    if "per_element_vecxz" not in g:
-                        continue
-                    if "per_element_emitted_tag" not in g:
-                        continue
+                    # The writer puts both datasets in every group, so one
+                    # without them is refused: skipping it would drop the
+                    # transform from the next write() while the element
+                    # rows still name its tag.
+                    for ds in ("per_element_emitted_tag", "per_element_vecxz"):
+                        if ds not in g:
+                            raise MalformedH5Error(
+                                f"ModelData.from_h5: /opensees/transforms/"
+                                f"{tname} has no {ds}; every geomTransf the "
+                                f"library writes carries one."
+                            )
                     vec_arr = np.asarray(g["per_element_vecxz"][...]).reshape(-1)
                     tag_arr = np.asarray(g["per_element_emitted_tag"][...]).reshape(-1)
-                    if vec_arr.size < 3 or tag_arr.size < 1:
-                        continue
+                    if tag_arr.size < 1:
+                        raise MalformedH5Error(
+                            f"ModelData.from_h5: /opensees/transforms/"
+                            f"{tname}/per_element_emitted_tag is empty."
+                        )
+                    # A 2-D geomTransf has no vecxz, stored as (1, 0).
+                    if vec_arr.size < 3 and not (ndm == 2 and vec_arr.size == 0):
+                        raise MalformedH5Error(
+                            f"ModelData.from_h5: /opensees/transforms/"
+                            f"{tname}/per_element_vecxz has {vec_arr.size} "
+                            f"component(s) in an ndm={ndm} archive; a "
+                            f"geomTransf has three, or none in 2-D."
+                        )
+                    # Every transform group's tag moves the transform
+                    # counter, so a later oriented_elements stays clear.
+                    held = [int(t) for t in tag_arr]
+                    if "tag" in g.attrs:
+                        held.append(int(g.attrs["tag"]))
+                    if max(held) > md._em._orientation_tag_counter:
+                        md._em._orientation_tag_counter = max(held)
                     ttype_attr = g.attrs.get("type", "Linear")
                     if isinstance(ttype_attr, bytes):
                         ttype = ttype_attr.decode("utf-8", "replace")
                     else:
                         ttype = str(ttype_attr)
                     ttag = int(tag_arr[0])
-                    vec = (
-                        float(vec_arr[0]),
-                        float(vec_arr[1]),
-                        float(vec_arr[2]),
-                    )
+                    vec = tuple(float(v) for v in vec_arr[:3])
                     # Append the same record-shape the writer produces.
                     from ._internal.typed_records import TransformRecord as _TransformRecord  # local
                     # Carry the line's -jntOffset (opensees 2.37.0) so a
@@ -621,11 +654,6 @@ class ModelData:
                             jnt_offset=jnt,
                         )
                     )
-                    # Keep the orientation tag counter ahead of any
-                    # tag we observed, so a subsequent enrich
-                    # (md.oriented_elements(...)) cannot collide.
-                    if ttag > md._em._orientation_tag_counter:
-                        md._em._orientation_tag_counter = ttag
 
             # /opensees/element_meta — one group per OpenSees type.
             if "element_meta" in ops_grp:
@@ -653,6 +681,16 @@ class ModelData:
                         type_token = str(type_attr)
 
                     from ._internal.typed_records import ElementRecord as _ElementRecord  # local
+                    from ._element_capabilities import (  # local
+                        _ELEM_REGISTRY,
+                        _transf_arg_tail_index,
+                    )
+
+                    # The tail index of this type's geomTransf slot at the
+                    # archive's ndm (the same helper the writer and the
+                    # reader join use), or None for a type without one.
+                    transf_idx = _transf_arg_tail_index(
+                        type_token, ndm, _ELEM_REGISTRY)
 
                     n_rows = min(len(ids), len(fem_eids))
                     for i in range(n_rows):
@@ -705,8 +743,29 @@ class ModelData:
                                 fem_eid=int(fem_eids[i]),
                             )
                         )
-                        if int(ids[i]) > md._em._orientation_tag_counter:
-                            md._em._orientation_tag_counter = int(ids[i])
+                        # Element tags are carried verbatim and do not move
+                        # the transform counter: the two are separate
+                        # OpenSees namespaces.  An archive whose ids are
+                        # file-internal (an older ModelData) keeps them on a
+                        # re-write; a later ``oriented_elements`` whose
+                        # deck tag one of them holds refuses by name.
+                        #
+                        # The row's transf slot DOES move it: a transform
+                        # whose group the archive lacks (a 2-D bridge
+                        # archive whose transforms an old rewrite dropped) still
+                        # holds its tag there, so a later
+                        # oriented_elements must not reuse it and join
+                        # these rows to its own vecxz.  NaN (an orientation
+                        # placeholder) and string cells hold no tag.
+                        if transf_idx is not None and transf_idx < len(row_args):
+                            held_t = row_args[transf_idx]
+                            if (
+                                isinstance(held_t, float)
+                                and np.isfinite(held_t)
+                                and held_t > 0
+                                and int(held_t) > md._em._orientation_tag_counter
+                            ):
+                                md._em._orientation_tag_counter = int(held_t)
 
             return md
 

@@ -1882,8 +1882,8 @@ class _StageBuilder:
             self._stage_interface_records.append(rec)
         return tuple(matched)
 
-    # NOTE: s.mortar is intentionally out of scope. As of ADR 0073
-    # ``g.constraints.mortar`` delegates to the fork contact-tie and resolves
+    # NOTE: s.mortar is intentionally out of scope. As of ADR 0073 a mortar
+    # ``g.constraints.contact(..., tie=True)`` is a fork contact-tie and resolves
     # to a ``ContactRecord`` on ``fem.elements.contacts`` (a serial-only
     # subsystem emitted by ``emit_contacts``), NOT a claimable MP
     # ``SurfaceCouplingRecord`` — so there is still no stage-claimable record.

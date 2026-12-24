@@ -203,21 +203,16 @@ def test_r1_flags_removed_symbols_through_aliases_and_imports() -> None:
 from apeGmsh import apeGmsh, FEMData, Assembly
 from apeGmsh.assembly import Assembly as Asm
 from apeGmsh.interop.etabs_import import emit_mass
-from apeGmsh.results.session import PlotView
 with apeGmsh(model_name="m") as session:
     session.opensees.ingest()
     snap = session.mesh.queries.get_fem_data(dim=3)
 ids = snap.nodes.get_ids(pg="Base")
 FEMData.compose([])
 Asm("a").add("part.h5")
-plot = PlotView("p1", kind="path")
 doc = results.session()
-doc.add_plot(kind="path")
-doc.add_plot("path")
-doc.add_plot_from_selection("displacement_x", kind="path")
-results.session().add_plot_from_selection("displacement_x", "path")
+results.export_animation("a.gif")
 """
-    assert rules_hit(script, "R1") == [1, 3, 6, 8, 9, 10, 11, 13, 14, 15, 16]
+    assert rules_hit(script, "R1") == [1, 3, 5, 7, 8, 9, 10, 11]
 
 
 def test_r1_says_planned_symbols_are_not_available() -> None:
@@ -231,15 +226,13 @@ def test_r1_leaves_live_symbols_alone() -> None:
     script = """\
 from apeGmsh import apeGmsh
 from apeGmsh.assembly import Assembly
-from apeGmsh.results.session import PlotView
 with apeGmsh(model_name="m") as g:
     g.masses.volume("Body", density=DENSITY)
     fem = g.mesh.queries.get_fem_data(dim=3)
 ids = fem.nodes.select(pg="Base").ids
 ops = Assembly("a").instance("b", "b.h5").bridge(ndm=3, ndf=3)
-plot = PlotView("p1", kind="xy")
-results.session().add_plot("history")
-results.session().add_plot_from_selection("path", kind="xy")
+results.viewer()
+results.render("contour.png", view="contour")
 path = "out"
 opensees = ops.mass_from_model()
 """
@@ -272,8 +265,11 @@ def r1_forms(entry: dict) -> list[str]:
     if entry["kind"] == "member":
         forms = []
         for call, position in entry["calls"].items():
-            head = (f"from apeGmsh.results.session import {call}\n" if call[0].isupper()
-                    else "session = results.session()\n")
+            # No registry entry is a member today (the ADR 0098 session's
+            # plot kinds were the only ones, and left in V5); a member
+            # entry names the container its calls live on.
+            head = (f"from {entry['member_of'].split(':')[0]} import {call}\n" if call[0].isupper()
+                    else "session = results\n")
             callee = call if call[0].isupper() else f"session.{call}"
             before = '"q", ' * position
             forms.append(f'{head}x = {callee}({before}{entry["keyword"]}="{symbol}")\n')

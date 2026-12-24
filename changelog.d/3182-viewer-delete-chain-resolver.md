@@ -1,0 +1,3 @@
+### REMOVED — apeGmshViewer: the second, unused chain resolver (#3182)
+
+`apeGmshViewer/src/chain/resolve.ts` held an older definition-chain resolver (`resolveChain`, its `Resolver` class and `walk`) that no app code called: the inspector builds chains through the store (`src/state/decls.ts` and `chainOf` in `src/state/selectors.ts`). The resolver is deleted. The file keeps the chain types, `MESH_ONLY_FIELD` and `formatTable`, so no importer changes. The four tests that called the resolver now read chains through the store, and the old cross-check in `test/store.test.ts` (store chain equals resolver chain) keeps the resolver's answers as committed goldens. The dead-code baseline's test-only count drops from 31 to 30. No behaviour changes.

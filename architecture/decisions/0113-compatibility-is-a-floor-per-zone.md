@@ -646,3 +646,11 @@ affected.
 particle-set file `<deck stem>.particles.h5` outside this ADR's rule. Its
 version is an integer `FORMAT_VERSION` that the fork owns (ADR 0134 D1), not
 a semver key per zone. It therefore has no floor, no shim ledger and no schema corpus. The decision text above is unchanged.
+
+## Pointer (2026-12-14): ADR 0142
+
+[ADR 0142](0142-aem-blocks-and-interfaces.md) (Accepted 2026-12-14) keeps the
+AEM model file `<deck stem>.aem.h5` outside this ADR's rule. Its version is an
+integer `FORMAT_VERSION` that the fork owns (ADR 0142 D1), not a semver key per
+zone. It therefore has no floor, no shim ledger, and no schema corpus. The
+decision text above is unchanged.

@@ -7,7 +7,23 @@ parser verification.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
+
+from apeGmsh.opensees import apeSees
+from apeGmsh.opensees._internal.build.stage_emit import (
+    BEAM3D_PARTIAL_LOAD_GUARD,
+    fork_guard_lines,
+)
+from apeGmsh.opensees.emitter.py import PyEmitter
+from apeGmsh.opensees.emitter.recording import RecordingEmitter
 from apeGmsh.opensees.emitter.tcl import TclEmitter
+from apeGmsh.opensees.opensees_model import OpenSeesModel
+from tests.opensees.unit.test_beam_uniform_load import (
+    _beam_fem_data,
+    _full_chain,
+)
 
 
 def _stripped(emitter: TclEmitter) -> list[str]:
@@ -234,6 +250,141 @@ def test_eleload_inside_pattern_indented() -> None:
     e.pattern_close()
     out = _stripped(e)
     assert out[1].startswith("    eleLoad ")
+
+
+# -- A full-span 3-D trapezoid (#3180). Classic OpenSees.exe reads the end
+# values only when ``aL > 0 || bL < 1``, so the deck writes two halves.
+
+
+def _ele_loads(lines: list[str]) -> list[str]:
+    return [ln.strip() for ln in lines if ln.lstrip().startswith("eleLoad")]
+
+
+def _one_load(*args: int | float | str, ndm: int = 3) -> list[str]:
+    e = TclEmitter()
+    e.model(ndm=ndm, ndf=6 if ndm == 3 else 3)
+    e.eleLoad(*args)
+    return _ele_loads(e.lines())
+
+
+def _tcl_line(*args: int | float | str) -> str:
+    return " ".join(["eleLoad", *map(str, args)])
+
+
+_TYPE = ("-type", "-beamUniform")
+
+
+@pytest.mark.parametrize("start, mid, end", [
+    ((-10.0, 0.0, 0.0), (-15.0, 0.0, 0.0), (-20.0, 0.0, 0.0)),
+    ((0.0, -4.0, 0.0), (0.0, -6.0, 0.0), (0.0, -8.0, 0.0)),
+    ((0.0, 0.0, 1.0), (0.0, 0.0, 2.0), (0.0, 0.0, 3.0)),
+    ((-10.0, -4.0, 1.0), (-15.0, -1.0, 2.0), (-20.0, 2.0, 3.0)),
+], ids=["wy", "wz", "wx", "all"])
+@pytest.mark.parametrize("targets", [
+    ("-ele", 7), ("-ele", 7, 8, 9), ("-range", 7, 9),
+], ids=["one", "several", "range"])
+def test_full_span_3d_trapezoid_is_two_halves(
+    targets: tuple[int | str, ...], start: tuple[float, ...],
+    mid: tuple[float, ...], end: tuple[float, ...],
+) -> None:
+    head = (*targets, *_TYPE)
+    assert _one_load(*head, *start, 0.0, 1.0, *end) == [
+        _tcl_line(*head, *start, 0.0, 0.5, *mid),
+        _tcl_line(*head, *mid, 0.5, 1.0, *end),
+    ]
+
+
+def test_an_end_value_left_out_is_the_start_value() -> None:
+    """The executable's rule for ``-beamUniform wy wz wx aL bL wyb``."""
+    head = ("-ele", 7, *_TYPE)
+    assert _one_load(*head, -10.0, -4.0, 1.0, 0.0, 1.0, -20.0) == [
+        _tcl_line(*head, -10.0, -4.0, 1.0, 0.0, 0.5, -15.0, -4.0, 1.0),
+        _tcl_line(*head, -15.0, -4.0, 1.0, 0.5, 1.0, -20.0, -4.0, 1.0),
+    ]
+
+
+@pytest.mark.parametrize("ndm, values", [
+    (3, (-10.0, -4.0, 1.0)),
+    (3, (-10.0, -4.0, 1.0, 0.0, 1.0)),
+    (3, (-10.0, -4.0, 1.0, 0.0, 1.0, -10.0, -4.0, 1.0)),
+    (3, (-10.0, -4.0, 1.0, 0.25, 0.75, -20.0, -8.0, 2.0)),
+    (3, (-10.0, -4.0, 1.0, 0.0, 0.75, -20.0, -8.0, 2.0)),
+    (3, (-10.0, -4.0, 1.0, 0.25, 1.0, -20.0, -8.0, 2.0)),
+    (2, (-10.0, 1.0, 0.0, 1.0, -20.0, 2.0)),
+], ids=["uniform", "uniform-span", "equal-ends", "partial", "from-start",
+        "to-end", "2d"])
+def test_every_other_beam_uniform_stays_one_line(
+    ndm: int, values: tuple[float, ...],
+) -> None:
+    args = ("-ele", 7, 8, *_TYPE, *values)
+    assert _one_load(*args, ndm=ndm) == [_tcl_line(*args)]
+
+
+def test_the_fork_guard_comes_once_before_the_halves() -> None:
+    e = TclEmitter()
+    e.model(ndm=3, ndf=6)
+    e.element("elasticBeamColumn", 7, 1, 2)
+    e.pattern_open("Plain", 1, 1)
+    e.eleLoad("-ele", 7, *_TYPE, -10.0, 0.0, 0.0, 0.0, 1.0, -20.0, 0.0, 0.0)
+    e.pattern_close()
+    lines = _stripped(e)
+    guard = fork_guard_lines(BEAM3D_PARTIAL_LOAD_GUARD, "tcl")
+    assert lines[:len(guard)] == guard
+    assert lines.count(guard[0]) == 1
+    assert lines[len(guard):] == [
+        "model BasicBuilder -ndm 3 -ndf 6",
+        "element elasticBeamColumn 7 1 2",
+        "pattern Plain 1 1 {",
+        "    eleLoad -ele 7 -type -beamUniform "
+        "-10.0 0.0 0.0 0.0 0.5 -15.0 0.0 0.0",
+        "    eleLoad -ele 7 -type -beamUniform "
+        "-15.0 0.0 0.0 0.5 1.0 -20.0 0.0 0.0",
+        "}",
+    ]
+
+
+@pytest.mark.parametrize("staged", [False, True], ids=["global", "stage"])
+def test_bridge_and_archive_decks_write_the_same_two_halves(
+    staged: bool, tmp_path: Path,
+) -> None:
+    """The python deck, the recorded calls and the archive keep one load."""
+    ops = apeSees(_beam_fem_data(ndm=3))
+    ops.model(ndm=3, ndf=6)
+    ops.element.elasticBeamColumn(
+        pg="Beams", transf=ops.geomTransf.Linear(vecxz=(0.0, 0.0, 1.0)),
+        A=0.01, E=200e9, Iz=1e-4, Iy=1e-4, G=80e9, J=1e-4)
+    ops.fix(pg="Base", dofs=(1, 1, 1, 1, 1, 1))
+    series = ops.timeSeries.Linear()
+    if staged:
+        with ops.stage(name="s1") as s:
+            with s.pattern(series=series) as p:
+                p.beam_uniform(pg="Beams", wy=(-10.0, -20.0))
+            s.analysis(**_full_chain(ops))
+            s.run(n_increments=1, dt=1.0)
+    else:
+        with ops.pattern.Plain(series=series) as p:
+            p.beam_uniform(pg="Beams", wy=(-10.0, -20.0))
+
+    tcl, py, rec = TclEmitter(), PyEmitter(), RecordingEmitter()
+    for emitter in (tcl, py, rec):
+        ops.build().emit(emitter)
+    ops.h5(str(tmp_path / "m.h5"))
+    archive = OpenSeesModel.from_h5(str(tmp_path / "m.h5"))
+
+    t1, t2 = (int(c[1][1]) for c in rec.calls if c[0] == "element")
+    head = ("-ele", t1, t2, *_TYPE)
+    whole = (*head, -10.0, 0.0, 0.0, 0.0, 1.0, -20.0, 0.0, 0.0)
+    halves = [
+        _tcl_line(*head, -10.0, 0.0, 0.0, 0.0, 0.5, -15.0, 0.0, 0.0),
+        _tcl_line(*head, -15.0, 0.0, 0.0, 0.5, 1.0, -20.0, 0.0, 0.0),
+    ]
+    assert _ele_loads(tcl.lines()) == halves
+    assert _ele_loads(archive.build("tcl").splitlines()) == halves
+    one = [f"ops.eleLoad{whole!r}"]
+    assert [ln.strip() for ln in py.lines() if "ops.eleLoad" in ln] == one
+    assert [ln.strip() for ln in archive.build("py").splitlines()
+            if "ops.eleLoad" in ln] == one
+    assert [c[1] for c in rec.calls if c[0] == "eleLoad"] == [whole]
 
 
 def test_recorder_emits_kind_token() -> None:

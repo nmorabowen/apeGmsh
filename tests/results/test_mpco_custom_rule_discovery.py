@@ -41,7 +41,7 @@ from apeGmsh.results.readers._mpco_material_io import (
     discover_material_state_buckets,
 )
 from apeGmsh.results.readers._protocol import ResultLevel
-from tests.conftest import _stub_model_h5_path
+from tests.test_results_tag_offset_uncomposed import _unpaired_stub_model_h5_path
 from tests.test_results_mpco_element_mock import (
     _add_stress_bucket,
     _create_mpco_skeleton,
@@ -68,7 +68,7 @@ _REPRODUCERS = {
 
 
 def _open(path: Path) -> Results:
-    return Results.from_mpco(str(path), model_h5=_stub_model_h5_path())
+    return Results.from_mpco(str(path), model_h5=_unpaired_stub_model_h5_path())
 
 
 def _skips(record: "list[warnings.WarningMessage]") -> list[str]:

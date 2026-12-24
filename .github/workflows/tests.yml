@@ -23,8 +23,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # Viewer / viewer-data tests render through offscreen Qt.
-  QT_QPA_PLATFORM: offscreen
   # Harmless without openseespy; keeps parity with local invocation.
   LADRUNO_OPENSEES_QUIET: "1"
   # Reproducible CI (#1576): every `pip install` in this workflow resolves
@@ -67,17 +65,16 @@ jobs:
         if: github.event_name == 'pull_request'
         run: python scripts/changelog.py --check --base HEAD^1
 
-      - name: Install apt deps for Qt/VTK
+      - name: Install apt deps for gmsh
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libgl1 libegl1 libxkbcommon0 libdbus-1-3 \
-            libfontconfig1 libxcb-cursor0 libglu1-mesa
+            libgl1 libglu1-mesa libfontconfig1
 
       - name: Install package (no openseespy)
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[plot,viewer,dxf]" pytest
+          pip install -e ".[plot,dxf]" pytest
 
       # test_skill_docs_drift.py joins this job rather than only riding
       # along in `suite`: a stale skill doc is what an agent reads and
@@ -142,18 +139,17 @@ jobs:
           python-version: '3.11'
           cache: pip
 
-      - name: Install apt deps for Qt/VTK
+      - name: Install apt deps for gmsh
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libgl1 libegl1 libxkbcommon0 libdbus-1-3 \
-            libfontconfig1 libxcb-cursor0 libglu1-mesa
+            libgl1 libglu1-mesa libfontconfig1
 
       # psutil gates the benchmark module import (peak-RSS metric).
       - name: Install package + benchmark deps
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[plot,viewer,dxf]" pytest psutil
+          pip install -e ".[plot,dxf]" pytest psutil
 
       # -s so the measured ratios land in the log even on a pass —
       # a regression is much easier to read as a trend than as a
@@ -233,6 +229,7 @@ jobs:
           #   src/apeGmsh/results/_gauss_extrapolation.py   test/meshFileCoded.test.ts
           #   examples/shoebuckle_arch.py                   test/zones/provenance.test.ts
           #   *.ladruno anywhere (git ls-files)             test/contour/contour.test.ts
+          #   scripts/make_viewer_large_model.py            test/contract/largeModel.ts (the last step)
           # The pairing oracle (#2129) runs here too: it fires on its test, its
           # input fixture and stamp_provenance, the Python half of what it checks.
           changed=$(git diff --name-only "$range" -- apeGmshViewer/ \
@@ -245,6 +242,7 @@ jobs:
             tests/results/user/test_user_fingerprint.py \
             src/apeGmsh/results/_gauss_extrapolation.py \
             examples/shoebuckle_arch.py \
+            scripts/make_viewer_large_model.py \
             '*.ladruno' \
             tests/test_app_ladruno_pairing_oracle.py \
             src/apeGmsh/results/readers/_ladruno_provenance.py)
@@ -299,8 +297,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libgl1 libegl1 libxkbcommon0 libdbus-1-3 \
-            libfontconfig1 libxcb-cursor0 libglu1-mesa
+            libgl1 libglu1-mesa libfontconfig1
 
       # No extras: the oracle needs the core package (gmsh, h5py, numpy) and pytest.
       - name: Install package (no openseespy)
@@ -314,6 +311,122 @@ jobs:
         env:
           APEGMSH_APP_ORACLE_REQUIRED: "1"
         run: pytest tests/test_app_ladruno_pairing_oracle.py -q -rs -p no:cacheprovider
+
+      # The layer contract at the size of an office model (ADR 0145): the generated model near 100k cells (45 MB, never
+      # committed) through C4 (every layer follows the deformed shape) and O7 (no gesture rebuilds or reallocates).
+      # Exactly two tests must pass: a renamed test would otherwise match nothing and pass.
+      - name: layer contract near 100k cells
+        if: steps.changes.outputs.app == 'true'
+        working-directory: apeGmshViewer
+        env:
+          APEGMSH_LARGE_MODEL: ${{ runner.temp }}/large
+        run: |
+          set -o pipefail
+          python ../scripts/make_viewer_large_model.py "$APEGMSH_LARGE_MODEL" --levels 13 --steps 6
+          node --test --test-reporter=tap --test-name-pattern=large_building \
+            test/contract/layers.test.ts test/contract/incremental.test.ts | tee large.tap
+          grep -qx '# pass 2' large.tap
+
+  # V5 (2026-12-16): apeGmshViewer is the only still renderer, so its stills get
+  # goldens of their own before the VTK stills and their Linux goldens go. The
+  # app cannot draw WebGL2 on an ubuntu runner (#2649, #2656); windows-latest
+  # can (viewer-capture-probe.yml `probe-windows`). The job builds the
+  # win-unpacked app from source and runs the app_capture tests against it;
+  # APEGMSH_APP_CAPTURE_REQUIRED turns a skip (no app, a pixel miss) into a
+  # failure. The same fail-closed paths filter as app-tests; land_pr.py's
+  # CAPTURE_PATHS is its pathspec list.
+  app-capture:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Did the app or the stills path change?
+        id: changes
+        run: |
+          set -euo pipefail
+          echo "capture=true" >> "$GITHUB_OUTPUT"
+          case "${{ github.event_name }}" in
+            pull_request)
+              git fetch -q origin "${{ github.base_ref }}"
+              range="origin/${{ github.base_ref }}...HEAD" ;;
+            push)
+              before="${{ github.event.before }}"
+              if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ]; then
+                echo "no pushed-from commit; running the capture"; exit 0
+              fi
+              range="$before..HEAD" ;;
+            *)
+              echo "${{ github.event_name }}: running the capture"; exit 0 ;;
+          esac
+          # The app, this workflow, the tests and every Python file on the
+          # path from a still verb to the app's command line.
+          changed=$(git diff --name-only "$range" -- apeGmshViewer/ \
+            .github/workflows/tests.yml \
+            tests/app_capture/ \
+            src/apeGmsh/agent_view.py \
+            src/apeGmsh/results/_app_stills.py \
+            src/apeGmsh/results/readers/_ladruno_app.py \
+            src/apeGmsh/results/readers/_ladruno_writer.py)
+          if [ -z "$changed" ]; then
+            echo "capture=false" >> "$GITHUB_OUTPUT"
+            echo "nothing the capture checks changed in $range"
+          else
+            echo "changed in $range:"; echo "$changed"
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.changes.outputs.capture == 'true'
+        with:
+          node-version: '22.18'
+          cache: npm
+          cache-dependency-path: apeGmshViewer/package-lock.json
+
+      - name: Build the win-unpacked app
+        if: steps.changes.outputs.capture == 'true'
+        working-directory: apeGmshViewer
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          npm ci --no-audit --no-fund
+          node scripts/build.mjs
+          npx electron-builder --win --dir --publish never
+
+      - uses: actions/setup-python@v5
+        if: steps.changes.outputs.capture == 'true'
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      # No extras: the stills need the core package (gmsh, h5py, numpy) and Pillow.
+      - name: Install package
+        if: steps.changes.outputs.capture == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . pytest pillow
+
+      - name: app_capture (pytest, apeGmshViewer)
+        if: steps.changes.outputs.capture == 'true'
+        env:
+          APEGMSH_VIEWER: ${{ github.workspace }}/apeGmshViewer/out/installer/win-unpacked/apeGmshViewer.exe
+          APEGMSH_APP_CAPTURE_REQUIRED: "1"
+          APEGMSH_APP_CAPTURE_OUT: ${{ runner.temp }}/app-capture-frames
+        run: pytest -m app_capture tests/app_capture -q -rs -p no:cacheprovider
+
+      # Every downsampled frame the tests drew: the source of a golden (see
+      # tests/app_capture/test_app_golden_stills.py) and the evidence of a miss.
+      - name: Upload the drawn frames
+        if: always() && steps.changes.outputs.capture == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-capture-frames
+          path: ${{ runner.temp }}/app-capture-frames
+          if-no-files-found: warn
 
   static-gates:
     runs-on: ubuntu-latest
@@ -340,7 +453,7 @@ jobs:
       - name: Install package + pinned tooling
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[plot,viewer,dxf]" "mypy==1.20.0" "ruff==0.15.9"
+          pip install -e ".[plot,dxf]" "mypy==1.20.0" "ruff==0.15.9"
 
       - name: ruff (opensees package, hard gate)
         run: ruff check src/apeGmsh/opensees
@@ -378,72 +491,6 @@ jobs:
       - name: App wall lint (scripts/check_app_wall.py)
         run: python scripts/check_app_wall.py
 
-  # Real-window Qt lifecycle tests (ADR 0084 D7, fork F-B). These
-  # tests build actual QtInteractor windows (the legacy ResultsViewer
-  # ones went with that viewer, X3-d #1734); they were deselected by addopts (`-m "not qt"`) and
-  # skipped everywhere because pytest-qt was never installed — the
-  # historical first real run found genuine bugs (ActiveObjects never
-  # seeded), so this lane exists to keep that class visible.
-  #
-  # Discipline mandated by pyproject.toml's qt marker docstring:
-  # one pytest PROCESS per file — QtInteractor windows pollute shared
-  # VTK/Qt state. `xvfb-run -a` per file also gives each a fresh X
-  # server. The job env overrides the workflow-level
-  # QT_QPA_PLATFORM=offscreen: these tests need a real windowing
-  # platform for their GL context.
-  qt-window-tests:
-    runs-on: ubuntu-latest
-    env:
-      QT_QPA_PLATFORM: xcb
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-          cache: pip
-
-      - name: Install apt deps for Qt/VTK + xvfb
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgl1 libegl1 libxkbcommon0 libdbus-1-3 \
-            libfontconfig1 libxcb-cursor0 libglu1-mesa \
-            xvfb libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 \
-            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
-            libxcb-shape0 libxcb-xinerama0
-
-      - name: Install package + pytest-qt
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[plot,viewer,dxf]" pytest pytest-qt
-
-      # Files are discovered, not hardcoded, so a new qt-marked file
-      # joins the lane automatically. All files run even after a
-      # failure; the job fails at the end so one CI run reports the
-      # full per-file picture. The directories searched are the ones
-      # tests/test_qt_lane_coverage.py requires (#1241): a qt-marked
-      # file outside them would run nowhere. tests/sections files
-      # skip unless the platform is offscreen, so they get that
-      # platform per file; everything else keeps the job's xcb.
-      - name: Run qt tests (one process + one X server per file)
-        run: |
-          failed=0
-          for f in $(grep -rl "pytest\.mark\.qt" tests/viewers tests/sections tests/studio --include="*.py" | sort); do
-            echo "::group::${f}"
-            case "${f}" in
-              tests/sections/*) platform=offscreen ;;
-              *) platform=xcb ;;
-            esac
-            # timeout: a test that loses its window-close path hangs
-            # the Qt loop forever (seen on the lane's first run) — cap
-            # each file rather than eating the 6 h job limit.
-            QT_QPA_PLATFORM="${platform}" timeout 300 xvfb-run -a pytest "${f}" -q -rs -p no:cacheprovider -m qt \
-              || { failed=1; echo "::error::qt lane failed in ${f}"; }
-            echo "::endgroup::"
-          done
-          exit "${failed}"
-
   # The curated suite: everything under tests/ except markers that
   # need an OpenSees runtime not installed here. `live` needs
   # openseespy; `subprocess` needs the standalone OPENSEES binary;
@@ -452,14 +499,11 @@ jobs:
   # skip cleanly.
   suite:
     runs-on: ubuntu-latest
-    env:
-      # Mesa is installed; live VTK offscreen must produce a Path.
-      APEGMSH_EXPECT_GL: "1"
-    # A test that blocks (a real Qt window with no display, a lost
-    # close path) otherwise eats the 6 h job limit and reports nothing
+    # A test that blocks (a lost close path, a native hang) otherwise
+    # eats the 6 h job limit and reports nothing
     # — the job stays "in progress" and its logs are unreadable until
     # it ends, so the hang is invisible exactly when you need to see
-    # it. The qt lane already learned this and caps each file at 300 s.
+    # it.
     # 40, not 25: suite wall time on main ran 950-1467 s over 7 runs and
     # run 39168105807 was cancelled at teardown after passing (#2166).
     # #2544: green runs were bimodal, 22-25 or 37-39 min. Two causes: the
@@ -483,12 +527,11 @@ jobs:
           python-version: '3.11'
           cache: pip
 
-      - name: Install apt deps for Qt/VTK
+      - name: Install apt deps for gmsh
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libgl1 libegl1 libxkbcommon0 libdbus-1-3 \
-            libfontconfig1 libxcb-cursor0 libglu1-mesa
+            libgl1 libglu1-mesa libfontconfig1
 
       - name: Install package (no openseespy)
         run: |
@@ -499,25 +542,20 @@ jobs:
           # section-oracle: dev-only PyPI `sectionproperties` oracle (ADR 0078)
           # so the analyzer's package-comparison tests run here instead of
           # being importorskip'd (they stay skipped in every other lane).
-          pip install -e ".[plot,viewer,dxf,partition-pymetis,section-oracle]" pytest
+          pip install -e ".[plot,dxf,partition-pymetis,section-oracle]" pytest
 
       - name: Runner hardware (#2544)
         run: lscpu | grep -E 'Model name|^CPU\(s\)' || true
 
       - name: Run curated suite
         run: |
-          # `not qt` must be repeated here even though pyproject's
-          # addopts already carries it: -m is single-valued, so this
-          # command-line -m REPLACES the addopts one rather than
-          # anding with it. Without it this lane runs the real-window
-          # tests with no X server (QT_QPA_PLATFORM=offscreen is not
-          # enough — `viewer.show()` never returns), which is what
-          # hung the job for 6 h after ADR 0089 landed the first
-          # blocking one. They belong to the qt lane, which gives each
-          # file its own X server and a 300 s cap. `-rs` prints every
-          # skip reason, so a test that stops running shows in the log.
+          # -m is single-valued, so this command-line -m REPLACES
+          # pyproject's addopts one rather than anding with it: the
+          # app_capture tests are selected here and skip, because the
+          # lane sets no $APEGMSH_VIEWER. `-rs` prints every skip
+          # reason, so a test that stops running shows in the log.
           pytest tests -q -rs -p no:cacheprovider \
-            -m "not live and not subprocess and not bench and not qt" \
+            -m "not live and not subprocess and not bench" \
             --durations=30 --durations-min=5
 
   # The `subprocess`-marked tests, which `suite` and `live-stock` both
@@ -540,21 +578,19 @@ jobs:
           python-version: '3.11'
           cache: pip
 
-      - name: Install apt deps for gmsh/VTK
+      - name: Install apt deps for gmsh
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends             libgl1 libegl1 libxkbcommon0 libdbus-1-3             libfontconfig1 libxcb-cursor0 libglu1-mesa
+          sudo apt-get install -y --no-install-recommends             libgl1 libglu1-mesa libfontconfig1
 
       - name: Install package (no openseespy)
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[plot,viewer,dxf]" pytest
+          pip install -e ".[plot,dxf]" pytest
 
       - name: Run subprocess-marked tests
         run: |
-          # -m replaces pyproject's addopts marker expression, so
-          # `not qt` is repeated (a real window would hang here).
-          pytest tests -q -rs -p no:cacheprovider             -m "subprocess and not live and not qt and not bench"
+          pytest tests -q -rs -p no:cacheprovider             -m "subprocess and not live and not bench"
 
   # The `live` surface — every test that drives an OpenSees backend
   # IN PROCESS. No other job runs a single one of them: `suite`
@@ -588,17 +624,16 @@ jobs:
           python-version: '3.12'
           cache: pip
 
-      - name: Install apt deps for Qt/VTK
+      - name: Install apt deps for gmsh
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libgl1 libegl1 libxkbcommon0 libdbus-1-3 \
-            libfontconfig1 libxcb-cursor0 libglu1-mesa
+            libgl1 libglu1-mesa libfontconfig1
 
       - name: Install package + stock openseespy
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[plot,viewer,dxf]" openseespy pytest
+          pip install -e ".[plot,dxf]" openseespy pytest
 
       # The openseespylinux wheel SHIPS its own libblas / liblapack /
       # libgfortran under `openseespylinux/lib`, then wires up nothing:
@@ -650,9 +685,7 @@ jobs:
           # the dying test as the last line instead of an unnamed 66%.
           PYTHONUNBUFFERED: "1"
         run: |
-          # `not qt` must be repeated: -m is single-valued, so this
-          # REPLACES pyproject's addopts -m rather than anding with it
-          # (same trap the `suite` lane documents). `-rs` prints the
+          # `-rs` prints the
           # skip reasons, so a case that quietly stops running here is
           # visible in the log instead of hiding in the skip count.
           #
@@ -664,7 +697,7 @@ jobs:
           # passed test and no failure or error in it.
           rm -f live-stock-junit.xml
           pytest tests -v -p no:cacheprovider -rs \
-            -m "live and not qt and not subprocess and not bench" \
+            -m "live and not subprocess and not bench" \
             --junitxml=live-stock-junit.xml
           python - <<'EOF'
           import os, sys

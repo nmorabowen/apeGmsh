@@ -21,6 +21,9 @@ files:
   - "!node_modules/three/**"
 win:
   target: nsis
+  # The app icon: the Ladruño block rendered from its STL. Rebuild with
+  # `packaging/icon-source/make_icon.sh <ladruno.stl>`.
+  icon: packaging/icon.png
 nsis:
   oneClick: true
   perMachine: false

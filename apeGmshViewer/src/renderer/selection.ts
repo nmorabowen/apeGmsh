@@ -72,27 +72,17 @@ export function selectedPrims(
 
 /**
  * Each selected element's outline (the look of #1308): the edges of its drawn
- * triangles that only one of them has, 6 floats per edge, from the drawn
- * positions `triPos` (9 floats per drawn triangle, drawn order). Edges are
- * keyed by their node-tag pair within one element at a time, so the cost is
- * one small map per element, not one map of coordinate strings for the whole
- * selection (ADR 0138 D8).
+ * triangles that only one of them has, as pairs of drawn vertices (`3 d + k`:
+ * corner k of drawn triangle d), 2 per edge. Edges are keyed by their
+ * node-tag pair within one element at a time, so the cost is one small map
+ * per element, not one map of coordinate strings for the whole selection
+ * (ADR 0138 D8).
  */
-export function elementOutlines(
-  triMap: Int32Array,
-  triElement: Int32Array,
-  selected: Uint8Array,
-  triNodes: Float64Array,
-  triPos: Float32Array,
-): Float32Array {
+export function elementOutlineCorners(triMap: Int32Array, triElement: Int32Array, selected: Uint8Array, triNodes: Float64Array): Int32Array {
   const out: number[] = [];
   const edges = new Map<number | string, { n: number; d: number; k: number }>();
   const flush = () => {
-    for (const e of edges.values()) {
-      if (e.n !== 1) continue;
-      const a = 9 * e.d + 3 * e.k, b = 9 * e.d + 3 * ((e.k + 1) % 3);
-      out.push(triPos[a]!, triPos[a + 1]!, triPos[a + 2]!, triPos[b]!, triPos[b + 1]!, triPos[b + 2]!);
-    }
+    for (const e of edges.values()) if (e.n === 1) out.push(3 * e.d + e.k, 3 * e.d + ((e.k + 1) % 3));
     edges.clear();
   };
   let current = -1;
@@ -113,7 +103,7 @@ export function elementOutlines(
     }
   }
   flush();
-  return new Float32Array(out);
+  return Int32Array.from(out);
 }
 
 /**
@@ -380,9 +370,13 @@ export function fitDistance(radius: number, fovDeg: number, freePx: number, heig
   return (radius / Math.sin(Math.min(half, halfH))) * 1.08;
 }
 
-/** Bytes a mask target of a canvas takes (RGBA8, one texel per device pixel). */
-export function maskBytes(widthPx: number, heightPx: number, pixelRatio: number): number {
-  return Math.round(widthPx * pixelRatio) * Math.round(heightPx * pixelRatio) * 4;
+/**
+ * The size of a canvas's mask target, in texels: one per device pixel (RGBA8,
+ * so 4 bytes each), and never under 1 x 1, which a hidden or unsized canvas
+ * would otherwise ask of the GPU. `SelectionHalo` sizes its mask with it.
+ */
+export function maskSize(widthPx: number, heightPx: number, pixelRatio: number): { w: number; h: number } {
+  return { w: Math.max(1, Math.round(widthPx * pixelRatio)), h: Math.max(1, Math.round(heightPx * pixelRatio)) };
 }
 
 const VERTEX = /* glsl */ `
@@ -467,7 +461,7 @@ export class SelectionHalo {
   }
 
   private fitMask(): void {
-    const w = Math.max(1, Math.round(this.width * this.pixelRatio)), h = Math.max(1, Math.round(this.height * this.pixelRatio));
+    const { w, h } = maskSize(this.width, this.height, this.pixelRatio);
     if (!this.mask) {
       this.mask = new THREE.WebGLRenderTarget(w, h, { depthBuffer: false, stencilBuffer: false });
       this.quad.material.uniforms["tMask"]!.value = this.mask.texture;

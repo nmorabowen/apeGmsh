@@ -7,6 +7,7 @@
 // the run, and for the Steel01 hinge the bilinear law in closed form.
 
 import assert from "node:assert/strict";
+import { touched } from "./sceneFeed.ts";
 import { readFileSync } from "node:fs";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -16,6 +17,8 @@ import { hingeCardKeys, renderHinges } from "../src/panels/hinges.ts";
 import { HINGE_COLUMNS, hingeColumnsOf, openLadruno } from "../src/reader/ladruno.ts";
 import type { ResultsH5 } from "../src/reader/results.ts";
 import { HingesLayer } from "../src/renderer/hinges.ts";
+import { nextSceneInputs, noHeldSources, type SceneInputs } from "../src/renderer/sceneInputs.ts";
+import type { State } from "../src/state/types.ts";
 import { buildHinges3D, HINGE_COLUMN_NAMES, HINGE_NEUTRAL, HINGE_NO_DATA, HINGE_SMART_MAX, HINGE_SMART_MIN, hingeCapacityOf, hingeEndsOf, hingeSitesOf, smartHingeSize } from "../src/state/hinges.ts";
 import { hingeJoinOf, hingeViewOf } from "../src/state/selectors.ts";
 import { spotlightViewOf } from "../src/state/spotlight.ts";
@@ -25,6 +28,9 @@ import { opened, until } from "./contour/harness.ts";
 await h5wasm.ready;
 const H5 = h5wasm as unknown as ResultsH5;
 const fixture = (name: string) => fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
+/** What the mesh draws for `s`, derived as the viewport derives it, incrementally (SceneInputs.drawn keeps its identity while unchanged). */
+let inputs: SceneInputs | null = null;
+const drawnOf = (s: State) => (inputs = nextSceneInputs(inputs, s, h.blobs, noHeldSources())).drawn;
 
 interface Oracle {
   elements: Record<string, number>;
@@ -157,7 +163,7 @@ test("the capacity comes from the hinge's material, and one the app does not rea
 
 test("markers sit on the chord at their hinge's position, neutral with no step", () => {
   const s = reduce(h.store.get(), { type: "setHinges", on: true });
-  const g = buildHinges3D(s, h.blobs, null, null);
+  const g = buildHinges3D(s, h.blobs, null, null, undefined, "every site");
   assert.equal(g.count, 6);
   assert.equal(g.top, null);
   const at = (i: number) => [...g.positions.subarray(i * 3, i * 3 + 3)];
@@ -176,6 +182,30 @@ test("markers sit on the chord at their hinge's position, neutral with no step",
   });
 });
 
+test("#3403: a step that deactivates an element drops its hinges, when only SceneInputs.drawn changed (no step data, same key)", () => {
+  // The mesh phase: the layer reads no hinge values, so its key, data and stage stay put and only the drawn set can
+  // ask for the rebuild. The step's element activity reaches the layer through SceneInputs alone.
+  const s = reduce(reduce(h.store.get(), { type: "setHinges", on: true }), { type: "setPhase", at: { kind: "mesh" } });
+  const dbc = O3.femIds["dbc"]!;
+  const ids = Float64Array.from(Object.values(O3.femIds));
+  const stepWith = (off: number | null) => ({ stage: 0, step: 0, elementActive: { ids, active: Uint8Array.from(ids, (id) => (id === off ? 0 : 1)) } }) as never;
+  const sources = (step: unknown) => ({ ...noHeldSources(), step: () => step as never });
+  const x0 = nextSceneInputs(null, s, h.blobs, sources(stepWith(null)));
+  const layer = new HingesLayer();
+  try {
+    assert.equal(touched(layer, () => layer.sync(s, h.blobs, null, null, x0.drawn)), true);
+    assert.equal(layer.drawn.count, 6, "every element active: every hinge");
+    const x1 = nextSceneInputs(x0, s, h.blobs, sources(stepWith(dbc)));
+    assert.notEqual(x1.drawn, x0.drawn, "the step's activity changed what is drawn");
+    const onDbc = hingeSitesOf(s.decls).sites.filter((x) => x.tag === O3.elements["dbc"]).length;
+    assert.ok(onDbc > 0, "dbc carries hinges");
+    assert.equal(touched(layer, () => layer.sync(s, h.blobs, null, null, x1.drawn)), true, "the drawn set alone redraws the markers");
+    assert.equal(layer.drawn.count, 6 - onDbc, "the deactivated element's hinges are gone");
+  } finally {
+    layer.dispose();
+  }
+});
+
 test("through the app: the switch reads the step, colours the markers, and plots the picked hinge against OpenSees", async () => {
   h.store.dispatch({ type: "setHinges", on: true });
   const last = O3.steps - 1;
@@ -186,16 +216,16 @@ test("through the app: the switch reads the step, colours the markers, and plots
   const join = hingeJoinOf(s0);
   assert.ok(join.ok, "the stamped file joins the model");
   const layer = new HingesLayer();
-  assert.equal(layer.sync(s0, h.blobs, null, step as never), true);
+  assert.equal(touched(layer, () => layer.sync(s0, h.blobs, null, step as never, drawnOf(s0))), true);
   assert.equal(layer.drawn.count, 6);
   assert.equal(layer.drawn.noValue, 0);
-  assert.equal(layer.sync(s0, h.blobs, null, step as never), false, "nothing changed");
+  assert.equal(touched(layer, () => layer.sync(s0, h.blobs, null, step as never, drawnOf(s0))), false, "nothing changed");
   layer.dispose();
 
-  const g = buildHinges3D(reduce(s0, { type: "setHinges", colorBy: "capacity" }), h.blobs, step.hinges!, (d) => (join.ok ? join.byDeclPath.get(d) : undefined));
+  const g = buildHinges3D(reduce(s0, { type: "setHinges", colorBy: "capacity" }), h.blobs, step.hinges!, (d) => (join.ok ? join.byDeclPath.get(d) : undefined), undefined, "every site");
   assert.equal(g.top, 1);
   assert.equal(g.noValue, 0, "every hinge here has a capacity");
-  const none = buildHinges3D(s0, h.blobs, step.hinges!, null);
+  const none = buildHinges3D(s0, h.blobs, step.hinges!, null, undefined, "every site");
   assert.equal(none.noValue, 6, "unjoined results colour nothing");
   assert.deepEqual([...none.colors.subarray(0, 3)].map((c) => Number(c.toFixed(4))), HINGE_NO_DATA.map((c) => Number(c.toFixed(4))));
 
@@ -236,12 +266,12 @@ test("playback may skip steps: markers and the plot show the step on screen, wha
     const v = hingeViewOf(s);
     assert.equal(v.chart!.step, k);
     close(v.chart!.curve.moment[k]!, live[k]![1]!, `the plot's Mz_i at step ${k}`);
-    assert.equal(layer.sync(s, h.blobs, null, step as never), true, `step ${k} redraws`);
+    assert.equal(touched(layer, () => layer.sync(s, h.blobs, null, step as never, drawnOf(s))), true, `step ${k} redraws`);
     assert.equal(layer.drawn.noValue, 0);
   }
   // A step still on its way keeps the last markers; it never paints another step's values as this one's.
   const waiting = reduce(h.store.get(), { type: "setPhase", at: { kind: "results", stage: 0, step: 5 } });
-  assert.equal(layer.sync(waiting, h.blobs, null, null), false);
+  assert.equal(touched(layer, () => layer.sync(waiting, h.blobs, null, null, drawnOf(waiting))), false);
   layer.dispose();
   h.store.dispatch({ type: "setHinges", colorBy: "rotation", element: null });
 });
@@ -358,11 +388,11 @@ test("an automatic size is chosen for the model, a user's stays until auto, and 
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(h.store.get().hinges.size, 5, "switching off and on keeps the user's size");
   const layer = new HingesLayer();
-  layer.sync(h.store.get(), h.blobs);
+  layer.sync(h.store.get(), h.blobs, null, null, drawnOf(h.store.get()));
   assert.equal(layer.drawn.size, 5);
   h.store.dispatch({ type: "setHinges", size: 999 });
   assert.equal(h.store.get().hinges.size, 24, "clamped to the slider's range");
-  assert.equal(layer.sync(h.store.get(), h.blobs), true, "the new size reaches the markers");
+  assert.equal(touched(layer, () => layer.sync(h.store.get(), h.blobs, null, null, drawnOf(h.store.get()))), true, "the new size reaches the markers");
   assert.equal(layer.drawn.size, 24);
   layer.dispose();
   h.store.dispatch({ type: "setHinges", size: null });
@@ -392,7 +422,7 @@ test("a stage without hingeSummary says so by name, and the markers still come f
   const s = { ...other, results: { ...other.results!, stages: [{ ...stage, hinges: 0 }] } };
   assert.ok(hingeViewOf(s).notes.some((n) => n.includes("does not record hingeSummary")));
   assert.equal(hingeViewOf(s).chart, null);
-  assert.equal(buildHinges3D(s, h.blobs, null, null).count, 6);
+  assert.equal(buildHinges3D(s, h.blobs, null, null, undefined, "every site").count, 6);
 });
 
 test("the material chain follows the hinge flags to the right family", () => {

@@ -54,8 +54,9 @@ Assemble several saved files: `from apeGmsh.assembly import Assembly`
 (`instance` / `tie` / `bridge`, compose.md).
 
 Optional extras (pip): `matplotlib` (plots), `openseespy` (analysis),
-`[viewer]` extra = `trame`+`ipywidgets` (web viewers), `pyvista` +
-`PySide6` + `vtk` + `qtpy` (Qt viewers), `ezdxf` (DXF).
+`ezdxf` (DXF). The `[viewer]` extra (`trame`, `ipywidgets`, `pyvista`,
+`PySide6`, `vtk`, `qtpy`) serves the Qt/PyVista viewers, which are being
+retired (2026-12-16); the viewer is the apeGmshViewer app (`viewer.md`).
 
 ## Top-level composites on `g`
 
@@ -94,7 +95,7 @@ Sub-composite-only forms (no top-level shortcuts):
 ## `g.model` — geometry (OCC kernel)
 
 `g.model.sync()` — flush OCC (rarely needed; most methods auto-sync).
-`g.model.viewer()` opens the Qt viewer; `g.model.gui()` opens the
+`g.model.viewer()` (Qt, retiring: apeGmsh is code first, no replacement) exists on `main` for now; `g.model.gui()` opens the
 native Gmsh FLTK window; `g.model.launch_picker()` opens FLTK with
 labels on. Sub-composites: `geometry`, `boolean`, `transforms`, `io`,
 `queries` (`src/apeGmsh/core/Model.py:78-82`), plus `g.model.select()`.
@@ -269,9 +270,9 @@ The entity family's box is closed `[lo, hi]` and rejects `inclusive=`
 
 ## `g.mesh` — meshing
 
-`g.mesh.viewer(**kw)` and `g.mesh.render(...)`
-are the flat entry points (there is no `g.mesh.results_viewer` — the
-post-solve door is `results.viewer()`, see `results.md`). Everything
+`g.mesh.viewer()` (apeGmshViewer on a temporary `model.h5`) and `g.mesh.render(...)`
+are the flat entry points (there is no `g.mesh.results_viewer`; the
+viewer for results is apeGmshViewer, `viewer.md`). Everything
 else lives in sub-composites: `generation`, `sizing`, `field`,
 `structured`, `editing`, `queries`, `partitioning`, `recipe`.
 
@@ -280,7 +281,7 @@ else lives in sub-composites: `generation`, `sizing`, `field`,
 ```
 generate(dim=3)        set_order(order)   # 1 or 2
 refine()               optimize(method="Netgen", dim=-1)
-set_algorithm(algo)    set_algorithm_by_physical(pg_name, algo, *, dim=None)
+set_algorithm(tag, algo, *, dim=2)   # tag: int, label or PG name; dim=3 is global
 ```
 `Algorithm2D` / `Algorithm3D`: `from apeGmsh import Algorithm2D, Algorithm3D`.
 
@@ -500,7 +501,7 @@ sec.geometric()   # A, centroid, EIxx_c…, principal axes, Z moduli
 sec.warping()     # GJ, shear centre, EGamma, GAs_* (FE solve, memoized)
 sec.plastic()     # plastic centroids, Mp_*, shape factors (needs fy)
 sec.stress(N=, Vx=, Vy=, Mxx=, Myy=, Mzz=).plot("von_mises")
-sec.summary(); sec.plot_section(); sec.viewer(blocking=False)  # Qt inspector
+sec.summary(); sec.plot_section()
 ```
 
 Naming law: rigidity-form fields (`EA`, `EIxx_c`, `GJ`, `GAs_y`,
@@ -512,12 +513,12 @@ Omit `materials=` entirely for geometric-only mode (classic numbers).
 
 ## `SectionDocument` — declarative sections + builder (ADR 0080)
 
-Versioned JSON describing one section; `launch_builder()` is an editor
-for it (parity law: every GUI action is a document mutation).
+Versioned JSON describing one section, built in code (the Qt builder
+left in V5).
 
 ```python
 from apeGmsh.sections import (
-    SectionDocument, launch_builder, moment_curvature, handoff_snippet,
+    SectionDocument, moment_curvature, handoff_snippet,
 )
 doc = SectionDocument.new(name="col500", kind="fiber")   # or "continuum"
 doc.set_material("bars", uniaxial=("Steel01", {"fy": 420.0, "E": 200e3, "b": 0.01}))
@@ -628,7 +629,6 @@ interface(master, slave, *, normal, tangential, thickness, tolerance=1e-6, slave
 #   normal=NormalLaw(kind="ent"|"epp_gap"|"elastic", k_per_area, tau_b_n=None, gap=None)
 #   tangential=TangentialLaw(kind="epp"|"elastic", k_per_area, tau_b=None)
 #   from apeGmsh import NormalLaw, TangentialLaw
-mortar(master_label, slave_label, *, eps_n="auto", outward, ...)   # DEPRECATED alias → contact(formulation="mortar", tie=True)
 
 # Fork coupling elements (RBE2 / RBE3) — shared control knobs:
 kinematic_coupling(master_label, slave_label, *, master_point=(0,0,0), dofs=None,   # RBE2 → LadrunoKinematicCoupling (tag 33012)
@@ -706,9 +706,9 @@ mesh, `kn` required; use it for a rigid floor/wall. Staged-partitioned
 `contact_plane` fails loud (#768). `g.embed(host, nodes, *, k=, k_alpha=,
 enforce="penalty"|"al", explicit=False, dtcr=, staged=True, ...)` is a
 node-to-host embed tie (`LadrunoEmbeddedNode`). All **emit on any build but
-run only on the Ladruno fork**. `mortar()` is now a deprecated alias
-delegating to `contact(formulation="mortar", tie=True)` (emits
-`DeprecationWarning`; `outward=` is **required**). Contact records persist to
+run only on the Ladruno fork**. A mortar mesh-tie is
+`contact(formulation="mortar", tie=True, outward=...)` (`outward=` is
+**required**; there is no `mortar()` verb). Contact records persist to
 the neutral `model.h5` (`/contacts`, base schema 2.21.0; `cell` 2.23.0,
 edge-edge fields 2.25.0); contact planes to `/contact_planes` (2.24.0); embed
 ties to `/embed_ties` (2.22.0).
@@ -767,7 +767,7 @@ both "not in contact" and "no engine", so gate on `info.total_contacts` and
 mortar-only model reads `n_contacts == 0` (measured, fork `b17e8bd82`); and a
 released **3D** pair reports its last-active force forever (known deferred fork
 defect; the 2D lane has the fix).
-`# src/apeGmsh/core/ConstraintsComposite.py:624 (contact), :989 (contact_plane), :2865 (mortar); EmbedmentsComposite.py:129 (embed); _kernel/geometry/_boundary_chain.py (2D chain + winding)`
+`# src/apeGmsh/core/ConstraintsComposite.py:624 (contact), :989 (contact_plane); EmbedmentsComposite.py:129 (embed); _kernel/geometry/_boundary_chain.py (2D chain + winding)`
 
 **Interface springs (ADR 0093) — the only NON-BOND in `g.constraints`.**
 `interface()` emits one **stock-OpenSees** `zeroLength` per coincident
@@ -1050,9 +1050,9 @@ env.labels / env.physical_groups / env.phase / env.unnamed
 fem = g.mesh.queries.get_fem_data(dim=3)
 fem.info / fem.nodes / fem.elements / fem.inspect / fem.mesh_selection
 fem.assess() / fem.render("mesh.png")     # verdict + mesh still (apeGmshViewer on Windows); see assess.md
-results.assess(figures=True)              # + render_pack; apegmsh-view/1 on Windows, VTK on Linux
-results.render("uz.png", view="contour")  # mesh|contour|deformed (+reactions on Linux); assess.md
-results.path                              # read-only Path of the source file (a .ladruno: what Windows stills draw), or None
+results.assess(figures=True)              # + render_pack; apegmsh-view/1 (apeGmshViewer)
+results.render("uz.png", view="contour")  # mesh|contour|deformed; assess.md
+results.path                              # read-only Path of the source file (a .ladruno: what the stills draw), or None
 
 FEMData.from_gmsh(dim=3, session=g, ndf=6, remove_orphans=False)
 FEMData.from_msh("bridge.msh", dim=2)

@@ -160,6 +160,7 @@ from apeGmsh.opensees._internal.schema_version import (
     _ZONE_KEY,
     ASSEMBLY,
     ASSEMBLY_KEY,
+    BUILDING,
     COMBINATIONS,
     COMBINATIONS_KEY,
     ENTITIES,
@@ -189,6 +190,7 @@ from apeGmsh.opensees._internal.schema_version import (
     validate_zone_version,
 )
 from tests.fixtures.schema import (
+    BUILDING_FLOOR,
     COMBINATIONS_CURRENT,
     COMBINATIONS_FLOOR,
     ENTITIES_CURRENT,
@@ -451,6 +453,7 @@ def test_reader_version_reflects_writer_constants() -> None:
     from apeGmsh.opensees._internal.schema_version import (
         ASSEMBLY_SCHEMA_FLOOR,
         ASSEMBLY_SCHEMA_VERSION,
+        BUILDING_SCHEMA_FLOOR,
         SEQUENCE,
         COMBINATIONS_SCHEMA_FLOOR,
         ENTITIES_SCHEMA_FLOOR,
@@ -497,6 +500,8 @@ def test_reader_version_reflects_writer_constants() -> None:
         SPECTRA: (SPECTRA_SCHEMA_FLOOR, SPECTRA_FLOOR),
         # ADR 0130 (VU8 #2692): /entities, at its first version.
         ENTITIES: (ENTITIES_SCHEMA_FLOOR, ENTITIES_FLOOR),
+        # ADR 0143 Amendment 1 (S2a): /building, at its first version.
+        BUILDING: (BUILDING_SCHEMA_FLOOR, BUILDING_FLOOR),
     }
     assert set(writer_floors) == set(_ZONE_KEY)
     for zone, (writer_floor, fixture_floor) in writer_floors.items():
@@ -847,10 +852,10 @@ def test_single_stamp_file_fallback_lineage_is_envelope(tmp_path: Any) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_opensees_reader_version_is_2_40_0() -> None:
-    """Schema 2.40.0 — a stage block stores the ``equationConstraint``
-    lines of the equation ties it claims (#2448)."""
-    assert reader_version(OPENSEES) == SchemaVersion(2, 40, 0)
+def test_opensees_reader_version_is_2_41_0() -> None:
+    """Schema 2.41.0 — ``nodes_ndf`` lists the declared nodes only, and the
+    optional ``/opensees/geometry_nodes`` group lists the others."""
+    assert reader_version(OPENSEES) == SchemaVersion(2, 41, 0)
 
 
 def test_constraints_group_present_when_emitted(tmp_path: Any) -> None:
