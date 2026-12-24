@@ -830,8 +830,8 @@ def test_only_a_contact_slave_leaves_out_a_node_of_a_curve_with_ends(
         assert slaves == nodes and not warned
         return
     assert slaves == left
-    # Gmsh may have moved the node, so it says what it leaves out.
-    assert len(warned) == bool(n_parts)
+    # On a plain mesh too, it says what it leaves out.
+    assert len(warned) == 1
     assert all("of Curve 50 on another entity, so they are left out (1 in"
                in text for text in warned)
 
@@ -1022,7 +1022,7 @@ def test_a_contact_slave_on_a_changed_mesh(g, build, partition):
         # partition() moved the node of the crack onto the curve
         assert not left and not warned
     else:
-        assert len(left) == 1 and len(warned) == bool(partition)
+        assert len(left) == 1 and len(warned) == 1
 
 
 def test_a_slave_curve_without_own_nodes_gives_those_of_its_elements(g):

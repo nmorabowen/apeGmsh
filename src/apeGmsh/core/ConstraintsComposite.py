@@ -55,6 +55,7 @@ from apeGmsh._kernel._coupling_control import CouplingControl
 from apeGmsh._kernel.resolvers._constraint_resolver import (
     ConstraintResolver,
     collapse_periodic_pairs,
+    not_host_nodes,
 )
 from apeGmsh._kernel.resolvers._constraint_resolver._footprint import (
     polygon_frame,
@@ -2088,7 +2089,9 @@ class ConstraintsComposite(_DeclarationsMixin):
         curves alike, so as a slave they miss a node that it puts on
         another entity: an end, in a mesh that does not record the ends
         (a ``.msh`` file of version 2.2, the STKO import), and a node
-        that ``remove_duplicate_nodes()`` merged or ``crack()`` added.
+        that ``remove_duplicate_nodes()`` merged or ``crack()`` moved: the
+        tip for a lip, and the mouth for an edge that starts there.  A
+        warning names each node that is left out.
         A master keeps them all, as the targets of the other verbs do.
         """
         nodes = mesh.nodes(entities, f"{kind} {role} {label!r}",
@@ -3399,8 +3402,9 @@ class ConstraintsComposite(_DeclarationsMixin):
         is decomposed.
 
         The resolver automatically drops embedded nodes that
-        coincide with host element corners, since those are
+        are nodes of the host elements, since those are
         already rigidly attached through shared connectivity.
+        It warns when that leaves none.
 
         Parameters
         ----------
@@ -3798,10 +3802,10 @@ class ConstraintsComposite(_DeclarationsMixin):
 
         Explicit ``{role}_entities`` win.  A labelled ``g.decouple_node``
         (ADR 0049 OQ2) resolves to the singleton ``{tag}`` *before* the
-        Part ``node_map`` lookup so a Part bbox that swallows the knot
-        cannot shadow the explicit name.  Otherwise the part ``label``'s
-        node set is taken from ``node_map``; a *known* Part with an empty
-        entry raises (a meshing error).  A label that is not a Part falls
+        Part ``node_map`` lookup so a Part of the same name cannot shadow
+        it.  Otherwise the part ``label``'s node set is taken from
+        ``node_map``; a *known* Part with an empty entry raises (a
+        meshing error).  A label that is not a Part falls
         back to the shared label→PG resolver so physical-group models can
         constrain without Parts.  A missing/empty result always raises
         rather than silently binding every node in the model.
@@ -3830,7 +3834,7 @@ class ConstraintsComposite(_DeclarationsMixin):
                     f"g.decouple_node?"
                 )
             return {tag}
-        nodes = node_map.get(label)
+        nodes = node_map[label] if label in node_map else None
         if nodes:
             return nodes
         parts = getattr(self._parent, "parts", None)
@@ -3899,7 +3903,7 @@ class ConstraintsComposite(_DeclarationsMixin):
         if selected:
             return self._faces_from_dimtags(
                 selected, kind, role, mesh, source=f"{role}_entities={selected!r}")
-        faces = face_map.get(label)
+        faces = face_map[label] if label in face_map else None
         if faces is not None and faces.size:
             return faces
         parts = getattr(self._parent, "parts", None)
@@ -3921,6 +3925,28 @@ class ConstraintsComposite(_DeclarationsMixin):
                 f"{role}_entities=.") from None
         return self._faces_from_dimtags(
             dimtags, kind, role, mesh, source=f"label {label!r}")
+
+    def _resolve_tied_nodes(self, defn, node_map, face_map, all_nodes, mesh):
+        """The slave nodes of a surface tie.
+
+        A part with solids gives those of its surface, not the ones
+        inside: the faces of the solids, and its shells and curves.
+        """
+        nodes = self._resolve_nodes(
+            defn.slave_label, "slave", defn, node_map, all_nodes, mesh)
+        parts = getattr(self._parent, "parts", None)
+        inst = getattr(parts, "_instances", {}).get(defn.slave_label)
+        if (inst is None or getattr(defn, "slave_entities", None)
+                or self._decoupled_def_for(defn.slave_label) is not None):
+            return nodes
+        made_of = parts._made_of(inst)
+        if all(d < 3 for d, _ in made_of):
+            return nodes
+        faces = self._resolve_faces(
+            defn.slave_label, "slave", defn, face_map, mesh)
+        others = mesh.nodes([e for e in made_of if e[0] < 3],
+                            f"Target {defn.slave_label!r}")
+        return nodes & {*faces.ravel().tolist(), *others.tolist()}
 
     def _resolve_node_pair(self, resolver, defn, node_map, face_map, all_nodes, mesh):
         m = self._resolve_nodes(defn.master_label, "master", defn, node_map, all_nodes, mesh)
@@ -3957,14 +3983,14 @@ class ConstraintsComposite(_DeclarationsMixin):
         if getattr(defn, "method", "collocation") == "mortar":
             s_faces = self._resolve_faces(defn.slave_label, "slave", defn, face_map, mesh)
             return resolver.resolve_tie_mortar(defn, m_faces, s_faces)
-        s_nodes = self._resolve_nodes(defn.slave_label, "slave", defn, node_map, all_nodes, mesh)
+        s_nodes = self._resolve_tied_nodes(defn, node_map, face_map, all_nodes, mesh)
         return resolver.resolve_tie(defn, m_faces, s_nodes)
 
     def _resolve_face_both(self, resolver, defn, node_map, face_map, all_nodes, mesh):
         m_faces = self._resolve_faces(defn.master_label, "master", defn, face_map, mesh)
         s_faces = self._resolve_faces(defn.slave_label, "slave", defn, face_map, mesh)
         m_nodes = self._resolve_nodes(defn.master_label, "master", defn, node_map, all_nodes, mesh)
-        s_nodes = self._resolve_nodes(defn.slave_label, "slave", defn, node_map, all_nodes, mesh)
+        s_nodes = self._resolve_tied_nodes(defn, node_map, face_map, all_nodes, mesh)
         method = getattr(resolver, _RESOLVER_METHOD[type(defn)])
         return method(defn, m_faces, s_faces, m_nodes, s_nodes)
 
@@ -4048,10 +4074,11 @@ class ConstraintsComposite(_DeclarationsMixin):
                 f"(is the embedded geometry meshed?). The constraint "
                 f"cannot be built; fix the mesh rather than skipping.")
 
-        # Don't embed a node that coincides with a host corner — it's
-        # already rigidly attached via shared connectivity.
-        host_corner_nodes = set(int(t) for t in np.unique(host_elems))
-        embedded_nodes = embedded_nodes - host_corner_nodes
+        # Don't embed a node of the host's own elements, corner or
+        # midside — it's already attached via shared connectivity.
+        embedded_nodes = not_host_nodes(defn, embedded_nodes, mesh.nodes(
+            [e for e in host_entities if e[0] >= 2],
+            f"embedded host {defn.master_label!r}"))
 
         return resolver.resolve_embedded(defn, host_elems, embedded_nodes)
 
@@ -4069,12 +4096,7 @@ class ConstraintsComposite(_DeclarationsMixin):
         import gmsh
         parts = getattr(self._parent, "parts", None)
         if parts is not None and label in getattr(parts, "_instances", {}):
-            inst = parts._instances[label]
-            return [
-                (int(dim), int(tag))
-                for dim, tags in inst.entities.items()
-                for tag in tags
-            ]
+            return parts._made_of(parts._instances[label])
         # Physical-group fallback (single-dim by construction).
         ents: list[tuple[int, int]] = []
         pg_dims: set[int] = set()

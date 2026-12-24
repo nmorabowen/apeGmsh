@@ -2659,13 +2659,13 @@
       "symbol": "g.parts.add_station_soil_box"
     },
     "g.parts.build_face_map": {
-      "doc": "Partition surface elements by instance node ownership.",
+      "doc": "The surface elements of each part of *node_map*.",
       "signature": "build_face_map(node_map: 'dict[str, set[int]]') -> 'dict[str, np.ndarray]'",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.parts.build_face_map"
     },
     "g.parts.build_node_map": {
-      "doc": "Partition mesh nodes by instance bounding box.",
+      "doc": "The mesh nodes of each part: ``{label: {node_tag, ...}}``.",
       "signature": "build_node_map(node_tags: 'np.ndarray', node_coords: 'np.ndarray') -> 'dict[str, set[int]]'",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.parts.build_node_map"

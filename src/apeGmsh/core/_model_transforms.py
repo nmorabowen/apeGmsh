@@ -7,6 +7,7 @@ import gmsh
 
 from ._helpers import Tag, DimTag, resolve_to_dimtags
 from .Labels import pg_preserved_identity
+from ._parts_fragmentation import parts_told
 from apeGmsh._types import EntityRefs
 
 if TYPE_CHECKING:
@@ -65,9 +66,12 @@ class _Transforms:
             g.model.transforms.translate("col.body", 0, 0, 5)
         """
         with pg_preserved_identity():
-            gmsh.model.occ.translate(self._resolve_dt(tags, dim), dx, dy, dz)
-            if sync:
-                gmsh.model.occ.synchronize()
+            dts = self._resolve_dt(tags, dim)
+            with parts_told(self._model._parent, dts,
+                            "g.model.transforms.translate()", "move"):
+                gmsh.model.occ.translate(dts, dx, dy, dz)
+                if sync:
+                    gmsh.model.occ.synchronize()
         self._model._log(f"translate by ({dx}, {dy}, {dz})")
         return self
 
@@ -92,14 +96,17 @@ class _Transforms:
         ``g.model.transforms.rotate(box, math.pi / 4, az=1)``
         """
         with pg_preserved_identity():
-            gmsh.model.occ.rotate(
-                self._resolve_dt(tags, dim),
-                cx, cy, cz,
-                ax, ay, az,
-                angle,
-            )
-            if sync:
-                gmsh.model.occ.synchronize()
+            dts = self._resolve_dt(tags, dim)
+            with parts_told(self._model._parent, dts,
+                            "g.model.transforms.rotate()", "move"):
+                gmsh.model.occ.rotate(
+                    dts,
+                    cx, cy, cz,
+                    ax, ay, az,
+                    angle,
+                )
+                if sync:
+                    gmsh.model.occ.synchronize()
         self._model._log(
             f"rotate {math.degrees(angle):.2f}\u00b0 about axis=({ax},{ay},{az}) "
             f"through ({cx},{cy},{cz})"
@@ -125,13 +132,16 @@ class _Transforms:
         ``g.model.transforms.scale(box, 2, 2, 2)``   # uniform double
         """
         with pg_preserved_identity():
-            gmsh.model.occ.dilate(
-                self._resolve_dt(tags, dim),
-                cx, cy, cz,
-                sx, sy, sz,
-            )
-            if sync:
-                gmsh.model.occ.synchronize()
+            dts = self._resolve_dt(tags, dim)
+            with parts_told(self._model._parent, dts,
+                            "g.model.transforms.scale()", "move"):
+                gmsh.model.occ.dilate(
+                    dts,
+                    cx, cy, cz,
+                    sx, sy, sz,
+                )
+                if sync:
+                    gmsh.model.occ.synchronize()
         self._model._log(f"scale ({sx},{sy},{sz}) about ({cx},{cy},{cz})")
         return self
 
@@ -153,9 +163,12 @@ class _Transforms:
         ``g.model.transforms.mirror(box, 1, 0, 0, 0)``   # reflect through YZ plane
         """
         with pg_preserved_identity():
-            gmsh.model.occ.mirror(self._resolve_dt(tags, dim), a, b, c, d)
-            if sync:
-                gmsh.model.occ.synchronize()
+            dts = self._resolve_dt(tags, dim)
+            with parts_told(self._model._parent, dts,
+                            "g.model.transforms.mirror()", "move"):
+                gmsh.model.occ.mirror(dts, a, b, c, d)
+                if sync:
+                    gmsh.model.occ.synchronize()
         self._model._log(f"mirror through plane {a}x + {b}y + {c}z + {d} = 0")
         return self
 

@@ -64,20 +64,34 @@ The rule also holds for a mesh that you edited. After
 nodes they share. After `g.mesh.editing.crack()` a target beside the crack gives
 the nodes of its own side only.
 
+A part gives the nodes of its own points, curves, surfaces and solids, the same
+as a physical group of them. Other nodes that lie in its bounding box are not
+its own. After `fragment_all()` two parts that touch share the nodes of the
+joint, and both give them.
+
+A node is never tied to itself, nor to a face that uses it. If the two sides of
+a constraint share nodes, those are left out with a warning. If nothing is left
+to tie, the constraint raises: the mesh has joined the two sides already. In
+`rigid_link`, `kinematic_coupling`, `rigid_body` and `node_to_surface` the master
+node may be on the slave face, and is left out without a warning. `embedded`
+leaves out the nodes of its host, and warns only if no others are left.
+
 There is one exception: a **curve on the slave side** of `contact`,
 `contact_plane` or `interface`. It leaves out a node that its elements use but
 that Gmsh puts on another entity. With a curve built by hand you can so keep a
 node out of the contact. Gmsh shows some other curves the same way, and as a
-slave they miss a node without a warning:
+slave they miss a node that belongs to them. A warning names the node and the
+curve:
 
 - after `remove_duplicate_nodes()`, a corner that was merged into the other
   part;
-- after `crack()`, the end where the crack opens;
+- after `crack()`, the tip of the crack for a lip, and for an edge that starts
+  at the mouth, its end there;
 - in a mesh that does not record the ends of its curves (a `.msh` file of
   version 2.2, the STKO import), an end.
 
-`partition()` can move such a node onto the curve, and then it comes back. If
-it does not, a warning names it.
+`partition()` can move such a node onto the curve, and then it comes back
+without a warning.
 
 Then the third stage happens without you: the typed `apeSees(fem)` bridge reads
 those records and **emits the solver commands automatically** — `equalDOF`,

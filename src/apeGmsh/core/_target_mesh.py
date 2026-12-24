@@ -128,8 +128,9 @@ class TargetMesh:
         gives only those nodes of its elements that Gmsh puts on it and on its
         ends, if there are any.  Gmsh shows other curves alike, and they miss
         a node too: one whose ends the mesh does not record, and one that
-        ``remove_duplicate_nodes()`` or ``crack()`` changed.  See
-        :meth:`_own_nodes` for a partitioned mesh.
+        ``remove_duplicate_nodes()`` or ``crack()`` changed.  So this warns of
+        the nodes it leaves out.  See :meth:`_own_nodes` for a partitioned
+        mesh.
         """
         named = self._named(dts, what)
         top = _mesh_dim()
@@ -147,6 +148,7 @@ class TargetMesh:
             return self._own_nodes(loose, ids, what) if loose else ids
         blocks: list[np.ndarray] = []
         rest: list[np.ndarray] = []
+        off: dict[int, list[np.ndarray]] = {}
         bare: dict[DimTag, None] = {}
         for (d, t), ps in parts.items():
             found = gmsh.model.mesh.getNodes(
@@ -156,7 +158,7 @@ class TargetMesh:
             if read and all(read):
                 found = found[np.isin(found, _joined(conn))]
                 if own_curves and d == 1 and len(found):
-                    conn = []
+                    off[t], conn = conn, []
             for (pd, pt), types in zip(ps, read):
                 if types:
                     continue
@@ -176,6 +178,11 @@ class TargetMesh:
                 _message(what, list(bare), "nodes may be missing"),
                 TargetWithoutElementsWarning, stacklevel=2)
         ids, first = np.unique(_joined(blocks + rest), return_index=True)
+        _warn_left_out(off, ids, what, (
+            "A curve built by hand can do this on purpose. Otherwise the "
+            "nodes are missing: remove_duplicate_nodes() and crack() put "
+            "them there, and a mesh from a .msh file of version 2.2 or from "
+            "STKO does not say which points end a curve."))
         return ids[np.argsort(first)]
 
     def _own(self, entity: DimTag) -> tuple[DimTag, ...]:
@@ -238,19 +245,10 @@ class TargetMesh:
                 conn = conn[on]
             kept.append(conn)
         ids = np.unique(_joined(kept))
-        lost = {t: np.setdiff1d(_joined(nodes), ids) for t, nodes in off.items()}
-        lost = {t: nodes for t, nodes in lost.items() if len(nodes)}
-        if lost:
-            out = np.unique(_joined(list(lost.values())))
-            names = ", ".join(f"Curve {t}" for t in sorted(lost)[:10])
-            names += ", ..." * (len(lost) > 10)
-            warnings.warn(
-                f"{what}: Gmsh puts nodes {out[:10].tolist()} of {names} on "
-                f"another entity, so they are left out ({len(out)} in all). "
-                f"After partition() Gmsh no longer knows if a node was left "
-                f"out of its curve on purpose. Compare with the same model "
-                f"without partitions.",
-                UserWarning, stacklevel=3)
+        _warn_left_out(off, ids, what, (
+            "After partition() Gmsh no longer knows if a node was left out "
+            "of its curve on purpose. Compare with the same model without "
+            "partitions."))
         return ids
 
     def _partitioned(self, meshed: Iterable[DimTag],
@@ -272,6 +270,22 @@ class TargetMesh:
                 continue
             raise _refusal(what, d, t)
         return [conn for blocks in read.values() for conn in blocks]
+
+
+def _warn_left_out(off: dict[int, list[np.ndarray]], ids: np.ndarray,
+                   what: str, why: str) -> None:
+    """Warn of the nodes in *off*, ``{curve: node arrays}``, that are not in
+    *ids*."""
+    lost = {t: np.setdiff1d(_joined(nodes), ids) for t, nodes in off.items()}
+    lost = {t: nodes for t, nodes in lost.items() if len(nodes)}
+    if lost:
+        out = np.unique(_joined(list(lost.values())))
+        names = ", ".join(f"Curve {t}" for t in sorted(lost)[:10])
+        names += ", ..." * (len(lost) > 10)
+        warnings.warn(
+            f"{what}: Gmsh puts nodes {out[:10].tolist()} of {names} on "
+            f"another entity, so they are left out ({len(out)} in all). {why}",
+            UserWarning, stacklevel=4)
 
 
 def _mesh_dim() -> int:
