@@ -4088,7 +4088,7 @@ class ConstraintsComposite(_DeclarationsMixin):
         import gmsh
         parts = getattr(self._parent, "parts", None)
         if parts is not None and label in getattr(parts, "_instances", {}):
-            return parts._own_entities(parts._instances[label])
+            return parts._made_of(parts._instances[label])
         # Physical-group fallback (single-dim by construction).
         ents: list[tuple[int, int]] = []
         pg_dims: set[int] = set()
