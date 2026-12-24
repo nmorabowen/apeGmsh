@@ -357,6 +357,9 @@ class NearField:
     ``couple="embedded"`` declares ``g.constraints.embedded`` (the near-field
     interface nodes into the lattice hole faces: ``ASDEmbeddedNodeElement``,
     as the rev2_m36 decks); ``None`` leaves the coupling to the caller.
+    On the vertical faces of the hole the bridge gives each of those elements
+    a fourth retained node, a corner of the lattice solid behind the face:
+    with three the element's weights are wrong there (#3547).
     """
 
     lo: tuple[float, float, float]

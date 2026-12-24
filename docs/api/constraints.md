@@ -217,7 +217,9 @@ three-node form uses wrong weights there. A shell host has no such
 corner: the build stops and names the constraint. Set `rotational=True`
 if the embedded nodes have 6 DOFs: that form is right without a solid.
 Otherwise use `g.constraints.tie(..., enforce="equation")`, which ties
-translations only.
+translations only. Between shells,
+`rotational=True` softens once the host elements are smaller than the shell
+thickness ([Constraints guide](../concepts/constraints.md)).
 
 | Gmsh etype       | Code  | Host-side decomposition                                  |
 | ---------------- | ----- | -------------------------------------------------------- |
