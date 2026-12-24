@@ -109,9 +109,8 @@ class TargetMesh:
             # a curve covers the partition entities cut from it
             loose = [e for e in loose
                      if e not in self._source or self._source[e] not in loose]
-            return np.unique(_joined(self._partitioned(meshed, what)
-                                     + [self._own_nodes(e, what)
-                                        for e in loose]))
+            ids = np.unique(_joined(self._partitioned(meshed, what)))
+            return self._own_nodes(loose, ids, what) if loose else ids
         blocks = []
         own: set[DimTag] = set()
         for d, t in named:
@@ -174,30 +173,37 @@ class TargetMesh:
         return entity[0] == 1 and not _boundary(
             [self._source.get(entity, entity)])
 
-    def _own_nodes(self, curve: DimTag, what: str) -> np.ndarray:
-        """``own_curves`` of a partitioned mesh, for a curve without ends.
+    def _own_nodes(self, curves: list[DimTag], others: np.ndarray,
+                   what: str) -> np.ndarray:
+        """``own_curves`` of a partitioned mesh, for *curves* without ends.
 
         ``partition()`` puts each node on the first entity whose elements use
-        it, so a node that was left out may now be on the curve, and one that
-        was not may be on another curve.  Where the two disagree this warns.
+        it, so a node that was left out may now be on its curve, and one that
+        was not may be on another.  This warns of the nodes it leaves out;
+        *others* are nodes that the target has anyway.
         """
         from apeGmsh.mesh._fem_extract import _model_entity
 
-        conn = np.unique(_joined(self._partitioned([curve], what)))
-        source = self._source.get(curve, curve)
-        on_it = np.array([_model_entity(*(
-            int(x) for x in gmsh.model.mesh.getNode(n)[2:4])) == source
-            for n in conn], dtype=bool)
-        if on_it.all() or not on_it.any():
-            return conn
-        warnings.warn(
-            f"{what}: the elements of Curve {source[1]} use nodes "
-            f"{conn[~on_it][:10].tolist()}, which Gmsh puts on another "
-            f"entity, so they are left out. The mesh does not record the "
-            f"ends of the curve, and it is partitioned: Gmsh no longer knows "
-            f"if they were left out on purpose. Compare with the same model "
-            f"without partitions.", UserWarning, stacklevel=3)
-        return conn[on_it]
+        sources = {self._source.get(c, c) for c in curves}
+        used, kept = others, others
+        for curve in curves:
+            conn = np.unique(_joined(self._partitioned([curve], what)))
+            on = np.array([_model_entity(*(
+                int(x) for x in gmsh.model.mesh.getNode(n)[2:4])) in sources
+                for n in conn], dtype=bool)
+            used = np.union1d(used, conn)
+            kept = np.union1d(kept, conn[on] if on.any() else conn)
+        out = np.setdiff1d(used, kept)
+        if len(out):
+            names = ", ".join(f"Curve {t}" for _, t in sorted(sources))
+            warnings.warn(
+                f"{what}: Gmsh puts nodes {out[:10].tolist()} of {names} on "
+                f"another entity, so they are left out ({len(out)} in all). "
+                f"This mesh does not record the ends of its curves, and after "
+                f"partition() Gmsh no longer knows if a node was left out on "
+                f"purpose. Compare with the same model without partitions.",
+                UserWarning, stacklevel=3)
+        return kept
 
     def _partitioned(self, meshed: Iterable[DimTag],
                      what: str) -> list[np.ndarray]:
