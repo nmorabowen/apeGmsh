@@ -3747,7 +3747,9 @@ tie never silently resolves to nothing.</p>
 <li><em>A shell or a beam (6 DOFs):</em> <code>rotational=True</code>. The element is right
   without a solid there, and it ties the rotations too, so the joint
   carries moment. Give <code>stiffness=</code> a number: <code>"auto"</code> finds no elastic
-  modulus in an elastic shell section.</li>
+  modulus in an elastic shell section. Between shells, keep the master
+  elements no smaller than the shell thickness: below that the joint gets
+  softer at each refinement (<a href="../../concepts/constraints/">measured</a>).</li>
 <li><em>A solid (3 DOFs):</em> <code>enforce="equation"</code>. It ties translations only. On
   the edge of a shell slab that makes a hinge, and a slab held by nothing
   else turns freely: the run can still report success, with displacements

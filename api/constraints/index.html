@@ -16243,7 +16243,9 @@ three-node form uses wrong weights there. A shell host has no such
 corner: the build stops and names the constraint. Set <code>rotational=True</code>
 if the embedded nodes have 6 DOFs: that form is right without a solid.
 Otherwise use <code>g.constraints.tie(..., enforce="equation")</code>, which ties
-translations only.</p>
+translations only. Between shells,
+<code>rotational=True</code> softens once the host elements are smaller than the shell
+thickness (<a href="../../concepts/constraints/">Constraints guide</a>).</p>
 <table>
 <thead>
 <tr>

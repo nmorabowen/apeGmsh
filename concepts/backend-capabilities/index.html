@@ -4312,9 +4312,9 @@ touched, and so do a partitioned or per-rank emit and a staged model
 (staged MPM is not in this version). A fork v1 run also needs every FE node fixed: fix the seeding mesh's nodes
 with <code>ops.fix</code>.</p>
 <h2 id="stock-engine-defects">Stock engine defects<a class="headerlink" href="#stock-engine-defects" title="Permanent link">&para;</a></h2>
-<p>Two stock OpenSees behaviours give a converged wrong answer with no warning,
-so the in-process run refuses them on a stock build. Both are fixed on the
-fork.</p>
+<p>Three stock OpenSees behaviours give a converged wrong answer with no
+warning. The in-process run refuses the first two on a stock build; the bridge
+writes around the third. All three are fixed on the fork.</p>
 <p><strong><code>TenNodeTetrahedron</code> is 6× too soft.</strong> Upstream's element applies the
 tetrahedral 1/6 volume factor twice, so its stiffness, mass, body force and
 reactions are all exactly 6× too small. That holds for releases 3.7.0
@@ -4335,6 +4335,13 @@ process is exact. After it, the live emitter refuses to start another model
 in that process on a stock build. Restart the process (or the kernel), or
 run tied decks with <code>ops.tcl(run=True)</code> / <code>ops.py(run=True)</code>, which start
 a fresh one. The fork clears the rows (fork PR #312).</p>
+<p><strong><code>ASDEmbeddedNodeElement</code> with three retained nodes is wrong off the
+horizontal.</strong> The element computes the slave node's weights without its
+height, so they are right on a horizontal triangle and wrong on every other
+one. OpenSees 3.8.0 has this, and so do fork builds before commit <code>83e9ffd14</code>
+(nmorabowen/OpenSees#1491, 2026-12-24). <code>tie</code>, <code>tied_contact</code> and <code>embedded</code>
+give each such line a fourth retained node on every build (see
+<a href="../constraints/">Constraints</a>). A line that you write by hand is not repaired.</p>
 <h2 id="install-extras">Install extras<a class="headerlink" href="#install-extras" title="Permanent link">&para;</a></h2>
 <p>Everything above assumes the right extras are installed. <code>apeGmsh</code> itself
 pulls only <code>gmsh</code>, <code>h5py</code>, <code>numpy</code> and <code>pandas</code>.</p>
