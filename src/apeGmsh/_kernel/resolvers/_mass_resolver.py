@@ -462,9 +462,14 @@ class MassResolver:
 
         Per-node emitted Ixx/Iyy/Izz are usually **negative** — they
         are parallel-axis corrections, not standalone inertias.  The
-        physical guarantee is on the assembled total, not per node, so
-        the caller must have opted in with ``"rigid_body"``: every node
-        tied to one rigid body in all six DOFs.
+        physical guarantee is on the assembled Ixx, Iyy and Izz, not per
+        node, so the caller must have opted in with ``"rigid_body"``:
+        every node tied to one rigid body in all six DOFs.
+
+        The products of inertia keep the excess of plain lumping, which
+        a diagonal nodal mass cannot take off.  It is zero on rectangles
+        and boxes with edges along the global axes.  On other elements
+        the assembled inertia tensor can be indefinite.
 
         If ``gmsh_code`` is unknown (element type not in the catalog)
         the rotational integral cannot be evaluated; the node gets
@@ -542,7 +547,8 @@ class MassResolver:
         rho_a = float(defn.areal_density)
         dofs = defn.dofs
         rot = defn.rotational
-        derive = check_derive_rotational(defn.derive_rotational)
+        derive = check_derive_rotational(
+            defn.derive_rotational, rotational=rot, reduction=defn.reduction)
         accum: dict[int, ndarray] = {}
         for face in faces:
             A = self.face_area(face)
@@ -580,7 +586,8 @@ class MassResolver:
         rho = float(defn.density)
         dofs = defn.dofs
         rot = defn.rotational
-        derive = check_derive_rotational(defn.derive_rotational)
+        derive = check_derive_rotational(
+            defn.derive_rotational, rotational=rot, reduction=defn.reduction)
         accum: dict[int, ndarray] = {}
         vols = self.element_volumes_bulk(elements)
         for conn_row, V in zip(elements, vols):

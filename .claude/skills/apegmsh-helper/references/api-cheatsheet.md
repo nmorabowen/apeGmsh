@@ -859,7 +859,10 @@ surface(target, *, density, thickness=None, ...)     volume(target, *, density, 
 `surface` and `volume` also take `derive_rotational="rigid_body"` (with `reduction="consistent"`):
 nodal rotary inertias from the shape functions, negative at the nodes. Use it only when every node
 that carries the mass is tied to one rigid body in all six DOFs. On a part that deforms, or under a
-rigid diaphragm alone, the frequencies are wrong: leave the option off. `True` raises.
+rigid diaphragm alone, the frequencies are wrong: leave the option off. `True` raises. The option
+corrects `Ixx, Iyy, Izz` about the global axes, not the products of inertia. So use it on rectangles or
+boxes with edges along the global axes; on an inclined part, or on triangles and tets, a tied part can
+still get a false mode with a negative eigenvalue: leave the option off there and refine the mesh.
 
 ## `g.mesh_selection` — post-mesh selection sets
 

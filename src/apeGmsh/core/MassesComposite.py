@@ -34,7 +34,6 @@ from apeGmsh.core.masses.defs import (
     SurfaceMassDef,
     VolumeMassDef,
 )
-from apeGmsh._kernel.defs.masses import check_derive_rotational
 from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
 from apeGmsh._kernel.record_sets import MassSet
 from apeGmsh._kernel.records._masses import MassRecord
@@ -102,33 +101,6 @@ def _validate_rotational(rot):
             f"got length {len(rot)}."
         )
     return tuple(float(v) for v in rot)
-
-
-def _validate_derive_rotational(derive, *, rotational, reduction):
-    """Guard the derive_rotational opt-in and return the checked value.
-
-    Only ``False`` and ``"rigid_body"`` pass.  With the opt-in,
-    derive_rotational *computes* per-node rotational inertia from the
-    element shape functions; it is mutually exclusive with a fixed
-    ``rotational=`` tuple and requires the integrating
-    ``reduction='consistent'`` path.
-    """
-    derive = check_derive_rotational(derive)
-    if not derive:
-        return False
-    if rotational is not None:
-        raise ValueError(
-            'derive_rotational="rigid_body" computes rotational inertia from '
-            "the element; it is mutually exclusive with an explicit "
-            "rotational=(Ixx, Iyy, Izz). Pass one or the other."
-        )
-    if reduction != "consistent":
-        raise ValueError(
-            "derive_rotational=\"rigid_body\" requires reduction='consistent' "
-            f"(the shape-function integration path); got "
-            f"reduction={reduction!r}."
-        )
-    return derive
 
 
 class MassesComposite(_DeclarationsMixin):
@@ -464,11 +436,19 @@ class MassesComposite(_DeclarationsMixin):
             plain lumping falls with the element size. ``True`` is
             refused.
 
+            Only ``Ixx``, ``Iyy`` and ``Izz`` about the global axes are
+            corrected, not the products of inertia. Use rectangles with
+            edges along the global axes. On a part inclined in the global
+            axes, or meshed with triangles, the rocking and torsion
+            frequencies can be off, and on a coarse mesh a false mode with
+            a negative eigenvalue can remain even with every node tied.
+            For such a part, keep ``False`` and refine the mesh.
+
             Needs ``reduction="consistent"`` and excludes ``rotational``.
             The values do not depend on the position of the global
-            origin. The assembled inertia is exact about any point on
-            triangles and parallelograms; on others a small error
-            remains and falls as the mesh is refined.
+            origin. The assembled ``Ixx``, ``Iyy`` and ``Izz`` are exact
+            about any point on triangles and parallelograms; on others a
+            small error remains and falls as the mesh is refined.
         dofs : list[int], optional
             Translational DOF mask (subset of ``{1, 2, 3}``). Default
             ``None`` applies to all three.
@@ -504,10 +484,7 @@ class MassesComposite(_DeclarationsMixin):
             dofs=_validate_translational_dofs(dofs),
             areal_density=areal_density,
             rotational=_validate_rotational(rotational),
-            derive_rotational=_validate_derive_rotational(
-                derive_rotational, rotational=rotational,
-                reduction=reduction,
-            ),
+            derive_rotational=derive_rotational,
         ))
 
     def volume(
@@ -568,11 +545,19 @@ class MassesComposite(_DeclarationsMixin):
             plain lumping falls with the element size. ``True`` is
             refused.
 
+            Only ``Ixx``, ``Iyy`` and ``Izz`` about the global axes are
+            corrected, not the products of inertia. Use boxes with
+            edges along the global axes. On a part inclined in the global
+            axes, or meshed with tets, the rocking and torsion
+            frequencies can be off, and on a coarse mesh a false mode with
+            a negative eigenvalue can remain even with every node tied.
+            For such a part, keep ``False`` and refine the mesh.
+
             Needs ``reduction="consistent"`` and excludes ``rotational``.
             The values do not depend on the position of the global
-            origin. The assembled inertia is exact about any point on
-            straight tets and parallelepipeds; on others a small error
-            remains and falls as the mesh is refined.
+            origin. The assembled ``Ixx``, ``Iyy`` and ``Izz`` are exact
+            about any point on straight tets and parallelepipeds; on
+            others a small error remains and falls as the mesh is refined.
         dofs : list[int], optional
             Translational DOF mask (subset of ``{1, 2, 3}``). Default
             ``None`` applies to all three (1=ux, 2=uy, 3=uz).
@@ -609,10 +594,7 @@ class MassesComposite(_DeclarationsMixin):
             dofs=_validate_translational_dofs(dofs),
             density=density,
             rotational=_validate_rotational(rotational),
-            derive_rotational=_validate_derive_rotational(
-                derive_rotational, rotational=rotational,
-                reduction=reduction,
-            ),
+            derive_rotational=derive_rotational,
         ))
 
     @staticmethod
