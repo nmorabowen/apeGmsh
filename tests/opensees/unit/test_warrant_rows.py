@@ -168,7 +168,7 @@ def fork_members() -> set[str]:
     """
     from apeGmsh.opensees.emitter import live
     members = set(live._FORK_ONLY_ELEMENTS) | set(live._FORK_ONLY_INTEGRATORS)
-    for path in sorted((ROOT / "src" / "apeGmsh" / "opensees" / "material").glob("*.py")):
+    for path in sorted((ROOT / "src" / "apeGmsh" / "opensees" / "material").rglob("*.py")):
         for node in ast.parse(path.read_text(encoding="utf-8")).body:
             if isinstance(node, ast.ClassDef) and is_fork_material(node):
                 members.add(node.name)
