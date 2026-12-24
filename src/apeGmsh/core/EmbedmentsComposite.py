@@ -44,6 +44,7 @@ from apeGmsh._kernel.resolvers._embed import resolve_embed
 from apeGmsh.core.ReinforcementsComposite import _GMSH_HOST_KIND
 
 from ._declarations import _DeclarationsMixin
+from ._target_mesh import TargetMesh
 
 
 def _host_has_curved_edge(code, full_npe, row, coord_of) -> bool:
@@ -221,6 +222,7 @@ class EmbedmentsComposite(_DeclarationsMixin):
             for i, t in enumerate(node_tags)
         }
 
+        mesh = TargetMesh()
         for defn in self.embed_defs:
             host_entities = (
                 defn.host_entities if defn.host_entities
@@ -232,8 +234,10 @@ class EmbedmentsComposite(_DeclarationsMixin):
             )
 
             host_node_ids, host_node_coords, host_kinds = \
-                self._collect_hosts(host_entities, coord_of, defn.master_label)
-            node_ids = self._collect_nodes(nodes_entities, defn.slave_label)
+                self._collect_hosts(
+                    host_entities, coord_of, defn.master_label, mesh)
+            node_ids = self._collect_nodes(
+                nodes_entities, defn.slave_label, mesh)
             node_coords_arr = np.vstack([coord_of[n] for n in node_ids])
 
             records.extend(resolve_embed(
@@ -259,7 +263,7 @@ class EmbedmentsComposite(_DeclarationsMixin):
     # ------------------------------------------------------------------
     # Geometry extraction
     # ------------------------------------------------------------------
-    def _collect_hosts(self, entities, coord_of, label):
+    def _collect_hosts(self, entities, coord_of, label, mesh: TargetMesh):
         """Per host element: (node-id list, (n,3) coord array, host kind).
 
         Higher-order hosts are reduced to their corner subset + corner kind,
@@ -281,7 +285,8 @@ class EmbedmentsComposite(_DeclarationsMixin):
         host_kinds: list[str] = []
         curved_warned = False
 
-        for dim, tag in entities:
+        for dim, tag in mesh.entities(entities, f"embed host {label!r}",
+                                      max(int(d) for d, _ in entities)):
             try:
                 etypes, _, enodes = gmsh.model.mesh.getElements(
                     dim=int(dim), tag=int(tag))
@@ -344,33 +349,19 @@ class EmbedmentsComposite(_DeclarationsMixin):
             )
         return host_node_ids, host_node_coords, host_kinds
 
-    def _collect_nodes(self, entities, label):
-        """The constrained node-id list (unique, first-seen order).
+    def _collect_nodes(self, entities, label, mesh: TargetMesh) -> list[int]:
+        """The constrained node-id list (unique, in a stable order).
 
         Reads the mesh nodes of the ``nodes`` label's entities (any
         dimension — a 0-D point PG, a face PG, a refined-block boundary).
         """
-        import gmsh
-
-        seen: dict[int, None] = {}
-        for dim, tag in entities:
-            try:
-                ntags, _, _ = gmsh.model.mesh.getNodes(
-                    int(dim), int(tag), includeBoundary=True)
-            except Exception as exc:
-                raise ValueError(
-                    f"embed: cannot get mesh nodes for node entity "
-                    f"(dim={dim}, tag={tag}) of label {label!r}: {exc}"
-                ) from exc
-            for n in ntags:
-                seen.setdefault(int(n), None)
-
-        if not seen:
+        nodes = mesh.nodes(entities, f"embed nodes {label!r}").tolist()
+        if not nodes:
             raise ValueError(
                 f"embed: nodes label {label!r} resolved to entities but "
                 f"carries no mesh nodes (is it meshed?)."
             )
-        return list(seen.keys())
+        return nodes
 
     def _entities_for_label(self, label: str) -> list[tuple[int, int]]:
         """Geometric entities for *label* — part instance, then PG. Fail
