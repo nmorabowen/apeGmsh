@@ -400,6 +400,17 @@ def _notched(g):
             "speck": [_box(1, .25, .6, .008, .008, .008)]}
 
 
+def _crossed_twice(g):
+    """remove_duplicates() gives the tag of "p2" to a half of "p1", which is
+    as large as "p2"."""
+    out = {}
+    for i, (x, dx) in enumerate(((0, 2), (5, 1), (1, 2), (5.5, 1)), 1):
+        with g.parts.part(f"p{i}"):
+            g.model.geometry.add_box(x, 0, 0, dx, 1, 1)
+        out[f"p{i}"] = [_box(x, 0, 0, dx)]
+    return out
+
+
 def _crossed(g):
     for name, x in (("a", 0), ("b", .5)):
         with g.parts.part(name):
@@ -478,6 +489,8 @@ CHANGES = {
     "slice, cut": (_apart, lambda g: (_z_half(g), _notch(g))),
     "remove_duplicates": (_crossed,
                           lambda g: g.model.queries.remove_duplicates()),
+    "remove_duplicates twice": (
+        _crossed_twice, lambda g: g.model.queries.remove_duplicates()),
     "remove_duplicates, fragment_all": (_crossed, lambda g: (
         g.model.queries.remove_duplicates(), g.parts.fragment_all())),
     "make_conformal": (_pier, lambda g: g.model.queries.make_conformal()),
@@ -625,10 +638,9 @@ def test_a_part_that_was_lost_once_stays_lost(g):
     _apart(g)
     g.model.transforms.translate([1, 2], 0, 0, 9)
     g.model.geometry.slice(axis="z", offset=9.5)
-    g.parts.fragment_all()
-    hole = g.model.geometry.add_box(.4, .4, 9.8, .2, .2, 1)
-    g.model.boolean.cut(
-        [t for _, t in gmsh.model.getEntities(3) if t != hole], hole)
+    for verb in (g.model.boolean.fragment, g.model.boolean.cut):
+        pieces = [t for _, t in gmsh.model.getEntities(3)]
+        verb(pieces, g.model.geometry.add_box(.4, .4, 9.8, .2, .2, 1))
     _mesh(g)
     nodes, _ = _maps(g)
     for name in ("left", "right"):
