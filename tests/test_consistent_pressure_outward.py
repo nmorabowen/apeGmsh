@@ -300,8 +300,8 @@ def test_interface_does_not_depend_on_the_order_of_the_volumes(g, boxes):
 @pytest.mark.parametrize("boxes,fz", [
     ([ABOVE_L], P * 4.0),               # half backed, half free
     ([BELOW_R], -P * 4.0),
-    ([ABOVE_L, ABOVE_R, BELOW_R], P * 4.0),   # half backed, half buried
-], ids=["block-above", "block-below", "wall-above-step-below"])
+    ([BELOW_R, ABOVE_L, ABOVE_R], P * 4.0),   # half backed, half buried
+], ids=["block-above", "block-below", "half-buried"])
 def test_partly_backed_plate_is_pushed_one_way(g, boxes, fz):
     """The part bounding a solid is pushed into it, and the rest with it."""
     _plane_with_boxes(g, boxes)
