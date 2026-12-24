@@ -115,7 +115,7 @@ ROWS: tuple[WarrantRow, ...] = (
         member="LadrunoAEMInterface2D",
         stock_state="refused",
         stock_test=_AEM + "test_live_emitter_refuses_aem_blocks_on_stock",
-        fork_test=_AEM + "test_a_pulled_strip_of_blocks_stretches_by_e_on_the_fork",
+        fork_test=_AEM + "test_a_pulled_column_of_blocks_stretches_by_e_on_the_fork",
     ),
     # The ``mpm`` family (ADR 0134 D7): one row per member.
     _mpm_row("Grid", "grid", "grid_hosts_the_particle_set"),

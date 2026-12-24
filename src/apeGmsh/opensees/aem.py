@@ -56,7 +56,8 @@ def _check(owner: object, positive: tuple[str, ...], not_negative: tuple[str, ..
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Elastic:
-    """Linear springs that never crack. ``E`` and ``G`` are the moduli."""
+    """Linear springs that never crack. ``E`` and ``G`` are the moduli of the
+    material; the faces of a grid of blocks take ``2 G`` by themselves."""
 
     E: float
     G: float
@@ -71,7 +72,7 @@ class Concrete:
 
     ``Gf`` (fracture energy) and ``w_sep`` (the opening at which a face parts)
     are required: without them the fork measures both as strains, and the
-    answer changes with the block size.
+    answer changes with the block size. ``E`` and ``G`` are as in ``Elastic``.
 
     ``tau0`` and ``mu`` are the Coulomb cohesion and friction, and
     ``residual_shear`` is the share of ``tau0`` a crack keeps. ``eps_c0`` and
@@ -216,6 +217,7 @@ class Blocks(AEM):
         n_spring = int(g.interface_springs.max())
         s = (np.arange(n_spring) + 0.5) / n_spring
         E, G = (np.array([getattr(self.matrix(e), v) for e in range(len(n))]) for v in "EG")
+        G = G * (1 + g.interface_grid)  # as -gridShear does; not the dowels
         size = np.linalg.norm(g.face_points[:, 1] - g.face_points[:, 0], axis=1)
         each = size * g.interface_thickness / (n_spring * g.lengths)
 
@@ -278,6 +280,8 @@ class _AEMInterface2D(Element):
             float(g.interface_thickness[e]), int(g.interface_springs[e])]
         m = b.matrix(e)
         args += ["-E", m.E, "-G", m.G]
+        if g.interface_grid[e]:
+            args.append("-gridShear")  # the element doubles G itself
         if isinstance(m, Concrete):
             args += ["-concrete", m.ft, m.fc, m.eps_c0, m.eps_cu, m.tau0, m.mu,
                      m.residual_shear, *STRAIN_LIMITS, "-gf", m.Gf, "-wSep", m.w_sep,
