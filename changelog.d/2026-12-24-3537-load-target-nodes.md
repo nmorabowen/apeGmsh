@@ -32,7 +32,7 @@ same order, except for the loads below that now raise.
   the same with curves. The load left them out before, or was zero, or went to another face or curve on a partitioned
   mesh. That holds for a part that is itself a face or a curve too. Name the target with a physical group or a label
   **made after the boolean**, for example from the boundary of the part's volumes. One made before the boolean can lose
-  the same face or curve, often without a warning, and its load is then too small, as before.
+  the same face or curve, sometimes without a warning, and its load is then too small, as before.
   Gravity and volume loads on such a part work, on a partitioned mesh too.
 - **Four known loads on a part can still be wrong without a message.** For the first three, use a physical group or a
   label made after the boolean, as above:

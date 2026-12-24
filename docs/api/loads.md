@@ -114,7 +114,7 @@ A part can lose curves and faces when a boolean replaces them, for example in
 line or surface load on that part raises a `ValueError`, also if the part is a
 face or a curve itself. Name the curves or faces with a physical group or a
 label **made after the boolean**, for example from the boundary of the part's
-volumes. One made before the boolean can lose the same face or curve, often
+volumes. One made before the boolean can lose the same face or curve, sometimes
 without a warning, and the load on it is then too small. Gravity and volume
 loads need only the volumes, which the part keeps.
 
