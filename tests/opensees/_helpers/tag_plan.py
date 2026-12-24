@@ -18,6 +18,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Iterator, Sequence
 
+import numpy as np
+
 from apeGmsh.opensees._internal.tag_allocator import TagAllocator
 from apeGmsh.opensees._internal.tag_plan import (
     ContactTagPlan,
@@ -183,11 +185,21 @@ def stub_fem(
     a side list on ``fem.elements``. Writers that take bare records
     (``_emit_kinematic_couplings``, ``_emit_one_interpolation``,
     ``emit_stage_interfaces``) are planned over such a stub.
+
+    The nodes of the interpolations are laid out in the plane ``z = 0``: an
+    ``ASDEmbeddedNodeElement`` line is written from the positions of its
+    nodes, and on a horizontal face it keeps the record's own nodes.
     """
     elements: dict[str, Any] = {k: list(v) for k, v in side_lists.items()}
     if interpolations is not None:
         elements["constraints"] = _SurfaceConstraints(interpolations)
     nodes: dict[str, Any] = {}
+    if interpolations is not None:
+        ids = sorted({int(n) for rec in interpolations
+                      for n in (rec.slave_node, *rec.master_nodes)})
+        nodes["ids"] = np.asarray(ids, dtype=np.int64)
+        nodes["coords"] = np.asarray(
+            [(np.cos(n), np.sin(n), 0.0) for n in ids], dtype=float)
     if node_constraints is not None:
         nodes["constraints"] = _NodeConstraints(node_constraints)
     fem = type("StubFem", (), {})()

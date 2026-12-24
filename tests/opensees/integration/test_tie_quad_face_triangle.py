@@ -31,7 +31,7 @@ import pytest
 
 from apeGmsh._kernel.records._constraints import InterpolationRecord
 from apeGmsh._kernel.records._kinds import ConstraintKind
-from apeGmsh.opensees._internal.build.constraints import (
+from apeGmsh.opensees._internal.build.embedded_host import (
     _embedded_retained_nodes,
 )
 
