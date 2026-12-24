@@ -27,7 +27,7 @@ import numpy as np
 if TYPE_CHECKING:
     from apeGmsh._core import apeGmsh as _ApeGmshSession
 
-from apeGmsh.core.masses.defs import (
+from apeGmsh._kernel.defs.masses import (
     LineMassDef,
     MassDef,
     PointMassDef,

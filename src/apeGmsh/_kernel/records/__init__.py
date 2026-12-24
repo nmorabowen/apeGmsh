@@ -16,8 +16,7 @@ User-facing **definition** dataclasses (``*Def``) live in
 :mod:`apeGmsh._kernel.defs.constraints`,
 :mod:`apeGmsh._kernel.defs.loads`, and
 :mod:`apeGmsh._kernel.defs.masses` — they describe pre-mesh intent
-(:mod:`apeGmsh.core.constraints.defs` and friends are compat shims
-over these).  The **resolvers** that translate defs into records live
+(:mod:`apeGmsh.core.constraints` and friends re-export them).  The **resolvers** that translate defs into records live
 in :mod:`apeGmsh._kernel.resolvers._constraint_resolver`,
 :mod:`apeGmsh._kernel.resolvers._load_resolver`, and
 :mod:`apeGmsh._kernel.resolvers._mass_resolver`.

@@ -9,7 +9,7 @@ the machinery that translates defs into records lives in
 
 from __future__ import annotations
 
-from .defs import (
+from apeGmsh._kernel.defs.constraints import (
     BCDef,
     ConstraintDef,
     DistributingCouplingDef,

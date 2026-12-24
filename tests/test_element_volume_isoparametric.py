@@ -17,7 +17,7 @@ import unittest
 
 import numpy as np
 
-from apeGmsh.core.masses.defs import VolumeMassDef
+from apeGmsh.core.masses import VolumeMassDef
 from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
 
 

@@ -19,7 +19,7 @@ import unittest
 
 import numpy as np
 
-from apeGmsh.core.constraints.defs import (
+from apeGmsh.core.constraints import (
     NodeToSurfaceSpringDef,
     TiedContactDef,
 )
@@ -29,7 +29,7 @@ from apeGmsh._kernel.records import (
     NodeToSurfaceRecord,
     SurfaceCouplingRecord,
 )
-from apeGmsh.core.loads.defs import FaceLoadDef, FaceSPDef
+from apeGmsh.core.loads import FaceLoadDef, FaceSPDef
 from apeGmsh._kernel.resolvers._load_resolver import LoadResolver
 from apeGmsh._kernel.records import ConstraintKind, NodalLoadRecord, SPRecord
 

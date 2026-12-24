@@ -32,7 +32,7 @@ import numpy as np
 import pytest
 
 from apeGmsh.core.MassesComposite import _validate_derive_rotational
-from apeGmsh.core.masses.defs import SurfaceMassDef, VolumeMassDef
+from apeGmsh.core.masses import SurfaceMassDef, VolumeMassDef
 from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
 
 
