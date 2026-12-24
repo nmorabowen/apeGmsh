@@ -807,21 +807,15 @@ class LoadsComposite(_DeclarationsMixin):
         of geometric entities and do not read selections, whether node
         sets or element sets (which do store connectivity).
         """
+        from apeGmsh.core._resolution import refuse_mesh_selection
+
         dts = self._resolve_target(target, source=source,
                                    expected_dim=expected_dim)
-        if dts and dts[0][0] == "__ms__":
-            _, dim, tag = dts[0]
-            raise ValueError(
-                f"Target {target!r} is a mesh selection. Line, surface "
-                f"and body loads (and normal magnitudes) do not read "
-                f"mesh selections, neither node sets nor element sets. "
-                f"Target a physical group, a label or a part. If "
-                f"{target!r} also names one of those, the selection "
-                f"shadows it: reach a physical group with pg={target!r} "
-                f"and a label with label={target!r}; for a part, rename "
-                f"the selection with g.mesh_selection.set_name({dim}, "
-                f"{tag}, ...). g.loads.point accepts a mesh selection."
-            )
+        refuse_mesh_selection(
+            dts, target, subject="Target",
+            readers="Line, surface and body loads (and normal magnitudes)",
+            accepts="g.loads.point accepts a mesh selection.",
+        )
         return dts
 
     def _target_nodes(self, target, node_map, all_nodes,

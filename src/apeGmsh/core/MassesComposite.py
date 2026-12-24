@@ -659,6 +659,25 @@ class MassesComposite(_DeclarationsMixin):
             noun="mass",
         )
 
+    def _resolve_entities(self, target, source: str = "auto", *,
+                          expected_dim: int | None = None) -> list[tuple]:
+        """:meth:`_resolve_target`, refusing a mesh selection.
+
+        For the masses that integrate over elements (same rule as
+        :meth:`LoadsComposite._resolve_entities`).
+        """
+        from apeGmsh.core._resolution import refuse_mesh_selection
+
+        dts = self._resolve_target(target, source=source,
+                                   expected_dim=expected_dim)
+        refuse_mesh_selection(
+            dts, target, subject="Mass target",
+            readers="Line, surface and volume masses",
+            accepts="g.masses.point accepts a mesh selection, and puts "
+                    "its whole mass at every node.",
+        )
+        return dts
+
     def _target_nodes(self, target, node_map, all_nodes,
                       source: str = "auto") -> set[int]:
         dts = self._resolve_target(target, source=source)
@@ -698,9 +717,7 @@ class MassesComposite(_DeclarationsMixin):
         return nodes
 
     def _target_edges(self, target, source: str = "auto") -> list[tuple[int, int]]:
-        dts = self._resolve_target(target, source=source, expected_dim=1)
-        if dts and dts[0][0] == "__ms__":
-            return []
+        dts = self._resolve_entities(target, source=source, expected_dim=1)
         import gmsh
         from apeGmsh.mesh._element_types import element_topology
         edges: list[tuple[int, int]] = []
@@ -721,9 +738,7 @@ class MassesComposite(_DeclarationsMixin):
         return edges
 
     def _target_faces(self, target, source: str = "auto") -> list[list[int]]:
-        dts = self._resolve_target(target, source=source, expected_dim=2)
-        if dts and dts[0][0] == "__ms__":
-            return []
+        dts = self._resolve_entities(target, source=source, expected_dim=2)
         import gmsh
         from apeGmsh.mesh._element_types import element_topology
         faces: list[list[int]] = []
@@ -743,9 +758,7 @@ class MassesComposite(_DeclarationsMixin):
         return faces
 
     def _target_elements(self, target, source: str = "auto"):
-        dts = self._resolve_target(target, source=source, expected_dim=3)
-        if dts and dts[0][0] == "__ms__":
-            return []
+        dts = self._resolve_entities(target, source=source, expected_dim=3)
         import gmsh
         from apeGmsh.mesh._element_types import element_topology
         conns: list[np.ndarray] = []
@@ -802,6 +815,19 @@ class MassesComposite(_DeclarationsMixin):
                 )
             method = getattr(self, method_name)
             raw_records = method(resolver, defn, node_map, all_nodes)
+            if not raw_records:
+                found = {
+                    "point": "nodes",
+                    "line": "line elements",
+                    "surface": "surface elements",
+                    "volume": "volume elements",
+                }[defn.kind]
+                raise ValueError(
+                    f"Mass target {defn.target!r} gives no mass: "
+                    f"g.masses.{defn.kind} found no mesh {found} on it. "
+                    f"Check the target, its dimension, and that the mesh "
+                    f"was generated at that dimension."
+                )
             for r in raw_records:
                 vec = np.asarray(r.mass, dtype=float)
                 if r.node_id in accum:
