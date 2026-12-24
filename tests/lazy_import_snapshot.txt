@@ -18,7 +18,6 @@ apeGmsh/_core.py | apeGmsh.set_units | apeGmsh.units
 apeGmsh/_internal/provenance.py | _is_session | apeGmsh._session
 apeGmsh/_kernel/resolvers/_chain_phase_router.py | _chain_phase_error | apeGmsh.core._compose_errors
 apeGmsh/_kernel/resolvers/_source.py | GmshSource.nodes_for | apeGmsh.core._helpers
-apeGmsh/_kernel/resolvers/_source.py | GmshSource.nodes_for | apeGmsh.core._target_mesh
 apeGmsh/_session.py | _SessionBase._check_chain_phase | apeGmsh.core._compose_errors
 apeGmsh/_session.py | _SessionBase._write_artifacts | apeGmsh.__version__
 apeGmsh/_session.py | _SessionBase._write_artifacts | apeGmsh._artifact_policy
@@ -64,7 +63,6 @@ apeGmsh/core/Labels.py | Labels.add | apeGmsh._internal.provenance
 apeGmsh/core/Labels.py | Labels.promote_to_physical | apeGmsh._internal.provenance
 apeGmsh/core/Labels.py | Labels.rename | apeGmsh._internal.provenance
 apeGmsh/core/LoadsComposite.py | LoadsComposite._collect_line_vector_items | apeGmsh._kernel.resolvers._load_resolver
-apeGmsh/core/LoadsComposite.py | LoadsComposite._curve_inplane_frame | apeGmsh.mesh._fem_extract
 apeGmsh/core/LoadsComposite.py | LoadsComposite._face_outward_normals | apeGmsh.mesh._element_types
 apeGmsh/core/LoadsComposite.py | LoadsComposite._iter_curve_edges | apeGmsh.mesh._element_types
 apeGmsh/core/LoadsComposite.py | LoadsComposite._resolve_line_element | apeGmsh._kernel.resolvers._load_resolver
@@ -105,7 +103,6 @@ apeGmsh/interop/stko/translate.py | _bridge_takes_element_tags | apeGmsh.opensee
 apeGmsh/interop/stko/translate.py | build_opensees | apeGmsh.opensees.apesees
 apeGmsh/interop/stko/translate_conditions.py | _bridge_fem | apeGmsh.mesh.FEMData
 apeGmsh/interop/strut_tie.py | _backend_tag | apeGmsh.opensees._target
-apeGmsh/mesh/FEMData.py | ElementComposite._resolve_elem_ids | apeGmsh.core._target_mesh
 apeGmsh/mesh/FEMData.py | FEMData.__init__ | apeGmsh.units
 apeGmsh/mesh/FEMData.py | FEMData.assess | apeGmsh.assess
 apeGmsh/mesh/FEMData.py | FEMData.from_gmsh | apeGmsh._internal.provenance
@@ -119,7 +116,6 @@ apeGmsh/mesh/FEMData.py | FEMData.with_load | apeGmsh._kernel.records._loads
 apeGmsh/mesh/FEMData.py | FEMData.with_mass | apeGmsh._kernel.records._masses
 apeGmsh/mesh/FEMData.py | FEMData.with_units | apeGmsh.units
 apeGmsh/mesh/FEMData.py | InspectComposite.find_coincident_node_pairs | apeGmsh._kernel.resolvers._constraint_resolver._geom
-apeGmsh/mesh/FEMData.py | NodeComposite._resolve_nodes | apeGmsh.core._target_mesh
 apeGmsh/mesh/Mesh.py | Mesh._as_dimtags | apeGmsh.core._helpers
 apeGmsh/mesh/Mesh.py | Mesh.render | apeGmsh.results._app_stills
 apeGmsh/mesh/Mesh.py | Mesh.viewer | apeGmsh.results._app_stills
@@ -167,7 +163,6 @@ apeGmsh/mesh/_element_types.py | element_topology | apeGmsh.fem._shape_functions
 apeGmsh/mesh/_fem_extract.py | extract_labels | apeGmsh.core.Labels
 apeGmsh/mesh/_fem_extract.py | extract_physical_groups | apeGmsh.core.Labels
 apeGmsh/mesh/_fem_factory.py | _collect_constraint_nodes | apeGmsh._kernel.records._constraints
-apeGmsh/mesh/_fem_factory.py | _from_gmsh | apeGmsh.core._target_mesh
 apeGmsh/mesh/_fem_factory.py | _from_msh | apeGmsh._session
 apeGmsh/mesh/_fem_factory.py | _resolve_decoupled_node_sets | apeGmsh._kernel.records._constraints
 apeGmsh/mesh/_fem_factory.py | _resolve_decoupled_node_sets | apeGmsh._kernel.records._kinds
