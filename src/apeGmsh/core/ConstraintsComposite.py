@@ -3937,7 +3937,7 @@ class ConstraintsComposite(_DeclarationsMixin):
         faces = self._resolve_faces(
             defn.slave_label, "slave", defn, face_map, mesh)
         others = mesh.nodes([e for e in made_of if e[0] < 3],
-                            f"Part {defn.slave_label!r}")
+                            f"Target {defn.slave_label!r}")
         return nodes & {*faces.ravel().tolist(), *others.tolist()}
 
     def _resolve_node_pair(self, resolver, defn, node_map, face_map, all_nodes, mesh):

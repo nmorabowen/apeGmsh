@@ -302,6 +302,48 @@ def test_a_model_whose_only_part_has_no_elements_says_why(g):
         g.mesh.queries.get_fem_data(dim=2)
 
 
+@pytest.mark.parametrize("n_parts", (0, 1, 2, 6))
+@pytest.mark.parametrize("verb", (
+    lambda c: c.bc("roof"), lambda c: c.equal_dof("roof", "up"),
+    lambda c: c.tie("up", "roof"), lambda c: c.embedded("up", "roof")),
+    ids=("bc", "equal_dof", "tie", "embedded"))
+def test_a_part_of_a_face_that_a_boolean_replaced_raises(g, verb, n_parts):
+    """``fragment_all(dim=3)`` does not update a part that is a face, and
+    ``partition()`` gives its tag to an entity somewhere else."""
+    for i, name in enumerate(("lo", "up")):
+        g.model.geometry.add_box(0, 0, i, 1, 1, 1)
+        g.parts.register(name, [(3, i + 1)])
+    g.parts.register("roof", [(2, 12)])
+    g.parts.fragment_all(dim=3)
+    assert (2, 12) not in gmsh.model.getEntities()
+    _mesh(g, .4)
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+        assert (2, 12) in gmsh.model.getEntities()
+    verb(g.constraints)
+    with pytest.raises(ValueError, match=(
+            r"\(2, 12\).*come from partition" if n_parts
+            else "Surface 12 is not in the model")):
+        g.mesh.queries.get_fem_data()
+
+
+@pytest.mark.parametrize("dim, with_model", ((3, False), (3, True), (2, False)))
+def test_a_part_registered_after_partition(g, dim, with_model):
+    """It holds partition entities, alone or with the entity they are of."""
+    from apeGmsh.mesh._fem_extract import _source_entity
+
+    g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    g.model.geometry.add_box(0, 0, 1, 1, 1, 1)
+    _mesh(g)
+    want = _own_nodes([(dim, 1)])
+    g.mesh.partitioning.partition(3)
+    cut = [e for e in gmsh.model.getEntities(dim)
+           if e[1] != 1 and _source_entity(*e) == 1]
+    assert cut
+    g.parts.register("late", [*([(dim, 1)] if with_model else []), *cut])
+    assert _maps(g)[0]["late"] == want
+
+
 # ---------------------------------------------------------------------
 # The verbs, and where the map goes
 # ---------------------------------------------------------------------

@@ -32,7 +32,7 @@ import warnings
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Iterable
 
 import gmsh
 import numpy as np
@@ -106,6 +106,8 @@ class _Shapes:
     when: dict[int, list[int]]
     #: ``(dim, bounding box)`` of those below the part's highest dimension
     boxes: list[tuple[int, tuple[float, ...]]]
+    #: those that partition() made: the part was registered after it
+    cut: set[DimTag]
 
 
 class _InstanceLabels:
@@ -1388,7 +1390,20 @@ class PartsRegistry(_PartsFragmentationMixin):
                  for d, ts in tags.items() if d < top for t in ts]
         inst._shapes = _Shapes(
             tags, {d: list(ts) for d, ts in inst.entities.items()},
-            [(d, box) for d, box in boxes if box is not None])
+            [(d, box) for d, box in boxes if box is not None],
+            {e for e in self._cuts((d, t) for d, ts in tags.items()
+                                   for t in ts)})
+
+    @staticmethod
+    def _cuts(entities: Iterable[DimTag]) -> list[DimTag]:
+        """Those of *entities* that ``partition()`` made."""
+        from apeGmsh.mesh._fem_extract import _source_entity
+
+        if not gmsh.model.getNumberOfPartitions():
+            return []
+        known = set(gmsh.model.getEntities())
+        return [(d, t) for d, t in entities
+                if (d, t) in known and _source_entity(d, t) != t]
 
     def _made_of(self, inst: Instance) -> list[DimTag]:
         """The entities that *inst* is made of: those that bound no other of
@@ -1416,11 +1431,9 @@ class PartsRegistry(_PartsFragmentationMixin):
     def _lies_in(self, entity: DimTag,
                  boxes: list[tuple[float, ...]] | None) -> bool:
         """Whether *entity* is in the model, and in one of *boxes*."""
-        from apeGmsh.mesh._fem_extract import _source_entity
-
         if entity not in gmsh.model.getEntities(entity[0]):
             return False
-        if _source_entity(*entity) != entity[1]:
+        if self._cuts([entity]):
             return False        # partition() made it, with the old tag
         own = self._compute_bbox([entity])
         if boxes is None or own is None:
@@ -1429,9 +1442,31 @@ class PartsRegistry(_PartsFragmentationMixin):
         return any(all(own[i] >= box[i] - tol and own[i + 3] <= box[i + 3] + tol
                        for i in range(3)) for box in boxes)
 
+    def _found(self, inst: Instance) -> list[DimTag]:
+        """:meth:`_made_of`, or ``ValueError`` when ``partition()`` gave the
+        tag of a shape that the part has lost to an entity of its own.
+
+        The boolean of a solid can replace a face without an update of a part
+        that is this face.
+        """
+        made_of = self._made_of(inst)
+        if not made_of:
+            raise ValueError(f"Target {inst.label!r}: the part has no entities.")
+        cut = set() if inst._shapes is None else inst._shapes.cut
+        other = [e for e in self._cuts(made_of) if e not in cut]
+        if other:
+            raise ValueError(
+                f"Target {inst.label!r}: the entities {other} (dim, tag) come "
+                f"from partition(), and the part was not registered with them. "
+                f"A boolean can replace a curve or a face, for example "
+                f"fragment_all(dim=3), and partition() can then give its tag "
+                f"to an entity somewhere else. Use a physical group or a "
+                f"label.")
+        return made_of
+
     def _own_entities(self, inst: Instance) -> list[DimTag]:
         """``inst.entities`` without the old tags of :meth:`_made_of`."""
-        made_of = self._made_of(inst)
+        made_of = self._found(inst)
         own = self._bounded_by(made_of, TargetMesh(), inst.label).union(made_of)
         return list(dict.fromkeys(
             (int(d), int(t)) for d, ts in inst.entities.items() for t in ts
@@ -1443,7 +1478,7 @@ class PartsRegistry(_PartsFragmentationMixin):
         """*shapes* and all that bounds them, as entities of the model: never
         the cuts between partitions."""
         from ._model_boolean import _boundary_closure
-        return _boundary_closure(mesh.sources(shapes, f"Part {label!r}"))
+        return _boundary_closure(mesh.sources(shapes, f"Target {label!r}"))
 
     def _remap_from_result(self, input_ents: list[DimTag],
                            result_map: list[list[DimTag]],
@@ -1497,13 +1532,10 @@ class PartsRegistry(_PartsFragmentationMixin):
         mesh = TargetMesh()
         out = _PartMap()
         for label, inst in self._instances.items():
-            shapes = self._made_of(inst)
             try:
-                if not shapes:
-                    raise ValueError(f"Part {label!r} has no entities.")
                 with warnings.catch_warnings(record=True) as doubts:
                     warnings.simplefilter("always")
-                    own = mesh.nodes(shapes, f"Part {label!r}")
+                    own = mesh.nodes(self._found(inst), f"Target {label!r}")
             except ValueError as why:
                 out.refused[label] = str(why)
                 continue
@@ -1542,7 +1574,7 @@ class PartsRegistry(_PartsFragmentationMixin):
                 own = self._bounded_by(
                     self._made_of(self.get(label)), mesh, label)
                 faces = self._collect_surface_faces(
-                    [e for e in surfaces if e in own], mesh, f"Part {label!r}")
+                    [e for e in surfaces if e in own], mesh, f"Target {label!r}")
             except ValueError as why:
                 out.refused[label] = str(why)
                 continue
