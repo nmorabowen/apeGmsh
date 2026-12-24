@@ -142,6 +142,44 @@ def _add_partition_entities(dts: list[tuple]) -> list[tuple]:
     return [e for dt in dts for e in (dt, *moved.get(dt, ()))]
 
 
+def _partitioned_nodes(dts: list[tuple]) -> set[int]:
+    """The nodes *dts* had before ``partition()``, by *includeBoundary*.
+
+    Gmsh's ``getNodes(includeBoundary=True)`` cannot say on a partitioned
+    mesh: a node where partitions meet may sit on an entity that is not in
+    the boundary of any partition it belongs to.  The elements still name
+    every node, so they are read instead, those of the boundary too for an
+    entity with no elements of its own.  Before ``partition()`` that query
+    leaves out the nodes of entities embedded in the target (a column line
+    in a slab), so they are left out here.  A partition entity named by the
+    caller gives the nodes of its own elements.
+    """
+    import gmsh
+    from apeGmsh.mesh._fem_extract import _source_entity
+
+    def closure(entities) -> set[tuple]:
+        out = layer = set(entities)
+        while layer:
+            layer = set(gmsh.model.getBoundary(
+                list(layer), combined=False, oriented=False)) - out
+            out = out | layer
+        return out
+
+    def nodes(entities) -> set[int]:
+        return {
+            int(n) for d, t in _add_partition_entities(list(entities))
+            for block in gmsh.model.mesh.getElements(d, t)[2] for n in block}
+
+    named = set(dts) & set(gmsh.model.getEntities())
+    sources = {(d, _source_entity(d, t)) for d, t in named}
+    whole = closure(dt for dt in sources if dt[1] > 0)
+    embedded = closure(
+        e for d, t in whole if d in (2, 3)
+        for e in gmsh.model.mesh.getEmbedded(d, t))
+    found = nodes(named | closure(named & sources))
+    return (found - nodes(embedded)) | (found & nodes(embedded & whole))
+
+
 class MassesComposite(_DeclarationsMixin):
     """Solver-agnostic nodal-mass composite — declare on geometry,
     accumulate per-node mass after meshing.
@@ -781,8 +819,10 @@ class MassesComposite(_DeclarationsMixin):
                     return set(node_map[target])
 
         import gmsh
+        if gmsh.model.getNumberOfPartitions():
+            return _partitioned_nodes(dts)
         nodes: set[int] = set()
-        for d, t in _add_partition_entities(dts):
+        for d, t in dts:
             try:
                 nt, _, _ = gmsh.model.mesh.getNodes(
                     dim=int(d), tag=int(t),

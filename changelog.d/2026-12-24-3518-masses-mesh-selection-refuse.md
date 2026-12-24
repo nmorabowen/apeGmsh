@@ -13,5 +13,9 @@ mass without a word. They now raise a `ValueError` that names the target, as the
   surface tag, or on a volume when only the 2-D mesh was generated. It gave zero mass before.
 - A mass on a part or a raw `(dim, tag)` now works after `g.mesh.partitioning.partition()`. It gave zero mass before,
   except `g.masses.point` on a part.
+- `g.masses.point` on a physical group or a label takes the same nodes after `partition()` as before it. It could miss
+  nodes where partitions meet: one of 339 on a box with `partition(4)`, 106 of 425 on two boxes with a scattered
+  `partition_explicit`. It could also add the nodes of a surface embedded in a volume. **Run a partitioned model with
+  such a mass again.**
 - In a session loaded with `apeGmsh.from_h5`, `g.masses.point` raises at the call if its target has no mesh nodes, or
   if a node number is not in the mesh. Before, the first gave zero mass and the second a mass on a missing node.

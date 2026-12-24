@@ -240,6 +240,86 @@ def test_partitioning_does_not_change_the_mass(two_parts, n_parts, reduction):
             after.mass_array(), before.mass_array(), rtol=1e-12)
 
 
+def _metis(n):
+    return lambda g: g.mesh.partitioning.partition(n)
+
+
+def _scattered(n):
+    """Element i goes to partition i % n: cuts everywhere."""
+    def partition(g):
+        tags = [int(t) for block in gmsh.model.mesh.getElements()[1]
+                for t in block]
+        g.mesh.partitioning.partition_explicit(
+            n, tags, [i % n + 1 for i in range(len(tags))])
+    return partition
+
+
+def _embedded_line():
+    """A line from a box corner into the box, and a point in a face."""
+    occ = gmsh.model.occ
+    tip, spot = occ.addPoint(.6, .7, .5), occ.addPoint(0, .45, .55)
+    occ.synchronize()
+    line = occ.addLine(1, tip)
+    occ.synchronize()
+    gmsh.model.mesh.embed(1, [line], 3, 1)
+    gmsh.model.mesh.embed(0, [spot], 2, 1)
+
+
+@pytest.mark.parametrize("meshdim", (2, 3))
+@pytest.mark.parametrize("embed", (False, True))
+@pytest.mark.parametrize("partition", (
+    _metis(1), _metis(4), _metis(6), _scattered(3)),
+    ids=("1", "4", "6", "scattered"))
+def test_partitioning_does_not_change_the_nodes_of_a_point_mass(
+        g, partition, embed, meshdim):
+    """Every way to name a target; the unpartitioned mesh is the oracle.
+
+    Where partitions meet, Gmsh leaves some nodes out of the boundary of
+    each of them: one node of the volume with 4 partitions, one of the
+    faces with 6, many when scattered.
+    """
+    g.model.geometry.add_box(0, 0, 0, 1, 1, 1, label="b")
+    curves, faces = gmsh.model.getEntities(1), gmsh.model.getEntities(2)
+    g.physical.add_volume("b", name="V")
+    g.physical.add_surface([t for _, t in faces], name="F")
+    g.physical.add_curve([t for _, t in curves], name="C")
+    if embed:
+        _embedded_line()
+    g.mesh.sizing.set_global_size(0.35)
+    g.mesh.generation.generate(dim=meshdim)
+    targets = [
+        {"tag": [(3, 1)]}, {"tag": faces}, {"tag": curves},
+        *({"tag": [dt]} for dt in faces),
+        {"tag": gmsh.model.getEntities(0)},
+        {"pg": "V"}, {"pg": "F"}, {"pg": "C"}, {"label": "b"},
+    ]
+
+    def node_ids():
+        out = []
+        for target in targets:
+            g.masses.mass_defs.clear()
+            g.masses.point(mass=1.0, **target)
+            out.append(g.mesh.queries.get_fem_data(
+                dim=meshdim).nodes.masses.node_ids().tolist())
+        return out
+
+    want = node_ids()
+    partition(g)
+    for target, before, after in zip(targets, want, node_ids(), strict=True):
+        assert after == before, target
+
+
+def test_a_point_mass_on_one_partition_takes_the_nodes_of_its_elements(cube):
+    cube.mesh.partitioning.partition(4)
+    piece = next(dt for dt in gmsh.model.getEntities(3)
+                 if gmsh.model.getParent(*dt)[0] == 3)
+    cube.masses.point(tag=[piece], mass=1.0)
+    want = {int(n) for block in gmsh.model.mesh.getElements(*piece)[2]
+            for n in block}
+    assert set(_masses(cube).node_ids().tolist()) == want
+    assert len(want) < len(gmsh.model.mesh.getNodes()[0])
+
+
 # ---------------------------------------------------------------------
 # After the refusal: nothing half-applied
 # ---------------------------------------------------------------------
