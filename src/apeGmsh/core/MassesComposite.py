@@ -209,10 +209,11 @@ class MassesComposite(_DeclarationsMixin):
 
     A ``KeyError`` is raised if no source has the name, and a
     ``ValueError`` if the target has no mesh nodes or elements to take
-    the mass.  Both come from :meth:`Mesh.queries.get_fem_data`; an
-    unknown name also stops :meth:`Mesh.generation.generate`.  In a
-    session loaded with ``apeGmsh.from_h5`` the mesh already exists, so
-    :meth:`point` raises both at the call.
+    the mass, or if a raw tag is not in the model.  Both come from
+    :meth:`Mesh.queries.get_fem_data`; an unknown name also stops
+    :meth:`Mesh.generation.generate`.  In a session loaded with
+    ``apeGmsh.from_h5`` the mesh already exists, so :meth:`point` raises
+    both at the call.
 
     Examples
     --------
@@ -276,6 +277,10 @@ class MassesComposite(_DeclarationsMixin):
         name: str | None = None,
     ) -> PointMassDef:
         """Concentrated mass at every node of *target*.
+
+        On a physical group, a label or a raw tag these are the nodes of
+        the target's elements: on its boundary, inside, and on lines or
+        points embedded in it.
 
         The same scalar ``mass`` (and optional rotational inertia
         triple) is applied to every targeted node. Useful for

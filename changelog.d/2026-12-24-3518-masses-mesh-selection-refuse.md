@@ -10,12 +10,19 @@ mass without a word. They now raise a `ValueError` that names the target, as the
   selection for a part.
 - `g.masses.point` takes a selection as before, and puts its whole `mass` at every node.
 - Any other mass whose target has no mesh nodes or elements to take it also raises, for example `g.masses.volume` on a
-  surface tag, or on a volume when only the 2-D mesh was generated. It gave zero mass before.
+  surface tag, or on a volume when only the 2-D mesh was generated. It gave zero mass before. A raw `(dim, tag)` that is
+  not in the model raises too, also beside others that are.
+- **`g.masses.point` now takes every node of the target's elements.** It missed those of lines, walls or points embedded
+  in the target, such as a wall foot in a slab, **on a mesh without partitions too**: on a block with a line embedded in
+  its base, 58 of the 63 nodes of the base had the mass. `fem.nodes.select(pg=)` gave all of them. **The total mass of
+  such a model goes up. Run it again.**
 - A mass on a part or a raw `(dim, tag)` now works after `g.mesh.partitioning.partition()`. It gave zero mass before,
   except `g.masses.point` on a part.
 - `g.masses.point` on a physical group or a label takes the same nodes after `partition()` as before it. It could miss
-  nodes where partitions meet: one of 339 on a box with `partition(4)`, 106 of 425 on two boxes with a scattered
-  `partition_explicit`. It could also add the nodes of a surface embedded in a volume. **Run a partitioned model with
-  such a mass again.**
+  nodes where partitions meet: 3 of 192 on a hexahedral mesh with `partition(2)`, 9 with `partition(6)`. With a
+  scattered `partition_explicit` it could also add nodes of the neighbour. **Run a partitioned model with such a mass
+  again.**
+- On a partitioned mesh it raises if a surface or curve of the target has no elements of its own, because its nodes
+  cannot be found then. A mesh read from a `.msh` file can be like that.
 - In a session loaded with `apeGmsh.from_h5`, `g.masses.point` raises at the call if its target has no mesh nodes, or
   if a node number is not in the mesh. Before, the first gave zero mass and the second a mass on a missing node.
