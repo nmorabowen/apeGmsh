@@ -4,6 +4,9 @@ Prompted by CGAL's design rule: put every floating-point decision in a named
 *predicate* that owns its own precision, so that two code paths never answer the
 same geometric question differently. This audit checks how far apeGmsh is from that.
 
+**Status:** F1 and F2 are fixed by PR #3204, which adds this audit. Their text below
+records the code as it was before that fix. F3 and F4 are open.
+
 ## Method
 
 An AST scan of `src/apeGmsh` (studio examples excluded) for function defaults,
@@ -76,7 +79,7 @@ check (relative) and a later `equal_dof` (absolute 1e-6). On a 10 km site model,
 
 ## Recommendation
 
-1. Fix F1 and F2 directly. Both are small and local.
+1. Fix F1 and F2 directly (done in PR #3204).
 2. For F3 and F4, follow CGAL's pattern: one small module (say
    `_kernel/geometry/_predicates.py`) exposing `model_length_scale()`, `coincident(a, b)`
    and `on_plane(x, plane)`, with a single documented relative rule. Migrate the group A

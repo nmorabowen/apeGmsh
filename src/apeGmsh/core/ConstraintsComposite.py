@@ -3427,7 +3427,6 @@ class ConstraintsComposite(_DeclarationsMixin):
             g.constraints.embedded(
                 host_label="concrete_block",
                 embedded_label="rebar_curve",
-                tolerance=2.0,        # mm
             )
 
         Same rebar embedded into a hex8 mesh (each rebar node is
