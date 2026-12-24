@@ -17,7 +17,7 @@ import numpy as np
 from ._element_types import ElementGroup, make_type_info
 from ._fem_extract import (
     extract_raw, extract_physical_groups, extract_labels,
-    extract_partitions, gmsh_model_identity,
+    extract_partitions, gmsh_model_identity, _source_entity,
 )
 from ._group_set import PhysicalGroupSet, LabelSet
 
@@ -534,6 +534,9 @@ def _from_gmsh(
             # the TargetMesh finds.  No entity has dimension 4: the map
             # demands elements of none, because the model may be right
             # without them and nobody has selected the part yet.
+            #
+            # A lost tag can come back as the tag of a partition entity,
+            # somewhere else.  So those do not count by themselves.
             present = set(gmsh.model.getEntities())
             mesh = TargetMesh()
             for label, inst in parts._instances.items():
@@ -541,7 +544,8 @@ def _from_gmsh(
                 own = [(int(d), int(t))
                        for d in sorted(inst.entities.keys(), reverse=True)
                        for t in inst.entities[d]
-                       if (int(d), int(t)) in present]
+                       if (int(d), int(t)) in present
+                       and _source_entity(int(d), int(t)) == int(t)]
                 for d, t in mesh.entities(own, f"Part {label!r}", dim=4):
                     _, etags_list, _ = gmsh.model.mesh.getElements(d, t)
                     for arr in etags_list:

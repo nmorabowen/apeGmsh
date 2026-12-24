@@ -862,15 +862,21 @@ class LoadsComposite(_DeclarationsMixin):
 
         One ``(curve/surface/volume tag, element type, element tags, node
         tags)`` per entity and type.  On a partitioned mesh the tag is that
-        of a partition entity.  Raises ``ValueError`` when an entity lacks
-        its elements, and when there are none at all.
+        of a partition entity.  Raises ``ValueError`` when an entity of that
+        dimension lacks its elements or is not in the model, and when there
+        are no elements at all.
         """
         import gmsh
         mesh = self._target_mesh or TargetMesh()
         what = f"Target {target!r}"
+        # Not the other dimensions: a part keeps the tags of points that
+        # fragment_all() replaced.
+        own = [(d, t) for d, t in dts if d == dim]
+        entities = mesh.entities(own, what, dim)
+        if self._names_a_part(target):
+            self._refuse_lost_tags(own, what, mesh, dim)
         blocks = [
-            (t, *block)
-            for d, t in mesh.entities(dts, what, dim) if d == dim
+            (t, *block) for d, t in entities
             for block in zip(*gmsh.model.mesh.getElements(d, t))]
         if not blocks:
             noun = {1: "line", 2: "surface", 3: "volume"}[dim]
@@ -880,6 +886,43 @@ class LoadsComposite(_DeclarationsMixin):
                 f"generated at that dimension."
             )
         return blocks
+
+    @staticmethod
+    def _refuse_lost_tags(own, what: str, mesh: TargetMesh, dim: int) -> None:
+        """Raise if a part's entities *own* hold a tag that it has lost.
+
+        partition() can give the tag of an entity that a boolean replaced to
+        an entity of its own, somewhere else.  On a plain mesh that tag is
+        not in the model, and ``mesh.entities`` raises.  A part registered
+        after partition() does hold partition entities: all of them.
+        """
+        from apeGmsh.mesh._fem_extract import _source_entity
+        source = {(d, t): _source_entity(d, t) for d, t in own}
+        model = [e for e in source if source[e] == e[1]]
+        cut = {e for e in source if source[e] not in (e[1], -1)}
+        if len(model) < len(source) and (
+                cut.union(model) != set(mesh.entities(model, what, dim))):
+            noun = {1: "Curves", 2: "Surfaces", 3: "Volumes"}[dim]
+            raise ValueError(
+                f"{what}: {noun} {sorted(t for _, t in source.keys() - model)} "
+                f"come from partition() and are not the part's. It has lost "
+                f"its own with those tags, for example in fragment_all(dim=3)."
+                f" Give the load a physical group or a label.")
+
+    def _names_a_part(self, target) -> bool:
+        """Whether *target*, once resolved, is the name of a part.
+
+        A label or a physical group of the same name comes first.
+        """
+        import gmsh
+        from .Labels import add_prefix
+        parts = getattr(self._parent, "parts", None)
+        if not isinstance(target, str) or parts is None \
+                or target not in parts.instances:
+            return False
+        names = {gmsh.model.getPhysicalName(d, t)
+                 for d, t in gmsh.model.getPhysicalGroups()}
+        return names.isdisjoint((target, add_prefix(target)))
 
     @staticmethod
     def _require_nodes(nodes, target):

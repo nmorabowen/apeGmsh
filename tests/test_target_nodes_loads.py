@@ -559,3 +559,137 @@ def test_the_entities_are_listed_once_per_resolve(g, monkeypatch):
     with pytest.raises(KeyError):
         g.mesh.queries.get_fem_data(dim=3)
     assert g.loads._target_mesh is None
+
+
+# ---------------------------------------------------------------------
+# A part whose tags a boolean replaced
+# ---------------------------------------------------------------------
+
+#: name -> (the two parts, the one that loses tags, its size)
+FRAGMENTED: dict = {
+    "stacked": (((0, 0, 0, 1, 1, 1), (0, 0, 1, 1, 1, 1)), "b", 1),
+    "smaller-on-larger": (((0, 0, 0, 2, 2, 1), (.5, .5, 1, 1, 1, 1)), "a", 4),
+    "plates": (((0, 0, 0, 1, 1), (1, 0, 0, 1, 1)), "b", 1),
+}
+
+
+def _fragmented(g, model, **how):
+    """The model, meshed, and the dimension of its parts."""
+    boxes = FRAGMENTED[model][0]
+    dim = 3 if len(boxes[0]) == 6 else 2
+    for name, box in zip("ab", boxes):
+        with g.parts.part(name):
+            if dim == 3:
+                g.model.geometry.add_box(*box)
+            else:
+                g.model.geometry.add_rectangle(*box)
+    g.parts.fragment_all(**how)
+    g.mesh.sizing.set_global_size(0.4)
+    g.mesh.generation.generate(dim=dim)
+    return dim
+
+
+def _lost(g, part):
+    """The tags of the part that are not in the model."""
+    return [(d, t) for d, ts in g.parts.get(part).entities.items()
+            for t in ts if (d, t) not in gmsh.model.getEntities()]
+
+
+@pytest.mark.parametrize("model", FRAGMENTED)
+@pytest.mark.parametrize(
+    "partition", (None, _metis(1), _metis(2), _metis(6), _scattered(3)),
+    ids=("plain", "1", "2", "6", "scattered"))
+def test_a_body_load_on_a_fragmented_part(g, model, partition):
+    """fragment_all() leaves old point tags in the part.  They do not matter
+    to its volumes, and a partition entity with such a tag is not its own."""
+    dim = _fragmented(g, model)
+    _, part, size = FRAGMENTED[model]
+    lost = _lost(g, part)
+    assert lost and {d for d, _ in lost} == {0}
+    own = {p: [(d, t) for d, ts in g.parts.get(p).entities.items()
+               for t in ts if (d, t) not in lost] for p in "ab"}
+    elements = {p: _gmsh_elements(dts) for p, dts in own.items()}
+    body = _gmsh_elements([dt for dt in own[part] if dt[0] == dim])
+    names = [f"{verb}-{form}" for verb in ("gravity", "volume")
+             for form in ("tributary", "consistent", "element")]
+    want = [_resolve(g, name, {"target": part}, dim) for name in names]
+    for name, (nodes, loaded) in zip(names, want):
+        if name.endswith("element"):
+            assert set(loaded) == body
+        else:
+            np.testing.assert_allclose(
+                sum(nodes.values())[:3], (0, 0, -size), atol=1e-9)
+    if partition:
+        partition(g)
+    for name, (nodes, loaded) in zip(names, want):
+        got, got_loaded = _resolve(g, name, {"target": part}, dim)
+        assert set(got) == set(nodes)
+        for n in nodes:
+            np.testing.assert_allclose(got[n], nodes[n], atol=1e-12)
+        assert got_loaded == loaded
+    g.loads.load_defs.clear()
+    fem = g.mesh.queries.get_fem_data(dim=None)
+    assert {p: set(fem.elements.select(p).ids) for p in "ab"} == elements
+
+
+@pytest.mark.parametrize(
+    "partition", (None, _metis(1), _metis(2), _metis(6), _scattered(3)),
+    ids=("plain", "1", "2", "6", "scattered"))
+def test_a_part_that_lost_faces_and_curves_refuses(g, partition):
+    """fragment_all(dim=3) does not update them.  Main loaded five of the six
+    faces, and on a partitioned mesh a piece of another face."""
+    _fragmented(g, "stacked", dim=3)
+    lost = _lost(g, "b")
+    assert {d for d, _ in lost} == {0, 1, 2}
+    if partition:
+        partition(g)
+    for name, dim in (("surface.traction-tributary", 2),
+                      ("surface.traction-element", 2),
+                      ("line-consistent", 1), ("line-varying-element", 1)):
+        tag = min(t for d, t in lost if d == dim)
+        noun = {1: "Curve", 2: "Surface"}[dim]
+        with pytest.raises(ValueError, match=(
+                rf"^Target 'b': {noun}(s \[)? ?{tag}\b.*not")):
+            _resolve(g, name, {"target": "b"})
+    nodes, _ = _resolve(g, "gravity-tributary", {"target": "b"})
+    np.testing.assert_allclose(
+        sum(nodes.values())[:3], (0, 0, -1), atol=1e-9)
+
+
+def test_a_part_registered_after_partition(g):
+    """Its group holds the faces and all the partition entities of them."""
+    elements = _gmsh_elements(_mesh(g, _hexahedra)["F"])
+    want, _ = _resolve(g, "surface.traction-tributary", {"pg": "F"})
+    g.mesh.partitioning.partition(3)
+    g.parts.delete("lo")
+    g.parts.register("late", pg="F")
+    got, _ = _resolve(g, "surface.traction-tributary", {"target": "late"})
+    assert set(got) == set(want)
+    for n in want:
+        np.testing.assert_allclose(got[n], want[n], atol=1e-12)
+    g.loads.load_defs.clear()
+    fem = g.mesh.queries.get_fem_data(dim=None)
+    assert set(fem.elements.select("late").ids) == elements
+
+
+def test_a_mesh_whose_duplicate_nodes_were_merged(g):
+    """Gmsh no longer lists the merged nodes on the second block: main found
+    none of the 16 on the joint, and 12 on the top."""
+    add = g.model.geometry.add_box
+    add(0, 0, 0, 1, 1, 1)
+    add(1, 0, 0, 1, 1, 1)
+    for _, t in gmsh.model.getEntities(1):
+        gmsh.model.mesh.setTransfiniteCurve(t, 4)
+    for _, t in gmsh.model.getEntities(2):
+        gmsh.model.mesh.setTransfiniteSurface(t)
+        gmsh.model.mesh.setRecombine(2, t)
+    for _, t in gmsh.model.getEntities(3):
+        gmsh.model.mesh.setTransfiniteVolume(t)
+    joint, top = _face(0, 1, volume=2), _face(2, 1, volume=2)
+    g.mesh.generation.generate(dim=3)
+    g.mesh.editing.remove_duplicate_nodes()
+    for dts, count in (([(2, joint)], 16), ([(2, top)], 16), ([(3, 2)], 64)):
+        for name in ("point.force", "displacements.point", "constraints.bc"):
+            nodes, _ = _resolve(g, name, {"tag": dts})
+            assert set(nodes) == _element_nodes(dts)
+            assert len(nodes) == count
