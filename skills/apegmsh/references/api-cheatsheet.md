@@ -855,20 +855,27 @@ line(target, *, mass_per_length, density, ...)
 surface(target, *, density, thickness=None, ...)     volume(target, *, density, ...)
 ```
 
-**The mass of a rigid part.** Give the part no distributed mass and no `rho`.
-One node at its centre of mass carries its mass and inertia, and the part's
-nodes are tied to that node in all six DOFs:
+**The mass of a rigid part whose nodes have six DOFs** (shells, not solids).
+Give the part no distributed mass and no `rho`. One node at its centre of mass
+carries its mass and inertia, and the part's nodes are tied to that node in all
+six DOFs:
 
 ```python
 g.model.geometry.add_point(xc, yc, zc, label="Hub")         # a geometry point, not g.decouple_node
-g.constraints.rigid_body("Hub", "Slab")                     # shell or beam nodes (six DOFs)
-g.constraints.node_to_surface("Hub", "Faces")               # solids instead: all the faces of the part
+g.constraints.rigid_body("Hub", "Slab")
 g.masses.point("Hub", mass=M, rotational=(Ixx, Iyy, Izz))
 # ... mesh, fem = g.mesh.queries.get_fem_data(...)
 ops.model(ndm=3, ndf=6)                                     # gives the hub its six DOFs
 ops.mass_from_model()
 ```
-<!-- verified: tests/test_derived_rotational.py::test_rigid_slab_recipe, ::test_rigid_block_recipe -->
+<!-- verified: tests/test_derived_rotational.py::test_rigid_slab_recipe -->
+
+A rigid part of **solid** elements takes `g.masses.volume`, not this recipe. The
+bridge refuses `rigid_body` on three-DOF nodes, and `node_to_surface` leaves the
+hub loose from the part under the default `Transformation` handler (zero
+frequencies). With `n` elements along each side of a block, `volume` makes the
+rotary inertia `1 + 2/n**2` times the exact one: refine until that is small.
+<!-- verified: tests/test_derived_rotational.py::test_rigid_solid_takes_plain_mass -->
 
 `rotational=` holds Ixx, Iyy and Izz about the global axes through the node. A
 part turned away from those axes also has products of inertia, which a nodal

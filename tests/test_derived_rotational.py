@@ -6,10 +6,13 @@ Three things are held here:
 * any value but ``False`` is refused, and the message names the replacement;
 * without the option the masses are the ones of bac3dde881ad, before the
   removal;
-* the replacement for a rigid part, one point mass at its centre of mass,
-  gives the closed-form modes on stock OpenSees.
+* the replacements give the closed-form modes of a rigid part on stock
+  OpenSees: one point mass at the centre of mass of a part whose nodes have
+  six DOFs, and plain distributed mass on solids.
 """
 from __future__ import annotations
+
+from itertools import product
 
 import numpy as np
 import pytest
@@ -32,6 +35,7 @@ def test_any_value_but_false_is_refused(g, verb, value):
     assert repr(value) in str(exc.value)
     assert "g.masses.point(" in str(exc.value)
     assert "rotational=)" in str(exc.value)
+    assert "six DOFs (shells, not solids)" in str(exc.value)
     assert g.masses.mass_defs == []
 
 
@@ -98,87 +102,101 @@ def test_second_order_surface_keeps_its_corner_masses(g, dofs, kw):
 
 
 # ---------------------------------------------------------------------------
-# The replacement: a point mass at the centre of mass of a rigid part
+# The replacements, on a rigid part carried by springs at its own corners
 # ---------------------------------------------------------------------------
 
-_CENTRE = (12.0, -3.0, 5.0)
-_K, _KR = 4.0e6, 2.0e7      # N/m and N m/rad, springs from the hub to ground
+_CENTRE = np.array((12.0, -3.0, 5.0))
+_K = np.array((3.0e6, 5.0e6, 7.0e6))    # N/m, x, y and z spring at each corner
 
 
-def _hub(g, mass, inertia):
-    """The part's own node at its centre of mass, and a ground node."""
-    g.model.geometry.add_point(*_CENTRE, label="Hub")
-    g.masses.point("Hub", mass=mass, rotational=inertia)
-    return g.decouple_node(coords=_CENTRE, label="Ground")
+def _grounds(g, sides):
+    """One ground node on each corner: four for a slab, eight for a block."""
+    signs = np.array(list(product((-1, 1), repeat=3)))
+    corners = np.unique(_CENTRE + signs * np.array(sides) / 2, axis=0)
+    return [g.decouple_node(coords=tuple(c), label=f"Ground{i}")
+            for i, c in enumerate(corners)]
 
 
-def _on_springs(fem, ground):
-    """The bridge of *fem*, its hub on six uncoupled springs."""
-    ops = apeSees(fem)
-    ops.model(ndm=3, ndf=6)
-    shift = ops.uniaxialMaterial.ElasticMaterial(E=_K)
-    turn = ops.uniaxialMaterial.ElasticMaterial(E=_KR)
-    ops.element.ZeroLength(nodes=("Ground", "Hub"), mat_dirs=tuple(
-        ZeroLengthMatDir(material=shift if dof < 4 else turn, dof=dof)
-        for dof in range(1, 7)))
-    ops.fix(nodes=[ground.tag], dofs=(1, 1, 1, 1, 1, 1))
-    ops.mass_from_model()
-    ops.constraints.Transformation()
-    return ops
+def _hang(ops, fem, part, grounds, ndf):
+    """Springs from the corner nodes of *part*, not from its hub, so that a
+    hub that is loose from the part has nothing to hold it."""
+    springs = [ops.uniaxialMaterial.ElasticMaterial(E=k) for k in _K]
+    for ground in grounds:
+        node, = fem.nodes.select(part).nearest_to(ground.coords, count=1).ids
+        ops.ndf(ground, ndf=ndf)
+        ops.element.ZeroLength(nodes=(ground.tag, int(node)), mat_dirs=tuple(
+            ZeroLengthMatDir(material=m, dof=i) for i, m in enumerate(springs, 1)))
+        ops.fix(nodes=[ground.tag], dofs=(1,) * ndf)
 
 
-def _assert_rigid_modes(ops, mass, inertia):
-    """Three translations ``sqrt(k/M)`` and three rotations ``sqrt(kr/I)``."""
-    exact = np.sqrt([_K / mass] * 3 + [_KR / i for i in inertia])
+def _inertia(mass, sides):
+    a, b, h = np.square(sides)
+    return mass / 12 * np.array((b + h, a + h, a + b))
+
+
+def _assert_rigid_modes(ops, mass, inertia, sides, corners, rtol):
+    """The corners are symmetric about the centre of mass, so the six modes
+    do not couple: ``sum(k) / M``, and ``sum(k_y z**2 + k_z y**2) / Ixx``
+    with its two companions."""
+    x2, y2, z2 = np.square(sides) / 4
+    kx, ky, kz = _K
+    turn = np.array((ky * z2 + kz * y2, kx * z2 + kz * x2, kx * y2 + ky * x2))
+    exact = np.sqrt(corners * np.concatenate((_K / mass, turn / inertia)))
     got = ops.eigen(6, solver="-fullGenLapack").omega
-    np.testing.assert_allclose(np.sort(got), np.sort(exact), rtol=1e-6)
+    np.testing.assert_allclose(np.sort(got), np.sort(exact), rtol=rtol)
 
 
 @pytest.mark.live
 def test_rigid_slab_recipe(g):
-    """A 4 x 4 slab of 8 x 8 shells: 22.8 rad/s three times, torsion at
-    31.2 and rocking at 44.2 twice."""
+    """All the mass on the hub, all the springs on the slab: only the tie
+    joins them. The three inertias differ, and no permutation of them gives
+    the same frequencies."""
     pytest.importorskip("openseespy.opensees")
-    side, mass = 4.0, 480.0 * 16
-    inertia = (mass * side**2 / 12, mass * side**2 / 12, mass * side**2 / 6)
-    x, y, z = _CENTRE
+    sides, mass = (4.0, 3.0, 0.0), 8000.0
+    inertia = _inertia(mass, sides)
     g.model.geometry.add_rectangle(
-        x - side / 2, y - side / 2, z, side, side, label="Slab")
+        *(_CENTRE - np.array(sides) / 2), *sides[:2], label="Slab")
     g.physical.add_surface(["Slab"], name="Slab")
-    g.mesh.structured.set_transfinite("Slab", n=9, dim=2)
-    ground = _hub(g, mass, inertia)
+    g.mesh.structured.set_transfinite("Slab", n=5, dim=2)
+    g.model.geometry.add_point(*_CENTRE, label="Hub")
     g.constraints.rigid_body("Hub", "Slab")
+    g.masses.point("Hub", mass=mass, rotational=tuple(inertia))
+    grounds = _grounds(g, sides)
     g.mesh.generation.generate(dim=2)
     fem = g.mesh.queries.get_fem_data(dim=2)
 
-    ops = _on_springs(fem, ground)
+    ops = apeSees(fem)
+    ops.model(ndm=3, ndf=6)
     section = ops.section.ElasticMembranePlateSection(E=30e9, nu=0.2, h=0.2)
     ops.element.ShellMITC4(pg="Slab", section=section)
-    _assert_rigid_modes(ops, mass, inertia)
+    _hang(ops, fem, "Slab", grounds, ndf=6)
+    ops.mass_from_model()
+    _assert_rigid_modes(ops, mass, inertia, sides, corners=4, rtol=1e-6)
 
 
 @pytest.mark.live
-def test_rigid_block_recipe(g):
-    """A 3 x 1.2 x 0.8 block of solid elements, whose nodes have three DOFs:
-    all its faces are tied, and three different inertias tell the axes apart."""
+@pytest.mark.parametrize("n", [2, 4])
+def test_rigid_solid_takes_plain_mass(g, n):
+    """Solids have no hub: their mass stays distributed. A line of n equal
+    lumped elements has ``1 + 2/n**2`` times the exact ``L**2 / 12``, and so
+    does each inertia of a block with n elements along every side."""
     pytest.importorskip("openseespy.opensees")
-    a, b, h = 3.0, 1.2, 0.8
-    mass = 1000.0 * a * b * h
-    inertia = tuple(
-        mass / 12 * s for s in (b * b + h * h, a * a + h * h, a * a + b * b))
-    x, y, z = _CENTRE
+    sides, density = (3.0, 1.2, 0.8), 2500.0
+    mass = density * np.prod(sides)
     g.model.geometry.add_box(
-        x - a / 2, y - b / 2, z - h / 2, a, b, h, label="Block")
+        *(_CENTRE - np.array(sides) / 2), *sides, label="Block")
     g.physical.add_volume(["Block"], name="Block")
-    g.physical.add_surface(
-        g.model.queries.boundary("Block", oriented=False), name="Faces")
-    g.mesh.structured.set_transfinite_box("Block", n=3)
-    ground = _hub(g, mass, inertia)
-    g.constraints.node_to_surface("Hub", "Faces")
+    g.mesh.structured.set_transfinite_box("Block", n=n + 1)
+    g.masses.volume("Block", density=density)
+    grounds = _grounds(g, sides)
     g.mesh.generation.generate(dim=3)
     fem = g.mesh.queries.get_fem_data(dim=3)
 
-    ops = _on_springs(fem, ground)
-    material = ops.nDMaterial.ElasticIsotropic(E=30e9, nu=0.2)
+    ops = apeSees(fem)
+    ops.model(ndm=3, ndf=3)
+    material = ops.nDMaterial.ElasticIsotropic(E=30e13, nu=0.2)
     ops.element.stdBrick(pg="Block", material=material)
-    _assert_rigid_modes(ops, mass, inertia)
+    _hang(ops, fem, "Block", grounds, ndf=3)
+    ops.mass_from_model()
+    lumped = _inertia(mass, sides) * (1 + 2 / n**2)
+    _assert_rigid_modes(ops, mass, lumped, sides, corners=8, rtol=1e-4)

@@ -11,15 +11,16 @@ g.masses.surface("Slab", areal_density=480.0, reduction="consistent", derive_rot
 # after: leave it off. The error of plain lumping falls as the mesh is refined.
 g.masses.surface("Slab", areal_density=480.0, reduction="consistent")
 
-# after, for a part that is rigid: no distributed mass on the part. One node at its centre
-# of mass carries its mass and inertia, and all its nodes are tied to that node.
+# after, for a rigid part whose nodes have six DOFs (shells, not solids): no distributed mass
+# on the part. One node at its centre of mass carries its mass and inertia, and all its nodes
+# are tied to that node.
 g.model.geometry.add_point(xc, yc, zc, label="Hub")
 g.constraints.rigid_body("Hub", "Slab")
 g.masses.point("Hub", mass=M, rotational=(Ixx, Iyy, Izz))
 ```
 
-- The docstring of `g.masses.point` has the rest of the recipe: solid elements, `ops.model`, and the limit on a part
-  turned away from the global axes.
+- The docstring of `g.masses.point` has the rest of the recipe: `ops.model`, and the limit on a part turned away from the
+  global axes. A part of solid elements keeps `g.masses.volume`, without the option.
 - **Run again any result made with the option.** In 2.0.0 the nodal values also depended on the distance from the
   model to the global origin, so far from it even the total inertia of a part could be wrong (#3245).
 - A `model.h5` written with the option keeps the masses it holds. Build the model again.

@@ -111,9 +111,10 @@ def _refuse_derive_rotational(value) -> None:
         f"derive_rotational={value!r}: this option is removed, because its "
         f"nodal rotary inertias were negative and gave wrong modes. Leave it "
         f"off: the error of plain lumping falls as the mesh is refined. If "
-        f"the part is rigid, give it no distributed mass and put its mass and "
-        f"inertia on the rigid body's own node, with "
-        f"g.masses.point(..., mass=, rotational=); its docstring shows how."
+        f"the part is rigid and its nodes have six DOFs (shells, not solids), "
+        f"give it no distributed mass and put its mass and inertia on the "
+        f"rigid body's own node, with g.masses.point(..., mass=, "
+        f"rotational=); its docstring shows how."
     )
 
 
@@ -312,10 +313,10 @@ class MassesComposite(_DeclarationsMixin):
                 rotational=(800.0, 800.0, 1200.0),
             )
 
-        The mass of a part that is rigid. The part carries no
-        distributed mass and no ``rho``. One node at its centre of mass
-        carries its mass and inertia, and its nodes are tied to that
-        node in all six DOFs::
+        The mass of a rigid part whose nodes have six DOFs, such as a
+        slab of shells. The part carries no distributed mass and no
+        ``rho``. One node at its centre of mass carries its mass and
+        inertia, and its nodes are tied to that node in all six DOFs::
 
             g.model.geometry.add_point(xc, yc, zc, label="Hub")
             g.constraints.rigid_body("Hub", "Slab")
@@ -324,9 +325,14 @@ class MassesComposite(_DeclarationsMixin):
             ops.model(ndm=3, ndf=6)     # gives the hub its six DOFs
             ops.mass_from_model()
 
-        ``rigid_body`` needs nodes with six DOFs (shells, beams). Solid
-        elements have three per node: there, tie all the faces of the
-        part with ``g.constraints.node_to_surface("Hub", "Faces")``.
+        This is not for solid elements, whose nodes have three DOFs:
+        the bridge refuses ``rigid_body`` on them, and
+        ``node_to_surface`` leaves the hub loose from the part, because
+        it ties in two steps and the default ``Transformation`` handler
+        does not carry the second. Give a solid part its mass with
+        :meth:`volume`. On a rigid block with ``n`` elements along each
+        side that makes the rotary inertia ``1 + 2/n**2`` times the
+        exact one, so with ``n = 8`` a rotation frequency is 1.5 % low.
 
         ``rotational`` holds ``Ixx``, ``Iyy`` and ``Izz`` about the
         global axes through the node. A part turned away from those
