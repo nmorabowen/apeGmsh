@@ -1,0 +1,535 @@
+"""A load, a prescribed displacement or a ``fem`` selection takes the nodes
+and elements of its target, on a plain and on a partitioned mesh (#3537).
+
+Before, ``getNodes(includeBoundary=True)`` left out the nodes of geometry
+embedded in the target, and after ``partition()`` some nodes where partitions
+meet.  A part or a raw ``(dim, tag)`` has no elements of its own there, so its
+load was zero without a word.
+
+The oracle is always read from Gmsh before ``partition()``.  The lookup itself
+is tested with the masses (``test_masses_mesh_selection_refuse.py``).
+"""
+from __future__ import annotations
+
+import re
+
+import gmsh
+import numpy as np
+import pytest
+
+from apeGmsh._kernel.resolvers._source import GmshSource
+from apeGmsh.core._target_mesh import TargetMesh, TargetWithoutElementsWarning
+
+# No test here may meet the warning, except those that expect it.
+pytestmark = [
+    pytest.mark.filterwarnings(
+        "error::apeGmsh.core._target_mesh.TargetWithoutElementsWarning"),
+    # The lower block is loaded on all its faces, also where another one is.
+    pytest.mark.filterwarnings(
+        "ignore::apeGmsh.core.LoadsComposite.PressureDirectionWarning"),
+]
+
+G = (0.0, 0.0, -1.0)
+
+
+def _metis(n):
+    return lambda g: g.mesh.partitioning.partition(n)
+
+
+def _scattered(n):
+    """Element i goes to partition i % n: cuts everywhere."""
+    def partition(g):
+        tags = [int(t) for block in gmsh.model.mesh.getElements()[1]
+                for t in block]
+        g.mesh.partitioning.partition_explicit(
+            n, tags, [i % n + 1 for i in range(len(tags))])
+    return partition
+
+
+PARTITIONS = pytest.mark.parametrize(
+    "partition", (_metis(1), _metis(2), _metis(6), _scattered(3)),
+    ids=("1", "2", "6", "scattered"))
+
+
+def _face(axis, value, volume=1):
+    return next(t for d, t in gmsh.model.getBoundary(
+        [(3, volume)], oriented=False)
+        if abs(gmsh.model.occ.getCenterOfMass(d, t)[axis] - value) < 1e-6)
+
+
+def _hexahedra(g):
+    """Two stacked unit blocks, and a small one inside the lower one, not
+    joined.  Each has 3 x 3 x 3 hexahedra, and METIS loses nodes on it."""
+    for name, box in (("lo", (0, 0, 0, 1, 1, 1)), ("up", (0, 0, 1, 1, 1, 1)),
+                      ("in", (.21, .22, .23, .3, .3, .3))):
+        with g.parts.part(name):
+            g.model.geometry.add_box(*box)
+    g.mesh.sizing.set_global_size(1 / 3)
+    for _, t in gmsh.model.getEntities(1):
+        gmsh.model.mesh.setTransfiniteCurve(t, 4)
+    for _, t in gmsh.model.getEntities(2):
+        gmsh.model.mesh.setTransfiniteSurface(t)
+        gmsh.model.mesh.setRecombine(2, t)
+    for _, t in gmsh.model.getEntities(3):
+        gmsh.model.mesh.setTransfiniteVolume(t)
+
+
+def _embedded(g):
+    """A unit block with a line in its base and a point in its top."""
+    with g.parts.part("lo"):
+        g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    base, top = _face(2, 0), _face(2, 1)
+    occ = gmsh.model.occ
+    foot = occ.addLine(occ.addPoint(.23, .31, 0), occ.addPoint(.74, .62, 0))
+    spot = occ.addPoint(.45, .55, 1)
+    occ.synchronize()
+    gmsh.model.mesh.embed(1, [foot], 2, base)
+    gmsh.model.mesh.embed(0, [spot], 2, top)
+    g.mesh.sizing.set_global_size(0.35)
+
+
+#: of all solids
+VOLUME = {_hexahedra: 2.027, _embedded: 1.0}
+MODELS = pytest.mark.parametrize(
+    "build", (_hexahedra, _embedded), ids=("hexahedra", "embedded"))
+
+
+def _mesh(g, build, dim=3):
+    """Mesh the model and name its entities.  Name -> its entities."""
+    build(g)
+    named = {
+        "V": gmsh.model.getEntities(3),
+        "F": gmsh.model.getBoundary([(3, 1)], oriented=False),
+        "Base": [(2, _face(2, 0))], "Top": [(2, _face(2, 1))]}
+    named["C"] = sorted(set(gmsh.model.getBoundary(
+        named["F"], combined=False, oriented=False)))
+    named["Around"] = gmsh.model.getBoundary(named["Base"], oriented=False)
+    for name, dts in named.items():
+        tags = [t for _, t in dts]
+        g.physical.add(dts[0][0], tags, name=name)
+        g.labels.add(dts[0][0], tags, name.lower())
+    g.mesh.generation.generate(dim=dim)
+    return named
+
+
+def _gmsh_elements(dts):
+    return {int(e) for d, t in dts
+            for block in gmsh.model.mesh.getElements(d, t)[1] for e in block}
+
+
+def _element_nodes(dts):
+    return {int(n) for d, t in dts
+            for block in gmsh.model.mesh.getElements(d, t)[2] for n in block}
+
+
+def _varying(xyz):
+    return 1.0 + xyz[0] + 2 * xyz[1] + 3 * xyz[2]
+
+
+def _verbs():
+    """Name -> (target, declaration, total force; None if not a check)."""
+    out = {}
+
+    def add(name, target, declare, total=None):
+        out[name] = (target, declare, total)
+
+    add("point.force", "V", lambda g, **t: g.loads.point.force(
+        force=(1., 2., 3.), **t))
+    add("point.moment", "F", lambda g, **t: g.loads.point.moment(
+        moment=(1., 2., 3.), **t))
+    # the radius takes every node of the target
+    add("point.force_closest", "Base",
+        lambda g, **t: g.loads.point.force_closest(
+            (0, 0, 0), force=(1., 0., 0.), tol=9., **_within(t)))
+    add("point.moment_closest", "C",
+        lambda g, **t: g.loads.point.moment_closest(
+            (0, 0, 0), moment=(1., 0., 0.), tol=9., **_within(t)))
+    for form in ("tributary", "consistent", "element"):
+        how = ({"target_form": "element"} if form == "element"
+               else {"reduction": form})
+        add(f"line-{form}", "C", lambda g, how=how, **t: g.loads.line(
+            magnitude=1., direction=G, **how, **t), (0, 0, -12))
+        add(f"line-varying-{form}", "C",
+            lambda g, how=how, **t: g.loads.line(
+                magnitude=_varying, direction=G, **how, **t), (0, 0, -48))
+        if form != "element":
+            add(f"line-away_from-{form}", "Around",
+                lambda g, how=how, **t: g.loads.line(
+                    magnitude=1., normal=True, away_from=(.5, .5, 0.),
+                    **how, **t), (0, 0, 0))
+            add(f"surface.shear-{form}", "Base",
+                lambda g, how=how, **t: g.loads.surface.shear(
+                    vector=(0., 1., 0.), **how, **t), (0, 1, 0))
+        add(f"surface.pressure-{form}", "Base",
+            lambda g, how=how, **t: g.loads.surface.pressure(
+                magnitude=2., **how, **t), (0, 0, 2))
+        add(f"surface.pressure-all-{form}", "F",
+            lambda g, how=how, **t: g.loads.surface.pressure(
+                magnitude=2., **how, **t))
+        add(f"surface.traction-{form}", "F",
+            lambda g, how=how, **t: g.loads.surface.traction(
+                vector=G, **how, **t), (0, 0, -6))
+        add(f"gravity-{form}", "V", lambda g, how=how, **t: g.loads.gravity(
+            g=G, density=1., **how, **t), "weight")
+        add(f"volume-{form}", "V", lambda g, how=how, **t: g.loads.volume(
+            force_per_volume=G, **how, **t), "weight")
+        # a surface of a plane model: the force is per area
+        add(f"gravity-2D-{form}", "Base",
+            lambda g, how=how, **t: g.loads.gravity(
+                g=G, density=1., **how, **t), (0, 0, -1))
+    resultant = "surface.force_resultant_center_mass"
+    add(resultant, "F",
+        lambda g, **t: g.loads.surface.force_resultant_center_mass(
+            force=(1., 2., 3.), moment=(1., 0., 0.), **t), (1, 2, 3))
+    add(f"{resultant}-normal", "Base",
+        lambda g, **t: g.loads.surface.force_resultant_center_mass(
+            magnitude=5., normal=True, **t), (0, 0, -5))
+    add("displacements.point", "V", lambda g, **t: g.displacements.point(
+        values=(.1, .2, .3), **t))
+    add("displacements.surface", "F", lambda g, **t: g.displacements.surface(
+        disp_xyz=(.1, 0, 0), rot_xyz=(0, 0, .2), **t))
+    add("displacements.surface-normal", "Base",
+        lambda g, **t: g.displacements.surface(
+            magnitude=.1, normal=True, **t))
+    # resolves its nodes through g.loads
+    add("constraints.bc", "Base", lambda g, **t: g.constraints.bc(**t))
+    return out
+
+
+def _within(target):
+    """The keywords that name the target of a ``*_closest`` verb."""
+    return {"within" if k == "target" else k: v for k, v in target.items()}
+
+
+VERBS = _verbs()
+#: these give every node of the target the same, so they need all of them
+NODE_VERBS = {name for name in VERBS if name.startswith((
+    "point.", "surface.force_resultant", "displacements.", "constraints."))}
+
+
+def _resolve(g, name, target, dim=3):
+    """What the verb puts on each node, and on each element."""
+    for declared in (g.loads.load_defs, g.displacements.disp_defs,
+                     g.constraints._bc_defs):
+        declared.clear()
+    VERBS[name][1](g, **target)
+    fem = g.mesh.queries.get_fem_data(dim=dim)
+    out = {}
+    for r in fem.nodes.loads:
+        out[r.node_id] = np.concatenate([
+            r.force_xyz or np.zeros(3), r.moment_xyz or np.zeros(3)])
+    for r in fem.nodes.sp:
+        out.setdefault(r.node_id, np.zeros(6))[r.dof - 1] = r.value + 1
+    elements = {r.element_id: (r.load_type, r.params)
+                for r in fem.elements.loads}
+    return out, elements
+
+
+def _targets(name, named):
+    """Every way to name the target of the verb."""
+    where = VERBS[name][0]
+    ways = [{"pg": where}, {"label": where.lower()}, {"tag": named[where]},
+            {"target": where}]
+    # A part covers all its curves, faces and solids, so "V" and "F".
+    if where in "VFC" and "resultant" not in name:
+        ways.append({"target": "lo"})
+    return ways
+
+
+@pytest.mark.parametrize("n_parts", (2, 6))
+@MODELS
+@pytest.mark.parametrize("name", VERBS)
+def test_a_verb_gives_the_same_on_a_partitioned_mesh(
+        g, name, build, n_parts):
+    where, _, total = VERBS[name]
+    named = _mesh(g, build)
+    targets = _targets(name, named)
+    want = [_resolve(g, name, target) for target in targets]
+    # The plain mesh, against Gmsh and against the totals by hand.  The
+    # nodes of a part are those in its bounding box.
+    for (nodes, elements), target in zip(want, targets, strict=True):
+        assert nodes or elements
+        if target == {"target": "lo"}:
+            continue
+        if name in NODE_VERBS:
+            assert set(nodes) == _element_nodes(named[where])
+        elif elements:
+            assert set(elements) == _gmsh_elements(named[where])
+        if total and nodes:
+            if total == "weight":
+                total = (0, 0, -VOLUME[build])
+            np.testing.assert_allclose(
+                sum(nodes.values())[:3], total, atol=1e-9)
+
+    g.mesh.partitioning.partition(n_parts)
+    for (nodes, elements), target in zip(want, targets, strict=True):
+        got, got_elements = _resolve(g, name, target)
+        assert set(got) == set(nodes), target
+        for n in nodes:
+            np.testing.assert_allclose(
+                got[n], nodes[n], atol=1e-12, err_msg=str(target))
+        assert got_elements == elements, target
+
+
+@pytest.mark.parametrize("form", ("tributary", "consistent"))
+@pytest.mark.parametrize("magnitude", (3.0, _varying), ids=("uniform", "field"))
+@PARTITIONS
+def test_a_normal_line_load_finds_the_surface_of_its_curve(
+        g, partition, magnitude, form):
+    """Its sign comes from the one surface the curve bounds.  The pieces of
+    that surface, and the cuts between them, are not other surfaces."""
+    with g.parts.part("plate"):
+        g.model.geometry.add_rectangle(0, 0, 0, 2, 1)
+    curves = gmsh.model.getEntities(1)
+    bottom = [(d, t) for d, t in curves
+              if abs(gmsh.model.occ.getCenterOfMass(d, t)[1]) < 1e-6]
+    g.physical.add_curve([t for _, t in curves], name="All")
+    g.labels.add(1, [t for _, t in bottom], "bottom")
+    g.mesh.sizing.set_global_size(0.3)
+    g.mesh.generation.generate(dim=2)
+
+    def resolve(**target):
+        g.loads.load_defs.clear()
+        g.loads.line(magnitude=magnitude, normal=True, reduction=form,
+                     **target)
+        loads = g.mesh.queries.get_fem_data(dim=2).nodes.loads
+        return {r.node_id: np.array(r.force_xyz) for r in loads}
+
+    targets = ({"pg": "All"}, {"label": "bottom"}, {"tag": bottom},
+               {"tag": curves}, {"target": "plate"})
+    want = [resolve(**t) for t in targets]
+    # positive pushes into the plate
+    if magnitude == 3.0:
+        for i, total in ((0, (0, 0, 0)), (1, (0, 6, 0)), (2, (0, 6, 0))):
+            np.testing.assert_allclose(
+                sum(want[i].values()), total, atol=1e-12)
+    partition(g)
+    for nodes, target in zip(want, targets):
+        got = resolve(**target)
+        assert set(got) == set(nodes), target
+        for n in nodes:
+            np.testing.assert_allclose(got[n], nodes[n], atol=1e-12)
+
+
+@pytest.mark.parametrize("partition", (None, _metis(2), _scattered(3)),
+                         ids=("plain", "2", "scattered"))
+def test_a_normal_line_load_still_refuses_a_curve_between_two_surfaces(
+        g, partition):
+    for i in range(2):
+        g.model.geometry.add_rectangle(i, 0, 0, 1, 1)
+    g.model.boolean.fragment([(2, 1)], [(2, 2)])
+    joint = next(t for d, t in gmsh.model.getEntities(1) if np.allclose(
+        gmsh.model.occ.getCenterOfMass(d, t), (1, .5, 0)))
+    g.physical.add_curve([joint], name="Joint")
+    g.mesh.sizing.set_global_size(0.4)
+    g.mesh.generation.generate(dim=2)
+    if partition:
+        partition(g)
+    g.loads.line(pg="Joint", magnitude=1., normal=True)
+    with pytest.raises(ValueError, match=f"curve {joint} bounds 2 surfaces"):
+        g.mesh.queries.get_fem_data(dim=2)
+
+
+@pytest.mark.parametrize(
+    "partition", (None, _metis(1), _metis(2), _metis(6), _scattered(3)),
+    ids=("plain", "1", "2", "6", "scattered"))
+@pytest.mark.parametrize("dim", (3, 2))
+@MODELS
+def test_fem_selections_take_the_elements_of_the_target(
+        g, build, dim, partition):
+    named = _mesh(g, build, dim)
+    if dim == 2:
+        del named["V"]
+    nodes = {name: _element_nodes(dts) for name, dts in named.items()}
+    elements = {name: _gmsh_elements(dts) for name, dts in named.items()}
+    part = g.parts.instances["lo"].entities
+    of_part = _gmsh_elements([(d, t) for d, ts in part.items() for t in ts])
+    if partition:
+        partition(g)
+    fem = g.mesh.queries.get_fem_data(dim=None)
+    for name, dts in named.items():
+        for how in ({"pg": name}, {"label": name.lower()}, {"target": dts},
+                    {"target": name}):
+            assert set(fem.nodes.select(**how).ids) == nodes[name], how
+            assert set(fem.elements.select(**how).ids) == elements[name], how
+    assert set(fem.elements.select("lo").ids) == of_part
+    source = GmshSource(g)
+    for name in named:
+        assert source.nodes_for(name).tolist() == sorted(nodes[name])
+
+
+def test_the_order_of_the_records_on_a_plain_mesh_is_that_of_gmsh(g):
+    """Nothing is embedded, so nothing changes, order included."""
+    named = _mesh(g, _hexahedra)
+    for name in ("V", "F", "C"):
+        g.loads.load_defs.clear()
+        g.loads.point.force(pg=name, force=(1., 0., 0.))
+        want: set[int] = set()
+        for d, t in named[name]:
+            want.update(int(n) for n in gmsh.model.mesh.getNodes(
+                d, t, includeBoundary=True, returnParametricCoord=False)[0])
+        fem = g.mesh.queries.get_fem_data(dim=3)
+        assert [r.node_id for r in fem.nodes.loads] == list(want)
+
+
+def _reload(g, path, version=4.1):
+    """Write the mesh to a .msh file and read it into an empty model."""
+    before = {o: gmsh.option.getNumber(o)
+              for o in ("Mesh.MshFileVersion", "Mesh.SaveAll")}
+    try:
+        gmsh.option.setNumber("Mesh.MshFileVersion", version)
+        gmsh.option.setNumber("Mesh.SaveAll", 0)
+        gmsh.write(str(path))
+    finally:
+        for option, value in before.items():
+            gmsh.option.setNumber(option, value)
+    gmsh.clear()
+    g.model.io.load_msh(path)
+
+
+@pytest.mark.parametrize("n_parts", (0, 2))
+def test_a_mesh_that_does_not_record_its_boundaries(g, tmp_path, n_parts):
+    """A beam of two lines from a version 2.2 file: main gave 4 of 7 nodes."""
+    add = g.model.geometry
+    p = [add.add_point(x, 0, 0) for x in (0, 3, 6)]
+    g.physical.add_curve([add.add_line(*p[:2]), add.add_line(*p[1:])],
+                         name="Beam")
+    g.mesh.sizing.set_global_size(1.0)
+    g.mesh.generation.generate(dim=1)
+    _reload(g, tmp_path / "beam.msh", version=2.2)
+    beam = [(1, int(t)) for t in g.physical.entities("Beam")]
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+    for target in ({"pg": "Beam"}, {"tag": beam}):
+        g.loads.load_defs.clear()
+        g.displacements.disp_defs.clear()
+        g.loads.point.force(force=(1., 0., 0.), **target)
+        g.displacements.point(dofs=[1, 0, 0], **target)
+        fem = g.mesh.queries.get_fem_data(dim=1)
+        assert len(fem.nodes.loads) == len(list(fem.nodes.sp)) == 7
+    assert len(fem.nodes.select(beam).ids) == 7
+
+
+# ---------------------------------------------------------------------
+# Nothing resolves to less than its target without a word
+# ---------------------------------------------------------------------
+
+@pytest.fixture
+def half(g, tmp_path):
+    """A block from a file that has the elements of one of two faces."""
+    g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    g.physical.add_volume([1], name="Body")
+    g.physical.add_surface([1], name="Kept")
+    g.mesh.sizing.set_global_size(0.4)
+    g.mesh.generation.generate(dim=3)
+    _reload(g, tmp_path / "box.msh")
+    g.physical.add_surface([1, 2], name="Both")
+    return g
+
+
+@pytest.mark.parametrize("n_parts", (0, 2))
+@pytest.mark.parametrize("name", (
+    "surface.traction-tributary", "surface.traction-consistent",
+    "surface.traction-element", "surface.pressure-tributary",
+    "surface.shear-consistent", "gravity-2D-element",
+    "point.force", "displacements.point", "displacements.surface",
+    "constraints.bc"))
+def test_a_group_that_lacks_elements(half, name, n_parts):
+    """A verb that needs elements refuses.  One that needs only nodes takes
+    those that Gmsh gives and warns, or refuses on a partitioned mesh."""
+    if n_parts:
+        half.mesh.partitioning.partition(n_parts)
+    _resolve(half, name, {"pg": "Kept"})
+    lacks = "^Target 'Both': Gmsh has no elements for Surface 2"
+    if n_parts or name not in NODE_VERBS:
+        with pytest.raises(ValueError, match=lacks):
+            _resolve(half, name, {"pg": "Both"})
+    else:
+        want = {int(n) for t in (1, 2) for n in gmsh.model.mesh.getNodes(
+            2, t, includeBoundary=True)[0]}
+        with pytest.warns(TargetWithoutElementsWarning, match=lacks):
+            assert set(_resolve(half, name, {"pg": "Both"})[0]) == want
+
+
+@pytest.mark.parametrize("n_parts", (0, 2))
+def test_a_raw_selection_that_lacks_elements(half, n_parts):
+    if n_parts:
+        half.mesh.partitioning.partition(n_parts)
+    fem = half.mesh.queries.get_fem_data(dim=None)
+    text = re.escape("Target (2, 2): Gmsh has no elements for Surface 2")
+    with pytest.raises(RuntimeError, match=text):
+        fem.elements.select((2, 2))
+    if n_parts:
+        with pytest.raises(RuntimeError, match=text):
+            fem.nodes.select((2, 2))
+    else:
+        with pytest.warns(TargetWithoutElementsWarning, match=text):
+            assert len(fem.nodes.select((2, 2)).ids)
+    for select in (fem.nodes.select, fem.elements.select):
+        with pytest.raises(RuntimeError, match="Surface 99 is not in the mod"):
+            select((2, 99))
+
+
+@pytest.mark.parametrize("n_parts", (0, 2))
+def test_a_target_without_elements_of_the_loads_dimension_refuses(g, n_parts):
+    """Each gave zero load.  Only the 2-D mesh was generated."""
+    named = _mesh(g, _embedded, dim=2)
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+    for name, target, noun in (
+            ("gravity-tributary", {"pg": "V"}, "volume"),
+            ("gravity-element", {"target": "lo"}, "volume"),
+            ("volume-consistent", {"tag": named["V"]}, "volume"),
+            ("line-tributary", {"tag": named["F"]}, "line"),
+            ("line-element", {"tag": named["F"]}, "line"),
+            ("line-varying-element", {"tag": named["F"]}, "line"),
+            ("surface.traction-consistent", {"tag": named["C"]}, "surface"),
+            ("surface.traction-element", {"tag": named["C"]}, "surface")):
+        shown = re.escape(repr(next(iter(target.values()))))
+        with pytest.raises(ValueError, match=(
+                f"^Target {shown} has no mesh {noun} elements")):
+            _resolve(g, name, target, dim=2)
+    g.loads.load_defs.clear()
+    fem = g.mesh.queries.get_fem_data(dim=2)
+    with pytest.raises(RuntimeError, match=r"Target \(3, 1\) has no mesh el"):
+        fem.elements.select((3, 1))
+
+
+@pytest.mark.parametrize("name", (
+    "point.force", "surface.force_resultant_center_mass",
+    "displacements.point", "displacements.surface"))
+def test_a_target_without_nodes_refuses(g, name):
+    _mesh(g, _embedded)
+    g.mesh_selection.add(0, [], name="Empty")
+    with pytest.raises(ValueError, match="^Target 'Empty' has no mesh nodes"):
+        _resolve(g, name, {"target": "Empty"})
+    with pytest.raises(ValueError, match="Volume 99 is not in the model"):
+        _resolve(g, name, {"tag": [(3, 1), (3, 99)]})
+
+
+def test_the_entities_are_listed_once_per_resolve(g, monkeypatch):
+    """Whatever the number of loads.  Nothing is kept for the next one."""
+    named = _mesh(g, _embedded)
+    g.mesh.partitioning.partition(2)
+    walks = []
+    read = TargetMesh._read_model
+    monkeypatch.setattr(TargetMesh, "_read_model",
+                        lambda self: walks.append(1) or read(self))
+
+    def count(n):
+        for _ in range(n):
+            g.loads.point.force(pg="V", force=(1., 0., 0.))
+            g.loads.surface.pressure(pg="Base", magnitude=1.)
+            g.loads.gravity("lo", g=G, density=1.)
+            g.displacements.point(tag=named["Base"])
+        walks.clear()
+        g.mesh.queries.get_fem_data(dim=3)
+        return len(walks)
+
+    # the loads, the displacements and the element map of the parts
+    assert count(1) == count(5) == 3
+    assert g.loads._target_mesh is None
+    g.loads.gravity(pg="Nothing", density=1.)
+    with pytest.raises(KeyError):
+        g.mesh.queries.get_fem_data(dim=3)
+    assert g.loads._target_mesh is None
