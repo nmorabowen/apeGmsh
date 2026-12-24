@@ -705,6 +705,119 @@ def test_an_edge_that_only_gmsh_still_has(g):
     assert g.parts._made_of(g.parts.get("floor")) == [(2, right)]
 
 
+@pytest.mark.parametrize("n_parts", (0, 2))
+def test_a_face_that_only_gmsh_still_has(g, n_parts):
+    """The same for a solid that was cut by the face of a part.  The reason does
+    not name partition(), also if the model is partitioned."""
+    with g.parts.part("p"):
+        gone = g.model.geometry.add_box(1, -1, -1, 1, 3, 3)
+    g.model.geometry.add_box(0, 0, 0, 3, 1, 1)
+    g.model.queries.remove(gone, dim=3)
+    g.model.queries.make_conformal()
+    left, = (t for _, t in gmsh.model.getEntities(3)
+             if gmsh.model.occ.getCenterOfMass(3, t)[0] < 1)
+    g.model.transforms.translate(left, -1, 0, 0)
+    (_, face), = (set(gmsh.model.getEntities(2))
+                  - set(gmsh.model.occ.getEntities(2)))
+    if n_parts:
+        g.model._metadata.clear()
+        _mesh(g, .6)
+        g.mesh.partitioning.partition(n_parts)
+    with pytest.raises(ValueError, match=(
+            rf"^Target 'p': Surface {face} is not in the model\. "
+            r"g\.model\.transforms\.translate\(\) replaced the one of")):
+        _maps(g)[0]["p"]
+
+
+def test_a_solid_that_is_inside_out(g):
+    """A fuse of tangent shapes can give one, and OCC a negative volume."""
+    add = g.model.geometry
+    with g.parts.part("p"):
+        box = add.add_box(0, 1.5, .5, 2, 2, 1)
+        g.model.boolean.fuse(add.add_cylinder(1, .5, 1, 0, 0, 1, 1), box)
+    assert (3, 1) in g.parts._made_of(g.parts.get("p"))
+
+
+# ---------------------------------------------------------------------
+# A section that is moved to its place before it is a part
+# ---------------------------------------------------------------------
+
+PLACED = {      # and a rib between its flanges that does not touch it
+    "translate": (dict(translate=(1., 0, 0)), (1.03, -.01, .49)),
+    "rotate": (dict(rotate=(.3, 0, 0, 1)), (.03, -.01, .49)),
+    "align": (dict(align="x"), (.49, .03, -.01)),
+    "anchor": (dict(anchor="midspan"), (.03, -.01, -.01)),
+}
+
+
+def _placed(g, kind, how):
+    """The nodes of the beam, by a function to call after the mesh."""
+    place, rib = PLACED[how]
+    getattr(g.sections, kind)(
+        bf=.15, tf=.01, h=.2, tw=.007, length=1., label="beam", **place)
+    with g.parts.part("rib"):
+        if kind == "W_solid":
+            g.model.geometry.add_box(*rib, .02, .02, .02)
+        else:
+            g.model.geometry.add_rectangle(*rib, .02, .02)
+    dim = 3 if kind == "W_solid" else 2
+    box = np.array([rib, np.add(rib, .02)]).ravel()
+    return lambda: _inside((dim, (-9, -9, -9, 9, 9, 9))) - _inside((dim, box))
+
+
+@pytest.mark.parametrize("kind", ("W_solid", "W_shell"))
+@pytest.mark.parametrize("how", PLACED)
+@pytest.mark.parametrize("change", (
+    lambda g: g.model.queries.make_conformal(),
+    lambda g: g.model.queries.remove_duplicates(),
+    lambda g: g.model.geometry.slice(axis="z", offset=.02)),
+    ids=("make_conformal", "remove_duplicates", "slice"))
+def test_a_section_that_is_placed(g, change, how, kind):
+    """The move gives new tags to what bounds the section."""
+    beam = _placed(g, kind, how)
+    change(g)
+    _mesh(g, .1, dim=3 if kind == "W_solid" else 2)
+    nodes, faces = _maps(g)
+    own = beam()
+    assert own and nodes["rib"]
+    assert nodes["beam"] == own
+    assert set(faces["beam"].ravel().tolist()) <= own
+
+
+def test_the_verbs_on_a_section_that_is_placed(g):
+    beam = _placed(g, "W_solid", "translate")
+    g.model.queries.make_conformal()
+    _mesh(g, .1)
+    g.constraints.bc("beam")
+    g.masses.point("beam", mass=1.)
+    with g.loads.case("push"):
+        g.loads.point.force("beam", force=(1., 0, 0))
+    fem = g.mesh.queries.get_fem_data()
+    own = beam()
+    assert {r.node_id for r in fem.nodes.sp} == own
+    assert {r.node_id for r in fem.nodes.masses} == own
+    assert {r.node_id for r in fem.nodes.loads} == own
+
+
+def test_a_section_that_is_placed_and_that_gmsh_changed(g):
+    """Only what was gone when it became a part is left out."""
+    _placed(g, "W_solid", "translate")
+    solid = g.parts.get("beam").entities[3][0]
+    gmsh.model.occ.remove([(3, solid)])
+    gmsh.model.occ.synchronize()
+    with pytest.warns(PartShapeChangedWarning, match=(
+            f"^Target 'beam': Volume {solid} of the part changed")):
+        g.parts._made_of(g.parts.get("beam"))
+
+
+def test_a_wrong_tag_that_the_user_gives_is_reported(g):
+    solid = g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    g.parts.register("p", [(3, solid), (3, 99)])
+    with pytest.warns(PartShapeChangedWarning, match=(
+            "^Target 'p': Volume 99 of the part changed")):
+        g.parts._made_of(g.parts.get("p"))
+
+
 def test_the_plate_of_a_part_that_lies_on_its_solid(g):
     """fragment_all() makes it a face of the solid."""
     with g.parts.part("p"):

@@ -208,12 +208,18 @@ class PartsRegistry(_PartsFragmentationMixin):
     # Internal: instance registration with edit-composite wiring
     # ------------------------------------------------------------------
 
-    def _register_instance(self, inst: Instance) -> Instance:
+    def _register_instance(
+            self, inst: Instance, *, given: bool = False) -> Instance:
         """Add ``inst`` to the registry and attach an ``InstanceEdit``.
 
         All entry points (context manager, register, add, import_step,
         SectionsBuilder) funnel through here so every Instance has
         ``inst.edit`` wired up at registration time.
+
+        A tag that is not in the model is not a shape of the part.  The
+        placing of a section gives new tags to what bounds its shapes, and
+        ``inst.entities`` has the old ones.  With *given* the user named the
+        tags: a wrong one stays, and the verbs report it.
         """
         # Phase 3B.2d / ADR 0038 — parts registration is build-phase
         # only; the chain-phase broker carries its own immutable
@@ -227,8 +233,9 @@ class PartsRegistry(_PartsFragmentationMixin):
         self._instances[inst.label] = inst
         object.__setattr__(inst, 'edit', InstanceEdit(inst, self))
         model = _Entities()
-        inst._shapes = [_Shape(e, model.form(e)) for e in _top_shapes([
-            (int(d), int(t)) for d, ts in inst.entities.items() for t in ts])]
+        shapes = (_Shape(e, model.form(e)) for e in _top_shapes([
+            (int(d), int(t)) for d, ts in inst.entities.items() for t in ts]))
+        inst._shapes = [s for s in shapes if given or model.has(s)]
         return inst
 
     # ------------------------------------------------------------------
@@ -374,7 +381,7 @@ class PartsRegistry(_PartsFragmentationMixin):
             entities=entities,
             bbox=self._compute_bbox(resolved) if resolved else None,
         )
-        self._register_instance(inst)
+        self._register_instance(inst, given=True)
         return inst
 
     # ------------------------------------------------------------------
@@ -1402,6 +1409,7 @@ class PartsRegistry(_PartsFragmentationMixin):
                        if model.form(s.entity) is not None
                        else f"{_NOUN[d]}s [{t}] come from partition()"
                        if s.entity in gmsh.model.getEntities(d)
+                       and len(gmsh.model.getPartitions(d, t))
                        else f"{name(s)} is not in the model")
                 raise ValueError(
                     f"{what}: {now}. {s.replaced_by} replaced the one of the "

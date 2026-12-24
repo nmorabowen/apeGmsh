@@ -319,9 +319,11 @@ def test_a_part_of_a_face_that_a_boolean_replaced_raises(g, verb, n_parts):
     if n_parts:
         g.mesh.partitioning.partition(n_parts)
         assert (2, 12) in gmsh.model.getEntities()
+    now = (r"Surfaces \[12\] come from partition\(\)" if n_parts
+           else "Surface 12 is not in the model")
     verb(g.constraints)
     with pytest.raises(ValueError, match=(
-            r"^Target 'roof': .*\. g.parts.fragment_all\(\) replaced the one of")):
+            rf"^Target 'roof': {now}\. g.parts.fragment_all\(\) replaced the one of")):
         g.mesh.queries.get_fem_data()
 
 
@@ -336,9 +338,11 @@ def test_a_part_of_a_face_that_is_gone_raises(g, n_parts):
     if n_parts:
         g.mesh.partitioning.partition(n_parts)
         assert (2, 7) in gmsh.model.getEntities()
+    now = (r"Surfaces \[7\] come from partition\(\)" if n_parts
+           else "Surface 7 is not in the model")
     g.constraints.bc("side")
     with pytest.raises(ValueError, match=(
-            r"^Target 'side': .*\. g.model.boolean.fuse\(\) replaced the one of")):
+            rf"^Target 'side': {now}\. g.model.boolean.fuse\(\) replaced the one of")):
         g.mesh.queries.get_fem_data()
 
 

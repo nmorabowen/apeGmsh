@@ -49,7 +49,8 @@ class _Form:
         box = np.array(occ.getBoundingBox(dim, tag))
         if dim == 0:
             return cls(1., (box[:3] + box[3:]) / 2, box)
-        return cls(occ.getMass(dim, tag),
+        # OCC gives a negative volume for a solid that is inside out
+        return cls(abs(occ.getMass(dim, tag)),
                    np.array(occ.getCenterOfMass(dim, tag)), box)
 
     @property
@@ -213,7 +214,9 @@ class _PartsFragmentationMixin:
         _instances: dict[str, "Instance"]
         _parent: Any
 
-        def _register_instance(self, inst: "Instance") -> "Instance": ...
+        def _register_instance(
+            self, inst: "Instance", *, given: bool = False,
+        ) -> "Instance": ...
 
         @staticmethod
         def _compute_bbox(
