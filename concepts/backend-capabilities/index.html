@@ -2214,6 +2214,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="How a missing capability fails">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#decks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Decks
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3670,6 +3687,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="How a missing capability fails">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#decks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Decks
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3815,12 +3849,15 @@ environment you are actually in.</p>
 </tbody>
 </table>
 <div class="admonition tip">
-<p class="admonition-title">Deck emission is never gated</p>
-<p><code>ops.tcl(...)</code> and <code>ops.py(...)</code> write a runnable deck for <strong>every</strong>
-primitive on <strong>every</strong> build, fork-only ones included. You can model
-and emit on a laptop with stock openseespy — or with no OpenSees at
-all — and run the deck on a machine that has the fork. Only the
-<em>in-process</em> run (<code>ops.run()</code> / <code>ops.analyze()</code>) is gated.</p>
+<p class="admonition-title">You can write a deck without the backend it needs</p>
+<p><code>ops.tcl(...)</code> and <code>ops.py(...)</code> write the deck for every primitive,
+fork-only ones included, whatever build you have installed. You can
+model and emit on a laptop with stock openseespy — or with no OpenSees
+at all — and run the deck on a machine that has the fork. The one
+exception is a deck you pin to stock with
+<code>OpenSeesTarget(mode="stock")</code>: a type that stock accepts and gets
+wrong is refused before the file is written. See
+<a href="#decks">Decks</a>.</p>
 </div>
 <h2 id="which-build-am-i-on">Which build am I on?<a class="headerlink" href="#which-build-am-i-on" title="Permanent link">&para;</a></h2>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>python<span class="w"> </span>-m<span class="w"> </span>apeGmsh<span class="w"> </span>doctor
@@ -3904,6 +3941,31 @@ steps on with the previous integrator — a converged wrong answer instead of
 an error. The gates convert that into a refusal.</p>
 <p>A few stock behaviours are refused for the same reason even though nothing
 in them is fork-only. See <a href="#stock-engine-defects">Stock engine defects</a>.</p>
+<h3 id="decks">Decks<a class="headerlink" href="#decks" title="Permanent link">&para;</a></h3>
+<p>A deck runs where apeGmsh cannot see it, so it carries its own check. When
+the model has a type that stock accepts and gets wrong — a fork-only
+integrator, or <code>TenNodeTetrahedron</code> — the deck starts by asking the running
+binary for <code>ladrunoBuild</code>. On stock it stops there with the message the
+in-process run raises, before it builds anything. A streamed Tcl deck
+(<code>stream=True</code>) checks for a fork-only integrator just before its line; the
+model is built by then, but nothing is solved with that integrator. A model
+without such a type gets no check.</p>
+<p>The two dialects do not end the same way. A stopped <code>ops.py</code> deck exits
+with code 1. A stopped <code>ops.tcl</code> deck still exits with code <strong>0</strong>, because
+<code>OpenSees.exe</code> returns 0 after any Tcl error. In a batch or cluster script,
+look for the message in the log and do not trust the exit code.
+<code>ops.tcl(..., run=True)</code> does this for you and raises.</p>
+<p>Stock differs by dialect for the integrators too. <code>openseespy</code> accepts an
+unknown integrator with only a warning and solves with another one.
+<code>OpenSees.exe</code> stops at the line by itself, so there the check only gives
+you the reason sooner.</p>
+<p>If you know the deck is for stock, say so with
+<code>apeSees(fem, opensees=OpenSeesTarget(mode="stock"))</code>. Then <code>ops.tcl(...)</code>
+and <code>ops.py(...)</code> raise a <code>BridgeError</code> for those types and leave no file.
+A deck rebuilt from <code>model.h5</code> with <code>OpenSeesModel.from_h5(...).build(...)</code>
+follows the same rules, because the archive keeps the pinned mode.</p>
+<p>Every other fork-only type is left to the engine: stock stops at its line
+with an error of its own.</p>
 <h2 id="the-fork-only-surface">The fork-only surface<a class="headerlink" href="#the-fork-only-surface" title="Permanent link">&para;</a></h2>
 <h3 id="elements">Elements<a class="headerlink" href="#elements" title="Permanent link">&para;</a></h3>
 <!-- capability-map:elements -->
@@ -4252,13 +4314,15 @@ with <code>ops.fix</code>.</p>
 <h2 id="stock-engine-defects">Stock engine defects<a class="headerlink" href="#stock-engine-defects" title="Permanent link">&para;</a></h2>
 <p>Two stock OpenSees behaviours give a converged wrong answer with no warning,
 so the in-process run refuses them on a stock build. Both are fixed on the
-fork; deck emission is unaffected.</p>
+fork.</p>
 <p><strong><code>TenNodeTetrahedron</code> is 6× too soft.</strong> Upstream's element applies the
 tetrahedral 1/6 volume factor twice, so its stiffness, mass, body force and
-reactions are all exactly 6× too small. That holds for every stock release
-through openseespy 3.8.0, and for upstream master as of 2026-09-25. The
-fork fixed it in PR #520. On stock, <code>ops.element.TenNodeTetrahedron</code> raises
-in the live run; mesh tet4 (<code>FourNodeTetrahedron</code>) or hexahedra instead. A
+reactions are all exactly 6× too small. That holds for releases 3.7.0
+through 3.8.0, openseespy 3.8.0 included. Upstream fixed it on its master
+branch on 2026-10-01, and the fork in PR #520. apeGmsh does not tell stock
+builds apart, so it refuses the element on all of them. On stock, <code>ops.element.TenNodeTetrahedron</code> raises
+in the live run, and a deck with it stops on a stock binary (see
+<a href="#decks">Decks</a>); mesh tet4 (<code>FourNodeTetrahedron</code>) or hexahedra instead. A
 fork build without the <code>ladrunoBuild</code> stamp (older than 2026-08-10) reads
 as stock, so it is refused the same way; rebuild the fork.</p>
 <p><strong><code>wipe()</code> keeps equation-tie rows.</strong> Upstream <code>Domain::clearAll()</code> clears
