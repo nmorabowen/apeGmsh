@@ -48,6 +48,18 @@ ops.run()
   perpendicular to each face (right for wind/snow/water on a sloped or
   curved surface). Traction takes a vector and ignores face
   orientation. Sign: positive `magnitude` pushes *into* the face.
+- **Which side a pressure pushes from.** Where every face has a solid
+  behind it, on one side only, positive pressure pushes into that solid: an
+  outer face, a cavity wall, the lip of a crack. A shell with no solid
+  behind it is pushed against the normal of its elements. The direction is
+  not clear on a face between two solids, on a surface that is only partly
+  backed by a solid, or where neighbouring faces are pushed from opposite
+  sides, as on shells whose normals disagree. The load is then applied with
+  a direction that depends on the mesh, and a `PressureDirectionWarning`
+  asks you to check the resultant. On a flat surface,
+  `g.loads.surface.traction` with the vector you want removes the doubt.
+  This is for the default nodal form: `target_form="element"` only stores
+  the magnitude on each face element, and does not look at the solids.
 - **Loads are opt-in — no double-count trap.** A surface load on
   `g.loads.*` does **not** auto-emit; it reaches the deck only when a
   pattern imports its case with `p.from_model(case)`. The deck is

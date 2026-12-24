@@ -1,43 +1,41 @@
-### FIXED — consistent pressure pushes into the body whatever the face connectivity
+### FIXED — consistent pressure pushes into the solid, and an unclear direction warns
 
-`g.loads.surface.pressure(..., reduction="consistent")` took its direction
-from the face connectivity, which can point into the body: positive pressure
-pulled there, while the tributary reduction pushed. Both now use the same
-outward normal, away from the volume the face bounds.
+A positive `g.loads.surface.pressure` pushes into the solid behind the face.
+The default reduction already did this. With `reduction="consistent"` the
+direction came from the node order of the face elements, so on some surfaces
+the pressure pulled. Both reductions now push into the solid when every face of
+the target has a solid behind it, on one side only.
 
-**Behaviour change, consistent reduction:** the sign reverses on every outer
-face whose connectivity normal points into the solid. That is a cavity wall,
-a hole and one side of a crack, but also ordinary convex bodies, for example
-the source face of an extrusion (the base of a slab extruded upwards). Drop
-the minus sign from a deck that worked around it. The faces of `add_box` and
-models without volumes resolve as before.
+**What changes in your results.** With `reduction="consistent"`, the sign
+reverses on the surfaces where the node order pointed into the solid:
 
-**Behaviour change, both reductions, `surface.force_resultant_center_mass(normal=True)`
-and `g.displacements.surface(normal=True)`:** a face with volume on both sides
-(a plate inside a solid, an interface between two volumes) or on none (the free
-part of a plate) has no outward of its own. It now follows the faces of the same
-target that do bound a volume: the ones it is connected to, or else the ones of
-one of its two volumes. If there are none, connected faces and the parts of one
-interface are oriented together:
+- the wall of a cavity or of a hole;
+- one of the two lips of a crack;
+- the base of an extruded body, such as a slab extruded upwards;
+- a shell that lies on a solid.
 
-- A surface that wraps around something points away from what it encloses. `+P`
-  on the interface of a buried block, on its base and sides, or on its base and
-  top pushes into the block, however the CAD faces are oriented.
-- A plate or a layer interface that does not fold back on itself keeps its
-  connectivity normal.
+If you used a minus sign to correct one of these, remove it. The outer faces of
+an `add_box` do not change. The default reduction changes in two cases only,
+where part of the load pointed the wrong way: at the front of a crack in a mesh
+of hexahedra or prisms, and on solids meshed with 18-node prisms.
 
-The tributary pressure used to take the side of the adjacent volume, or of the
-adjacent element inside one volume, that gmsh lists first. Three results change:
+**New warning, `PressureDirectionWarning`.** Sometimes the model does not say
+which way the pressure should push:
 
-- A uniform pressure on a plate inside a solid could largely cancel. It no
-  longer does.
-- On the interface of an inclusion that gmsh numbers after the soil (a pit cut
-  from the soil and then filled), the sign reverses: it pushed into the soil. An
-  inclusion numbered first resolves as before.
-- On an interface that is a single plane, the sign can reverse. The base alone
-  of an extruded block is an example: its connectivity normal points into the
-  block, so `+P` now pushes away from it. Load it together with the sides, or
-  use a traction with an explicit direction.
+- a face has a solid on both sides, such as a footing on soil or a plate buried
+  in it;
+- some faces of the target have a solid behind them and others do not;
+- neighbouring faces are pushed from opposite sides, so that the load partly
+  cancels. Shells whose normals disagree do this, and until now they did it
+  without a message.
 
-A target whose connected faces bound solids on opposite sides of it warns.
-Solids meshed with 18-node prisms are now oriented too.
+In these cases the load is the same as before, in each reduction, and the
+warning says how many faces are concerned. Check the direction of the
+resultant. If the surface is flat, `g.loads.surface.traction` on the same
+target lets you give the direction as a vector.
+
+Only the solids that are in the analysis count: a shell model taken from CAD
+volumes with `get_fem_data(dim=2)` has none. The rule is for the default nodal
+form, and `target_form="element"` does not change. Neither do
+`surface.force_resultant_center_mass(normal=True)` and
+`g.displacements.surface(normal=True)`.
