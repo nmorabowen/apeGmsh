@@ -187,7 +187,7 @@ Declaration verbs on `g.constraints` and where their records land:
 | Mixed-DOF | `node_to_surface`, `node_to_surface_spring` | `fem.nodes.constraints` |
 | Surface | `tie`, `distributing_coupling`, `embedded` | `fem.elements.constraints` |
 | Surface-to-surface | `tied_contact` | `fem.elements.constraints` |
-| Fork contact | `contact`, `contact_plane` (+ deprecated `mortar` alias) | `fem.elements.contacts` (ADR 0073) |
+| Fork contact | `contact`, `contact_plane` | `fem.elements.contacts` (ADR 0073) |
 
 **`tie` vs `equal_dof`**: `equal_dof` ties *colocated* nodes DOF-for-DOF
 (a node-pair record, resolved by coincidence within `tolerance`). `tie` is

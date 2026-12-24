@@ -8,7 +8,6 @@ references/api-cheatsheet.md | line-citation | EmbedmentsComposite.py:129
 references/api-cheatsheet.md | line-citation | src/apeGmsh/_core.py:40
 references/api-cheatsheet.md | line-citation | src/apeGmsh/core/ConstraintsComposite.py:2121
 references/api-cheatsheet.md | line-citation | src/apeGmsh/core/ConstraintsComposite.py:2404
-references/api-cheatsheet.md | line-citation | src/apeGmsh/core/ConstraintsComposite.py:2865
 references/api-cheatsheet.md | line-citation | src/apeGmsh/core/ConstraintsComposite.py:610
 references/api-cheatsheet.md | line-citation | src/apeGmsh/core/ConstraintsComposite.py:624
 references/api-cheatsheet.md | line-citation | src/apeGmsh/core/ConstraintsComposite.py:989

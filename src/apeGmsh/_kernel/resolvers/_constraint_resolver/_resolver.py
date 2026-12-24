@@ -2,7 +2,7 @@
 Stage 2 — :class:`ConstraintResolver`.
 
 Converts geometry-level :mod:`constraint definitions
-<apeGmsh.core.constraints.defs>` into concrete
+<apeGmsh._kernel.defs.constraints>` into concrete
 :mod:`records <apeGmsh.mesh.records._constraints>` by attaching
 mesh data (node tags, coordinates, connectivity) and running the
 appropriate geometric search / projection per constraint kind.

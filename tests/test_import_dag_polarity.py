@@ -132,9 +132,9 @@ BASELINE = {
     # PRs; added here so the gate reflects the real (intended) graph.
     ("core", "_kernel", "core/ReinforcementsComposite.py"),
     ("core", "_kernel", "core/_selection.py"),
-    ("core", "_kernel", "core/constraints/defs.py"),
-    ("core", "_kernel", "core/loads/defs.py"),
-    ("core", "_kernel", "core/masses/defs.py"),
+    ("core", "_kernel", "core/constraints/__init__.py"),
+    ("core", "_kernel", "core/loads/__init__.py"),
+    ("core", "_kernel", "core/masses/__init__.py"),
     # Phase 3E.1: reviewed downward edge — see header comment above.
     ("mesh", "core", "mesh/_compose.py"),
     ("mesh", "_kernel", "mesh/FEMData.py"),

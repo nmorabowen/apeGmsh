@@ -210,7 +210,7 @@ def test_undispatched_constraintdef_rejected_at_add_def():
     _DISPATCH entry is rejected at the factory/_add_def call, not
     silently dropped later at resolve()."""
     from dataclasses import dataclass
-    from apeGmsh.core.constraints.defs import ConstraintDef
+    from apeGmsh.core.constraints import ConstraintDef
 
     @dataclass
     class _UndispatchedDef(ConstraintDef):
@@ -229,7 +229,7 @@ def test_undispatched_constraintdef_resolve_defense():
     bypassing _add_def, resolve() raises rather than warn-and-skip."""
     from dataclasses import dataclass
     import numpy as np
-    from apeGmsh.core.constraints.defs import ConstraintDef
+    from apeGmsh.core.constraints import ConstraintDef
 
     @dataclass
     class _UndispatchedDef(ConstraintDef):

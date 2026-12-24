@@ -9,7 +9,7 @@ defs into records lives in :mod:`apeGmsh.mesh._mass_resolver`.
 
 from __future__ import annotations
 
-from .defs import (
+from apeGmsh._kernel.defs.masses import (
     LineMassDef,
     MassDef,
     PointMassDef,

@@ -6,7 +6,7 @@ as ``g.mesh``.
 focused sub-composite:
 
 * ``g.mesh.generation``   — generate, set_order, refine, optimize,
-                            set_algorithm (+ ``_by_physical``)
+                            set_algorithm
 * ``g.mesh.sizing``       — global / per-entity element size
                             (``set_global_size``, ``set_size``,
                             ``set_size_callback``, …)
@@ -102,7 +102,7 @@ class Mesh(_HasLogging):
     ----------
     parent : _SessionBase
         Owning session — used to read ``_verbose`` and access the
-        ``physical`` composite during ``_by_physical`` helpers.
+        ``physical`` composite.
     """
 
     _log_prefix = "Mesh"

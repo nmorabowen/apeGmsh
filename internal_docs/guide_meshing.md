@@ -670,9 +670,9 @@ Physical groups are named bags of OCC entity tags — they carry no meshing
 semantics on their own, because every Gmsh mesh-control call
 (`setAlgorithm`, `setRecombine`, `setTransfiniteCurve`, `setSize`, field
 `CurvesList` / `SurfacesList`, …) takes raw entity tags. apeGmsh bridges the
-gap with a single resolver on `g.physical` plus a small family of
-`*_by_physical` wrappers on `g.mesh` that fan per-entity commands out over
-every member of a named group. The goal is to let you write code in terms
+gap with a single resolver on `g.physical`, which the per-entity commands on
+`g.mesh` call for you: pass a group name where they take a tag and they fan
+out over every member. The goal is to let you write code in terms
 of domain labels ("Concrete", "BeamColumnJoint", "StructuredFlanges")
 without ever calling `gmsh.model.getEntitiesForPhysicalGroup` by hand.
 
@@ -721,20 +721,19 @@ instances (e.g. collect every interface surface produced by
 `fragment_all()` under one label) or *a subset of one* instance (e.g. only
 the top faces of a slab).
 
-### The `*_by_physical` convenience wrappers
+### Passing the group name to the mesh commands
 
 For the very common "fan a per-entity mesh command out over a named PG"
-pattern, `Mesh` exposes thin wrappers that do the resolution and the loop
-internally. They all take the PG name as the first argument and the
-dimension as a keyword, and they all return `self` so they chain:
+pattern, give the command the PG name in place of the tag. It does the
+resolution and the loop internally and returns `self`, so calls chain:
 
-| Wrapper | Fans out to | Notes |
-|---|---|---|
-| `g.mesh.generation.set_algorithm_by_physical(name, algorithm, *, dim=2)` | `set_algorithm` | `dim=2` is per-surface; `dim=3` still writes the global `Mesh.Algorithm3D` option, name is used only in the log |
-| `g.mesh.structured.set_recombine_by_physical(name, *, dim=2, angle=45.0)` | `set_recombine` | Turn triangles into quads over every surface in the PG |
-| `g.mesh.structured.set_smoothing_by_physical(name, val, *, dim=2)` | `set_smoothing` | Laplacian passes per surface |
-| `g.mesh.sizing.set_size_by_physical(name, size, *, dim=0)` | `set_size` | Only effective on points; use a field for surface/volume sizing |
-| `g.mesh.structured.set_transfinite_by_physical(name, *, dim, **kwargs)` | `set_transfinite_curve / _surface / _volume` | Picks the right variant from `dim`; forwards `**kwargs` untouched |
+| Call | Notes |
+|---|---|
+| `g.mesh.generation.set_algorithm(name, algorithm, *, dim=2)` | `dim=2` is per-surface; `dim=3` writes the global `Mesh.Algorithm3D` option and ignores the name |
+| `g.mesh.structured.set_recombine(name, *, dim=2, angle=45.0)` | Turn triangles into quads over every surface in the PG |
+| `g.mesh.structured.set_smoothing(name, val, *, dim=2)` | Laplacian passes per surface |
+| `g.mesh.sizing.set_size_by_physical(name, size, *, dim=None)` | Only effective on points; use a field for surface/volume sizing |
+| `g.mesh.structured.set_transfinite_curve(name, n_nodes, ...)` | Also `set_transfinite_surface` and `set_transfinite_volume`, one per dimension |
 
 A compact recipe mixing several of them:
 
@@ -746,12 +745,12 @@ g.physical.add_curve  (edge_curves,  name="WebEdges")
 g.physical.add_surface(joint_surfs,  name="BeamColumnJoint")
 
 # Structured quad patches on the flanges
-g.mesh.generation.set_algorithm_by_physical("Flanges", "frontal_delaunay_quads")
-g.mesh.structured.set_recombine_by_physical("Flanges")
+g.mesh.generation.set_algorithm("Flanges", "frontal_delaunay_quads")
+g.mesh.structured.set_recombine("Flanges")
 
 # A transfinite web, 40 nodes along every edge, clustered 1:1.1
-g.mesh.structured.set_transfinite_by_physical(
-    "WebEdges", dim=1, n_nodes=40, mesh_type="Progression", coef=1.1,
+g.mesh.structured.set_transfinite_curve(
+    "WebEdges", n_nodes=40, mesh_type="Progression", coef=1.1,
 )
 for s in g.physical.entities("Web", dim=2):
     g.mesh.structured.set_transfinite_surface(s)
@@ -771,10 +770,9 @@ g.mesh.generation.generate(3)
 ### Two caveats
 
 The 3D-algorithm global limitation from Section 4 still holds:
-`set_algorithm_by_physical("SoilBlock", "delaunay", dim=3)` is accepted,
-but it ends up writing `Mesh.Algorithm3D` once (not once per volume), and
-the PG name is only preserved in the log. It's still useful as a
-self-documenting way to say "I picked Delaunay because of the soil
+`set_algorithm("SoilBlock", "delaunay", dim=3)` is accepted, but it writes
+`Mesh.Algorithm3D` once (not once per volume) and ignores the name. It's still
+useful as a self-documenting way to say "I picked Delaunay because of the soil
 volume", but it does not give you per-volume 3D selection.
 
 Second, everything above is strictly *pre-mesh*. `MeshSelectionSet` —
@@ -864,10 +862,10 @@ mesh data:
 
 - Node-to-node: `equal_dof`, `rigid_link`, `penalty`
 - Node-to-group: `rigid_diaphragm`, `rigid_body`, `kinematic_coupling`, `distributing_coupling`
-- Node-to-surface: `tie`, `node_to_surface`, `node_to_surface_spring`, `tied_contact`, `mortar`
+- Node-to-surface: `tie`, `node_to_surface`, `node_to_surface_spring`, `tied_contact`
 - Node-into-volume: `embedded`
 
-There are 13 MP-constraint verbs in all. The ConstraintKind record enum
+There are 12 MP-constraint verbs in all. The ConstraintKind record enum
 carries 15 entries because `rigid_link` fans into three record kinds.
 
 All of them take *labels* (instance names) as arguments, never raw tags. This
@@ -901,12 +899,8 @@ and is normally not invoked by users.
   solver-agnostic; the OpenSees bridge and any future solver bridge consume
   the same shape.
 
-Two verbs in the definition catalogue are declared but raise
-`NotImplementedError` on call: `distributing_coupling` (RBE3 force
-distribution) and `mortar` (Lagrange-multiplier coupling). Their
-parameters are accepted only so the error message is actionable.
-Everything else — including `embedded`, which resolves via
-`_resolve_embedded` — is wired end to end.
+Every verb in the catalogue above is wired end to end, `embedded` included
+(it resolves via `_resolve_embedded`).
 
 This is also where the no-proxy rule matters: there is no "ConstraintEntity"
 or "MeshedEntity" sitting between `Instance.entities` and the node/face maps.
