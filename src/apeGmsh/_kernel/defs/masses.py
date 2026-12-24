@@ -12,56 +12,6 @@ factory methods — pure data containers consumed by the resolver.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Literal
-
-import numpy as np
-
-
-def check_derive_rotational(
-    value: Any, *, rotational: Any, reduction: str,
-) -> Literal[False, "rigid_body"]:
-    """Return *value* if it is ``False`` or ``"rigid_body"``, else raise.
-
-    ``numpy.False_`` counts as ``False``.  Everything else is refused,
-    ``True``, ``1`` and ``None`` included: the opt-in is a statement about
-    the structure, so the user has to write it out.
-
-    The opt-in computes the rotary inertia from the element, so it excludes
-    a fixed ``rotational=`` tuple, and it needs the integrating
-    ``reduction="consistent"`` path.
-    """
-    if isinstance(value, (bool, np.bool_)) and not value:
-        return False
-    if isinstance(value, str) and value == "rigid_body":
-        if rotational is not None:
-            raise ValueError(
-                'derive_rotational="rigid_body" computes rotational inertia '
-                "from the element; it is mutually exclusive with an explicit "
-                "rotational=(Ixx, Iyy, Izz). Pass one or the other."
-            )
-        if reduction != "consistent":
-            raise ValueError(
-                "derive_rotational=\"rigid_body\" requires "
-                "reduction='consistent' (the shape-function integration "
-                f"path); got reduction={reduction!r}."
-            )
-        return "rigid_body"
-    raise ValueError(
-        f"derive_rotational={value!r} is not accepted: the option takes "
-        f"False or \"rigid_body\". The derived rotary inertias are negative "
-        f"at the nodes: they are corrections to the nodal masses, and only "
-        f"their sum over a rigid body is meaningful. On a part that deforms, "
-        f"eigen and transient results are wrong. A rigid diaphragm is not "
-        f"enough: it ties the in-plane motion only. Leave the option off "
-        f"(the error of plain lumping falls as the mesh is refined), or pass "
-        f"derive_rotational=\"rigid_body\" if every node that carries this "
-        f"mass is tied to one rigid body in all six DOFs, the mass acts in "
-        f"all three translational directions (no dofs= mask that drops one), "
-        f"and the elements are rectangles or boxes with edges along the "
-        f"global axes. Otherwise a false mode with a negative eigenvalue can "
-        f"remain: the derived values correct the inertia of the full mass, "
-        f"and they correct Ixx, Iyy and Izz but not the products of inertia."
-    )
 
 
 @dataclass
@@ -129,25 +79,14 @@ class SurfaceMassDef(MassDef):
     triple ``(Ixx, Iyy, Izz)`` to **every** node receiving mass from
     this def; the user supplies the value.
 
-    ``derive_rotational="rigid_body"`` (default ``False``) computes the
-    per-node values from the element shape functions instead.  It is
-    right only when every node that carries the mass is tied to one
-    rigid body in all six DOFs (a rigid diaphragm is not enough), the
-    mass acts in all three translational directions (``dofs=None`` or
-    ``[1, 2, 3]``) and the elements are rectangles with edges along the
-    global axes.  A slab with plan mass only, ``dofs=[1, 2]``, must leave
-    it off.  See :class:`VolumeMassDef` for the reason, the formula and
-    what it guarantees.
+    ``derive_rotational`` (optional, default ``False``) computes the
+    per-node values from the element shape functions instead.  See
+    :class:`VolumeMassDef` for the formula and what it guarantees.
     """
     kind: str = field(init=False, default="surface")
     areal_density: float = 0.0
     rotational: tuple[float, float, float] | None = None
-    derive_rotational: Literal[False, "rigid_body"] = False
-
-    def __post_init__(self) -> None:
-        self.derive_rotational = check_derive_rotational(
-            self.derive_rotational, rotational=self.rotational,
-            reduction=self.reduction)
+    derive_rotational: bool = False
 
 
 @dataclass
@@ -162,53 +101,21 @@ class VolumeMassDef(MassDef):
     triple ``(Ixx, Iyy, Izz)`` to **every** node receiving mass from
     this def; the user supplies the value.
 
-    ``derive_rotational="rigid_body"`` (default ``False``) instead
+    ``derive_rotational`` (optional, default ``False``) instead
     *computes* per-node rotational inertia from the element shape
-    functions.  Use it for a part that moves as one rigid body: a
-    machine or a block whose nodes are all tied to one point in all
-    six DOFs, meshed with boxes whose edges are along the global axes.
-    Plain lumping overestimates the rotary inertia of such a part, and
-    the derived values take the excess off, so they are usually
-    negative at the nodes and only their total is physical.
-    On a part that deforms, the negative values stay on free
-    rotations and give false modes and wrong eigen and transient
-    results.  A rigid diaphragm is not enough: it ties the in-plane
-    motion and leaves the bending rotations free.  For a part that
-    deforms, leave the option off and refine the mesh: the error of
-    plain lumping falls with the element size.  ``True`` is refused.
-
-    The formula is ``I_xx^(I) = ∫ρ N_I (y²+z²) dV − M_I (y_I²+z_I²)``
+    functions: ``I_xx^(I) = ∫ρ N_I (y²+z²) dV − M_I (y_I²+z_I²)``
     (and cyclic), with ``x, y, z`` measured from the mean of the
     element's node coordinates.  The values do not depend on where the
-    model sits relative to the global origin.  Together with nodal
-    masses that act in all three translational directions they
-    reproduce the continuum ``Ixx``, ``Iyy`` and ``Izz``
-    about any point exactly on affine elements (straight-sided
-    triangles and tets, parallelograms, parallelepipeds).  On other
-    quads and hexes, and on curved order-2 elements, a small error
-    remains; it falls as the mesh is refined.
-
-    A ``dofs=`` mask that drops a direction does **not** go with the
-    option.  The mask removes nodal mass, but the derived values still
-    take off the excess of the full mass.  On a horizontal slab the
-    total ``Ixx`` and ``Iyy`` are then negative with ``dofs=[1, 2]``,
-    and the total ``Izz`` with ``dofs=[3]``: false modes with a negative
-    eigenvalue on a fully tied part, on any mesh.  With such a mask,
-    leave the option off.
-
-    The products of inertia ``Ixy``, ``Ixz`` and ``Iyz`` are **not**
-    corrected: a diagonal nodal mass cannot carry them, so they keep
-    the excess of plain lumping.  That excess is zero on rectangles and
-    boxes with edges along the global axes.  On a part inclined in the
-    global axes, and on triangles and tets, the rocking and torsion
-    frequencies can be off, and on a coarse mesh the inertia of the
-    whole body can turn indefinite: a false mode with a negative
-    eigenvalue on a fully tied part.  Build the part along the global
-    axes with rectangles or boxes, or leave the option off and refine
-    the mesh.
-
-    Requires ``reduction='consistent'`` and is mutually exclusive with
-    a fixed ``rotational=`` tuple.
+    model sits relative to the global origin.  Together with the nodal
+    masses they reproduce the continuum rotary inertia about any point
+    exactly on affine elements (straight-sided triangles and tets,
+    parallelograms, parallelepipeds).  On other quads and hexes, and on
+    curved order-2 elements, a small error remains; it falls as the
+    mesh is refined.  Requires ``reduction='consistent'`` and is
+    mutually exclusive with a fixed ``rotational=`` tuple.  Per-node
+    values are usually negative (they are parallel-axis corrections,
+    not standalone inertias); the physical guarantee is on the
+    assembled total.
 
     Note
     ----
@@ -220,12 +127,7 @@ class VolumeMassDef(MassDef):
     kind: str = field(init=False, default="volume")
     density: float = 0.0
     rotational: tuple[float, float, float] | None = None
-    derive_rotational: Literal[False, "rigid_body"] = False
-
-    def __post_init__(self) -> None:
-        self.derive_rotational = check_derive_rotational(
-            self.derive_rotational, rotational=self.rotational,
-            reduction=self.reduction)
+    derive_rotational: bool = False
 
 
 __all__ = [

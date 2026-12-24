@@ -175,8 +175,8 @@ def broker_mass_components(
       loud, like ``Fz`` in :func:`broker_load_components`. Any other
       non-zero component with no DOF to land on also fails loud: ``Ixx`` /
       ``Iyy``, or ``Izz`` on an ``ndf=2`` node, come from an explicit
-      ``rotational=`` or ``derive_rotational="rigid_body"``; ``my`` on an
-      ``ndf=1`` node is an in-plane translation the node lacks.
+      ``rotational=`` or ``derive_rotational=True``; ``my`` on an ``ndf=1``
+      node is an in-plane translation the node lacks.
 
     Known gap: the record does not carry the resolver's ``dofs`` mask, so
     a mixed explicit mask such as ``dofs=[1, 3]`` (``mx = mz = m``, ``my =

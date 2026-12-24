@@ -1009,8 +1009,8 @@ class SurfaceConstraintSet(_RecordSetBase["ConstraintRecord"]):
     ``SurfaceCouplingRecord``   ``tied_contact``
     ==========================  ======================================
 
-    (``mortar`` no longer maps here: as of ADR 0073 it is a deprecated alias
-    for the fork contact-tie and produces a ``ContactRecord`` on
+    (A mortar mesh-tie does not map here: ``contact(formulation="mortar",
+    tie=True)`` (ADR 0073) produces a ``ContactRecord`` on
     ``fem.elements.contacts``, not a ``SurfaceCouplingRecord``.)
 
     Record tiers: atomic vs compound

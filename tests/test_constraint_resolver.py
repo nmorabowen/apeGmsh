@@ -14,7 +14,7 @@ import unittest
 import numpy as np
 import pytest
 
-from apeGmsh.core.constraints.defs import (
+from apeGmsh.core.constraints import (
     DistributingCouplingDef,
     EmbeddedDef,
     EqualDOFDef,
@@ -166,7 +166,7 @@ class TestRigidBodyAsElementDef(unittest.TestCase):
 class TestResolveEqualDOFMixed(unittest.TestCase):
 
     def test_carries_separate_retained_and_constrained_dofs(self):
-        from apeGmsh.core.constraints.defs import EqualDOFMixedDef
+        from apeGmsh.core.constraints import EqualDOFMixedDef
 
         # Two co-located pairs; tie master ux→slave rz and master uy→slave uy.
         coords = {
@@ -192,7 +192,7 @@ class TestResolveEqualDOFMixed(unittest.TestCase):
             self.assertEqual(rec.dofs, [6, 2])          # constrained (CDOF)
 
     def test_tolerance_excludes_far_nodes(self):
-        from apeGmsh.core.constraints.defs import EqualDOFMixedDef
+        from apeGmsh.core.constraints import EqualDOFMixedDef
 
         coords = {1: (0, 0, 0), 11: (0, 0, 0), 12: (5, 0, 0)}
         r = _make_resolver(coords)
@@ -204,7 +204,7 @@ class TestResolveEqualDOFMixed(unittest.TestCase):
         self.assertEqual({rec.slave_node for rec in records}, {11})
 
     def test_empty_inputs(self):
-        from apeGmsh.core.constraints.defs import EqualDOFMixedDef
+        from apeGmsh.core.constraints import EqualDOFMixedDef
 
         r = _make_resolver({1: (0, 0, 0)})
         defn = EqualDOFMixedDef(

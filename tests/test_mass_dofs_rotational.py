@@ -15,7 +15,7 @@ from apeGmsh.core.MassesComposite import (
     _validate_rotational,
     _validate_translational_dofs,
 )
-from apeGmsh.core.masses.defs import (
+from apeGmsh.core.masses import (
     LineMassDef,
     PointMassDef,
     SurfaceMassDef,

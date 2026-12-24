@@ -144,12 +144,12 @@ modern, parallel, robust choice for large models. If you never call
 `set_algorithm(..., dim=3)`, you get Delaunay, not HXT; say `"hxt"` when you
 want it.
 
-Because mesh-control calls take raw entity tags but you build models in terms
-of names, every per-entity command has a `*_by_physical` twin that fans out
-over a named group — `set_algorithm_by_physical("Flanges", ...)`,
-`set_recombine_by_physical(...)`, and friends. That keeps mesh setup in the
-same name-driven register as the rest of the script; the naming machinery
-itself is the next page's subject.
+Mesh-control calls take raw entity tags, but you build models in terms of
+names, so every per-entity command also takes a label or physical-group name
+in place of the tag and fans out over its members:
+`set_algorithm("Flanges", ...)`, `set_recombine("Flanges")`, and friends. That
+keeps mesh setup in the same name-driven register as the rest of the script;
+the naming machinery itself is the next page's subject.
 
 ## Structured where it counts
 
@@ -163,11 +163,11 @@ volumes whose boundaries carry compatible constraints, via
 (`set_recombine`) is the separate step that merges triangles into quads, which
 is why `recipe.structured` exposes a `recombine=` switch.
 
-The by-physical wrappers make grading read like intent:
+Passing a group name makes grading read like intent:
 
 ```python
-g.mesh.structured.set_transfinite_by_physical(
-    "WebEdges", dim=1, n_nodes=40, mesh_type="Progression", coef=1.1,
+g.mesh.structured.set_transfinite_curve(
+    "WebEdges", n_nodes=40, mesh_type="Progression", coef=1.1,
 )
 ```
 

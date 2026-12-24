@@ -373,7 +373,7 @@ ops.mass(pg="Roof", values=(m, m, m, 0.0, 0.0, 0.0))
 ops.mass_from_model()   # verified: tests/opensees/integration/test_mass_from_model.py::test_mass_from_model_byte_identical_to_explicit_loop
 # In 2-D the broker (mx, my, mz, Ixx, Iyy, Izz) maps by (ndm, ndf): ndf=2 -> (mx, my),
 # ndf=3 frame -> (mx, my, Izz); a default-filled mz is dropped, but a z-only
-# mass (dofs=[3]) or a non-zero Ixx/Iyy raises (so derive_rotational="rigid_body" on a 2-D solid raises).
+# mass (dofs=[3]) or a non-zero Ixx/Iyy raises (so derive_rotational on a 2-D solid raises).
 # verified: tests/opensees/integration/test_mass_from_model_2d.py::test_2d_frame_mass_lands_on_translations_not_rz
 
 # Nodal + element loads + prescribed (non-zero) SP — pattern-scoped.
@@ -982,9 +982,8 @@ LAST in the stage block (after `s.reset()`, immediately before `analyze`).
   convention), not OpenSees ops tags — the bridge translates at emit.
 - **`s.tied_contact(name=)` IS a stage verb** (claim-by-name; the stage
   adapter expands the nested slaves on emit and the global pass skips
-  them — no double emission). **`s.mortar` is intentionally NOT one**:
-  since ADR 0073 `g.constraints.mortar` delegates to the fork
-  contact-tie and resolves to a `ContactRecord` on
+  them — no double emission). **A mortar contact-tie has none**:
+  `contact(formulation="mortar", tie=True)` resolves to a `ContactRecord` on
   `fem.elements.contacts` (the serial-only `emit_contacts` subsystem),
   not a claimable MP record.
   <!-- verified: tests/opensees/unit/test_stage_tied_contact_claim.py::test_tied_contact_claim_populates_stage_pool -->

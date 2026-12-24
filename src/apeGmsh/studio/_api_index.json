@@ -960,12 +960,6 @@
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.constraints.list_records"
     },
-    "g.constraints.mortar": {
-      "doc": "Deprecated alias for a fork segment-to-segment mortar mesh-tie.",
-      "signature": "mortar(master_label, slave_label, *, eps_n='auto', outward, master_entities=None, slave_entities=None, name=None) -> 'ContactDef'",
-      "skill": "references/api-cheatsheet.md",
-      "symbol": "g.constraints.mortar"
-    },
     "g.constraints.node_to_surface": {
       "doc": "6-DOF node to 3-DOF surface coupling via phantom nodes.",
       "signature": "node_to_surface(master, slave, *, dofs=None, tolerance=1e-06, name=None)",
@@ -1382,7 +1376,7 @@
     },
     "g.masses.surface": {
       "doc": "Distributed surface mass on the face(s) of *target*.",
-      "signature": "surface(target=None, *, pg=None, label=None, tag=None, areal_density: 'float', rotational: 'tuple | None' = None, derive_rotational: \"Literal[False, 'rigid_body']\" = False, dofs: 'list[int] | None' = None, reduction: 'str' = 'lumped', name: 'str | None' = None) -> 'SurfaceMassDef'",
+      "signature": "surface(target=None, *, pg=None, label=None, tag=None, areal_density: 'float', rotational: 'tuple | None' = None, derive_rotational: 'bool' = False, dofs: 'list[int] | None' = None, reduction: 'str' = 'lumped', name: 'str | None' = None) -> 'SurfaceMassDef'",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.masses.surface"
     },
@@ -1394,7 +1388,7 @@
     },
     "g.masses.volume": {
       "doc": "Distributed mass from material density over the volume(s)",
-      "signature": "volume(target=None, *, pg=None, label=None, tag=None, density: 'float', rotational: 'tuple | None' = None, derive_rotational: \"Literal[False, 'rigid_body']\" = False, dofs: 'list[int] | None' = None, reduction: 'str' = 'lumped', name: 'str | None' = None) -> 'VolumeMassDef'",
+      "signature": "volume(target=None, *, pg=None, label=None, tag=None, density: 'float', rotational: 'tuple | None' = None, derive_rotational: 'bool' = False, dofs: 'list[int] | None' = None, reduction: 'str' = 'lumped', name: 'str | None' = None) -> 'VolumeMassDef'",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.masses.volume"
     },
@@ -1607,12 +1601,6 @@
       "signature": "set_algorithm(tag, algorithm, *, dim: 'int' = 2) -> \"'_Generation'\"",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.mesh.generation.set_algorithm"
-    },
-    "g.mesh.generation.set_algorithm_by_physical": {
-      "doc": "Deprecated.  ``set_algorithm`` accepts a PG name directly.",
-      "signature": "set_algorithm_by_physical(name: 'str', algorithm, *, dim: 'int' = 2) -> \"'_Generation'\"",
-      "skill": "references/api-cheatsheet.md",
-      "symbol": "g.mesh.generation.set_algorithm_by_physical"
     },
     "g.mesh.generation.set_order": {
       "doc": "Elevate elements to high order.",
@@ -1878,23 +1866,11 @@
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.mesh.structured.set_recombine"
     },
-    "g.mesh.structured.set_recombine_by_physical": {
-      "doc": "Deprecated.  ``set_recombine`` accepts a PG name directly.",
-      "signature": "set_recombine_by_physical(name: 'str', *, dim: 'int' = 2, angle: 'float' = 45.0) -> \"'_Structured'\"",
-      "skill": "references/api-cheatsheet.md",
-      "symbol": "g.mesh.structured.set_recombine_by_physical"
-    },
     "g.mesh.structured.set_smoothing": {
       "doc": "Set smoothing passes. ``tag`` accepts int, label, or PG name.",
       "signature": "set_smoothing(tag, val: 'int', *, dim: 'int' = 2) -> \"'_Structured'\"",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.mesh.structured.set_smoothing"
-    },
-    "g.mesh.structured.set_smoothing_by_physical": {
-      "doc": "Deprecated.  ``set_smoothing`` accepts a PG name directly.",
-      "signature": "set_smoothing_by_physical(name: 'str', val: 'int', *, dim: 'int' = 2) -> \"'_Structured'\"",
-      "skill": "references/api-cheatsheet.md",
-      "symbol": "g.mesh.structured.set_smoothing_by_physical"
     },
     "g.mesh.structured.set_transfinite": {
       "doc": "Apply transfinite (+ optional recombine) to one entity, many, or the whole model.",
@@ -1913,12 +1889,6 @@
       "signature": "set_transfinite_box(vol, *, size: 'float | None' = None, n: 'int | None' = None, recombine: 'bool' = True) -> \"'_Structured'\"",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.mesh.structured.set_transfinite_box"
-    },
-    "g.mesh.structured.set_transfinite_by_physical": {
-      "doc": "Deprecated.  ``set_transfinite_curve/surface/volume`` already",
-      "signature": "set_transfinite_by_physical(name: 'str', *, dim: 'int', **kwargs) -> \"'_Structured'\"",
-      "skill": "references/api-cheatsheet.md",
-      "symbol": "g.mesh.structured.set_transfinite_by_physical"
     },
     "g.mesh.structured.set_transfinite_curve": {
       "doc": "Force a curve to be meshed with a deterministic node count and distribution.",

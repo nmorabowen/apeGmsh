@@ -2,8 +2,7 @@
 _Generation — mesh generation & algorithm sub-composite.
 
 Accessed via ``g.mesh.generation``.  Owns the "run the mesher" surface:
-generate, set_order, refine, optimize, set_algorithm (and the
-``_by_physical`` variant).
+generate, set_order, refine, optimize, set_algorithm.
 """
 from __future__ import annotations
 
@@ -223,26 +222,3 @@ class _Generation:
                 f"set_algorithm(dim=3, alg={algorithm!r} -> {alg_int})  [global option]"
             )
         return self
-
-    def set_algorithm_by_physical(
-        self,
-        name     : str,
-        algorithm,
-        *,
-        dim      : int = 2,
-    ) -> "_Generation":
-        """Deprecated.  ``set_algorithm`` accepts a PG name directly.
-
-        With ``dim=3`` the original wrapper passed tag=0 (since
-        ``Mesh.Algorithm3D`` is a global option); preserve that here.
-        """
-        import warnings
-        warnings.warn(
-            "set_algorithm_by_physical is deprecated; pass the "
-            "physical-group name to set_algorithm() as tag.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        if dim == 3:
-            return self.set_algorithm(0, algorithm, dim=3)
-        return self.set_algorithm(name, algorithm, dim=dim)
