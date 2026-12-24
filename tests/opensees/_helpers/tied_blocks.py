@@ -10,8 +10,12 @@ flat one is the case the OpenSees element has always had right.
 """
 from __future__ import annotations
 
+import ast
 import contextlib
+import subprocess
+import sys
 import warnings
+from pathlib import Path
 from typing import Any, Iterator
 
 import gmsh
@@ -191,5 +195,38 @@ def solve(fem: Any, joint: str, **kw: Any) -> np.ndarray:
     with _quiet():
         assert bridge(fem, **kw).analyze(steps=1) == 0
     live = get_ops()
-    u = np.array([live.nodeDisp(int(t)) for t in fem.nodes.select(pg="Tip").ids])
-    return turn(JOINTS[joint]).T @ u.mean(axis=0)
+    return _tip(joint, [live.nodeDisp(t) for t in _tip_nodes(fem)])
+
+
+def solve_equation(fem: Any, joint: str, where: Path, **kw: Any) -> np.ndarray:
+    """:func:`solve` for a model tied with ``enforce="equation"``, in a
+    process of its own: stock OpenSees cannot clear an
+    ``equationConstraint``, so a run here would end every later live test."""
+    return run_deck(bridge(fem, handler="Lagrange", **kw), fem, joint, where,
+                    "assert ops.analyze(1) == 0")
+
+
+def run_deck(ops: Any, fem: Any, joint: str, where: Path,
+             after: str = "") -> np.ndarray:
+    """Mean displacement of ``Tip`` from the Python deck of ``ops``, run in
+    a process of its own, then the line ``after``."""
+    deck = where / "deck.py"
+    with _quiet():
+        ops.py(str(deck))
+    deck.write_text(deck.read_text(encoding="utf-8") + (
+        f"\n{after}\n"
+        f"print('TIP', [ops.nodeDisp(t) for t in {_tip_nodes(fem)}])\n"),
+        encoding="utf-8")
+    run = subprocess.run([sys.executable, str(deck)], capture_output=True,
+                         text=True, timeout=120)
+    out = [ln for ln in run.stdout.splitlines() if ln.startswith("TIP ")]
+    assert out, run.stdout + run.stderr
+    return _tip(joint, ast.literal_eval(out[0][4:]))
+
+
+def _tip_nodes(fem: Any) -> list[int]:
+    return [int(t) for t in fem.nodes.select(pg="Tip").ids]
+
+
+def _tip(joint: str, disp: Any) -> np.ndarray:
+    return turn(JOINTS[joint]).T @ np.asarray(disp, dtype=float).mean(axis=0)
