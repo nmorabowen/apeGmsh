@@ -234,12 +234,24 @@ a surface.
 The fourth node also decides what a small gap between the two faces does.
 `"equation"` ties the slave to the foot of its projection. With four nodes the
 penalty tie follows the solid's linear field out to where the slave really is,
-so a rigid motion passes exactly at any gap. The two therefore part as the gap
-grows. In two unit blocks tied across a vertical or an inclined joint, the
-tip displacement of the penalty tie differed from that of the equation by up
-to 0.06 % for a gap of 0.1 % of the master face size, 0.6 % for 1 % and 6 %
-for 10 %. On a horizontal joint the default tie projects too, and the two
-agree.
+so a rigid motion of the solid passes exactly at any gap. A projection passes
+the translation but misses the rotation times the gap. On a horizontal joint
+the default tie projects too, and the two agree.
+
+On any other joint the two part in proportion to the gap, and by how much
+depends on the mesh and the load. As an example, the tip of two unit blocks,
+tied across a vertical or an inclined joint and meshed with tetrahedra, moved
+this much more with the penalty tie than with the equation:
+
+| Gap, over the size of a master element face | Difference |
+| --- | --- |
+| 0.1 % | 0.03 to 0.2 % |
+| 1 % | 0.3 to 2 % |
+| 10 % | 3 to 21 % |
+
+The low end is a master face with four elements a side and the high end one
+with a single element. These are measured examples, not a limit. If the
+difference matters in your model, close the gap or refine the master mesh.
 
 How the tie's *weights* are computed is a third, orthogonal choice —
 `method=`. The default `"collocation"` is the projection described above:

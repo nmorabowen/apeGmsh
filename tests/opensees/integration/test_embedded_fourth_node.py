@@ -298,9 +298,7 @@ def _level_slave() -> Any:
 
 def test_a_level_slave_off_the_plane_takes_the_fourth_node():
     fem = _level_slave()
-    hosts = _hosts(fem)
-    assert hosts.any_fourth
-    nodes = hosts.retained(fem.rec, lambda n: 3)
+    nodes = _hosts(fem).retained(fem.rec, lambda n: 3)
     assert len(nodes) == 4
     xyz = fem.nodes.coords
     w = engine_weights(xyz[np.array(nodes) - 1], xyz[12])
@@ -322,9 +320,7 @@ def test_a_gap_on_a_face_level_to_round_off_changes_nothing():
     fem = _cube()
     fem.nodes.coords[12] = (1.3, 0.3, 0.3)
     fem.nodes.coords = fem.nodes.coords @ turn(-90.0 + 1.0e-5).T
-    hosts = _hosts(fem)
-    assert not hosts.any_fourth
-    assert hosts.retained(fem.rec, lambda n: 3) == [5, 6, 7]
+    assert _hosts(fem).retained(fem.rec, lambda n: 3) == [5, 6, 7]
 
 
 # ---------------------------------------------------------------------------

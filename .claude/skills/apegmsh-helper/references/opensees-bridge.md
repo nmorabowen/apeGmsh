@@ -640,10 +640,13 @@ a solid that a stage removes, or one activated after the tie) the build
 raises `BridgeError` naming the tie: use `enforce="equation"`. For a node
 `embedded` in a shell, declare a `tie(..., enforce="equation")` instead. With a
 gap the 4-node line follows the solid's linear field at the slave's true
-position, where `"equation"` projects: up to 0.06 / 0.6 / 6 % apart at gaps of
-0.1 / 1 / 10 % of the face size. A `model.h5` written before this fix replays
-its old lines and warns `ArchivedTieWeightsWarning`; build the model again and
-rerun it.
+position (a rigid motion is exact), where `"equation"` and a horizontal penalty
+tie project. The answers part in proportion to the gap, and the mesh and the
+load set by how much: in two tied tet4 unit blocks, 0.3 to 2 % at a gap of 1 %
+of the master element face size and 3 to 21 % at 10 %, more on a coarser master.
+Those are examples, not a limit; close the gap if it matters. A `model.h5`
+written before this fix replays its old lines and warns
+`ArchivedTieWeightsWarning`; build the model again and rerun it.
 
 <!-- verified: tests/opensees/integration/test_embedded_fourth_node.py, tests/opensees/live/test_tie_planes_live.py -->
 
