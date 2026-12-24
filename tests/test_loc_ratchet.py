@@ -34,7 +34,7 @@ BASELINE: dict[str, int] = {
     "ground_motions": 979,
     "from_recorders": 1237,
     "section_gui": 0,
-    "rebar": 1924,
+    "rebar": 1918,
 }
 
 _DIRS = {
@@ -50,7 +50,6 @@ _FILES = {
         "sections/_inspector.py",
         "sections/_properties.py",
     ),
-    "rebar": ("core/RebarComposite.py",),
 }
 _TRANSCODERS = "results/transcoders"
 _RESULTS = "results/Results.py"
