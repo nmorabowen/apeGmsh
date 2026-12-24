@@ -10334,7 +10334,7 @@ class apeSees(
                 # Checked at the deck's start, while it is still in memory:
                 # written later, the check would sit in the blocks of the
                 # ranks that own a tet10, and a rank that owns none would
-                # go on and wait for them in MPI (#3511).
+                # go on and wait for them in MPI.
                 emitter._require_fork_floors(
                     fork_type_guards(TET10_FORK_GUARD, emitter._backend))
             # ADR 0065 Tier 2: write-through sink; per-rank
