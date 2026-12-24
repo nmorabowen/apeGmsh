@@ -186,7 +186,9 @@ cracked_nu=0.0, crack_gate="damage", tangent="dual"`, with or without
 `tens_stiff="vc", tens_stiff_c=200.0`, solved with an unsymmetric system;
 on `LadrunoRCConcrete` only, `crack_shear_law="vc", crack_spacing=, agg=`
 caps the shear across the cracks: model in **MPa and mm**, not with
-`implex` or the older interlock options, fork build `0f7a8b58a`+),
+`implex` or the older interlock options, fork build `0f7a8b58a`+;
+**not released for wall design**: squat walls came out at 0.71 to 0.91 of
+the test, see the fork's `LadrunoRCConcrete_guide.md` §17.1),
 `LadrunoCohesiveHingeBiaxial` (:1861, `-pm` steel P-M coupling or
 `pm_bal=(P0c, P0t, Pbal, Mbal_ratio)` → `-pmBal` asymmetric RC P-M envelope,
 `-implex`).

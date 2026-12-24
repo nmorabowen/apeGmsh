@@ -329,10 +329,15 @@ conc = ops.nDMaterial.LadrunoRCConcrete(
     cracked_nu=0.0, crack_gate="damage", tangent="dual",
     tens_stiff="vc", tens_stiff_c=200.0)        # tension stiffening is optional
 ```
-When shear along the cracks can govern the strength, as in a squat wall, add
-`crack_shear_law="vc", crack_spacing=150.0, agg=19.0`. It limits the shear that a crack passes with
-Vecchio & Collins (1986) Eq. 28, which counts the compression across the crack. The equation holds only in
-MPa and mm, so the model must be in those units, with the crack spacing and the aggregate size in mm;
+The material is **not released for the design of walls**. With these options, `tens_stiff` off and
+`crack_shear_law="vc"`, two squat walls it had not been run on gave 0.71 to 0.91 of the test strength, and one
+of them lost its load far too early. The measured ratios and limits are in section 17.1 of the fork's
+`LadrunoRCConcrete_guide.md`.
+
+`crack_shear_law="vc", crack_spacing=150.0, agg=19.0` limits the shear that can pass along a crack. With
+`tens_stiff` on, a panel governed by that shear needs it. With `tens_stiff` off, no test so far shows that it is
+needed, and it lowers the strength of squat walls that are already too weak. The limit is Vecchio & Collins
+(1986) Eq. 28, which counts the compression across the crack. It holds only in MPa and mm, so the model must be in those units, with the crack spacing and the aggregate size in mm;
 apeGmsh refuses values that look like another unit system. It has no slip memory: use it for the strength,
 not for the pinching of the loops. It needs fork build `0f7a8b58a` or later and takes the place of
 `interlock`, `cyclic` and `xcrack`.
