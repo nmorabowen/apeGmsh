@@ -35,6 +35,38 @@ _AXIS_IDX: dict[str, int] = {'x': 0, 'y': 1, 'z': 2}
 SliceDim = Literal['all', 1, 2, 3]
 
 
+def _open_path_ends(curves: list[Tag]) -> list[tuple[ndarray, ndarray]] | None:
+    """The two free ends of a curve chain, as ``(xyz, tangent)``.
+
+    ``None`` when the chain has no two free ends (a closed path).
+    """
+    ends: list[tuple[ndarray, ndarray]] = []
+    length = 0.0
+    for t in curves:
+        tag = abs(int(t))
+        length += float(gmsh.model.occ.getMass(1, tag))
+        lo, hi = gmsh.model.getParametrizationBounds(1, tag)
+        for u in (lo[0], hi[0]):
+            ends.append((
+                np.asarray(gmsh.model.getValue(1, tag, [u]), dtype=float),
+                np.asarray(gmsh.model.getDerivative(1, tag, [u]), dtype=float),
+            ))
+    xyz = np.array([p for p, _ in ends])
+    free = [
+        e for e in ends
+        if np.sum(np.linalg.norm(xyz - e[0], axis=1) <= 1e-6 * length) == 1
+    ]
+    return free if len(free) == 2 else None
+
+
+def _facing(surface: Tag, direction: ndarray) -> float:
+    """How squarely *direction* crosses *surface* (0 when it runs along it)."""
+    lo, hi = gmsh.model.getParametrizationBounds(2, int(surface))
+    normal = gmsh.model.getNormal(
+        int(surface), [(a + b) / 2 for a, b in zip(lo, hi)])
+    return abs(float(np.dot(normal, direction)))
+
+
 class _Geometry:
     """Points, curves, surfaces, and solid primitive creation methods."""
 
@@ -603,10 +635,11 @@ class _Geometry:
         -------
         dict
             ``{'volume': tag, 'start_cap': tag, 'end_cap': tag}``.
-            The caps are identified by scanning every new dim-2
-            entity's bounding box for one whose ``x_min == x_max ==
-            path_endpoint_x``. If either cap cannot be identified its
-            entry is ``None``.
+            ``start_cap`` is the section where the profile sits and
+            ``end_cap`` the section at the other end of the path. A
+            surface is a cap only if its area and centroid match the
+            profile carried to that end; an entry with no match is
+            ``None``. A closed path has no caps, so both are ``None``.
 
         Examples
         --------
@@ -641,39 +674,18 @@ class _Geometry:
             # swept['end_cap']   — surface tag at path end
         """
         # Snapshot the set of existing volumes + surfaces so we can
-        # identify the ones the pipe creates.
+        # identify the ones the pipe creates. Synchronise first: the
+        # path is read below, and it may have been built with sync=False.
+        gmsh.model.occ.synchronize()
         before_vols  = set(int(t) for (_d, t) in gmsh.model.getEntities(3))
         before_surfs = set(int(t) for (_d, t) in gmsh.model.getEntities(2))
 
-        # Start position: centroid of the profile face (it sits at the
-        # start of the path). End position: walk the path curves and
-        # collect every endpoint's 3-D coord, then pick the one
-        # farthest from the start. This avoids having to know how
-        # Gmsh orients the boundary points of each curve.
+        # Read the section and the path now: cleanup removes both.
         prof_com = np.asarray(
             gmsh.model.occ.getCenterOfMass(2, int(profile_face)),
             dtype=float)
-        start_xyz = prof_com
-
-        all_path_pts: list[np.ndarray] = []
-        for t in path_curves:
-            try:
-                bnd = gmsh.model.getBoundary(
-                    [(1, int(t))], oriented=False)
-            except Exception:
-                continue
-            for (d, pt) in bnd:
-                if d == 0:
-                    all_path_pts.append(np.asarray(
-                        gmsh.model.getValue(0, int(pt), []),
-                        dtype=float))
-        if all_path_pts:
-            # End of path = point farthest from start_xyz.
-            end_xyz = max(
-                all_path_pts,
-                key=lambda p: float(np.linalg.norm(p - start_xyz)))
-        else:
-            end_xyz = start_xyz
+        prof_area = float(gmsh.model.occ.getMass(2, int(profile_face)))
+        ends = _open_path_ends(path_curves)
 
         # Build the wire + pipe.
         wire = gmsh.model.occ.addWire(
@@ -705,34 +717,41 @@ class _Geometry:
         ]
         volume_tag = after_vols[0] if after_vols else None
 
-        # Find the caps by projecting each new surface centroid onto
-        # the path direction and taking the extremes. The "new"
-        # surfaces that are actual end caps will project to approx.
-        # 0 (start) and |end - start| (end); the ruled side surfaces
-        # will project to values in between.
-        TOL = 0.1
+        # The pipe carries the profile rigidly along the path, so an end
+        # cap has the profile's area. The start cap is the profile in
+        # place; the end cap's centroid is as far from the path end as
+        # the profile's centroid is from the path start. A closed path
+        # has no caps.
         start_cap = None
         end_cap   = None
-        path_vec  = end_xyz - start_xyz
-        path_len  = float(np.linalg.norm(path_vec))
-        if path_len > TOL:
-            path_unit = path_vec / path_len
-            cands: list[tuple[float, int]] = []
-            for (d, t) in gmsh.model.getEntities(2):
-                if int(t) in before_surfs:
-                    continue
-                try:
-                    com = np.asarray(
-                        gmsh.model.occ.getCenterOfMass(2, int(t)),
-                        dtype=float)
-                except Exception:
-                    continue
-                proj = float(np.dot(com - start_xyz, path_unit))
-                cands.append((proj, int(t)))
-            if cands:
-                cands.sort()
-                start_cap = cands[0][1]
-                end_cap   = cands[-1][1]
+        if volume_tag is not None and ends is not None:
+            size = math.sqrt(prof_area)
+            sections = [
+                (int(t), np.asarray(
+                    gmsh.model.occ.getCenterOfMass(2, int(t)), dtype=float))
+                for (_d, t) in gmsh.model.getEntities(2)
+                if int(t) not in before_surfs
+                and abs(gmsh.model.occ.getMass(2, int(t)) - prof_area)
+                <= 1e-4 * prof_area
+            ]
+            near, far = sorted(
+                ends, key=lambda e: float(np.linalg.norm(e[0] - prof_com)))
+            offset = float(np.linalg.norm(near[0] - prof_com))
+
+            starts = [
+                t for t, com in sections
+                if np.linalg.norm(com - prof_com) <= 1e-4 * size]
+            if starts:
+                start_cap = starts[0]
+            stops = [
+                t for t, com in sections
+                if t != start_cap
+                and abs(np.linalg.norm(com - far[0]) - offset)
+                <= 1e-4 * size]
+            if stops:
+                # On a short sweep from a profile corner a side face can
+                # match too; the path runs along it, not through it.
+                end_cap = max(stops, key=lambda t: _facing(t, far[1]))
 
         if volume_tag is not None and label:
             self._model._register(3, volume_tag, label, 'swept_solid')
