@@ -109,7 +109,7 @@ class PressureDirectionWarning(UserWarning):
 
 
 def entities_of_part(
-    part: "Instance", mesh: TargetMesh,
+    part: "Instance", mesh: TargetMesh, present: set[tuple[int, int]],
 ) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
     """The entities of *part* that are in the model: its own, and foreign ones.
 
@@ -127,13 +127,14 @@ def entities_of_part(
     entity is that of its mesh nodes.  Being inside the stored box is not
     enough: a partition entity can be a piece of what replaced the entity.
     Anything else is foreign.
+
+    *present* is every entity of the model, ``gmsh.model.getEntities()``.
     """
     import gmsh
     from apeGmsh.mesh._fem_extract import _source_entity
     from ._parts_registry import PartsRegistry
     held = [(int(d), int(t)) for d in sorted(part.entities, reverse=True)
             for t in part.entities[d]]
-    present = set(gmsh.model.getEntities())
     found = [e for e in held if e in present]
     if not gmsh.model.getNumberOfPartitions():
         return found, []
@@ -945,7 +946,8 @@ class LoadsComposite(_DeclarationsMixin):
         entities = mesh.entities(own, what, dim)
         part = self._part_of(target)
         if part is not None:
-            kept, foreign = entities_of_part(part, mesh)
+            kept, foreign = entities_of_part(
+                part, mesh, set(gmsh.model.getEntities()))
             strange = sorted(t for d, t in foreign if d == dim)
             if strange:
                 noun = {1: "Curves", 2: "Surfaces", 3: "Volumes"}[dim]

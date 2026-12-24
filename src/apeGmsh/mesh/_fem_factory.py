@@ -540,10 +540,11 @@ def _from_gmsh(
             #
             # A lost tag can come back as the tag of a partition entity,
             # somewhere else.  entities_of_part leaves those out too.
+            present = set(gmsh.model.getEntities())
             mesh = TargetMesh()
             for label, inst in parts._instances.items():
                 e_ids: set[int] = set()
-                own, _ = entities_of_part(inst, mesh)
+                own, _ = entities_of_part(inst, mesh, present)
                 for d, t in mesh.entities(own, f"Part {label!r}", dim=4):
                     _, etags_list, _ = gmsh.model.mesh.getElements(d, t)
                     for arr in etags_list:

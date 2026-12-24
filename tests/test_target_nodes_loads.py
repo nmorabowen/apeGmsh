@@ -756,32 +756,32 @@ def test_a_part_registered_after_partition(g):
 @pytest.mark.parametrize("dim, verb", (
     (3, "gravity"), (2, "surface.traction"), (1, "line")))
 def test_a_part_of_partition_entities(g, partition, dim, verb):
-    """Registered as such.  It is not the volume, the faces or the curves
-    they were cut from."""
-    named = _mesh(g, _embedded)
-    whole = {3: "V", 2: "F", 1: "C"}[dim]
-    size = {3: 1, 2: 6, 1: 12}[dim]
+    """Registered as such, one part for each set of partitions.  They are not
+    the volume, the faces or the curves that the entities were cut from."""
+    whole = _mesh(g, _embedded)[{3: "V", 2: "F", 1: "C"}[dim]]
     partition(g)
-    pieces = [(d, t) for d, t in gmsh.model.getEntities(dim)
-              if (dim, gmsh.model.getParent(d, t)[1]) in named[whole]
-              and gmsh.model.getParent(d, t)[0] == dim]
+    pieces: dict = {}
+    for d, t in gmsh.model.getEntities(dim):
+        if gmsh.model.getParent(d, t) in whole:
+            of = "-".join(map(str, sorted(gmsh.model.getPartitions(d, t))))
+            pieces.setdefault(f"on{of}", []).append((d, t))
     assert pieces
-    for d, t in pieces:
-        g.parts.register(f"piece{t}", [(d, t)])
     g.parts.delete("lo")
+    for name, dts in pieces.items():
+        g.parts.register(name, dts)
     total = np.zeros(3)
-    for piece in pieces:
-        name = {"target": f"piece{piece[1]}"}
-        assert set(_resolve(g, f"{verb}-element", name)[1]) == \
-            _gmsh_elements([piece])
+    for name, dts in pieces.items():
+        target = {"target": name}
+        assert set(_resolve(g, f"{verb}-element", target)[1]) == \
+            _gmsh_elements(dts)
         total += sum(_resolve(
-            g, f"{verb}-tributary", name)[0].values())[:3]
-    np.testing.assert_allclose(total, (0, 0, -size), atol=1e-9)
+            g, f"{verb}-tributary", target)[0].values())[:3]
+    np.testing.assert_allclose(
+        total, (0, 0, -{3: 1, 2: 6, 1: 12}[dim]), atol=1e-9)
     g.loads.load_defs.clear()
     fem = g.mesh.queries.get_fem_data(dim=None)
-    for piece in pieces:
-        assert set(fem.elements.select(
-            f"piece{piece[1]}").ids) == _gmsh_elements([piece])
+    for name, dts in pieces.items():
+        assert set(fem.elements.select(name).ids) == _gmsh_elements(dts)
 
 
 def test_a_part_adopted_from_a_partitioned_model(g):
