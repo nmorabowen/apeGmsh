@@ -123,8 +123,8 @@ def surface(self, target, magnitude, normal=True, ...): ...
 
 The rule of thumb: if a reader has to count commas to know which
 argument is which, the method is wrong. `g.loads.surface.pressure("slab",
--3e3)` is ambiguous — is `-3e3` magnitude? pressure? normal? The
-call site should read `g.loads.surface.pressure("slab", magnitude=-3e3)`.
+3e3)` is ambiguous — is `3e3` magnitude? pressure? normal? The
+call site should read `g.loads.surface.pressure("slab", magnitude=3e3)`.
 
 Two exceptions:
 

@@ -1395,9 +1395,10 @@ ops.run()
 **`mode="stock"` refuses what stock gets wrong.** `OpenSeesTarget(mode="stock")`
 says the decks are for stock OpenSees: `ops.tcl` / `ops.py` then raise
 `BridgeError`, with no file written, for `TenNodeTetrahedron` (6x too soft on
-stock; mesh tet4 or hexahedra) and for every fork-only integrator (stock
+stock 3.7.0 to 3.8.0, every stock build refused; mesh tet4 or hexahedra) and for every fork-only integrator (stock
 openseespy warns and solves with another one; `OpenSees.exe` stops). With any other target the deck is written and
-checks for the fork at its start, so on a stock binary it stops with that same
+checks for the fork at its start (a streamed deck checks a fork-only integrator
+just before its `integrator` line), so on a stock binary it stops with that same
 message.
 
 **A target is not a fork switch.** Pointing `binary=` at the fork build

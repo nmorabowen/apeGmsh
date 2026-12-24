@@ -520,12 +520,15 @@ The same describe-once habit covers *mass*, which you'll need the moment you go
 from static to dynamic. `g.masses` mirrors `g.loads`:
 
 ```python
-# Lumped mass from the beam's own weight, declared once by name:
-g.masses.line("Span", mass_per_length=rho * A, density=rho)
+# Lumped mass from the beam's own weight, declared once by name. Like the load,
+# it goes inside the session, before get_fem_data:
+rho = 7850.0    # steel density [kg/m^3]
+g.masses.line("Span", linear_density=rho * A)
 ```
 
 Like loads, masses you declare on the session resolve into the snapshot
-(`fem.nodes.masses`) and flow to the solver. With mass in place you'd swap the
+(`fem.nodes.masses`), and they are opt-in on the bridge: `ops.mass_from_model()`
+takes them into the deck. With mass in place you'd swap the
 static chain for an eigen solve (`ops.eigen(...)`) and read mode shapes back
 through `results.modes`. That's a tutorial of its own — but the *declaration*
 is the same one-liner you just learned.

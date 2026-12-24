@@ -109,7 +109,7 @@ with g.loads.case("dead"):
     g.loads.line("beams",      magnitude=-2.0e3, direction="z")
 
 with g.loads.case("live"):
-    g.loads.surface.pressure("slabs", -3.0e3)
+    g.loads.surface.pressure("slabs", 3.0e3)
 
 with g.loads.case("wind_X"):
     g.loads.surface.pressure("facade_west", +1.2e3)
@@ -352,7 +352,7 @@ Three separate verbs cover the three regimes:
 
 ```python
 # Pressure (scalar, perpendicular to each face, positive into the face)
-g.loads.surface.pressure("roof", -3.0e3)
+g.loads.surface.pressure("roof", 3.0e3)
 
 # Traction (vector per area, same direction on every face regardless of normal)
 g.loads.surface.traction("facade_west", (1.2e3, 0, 0))
@@ -360,6 +360,10 @@ g.loads.surface.traction("facade_west", (1.2e3, 0, 0))
 # Shear (strict in-plane: only the component tangent to each face is applied)
 g.loads.surface.shear("wall", (5.0e2, 0, 0))
 ```
+
+On a solid, a positive pressure on the top face acts downwards. On a shell
+the sign follows the normal of its elements: with normals up it acts downwards,
+with normals down upwards.
 
 Pressure is the right model for wind, snow, water, or any load that
 follows the surface orientation: if the roof is sloped, the load is
@@ -542,13 +546,14 @@ with g.loads.case("self_weight"):
     g.loads.gravity("steel_volumes", density=7850)
 
 with g.loads.case("superimposed_dead"):
-    g.loads.surface.pressure("floors", -1.5e3)   # finishes
+    g.loads.surface.pressure("floors", 1.5e3)    # finishes
     g.loads.line("facade_beams", magnitude=-3.0e3, direction="z",
                  target_form="element")
 
 with g.loads.case("live"):
-    g.loads.surface.pressure("floors", -3.0e3)
-    g.loads.surface.pressure("roof",   -1.0e3)
+    # positive pushes into the face; on shells the sign follows the normals
+    g.loads.surface.pressure("floors", 3.0e3)
+    g.loads.surface.pressure("roof",   1.0e3)
 
 with g.loads.case("crane_point"):
     g.loads.point.force("crane_hook", (0, 0, -50_000))

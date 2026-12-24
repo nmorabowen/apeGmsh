@@ -26,6 +26,7 @@ from apeGmsh.adapt import (
     AdaptBudgetWarning,
     AdaptMeasuredBudgetWarning,
     AdaptRefused,
+    InvariantBroken,
     Iteration,
     MeshAdaptHook,
     RunFailed,
@@ -286,6 +287,30 @@ def test_run_raising_propagates_and_writes_no_row(tmp_path) -> None:
 def test_run_failed_needs_a_reason() -> None:
     with pytest.raises(ValueError, match="non-empty"):
         RunFailed("  ")
+
+
+def test_a_load_total_is_held_to_iteration_0_not_to_the_one_before(tmp_path) -> None:
+    """INV-2: a total that grows 0.4 % per iteration is inside ``load_rtol`` of
+    the step before every time, but 0.8 % from iteration 0 at k = 2."""
+    state = {"k": -1}
+    box = box_build([])
+
+    def magnitude(xyz: Any) -> float:
+        return 1.004 ** state["k"]
+
+    def build(g: Any, field: Any) -> None:
+        state["k"] += 1
+        box(g, field)
+        g.physical.add(1, [1], name="edge")
+        g.loads.line("edge", magnitude=magnitude, name="Q")
+
+    with pytest.raises(InvariantBroken) as info:
+        converge(build, lambda fem, k: k, ones,
+                 **kwargs(tmp_path, StubHook(), max_iter=4, load_rtol=0.005,
+                          stop=lambda h: False, target=None))
+    assert info.value.k == 2
+    assert "total force" in str(info.value)
+    assert [r["label"] for r in rows(tmp_path)] == ["box-k0", "box-k1"]
 
 
 # ── R3: the stop predicate ───────────────────────────────────────────
