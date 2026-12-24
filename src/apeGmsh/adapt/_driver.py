@@ -401,10 +401,10 @@ def converge(
         above the budget can stay above it (warned). When every element is
         at ``r_max`` already, the mesh is kept and not rescaled.
     load_rtol
-        INV-2's bound on how far a load's total force (and the sum of its
-        nodal moments) may move from iteration 0's, relative to iteration 0's gross magnitude
-        ``sum |f_i|`` (never the net total, which a pressure on a closed
-        surface makes about zero); required, in ``(0, 1)``.
+        INV-2's bound on how far a load's total force (and the sum of its nodal
+        moments) may move from iteration 0's, relative to iteration 0's gross
+        magnitude ``sum |f_i|`` (never the net total, which a pressure on a
+        closed surface makes about zero); required, in ``(0, 1)``.
         It is a **discretisation bound**, not a coincidence tolerance: a
         load on a straight or flat boundary, or a body load on a volume the
         mesh fills exactly, keeps its total to round-off at any mesh, while a
@@ -422,12 +422,12 @@ def converge(
         ``tolerance`` included, compared exactly. An entity is its gmsh
         ``(dim, tag)``: geometry that changes under an unchanged tag (a face
         that grows between two builds) is not detected, except through a
-        load's or a mass's total. A load whose net total is zero hides a
-        changed magnitude in the same way: a pressure on a closed surface,
-        and a moment applied to a face or a volume
-        (``force_resultant_center_mass(moment=...)``), which resolves to
-        nodal forces that sum to zero and to no nodal moment. The moment
-        compared is the sum of the nodal moments, not the moment of the
+        load's or a mass's total or a decoupled node's ``point=``. A load whose
+        net total is zero hides a changed magnitude in the same way: a pressure
+        on a closed surface, and a moment applied to a face
+        (``g.loads.surface.force_resultant_center_mass(moment=...)``), which
+        resolves to nodal forces that sum to zero and to no nodal moment. The
+        moment compared is the sum of the nodal moments, not the moment of the
         nodal forces, so such a moment can triple and pass.
         A ``g.decouple_node`` must keep its coordinates (a ``point=``, the
         coordinates it resolves to), and a ``g.decouple_node_set`` its
