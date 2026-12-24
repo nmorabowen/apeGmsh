@@ -166,8 +166,8 @@ modal-response commands (fork ADR 44). Same shape as :meth:`eigen`:
 one-shot, returns values, no ``analysis <Type>`` chain. The live
 emitter passes ``-return`` and hands back the properties dict; Tcl /
 py emit the line (without ``-return`` — the dict form is an
-interpreter-return concern) and return an empty dict; H5 no-ops
-(runtime retrieval, same rationale as ``eigen`` — no schema bump);
+interpreter-return concern) and return an empty dict; H5 refuses with
+``H5RefusedVerb`` (a run-time result, not part of the model);
 recording captures. Driven by ``apeSees.modal_properties``, which
 wraps the dict in
 :class:`apeGmsh.opensees.analysis.modal.ModalPropertiesResult`.
@@ -186,8 +186,9 @@ emit the single line; live calls the fork binding gated on the
 ``modalResponseHistory`` attribute (the ADR-44 build probe — the
 upstream ``responseSpectrumAnalysis`` parser *silently ignores*
 unknown flags, so an ungated ``-combine`` on a pre-ADR-44 build would
-commit per-mode displacements with no combination); H5 no-ops
-(runtime analysis, same rationale as ``eigen``); recording captures.
+commit per-mode displacements with no combination); H5 refuses with
+``H5RefusedVerb`` (a run-time result, not part of the model);
+recording captures.
 
 **Architecture event — ADR 0075 slice 4 (FEAST band eigen,
 2026-07-13).** The Protocol was widened with :meth:`eigen_feast` —
@@ -200,7 +201,7 @@ mismatch). Live runs the solve and returns the eigenvalues; Tcl / py
 emit the line (NOTE: the fork wires ``-feast`` into the
 interpreter/openseespy parser only — classic ``OpenSees.exe`` decks
 do not parse it yet, so the deck target is openseespy decks); H5
-no-ops; recording captures.
+refuses with ``H5RefusedVerb``; recording captures.
 
 **Architecture event — ADR 0114 D2/D3 (K1-2, 2026-10-04): the last
 one.** The Protocol gains :meth:`command` as method 75, and the count
@@ -688,8 +689,8 @@ class Emitter(Protocol):
     # ``eigen`` solve and stores them on the Domain (the fork's
     # modal-response commands read them there). The live emitter adds
     # ``-return`` and returns the properties dict; Tcl / py emit the
-    # line and return an empty dict; h5 no-ops (runtime retrieval, same
-    # rationale as ``eigen``); recording captures the call.
+    # line and return an empty dict; h5 refuses (a run-time result, not
+    # part of the model); recording captures the call.
     def modal_properties(
         self, *, unorm: bool = False, out: str | None = None,
     ) -> dict[str, list[float]]: ...
@@ -699,7 +700,8 @@ class Emitter(Protocol):
     # transient; commits one domain step per station (recorders capture
     # the history). Requires prior ``eigen`` + ``modalProperties`` on
     # the same domain — the bridge driver issues all three in order.
-    # Variadic tail: the bridge formats/validates every flag.
+    # Variadic tail: the bridge formats/validates every flag. h5 refuses
+    # both commands.
     def modal_response_history(
         self, *args: int | float | str,
     ) -> None: ...
@@ -717,7 +719,7 @@ class Emitter(Protocol):
     # Separate from :meth:`eigen` because the num_modes contract does not
     # apply. Live returns the found eigenvalues; Tcl / py emit the line
     # (openseespy-parser-only on the fork — classic exes lack -feast);
-    # h5 no-ops; recording captures.
+    # h5 refuses; recording captures.
     def eigen_feast(
         self, f_min: float, f_max: float, *, certify: bool = False,
         trace_stop: bool = False,
