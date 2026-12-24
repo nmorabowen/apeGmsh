@@ -16,10 +16,9 @@ mass without a word. They now raise a `ValueError` that names the target, as the
   in the target, such as a wall foot in a slab, **on a mesh without partitions too**: on a block with a line embedded in
   its base, 58 of the 63 nodes of the base had the mass. `fem.nodes.select(pg=)` gave all of them. **The total mass of
   such a model goes up. Run it again.**
-- **`g.masses.point` on a curve or a point now reads its elements too.** A `.msh` file of version 2.2 does not say which
-  points bound a curve, and a mesh from the STKO import does not either. On a beam of two lines from such a file 4 of
-  the 7 nodes had the mass. On an STKO import, a curve or point group could give zero mass. **Run a model like that
-  again.**
+- **`g.masses.point` no longer needs the mesh to say what bounds an entity.** A `.msh` file of version 2.2 does not say it,
+  and neither does a mesh from the STKO import. On a beam of two lines from such a file, 4 of the 7 nodes had the mass.
+  In a small STKO model, 9 of the 14 groups gave zero mass without a word. **Run a model like that again.**
 - A mass on a part or a raw `(dim, tag)` now works after `g.mesh.partitioning.partition()`. It gave zero mass before,
   except `g.masses.point` on a part.
 - `g.masses.point` on a physical group or a label takes the same nodes after `partition()` as before it. It could miss
