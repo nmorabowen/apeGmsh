@@ -3869,6 +3869,10 @@ declare its own mass without double-counting at shared boundaries.</p>
 </span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="n">g</span><span class="o">.</span><span class="n">masses</span><span class="o">.</span><span class="n">line</span><span class="p">(</span><span class="s2">"Cladding"</span><span class="p">,</span> <span class="n">linear_density</span><span class="o">=</span><span class="mf">120.0</span><span class="p">)</span>
 </span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="n">g</span><span class="o">.</span><span class="n">masses</span><span class="o">.</span><span class="n">point</span><span class="p">(</span><span class="s2">"tip_node"</span><span class="p">,</span> <span class="n">mass</span><span class="o">=</span><span class="mf">500.0</span><span class="p">,</span> <span class="n">rotational</span><span class="o">=</span><span class="p">(</span><span class="mf">10.0</span><span class="p">,</span> <span class="mf">10.0</span><span class="p">,</span> <span class="mf">50.0</span><span class="p">))</span>
 </span></code></pre></div>
+<p>Mesh selections follow the same rule as for loads. <code>g.masses.point</code> reads one,
+and puts its whole mass at every node. The line, surface and volume verbs do
+not, whether it is a node set or an element set, and refuse it by name: give
+those a physical group, a label or a part.</p>
 <p>Resolution mirrors the loads pipeline with mass in place of force. The
 default reduction is <code>"lumped"</code> — each element's mass splits equally
 among its nodes, giving the diagonal mass matrix explicit dynamics
