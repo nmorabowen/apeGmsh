@@ -338,8 +338,14 @@ class EmbeddedHosts:
         if found is None:
             try:
                 found = self._with_fourth(rec, nodes)
-            except _NoFourthNode:
+            except _NoFourthNode as err:
                 if id(rec) in self._wrong:
+                    if ndf_of is not None and ndf_of(int(rec.slave_node)) == 6:
+                        raise _NoFourthNode(
+                            f"{err} But 'equation' ties translations only, "
+                            "and this slave has 6 DOFs. To tie its rotations "
+                            "too, set rotational=True and leave enforce as "
+                            "it is: that form needs no solid.") from None
                     raise
                 found = nodes
             self._fourth[id(rec)] = found

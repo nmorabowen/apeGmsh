@@ -41,6 +41,7 @@ from tests.opensees._helpers.tied_blocks import (  # noqa: E402
     run_deck,
     solve,
     solve_equation,
+    wall_and_slab,
 )
 
 pytestmark = pytest.mark.live
@@ -161,6 +162,19 @@ def test_rot_on_six_dofs_is_right_with_three_nodes(name):
     assert u == pytest.approx(_field(xyz[5], 3), abs=1e-8)
 
 
+@pytest.mark.parametrize("name", _TRI)
+def test_rot_across_a_gap_moves_like_the_foot(name):
+    """It projects the slave on the face, on any plane, so across a gap a
+    rotation of the master is missed by the rotation times the gap."""
+    xyz = _corner_model(name)
+    foot = _field(xyz[5], 3)
+    normal = np.cross(xyz[2] - xyz[1], xyz[3] - xyz[1])
+    xyz[5] = xyz[5] + 0.05 * normal / np.linalg.norm(normal)
+    u = _follow(xyz, [(5, [1, 2, 3])], 6, rotational=True)[5]
+    assert u == pytest.approx(foot, abs=1e-8)
+    assert np.abs(u - _field(xyz[5], 3)).max() > 5e-3
+
+
 def test_rot_on_three_dofs_takes_the_wrong_branch():
     """So the bridge repairs those."""
     xyz = _corner_model("vertical")
@@ -272,6 +286,15 @@ def test_a_turned_model_moves_the_same(verb, solid):
     for joint in ("vertical", "inclined"):
         got = _tied(joint, verb, solid, (2, 3), SHEAR)
         assert got == pytest.approx(want, rel=1e-4, abs=1e-8), joint
+
+
+@pytest.mark.parametrize("verb", ["tie", "embedded"])
+@pytest.mark.parametrize("joint", JOINTS)
+def test_a_slab_tied_to_a_wall_with_rot_carries_its_moment(joint, verb):
+    """A shell has no solid behind it. ``rotational=True`` needs none: the
+    joint builds on any plane and moves like one mesh of the two shells."""
+    got = wall_and_slab(joint, verb, rotational=True, stiffness=1e9)
+    assert got == pytest.approx(wall_and_slab(joint, None), rel=1e-2)
 
 
 def test_the_default_stiffness(equation):

@@ -381,6 +381,22 @@ def test_a_plate_that_is_not_horizontal_raises(verb, how):
     assert "no solid element is behind the face" in msg and how in msg
 
 
+@pytest.mark.parametrize("ndf", [3, 6])
+def test_the_error_offers_rot_to_a_six_dof_slave(ndf):
+    # Two shells: 'equation' alone would make their joint a hinge. A slave
+    # with 3 DOFs would ignore -rot, so it is not told of it.
+    fem = _cube()
+    hosts = embedded_hosts(emit_tags(fem))
+    with pytest.raises(BridgeError, match="no solid element") as err:
+        hosts.retained(fem.rec, lambda n: ndf)
+    offered = "set rotational=True" in str(err.value)
+    assert offered == (ndf == 6)
+    if offered:
+        assert "'equation' ties translations only" in str(err.value)
+        fem.rec.rotational = True
+        assert hosts.retained(fem.rec, lambda n: ndf) == [5, 6, 7]
+
+
 def test_a_horizontal_plate_is_written():
     assert _lines(_plate("tie", "horizontal"))
 

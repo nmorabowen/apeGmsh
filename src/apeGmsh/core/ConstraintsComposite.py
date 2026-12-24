@@ -3124,6 +3124,9 @@ class ConstraintsComposite(_DeclarationsMixin):
             ``ASDEmbeddedNodeElement`` penalty element (tunable ``K``,
             handler-independent); on a face that is not horizontal it
             needs a solid behind the face, or the build raises.
+            ``rotational=True`` on a slave with 6 DOFs is right without
+            a solid, so use it to tie a shell to a shell:
+            ``"equation"`` would make that joint a hinge.
             ``"equation"`` → exact
             ``equationConstraint`` (EQ_Constraint), translations only,
             enforced by the ``Lagrange`` (implicit) / ``LadrunoProjection``
@@ -3379,7 +3382,9 @@ class ConstraintsComposite(_DeclarationsMixin):
           pyramid13 (14).
         * **2-D host:** tri3 / CST (etype 2), tri6 / LST (9),
           quad4 (3), quad8 (16), quad9 (10). A host face that is not
-          horizontal needs a solid behind it, or the build raises.
+          horizontal needs a solid behind it, or the build raises;
+          ``rotational=True`` on embedded nodes with 6 DOFs is right
+          without a solid.
 
         Non-simplex and higher-order hosts are decomposed to
         linear sub-tris / sub-tets using corner nodes only (hex8

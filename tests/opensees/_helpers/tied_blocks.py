@@ -166,6 +166,64 @@ def blocks(
         return g.mesh.queries.get_fem_data()
 
 
+def wall_and_slab(joint: str, tie: str | None, h: float = 0.125,
+                  **options: Any) -> float:
+    """The tip deflection of a unit slab that a 2 x 2 wall, held on its
+    four sides, carries in bending: both of ``ASDShellT3``, the edge of the
+    slab tied to the face of the wall by the verb ``tie``, or one mesh with
+    ``None``. The wall is vertical at ``joint="vertical"``."""
+    from apeGmsh.opensees import apeSees
+    from apeGmsh.opensees.emitter.live import get_ops
+
+    rot = turn(JOINTS[joint])
+    with _quiet(), session("wall_and_slab") as g:
+        occ = gmsh.model.occ
+        for pts in (((0, 0, 0), (0, 2, 0), (0, 2, 2), (0, 0, 2)),
+                    ((0, 0.5, 1), (1, 0.5, 1), (1, 1.5, 1), (0, 1.5, 1))):
+            p = [occ.addPoint(*map(float, rot @ np.array(x))) for x in pts]
+            occ.addPlaneSurface([occ.addCurveLoop(
+                [occ.addLine(p[i], p[(i + 1) % 4]) for i in range(4)])])
+        if tie is None:
+            occ.fragment([(2, 1)], [(2, 2)])
+        occ.synchronize()
+        groups: dict[tuple[int, str], list[int]] = {}
+        for dim, tag in gmsh.model.getEntities(2) + gmsh.model.getEntities(1):
+            x, y, z = rot.T @ np.array(occ.getCenterOfMass(dim, tag))
+            if dim == 2:
+                name = "Slab" if x > 0.1 else "Wall"
+            elif x > 0.9:
+                name = "Tip"
+            elif x > 0.1:
+                continue
+            else:
+                rim = max(abs(y - 1.0), abs(z - 1.0)) > 0.9
+                name = "Rim" if rim else "Edge"
+            groups.setdefault((dim, name), []).append(tag)
+        for (dim, name), tags in groups.items():
+            g.physical.add(dim, tags, name=name)
+        if tie is not None:
+            getattr(g.constraints, tie)("Wall", "Edge", name="joint",
+                                        tolerance=0.01, **options)
+        gmsh.option.setNumber("Mesh.MeshSizeMax", h)
+        g.mesh.generation.generate(2)
+        fem = g.mesh.queries.get_fem_data(dim=2)
+    ops = apeSees(fem)
+    ops.model(ndm=3, ndf=6)
+    sec = ops.section.ElasticMembranePlateSection(E=1.0e7, nu=NU, h=0.1)
+    for pg in ("Wall", "Slab"):
+        ops.element.ASDShellT3(pg=pg, section=sec)
+    ops.fix(pg="Rim", dofs=(1,) * 6)
+    tip, up = _tip_nodes(fem), rot @ np.array([0.0, 0.0, 1.0])
+    with ops.pattern.Plain(series=ops.timeSeries.Linear()) as p:
+        for t in tip:
+            p.load(node=t, forces=(*map(float, up / len(tip)), 0.0, 0.0, 0.0))
+    chain(ops)
+    with _quiet():
+        assert ops.analyze(steps=1) == 0
+    live = get_ops()
+    return float(np.mean([up @ live.nodeDisp(t)[:3] for t in tip]))
+
+
 def bridge(fem: Any, *, master: str = "tet4", slave: str | None = None,
            handler: str = "Transformation", supports: bool = True) -> Any:
     """The elastic model of ``fem``, its analysis chain declared."""

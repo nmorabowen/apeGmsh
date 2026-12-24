@@ -214,8 +214,10 @@ using corner nodes only, then dispatches to the existing C++
 A node embedded in a face that is not horizontal gets a fourth retained
 node, a corner of the solid behind the face, because the element's
 three-node form uses wrong weights there. A shell host has no such
-corner: the build stops and names the constraint. Use
-`g.constraints.tie(..., enforce="equation")` instead.
+corner: the build stops and names the constraint. Set `rotational=True`
+if the embedded nodes have 6 DOFs: that form is right without a solid.
+Otherwise use `g.constraints.tie(..., enforce="equation")`, which ties
+translations only.
 
 | Gmsh etype       | Code  | Host-side decomposition                                  |
 | ---------------- | ----- | -------------------------------------------------------- |
