@@ -20,6 +20,8 @@ from apeGmsh import apeGmsh
 from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
 from apeGmsh.assembly import Assembly
 from apeGmsh.core._compose_errors import ChainPhaseError
+from apeGmsh.core._target_mesh import TargetMesh
+from apeGmsh.mesh import _fem_extract
 from apeGmsh.opensees import apeSees
 
 EDGE, FACE, BODY = "Edge", "Top", "Body"
@@ -240,6 +242,10 @@ def test_partitioning_does_not_change_the_mass(two_parts, n_parts, reduction):
             after.mass_array(), before.mass_array(), rtol=1e-12)
 
 
+# ---------------------------------------------------------------------
+# A point mass takes the nodes of the elements of its target
+# ---------------------------------------------------------------------
+
 def _metis(n):
     return lambda g: g.mesh.partitioning.partition(n)
 
@@ -254,59 +260,205 @@ def _scattered(n):
     return partition
 
 
-def _embedded_line():
-    """A line from a box corner into the box, and a point in a face."""
-    occ = gmsh.model.occ
-    tip, spot = occ.addPoint(.6, .7, .5), occ.addPoint(0, .45, .55)
-    occ.synchronize()
-    line = occ.addLine(1, tip)
-    occ.synchronize()
-    gmsh.model.mesh.embed(1, [line], 3, 1)
-    gmsh.model.mesh.embed(0, [spot], 2, 1)
+def _face(axis, value):
+    return next(t for d, t in gmsh.model.getEntities(2) if abs(
+        gmsh.model.occ.getCenterOfMass(d, t)[axis] - value) < 1e-6)
 
 
-@pytest.mark.parametrize("meshdim", (2, 3))
-@pytest.mark.parametrize("embed", (False, True))
-@pytest.mark.parametrize("partition", (
-    _metis(1), _metis(4), _metis(6), _scattered(3)),
-    ids=("1", "4", "6", "scattered"))
-def test_partitioning_does_not_change_the_nodes_of_a_point_mass(
-        g, partition, embed, meshdim):
-    """Every way to name a target; the unpartitioned mesh is the oracle.
-
-    Where partitions meet, Gmsh leaves some nodes out of the boundary of
-    each of them: one node of the volume with 4 partitions, one of the
-    faces with 6, many when scattered.
-    """
+def _embedded(g):
+    """A block with a line in its base, a point in its top and a line that
+    runs from a corner into its inside."""
     g.model.geometry.add_box(0, 0, 0, 1, 1, 1, label="b")
-    curves, faces = gmsh.model.getEntities(1), gmsh.model.getEntities(2)
-    g.physical.add_volume("b", name="V")
-    g.physical.add_surface([t for _, t in faces], name="F")
-    g.physical.add_curve([t for _, t in curves], name="C")
-    if embed:
-        _embedded_line()
+    occ = gmsh.model.occ
+    foot = occ.addLine(occ.addPoint(.23, .31, 0), occ.addPoint(.74, .62, 0))
+    spot = occ.addPoint(.45, .55, 1)
+    bar = occ.addLine(1, occ.addPoint(.6, .7, .5))
+    occ.synchronize()
+    gmsh.model.mesh.embed(1, [foot], 2, _face(2, 0))
+    gmsh.model.mesh.embed(0, [spot], 2, _face(2, 1))
+    gmsh.model.mesh.embed(1, [bar], 3, 1)
     g.mesh.sizing.set_global_size(0.35)
+
+
+def _two_solids(g):
+    """Two blocks that share the face x = 1."""
+    for i in range(2):
+        g.model.geometry.add_box(i, 0, 0, 1, 1, 1, label="b" * (i + 1))
+    g.model.boolean.fragment([(3, 1)], [(3, 2)])
+    g.mesh.sizing.set_global_size(0.35)
+
+
+def _hexahedra(g):
+    """A block of 3 x 3 x 3 hexahedra."""
+    g.model.geometry.add_box(0, 0, 0, 1, 1, 1, label="b")
+    for _, t in gmsh.model.getEntities(1):
+        gmsh.model.mesh.setTransfiniteCurve(t, 4)
+    for _, t in gmsh.model.getEntities(2):
+        gmsh.model.mesh.setTransfiniteSurface(t)
+        gmsh.model.mesh.setRecombine(2, t)
+    gmsh.model.mesh.setTransfiniteVolume(1)
+
+
+def _element_nodes(dts, meshdim):
+    """The oracle, read from the elements before ``partition()``."""
+    while dts[0][0] > meshdim:
+        dts = gmsh.model.getBoundary(dts, combined=False, oriented=False)
+    return sorted({int(n) for d, t in dts
+                   for block in gmsh.model.mesh.getElements(d, t)[2]
+                   for n in block})
+
+
+def _point_mass_nodes(g, meshdim=3, **target):
+    g.masses.mass_defs.clear()
+    g.masses.point(mass=1.0, **target)
+    return g.mesh.queries.get_fem_data(
+        dim=meshdim).nodes.masses.node_ids().tolist()
+
+
+@pytest.mark.parametrize("partition", (
+    None, _metis(1), _metis(2), _metis(6), _scattered(3)),
+    ids=("plain", "1", "2", "6", "scattered"))
+@pytest.mark.parametrize("build,meshdim", (
+    (_embedded, 3), (_embedded, 2), (_two_solids, 3), (_hexahedra, 3)),
+    ids=("embedded", "embedded-2D", "two-solids", "hexahedra"))
+def test_a_point_mass_takes_the_nodes_of_the_targets_elements(
+        g, build, meshdim, partition):
+    """Every way to name a target, on a plain and a partitioned mesh.
+
+    ``getNodes(includeBoundary=True)`` leaves out the nodes of embedded
+    entities, and after ``partition()`` some nodes where partitions meet.
+    """
+    build(g)
+    solids, faces, curves, points = (
+        gmsh.model.getEntities(d) for d in (3, 2, 1, 0))
+    for name, dts in (("V", solids), ("F", faces), ("C", curves)):
+        g.physical.add(dts[0][0], [t for _, t in dts], name=name)
+        g.labels.add(dts[0][0], [t for _, t in dts], name.lower())
     g.mesh.generation.generate(dim=meshdim)
     targets = [
-        {"tag": [(3, 1)]}, {"tag": faces}, {"tag": curves},
-        *({"tag": [dt]} for dt in faces),
-        {"tag": gmsh.model.getEntities(0)},
-        {"pg": "V"}, {"pg": "F"}, {"pg": "C"}, {"label": "b"},
+        ({"tag": solids}, solids), ({"tag": faces}, faces),
+        ({"tag": curves}, curves), ({"tag": points}, points),
+        ({"tag": [faces[0], curves[-1]]}, None),
+        ({"pg": "V"}, solids), ({"pg": "F"}, faces), ({"pg": "C"}, curves),
+        ({"label": "v"}, solids), ({"label": "f"}, faces),
+        ({"label": "c"}, curves), ({"label": "b"}, solids[:1]),
+        *(({"tag": [dt]}, [dt]) for dt in solids + faces + curves),
     ]
+    want = [_element_nodes(dts, meshdim) if dts else sorted(
+        {*_element_nodes(faces[:1], meshdim),
+         *_element_nodes(curves[-1:], meshdim)}) for _, dts in targets]
+    if partition:
+        partition(g)
+    for (target, _), nodes in zip(targets, want, strict=True):
+        assert _point_mass_nodes(g, meshdim, **target) == nodes, target
 
-    def node_ids():
-        out = []
-        for target in targets:
-            g.masses.mass_defs.clear()
-            g.masses.point(mass=1.0, **target)
-            out.append(g.mesh.queries.get_fem_data(
-                dim=meshdim).nodes.masses.node_ids().tolist())
-        return out
 
-    want = node_ids()
-    partition(g)
-    for target, before, after in zip(targets, want, node_ids(), strict=True):
-        assert after == before, target
+@pytest.mark.parametrize("n_parts", (0, 3))
+def test_a_curve_without_length_gives_its_end_node(g, n_parts):
+    """The poles of a sphere, which Gmsh does not mesh, are no gap."""
+    g.model.geometry.add_sphere(0, 0, 0, 1)
+    curves = gmsh.model.getEntities(1)
+    g.physical.add_curve([t for _, t in curves], name="Meridian")
+    g.mesh.sizing.set_global_size(0.5)
+    g.mesh.generation.generate(dim=3)
+    assert [len(gmsh.model.mesh.getElements(*dt)[0]) for dt in curves] == [
+        0, 1, 0]
+    want = _element_nodes(curves, 3)
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+    assert _point_mass_nodes(g, pg="Meridian") == want
+    assert _point_mass_nodes(g, tag=curves) == want
+    pole = _point_mass_nodes(g, tag=curves[:1])
+    assert len(pole) == 1 and pole[0] in want
+
+
+def test_a_surface_without_elements_refuses_on_a_partitioned_mesh(
+        g, tmp_path):
+    """Gmsh writes only the elements of physical groups to a .msh file.
+
+    The nodes of the other faces are in the file.  A plain mesh gives them;
+    after partition() no element of the face is there to name them, and the
+    boundary of the face would give 4 corner nodes or the edges alone.
+    """
+    g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    g.physical.add_volume([1], name=BODY)
+    g.physical.add_surface([1], name="Kept")
+    g.mesh.sizing.set_global_size(0.4)
+    g.mesh.generation.generate(dim=3)
+    path = str(tmp_path / "box.msh")
+    kept, lost = (_element_nodes([(2, t)], 3) for t in (1, 2))
+    gmsh.option.setNumber("Mesh.SaveAll", 0)
+    gmsh.write(path)
+    gmsh.clear()
+    g.model.io.load_msh(path)
+    g.physical.add_surface([1, 2], name="Both")
+    assert len(gmsh.model.mesh.getElements(2, 2)[0]) == 0
+    assert _point_mass_nodes(g, tag=[(2, 2)]) == lost
+
+    g.mesh.partitioning.partition(2)
+    assert _point_mass_nodes(g, pg="Kept") == kept
+    for target in ({"tag": [(2, 2)]}, {"pg": "Both"}):
+        name = repr(next(iter(target.values())))
+        with pytest.raises(ValueError, match="^" + re.escape(
+                f"Mass target {name}: Surface 2 has no elements of its own")):
+            _point_mass_nodes(g, **target)
+
+
+@pytest.mark.parametrize("n_parts", (0, 2))
+def test_a_tag_that_is_not_in_the_model_refuses(cube, n_parts):
+    """Also beside one that is, where the rest would hide it."""
+    if n_parts:
+        cube.mesh.partitioning.partition(n_parts)
+    for verb, noun, dim in (("point", "Surface", 2), ("line", "Curve", 1),
+                            ("surface", "Surface", 2), ("volume", "Volume", 3)):
+        cube.masses.mass_defs.clear()
+        tags = [(dim, 1), (dim, 99)]
+        if verb == "point":
+            cube.masses.point(tag=tags, mass=1.0)
+        else:
+            _mass(cube, verb, tag=tags)
+        with pytest.raises(ValueError, match="^" + re.escape(
+                f"Mass target {tags}: {noun} 99 is not in the model.")):
+            _masses(cube)
+
+
+@pytest.mark.parametrize("n_parts", (0, 4))
+def test_the_lookup_has_a_stable_order(g, n_parts):
+    """First seen on a plain mesh, as Gmsh gives them; ascending after
+    partition().  Ties and contact depend on it."""
+    _two_solids(g)
+    g.mesh.generation.generate(dim=3)
+    dts = [*reversed(gmsh.model.getEntities(2)), (3, 2)]
+    want = dict.fromkeys(
+        int(n) for d, t in dts for n in gmsh.model.mesh.getNodes(
+            d, t, includeBoundary=True)[0])
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+        want = sorted(want)
+    got = TargetMesh().nodes(dts, "Target")
+    assert got.dtype == np.int64
+    assert got.tolist() == list(want)
+
+
+def test_a_resolve_walks_the_partition_entities_once(two_parts, monkeypatch):
+    """Not once per definition, and nothing is kept for the next resolve."""
+    g = two_parts
+    g.mesh.partitioning.partition(3)
+    calls = []
+    real = _fem_extract._source_entity
+    monkeypatch.setattr(_fem_extract, "_source_entity",
+                        lambda d, t: calls.append((d, t)) or real(d, t))
+    shared = [(2, int(t)) for t in g.physical.entities("Shared")]
+    for _ in range(4):
+        g.masses.point(tag=shared, mass=1.0)
+        _mass(g, "surface", tag=shared)
+    ids, xyz, _ = gmsh.model.mesh.getNodes()
+    order = np.argsort(ids)
+    ids, xyz = ids[order].astype(np.int64), xyz.reshape(-1, 3)[order]
+    for _ in range(2):
+        calls.clear()
+        g.masses.resolve(ids, xyz)
+        assert sorted(calls) == sorted(gmsh.model.getEntities())
 
 
 def test_a_point_mass_on_one_partition_takes_the_nodes_of_its_elements(cube):
@@ -388,8 +540,7 @@ def test_a_mass_on_a_selection_never_reaches_a_composed_model(cube, tmp_path):
 # ---------------------------------------------------------------------
 
 @pytest.mark.parametrize("verb,tags", (
-    ("line", [(2, 1)]), ("surface", [(3, 1)]), ("volume", [(2, 1)]),
-    ("volume", [(3, 99)])))
+    ("line", [(2, 1)]), ("surface", [(3, 1)]), ("volume", [(2, 1)])))
 def test_a_raw_tag_without_elements_of_the_dimension_refuses(cube, verb, tags):
     _mass(cube, verb, tag=tags)
     with pytest.raises(ValueError, match=f"gives no mass: g.masses.{verb} "
@@ -406,10 +557,9 @@ def test_a_volume_mass_on_a_surface_mesh_refuses(g):
         g.mesh.queries.get_fem_data(dim=2)
 
 
-@pytest.mark.parametrize("target", ("Empty", [(0, 99)]))
-def test_a_point_mass_with_no_node_refuses(cube, target):
+def test_a_point_mass_with_no_node_refuses(cube):
     cube.mesh_selection.add(0, [], name="Empty")
-    cube.masses.point(target, mass=1.0)
+    cube.masses.point("Empty", mass=1.0)
     with pytest.raises(ValueError, match="g.masses.point found no mesh nodes"):
         _masses(cube)
 

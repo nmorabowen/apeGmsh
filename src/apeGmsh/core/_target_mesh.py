@@ -83,14 +83,14 @@ class TargetMesh:
     def _named(self, dts: Iterable[Sequence[int]], what: str) -> list[DimTag]:
         named = [(int(d), int(t)) for d, t in dts]
         if self._known is None:
-            self._read_model()
+            self._known = self._read_model()
         for d, t in named:
             if (d, t) not in self._known:
                 noun = _NOUN[d] if 0 <= d <= 3 else f"dimension {d}, tag"
                 raise ValueError(f"{what}: {noun} {t} is not in the model.")
         return named
 
-    def _read_model(self) -> None:
+    def _read_model(self) -> set[DimTag]:
         from apeGmsh.mesh._fem_extract import _source_entity
 
         entities = [(int(d), int(t)) for d, t in gmsh.model.getEntities()]
@@ -101,7 +101,7 @@ class TargetMesh:
                 source = _source_entity(d, t)
                 if source not in (t, -1):
                     self._pieces.setdefault((d, source), []).append((d, t))
-        self._known = set(entities)
+        return set(entities)
 
     def _partitioned(self, meshed: Iterable[DimTag],
                      what: str) -> list[np.ndarray]:
