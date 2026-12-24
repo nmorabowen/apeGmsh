@@ -1569,15 +1569,20 @@ class PartsRegistry(_PartsFragmentationMixin):
         out = _PartMap()
         if isinstance(node_map, _PartMap):
             out.refused.update(node_map.refused)
+        # parts can have the same surfaces: the pieces of one solid
+        read: dict[tuple[DimTag, ...], np.ndarray] = {}
         for label, nodes in node_map.items():
             try:
                 own = self._bounded_by(
                     self._made_of(self.get(label)), mesh, label)
-                faces = self._collect_surface_faces(
-                    [e for e in surfaces if e in own], mesh, f"Target {label!r}")
+                skin = tuple(e for e in surfaces if e in own)
+                if skin not in read:
+                    read[skin] = self._collect_surface_faces(
+                        list(skin), mesh, f"Target {label!r}")
             except ValueError as why:
                 out.refused[label] = str(why)
                 continue
+            faces = read[skin]
             out[label] = faces[np.all(np.isin(faces, list(nodes)), axis=1)]
         return out
 
