@@ -551,6 +551,21 @@ def test_a_row_that_was_moved_and_cut_raises(g, dx, change):
                 by_part[f"c{i}"]
 
 
+def test_a_cut_part_does_not_take_its_neighbour(g):
+    """The place of the last one holds the second one, whole."""
+    for i in range(3):
+        with g.parts.part(f"c{i}"):
+            g.model.geometry.add_box(2 * i, 0, 0, 1, 1, 1)
+    g.model.transforms.translate([1, 2, 3], 2, 0, 0)
+    _z_half(g, 3)
+    _mesh(g)
+    nodes, _ = _maps(g)
+    for i in range(2):
+        assert nodes[f"c{i}"] == _inside(_box(2 * i + 2, 0, 0))
+    with pytest.raises(ValueError, match="^Target 'c2'"):
+        nodes["c2"]
+
+
 def test_a_shell_of_a_moved_part_is_not_left_out(g):
     """make_conformal() cuts the shell and not the solid."""
     add = g.model.geometry
