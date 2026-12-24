@@ -240,7 +240,7 @@ slave has, but the edge of a slab tied that way is a hinge. Between shells,
 `rotational=True` has a limit: with master elements smaller than the shell
 thickness the joint gets softer at each refinement (a slab tied to a wall,
 both 0.1 thick, deflected about 7 % more than in one mesh with elements of
-0.0625, 21 to 23 % with 0.031 and 45 % with 0.016).
+0.0625, 20 to 23 % with about 0.03 and 43 to 46 % with about 0.016).
 
 The fourth node also decides what a small gap between the two faces does.
 `"equation"` ties the slave to the foot of its projection. With four nodes the
