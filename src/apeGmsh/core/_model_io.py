@@ -671,29 +671,23 @@ class _DXFImporter:
             default=0.0,
         )
 
-    @staticmethod
-    def _merge_duplicates() -> dict[Tag, list[Tag]] | None:
+    def _merge_duplicates(self) -> dict[Tag, list[Tag]] | None:
         """Merge coincident entities and split curves where they meet.
 
-        The same operation as ``gmsh.model.occ.removeAllDuplicates``
-        (fragment every entity of the highest dimension), which does not
-        say what became of each entity.  The fragment does, so layers and
-        the physical groups already in the model follow their curves.
+        Layers, the physical groups already in the model and the parts
+        follow their curves.
 
         Returns ``{curve: [curves it became]}``, or ``None`` when the
         model holds surfaces or volumes: gmsh then fragments those only,
         and curves that bound none of them keep their tags.
         """
-        occ = gmsh.model.occ
-        top = max((dim for dim, _ in occ.getEntities()), default=0)
-        inputs = occ.getEntities(top)
+        from ._model_queries import merge_duplicates
         with pg_preserved() as pg:
-            images = [[dt] for dt in inputs]
-            if len(inputs) > 1:  # gmsh fragments nothing below two entities
-                result, images = occ.fragment(inputs, [])
+            inputs, result, images = merge_duplicates(self._model._parent)
+            if len(inputs) > 1:
                 pg.set_result(inputs, images, result=result)
-            occ.synchronize()
-        if top > 1:
+            gmsh.model.occ.synchronize()
+        if any(dim > 1 for dim, _ in inputs):
             return None
         return {
             tag: [t for d, t in new if d == 1]

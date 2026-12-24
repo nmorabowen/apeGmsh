@@ -9,6 +9,7 @@ from numpy import ndarray
 from ._geometry_topology import sweep_dangling
 from ._helpers import DimTag, EntityRef, Tag
 from .Labels import pg_preserved
+from ._parts_fragmentation import parts_told
 
 if TYPE_CHECKING:
     from .Model import Model
@@ -516,31 +517,34 @@ class _Geometry:
             gmsh.model.removePhysicalGroups(
                 [(1, pg_tag) for (pg_tag, _n, _o) in old_pgs])
 
-        # Delete the line itself (recursive=False keeps the endpoints).
-        gmsh.model.occ.remove([(1, line_tag)], recursive=False)
-        gmsh.model.occ.synchronize()
+        with parts_told(self._model._parent, [(1, line_tag)],
+                        "g.model.geometry.replace_line()") as told:
+            # Delete the line itself (recursive=False keeps the endpoints).
+            gmsh.model.occ.remove([(1, line_tag)], recursive=False)
+            gmsh.model.occ.synchronize()
 
-        # Drop the old line from model metadata.
-        self._model._metadata.pop((1, line_tag), None)
+            # Drop the old line from model metadata.
+            self._model._metadata.pop((1, line_tag), None)
 
-        # 5. Build the new polyline. Pass ``label=None`` so no label
-        # PGs are auto-created — we re-create the captured PGs
-        # (including the ``_label:…`` one if present) below in a
-        # single pass. ``sync=True`` is important: the new line tags
-        # must be committed into Gmsh's model state before we add
-        # physical groups referencing them, otherwise Gmsh accepts
-        # the PG at the model level but warns about "Unknown entity"
-        # on the next OCC synchronise.
-        new_tags = self.add_imperfect_line(
-            start_tag, end_tag,
-            magnitude=magnitude,
-            direction=direction,
-            shape=shape,
-            n_segments=n_segments,
-            modes=modes,
-            label=None,
-            sync=True,
-        )
+            # 5. Build the new polyline. Pass ``label=None`` so no label
+            # PGs are auto-created — we re-create the captured PGs
+            # (including the ``_label:…`` one if present) below in a
+            # single pass. ``sync=True`` is important: the new line tags
+            # must be committed into Gmsh's model state before we add
+            # physical groups referencing them, otherwise Gmsh accepts
+            # the PG at the model level but warns about "Unknown entity"
+            # on the next OCC synchronise.
+            new_tags = self.add_imperfect_line(
+                start_tag, end_tag,
+                magnitude=magnitude,
+                direction=direction,
+                shape=shape,
+                n_segments=n_segments,
+                modes=modes,
+                label=None,
+                sync=True,
+            )
+            told.result_map = [[(1, int(t)) for t in new_tags]]
 
         # 6. Re-create every captured PG with (other_ents ∪ new_tags)
         # and the original name. We pass ``name=`` to ``addPhysicalGroup``
@@ -698,17 +702,19 @@ class _Geometry:
         # its boundary lines/points go too) and the path curves that
         # live along the volume centroid.
         if cleanup:
-            try:
-                gmsh.model.occ.remove(
-                    [(2, int(profile_face))], recursive=True)
-            except Exception:
-                pass
-            try:
-                gmsh.model.occ.remove(
-                    [(1, int(t)) for t in path_curves], recursive=False)
-            except Exception:
-                pass
-            gmsh.model.occ.synchronize()
+            profile = [(2, int(profile_face))]
+            path = [(1, int(t)) for t in path_curves]
+            with parts_told(self._model._parent, profile + path,
+                            "g.model.geometry.sweep()", "remove"):
+                try:
+                    gmsh.model.occ.remove(profile, recursive=True)
+                except Exception:
+                    pass
+                try:
+                    gmsh.model.occ.remove(path, recursive=False)
+                except Exception:
+                    pass
+                gmsh.model.occ.synchronize()
 
         # Find the new volume and end caps.
         after_vols = [
@@ -2161,7 +2167,10 @@ class _Geometry:
         from ._model_queries import _temporary_tolerance
         with pg_preserved() as pg, _temporary_tolerance(
             tolerance, keys=("Geometry.ToleranceBoolean",),
-        ):
+        ), parts_told(
+            self._model._parent, obj_dt + tool_dt,
+            "g.model.geometry.cut_by_surface()",
+        ) as told:
             out_dimtags, result_map = gmsh.model.occ.fragment(
                 obj_dt,
                 tool_dt,
@@ -2171,6 +2180,7 @@ class _Geometry:
             # Always sync before PG remap — remap needs topology visible.
             gmsh.model.occ.synchronize()
             pg.set_result(obj_dt + tool_dt, result_map)
+            told.result_map = result_map
 
         new_volume_tags: list[Tag] = [
             int(t) for (d, t) in out_dimtags if d == 3
@@ -2620,12 +2630,15 @@ class _Geometry:
         gmsh.model.occ.synchronize()
         with pg_preserved() as pg, _temporary_tolerance(
             tolerance, keys=("Geometry.ToleranceBoolean",),
-        ):
+        ), parts_told(
+            self._model._parent, obj_dt + tool_dt, "g.model.geometry.slice()",
+        ) as told:
             _, result_map = gmsh.model.occ.fragment(
                 obj_dt, tool_dt, removeObject=True, removeTool=True,
             )
             gmsh.model.occ.synchronize()
             pg.set_result(obj_dt + tool_dt, result_map)
+            told.result_map = result_map
 
         # result_map[i] is the child list of input i; take only the
         # object inputs (the first len(obj_dt) entries), keeping each

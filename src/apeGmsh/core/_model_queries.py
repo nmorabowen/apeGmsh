@@ -13,6 +13,7 @@ from .Labels import (
     cleanup_label_pgs,
     reconcile_label_pgs,
 )
+from ._parts_fragmentation import parts_told
 # selection-unification v2 P3-R / §6.3 M-CORRECTION (REVISED): only
 # ``Plane`` survives (the retained ``_Queries.plane``); ``Selection``/
 # ``_select_impl``/``Line`` were referenced solely by the removed
@@ -22,6 +23,7 @@ from .Labels import (
 from ._selection import Plane
 
 if TYPE_CHECKING:
+    from apeGmsh._session import _SessionBase
     from .Model import Model
 
 
@@ -41,6 +43,27 @@ def _temporary_tolerance(
     finally:
         for key, val in saved.items():
             gmsh.option.setNumber(key, val)
+
+
+def merge_duplicates(
+    session: "_SessionBase",
+) -> tuple[list[DimTag], list[DimTag], list[list[DimTag]]]:
+    """``gmsh.model.occ.removeAllDuplicates()``, and what became of what.
+
+    That call fragments the entities of the highest dimension and does not say
+    what it made of them.  This does the same, tells ``g.parts``, and returns
+    the inputs, the result and the image of each input.
+    """
+    occ = gmsh.model.occ
+    top = max((dim for dim, _ in occ.getEntities()), default=0)
+    inputs = occ.getEntities(top)
+    if len(inputs) < 2:     # gmsh fragments nothing below two entities
+        return inputs, inputs, [[dt] for dt in inputs]
+    with parts_told(session, inputs,
+                    "g.model.queries.remove_duplicates()") as told:
+        result, images = occ.fragment(inputs, [])
+        told.result_map = images
+    return inputs, result, images
 
 
 class _Queries:
@@ -107,9 +130,11 @@ class _Queries:
         # as g.model.<geometry> would.
         self._require_unfrozen(f"g.model.queries.remove({tags!r})")
         dim_tags = self._model._as_dimtags(tags, dim)
-        gmsh.model.occ.remove(dim_tags, recursive=recursive)
-        if sync:
-            gmsh.model.occ.synchronize()
+        with parts_told(self._model._parent, dim_tags,
+                        "g.model.queries.remove()", "remove"):
+            gmsh.model.occ.remove(dim_tags, recursive=recursive)
+            if sync:
+                gmsh.model.occ.synchronize()
         for dt in dim_tags:
             self._model._metadata.pop(dt, None)
         cleanup_label_pgs(dim_tags)
@@ -124,9 +149,10 @@ class _Queries:
         """
         Merge all coincident OCC entities in the current model.
 
-        Calls ``gmsh.model.occ.removeAllDuplicates()``, which walks every
+        Does what ``gmsh.model.occ.removeAllDuplicates()`` does: it walks every
         dimension (points -> curves -> surfaces -> volumes) and collapses
         entities that are geometrically identical within the OCC tolerance.
+        Solids that overlap are split, and ``g.parts`` follows the pieces.
         The internal registry is then reconciled so only entities that
         survive the merge are tracked.
 
@@ -164,7 +190,7 @@ class _Queries:
         before = {d: len(gmsh.model.getEntities(d)) for d in range(4)}
 
         with _temporary_tolerance(tolerance):
-            gmsh.model.occ.removeAllDuplicates()
+            merge_duplicates(self._model._parent)
 
         if sync:
             gmsh.model.occ.synchronize()
@@ -180,8 +206,7 @@ class _Queries:
         for dt in stale_dts:
             del self._model._metadata[dt]
 
-        # Reconcile label PGs — removeAllDuplicates doesn't provide a
-        # result_map, so we walk all label PGs and drop dead entity tags.
+        # Reconcile label PGs: walk them all and drop dead entity tags.
         reconcile_label_pgs()
 
         after = {d: len(gmsh.model.getEntities(d)) for d in range(4)}
@@ -291,13 +316,16 @@ class _Queries:
             return self
 
         with pg_preserved() as pg, \
-             _temporary_tolerance(tolerance, keys=("Geometry.ToleranceBoolean",)):
+             _temporary_tolerance(tolerance, keys=("Geometry.ToleranceBoolean",)), \
+             parts_told(self._model._parent, all_dimtags,
+                        "g.model.queries.make_conformal()") as told:
             _, result_map = gmsh.model.occ.fragment(
                 all_dimtags, [], removeObject=True, removeTool=True,
             )
             if sync:
                 gmsh.model.occ.synchronize()
             pg.set_result(all_dimtags, result_map)
+            told.result_map = result_map
 
         # Rebuild metadata from scratch — fragment renumbers entities.
         # Only kind/normal/point metadata is preserved; labels live
@@ -311,28 +339,6 @@ class _Queries:
                     self._model._metadata[(d, tag)] = old_entry
                 else:
                     self._model._metadata[(d, tag)] = {'kind': 'fragment'}
-
-        # Remap Instance.entities if the session has a parts registry.
-        # Without this, instances track stale tags after make_conformal.
-        parts = getattr(self._model._parent, 'parts', None)
-        if parts is not None:
-            # Build (dim, old_tag) → [new_tags at same dim]
-            dt_remap: dict[tuple[int, int], list[int]] = {}
-            for old_dt, new_dts in zip(all_dimtags, result_map):
-                od, ot = int(old_dt[0]), int(old_dt[1])
-                dt_remap[(od, ot)] = [int(t) for d, t in new_dts if int(d) == od]
-
-            for inst in parts._instances.values():
-                for d in list(inst.entities.keys()):
-                    old_tags = inst.entities.get(d, [])
-                    new_tags: list[int] = []
-                    for ot in old_tags:
-                        mapped = dt_remap.get((d, ot))
-                        if mapped is not None:
-                            new_tags.extend(mapped)
-                        else:
-                            new_tags.append(ot)
-                    inst.entities[d] = new_tags
 
         after = {d: len(gmsh.model.getEntities(d)) for d in range(4)}
         delta = {d: after[d] - before[d] for d in range(4) if before[d] != after[d]}

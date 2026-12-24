@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 import gmsh
 
 from .Labels import cleanup_label_pgs
+from ._parts_fragmentation import parts_told
 
 if TYPE_CHECKING:
     from .Model import Model
@@ -169,7 +170,20 @@ def sweep_dangling(
         listing the tags that were (or would be) removed.
     """
     gmsh.model.occ.synchronize()
+    if not dry_run:
+        with parts_told(
+                model._parent,
+                [e for e in gmsh.model.getEntities() if e[0] <= max_dim],
+                "the removal of shapes that bound no solid", "remove"):
+            return _sweep(model, max_dim, also_remove, dry_run)
+    return _sweep(model, max_dim, also_remove, dry_run)
 
+
+def _sweep(
+    model: "Model", max_dim: int, also_remove: set[DimTag] | None,
+    dry_run: bool,
+) -> dict[int, list[int]]:
+    """:func:`sweep_dangling`, without telling the parts."""
     also = set(also_remove or ())
     keep_dimtags = _gather_keep_set(model)
 
