@@ -873,8 +873,8 @@ ops.mass_from_model()
 A rigid part of **solid** elements takes `g.masses.volume`, not this recipe. The
 bridge refuses `rigid_body` on three-DOF nodes, and `node_to_surface` leaves the
 hub loose from the part under the default `Transformation` handler (zero
-frequencies). With `n` elements along each side of a block, `volume` makes the
-rotary inertia `1 + 2/n**2` times the exact one: refine until that is small.
+frequencies). On a block of `n` equal hexahedra along each side, `volume` makes
+the rotary inertia `1 + 2/n**2` times the exact one: refine until that is small.
 <!-- verified: tests/test_derived_rotational.py::test_rigid_solid_takes_plain_mass -->
 
 `rotational=` holds Ixx, Iyy and Izz about the global axes through the node. A

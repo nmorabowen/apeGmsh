@@ -330,8 +330,8 @@ class MassesComposite(_DeclarationsMixin):
         ``node_to_surface`` leaves the hub loose from the part, because
         it ties in two steps and the default ``Transformation`` handler
         does not carry the second. Give a solid part its mass with
-        :meth:`volume`. On a rigid block with ``n`` elements along each
-        side that makes the rotary inertia ``1 + 2/n**2`` times the
+        :meth:`volume`. On a rigid block of ``n`` equal hexahedra along
+        each side that makes the rotary inertia ``1 + 2/n**2`` times the
         exact one, so with ``n = 8`` a rotation frequency is 1.5 % low.
 
         ``rotational`` holds ``Ixx``, ``Iyy`` and ``Izz`` about the
