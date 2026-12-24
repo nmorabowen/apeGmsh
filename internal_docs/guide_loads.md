@@ -407,8 +407,8 @@ classic bug of updating one and forgetting the other.
 
 As with distributed loads, `reduction` and `target_form` control how
 gravity becomes numbers. Tributary-nodal is the default and the
-correct choice for almost every case: each corner of a volume element
-gets `(ρ·g·V)/n_corners`. Consistent-nodal is the shape-function
+correct choice for almost every case: each node of a volume element,
+mid-side nodes included, gets `(ρ·g·V)/n_nodes`. Consistent-nodal is the shape-function
 integral, worth using only with quadratic volume elements. The
 element-form output hands the solver a per-element body force it can
 apply natively.

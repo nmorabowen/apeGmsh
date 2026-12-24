@@ -477,6 +477,60 @@ def test_build_warns_when_the_basis_mismatches(g, verb, basis, element, warns):
         assert len(hits) == 1 and warns in hits[0]
 
 
+def test_on_curved_tri6_the_total_moves_with_the_basis_and_the_guard_says_so(g):
+    """Lagrange weighs the curved area, Bernstein the corner polygon.
+
+    So the guard may promise an exact resultant "either way" on
+    straight-sided elements only.
+    """
+    from apeGmsh.opensees import apeSees
+    from apeGmsh.opensees._internal.build.validators.loads import (
+        WarnLoadBasisMismatch,
+    )
+    from apeGmsh.opensees.emitter.recording import RecordingEmitter
+    from apeGmsh.opensees.material.nd import ElasticIsotropic
+
+    disk = gmsh.model.occ.addDisk(0.0, 0.0, 0.0, 1.0, 1.0)
+    gmsh.model.occ.synchronize()
+    g.physical.add(2, [disk], name="disk")
+    g.mesh.sizing.set_global_size(0.5)
+    g.mesh.generation.generate(2)
+    g.mesh.generation.set_order(2, bubble=False)
+    assert {int(t) for t in gmsh.model.mesh.getElementTypes(2)} == {9}
+    for basis in ("lagrange", "bernstein"):
+        with g.loads.case(basis):
+            g.loads.gravity(pg="disk", density=1.0, g=(0.0, -1.0, 0.0),
+                            reduction="consistent", basis=basis)
+    _, conn = gmsh.model.mesh.getElementsByType(9)
+    tags, xyz, _ = gmsh.model.mesh.getNodes()
+    at = dict(zip(tags, np.asarray(xyz).reshape(-1, 3)))
+    polygon = sum(
+        0.5 * abs(np.cross(at[b] - at[a], at[c] - at[a])[2])
+        for a, b, c in np.asarray(conn).reshape(-1, 6)[:, :3])
+    curved = sum(_gmsh_weights(2).values())
+    assert polygon < 0.99 * curved
+
+    fem = g.mesh.queries.get_fem_data(dim=2)
+    total = {b: -sum(r.force_xyz[1] for r in fem.nodes.loads.by_pattern(b))
+             for b in ("lagrange", "bernstein")}
+    assert total["lagrange"] == pytest.approx(curved, rel=1e-12)
+    assert total["bernstein"] == pytest.approx(polygon, rel=1e-12)
+
+    ops = apeSees(fem)
+    ops.model(ndm=2, ndf=2)
+    mat = ops.register(ElasticIsotropic(E=1.0e7, nu=0.25))
+    ops.element.BezierTri6(pg="disk", material=mat, thickness=1.0)
+    with ops.pattern.Plain(series=ops.timeSeries.Linear()) as p:
+        p.from_model("lagrange")
+    with pytest.warns(WarnLoadBasisMismatch,
+                      match="straight-sided elements the resultant is exact"
+                      ) as rec:
+        ops.build().emit(RecordingEmitter())
+    text = next(str(w.message) for w in rec
+                if issubclass(w.category, WarnLoadBasisMismatch))
+    assert "on curved edges or faces the total can change" in text
+
+
 @pytest.mark.parametrize("verb", ["gravity", "volume"])
 def test_bernstein_needs_the_consistent_reduction(g, verb):
     kw = {"density": 1.0} if verb == "gravity" else {}

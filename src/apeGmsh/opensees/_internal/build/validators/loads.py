@@ -184,9 +184,11 @@ class WarnLoadBasisMismatch(UserWarning):
     drive near-surface Gauss points of a pressure-sensitive material
     into apex/tension (the TIMs T2 strip-footing divergence).  The
     reverse (a **Bernstein**-consistent vector on nodal-value elements)
-    is the same distribution error mirrored.  Fail-soft: the resultant
-    is exact either way and elastic answers stay plausible, so this is
-    a warning, not a :class:`BridgeError`.
+    is the same distribution error mirrored.  Fail-soft: on
+    straight-sided elements the resultant is exact either way and
+    elastic answers stay plausible, so this is a warning, not a
+    :class:`BridgeError`.  On curved edges and faces the bases measure
+    different lengths and areas, so the total moves with the basis too.
     """
 
 
@@ -296,7 +298,9 @@ def validate_load_basis_vs_elements(
         joined = "; ".join(issues)
         warnings.warn(
             f"consistent-load basis mismatches the target element family: "
-            f"{joined}. The resultant is exact either way, but the load's "
+            f"{joined}. On straight-sided elements the resultant is exact "
+            f"either way (on curved edges or faces the total can change "
+            f"with the basis too), but the load's "
             f"local distribution is wrong for these DOFs — on Bézier "
             f"control values a Lagrange-consistent vector is a strongly "
             f"oscillatory traction that can drive near-surface Gauss "

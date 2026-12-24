@@ -199,6 +199,19 @@ and nothing said it was not.
    coincide and the tag stays `None`. No schema change.
 4. `reduction="tributary"` (the default) is unchanged.
 
+**The total weight can change too.** On `tri6`, `quad8` and
+`quad9`, tributary and `basis="bernstein"` take the area of the
+straight-sided corner polygon (`element_measure`), and so did `"consistent"`
+until now. It now takes the true curved area, so the total weight moves and
+not only the nodal shares: a unit disk of `tri6` at size 0.5 weighs 3.1416
+instead of 3.1027 (exact: π), 1.3 % more. In 3-D only a `hex8` with warped
+(non-planar) faces moves: tributary sums a six-tetrahedron split, the
+integral takes the trilinear volume. The other 3-D types keep their total.
+
+§5's "the resultant is exact either way" therefore holds on straight-sided
+elements only, for line and surface loads on curved edges and faces as well,
+and the warning now says so.
+
 **What changes for a Bézier deck.** One that says
 `reduction="consistent"` on gravity or volume without a basis used to get
 the Bernstein vector and now gets the Lagrange one, with
@@ -211,6 +224,10 @@ This also closes the part of ADR 0054's deferral that asked for ramped
 *consistent* gravity on quadratic continuum: the nodal route now carries
 it. The equal split on a curved Bézier element remains exact only for
 straight sides, as §2 scopes it.
+
+The amendment also corrects ADR 0050 §4, which says consistent volume/gravity is
+"behaviorally identical to tributary for tet4/hex8": on a distorted `hex8`
+the two differ.
 
 Gate: `tests/test_consistent_body_force.py` (exact rational integrals for
 every type, straight and curved; gmsh's own basis on a curved mesh; a P2

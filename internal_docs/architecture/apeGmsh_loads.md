@@ -231,7 +231,7 @@ SurfaceLoadDef        │ {trib,cons} × nodal   → _resolve_surface_{tributary
                       │ {trib,cons} × element → _resolve_surface_element
 GravityLoadDef        │ {trib,cons} × nodal   → _resolve_gravity_{tributary,consistent}
                       │ {trib,cons} × element → _resolve_gravity_element
-BodyLoadDef           │ {trib,cons} × nodal   → _resolve_body_tributary
+BodyLoadDef           │ {trib,cons} × nodal   → _resolve_body_{tributary,consistent}
                       │ {trib,cons} × element → _resolve_body_element
 FaceLoadDef           │ tributary / nodal     → _resolve_face_load
 FaceSPDef             │ tributary / nodal     → _resolve_face_sp (on DisplacementsComposite)
