@@ -10,13 +10,21 @@ Every verb of `g.constraints`, with `g.embed` and `g.reinforce`, now takes the n
 - **They no longer need the mesh to say what bounds an entity.** A `.msh` file of version 2.2 does not say it, and
   neither does a mesh from the STKO import, so a support or link missed the ends
   of a curve and the edges of a surface or solid. **Run a model like that
-  again.** One case stays: the slave curve of a contact or interface in such a mesh still misses an end node that Gmsh
-  puts on another entity, because a curve built by hand uses that to leave a node out.
-- **A curve built by hand still leaves out a node that its elements use, if you put that node on another entity** and
-  the mesh records the ends of the curve. After `partition()` a warning names the nodes that are left out, here and for
-  such a slave curve. Gmsh may also have moved the node onto the curve; then it comes back without a warning, as
-  before. A surface built by hand is different: Gmsh shows its left-out nodes like embedded ones, so they are now
-  taken. **Run a model like that again.**
+  again.**
+- **After `g.mesh.editing.remove_duplicate_nodes()` an entity keeps the nodes it shares.** The merged nodes stay on one
+  of the entities that touch. A support on the other one missed them, or found no nodes and raised. **Run a model like
+  that again.**
+- **After `g.mesh.editing.crack()` a target gives the nodes of its own side.** A support beside an open crack held nodes
+  of the other lip in place of its own. A group of one lip, such as `Crack_normal`, and any other target at the crack
+  could miss nodes. **Run a model like that again.**
+- **A curve or surface built by hand gives every node that its elements use**, also one that you put on another entity.
+  Before, that node was left out. **Run a model like that again.**
+- **One exception: a curve on the slave side of `contact`, `contact_plane` or `interface`** still leaves out a node of
+  its elements that Gmsh puts on another entity, as a curve built by hand uses that to keep a node out of the contact.
+  Gmsh shows other curves alike, so such a slave curve also misses a node after `remove_duplicate_nodes()` or `crack()`,
+  and an end in a `.msh` 2.2 or STKO mesh, without a warning. It no longer takes a node of the other lip of a crack.
+  After `partition()` a warning names the nodes that are left out. Gmsh may also have moved the node onto the curve;
+  then it comes back without a warning, as before. A slave surface has no such exception.
 - **After `g.mesh.partitioning.partition()` they give the nodes of the mesh without partitions.** Before, a group or a
   label could miss nodes where partitions meet, or add nodes of the neighbour. A node between two hosts of `embedded`,
   `g.embed` or `g.reinforce` also takes the same host as without partitions. A raw `(dim, tag)`, `*_entities=` and

@@ -581,14 +581,17 @@ for `embedded`) — **except** `node_to_surface*`, which take bare
 `master`/`slave`. These now EMIT (see note below), so declare them once —
 don't hand-write the deck.
 
-A target gives the nodes of its own elements, embedded lines, walls and points
-included, before and after `partition()`. This holds for `g.constraints`,
+A target gives the nodes of its own elements and no others, embedded lines,
+walls and points included, before and after `partition()`,
+`remove_duplicate_nodes()` and `crack()`. This holds for `g.constraints`,
 `g.embed` and `g.reinforce`. An entity without elements warns
 (`TargetWithoutElementsWarning`) where nodes are needed, and raises where
-elements are needed or the mesh is partitioned. Exceptions: a curve built by
-hand leaves out a node that was put on another entity, and in a mesh without
-recorded curve ends (`.msh` 2.2, STKO import) the slave curve of `contact`,
-`contact_plane` or `interface` misses an end node that is on another entity.
+elements are needed or the mesh is partitioned. One exception: a slave **curve**
+of `contact`, `contact_plane` or `interface` leaves out a node that Gmsh puts on
+another entity. That is meant for curves built by hand, but such a slave curve
+also misses, without a warning, a corner after `remove_duplicate_nodes()` or
+`crack()`, and an end in a mesh without recorded curve ends (`.msh` 2.2, STKO
+import).
 <!-- verified: tests/test_target_nodes_constraints.py::test_a_verb_binds_the_nodes_of_the_targets_elements -->
 
 ```
