@@ -109,20 +109,26 @@ A target with no mesh nodes or elements to take the load raises a
 `ValueError` in `get_fem_data`: a volume when only the 2-D mesh was generated,
 for example, or a line load on a surface tag.
 
-A part can lose curves and faces when a boolean replaces them, for example in
-`g.parts.fragment_all(dim=3)`, or `fragment_all(dim=2)` in a plane model. A
-line or surface load on that part raises a `ValueError`, also if the part is a
-face or a curve itself. Name the curves or faces with a physical group or a
-label **made after the boolean**, for example from the boundary of the part's
-volumes. One made before the boolean can lose the same face or curve, sometimes
-without a warning, and the load on it is then too small. Gravity and volume
-loads need only the volumes, which the part keeps.
+A boolean can replace the curves and faces of a part, for example
+`g.parts.fragment_all(dim=3)`, or `fragment_all(dim=2)` in a plane model. If the
+part then names one that is no longer in the model, a line or surface load on it
+raises a `ValueError`, also if the part is a face or a curve itself. Name the
+curves or faces with a physical group or a label **made after the boolean**, for
+example from the boundary of the part's volumes. One made before the boolean can
+be wrong in the same way as the part, sometimes without a warning. Gravity and
+volume loads need only the volumes, which the part keeps.
 
 Four known loads on a part can be wrong **without a message**. For the first
 three, use a physical group or a label made after the boolean, as above:
 
-- The default `g.parts.fragment_all()` can take a face or curve that two parts
-  share out of one of them. A line or surface load on that part leaves it out.
+- `g.parts.fragment_all()` and the other booleans can leave a part of touching
+  solids or surfaces with the wrong faces or curves. **It can lack outer ones
+  that no other part shares**, such as the base or the sides of a slab under a
+  smaller block, and it can hold one of another part. A line or surface load on
+  the part is then much too small, or acts partly on the other part, even if its
+  total is right. The default `fragment_all()` never raises here. With `dim=` or
+  another boolean, the load raises only if the part names an entity that is no
+  longer in the model.
 - On a partitioned mesh, a lost face can lie inside the bounding box of the
   faces that the part still has. An example is a part of the wall and an end
   face of a cylinder, when another cylinder replaced that end face. The load
@@ -135,9 +141,10 @@ three, use a physical group or a label made after the boolean, as above:
   physical group that names each volume once.
 
 A load on a part that holds partition entities, such as one registered from a
-physical group on a partitioned mesh, also raises if the mesh is moved
-afterwards, for example with `g.mesh.editing.affine_transform`. Delete the part
-and register it again, or give the load the group.
+physical group on a partitioned mesh, also raises after
+`g.mesh.partitioning.unpartition()`, or if the mesh is moved, for example with
+`g.mesh.editing.affine_transform`. Other changes of the mesh can do the same.
+Delete the part and register it again, or give the load the group.
 
 An entity of the target may have no elements, although the mesh has its
 dimension: it was never meshed, or it was read from a `.msh` file that does not

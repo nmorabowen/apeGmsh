@@ -116,6 +116,8 @@ def entities_of_part(
     A boolean updates the entities it takes, not those that bound them, so a
     part can hold tags that are no longer in the model.  ``partition()`` can
     give such a tag to an entity of its own, somewhere else: a foreign one.
+    The boolean itself can give it to another model entity, and that one
+    passes here.
 
     A part registered after ``partition()`` does hold partition entities, and
     lacks nothing.  Two kinds are known.  One has model entities and all that
@@ -949,8 +951,19 @@ class LoadsComposite(_DeclarationsMixin):
         # Not the other dimensions: a part keeps the tags of points that
         # fragment_all() replaced.
         own = [(d, t) for d, t in dts if d == dim]
-        entities = mesh.entities(own, what, dim)
-        part = self._part_of(target)
+        try:
+            entities = mesh.entities(own, what, dim)
+        except ValueError as error:
+            if set(own) <= set(gmsh.model.getEntities()) \
+                    or self._part_of(target) is None:
+                raise
+            raise ValueError(
+                f"{error} The part still names it. A boolean, a second "
+                f"partition() or unpartition() can take away what a part "
+                f"holds. Give the load a physical group or a label made "
+                f"after that.") from None
+        part = self._part_of(target) \
+            if gmsh.model.getNumberOfPartitions() else None
         if part is not None:
             kept, foreign = entities_of_part(
                 part, mesh, set(gmsh.model.getEntities()))
@@ -983,7 +996,7 @@ class LoadsComposite(_DeclarationsMixin):
         return blocks
 
     def _part_of(self, target) -> "Instance | None":
-        """The part that *target* names on a partitioned mesh, else ``None``.
+        """The part that *target* names, else ``None``.
 
         A label or a physical group of the same name comes before the part.
         """
@@ -991,8 +1004,7 @@ class LoadsComposite(_DeclarationsMixin):
         from .Labels import add_prefix
         parts = getattr(self._parent, "parts", None)
         if not isinstance(target, str) or parts is None \
-                or target not in parts.instances \
-                or not gmsh.model.getNumberOfPartitions():
+                or target not in parts.instances:
             return None
         names = {gmsh.model.getPhysicalName(d, t)
                  for d, t in gmsh.model.getPhysicalGroups()}

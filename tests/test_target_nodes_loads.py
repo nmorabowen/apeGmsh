@@ -802,12 +802,12 @@ def test_a_part_of_a_plane_model_that_lost_a_curve_refuses(g, partition):
 @pytest.mark.parametrize(
     "partition", (None, _metis(2), _metis(6)), ids=("plain", "2", "6"))
 @pytest.mark.parametrize("how", ("fragment_all", "dim", "fragment"))
-@pytest.mark.parametrize("model", ("stacked", "plates"))
+@pytest.mark.parametrize("model", FRAGMENTED)
 def test_a_group_made_after_the_boolean_has_the_whole_boundary(
         g, model, how, partition):
     """The advice for a part that lost a face or an edge.  A group made before
     the boolean can lose the same one (#3544), so the message says when."""
-    boxes = FRAGMENTED[model][0]
+    boxes, loser, _ = FRAGMENTED[model]
     dim = 3 if len(boxes[0]) == 6 else 2
     for name, box in zip("ab", boxes):
         with g.parts.part(name):
@@ -831,19 +831,19 @@ def test_a_group_made_after_the_boolean_has_the_whole_boundary(
     if partition:
         partition(g)
     verb = {3: "surface.traction-tributary", 2: "line-tributary"}[dim]
-    if how != "fragment_all":  # which takes the entity out of the part
-        with pytest.raises(ValueError, match="^Target 'b'") as error:
-            _resolve(g, verb, {"target": "b"}, dim)
-        if partition:
-            assert ("a physical group or a label made after the boolean, for "
-                    "example from the boundary of the part's volumes"
-                    ) in str(error.value)
-    for part in "ab":  # and here, where the message is read
+    if how != "fragment_all":  # after which no tag of the part is missing
+        with pytest.raises(ValueError, match=(
+                f"^Target '{loser}': .*Give the load a physical group or a "
+                f"label made after ")):
+            _resolve(g, verb, {"target": loser}, dim)
+    for part, box in zip("ab", boxes):  # and here, where the message is read
+        x, y, *z = box[3:]
+        size = 2 * (x*y + y*z[0] + x*z[0]) if z else 2 * (x + y)
         g.labels.add(dim - 1, boundary(part), name=f"meshed_{part}")
         for target in ({"pg": f"unmeshed_{part}"}, {"label": f"meshed_{part}"}):
             nodes, _ = _resolve(g, verb, target, dim)
             np.testing.assert_allclose(
-                sum(nodes.values())[:3], (0, 0, -2 * dim), atol=1e-9)
+                sum(nodes.values())[:3], (0, 0, -size), atol=1e-9)
 
 
 def test_a_part_registered_on_a_partitioned_mesh_that_is_moved(g):
@@ -871,6 +871,50 @@ def test_a_part_registered_on_a_partitioned_mesh_that_is_moved(g):
     g.parts.delete("late")
     g.parts.register("late", pg="F")
     np.testing.assert_allclose(total(target="late"), (0, 0, -6), atol=1e-9)
+
+
+@pytest.mark.parametrize("n_parts", (1, 2))
+@pytest.mark.parametrize("dim, verb", (
+    (3, "gravity"), (2, "surface.traction"), (1, "line")))
+def test_a_part_registered_on_a_mesh_that_is_unpartitioned(
+        g, dim, verb, n_parts):
+    """The partition entities it holds are gone.  Its load refuses and says
+    what to do.  Main gave the right load."""
+    g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    g.physical.add(dim, [t for _, t in gmsh.model.getEntities(dim)], name="G")
+    g.mesh.sizing.set_global_size(0.4)
+    g.mesh.generation.generate(dim=3)
+    elements = _gmsh_elements(gmsh.model.getEntities(dim))
+    g.mesh.partitioning.partition(n_parts)
+    g.parts.register("late", pg="G")
+    g.mesh.partitioning.unpartition()
+    noun = {1: "Curve", 2: "Surface", 3: "Volume"}[dim]
+    with pytest.raises(ValueError, match=(
+            rf"^Target 'late': {noun} \d+ is not in the model\. The part "
+            r"still names it\..*unpartition\(\).*physical group")):
+        _resolve(g, f"{verb}-tributary", {"target": "late"})
+    total = (0, 0, -{3: 1, 2: 6, 1: 12}[dim])
+
+    def check(**target):
+        nodes, _ = _resolve(g, f"{verb}-tributary", target)
+        np.testing.assert_allclose(sum(nodes.values())[:3], total, atol=1e-9)
+
+    check(pg="G")
+    held = g.parts.get("late")
+    g.parts.delete("late")
+    g.parts.register("late", pg="G")
+    check(target="late")
+    # select() takes what is left, also of the part as it was
+    g.parts._instances["late"] = held
+    g.loads.load_defs.clear()
+    fem = g.mesh.queries.get_fem_data(dim=None)
+    assert set(fem.elements.select("late").ids) == elements
+
+
+def test_a_raw_tag_that_is_not_in_the_model_says_nothing_of_a_part(g):
+    _mesh(g, _hexahedra)
+    with pytest.raises(ValueError, match=r"Surface 99 is not in the model\.$"):
+        _resolve(g, "surface.traction-tributary", {"tag": [(2, 99)]})
 
 
 def test_a_part_registered_between_two_partitions_refuses(g):
