@@ -469,6 +469,18 @@ def test_an_edit_of_a_part_that_shares_a_solid(g, join):
 
 # What a boolean leaves of its objects and tools
 
+def test_a_fragment_of_two_parts_that_are_one_solid(g):
+    """Gmsh does nothing then, and returns an empty map."""
+    for name in "ab":
+        with g.parts.part(name):
+            g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    g.model.queries.remove_duplicates()
+    g.parts.fragment_pair("a", "b", dim=3)
+    g.parts.fragment_all(dim=3)
+    for part in g.parts.instances.values():
+        assert g.parts._made_of(part) == [(3, _solids()[0])]
+
+
 def test_a_fuse_that_gives_two_solids(g):
     """Gmsh does not say which one has which input."""
     for name, x in (("a", 0), ("b", 1), ("far", 5)):
@@ -677,6 +689,20 @@ def test_the_faces_that_remove_orphans_takes(g):
     assert len(g.parts._made_of(g.parts.get("lo"))) == 6
     g.model.geometry.remove_orphans()
     assert g.parts._made_of(g.parts.get("lo")) == [joint]
+
+
+def test_an_edge_that_only_gmsh_still_has(g):
+    """A move of one of two joined plates leaves their old edge in the Gmsh
+    model, and not in the geometry."""
+    with g.parts.part("floor"):
+        for x in (0, 1):
+            g.model.geometry.add_rectangle(x, 0, 0, 1, 1)
+    g.parts.fragment_all()
+    left, right = g.parts.get("floor").entities[2]
+    g.model.transforms.translate(right, 5, 0, 0, dim=2)
+    assert set(gmsh.model.getEntities(1)) - set(gmsh.model.occ.getEntities(1))
+    g.model.queries.remove(left, dim=2, recursive=True)
+    assert g.parts._made_of(g.parts.get("floor")) == [(2, right)]
 
 
 def test_the_plate_of_a_part_that_lies_on_its_solid(g):

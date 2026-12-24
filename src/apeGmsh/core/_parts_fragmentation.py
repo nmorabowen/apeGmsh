@@ -149,8 +149,9 @@ def parts_told(session: Any, inputs: Iterable[DimTag], by: str,
         before = set(gmsh.model.occ.getEntities())
     yield told
     if op == "remove":
-        given = sorted(before - set(gmsh.model.occ.getEntities()))
-        told.result_map = [_left_of(e, sides, set(given)) for e in given]
+        there = set(gmsh.model.occ.getEntities())
+        given = sorted(before - there)
+        told.result_map = [_left_of(e, sides, there) for e in given]
     elif op == "move":
         told.result_map = [[e] for e in given]
     if told.result_map is not None:
@@ -169,11 +170,11 @@ def _read_sides(entities: list[DimTag],
 
 
 def _left_of(entity: DimTag, sides: dict[DimTag, list[DimTag]],
-             gone: set[DimTag]) -> list[DimTag]:
+             there: set[DimTag]) -> list[DimTag]:
     """What is still there of what bounds *entity*."""
     return list(dict.fromkeys(
         e for side in sides.get(entity, ())
-        for e in ([side] if side not in gone else _left_of(side, sides, gone))))
+        for e in ([side] if side in there else _left_of(side, sides, there))))
 
 
 def _point_in(entity: DimTag, form: _Form) -> list[float] | None:
@@ -263,7 +264,7 @@ class _PartsFragmentationMixin:
         An entity that bounds an input is not in the map.  A part that is such
         an entity, as the face of a solid, does not know what became of it.
         """
-        if not input_ents:
+        if not input_ents or not result_map:    # Gmsh had nothing to do
             return
         model = _Entities()
         table: dict[DimTag, list[DimTag]] = {
