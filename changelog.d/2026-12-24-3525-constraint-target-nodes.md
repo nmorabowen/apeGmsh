@@ -16,7 +16,7 @@ Every verb of `g.constraints`, with `g.embed` and `g.reinforce`, now takes the n
   that again.**
 - **After `g.mesh.editing.crack()` a target gives the nodes of its own side.** A support beside an open crack held nodes
   of the other lip in place of its own. A group of one lip, such as `Crack_normal`, and any other target at the crack
-  could miss nodes. **Run a model like that again.**
+  could miss nodes. `g.masses.point` on such a target also gave mass to the other lip. **Run a model like that again.**
 - **A curve or surface built by hand gives every node that its elements use**, also one that you put on another entity.
   Before, that node was left out. **Run a model like that again.**
 - **One exception: a curve on the slave side of `contact`, `contact_plane` or `interface`** still leaves out a node of
