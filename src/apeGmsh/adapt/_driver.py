@@ -4,24 +4,28 @@ Per iteration ``k`` the driver
 
 1. opens a new ``apeGmsh`` session and calls ``build(g, size_field)``
    (``size_field`` is ``None`` at ``k = 0``);
-2. refuses a ``g.mesh_selection`` set, a carried ``g.decouple_node`` def and a
-   broker taken inside ``build`` (INV-1, INV-2);
+2. refuses a ``g.mesh_selection`` set, a carried ``g.decouple_node`` def, a
+   partitioned mesh and a broker taken inside ``build`` (INV-1, INV-2);
 3. runs the after-rebuild checks: sliver optimisation, the shape-quality
-   floor, and straight edges when the mesh is second order;
+   floor, and straight edges when the mesh is second order. gmsh optimises
+   slivers on the linear mesh only, so on a second-order mesh the first step
+   is ``build``'s, before it raises the order; the floor still holds there;
 4. takes the broker and, when a size field was applied and the element count
    misses ``budget`` by more than ``budget_tol``, rebuilds **once** on a fresh
    session with ``size_field.rescaled(count)``, never rescaled again.
    What the rescale warned is passed on unchanged (the same instance),
    also when the rebuild raises, and a measured count that still misses
-   the budget is always warned as :class:`AdaptMeasuredBudgetWarning`;
+   the budget is always warned as :class:`AdaptMeasuredBudgetWarning`.
+   With ``r_max <= 1`` (refine only) a count above the budget is warned and
+   not rescaled: that rescale would enlarge every element;
 5. checks INV-2 (every constraint, displacement, load and mass resolves to
-   a non-empty set on the same geometric entities as at ``k - 1``, and
-   every load and mass total stays within ``load_rtol`` of iteration 0's
-   gross magnitude)
+   a non-empty set on the same geometric entities as at ``k - 1``, every
+   load and mass total stays within ``load_rtol`` of iteration 0's gross
+   magnitude, and ``g.building`` declares the same levels and grid lines)
    and writes the model archive ``<study>-k<k>.h5``;
 6. calls ``run(fem, k)``. An exception propagates;
 7. unless the run returned :class:`RunFailed`, calls
-   ``estimate(product, fem, k)`` and checks ``eta`` (length, finite,
+   ``estimate(product, fem, k)`` and checks ``eta`` (real, length, finite,
    non-negative) before anything is meshed again;
 8. asks the stop predicate (a failed run included: ``history[-1].failed``
    marks it), writes the iteration's row of ``<study>.variants.json``, and,
@@ -32,12 +36,12 @@ Per iteration ``k`` the driver
 Only the size field crosses from session ``k`` to ``k + 1``: session ``k``
 ends, and gmsh is finalized with it, before session ``k + 1`` begins, so no
 gmsh option or view carries over. A gmsh held by another session would keep
-them, and is refused (``gmsh-held``) before every build. Besides, S2's
-``apply`` switches off the gmsh sizing options of :data:`SIZING_OPTIONS`
-process-wide; the driver snapshots them when each session opens and
-restores them before it ends. The size-field
-operations go through a hook (:class:`MeshAdaptHook`, which calls
-``g.mesh.adapt``, ADR 0136 S2); a study or a test may pass its own.
+them, and is refused (``gmsh-held``) before every build. Besides,
+``g.mesh.adapt.apply`` switches off the gmsh sizing options of
+:data:`SIZING_OPTIONS` process-wide; the driver snapshots them when each
+session opens and restores them before it ends. The size-field operations go
+through a hook (:class:`MeshAdaptHook`, which calls ``g.mesh.adapt``, ADR
+0136 S2); a study or a test may pass its own.
 """
 from __future__ import annotations
 
@@ -53,6 +57,8 @@ import numpy as np
 
 from apeGmsh._core import apeGmsh
 from apeGmsh.core._compose_errors import chain_phase_guard
+from apeGmsh.mesh._mesh_adapt import _OTHER_SIZE_SOURCES as SIZING_OPTIONS
+from apeGmsh.mesh._mesh_adapt import AdaptBudgetWarning
 from apeGmsh.results.user import VariantDef, write_variants
 from apeGmsh.results.user._names import name_problem
 from apeGmsh.results.user._variants import path_problem
@@ -85,46 +91,21 @@ TARGET = "target"
 PREDICATE = "predicate"
 MAX_ITER = "max_iter"
 
-#: The gmsh options S2's ``g.mesh.adapt.apply`` switches off for the whole
-#: process. The driver snapshots them when a session opens, before
-#: ``build``, and restores them before that session ends.
-SIZING_OPTIONS = (
-    "Mesh.MeshSizeFromPoints",
-    "Mesh.MeshSizeFromCurvature",
-    "Mesh.MeshSizeExtendFromBoundary",
-)
-
-
-class AdaptBudgetWarning(UserWarning):
-    """A budget warning of the adapt loop.
-
-    It has the signature of S2's ``AdaptBudgetWarning`` (``message,
-    expected_count, budget``; it pickles with them), so the driver can take
-    S2's class in its place: S2 warns it from ``SizeField.rescaled`` with
-    the count it *expects*. The driver itself warns only the subclass
-    :class:`AdaptMeasuredBudgetWarning`.
-    """
-
-    def __init__(self, message: str, expected_count: float, budget: int) -> None:
-        super().__init__(message)
-        self.expected_count = float(expected_count)
-        self.budget = int(budget)
-
-    def __reduce__(self) -> tuple[Any, ...]:
-        return (type(self), (str(self), self.expected_count, self.budget))
-
 
 class AdaptMeasuredBudgetWarning(AdaptBudgetWarning):
-    """The rebuild's *measured* element count still misses the budget after
-    the one rescale.
+    """The *measured* element count misses the budget, and the driver will
+    not rescale (again).
 
     Warned whenever the rebuild on the rescaled field measures a count off
-    the budget by more than ``budget_tol``, whether or not the field warned.
-    S2's :class:`AdaptBudgetWarning` carries the count it expects; this
-    subclass carries the count gmsh gave, as ``measured_count`` (and, for
-    code that reads S2's attribute, as ``expected_count`` too). A filter on
-    :class:`AdaptBudgetWarning` catches both; the class, or the
-    ``measured_count`` attribute, tells them apart.
+    the budget by more than ``budget_tol``, or ``r_max <= 1`` rules out the
+    rescale because it would coarsen, whether or not the field warned:
+    ``g.mesh.adapt`` promises no count, and an estimate that varies strongly
+    between elements can miss the budget by a third with no other warning.
+    The :class:`AdaptBudgetWarning` of ``g.mesh.adapt`` carries the count it
+    expects; this subclass carries the count gmsh gave, as
+    ``measured_count`` (and as ``expected_count`` too, for code that reads
+    the base class). A filter on :class:`AdaptBudgetWarning` catches both;
+    the class, or the ``measured_count`` attribute, tells them apart.
     """
 
     def __init__(self, message: str, measured_count: float, budget: int) -> None:
@@ -187,17 +168,6 @@ class Study:
                 and self.history[-1].failed is None)
 
 
-def _mesh_adapt(g: Any) -> Any:
-    try:
-        return g.mesh.adapt
-    except AttributeError:
-        raise AdaptRefused(
-            "no-size-field",
-            "g.mesh.adapt (ADR 0136 S2) is not in this build; pass "
-            "size_field_hook= with size_field, optimize_slivers, "
-            "check_quality and check_straight_order2") from None
-
-
 class MeshAdaptHook:
     """The size-field operations the driver calls, on ``g.mesh.adapt``.
 
@@ -207,21 +177,20 @@ class MeshAdaptHook:
 
     def size_field(self, g: Any, eta: np.ndarray, **kwargs: Any) -> Any:
         """``g.mesh.adapt.size_field(eta, **kwargs)`` on iteration k's session."""
-        return _mesh_adapt(g).size_field(eta, **kwargs)
+        return g.mesh.adapt.size_field(eta, **kwargs)
 
     def optimize_slivers(self, g: Any) -> None:
-        _mesh_adapt(g).optimize_slivers()
+        g.mesh.adapt.optimize_slivers()
 
     def check_quality(self, g: Any, floor: Optional[float]) -> None:
-        """``check_quality(floor)``; ``None`` takes S2's measured default."""
-        adapt = _mesh_adapt(g)
+        """``check_quality(floor)``; ``None`` takes ``g.mesh.adapt``'s default."""
         if floor is None:
-            adapt.check_quality()
+            g.mesh.adapt.check_quality()
         else:
-            adapt.check_quality(floor)
+            g.mesh.adapt.check_quality(floor)
 
     def check_straight_order2(self, g: Any) -> None:
-        _mesh_adapt(g).check_straight_order2()
+        g.mesh.adapt.check_straight_order2()
 
 
 def _mesh_order() -> int:
@@ -240,7 +209,15 @@ def _domain_count(fem: Any) -> int:
 def _checked_eta(eta: Any, n: int, k: int) -> np.ndarray:
     """R1: one finite, non-negative float per broker element, else raise."""
     try:
-        arr = np.array(eta, dtype=float)
+        raw = np.asarray(eta)
+        # numpy drops an imaginary part with only a warning.
+        if np.iscomplexobj(raw) or (raw.dtype == object and any(
+                isinstance(v, (complex, np.complexfloating)) for v in raw.flat)):
+            raise AdaptRefused(
+                "eta-complex", f"iteration {k}: estimate returned complex values; "
+                               f"eta is one real number per element (take the "
+                               f"modulus or the real part in estimate)")
+        arr = np.array(raw, dtype=float)
     except (TypeError, ValueError) as exc:
         raise AdaptRefused(
             "eta-type", f"iteration {k}: estimate returned {type(eta).__name__}, "
@@ -330,9 +307,11 @@ class _Loop:
                 g, f"apeGmsh.adapt iteration {k}: build(g) called get_fem_data(), "
                    f"but the driver must check the mesh before the broker exists")
             refuse_build_state(g, k, self.seen_decoupled)
-            self.hook.optimize_slivers(g)
+            second_order = _mesh_order() >= 2
+            if not second_order:
+                self.hook.optimize_slivers(g)
             self._check(k, "quality", lambda: self.hook.check_quality(g, self.quality_floor))
-            if _mesh_order() >= 2:
+            if second_order:
                 self._check(k, "straightness", lambda: self.hook.check_straight_order2(g))
             fem = g.mesh.queries.get_fem_data()
             self.seen_decoupled.extend(g.decoupled_nodes.node_defs)
@@ -386,15 +365,19 @@ def converge(
         ``build(g, size_field)`` authors geometry, labels, sizing,
         declarations and the mesh on the fresh session ``g``; it applies a
         non-``None`` ``size_field`` with ``g.mesh.adapt.apply(size_field)``.
-        It must not call ``get_fem_data`` (refused, INV-1) nor create
-        ``g.mesh_selection`` sets (refused, INV-2). Meshing twice is harmless:
-        the last mesh is the one checked and extracted.
+        It must not call ``get_fem_data`` (refused, INV-1), create
+        ``g.mesh_selection`` sets (refused, INV-2) or leave the mesh
+        partitioned (refused, INV-2 and #3525). Meshing twice is harmless:
+        the last mesh is the one checked and extracted. The driver optimises
+        slivers on a linear mesh; a ``build`` that raises the order calls
+        ``g.mesh.adapt.optimize_slivers()`` itself before
+        ``g.mesh.generation.set_order(2)``.
     run
         ``run(fem, k)`` runs the analysis and returns any product (R2), or a
         :class:`RunFailed`, which ``stop`` sees in the history. An exception
         propagates and writes no row.
     estimate
-        ``estimate(product, fem, k) -> eta``, one non-negative float per
+        ``estimate(product, fem, k) -> eta``, one non-negative real float per
         element of ``fem`` in broker order (R1). :func:`~apeGmsh.adapt.zz` and
         :func:`~apeGmsh.adapt.indicator` adapt ``results.error``.
     study, folder
@@ -403,7 +386,9 @@ def converge(
     max_iter
         The iteration limit (``>= 1``), required.
     budget, h_min, h_max, r_min, r_max, p, grade
-        Passed to ``size_field`` (INV-5, R6). ``r_max = 1`` refines only.
+        Passed to ``size_field`` (INV-5, R6). ``r_max = 1`` refines only: a
+        mesh above the budget is then kept and warned, never rescaled, as
+        the rescale would coarsen it.
     load_rtol
         INV-2's bound on how far a load's total force (and moment) may move
         from iteration 0's, relative to iteration 0's gross magnitude
@@ -421,15 +406,23 @@ def converge(
         non-empty set on the same geometric entities as the previous one
         (:class:`~apeGmsh.adapt.InvariantBroken`); its pair or record count
         may change. Contact, ``g.embed``, ``g.reinforce`` and ``g.rebar``
-        declarations are refused (``unchecked-declaration``).
+        declarations are refused (``unchecked-declaration``). A mass
+        (``g.masses``) is held as a load is, its total mass and its summed
+        nodal rotary inertia in place of the force and moment: a point mass,
+        or a fixed ``rotational=`` on a distributed mass, grows with the node
+        count and fails. ``g.building`` must declare the same levels and grid
+        lines on every iteration.
     target, stop
         ``stop(history) -> bool`` ends the loop (R3). Without ``stop`` the
         loop ends when the global estimate reaches ``target``. One of the two
         is required; ``target`` is written to every row when given.
     budget_tol
-        The relative miss of the budget that triggers the one rescale.
+        The relative miss of the budget that triggers the one rescale. The
+        count after it can still miss, by a third or more when the estimate
+        varies strongly between elements; that is warned
+        (:class:`AdaptMeasuredBudgetWarning`), not refused.
     quality_floor
-        Passed to ``check_quality``; ``None`` takes S2's default floor.
+        Passed to ``check_quality``; ``None`` takes ``g.mesh.adapt``'s default.
     units
         The sessions' unit system, written to each archive.
     size_field_hook
@@ -498,7 +491,14 @@ def converge(
             rescaled = False
             if size_field is not None:
                 ratio = n / budget
-                if abs(ratio - 1.0) > budget_tol:
+                if ratio - 1.0 > budget_tol and r_max <= 1.0:
+                    # The rescale would multiply every size by more than 1,
+                    # past the study's own bound: r_max = 1 refines only.
+                    _warn_miss(k, n, budget, budget_tol,
+                               f"the rescale that would meet the budget coarsens "
+                               f"the mesh, and r_max={r_max} refines only, so the "
+                               f"mesh is kept")
+                elif abs(ratio - 1.0) > budget_tol:
                     loop.end(g)
                     said: list[warnings.WarningMessage] = []
                     try:
@@ -565,7 +565,7 @@ def converge(
 
 def _pass_on(said: Sequence[warnings.WarningMessage]) -> None:
     """Warn recorded warnings again unchanged: the same instance, so its
-    class and attributes (S2's ``expected_count`` and ``budget``) reach the
+    class and attributes (``expected_count`` and ``budget``) reach the
     caller."""
     for w in said:
         warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
@@ -576,21 +576,26 @@ def _report_rescale(said: Sequence[warnings.WarningMessage], k: int, n: int,
     """Report the one rescale after its rebuild.
 
     ``said`` holds what ``size_field.rescaled(count)`` warned; each is
-    warned again unchanged (:func:`_pass_on`). S2's ``AdaptBudgetWarning``
-    there says a size bound binds and carries the count S2 *expects*; S2
+    warned again unchanged (:func:`_pass_on`). ``AdaptBudgetWarning``
+    there says a size bound binds and carries the count it *expects*; it
     promises nothing about the count gmsh gives. The rebuild's *measured*
     count is the guarantee: whenever it misses the budget by more than
     ``budget_tol``, the driver warns :class:`AdaptMeasuredBudgetWarning`
     with it, whether or not the field warned.
     """
     _pass_on(said)
-    ratio = n / budget
-    if abs(ratio - 1.0) > budget_tol:
-        warnings.warn(AdaptMeasuredBudgetWarning(
-            f"apeGmsh.adapt iteration {k}: the rebuild on the rescaled field "
-            f"has {n} elements against a budget of {budget} (ratio {ratio:.3f}, "
-            f"tolerance {budget_tol}); it misses the budget after the one "
-            f"rescale and is not rescaled again", n, budget), stacklevel=3)
+    if abs(n / budget - 1.0) > budget_tol:
+        _warn_miss(k, n, budget, budget_tol,
+                   "it misses the budget after the one rescale and is not "
+                   "rescaled again", stacklevel=4)
+
+
+def _warn_miss(k: int, n: int, budget: int, budget_tol: float, why: str,
+               stacklevel: int = 3) -> None:
+    warnings.warn(AdaptMeasuredBudgetWarning(
+        f"apeGmsh.adapt iteration {k}: the mesh has {n} elements against a "
+        f"budget of {budget} (ratio {n / budget:.3f}, tolerance {budget_tol}); "
+        f"{why}", n, budget), stacklevel=stacklevel)
 
 
 def _write_row(manifest: Path, rec: Iteration, archive: str, reason: str,
