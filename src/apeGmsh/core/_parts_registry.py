@@ -108,6 +108,8 @@ class Instance:
 #: Kinds in ``Model._metadata`` of the booleans that tell the registry which
 #: entities replaced which.
 _TRACKED = frozenset({"fuse", "cut", "intersect", "fragment"})
+#: The kinds of slice() and cut_by_surface(), which do not tell it.
+_CUTS = frozenset({"slice_fragment", "cut_fragment", "cut_interface"})
 
 
 @dataclass(eq=False)
@@ -1610,8 +1612,7 @@ class PartsRegistry(_PartsFragmentationMixin):
             return True
         if now is None or now is then or now["kind"] in _TRACKED:
             return False
-        return then is not None or now["kind"] in (
-            "slice_fragment", "cut_fragment", "cut_interface")
+        return then is not None or now["kind"] in _CUTS
 
     def _made_of(self, inst: Instance) -> list[DimTag]:
         """The entities that *inst* is made of: those that bound no other of
@@ -1711,13 +1712,13 @@ class PartsRegistry(_PartsFragmentationMixin):
         moved it, and it is one of the pieces that no part accounts for."""
         dim = f.shape.dim
         tags, sizes, _, boxes = model.table(dim)
-        known = {s.tag for inst in self._instances.values()
-                 for s in _shapes_of(inst) if s.dim == dim}
-        free = np.array([
-            (dim, t) not in taken and (
-                t in known or (entry := self._entry(dim, t)) is None
-                or entry["kind"] in _TRACKED | {"slice_fragment", "cut_fragment"})
-            for t in tags.tolist()], dtype=bool)
+        # those that a user drew, and did not register, are no pieces
+        drawn = {t for t in tags.tolist() if (entry := self._entry(dim, t))
+                 and entry["kind"] not in _TRACKED | _CUTS and not any(
+                     entry is s.entry for inst in self._instances.values()
+                     for s in _shapes_of(inst))}
+        free = np.array([(dim, t) not in taken and t not in drawn
+                         for t in tags.tolist()], dtype=bool)
         if not free.any():
             return
         if f.part.bbox is not None:
@@ -1762,17 +1763,18 @@ class PartsRegistry(_PartsFragmentationMixin):
                 if f.by_place and here & moved and (
                         sizes[free].sum() >= form.size * (1 - 1e-3)):
                     refuse(f)
-            # A tag that a piece of something else has now: Gmsh gives new
-            # ones above all others, so every higher one was free then too.
-            given = min((t for _, t, form in same
+            # The lowest tag that another entity has now.  Gmsh gives new tags
+            # above all that exist, so one operation replaced all entities
+            # with a higher tag, in order, and this is a piece of the first.
+            reused = min((t for _, t, form in same
                          if (now := model.form(dim, t)) is not None
                          and not form.same_kind(now)), default=np.inf)
             lost = [(f, t, form) for f, t, form in same if f.entities is None
                     # else its pieces are known
-                    and not (t == given and t in tags[free])]
+                    and not (t == reused and t in tags[free])]
             shuffled = False
             for f, tag, form in same:
-                if f.by_place and not f.refused and tag < given and (
+                if f.by_place and not f.refused and tag < reused and (
                         tag in tags[free]) and any(
                             form.same_kind(its) for _, _, its in lost):
                     # whole, in another place: its place was taken
@@ -1782,7 +1784,7 @@ class PartsRegistry(_PartsFragmentationMixin):
                     shuffled = True
             for f, tag, form in same:
                 own = [t for _, t in f.entities or ()]
-                if not f.by_place or f.refused or tag == given and tag in own:
+                if not f.by_place or f.refused or tag == reused and tag in own:
                     continue
                 below = float(sizes[free & (tags < min(own))].sum())
                 above = float(sizes[free & (tags > min(own))].sum())
@@ -1803,7 +1805,8 @@ class PartsRegistry(_PartsFragmentationMixin):
                 # the others were removed, if their part still stands
                 gone = twins + [(t, its) for g, t, its in lost
                                 if id(g.part) not in standing]
-                sure = shuffled or given <= min([tag, *(t for t, _ in gone)])
+                # one operation cut them all, so that the order counts
+                sure = shuffled or reused <= min([tag, *(t for t, _ in gone)])
                 if sure and out_of_order(gone) and abs(below + above - sum(
                         its.size for _, its in gone)) <= 1e-3 * form.size:
                     refuse(f)

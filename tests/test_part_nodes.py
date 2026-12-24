@@ -418,6 +418,13 @@ def _crossed(g):
     return {"a": [_box(0, 0, 0)], "b": [_box(.5, .5, .5)]}
 
 
+def _crossed_x(g):
+    for name, x in (("a", 0), ("b", .5)):
+        with g.parts.part(name):
+            g.model.geometry.add_box(x, 0, 0, 1, 1, 1)
+    return {"a": [_box(0, 0, 0)], "b": [_box(.5, 0, 0)]}
+
+
 def _pier(g):
     """A solid with a separate shell above it, and a shell that crosses."""
     add = g.model.geometry
@@ -461,6 +468,27 @@ def _notch(g):
     g.model.boolean.cut(top, hole)
 
 
+def _solids():
+    return [t for _, t in gmsh.model.getEntities(3)]
+
+
+def _then(verb, *tool):
+    """remove_duplicates() leaves no trace, and then a boolean that tells."""
+    def apply(g):
+        g.model.queries.remove_duplicates()
+        solids = _solids()
+        getattr(g.model.boolean, verb)(
+            solids, [g.model.geometry.add_box(*tool)], dim=3)
+    return apply
+
+
+def _upper_half_away(g):
+    _z_half(g)
+    g.model.queries.remove([t for t in _solids() if min(
+        gmsh.model.occ.getCenterOfMass(3, t)[2], .6) > .5], recursive=True)
+    g.model.geometry.remove_orphans()
+
+
 CHANGES = {
     "slice": (_apart, _z_half),
     "slice one": (_apart, lambda g: _z_half(g, 1)),
@@ -493,6 +521,18 @@ CHANGES = {
         _crossed_twice, lambda g: g.model.queries.remove_duplicates()),
     "remove_duplicates, fragment_all": (_crossed, lambda g: (
         g.model.queries.remove_duplicates(), g.parts.fragment_all())),
+    "remove_duplicates, cut": (
+        _crossed_x, _then("cut", .7, .4, .8, .2, .2, 1)),
+    # nothing is left of the face between the pieces
+    "remove_duplicates, cut the joint": (
+        _crossed_x, _then("cut", .45, -1, -1, .1, 4, 4)),
+    "remove_duplicates, intersect": (
+        _crossed_x, _then("intersect", -1, .2, .2, 4, .5, .5)),
+    "remove_duplicates, fragment": (
+        _crossed_x, _then("fragment", .7, .4, .8, .2, .2, 1)),
+    "remove_duplicates, fragment elsewhere": (
+        _crossed_x, _then("fragment", 3, .4, .8, .2, .2, 1)),
+    "slice, remove": (_apart, _upper_half_away),
     "make_conformal": (_pier, lambda g: g.model.queries.make_conformal()),
     "make_conformal, fragment": (_crossed, lambda g: (
         g.model.queries.make_conformal(), g.model.boolean.fragment(
@@ -517,6 +557,61 @@ def test_a_part_after_an_operation_that_does_not_tell(g, change, n_parts):
     for name, own in want.items():
         assert nodes[name] == own and own, name
         assert set(faces[name].ravel().tolist()) <= own, name
+
+
+@pytest.mark.parametrize("verb", ("cut", "fragment"))
+def test_a_part_inside_another_one_that_is_cut_after_that(g, verb):
+    """remove_duplicates() makes the outer one hollow."""
+    for name, x, a in (("outer", 0, 2), ("inner", .5, .5)):
+        with g.parts.part(name):
+            g.model.geometry.add_box(x, x, x, a, a, a)
+    _then(verb, 5, 0, 0, 1, 1, 1)(g)
+    _mesh(g, .5)
+    nodes, _ = _maps(g)
+    assert nodes["inner"] == _inside(_box(.5, .5, .5, .5, .5, .5))
+    assert nodes["outer"] == _inside(_box(0, 0, 0, 2, 2, 2))
+
+
+def test_a_part_that_loses_a_piece_by_its_edit_raises(g):
+    """``edit`` moves one of the two pieces."""
+    _crossed_x(g)
+    g.model.queries.remove_duplicates()
+    g.parts.get("a").edit.translate(0, 0, 3)
+    with pytest.raises(ValueError, match="^Target 'a'"):
+        g.parts._made_of(g.parts.get("a"))
+
+
+@pytest.mark.parametrize("how", ("translate", "scale"))
+def test_an_edit_of_a_part_that_slice_did_not_cut(g, how):
+    """slice() makes a new entry for the whole part too."""
+    _apart(g)
+    g.model.geometry.slice(axis="x", offset=5.5)
+    edit = g.parts.get("left").edit
+    if how == "scale":
+        edit.scale(2, center=(0, 0, 0))
+        want = _box(0, 0, 0, 2, 2, 2)
+    else:
+        edit.translate(0, 0, 3)
+        want = _box(0, 0, 3)
+    _mesh(g)
+    nodes, _ = _maps(g)
+    assert nodes["left"] == _inside(want)
+    assert nodes["right"] == _inside(_box(5, 0, 0))
+
+
+@pytest.mark.parametrize("verb", ("cut", "fragment"))
+def test_a_boolean_after_a_move(g, verb):
+    """The other part is in the place that the first one had."""
+    _apart(g)
+    g.model.transforms.translate(1, 0, 7, 0)
+    g.model.transforms.translate(2, -5, 0, 0)
+    solids = _solids()
+    getattr(g.model.boolean, verb)(
+        solids, g.model.geometry.add_box(.4, .4, .8, .2, .2, 1))
+    _mesh(g)
+    nodes, _ = _maps(g)
+    assert nodes["left"] == _inside(_box(0, 7, 0))
+    assert nodes["right"] == _inside(_box(0, 0, 0))
 
 
 def test_the_verbs_on_a_sliced_part(g):
@@ -602,6 +697,151 @@ def test_a_row_that_was_moved_and_cut_raises(g, dx, change):
             with pytest.raises(ValueError, match=(
                     rf"^Target 'c{i}': .*Volume {i + 1}.*edit")):
                 by_part[f"c{i}"]
+
+
+@pytest.mark.parametrize("change", (
+    _z_half, lambda g: (_z_half(g, 1), _z_half(g, 2)),
+    lambda g: (_z_half(g, 2), _z_half(g, 1)),
+    lambda g: (_z_half(g), g.model.geometry.slice(axis="x", offset=5.5))),
+    ids=("all", "one by one", "the last first", "twice"))
+@pytest.mark.parametrize("moved", (1, 2))
+def test_a_part_that_stays_when_another_one_was_moved(g, moved, change):
+    """The part that was moved and cut is lost.  The other one is not."""
+    _apart(g)
+    g.model.transforms.translate(moved, 0, 7, 0)
+    change(g)
+    _mesh(g)
+    name, x = (("right", 5), ("left", 0))[moved - 1]
+    lost = ("left", "right")[moved - 1]
+    g.constraints.bc(name)
+    assert _bound(g.mesh.queries.get_fem_data())[0] == _inside(_box(x, 0, 0))
+    g.constraints.bc(lost)
+    with pytest.raises(ValueError, match=f"^Target '{lost}'.*edit"):
+        g.mesh.queries.get_fem_data()
+
+
+def test_a_part_that_took_the_place_of_a_cut_one(g):
+    """The same solids as in the test above, but the tags are not."""
+    _apart(g)
+    g.model.transforms.translate(2, -5, 7, 0)
+    g.model.transforms.translate(1, 5, 0, 0)
+    _z_half(g)
+    for name in ("left", "right"):
+        with pytest.raises(ValueError, match=f"^Target '{name}'"):
+            g.parts._made_of(g.parts.get(name))
+
+
+def test_instances_that_were_moved_apart_and_cut(g):
+    """All have one place on record.  Only the first one is still there."""
+    for i in range(3):
+        with g.parts.part(f"i{i}"):
+            g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    for i in (1, 2):
+        g.model.transforms.translate(i + 1, 3 * i, 0, 0)
+    _z_half(g)
+    _mesh(g)
+    nodes, _ = _maps(g)
+    assert nodes["i0"] == _inside(_box(0, 0, 0))
+    for i in (1, 2):
+        with pytest.raises(ValueError, match=f"^Target 'i{i}'"):
+            nodes[f"i{i}"]
+
+
+# What g.model.queries.remove() leaves of a part
+
+def _two_solids(g):
+    with g.parts.part("p"):
+        g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+        g.model.geometry.add_box(2, 0, 0, 1, 1, 1)
+    with g.parts.part("q"):
+        g.model.geometry.add_box(6, 0, 0, 1, 1, 1)
+
+
+@pytest.mark.parametrize("n_parts", (0, 2))
+@pytest.mark.parametrize("change", (
+    lambda g: None, _z_half, lambda g: g.parts.fragment_all(),
+    lambda g: g.model.geometry.add_box(9, 0, 0, 1, 1, 1)),
+    ids=("alone", "slice", "fragment_all", "another box"))
+def test_a_part_has_what_remove_left_of_it(g, change, n_parts):
+    _two_solids(g)
+    g.model.queries.remove(2, recursive=True)
+    change(g)
+    _mesh(g)
+    want = {"p": _inside(_box(0, 0, 0)), "q": _inside(_box(6, 0, 0))}
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        nodes, _ = _maps(g)
+        assert {k: nodes[k] for k in want} == want
+
+
+def test_a_missing_solid_that_can_be_elsewhere_warns(g):
+    """remove() of one solid and slice() of an unregistered one look like a
+    move of the first."""
+    _two_solids(g)
+    g.model.queries.remove(2, recursive=True)
+    g.model.geometry.add_box(9, 0, 0, 1, 1, 1)
+    _z_half(g)
+    _mesh(g)
+    nodes, _ = _maps(g)
+    for name, x in (("p", 0), ("q", 6)):
+        with pytest.warns(UserWarning, match=f"^Target '{name}'.*transforms"):
+            assert nodes[name] == _inside(_box(x, 0, 0))
+
+
+def test_a_solid_that_was_moved_between_the_others_of_its_part(g):
+    with g.parts.part("p"):
+        for x in (0, 2, 6):
+            g.model.geometry.add_box(x, 0, 0, 1, 1, 1)
+    g.model.transforms.translate(2, 1.5, 0, 0)
+    _z_half(g)
+    _mesh(g)
+    nodes, _ = _maps(g)
+    with pytest.warns(UserWarning, match="^Target 'p'"):
+        assert nodes["p"] == _inside(
+            _box(0, 0, 0), _box(3.5, 0, 0), _box(6, 0, 0))
+
+
+@pytest.mark.parametrize("recursive", (True, False))
+def test_shells_of_which_one_was_removed(g, recursive):
+    """Without *recursive* the edges of the removed one stay."""
+    with g.parts.part("p"):
+        for x in range(3):
+            g.model.geometry.add_rectangle(x, 0, 0, 1, 1)
+    g.model.queries.remove(2, dim=2, recursive=recursive)
+    _mesh(g, dim=2)
+    want = _inside(*((2, (x, 0, 0, x + 1, 1, 0)) for x in (0, 2)))
+    if not recursive:
+        want |= _inside((1, (1, 0, 0, 2, 1, 0)))
+    assert _maps(g)[0]["p"] == want
+
+
+@pytest.mark.parametrize("change", (
+    lambda g: g.model.queries.remove(1),
+    lambda g: (g.model.io.heal_shapes(), g.model.geometry.remove_orphans())),
+    ids=("remove", "heal_shapes"))
+def test_the_faces_of_a_solid_that_is_gone(g, change):
+    _apart(g)
+    change(g)
+    _mesh(g, dim=3 if _solids() else 2)
+    want = _inside((2, (0, 0, 0, 1, 1, 1)))
+    nodes, faces = _maps(g)
+    assert nodes["left"] == want and want
+    assert set(faces["left"].ravel().tolist()) == want
+
+
+def test_a_part_does_not_take_the_joint_of_a_removed_one(g):
+    """The face is still there, as a side of the other solid."""
+    _stack(g)
+    g.parts.fragment_all()
+    g.model.queries.remove(
+        g.parts.get("lo").entities[3], recursive=True)
+    _mesh(g)
+    nodes, _ = _maps(g)
+    assert nodes["up"] == _inside((3, (0, 0, 1, 1, 1, 2)))
+    with pytest.raises(ValueError, match=r"^Target 'lo'.*remove\(\)"):
+        nodes["lo"]
 
 
 def test_a_cut_part_does_not_take_its_neighbour(g):
