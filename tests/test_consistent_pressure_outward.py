@@ -987,6 +987,28 @@ def test_magnitude_edited_after_the_extraction(
     assert len(said) == n, said
 
 
+@pytest.mark.parametrize("factor, n", [(1, 1), (-1, 0)])
+@pytest.mark.parametrize("magnitude", [
+    np.array([P]), True, np.array([5.0, 7.0, P])], ids=str)
+def test_magnitude_that_is_not_a_plain_number(tmp_path, magnitude, factor, n):
+    """The resolvers take every value that multiplies a normal, for example
+    the array of one value that ``scipy.optimize.fsolve`` returns.  By hand,
+    p * A on the base with A = 4: -z as a shell, +z with the solid."""
+    fems = []
+
+    def script(g):
+        _base_pressure(g, magnitude=magnitude)
+        fems.append(g.mesh.queries.get_fem_data(dim=2))
+        g.loads.load_defs[0].magnitude = factor * magnitude
+    said = _session(script, tmp_path / "m.h5")
+    fz = 4.0 * np.ravel(magnitude)[-1]
+    for fem, total in ((fems[0], -fz),
+                       (FEMData.from_h5(str(tmp_path / "m.h5")), factor * fz)):
+        np.testing.assert_allclose(
+            _total(_records(fem)), [0.0, 0.0, total], atol=1e-9)
+    assert len(said) == n, said
+
+
 def test_each_definition_has_its_own_warning_under_the_default_filter(
         tmp_path):
     """One name on three definitions: two differ in the file, and the third

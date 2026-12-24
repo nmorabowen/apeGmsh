@@ -85,7 +85,7 @@ _DISPATCH: dict[type, dict[tuple[str, str], str]] = {
 
 _LoadT = TypeVar("_LoadT", bound=LoadDef)
 _Pressed = dict[
-    int, tuple["weakref.ref[LoadDef]", np.ndarray, np.ndarray, float]]
+    int, tuple["weakref.ref[LoadDef]", np.ndarray, np.ndarray, np.ndarray]]
 
 
 class PressureDirectionWarning(UserWarning):
@@ -179,7 +179,7 @@ class LoadsComposite(_DeclarationsMixin):
         # Which way each pressure pushes on each face, by ``id`` of its
         # definition: the definition, the corner nodes (n, 4), in one (n, 6)
         # array the centres and the directions of a positive magnitude, and
-        # the sign of the magnitude at that time.  In turn: of the
+        # the factor (3,) of the magnitude at that time.  In turn: of the
         # resolve that is running, of the last one while nobody has claimed
         # it, of the full model that a save writes, and of the last
         # extraction of the user that resolved it.  The references are weak,
@@ -1216,7 +1216,9 @@ class LoadsComposite(_DeclarationsMixin):
             weakref.ref(defn),
             np.array(rows, dtype=np.int64).reshape(-1, 4),
             np.hstack([centres, np.reshape(directions, (-1, 3))]),
-            float(np.sign(defn.magnitude)))
+            # As in the resolvers, so that what they accept (one value in
+            # an array, a bool) is accepted here too.
+            np.asarray(-defn.magnitude * np.ones(3)))
 
     def _settle_directions(self, pressed: _Pressed | None = None) -> None:
         """Remember *pressed* as the user's last extraction.
@@ -1263,15 +1265,16 @@ class LoadsComposite(_DeclarationsMixin):
         saved = self._pressed_full.get(id(defn))
         seen = self._pressed_by_user.get(id(defn))
         if (saved is None or seen is None or saved is seen
-                or saved[0]() is not defn or seen[0]() is not defn
-                or saved[3] * seen[3] <= 0.0):
+                or saved[0]() is not defn or seen[0]() is not defn):
             return 0, 0
         row_of = {frozenset(f): i for i, f in enumerate(seen[1].tolist())}
         rows = np.array([row_of.get(frozenset(f), -1)
                          for f in saved[1].tolist()], dtype=np.int64)
         ours, theirs = seen[2][rows[rows >= 0]], saved[2][rows >= 0]
+        agree = ours[:, 3:] * theirs[:, 3:]
         turned = ((ours[:, :3] == theirs[:, :3]).all(axis=1)
-                  & ((ours[:, 3:] * theirs[:, 3:]).sum(axis=1) < 0.0))
+                  & (agree.sum(axis=1) < 0.0)
+                  & ((agree * saved[3] * seen[3]).sum(axis=1) < 0.0))
         return int(turned.sum()), len(rows)
 
     def _warn_saved_directions(self, path, stacklevel: int) -> None:
