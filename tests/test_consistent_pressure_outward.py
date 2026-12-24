@@ -384,3 +384,155 @@ def test_prism18_solid_orients_its_faces(g):
         sum(float(np.dot(xyz[int(r.node_id)], r.force_xyz))
             for r in recs["consistent"]),
         -3 * P * _meshed_volume(), rtol=1e-9)
+
+
+# ---------------------------------------------------------------------
+# Surfaces with volume on both sides everywhere: neighbouring CAD faces
+# can have opposite connectivity normals (the base of an extrusion).
+# ---------------------------------------------------------------------
+
+def _inclusion(g, shape="block", first="inclusion", soil_top=1.5):
+    """Inclusion of height 1 on z = -0.5, extruded, conformal in a soil
+    box.  Returns ``({name: its surface tags}, its volume tag)``."""
+    occ = gmsh.model.occ
+
+    def add_soil():
+        return [(3, occ.addBox(-1.5, -1.5, -1.5, 3, 3, 1.5 + soil_top))]
+
+    soil = add_soil() if first != "inclusion" else []
+    base = (occ.addRectangle(-.5, -.5, -.5, 1, 1) if shape == "block"
+            else occ.addDisk(0, 0, -.5, .5, .5))
+    inc = [dt for dt in occ.extrude([(2, base)], 0, 0, 1) if dt[0] == 3]
+    soil = soil or add_soil()
+    if first == "pit":      # excavated, then filled
+        soil, _ = occ.cut(soil, inc, removeTool=False)
+    occ.fragment(soil, inc)
+    occ.synchronize()
+    gmsh.model.addPhysicalGroup(
+        3, [t for _, t in gmsh.model.getEntities(3)], name="Body")
+    vol = next(t for _, t in gmsh.model.getEntities(3)
+               if occ.getMass(3, t) < 1.01)
+    faces = {"base": [], "sides": [], "top": []}
+    for _, t in gmsh.model.getBoundary([(3, vol)], oriented=False):
+        z = occ.getCenterOfMass(2, t)[2]
+        faces["base" if z < -.4 else "top" if z > .4 else "sides"].append(t)
+    g.mesh.sizing.set_global_size(0.5)
+    g.mesh.generation.generate(dim=3)
+    return faces, vol
+
+
+def _work(fem, records):
+    """``sum x . F``: ``-3 P V`` for a pressure all around the volume V."""
+    xyz = dict(zip((int(n) for n in fem.nodes.ids),
+                   np.asarray(fem.nodes.coords)))
+    return sum(float(np.dot(xyz[int(r.node_id)], r.force_xyz))
+               for r in records)
+
+
+@pytest.mark.parametrize("shape", ["block", "disk"])
+@pytest.mark.parametrize("first", ["inclusion", "soil", "pit"])
+def test_closed_interface_is_in_equilibrium(g, shape, first):
+    """The pressure pushes into the inclusion, whichever volume gmsh
+    numbers first."""
+    faces, vol = _inclusion(g, shape, first)
+    gmsh.model.addPhysicalGroup(2, sum(faces.values(), []), name="T")
+    pts, w = gmsh.model.mesh.getIntegrationPoints(4, "Gauss1")
+    _, dets, _ = gmsh.model.mesh.getJacobians(4, pts, vol)
+    volume = float(np.sum(dets) * w[0])
+    fem, recs = _press(g, "T")
+    for red in REDUCTIONS:
+        np.testing.assert_allclose(_total(recs[red]), 0.0, atol=1e-9)
+        np.testing.assert_allclose(
+            _work(fem, recs[red]), -3 * P * volume, rtol=1e-9)
+
+
+@pytest.mark.parametrize("flipped", ["none", "base", "all"])
+@pytest.mark.parametrize("parts,fz,work", [
+    (("base", "sides", "top"), 0.0, -6.0),
+    (("base", "sides"), 2.0, -5.0),     # a footing's interface
+    (("base", "top"), 0.0, -2.0),       # not connected
+], ids=["closed", "base-sides", "base-top"])
+def test_inclusion_interface_ignores_the_connectivity(
+        g, parts, fz, work, flipped):
+    """By hand for the unit cube centred at the origin: ``P * 1`` per
+    face, each a distance 1/2 from it, pushing towards it."""
+    faces, _ = _inclusion(g)
+    flip = {"none": [], "base": faces["base"],
+            "all": sum(faces.values(), [])}[flipped]
+    if flip:
+        gmsh.model.mesh.reverse([(2, t) for t in flip])
+    gmsh.model.addPhysicalGroup(2, sum((faces[p] for p in parts), []), name="T")
+    fem, recs = _press(g, "T")
+    for red in REDUCTIONS:
+        np.testing.assert_allclose(_total(recs[red]), [0, 0, fz], atol=1e-9)
+        np.testing.assert_allclose(_work(fem, recs[red]), work, atol=1e-9)
+
+
+def test_buried_base_goes_with_the_exposed_top(g):
+    """The block's top is free, so it has an outward; its base touches the
+    soil and no face of the target, but bounds the same block."""
+    faces, _ = _inclusion(g, soil_top=0.5)
+    gmsh.model.addPhysicalGroup(2, faces["base"] + faces["top"], name="T")
+    fem, recs = _press(g, "T")
+    for red in REDUCTIONS:
+        np.testing.assert_allclose(_total(recs[red]), 0.0, atol=1e-9)
+        np.testing.assert_allclose(_work(fem, recs[red]), -2.0, atol=1e-9)
+
+
+def test_lumped_force_and_displacement_on_a_footing_interface(g):
+    """They follow the mean outward of base and sides, which is -z."""
+    faces, _ = _inclusion(g)
+    gmsh.model.addPhysicalGroup(2, faces["base"] + faces["sides"], name="T")
+    with g.loads.case("lumped"):
+        g.loads.surface.force_resultant_center_mass(
+            "T", magnitude=5.0, normal=True)
+    with g.displacements.case("sp"):
+        g.displacements.surface("T", magnitude=0.1, normal=True)
+    fem = g.mesh.queries.get_fem_data(dim=3)
+    np.testing.assert_allclose(
+        _total(_records(fem, "lumped")), [0.0, 0.0, -5.0], atol=1e-9)
+    uz = [float(sp.value) for sp in fem.nodes.sp if int(sp.dof) == 3]
+    np.testing.assert_allclose(uz, -0.1, atol=1e-12)
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_curved_interface_between_layers_keeps_its_connectivity(g, flip):
+    """A sheet encloses nothing, so its bulge must not choose the side."""
+    occ = gmsh.model.occ
+    pts = [occ.addPoint(4 * i / 4, 4 * j / 4, 0.4 * (i == 2 and j == 2))
+           for j in range(5) for i in range(5)]
+    sheet = occ.addBSplineSurface(pts, 5)
+    box = occ.addBox(0, 0, -1, 4, 4, 2)
+    occ.fragment([(3, box)], [(2, sheet)])
+    occ.synchronize()
+    assert len(gmsh.model.getEntities(3)) == 2
+    layer = [t for _, t in gmsh.model.getEntities(2)
+             if len(gmsh.model.getAdjacencies(2, t)[0]) == 2]
+    gmsh.model.addPhysicalGroup(3, [1, 2], name="Body")
+    gmsh.model.addPhysicalGroup(2, layer, name="Layer")
+    g.mesh.sizing.set_global_size(0.8)
+    g.mesh.generation.generate(dim=3)
+    if flip:
+        gmsh.model.mesh.reverse([(2, t) for t in layer])
+    face = g.loads._target_faces("Layer")[0]
+    p = [gmsh.model.mesh.getNode(n)[0] for n in face[:3]]
+    up = np.sign(np.cross(p[1] - p[0], p[2] - p[0])[2])
+    _, recs = _press(g, "Layer")
+    for red in REDUCTIONS:
+        np.testing.assert_allclose(
+            _total(recs[red])[2], -up * P * 16.0, rtol=1e-9)
+
+
+@pytest.mark.parametrize("flipped,fz", [(1, -P * 4.0), (0, P * 4.0)])
+def test_flat_interface_with_mixed_connectivity_is_loaded_one_way(
+        g, flipped, fz):
+    """Nothing to wrap around: the first face's normal decides."""
+    _plane_with_boxes(g, [ABOVE_L, ABOVE_R, BELOW])
+    plane = [t for _, t in gmsh.model.getEntities(2)
+             if len(gmsh.model.getAdjacencies(2, t)[0]) == 2
+             and abs(gmsh.model.occ.getCenterOfMass(2, t)[2]) < 1e-6]
+    assert len(plane) == 2
+    gmsh.model.mesh.reverse([(2, plane[flipped])])
+    _, recs = _press(g, "Plane")
+    for red in REDUCTIONS:
+        np.testing.assert_allclose(_total(recs[red]), [0, 0, fz], atol=1e-9)

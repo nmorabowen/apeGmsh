@@ -87,21 +87,23 @@ _LoadT = TypeVar("_LoadT", bound=LoadDef)
 
 def _continue_face_sides(
     corners: list[list[int]],
-    signs: list[int],
+    points: list[np.ndarray],
+    sides: list[tuple[set[int], set[int]]],
 ) -> tuple[list[int], tuple[int, int] | None]:
-    """Give each undecided face the side of the faces it continues.
+    """Sign of each face's outward against its connectivity normal.
 
-    *corners* are the faces' corner cycles; *signs* say whether a face's
-    outward is its connectivity normal (+1), the opposite (-1) or not
-    decided by the face itself (0).  Decided faces keep their sign.  An
-    undecided one takes it from the nearest decided face, walking over
-    edges shared by exactly two faces.  Two faces that run through their
-    common edge in opposite directions have connectivity normals on the
-    same side of the surface; this also holds around a fold, such as the
-    front of a crack.
+    *corners* are the faces' corner cycles, *points* the coordinates of
+    those corners, and *sides* the volumes behind and ahead of each face
+    along its connectivity normal.  The rule is documented in
+    :meth:`LoadsComposite._face_outward_normals`.
 
-    Returns the completed signs (0 where no decided face is connected)
-    and one edge where two different sides met, or ``None``.
+    Sides are continued over edges shared by exactly two faces.  Two
+    faces that run through their common edge in opposite directions have
+    connectivity normals on the same side of the surface; this also
+    holds around a fold, such as the front of a crack.
+
+    Returns the signs and one edge where two different sides met, or
+    ``None``.
     """
     edges: dict[tuple[int, int], list[tuple[int, bool]]] = {}
     for k, cn in enumerate(corners):
@@ -115,16 +117,55 @@ def _continue_face_sides(
             links[i].append((j, same))
             links[j].append((i, same))
 
-    out = list(signs)
-    front = [k for k, s in enumerate(out) if s]
-    while front:
-        reached: list[int] = []
-        for k in front:
+    out = [bool(behind) - bool(ahead) for behind, ahead in sides]
+
+    def spread(front: list[int]) -> list[int]:
+        """Continue the sides of *front*; return every face covered."""
+        covered = list(front)
+        for k in covered:       # grows while it is walked
             for j, same in links[k]:
                 if out[j] == 0:
                     out[j] = out[k] * same
-                    reached.append(j)
-        front = reached
+                    covered.append(j)
+        return covered
+
+    one_sided = [k for k, s in enumerate(out) if s]
+    spread(one_sided)
+
+    # Faces between two different volumes: ``between[k]`` is the volume
+    # behind and the one ahead.
+    between = {
+        k: (min(behind), min(ahead)) for k, (behind, ahead) in enumerate(sides)
+        if len(behind) == len(ahead) == 1 and behind != ahead
+    }
+    # The target bounds one of the two elsewhere: same side of it here.
+    bounded = {v for k in one_sided for side in sides[k] for v in side}
+    seeds = []
+    for k, (vb, va) in between.items():
+        if out[k] == 0 and (vb in bounded) != (va in bounded):
+            out[k] = 1 if vb in bounded else -1
+            seeds.append(k)
+    spread(seeds)
+
+    # What is left has no side of its own.  Separate parts of the
+    # interface between the same two volumes go together.
+    first: dict[tuple[int, int], int] = {}
+    for k, (vb, va) in between.items():
+        if out[k] == 0:
+            j = first.setdefault((min(vb, va), max(vb, va)), k)
+            if j != k:
+                same = 1 if between[j] == (vb, va) else -1
+                links[j].append((k, same))
+                links[k].append((j, same))
+    for k in range(len(out)):
+        if out[k] == 0:
+            out[k] = 1
+            group = spread([k])
+            if _faces_inside_out([corners[j] for j in group],
+                                 [points[j] for j in group],
+                                 [out[j] for j in group]):
+                for j in group:
+                    out[j] = -out[j]
 
     for edge, users in edges.items():
         if len(users) == 2:
@@ -132,6 +173,49 @@ def _continue_face_sides(
             if out[i] * out[j] * (-1 if up_i == up_j else 1) < 0:
                 return out, edge
     return out, None
+
+
+def _faces_inside_out(
+    corners: list[list[int]],
+    points: list[np.ndarray],
+    signs: list[int],
+) -> bool:
+    """Whether faces oriented by *signs* point into what they wrap around.
+
+    ``False`` for a sheet (every face within 90 degrees of the mean
+    direction) whose connectivity normals agree, and for a flat one.
+    """
+    # Fan triangles, each with the sign of its face.
+    tri = np.array([
+        (p[0], p[i], p[i + 1]) for p in points for i in range(1, len(p) - 1)])
+    sign = np.array([
+        s for p, s in zip(points, signs) for _ in range(len(p) - 2)])
+    area = 0.5 * sign[:, None] * np.cross(
+        tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    size = np.linalg.norm(area, axis=1)
+    mean = area.sum(axis=0)
+    if len(set(signs)) == 1 and np.all(
+            area @ mean > 1e-6 * size * np.linalg.norm(mean)):
+        return False
+
+    # Volume between the faces and the centre of their rim: what they
+    # enclose, or with a flat rim what they and a flat lid enclose.
+    rim: dict[tuple[int, int], int] = {}
+    ends: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
+    for cn, p, s in zip(corners, points, signs):
+        for i, a in enumerate(cn):
+            b = cn[i - 1]
+            edge = (min(a, b), max(a, b))
+            rim[edge] = rim.get(edge, 0) + (s if a < b else -s)
+            ends[edge] = (p[i], p[i - 1])
+    free = np.array([ends[e] for e, net in rim.items() if net])
+    if len(free):
+        weight = np.linalg.norm(free[:, 1] - free[:, 0], axis=1)
+        centre = np.average(free.mean(axis=1), axis=0, weights=weight)
+    else:
+        centre = tri[0, 0]
+    volume = float(np.sum(area * (tri[:, 0] - centre))) / 3.0
+    return volume < -1e-6 * float(size.sum()) ** 1.5
 
 
 class LoadsComposite(_DeclarationsMixin):
@@ -1039,10 +1123,24 @@ class LoadsComposite(_DeclarationsMixin):
 
         A face with volume on both sides (a plate or joint plane inside
         a solid, an interface) or on none (a free part of a plate) has
-        no outward of its own.  It continues the side of the one-sided
-        faces it is connected to within *faces*, across the edges that
-        exactly two of them share, so one surface is loaded one way.
-        If it reaches none, it keeps its connectivity normal.
+        no outward of its own.  So that one surface is loaded one way:
+
+        1. It continues the side of the one-sided faces it is connected
+           to within *faces*, across the edges that exactly two of them
+           share.
+        2. A face between two volumes, only one of which has one-sided
+           faces in *faces*, points away from that volume.
+        3. The remaining faces are oriented together, per connected
+           surface, and per pair of volumes where they are separate
+           parts of one interface.  A surface that wraps around
+           something points **away from what it encloses**, whatever the
+           connectivity or the volume numbering: all of the interface of
+           an inclusion, or its base and sides, or its base and top.
+           "Wraps" means that some face turns 90 degrees or more from the
+           mean direction, or that the connectivity normals disagree.
+           Any other surface (a plate, the interface between two layers)
+           keeps its connectivity normal.  A flat one whose connectivity
+           normals disagree takes the first face's.
 
         This is the "physical outward" used by
         :meth:`apeGmsh.mesh._mesh_editing._Editing._classify_face_side`
@@ -1064,9 +1162,10 @@ class LoadsComposite(_DeclarationsMixin):
             Length-``len(faces)`` list of length-3 unit vectors, or
             ``None`` when there are no 3-D elements in the model
             (caller should fall back to the connectivity normal).
-            Warns when connected one-sided faces have their volumes on
-            opposite sides of the surface: each still takes its own
-            side, so a uniform pressure on them partly cancels.
+            Warns when neighbouring faces end up on opposite sides of
+            the surface, as connected one-sided faces do when their
+            volumes are: each still takes its own side, so a uniform
+            pressure on them partly cancels.
         """
         import gmsh
 
@@ -1086,8 +1185,9 @@ class LoadsComposite(_DeclarationsMixin):
                 node_coord_cache[nid] = v
             return v
 
-        # node_id -> list of (centroid, corner_node_set)
-        adjacency: dict[int, list[tuple[np.ndarray, frozenset[int]]]] = {}
+        # node_id -> list of (centroid, corner_node_set, volume tag)
+        adjacency: dict[
+            int, list[tuple[np.ndarray, frozenset[int], int]]] = {}
         for vd, vt in vol_ents:
             try:
                 etypes, _, enodes_list = gmsh.model.mesh.getElements(vd, vt)
@@ -1106,15 +1206,14 @@ class LoadsComposite(_DeclarationsMixin):
                     pts = np.array([_coord(nid) for nid in corner_ids])
                     centroid = pts.mean(axis=0)
                     cset = frozenset(corner_ids)
-                    entry = (centroid, cset)
+                    entry = (centroid, cset, int(vt))
                     for nid in corner_ids:
                         adjacency.setdefault(nid, []).append(entry)
 
         normals: list[np.ndarray] = []
         corners: list[list[int]] = []
-        # +1: outward is the connectivity normal, -1: its opposite,
-        # 0: volume on both sides of the face, or on none.
-        signs: list[int] = []
+        # Volumes behind and ahead of each face, along that normal.
+        sides: list[tuple[set[int], set[int]]] = []
         for face in faces:
             # tri3/tri6 or quad4/quad8/quad9 (see _target_faces_full)
             cn = [int(n) for n in face[:3 if len(face) in (3, 6) else 4]]
@@ -1124,10 +1223,11 @@ class LoadsComposite(_DeclarationsMixin):
             nn = float(np.linalg.norm(n_conn))
             n_conn = n_conn / nn if nn > 1e-12 else np.array([0.0, 0.0, 1.0])
 
-            sides: set[int] = set()
+            behind: set[int] = set()
+            ahead: set[int] = set()
             seen: set[frozenset[int]] = set()
             for nid in cn:
-                for centroid, cset in adjacency.get(nid, []):
+                for centroid, cset, vol in adjacency.get(nid, []):
                     if cset in seen:
                         continue
                     seen.add(cset)
@@ -1137,12 +1237,14 @@ class LoadsComposite(_DeclarationsMixin):
                             [_coord(n) for n in shared], axis=0) - centroid
                         if float(np.linalg.norm(d)) < 1e-30:
                             continue
-                        sides.add(1 if float(np.dot(n_conn, d)) >= 0.0 else -1)
+                        (behind if float(np.dot(n_conn, d)) >= 0.0
+                         else ahead).add(vol)
             normals.append(n_conn)
             corners.append(cn)
-            signs.append(sides.pop() if len(sides) == 1 else 0)
+            sides.append((behind, ahead))
 
-        signs, clash = _continue_face_sides(corners, signs)
+        points = [np.array([_coord(n) for n in cn]) for cn in corners]
+        signs, clash = _continue_face_sides(corners, points, sides)
         if clash is not None:
             import warnings
             where = np.mean([_coord(n) for n in clash], axis=0)
@@ -1155,9 +1257,7 @@ class LoadsComposite(_DeclarationsMixin):
                 f"a traction with an explicit direction.",
                 stacklevel=3,
             )
-        # A face that reached no one-sided face keeps its connectivity
-        # normal.
-        return [n if s >= 0 else -n for n, s in zip(normals, signs)]
+        return [n if s > 0 else -n for n, s in zip(normals, signs)]
 
     def _target_elements(self, target, source: str = "auto"):
         """Resolve *target* to ``(element_ids, connectivity_rows, dim)``.
