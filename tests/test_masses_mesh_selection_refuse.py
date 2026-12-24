@@ -169,6 +169,77 @@ def test_a_selection_shadowing_a_part_refuses_and_a_rename_cures_it(part):
     assert _masses(part).total_mass() == pytest.approx(2.0, rel=1e-12)
 
 
+@pytest.mark.parametrize("n_parts", (1, 2, 3))
+def test_the_rename_cures_a_part_on_a_partitioned_mesh_too(part, n_parts):
+    """partition() moves the mesh to new entities; the part names the old."""
+    part.mesh.partitioning.partition(n_parts)
+    tag = _select(part, 3, "blk")
+    _mass(part, "volume", "blk")
+    with pytest.raises(ValueError, match="for a part, rename the selection"):
+        _masses(part)
+    part.mesh_selection.set_name(3, tag, "blk_sel")
+    assert _masses(part).total_mass() == pytest.approx(2.0, rel=1e-12)
+
+
+@pytest.fixture
+def two_parts(g):
+    """Two unit cubes that share the face x = 1, with a PG on it."""
+    for i, name in enumerate(("left", "right")):
+        with g.parts.part(name):
+            g.model.geometry.add_box(i, 0, 0, 1, 1, 1)
+    g.parts.fragment_all()
+    shared = [t for d, t in gmsh.model.getEntities(2)
+              if abs(gmsh.model.occ.getCenterOfMass(d, t)[0] - 1) < 1e-6]
+    assert len(shared) == 1
+    g.physical.add_surface(shared, name="Shared")
+    g.mesh.sizing.set_global_size(0.5)
+    g.mesh.generation.generate(dim=3)
+    return g
+
+
+@pytest.mark.parametrize("reduction", REDUCTIONS)
+@pytest.mark.parametrize("n_parts", (1, 3))
+def test_partitioning_does_not_change_the_mass(two_parts, n_parts, reduction):
+    """Parts and raw tags, each verb: the unpartitioned mesh is the oracle.
+
+    The cuts between partitions add elements of their own, which take no
+    mass, and the face the two parts share is counted once per declaration.
+    """
+    g = two_parts
+    shared = [(2, int(t)) for t in g.physical.entities("Shared")]
+    solids = gmsh.model.getEntities(3)
+    curve, point = gmsh.model.getEntities(1)[0], gmsh.model.getEntities(0)[0]
+    declarations = [
+        lambda: _mass(g, "volume", "left", reduction=reduction),
+        lambda: _mass(g, "surface", "left", reduction=reduction),
+        lambda: _mass(g, "line", "left", reduction=reduction),
+        lambda: _mass(g, "volume", tag=solids, reduction=reduction),
+        lambda: _mass(g, "surface", tag=shared, reduction=reduction),
+        lambda: _mass(g, "line", tag=[curve], reduction=reduction),
+        lambda: g.masses.point(tag=shared, mass=1.0),
+        lambda: g.masses.point(tag=[curve], mass=1.0),
+        lambda: g.masses.point(tag=[point], mass=1.0),
+    ]
+
+    def records():
+        out = []
+        for declare in declarations:
+            g.masses.mass_defs.clear()
+            declare()
+            out.append(_masses(g))
+        return out
+
+    want = records()
+    # the left cube, both cubes, and the shared unit face
+    assert [want[i].total_mass() for i in (0, 3, 4)] == pytest.approx(
+        [2.0, 4.0, 2.0])
+    g.mesh.partitioning.partition(n_parts)
+    for before, after in zip(want, records(), strict=True):
+        np.testing.assert_array_equal(after.node_ids(), before.node_ids())
+        np.testing.assert_allclose(
+            after.mass_array(), before.mass_array(), rtol=1e-12)
+
+
 # ---------------------------------------------------------------------
 # After the refusal: nothing half-applied
 # ---------------------------------------------------------------------
@@ -263,9 +334,58 @@ def test_a_point_mass_with_no_node_refuses(cube, target):
         _masses(cube)
 
 
+@pytest.fixture
+def loaded_shell(cube, tmp_path):
+    """A from_h5 session of the cube, meshed in 2-D only."""
+    gmsh.model.mesh.clear()
+    cube.mesh.generation.generate(dim=2)
+    path = tmp_path / "shell.h5"
+    cube.mesh.queries.get_fem_data().to_h5(str(path))
+    return apeGmsh.from_h5(str(path))
+
+
+@pytest.mark.parametrize("target", (BODY, "cube", [], ()))
+def test_a_point_mass_with_no_node_refuses_after_from_h5(loaded_shell, target):
+    """There the mass is applied at the call, and resolve() never runs."""
+    with pytest.raises(ValueError, match="g.masses.point found no mesh nodes"):
+        loaded_shell.masses.point(target, mass=1.0)
+    assert loaded_shell.masses.mass_defs == []
+    assert len(loaded_shell.mesh.queries.get_fem_data().nodes.masses) == 0
+
+
+@pytest.mark.parametrize("target", (99999, [1, 99999], [(0, 99999)]))
+def test_a_point_mass_on_an_unknown_node_refuses_after_from_h5(
+        loaded_shell, target):
+    with pytest.raises(ValueError, match=r"not in the mesh: \[99999\]"):
+        loaded_shell.masses.point(target, mass=1.0)
+    assert loaded_shell.masses.mass_defs == []
+    assert len(loaded_shell.mesh.queries.get_fem_data().nodes.masses) == 0
+
+
+def test_a_live_session_still_refuses_at_get_fem_data(cube):
+    """It extracts again, so the call never refuses, cached snapshot or not."""
+    gmsh.model.mesh.clear()
+    cube.mesh.generation.generate(dim=2)
+    cube.mesh.queries.get_fem_data()
+    cube.masses.point("Later", mass=1.0)
+    with pytest.raises(KeyError, match="Mass target 'Later' not found"):
+        cube.mesh.queries.get_fem_data()
+    _select(cube, 2, "Later")
+    masses = cube.mesh.queries.get_fem_data().nodes.masses
+    assert masses.total_mass() == len(gmsh.model.mesh.getNodes()[0])
+
+
 # ---------------------------------------------------------------------
 # Unchanged: these pass on main too
 # ---------------------------------------------------------------------
+
+def test_a_point_mass_after_from_h5_still_applies(loaded_shell):
+    loaded_shell.masses.point(FACE, mass=1.0)
+    loaded_shell.masses.point([1], mass=2.0)
+    fem = loaded_shell.mesh.queries.get_fem_data()
+    face = fem.nodes.select(FACE).ids
+    assert fem.nodes.masses.total_mass() == len(face) + 2.0
+
 
 @pytest.mark.parametrize("dim", (0, 1, 2, 3))
 def test_a_point_mass_still_takes_a_selection(cube, dim):

@@ -11,3 +11,7 @@ mass without a word. They now raise a `ValueError` that names the target, as the
 - `g.masses.point` takes a selection as before, and puts its whole `mass` at every node.
 - Any other mass whose target has no mesh nodes or elements to take it also raises, for example `g.masses.volume` on a
   surface tag, or on a volume when only the 2-D mesh was generated. It gave zero mass before.
+- A mass on a part or a raw `(dim, tag)` now works after `g.mesh.partitioning.partition()`. It gave zero mass before,
+  except `g.masses.point` on a part.
+- In a session loaded with `apeGmsh.from_h5`, `g.masses.point` raises at the call if its target has no mesh nodes, or
+  if a node number is not in the mesh. Before, the first gave zero mass and the second a mass on a missing node.

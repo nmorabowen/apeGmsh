@@ -38,6 +38,7 @@ from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
 from apeGmsh._kernel.record_sets import MassSet
 from apeGmsh._kernel.records._masses import MassRecord
 
+from ._compose_errors import is_kernelless_session
 from ._declarations import _DeclarationsMixin
 
 
@@ -116,6 +117,29 @@ def _refuse_derive_rotational(value) -> None:
         f"rigid body's own node, with g.masses.point(..., mass=, "
         f"rotational=); its docstring shows how."
     )
+
+
+def _add_partition_entities(dts: list[tuple]) -> list[tuple]:
+    """*dts* plus the partition entities that now hold their mesh.
+
+    ``gmsh.model.mesh.partition`` moves the mesh of each entity to new
+    partition entities.  Physical groups and labels follow it; a part and a
+    raw tag still name the emptied entity.  Without partitions *dts* comes
+    back as it is.
+    """
+    import gmsh
+    from apeGmsh.mesh._fem_extract import _source_entity
+
+    if not gmsh.model.getNumberOfPartitions():
+        return dts
+    named = set(dts)
+    moved: dict[tuple, list[tuple]] = {}
+    for dim in {d for d, _ in dts}:
+        for _, tag in gmsh.model.getEntities(dim):
+            if (dim, tag) not in named:
+                source = (dim, _source_entity(dim, tag))
+                moved.setdefault(source, []).append((dim, tag))
+    return [e for dt in dts for e in (dt, *moved.get(dt, ()))]
 
 
 class MassesComposite(_DeclarationsMixin):
@@ -208,7 +232,9 @@ class MassesComposite(_DeclarationsMixin):
     A ``KeyError`` is raised if no source has the name, and a
     ``ValueError`` if the target has no mesh nodes or elements to take
     the mass.  Both come from :meth:`Mesh.queries.get_fem_data`; an
-    unknown name also stops :meth:`Mesh.generation.generate`.
+    unknown name also stops :meth:`Mesh.generation.generate`.  In a
+    session loaded with ``apeGmsh.from_h5`` the mesh already exists, so
+    :meth:`point` raises both at the call.
 
     Examples
     --------
@@ -632,7 +658,42 @@ class MassesComposite(_DeclarationsMixin):
                 f"{type(defn).__name__} does not support "
                 f"reduction={defn.reduction!r}.  Supported: {list(cfg.keys())}"
             )
+        if isinstance(defn, PointMassDef) \
+                and is_kernelless_session(self._parent):
+            self._refuse_massless_point(defn)
         return self._declare(defn)
+
+    def _refuse_massless_point(self, defn: PointMassDef) -> None:
+        """Refuse a point mass on no node of a ``from_h5`` session's mesh.
+
+        The chain-phase router applies the mass at the call and
+        :meth:`resolve` never runs, so the check cannot wait for it.
+        """
+        from apeGmsh._kernel.resolvers._chain_phase_router import (
+            _resolve_target_to_node_ids,
+            _UnroutableTarget,
+        )
+        from apeGmsh._kernel.resolvers._source import FEMDataSource
+
+        source = FEMDataSource(self._parent._fem)
+        try:
+            nodes = _resolve_target_to_node_ids(source, defn.target)
+        except _UnroutableTarget:
+            return  # _declare refuses it, with the router's own message
+        if len(nodes) == 0:
+            raise ValueError(
+                f"Mass target {defn.target!r} gives no mass: "
+                f"g.masses.point found no mesh nodes on it. Check the "
+                f"target, and that the saved mesh has elements of its "
+                f"dimension."
+            )
+        missing = nodes[~np.isin(nodes, source.node_ids())]
+        if len(missing):
+            raise ValueError(
+                f"Mass target {defn.target!r} names nodes that are not in "
+                f"the mesh: {missing[:10].tolist()}. In a from_h5 session "
+                f"a number, or the tag of a (0, tag) pair, is a node id."
+            )
 
     def validate_pre_mesh(self) -> None:
         """Validate every registered mass's target can be resolved.
@@ -692,7 +753,7 @@ class MassesComposite(_DeclarationsMixin):
             accepts="g.masses.point accepts a mesh selection, and puts "
                     "its whole mass at every node.",
         )
-        return dts
+        return _add_partition_entities(dts)
 
     def _target_nodes(self, target, node_map, all_nodes,
                       source: str = "auto") -> set[int]:
@@ -721,7 +782,7 @@ class MassesComposite(_DeclarationsMixin):
 
         import gmsh
         nodes: set[int] = set()
-        for d, t in dts:
+        for d, t in _add_partition_entities(dts):
             try:
                 nt, _, _ = gmsh.model.mesh.getNodes(
                     dim=int(d), tag=int(t),
