@@ -1402,10 +1402,9 @@ class PartsRegistry(_PartsFragmentationMixin):
                     f"became of it is not known, because it bounded another "
                     f"entity. Put it in a physical group or a label: they "
                     f"follow it.")
+        self._refuse_emptied(inst)
         if not inst._shapes:
-            raise ValueError(f"{what}: " + (
-                f"{inst._emptied_by} left nothing of the part."
-                if inst._emptied_by else "the part has no entities."))
+            raise ValueError(f"{what}: the part has no entities.")
         lost = [s for s in inst._shapes if s.lost or not model.has(s)]
         if not lost:
             return [s.entity for s in inst._shapes], None, ""

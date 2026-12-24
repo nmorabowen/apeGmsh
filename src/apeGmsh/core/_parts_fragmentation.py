@@ -139,6 +139,9 @@ def parts_told(session: Any, inputs: Iterable[DimTag], by: str,
         yield told
         return
     given = [(int(d), int(t)) for d, t in inputs]
+    if op in ("fuse", "remove") and not (
+            set(given) <= set(gmsh.model.getEntities())):
+        gmsh.model.occ.synchronize()
     near = parts._before(given, op)
     sides: dict[DimTag, list[DimTag]] = {}
     before: set[DimTag] = set()
@@ -159,8 +162,6 @@ def parts_told(session: Any, inputs: Iterable[DimTag], by: str,
 def _read_sides(entities: list[DimTag],
                 sides: dict[DimTag, list[DimTag]]) -> None:
     """Put what bounds *entities*, and what bounds that, in *sides*."""
-    if not set(entities) <= set(gmsh.model.getEntities()):
-        gmsh.model.occ.synchronize()
     while entities:
         for d, t in entities:
             sides[d, t] = [(d - 1, int(b)) for b in
@@ -238,7 +239,6 @@ class _PartsFragmentationMixin:
         for s in near:
             s.lost = not model.has(s)
         if op == "fuse":
-            gmsh.model.occ.synchronize()
             for s in near:
                 if s.entity in reach and s.form is not None and not s.lost:
                     s.point = _point_in(s.entity, s.form)
@@ -282,6 +282,8 @@ class _PartsFragmentationMixin:
                     new += dict.fromkeys(r for r in result if r[0] == e[0])
         top = max(d for d, _ in table)
         for inst in self._instances.values():
+            if inst._emptied_by and not inst._shapes:
+                continue
             self._remap_entities(inst.entities, table, op)
             shapes: dict[Any, _Shape] = {}
             for s in inst._shapes:
@@ -340,6 +342,7 @@ class _PartsFragmentationMixin:
                 if r[0] == e[0] and (f := model.form(r))]
             into = [r for r, f in every if f.holds(form)]
             if len(into) > 1 and shape.point is not None:
+                gmsh.model.occ.synchronize()
                 into = [r for r in into if gmsh.model.isInside(*r, shape.point)]
             # surfaces and curves that are fused can stay apart
             pieces = [(r, f) for r, f in every
@@ -354,17 +357,30 @@ class _PartsFragmentationMixin:
     @staticmethod
     def _remap_entities(entities: dict[int, list[int]],
                         table: dict[DimTag, list[DimTag]], op: str) -> None:
+        out: dict[int, list[int]] = {}
         for d in sorted(entities, reverse=True):
-            new: list[int] = []
+            out.setdefault(d, [])
             for t in entities[d]:
                 for nd, nt in table.get((d, t), [(d, t)]):
-                    if nd == d:
-                        new.append(nt)
-                    elif nt not in entities.setdefault(nd, []):
-                        entities[nd].append(nt)
-            entities[d] = new
-            if op == "remove" and not new:
-                del entities[d]
+                    # what a removal leaves can be in the list already
+                    if nd == d or nt not in out.setdefault(nd, []):
+                        out[nd].append(nt)
+        if op == "remove":
+            out = {d: list(dict.fromkeys(ts)) for d, ts in out.items() if ts}
+        # A part that remove() left nothing of keeps its list, as a name that
+        # the verbs know.  They raise then: see _refuse_emptied().
+        if out or op != "remove":
+            entities.clear()
+            entities.update(out)
+
+    def _refuse_emptied(self, *instances: "Instance") -> None:
+        """Raise for a part that an operation left nothing of.  A tag in its
+        list can be that of a new shape."""
+        for inst in instances:
+            if inst._emptied_by and not inst._shapes:
+                raise ValueError(
+                    f"Target {inst.label!r}: {inst._emptied_by} left nothing "
+                    f"of the part.")
 
     def _reap_consumed_metadata(self, input_ents: list[DimTag]) -> None:
         """Pop ``model._metadata`` entries for fragment inputs OCC
@@ -542,6 +558,7 @@ class _PartsFragmentationMixin:
         """
         inst_a = self._instances[label_a]
         inst_b = self._instances[label_b]
+        self._refuse_emptied(inst_a, inst_b)
 
         if dim is not None:
             # Legacy explicit-dim path: both Parts must own entities
@@ -652,6 +669,7 @@ class _PartsFragmentationMixin:
             )
 
         instances = [self._instances[lbl] for lbl in labels]
+        self._refuse_emptied(*instances)
 
         # ── Auto-detect common dimension ────────────────────────────
         if dim is None:

@@ -53,6 +53,7 @@ class InstanceEdit:
         boundary entities follow their parents under OCC transforms,
         so we don't need to enumerate them.
         """
+        self._registry._refuse_emptied(self._inst)
         if not self._inst.entities:
             return []
         top_dim = max(self._inst.entities)
@@ -238,7 +239,7 @@ class InstanceEdit:
         self._require_alive("delete")
         all_dimtags = [
             (d, t) for d, ts in self._inst.entities.items() for t in ts
-        ]
+        ] if self._inst._shapes else []
         if all_dimtags:
             with self._told(all_dimtags, "delete", "remove"):
                 gmsh.model.occ.remove(all_dimtags, recursive=True)
@@ -284,6 +285,7 @@ class InstanceEdit:
             If ``label`` is empty.
         """
         self._require_alive("copy")
+        self._registry._refuse_emptied(self._inst)
         if not isinstance(label, str) or not label:
             raise ValueError("copy() requires a non-empty `label=` argument.")
 
