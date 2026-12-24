@@ -22,8 +22,11 @@ from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
 from apeGmsh.assembly import Assembly
 from apeGmsh.core._compose_errors import ChainPhaseError
 from apeGmsh.core._target_mesh import TargetMesh, TargetWithoutElementsWarning
+from apeGmsh.interop.stko import read_scd
+from apeGmsh.interop.stko.translate_mesh import build_mesh
 from apeGmsh.mesh import _fem_extract
 from apeGmsh.opensees import apeSees
+from tests.interop.test_stko_translate_mesh import _write_scd
 
 # No test here may meet the warning, except those that expect it.
 pytestmark = pytest.mark.filterwarnings(
@@ -521,11 +524,12 @@ def test_every_mass_warns_once(g, frame):
         "Mass target 'Frame'", f"Mass target [(1, {lines[2]})]"]
 
 
-def test_a_point_without_a_node_refuses(g, frame):
+def test_a_point_is_complete_with_its_node_and_refuses_without(g, frame):
     """The beam's right end is in no element of the file, so has no node.
 
-    The column's ends have a node and no element.  After partition() Gmsh
-    does not know which node that is.
+    The column's ends have a node and no element.  Nothing can be missing
+    there, so no warning, which this file turns into an error.  After
+    partition() Gmsh does not know which node that is.
     """
     p, _ = frame
     pair = [(0, p[3]), (0, p[2])]
@@ -535,8 +539,14 @@ def test_a_point_without_a_node_refuses(g, frame):
         assert "Curve" not in str(exc.value)
     support = _point_mass_nodes(g, meshdim=1, pg="Support")
     assert len(support) == 1
-    with _warns([(0, p[1])], f"Point {p[1]}"):
-        assert len(_point_mass_nodes(g, meshdim=1, tag=[(0, p[1])])) == 1
+    ids, xyz, _ = gmsh.model.mesh.getNodes()
+    at = {tuple(c): int(n) for n, c in zip(ids, xyz.reshape(-1, 3))}
+    foot, head = at[0, 0, 0], at[0, 0, 3]
+    for tags, nodes in ((p[:1], [foot]), (p[1:2], [head]),
+                        ([p[0], p[1], p[3]], [foot, head, *support])):
+        assert not len(gmsh.model.mesh.getElements(0, tags[0])[0])
+        assert _point_mass_nodes(
+            g, meshdim=1, tag=[(0, t) for t in tags]) == sorted(nodes)
 
     g.mesh.partitioning.partition(2)
     assert _point_mass_nodes(g, meshdim=1, pg="Support") == support
@@ -715,6 +725,27 @@ def test_entities_that_own_no_node_give_those_of_their_elements(g, n_parts):
     for dt, nodes in (((2, surface), [1, 2, 3, 4, 5, 6]),
                       ((1, curve), [1, 2, 3]), ((0, point), [3])):
         assert _point_mass_nodes(g, 2, tag=[dt]) == nodes
+
+
+@pytest.mark.parametrize("n_parts", (0, 2, 3))
+def test_the_curve_and_point_groups_of_an_stko_import(g, tmp_path, n_parts):
+    """The import does not say which points bound a curve, and a node belongs
+    to one entity only.  The nodes are those of the document's elements, drawn
+    in ``test_stko_translate_mesh.py``."""
+    build_mesh(g, read_scd(_write_scd(tmp_path / "model.scd")))
+    want = {
+        "Beam|Col": [1, 7], "Columns.edges": [1, 7],
+        "All.edges": [1, 2, 3, 4, 5, 6, 7], "cond:1:base.edges": [1, 2, 3],
+        "Columns.vertices": [7], "All.vertices": [1, 3, 4, 6, 7],
+        "Master": [10], "cond:1:base.vertices": [1],
+        "rd:2:10:master": [10], "rd:2:10:slaves": [2, 5],
+    }
+    assert set(want) == {gmsh.model.getPhysicalName(d, t) for d in (0, 1)
+                         for _, t in gmsh.model.getPhysicalGroups(d)}
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+    for name, nodes in want.items():
+        assert _point_mass_nodes(g, meshdim=None, pg=name) == nodes, name
 
 
 @pytest.mark.parametrize("n_parts", (0, 2))

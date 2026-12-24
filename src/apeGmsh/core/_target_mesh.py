@@ -15,7 +15,8 @@ plain mesh and on a partitioned one.  Asking Gmsh with
 An entity can lack elements although the mesh has its dimension: it was never
 meshed, or the ``.msh`` file it came from does not have them.  It raises
 ``ValueError``.  Only :meth:`TargetMesh.nodes` on a plain mesh takes the nodes
-that Gmsh gives and warns, unless the entity is a point without a node.
+that Gmsh gives and warns.  There a point that has its node is complete, so it
+does not warn, and a point without a node raises.
 """
 from __future__ import annotations
 
@@ -69,7 +70,8 @@ class TargetMesh:
 
         In first-seen order without partitions, and ascending with them.
         An entity without elements raises with partitions and warns without
-        them (module docstring).  A curve without length gives its end node.
+        them; for a point see the module docstring.  A curve without length
+        gives its end node.
         """
         named = self._named(dts, what)
         # A volume of a 2-D mesh has no elements, and its faces do.
@@ -89,9 +91,10 @@ class TargetMesh:
         for d, t in meshed:
             if _meshed(d, t):
                 blocks.extend(gmsh.model.mesh.getElements(d, t)[2])
-            elif d == 0 and not len(gmsh.model.mesh.getNodes(
-                    0, t, returnParametricCoord=False)[0]):
-                raise _refusal(what, d, t)
+            elif d == 0:
+                if not len(gmsh.model.mesh.getNodes(
+                        0, t, returnParametricCoord=False)[0]):
+                    raise _refusal(what, d, t)
             elif not _no_length(d, t):
                 bare.append((d, t))
         if bare:

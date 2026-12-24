@@ -30,9 +30,10 @@ mass without a word. They now raise a `ValueError` that names the target, as the
   `Mesh.SaveAll` is set.
   - `g.masses.line`, `surface` and `volume` now raise and name it. They left out its share without a word: two unit
     faces, one of them without elements, gave 1 instead of 2. **Run a model like that again.**
-  - `g.masses.point` on a mesh without partitions takes the nodes that Gmsh gives, as before, and now warns once per mass
-    with `TargetWithoutElementsWarning` that nodes may be missing. The warning names the entity and the cure. After
-    `partition()` it raises, because Gmsh no longer knows those nodes.
+  - `g.masses.point` on a mesh without partitions takes the nodes that Gmsh gives, as before, and now warns with
+    `TargetWithoutElementsWarning` that nodes may be missing. The warning names the entity and the cure. A point that
+    has its node is complete, and gives no warning. After `partition()` the mass raises instead, also for such a point,
+    because Gmsh no longer knows those nodes.
   - `g.masses.point` raises for a point that has no node, with or without partitions.
   - The curve at the pole of a sphere or the tip of a cone never has elements. It is accepted without a warning in a
     model that has its geometry. In a mesh read from a `.msh` file it is like any other curve without elements: leave it

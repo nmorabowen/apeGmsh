@@ -214,7 +214,8 @@ class MassesComposite(_DeclarationsMixin):
     meshed, or not in the ``.msh`` file that was read).  In that last
     case :meth:`point` raises only on a partitioned mesh, or for a point
     without a node.  Otherwise it takes the nodes that Gmsh gives and
-    warns with ``TargetWithoutElementsWarning`` that some may be missing.
+    warns with ``TargetWithoutElementsWarning`` that some may be missing,
+    but not for a point that has its node, which is complete.
     Both errors come from :meth:`Mesh.queries.get_fem_data`; an unknown name
     also stops :meth:`Mesh.generation.generate`.  In a session loaded
     with ``apeGmsh.from_h5`` the mesh already exists, so :meth:`point`
@@ -286,8 +287,9 @@ class MassesComposite(_DeclarationsMixin):
         On a physical group, a label or a raw tag these are the nodes of
         the target's elements: on its boundary, inside, and on lines or
         points embedded in it.  An entity without elements gives the nodes
-        that Gmsh knows, with a ``TargetWithoutElementsWarning``; on a
-        partitioned mesh it raises, and so does a point without a node.
+        that Gmsh knows, with a ``TargetWithoutElementsWarning`` unless it is
+        a point, which is complete with its node; on a partitioned mesh it
+        raises, and so does a point without a node on any mesh.
         On a part given by name they are the mesh nodes in its bounding box,
         and elements are not checked.
 

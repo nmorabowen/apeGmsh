@@ -93,11 +93,13 @@ unless `Mesh.SaveAll` is set. Then:
 
 - `line`, `surface` and `volume` raise a `ValueError` that names the entity,
   because its share of the mass would be lost.
-- `point` takes the nodes that Gmsh gives and warns once per mass
-  (`TargetWithoutElementsWarning`) that nodes may be missing. On a partitioned
-  mesh it raises, because Gmsh no longer knows those nodes. It also raises, on
-  any mesh, for a point that has no node. A part given by its name is not
-  checked: `point` takes all mesh nodes in the part's bounding box.
+- `point` takes the nodes that Gmsh gives and warns
+  (`TargetWithoutElementsWarning`) that nodes may be missing. A point that has
+  its node is complete, and gives no warning. On a partitioned mesh `point`
+  raises instead, also for such a point, because Gmsh no longer knows those
+  nodes. It also raises, on any mesh, for a point that has no node. A part given
+  by its name is not checked: `point` takes all mesh nodes in the part's bounding
+  box.
 - The curve at the pole of a sphere or the tip of a cone never has elements. It
   is accepted without a warning in a model that has its geometry. In a mesh read
   from a `.msh` file it is treated like any other curve without elements: leave
