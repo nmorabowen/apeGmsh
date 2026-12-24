@@ -1089,6 +1089,9 @@ def test_a_field_already_at_r_max_is_kept_and_warned(tmp_path, r_max) -> None:
     assert len(log) == 2 and not last.rescaled
     (only,) = [w.message for w in got if isinstance(w.message, AdaptMeasuredBudgetWarning)]
     assert only.measured_count == last.n_elements > 1.2 * 300
+    # g.mesh.adapt says once that the budget is out of reach: the field the
+    # driver reads the bound from is not reported.
+    assert [type(w.message) for w in got].count(AdaptBudgetWarning) == 1
     params = rows(tmp_path)[1]["params"]
     assert params["rescaled"] is False
     assert params["budget_ratio"] == pytest.approx(last.n_elements / 300)
