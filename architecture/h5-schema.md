@@ -1324,7 +1324,12 @@ Everything else is an explicit **`-1`**:
   holds (an element a side pass mints with no declaration); and a tagless
   call with no declaration open, such as a ghost replay (ADR 0027 INV-2),
   whose row the `/opensees/decls/rows` column claims afterwards;
-- the `ledger` verbs' dropped calls, which write no row.
+- the `ledger` verbs' dropped calls (`contact`, `contact_plane`,
+  `contact_surface`, `embedded_node`), which write no row. A `refuse` verb
+  has no run at all, because its call raises `H5RefusedVerb`:
+  `equalDOF_mixed`, and from #1841 `modal_properties`, `eigen_feast`,
+  `modal_response_history` and `response_spectrum_analysis`, whose output is
+  a run-time result and not part of the model.
 
 A node that two `s.zero_velocities` records of one stage name is zeroed
 once, so its `set_node_vel` / `set_node_accel` calls are the first

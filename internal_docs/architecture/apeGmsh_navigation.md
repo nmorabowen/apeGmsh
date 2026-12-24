@@ -1314,8 +1314,8 @@ All `@dataclass` **[def]**:
 - `MassDef` — common base: `kind`, `target`, `name`, `reduction` ("lumped"|…), `target_source`, `dofs`.
 - `PointMassDef(MassDef)` — `mass`, `rotational`.
 - `LineMassDef(MassDef)` — `linear_density`, `rotational`.
-- `SurfaceMassDef(MassDef)` — `areal_density`, `rotational`, `derive_rotational`.
-- `VolumeMassDef(MassDef)` — `density`, `rotational`, `derive_rotational`.
+- `SurfaceMassDef(MassDef)` — `areal_density`, `rotational`.
+- `VolumeMassDef(MassDef)` — `density`, `rotational`.
 
 #### `_kernel/records/_masses.py`
 - `MassRecord` **[record]** — `@dataclass(slots=True)`: `node_id`, `mass` (6-tuple), `name`; carries a `tag_rewrite_spec` **[ClassVar]**.
@@ -1341,7 +1341,6 @@ Module-level helpers:
   - `.resolve_point_consistent(self, defn, node_set)`
   - `.resolve_line_consistent(self, defn, edges)`
   - `._hrz_distribute(self, accum, conn, m_elem, gmsh_code, dofs, rot)`
-  - `._hrz_distribute_derived(self, accum, conn, rho, m_elem, gmsh_code, dofs)`
   - `.resolve_surface_consistent(self, defn, faces)`
   - `.resolve_volume_consistent(self, defn, elements)`
 

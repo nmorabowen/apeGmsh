@@ -341,7 +341,7 @@ def test_archival_emit_records_the_refusing_gates(tmp_path: Path) -> None:
     # row requires nothing: the requirement is value-dependent, which ADR
     # 0114 D6 keeps out of ``@requires`` until K4 moves typed fork verbs
     # onto the command channel. Only fork *verbs* (contact, embedded,
-    # eigen_feast, profiler, ...) reach it today.
+    # profiler, ...) reach it today.
     assert stamp.requires == ()
     assert "ladruno_up_solver" in stamp.solve_refusals
     with pytest.raises(BridgeError, match="'ladruno_up_solver'.*fails closed"):

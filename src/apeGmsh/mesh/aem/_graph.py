@@ -60,6 +60,7 @@ class BlockGraph:
     interface_springs: np.ndarray    # (ni,)
     interface_materials: np.ndarray  # (ni,) position in ``material_names``
     interface_clipped: np.ndarray    # (ni,) bool: bonded without shared mesh nodes
+    interface_grid: np.ndarray       # (ni,) bool: in a grid, so its shear springs use 2G
 
     crossing_interfaces: np.ndarray  # (nr,) interface position
     crossing_bars: np.ndarray        # (nr,) position in ``bar_names``

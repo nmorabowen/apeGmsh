@@ -43,6 +43,22 @@ def wall_mesh(nx: int, ny: int, lx: float, ly: float, *, triangles: bool = False
     return FEMData.from_arrays(xy, {"quad4": quads}, groups=groups, node_groups=ends)
 
 
+def frame_mesh(h: float = 0.25) -> FEMData:
+    """A column one cell wide and four high, under a beam 4 x 2 cells.
+
+    Square cells of side ``h``, all in ``Wall``. The faces inside the column are
+    those below ``3.5 * h``.
+    """
+    cells = [(0, y) for y in range(4)] + [(x, y) for x in range(4) for y in (4, 5)]
+    at: dict[tuple[int, int], int] = {}
+    quads = np.array([[at.setdefault((x + a, y + b), len(at) + 1)
+                       for a, b in ((0, 0), (1, 0), (1, 1), (0, 1))] for x, y in cells])
+    xy, ids = h * np.array(list(at), float), np.arange(1, len(at) + 1)
+    return FEMData.from_arrays(
+        xy, {"quad4": quads}, groups={"Wall": np.arange(1, len(cells) + 1)},
+        node_groups={"Base": ids[xy[:, 1] == 0.0], "Top": ids[xy[:, 1] == 6 * h]})
+
+
 def seam_mesh(*spans: tuple[float, float], turn: float = 0.0,
               origin: tuple[float, float] = (0.0, 0.0)) -> FEMData:
     """A 1 x 0.5 quad and, on its top face, one quad over each span of it.
@@ -62,7 +78,7 @@ def seam_mesh(*spans: tuple[float, float], turn: float = 0.0,
 
 def wall(fem: FEMData, *, material: Concrete | Elastic = CONCRETE, bars: bool = False,
          bar_area: float = 2.0e-4, steel: Steel = STEEL,
-         supports: dict[str, tuple[int, int, int]] | None = None,
+         supports: dict[str, tuple[int, int, int]] | None = None, keep_bars: bool = False,
          units: str | None = "N_m_s") -> tuple[apeSees, Blocks]:
     ops = apeSees(fem, units=units, _artifacts=False)
     ops.model(ndm=2, ndf=3)
@@ -72,7 +88,7 @@ def wall(fem: FEMData, *, material: Concrete | Elastic = CONCRETE, bars: bool = 
         blocks = ops.aem.blocks(
             [AEMRegion("Wall", material="concrete", density=RHO, thickness=T)],
             materials={"concrete": material, "steel": steel},
-            supports={"Base": (1, 1, 1)} if supports is None else supports,
+            supports={"Base": (1, 1, 1)} if supports is None else supports, keep_bars=keep_bars,
             bars=[AEMBar([(0.05, 0.05), (0.05, ly - 0.05)], bar_area, "steel")] if bars else [])
     return ops, blocks
 

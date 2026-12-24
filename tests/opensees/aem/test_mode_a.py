@@ -17,6 +17,7 @@ import pytest
 
 from apeGmsh.mesh.aem import AEMMeshWarning, AEMRegion, build_block_graph
 from apeGmsh.mesh.aem._mesher2d import faces_on
+from apeGmsh.mesh.FEMData import FEMData
 from apeGmsh.opensees import OpenSeesModel, apeSees
 from apeGmsh.opensees._internal.aem_file import AEMFile
 from apeGmsh.opensees._internal.aem_gate import AEMUnweldedWarning
@@ -25,7 +26,9 @@ from apeGmsh.opensees._internal.replay_types import ReplaySlotTypeWarning
 from apeGmsh.opensees.aem import ALL_AEM, Blocks, Concrete, Elastic, Steel
 from apeGmsh.opensees.emitter import live
 
-from ._walls import CONCRETE, ELASTIC, RHO, STEEL, T, E, G, chain, seam_mesh, wall, wall_mesh
+from ._walls import (
+    CONCRETE, ELASTIC, RHO, STEEL, T, E, G, chain, frame_mesh, seam_mesh, wall, wall_mesh,
+)
 
 
 def _deck(ops: apeSees, folder: Path, name: str = "case.tcl") -> list[str]:
@@ -189,6 +192,22 @@ def test_a_bonded_seam_is_not_a_free_face(spans: tuple[tuple[float, float], ...]
         wall(fem, supports={"Seam": (1, 1, 1)})
 
 
+def test_a_short_seam_at_a_sharp_corner_leaves_the_other_edge_whole() -> None:
+    """Both ends of the seam are within the bond tolerance of the slanted edge,
+    but the seam runs along the edge below it."""
+    long, short = 1.0, 4.0e-4
+    xy = np.array([
+        (0.0, 0.5), (long, 0.5), (long, 0.521),  # a triangle with a corner of 1.2 degrees
+        (0.0, 0.5 - short), (short, 0.5 - short), (short, 0.5), (0.0, 0.5)])
+    fem = FEMData.from_arrays(
+        xy, {"tri3": np.array([[1, 2, 3]]), "quad4": np.array([[4, 5, 6, 7]])},
+        groups={"Wall": [1, 2]}, node_groups={"Base": [4, 5], "Slant": [1, 3], "Under": [1, 2]})
+    _, blocks = wall(fem)
+    for group, length in (("Slant", math.hypot(long, 0.021)), ("Under", long - short)):
+        ((_, force),) = blocks.face_loads(group, (0.0, -1.0e5))
+        assert force[1] == pytest.approx(-1.0e5 * T * length, rel=1e-9), group
+
+
 def test_an_open_seam_is_loaded_on_both_sides() -> None:
     fem = seam_mesh((0.0, 0.5), (0.5, 1.0))
     with warnings.catch_warnings():
@@ -231,6 +250,16 @@ def test_the_time_step_counts_the_whole_dowel(weight: float) -> None:
     w2 = max(axial / mass, np.linalg.eigvalsh(k / np.sqrt(np.outer(m, m)))[-1])
     assert w2 > axial / mass  # the dowel is in the governing motion
     assert blocks.time_step() == pytest.approx(2.0 / math.sqrt(w2), rel=1e-6)
+
+
+def test_the_time_step_counts_2g_in_a_grid() -> None:
+    """In a wide grid of squares the fastest motion is every block spinning alike:
+    four faces of stiffness ``2 G T`` slip, so ``w^2 = 24 G / (rho h^2)``. The
+    step leaves some room, so ``G = E`` here: at ``E / 2`` it hides a missing 2."""
+    h = 0.1
+    _, blocks = wall(wall_mesh(8, 8, 8 * h, 8 * h), material=Elastic(E=E, G=E), supports={})
+    limit = 2.0 / math.sqrt(24.0 * E / (RHO * h**2))
+    assert 0.7 * limit < blocks.time_step() <= limit
 
 
 def test_the_time_step_without_shear_stiffness_is_quiet() -> None:
@@ -279,6 +308,31 @@ def test_g6_the_model_file_carries_the_deck_tags(tmp_path: Path, route: str) -> 
             CONCRETE.mu, 0.25, 0.1, 1.0e-4, 0.002, CONCRETE.Gf, CONCRETE.w_sep)
         assert tuple(f["INTERFACES/REBARS/MAT_PARAMS"][0]) == STEEL.row()
         assert len(f["INTERFACES/REBARS/IFACE_IDX"]) == 2
+
+
+@pytest.mark.parametrize("keep_bars", [False, True])
+@pytest.mark.parametrize("route", ["tcl", "py"])
+def test_the_deck_and_the_model_file_agree_on_2g_face_by_face(
+    tmp_path: Path, route: str, keep_bars: bool,
+) -> None:
+    ops, _ = wall(frame_mesh(0.25), bars=True, keep_bars=keep_bars)
+    deck = tmp_path / f"case.{route}"
+    getattr(ops, route)(str(deck))
+    rows = [re.findall(r"[^\s,'()]+", line) for line in deck.read_text(encoding="utf-8").splitlines()
+            if "LadrunoAEMInterface2D" in line]
+    # Only the three faces inside the column, which is one block wide, keep G.
+    level = np.array([(float(r[6]) + float(r[8])) / 2.0 for r in rows])
+    grid = np.array(["-gridShear" in r for r in rows])
+    assert np.array_equal(grid, level > 3.5 * 0.25) and (~grid).sum() == 3
+    # The engine doubles G itself, and the bars keep their own.
+    assert {float(r[r.index("-G") + 1]) for r in rows} == {G}
+    assert {tuple(map(float, r[r.index("-rebar") + 6:][:8])) for r in rows if "-rebar" in r} == {
+        STEEL.row()}
+    with h5py.File(tmp_path / "case.aem.h5") as f:
+        assert f["INTERFACES/ID"][:].tolist() == [int(r[2]) for r in rows]
+        assert f["INTERFACES/FLAGS"][:].tolist() == [
+            (4 if g else 0) + (0 if keep_bars else 2) for g in grid]
+        assert set(f["INTERFACES/MAT_PARAMS"][:, 1]) == {G}
 
 
 def test_a_foreign_model_file_stops_the_deck_too(tmp_path: Path) -> None:
