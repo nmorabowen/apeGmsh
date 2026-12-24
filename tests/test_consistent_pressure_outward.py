@@ -18,9 +18,11 @@ import gmsh
 import numpy as np
 import pytest
 
+from apeGmsh import apeGmsh
 from apeGmsh._kernel.defs.loads import SurfaceLoadDef
 from apeGmsh._kernel.resolvers._load_resolver import LoadResolver
 from apeGmsh.core.LoadsComposite import PressureDirectionWarning
+from apeGmsh.mesh.FEMData import FEMData
 
 P = 2.0
 
@@ -244,22 +246,47 @@ def _press_silently(g, target, dim=3):
         return _press(g, target, dim)
 
 
-def test_extruded_slab_base_is_pushed_into_the_slab(g):
-    """Convex, yet the source face of an extrusion has its connectivity
-    normal into the body: the sign of its consistent pressure changed."""
+def _extruded_base(g, size, height, recombined=False):
+    """Square slab at z = 0, meshed dim=3; its base (PG 'Base') has its
+    connectivity normal along +z, into the slab."""
     occ = gmsh.model.occ
-    base = occ.addRectangle(0, 0, 0, 4, 4)
-    occ.extrude([(2, base)], 0, 0, 0.5)
+    base = occ.addRectangle(0, 0, 0, size, size)
+    occ.extrude([(2, base)], 0, 0, height)
     occ.synchronize()
     gmsh.model.addPhysicalGroup(
         3, [t for _, t in gmsh.model.getEntities(3)], name="Body")
     gmsh.model.addPhysicalGroup(2, [base], name="Base")
+    if recombined:
+        for _, c in gmsh.model.getBoundary([(2, base)], oriented=False):
+            gmsh.model.mesh.setTransfiniteCurve(c, 4)
+        gmsh.model.mesh.setTransfiniteSurface(base)
+        gmsh.model.mesh.setRecombine(2, base)
     g.mesh.sizing.set_global_size(1.0)
     g.mesh.generation.generate(dim=3)
+
+
+def test_extruded_slab_base_is_pushed_into_the_slab(g):
+    """Convex, yet the source face of an extrusion has its connectivity
+    normal into the body: the sign of its consistent pressure changed."""
+    _extruded_base(g, 4, 0.5)
     _, recs = _press_silently(g, "Base")
     for red in REDUCTIONS:
         np.testing.assert_allclose(
             _total(recs[red]), [0.0, 0.0, P * 16.0], atol=1e-9)
+
+
+def test_pyramid14_solid_orients_its_faces(g):
+    """A recombined face on a volume of tetrahedra is backed by pyramids.
+    At order 2 they are pyramid14, which is not in the element topology
+    table either: the tributary pressure used to pull."""
+    _extruded_base(g, 2, 1, recombined=True)
+    g.mesh.generation.set_order(2)
+    assert 14 in gmsh.model.mesh.getElementTypes(3)
+    assert len(g.loads._target_faces("Base")[0]) == 4
+    _, recs = _press_silently(g, "Base")
+    for red in REDUCTIONS:
+        np.testing.assert_allclose(
+            _total(recs[red]), [0.0, 0.0, P * 4.0], atol=1e-9)
 
 
 def test_prism18_solid_orients_its_faces(g):
@@ -536,3 +563,85 @@ def test_only_analysed_solids_count(g):
     g.loads._clear_declarations()
     with pytest.warns(PressureDirectionWarning, match="on both sides"):
         _press(g, "Plane", dim=3)
+
+
+def test_shell_taken_from_a_cad_volume(tmp_path):
+    """The base of a meshed box, analysed as a shell.  By hand, P * A = 8:
+    tributary pushes into the CAD volume (+z), consistent against the
+    element normal (-z).  The file that ``end()`` writes holds the volume,
+    so there both push into it."""
+    path = tmp_path / "m.h5"
+    with apeGmsh(model_name="shell", save_to=path) as g:
+        _extruded_base(g, 2, 1)
+        fem, recs = _press_silently(g, "Base", dim=2)
+        assert {t.name for t in fem.elements.types} == {"tri3"}
+    saved = FEMData.from_h5(str(path))
+    for red, analysed in (("tributary", 8.0), ("consistent", -8.0)):
+        np.testing.assert_allclose(
+            _total(recs[red]), [0.0, 0.0, analysed], atol=1e-9)
+        np.testing.assert_allclose(
+            _total(_records(saved, red)), [0.0, 0.0, 8.0], atol=1e-9)
+
+
+def _direction_warnings(caught):
+    return [str(w.message) for w in caught
+            if issubclass(w.category, PressureDirectionWarning)]
+
+
+@pytest.mark.parametrize("extracted", [True, False])
+def test_autosave_warns_only_of_a_pressure_not_yet_resolved(
+        tmp_path, extracted):
+    """A shell wall between two CAD volumes is silent at dim=2, and the
+    volumes that ``end()`` adds were not analysed.  A pressure that nothing
+    resolved before ``end()`` still gets its warning there."""
+    g = apeGmsh(model_name="wall", save_to=tmp_path / "m.h5")
+    g.begin()
+    try:
+        _plane_with_boxes(g, [BELOW, ABOVE])
+        g.loads.surface.pressure("Plane", magnitude=P)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            if extracted:
+                g.mesh.queries.get_fem_data(dim=2)
+                assert _direction_warnings(caught) == []
+    finally:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            g.end()
+    assert (tmp_path / "m.h5").exists()
+    said = _direction_warnings(caught)
+    assert len(said) == (0 if extracted else 1), said
+
+
+def test_explicit_extraction_with_the_volumes_still_warns(tmp_path):
+    """Only the autosave is exempt: the user asked for these solids, by
+    ``get_fem_data()`` or by ``g.save()``."""
+    with apeGmsh(model_name="wall", save_to=tmp_path / "m.h5") as g:
+        _plane_with_boxes(g, [BELOW, ABOVE])
+        g.loads.surface.pressure("Plane", magnitude=P)
+        g.mesh.queries.get_fem_data(dim=2)
+        with pytest.warns(PressureDirectionWarning, match="on both sides"):
+            g.mesh.queries.get_fem_data()
+        g.loads.surface.pressure("Plane", magnitude=P)
+        g.mesh.queries.get_fem_data(dim=2)
+        with pytest.warns(PressureDirectionWarning, match="on both sides"):
+            g.save()
+
+
+def test_each_definition_is_seen_under_the_default_filter(g):
+    """Python prints one text once per line of code, so the text tells the
+    definitions apart: by case, by name and by magnitude."""
+    _plane_with_boxes(g, [BELOW, ABOVE])
+    with g.loads.case("dead"):
+        g.loads.surface.pressure("Plane", magnitude=P)
+        g.loads.surface.pressure("Plane", magnitude=3.0)
+        g.loads.surface.pressure("Plane", magnitude=P, name="soil")
+    with g.loads.case("live"):
+        g.loads.surface.pressure("Plane", magnitude=P)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("default")
+        g.mesh.queries.get_fem_data(dim=3)
+    said = _direction_warnings(caught)
+    assert len(said) == 4, said
+    assert ["'live'" in t for t in said] == [False, False, False, True]
+    assert ["'soil'" in t for t in said] == [False, False, True, False]

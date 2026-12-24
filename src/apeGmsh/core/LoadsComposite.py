@@ -163,8 +163,9 @@ class LoadsComposite(_DeclarationsMixin):
     def __init__(self, parent: "_ApeGmshSession") -> None:
         self._parent = parent
         self.load_defs: list[LoadDef] = []
-        # Said once per definition: the autosave of end() resolves again.
-        self._direction_warned: list[tuple[LoadDef, str]] = []
+        # What each resolved pressure was told about its direction
+        # (``None``: nothing), so that the same text is not repeated.
+        self._direction_said: list[tuple[LoadDef, str | None]] = []
         self.load_records: list[LoadRecord] = []
         self._active_case: str = "default"
         # Dimension-indexed verb namespaces (ADR 0050).
@@ -1124,6 +1125,11 @@ class LoadsComposite(_DeclarationsMixin):
         connectivity (``None``) for the consistent one.  A
         :class:`PressureDirectionWarning` says so, except for a shell with
         no solid behind it whose faces are all pushed the same way.
+
+        The autosave of ``end()`` takes every dimension, so a shell model
+        cut from CAD volumes has solids there that were not analysed.  It
+        does not warn about a pressure that an extraction of the user has
+        already resolved.
         """
         faces = self._target_faces(
             defn.target, source=getattr(defn, "target_source", "auto"))
@@ -1136,6 +1142,7 @@ class LoadsComposite(_DeclarationsMixin):
             outwards = [n * s for n, (s,) in zip(normals, sides)]
             n_solids_turn = self._n_opposed(faces, vector_areas, outwards)
             if not n_solids_turn:
+                self._direction_said.append((defn, None))
                 return outwards
 
         used = (self._face_outward_normals(faces)
@@ -1153,22 +1160,25 @@ class LoadsComposite(_DeclarationsMixin):
         elif not n_both and not n_none:
             why.append(f"{n_solids_turn} have their solid on the opposite "
                        f"side to that of a neighbouring face")
+        text = None
         if why:
+            named = f" {defn.name!r}" if defn.name else ""
             text = (
-                f"surface.pressure on target {defn.target!r} "
+                f"surface.pressure{named} of magnitude {defn.magnitude} on "
+                f"target {defn.target!r} in case {defn.pattern!r} "
                 f"({defn.reduction} reduction): the direction is not clear. "
                 f"Of its {len(faces)} faces, {'; '.join(why)}. The load is "
                 f"applied with the same result as in earlier versions. Check "
                 f"the direction of its resultant. If the target is flat, "
                 f"g.loads.surface.traction on the same target, with "
                 f"vector=(tx, ty, tz), lets you give the direction.")
-            if not any(d is defn and t == text
-                       for d, t in self._direction_warned):
+            said = [t for d, t in self._direction_said if d is defn]
+            if text not in said and not (said and self._parent._autosaving):
                 import warnings
                 # user -> get_fem_data -> from_gmsh -> _from_gmsh -> resolve
                 # -> _resolve_surface_* -> here
                 warnings.warn(text, PressureDirectionWarning, stacklevel=7)
-                self._direction_warned.append((defn, text))
+        self._direction_said.append((defn, text))
         return used
 
     @staticmethod
@@ -2003,8 +2013,14 @@ class _SurfaceLoads:
         the direction it always had, which depends on the mesh, and a
         :class:`PressureDirectionWarning` asks you to check the resultant.
         For a flat target, :meth:`traction` takes the direction from its
-        vector.  A shell with no solid behind it is pushed against the
-        normal of its elements.
+        vector.
+
+        Only the solids in the analysis count.  A shell with none behind it
+        is pushed against the normal of its elements, with one exception:
+        if the shell is a face of a CAD volume that is meshed but not
+        analysed (``get_fem_data(dim=2)``), the tributary reduction pushes
+        into that volume.  The two reductions can then have opposite signs,
+        without a warning.
 
         This holds for the nodal form.  ``target_form="element"`` records
         the magnitude on each face element and does not look at the solids.

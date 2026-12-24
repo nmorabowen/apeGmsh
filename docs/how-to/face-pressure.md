@@ -50,8 +50,7 @@ ops.run()
   orientation. Sign: positive `magnitude` pushes *into* the face.
 - **Which side a pressure pushes from.** Where every face has a solid
   behind it, on one side only, positive pressure pushes into that solid: an
-  outer face, a cavity wall, the lip of a crack. A shell with no solid
-  behind it is pushed against the normal of its elements. The direction is
+  outer face, a cavity wall, the lip of a crack. The direction is
   not clear on a face between two solids, on a surface that is only partly
   backed by a solid, or where neighbouring faces are pushed from opposite
   sides, as on shells whose normals disagree. The load is then applied with
@@ -60,6 +59,16 @@ ops.run()
   `g.loads.surface.traction` with the vector you want removes the doubt.
   This is for the default nodal form: `target_form="element"` only stores
   the magnitude on each face element, and does not look at the solids.
+- **Pressure on shells.** Only the solids in the analysis count. A shell
+  with none behind it is pushed against the normal of its elements. The
+  exception is a shell that is a face of a CAD volume, when the volume is
+  meshed but left out with `get_fem_data(dim=2)`: the default reduction
+  pushes into that volume, and `reduction="consistent"` pushes against the
+  element normal. The two can have opposite signs, and nothing warns.
+  The `model.h5` that `g.end()` writes on its own holds every dimension,
+  volumes included, so with `consistent` its load can have the opposite sign
+  to the one you analysed. To save the analysed model, call `fem.to_h5(path)`
+  on the `fem` you extracted.
 - **Loads are opt-in — no double-count trap.** A surface load on
   `g.loads.*` does **not** auto-emit; it reaches the deck only when a
   pattern imports its case with `p.from_model(case)`. The deck is
