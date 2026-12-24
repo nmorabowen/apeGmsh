@@ -3714,7 +3714,13 @@ against whatever mesh exists now — which is also why load targets are
 names (labels, physical groups, part labels, mesh selections), never raw
 Gmsh tags. Point loads read a mesh selection; line, surface and body loads do
 not, whether it is a node set or an element set, and refuse it by name. Give
-those a physical group, a label or a part. A typo in a target name doesn't wait until resolution to bite:
+those a physical group, a label or a part.</p>
+<p>A target means the same after <code>g.mesh.partitioning.partition()</code> as before it:
+the load goes to the nodes and elements of the target, and lines and points
+embedded in a face belong to that face. Only the direction of a normal load can
+change, in <a href="../../api/loads/#target-identification">two cases</a>. A target that
+has no mesh to take the load raises an error; it does not give a zero load.</p>
+<p>A typo in a target name doesn't wait until resolution to bite:
 targets are validated when <code>g.mesh.generation.generate(...)</code> runs, before
 any expensive mesh work.</p>
 <p>The verbs are indexed by the dimension of what they act on, so the API
@@ -3822,10 +3828,10 @@ not an error.</p>
 <code>ρ·g</code> into a body-force vector yourself, you write the physics:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="n">g</span><span class="o">.</span><span class="n">loads</span><span class="o">.</span><span class="n">gravity</span><span class="p">(</span><span class="s2">"concrete_columns"</span><span class="p">,</span> <span class="n">density</span><span class="o">=</span><span class="mi">2400</span><span class="p">)</span>   <span class="c1"># g defaults to (0, 0, -9.81)</span>
 </span></code></pre></div>
-<p>Two things about it are easy to trip on. First, gravity targets must be
-<strong>volumes</strong> — aimed at a surface or curve it resolves to zero records,
-because self-weight of a shell belongs on the shell section's thickness
-and density, not on a load. Second, both <code>g</code> and <code>density</code> are
+<p>Two things about it are easy to trip on. First, gravity targets are
+<strong>volumes</strong>, or the surfaces of a plane model, where the load is per unit
+area. Aimed at a curve it raises an error. For a shell, include the thickness
+in <code>density</code>. Second, both <code>g</code> and <code>density</code> are
 unit-sensitive: a kg-mm-s model wants <code>g=(0, 0, -9810)</code>, and a density in
 g/cm³ instead of kg/m³ is a silent factor-of-a-thousand error. The cheap
 insurance against both is the same sanity check tributary reduction makes
