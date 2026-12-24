@@ -59,6 +59,13 @@ not have them, nodes may be missing. A verb that needs nodes then warns with
 `TargetWithoutElementsWarning`, and raises on a partitioned mesh. A verb that
 needs faces or segments, such as `tie` for its master, always raises.
 
+A curve built by hand is the exception: a node that its elements use, but that
+you put on another entity, stays out of it. `partition()` can move such a node
+onto the curve, and then it comes back. In a mesh that does not record the ends
+of its curves (a `.msh` file of version 2.2, the STKO import), an end node on
+another entity looks the same. The verbs take it, except for the slave curve of
+`contact`, `contact_plane` and `interface`, which misses it without a warning.
+
 Then the third stage happens without you: the typed `apeSees(fem)` bridge reads
 those records and **emits the solver commands automatically** — `equalDOF`,
 `rigidLink`, `rigidDiaphragm`, the `ASDEmbeddedNodeElement` penalty elements,
