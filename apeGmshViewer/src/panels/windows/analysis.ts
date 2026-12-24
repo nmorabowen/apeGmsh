@@ -38,21 +38,21 @@ import { dtText, handleOf, stepsText } from "./stages.ts";
 import type { WindowView } from "./view.ts";
 
 /** A declaration, and whether go-to-source can reach it (else why not). */
-export interface DeclLink {
+interface DeclLink {
   key: string;
   label: string;
   source: string | null;
   why: string | null;
 }
 
-export interface ParamLine {
+interface ParamLine {
   field: string;
   text: string;
   ref: DeclLink | null;
 }
 
 /** One member of the chain: its role, token, declaration and parameters by field name. */
-export interface ChainPart {
+interface ChainPart {
   /** `system`, `numberer`, `constraints`, `integrator`, `algorithm`, `test`, `analysis` */
   role: string;
   /** the archive attribute it is read from (`handler` for the constraints handler) */
@@ -65,7 +65,7 @@ export interface ChainPart {
   note: string | null;
 }
 
-export interface ChainCard {
+interface ChainCard {
   /** `stage 0 · gravity`, or `implicit stage (unstaged deck)` */
   title: string;
   h5: string;
@@ -75,7 +75,7 @@ export interface ChainCard {
   dt: string | null;
 }
 
-export interface AnalysisModel {
+interface AnalysisModel {
   note: string | null;
   chains: ChainCard[];
 }
@@ -137,7 +137,7 @@ const JOIN_GAP = "cannot join (link not recorded for analysis calls, by design: 
 const AMBIGUOUS = "declaration ambiguous (link not recorded for analysis calls, by design: h5-schema.md /opensees/program)";
 
 /** The family's declarations all have one type and identical decl_params (and there is more than one). */
-export function identicalCandidates(cands: readonly DeclRecord[]): boolean {
+function identicalCandidates(cands: readonly DeclRecord[]): boolean {
   if (cands.length < 2) return false;
   const first = cands[0]!.params[0];
   if (!first) return false;
@@ -151,7 +151,7 @@ export function identicalCandidates(cands: readonly DeclRecord[]): boolean {
  * numbers of the chain's `<attr>_args`. The positional args are only a check;
  * nothing is displayed from them. Null when verified, else why not.
  */
-export function verifyMember(rec: DeclRecord, a: AnalysisDef, attr: string, unique: boolean): string | null {
+function verifyMember(rec: DeclRecord, a: AnalysisDef, attr: string, unique: boolean): string | null {
   const p = rec.params[0];
   if (!p) return `${JOIN_GAP}: ${rec.key} has no /opensees/decl_params row to check the order join against`;
   const args = a.attrs[`${attr}_args`];

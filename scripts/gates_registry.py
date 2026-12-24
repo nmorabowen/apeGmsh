@@ -83,7 +83,7 @@ PREAMBLE = (
 #: Shrink-only lists beside check_quirks.py, one ratchet row each.
 RATCHET_LABELS = {
     "quirks_getattr_baseline.txt": "getattr-undefined ratchet",
-    "quirks_render_allowlist.txt": "vtk-import / render-tech-import ratchet",
+    "quirks_render_allowlist.txt": "render-tech-import ratchet",
 }
 RATCHET_PURPOSE = "a count or set that may only shrink"
 RATCHET_CHANGE = "lower it freely; raising it is a maintainer gate (PROGRAM.md section 4)"

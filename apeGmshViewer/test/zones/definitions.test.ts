@@ -13,29 +13,33 @@
 // with an unknown $ tag, or a params_names that is not a list of str").
 
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
 import type { ModelFile } from "../../src/model/types.ts";
+import { analysisOf } from "../../src/panels/windows/analysis.ts";
+import { materialsOf } from "../../src/panels/windows/materials.ts";
+import { patternsOf } from "../../src/panels/windows/patterns.ts";
+import { recordersOf } from "../../src/panels/windows/recorders.ts";
 import { WINDOWS } from "../../src/panels/windows/registry.ts";
+import { stagesOf } from "../../src/panels/windows/stages.ts";
 import { openModel } from "../../src/reader/node.ts";
-import { readModel, SchemaError, type H5Module } from "../../src/reader/read.ts";
+import { emptyDefinitions, readModel, SchemaError, type H5Module } from "../../src/reader/read.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
 import { loadModel } from "../../src/state/load.ts";
 import { initialState, reduce } from "../../src/state/reduce.ts";
-import { refusalsOf, warningsOf, windowContentOf } from "../../src/state/selectors.ts";
+import { refusalsOf, warningsOf } from "../../src/state/selectors.ts";
 import { WINDOW_KINDS, type Event, type State, type WindowKind } from "../../src/state/types.ts";
 import { tree, writeTree, type Tree } from "./tree.ts";
+import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
 const h5 = h5wasm as unknown as H5Module;
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "fixtures");
 const DEFS = join(fixtures, "definitions.h5");
 const PLAIN = join(fixtures, "shoebuckle.h5");
-const dir = mkdtempSync(join(tmpdir(), "agv-defs-"));
+const dir = tempDir("agv-defs-");
 
 const model: ModelFile = await openModel(DEFS);
 const load = (m: ModelFile): State => reduce(initialState, { type: "fileLoaded", artifact: "model", load: loadModel(m, new BlobStore()) });
@@ -114,7 +118,9 @@ test("no /sequence: a typed 'not in this file' state, no error, no banner", () =
   assert.deepEqual(model.sequence, { status: "absent" });
   assert.deepEqual(state.sequence, { status: "absent" });
   assert.deepEqual(state.artifacts.model?.zones["sequence"], { status: "absent" });
-  assert.match(windowContentOf(state, "stages").note!, /no \/sequence zone/);
+  // VR5-k (#3277): the Stages window (panels/windows/stages.ts) says so; it draws from /sequence only.
+  assert.match(stagesOf(state).note!, /no \/sequence zone/);
+  assert.deepEqual(stagesOf(state).stages, []);
 });
 
 test("a pre-2.25 file (shoebuckle, opensees 2.22) has no decls and keeps its global analysis", async () => {
@@ -122,7 +128,11 @@ test("a pre-2.25 file (shoebuckle, opensees 2.22) has no decls and keeps its glo
   assert.equal(s.definitions!.decls, null);
   assert.equal(s.definitions!.analysis?.attrs["algorithm"], "KrylovNewton");
   assert.deepEqual(s.definitions!.stages, []);
-  assert.match(windowContentOf(s, "stages").note!, /^unstaged model: one implicit stage, from \/opensees\/analysis/);
+  // The Analysis window shows the one implicit stage, read from /opensees/analysis.
+  const a = analysisOf(s);
+  assert.deepEqual(a.chains.map((c) => [c.title, c.h5]), [["implicit stage (unstaged deck)", "/opensees/analysis"]]);
+  assert.equal(a.chains[0]!.parts.find((p) => p.role === "algorithm")!.token, "KrylovNewton");
+  assert.match(stagesOf(s).note!, /no \/sequence zone/);
 });
 
 // ---- the window frame's registry and the window rows -----------------------
@@ -142,28 +152,37 @@ test("openWindow / closeWindow drive the open set; an unknown kind is refused", 
   assert.throws(() => reduce(s, { type: "openWindow", window: "nope" as WindowKind }), /not a window kind/);
 });
 
-test("each window's rows, with the decls each joins", () => {
-  const rows = (k: WindowKind) => windowContentOf(state, k).rows;
-  assert.deepEqual(rows("stages").map((r) => r.title), ["0 · gravity", "1 · push"]);
-  assert.deepEqual(rows("analysis").map((r) => [r.section, r.title]), [["stage 0 · gravity", "Static · LoadControl · Newton"], ["stage 1 · push", "Transient · Newmark · Newton"]]);
-  assert.deepEqual(rows("patterns").map((r) => [r.section, r.title, r.declKey]), [
-    ["global", "Plain_1", "opensees/pattern/#1"],
-    ["stage 0 · gravity", "gravity", "opensees/pattern/gravity"],
-    ["stage 1 · push", "push", "opensees/pattern/push"],
-    ["time series", "Linear_1", "opensees/timeSeries/#1"],
-    ["time series", "ramp", "opensees/timeSeries/ramp"],
-    ["time series", "Linear_3", "opensees/timeSeries/#2"],
+// VR5-k (#3277): each window's own content builder, the one its view draws from.
+test("each window's content, with the decls each joins", () => {
+  // Analysis: one chain per stage, titled by the stage (/opensees/stages/stage_NNN/analysis).
+  const tok = (c: ReturnType<typeof analysisOf>["chains"][number], role: string) => c.parts.find((p) => p.role === role)!.token;
+  assert.deepEqual(analysisOf(state).chains.map((c) => [c.title, [tok(c, "analysis"), tok(c, "integrator"), tok(c, "algorithm")].join(" · ")]), [
+    ["stage 0 · gravity", "Static · LoadControl · Newton"],
+    ["stage 1 · push", "Transient · Newmark · Newton"],
   ]);
-  assert.deepEqual(rows("recorders").map((r) => [r.section, r.title, r.declKey]), [["global", "mpco_0", "opensees/recorder/#1"], ["stage 0 · gravity", "crown", "opensees/recorder/crown"]]);
-  const mats = rows("materials");
+  const pm = patternsOf(state);
+  assert.deepEqual(pm.sections.flatMap((x) => x.patterns.map((p) => [p.stage, p.h5, p.self?.key ?? null])), [
+    ["global", "/opensees/patterns/Plain_1", "opensees/pattern/#1"],
+    ["stage 0 · gravity", "/opensees/stages/stage_000/patterns/Plain_2", "opensees/pattern/gravity"],
+    ["stage 1 · push", "/opensees/stages/stage_001/patterns/Plain_3", "opensees/pattern/push"],
+  ]);
+  assert.deepEqual(pm.series.map((x) => [x.h5, x.self?.key ?? null]), [
+    ["/opensees/time_series/Linear_1", "opensees/timeSeries/#1"],
+    ["/opensees/time_series/Linear_2", "opensees/timeSeries/ramp"],
+    ["/opensees/time_series/Linear_3", "opensees/timeSeries/#2"],
+  ]);
+  assert.deepEqual(recordersOf(state).entries.map((r) => [r.section, r.handle, r.declKey]), [["global", "#1", "opensees/recorder/#1"], ["stage 0 · gravity", "crown", "opensees/recorder/crown"]]);
   // With /opensees/decls, the app keys every object by the archive's own key.
-  assert.deepEqual(mats.map((r) => [r.section, r.declKey, r.select]), [["uniaxialMaterial", M, M], ["section", S, S]]);
-  assert.match(mats[0]!.detail, /ASDSteel1D tag 1 · E=200000000000 · fy=375000000/);
+  const mats = materialsOf(state).groups.flatMap((g) => g.rows);
+  assert.deepEqual(mats.filter((r) => r.kind === "uniaxialMaterial" || r.kind === "section").map((r) => [r.kind, r.declKey, r.path]), [["uniaxialMaterial", M, M], ["section", S, S]]);
+  const steel = mats[0]!;
+  assert.deepEqual([steel.type, steel.tag], ["ASDSteel1D", 1]);
+  assert.deepEqual(steel.numbers.filter(([f]) => f === "E" || f === "fy"), [["E", 2e11], ["fy", 3.75e8]]);
 });
 
 test("a window row that is a declaration selects it through the store", () => {
-  const row = windowContentOf(state, "materials").rows[0]!;
-  const e: Event = { type: "select", pick: { decl: row.select!, at: null, nodes: null } };
+  const row = materialsOf(state).groups.find((g) => g.kind === "uniaxialMaterial")!.rows[0]!;
+  const e: Event = { type: "select", pick: { decl: row.path, at: null, nodes: null } };
   assert.deepEqual(reduce(state, e).selection.decls, [M]);
 });
 
@@ -262,6 +281,22 @@ test("the synthetic base file reads (so each case below fails on its one defect)
   assert.deepEqual(m.opensees!.definitions.decls!.records.map((r) => r.params.length), [1, 1]);
 });
 
+test("an /opensees zone with none of the optional groups reads as emptyDefinitions(), and a group the file holds changes its own field only", () => {
+  const none = { decls: null, analysis: null, timeSeries: [], patterns: [], recorders: [], bcs: { fix: null, mass: null }, stages: [], embeddedRebar: null, program: null };
+  // The reader starts from emptyDefinitions(): what a synthetic model declares is what a file with a bare zone reads as.
+  assert.deepEqual(read(file("bare.h5", {})).opensees!.definitions, none);
+  assert.deepEqual(emptyDefinitions(), none);
+  // Its own object each call: one model's read does not fill another's in.
+  assert.notEqual(emptyDefinitions().bcs, emptyDefinitions().bcs);
+  assert.notEqual(emptyDefinitions().stages, emptyDefinitions().stages);
+  const one = read(file("one-recorder.h5", { recorders: { Node_1: { attrs: { type: "Node", kind: "typed" } } } })).opensees!.definitions;
+  assert.deepEqual(one.recorders.map((r) => [r.groupName, r.type]), [["Node_1", "Node"]]);
+  assert.deepEqual({ ...one, recorders: [] }, none);
+  const staged = read(file("one-stage.h5", { stages: { stage_000: { attrs: { name: "a" } } } })).opensees!.definitions;
+  assert.deepEqual(staged.stages.map((s) => s.name), ["a"]);
+  assert.deepEqual({ ...staged, stages: [] }, none);
+});
+
 const MALFORMED: [string, Tree, RegExp][] = [
   ["an unknown $ tag", { decls: decls(), decl_params: params({ params: ['{"factor": {"$expr": "2*x"}}', "{}"] }) }, /\/opensees\/decl_params\/params\[0\]\.factor carries the unknown tag\(s\) \["\$expr"\]/],
   ["a $decl to an undeclared key", { decls: decls(), decl_params: params({ params: ["{}", '{"series": {"$decl": "opensees/timeSeries/#9"}}'] }) }, /params\[1\]\.series references "opensees\/timeSeries\/#9", which \/opensees\/decls does not declare/],
@@ -324,7 +359,9 @@ test("/sequence 1.0.0 present: read into the store, flat tables with their sourc
   assert.equal(m.sequence.changes.rows.length, 1);
   const s = load(m);
   assert.deepEqual(s.artifacts.model?.zones["sequence"], { status: "ready", version: "1.0.0" });
-  assert.equal(windowContentOf(s, "stages").note, "the model declares no stage; /sequence 1.0.0: 2 stages, 1 changes");
+  // The Stages window reads the zone (not "absent", not "refused"); this hand-made /sequence/stages
+  // has only order, name and source, so the window names the first column it lacks.
+  assert.equal(stagesOf(s).note, "/sequence/stages has no 'analysis' column: the diagram cannot be drawn from this file");
   assertPlain(s.sequence, "sequence");
 });
 

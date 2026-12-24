@@ -32,11 +32,17 @@ export function mountHeader(store: Store): () => void {
   let lastArtifacts: State["artifacts"] | null = null;
   let lastResults: State["results"] | null = null;
   let lastParticles: State["particles"] | null = null;
+  let lastAem: State["aem"] | null = null;
 
   const render = (s: State, prev: State | null) => {
     const unitsKey = `${s.contour.declaredUnits ?? ""}|${s.contour.sourceUnits ?? ""}|${s.contour.targetUnits}`;
     const unitsChanged = !prev || unitsKey !== lastUnitsKey;
-    const artifactsChanged = !prev || s.artifacts !== lastArtifacts || s.results !== lastResults || s.particles !== lastParticles;
+    const artifactsChanged =
+      !prev ||
+      s.artifacts !== lastArtifacts ||
+      s.results !== lastResults ||
+      s.particles !== lastParticles ||
+      s.aem !== lastAem;
     if (!unitsChanged && !artifactsChanged) return;
 
     const summary = modelSummary(s);
@@ -45,12 +51,14 @@ export function mountHeader(store: Store): () => void {
       summary === null && (s.results !== null || (resArt !== null && resArt.status === "ready"));
     // ADR 0134 D5: a particle set opened alone has its header too: its name and the Units control.
     const setOnly = summary === null && !hasResultsOnly && s.particles?.status === "ready" && s.particles.source === "set" ? s.particles : null;
-    header.hidden = summary === null && !hasResultsOnly && setOnly === null;
+    const aemOnly = summary === null && s.aem?.status === "ready" && s.aem.stages.length > 0 ? s.aem : null;
+    header.hidden = summary === null && !hasResultsOnly && setOnly === null && aemOnly === null;
     if (header.hidden) {
       lastUnitsKey = null;
       lastArtifacts = null;
       lastResults = null;
       lastParticles = null;
+      lastAem = null;
       return;
     }
 
@@ -58,11 +66,22 @@ export function mountHeader(store: Store): () => void {
       lastArtifacts = s.artifacts;
       lastResults = s.results;
       lastParticles = s.particles;
+      lastAem = s.aem;
       if (setOnly) {
         const file = setOnly.path.split(/[\\/]/).pop() ?? setOnly.path;
         const n = setOnly.stages[0]?.counts[0] ?? 0;
         name.textContent = file;
         stats.replaceChildren(`particle set · ${n.toLocaleString()} ${n === 1 ? "particle" : "particles"}`);
+        document.title = `${file} - apeGmshViewer`;
+      } else if (aemOnly) {
+        const file = aemOnly.path.split(/[\\/]/).pop() ?? aemOnly.path;
+        const st = aemOnly.stages[aemOnly.stage] ?? aemOnly.stages[0]!;
+        const parts = [`${st.ndm}D AEM`, `${st.numBlocks.toLocaleString()} ${st.numBlocks === 1 ? "block" : "blocks"}`];
+        if (st.numInterfaces > 0) {
+          parts.push(`${st.numInterfaces.toLocaleString()} ${st.numInterfaces === 1 ? "interface" : "interfaces"}`);
+        }
+        name.textContent = file;
+        stats.replaceChildren(parts.join(" · "));
         document.title = `${file} - apeGmshViewer`;
       } else if (summary) {
         name.textContent = summary.name;

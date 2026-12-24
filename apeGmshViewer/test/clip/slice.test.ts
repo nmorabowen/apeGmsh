@@ -22,7 +22,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import type { Cut } from "../../src/state/clip.ts";
+import type { HalfSpace } from "../../src/state/clip.ts";
 import { SOLID_CORNERS, SOLID_SHAPES, sliceSolids, solidShapeOf, trimPolygon, type Slice, type Solids, type SolidShape } from "../../src/state/slice.ts";
 
 interface OracleMesh {
@@ -35,8 +35,8 @@ interface OracleMesh {
 interface OracleCase {
   mesh: SolidShape;
   case: string;
-  plane: Cut;
-  trims: Cut[];
+  plane: HalfSpace;
+  trims: HalfSpace[];
   /** vtkCutter's generic path (exact to round-off): the 1e-9 oracle */
   vtk: VtkSlice;
   /** the bare grid, where vtkCutter delegates to vtk3DLinearGridPlaneCutter (cut points up to 3e-8 off): what the Qt cap drew */
@@ -202,7 +202,7 @@ test("seam: a plane through a face two cells share makes that face once, from th
   for (const [cut, kept] of [
     [{ normal: [1, 0, 0], constant: -1 }, 2],
     [{ normal: [-1, 0, 0], constant: 1 }, 1],
-  ] as [Cut, number][]) {
+  ] as [HalfSpace, number][]) {
     const s = sliceSolids(solids, xyz, values, cut)!;
     assert.ok(Math.abs(s.area - 1) < 1e-12, `the shared face counted once (area ${s.area})`);
     assert.ok(new Set(s.cell).size === 1 && s.values!.every((v) => v === kept), `drawn in the kept cell's value ${kept}`);

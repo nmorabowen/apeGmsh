@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import type * as THREE from "three";
 import { renderPrincipal } from "../src/panels/principal.ts";
 import { PrincipalLayer } from "../src/renderer/loads.ts";
+import { synced } from "./sceneFeed.ts";
 import { ARROW, ARROW_STRIDE } from "../src/state/loads.ts";
 import { initialPrincipal } from "../src/state/reduce.ts";
 import { principalFieldOf, principalFieldsOf } from "../src/state/selectors.ts";
@@ -62,8 +63,9 @@ test("the layer: tail-anchored arrows at the 24 Gauss points, two per in-plane p
   h.store.dispatch({ type: "setPrincipal", on: true, head: "axis" });
   const d = await atStep(1, true);
   const layer = new PrincipalLayer();
+  const sync = synced(layer);
   try {
-    assert.equal(layer.sync(h.store.get(), h.blobs, null, d), true);
+    assert.equal(sync(h.store.get(), h.blobs, null, d), true);
     const g = layer.cones.geometry as THREE.InstancedBufferGeometry;
     // Plane stress: zz = 0 is one principal at every point, below the noise floor; the two in-plane ones draw.
     assert.equal(g.instanceCount, 24 * 2 * 2);
@@ -71,18 +73,20 @@ test("the layer: tail-anchored arrows at the 24 Gauss points, two per in-plane p
     const anchor = g.getAttribute("aAnchor");
     assert.ok(anchor, "the shader reads the anchor");
     for (let i = 0; i < g.instanceCount; i++) assert.equal(anchor.getX(i), 1);
-    assert.equal(layer.sync(h.store.get(), h.blobs, null, d), false, "the same step draws nothing new");
+    assert.equal(sync(h.store.get(), h.blobs, null, d), false, "the same step draws nothing new");
+    // ADR 0145 S7a: the records are written into the buffers the layer holds while they fit.
+    const records = (g.getAttribute("aTip") as THREE.InterleavedBufferAttribute).data, version = records.version;
     h.store.dispatch({ type: "setPrincipal", head: "arrow", show: [true, false, false] });
-    assert.equal(layer.sync(h.store.get(), h.blobs, null, d), true);
-    assert.ok(g !== layer.cones.geometry);
+    assert.equal(sync(h.store.get(), h.blobs, null, d), true);
+    assert.ok(layer.cones.geometry !== g || records.version > version, "the arrows are rewritten");
     const n = (layer.cones.geometry as THREE.InstancedBufferGeometry).instanceCount;
     assert.ok(n > 0 && n <= 24, `${n}: at most one p1 arrow per point`);
     // The next step is not here yet: the last arrows stay.
     h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
-    layer.sync(h.store.get(), h.blobs, null, null);
+    sync(h.store.get(), h.blobs, null, null);
     assert.equal(layer.root.visible, true);
     h.store.dispatch({ type: "setPrincipal", on: false });
-    layer.sync(h.store.get(), h.blobs, null, d);
+    sync(h.store.get(), h.blobs, null, d);
     assert.equal(layer.root.visible, false);
     assert.equal(layer.drawnPoints, 0);
   } finally {
@@ -95,8 +99,9 @@ test("picking a field that cannot draw hides the last field's arrows; the defaul
   h.store.dispatch({ type: "setPrincipal", on: true, field: null });
   const d = await atStep(1, true);
   const layer = new PrincipalLayer();
+  const sync = synced(layer);
   try {
-    assert.equal(layer.sync(h.store.get(), h.blobs, null, d), true);
+    assert.equal(sync(h.store.get(), h.blobs, null, d), true);
     assert.equal(layer.root.visible, true);
     // The same stage with one more RESULT whose only group lacks yy and xy: a field kept for its refusal.
     const s0 = h.store.get();
@@ -108,7 +113,7 @@ test("picking a field that cannot draw hides the last field's arrows; the defaul
     const picked = { ...withBad, principal: { ...withBad.principal, field: "bad" } };
     assert.deepEqual(principalFieldOf(picked)!.groups, []);
     // The effects ask for no tensor for it: the step comes back without one.
-    layer.sync(picked, h.blobs, null, { ...d, tensor: undefined });
+    sync(picked, h.blobs, null, { ...d, tensor: undefined });
     assert.equal(layer.root.visible, false, "no stress arrows left under a field that draws nothing");
     assert.equal(layer.drawnPoints, 0);
   } finally {
@@ -121,20 +126,21 @@ test("a deformed step moves the arrows' tails with the Gauss points", async () =
   h.store.dispatch({ type: "setPrincipal", on: true, head: "arrow" });
   const d = await atStep(1, true);
   const layer = new PrincipalLayer();
+  const sync = synced(layer);
   try {
-    layer.sync(h.store.get(), h.blobs, null, d);
+    sync(h.store.get(), h.blobs, null, d);
     const tails = (l: PrincipalLayer) => {
       const buf = ((l.cones.geometry as THREE.InstancedBufferGeometry).getAttribute("aTip") as THREE.InterleavedBufferAttribute).data.array as Float32Array;
       return Array.from({ length: buf.length / ARROW_STRIDE }, (_, i) => buf[i * ARROW_STRIDE + ARROW.tip]!);
     };
     const before = tails(layer);
-    // A FullPositions stand-in: every node moved +1 in x, at scale 2.
+    // A FullPositions stand-in: every node moved +1 in x, drawn at scale 2 (the scale the points are placed with is the positions').
     const ids = h.blobs.get(h.store.get().mesh!.nodes!.ids) as Float64Array;
     const column = new Map([...ids].map((id, i) => [id, i]));
     const one = new Float64Array(ids.length).fill(1), zero = new Float64Array(ids.length);
     h.store.dispatch({ type: "setDeformScale", scale: 2 } as never);
-    const full = { key: "probe", disp: { nodal: { column, rows: [one, zero, null] } } } as never;
-    layer.sync(h.store.get(), h.blobs, full, d);
+    const full = { key: "probe", scale: 2, disp: { nodal: { column, rows: [one, zero, null] } } } as never;
+    sync(h.store.get(), h.blobs, full, d);
     const after_ = tails(layer);
     const k = h.store.get().deform.scale;
     after_.forEach((x, i) => assert.ok(Math.abs(x - (before[i]! + k)) < 1e-5, `${x} vs ${before[i]} + ${k}`));

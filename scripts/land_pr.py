@@ -9,7 +9,8 @@
 The checks run in order and the first failure refuses, naming the check and
 the lesson. Check 6 requires the five required checks green on the head, and
 ``app-tests`` too when the PR changes a path that lane's filter names (APP_PATHS:
-``apeGmshViewer/`` and the pairing oracle's inputs, #2864); it is not in the ruleset. Checks 7 and 8 are ADR 0121 D4 (invariant 8): a diff that sets an
+``apeGmshViewer/`` and the pairing oracle's inputs, #2864), and ``app-capture`` when it
+changes one of CAPTURE_PATHS (the app's stills, V5); neither is in the ruleset. Checks 7 and 8 are ADR 0121 D4 (invariant 8): a diff that sets an
 ADR's Status to Accepted, in its header or in an amendment note's own Status
 line, is refused outright, and an edit to a baseline file
 (the freeze census, the retirement ledger) needs the ``human-gate`` label. The maintainer's web merge is the
@@ -39,6 +40,16 @@ green. ``live-fork`` is not a required check, so nothing else proves a new pin. 
 a PR that changes a ``ladruno_fork``-marked test, a file under ``tests/opensees/integration_ladruno/``, or a
 ``src/`` path containing ``ladruno``: those skip on the stock lanes (#2889 merged green and left ``live-fork``
 red on ``main``, #2907). No label overrides it, ``fixes-red-main`` included.
+
+Check 13 (ADR 0145 D8) guards the apeGmshViewer render contract's ratchets in
+``apeGmshViewer/scripts/adr0145-baseline.json``. A PR that changes that file is compared by VALUE: the file in
+the merge of origin/main and the PR head (``git merge-tree``, what the squash would put on main) against
+origin/main's. A count that goes up (an ``idle`` pin included), a new name in a list of ``RATCHET_NAMES``
+(``moduleState``'s, and the contract tests' exemptions: #3458), a merge that cannot be computed, or a file that
+is missing, unparseable or of another shape on either side refuses, unless the maintainer applied the
+``ratchet-ok`` label. Lowering a count or removing a name needs no label, and
+``moduleState.weak`` is not gated. A PR that adds a ratchet to the file is refused too: origin/main's copy does not
+know its key, and nothing here can say what its first value should be, so the maintainer reads it and labels.
 
 Whatever copy is invoked, the rules that run are origin/main's: ``main``
 fetches origin/main and re-executes ``git show origin/main:scripts/land_pr.py``
@@ -104,10 +115,27 @@ APP_PATHS = (
     "tests/results/user/test_user_fingerprint.py",
     "src/apeGmsh/results/_gauss_extrapolation.py",
     "examples/shoebuckle_arch.py",
+    "scripts/make_viewer_large_model.py",
     "*.ladruno",
     "tests/test_app_ladruno_pairing_oracle.py",
     "src/apeGmsh/results/readers/_ladruno_provenance.py",
 )
+#: V5 (2026-12-16): the same rule for tests.yml's `app-capture` job, the app's stills drawn on
+#: windows-latest against PNG goldens. Its filter runs the capture when the PR changes the app,
+#: the workflow, the tests, or the Python path from a still verb to the app's command line;
+#: CAPTURE_PATHS is that pathspec list, in its order (tests/test_land_pr.py asserts it).
+CAPTURE_CHECK = "app-capture"
+CAPTURE_PATHS = (
+    "apeGmshViewer/",
+    ".github/workflows/tests.yml",
+    "tests/app_capture/",
+    "src/apeGmsh/agent_view.py",
+    "src/apeGmsh/results/_app_stills.py",
+    "src/apeGmsh/results/readers/_ladruno_app.py",
+    "src/apeGmsh/results/readers/_ladruno_writer.py",
+)
+#: Each path-filtered lane check 6 adds, with its pathspec list, in the order check 6 reads them.
+LANE_PATHS = {APP_CHECK: APP_PATHS, CAPTURE_CHECK: CAPTURE_PATHS}
 PR_FIELDS = (
     "state,isDraft,baseRefName,headRefName,headRefOid,mergeable,statusCheckRollup,"
     "labels,body,closingIssuesReferences"
@@ -136,6 +164,21 @@ BASELINE = (
     "tests/lazy_import_snapshot.txt",
 )
 HUMAN_GATE = "human-gate"
+#: Check 13 (ADR 0145 D8): the apeGmshViewer render contract's ratchets, and the label that admits raising one.
+#: The shape is test/contract/baseline.ts's reader: a key it does not know, or one that is gone, refuses, so a new
+#: ratchet joins these tuples (tests/test_land_pr.py parses the committed file with `_ratchets`).
+RATCHET_FILE = "apeGmshViewer/scripts/adr0145-baseline.json"
+RATCHET_OK = "ratchet-ok"
+RATCHET_COUNTS = ("kernelImporters", "positionsImporters", "known", "requestRender")
+#: The gated name lists, `<group>.<list>` or a top-level list; `moduleState.weak` (ADR 0145 D2's
+#: allowed memo form) is read for its shape only.
+RATCHET_NAMES = (
+    "moduleState.let", "moduleState.mutable", "moduleState.memo",
+    "layerExemptions.staysUndeformed", "layerExemptions.turnsWithChord", "layerExemptions.slicesMovedSolid",
+    "layerExemptions.notAMeshOverlay", "layerExemptions.notMadeByTheRegistry",
+    "allocates", "orderByHistory",
+)
+RATCHET_UNGATED = "moduleState.weak"
 ADR_FILE = re.compile(r"architecture/decisions/\d{4}-[^/]*\.md")
 #: `scripts/adr_index.py::parse_adr` reads the Status line from the first 30 lines.
 ADR_HEADER_LINES = 30
@@ -1199,11 +1242,11 @@ def check_fork_pin(number: int, pr: dict[str, Any], rows: list[FileRow], gh: Run
     print(f"check 12: {what} changed; live-fork dispatch run {latest.get('url')} is green on {head[:12]}.")
 
 
-def _app_path(name: str) -> bool:
-    """Whether git's pathspec list APP_PATHS matches `name`: a spec matches itself and, as a
-    leading directory, everything under it; a spec with `*` is a git wildcard pathspec, whose
-    `*` also crosses `/` (`*.ladruno` matches `a/b/x.ladruno`, not `x.ladruno.bak`)."""
-    for spec in APP_PATHS:
+def _app_path(name: str, specs: tuple[str, ...] = APP_PATHS) -> bool:
+    """Whether git's pathspec list `specs` (APP_PATHS by default) matches `name`: a spec matches
+    itself and, as a leading directory, everything under it; a spec with `*` is a git wildcard
+    pathspec, whose `*` also crosses `/` (`*.ladruno` matches `a/b/x.ladruno`, not `x.ladruno.bak`)."""
+    for spec in specs:
         if "*" in spec:
             if fnmatch.fnmatchcase(name, spec):
                 return True
@@ -1213,18 +1256,103 @@ def _app_path(name: str) -> bool:
 
 
 def _required_checks(number: int, rows: list[FileRow]) -> tuple[str, ...]:
-    """Check 6's list: REQUIRED_CHECKS, plus APP_CHECK when a changed file is in
-    APP_PATHS. Both names of a rename count, and a deletion is a changed file (#2864)."""
-    app = sorted({name for row in rows for name in (row[0], row[2]) if name and _app_path(name)})
-    if not app:
-        return REQUIRED_CHECKS
-    more = f" and {len(app) - 1} more" if len(app) > 1 else ""
-    print(f"check 6: #{number} changes {app[0]}{more}, which the {APP_CHECK} lane checks; {APP_CHECK!r} is required too.")
-    return (*REQUIRED_CHECKS, APP_CHECK)
+    """Check 6's list: REQUIRED_CHECKS, plus each lane of LANE_PATHS (APP_CHECK, CAPTURE_CHECK)
+    whose pathspecs match a changed file. Both names of a rename count, and a deletion is a
+    changed file (#2864)."""
+    names = {name for row in rows for name in (row[0], row[2]) if name}
+    required = REQUIRED_CHECKS
+    for lane, specs in LANE_PATHS.items():
+        hits = sorted(name for name in names if _app_path(name, specs))
+        if not hits:
+            continue
+        more = f" and {len(hits) - 1} more" if len(hits) > 1 else ""
+        print(f"check 6: #{number} changes {hits[0]}{more}, which the {lane} lane checks; {lane!r} is required too.")
+        required = (*required, lane)
+    return required
+
+
+def _ratchets(text: str) -> tuple[dict[str, int], dict[str, set[str]]]:
+    """The baseline's counts (`idle.<fixture>` among them) and gated name lists; ValueError on any other shape."""
+
+    def keys(value: Any, expected: tuple[str, ...], where: str) -> dict[str, Any]:
+        if not isinstance(value, dict) or set(value) != set(expected):
+            found = sorted(value) if isinstance(value, dict) else type(value).__name__
+            raise ValueError(f"{where} must hold exactly {sorted(expected)}, found {found}")
+        return value
+
+    def count(value: Any, where: str) -> int:
+        if type(value) is not int or value < 0:  # a bool is an int to Python, not to the contract
+            raise ValueError(f"{where} is not a count: {value!r}")
+        return value
+
+    groups: dict[str, list[str]] = {}
+    for name in (*RATCHET_NAMES, RATCHET_UNGATED):
+        group, _, member = name.partition(".")
+        groups.setdefault(group, []).extend([member] if member else [])
+    top = keys(json.loads(text), ("comment", *RATCHET_COUNTS, "idle", *groups), "the file")
+    counts = {name: count(top[name], name) for name in RATCHET_COUNTS}
+    if not isinstance(top["idle"], dict):
+        raise ValueError("idle is not an object")
+    counts.update({f"idle.{name}": count(value, f"idle.{name}") for name, value in top["idle"].items()})
+    lists: dict[str, Any] = {}
+    for group, members in groups.items():
+        if members:
+            lists.update({f"{group}.{k}": v for k, v in keys(top[group], tuple(members), group).items()})
+        else:
+            lists[group] = top[group]
+    for name, held in lists.items():
+        if not isinstance(held, list) or not all(isinstance(n, str) for n in held):
+            raise ValueError(f"{name} is not a list of names")
+    return counts, {name: set(lists[name]) for name in RATCHET_NAMES}
+
+
+def check_ratchets(number: int, pr: dict[str, Any], rows: list[FileRow], git: Runner) -> None:
+    """Check 13 (ADR 0145 D8). A PR that changes RATCHET_FILE may lower its ratchets freely; raising one needs
+    the RATCHET_OK label.
+
+    What is compared is main before and after the landing: origin/main's file against the file in
+    ``git merge-tree origin/main head``. The merge base alone calls a raise that already reached main
+    this PR's (a stacked PR), and cannot parse a base older than a ratchet main has since added; head
+    against main and base misses a name main removed that the PR's reorder brings back. A merge or a
+    side that cannot be read refuses."""
+    if not any(RATCHET_FILE in (row[0], row[2]) for row in rows):
+        return
+    if RATCHET_OK in {lab["name"] for lab in pr["labels"]}:
+        print(f"check 13: OVERRIDDEN by the {RATCHET_OK!r} label; {RATCHET_FILE} is not compared.")
+        return
+    head = pr["headRefOid"]
+    remedy = f"Raising a ratchet is the maintainer's call (ADR 0145 D8): they apply the {RATCHET_OK!r} label."
+    unread = f"Merge origin/main into the branch and push; only if it still refuses: {remedy}"
+
+    def read(rev: str, where: str) -> tuple[dict[str, int], dict[str, set[str]]]:
+        try:
+            return _ratchets(git(["show", f"{rev}:{RATCHET_FILE}"]))
+        except (*_UNREADABLE, RecursionError) as exc:
+            raise LandError(
+                f"check 13: {RATCHET_FILE} is missing or unparseable {where} ({exc!r}), so whether "
+                f"#{number} raises a ratchet is unknown; refusing. {unread}"
+            ) from exc
+
+    try:
+        # Exit 1 is a conflict: there is no merged file to judge.
+        merged = git(["merge-tree", "--write-tree", "origin/main", head]).split()[0]
+    except _UNREADABLE as exc:
+        raise LandError(
+            f"check 13: origin/main and {head[:12]} could not be merged ({exc!r}), so whether #{number} "
+            f"raises a ratchet is unknown; refusing. {unread}"
+        ) from exc
+    was, had = read("origin/main", "on origin/main")
+    now, has = read(merged, f"in the merge of origin/main and {head[:12]}")
+    # An `idle` fixture with no pin on main was pinned at nothing: only 0 adds one freely.
+    raised = [f"{name} {was.get(name, 0)} -> {value}" for name, value in now.items() if value > was.get(name, 0)]
+    raised += [f"{held} gains {name}" for held in RATCHET_NAMES for name in sorted(has[held] - had[held])]
+    if raised:
+        raise LandError(f"check 13: #{number} raises {RATCHET_FILE}: {'; '.join(raised)}. {remedy}")
+    print(f"check 13: {RATCHET_FILE} changed; no ratchet raised.")
 
 
 def check(number: int, gh: Runner, git: Runner) -> dict[str, Any]:
-    """Checks 1-12, in order. Returns the PR record, or raises LandError."""
+    """Checks 1-13, in order. Returns the PR record, or raises LandError."""
     pr = json.loads(gh(["pr", "view", str(number), "--json", PR_FIELDS]))
     head = pr["headRefOid"]
     if pr["baseRefName"] != "main":
@@ -1263,8 +1391,8 @@ def check(number: int, gh: Runner, git: Runner) -> dict[str, Any]:
         runs.setdefault(run.get("name") or run.get("context"), []).append(run)
     for name in _required_checks(number, rows):
         if name not in runs:
-            why = (f" #{number} changes a path the {APP_CHECK} lane checks, so that lane must be green "
-                   f"on its head (#2864)." if name == APP_CHECK else "")
+            why = (f" #{number} changes a path the {name} lane checks, so that lane must be green "
+                   f"on its head (#2864)." if name in LANE_PATHS else "")
             raise LandError(
                 f"check 6: required check {name!r} has not reported on {head[:12]}. Zero "
                 f"checks visible means a conflict or a stalled Actions, not green (#630).{why}"
@@ -1288,6 +1416,7 @@ def check(number: int, gh: Runner, git: Runner) -> dict[str, Any]:
     check_main_green(number, pr, rows, gh, bases)
     check_fresh_base(number, rows, gh, bases)
     check_fork_pin(number, pr, rows, gh, git)
+    check_ratchets(number, pr, rows, git)
     return pr
 
 
@@ -1415,7 +1544,7 @@ def land(
     pr = check(number, gh, git)
     head = pr["headRefOid"]
     if dry_run:
-        print(f"dry-run: #{number} passes checks 1-12 at {head[:12]}; not merging.")
+        print(f"dry-run: #{number} passes checks 1-13 at {head[:12]}; not merging.")
         return 0
     confirm_group_tip(number, pr, gh)
     gh(["pr", "merge", str(number), "--squash", "--match-head-commit", head])  # never retried

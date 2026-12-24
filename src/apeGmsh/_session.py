@@ -374,7 +374,12 @@ class _SessionBase:
             geometry_sibling_path,
             write_geometry_h5,
         )
-        from .opensees._internal.schema_version import GEOMETRY, NEUTRAL, PROVENANCE
+        from .opensees._internal.schema_version import (
+            BUILDING,
+            GEOMETRY,
+            NEUTRAL,
+            PROVENANCE,
+        )
 
         target: "Path | None" = None
         explicit = self._save_to is not None
@@ -408,6 +413,10 @@ class _SessionBase:
             # snapshot would drop is refused like any other zone.
             model_zones = frozenset({NEUTRAL}) | (
                 frozenset({PROVENANCE}) if fem.provenance is not None else frozenset()
+            ) | (
+                # ADR 0143 Amendment 1: and ``/building`` only when the
+                # snapshot carries a registration.
+                frozenset({BUILDING}) if fem.building is not None else frozenset()
             )
             scripts = provenance_scripts(fem.provenance)
             # P4 compares like with like: when this run's bridge wrote

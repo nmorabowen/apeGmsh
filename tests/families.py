@@ -25,6 +25,7 @@ from apeGmsh.opensees._internal.types import (
     Integrator,
     LinearSystem,
     ModalBasis,
+    AEM,
     MPM,
     NDMaterial,
     Numberer,
@@ -105,6 +106,7 @@ FAMILIES: tuple[Family, ...] = (
            "tests.opensees.parity.test_chain_m_command_parity:ALL_MODAL_BASIS"),
     Family("mpm", MPM,
            "tests.opensees.parity.test_mpm_command_parity:ALL_MPM"),
+    Family("aem", AEM, "tests.opensees.aem.test_mode_a:ALL_AEM"),
 )
 
 

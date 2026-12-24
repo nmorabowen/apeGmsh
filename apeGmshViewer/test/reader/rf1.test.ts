@@ -13,13 +13,14 @@
 // deleted link and a hidden one list the same names.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync, renameSync } from "node:fs";
+import { copyFileSync, readdirSync, readFileSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
 import { byCodePoint, FingerprintRefused, pyFloat, resultsFingerprint, type FpH5 } from "../../src/reader/rf1.ts";
+import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
 const H5 = h5wasm as unknown as FpH5;
@@ -94,7 +95,7 @@ test("a missing file refuses", () => {
 });
 
 test("a part set with a gap refuses, naming the indices", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-rf1-"));
+  const dir = tempDir("agv-rf1-");
   copyFileSync(LADRUNO("truss2d.part-0.ladruno"), join(dir, "run.part-0.ladruno"));
   copyFileSync(LADRUNO("truss2d.part-1.ladruno"), join(dir, "run.part-1.ladruno"));
   renameSync(join(dir, "run.part-1.ladruno"), join(dir, "run.part-2.ladruno"));
@@ -102,7 +103,7 @@ test("a part set with a gap refuses, naming the indices", () => {
 });
 
 test("a stage without KIND refuses", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-rf1-"));
+  const dir = tempDir("agv-rf1-");
   const p = join(dir, "run.ladruno");
   copyFileSync(LADRUNO("truss2d.ladruno"), p);
   const f = new h5wasm.File(p, "a");
@@ -112,7 +113,7 @@ test("a stage without KIND refuses", () => {
 });
 
 test("an HDF5 file with neither INFO nor a lineage results_hash refuses", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-rf1-"));
+  const dir = tempDir("agv-rf1-");
   const p = join(dir, "run.results.h5");
   const f = new h5wasm.File(p, "w");
   f.create_group("meta");
@@ -121,7 +122,7 @@ test("an HDF5 file with neither INFO nor a lineage results_hash refuses", () => 
 });
 
 test("a native results.h5 gives native:<its lineage results_hash>", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-rf1-"));
+  const dir = tempDir("agv-rf1-");
   const p = join(dir, "run.results.h5");
   const f = new h5wasm.File(p, "w");
   f.create_group("meta");
@@ -129,6 +130,28 @@ test("a native results.h5 gives native:<its lineage results_hash>", () => {
   (f.get("meta/lineage") as h5wasm.Group).create_attribute("results_hash", "abc123");
   f.close();
   assert.equal(resultsFingerprint(H5, p, list), "native:abc123");
+});
+
+// #3272: `one` keeps Python `_one`'s trim, `rstrip("\x00")`: NUL padding off, a space kept. The two hashes
+// are Python's `results_fingerprint` of these same files (h5wasm-written truss2d copies; the PR body holds
+// the probe); a space-trimming rule hashes "run-A " as "run-A" and fails the first two.
+const RF1_RUN_ID_SPACE = "7b77ed48c0d9be8e6b93012cf1bf7da2db4ec340ff256e3ca56b998811e4986c";
+const RF1_RUN_ID_BARE = "4d8d1bced427b42b523adce7aeac64cb82417e91863b6d9b2838bf1bb19faf6e";
+
+test("#3272: INFO@RUN_ID \"run-A \" and fixed-length \"run-A \\0\" hash with the space kept, as Python's; \"run-A\" hashes apart", () => {
+  const dir = tempDir("agv-rf1-");
+  const cases: [string, boolean, string][] = [["run-A ", false, RF1_RUN_ID_SPACE], ["run-A \0", true, RF1_RUN_ID_SPACE], ["run-A", false, RF1_RUN_ID_BARE]];
+  cases.forEach(([value, fixed, hex], i) => {
+    const p = join(dir, `run${i}.ladruno`);
+    copyFileSync(LADRUNO("truss2d.ladruno"), p);
+    const f = new h5wasm.File(p, "a");
+    const info = f.get("INFO") as h5wasm.Group;
+    if (Object.keys(info.attrs).includes("RUN_ID")) info.delete_attribute("RUN_ID");
+    if (fixed) info.create_attribute("RUN_ID", value, null, `S${Buffer.byteLength(value)}`);
+    else info.create_attribute("RUN_ID", value);
+    f.close();
+    assert.equal(resultsFingerprint(H5, p, list), `rf1:${hex}`, JSON.stringify(value));
+  });
 });
 
 // ---- the two Python behaviours this file imitates -------------------------
@@ -144,6 +167,6 @@ test("pyFloat prints what Python's repr of a float64 prints", () => {
 
 test("byCodePoint orders as Python's sorted() on str, not by UTF-16 unit", () => {
   // U+FF5E sorts before U+1F600 by code point, after it by UTF-16 unit.
-  const names = ["\u{1F600}", "～", "B", "a"];
-  assert.deepEqual([...names].sort(byCodePoint), ["B", "a", "～", "\u{1F600}"]);
+  const names = ["\u{1F600}", "\uff5e", "B", "a"];
+  assert.deepEqual([...names].sort(byCodePoint), ["B", "a", "\uff5e", "\u{1F600}"]);
 });

@@ -36,7 +36,7 @@ import { testButton, testerEl } from "./materialTest.ts";
 import type { WindowView } from "./view.ts";
 
 /** The families the window lists, in display order, with each group's heading. */
-export const GROUPS = [
+const GROUPS = [
   { kind: "uniaxialMaterial", title: "uniaxial materials" },
   { kind: "nDMaterial", title: "nD materials" },
   { kind: "section", title: "sections" },
@@ -44,7 +44,7 @@ export const GROUPS = [
 ] as const;
 
 /** A list shows this many items; the rest are counted. */
-export const LIST_CAP = 8;
+const LIST_CAP = 8;
 
 /** One parameter value, ready to draw. */
 export type Val =
@@ -57,7 +57,7 @@ export type Val =
   | { k: "object"; fields: [string, Val][] };
 
 /** A link to another declaration: what it reads as, and the store declaration a click selects (null with the reason when there is none). */
-export interface Ref {
+interface Ref {
   /** the `/opensees/decls` key */
   key: string;
   /** `<family> <handle>`, the handle being the name or `#k` */
@@ -92,13 +92,13 @@ export interface MaterialRow {
 }
 
 /** #3133: one OpenSees type of a group: how many rows, and the range of each numeric parameter all of them have. */
-export interface TypeSummary {
+interface TypeSummary {
   type: string;
   count: number;
   ranges: { field: string; min: number; max: number }[];
 }
 
-export interface MaterialsData {
+interface MaterialsData {
   groups: { kind: string; title: string; rows: MaterialRow[]; summary: TypeSummary[] }[];
   /** a sentence for the whole window (nothing to list, or a zone not in this file); null when there is none */
   note: string | null;
@@ -271,7 +271,7 @@ function rowOf(c: Ctx, defs: Definitions | null, d: Decl): MaterialRow {
 }
 
 /** #3133: each type of a group's rows, by count (most first), with the range of every numeric parameter all its rows have. */
-export function summaryOf(rows: readonly MaterialRow[]): TypeSummary[] {
+function summaryOf(rows: readonly MaterialRow[]): TypeSummary[] {
   const byType = new Map<string, { count: number; ranges: Map<string, { min: number; max: number; n: number }> }>();
   for (const r of rows) {
     const t = byType.get(r.type) ?? byType.set(r.type, { count: 0, ranges: new Map() }).get(r.type)!;
@@ -491,7 +491,7 @@ function rowEl(s: State, r: MaterialRow, act: (e: Event) => void): HTMLElement {
 }
 
 /** #3133: whether a row matches the filter: its handle, tag, declaration key, type or HDF5 path (`Elastic_1234`) contains it, case-insensitively. */
-export function matchesFilter(r: MaterialRow, filter: string): boolean {
+function matchesFilter(r: MaterialRow, filter: string): boolean {
   const f = filter.trim().toLowerCase();
   if (!f) return true;
   return r.handle.toLowerCase().includes(f) || (r.tag !== null && String(r.tag).includes(f)) || (r.declKey ?? "").toLowerCase().includes(f) || r.type.toLowerCase().includes(f) || r.h5.toLowerCase().includes(f);

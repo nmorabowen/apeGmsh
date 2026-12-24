@@ -4,18 +4,20 @@ description: >
   Checklist for CHANGING apeGmsh's viewer code: src/apeGmsh/viewers/ (results
   session/panes/slots, mesh/model viewers, web/trame viewer,
   backends/, diagrams/, scene/, session/, overlays/, ui/), tests/viewers/ and
-  viewer_bench/, and the Electron app's main process (apeGmshViewer/src/main/,
-  apeGmshViewer/test/main/). Use before touching dispatcher/pumps/reconciler, a
+  viewer_bench/, and the Electron app (apeGmshViewer/): what it draws
+  (src/renderer/), its async reads (src/effects/) and its main process
+  (src/main/). Use before touching dispatcher/pumps/reconciler, a
   diagram kind, a dock/pane/window, key bindings, a VTK/pyvista call, a viewer
-  test, or an apeGmshViewer IPC door. Every
-  item points to the ADR, test docstring or archive entry that explains it.
+  test, an apeGmshViewer layer, overlay or async read, or an IPC door. Every
+  item points to the ADR, test, PR or archive entry that explains it.
   Not for USING the viewers from a model script (that is apegmsh-helper).
 ---
 
 # Changing viewer code: checklist
 
 Read this before changing anything under `src/apeGmsh/viewers/`, `tests/viewers/` or
-`viewer_bench/`, and the apeGmshViewer section before changing `apeGmshViewer/src/main/`.
+`viewer_bench/`. Under `apeGmshViewer/`, read the renderer and effects section before changing
+`src/renderer/`, `src/effects/` or `src/state/`, and the doors section before changing `src/main/`.
 - Each item names a file and a phrase to grep for. Read that entry when the item applies.
 - **[guard]** items are enforced by an AST test in `tests/viewers/`, run by CI's `suite` lane.
 - Out of scope: using the viewers (`apegmsh-helper`), and proving a change looks right
@@ -52,7 +54,7 @@ Read this before changing anything under `src/apeGmsh/viewers/`, `tests/viewers/
 - [ ] A new diagram kind lives in `diagrams/` and registers (`test_diagram_kind_registry.py`),
       overrides `sync_substrate_points` and `set_visible` (`test_deform_follow_contract.py`;
       the base `set_visible` walks the dead `_actors`), and imports no vtk
-      (`tests/test_diagrams_pure_no_pyvista.py`).
+      (tests/test_diagrams_pure_no_pyvista.py (deleted in V5)).
 - [ ] **Fixed one instance of a pattern? Grep for its siblings before pushing.** Every viewer
       guard incident was a sibling site the first fix missed: #593→#620, #1122→#1123,
       #743→#782, #781→#878, #374→184b5734.
@@ -71,7 +73,7 @@ Read this before changing anything under `src/apeGmsh/viewers/`, `tests/viewers/
       › "Fixed by ADR 0098 Amendment 3".
 - [ ] Navigation docks (outline, browser) are construction-time; never `restoreDockWidget` them.
       See `test_dock_invariant.py` › "returned 3+ times", which scans only the mesh and model
-      viewers. Session pane docks call it by design (`viewers/session/_host.py`, ADR 0098 A3.3).
+      viewers. Session pane docks call it by design (viewers/session/_host.py (deleted in V5), ADR 0098 A3.3).
 - [ ] A key the window documents as global is a `QShortcut` with `ApplicationShortcut`, because
       `add_key_event` only fires while the viewport has focus. Tab needs an `eventFilter`.
       See `internal_docs/viewer_lessons.md` › "Key bindings in a VTK-hosted window". The digit
@@ -87,7 +89,7 @@ Read this before changing anything under `src/apeGmsh/viewers/`, `tests/viewers/
 
 - [ ] Prefer headless tests. `RecordingBackend` asserts on the emitted layers;
       `frames_match_or_skip` compares pixels (never `array_equal`). Both are in
-      `tests/viewers/conftest.py`.
+      tests/viewers/conftest.py (deleted in V5).
 - [ ] A test that opens a real window is `@pytest.mark.qt` and runs one file per process:
       `pytest -m qt tests/viewers/<file>`. A command-line `-m` replaces addopts, so repeat
       `and not qt`; see `.github/workflows/tests.yml` › "`not qt` must be repeated".
@@ -101,6 +103,118 @@ Read this before changing anything under `src/apeGmsh/viewers/`, `tests/viewers/
       "mutation-proven".
 - [ ] Viewer test traps (`caplog`, `importorskip`, `timeout=`, GL exhaustion, offscreen at
       import) are in `internal_docs/viewer_lessons.md`.
+
+## apeGmshViewer renderer and effects (the render contract, ADR 0145)
+
+The decision is `architecture/decisions/0145-apegmshviewer-render-contract.md`.
+`apeGmshViewer/test/contract/` is the specification:
+each file's header says what it holds, and where the ADR differs, the code and those tests win.
+Paths below are under `apeGmshViewer/`. Run `npm run typecheck`, `npm run lint` and `npm test`.
+
+- [ ] Fixed a real bug? Add it to `apeGmshViewer/test/planted.json` (the text to break and what breaks it):
+      the nightly `viewer-mutation.yml` then proves the tests still catch it. A planted bug whose
+      text moved is rewritten against the new code, never deleted.
+
+A bug report comes as `.apebug.json` (Amendment 1): replay it first, with `node scripts/replayBug.ts <file>`. It names
+the user's files, so it is never committed; `apeGmshViewer/test/replay/bugs/README.md` says how to keep one as a test on a fixture.
+"Nothing found" covers only what its last lines name: look at the picture (`--png=`) too. "Nothing proven" (exit code 3) names the layers to look at first.
+A new event needs a row in `EVENT_KIND` (`src/state/bugLog.ts`): a gesture that is replayed, or an answer that is not. One a drag or playback sends many of, setting its value whole, also goes in `CONTINUOUS`.
+
+### Something drawn is a `LayerSpec`
+
+- [ ] Add it to `LAYER_SPECS` in `src/renderer/layers/registry.ts`; the file header is the
+      contract. The viewport makes, syncs and disposes it from there. A frame comes from the scene
+      digest (`src/renderer/sceneDigest.ts`), so `sync` asks for none.
+- [ ] Declare every read (`reads`, `uses`, `viewport`), and only what the layer reads, down to the
+      field: a whole slice re-syncs on fields it ignores (#3439). Derived values (the drawn set,
+      the positions) come from `SceneInputs` (`src/renderer/sceneInputs.ts`), never a derivation
+      of your own.
+- [ ] `cursor` names the reads that update in place; everything else builds. `CURSORS` in
+      `registry.ts` is the list of what may be one (the step and its data, the positions, the
+      marker size, ...): a new cursor path joins it, or `LayerSet` throws. An update makes no new
+      buffer, sets `needsUpdate`, and bumps no version when no value changed (#3431, #3439).
+- [ ] One writer per property: a second one is the stale-ghost bug (#3437, #3440). O3 in
+      `test/contract/scene.test.ts` sees only `Object3D.visible` and buffers' `needsUpdate`.
+      For material properties, uniforms, draw ranges and instance counts no test counts writers:
+      O1 and O2 compare what is drawn (`sceneSnapshot.ts`), so hold "one writer" by review.
+- [ ] A sync that throws hides its layer and names it in the banner by its `label`; the others go on (#3471).
+      For that to recover, `sync` with no mesh drops everything the layer holds, its keys too, and hides its root,
+      and with one it writes `root.visible`. `test/contract/layerFailure.test.ts` makes every layer throw.
+- [ ] A `card` is switched on by `{ type: card, on: true }` (the contract tests and
+      `gestureCost.ts` dispatch just that).
+- [ ] Add the layer's name to the list in `test/contract/geometryPhase.test.ts`, with a setup that
+      draws it: a layer that ignores the geometry phase can pass every other test (#3439).
+- [ ] A new state slice the layer draws from joins `replayOf` and `reached` in
+      `test/contract/o1.ts`, so the fresh run reaches it.
+- [ ] A fixture really shows it, in the state where it draws. A rule no walked fixture reaches is
+      untested: add the fixture, or sync the layer in that state (`test/contract/geometryPhase.test.ts`;
+      #3437, #3439).
+- [ ] It passes, and is covered by: `layers.test.ts` (a `CONTRACTS` entry in `layerContracts.ts`: coverage, fresh equals
+      incremental, follows the deformed shape), `layerReads.test.ts` (undeclared and unused reads),
+      `scene.test.ts` (O1 to O3), `incremental.test.ts` (no build or allocation on a scrub),
+      `missedFrame.test.ts` (its own case, below), and O1 gestures of its own through `o1.ts`.
+      A new store event gets a generator or a reasoned skip in `moves.ts`.
+
+### An async read is a `Job`
+
+- [ ] Use `src/effects/job.ts`, not a counter, an in-flight set or a remembered last key. `reads`
+      lists what `key` and `run` read, and the key is read from the store alone (#3434).
+- [ ] Wire it. A status kept in `s.jobs` adds the name to `JobName`
+      (`src/state/types/jobs.ts`); a spec with its own `slot` adds it to the `JobSpec.name` union
+      in `job.ts`. In `src/effects.ts`: construct it, subscribe its `sync` after the jobs it
+      depends on, and dispose it in `dispose()`.
+- [ ] Every request settles, ready or failed, and a failure carries its reason.
+- [ ] Test path dependence through the real effects over a reader whose answers the test holds,
+      each against a fresh run: A -> B -> A; A, closed, A; B begun and never landed; a file that
+      changed during its read (`test/contract/resultsOpen.test.ts`,
+      `test/contract/changedDuringRead.test.ts`; #3434, and the review on #3435).
+- [ ] No dispatch inside a store listener: the outcome lands after an `await`. A stale re-read is
+      the job's request, so a later subscriber sees the store's state (#3434).
+
+### Proving it
+
+- [ ] Every claim has a test that goes red when its line is deleted. Delete the line, run, record
+      the red in the PR, restore. Look hardest at `needsUpdate`, a declared read and a key field
+      (#3431, #3437).
+- [ ] A missed-frame case where your change is the ONLY writer and its values really change.
+      Another writer's change in the same pass, or gestures that bring back the same values, keep
+      the suite green with the upload deleted (`test/contract/missedFrame.test.ts`; #3431, #3437).
+- [ ] Test visibility rules directly (geometry phase, results stage, hide, isolate, and the
+      switches): A -> B -> A and fresh-equals-live cannot catch a wrong constant, because both
+      sides share it (#3439, #3440).
+
+### Speed
+
+- [ ] From `apeGmshViewer/`: `node scripts/gestureCost.ts --base=<checkout of the base commit>`,
+      with `npm ci` run in `<checkout>/apeGmshViewer`. It A/Bs scrub, play, orbit and scale and exits 1 on a
+      slowdown past its noise band. Run it by hand and quote the table in the PR.
+- [ ] It switches on every card of each tree's own `LAYER_SPECS`: a change that adds a card needs
+      the same setup on both sides (#3439).
+- [ ] It cannot see the GPU, garbage collection, a small per-vertex cost or a real model's size
+      (`--model=` and `--results=` print one, ungated). The script's header lists the limits (#3431).
+
+### Ratchets only go down
+
+- [ ] `apeGmshViewer/scripts/adr0145-baseline.json` (its `comment` says what each entry counts): lower a count
+      or delete a name when you beat it. Raising a count, or a new name in `moduleState.let`, `mutable`
+      or `memo`, in `layerExemptions`, `allocates` or `orderByHistory`, needs the maintainer's
+      `ratchet-ok` label (`land_pr.py` check 13). `moduleState.weak` is not gated; review checks its key.
+- [ ] `layerExemptions` names what `CONTRACTS` (`layerContracts.ts`) and `NOT_A_MESH_OVERLAY` (`layers.test.ts`)
+      exempt, and `allocates` the cases of `ALLOCATES` (`incremental.test.ts`). Why an entry stands is
+      said there, and the tests fail when the two differ (`layerContracts.ts` does not load, so the
+      replay of a saved bug fails too), so change both. `orderByHistory` is `ORDER_BY_HISTORY` itself (`sceneSnapshot.ts` reads it).
+- [ ] A new ratchet in that file joins `RATCHET_COUNTS` or `RATCHET_NAMES` in `land_pr.py`. `main`'s copy of the
+      script does not know the key yet, so the PR that adds it needs `ratchet-ok`.
+- [ ] Moving a module that holds listed state reads as a new name (`<file>:<name>`); so does renaming an
+      exempt layer or class, or renumbering a drawing a name ends in (`LineSegments#2`). A revert of
+      a PR that lowered a ratchet raises it: it needs `ratchet-ok` as well as `fixes-red-main`.
+- [ ] A skip hard-coded inside a rule of a contract test is in no list, so nothing gates it: review looks for it.
+- [ ] `land_pr.py` reads only that file. `KNOWN`'s length is held to its `known`, so only swapping
+      an entry is ungated. Also ungated, though they should only shrink (ask the maintainer
+      before adding to one): `NOT_MOVED` (`layerReads.test.ts`), the baselines in
+      `effects.test.ts`, the skips in `moves.ts`,
+      `apeGmshViewer/scripts/size-baseline.json` and
+      `apeGmshViewer/scripts/deadcode-baseline.json`.
 
 ## apeGmshViewer doors (the Electron app, `apeGmshViewer/src/main/`)
 

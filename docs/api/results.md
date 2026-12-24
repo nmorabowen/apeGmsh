@@ -107,6 +107,29 @@ Tabular dataclasses returned by reader queries.
 
 ::: apeGmsh.results._slabs
 
+## AEM results (`results.aem`)
+
+Applied Element Method (AEM) `.ladruno` files written by the Ladruno fork at
+`INFO/FORMAT_MINOR_VERSION >= 3` open directly through
+`Results.from_ladruno(path)` (without requiring `model_h5=`) and expose rigid
+blocks and dual interfaces through `results.aem` (ADR 0142 D3/D4):
+
+```python
+with Results.from_ladruno("collapse.ladruno") as res:
+    u = res.aem.blocks.get(component="|u|", time=-1)      # AemBlockSlab
+    dmg = res.aem.interfaces.get(component="DAMAGE")      # AemInterfaceSlab
+    verts = res.aem.deformed_vertices(-1)                 # exact 2D / 3D Rodrigues
+    energy = res.energy()                                 # canonical KE/IE/DW/ULW/RES/ERR
+```
+
+Outputs are indexed by integer output index (`time=`) or Domain commit tag
+(`step=`), never by floating-point time. On minor-3 AEM files carrying
+`ENERGY_BALANCE`, `Results.energy()` maps `ENERGY` + `ENERGY_BALANCE` onto the
+canonical `KE / IE / DW / ULW / RES / ERR` schema (preserving `contact_work`,
+`removed_energy`, and `initial_ke` as extra columns; `RES` subtracts
+`removed_energy`, and minor-3 `ERR` closes only when `removed_energy == 0`
+until minor 4).
+
 ## Readers
 
 Reader protocol and supporting types shared by every backend.

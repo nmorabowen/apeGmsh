@@ -11,6 +11,46 @@ Python is in its §4, "Combinations and the user file".
 
 Never start the app to look for yourself. Its window belongs to the human.
 
+## 0. What a model must declare for the app to show it
+
+apeGmshViewer is **the** viewer: every Qt and PyVista viewer
+(`g.model.viewer()`, `show_web`, `export_animation`, `.session()`) is being
+retired (maintainer ruling 2026-12-16), and the model-authoring viewer goes
+with no replacement: apeGmsh is code first. Do not point anyone at them.
+The launchers open the app instead and return at once: `results.viewer()`
+on the run's `.ladruno`, `fem.viewer()` and `g.mesh.viewer()` on the
+snapshot written to a temporary `model.h5`, and
+`python -m apeGmsh.viewers <model.h5 | run.ladruno>`. The app is
+Windows-only today.
+
+The app reads files, so nothing shows until the script writes it. Most of
+the app's features need a declaration made **while building the model**;
+adding it after the run means re-running. Before you finish a model script,
+walk this table against what the human wants to see.
+
+| To see | The script must |
+|---|---|
+| anything | reach `g.end()` (or leave the `with` block) with a `model_name` or `save_to=`; or call `g.save()` / `fem.to_h5()`. A session with no `model_name` and no script file (a notebook, `-c`) writes nothing and warns once; a partitioned run or an MPI rank other than 0 writes nothing unless `save_to=` is given |
+| colour by physical group, the group legend, hide by group | declare physical groups **and** mesh |
+| colour by structural role | a `role` on the physical-group record; no public `g.physical` call sets it yet, so the legend offers none today |
+| loads, supports | `g.loads` (neutral `/loads`) and/or `apeSees` patterns and `fix` |
+| the inspector chain, declaration names, patterns, stages, λ(t), hide/isolate by declaration | `apeSees(fem).h5(<the same model.h5>)`, which adds the `/opensees` zone. **`g.save()` alone does not write it** (its docstring says solver enrichment is a separate step) |
+| any result | `<stem>.ladruno` beside `<stem>.h5`, carrying the ADR 0122 provenance stamp (`model_hash`, `fem_hash`, `stage_names`). The live route (`ops.run`) and the MPCO converter stamp it; a hand-run deck must call `stamp_provenance(ladruno_path, model_h5)` |
+| nodal contour, deformed shape, node history, vectors | `ops.recorder.Ladruno(file=..., nodal_responses=("displacement",))`, i.e. `recorder ladruno -N displacement` (or the field you want) |
+| Gauss / element contours, principal glyphs, von Mises | `elem_responses=("stresses",)` / `("strains",)` with every tensor component, and the `element_index_space = "fem"` stamp (written by `stamp_provenance` only when every result row is an element the archive pairs with its FEM id) |
+| beam line diagrams | `-E section.force`, `section.deformation`, `localForce` or `basicForce`, plus the geomTransf in `/opensees` (so `.h5(...)` again) |
+| reactions | `nodal_responses=("reactionForce",)`, plus supports in `/opensees` |
+| zero-length spring forces (and `g.constraints.interface()` springs) | `-E force` |
+| clip planes, caps | a mesh (caps need volume cells) |
+| levels and grid lines (read into the app's state; the Building card and overlay are still to come) | `g.building.levels(...)` / `g.building.grid_lines(...)` before `get_fem_data()`, written as the `/building` zone (`references/fem-broker.md`, "`fem.building`") |
+| the pre-mesh geometry layer | nothing extra: `<stem>.geometry.h5` is written at `end()`; it draws but cannot be picked |
+
+The usual miss, in one line: the script calls `g.save()` or leaves the
+`with` block, runs the analysis, and the app shows a mesh with no
+inspector, no patterns and no λ(t), because `apeSees(fem).h5(...)` was
+never called on the same `model.h5`. Recorder tokens and the emit contract:
+`references/opensees-bridge.md`.
+
 ## 1. Opening a set
 
 A run leaves its files side by side under one stem, and opening any one of

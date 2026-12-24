@@ -174,3 +174,11 @@ image draws lines 1 px wide where the screen draws them 3 px, and a beam must st
 is drawn is in the image, so a hidden beam never wins. The ray cast now only finds where the click meets the element
 the image chose (the hit point, and the primitive a node click starts from). This settles the "Not established" items on
 the slab disagreement and on the pick radius for lines; the radius for points is still open.
+
+## Pointer (2026-12-14): ADR 0142
+
+[ADR 0142](0142-aem-blocks-and-interfaces.md) (Accepted 2026-12-14) records that
+Slice 4 (AEM viewer picking and tools) will amend D1 to add two target kinds —
+`aemBlock` (block `id`) and `aemInterface` (interface `id`, carrying `(bi, bj)`)
+— rendered into the existing 24-bit ID-image pass (D5). The decision text above
+is unchanged until Slice 4 lands.

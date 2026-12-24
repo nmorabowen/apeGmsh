@@ -1,0 +1,3 @@
+### ADDED — apeGmshViewer: a dead-code scan with a shrink-only baseline (#3158)
+
+`apeGmshViewer/scripts/deadcode.mjs` counts three kinds of dead code over `src/`: files not reachable from the six entry points of `scripts/build.mjs`, exported declarations with no reference at all, and exported declarations referenced only from `test/`. `scripts/deadcode-baseline.json` pins the counts (1 / 7 / 31) and the names, and `test/deadcode.test.ts` fails when a count rises or a new name appears, so the existing `app-tests` lane enforces it. The test plants dead code in a copy of the tree to prove it fails. No behaviour changes.

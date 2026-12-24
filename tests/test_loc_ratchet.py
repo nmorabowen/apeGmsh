@@ -25,15 +25,16 @@ import pytest
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "apeGmsh"
 
-# surface -> pinned LOC (measured at the X4-b landing commit).
+# surface -> pinned LOC (measured at the X4-b landing commit; viewers, studio and
+# section_gui lowered to their counts after V5 deleted the Qt/PyVista stack).
 BASELINE: dict[str, int] = {
-    "viewers": 57489,
-    "studio": 9679,
+    "viewers": 347,
+    "studio": 7933,
     "hpc": 554,
     "ground_motions": 979,
     "from_recorders": 1237,
-    "section_gui": 1784,
-    "rebar": 1924,
+    "section_gui": 0,
+    "rebar": 1918,
 }
 
 _DIRS = {
@@ -49,7 +50,6 @@ _FILES = {
         "sections/_inspector.py",
         "sections/_properties.py",
     ),
-    "rebar": ("core/RebarComposite.py",),
 }
 _TRANSCODERS = "results/transcoders"
 _RESULTS = "results/Results.py"
@@ -82,7 +82,8 @@ def count(surface: str, root: Path = SRC) -> int:
                 + from_recorders_loc((root / _RESULTS).read_text(encoding="utf-8")))
     total = sum(_tree_loc(d, root) for d in _DIRS.get(surface, ()))
     for f in _FILES.get(surface, ()):
-        total += loc((root / f).read_text(encoding="utf-8"))
+        if (root / f).is_file():  # a deleted file counts 0 (V5 deleted section_gui)
+            total += loc((root / f).read_text(encoding="utf-8"))
     return total
 
 

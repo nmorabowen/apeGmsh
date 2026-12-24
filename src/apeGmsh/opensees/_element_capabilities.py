@@ -646,6 +646,16 @@ _ELEM_REGISTRY: dict[str, _ElemSpec] = {
         ndf_required={2: 2, 3: 3},
     ),
 
+    # ── AEM interface: two block nodes, everything else as options ──────
+    "LadrunoAEMInterface2D": _ElemSpec(
+        mat_family="none", needs_transf=False,
+        ndm_ok=frozenset({2}), ndf_ok=frozenset({3}),
+        gmsh_etypes=frozenset({1}),
+        node_reorder={1: (0, 1)},
+        slots=("nodes",),
+        ndf_required={2: 3},
+    ),
+
     # ── 1-D beam (no section material; section props as scalars + geomTransf)
     "elasticBeamColumn": _ElemSpec(
         mat_family="none", needs_transf=True,
@@ -694,6 +704,7 @@ _CLASS_TOKEN_ALIASES: dict[str, str] = {
     "SixNodeTri": "tri6n",
     "Truss": "truss",
     "CorotTruss": "corotTruss",
+    "_AEMInterface2D": "LadrunoAEMInterface2D",
 }
 
 #: ``ndf_ok`` for ``Element`` subclasses that ship a ``_emit`` but have

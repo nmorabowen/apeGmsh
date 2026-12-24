@@ -182,6 +182,7 @@ nav:
           - Evaluate footfall vibration: how-to/footfall-vibration.md
       - Results:
           - Read displacement & reactions: how-to/read-results.md
+          - Open a model or a run in apeGmshViewer: how-to/view-in-apegmshviewer.md
           - Render a deformed shape or contour: how-to/render-a-still.md
           - Get results via MPCO: how-to/results-mpco.md
           - Choose a results strategy: how-to/choose-results-strategy.md
@@ -243,9 +244,7 @@ nav:
       - FEM Broker: api/fem.md
       - OpenSees: api/opensees.md
       - Results: api/results.md
-      - Results session: api/results-session.md
       - Selection: api/selection.md
-      - Viewers: api/viewers.md
       - Viz: api/viz.md
   - Migration: migration.md
   - Changelog: changelog.md

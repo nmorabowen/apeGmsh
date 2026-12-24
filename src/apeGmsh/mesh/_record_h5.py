@@ -461,8 +461,8 @@ def embed_tie_payload_dtype() -> np.dtype:
 def contact_payload_dtype() -> np.dtype:
     """Payload dtype for :class:`ContactRecord` (neutral schema 2.21.0).
 
-    One resolved fork contact interaction (g.constraints.contact /
-    g.constraints.mortar; ADR 0073). The master is always a faceted surface
+    One resolved fork contact interaction (g.constraints.contact;
+    ADR 0073). The master is always a faceted surface
     (``master_faces`` flat ``nps·n_faces`` int64, reshaped ``(-1, nps)`` on
     read); the slave is either a node set (NTS, ``slave_nodes``) or a faceted
     surface (mortar, ``slave_faces`` + ``slave_nps``). Optional penalties that

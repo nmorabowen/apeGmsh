@@ -104,6 +104,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, Sequence
 import numpy as np
 import numpy.typing as npt
 
+from .._kernel.building import check_levels, level_names
 from ._internal.build.errors import BridgeError
 
 if TYPE_CHECKING:
@@ -308,26 +309,13 @@ def _eq_constraint_count(ops: ModuleType, where: str) -> int:
 
 
 def _check_levels(levels: Sequence[float], where: str) -> FloatArray:
-    z = np.asarray([float(v) for v in levels], dtype=np.float64)
-    if z.ndim != 1 or z.size < 2:
-        raise ValueError(f"{where}: levels needs at least two elevations "
-                         f"(the base and one level); got {list(z)}.")
-    if not np.all(np.isfinite(z)) or np.any(np.diff(z) <= 0.0):
-        raise ValueError(f"{where}: levels must be finite and strictly "
-                         f"increasing; got {list(z)}.")
-    return z
+    # The one levels contract (ADR 0143 Amendment 1): the /building writer
+    # and reader check the same rules.  BuildingError is a ValueError.
+    return check_levels(levels, where)
 
 
 def _level_names(names: Sequence[str] | None, n_levels: int, where: str) -> tuple[str, ...]:
-    if names is None:
-        return ("Base",) + tuple(f"Story{i}" for i in range(1, n_levels))
-    out = tuple(str(s) for s in names)
-    if len(out) != n_levels:
-        raise ValueError(f"{where}: names has {len(out)} entries; levels has "
-                         f"{n_levels} (one name per level, the base first).")
-    if len(set(out)) != len(out):
-        raise ValueError(f"{where}: names must be unique; got {list(out)}.")
-    return out
+    return level_names(names, n_levels, where)
 
 
 # ---------------------------------------------------------------------------

@@ -29,6 +29,7 @@ from .pg_expand import (
 
 if TYPE_CHECKING:
     from apeGmsh._kernel.records._constraints import ConstraintRecord
+    from ...aem import Blocks
     from ...emitter.base import Emitter
     from .ownership import SortedIntToInt
     from apeGmsh.mesh.FEMData import FEMData
@@ -420,6 +421,7 @@ def membrane_interior_nodes(
     ``frozenset()`` without a ``pg=`` membrane, at the cost of one
     ``isinstance`` pass.
     """
+    from ...aem import _AEMInterface2D
     from ...element.shell import LadrunoMembrane
 
     specs = list(elements)
@@ -427,9 +429,13 @@ def membrane_interior_nodes(
         s for s in specs
         if isinstance(s, LadrunoMembrane) and getattr(s, "pg", None) is not None
     ]
-    if not membranes:
+    # ADR 0146 D1: the corners of AEM blocks go the same way. Their nodes are
+    # the block centroids.
+    corners = [aem_mesh_nodes(s.blocks) for s in specs if isinstance(s, _AEMInterface2D)]
+    if not membranes and not corners:
         return frozenset()
-    cand_blocks: list[np.ndarray] = []
+    cand_blocks: list[np.ndarray] = [
+        np.fromiter(c, dtype=np.int64, count=len(c)).reshape(1, -1) for c in corners]
     for m in membranes:
         fan = expand_pg_to_elements(fem, str(m.pg))
         if len(fan):
@@ -453,6 +459,17 @@ def membrane_interior_nodes(
     if keep_blocks:
         cand = cand[~np.isin(cand, _unique_node_ids(keep_blocks))]
     return frozenset(int(n) for n in cand.tolist())
+
+
+def aem_mesh_nodes(blocks: "Blocks") -> "frozenset[int]":
+    """The mesh nodes at the corners of the AEM blocks."""
+    cells = blocks.graph.block_cells
+    out: set[int] = set()
+    for group in blocks.fem.elements:
+        mine = np.isin(np.asarray(group.ids, dtype=np.int64), cells)
+        if mine.any():
+            out.update(np.unique(np.asarray(group.connectivity, dtype=np.int64)[mine]).tolist())
+    return frozenset(out)
 
 
 class MembraneHoleNodeFreeWarning(UserWarning):
@@ -538,6 +555,7 @@ def validate_membrane_interior_untargeted(
     from_model_cases: "Iterable[str]" = (),
     mass_from_model: bool = False,
     node_targets: "Iterable[tuple[str, Iterable[int]]]" = (),
+    aem_nodes: "frozenset[int]" = frozenset(),
 ) -> None:
     """Refuse every record that targets a node :func:`membrane_interior_nodes`
     keeps out of the deck.
@@ -560,6 +578,15 @@ def validate_membrane_interior_untargeted(
         return sorted(int(n) for n in arr[np.isin(arr, skip_arr)].tolist())
 
     def _refuse(what: str, hit: "list[int]", advice: str) -> None:
+        corner = [n for n in hit if n in aem_nodes]
+        if corner:
+            raise BridgeError(
+                f"{what} targets {len(corner)} mesh node(s) that only AEM "
+                f"blocks use (e.g. {corner[:5]}). A block moves as one "
+                "node at its centroid, so its corners are not in the model. "
+                "Hold blocks with supports= of ops.aem.blocks; load them "
+                "with face_loads(group, traction) or weights(g) of the "
+                "object it returns, and use on(group) for their node tags.")
         raise BridgeError(
             f"{what} targets {len(hit)} node(s) inside a LadrunoMembrane(pg=...) "
             f"panel (e.g. {hit[:5]}). The membrane is one macro-element on the "

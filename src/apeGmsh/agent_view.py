@@ -47,6 +47,7 @@ __all__ = [
     "find_viewer",
     "ladruno_files",
     "mesh_spec",
+    "open_in_app",
     "render_stills",
     "shoot",
 ]
@@ -107,11 +108,38 @@ def find_viewer() -> Path:
             return path
         where = f"it is not installed at {path}"
     else:
-        where = "this platform has no per-user install (the installer is Windows-only)"
+        where = (
+            f"this platform ({sys.platform}) has no per-user install: apeGmshViewer is "
+            "Windows-only today, and it is apeGmsh's only viewer and still renderer"
+        )
     raise FileNotFoundError(
         f"apeGmshViewer was not found: ${VIEWER_ENV} is unset and {where}. "
-        "Install it from apeGmshViewer/ (npm ci, npm run dist, run the installer), "
+        "Install it on Windows from the apeGmshViewer/ folder of the apeGmsh repository "
+        "(npm ci, npm run dist, then run the installer it writes to apeGmshViewer/out/installer/), "
         f"or set ${VIEWER_ENV} to the executable."
+    )
+
+
+def open_in_app(path: str | os.PathLike[str]) -> "subprocess.Popen[bytes]":
+    """Open ``path`` (a ``model.h5`` or a ``.ladruno``) in apeGmshViewer and return at once.
+
+    The app's view mode takes the file as its one positional argument and
+    is single-instance (``apeGmshViewer/src/main/args.ts``): when a window
+    is already open, the new process hands it the file and exits. This
+    call does not wait for either. Raises ``FileNotFoundError`` when the
+    file or the app is missing (:func:`find_viewer`).
+    """
+    target = Path(path).resolve()
+    if not target.is_file():
+        raise FileNotFoundError(f"apeGmshViewer cannot open {target}: no such file")
+    exe = find_viewer()
+    flags = 0
+    if sys.platform == "win32":
+        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    return subprocess.Popen(
+        [str(exe), str(target)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        close_fds=True, creationflags=flags, start_new_session=sys.platform != "win32",
     )
 
 

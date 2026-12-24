@@ -14,14 +14,14 @@
 // results_small.h5 is an unstamped domain_capture file.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
 import { openResults, ResultsError, sortStageIds, type ResultsH5 } from "../../src/reader/results.ts";
 import { ResultsHost } from "../../src/main/results.ts";
+import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
 const H5 = h5wasm as unknown as ResultsH5;
@@ -35,7 +35,7 @@ const close = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(1, Ma
 
 /** A scratch copy of a fixture, edited through h5wasm in read-write mode. */
 function edited(edit: (f: h5wasm.File) => void, from: string = FIXTURE): string {
-  const p = join(mkdtempSync(join(tmpdir(), "agv-results-")), "edited.results.h5");
+  const p = join(tempDir("agv-results-"), "edited.results.h5");
   copyFileSync(from, p);
   const f = new h5wasm.File(p, "a");
   try {
@@ -320,7 +320,7 @@ test("the envelope schema_version is the fallback; neither stamp is not a result
 
 /** A minimal results file written from scratch, for the layouts the writer never produces. */
 function minimal(build: (stage: h5wasm.Group) => void): string {
-  const p = join(mkdtempSync(join(tmpdir(), "agv-results-")), "minimal.results.h5");
+  const p = join(tempDir("agv-results-"), "minimal.results.h5");
   const f = new h5wasm.File(p, "w");
   f.create_attribute("results_schema_version", "1.1.0");
   f.create_attribute("source_type", "domain_capture");
@@ -374,7 +374,7 @@ test("an unknown partition child and several partitions are refused", () => {
 
 test("a truncated file is refused at open, not opened as an empty file", () => {
   // h5wasm returns a File with a negative id instead of throwing; the reader checks it.
-  const p = join(mkdtempSync(join(tmpdir(), "agv-results-")), "truncated.results.h5");
+  const p = join(tempDir("agv-results-"), "truncated.results.h5");
   const bytes = readFileSync(FIXTURE);
   writeFileSync(p, bytes.subarray(0, Math.floor(bytes.length / 2)));
   refuses(p, "open", /HDF5 could not open/);
@@ -458,7 +458,7 @@ function oneStageWithElements(build: (elements: h5wasm.Group) => void): string {
 }
 
 test("stages come back in stage_<int> order, not HDF5's listing order", () => {
-  const p = join(mkdtempSync(join(tmpdir(), "agv-results-")), "stages.results.h5");
+  const p = join(tempDir("agv-results-"), "stages.results.h5");
   const f = new h5wasm.File(p, "w");
   f.create_attribute("results_schema_version", "1.1.0");
   const st = f.create_group("stages");
@@ -772,7 +772,7 @@ test("line_stations partial write and unknown _ dataset are refused as gauss gro
 
 test("H1: ResultsHost.readStep isolates readLineStationStep refusals so nodal step reads succeed and lineDiagramError carries the reason", async () => {
   const lobatto = fileURLToPath(new URL("../../fixtures/line_oracle_fbc_lobatto.ladruno", import.meta.url));
-  const p = join(mkdtempSync(join(tmpdir(), "agv-results-h1-")), "edited.ladruno");
+  const p = join(tempDir("agv-results-h1-"), "edited.ladruno");
   copyFileSync(lobatto, p);
   const f = new h5wasm.File(p, "a");
   try {

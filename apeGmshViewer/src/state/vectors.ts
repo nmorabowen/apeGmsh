@@ -13,14 +13,12 @@ import {
   ANCHOR,
   ARROW,
   ARROW_STRIDE,
-  buildNodeCoordsMap,
   loadsColourPalette,
-  pushArrowToPoint,
+  thinningLevels,
   thinningLevelsByNode,
   type BuildLoads3DOptions,
-  type GlyphBuffers,
-  type Vec3,
 } from "./loads.ts";
+import { buildNodeCoordsMap } from "./kernels/nodeCoords.ts";
 import type { State } from "./types.ts";
 
 const AXES = ["x", "y", "z"] as const;
@@ -122,40 +120,51 @@ export function buildVectors3D(
   const want = vectorComponentOf(s, field);
   const picked = want === "xyz" ? [0, 1, 2] : want === "x" ? [0] : want === "y" ? [1] : want === "z" ? [2] : null;
   const nodeCoords = buildNodeCoordsMap(s, blobs, opts);
-  type Item = { at: Vec3; vec: Vec3; mag: number; node: number };
-  const items: Item[] = [];
-  let max = 0;
+  // Each glyph: its node (a row of `nodeIds`), its axis (3 for the resultant) and its size, a node's together.
+  const each = picked ? picked.filter((a) => rows[a]) : [3];
+  const nodeOf = new Int32Array(nodeIds.length * each.length), axisOf = new Uint8Array(nodeOf.length), magOf = new Float64Array(nodeOf.length);
+  let n = 0, max = 0;
+  const [rx, ry, rz] = rows;
   for (let i = 0; i < nodeIds.length; i++) {
-    const at = nodeCoords.get(nodeIds[i]!);
-    if (!at) continue;
-    const v = rows.map((r) => (r ? r[i]! : 0));
-    if (!v.every(Number.isFinite)) continue;
-    const vecs: Vec3[] = picked ? picked.filter((a) => rows[a]).map((a) => [a === 0 ? v[0]! : 0, a === 1 ? v[1]! : 0, a === 2 ? v[2]! : 0]) : [[v[0]!, v[1]!, v[2]!]];
-    for (const vec of vecs) {
-      const mag = Math.hypot(...vec);
+    const x = rx ? rx[i]! : 0, y = ry ? ry[i]! : 0, z = rz ? rz[i]! : 0;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) || !nodeCoords.has(nodeIds[i]!)) continue;
+    for (const a of each) {
+      const mag = a === 3 ? Math.hypot(x, y, z) : Math.abs(a === 0 ? x : a === 1 ? y : z);
       if (mag <= 1e-30) continue;
-      items.push({ at, vec, mag, node: i });
+      nodeOf[n] = i;
+      axisOf[n] = a;
+      magOf[n++] = mag;
       if (mag > max) max = mag;
     }
   }
-  const kept = items.filter((it) => it.mag >= VECTOR_FLOOR * max);
-  if (kept.length === 0) return none;
+  let count = 0;
+  for (let g = 0; g < n; g++) if (magOf[g]! >= VECTOR_FLOOR * max) count++;
+  if (count === 0) return none;
   const radius = s.mesh.radius > 0 && Number.isFinite(s.mesh.radius) ? s.mesh.radius : 1;
   const baseLen = Math.max(radius * 0.22, 1e-4) * s.vectors.scale;
   const palette = loadsColourPalette(opts?.theme ?? "dark");
-  const g: GlyphBuffers = { arrows: [], combs: [] };
-  for (const it of kept) {
-    const ratio = it.mag / max;
-    const rgb = s.vectors.colorBy === "type" ? (field.rotational ? palette.moment : palette.force) : s.vectors.colorBy === "magnitude" ? sampleCmap("jet", ratio) : palette.mono;
-    pushArrowToPoint(g, it.at, [it.vec[0] / it.mag, it.vec[1] / it.mag, it.vec[2] / it.mag], baseLen * (0.35 + 0.65 * ratio), rgb, ratio);
+  const own = s.vectors.colorBy === "type" ? (field.rotational ? palette.moment : palette.force) : palette.mono;
+  const records = new Float32Array(count * ARROW_STRIDE), node = new Int32Array(count);
+  let o = 0;
+  for (let g = 0; g < n; g++) {
+    const mag = magOf[g]!;
+    if (!(mag >= VECTOR_FLOOR * max)) continue;
+    const i = nodeOf[g]!, a = axisOf[g]!, at = nodeCoords.get(nodeIds[i]!)!, ratio = mag / max;
+    const rgb = s.vectors.colorBy === "magnitude" ? sampleCmap("jet", ratio) : own;
+    node[o / ARROW_STRIDE] = i;
+    for (let c = 0; c < 3; c++) {
+      records[o + ARROW.tip + c] = at[c]!;
+      records[o + ARROW.dir + c] = a === 3 || a === c ? (rows[c] ? rows[c]![i]! : 0) / mag : 0;
+      records[o + ARROW.rgb + c] = rgb[c]!;
+    }
+    records[o + ARROW.len] = baseLen * (0.35 + 0.65 * ratio);
+    records[o + ARROW.heads] = 1;
+    records[o + ARROW.priority] = ratio;
     // An arc is centred on its node either way; an arrow starts there.
-    if (!field.rotational) g.arrows[g.arrows.length - ARROW_STRIDE + ARROW.anchor] = ANCHOR.tail;
+    records[o + ARROW.anchor] = field.rotational ? ANCHOR.tip : ANCHOR.tail;
+    o += ARROW_STRIDE;
   }
-  const records = new Float32Array(g.arrows);
-  thinningLevelsByNode(
-    kept.map((_, i) => records.subarray(i * ARROW_STRIDE, (i + 1) * ARROW_STRIDE)),
-    kept.map((it) => it.node),
-    radius,
-  );
-  return { arrows: field.rotational ? empty : records, arcs: field.rotational ? records : empty, count: kept.length, maxMag: max, field };
+  if (each.length === 1) thinningLevels(records, radius); // one glyph a node
+  else thinningLevelsByNode(Array.from(node, (_, i) => records.subarray(i * ARROW_STRIDE, (i + 1) * ARROW_STRIDE)), node, radius);
+  return { arrows: field.rotational ? empty : records, arcs: field.rotational ? records : empty, count, maxMag: max, field };
 }

@@ -151,5 +151,12 @@ An ADR over 40 KB has a decision summary of at most 60 lines in `summaries/` und
 | [0133](0133-fem-hash-pairing-for-femdata-archives.md) | A `.ladruno` pairs to a bare FEMData archive by `fem_hash` | Accepted |
 | [0134](0134-mpm-particles.md) | MPM in apeGmsh: the particle set beside the deck, particle results in `.ladruno`, a three.js points layer | Accepted |
 | [0135](0135-material-tester-runs-the-fork.md) | The material tester: apeGmshViewer runs the fork's `OpenSees.exe` on one declared material | Accepted |
+| [0136](0136-adaptive-mesh-convergence.md) | Adaptive mesh convergence: error estimate, size field, fresh-session rebuild | Accepted |
 | [0137](0137-apegmshviewer-large-models-and-tool-hosting.md) | apeGmshViewer: memory sets the supported model size, and tools run under one host with several placements | Accepted |
 | [0138](0138-apegmshviewer-selection.md) | apeGmshViewer selection: one selection per target kind, picked from an ID image | Accepted |
+| [0139](0139-gmsh-free-meshes-voxel-producer-and-xdmf.md) | Meshes without gmsh: `FEMData.from_arrays`, the uniform voxel producer, and the dolfinx XDMF exporter | Proposed |
+| [0140](0140-octree-voxels-and-hanging-node-ties.md) | Octree voxel meshes: 2:1 balanced refinement, hanging nodes tied by exact equations | Proposed |
+| [0141](0141-viewer-plugin-hook.md) | A plugin hook for apeGmshViewer: external tools in sandboxed tool windows, found through a Python entry point | Proposed |
+| [0142](0142-aem-blocks-and-interfaces.md) | AEM in apeGmsh: the block-interface set beside the deck, AEM results in `.ladruno`, and a unified three.js viewer layer | Accepted |
+| [0145](0145-apegmshviewer-render-contract.md) | apeGmshViewer render contract: one derivation per value, frames follow the scene, oracles that agents cannot skip | Accepted |
+| [0146](0146-aem-model-side.md) | AEM in apeGmsh, the model side: block graph, dual-mesher, and Mode A as the main route | Accepted |

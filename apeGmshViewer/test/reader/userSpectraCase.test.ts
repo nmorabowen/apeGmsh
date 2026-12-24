@@ -22,7 +22,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
-import { CombinationRefused, CombinationTable, deformedShape, evaluate, NotADeformedShape } from "../../src/combination/evaluate.ts";
+import { CombinationRefused, CombinationTable, evaluate, unsignedShapeRefusal } from "../../src/combination/evaluate.ts";
 import { userCombinationColumn, type Bridge } from "../../src/effects.ts";
 import { readUserFile, type UserH5 } from "../../src/reader/userFile.ts";
 import { readCaseValues, spectrumSource, type CaseRead, type SpectraZone } from "../../src/reader/userSpectra.ts";
@@ -95,7 +95,11 @@ for (const [name, byComponent] of Object.entries(GOLDEN.combinations)) {
 test("an unsigned CQC is a contour only: the deformed shape refuses it (ADR 0130 D4, A3)", async () => {
   const reads = new Map<string, CaseRead>([[CASE, await bridge.readUserCase!({ path: USER, case: CASE, target: "nodes", label: "DISPLACEMENT" })]]);
   const c = evaluate(TABLE, "CQC Ex", spectrumSource(reads, QUANTITY["displacement_x"]!, CURRENT, false));
-  assert.throws(() => deformedShape(c), NotADeformedShape);
+  assert.equal(c.signed, false);
+  assert.equal(
+    unsignedShapeRefusal("CQC Ex", TABLE.row("CQC Ex", "CQC Ex").rule, c.signed),
+    'User Combination "CQC Ex" (cqc) is unsigned, so it is shown as a contour only, never as a deformed shape (ADR 0130 D4, A3)',
+  );
 });
 
 test("the column joins the vertices by node id: a vertex takes its node's value, an unknown node is no data", async () => {
