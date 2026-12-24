@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from .._kernel.records._compose import ComposeRecord
+from .._kernel.records._compose import ComposeRecord, ComposeRecord as _ComposeRecord
 from ..core._compose_errors import (
     ComposeDepthExceededError as _CoreComposeDepthExceededError,
 )
@@ -1789,7 +1789,6 @@ def _rewrite_source_for_compose(
     result_depth = source_depth + 1
 
     # Re-prefix the source's existing composed_from records.
-    from .._kernel.records._compose import ComposeRecord as _ComposeRecord
     grafted_records = tuple(
         _ComposeRecord(
             label=_join_module_label(label, rec.label, result_depth=(
@@ -2709,7 +2708,6 @@ def _merge_bundle_into_fem(
         _compute_bandwidth,
     )
     from ._element_types import ElementGroup
-    from .._kernel.records._compose import ComposeRecord
     from .._kernel.record_sets import ComposeSet
 
     # ── 0. Verifier (Phase 2.2 wiring — ADR 0038 §"Tag-collision
