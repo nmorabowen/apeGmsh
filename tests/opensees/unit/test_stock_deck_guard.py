@@ -1,8 +1,8 @@
 """A deck never runs wrong in silence on stock OpenSees (#3511, #2434).
 
 Stock accepts two kinds of type and gets them wrong with exit code 0:
-``TenNodeTetrahedron`` (6x too soft) and a fork-only ``integrator`` (it warns
-and solves with another one). For both, and on every route that writes a deck:
+``TenNodeTetrahedron`` (6x too soft) and a fork-only ``integrator`` (openseespy
+warns and solves with another one). For both, and on every route that writes a deck:
 
 * a target pinned to stock raises, and leaves no file;
 * any other target writes a deck that stops on a build which is not the fork,
@@ -137,6 +137,10 @@ _ROUTES: "dict[str, tuple[dict[str, Any], Callable[[apeSees, Path], Any]]]" = {
         str(d), per_rank=True, stream=True, analyze_steps=1)),
     "tcl-staged-partitioned": ({"parts": 2, "staged": True},
                                lambda o, d: o.tcl(str(d))),
+    "tcl-partitioned-stream": ({"parts": 2}, lambda o, d: o.tcl(
+        str(d), stream=True, analyze_steps=1)),
+    "tcl-staged-partitioned-stream": ({"parts": 2, "staged": True},
+                                      lambda o, d: o.tcl(str(d), stream=True)),
     "modal-feast": ({}, lambda o, d: o.modal_deck(str(d), band=(0.0, 10.0))),
     "modal-arpack": ({"parts": 2}, lambda o, d: o.modal_deck(
         str(d), solver="arpack", num_modes=1)),
@@ -275,9 +279,10 @@ def _run_py(
     return code, calls
 
 
-#: A streamed deck has its start on disk already, so it checks just before
-#: the line that needs the fork: commands run first, but no analysis.
-_STREAMED = {"tcl-stream", "tcl-per-rank-stream"}
+#: A streamed deck has its start on disk already when it meets an integrator,
+#: so it checks just before that line: commands run first, but no analysis. A
+#: tet10 is known before the stream opens, so its check is at the start.
+_STREAMED = {name for name in _ROUTES if name.endswith("-stream")}
 _SOLVES = {"analyze", "eigen"}
 
 
@@ -296,10 +301,62 @@ def test_any_other_deck_stops_itself_on_stock(
     ranks = tuple(range(_ROUTES[route][0].get("parts", 1)))
     for error, calls, _ in _run_tcl(deck, None, ranks):
         assert error == message
-        if route in _STREAMED:
+        if route in _STREAMED and case == "integrator":
             assert not _SOLVES & set(calls)
         else:
             assert calls == []
+
+
+@lru_cache(maxsize=None)
+def _fem_tet10_on_rank_1() -> Any:
+    """A tet10 cube on rank 1 and a bar of 2-node lines on rank 0."""
+    import gmsh
+
+    with apeGmsh(model_name="cube_and_bar", verbose=False) as g:
+        geo = g.model.geometry
+        geo.add_box(0.0, 0.0, 0.0, 1.0, 1.0, 1.0, label="v")
+        g.physical.add_volume("v", name="Body")
+        geo.add_line(geo.add_point(5.0, 0.0, 0.0),
+                     geo.add_point(5.0, 0.0, 1.0), label="bar")
+        g.physical.add_curve("bar", name="Bar")
+        g.mesh.sizing.set_global_size(1.0)
+        g.mesh.generation.generate(dim=3)
+        g.mesh.generation.set_order(2, bubble=False)
+        g.mesh.editing.split_higher_order_lines("Bar", policy="split")
+        # The bar is the one curve away from the cube.
+        parts = {int(tag): 1 + (gmsh.model.getBoundingBox(dim, ent)[0] < 4.0)
+                 for dim, ent in gmsh.model.getEntities()
+                 for tags in gmsh.model.mesh.getElements(dim, ent)[1]
+                 for tag in tags}
+        g.mesh.partitioning.partition_explicit(
+            2, list(parts), list(parts.values()))
+        return g.mesh.queries.get_fem_data(dim=None)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("per_rank", [False, True])
+def test_a_rank_without_a_tet10_stops_too(
+    tmp_path: Path, per_rank: bool, stream: bool,
+) -> None:
+    """If only the ranks that own a tet10 stopped, the others would go on and
+    wait for them in MPI: the run would hang."""
+    ops = apeSees(_fem_tet10_on_rank_1())
+    ops.model(ndm=3, ndf=3)
+    ops.element.TenNodeTetrahedron(
+        pg="Body", material=ops.nDMaterial.ElasticIsotropic(E=1.0, nu=0.0))
+    ops.element.Truss(
+        pg="Bar", A=1.0, material=ops.uniaxialMaterial.ElasticMaterial(E=1.0))
+    deck = tmp_path / "m.tcl"
+    ops.tcl(str(deck), per_rank=per_rank, stream=stream)
+
+    on_fork = _run_tcl(deck, _SHA, (0, 1))
+    assert [error for error, _, _ in on_fork] == [None, None]
+    # The bar's two to four trusses are the whole of rank 0.
+    n_elements = [calls.count("element") for _, calls, _ in on_fork]
+    assert 0 < n_elements[0] < 5 < n_elements[1]
+    for error, calls, _ in _run_tcl(deck, None, (0, 1)):
+        assert error == TET10_FORK_GUARD.message
+        assert calls == []
 
 
 @pytest.mark.parametrize("case", _CASES)
@@ -479,7 +536,10 @@ def test_the_texts_name_the_type_the_failure_and_the_way_out() -> None:
     for word in ("TenNodeTetrahedron", "6x too small", "FourNodeTetrahedron",
                  "stdBrick", "Ladruno fork"):
         assert word in _GUARDS["tet10"].message, word
-    for word in ("LadrunoLoadControl", "default integrator", "exits 0",
+    # openseespy goes on after an unknown integrator; OpenSees.exe stops.
+    for word in ("LadrunoLoadControl", "Stock openseespy accepts",
+                 "default integrator", "exits 0",
+                 "Stock OpenSees.exe stops at the integrator line",
                  "Run it on the fork"):
         assert word in _GUARDS["integrator"].message, word
 
