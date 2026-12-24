@@ -147,6 +147,27 @@ def test_h5_refuse_names_the_verb_and_its_row() -> None:
     assert "h5=refuse" in str(info.value) and "equalDOF_Mixed" in str(info.value)
 
 
+@pytest.mark.parametrize(("verb", "args"), [
+    ("modal_properties", ()),
+    ("eigen_feast", (0.0, 10.0)),
+    ("modal_response_history", ("-dt", 0.01)),
+    ("response_spectrum_analysis", (1, "-Tn", 0.1)),
+])
+def test_h5_refuses_the_modal_run_time_verbs(
+    verb: str, args: tuple[Any, ...],
+) -> None:
+    """#1841: a run-time result is not part of the model. The call raises,
+    names the live call and the deck route, and leaves no trace."""
+    e = H5Emitter()
+    with pytest.raises(H5RefusedVerb, match="run-time result") as info:
+        getattr(e, verb)(*args)
+    assert info.value.verb == verb
+    assert info.value.row is VERBS[verb] and VERBS[verb].h5 == "refuse"
+    for word in (repr(verb), f"apeSees.{verb}(...)", "apeSees.modal_deck(...)"):
+        assert word in str(info.value)
+    assert dict(e.ledger_counts) == {} and e._program.methods == []
+
+
 def test_h5_ledger_counts_dropped_calls_silently(
     recwarn: pytest.WarningsRecorder,
 ) -> None:
@@ -154,21 +175,18 @@ def test_h5_ledger_counts_dropped_calls_silently(
     e.modal_damping(0.05)
     e.contact(1, "a")
     e.contact_plane(2, "b")
+    e.contact_surface(3, "c")
+    e.embedded_node(4, 5)
     e.rayleigh(0.1, 0.2, 0.0, 0.0)
     assert e.eigen(3) == []
-    assert e.modal_properties() == {}
-    assert e.eigen_feast(0.0, 10.0) == []
-    e.modal_response_history(1)
-    e.response_spectrum_analysis(1, "-Tn", 0.1)
     # K1-4: the global rayleigh / eigen / modal_damping are command rows.
     assert dict(e.ledger_counts) == {
-        "contact": 1, "contact_plane": 1, "modal_properties": 1,
-        "eigen_feast": 1, "modal_response_history": 1,
-        "response_spectrum_analysis": 1,
+        "contact": 1, "contact_plane": 1, "contact_surface": 1,
+        "embedded_node": 1,
     }
     assert [c.method for c in e._commands] == [
         "modal_damping", "rayleigh", "eigen"]
-    assert all(VERBS[v].h5 == "ledger" for v in e.ledger_counts)
+    assert set(e.ledger_counts) == {k for k, v in VERBS.items() if v.h5 == "ledger"}
     assert not recwarn.list
 
 

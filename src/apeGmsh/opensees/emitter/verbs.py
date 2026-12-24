@@ -26,7 +26,8 @@ and the lock pins the moves:
     call's information reaches ``model.h5``. ``"refuse"``: the call
     raises, so ``apeSees.h5()`` fails loud. ``"ledger"``: the call is
     dropped silently (in at least one scope). The ``ledger`` rows are
-    K2's xfail ledger; their count may only shrink
+    permanent by design (ADR 0114, Q3); each carries a reason and a
+    review date, and their count may only shrink
     (``tests/opensees/contract/verbs_ledger.txt``).
 ``store``
     The archive path template, ``""`` when nothing is written. ``{scope}``
@@ -292,14 +293,16 @@ _ROWS: Final[tuple[Verb, ...]] = (
     _p("update_material_stage", "material", "stage", "archive",
        _S + "/update_material_stage", seq=("set", "material_stage")),
     # -- Modal family (runtime retrieval and fork analyses) ---------------
+    # The four ``refuse`` rows compute run-time results, not model facts;
+    # the bridge calls them on a live domain only (#1841).
     _p("eigen", "modal", "global", "archive", _CMD, returns="list[float]"),
-    _p("modal_properties", "modal", "global", "ledger", "",
+    _p("modal_properties", "modal", "global", "refuse", "",
        returns="dict[str, list[float]]"),
-    _p("modal_response_history", "modal", "global", "ledger", "",
+    _p("modal_response_history", "modal", "global", "refuse", "",
        requires=_FORK),
-    _p("response_spectrum_analysis", "modal", "global", "ledger", "",
+    _p("response_spectrum_analysis", "modal", "global", "refuse", "",
        requires=_FORK),
-    _p("eigen_feast", "modal", "global", "ledger", "",
+    _p("eigen_feast", "modal", "global", "refuse", "",
        requires=_FORK, returns="list[float]"),
     # Archived as a stage's ``/opensees/commands`` row (``s.profile``);
     # the bridge's own ``ops.profiler`` brackets reach decks only.
