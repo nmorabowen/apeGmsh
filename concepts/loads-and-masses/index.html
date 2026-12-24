@@ -3712,7 +3712,9 @@ mesh and turned into per-node force records on the snapshot,
 swap a part, or rebuild the geometry, and the same declarations re-resolve
 against whatever mesh exists now — which is also why load targets are
 names (labels, physical groups, part labels, mesh selections), never raw
-Gmsh tags. A typo in a target name doesn't wait until resolution to bite:
+Gmsh tags. Point loads read a mesh selection; line, surface and body loads do
+not, whether it is a node set or an element set, and refuse it by name. Give
+those a physical group, a label or a part. A typo in a target name doesn't wait until resolution to bite:
 targets are validated when <code>g.mesh.generation.generate(...)</code> runs, before
 any expensive mesh work.</p>
 <p>The verbs are indexed by the dimension of what they act on, so the API
