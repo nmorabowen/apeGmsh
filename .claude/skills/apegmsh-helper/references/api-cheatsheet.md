@@ -281,7 +281,7 @@ else lives in sub-composites: `generation`, `sizing`, `field`,
 ```
 generate(dim=3)        set_order(order)   # 1 or 2
 refine()               optimize(method="Netgen", dim=-1)
-set_algorithm(algo)    set_algorithm_by_physical(pg_name, algo, *, dim=None)
+set_algorithm(tag, algo, *, dim=2)   # tag: int, label or PG name; dim=3 is global
 ```
 `Algorithm2D` / `Algorithm3D`: `from apeGmsh import Algorithm2D, Algorithm3D`.
 
@@ -707,9 +707,9 @@ mesh, `kn` required; use it for a rigid floor/wall. Staged-partitioned
 `contact_plane` fails loud (#768). `g.embed(host, nodes, *, k=, k_alpha=,
 enforce="penalty"|"al", explicit=False, dtcr=, staged=True, ...)` is a
 node-to-host embed tie (`LadrunoEmbeddedNode`). All **emit on any build but
-run only on the Ladruno fork**. `mortar()` is now a deprecated alias
-delegating to `contact(formulation="mortar", tie=True)` (emits
-`DeprecationWarning`; `outward=` is **required**). Contact records persist to
+run only on the Ladruno fork**. A mortar mesh-tie is
+`contact(formulation="mortar", tie=True, outward=...)` (`outward=` is
+**required**; there is no `mortar()` verb). Contact records persist to
 the neutral `model.h5` (`/contacts`, base schema 2.21.0; `cell` 2.23.0,
 edge-edge fields 2.25.0); contact planes to `/contact_planes` (2.24.0); embed
 ties to `/embed_ties` (2.22.0).

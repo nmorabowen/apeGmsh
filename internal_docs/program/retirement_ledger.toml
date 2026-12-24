@@ -7,6 +7,11 @@
 #   * any target of a row no longer exists (delete the row with the thing);
 #   * a row is malformed or undated.
 #
+# An empty ledger is written one way only: the line `row = []`, under a comment
+# saying that nothing is retiring. A file with no `row` at all fails. To add the
+# next row, replace `row = []` with the [[row]] table; TOML refuses to parse a
+# file that has both.
+#
 # Every row is dated (#1199 X4 ruling 1), in one of two ways:
 #   expires   = YYYY-MM-DD                  the thing is deleted by then; or
 #   trigger   = "<event>" + review_by = YYYY-MM-DD
@@ -64,45 +69,12 @@ source = "#1199 X4 ruling 5: X4-a landed 2026-10-13 (6e14c894), so landing date 
 # --- Facades and deprecated aliases ----------------------------------------
 
 [[row]]
-id = "facade-core-defs-shims"
-kind = "facade"
-paths = [
-    "src/apeGmsh/core/constraints/defs.py",
-    "src/apeGmsh/core/loads/defs.py",
-    "src/apeGmsh/core/masses/defs.py",
-]
-expires = 2027-01-10
-basis = "policy"
-source = "card #1806 seed row; expiry = 90 days, proposed by X4-a"
-
-[[row]]
 id = "facade-core-rebar-composite"
 kind = "facade"
 paths = ["src/apeGmsh/core/RebarComposite.py"]
 expires = 2027-01-11
 basis = "ruling"
 source = "maintainer ruling on #1809 (2026-10-13): g.rebar moved to rebar/_composite.py (X4-e); expiry = landing + 90 days, dated from PR open 2026-10-13 (re-date to the merge day + 90 if it lands later)"
-
-[[row]]
-id = "deprecated-constraints-mortar"
-kind = "facade"
-symbols = ["src/apeGmsh/core/ConstraintsComposite.py::ConstraintsComposite.mortar"]
-expires = 2027-01-10
-basis = "policy"
-source = "card #1806 seed row; expiry = 90 days, proposed by X4-a"
-
-[[row]]
-id = "deprecated-by-physical-aliases"
-kind = "facade"
-symbols = [
-    "src/apeGmsh/mesh/_mesh_generation.py::_Generation.set_algorithm_by_physical",
-    "src/apeGmsh/mesh/_mesh_structured.py::_Structured.set_transfinite_by_physical",
-    "src/apeGmsh/mesh/_mesh_structured.py::_Structured.set_recombine_by_physical",
-    "src/apeGmsh/mesh/_mesh_structured.py::_Structured.set_smoothing_by_physical",
-]
-expires = 2027-01-10
-basis = "policy"
-source = "card #1806 seed row; expiry = 90 days, proposed by X4-a"
 
 # --- Shadow paths (PROGRAM.md section 8: 30 days without a flip) -----------
 
