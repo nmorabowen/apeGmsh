@@ -887,13 +887,18 @@ def tets(fem: Any) -> tuple[np.ndarray, np.ndarray]:
     return x, (6.0 * math.sqrt(2.0) * volume) ** (1.0 / 3.0)
 
 
+def on_dim(fem: Any, dim: int, values: np.ndarray) -> np.ndarray:
+    """``eta`` in broker order: ``values`` on the elements of dimension
+    ``dim``, 0 on the others. The point elements come after the tets."""
+    return np.concatenate([values if e.dim == dim else np.zeros(len(e))
+                           for e in fem.elements])
+
+
 def peak(product: Any, fem: Any, k: int) -> np.ndarray:
-    """An estimate that peaks at PEAK: 1 / (0.05 + r)^2 on the tets, whose
-    rows come last in broker order, and 0 on the boundary elements."""
+    """An estimate that peaks at PEAK: 1 / (0.05 + r)^2 on the tets and 0 on
+    the boundary elements."""
     r = np.linalg.norm(tets(fem)[0].mean(axis=1) - np.array(PEAK), axis=1)
-    eta = np.zeros(len(fem.elements))
-    eta[-len(r):] = 1.0 / (0.05 + r) ** 2
-    return eta
+    return on_dim(fem, 3, 1.0 / (0.05 + r) ** 2)
 
 
 def real(tmp_path, **over: Any) -> dict:
@@ -1052,9 +1057,7 @@ def test_the_rescale_holds_the_elements_at_r_max_and_rescales_the_others(
         (grp,) = [e for e in fem.elements if e.dim == 2]
         at = order[np.searchsorted(ids[order], np.asarray(grp.connectivity))]
         x = np.asarray(fem.nodes.coords)[at].mean(axis=1)[:, 0]
-        eta = np.zeros(len(fem.elements))
-        eta[-len(x):] = np.where(x < 0.8, 1.0, 1e-6)
-        return eta
+        return on_dim(fem, 2, np.where(x < 0.8, 1.0, 1e-6))
 
     log: list = []
     study = converge(plate_build(log), lambda fem, k: k, strip,

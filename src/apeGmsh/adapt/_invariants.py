@@ -5,9 +5,10 @@ takes a :class:`DeclarationCensus` of the session and its broker: for every
 constraint (each ``g.constraints`` kind: interfaces, ties, ``bc`` and the
 rest), prescribed displacement and nodal load, the geometric entities it
 resolves to, the number of records it produced, the values it declares (for
-a constraint or a displacement), and, for a load, its total force and moment. Each mass declaration (``g.masses``) is held the same way
-as a load, its total mass and rotary inertia in place of the force and moment
-(owner ruling on masses, #3211). The levels and grid lines of ``g.building``
+a constraint or a displacement), and, for a load, its total force and moment.
+Each mass declaration (``g.masses``) is held the same way as a load, its total
+mass and rotary inertia in place of the force and moment (owner ruling on
+masses, #3211). The levels and grid lines of ``g.building``
 name no gmsh entity; the census holds their declared numbers instead.
 :func:`compare` raises :class:`InvariantBroken`, naming the declaration, when
 
@@ -70,7 +71,6 @@ import numpy as np
 
 from apeGmsh._kernel.building import GridLine, Levels
 from apeGmsh._kernel.defs.constraints import (
-    BCDef,
     DistributingCouplingDef,
     EmbeddedDef,
     EqualDOFDef,
@@ -86,7 +86,6 @@ from apeGmsh._kernel.defs.constraints import (
     TieDef,
     TiedContactDef,
 )
-from apeGmsh._kernel.defs.loads import FaceSPDef, PointSPDef
 from apeGmsh._kernel.defs.masses import MassDef
 from apeGmsh._kernel.records._kinds import ConstraintKind, NodalLoadSource
 from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
@@ -398,8 +397,9 @@ def _plain(value: Any) -> Any:
 
 
 def _declared_values(defn: Any) -> tuple[tuple[str, Any], ...]:
-    """What a constraint or a displacement declares besides its target."""
-    if type(defn) not in _ROLES and not isinstance(defn, (BCDef, FaceSPDef, PointSPDef)):
+    """What a constraint or a displacement declares besides its target. A load
+    and a mass are held by their totals, ``g.building`` by its entities."""
+    if isinstance(defn, (MassDef, Levels, GridLine)) or defn.kind in NodalLoadSource.ALL:
         return ()
     return tuple((f.name, _plain(getattr(defn, f.name)))
                  for f in fields(defn) if f.name not in _WHERE)
@@ -666,9 +666,9 @@ def compare(prev: Optional[DeclarationCensus], cur: DeclarationCensus, k: int, *
 
     ``prev`` is iteration ``k - 1``'s census (``None`` at ``k = 0``, where
     only emptiness is checked). Entities and declared values are compared
-    with ``prev``; load totals with ``base``, iteration 0's census (``prev`` when omitted), so a
-    total cannot drift by ``load_rtol`` per iteration, and relative to the
-    reference's gross magnitude.
+    with ``prev``; load totals with ``base``, iteration 0's census (``prev``
+    when omitted), so a total cannot drift by ``load_rtol`` per iteration, and
+    relative to the reference's gross magnitude.
     """
     changes: list[str] = []
     for key in sorted(cur.declarations, key=repr):
