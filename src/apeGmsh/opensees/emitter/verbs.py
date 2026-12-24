@@ -294,7 +294,7 @@ _ROWS: Final[tuple[Verb, ...]] = (
        _S + "/update_material_stage", seq=("set", "material_stage")),
     # -- Modal family (runtime retrieval and fork analyses) ---------------
     # The four ``refuse`` rows compute run-time results, not model facts;
-    # the bridge calls them on a live domain only (#1841).
+    # the bridge calls them on a live domain only.
     _p("eigen", "modal", "global", "archive", _CMD, returns="list[float]"),
     _p("modal_properties", "modal", "global", "refuse", "",
        returns="dict[str, list[float]]"),

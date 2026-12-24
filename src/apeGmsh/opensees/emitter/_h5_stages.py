@@ -523,7 +523,7 @@ class _H5StagesMixin(_H5Host):
         self, *, unorm: bool = False, out: str | None = None,
     ) -> dict[str, list[float]]:
         # Runtime one-shot retrieval — nothing in the model definition
-        # to archive, so it refuses (#1841). ``apeSees.modal_properties``
+        # to archive, so it refuses. ``apeSees.modal_properties``
         # drives a LiveOpsEmitter, never H5.
         del unorm, out
         self._refuse("modal_properties", _runtime_result(
