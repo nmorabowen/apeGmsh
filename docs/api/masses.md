@@ -86,6 +86,13 @@ points embedded in it too, and the same ones after
 take the mass raises a `ValueError` too: in `get_fem_data`, or at the call for
 a `point` mass in a session loaded with `apeGmsh.from_h5`.
 
+So does a target of which one volume, surface or curve has no elements, because
+its share of the mass would be lost. A mesh read from a `.msh` file can be like
+that: if the model has physical groups, Gmsh writes only their elements, unless
+`Mesh.SaveAll` is set. `point` makes an exception where all the nodes are known:
+on a mesh without partitions, a curve, or a surface that borders a meshed volume
+and has nothing embedded in it.
+
 ## Worked example
 
 ```python

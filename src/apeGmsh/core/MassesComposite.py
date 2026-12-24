@@ -209,11 +209,12 @@ class MassesComposite(_DeclarationsMixin):
 
     A ``KeyError`` is raised if no source has the name, and a
     ``ValueError`` if the target has no mesh nodes or elements to take
-    the mass, or if a raw tag is not in the model.  Both come from
-    :meth:`Mesh.queries.get_fem_data`; an unknown name also stops
-    :meth:`Mesh.generation.generate`.  In a session loaded with
-    ``apeGmsh.from_h5`` the mesh already exists, so :meth:`point` raises
-    both at the call.
+    the mass, if one of its entities was never meshed or lost its
+    elements in a ``.msh`` file, or if a raw tag is not in the model.
+    Both come from :meth:`Mesh.queries.get_fem_data`; an unknown name
+    also stops :meth:`Mesh.generation.generate`.  In a session loaded
+    with ``apeGmsh.from_h5`` the mesh already exists, so :meth:`point`
+    raises both at the call.
 
     Examples
     --------

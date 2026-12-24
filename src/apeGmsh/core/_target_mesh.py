@@ -13,9 +13,10 @@ plain mesh and on a partitioned one.  Asking Gmsh with
 
 An entity of a dimension that the mesh has can lack elements of its own: it
 was never meshed, or the ``.msh`` file it came from does not have them.  What
-it adds to the target is then not known, and it raises ``ValueError``.  A
-surface is let through on a plain mesh if the elements of a volume behind it
-show that Gmsh gives all of its nodes.
+it adds to the target is then not known, and it raises ``ValueError``.  Only
+:meth:`TargetMesh.nodes` on a plain mesh lets some through: points and curves,
+which Gmsh reads right, and a surface if the elements of a volume behind it show
+that Gmsh gives all of its nodes.
 """
 from __future__ import annotations
 
@@ -71,7 +72,8 @@ class TargetMesh:
 
         In first-seen order without partitions, and ascending with them.
         Empty if there is no mesh on *dts*.  Raises ``ValueError`` if an
-        entity lacks the elements to name its nodes.
+        entity lacks the elements that would name its nodes, with the
+        exceptions in the module docstring.
         """
         named = self._named(dts, what)
         # A volume of a 2-D mesh has no elements, and its faces do.
