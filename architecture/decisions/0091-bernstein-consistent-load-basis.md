@@ -200,9 +200,9 @@ and nothing said it was not.
 4. `reduction="tributary"` (the default) is unchanged.
 
 **The total weight can change too.** On `tri6`, `quad8` and
-`quad9`, tributary and `basis="bernstein"` take the area of the
-straight-sided corner polygon (`element_measure`), and so did `"consistent"`
-until now. It now takes the true curved area, so the total weight moves and
+`quad9`, tributary takes the area of the straight-sided corner polygon
+(`element_measure`). So does `basis="bernstein"` on `tri6`, the only one of
+the three it accepts, and so did `"consistent"` until now. It now takes the true curved area, so the total weight moves and
 not only the nodal shares: a unit disk of `tri6` at size 0.5 weighs 3.1416
 instead of 3.1027 (exact: π), 1.3 % more. A warped (non-planar) `quad4` on a
 surface in 3-D moves as well: tributary adds two flat triangles, the integral
