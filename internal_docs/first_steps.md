@@ -2584,10 +2584,9 @@ with apeGmsh(model_name="tower") as g:
     # Non-structural — finishes, partitions, mechanical loads
     g.masses.surface("FloorSlabs", areal_density=120)
 
-    # Lumped equipment at specific anchors
-    g.masses.point("MechanicalFloorMass",
-                   mass=50_000,
-                   rotational=(2e6, 2e6, 4e6))
+    # Lumped equipment at specific anchors. rotational=(Ixx, Iyy, Izz)
+    # needs a node with rotational DOFs; the solid nodes here have none.
+    g.masses.point("MechanicalFloorMass", mass=50_000)
 
     # ... mesh + renumber + fem = get_fem_data ...
 
