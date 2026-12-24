@@ -416,7 +416,7 @@ with ape.apeGmsh("bridge.geo") as g:
 
 # Frozen fork — no more Gmsh
 ops.wipe(); ops.model("basic", "-ndm", 3, "-ndf", 6)
-for nid, x, y, z in fem.nodes.iter_coords():
+for nid, (x, y, z) in zip(fem.nodes.ids, fem.nodes.coords):
     ops.node(int(nid), float(x), float(y), float(z))
 for pat in fem.nodes.loads.patterns():
     ops.timeSeries("Linear", hash(pat))

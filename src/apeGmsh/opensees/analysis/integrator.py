@@ -36,7 +36,7 @@ DisplacementControl are only meaningful in tandem with ``num_iter``;
 the dataclasses reject "min/max set but num_iter unset" at
 construction.
 
-Seven integrators are **fork-only** — they require the OpenSees *Ladruno
+Twelve integrators are **fork-only** — they require the OpenSees *Ladruno
 fork* build to *run*, which ``ops.analyze(...)`` / ``ops.run()`` check.
 Writing their deck needs no fork, but the deck starts by checking for it
 and stops on stock (a streamed deck checks just before the ``integrator``
@@ -55,6 +55,11 @@ raise ``BridgeError`` and write no deck:
 * :class:`LadrunoLoadControl` — a stock ``LoadControl`` superset whose
   ``-tangentPredictor`` fixes the non-homogeneous ``sp`` pathology
   (fork ADR-80).
+* The two sensitivity-carrying transient schemes :class:`LadrunoHHT` and
+  :class:`LadrunoGeneralizedAlpha`.
+* The three Selective-Mass-Scaling explicit variants
+  :class:`CentralDifferenceSMS`, :class:`ExplicitBatheSMS` and
+  :class:`ExplicitBatheLNVDSMS`.
 
 .. note:: openseespy greedy-read quirk
 

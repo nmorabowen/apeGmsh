@@ -2477,8 +2477,8 @@ g.masses.point("Lumped", mass=1500)
 ```
 
 If `rotational=` is omitted, the broker's `MassRecord` has
-`Ixx=Iyy=Izz=0`. OpenSees ignores the rotational components if
-your model's `ndf` doesn't include rotations.
+`Ixx=Iyy=Izz=0`. A nonzero rotational component needs a node with
+that rotational DOF; see §14.4.
 
 ### 14.4  Where masses land on the broker
 
@@ -2493,7 +2493,9 @@ for m in fem.nodes.masses:
 
 The 6-tuple is always present even for models where some
 components are zero (3D solids typically have `Ixx=Iyy=Izz=0`).
-The solver side slices to match `ndf`.
+The solver side must match the node's `ndf`: raw openseespy drops
+the rotational mass on a node without rotations, and the typed
+bridge (`ops.mass_from_model()`) refuses it.
 
 There is no `fem.elements.masses`. Element-level mass isn't a
 first-class record type because every solver ultimately needs

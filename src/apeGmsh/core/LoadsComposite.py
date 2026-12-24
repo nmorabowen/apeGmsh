@@ -687,8 +687,8 @@ class LoadsComposite(_DeclarationsMixin):
         Symmetric pull on the two faces of an embedded crack —
         ``normal=True`` resolves a per-face physical outward via
         adjacent-tet centroids, so the **same** negative magnitude on
-        both coincident entities pulls each face away from its own
-        bonded body (opening the crack)::
+        both coincident entities pushes each lip into its own body,
+        and that opens the crack::
 
             with m.loads.case("Open"):
                 m.loads.surface.force_resultant_center_mass(
