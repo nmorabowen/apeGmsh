@@ -1703,8 +1703,7 @@ class PartsRegistry(_PartsFragmentationMixin):
                 for t, ok in zip(tags, inside)], dtype=bool)
 
         fill: np.ndarray | None = None
-        for choice in (lambda: inside, free, lambda: inside & np.isin(
-                tags, inst.entities.get(dim, [])), lambda: inside & ~np.isin(
+        for choice in (lambda: inside, free, lambda: inside & ~np.isin(
                 tags, [t for d, t in taken if d == dim])):
             some = choice()
             if fills(some):
@@ -1718,8 +1717,6 @@ class PartsRegistry(_PartsFragmentationMixin):
             if not here and form.holds(moved.box[None])[0] and (
                     tags[inside].tolist() == [tag]):
                 return _Found([(dim, tag)])     # smaller, and still alone
-            if form.same_kind(moved):
-                return _Found(None)
         if here:
             return _Found(here, by_place=True)
         return _Found(None, gone=bool(

@@ -374,6 +374,32 @@ def _shells(g):
     return {"s1": [(2, (0, 0, 0, 1, 1, 0))], "s2": [(2, (5, 0, 0, 6, 1, 0))]}
 
 
+def _splines(g):
+    """Gmsh gives their length to four digits only."""
+    add = g.model.geometry
+    out = {}
+    for name, x in (("b1", 0), ("b2", 9)):
+        with g.parts.part(name):
+            add.add_bspline([add.add_point(x + p, q, r) for p, q, r in (
+                (0, 0, 0), (1, 2, .5), (2, -1, 1), (3, 1, 2))])
+        # its control points are points of the part too
+        box = (x - 1, -9, -9, x + 4, 9, 9)
+        out[name] = [(1, box), (0, box)]
+    return out
+
+
+def _notched(g):
+    """A block in the notch of an L, too small to change the volume."""
+    add = g.model.geometry
+    with g.parts.part("L"):
+        g.model.boolean.fuse(add.add_box(0, 0, 0, 2, 1, .5),
+                             add.add_box(0, 0, .5, .5, 1, 1.5))
+    with g.parts.part("speck"):
+        add.add_box(1, .25, .6, .008, .008, .008)
+    return {"L": [_box(0, 0, 0, 2, 1, .5), _box(0, 0, 0, .5, 1, 2)],
+            "speck": [_box(1, .25, .6, .008, .008, .008)]}
+
+
 def _crossed(g):
     for name, x in (("a", 0), ("b", .5)):
         with g.parts.part(name):
@@ -400,6 +426,11 @@ def _instances(g):
             g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
         g.parts.get(f"i{i}").edit.translate(3 * i, 0, 0)
     return {f"i{i}": [_box(3 * i, 0, 0)] for i in range(3)}
+
+
+def _shrunk(g):
+    _apart(g)
+    return {"left": [_box(0, 0, 0, .5, .5, .5)], "right": [_box(5, 0, 0)]}
 
 
 def _z_half(g, *target):
@@ -437,6 +468,11 @@ CHANGES = {
     "joined ell": (_ell, lambda g: (
         g.parts.fragment_all(), g.model.geometry.slice(axis="z", offset=1.))),
     "instances": (_instances, _z_half),
+    "splines": (_splines, lambda g: g.model.geometry.slice(
+        axis="z", offset=.9)),
+    "speck": (_notched, lambda g: g.model.geometry.slice(
+        axis="x", offset=.2)),
+    "scale": (_shrunk, lambda g: g.model.transforms.scale(1, .5, .5, .5)),
     "slice, fragment_all": (_apart, lambda g: (
         _z_half(g), g.parts.fragment_all())),
     "slice, cut": (_apart, lambda g: (_z_half(g), _notch(g))),
@@ -445,6 +481,10 @@ CHANGES = {
     "remove_duplicates, fragment_all": (_crossed, lambda g: (
         g.model.queries.remove_duplicates(), g.parts.fragment_all())),
     "make_conformal": (_pier, lambda g: g.model.queries.make_conformal()),
+    "make_conformal, fragment": (_crossed, lambda g: (
+        g.model.queries.make_conformal(), g.model.boolean.fragment(
+            [t for _, t in gmsh.model.getEntities(3)],
+            g.model.geometry.add_box(.2, .2, -.5, .2, .2, 1)))),
     "make_conformal, slice": (_pier, lambda g: (
         g.model.queries.make_conformal(), _z_half(g))),
 }
@@ -564,6 +604,47 @@ def test_a_cut_part_does_not_take_its_neighbour(g):
         assert nodes[f"c{i}"] == _inside(_box(2 * i + 2, 0, 0))
     with pytest.raises(ValueError, match="^Target 'c2'"):
         nodes["c2"]
+
+
+def test_a_shell_on_a_solid_that_is_sliced_alone(g):
+    """The face of the solid stays whole, in the same place."""
+    with g.parts.part("solid"):
+        g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    with g.parts.part("shell"):
+        g.model.geometry.add_rectangle(0, 0, 1, 1, 1)
+    pieces = g.model.geometry.slice(7, axis="x", offset=.5, dim=2)
+    assert len(pieces) == 2
+    _mesh(g)
+    nodes, _ = _maps(g)
+    assert nodes["shell"] == _own_nodes([(2, t) for t in pieces])
+    assert not nodes["shell"] & nodes["solid"]
+
+
+def test_a_part_that_was_lost_once_stays_lost(g):
+    """The next boolean knows the tag, which is that of another piece."""
+    _apart(g)
+    g.model.transforms.translate([1, 2], 0, 0, 9)
+    g.model.geometry.slice(axis="z", offset=9.5)
+    g.parts.fragment_all()
+    hole = g.model.geometry.add_box(.4, .4, 9.8, .2, .2, 1)
+    g.model.boolean.cut(
+        [t for _, t in gmsh.model.getEntities(3) if t != hole], hole)
+    _mesh(g)
+    nodes, _ = _maps(g)
+    for name in ("left", "right"):
+        with pytest.raises(ValueError, match=f"^Target '{name}'"):
+            nodes[name]
+
+
+def test_a_move_of_a_part_that_was_sliced(g):
+    """``edit`` moves what has the old tag: one of the pieces."""
+    _apart(g)
+    _z_half(g)
+    left = g.parts.get("left")
+    assert len(g.parts._made_of(left)) == 2
+    left.edit.translate(0, 0, 9)
+    with pytest.raises(ValueError, match="^Target 'left'"):
+        g.parts._made_of(left)
 
 
 def test_a_shell_of_a_moved_part_is_not_left_out(g):
