@@ -94,6 +94,7 @@ from ...analysis.test import (
     EnergyIncr,
     FixedNumIter,
     LadrunoStabilizedUnbalance,
+    NormDispAndUnbalance,
     NormDispIncr,
     NormUnbalance,
     RelativeNormDispIncr,
@@ -506,6 +507,31 @@ class _TestNS(_BridgeNamespace):
         return self._bridge._register(
             RelativeNormDispIncr(
                 tol=tol,
+                max_iter=max_iter,
+                print_flag=print_flag,
+                norm_type=norm_type,
+            )
+        )
+
+    def NormDispAndUnbalance(
+        self,
+        *,
+        tol_disp: float,
+        tol_unbalance: float,
+        max_iter: int,
+        print_flag: int = 0,
+        norm_type: int = 2,
+    ) -> NormDispAndUnbalance:
+        """``test NormDispAndUnbalance tolDisp tolUnbalance maxIter [pFlag normType]``.
+
+        Converges only when both the displacement increment and the
+        residual are below their tolerances. ``norm_type`` must stay 2:
+        OpenSeesPy ignores it for this test.
+        """
+        return self._bridge._register(
+            NormDispAndUnbalance(
+                tol_disp=tol_disp,
+                tol_unbalance=tol_unbalance,
                 max_iter=max_iter,
                 print_flag=print_flag,
                 norm_type=norm_type,

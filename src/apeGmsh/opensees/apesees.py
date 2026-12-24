@@ -8321,7 +8321,8 @@ class BuiltModel:
     def _warn_lagrange_norm_disp_incr(
         pre_element: "list[Primitive]",
     ) -> None:
-        """Warn on Lagrange + an absolute ``NormDispIncr`` test.
+        """Warn on Lagrange + an absolute displacement-increment test
+        (``NormDispIncr``, or ``NormDispAndUnbalance``, which needs both).
 
         Under the Lagrange handler the multiplier DOFs enter the
         solution vector with force-like scaling (interface forces, e.g.
@@ -8333,13 +8334,14 @@ class BuiltModel:
         """
         import warnings as _warnings
 
-        from .analysis.test import NormDispIncr as _NDI
+        from .analysis.test import NormDispAndUnbalance, NormDispIncr
 
-        test = next((p for p in pre_element if isinstance(p, _NDI)), None)
+        test = next((p for p in pre_element if isinstance(
+            p, (NormDispIncr, NormDispAndUnbalance))), None)
         if test is None:
             return
         _warnings.warn(
-            "Constraint handler 'Lagrange' with a NormDispIncr "
+            f"Constraint handler 'Lagrange' with a {type(test).__name__} "
             "convergence test: the Lagrange-multiplier DOFs enter the "
             "displacement-increment norm with force-like magnitudes, so "
             "a tight absolute tolerance can be unreachable even on an "
@@ -9959,7 +9961,8 @@ class apeSees(
         runner escalates through the ladder's algorithm rungs (the
         declared chain algorithm is rung 0), restoring rung 0 after a
         rescue and logging escalations to the live emitter's
-        ``strategy_events``.  Exhaustion returns the failing rc.
+        ``strategy_events``.  Exhaustion restores rung 0 as well and
+        returns the failing rc.
 
         When ``profile`` is given, the live run is bracketed by the Ladruno
         fork's stack profiler: ``profiler start [flags]`` before the analyze

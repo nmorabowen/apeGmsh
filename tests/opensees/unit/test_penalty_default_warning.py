@@ -92,6 +92,20 @@ def test_lagrange_with_norm_disp_incr_warns() -> None:
             [NormDispIncr(tol=1e-8, max_iter=30)])
 
 
+def test_lagrange_with_norm_disp_and_unbalance_warns() -> None:
+    # It needs the displacement-increment norm too, so it stalls alike.
+    from apeGmsh.opensees.analysis.test import NormDispAndUnbalance
+    from apeGmsh.opensees.apesees import (
+        BuiltModel,
+        OpenSeesAutoEmitWarning,
+    )
+
+    with pytest.warns(OpenSeesAutoEmitWarning, match="NormDispAndUnbalance"):
+        BuiltModel._warn_lagrange_norm_disp_incr(
+            [NormDispAndUnbalance(
+                tol_disp=1e-8, tol_unbalance=1e-3, max_iter=30)])
+
+
 def test_lagrange_with_norm_unbalance_stays_silent() -> None:
     from apeGmsh.opensees.analysis.test import NormUnbalance
     from apeGmsh.opensees.apesees import BuiltModel

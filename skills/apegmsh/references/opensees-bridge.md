@@ -1044,6 +1044,9 @@ ops.algorithm.Newton(tangent="initial")                # ⚠️ N factorizations
 
 # --- Newmark: -form primary-unknown selector ---
 ops.integrator.Newmark(gamma=0.5, beta=0.25, form="A")  # D | V | A
+
+# --- test on both norms: displacement increment AND residual ---
+ops.test.NormDispAndUnbalance(tol_disp=1e-6, tol_unbalance=1e-3, max_iter=50)
 ```
 
 Gotchas the emitters bake in (don't hand-roll these as `raw=` lines):
@@ -1053,6 +1056,10 @@ Gotchas the emitters bake in (don't hand-roll these as `raw=` lines):
   (`-factoronce`/`-FactorOnce`) parsers — the primitive always emits that
   casing. `Newton` has no `factor_once` at all (`OPS_NewtonRaphsonAlgorithm`
   never parses it — it'd be a silent no-op); use `ModifiedNewton(factor_once=)`.
+- **`NormDispIncr` can accept a step out of equilibrium**: it bounds the last
+  correction, not the residual. `NormDispAndUnbalance` asks for both. Its
+  `norm_type` must stay 2 (`ValueError` otherwise): OpenSeesPy ignores
+  `normType` for this test, and only Tcl reads it.
 - **`"initialThenCurrent"` emits `-intialThenCurrent`** — a real typo in the
   upstream OpenSees parser. The Python API uses the correct spelling; the
   emitter maps to the token the parser matches. Don't "fix" it.
@@ -1076,7 +1083,7 @@ Gotchas the emitters bake in (don't hand-roll these as `raw=` lines):
   softening / arc-length runs, where initial-stiffness iteration counts
   per step are high. `strategy.py`'s built-in profiles already use the
   ModifiedNewton form. (ADR 0082 G2 — the bridge does not yet warn.)
-<!-- verified: tests/opensees/unit/primitives/test_analysis.py::TestModifiedNewton, ::TestNewton, ::TestAlgorithmLinear, ::TestNewmark -->
+<!-- verified: tests/opensees/unit/primitives/test_analysis.py::TestModifiedNewton, ::TestNewton, ::TestAlgorithmLinear, ::TestNewmark, ::TestNormDispAndUnbalance; tests/opensees/live/test_norm_disp_and_unbalance_live.py -->
 
 ### The integrator↔analysis pairing trap (no guard yet — ADR 0082 G1)
 
