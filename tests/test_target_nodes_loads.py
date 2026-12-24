@@ -802,10 +802,10 @@ def test_a_part_of_a_plane_model_that_lost_a_curve_refuses(g, partition):
 def test_a_part_registered_between_two_partitions_refuses(g):
     """Its tags are now those of other entities.  The group follows."""
     elements = _gmsh_elements(_mesh(g, _hexahedra)["F"])
-    _scattered(2)(g)
+    g.mesh.partitioning.partition(1)
     g.parts.delete("lo")
     g.parts.register("late", pg="F")
-    g.mesh.partitioning.partition(1)
+    g.mesh.partitioning.partition(16)
     with pytest.raises(ValueError, match=(
             r"^Target 'late': Surfaces .* come from partition\(\).*"
             r"second partition\(\).* after the part was registered")):
