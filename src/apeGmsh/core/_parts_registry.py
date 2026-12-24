@@ -294,6 +294,8 @@ class _Found:
     entities: list[DimTag] | None
     #: found by the place it had, not by its tag
     by_place: bool = False
+    #: found by its tag, in another place
+    moved: bool = False
     #: not found, and its place is not full
     gone: bool = False
 
@@ -1612,18 +1614,25 @@ class PartsRegistry(_PartsFragmentationMixin):
         every = [(s, f) for label, inst in self._instances.items()
                  for s, f in zip(_shapes_of(inst), found[label])]
         doubtful: list[_Found] = []
+        tagged = {e for _, f in every if not f.by_place
+                  for e in f.entities or ()}
+        moved = {e for _, f in every if f.moved for e in f.entities or ()}
         for dim in {s.dim for s, f in every if f.by_place}:
             own = [t for _, f in every for d, t in f.entities or () if d == dim]
             tags, sizes = model.table(dim)[:2]
-            rest = float(sizes[~np.isin(tags, own)].sum())
+            rest = float(sizes[~np.isin(tags, own)].sum()) * (1 + 1e-3)
             forms = [(s, s.form, f) for s, f in every
                      if s.dim == dim and s.form is not None]
-            doubtful += [f for s, form, f in forms if f.by_place and any(
-                rest >= its.size * (1 - 1e-3) and other is not s
-                and (g.entities is None
-                     or form.filled_by(its.size, its.centre, 1e-6))
-                and form.same_kind(its)
-                for other, its, g in forms)]
+            for s, form, f in forms:
+                here = set(f.entities or ())
+                if f.by_place and (
+                        rest >= form.size and (here <= tagged or here & moved)
+                        or any(rest >= its.size and other is not s
+                               and (g.entities is None or form.filled_by(
+                                   its.size, its.centre, 1e-6))
+                               and form.same_kind(its)
+                               for other, its, g in forms)):
+                    doubtful.append(f)
         for f in doubtful:
             f.entities = None
         return found
@@ -1705,7 +1714,7 @@ class PartsRegistry(_PartsFragmentationMixin):
         if moved is not None:
             if form.same_kind(moved) and len(here) < 2:
                 # another one like it can stand in the place it had
-                return _Found([(dim, tag)])
+                return _Found([(dim, tag)], moved=True)
             if not here and form.holds(moved.box[None])[0] and (
                     tags[inside].tolist() == [tag]):
                 return _Found([(dim, tag)])     # smaller, and still alone

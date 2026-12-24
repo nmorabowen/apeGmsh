@@ -498,10 +498,10 @@ def test_a_tie_between_parts_sliced_one_by_one(g):
         g.model.geometry.slice(
             g.parts.get(name).entities[3], axis="x", offset=.5)
     lower, upper = [], []
-    for dt in _faces_at(1):
-        above, = gmsh.model.getAdjacencies(*dt)[0]
-        z = gmsh.model.occ.getCenterOfMass(3, int(above))[2]
-        (upper if z > 1 else lower).append(dt[1])
+    for face in _faces_at(1):
+        solid, = gmsh.model.getAdjacencies(2, face)[0]
+        z = gmsh.model.occ.getCenterOfMass(3, int(solid))[2]
+        (upper if z > 1 else lower).append(face)
     assert len(lower) == len(upper) == 2
     g.physical.add(2, lower, name="Lower")
     g.physical.add(2, upper, name="Upper")
