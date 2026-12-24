@@ -39,6 +39,7 @@ from ._buckets import (
     _PROGRAM_STAGE_KINDS,
     PARTITION_REDUCTION_NONE,
     ModeEntry,
+    MPCOBucketSkippedWarning,  # noqa: F401  (re-exported name)
     RotationMask,
     _empty_element_slab,
     _empty_fiber_slab,
@@ -65,8 +66,8 @@ from ...opensees._response_catalog import (
 from ._buckets import MPCOElementInTwoBuckets
 from ._mpco_checks import (
     _STAGE_PREFIX,
-    MPCOGaussDimensionMixed,
-    MPCOLineStationSourcesMixed,
+    MPCOGaussDimensionMixed,  # noqa: F401  (re-exported name)
+    MPCOLineStationSourcesMixed,  # noqa: F401  (re-exported name)
     MPCOStrainNotRecorded,
     _check_layer_indices,
     _child,
