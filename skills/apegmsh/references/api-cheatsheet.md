@@ -1028,6 +1028,7 @@ ops.tcl(path, run=True, bin="...OpenSees.exe")     # bin= > target.binary > $OPE
 ops.py(path,  run=True, python="...python.exe")    # python= > target.python > $OPENSEES_VENV > which > sys.executable
 # binary/python INERT for live run/analyze/eigen (can't swap import openseespy);
 # require_fork=True asserts the LIVE build is the fork, failing loud at run().
+# mode="stock": ops.tcl/ops.py refuse TenNodeTetrahedron + fork-only integrators; else the deck checks for the fork.
 # A target is NOT a fork switch — fork features stay gated at point of use; branch on ops.capabilities().
 ```
 `# src/apeGmsh/opensees/apesees.py:4463 (tcl), :4524 (py), :4592 (h5), :4578 (run)`
@@ -1119,7 +1120,7 @@ Gmsh code (`4`), or Gmsh name (`"Tetrahedron 4"`).
 | 8    | Line 3 (quad)  | —       | demote via `split_higher_order_lines` |
 | 9    | Triangle 6     | `tri6`  | `SixNodeTri`, `BezierTri6` (Ladruno fork) |
 | 10   | Quad 9         | `quad9` | — |
-| 11   | Tetrahedron 10 | `tet10` | `TenNodeTetrahedron`, `BezierTet10` (Ladruno fork) |
+| 11   | Tetrahedron 10 | `tet10` | `TenNodeTetrahedron` (right only on the fork: 6x too soft on stock, refused), `BezierTet10` (Ladruno fork) |
 
 Confirm availability with `fem.info.types` or
 `fem.elements.type_table()` before filtering.

@@ -9,7 +9,8 @@ The fork fixed it in PR #520 (``xsj = 6.0*Jdet``). This is why
 ``LiveOpsEmitter`` refuses the element on stock.
 
 If a stock wheel ever ships the fix, the stock test here fails: lift the
-refusal in ``emitter/live.py`` (``_tet10_volume_fixed``).
+refusal in ``emitter/live.py`` (``_tet10_volume_fixed``) and the deck check in
+``_internal/build/fork_types.py``.
 """
 from __future__ import annotations
 

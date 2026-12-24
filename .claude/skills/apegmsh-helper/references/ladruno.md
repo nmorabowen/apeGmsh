@@ -35,7 +35,13 @@ module from `get_ops()` in the same file, never `import openseespy.opensees`:
 beside a fork build that name is a second module with its own, empty domain. Running a fork-only element (`_FORK_ONLY_ELEMENTS`:
 `LadrunoBrick`, `LadrunoDispBeamColumn`, `LadrunoIMKBeam`, `LadrunoRigidBody`,
 Bézier, …) on a stock build fails loud at the live boundary; deck emission
-(`.tcl`/`.py`) works on any build.
+(`.tcl`/`.py`) needs no fork installed. A deck with a type stock accepts and
+gets wrong (`TenNodeTetrahedron`, any fork-only integrator) checks for the fork
+at its start and stops on stock (exit code 1 for the py deck, but 0 for the Tcl
+one: `OpenSees.exe` returns 0 after any Tcl error, so read the log); under
+`OpenSeesTarget(mode="stock")` `ops.tcl` / `ops.py` raise `BridgeError` for it
+and write nothing.
+<!-- verified: tests/opensees/unit/test_stock_deck_guard.py -->
 
 ### Which *build* — pinning the engine (not just the flavour)
 
@@ -97,7 +103,10 @@ The three **explicit integrators** are emittable via typed primitives:
 option grammar (`cfl` / `cfl_abort` / `tangent` / `recompute=N` /
 `lump="rowsum"|"diagonal"` / `verbose` / `divergence=f`). Emission works on **any**
 build (it's just an `integrator <Type> ...` line); the fork is required only to
-*run* the deck — stock OpenSees raises "unknown integrator" at `ops.analyze(...)`.
+*run* the deck. Stock openseespy does **not** refuse the line: it prints a warning
+and solves with another integrator (stock `OpenSees.exe` stops there). So the live
+run refuses it, and the deck stops itself on a stock binary
+(`OpenSeesTarget(mode="stock")`: not written).
 Defaults: Bathe `p∈(0,1)`=0.54, LNVD `alpha∈[0,1)`=0.80; `lump` defaults to RowSum
 on the Bathe schemes and Diagonal on CentralDifferenceLadruno (omit to inherit).
 Pair with `ops.system.Diagonal()` (lumped diagonal mass) for explicit runs.
@@ -173,21 +182,21 @@ These typed primitives landed after the original five-feature ledger. Names
 are exact; full per-field signatures are in source (`grep` the class) — read
 those before relying on exact kwargs.
 
-**Concrete / J2 nDMaterials** (`material/nd.py`, `ops.nDMaterial.<Type>`):
-`LadrunoJ2` (:890, combined Voce+Chaboche von Mises, `-iso`/`-kin`/`-damage`/
-`-autoRegularization`/`-implex`), `LadrunoJ2Finite` (:996, finite-strain
-J2 — no damage/regularization), `LadrunoConcrete3D` (:1290, plastic-damage
+**Concrete / J2 nDMaterials** (`material/nd/`, `ops.nDMaterial.<Type>`):
+`LadrunoJ2` (combined Voce+Chaboche von Mises, `-iso`/`-kin`/`-damage`/
+`-autoRegularization`/`-implex`), `LadrunoJ2Finite` (finite-strain
+J2 — no damage/regularization), `LadrunoConcrete3D` (plastic-damage
 concrete, `E`/`nu`/`fc`/`ft`/`Gf`/`Gc` + regularization + `-implex`;
 defaults `Df=0.85`, `hardening=(0.3, 0.01)`, the fork's own),
-`LadrunoRCConcrete` / `LadrunoRCFiniteStrain` (:1807/:1833, RC plastic-damage
+`LadrunoRCConcrete` / `LadrunoRCFiniteStrain` (RC plastic-damage
 + MCFT; aggregate interlock needs `crack_spacing=` or `lch=`),
-`LadrunoCohesiveHingeBiaxial` (:1861, `-pm` steel P-M coupling or
+`LadrunoCohesiveHingeBiaxial` (`-pm` steel P-M coupling or
 `pm_bal=(P0c, P0t, Pbal, Mbal_ratio)` → `-pmBal` asymmetric RC P-M envelope,
 `-implex`).
 These follow the ASDConcrete "apeGmsh owns the curve, always
 `-autoRegularization $lch_ref`" idiom.
 
-**ASDPlasticMaterial3D geotechnical/rock materials** (`material/nd.py`,
+**ASDPlasticMaterial3D geotechnical/rock materials** (`material/nd/_asdplastic.py`,
 `ops.nDMaterial.<Type>`, ADR 0105 / fork ADR-94). Three typed helpers wrap
 the generic templated class, each emitting exactly its combination's
 parameter schema — a foreign or missing model-parameter name is a
@@ -336,7 +345,7 @@ flexure], and the same single/dual-end hinge + `-hingeLoc xiI [xiJ]` + `-pm` / `
 IMK with `ends="both"|"i"|"j"|"none"`, `-shear`, `-shearHinge`/`-shearHingeY`/`-shearHingeZ` —
 one shear hinge per axis, `-endZones dI dJ`, `-cMass`, `-pm` or `pm_bal=(P0c, P0t, Pbal, Mbal_ratio)`,
 `-implex`). All take `pg=` + `transf=` like any beam.
-`LadrunoCohesiveHinge` (`uniaxial.py`, tag `33003`) and `LadrunoCohesiveHingeBiaxial` (`nd.py`,
+`LadrunoCohesiveHinge` (`uniaxial.py`, tag `33003`) and `LadrunoCohesiveHingeBiaxial` (`nd/_rc.py`,
 tag `33004`) also accept `pm=`, `pm_bal=(P0c, P0t, Pbal, Mbal_ratio)` (mutually exclusive with
 `pm`), and `implex=`.
 Concentrated IMK hinge uniaxials (`ops.uniaxialMaterial.Bilin` and
@@ -487,7 +496,7 @@ and `stats=True`.
 
 ## DruckerPrager on collapse decks (fork ADR-95)
 
-The vanilla UW `DruckerPrager` apeGmsh emits from `material/nd.py::DruckerPrager`
+The vanilla UW `DruckerPrager` apeGmsh emits from `material/nd/_soil.py::DruckerPrager`
 has a dead branch in its two-surface return map: the tension-cutoff residual row
 is never assembled, so a Gauss point crossing the cutoff keeps an unreturned
 stress and a pathological consistent tangent (whose radial-return term also
@@ -498,7 +507,7 @@ Prandtl load while the linear b-bar hex plateaus at the right answer, a false
 collapse rather than a mesh or material problem. Fork PR #803 (commit
 `31322a47a`) repaired it; it merged into `ladruno` as **`61b3efa04`** on
 2026-09-08, and that hash is the floor for everything below
-(`DP_ADR95_MIN_FORK_BUILD` in `material/nd.py`). A build older than it — the
+(`DP_ADR95_MIN_FORK_BUILD` in `material/nd/_soil.py`). A build older than it — the
 venv's `1652f945c` until the fork is rebuilt — still fails these decks.
 
 Quadratic solids then become usable on collapse decks. Post-fix on the fork's
