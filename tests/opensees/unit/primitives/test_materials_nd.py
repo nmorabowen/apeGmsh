@@ -924,12 +924,12 @@ class TestLadrunoRCConcrete:
             LadrunoRCConcrete(
                 **_RC_RAW, auto_regularization=0.0)  # type: ignore[arg-type]
 
-    # -- Ladruno fork C2: -crackedNu / -betaC / vc tens_stiff_c 500->200 --
+    # -- Ladruno fork: -betaC / -crackedNu / -crackGate, vc default 200 --
 
     def test_tens_stiff_c_none_emits_nothing(self) -> None:
         # tens_stiff_c=None (the apeGmsh default) must NOT emit -tensStiffC,
-        # so the build's own "vc" default applies (200 on the C2 fork,
-        # was 500 pre-C2 — see class docstring).
+        # so the build's own "vc" default applies (200 since fork PR #877,
+        # 500 before it — see class docstring).
         rec = RecordingEmitter()
         LadrunoRCConcrete(
             **_RC_RAW, tens_stiff="vc")._emit(rec, tag=1)  # type: ignore[arg-type]
@@ -973,6 +973,136 @@ class TestLadrunoRCConcrete:
         # 0.0 is the MCFT hand-solution value (PV20 finding) and the lower
         # bound of the valid range — must not raise.
         LadrunoRCConcrete(**_RC_RAW, cracked_nu=0.0)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("cls", [LadrunoRCConcrete, LadrunoRCFiniteStrain])
+    @pytest.mark.parametrize("gate", ["strain", "damage"])
+    def test_emit_crack_gate(self, cls: type, gate: str) -> None:
+        rec = RecordingEmitter()
+        cls(**_RC_RAW, cracked_nu=0.0, crack_gate=gate)._emit(rec, tag=1)
+        assert rec.calls[0][1][-4:] == ("-crackedNu", 0.0, "-crackGate", gate)
+
+    @pytest.mark.parametrize("cls", [LadrunoRCConcrete, LadrunoRCFiniteStrain])
+    def test_emit_dual_tangent(self, cls: type) -> None:
+        rec = RecordingEmitter()
+        cls(**_RC_RAW, tangent="dual")._emit(rec, tag=1)
+        assert rec.calls[0][1][-1] == "-dualTangent"
+
+    def test_crack_gate_defaults_to_none_and_emits_nothing(self) -> None:
+        # What the fork takes without the flag depends on the build.
+        rec = RecordingEmitter()
+        LadrunoRCConcrete(
+            **_RC_RAW, tens_stiff="vc")._emit(rec, tag=1)  # type: ignore[arg-type]
+        assert "-crackGate" not in rec.calls[0][1]
+
+    def test_rejects_bad_crack_gate(self) -> None:
+        with pytest.raises(ValueError, match="crack_gate must be one of"):
+            LadrunoRCConcrete(**_RC_RAW, crack_gate="stress")  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("cls", [LadrunoRCConcrete, LadrunoRCFiniteStrain])
+    def test_from_fc_forwards_the_wall_options(self, cls: type) -> None:
+        m = cls.from_fc(38.0, calibration="mc2010", crack_gate="damage",
+                        tangent="dual", cracked_nu=0.0, beta_c=170.0)
+        assert (m.crack_gate, m.tangent) == ("damage", "dual")
+
+
+# MPa and mm, with a tension backbone that softens.
+_RC_MPA: dict[str, object] = dict(
+    E=30e3, nu=0.2,
+    Ce=(0.0, -1e-3), Cs=(0.0, -30.0),
+    Te=(0.0, 1e-4, 1e-3), Ts=(0.0, 3.0, 0.1),
+)
+
+
+class TestLadrunoRCCrackShearLaw:
+    """``crack_shear_law="vc"``: MPa and mm, and what the fork refuses."""
+
+    @staticmethod
+    def _vc(**kw: object) -> LadrunoRCConcrete:
+        return LadrunoRCConcrete(**{  # type: ignore[arg-type]
+            **_RC_MPA, "crack_shear_law": "vc", "crack_spacing": 150.0, **kw})
+
+    @pytest.mark.parametrize("agg", [16.0, 19.0])
+    def test_emits_agg_also_at_its_default(self, agg: float) -> None:
+        rec = RecordingEmitter()
+        self._vc(agg=agg)._emit(rec, tag=1)
+        args = rec.calls[0][1]
+        i = args.index("-agg")
+        assert args[i:] == ("-agg", agg, "-crackSpacing", 150.0,
+                            "-crackShearLaw", "vc")
+
+    def test_legacy_is_the_default_and_emits_nothing(self) -> None:
+        rec = RecordingEmitter()
+        LadrunoRCConcrete(**_RC_MPA)._emit(rec, tag=1)  # type: ignore[arg-type]
+        LadrunoRCConcrete(  # type: ignore[arg-type]
+            **_RC_MPA, crack_shear_law="legacy")._emit(rec, tag=1)
+        assert rec.calls[0] == rec.calls[1]
+        assert "-crackShearLaw" not in rec.calls[0][1]
+        assert "-agg" not in rec.calls[0][1]
+
+    @pytest.mark.parametrize("kw", [
+        {"crack_spacing": 10.0}, {"crack_spacing": 5000.0},
+        {"agg": 2.0}, {"agg": 80.0},
+        {"E": 5000.0}, {"E": 80000.0},
+        {"interlock": True}, {"crack_gate": "damage"}, {"lch": 100.0},
+        {"tens_stiff": "vc", "tens_stiff_c": 200.0}, {"beta_floor": 0.6},
+        {"implex_alpha": 0.5},
+    ])
+    def test_accepts(self, kw: dict) -> None:
+        self._vc(**kw)
+
+    @pytest.mark.parametrize("kw, word", [
+        ({"crack_spacing": 0.0}, "crack_spacing"),
+        ({"crack_spacing": 0.0, "lch": 150.0}, "crack_spacing"),
+        ({"crack_spacing": 0.15}, "in mm"),
+        ({"crack_spacing": 5001.0}, "in mm"),
+        ({"crack_spacing": float("nan")}, "in mm"),
+        ({"agg": 0.016}, "agg"),
+        ({"agg": 81.0}, "agg"),
+        ({"implex": True}, "implex"),
+        ({"crack_gate": "strain"}, "crack_gate"),
+        ({"cyclic": True}, "cyclic"),
+        ({"xcrack": True}, "xcrack"),
+        ({"deg_kappa": 0.0}, "deg_kappa"),
+        ({"deg_slip_ref": 0.02}, "deg_slip_ref"),
+        ({"deg_min": 0.2}, "deg_min"),
+        ({"shear_retention": "const"}, "shear_retention"),
+        ({"shear_retention": "rots"}, "shear_retention"),
+        ({"shear_ret_factor": 0.3}, "shear_ret_factor"),
+        ({"E": 30e9}, "E in MPa"),
+        ({"Cs": (0.0, -4.0)}, "strength in MPa"),
+        ({"Cs": (0.0, -130.0)}, "strength in MPa"),
+        ({"Ts": (0.0, 3.0, 3.0)}, "softens"),
+        # The fork reads the first segment as E times its strain.
+        ({"Ce": (0.0, -1e-2)}, "strength in MPa"),                # 300 MPa
+        ({"Ce": (0.0, 0.0, 0.0), "Cs": (0.0, 30.0, 30.0)}, "strength in MPa"),
+        ({"Te": (0.0, 2e-5, 1e-3), "Ts": (0.0, 3.0, 1.0)}, "softens"),
+        # Strains that repeat or go back: it caps the stress there too.
+        ({"Ce": (1e-4, 1e-4, 1e-4), "Cs": (3.0, 3.0, 30.0)}, "strength in MPa"),
+        ({"Te": (1e-3, 1e-4, 1e-3), "Ts": (3.0, 0.0, 30.0)}, "softens"),
+    ])
+    def test_refuses_what_the_fork_refuses(self, kw: dict, word: str) -> None:
+        with pytest.raises(ValueError, match=r"crack_shear_law='vc' .*" + word):
+            self._vc(**kw)
+
+    def test_rejects_an_unknown_law(self) -> None:
+        with pytest.raises(ValueError, match="crack_shear_law must be one of"):
+            self._vc(crack_shear_law="walraven")
+
+    def test_finite_strain_class_refuses_it(self) -> None:
+        with pytest.raises(ValueError, match="LadrunoRCConcrete only"):
+            LadrunoRCFiniteStrain(  # type: ignore[arg-type]
+                **_RC_MPA, crack_shear_law="vc", crack_spacing=150.0)
+
+    def test_from_fc_and_the_namespace_forward_it(self) -> None:
+        kw = dict(E=30e3, nu=0.2, fc=30.0, ft=2.0,
+                  crack_shear_law="vc", crack_spacing=150.0)
+        assert LadrunoRCConcrete.from_fc(  # type: ignore[arg-type]
+            **kw).crack_shear_law == "vc"
+        m = _stub_bridge().nDMaterial.LadrunoRCConcrete(**kw)  # type: ignore[arg-type]
+        assert (m.crack_shear_law, m.crack_spacing) == ("vc", 150.0)
+        with pytest.raises(ValueError, match="needs crack_spacing"):
+            _stub_bridge().nDMaterial.LadrunoRCConcrete(  # type: ignore[arg-type]
+                **{**kw, "crack_spacing": 0.0})
 
 
 class TestLadrunoRCFiniteStrain:
@@ -1137,20 +1267,23 @@ class TestNDMaterialNamespace:
         # Exercise a deep flag (agg) to confirm the full surface forwards.
         m = ops.nDMaterial.LadrunoRCConcrete(
             E=30e9, nu=0.2, fc=30e6, interlock=True, agg=20.0,
-            crack_spacing=0.2,
+            crack_spacing=0.2, crack_gate="damage", tangent="dual",
             implex_control=(0.05, 0.01))
         assert isinstance(m, LadrunoRCConcrete)
         assert len(m.Ce) >= 2 and m.interlock is True
         assert m.agg == 20.0 and m.implex_control == (0.05, 0.01)
+        assert (m.crack_gate, m.tangent) == ("damage", "dual")
         assert ops.tag_for(m) == 1
 
     def test_LadrunoRCFiniteStrain_via_namespace_returns_typed_instance(
         self,
     ) -> None:
         ops = _stub_bridge()
-        m = ops.nDMaterial.LadrunoRCFiniteStrain(E=30e9, nu=0.2, fc=30e6)
+        m = ops.nDMaterial.LadrunoRCFiniteStrain(
+            E=30e9, nu=0.2, fc=30e6, crack_gate="damage", tangent="dual")
         assert isinstance(m, LadrunoRCFiniteStrain)
         assert m.is_finite_strain is True
+        assert (m.crack_gate, m.tangent) == ("damage", "dual")
         assert ops.tag_for(m) == 1
 
     def test_LadrunoCohesiveHingeBiaxial_via_namespace(self) -> None:

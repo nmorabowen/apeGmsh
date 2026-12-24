@@ -35,7 +35,7 @@ from .._internal.build.stage_emit import (
 )
 from .._internal.build.stage_validate import StageZeroLedger
 from .._internal.build.validators.solver import stage_marker_name
-from .._rc_c2_flags import warn_rc_c2_deck
+from .._rc_c2_flags import warn_rc_deck
 from .._target import BackendInfo
 
 import io
@@ -968,7 +968,7 @@ class PyEmitter:
     def nDMaterial(
         self, mat_type: str, tag: int, *params: float | str,
     ) -> None:
-        warn_rc_c2_deck(mat_type, params)
+        warn_rc_deck(mat_type, params)
         self._stage0.material(mat_type, tag)
         self._stage_carriers.note_material(mat_type, tag, params)
         self._lines.append(_ops_call("nDMaterial", mat_type, tag, *params))
