@@ -2,10 +2,12 @@
 
 One rule: **the nodes of a target are the nodes of its own elements**, on a
 plain mesh and on a partitioned one.  Asking Gmsh with
-``getNodes(includeBoundary=True)`` breaks it in two ways:
+``getNodes(includeBoundary=True)`` breaks it in three ways:
 
 * It leaves out the nodes of entities *embedded* in the target, such as a wall
   foot in a slab, although the target's elements use them.
+* It leaves out the ends of a curve when the mesh does not record which points
+  bound it: a ``.msh`` file of version 2.2, or a mesh of discrete entities.
 * ``partition()`` moves the mesh to new partition entities.  Physical groups
   and labels follow it, but a raw ``(dim, tag)`` or a part does not.  And a
   node where partitions meet can be on the boundary of none of them.
@@ -86,8 +88,7 @@ class TargetMesh:
         bare: list[DimTag] = []
         for d, t in meshed:
             if _meshed(d, t):
-                if d >= 2:  # nothing can be embedded in points and curves
-                    blocks.extend(gmsh.model.mesh.getElements(d, t)[2])
+                blocks.extend(gmsh.model.mesh.getElements(d, t)[2])
             elif d == 0 and not len(gmsh.model.mesh.getNodes(
                     0, t, returnParametricCoord=False)[0]):
                 raise _refusal(what, d, t)

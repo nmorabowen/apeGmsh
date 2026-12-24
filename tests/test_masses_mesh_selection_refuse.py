@@ -658,6 +658,65 @@ def test_a_file_with_all_elements_gives_no_warning(g, tmp_path):
         assert _point_mass_nodes(g, tag=[dt]) == nodes
 
 
+def _check_each_entity(g, meshdim, n_parts):
+    """Each entity against its elements, read before partition()."""
+    want = {dt: _element_nodes([dt], meshdim)
+            for dt in gmsh.model.getEntities()}
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+    for dt, nodes in want.items():
+        assert nodes and _point_mass_nodes(g, meshdim, tag=[dt]) == nodes, dt
+
+
+@pytest.mark.parametrize("n_parts", (0, 2))
+def test_a_beam_from_a_msh_2_2_file_keeps_its_ends(g, tmp_path, n_parts):
+    """That format does not say which points bound a curve."""
+    add = g.model.geometry
+    p = [add.add_point(x, 0, 0) for x in (0, 1, 2)]
+    g.physical.add_curve(
+        [add.add_line(*ends) for ends in zip(p, p[1:])], name="Beam")
+    g.physical.add_point(p, name="Ends")
+    g.mesh.sizing.set_global_size(0.5)
+    g.mesh.generation.generate(dim=1)
+    with _mesh_options(MshFileVersion=2.2):
+        _reload(g, tmp_path / "beam.msh")
+    assert not gmsh.model.getBoundary([(1, 1)])
+    _check_each_entity(g, 1, n_parts)
+    # 2 lines of 3 elements: 7 nodes
+    assert _point_mass_nodes(g, meshdim=1, pg="Beam") == sorted(
+        int(n) for n in gmsh.model.mesh.getNodes()[0])
+    assert len(_point_mass_nodes(g, meshdim=1, pg="Beam")) == 7
+
+
+@pytest.mark.parametrize("n_parts", (0, 2))
+def test_a_solid_from_a_msh_2_2_file(g, tmp_path, n_parts):
+    _embedded(g)
+    g.mesh.generation.generate(dim=3)
+    with _mesh_options(MshFileVersion=2.2):
+        _reload(g, tmp_path / "box.msh", save_all=1)
+    assert not gmsh.model.getBoundary([(3, 1)])
+    _check_each_entity(g, 3, n_parts)
+
+
+@pytest.mark.parametrize("n_parts", (0, 2))
+def test_entities_that_own_no_node_give_those_of_their_elements(g, n_parts):
+    """Discrete entities, as the STKO import makes them: the surface owns all
+    nodes, and the curve and the point on it have elements but no node."""
+    surface, curve, point = (
+        gmsh.model.addDiscreteEntity(d) for d in (2, 1, 0))
+    add = gmsh.model.mesh
+    add.addNodes(2, surface, [1, 2, 3, 4, 5, 6],
+                 [0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 1, 0, 1, 1, 0, 2, 1, 0])
+    add.addElementsByType(surface, 3, [1, 2], [1, 2, 5, 4, 2, 3, 6, 5])
+    add.addElementsByType(curve, 1, [3, 4], [1, 2, 2, 3])
+    add.addElementsByType(point, 15, [5], [3])
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+    for dt, nodes in (((2, surface), [1, 2, 3, 4, 5, 6]),
+                      ((1, curve), [1, 2, 3]), ((0, point), [3])):
+        assert _point_mass_nodes(g, 2, tag=[dt]) == nodes
+
+
 @pytest.mark.parametrize("n_parts", (0, 2))
 def test_a_tag_that_is_not_in_the_model_refuses(cube, n_parts):
     """Also beside one that is, where the rest would hide it."""
