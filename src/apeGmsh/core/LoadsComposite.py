@@ -959,8 +959,11 @@ class LoadsComposite(_DeclarationsMixin):
 
         For each face element (a list of node IDs), find an adjacent
         3-D element — one sharing at least 3 of the face's nodes — and
-        return the unit vector pointing **from the volume centroid
-        toward the face centroid**, i.e. out of the bonded body.
+        return the face's unit normal on the side pointing **from the
+        volume centroid toward the face centroid**, i.e. out of the
+        bonded body.  Both centroids use corner nodes only: a curved
+        face's midside nodes can lie beyond the centroid of a flat
+        element, which would reverse the answer.
 
         This is the "physical outward" used by
         :meth:`apeGmsh.mesh._mesh_editing._Editing._classify_face_side`
@@ -1043,7 +1046,6 @@ class LoadsComposite(_DeclarationsMixin):
             face_nodes = [int(n) for n in face]
             face_set = set(face_nodes)
             face_pts = np.array([_coord(n) for n in face_nodes])
-            face_centroid = face_pts.mean(axis=0)
             # Connectivity normal — fallback when adjacency is missing
             # and reference for the sign-flip check below.
             p0, p1, p2 = face_pts[0], face_pts[1], face_pts[2]
@@ -1059,8 +1061,10 @@ class LoadsComposite(_DeclarationsMixin):
                     if cset in seen:
                         continue
                     seen.add(cset)
-                    if len(cset & face_set) >= 3:
-                        d = face_centroid - centroid
+                    corners = cset & face_set
+                    if len(corners) >= 3:
+                        d = np.mean(
+                            [_coord(n) for n in corners], axis=0) - centroid
                         d_norm = float(np.linalg.norm(d))
                         if d_norm < 1e-30:
                             continue

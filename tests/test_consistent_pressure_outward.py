@@ -132,6 +132,48 @@ def test_crack_faces_open_apart(g):
                 [0.0, 0.0, sign * P * 400.0], atol=1e-6)
 
 
+@pytest.mark.parametrize("face", [
+    [1, 2, 3, 5, 6, 7],     # connectivity normal +z, into the body
+    [1, 3, 2, 7, 6, 5],     # connectivity normal -z, out of it
+], ids=["normal-in", "normal-out"])
+def test_flat_element_under_a_curved_face(g, face):
+    """Midside nodes past the element's centroid do not turn the pressure.
+
+    One tet10 on the face z = 4 B x y over the unit triangle, its apex H
+    above the first corner, so the body is on the +z side.  The mapping has
+    x, y linear and dz/dL4 = H everywhere: a valid element.  With B = 2 H the
+    six face nodes average z = B/6, above the corner centroid z = H/4.
+    By hand, the face's area vector towards the body is
+    ``int (-4By, -4Bx, 1) dA = (-2B/3, -2B/3, 1/2)``.
+    """
+    H, B = 0.1, 0.2
+    nodes = np.array([
+        [0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, H],
+        [.5, 0, 0], [.5, .5, B], [0, .5, 0],
+        [0, 0, H / 2], [0, .5, H / 2], [.5, 0, H / 2]], dtype=float)
+    gmsh.model.addDiscreteEntity(2, 1)
+    gmsh.model.addDiscreteEntity(3, 1, [1])
+    gmsh.model.mesh.addNodes(3, 1, list(range(1, 11)), nodes.ravel())
+    gmsh.model.mesh.addElementsByType(1, 9, [1], face)
+    gmsh.model.mesh.addElementsByType(1, 11, [2], list(range(1, 11)))
+    _, dets, _ = gmsh.model.mesh.getJacobians(
+        11, gmsh.model.mesh.getIntegrationPoints(11, "Gauss6")[0])
+    np.testing.assert_allclose(dets, H)
+    gmsh.model.addPhysicalGroup(3, [1], name="Body")
+    gmsh.model.addPhysicalGroup(2, [1], name="Wall")
+    with g.loads.case("cons"):
+        g.loads.surface.pressure("Wall", magnitude=P, reduction="consistent")
+    with g.loads.case("trib"):
+        g.loads.surface.pressure("Wall", magnitude=P)
+    fem = g.mesh.queries.get_fem_data(dim=3)
+    np.testing.assert_allclose(
+        _total(_records(fem, "cons")),
+        P * np.array([-2 * B / 3, -2 * B / 3, 0.5]), atol=1e-12)
+    # Tributary works on the flat corner triangle.
+    np.testing.assert_allclose(
+        _total(_records(fem, "trib")), [0.0, 0.0, P * 0.5], atol=1e-12)
+
+
 def test_traction_and_shear_do_not_read_the_orientation(g):
     _cavity(g, 2)
     with g.loads.case("t"):
