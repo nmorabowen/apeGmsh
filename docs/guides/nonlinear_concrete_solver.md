@@ -329,6 +329,14 @@ conc = ops.nDMaterial.LadrunoRCConcrete(
     cracked_nu=0.0, crack_gate="damage", tangent="dual",
     tens_stiff="vc", tens_stiff_c=200.0)        # tension stiffening is optional
 ```
+When shear along the cracks can govern the strength, as in a squat wall, add
+`crack_shear_law="vc", crack_spacing=150.0, agg=19.0`. It limits the shear that a crack passes with
+Vecchio & Collins (1986) Eq. 28, which counts the compression across the crack. The equation holds only in
+MPa and mm, so the model must be in those units, with the crack spacing and the aggregate size in mm;
+apeGmsh refuses values that look like another unit system. It has no slip memory: use it for the strength,
+not for the pinching of the loops. It needs fork build `0f7a8b58a` or later and takes the place of
+`interlock`, `cyclic` and `xcrack`.
+
 > ⚠️ `LadrunoRCConcrete`'s aggregate-interlock block is **SI-only** (`fc` in MPa, `w`/`a_g` in mm) — a
 > US-units model silently mis-scales the crack-shear cap. It also needs a crack spacing:
 > `interlock=True` without `crack_spacing=` (or `lch=`) raises `ValueError`, because the fork

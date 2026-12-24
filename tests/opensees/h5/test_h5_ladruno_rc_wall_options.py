@@ -37,6 +37,12 @@ _SETS = {
     "beta_floor": (
         {"beta_floor": 0.6}, [*_WALL_TOKENS, "-betaFloor", 0.6],
     ),
+    # agg is left at its default, 16 mm: the fork still wants -agg.
+    "crack_shear": (
+        {"crack_shear_law": "vc", "crack_spacing": 150.0},
+        [*_WALL_TOKENS,
+         "-crackShearLaw", "vc", "-agg", 16.0, "-crackSpacing", 150.0],
+    ),
 }
 
 

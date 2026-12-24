@@ -20,14 +20,15 @@ from apeGmsh.opensees.emitter.tcl import TclEmitter
 from apeGmsh.opensees.material.nd import (
     LADRUNO_RC_C2_MIN_BUILD,
     LADRUNO_RC_CRACK_GATE_MIN_BUILD,
+    LADRUNO_RC_CRACK_SHEAR_MIN_BUILD,
     LADRUNO_RC_DUAL_TANGENT_MIN_BUILD,
     LadrunoRCBuildWarning,
     LadrunoRCConcrete,
     LadrunoRCFiniteStrain,
 )
 
-_RAW = dict(E=30e9, nu=0.2, Ce=(0.0, 1e-3), Cs=(0.0, 30e6),
-            Te=(0.0, 1e-4), Ts=(0.0, 3e6))
+_RAW = dict(E=30e3, nu=0.2, Ce=(0.0, 1e-3), Cs=(0.0, 30.0),
+            Te=(0.0, 1e-4, 1e-3), Ts=(0.0, 3.0, 0.1))
 _SHA = "0" * 40
 
 #: One keyword per gated option, and the floor its messages must name.
@@ -36,6 +37,8 @@ _GATED = [
     ({"cracked_nu": 0.0}, "-crackedNu", LADRUNO_RC_C2_MIN_BUILD),
     ({"crack_gate": "damage"}, "-crackGate", LADRUNO_RC_CRACK_GATE_MIN_BUILD),
     ({"tangent": "dual"}, "-dualTangent", LADRUNO_RC_DUAL_TANGENT_MIN_BUILD),
+    ({"crack_shear_law": "vc", "crack_spacing": 150.0}, "-crackShearLaw",
+     LADRUNO_RC_CRACK_SHEAR_MIN_BUILD),
 ]
 
 
@@ -92,8 +95,12 @@ def test_every_gated_option_is_covered_here() -> None:
         assert re.fullmatch(r"[0-9a-f]{9}", floor.min_build)
 
 
-@pytest.mark.parametrize("cls", [LadrunoRCConcrete, LadrunoRCFiniteStrain])
-@pytest.mark.parametrize("kw, flag, floor", _GATED)
+@pytest.mark.parametrize("cls, kw, flag, floor", [
+    (cls, *row) for row in _GATED
+    for cls in (LadrunoRCConcrete, LadrunoRCFiniteStrain)
+    # the finite-strain class has no crack-shear law
+    if (cls, row[1]) != (LadrunoRCFiniteStrain, "-crackShearLaw")
+])
 def test_live_refuses_an_engine_without_the_option(
     cls: type, kw: dict, flag: str, floor: str,
 ) -> None:

@@ -54,6 +54,7 @@ from .._internal.types import NDMaterial, Primitive, UniaxialMaterial
 from .._rc_c2_flags import (
     LADRUNO_RC_C2_MIN_BUILD,
     LADRUNO_RC_CRACK_GATE_MIN_BUILD,
+    LADRUNO_RC_CRACK_SHEAR_MIN_BUILD,
     LADRUNO_RC_DUAL_TANGENT_MIN_BUILD,
     LadrunoRCBuildWarning,
 )
@@ -99,6 +100,7 @@ __all__ = [
     "LADRUNO_CONCRETE3D_FLOW_POTENTIAL_MIN_BUILD",
     "LADRUNO_RC_C2_MIN_BUILD",
     "LADRUNO_RC_CRACK_GATE_MIN_BUILD",
+    "LADRUNO_RC_CRACK_SHEAR_MIN_BUILD",
     "LADRUNO_RC_DUAL_TANGENT_MIN_BUILD",
     "LadrunoRCBuildWarning",
     "asdp_parameter_schema",
@@ -4195,8 +4197,61 @@ _TANGENT_MODES: dict[str, str | None] = {
     "dual": "-dualTangent",
 }
 _CRACK_GATE: frozenset[str] = frozenset({"strain", "damage"})
+_CRACK_SHEAR_LAW: frozenset[str] = frozenset({"legacy", "vc"})
 _SHEAR_RETENTION: frozenset[str] = frozenset({"mcft", "const", "dsfm", "rots"})
 _TENS_STIFF: frozenset[str] = frozenset({"off", "vc", "cm"})
+
+
+def _rc_parsed_stress(
+    E: float,
+    strain: "tuple[float, ...]",
+    stress: "tuple[float, ...]",
+    damage: "tuple[float, ...]",
+) -> list[float]:
+    """The stresses the fork keeps from a backbone (``buildBackbone`` there).
+
+    The fork puts the first segment on ``E`` and caps the later ones, so on a
+    backbone that does not agree with ``E`` it runs, and checks, other
+    stresses than the ones given.
+    """
+    max_points = 32
+    x = [abs(v) for v in strain[:max_points]]
+    y = [abs(v) for v in stress[:max_points]]
+    d = list(damage[:max_points]) or [0.0] * len(x)
+    if max(x) == 0.0:
+        return [0.0] * len(x)
+    if x[0] > 0.0 and y[0] == 0.0:
+        y[0] = E * x[0]
+    elif x[0] > 0.0 and len(x) < max_points:
+        x, y, d = [0.0, *x], [0.0, *y], [0.0, *d]
+    elif x[0] == 0.0:
+        y[0] = 0.0
+    d[0] = 0.0
+    y[1] = E * x[1]
+    dx = [abs(b - a) for a, b in zip(x, x[1:]) if b != a]
+    dy = [abs(b - a) for a, b in zip(y, y[1:]) if b != a]
+    x_tol = 1.0e-6 * min(dx, default=max(x))
+    y_tol = 1.0e-6 * min(dy, default=max(y))
+    E_1 = y[1] / x[1] if x[1] > 0.0 else E
+    for i in range(1, len(x)):
+        if x[i] <= x[i - 1]:
+            x[i] += x_tol
+        run = x[i] - x[i - 1]
+        y[i] = max(y[i], y_tol)
+        if run > 0.0:
+            y[i] = min(y[i], y[i - 1] + run * E_1)
+        plastic_old = (
+            x[i - 1] - y[i - 1] / ((1.0 - d[i - 1]) * E_1)
+            if d[i - 1] < 1.0 else x[i - 1]
+        )
+        plastic = x[i] - y[i] / ((1.0 - d[i]) * E_1) if d[i] < 1.0 else -1.0
+        if plastic < plastic_old:
+            d[i] = min(max(1.0 - y[i] / E_1 / (x[i] - plastic_old), 0.0), 1.0)
+        d[i] = max(d[i], d[i - 1])
+        E_d = (1.0 - d[i]) * E_1
+        if run > 0.0 and (y[i] - y[i - 1]) / run > E_d:
+            y[i] = E_d * (x[i] - plastic_old)
+    return y
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -4297,6 +4352,27 @@ class _LadrunoRC(NDMaterial):
         to pin the material. Needs fork build
         :data:`LADRUNO_RC_CRACK_GATE_MIN_BUILD` or later, gated like
         ``beta_c``.
+    crack_shear_law
+        Shear that a crack can pass (``-crackShearLaw``, ``LadrunoRCConcrete``
+        only). ``"legacy"`` (default) emits nothing: the interlock options
+        above, off unless set. ``"vc"`` caps the shear on two fixed crack
+        planes with Vecchio & Collins (1986) Eq. 28, which counts the
+        compression across the crack. In plane stress it only takes strength
+        away. It has no slip memory, so use it for the strength of a wall and
+        not for the pinching of its loops, and it is off in a beam fibre. Use
+        it with ``tangent="dual"``.
+
+        **The model must be in MPa and mm.** Eq. 28 holds only in those
+        units, so ``"vc"`` needs ``crack_spacing`` (10 to 5000 mm; ``lch``
+        does not stand in for it) and refuses ``agg`` outside 2 to 80 mm,
+        ``E`` outside 5000 to 80000 MPa and a compressive strength outside 5
+        to 120 MPa. ``-agg`` is always emitted with it. It implies
+        ``-interlock`` and ``crack_gate="damage"``, and it refuses
+        ``crack_gate="strain"``, ``implex``, a tension backbone without
+        softening and the older interlock options (``cyclic``, ``xcrack``,
+        ``deg_*``, ``shear_retention``, ``shear_ret_factor``). Needs fork
+        build :data:`LADRUNO_RC_CRACK_SHEAR_MIN_BUILD` or later, gated like
+        ``beta_c``.
     auto_regularization
         Crack-band (Bazant-Oh) reference length (``-autoRegularization
         $lch_ref``; ``> 0``). ``None`` (default) = off / baseline-identical.
@@ -4343,6 +4419,7 @@ class _LadrunoRC(NDMaterial):
     beta_c: float | None = None
     cracked_nu: float | None = None
     crack_gate: str | None = None
+    crack_shear_law: str = "legacy"
     auto_regularization: float | None = None
     fc: float | None = None
     ft: float | None = None
@@ -4501,6 +4578,13 @@ class _LadrunoRC(NDMaterial):
                 f"{self._type}: tens_stiff must be one of "
                 f"{sorted(_TENS_STIFF)}, got {self.tens_stiff!r}"
             )
+        if self.crack_shear_law not in _CRACK_SHEAR_LAW:
+            raise ValueError(
+                f"{self._type}: crack_shear_law must be one of "
+                f"{sorted(_CRACK_SHEAR_LAW)}, got {self.crack_shear_law!r}"
+            )
+        if self.crack_shear_law == "vc":
+            self._check_crack_shear_vc()
         # The fork builds the crack width from crack_spacing, else lch, else
         # 1.0 length unit (LadrunoRCKernel.h); "rots" never builds it.
         fixed_crack = (
@@ -4548,6 +4632,59 @@ class _LadrunoRC(NDMaterial):
             )
         if self.epsc0 is not None and self.epsc0 <= 0:
             raise ValueError(f"{self._type}: epsc0 must be > 0, got {self.epsc0!r}")
+
+    def _check_crack_shear_vc(self) -> None:
+        """Raise for what the fork's parser refuses with ``-crackShearLaw vc``.
+
+        The ranges catch a model in other units, where the law would be wrong
+        without a sign of it.
+        """
+        legacy = [name for name, is_set in (
+            ("cyclic", self.cyclic),
+            ("xcrack", self.xcrack),
+            ("deg_kappa", self.deg_kappa != 0.5),
+            ("deg_slip_ref", self.deg_slip_ref != 0.01),
+            ("deg_min", self.deg_min != 0.1),
+            ("shear_retention", self.shear_retention != "mcft"),
+            ("shear_ret_factor", self.shear_ret_factor != 0.4),
+        ) if is_set]
+        fc = max(abs(s) for s in self.Cs)
+        fc_parsed = max(_rc_parsed_stress(self.E, self.Ce, self.Cs, self.Cd))
+        ts = _rc_parsed_stress(self.E, self.Te, self.Ts, self.Td)
+        why: str | None = None
+        if self._type != "LadrunoRCConcrete":
+            why = "is an option of LadrunoRCConcrete only"
+        elif legacy:
+            why = f"cannot be combined with {', '.join(legacy)}"
+        elif self.implex:
+            why = "is not available with implex"
+        elif self.crack_gate == "strain":
+            why = "needs crack_gate='damage' (what None gives with it)"
+        elif not (10.0 <= self.crack_spacing <= 5000.0):
+            why = (
+                "needs crack_spacing, the average crack spacing, in mm, 10 to "
+                f"5000 (got {self.crack_spacing!r})"
+            )
+        elif not (2.0 <= self.agg <= 80.0):
+            why = (
+                "needs agg, the largest aggregate size, in mm, 2 to 80 (got "
+                f"{self.agg!r})"
+            )
+        elif not (5000.0 <= self.E <= 80000.0):
+            why = f"needs E in MPa, 5000 to 80000 (got {self.E!r})"
+        elif not (5.0 <= fc <= 120.0 and 5.0 <= fc_parsed <= 120.0):
+            why = (
+                "needs a compressive strength in MPa, 5 to 120 (the "
+                f"compression backbone peaks at {fc!r}, and at {fc_parsed!r} "
+                "once its first segment is put on E)"
+            )
+        elif not ts[-1] < 0.999 * max(ts):
+            why = (
+                "needs a tension backbone that softens (once its first "
+                "segment is put on E)"
+            )
+        if why is not None:
+            raise ValueError(f"{self._type}: crack_shear_law='vc' {why}.")
 
     @property
     def ec(self) -> float | None:
@@ -4619,7 +4756,8 @@ class _LadrunoRC(NDMaterial):
             args.append("-interlock")
         if self.cyclic:
             args.append("-cyclic")
-        if self.agg != 16.0:
+        # The fork refuses "vc" without -agg, also at its own default value.
+        if self.agg != 16.0 or self.crack_shear_law == "vc":
             args += ["-agg", self.agg]
         if self.crack_strain:
             args += ["-crackStrain", self.crack_strain]
@@ -4659,6 +4797,8 @@ class _LadrunoRC(NDMaterial):
             args += ["-crackedNu", self.cracked_nu]
         if self.crack_gate is not None:
             args += ["-crackGate", self.crack_gate]
+        if self.crack_shear_law != "legacy":
+            args += ["-crackShearLaw", self.crack_shear_law]
         if self.auto_regularization is not None:
             args += ["-autoRegularization", self.auto_regularization]
         emitter.nDMaterial(self._type, tag, *args)
@@ -4679,7 +4819,7 @@ class LadrunoRCConcrete(_LadrunoRC):
             [-secant | -numericalTangent | -dualTangent] \
             [interlock/MCFT flags...] [-tensStiff vc|cm ...] \
             [-betaC C] [-crackedNu nu] [-crackGate strain|damage] \
-            [-autoRegularization lch_ref]
+            [-crackShearLaw vc] [-autoRegularization lch_ref]
 
     A small-strain solid-concrete plastic-damage material with MCFT-style
     compression softening and (optionally) aggregate-interlock crack-shear

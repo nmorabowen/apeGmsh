@@ -24,7 +24,11 @@ from apeGmsh.opensees.emitter.live import (
     get_backend_info,
     get_ops,
 )
-from apeGmsh.opensees.material.nd import LadrunoRCConcrete, LadrunoRCFiniteStrain
+from apeGmsh.opensees.material.nd import (
+    LADRUNO_RC_CRACK_SHEAR_MIN_BUILD,
+    LadrunoRCConcrete,
+    LadrunoRCFiniteStrain,
+)
 
 from tests.opensees.fixtures.fem_stub import (
     FEMStub,
@@ -64,6 +68,17 @@ _SETS: dict[str, tuple[dict[str, Any], dict[str, list[Any]]]] = {
         {"-tensStiff": ["vc"], "-tensStiffC": [200.0]},
     ),
     "beta_floor": (dict(beta_floor=0.6), {"-betaFloor": [0.6]}),
+    # agg stays at apeGmsh's default (16 mm); the command needs it anyway.
+    "crack_shear": (
+        dict(crack_shear_law="vc", crack_spacing=150.0),
+        {"-crackShearLaw": ["vc"], "-agg": [16.0], "-crackSpacing": [150.0]},
+    ),
+    "crack_shear_tens_stiff": (
+        dict(crack_shear_law="vc", crack_spacing=150.0, agg=19.0,
+             tens_stiff="vc", tens_stiff_c=200.0),
+        {"-crackShearLaw": ["vc"], "-agg": [19.0], "-crackSpacing": [150.0],
+         "-tensStiff": ["vc"], "-tensStiffC": [200.0]},
+    ),
 }
 
 
@@ -184,6 +199,10 @@ _WITHOUT = {
     "-tensStiff": ("tens_stiff", {"-tensStiff": None, "-tensStiffC": None}),
     "-tensStiffC": ("tens_stiff", {"-tensStiffC": [500.0]}),
     "-betaFloor": ("beta_floor", {"-betaFloor": None}),
+    "-crackShearLaw": ("crack_shear", {
+        "-crackShearLaw": None, "-agg": None, "-crackSpacing": None}),
+    "-agg": ("crack_shear", {"-agg": [32.0]}),
+    "-crackSpacing": ("crack_shear", {"-crackSpacing": [300.0]}),
 }
 
 
@@ -211,3 +230,100 @@ def test_finite_strain_twin_takes_the_same_options() -> None:
     LadrunoRCFiniteStrain.from_fc(
         **_CONCRETE, **_WALL)._emit(emitter, 1)  # type: ignore[arg-type]
     emitter.ops.wipe()
+
+
+#: (keywords, command) that ``crack_shear_law="vc"`` refuses. ``None`` in the
+#: command takes the option away.
+_VC_REFUSED = {
+    "no spacing": ({"crack_spacing": 0.0}, {"-crackSpacing": None}),
+    "lch only": ({"crack_spacing": 0.0, "lch": 150.0},
+                 {"-crackSpacing": None, "-lch": [150.0]}),
+    "spacing in m": ({"crack_spacing": 0.15}, {"-crackSpacing": [0.15]}),
+    "spacing too large": ({"crack_spacing": 5001.0}, {"-crackSpacing": [5001.0]}),
+    "agg in m": ({"agg": 0.016}, {"-agg": [0.016]}),
+    "implex": ({"implex": True}, {"-implex": []}),
+    "strain gate": ({"crack_gate": "strain"}, {"-crackGate": ["strain"]}),
+    "cyclic": ({"cyclic": True}, {"-cyclic": []}),
+    "xcrack": ({"xcrack": True}, {"-xcrack": []}),
+    "deg_kappa": ({"deg_kappa": 0.0}, {"-degKappa": [0.0]}),
+    "deg_slip_ref": ({"deg_slip_ref": 0.02}, {"-degSlipRef": [0.02]}),
+    "deg_min": ({"deg_min": 0.2}, {"-degMin": [0.2]}),
+    "shear_retention": ({"shear_retention": "const"}, {"-shearRetention": ["const"]}),
+    "shear_ret_factor": ({"shear_ret_factor": 0.3}, {"-shearRetFactor": [0.3]}),
+}
+
+
+@pytest.mark.parametrize("case", _VC_REFUSED)
+def test_vc_refusals_agree_with_the_parser(case: str) -> None:
+    keywords, change = _VC_REFUSED[case]
+    vc_keywords, vc_options = _SETS["crack_shear"]
+    full = {**_WALL_COMMAND, **vc_options}
+    _require(*full)
+    with pytest.raises(ValueError, match="crack_shear_law='vc'"):
+        LadrunoRCConcrete.from_fc(  # type: ignore[arg-type]
+            **_CONCRETE, **{**_WALL, **vc_keywords, **keywords})
+    command = {f: v for f, v in {**full, **change}.items() if v is not None}
+    with pytest.raises(Exception):  # noqa: B017 - openseespy's own error type
+        _by_hand(command)
+
+
+_BACKBONES = dict(E=30000.0, Ce=(0.0, 1e-3, 4e-3), Cs=(0.0, 30.0, 6.0),
+                  Te=(0.0, 1e-4, 1e-3), Ts=(0.0, 3.0, 0.1))
+
+
+@pytest.mark.parametrize("change, accepted", [
+    ({}, True),
+    ({"E": 4999.0}, False),
+    ({"E": 30.0e9}, False),
+    # The fork puts the first segment on E, and checks the curve it then has.
+    ({"Ce": (0.0, 1.0e-4, 4.0e-3), "Cs": (0.0, 3.0, 4.5)}, False),
+    ({"Ce": (0.0, 1.0e-2, 4.0e-2)}, False),                      # 300 MPa
+    ({"Ts": (0.0, 3.0, 3.0)}, False),
+    ({"Ts": (0.0, 2.0, 2.0)}, True),                             # 3, then 2 MPa
+    ({"Te": (0.0, 2.0e-5, 1.0e-3), "Ts": (0.0, 3.0, 1.0)}, False),  # 0.6, then 1
+])
+def test_vc_backbone_checks_agree_with_the_parser(
+    change: dict[str, Any], accepted: bool,
+) -> None:
+    _require("-crackShearLaw")
+    b = {**_BACKBONES, **change}
+
+    def by_apegmsh() -> None:
+        LadrunoRCConcrete(  # type: ignore[arg-type]
+            **b, nu=0.2, crack_shear_law="vc", crack_spacing=150.0)
+
+    def by_hand() -> None:
+        ops = get_ops()
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        ops.nDMaterial(
+            "LadrunoRCConcrete", 1, b["E"], 0.2, "-Ce", *b["Ce"],
+            "-Cs", *b["Cs"], "-Te", *b["Te"], "-Ts", *b["Ts"],
+            "-crackShearLaw", "vc", "-agg", 16.0, "-crackSpacing", 150.0)
+
+    if accepted:
+        by_apegmsh()
+        by_hand()
+        return
+    with pytest.raises(ValueError, match="crack_shear_law='vc'"):
+        by_apegmsh()
+    with pytest.raises(Exception):  # noqa: B017 - openseespy's own error type
+        by_hand()
+
+
+def test_vc_without_agg_is_refused_by_the_parser() -> None:
+    # Why apeGmsh emits -agg also at its default value.
+    full = {**_WALL_COMMAND, **_SETS["crack_shear"][1]}
+    _require(*full)
+    with pytest.raises(Exception):  # noqa: B017 - openseespy's own error type
+        _by_hand({f: v for f, v in full.items() if f != "-agg"})
+
+
+def test_an_older_engine_gets_a_clear_message() -> None:
+    # Runs on FORK_PIN while it predates the option.
+    info = get_backend_info()
+    if info.supports_option("LadrunoRCConcrete", "-crackShearLaw") is True:
+        pytest.skip("this engine lists -crackShearLaw")
+    with pytest.raises(RuntimeError, match=(
+            f"-crackShearLaw needs fork build {LADRUNO_RC_CRACK_SHEAR_MIN_BUILD}")):
+        _by_apegmsh(**_SETS["crack_shear"][0])

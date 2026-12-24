@@ -239,7 +239,8 @@ different things on either side of it; pin `tension_law` when that matters.
 
 `LadrunoRCConcrete` / `LadrunoRCFiniteStrain` take `beta_c=` and `cracked_nu=`
 from fork build `0175755f9` on (fork PR #877), `crack_gate=` from `dcfc0567d`
-on, and `tangent="dual"` from `dc4ec9e38` on. This parser refuses an unknown
+on, and `tangent="dual"` from `dc4ec9e38` on. `LadrunoRCConcrete` alone takes
+`crack_shear_law="vc"`, from `0f7a8b58a` on. This parser refuses an unknown
 option only since fork PR #923 (2026-10-05). Before that it discarded the
 option and ran another material with no error, so the in-process run refuses
 an engine that lacks one, and `ops.tcl(...)` / `ops.py(...)`, which cannot

@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 __all__ = [
     "LADRUNO_RC_C2_MIN_BUILD",
     "LADRUNO_RC_CRACK_GATE_MIN_BUILD",
+    "LADRUNO_RC_CRACK_SHEAR_MIN_BUILD",
     "LADRUNO_RC_DUAL_TANGENT_MIN_BUILD",
     "LadrunoRCBuildWarning",
     "rc_gated_flags",
@@ -45,6 +46,10 @@ LADRUNO_RC_CRACK_GATE_MIN_BUILD = "dcfc0567d"
 #: Minimum fork build that parses ``-dualTangent``.
 LADRUNO_RC_DUAL_TANGENT_MIN_BUILD = "dc4ec9e38"
 
+#: Minimum fork build that parses ``-crackShearLaw`` (``LadrunoRCConcrete``
+#: only).
+LADRUNO_RC_CRACK_SHEAR_MIN_BUILD = "0f7a8b58a"
+
 
 class _Floor(NamedTuple):
     """Where one option starts, and the apeGmsh keyword that emits it."""
@@ -60,6 +65,8 @@ _FLOORS: dict[str, _Floor] = {
     "-crackGate": _Floor("crack_gate", LADRUNO_RC_CRACK_GATE_MIN_BUILD, 1132),
     "-dualTangent": _Floor(
         "tangent='dual'", LADRUNO_RC_DUAL_TANGENT_MIN_BUILD, 1181),
+    "-crackShearLaw": _Floor(
+        "crack_shear_law", LADRUNO_RC_CRACK_SHEAR_MIN_BUILD, 1463),
 }
 
 _RC_MATERIALS = frozenset({"LadrunoRCConcrete", "LadrunoRCFiniteStrain"})
