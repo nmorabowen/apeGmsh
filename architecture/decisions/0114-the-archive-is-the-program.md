@@ -428,3 +428,28 @@ no refusal.
   stage `equalDOF` (Transformation) to the fixed node 1, flat and
   partitioned. Both replay byte-identical to the bridge deck. With this
   change reverted, the partitioned rows fail.
+
+## Amendment — 2026-12-24 — D1: the four modal verbs leave the ledger and refuse (#1841)
+
+Append-only. The body and the earlier amendments stay. The maintainer
+ruled it in the program's close plan (ruling 6, #1202); #3515 shipped it.
+
+- **The four modal rows are now `refuse`.** `eigen_feast`,
+  `modal_properties`, `modal_response_history` and
+  `response_spectrum_analysis` return run-time results, which a model
+  archive cannot hold. `H5Emitter` raises `H5RefusedVerb` for each,
+  naming the live call and `modal_deck`. Before, it dropped the call and
+  returned an empty value. No supported route calls them on `H5Emitter`,
+  so `ops.h5(...)` succeeds as before, also after a modal run.
+- **The ledger holds four rows:** `contact`, `contact_plane`,
+  `contact_surface` and `embedded_node` (`N_LEDGER = 4`). This is the
+  ratified end state (Q3). They are permanent by design: refusing them
+  would leave a contact run without its file (ADR 0112 D1). Each row has a
+  reason and a `review-by` date, and `test_verbs_lock.py` fails after the
+  date.
+- **What this supersedes.** In the body, "K2's xfail ledger" (D1). In the
+  2026-10-23 amendment, "End state": the eight rows, and the modal rows
+  that "stay shrink-only". In ADR 0075, the H5 clause of the emission
+  contract and the first half of INV-2; its second half, no schema bump,
+  still holds. In ADR 0094, fact 1 of the amendment on
+  `OpenSeesModel.assess()`, where `eigen_feast` is a "deliberate no-op".
