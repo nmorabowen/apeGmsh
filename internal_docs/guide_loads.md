@@ -174,7 +174,7 @@ you inspect the resulting nodal force vector by hand.
 
 *Consistent* reduction integrates the load against the element shape
 functions, so a distributed load on a higher-order element lands on
-mid-side nodes with the correct weighting. For linear elements it
+mid-side nodes with the correct weighting. For undistorted linear elements it
 coincides with the tributary result (up to the sign convention on
 nonuniform loads). The practical reason to pick `"consistent"` is
 that you are using quadratic line / surface elements and care about

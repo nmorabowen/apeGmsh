@@ -204,9 +204,11 @@ and nothing said it was not.
 straight-sided corner polygon (`element_measure`), and so did `"consistent"`
 until now. It now takes the true curved area, so the total weight moves and
 not only the nodal shares: a unit disk of `tri6` at size 0.5 weighs 3.1416
-instead of 3.1027 (exact: π), 1.3 % more. In 3-D only a `hex8` with warped
-(non-planar) faces moves: tributary sums a six-tetrahedron split, the
-integral takes the trilinear volume. The other 3-D types keep their total.
+instead of 3.1027 (exact: π), 1.3 % more. A warped (non-planar) `quad4` on a
+surface in 3-D moves as well: tributary adds two flat triangles, the integral
+takes the bilinear surface. Among the solids only a `hex8` with warped faces
+moves: tributary sums a six-tetrahedron split, the integral takes the
+trilinear volume. The other solid types keep their total.
 
 §5's "the resultant is exact either way" therefore holds on straight-sided
 elements only, for line and surface loads on curved edges and faces as well,

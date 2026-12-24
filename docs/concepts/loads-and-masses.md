@@ -63,9 +63,9 @@ area `A` puts `p·A/3` on each corner. It is exact for uniform loads on
 linear elements and, crucially, it is *checkable*: sum the resolved forces
 and you should recover `p·A` or `ρ·g·V` by hand. The alternative,
 `reduction="consistent"`, integrates the load against the element shape
-functions instead. For linear elements the two coincide; consistent earns
-its keep on quadratic elements, where mid-side nodes need the correct
-weighting. Rule of thumb: tributary unless your elements are higher-order
+functions instead. For undistorted linear elements the two coincide;
+consistent earns its keep on quadratic elements, where mid-side nodes need
+the correct weighting. Rule of thumb: tributary unless your elements are higher-order
 and the answer depends on it.
 
 Which shape functions, though? That question has two answers, and picking
@@ -75,7 +75,8 @@ target element's DOFs are nodal values (`TenNodeTetrahedron`,
 `SixNodeTri`). The Ladruno fork's Bézier elements (`BezierTet10`,
 `BezierTri6`) read the same connectivity as Bernstein **control values**,
 and the Lagrange vector applied to control values is a strongly
-oscillatory traction: the resultant stays exact, but locally it spikes
+oscillatory traction: on straight-sided elements the resultant stays exact,
+but locally it spikes
 hard enough to drive near-surface Gauss points of a pressure-sensitive
 material into apex or tension. Pass `basis="bernstein"` on the field-load
 verbs when you are loading a Bézier region, and a uniform pressure lands
