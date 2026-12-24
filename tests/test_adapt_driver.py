@@ -1,15 +1,15 @@
 """ADR 0136 S3: the Level-A driver ``apeGmsh.adapt.converge``.
 
-The loop runs through a stub size-field hook passed as the driver's own
-``size_field_hook=`` argument: ``g.mesh.adapt`` (S2) is not on ``main`` yet,
-and gmsh is never monkeypatched. The stub's field is a mesh division count
-that ``build`` reads; each test asserts what the driver hands the hook and
-what it records, so the oracle is the driver's contract (R1-R3, R6 pass-
-through, the one rescale, D6 rows), not a mesh measurement.
+Most tests run the loop through a stub size-field hook passed as the driver's
+own ``size_field_hook=`` argument; gmsh is never monkeypatched. The stub's
+field is a mesh division count that ``build`` reads; each test asserts what
+the driver hands the hook and what it records, so the oracle is the driver's
+contract (R1-R3, R6 pass-through, the one rescale, D6 rows), not a mesh
+measurement.
 
-Owed until S2 is on ``main``: the prescribed-array field equals
-``g.mesh.adapt.size_field`` on the same array, and the ``r_max = 1``
-refine-only property measured on two real meshes.
+The section "on the real size field" runs ``g.mesh.adapt`` (S2) instead: the
+prescribed-array and ``r_max = 1`` gates of ADR 0136 Amendment 1, the count
+after the one rescale on a rough estimate, and a second-order study.
 """
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ from apeGmsh.adapt import (
     zz,
 )
 from apeGmsh.core._compose_errors import ChainPhaseError
+from apeGmsh.mesh import _mesh_adapt
 from apeGmsh.results.user import VariantsWriteRefused, read_variants
 
 
@@ -106,7 +107,7 @@ def ones(product: Any, fem: Any, k: int) -> np.ndarray:
 
 def kwargs(tmp_path, hook, **over: Any) -> dict:
     base = dict(study="box", folder=tmp_path, max_iter=3, budget=27,
-                h_min=0.01, h_max=1.0, r_min=0.25, r_max=1.0, p=1.0, grade=1.5,
+                h_min=0.01, h_max=1.0, r_min=0.25, r_max=2.0, p=1.0, grade=1.5,
                 load_rtol=1e-6, target=0.0, size_field_hook=hook)
     base.update(over)
     return base
@@ -155,10 +156,16 @@ def test_prescribed_eta_reaches_the_size_field_unchanged(tmp_path) -> None:
     (lambda n: np.r_[np.ones(n - 1), np.nan], "eta-not-finite"),
     (lambda n: np.r_[np.ones(n - 1), np.inf], "eta-not-finite"),
     (lambda n: ["a"] * n, "eta-type"),
+    # numpy would drop the imaginary part with only a ComplexWarning.
+    (lambda n: np.ones(n) + 1e-3j, "eta-complex"),
+    (lambda n: np.ones(n, dtype=complex), "eta-complex"),
+    (lambda n: [1.0] * (n - 1) + [1j], "eta-complex"),
+    (lambda n: np.array([1.0] * (n - 1) + [np.complex128(1j)], dtype=object), "eta-complex"),
 ])
 def test_a_bad_eta_raises_before_meshing(tmp_path, bad, reason) -> None:
     """Gate (Amendment 1): wrong length, negative, NaN or inf raises before
-    the next build, before the size field, and writes no row."""
+    the next build, before the size field, and writes no row. So does a
+    complex estimate, an all-real one included (card amendment 6)."""
     hook, log = StubHook(), []
     with pytest.raises(AdaptRefused) as info:
         converge(box_build(log), lambda fem, k: k,
@@ -363,19 +370,6 @@ def test_a_second_miss_is_reported_not_rescaled_again(tmp_path) -> None:
     assert rows(tmp_path)[1]["params"]["budget_ratio"] == pytest.approx(125 / 27)
 
 
-class StubBudgetWarning(UserWarning):
-    """S2's ``AdaptBudgetWarning`` (``SizeField.rescaled``, da75e411): three
-    arguments, which it pickles with. A one-argument rebuild of it raises."""
-
-    def __init__(self, message: str, expected_count: float, budget: int) -> None:
-        super().__init__(message)
-        self.expected_count = float(expected_count)
-        self.budget = int(budget)
-
-    def __reduce__(self) -> tuple:
-        return (type(self), (str(self), self.expected_count, self.budget))
-
-
 CLIP = "the clip at h_max binds"
 
 
@@ -402,8 +396,8 @@ class SayingHook(StubHook):
                            says=self.says)
 
 
-def s2_says() -> StubBudgetWarning:
-    return StubBudgetWarning(CLIP, 40.0, 27)
+def s2_says() -> AdaptBudgetWarning:
+    return AdaptBudgetWarning(CLIP, 40.0, 27)
 
 
 def caught(tmp_path, hook: StubHook) -> list:
@@ -418,44 +412,41 @@ def said(tmp_path, hook: StubHook) -> list:
     return [(type(m), str(m)) for m in caught(tmp_path, hook)]
 
 
-MISS_125 = ("apeGmsh.adapt iteration 1: the rebuild on the rescaled field has 125 "
-            "elements against a budget of 27 (ratio 4.630, tolerance 0.2); it misses "
-            "the budget after the one rescale and is not rescaled again")
+MISS_125 = ("apeGmsh.adapt iteration 1: the mesh has 125 elements against a budget of "
+            "27 (ratio 4.630, tolerance 0.2); it misses the budget after the one rescale "
+            "and is not rescaled again")
 
 
 def test_s2s_budget_warning_passes_unchanged_and_the_measured_miss_is_warned(tmp_path) -> None:
     """S2's warning (a bound binds; the count it expects) reaches the caller
     as the same instance, its attributes kept, never rebuilt from one
     argument; the rebuild's measured miss is the driver's own warning, as S2
-    promises nothing about the count gmsh gives (S2's third review)."""
-    import pickle
+    promises nothing about the count gmsh gives (S2's third review). One
+    filter catches both, and only the driver's has a ``measured_count``
+    (card amendment 4)."""
     first, second = caught(tmp_path, SayingHook(s2_says, next_n=5, rescale_n=6))
-    assert type(first) is StubBudgetWarning and str(first) == CLIP
+    assert type(first) is AdaptBudgetWarning and str(first) == CLIP
     assert (first.expected_count, first.budget) == (40.0, 27)
-    again = pickle.loads(pickle.dumps(first))
-    assert (str(again), again.expected_count, again.budget) == (CLIP, 40.0, 27)
+    assert not hasattr(first, "measured_count")
     assert type(second) is AdaptMeasuredBudgetWarning and str(second) == MISS_125
     assert (second.measured_count, second.expected_count, second.budget) == (125, 125.0, 27)
 
 
-def test_the_measured_miss_is_told_apart_from_s2s_expected_count(tmp_path) -> None:
-    """Card amendment 4: both reports of a missed rescale are
-    AdaptBudgetWarnings, so one filter catches both, but only the driver's
-    is an AdaptMeasuredBudgetWarning with a ``measured_count``; S2's carries
-    the count it expects (here a stand-in that is S2's own class)."""
-    def s2_own() -> AdaptBudgetWarning:
-        return AdaptBudgetWarning(CLIP, 40.0, 27)
+def test_the_measured_miss_is_a_subclass_of_s2s_warning() -> None:
+    """Card amendment 6: there is one AdaptBudgetWarning, S2's, and the
+    driver's warning pickles with its own arguments."""
+    import pickle
 
-    expected, measured = caught(tmp_path, SayingHook(s2_own, next_n=5, rescale_n=6))
-    assert isinstance(expected, AdaptBudgetWarning) and isinstance(measured, AdaptBudgetWarning)
-    assert not isinstance(expected, AdaptMeasuredBudgetWarning)
-    assert not hasattr(expected, "measured_count") and expected.expected_count == 40.0
-    assert isinstance(measured, AdaptMeasuredBudgetWarning) and measured.measured_count == 125
+    assert AdaptBudgetWarning is _mesh_adapt.AdaptBudgetWarning
+    assert issubclass(AdaptMeasuredBudgetWarning, _mesh_adapt.AdaptBudgetWarning)
+    measured = pickle.loads(pickle.dumps(AdaptMeasuredBudgetWarning("missed", 125, 27)))
+    assert (type(measured), str(measured), measured.measured_count, measured.budget) == (
+        AdaptMeasuredBudgetWarning, "missed", 125, 27)
 
 
 def test_s2s_budget_warning_alone_when_the_rebuild_hits(tmp_path) -> None:
     assert said(tmp_path, SayingHook(s2_says, next_n=5, rescale_n=4)) == [
-        (StubBudgetWarning, CLIP)]
+        (AdaptBudgetWarning, CLIP)]
 
 
 @pytest.mark.parametrize("category", [UserWarning, RuntimeWarning])
@@ -480,18 +471,28 @@ def test_a_rebuild_that_raises_keeps_the_fields_warning(tmp_path) -> None:
                      **kwargs(tmp_path, hook, max_iter=2))
     assert info.value.reason == "quality" and "iteration 1" in str(info.value)
     (only,) = [w.message for w in got]
-    assert type(only) is StubBudgetWarning and only.expected_count == 40.0
+    assert type(only) is AdaptBudgetWarning and only.expected_count == 40.0
 
 
-def test_the_drivers_budget_warning_has_s2s_signature_and_pickles() -> None:
-    import pickle
-    warning = AdaptBudgetWarning("missed", 125, 27)
-    again = pickle.loads(pickle.dumps(warning))
-    assert (type(again), str(again), again.expected_count, again.budget) == (
-        AdaptBudgetWarning, "missed", 125.0, 27)
-    measured = pickle.loads(pickle.dumps(AdaptMeasuredBudgetWarning("missed", 125, 27)))
-    assert (type(measured), str(measured), measured.measured_count, measured.budget) == (
-        AdaptMeasuredBudgetWarning, "missed", 125, 27)
+def test_a_refine_only_study_above_its_budget_is_not_rescaled(tmp_path) -> None:
+    """R6: 64 elements against a budget of 27 with r_max = 1. The rescale
+    would coarsen, so the mesh is kept, the row says so, and the miss is
+    warned; a mesh below the budget is still rescaled (it refines)."""
+    hook, log = StubHook(next_n=5, rescale_n=4), []
+    with pytest.warns(AdaptMeasuredBudgetWarning, match="r_max=1.0 refines only") as got:
+        study = converge(box_build(log), lambda fem, k: k, ones,
+                         **kwargs(tmp_path, hook, max_iter=2, r_max=1.0))
+    assert [w.message.measured_count for w in got] == [64]
+    assert [f.n if f else None for _, f in log] == [None, 5]
+    assert study.history[1].n_elements == 64 and not study.history[1].rescaled
+    params = rows(tmp_path)[1]["params"]
+    assert params["rescaled"] is False and params["budget_ratio"] == pytest.approx(64 / 27)
+
+    below, log = StubHook(next_n=3, rescale_n=4), []  # 8 elements, then 27
+    with warnings_as_errors():
+        study = converge(box_build(log), lambda fem, k: k, ones,
+                         **kwargs(tmp_path, below, max_iter=2, r_max=1.0, study="below"))
+    assert study.history[1].rescaled and study.history[1].n_elements == 27
 
 
 def test_a_silent_rescale_that_hits_reports_nothing(tmp_path) -> None:
@@ -499,7 +500,7 @@ def test_a_silent_rescale_that_hits_reports_nothing(tmp_path) -> None:
 
 
 def test_the_sizing_options_are_restored_before_each_session_ends(tmp_path, monkeypatch) -> None:
-    """S2's apply switches off gmsh's sizing options process-wide; a build
+    """``g.mesh.adapt.apply`` switches off gmsh's sizing options process-wide; a build
     here does the same. Every session, the rescaled one included, ends with
     them as they were when it opened (S2's third review)."""
     import gmsh
@@ -599,10 +600,12 @@ def test_the_checks_run_after_every_rebuild(tmp_path) -> None:
 
 
 def test_straightness_is_checked_on_a_second_order_mesh(tmp_path) -> None:
+    """gmsh optimises slivers on the linear mesh only (S2 refuses order 2),
+    so there the step is ``build``'s; the quality floor still holds."""
     hook = StubHook()
     converge(box_build([], order=2), lambda fem, k: k, ones,
              **kwargs(tmp_path, hook, max_iter=1))
-    assert hook.calls == ["slivers", ("quality", None), "straight"]
+    assert hook.calls == [("quality", None), "straight"]
 
 
 def test_quality_below_the_floor_raises_naming_the_iteration(tmp_path) -> None:
@@ -668,7 +671,7 @@ def test_an_empty_mesh_is_refused(tmp_path) -> None:
     ({"max_iter": True}, "bad-argument"),
     ({"budget": 0}, "bad-argument"),
     ({"h_min": 2.0}, "bad-argument"),
-    ({"r_min": 2.0}, "bad-argument"),
+    ({"r_min": 3.0}, "bad-argument"),
     ({"grade": 0.5}, "bad-argument"),
     ({"p": 0.0}, "bad-argument"),
     ({"budget_tol": 1.0}, "bad-argument"),
@@ -721,17 +724,6 @@ def test_write_variants_refusal_surfaces(tmp_path) -> None:
 
 
 # ── the default hook and the D3 adapters ─────────────────────────────
-
-def test_the_default_hook_refuses_without_g_mesh_adapt() -> None:
-    g = SimpleNamespace(mesh=SimpleNamespace())
-    hook = MeshAdaptHook()
-    for call in (lambda: hook.optimize_slivers(g), lambda: hook.check_quality(g, None),
-                 lambda: hook.check_straight_order2(g),
-                 lambda: hook.size_field(g, np.ones(3), budget=1)):
-        with pytest.raises(AdaptRefused) as info:
-            call()
-        assert info.value.reason == "no-size-field"
-
 
 def test_the_default_hook_calls_g_mesh_adapt() -> None:
     calls: list = []
@@ -861,3 +853,181 @@ def test_a_session_left_open_during_iteration_k_is_refused_at_the_next(tmp_path)
             side.end()
     assert info.value.reason == "gmsh-held" and "iteration 1" in str(info.value)
     assert len(log) == 1
+
+
+# -- on the real size field (g.mesh.adapt, ADR 0136 S2) -------------------------
+
+PEAK = (0.8, 0.8, 0.5)
+
+
+def tet_build(h: float, log: list):
+    """A unit box of tet4: size ``h`` at k = 0, then the applied size field.
+    One thread and a fixed seed, so the same build gives the same mesh."""
+    import gmsh
+
+    def build(g: Any, field: Any) -> None:
+        log.append(field)
+        g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+        g.model.sync()
+        gmsh.option.setNumber("General.NumThreads", 1)
+        gmsh.option.setNumber("Mesh.RandomSeed", 1)
+        if field is None:
+            gmsh.option.setNumber("Mesh.MeshSizeMax", h)
+        else:
+            g.mesh.adapt.apply(field)
+        g.mesh.generation.generate(3)
+
+    return build
+
+
+def tets(fem: Any) -> tuple[np.ndarray, np.ndarray]:
+    """The tets' corner coordinates ``(n, 4, 3)`` and their equivalent edges
+    ``(6 sqrt(2) V)^(1/3)``, in broker order."""
+    ids = np.asarray(fem.nodes.ids)
+    order = np.argsort(ids)
+    (grp,) = [e for e in fem.elements if e.dim == 3]
+    rows_ = order[np.searchsorted(ids[order], np.asarray(grp.connectivity)[:, :4])]
+    x = np.asarray(fem.nodes.coords)[rows_]
+    volume = np.abs(np.linalg.det(x[:, 1:] - x[:, :1])) / 6.0
+    return x, (6.0 * math.sqrt(2.0) * volume) ** (1.0 / 3.0)
+
+
+def peak(product: Any, fem: Any, k: int) -> np.ndarray:
+    """An estimate that peaks at PEAK: 1 / (0.05 + r)^2 on the tets, whose
+    rows come last in broker order, and 0 on the boundary elements."""
+    r = np.linalg.norm(tets(fem)[0].mean(axis=1) - np.array(PEAK), axis=1)
+    eta = np.zeros(len(fem.elements))
+    eta[-len(r):] = 1.0 / (0.05 + r) ** 2
+    return eta
+
+
+def real(tmp_path, **over: Any) -> dict:
+    args = kwargs(tmp_path, None, max_iter=2, budget=3000, h_min=0.005, r_min=0.1,
+                  r_max=1.0, stop=lambda h: False, target=None)
+    args.update(over)
+    return args
+
+
+def test_the_driver_reproduces_g_mesh_adapt_size_field(tmp_path) -> None:
+    """Gate (Amendment 1): a run whose callable returns a prescribed array
+    hands the next build the field that ``g.mesh.adapt.size_field`` builds
+    from the same array on the same mesh, to the last bit."""
+    from apeGmsh import apeGmsh
+
+    log: list = []
+    law = dict(p=1.0, budget=1500, h_min=0.005, h_max=1.0, r_min=0.1, r_max=1.0,
+               grade=1.5)
+    converge(tet_build(0.2, log), lambda fem, k: k, peak,
+             **real(tmp_path, budget_tol=0.99, **law))
+    g = apeGmsh(model_name="by-hand", verbose=False, _artifacts=False)
+    g.begin()
+    try:
+        tet_build(0.2, [])(g, None)
+        g.mesh.adapt.optimize_slivers()
+        fem = g.mesh.queries.get_fem_data()
+        by_hand = g.mesh.adapt.size_field(peak(None, fem, 0), **law)
+    finally:
+        g.end()
+    assert len(log) == 2 and type(log[1]) is _mesh_adapt.SizeField
+    for name in ("points", "simplices", "sizes", "element_sizes"):
+        np.testing.assert_array_equal(getattr(log[1], name), getattr(by_hand, name))
+    for name in ("budget", "predicted_count", "h_min", "h_max", "grade", "eta_target"):
+        assert getattr(log[1], name) == getattr(by_hand, name)
+    assert np.ptp(by_hand.sizes) > 0.05  # the array shaped the field
+
+
+def growth(old: Any, new: Any) -> np.ndarray:
+    """Per tet of ``new``: its size over that of the ``old`` tet that holds
+    its centroid (found by barycentric coordinates)."""
+    (x_old, h_old), (x_new, h_new) = tets(old), tets(new)
+    inv = np.linalg.inv(x_old[:, 1:] - x_old[:, :1])
+    out = []
+    for centre, h in zip(x_new.mean(axis=1), h_new):
+        b = np.einsum("ej,ejk->ek", centre - x_old[:, 0], inv)
+        inside = np.minimum(b.min(axis=1), 1.0 - b.sum(axis=1))
+        assert inside.max() > -1e-9
+        out.append(h / h_old[int(np.argmax(inside))])
+    return np.array(out)
+
+
+@pytest.mark.filterwarnings("ignore::apeGmsh.mesh._mesh_adapt.AdaptBudgetWarning")
+@pytest.mark.parametrize("budget", [500, 3000])
+def test_r_max_1_only_refines(tmp_path, budget) -> None:
+    """Gate (Amendment 1, R6): with r_max = 1 no element of iteration k + 1
+    exceeds the iteration-k element containing it, beyond the grading
+    tolerance.
+
+    The size asked for on each old element is at most its own, exactly, in
+    the field each mesh was finally built on; the measured tets stay within
+    ``grade`` of their container, as sizes are averaged to the vertices. The
+    source mesh has about 1100 tets, so a budget of 3000 refines and 500
+    asks for coarsening: rescaling that mesh to its budget asked every
+    element for 1.23 times its size (measured)."""
+    fems: list = []
+    log: list = []
+    study = converge(tet_build(0.2, log), lambda fem, k: fems.append(fem), peak,
+                     **real(tmp_path, budget=budget, max_iter=3, grade=2.0))
+    assert fems[0].elements and study.history[0].n_elements > 2 * 500
+    at = 0
+    for k in (1, 2):
+        at += 2 if study.history[k].rescaled else 1
+        asked = log[at].element_sizes / tets(fems[k - 1])[1]
+        assert asked.max() <= 1.0 + 1e-9
+        assert growth(fems[k - 1], fems[k]).max() <= 2.0
+    assert at == len(log) - 1
+
+
+@pytest.mark.filterwarnings("ignore::apeGmsh.mesh._mesh_adapt.AdaptBudgetWarning")
+def test_r_max_above_1_coarsens_where_r_max_1_does_not(tmp_path) -> None:
+    """The control of the gate above: with r_max = 4 and a budget of 500 the
+    same study does enlarge elements past the grading tolerance."""
+    fems: list = []
+    converge(tet_build(0.2, []), lambda fem, k: fems.append(fem), peak,
+             **real(tmp_path, budget=500, r_max=4.0, grade=2.0))
+    assert growth(*fems).max() > 2.0
+
+
+def test_a_rough_estimate_misses_the_budget_after_the_rescale_and_is_warned(tmp_path) -> None:
+    """Card amendment 6: a lognormal estimate (sigma 1.2) varies strongly
+    from element to element, and averaging the sizes to the vertices drops
+    the small ones. The mesh still misses the budget by about a third after
+    the one rescale (measured: 635, then 4984 tets for 8000), no size bound
+    binds, so ``g.mesh.adapt`` says nothing, and the driver's measured count
+    is the only report."""
+    import warnings
+
+    def rough(product: Any, fem: Any, k: int) -> np.ndarray:
+        return np.random.default_rng(0).lognormal(0.0, 1.2, len(fem.elements))
+
+    log: list = []
+    with warnings.catch_warnings(record=True) as got:
+        warnings.simplefilter("always")
+        study = converge(tet_build(0.12, log), lambda fem, k: k, rough,
+                         **real(tmp_path, budget=8000, r_min=0.25, r_max=4.0, h_max=0.5))
+    last = study.history[1]
+    assert last.rescaled and len(log) == 3
+    assert 0.4 < last.budget_ratio < 0.8
+    (only,) = [w.message for w in got]
+    assert type(only) is AdaptMeasuredBudgetWarning
+    assert (only.measured_count, only.budget) == (last.n_elements, 8000)
+
+
+def test_a_second_order_study_runs_on_the_real_size_field(tmp_path) -> None:
+    """``g.mesh.adapt.optimize_slivers`` refuses an order-2 mesh, so
+    ``build`` optimises before it raises the order; the driver then checks
+    the floor and the straight edges, and the next field is built."""
+    log: list = []
+    linear = tet_build(0.3, log)
+
+    def build(g: Any, field: Any) -> None:
+        linear(g, field)
+        g.mesh.adapt.optimize_slivers()
+        g.mesh.generation.set_order(2)
+
+    fems: list = []
+    study = converge(build, lambda fem, k: fems.append(fem), peak,
+                     **real(tmp_path, budget=1500, budget_tol=0.99))
+    assert [h.k for h in study.history] == [0, 1] and log[1] is not None
+    for fem in fems:
+        (grp,) = [e for e in fem.elements if e.dim == 3]
+        assert np.asarray(grp.connectivity).shape[1] == 10

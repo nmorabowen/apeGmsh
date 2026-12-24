@@ -431,7 +431,7 @@ def hole_build(grades: tuple[float, ...]):
 
     def build(g: Any, field: Any) -> None:
         state["k"] += 1
-        top = grades[min(state["k"], len(grades) - 1)]  # the budget rescale rebuilds k
+        top = grades[state["k"]]
         box = gmsh.model.occ.addBox(-2, -2, 0, 4, 4, 2)
         hole = gmsh.model.occ.addCylinder(0, 0, 0, 0, 0, 2, 1.0)
         (vol,), _ = gmsh.model.occ.cut([(3, box)], [(3, hole)])
@@ -563,7 +563,8 @@ def test_each_store_keeps_its_inv2_policy() -> None:
     """The ratchet pins each store's composite and policy, not only the key
     set (Fable review of c96c6eff): a refused store flipped to checked would
     read as if the census resolved it. Masses are checked (owner ruling,
-    #3211); contact, embed, reinforce and rebar are refused (D5)."""
+    #3211), and so are the levels and grid lines of g.building (card
+    amendment 6); contact, embed, reinforce and rebar are refused (D5)."""
     assert STORES == {
         "constraint_defs": ("constraints", "checked"),
         "_bc_defs": ("constraints", "checked"),
@@ -579,6 +580,8 @@ def test_each_store_keeps_its_inv2_policy() -> None:
         "placements": ("rebar", "refused"),
         "_emit_members": ("rebar", "refused"),
         "mass_defs": ("masses", "checked"),
+        "level_defs": ("building", "checked"),
+        "grid_defs": ("building", "checked"),
     }
 
 
@@ -833,453 +836,19 @@ def test_a_fixed_rotary_inertia_is_held_as_its_nodal_sum(tmp_path) -> None:
                             "iteration 0, now (1.2, 1.2, 1.2)"), named
 
 
-# -- derive_rotational: the inertia about iteration 0's centroid ----------------
-#
-# The closed forms: a unit cube of density 2 has mass 2 and, about its
-# centroid, I = 2 (1 + 1) / 12 = 1/3 about each axis, at any mesh of affine
-# hexahedra. Its nodal values are parallel-axis corrections: their plain sum
-# is -1/6 on a 3 x 3 x 3 grid and -1/24 on a 5 x 5 x 5 one.
+def test_a_fixed_rotational_on_a_distributed_mass_scales_with_the_mesh(tmp_path) -> None:
+    """The resolver adds a fixed ``rotational=`` at the four nodes of every
+    quadrilateral of the face: 4 elements give 16, and 16 give 64, while the
+    mass stays 3. The raw nodal sum is refused, like a point mass."""
+    def declare(g: Any, k: int) -> None:
+        g.masses.surface("base", areal_density=3.0, rotational=(1.0, 1.0, 1.0), name="slab")
 
-def derived_build(origin: tuple[float, float, float], density: Any = lambda k: 2.0):
-    """A unit cube at ``origin``, 3 then 5 nodes an edge, holding a
-    consistent volume mass with ``derive_rotational=True``."""
-    state = {"k": -1}
-
-    def build(g: Any, field: Any) -> None:
-        state["k"] += 1
-        k = state["k"]
-        box = g.model.geometry.add_box(*origin, 1, 1, 1)
-        g.model.sync()
-        g.mesh.structured.set_transfinite([(3, box)], n=3 if k == 0 else 5)
-        g.mesh.generation.generate(3)
-        g.physical.add(3, [box], name="soil")
-        g.masses.volume("soil", density=density(k), reduction="consistent",
-                        derive_rotational=True, name="rho")
-
-    return build
-
-
-FAR = (100.0, -50.0, 30.0)
-
-
-@pytest.mark.parametrize("origin", [(0.0, 0.0, 0.0), FAR])
-def test_a_derived_rotary_inertia_passes_a_refinement_at_any_origin(
-        tmp_path, taken, origin) -> None:
-    """Fable review of 4f95e0cd: the raw nodal sum moves from -1/6 to -1/24
-    under refinement, and the census refused the mass; about iteration 0's
-    centroid the total is 1/3 on both meshes, wherever the cube is."""
-    from apeGmsh.adapt._invariants import _centroid, _inertia_about
-
-    drive(tmp_path, derived_build(origin), max_iter=2, load_rtol=1e-9, study="mass")
-    decls = [c.declarations[_key("volume_mass", "rho")] for c in taken]
-    assert decls[0].moment == pytest.approx((-1 / 6,) * 3, abs=1e-6)
-    assert decls[1].moment == pytest.approx((-1 / 24,) * 3, abs=1e-6)
-    centre = _centroid(decls[0].derived)
-    assert centre == pytest.approx(np.add(origin, 0.5))
-    for decl in decls:
-        assert _inertia_about(decl.derived, centre) == pytest.approx((1 / 3,) * 3)
-
-
-@pytest.mark.parametrize("origin", [(0.0, 0.0, 0.0), FAR])
-def test_a_derived_rotary_inertia_change_fails_at_any_origin(tmp_path, origin) -> None:
-    """Density 2 -> 3 moves the mass and the inertia by half: refused at
-    load_rtol 5 %, by the same two checks at the origin and far from it."""
-    build = derived_build(origin, density=lambda k: 2.0 if k == 0 else 3.0)
     with pytest.raises(InvariantBroken) as info:
-        drive(tmp_path, build, max_iter=2, load_rtol=0.05, study="mass")
-    mass, inertia = info.value.changes
-    assert mass.startswith("mass 'rho' (volume): total mass"), mass
-    centre = ", ".join(f"{c + 0.5:.6g}" for c in origin)
-    assert inertia.startswith(
-        f"mass 'rho' (volume): total rotary inertia about iteration 0's centroid "
-        f"({centre})"), inertia
-
-
-def _derived(rows: list, *, shift: float = 0.0) -> Declaration:
-    """A derive_rotational mass from rows ``(m, x, y, z, Ixx, Iyy, Izz)``,
-    moved ``shift`` along x."""
-    arr = np.array(rows, dtype=float)
-    arr[:, 1] += shift
-    return Declaration(kind="volume_mass", pattern=None, name="D", entities=ENTS,
-                       records=len(arr), force=(math.fsum(arr[:, 0]),) * 3,
-                       moment=tuple(math.fsum(arr[:, i]) for i in (4, 5, 6)),
-                       gross=(math.sqrt(3.0) * math.fsum(arr[:, 0]),
-                              math.fsum(np.linalg.norm(arr[:, 4:7], axis=1))),
-                       derived=arr)
-
-
-#: A rod of mass 2 along x in [-1, 1]: about its centroid I_yy = I_zz =
-#: m L^2 / 12 = 2/3. Two nodes (1 at x = -1 and 1): sum m x^2 = 2, so the
-#: nodal corrections sum to -4/3. Three nodes (1/2, 1, 1/2 at -1, 0, 1):
-#: sum m x^2 = 1, corrections -1/3. The raw sums differ by 1, the totals not.
-ROD_2 = [[1.0, -1.0, 0, 0, 0, -2 / 3, -2 / 3], [1.0, 1.0, 0, 0, 0, -2 / 3, -2 / 3]]
-ROD_3 = [[0.5, -1.0, 0, 0, 0, -1 / 9, -1 / 9], [1.0, 0.0, 0, 0, 0, -1 / 9, -1 / 9],
-         [0.5, 1.0, 0, 0, 0, -1 / 9, -1 / 9]]
-
-
-@pytest.mark.parametrize("shift", [0.0, 1000.0])
-def test_a_derived_inertia_is_compared_about_iteration_0s_centroid(shift) -> None:
-    compare(_census(_derived(ROD_2, shift=shift)), _census(_derived(ROD_3, shift=shift)),
-            1, load_rtol=1e-12)
-
-
-@pytest.mark.parametrize("shift", [0.0, 1000.0])
-def test_a_derived_inertia_change_is_refused_wherever_the_body_is(shift) -> None:
-    """Two unit masses at x = -1 and 1, then at -1.01 and 1.01: I_yy = I_zz
-    goes from 2 to 2.0402 about the centroid, 2 % of its magnitude 2 sqrt(2),
-    and is refused at 1 %. About the origin, 1000 away, the total would be
-    10^6 times larger and let it pass."""
-    near = [[1.0, -1.0, 0, 0, 0, 0, 0], [1.0, 1.0, 0, 0, 0, 0, 0]]
-    far = [[1.0, -1.01, 0, 0, 0, 0, 0], [1.0, 1.01, 0, 0, 0, 0, 0]]
-    with pytest.raises(InvariantBroken) as info:
-        compare(_census(_derived(near, shift=shift)), _census(_derived(far, shift=shift)),
-                1, load_rtol=0.01)
+        drive(tmp_path, _masses(declare, lambda k: 3 if k == 0 else 5), max_iter=2,
+              load_rtol=0.5, study="mass")
     (named,) = info.value.changes
-    assert "total rotary inertia about iteration 0's centroid" in named, named
-    assert "(change 0.0201 of its magnitude 2.82843 > load_rtol 0.01)" in named, named
-
-
-def test_a_derived_body_that_moves_is_refused() -> None:
-    """Card amendment 5: ROD_2 carried 0.5 along x, the same mass and shape.
-    Its nodal corrections are -2/3 each again (they do not change under a
-    translation of an affine body), but about iteration 0's centroid (x = 0)
-    I_yy = I_zz go from 2/3 to 2/3 + 2 (0.5)^2 = 7/6, 75 % of the magnitude
-    2/3 sqrt(2). Each total about its own centroid would read 2/3 twice."""
-    with pytest.raises(InvariantBroken) as info:
-        compare(_census(_derived(ROD_2)), _census(_derived(ROD_2, shift=0.5)), 1,
-                load_rtol=0.5)
-    (named,) = info.value.changes
-    assert "rotary inertia about iteration 0's centroid (0, 0, 0)" in named, named
-    assert "(change 0.75 of its magnitude 0.942809" in named, named
-
-
-def test_the_reference_point_is_the_mass_weighted_centroid() -> None:
-    """Card amendment 5: masses 3 at x = 0 and 1 at x = 4 sit about x = 1,
-    while the plain mean of the nodes is x = 2. The second mass moves to
-    4.04: about x = 1, I_yy = I_zz go 12 -> 12.2416, 2.01 % of the
-    magnitude 12 sqrt(2), refused at 1.5 %; about x = 2 the same move reads
-    1.01 % and would pass."""
-    before = [[3.0, 0.0, 0, 0, 0, 0, 0], [1.0, 4.0, 0, 0, 0, 0, 0]]
-    after = [[3.0, 0.0, 0, 0, 0, 0, 0], [1.0, 4.04, 0, 0, 0, 0, 0]]
-    with pytest.raises(InvariantBroken) as info:
-        compare(_census(_derived(before)), _census(_derived(after)), 1, load_rtol=0.015)
-    (named,) = info.value.changes
-    assert "about iteration 0's centroid (1, 0, 0)" in named, named
-    assert "(change 0.0201 of its magnitude 16.9706" in named, named
-
-
-def test_a_derived_mass_without_positive_total_is_taken_about_its_nodes_mean() -> None:
-    """A negative mass (-1 at x = 1000 and 1002) has no mass-weighted
-    centroid; the reference is the nodes' mean, x = 1001, which moves with
-    the body. The second node moves to 1002.02: I_yy = I_zz go -2 ->
-    -2.0404 about x = 1001, 2.02 % of the magnitude 2 sqrt(2), refused at
-    1 %; about the origin the same move would read 2e-5 and pass."""
-    before = [[-1.0, 1000.0, 0, 0, 0, 0, 0], [-1.0, 1002.0, 0, 0, 0, 0, 0]]
-    after = [[-1.0, 1000.0, 0, 0, 0, 0, 0], [-1.0, 1002.02, 0, 0, 0, 0, 0]]
-    # The census's gross is sum |m_i|, positive whatever the sign of the mass.
-    a, b = (dataclasses.replace(_derived(rows), gross=(2.0 * math.sqrt(3.0), 0.0))
-            for rows in (before, after))
-    with pytest.raises(InvariantBroken) as info:
-        compare(_census(a), _census(b), 1, load_rtol=0.01)
-    (named,) = info.value.changes
-    assert "about iteration 0's centroid (1001, 0, 0)" in named, named
-    assert "(change 0.0202 of its magnitude 2.82843" in named, named
-
-
-# The closed forms about the centroid, for mass m: a box a x b x c,
-# (m (b^2 + c^2), m (a^2 + c^2), m (a^2 + b^2)) / 12; a plate a x b in z,
-# (m b^2, m a^2, m (a^2 + b^2)) / 12; the parallelogram (0, 0), (2, 0),
-# (2.5, 1), (0.5, 1), area 2, per unit areal density
-# (h^3 b / 12, b^3 h / 12 + s^2 b h^3 / 12, their sum) = (1/6, 17/24, 7/8)
-# with base b = 2, height h = 1 and shear s = 1/2.
-
-def affine_build(shape: str, origin: tuple[float, float, float], *,
-                 dofs: Optional[list] = None):
-    """A body at ``origin`` meshed twice (coarse, then fine) with affine
-    elements, holding a consistent mass with ``derive_rotational=True``:
-
-    - ``box``: a 1 x 2 x 3 box of hexahedra, density 2 (mass 12);
-    - ``face``: the base (z = 0) of that box, quadrilaterals, areal 3 (6);
-    - ``tri``: a 1 x 2 plate of triangles, areal 3 (6);
-    - ``pgram``: the parallelogram above in parallelograms, areal 3 (6);
-    - ``trapezoid``: (0, 0), (2, 0), (1.5, 1), (0.5, 1) in quadrilaterals
-      that are not parallelograms (refused);
-    - ``frustum``: that trapezoid in xz, 1 deep in y, in hexahedra that are
-      not parallelepipeds, density 2 (refused).
-    """
-    state = {"k": -1}
-    x0, y0, z0 = origin
-
-    def plane(corners: list) -> int:
-        pts = [gmsh.model.occ.addPoint(x0 + x, y0 + y, z0) for x, y in corners]
-        lines = [gmsh.model.occ.addLine(pts[i], pts[(i + 1) % 4]) for i in range(4)]
-        tag = gmsh.model.occ.addPlaneSurface([gmsh.model.occ.addCurveLoop(lines)])
-        gmsh.model.occ.synchronize()
-        return tag
-
-    def build(g: Any, field: Any) -> None:
-        state["k"] += 1
-        n = 3 if state["k"] == 0 else 5
-        if shape == "frustum":
-            loops = []
-            for z, (xa, xb) in ((0.0, (0.0, 2.0)), (1.0, (0.5, 1.5))):
-                pts = [gmsh.model.occ.addPoint(x0 + x, y0 + y, z0 + z)
-                       for x, y in ((xa, 0), (xb, 0), (xb, 1), (xa, 1))]
-                loops.append(gmsh.model.occ.addCurveLoop(
-                    [gmsh.model.occ.addLine(pts[i], pts[(i + 1) % 4]) for i in range(4)]))
-            (_, vol), = gmsh.model.occ.addThruSections(loops, makeRuled=True)
-            g.model.sync()
-            # set_transfinite wants three edge directions; a frustum has four.
-            for _, curve in gmsh.model.getEntities(1):
-                gmsh.model.mesh.setTransfiniteCurve(curve, n)
-            for _, surf in gmsh.model.getEntities(2):
-                gmsh.model.mesh.setTransfiniteSurface(surf)
-                gmsh.model.mesh.setRecombine(2, surf)
-            gmsh.model.mesh.setTransfiniteVolume(vol)
-            g.mesh.generation.generate(3)
-            g.physical.add(3, [vol], name="body")
-            g.masses.volume("body", density=2.0, reduction="consistent",
-                            derive_rotational=True, dofs=dofs, name="M")
-            return
-        if shape in ("box", "face"):
-            box = g.model.geometry.add_box(x0, y0, z0, 1, 2, 3)
-            g.model.sync()
-            g.mesh.structured.set_transfinite([(3, box)], n=n)
-            g.mesh.generation.generate(3)
-            if shape == "box":
-                g.physical.add(3, [box], name="body")
-                g.masses.volume("body", density=2.0, reduction="consistent",
-                                derive_rotational=True, dofs=dofs, name="M")
-                return
-            g.physical.add(2, [_face(box, 2, z0)], name="body")
-        elif shape == "tri":
-            tag = plane([(0, 0), (1, 0), (1, 2), (0, 2)])
-            gmsh.model.mesh.setSize(gmsh.model.getEntities(0), 0.5 if state["k"] == 0 else 0.2)
-            g.mesh.generation.generate(2)
-            g.physical.add(2, [tag], name="body")
-        else:
-            corners = {"pgram": [(0, 0), (2, 0), (2.5, 1), (0.5, 1)],
-                       "trapezoid": [(0, 0), (2, 0), (1.5, 1), (0.5, 1)]}[shape]
-            tag = plane(corners)
-            for _, curve in gmsh.model.getBoundary([(2, tag)], oriented=False):
-                gmsh.model.mesh.setTransfiniteCurve(abs(curve), n)
-            gmsh.model.mesh.setTransfiniteSurface(tag)
-            gmsh.model.mesh.setRecombine(2, tag)
-            g.mesh.generation.generate(2)
-            g.physical.add(2, [tag], name="body")
-        g.masses.surface("body", areal_density=3.0, reduction="consistent",
-                         derive_rotational=True, dofs=dofs, name="M")
-
-    return build
-
-
-AFFINE = {
-    "box": ("volume", (0.5, 1.0, 1.5), (13.0, 10.0, 5.0)),
-    "face": ("surface", (0.5, 1.0, 0.0), (2.0, 0.5, 2.5)),
-    "tri": ("surface", (0.5, 1.0, 0.0), (2.0, 0.5, 2.5)),
-    "pgram": ("surface", (1.25, 0.5, 0.0), (0.5, 2.125, 2.625)),
-}
-
-
-@pytest.mark.parametrize("origin", [(0.0, 0.0, 0.0), FAR])
-@pytest.mark.parametrize("shape", sorted(AFFINE))
-def test_a_derived_inertia_on_affine_elements_is_its_closed_form_at_any_origin(
-        tmp_path, taken, shape, origin) -> None:
-    """Card amendment 5: on simplices and parallelograms the total about
-    iteration 0's centroid is the body's closed form on both meshes, per
-    axis (each arm its own), at the origin and far from it, and passes a
-    refinement at load_rtol 1e-9."""
-    from apeGmsh.adapt._invariants import _centroid, _inertia_about
-
-    kind, centre, inertia = AFFINE[shape]
-    drive(tmp_path, affine_build(shape, origin), max_iter=2, load_rtol=1e-9, study="mass")
-    decls = [c.declarations[_key(f"{kind}_mass", "M")] for c in taken]
-    assert len(decls) == 2 and decls[0].records < decls[1].records
-    assert _centroid(decls[0].derived) == pytest.approx(np.add(origin, centre))
-    for decl in decls:
-        assert _inertia_about(decl.derived, np.add(origin, centre)) == pytest.approx(
-            inertia, rel=1e-9)
-
-
-@pytest.mark.parametrize("dofs", [[3], [2, 3]])
-def test_a_derived_inertia_takes_the_share_of_whichever_dof_the_mass_keeps(
-        tmp_path, taken, dofs) -> None:
-    """The resolver's parallel-axis term uses the node's whole share, which
-    sits in each kept translational DOF; with ``dofs=[3]`` the x slot is 0
-    and the inertia about the centroid would read the raw corrections."""
-    from apeGmsh.adapt._invariants import _inertia_about
-
-    drive(tmp_path, affine_build("box", (0.0, 0.0, 0.0), dofs=dofs), max_iter=2,
-          load_rtol=1e-9, study="mass")
-    for c in taken:
-        decl = c.declarations[_key("volume_mass", "M")]
-        assert decl.force[0] == 0.0 and decl.force[2] == pytest.approx(12.0)
-        assert _inertia_about(decl.derived, np.array((0.5, 1.0, 1.5))) == pytest.approx(
-            (13.0, 10.0, 5.0), rel=1e-9)
-
-
-@pytest.mark.parametrize("origin", [(0.0, 0.0, 0.0), FAR])
-@pytest.mark.parametrize("shape, kind, cells", [
-    ("trapezoid", "surface", "4 Quadrilateral 4 of 4"),
-    ("frustum", "volume", "8 Hexahedron 8 of 8"),
-])
-def test_a_derived_inertia_on_elements_that_are_not_affine_is_refused(
-        tmp_path, origin, shape, kind, cells) -> None:
-    """Card amendment 5 (Fable review of 8b1a2ad5): on a non-affine element
-    the resolver's derived inertia is exact only about the global origin
-    (#3245), so the verdict would depend on where the body is. The census
-    refuses the mass by name at iteration 0, wherever the body is, for a
-    surface of quadrilaterals and a volume of hexahedra alike."""
-    with pytest.raises(AdaptRefused) as info:
-        drive(tmp_path, affine_build(shape, origin), max_iter=2, study="mass")
-    assert info.value.reason == "unchecked-declaration"
-    assert (f"mass 'M' ({kind}) derives its rotary inertia (derive_rotational=True) "
-            f"on elements that are not affine ({cells})") in str(info.value)
-    assert "#3245" in str(info.value)
-
-
-def _cells(session: Any, points: list, code: int, shift: float = 0.0):
-    from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
-
-    xyz = np.asarray(points, dtype=float) + shift
-    resolver = MassResolver(np.arange(1, len(xyz) + 1), xyz)
-    return [(code, list(range(1, len(xyz) + 1)))], resolver
-
-
-_HEX = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1),
-        (0, 1, 1)]
-_TET10 = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (0.5, 0, 0), (0.5, 0.5, 0),
-          (0, 0.5, 0), (0, 0, 0.5), (0, 0.5, 0.5), (0.5, 0, 0.5)]
-
-
-@pytest.mark.parametrize("label, points, code, affine", [
-    ("tri3", [(0, 0, 0), (3, 1, 0), (0.2, 2, 0)], 2, True),
-    ("quad4 parallelogram", [(0, 0, 0), (2, 0, 0), (2.5, 1, 0), (0.5, 1, 0)], 3, True),
-    ("quad4 trapezoid", [(0, 0, 0), (2, 0, 0), (1.5, 1, 0), (0.5, 1, 0)], 3, False),
-    ("hex8 sheared parallelepiped",
-     [(x + 0.3 * z, y, z) for x, y, z in _HEX], 5, True),
-    ("hex8 top face shrunk",
-     [(x if z == 0 else 0.25 + 0.5 * x, y, z) for x, y, z in _HEX], 5, False),
-    ("tet10 straight", _TET10, 11, True),
-    ("tet10 curved edge", _TET10[:4] + [(0.5, -0.1, 0)] + _TET10[5:], 11, False),
-])
-@pytest.mark.parametrize("shift", [0.0, 1e4])
-def test_the_affine_test_takes_simplices_and_parallelograms_only(
-        session, label, points, code, affine, shift) -> None:
-    from apeGmsh.adapt._invariants import _non_affine
-
-    cells, resolver = _cells(session, points, code, shift)
-    bad = _non_affine(cells, resolver)
-    assert (not bad) == affine, (label, bad)
-
-
-def test_a_cell_of_no_known_element_counts_as_non_affine(session) -> None:
-    from apeGmsh.adapt._invariants import _non_affine
-
-    cells, resolver = _cells(session, _HEX[:5], 0)
-    assert _non_affine([(None, cells[0][1])], resolver) == {"element of no known type": 1}
-
-
-# A parallelogram whose coordinates are not binary fractions, so each one
-# carries its own rounding: far from the origin the cell is affine only to
-# round-off (about 1e-11 of its extent at 1e6).
-_PGRAM = [(0.1, 0.2, 0), (2.3, 0.2, 0), (2.97, 1.13, 0), (0.77, 1.13, 0)]
-_TRAPEZOID = [(0, 0, 0), (2, 0, 0), (1.5, 1, 0), (0.5, 1, 0)]
-
-
-@pytest.mark.parametrize("label, points, affine", [
-    ("parallelogram 1e6 from the origin", np.add(_PGRAM, 1e6), True),
-    ("parallelogram 1e10 in size", np.multiply(_PGRAM, 1e10), True),
-    ("trapezoid 1e-12 in size", np.multiply(_TRAPEZOID, 1e-12), False),
-    ("parallelogram off by 2e-7 of its size",
-     _PGRAM[:2] + [(2.97 + 2.5e-6, 1.13, 0)] + _PGRAM[3:], False),
-])
-def test_the_affine_tolerance_is_relative_to_the_cell_and_above_round_off(
-        session, label, points, affine) -> None:
-    """``_AFFINE_RTOL`` is a fraction of the cell's own extent, so the test
-    is unit-free (a cell 1e10 or 1e-12 in size gets the same verdict as at
-    size 1); it sits above round-off (1e-11 at 1e6 from the origin) and far
-    below a real departure from a parallelogram (2e-7 of the extent)."""
-    from apeGmsh.adapt._invariants import _non_affine
-
-    cells, resolver = _cells(session, list(points), 3)
-    assert (not _non_affine(cells, resolver)) == affine, label
-
-
-_FRUSTUM = [(x if z == 0 else 0.25 + 0.5 * x, y, z) for x, y, z in _HEX]
-
-
-@pytest.mark.parametrize("calls", [
-    [[1], [2]],        # the frustum, then the box, in two calls
-    [[2, 1]],          # one call, the box first
-], ids=["two calls", "one call, box first"])
-def test_the_census_resolver_keeps_the_cells_of_every_call(session, calls) -> None:
-    """A def the composite resolves in several calls is tested on every
-    call's cells, not the last call's only: a frustum resolved before a box
-    is refused."""
-    from apeGmsh._kernel.defs.masses import VolumeMassDef
-    from apeGmsh.adapt._invariants import _CensusResolver, _refuse_non_affine
-
-    xyz = np.array(_FRUSTUM + [(x + 5, y, z) for x, y, z in _HEX], dtype=float)
-    resolver = _CensusResolver(np.arange(1, 17), xyz)
-    conn = {1: list(range(1, 9)), 2: list(range(9, 17))}
-    mdef = VolumeMassDef(target="body", density=2.0, reduction="consistent",
-                         derive_rotational=True, name="M")
-    for call in calls:
-        resolver.resolve_volume_consistent(mdef, [conn[c] for c in call])
-    with pytest.raises(AdaptRefused) as info:
-        _refuse_non_affine(mdef, resolver.cells, resolver)
-    assert "(1 Hexahedron 8 of 2)" in str(info.value)
-
-
-def test_each_mass_is_tested_on_its_own_cells_only(session, monkeypatch) -> None:
-    """The census resets the recorded cells before each def: a derived mass
-    whose cells it did not see is refused even after another def recorded
-    cells of its own."""
-    from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
-    from apeGmsh.adapt import _invariants
-
-    monkeypatch.setattr(_invariants._CensusResolver, "resolve_volume_consistent",
-                        MassResolver.resolve_volume_consistent)
-    _two_boxes(session)
-    session.physical.add(2, [_face(1, 2, 0.0)], name="base")
-    session.physical.add(3, [1], name="soil")
-    session.masses.surface("base", areal_density=3.0, reduction="consistent",
-                           derive_rotational=True, name="slab")
-    session.masses.volume("soil", density=2.0, reduction="consistent",
-                          derive_rotational=True, name="rho")
-    with pytest.raises(AdaptRefused) as info:
-        census(session, session.mesh.queries.get_fem_data())
-    assert info.value.reason == "unchecked-declaration"
-    assert "mass 'rho' (volume)" in str(info.value)
-    assert "did not see the elements" in str(info.value)
-
-
-def test_a_derived_mass_whose_elements_the_census_did_not_see_is_refused(
-        session, monkeypatch) -> None:
-    """Fail closed: if the composite stops resolving a derived mass through
-    the consistent surface / volume methods, the census cannot test its
-    elements and refuses it instead of comparing it."""
-    from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
-    from apeGmsh.adapt import _invariants
-
-    monkeypatch.setattr(_invariants._CensusResolver, "resolve_volume_consistent",
-                        MassResolver.resolve_volume_consistent)
-    _two_boxes(session)
-    session.physical.add(3, [1], name="soil")
-    session.masses.volume("soil", density=2.0, reduction="consistent",
-                          derive_rotational=True, name="rho")
-    with pytest.raises(AdaptRefused) as info:
-        census(session, session.mesh.queries.get_fem_data())
-    assert info.value.reason == "unchecked-declaration"
-    assert "did not see the elements" in str(info.value)
-
-
-def test_a_mass_that_stops_deriving_its_inertia_is_refused() -> None:
-    plain = dataclasses.replace(_derived(ROD_2), derived=None)
-    with pytest.raises(InvariantBroken, match="rotary inertia derived .* at iteration 0, "
-                                              "not derived now"):
-        compare(_census(_derived(ROD_2)), _census(plain), 1, load_rtol=0.5)
+    assert named.startswith("mass 'slab' (surface): total rotary inertia (16.0, 16.0, 16.0) "
+                            "at iteration 0, now (64.0, 64.0, 64.0)"), named
 
 
 def test_the_census_splits_the_brokers_masses_by_declaration(session) -> None:
@@ -1335,6 +904,109 @@ def test_two_masses_inv2_cannot_tell_apart_are_refused(session) -> None:
     with pytest.raises(AdaptRefused) as info:
         census(session, session.mesh.queries.get_fem_data())
     assert info.value.reason == "ambiguous-declaration"
+
+
+# -- g.building: levels and grid lines (card amendment 6) ------------------------
+
+def _building(g: Any, *, top: float = 7.0, base: str = "Base", x: float = 0.0,
+              family: str = "letters", tol: Optional[float] = None, levels: bool = True,
+              grid: bool = True) -> None:
+    if levels:
+        g.building.levels([0.0, 3.5, top], names=[base, "L1", "Roof"], tol=tol)
+    if grid:
+        g.building.grid("A", (x, 0.0), (x, 30.0), family=family)
+
+
+def test_the_same_levels_and_grid_lines_pass_a_refinement(tmp_path, taken) -> None:
+    drive(tmp_path, kinds_build(lambda g, k: _building(g), lambda k: 3 + 2 * k), max_iter=2,
+          study="bld")
+    for c in taken:
+        levels, line = c.declarations[_key("levels", None)], c.declarations[_key("grid", "A")]
+        assert levels.entities == {("level", "Base", 0.0), ("level", "L1", 3.5),
+                                   ("level", "Roof", 7.0)}
+        assert levels.records == 3
+        assert line.entities == {("line", "letters", 0.0, 0.0, 0.0, 30.0)}
+        assert line.records == 1
+
+
+@pytest.mark.parametrize("damage, named", [
+    (dict(levels=False), "g.building.levels: declared at iteration 0, not declared now"),
+    (dict(top=7.5), "g.building.levels: resolves on different entities than at iteration 0: "
+                    "lost ('level', 'Roof', 7.0); gained ('level', 'Roof', 7.5)"),
+    (dict(base="Ground"), "g.building.levels: resolves on different entities"),
+    (dict(tol=0.1), "g.building.levels: resolves on different entities than at iteration 0: "
+                    "lost none; gained ('tol', 0.1)"),
+    (dict(grid=False), "grid 'A': declared at iteration 0, not declared now"),
+    (dict(x=1.0), "grid 'A': resolves on different entities"),
+    (dict(family="numbers"), "grid 'A': resolves on different entities"),
+])
+def test_a_level_or_grid_line_that_changes_breaks_inv2(tmp_path, damage, named) -> None:
+    with pytest.raises(InvariantBroken) as info:
+        drive(tmp_path, kinds_build(lambda g, k: _building(g, **(damage if k else {}))),
+              max_iter=2, study="bld")
+    (change,) = info.value.changes
+    assert change.startswith(named), change
+
+
+def test_a_registration_no_declaration_owns_fails_by_name(session) -> None:
+    _two_boxes(session)
+    _building(session)
+    fem = session.mesh.queries.get_fem_data()
+    session.building.level_defs.clear()
+    session.building.grid_defs.clear()
+    with pytest.raises(InvariantBroken) as info:
+        compare(None, census(session, fem), 0, load_rtol=1e-6)
+    assert info.value.changes == (
+        "grid 'A': 1 record(s) in the broker that no declaration of the session owns",
+        "g.building.levels: 3 record(s) in the broker that no declaration of the session owns")
+
+
+# -- a partitioned build (#3525) -------------------------------------------------
+
+def partitioned_build(parts: int, *, undo: bool = False):
+    """A unit box of 339 tet nodes with a point mass and a point load of 1 on
+    each, partitioned after generation."""
+    def build(g: Any, field: Any) -> None:
+        box = g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+        g.model.sync()
+        gmsh.option.setNumber("General.NumThreads", 1)
+        gmsh.option.setNumber("Mesh.MeshSizeMax", 0.35)
+        g.physical.add(3, [box], name="box")
+        g.masses.point("box", mass=1.0, name="M")
+        g.loads.point.force("box", force=(0.0, 0.0, 1.0), name="P")
+        g.mesh.generation.generate(3)
+        g.mesh.partitioning.partition(parts)
+        if undo:
+            g.mesh.partitioning.unpartition()
+
+    return build
+
+
+@pytest.mark.parametrize("parts", [1, 4])
+def test_a_partitioned_build_is_refused_by_name(tmp_path, parts) -> None:
+    """Card amendment 6. Without the refusal the 4-part model passed INV-2
+    with 338 of its 339 nodes loaded, on every iteration alike (measured), so
+    the totals agree and the check sees nothing. One part is refused too:
+    its entities are partition entities as well."""
+    with pytest.raises(AdaptRefused) as info:
+        drive(tmp_path, partitioned_build(parts), max_iter=2, study="parts")
+    assert info.value.reason == "partitioned"
+    assert f"iteration 0: build(g) partitioned the mesh into {parts} part(s)" in str(info.value)
+    assert "#3525" in str(info.value)
+    assert not (tmp_path / "parts-k0.h5").exists()
+
+
+def test_a_build_that_undoes_its_partitions_loads_every_node(tmp_path, taken) -> None:
+    """The cure the refusal names: after ``unpartition()`` every node of the
+    box carries its mass and its load again."""
+    _, fems = drive(tmp_path, partitioned_build(4, undo=True), max_iter=2, study="parts")
+    n = len(fems[0].nodes.ids)
+    for c in taken:
+        mass, load = c.declarations[_key("point_mass", "M")], c.declarations[
+            _key("point", "P", "default")]
+        assert mass.records == load.records == n
+        assert mass.force == pytest.approx((n,) * 3) and load.force[2] == pytest.approx(n)
+        assert mass.entities == load.entities == {("target", 3, 1)}
 
 
 # -- the lookups the census copies from the resolvers ---------------------------
