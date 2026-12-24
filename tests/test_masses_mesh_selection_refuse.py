@@ -18,6 +18,7 @@ import pytest
 
 from apeGmsh import apeGmsh
 from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
+from apeGmsh.assembly import Assembly
 from apeGmsh.core._compose_errors import ChainPhaseError
 from apeGmsh.opensees import apeSees
 
@@ -210,8 +211,8 @@ def test_no_half_applied_masses_after_the_refusal(cube, tmp_path):
 # ---------------------------------------------------------------------
 
 def test_a_mass_on_a_selection_never_reaches_a_composed_model(cube, tmp_path):
-    """The source part cannot be saved with it, and a composed session, which
-    has no distributed masses at all, refuses it too."""
+    """The source part cannot be saved with it, and a session loaded from a
+    file, which takes no distributed masses at all, refuses it too."""
     _select(cube, 3, "Sel")
     _mass(cube, "volume", "Sel")
     path = tmp_path / "part.h5"
@@ -222,12 +223,13 @@ def test_a_mass_on_a_selection_never_reaches_a_composed_model(cube, tmp_path):
     cube.masses.mass_defs.clear()
     _mass(cube, "volume", pg=BODY)
     cube.mesh.queries.get_fem_data(dim=3).to_h5(str(path))
-    host = apeGmsh.from_h5(str(path))
-    host.compose(str(path), label="B", translate=(5.0, 0.0, 0.0))
-    assert host.mesh.queries.get_fem_data().nodes.masses.total_mass() == (
-        pytest.approx(4.0, rel=1e-12))
+    pair = (Assembly("pair").instance("A", path)
+            .instance("B", path, translate=(5.0, 0.0, 0.0))).fem()
+    assert pair.nodes.masses.total_mass() == pytest.approx(4.0, rel=1e-12)
+
+    loaded = apeGmsh.from_h5(str(path))
     with pytest.raises(ChainPhaseError, match="VolumeMassDef"):
-        _mass(host, "volume", "Sel")
+        _mass(loaded, "volume", "Sel")
 
 
 # ---------------------------------------------------------------------
