@@ -11,8 +11,8 @@ the target. Masses do so since #3520. **Results change for these models. Run the
   import. On a beam of two lines, 4 of the 7 nodes had the load.
 - **The same verbs on a mesh whose nodes were changed after it was generated**: with
   `g.mesh.editing.remove_duplicate_nodes()` where nodes were merged, or with `g.mesh.editing.crack()`. Also a mesh with
-  `g.mesh.structured.set_compound(2, ...)`. Nodes that the elements of the target use were left out. A face of one of two
-  merged blocks could have no node at all. On a crack with `open_boundary=`, and on a compound surface, a target can still
+  `g.mesh.structured.set_compound(2, ...)`, or built by hand with elements that use a node of another entity. Nodes that
+  the elements of the target use were left out. A face of one of two merged blocks could have no node at all. On a crack with `open_boundary=`, and on a compound surface, a target can still
   get some nodes that its own elements do not use, as before. Check the nodes there.
 - **Every load on a raw `(dim, tag)` of a partitioned mesh, and every line, surface and body load on a part.** After
   `g.mesh.partitioning.partition()`, even into one partition, they gave **zero load** without a word. So did a prescribed
