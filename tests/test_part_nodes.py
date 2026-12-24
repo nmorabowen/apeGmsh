@@ -304,10 +304,9 @@ def test_a_model_whose_only_part_has_no_elements_says_why(g):
 
 @pytest.mark.parametrize("n_parts", (0, 1, 2, 6))
 @pytest.mark.parametrize("verb", (
-    lambda c: c.bc("roof"), lambda c: c.equal_dof("roof", "up"),
-    lambda c: c.tie("up", "roof"), lambda c: c.embedded("up", "roof")),
-    ids=("bc", "equal_dof", "tie", "embedded"))
-def test_a_part_of_a_face_that_a_boolean_replaced_raises(g, verb, n_parts):
+    lambda c: c.bc("roof"), lambda c: c.tie("lo", "roof", tolerance=2.)),
+    ids=("bc", "tie"))
+def test_a_part_of_a_face_that_a_boolean_replaced(g, verb, n_parts):
     """``fragment_all(dim=3)`` does not update a part that is a face, and
     ``partition()`` gives its tag to an entity somewhere else."""
     for i, name in enumerate(("lo", "up")):
@@ -317,14 +316,269 @@ def test_a_part_of_a_face_that_a_boolean_replaced_raises(g, verb, n_parts):
     g.parts.fragment_all(dim=3)
     assert (2, 12) not in gmsh.model.getEntities()
     _mesh(g, .4)
+    roof = _inside((2, (0, 0, 2, 1, 1, 2)))
     if n_parts:
         g.mesh.partitioning.partition(n_parts)
         assert (2, 12) in gmsh.model.getEntities()
+    assert _maps(g)[0]["roof"] == roof
     verb(g.constraints)
+    g.mesh.queries.get_fem_data()
+
+
+@pytest.mark.parametrize("n_parts", (0, 3, 6))
+def test_a_part_of_a_face_that_is_gone_raises(g, n_parts):
+    """``fuse()`` makes one face of two: the part has no face of its own."""
+    g.model.geometry.add_box(0, 0, 1, 1, 1, 1)
+    g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    g.parts.register("side", [(2, 7)])
+    g.model.boolean.fuse([1], [2], dim=3)
+    _mesh(g, .4)
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+        assert (2, 7) in gmsh.model.getEntities()
+    g.constraints.bc("side")
     with pytest.raises(ValueError, match=(
-            r"^Target 'roof': Surfaces \[12\] come from partition" if n_parts
-            else "Surface 12 is not in the model")):
+            r"^Target 'side': Surfaces \[7\] come from partition" if n_parts
+            else "Surface 7 is not in the model")):
         g.mesh.queries.get_fem_data()
+
+
+# ---------------------------------------------------------------------
+# A model that was changed after the registration, by an operation that does
+# not tell the registry.  Gmsh gives the tags of what it replaced to others.
+# ---------------------------------------------------------------------
+
+def _box(x, y, z, dx=1, dy=1, dz=1):
+    return 3, (x, y, z, x + dx, y + dy, z + dz)
+
+
+def _apart(g):
+    for name, x in (("left", 0), ("right", 5)):
+        with g.parts.part(name):
+            g.model.geometry.add_box(x, 0, 0, 1, 1, 1)
+    return {"left": [_box(0, 0, 0)], "right": [_box(5, 0, 0)]}
+
+
+def _columns(g):
+    add = g.model.geometry
+    for name, x in (("c1", 0), ("c2", 5)):
+        with g.parts.part(name):
+            add.add_line(add.add_point(x, 0, 0), add.add_point(x, 0, 2))
+    return {"c1": [(1, (0, 0, 0, 0, 0, 2))], "c2": [(1, (5, 0, 0, 5, 0, 2))]}
+
+
+def _shells(g):
+    for name, x in (("s1", 0), ("s2", 5)):
+        with g.parts.part(name):
+            g.model.geometry.add_rectangle(x, 0, 0, 1, 1)
+    return {"s1": [(2, (0, 0, 0, 1, 1, 0))], "s2": [(2, (5, 0, 0, 6, 1, 0))]}
+
+
+def _crossed(g):
+    for name, x in (("a", 0), ("b", .5)):
+        with g.parts.part(name):
+            g.model.geometry.add_box(x, x, x, 1, 1, 1)
+    return {"a": [_box(0, 0, 0)], "b": [_box(.5, .5, .5)]}
+
+
+def _pier(g):
+    """A solid with a separate shell above it, and a shell that crosses."""
+    add = g.model.geometry
+    with g.parts.part("pier"):
+        add.add_box(0, 0, 0, 1, 1, 1)
+        add.add_rectangle(0, 0, 2, 1, 1)
+    with g.parts.part("fin"):
+        add.add_rectangle(.5, 0, 2, 2, 1)
+    return {"pier": [_box(0, 0, 0), (2, (0, 0, 2, 1, 1, 2))],
+            "fin": [(2, (.5, 0, 2, 2.5, 1, 2))]}
+
+
+def _instances(g):
+    """Drawn in one place and moved apart, as with ``g.parts.add()``."""
+    for i in range(3):
+        with g.parts.part(f"i{i}"):
+            g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+        g.parts.get(f"i{i}").edit.translate(3 * i, 0, 0)
+    return {f"i{i}": [_box(3 * i, 0, 0)] for i in range(3)}
+
+
+def _z_half(g, *target):
+    g.model.geometry.slice(*target, axis="z", offset=.5)
+
+
+def _plane(g):
+    return g.model.geometry.add_axis_cutting_plane("z", offset=.5)
+
+
+def _notch(g):
+    """A cut out of the left box, which slice() had split."""
+    hole = g.model.geometry.add_box(.4, .4, .8, .2, .2, 1)
+    top = [t for _, t in gmsh.model.getEntities(3) if t != hole
+           and gmsh.model.occ.getCenterOfMass(3, t)[2] > .5
+           and gmsh.model.occ.getCenterOfMass(3, t)[0] < 2]
+    g.model.boolean.cut(top, hole)
+
+
+CHANGES = {
+    "slice": (_apart, _z_half),
+    "slice one": (_apart, lambda g: _z_half(g, 1)),
+    "slice twice": (_apart, lambda g: (
+        _z_half(g), g.model.geometry.slice(axis="x", offset=.25))),
+    "cut_by_plane": (_apart, lambda g: g.model.geometry.cut_by_plane(
+        1, _plane(g))),
+    "cut_by_surface": (_apart, lambda g: g.model.geometry.cut_by_surface(
+        1, _plane(g))),
+    "columns": (_columns, lambda g: g.model.geometry.slice(
+        axis="z", offset=1.)),
+    "shells": (_shells, lambda g: g.model.geometry.slice(
+        axis="x", offset=.5)),
+    "stack": (_stack, lambda g: g.model.geometry.slice(axis="x", offset=.5)),
+    "ell": (_ell, lambda g: g.model.geometry.slice(axis="y", offset=.5)),
+    "joined ell": (_ell, lambda g: (
+        g.parts.fragment_all(), g.model.geometry.slice(axis="z", offset=1.))),
+    "instances": (_instances, _z_half),
+    "slice, fragment_all": (_apart, lambda g: (
+        _z_half(g), g.parts.fragment_all())),
+    "slice, cut": (_apart, lambda g: (_z_half(g), _notch(g))),
+    "remove_duplicates": (_crossed,
+                          lambda g: g.model.queries.remove_duplicates()),
+    "remove_duplicates, fragment_all": (_crossed, lambda g: (
+        g.model.queries.remove_duplicates(), g.parts.fragment_all())),
+    "make_conformal": (_pier, lambda g: g.model.queries.make_conformal()),
+    "make_conformal, slice": (_pier, lambda g: (
+        g.model.queries.make_conformal(), _z_half(g))),
+}
+
+
+@pytest.mark.parametrize("n_parts", (0, 1, 3))
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_part_after_an_operation_that_does_not_tell(g, change, n_parts):
+    build, apply = CHANGES[change]
+    shapes = build(g)
+    apply(g)
+    _mesh(g, dim=max(d for v in shapes.values() for d, _ in v))
+    want = {k: _inside(*v) for k, v in shapes.items()}
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+    nodes, faces = _maps(g)
+    for name, own in want.items():
+        assert nodes[name] == own and own, name
+        assert set(faces[name].ravel().tolist()) <= own, name
+
+
+def test_the_verbs_on_a_sliced_part(g):
+    """A support on the right box held half of the left one."""
+    _apart(g)
+    _z_half(g)
+    _mesh(g)
+    g.constraints.bc("right")
+    g.masses.point("left", mass=1.)
+    fem = g.mesh.queries.get_fem_data()
+    assert {r.node_id for r in fem.nodes.sp} == _inside(_box(5, 0, 0))
+    assert {r.node_id for r in fem.nodes.masses} == _inside(_box(0, 0, 0))
+
+
+def test_a_tie_between_parts_that_one_slice_joined(g):
+    """slice() cuts the boxes against each other too: one mesh on the joint."""
+    _stack(g)
+    g.model.geometry.slice(axis="x", offset=.5)
+    _mesh(g)
+    joint = _inside((2, (0, 0, 1, 1, 1, 1)))
+    nodes, _ = _maps(g)
+    assert nodes["lo"] & nodes["up"] == joint
+    g.constraints.tie("lo", "up", tolerance=.01)
+    with pytest.raises(ValueError, match=(
+            f"{len(joint)} of the .* already share their nodes")):
+        g.mesh.queries.get_fem_data()
+
+
+def test_a_tie_between_parts_sliced_one_by_one(g):
+    _stack(g)
+    for name in ("lo", "up"):
+        g.model.geometry.slice(
+            g.parts.get(name).entities[3], axis="x", offset=.5)
+    lower, upper = [], []
+    for dt in _faces_at(1):
+        above, = gmsh.model.getAdjacencies(*dt)[0]
+        z = gmsh.model.occ.getCenterOfMass(3, int(above))[2]
+        (upper if z > 1 else lower).append(dt[1])
+    assert len(lower) == len(upper) == 2
+    g.physical.add(2, lower, name="Lower")
+    g.physical.add(2, upper, name="Upper")
+    _mesh(g)
+    ties = []
+    for pair in (("lo", "up"), ("Lower", "Upper")):
+        g.constraints.clear()
+        g.constraints.tie(*pair, tolerance=.001)
+        ties.append(_ties(g.mesh.queries.get_fem_data()))
+    assert set(ties[0]) == set(ties[1]) and len(ties[0]) > 20
+    assert not any(s in m for s, m in ties[0].items())
+
+
+MOVES = pytest.mark.parametrize("dx", (2, 5), ids=("one bay", "elsewhere"))
+
+
+@MOVES
+def test_a_row_that_was_moved(g, dx):
+    """After a move by one bay a part stands where the next one was."""
+    for i in range(3):
+        with g.parts.part(f"c{i}"):
+            g.model.geometry.add_box(2 * i, 0, 0, 1, 1, 1)
+    g.model.transforms.translate([1, 2, 3], dx, 0, 0)
+    _mesh(g)
+    nodes, _ = _maps(g)
+    for i in range(3):
+        assert nodes[f"c{i}"] == _inside(_box(2 * i + dx, 0, 0))
+
+
+@MOVES
+@pytest.mark.parametrize("change", (
+    _z_half, lambda g: (_z_half(g), g.parts.fragment_all())),
+    ids=("slice", "slice, fragment_all"))
+def test_a_row_that_was_moved_and_cut_raises(g, dx, change):
+    """Only the place is left of a part, and another one is there now."""
+    for i in range(3):
+        with g.parts.part(f"c{i}"):
+            g.model.geometry.add_box(2 * i, 0, 0, 1, 1, 1)
+    g.model.transforms.translate([1, 2, 3], dx, 0, 0)
+    change(g)
+    _mesh(g)
+    nodes, faces = _maps(g)
+    for i in range(3):
+        for by_part in (nodes, faces):
+            with pytest.raises(ValueError, match=(
+                    rf"^Target 'c{i}': .*Volume {i + 1}.*edit")):
+                by_part[f"c{i}"]
+
+
+def test_a_shell_of_a_moved_part_is_not_left_out(g):
+    """make_conformal() cuts the shell and not the solid."""
+    add = g.model.geometry
+    with g.parts.part("pier"):
+        add.add_box(0, 0, 0, 1, 1, 1)
+        add.add_rectangle(0, 0, 2, 1, 1)
+    g.model.transforms.translate([(3, 1), (2, 7)], 10, 0, 0)
+    with g.parts.part("fin"):
+        add.add_rectangle(10.5, 0, 2, 2, 1)
+    g.model.queries.make_conformal()
+    _mesh(g)
+    g.constraints.bc("fin")
+    fem = g.mesh.queries.get_fem_data()     # the other part is not affected
+    assert _bound(fem)[0] == _inside((2, (10.5, 0, 2, 12.5, 1, 2)))
+    g.constraints.bc("pier")
+    with pytest.raises(ValueError, match="^Target 'pier': Surface 7 is not"):
+        g.mesh.queries.get_fem_data()
+
+
+def test_a_part_without_its_geometry_does_not_spoil_the_others(g):
+    _apart(g)
+    g.model.queries.remove(2, recursive=True)
+    _z_half(g)
+    _mesh(g)
+    nodes, _ = _maps(g)
+    assert nodes["left"] == _inside(_box(0, 0, 0))
+    with pytest.raises(ValueError, match="^Target 'right'"):
+        nodes["right"]
 
 
 @pytest.mark.parametrize("dim, with_model", ((3, False), (3, True), (2, False)))
@@ -628,6 +882,29 @@ def test_a_node_of_the_host_is_not_embedded(g, order):
     with pytest.warns(UserWarning, match="already share their nodes"):
         fem = g.mesh.queries.get_fem_data()
     assert not _ties(fem)
+
+
+@pytest.mark.parametrize("dim", (2, 3))
+def test_a_part_as_host_is_its_group(g, dim):
+    add = g.model.geometry
+    with g.parts.part("host"):
+        if dim == 3:
+            add.add_box(0, 0, 0, 1, 1, 1)
+        else:
+            add.add_rectangle(0, 0, 0, 1, 1)
+    z = .2 * (dim == 3)
+    with g.parts.part("bar"):
+        add.add_line(add.add_point(.2, .3, z), add.add_point(.8, .7, 3 * z))
+    bar = (1, max(t for _, t in gmsh.model.getEntities(1)))
+    g.physical.add(dim, [1], name="H")
+    g.physical.add(1, [bar[1]], name="B")
+    _mesh(g, dim=dim)
+    ties = []
+    for host, slave in (("H", "B"), ("host", "bar")):
+        g.constraints.clear()
+        g.constraints.embedded(host, slave)
+        ties.append(_ties(g.mesh.queries.get_fem_data(dim=dim)))
+    assert ties[0] == ties[1] and set(ties[0]) == _own_nodes([bar])
 
 
 # ---------------------------------------------------------------------
