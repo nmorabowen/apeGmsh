@@ -139,8 +139,7 @@ def parts_told(session: Any, inputs: Iterable[DimTag], by: str,
         yield told
         return
     given = [(int(d), int(t)) for d, t in inputs]
-    if op in ("fuse", "remove") and not (
-            set(given) <= set(gmsh.model.getEntities())):
+    if op in ("fuse", "remove"):    # these read the model below
         gmsh.model.occ.synchronize()
     near = parts._before(given, op)
     sides: dict[DimTag, list[DimTag]] = {}
@@ -282,8 +281,6 @@ class _PartsFragmentationMixin:
                     new += dict.fromkeys(r for r in result if r[0] == e[0])
         top = max(d for d, _ in table)
         for inst in self._instances.values():
-            if inst._emptied_by and not inst._shapes:
-                continue
             self._remap_entities(inst.entities, table, op)
             shapes: dict[Any, _Shape] = {}
             for s in inst._shapes:
@@ -293,8 +290,8 @@ class _PartsFragmentationMixin:
                 elif s.entity in table:
                     # an operation can keep its inputs
                     kept = [s.entity] if model.has(s) else []
-                    became = [_Shape(e, model.form(e)) for e in
-                              dict.fromkeys(kept + table[s.entity])]
+                    became = [_Shape(e, model.form(e))
+                              for e in kept + table[s.entity]]
                 elif (op != "remove" and s.entity[0] < top
                         and not model.has(s)):
                     if op == "move" and model.form(s.entity) is not None:

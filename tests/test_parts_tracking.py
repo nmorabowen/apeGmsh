@@ -511,6 +511,49 @@ def test_a_fuse_with_one_shape_in_the_corner_of_another(g, dim):
         assert nodes[name] >= ell and not nodes[name] & post
 
 
+def test_a_fuse_of_shapes_in_the_corner_of_an_ell(g):
+    """Both solids are new, and the box of the L has the small one in it.
+    The centre of the small L is not in it."""
+    add = g.model.geometry.add_box
+    drawn = {"foot": (0, 0, 4, .5), "low": (1, 1, 1, .2),
+             "left": (1, 1.2, .2, .8), "back": (0, .5, .5, 3.5),
+             "top": (1, 2, .2, .5)}
+    tag = {}
+    for name, (x, y, dx, dy) in drawn.items():
+        tag[name] = add(x, y, 0, dx, dy, 1)
+    tag["low"], = g.model.boolean.fuse(tag["low"], tag["left"], dim=3)
+    g.parts.register("small", [(3, tag["low"])])
+    g.parts.register("foot", [(3, tag["foot"])])
+    assert len(g.model.boolean.fuse(
+        [tag["foot"], tag["low"]], [tag["back"], tag["top"]], dim=3)) == 2
+    for name, volume in (("foot", 2 + 1.75), ("small", .2 + .16 + .1)):
+        solid, = g.parts._made_of(g.parts.get(name))
+        assert gmsh.model.occ.getMass(*solid) == pytest.approx(volume)
+
+
+@pytest.mark.parametrize("dim", (1, 2))
+def test_a_fuse_of_shapes_that_cross(g, dim):
+    """Gmsh leaves the halves of lines and plates that cross apart."""
+    geo = g.model.geometry
+    if dim == 1:
+        for name, at in (("x", (2, 0, 0)), ("y", (1, 1, 0))):
+            with g.parts.part(name):
+                geo.add_line(geo.add_point(2 - at[0], -at[1], 0),
+                             geo.add_point(*at))
+        box = {"x": (0, 0, 0, 2, 0, 0), "y": (1, -1, 0, 1, 1, 0)}
+    else:
+        for name in "xy":
+            with g.parts.part(name):
+                geo.add_rectangle(0, 0, 0, 2, 1)
+        g.model.transforms.rotate(2, np.pi / 2, ax=1, az=0, cy=.5, dim=2)
+        box = {"x": (0, 0, 0, 2, 1, 0), "y": (0, .5, -.5, 2, .5, .5)}
+    assert len(g.model.boolean.fuse([1], [2], dim=dim)) == 4
+    _mesh(g, dim=dim)
+    nodes, _ = _maps(g)
+    for name, at in box.items():
+        assert nodes[name] == _inside((dim, at)), name
+
+
 def test_a_group_that_is_fused_is_one_part(g):
     _apart(g)
     with g.parts.part("mid"):
@@ -542,6 +585,51 @@ def test_a_part_that_is_the_tool_of_a_cut(g, keep):
             nodes["saw"]
 
 
+def test_a_part_that_is_a_tool_with_what_is_left_in_its_box(g):
+    """A T that cuts a block in two.  One half gets the tag of the T."""
+    geo = g.model.geometry
+    geo.add_box(0, 0, 0, 3, 1, 1)
+    with g.parts.part("T"):
+        g.model.boolean.fuse(geo.add_box(1, 0, 0, 1, 1, 1.5),
+                             geo.add_box(0, 0, 1.5, 3, 1, .5))
+    g.model.boolean.cut([1], [2], dim=3)
+    assert _solids() == [1, 2]
+    _mesh(g)
+    with pytest.raises(ValueError, match=(
+            r"^Target 'T': g.model.boolean.cut\(\) left nothing")):
+        _maps(g)[0]["T"]
+
+
+def test_a_part_that_a_cut_removes(g):
+    """A piece of the other two boxes gets its tag."""
+    geo = g.model.geometry
+    for name, *at in (("gone", 0, .5, 1, 2), ("a", 1, .5, 1, 1),
+                      ("b", .5, 1, 2, 1)):
+        with g.parts.part(name):
+            geo.add_box(at[0], at[1], 0, at[2], at[3], 1)
+    g.model.boolean.cut([1, 2, 3], [geo.add_box(0, .5, 0, 1, 2, 1)], dim=3)
+    assert (3, 1) in gmsh.model.getEntities(3)
+    _mesh(g)
+    nodes, _ = _maps(g)
+    assert nodes["a"] == _inside(_box(1, .5, 0))
+    assert nodes["b"] == _inside(_box(1, 1, 0, 1.5))
+    with pytest.raises(ValueError, match=(
+            r"^Target 'gone': g.model.boolean.cut\(\) left nothing")):
+        nodes["gone"]
+
+
+def test_a_part_that_a_fragment_keeps(g):
+    """remove_object=False: the solid is there with its pieces."""
+    _apart(g)
+    g.model.boolean.fragment(
+        [1], [g.model.geometry.add_box(0, 0, .5, 1, 1, 2)], dim=3,
+        remove_object=False)
+    made_of = g.parts._made_of(g.parts.get("left"))
+    assert (3, 1) in made_of
+    assert sorted(gmsh.model.occ.getMass(*e) for e in made_of) \
+        == pytest.approx([.5, .5, 1])
+
+
 def test_a_part_that_an_intersection_leaves_out(g):
     _apart(g)
     g.model.boolean.intersect(
@@ -567,6 +655,54 @@ def test_a_part_whose_line_was_replaced(g):
     assert len(new) == 4 or len(new) == 2
     assert nodes["c1"] == _own_nodes([(1, t) for t in new])
     assert nodes["c2"] == _inside((1, (5, 0, 0, 5, 0, 2)))
+
+
+def test_a_part_that_is_a_face_moves_with_its_solid(g):
+    g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    top, = (e for e in gmsh.model.getEntities(2) if gmsh.model.occ
+            .getCenterOfMass(*e)[2] > .9)
+    g.parts.register("top", [top])
+    g.model.transforms.translate(1, 0, 0, 3)
+    _mesh(g)
+    assert _maps(g)[0]["top"] == _inside((2, (0, 0, 4, 1, 1, 4)))
+
+
+def test_the_faces_that_remove_orphans_takes(g):
+    """remove() leaves the faces of a solid, and they are the part then."""
+    _stack(g)
+    g.parts.fragment_all()
+    g.model.queries.remove(g.parts.get("lo").entities[3], dim=3)
+    joint, = (e for e in gmsh.model.getEntities(2) if gmsh.model.occ
+              .getCenterOfMass(*e)[2] == pytest.approx(1))
+    assert len(g.parts._made_of(g.parts.get("lo"))) == 6
+    g.model.geometry.remove_orphans()
+    assert g.parts._made_of(g.parts.get("lo")) == [joint]
+
+
+def test_the_plate_of_a_part_that_lies_on_its_solid(g):
+    """fragment_all() makes it a face of the solid."""
+    with g.parts.part("p"):
+        g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+        g.model.geometry.add_rectangle(0, 0, 1, 1, 1)
+    assert [d for d, _ in g.parts._made_of(g.parts.get("p"))] == [2, 3]
+    g.parts.fragment_all()
+    assert [d for d, _ in g.parts._made_of(g.parts.get("p"))] == [3]
+
+
+@pytest.mark.parametrize("verb", ("remove", "fuse"))
+def test_a_part_that_is_not_synchronized(g, verb):
+    _apart(g)
+    new = g.model.geometry.add_box(9, 0, 0, 1, 1, 1, sync=False)
+    g.parts.register("new", [(3, new)])
+    if verb == "remove":
+        g.model.queries.remove([(3, new)])
+        shapes = 6
+    else:
+        g.model.boolean.fuse(
+            [1, new], [g.model.geometry.add_box(1, 0, 0, 1, 1, 1),
+                       g.model.geometry.add_box(10, 0, 0, 1, 1, 1)], dim=3)
+        shapes = 1
+    assert len(g.parts._made_of(g.parts.get("new"))) == shapes
 
 
 def test_the_profile_of_a_sweep_is_gone(g):
