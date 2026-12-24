@@ -394,6 +394,7 @@ def test_a_mesh_that_does_not_record_its_boundaries(g, tmp_path, n_parts):
     p = [add.add_point(x, 0, 0) for x in (0, 3, 6)]
     g.physical.add_curve([add.add_line(*p[:2]), add.add_line(*p[1:])],
                          name="Beam")
+    g.physical.add_point(p, name="Ends")
     g.mesh.sizing.set_global_size(1.0)
     g.mesh.generation.generate(dim=1)
     _reload(g, tmp_path / "beam.msh", version=2.2)

@@ -1741,7 +1741,7 @@
       "symbol": "g.mesh.queries.get_element_qualities"
     },
     "g.mesh.queries.get_elements": {
-      "doc": "Query mesh elements, exactly as ``gmsh.model.mesh.getElements``",
+      "doc": "Query mesh elements, as ``gmsh.model.mesh.getElements`` gives them.",
       "signature": "get_elements(*, dim: 'int' = -1, tag: 'int' = -1) -> 'dict'",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.mesh.queries.get_elements"
@@ -1753,7 +1753,7 @@
       "symbol": "g.mesh.queries.get_fem_data"
     },
     "g.mesh.queries.get_nodes": {
-      "doc": "Query mesh nodes, exactly as ``gmsh.model.mesh.getNodes`` gives them.",
+      "doc": "Query mesh nodes, as ``gmsh.model.mesh.getNodes`` gives them.",
       "signature": "get_nodes(*, dim: 'int' = -1, tag: 'int' = -1, include_boundary: 'bool' = False, return_parametric: 'bool' = False) -> 'dict'",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.mesh.queries.get_nodes"

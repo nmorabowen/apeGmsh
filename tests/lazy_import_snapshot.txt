@@ -63,16 +63,16 @@ apeGmsh/core/Labels.py | Labels._add_bound | apeGmsh._internal.provenance
 apeGmsh/core/Labels.py | Labels.add | apeGmsh._internal.provenance
 apeGmsh/core/Labels.py | Labels.promote_to_physical | apeGmsh._internal.provenance
 apeGmsh/core/Labels.py | Labels.rename | apeGmsh._internal.provenance
+apeGmsh/core/LoadsComposite.py | LoadsComposite._collect_line_vector_items | apeGmsh._kernel.resolvers._load_resolver
 apeGmsh/core/LoadsComposite.py | LoadsComposite._curve_inplane_frame | apeGmsh.mesh._fem_extract
 apeGmsh/core/LoadsComposite.py | LoadsComposite._face_outward_normals | apeGmsh.mesh._element_types
 apeGmsh/core/LoadsComposite.py | LoadsComposite._iter_curve_edges | apeGmsh.mesh._element_types
+apeGmsh/core/LoadsComposite.py | LoadsComposite._resolve_line_element | apeGmsh._kernel.resolvers._load_resolver
 apeGmsh/core/LoadsComposite.py | LoadsComposite._target_edges | apeGmsh.mesh._element_types
 apeGmsh/core/LoadsComposite.py | LoadsComposite._target_edges_full | apeGmsh.mesh._element_types
 apeGmsh/core/LoadsComposite.py | LoadsComposite._target_elements | apeGmsh.mesh._element_types
 apeGmsh/core/LoadsComposite.py | LoadsComposite._target_faces | apeGmsh.mesh._element_types
 apeGmsh/core/LoadsComposite.py | LoadsComposite._target_faces_full | apeGmsh.mesh._element_types
-apeGmsh/core/MassesComposite.py | MassesComposite._refuse_massless_point | apeGmsh._kernel.resolvers._chain_phase_router
-apeGmsh/core/MassesComposite.py | MassesComposite._refuse_massless_point | apeGmsh._kernel.resolvers._source
 apeGmsh/core/MassesComposite.py | MassesComposite._target_edges | apeGmsh.mesh._element_types
 apeGmsh/core/MassesComposite.py | MassesComposite._target_elements | apeGmsh.mesh._element_types
 apeGmsh/core/MassesComposite.py | MassesComposite._target_faces | apeGmsh.mesh._element_types
@@ -91,7 +91,6 @@ apeGmsh/core/_parts_registry.py | PartsRegistry.add_absorbing_shell_2d | apeGmsh
 apeGmsh/core/_parts_registry.py | PartsRegistry.add_plane_wave_box | apeGmsh.parts.plane_wave_box
 apeGmsh/core/_parts_registry.py | PartsRegistry.add_plane_wave_box_2d | apeGmsh.parts.plane_wave_box
 apeGmsh/core/_parts_registry.py | PartsRegistry.add_station_soil_box | apeGmsh.parts.station_box
-apeGmsh/core/_target_mesh.py | TargetMesh._read_model | apeGmsh.mesh._fem_extract
 apeGmsh/cuts/_defs.py | SectionCutDef.to_entity | apeGmsh.results.user._entities
 apeGmsh/cuts/_h5_io.py | persist_to_h5 | apeGmsh.opensees.emitter
 apeGmsh/cuts/_h5_io.py | read_cuts_and_sweeps | apeGmsh.opensees.emitter
@@ -110,6 +109,7 @@ apeGmsh/mesh/FEMData.py | ElementComposite._resolve_elem_ids | apeGmsh.core._tar
 apeGmsh/mesh/FEMData.py | FEMData.__init__ | apeGmsh.units
 apeGmsh/mesh/FEMData.py | FEMData.assess | apeGmsh.assess
 apeGmsh/mesh/FEMData.py | FEMData.from_gmsh | apeGmsh._internal.provenance
+apeGmsh/mesh/FEMData.py | FEMData.from_gmsh | apeGmsh._kernel.building
 apeGmsh/mesh/FEMData.py | FEMData.render | apeGmsh.results._app_stills
 apeGmsh/mesh/FEMData.py | FEMData.units | apeGmsh.units
 apeGmsh/mesh/FEMData.py | FEMData.viewer | apeGmsh.results._app_stills
@@ -131,6 +131,8 @@ apeGmsh/mesh/PhysicalGroups.py | PhysicalGroups.add | apeGmsh._session
 apeGmsh/mesh/PhysicalGroups.py | PhysicalGroups.add | apeGmsh.core._compose_errors
 apeGmsh/mesh/PhysicalGroups.py | PhysicalGroups.add | apeGmsh.core._helpers
 apeGmsh/mesh/PhysicalGroups.py | PhysicalGroups.entities | apeGmsh.core._compose_errors
+apeGmsh/mesh/PhysicalGroups.py | PhysicalGroups.from_label | apeGmsh._kernel._label_prefix
+apeGmsh/mesh/PhysicalGroups.py | PhysicalGroups.from_labels | apeGmsh._kernel._label_prefix
 apeGmsh/mesh/PhysicalGroups.py | PhysicalGroups.get_all | apeGmsh.core._compose_errors
 apeGmsh/mesh/PhysicalGroups.py | PhysicalGroups.get_entities | apeGmsh.core._compose_errors
 apeGmsh/mesh/PhysicalGroups.py | PhysicalGroups.get_groups_for_entity | apeGmsh.core._compose_errors
@@ -140,8 +142,6 @@ apeGmsh/mesh/PhysicalGroups.py | PhysicalGroups.get_tag | apeGmsh.core._compose_
 apeGmsh/mesh/PhysicalGroups.py | PhysicalGroups.summary | apeGmsh.core._compose_errors
 apeGmsh/mesh/View.py | View.add_element_scalar | apeGmsh.core._compose_errors
 apeGmsh/mesh/View.py | View.add_element_vector | apeGmsh.core._compose_errors
-apeGmsh/mesh/View.py | View.add_list_scalar | apeGmsh.core._compose_errors
-apeGmsh/mesh/View.py | View.add_list_tensor | apeGmsh.core._compose_errors
 apeGmsh/mesh/View.py | View.add_node_scalar | apeGmsh.core._compose_errors
 apeGmsh/mesh/View.py | View.add_node_vector | apeGmsh.core._compose_errors
 apeGmsh/mesh/_building_h5.py | decode_building | apeGmsh.opensees._internal.schema_version
@@ -153,12 +153,14 @@ apeGmsh/mesh/_compose.py | _compute_source_span | apeGmsh.opensees._internal.sch
 apeGmsh/mesh/_compose.py | _compute_source_span | apeGmsh.opensees.emitter.h5_reader
 apeGmsh/mesh/_compose.py | _concat_mass_sets | apeGmsh._kernel.record_sets
 apeGmsh/mesh/_compose.py | _merge_bundle_into_fem | apeGmsh._kernel.record_sets
+apeGmsh/mesh/_compose.py | _merge_bundle_into_fem | apeGmsh._kernel.records._compose
 apeGmsh/mesh/_compose.py | _merge_bundle_into_fem | apeGmsh._kernel.records._constraints
 apeGmsh/mesh/_compose.py | _merge_bundle_into_fem | apeGmsh._kernel.records._loads
 apeGmsh/mesh/_compose.py | _place_load_record | apeGmsh._kernel.records._kinds
 apeGmsh/mesh/_compose.py | _record_geometry_fields | apeGmsh._kernel.records._constraints
 apeGmsh/mesh/_compose.py | _rewrite_mass_set | apeGmsh._kernel.record_sets
 apeGmsh/mesh/_compose.py | _rewrite_mass_set | apeGmsh._kernel.records._masses
+apeGmsh/mesh/_compose.py | _rewrite_source_for_compose | apeGmsh._kernel.records._compose
 apeGmsh/mesh/_compose.py | _rewrite_source_for_compose | apeGmsh._kernel.records._partitions
 apeGmsh/mesh/_compose.py | _run_compose_verifier | apeGmsh.core._tag_collision_verifier
 apeGmsh/mesh/_element_types.py | element_topology | apeGmsh.fem._shape_functions
@@ -210,8 +212,6 @@ apeGmsh/mesh/_geometry_h5_io.py | artifact_zones | apeGmsh.opensees._internal.sc
 apeGmsh/mesh/_geometry_h5_io.py | capture_geometry | apeGmsh.core.Labels
 apeGmsh/mesh/_geometry_h5_io.py | is_apegmsh_artifact | apeGmsh.opensees._internal.schema_version
 apeGmsh/mesh/_geometry_h5_io.py | write_geometry_h5 | apeGmsh._atomic_io
-apeGmsh/mesh/_mesh_adapt.py | _Adapt._guard | apeGmsh.core._compose_errors
-apeGmsh/mesh/_mesh_adapt.py | _Adapt._warn_before_write | apeGmsh._session
 apeGmsh/mesh/_mesh_editing.py | _Editing._guard | apeGmsh.core._compose_errors
 apeGmsh/mesh/_mesh_editing.py | _Editing.affine_transform | apeGmsh.core._helpers
 apeGmsh/mesh/_mesh_editing.py | _Editing.clear | apeGmsh.core._helpers
@@ -256,8 +256,6 @@ apeGmsh/mesh/_mesh_structured.py | _Structured.set_transfinite | apeGmsh.core._h
 apeGmsh/mesh/_mesh_structured.py | _Structured.set_transfinite | apeGmsh.core._selection
 apeGmsh/opensees/_internal/_computed_sections_h5.py | computed_section_payload | apeGmsh.sections._geometric
 apeGmsh/opensees/_internal/_computed_sections_h5.py | computed_section_payload | apeGmsh.sections._lowering
-apeGmsh/opensees/_internal/aem_file.py | AEMFile._fill | apeGmsh.__version__
-apeGmsh/opensees/_internal/aem_file.py | AEMFile.of | apeGmsh.units
 apeGmsh/opensees/_internal/artifact_write.py | BridgeArtifactWriter.after_emit | apeGmsh._artifact_policy
 apeGmsh/opensees/_internal/artifact_write.py | BridgeArtifactWriter.after_emit | apeGmsh._atomic_io
 apeGmsh/opensees/_internal/artifact_write.py | BridgeArtifactWriter.after_emit | apeGmsh._core
@@ -351,6 +349,7 @@ apeGmsh/opensees/section/computed.py | ComputedSection.resolve | apeGmsh.section
 apeGmsh/opensees/stage/_builder.py | _StageBuilder._claim_interfaces_by_name | apeGmsh._kernel.records._kinds
 apeGmsh/parts/plane_wave_box.py | build_absorbing_shell | apeGmsh.core._helpers
 apeGmsh/parts/plane_wave_box.py | build_absorbing_shell_2d | apeGmsh.core._helpers
+apeGmsh/rebar/_composite.py | RebarComposite.resolve | apeGmsh.core._compose_errors
 apeGmsh/rebar/_composite.py | RebarComposite.resolve | apeGmsh.mesh._element_types
 apeGmsh/results/Results.py | Results._results_records_program_decl | apeGmsh.opensees.emitter.h5_reader
 apeGmsh/results/Results.py | Results._unbound_stage_names | apeGmsh.opensees.opensees_model
@@ -366,6 +365,8 @@ apeGmsh/results/Results.py | _model_hash_era_cause | apeGmsh.opensees.emitter.h5
 apeGmsh/results/_composites.py | ElementResultsComposite.select | apeGmsh.mesh._mesh_selection
 apeGmsh/results/_composites.py | NodeResultsComposite.select | apeGmsh.mesh._mesh_selection
 apeGmsh/results/_composites.py | _ElementGeometryMixin.select | apeGmsh.mesh._mesh_selection
+apeGmsh/results/_gauss_world_coords.py | _hex8_shape_functions | apeGmsh.fem._shape_functions
+apeGmsh/results/_gauss_world_coords.py | _quad4_shape_functions | apeGmsh.fem._shape_functions
 apeGmsh/results/_gauss_world_coords.py | _world_via_basis | apeGmsh._basis
 apeGmsh/results/_open.py | open_results | apeGmsh.opensees
 apeGmsh/results/demo.py | make_demo_results | apeGmsh.apeGmsh
@@ -376,6 +377,7 @@ apeGmsh/results/live/_recorders.py | LiveRecorders.__enter__ | apeGmsh.opensees.
 apeGmsh/results/readers/_buckets.py | RotationMask.absent | apeGmsh.opensees._internal.build.recorders
 apeGmsh/results/readers/_buckets.py | RotationMask.absent | apeGmsh.opensees._recorder_translate
 apeGmsh/results/readers/_buckets.py | _continuum_classes | apeGmsh.opensees._element_capabilities
+apeGmsh/results/readers/_buckets.py | _continuum_classes | apeGmsh.opensees._response_catalog
 apeGmsh/results/readers/_buckets.py | _merge_partition_fems | apeGmsh.mesh.FEMData
 apeGmsh/results/readers/_buckets.py | _merge_partition_fems | apeGmsh.mesh._element_types
 apeGmsh/results/readers/_buckets.py | _merge_partition_fems | apeGmsh.mesh._element_types
@@ -397,7 +399,13 @@ apeGmsh/results/readers/_ladruno_provenance.py | _writer_text | apeGmsh
 apeGmsh/results/readers/_ladruno_writer.py | _writer | apeGmsh
 apeGmsh/results/readers/_ladruno_writer.py | solved_backend | apeGmsh.opensees._target
 apeGmsh/results/readers/_mpco.py | MPCOReader.fem | apeGmsh.mesh.FEMData
+apeGmsh/results/readers/_mpco_layer_io.py | _surface_gp_count | apeGmsh.opensees._response_catalog
+apeGmsh/results/readers/_mpco_spring_io.py | scan_spring_buckets | apeGmsh.opensees._response_catalog
+apeGmsh/results/readers/_native.py | NativeReader._check_embedded_zone | apeGmsh.opensees._internal.schema_version
+apeGmsh/results/readers/_native.py | NativeReader._validate_per_zone_versions | apeGmsh.opensees._internal.schema_version
 apeGmsh/results/readers/_native.py | NativeReader.fem | apeGmsh.mesh.FEMData
+apeGmsh/results/readers/_native.py | NativeReader.fem | apeGmsh.opensees._internal.schema_version
+apeGmsh/results/readers/_native.py | NativeReader.opensees_model | apeGmsh.opensees._internal.schema_version
 apeGmsh/results/readers/_native.py | NativeReader.opensees_model | apeGmsh.opensees.opensees_model
 apeGmsh/results/readers/_native.py | NativeReader.recompute_results_hash | apeGmsh.opensees._internal.lineage
 apeGmsh/results/readers/_native.py | NativeReader.results_lineage_attrs | apeGmsh.opensees._internal.lineage

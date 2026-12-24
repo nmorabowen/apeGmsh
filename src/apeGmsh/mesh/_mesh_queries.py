@@ -55,7 +55,7 @@ class _Queries:
         return_parametric: bool = False,
     ) -> dict:
         """
-        Query mesh nodes, exactly as ``gmsh.model.mesh.getNodes`` gives them.
+        Query mesh nodes, as ``gmsh.model.mesh.getNodes`` gives them.
 
         For one ``(dim, tag)`` these are not always the nodes of its
         elements, even with ``include_boundary=True``: Gmsh leaves out those
@@ -92,8 +92,7 @@ class _Queries:
         tag: int = -1,
     ) -> dict:
         """
-        Query mesh elements, exactly as ``gmsh.model.mesh.getElements``
-        gives them.
+        Query mesh elements, as ``gmsh.model.mesh.getElements`` gives them.
 
         After ``partition()`` the elements are on partition entities, and an
         original ``(dim, tag)`` has none.  For the elements of a target use
