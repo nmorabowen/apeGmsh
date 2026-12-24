@@ -987,6 +987,14 @@ def test_an_unlabelled_decoupled_node_that_moves_breaks_inv2(tmp_path) -> None:
         "gained coords=(9.0, 0.0, 0.0)",)
 
 
+def test_one_of_two_equal_node_sets_dropped_breaks_inv2(tmp_path) -> None:
+    def declare(g: Any, k: int) -> None:
+        for _ in range(1 if k else 2):
+            g.decouple_node_set("base")
+    with pytest.raises(InvariantBroken, match="labelled None: 2 declared, now 1: lost offset="):
+        drive(tmp_path, kinds_build(declare), max_iter=2, study="kinds")
+
+
 def test_a_node_set_names_its_label_before_a_group_of_that_name(session) -> None:
     """The factory takes a source name as a label first, then as a group."""
     soil, _ = _two_boxes(session)
