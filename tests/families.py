@@ -75,7 +75,7 @@ FAMILIES: tuple[Family, ...] = (
            _CONTRACT + "test_recorder_contract:ALL_RECORDERS"),
     Family("beam-column element", Element,
            _CONTRACT + "test_element_beam_column_contract:ALL_BEAM_COLUMN_ELEMENTS",
-           (_ELEMENT + "beam_column",)),
+           (_ELEMENT + "beam_column", _ELEMENT + "_imk_beam")),
     Family("truss element", Element,
            _CONTRACT + "test_element_truss_contract:ALL_TRUSS_ELEMENTS",
            (_ELEMENT + "truss",)),
@@ -208,7 +208,7 @@ EXCEPTIONS: dict[str, str] = {
     "apeGmsh.opensees.element.beam_column:LadrunoDispBeamColumn":
         "shipped in #727 (Ladruno beam-column cluster) without an "
         "ALL_BEAM_COLUMN_ELEMENTS entry",
-    "apeGmsh.opensees.element.beam_column:LadrunoIMKBeam":
+    "apeGmsh.opensees.element._imk_beam:LadrunoIMKBeam":
         "shipped in #727 (Ladruno beam-column cluster) without an "
         "ALL_BEAM_COLUMN_ELEMENTS entry",
     # --- solid element: missing from ALL_SOLID_ELEMENTS ------------------

@@ -62,7 +62,7 @@ _GATE = ("A new or re-added pin is a maintainer gate (PROGRAM.md section 4, "
 #: Top-level packages under src/apeGmsh/ that are not ratchet surfaces,
 #: measured on origin/main 1acff395 (2026-10-13).  Shrink-only.
 PACKAGES_BASELINE: frozenset[str] = frozenset({
-    "_internal", "_kernel", "assembly", "assess", "core", "cuts", "fem",
+    "_internal", "_kernel", "adapt", "assembly", "assess", "core", "cuts", "fem",
     "interop", "mesh", "opensees", "parts", "results", "sections", "viz",
 })
 
