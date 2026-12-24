@@ -3689,12 +3689,16 @@ import its case into a pattern with <code>p.from_model(case)</code>.</p>
   element normal. The two can have opposite signs, and nothing warns.
   The <code>model.h5</code> that <code>g.end()</code> writes on its own, and any file you write
   with <code>g.save()</code>, hold every dimension, volumes included. With <code>consistent</code>
-  their load can have the opposite sign to the one you analysed, also without
-  a warning. To save the analysed model, call <code>fem.to_h5(path)</code> on the <code>fem</code>
-  you extracted, with a file name that the session does not use. The session's
-  own file is the one in <code>save_to=</code>, or <code>&lt;model_name&gt;.h5</code> beside the script
-  when you give none: <code>g.end()</code> replaces what you saved there before it,
-  without a message.</li>
+  their load can have the opposite sign to the one you analysed. A
+  <code>PressureDirectionWarning</code> then names the load and the file, and says on how
+  many faces the direction differs from the last <code>fem</code> you extracted. Your
+  analysis is not affected. To save the analysed model, call
+  <code>fem.to_h5(path)</code> on the <code>fem</code> you extracted, with a file name that the
+  session does not use. The session's own file is the one in <code>save_to=</code>, or
+  <code>&lt;model_name&gt;.h5</code> beside the script when you give none: <code>g.end()</code> replaces
+  what you saved there before it. When <code>apeSees(fem)</code> has already written
+  <code>&lt;model_name&gt;.h5</code> with your deck, that file holds the analysed model:
+  <code>g.end()</code> keeps it and does not warn.</li>
 <li><strong>Loads are opt-in — no double-count trap.</strong> A surface load on
   <code>g.loads.*</code> does <strong>not</strong> auto-emit; it reaches the deck only when a
   pattern imports its case with <code>p.from_model(case)</code>. The deck is
