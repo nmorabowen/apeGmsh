@@ -855,6 +855,27 @@ line(target, *, mass_per_length, density, ...)
 surface(target, *, density, thickness=None, ...)     volume(target, *, density, ...)
 ```
 
+**The mass of a rigid part.** Give the part no distributed mass and no `rho`.
+One node at its centre of mass carries its mass and inertia, and the part's
+nodes are tied to that node in all six DOFs:
+
+```python
+g.model.geometry.add_point(xc, yc, zc, label="Hub")         # a geometry point, not g.decouple_node
+g.constraints.rigid_body("Hub", "Slab")                     # shell or beam nodes (six DOFs)
+g.constraints.node_to_surface("Hub", "Faces")               # solids instead: all the faces of the part
+g.masses.point("Hub", mass=M, rotational=(Ixx, Iyy, Izz))
+# ... mesh, fem = g.mesh.queries.get_fem_data(...)
+ops.model(ndm=3, ndf=6)                                     # gives the hub its six DOFs
+ops.mass_from_model()
+```
+<!-- verified: tests/test_derived_rotational.py::test_rigid_slab_recipe, ::test_rigid_block_recipe -->
+
+`rotational=` holds Ixx, Iyy and Izz about the global axes through the node. A
+part turned away from those axes also has products of inertia, which a nodal
+mass cannot carry: its rotation frequencies are then not exact.
+`derive_rotational` on `surface` / `volume` is removed: any value other than
+`False` raises.
+
 ## `g.mesh_selection` — post-mesh selection sets
 
 Named node/element subsets built **after** meshing (recorders,

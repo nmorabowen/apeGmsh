@@ -78,15 +78,10 @@ class SurfaceMassDef(MassDef):
     ``rotational`` (optional) attaches a fixed rotational inertia
     triple ``(Ixx, Iyy, Izz)`` to **every** node receiving mass from
     this def; the user supplies the value.
-
-    ``derive_rotational`` (optional, default ``False``) computes the
-    per-node values from the element shape functions instead.  See
-    :class:`VolumeMassDef` for the formula and what it guarantees.
     """
     kind: str = field(init=False, default="surface")
     areal_density: float = 0.0
     rotational: tuple[float, float, float] | None = None
-    derive_rotational: bool = False
 
 
 @dataclass
@@ -101,22 +96,6 @@ class VolumeMassDef(MassDef):
     triple ``(Ixx, Iyy, Izz)`` to **every** node receiving mass from
     this def; the user supplies the value.
 
-    ``derive_rotational`` (optional, default ``False``) instead
-    *computes* per-node rotational inertia from the element shape
-    functions: ``I_xx^(I) = ∫ρ N_I (y²+z²) dV − M_I (y_I²+z_I²)``
-    (and cyclic), with ``x, y, z`` measured from the mean of the
-    element's node coordinates.  The values do not depend on where the
-    model sits relative to the global origin.  Together with the nodal
-    masses they reproduce the continuum rotary inertia about any point
-    exactly on affine elements (straight-sided triangles and tets,
-    parallelograms, parallelepipeds).  On other quads and hexes, and on
-    curved order-2 elements, a small error remains; it falls as the
-    mesh is refined.  Requires ``reduction='consistent'`` and is
-    mutually exclusive with a fixed ``rotational=`` tuple.  Per-node
-    values are usually negative (they are parallel-axis corrections,
-    not standalone inertias); the physical guarantee is on the
-    assembled total.
-
     Note
     ----
     The user is responsible for setting the OpenSees material's
@@ -127,7 +106,6 @@ class VolumeMassDef(MassDef):
     kind: str = field(init=False, default="volume")
     density: float = 0.0
     rotational: tuple[float, float, float] | None = None
-    derive_rotational: bool = False
 
 
 __all__ = [

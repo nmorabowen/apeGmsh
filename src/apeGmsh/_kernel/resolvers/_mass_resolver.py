@@ -419,107 +419,6 @@ class MassResolver:
         for w, nid in zip(weights, conn):
             _accumulate(accum, int(nid), _build_vec6(m_elem * w, dofs, rot))
 
-    def _hrz_distribute_derived(
-        self,
-        accum: dict[int, ndarray],
-        conn,
-        rho: float,
-        m_elem: float,
-        gmsh_code: "int | None",
-        dofs,
-    ) -> None:
-        """HRZ translational split + shape-function-derived rotational.
-
-        Translational mass is HRZ-distributed exactly as
-        :meth:`_hrz_distribute`.  In addition, each node gets the
-        parallel-axis rotational inertia
-
-            I_xx^(I) = ρ ∫ N_I (y²+z²) dΩ − M_I (y_I²+z_I²)   (cyclic)
-
-        where ``M_I = m_elem · w_I`` is the node's HRZ translational
-        share and ``x, y, z`` are measured from the **element's own
-        reference point**, the mean of its node coordinates.  The
-        global origin does not enter, so a rigid shift of the model
-        leaves every nodal value unchanged.
-
-        Per element, ``Σ M_I r⊥,I² + Σ I^(I)`` equals ``ρ ∫ r⊥² dΩ``
-        about the reference point (the N_I sum to one), as far as the
-        element's quadrature rule integrates it.  About any
-        other point it is exact when the HRZ masses reproduce the
-        element's centre of mass: affine elements.  On the others
-        (non-parallelogram quads, tapered hexes, curved order-2
-        elements) the assembled inertia keeps a small error, linear in
-        the offset between the HRZ centre and the true centre of mass
-        and in the distance from the element to the point.  That error
-        belongs to the translational masses, not to these values.  A
-        hex tapered along its height adds a smaller one: the 2-point
-        rule under-integrates its second moments.
-
-        Per-node emitted Ixx/Iyy/Izz are usually **negative** — they
-        are parallel-axis corrections, not standalone inertias.  The
-        physical guarantee is on the assembled total, not per node.
-
-        If ``gmsh_code`` is unknown (element type not in the catalog)
-        the rotational integral cannot be evaluated; the node gets
-        HRZ translational mass with zero rotational inertia.
-        """
-        n = len(conn)
-        coords = np.array(
-            [self.coords_of(int(nid)) for nid in conn], dtype=float,
-        )
-        catalog = (
-            get_shape_functions(gmsh_code)
-            if gmsh_code is not None else None
-        )
-        if catalog is None:
-            # No shape functions — equal-share translational, no
-            # derived rotational.
-            for nid in conn:
-                _accumulate(
-                    accum, int(nid),
-                    _build_vec6(m_elem / n, dofs, None),
-                )
-            return
-
-        N_fn, dN_fn, geom_kind, _ = catalog
-        weights = hrz_weights(gmsh_code)
-        if len(weights) != n:
-            weights = [1.0 / n] * n
-        weights = np.asarray(weights, dtype=float)
-
-        qp, qw = reference_quadrature(gmsh_code)
-        # Everything below is measured from the element's reference point,
-        # not the global origin: about the origin, a non-affine element
-        # keeps a term proportional to its distance from it, and an affine
-        # one loses precision by subtracting two large numbers.
-        coords = coords - coords.mean(axis=0)
-        N = N_fn(qp)                                   # (nq, n)
-        detJ = compute_jacobian_dets(
-            qp, coords[None, :, :], dN_fn, geom_kind,
-        )[0]                                            # (nq,)
-        xq = N @ coords                                 # (nq, 3) IP from ref
-        wJ = qw * detJ                                  # (nq,)
-
-        # Second moments  S_ii^(I) = ρ ∫ N_I r_⊥² dΩ
-        rxx = xq[:, 1] ** 2 + xq[:, 2] ** 2             # for Ixx (y²+z²)
-        ryy = xq[:, 0] ** 2 + xq[:, 2] ** 2             # for Iyy (x²+z²)
-        rzz = xq[:, 0] ** 2 + xq[:, 1] ** 2             # for Izz (x²+y²)
-        Sxx = rho * (N * (wJ * rxx)[:, None]).sum(axis=0)   # (n,)
-        Syy = rho * (N * (wJ * ryy)[:, None]).sum(axis=0)
-        Szz = rho * (N * (wJ * rzz)[:, None]).sum(axis=0)
-
-        m_node = m_elem * weights                       # (n,) HRZ trans.
-        Ixx = Sxx - m_node * (coords[:, 1] ** 2 + coords[:, 2] ** 2)
-        Iyy = Syy - m_node * (coords[:, 0] ** 2 + coords[:, 2] ** 2)
-        Izz = Szz - m_node * (coords[:, 0] ** 2 + coords[:, 1] ** 2)
-
-        for i, nid in enumerate(conn):
-            vec = _build_vec6(float(m_node[i]), dofs, None)
-            vec[3] = float(Ixx[i])
-            vec[4] = float(Iyy[i])
-            vec[5] = float(Izz[i])
-            _accumulate(accum, int(nid), vec)
-
     def resolve_surface_consistent(
         self,
         defn: SurfaceMassDef,
@@ -535,21 +434,15 @@ class MassResolver:
         rho_a = float(defn.areal_density)
         dofs = defn.dofs
         rot = defn.rotational
-        derive = getattr(defn, "derive_rotational", False)
         accum: dict[int, ndarray] = {}
         for face in faces:
             A = self.face_area(face)
             if A <= 0:
                 continue
             code = surface_code(len(face))
-            if derive:
-                self._hrz_distribute_derived(
-                    accum, face, rho_a, rho_a * A, code, dofs,
-                )
-            else:
-                self._hrz_distribute(
-                    accum, face, rho_a * A, code, dofs, rot,
-                )
+            self._hrz_distribute(
+                accum, face, rho_a * A, code, dofs, rot,
+            )
         return _accum_to_records(accum, name=defn.name)
 
     def resolve_volume_consistent(
@@ -573,7 +466,6 @@ class MassResolver:
         rho = float(defn.density)
         dofs = defn.dofs
         rot = defn.rotational
-        derive = getattr(defn, "derive_rotational", False)
         accum: dict[int, ndarray] = {}
         vols = self.element_volumes_bulk(elements)
         for conn_row, V in zip(elements, vols):
@@ -581,14 +473,9 @@ class MassResolver:
             if V <= 0:
                 continue
             code = volume_code(len(conn_row))
-            if derive:
-                self._hrz_distribute_derived(
-                    accum, conn_row, rho, rho * V, code, dofs,
-                )
-            else:
-                self._hrz_distribute(
-                    accum, conn_row, rho * V, code, dofs, rot,
-                )
+            self._hrz_distribute(
+                accum, conn_row, rho * V, code, dofs, rot,
+            )
         return _accum_to_records(accum, name=defn.name)
 
 
