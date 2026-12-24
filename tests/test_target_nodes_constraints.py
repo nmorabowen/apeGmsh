@@ -623,7 +623,8 @@ def test_a_plain_mesh_keeps_the_order_of_the_slave_nodes(g):
                                   "contact_plane", "interface"))
 def test_a_resolve_walks_the_partition_entities_once(g, lane, monkeypatch):
     """Not once per definition, and nothing is kept for the next resolve.
-    The other walk is for the faces of the parts."""
+    The other walks are for the parts: their nodes and faces for the resolve,
+    and their nodes for the result."""
     m = _hexahedra(g)
     g.mesh.partitioning.partition(3)
     c = g.constraints
@@ -645,7 +646,7 @@ def test_a_resolve_walks_the_partition_entities_once(g, lane, monkeypatch):
             c.interface("Top", "Bot", slave_ndf=3, **LAWS)
         walks.clear()
         m.fem()
-        assert len(walks) == 2
+        assert len(walks) == 4
 
 
 # ---------------------------------------------------------------------
