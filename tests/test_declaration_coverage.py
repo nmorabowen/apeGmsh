@@ -74,7 +74,6 @@ KNOWN_VERBS = {
     ("g.embed", "__call__"),
     ("g.constraints", "bc"),
     ("g.constraints", "equal_dof"),
-    ("g.constraints", "mortar"),
     ("g.rebar", "place"),
     ("g.loads", "gravity"),
     ("g.loads.point", "force"),

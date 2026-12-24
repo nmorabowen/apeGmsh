@@ -694,8 +694,9 @@ mesh matches the results file. None of these were valid results
 before — the change only surfaces a bug you already had.
 
 For a mechanical find-replace across your own codebase, this Python
-script handles every transform in this guide — including the Model,
-and Mesh sub-composite splits (not the OpenSees move of section 4):
+script handles most of the changes in this guide, including the Model
+and Mesh sub-composite splits. The ones it leaves, such as the OpenSees
+move of section 4, fail with an error.
 
 ```python
 #!/usr/bin/env python3
