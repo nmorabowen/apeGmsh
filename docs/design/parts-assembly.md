@@ -206,8 +206,15 @@ the OCC result map, and `inst.edit` reads it again. `slice()`,
 `make_conformal()` do not tell the registry anything, and Gmsh gives freed
 tags to other entities, so a tag that still exists proves nothing. The
 registry compares each shape with its record, and if it is not there takes
-the entities that fill its place exactly. If it cannot tell, the part raises
-when it is used.
+the entities that fill its place exactly. What `remove()` or a later boolean
+left of a shape is taken too, if no other part can own it. If the registry
+cannot tell, the part raises when it is used, or warns if the entities are more
+likely right than wrong: a piece is missing, and an entity that no part
+accounts for could be that piece.
+
+One case is wrong and silent. Two parts of the same form change places with
+`g.model.transforms` and are cut after that. Each then finds the pieces of the
+other in its place, and nothing in the model says otherwise.
 
 `FEMData.from_gmsh` snapshots the node map into
 the broker, which is why `fem.nodes.select(target="col_A")` still works after

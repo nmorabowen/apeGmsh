@@ -159,10 +159,17 @@ share all the nodes of their joint raises.
 
 A part follows its shape through `slice()`, `cut_by_plane()`,
 `cut_by_surface()`, `remove_duplicates()` and `make_conformal()` too: it gives
-the nodes of the pieces that fill the place it had. To move a part, use
-`g.parts.get(label).edit`. A part that `g.model.transforms` moved and that was
-cut after that is not found again, and a constraint, support or nodal load on
-it raises. Name it with a physical group or a label then.
+the nodes of the pieces that fill the place it had. After
+`g.model.queries.remove()` it gives the nodes of what is left of it, and if
+nothing is left, a constraint, support or nodal load on it raises.
+
+To move a part, use `g.parts.get(label).edit`. If you move it with
+`g.model.transforms` and cut it after that, only its old place is known. The
+part then raises, or warns if it is not certain that something is missing. One
+case is not noticed: if another part of the same shape and size now stands in
+the old place, the name gives the nodes of that part. This happens when two
+equal columns change places and are then sliced. Name such a part with a
+physical group or a label.
 
 Sometimes separate bodies are
 wrong: two placed volumes are really one continuous body, and the boundary
