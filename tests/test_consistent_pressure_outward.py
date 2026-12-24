@@ -247,7 +247,7 @@ def _press_silently(g, target, dim=3):
         return _press(g, target, dim)
 
 
-def _extruded_base(g, size, height, recombined=False):
+def _extruded_base(g, size, height, recombined=False, mesh_size=1.0):
     """Square slab at z = 0, meshed dim=3; its base (PG 'Base') has its
     connectivity normal along +z, into the slab."""
     occ = gmsh.model.occ
@@ -262,7 +262,7 @@ def _extruded_base(g, size, height, recombined=False):
             gmsh.model.mesh.setTransfiniteCurve(c, 4)
         gmsh.model.mesh.setTransfiniteSurface(base)
         gmsh.model.mesh.setRecombine(2, base)
-    g.mesh.sizing.set_global_size(1.0)
+    g.mesh.sizing.set_global_size(mesh_size)
     g.mesh.generation.generate(dim=3)
 
 
@@ -933,16 +933,58 @@ def test_reloaded_session_is_silent(tmp_path):
         g.save(tmp_path / "again.h5")
 
 
+def _side_of_each_face():
+    """``{three tags: outward vector of its side}`` of the 2x2x1 box."""
+    return {
+        frozenset(face): np.subtract(
+            gmsh.model.occ.getCenterOfMass(2, s), (1.0, 1.0, 0.5))
+        for _, s in gmsh.model.getEntities(2)
+        for face in gmsh.model.mesh.getElementsByType(
+            2, s)[1].reshape(-1, 3).tolist()}
+
+
 def test_renumbered_mesh_is_not_compared_with_other_faces(tmp_path):
-    """After ``renumber`` the same three tags can name a face elsewhere."""
+    """After ``renumber`` the same three tags can name a face elsewhere.
+    The mesh must have three tags that move to the opposite side of the box:
+    only there would a comparison by tags alone find the other direction."""
     def script(g):
-        _extruded_base(g, 2, 1)
+        _extruded_base(g, 2, 1, mesh_size=0.2)
         gmsh.model.addPhysicalGroup(
             2, [t for _, t in gmsh.model.getEntities(2)], name="All")
         g.loads.surface.pressure("All", magnitude=P)
         g.mesh.queries.get_fem_data(dim=3)
+        before = _side_of_each_face()
         g.mesh.partitioning.renumber(dim=3, base=1)
+        after = _side_of_each_face()
+        assert any(before[tags] @ after[tags] < -1e-6
+                   for tags in before.keys() & after.keys()), (
+            "no three tags moved to the opposite side: use another mesh size")
     assert _session(script, tmp_path / "m.h5") == []
+
+
+@pytest.mark.parametrize("dims, magnitude, last, saved, n", [
+    ([2], -P, -8.0, -8.0, 0),       # both turn, so the load is the same
+    ([2], 0.0, -8.0, 0.0, 0),       # the file holds no load
+    ([2], 2.5 * P, -8.0, 20.0, 1),
+    ([3], -P, 8.0, -8.0, 0),        # the script's own change
+    ([None, 2], -P, -8.0, 8.0, 1),  # the save returns the cached first one
+])
+def test_magnitude_edited_after_the_extraction(
+        tmp_path, dims, magnitude, last, saved, n):
+    """By hand, P * A = 8 on the base: -z as a shell, +z with the solid."""
+    fems = []
+
+    def script(g):
+        _base_pressure(g)
+        for dim in dims:
+            fems.append(g.mesh.queries.get_fem_data(dim=dim))
+        g.loads.load_defs[0].magnitude = magnitude
+    said = _session(script, tmp_path / "m.h5")
+    for fem, fz in ((fems[-1], last),
+                    (FEMData.from_h5(str(tmp_path / "m.h5")), saved)):
+        np.testing.assert_allclose(
+            _total(_records(fem)), [0.0, 0.0, fz], atol=1e-9)
+    assert len(said) == n, said
 
 
 def test_each_definition_has_its_own_warning_under_the_default_filter(

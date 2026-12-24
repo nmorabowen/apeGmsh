@@ -84,7 +84,8 @@ _DISPATCH: dict[type, dict[tuple[str, str], str]] = {
 }
 
 _LoadT = TypeVar("_LoadT", bound=LoadDef)
-_Pressed = dict[int, tuple["weakref.ref[LoadDef]", np.ndarray, np.ndarray]]
+_Pressed = dict[
+    int, tuple["weakref.ref[LoadDef]", np.ndarray, np.ndarray, float]]
 
 
 class PressureDirectionWarning(UserWarning):
@@ -176,8 +177,9 @@ class LoadsComposite(_DeclarationsMixin):
         self._direction_said: list[
             tuple[weakref.ref[LoadDef], str | None]] = []
         # Which way each pressure pushes on each face, by ``id`` of its
-        # definition: the definition, the corner nodes (n, 4) and, in one
-        # (n, 6) array, the centres and the directions.  In turn: of the
+        # definition: the definition, the corner nodes (n, 4), in one (n, 6)
+        # array the centres and the directions of a positive magnitude, and
+        # the sign of the magnitude at that time.  In turn: of the
         # resolve that is running, of the last one while nobody has claimed
         # it, of the full model that a save writes, and of the last
         # extraction of the user that resolved it.  The references are weak,
@@ -1219,7 +1221,8 @@ class LoadsComposite(_DeclarationsMixin):
         self._noted[id(defn)] = (
             weakref.ref(defn),
             np.array(rows, dtype=np.int64).reshape(-1, 4),
-            np.hstack([centres, np.reshape(directions, (-1, 3))]))
+            np.hstack([centres, np.reshape(directions, (-1, 3))]),
+            float(np.sign(defn.magnitude)))
 
     def _settle_directions(self, pressed: _Pressed | None = None) -> None:
         """Remember *pressed* as the user's last extraction.
@@ -1258,12 +1261,16 @@ class LoadsComposite(_DeclarationsMixin):
 
         Face by face: over a closed surface the resultant is zero either
         way.  A face counts only while it is in the same place, so a mesh
-        renumbered since then is not compared with other faces.
+        renumbered since then is not compared with other faces.  None when
+        the script changed the sign of the magnitude in between, or made it
+        zero: that difference is not the one of the solids, and with both
+        the load is the same again.
         """
         saved = self._pressed_full.get(id(defn))
         seen = self._pressed_by_user.get(id(defn))
         if (saved is None or seen is None or saved is seen
-                or saved[0]() is not defn or seen[0]() is not defn):
+                or saved[0]() is not defn or seen[0]() is not defn
+                or saved[3] * seen[3] <= 0.0):
             return 0, 0
         row_of = {frozenset(f): i for i, f in enumerate(seen[1].tolist())}
         rows = np.array([row_of.get(frozenset(f), -1)
