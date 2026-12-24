@@ -22,13 +22,17 @@ mass without a word. They now raise a `ValueError` that names the target, as the
   nodes where partitions meet: 3 of 192 on a hexahedral mesh with `partition(2)`, 9 with `partition(6)`. With a
   scattered `partition_explicit` it could also add nodes of the neighbour. **Run a partitioned model with such a mass
   again.**
-- **A target of which one volume, surface or curve has no elements raises and names it.** It was never meshed, or the
+- **An entity of a target may have no elements, although the mesh has its dimension.** It was never meshed, or the
   `.msh` file it came from does not have its elements: if the model has physical groups, Gmsh writes only theirs, unless
-  `Mesh.SaveAll` is set. The distributed masses left out its share without a word: two unit faces, one of them without
-  elements, gave 1 instead of 2. `g.masses.point` could miss nodes. **Run a model like that again.**
-- On a mesh without partitions, `g.masses.point` still takes a surface without elements if it borders a meshed volume
-  and has nothing embedded in it, and a curve without elements. All nodes of such a surface are known.
-- The curve at the pole of a sphere or the tip of a cone never has elements, and is accepted. On a mesh that was read
-  from a `.msh` file and then partitioned it cannot be recognised and raises. Leave it out of the target.
+  `Mesh.SaveAll` is set.
+  - `g.masses.line`, `surface` and `volume` now raise and name it. They left out its share without a word: two unit
+    faces, one of them without elements, gave 1 instead of 2. **Run a model like that again.**
+  - `g.masses.point` on a mesh without partitions takes the nodes that Gmsh gives, as before, and now warns once per mass
+    with `TargetWithoutElementsWarning` that nodes may be missing. The warning names the entity and the cure. After
+    `partition()` it raises, because Gmsh no longer knows those nodes.
+  - `g.masses.point` raises for a point that has no node, with or without partitions.
+  - The curve at the pole of a sphere or the tip of a cone never has elements. It is accepted without a warning in a
+    model that has its geometry. In a mesh read from a `.msh` file it is like any other curve without elements: leave it
+    out of the target.
 - In a session loaded with `apeGmsh.from_h5`, `g.masses.point` raises at the call if its target has no mesh nodes, or
   if a node number is not in the mesh. Before, the first gave zero mass and the second a mass on a missing node.

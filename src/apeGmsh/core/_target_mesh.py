@@ -4,12 +4,11 @@ One rule: **the nodes of a target are the nodes of its own elements**, on a
 plain mesh and on a partitioned one.  Asking Gmsh with
 ``getNodes(includeBoundary=True)`` breaks it in two ways:
 
-* On any mesh it leaves out the nodes of entities *embedded* in the target
-  (a wall foot in a slab), although the target's elements use them.
-* ``partition()`` moves the mesh of each entity to new partition entities.
-  Physical groups and labels follow it, but a raw ``(dim, tag)`` or a part
-  still names the emptied entity.  And a node where partitions meet can sit
-  on an entity that is in the boundary of no partition around it.
+* It leaves out the nodes of entities *embedded* in the target, such as a wall
+  foot in a slab, although the target's elements use them.
+* ``partition()`` moves the mesh to new partition entities.  Physical groups
+  and labels follow it, but a raw ``(dim, tag)`` or a part does not.  And a
+  node where partitions meet can be on the boundary of none of them.
 
 An entity can lack elements although the mesh has its dimension: it was never
 meshed, or the ``.msh`` file it came from does not have them.  It raises
@@ -36,13 +35,9 @@ class TargetWithoutElementsWarning(UserWarning):
 class TargetMesh:
     """The mesh of targets, for one resolve.
 
-    The entities of the model are listed once, at the first lookup, however
-    many targets are looked up.  Make a new one for every resolve: it does
-    not notice a later change of the model or the mesh.
-
-    ``dts`` is a list of ``(dim, tag)``, and ``what`` names the target in the
-    errors (``"Mass target 'Slab'"``).  An entity that is not in the model
-    raises ``ValueError``.
+    It does not notice a change of the model after the first lookup.  ``dts``
+    is a list of ``(dim, tag)``, and ``what`` names the target in the messages
+    (``"Mass target 'Slab'"``).  An entity that is not in the model raises.
     """
 
     def __init__(self) -> None:
@@ -54,18 +49,15 @@ class TargetMesh:
                  dim: int) -> list[DimTag]:
         """*dts*, each followed by the partition entities cut from it.
 
-        Read the elements of dimension *dim* of a target from these.  Without
-        partitions this is *dts* as given.  Raises ``ValueError`` if the mesh
-        has dimension *dim* and an entity of that dimension has no elements,
-        unless it is a curve without length.
+        Read the elements of dimension *dim* of a target from these.  Raises
+        ``ValueError`` if the mesh has that dimension and an entity of it has
+        no elements, unless it is a curve without length.
         """
         named = self._named(dts, what)
-        if dim <= _mesh_dim():
-            for d, t in named:
-                if d == dim and not any(
-                        _meshed(*e) for e in self._own((d, t))) \
-                        and not _no_length(d, t):
-                    raise _no_elements(what, d, t)
+        for d, t in named if dim <= _mesh_dim() else ():
+            if d == dim and not _no_length(d, t) and not any(
+                    _meshed(*e) for e in self._own((d, t))):
+                raise _refusal(what, d, t)
         given = set(named)
         return [e for dt in named for e in (
             dt, *(p for p in self._own(dt)[1:] if p not in given))]
@@ -98,13 +90,12 @@ class TargetMesh:
                     blocks.extend(gmsh.model.mesh.getElements(d, t)[2])
             elif d == 0 and not len(gmsh.model.mesh.getNodes(
                     0, t, returnParametricCoord=False)[0]):
-                raise _no_elements(what, d, t)
+                raise _refusal(what, d, t)
             elif not _no_length(d, t):
                 bare.append((d, t))
         if bare:
-            have = "has" if len(bare) == 1 else "have"
-            warnings.warn(_message(what, bare, (
-                f"{have} no elements in the mesh, so nodes may be missing")),
+            warnings.warn(
+                _message(what, bare, "nodes may be missing"),
                 TargetWithoutElementsWarning, stacklevel=2)
         ids, first = np.unique(_joined(blocks), return_index=True)
         return ids[np.argsort(first)]
@@ -153,7 +144,7 @@ class TargetMesh:
                 continue
             if _no_length(d, t) and elements(_boundary([(d, t)])[0]):
                 continue
-            raise _no_elements(what, d, t)
+            raise _refusal(what, d, t)
         return [conn for blocks in read.values() for conn in blocks]
 
 
@@ -168,30 +159,25 @@ def _meshed(dim: int, tag: int) -> bool:
 
 
 def _no_length(dim: int, tag: int) -> bool:
-    """Whether this is the pole of a sphere or the tip of a cone.
-
-    Gmsh does not mesh such a curve, and its one node is its end.  A mesh read
-    from a ``.msh`` file does not show it.
-    """
+    """Whether the live geometry shows a pole of a sphere or a tip of a cone.
+    Gmsh never meshes such a curve, and its one node is its end."""
     return (dim == 1 and gmsh.model.getType(dim, tag) == "Unknown"
             and len(set(_boundary([(dim, tag)]))) == 1)
 
 
-def _no_elements(what: str, dim: int, tag: int) -> ValueError:
-    fault = ("has no node that Gmsh knows" if dim == 0 else
-             "has no elements of its own")
+def _refusal(what: str, dim: int, tag: int) -> ValueError:
     return ValueError(_message(what, [(dim, tag)], (
-        f"{fault}, so what it adds to the target is not known")))
+        "what it adds to the target is not known"), "elements" if dim else "node"))
 
 
-def _message(what: str, bare: list[DimTag], fault: str) -> str:
+def _message(what: str, bare: list[DimTag], effect: str,
+             lack: str = "elements") -> str:
     names = ", ".join(f"{_NOUN[d]} {t}" for d, t in bare[:10])
-    if len(bare) > 10:
-        names += f" and {len(bare) - 10} more"
-    text = (f"{what}: {names} {fault}. Mesh what is missing, or leave it out "
-            f"of the target. If it was read from a .msh file, save that file "
-            f"with Mesh.SaveAll set: without it, Gmsh writes only the "
-            f"elements of the physical groups, if the model has any.")
+    names += ", ..." * (len(bare) > 10)
+    text = (f"{what}: Gmsh has no {lack} for {names}, so {effect}. Mesh it, "
+            f"or leave it out of the target. If it was read from a .msh file, "
+            f"save that file with Mesh.SaveAll: without it, a model with "
+            f"physical groups loses the elements outside them.")
     if any(d == 1 for d, _ in bare):
         text += (" A curve without length, such as the pole of a sphere or "
                  "the tip of a cone, never has any: leave it out. Its node "

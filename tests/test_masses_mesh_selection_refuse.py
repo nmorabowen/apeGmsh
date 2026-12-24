@@ -21,9 +21,13 @@ from apeGmsh import apeGmsh
 from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
 from apeGmsh.assembly import Assembly
 from apeGmsh.core._compose_errors import ChainPhaseError
-from apeGmsh.core._target_mesh import TargetMesh
+from apeGmsh.core._target_mesh import TargetMesh, TargetWithoutElementsWarning
 from apeGmsh.mesh import _fem_extract
 from apeGmsh.opensees import apeSees
+
+# No test here may meet the warning, except those that expect it.
+pytestmark = pytest.mark.filterwarnings(
+    "error::apeGmsh.core._target_mesh.TargetWithoutElementsWarning")
 
 EDGE, FACE, BODY = "Edge", "Top", "Body"
 KEY = {"line": "linear_density", "surface": "areal_density",
@@ -404,88 +408,164 @@ def _reload(g, path, *, save_all=0, binary=0):
     g.model.io.load_msh(path)
 
 
-def test_a_surface_without_elements_refuses_on_a_partitioned_mesh(
-        g, tmp_path):
-    """Gmsh writes only the elements of physical groups to a .msh file.
+def _refuses(target, noun, tag):
+    lack = "node" if noun == "Point" else "elements"
+    return pytest.raises(ValueError, match="^" + re.escape(
+        f"Mass target {target!r}: Gmsh has no {lack} for {noun} {tag}, so "
+        f"what it adds to the target is not known. Mesh it, or leave it out"))
 
-    The nodes of the other faces are in the file.  A plain mesh gives them;
-    after partition() no element of the face is there to name them, and the
-    boundary of the face would give 4 corner nodes or the edges alone.
+
+@contextmanager
+def _warns(target, *names):
+    """One warning for the mass, with the names and the cure."""
+    with pytest.warns(TargetWithoutElementsWarning) as caught:
+        yield
+    text, = (str(w.message) for w in caught
+             if w.category is TargetWithoutElementsWarning)
+    assert text.startswith(
+        f"Mass target {target!r}: Gmsh has no elements for "
+        f"{', '.join(names)}, so nodes may be missing. Mesh it, or leave it "
+        f"out of the target.")
+    assert "save that file with Mesh.SaveAll" in text
+    assert ("the pole of a sphere" in text) == ("Curve" in text)
+
+
+def _gmsh_nodes(dts):
+    return sorted({int(n) for d, t in dts for n in gmsh.model.mesh.getNodes(
+        d, t, includeBoundary=True, returnParametricCoord=False)[0]})
+
+
+@pytest.mark.parametrize("binary", (0, 1), ids=("ascii", "binary"))
+def test_a_surface_without_elements_warns_on_a_plain_mesh(
+        g, tmp_path, binary):
+    """Read from a file with the elements of the solid and of one side.
+
+    Gmsh does not give the nodes of the line in the base and of the point in
+    the top, and it gives all nodes of the sides.  The mass takes what Gmsh
+    gives, and warns of both alike.  After partition() Gmsh knows neither.
     """
-    g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    _embedded(g)
+    kept, side, base = _face(0, 0), _face(0, 1), _face(2, 0)
     g.physical.add_volume([1], name=BODY)
-    g.physical.add_surface([1], name="Kept")
-    g.mesh.sizing.set_global_size(0.4)
+    g.physical.add_surface([kept], name="Kept")
     g.mesh.generation.generate(dim=3)
-    kept, lost = (_element_nodes([(2, t)], 3) for t in (1, 2))
-    _reload(g, tmp_path / "box.msh")
-    g.physical.add_surface([1, 2], name="Both")
-    assert len(gmsh.model.mesh.getElements(2, 2)[0]) == 0
-    assert _point_mass_nodes(g, tag=[(2, 2)]) == lost
+    want = {t: _element_nodes([(2, t)], 3) for t in (kept, side, base)}
+    _reload(g, tmp_path / "box.msh", binary=binary)
+    g.physical.add_surface([kept, side], name="Both")
+    assert not len(gmsh.model.mesh.getElements(2, side)[0])
+
+    assert _point_mass_nodes(g, pg="Kept") == want[kept]
+    for tag, complete in ((side, True), (base, False)):
+        target = [(2, tag)]
+        with _warns(target, f"Surface {tag}"):
+            got = _point_mass_nodes(g, tag=target)
+        assert got == _gmsh_nodes(target)
+        assert (got == want[tag]) == complete
+    with _warns("Both", f"Surface {side}"):
+        assert _point_mass_nodes(g, pg="Both") == sorted(
+            {*want[kept], *want[side]})
 
     g.mesh.partitioning.partition(2)
-    assert _point_mass_nodes(g, pg="Kept") == kept
-    for target in ({"tag": [(2, 2)]}, {"pg": "Both"}):
-        name = repr(next(iter(target.values())))
-        with pytest.raises(ValueError, match="^" + re.escape(
-                f"Mass target {name}: Surface 2 has no elements of its own")):
+    assert _point_mass_nodes(g, pg="Kept") == want[kept]
+    for target in ({"tag": [(2, side)]}, {"pg": "Both"}):
+        with _refuses(next(iter(target.values())), "Surface", side):
             _point_mass_nodes(g, **target)
 
 
-def _refuses(target, noun, tag):
-    return pytest.raises(ValueError, match="^" + re.escape(
-        f"Mass target {target!r}: {noun} {tag} has no elements of its own"))
+@pytest.fixture
+def frame(g, tmp_path):
+    """Column, beam and column, from a file with the elements of the first
+    column and the last support.  Returns the points and the lines."""
+    add = g.model.geometry
+    p = [add.add_point(*xyz) for xyz in (
+        (0, 0, 0), (0, 0, 3), (4, 0, 3), (4, 0, 0))]
+    lines = [add.add_line(*ends) for ends in zip(p, p[1:])]
+    g.physical.add_curve(lines[:1], name="Column")
+    g.physical.add_point(p[3:], name="Support")
+    g.mesh.sizing.set_global_size(0.5)
+    g.mesh.generation.generate(dim=1)
+    assert len(gmsh.model.mesh.getNodes()[0]) == 21
+    _reload(g, tmp_path / "frame.msh")
+    g.physical.add_curve(lines, name="Frame")
+    return p, lines
 
 
-@pytest.mark.parametrize("order", (1, 2))
-@pytest.mark.parametrize("recombined", (False, True), ids=("tet", "hex"))
-@pytest.mark.parametrize("binary", (0, 1), ids=("ascii", "binary"))
-def test_a_surface_without_elements_refuses_if_it_loses_embedded_nodes(
-        g, tmp_path, binary, recombined, order):
-    """A plain mesh, read from a file with the elements of the solid only.
+def test_a_curve_without_elements_warns_on_a_plain_mesh(g, frame):
+    """A reloaded frame: 8 of its 21 nodes, where main gave them silently."""
+    _, lines = frame
+    column = _element_nodes([(1, lines[0])], 1)
+    lost = [f"Curve {t}" for t in lines[1:]]
+    with _warns("Frame", *lost):
+        got = _point_mass_nodes(g, meshdim=1, pg="Frame")
+    assert got == _gmsh_nodes([(1, t) for t in lines])
+    assert len(got) == 8 and set(got) > set(column)
+    for t, name in zip(lines[1:], lost):
+        with _warns([(1, t)], name):
+            assert len(_point_mass_nodes(g, meshdim=1, tag=[(1, t)])) == 1
+    assert _point_mass_nodes(g, meshdim=1, pg="Column") == column
 
-    Gmsh does not give the nodes of the line in the base and of the point in
-    the top.  The four sides have nothing in them, and Gmsh gives all of
-    their nodes.  After the reload getEmbedded() does not name the point,
-    nor the line if the file is binary.
+    g.mesh.partitioning.partition(2)
+    with _refuses("Frame", "Curve", lines[1]):
+        _point_mass_nodes(g, meshdim=1, pg="Frame")
+
+
+def test_every_mass_warns_once(g, frame):
+    _, lines = frame
+    g.masses.point("Frame", mass=1.0)
+    g.masses.point("Column", mass=1.0)
+    g.masses.point(tag=[(1, lines[2])], mass=1.0)
+    with pytest.warns(TargetWithoutElementsWarning) as caught:
+        g.mesh.queries.get_fem_data(dim=1)
+    assert [str(w.message).split(":")[0] for w in caught
+            if w.category is TargetWithoutElementsWarning] == [
+        "Mass target 'Frame'", f"Mass target [(1, {lines[2]})]"]
+
+
+def test_a_point_without_a_node_refuses(g, frame):
+    """The beam's right end is in no element of the file, so has no node.
+
+    The column's ends have a node and no element.  After partition() Gmsh
+    does not know which node that is.
     """
-    _embedded(g)
-    g.physical.add_volume([1], name=BODY)
-    with _mesh_options(SubdivisionAlgorithm=2 if recombined else 0):
-        g.mesh.generation.generate(dim=3)
-    gmsh.model.mesh.setOrder(order)
-    lossy = {_face(2, 0), _face(2, 1)}
-    want = {t: _element_nodes([(2, t)], 3)
-            for _, t in gmsh.model.getEntities(2)}
-    _reload(g, tmp_path / "box.msh", binary=binary)
-    for tag, nodes in want.items():
-        assert len(gmsh.model.mesh.getElements(2, tag)[0]) == 0
-        target = [(2, tag)]
-        if tag in lossy:
-            with _refuses(target, "Surface", tag):
-                _point_mass_nodes(g, tag=target)
-        else:
-            assert _point_mass_nodes(g, tag=target) == nodes
+    p, _ = frame
+    pair = [(0, p[3]), (0, p[2])]
+    for target in (pair[1:], pair):  # alone, and beside one that has a node
+        with _refuses(target, "Point", p[2]) as exc:
+            _point_mass_nodes(g, meshdim=1, tag=target)
+        assert "Curve" not in str(exc.value)
+    support = _point_mass_nodes(g, meshdim=1, pg="Support")
+    assert len(support) == 1
+    with _warns([(0, p[1])], f"Point {p[1]}"):
+        assert len(_point_mass_nodes(g, meshdim=1, tag=[(0, p[1])])) == 1
+
+    g.mesh.partitioning.partition(2)
+    assert _point_mass_nodes(g, meshdim=1, pg="Support") == support
+    for t in p[1:3]:
+        with _refuses([(0, t)], "Point", t):
+            _point_mass_nodes(g, meshdim=1, tag=[(0, t)])
 
 
-def test_a_surface_that_the_file_does_not_have_refuses(g, tmp_path):
-    """Only one face was saved: the base keeps the nodes of a shared edge."""
+def test_a_surface_that_the_file_does_not_have_warns(g, tmp_path):
+    """Only one face was saved: the base keeps the nodes of a shared edge.
+    The volume is above the dimension of the mesh, and takes its faces."""
     g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
     side, base = _face(0, 0), _face(2, 0)
     g.physical.add_surface([side], name="Kept")
     g.mesh.sizing.set_global_size(0.4)
     g.mesh.generation.generate(dim=3)
+    want = _element_nodes([(2, side)], 3)
     _reload(g, tmp_path / "side.msh")
     target = [(2, base)]
-    with _refuses(target, "Surface", base):
-        _point_mass_nodes(g, meshdim=2, tag=target)
-    # the volume is above the dimension of this mesh, and takes its faces
-    with pytest.raises(ValueError, match="has no elements of its own"):
-        _point_mass_nodes(g, meshdim=2, tag=[(3, 1)])
+    with _warns(target, f"Surface {base}"):
+        got = _point_mass_nodes(g, meshdim=2, tag=target)
+    assert set(got) < set(want)
+    with _warns([(3, 1)], *(f"Surface {t}" for _, t in gmsh.model.getBoundary(
+            [(3, 1)], oriented=False) if t != side)):
+        assert _point_mass_nodes(g, meshdim=2, tag=[(3, 1)]) == want
 
 
 @pytest.mark.parametrize("n_parts", (0, 3))
-def test_a_volume_that_was_never_meshed_refuses(g, n_parts):
+def test_a_volume_that_was_never_meshed(g, n_parts):
     """Alone, and beside a meshed one that would hide it: the group has a
     volume of 2, and a volume mass on it gave 1."""
     _two_solids(g)
@@ -495,14 +575,13 @@ def test_a_volume_that_was_never_meshed_refuses(g, n_parts):
     if n_parts:
         g.mesh.partitioning.partition(n_parts)
     for name in ("Both", "bb"):
-        for verb in ("point", "volume"):
-            g.masses.mass_defs.clear()
-            if verb == "point":
-                g.masses.point(name, mass=1.0)
-            else:
-                _mass(g, verb, name)
-            with _refuses(name, "Volume", 2):
-                _masses(g)
+        g.masses.mass_defs.clear()
+        _mass(g, "volume", name)
+        with _refuses(name, "Volume", 2):
+            _masses(g)
+        with (_refuses(name, "Volume", 2) if n_parts else
+              _warns(name, "Volume 2")):
+            _point_mass_nodes(g, target=name)
     g.masses.mass_defs.clear()
     _mass(g, "volume", "b", rho=1.0)
     assert _masses(g).total_mass() == pytest.approx(1.0)
@@ -535,45 +614,48 @@ def test_a_distributed_mass_refuses_a_group_that_lacks_elements(
         assert _masses(g).total_mass() == pytest.approx(2.0)
 
 
-def test_a_curve_without_length_from_a_file(g, tmp_path):
-    """There a pole looks like a closed curve whose elements are missing.
-
-    On a plain mesh the nodes tell them apart.  partition() takes them away,
-    so the pole is refused then, and the message says what to do.
-    """
+@pytest.mark.parametrize("n_parts", (0, 2))
+def test_a_curve_without_length_from_a_file(g, tmp_path, n_parts):
+    """There a pole looks like any curve without elements, and the message
+    says what to do.  In the live model it does not refuse or warn."""
     g.model.geometry.add_sphere(0, 0, 0, 1)
-    g.model.geometry.add_cylinder(3, 0, 0, 0, 0, 1, 1)
     curves = gmsh.model.getEntities(1)
     g.mesh.sizing.set_global_size(0.5)
     g.mesh.generation.generate(dim=3)
-    sphere, circle = curves[:3], next(
-        dt for dt in curves[3:]
-        if len(set(gmsh.model.getBoundary([dt], oriented=False))) < 2)
-    want = _element_nodes(sphere, 3)
-    _reload(g, tmp_path / "all.msh", save_all=1)
-    assert _point_mass_nodes(g, tag=sphere) == want
-    for tags in (sphere, sphere[1:2]):
+    want = _element_nodes(curves, 3)
+
+    def line_mass(tags):
         g.masses.mass_defs.clear()
         _mass(g, "line", tag=tags, rho=1.0)
-        assert _masses(g).total_mass() == pytest.approx(np.pi, rel=0.05)
+        return _masses(g).total_mass()
 
-    g.mesh.partitioning.partition(2)
-    with _refuses(sphere, "Curve", 1) as exc:
-        _point_mass_nodes(g, tag=sphere)
+    assert line_mass(curves) == pytest.approx(np.pi, rel=0.05)
+    _reload(g, tmp_path / "all.msh", save_all=1)
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+        with _refuses(curves, "Curve", 1) as exc:
+            _point_mass_nodes(g, tag=curves)
+        assert "the pole of a sphere" in str(exc.value)
+    else:
+        with _warns(curves, "Curve 1", "Curve 3"):
+            assert _point_mass_nodes(g, tag=curves) == want
+    with _refuses(curves, "Curve", 1) as exc:
+        line_mass(curves)
     assert "the pole of a sphere" in str(exc.value)
-    assert _point_mass_nodes(g, tag=sphere[1:2]) == want  # the cure
+    # the cure
+    assert _point_mass_nodes(g, tag=curves[1:2]) == want
+    assert line_mass(curves[1:2]) == pytest.approx(np.pi, rel=0.05)
 
-    # a circle that did lose its elements is no pole
-    gmsh.model.mesh.unpartition()
-    solids = [t for _, t in gmsh.model.getEntities(3)]
-    g.physical.add_volume(solids, name=BODY)
-    g.physical.add_curve([2], name="Kept")
-    _reload(g, tmp_path / "some.msh")
-    g.masses.mass_defs.clear()
-    both = [sphere[1], circle]
-    _mass(g, "line", tag=both)
-    with _refuses(both, "Curve", circle[1]):
-        _masses(g)
+
+def test_a_file_with_all_elements_gives_no_warning(g, tmp_path):
+    """Mesh.SaveAll, the cure in the message: all nodes, embedded ones too."""
+    _embedded(g)
+    g.physical.add_volume([1], name=BODY)
+    g.mesh.generation.generate(dim=3)
+    want = {dt: _element_nodes([dt], 3) for dt in gmsh.model.getEntities()}
+    _reload(g, tmp_path / "all.msh", save_all=1)
+    for dt, nodes in want.items():
+        assert _point_mass_nodes(g, tag=[dt]) == nodes
 
 
 @pytest.mark.parametrize("n_parts", (0, 2))

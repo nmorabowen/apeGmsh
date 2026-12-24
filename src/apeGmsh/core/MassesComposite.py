@@ -209,9 +209,13 @@ class MassesComposite(_DeclarationsMixin):
 
     A ``KeyError`` is raised if no source has the name, and a
     ``ValueError`` if the target has no mesh nodes or elements to take
-    the mass, if one of its entities was never meshed or lost its
-    elements in a ``.msh`` file, or if a raw tag is not in the model.
-    Both come from :meth:`Mesh.queries.get_fem_data`; an unknown name
+    the mass, if a raw tag is not in the model, or if one of the
+    entities has no elements although the mesh has its dimension (never
+    meshed, or not in the ``.msh`` file that was read).  In that last
+    case :meth:`point` raises only on a partitioned mesh, or for a point
+    without a node.  Otherwise it takes the nodes that Gmsh gives and
+    warns with ``TargetWithoutElementsWarning`` that some may be missing.
+    Both errors come from :meth:`Mesh.queries.get_fem_data`; an unknown name
     also stops :meth:`Mesh.generation.generate`.  In a session loaded
     with ``apeGmsh.from_h5`` the mesh already exists, so :meth:`point`
     raises both at the call.
@@ -281,7 +285,11 @@ class MassesComposite(_DeclarationsMixin):
 
         On a physical group, a label or a raw tag these are the nodes of
         the target's elements: on its boundary, inside, and on lines or
-        points embedded in it.
+        points embedded in it.  An entity without elements gives the nodes
+        that Gmsh knows, with a ``TargetWithoutElementsWarning``; on a
+        partitioned mesh it raises, and so does a point without a node.
+        On a part given by name they are the mesh nodes in its bounding box,
+        and elements are not checked.
 
         The same scalar ``mass`` (and optional rotational inertia
         triple) is applied to every targeted node. Useful for
