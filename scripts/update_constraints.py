@@ -63,7 +63,7 @@ def render(pins: dict[str, tuple[str, str]], source: str) -> str:
         "# Applied to every pip install in tests.yml through PIP_CONSTRAINT.\n"
         "# Do not edit by hand: python scripts/update_constraints.py --run <canary run id>\n"
         f"# Source: {source}\n"
-        "# User-facing caps (e.g. PySide6<6.12) live in pyproject.toml; this file\n"
+        "# User-facing bounds (e.g. mcp>=1.2) live in pyproject.toml; this file\n"
         "# only pins what the green run resolved under them.\n"
     )
     body = "".join(f"{d}=={v}\n" for _, (d, v) in sorted(pins.items()))

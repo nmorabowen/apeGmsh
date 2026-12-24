@@ -4,7 +4,7 @@
 
 import type { ThemeMode } from "../../theme/tokens.ts";
 import type { CameraPose } from "./camera.ts";
-import type { ClipPlane } from "./clip.ts";
+import type { BuildingView, ClipPlane } from "./clip.ts";
 import type { ContourCmap, ContourRange, ContourSource, GaussMode, UnitDisplay } from "./contour.ts";
 import type { PhaseKey, Pick, UnitSystemId } from "./model.ts";
 import type { CompareUserPick } from "./variants.ts";
@@ -62,7 +62,8 @@ export interface ViewMemo {
     targetUnits: UnitDisplay;
   };
   deform: { on: boolean; scale: number; ghost: boolean };
-  clip: { planes: readonly ClipPlane[]; applyCuts: boolean; showGizmos: boolean; cutFace: boolean };
+  /** ADR 0143 S3: with the building view (its cut, carried by the view that makes it) and the card's Show grid */
+  clip: { planes: readonly ClipPlane[]; applyCuts: boolean; showGizmos: boolean; cutFace: boolean; view: BuildingView | null; showGrid: boolean };
   lineDiagram: boolean;
   loads: boolean;
   camera: CameraPose | null;

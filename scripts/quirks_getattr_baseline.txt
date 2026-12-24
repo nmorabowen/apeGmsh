@@ -21,14 +21,6 @@ src/apeGmsh/mesh/_femdata_h5_io.py::_names
 src/apeGmsh/mesh/_mesh_queries.py::_fem_from_h5
 src/apeGmsh/mesh/_mesh_queries.py::_fem_is_fresh
 src/apeGmsh/opensees/_internal/build/pg_expand.py::_groups
-src/apeGmsh/studio/_host.py::_rebuild_scene
-src/apeGmsh/studio/_host.py::_win
-src/apeGmsh/viewers/data/_elements.py::_module_label
-src/apeGmsh/viewers/data/_elements.py::_partitions
-src/apeGmsh/viewers/data/_h5_probe.py::_element_reads_fem_keyed
-src/apeGmsh/viewers/data/_h5_probe.py::_model_path
-src/apeGmsh/viewers/data/_nodes.py::_module_label
-src/apeGmsh/viewers/session/_realize.py::_reader
 src/apeGmsh/viz/Inspect.py::_directives
 
 # getattr-undefined: nothing in src/apeGmsh defines the name (34).
@@ -48,16 +40,5 @@ src/apeGmsh/opensees/emitter/live.py::ladrunoProjectionTieForce
 src/apeGmsh/opensees/emitter/live.py::modalResponseHistory
 src/apeGmsh/opensees/emitter/live.py::randomResponse
 src/apeGmsh/opensees/emitter/live.py::steadyStateDynamics
-src/apeGmsh/results/session/__main__.py::as_json
 src/apeGmsh/results/transcoders/_recorder.py::element_end_coords
 src/apeGmsh/viewers/__main__.py::as_json
-src/apeGmsh/viewers/backends/_pyvista_pick.py::GetDataSet
-src/apeGmsh/viewers/core/entity_registry.py::cell_connectivity
-src/apeGmsh/viewers/core/entity_registry.py::regular_faces
-src/apeGmsh/viewers/model_viewer.py::mass_type
-src/apeGmsh/viewers/ui/theme_editor_dialog.py::currentText
-src/apeGmsh/viewers/ui/theme_editor_dialog.py::isChecked
-src/apeGmsh/viewers/ui/theme_editor_dialog.py::setChecked
-src/apeGmsh/viewers/ui/theme_editor_dialog.py::setCurrentText
-src/apeGmsh/viewers/ui/theme_editor_dialog.py::setText
-src/apeGmsh/viewers/ui/theme_editor_dialog.py::setValue

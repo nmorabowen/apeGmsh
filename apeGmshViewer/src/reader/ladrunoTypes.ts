@@ -1,15 +1,9 @@
-// The `.ladruno` reader's internal tree types, its error classes, its H5T class codes and its result
-// interfaces, moved out of reader/ladruno.ts unchanged (VR4-c, #3215). Imports nothing from
-// ladruno.ts: depcruise no-circular counts `import type` too.
+// The `.ladruno` reader's internal tree types, its error classes and its result interfaces, moved
+// out of reader/ladruno.ts unchanged (VR4-c, #3215); the H5T class codes are reader/h5util.ts
+// (VR5-a, #3254). Imports nothing from ladruno.ts: depcruise no-circular counts `import type` too.
 
 import type { LineStationComponent } from "../schema/lineStation.ts";
 import type { LocalAxesSource } from "./ladrunoLocalAxes.ts";
-
-export const H5T_INTEGER = 0;
-export const H5T_FLOAT = 1;
-export const H5T_STRING = 3;
-/** HDF5 `H5T_CSET_UTF8`; h5wasm reports it as `metadata.cset` (`H5T_CSET_ASCII` is 0). */
-export const H5T_CSET_UTF8 = 1;
 
 export type LadrunoErrorKind = "open" | "generator" | "format_version" | "layout" | "dtype" | "unsupported" | "argument";
 

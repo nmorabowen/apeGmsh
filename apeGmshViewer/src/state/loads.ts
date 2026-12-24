@@ -10,9 +10,10 @@
 import { elementTransformVecxzFromState } from "./lineDiagram.ts";
 import { evaluatePatternFactor } from "./timeSeries.ts";
 import type { DeclPath, DefObject, Definitions, State } from "./types.ts";
-import { collectResolvedPatterns, isNonBeamTarget, joinNotices, nodesPerElement, parsedMemo, sameKey, seriesNotice, skippedBeamNotice, undrawnNotice, type LoadsSummary } from "./loadsCore.ts";
+import { collectResolvedPatterns, isNonBeamTarget, joinNotices, nodesPerElement, seriesNotice, skippedBeamNotice, undrawnNotice, type LoadsSummary } from "./loadsCore.ts";
+import { memoSelector } from "./memo.ts";
 
-export { ARROW_STRIDE, ARROW, ANCHOR, BAR, COMB_STRIDE, THIN_LEVELS, pushArrowToPoint, thinningLevels, thinningLevelsByNode, expandArrows, buildNodeCoordsMap, buildLoads3D } from "./loadArrows.ts";
+export { ARROW_STRIDE, ARROW, ANCHOR, BAR, COMB_STRIDE, THIN_LEVELS, pushArrowToPoint, thinningLevels, thinningLevelsByNode, expandArrows, buildLoads3D } from "./loadArrows.ts";
 export type { GlyphBuffers, Vec3, Loads3DGeometry, BuildLoads3DOptions } from "./loadArrows.ts";
 export { reactionComponentsOf, reactionMomentComponentsOf, REACTION_FLOOR, buildReactions3D } from "./reactions.ts";
 export type { Reactions3D } from "./reactions.ts";
@@ -39,7 +40,19 @@ export function evaluatePatternSeriesFactor(defs: Definitions | null, pat: DefOb
   return res.factor;
 }
 
-let summaryMemo: { key: readonly unknown[]; summary: Omit<LoadsSummary, "time"> } | null = null;
+/**
+ * A step that leaves every series factor alone leaves the summary alone, but for its time.
+ * `reads` names every part of the State `loadsSummaryOf` reads (it carries them): the key is
+ * built on them, and test/state/memo.test.ts fails when the selector reads a part missing from it.
+ */
+const summaryOf = memoSelector(
+  (s: State, resolved: ReturnType<typeof collectResolvedPatterns>) => {
+    const { contour: c } = s;
+    return [resolved.parsed, resolved.activeStageLabel, c.declaredUnits, c.sourceUnits, c.targetUnits, ...resolved.patterns.flatMap((p) => [p.entry.seriesFactor, p.entry.seriesRefusal])];
+  },
+  (_key, s, resolved) => summarize(s, resolved),
+  { name: "loadsSummaryOf", reads: ["blocks", "contour", "decls", "definitions", "loads", "ndm", "neutralLoads", "phase", "results", "sequence", "stage"] },
+);
 
 /**
  * Pure summary of all load patterns and neutral load cases in `s`, their active
@@ -48,12 +61,9 @@ let summaryMemo: { key: readonly unknown[]; summary: Omit<LoadsSummary, "time"> 
  */
 export function loadsSummaryOf(s: State): LoadsSummary {
   const resolved = collectResolvedPatterns(s);
-  const { contour: c } = s;
-  // A step that leaves every series factor alone leaves the summary alone, but for its time.
-  const key = [parsedMemo!.patterns, resolved.activeStageLabel, c.declaredUnits, c.sourceUnits, c.targetUnits, ...resolved.patterns.flatMap((p) => [p.entry.seriesFactor, p.entry.seriesRefusal])];
-  if (!summaryMemo || !sameKey(summaryMemo.key, key)) summaryMemo = { key, summary: summarize(s, resolved) };
-  return { ...summaryMemo.summary, time: resolved.time };
+  return { ...summaryOf(s, resolved), time: resolved.time };
 }
+loadsSummaryOf.reads = summaryOf.reads;
 
 function summarize(s: State, resolved: ReturnType<typeof collectResolvedPatterns>): Omit<LoadsSummary, "time"> {
   const { patterns, activeStageIndex, activeStageLabel, units } = resolved;
@@ -141,26 +151,6 @@ function summarize(s: State, resolved: ReturnType<typeof collectResolvedPatterns
     if (s.loads.showElementLoads) {
       elementLoads += p.counts.elementLoads;
       for (const el of pat.elementLoads) {
-        if (el.kind === "beamUniform") {
-          beamUniform++;
-          const rawMag = el.globalVector
-            ? Math.max(Math.hypot(...el.globalVector), el.globalVectorEnd ? Math.hypot(...el.globalVectorEnd) : 0)
-            : Math.max(Math.hypot(el.wy, el.wz, el.wx), el.localEnd ? Math.hypot(...el.localEnd) : 0);
-          const conv = rawMag * Math.abs(factor) * units.beamLoad.factor;
-          if (conv > peakBeamUniform) peakBeamUniform = conv;
-        } else if (el.kind === "beamPoint") {
-          beamPoint++;
-          const rawMag = Math.hypot(el.wy, el.wz, el.wx);
-          const conv = rawMag * Math.abs(factor) * units.force.factor;
-          if (conv > peakBeamPoint) peakBeamPoint = conv;
-        } else {
-          surfacePressure++;
-          const rawMag = el.globalVector
-            ? Math.hypot(el.globalVector[0], el.globalVector[1], el.globalVector[2])
-            : Math.abs(el.pressure);
-          const conv = rawMag * Math.abs(factor) * units.surfacePressure.factor;
-          if (conv > peakSurfacePressure) peakSurfacePressure = conv;
-        }
         const targetDecls: DeclPath[] = [];
         for (const eid of el.elementIds) {
           const decl =
@@ -182,6 +172,36 @@ function summarize(s: State, resolved: ReturnType<typeof collectResolvedPatterns
           skipTarget(p.title, "element load on no element in the mesh");
         } else if (el.kind === "bodyForce" && targetDecls.some((dp) => nodesPerElement(s, dp) < 3)) {
           skipTarget(p.title, "bodyForce on a line element");
+        } else if (el.kind === "surfacePressure" && targetDecls.some((dp) => nodesPerElement(s, dp) < 3)) {
+          // The arrows place a pressure on a face (tris, else 3+ nodes): a line element gets none.
+          skipTarget(p.title, "surfacePressure on a line element");
+          const faces = targetDecls.filter((dp) => nodesPerElement(s, dp) >= 3);
+          targetDecls.length = 0;
+          targetDecls.push(...faces);
+        }
+        // A row the arrows skip on every target (the rule above) draws nothing, so it is
+        // neither counted nor in the peak: it reaches the panel as the notice only (#3181).
+        if (targetDecls.length > 0) {
+          if (el.kind === "beamUniform") {
+            beamUniform++;
+            const rawMag = el.globalVector
+              ? Math.max(Math.hypot(...el.globalVector), el.globalVectorEnd ? Math.hypot(...el.globalVectorEnd) : 0)
+              : Math.max(Math.hypot(el.wy, el.wz, el.wx), el.localEnd ? Math.hypot(...el.localEnd) : 0);
+            const conv = rawMag * Math.abs(factor) * units.beamLoad.factor;
+            if (conv > peakBeamUniform) peakBeamUniform = conv;
+          } else if (el.kind === "beamPoint") {
+            beamPoint++;
+            const rawMag = Math.hypot(el.wy, el.wz, el.wx);
+            const conv = rawMag * Math.abs(factor) * units.force.factor;
+            if (conv > peakBeamPoint) peakBeamPoint = conv;
+          } else {
+            surfacePressure++;
+            const rawMag = el.globalVector
+              ? Math.hypot(el.globalVector[0], el.globalVector[1], el.globalVector[2])
+              : Math.abs(el.pressure);
+            const conv = rawMag * Math.abs(factor) * units.surfacePressure.factor;
+            if (conv > peakSurfacePressure) peakSurfacePressure = conv;
+          }
         }
         if (
           !is2D &&

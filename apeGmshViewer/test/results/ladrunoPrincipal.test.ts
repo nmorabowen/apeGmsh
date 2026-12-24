@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ARROW, ARROW_STRIDE } from "../../src/state/loads.ts";
+import { shownRuleOf } from "../../src/state/kernels/visible.ts";
 import { buildPrincipal3D, principalPointsOf, principalTensors } from "../../src/state/principal.ts";
 import { eigenSym3, tensorFields } from "../../src/state/tensor.ts";
 import { gaussBasePositions } from "../../src/state/gaussPoints.ts";
@@ -33,7 +34,7 @@ test("oracle: each Gauss point's principal values and directions equal Python's 
       const field = tensorFields(s.results!.stages[0]!.gauss).find((f) => f.family === frame.family)!;
       assert.ok(field, `a ${frame.family} field`);
       assert.deepEqual(field.refused, []);
-      const points = principalPointsOf(s, h.blobs, field)!;
+      const points = principalPointsOf(s, h.blobs, field, shownRuleOf(s))!;
       assert.equal(points.layout.count, frame.points.length);
       // The app's points are element-major, Python's slab Gauss-point-major: match them by element and natural coordinates.
       const g = s.results!.stages[0]!.gauss.find((x) => x.id === field.groups[0]!.id)!;
@@ -66,7 +67,7 @@ test("the arrows: tail-anchored at the points, two per principal on an axis, the
     h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 1 } });
     const s = h.store.get();
     const field = tensorFields(s.results!.stages[0]!.gauss).find((f) => f.family === "stress")!;
-    const points = principalPointsOf(s, h.blobs, field)!;
+    const points = principalPointsOf(s, h.blobs, field, shownRuleOf(s))!;
     const step = h.host.readStep({ path: s.results!.path, stage: s.results!.stages[0]!.id, step: 1, seq: 1, tensor: field.components });
     assert.ok(step.ok);
     if (!step.ok) return;

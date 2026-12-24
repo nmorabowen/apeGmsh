@@ -6,8 +6,7 @@
 // owned_element_ids or remove_element.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import * as h5wasm from "h5wasm/node";
@@ -16,12 +15,13 @@ import { openLineage, openStageElements } from "../../src/main/loader/zones.ts";
 import { openModel } from "../../src/reader/node.ts";
 import { partialOf, type ResultsH5 } from "../../src/reader/results.ts";
 import { MODEL, RESULTS } from "../results/staged.ts";
+import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
 const host = () => new ResultsHost(h5wasm as unknown as ResultsH5, h5wasm.ready);
 
 function edited(src: string, edit: (f: h5wasm.File) => void): string {
-  const p = join(mkdtempSync(join(tmpdir(), "agv-v4b-")), src.split(/[\\/]/).pop()!);
+  const p = join(tempDir("agv-v4b-"), src.split(/[\\/]/).pop()!);
   copyFileSync(src, p);
   const f = new h5wasm.File(p, "a");
   try {
@@ -89,7 +89,7 @@ test("partial writes: no results_hash, or no /meta/lineage at 1.1.0, opens read-
 const SMALL = RESULTS.replace(/staged_activation\.results\.h5$/, "results_small.h5");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 function scratchCopy(src: string): string {
-  const p = join(mkdtempSync(join(tmpdir(), "agv-v4b-lock-")), "run.results.h5");
+  const p = join(tempDir("agv-v4b-lock-"), "run.results.h5");
   copyFileSync(src, p);
   return p;
 }
@@ -146,7 +146,7 @@ test("an in-place rewrite under an open handle is caught before the read (size/m
 const LADRUNO = RESULTS.replace(/staged_activation\.results\.h5$/, "ladruno_frame3d.ladruno");
 const LADRUNO_UNSTAMPED = RESULTS.replace(/staged_activation\.results\.h5$/, "ladruno_truss2d.ladruno");
 function scratchLadruno(src: string, name = "run.ladruno"): string {
-  const p = join(mkdtempSync(join(tmpdir(), "agv-v4l-")), name);
+  const p = join(tempDir("agv-v4l-"), name);
   copyFileSync(src, p);
   return p;
 }
@@ -330,7 +330,7 @@ test("shared namespace: a .ladruno opened with a .results.h5 beside it reads onl
 });
 
 test("a truncated results file is a refusal answer, never a crash", async () => {
-  const p = join(mkdtempSync(join(tmpdir(), "agv-v4b-")), "cut.results.h5");
+  const p = join(tempDir("agv-v4b-"), "cut.results.h5");
   writeFileSync(p, readFileSync(RESULTS).subarray(0, 4096));
   const a = await host().open(p);
   assert.equal(a.ok, false);

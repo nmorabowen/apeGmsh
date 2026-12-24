@@ -7,7 +7,8 @@
 
 import type { BlobStore } from "./blobs.ts";
 import { rampT, sampleCmap } from "./contour.ts";
-import { cellOfDecl, GaussLayoutBuilder, shownElementOf, type GaussLayout } from "./gaussPoints.ts";
+import { cellOfDecl, GaussLayoutBuilder, type GaussLayout } from "./gaussPoints.ts";
+import type { ShownRule } from "./shownRule.ts";
 import { ANCHOR, ARROW, ARROW_STRIDE, BAR, thinningLevels } from "./loads.ts";
 import { assembleTensor, eigenSym3, type TensorField, type Vec3 } from "./tensor.ts";
 import type { ContourCmap, PrincipalHead, State } from "./types.ts";
@@ -23,14 +24,14 @@ export interface PrincipalPoints {
 
 /**
  * Where the field's Gauss points sit (state/gaussPoints.ts, as the Gauss
- * markers place them), hidden and inactive elements left out, and which value
+ * markers place them), the elements `shown` leaves out left out, and which value
  * each point reads. A group the file does not place is refused by name.
  */
-export function principalPointsOf(s: State, blobs: BlobStore, field: { readonly groups: readonly { readonly id: string }[] }): PrincipalPoints | null {
+export function principalPointsOf(s: State, blobs: BlobStore, field: { readonly groups: readonly { readonly id: string }[] }, shown: ShownRule): PrincipalPoints | null {
   const at = s.phase.at;
   const stage = at?.kind === "results" ? s.results?.stages[at.stage] : undefined;
   if (!stage || !s.mesh) return null;
-  const b = new GaussLayoutBuilder(cellOfDecl(s.decls, s.blocks, blobs), shownElementOf(s));
+  const b = new GaussLayoutBuilder(cellOfDecl(s.decls, s.blocks, blobs), (p) => shown.has(p));
   const group: number[] = [], row: number[] = [];
   field.groups.forEach((fg, gi) => {
     const g = stage.gauss.find((x) => x.id === fg.id);

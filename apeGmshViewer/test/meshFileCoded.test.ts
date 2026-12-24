@@ -110,7 +110,7 @@ function synthetic(blocks: Omit<ElementBlock, "ids" | "connectivity">[]): ModelF
     path: "synthetic.h5", sizeBytes: 0, neutralVersion: "2.35.0", meta: {},
     nodeIds: new Float64Array(ids), nodeCoords: new Float64Array(xyz),
     blocks: blocks.map((b, i) => ({ ...b, ids: new Float64Array([i + 1]), connectivity: new Float64Array(ids.slice(0, b.npe)) })),
-    physicalGroups: [], labels: [], opensees: null, sequence: { status: "absent" }, warnings: [], readMs: 0,
+    physicalGroups: [], labels: [], opensees: null, sequence: { status: "absent" }, building: { status: "absent" }, warnings: [], readMs: 0,
   };
 }
 

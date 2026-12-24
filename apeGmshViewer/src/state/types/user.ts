@@ -273,8 +273,8 @@ export type CombinationRead =
  * VU16 (ADR 0130 D7): what the app read for the user result picked
  * (`ContourSource` `user`), under `key` (selectors `userResultRequestOf`):
  * being read, its column's range, main's refusal (`stale` carries A6's
- * reason), or what the read raised. The values stay in renderer/contour.ts
- * `userResultHeld`, as a results step's stay in the effects. `read` counts the
+ * reason), or what the read raised. The values stay in the feed (renderer/contour.ts
+ * `UserResultFeed.held`), as a results step's stay in the effects. `read` counts the
  * feed's reads, so a re-read under the same key recolours.
  */
 export type UserResultRead =

@@ -1,7 +1,8 @@
 // INFO/PROVENANCE (schema §7b.1) reading, moved out of reader/ladruno.ts unchanged (VR4-c, #3215).
 
 import type { UnitSystemId } from "../state/types.ts";
-import { H5T_CSET_UTF8, H5T_STRING, type LAttr, type LadrunoLineage } from "./ladrunoTypes.ts";
+import { H5T_CSET_UTF8, H5T_STRING } from "./h5util.ts";
+import type { LAttr, LadrunoLineage } from "./ladrunoTypes.ts";
 
 /**
  * The consumer-owned attributes of schema §7b.1, in its order, then

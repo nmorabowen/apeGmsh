@@ -1316,6 +1316,35 @@ class ElementResultsComposite(_SelectionMixin, _ElementGeometryMixin):
         )
         return read(sid, element_ids=eids)
 
+    def active(
+        self,
+        *,
+        pg: str | Iterable[str] | None = None,
+        label: str | Iterable[str] | None = None,
+        selection: str | Iterable[str] | None = None,
+        ids: Iterable[int] | ndarray | None = None,
+        time: TimeSlice = None,
+        stage: str | None = None,
+    ):
+        """Per-step FE element ``ACTIVE`` mask from ``RESULTS/ON_ELEMENTS/ACTIVE``.
+
+        Returns an :class:`~apeGmsh.results.ElementActiveSlab` (``uint8``
+        ``(T, E)``, ``1`` = active, ``0`` = deactivated/converted) from a
+        minor-4 results stage recorded with ``-active`` or mixed FE+AEM
+        (ADR 0142 Slice 5).
+        """
+        read = getattr(self._r._reader, "read_element_active", None)
+        if read is None:
+            raise TypeError(
+                "results.elements.active(...) requires a reader that supports "
+                "RESULTS/ON_ELEMENTS/ACTIVE (minor >= 4)."
+            )
+        sid = self._r._resolve_stage(stage)
+        eids = self._resolve_element_ids(
+            pg=pg, label=label, selection=selection, ids=ids,
+        )
+        return read(sid, element_ids=eids, time_slice=time)
+
 
 # =====================================================================
 # Gauss points

@@ -21,7 +21,7 @@ from .._kernel.defs.rebar import (
     TieLayout, Vec3, _validate_bundle,
 )
 from .._kernel.records._rebar import RebarElementRecord
-from ..core._compose_errors import chain_phase_guard
+from ..core._compose_errors import chain_phase_guard, raise_if_no_live_kernel
 from ..core._declarations import _DeclarationsMixin
 from ..core._helpers import resolve_to_tags
 from ._geometry import hook_primitives, outward_tangent
@@ -1072,7 +1072,6 @@ class RebarComposite(_DeclarationsMixin):
         are read here (a Line3 keeps its corner nodes). No-op when nothing
         opted in.
         """
-        from ..core._compose_errors import raise_if_no_live_kernel
         raise_if_no_live_kernel(
             self._parent, "g.rebar.resolve()",
             alternative=(

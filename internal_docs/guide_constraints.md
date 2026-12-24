@@ -436,13 +436,12 @@ g.constraints.tied_contact(
 More robust than `tie` for large non-matching meshes because it checks
 projections in both directions.
 
-**`mortar`** — **deprecated alias, and not the integral mortar.** Since ADR
-0073 `g.constraints.mortar(...)` is a thin alias for
-`contact(formulation="mortar", tie=True)`: the fork's ALM-penalty
-segment-to-segment contact-tie. It warns, returns a `ContactDef`, and
-resolves onto `fem.elements.contacts` — the serial-only contact subsystem
-emitted by `emit_contacts` — not onto the MP-constraint channels. Call
-`contact()` directly instead.
+**Mortar contact-tie** (ADR 0073), and not the integral mortar.
+`g.constraints.contact(master, slave, formulation="mortar", tie=True,
+eps_n="auto", outward=...)` is the fork's ALM-penalty segment-to-segment
+contact-tie. It returns a `ContactDef` and resolves onto
+`fem.elements.contacts`, the serial-only contact subsystem emitted by
+`emit_contacts`, not onto the MP-constraint channels.
 
 It is also the wrong tool for a permanent bond. A contact-tie is enforced by
 penalty/augmentation, so the gap is driven toward zero but never reaches it;
@@ -479,7 +478,7 @@ segment-to-segment augmented Lagrange: both sides are faceted and the interface
 is integrated over the facet overlaps — the accuracy lane for non-matching
 meshes. `tie=True` (mortar only) freezes the pair into a permanent
 *contact-tie*; for a plain permanent bond prefer `tie(method="mortar",
-enforce="equation")` from Level 3, for the reasons under **`mortar`** above.
+enforce="equation")` from Level 3, for the reasons under **Mortar contact-tie** above.
 
 Contact does not land on the MP-constraint channels. It resolves *additively*
 onto `fem.elements.contacts` (and `fem.elements.contact_planes`) — a separate
@@ -783,8 +782,8 @@ three `enforce=` routes and the H5 schema are untouched.
 serial-only subsystem emitted by `emit_contacts`, not the MP-constraint
 channels. `ContactRecord.master_nps` is the dimension discriminator: 3 or 4
 for a 3D tri/quad facet set, **2** for a 2D chained line segment
-(`ContactRecord.ndm` is derived from it, never stored). `mortar` lands there
-too, as a deprecated alias for the fork contact-tie.
+(`ContactRecord.ndm` is derived from it, never stored). The mortar
+contact-tie (`formulation="mortar", tie=True`) lands there too.
 
 
 ## 5. Consuming constraints in a solver
@@ -871,7 +870,7 @@ with ops.stage(name="install_lining") as s:
 Available CLAIM verbs on `_StageBuilder`: `s.embedded`, `s.tie`,
 `s.distributing`, `s.equal_dof`, `s.rigid_link`,
 `s.rigid_diaphragm`, `s.kinematic_coupling`, `s.node_to_surface`,
-`s.node_to_surface_spring`. `s.tied_contact` and `s.mortar` are
+`s.node_to_surface_spring`. `s.tied_contact` is
 deferred — see [_DEFERRED.md](https://github.com/nmorabowen/apeGmsh/blob/main/src/apeGmsh/opensees/architecture/_DEFERRED.md).
 Forgetting to claim is caught at build time by the V1 ownership-
 tier validator with an actionable offender list.
@@ -889,7 +888,7 @@ ADR 0034 §5a "Stage-bound constraints via CLAIM-by-name".
   mismatch automatically.
 - **Reach for `tie(method="mortar")` when the two sides differ in element
   order** — collocation over-constrains the quadratic side. Don't reach for
-  `g.constraints.mortar()`: it is a deprecated alias for the contact-tie,
+  `contact(formulation="mortar", tie=True)`: it is the penalty contact-tie,
   not the integral mortar.
 - **Check `phantom_nodes()`** — if you have `node_to_surface` constraints,
   phantom nodes must be created in the solver before emitting constraints.

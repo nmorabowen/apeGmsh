@@ -53,6 +53,7 @@
 // imports nothing from ladruno.ts.
 
 import { quaternionToZRec } from "../schema/lineStation.ts";
+import { indexOfSorted } from "../mesh/numeric.ts";
 import { uniqueElementIds } from "./ladrunoChecks.ts";
 
 // The quaternion's z row is src/schema/lineStation.ts (VR3-e, #3190); this path keeps the name.
@@ -262,25 +263,12 @@ export interface ResolvedLocalAxes {
   sources: (LocalAxesSource | null)[];
 }
 
-/** `ids` sorted ascending with each repeat dropped, as a new typed array: the id lookup a Set would be, past V8's 2^24 cap (search it with rowOf). */
+/** `ids` sorted ascending with each repeat dropped, as a new typed array: the id lookup a Set would be, past V8's 2^24 cap (search it with indexOfSorted). */
 export function sortedUniqueIds(ids: ArrayLike<number>): Float64Array {
   const sorted = Float64Array.from(ids).sort();
   let u = 0;
   for (let i = 0; i < sorted.length; i++) if (u === 0 || sorted[i] !== sorted[u - 1]) sorted[u++] = sorted[i]!;
   return sorted.slice(0, u);
-}
-
-/** The index of `n` in the ascending `sorted`, or -1 (a binary search). */
-export function rowOf(sorted: Float64Array, n: number): number {
-  let [lo, hi] = [0, sorted.length - 1];
-  while (lo <= hi) {
-    const mid = (lo + hi) >>> 1;
-    const v = sorted[mid]!;
-    if (v === n) return mid;
-    if (v < n) lo = mid + 1;
-    else hi = mid - 1;
-  }
-  return -1;
 }
 
 /**
@@ -315,7 +303,7 @@ export function resolveLocalAxes(groups: readonly FrameRows[], elementIds?: Arra
     const g = groups[gi]!;
     for (let i = 0; i < g.ids.length; i++, r++) {
       if (!decodes[r]) continue;
-      const k = rowOf(ids, g.ids[i]!);
+      const k = indexOfSorted(ids, g.ids[i]!);
       winGroup[k] = gi;
       winRow[k] = i;
     }
@@ -327,7 +315,7 @@ export function resolveLocalAxes(groups: readonly FrameRows[], elementIds?: Arra
   const hasRecorded = new Uint8Array(count);
   const sources: (LocalAxesSource | null)[] = new Array(count).fill(null);
   for (let k = 0; k < count; k++) {
-    const j = elementIds ? rowOf(ids, outIds[k]!) : k;
+    const j = elementIds ? indexOfSorted(ids, outIds[k]!) : k;
     const g = j < 0 ? null : groups[winGroup[j]!]!;
     const decoded = g ? decodeLocalAxesRow(g.raw, winRow[j]! * g.cols, g.cols) : null;
     quaternions.set(decoded?.quat ?? [1, 0, 0, 0], k * 4);
@@ -351,7 +339,7 @@ export function stationLocalAxes(
   const zRec = new Float64Array(n * 3).fill(Number.NaN);
   const sources: (LocalAxesSource | null)[] = new Array(n).fill(null);
   for (let i = 0; i < n; i++) {
-    const idx = rowOf(recorded.elementIds, elementIndex[i]!);
+    const idx = indexOfSorted(recorded.elementIds, elementIndex[i]!);
     if (idx < 0 || !recorded.hasRecorded[idx]) continue;
     quats.set(recorded.quaternions.subarray(idx * 4, idx * 4 + 4), i * 4);
     zRec.set(recorded.zRec.subarray(idx * 3, idx * 3 + 3), i * 3);

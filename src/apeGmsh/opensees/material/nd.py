@@ -24,6 +24,7 @@ The Tcl signatures these classes emit:
 from __future__ import annotations
 
 import math
+import numbers
 import warnings
 from dataclasses import dataclass
 import re
@@ -2846,6 +2847,21 @@ class ASDConcrete3D(NDMaterial):
     auto_regularize
         Emit ``-autoRegularization $lch_ref`` (default ``True``). Disable
         only to deliberately opt out of mesh regularization.
+    crack_planes
+        ``(nct, ncc, smoothing_angle)`` for ``-crackPlanes $nct $ncc
+        $smoothingAngle``: anisotropic damage memory. With it, the
+        equivalent strain driving tension (``nct``) and compression
+        (``ncc``) damage is stored per crack-plane normal instead of as one
+        isotropic scalar, so a crack opened in one direction does not soften
+        an orthogonal one. ``nct``/``ncc`` are the number of subdivisions
+        per 90 degrees of the hemisphere of sampled normals (``n`` gives
+        ``2n(2n-1)+1`` normals; ``0`` keeps that side isotropic, the
+        parser default). ``smoothing_angle`` (degrees, parser default
+        ``45``) spreads an update to the normals within that angle of the
+        current one. Integers ``>= 0`` and a finite angle ``>= 0`` (the
+        C++ silently clamps negative counts to 0 and takes ``abs`` of the
+        angle, so a sign there is a mistake and is refused). ``None``
+        (default) emits no flag.
     ft, Gf
         Provenance from :meth:`from_fc` (tensile strength, tensile fracture
         energy per area) — used by :meth:`l_max` / :meth:`check_element_size`.
@@ -2878,6 +2894,7 @@ class ASDConcrete3D(NDMaterial):
     ft: float | None = None
     Gf: float | None = None
     tangent: str = "secant"
+    crack_planes: tuple[int, int, float] | None = None
 
     _TANGENTS: ClassVar[frozenset[str]] = frozenset({"secant", "numerical"})
 
@@ -2902,6 +2919,7 @@ class ASDConcrete3D(NDMaterial):
         implex: bool = False,
         implex_alpha: float = 1.0,
         tangent: str = "secant",
+        crack_planes: tuple[int, int, float] | None = None,
     ) -> "ASDConcrete3D":
         """Build from the STKO ``ASDConcrete3D`` preset parameters.
 
@@ -2971,6 +2989,7 @@ class ASDConcrete3D(NDMaterial):
             Ce=tuple(Ce), Cs=tuple(Cs), Cd=tuple(Cd),
             lch_ref=lch, rho=rho, Kc=Kc, eta=eta, cdf=cdf, implex=implex,
             implex_alpha=implex_alpha, ft=ft_, Gf=Gt_, tangent=tangent,
+            crack_planes=crack_planes,
         )
 
     @classmethod
@@ -2989,6 +3008,7 @@ class ASDConcrete3D(NDMaterial):
         cdf: float = 0.0,
         implex: bool = False,
         tangent: str = "secant",
+        crack_planes: tuple[int, int, float] | None = None,
         units: str = "MPa-mm-N",
     ) -> "ASDConcrete3D":
         """Build from physical inputs, generating the backbone in Python.
@@ -3023,7 +3043,7 @@ class ASDConcrete3D(NDMaterial):
             Te=tuple(Te), Ts=tuple(Ts), Td=tuple(Td),
             Ce=tuple(Ce), Cs=tuple(Cs), Cd=tuple(Cd),
             lch_ref=lch, rho=rho, Kc=Kc, eta=eta, cdf=cdf, implex=implex,
-            ft=ft_, Gf=Gf_, tangent=tangent,
+            ft=ft_, Gf=Gf_, tangent=tangent, crack_planes=crack_planes,
         )
 
     def __post_init__(self) -> None:
@@ -3093,6 +3113,32 @@ class ASDConcrete3D(NDMaterial):
                 ASDImplexAlphaIgnoredWarning,
                 stacklevel=3,
             )
+        if self.crack_planes is not None:
+            self._check_crack_planes(self.crack_planes)
+
+    @staticmethod
+    def _check_crack_planes(cp: object) -> None:
+        # The parser reads ``-crackPlanes`` as OPS_GetInt, OPS_GetInt,
+        # OPS_GetDouble (ASDConcrete3DMaterial.cpp, OPS_ASDConcrete3DMaterial).
+        if not isinstance(cp, tuple) or len(cp) != 3:
+            raise ValueError(
+                f"ASDConcrete3D: crack_planes must be a tuple "
+                f"(nct, ncc, smoothing_angle), got {cp!r}"
+            )
+        nct, ncc, angle = cp
+        for label, n in (("nct", nct), ("ncc", ncc)):
+            if isinstance(n, bool) or not isinstance(n, numbers.Integral) or n < 0:
+                raise ValueError(
+                    f"ASDConcrete3D: crack_planes {label} must be an int "
+                    f">= 0 (subdivisions per 90 degrees; 0 = isotropic), "
+                    f"got {n!r}"
+                )
+        if (isinstance(angle, bool) or not isinstance(angle, numbers.Real)
+                or not math.isfinite(angle) or angle < 0):
+            raise ValueError(
+                f"ASDConcrete3D: crack_planes smoothing_angle must be a "
+                f"finite number of degrees >= 0, got {angle!r}"
+            )
 
     def preview_backbone(self) -> dict[str, tuple[float, ...] | float]:
         """The exact backbone that will be emitted (read-only, for plotting)."""
@@ -3145,6 +3191,9 @@ class ASDConcrete3D(NDMaterial):
             args.append("-implex")
             if self.implex_alpha != 1.0:
                 args += ["-implexAlpha", self.implex_alpha]
+        if self.crack_planes is not None:
+            nct, ncc, angle = self.crack_planes
+            args += ["-crackPlanes", int(nct), int(ncc), float(angle)]
         if self.tangent == "numerical":
             args.append("-tangent")
         if self.auto_regularize:

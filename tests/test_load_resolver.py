@@ -11,7 +11,7 @@ import unittest
 
 import numpy as np
 
-from apeGmsh.core.loads.defs import (
+from apeGmsh.core.loads import (
     BodyLoadDef,
     GravityLoadDef,
     LineLoadDef,

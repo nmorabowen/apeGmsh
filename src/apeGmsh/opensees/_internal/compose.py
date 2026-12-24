@@ -52,10 +52,17 @@ class ReplaySkippedStreamWarning(UserWarning):
 def _write_opensees_nodes_ndf(
     f: "h5py.File", fem: Any, envelope_ndf: int,
     effective: "dict[int, int] | None" = None,
+    geometry: "frozenset[int]" = frozenset(),
 ) -> None:
     """ADR 0048 — persist the *effective* per-node ndf the deck emits into the
     opensees zone at ``/opensees/nodes_ndf`` (``tags`` int64 + ``ndf`` int8,
-    aligned to the broker node order).
+    in broker node order).
+
+    From opensees 2.41.0 the group lists exactly the nodes the deck declares:
+    the *geometry* nodes (mesh nodes the deck does not emit, the interior of a
+    ``LadrunoMembrane(pg=...)`` panel) have no ndf and are left out; they are
+    listed in ``/opensees/geometry_nodes`` instead
+    (:func:`_write_opensees_geometry_nodes`).
 
     *effective* is the precomputed ``{tag: ndf}`` map the deck emitted — the
     element-class inference result (:func:`infer_node_ndf`) on a fresh bridge
@@ -77,6 +84,8 @@ def _write_opensees_nodes_ndf(
     if not ids:
         return
 
+    if geometry:
+        ids = [t for t in ids if t not in geometry]
     eff_map = effective or {}
     eff = np.empty(len(ids), dtype=np.int8)
     for i, tag in enumerate(ids):
@@ -85,6 +94,111 @@ def _write_opensees_nodes_ndf(
     grp = f.require_group("opensees").create_group("nodes_ndf")
     grp.create_dataset("tags", data=np.asarray(ids, dtype=np.int64))
     grp.create_dataset("ndf", data=eff)
+
+
+def geometry_node_diaphragms(
+    fem: Any, geometry: "frozenset[int]",
+) -> "tuple[list[int], list[int], list[tuple[int, int, list[int]]]]":
+    """Which rigid diaphragm's plane holds each geometry node.
+
+    Returns ``(tags, row, diaphragms)``: the geometry node tags in broker
+    order, the row of ``diaphragms`` whose plane holds each (``-1`` for
+    none), and one ``(master, perp_dirn, nodes)`` per broker
+    ``rigid_diaphragm`` record, where ``nodes`` is the master followed by
+    its slaves.  A node is held by a diaphragm when it lies on the plane
+    through the master (normal along ``perp_dirn``, the axis the deck
+    emits) and inside the in-plane bounding box of the diaphragm's nodes,
+    both within a tolerance of 1e-6 of the model's extent; of several, the
+    one whose master is nearest in plane.  A diaphragm a stage declares is
+    not read: the file's geometry nodes follow the global model.
+    """
+    import numpy as np
+
+    from apeGmsh._kernel.records._constraints import NodeGroupRecord
+    from apeGmsh._kernel.records._kinds import ConstraintKind
+
+    from .build.ndf import _perp_dirn_from_normal
+
+    nodes = fem.nodes
+    ids = np.asarray(nodes.ids, dtype=np.int64)
+    xyz = np.asarray(nodes.coords, dtype=np.float64).reshape(-1, 3)
+    order = np.argsort(ids, kind="stable")
+    sorted_ids = ids[order]
+
+    def coords_of(tags: "list[int]") -> np.ndarray:
+        pos = np.searchsorted(sorted_ids, np.asarray(tags, dtype=np.int64))
+        return xyz[order[pos]]
+
+    tags = [int(t) for t in ids.tolist() if int(t) in geometry]
+    diaphragms: list[tuple[int, int, list[int]]] = []
+    records = getattr(nodes, "constraints", None) or ()
+    for r in records:
+        if isinstance(r, NodeGroupRecord) and r.kind == ConstraintKind.RIGID_DIAPHRAGM:
+            members = [int(r.master_node), *(int(s) for s in r.slave_nodes)]
+            diaphragms.append((int(r.master_node), _perp_dirn_from_normal(r.plane_normal), members))
+    row = [-1] * len(tags)
+    if not tags or not diaphragms:
+        return tags, row, diaphragms
+    span = float(np.ptp(xyz, axis=0).max()) if len(xyz) else 0.0
+    tol = 1e-6 * max(span, 1.0)
+    pts = coords_of(tags)
+    best = np.full(len(tags), np.inf)
+    for d, (master, perp, members) in enumerate(diaphragms):
+        axis = perp - 1
+        plane = [k for k in range(3) if k != axis]
+        mc = coords_of([master])[0]
+        mx = coords_of(members)
+        lo = mx[:, plane].min(axis=0) - tol
+        hi = mx[:, plane].max(axis=0) + tol
+        inp = pts[:, plane]
+        held = (np.abs(pts[:, axis] - mc[axis]) <= tol) & np.all((inp >= lo) & (inp <= hi), axis=1)
+        dist = np.linalg.norm(inp - mc[plane], axis=1)
+        take = held & (dist < best)
+        best[take] = dist[take]
+        for i in np.flatnonzero(take).tolist():
+            row[i] = d
+    return tags, row, diaphragms
+
+
+def _write_opensees_geometry_nodes(
+    f: "h5py.File", fem: Any, geometry: "frozenset[int]",
+) -> None:
+    """Opensees 2.41.0 — the mesh nodes the deck does not declare.
+
+    ``/opensees/geometry_nodes`` lists the geometry nodes (``tags``, in
+    broker order): points of the mesh that carry geometry or load only, such
+    as the interior of a load-only ``LadrunoMembrane(pg=...)`` slab.  They
+    are not OpenSees nodes, so no recorder has a result for them; a reader
+    places them from the analysis nodes instead of reporting them missing.
+    ``diaphragm`` gives the row of the ``diaphragms`` sub-group whose plane
+    holds each node (``-1``: none), and that sub-group lists each
+    ``rigid_diaphragm``: ``master`` (D,), ``perp_dirn`` (D,) int8 (1|2|3,
+    the axis normal to the plane), and the master followed by its slaves as
+    ``nodes`` with ``nodes_ptr`` (D+1,) offsets
+    (:func:`geometry_node_diaphragms`).  Written only when the deck leaves a
+    node out; ``diaphragms`` only when the model has one.
+    """
+    import numpy as np
+
+    if not geometry:
+        return
+    tags, row, diaphragms = geometry_node_diaphragms(fem, geometry)
+    if not tags:
+        return
+    grp = f.require_group("opensees").create_group("geometry_nodes")
+    grp.create_dataset("tags", data=np.asarray(tags, dtype=np.int64))
+    grp.create_dataset("diaphragm", data=np.asarray(row, dtype=np.int64))
+    if not diaphragms:
+        return
+    dg = grp.create_group("diaphragms")
+    dg.create_dataset("master", data=np.asarray([d[0] for d in diaphragms], dtype=np.int64))
+    dg.create_dataset("perp_dirn", data=np.asarray([d[1] for d in diaphragms], dtype=np.int8))
+    ptr = np.zeros(len(diaphragms) + 1, dtype=np.int64)
+    ptr[1:] = np.cumsum([len(d[2]) for d in diaphragms])
+    dg.create_dataset("nodes_ptr", data=ptr)
+    dg.create_dataset(
+        "nodes", data=np.asarray([n for d in diaphragms for n in d[2]], dtype=np.int64),
+    )
 
 
 def _compose_model_h5(
@@ -102,6 +216,7 @@ def _compose_model_h5(
     snapshot_id: str | None = None,
     nodes_ndf: "dict[int, int] | None" = None,
     provenance: "ProvenanceTable | None" = None,
+    geometry_nodes: "frozenset[int]" = frozenset(),
 ) -> None:
     """Compose a ``model.h5`` from a broker ``fem`` + a populated ``emitter``.
 
@@ -109,7 +224,8 @@ def _compose_model_h5(
     (with a stub-FEM fallback to the bridge's own ``/meta`` +
     schema-version override), then the ``emitter``'s ``/opensees/...``
     enrichment, then apeGmsh.cuts v4 ``/opensees/cuts`` / ``/sweeps``,
-    then ``/provenance`` (ADR 0112 D3).
+    then ``/provenance`` (ADR 0112 D3) and ``/building`` (ADR 0143
+    Amendment 1, from ``fem.building``).
 
     Parameters
     ----------
@@ -150,6 +266,10 @@ def _compose_model_h5(
         snapshot (the bridge-only fallback) writes none: it belongs to
         no run, and its records would hold test paths.  No hash reads
         it.
+    geometry_nodes
+        The broker nodes the deck does not declare (the interior of each
+        ``LadrunoMembrane(pg=...)`` panel): left out of
+        ``/opensees/nodes_ndf`` and listed in ``/opensees/geometry_nodes``.
     """
     import h5py
 
@@ -158,6 +278,8 @@ def _compose_model_h5(
     from ...mesh._femdata_h5_io import (
         NEUTRAL_SCHEMA_VERSION,
         _write_provenance,
+        building_of,
+        write_building,
     )
     from ..emitter.h5 import SCHEMA_VERSION
     from ._computed_sections_h5 import write_computed_sections_into
@@ -199,6 +321,9 @@ def _compose_model_h5(
         encode_columns(prov_table, prov_base_dir)
         if prov_table is not None else None
     )
+    # ADR 0143 Amendment 1: the snapshot's building registration, checked
+    # before the file is opened (``None`` for a stub snapshot).
+    building = building_of(fem)
 
     with h5py.File(path, "w") as f:
         broker_used = _try_write_broker_zone(
@@ -228,7 +353,8 @@ def _compose_model_h5(
             # zone (one bridge-owned ndf store). Only when the broker zone
             # exists (a stub/bridge-only file has no per-node ndf to derive).
             # Folds into model_hash, not fem_hash.
-            _write_opensees_nodes_ndf(f, fem, ndf, nodes_ndf)
+            _write_opensees_nodes_ndf(f, fem, ndf, nodes_ndf, geometry_nodes)
+            _write_opensees_geometry_nodes(f, fem, geometry_nodes)
         # ADR 0023 §"Three per-zone version stamps" — when the broker
         # wrote /meta it only stamped the neutral per-zone key; the
         # bridge now contributes /opensees/... and so we add the
@@ -254,6 +380,10 @@ def _compose_model_h5(
         # changes neither (V2a invariance).
         if prov_columns is not None and "meta" in f:
             _write_provenance(f, prov_columns, prov_base_dir)
+        # ADR 0143 Amendment 1: /building, read by no hash (neither the
+        # neutral allowlist behind fem_hash nor /opensees behind model_hash).
+        if building is not None and "meta" in f:
+            write_building(f, building)
 
         # ADR 0021 — stamp the lineage triple ``/meta/lineage/...``
         # after every zone is written.  ``fem_hash`` is recomputed

@@ -18,17 +18,17 @@
 //     answered it serves the next read: no crash.
 
 import assert from "node:assert/strict";
-import { execFileSync, fork } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, fork, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
 import { combinationToken, nodeCombinationDeps, saveCombination, SaveGate, type CombinationH5 } from "../../src/main/combinations.ts";
 import { Loader, type LoaderChild } from "../../src/main/loader/client.ts";
 import type { LoaderMessage } from "../../src/main/loader/protocol.ts";
-import { listDir } from "../../src/main/pairing.ts";
+import { FOLD_CASE, listDir } from "../../src/main/pairing.ts";
 import { openLineage } from "../../src/main/loader/zones.ts";
 import { readRevision, readUserResultColumn, readUserSet, type UserH5 } from "../../src/reader/userFile.ts";
 import { tree, writeTree } from "../zones/tree.ts";
@@ -46,10 +46,21 @@ const FIX = (p: string) => fileURLToPath(new URL(`../../fixtures/${p}`, import.m
 
 const root = mkdtempSync(join(tmpdir(), "vr3c-loader-"));
 const children: { kill(): boolean }[] = [];
+/** Links made here, removed before the tree so a removal never follows one into its target. */
+const links: string[] = [];
 after(() => {
   for (const c of children) c.kill();
+  for (const l of links) {
+    try {
+      unlinkSync(l);
+    } catch {
+      // already gone
+    }
+  }
   rmSync(root, { recursive: true, force: true });
 });
+/** The gate as main.ts builds it: the real path (fs.realpathSync.native), case-folded where the file system folds. */
+const REAL_FS = { realpath: (p: string) => realpathSync.native(p), fold: FOLD_CASE };
 
 /** A loader whose process is `entry` forked as a Node child, as test/main/electronStub.ts forks it; and how many it started. */
 function loaderOf(entry: string, args: string[] = []): { loader: Loader; forks: () => number } {
@@ -122,7 +133,7 @@ test("reads through the gate racing saves: every save lands, a read posted befor
   const { loader } = loaderOf(PROCESS);
   let revision = seen(await loader.userSet(f.file, f.model, null)).revision;
   const deps = nodeCombinationDeps("apeGmshViewer test", listDir, (p) => loader.release(p));
-  const gate = new SaveGate();
+  const gate = new SaveGate(REAL_FS);
   // main.ts's user doors: wait for this window's save of the same file, then read in the loader.
   const read = () => gate.settled(f.file).then(() => loader.userSet(f.file, f.model, null));
   for (let i = 0; i < 4; i++) {
@@ -141,7 +152,7 @@ test("reads through the gate racing saves: every save lands, a read posted befor
 });
 
 test("SaveGate: a read of another file never waits; one of the file being saved waits for the save, failed or not; the path compares as the file system does", async () => {
-  const gate = new SaveGate();
+  const gate = new SaveGate(REAL_FS);
   const a = join(root, "gate", "a.user.h5");
   const b = join(root, "gate", "b.user.h5");
   let finish!: (v: string) => void;
@@ -163,6 +174,122 @@ test("SaveGate: a read of another file never waits; one of the file being saved 
   await waitA;
   assert.equal(aSettled, true);
   await gate.settled(a);
+});
+
+/** Whether a read of `spelling` waits while a save of `saved` hangs; the save then lands and the read settles. */
+async function waits(gate: SaveGate, saved: string, spelling: string): Promise<boolean> {
+  let finish!: () => void;
+  const saving = gate.run(saved, () => new Promise<void>((res) => (finish = res)));
+  let settled = false;
+  const read = gate.settled(spelling).then(() => (settled = true));
+  await new Promise((res) => setTimeout(res, 10));
+  const waited = !settled;
+  finish();
+  await saving;
+  await read;
+  return waited;
+}
+
+// VR5-u2 (#3240): the gate keys a file by its real path, as Python's `_same_file` (`os.path.samefile`) tells one file.
+test("SaveGate: a relative spelling, a `..` segment and a first save not on disk yet all wait for the save of the same file; another file never waits", async () => {
+  const gate = new SaveGate(REAL_FS);
+  const dir = join(root, "spell");
+  mkdirSync(join(dir, "sub"), { recursive: true });
+  const file = join(dir, "x.user.h5");
+  writeFileSync(file, "");
+  const rel = relative(process.cwd(), file);
+  assert.ok(!isAbsolute(rel), `the test's temp folder and its working folder share a drive: ${rel}`);
+  const up = (name: string) => `${dir}${sep}sub${sep}..${sep}${name}`;
+  assert.equal(await waits(gate, file, rel), true, "relative vs absolute: the read waits");
+  assert.equal(await waits(gate, rel, file), true, "absolute vs relative: the read waits");
+  assert.equal(await waits(gate, file, up("x.user.h5")), true, "a `..` segment: the read waits");
+  // A first save: the file does not exist yet, so it has no real path. No throw, and a second spelling still waits.
+  const fresh = join(dir, "new.user.h5");
+  assert.equal(existsSync(fresh), false);
+  assert.equal(await waits(gate, fresh, relative(process.cwd(), fresh)), true, "a new file, relative spelling: waits");
+  assert.equal(await waits(gate, up("new.user.h5"), fresh), true, "a new file, `..` spelling: waits");
+  const deep = join(dir, "not-yet", "n.user.h5");
+  assert.equal(await waits(gate, deep, `${dir}${sep}sub${sep}..${sep}not-yet${sep}n.user.h5`), true, "a new file in a new folder: waits");
+  // Two different files: unchanged, a read never waits on the other's save.
+  assert.equal(await waits(gate, file, join(dir, "other.user.h5")), false);
+  assert.equal(await waits(gate, file, fresh), false);
+  assert.equal(await waits(gate, fresh, file), false);
+});
+
+test("SaveGate: a case-only difference waits where the file system folds case (win32, darwin); on linux it is two files and never waits", async () => {
+  // The fold rule alone, on any host: `realpath` passes the spelling through, as a case-sensitive volume would.
+  const asTyped = (fold: boolean) => new SaveGate({ realpath: (p) => p, fold });
+  const upper = join(root, "case", "CASE.user.h5");
+  const lower = join(root, "case", "case.user.h5");
+  assert.equal(await waits(asTyped(true), upper, lower), true, "folded: one file");
+  assert.equal(await waits(asTyped(false), upper, lower), false, "not folded: two files");
+  // And the host's own file system.
+  mkdirSync(join(root, "case"), { recursive: true });
+  writeFileSync(upper, "");
+  if (FOLD_CASE) {
+    assert.equal(await waits(new SaveGate(REAL_FS), upper, lower), true, `${process.platform} folds case: one file`);
+  } else {
+    writeFileSync(lower, "");
+    assert.equal(await waits(new SaveGate(REAL_FS), upper, lower), false, `${process.platform} does not fold case: two files`);
+  }
+});
+
+test("SaveGate: a spelling through a junction (a directory link) waits for the save of the file it reaches, existing or not", async () => {
+  const gate = new SaveGate(REAL_FS);
+  const dir = join(root, "junction-target");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "j.user.h5");
+  writeFileSync(file, "");
+  const link = join(root, "junction");
+  // "junction" on win32 (no privilege needed); a directory symlink elsewhere.
+  symlinkSync(dir, link, "junction");
+  links.push(link);
+  assert.equal(await waits(gate, file, join(link, "j.user.h5")), true, "through the junction: waits");
+  assert.equal(await waits(gate, join(link, "j.user.h5"), file), true, "the save through the junction: waits");
+  assert.equal(await waits(gate, join(dir, "j-new.user.h5"), join(link, "j-new.user.h5")), true, "a new file through the junction: waits");
+});
+
+test("SaveGate: a spelling through a file symlink waits for the save of its target", async (t) => {
+  const gate = new SaveGate(REAL_FS);
+  const dir = join(root, "symlink");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "s.user.h5");
+  writeFileSync(file, "");
+  const link = join(dir, "s-link.user.h5");
+  try {
+    symlinkSync(file, link, "file");
+  } catch (e) {
+    t.skip(`this host may not make a file symlink (${(e as NodeJS.ErrnoException).code}: Windows needs Developer Mode or the privilege); the junction test covers a link`);
+    return;
+  }
+  links.push(link);
+  assert.equal(await waits(gate, file, link), true);
+});
+
+test("SaveGate: the 8.3 short name of the file waits for the save of its long name", { skip: process.platform !== "win32" ? "8.3 names are Windows' alone" : false }, async (t) => {
+  const gate = new SaveGate(REAL_FS);
+  const dir = join(root, "short");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "slab-long-name.user.h5");
+  writeFileSync(file, "");
+  const r = spawnSync("cmd.exe", ["/d", "/c", `for %I in ("${file}") do @echo %~sI`], { encoding: "utf8", windowsVerbatimArguments: true });
+  assert.equal(r.status, 0, `cmd could not name the short name of ${file}: ${r.stderr}`);
+  const short = basename(r.stdout.trim());
+  if (short.toLowerCase() === basename(file).toLowerCase()) {
+    t.skip("this volume makes no 8.3 names (fsutil 8dot3name), so there is no short name to spell");
+    return;
+  }
+  assert.match(short, /~\d/);
+  assert.equal(await waits(gate, file, join(dir, short)), true, `${short}: waits`);
+  assert.equal(await waits(gate, join(dir, short), file), true, `the save under ${short}: waits`);
+});
+
+test("SaveGate: an empty path names no file: it never throws, matches only itself, and is not the working folder", async () => {
+  const gate = new SaveGate(REAL_FS);
+  assert.equal(await waits(gate, "", ""), true);
+  assert.equal(await waits(gate, "", process.cwd()), false);
+  assert.equal(await waits(gate, process.cwd(), ""), false);
+  assert.equal(await waits(gate, "", join(root, "spell", "x.user.h5")), false);
 });
 
 test("main.ts's user:read posted inside a combinations:save window waits for the save, which lands, and reads its revision (review finding 2)", () => {

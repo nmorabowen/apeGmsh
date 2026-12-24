@@ -44,28 +44,40 @@ function mount(host: ToolHost) {
   next.addEventListener("click", () => at && at.step < at.steps - 1 && host.send({ type: "setResultStep", step: at.step + 1 }));
 
   let rangeAsked: string | null = null;
+  /** the number of the newest request: only its answer is taken (a key asked again is a new request) */
+  let token = 0;
   const askRange = (c: ToolContext) => {
     const s = c.step;
     const component = s ? picker.sync(s.components) : null;
     if (!s || component === null) {
       range.textContent = "";
+      // Nothing is wanted: what was asked is left, so asking it again (after a failure too) reads afresh.
+      rangeAsked = null;
+      token++;
       return;
     }
-    const key = JSON.stringify([s.stage, s.step, component]);
+    const key = JSON.stringify([s.reading, s.stage, s.step, component]);
     if (key === rangeAsked) return;
     rangeAsked = key;
-    void host.request({ kind: "stepRange", stage: s.stage, step: s.step, component }).then((a: ToolAnswer) => {
-      if (key !== rangeAsked) return;
-      if (!a.ok) {
-        if (!a.superseded) range.textContent = a.error;
-        return;
-      }
-      if (a.kind !== "stepRange") return;
-      range.textContent =
-        a.min === null || a.max === null
-          ? `At step ${a.step + 1}: no ${component} value at any node`
-          : `At step ${a.step + 1}: ${component} from ${fmt(a.min)} to ${fmt(a.max)} over ${a.nodes.toLocaleString("en-US")} nodes`;
-    });
+    const mine = ++token;
+    void host.request({ kind: "stepRange", stage: s.stage, step: s.step, component, reading: s.reading }).then(
+      (a: ToolAnswer) => {
+        if (mine !== token) return;
+        if (!a.ok) {
+          if (!a.superseded) range.textContent = a.error;
+          return;
+        }
+        if (a.kind !== "stepRange") return;
+        range.textContent =
+          a.min === null || a.max === null
+            ? `At step ${a.step + 1}: no ${component} value at any node`
+            : `At step ${a.step + 1}: ${component} from ${fmt(a.min)} to ${fmt(a.max)} over ${a.nodes.toLocaleString("en-US")} nodes`;
+      },
+      (err: unknown) => {
+        if (mine !== token) return;
+        range.textContent = `Could not read ${component} at step ${s.step + 1}: ${err instanceof Error ? err.message : String(err)}`;
+      },
+    );
   };
 
   return {

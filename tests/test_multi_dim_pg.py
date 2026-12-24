@@ -24,7 +24,6 @@ import pytest
 from apeGmsh import apeGmsh
 from apeGmsh.core._helpers import resolve_to_dimtags
 from apeGmsh.core.Labels import add_prefix
-from apeGmsh.viewers.core.selection import _write_group
 
 
 # =====================================================================
@@ -137,30 +136,6 @@ def test_loads_resolve_legacy_multi_dim_raises(g_legacy_multi_pg):
 def test_masses_resolve_legacy_multi_dim_raises(g_legacy_multi_pg):
     with pytest.raises(ValueError, match="multiple dimensions|not supported"):
         g_legacy_multi_pg.masses._resolve_target("Mixed", source="pg")
-
-
-# =====================================================================
-# ModelViewer GUI chokepoint — _write_group() invariant
-# =====================================================================
-
-def test_write_group_rejects_mixed_dims():
-    with apeGmsh(model_name="viewer_ban", verbose=False) as g:
-        g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
-        g.model.sync()
-        with pytest.raises(ValueError, match="single dimension|not supported"):
-            _write_group("Mixed", [(3, 1), (2, 1)])
-
-
-def test_write_group_rejection_preserves_existing_group():
-    """A rejected multi-dim write must NOT delete the prior valid PG."""
-    with apeGmsh(model_name="viewer_preserve", verbose=False) as g:
-        g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
-        g.model.sync()
-        _write_group("Keep", [(3, 1)])            # valid single-dim
-        with pytest.raises(ValueError):
-            _write_group("Keep", [(3, 1), (2, 1)])  # rejected
-        # The original single-dim group is still intact.
-        assert g.physical.entities("Keep") == [1]
 
 
 # =====================================================================

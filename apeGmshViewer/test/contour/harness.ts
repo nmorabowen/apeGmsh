@@ -15,7 +15,7 @@ import { openLineage, openStageElements } from "../../src/main/loader/zones.ts";
 import { openModel } from "../../src/reader/node.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
-import { Store } from "../../src/state/store.ts";
+import { asApp, Store } from "../../src/state/store.ts";
 
 export const STAGED = fileURLToPath(new URL("../../fixtures/contour_staged.h5", import.meta.url));
 export const STAGED_RESULTS = fileURLToPath(new URL("../../fixtures/contour_staged.results.h5", import.meta.url));
@@ -51,7 +51,8 @@ export async function until(ok: () => boolean, what: string): Promise<void> {
  * Effects, and a bridge whose calls go straight to the readers. `scan` lets a
  * test hold or wrap the scan; `calls` records the cancels.
  */
-export function harness(opts: { scanOpts?: { chunkSteps?: number; paceMs?: number } } = {}) {
+/** `bridge`: doors to add to (or replace in) the harness bridge, e.g. a main that has not answered a save yet. */
+export function harness(opts: { scanOpts?: { chunkSteps?: number; paceMs?: number }; bridge?: Partial<Bridge> } = {}) {
   const host = new ResultsHost(h5wasm as unknown as ResultsH5, h5wasm.ready, { idleMs: 50 });
   const progress: ((p: ScanProgress) => void)[] = [];
   const calls = { cancels: [] as number[], scans: [] as { scanId: number; components: string[]; magnitude: boolean }[] };
@@ -83,10 +84,12 @@ export function harness(opts: { scanOpts?: { chunkSteps?: number; paceMs?: numbe
     captureStill: async () => null,
     captureDone: async () => undefined,
     fail: async () => undefined,
+    ...opts.bridge,
   };
   const store = new Store();
   const blobs = new BlobStore();
-  const effects = new Effects(store, blobs, bridge);
+  // As app.ts: what the effects send is marked theirs (store.ts `asApp`).
+  const effects = new Effects(asApp(store), blobs, bridge);
   return { host, store, blobs, effects, calls };
 }
 
@@ -95,5 +98,14 @@ export async function opened(model = STAGED, results = STAGED_RESULTS, opts: Par
   const h = harness(opts);
   if (!(await h.effects.open(model))) throw new Error(`model ${model} did not load: ${h.store.get().artifacts.model?.error}`);
   if (!(await h.effects.openResults(results))) throw new Error(`results ${results} did not load: ${h.store.get().artifacts.results?.error}`);
+  return h;
+}
+
+/**
+ * The page the theme effect styles, as a stub (test/offers.test.ts's): `setTheme` throws until one is attached, and
+ * renderer/app.ts hands it the real document. The contract walks attach it, so setTheme is a move they draw.
+ */
+export function withThemeTarget<T extends { effects: { setThemeTarget(doc: Document): void } }>(h: T): T {
+  h.effects.setThemeTarget({ documentElement: { style: { setProperty() {} }, dataset: {}, setAttribute() {} }, getElementById: () => ({}) } as unknown as Document);
   return h;
 }

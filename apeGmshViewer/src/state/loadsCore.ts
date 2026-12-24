@@ -8,6 +8,7 @@ import { resolveActiveStage } from "./activation.ts";
 import { declOfTag } from "./declTags.ts";
 import { decodeEleLoadRow, eleLoadTokenRows, isBeamElementDecl, type EleLoadRow } from "./eleLoad.ts";
 import { elementTransformVecxzFromState } from "./lineDiagram.ts";
+import { memoSelector } from "./memo.ts";
 import { evaluatePatternFactor, resolvePatternSeries, type SeriesFactor } from "./timeSeries.ts";
 import type { DeclPath, Definitions, DefObject, State, Table } from "./types.ts";
 import { resolveFieldUnits } from "./units.ts";
@@ -598,11 +599,14 @@ export function seriesNotice(patterns: readonly ResolvedPatternData[]): string |
 }
 
 /** Parsing the load tables is the summary's cost, and nothing it reads changes with the step. */
-export let parsedMemo: { key: readonly unknown[]; patterns: readonly ParsedPattern[] } | null = null;
-export const sameKey = (a: readonly unknown[], b: readonly unknown[]): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
-
+const parsedPatterns = memoSelector(
+  (s: State, activeStageIndex: number | null) => [s.definitions, s.neutralLoads, s.decls, s.blocks, s.ndm, s.loads, activeStageIndex] as const,
+  (_key, s, activeStageIndex): readonly ParsedPattern[] => parsePatterns(s, activeStageIndex),
+);
 
 export function collectResolvedPatterns(s: State): {
+  /** The parsed patterns: the same array while nothing parsing reads changes (state/loads.ts's summary keys on it). */
+  readonly parsed: readonly ResolvedPatternData[];
   readonly patterns: readonly ResolvedPatternData[];
   readonly activeStageIndex: number | null;
   readonly activeStageLabel: string;
@@ -611,15 +615,14 @@ export function collectResolvedPatterns(s: State): {
 } {
   const units = loadsUnitsOf(s);
   const { index: activeStageIndex, label: activeStageLabel, time } = resolveActiveStage(s);
-  const key = [s.definitions, s.neutralLoads, s.decls, s.blocks, s.ndm, s.loads, activeStageIndex];
-  if (!parsedMemo || !sameKey(parsedMemo.key, key)) parsedMemo = { key, patterns: parsePatterns(s, activeStageIndex) };
-  const patterns = parsedMemo.patterns.map((p): ResolvedPatternData => {
+  const parsed = parsedPatterns(s, activeStageIndex);
+  const patterns = parsed.map((p): ResolvedPatternData => {
     const res = p.factorAt(time);
     const seriesFactor = res.ok ? res.factor : 0;
     const seriesRefusal = res.ok ? null : res.reason;
     return seriesFactor === p.entry.seriesFactor && seriesRefusal === p.entry.seriesRefusal ? p : { ...p, entry: { ...p.entry, seriesFactor, seriesRefusal } };
   });
-  return { patterns, activeStageIndex, activeStageLabel, time, units };
+  return { parsed, patterns, activeStageIndex, activeStageLabel, time, units };
 }
 
 /** The load patterns and neutral cases of the model, as the stage shown activates them. */

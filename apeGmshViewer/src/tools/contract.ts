@@ -22,6 +22,8 @@ export interface ToolStep {
   playing: boolean;
   /** the stage's nodal components, which a tool may ask for (`ToolRequest`) */
   components: string[];
+  /** which read of the results file this is: it grows each time the file is read (again, after a run rewrote it), and nothing else changes it. A tool that asks main for data asks again when it changes */
+  reading: number;
 }
 
 /** The small context the model window sends a tool: plain data, a few hundred bytes. */
@@ -49,11 +51,12 @@ export type ToolEvent = { type: "setResultStep"; step: number };
 /**
  * ADR 0137 D10 (H2b): data a tool asks main for. It names no file: main reads the model window's
  * results file. The answer is the reduced values the tool draws, never the step's arrays.
+ * `reading` is the context's (`ToolStep`): a request never shares main's read for an older reading.
  */
 export type ToolRequest =
-  | { kind: "nodeHistory"; stage: string; node: number; component: string }
+  | { kind: "nodeHistory"; stage: string; node: number; component: string; reading: number }
   /** H3: one nodal component's range over the stage's nodes at one step (a second reader of the step, shared with the viewport's read) */
-  | { kind: "stepRange"; stage: string; step: number; component: string };
+  | { kind: "stepRange"; stage: string; step: number; component: string; reading: number };
 
 export type ToolAnswer =
   | { ok: true; kind: "nodeHistory"; stage: string; node: number; component: string; values: ArrayLike<number> }

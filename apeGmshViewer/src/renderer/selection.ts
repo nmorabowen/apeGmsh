@@ -72,27 +72,17 @@ export function selectedPrims(
 
 /**
  * Each selected element's outline (the look of #1308): the edges of its drawn
- * triangles that only one of them has, 6 floats per edge, from the drawn
- * positions `triPos` (9 floats per drawn triangle, drawn order). Edges are
- * keyed by their node-tag pair within one element at a time, so the cost is
- * one small map per element, not one map of coordinate strings for the whole
- * selection (ADR 0138 D8).
+ * triangles that only one of them has, as pairs of drawn vertices (`3 d + k`:
+ * corner k of drawn triangle d), 2 per edge. Edges are keyed by their
+ * node-tag pair within one element at a time, so the cost is one small map
+ * per element, not one map of coordinate strings for the whole selection
+ * (ADR 0138 D8).
  */
-export function elementOutlines(
-  triMap: Int32Array,
-  triElement: Int32Array,
-  selected: Uint8Array,
-  triNodes: Float64Array,
-  triPos: Float32Array,
-): Float32Array {
+export function elementOutlineCorners(triMap: Int32Array, triElement: Int32Array, selected: Uint8Array, triNodes: Float64Array): Int32Array {
   const out: number[] = [];
   const edges = new Map<number | string, { n: number; d: number; k: number }>();
   const flush = () => {
-    for (const e of edges.values()) {
-      if (e.n !== 1) continue;
-      const a = 9 * e.d + 3 * e.k, b = 9 * e.d + 3 * ((e.k + 1) % 3);
-      out.push(triPos[a]!, triPos[a + 1]!, triPos[a + 2]!, triPos[b]!, triPos[b + 1]!, triPos[b + 2]!);
-    }
+    for (const e of edges.values()) if (e.n === 1) out.push(3 * e.d + e.k, 3 * e.d + ((e.k + 1) % 3));
     edges.clear();
   };
   let current = -1;
@@ -113,7 +103,7 @@ export function elementOutlines(
     }
   }
   flush();
-  return new Float32Array(out);
+  return Int32Array.from(out);
 }
 
 /**

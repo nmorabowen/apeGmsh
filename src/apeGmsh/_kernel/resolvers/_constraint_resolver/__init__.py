@@ -1,6 +1,6 @@
 """apeGmsh.mesh._constraint_resolver — Broker-layer constraint resolution.
 
-Converts pre-mesh :class:`~apeGmsh.core.constraints.defs.ConstraintDef`
+Converts pre-mesh :class:`~apeGmsh._kernel.defs.constraints.ConstraintDef`
 intents into resolved
 :class:`~apeGmsh.mesh.records._constraints.ConstraintRecord` objects
 by attaching mesh data (node tags, coordinates, connectivity) and

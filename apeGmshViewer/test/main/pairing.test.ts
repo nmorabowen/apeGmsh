@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import * as pairing from "../../src/main/pairing.ts";
 import { candidates, classify, fileFromArgv, inSet, pairSet, samePath, sameSet, stemSet, unopenedSibling } from "../../src/main/pairing.ts";
+import { partSiblings } from "../../src/reader/ladrunoParts.ts";
 
 const dir = resolve("/runs/frame 1");
 const p = (name: string) => join(dir, name);
@@ -148,6 +150,76 @@ test("#3163: the part rule's damage cases, one stem everywhere in pairing", () =
   assert.equal(pairSet(p("run.h5"), disk(...names), () => names).results, null);
   assert.equal(pairSet(p("RUN.PART-0.LADRUNO"), disk("RUN.PART-0.LADRUNO", "RUN.h5")).model, null, "stem RUN.PART-0, not RUN");
   assert.equal(unopenedSibling(p("run.ladruno"), disk("run.ladruno", "run.Part-1.ladruno"), () => ["run.ladruno", "run.Part-1.ladruno"]), null);
+});
+
+/**
+ * pairing.ts as main loads it on win32, where FOLD_CASE is on, whatever platform runs the test:
+ * a second instance of the module (the query), evaluated while `process.platform` reads "win32".
+ */
+async function foldingPairing(): Promise<typeof pairing> {
+  const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...real, value: "win32" });
+  try {
+    return (await import(new URL("../../src/main/pairing.ts?fold-case", import.meta.url).href)) as typeof pairing;
+  } finally {
+    Object.defineProperty(process, "platform", real);
+  }
+}
+
+/** A disk that folds case as NTFS does: a path exists in any case; the listing keeps the names' own spelling. */
+const ntfs = (...names: string[]) => {
+  const s = new Set(names.map((n) => p(n).toLowerCase()));
+  return (path: string) => s.has(path.toLowerCase());
+};
+
+// #3171 (owner ruling 2026-12-06): a part's stem compares exactly on every platform, in pairing
+// as in the set reader, and a path typed in another case than the disk's misses its parts, and
+// "the error says so". The oracle is the reader's `partSiblings`: the slot pairing fills is the
+// lowest part of the set the reader reads, or a path the reader refuses naming the spelling on
+// disk. Pairing runs as main loads it with FOLD_CASE on, against a disk that folds as NTFS does.
+// Before the fix pairing folded the stem, put `Model.part-1.ladruno` in `model`'s slot, and the
+// reader then read the set of the stem `Model`, a different set.
+test("#3171: the mixed-case folder; pairing's part slot is partSiblings' set, on a folding disk too", async () => {
+  const names = ["model.h5", "Model.part-1.ladruno", "model.part-2.ladruno"];
+  // One directory: pairing lists `dirname(stem)`, the reader the part's directory with its separator.
+  const list = () => names;
+  const folding = await foldingPairing();
+  assert.equal(folding.FOLD_CASE, true, "the second instance folds case");
+  assert.equal(folding.samePath(p("Model.h5"), p("model.h5")), true, "and its samePath folds, so only the stem rule keeps the parts apart");
+  assert.equal(ntfs(...names)(p("MODEL.PART-1.LADRUNO")), true, "and the disk folds");
+  const sibs = partSiblings(p("model.part-2.ladruno"), list);
+  assert.deepEqual(sibs, [{ index: 2, path: p("model.part-2.ladruno") }], "the reader's set of the stem model");
+  assert.deepEqual(partSiblings(p("Model.part-1.ladruno"), list), [{ index: 1, path: p("Model.part-1.ladruno") }], "and of the stem Model");
+  for (const [how, m, d] of [["case-sensitive disk", pairing, disk(...names)], ["folding disk", folding, ntfs(...names)]] as const) {
+    assert.equal(m.pairSet(p("model.h5"), d, list).results, sibs[0]!.path, `${how}: the model's slot is the lowest part of its set`);
+    assert.equal(m.unopenedSibling(p("model.ladruno"), (x) => x === p("model.ladruno") || d(x), list), sibs[0]!.path, `${how}: and the part set the banner names`);
+  }
+  // On the folding disk `Model.h5` opens too, and its slot is the set of the stem `Model`.
+  assert.equal(folding.pairSet(p("Model.h5"), ntfs(...names), list).results, p("Model.part-1.ladruno"));
+  // `MODEL` is neither stem: the slot holds the path as typed, and the reader refuses it naming both spellings on disk.
+  const typed = folding.pairSet(p("MODEL.h5"), ntfs(...names), list).results;
+  assert.equal(typed, p("MODEL.part-1.ladruno"));
+  assert.throws(() => partSiblings(typed!, list), /MODEL\.part-1\.ladruno: the directory holds this set's parts as Model\.part-1\.ladruno, model\.part-2\.ladruno, not under this spelling/);
+});
+
+// Review of 1bf9be1a4 (findings 1, 2 and 4), on the folding disk. Opened as `RUN.h5`, a set on
+// disk as `run.part-N.ladruno` is refused naming that spelling: it is neither dropped from the
+// slot without a word (finding 1) nor handed to the reader as a set it lists as empty (finding 2,
+// a TypeError), and the slot is the path as typed, never the stem folded to the disk's (finding 4).
+test("#3171: a model opened in another case than its parts' is refused naming the spelling on disk", async () => {
+  const folding = await foldingPairing();
+  const lost0 = ["run.h5", "run.part-1.ladruno"];
+  const slot = folding.pairSet(p("RUN.h5"), ntfs(...lost0), () => lost0).results;
+  assert.equal(slot, p("RUN.part-1.ladruno"), "the part found, under the spelling opened");
+  assert.throws(() => partSiblings(slot!, () => lost0), /RUN\.part-1\.ladruno: the directory holds this set's parts as run\.part-1\.ladruno/);
+  const whole = ["run.h5", "run.part-0.ladruno", "run.part-1.ladruno"];
+  for (const opened of ["RUN.h5", "RUN.part-0.ladruno"]) {
+    const s = folding.pairSet(p(opened), ntfs(...whole), () => whole).results;
+    assert.equal(s, p("RUN.part-0.ladruno"), opened);
+    assert.throws(() => partSiblings(s!, () => whole), /RUN\.part-0\.ladruno: the directory holds this set's parts as run\.part-0\.ladruno, run\.part-1\.ladruno/, opened);
+  }
+  // A case-sensitive disk holds `RUN.h5` and `run.h5` as two files: `RUN` has no parts, and none is put in its slot.
+  assert.equal(pairSet(p("RUN.h5"), disk("RUN.h5", ...lost0), () => ["RUN.h5", ...lost0]).results, null);
 });
 
 test("opening any part opens the set under the stem; the results slot keeps the opened part", () => {

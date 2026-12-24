@@ -66,6 +66,11 @@ class _Recipe:
         # (ADR 0059 Open Q3 — fold + log, never silently replace).
         self._folded_external_tags: list[int] = []
         self._min_field_tag: int | None = None
+        # Anisotropic (tensor) PostView fields set as background by
+        # g.mesh.adapt.apply (ADR 0136 D2).  A Min combiner keeps only
+        # the smallest size, so such a field cannot join it: a region
+        # recipe refuses while one is the background.
+        self._anisotropic_tags: set[int] = set()
 
     def _guard(self, op: str) -> None:
         """Phase 3B.2d / ADR 0038 — chain-phase freeze guard."""
@@ -417,6 +422,13 @@ class _Recipe:
         source_ref: str,
     ) -> None:
         """Constant field (VIn=size inside the entities) + Min refresh."""
+        if self._mesh._background_field_tag in self._anisotropic_tags:
+            raise MeshRecipeError(
+                f"recipe region {source_ref}: the background is an "
+                f"anisotropic size field (g.mesh.adapt.apply with a "
+                f"\"TT\" view). The recipe's Min combiner would drop its "
+                f"anisotropy, so a region recipe cannot join it."
+            )
         by_dim: dict[int, list[int]] = {0: [], 1: [], 2: [], 3: []}
         for d, t in dimtags:
             by_dim[d].append(int(t))

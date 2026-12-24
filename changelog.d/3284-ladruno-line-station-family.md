@@ -1,0 +1,3 @@
+### CHANGED — apeGmshViewer: `LadrunoFile`'s line-station reads leave the class (#3284)
+
+`reader/ladruno.ts` drops under the 2,000-line limit (2,131 to 1,600 lines) and loses its size pin, the last one in `size-baseline.json`. `availableLineStations`, `readLineStations` and `readLineStationStep`, with their station helpers, are in `reader/ladrunoLineStations.ts`. They read the file through a context that `LadrunoFile` builds per read, and the context's public reads answer through the file's own methods. The class keeps a delegate for each method, so its surface and every importer are unchanged. A differential over every committed fixture gives byte-identical answers before and after. No behaviour changed.

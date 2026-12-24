@@ -130,6 +130,8 @@ body:not([data-still-chrome="app"]) #banner:not([data-open]) > :not(.banner-summ
 /* The Principal card's ramp, -max to +max: wide enough to read the sign. */
 .chip.principal-ramp { flex: 1; min-width: 60px; }
 .chip.cracks-ramp { flex: 1; min-width: 60px; }
+.cracks-state-swatches { flex-wrap: wrap; gap: 4px 10px; max-width: 260px; }
+.cracks-state-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .legend-count { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
 .legend-note { color: var(--muted); font-size: 13px; max-width: 260px; margin: 4px 0 2px; }
 /* A step being read: shown only if the read is slow, and in space nothing else needs, so a quick step changes no pixel. */
@@ -229,9 +231,32 @@ td.f-value { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .children { margin-left: 14px; padding-left: 10px; border-left: 1px dashed var(--dashed); }
 
 #empty {
-  position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none;
+  position: fixed; inset: 0; display: grid; place-items: center; align-content: center; gap: 18px; pointer-events: none;
 }
 #empty[hidden] { display: none; }
+/* The Ladruño block turning above the drop card (brand/ladruno-spin.webp: 48 frames, 160 px,
+   7.5 degrees apart; packaging/icon-source/make_brand.sh). A still frame for reduced motion. */
+.empty-mark {
+  width: 160px; height: 160px;
+  background: url("brand/ladruno-spin.webp") 0 0 / 7680px 160px no-repeat;
+  animation: ladruno-spin 6s steps(48) infinite;
+}
+@keyframes ladruno-spin { to { background-position: -7680px 0; } }
+@media (prefers-reduced-motion: reduce) { .empty-mark { animation: none; } }
+/* The Ladruño mark in the viewport's free corner once a model is open, in a person's
+   window only (app.ts sets data-mode in view mode; no still or capture draws it). It sits
+   before every panel on the page, so any panel draws over it. */
+#brand-mark {
+  display: none; position: fixed; bottom: 16px; right: 502px; width: 37px; height: 40px;
+  background: url("brand/ladruno-mark.webp") center / contain no-repeat;
+  opacity: 0.4; pointer-events: none;
+}
+body[data-mode="view"]:has(#empty[hidden]) #brand-mark { display: block; }
+body[data-rail-collapsed="true"] #brand-mark { right: 24px; }
+/* With the rail open there is room beside the Windows menu and the selection bar only in a wide window; else it sits above them. */
+@media (max-width: 1660px) {
+  body:not([data-rail-collapsed="true"]) #brand-mark { bottom: 100px; }
+}
 .empty-card {
   padding: 26px 34px; border-radius: 14px; text-align: center;
   border: 1.5px dashed var(--drop-border); background: var(--faint);
@@ -525,6 +550,92 @@ textarea.mt-input { min-height: 3.5em; resize: vertical; }
 .planes-foot { margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--line); flex-wrap: wrap; }
 .planes-capnote { margin: 6px 0 0; }
 
+/* ADR 0143 S3: the Building card (design brief §3.5), above Section planes in
+   the rail, in the same card grammar. Its header carries the where-you-are
+   line; the plan diagram (208 x 208) and the level ladder (226 wide) sit side
+   by side in one 208 px band; the grid lists scroll below in 220 px, so the
+   card's height does not follow the count (§3.5.5). When the rail is short
+   the lists shrink first, to 3 rows; the band keeps its 208 px. */
+#building {
+  flex: 0 1 auto; min-height: 0; max-height: 50%;
+  display: flex; flex-direction: column;
+  overflow: hidden; padding: 10px 12px; border-radius: 10px;
+  background: var(--panel); border: 1px solid var(--line);
+}
+#building h3 {
+  display: flex; align-items: center; gap: 8px; flex: 0 0 auto;
+  margin: 0 0 6px; font-size: 12px; font-weight: 600;
+  letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted);
+}
+.building-where {
+  margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 13px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.building-where.none { color: var(--muted); }
+#building h3 .legend-all { margin-left: 0; }
+.building-show-grid.on, .building-other.on { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+.building-clear { margin-left: 0; flex: 0 0 auto; }
+.building-nudge { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; flex: 0 0 auto; height: 24px; }
+.building-nudge .plane-number { width: 64px; }
+.building-nudge .building-other { margin-left: auto; }
+.building-band { display: flex; gap: 12px; flex: 0 0 208px; height: 208px; }
+.building-plan { position: relative; flex: 0 0 208px; height: 208px; border-radius: 6px; outline: none; }
+.building-plan svg { display: block; }
+.building-plan:focus-visible, .ladder-row:focus-visible, .family-head:focus-visible, .grid-row:focus-visible {
+  outline: 1.5px solid var(--bubble-selected); outline-offset: 1px;
+}
+.bp-model { fill: var(--faint); stroke: var(--line); stroke-width: 1; }
+.bp-line { stroke: var(--muted); stroke-width: 1; }
+.bp-line.hot { stroke: var(--text); stroke-width: 2; }
+.bp-line.selected { stroke: var(--bubble-selected); stroke-width: 2; }
+.bp-look { fill: var(--bubble-selected); stroke: var(--bubble-ink); stroke-width: 1; }
+.bp-bubble { fill: var(--panel); stroke: var(--muted); stroke-width: 1; }
+.bp-bubble.hot { fill: var(--hover); stroke: var(--text); }
+.bp-bubble.selected { stroke: var(--bubble-selected); stroke-width: 2; }
+.bp-name {
+  font: 600 10px var(--font); fill: var(--text); text-anchor: middle; dominant-baseline: central;
+  font-variant-numeric: tabular-nums; pointer-events: none;
+}
+.bp-name.selected { font-weight: 700; }
+.building-caption { position: absolute; left: 4px; bottom: 2px; font-size: 11px; color: var(--muted); pointer-events: none; }
+.building-ladder { flex: 0 0 226px; height: 100%; overflow-y: auto; }
+.building-ladder.full { flex: 1 1 auto; }
+.ladder-row {
+  display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 4px 0 9px;
+  border-left: 3px solid transparent; cursor: pointer; outline: none;
+}
+.ladder-row.base { cursor: default; }
+.ladder-row:not(.base):hover { background: var(--hover); }
+.ladder-row:not(.base):hover + .ladder-row { border-left-color: var(--level-line); }
+.ladder-row.selected { background: var(--accent-wash); border-left-color: var(--bubble-selected); }
+.ladder-row.floor { border-left-color: var(--level-line); }
+.ladder-name { font-size: 13px; font-weight: 600; min-width: 56px; }
+.ladder-elev { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ladder-plan {
+  margin-left: auto; padding: 0 6px; border-radius: 4px; cursor: pointer;
+  font: 600 11px var(--font); color: var(--text); background: var(--hover); border: 1px solid var(--line);
+}
+.ladder-plan.on { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+.building-lists { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 88px; margin-top: 4px; }
+.building-lists-head { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.building-filter {
+  margin-left: auto; width: 200px; font: 13px var(--font); text-transform: none; letter-spacing: 0;
+  color: var(--text); background: var(--hover); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px;
+}
+.building-list-body { overflow-y: auto; height: 220px; min-height: 66px; flex: 0 1 220px; }
+.family-head { display: flex; align-items: center; height: 22px; padding: 0 4px; cursor: pointer; font-size: 13px; font-weight: 600; outline: none; }
+.family-head:hover { background: var(--hover); }
+.family-angle { margin-left: auto; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+.grid-row { display: flex; align-items: center; gap: 8px; height: 22px; padding: 0 4px 0 15px; border-left: 3px solid transparent; cursor: pointer; outline: none; }
+.grid-row:hover, .grid-row.hot { background: var(--hover); }
+.grid-row.selected { background: var(--accent-wash); border-left-color: var(--bubble-selected); }
+.mini-bubble {
+  display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 3px; border-radius: 8px;
+  border: 1px solid var(--muted); font: 600 10px var(--font); font-variant-numeric: tabular-nums;
+}
+.grid-detail { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
 /* ViewCube, camera projection (Perspective / Orthographic), and background theme (Dark / Light) */
 #viewcube {
   position: fixed; top: 14px; right: 502px; width: 164px;
@@ -767,6 +878,15 @@ body[data-rail-collapsed="true"] #windows { right: 24px; }
   background: var(--hover); border: 1px solid var(--line);
 }
 .spotlight-pill:hover { border-color: var(--accent); color: var(--accent); }
+/* ADR 0145 Amendment 1: where a saved bug went, or why it was not: over the viewport, clear of the header, the phase strip and the left column. */
+.bug-note {
+  position: fixed; top: 102px; left: 324px; z-index: 30; max-width: min(560px, calc(100vw - 348px));
+  padding: 8px 12px; border-radius: 9px; cursor: pointer;
+  background: var(--panel); border: 1px solid var(--accent);
+  color: var(--text); font-size: 13px; overflow-wrap: anywhere;
+}
+.bug-note[hidden] { display: none; }
+.bug-note.refused { border-color: var(--error); color: var(--error); }
 
 .inspector-actions { margin: 8px 0 0; flex-wrap: wrap; }
 
@@ -906,6 +1026,43 @@ body[data-rail-collapsed="true"] #windows { right: 24px; }
 body[data-still-chrome="model"] > :not(#viewport) { display: none !important; }
 
 /* The Hinges card's plots. */
+/* ADR 0134 Amendment 5: the Particles card (panels/particles.ts). */
+#particles {
+  flex: 0 1 auto; min-height: 0; overflow: auto;
+  padding: 10px 12px; border-radius: 10px;
+  background: var(--panel); border: 1px solid var(--line);
+}
+#particles[hidden] { display: none; }
+#particles h3 {
+  display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;
+  margin: 0 0 6px; font-size: 12px; font-weight: 600;
+  letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted);
+}
+#particles > h3:first-child::before { content: "\25be"; font-size: 11px; color: var(--muted); }
+body:not([data-still-chrome="app"]) #particles[data-collapsed="true"] > h3:first-child::before { content: "\25b8"; }
+body:not([data-still-chrome="app"]) #particles[data-collapsed="true"] { flex: 0 0 auto; overflow: hidden; padding-top: 8px; padding-bottom: 8px; }
+body:not([data-still-chrome="app"]) #particles[data-collapsed="true"] > h3:first-child { margin-bottom: 0; }
+body:not([data-still-chrome="app"]) #particles[data-collapsed="true"] > :not(:first-child) { display: none; }
+.particles-output { width: 100%; margin: 2px 0 4px; }
+.particles-colour-row { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
+.particles-colour-row select { flex: 1 1 0; min-width: 0; }
+.particles-label { width: 56px; flex: none; color: var(--muted); font-size: 12px; }
+.particles-bodies { display: flex; flex-direction: column; gap: 2px; margin: 4px 0; }
+.particles-body { display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
+.particles-swatch { width: 12px; height: 12px; border-radius: 3px; flex: none; border: 1px solid var(--line); }
+.particles-live { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.particles-now { color: var(--muted); font-size: 11px; margin: 0 0 6px; }
+.particles-pick-head { display: flex; align-items: center; justify-content: space-between; margin: 4px 0 2px; }
+.particles-pick { margin: 2px 0 6px; }
+.particles-pick-line { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.particles-pick-id { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+.particles-value { color: var(--muted); font-size: 11px; margin-left: 30px; overflow-wrap: anywhere; }
+.particles-note { color: var(--muted); font-size: 11px; margin: 4px 0; font-style: italic; }
+.particles-clear, .particles-drop { background: none; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font-size: 11px; cursor: pointer; padding: 0 5px; }
+.particles-chart { margin: 4px 0; }
+.particles-relative { background: none; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font-size: 12px; cursor: pointer; padding: 0 6px; }
+.particles-relative.on { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+.particles-pick-line { margin: 2px 0; }
 .hinges-count, .hinges-site, .hinges-scale, .hinges-now-line { color: var(--muted); font-size: 11px; margin: 4px 0; }
 .hinges-note { color: var(--muted); font-size: 11px; margin: 4px 0; font-style: italic; }
 .hinges-pick { display: flex; gap: 4px; margin: 4px 0; }

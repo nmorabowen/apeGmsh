@@ -12,6 +12,8 @@ import { ELEMENT_SYNTAX, INTEGRATION_SYNTAX } from "../chain/signatures.ts";
 import type { ElementMeta, Param, SectionProfile } from "../model/types.ts";
 import { triangulateSectionProfile } from "../mesh/polygon.ts";
 import { equivalentRectProfile } from "../mesh/equivalentSection.ts";
+import { rectLoop } from "../mesh/numeric.ts";
+import { circleLoop } from "../mesh/sectionProfile.ts";
 import { cellPath, opsRowPath } from "./decls.ts";
 import {
   beamLocalAxes,
@@ -127,24 +129,6 @@ function leadingNumCount(args: readonly Param[]): number {
   return n;
 }
 
-function rectLoop(yMin: number, yMax: number, zMin: number, zMax: number): [number, number][] {
-  return [
-    [yMin, zMin],
-    [yMax, zMin],
-    [yMax, zMax],
-    [yMin, zMax],
-  ];
-}
-
-function circleLoop(r: number, nSeg = 24): [number, number][] {
-  const pts: [number, number][] = [];
-  for (let i = 0; i < nSeg; i++) {
-    const theta = (2 * Math.PI * i) / nSeg;
-    pts.push([r * Math.cos(theta), r * Math.sin(theta)]);
-  }
-  return pts;
-}
-
 function inlineElementProfile(metaType: string, args: readonly Param[]): SectionProfile | null {
   const n = leadingNumCount(args);
   if (metaType === "elasticBeamColumn" || metaType === "LadrunoIMKBeam") {
@@ -178,7 +162,7 @@ function inlineElementProfile(metaType: string, args: readonly Param[]): Section
   } else if ((metaType === "Truss" || metaType === "CorotTruss") && n >= 2) {
     const A = args[0] as number;
     if (typeof A === "number" && Number.isFinite(A) && A > 0) {
-      return { loops: [circleLoop(Math.sqrt(A / Math.PI))], axisymmetric: true, source: "elastic" };
+      return { loops: [circleLoop(0, 0, Math.sqrt(A / Math.PI), true)], axisymmetric: true, source: "elastic" };
     }
   }
   return null;

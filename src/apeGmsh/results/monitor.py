@@ -23,11 +23,22 @@ Channels are in **node-major** order (``node2.dof1, node2.dof2,
 node3.dof1, …``); the labels are self-describing, so consumers key on the
 label, never the position.
 
-**Cross-process tailing.** The sink is written in HDF5 SWMR mode. A reader
-in a *separate process* from the running solver may need
-``HDF5_USE_FILE_LOCKING=FALSE`` in its environment *before* Python imports
-``h5py`` (a libhdf5 quirk on networked / locked filesystems). Within one
-process — or for at-rest reads — no special handling is needed.
+**Cross-process tailing.** The sink is written in HDF5 SWMR mode, and
+:func:`tail_monitor` follows it from any process with no environment setup.
+It opens the file SWMR-read with HDF5 file locking off, the tail read the
+``.ladruno`` reader also prescribes (``SWMR_TAIL_READ``). With locking on,
+HDF5 holds a SWMR reader's lock for as long as the file is open, and on
+Windows that lock is mandatory: the writer's next flush failed with
+``Permission denied`` and the writing process died. Setting
+``HDF5_USE_FILE_LOCKING=FALSE`` avoids it only before HDF5 initialises,
+which a viewer or notebook that has already imported ``h5py`` cannot do.
+
+Two cases still take the lock. An explicit ``HDF5_USE_FILE_LOCKING=TRUE``
+overrides the per-file setting, because HDF5 lets the variable win. A stack
+too old to turn locking off per file (h5py before 3.5, HDF5 before 1.10.7,
+or 1.12.0) opens with the default lock, so a reader on Windows must start
+its process with ``HDF5_USE_FILE_LOCKING=FALSE``. Within one process, and
+for :func:`read_monitor` on a finished sink, no setup is needed.
 """
 from __future__ import annotations
 
@@ -141,6 +152,54 @@ def read_monitor(path: "str | Path") -> MonitorData:
         )
 
 
+#: h5py takes ``File(..., locking=)`` from this release on.
+_H5PY_LOCKING_FROM = (3, 5)
+#: HDF5 has the file-locking property from 1.10.7 in the 1.10 series and
+#: from 1.12.1 on; 1.12.0 lacks it.
+_HDF5_110_LOCKING_FROM = (1, 10, 7)
+_HDF5_LOCKING_FROM = (1, 12, 1)
+
+
+def _no_file_locking() -> dict:
+    """``{"locking": False}`` where this h5py and HDF5 accept it, else ``{}``.
+
+    On an older stack the file opens with HDF5's default locking, as it
+    always did.
+    """
+    import h5py
+
+    if tuple(h5py.version.version_tuple[:2]) < _H5PY_LOCKING_FROM:
+        return {}
+    hdf5 = tuple(h5py.version.hdf5_version_tuple[:3])
+    if hdf5 >= _HDF5_LOCKING_FROM or (
+        hdf5[:2] == (1, 10) and hdf5 >= _HDF5_110_LOCKING_FROM
+    ):
+        return {"locking": False}
+    return {}
+
+
+def _open_swmr_without_locking(p: Path) -> "h5py.File":
+    """Open ``p`` for SWMR reading without HDF5 file locking.
+
+    HDF5 holds a SWMR reader's lock for as long as the file is open, and
+    on Windows that lock is mandatory: the writing process's next flush
+    failed with ``Permission denied`` and the process died. When this
+    process already has the file open (a writer thread in this
+    interpreter), HDF5 reuses that open file and takes no new lock, but
+    refuses a second handle whose locking flag differs; that case opens
+    with the default flag, as before.
+    """
+    import h5py
+
+    no_lock = _no_file_locking()
+    try:
+        return h5py.File(p, "r", swmr=True, **no_lock)
+    except OSError as exc:
+        if not no_lock or "file locking flag values don't match" not in str(exc):
+            raise
+        return h5py.File(p, "r", swmr=True)
+
+
 def tail_monitor(
     path: "str | Path",
     *,
@@ -161,14 +220,12 @@ def tail_monitor(
     ``columns`` order; read the column labels once via :func:`read_monitor`
     or open the file yourself.
 
-    For a reader in a *separate process* from the solver, set
-    ``HDF5_USE_FILE_LOCKING=FALSE`` before importing ``h5py`` (see the
-    module docstring).
+    The file is opened with HDF5 file locking off, so a reader in another
+    process never blocks the writer; no environment variable is needed on
+    a current h5py and HDF5 (see the module docstring for the exceptions).
     """
-    import h5py
-
     p = Path(path)
-    with h5py.File(p, "r", swmr=True) as f:
+    with _open_swmr_without_locking(p) as f:
         _validate_monitor(f, p)
         step_ds = f["STEP"]
         time_ds = f["TIME"]
@@ -176,9 +233,16 @@ def tail_monitor(
         n = int(start)
         idle = 0.0
         while True:
-            step_ds.id.refresh()
-            time_ds.id.refresh()
-            frame_ds.id.refresh()
+            # ``Dataset.refresh()``, never ``ds.id.refresh()``. For a file
+            # opened read-only, h5py caches the shape and the dataspace its
+            # slice reader selects against on the high-level Dataset, and
+            # only the high-level refresh clears that cache. Refreshing the
+            # id alone kept the extent seen at open, so a reader in another
+            # process never saw a new frame; reading the extent off the id
+            # instead still slices against the stale dataspace.
+            step_ds.refresh()
+            time_ds.refresh()
+            frame_ds.refresh()
             # A frame is three separate appends on the writer's side —
             # STEP, then TIME, then FRAMES — and SWMR gives no atomicity
             # across them. A refresh landing inside that window sees a

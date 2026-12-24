@@ -37,7 +37,7 @@ import io
 import math
 import os
 import re
-from typing import Any, Callable, Literal, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Literal, Sequence
 
 from .caps import TargetCaps
 from .base import SUBDIVIDE_TOKEN
@@ -51,6 +51,9 @@ from .base import (
 # One stamp format for both decks; the Tcl module owns it.
 from .tcl import DECK_BANNER, provenance_stamp
 
+
+if TYPE_CHECKING:
+    from .._internal.aem_file import AEMFile
 
 __all__ = [
     "DECK_RUN_SCHEMA", "DECK_RUN_SUFFIX", "PyEmitter", "deck_run_body",
@@ -568,6 +571,10 @@ def _refuse_nonfinite_ramp(
         )
 
 
+#: Stands for the AEM model file until the line is rendered.
+_AEM_PATH = "@aem-model@"
+
+
 def _ops_call(method: str, *args: Any) -> str:
     """Render an ``ops.<method>(...)`` source line.
 
@@ -1072,7 +1079,18 @@ class PyEmitter:
         if kind == "mpco" and args and self._run_record:
             for line in deck_run_unlink("py", str(args[0])):
                 self._lines.append(line)
+        if kind == "ladruno" and self._aem_file is not None and self._aem_file.path:
+            # Beside the deck, whatever the working directory (ADR 0146 D4).
+            args = (args[0], "-aemModel", _AEM_PATH, *args[1:])
+            self._lines.append("import os")
+            self._lines.append(_ops_call("recorder", kind, *args).replace(
+                repr(_AEM_PATH), "os.path.join(os.path.dirname(os.path.abspath(__file__)), "
+                                 f'"{self._aem_file.path.name}")'))
+            return
         self._lines.append(_ops_call("recorder", kind, *args))
+
+    #: The model file of an emit with AEM blocks (ADR 0146 D4).
+    _aem_file: "AEMFile | None" = None
 
     def recorder_declaration_begin(
         self,

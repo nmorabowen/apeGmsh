@@ -70,6 +70,7 @@ from .._shell_geometry import shell_quaternion
 from ...opensees._response_catalog import (
     LayeredShellLayout,
     MPCOElementKey,
+    RESPONSE_CATALOG,
     gauss_routing_for_canonical,
     is_fiber_catalogued,
     is_layer_catalogued,
@@ -714,7 +715,6 @@ def _surface_gp_count(elem_key: MPCOElementKey) -> int:
     ASDShellT3 → 3, etc.). The layer bucket reuses the same surface
     rule so the count is the same.
     """
-    from ...opensees._response_catalog import RESPONSE_CATALOG
     # We try ``"stress"`` token; every layered shell has a gauss-level
     # stress entry. Fall back to ``"strain"`` for completeness.
     for token in ("stress", "strain"):

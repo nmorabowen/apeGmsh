@@ -378,8 +378,8 @@ def test_enrich_bridge_archive_orients_only_the_new_elements(
 ) -> None:
     """``ModelData.from_h5`` of a bridge archive, then ``oriented_elements``
     on another PG: the new transform tag stays clear of every transform
-    tag the archive holds, including a 2-D line's, whose ``(1, 0)`` vecxz
-    ModelData does not carry.  Before the fix a 2-D archive left the
+    tag the archive holds, including a 2-D line's, whose vecxz is the
+    empty ``(1, 0)``.  Before the fix a 2-D archive left the
     counter at 0, the new transform took tag 1, and the join oriented the
     bridge's elements 10 and 20 with the new vector."""
     from apeGmsh.opensees import apeSees
@@ -415,7 +415,11 @@ def test_enrich_bridge_archive_orients_only_the_new_elements(
             for t in f["/opensees/transforms"].values()
             if np.asarray(t["per_element_vecxz"][...]).ravel().tolist()
             == [0.0, 1.0, 0.0]}
+        kept = {
+            int(np.asarray(t["per_element_emitted_tag"][...]).ravel()[0])
+            for t in f["/opensees/transforms"].values()}
     assert len(new) == 1 and not new & held, (new, held)
+    assert kept == new | held
 
     with h5_reader.open(str(q)) as m:
         join = {
@@ -428,7 +432,8 @@ def test_enrich_bridge_archive_orients_only_the_new_elements(
 
 
 @pytest.mark.parametrize("ndm, ndf, strip", [
-    (2, 3, False),  # ModelData.write drops a 2-D line's group (#3244)
+    (2, 3, False),  # a 2-D group survives the rewrite (#3244)
+    (2, 3, True),   # a 2-D archive as re-written before #3244
     (3, 6, False),  # a 3-D group survives the rewrite
     (3, 6, True),   # a 3-D archive with its transforms zone removed
 ])
@@ -473,7 +478,7 @@ def test_enrich_laundered_bridge_archive_keeps_clear_of_row_transf_tags(
         held = {int(v) for v in np.asarray(rows["args"][...])[:, idx]}
         has_group = "transforms" in f["/opensees"]
     assert held == {1}
-    assert has_group == (ndm == 3 and not strip)
+    assert has_group == (not strip)
 
     md = ModelData.from_h5(str(q))
     md.oriented_elements(
@@ -499,25 +504,180 @@ def test_enrich_laundered_bridge_archive_keeps_clear_of_row_transf_tags(
     assert join == expected
 
 
-def test_from_h5_transform_tag_from_attr_alone_and_tagless_refuses(
-    tmp_path: Path, two_pg_loader,
-) -> None:
-    """A transform group's attr ``tag`` alone still moves the counter; a
-    group with no tag at all refuses by name instead of being skipped."""
-    md1 = ModelData(cast("object", _two_pg_fem()), ndm=3, ndf=6)
-    md1.oriented_elements(
-        pg="Col_A", ele_type="forceBeamColumn", vecxz=(1.0, 0.0, 0.0),
-    )
-    p = tmp_path / "v1.h5"
-    md1.write(str(p))
-    with h5py.File(p, "r+") as f:
-        (t,) = f["/opensees/transforms"].values()
-        del t["per_element_emitted_tag"]
-        t.attrs["tag"] = 7
-        name = t.name.rsplit("/", 1)[-1]
-    assert ModelData.from_h5(str(p))._em._orientation_tag_counter == 7
+# ---------------------------------------------------------------------------
+# A bridge archive keeps its transforms (#3244)
+# ---------------------------------------------------------------------------
 
+JNT_2D = ((0.1, 0.0), (-0.2, 0.05))
+
+
+def _frame_2d_archive(
+    tmp_path: Path, token: str, jnt: "tuple | None",
+) -> "tuple[Path, list[str]]":
+    """A 2-D bridge archive and the ``geomTransf`` lines of its Tcl deck:
+    transform 1 (``token``, ``jnt``) on two elements, transform 2 (Linear)
+    on two more.  The two that share ``jnt`` do not meet: the bridge
+    refuses unequal end offsets on a member split without source curves."""
+    from apeGmsh.opensees import apeSees
+
+    fem = _line_fem([10, 20, 35, 40], {"Cols": [10, 35], "Beams": [20, 40]})
+    ops = apeSees(fem)
+    ops.model(ndm=2, ndf=3)
+    cols = getattr(ops.geomTransf, token)(jnt_offset=jnt)
+    beams = ops.geomTransf.Linear()
+    for pg, tr in (("Cols", cols), ("Beams", beams)):
+        ops.element.elasticBeamColumn(
+            pg=pg, transf=tr, A=0.01, E=200e9, Iz=1e-4)
+    p = tmp_path / "bridge2d.h5"
+    ops.h5(str(p))
+    deck = tmp_path / "bridge2d.tcl"
+    ops.tcl(str(deck))
+    return p, _transf_lines(deck.read_text(encoding="utf-8"))
+
+
+def _transf_lines(deck: str) -> "list[str]":
+    return [ln.strip() for ln in deck.splitlines()
+            if ln.strip().startswith("geomTransf")]
+
+
+def _zone(path: Path, root: str) -> "dict[str, object]":
+    """Every attribute and dataset under ``root``: dtype, shape, value."""
+    out: dict[str, object] = {}
+
+    def visit(name: str, obj: object) -> None:
+        for k, v in obj.attrs.items():
+            a = np.asarray(v)
+            out[f"{name}@{k}"] = (str(a.dtype), a.shape, a.tolist())
+        if isinstance(obj, h5py.Dataset):
+            out[name] = (str(obj.dtype), obj.shape, obj[...].tolist())
+        else:
+            out[f"{name}/"] = sorted(obj)
+
+    with h5py.File(path, "r") as f:
+        f[root].visititems(visit)
+    return out
+
+
+@pytest.mark.parametrize("jnt", [None, JNT_2D], ids=["plain", "jntOffset"])
+@pytest.mark.parametrize("token", ["Linear", "PDelta", "Corotational"])
+def test_2d_bridge_archive_keeps_its_transforms(
+    tmp_path: Path, token: str, jnt: "tuple | None",
+) -> None:
+    """``from_h5`` then ``write`` puts back a 2-D line's group, whose vecxz
+    is the empty ``(1, 0)``, dataset by dataset and attribute by attribute,
+    and so does a second reload.  Before the fix the rewritten file had no
+    transforms while its element rows still named tags 1 and 2."""
+    p, src_lines = _frame_2d_archive(tmp_path, token, jnt)
+    q, r = tmp_path / "rewrite.h5", tmp_path / "rewrite2.h5"
+    ModelData.from_h5(str(p)).write(str(q))
+    ModelData.from_h5(str(q)).write(str(r))
+
+    with h5py.File(q, "r") as f:
+        zone = f["/opensees/transforms"]
+        assert set(zone) == {f"{token}_1", "Linear_2"}
+        g = zone[f"{token}_1"]
+        assert g.attrs["type"] == token and int(g.attrs["tag"]) == 1
+        assert g["per_element_vecxz"].shape == (1, 0)
+        if jnt is None:
+            assert "jnt_offset" not in g
+        else:
+            assert g["jnt_offset"][...].tolist() == [[*jnt[0], *jnt[1]]]
+
+    for root in ("/opensees/transforms", "/opensees/element_meta"):
+        assert _zone(q, root) == _zone(p, root)
+        assert _zone(r, root) == _zone(p, root)
+
+    # The deck replayed from the rewritten file has the source deck's lines.
+    from apeGmsh.opensees import OpenSeesModel
+
+    tail = "" if jnt is None else " -jntOffset 0.1 0.0 -0.2 0.05"
+    assert src_lines == [f"geomTransf {token} 1{tail}", "geomTransf Linear 2"]
+    deck = tmp_path / "replay.tcl"
+    OpenSeesModel.from_h5(str(q)).build("tcl", out=str(deck))
+    assert sorted(_transf_lines(deck.read_text(encoding="utf-8"))) == sorted(
+        src_lines)
+
+
+def _oriented_archive(tmp_path: Path, ndm: int) -> Path:
+    """One ``Linear_1`` transform; ``ndm=2`` from the bridge."""
+    if ndm == 2:
+        return _frame_2d_archive(tmp_path, "Linear", None)[0]
+    fem = _line_fem([10, 20], {"Cols": [10, 20]})
+    md = ModelData(fem, ndm=3, ndf=6)
+    md.oriented_elements(
+        pg="Cols", ele_type="forceBeamColumn", vecxz=(0.0, 1.0, 0.0))
+    p = tmp_path / "bridge3d.h5"
+    md.write(str(p))
+    return p
+
+
+def _assert_refused(p: Path, match: str) -> None:
+    """``from_h5`` refuses ``p`` by name, and the rewrite writes nothing."""
+    q = p.with_name("refused.h5")
+    before = p.read_bytes()
+    with pytest.raises(h5_reader.MalformedH5Error, match=match):
+        ModelData.from_h5(str(p)).write(str(q))
+    assert not q.exists()
+    assert p.read_bytes() == before
+
+
+@pytest.mark.parametrize("ndm, width", [(3, 0), (3, 1), (3, 2), (2, 1), (2, 2)])
+def test_short_vecxz_refuses_by_name(
+    tmp_path: Path, ndm: int, width: int,
+) -> None:
+    """Only a 2-D line may have no vecxz; any other short vector refuses
+    by group name.  Before the fix the group was skipped."""
+    p = _oriented_archive(tmp_path, ndm)
     with h5py.File(p, "r+") as f:
-        del f["/opensees/transforms"][name].attrs["tag"]
-    with pytest.raises(ValueError, match=f"transforms/{name} carries no tag"):
-        ModelData.from_h5(str(p))
+        g = f["/opensees/transforms/Linear_1"]
+        del g["per_element_vecxz"]
+        g.create_dataset("per_element_vecxz", data=np.ones((1, width)))
+    _assert_refused(
+        p, rf"transforms/Linear_1/per_element_vecxz has {width} component.*"
+           rf"ndm={ndm}")
+
+
+@pytest.mark.parametrize("ndm", [2, 3])
+@pytest.mark.parametrize(
+    "dataset", ["per_element_vecxz", "per_element_emitted_tag"])
+def test_transform_group_missing_a_dataset_refuses_by_name(
+    tmp_path: Path, ndm: int, dataset: str,
+) -> None:
+    """The writer puts both datasets in every group, so a group without
+    one refuses, even when attr ``tag`` is there: it cannot be carried."""
+    p = _oriented_archive(tmp_path, ndm)
+    with h5py.File(p, "r+") as f:
+        del f[f"/opensees/transforms/Linear_1/{dataset}"]
+    _assert_refused(p, f"transforms/Linear_1 has no {dataset}")
+
+
+def test_transform_group_with_an_empty_tag_refuses_by_name(
+    tmp_path: Path,
+) -> None:
+    p = _oriented_archive(tmp_path, 3)
+    with h5py.File(p, "r+") as f:
+        g = f["/opensees/transforms/Linear_1"]
+        del g["per_element_emitted_tag"]
+        g.create_dataset(
+            "per_element_emitted_tag", data=np.zeros(0, dtype=np.int64))
+    _assert_refused(p, "transforms/Linear_1/per_element_emitted_tag is empty")
+
+
+def test_archive_without_transforms_round_trips_without_them(
+    tmp_path: Path,
+) -> None:
+    """A 2-D truss archive has no transforms zone, before and after."""
+    from apeGmsh.opensees import apeSees
+
+    ops = apeSees(_line_fem([10, 20], {"Bars": [10, 20]}))
+    ops.model(ndm=2, ndf=2)
+    mat = ops.uniaxialMaterial.ElasticMaterial(E=200e9)
+    ops.element.Truss(pg="Bars", A=0.01, material=mat)
+    p, q = tmp_path / "truss.h5", tmp_path / "rewrite.h5"
+    ops.h5(str(p))
+    ModelData.from_h5(str(p)).write(str(q))
+    for path in (p, q):
+        with h5py.File(path, "r") as f:
+            assert "transforms" not in f["/opensees"]
+    assert _zone(q, "/opensees/element_meta") == _zone(
+        p, "/opensees/element_meta")

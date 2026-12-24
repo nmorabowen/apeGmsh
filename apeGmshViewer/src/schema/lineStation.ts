@@ -23,36 +23,27 @@ export const LINE_STATION_COMPONENTS = [
 
 export type LineStationComponent = (typeof LINE_STATION_COMPONENTS)[number];
 
-const CANONICAL_COMPONENT_ALIASES: Readonly<Record<string, LineStationComponent>> = {
-  N: "N",
-  axial_force: "N",
-  Vy: "Vy",
-  shear_y: "Vy",
-  Vz: "Vz",
-  shear_z: "Vz",
-  T: "T",
-  torsion: "T",
-  My: "My",
-  bending_moment_y: "My",
-  Mz: "Mz",
-  bending_moment_z: "Mz",
-  eps: "eps",
-  axial_strain: "eps",
-  gammaY: "gammaY",
-  shear_strain_y: "gammaY",
-  gammaZ: "gammaZ",
-  shear_strain_z: "gammaZ",
-  theta: "theta",
-  torsional_strain: "theta",
-  kappaY: "kappaY",
-  curvature_y: "kappaY",
-  kappaZ: "kappaZ",
-  curvature_z: "kappaZ",
-};
+// A Map, not a plain object: a plain-object lookup answers an inherited key
+// ("constructor", "toString", "__proto__") with a function or Object.prototype
+// instead of null (#3198).
+const CANONICAL_COMPONENT_ALIASES: ReadonlyMap<string, LineStationComponent> = new Map<string, LineStationComponent>([
+  ["N", "N"], ["axial_force", "N"],
+  ["Vy", "Vy"], ["shear_y", "Vy"],
+  ["Vz", "Vz"], ["shear_z", "Vz"],
+  ["T", "T"], ["torsion", "T"],
+  ["My", "My"], ["bending_moment_y", "My"],
+  ["Mz", "Mz"], ["bending_moment_z", "Mz"],
+  ["eps", "eps"], ["axial_strain", "eps"],
+  ["gammaY", "gammaY"], ["shear_strain_y", "gammaY"],
+  ["gammaZ", "gammaZ"], ["shear_strain_z", "gammaZ"],
+  ["theta", "theta"], ["torsional_strain", "theta"],
+  ["kappaY", "kappaY"], ["curvature_y", "kappaY"],
+  ["kappaZ", "kappaZ"], ["curvature_z", "kappaZ"],
+]);
 
 /** Normalize a short (`"Mz"`) or canonical (`"bending_moment_z"`) line-station component name. */
 export function normalizeLineStationComponent(raw: string): LineStationComponent | null {
-  return CANONICAL_COMPONENT_ALIASES[raw.trim()] ?? null;
+  return CANONICAL_COMPONENT_ALIASES.get(raw.trim()) ?? null;
 }
 
 /**

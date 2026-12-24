@@ -57,6 +57,7 @@ from ...opensees._response_catalog import (
     parse_mpco_element_key,
 )
 from .._slabs import (
+    ElementActiveSlab,
     ElementSlab,
     FiberSlab,
     GaussSlab,
@@ -107,6 +108,7 @@ from ._ladruno_open import (
     open_ladruno,
     stage_report,
 )
+from ._ladruno_aem import AemStage, scan_aem_stages
 from ._ladruno_particles import ParticleStage, scan_particle_stages
 from ._mpco import MPCOStrainNotRecorded
 from ._protocol import ResultLevel, StageInfo, TimeSlice
@@ -678,6 +680,13 @@ class LadrunoReader:
                 self._path,
             )
             self._particle_stages: dict[str, ParticleStage] = {}
+            # ADR 0142 D3: the MODEL_STAGE groups holding AEM groups;
+            # half-groups, minor < 3, and part files are refused here.
+            self._aem_groups = scan_aem_stages(
+                cast("h5py.File", _StagesView(self._h5, self._stage_rule.names)),
+                self._path,
+            )
+            self._aem_stages: dict[str, AemStage] = {}
             self._stage_cache: Optional[list[StageInfo]] = None
             self._stage_to_grp: dict[str, str] = {}
             # Mode stage id -> (host MODEL_STAGE group, its ModeEntry).
@@ -819,6 +828,45 @@ class LadrunoReader:
             self._opened.close()
         except Exception:
             pass
+
+    @property
+    def format_minor_version(self) -> int:
+        """Current ``INFO/FORMAT_MINOR_VERSION`` (re-read on :meth:`reopen`)."""
+        info = self._h5["INFO"] if "INFO" in self._h5 else None
+        return _attr_int(info.attrs, "FORMAT_MINOR_VERSION", default=0) if info is not None else 0
+
+    def reopen(self) -> None:
+        """Re-open the underlying ``.ladruno`` file and re-scan ``INFO`` and stages.
+
+        Handles in-place SWMR upgrades where a later stage adds AEM or
+        ``-active`` and rewrites ``INFO/FORMAT_MINOR_VERSION`` from ``1`` to
+        ``4`` (ADR 0142 Slice 5 / Round 14 live SWMR reopen rule).
+        """
+        self.close()
+        self._opened = open_ladruno(self._path)
+        self._h5 = self._opened.h5
+        try:
+            self._validate_identity()
+            self._stage_rule = stage_report(self._opened)
+            self._refuse_repeated_node_ids()
+            self._refuse_malformed_local_axes()
+            self._particle_groups = scan_particle_stages(
+                cast("h5py.File", _StagesView(self._h5, self._stage_rule.names)),
+                self._path,
+            )
+            self._particle_stages = {}
+            self._aem_groups = scan_aem_stages(
+                cast("h5py.File", _StagesView(self._h5, self._stage_rule.names)),
+                self._path,
+            )
+            self._aem_stages = {}
+            self._stage_cache = None
+            self._stage_to_grp = {}
+            self._mode_refs = {}
+            self._fem_cache = _SENTINEL
+        except BaseException:
+            self.close()
+            raise
 
     @property
     def open_step(self) -> int:
@@ -1125,6 +1173,36 @@ class LadrunoReader:
                 f"particles only, so {what} cannot be read from it. Read "
                 "it with results.particles.get(...) (ADR 0134 D4)."
             )
+        if (name in self._aem_groups
+                and _attr_int(grp.attrs, "EMPTY_PARTITION", default=0) == 1):
+            raise ValueError(
+                f"{self._path.name}: stage {stage_id!r} ({name}) holds AEM "
+                f"blocks/interfaces only, so {what} cannot be read from it. "
+                "Read it with results.aem.blocks.get(...) or "
+                "results.aem.interfaces.get(...) (ADR 0142 D4)."
+            )
+
+    def aem_stage_ids(self) -> list[str]:
+        """The stage ids whose ``MODEL_STAGE`` holds AEM groups."""
+        if self._stage_cache is None:
+            self.stages()
+        return [sid for sid, name in self._stage_to_grp.items()
+                if name in self._aem_groups]
+
+    def aem_stage(self, stage_id: str) -> AemStage:
+        """The AEM group of ``stage_id`` (ADR 0142 D3), or a refusal."""
+        grp = self._resolve_stage_group(stage_id)
+        name = grp.name.lstrip("/")
+        if stage_id in self._mode_refs or name not in self._aem_groups:
+            raise ValueError(
+                f"{self._path.name}: stage {stage_id!r} holds no AEM group; "
+                f"the stages with AEM groups are {self.aem_stage_ids()}."
+            )
+        if stage_id not in self._aem_stages:
+            stage = AemStage(grp, where=f"{self._path.name} {name}")
+            stage.validate()
+            self._aem_stages[stage_id] = stage
+        return self._aem_stages[stage_id]
 
     def particle_stage_ids(self) -> list[str]:
         """The stage ids whose ``MODEL_STAGE`` holds a particle group."""
@@ -1176,15 +1254,21 @@ class LadrunoReader:
             return np.array([], dtype=np.float64)
         cut = self._cut(grp)
         # ON_NODES/<res>/TIME is the canonical source; fall back to any
-        # ON_* result group carrying a TIME dataset.
+        # ON_* result group carrying a TIME dataset (never via group .get()).
         for bucket in ("ON_NODES", "ON_ELEMENTS", "ON_DOMAIN", "ON_REGIONS"):
-            bgrp = results.get(bucket)
-            if bgrp is None:
+            if bucket not in results:
                 continue
-            t = self._find_time_dataset(bgrp)
+            t = self._find_time_dataset(results[bucket])
             if t is not None:
                 rows = t[...] if cut is None else t[:cut]
                 return np.asarray(rows, dtype=np.float64).flatten()
+        # Pure-AEM stages expose the crash-safe committed ON_AEM_BLOCKS TIME
+        # prefix (min across STEP/TIME/DISPLACEMENT/VELOCITY/ENERGY/...).
+        grp_name = grp.name.lstrip("/")
+        if grp_name in self._aem_groups and "ON_AEM_BLOCKS" in results:
+            aem_stage = AemStage(grp, where=f"{self._path.name} {grp_name}")
+            _, times = aem_stage.committed_block_steps()
+            return times if cut is None else times[:cut]
         return np.array([], dtype=np.float64)
 
     @staticmethod
@@ -1317,14 +1401,17 @@ class LadrunoReader:
         """
         fem = self.fem()
         if fem is None:
-            if not self._particle_groups:
+            if not self._particle_groups and not self._aem_groups:
                 return None
-            # An all-particle file (ADR 0134 D3): every stage is the
-            # recorder's empty stage. The broker wraps that stage's
-            # empty MODEL group, so the file opens without model_h5=,
-            # and its node and element reads refuse by name.
+            # An all-particle (ADR 0134 D3) or pure-AEM (ADR 0142 D3) file:
+            # every stage is the recorder's empty stage. Wrap that stage's
+            # empty MODEL group so the file opens without model_h5=, and
+            # node/element reads refuse by name.
             from ...mesh.FEMData import FEMData
-            last = self.particle_stage_ids()[-1]
+            last = (
+                self.particle_stage_ids()[-1]
+                if self._particle_groups else self.aem_stage_ids()[-1]
+            )
             fem = FEMData.from_ladruno_model(
                 self._resolve_stage_group(last)["MODEL"])
             fem.units = self.units
@@ -1376,6 +1463,14 @@ class LadrunoReader:
             if stage_id not in self.particle_stage_ids():
                 return []
             return self.particle_stage(stage_id).components()
+        if level is ResultLevel.AEM_BLOCKS:
+            if stage_id not in self.aem_stage_ids():
+                return []
+            return self.aem_stage(stage_id).block_components()
+        if level is ResultLevel.AEM_INTERFACES:
+            if stage_id not in self.aem_stage_ids():
+                return []
+            return self.aem_stage(stage_id).interface_components()
         if stage_id in self._mode_refs:
             on_nodes = _child(grp, "RESULTS/ON_NODES")
             if level is not ResultLevel.NODES or on_nodes is None:
@@ -1567,6 +1662,68 @@ class LadrunoReader:
                     id_to_quat[int(eid)] = frame
         return id_to_quat
 
+    def has_element_active(self, stage_id: str) -> bool:
+        """Whether ``stage_id`` carries ``RESULTS/ON_ELEMENTS/ACTIVE`` (minor >= 4)."""
+        grp = self._resolve_stage_group(stage_id)
+        if stage_id in self._mode_refs:
+            return False
+        return _child(grp, "RESULTS/ON_ELEMENTS/ACTIVE") is not None
+
+    def read_element_active(
+        self,
+        stage_id: str,
+        *,
+        element_ids: "Optional[ndarray]" = None,
+        time_slice: TimeSlice = None,
+    ) -> ElementActiveSlab:
+        """Read per-step FE element ``ACTIVE`` mask from ``RESULTS/ON_ELEMENTS/ACTIVE``."""
+        self._refuse_on_mode(stage_id, "element active masks")
+        grp = self._resolve_stage_group(stage_id)
+        ag = _child(grp, "RESULTS/ON_ELEMENTS/ACTIVE")
+        if ag is None:
+            raise ValueError(
+                f"{self._path.name}: stage {stage_id!r} has no RESULTS/ON_ELEMENTS/ACTIVE "
+                "group (record with '-active' or on a mixed FE+AEM minor-4 stage)."
+            )
+        raw_ids = np.asarray(ag["ID"][...], dtype=np.int64).ravel()
+        cut = self._cut(grp)
+        n_rows = min(int(ag["STEP"].shape[0]), int(ag["TIME"].shape[0]), int(ag["DATA"].shape[0]))
+        if cut is not None:
+            n_rows = min(n_rows, cut)
+        steps = np.asarray(ag["STEP"][:n_rows], dtype=np.int64).ravel()
+        times = np.asarray(ag["TIME"][:n_rows], dtype=np.float64).ravel()
+        t_idx = resolve_time_slice(time_slice, times)
+        if element_ids is None:
+            e_pos = np.arange(raw_ids.size, dtype=np.int64)
+            out_ids = raw_ids.astype(np.int32)
+        else:
+            wanted = np.asarray(element_ids, dtype=np.int64).ravel()
+            id_to_pos = {int(eid): pos for pos, eid in enumerate(raw_ids)}
+            missing = [int(eid) for eid in wanted if int(eid) not in id_to_pos]
+            if missing:
+                raise KeyError(
+                    f"{self._path.name} {stage_id}: element id(s) {missing[:10]} "
+                    "not found in RESULTS/ON_ELEMENTS/ACTIVE/ID."
+                )
+            e_pos = np.asarray([id_to_pos[int(eid)] for eid in wanted], dtype=np.int64)
+            out_ids = raw_ids[e_pos].astype(np.int32)
+        ds = ag["DATA"]
+        if t_idx.size == 0:
+            vals = np.empty((0, e_pos.size), dtype=np.uint8)
+        elif t_idx.size == 1:
+            k = int(t_idx[0])
+            vals = np.asarray(ds[k : k + 1], dtype=np.uint8)[:, e_pos]
+        elif int(t_idx[-1] - t_idx[0]) == t_idx.size - 1 and bool(np.all(np.diff(t_idx) == 1)):
+            vals = np.asarray(ds[int(t_idx[0]) : int(t_idx[-1]) + 1], dtype=np.uint8)[:, e_pos]
+        else:
+            vals = np.stack([np.asarray(ds[int(k)], dtype=np.uint8)[e_pos] for k in t_idx], axis=0)
+        return ElementActiveSlab(
+            values=vals,
+            element_ids=out_ids,
+            step=steps[t_idx],
+            time=times[t_idx],
+        )
+
     def read_local_axes(
         self,
         stage_id: str,
@@ -1648,6 +1805,16 @@ class LadrunoReader:
         bucket = "ON_REGIONS" if region is not None else "ON_DOMAIN"
         eg = _child(grp, f"RESULTS/{bucket}/energyBalance")
         if eg is None:
+            name = grp.name.lstrip("/")
+            if name in self._aem_groups and self.format_minor_version < 4:
+                if region is not None:
+                    raise ValueError(
+                        f"{self._path.name}: per-region energy (region={region}) "
+                        "is not recorded on minor-3 AEM stages; pass region=None."
+                    )
+                cols, values, time = self.aem_stage(stage_id).read_canonical_energy()
+                t_idx = resolve_time_slice(time_slice, time)
+                return cols, values[t_idx], time[t_idx]
             raise ValueError(
                 f"This .ladruno has no {bucket}/energyBalance channel — "
                 "energy was not recorded. Add the recorder's '-G energy' "

@@ -7,6 +7,7 @@
 // rows in; the end-to-end test opens the fork-written ladruno_frame3d pair.
 
 import assert from "node:assert/strict";
+import { touched } from "./sceneFeed.ts";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -124,6 +125,13 @@ test("components: xyz draws one arrow per recorded non-zero axis; one axis draws
   const y = buildVectors3D(withStage(U, { component: "y" }), blobs, rows(U, 2), ids);
   assert.equal(y.count, 2);
   assert.equal(y.maxMag, 4);
+  // A component against its axis is as long, and points the other way.
+  const back = rows(U, 2);
+  back[U[1]!]![0] = -2;
+  const against = buildVectors3D(withStage(U, { component: "y" }), blobs, back, ids);
+  assert.equal(against.count, 2);
+  assert.deepEqual([rec(against.arrows, 0, ARROW.dir, 3), rec(against.arrows, 1, ARROW.dir, 3)], [[0, -1, 0], [0, 1, 0]]);
+  assert.deepEqual(rec(against.arrows, 0, ARROW.len), rec(y.arrows, 0, ARROW.len));
   const U2 = U.slice(0, 2);
   const z2 = buildVectors3D(withStage(U2, { component: "z" }), blobs, rows(U2, 2), ids);
   assert.equal(z2.count, 2, "Z after a 3-D file, on a 2-D one: the resultant, as the card shows");
@@ -195,7 +203,7 @@ test("the layer draws tail-anchored instances, keeps them through a scrub, and h
   const s = withStage(U);
   const layer = new VectorsLayer();
   const step = { stage: 0, step: 0, nodal: rows(U, 3) };
-  assert.equal(layer.sync(s, blobs, null, step), true);
+  assert.equal(touched(layer, () => layer.sync(s, blobs, null, step)), true);
   assert.equal(layer.root.visible, true);
   const g = layer.lines.geometry as THREE.InstancedBufferGeometry;
   assert.equal(g.instanceCount, 3);
@@ -204,7 +212,7 @@ test("the layer draws tail-anchored instances, keeps them through a scrub, and h
   const scrub = { ...s, phase: { ...s.phase, at: { kind: "results" as const, stage: 0, step: 1 } } };
   layer.sync(scrub, blobs, null, step);
   assert.equal(layer.root.visible, true);
-  assert.equal(layer.sync({ ...s, vectors: { ...s.vectors, on: false } }, blobs, null, step), true, "turning off hides");
+  assert.equal(touched(layer, () => layer.sync({ ...s, vectors: { ...s.vectors, on: false } }, blobs, null, step)), true, "turning off hides");
   assert.equal(layer.root.visible, false);
   // A rotational field rides the arcs.
   layer.sync(withStage([...U, ...R], { field: "ROTATION" }), blobs, null, { stage: 0, step: 0, nodal: rows(R, 2) });

@@ -3,8 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, cpSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -17,6 +16,8 @@ import * as schemaGeometry from "../src/schema/geometry.ts";
 import * as readerGeometry from "../src/reader/geometry.ts";
 import * as schemaProvenance from "../src/schema/provenance.ts";
 import * as readerProvenance from "../src/reader/provenance.ts";
+import { BASELINE } from "./contract/baseline.ts";
+import { tempDir } from "./tmpdir.ts";
 
 const app = fileURLToPath(new URL("..", import.meta.url));
 const depcruise = join(app, "node_modules", "dependency-cruiser", "bin", "dependency-cruiser.mjs");
@@ -42,7 +43,7 @@ const PLANTED = [
 ] as const;
 
 test("dependency-cruiser fails on each planted import outside the panel allow-list, and passes an allowed one", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-lint-"));
+  const dir = tempDir("agv-lint-");
   cpSync(join(app, "src"), join(dir, "src"), { recursive: true });
   cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
   writeFileSync(
@@ -66,7 +67,7 @@ test("dependency-cruiser fails on each planted import outside the panel allow-li
 });
 
 test("dependency-cruiser fails on a ui/ module that re-exports what a panel may not reach", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-lint-ui-"));
+  const dir = tempDir("agv-lint-ui-");
   cpSync(join(app, "src"), join(dir, "src"), { recursive: true });
   cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
   writeFileSync(
@@ -90,7 +91,7 @@ test("dependency-cruiser fails on a ui/ module that re-exports what a panel may 
 });
 
 test("dependency-cruiser fails when main reads a model outside the loader process (ADR 0137 D2, #3058)", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-lint-loader-"));
+  const dir = tempDir("agv-lint-loader-");
   cpSync(join(app, "src"), join(dir, "src"), { recursive: true });
   cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
   writeFileSync(join(dir, "src", "main", "planted.ts"), 'import { openModel } from "../reader/node.ts";\nexport const x = openModel;\n');
@@ -104,7 +105,7 @@ test("dependency-cruiser fails when main reads a model outside the loader proces
 });
 
 test("dependency-cruiser fails when a tool imports outside src/tools/ (ADR 0137 D10, H1)", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-lint-tools-"));
+  const dir = tempDir("agv-lint-tools-");
   cpSync(join(app, "src"), join(dir, "src"), { recursive: true });
   cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
   writeFileSync(
@@ -119,7 +120,7 @@ test("dependency-cruiser fails when a tool imports outside src/tools/ (ADR 0137 
 });
 
 function plant(prefix: string, files: Record<string, string>, appends: Record<string, string> = {}): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+  const dir = tempDir(prefix);
   cpSync(join(app, "src"), join(dir, "src"), { recursive: true });
   cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
   for (const [rel, text] of Object.entries(files)) writeFileSync(join(dir, rel), text);
@@ -215,15 +216,21 @@ test("dependency-cruiser fails when a main file other than the two writers impor
   assert.deepEqual(pinned, ["^src/main/combinations.ts$", "^src/main/workspace.ts$"], "H5_IN_MAIN is the two writers (VR3-c)");
 });
 
-test("dependency-cruiser fails when main.ts or a mode imports a reader the loader runs, and exempts import type (VR3-c)", () => {
+test("dependency-cruiser fails when main.ts or a mode imports a reader the loader runs, and exempts import type (VR3-c, VR5-u2)", () => {
   const dir = plant(
     "agv-lint-main-reads-",
-    { "src/main/modes/planted.ts": 'import { openLineage } from "../loader/zones.ts";\nimport type { UserRead } from "../../reader/userFile.ts";\nexport const x = [openLineage, null as unknown as UserRead];\n' },
+    {
+      "src/main/modes/planted.ts":
+        'import { openLineage } from "../loader/zones.ts";\nimport type { UserRead } from "../../reader/userFile.ts";\nimport type { ResultsHost } from "../results.ts";\n' +
+        "export const x = [openLineage, null as unknown as UserRead, null as unknown as ResultsHost];\n",
+    },
     {
       "src/main/main.ts":
         '\nimport { readUserSet as plantedUserSet } from "../reader/userFile.ts";\nimport { readCaseValues as plantedCase } from "../reader/userSpectra.ts";\nimport { closeHandlesOn as plantedClose } from "../reader/h5open.ts";\n' +
         'import { readGeometry as plantedGeometry } from "../reader/geometry.ts";\nimport { readWorkspaceFile as plantedWorkspace } from "../reader/workspace.ts";\n' +
-        "export const plantedReads = [plantedUserSet, plantedCase, plantedClose, plantedGeometry, plantedWorkspace];\n",
+        // VR5-u2 (#3240): main/results.ts wraps a reader (ResultsHost); main constructing one is a read in main.
+        'import { ResultsHost as plantedHost } from "./results.ts";\n' +
+        "export const plantedReads = [plantedUserSet, plantedCase, plantedClose, plantedGeometry, plantedWorkspace, plantedHost];\n",
     },
   );
   const r = cruise(dir);
@@ -234,7 +241,17 @@ test("dependency-cruiser fails when main.ts or a mode imports a reader the loade
   assert.match(r.out, /main-reads-in-loader: src\/main\/modes\/planted\.ts → src\/main\/loader\/zones\.ts/);
   assert.doesNotMatch(r.out, /main-reads-in-loader: src\/main\/modes\/planted\.ts → src\/reader\/userFile\.ts/, "import type is exempt");
   assert.doesNotMatch(r.out, /main-reads-in-loader: src\/main\/(combinations|loader\/)/, "the writer and the loader read");
-  assert.equal(r.out.match(/error main-reads-in-loader:/g)?.length, 6);
+  assert.match(r.out, /main-reads-in-loader: src\/main\/main\.ts → src\/main\/results\.ts/, "main constructing ResultsHost is a read in main (VR5-u2)");
+  assert.doesNotMatch(r.out, /main-reads-in-loader: src\/main\/modes\/planted\.ts → src\/main\/results\.ts/, "import type of main/results.ts is exempt");
+  assert.doesNotMatch(r.out, /main-reads-in-loader: src\/main\/main\.ts → src\/main\/compareStages\.ts/, "compareStages.ts holds no reader");
+  assert.equal(r.out.match(/error main-reads-in-loader:/g)?.length, 7);
+});
+
+test("dependency-cruiser passes main.ts importing only types from main/results.ts (VR5-u2)", () => {
+  const dir = plant("agv-lint-main-results-type-", {}, { "src/main/main.ts": '\nimport type { ResultsHost as PlantedHost } from "./results.ts";\nexport type PlantedHostType = PlantedHost;\n' });
+  const r = cruise(dir);
+  assert.equal(r.status, 0, r.out);
+  assert.doesNotMatch(r.out, /main-reads-in-loader/);
 });
 
 test("dependency-cruiser fails when a panel newly reaches a reader module transitively (VR0 A5)", () => {
@@ -247,4 +264,102 @@ test("dependency-cruiser fails when a panel newly reaches a reader module transi
   assert.notEqual(r.status, 0);
   assert.match(r.out, /panels-not-reaching-reader: src\/panels\/\S+ → src\/reader\/planted\.ts/);
   assert.match(r.out, /src\/state\/selectors\.ts →/, "the report names the path through the selectors");
+});
+
+test("dependency-cruiser fails when src/schema/ or src/mesh/ imports a value from state/ or reader/, and exempts import type (VR5-m, #3200)", () => {
+  const dir = plant(
+    "agv-lint-neutral-",
+    {
+      // #3200's probe: a reader -> state edge laundered through schema/, which the two layer ratchets do not see.
+      "src/schema/zzProbe.ts": 'export { particleScaleOf } from "../state/results.ts";\nexport type { State } from "../state/types.ts";\n',
+      "src/mesh/zzProbe.ts":
+        'import { openModel } from "../reader/node.ts";\nimport type { H5Meta } from "../reader/rf1.ts";\nimport { equivalentRectProfile } from "./equivalentSection.ts";\nexport const x = [openModel, null as unknown as H5Meta, equivalentRectProfile];\n',
+    },
+    { "src/reader/rf1.ts": '\nimport { particleScaleOf as plantedScale } from "../schema/zzProbe.ts";\nexport const plantedLaundered = plantedScale;\n' },
+  );
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /neutral-schema-mesh: src\/schema\/zzProbe\.ts → src\/state\/results\.ts/);
+  assert.match(r.out, /neutral-schema-mesh: src\/mesh\/zzProbe\.ts → src\/reader\/node\.ts/);
+  assert.doesNotMatch(r.out, /zzProbe\.ts → src\/(state\/types|reader\/rf1)\.ts/, "import type is exempt");
+  assert.doesNotMatch(r.out, /src\/reader\/rf1\.ts → src\/schema\//, "the reader reads src/schema/");
+  assert.equal(r.out.match(/error neutral-schema-mesh:/g)?.length, 2);
+});
+
+test("dependency-cruiser fails when anything outside state/selectors/ imports selectors/internal.ts, the barrel included (VR5-m, #3283)", () => {
+  const dir = plant(
+    "agv-lint-internal-",
+    {
+      "src/state/planted.ts": 'import { plantedInternal } from "./selectors/internal.ts";\nexport const x = plantedInternal;\n',
+      "src/state/selectors/planted.ts": 'import { plantedInternal } from "./internal.ts";\nexport const y = plantedInternal;\n',
+    },
+    {
+      // appendFileSync creates internal.ts on a tree that predates VR5-k (#3277).
+      "src/state/selectors/internal.ts": "\nexport const plantedInternal = 1;\n",
+      // The hide VR5-k made: restoring the star export fails.
+      "src/state/selectors.ts": '\nexport * from "./selectors/internal.ts";\n',
+    },
+  );
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /selectors-internal-hidden: src\/state\/selectors\.ts → src\/state\/selectors\/internal\.ts/, "the barrel may not re-export it");
+  assert.match(r.out, /selectors-internal-hidden: src\/state\/planted\.ts → src\/state\/selectors\/internal\.ts/);
+  assert.doesNotMatch(r.out, /selectors-internal-hidden: src\/state\/selectors\/\S+ →/, "a selector in the directory may import it");
+  assert.equal(r.out.match(/error selectors-internal-hidden:/g)?.length, 2);
+});
+
+/** ADR 0145 D1 (S2): the pinned importers of the SceneInputs kernels, summed over the kernels (scripts/adr0145-baseline.json). Lowering it is welcome; raising it is a maintainer gate (D8). */
+const KERNEL_IMPORTERS_PIN = BASELINE.kernelImporters;
+
+test("dependency-cruiser fails when a file outside its pinned list imports a SceneInputs kernel, or anything imports an unlisted kernel, and exempts import type (ADR 0145 S2)", () => {
+  const dir = plant(
+    "agv-lint-kernels-",
+    {
+      "src/renderer/planted.ts":
+        'import { visibleMaps } from "../state/kernels/visible.ts";\nimport { deformedPositions } from "../state/kernels/deform.ts";\nimport type { Drawn } from "../state/kernels/visible.ts";\nexport const x = [visibleMaps, deformedPositions, null as unknown as Drawn];\n',
+      "src/state/kernels/planted.ts": "export const plantedKernel = 1;\n",
+    },
+    // A pinned importer of one kernel reaching another kernel and a kernel no list names.
+    { "src/state/hinges.ts": '\nimport { deformedPositions as plantedDeform } from "./kernels/deform.ts";\nimport { plantedKernel } from "./kernels/planted.ts";\nexport const planted = [plantedDeform, plantedKernel];\n' },
+  );
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /kernel-importers: src\/renderer\/planted\.ts → src\/state\/kernels\/visible\.ts/);
+  assert.match(r.out, /kernel-importers: src\/renderer\/planted\.ts → src\/state\/kernels\/deform\.ts/);
+  assert.match(r.out, /kernel-importers: src\/state\/hinges\.ts → src\/state\/kernels\/deform\.ts/, "a list is per kernel");
+  assert.match(r.out, /kernel-importers: src\/state\/hinges\.ts → src\/state\/kernels\/planted\.ts/, "an unlisted kernel has no importer");
+  assert.equal(r.out.match(/error kernel-importers:/g)?.length, 4, "the type-only import is exempt");
+});
+
+test("the kernels' importer lists only shrink: their total is the pin (ADR 0145 S2, D8)", () => {
+  const config = createRequire(import.meta.url)(join(app, ".dependency-cruiser.cjs")) as { forbidden: { name: string; from: { pathNot?: string | string[] } }[] };
+  const listed = config.forbidden
+    .filter((r) => r.name === "kernel-importers" && Array.isArray(r.from.pathNot))
+    .flatMap((r) => (r.from.pathNot as string[]).filter((p) => p !== "^src/state/kernels/"));
+  assert.equal(listed.length, KERNEL_IMPORTERS_PIN, `the kernels have ${listed.length} pinned importers, the pin is ${KERNEL_IMPORTERS_PIN}: a dropped importer lowers the pin; adding one is a maintainer gate (ADR 0145 D8)`);
+});
+
+/** POSITIONS_IMPORTERS' length (scripts/adr0145-baseline.json): only the SceneInputs derivation computes positions; lowering is welcome, raising is a maintainer gate. */
+const POSITIONS_IMPORTERS_PIN = BASELINE.positionsImporters;
+
+test("dependency-cruiser fails when anything but the SceneInputs derivation imports positionsFor/deformFull, and exempts import type (ADR 0145 S2, review F4)", () => {
+  const dir = plant(
+    "agv-lint-positions-",
+    {
+      "src/renderer/planted.ts":
+        'import { positionsFor } from "./positions.ts";\nimport type { deformFull } from "./positions.ts";\nexport const x = [positionsFor, null as unknown as typeof deformFull];\n',
+    },
+    {},
+  );
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /positions-importers: src\/renderer\/planted\.ts → src\/renderer\/positions\.ts/);
+  assert.equal(r.out.match(/error positions-importers:/g)?.length, 1, "the type-only import is exempt, and sceneInputs.ts is allowed");
+});
+
+test("the positions module's importer list only shrinks: its length is the pin (ADR 0145 S2, D8)", () => {
+  const config = createRequire(import.meta.url)(join(app, ".dependency-cruiser.cjs")) as { forbidden: { name: string; from: { pathNot?: string | string[] } }[] };
+  const rule = config.forbidden.find((r) => r.name === "positions-importers");
+  assert.ok(rule && Array.isArray(rule.from.pathNot), "the positions-importers rule lists its importers");
+  assert.equal(rule.from.pathNot.length, POSITIONS_IMPORTERS_PIN, `positions.ts has ${rule.from.pathNot.length} pinned importers, the pin is ${POSITIONS_IMPORTERS_PIN} (ADR 0145 D8)`);
 });

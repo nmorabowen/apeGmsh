@@ -1,10 +1,5 @@
 {
   "comment": "File-size ratchet (VR0 A5, ADR 0137 D5: viewer-only). No src/ file may pass `limit` lines except those listed, and a listed file may not grow past its pinned count. Raising a number is a maintainer gate (PROGRAM.md section 4); lowering it is welcome.",
   "limit": 2000,
-  "files": {
-    "src/reader/ladruno.ts": 2147,
-    "src/state/selectors.ts": 2233,
-    "src/effects.ts": 2065,
-    "src/renderer/viewport.ts": 2183
-  }
+  "files": {}
 }

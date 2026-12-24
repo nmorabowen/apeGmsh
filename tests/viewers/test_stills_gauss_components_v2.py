@@ -64,12 +64,10 @@ class _FakeApp:
 
 @pytest.fixture
 def app_backend(monkeypatch):
-    """The Windows path, on any platform, with a fake app."""
+    """The app path, on any platform, with a fake app."""
     import apeGmsh.agent_view as agent_view
-    from apeGmsh.viewers import render as render_mod
 
     fake = _FakeApp()
-    monkeypatch.setattr(render_mod, "_stills_backend", lambda: "app")
     monkeypatch.setattr(agent_view, "render_stills", fake)
     monkeypatch.delenv("APEGMSH_SKIP_VIEWER", raising=False)
     return fake
@@ -160,7 +158,7 @@ def test_a_derived_scalar_the_app_does_not_draw_stays_refused(app_backend, quad_
 def test_a_derived_scalar_of_a_split_tensor_is_refused(quad_set, monkeypatch):
     """Fail closed: tensor columns in two element fields give the app no field whose
     whole tensor it derives from; refused, never one field's part."""
-    from apeGmsh.viewers.session import _results_stills as stills
+    from apeGmsh.results import _app_stills as stills
 
     real = stills._app_gauss_contour
 
@@ -177,16 +175,16 @@ def test_a_derived_scalar_of_a_split_tensor_is_refused(quad_set, monkeypatch):
 def test_a_nodal_derived_scalar_is_refused(quad_set, monkeypatch):
     """The app derives von Mises from an element field only: a stage that derives it
     at the nodes is refused, never sent as an element contour."""
-    from apeGmsh.viewers.session import _results_stills as stills
+    from apeGmsh.results import _app_stills as stills
 
-    monkeypatch.setattr(stills, "_require_contour_data", lambda *a: "nodes")
+    monkeypatch.setattr(stills, "_contour_topology", lambda *a: "nodes")
     with Results.from_ladruno(quad_set) as r:
         with pytest.raises(ValueError, match="no apegmsh-view/1 contour"):
             stills._app_contour(r, r.stages[0].id, "von_mises_stress")
 
 
 def test_a_derived_shot_of_a_source_the_app_cannot_open_is_refused(quad_set, tmp_path, monkeypatch):
-    from apeGmsh.viewers.session._results_stills import app_shot_for_view
+    from apeGmsh.results._app_stills import app_shot_for_view
 
     monkeypatch.delenv("APEGMSH_SKIP_VIEWER", raising=False)
     with Results.from_ladruno(quad_set) as r:
@@ -212,7 +210,7 @@ def test_bezier_gauss_still_asks_node(tmp_path, fixture, component, contour):
     a field of only these groups asks ``node``, as any extrapolable field does. From #2942
     (tet10) and #2950 (tri6) until #3085 the still kept them out of the vote by class name
     and asked ``cell_averaged``."""
-    from apeGmsh.viewers.session._results_stills import _app_contour
+    from apeGmsh.results._app_stills import _app_contour
 
     src = tmp_path / fixture.name
     shutil.copy(fixture, src)
@@ -255,7 +253,7 @@ def test_every_multi_point_group_votes_node(tmp_path, fixture, gp_param, mixed):
     only ``path``."""
     from types import SimpleNamespace
 
-    from apeGmsh.viewers.session._results_stills import _app_gauss_contour
+    from apeGmsh.results._app_stills import _app_gauss_contour
 
     src = tmp_path / "set.ladruno"
     shutil.copy(fixture, src)
@@ -299,7 +297,7 @@ def test_a_field_with_no_natural_coordinates_asks_node(sixnode_only_set):
     ``cell_averaged`` unlabelled."""
     from types import SimpleNamespace
 
-    from apeGmsh.viewers.session._results_stills import _app_gauss_contour
+    from apeGmsh.results._app_stills import _app_gauss_contour
 
     shot = _app_gauss_contour(SimpleNamespace(path=sixnode_only_set), "strain_xx")
     assert shot == {"field": "strains", "component": "strains/eta11", "source": "element", "gauss": "node"}
@@ -363,7 +361,7 @@ def _strip_elements(path: Path) -> None:
 def test_a_partitioned_set_is_scanned_whole(app_backend, quad_set, tmp_path, opened):
     """Review F2: the app opens every part of the set; the Gauss buckets sit in part 1
     only, and either part names the same column."""
-    from apeGmsh.viewers.session._results_stills import _app_contour
+    from apeGmsh.results._app_stills import _app_contour
 
     parts = [tmp_path / f"q.part-{i}.ladruno" for i in (0, 1)]
     for i, p in enumerate(parts):
@@ -380,7 +378,7 @@ def test_a_partitioned_set_is_scanned_whole(app_backend, quad_set, tmp_path, ope
 def test_shot_for_a_source_the_app_cannot_open_is_refused(quad_set, tmp_path, monkeypatch):
     """Review F3: ``app_shot_for_view`` is public; without the skip, a Gauss shot of a
     source that is not a ``.ladruno`` is refused, never a made-up contour."""
-    from apeGmsh.viewers.session._results_stills import app_shot_for_view
+    from apeGmsh.results._app_stills import app_shot_for_view
 
     monkeypatch.delenv("APEGMSH_SKIP_VIEWER", raising=False)
     with Results.from_ladruno(quad_set) as r:
@@ -392,7 +390,7 @@ def test_shot_for_a_source_the_app_cannot_open_is_refused(quad_set, tmp_path, mo
 def test_skip_viewer_with_a_native_source_draws_nothing_and_does_not_refuse(app_backend, quad_set, tmp_path, monkeypatch, capsys):
     """Under APEGMSH_SKIP_VIEWER=1 any source skips (VA6b); a Gauss shot of a source the
     app cannot open is validated by Python's recorded set and never resolved against a file."""
-    from apeGmsh.viewers.session import _results_stills as stills
+    from apeGmsh.results import _app_stills as stills
 
     monkeypatch.setenv("APEGMSH_SKIP_VIEWER", "1")
     with Results.from_ladruno(quad_set) as r:
@@ -430,7 +428,6 @@ def test_gauss_contour_draws_through_the_app_and_matches_python(quad_set, tmp_pa
     the extrema are the extrapolated corner values, and the history range spans both steps."""
     _built_app()
     import apeGmsh.agent_view as agent_view
-    from apeGmsh.viewers import render as render_mod
 
     real, manifests = agent_view.render_stills, []
 
@@ -438,7 +435,6 @@ def test_gauss_contour_draws_through_the_app_and_matches_python(quad_set, tmp_pa
         manifests.append(real(spec, out, **kwargs))
         return manifests[-1]
 
-    monkeypatch.setattr(render_mod, "_stills_backend", lambda: "app")
     monkeypatch.setattr(agent_view, "render_stills", spy)
     monkeypatch.delenv("APEGMSH_SKIP_VIEWER", raising=False)
     with Results.from_ladruno(quad_set) as r:
@@ -472,7 +468,6 @@ def _app_manifests(monkeypatch) -> list[dict]:
     """The Windows path through the source build: every manifest the app writes."""
     _built_app()
     import apeGmsh.agent_view as agent_view
-    from apeGmsh.viewers import render as render_mod
 
     real, manifests = agent_view.render_stills, []
 
@@ -480,7 +475,6 @@ def _app_manifests(monkeypatch) -> list[dict]:
         manifests.append(real(spec, out, **kwargs))
         return manifests[-1]
 
-    monkeypatch.setattr(render_mod, "_stills_backend", lambda: "app")
     monkeypatch.setattr(agent_view, "render_stills", spy)
     monkeypatch.delenv("APEGMSH_SKIP_VIEWER", raising=False)
     return manifests

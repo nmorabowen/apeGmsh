@@ -349,3 +349,14 @@ D5: HDF5 may be read in an Electron utility process of the app's own, as well as
 model window, and tool windows receive a small one-way context, send events and request data. D7: one model window, plus
 tool placements in separate-renderer tool windows, a dock and anchored cards. ADR 0137 governs tool hosting and the supported
 model size. The decision text above is unchanged.
+
+## Pointer (2026-12-14): ADR 0142
+
+[ADR 0142](0142-aem-blocks-and-interfaces.md) (Accepted 2026-12-14) amends D1's
+artifact table by one row: `<deck stem>.aem.h5`, the AEM block-interface model.
+The deck emitter writes it next to the deck it emits, in the same call. The fork
+owns its format, as it owns `.ladruno` and `.particles.h5`. It has an overwrite
+rule of its own, which `src/apeGmsh/_artifact_policy.py` does not govern, and it
+pairs with its model by stem only. Like `.particles.h5`, `.user.h5`, and
+`.workspace.h5`, it is a file of the set, not a zone of `model.h5`. ADR 0142 D1
+governs the file. The decision text above is unchanged.

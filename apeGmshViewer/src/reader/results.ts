@@ -39,6 +39,7 @@ import { NEUTRAL_TARGET, OPENSEES_TARGET, programDecls, ZONE_FLOOR } from "./rea
 import type { ProgramDecls } from "../model/types.ts";
 import { SIDE_CHANNEL_DECL_VERBS } from "../schema/results.ts";
 import { openH5, type H5FS } from "./h5open.ts";
+import { checkStep, H5T_CSET_UTF8, H5T_FLOAT, H5T_STRING, toFloat64 } from "./h5util.ts";
 import { gmshSimplexRows } from "./legacySimplex.ts";
 
 /** The results zone this reader was written against, and its floor (ADR 0113). */
@@ -61,10 +62,6 @@ const STAGE_KINDS = new Set(["static", "transient", "mode"]);
 const ELEMENT_CATEGORIES = new Set(["gauss_points", "line_stations", "nodal_forces", "fibers", "layers"]);
 const GAUSS_INDEX = new Set(["_element_index", "_natural_coords", "_local_axes_quaternion"]);
 const LINE_STATION_INDEX = new Set(["_element_index", "_station_natural_coord", "_local_axes_quaternion"]);
-const H5T_FLOAT = 1;
-const H5T_STRING = 3;
-/** HDF5 `H5T_CSET_UTF8`; h5wasm reports it as `metadata.cset` (`H5T_CSET_ASCII` is 0). */
-const H5T_CSET_UTF8 = 1;
 
 export type ResultsErrorKind = "open" | "version" | "layout" | "dtype" | "unsupported" | "argument";
 
@@ -435,10 +432,10 @@ export class ResultsFile {
   readNodalStep(stageId: string, components: readonly string[], step: number): Float64Array[] {
     const s = this.stage(stageId);
     const nodes = this.requireNodes(s);
-    checkStep(s, step);
+    checkStep(s, step, ResultsError);
     return components.map((c) => {
       const ds = this.component(nodes.path, nodes.components, c);
-      return toFloat64(ds.slice([[step, step + 1], []]), ds.path);
+      return toFloat64(ds.slice([[step, step + 1], []]), ds.path, ResultsError);
     });
   }
 
@@ -455,7 +452,7 @@ export class ResultsFile {
     }
     return components.map((c) => {
       const ds = this.component(nodes.path, nodes.components, c);
-      return toFloat64(ds.slice([[k0, k1], []]), ds.path);
+      return toFloat64(ds.slice([[k0, k1], []]), ds.path, ResultsError);
     });
   }
 
@@ -477,7 +474,7 @@ export class ResultsFile {
       throw new ResultsError("argument", `steps ${k0}..${k1} are not a range inside stage ${s.id} (0..${s.nSteps})`);
     }
     const ds = this.component(g.path, g.components, component);
-    return toFloat64(ds.slice([[k0, k1], [], []]), ds.path);
+    return toFloat64(ds.slice([[k0, k1], [], []]), ds.path, ResultsError);
   }
 
   /** One Gauss-group component at `step`: (E * G,), element-major. */
@@ -485,9 +482,9 @@ export class ResultsFile {
     const s = this.stage(stageId);
     const g = s.gauss.find((x) => x.id === groupId);
     if (!g) throw new ResultsError("argument", `stage ${stageId} has no gauss group ${JSON.stringify(groupId)}`);
-    checkStep(s, step);
+    checkStep(s, step, ResultsError);
     const ds = this.component(g.path, g.components, component);
-    return toFloat64(ds.slice([[step, step + 1], [], []]), ds.path);
+    return toFloat64(ds.slice([[step, step + 1], [], []]), ds.path, ResultsError);
   }
 
   /** Node `nodeId`'s whole history of one component: (T,). */
@@ -503,7 +500,7 @@ export class ResultsFile {
     const j = col.get(nodeId);
     if (j === undefined) throw new ResultsError("argument", `stage ${stageId} records no node ${nodeId}`);
     const ds = this.component(nodes.path, nodes.components, component);
-    return toFloat64(ds.slice([[], [j, j + 1]]), ds.path);
+    return toFloat64(ds.slice([[], [j, j + 1]]), ds.path, ResultsError);
   }
 
   /** A gauss group's element rows, with their verified-or-not mapping (#1711). */
@@ -555,7 +552,7 @@ export class ResultsFile {
     const s = this.stage(stageId);
     const step = options?.step;
     const stepRange = options?.stepRange;
-    if (step !== undefined) checkStep(s, step);
+    if (step !== undefined) checkStep(s, step, ResultsError);
     if (stepRange !== undefined) {
       const [k0, k1] = stepRange;
       if (!Number.isInteger(k0) || !Number.isInteger(k1) || k0 < 0 || k1 > s.nSteps || k0 >= k1) {
@@ -589,13 +586,13 @@ export class ResultsFile {
       const ds = this.component(g.path, g.components, dsName);
       const raw =
         sliceRange !== undefined
-          ? toFloat64(ds.slice([[sliceRange[0], sliceRange[1]], [], []]), ds.path)
-          : toFloat64(ds.value, ds.path);
+          ? toFloat64(ds.slice([[sliceRange[0], sliceRange[1]], [], []]), ds.path, ResultsError)
+          : toFloat64(ds.value, ds.path, ResultsError);
       let quats: Float64Array | null = null;
       if (g.localAxes && grp.keys().includes("_local_axes_quaternion")) {
         const qDs = this.dataset(grp, "_local_axes_quaternion");
         if (qDs.metadata.type === H5T_FLOAT && qDs.shape?.length === 2 && qDs.shape[0] === g.nElements && qDs.shape[1] === 4) {
-          quats = toFloat64(qDs.value, qDs.path);
+          quats = toFloat64(qDs.value, qDs.path, ResultsError);
           anyLocalAxes = true;
         }
       }
@@ -746,7 +743,7 @@ export class ResultsFile {
     }
     const timeDs = this.dataset(g, "time");
     if (timeDs.shape?.length !== 1) throw new ResultsError("layout", `${timeDs.path} is not 1-D`);
-    const time = toFloat64(timeDs.value, timeDs.path);
+    const time = toFloat64(timeDs.value, timeDs.path, ResultsError);
     const T = time.length;
     for (const k of g.keys()) {
       if (k !== "time" && k !== "partitions") throw new ResultsError("layout", `${g.path}/${k}: not a stage child this reader knows`);
@@ -853,7 +850,7 @@ export class ResultsFile {
     let naturalCoords: number[][] | null = null;
     if (nc.metadata.type === H5T_FLOAT) {
       const D = nc.shape![1]!;
-      const flat = toFloat64(nc.value, nc.path);
+      const flat = toFloat64(nc.value, nc.path, ResultsError);
       naturalCoords = Array.from({ length: G }, (_, r) => Array.from(flat.subarray(r * D, (r + 1) * D)));
     } else if (G > 0) {
       // VF2 (#2950): the values still read; the positions are never guessed from another dtype, and the open says so, by group.
@@ -884,7 +881,7 @@ export class ResultsFile {
     if (E < 0) throw new ResultsError("layout", `${eidx.path} is not 1-D`);
     if (S < 0) throw new ResultsError("layout", `${snc.path} is not 1-D`);
     expectFloat(snc);
-    const stationNaturalCoord = toFloat64(snc.value, snc.path);
+    const stationNaturalCoord = toFloat64(snc.value, snc.path, ResultsError);
     const components: string[] = [];
     const refused: { component: string; reason: string }[] = [];
     let localAxes = false;
@@ -1108,12 +1105,6 @@ export function sortStageIds(ids: string[]): string[] {
   });
 }
 
-function checkStep(s: StageInfo, step: number): void {
-  if (!Number.isInteger(step) || step < 0 || step >= s.nSteps) {
-    throw new ResultsError("argument", `step ${step} is outside stage ${s.id} (0..${s.nSteps - 1})`);
-  }
-}
-
 function expectShape(ds: RDataset, want: number[]): void {
   const got = ds.shape ?? [];
   if (got.length !== want.length || got.some((v, i) => v !== want[i])) {
@@ -1126,13 +1117,6 @@ function expectFloat(ds: RDataset): void {
   if (ds.metadata.type !== H5T_FLOAT) {
     throw new ResultsError("dtype", `${ds.path} is not a floating-point dataset (HDF5 class ${ds.metadata.type}, ${ds.metadata.size} bytes)`);
   }
-}
-
-/** float64 passes through; float32 is cast; anything else is refused. */
-function toFloat64(v: unknown, where: string): Float64Array {
-  if (v instanceof Float64Array) return v;
-  if (v instanceof Float32Array) return Float64Array.from(v);
-  throw new ResultsError("dtype", `${where}: read returned ${Object.prototype.toString.call(v)}, not float32 or float64`);
 }
 
 function intsAsNumbers(ds: RDataset): Float64Array {

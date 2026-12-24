@@ -3,11 +3,11 @@
 // pinned count. Lines are counted as `wc -l` counts them.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { tempDir } from "./tmpdir.ts";
 
 const app = fileURLToPath(new URL("..", import.meta.url));
 
@@ -61,7 +61,7 @@ test("every pinned file still exists and still needs its pin", () => {
 });
 
 function plantedTree(files: Record<string, number>): string {
-  const root = mkdtempSync(join(tmpdir(), "agv-size-"));
+  const root = tempDir("agv-size-");
   for (const [rel, lines] of Object.entries(files)) {
     const p = join(root, rel);
     mkdirSync(dirname(p), { recursive: true });
@@ -76,9 +76,11 @@ test("a planted 2,001-line file fails, and a 2,000-line file passes", () => {
 });
 
 test("a listed file grown by one line fails, and one at its pin passes", () => {
-  const entries = Object.entries(baseline.files);
+  // A baseline of its own: the real one may hold fewer than two pins, or none.
+  const synthetic: Baseline = { limit: 2000, files: { "src/a.ts": 2100, "src/b.ts": 2200 } };
+  const entries = Object.entries(synthetic.files);
   const [grown, pinned] = entries[0]!;
   const [steady, pinned2] = entries[1]!;
   const root = plantedTree({ [grown]: pinned + 1, [steady]: pinned2 });
-  assert.deepEqual(violations(root, baseline), [`${grown}: ${pinned + 1} lines grew past its pinned ${pinned}`]);
+  assert.deepEqual(violations(root, synthetic), [`${grown}: ${pinned + 1} lines grew past its pinned ${pinned}`]);
 });

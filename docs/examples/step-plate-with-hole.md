@@ -292,7 +292,7 @@ concentration factor.
     `opspy.getEleTags()` for the live element tags.) The recording-pipeline
     sibling, a recorder spec's `emit_default(...)` → `run.results()`, is
     the route when you want a results file and
-    `results.show_web()` to spin the deformed plate around in a browser;
+    `results.viewer()` to spin the deformed plate around in apeGmshViewer;
     here a single static read is all the benchmark needs.
 
 ## The stress field

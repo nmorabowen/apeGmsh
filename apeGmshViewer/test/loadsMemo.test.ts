@@ -17,10 +17,12 @@ const blobs = new BlobStore();
 const base: State = reduce(initialState, { type: "fileLoaded", artifact: "model", load: withNodes(loadModel(model, blobs), model, blobs) });
 
 /**
- * Every part of the state `loadsSummaryOf` reads. The memos in state/loads.ts compare these and nothing else,
- * so a selector that starts reading another part must name it here: the test below fails until it does.
+ * Every part of the state `loadsSummaryOf` reads, as the selector declares it (state/loads.ts, VR5-e #3295).
+ * The memos compare these and nothing else, so a selector that starts reading another part must declare it:
+ * the test below fails until it does.
  */
-const LOADS_SUMMARY_INPUTS = ["blocks", "contour", "decls", "definitions", "loads", "ndm", "neutralLoads", "phase", "results", "sequence", "stage"] as const satisfies readonly (keyof State)[];
+const LOADS_SUMMARY_INPUTS = loadsSummaryOf.reads;
+assert.ok(LOADS_SUMMARY_INPUTS, "loadsSummaryOf declares its reads");
 
 /** A copy of the model's tables, so no memo can answer for it: the summary reads everything it needs. */
 const unmemoised = (s: State): State => ({ ...s, definitions: structuredClone(s.definitions), loads: { ...s.loads } });

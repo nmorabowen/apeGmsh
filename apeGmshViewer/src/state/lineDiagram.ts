@@ -23,7 +23,6 @@ import {
 import {
   isBeamForceComponent,
   joinLadrunoElements,
-  reconstructElementSpanDiagram,
   reconstructSpanDiagramsForStep,
   type BeamClosureCheckOptions,
   type LadrunoElementJoin,
@@ -44,7 +43,6 @@ import type {
 export {
   isBeamForceComponent,
   joinLadrunoElements,
-  reconstructElementSpanDiagram,
   reconstructSpanDiagramsForStep,
   type BeamClosureCheckOptions,
   type LadrunoElementJoin,

@@ -108,14 +108,17 @@ tab-completion, and dot-paths over clever shortcuts — a newcomer should guess
 what `g.mesh.queries.get_fem_data(dim=3)` does without opening the docs. It
 also imposes concrete obligations. Sessions, composites, and result objects
 carry meaningful `__repr__`s (and `_repr_html_` where it helps), so the
-library is usable without ever calling `print`. The viewer is core, not an
-add-on — 3D FEM is unreviewable without one — but heavyweight optional
-dependencies (Qt, plotting backends, openseespy) are imported at call time,
-never at module load. `from apeGmsh import apeGmsh` must succeed on a
-headless Colab kernel with no Qt and no display; viewer entry points detect
-the environment and route to a web backend when Qt is absent. This is the
-difference between *works in notebooks* and *works in the notebook
-environment half the engineering world uses*.
+library is usable without ever calling `print`. Optional dependencies
+(plotting backends, openseespy) are imported at call time, never at module
+load: `from apeGmsh import apeGmsh` must succeed on a headless Colab kernel
+with no display. This is the difference between *works in notebooks* and
+*works in the notebook environment half the engineering world uses*.
+
+apeGmsh is code first. A model is built in the script and nowhere else;
+there is no window to author one in. Looking at it is a separate act in a
+separate program: 3D FEM is unreviewable without a viewer, so apeGmshViewer
+reads the files every run writes, and the script's only duty is to write
+them with the declarations the picture needs.
 
 ## What apeGmsh refuses to be
 
