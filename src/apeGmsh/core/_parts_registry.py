@@ -200,11 +200,10 @@ class _Form:
                       & (boxes[:, 3:] >= self.box[:3] - tol), axis=1)
 
 
-def _covers(boxes: np.ndarray, form: _Form) -> bool:
-    """Whether *boxes* together reach as far as *form*."""
-    tol = 1e-3 * form.length + 1e-6
-    return bool(np.all(boxes[:, :3].min(axis=0) <= form.box[:3] + tol)
-                and np.all(boxes[:, 3:].max(axis=0) >= form.box[3:] - tol))
+def _in_box(boxes: np.ndarray, box: Iterable[float]) -> np.ndarray:
+    low, high = np.reshape(list(box), (2, 3))
+    return np.all((boxes[:, :3] >= low - 1e-6)
+                  & (boxes[:, 3:] <= high + 1e-6), axis=1)
 
 
 class _Entities:
@@ -1575,6 +1574,12 @@ class PartsRegistry(_PartsFragmentationMixin):
     def _moved(self, inst: Instance) -> None:
         """Read the shapes of *inst* again after ``inst.edit``."""
         model = _Entities()
+        solids = inst.entities.get(3, [])
+        if inst._shapes is not None and solids != inst._shapes.when.get(3, []):
+            # make_conformal() split some, and told the lists
+            self._record_shapes(inst, [
+                s for s in _shapes_of(inst) if s.dim < 3] + [
+                self._shape(3, t, model) for t in dict.fromkeys(solids)])
         for shape in _shapes_of(inst):
             form, now = shape.form, model.form(shape.dim, shape.tag)
             if now is None or form is None:
@@ -1694,27 +1699,42 @@ class PartsRegistry(_PartsFragmentationMixin):
         for f in every:
             if f.entities is None and not f.refused and id(f.part) in still:
                 self._find_bounds(f, model, taken)
-        # What is missing was removed, or it was moved and cut there
         for f in every:
-            if f.missing and f.entities:
-                dim = f.shape.dim
-                tags, sizes = model.table(dim)[:2]
-                cut = [(dim, t) not in taken and (
-                    self._entry(dim, t) or {"kind": "fragment"})["kind"] in (
-                        "fragment", "slice_fragment", "cut_fragment")
-                    for t in tags.tolist()]
-                room = float(sizes[cut].sum()) - sum(
-                    g.missing if g.entities else g.shape.form.size
-                    for g in every if g is not f and g.shape.dim == dim
-                    and g.shape.form and (g.missing or g.entities is None))
-                if room >= f.missing * (1 - 1e-3):
-                    f.doubt = (
-                        f"{_NOUN[dim]} {f.shape.tag} is not whole any more, "
-                        f"and the part has only what is left in its place. "
-                        f"That is right after g.model.queries.remove(). If "
-                        f"g.model.transforms moved it before it was cut, use "
-                        f"a physical group or a label.")
+            if f.missing and f.entities is not None:
+                self._doubt_removed(f, [
+                    g for g in every if g.part is f.part], taken, model)
         return found
+
+    def _doubt_removed(self, f: _Found, of_part: list[_Found],
+                       taken: Collection[DimTag], model: _Entities) -> None:
+        """What is missing of a shape was removed.  Or ``g.model.transforms``
+        moved it, and it is one of the pieces that no part accounts for."""
+        dim = f.shape.dim
+        tags, sizes, _, boxes = model.table(dim)
+        known = {s.tag for inst in self._instances.values()
+                 for s in _shapes_of(inst) if s.dim == dim}
+        free = np.array([
+            (dim, t) not in taken and (
+                t in known or (entry := self._entry(dim, t)) is None
+                or entry["kind"] in _TRACKED | {"slice_fragment", "cut_fragment"})
+            for t in tags.tolist()], dtype=bool)
+        if not free.any():
+            return
+        if f.part.bbox is not None:
+            free &= _in_box(boxes, f.part.bbox)
+            missing = sum(g.missing for g in of_part if g.shape.dim == dim)
+            if free.any():
+                # a solid that was moved to another place between the others
+                if abs(sizes[free].sum() - missing) > 1e-3 * missing:
+                    f.entities = None
+                    return
+                f.entities = (f.entities or []) + [
+                    (dim, int(t)) for t in tags[free]]
+        f.doubt = (
+            f"{_NOUN[dim]} {f.shape.tag} is not whole in the place it had, "
+            f"and the part has only what is in its bounding box. That is "
+            f"right after g.model.queries.remove(). If g.model.transforms "
+            f"moved a piece out of it, use a physical group or a label.")
 
     def _refuse_doubtful(self, every: list[_Found], model: _Entities) -> None:
         """Refuse what was found by its place and is of another part.
@@ -1739,8 +1759,8 @@ class PartsRegistry(_PartsFragmentationMixin):
                 t for f in every for d, t in f.entities or () if d == dim])
             for f, _, form in same:
                 here = set(f.entities or ())
-                if f.by_place and sizes[free].sum() * (1 + 1e-3) >= form.size and (
-                        here <= by_tag or here & moved):
+                if f.by_place and here & moved and (
+                        sizes[free].sum() >= form.size * (1 - 1e-3)):
                     refuse(f)
             # A tag that a piece of something else has now: Gmsh gives new
             # ones above all others, so every higher one was free then too.
@@ -1784,13 +1804,12 @@ class PartsRegistry(_PartsFragmentationMixin):
                 gone = twins + [(t, its) for g, t, its in lost
                                 if id(g.part) not in standing]
                 sure = shuffled or given <= min([tag, *(t for t, _ in gone)])
-                if below + above >= some and (
-                        twins and (not sure or out_of_order(gone))
-                        or sure and out_of_order(gone) and abs(
-                            below + above - sum(its.size for _, its in gone)
-                        ) <= 1e-3 * form.size):
+                if sure and out_of_order(gone) and abs(below + above - sum(
+                        its.size for _, its in gone)) <= 1e-3 * form.size:
                     refuse(f)
-                elif out_of_order(twins + [(t, its) for _, t, its in lost]):
+                elif out_of_order(twins + [(t, its) for _, t, its in lost]) or (
+                        below + above >= some and (
+                            twins and not sure or by_tag.issuperset(f.entities or ()))):
                     f.doubt = (
                         f"{_NOUN[dim]} {tag} was cut, and the part has the "
                         f"entities that fill its place. If g.model.transforms "
@@ -1893,6 +1912,12 @@ class PartsRegistry(_PartsFragmentationMixin):
         if here:
             f.entities, f.by_place = here, True
 
+    def _is_elsewhere(self, shape: _Shape, model: _Entities) -> bool:
+        """Whether the tag of a shape that is not in its place can be right."""
+        now = model.form(shape.dim, shape.tag)
+        return now is not None and shape.form is not None and (
+            not self._replaced(shape) or shape.form.same_kind(now))
+
     def _find_rest(self, f: _Found, model: _Entities,
                    by_tag: Collection[DimTag]) -> None:
         """Find what a boolean or ``remove()`` left of the shape.  *by_tag*
@@ -1900,14 +1925,21 @@ class PartsRegistry(_PartsFragmentationMixin):
         dim, form = f.shape.dim, f.shape.form
         if form is None or f.shape.astray:
             return
+        now = model.form(dim, f.shape.tag)
+        if (now is not None and form.same_kind(now)
+                and (dim, f.shape.tag) not in by_tag and f.part.bbox is not None
+                and _in_box(now.box[None], f.part.bbox)[0]):
+            # moved to another place between the others of the part
+            f.entities, f.moved = [(dim, f.shape.tag)], True
+            return
         apart, alone = self._apart(f, model)
         if not (apart or f.shape.loose):
             return
         tags, sizes, _, boxes = model.table(dim)
         near = form.overlaps(boxes) | form.holds(boxes)
         if not apart:
-            near &= [bool(ok) and _is_loose(dim, int(t))
-                     for t, ok in zip(tags, near)]
+            near = np.array([bool(ok) and _is_loose(dim, int(t))
+                             for t, ok in zip(tags, near)], dtype=bool)
         others = np.isin(tags, [t for d, t in by_tag if d == dim])
         if alone:
             near &= ~others
@@ -1917,17 +1949,19 @@ class PartsRegistry(_PartsFragmentationMixin):
         if not 0 < size <= form.size * (1 + 1e-6) or (
                 near & ~form.holds(boxes)).any():
             return
-        f.entities = [(dim, int(t)) for t in tags[near]]
-        f.by_place = True
+        here = [(dim, int(t)) for t in tags[near]]
+        if (dim, f.shape.tag) not in here and self._is_elsewhere(f.shape, model):
+            return
+        f.entities, f.by_place = here, True
         f.missing = max(form.size - size, 0.)
 
     def _find_bounds(self, f: _Found, model: _Entities,
                      taken: Collection[DimTag]) -> None:
         """Find the sides that ``remove()`` left of the shape, if nothing is
         in its place.  *taken* are entities of the shapes that are found."""
-        dim, tag, form = f.shape.dim, f.shape.tag, f.shape.form
-        if form is None or f.shape.astray or (
-                model.form(dim, tag) is not None and not self._replaced(f.shape)):
+        dim, form = f.shape.dim, f.shape.form
+        if form is None or f.shape.astray or self._is_elsewhere(
+                f.shape, model) or not self._apart(f, model)[1]:
             return
         tags, *_, boxes = model.table(dim)
         if any((dim, t) not in taken and (not f.shape.loose or _is_loose(dim, t))
@@ -1965,11 +1999,8 @@ class PartsRegistry(_PartsFragmentationMixin):
             return False
         mine = np.isin(tags, became)
         held = form.holds(boxes)
-        inside = not (mine & ~held).any()
-        if not inside and not _covers(boxes[mine], form):
-            return True         # neither a part of it nor joined with others
         rest = held & ~mine & ~np.isin(tags, [t for d, t in tools if d == dim])
-        if inside:
+        if not (mine & ~held).any():
             rest &= sizes + sizes[mine].sum() <= form.size * (1 + 1e-6)
         if not rest.any():
             return False
