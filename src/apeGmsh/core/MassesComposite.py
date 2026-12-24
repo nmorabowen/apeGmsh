@@ -16,7 +16,7 @@ Targets accept any of:
     * a list of ``(dim, tag)`` tuples
     * a part label (``g.parts.instances[label]``)
     * a physical group name (``g.physical``)
-    * a mesh selection name (``g.mesh_selection``)
+    * a mesh selection name (``g.mesh_selection``), for ``point`` only
 """
 from __future__ import annotations
 
@@ -183,16 +183,32 @@ class MassesComposite(_DeclarationsMixin):
 
     Target identification
     ---------------------
-    Targets follow the same flexible scheme as :class:`LoadsComposite`:
+    Targets follow the same flexible scheme as :class:`LoadsComposite`.
+    A positional ``target`` is tried in this order, and the first match
+    wins:
 
-    * a list of ``(dim, tag)`` tuples
-    * a part label (``g.parts.instances[label]``)
-    * a physical group name (``g.physical``)
-    * a mesh-selection name (``g.mesh_selection``)
-    * a Tier 1 internal label
+    ===  ========================  =============================
+    #    Source                    Provided by
+    ===  ========================  =============================
+    1    raw ``list[(dim, tag)]``  the caller
+    2    mesh selection name       ``g.mesh_selection``
+    3    label (Tier 1, prefixed)  ``_label:`` physical groups
+    4    physical group (Tier 2)   user-authored PGs
+    5    part label                ``g.parts._instances``
+    ===  ========================  =============================
 
     Pass ``pg=`` / ``label=`` / ``tag=`` to bypass auto-resolution
     and pin a specific source.
+
+    :meth:`line`, :meth:`surface` and :meth:`volume` do not read mesh
+    selections, neither node sets nor element sets: a target that
+    matches at step 2 raises a ``ValueError``.  :meth:`point` accepts
+    one, and puts its whole ``mass`` at every node.
+
+    A ``KeyError`` is raised if no source has the name, and a
+    ``ValueError`` if the target has no mesh nodes or elements to take
+    the mass.  Both come from :meth:`Mesh.queries.get_fem_data`; an
+    unknown name also stops :meth:`Mesh.generation.generate`.
 
     Examples
     --------

@@ -77,6 +77,11 @@ Targets follow the same flexible scheme as
 [`LoadsComposite`](loads.md). Pass `pg=` / `label=` / `tag=` to
 bypass auto-resolution.
 
+`line`, `surface` and `volume` do not read mesh selections (node sets or
+element sets) and raise a `ValueError` on one. `point` accepts one, and
+puts its whole `mass` at every node. A target with no mesh nodes or
+elements to take the mass raises a `ValueError` too.
+
 ## Worked example
 
 ```python

@@ -1,0 +1,13 @@
+### FIXED — a distributed mass on a mesh selection refuses instead of giving zero mass (#3518)
+
+`g.masses.line`, `g.masses.surface` and `g.masses.volume` on a mesh selection, node set or element set, gave **zero**
+mass without a word. They now raise a `ValueError` that names the target, as the distributed loads do since #3154.
+
+- **A model that used such a mass ran without it. Run it again**, with the mass on a physical group, a label or a part.
+  `fem.nodes.masses.total_mass()` shows whether the mass is there.
+- A selection also shadows a physical group, label or part of the same name, and `from_physical` gives it the group's
+  name by default. The message gives the cure: `pg=` for a physical group, `label=` for a label, and renaming the
+  selection for a part.
+- `g.masses.point` takes a selection as before, and puts its whole `mass` at every node.
+- Any other mass whose target has no mesh nodes or elements to take it also raises, for example `g.masses.volume` on a
+  surface tag, or on a volume when only the 2-D mesh was generated. It gave zero mass before.
