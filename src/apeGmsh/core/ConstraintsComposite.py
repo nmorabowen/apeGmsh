@@ -1700,6 +1700,23 @@ class ConstraintsComposite(_DeclarationsMixin):
         )
         return self._declare(defn)
 
+    def _model_tags(self, ref, dim: int, what: str) -> list[int]:
+        """The tags of dimension *dim* that *ref* names.
+
+        A group of a partitioned mesh holds an entity and the partition
+        entities cut from it; it gives the entity only.
+        """
+        from ._helpers import resolve_to_tags
+        import gmsh
+        tags = resolve_to_tags(ref, dim=dim, session=self._parent)
+        # A from_h5 session has no live model; _add_def refuses there.
+        if not (gmsh.isInitialized() and gmsh.model.getNumberOfPartitions()):
+            return tags
+        sources = [t for _, t in TargetMesh().sources(
+            [(dim, t) for t in tags], what)]
+        # One partition entity named by its own tag stays what it is.
+        return sources if set(sources) <= set(tags) else tags
+
     @staticmethod
     def _live_model_dim() -> int | None:
         """The live Gmsh model's dimension, or ``None`` when there is no
@@ -3483,17 +3500,8 @@ class ConstraintsComposite(_DeclarationsMixin):
         NodeToSurfaceDef
             A single def covering all resolved surface entities.
         """
-        from ._helpers import resolve_to_tags
-        # A group of a partitioned mesh also holds the partition entities.
-        mesh = TargetMesh()
-        m_tags = [t for _, t in mesh.sources(
-            [(0, t) for t in resolve_to_tags(
-                master, dim=0, session=self._parent)],
-            "node_to_surface master")]
-        s_tags = [t for _, t in mesh.sources(
-            [(2, t) for t in resolve_to_tags(
-                slave, dim=2, session=self._parent)],
-            "node_to_surface slave")]
+        m_tags = self._model_tags(master, 0, "node_to_surface master")
+        s_tags = self._model_tags(slave, 2, "node_to_surface slave")
         if len(m_tags) != 1:
             raise ValueError(
                 f"node_to_surface master {master!r} resolved to "
@@ -3568,17 +3576,8 @@ class ConstraintsComposite(_DeclarationsMixin):
         -------
         NodeToSurfaceSpringDef
         """
-        from ._helpers import resolve_to_tags
-        # A group of a partitioned mesh also holds the partition entities.
-        mesh = TargetMesh()
-        m_tags = [t for _, t in mesh.sources(
-            [(0, t) for t in resolve_to_tags(
-                master, dim=0, session=self._parent)],
-            "node_to_surface_spring master")]
-        s_tags = [t for _, t in mesh.sources(
-            [(2, t) for t in resolve_to_tags(
-                slave, dim=2, session=self._parent)],
-            "node_to_surface_spring slave")]
+        m_tags = self._model_tags(master, 0, "node_to_surface_spring master")
+        s_tags = self._model_tags(slave, 2, "node_to_surface_spring slave")
         if len(m_tags) != 1:
             raise ValueError(
                 f"node_to_surface_spring master {master!r} resolved "
@@ -3964,7 +3963,8 @@ class ConstraintsComposite(_DeclarationsMixin):
         master_entity_tag = int(defn.master_label)
         try:
             master_node = int(mesh.nodes(
-                [(0, master_entity_tag)], "node_to_surface master")[0])
+                [(0, master_entity_tag)],
+                f"node_to_surface {defn.name!r} master")[0])
         except Exception as exc:
             raise ValueError(
                 f"node_to_surface: cannot get mesh node from point "
@@ -3983,7 +3983,7 @@ class ConstraintsComposite(_DeclarationsMixin):
             int(s) for s in defn.slave_label.split(",") if s]
         slave_nodes = set(mesh.nodes(
             [(2, t) for t in slave_entity_tags],
-            "node_to_surface slave").tolist())
+            f"node_to_surface {defn.name!r} slave").tolist())
         if not slave_nodes:
             raise ValueError(
                 f"node_to_surface: surface entities "
