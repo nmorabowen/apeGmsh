@@ -132,7 +132,8 @@ class AEMFile:
         _data(group, "NUM_SPRINGS", g.interface_springs, "<i4")
         _data(group, "MAT_KIND", table[:, 0], "<i4")
         _data(group, "MAT_PARAMS", table[:, 1:])
-        _data(group, "FLAGS", np.full(ni, 0 if b.keep_bars else 2), "<u4")
+        # Bits of Contract 1: 2 cuts the bars of a parted face, 4 is -gridShear.
+        _data(group, "FLAGS", (0 if b.keep_bars else 2) + 4 * g.interface_grid, "<u4")
         if len(g.crossing_bars):
             steel = []
             for label in g.bar_materials:
