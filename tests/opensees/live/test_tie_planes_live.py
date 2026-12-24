@@ -110,10 +110,6 @@ def test_every_line_passes_a_linear_field(joint, solid, gap):
              for r in fem.elements.constraints.interpolations()]
     xyz = {int(n): np.asarray(x) for n, x in
            zip(fem.nodes.ids, fem.nodes.coords)}
-    if gap:
-        # A slave level with the first corner keeps its three nodes, which
-        # give it the displacement of its foot on the face.
-        lines = [ln for ln in lines if len(ln[1]) == 4]
     assert any(len(n) == 4 for _s, n in lines)
     for slave, u in _follow(xyz, lines).items():
         assert u == pytest.approx(_field(xyz[slave], 3), abs=1e-8), slave
@@ -284,27 +280,37 @@ def test_the_default_stiffness(equation):
     assert got == pytest.approx(want, rel=5e-3, abs=1e-6)
 
 
-@pytest.mark.parametrize("gap, most", [
-    (0.001, 0.001), (0.01, 0.01), (0.1, 0.07)])
+@pytest.mark.parametrize("gap", [0.001, 0.01, 0.1])
+@pytest.mark.parametrize("n, load, slope", [
+    ((4, 5), PULL, 0.26), ((3, 4), SHEAR, 0.53),
+    ((1, 3), (0.0, 1.0, 0.0), 1.29)], ids=["fine", "medium", "coarse"])
 @pytest.mark.parametrize("joint", ["vertical", "inclined"])
-def test_a_gap_moves_the_result_by_the_documented_amount(
-        joint, gap, most, equation):
-    """``gap`` and ``most`` are over the face size and over the tip
-    displacement (docs/concepts/constraints.md). The equation ties the slave
-    to its foot on the face, the four-node element to its true position."""
-    n = (3, 4)
-    got = _tied(joint, "tie", "tet4", n, SHEAR, gap=gap / n[0])
-    want = equation(n, SHEAR, gap / n[0])
-    assert 0.0 < abs(got[2] / want[2] - 1.0) < most
+def test_a_gap_moves_the_result_with_its_size_and_the_mesh(
+        joint, n, load, slope, gap, equation):
+    """The equation ties the slave to its foot on the face, the four-node
+    element to its true position. The tip displacements part in proportion
+    to ``gap`` (over the size of a master face), by a ``slope`` that the
+    mesh and the load set: docs/concepts/constraints.md gives examples, not
+    a limit."""
+    got = _tied(joint, "tie", "tet4", n, load, gap=gap / n[0])
+    want = equation(n, load, gap / n[0])
+    k = int(np.argmax(load))
+    assert got[k] / want[k] - 1.0 == pytest.approx(slope * gap, rel=0.12)
 
 
+@pytest.mark.parametrize("gap", [0.0, 0.03])
 @pytest.mark.parametrize("joint", JOINTS)
 @pytest.mark.parametrize("solid", ["tet4", "hex8"])
-def test_a_linear_field_passes_the_joint(joint, solid):
+def test_a_rigid_motion_passes_the_joint(joint, solid, gap):
     """The patch test: ``V1`` is given a rigid motion (small rotation) on
-    every node, ``V2`` hangs from the joint alone and must follow it."""
-    fem = blocks(joint, "tie", master=solid, n=(2, 3), stiffness=1e9)
+    every node, ``V2`` hangs from the joint alone and must follow it.
+    Across a gap a horizontal joint passes the translation only: its lines
+    tie the slaves to their feet on the face."""
+    fem = blocks(joint, "tie", master=solid, n=(2, 3), gap=gap,
+                 stiffness=1e9)
     spin = GRAD - GRAD.T
+    if gap and joint == "horizontal":
+        spin = 0.0 * spin
     xyz = {int(n): np.asarray(x) for n, x in
            zip(fem.nodes.ids, fem.nodes.coords)}
     ops = bridge(fem, master=solid, supports=False)

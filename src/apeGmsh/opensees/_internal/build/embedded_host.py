@@ -10,8 +10,12 @@ horizontal triangle and wrong on every other one, and nothing is reported
 branch, which has no such line.
 
 So each three-node line whose weights would be wrong gets a fourth
-retained node: another corner of the solid behind the face. Every other
-line stays as it is.
+retained node: another corner of the solid behind the face. The element
+then follows the linear field of the solid at the true position of the
+slave, where the triangle branch ties the slave to its foot on the face.
+The two differ when there is a gap, so on a face that is not horizontal
+every slave off the plane gets the fourth node, and one joint does not mix
+the two. Every other line stays as it is.
 """
 from __future__ import annotations
 
@@ -86,26 +90,44 @@ def _embedded_retained_nodes(rec: "InterpolationRecord") -> list[int]:
     return [n0, n2, n3]
 
 
-def triangle_weight_error(tri: "np.ndarray", p: "np.ndarray") -> "np.ndarray":
-    """Largest weight error of the element's triangle branch, per row.
+def _per_height(tri: "np.ndarray") -> "tuple[np.ndarray, np.ndarray]":
+    """What the element's triangle branch drops, per row of ``tri``
+    ``(N, 3, 3)`` (corner coordinates): the largest weight error for each
+    unit of height, and the normal of the triangle.
 
-    ``tri`` is ``(N, 3, 3)`` (corner coordinates) and ``p`` ``(N, 3)`` (the
-    constrained node). The right local coordinates are ``xi = a1 . d`` and
-    ``eta = a2 . d``, with ``d = p - X0`` and ``a1``, ``a2`` the first two
-    rows of the inverse Jacobian. The element drops the third column of
-    that inverse, so it is off by ``a1z dz`` and ``a2z dz``. A triangle
-    with no area gives ``nan``.
+    The right local coordinates are ``xi = a1 . d`` and ``eta = a2 . d``,
+    with ``d = p - X0`` and ``a1``, ``a2`` the first two rows of the inverse
+    Jacobian. The element drops the third column of that inverse, so it is
+    off by ``a1z dz`` and ``a2z dz``. Both are zero on a horizontal
+    triangle. A triangle with no area gives ``nan``.
     """
     e1 = tri[:, 1] - tri[:, 0]
     e2 = tri[:, 2] - tri[:, 0]
     n = np.cross(e1, e2)
-    dz = (p - tri[:, 0])[:, 2]
     with np.errstate(divide="ignore", invalid="ignore"):
-        scale = dz / np.einsum("ij,ij->i", n, n)
-        err1 = np.cross(e2, n)[:, 2] * scale
-        err2 = np.cross(n, e1)[:, 2] * scale
+        nn = np.einsum("ij,ij->i", n, n)
+        a1z = np.cross(e2, n)[:, 2] / nn
+        a2z = np.cross(n, e1)[:, 2] / nn
+        unit = n / np.sqrt(nn)[:, None]
     return cast("np.ndarray", np.max(
-        np.abs(np.stack([err1, err2, err1 + err2], axis=1)), axis=1))
+        np.abs(np.stack([a1z, a2z, a1z + a2z], axis=1)), axis=1)), unit
+
+
+def triangle_weight_error(tri: "np.ndarray", p: "np.ndarray") -> "np.ndarray":
+    """Largest weight error of the element's triangle branch, per row, for
+    the constrained nodes ``p`` ``(N, 3)`` (:func:`_per_height`)."""
+    per_height, _n = _per_height(tri)
+    return cast("np.ndarray",
+                per_height * np.abs((p - tri[:, 0])[:, 2]))
+
+
+def _off_plane(tri: "np.ndarray", p: "np.ndarray") -> "np.ndarray":
+    """The weight error that the distance of ``p`` from the plane of the
+    triangle would make as a height, per row: zero for a slave on the plane
+    and, whatever the gap, on a horizontal triangle."""
+    per_height, n = _per_height(tri)
+    return cast("np.ndarray", per_height * np.abs(
+        np.einsum("ij,ij->i", p - tri[:, 0], n)))
 
 
 def _tet_quality(tri: "np.ndarray", x: "np.ndarray") -> float:
@@ -229,6 +251,10 @@ def _solids_behind(
     return out
 
 
+class _NoFourthNode(BridgeError):
+    """No solid gives a tie its fourth node."""
+
+
 class EmbeddedHosts:
     """The retained nodes of every ``ASDEmbeddedNodeElement`` of one emit.
 
@@ -249,22 +275,34 @@ class EmbeddedHosts:
             if len(tri) == 3:
                 recs.append(line.record)
                 tris.append(tri)
-        #: ``id(record) -> (record, triangle)`` of the lines the triangle
-        #: branch would get wrong.
-        self._wrong: dict[int, tuple[Any, list[int]]] = {}
+        #: ``id(record) -> (record, triangle)`` of the lines that take a
+        #: fourth node: the triangle branch would get them wrong, or their
+        #: slave is off the plane of a triangle that is not horizontal.
+        self._to_change: dict[int, tuple[Any, list[int]]] = {}
+        #: Those of them that the triangle branch would get wrong.
+        self._wrong: set[int] = set()
+        #: ``id(record) -> stage`` of the records a stage claims.
+        self._stage: dict[int, int] = {}
         if not recs:
             return
         self._xyz = _Coords(self._fem)
-        err = triangle_weight_error(
-            self._xyz(tris), self._xyz([int(r.slave_node) for r in recs]))
+        tri = self._xyz(tris)
+        p = self._xyz([int(r.slave_node) for r in recs])
         # ``~(<=)``: a triangle with no area (nan) is not right either.
-        for i in np.flatnonzero(~(err <= WEIGHT_TOL)).tolist():
-            self._wrong[id(recs[i])] = (recs[i], tris[i])
+        wrong = ~(triangle_weight_error(tri, p) <= WEIGHT_TOL)
+        for i in np.flatnonzero(
+                wrong | (_off_plane(tri, p) > WEIGHT_TOL)).tolist():
+            self._to_change[id(recs[i])] = (recs[i], tris[i])
+        self._wrong.update(id(recs[i]) for i in np.flatnonzero(wrong).tolist())
+        for i, st in enumerate(planned_stage_records(tag_plan)):
+            for own in st.stage_constraint_records:
+                for r in (own, *getattr(own, "slave_records", ())):
+                    self._stage.setdefault(id(r), i)
 
     @property
-    def any_wrong(self) -> bool:
-        """True when the triangle branch would get a line wrong."""
-        return bool(self._wrong)
+    def any_fourth(self) -> bool:
+        """True when a line may take a fourth node."""
+        return bool(self._to_change)
 
     def retained(
         self, rec: "InterpolationRecord",
@@ -272,7 +310,12 @@ class EmbeddedHosts:
     ) -> list[int]:
         """The ``$Rnode`` list of ``rec``: its own nodes
         (:func:`_embedded_retained_nodes`), and the fourth one where the
-        triangle branch would use wrong weights.
+        triangle branch would use wrong weights or the slave is off the
+        plane of a triangle that is not horizontal.
+
+        Without a solid that can give the node, a line with wrong weights
+        raises. A line whose weights are right as it is keeps its three
+        nodes and ties the slave to its foot on the face.
 
         ``ndf_of`` gives a node's DOF count. With ``-rot`` and a slave of
         6 DOFs the element works in the axes of the triangle
@@ -280,7 +323,7 @@ class EmbeddedHosts:
         with fewer DOFs it ignores ``-rot``.
         """
         nodes = _embedded_retained_nodes(rec)
-        if id(rec) not in self._wrong:
+        if id(rec) not in self._to_change:
             return nodes
         if rec.rotational:
             if ndf_of is None:
@@ -293,7 +336,13 @@ class EmbeddedHosts:
                 return nodes
         found = self._fourth.get(id(rec))
         if found is None:
-            found = self._fourth[id(rec)] = self._with_fourth(rec, nodes)
+            try:
+                found = self._with_fourth(rec, nodes)
+            except _NoFourthNode:
+                if id(rec) in self._wrong:
+                    raise
+                found = nodes
+            self._fourth[id(rec)] = found
         return list(found)
 
     def _with_fourth(
@@ -307,9 +356,9 @@ class EmbeddedHosts:
         if self._solids is None:
             self._solids = _solids_behind(
                 self._tag_plan, self._fem,
-                (n for _r, t in self._wrong.values() for n in t))
+                (n for _r, t in self._to_change.values() for n in t))
         solids = self._solids
-        stage = self._stage_of(rec)
+        stage = self._stage.get(id(rec), -1)   # -1: before the stages
         rows = set.intersection(*(solids.at_node.get(n, set()) for n in tri))
         if not rows:
             raise self._refusal(rec, tri, "no solid element is behind the face")
@@ -338,16 +387,6 @@ class EmbeddedHosts:
         return ([n0, n1, n2, corners[best]] if quality[best] > 0.0
                 else [n0, n2, n1, corners[best]])
 
-    def _stage_of(self, rec: "InterpolationRecord") -> int:
-        """The stage that claims ``rec``; -1 when it is written before
-        the stages."""
-        for i, st in enumerate(planned_stage_records(self._tag_plan)):
-            for own in st.stage_constraint_records:
-                if own is rec or any(
-                        s is rec for s in getattr(own, "slave_records", ())):
-                    return i
-        return -1
-
     def _name(self, rec: "InterpolationRecord") -> str:
         """How a message names the tie of ``rec``. A ``tied_contact`` row
         has no name of its own; its parent has."""
@@ -366,14 +405,14 @@ class EmbeddedHosts:
 
     def _refusal(
         self, rec: "InterpolationRecord", tri: list[int], why: str,
-    ) -> BridgeError:
+    ) -> _NoFourthNode:
         from apeGmsh._kernel.records._kinds import ConstraintKind
 
         how = ("Declare it as g.constraints.tie(<face>, <nodes>, "
                "enforce='equation')"
                if rec.kind == ConstraintKind.EMBEDDED
                else "Set enforce='equation' on it")
-        return BridgeError(
+        return _NoFourthNode(
             f"{self._name(rec)}: slave node {int(rec.slave_node)} is tied to "
             f"the triangle of nodes {tri}, which is not horizontal. On such "
             "a triangle the OpenSees ASDEmbeddedNodeElement uses wrong "

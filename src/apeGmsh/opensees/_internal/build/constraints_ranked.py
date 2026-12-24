@@ -393,7 +393,7 @@ def emit_stage_mp_constraints_partitioned(
     phantom_coords = rank_plan.phantom_coords
     staged = fixed_dofs.in_stage() if fixed_dofs is not None else None
     plan = rank_plan.plan
-    if embedded_hosts(tag_plan).any_wrong:
+    if embedded_hosts(tag_plan).any_fourth:
         held = _ghosts_before(rank_plan, fem, tag_plan, fixed_dofs)
         plan = _with_host_ghosts(
             plan, fem, rank_plan.partition_rank, tag_plan, staged)
@@ -780,7 +780,7 @@ def _with_host_ghosts(
     """
     from apeGmsh._kernel.records._constraints import InterpolationRecord
 
-    if not embedded_hosts(tag_plan).any_wrong:
+    if not embedded_hosts(tag_plan).any_fourth:
         return plan
     retained_of = _retained_nodes_of(tag_plan, fixed_dofs)
     fourth: set[int] = set()

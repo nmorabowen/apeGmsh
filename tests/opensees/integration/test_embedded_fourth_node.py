@@ -191,9 +191,14 @@ def test_pressure_gets_the_same_repair():
     _check_lines(fem, lines)
 
 
-def test_a_gap_uses_the_true_position_of_the_slave():
-    fem = blocks("inclined", "tie", gap=0.03, stiffness=1e9)
-    _check_lines(fem, _lines(bridge(fem)), gap=True)
+@pytest.mark.parametrize("joint", ["vertical", "inclined"])
+def test_a_gap_uses_the_true_position_of_every_slave(joint):
+    # The ones level with the first corner included, whose three-node line
+    # has no weight error: it would tie them to their feet on the face.
+    fem = blocks(joint, "tie", gap=0.03, stiffness=1e9)
+    lines = _lines(bridge(fem))
+    assert {len(n) for _s, n, _k in lines} == {4}
+    _check_lines(fem, lines, gap=True)
 
 
 # ---------------------------------------------------------------------------
@@ -277,6 +282,49 @@ def test_equal_corners_give_the_lowest_node_whatever_the_order():
     for fem in (_cube(), _cube(slice(None, None, -1))):
         nodes = _hosts(fem).retained(fem.rec, lambda n: 3)
         assert sorted(nodes[:3]) == [5, 6, 7] and nodes[3] == 1
+
+
+# ---------------------------------------------------------------------------
+# A slave off the plane whose three-node line has no weight error
+# ---------------------------------------------------------------------------
+
+def _level_slave() -> Any:
+    """:func:`_cube` with its slave off the face and level with the first
+    corner of the triangle."""
+    fem = _cube()
+    fem.nodes.coords[12] = (1.2, 0.3, 0.0)
+    return fem
+
+
+def test_a_level_slave_off_the_plane_takes_the_fourth_node():
+    fem = _level_slave()
+    hosts = _hosts(fem)
+    assert hosts.any_fourth
+    nodes = hosts.retained(fem.rec, lambda n: 3)
+    assert len(nodes) == 4
+    xyz = fem.nodes.coords
+    w = engine_weights(xyz[np.array(nodes) - 1], xyz[12])
+    assert w @ xyz[np.array(nodes) - 1] == pytest.approx(xyz[12], abs=EXACT)
+
+
+def test_a_level_slave_with_no_solid_keeps_its_right_line():
+    # Its weights are those of its foot on the face, so nothing is wrong and
+    # the build goes on. A slave with wrong weights still stops it.
+    fem = _level_slave()
+    assert embedded_hosts(emit_tags(fem)).retained(
+        fem.rec, lambda n: 3) == [5, 6, 7]
+    fem.nodes.coords[12] = (1.2, 0.3, 0.3)
+    with pytest.raises(BridgeError, match="no solid element is behind"):
+        embedded_hosts(emit_tags(fem)).retained(fem.rec, lambda n: 3)
+
+
+def test_a_gap_on_a_face_level_to_round_off_changes_nothing():
+    fem = _cube()
+    fem.nodes.coords[12] = (1.3, 0.3, 0.3)
+    fem.nodes.coords = fem.nodes.coords @ turn(-90.0 + 1.0e-5).T
+    hosts = _hosts(fem)
+    assert not hosts.any_fourth
+    assert hosts.retained(fem.rec, lambda n: 3) == [5, 6, 7]
 
 
 # ---------------------------------------------------------------------------
@@ -395,6 +443,24 @@ def test_a_tie_claimed_by_a_stage():
     _check_lines(fem, _lines(_staged(fem, "claimed")))
 
 
+def test_the_stages_are_read_once_whatever_the_number_of_ties(monkeypatch):
+    # Not once a tie: the cost grew with the square of their number.
+    from apeGmsh.opensees._internal.build import embedded_host
+
+    real, reads = embedded_host.planned_stage_records, []
+    monkeypatch.setattr(embedded_host, "planned_stage_records",
+                        lambda plan: reads.append(1) or real(plan))
+
+    def count(n: int) -> int:
+        reads.clear()
+        lines = _lines(_staged(
+            blocks("vertical", "tie", n=(2, n), stiffness=1e9), "claimed"))
+        assert len(lines) == (n + 1) ** 2
+        return len(reads)
+
+    assert count(6) == count(2)
+
+
 def test_a_solid_a_stage_removes_is_refused():
     fem = blocks("vertical", "tie", stiffness=1e9)
     with pytest.raises(BridgeError, match="is removed in stage 'dig'"):
@@ -462,15 +528,17 @@ def _check_ranks(ops: Any) -> tuple[int, dict[int, list[int]]]:
     return ghosts, lines
 
 
+@pytest.mark.parametrize("gap", [0.0, 0.02])
 @pytest.mark.parametrize("plan", ["flat", "claimed"])
-def test_the_ranks_hold_the_fourth_node(plan):
-    fem = blocks("vertical", "tie", n=(3, 4), split=True, stiffness=1e9)
+def test_the_ranks_hold_the_fourth_node(plan, gap):
+    fem = blocks("vertical", "tie", n=(3, 4), split=True, gap=gap,
+                 stiffness=1e9)
     ops = bridge(fem) if plan == "flat" else _staged(fem, plan)
     ghosts, lines = _check_ranks(ops)
     assert ghosts, "no line needed a ghost: the test shows nothing"
-    _check_lines(fem, [(s, n, {}) for s, n in lines.items()])
+    _check_lines(fem, [(s, n, {}) for s, n in lines.items()], gap=gap > 0.0)
     # The same nodes as the model on one rank.
-    whole = blocks("vertical", "tie", n=(3, 4), stiffness=1e9)
+    whole = blocks("vertical", "tie", n=(3, 4), gap=gap, stiffness=1e9)
     assert [*whole.nodes.ids] == [*fem.nodes.ids]
     assert lines == {s: n for s, n, _k in _lines(bridge(whole))}
 
