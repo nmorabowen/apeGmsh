@@ -203,7 +203,8 @@ and nothing said it was not.
 `quad9`, tributary takes the area of the straight-sided corner polygon
 (`element_measure`). So does `basis="bernstein"` on `tri6`, the only one of
 the three it accepts, and so did `"consistent"` until now. It now takes the true curved area, so the total weight moves and
-not only the nodal shares: a unit disk of `tri6` at size 0.5 weighs 3.1416
+not only the nodal shares: a unit disk of `tri6` meshed with
+`set_global_size(0.5)` weighs 3.1416
 instead of 3.1027 (exact: π), 1.3 % more. A warped (non-planar) `quad4` on a
 surface in 3-D moves as well: tributary adds two flat triangles, the integral
 takes the bilinear surface. Among the solids only a `hex8` with warped faces
@@ -224,8 +225,8 @@ default is the one the line and surface verbs already have. The cure is
 
 This also closes the part of ADR 0054's deferral that asked for ramped
 *consistent* gravity on quadratic continuum: the nodal route now carries
-it. The equal split on a curved Bézier element remains exact only for
-straight sides, as §2 scopes it.
+it. The equal split on a Bézier element is exact only when its
+sides are straight, as §2 scopes it.
 
 The amendment also corrects ADR 0050 §4, which says consistent volume/gravity is
 "behaviorally identical to tributary for tet4/hex8": on a distorted `hex8`
