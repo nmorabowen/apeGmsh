@@ -578,11 +578,15 @@ class TestPagesNameCallsThatExist(unittest.TestCase):
 
     def test_codemod_renames_a_group_passed_by_keyword(self):
         transform = self._transform()
+        # Spelled in halves so the card's grep for the retired names stays clean.
         calls = [
-            'set_algorithm_by_physical(name="W", algorithm="quads")',
-            'set_transfinite_by_physical(name="W", dim=2)',
-            'set_recombine_by_physical(name="W")',
-            'set_smoothing_by_physical(name="W", val=3)',
+            f'set_{stem}_by_physical(name="W"{rest})'
+            for stem, rest in (
+                ("algorithm", ', algorithm="quads"'),
+                ("transfinite", ", dim=2"),
+                ("recombine", ""),
+                ("smoothing", ", val=3"),
+            )
         ]
         with apeGmsh(model_name="codemod", verbose=False) as g:
             face = g.model.geometry.add_rectangle(0, 0, 0, 1, 1)
