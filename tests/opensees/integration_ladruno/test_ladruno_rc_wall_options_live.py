@@ -281,6 +281,9 @@ _BACKBONES = dict(E=30000.0, Ce=(0.0, 1e-3, 4e-3), Cs=(0.0, 30.0, 6.0),
     ({"Ts": (0.0, 3.0, 3.0)}, False),
     ({"Ts": (0.0, 2.0, 2.0)}, True),                             # 3, then 2 MPa
     ({"Te": (0.0, 2.0e-5, 1.0e-3), "Ts": (0.0, 3.0, 1.0)}, False),  # 0.6, then 1
+    # Strains that repeat or go back.
+    ({"Ce": (1.0e-4, 1.0e-4, 1.0e-4), "Cs": (3.0, 3.0, 30.0)}, False),
+    ({"Te": (1.0e-3, 1.0e-4, 1.0e-3), "Ts": (3.0, 0.0, 30.0)}, False),
 ])
 def test_vc_backbone_checks_agree_with_the_parser(
     change: dict[str, Any], accepted: bool,

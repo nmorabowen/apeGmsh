@@ -4212,45 +4212,49 @@ def _rc_parsed_stress(
 
     The fork puts the first segment on ``E`` and caps the later ones, so on a
     backbone that does not agree with ``E`` it runs, and checks, other
-    stresses than the ones given.
+    stresses than the ones given. This follows ``LadrunoRCKernel.h`` line by
+    line, also where the strains repeat or go back.
     """
+    def div(a: float, b: float) -> float:   # as in C++: x/0 is inf, 0/0 is nan
+        if b != 0.0:
+            return a / b
+        return math.copysign(math.inf, a) if a != 0.0 else math.nan
+
     max_points = 32
     x = [abs(v) for v in strain[:max_points]]
     y = [abs(v) for v in stress[:max_points]]
     d = list(damage[:max_points]) or [0.0] * len(x)
-    if max(x) == 0.0:
-        return [0.0] * len(x)
-    if x[0] > 0.0 and y[0] == 0.0:
-        y[0] = E * x[0]
-    elif x[0] > 0.0 and len(x) < max_points:
-        x, y, d = [0.0, *x], [0.0, *y], [0.0, *d]
-    elif x[0] == 0.0:
+    x_max, y_max = max(x), max(y)
+    if x[0] == 0.0:
         y[0] = 0.0
+    elif y[0] == 0.0:
+        y[0] = E * x[0]
+    elif len(x) < max_points:
+        x, y, d = [0.0, *x], [0.0, *y], [0.0, *d]
     d[0] = 0.0
     y[1] = E * x[1]
     dx = [abs(b - a) for a, b in zip(x, x[1:]) if b != a]
     dy = [abs(b - a) for a, b in zip(y, y[1:]) if b != a]
-    x_tol = 1.0e-6 * min(dx, default=max(x))
-    y_tol = 1.0e-6 * min(dy, default=max(y))
+    x_tol = 1.0e-6 * min([x_max, *dx])
+    y_tol = 1.0e-6 * min([y_max, *dy])
     E_1 = y[1] / x[1] if x[1] > 0.0 else E
     for i in range(1, len(x)):
-        if x[i] <= x[i - 1]:
-            x[i] += x_tol
-        run = x[i] - x[i - 1]
-        y[i] = max(y[i], y_tol)
-        if run > 0.0:
-            y[i] = min(y[i], y[i - 1] + run * E_1)
+        x_old, y_old, d_old = x[i - 1], y[i - 1], d[i - 1]
+        x_i, y_i, d_i = x[i], max(y[i], y_tol), d[i]
+        if x_i <= x_old:
+            x_i += x_tol
+        if div(y_i - y_old, x_i - x_old) > E_1:
+            y_i = y_old + (x_i - x_old) * E_1
         plastic_old = (
-            x[i - 1] - y[i - 1] / ((1.0 - d[i - 1]) * E_1)
-            if d[i - 1] < 1.0 else x[i - 1]
-        )
-        plastic = x[i] - y[i] / ((1.0 - d[i]) * E_1) if d[i] < 1.0 else -1.0
+            x_old - y_old / ((1.0 - d_old) * E_1) if d_old < 1.0 else x_old)
+        plastic = x_i - y_i / ((1.0 - d_i) * E_1) if d_i < 1.0 else -1.0
         if plastic < plastic_old:
-            d[i] = min(max(1.0 - y[i] / E_1 / (x[i] - plastic_old), 0.0), 1.0)
-        d[i] = max(d[i], d[i - 1])
-        E_d = (1.0 - d[i]) * E_1
-        if run > 0.0 and (y[i] - y[i - 1]) / run > E_d:
-            y[i] = E_d * (x[i] - plastic_old)
+            d_i = min(max(1.0 - div(y_i / E_1, x_i - plastic_old), 0.0), 1.0)
+        d_i = max(d_i, d_old)
+        E_d = (1.0 - d_i) * E_1
+        if div(y_i - y_old, x_i - x_old) > E_d:
+            y_i = E_d * (x_i - plastic_old)
+        x[i], y[i], d[i] = x_i, y_i, d_i
     return y
 
 
@@ -4316,8 +4320,9 @@ class _LadrunoRC(NDMaterial):
     tens_stiff, tens_stiff_c, tens_stiff_alpha
         Tension stiffening ``{"off" (default), "vc" (Bentz),
         "cm" (Collins-Mitchell)}`` (``-tensStiff``) with its coefficient
-        (``-tensStiffC``; ``> 0`` in ``vc`` mode) and exponent
-        (``-tensStiffAlpha``; default 1.0). ``tens_stiff_c=None`` (default)
+        (``-tensStiffC``; ``> 0``, only read in ``vc`` mode) and the factor
+        on ``ft`` of the ``cm`` law (``-tensStiffAlpha``; default 1.0, only
+        read in ``cm`` mode). ``tens_stiff_c=None`` (default)
         emits nothing, so the build's own ``vc`` default applies: 200
         (Vecchio-Collins 1986) from fork build
         :data:`LADRUNO_RC_C2_MIN_BUILD` on, 500 (Collins-Mitchell 1991)
@@ -4325,7 +4330,7 @@ class _LadrunoRC(NDMaterial):
     beta_c
         MCFT compression-softening coefficient ``beta = 1/(0.8 + C eps1)``
         (``-betaC``; ``> 0``). ``None`` (default) emits nothing, so the
-        hard-wired ``C = 170`` applies (Vecchio & Collins 1986 use
+        fork's own ``C = 170`` applies (Vecchio & Collins 1986 use
         ``0.34/|eps'c|``, i.e. ``C=189`` for the PV20 panel). Needs fork
         build :data:`LADRUNO_RC_C2_MIN_BUILD` or later: the live route
         refuses an engine without it, and the Tcl / openseespy emitters warn

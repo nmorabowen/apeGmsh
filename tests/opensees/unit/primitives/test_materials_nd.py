@@ -1076,6 +1076,9 @@ class TestLadrunoRCCrackShearLaw:
         ({"Ce": (0.0, -1e-2)}, "strength in MPa"),                # 300 MPa
         ({"Ce": (0.0, 0.0, 0.0), "Cs": (0.0, 30.0, 30.0)}, "strength in MPa"),
         ({"Te": (0.0, 2e-5, 1e-3), "Ts": (0.0, 3.0, 1.0)}, "softens"),
+        # Strains that repeat or go back: it caps the stress there too.
+        ({"Ce": (1e-4, 1e-4, 1e-4), "Cs": (3.0, 3.0, 30.0)}, "strength in MPa"),
+        ({"Te": (1e-3, 1e-4, 1e-3), "Ts": (3.0, 0.0, 30.0)}, "softens"),
     ])
     def test_refuses_what_the_fork_refuses(self, kw: dict, word: str) -> None:
         with pytest.raises(ValueError, match=r"crack_shear_law='vc' .*" + word):
