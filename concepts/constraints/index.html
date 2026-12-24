@@ -3999,9 +3999,10 @@ as contact later in the run. Contact declarations resolve additively onto
 live gmsh session (declaring one on a <code>from_h5</code>/composed session raises), and
 like the fork coupling elements, the deck emits on any build but runs only on
 the fork.</p>
-<p>One historical note, since older material mentions it: <code>g.constraints.mortar()</code>
-still exists but is a deprecated alias that delegates to
-<code>contact(formulation="mortar", tie=True)</code> and warns. Call <code>contact()</code> directly.</p>
+<p>One historical note, since older material mentions it: the old
+<code>mortar()</code> verb on <code>g.constraints</code> has been removed. Call
+<code>contact(master, slave, formulation="mortar", tie=True, eps_n="auto",
+outward=...)</code>.</p>
 <p>One more lane has no master mesh at all. <code>g.constraints.contact_plane</code> puts the
 slave surface against a fixed infinite rigid plane given by a <code>normal</code> and a
 <code>point</code>, frictionless, with a <code>kn</code> you must supply — there is no <code>"auto"</code> here.

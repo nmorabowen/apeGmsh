@@ -3826,12 +3826,12 @@ per-volume selection, so the <code>tag</code> is ignored at <code>dim=3</code>. 
 modern, parallel, robust choice for large models. If you never call
 <code>set_algorithm(..., dim=3)</code>, you get Delaunay, not HXT; say <code>"hxt"</code> when you
 want it.</p>
-<p>Because mesh-control calls take raw entity tags but you build models in terms
-of names, every per-entity command has a <code>*_by_physical</code> twin that fans out
-over a named group — <code>set_algorithm_by_physical("Flanges", ...)</code>,
-<code>set_recombine_by_physical(...)</code>, and friends. That keeps mesh setup in the
-same name-driven register as the rest of the script; the naming machinery
-itself is the next page's subject.</p>
+<p>Mesh-control calls take raw entity tags, but you build models in terms of
+names, so every per-entity command also takes a label or physical-group name
+in place of the tag and fans out over its members:
+<code>set_algorithm("Flanges", ...)</code>, <code>set_recombine("Flanges")</code>, and friends. That
+keeps mesh setup in the same name-driven register as the rest of the script;
+the naming machinery itself is the next page's subject.</p>
 <h2 id="structured-where-it-counts">Structured where it counts<a class="headerlink" href="#structured-where-it-counts" title="Permanent link">&para;</a></h2>
 <p>An unstructured mesh (triangles, tets) goes anywhere; a <strong>structured</strong>
 (mapped, transfinite) mesh trades generality for quality — regular quads or
@@ -3842,9 +3842,9 @@ volumes whose boundaries carry compatible constraints, via
 <code>set_transfinite_automatic</code> find the mappable regions itself. Recombination
 (<code>set_recombine</code>) is the separate step that merges triangles into quads, which
 is why <code>recipe.structured</code> exposes a <code>recombine=</code> switch.</p>
-<p>The by-physical wrappers make grading read like intent:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="n">g</span><span class="o">.</span><span class="n">mesh</span><span class="o">.</span><span class="n">structured</span><span class="o">.</span><span class="n">set_transfinite_by_physical</span><span class="p">(</span>
-</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>    <span class="s2">"WebEdges"</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">n_nodes</span><span class="o">=</span><span class="mi">40</span><span class="p">,</span> <span class="n">mesh_type</span><span class="o">=</span><span class="s2">"Progression"</span><span class="p">,</span> <span class="n">coef</span><span class="o">=</span><span class="mf">1.1</span><span class="p">,</span>
+<p>Passing a group name makes grading read like intent:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="n">g</span><span class="o">.</span><span class="n">mesh</span><span class="o">.</span><span class="n">structured</span><span class="o">.</span><span class="n">set_transfinite_curve</span><span class="p">(</span>
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>    <span class="s2">"WebEdges"</span><span class="p">,</span> <span class="n">n_nodes</span><span class="o">=</span><span class="mi">40</span><span class="p">,</span> <span class="n">mesh_type</span><span class="o">=</span><span class="s2">"Progression"</span><span class="p">,</span> <span class="n">coef</span><span class="o">=</span><span class="mf">1.1</span><span class="p">,</span>
 </span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="p">)</span>
 </span></code></pre></div>
 <p>For trusses and frames the structured case is one element per member.
