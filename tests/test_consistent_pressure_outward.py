@@ -9,6 +9,8 @@ wall is the divergence theorem on the meshed (curved) surface:
 """
 from __future__ import annotations
 
+import warnings
+
 import gmsh
 import numpy as np
 import pytest
@@ -87,7 +89,7 @@ def test_cavity_wall_is_pushed_outward(g, order, basis):
 
 @pytest.mark.parametrize("order", [1, 2])
 def test_each_cube_face_is_pushed_in(g, order):
-    """A convex boundary, where the connectivity already pointed out."""
+    """``add_box`` faces, where the connectivity already pointed out."""
     g.model.geometry.add_box(0, 0, 0, 1, 1, 1, label="cube")
     g.physical.add_volume("cube", name="Body")
     faces = {}
@@ -214,3 +216,171 @@ def test_resolver_flips_only_the_faces_that_disagree():
             r.resolve_surface_consistent(defn, faces, outwards=[up, -up])}
     np.testing.assert_allclose([recs[i] for i in (1, 2, 3)], -P / 6)
     np.testing.assert_allclose([recs[i] for i in (4, 5, 6)], P / 6)
+
+
+# ---------------------------------------------------------------------
+# One surface is loaded one way: faces with volume on both sides or on
+# none, extruded bodies, and element types outside the topology table.
+# ---------------------------------------------------------------------
+
+REDUCTIONS = ("consistent", "tributary")
+
+
+def _press(g, target, reductions=REDUCTIONS):
+    """Pressure ``P`` on *target* per reduction; ``{reduction: records}``."""
+    for red in reductions:
+        with g.loads.case(red):
+            g.loads.surface.pressure(target, magnitude=P, reduction=red)
+    fem = g.mesh.queries.get_fem_data(dim=3)
+    return fem, {red: _records(fem, red) for red in reductions}
+
+
+def _plane_with_boxes(g, boxes):
+    """2 x 2 plane at z = 0 (PG 'Plane') fragmented with *boxes*, which
+    are created, and so numbered, in the order given."""
+    occ = gmsh.model.occ
+    rect = occ.addRectangle(0, 0, 0, 2, 2)
+    vols = [(3, occ.addBox(*b)) for b in boxes]
+    occ.fragment([(2, rect)], vols)
+    occ.synchronize()
+    plane = [t for _, t in gmsh.model.getEntities(2)
+             if abs(gmsh.model.getBoundingBox(2, t)[2]) < 1e-5
+             and abs(gmsh.model.getBoundingBox(2, t)[5]) < 1e-5]
+    gmsh.model.addPhysicalGroup(
+        3, [t for _, t in gmsh.model.getEntities(3)], name="Body")
+    gmsh.model.addPhysicalGroup(2, plane, name="Plane")
+    g.mesh.sizing.set_global_size(0.5)
+    g.mesh.generation.generate(dim=3)
+
+
+ABOVE_L, ABOVE_R = (0, 0, 0, 1, 2, 1), (1, 0, 0, 1, 2, 1)
+BELOW, BELOW_R = (0, 0, -1, 2, 2, 1), (1, 0, -1, 1, 2, 1)
+
+
+@pytest.mark.parametrize("order", [1, 2])
+@pytest.mark.parametrize("size", [0.7, 0.4])
+def test_plate_inside_one_solid_gets_the_whole_resultant(g, size, order):
+    """Soil on both sides: no outward, so the connectivity normal (+z)."""
+    g.model.geometry.add_box(-2, -2, -1, 4, 4, 2, label="soil")
+    g.model.geometry.add_rectangle(-1, -1, 0, 2, 2, label="plate")
+    g.model.boolean.fragment(objects="soil", tools="plate", cleanup_free=False)
+    g.physical.add_volume("soil", name="Body")
+    g.physical.add_surface("plate", name="Plate")
+    g.mesh.sizing.set_global_size(size)
+    g.mesh.generation.generate(dim=3)
+    if order > 1:
+        g.mesh.generation.set_order(order)
+    # The same helper orients the lumped force and the face displacement.
+    with g.loads.case("lumped"):
+        g.loads.surface.force_resultant_center_mass(
+            "Plate", magnitude=5.0, normal=True)
+    with g.displacements.case("sp"):
+        g.displacements.surface("Plate", magnitude=0.1, normal=True)
+    fem, recs = _press(g, "Plate")
+    for red in REDUCTIONS:
+        np.testing.assert_allclose(
+            _total(recs[red]), [0.0, 0.0, -P * 4.0], atol=1e-9)
+    np.testing.assert_allclose(
+        _total(_records(fem, "lumped")), [0.0, 0.0, 5.0], atol=1e-9)
+    uz = [float(sp.value) for sp in fem.nodes.sp if int(sp.dof) == 3]
+    np.testing.assert_allclose(uz, 0.1, atol=1e-12)
+
+
+@pytest.mark.parametrize("boxes", [
+    [ABOVE_L, BELOW, ABOVE_R], [ABOVE_L, ABOVE_R, BELOW],
+    [BELOW, ABOVE_L, ABOVE_R]], ids=["mixed", "above-first", "below-first"])
+def test_interface_does_not_depend_on_the_order_of_the_volumes(g, boxes):
+    _plane_with_boxes(g, boxes)
+    _, recs = _press(g, "Plane")
+    for red in REDUCTIONS:
+        np.testing.assert_allclose(
+            _total(recs[red]), [0.0, 0.0, -P * 4.0], atol=1e-9)
+
+
+@pytest.mark.parametrize("boxes,fz", [
+    ([ABOVE_L], P * 4.0),               # half backed, half free
+    ([BELOW_R], -P * 4.0),
+    ([ABOVE_L, ABOVE_R, BELOW_R], P * 4.0),   # half backed, half buried
+], ids=["block-above", "block-below", "wall-above-step-below"])
+def test_partly_backed_plate_is_pushed_one_way(g, boxes, fz):
+    """The part bounding a solid is pushed into it, and the rest with it."""
+    _plane_with_boxes(g, boxes)
+    _, recs = _press(g, "Plane")
+    for red in REDUCTIONS:
+        np.testing.assert_allclose(_total(recs[red]), [0, 0, fz], atol=1e-9)
+        assert all(r.force_xyz[2] * fz >= 0.0 for r in recs[red])
+
+
+def test_solids_on_opposite_sides_of_one_target_warn(g):
+    """Each half is pushed into its own solid, which is not one uniform
+    pressure on the plane: it cancels, and that is said."""
+    _plane_with_boxes(g, [ABOVE_L, BELOW_R])
+    with pytest.warns(UserWarning, match="opposite sides"):
+        _, recs = _press(g, "Plane")
+    for red in REDUCTIONS:
+        np.testing.assert_allclose(_total(recs[red]), 0.0, atol=1e-9)
+        assert max(r.force_xyz[2] for r in recs[red]) > 0.1
+
+
+def test_both_crack_faces_in_one_target_do_not_warn(g):
+    """They meet at the crack front, on opposite sides of one plane, but
+    around the fold they bound the same body from outside."""
+    g.model.geometry.add_box(-50, -50, -50, 100, 100, 100, label="box")
+    g.model.geometry.add_rectangle(-10, -10, 0, 20, 20, label="plane")
+    g.model.boolean.fragment(objects="box", tools="plane", cleanup_free=False)
+    g.physical.add_volume("box", name="Body")
+    g.physical.add_surface("plane", name="Crack")
+    g.mesh.sizing.set_global_size(20.0)
+    g.mesh.generation.generate(dim=3)
+    g.mesh.editing.crack("Crack", dim=2)
+    lips = [g.loads._target_faces(n) for n in ("Crack_normal", "Crack_inverted")]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        nz = [n[2] for n in g.loads._face_outward_normals(lips[0] + lips[1])]
+    np.testing.assert_allclose(
+        nz, [-1.0] * len(lips[0]) + [1.0] * len(lips[1]), atol=1e-12)
+
+
+def test_extruded_slab_base_is_pushed_into_the_slab(g):
+    """Convex, yet the source face of an extrusion has its connectivity
+    normal into the body: the sign of its consistent pressure changed."""
+    occ = gmsh.model.occ
+    base = occ.addRectangle(0, 0, 0, 4, 4)
+    occ.extrude([(2, base)], 0, 0, 0.5)
+    occ.synchronize()
+    gmsh.model.addPhysicalGroup(
+        3, [t for _, t in gmsh.model.getEntities(3)], name="Body")
+    gmsh.model.addPhysicalGroup(2, [base], name="Base")
+    g.mesh.sizing.set_global_size(1.0)
+    g.mesh.generation.generate(dim=3)
+    _, recs = _press(g, "Base")
+    for red in REDUCTIONS:
+        np.testing.assert_allclose(
+            _total(recs[red]), [0.0, 0.0, P * 16.0], atol=1e-9)
+
+
+def test_prism18_solid_orients_its_faces(g):
+    """A closed boundary in equilibrium: prism18 is not in the element
+    topology table, and its faces used to keep the connectivity normal."""
+    occ = gmsh.model.occ
+    ring, _ = occ.cut([(2, occ.addDisk(0, 0, 0, 1.4, 1.4))],
+                      [(2, occ.addDisk(0, 0, 0, 1, 1))])
+    occ.extrude(ring, 0, 0, 1, numElements=[2], recombine=True)
+    occ.synchronize()
+    gmsh.model.addPhysicalGroup(
+        3, [t for _, t in gmsh.model.getEntities(3)], name="Body")
+    gmsh.model.addPhysicalGroup(
+        2, [t for _, t in gmsh.model.getEntities(2)], name="All")
+    g.mesh.sizing.set_global_size(0.6)
+    g.mesh.generation.generate(dim=3)
+    g.mesh.generation.set_order(2)
+    assert list(gmsh.model.mesh.getElements(3)[0]) == [13]
+    fem, recs = _press(g, "All")
+    xyz = dict(zip((int(n) for n in fem.nodes.ids), np.asarray(fem.nodes.coords)))
+    np.testing.assert_allclose(_total(recs["tributary"]), 0.0, atol=1e-9)
+    np.testing.assert_allclose(_total(recs["consistent"]), 0.0, atol=1e-9)
+    # Divergence theorem again: sum x . F = -3 P V for a loaded solid.
+    np.testing.assert_allclose(
+        sum(float(np.dot(xyz[int(r.node_id)], r.force_xyz))
+            for r in recs["consistent"]),
+        -3 * P * _meshed_volume(), rtol=1e-9)
