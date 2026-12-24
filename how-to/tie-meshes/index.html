@@ -3740,6 +3740,20 @@ tie never silently resolves to nothing.</p>
   cheaper and exact. If they don't, <code>equal_dof</code> finds no pairs — use
   <code>tie</code>. For large or doubly non-matching interfaces, escalate to
   <code>g.constraints.tied_contact</code> (bidirectional projection).</li>
+<li><strong>A tie onto a shell that is not horizontal.</strong> The default penalty element
+  takes a fourth node from the solid behind the master face, and a shell has
+  none, so the build stops and names the tie
+  (<a href="../../concepts/constraints/">why</a>). What to set depends on the slave:<ul>
+<li><em>A shell or a beam (6 DOFs):</em> <code>rotational=True</code>. The element is right
+  without a solid there, and it ties the rotations too, so the joint
+  carries moment. Give <code>stiffness=</code> a number: <code>"auto"</code> finds no elastic
+  modulus in an elastic shell section.</li>
+<li><em>A solid (3 DOFs):</em> <code>enforce="equation"</code>. It ties translations only. On
+  the edge of a shell slab that makes a hinge, and a slab held by nothing
+  else turns freely: the run can still report success, with displacements
+  that mean nothing.</li>
+</ul>
+</li>
 <li><strong>DOFs are 1-based</strong> (<code>1=ux, 2=uy, 3=uz, 4=rx, 5=ry, 6=rz</code>). On a
   3-DOF solid model only <code>1–3</code> exist; omit <code>dofs</code> to tie all available.</li>
 <li><strong>Don't re-emit it.</strong> The bridge auto-emits MP constraints from the

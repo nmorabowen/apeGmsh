@@ -3956,6 +3956,56 @@ with the default; switch to <code>"equation"</code> when you need the interface 
 It runs in-process on openseespy ≥ 3.8.0 or the fork. On stock, that means
 one tied model per process, because stock <code>wipe()</code> keeps the rows
 (<a href="../backend-capabilities/">Backend capabilities</a>).</p>
+<p>A penalty tie on a face that is not horizontal needs a solid behind that
+face, unless it sets <code>rotational=True</code> and its slave nodes have 6 DOFs. On such
+a face <code>ASDEmbeddedNodeElement</code> uses wrong weights when it holds three face
+nodes, in OpenSees 3.8.0 and in the fork, so the bridge gives it a fourth:
+another corner of the solid. The fourth node is one your mesh already has, and
+nothing in the model is added or renumbered. A tie onto a shell or a membrane has no such corner; unless the face is
+horizontal the build stops and names the tie. The same holds for <code>tied_contact</code>
+and for <code>embedded</code> in a surface.</p>
+<p><code>rotational=True</code> on a slave with 6 DOFs is right without a solid, on any
+plane: the element then works in the axes of the triangle, and the line keeps
+its three nodes. It is the tie to use between two shells, because it ties the
+rotations too. <code>enforce="equation"</code> ties translations only. That is all a solid
+slave has, but the edge of a slab tied that way is a hinge.</p>
+<p>The fourth node also decides what a small gap between the two faces does.
+<code>"equation"</code> ties the slave to the foot of its projection. With four nodes the
+penalty tie follows the solid's linear field out to where the slave really is,
+so a rigid motion of the solid passes exactly at any gap. A projection passes
+the translation but misses the rotation times the gap. On a horizontal joint
+the default tie projects too, and the two agree. So does <code>rotational=True</code> on a
+slave with 6 DOFs, on any plane: its displacement is the one of its foot on the
+face.</p>
+<p>With four nodes the two part in proportion to the gap, and by how much
+depends on the mesh and the load. As an example, the tip of two unit blocks,
+tied across a vertical or an inclined joint and meshed with tetrahedra, moved
+this much more with the penalty tie than with the equation:</p>
+<table>
+<thead>
+<tr>
+<th>Gap, over the size of a master element face</th>
+<th>Difference</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0.1 %</td>
+<td>0.03 to 0.2 %</td>
+</tr>
+<tr>
+<td>1 %</td>
+<td>0.3 to 2 %</td>
+</tr>
+<tr>
+<td>10 %</td>
+<td>3 to 21 %</td>
+</tr>
+</tbody>
+</table>
+<p>The low end is a master face with four elements a side and the high end one
+with a single element. These are measured examples, not a limit. If the
+difference matters in your model, close the gap or refine the master mesh.</p>
 <p>How the tie's <em>weights</em> are computed is a third, orthogonal choice —
 <code>method=</code>. The default <code>"collocation"</code> is the projection described above:
 each slave node pinned to the master field at one point. That is the right
