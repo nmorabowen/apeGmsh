@@ -960,7 +960,11 @@ C83_FORK_COMMIT = "c83ee812e1fa53d870004687e6b2a26e24e89d1d"
 #: ``True`` is refused (fail closed).  A ``FORK_PIN`` bump adds its row (a
 #: unit lock fails otherwise).
 FORK_BUILD_HAS_C83: dict[str, bool] = {
-    # FORK_PIN ladruno-v20261123b (3eb195bbc): c83ee812e is its ancestor
+    # FORK_PIN ladruno-v20261216 (3775e2685): c83ee812e is its ancestor
+    # (GitHub compare: ahead 1159, behind 0). It is 3eb195bbc plus 571
+    # commits, ending in the WP-306 MPM hardening merge.
+    "3775e268551c247befb78c809ca7e9745c43cd6d": True,
+    # ladruno-v20261123b (3eb195bbc): c83ee812e is its ancestor
     # (GitHub compare: ahead 588, behind 0). It is 23e0f0002 plus 121 commits: MPM two-phase particles (WP-232l,
     # OpenSees#1116), LadrunoRCConcrete add-ons (WP-241, WP-243), the
     # LadrunoNDFiber section (WP-245), the MPM footing track (WP-244),
@@ -1104,7 +1108,11 @@ MEMBRANE_WP208_FORK_COMMIT = "b6d3e3d212430c85760ec8f8e344c8a7bfbad92f"
 FORK_BUILD_HAS_MEMBRANE_WP208: dict[str, bool] = {
     # The floor commit itself.
     MEMBRANE_WP208_FORK_COMMIT: True,
-    # FORK_PIN ladruno-v20261123b (3eb195bbc): b6d3e3d21 is its ancestor
+    # FORK_PIN ladruno-v20261216 (3775e2685): b6d3e3d21 is its ancestor
+    # (GitHub compare: ahead 1157, behind 0). It is 3eb195bbc plus 571
+    # commits, ending in the WP-306 MPM hardening merge.
+    "3775e268551c247befb78c809ca7e9745c43cd6d": True,
+    # ladruno-v20261123b (3eb195bbc): b6d3e3d21 is its ancestor
     # (GitHub compare: ahead 586, behind 0). It is 23e0f0002 plus 121 commits: MPM two-phase particles (WP-232l,
     # OpenSees#1116), LadrunoRCConcrete add-ons (WP-241, WP-243), the
     # LadrunoNDFiber section (WP-245), the MPM footing track (WP-244),
@@ -1248,7 +1256,11 @@ BEAM3D_PARTIAL_LOAD_FORK_COMMIT = "34df942c75fa8006da7fa930d32645c0fd37b20f"
 FORK_BUILD_HAS_BEAM3D_PARTIAL_LOAD: dict[str, bool] = {
     # The floor commit itself.
     BEAM3D_PARTIAL_LOAD_FORK_COMMIT: True,
-    # FORK_PIN ladruno-v20261123b (3eb195bbc): 34df942c7 is its ancestor
+    # FORK_PIN ladruno-v20261216 (3775e2685): 34df942c7 is its ancestor
+    # (GitHub compare: ahead 1187, behind 0). It is 3eb195bbc plus 571
+    # commits, ending in the WP-306 MPM hardening merge.
+    "3775e268551c247befb78c809ca7e9745c43cd6d": True,
+    # ladruno-v20261123b (3eb195bbc): 34df942c7 is its ancestor
     # (GitHub compare: ahead 616, behind 0). It is 23e0f0002 plus 121 commits: MPM two-phase particles (WP-232l,
     # OpenSees#1116), LadrunoRCConcrete add-ons (WP-241, WP-243), the
     # LadrunoNDFiber section (WP-245), the MPM footing track (WP-244),
@@ -1423,7 +1435,11 @@ FORCE_BEAM_PARTIAL_LOAD_STOCK_VERSION: tuple[int, int, int] = (3, 7, 0)
 FORK_BUILD_HAS_FORCE_BEAM_PARTIAL_LOAD: dict[str, bool] = {
     # The 3-D partial-load floor commit (compare: ahead 4045, behind 0).
     BEAM3D_PARTIAL_LOAD_FORK_COMMIT: True,
-    # FORK_PIN ladruno-v20261123b (3eb195bbc): f4c791df6 is its ancestor
+    # FORK_PIN ladruno-v20261216 (3775e2685): f4c791df6 is its ancestor
+    # (GitHub compare: ahead 5232, behind 0). It is 3eb195bbc plus 571
+    # commits, ending in the WP-306 MPM hardening merge.
+    "3775e268551c247befb78c809ca7e9745c43cd6d": True,
+    # ladruno-v20261123b (3eb195bbc): f4c791df6 is its ancestor
     # (GitHub compare: ahead 4661, behind 0). It is 23e0f0002 plus 121 commits: MPM two-phase particles (WP-232l,
     # OpenSees#1116), LadrunoRCConcrete add-ons (WP-241, WP-243), the
     # LadrunoNDFiber section (WP-245), the MPM footing track (WP-244),

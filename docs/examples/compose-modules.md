@@ -327,11 +327,9 @@ Two portals, 10 m apart, each leaning right by the same amount — the E1 sway
 mode, stamped twice. Nothing crosses the gap: the bays deform as if the other
 weren't there, which is precisely why each drift lands on 8.39 mm.
 
-For an interactive 3-D view in a notebook, reach for
-**`results.show_web()`** — the kernel-safe web viewer. (Never call
-`results.viewer()` in a notebook; its blocking VTK+Qt loop crashes the
-kernel.) The composed viewer can even colour by source module
-(`set_mode('Module')`) so each bay gets its own hue.
+For an interactive 3-D view, `results.viewer()` opens the run in
+apeGmshViewer, a separate window that is safe from a notebook; it needs
+the run recorded as a `.ladruno` ([Open a model or a run in apeGmshViewer](../how-to/view-in-apegmshviewer.md)).
 
 ## What you just learned
 

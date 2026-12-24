@@ -1,0 +1,1483 @@
+{
+ "about": "ADR 0143 Amendment 1: one case per /building refusal reason, shared by the Python suite (tests/test_building_zone.py, files built with h5py) and the app's reader (S2c, files built with h5wasm). Each case is the base zone with its overrides applied: 'group' false means no /building, 'datatype' a named datatype called building (h5wasm cannot write one: the app reads the file the Python suite commits under apeGmshViewer/test/reader/fixtures/building/) and 'dangling-link' a soft link called building to nothing (h5py's in lists it, so it is present); 'meta', 'attrs' and 'tables' entries replace the base entry of that name, and null deletes it (a null table deletes the whole table group). A column is {dtype, data}: dtype utf8 (variable-length UTF-8), ascii (variable-length ASCII), f8, f4 or i4, with an optional 'shape' the data is reshaped to (an empty point column is [0, 2]); f8 data may hold the strings 'nan', 'inf', '-inf'; with hex true each utf8 item is the hex of its raw bytes. An attribute is {dtype, value} with dtype utf8, f8 or i4. 'expect' names the outcome per surface: 'read' (the Python reader: 'absent', 'ready' or a reason), 'app' (the app's reader; equal to 'read' when omitted), 'write' (building the registration from the case's own rows, before any file is opened; omitted when the case is not a registration a writer could be handed) and 'verb' (g.building, ADR 0143 S2b, run as 'calls'). Python checks version, then columns, then @up and @tol as attributes (missing or of the wrong dtype), then @up's value, @tol's value, empty, the levels, the level names and then each grid line (name, family, points, duplicate, zero-length); the 'order-*' cases hold two faults and pin which one is named.",
+ "format": 1,
+ "reasons": [
+  "version",
+  "columns",
+  "empty",
+  "bad-up",
+  "bad-tol",
+  "levels-count",
+  "levels-order",
+  "levels-redeclared",
+  "names-count",
+  "empty-name",
+  "duplicate",
+  "bad-point",
+  "zero-length"
+ ],
+ "base": {
+  "meta": {
+   "building_schema_version": "1.0.0"
+  },
+  "attrs": {
+   "up": {
+    "dtype": "utf8",
+    "value": "+z"
+   },
+   "tol": {
+    "dtype": "f8",
+    "value": 0.001
+   }
+  },
+  "tables": {
+   "levels": {
+    "name": {
+     "dtype": "utf8",
+     "data": [
+      "Base",
+      "L1",
+      "L2"
+     ]
+    },
+    "elevation": {
+     "dtype": "f8",
+     "data": [
+      0.0,
+      3.0,
+      6.0
+     ]
+    }
+   },
+   "grids": {
+    "name": {
+     "dtype": "utf8",
+     "data": [
+      "A",
+      "B",
+      "1"
+     ]
+    },
+    "family": {
+     "dtype": "utf8",
+     "data": [
+      "letters",
+      "letters",
+      "numbers"
+     ]
+    },
+    "p0": {
+     "dtype": "f8",
+     "data": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       5.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0
+      ]
+     ]
+    },
+    "p1": {
+     "dtype": "f8",
+     "data": [
+      [
+       0.0,
+       10.0
+      ],
+      [
+       5.0,
+       10.0
+      ],
+      [
+       10.0,
+       0.0
+      ]
+     ]
+    }
+   }
+  }
+ },
+ "cases": [
+  {
+   "id": "ready",
+   "note": "the base zone as written",
+   "expect": {
+    "read": "ready",
+    "write": "ready"
+   }
+  },
+  {
+   "id": "absent",
+   "note": "no /building and no key: the feature does not exist",
+   "expect": {
+    "read": "absent"
+   },
+   "group": false,
+   "meta": {
+    "building_schema_version": null
+   }
+  },
+  {
+   "id": "ready-levels-only",
+   "note": "grids zero-length, levels present",
+   "expect": {
+    "read": "ready",
+    "write": "ready"
+   },
+   "tables": {
+    "grids": {
+     "name": {
+      "dtype": "utf8",
+      "data": []
+     },
+     "family": {
+      "dtype": "utf8",
+      "data": []
+     },
+     "p0": {
+      "dtype": "f8",
+      "data": [],
+      "shape": [
+       0,
+       2
+      ]
+     },
+     "p1": {
+      "dtype": "f8",
+      "data": [],
+      "shape": [
+       0,
+       2
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "ready-grids-only",
+   "note": "levels zero-length, grids present",
+   "expect": {
+    "read": "ready",
+    "write": "ready"
+   },
+   "tables": {
+    "levels": {
+     "name": {
+      "dtype": "utf8",
+      "data": []
+     },
+     "elevation": {
+      "dtype": "f8",
+      "data": []
+     }
+    }
+   }
+  },
+  {
+   "id": "version-key-without-group",
+   "note": "/meta carries the key, the file has no /building",
+   "expect": {
+    "read": "version"
+   },
+   "group": false
+  },
+  {
+   "id": "version-group-without-key",
+   "note": "/building without its /meta key",
+   "expect": {
+    "read": "version"
+   },
+   "meta": {
+    "building_schema_version": null
+   }
+  },
+  {
+   "id": "version-unparsable",
+   "note": "a key that is not X.Y[.Z]",
+   "expect": {
+    "read": "version"
+   },
+   "meta": {
+    "building_schema_version": "one"
+   }
+  },
+  {
+   "id": "version-empty",
+   "note": "an empty key",
+   "expect": {
+    "read": "version"
+   },
+   "meta": {
+    "building_schema_version": ""
+   }
+  },
+  {
+   "id": "version-other-major",
+   "note": "major 2",
+   "expect": {
+    "read": "version"
+   },
+   "meta": {
+    "building_schema_version": "2.0.0"
+   }
+  },
+  {
+   "id": "version-older-major",
+   "note": "major 0, below the 1.0.0 floor",
+   "expect": {
+    "read": "version"
+   },
+   "meta": {
+    "building_schema_version": "0.9.0"
+   }
+  },
+  {
+   "id": "version-newer-minor",
+   "note": "1.1.0: Python refuses a newer minor (INV-4); the app opens the 1.0 part with one banner",
+   "expect": {
+    "read": "version",
+    "app": "ready"
+   },
+   "meta": {
+    "building_schema_version": "1.1.0"
+   }
+  },
+  {
+   "id": "version-patch",
+   "note": "a patch is fix-only and ignored",
+   "expect": {
+    "read": "ready"
+   },
+   "meta": {
+    "building_schema_version": "1.0.7"
+   }
+  },
+  {
+   "id": "columns-missing-table",
+   "note": "no /building/grids",
+   "expect": {
+    "read": "columns"
+   },
+   "tables": {
+    "grids": null
+   }
+  },
+  {
+   "id": "columns-missing-column",
+   "note": "no /building/levels/elevation",
+   "expect": {
+    "read": "columns"
+   },
+   "tables": {
+    "levels": {
+     "elevation": null
+    }
+   }
+  },
+  {
+   "id": "columns-int-elevation",
+   "note": "elevation stored as int32 (no integers)",
+   "expect": {
+    "read": "columns"
+   },
+   "tables": {
+    "levels": {
+     "elevation": {
+      "dtype": "i4",
+      "data": [
+       0,
+       3,
+       6
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "columns-f4-elevation",
+   "note": "elevation stored as float32",
+   "expect": {
+    "read": "columns"
+   },
+   "tables": {
+    "levels": {
+     "elevation": {
+      "dtype": "f4",
+      "data": [
+       0.0,
+       3.0,
+       6.0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "columns-3d-point",
+   "note": "p0 of shape (G,3): plan points are (G,2)",
+   "expect": {
+    "read": "columns"
+   },
+   "tables": {
+    "grids": {
+     "p0": {
+      "dtype": "f8",
+      "data": [
+       [
+        0.0,
+        0.0,
+        0.0
+       ],
+       [
+        5.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "columns-unequal",
+   "note": "grids/family one row short",
+   "expect": {
+    "read": "columns"
+   },
+   "tables": {
+    "grids": {
+     "family": {
+      "dtype": "utf8",
+      "data": [
+       "letters",
+       "letters"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "columns-ascii-name",
+   "note": "a name column with ASCII (not UTF-8) string type",
+   "expect": {
+    "read": "columns"
+   },
+   "tables": {
+    "levels": {
+     "name": {
+      "dtype": "ascii",
+      "data": [
+       "Base",
+       "L1",
+       "L2"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "columns-non-utf8",
+   "note": "a name column holding the byte 0xff (hex data)",
+   "expect": {
+    "read": "columns"
+   },
+   "tables": {
+    "levels": {
+     "name": {
+      "dtype": "utf8",
+      "hex": true,
+      "data": [
+       "42617365",
+       "ff",
+       "4c32"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "names-count",
+   "note": "two names for three elevations: unequal columns on disk, names-count when built",
+   "expect": {
+    "read": "columns",
+    "write": "names-count"
+   },
+   "tables": {
+    "levels": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "Base",
+       "L1"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "empty",
+   "note": "both tables zero-length",
+   "expect": {
+    "read": "empty",
+    "write": "empty"
+   },
+   "tables": {
+    "levels": {
+     "name": {
+      "dtype": "utf8",
+      "data": []
+     },
+     "elevation": {
+      "dtype": "f8",
+      "data": []
+     }
+    },
+    "grids": {
+     "name": {
+      "dtype": "utf8",
+      "data": []
+     },
+     "family": {
+      "dtype": "utf8",
+      "data": []
+     },
+     "p0": {
+      "dtype": "f8",
+      "data": [],
+      "shape": [
+       0,
+       2
+      ]
+     },
+     "p1": {
+      "dtype": "f8",
+      "data": [],
+      "shape": [
+       0,
+       2
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "bad-up-y",
+   "note": "up '+y': only '+z' in 1.0",
+   "expect": {
+    "read": "bad-up",
+    "write": "bad-up"
+   },
+   "attrs": {
+    "up": {
+     "dtype": "utf8",
+     "value": "+y"
+    }
+   }
+  },
+  {
+   "id": "bad-up-missing",
+   "note": "no @up",
+   "expect": {
+    "read": "bad-up"
+   },
+   "attrs": {
+    "up": null
+   }
+  },
+  {
+   "id": "bad-tol-zero",
+   "note": "tol 0",
+   "expect": {
+    "read": "bad-tol",
+    "write": "bad-tol"
+   },
+   "attrs": {
+    "tol": {
+     "dtype": "f8",
+     "value": 0.0
+    }
+   }
+  },
+  {
+   "id": "bad-tol-negative",
+   "note": "tol -1e-3",
+   "expect": {
+    "read": "bad-tol",
+    "write": "bad-tol"
+   },
+   "attrs": {
+    "tol": {
+     "dtype": "f8",
+     "value": -0.001
+    }
+   }
+  },
+  {
+   "id": "bad-tol-nan",
+   "note": "tol NaN",
+   "expect": {
+    "read": "bad-tol",
+    "write": "bad-tol"
+   },
+   "attrs": {
+    "tol": {
+     "dtype": "f8",
+     "value": "nan"
+    }
+   }
+  },
+  {
+   "id": "bad-tol-int",
+   "note": "tol stored as int32 (no integers)",
+   "expect": {
+    "read": "bad-tol"
+   },
+   "attrs": {
+    "tol": {
+     "dtype": "i4",
+     "value": 1
+    }
+   }
+  },
+  {
+   "id": "bad-tol-missing",
+   "note": "no @tol",
+   "expect": {
+    "read": "bad-tol"
+   },
+   "attrs": {
+    "tol": null
+   }
+  },
+  {
+   "id": "levels-count",
+   "note": "exactly one level",
+   "expect": {
+    "read": "levels-count",
+    "write": "levels-count"
+   },
+   "tables": {
+    "levels": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "Base"
+      ]
+     },
+     "elevation": {
+      "dtype": "f8",
+      "data": [
+       0.0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "levels-order-decreasing",
+   "note": "elevations not increasing",
+   "expect": {
+    "read": "levels-order",
+    "write": "levels-order"
+   },
+   "tables": {
+    "levels": {
+     "elevation": {
+      "dtype": "f8",
+      "data": [
+       0.0,
+       6.0,
+       3.0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "levels-order-repeated",
+   "note": "two equal elevations",
+   "expect": {
+    "read": "levels-order",
+    "write": "levels-order"
+   },
+   "tables": {
+    "levels": {
+     "elevation": {
+      "dtype": "f8",
+      "data": [
+       0.0,
+       3.0,
+       3.0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "levels-order-nan",
+   "note": "a NaN elevation",
+   "expect": {
+    "read": "levels-order",
+    "write": "levels-order"
+   },
+   "tables": {
+    "levels": {
+     "elevation": {
+      "dtype": "f8",
+      "data": [
+       0.0,
+       "nan",
+       6.0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "levels-order-spacing",
+   "note": "a spacing of tol or less (0.0005 <= 0.001)",
+   "expect": {
+    "read": "levels-order",
+    "write": "levels-order"
+   },
+   "tables": {
+    "levels": {
+     "elevation": {
+      "dtype": "f8",
+      "data": [
+       0.0,
+       3.0,
+       3.0005
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "levels-redeclared",
+   "note": "a second g.building.levels() call (the verb, ADR 0143 S2b)",
+   "expect": {
+    "verb": "levels-redeclared"
+   },
+   "calls": [
+    [
+     "levels",
+     [
+      0.0,
+      3.0
+     ]
+    ],
+    [
+     "levels",
+     [
+      0.0,
+      4.0
+     ]
+    ]
+   ]
+  },
+  {
+   "id": "empty-name-level",
+   "note": "an empty level name",
+   "expect": {
+    "read": "empty-name",
+    "write": "empty-name"
+   },
+   "tables": {
+    "levels": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "Base",
+       "",
+       "L2"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "empty-name-whitespace",
+   "note": "a level name with a trailing space",
+   "expect": {
+    "read": "empty-name",
+    "write": "empty-name"
+   },
+   "tables": {
+    "levels": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "Base",
+       "L1 ",
+       "L2"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "empty-name-family",
+   "note": "a family with a leading space",
+   "expect": {
+    "read": "empty-name",
+    "write": "empty-name"
+   },
+   "tables": {
+    "grids": {
+     "family": {
+      "dtype": "utf8",
+      "data": [
+       "letters",
+       " letters",
+       "numbers"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "empty-name-control",
+   "note": "a grid name holding a control character",
+   "expect": {
+    "read": "empty-name",
+    "write": "empty-name"
+   },
+   "tables": {
+    "grids": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "A",
+       "B\u0007",
+       "1"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "empty-name-nfc",
+   "note": "a grid name not in NFC (e + combining acute)",
+   "expect": {
+    "read": "empty-name",
+    "write": "empty-name"
+   },
+   "tables": {
+    "grids": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "A",
+       "e\u0301",
+       "1"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "duplicate-level",
+   "note": "two levels named L1",
+   "expect": {
+    "read": "duplicate",
+    "write": "duplicate"
+   },
+   "tables": {
+    "levels": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "Base",
+       "L1",
+       "L1"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "duplicate-grid",
+   "note": "two grid lines named A, in two families",
+   "expect": {
+    "read": "duplicate",
+    "write": "duplicate"
+   },
+   "tables": {
+    "grids": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "A",
+       "B",
+       "A"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "bad-point-nan",
+   "note": "a NaN coordinate",
+   "expect": {
+    "read": "bad-point",
+    "write": "bad-point"
+   },
+   "tables": {
+    "grids": {
+     "p1": {
+      "dtype": "f8",
+      "data": [
+       [
+        0.0,
+        10.0
+       ],
+       [
+        "nan",
+        10.0
+       ],
+       [
+        10.0,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "bad-point-inf",
+   "note": "an infinite coordinate",
+   "expect": {
+    "read": "bad-point",
+    "write": "bad-point"
+   },
+   "tables": {
+    "grids": {
+     "p0": {
+      "dtype": "f8",
+      "data": [
+       [
+        0.0,
+        0.0
+       ],
+       [
+        5.0,
+        "-inf"
+       ],
+       [
+        0.0,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "zero-length",
+   "note": "p0 == p1",
+   "expect": {
+    "read": "zero-length",
+    "write": "zero-length"
+   },
+   "tables": {
+    "grids": {
+     "p1": {
+      "dtype": "f8",
+      "data": [
+       [
+        0.0,
+        10.0
+       ],
+       [
+        5.0,
+        0.0
+       ],
+       [
+        10.0,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "zero-length-tol",
+   "note": "|p1 - p0| = 0.0005 <= tol 0.001",
+   "expect": {
+    "read": "zero-length",
+    "write": "zero-length"
+   },
+   "tables": {
+    "grids": {
+     "p1": {
+      "dtype": "f8",
+      "data": [
+       [
+        0.0,
+        10.0
+       ],
+       [
+        5.0,
+        0.0005
+       ],
+       [
+        10.0,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-up-before-point",
+   "note": "@up '-z' and a NaN p0: bad-up comes first",
+   "expect": {
+    "read": "bad-up",
+    "write": "bad-up"
+   },
+   "attrs": {
+    "up": {
+     "dtype": "utf8",
+     "value": "-z"
+    }
+   },
+   "tables": {
+    "grids": {
+     "p0": {
+      "dtype": "f8",
+      "data": [
+       [
+        "nan",
+        0.0
+       ],
+       [
+        5.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-levels-before-point",
+   "note": "decreasing levels and a NaN p0: levels-order comes first",
+   "expect": {
+    "read": "levels-order",
+    "write": "levels-order"
+   },
+   "tables": {
+    "levels": {
+     "elevation": {
+      "dtype": "f8",
+      "data": [
+       0.0,
+       6.0,
+       3.0
+      ]
+     }
+    },
+    "grids": {
+     "p0": {
+      "dtype": "f8",
+      "data": [
+       [
+        "nan",
+        0.0
+       ],
+       [
+        5.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-names-before-grid-name",
+   "note": "a duplicate level name and an empty grid name: duplicate comes first",
+   "expect": {
+    "read": "duplicate",
+    "write": "duplicate"
+   },
+   "tables": {
+    "levels": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "Base",
+       "L1",
+       "L1"
+      ]
+     }
+    },
+    "grids": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "A",
+       "",
+       "1"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-zero-length-row-before-point-row",
+   "note": "row A has p1 == p0, row B a NaN p0: A's zero-length comes first",
+   "expect": {
+    "read": "zero-length",
+    "write": "zero-length"
+   },
+   "tables": {
+    "grids": {
+     "p0": {
+      "dtype": "f8",
+      "data": [
+       [
+        0.0,
+        0.0
+       ],
+       [
+        "nan",
+        0.0
+       ],
+       [
+        0.0,
+        0.0
+       ]
+      ]
+     },
+     "p1": {
+      "dtype": "f8",
+      "data": [
+       [
+        0.0,
+        0.0
+       ],
+       [
+        5.0,
+        10.0
+       ],
+       [
+        10.0,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-duplicate-row-before-name-row",
+   "note": "row B repeats A, row 1 has an empty name: B's duplicate comes first",
+   "expect": {
+    "read": "duplicate",
+    "write": "duplicate"
+   },
+   "tables": {
+    "grids": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "A",
+       "A",
+       ""
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-point-row-before-duplicate-row",
+   "note": "row B has a NaN p1, row 1 repeats A: B's bad-point comes first",
+   "expect": {
+    "read": "bad-point",
+    "write": "bad-point"
+   },
+   "tables": {
+    "grids": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "A",
+       "B",
+       "A"
+      ]
+     },
+     "p1": {
+      "dtype": "f8",
+      "data": [
+       [
+        0.0,
+        10.0
+       ],
+       [
+        "nan",
+        10.0
+       ],
+       [
+        10.0,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-point-before-duplicate-in-row",
+   "note": "row 2 repeats A and has a NaN p0: within a row the points come before duplicate",
+   "expect": {
+    "read": "bad-point",
+    "write": "bad-point"
+   },
+   "tables": {
+    "grids": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "A",
+       "B",
+       "A"
+      ]
+     },
+     "p0": {
+      "dtype": "f8",
+      "data": [
+       [
+        0.0,
+        0.0
+       ],
+       [
+        5.0,
+        0.0
+       ],
+       [
+        "nan",
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-duplicate-before-zero-length-in-row",
+   "note": "row 2 repeats A and has p1 equal to p0: within a row duplicate comes before zero-length",
+   "expect": {
+    "read": "duplicate",
+    "write": "duplicate"
+   },
+   "tables": {
+    "grids": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "A",
+       "B",
+       "A"
+      ]
+     },
+     "p1": {
+      "dtype": "f8",
+      "data": [
+       [
+        0.0,
+        10.0
+       ],
+       [
+        5.0,
+        10.0
+       ],
+       [
+        0.0,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-name-before-point-in-row",
+   "note": "row 1 has an empty name and a NaN p0: within a row the name comes before the points",
+   "expect": {
+    "read": "empty-name",
+    "write": "empty-name"
+   },
+   "tables": {
+    "grids": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "A",
+       "",
+       "1"
+      ]
+     },
+     "p0": {
+      "dtype": "f8",
+      "data": [
+       [
+        0.0,
+        0.0
+       ],
+       [
+        "nan",
+        0.0
+       ],
+       [
+        0.0,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-family-before-point-in-row",
+   "note": "row 1 has a family with outer whitespace and an infinite p1: within a row the family comes before the points",
+   "expect": {
+    "read": "empty-name",
+    "write": "empty-name"
+   },
+   "tables": {
+    "grids": {
+     "family": {
+      "dtype": "utf8",
+      "data": [
+       "letters",
+       " letters",
+       "numbers"
+      ]
+     },
+     "p1": {
+      "dtype": "f8",
+      "data": [
+       [
+        0.0,
+        10.0
+       ],
+       [
+        5.0,
+        "inf"
+       ],
+       [
+        10.0,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-up-attr-before-tol-attr",
+   "note": "@up and @tol both missing: @up is named",
+   "expect": {
+    "read": "bad-up"
+   },
+   "attrs": {
+    "up": null,
+    "tol": null
+   }
+  },
+  {
+   "id": "zero-length-equal-tol",
+   "note": "|p1 - p0| equal to tol is refused (the bound is <=)",
+   "expect": {
+    "read": "zero-length",
+    "write": "zero-length"
+   },
+   "tables": {
+    "grids": {
+     "p1": {
+      "dtype": "f8",
+      "data": [
+       [
+        0.0,
+        10.0
+       ],
+       [
+        5.0,
+        0.001
+       ],
+       [
+        10.0,
+        0.0
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "levels-order-spacing-equal-tol",
+   "note": "a level spacing equal to tol is refused (the bound is <=)",
+   "expect": {
+    "read": "levels-order",
+    "write": "levels-order"
+   },
+   "tables": {
+    "levels": {
+     "elevation": {
+      "dtype": "f8",
+      "data": [
+       0.0,
+       0.001,
+       3.0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-up-value-before-tol-value",
+   "note": "@up is '+y' and @tol is negative: @up's value is judged before @tol's",
+   "expect": {
+    "read": "bad-up",
+    "write": "bad-up"
+   },
+   "attrs": {
+    "up": {
+     "dtype": "utf8",
+     "value": "+y"
+    },
+    "tol": {
+     "dtype": "f8",
+     "value": -0.001
+    }
+   }
+  },
+  {
+   "id": "order-tol-dtype-before-up-value",
+   "note": "@up is '+y' and @tol is an int32: the attributes' dtypes (@up's, then @tol's) are judged before @up's value",
+   "expect": {
+    "read": "bad-tol"
+   },
+   "attrs": {
+    "up": {
+     "dtype": "utf8",
+     "value": "+y"
+    },
+    "tol": {
+     "dtype": "i4",
+     "value": 1
+    }
+   }
+  },
+  {
+   "id": "order-level-name-rule-before-duplicate",
+   "note": "two empty level names: the name rule comes before duplicate",
+   "expect": {
+    "read": "empty-name",
+    "write": "empty-name"
+   },
+   "tables": {
+    "levels": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "",
+       "",
+       "L2"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "order-levels-before-level-names",
+   "note": "a repeated elevation and an empty level name: the levels come before their names",
+   "expect": {
+    "read": "levels-order",
+    "write": "levels-order"
+   },
+   "tables": {
+    "levels": {
+     "name": {
+      "dtype": "utf8",
+      "data": [
+       "Base",
+       "",
+       "L2"
+      ]
+     },
+     "elevation": {
+      "dtype": "f8",
+      "data": [
+       0.0,
+       0.0,
+       6.0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "version-datatype-without-key",
+   "note": "a named datatype called building and no key: present (h5py's in), so the key is missing",
+   "expect": {
+    "read": "version"
+   },
+   "group": "datatype",
+   "meta": {
+    "building_schema_version": null
+   }
+  },
+  {
+   "id": "columns-datatype-with-key",
+   "note": "a named datatype called building, with the key: present, and not a group",
+   "expect": {
+    "read": "columns"
+   },
+   "group": "datatype"
+  },
+  {
+   "id": "version-dangling-link-without-key",
+   "note": "a soft link called building to nothing, and no key: h5py's in lists the link, so the key is missing",
+   "expect": {
+    "read": "version"
+   },
+   "group": "dangling-link",
+   "meta": {
+    "building_schema_version": null
+   }
+  },
+  {
+   "id": "columns-dangling-link-with-key",
+   "note": "a soft link called building to nothing, with the key: present, and it opens no group",
+   "expect": {
+    "read": "columns"
+   },
+   "group": "dangling-link"
+  }
+ ]
+}

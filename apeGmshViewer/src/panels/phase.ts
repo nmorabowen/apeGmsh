@@ -24,7 +24,7 @@
 // VU9b: a `+` beside the families opens the authoring panel (panels/combine.ts)
 // while the set's `.user.h5` is read and its `/combinations` is not refused.
 
-import { combinationShownOf, combineEntryOf, inactiveElements, PLAY_SPEEDS, playMove, SCRUBBER_TOP_PX, scrubberRow, timelineOf, type PlayClock, type PlaySpeed, type Timeline } from "../state/selectors.ts";
+import { activeAemStage, combinationShownOf, combineEntryOf, inactiveElements, PLAY_SPEEDS, playMove, SCRUBBER_TOP_PX, scrubberRow, timelineOf, type PlayClock, type PlaySpeed, type Timeline } from "../state/selectors.ts";
 import type { State, Store } from "../state/store.ts";
 import type { PhaseKey, StaleMark } from "../state/types.ts";
 import { byId, el, listen } from "../ui/dom.ts";
@@ -237,10 +237,39 @@ interface Scrubber {
   pending: HTMLElement;
 }
 
+/** Active scrubber timeline: FE results timeline, else standalone Contract 2 AEM stage timeline. */
+function activeTimeline(s: State): { t: Timeline; isAem: boolean } | null {
+  const fe = timelineOf(s);
+  if (fe) return { t: fe, isAem: false };
+  const aem = s.aem;
+  const st = activeAemStage(s);
+  if (!aem || !st || st.nOutputs === 0) return null;
+  const f = aem.frame;
+  const fetch = !f ? "loading" : f.status === "failed" ? `failed: ${f.error ?? "unknown error"}` : f.status;
+  return {
+    isAem: true,
+    t: {
+      stages: aem.stages.map((x, i) => ({ index: i, label: x.name || x.id })),
+      stage: aem.stage,
+      step: aem.output,
+      steps: st.nOutputs,
+      time: st.time[aem.output] ?? 0,
+      kind: "transient",
+      fetch,
+    },
+  };
+}
+
 /** Only the step or its fetch changed: the same stage of the same files, so the bar keeps every element. */
 function sameScrubber(s: State, prev: State): boolean {
   const a = s.phase.at, b = prev.phase.at;
-  return a?.kind === "results" && b?.kind === "results" && a.stage === b.stage && s.phase.axis.length === prev.phase.axis.length && s.results === prev.results && s.user === prev.user && s.mesh === prev.mesh;
+  if (a?.kind === "results" && b?.kind === "results") {
+    return a.stage === b.stage && s.phase.axis.length === prev.phase.axis.length && s.results === prev.results && s.user === prev.user && s.mesh === prev.mesh;
+  }
+  if (!a && !b && s.aem?.status === "ready" && prev.aem?.status === "ready") {
+    return s.aem.path === prev.aem.path && s.aem.stage === prev.aem.stage && s.aem.stages === prev.aem.stages;
+  }
+  return false;
 }
 
 /**
@@ -290,13 +319,18 @@ export function mountPhase(store: Store, opts: { newCombination?: () => void } =
     syncPlay();
   };
   const settled = (t: Timeline) => t.fetch !== "loading";
+  const goStep = (isAem: boolean, stepIdx: number) => {
+    if (isAem) store.dispatch({ type: "setAemOutput", output: stepIdx });
+    else store.dispatch({ type: "setResultStep", step: stepIdx });
+  };
   const tick = () => {
     frame = null;
-    const t = timelineOf(store.get());
-    if (!t || clock === null) return stop();
+    const cur = activeTimeline(store.get());
+    if (!cur || clock === null) return stop();
+    const { t, isAem } = cur;
     const move = playMove(clock, performance.now(), t.step, t.steps, settled(t));
     if (move.kind === "end") return stop();
-    if (move.kind === "go") store.dispatch({ type: "setResultStep", step: move.step });
+    if (move.kind === "go") goStep(isAem, move.step);
     if (clock !== null) frame = nextFrame(tick);
   };
   const flushDrag = () => {
@@ -305,7 +339,8 @@ export function mountPhase(store: Store, opts: { newCombination?: () => void } =
     if (dragStep === null) return;
     const step = dragStep;
     dragStep = null;
-    store.dispatch({ type: "setResultStep", step });
+    const cur = activeTimeline(store.get());
+    if (cur) goStep(cur.isAem, step);
   };
   /** What a step or a fetch changes on the scrubber: nothing is rebuilt, and nothing changes size. */
   const syncScrubber = (t: Timeline, s: State) => {
@@ -336,16 +371,18 @@ export function mountPhase(store: Store, opts: { newCombination?: () => void } =
     live?.pending.classList.remove("on");
   };
   const step = (delta: number): boolean => {
-    const t = timelineOf(store.get());
-    if (!t) return false;
-    const next = t.step + delta;
-    if (next < 0 || next >= t.steps) return false;
-    store.dispatch({ type: "setResultStep", step: next });
+    const cur = activeTimeline(store.get());
+    if (!cur) return false;
+    const next = cur.t.step + delta;
+    if (next < 0 || next >= cur.t.steps) return false;
+    goStep(cur.isAem, next);
     return true;
   };
   const render = (s: State, prev: State | null) => {
-    if (prev && s.phase === prev.phase && s.resultStep === prev.resultStep && s.results === prev.results && s.user === prev.user && s.mesh === prev.mesh) return;
-    const t = timelineOf(s);
+    if (prev && s.phase === prev.phase && s.resultStep === prev.resultStep && s.results === prev.results && s.user === prev.user && s.mesh === prev.mesh && s.aem === prev.aem) return;
+    const cur = activeTimeline(s);
+    const t = cur?.t ?? null;
+    const isAem = cur?.isAem ?? false;
     if (prev && t && live && sameScrubber(s, prev)) return syncScrubber(t, s);
     for (const u of unlisten) u();
     unlisten = [];
@@ -359,7 +396,7 @@ export function mountPhase(store: Store, opts: { newCombination?: () => void } =
     const entry = opts.newCombination ? combineEntryOf(s) : null;
     // The `.user.h5` families are worth the bar even beside a single phase, and so is the entry (a reachable door).
     const userSays = badge !== null || families.some((f) => !f.drawable) || entry !== null;
-    bar.hidden = s.phase.axis.length < 2 && !(s.phase.axis.length === 1 && userSays);
+    bar.hidden = !isAem && s.phase.axis.length < 2 && !(s.phase.axis.length === 1 && userSays);
     // With the scrubber, the bar takes its own row under the header (style.css centres it on the header row).
     // Capped as #header is, and wrapping: the scrubber takes a line of its own rather than run under the ViewCube.
     const wide = typeof window === "undefined" ? Number.POSITIVE_INFINITY : window.innerWidth;
@@ -395,7 +432,7 @@ export function mountPhase(store: Store, opts: { newCombination?: () => void } =
     }
     for (const b of buttons) rigid(b);
     const combos = families.find((f) => f.key === "combinations");
-    bar.replaceChildren(...buttons, ...(t ? scrubber(t, s) : at?.kind === "combination" && combos ? combinationPicker(at.name, combos, s) : []));
+    bar.replaceChildren(...buttons, ...(t ? scrubber(t, s, isAem) : at?.kind === "combination" && combos ? combinationPicker(at.name, combos, s) : []));
     publishHeight();
   };
   /** The bar's drawn height for style.css (`#left-rail` clears a wrapped bar), or none off the scrubber row. */
@@ -462,26 +499,44 @@ export function mountPhase(store: Store, opts: { newCombination?: () => void } =
     box.append(pick, readout);
     return [box];
   };
-  const scrubber = (t: Timeline, s: State): HTMLElement[] => {
+  const scrubber = (t: Timeline, s: State, isAem: boolean): HTMLElement[] => {
     const box = el("span", "scrubber");
     // It shrinks before the bar overflows its cap: the slider to its least width, then the readout to an ellipsis.
     box.style.cssText = `display: flex; flex: 1 1 0; min-width: ${SCRUBBER_MIN_PX}px; align-items: center; gap: 6px; padding: 0 6px; font: 600 12px var(--font); color: var(--text);`;
     const pick = el("select", "results-stage");
     pick.style.cssText = "font: 600 12px var(--font); color: var(--text); background: var(--bg-1); border: 1px solid var(--line); border-radius: 5px;";
-    // The family shown: Stages list the static and transient stages, Modes the mode shapes.
-    const family = familyOfStage(s, t.stage);
-    pick.title = `results stage (${FAMILY_LABEL[family]})`;
-    for (const st of t.stages) {
-      if (familyOfStage(s, st.index) !== family) continue;
-      const o = el("option", undefined, st.label);
-      o.value = String(st.index);
-      o.selected = st.index === t.stage;
-      pick.append(o);
+    if (isAem) {
+      pick.title = "AEM stage";
+      for (const st of t.stages) {
+        const o = el("option", undefined, st.label);
+        o.value = String(st.index);
+        o.selected = st.index === t.stage;
+        pick.append(o);
+      }
+      unlisten.push(
+        listen(pick, "change", () => {
+          stop();
+          store.dispatch({ type: "setAemStage", stage: Number(pick.value) });
+        }),
+      );
+    } else {
+      // The family shown: Stages list the static and transient stages, Modes the mode shapes.
+      const family = familyOfStage(s, t.stage);
+      pick.title = `results stage (${FAMILY_LABEL[family]})`;
+      for (const st of t.stages) {
+        if (familyOfStage(s, st.index) !== family) continue;
+        const o = el("option", undefined, st.label);
+        o.value = String(st.index);
+        o.selected = st.index === t.stage;
+        pick.append(o);
+      }
+      unlisten.push(
+        listen(pick, "change", () => {
+          stop();
+          store.dispatch({ type: "setPhase", at: { kind: "results", stage: Number(pick.value), step: 0 } });
+        }),
+      );
     }
-    unlisten.push(listen(pick, "change", () => {
-      stop();
-      store.dispatch({ type: "setPhase", at: { kind: "results", stage: Number(pick.value), step: 0 } });
-    }));
     const back = el("button", "phase step-back", "◀");
     back.title = "step -1";
     back.disabled = t.step === 0;
@@ -542,16 +597,17 @@ export function mountPhase(store: Store, opts: { newCombination?: () => void } =
       listen(slider, "change", flushDrag),
       listen(pace, "change", () => {
         speed = Number(pace.value) as PlaySpeed;
-        const now = timelineOf(store.get());
+        const now = activeTimeline(store.get())?.t ?? null;
         if (clock !== null && now) clock = { startStep: now.step, startMs: performance.now(), speed };
       }),
       listen(play, "click", () => {
         if (clock !== null) return stop();
         // From the last step, play starts over.
-        const now = timelineOf(store.get());
-        if (!now) return;
+        const cur = activeTimeline(store.get());
+        if (!cur) return;
+        const { t: now, isAem: aemMode } = cur;
         const from = now.step === now.steps - 1 ? 0 : now.step;
-        if (from !== now.step) store.dispatch({ type: "setResultStep", step: from });
+        if (from !== now.step) goStep(aemMode, from);
         clock = { startStep: from, startMs: performance.now(), speed };
         syncPlay();
         frame = nextFrame(tick);
@@ -576,8 +632,8 @@ export function mountPhase(store: Store, opts: { newCombination?: () => void } =
       if (!dragging) return;
       dragging = false;
       flushDrag();
-      const t = timelineOf(store.get());
-      if (t) syncScrubber(t, store.get());
+      const cur = activeTimeline(store.get());
+      if (cur) syncScrubber(cur.t, store.get());
     };
     for (const type of ["pointerup", "pointercancel"] as const) {
       window.addEventListener(type, released);

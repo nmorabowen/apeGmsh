@@ -16,8 +16,7 @@
 //   each copy adds a bucket built from the original one's values under another result name).
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -29,6 +28,7 @@ import { baryToGmsh, gatherGauss } from "../../src/reader/ladrunoElements.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
 import { gaussFields } from "../../src/state/contour.ts";
 import { applyPlan, buildPlan, extrapolationVerdict, shapeOf, type CellOf } from "../../src/state/extrapolation.ts";
+import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
 const H5 = h5wasm as unknown as ResultsH5;
@@ -52,7 +52,7 @@ const NODE_XY = (n: number): [number, number] => [(n - 1) % 4, Math.floor((n - 1
 const CONN: Record<number, number[]> = { 1: [1, 2, 6, 5], 2: [2, 3, 7, 6], 3: [3, 4, 8, 7], 4: [5, 6, 10, 9], 5: [6, 7, 11, 10], 6: [7, 8, 12, 11] };
 
 function edited(from: string, edit: (f: h5wasm.File) => void): string {
-  const p = join(mkdtempSync(join(tmpdir(), "agv-ladruno-gauss-")), "edited.ladruno");
+  const p = join(tempDir("agv-ladruno-gauss-"), "edited.ladruno");
   copyFileSync(from, p);
   const f = new h5wasm.File(p, "a");
   try {
@@ -288,6 +288,77 @@ test("a PARAM_DOMAIN other than [-1,1] still reads the Gauss values, offers no n
     assert.match(r.index.warnings[0]!, /PARAM_DOMAIN is "\[0,1\]", not "\[-1,1\]"; its Gauss points are read, but not extrapolated to nodes/);
   });
 });
+
+// -- #3272: PARAM_DOMAIN is read as Python's `_ladruno_element_io.py` `_basis_attr` reads it ----------------
+//
+// `_decode_str(value).strip()`: every whitespace character off both ends. Each case writes the element
+// group's PARAM_DOMAIN as a variable-length string, or (`fixed`) as a fixed-length string of exactly
+// these bytes, as the fork writes it; h5wasm cuts a fixed-length string at its first NUL, and h5py's
+// numpy.bytes_ drops trailing NULs, so NUL padding reads as the text before it on both sides. The
+// verdicts are Python's for the same h5py-written values (the PR body holds the probe). Layer groups
+// (reader/ladrunoLayers.ts) read the same attribute through the same rule; the shells fixture's
+// 203-ASDShellQ4[201:0] carries both layer buckets.
+
+// An array `value` is a two-element fixed-length attribute, h5py's `np.array([...], dtype="S<n>")`:
+// Python's `_decode_str` reads `.flat[0]`, so the second element never counts.
+type ParamDomainCase = { value: string | readonly string[] | null; fixed?: boolean; python: string };
+const domainCases: ParamDomainCase[] = [
+  { value: "[-1,1] ", python: "[-1,1]" },
+  { value: " [-1,1]", python: "[-1,1]" },
+  { value: "[-1,1]\t\n", python: "[-1,1]" },
+  { value: "\u00a0[-1,1]\u3000", python: "[-1,1]" },
+  { value: "[-1,1] ", fixed: true, python: "[-1,1]" },
+  { value: "[-1,1]\0\0", fixed: true, python: "[-1,1]" },
+  { value: "bary ", python: "bary" },
+  { value: "", python: "" },
+  { value: " \t ", python: "" },
+  { value: "\ufeff[-1,1]", python: "\ufeff[-1,1]" },
+  { value: ["[-1,1]", "x"], fixed: true, python: "[-1,1]" },
+  { value: ["x", "[-1,1]"], fixed: true, python: "x" },
+  { value: null, python: "(absent)" },
+];
+const SHELLS = fixture("ladruno_shells3d.ladruno");
+const SHELL_MODEL = "203-ASDShellQ4[201:0]";
+
+function withDomain(from: string, model: string, c: ParamDomainCase): string {
+  return edited(from, (f) => {
+    const g = f.get(`${STAGE}/MODEL/ELEMENTS/${model}`) as unknown as Attrs & { create_attribute(n: string, v: string | string[], shape: null, dtype: string): void };
+    setAttr(g, "PARAM_DOMAIN", null);
+    if (c.value === null) return;
+    const width = Math.max(...[c.value].flat().map((s) => Buffer.byteLength(s)));
+    if (c.fixed) g.create_attribute("PARAM_DOMAIN", typeof c.value === "string" ? c.value : [...c.value], null, `S${width}`);
+    else g.create_attribute("PARAM_DOMAIN", c.value as string);
+  });
+}
+
+for (const c of domainCases) {
+  const shown = `${c.value === null ? "(absent)" : JSON.stringify(c.value)}${c.fixed ? " (fixed-length)" : ""}`;
+  test(`#3272: element and layer groups read PARAM_DOMAIN ${shown} as Python does (${JSON.stringify(c.python)})`, () => {
+    withFile(withDomain(QUAD, MODEL_KEY, c), (r) => {
+      const s = r.index.stages[0]!;
+      const domainWarnings = r.index.warnings.filter((w) => w.includes("PARAM_DOMAIN"));
+      if (c.python === "[-1,1]") {
+        const want = [[-R, -R], [R, -R], [R, R], [-R, R]];
+        for (const g of s.gauss) g.naturalCoords!.forEach((row, k) => row.forEach((x, d) => assert.ok(Math.abs(x - want[k]![d]!) < 1e-15)));
+        assert.deepEqual(domainWarnings, []);
+      } else {
+        assert.deepEqual(s.gauss.map((g) => g.naturalCoords), [null, null]);
+        assert.equal(domainWarnings.length, 2, r.index.warnings.join("\n"));
+        if (c.python === "bary") assert.match(domainWarnings[0]!, /@PARAM_DOMAIN is "bary", but TOPOLOGY "quad" is not a simplex/);
+        else {
+          const quoted = c.value === null ? "null" : JSON.stringify(c.python);
+          assert.ok(domainWarnings[0]!.includes(`@PARAM_DOMAIN is ${quoted}, not "[-1,1]"`), domainWarnings[0]);
+        }
+      }
+    });
+    withFile(withDomain(SHELLS, SHELL_MODEL, c), (r) => {
+      const layers = r.index.stages[0]!.layers ?? [];
+      assert.equal(layers.length, 4);
+      const want = c.python === "[-1,1]" ? [[-R, -R], [R, -R], [R, R], [-R, R]] : null;
+      for (const g of layers) assert.deepEqual(g.naturalCoords, want, g.id);
+    });
+  });
+}
 
 // -- "bary" simplex rules (#2187 follow-up) ---------------------------------------------
 //

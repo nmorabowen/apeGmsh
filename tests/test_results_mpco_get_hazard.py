@@ -164,7 +164,7 @@ _OTHER_H5_READERS = (
     "mesh/_femdata_ladruno_io.py",
     "mesh/_femdata_mpco_io.py",
     "results/readers/_ladruno.py",
-    "results/session/_cuts.py",
+    "results/readers/_ladruno_aem.py",
     "viewers/__main__.py",
 )
 

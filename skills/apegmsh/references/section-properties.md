@@ -269,19 +269,12 @@ Sanity oracle worth remembering: a **circular** section's ω is ~0
 everywhere (circles don't warp) — a visibly non-zero ω contour on a
 disk means the mesh/solve is wrong.
 
-## 8. Inspector (`sec.viewer()`)
+## 8. Inspector — removed in V5
 
-Standalone Qt + matplotlib panel — deliberately NOT the
-0014/0042/0056 viewer family. Left: mesh + glyphs (centroid, shear
-centre, principal axes, PG colors) switching to stress contours;
-right: Geometric/Warping/Plastic tables (composite → `e_ref` input
-drives a transformed column) + six load spinboxes re-blending the unit
-fields live (no solve ever on the UI thread). `sec.viewer` defaults
-to `blocking=True` — **notebooks must pass `blocking=False`** (`%gui qt`).
-(`results.viewer` is different: it auto-detects the kernel; see results.md.)
-Qt absent → `ImportError` with guidance, `QT_QPA_PLATFORM=offscreen`
-on Windows → `RuntimeError`. Everything is equally reachable headless:
-`summary()`, `plot_mesh()`, `plot_section()`, `stress(...).plot()`.
+The Qt inspector `SectionProperties.viewer` was removed on 2026-12-16.
+Calling it raises an error that names the replacement. Everything it
+showed is reachable headless: `summary()`, `plot_mesh()`, `plot_section()`,
+`stress(...).plot()`.
 
 ## 9. Testing / validation lessons
 
@@ -302,13 +295,11 @@ on Windows → `RuntimeError`. Everything is equally reachable headless:
 
 `SectionDocument` is versioned JSON (`SECTION_DOC_VERSION`, with a
 floor, ADR 0113 amendment) describing ONE section. It is the source of
-truth; `launch_builder()` is an editor for it. **Parity law** — every
-GUI action is a document mutation, so anything the window does a
-script can do. One document, one lane.
+truth, and a script builds it. One document, one lane.
 
 ```python
 from apeGmsh.sections import (
-    SectionDocument, launch_builder, moment_curvature, handoff_snippet,
+    SectionDocument, moment_curvature, handoff_snippet,
 )
 doc = SectionDocument.new(name="col500", kind="fiber", units="N, mm")   # or "continuum"
 doc = SectionDocument.open("col500.section.json"); doc.save(path)
@@ -377,25 +368,8 @@ must NOT be moved onto a worker. (The B6 properties worker is threaded
 only because it drives Gmsh.) Documents with no `GJ` get an inert
 placeholder — the harness fixes the torsional DOF at both nodes.
 
-**GUI** — `launch_builder(path_or_doc=None, blocking=True)`; notebooks
-pass `blocking=False` (`%gui qt`). Same S6 contract as the inspector
-(Qt absent → `ImportError`; `QT_QPA_PLATFORM=offscreen` on Windows →
-`RuntimeError` from the launcher, window class stays
-offscreen-constructible). Drafting aids on the polygon tool: **F7**
-grid, **F9** object snap, **F8** ortho, typed `length<angle` / `dx,dy`
-/ `x,y`; the resolvers live Qt-free in `_drafting.py`. The live
-properties panel solves on a worker thread and **meshes in a child
-process** — Gmsh is one process-global, non-reentrant runtime, so
-driving it from a background thread of a process that also drives it
-from the main thread aborts the interpreter (no traceback). The
-process-wide runtime lock in `_session.py` serializes every *other*
-threaded Gmsh use; the worker sidesteps it entirely, because a session
-left open would hold that lock for its lifetime. Two optional deps,
-both fail-soft and
-never required headless: **apeSteel** (catalog picker prefills the
-`W_face` form in MILLIMETRES — and its `h` is the CLEAR web height, not
-catalog `d`; absent → picker hidden) and **openseespy / the Ladruno
-fork** (M–κ button; absent → greyed with guidance).
+**GUI** — the Qt section builder `launch_builder` was removed in V5
+(2026-12-16). Build the document in code with `SectionDocument`.
 
 ## Source map
 

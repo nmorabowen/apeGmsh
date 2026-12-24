@@ -70,10 +70,11 @@ and ``extrap.oracle.json``, Python's Gauss-to-node extrapolation on them, the
 oracle the app's ``gauss_node`` / ``gauss_node_discrete`` /
 ``cell_averaged`` contours are tested against (``extrapolation_fixtures``).
 
-``--slice-oracle`` (V4e3, #1904; committed) writes ``slice.oracle.json``:
-PyVista's slice of small tet, hex and wedge solids through the Qt backend's
-``PyVistaBackend.slice_layer``, alone and trimmed by other planes, the oracle
-of the app's cut-face caps (``slice_oracle``). It needs pyvista, not gmsh.
+``slice.oracle.json`` (V4e3, #1904) and ``staged_activation.oracle.json``
+(V4b) are committed and FROZEN: their generators ran the Qt backend's
+``PyVistaBackend.slice_layer`` and the Qt viewer's ``build_from_model``,
+which V5 deleted (2026-12-16) with all Qt and PyVista. The app's tests keep
+comparing against the committed files; nothing here rewrites them.
 
 ``--contour`` (V4c1, #1756; committed) writes the contour pairs: the same
 staged model as ``fixtures/contour_staged.h5`` with ``displacement_x/y/z``
@@ -82,6 +83,17 @@ closed forms of the node coordinates (``contour_fixtures``), and
 only the nodes with ``z <= 3``. ``--measure`` also writes each measured
 file's model beside it, ``<stem>.h5``, from the same FEMData, so the app
 pairs the two by ``fem_hash`` for the contour scrub rows.
+
+``--building`` (ADR 0143 S3; committed) writes the model files with a
+``/building`` registration (no results), the fixtures of the design brief's
+S3 criteria (``building_fixtures``): ``fixtures/building_grid.h5`` (12 levels
+Base 0, L1 4.25, L2 8.5, L3..L10 every 3.5 m from 12, Roof 40; families
+Letters A..F at y = 0..40 every 8 m, Numbers 1..8 at x = 0..40 every 8 m then
+50, 60, and Skew S1..S3 at 30 degrees through x = 28, 36, 44; a 60 x 40 m
+frame of columns, beams and slabs with a solid core), the same model with
+levels only (``building_levels_only.h5``) and grid lines only
+(``building_grids_only.h5``), and ``fixtures/building_stress.h5`` (60 levels
+every 3.2 m, 15 + 15 + 10 grid lines, a four-column frame).
 """
 
 from __future__ import annotations
@@ -169,8 +181,8 @@ def write(path: Path, fem, n_steps: int, stress: list[str], gp: np.ndarray, clas
 STAGED_STEPS = {"base": 3, "erect": 2, "unprop": 4}
 
 
-def staged_model(out_dir: Path, name: str):
-    """The three-box staged model (see the docstring), written to ``out_dir/<name>.h5``; returns ``(fem, path)``."""
+def staged_model(out_dir: Path, name: str, size: float = 0.5):
+    """The three-box staged model (see the docstring), meshed at ``size``, written to ``out_dir/<name>.h5``; returns ``(fem, path)``."""
     from apeGmsh.opensees import apeSees
 
     with apeGmsh(model_name=name, verbose=False, save_to=SESSION_DIR / f"{name}.h5") as g:
@@ -181,7 +193,7 @@ def staged_model(out_dir: Path, name: str):
         g.physical.add_volume("col", name="Col")
         g.physical.add_volume("prop", name="Prop")
         g.physical.add_volume("top", name="Top")
-        g.mesh.sizing.set_global_size(0.5)
+        g.mesh.sizing.set_global_size(size)
         g.mesh.generation.generate(dim=3)
         fem = g.mesh.queries.get_fem_data(dim=3)
 
@@ -249,31 +261,6 @@ def staged_activation(out_dir: Path) -> None:
                           components={"displacement_x": node_ids[None, :] + 0.001 * k[:, None]})
             w.end_stage()
     print(f"wrote {model_path.name}, {res_path.name} and {fem_only.name}: {node_ids.size} nodes, {len(fem.elements.ids)} elements")
-    staged_oracle(model_path, out_dir / "staged_activation.oracle.json")
-
-
-def staged_oracle(model_path: Path, out: Path) -> None:
-    """Python's activation per program stage, the oracle the app's test compares with.
-
-    ``build_from_model`` (``viewers/data/_stage_activation.py``) on the model as
-    ``OpenSeesModel.from_h5`` reads it, over a grid whose cell ``i`` is the
-    ``i``-th FEM element id: the hidden FEM ids of each stage, by name.
-    """
-    import json
-
-    from apeGmsh.opensees import OpenSeesModel
-    from apeGmsh.viewers.data._stage_activation import build_from_model
-
-    model = OpenSeesModel.from_h5(str(model_path))
-    eids = [int(e) for e in model.fem.elements.ids]
-    amap = build_from_model(model, {e: i for i, e in enumerate(eids)}, len(eids))
-    if amap is None:
-        raise SystemExit(f"{model_path}: build_from_model found no program stages")
-    hidden = {name: sorted(eids[i] for i in np.flatnonzero(mask)) for name, mask in amap.hidden_by_name.items()}
-    out.write_text(json.dumps({"source": "apeGmsh.viewers.data._stage_activation.build_from_model",
-                               "model": model_path.name, "elements": len(eids),
-                               "unmapped_tags": amap.unmapped_tags, "hidden_fem_ids": hidden}, indent=1) + "\n")
-    print(f"wrote {out.name}: " + ", ".join(f"{k} hides {len(v)}" for k, v in hidden.items()))
 
 
 def contour_values(xyz: np.ndarray, stage: int, k: int, n: int) -> dict[str, np.ndarray]:
@@ -319,6 +306,28 @@ def contour_fixtures(out_dir: Path) -> None:
                               components={c: np.stack([st[c] for st in steps]) for c in steps[0]})
                 w.end_stage()
         print(f"wrote {res_path.name}: {ids.size} of {node_ids.size} nodes")
+
+
+def contour_dense_fixture(out_dir: Path) -> None:
+    """ADR 0145 S7a's gated perf fixture: ``contour_staged`` meshed at 0.18 instead of 0.5 (a few thousand tets).
+
+    ``contour_dense.h5`` is the three-box staged model at the finer size, and ``contour_dense.results.h5`` holds the
+    same three program stages and closed forms as ``contour_staged.results.h5`` (``contour_values``). The A/B gesture
+    gate (``apeGmshViewer/scripts/gestureCost.ts``) runs it so a per-vertex cost shows where the smaller fixtures hide it.
+    """
+    fem, model_path = staged_model(out_dir, "contour_dense", size=0.18)
+    node_ids = np.asarray(fem.nodes.ids, dtype=np.int64)
+    xyz = np.asarray(fem.nodes.coords, dtype=np.float64).reshape(-1, 3)
+    res_path = out_dir / "contour_dense.results.h5"
+    with NativeWriter(res_path) as w:
+        w.open(fem=fem, source_type="domain_capture", analysis_label="ADR 0145 S7a perf fixture (synthetic)", model_h5_src=model_path)
+        for si, (name, n) in enumerate(STAGED_STEPS.items()):
+            k = np.arange(n, dtype=np.float64)
+            sid = w.begin_stage(name=name, kind="static", time=(k + 1) / n)
+            steps = [contour_values(xyz, si, kk, n) for kk in range(n)]
+            w.write_nodes(sid, "partition_0", node_ids=node_ids, components={c: np.stack([st[c] for st in steps]) for c in steps[0]})
+            w.end_stage()
+    print(f"wrote {res_path.name}: {node_ids.size} nodes")
 
 
 DEFORM_STEPS = 3
@@ -841,155 +850,151 @@ def extrapolation_fixtures(out_dir: Path) -> None:
     print("wrote extrap.oracle.json")
 
 
-def _slice_meshes() -> dict:
-    """The V4e3 oracle meshes (#1904): small tet, hex and wedge solids, built in numpy (gmsh corner order)."""
-    rng = np.random.default_rng(1904)
+# ---- ADR 0143 S3: the Building card's fixtures (model.h5 with /building) ------------------
 
-    def grid(nx: int, ny: int, nz: int, h: tuple[float, float, float]) -> tuple[np.ndarray, callable]:
-        pts = np.array([[i * h[0], j * h[1], k * h[2]] for k in range(nz + 1) for j in range(ny + 1) for i in range(nx + 1)], dtype=float)
-        idx = lambda i, j, k: (k * (ny + 1) + j) * (nx + 1) + i  # noqa: E731
-        return pts, idx
-
-    def corners(idx, i, j, k):
-        return [idx(i, j, k), idx(i + 1, j, k), idx(i + 1, j + 1, k), idx(i, j + 1, k),
-                idx(i, j, k + 1), idx(i + 1, j, k + 1), idx(i + 1, j + 1, k + 1), idx(i, j + 1, k + 1)]
-
-    hex_pts, hidx = grid(3, 2, 2, (1.0, 1.5, 0.75))
-    hexes = [corners(hidx, i, j, k) for k in range(2) for j in range(2) for i in range(3)]
-    tet_pts, tidx = grid(2, 2, 2, (1.0, 1.0, 1.0))
-    # Interior nodes moved off the grid (tet faces stay planar), so no cut is axis-trivial.
-    for p in range(len(tet_pts)):
-        if all(0 < tet_pts[p, a] < 2 for a in range(3)):
-            tet_pts[p] += rng.uniform(-0.2, 0.2, 3)
-    kuhn = [[0, 1, 2, 6], [0, 2, 3, 6], [0, 3, 7, 6], [0, 7, 4, 6], [0, 4, 5, 6], [0, 5, 1, 6]]
-    tets = [[c[q] for q in t] for k in range(2) for j in range(2) for i in range(2) for c in [corners(tidx, i, j, k)] for t in kuhn]
-    w_pts, widx = grid(2, 2, 2, (1.0, 1.0, 0.8))
-    wedges = []
-    for k in range(2):
-        for j in range(2):
-            for i in range(2):
-                c = corners(widx, i, j, k)
-                wedges.append([c[0], c[1], c[2], c[4], c[5], c[6]])
-                wedges.append([c[0], c[2], c[3], c[4], c[6], c[7]])
-    return {"tet": (tet_pts, tets), "hex": (hex_pts, hexes), "prism": (w_pts, wedges)}
+#: building_grid's levels (design brief §5): Base, L1 to L10 and Roof, 12 levels, 11 stories.
+GRID_LEVELS = [("Base", 0.0), ("L1", 4.25), ("L2", 8.5)] + [(f"L{k}", 12.0 + 3.5 * (k - 3)) for k in range(3, 11)] + [("Roof", 40.0)]
+#: Letters A-F along +x at these y (the 40 m side); Numbers 1-8 along +y at these x (the 60 m side).
+GRID_LETTERS = [("A", 0.0), ("B", 8.0), ("C", 16.0), ("D", 24.0), ("E", 32.0), ("F", 40.0)]
+GRID_NUMBERS = [(str(k + 1), x) for k, x in enumerate([0.0, 8.0, 16.0, 24.0, 32.0, 40.0, 50.0, 60.0])]
+#: Skew S1-S3 at 30 degrees to +x, through these points of the x axis (4 m apart along their normal), to x = 64.
+SKEW_DEG = 30.0
+SKEW_THROUGH = [("S1", 28.0), ("S2", 36.0), ("S3", 44.0)]
 
 
-def _slice_fields(pts: np.ndarray, n_cells: int, shape: str) -> dict:
-    """The oracle's fields: ``f`` nonlinear nodal (NaN at two tet nodes: no data), ``L`` linear nodal, ``g`` per cell."""
-    x, y, z = pts[:, 0], pts[:, 1], pts[:, 2]
-    f = np.sin(1.3 * x) + y * y * z - 0.5 * x * z + 0.1 * np.arange(len(pts))
-    if shape == "tet":
-        f[[13, 14]] = np.nan
-    return {"f": f, "L": 2.0 * x - y + 3.0 * z + 1.0, "g": 10.0 + np.arange(n_cells, dtype=float)}
+def _building_mesh(name: str, *, levels: list[tuple[str, float]], columns: list[tuple[float, float]],
+                   beams: list[tuple[tuple[float, float], tuple[float, float]]], slab: tuple[float, float, float, float] | None,
+                   core: tuple[float, float, float, float] | None, skew: list[tuple[float, float]]):
+    """A frame on the given plan points: one line element per column per story and per beam per level, a
+    triangulated floor slab per level above the base, and a solid core (four tet-meshed walls) full height."""
+    zs = [z for _, z in levels]
+    with apeGmsh(model_name=name, verbose=False, save_to=SESSION_DIR / f"{name}.h5") as g:
+        geo = gmsh.model.geo
+        pts: dict[tuple[float, float, float], int] = {}
+
+        def point(x: float, y: float, z: float, lc: float = 10.0) -> int:
+            key = (round(x, 6), round(y, 6), round(z, 6))
+            if key not in pts:
+                pts[key] = geo.addPoint(x, y, z, lc)
+            return pts[key]
+
+        def line(a: int, b: int) -> int:
+            t = geo.addLine(a, b)
+            return t
+
+        cols, bms, sk = [], [], []
+        for x, y in columns:
+            for z0, z1 in zip(zs, zs[1:]):
+                cols.append(line(point(x, y, z0), point(x, y, z1)))
+        for z in zs[1:]:
+            for (x0, y0), (x1, y1) in beams:
+                bms.append(line(point(x0, y0, z), point(x1, y1, z)))
+        for k, (x, y) in enumerate(skew):
+            for z0, z1 in zip(zs, zs[1:]):
+                sk.append(line(point(x, y, z0), point(x, y, z1)))
+            if k:
+                for z in zs[1:]:
+                    sk.append(line(point(*skew[k - 1], z), point(x, y, z)))
+        slabs = []
+        if slab is not None:
+            x0, y0, x1, y1 = slab
+            for z in zs[1:]:
+                c = [point(x0, y0, z), point(x1, y0, z), point(x1, y1, z), point(x0, y1, z)]
+                loop = geo.addCurveLoop([geo.addLine(c[i], c[(i + 1) % 4]) for i in range(4)])
+                slabs.append(geo.addPlaneSurface([loop]))
+        walls = []
+        if core is not None:
+            x0, y0, x1, y1 = core
+            t = 0.4
+            for wx0, wy0, wx1, wy1 in [(x0, y0, x1, y0 + t), (x0, y1 - t, x1, y1), (x0, y0 + t, x0 + t, y1 - t), (x1 - t, y0 + t, x1, y1 - t)]:
+                c = [geo.addPoint(wx0, wy0, zs[0], 2.0), geo.addPoint(wx1, wy0, zs[0], 2.0), geo.addPoint(wx1, wy1, zs[0], 2.0), geo.addPoint(wx0, wy1, zs[0], 2.0)]
+                loop = geo.addCurveLoop([geo.addLine(c[i], c[(i + 1) % 4]) for i in range(4)])
+                base = geo.addPlaneSurface([loop])
+                # To a penthouse 1.5 m above the top level: an extruded top in a slab's plane would meet the slab's nodes.
+                out = geo.extrude([(2, base)], 0, 0, zs[-1] + 1.5 - zs[0], numElements=[len(zs)])
+                walls.append(out[1][1])
+        geo.synchronize()
+        for t in cols + bms + sk:
+            gmsh.model.mesh.setTransfiniteCurve(t, 2)
+        g.model.sync()
+        if cols:
+            g.physical.add(1, cols, name="Columns")
+        if bms:
+            g.physical.add(1, bms, name="Beams")
+        if sk:
+            g.physical.add(1, sk, name="Skew frame")
+        if slabs:
+            g.physical.add(2, slabs, name="Slabs")
+        if walls:
+            g.physical.add(3, walls, name="Core")
+        g.mesh.generation.generate(dim=3)
+        return g.mesh.queries.get_fem_data(dim=None)
 
 
-def _json_floats(a: np.ndarray) -> list:
-    return [None if np.isnan(v) else float(v) for v in np.asarray(a, dtype=float).ravel()]
+def building_fixtures(out_dir: Path) -> None:
+    """ADR 0143 S3 (design brief §5): the Building card's model.h5 files, a mesh with a `/building` registration.
 
-
-def slice_oracle(out_dir: Path) -> None:
-    """V4e3 (#1904): PyVista's slice of tet, hex and wedge solids, the oracle of the app's cut face.
-
-    The slice is the Qt backend's own, ``PyVistaBackend.slice_layer`` (the
-    ADR 0083 S3 cut-face pass), on an ``UnstructuredGrid`` carrying the
-    fields of ``_slice_fields``. The scene IR stores points as float32
-    (``PointSet``), so the same filter chain is also run here in float64
-    and checked to round to exactly the backend's points, with identical
-    values; the oracle records the float64 points and area. Each case
-    records the plane in the app's form (``n·p + constant >= 0`` is kept)
-    and the other planes that trim it. ``test/clip/slice.test.ts`` compares
-    the app's ``sliceSolids``.
-
-    Two runs per case. ``vtk``: the grid also carries one vertex cell, so
-    ``vtkCutter`` takes its generic path, exact to round-off (measured: cut
-    points 9e-16 from the exact edge intersections): the 1e-9 oracle. A
-    trimmed case's ``vtk`` clips that same slice as an ``UnstructuredGrid``
-    (``vtkTableBasedClipDataSet``, exact), because ``slice_layer`` clips a
-    ``PolyData`` and pyvista sends that to ``vtkClipPolyData``, whose clip
-    scalars are float (points up to 2e-9 off the trim plane, measured);
-    ``backend`` says which cases are ``slice_layer``'s output verbatim.
-    ``vtk_fast``: ``slice_layer`` verbatim on the bare grid, every cell linear
-    3-D, where ``vtkCutter`` delegates to ``vtk3DLinearGridPlaneCutter``,
-    whose cut points sit up to 3e-8 off the exact intersections (measured,
-    VTK 9.5.2): what the Qt cap drew, checked to 1e-7.
+    * ``building_grid.h5``: a 60 x 40 m frame, 12 levels (Base, L1-L10, Roof); Letters A-F and Numbers 1-8
+      orthogonal, Skew S1-S3 at 30 degrees with a column line along S2; floor slabs at every level above the base,
+      a solid core inside the bay between grids 4-5 and C-D, 1.5 m above the roof.
+    * ``building_stress.h5``: 60 levels and 40 grid lines in three families (15 letters, 15 numbers, 10 skew), on a
+      four-column frame.
+    * ``building_levels_only.h5`` and ``building_grids_only.h5``: building_grid's mesh with only its levels, or only
+      its grid lines.
     """
-    import json
-    import types
+    from apeGmsh._kernel.building import build_registration
 
-    import pyvista as pv
+    c, s = np.cos(np.radians(SKEW_DEG)), np.sin(np.radians(SKEW_DEG))
+    xs, ys = [x for _, x in GRID_NUMBERS], [y for _, y in GRID_LETTERS]
+    columns = [(x, y) for x in xs for y in ys]
+    beams = [((xa, y), (xb, y)) for y in ys for xa, xb in zip(xs, xs[1:])] + [((x, ya), (x, yb)) for x in xs for ya, yb in zip(ys, ys[1:])]
+    # Columns along S2 every 8 m, from where it enters the plan to where it leaves.
+    _, x2 = SKEW_THROUGH[1]
+    skew = [(x2 + c * d, s * d) for d in np.arange(0.0, 46.0, 8.0) if x2 + c * d <= 60.0 and s * d <= 40.0]
+    fem = _building_mesh("building_grid", levels=GRID_LEVELS, columns=columns, beams=beams, slab=(0.0, 0.0, 60.0, 40.0),
+                         core=(25.0, 17.0, 31.0, 23.0), skew=skew)
+    letters = [(n, "Letters", (-4.0, y), (64.0, y)) for n, y in GRID_LETTERS]
+    numbers = [(n, "Numbers", (x, -4.0), (x, 44.0)) for n, x in GRID_NUMBERS]
+    skews = [(n, "Skew", (x0 - c * 8.0, -s * 8.0), (64.0, s * (64.0 - x0) / c)) for n, x0 in SKEW_THROUGH]
+    tol = 1e-3
+    full = build_registration(tol=tol, levels=[z for _, z in GRID_LEVELS], names=[n for n, _ in GRID_LEVELS], grids=letters + numbers + skews)
+    fem.with_building(full).to_h5(str(out_dir / "building_grid.h5"), model_name="building_grid")
+    levels_only = build_registration(tol=tol, levels=[z for _, z in GRID_LEVELS], names=[n for n, _ in GRID_LEVELS])
+    fem.with_building(levels_only).to_h5(str(out_dir / "building_levels_only.h5"), model_name="building_levels_only")
+    grids_only = build_registration(tol=tol, grids=letters + numbers + skews)
+    fem.with_building(grids_only).to_h5(str(out_dir / "building_grids_only.h5"), model_name="building_grids_only")
 
-    from apeGmsh.viewers.backends.pyvista_qt import PyVistaBackend
-    from apeGmsh.viewers.scene_ir import ClipPlaneSpec
+    # building_stress: 60 levels at 3.2 m, 40 lines (15 + 15 + 10), on a four-column 56 x 56 m frame.
+    lv = [("Base", 0.0)] + [(f"L{k}", 3.2 * k) for k in range(1, 59)] + [("Roof", 3.2 * 59)]
+    corners = [(0.0, 0.0), (56.0, 0.0), (56.0, 56.0), (0.0, 56.0)]
+    stress = _building_mesh("building_stress", levels=lv, columns=corners, beams=list(zip(corners, corners[1:] + corners[:1])), slab=None, core=None, skew=[])
+    letters = [(chr(ord("A") + k), "Letters", (-4.0, 4.0 * k), (60.0, 4.0 * k)) for k in range(15)]
+    numbers = [(str(k + 1), "Numbers", (4.0 * k, -4.0), (4.0 * k, 60.0)) for k in range(15)]
+    skews = [(f"S{k + 1}", "Skew", (4.0 * k - c * 8.0, -s * 8.0), (4.0 * k + c * 72.0, s * 72.0)) for k in range(10)]
+    reg = build_registration(tol=tol, levels=[z for _, z in lv], names=[n for n, _ in lv], grids=letters + numbers + skews)
+    stress.with_building(reg).to_h5(str(out_dir / "building_stress.h5"), model_name="building_stress")
 
-    vtk_type = {"tet": pv.CellType.TETRA, "hex": pv.CellType.HEXAHEDRON, "prism": pv.CellType.WEDGE}
-    meshes, cases = {}, []
-    for shape, (pts, cells) in _slice_meshes().items():
-        cells_np = np.asarray(cells, dtype=np.int64)
-        fields = _slice_fields(pts, len(cells_np), shape)
-        fast = pv.UnstructuredGrid({vtk_type[shape]: cells_np}, pts)
-        # The same cells and one vertex cell (at point 0), last: vtkCutter's generic path.
-        npc = cells_np.shape[1]
-        conn = np.concatenate([np.hstack([np.full((len(cells_np), 1), npc), cells_np]).ravel(), [1, 0]])
-        grid = pv.UnstructuredGrid(conn, np.array([vtk_type[shape]] * len(cells_np) + [pv.CellType.VERTEX], dtype=np.uint8), pts)
-        for gg, extra in ((fast, []), (grid, [np.nan])):
-            gg.point_data["f"] = fields["f"]
-            gg.point_data["L"] = fields["L"]
-            gg.cell_data["g"] = np.concatenate([fields["g"], extra])
-        meshes[shape] = {"points": _json_floats(pts), "cells": [int(v) for v in cells_np.ravel()], **{k: _json_floats(v) for k, v in fields.items()}}
-        mid = (pts.min(axis=0) + pts.max(axis=0)) / 2
-        unit = lambda v: np.asarray(v, dtype=float) / np.linalg.norm(v)  # noqa: E731
-        n1, n2, n3 = unit([0.31, 0.47, 0.83]), unit([0.9, -0.2, 0.15]), unit([-0.1, 0.95, -0.3])
-        o1, o2, o3 = mid + [0.013, -0.021, 0.017], mid + [0.11, 0.05, -0.07], mid + [-0.04, 0.09, 0.03]
-        for name, (n, o), trims in [
-            ("oblique", (n1, o1), []),
-            ("trimmed", (n1, o1), [(n2, o2)]),
-            ("trimmed2", (n2, o2), [(n1, o1), (n3, o3)]),
-        ]:
-            spec = ClipPlaneSpec(origin=tuple(o), normal=tuple(n))
-            trim_specs = [ClipPlaneSpec(origin=tuple(to), normal=tuple(tn)) for tn, to in trims]
-            plane = lambda nn, oo: {"normal": [float(v) for v in nn], "constant": float(-np.dot(nn, oo))}  # noqa: E731
-            case = {"mesh": shape, "case": name, "plane": plane(n, o), "trims": [plane(tn, to) for tn, to in trims]}
-            for key, gg, exact in (("vtk", grid, True), ("vtk_fast", fast, False)):
-                layer = PyVistaBackend.slice_layer(None, types.SimpleNamespace(dataset=gg), spec, layer_id=f"{shape}-{name}", trim=trim_specs)
-                if layer is None:
-                    raise SystemExit(f"slice oracle: {shape} {name} cut nothing")
-                # The same chain as slice_layer, in float64. Its trim clips a PolyData, which
-                # pyvista hands to vtkClipPolyData (float clip scalars: points up to 2e-9 off the
-                # trim plane, measured); the exact run clips the same slice as an
-                # UnstructuredGrid instead (vtkTableBasedClipDataSet, exact to round-off).
-                cut = gg.slice(normal=spec.normal, origin=spec.origin, generate_triangles=True)
-                for t in trim_specs:
-                    cut = (cut.cast_to_unstructured_grid() if exact else cut).clip(normal=t.normal, origin=t.origin, invert=False)
-                full = cut.extract_surface().triangulate().cast_to_unstructured_grid()
-                p = np.asarray(full.points, dtype=np.float64)
-                tris = np.asarray(full.cells_dict[int(pv.CellType.TRIANGLE)], dtype=np.int64)
-                if len(tris) != full.n_cells:
-                    raise SystemExit(f"slice oracle: {shape} {name}: {full.n_cells} cells, {len(tris)} triangles")
-                e1, e2 = p[tris[:, 1]] - p[tris[:, 0]], p[tris[:, 2]] - p[tris[:, 0]]
-                area = float(0.5 * np.linalg.norm(np.cross(e1, e2), axis=1).sum())
-                got = {fl.name: fl for fl in layer.fields}
-                if exact and trim_specs:
-                    # Not the backend's own trim: the same cut, trimmed exactly; its area agrees with the backend's to its float clip.
-                    lp = np.asarray(layer.points.coords, dtype=np.float64)
-                    lt = np.asarray(layer.cells.blocks["triangle"], dtype=np.int64)
-                    la = float(0.5 * np.linalg.norm(np.cross(lp[lt[:, 1]] - lp[lt[:, 0]], lp[lt[:, 2]] - lp[lt[:, 0]]), axis=1).sum())
-                    if abs(la - area) > 1e-6 * area:
-                        raise SystemExit(f"slice oracle: {shape} {name}: the exact trim's area {area} is not the backend's {la}")
-                else:
-                    if not np.array_equal(p.astype(np.float32), layer.points.coords) or not np.array_equal(tris, layer.cells.blocks["triangle"]):
-                        raise SystemExit(f"slice oracle: {shape} {name}: the float64 chain is not the backend's slice")
-                    for k in ("f", "L"):
-                        if got[k].location != "point" or not np.array_equal(np.asarray(full.point_data[k]), got[k].values, equal_nan=True):
-                            raise SystemExit(f"slice oracle: {shape} {name}: {k} differs from the backend's")
-                    if got["g"].location != "cell" or not np.array_equal(np.asarray(full.cell_data["g"]), got["g"].values):
-                        raise SystemExit(f"slice oracle: {shape} {name}: g differs from the backend's")
-                case[key] = {"points": _json_floats(p), "tris": [int(v) for v in tris.ravel()], "f": _json_floats(full.point_data["f"]),
-                             "L": _json_floats(full.point_data["L"]), "g": _json_floats(full.cell_data["g"]), "area": area,
-                             "backend": not (exact and trim_specs)}
-            cases.append(case)
-    oracle = {"generator": "scripts/make_viewer_results_fixtures.py --slice-oracle", "slice": "PyVistaBackend.slice_layer", "meshes": meshes, "cases": cases}
-    (out_dir / "slice.oracle.json").write_text(json.dumps(oracle, separators=(",", ":")), encoding="utf8")
-    print(f"wrote slice.oracle.json: {len(cases)} cases")
+
+def overlap_fixture(out_dir: Path) -> None:
+    """``overlap_groups.h5``: a two-bay frame whose groups share elements, as office models' do (a storey, all beams, all frames)."""
+    with apeGmsh(model_name="overlap_groups", save_to=SESSION_DIR / "overlap_groups.h5", verbose=False) as g:
+        geo = g.model.geometry
+        pts = {(i, k): geo.add_point(3.0 * i, 0.0, 3.0 * k) for i in range(3) for k in range(3)}
+        col = {(i, k): geo.add_line(pts[i, k], pts[i, k + 1]) for i in range(3) for k in range(2)}
+        beam = {(i, k): geo.add_line(pts[i, k], pts[i + 1, k]) for i in range(2) for k in (1, 2)}
+        loose = geo.add_line(pts[0, 0], geo.add_point(-1.0, 0.0, 0.0))
+        for line in (*col.values(), *beam.values(), loose):
+            gmsh.model.mesh.setTransfiniteCurve(line, 3)
+        g.physical.add(1, [*col.values(), *beam.values()], name="Frames")
+        g.physical.add(1, [*beam.values()], name="Beams")
+        g.physical.add(1, [t for (_, k), t in col.items() if k == 0] + [t for (_, k), t in beam.items() if k == 1], name="Storey 1")
+        g.physical.add(1, [beam[0, 2]], name="Roof beam")
+        # Two of one size that share a member: the tie the colour breaks by name.
+        g.physical.add(1, [col[0, 0], col[0, 1]], name="Left line")
+        g.physical.add(1, [col[0, 0], beam[0, 1]], name="Corner")
+        g.mesh.generation.generate(dim=1)
+        fem = g.mesh.queries.get_fem_data(dim=1)
+    fem.to_h5(str(out_dir / "overlap_groups.h5"), model_name="overlap_groups")
 
 
 def main() -> None:
@@ -999,6 +1004,7 @@ def main() -> None:
     ap.add_argument("--tet-size", type=float, default=0.0335)
     ap.add_argument("--staged", action="store_true", help="write the V4b staged pair (staged_activation.h5 + .results.h5)")
     ap.add_argument("--contour", action="store_true", help="write the V4c1 contour pairs (contour_staged.*, contour_nodata.*)")
+    ap.add_argument("--contour-dense", action="store_true", help="write the ADR 0145 S7a perf pair (contour_dense.*)")
     ap.add_argument("--deform", action="store_true", help="write the V4d 2-D pair (deform_2d.h5 + .ladruno)")
     ap.add_argument("--deform-ladruno", action="store_true", help="write deform_2d.ladruno only, stamped against the existing deform_2d.h5 (V1a)")
     ap.add_argument("--stamped", action="store_true", help="write results_stamped.h5, the small file with element_index_space='fem' (V4g)")
@@ -1006,10 +1012,14 @@ def main() -> None:
     ap.add_argument("--elements", action="store_true", help="write the V4c2a element-contour pairs (elem_*.h5 + .results.h5)")
     ap.add_argument("--elements-measure", type=Path, help="write the V4c2a measured solid (stamped, G = 6) into this directory")
     ap.add_argument("--extrapolation", action="store_true", help="write the V4c2b extrapolation pairs (extrap_*.h5 + .results.h5) and Python's oracle")
-    ap.add_argument("--slice-oracle", action="store_true", help="write slice.oracle.json, PyVista's slice of tet/hex/wedge solids (V4e3)")
+    ap.add_argument("--building", action="store_true", help="write the ADR 0143 S3 building_* model.h5 files (a mesh with a /building registration)")
+    ap.add_argument("--overlap", action="store_true", help="write overlap_groups.h5, a frame whose physical groups share elements (#3421)")
     args = ap.parse_args()
-    if args.slice_oracle:
-        slice_oracle(HERE)
+    if args.overlap:
+        overlap_fixture(HERE)
+        return
+    if args.building:
+        building_fixtures(HERE)
         return
     if args.extrapolation:
         extrapolation_fixtures(HERE)
@@ -1026,6 +1036,9 @@ def main() -> None:
         fem = wedge_mesh(13, 21, "v4c2a_solid")
         write(out / "e_solid_100.results.h5", fem, 100, ["stress_xx", "stress_yy"], WEDGE_GP, 0, stamp=True)
         fem.to_h5(str(out / "e_solid_100.h5"), model_name="v4c2a_solid")
+        return
+    if args.contour_dense:
+        contour_dense_fixture(HERE)
         return
     if args.deform:
         deform_fixtures(HERE)

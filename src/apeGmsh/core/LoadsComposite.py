@@ -26,7 +26,7 @@ import numpy as np
 if TYPE_CHECKING:
     from apeGmsh._core import apeGmsh as _ApeGmshSession
 
-from apeGmsh.core.loads.defs import (
+from apeGmsh._kernel.defs.loads import (
     BodyLoadDef,
     FaceLoadDef,
     GravityLoadDef,
@@ -36,7 +36,7 @@ from apeGmsh.core.loads.defs import (
     PointLoadDef,
     SurfaceLoadDef,
 )
-from apeGmsh._kernel.resolvers._load_resolver import LoadResolver
+from apeGmsh._kernel.resolvers._load_resolver import LoadResolver, _direction_vec
 from apeGmsh._kernel.record_sets import NodalLoadSet as LoadSet
 from apeGmsh._kernel.records._loads import LoadRecord
 
@@ -1544,7 +1544,6 @@ class LoadsComposite(_DeclarationsMixin):
         ``(node_seq, dvec, scalar_fn)`` so the resolver can Gauss-sample
         the field rather than use a single midpoint value.
         """
-        from .._kernel.resolvers._load_resolver import _direction_vec
         dvec = _direction_vec(defn.direction)
         mag_fn = (lambda p: self._eval_magnitude(defn.magnitude, p))
         items: list = []
@@ -1564,7 +1563,6 @@ class LoadsComposite(_DeclarationsMixin):
     def _resolve_line_element(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')
         if callable(defn.magnitude) and defn.q_xyz is None:
-            from .._kernel.resolvers._load_resolver import _direction_vec
             dvec = _direction_vec(defn.direction)
             items: list = []
             for eid, _row, _nf, _nl, p1, p2, _ct in \

@@ -9,7 +9,7 @@ defs into records lives in :mod:`apeGmsh.mesh._load_resolver`.
 
 from __future__ import annotations
 
-from .defs import (
+from apeGmsh._kernel.defs.loads import (
     BodyLoadDef,
     FaceLoadDef,
     FaceSPDef,

@@ -224,15 +224,26 @@ const api = {
   particleIndex: (path: string) => invoke(ipcRenderer, "particles:index", path),
   readParticleOutput: (req: { path: string; stage: string; output: number; field: string | null; seq: number }) =>
     invoke(ipcRenderer, "particles:readOutput", { path: req.path, stage: req.stage, output: req.output, field: req.field, seq: req.seq }),
+  readParticlePick: (req: { path: string; stage: string; output: number; ids: number[] }) =>
+    invoke(ipcRenderer, "particles:pick", { path: req.path, stage: req.stage, output: req.output, ids: [...req.ids] }),
+  readParticleHistory: (req: { path: string; stage: string; ids: number[]; field: string; seq: number }) =>
+    invoke(ipcRenderer, "particles:history", { path: req.path, stage: req.stage, ids: [...req.ids], field: req.field, seq: req.seq }),
   particleSet: () => invoke(ipcRenderer, "particles:set"),
   // The particle measure and capture run (main/modes/measure.ts): its job (null in every other run), its still, its end.
   particleHarness: () => invoke(ipcRenderer, "particles:harness"),
   particleHarnessStill: () => invoke(ipcRenderer, "particles:harnessStill"),
   particleHarnessDone: (result: unknown) => invoke(ipcRenderer, "particles:harnessDone", result),
+  // ADR 0142 D5: Contract 2 AEM stages (index, static geometry per stage, lazy hyperslab outputs).
+  aemIndex: (path: string) => invoke(ipcRenderer, "aem:index", path),
+  readAemModel: (req: { path: string; stage: string }) => invoke(ipcRenderer, "aem:readModel", { path: req.path, stage: req.stage }),
+  readAemOutput: (req: { path: string; stage: string; output: number; seq: number }) =>
+    invoke(ipcRenderer, "aem:readOutput", { path: req.path, stage: req.stage, output: req.output, seq: req.seq }),
   // ADR 0135: one material tester run. The job names no executable and no file; main validates all of it.
   materialTestRun: (job: Invoke["materialTest:run"]["req"][0], seq: number) => invoke(ipcRenderer, "materialTest:run", job, seq),
   materialTestCancel: () => invoke(ipcRenderer, "materialTest:cancel"),
   materialTestSaveCsv: (text: string, name: string) => invoke(ipcRenderer, "materialTest:saveCsv", text, name),
+  // ADR 0145 Amendment 1: "Save this bug". Text and a suggested name; main's save dialog names the path.
+  saveBug: (text: string, name: string) => invoke(ipcRenderer, "bug:save", text, name),
 } satisfies PreloadApi;
 
 contextBridge.exposeInMainWorld("viewer", api);

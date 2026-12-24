@@ -109,6 +109,22 @@ export interface OpenSeesZone {
   definitions: Definitions;
   /** Optional `/opensees/computed_sections` `outline_yz` boundary loops keyed by section tag. */
   computedOutlines?: Readonly<Record<number, readonly (readonly (readonly [number, number])[])[]>>;
+  /** Optional `/opensees/geometry_nodes` (opensees 2.41.0): the mesh nodes the deck does not declare. */
+  geometryNodes?: GeometryNodes;
+}
+
+/**
+ * `/opensees/geometry_nodes` (opensees 2.41.0, h5-schema.md): mesh nodes that
+ * carry geometry or load but are no OpenSees node (the interior of a load-only
+ * `LadrunoMembrane(pg=...)` slab), so no recorder holds a result for them.
+ */
+export interface GeometryNodes {
+  /** the geometry nodes, in broker node order */
+  tags: Float64Array;
+  /** per node, the index into `diaphragms` whose plane holds it, or -1 */
+  diaphragm: Float64Array;
+  /** each rigid diaphragm: its master, the axis normal to its plane (1|2|3), and its nodes (the master then its slaves) */
+  diaphragms: readonly { master: number; perp: 1 | 2 | 3; nodes: Float64Array }[];
 }
 
 /**
@@ -296,6 +312,69 @@ export type SequenceZone =
   | { status: "ready"; version: string; attrs: Record<string, Param | Param[]>; stages: Table; changes: Table }
   | { status: "refused"; version: string; accepted: string; newer: boolean; reason: string };
 
+/**
+ * Why a `/building` zone is refused: Python's `_kernel/building.py::REASONS`,
+ * spelled the same (tests/fixtures/building_cases.json). `levels-redeclared`
+ * and `names-count` are the verb's and the writer's; on disk a names column of
+ * another length is `columns`, so the app's reader never returns them.
+ */
+export type BuildingReason =
+  | "version"
+  | "columns"
+  | "empty"
+  | "bad-up"
+  | "bad-tol"
+  | "levels-count"
+  | "levels-order"
+  | "levels-redeclared"
+  | "names-count"
+  | "empty-name"
+  | "duplicate"
+  | "bad-point"
+  | "zero-length";
+
+/** One level of a building registration: its name and its elevation along `up`. */
+export interface BuildingLevel {
+  name: string;
+  elevation: number;
+}
+
+/**
+ * One grid line: the vertical plane through the plan points `p0` and `p1`
+ * (`(x, y)` while `up` is `+z`), kept as written (ADR 0143 D3's normal is
+ * `up x (p1 - p0)`).
+ */
+export interface BuildingGridLine {
+  name: string;
+  family: string;
+  p0: [number, number];
+  p1: [number, number];
+}
+
+/**
+ * The `/building` registration of a model.h5 (ADR 0143 Amendment 1;
+ * h5-schema.md "`/building`"): levels base first, strictly increasing, and grid
+ * lines in row order, which is declaration order and navigation order.
+ */
+export interface BuildingRegistration {
+  up: "+z";
+  /** the tolerance resolved when the snapshot froze, finite and above 0 */
+  tol: number;
+  levels: BuildingLevel[];
+  grids: BuildingGridLine[];
+}
+
+/**
+ * The root `/building` zone as the app read it. `absent`: the file carries
+ * neither the group nor its key, and the feature does not exist for the model.
+ * `refused` takes the whole zone, never a row (dropping a level would renumber
+ * every story above it); the model opens without it.
+ */
+export type BuildingZone =
+  | { status: "absent" }
+  | { status: "ready"; version: string; registration: BuildingRegistration }
+  | { status: "refused"; reason: BuildingReason; detail: string };
+
 export interface ModelFile {
   path: string;
   sizeBytes: number;
@@ -312,6 +391,8 @@ export interface ModelFile {
   loads?: NeutralLoads | null;
   /** the root `/sequence` zone; `absent` when the file has none */
   sequence: SequenceZone;
+  /** the root `/building` zone (ADR 0143); `absent` when the file has none */
+  building: BuildingZone;
   /** Loud, user-visible warnings raised while reading. */
   warnings: string[];
   /** Milliseconds spent in the reader (open to return). */

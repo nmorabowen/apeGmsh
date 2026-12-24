@@ -8,14 +8,14 @@
 // copied here; the PR body names the probe that ran them.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
 import type { FpH5 } from "../../src/reader/rf1.ts";
 import { LambdasRefused, modeTableProblem, recordedLambdas, rowVerdicts, type ModeRow, type ModeTable, type RecordedLambdas } from "../../src/reader/userModes.ts";
+import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
 const H5 = h5wasm as unknown as FpH5;
@@ -63,7 +63,7 @@ test("A6's row rule, verdict for verdict as Python's _one_row", () => {
 });
 
 test("a .ladruno whose modal record cannot be read refuses, naming why (Python raises ValueError)", () => {
-  const d = mkdtempSync(join(tmpdir(), "agv-modes-"));
+  const d = tempDir("agv-modes-");
   const edit = (name: string, fn: (f: h5wasm.File) => void) => {
     const p = join(d, name);
     copyFileSync(MODES, p);
@@ -104,7 +104,7 @@ test("the table's rules are Python's table_problem", () => {
 
 // #2744 review, F2: Python's `discover_partition_files` refuses a part set that is not numbered 0..n-1.
 test("a part set is read from part 0; a set whose parts are not numbered from 0 refuses, in Python's words", () => {
-  const d = mkdtempSync(join(tmpdir(), "agv-parts-"));
+  const d = tempDir("agv-parts-");
   copyFileSync(MODES, join(d, "run.part-1.ladruno"));
   assert.throws(
     () => recordedLambdas(H5, join(d, "run.part-1.ladruno"), list),

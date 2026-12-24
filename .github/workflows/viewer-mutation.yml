@@ -1,0 +1,111 @@
+name: Viewer mutation check
+
+# Do apeGmshViewer's tests catch bugs? Each night this breaks its source one
+# place at a time (apeGmshViewer/scripts/mutate.ts) and runs the tests. A bug
+# no test notices goes into one tracking issue; a KNOWN bug no test notices
+# (apeGmshViewer/test/planted.json) also fails the job. It gates no PR.
+
+on:
+  schedule:
+    - cron: '47 6 * * *'
+  workflow_dispatch:
+    inputs:
+      count:
+        description: How many generated bugs to try
+        default: '48'
+
+permissions:
+  contents: read
+
+jobs:
+  mutate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    defaults:
+      run:
+        working-directory: apeGmshViewer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 200
+
+      - uses: actions/setup-node@v4
+        with:
+          # The app-tests lane's version (tests.yml).
+          node-version: '22.18'
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Break the source and run the tests
+        env:
+          COUNT: ${{ inputs.count || '48' }}
+        run: |
+          # The last commit from before the day's work; none in the depth fetched means nothing is "changed".
+          since=$(git rev-list -1 --before='25 hours ago' HEAD)
+          node scripts/mutate.ts --planted --count "$COUNT" ${since:+--since "$since"} \
+            --seed "$GITHUB_RUN_NUMBER" --shard "${{ matrix.shard }}/6" --minutes 80 --out "shard-${{ matrix.shard }}.json"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shard-${{ matrix.shard }}
+          path: apeGmshViewer/shard-${{ matrix.shard }}.json
+
+  report:
+    needs: mutate
+    # A shard that failed is a check that did not run: say so, never skip in silence.
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.18'
+
+      - run: npm ci --no-audit --no-fund
+        working-directory: apeGmshViewer
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: shards
+          merge-multiple: true
+
+      - name: Write the report
+        run: |
+          node apeGmshViewer/scripts/mutate.ts --report shards/*.json > report.md
+          grep -q '^[1-9][0-9]* bugs tried' report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open or update the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # One issue, rewritten each night: a comment a night would teach everyone to ignore it.
+          grep -q ', 0 missed\.$' report.md && exit 0
+          title='[Viewer mutation] bugs the tests do not catch'
+          number=$(gh issue list --state open --search "\"$title\" in:title" \
+            --json number,title --jq "map(select(.title == \"$title\"))[0].number // empty")
+          {
+            echo "Last night with a miss: $(date -u +%F), ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. Each run replaces this text; the earlier ones are in the issue's edit history."
+            echo
+            cat report.md
+          } > body.md
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --body-file body.md
+          else
+            gh issue create --title "$title" --body-file body.md
+          fi
+
+      - name: Fail when a known bug is missed or part of the night did not run
+        run: |
+          if grep -q '^### Known bugs' report.md; then echo '::error::the tests no longer catch a known bug'; exit 1; fi
+          if grep -q 'picked and not tried' report.md; then echo '::error::the time ran out before every bug was tried'; exit 1; fi
+          if [ '${{ needs.mutate.result }}' != success ]; then echo '::error::a shard failed: see its log'; exit 1; fi

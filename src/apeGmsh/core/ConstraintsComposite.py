@@ -32,7 +32,7 @@ import numpy as np
 if TYPE_CHECKING:
     from apeGmsh._core import apeGmsh as _ApeGmshSession
 
-from apeGmsh.core.constraints.defs import (
+from apeGmsh._kernel.defs.constraints import (
     BCDef,
     ConstraintDef,
     DistributingCouplingDef,
@@ -48,12 +48,16 @@ from apeGmsh.core.constraints.defs import (
     RigidLinkDef,
     TieDef,
     TiedContactDef,
-)
-from apeGmsh._kernel.defs.constraints import (
     ContactDef, ContactPlaneDef, InterfaceDef,
 )
 from apeGmsh._kernel._coupling_control import CouplingControl
-from apeGmsh._kernel.resolvers._constraint_resolver import ConstraintResolver
+from apeGmsh._kernel.resolvers._constraint_resolver import (
+    ConstraintResolver,
+    collapse_periodic_pairs,
+)
+from apeGmsh._kernel.resolvers._constraint_resolver._footprint import (
+    polygon_frame,
+)
 from apeGmsh._kernel.record_sets import NodeConstraintSet as ConstraintSet
 from apeGmsh._kernel.records._constraints import (
     ConstraintRecord, ContactRecord, ContactPlaneRecord, InterfaceRecord,
@@ -61,6 +65,7 @@ from apeGmsh._kernel.records._constraints import (
 from apeGmsh._kernel.resolvers._interface_resolver import (
     _SLAVE_NDF_VALUES as _SLAVE_NDF_VALUES_2D,
     _SLAVE_NDF_VALUES_3D,
+    resolve_interface_records,
 )
 
 from ._declarations import _DeclarationsMixin
@@ -148,9 +153,6 @@ def _footprint_polygon(weighting: str, footprint):
             "distributing_coupling: weighting='footprint' needs footprint=, "
             "the polygon (x, y, z) vertices in order."
         )
-    from apeGmsh._kernel.resolvers._constraint_resolver._footprint import (
-        polygon_frame,
-    )
     if len(footprint) == 0:
         raise ValueError("distributing_coupling: footprint= is empty.")
     one = np.asarray(footprint[0], dtype=float).ndim == 1
@@ -967,7 +969,7 @@ class ConstraintsComposite(_DeclarationsMixin):
     3 — Surface   :meth:`tie`, :meth:`distributing_coupling`,           ``InterpolationRecord``
                   :meth:`embedded`
     4 — Contact   :meth:`tied_contact`                                  ``SurfaceCouplingRecord``
-    5 — Fork      :meth:`contact`, :meth:`mortar` (deprecated alias)    ``ContactRecord``
+    5 — Fork      :meth:`contact`                                       ``ContactRecord``
     ============= ===================================================== =================================
 
     All constraints ultimately express the linear MPC equation
@@ -1789,10 +1791,6 @@ class ConstraintsComposite(_DeclarationsMixin):
         start above the MP lane's phantom high-water mark; the factory
         orders them that way.
         """
-        from apeGmsh._kernel.resolvers._interface_resolver import (
-            resolve_interface_records,
-        )
-
         records: list = []
         if not self.interface_defs:
             self.interface_records = records
@@ -3147,8 +3145,8 @@ class ConstraintsComposite(_DeclarationsMixin):
         --------
         equal_dof : Conformal-mesh equivalent (no interpolation).
         tied_contact : Bidirectional surface-to-surface tie.
-        mortar : Deprecated alias for a fork mortar mesh-tie
-            (``contact(formulation="mortar", tie=True)``).
+        contact : Fork contact; ``formulation="mortar", tie=True`` is
+            the fork mortar mesh-tie.
 
         Notes
         -----
@@ -3643,8 +3641,8 @@ class ConstraintsComposite(_DeclarationsMixin):
         See Also
         --------
         tie : One-directional tie (slave-projected only).
-        mortar : Deprecated alias for a fork mortar mesh-tie
-            (``contact(formulation="mortar", tie=True)``).
+        contact : Fork contact; ``formulation="mortar", tie=True`` is
+            the fork mortar mesh-tie.
         """
         return self._add_def(TiedContactDef(
             master_label=master_label, slave_label=slave_label,
@@ -3653,79 +3651,6 @@ class ConstraintsComposite(_DeclarationsMixin):
             stiffness=stiffness, stiffness_p=stiffness_p,
             rotational=rotational, pressure=pressure, enforce=enforce,
             control=control))
-
-    def mortar(self, master_label, slave_label, *,
-               eps_n="auto", outward,
-               master_entities=None, slave_entities=None,
-               name=None) -> ContactDef:
-        """Deprecated alias for a fork segment-to-segment mortar mesh-tie.
-
-        .. deprecated::
-           ``mortar()`` is a thin convenience alias for
-           :meth:`contact` with ``formulation="mortar", tie=True``; call
-           that directly. It emits a :class:`DeprecationWarning`.
-
-        Delegates to the fork's ALM-penalty mortar **mesh-tie** (ADR 0073):
-        a permanent segment-to-segment bond (the zero-gap limit — the full
-        3-vector residual driven to zero, no friction). Returns a
-        :class:`ContactDef` resolving to ``fem.elements.contacts`` (the fork
-        ``contactSurface`` + ``contact -mortar -tie`` pair + the
-        ``LadrunoContact`` handler), **not** the old ``MortarDef`` /
-        Lagrange-multiplier path. Fork-only at run time; deck emission works on
-        any build.
-
-        This is a **breaking** change from the prior stub (which raised
-        ``NotImplementedError``): the return type is now ``ContactDef``, the
-        semantics are an ALM penalty contact-tie (not a Lagrange-multiplier
-        operator), and the never-functional ``dofs`` / ``integration_order``
-        parameters are removed (a permanent penalty tie bonds the full
-        3-vector with a single penalty and has no DOF-subset or quadrature-order
-        knob — passing them now raises ``TypeError``).
-
-        Parameters
-        ----------
-        master_label, slave_label : str
-            The two surface PG / part labels to bond. Both resolve to faceted
-            surfaces (master ``-master``, slave ``-slave-segments``); pick the
-            finer mesh as whichever side you trust more — the fork integrates
-            the overlap either way.
-        eps_n : float | "auto", default "auto"
-            ALM normal penalty for the tie (``"auto"`` sizes it from the solid).
-        outward : (float, float, float)
-            **Required.** The master surface normal toward the slave. A tie
-            interface is coincident-flat, so without an explicit sign the fork's
-            per-pair reference is in-plane and gate H2 silently drops every pair
-            to zero force (the tie would bond nothing). See :class:`ContactDef`.
-        master_entities, slave_entities : list of (dim, tag), optional
-            Restrict each side to specific Gmsh entities.
-        name : str, optional
-            Friendly name (round-trips into the emitted deck comment).
-
-        Returns
-        -------
-        ContactDef
-
-        See Also
-        --------
-        contact : The canonical fork contact / mortar-tie generator.
-        tied_contact : Collocation-based non-matching tie (no fork required).
-        """
-        import warnings
-        warnings.warn(
-            "g.constraints.mortar() is a deprecated alias for "
-            "g.constraints.contact(formulation='mortar', tie=True, ...); "
-            "call contact() directly. mortar() now delegates to the fork "
-            "ALM-penalty mortar mesh-tie (returns a ContactDef, not the old "
-            "MortarDef Lagrange path) — see ADR 0073.",
-            DeprecationWarning, stacklevel=2,
-        )
-        return self.contact(
-            master_label, slave_label,
-            formulation="mortar", tie=True,
-            eps_n=eps_n, outward=outward,
-            master_entities=master_entities, slave_entities=slave_entities,
-            name=name,
-        )
 
     def validate_pre_mesh(self) -> None:
         """No-op: constraints validate targets eagerly at ``_add_def``.
@@ -3780,9 +3705,6 @@ class ConstraintsComposite(_DeclarationsMixin):
             elif result is not None:
                 records.append(result)
         if periodic:
-            from apeGmsh._kernel.resolvers._constraint_resolver import (
-                collapse_periodic_pairs,
-            )
             records.extend(collapse_periodic_pairs(periodic))
 
         # Publish the MP lane's phantom-tag high-water mark so the

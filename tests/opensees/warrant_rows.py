@@ -56,11 +56,13 @@ class WarrantRow:
 
 
 _TET = "tests/opensees/live/test_tet10_volume_live.py::"
+_AEM = "tests/opensees/live/test_aem_blocks_live.py::"
 _MEMBRANE = "tests/opensees/live/test_ladruno_membrane_live.py::"
 _FORCE_BEAM = "tests/opensees/live/test_ladruno_force_beam_column_live.py::"
 _MPM_STOCK = "tests/opensees/mpm/test_mpm_live_refusal.py::"
 _MPM_FORK = "tests/opensees/integration_ladruno/test_mpm_deck_fork.py::"
 _MPM_GRIDVEL = "tests/opensees/integration_ladruno/test_mpm_gridvel_live.py::"
+_MPM_STAGE = "tests/opensees/integration_ladruno/test_mpm_stage_live.py::"
 
 
 def _mpm_row(member: str, stock: str, fork: str,
@@ -108,6 +110,13 @@ ROWS: tuple[WarrantRow, ...] = (
         fork_test=_FORCE_BEAM + "test_ladruno_force_beam_column_cantilever_matches_closed_form_on_fork",
         roster="D11",
     ),
+    # ADR 0146 D3: what ``ops.aem.blocks`` emits for each interface.
+    WarrantRow(
+        member="LadrunoAEMInterface2D",
+        stock_state="refused",
+        stock_test=_AEM + "test_live_emitter_refuses_aem_blocks_on_stock",
+        fork_test=_AEM + "test_a_pulled_strip_of_blocks_stretches_by_e_on_the_fork",
+    ),
     # The ``mpm`` family (ADR 0134 D7): one row per member.
     _mpm_row("Grid", "grid", "grid_hosts_the_particle_set"),
     _mpm_row("Body", "body", "body_seeds_the_lattice"),
@@ -126,6 +135,9 @@ ROWS: tuple[WarrantRow, ...] = (
     _mpm_row("Safety", "safety", "safety_admits_a_step_the_default_refuses"),
     _mpm_row("Units", "units", "units_reach_the_results"),
     _mpm_row("Output", "output", "output_writes_a_valid_ladruno"),
+    # ADR 0134 Amendment 4 (#3120): the fork's soil stage walk, mode F.
+    _mpm_row("Stage", "stage", "stage_walks_the_druckerprager_particles",
+             _MPM_STAGE),
     _mpm_row("Analyze", "analyze", "analyze_takes_every_step"),
 )
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { OpsObject, SectionProfile } from "../src/model/types.ts";
-import { equivalentRectProfile } from "../src/reader/equivalentSection.ts";
+import { equivalentRectProfile } from "../src/mesh/equivalentSection.ts";
 import { checkJntOffset, SchemaError, sectionProfileOf } from "../src/reader/read.ts";
 import { insertionPointProfileFromFields } from "../src/state/frameExtrusion.ts";
 

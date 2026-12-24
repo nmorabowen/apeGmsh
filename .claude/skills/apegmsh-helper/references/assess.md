@@ -3,8 +3,9 @@
 
 After `get_fem_data` / `Results.from_*` the check is the trio
 `fem.assess()` → `osm.assess()` → `results.assess()`, then `read_file`
-each PNG in `report.figures`. Not `viewer()` / `show_web()`. Qt is for
-humans who asked to look, and only after assess.
+each PNG in `report.figures`. Not `viewer()` / `show_web()`: the Qt and
+PyVista viewers are being retired (2026-12-16), and apeGmshViewer is for
+humans who asked to look (`viewer.md`), only after assess.
 
 Read `report.skipped` **and** the Verdict line before treating
 `0 error(s)` as a pass. A FAIL-reserved check that did not run is
@@ -30,8 +31,8 @@ report = fem.assess()                       # findings only
 report = osm.assess()                       # OpenSeesModel, solver zone
 report = osm.assess(results=results)        # + RES.ZERO_U cross-check
 report = results.assess()                   # + lineage as RES.LINEAGE
-report = results.assess(figures=True)       # + results.render_pack (apegmsh-view/1 on Windows, VTK on Linux)
-report = fem.assess(figures=True)           # + fem.render → mesh.png (same split)
+report = results.assess(figures=True)       # + results.render_pack (apegmsh-view/1, apeGmshViewer)
+report = fem.assess(figures=True)           # + fem.render → mesh.png (apeGmshViewer)
 
 print(report.text)                          # 40–80 lines markdown
 for path in report.figures:                 # () if skipped / figures=False
@@ -51,26 +52,19 @@ for f in report.findings:
 `# verified: tests/assess/test_assess.py`, `tests/assess/test_assess_opensees.py`
 
 `figures=True` default is `False`. Headless stays cheap. Pass `True`
-when you need eyes. `APEGMSH_SKIP_VIEWER=1` (any platform, any source), or
-no GL on the Linux VTK path: findings still run, `figures` is `()`, prints
-`[skip viewer] APEGMSH_SKIP_VIEWER set` or
-`[skip viewer] no GL context` (exact). Skip ≠ pass.
+when you need eyes. `APEGMSH_SKIP_VIEWER=1` (any platform, any source):
+findings still run, `figures` is `()`, prints
+`[skip viewer] APEGMSH_SKIP_VIEWER set` (exact). Skip ≠ pass.
 Unbound `results.render` / `render_pack` raise even under that env
 (need `model=` / `model_h5=` / `bind`).
 
-On **Linux and macOS**, `results.render` / `render_pack` stills are drawn by
-`ResultsSession.render` (VTK offscreen; one session mesh view per
-still). Closed `view=`: `mesh` / `contour` / `deformed` / `reactions`.
-Refused with a `ValueError` that names the alternative:
-`view="reactions"` with `component="reaction_x|_y|_z"` (use
-`"reactions"`), and `deform=(field, s)` with a field other than
-displacement / velocity / acceleration. No `setup=`. In-process
-is the default; `python -m apeGmsh.viewers render …` is the
-out-of-kernel door so a GL crash does not kill the notebook.
+Closed `view=`: `mesh` / `contour` / `deformed` (`reactions` is
+refused). No `setup=`. `python -m apeGmsh.viewers render …` is the
+out-of-process door the studio MCP uses.
 
-**On Windows** (ADR 0128 slice 6) every still verb draws through
-apeGmshViewer (`apegmsh-view/1`, via `agent_view.render_stills`, below),
-not VTK: `fem.render`, `results.render` / `render_pack`,
+Every still verb draws through apeGmshViewer (`apegmsh-view/1`, via
+`agent_view.render_stills`, below; ADR 0128 slice 6). The app is
+Windows-only today, and there is no VTK fallback since V5: `fem.render`, `results.render` / `render_pack`,
 `results.assess(figures=True)`, the `python -m apeGmsh.viewers render …`
 door and studio `render(path=)`. Each PNG is the render canvas only
 (`"chrome": "model"`: scale bar and axes, no app panels). `fem.render`
@@ -107,13 +101,13 @@ writes the snapshot to a temporary `model.h5` first.
   for any source, in process and from `python -m apeGmsh.viewers render`.
   `camera xy|xz|yz` become the app's `top|-y|+x`.
 
-Live session (needs an open Gmsh kernel; `from_h5` / closed →
-`RuntimeError`): `g.model.render("geom.png")` (BRep, coarse tessellation
-if no mesh), `g.mesh.render("mesh.png")` (live Gmsh, not `fem.render`).
-Snapshot mesh stills stay on `fem.render`.
+`g.mesh.render("mesh.png")` is `fem.render` of the current
+`get_fem_data()`. `g.model.render` is removed; a geometry-only still has
+no replacement yet.
 
 Do not call `g.model.viewer()` / `g.mesh.viewer()` / `results.viewer()`
-/ `show_web` / `gui()` for diagnosis.
+/ `show_web` / `gui()` for diagnosis: the Qt and PyVista ones are
+retiring, and the launchers open the human's apeGmshViewer.
 
 ## Viewer stills — apeGmshViewer (ADR 0128)
 

@@ -3,7 +3,7 @@
 // fixtures/staged_activation.oracle.json, written outside the app by
 // scripts/make_viewer_results_fixtures.py), and each of the four states
 // (filtered, unstaged, ambiguous, absent) has its case. The hide itself goes
-// through renderer/visible.ts: the drawn primitives of an inactive element
+// through state/kernels/visible.ts: the drawn primitives of an inactive element
 // are not drawn.
 
 import assert from "node:assert/strict";
@@ -13,12 +13,13 @@ import { compileShot } from "../../src/spec/compile.ts";
 import { describeSet } from "../../src/spec/describe.ts";
 import { viewShotOf } from "../../src/spec/snapshot.ts";
 import { validateSpec } from "../../src/spec/spec.ts";
-import { activationOf } from "../../src/state/activation.ts";
+import * as activation from "../../src/state/activation.ts";
+import { activationOf, inactiveMaskOver, stageByName } from "../../src/state/activation.ts";
 import { activationNow, inactiveElements, noticesOf, resultsPairing } from "../../src/state/selectors.ts";
 import { reduce, type State } from "../../src/state/store.ts";
 import type { Definitions, SequenceZone, StageElements } from "../../src/state/types.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
-import { elementMaskOf, visibleMaps } from "../../src/renderer/visible.ts";
+import { elementMaskOf, visibleMaps } from "../../src/state/kernels/visible.ts";
 import { FEM_ONLY, femIdsOf, ORACLE, stagedModelLoad, stagedResults, stagedState } from "./staged.ts";
 
 const oracle = JSON.parse(readFileSync(ORACLE, "utf8")) as { elements: number; hidden_fem_ids: Record<string, number[]> };
@@ -286,4 +287,31 @@ test("W4d: a snapshot names a renamed stage by its program name, or by its index
   assert.equal(viewShotOf(atStage(base, 1), pose).shot.stage, "erect");
   // Stage 1 shown as "base": "base" would hit two stages, so the snapshot names stage 0 by its index.
   assert.equal(viewShotOf(atStage(renamed(base, 1, "base"), 0), pose).shot.stage, 0);
+});
+
+// -- VR1-c #3162: one activation, one stage-by-name rule ---------------------------
+
+test("VR1-c: selectors re-exports activation.ts's activationNow, inactiveElements and resultsPairing, so panels, the viewport and the loads overlay read one copy", () => {
+  assert.equal(activationNow, activation.activationNow);
+  assert.equal(inactiveElements, activation.inactiveElements);
+  assert.equal(resultsPairing, activation.resultsPairing);
+});
+
+test("VR1-c: stageByName pairs a name with exactly one stage; an empty name, no stage or two stages pair with none", () => {
+  assert.deepEqual(stageByName(["a", "b"], "b", "/opensees"), { state: "match", at: 1 });
+  const twice = stageByName(["a", "b", "a"], "a", "/opensees");
+  assert.equal(twice.state, "ambiguous", "never the first");
+  assert.match((twice as { reason: string }).reason, /^2 \/opensees stages are named "a" \(rows 0, 2\)/);
+  assert.equal(stageByName(["", "b"], "", "/sequence").state, "unnamed", "an empty name never matches an unnamed stage");
+  assert.equal(stageByName([], "a", "/sequence").state, "none", "no stages");
+  assert.equal(stageByName(["a"], "a", "/sequence").state, "match", "one stage");
+  assert.equal(stageByName([1, null], "1", "/sequence").state, "none", "a cell that is not that string never matches");
+});
+
+test("VR1-c: an activation mask longer or shorter than the element count is refused by name, never clipped", () => {
+  const mask = new Uint8Array([0, 1, 0]);
+  assert.equal(inactiveMaskOver(null, 5), null, "no activation: no mask");
+  assert.equal(inactiveMaskOver({ mask }, 3), mask);
+  assert.throws(() => inactiveMaskOver({ mask }, 4), { name: "RangeError", message: "stage activation mask covers 3 elements and the mesh has 4: refused, not clipped" });
+  assert.throws(() => inactiveMaskOver({ mask }, 2), { name: "RangeError", message: "stage activation mask covers 3 elements and the mesh has 2: refused, not clipped" });
 });

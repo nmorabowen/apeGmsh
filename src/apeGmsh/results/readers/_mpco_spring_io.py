@@ -57,6 +57,7 @@ from ...opensees._response_catalog import (
     MPCOElementKey,
     gauss_routing_for_canonical,
     is_zerolength_catalogued,
+    lookup_zerolength,
     parse_mpco_element_key,
 )
 from ._mpco_element_io import (
@@ -197,7 +198,6 @@ def scan_spring_buckets(
         if elem_key.custom_rule_idx != 0:
             scan.custom_rule.append((bracket_key, elem_key))
             continue
-        from ...opensees._response_catalog import lookup_zerolength  # noqa: PLC0415
         layout = lookup_zerolength(elem_key.class_name, catalog_token)
         scan.buckets.append(_SpringBucket(
             bracket_key=bracket_key,

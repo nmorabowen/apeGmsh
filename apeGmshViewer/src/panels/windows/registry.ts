@@ -13,7 +13,7 @@ import { view as search } from "./search.ts";
 import { view as stages } from "./stages.ts";
 import type { WindowView } from "./view.ts";
 
-export interface WindowEntry {
+interface WindowEntry {
   title: string;
   view: WindowView;
 }

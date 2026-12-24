@@ -40,6 +40,7 @@ Per-zone version stamps + one envelope (ADR 0023):
 - ``/meta/modes_schema_version``        -> :data:`MODES_KEY` (ADR 0130)
 - ``/meta/spectra_schema_version``      -> :data:`SPECTRA_KEY` (ADR 0130)
 - ``/meta/entities_schema_version``     -> :data:`ENTITIES_KEY` (ADR 0130)
+- ``/meta/building_schema_version``     -> :data:`BUILDING_KEY` (ADR 0143 A1)
 - ``/meta/schema_version``            -> :data:`ENVELOPE_KEY` (back-compat only)
 
 Files written before Phase 7a (envelope-only) read via the envelope-fallback
@@ -58,6 +59,10 @@ __all__ = [
     "ASSEMBLY_KEY",
     "ASSEMBLY_SCHEMA_FLOOR",
     "ASSEMBLY_SCHEMA_VERSION",
+    "BUILDING",
+    "BUILDING_KEY",
+    "BUILDING_SCHEMA_FLOOR",
+    "BUILDING_SCHEMA_VERSION",
     "COMBINATIONS",
     "COMBINATIONS_KEY",
     "COMBINATIONS_SCHEMA_FLOOR",
@@ -151,6 +156,10 @@ SPECTRA: str = "spectra"
 #: The non-mesh entities ``/entities``: cuts, storeys, point sets (VU8).
 ENTITIES: str = "entities"
 
+#: Building registration zone identifier (``/building`` root zone, ADR 0143
+#: Amendment 1): the levels and grid lines of ``FEMData.building``.
+BUILDING: str = "building"
+
 
 # ---------------------------------------------------------------------------
 # /meta/ attribute keys
@@ -188,6 +197,10 @@ USER_RESULTS_KEY: str = "user_results_schema_version"
 MODES_KEY: str = "modes_schema_version"
 SPECTRA_KEY: str = "spectra_schema_version"
 ENTITIES_KEY: str = "entities_schema_version"
+
+#: Per-zone key for the building zone (ADR 0143 Amendment 1; its own key,
+#: ADR 0112 D2): present iff ``/building`` is.
+BUILDING_KEY: str = "building_schema_version"
 
 
 # ---------------------------------------------------------------------------
@@ -236,6 +249,12 @@ SPECTRA_SCHEMA_FLOOR: str = "1.0.0"
 ENTITIES_SCHEMA_VERSION: str = "1.0.0"  # first version: floor and current coincide
 ENTITIES_SCHEMA_FLOOR: str = "1.0.0"
 
+#: Current version and floor of the ``/building`` zone. Its writer and
+#: reader (``mesh/_building_h5.py``) import them from here
+#: (``architecture/h5-schema.md``, "/building").
+BUILDING_SCHEMA_VERSION: str = "1.0.0"  # first version: floor and current coincide
+BUILDING_SCHEMA_FLOOR: str = "1.0.0"
+
 #: First ``/provenance`` version whose ``records`` table carries the
 #: ``origin`` column (#1378), as a ``(major, minor, patch)`` triple.  The
 #: reader requires the column from this version on and fills ``"user"``
@@ -259,6 +278,7 @@ _ZONE_KEY: dict[str, str] = {
     MODES: MODES_KEY,
     SPECTRA: SPECTRA_KEY,
     ENTITIES: ENTITIES_KEY,
+    BUILDING: BUILDING_KEY,
 }
 
 # Zones born after the per-zone split. The legacy envelope predates them, so
@@ -266,7 +286,8 @@ _ZONE_KEY: dict[str, str] = {
 # written, never "use the envelope" (ADR 0023 INV-2).
 _NO_ENVELOPE_ZONES: frozenset[str] = frozenset(
     {GEOMETRY, PROVENANCE, ASSEMBLY, SEQUENCE,
-     USER_META, COMBINATIONS, USER_RESULTS, MODES, SPECTRA, ENTITIES})
+     USER_META, COMBINATIONS, USER_RESULTS, MODES, SPECTRA, ENTITIES,
+     BUILDING})
 
 
 # ---------------------------------------------------------------------------
@@ -386,6 +407,8 @@ def reader_version(zone: str) -> SchemaVersion:
         return SchemaVersion.parse(SPECTRA_SCHEMA_VERSION)
     if zone == ENTITIES:
         return SchemaVersion.parse(ENTITIES_SCHEMA_VERSION)
+    if zone == BUILDING:
+        return SchemaVersion.parse(BUILDING_SCHEMA_VERSION)
     raise ValueError(
         f"reader_version: unknown zone {zone!r} "
         f"(expected one of {tuple(_ZONE_KEY)!r})"
@@ -432,6 +455,8 @@ def reader_floor(zone: str) -> SchemaVersion:
         return SchemaVersion.parse(SPECTRA_SCHEMA_FLOOR)
     if zone == ENTITIES:
         return SchemaVersion.parse(ENTITIES_SCHEMA_FLOOR)
+    if zone == BUILDING:
+        return SchemaVersion.parse(BUILDING_SCHEMA_FLOOR)
     raise ValueError(
         f"reader_floor: unknown zone {zone!r} "
         f"(expected one of {tuple(_ZONE_KEY)!r})"

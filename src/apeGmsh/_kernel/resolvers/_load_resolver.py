@@ -6,7 +6,7 @@ records.  No Gmsh queries (the composite handles target resolution
 before calling here), no solver imports.
 
 Inputs:
-    :class:`apeGmsh.core.loads.defs.LoadDef` subclasses.
+    :class:`apeGmsh._kernel.defs.loads.LoadDef` subclasses.
 Outputs:
     :class:`apeGmsh.mesh.records._loads.NodalLoadRecord`,
     :class:`~apeGmsh.mesh.records._loads.ElementLoadRecord`, and

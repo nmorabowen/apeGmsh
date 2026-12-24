@@ -47,6 +47,7 @@ function coincidentModel(): ModelFile {
     labels: [],
     opensees: null,
     sequence: { status: "absent" },
+    building: { status: "absent" },
     warnings: [],
     readMs: 0,
   };

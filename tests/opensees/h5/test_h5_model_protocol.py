@@ -108,24 +108,6 @@ def test_has_opensees_orientation_false_on_bare_bridge(tmp_path: Path) -> None:
         assert model.has_opensees_orientation() is False
 
 
-def test_has_opensees_orientation_matches_standalone_probe(tmp_path: Path) -> None:
-    """The method on the open reader returns the same answer as the
-    standalone path-only probe at
-    ``viewers/data/_h5_probe.has_opensees_orientation``. Cheaper —
-    no second h5py.File open — but byte-equivalent in result."""
-    from apeGmsh.viewers.data._h5_probe import has_opensees_orientation
-
-    oriented = tmp_path / "oriented.h5"
-    bare = tmp_path / "bare.h5"
-    _write_oriented(oriented)
-    _write_bridge_no_orientation(bare)
-
-    with h5_reader.open(str(oriented)) as m:
-        assert m.has_opensees_orientation() == has_opensees_orientation(oriented)
-    with h5_reader.open(str(bare)) as m:
-        assert m.has_opensees_orientation() == has_opensees_orientation(bare)
-
-
 def test_has_opensees_orientation_is_side_effect_free(tmp_path: Path) -> None:
     """The probe never modifies the file. Two calls return the same
     answer; an unrelated read between them still works."""

@@ -12,8 +12,7 @@ plugged in through the same `FEMData` contract.
 
 [![A double-couple seismic source radiating through a solid block — see it move on the docs site](https://nmorabowen.github.io/apeGmsh/assets/anim/hero-poster.jpg)](https://nmorabowen.github.io/apeGmsh/)
 *A double-couple seismic source radiating through a solid block — one of the
-[animated showcase models](https://nmorabowen.github.io/apeGmsh/); the script
-that solves and renders it is 165 lines.*
+[animated showcase models](https://nmorabowen.github.io/apeGmsh/).*
 
 **New to the library?** Start with the
 [**learning path**](https://nmorabowen.github.io/apeGmsh/tutorials/learning-path/) —
@@ -36,8 +35,8 @@ known answer — or jump straight into
 pip install apeGmsh
 ```
 
-Or with every optional dependency — the OpenSees bridge, the Qt and web
-viewers, and plotting:
+Or with every optional dependency — the OpenSees bridge, plotting, DXF
+and the Studio MCP server:
 
 ```bash
 pip install "apeGmsh[all]"
@@ -57,9 +56,14 @@ cd apeGmsh
 pip install -e ".[all]"
 ```
 
-Requires Gmsh (with Python bindings), NumPy, and Pandas. Optional
-extras: `matplotlib` (plotting), `openseespy` (analysis),
-`pyvista` + `PySide6` (Qt and web viewers).
+Requires Gmsh (with Python bindings), h5py, NumPy, and Pandas. Optional
+extras: `matplotlib` (plotting), `openseespy` (analysis).
+
+To look at a model or a run you use **apeGmshViewer**, a separate,
+read-only desktop app that opens the files a run writes (`model.h5`, its
+`.ladruno` results). It is Windows-only for now and is installed on its
+own, from [`apeGmshViewer/`](apeGmshViewer/README.md); apeGmsh itself
+ships no Qt or PyVista viewer.
 
 ## Quick start
 
@@ -106,7 +110,8 @@ after the session closes: typed constructors for materials, sections,
 and elements; MP constraints emitted automatically; loads pulled in
 per pattern with `p.from_model(case)`. The bridge emits a runnable
 Tcl or Python deck — or runs openseespy in-process — and solver output
-comes back as a `Results` object with interactive and web viewers.
+comes back as a `Results` object you read by name, and that
+`results.viewer()` opens in apeGmshViewer.
 The [mental model](https://nmorabowen.github.io/apeGmsh/concepts/mental-model/)
 page walks through these ideas properly; the
 [design notes](https://nmorabowen.github.io/apeGmsh/design/) cover the

@@ -246,6 +246,12 @@
       "skill": "references/fem-broker.md",
       "symbol": "FEMData.elements.type_table"
     },
+    "FEMData.from_arrays": {
+      "doc": "Build a FEMData from plain arrays, with no gmsh (ADR 0139 D1).",
+      "signature": "from_arrays(nodes, elements, *, node_ids=None, groups=None, node_groups=None, materials=None, units=None, model_name: 'str' = '') -> \"'FEMData'\"",
+      "skill": "references/fem-broker.md",
+      "symbol": "FEMData.from_arrays"
+    },
     "FEMData.from_gmsh": {
       "doc": "Extract FEMData from a live Gmsh session.",
       "signature": "from_gmsh(dim: 'int | None' = None, *, session=None, ndf: 'int' = 6, remove_orphans: 'bool' = False)",
@@ -541,10 +547,16 @@
       "symbol": "FEMData.to_native_h5"
     },
     "FEMData.viewer": {
-      "doc": "Open a non-interactive mesh viewer from this snapshot.",
-      "signature": "viewer(*, blocking: 'bool' = False) -> 'None'",
+      "doc": "Open this snapshot in apeGmshViewer and return at once.",
+      "signature": "viewer() -> \"'subprocess.Popen[bytes] | None'\"",
       "skill": "references/fem-broker.md",
       "symbol": "FEMData.viewer"
+    },
+    "FEMData.with_building": {
+      "doc": "Return a shallow copy carrying ``registration`` as its building",
+      "signature": "with_building(registration: \"'BuildingRegistration | None'\") -> \"'FEMData'\"",
+      "skill": "references/fem-broker.md",
+      "symbol": "FEMData.with_building"
     },
     "FEMData.with_constraint": {
       "doc": "Return a new :class:`FEMData` with ``record`` appended.",
@@ -732,12 +744,6 @@
       "skill": "references/results.md",
       "symbol": "Results.energy_regions"
     },
-    "Results.export_animation": {
-      "doc": "Render the time history to a video / GIF without a GUI session.",
-      "signature": "export_animation(path: \"'str | Any'\", *, fps: 'int' = 30, step_stride: 'int' = 1, stage: \"'Optional[str]'\" = None, deform: \"'Optional[Any]'\" = None, camera: \"'Optional[Any]'\" = None, window_size: \"'Optional[tuple[int, int]]'\" = (1280, 720), setup: \"'Optional[Any]'\" = None)",
-      "skill": "references/results.md",
-      "symbol": "Results.export_animation"
-    },
     "Results.from_fem": {
       "doc": "Open a results file against a bare :class:`FEMData` snapshot.",
       "signature": "from_fem(fem: \"'FEMData'\", path: \"'str | Path | list[str | Path]'\", *, kind: 'str' = 'auto', merge_partitions: 'bool' = True, cache_root: \"'str | Path | None'\" = None) -> \"'Results'\"",
@@ -781,40 +787,28 @@
       "symbol": "Results.node_envelope"
     },
     "Results.render": {
-      "doc": "Write one offscreen still (ADR 0094 S1).",
+      "doc": "Write one still drawn by apeGmshViewer (ADR 0094 S1, ADR 0128).",
       "signature": "render(path: \"'str | Path'\", *, view: 'str' = 'contour', component: 'Optional[str]' = None, step: 'int' = -1, deform: \"'Optional[Any]'\" = None, camera: \"'Optional[str]'\" = None, window_size: 'tuple[int, int]' = (1280, 720)) -> \"'Optional[Path]'\"",
       "skill": "references/results.md",
       "symbol": "Results.render"
     },
     "Results.render_pack": {
-      "doc": "Write the canned report pack (ADR 0094 S3).",
+      "doc": "Write the canned report pack, drawn by apeGmshViewer (ADR 0094 S3).",
       "signature": "render_pack(out_dir: \"'str | Path'\", *, camera: \"'Optional[str]'\" = None, window_size: 'tuple[int, int]' = (1280, 720)) -> 'tuple[Path, ...]'",
       "skill": "references/results.md",
       "symbol": "Results.render_pack"
+    },
+    "Results.reopen": {
+      "doc": "Re-open a live results file and re-scan ``INFO`` and stages.",
+      "signature": "reopen() -> 'None'",
+      "skill": "references/results.md",
+      "symbol": "Results.reopen"
     },
     "Results.save_definitions": {
       "doc": "Persist this Results' custom scalar definitions to a JSON",
       "signature": "save_definitions(path: \"'Optional[str | Path]'\" = None) -> 'Path'",
       "skill": "references/results.md",
       "symbol": "Results.save_definitions"
-    },
-    "Results.serve_web": {
-      "doc": "Serve the results as a standalone trame web app (ADR 0042 R-C).",
-      "signature": "serve_web(*, stage: \"'Optional[str]'\" = None, render_mode: 'str' = 'client', port: \"'Optional[int]'\" = None, open_browser: 'bool' = True, title: 'str' = 'apeGmsh', **start_kwargs)",
-      "skill": "references/results.md",
-      "symbol": "Results.serve_web"
-    },
-    "Results.session": {
-      "doc": "The presentation session for these results (ADR 0098 §1).",
-      "signature": "session()",
-      "skill": "references/results.md",
-      "symbol": "Results.session"
-    },
-    "Results.show_web": {
-      "doc": "Open the view-only web / Jupyter results viewer (ADR 0042 R-C).",
-      "signature": "show_web(*, stage: \"'Optional[str]'\" = None, show: 'bool' = True, controls: 'bool' = True, render_mode: 'str' = 'client')",
-      "skill": "references/results.md",
-      "symbol": "Results.show_web"
     },
     "Results.stage": {
       "doc": "Return a Results scoped to a stage (matched by id, name or alias).",
@@ -841,8 +835,8 @@
       "symbol": "Results.unit_symbol"
     },
     "Results.viewer": {
-      "doc": "Open the post-solve results window on a ``ResultsSession``.",
-      "signature": "viewer(*, blocking: \"'Optional[bool]'\" = None, title: 'Optional[str]' = None, restore_session: \"'bool | str'\" = 'prompt', save_session: 'bool' = True)",
+      "doc": "Open these results in apeGmshViewer and return at once.",
+      "signature": "viewer() -> \"'Optional[subprocess.Popen[bytes]]'\"",
       "skill": "references/results.md",
       "symbol": "Results.viewer"
     },
@@ -851,6 +845,30 @@
       "signature": "begin(*, verbose: 'bool | None' = None) -> \"'_SessionBase'\"",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.begin"
+    },
+    "g.building.clear": {
+      "doc": "Forget every level and grid line declared in this session.",
+      "signature": "clear() -> 'None'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.building.clear"
+    },
+    "g.building.grid": {
+      "doc": "Declare one grid line, the vertical plane through ``p0`` and ``p1``.",
+      "signature": "grid(name: 'str', p0: 'Sequence[float]', p1: 'Sequence[float]', *, family: 'str') -> 'GridLine'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.building.grid"
+    },
+    "g.building.grid_lines": {
+      "doc": "Declare a family of parallel grid lines, one per name.",
+      "signature": "grid_lines(names: 'Sequence[str]', offsets: 'Sequence[float]', *, family: 'str', axis: \"Literal['x', 'y']\" = 'x', extent: 'Sequence[float]', angle: 'float' = 0.0, origin: 'Sequence[float]' = (0.0, 0.0)) -> 'tuple[GridLine, ...]'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.building.grid_lines"
+    },
+    "g.building.levels": {
+      "doc": "Declare the levels: ``elevations`` along ``+z``, base first.",
+      "signature": "levels(elevations: 'Sequence[float]', *, names: 'Sequence[str] | None' = None, tol: 'float | None' = None) -> 'Levels'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.building.levels"
     },
     "g.compose_inspect": {
       "doc": "Read a module's H5 header without composing it.",
@@ -941,12 +959,6 @@
       "signature": "list_records() -> 'list[dict]'",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.constraints.list_records"
-    },
-    "g.constraints.mortar": {
-      "doc": "Deprecated alias for a fork segment-to-segment mortar mesh-tie.",
-      "signature": "mortar(master_label, slave_label, *, eps_n='auto', outward, master_entities=None, slave_entities=None, name=None) -> 'ContactDef'",
-      "skill": "references/api-cheatsheet.md",
-      "symbol": "g.constraints.mortar"
     },
     "g.constraints.node_to_surface": {
       "doc": "6-DOF node to 3-DOF surface coupling via phantom nodes.",
@@ -1380,6 +1392,36 @@
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.masses.volume"
     },
+    "g.mesh.adapt.apply": {
+      "doc": "Make *field* the background size of this session's next mesh.",
+      "signature": "apply(field: 'Union[SizeField, int]') -> 'int'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.mesh.adapt.apply"
+    },
+    "g.mesh.adapt.check_quality": {
+      "doc": "Raise if any mesh-dimension element is below ``floor`` (``minSICN``).",
+      "signature": "check_quality(floor: 'float' = 0.1) -> 'float'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.mesh.adapt.check_quality"
+    },
+    "g.mesh.adapt.check_straight_order2": {
+      "doc": "Verify an order-2 simplex mesh is straight-sided (ADR 0136 R5).",
+      "signature": "check_straight_order2() -> 'int'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.mesh.adapt.check_straight_order2"
+    },
+    "g.mesh.adapt.optimize_slivers": {
+      "doc": "Optimise flat tetrahedra away before a field is read.",
+      "signature": "optimize_slivers(*, niter: 'int' = 5) -> \"'_Adapt'\"",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.mesh.adapt.optimize_slivers"
+    },
+    "g.mesh.adapt.size_field": {
+      "doc": "Build the next mesh's size field from per-element estimates.",
+      "signature": "size_field(eta, *, p: 'float', budget: 'int', h_min: 'float', h_max: 'float', r_min: 'float', r_max: 'float', grade: 'float', eta_target: 'float | None' = None, f: 'float' = 0.45) -> 'SizeField'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.mesh.adapt.size_field"
+    },
     "g.mesh.editing.affine_transform": {
       "doc": "Apply an affine transformation to mesh nodes (12 coefficients,",
       "signature": "affine_transform(matrix: 'list[float]', dim_tags=None) -> \"'_Editing'\"",
@@ -1494,6 +1536,12 @@
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.mesh.field.minimum"
     },
+    "g.mesh.field.post_view": {
+      "doc": "Create a ``PostView`` field that sizes from a gmsh view.",
+      "signature": "post_view(view_tag: 'int') -> 'int'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.mesh.field.post_view"
+    },
     "g.mesh.field.set_background": {
       "doc": "Register a field as the global background mesh size.",
       "signature": "set_background(tag: 'int') -> \"'FieldHelper'\"",
@@ -1553,12 +1601,6 @@
       "signature": "set_algorithm(tag, algorithm, *, dim: 'int' = 2) -> \"'_Generation'\"",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.mesh.generation.set_algorithm"
-    },
-    "g.mesh.generation.set_algorithm_by_physical": {
-      "doc": "Deprecated.  ``set_algorithm`` accepts a PG name directly.",
-      "signature": "set_algorithm_by_physical(name: 'str', algorithm, *, dim: 'int' = 2) -> \"'_Generation'\"",
-      "skill": "references/api-cheatsheet.md",
-      "symbol": "g.mesh.generation.set_algorithm_by_physical"
     },
     "g.mesh.generation.set_order": {
       "doc": "Elevate elements to high order.",
@@ -1741,7 +1783,7 @@
       "symbol": "g.mesh.recipe.unstructured"
     },
     "g.mesh.render": {
-      "doc": "Write one offscreen undeformed mesh still (ADR 0094 S4).",
+      "doc": "Write one undeformed mesh still of the current mesh (ADR 0094 S4).",
       "signature": "render(path: \"'str | Path'\", *, camera: 'str' = 'iso', window_size: 'tuple[int, int]' = (1280, 720)) -> \"'Path | None'\"",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.mesh.render"
@@ -1824,23 +1866,11 @@
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.mesh.structured.set_recombine"
     },
-    "g.mesh.structured.set_recombine_by_physical": {
-      "doc": "Deprecated.  ``set_recombine`` accepts a PG name directly.",
-      "signature": "set_recombine_by_physical(name: 'str', *, dim: 'int' = 2, angle: 'float' = 45.0) -> \"'_Structured'\"",
-      "skill": "references/api-cheatsheet.md",
-      "symbol": "g.mesh.structured.set_recombine_by_physical"
-    },
     "g.mesh.structured.set_smoothing": {
       "doc": "Set smoothing passes. ``tag`` accepts int, label, or PG name.",
       "signature": "set_smoothing(tag, val: 'int', *, dim: 'int' = 2) -> \"'_Structured'\"",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.mesh.structured.set_smoothing"
-    },
-    "g.mesh.structured.set_smoothing_by_physical": {
-      "doc": "Deprecated.  ``set_smoothing`` accepts a PG name directly.",
-      "signature": "set_smoothing_by_physical(name: 'str', val: 'int', *, dim: 'int' = 2) -> \"'_Structured'\"",
-      "skill": "references/api-cheatsheet.md",
-      "symbol": "g.mesh.structured.set_smoothing_by_physical"
     },
     "g.mesh.structured.set_transfinite": {
       "doc": "Apply transfinite (+ optional recombine) to one entity, many, or the whole model.",
@@ -1859,12 +1889,6 @@
       "signature": "set_transfinite_box(vol, *, size: 'float | None' = None, n: 'int | None' = None, recombine: 'bool' = True) -> \"'_Structured'\"",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.mesh.structured.set_transfinite_box"
-    },
-    "g.mesh.structured.set_transfinite_by_physical": {
-      "doc": "Deprecated.  ``set_transfinite_curve/surface/volume`` already",
-      "signature": "set_transfinite_by_physical(name: 'str', *, dim: 'int', **kwargs) -> \"'_Structured'\"",
-      "skill": "references/api-cheatsheet.md",
-      "symbol": "g.mesh.structured.set_transfinite_by_physical"
     },
     "g.mesh.structured.set_transfinite_curve": {
       "doc": "Force a curve to be meshed with a deterministic node count and distribution.",
@@ -1885,8 +1909,8 @@
       "symbol": "g.mesh.structured.set_transfinite_volume"
     },
     "g.mesh.viewer": {
-      "doc": "Open the interactive mesh viewer.",
-      "signature": "viewer(**kwargs)",
+      "doc": "Open the current mesh in apeGmshViewer and return at once.",
+      "signature": "viewer() -> \"'subprocess.Popen[bytes] | None'\"",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.mesh.viewer"
     },
@@ -2424,12 +2448,6 @@
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.model.queries.remove_duplicates"
     },
-    "g.model.render": {
-      "doc": "Write one offscreen BRep still (ADR 0094 S4).",
-      "signature": "render(path: \"'str | Path'\", *, camera: 'str' = 'iso', window_size: 'tuple[int, int]' = (1280, 720)) -> \"'Path | None'\"",
-      "skill": "references/api-cheatsheet.md",
-      "symbol": "g.model.render"
-    },
     "g.model.select": {
       "doc": "Select geometry entities (faces, curves, volumes, points)",
       "signature": "select(target=None, *, dim: 'int | None' = None)",
@@ -2591,12 +2609,6 @@
       "signature": "translate(tags: 'EntityRefs', dx: 'float', dy: 'float', dz: 'float', *, dim: 'int' = 3, sync: 'bool' = True) -> \"'_Transforms'\"",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.model.transforms.translate"
-    },
-    "g.model.viewer": {
-      "doc": "Open the interactive Qt model viewer.",
-      "signature": "viewer(**kwargs)",
-      "skill": "references/api-cheatsheet.md",
-      "symbol": "g.model.viewer"
     },
     "g.parts.add": {
       "doc": "Import a saved Part into the session.",
@@ -3150,6 +3162,18 @@
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.view.add_element_vector"
     },
+    "g.view.add_list_scalar": {
+      "doc": "Add a list-data scalar view on simplices.",
+      "signature": "add_list_scalar(name: 'str', points: 'ndarray', simplices: 'ndarray', values: 'ndarray') -> 'Tag'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.view.add_list_scalar"
+    },
+    "g.view.add_list_tensor": {
+      "doc": "Add a list-data tensor view (``\"TT\"``) on triangles.",
+      "signature": "add_list_tensor(name: 'str', points: 'ndarray', triangles: 'ndarray', tensors: 'ndarray') -> 'Tag'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.view.add_list_tensor"
+    },
     "g.view.add_node_scalar": {
       "doc": "Add a scalar field with one value per node.",
       "signature": "add_node_scalar(name: 'str', node_tags: 'list[int] | ndarray', values: 'list[float] | ndarray', *, step: 'int' = 0, time: 'float' = 0.0) -> 'Tag'",
@@ -3173,6 +3197,12 @@
       "signature": "list_views() -> 'dict[Tag, str]'",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.view.list_views"
+    },
+    "ops.aem.blocks": {
+      "doc": "Turn the 2D cells of ``regions`` into rigid blocks and interfaces.",
+      "signature": "blocks(regions: 'Iterable[AEMRegion]', *, materials: 'Mapping[str, Elastic | Concrete | Steel]', supports: 'Mapping[str, Sequence[int]] | None' = None, bars: 'Iterable[AEMBar]' = (), joints: 'Mapping[tuple[str, str], str] | None' = None, springs: 'int' = 10, bond_nonconforming: 'bool' = True, keep_bars: 'bool' = False, name: 'str' = 'aem') -> 'Blocks'",
+      "skill": "references/opensees-bridge.md",
+      "symbol": "ops.aem.blocks"
     },
     "ops.algorithm.BFGS": {
       "doc": "``algorithm BFGS [count]`` — quasi-Newton rank-2 update.",
@@ -4008,6 +4038,12 @@
       "skill": "references/opensees-bridge.md",
       "symbol": "ops.mpm.safety"
     },
+    "ops.mpm.stage": {
+      "doc": "``mpm stage``: stage every particle of the nDMaterial ``material``",
+      "signature": "stage(material: \"'NDMaterial | str'\", stage: 'int') -> 'Stage'",
+      "skill": "references/opensees-bridge.md",
+      "symbol": "ops.mpm.stage"
+    },
     "ops.mpm.timeSeries": {
       "doc": "``mpm timeSeries``: the factor on gravity (a series or its name).",
       "signature": "timeSeries(series: \"'_TimeSeriesPrimitive | str'\") -> 'TimeSeries'",
@@ -4028,13 +4064,13 @@
     },
     "ops.nDMaterial.ASDConcrete3D": {
       "doc": "Register a Petracca plastic-damage :class:`ASDConcrete3D` from physics.",
-      "signature": "ASDConcrete3D(*, E: 'float', v: 'float', fc: 'float', ft: 'float | None' = None, Gf: 'float | None' = None, Gc: 'float | None' = None, lch_ref: 'float | None' = None, rho: 'float' = 0.0, Kc: 'float' = 0.6666666666666666, eta: 'float' = 0.0, cdf: 'float' = 0.0, implex: 'bool' = False, tangent: 'str' = 'secant', units: 'str' = 'MPa-mm-N', name: 'str | None' = None) -> 'ASDConcrete3D'",
+      "signature": "ASDConcrete3D(*, E: 'float', v: 'float', fc: 'float', ft: 'float | None' = None, Gf: 'float | None' = None, Gc: 'float | None' = None, lch_ref: 'float | None' = None, rho: 'float' = 0.0, Kc: 'float' = 0.6666666666666666, eta: 'float' = 0.0, cdf: 'float' = 0.0, implex: 'bool' = False, tangent: 'str' = 'secant', crack_planes: 'tuple[int, int, float] | None' = None, units: 'str' = 'MPa-mm-N', name: 'str | None' = None) -> 'ASDConcrete3D'",
       "skill": "references/opensees-bridge.md",
       "symbol": "ops.nDMaterial.ASDConcrete3D"
     },
     "ops.nDMaterial.ASDConcrete3DSTKO": {
       "doc": "Register an :class:`ASDConcrete3D` from the STKO preset parameters.",
-      "signature": "ASDConcrete3DSTKO(*, E: 'float', v: 'float', fcp: 'float', ft: 'float | None' = None, fc0: 'float | None' = None, fcr: 'float | None' = None, ecp: 'float | None' = None, Gt: 'float | None' = None, Gc: 'float | None' = None, pscale_t: 'float' = 1.0, pscale_c: 'float' = 1.0, rho: 'float' = 0.0, Kc: 'float' = 0.6666666666666666, eta: 'float' = 0.0, cdf: 'float' = 0.0, implex: 'bool' = False, implex_alpha: 'float' = 1.0, tangent: 'str' = 'secant', name: 'str | None' = None) -> '_ASDConcrete3DCls'",
+      "signature": "ASDConcrete3DSTKO(*, E: 'float', v: 'float', fcp: 'float', ft: 'float | None' = None, fc0: 'float | None' = None, fcr: 'float | None' = None, ecp: 'float | None' = None, Gt: 'float | None' = None, Gc: 'float | None' = None, pscale_t: 'float' = 1.0, pscale_c: 'float' = 1.0, rho: 'float' = 0.0, Kc: 'float' = 0.6666666666666666, eta: 'float' = 0.0, cdf: 'float' = 0.0, implex: 'bool' = False, implex_alpha: 'float' = 1.0, tangent: 'str' = 'secant', crack_planes: 'tuple[int, int, float] | None' = None, name: 'str | None' = None) -> '_ASDConcrete3DCls'",
       "skill": "references/opensees-bridge.md",
       "symbol": "ops.nDMaterial.ASDConcrete3DSTKO"
     },

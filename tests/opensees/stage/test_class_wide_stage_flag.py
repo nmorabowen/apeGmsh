@@ -753,7 +753,14 @@ _MD_STATIC_FIX = MD_STATIC_FIX_COMMIT
 #: capability.  It stays the live reset test's record of what each build
 #: does, for the v0 builds that carry the fix but cannot say so.
 _FORK_BUILD_HAS_MD_STATIC_FIX: "dict[str, bool]" = {
-    # FORK_PIN ladruno-v20261123b (3eb195bbc): 43b235bbb is its ancestor
+    # FORK_PIN ladruno-v20261216 (3775e2685): 43b235bbb is its ancestor
+    # (GitHub compare: ahead 1174, behind 0). It is 3eb195bbc plus 571
+    # commits, ending in the WP-306 MPM hardening merge. Not measured live:
+    # admitted like cfe478254, on ancestry and on its ladrunoSchema, whose
+    # LadrunoSchema.h is byte-identical to 3eb195bbc's and lists
+    # mdStageFlagPreserved.
+    "3775e268551c247befb78c809ca7e9745c43cd6d": True,
+    # ladruno-v20261123b (3eb195bbc): 43b235bbb is its ancestor
     # (GitHub compare: ahead 603, behind 0). It is 23e0f0002 plus 121
     # commits: MPM two-phase particles (WP-232l), the RC add-ons and the
     # LadrunoNDFiber section (WP-241, WP-243, WP-245), the MPM footing

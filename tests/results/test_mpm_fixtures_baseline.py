@@ -183,6 +183,8 @@ def _blob_sha(path: Path) -> str:
     "particles_pore_pressure_v1m2.ladruno",
     "fork_3eb195bbc/ladruno_format.py",
     "fork_3eb195bbc/ladruno_basis.py",
+    "fork_3775e2685/ladruno_format.py",
+    "fork_3775e2685/ladruno_basis.py",
 ])
 def test_the_pore_pressure_files_are_the_readmes(name: str) -> None:
     readme = (MPM / "README.md").read_text(encoding="utf-8")

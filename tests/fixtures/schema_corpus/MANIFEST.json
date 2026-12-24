@@ -1,13 +1,13 @@
 {
  "about": "ADR 0113 D8 schema corpus. One entry per minor from each zone's floor to its current minor; status 'gap' entries carry the reason no real file exists. Built by scripts/build_schema_corpus.py.",
- "base": "d35ed72adaaee0276975146fa12f9eaf1ba0321e",
+ "base": "e19281a7d9ece49c1e6a67c5fc05a6f8675ecad6",
  "floors": {
   "neutral": "2.10.0",
   "opensees": "2.12.0"
  },
  "current": {
   "neutral": "2.36.0",
-  "opensees": "2.40.0"
+  "opensees": "2.41.0"
  },
  "entries": [
   {
@@ -1610,18 +1610,18 @@
   {
    "zone": "opensees",
    "minor": "2.40",
-   "sha": "199fd1428bc0d7f4a0e880e733bb6bb3fc0f9500",
-   "date": "2026-11-12",
+   "sha": "e19281a7d9ece49c1e6a67c5fc05a6f8675ecad6",
+   "date": "2026-12-14",
    "version": "2.40.0",
    "bump_commits": [
-    "90bf4abc8c3657038d8584cd9252318dcd71aa22"
+    "1e8acb1dae96bd5ede14093fcc22bfed6534af7b"
    ],
    "generator": "tests/fixtures/schema_corpus/_era_generator.py --zone opensees",
    "status": "ok",
    "files": {
     "h5": {
      "name": "opensees_2.40.h5",
-     "sha256": "ac1f38e3b5dda635784092a4ae667ccac0127f78f4abd4685056d4f4a1027790"
+     "sha256": "20f8308d541fd49db78af2dc38b15826fd1b9244758442ce3e870d99d8375bc8"
     },
     "dump": {
      "name": "opensees_2.40.dump.json",
@@ -1635,6 +1635,36 @@
    "stamps": {
     "neutral": "2.36.0",
     "opensees": "2.40.0"
+   }
+  },
+  {
+   "zone": "opensees",
+   "minor": "2.41",
+   "sha": "f9151db830719cdf4e80c06f69e9217fae684526",
+   "date": "2026-12-14",
+   "version": "2.41.0",
+   "bump_commits": [
+    "f9151db830719cdf4e80c06f69e9217fae684526"
+   ],
+   "generator": "tests/fixtures/schema_corpus/_era_generator.py --zone opensees",
+   "status": "ok",
+   "files": {
+    "h5": {
+     "name": "opensees_2.41.h5",
+     "sha256": "6254b9aab07f909b43d51ac0866b8e040ee86c39505b27eb8722e51734194b94"
+    },
+    "dump": {
+     "name": "opensees_2.41.dump.json",
+     "sha256": "4728544929bd5a6ed2b6372486848d10883b4e13c491defac2cefddee833907e"
+    },
+    "tcl": {
+     "name": "opensees_2.41.tcl",
+     "sha256": "1456e16f037e2e406c0310b4fac0f1e23991bed9cfd7370624eef7d2f336121f"
+    }
+   },
+   "stamps": {
+    "neutral": "2.36.0",
+    "opensees": "2.41.0"
    }
   }
  ]

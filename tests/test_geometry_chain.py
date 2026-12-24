@@ -389,17 +389,11 @@ def test_result_terminal_to_physical_and_tags_still_work(cube):
 
 def test_two_retained_selection_classes_remain_distinct():
     # R-v2-8 / FP-2: the core/_selection.Selection (list subclass,
-    # .tags() method) and the viz/Selection.Selection (frozen
-    # __slots__, .tags property) are RETAINED through P3-R and stay
-    # irreconcilable.  EntitySelection (the v2 entity terminal) is a
-    # third, independent type — it is neither of them.
+    # .tags() method) is RETAINED through P3-R; EntitySelection (the v2
+    # entity terminal) is an independent type. (The viz/Selection.Selection
+    # pick-result type left with the Qt viewers in V5.)
     from apeGmsh.core._selection import Selection as CoreSel
-    from apeGmsh.viz.Selection import Selection as VizSel
 
-    assert CoreSel is not VizSel
     assert issubclass(CoreSel, list)            # mutable list subclass
-    assert not issubclass(VizSel, list)         # frozen __slots__
     assert callable(CoreSel.tags)               # .tags() METHOD
-    assert isinstance(VizSel.tags, property)    # .tags PROPERTY
     assert EntitySelection is not CoreSel
-    assert EntitySelection is not VizSel

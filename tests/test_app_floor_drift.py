@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from apeGmsh.opensees._internal.schema_version import (
+    BUILDING,
     RESULTS,
     SEQUENCE,
     reader_floor,
@@ -121,14 +122,27 @@ def test_app_floor_table_covers_the_zones_the_app_reads(read_ts: str) -> None:
     results, which the app does not read yet (see the next test).
     ``user_meta``, ``combinations``, ``user_results`` and ``modes`` are the
     ``.user.h5`` zones the app checks since slice VU3a (#2687), ``spectra``
-    since VU7a, and ``entities`` since VU8 (#2692).
+    since VU7a, ``entities`` since VU8 (#2692), and the ``model.h5``
+    ``/building`` zone since ADR 0143 S2c.
     """
     floors = parse_zone_floors(read_ts)
     assert {
         "neutral", "opensees", "geometry", "provenance", "sequence",
         "user_meta", "combinations", "user_results", "modes", "spectra",
-        "entities",
+        "entities", "building",
     } <= set(floors), floors
+
+
+def test_building_floor_equals_python(read_ts: str) -> None:
+    """``ZONE_FLOOR.building`` is Python's ``BUILDING_SCHEMA_FLOOR`` minor and
+    ``BUILDING_TARGET`` is on Python's building major (ADR 0143 Amendment 1:
+    floor and current are 1.0.0 at the zone's first version)."""
+    floors = parse_zone_floors(read_ts)
+    assert floors[BUILDING] == reader_floor(BUILDING).minor, floors
+    assert parse_target_majors(read_ts)[BUILDING] == reader_version(BUILDING).major
+    assert floor_drift({BUILDING: floors[BUILDING]}, parse_target_majors(read_ts)) == []
+    # Self-test: one minor off is reported.
+    assert len(floor_drift({BUILDING: floors[BUILDING] + 1}, parse_target_majors(read_ts))) == 1
 
 
 def test_sequence_floor_is_a_zone_floor_row(read_ts: str) -> None:

@@ -1,0 +1,3 @@
+### CHANGED — apeGmshViewer: the readers share one `reader/h5util.ts` (#3254)
+
+The HDF5 type-class codes, the group and dataset tests, the child lookups, `oneValue`, `toFloat64`, `checkStep` and the NUL/space trim rules that each reader kept its own copy of now live in `src/reader/h5util.ts`, and every reader imports them. Where two readers trimmed text differently, both rules are kept under their own names (`trimNul`, `trimNulAndSpace`, `trimEndNulAndWhitespace`), and each call site keeps the rule it had. The `/geometry` and workspace readers now list each group once, as `read.ts` already did (#2835): the answers are the same, with fewer listings.

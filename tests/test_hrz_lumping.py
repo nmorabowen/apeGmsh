@@ -14,7 +14,7 @@ import unittest
 
 import numpy as np
 
-from apeGmsh.core.masses.defs import SurfaceMassDef, VolumeMassDef
+from apeGmsh.core.masses import SurfaceMassDef, VolumeMassDef
 from apeGmsh.fem import _quadrature as Q
 from apeGmsh.fem._hrz import (
     hrz_weights,

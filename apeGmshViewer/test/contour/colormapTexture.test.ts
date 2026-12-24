@@ -50,6 +50,7 @@ test("the texture is the ramp, linearised, sample for sample, then one no-data t
     assert.equal(t.magFilter, THREE.NearestFilter);
     assert.equal(t.minFilter, THREE.NearestFilter);
     assert.equal(t.generateMipmaps, false);
+    assert.equal(t.wrapS, THREE.ClampToEdgeWrapping);
     assert.equal(t.colorSpace, THREE.NoColorSpace, "the texels are linear; three.js must not decode them again");
     assert.equal(t.type, THREE.FloatType);
   }
@@ -69,6 +70,31 @@ test("a coordinate sits on a texel centre: the ends of the ramp on its end texel
   assert.ok(Math.floor(rampU(1) * TEXTURE_WIDTH) === RAMP_TEXELS - 1);
   assert.deepEqual(Array.from(noDataRamp(4)), Array(4).fill(Math.fround(NO_DATA_U)));
   assert.deepEqual(Array.from(rampUv(Float32Array.of(0.25, 0.75))), [0.25, 0.5, 0.75, 0.5]);
+});
+
+test("shownAt mirrors the sampler colormapTexture sets, and refuses a texture the GPU would sample another way", () => {
+  // The lookup the mirror computes: texel floor(u * width), clamped to the edge (NEAREST, CLAMP_TO_EDGE).
+  const jet = colormapTexture("jet");
+  const data = jet.image.data as Float32Array;
+  const texel = (i: number) => [data[4 * i]!, data[4 * i + 1]!, data[4 * i + 2]!];
+  for (const [u, i] of [[0, 0], [0.4999 / TEXTURE_WIDTH, 0], [1.5 / TEXTURE_WIDTH, 1], [1 - 1e-9, TEXTURE_WIDTH - 1], [-0.3, 0], [1, TEXTURE_WIDTH - 1], [4, TEXTURE_WIDTH - 1]] as const) {
+    assert.deepEqual(shownAt(jet, u), texel(i), `u ${u} shows texel ${i}`);
+  }
+  // Any other sampler state is not what the mirror computes, so every test that reads a drawn colour through it fails.
+  const other = (set: (t: THREE.DataTexture) => void) => {
+    const t = new THREE.DataTexture(rampTexels("jet"), TEXTURE_WIDTH, 1, THREE.RGBAFormat, THREE.FloatType);
+    t.magFilter = jet.magFilter;
+    t.minFilter = jet.minFilter;
+    t.generateMipmaps = jet.generateMipmaps;
+    t.wrapS = jet.wrapS;
+    set(t);
+    return t;
+  };
+  assert.deepEqual(shownAt(other(() => {}), 0.25), shownAt(jet, 0.25), "the production state passes");
+  assert.throws(() => shownAt(other((t) => (t.magFilter = THREE.LinearFilter)), 0.25), /shownAt mirrors a NEAREST, clamp-to-edge lookup/);
+  assert.throws(() => shownAt(other((t) => (t.minFilter = THREE.LinearMipmapLinearFilter)), 0.25), /shownAt mirrors/);
+  assert.throws(() => shownAt(other((t) => (t.generateMipmaps = true)), 0.25), /shownAt mirrors/);
+  assert.throws(() => shownAt(other((t) => (t.wrapS = THREE.RepeatWrapping)), 0.25), /shownAt mirrors/);
 });
 
 test("primitiveRamp keeps primitiveColours' rule: the same no-data primitives, and the same colour at every vertex", () => {

@@ -100,9 +100,12 @@ WARNING_PREFIX: str = "[lineage] "
 #: encoding; excluded on the same grounds as ``decls``.
 #: ``combinations`` (ADR 0130 D4) is evaluated when results are read and
 #: reaches no deck, so adding one leaves the model's identity alone.
+#: ``geometry_nodes`` (opensees 2.41.0) lists the mesh nodes the deck leaves
+#: out and the diaphragm whose plane holds each: derived from the hashed
+#: broker zone and element stores, and read only to draw them.
 MODEL_HASH_EXCLUDED_CHILDREN: frozenset[str] = frozenset(
     {"cuts", "sweeps", "regions", "names", "computed_sections", "decls",
-     "decl_params", "combinations"}
+     "decl_params", "combinations", "geometry_nodes"}
 )
 
 #: Attributes of ``/opensees`` itself excluded from :func:`compute_model_hash`.

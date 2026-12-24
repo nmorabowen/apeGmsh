@@ -28,7 +28,7 @@ const view = (s: State) => ({
   opacity: s.visibility.opacity,
   extrude: s.visibility.extrudeFrames,
   deform: { on: s.deform.on, scale: s.deform.scale, ghost: s.deform.ghost },
-  contour: { source: s.contour.source, field: s.contour.field, component: s.contour.component, range: s.contour.range, gauss: s.contour.gauss, cmap: s.contour.cmap, units: s.contour.targetUnits },
+  contour: { source: s.contour.source, field: s.contour.field, component: s.contour.component, range: s.contour.range, gauss: s.contour.gauss, cmap: s.contour.cmap, levels: s.contour.levels, units: s.contour.targetUnits },
   lineDiagram: s.lineDiagram.on,
   cracks: s.cracks.on,
   hinges: s.hinges.on,
@@ -63,6 +63,7 @@ test("resetView: a store left by every kind of step comes back to the view the m
     store.dispatch({ type: "setContourField", field: first.field, component: "displacement_x", source: "nodal" });
     store.dispatch({ type: "setContourRange", range: "step" });
     store.dispatch({ type: "setContourCmap", cmap: "viridis" });
+    store.dispatch({ type: "setContourLevels", levels: 8 });
     store.dispatch({ type: "setOpacity", value: 0.25 });
     store.dispatch({ type: "setDeform", on: true });
     store.dispatch({ type: "setDeformScale", scale: 10 });

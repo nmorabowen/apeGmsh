@@ -6,7 +6,7 @@ as ``g.mesh``.
 focused sub-composite:
 
 * ``g.mesh.generation``   — generate, set_order, refine, optimize,
-                            set_algorithm (+ ``_by_physical``)
+                            set_algorithm
 * ``g.mesh.sizing``       — global / per-entity element size
                             (``set_global_size``, ``set_size``,
                             ``set_size_callback``, …)
@@ -23,6 +23,9 @@ focused sub-composite:
 * ``g.mesh.partitioning`` — partition / unpartition / renumbering
 * ``g.mesh.recipe``       — one-call unstructured / structured meshing
                             (ADR 0059) layered over the verbs above
+* ``g.mesh.adapt``        — adaptive-remesh size field from per-element
+                            error estimates, applied to a fresh session
+                            (ADR 0136 D2)
 
 Plus a flat top-level entry point that opens an interactive window:
 
@@ -46,6 +49,7 @@ from typing import TYPE_CHECKING
 
 # Re-export algorithm constants for backwards-compatible imports from
 # ``apeGmsh.mesh.Mesh`` and from the top-level ``apeGmsh`` package.
+from ._mesh_adapt import _Adapt
 from ._mesh_algorithms import (
     ALGORITHM_2D,
     ALGORITHM_3D,
@@ -66,6 +70,7 @@ from ._mesh_sizing import _Sizing
 from ._mesh_structured import _Structured
 
 if TYPE_CHECKING:
+    import subprocess
     from pathlib import Path
 
     from apeGmsh._core import apeGmsh as _ApeGmshSession
@@ -97,7 +102,7 @@ class Mesh(_HasLogging):
     ----------
     parent : _SessionBase
         Owning session — used to read ``_verbose`` and access the
-        ``physical`` composite during ``_by_physical`` helpers.
+        ``physical`` composite.
     """
 
     _log_prefix = "Mesh"
@@ -126,6 +131,7 @@ class Mesh(_HasLogging):
         self.partitioning = _Partitioning(self)
         self.options      = _Options(self)
         self.recipe       = _Recipe(self)
+        self.adapt        = _Adapt(self)
 
     # ------------------------------------------------------------------
     # Internal helpers (used by sub-composites via self._mesh._*)
@@ -145,17 +151,23 @@ class Mesh(_HasLogging):
     # Interactive viewers (flat — single entry points, no sub-composite)
     # ------------------------------------------------------------------
 
-    def viewer(self, **kwargs):
-        """Open the interactive mesh viewer.
+    def viewer(self) -> "subprocess.Popen[bytes] | None":
+        """Open the current mesh in apeGmshViewer and return at once.
 
-        The viewer supports picking (BRep entities, elements, nodes),
-        color modes, and load/constraint/mass overlays.
+        Writes ``get_fem_data().to_h5()`` to a model file in a fresh
+        temporary folder (its path is printed) and starts the app on it
+        (:func:`apeGmsh.agent_view.open_in_app`). Returns the app's
+        process, or ``None`` under ``APEGMSH_SKIP_VIEWER=1``.
 
-        Parameters are forwarded to :class:`MeshViewer`.
+        The app is Windows-only today: elsewhere, or when it is not
+        installed, this raises ``FileNotFoundError`` saying how to
+        install it. To see what ``apeSees`` declares (patterns, stages,
+        supports), write the model with ``ops.h5(path)`` and open that
+        file with ``python -m apeGmsh.viewers path``.
         """
-        from ..viewers.mesh_viewer import MeshViewer
-        mv = MeshViewer(self._parent, **kwargs)
-        return mv.show()
+        from apeGmsh.results._app_stills import open_fem
+
+        return open_fem(self.queries.get_fem_data(), name=self._parent.name)
 
     def render(
         self,
@@ -164,24 +176,20 @@ class Mesh(_HasLogging):
         camera: str = "iso",
         window_size: tuple[int, int] = (1280, 720),
     ) -> "Path | None":
-        """Write one offscreen undeformed mesh still (ADR 0094 S4).
+        """Write one undeformed mesh still of the current mesh (ADR 0094 S4).
 
-        Live session only. Uses ``build_mesh_scene`` (the same live
-        Gmsh scene as :meth:`viewer`), not ``get_fem_data`` +
-        ``build_fem_scene``. VTK offscreen — no Qt window, no event
-        loop.
-
-        Returns the written :class:`~pathlib.Path`, or ``None`` (and
-        prints the ``[skip viewer]`` notice) under
-        ``APEGMSH_SKIP_VIEWER=1`` or with no GL. Raises
-        ``RuntimeError`` on a ``from_h5`` / closed session, or when
-        no mesh has been generated. Snapshot stills stay on
-        ``fem.render``.
+        Drawn by apeGmshViewer from ``get_fem_data()``, exactly as
+        :meth:`FEMData.render`. Returns the written
+        :class:`~pathlib.Path`, or ``None`` (and prints the
+        ``[skip viewer]`` notice) under ``APEGMSH_SKIP_VIEWER=1``.
+        Raises ``FileNotFoundError`` without the app (Windows-only today)
+        and ``AgentViewError`` when the app refuses the shot.
         """
-        from apeGmsh.viewers.render import render_mesh
+        from apeGmsh.results._app_stills import render_fem
 
-        return render_mesh(
-            self._parent, path, camera=camera, window_size=window_size,
+        return render_fem(
+            self.queries.get_fem_data(), path,
+            camera=camera, window_size=window_size,
         )
 
     # ------------------------------------------------------------------

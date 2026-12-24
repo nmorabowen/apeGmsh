@@ -55,9 +55,10 @@ REPO = Path(__file__).resolve().parents[1]
 SRC = REPO / "src"
 SNAPSHOT = Path(__file__).resolve().with_name("lazy_import_snapshot.txt")
 
-#: lazy / total cross-package import sites at the C4 landing commit (main b6d271f12).
-BASELINE_LAZY = 520
-BASELINE_TOTAL = 711
+#: lazy / total cross-package import sites, lowered from the C4 landing commit's 520 / 711
+#: (main b6d271f12) after V5 deleted the Qt/PyVista stack.
+BASELINE_LAZY = 489
+BASELINE_TOTAL = 714
 
 ROOT = "apeGmsh"
 
