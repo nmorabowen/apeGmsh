@@ -2,9 +2,11 @@
 
 Stock refuses most fork-only types with an error of its own. Two kinds it
 does not: ``TenNodeTetrahedron``, which it integrates 6 times too soft, and
-a fork-only ``integrator``, which it answers with a printed warning and
-then solves with another one. Both runs exit 0 with a wrong answer, so the
-bridge says it instead, with one text per type:
+a fork-only ``integrator``, which openseespy answers with a printed warning
+and then solves with another one. Both runs exit 0 with a wrong answer, so
+the bridge says it instead, with one text per type. (Stock ``OpenSees.exe``
+does stop at the ``integrator`` line; its deck carries the same check, which
+names the fork.)
 
 * the live route raises it on a stock build (``LiveOpsEmitter``);
 * a deck pinned to stock (``OpenSeesTarget(mode="stock")``) is not written:
@@ -35,14 +37,18 @@ UNSTAMPED_FORK_NOTE = (
 #: already carries the tetrahedral 1/6 (it is the element volume), and the
 #: Gauss weights sum to 1/6 again, so every volume integral, stiffness,
 #: mass, body force and hence every reaction, is exactly 6x too small. The
+#: tags v3.7.0, v3.7.1 and v3.8.0 have it (``wg = 1/24``); v3.5.0 and v3.6.0
+#: do not (``wg = 0.25``), nor does master since 2f3362a28 (2026-10-01).
+#: Nothing here reads the release, so every stock build is refused. The
 #: fork sets ``xsj = 6.0*Jdet``. Its fix predates its build stamp, so every
 #: build that reads as the fork is right.
 TET10_STOCK_MESSAGE = (
     "TenNodeTetrahedron is refused on stock OpenSees: upstream's element "
     "applies the tetrahedral 1/6 volume factor twice, so its stiffness, "
-    "mass, body force and reactions are all exactly 6x too small (every "
-    "stock release through openseespy 3.8.0; upstream master as of "
-    "2026-09-25). It converges to that answer without a warning. The "
+    "mass, body force and reactions are all exactly 6x too small (releases "
+    "3.7.0 through 3.8.0, openseespy 3.8.0 included; upstream master has a "
+    "fix since 2026-10-01). It converges to that answer without a warning, "
+    "and apeGmsh does not tell stock builds apart, so it refuses all. The "
     "Ladruno fork carries the fix (fork PR #520): run it there. On stock, "
     "mesh tet4 (FourNodeTetrahedron) or hexahedra (stdBrick)."
     + UNSTAMPED_FORK_NOTE
@@ -54,12 +60,12 @@ def integrator_stock_message(i_type: str) -> str:
     out; without :data:`UNSTAMPED_FORK_NOTE`, which every route adds."""
     return (
         f"integrator {i_type} requires the Ladruno fork build of OpenSees "
-        "(fork-only). The 'integrator' command of stock OpenSees accepts an "
-        "unknown type with no error, only a printed warning, and the "
-        "analysis solves with the previous or the default integrator: a "
-        "wrong answer that exits 0. Run it on the fork. On a stock build "
-        "use Newmark / HHT / CentralDifference / ExplicitDifference "
-        "instead."
+        "(fork-only). Stock openseespy accepts an unknown integrator type "
+        "with no error, only a printed warning, and the analysis solves "
+        "with the previous or the default integrator: a wrong answer that "
+        "exits 0. Stock OpenSees.exe stops at the integrator line. Run it "
+        "on the fork. On a stock build use Newmark / HHT / "
+        "CentralDifference / ExplicitDifference instead."
     )
 
 

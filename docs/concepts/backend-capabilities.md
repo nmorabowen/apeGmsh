@@ -117,8 +117,20 @@ the model has a type that stock accepts and gets wrong — a fork-only
 integrator, or `TenNodeTetrahedron` — the deck starts by asking the running
 binary for `ladrunoBuild`. On stock it stops there with the message the
 in-process run raises, before it builds anything. A streamed Tcl deck
-(`stream=True`) checks just before the line that needs the fork. A model
+(`stream=True`) checks for a fork-only integrator just before its line; the
+model is built by then, but nothing is solved with that integrator. A model
 without such a type gets no check.
+
+The two dialects do not end the same way. A stopped `ops.py` deck exits
+with code 1. A stopped `ops.tcl` deck still exits with code **0**, because
+`OpenSees.exe` returns 0 after any Tcl error. In a batch or cluster script,
+look for the message in the log and do not trust the exit code.
+`ops.tcl(..., run=True)` does this for you and raises.
+
+Stock differs by dialect for the integrators too. `openseespy` accepts an
+unknown integrator with only a warning and solves with another one.
+`OpenSees.exe` stops at the line by itself, so there the check only gives
+you the reason sooner.
 
 If you know the deck is for stock, say so with
 `apeSees(fem, opensees=OpenSeesTarget(mode="stock"))`. Then `ops.tcl(...)`
@@ -427,9 +439,10 @@ fork.
 
 **`TenNodeTetrahedron` is 6× too soft.** Upstream's element applies the
 tetrahedral 1/6 volume factor twice, so its stiffness, mass, body force and
-reactions are all exactly 6× too small. That holds for every stock release
-through openseespy 3.8.0, and for upstream master as of 2026-09-25. The
-fork fixed it in PR #520. On stock, `ops.element.TenNodeTetrahedron` raises
+reactions are all exactly 6× too small. That holds for releases 3.7.0
+through 3.8.0, openseespy 3.8.0 included. Upstream fixed it on its master
+branch on 2026-10-01, and the fork in PR #520. apeGmsh does not tell stock
+builds apart, so it refuses the element on all of them. On stock, `ops.element.TenNodeTetrahedron` raises
 in the live run, and a deck with it stops on a stock binary (see
 [Decks](#decks)); mesh tet4 (`FourNodeTetrahedron`) or hexahedra instead. A
 fork build without the `ladrunoBuild` stamp (older than 2026-08-10) reads

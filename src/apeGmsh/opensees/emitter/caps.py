@@ -98,7 +98,8 @@ REQUIRES_TOKENS: tuple[str, ...] = ("fork", "mpco", "mpi")
 #: an unknown ``integrator`` with ``WARNING unknown integrator type`` and
 #: solves with its default integrator, a wrong answer that exits 0, so a
 #: deck with one checks for the fork at its start, and a deck pinned to
-#: stock is not written (``_internal/build/fork_types.py``). The
+#: stock is not written (``_internal/build/fork_types.py``). Stock
+#: ``OpenSees.exe`` refuses that line too, and stops there. The
 #: token tables in ``tests/opensees/h5/test_h5_solve_stamp.py`` pin every
 #: member of each family, and the live net runs each one.
 FORK_CHAIN: Mapping[str, frozenset[str]] = MappingProxyType({
