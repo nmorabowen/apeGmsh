@@ -286,18 +286,18 @@ class EmbeddedHosts:
         if not recs:
             return
         self._xyz = _Coords(self._fem)
-        tri = self._xyz(tris)
-        p = self._xyz([int(r.slave_node) for r in recs])
+        faces = self._xyz(tris)
+        slaves = self._xyz([int(r.slave_node) for r in recs])
         # ``~(<=)``: a triangle with no area (nan) is not right either.
-        wrong = ~(triangle_weight_error(tri, p) <= WEIGHT_TOL)
+        wrong = ~(triangle_weight_error(faces, slaves) <= WEIGHT_TOL)
         for i in np.flatnonzero(
-                wrong | (_off_plane(tri, p) > WEIGHT_TOL)).tolist():
+                wrong | (_off_plane(faces, slaves) > WEIGHT_TOL)).tolist():
             self._to_change[id(recs[i])] = (recs[i], tris[i])
         self._wrong.update(id(recs[i]) for i in np.flatnonzero(wrong).tolist())
         for i, st in enumerate(planned_stage_records(tag_plan)):
             for own in st.stage_constraint_records:
-                for r in (own, *getattr(own, "slave_records", ())):
-                    self._stage.setdefault(id(r), i)
+                for row in (own, *getattr(own, "slave_records", ())):
+                    self._stage.setdefault(id(row), i)
 
     @property
     def any_fourth(self) -> bool:
