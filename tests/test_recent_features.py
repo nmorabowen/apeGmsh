@@ -576,6 +576,27 @@ class TestPagesNameCallsThatExist(unittest.TestCase):
             exec(self._transform()(old), {})
         self.assertIn("total mass: 2400 kg", out.getvalue())
 
+    def test_guide_warns_of_the_box_filter_the_codemod_leaves(self):
+        old = 'g.mesh_selection.filter_set(0, src, name="top", in_box=box)'
+        self.assertEqual(self._transform()(old), old)
+        with apeGmsh(model_name="boxdefault", verbose=False) as g:
+            vol = g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+            g.physical.add_volume([vol], name="body")
+            g.mesh.sizing.set_global_size(0.5)
+            g.mesh.generation.generate(3)
+            src = g.mesh_selection.from_physical(3, "body")
+            names = {"g": g, "src": src, "box": (0, 0, 0, 1, 1, 1)}
+            every = len(g.mesh_selection.get_nodes(0, src)["tags"])
+            silent = eval(old, names)
+            fixed = eval(old[:-1] + ", inclusive=True)", names)
+            # it still runs, and loses the upper faces without a word
+            self.assertLess(len(g.mesh_selection.get_nodes(0, silent)["tags"]), every)
+            self.assertEqual(len(g.mesh_selection.get_nodes(0, fixed)["tags"]), every)
+        lead = self._guide().split("For a mechanical find-replace")[1]
+        lead = lead.split("```python")[0]
+        self.assertIn("filter_set(..., in_box=...)", lead)
+        self.assertIn("inclusive=True", lead)
+
     def test_codemod_renames_a_group_passed_by_keyword(self):
         transform = self._transform()
         calls = [

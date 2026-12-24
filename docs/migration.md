@@ -695,8 +695,11 @@ before — the change only surfaces a bug you already had.
 
 For a mechanical find-replace across your own codebase, this Python
 script handles most of the changes in this guide, including the Model
-and Mesh sub-composite splits. The ones it leaves, such as the OpenSees
-move of section 4, fail with an error.
+and Mesh sub-composite splits. Most of the ones it leaves, such as the
+OpenSees move of section 4, fail with an error. The box default of S2
+(section 6a) does not: an old `g.mesh_selection.filter_set(..., in_box=...)`
+still runs and drops what lies on the upper faces of the box, so add
+`inclusive=True` to it by hand.
 
 ```python
 #!/usr/bin/env python3
