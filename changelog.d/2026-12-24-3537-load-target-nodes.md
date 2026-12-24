@@ -12,9 +12,8 @@ the target. Masses do so since #3520. **Results change for these models. Run the
 - **The same verbs on a mesh whose nodes were changed after it was generated**: with
   `g.mesh.editing.remove_duplicate_nodes()` where nodes were merged, or with `g.mesh.editing.crack()`. Also a mesh with
   `g.mesh.structured.set_compound(2, ...)`, or built by hand with elements that use a node of another entity. Nodes that
-  the elements of the target use were left out. A face of one of two merged blocks could have no node at all. On a crack
-  with `open_boundary=`, and on a compound surface, a target can still get some nodes that its own elements do not use,
-  as before. Check the nodes there.
+  the elements of the target use were left out, and nodes of the other lip of a crack or of the next surface of the
+  compound were in. A face of one of two merged blocks could have no node at all.
 - **Every load on a raw `(dim, tag)` of a partitioned mesh, and every line, surface and body load on a part.** After
   `g.mesh.partitioning.partition()`, even into one partition, they gave **zero load** without a word. So did a prescribed
   displacement on a raw tag.
@@ -29,8 +28,13 @@ same order, except for the loads below that now raise.
 - `g.loads.line(normal=True)` works on a partitioned mesh, where it could stop with "bounds 2 surfaces". A curve that does
   lie between two surfaces still raises.
 - **A line or surface load on a part that lost curves or faces now raises.** `g.parts.fragment_all(dim=3)` and the booleans
-  of volumes can replace them without telling the part. The load left them out before, or was zero. Name the target with a
-  physical group or a label. Gravity and volume loads on such a part work, on a partitioned mesh too.
+  of volumes can replace them without telling the part. The load left them out before, or was zero, or went to another
+  face or curve on a partitioned mesh. That holds for a part that is itself a face or a curve too. Name the target with
+  a physical group or a label. Gravity and volume loads on such a part work, on a partitioned mesh too.
+- **The direction of a normal load can still change after `partition()`**, on a face with a solid on both sides and on a
+  curved face whose mean normal is close to zero, such as the whole wall of a cylinder.
+  `g.loads.surface.force_resultant_center_mass(normal=True)` and `g.displacements.surface(normal=True)` do not warn
+  then. Give them the vector.
 - `fem.nodes.select((dim, tag))` and `fem.elements.select((dim, tag))` gave nothing on a partitioned mesh, and
   `fem.elements.select("part")` did not find the part, or found only elements of another one.
 - **A target with no mesh nodes or elements to take the load now raises** a `ValueError` that names it, for example a

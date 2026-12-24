@@ -655,6 +655,85 @@ def test_a_part_that_lost_faces_and_curves_refuses(g, partition):
         sum(nodes.values())[:3], (0, 0, -1), atol=1e-9)
 
 
+_LOWER, _UPPER = (0, 0, 0, 1, 1, 1), (0, 0, 1, 1, 1, 1)
+#: name -> (the boxes, how they are joined, the entity that the part had,
+#: the partitions that give its tag to an entity of their own)
+REPLACED: dict = {
+    "roof-fragment_all": (
+        (_LOWER, _UPPER), "fragment_all", (2, 12), (1, 2, 6, 16)),
+    "roof-boolean": ((_LOWER, _UPPER), "fragment", (2, 12), (1, 2, 6, 16)),
+    "edge-fragment_all": (
+        (_LOWER, _UPPER), "fragment_all", (1, 24), (1, 2, 6, 16)),
+    "edge-boolean": ((_LOWER, _UPPER), "fragment", (1, 24), (1, 2, 6, 16)),
+    # The one that comes back is a piece of the face, or of the curve, that
+    # replaced the lost one.  It is inside its bounding box.
+    "side-fuse": ((_UPPER, _LOWER), "fuse", (2, 7), (3, 6)),
+    "post-fuse": ((_UPPER, _LOWER), "fuse", (1, 13), (2, 3, 6)),
+}
+
+
+@pytest.mark.parametrize("model, n_parts", [
+    (name, n) for name, row in REPLACED.items() for n in (0, *row[3])])
+def test_a_part_of_a_replaced_face_or_curve_refuses(g, model, n_parts):
+    """The part is the face itself, not a solid with that face.  Its load
+    went to another face, and ``select`` gave the elements of that one."""
+    boxes, how, lost, _ = REPLACED[model]
+    for i, box in enumerate(boxes, 1):
+        g.model.geometry.add_box(*box)
+        g.parts.register(f"solid{i}", [(3, i)])
+    g.parts.register("it", [lost])
+    if how == "fragment_all":
+        g.parts.fragment_all(dim=3)
+    else:
+        getattr(g.model.boolean, how)([1], [2], dim=3)
+    assert lost not in gmsh.model.getEntities()
+    g.mesh.sizing.set_global_size(0.4)
+    g.mesh.generation.generate(dim=3)
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+        assert lost in gmsh.model.getEntities()
+        text = {1: "Curves", 2: "Surfaces"}[lost[0]] + (
+            rf" \[{lost[1]}\] come from partition\(\)")
+    else:
+        text = {1: "Curve", 2: "Surface"}[lost[0]] + (
+            f" {lost[1]} is not in the model")
+    for name in {1: ("line-tributary", "line-consistent", "line-element",
+                     "line-varying-element"),
+                 2: ("surface.traction-tributary", "surface.pressure-element",
+                     "surface.shear-consistent",
+                     "displacements.surface-normal")}[lost[0]]:
+        with pytest.raises(ValueError, match=f"^Target 'it': {text}"):
+            _resolve(g, name, {"target": "it"})
+    g.loads.load_defs.clear()
+    g.displacements.disp_defs.clear()
+    fem = g.mesh.queries.get_fem_data(dim=None)
+    with pytest.raises(KeyError):
+        fem.elements.select("it")
+
+
+@pytest.mark.parametrize("n_parts", (0, 1, 2, 6))
+def test_a_part_of_faces_that_lost_some_refuses(g, n_parts):
+    """``select`` gives the elements of those that are left, as on a plain
+    mesh."""
+    for i, box in enumerate((_LOWER, _UPPER), 1):
+        g.model.geometry.add_box(*box)
+        g.parts.register(f"solid{i}", [(3, i)])
+    g.parts.register("skin", gmsh.model.getBoundary([(3, 2)], oriented=False))
+    g.parts.fragment_all(dim=3)
+    left = [(2, t) for t in g.parts.get("skin").entities[2]
+            if (2, t) in gmsh.model.getEntities()]
+    g.mesh.sizing.set_global_size(0.4)
+    g.mesh.generation.generate(dim=3)
+    want = _gmsh_elements(left)
+    assert want and len(left) < 6
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+    fem = g.mesh.queries.get_fem_data(dim=None)
+    assert set(fem.elements.select("skin").ids) == want
+    with pytest.raises(ValueError, match="^Target 'skin': Surface"):
+        _resolve(g, "surface.traction-tributary", {"target": "skin"})
+
+
 def test_a_part_registered_after_partition(g):
     """Its group holds the faces and all the partition entities of them."""
     elements = _gmsh_elements(_mesh(g, _hexahedra)["F"])
@@ -671,25 +750,56 @@ def test_a_part_registered_after_partition(g):
     assert set(fem.elements.select("late").ids) == elements
 
 
-def test_a_part_of_partition_entities(g):
-    """Registered as such.  It is not the volume they were cut from."""
-    _mesh(g, _embedded)
-    g.mesh.partitioning.partition(2)
-    pieces = [t for d, t in gmsh.model.getEntities(3) if t != 1]
-    for i, tag in enumerate(pieces):
-        g.parts.register(f"piece{i}", [(3, tag)])
+@pytest.mark.parametrize(
+    "partition", (_metis(1), _metis(2), _metis(6), _scattered(3)),
+    ids=("1", "2", "6", "scattered"))
+@pytest.mark.parametrize("dim, verb", (
+    (3, "gravity"), (2, "surface.traction"), (1, "line")))
+def test_a_part_of_partition_entities(g, partition, dim, verb):
+    """Registered as such.  It is not the volume, the faces or the curves
+    they were cut from."""
+    named = _mesh(g, _embedded)
+    whole = {3: "V", 2: "F", 1: "C"}[dim]
+    size = {3: 1, 2: 6, 1: 12}[dim]
+    partition(g)
+    pieces = [(d, t) for d, t in gmsh.model.getEntities(dim)
+              if (dim, gmsh.model.getParent(d, t)[1]) in named[whole]
+              and gmsh.model.getParent(d, t)[0] == dim]
+    assert pieces
+    for d, t in pieces:
+        g.parts.register(f"piece{t}", [(d, t)])
+    g.parts.delete("lo")
     total = np.zeros(3)
-    for i, tag in enumerate(pieces):
-        own = _gmsh_elements([(3, tag)])
-        name = {"target": f"piece{i}"}
-        assert set(_resolve(g, "gravity-element", name)[1]) == own
-        total += sum(_resolve(g, "gravity-tributary", name)[0].values())[:3]
-    np.testing.assert_allclose(total, (0, 0, -1), atol=1e-9)
+    for piece in pieces:
+        name = {"target": f"piece{piece[1]}"}
+        assert set(_resolve(g, f"{verb}-element", name)[1]) == \
+            _gmsh_elements([piece])
+        total += sum(_resolve(
+            g, f"{verb}-tributary", name)[0].values())[:3]
+    np.testing.assert_allclose(total, (0, 0, -size), atol=1e-9)
     g.loads.load_defs.clear()
     fem = g.mesh.queries.get_fem_data(dim=None)
-    for i, tag in enumerate(pieces):
-        assert set(fem.elements.select(f"piece{i}").ids) == _gmsh_elements(
-            [(3, tag)])
+    for piece in pieces:
+        assert set(fem.elements.select(
+            f"piece{piece[1]}").ids) == _gmsh_elements([piece])
+
+
+def test_a_part_adopted_from_a_partitioned_model(g):
+    """It holds all entities, the cuts between partitions too.  They are not
+    faces of the model."""
+    named = _mesh(g, _embedded)
+    want = _gmsh_elements(gmsh.model.getEntities())
+    faces = _gmsh_elements(named["F"])
+    g.mesh.partitioning.partition(2)
+    g.parts.delete("lo")
+    g.parts.from_model("all")
+    assert _gmsh_elements([
+        (2, t) for t in g.parts.get("all").entities[2]]) > faces
+    assert set(_resolve(g, "surface.traction-element",
+                        {"target": "all"})[1]) == faces
+    g.loads.load_defs.clear()
+    fem = g.mesh.queries.get_fem_data(dim=None)
+    assert set(fem.elements.select("all").ids) == want
 
 
 def test_a_mesh_whose_duplicate_nodes_were_merged(g):

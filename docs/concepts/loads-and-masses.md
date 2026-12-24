@@ -29,8 +29,9 @@ those a physical group, a label or a part.
 
 A target means the same after `g.mesh.partitioning.partition()` as before it:
 the load goes to the nodes and elements of the target, and lines and points
-embedded in a face belong to that face. A target that has no mesh to take the
-load raises an error; it does not give a zero load.
+embedded in a face belong to that face. Only the direction of a normal load can
+change, in [two cases](../api/loads.md#target-identification). A target that
+has no mesh to take the load raises an error; it does not give a zero load.
 
 A typo in a target name doesn't wait until resolution to bite:
 targets are validated when `g.mesh.generation.generate(...)` runs, before

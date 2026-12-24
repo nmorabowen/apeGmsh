@@ -17,7 +17,7 @@ import numpy as np
 from ._element_types import ElementGroup, make_type_info
 from ._fem_extract import (
     extract_raw, extract_physical_groups, extract_labels,
-    extract_partitions, gmsh_model_identity, _source_entity,
+    extract_partitions, gmsh_model_identity,
 )
 from ._group_set import PhysicalGroupSet, LabelSet
 
@@ -512,6 +512,7 @@ def _from_gmsh(
             import gmsh  # local import — gmsh is alive during factory
 
             from apeGmsh.core._target_mesh import TargetMesh
+            from apeGmsh.core.LoadsComposite import entities_of_part
             # Fail loud, mirroring the constraint-path policy above
             # (the same build_node_map call there is deliberately not
             # swallowed): a part-map build failure must surface with
@@ -538,20 +539,11 @@ def _from_gmsh(
             # without them and nobody has selected the part yet.
             #
             # A lost tag can come back as the tag of a partition entity,
-            # somewhere else.  So those do not count by themselves, except
-            # in the highest dimension of the part, where none gets lost.
-            present = set(gmsh.model.getEntities())
+            # somewhere else.  entities_of_part leaves those out too.
             mesh = TargetMesh()
             for label, inst in parts._instances.items():
                 e_ids: set[int] = set()
-                top = max((d for d, ts in inst.entities.items() if ts),
-                          default=0)
-                own = [(int(d), int(t))
-                       for d in sorted(inst.entities.keys(), reverse=True)
-                       for t in inst.entities[d]
-                       if (int(d), int(t)) in present
-                       and (d == top
-                            or _source_entity(int(d), int(t)) == int(t))]
+                own, _ = entities_of_part(inst, mesh)
                 for d, t in mesh.entities(own, f"Part {label!r}", dim=4):
                     _, etags_list, _ = gmsh.model.mesh.getElements(d, t)
                     for arr in etags_list:

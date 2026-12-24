@@ -82,11 +82,27 @@ A load takes the nodes and elements that belong to its target, and the same
 ones after `g.mesh.partitioning.partition()`. The nodes include all those of
 the target's own elements, so lines and points embedded in it count too. This
 holds for `g.displacements` and for `fem.nodes.select` and
-`fem.elements.select` as well. After `g.mesh.editing.crack()` with
-`open_boundary=`, and on a compound surface, a face can also get nodes that
-its elements do not use: check them there. A part given by its name is different for the
+`fem.elements.select` as well. A part given by its name is different for the
 verbs that need only nodes: they take all mesh nodes in the part's bounding
 box.
+
+The **direction** of a normal load can still change after `partition()`, in two
+cases:
+
+- **A face with a solid on both sides**, such as a surface embedded in a solid
+  or the joint between two. The direction comes from the first solid that is
+  found, and that can be another one after `partition()`.
+- **A curved face whose mean normal is close to zero**, such as a whole sphere
+  or the whole wall of a cylinder.
+  `g.loads.surface.force_resultant_center_mass(normal=True)` and
+  `g.displacements.surface(normal=True)` use one mean direction for the
+  target, and there it is only rounding and mesh noise.
+
+Those two verbs then turn **without a warning**. Give them the vector
+(`force=`, `disp_xyz=`) in place of `normal=True`.
+`g.loads.surface.pressure` acts on each element and has no mean direction, so
+only the first case applies to it. It gives a `PressureDirectionWarning` when it
+finds one.
 
 A target with no mesh nodes or elements to take the load raises a
 `ValueError` in `get_fem_data`: a volume when only the 2-D mesh was generated,
@@ -94,8 +110,9 @@ for example, or a line load on a surface tag.
 
 A part can lose curves and faces when a boolean replaces them, for example in
 `g.parts.fragment_all(dim=3)`. A line or surface load on that part raises a
-`ValueError`: name the curves or faces with a physical group or a label.
-Gravity and volume loads need only the volumes, which the part keeps.
+`ValueError`, also if the part is a face or a curve itself: name the curves or
+faces with a physical group or a label. Gravity and volume loads need only the
+volumes, which the part keeps.
 
 An entity of the target may have no elements, although the mesh has its
 dimension: it was never meshed, or it was read from a `.msh` file that does not

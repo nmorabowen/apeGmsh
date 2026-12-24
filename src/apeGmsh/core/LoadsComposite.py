@@ -26,6 +26,7 @@ import numpy as np
 
 if TYPE_CHECKING:
     from apeGmsh._core import apeGmsh as _ApeGmshSession
+    from ._parts_registry import Instance
 
 from apeGmsh._kernel.defs.loads import (
     BodyLoadDef,
@@ -105,6 +106,53 @@ class PressureDirectionWarning(UserWarning):
     Once the direction is checked, silence it with
     ``warnings.filterwarnings("ignore", category=PressureDirectionWarning)``.
     """
+
+
+def entities_of_part(
+    part: "Instance", mesh: TargetMesh,
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """The entities of *part* that are in the model: its own, and foreign ones.
+
+    A boolean updates the entities it takes, not those that bound them, so a
+    part can hold tags that are no longer in the model.  ``partition()`` can
+    give such a tag to an entity of its own, somewhere else: a foreign one.
+
+    A part registered after ``partition()`` does hold partition entities, and
+    lacks nothing.  Two kinds are known.  One has model entities and all that
+    was cut from them, as a physical group does; the model entities say it
+    all.  The other has partition entities only.  Their bounding box is then
+    the one stored when the part was registered, to the last digit.  That of
+    a replaced entity is not: Open CASCADE adds 1e-7 on every side (with
+    ``Geometry.OCCBoundsUseStl`` off, the default), and the box of a partition
+    entity is that of its mesh nodes.  Being inside the stored box is not
+    enough: a partition entity can be a piece of what replaced the entity.
+    Anything else is foreign.
+    """
+    import gmsh
+    from apeGmsh.mesh._fem_extract import _source_entity
+    from ._parts_registry import PartsRegistry
+    held = [(int(d), int(t)) for d in sorted(part.entities, reverse=True)
+            for t in part.entities[d]]
+    present = set(gmsh.model.getEntities())
+    found = [e for e in held if e in present]
+    if not gmsh.model.getNumberOfPartitions():
+        return found, []
+    # -1 for a cut between partitions: it is not a piece of the model
+    source = {(d, t): _source_entity(d, t) for d, t in found}
+    model = [e for e in found if source[e] == e[1]]
+    cut = [e for e in found if source[e] != e[1]]
+    if not cut:
+        return model, []
+    if len(found) == len(held):
+        pieces = [e for e in cut if source[e] != -1]
+        # no entity has dimension 4: this asks for no elements
+        if model and set(mesh.entities(model, "", dim=4)) == {
+                *model, *pieces}:
+            return model, []
+        if not model and pieces == cut \
+                and part.bbox == PartsRegistry._compute_bbox(cut):
+            return cut, []
+    return model, cut
 
 
 class LoadsComposite(_DeclarationsMixin):
@@ -895,8 +943,21 @@ class LoadsComposite(_DeclarationsMixin):
         # fragment_all() replaced.
         own = [(d, t) for d, t in dts if d == dim]
         entities = mesh.entities(own, what, dim)
-        if self._part_can_lose_tags(target, dim):
-            self._refuse_lost_tags(own, what, mesh, dim)
+        part = self._part_of(target)
+        if part is not None:
+            kept, foreign = entities_of_part(part, mesh)
+            strange = sorted(t for d, t in foreign if d == dim)
+            if strange:
+                noun = {1: "Curves", 2: "Surfaces", 3: "Volumes"}[dim]
+                raise ValueError(
+                    f"{what}: {noun} {strange} come from partition(), and the "
+                    f"part does not seem to have been registered with them. "
+                    f"A boolean can replace a curve or a face, for example "
+                    f"fragment_all(dim=3), and partition() can then give its "
+                    f"tag to an entity somewhere else. Give the load a "
+                    f"physical group or a label.")
+            entities = mesh.entities(
+                [e for e in kept if e[0] == dim], what, dim)
         blocks = [
             (t, *block) for d, t in entities
             for block in zip(*gmsh.model.mesh.getElements(d, t))]
@@ -909,46 +970,23 @@ class LoadsComposite(_DeclarationsMixin):
             )
         return blocks
 
-    @staticmethod
-    def _refuse_lost_tags(own, what: str, mesh: TargetMesh, dim: int) -> None:
-        """Raise if a part's entities *own* hold a tag that it has lost.
+    def _part_of(self, target) -> "Instance | None":
+        """The part that *target* names on a partitioned mesh, else ``None``.
 
-        partition() can give the tag of an entity that a boolean replaced to
-        an entity of its own, somewhere else.  On a plain mesh that tag is
-        not in the model, and ``mesh.entities`` raises.  A part registered
-        after partition() does hold partition entities: all of them.
-        """
-        from apeGmsh.mesh._fem_extract import _source_entity
-        source = {(d, t): _source_entity(d, t) for d, t in own}
-        model = [e for e in source if source[e] == e[1]]
-        cut = {e for e in source if source[e] not in (e[1], -1)}
-        if len(model) < len(source) and (
-                cut.union(model) != set(mesh.entities(model, what, dim))):
-            noun = {1: "Curves", 2: "Surfaces", 3: "Volumes"}[dim]
-            raise ValueError(
-                f"{what}: {noun} {sorted(t for _, t in source.keys() - model)} "
-                f"come from partition() and are not the part's. It has lost "
-                f"its own with those tags, for example in fragment_all(dim=3)."
-                f" Give the load a physical group or a label.")
-
-    def _part_can_lose_tags(self, target, dim: int) -> bool:
-        """Whether *target* is a part with entities above dimension *dim*.
-
-        A boolean updates the entities it takes, not what bounds them.  A
-        label or a physical group of the same name comes before the part.
+        A label or a physical group of the same name comes before the part.
         """
         import gmsh
         from .Labels import add_prefix
         parts = getattr(self._parent, "parts", None)
         if not isinstance(target, str) or parts is None \
-                or target not in parts.instances:
-            return False
-        if not any(tags for d, tags in parts.instances[target].entities.items()
-                   if d > dim):
-            return False
+                or target not in parts.instances \
+                or not gmsh.model.getNumberOfPartitions():
+            return None
         names = {gmsh.model.getPhysicalName(d, t)
                  for d, t in gmsh.model.getPhysicalGroups()}
-        return names.isdisjoint((target, add_prefix(target)))
+        if names.isdisjoint((target, add_prefix(target))):
+            return parts.instances[target]
+        return None
 
     @staticmethod
     def _require_nodes(nodes, target):
