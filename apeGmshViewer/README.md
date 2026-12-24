@@ -23,7 +23,7 @@ this directory, then run the `.exe` it writes:
 cd apeGmshViewer
 npm ci
 npm run dist        # writes out/installer/apeGmshViewer Setup <version>.exe
-& ".\out\installer\apeGmshViewer Setup 0.0.1.exe"
+& ".\out\installer\apeGmshViewer Setup 0.1.0.exe"
 ```
 
 To try it without installing, `npm start -- path\to\model.h5` runs it from the
@@ -169,7 +169,17 @@ Then:
   and **fixed** (your min and max) are the other modes, and the scale always
   says which is in use. The colormap, in the Display card, defaults to **jet**
   (or turbo, viridis, plasma, inferno, magma, coolwarm, RdBu_r, RdBu, bwr,
-  seismic, BrBG or Spectral). A
+  seismic, BrBG or Spectral); its menu shows each map as its ramp. **levels**
+  beside it bands the contour into 2 to 64 bands of equal width, each one
+  colour (the lowest band the map's first colour, the highest its last), with
+  a tick on the band edges; 0 is the continuous ramp. **new from current**
+  copies the map shown into an editor: its name, its stops (a position from 0
+  to 1 and a colour each; the end stops stay at 0 and 1), add stop, reverse.
+  The model draws the map as you edit it. **save** keeps it under **Yours** in
+  this profile's maps (localStorage, never a file), where **edit** reopens
+  it. A map you made is carried by the view itself, so it stays drawn after
+  you delete it from the list; a render spec names built-in maps only, so a
+  snapshot of the view says so and names jet. A
   node the field does not record (not in its `_ids`, or NaN) is **no data**,
   in the grey the legend names: every face or line that touches it is drawn
   in it, never as zero and never blended from its neighbours. The file
@@ -239,10 +249,12 @@ through Node's type stripping; nothing is compiled for the tests).
 | `npm ci` | install the exact pinned dependencies from `package-lock.json` |
 | `npm run typecheck` | `tsc` over `src/` and `test/` |
 | `npm test` | reader, chain resolution, mesh and navigation tests, on the fixture and on synthetic files |
+| `node scripts/mutate.ts --count 8 --since origin/main` | whether the tests catch bugs: it breaks the source one place at a time, your changed lines first, and names each bug no test noticed. It edits `src/` in place, so commit first. `viewer-mutation.yml` runs it every night; `test/planted.json` holds the known bugs the tests must always catch |
 | `npm start -- <model.h5>` | open the app on a file; without a file, drop one on the window |
 | `npm run measure -- <model.h5> [--uncapped]` | print one [MEASUREMENTS.md](MEASUREMENTS.md) row; `--uncapped` lifts the vsync cap and prints the throughput row; with a `<stem>.results.h5` beside the model, also the contour scrub row (V4c1) and the same scrub with the deformed shape on (V4d); the deformed scrub with six section planes cutting and their gizmos drawn (V4e1, V4e2) goes to the result JSON as `clip`, and the same scrub with the six planes capped (V4e3) as `caps` (no row is printed for either); with a `<stem>.ladruno` beside the model, also the `.ladruno` read row: index time and one-step read time with the dataset's chunks and filters, and the same for `<stem>.results.h5` of the same run when it exists (V4L-c) |
 | `npm run capture -- <model.h5> <out.png> [--pick=<OpenSees type>]` | write a still from a hidden window, with a beam selected (or an element of the `--pick` type); a second still `<out>.chain-end.png` when the chain is taller than the window; `<out>.framed.png`, `<out>.groups.png` and `<out>.role.png`; one `<out>.window-<kind>.png` per model-definition window; and, when the model has a `<stem>.results.h5` beside it, one `<out>.results-<i>-<stage>.png` per results stage at its last step, then the contour stills `<out>.contour-<n>-<what>.png` (the scan running, its first and last step, one component, and 1280 px), then the deformed-shape stills `<out>.deform-<n>-<what>.png` (scale 1 and 10 with the ghost, with a contour, two staged views, and 1280 px), then the element-contour stills, then the section-plane stills `<out>.clip-<n>-<what>.png` (before, one plane cutting a solid hollow, a corner cut, flip, an offset, Custom, six planes, a 7th refused, a click that misses cut-away geometry and the same click with the cuts off, the deformed contoured model cut at two steps, and 1280 px), then the plane-gizmo stills `<out>.gizmo-<n>-<what>.png` (one plane, three planes, mid-drag, rotated, and a legend over a gizmo taking the press), and the cut-face stills `<out>.caps-<n>-<what>.png`, taken before the section-plane stills (a flat-fill cap, the cap carrying the contour, two planes trimming each other's caps, a deformed step, and the caps off; on a mesh with no volumetric cell, one still of the panel saying it gets no cap), then, on a stage that records a crack pattern, the crack stills `<out>.cracks-<n>-<what>.png` (every crack, iso; the side view, edge-on, faces hidden; a minimum opening; and deformed), and, on a model that declares beam hinges, the hinge stills `<out>.hinges-<n>-<what>.png` (the markers on the model; then, when a stage records `hingeSummary`, by rotation, by moment/capacity, and at the middle step) |
 | `npm run profile -- <model.h5> [--scenarios=a,b] [--reps=5] [--out=<dir>]` | drive a real window over the DevTools protocol through named scenarios (load, orbit, store events, results, contour, scrub, field switches, deformed, frame-by-frame play and slider drag, hover) and write `result.json` and a ranked `summary.md`: per scenario its time, fps, renderer and main CPU profiles with the top functions by self and inclusive time, the GC share and the machine's load, and the cost of one store event per subscriber. A scenario that changed nothing fails the run. Method and findings: [MEASUREMENTS.md](MEASUREMENTS.md#profiler-npm-run-profile) |
+| `node scripts/replayBug.ts <file.apebug.json> [--model=<model.h5>] [--results=<results>] [--png=<out.png>]` | replay a saved bug in Node and say what goes wrong (see [When something looks wrong](#when-something-looks-wrong)); exit code 0 when nothing is found, 1 when something is, 2 when it cannot be replayed, 3 for leads only |
 | `npm run dist` | build the Windows installer into `out/installer/` (see [Install](#install-windows)) |
 
 ## Layout
@@ -256,9 +268,23 @@ through Node's type stripping; nothing is compiled for the tests).
 | `src/main/` | the Electron main process (file reads, measurement, capture) and the preload bridge; `pairing.ts` (the set of a stem), `session.ts` (the open set), `watch.ts` (watch the set), `source.ts` (go to source), `zones.ts` (reads `/geometry`, `/provenance`, the model's `/meta/lineage` and its `/sequence` element tags for the renderer) and `results.ts` (the open results file: its index, then one step at a time) |
 | `src/panels/windows/` | the model-definition windows: `registry.ts` (one view per `WindowKind`), `frame.ts` (the Windows menu and the open windows, driven by `openWindow` / `closeWindow`) and one pure `(state) → DOM` view per kind, `<kind>.ts` |
 | `src/renderer/` | the three.js viewport, the panels and the page; `navigation.ts` is the Z-up turntable camera, and `bindings.ts` is the only table of mouse and key bindings (left-click selects, right-drag orbits about the point under the cursor, middle-drag or shift + right-drag pans, the wheel zooms to the cursor, `F` fits) |
-| `scripts/` | `build.mjs` (esbuild bundles), `launch.mjs` (starts Electron in a mode) and `profile.ts` (`npm run profile`; its pure half, `profile/analyze.ts`, is tested in `test/profile/`) |
+| `scripts/` | `build.mjs` (esbuild bundles), `launch.mjs` (starts Electron in a mode), `replayBug.ts` (replays a saved bug) and `profile.ts` (`npm run profile`; its pure half, `profile/analyze.ts`, is tested in `test/profile/`) |
 | `fixtures/` | a small committed `model.h5` with beams; its README names the command that made it |
 | `screenshots/` | stills for the maintainer to approve |
+
+## When something looks wrong
+
+Press **Save bug** in the header (or Ctrl+Shift+B, which works with no model open too) and choose where the
+`.apebug.json` goes. It holds which files were open, what you did since the model was opened, the errors the window
+caught, and a picture of the window. It names your files and groups, and the picture shows the model: the app sends it
+nowhere, so think before you pass it on.
+
+`node scripts/replayBug.ts <file>` does the same things again without a window and reports what goes wrong. It
+prints what was done, what it found (a sentence per layer, then where), the leads, what it compared, and what it cannot
+see (the GPU, the real window, the panels). A lead is a layer that looks wrong and is not proven to be, such as hinges that
+stay when the shape moves: look there first. Finding nothing does not say the window was right: look at the picture
+(`--png=`). Run it on the commit that saved the bug; it warns when the checkout is another. When the files are somewhere
+else, name them with `--model=` and `--results=`. A fixed bug can be kept as a test: see `test/replay/bugs/README.md`.
 
 ## How the app reads a model
 

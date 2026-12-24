@@ -2,8 +2,7 @@
 
 The 62 symbols of the step-1 parity table: 22 module-level names (the 16
 ``apeGmsh.rebar`` exports, 3 ``rebar._geometry`` helpers, 3 composite-module
-names reached through both the new home and the ``core.RebarComposite``
-facade) and 40 members (27 detailing, 13 on ``g.rebar``). Each member's
+names) and 40 members (27 detailing, 13 on ``g.rebar``). Each member's
 parameter names are frozen, so deleting a method or renaming a keyword fails
 here. Plus smoke tests for the three that had none: ``g.rebar.stirrup``,
 ``g.rebar.validate_pre_mesh`` and ``BarCatalog.to_inches``.
@@ -26,7 +25,6 @@ PACKAGE_ALL = frozenset({
 })
 GEOMETRY = ("bend_plane", "hook_primitives", "outward_tangent")
 COMPOSITE_NAMES = ("RebarComposite", "RebarMember", "RebarPlacement")
-COMPOSITE_PATHS = ("apeGmsh.rebar._composite", "apeGmsh.core.RebarComposite")
 
 # (class, member) -> parameter names after self; None = a property.
 DETAILING = {
@@ -115,12 +113,10 @@ def test_geometry_helpers() -> None:
         assert callable(getattr(geo, name))
 
 
-@pytest.mark.parametrize("path", COMPOSITE_PATHS)
-def test_composite_names_from_both_paths(path: str) -> None:
-    mod = importlib.import_module(path)
+def test_composite_names() -> None:
     home = importlib.import_module("apeGmsh.rebar._composite")
     for name in COMPOSITE_NAMES:
-        assert getattr(mod, name) is getattr(home, name)
+        assert getattr(home, name) is not None
 
 
 @pytest.mark.parametrize(("cls", "member"), sorted(DETAILING))
@@ -140,10 +136,9 @@ def test_composite_method(method: str) -> None:
 
 
 def test_session_rebar_is_the_moved_class() -> None:
-    from apeGmsh.core.RebarComposite import RebarComposite as Facade
     from apeGmsh.rebar._composite import RebarComposite
     with apeGmsh(model_name="rebar_surface") as g:
-        assert type(g.rebar) is RebarComposite is Facade
+        assert type(g.rebar) is RebarComposite
         assert g.rebar.placements == []
 
 

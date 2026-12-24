@@ -55,8 +55,7 @@ reproduce.
 pip install "apeGmsh[all] @ git+https://github.com/nmorabowen/apeGmsh.git@main"
 ```
 
-The `[all]` extra pulls in everything you need for this tutorial, including the
-web viewer. You also need **OpenSees** — apeGmsh drives it through
+The `[all]` extra pulls in everything you need for this tutorial. You also need **OpenSees** — apeGmsh drives it through
 [openseespy](https://pypi.org/project/openseespy/), which `[all]` installs for
 you. (Not on PyPI yet — the line installs from the repo.) If you only want the
 modelling core, drop the `[all]`, but
@@ -377,20 +376,20 @@ your physical-group names.
 ## See it
 
 ```python
-results.show_web()
+fem.viewer()          # the model: mesh, groups, the tip load and the fixed base
+results.viewer()      # the run, when it was recorded as run.ladruno
 ```
 
-`results.show_web()` launches the **notebook-safe** web viewer — an interactive
-3-D view of the deformed shape, right in your Jupyter output cell. Use this one
-in notebooks.
-
-!!! warning "Don't pass `blocking=True` in a notebook"
-    `results.viewer()` defaults to `blocking=None` (auto): scripts get
-    the in-process Qt window; a Jupyter / VS Code kernel spawns a
-    subprocess. An **explicit**
-    `blocking=True` still runs a native VTK + Qt event loop that
-    **crashes the kernel**. In a notebook, `results.show_web()` is the
-    interactive choice.
+Both calls open **apeGmshViewer**, the desktop app apeGmsh uses for every
+picture. It is a separate window in its own process, so the call returns
+at once and a notebook kernel keeps running. `fem.viewer()` works on any
+build. `results.viewer()` needs the run recorded as a `.ladruno`, which
+the Ladruno fork writes; on pip openseespy the route recorded classic
+files, so you look at the model in the app and read the numbers, as you
+just did, in Python. The app is Windows-only for now and installs once,
+on its own: [Open a model or a run in
+apeGmshViewer](../how-to/view-in-apegmshviewer.md) has the install and
+what each picture needs the script to declare.
 
 ## What you just learned
 
@@ -407,8 +406,8 @@ In one short script you ran the entire apeGmsh spine:
 - **Record → `Results` → read by name.** `spec.emit_default(...)` records
   the solve on the route your build supports; `run.results()` reads it back;
   `results.nodes.get(pg=...)` pulls displacements out by physical-group name.
-- **`show_web()` for the picture**, and it's the kernel-safe choice in
-  notebooks.
+- **apeGmshViewer for the picture.** `fem.viewer()` and
+  `results.viewer()` open the files the run wrote in a separate app.
 
 And the model *checks out* — 6.75 mm, exactly `PL³/3EI`.
 
@@ -421,7 +420,7 @@ And the model *checks out* — 6.75 mm, exactly `PL³/3EI`.
   loads/masses/sections *composites*: declare a distributed load once and let
   apeGmsh resolve the tributary work for you.
 - **[Save, reload, view](save-reload-view.md)** — persist a model to disk and
-  reopen it, and the full notebook-safe results loop.
+  reopen it, and the full results loop.
 - **[Core mental model](../concepts/mental-model.md)** — the six ideas behind
   everything you just did, on one page.
 

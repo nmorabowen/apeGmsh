@@ -2,7 +2,7 @@
 // Not re-exported by src/state/types.ts, which exports only the whole union.
 
 import type { ContourCmap } from "../contour.ts";
-import type { HingesState, LoadsColorBy, PrincipalHead, ReactionComponent, SpringsState } from "../overlays.ts";
+import type { AemCrackField, HingesState, LoadsColorBy, PrincipalHead, ReactionComponent, SpringsState } from "../overlays.ts";
 
 export type OverlaysEvent =
   /** The Display card's BC toggle */
@@ -10,13 +10,13 @@ export type OverlaysEvent =
   /** The Principal card's controls */
   | { type: "setPrincipal"; on?: boolean; field?: string | null; show?: readonly [boolean, boolean, boolean]; head?: PrincipalHead; cmap?: ContourCmap; scale?: number; headSize?: number; thin?: boolean }
   /** The Cracks card's controls */
-  | { type: "setCracks"; on?: boolean; minOpening?: number; cmap?: ContourCmap; scale?: number; face?: "both" | "plus" | "minus"; style?: "lines" | "ticks" }
+  | { type: "setCracks"; on?: boolean; minOpening?: number; minDamage?: number; aemField?: AemCrackField; cmap?: ContourCmap; scale?: number; face?: "both" | "plus" | "minus"; style?: "lines" | "ticks"; notice?: string | null }
   /** The Reactions card's controls */
   | { type: "setReactions"; on?: boolean; scale?: number; headSize?: number; colorBy?: LoadsColorBy; thin?: boolean; component?: ReactionComponent; allNodes?: boolean; forces?: boolean; moments?: boolean }
   /** The Hinges card's controls; `history` and `notice` are set by the effects */
   | ({ type: "setHinges" } & Partial<HingesState>)
   /** The Springs card's controls; `notice` is set by the effects when the step's springs' read fails */
-  | { type: "setSprings"; on?: boolean; scale?: number; headSize?: number; colorBy?: SpringsState["colorBy"]; thin?: boolean; component?: ReactionComponent; notice?: string | null }
+  | { type: "setSprings"; on?: boolean; scale?: number; headSize?: number; colorBy?: SpringsState["colorBy"]; thin?: boolean; component?: ReactionComponent; notice?: string | null; unjoined?: number }
   /** The Vectors card's controls (`field` null: the stage's first vector field) */
   | { type: "setVectors"; on?: boolean; field?: string | null; scale?: number; headSize?: number; colorBy?: LoadsColorBy; thin?: boolean; component?: ReactionComponent }
   /** 3-D structural loading and prescribed-SP visualization controls */

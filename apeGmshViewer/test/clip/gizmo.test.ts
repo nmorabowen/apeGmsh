@@ -16,24 +16,36 @@
 //   plane deleted mid-drag ends it; a raise ends it; a degenerate pose is refused;
 // - G-PICK: a click through the quad picks the model under it, and no scene
 //   raycast ever hits a gizmo.
+//
+// ADR 0143 S1b (D5) changed what a press can grab, so the tests that pressed
+// the quad press the arrow's shaft now, and the ones that pressed the cone
+// tip press the knob (criterion 4, 5); a press on the plane's interior is the
+// model's (criterion 8); "edit" is exclusive and the footer is "Show traces"
+// (criterion 11), so the eye and footer tests follow the new rules. The
+// gestures' maths (G-DRAG, G-ROTATE) and the event seams are unchanged.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as THREE from "three";
 import { planeRows } from "../../src/panels/planes.ts";
 import { SectionClip } from "../../src/renderer/clip.ts";
-import { axisParam, gizmoGeometry, GizmoInteractor, PlaneGizmos, rayHit, tipPoint, type GizmoGeometry } from "../../src/renderer/gizmo.ts";
+import { axisParam, gizmoGeometry, GizmoInteractor, HANDLE, PlaneGizmos, type GizmoGeometry, type HandleLayout } from "../../src/renderer/gizmo.ts";
+import { BuildingMarks } from "../../src/renderer/buildingMarks.ts";
 import type { Navigator } from "../../src/renderer/navigation.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
-import { gizmoPlanes, type Box } from "../../src/state/clip.ts";
+import type { Box } from "../../src/state/clip.ts";
 import { initialState, reduce } from "../../src/state/reduce.ts";
 import type { ClipPlane, Event, MeshInfo, State } from "../../src/state/types.ts";
+
+/** The planes in edit (at most one: criterion 11). */
+const gizmoPlanes = (c: State["clip"]): ClipPlane[] => c.planes.filter((p) => p.gizmo);
 
 const proto = Viewport.prototype as unknown as {
   renderNow(this: unknown): void;
   wireInput(this: unknown): { gizmo: GizmoInteractor; nav: Navigator };
   syncGizmos(this: unknown, s: State, prev: State | null): void;
+  gizmoView: unknown;
   aim: unknown;
   selectAt: unknown;
   pickAt: unknown;
@@ -133,6 +145,10 @@ interface Rig {
   nav: Navigator;
   picks: [number, number][];
   geom: (id?: string) => GizmoGeometry;
+  /** the plane's handles on screen, shown or not */
+  lay: (id?: string) => HandleLayout;
+  /** a world point on the shaft, `k` of the arrow's world length from the anchor (its axis parameter is k · 48 · perPx) */
+  shaft: (k?: number, id?: string) => number[];
   at: (p: readonly number[]) => [number, number];
   send: (type: string, x: number, y: number, extra?: { button?: number; shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean }) => globalThis.Event;
   /** Put the state on the geometry phase (or back), through the viewport's own syncGizmos. */
@@ -155,15 +171,20 @@ function rig(s0: State, camPos: readonly number[], box: Box = BOX, chrome: ((x: 
   g.document = { elementFromPoint: (x: number, y: number) => (chrome?.(x, y) ? legend : canvas) };
   const receiver: Record<string, unknown> = {
     renderer: { domElement: canvas },
+    // The viewport's host (renderer/viewportHost.ts): the navigator's key target.
+    page: { keys: g.window },
     raycaster: new THREE.Raycaster(),
     camera,
     gizmos,
     store,
     geometryInfo: null,
     aim: proto.aim,
+    gizmoView: proto.gizmoView,
     selectAt: proto.selectAt,
-    // V4e3: a release re-settles the caps (test/clip/caps.test.ts drives the real one).
-    settleCaps: () => {},
+    // V4e3: a release re-syncs the layers, the caps among them (test/clip/caps.test.ts drives the real one).
+    syncLayers: () => {},
+    // ADR 0145 D4: that re-sync is one pass of the scheduler (a pass that only runs its writes here).
+    frames: { pass: (writes: () => unknown) => writes() },
     pickAt: (x: number, y: number) => {
       picks.push([x, y]);
       return null;
@@ -192,6 +213,11 @@ function rig(s0: State, camPos: readonly number[], box: Box = BOX, chrome: ((x: 
   return {
     store, canvas, camera, gizmos, gizmo, nav, picks, receiver,
     geom: (id = "plane-1") => gizmos.geometries().get(id)!,
+    lay: (id = "plane-1") => gizmos.layoutOf(id, { camera, width: W, height: W })!,
+    shaft: (k = 0.3, id = "plane-1") => {
+      const l = gizmos.layoutOf(id, { camera, width: W, height: W })!;
+      return add(l.anchor, gizmos.geometries().get(id)!.direction, k * HANDLE.arrow * l.perPx);
+    },
     at: (p) => pixel(camera, p),
     send: (type, x, y, extra) => {
       const e = pointer(type, x, y, extra);
@@ -211,52 +237,63 @@ const near = (a: number, b: number, tol: number, what: string) => assert.ok(Math
 
 // ---- G-EXEMPT ------------------------------------------------------------------
 
-test("G-EXEMPT: renderNow cuts the model and never a gizmo, by its own plane or another", () => {
+test("G-EXEMPT: renderNow cuts the model and never a trace or a fill, by its own plane or another", () => {
   const s = stateWith(BOX, { normal: [0, 0, 1] }, { normal: [1, 0, 0] });
   const clip = new SectionClip();
   clip.sync(s.clip);
   const gizmos = new PlaneGizmos();
-  gizmos.sync(gizmoPlanes(s.clip), BOX);
+  gizmos.sync(s.clip, BOX);
   assert.equal(gizmos.count, 2);
   const scene = new THREE.Scene();
   const model = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial());
   scene.add(model, gizmos.root);
+  const camera = cameraAt([1, -5, 4], [1, 1, 1]);
+  const huds: THREE.Scene[] = [];
   const receiver = {
-    clip, scene, camera: new THREE.PerspectiveCamera(),
-    renderer: { render: () => {} }, highlight: new THREE.Group(), halo: { pulsing: false, render: () => {} }, lastRenderMs: 0, requestRender: () => {},
+    clip, scene, camera, gizmos, marks: new BuildingMarks(),
+    gizmoView: () => ({ camera, width: W, height: W, left: 0, top: 0 }),
+    renderer: { render: (sc: THREE.Scene) => sc === gizmos.hud && huds.push(sc), autoClear: true, clearDepth: () => {} },
+    highlight: { shows: false }, halo: { pulsing: false, render: () => {} }, lastRenderMs: 0, requestRender: () => {},
+    frames: { drawn: () => {} },
   };
   proto.renderNow.call(receiver);
   assert.equal((model.material as THREE.Material).clippingPlanes, clip.planes, "the model is cut");
   assert.equal(clip.planes.length, 2);
+  assert.equal(huds.length, 1, "the handles (plane-2 in edit) are drawn over the frame, in their own scene");
   const gizmoMaterials: THREE.Material[] = [];
   gizmos.root.traverse((o) => {
     const m = (o as THREE.Mesh).material as THREE.Material | undefined;
     if (m) gizmoMaterials.push(m);
   });
-  assert.ok(gizmoMaterials.length >= 8, "two gizmos: quad, outline, shaft and cone each");
-  for (const m of gizmoMaterials) assert.ok(!m.clippingPlanes?.length, "no plane cuts a gizmo material");
+  assert.ok(gizmoMaterials.length >= 4, "two planes: trace and fill each");
+  for (const m of gizmoMaterials) assert.ok(!m.clippingPlanes?.length, "no plane cuts a trace or a fill");
   // A plane moved and a third one added: still exempt (the stamp runs every frame).
   let s2 = reduce(s, { type: "setClipOffset", id: "plane-1", offset: 0.5 });
   s2 = reduce(s2, { type: "addClipPlane", normal: [0, 1, 0] });
   clip.sync(s2.clip);
-  gizmos.sync(gizmoPlanes(s2.clip), BOX);
+  gizmos.sync(s2.clip, BOX);
   proto.renderNow.call(receiver);
   gizmos.root.traverse((o) => {
     const m = (o as THREE.Mesh).material as THREE.Material | undefined;
-    if (m) assert.ok(!m.clippingPlanes?.length, "after a plane change and a new gizmo, still not cut");
+    if (m) assert.ok(!m.clippingPlanes?.length, "after a plane change and a new plane, still not cut");
   });
   assert.equal((model.material as THREE.Material).clippingPlanes!.length, 3);
 });
 
 // ---- geometry -------------------------------------------------------------------
 
-test("geometry: the quad centre sits on the plane and the quad spans the box's cross-section", () => {
+test("geometry: the anchor sits on the plane and the trace is the grown box's section", () => {
   const box: Box = { lo: [10, 20, 30], hi: [14, 22, 31] };
   const s = stateWith(box, { normal: [0, 0, 1], offset: 30.25 });
   const g = gizmoGeometry(s.clip.planes[0]!, box);
   assert.deepEqual(g.centre, [12, 21, 30.25]);
-  near(g.halfU * 2, 4 * 1.06, 1e-9, "the quad reaches past the box along x");
-  near(g.halfV * 2, 2 * 1.06, 1e-9, "and along y");
+  const grow = 0.01 * Math.hypot(4, 2, 1);
+  assert.equal(g.trace.length, 4, "a Z plane through a box: a rectangle");
+  for (const p of g.trace) {
+    near(Math.abs(p[0] - 12), 2 + grow, 1e-9, "the trace reaches 1 % of the diagonal past the box along x");
+    near(Math.abs(p[1] - 21), 1 + grow, 1e-9, "and along y");
+    near(p[2], 30.25, 1e-12, "on the plane");
+  }
   const flipped = gizmoGeometry({ ...s.clip.planes[0]!, flipped: true }, box);
   assert.deepEqual(flipped.direction, [-0, -0, -1], "a flipped plane's arrow points at the kept side");
   assert.deepEqual(flipped.normal, [0, 0, 1], "and drags along the stored normal");
@@ -275,42 +312,44 @@ test("G-MISS: a press off every gizmo is not touched: the navigator takes it, an
   assert.deepEqual(r.store.log.map((e) => e.type), ["clearSelection"], "the click's pick (a miss here) and no plane event");
 });
 
-test("G-HIT: a press on the quad starts a translate, on the tip a rotate; the navigator never sees either", () => {
+test("G-HIT: a press on the shaft starts a translate, on the knob a rotate; inside the trace it is the model's (criterion 8)", () => {
   const r = rig(stateWith(BOX, { normal: [0, 0, 1] }), [1, -5, 4]);
-  const g = r.geom();
-  const [qx, qy] = r.at(add(g.centre, g.u, 0.6));
-  assert.equal(r.gizmos.hit({ origin: r.camera.position.toArray(), direction: new THREE.Vector3(...add(g.centre, g.u, 0.6)).sub(r.camera.position).toArray() })?.mode, "translate");
+  const [qx, qy] = r.at(r.shaft());
   const e = r.send("pointerdown", qx, qy);
   assert.equal(e.defaultPrevented, true, "claimed");
   assert.equal(r.gizmo.mode, "translate");
   assert.equal(r.nav.dragging, false, "the navigator never saw the press");
   r.send("pointerup", qx, qy);
-  const [tx, ty] = r.at(tipPoint(g));
-  r.send("pointerdown", tx, ty);
-  assert.equal(r.gizmo.mode, "rotate", "the tip is the rotate handle");
+  const [kx, ky] = r.lay().knobPx;
+  r.send("pointerdown", kx, ky);
+  assert.equal(r.gizmo.mode, "rotate", "the knob is the rotate handle");
   assert.equal(r.nav.dragging, false);
+  r.send("pointerup", kx, ky);
+  // Where the quad was: inside the trace, away from the handles. No quad, so nothing of the plane to grab.
+  const [ix, iy] = r.at(add(r.geom().centre, [1, 0, 0], 0.6));
+  const p = r.send("pointerdown", ix, iy);
+  assert.equal(p.defaultPrevented, false, "the plane's interior is not claimed");
+  assert.equal(r.gizmo.dragging, false);
+  assert.equal(r.nav.dragging, true, "the navigator (the pick) takes it");
 });
 
-test("G-HIT: Shift over a gizmo, a closed eye and the footer toggle off each leave the press to the navigator", () => {
+test("G-HIT: Shift over a handle, and edit off, each leave the press to the navigator; Show traces off keeps the edit plane's handles", () => {
   const r = rig(stateWith(BOX, { normal: [0, 0, 1] }), [1, -5, 4]);
-  const [x, y] = r.at(add(r.geom().centre, r.geom().u, 0.6));
+  const [x, y] = r.at(r.shaft());
   r.send("pointerdown", x, y, { shiftKey: true });
   assert.equal(r.gizmo.dragging, false, "Shift: not taken");
   assert.equal(r.nav.dragging, true);
   r.send("pointerup", x, y);
   r.store.dispatch({ type: "setClipGizmo", id: "plane-1", visible: false });
   r.send("pointerdown", x, y);
-  assert.equal(r.gizmo.dragging, false, "eye closed: no gizmo, no hit");
-  assert.equal(r.gizmos.count, 0);
+  assert.equal(r.gizmo.dragging, false, "edit off: no handles, no hit");
+  assert.equal(r.gizmos.handleCount, 0);
+  assert.equal(r.gizmos.count, 1, "the trace stays");
   r.send("pointerup", x, y);
   r.store.dispatch({ type: "setClipGizmo", id: "plane-1", visible: true });
   r.store.dispatch({ type: "setShowGizmos", on: false });
   r.send("pointerdown", x, y);
-  assert.equal(r.gizmo.dragging, false, "footer toggle off: no hit");
-  r.send("pointerup", x, y);
-  r.store.dispatch({ type: "setShowGizmos", on: true });
-  r.send("pointerdown", x, y);
-  assert.equal(r.gizmo.dragging, true, "both on again: the press is the gizmo's");
+  assert.equal(r.gizmo.dragging, true, "Show traces off: the plane in edit keeps its handles (§3.1.3)");
 });
 
 // ---- G-DRAG ----------------------------------------------------------------------
@@ -318,19 +357,21 @@ test("G-HIT: Shift over a gizmo, a closed eye and the footer toggle off each lea
 test("G-DRAG: one setClipOffset per move, the offset following the cursor along the normal; nothing inside the click slop", () => {
   const r = rig(stateWith(BOX, { normal: [0, 0, 1] }), [1, -5, 4]);
   const g = r.geom();
-  const [x0, y0] = r.at(g.centre);
+  const press = r.shaft();
+  const s0 = press[2]! - g.centre[2];
+  const [x0, y0] = r.at(press);
   r.send("pointerdown", x0, y0);
-  assert.equal(r.gizmo.mode, "translate", "the press at the quad centre is a translate (asserted before it is tested)");
+  assert.equal(r.gizmo.mode, "translate", "the press on the shaft is a translate (asserted before it is tested)");
   r.send("pointermove", x0 + 1, y0 - 1);
   assert.equal(r.store.log.length, 0, "inside the click slop: no event");
-  const steps = [0.1, 0.2, 0.3, 0.45, -0.25];
+  const steps = [0.3, 0.4, 0.5, 0.65, -0.25];
   steps.forEach((t, i) => {
     const [x, y] = r.at(add(g.centre, g.normal, t));
     r.send("pointermove", x, y);
     assert.equal(r.store.log.length, i + 1, "exactly one event per move");
     const e = r.store.log.at(-1)!;
     assert.equal(e.type, "setClipOffset");
-    near(r.store.get().clip.planes[0]!.offset, 1 + t, 1e-6, `the offset after a move to centre + ${t} n`);
+    near(r.store.get().clip.planes[0]!.offset, 1 + t - s0, 1e-6, `the offset after a move to centre + ${t} n (the press ${s0} up the shaft)`);
   });
   r.send("pointerup", ...r.at(add(g.centre, g.normal, -0.25)));
   assert.equal(r.gizmo.dragging, false);
@@ -349,25 +390,25 @@ test("G-DRAG: looking nearly along the normal the gain saturates instead of thro
 
 // ---- G-ROTATE --------------------------------------------------------------------
 
-test("G-ROTATE: one setClipPose per move; the plane pivots about the quad centre, not the world origin", () => {
+test("G-ROTATE: one setClipPose per move; the plane pivots about the anchor, not the world origin", () => {
   const box: Box = { lo: [10, 10, 10], hi: [12, 12, 12] };
   const r = rig(stateWith(box, { normal: [0, 0, 1] }), [11, 5, 16], box);
-  const g = r.geom();
-  const c0 = g.centre;
+  const l = r.lay();
+  const c0 = l.anchor;
   assert.deepEqual(c0, [11, 11, 11]);
-  r.send("pointerdown", ...r.at(tipPoint(g)));
-  assert.equal(r.gizmo.mode, "rotate", "the press on the tip is a rotate (asserted before it is tested)");
+  r.send("pointerdown", ...l.knobPx);
+  assert.equal(r.gizmo.mode, "rotate", "the press on the knob is a rotate (asserted before it is tested)");
   const tilts = [0.15, 0.3, 0.5];
   tilts.forEach((a, i) => {
     const want = [0, -Math.sin(a), Math.cos(a)];
-    r.send("pointermove", ...r.at(add(c0, want, g.arrowLen)));
+    r.send("pointermove", ...r.at(add(c0, want, l.knobRadius)));
     assert.equal(r.store.log.length, i + 1, "exactly one event per move");
     assert.equal(r.store.log.at(-1)!.type, "setClipPose", "the normal and the offset in one event");
     const p = r.store.get().clip.planes[0]!;
     for (let k = 0; k < 3; k++) near(p.normal[k]!, want[k]!, 1e-6, `normal[${k}] at tilt ${a}`);
-    near(p.normal[0]! * c0[0] + p.normal[1]! * c0[1] + p.normal[2]! * c0[2] - p.offset, 0, 1e-6, "the press's quad centre stays on the plane");
+    near(p.normal[0]! * c0[0] + p.normal[1]! * c0[1] + p.normal[2]! * c0[2] - p.offset, 0, 1e-6, "the press's anchor stays on the plane");
   });
-  r.send("pointerup", ...r.at(add(c0, [0, -Math.sin(0.5), Math.cos(0.5)], g.arrowLen)));
+  r.send("pointerup", ...r.at(add(c0, [0, -Math.sin(0.5), Math.cos(0.5)], l.knobRadius)));
   assert.ok(!r.store.log.some((e) => e.type === "setClipNormal" || e.type === "setClipOffset"), "never a separate normal and offset pair");
 });
 
@@ -375,11 +416,12 @@ test("G-ROTATE: a flipped plane keeps the arrow on the cursor (the stored normal
   const box: Box = { lo: [10, 10, 10], hi: [12, 12, 12] };
   const r = rig(stateWith(box, { normal: [0, 0, -1], flipped: true }), [11, 5, 16], box);
   const g = r.geom();
+  const l = r.lay();
   assert.deepEqual(g.direction, [-0, -0, 1], "flipped: the arrow points up, at the kept side");
-  r.send("pointerdown", ...r.at(tipPoint(g)));
+  r.send("pointerdown", ...l.knobPx);
   assert.equal(r.gizmo.mode, "rotate");
   const want = [0, -Math.sin(0.3), Math.cos(0.3)];
-  r.send("pointermove", ...r.at(add(g.centre, want, g.arrowLen)));
+  r.send("pointermove", ...r.at(add(l.anchor, want, l.knobRadius)));
   const p = r.store.get().clip.planes[0]!;
   for (let k = 0; k < 3; k++) near(p.normal[k]!, -want[k]!, 1e-6, `stored normal[${k}]`);
   assert.equal(p.flipped, true);
@@ -392,14 +434,15 @@ test("G-ROTATE: a flipped plane keeps the arrow on the cursor (the stored normal
 test("G-EVENTS: a drag released off the canvas applies exactly its moves, and gives the capture back (#1919)", () => {
   const r = rig(stateWith(BOX, { normal: [0, 0, 1] }), [1, -5, 4]);
   const g = r.geom();
-  r.send("pointerdown", ...r.at(g.centre));
+  const s0 = r.shaft()[2]! - g.centre[2];
+  r.send("pointerdown", ...r.at(r.shaft()));
   assert.deepEqual(r.canvas.captures, ["set 1"]);
   r.send("pointermove", ...r.at(add(g.centre, g.normal, 0.2)));
   r.send("pointerleave", 0, 0);
   assert.equal(r.gizmo.dragging, true, "leaving the canvas does not end a captured drag");
   r.send("pointermove", ...r.at(add(g.centre, g.normal, 0.5)));
   assert.equal(r.store.log.length, 2, "the move outside still applies");
-  near(r.store.get().clip.planes[0]!.offset, 1.5, 1e-6, "the pose is the last move's");
+  near(r.store.get().clip.planes[0]!.offset, 1.5 - s0, 1e-6, "the pose is the last move's");
   r.send("pointerup", ...r.at(add(g.centre, g.normal, 0.9)));
   assert.equal(r.gizmo.dragging, false);
   assert.equal(r.store.log.length, 2, "the release adds no pose of its own");
@@ -411,7 +454,7 @@ test("G-EVENTS: pointercancel and a lost capture each end a captured drag", () =
   for (const type of ["pointercancel", "lostpointercapture"]) {
     const r = rig(stateWith(BOX, { normal: [0, 0, 1] }), [1, -5, 4]);
     const g = r.geom();
-    r.send("pointerdown", ...r.at(g.centre));
+    r.send("pointerdown", ...r.at(r.shaft()));
     r.send("pointermove", ...r.at(add(g.centre, g.normal, 0.2)));
     r.send(type, 0, 0);
     assert.equal(r.gizmo.dragging, false, type);
@@ -426,7 +469,8 @@ test("G-EVENTS: without a capture, pointer-leave ends a drag; the moves after it
     throw new Error("InvalidPointerId");
   };
   const g = r.geom();
-  r.send("pointerdown", ...r.at(g.centre));
+  const s0 = r.shaft()[2]! - g.centre[2];
+  r.send("pointerdown", ...r.at(r.shaft()));
   r.send("pointermove", ...r.at(add(g.centre, g.normal, 0.2)));
   assert.equal(r.store.log.length, 1);
   r.send("pointerleave", 0, 0);
@@ -434,21 +478,21 @@ test("G-EVENTS: without a capture, pointer-leave ends a drag; the moves after it
   r.send("pointermove", ...r.at(add(g.centre, g.normal, 0.5)));
   r.send("pointerup", ...r.at(add(g.centre, g.normal, 0.5)));
   assert.equal(r.store.log.length, 1, "no event after the leave");
-  near(r.store.get().clip.planes[0]!.offset, 1.2, 1e-6, "the plane stays where the last move put it");
+  near(r.store.get().clip.planes[0]!.offset, 1.2 - s0, 1e-6, "the plane stays where the last move put it");
 });
 
-test("G-EVENTS: the legend over a gizmo wins the press (chromeAt, through document.elementFromPoint)", () => {
+test("G-EVENTS: the legend over a handle wins the press (chromeAt, through document.elementFromPoint)", () => {
   const s = stateWith(BOX, { normal: [0, 0, 1] });
   const probe = rig(s, [1, -5, 4]);
-  const [x, y] = probe.at(probe.geom().centre);
-  const r = rig(s, [1, -5, 4], BOX, (px, py) => Math.abs(px - x) < 40 && Math.abs(py - y) < 40);
+  const [x, y] = probe.at(probe.shaft());
+  const r = rig(s, [1, -5, 4], BOX, (px, py) => Math.abs(px - x) < 6 && Math.abs(py - y) < 6);
   const e = r.send("pointerdown", x, y);
   assert.equal(e.defaultPrevented, false);
   assert.equal(r.gizmo.dragging, false, "the legend's press is not the gizmo's");
-  // Outside the legend, the same gizmo still takes a press.
+  // Outside the legend, the same plane's knob still takes a press.
   r.send("pointerup", x, y);
-  const [qx, qy] = r.at(add(r.geom().centre, r.geom().u, 0.9));
-  assert.ok(Math.abs(qx - x) >= 40 || Math.abs(qy - y) >= 40, "the second press is outside the legend");
+  const [qx, qy] = r.lay().knobPx;
+  assert.ok(Math.abs(qx - x) >= 6 || Math.abs(qy - y) >= 6, "the second press is outside the legend");
   r.send("pointerdown", qx, qy);
   assert.equal(r.gizmo.dragging, true);
 });
@@ -456,7 +500,7 @@ test("G-EVENTS: the legend over a gizmo wins the press (chromeAt, through docume
 test("seam: a plane deleted mid-drag ends the drag (no event for a plane that is gone)", () => {
   const r = rig(stateWith(BOX, { normal: [0, 0, 1] }), [1, -5, 4]);
   const g = r.geom();
-  r.send("pointerdown", ...r.at(g.centre));
+  r.send("pointerdown", ...r.at(r.shaft()));
   r.store.dispatch({ type: "removeClipPlane", id: "plane-1" });
   const before = r.store.log.length;
   r.send("pointermove", ...r.at(add(g.centre, g.normal, 0.3)));
@@ -464,21 +508,31 @@ test("seam: a plane deleted mid-drag ends the drag (no event for a plane that is
   assert.equal(r.store.log.length, before, "nothing dispatched for the deleted plane");
 });
 
-test("seam: a raise while dispatching a move ends the drag before it propagates", () => {
-  const s = stateWith(BOX, { normal: [0, 0, 1] });
-  const g = gizmoGeometry(s.clip.planes[0]!, BOX);
-  const it = new GizmoInteractor({
+/** A host whose press always lands on `hit`, for the interactor alone. */
+function hostOf(over: Partial<ConstructorParameters<typeof GizmoInteractor>[0]>): ConstructorParameters<typeof GizmoInteractor>[0] {
+  return {
     element: canvasOf(),
     rayAt: () => ({ origin: [1, 1, 5], direction: [0, 0.6, -1] }),
-    hit: () => ({ id: "plane-1", mode: "translate", t: 1 }),
-    geometry: () => g,
+    hit: () => ({ id: "plane-1", mode: "translate", part: "arrow", anchor: [1, 1, 1], radius: 1 }),
+    hover: () => null,
+    leave: () => {},
+    dragging: () => {},
+    plane: () => undefined,
+    dispatch: () => {},
+    chromeAt: () => false,
+    select: () => {},
+    ...over,
+  };
+}
+
+test("seam: a raise while dispatching a move ends the drag before it propagates", () => {
+  const s = stateWith(BOX, { normal: [0, 0, 1] });
+  const it = new GizmoInteractor(hostOf({
     plane: () => s.clip.planes[0],
     dispatch: () => {
       throw new Error("boom");
     },
-    chromeAt: () => false,
-    select: () => {},
-  });
+  }));
   const call = it as unknown as { onDown(e: unknown): void; onMove(e: unknown): void };
   call.onDown(pointer("pointerdown", 100, 100));
   assert.equal(it.dragging, true);
@@ -504,17 +558,14 @@ test("seam: a degenerate rotate is refused by the reducer and the pose is kept",
   // Through the interactor: a ray that cannot place the trackball point (non-finite) reaches the reducer, which refuses it.
   const store = storeOf(s);
   const g = gizmoGeometry(p0, BOX);
-  let ray = { origin: [1, -5, 4], direction: new THREE.Vector3(...tipPoint(g)).sub(new THREE.Vector3(1, -5, 4)).toArray() as number[] };
-  const it = new GizmoInteractor({
-    element: canvasOf(),
+  const knob = add(g.centre, g.direction, 1);
+  let ray = { origin: [1, -5, 4], direction: new THREE.Vector3(...knob).sub(new THREE.Vector3(1, -5, 4)).toArray() as number[] };
+  const it = new GizmoInteractor(hostOf({
     rayAt: () => ray,
-    hit: (q) => (rayHit(g, q)?.mode === "rotate" ? { id: "plane-1", mode: "rotate", t: 1 } : null),
-    geometry: () => g,
+    hit: () => ({ id: "plane-1", mode: "rotate", part: "knob", anchor: g.centre, radius: 1 }),
     plane: (id) => store.get().clip.planes.find((p) => p.id === id),
     dispatch: (e) => store.dispatch(e),
-    chromeAt: () => false,
-    select: () => {},
-  });
+  }));
   const call = it as unknown as { onDown(e: unknown): void; onMove(e: unknown): void };
   call.onDown(pointer("pointerdown", 100, 100));
   assert.equal(it.mode, "rotate");
@@ -525,24 +576,28 @@ test("seam: a degenerate rotate is refused by the reducer and the pose is kept",
   assert.notEqual(store.get().clip.notice, null);
 });
 
-test("panel state: the footer toggle and the eyes decide which planes get a gizmo", () => {
+test("panel state: edit is exclusive (criterion 11), and an inactive plane keeps it", () => {
   let s = stateWith(BOX, { normal: [0, 0, 1] }, { normal: [1, 0, 0] });
-  assert.equal(s.clip.showGizmos, true, "gizmos show by default (the Qt default)");
-  assert.deepEqual(gizmoPlanes(s.clip).map((p: ClipPlane) => p.id), ["plane-1", "plane-2"]);
-  s = reduce(s, { type: "setClipGizmo", id: "plane-1", visible: false });
-  assert.deepEqual(gizmoPlanes(s.clip).map((p) => p.id), ["plane-2"]);
-  assert.deepEqual(planeRows(s.clip.planes, BOX).map((r) => r.gizmo), [false, true], "the rows' eyes");
-  s = reduce(s, { type: "setClipActive", id: "plane-2", active: false });
-  assert.deepEqual(gizmoPlanes(s.clip).map((p) => p.id), ["plane-2"], "an inactive plane keeps its gizmo (move it, then cut)");
+  assert.equal(s.clip.showGizmos, true, "traces show by default");
+  assert.deepEqual(gizmoPlanes(s.clip).map((p: ClipPlane) => p.id), ["plane-2"], "the new plane entered edit; the first left it");
+  s = reduce(s, { type: "setClipGizmo", id: "plane-1", visible: true });
+  assert.deepEqual(gizmoPlanes(s.clip).map((p) => p.id), ["plane-1"], "edit on for plane 1 turns plane 2's off");
+  assert.deepEqual(planeRows(s.clip.planes, BOX).map((r) => r.gizmo), [true, false], "the rows' edit buttons");
+  s = reduce(s, { type: "setClipActive", id: "plane-1", active: false });
+  assert.deepEqual(gizmoPlanes(s.clip).map((p) => p.id), ["plane-1"], "an inactive plane keeps its edit (move it, then cut)");
   s = reduce(s, { type: "setShowGizmos", on: false });
-  assert.deepEqual(gizmoPlanes(s.clip), []);
+  assert.deepEqual(gizmoPlanes(s.clip).map((p) => p.id), ["plane-1"], "Show traces off does not take the plane out of edit");
+  s = reduce(s, { type: "setClipGizmo", id: "plane-1", visible: false });
+  assert.deepEqual(gizmoPlanes(s.clip), [], "edit off for the one in edit: none");
   assert.throws(() => reduce(s, { type: "setClipGizmo", id: "plane-9", visible: true }), /no section plane/);
 });
 
-test("syncGizmos: a hidden gizmo takes no press and moves no plane (geometry phase, eye closed, footer off), and comes back", () => {
+test("syncGizmos: hidden handles take no press and move no plane (geometry phase, edit off), and come back", () => {
   const r = rig(stateWith(BOX, { normal: [0, 0, 1] }), [1, -5, 4]);
   const g = r.geom();
-  const [x, y] = r.at(g.centre);
+  const press = r.shaft();
+  const s0 = press[2]! - g.centre[2];
+  const [x, y] = r.at(press);
   const offset0 = r.store.get().clip.planes[0]!.offset;
   const tryDrag = () => {
     r.send("pointerdown", x, y);
@@ -552,45 +607,46 @@ test("syncGizmos: a hidden gizmo takes no press and moves no plane (geometry pha
     return taken;
   };
   r.phase("geometry");
-  assert.equal(r.gizmos.root.visible, false, "the geometry phase hides the gizmos");
-  assert.equal(tryDrag(), false, "geometry phase: the hidden gizmo takes no press");
+  assert.equal(r.gizmos.root.visible, false, "the geometry phase hides the plane visuals");
+  assert.equal(tryDrag(), false, "geometry phase: the hidden handles take no press");
   assert.equal(r.store.get().clip.planes[0]!.offset, offset0, "and no plane moved");
   r.phase(null);
   assert.equal(r.gizmos.root.visible, true);
   r.store.dispatch({ type: "setClipGizmo", id: "plane-1", visible: false });
-  assert.equal(r.gizmos.count, 0, "the eye closed: syncGizmos drops the gizmo");
-  assert.equal(tryDrag(), false, "eye closed: no press taken");
-  r.store.dispatch({ type: "setClipGizmo", id: "plane-1", visible: true });
+  assert.equal(r.gizmos.handleCount, 0, "edit off: no handles");
+  assert.equal(tryDrag(), false, "edit off: no press taken");
   r.store.dispatch({ type: "setShowGizmos", on: false });
-  assert.equal(r.gizmos.count, 0, "footer off: no gizmo");
-  assert.equal(tryDrag(), false, "footer off: no press taken");
-  assert.equal(r.store.get().clip.planes[0]!.offset, offset0, "no plane moved through any hidden gizmo");
+  assert.equal(r.gizmos.count, 0, "Show traces off and edit off: nothing drawn");
+  assert.equal(r.store.get().clip.planes[0]!.offset, offset0, "no plane moved through any hidden handle");
   r.store.dispatch({ type: "setShowGizmos", on: true });
   r.store.dispatch({ type: "addClipPlane", normal: [1, 0, 0] });
-  assert.equal(r.gizmos.count, 2, "a plane added after load gets its gizmo");
-  assert.equal(tryDrag(), true, "shown again: the press is the gizmo's");
-  near(r.store.get().clip.planes[0]!.offset, offset0 + 0.3, 1e-6, "and the drag moved the plane");
+  assert.equal(r.gizmos.count, 2, "a plane added after load gets its trace");
+  assert.deepEqual([r.gizmos.handleCount, gizmoPlanes(r.store.get().clip)[0]!.id], [1, "plane-2"], "and enters edit");
+  r.store.dispatch({ type: "setClipGizmo", id: "plane-1", visible: true });
+  assert.equal(tryDrag(), true, "in edit again: the press is the handle's");
+  near(r.store.get().clip.planes[0]!.offset, offset0 + 0.3 - s0, 1e-6, "and the drag moved the plane");
   r.store.dispatch({ type: "setClipOffset", id: "plane-1", offset: 1.5 });
-  near(r.geom().centre[2], 1.5, 1e-12, "the gizmo follows an offset typed in the panel");
+  near(r.geom().centre[2], 1.5, 1e-12, "the anchor follows an offset typed in the panel");
 });
 
 test("G-EVENTS: pointercancel mid-drag ends the drag; the next hover move moves no plane", () => {
   const r = rig(stateWith(BOX, { normal: [0, 0, 1] }), [1, -5, 4]);
   const g = r.geom();
-  r.send("pointerdown", ...r.at(g.centre));
+  const s0 = r.shaft()[2]! - g.centre[2];
+  r.send("pointerdown", ...r.at(r.shaft()));
   r.send("pointermove", ...r.at(add(g.centre, g.normal, 0.2)));
   assert.equal(r.store.log.length, 1);
   r.send("pointercancel", 0, 0);
   assert.equal(r.gizmo.dragging, false, "cancel ends the drag");
   r.send("pointermove", ...r.at(add(g.centre, g.normal, 0.5)));
   assert.equal(r.store.log.length, 1, "the hover move after the cancel sends nothing");
-  near(r.store.get().clip.planes[0]!.offset, 1.2, 1e-6, "the plane stays where the last drag move put it");
+  near(r.store.get().clip.planes[0]!.offset, 1.2 - s0, 1e-6, "the plane stays where the last drag move put it");
 });
 
 // ---- G-PICK --------------------------------------------------------------------------
 
-test("G-PICK: a click through the quad picks the model under it; no scene raycast hits a gizmo", () => {
-  // A 2 x 2 face at z = 0.5, under a plane at z = 1 flipped to keep z <= 1 (the face is kept, the quad is above it).
+test("G-PICK: a click on a handle, and one inside the trace, pick the model under them; no scene raycast hits a trace or a fill", () => {
+  // A 2 x 2 face at z = 0.5, under a plane at z = 1 flipped to keep z <= 1 (the face is kept, the plane is above it).
   const blobs = new BlobStore();
   const mesh = {
     center: [1, 1, 1], radius: Math.sqrt(3), elements: ["mesh/element/1"],
@@ -604,40 +660,40 @@ test("G-PICK: a click through the quad picks the model under it; no scene raycas
   const clip = new SectionClip();
   clip.sync(s.clip);
   Object.assign(r.receiver, {
-    blobs, faces, lines: null, clip,
+    blobs, surfaces: { faces }, lines: { lines: null, map: null }, extrudedFrames: { faces: null, triMap: null }, clip,
     drawn: { lineMap: new Int32Array(0), triMap: Int32Array.from([0, 1]), edgeMask: null },
     pickAt: proto.pickAt, pickOf: proto.pickOf, hitAt: proto.hitAt,
     // The click's ID image (ADR 0138 D5) needs WebGL; this stands in for it and names the face.
     idAt: (x: number, y: number) => ({ element: 0, x, y }),
   });
-  const g = r.geom();
-  const target = add(g.centre, g.u, 0.5);
-  const [x, y] = r.at(target);
-  assert.ok(r.gizmos.hit({ origin: r.camera.position.toArray(), direction: new THREE.Vector3(...target).sub(r.camera.position).toArray() }), "the click lands on the quad");
+  // Looking down the normal: the face-on glyph, its knob to screen-right.
+  const l = r.lay();
+  assert.equal(l.faceOn, true, "this camera looks along the normal");
+  const [x, y] = l.knobPx;
   r.send("pointerdown", x, y);
-  assert.equal(r.gizmo.mode, "translate", "the press is the gizmo's");
+  assert.equal(r.gizmo.mode, "rotate", "the press is the knob's");
   r.send("pointerup", x, y);
   const select = r.store.log.find((e) => e.type === "select");
-  assert.ok(select && select.type === "select", "the click went through to the pick");
+  assert.ok(select && select.type === "select", "the click on the knob went through to the pick");
   assert.equal(select.pick.decl, "mesh/element/1");
-  near(select.pick.at![2]!, 0.5, 1e-6, "on the face below the quad, not on the quad");
-  // Shift+click and Ctrl+click through the quad bypass the gizmo drag and dispatch selectAdd via the navigator.
+  near(select.pick.at![2]!, 0.5, 1e-6, "on the face below the plane");
+  // Shift+click and Ctrl+click on a handle bypass the gizmo drag and dispatch selectAdd via the navigator.
   for (const mod of [{ shiftKey: true }, { ctrlKey: true }] as const) {
     r.send("pointerdown", x, y, mod);
     assert.equal(r.gizmo.dragging, false, "modifier click is not claimed by the gizmo");
     r.send("pointerup", x, y, mod);
     const last = r.store.log.at(-1);
-    assert.ok(last && last.type === "selectAdd", "modifier click through the quad dispatches selectAdd");
+    assert.ok(last && last.type === "selectAdd", "modifier click on a handle dispatches selectAdd");
     assert.equal(last.pick.decl, "mesh/element/1");
   }
-  // A scene-wide raycast (what any future pick over the scene would do): the gizmo is never hit.
+  // A scene-wide raycast (what any future pick over the scene would do): no trace or fill is ever hit.
+  const target = add(r.geom().centre, [1, 0, 0], 0.5);
   const scene = new THREE.Scene();
   scene.add(r.gizmos.root, faces);
-  // What a render does first: the gizmo objects at their placed transforms.
   scene.updateMatrixWorld(true);
   const rc = new THREE.Raycaster();
   rc.set(r.camera.position.clone(), new THREE.Vector3(...target).sub(r.camera.position).normalize());
-  assert.deepEqual(rc.intersectObject(r.gizmos.root, true), [], "no gizmo object answers a raycast");
+  assert.deepEqual(rc.intersectObject(r.gizmos.root, true), [], "no trace or fill answers a raycast");
   const hits = rc.intersectObjects(scene.children, true);
-  assert.equal(hits[0]?.object, faces, "the first hit through the quad is the model");
+  assert.equal(hits[0]?.object, faces, "the first hit through the plane is the model");
 });

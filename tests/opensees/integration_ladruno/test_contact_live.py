@@ -149,19 +149,15 @@ def test_contact_h5_roundtrip_then_runs_on_fork(tmp_path) -> None:
     ops.run(wipe=True)  # reloaded contact re-emitted + parsed on the fork
 
 
-def test_mortar_tie_via_deprecated_mortar_alias_runs_on_fork() -> None:
-    # g.constraints.mortar() is a deprecated alias delegating to the fork
-    # ALM-penalty mortar mesh-tie (contact formulation='mortar', tie=True). It
+def test_mortar_tie_runs_on_fork() -> None:
+    # The ALM-penalty mortar mesh-tie (contact formulation='mortar', tie=True)
     # emits `contact … -mortar -epsN auto -tie -outward …`; the fork must parse
     # and register it. tie=True mandates an explicit outward.
-    import warnings
-
-    with apeGmsh(model_name="mortar_tie_alias", verbose=False) as g:
+    with apeGmsh(model_name="mortar_tie", verbose=False) as g:
         _build(g)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", DeprecationWarning)
-            rec_def = g.constraints.mortar("master", "slave",
-                                          outward=(0.0, 0.0, 1.0))
+        rec_def = g.constraints.contact(
+            "master", "slave", formulation="mortar", tie=True,
+            eps_n="auto", outward=(0.0, 0.0, 1.0))
         fem = g.mesh.queries.get_fem_data(dim=3)
         rec = fem.elements.contacts[0]
         ops = apeSees(fem)

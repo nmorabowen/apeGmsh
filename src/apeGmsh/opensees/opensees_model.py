@@ -485,8 +485,20 @@ def _materials_in_emit_order(
 SectionRecord = SectionSimpleRecord | SectionComplexRecord
 
 
+class _WeakReferenceable:
+    """Gives :class:`OpenSeesModel` a ``__weakref__`` slot (#2931).
+
+    ``@dataclass(slots=True)`` leaves it out, and ``weakref_slot=True``
+    needs Python 3.11. A base class keeps the broker slotted (no
+    ``__dict__``) while consumers such as the results-side plane-recovery
+    cache tie an entry's lifetime to the model with ``weakref.finalize``.
+    """
+
+    __slots__ = ("__weakref__",)
+
+
 @dataclass(frozen=True, slots=True)
-class OpenSeesModel:
+class OpenSeesModel(_WeakReferenceable):
     """Read-side broker for one ``model.h5`` archive.
 
     Construct via :meth:`from_h5` (loads an archived file) or
@@ -2496,6 +2508,7 @@ class OpenSeesModel:
             computed_sections=self._computed_sections,
             snapshot_id=self._snapshot_id or None,
             nodes_ndf=dict(self._nodes_ndf),
+            geometry_nodes=self.membrane_interior_nodes(),
         )
 
     def _build_text(
@@ -2510,6 +2523,7 @@ class OpenSeesModel:
         from ._target import OpenSeesTarget
         from .emitter.tcl import deck_backend
 
+        self._refuse_aem_replay(kind)
         # The archive keeps the target's mode, never its machine paths
         # (opensees 2.36.0): the rebuilt deck stamps as the bridge's did.
         backend = deck_backend(OpenSeesTarget(mode=self._target_mode))
@@ -2560,6 +2574,15 @@ class OpenSeesModel:
             write_deck_then_remove(str(out), lambda f: f.write(text), stale)
         return text
 
+    def _refuse_aem_replay(self, kind: str) -> None:
+        """ADR 0146 D4: an AEM model always comes with its ``.aem.h5``, and the
+        archive does not hold the block shapes that file needs."""
+        if any(e.type_token == "LadrunoAEMInterface2D" for e in self._elements):
+            raise NotImplementedError(
+                f"OpenSeesModel.build({kind!r}): the archive declares AEM blocks, and a "
+                "rebuilt deck would lack its .aem.h5. Emit it from the script that made the "
+                "model")
+
     def _mpm_rows(self) -> "tuple[tuple[int | float | str, ...], ...]":
         """The archived ``mpm`` rows (ADR 0134 D2), the arguments after
         the token, in emit order."""
@@ -2593,6 +2616,7 @@ class OpenSeesModel:
             get_backend_info,
         )
 
+        self._refuse_aem_replay("live")
         # ADR 0134 D1/D7: MPM is deck-only; refuse before the wipe.
         if self._mpm_rows():
             raise RuntimeError(

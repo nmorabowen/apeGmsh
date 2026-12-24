@@ -71,9 +71,6 @@ NOT_OFFERED: dict[str, str] = {
     "emptyNodes": f"the empty-support policy: {_MODE_A}",
     "tagBase": f"the particle element tag bases: {_MODE_A}",
     "rayleigh": f"Rayleigh damping on the particle elements: {_MODE_A}",
-    "stage": ("the soil-model stage walk (fork WP-232k): offered after "
-              "WP-232l, whose pore-pressure semantics (fork #1116) may change "
-              "it (ADR 0134 Amendment 3, #3064)"),
     "antiLocking": ("the cell-centre F-bar (fork WP-232j): not adopted, a "
                     "follow-up with no ADR decision yet"),
     "reset": ("rewinds particles and materials to before the first accepted "
@@ -94,6 +91,11 @@ NOT_OFFERED: dict[str, str] = {
     "plate": f"a rigid plate's total normal force on a face: {_232L}",
     "traction": f"a named traction on a face box: {_232L}",
     "kinematics": f"the small or hypoelastic kinematics switch: {_232L}",
+    "contact": ("frictional contact between two particle bodies (fork WP-232m): "
+                "no apeGmsh member yet, and offering it is a follow-up with no "
+                "ADR decision"),
+    "solver": ("the direct or matrix-free Newton-Krylov solve (fork WP-306), "
+               f"which the fork refuses in explicit mode: {_MODE_A}"),
 }
 
 

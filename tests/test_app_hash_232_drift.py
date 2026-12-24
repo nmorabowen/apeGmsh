@@ -33,7 +33,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-RESULTS_TS = ROOT / "apeGmshViewer" / "src" / "state" / "results.ts"
+RESULTS_TS = ROOT / "apeGmshViewer" / "src" / "schema" / "results.ts"
 RESULTS_PY = ROOT / "src" / "apeGmsh" / "results" / "Results.py"
 #: A stamped fork ``.ladruno`` (apeGmshViewer/fixtures/make_ladruno_fixtures.py).
 LADRUNO = ROOT / "apeGmshViewer" / "fixtures" / "ladruno_truss2d.stamped.ladruno"

@@ -1,6 +1,8 @@
 // The viewport's side of the section planes (V4e1, #1834, ADR 0083 Parts 3
 // and 5): three.js clipping planes built from the store's clip slice, put on
-// every drawn material, and the pick filter.
+// every drawn material, and the pick filter. Since ADR 0143 S1 the planes are
+// the half-spaces of every active cut (state/clip.ts `halfSpacesOf`): the
+// section planes' and any building cut's, in one array, one budget.
 //
 // One array of `THREE.Plane` is shared by every material in the scene. It is
 // stamped on before every render (`beforeRender`), over the whole scene, not
@@ -20,7 +22,7 @@
 
 import * as THREE from "three";
 import type { BlobStore } from "../state/blobs.ts";
-import { boxOf, cutsOf, isClipped, type Box, type Cut } from "../state/clip.ts";
+import { boxOf, halfSpacesOf, isClipped, type Box, type HalfSpace } from "../state/clip.ts";
 import type { ClipState, MeshInfo } from "../state/types.ts";
 import { basePositions, type FullPositions } from "./deform.ts";
 
@@ -28,14 +30,14 @@ import { basePositions, type FullPositions } from "./deform.ts";
 export class SectionClip {
   /** The one array every drawn material's `clippingPlanes` is (moved in place on a plane change). */
   readonly planes: THREE.Plane[] = [];
-  private cuts: Cut[] = [];
+  private cuts: HalfSpace[] = [];
   private key = "";
 
-  /** Follow the store's clip slice; true when the cut changed (the viewport renders again). */
-  sync(clip: ClipState): boolean {
-    const cuts = cutsOf(clip);
+  /** Follow the store's clip slice; the planes move in place, and the digest sees their constants. */
+  sync(clip: ClipState): void {
+    const cuts = halfSpacesOf(clip);
     const key = JSON.stringify(cuts);
-    if (key === this.key) return false;
+    if (key === this.key) return;
     this.key = key;
     this.cuts = cuts;
     this.planes.length = cuts.length;
@@ -45,7 +47,6 @@ export class SectionClip {
       p.constant = c.constant;
       this.planes[i] = p;
     });
-    return true;
   }
 
   /** How many planes cut now. */

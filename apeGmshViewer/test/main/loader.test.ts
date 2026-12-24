@@ -20,20 +20,28 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { openModel } from "../../src/reader/node.ts";
 import { Loader, type LoaderChild } from "../../src/main/loader/client.ts";
-import type { LoaderMessage, LoaderReply, LoaderRequest } from "../../src/main/loader/protocol.ts";
+import type { LoaderMessage, LoaderOps, LoaderReply, LoaderRequest } from "../../src/main/loader/protocol.ts";
+import type { StepAnswer, StepRequest } from "../../src/main/results.ts";
 
 const FIX = fileURLToPath(new URL("../../fixtures/", import.meta.url));
 const DRIVER = fileURLToPath(new URL("./loaderDriver.ts", import.meta.url));
 
-/** A stand-in process: it records what it is sent and answers or exits when the test says. */
-function standIn() {
+/**
+ * A stand-in process: it records what it is sent and answers or exits when the test says. A request
+ * `refuse` names makes its `postMessage` throw, as a port that cannot take it would.
+ */
+function standIn(refuse: (m: LoaderRequest) => boolean = () => false) {
   const spawned: { sent: LoaderRequest[]; reply(m: LoaderReply): void; event(m: LoaderMessage): void; exit(code: number): void }[] = [];
   const spawn = (): LoaderChild => {
     let onMessage: (m: LoaderMessage) => void = () => undefined;
     let onExit: (code: number) => void = () => undefined;
     const c = { sent: [] as LoaderRequest[], reply: (m: LoaderReply) => onMessage(m), event: (m: LoaderMessage) => onMessage(m), exit: (code: number) => onExit(code) };
     spawned.push(c);
-    return { postMessage: (m) => c.sent.push(m), onMessage: (fn) => (onMessage = fn), onExit: (fn) => (onExit = fn) };
+    const postMessage = (m: LoaderRequest) => {
+      if (refuse(m)) throw new Error("the stand-in's port refused the request");
+      c.sent.push(m);
+    };
+    return { postMessage, onMessage: (fn) => (onMessage = fn), onExit: (fn) => (onExit = fn) };
   };
   return { spawned, loader: new Loader(spawn) };
 }
@@ -74,8 +82,117 @@ test("a process that exits fails only its unanswered reads, and the next read st
   spawned[1]!.reply({ id: spawned[1]!.sent[0]!.id, ok: true, value: { nodes: 1, elements: 1 } });
   assert.deepEqual(await next, { nodes: 1, elements: 1 });
   // A late answer from the stopped process reaches nobody.
-  spawned[0]!.reply({ id: spawned[0]!.sent[0]!.id, ok: true, value: "late" });
+  spawned[0]!.reply({ id: spawned[0]!.sent[0]!.id, ok: true, value: { nodes: 9, elements: 9 } });
   assert.equal(loader.waiting(), 0);
+});
+
+test("VR3-a: a reply is typed by the op it answers, and a reply to no waiting read reaches nobody", async () => {
+  // The typecheck is the oracle here: a reply's value is its op's (protocol.ts `LoaderReply<V>`).
+  const counts: LoaderReply<LoaderOps["modelCounts"]> = { id: 1, ok: true, value: { nodes: 1, elements: 1 } };
+  // @ts-expect-error a /geometry answer is not what modelCounts answers
+  const geometryAsCounts: LoaderReply<LoaderOps["modelCounts"]> = { id: 1, ok: true, value: { ok: true, geometry: null, sizeBytes: 1, readMs: 0 } };
+  // @ts-expect-error a value no op or results call answers
+  const late: LoaderReply = { id: 1, ok: true, value: "late" };
+  void [counts, geometryAsCounts, late];
+
+  const { spawned, loader } = standIn();
+  const a = loader.modelCounts("a.h5");
+  const b = loader.geometry("b.geometry.h5");
+  const [ra, rb] = spawned[0]!.sent;
+  spawned[0]!.reply({ id: ra!.id, ok: true, value: { nodes: 15, elements: 24 } });
+  const answered: { nodes: number; elements: number } = await a;
+  assert.deepEqual(answered, { nodes: 15, elements: 24 });
+  // Op A's reply again, and a reply to an id no read holds: the waiting /geometry read takes neither.
+  spawned[0]!.reply({ id: ra!.id, ok: true, value: { nodes: 1, elements: 1 } });
+  spawned[0]!.reply({ id: rb!.id + 100, ok: true, value: { nodes: 1, elements: 1 } });
+  spawned[0]!.reply({ id: rb!.id + 101, ok: false, error: "not this read's" });
+  assert.equal(loader.waiting(), 1, "the /geometry read still waits for its own reply");
+  spawned[0]!.reply({ id: rb!.id, ok: true, value: { ok: true, geometry: null, sizeBytes: 2, readMs: 0 } });
+  assert.deepEqual(await b, { ok: true, geometry: null, sizeBytes: 2, readMs: 0 });
+  assert.equal(loader.waiting(), 0);
+});
+
+test("VR3-a: a stopped loader answers every op and every results call as before, with why", async () => {
+  const { spawned, loader } = standIn();
+  const host = loader.results("window");
+  const rejecting = [loader.model("m.h5"), loader.modelCounts("m.h5"), loader.cells("m.h5")];
+  const geometry = loader.geometry("m.geometry.h5");
+  const provenance = loader.provenance("m.h5");
+  const particleSet = loader.particleSet("m.particles.h5");
+  const open = host.open("r.ladruno");
+  const step = host.readStep({ path: "r.ladruno", stage: "s", step: 0, seq: 1 });
+  const hinge = host.readHingeHistory({ path: "r.ladruno", stage: "s", element: 7, seq: 2 });
+  const node = host.readNodeHistory({ path: "r.ladruno", stage: "s", node: 3, component: "displacement_x" });
+  const range = host.stepRange({ path: "r.ladruno", stage: "s", step: 0, component: "displacement_x" });
+  const stepCounts = host.stepCounts();
+  const scan = host.scan({ path: "r.ladruno", stage: "s", components: ["x"], magnitude: false, scanId: 3 }, () => undefined);
+  const index = host.particleIndex("r.ladruno");
+  const output = host.readParticleOutput({ path: "r.ladruno", stage: "s", output: 0, field: null, seq: 4 });
+  host.cancelScan(3);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(spawned.length, 1);
+  assert.equal(loader.waiting(), 16, "every read, the cancel included, was sent to the one process");
+  spawned[0]!.exit(5);
+  const error = "the loader process stopped (exit code 5) before it finished reading";
+  // The model reads reject with the reader-style message, as before; main's doors answer it as `ok: false`.
+  for (const p of rejecting) await assert.rejects(p, { message: error });
+  for (const p of [geometry, provenance, particleSet, open, node, range, index]) assert.deepEqual(await p, { ok: false, error });
+  assert.deepEqual(await step, { ok: false, seq: 1, error });
+  assert.deepEqual(await hinge, { ok: false, seq: 2, error });
+  assert.deepEqual(await output, { ok: false, seq: 4, error });
+  assert.deepEqual(await scan, { ok: false, scanId: 3, error });
+  assert.equal(await stepCounts, null);
+  assert.equal(loader.waiting(), 0);
+});
+
+test("VR3-c: a stopped loader answers each new op with why: the user reads and lineage as ok: false, the release and measure reads reject", async () => {
+  const { spawned, loader } = standIn();
+  const userSet = loader.userSet("s.user.h5", "s.h5", null);
+  const userResult = loader.userResult("s.user.h5", "s.h5", null, "footfall", "footfall_ratio");
+  const userCase = loader.userCase("s.user.h5", "Ex", "nodes", "DISPLACEMENT");
+  const lineage = loader.lineage("s.h5");
+  const release = loader.release("s.user.h5");
+  const rejecting = [loader.measureReadRow("r.ladruno", "ladruno"), loader.measureMpco("r.mpco", "d"), loader.measureResults("r.results.h5"), loader.measureStep("r.results.h5", "nodal", 0)];
+  const close = loader.measureClose("r.results.h5");
+  assert.equal(spawned.length, 1);
+  assert.deepEqual(
+    spawned[0]!.sent.map((r) => (r.op === "results" ? null : [r.op, r.path, r.args])),
+    [
+      ["userSet", "s.user.h5", ["s.h5", null]],
+      ["userResult", "s.user.h5", ["s.h5", null, "footfall", "footfall_ratio"]],
+      ["userCase", "s.user.h5", ["Ex", "nodes", "DISPLACEMENT"]],
+      ["lineage", "s.h5", []],
+      ["release", "s.user.h5", []],
+      ["measureReadRow", "r.ladruno", ["ladruno"]],
+      ["measureMpco", "r.mpco", ["d"]],
+      ["measureResults", "r.results.h5", []],
+      ["measureStep", "r.results.h5", ["nodal", 0]],
+      ["measureClose", "r.results.h5", []],
+    ],
+    "each op carries its path and its arguments",
+  );
+  spawned[0]!.exit(9);
+  const error = "the loader process stopped (exit code 9) before it finished reading";
+  assert.deepEqual(await userSet, { ok: false, error: `s.user.h5: ${error}` });
+  assert.deepEqual(await userResult, { ok: false, reason: "refused", detail: `s.user.h5: ${error}` });
+  assert.deepEqual(await userCase, { ok: false, reason: "refused", detail: `s.user.h5: ${error}` });
+  assert.deepEqual(await lineage, { ok: false, error });
+  // A release that may not have closed the loader's handle refuses the save (main/combinations.ts), never answers 0.
+  await assert.rejects(release, { message: error });
+  for (const p of rejecting) await assert.rejects(p, { message: error });
+  assert.equal(await close, false);
+  assert.equal(loader.waiting(), 0);
+  // The next read starts a new process.
+  const next = loader.userSet("s.user.h5", null, null);
+  assert.equal(spawned.length, 2);
+  spawned[1]!.reply({ id: spawned[1]!.sent[0]!.id, ok: false, error: "loader: not this one" });
+  assert.deepEqual(await next, { ok: false, error: "s.user.h5: loader: not this one" });
+});
+
+test("VR3-c: a release with no loader running answers 0 and starts none (nothing holds the file there)", async () => {
+  const { spawned, loader } = standIn();
+  assert.equal(await loader.release("s.user.h5"), 0);
+  assert.equal(spawned.length, 0);
 });
 
 // ---------------------------------------------------------------------------
@@ -162,19 +279,72 @@ test("a stopped loader's results files are opened again before the next read of 
   const { spawned, loader } = standIn();
   const host = loader.results("window");
   const open = host.open("r.ladruno");
-  spawned[0]!.reply({ id: spawned[0]!.sent[0]!.id, ok: true, value: { ok: true } });
-  assert.deepEqual(await open, { ok: true });
+  // The stand-in refuses the open: the replay below depends on the open having been asked, not on its answer.
+  spawned[0]!.reply({ id: spawned[0]!.sent[0]!.id, ok: true, value: { ok: false, error: "stand-in" } });
+  assert.deepEqual(await open, { ok: false, error: "stand-in" });
   spawned[0]!.exit(1);
   const step = host.readStep({ path: "r.ladruno", stage: "s", step: 3, seq: 9 });
   await new Promise((r) => setImmediate(r));
   assert.equal(spawned.length, 2, "the read started a new process");
   const sent = () => spawned[1]!.sent.map((r) => ("call" in r ? `${r.host}:${r.call}` : r.op));
   assert.deepEqual(sent(), ["window:open"], "the open is sent first, and the read waits for it");
-  spawned[1]!.reply({ id: spawned[1]!.sent[0]!.id, ok: true, value: { ok: true } });
+  spawned[1]!.reply({ id: spawned[1]!.sent[0]!.id, ok: true, value: { ok: false, error: "stand-in" } });
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(sent(), ["window:open", "window:readStep"]);
-  spawned[1]!.reply({ id: spawned[1]!.sent[1]!.id, ok: true, value: { ok: true, seq: 9 } });
-  assert.deepEqual(await step, { ok: true, seq: 9 });
+  spawned[1]!.reply({ id: spawned[1]!.sent[1]!.id, ok: true, value: { ok: true, seq: 9, stage: "s", step: 3, nodal: {}, gauss: {} } });
+  assert.deepEqual(await step, { ok: true, seq: 9, stage: "s", step: 3, nodal: {}, gauss: {} });
+});
+
+test("#3202: a read queued behind a replay settles with why when the replaying process stops too", { timeout: 5_000 }, async () => {
+  const { spawned, loader } = standIn();
+  const host = loader.results("window");
+  const open = host.open("r.ladruno");
+  spawned[0]!.exit(1);
+  assert.equal((await open).ok, false);
+  const step = host.readStep({ path: "r.ladruno", stage: "s", step: 3, seq: 9 });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(spawned.length, 2, "the read started a new process");
+  const sent = () => spawned[1]!.sent.map((r) => ("call" in r ? `${r.host}:${r.call}` : r.op));
+  assert.deepEqual(sent(), ["window:open"], "the read waits for the replay");
+  spawned[1]!.exit(2);
+  assert.deepEqual(await step, { ok: false, seq: 9, error: "the loader process stopped (exit code 2) before it finished reading" });
+  assert.equal(loader.waiting(), 0);
+  // The replay's `done` settles after the exit: give a post that would follow it the tick it needs.
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(sent(), ["window:open"], "the read is never posted to the stopped process");
+});
+
+test("#3202: a read whose post throws settles with why and stops waiting, posted at once or queued behind a replay", { timeout: 5_000 }, async () => {
+  const { spawned, loader } = standIn((m) => "call" in m && m.call === "readStep");
+  const host = loader.results("window");
+  const error = "the stand-in's port refused the request";
+  // Posted at once: no replay runs.
+  assert.deepEqual(await host.readStep({ path: "r.ladruno", stage: "s", step: 1, seq: 1 }), { ok: false, seq: 1, error });
+  assert.equal(loader.waiting(), 0, "a read whose post threw waits for nothing");
+  // Queued behind a replay: the new process re-opens r.ladruno, then the read's post throws.
+  void host.open("r.ladruno");
+  spawned[0]!.exit(1);
+  const step = host.readStep({ path: "r.ladruno", stage: "s", step: 2, seq: 2 });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(spawned.length, 2);
+  spawned[1]!.reply({ id: spawned[1]!.sent[0]!.id, ok: true, value: { ok: false, error: "stand-in" } });
+  assert.deepEqual(await step, { ok: false, seq: 2, error });
+  assert.equal(loader.waiting(), 0);
+});
+
+test("#3202: a request's answer type is its own op's or call's, so a mismatched op does not typecheck", () => {
+  // The typecheck is the oracle: `send` answers what the ask it posts answers, its op's or its call's.
+  // Never called; `Loader["send"]` is the private method's own type.
+  const typeOnly = (send: Loader["send"], child: LoaderChild, req: StepRequest) => {
+    const step: Promise<StepAnswer> = send(child, { call: "readStep", args: [req] }, "window");
+    const counts: Promise<LoaderOps["modelCounts"]> = send(child, { op: "modelCounts", path: "a.h5", args: [] });
+    // @ts-expect-error an open's answer is not what a step read answers
+    const openAsStep: Promise<StepAnswer> = send(child, { call: "open", args: ["r.ladruno"] }, "window");
+    // @ts-expect-error a /geometry answer is not what modelCounts answers
+    const geometryAsCounts: Promise<LoaderOps["modelCounts"]> = send(child, { op: "geometry", path: "a.geometry.h5", args: [] });
+    return [step, counts, openAsStep, geometryAsCounts];
+  };
+  void typeOnly;
 });
 
 test("a closed host is not opened again in a new process, and the other host is", () => {
@@ -215,7 +385,7 @@ test("a scan's progress reaches its own listener, by host and scan id", async ()
   fire("compare", 5);
   fire("window", 4);
   assert.deepEqual(seen, ["w2", "c5", "w4"]);
-  for (const r of child.sent) child.reply({ id: r.id, ok: true, value: { ok: true } });
+  for (const r of child.sent) child.reply({ id: r.id, ok: true, value: { ok: true, scanId: 1, min: 0, max: 1, steps: 9, ms: 0 } });
   await Promise.all([w, c]);
   fire("window", 6);
   assert.deepEqual(seen, ["w2", "c5", "w4"], "a finished scan hears nothing more");

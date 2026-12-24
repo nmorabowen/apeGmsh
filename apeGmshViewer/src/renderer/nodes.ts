@@ -41,17 +41,31 @@ export function uniqueNodeVertices(lineNodes: Float64Array, triNodes: Float64Arr
   return { line: Int32Array.from(line), tri: Int32Array.from(tri) };
 }
 
-/** The markers' xyz from the drawn positions, into `out` (a new array when absent). */
-export function nodePositions(v: NodeVertices, line: Float32Array, tri: Float32Array, out: Float32Array = new Float32Array((v.line.length + v.tri.length) * 3)): Float32Array {
+/**
+ * The markers' xyz from the drawn positions, written into `out`: true when a value changed (a marker moved), so a
+ * caller uploads a buffer only then (ADR 0145 D4: the same markers draw no new frame).
+ */
+export function writeNodePositions(v: NodeVertices, line: Float32Array, tri: Float32Array, out: Float32Array): boolean {
+  let moved = false;
   let o = 0;
   for (const [offsets, src] of [[v.line, line], [v.tri, tri]] as const) {
     for (let i = 0; i < offsets.length; i++) {
       const p = offsets[i]!;
-      out[o++] = src[p]!;
-      out[o++] = src[p + 1]!;
-      out[o++] = src[p + 2]!;
+      for (let k = 0; k < 3; k++, o++) {
+        const x = src[p + k]!;
+        if (out[o] !== x) {
+          out[o] = x;
+          moved = true;
+        }
+      }
     }
   }
+  return moved;
+}
+
+/** The markers' xyz from the drawn positions, into `out` (a new array when absent). */
+export function nodePositions(v: NodeVertices, line: Float32Array, tri: Float32Array, out: Float32Array = new Float32Array((v.line.length + v.tri.length) * 3)): Float32Array {
+  writeNodePositions(v, line, tri, out);
   return out;
 }
 
@@ -75,7 +89,12 @@ export const NODE_DEPTH_GLSL = `
     gl_Position.z -= ${NODE_DEPTH_ORTHO} * gl_Position.w;
   }`;
 
-/** The normalised depth a marker at view-space `mv` is drawn at under `projection` (column-major, as three.js stores it). */
+/**
+ * The normalised depth a marker at view-space `mv` is drawn at under `projection` (column-major, as three.js stores it).
+ * The pull itself runs on the GPU: this is `NODE_DEPTH_GLSL`'s arithmetic in JS, from the same three constants, and
+ * test/nodes.test.ts holds the shader's exact text beside it, so the two change together.
+ */
+// test hook: GPU mirror of NODE_DEPTH_GLSL
 export function nodeClipZ(projection: ArrayLike<number>, mv: readonly [number, number, number]): number {
   const p = projection;
   const clip = (x: number, y: number, z: number): [number, number] => [p[2]! * x + p[6]! * y + p[10]! * z + p[14]!, p[3]! * x + p[7]! * y + p[11]! * z + p[15]!];
@@ -88,6 +107,15 @@ export function nodeClipZ(projection: ArrayLike<number>, mv: readonly [number, n
   }
   return (z - NODE_DEPTH_ORTHO * w) / w;
 }
+
+/**
+ * What the node markers and the Gauss markers draw after (`renderOrder`). A beam's end station sits on its node, both
+ * under the same pull, so their depths are equal and the later one covers the other: the Gauss markers, the smaller of
+ * the two by default, over the node markers, over the mesh (0). Below 1, where the cap outlines and what draws over the
+ * model (`depthTest` off: the hover needle, the highlight, the hinges) begin.
+ */
+export const NODE_ORDER = 0.1;
+export const GAUSS_ORDER = 0.2;
 
 /** Thickness of the dark rim in pixels; at or under 3 px a marker is all fill, because a rim would swallow it. */
 const RIM_PX = 1.25;

@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
-import { GEOMETRY_TARGET, pairGeometry, readGeometry, type GeometryZone } from "../../src/reader/geometry.ts";
+import { GEOMETRY_TARGET, pairSessions, readGeometry, type GeometryZone } from "../../src/reader/geometry.ts";
 import { readModel, SchemaError, type H5Module } from "../../src/reader/read.ts";
 import { tree, writeTree, type Tree } from "./tree.ts";
 
@@ -83,22 +83,27 @@ test("the h5py cube fixture reads, and its closed forms hold", () => {
   assert.deepEqual([...g.memberships.pg], [-1, 5, 6]);
 });
 
+// The rule the app applies (`pairSessions`, which state/selectors.ts
+// `geometryPairing` calls on the ids the store keeps), on the ids the two
+// readers read from the files.
 test("pairing: the fixture pair shares a session_id", () => {
   const model = readModel(h5, join(fixtures, "zones.h5"), 0);
   const g = readGeometry(h5, join(fixtures, "zones.geometry.h5"))!;
-  assert.deepEqual(pairGeometry(model.meta, g), { paired: true });
+  assert.deepEqual(pairSessions(model.meta["session_id"], g.sessionId, g.path), { paired: true });
 });
 
 test("pairing: another session, or none, is stale and says why", () => {
   const g = readGeometry(h5, join(fixtures, "zones.geometry.h5"))!;
-  const other = pairGeometry({ session_id: "ffff" }, g);
+  const other = pairSessions("ffff", g.sessionId, g.path);
   assert.equal(other.paired, false);
   assert.match((other as { reason: string }).reason, /stale or foreign.*0f8e5c1a.*ffff/);
-  assert.match((pairGeometry({}, g) as { reason: string }).reason, /model file has no session_id/);
+  assert.match((pairSessions(undefined, g.sessionId, g.path) as { reason: string }).reason, /model file has no session_id/);
   const noSid = write("nosid", (t) => {
     delete t.meta!.attrs!["session_id"];
   });
-  assert.match((pairGeometry({ session_id: "ffff" }, readGeometry(h5, noSid)!) as { reason: string }).reason, /has no session_id/);
+  const bare = readGeometry(h5, noSid)!;
+  assert.equal(bare.sessionId, null);
+  assert.match((pairSessions("ffff", bare.sessionId, bare.path) as { reason: string }).reason, /has no session_id/);
 });
 
 test("a file without the zone is ignored", () => {

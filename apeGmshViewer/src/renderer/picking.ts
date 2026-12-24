@@ -163,7 +163,11 @@ function pickScene(kind: PickKind, src: PickSource, pixelRatio: number, owned: {
     const tex = idTexture(Int32Array.from(f.element, (e) => e + 1));
     const m = primMaterial(tex, 3, true, planes);
     m.colorWrite = kind !== "node";
-    const g = new THREE.BufferGeometry().setAttribute("position", f.positions);
+    // The faces' array under an attribute of the image's own. three deletes the GPU buffer of every attribute a disposed
+    // geometry holds: with the faces' attribute, dropping the image deleted their buffer and they stayed at the old
+    // shape. Nor could the image leave that buffer to the faces: three frees a geometry's buffers only once it has drawn
+    // it, and on the geometry phase the faces are picked and never drawn. A move replaces the picker's `sceneKey`.
+    const g = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(f.positions.array, 3));
     add(new THREE.Mesh(g, m), tex, m, g);
   };
   if (faces) facesOf(faces);

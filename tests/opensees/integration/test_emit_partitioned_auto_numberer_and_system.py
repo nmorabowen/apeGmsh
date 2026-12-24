@@ -183,9 +183,9 @@ def test_analysis_commands_emitted_globally_not_inside_partition_block() -> None
 # fallback (introduced in the 2026-05-23 amendment) is dead code on the
 # installed single-process OpenSees: ``ops.numberer('ParallelPlain')``
 # silently no-ops instead of raising, so the ``catch`` branch never
-# fires.  The first test pins that observed runtime behaviour so a future
-# upstream change that begins raising on ``ParallelPlain`` flips the
-# xfail to pass and surfaces the drift.  The ``system Mumps`` half
+# fires.  The first test pins that observed runtime behaviour: a future
+# upstream change that begins raising on ``ParallelPlain`` fails it and
+# surfaces the drift.  The ``system Mumps`` half
 # depends on the build: OpenSees registers ``Mumps`` only when compiled
 # with ``_MUMPS`` (a real serial MumpsSolver), and answers "unknown system
 # type" otherwise, which openseespy raises.  Stock openseespy 3.7 raises;
@@ -195,23 +195,15 @@ def test_analysis_commands_emitted_globally_not_inside_partition_block() -> None
 # -----------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    reason=(
-        "ADR 0027 INV-5 amendment 2026-05-26: numberer ParallelPlain "
-        "does not raise under single-process OpenSees on the installed "
-        "build. When upstream OpenSees starts raising, this test will "
-        "pass and the catch/try fallback becomes load-bearing."
-    ),
-    strict=False,
-)
 @pytest.mark.live
 def test_numberer_parallel_plain_does_not_raise_under_single_process() -> None:
     ops = pytest.importorskip("openseespy.opensees")
 
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 2)
-    with pytest.raises(Exception):
-        ops.numberer("ParallelPlain")
+    # A raise here means upstream changed: the catch/try fallback is then
+    # load-bearing.
+    ops.numberer("ParallelPlain")
 
 
 def _truss_tip_disp(ops, system: str) -> float:

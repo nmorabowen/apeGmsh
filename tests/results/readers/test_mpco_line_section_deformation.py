@@ -40,7 +40,7 @@ from apeGmsh.results import Results
 from apeGmsh.results.readers import _mpco_line_io as _mline
 from apeGmsh.results.readers._mpco import MPCOReader
 
-from tests.conftest import _stub_model_h5_path
+from tests.test_results_tag_offset_uncomposed import _unpaired_stub_model_h5_path
 
 #: META name -> line-station canonical, written out (the oracle does not
 #: read the reader's table).
@@ -389,7 +389,7 @@ def test_deformation_from_force_only_file_refuses(
                     class_tag=ELE_TAG_ForceBeamColumn3d,
                     class_name="ForceBeamColumn3d", names=FORCE_NAMES,
                     gp_x=GP_X_5, element_ids=[1, 2], n_steps=2)
-    with Results.from_mpco(path, model_h5=_stub_model_h5_path()) as r:
+    with Results.from_mpco(path, model_h5=_unpaired_stub_model_h5_path()) as r:
         s = r.stage(r.stages[0].id)
         with pytest.raises(LookupError, match=r"section\.deformation"):
             s.elements.line_stations.get(component=canonical)

@@ -49,9 +49,13 @@ def _safe_rel(path: str) -> bool:
 
 
 def malformed(rows: Any) -> list[str]:
-    """Every format error in ``rows`` (the parsed ``row`` array)."""
-    if not isinstance(rows, list) or not rows:
-        return ["the ledger has no [[row]] entries"]
+    """Every format error in ``rows`` (the parsed ``row`` array).
+
+    An empty list is legal: only an explicit ``row = []`` parses to one. A
+    file with no ``row`` key arrives here as ``None`` and fails.
+    """
+    if not isinstance(rows, list):
+        return ["the ledger needs [[row]] tables, or `row = []` when nothing is retiring"]
     errors: list[str] = []
     seen: set[str] = set()
     for i, row in enumerate(rows):
@@ -281,10 +285,54 @@ def test_selftest_malformed_or_undated_row_fails(tree: Path, over: dict) -> None
     assert problems([_row(**over)], tree, TODAY)
 
 
-def test_selftest_duplicate_ids_and_empty_ledger_fail(tree: Path) -> None:
+def test_selftest_duplicate_ids_fail(tree: Path) -> None:
     assert problems([_row(), _row()], tree, TODAY)
-    assert problems([], tree, TODAY)
-    assert problems(None, tree, TODAY)
+
+
+def _file_problems(tree: Path, text: str) -> list[str]:
+    ledger = tree / "ledger.toml"
+    ledger.write_text(text, encoding="utf-8")
+    return ledger_problems(load_doc(ledger), tree, TODAY)
+
+
+def test_selftest_explicit_empty_ledger_passes(tree: Path) -> None:
+    assert _file_problems(tree, "# Nothing is retiring.\nrow = []\n") == []
+
+
+@pytest.mark.parametrize("text", [
+    "",                              # nothing at all
+    "# Nothing is retiring.\n",      # comments only: no row key
+])
+def test_selftest_missing_row_key_fails(tree: Path, text: str) -> None:
+    errors = _file_problems(tree, text)
+    assert len(errors) == 1 and "row = []" in errors[0]
+
+
+@pytest.mark.parametrize("text", [
+    "[[rows]]\nid = 'dropped'\n",
+    "row = []\n[[rows]]\nid = 'dropped'\n",
+    "rows = []\n",
+])
+def test_selftest_misspelled_row_table_fails(tree: Path, text: str) -> None:
+    errors = _file_problems(tree, text)
+    assert len(errors) == 1 and "['rows']" in errors[0]
+
+
+@pytest.mark.parametrize("text", [
+    "row = {}\n",
+    "row = ''\n",
+    "row = 0\n",
+    "row = false\n",
+    "[row]\nid = 'one'\n",
+])
+def test_selftest_row_that_is_not_a_list_fails(tree: Path, text: str) -> None:
+    errors = _file_problems(tree, text)
+    assert len(errors) == 1 and "row = []" in errors[0]
+
+
+def test_selftest_empty_marker_beside_a_row_does_not_parse(tree: Path) -> None:
+    with pytest.raises(tomllib.TOMLDecodeError):
+        _file_problems(tree, "row = []\n[[row]]\nid = 'next'\n")
 
 
 def test_selftest_stray_top_level_key_fails(tree: Path) -> None:

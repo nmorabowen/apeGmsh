@@ -183,7 +183,7 @@ def test_embed_into_hex8_volume_resolves_to_4_corner_subset():
     """
     import gmsh
 
-    from apeGmsh.core.constraints.defs import EmbeddedDef
+    from apeGmsh.core.constraints import EmbeddedDef
     from apeGmsh._kernel.resolvers._constraint_resolver._resolver import (
         ConstraintResolver,
     )
@@ -456,7 +456,7 @@ def test_sliver_hex_still_resolves_or_fails_loud():
     """
     import gmsh
 
-    from apeGmsh.core.constraints.defs import EmbeddedDef
+    from apeGmsh.core.constraints import EmbeddedDef
     from apeGmsh._kernel.resolvers._constraint_resolver._resolver import (
         ConstraintResolver,
     )
@@ -533,7 +533,7 @@ def test_host_coupling_keyword_rejects_unimplemented_values():
     future ``"trilinear"`` / ``"biquadratic"`` option can be added
     without breaking existing models.
     """
-    from apeGmsh.core.constraints.defs import EmbeddedDef
+    from apeGmsh.core.constraints import EmbeddedDef
 
     EmbeddedDef(  # default value works
         master_label="h", slave_label="e")

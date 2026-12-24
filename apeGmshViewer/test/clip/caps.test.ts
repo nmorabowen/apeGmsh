@@ -1,6 +1,6 @@
 // V4e3 (#1904): the cut-face caps, ADR 0083 S3's F-* contracts as tests in
 // Node (the viewport does not run here; its pieces do: CapLayer, the real
-// `renderNow`, `wireInput` and `settleCaps` on minimal receivers, and the
+// `renderNow`, `wireInput` and `syncLayers` (the registry's caps) on minimal receivers, and the
 // app's Effects over the contour fixtures):
 //
 // - F-FILLED: a solid whose field is 0 on every face shows its interior on the cap;
@@ -26,14 +26,20 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as THREE from "three";
 import { planesShapeOf } from "../../src/panels/planes.ts";
-import { CAP_FILL, CAP_STEP, capKeys, CapLayer, capShade, releaseAware, solidTable } from "../../src/renderer/caps.ts";
+import { capFill, capFillTexture, CAP_STEP, capReads, CapLayer, capShade, releaseAware, solidTable } from "../../src/renderer/caps.ts";
+import type { LineMaterial } from "three/addons/lines/LineMaterial.js";
+import { themeTokens, toHexNumber } from "../../src/theme/tokens.ts";
 import { sliderBox, SectionClip } from "../../src/renderer/clip.ts";
 import { colormapTexture, shownAt } from "../../src/renderer/colormapTexture.ts";
 import { toLinear } from "../../src/renderer/contour.ts";
-import { GizmoInteractor, PlaneGizmos } from "../../src/renderer/gizmo.ts";
+import { GizmoInteractor, HANDLE, PlaneGizmos } from "../../src/renderer/gizmo.ts";
+import { BuildingMarks } from "../../src/renderer/buildingMarks.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
+import { LAYER_SPECS, LayerSet } from "../../src/renderer/layers/registry.ts";
+import { noHeldSources } from "../../src/renderer/sceneInputs.ts";
+import { capsOver } from "../sceneFeed.ts";
 import type { BlobStore } from "../../src/state/blobs.ts";
-import { cutsOf, gizmoPlanes, type Cut } from "../../src/state/clip.ts";
+import { halfSpacesOf, type HalfSpace } from "../../src/state/clip.ts";
 import { NO_DATA_RGB, rampT, sampleCmap } from "../../src/state/contour.ts";
 import { initialState, reduce } from "../../src/state/reduce.ts";
 import { ALL_SOLIDS_HIDDEN, contourView, cutFaceNote, deformView, NO_NODE_TABLE, NO_SOLID_CELLS, type ContourView } from "../../src/state/selectors.ts";
@@ -45,7 +51,7 @@ import { closedForm, NODATA, NODATA_RESULTS, opened, STAGES, until } from "../co
 const proto = Viewport.prototype as unknown as {
   renderNow(this: unknown): void;
   wireInput(this: unknown): { gizmo: GizmoInteractor };
-  settleCaps(this: unknown, s?: State): void;
+  syncLayers(this: unknown, s?: State): void;
   aim: unknown;
   selectAt: unknown;
 };
@@ -64,7 +70,7 @@ function plane(h: H, normal: [number, number, number], offset: number): string {
 
 /** The caps as the viewport would draw them now (no drag). */
 function capsNow(h: H, caps = new CapLayer()): CapLayer {
-  caps.sync(h.store.get(), h.blobs, h.effects.currentStep(), false);
+  capsOver(h).sync(caps);
   return caps;
 }
 
@@ -161,14 +167,17 @@ test("F-EXEMPT: renderNow cuts the model and never a cap, by its own plane or an
   const scene = new THREE.Scene();
   const model = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial());
   scene.add(model, caps.root);
+  const camera = new THREE.PerspectiveCamera();
+  // ADR 0143 S1b: a frame also lays out the plane handles (none here) and draws them over the frame.
   const receiver = {
-    clip, scene, camera: new THREE.PerspectiveCamera(),
-    renderer: { render: () => {} }, highlight: new THREE.Group(), halo: { pulsing: false, render: () => {} }, lastRenderMs: 0, requestRender: () => {},
+    clip, scene, camera, gizmos: new PlaneGizmos(), marks: new BuildingMarks(), gizmoView: () => ({ camera, width: 1, height: 1 }),
+    renderer: { render: () => {}, autoClear: true, clearDepth: () => {} }, highlight: { shows: false }, halo: { pulsing: false, render: () => {} }, lastRenderMs: 0, requestRender: () => {},
+    frames: { drawn: () => {} },
   };
   proto.renderNow.call(receiver);
   assert.equal((model.material as THREE.Material).clippingPlanes, clip.planes, "the model is cut");
   for (const c of caps.drawn) assert.ok(!(c.mesh.material as THREE.Material).clippingPlanes?.length, "no plane cuts a cap");
-  // Each cap sits CAP_STEP of its extent on the discarded side of its own plane: under the gizmo quad, never on it.
+  // Each cap sits CAP_STEP of its extent on the discarded side of its own plane: under its plane's trace and fill (and the V4e2 quad before them), never on it.
   for (const c of caps.drawn) {
     const p = c.mesh.position;
     const along = c.cut.normal[0] * p.x + c.cut.normal[1] * p.y + c.cut.normal[2] * p.z;
@@ -216,7 +225,7 @@ test("F-LUT: the cap's clim and colormap are the contour's, and its values are t
   // A colormap change recolours the same cap (no new slice).
   const slices = caps.slices;
   h.store.dispatch({ type: "setContourCmap", cmap: "viridis" });
-  assert.equal(caps.sync(h.store.get(), h.blobs, h.effects.currentStep(), false), true, "recoloured");
+  assert.equal(capsOver(h).sync(caps), true, "recoloured");
   assert.equal(caps.slices, slices, "no slice for a colormap change");
   for (let v = 0; v < cap.slice.values!.length; v++) {
     const want = colour(cap.slice.values![v]!, "viridis");
@@ -226,10 +235,23 @@ test("F-LUT: the cap's clim and colormap are the contour's, and its values are t
   // With no contour, one flat fill that is not the no-data colour.
   h.store.dispatch({ type: "setColourBy", by: "group" });
   capsNow(h, caps);
+  // ADR 0143 S1b: the fill is the theme's capFill (this layer is on the default, dark, theme).
+  const CAP_FILL = capFill("dark");
   const fill = CAP_FILL.map(toLinear);
   const flat = shown(caps.drawn[0]!.mesh);
   assert.ok(Array.from(flat).every((x, i) => Math.abs(x - fill[i % 3]!) < 1e-6), "the flat fill");
   assert.ok(Math.hypot(...CAP_FILL.map((c, k) => c - NO_DATA_RGB[k]!)) > 0.15, "the fill is far from the no-data colour");
+  // ADR 0143 S1b criterion 9: the cap is bounded by a 1 px capEdge outline, and both follow the theme.
+  const outline = caps.drawn[0]!.outline;
+  const edgeColour = (mode: "dark" | "light") => new THREE.Color().setHex(toHexNumber(themeTokens(mode).capEdge));
+  assert.ok((outline.material as LineMaterial).color.equals(edgeColour("dark")), "the outline is the dark capEdge");
+  assert.equal((outline.material as LineMaterial).linewidth, 1, "1 px");
+  caps.sync(h.store.get(), h.blobs, { ...capsOver(h).x(), theme: "light" }, false);
+  assert.equal((caps.drawn[0]!.mesh.material as THREE.MeshStandardMaterial).map, capFillTexture("light"), "the light theme's flat fill");
+  assert.ok((outline.material as LineMaterial).color.equals(edgeColour("light")), "the light capEdge");
+  assert.notDeepEqual(capFill("light"), capFill("dark"), "the light fill is its own, not the dark one");
+  capsOver(h).sync(caps);
+  assert.equal((caps.drawn[0]!.mesh.material as THREE.MeshStandardMaterial).map, capFillTexture("dark"));
 });
 
 test("no data: a cut point next to a node with no data is no data on the cap, never 0 (contour_nodata)", async () => {
@@ -308,7 +330,7 @@ test("VF-a: inside a coarse cap triangle the colour is the ramp at the interpola
 
 // ---- F-SETTLED -------------------------------------------------------------------------
 
-/** The viewport's input wiring and settle path (`wireInput`, `settleCaps`) on a receiver over the harness store. */
+/** The viewport's input wiring and layer sync (`wireInput`, `syncLayers` over a registry of the caps alone) on a receiver over the harness store. */
 function dragRig(h: H) {
   const W = 800;
   const canvas = Object.assign(new EventTarget(), {
@@ -331,33 +353,41 @@ function dragRig(h: H) {
   camera.updateMatrixWorld();
   camera.updateProjectionMatrix();
   const gizmos = new PlaneGizmos();
-  const caps = new CapLayer();
+  const layers = new LayerSet({ caps: LAYER_SPECS.caps });
+  const caps = layers.layers.caps;
   const receiver: Record<string, unknown> = {
     renderer: { domElement: canvas },
+    // The viewport's host (renderer/viewportHost.ts): the navigator's key target.
+    page: { keys: g.window },
     raycaster: new THREE.Raycaster(),
     camera,
     gizmos,
     store: h.store,
     blobs: h.blobs,
+    layers,
     caps,
     sliding: false,
-    stepSource: () => h.effects.currentStep(),
-    // VU7b-2: the viewport's User Combination column; none here.
-    combinationSource: () => null,
+    // The viewport's held sources (SceneInputs.held): the step; no User Combination column here.
+    sources: { ...noHeldSources(), step: () => h.effects.currentStep() },
+    derive: (Viewport.prototype as unknown as { derive: unknown }).derive,
     geometryInfo: null,
     aim: proto.aim,
+    gizmoView: (Viewport.prototype as unknown as { gizmoView: unknown }).gizmoView,
     selectAt: proto.selectAt,
-    settleCaps: proto.settleCaps,
+    syncLayers: proto.syncLayers,
     pickAt: () => null,
     pointAt: () => null,
     requestRender: () => {},
+    // ADR 0145 D4: a released gizmo's caps sync is one pass of the scheduler (a pass that only runs its writes here).
+    frames: { pass: (writes: () => unknown) => writes() },
   };
   const { gizmo } = proto.wireInput.call(receiver);
   receiver["gizmoInput"] = gizmo;
-  // The viewport's onState: the gizmos follow the planes, then the caps settle.
+  // The viewport's onState: the gizmos follow the planes, then the layers (the caps) sync.
   const onState = () => {
-    gizmos.sync(gizmoPlanes(h.store.get().clip), box);
-    proto.settleCaps.call(receiver);
+    gizmos.sync(h.store.get().clip, box);
+    (receiver as unknown as { derive(): void }).derive();
+    proto.syncLayers.call(receiver);
   };
   const off = (h.store as Store).subscribe(onState);
   onState();
@@ -379,25 +409,29 @@ test("F-SETTLED: no slice while a gizmo drags (the caps hidden), one on release;
     assert.equal(r.caps.count, 1);
     const g = r.gizmos.geometries().get(id)!;
     const along = (t: number) => r.pixel([g.centre[0] + t * g.normal[0], g.centre[1] + t * g.normal[1], g.centre[2] + t * g.normal[2]]);
-    r.send("pointerdown", along(0));
-    assert.equal(r.gizmo.dragging, true, "the press grabbed the quad");
+    // ADR 0143 S1b: the arrow's shaft is what a drag grabs (no quad); a press 0.3 of the arrow up it.
+    const l = r.gizmos.layoutOf(id, { camera: r.receiver["camera"] as THREE.PerspectiveCamera, width: 800, height: 800 })!;
+    r.send("pointerdown", along(0.3 * HANDLE.arrow * l.perPx));
+    assert.equal(r.gizmo.dragging, true, "the press grabbed the shaft");
     const offsets: number[] = [];
-    for (const t of [0.1, 0.2, 0.3, 0.4, 0.5]) {
+    for (const t of [0.5, 0.6, 0.7, 0.8, 0.9]) {
       r.send("pointermove", along(t));
       offsets.push(h.store.get().clip.planes[0]!.offset);
       assert.equal(r.caps.count, 0, "mid-drag the caps are hidden");
     }
     assert.equal(new Set(offsets).size, 5, "five moves moved the plane five times");
     assert.equal(r.caps.slices, 1, "0 slices during the drag");
-    r.send("pointerup", along(0.5));
+    r.send("pointerup", along(0.9));
     assert.equal(r.gizmo.dragging, false);
     assert.equal(r.caps.slices, 2, "1 slice on release");
     assert.equal(r.caps.count, 1, "the cap is back, at the released plane");
     const z = -h.store.get().clip.planes[0]!.offset;
     assert.ok(r.caps.drawn[0]!.slice.positions.every((x, i) => i % 3 !== 2 || Math.abs(x - z) < 1e-9), "on the plane where it was released");
-    // A press and release with no move (a click through the quad): nothing to slice.
-    r.send("pointerdown", along(0.5));
-    r.send("pointerup", along(0.5));
+    // A press and release with no move (a click on the knob): nothing to slice.
+    const knob = r.gizmos.layoutOf(id, { camera: r.receiver["camera"] as THREE.PerspectiveCamera, width: 800, height: 800 })!.knobPx;
+    r.send("pointerdown", [knob[0], knob[1]]);
+    assert.equal(r.gizmo.dragging, true, "the knob took the press");
+    r.send("pointerup", [knob[0], knob[1]]);
     assert.equal(r.caps.slices, 2, "a click slices nothing");
     // A held panel slider likewise: no slice per tick, one on release.
     (r.receiver["setSliding"] = (Viewport.prototype as unknown as { setSliding: unknown }).setSliding);
@@ -419,7 +453,8 @@ test("F-SETTLED: a scrub slices once per step, and only once the step is all her
   h.store.dispatch({ type: "setDeform", on: true });
   plane(h, [0, 0, -1], -2.2);
   const caps = new CapLayer();
-  const off = h.store.subscribe(() => caps.sync(h.store.get(), h.blobs, h.effects.currentStep(), false));
+  const feed = capsOver(h);
+  const off = h.store.subscribe(() => feed.sync(caps));
   try {
     const T = STAGES[2].T;
     const before = caps.slices;
@@ -463,7 +498,7 @@ test("surface opacity presets: caps are opaque at 1 (solid), translucent without
   plane(h, [0, 0, -1], -2.2);
   const caps = capsNow(h);
   assert.equal(caps.count, 1);
-  assert.equal(caps.settledFor(h.store.get()), true);
+  assert.equal(caps.settledFor(h.store.get(), capsOver(h).x()), true);
   const mat = caps.drawn[0]!.mesh.material as THREE.MeshStandardMaterial;
   assert.equal(mat.opacity, 1);
   assert.equal(mat.transparent, false);
@@ -472,23 +507,23 @@ test("surface opacity presets: caps are opaque at 1 (solid), translucent without
   // Switching to ghost (0.2) updates the cap material in place without slicing again.
   const slicesBeforeGhost = caps.slices;
   h.store.dispatch({ type: "setOpacity", value: 0.2 });
-  assert.equal(caps.settledFor(h.store.get()), false, "unsettled before sync reflects the new opacity");
-  assert.equal(caps.sync(h.store.get(), h.blobs, h.effects.currentStep(), false), true);
+  assert.equal(caps.settledFor(h.store.get(), capsOver(h).x()), false, "unsettled before sync reflects the new opacity");
+  assert.equal(capsOver(h).sync(caps), true);
   assert.equal(caps.slices, slicesBeforeGhost, "switching to ghost does not re-slice");
   assert.equal(caps.count, 1);
-  assert.equal(caps.settledFor(h.store.get()), true);
+  assert.equal(caps.settledFor(h.store.get(), capsOver(h).x()), true);
   assert.ok(Math.abs(mat.opacity - 0.2) < 1e-6);
   assert.equal(mat.transparent, true);
   assert.equal(mat.depthWrite, false, "ghost cap does not depth-occlude 1-D elements behind it");
 
   // Switching to off (0) hides and clears the caps so no cut face floats in space.
   h.store.dispatch({ type: "setOpacity", value: 0 });
-  assert.equal(capKeys(h.store.get()), null, "capKeys is null when surface opacity is 0");
-  assert.equal(caps.sync(h.store.get(), h.blobs, h.effects.currentStep(), false), true);
+  assert.equal(capReads(h.store.get(), capsOver(h).x()), null, "capReads is null when surface opacity is 0");
+  assert.equal(capsOver(h).sync(caps), true);
   assert.equal(caps.count, 0);
   assert.equal(caps.root.visible, false);
   assert.equal(caps.root.children.length, 0);
-  assert.equal(caps.settledFor(h.store.get()), true);
+  assert.equal(caps.settledFor(h.store.get(), capsOver(h).x()), true);
 
   // Returning to solid (1) restores the opaque cap.
   h.store.dispatch({ type: "setOpacity", value: 1 });
@@ -497,7 +532,7 @@ test("surface opacity presets: caps are opaque at 1 (solid), translucent without
   assert.equal(mat.opacity, 1);
   assert.equal(mat.transparent, false);
   assert.equal(mat.depthWrite, true);
-  assert.equal(caps.settledFor(h.store.get()), true);
+  assert.equal(caps.settledFor(h.store.get(), capsOver(h).x()), true);
 });
 
 test("F-TRIM: two planes trim each other's caps: each lies in the other's kept half", async () => {
@@ -506,7 +541,7 @@ test("F-TRIM: two planes trim each other's caps: each lies in the other's kept h
   plane(h, [1, 0, 0], 0.5); // keep x > 0.5
   const caps = capsNow(h);
   assert.equal(caps.count, 2);
-  const cuts = cutsOf(h.store.get().clip);
+  const cuts = halfSpacesOf(h.store.get().clip);
   for (const [i, c] of caps.drawn.entries()) {
     const other = cuts.find((x) => JSON.stringify(x) !== JSON.stringify(c.cut))!;
     const p = c.slice.positions;
@@ -524,7 +559,7 @@ test("deformed step: the cap is the slice of the deformed solid (the generator's
   h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 2, step: 3 } });
   h.store.dispatch({ type: "setDeform", on: true });
   h.store.dispatch({ type: "setDeformScale", scale: 40 });
-  const cut: Cut = { normal: [1, 0, 0], constant: -0.5 };
+  const cut: HalfSpace = { normal: [1, 0, 0], constant: -0.5 };
   plane(h, [1, 0, 0], 0.5);
   await stepShown(h);
   const s = h.store.get();
@@ -638,7 +673,7 @@ for (const name of ["extrap_solid", "extrap_tet"] as const) {
   test(`element fields (${name}): the node-located modes carry Python's extrapolated values onto the cap; a flat mode colours per cell`, async () => {
     const h = await opened(fx(`${name}.h5`), fx(`${name}.results.h5`));
     h.store.dispatch({ type: "addClipPlane", normal: [0.31, 0.47, 0.83] }); // oblique, through the centre
-    const cut = cutsOf(h.store.get().clip)[0]!;
+    const cut = halfSpacesOf(h.store.get().clip)[0]!;
     const k = 1;
     const oracle = EXTRAP[name]!["stress_xx"]!;
     // gauss_node: each corner its node's averaged value (Python's), carried linearly to the cut.
@@ -738,4 +773,27 @@ test("releaseAware: the release listeners run first, then `after`; removing one 
   w.removeEventListener("pointerup", up);
   t.dispatchEvent(new Event("pointerup"));
   assert.deepEqual(log, ["move", "up", "after"], "removed with its wrapper");
+});
+
+test("#3412: after a failed step read the mesh is drawn undeformed, and so is its cap", async () => {
+  const h = await opened();
+  h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 2, step: 2 } });
+  h.store.dispatch({ type: "setDeform", on: true });
+  h.store.dispatch({ type: "setDeformScale", scale: 40 });
+  plane(h, [1, 0, 0], 0.5);
+  await stepShown(h);
+  await until(() => deformView(h.store.get()).state === "ready", "the deformed shape");
+  const t = solidTable(h.store.get(), h.blobs);
+  assert.ok(!("none" in t));
+  const base = sliceSolids(t.solids, t.xyz, null, { normal: [1, 0, 0], constant: -0.5 })!;
+  const caps = capsNow(h);
+  assert.ok(Math.abs(capArea(caps) - base.area) > 1e-3, "the deformed cap first");
+  const real = h.host.readStep.bind(h.host);
+  type Req = Parameters<typeof real>[0];
+  h.host.readStep = ((req: Req) => ({ ok: false, seq: req.seq, error: "the step is truncated" })) as unknown as typeof real;
+  h.store.dispatch({ type: "setResultStep", step: 3 });
+  await until(() => h.store.get().resultStep?.status === "failed", "the step read to fail");
+  capsNow(h, caps);
+  assert.ok(Math.abs(capArea(caps) - base.area) < 1e-9 * base.area, `the undeformed section: ${capArea(caps)} vs ${base.area}`);
+  h.effects.dispose();
 });

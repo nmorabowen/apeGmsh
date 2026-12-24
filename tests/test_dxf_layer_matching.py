@@ -1,10 +1,11 @@
 """DXF import: each curve lands in the physical group of its own layer (#1532).
 
-``_DXFImporter._rebuild_layers`` matches the curves that survive
-``removeAllDuplicates`` back to their DXF layers geometrically.  The old
-key was a bounding box rounded to 8 decimals, and OCC pads
-``gmsh.model.getBoundingBox`` by 1e-7, so every curve went to
-``_unmatched`` silently.  The oracle here is the DXF the test writes:
+``_DXFImporter._rebuild_layers`` maps the curves that survive the merge
+of duplicates back to their DXF layers.  Its first key was a bounding box
+rounded to 8 decimals, and OCC pads ``gmsh.model.getBoundingBox`` by
+1e-7, so every curve went to ``_unmatched`` silently; since #3487 it
+follows the merge's own parent-to-piece map.  The oracle here is the DXF
+the test writes:
 each layer's expected endpoint set, read back from gmsh through
 ``getBoundary``/``getValue`` (exact coordinates, not the padded box).
 
@@ -102,8 +103,7 @@ def test_two_layer_dxf_import_is_silent(g, tmp_path):
 
 
 def test_scaled_up_drawing_matches_too(g, tmp_path):
-    """A plan in mm at 1e5: OCC's absolute 1e-7 pad is still there and
-    round-off grows, so the tolerance must scale."""
+    """A plan in mm, 1e5 from the origin."""
     doc = ezdxf.new()
     doc.layers.add(BEAMS)
     doc.layers.add(COLUMNS)
@@ -160,39 +160,42 @@ def test_curve_duplicated_across_layers_joins_both_and_warns(g, tmp_path):
 
 
 def test_entity_that_matches_no_curve_warns_and_names_the_layer(g, tmp_path):
-    """A record no surviving curve matches warns, naming the layer that
-    lost it.  gmsh refuses the natural producers (a zero-length line
-    raises in ``addLine``), so the record is planted directly."""
-    from apeGmsh.core._model_io import (
-        WarnDxfLayerMismatch, _DXFImporter, _DxfCurveRecord,
-    )
+    """A DXF curve that leaves no curve in the model warns, naming the
+    layer that lost it.  gmsh refuses the natural producers (a zero-length
+    line raises in ``addLine``), so the record is planted directly: curve
+    99, which the merge says became nothing."""
+    from apeGmsh.core._model_io import WarnDxfLayerMismatch, _DXFImporter
 
     doc = ezdxf.new()
     doc.layers.add(BEAMS)
     doc.modelspace().add_line((0, 0, 0), (1, 0, 0), dxfattribs={"layer": BEAMS})
     path = tmp_path / "one.dxf"
     doc.saveas(str(path))
-    g.model.io.load_dxf(path, create_physical_groups=False)
+    (tag,) = g.model.io.load_dxf(path, create_physical_groups=False)[BEAMS][1]
 
     importer = _DXFImporter(g.model, 1e-6)
-    importer._records.append(_DxfCurveRecord(
-        layer=BEAMS, kind="Line", ends=((0.0, 0.0, 0.0), (1.0, 0.0, 0.0)),
-        bbox=(0.0, 0.0, 0.0, 1.0, 0.0, 0.0), bbox_exact=True,
-    ))
-    importer._records.append(_DxfCurveRecord(
-        layer="Ghost", kind="Line", ends=((9.0, 9.0, 0.0), (9.0, 10.0, 0.0)),
-        bbox=(9.0, 9.0, 0.0, 9.0, 10.0, 0.0), bbox_exact=True,
-    ))
+    importer._records += [(BEAMS, tag), ("Ghost", 99)]
     with pytest.warns(WarnDxfLayerMismatch, match=r"\['Ghost'\] matched nothing"):
-        layers = importer._rebuild_layers()
-    assert set(layers) == {BEAMS}
+        layers = importer._rebuild_layers(set(), {tag: [tag], 99: []})
+    assert layers == {BEAMS: {1: [tag]}}
+
+
+def test_curve_of_unknown_origin_is_unmatched_and_warns(g):
+    """A curve that descends from no DXF entity and was not in the model
+    before is never dropped silently."""
+    from apeGmsh.core._model_io import WarnDxfLayerMismatch, _DXFImporter
+
+    occ = gmsh.model.occ
+    tag = occ.addLine(occ.addPoint(0, 0, 0), occ.addPoint(1, 0, 0))
+    occ.synchronize()
+    with pytest.warns(WarnDxfLayerMismatch, match="'_unmatched' group"):
+        layers = _DXFImporter(g.model, 1e-6)._rebuild_layers(set(), {})
+    assert layers == {"_unmatched": {1: [tag]}}
 
 
 def test_line_inside_a_spline_hull_stays_on_its_own_layer(g, tmp_path):
-    """Review finding 1 on #1558: a spline's record is a hull containment,
-    so a LINE with the spline's endpoints inside that hull matched it too
-    and landed on both layers.  The curve kind (``gmsh.model.getType``)
-    separates them."""
+    """Review finding 1 on #1558: a LINE with a spline's endpoints, inside
+    the hull of its control points, once landed on both layers."""
     from apeGmsh.core._model_io import WarnDxfLayerMismatch
 
     doc = ezdxf.new()
@@ -246,8 +249,7 @@ def test_utm_scale_lines_a_centimetre_apart_stay_distinct(g, tmp_path):
 
 
 def test_chord_and_arc_with_shared_endpoints_separate_by_box(g, tmp_path):
-    """A line and an arc between the same two points: the endpoints tie,
-    the exact bounding box decides."""
+    """A line and an arc between the same two points."""
     doc = ezdxf.new()
     doc.layers.add(BEAMS)
     doc.layers.add(COLUMNS)

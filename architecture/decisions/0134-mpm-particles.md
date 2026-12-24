@@ -522,3 +522,126 @@ pinned fork and check closed forms. Under `Gridvel`, every particle inside the b
 is displaced by `v T`, and a body outside the box stays at rest, as both bodies do in a control deck
 without the gridvel. With `translate` and `profile`, the displacement is `v Φ(T)`. Under
 `GridvelAffine`, the particle velocity is `L (x − ref)`.
+
+## Amendment 4 (2026-11-23): the `Stage` member; Amendment 3's deferral is lifted
+
+**Status:** Proposed (#3120). It is accepted when the owner OKs the PR that adds it (`human-gate`).
+It adds one member under D8 and changes no other decision.
+
+**Why now.** Amendment 3 held `mpm stage` back in case WP-232l (fork #1116) gave it pore-pressure
+semantics. It did not. The pin (`ladruno-v20261123b`, 3eb195bbc) contains #1116 (`ae3e57ad6`), and
+there the `stage` branch of `OPS_LadrunoMPM.cpp::OPS_LadrunoMPM` and
+`LadrunoMPMSoil.cpp::LadrunoMPMPattern::stageWalk` are still WP-232k's walk. WP-232l adds one line to
+the walk, `pencilDt = -1`, which resets route S's cached pencil. The fork's
+`tests/mpm_twophase_interface.md` has no stage row.
+
+**The member.** `mpm.Stage(material, stage)`, declared with `ops.mpm.stage(material, stage)`,
+emits `mpm stage <matTag> <s>` on all five emitters; the fork answers the number of particles it
+reached. The walk reaches every particle whose material has the tag, through that material's own
+`materialState` parameter, and passes `s` through unchanged. `material` is a handle or a registered
+name, and its tag is resolved at emit, as `Body` resolves it (D6). The row is written in declaration
+order among the `Analyze` rows, and that order is the staging. `stage` leaves the fork-surface
+gate's `NOT_OFFERED` rows.
+
+**Admitted (owner ruling 1 on #3120).** `DruckerPrager` stages 0, 1 and 2 (0 elastic, 1 elastic
+with updated moduli, 2 elastoplastic, its default), and `LadrunoSANISAND` stages 0 and 1. The table
+is `mpm.STAGES`, keyed by the class itself. The fork also stages `LadrunoHS`, which has no apeGmsh
+class.
+
+**Refused by apeGmsh, by name.** At construction:
+
+- a material that is not an `NDMaterial`, or whose class (a subclass included) is not in `STAGES`;
+- a `stage` that is a bool, a float or a string, or outside its class's values.
+
+At emit (`mpm_block`):
+
+- a `Stage` whose material no `Body` uses (the fork refuses it: "no particle material has tag");
+- a `Stage` with no `Analyze` of at least one step after it (owner ruling 2 on #3120: refused, not warned);
+- two `Stage`s of one material with no `Analyze` of at least one step between them, since the first stages no step;
+- two `LadrunoSANISAND` materials staged to different values with no `Analyze` of at least one step between them. The
+  fork's SANISAND flag is class-wide: staging one SANISAND tag stages every SANISAND particle.
+- a `LadrunoSANISAND` body. At `mpm analyze`, the fork refuses SANISAND particles in explicit mode F
+  on a gimp or linear grid ("... at particles in explicit mode F needs a B-spline basis", rule K0).
+  apeGmsh emits mode F only, and `Grid` admits gimp and linear only, so no apeGmsh deck can run one.
+  A test fails when a B-spline basis is admitted (Amendment 3's B10 pattern); the refusal is then
+  narrowed to gimp and linear in the same PR.
+
+A model with `ops.stage` blocks is still refused, unchanged (Amendment 1's `loadPattern` route
+stays a follow-up).
+
+**Oracles.** The parity test (D8) gains `Stage`'s fork line on all five emitters. The fork-surface
+gate moves `stage` to the members. A warrant row pairs the stock refusal with
+`tests/opensees/integration_ladruno/test_mpm_stage_live.py`, which runs a 2-D mode-F column on gimp
+on the pinned fork: a weak `DruckerPrager` body, its sides fixed, under gravity and local damping,
+staged 0, analyzed, staged 2 and analyzed. Each `mpm stage` reaches all 160 particles. At the end
+of stage 0 the deep particles hold `σxx/σyy = ν/(1−ν)` to 0.02 and lie outside the yield surface.
+After stage 2 every particle is on or inside it. A control deck with no `Stage` is elastoplastic
+from its first step, because `DruckerPrager`'s default stage is 2: at the end of each analyze it
+is inside the surface, with a lateral ratio above `ν/(1−ν) + 0.05` at depth.
+
+So the control ends in another state than the stage-0 run. It also ends in another state than
+the staged run, by its path rather than in closed form: a level, laterally confined column has
+one static state on the cone, and the two runs differ because the control yields under the
+dynamic overshoot of its suddenly applied weight and then unloads. At the pin the final stresses
+differ by up to 1.4 kPa, and the test asserts more than 1 % of the base stress.
+
+## Amendment 5 (2026-12-16): particle pick, particle history, and colour and filter by body
+
+**Status:** Proposed. The owner accepts it by merging the PR that lands it; until then the top Status stands.
+
+The validation campaign (fork WP-308, V1–V6) needs what D5 left out. Its gates read curves at
+particles: V6 velocity histories at three stations, V5 the slide of a block, V1 the advance of a
+front. V5 also has two bodies, a wedge and a block, which D5's colour could tell apart only by
+position. The points layer gains a pick, a history and the body as a colour and a filter. The
+Particles card in apeGmshViewer's left rail (`panels/particles.ts`) holds them, with the stage,
+output, colour and grid controls that D5's events had without a panel.
+
+- **A particle is named by its id, never by its row.** A particle keeps its id across outputs
+  (Contract 2 §2.4), so one pick list names the same particles at every output. Main finds each
+  one's row per output (`reader/ladrunoParticles.ts` `rowOf`). It reads one `ID` row at the row a
+  fixed population puts it, and when that misses, a binary search over the output's rows, which
+  `ID` allows because it is strictly increasing within an output (C2-ID). Nothing reads an
+  output's whole arrays for a pick. A pick list holds at most 16 particles: a few stations, not
+  a selection of the cloud.
+- **Two doors, both through `setFile`**, as every `results:*` door is (VU12).
+  `particles:pick` returns each picked particle's body and every field's values at one output,
+  with `present: false` where the particle is absent. `particles:history` returns one field at
+  the picked particles over the stage's outputs, with `NaN` where a particle is absent. The
+  answers are the reduced values the card draws (ADR 0137 D10), and the store keeps them.
+- **The body is the file's.** Colour and filter use the registry's `BODY_ID` and
+  `MODEL/PARTICLES/BODIES` names (Contract 2 §2.4); the viewer invents no body or set. A body's
+  colour is the group palette's slot for its place in the stage's body list (`state/palette.ts`),
+  so one file always gets the same colours. With colour by body there is no colour scale. A hidden
+  body is neither drawn nor picked, and the colour range covers only the particles drawn. The
+  banner names what is hidden.
+- **The history** plots one field component against output `TIME`, on the shared chart (ADR 0137
+  H2). The first pick is the main curve, and each other pick is a dashed curve whose dash its
+  pick row repeats. The output shown is marked. A switch plots the change from each particle's
+  first output, which turns `POSITION` into displacement, the quantity V5 and V1 are judged on.
+- **A click** picks the drawn particle nearest the pointer, within its marker size plus 4 pixels
+  (the nearer to the eye among equals). Shift adds a particle and Ctrl takes one out, as for the
+  selection (ADR 0138 D6). With no mesh, a click on empty space clears the picks. A picked
+  particle is drawn again on top of the cloud, larger, in the theme's text colour.
+- **Capture** takes `--colour=body`, `--particles=ID,ID`, `--history=FIELD/COMPONENT`,
+  `--hide=BODY,BODY` and `--relative=1`. It waits for the pick and history reads before the still.
+
+**Global series.** Values that are not particle fields, such as footing reactions and contact
+tallies, are the fork's to write (WP-309, fork PR #1335). They are agreed at
+`MODEL_STAGE[i]/RESULTS/ON_DOMAIN/<series>`, laid out as the AEM minor-4 `energyBalance` is, one
+row per particle output, at `FORMAT_MINOR_VERSION` 5. Today's reader opens such a file unchanged:
+a synthetic minor-5 copy of V5 with two series opened with the same notices as the minor-2 file.
+Plotting those series in the same history panel is the next slice. It is not in this amendment.
+
+**Oracles.** On the fork fixture `particles_v1m2.ladruno`:
+- `rowOf`, `readRow` and `readHistory` agree with `readOutput` at every output, and particle
+  11's `NaN` after output 1 shows where it is absent. `findRow` costs one read when the guess
+  holds and searches when it does not.
+- Through the real main-side host, the effects colour the soil and the block from their palette
+  slots, draw only the soil when the block is hidden, and read particle 10's body, every field
+  and its history.
+- The reducer keeps the pick list within the cap, drops a read for a pick list, output or field
+  no longer shown, and clears picks and hidden bodies on another stage.
+
+Each oracle was mutation-checked: with the hidden-body filter broken two tests fail, and with the
+history's `NaN` fill removed one fails. Stills of V5 (body colour, the block's slide history) and
+V6 (velocity at three stations) are in the MPM Habitat, `Plan/validation/`.

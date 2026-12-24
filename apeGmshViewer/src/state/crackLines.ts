@@ -5,8 +5,8 @@
 // coordinates (xi, eta), so the renderer places it through the element's own shape functions, deformed or not, and
 // never re-traces for a deformation scale. Pure: tested without a window.
 
-import { Grid, traceCracks, traceParamsFor } from "./crackTrace.ts";
-import { FACE_RGB, frameRows, type ShellFace, type ShellPointIndex, type ShellTickGroup } from "./shellCracks.ts";
+import { PointGrid, traceCracks, traceParamsFor } from "./crackTrace.ts";
+import { crackedPoints, FACE_RGB, shellFramesOf, type ShellFace, type ShellFrames, type ShellPointIndex, type ShellTickGroup } from "./shellCracks.ts";
 
 /** The face of a line: the face toward the positive global axis (`plus`, red) or the other. */
 export type LineFace = "plus" | "minus";
@@ -51,28 +51,20 @@ export interface CrackLines {
 /** Of the traced points, every this many is drawn (the trace step is 0.1 x the pitch). */
 const DRAW_EVERY = 4;
 
-const QUAD_N = (xi: number, eta: number) => [0.25 * (1 - xi) * (1 - eta), 0.25 * (1 + xi) * (1 - eta), 0.25 * (1 + xi) * (1 + eta), 0.25 * (1 - xi) * (1 + eta)];
-
-/** The natural coordinates of (x, y) in a quad with corners `c` (4 x 2), by Newton on the bilinear map; null when it does not converge. */
-export function invertQuad(c: ArrayLike<number>, x: number, y: number): [number, number] | null {
+/**
+ * The natural coordinates of (x, y) in a quad with corners `c` (4 x 2, from its entry `o`), by Newton on the bilinear
+ * map; null when it does not converge.
+ */
+export function invertQuad(c: ArrayLike<number>, x: number, y: number, o = 0): [number, number] | null {
+  const x0 = c[o]!, y0 = c[o + 1]!, x1 = c[o + 2]!, y1 = c[o + 3]!, x2 = c[o + 4]!, y2 = c[o + 5]!, x3 = c[o + 6]!, y3 = c[o + 7]!;
   let xi = 0, eta = 0;
   for (let it = 0; it < 12; it++) {
-    const N = QUAD_N(xi, eta);
-    let fx = -x, fy = -y;
-    for (let k = 0; k < 4; k++) {
-      fx += N[k]! * c[2 * k]!;
-      fy += N[k]! * c[2 * k + 1]!;
-    }
-    // dN/dxi, dN/deta
-    const dxi = [-(1 - eta), 1 - eta, 1 + eta, -(1 + eta)].map((v) => 0.25 * v);
-    const deta = [-(1 - xi), -(1 + xi), 1 + xi, 1 - xi].map((v) => 0.25 * v);
-    let a = 0, b = 0, cc = 0, d = 0;
-    for (let k = 0; k < 4; k++) {
-      a += dxi[k]! * c[2 * k]!;
-      b += deta[k]! * c[2 * k]!;
-      cc += dxi[k]! * c[2 * k + 1]!;
-      d += deta[k]! * c[2 * k + 1]!;
-    }
+    const n0 = 0.25 * (1 - xi) * (1 - eta), n1 = 0.25 * (1 + xi) * (1 - eta), n2 = 0.25 * (1 + xi) * (1 + eta), n3 = 0.25 * (1 - xi) * (1 + eta);
+    const fx = -x + n0 * x0 + n1 * x1 + n2 * x2 + n3 * x3, fy = -y + n0 * y0 + n1 * y1 + n2 * y2 + n3 * y3;
+    // dN/dxi: -p, p, q, -q; dN/deta: -r, -s, s, r
+    const p = 0.25 * (1 - eta), q = 0.25 * (1 + eta), r = 0.25 * (1 - xi), s = 0.25 * (1 + xi);
+    const a = -p * x0 + p * x1 + q * x2 + -q * x3, b = -r * x0 + -s * x1 + s * x2 + r * x3;
+    const cc = -p * y0 + p * y1 + q * y2 + -q * y3, d = -r * y0 + -s * y1 + s * y2 + r * y3;
     const det = a * d - b * cc;
     if (!(Math.abs(det) > 0)) return null;
     const sx = (d * fx - b * fy) / det, sy = (-cc * fx + a * fy) / det;
@@ -95,103 +87,166 @@ function basisOf(n: readonly number[]): { u: number[]; v: number[] } {
 
 const dot3 = (a: ArrayLike<number>, b: ArrayLike<number>, bo = 0) => a[0]! * b[bo]! + a[1]! * b[bo + 1]! + a[2]! * b[bo + 2]!;
 
-/** Trace the crack lines of one step (see the header). */
-export function buildCrackLines(input: CrackLineInput, opts: CrackLineOptions): CrackLines {
-  const { base, points, groups, elementIds } = input;
-  const h = opts.pitch;
-  // Per (group, element): its frame rows, face layers and lift, and its panel, computed once.
-  type Elem = { e1: number[]; e2: number[]; e3: number[]; plusAt: number; minusAt: number; plusSide: number; half: number; id: number; corners: Float64Array };
-  const elems = new Map<string, Elem | null>();
-  const elemOf = (gi: number, e: number): Elem | null => {
-    const key = `${gi}:${e}`;
-    if (elems.has(key)) return elems.get(key)!;
-    const g = groups[gi]!;
-    const id = elementIds[gi]![e]!;
-    const corners = g.recorded[e] ? input.corners(id) : null;
-    let out: Elem | null = null;
-    if (corners && corners.length === 12) {
-      const q = g.quaternions;
-      const [e1, e2, e3] = frameRows(q[4 * e]!, q[4 * e + 1]!, q[4 * e + 2]!, q[4 * e + 3]!);
-      const k = [0, 1, 2].reduce((a, b) => (Math.abs(e3[b]!) > Math.abs(e3[a]!) ? b : a), 0);
-      const lastIsPlus = e3[k]! > 0;
-      const last = g.layers.length - 1;
-      out = { e1, e2, e3, plusAt: lastIsPlus ? last : 0, minusAt: lastIsPlus ? 0 : last, plusSide: lastIsPlus ? 1 : -1, half: g.thickness ? g.thickness[e]! / 2 : 0, id, corners };
-    }
-    elems.set(key, out);
-    return out;
-  };
+/** One plane of shells: its Gauss points and their elements, in its plane. */
+interface CrackPanel {
+  /** the Gauss points in it (rows of `ShellPointIndex`) */
+  readonly pts: Int32Array;
+  /** the plane's axes, and the points' coordinates along them, 2 per point */
+  readonly u: readonly number[];
+  readonly v: readonly number[];
+  readonly P2: Float64Array;
+  /** each point's element, as a place in `corners`: its four corners in the plane, 8 per element */
+  readonly element: Int32Array;
+  readonly corners: Float64Array;
+  /** the points in the tracer's grid, and in the one that locates a line's vertices */
+  readonly field: PointGrid;
+  readonly near: PointGrid;
+}
 
-  // Panels: shells in one plane (the normal's direction, sign-free, and its offset to the half pitch).
-  type Panel = { n: number[]; u: number[]; v: number[]; pts: number[] };
-  const panels = new Map<string, Panel>();
+/** What tracing reads of the shells that no step changes: computed once per stage (renderer/cracks.ts), never per step. */
+export interface CrackPanels {
+  readonly frames: ShellFrames;
+  readonly panels: readonly CrackPanel[];
+  /** each Gauss point's panel (-1 when left out) and its place in the panel's `pts` */
+  readonly panelOf: Int32Array;
+  readonly placeOf: Int32Array;
+  /** the Gauss points left out for want of a frame or a quad */
+  readonly skipped: number;
+}
+
+/** The shells in panels: those in one plane (the normal's direction, sign-free, and its offset to the half pitch `h`). */
+export function crackPanelsOf(input: CrackLineInput, h: number): CrackPanels {
+  const { base, points, groups, elementIds } = input;
+  const frames = shellFramesOf(groups);
+  // Each element's corners, looked up once; null for one that is not traced.
+  const cornersAt = groups.map((): Map<number, Float64Array | null> => new Map());
+  const cornersOf = (gi: number, e: number): Float64Array | null => {
+    let c = cornersAt[gi]!.get(e);
+    if (c === undefined) {
+      c = groups[gi]!.recorded[e] ? input.corners(elementIds[gi]![e]!) : null;
+      if (c && c.length !== 12) c = null;
+      cornersAt[gi]!.set(e, c);
+    }
+    return c;
+  };
+  const found = new Map<string, { u: number[]; v: number[]; pts: number[] }>();
   let skipped = 0;
-  const n = points.group.length;
-  for (let i = 0; i < n; i++) {
-    const el = elemOf(points.group[i]!, points.element[i]!);
-    if (!el || !Number.isFinite(base[3 * i]!)) {
+  for (let i = 0; i < points.group.length; i++) {
+    const gi = points.group[i]!, e = points.element[i]!;
+    if (!cornersOf(gi, e) || !Number.isFinite(base[3 * i]!)) {
       skipped++;
       continue;
     }
-    const k = [0, 1, 2].reduce((a, b) => (Math.abs(el.e3[b]!) > Math.abs(el.e3[a]!) ? b : a), 0);
-    const s = el.e3[k]! < 0 ? -1 : 1;
-    const nn = el.e3.map((x) => s * x);
+    const e3 = frames.rows[gi]!.subarray(9 * e + 6, 9 * e + 9);
+    const k = [0, 1, 2].reduce((a, b) => (Math.abs(e3[b]!) > Math.abs(e3[a]!) ? b : a), 0);
+    const s = e3[k]! < 0 ? -1 : 1;
+    const nn = Array.from(e3, (x) => s * x);
     const off = dot3(nn, base, 3 * i);
     const key = `${nn.map((x) => Math.round(x * 50)).join(",")}|${Math.round(off / (0.5 * h))}`;
-    let p = panels.get(key);
-    if (!p) {
-      const { u, v } = basisOf(nn);
-      p = { n: nn, u, v, pts: [] };
-      panels.set(key, p);
-    }
+    let p = found.get(key);
+    if (!p) found.set(key, (p = { ...basisOf(nn), pts: [] }));
     p.pts.push(i);
   }
+  const { rmax } = traceParamsFor(h, 0);
+  const panels = [...found.values()].map(({ u, v, pts }): CrackPanel => {
+    const m = pts.length;
+    const P2 = new Float64Array(2 * m), element = new Int32Array(m);
+    const corners: number[] = [], slot = new Map<string, number>();
+    pts.forEach((i, a) => {
+      P2[2 * a] = dot3(u, base, 3 * i);
+      P2[2 * a + 1] = dot3(v, base, 3 * i);
+      const gi = points.group[i]!, e = points.element[i]!;
+      const key = `${gi}:${e}`;
+      let at = slot.get(key);
+      if (at === undefined) {
+        slot.set(key, (at = slot.size));
+        const c = cornersOf(gi, e)!;
+        for (let k = 0; k < 4; k++) corners.push(dot3(u, c, 3 * k), dot3(v, c, 3 * k));
+      }
+      element[a] = at;
+    });
+    return { pts: Int32Array.from(pts), u, v, P2, element, corners: Float64Array.from(corners), field: new PointGrid(P2, m, rmax), near: new PointGrid(P2, m, 2 * h, true) };
+  });
+  const panelOf = new Int32Array(points.group.length).fill(-1), placeOf = new Int32Array(points.group.length);
+  panels.forEach((p, k) =>
+    p.pts.forEach((i, a) => {
+      panelOf[i] = k;
+      placeOf[i] = a;
+    }),
+  );
+  return { frames, panels, panelOf, placeOf, skipped };
+}
 
+/** Trace the crack lines of one step (see the header); `shells` are the same input's (`crackPanelsOf`, at the pitch of `opts`). */
+export function buildCrackLines(input: Pick<CrackLineInput, "points" | "groups" | "elementIds">, opts: CrackLineOptions, shells: CrackPanels): CrackLines {
+  const { points, groups, elementIds } = input;
+  const { frames, panels } = shells;
+  const h = opts.pitch;
   const faces: LineFace[] = opts.face === "both" ? ["plus", "minus"] : [opts.face];
   const elementId: number[] = [], xi: number[] = [], lift: number[] = [], wv: number[] = [], lineStart: number[] = [];
   const lineFace: LineFace[] = [];
   let maxOpening = 0;
   const params = traceParamsFor(h, Math.max(opts.minOpening, 1e-12));
-  for (const p of panels.values()) {
-    const m = p.pts.length;
-    const P2 = new Float64Array(2 * m);
-    p.pts.forEach((i, a) => {
-      P2[2 * a] = dot3(p.u, base, 3 * i);
-      P2[2 * a + 1] = dot3(p.v, base, 3 * i);
-    });
-    const near = new Grid(2 * h);
-    for (let a = 0; a < m; a++) near.add(P2[2 * a]!, P2[2 * a + 1]!, a);
-    const hits: number[] = [];
-    // Each point's element, as 2-D corners, for locating the line vertices.
-    const corners2 = p.pts.map((i) => {
-      const el = elemOf(points.group[i]!, points.element[i]!)!;
-      const c = new Float64Array(8);
-      for (let k = 0; k < 4; k++) {
-        c[2 * k] = dot3(p.u, el.corners, 3 * k);
-        c[2 * k + 1] = dot3(p.v, el.corners, 3 * k);
-      }
-      return c;
-    });
+  // The points cracked at this step, by panel: most of a building is not.
+  const cracked = panels.map((): number[] => []);
+  for (const i of crackedPoints(points, groups)) if (shells.panelOf[i]! >= 0) cracked[shells.panelOf[i]!]!.push(i);
+  panels.forEach((p, k) => {
+    if (!cracked[k]!.length) return;
+    const { pts, u, v, P2 } = p;
+    const m = pts.length;
+    const hits = new Int32Array(m);
+    /** Whether the point's +e3 (last) layer is the one on face `f`. */
+    const onLast = (i: number, f: LineFace): boolean => (frames.lastIsPlus[points.group[i]!]![points.element[i]!] === 1) === (f === "plus");
     for (const f of faces) {
-      const T2 = new Float64Array(2 * m), W = new Float64Array(m);
-      p.pts.forEach((i, a) => {
-        const gi = points.group[i]!, e = points.element[i]!, gp = points.gauss[i]!;
-        const g = groups[gi]!, el = elemOf(gi, e)!;
-        const at = ((e * g.nGauss + gp) * g.layers.length + (f === "plus" ? el.plusAt : el.minusAt)) * 9;
+      let T2: Float64Array | null = null, W: Float64Array | null = null;
+      for (const i of cracked[k]!) {
+        const gi = points.group[i]!, e = points.element[i]!;
+        const g = groups[gi]!;
+        const at = ((e * g.nGauss + points.gauss[i]!) * g.layers.length + (onLast(i, f) ? g.layers.length - 1 : 0)) * 9;
         const cx = g.values[at]!, cy = g.values[at + 1]!, cz = g.values[at + 2]!;
+        if (cx === 0 && cy === 0 && cz === 0) continue;
         const w = Math.hypot(cx, cy, cz);
-        if (!(w > 0)) return;
-        const nx = (cx * el.e1[0]! + cy * el.e2[0]! + cz * el.e3[0]!) / w;
-        const ny = (cx * el.e1[1]! + cy * el.e2[1]! + cz * el.e3[1]!) / w;
-        const nz = (cx * el.e1[2]! + cy * el.e2[2]! + cz * el.e3[2]!) / w;
-        const t = [el.e3[1]! * nz - el.e3[2]! * ny, el.e3[2]! * nx - el.e3[0]! * nz, el.e3[0]! * ny - el.e3[1]! * nx];
-        const tu = dot3(p.u, t), tv = dot3(p.v, t);
+        if (!(w > 0)) continue;
+        const r = frames.rows[gi]!, o = 9 * e;
+        const e3x = r[o + 6]!, e3y = r[o + 7]!, e3z = r[o + 8]!;
+        // The crack normal in world axes, its trace on the surface, and that in the panel's axes.
+        const nx = (cx * r[o]! + cy * r[o + 3]! + cz * e3x) / w;
+        const ny = (cx * r[o + 1]! + cy * r[o + 4]! + cz * e3y) / w;
+        const nz = (cx * r[o + 2]! + cy * r[o + 5]! + cz * e3z) / w;
+        const tx = e3y * nz - e3z * ny, ty = e3z * nx - e3x * nz, tz = e3x * ny - e3y * nx;
+        const tu = u[0]! * tx + u[1]! * ty + u[2]! * tz, tv = v[0]! * tx + v[1]! * ty + v[2]! * tz;
         const tl = Math.hypot(tu, tv);
-        if (!(tl > 1e-9)) return;
+        if (!(tl > 1e-9)) continue;
+        const a = shells.placeOf[i]!;
+        T2 ??= new Float64Array(2 * m);
+        W ??= new Float64Array(m);
         T2[2 * a] = tu / tl;
         T2[2 * a + 1] = tv / tl;
         W[a] = w;
-      });
-      for (const line of traceCracks(P2, T2, W, params)) {
+      }
+      if (!T2 || !W) continue; // no crack on this face
+      /** The point whose element holds (x, y), nearest point first, and where in it; null outside every element near. */
+      const locate = (x: number, y: number): { a: number; at: [number, number] } | null => {
+        const n = p.near.near(x, y, hits);
+        const tried: number[] = [];
+        for (;;) {
+          let best = -1, d = Infinity;
+          for (let c = 0; c < n; c++) {
+            const a = hits[c]!;
+            if (tried.includes(p.element[a]!)) continue;
+            const e = (P2[2 * a]! - x) ** 2 + (P2[2 * a + 1]! - y) ** 2;
+            if (e < d) {
+              d = e;
+              best = a;
+            }
+          }
+          if (best < 0) return null;
+          const r = invertQuad(p.corners, x, y, 8 * p.element[best]!);
+          if (r && Math.abs(r[0]) <= 1 + 1e-6 && Math.abs(r[1]) <= 1 + 1e-6) return { a: best, at: r };
+          tried.push(p.element[best]!);
+        }
+      };
+      for (const line of traceCracks(P2, T2, W, params, p.field)) {
         // A vertex outside every element (a line runs up to rmax past the last Gauss point) ends the line there;
         // a line that leaves the mesh and comes back is split. Concrete ends at the mesh's edge, and so does a crack.
         let start = elementId.length;
@@ -210,43 +265,25 @@ export function buildCrackLines(input: CrackLineInput, opts: CrackLineOptions): 
         // Every 4th traced point (0.4 x the pitch apart; the trace step is 0.1), and the last: smooth enough to draw.
         const last = line.w.length - 1;
         for (let k = 0; k <= last; k = k === last ? last + 1 : Math.min(k + DRAW_EVERY, last)) {
-          const x = line.xy[2 * k]!, y = line.xy[2 * k + 1]!;
-          // The element holding the vertex: among the nearest points' elements, the one it is inside.
-          let best: { a: number; xi: number; eta: number } | null = null;
-          const tried = new Set<string>();
-          const order = near
-            .near(x, y, hits)
-            .map((a) => ({ a, d: (P2[2 * a]! - x) ** 2 + (P2[2 * a + 1]! - y) ** 2 }))
-            .sort((o1, o2) => o1.d - o2.d);
-          for (const { a } of order) {
-            const i = p.pts[a]!;
-            const key = `${points.group[i]}:${points.element[i]}`;
-            if (tried.has(key)) continue;
-            tried.add(key);
-            const r = invertQuad(corners2[a]!, x, y);
-            if (r && Math.abs(r[0]) <= 1 + 1e-6 && Math.abs(r[1]) <= 1 + 1e-6) {
-              best = { a, xi: r[0], eta: r[1] };
-              break;
-            }
-          }
+          const best = locate(line.xy[2 * k]!, line.xy[2 * k + 1]!);
           if (!best) {
             close();
             continue;
           }
-          const i = p.pts[best.a]!;
-          const el = elemOf(points.group[i]!, points.element[i]!)!;
-          const side = f === "plus" ? el.plusSide : -el.plusSide;
-          const off = side * (el.half + opts.eps);
-          elementId.push(el.id);
-          xi.push(Math.max(-1, Math.min(1, best.xi)), Math.max(-1, Math.min(1, best.eta)));
-          lift.push(off * el.e3[0]!, off * el.e3[1]!, off * el.e3[2]!);
+          const i = pts[best.a]!;
+          const gi = points.group[i]!, e = points.element[i]!;
+          const g = groups[gi]!, r = frames.rows[gi]!, o = 9 * e + 6;
+          const off = (onLast(i, f) ? 1 : -1) * ((g.thickness ? g.thickness[e]! / 2 : 0) + opts.eps);
+          elementId.push(elementIds[gi]![e]!);
+          xi.push(Math.max(-1, Math.min(1, best.at[0])), Math.max(-1, Math.min(1, best.at[1])));
+          lift.push(off * r[o]!, off * r[o + 1]!, off * r[o + 2]!);
           wv.push(line.w[k]!);
           maxOpening = Math.max(maxOpening, line.w[k]!);
         }
         close();
       }
     }
-  }
+  });
   lineStart.push(elementId.length);
   return {
     elementId: Float64Array.from(elementId),
@@ -255,8 +292,8 @@ export function buildCrackLines(input: CrackLineInput, opts: CrackLineOptions): 
     w: Float32Array.from(wv),
     lineStart: Int32Array.from(lineStart),
     face: lineFace,
-    panels: panels.size,
-    skipped,
+    panels: panels.length,
+    skipped: shells.skipped,
     maxOpening,
   };
 }
@@ -282,36 +319,47 @@ export interface CrackRibbons {
  * from the opening on a log scale, `halfMin` at the smallest drawn to `halfMax` at the largest.
  */
 export function buildRibbons(lines: CrackLines, at: Float32Array, halfMin: number, halfMax: number, wMin: number): CrackRibbons {
-  const pos: number[] = [], col: number[] = [], core: number[] = [], coreCol: number[] = [];
+  const { lift, w, lineStart, face } = lines;
+  // Room for every segment (one fewer than a line's vertices), trimmed to those drawn.
+  const most = Math.max(0, w.length - face.length);
+  const pos = new Float32Array(18 * most), col = new Float32Array(18 * most), core = new Float32Array(6 * most), coreCol = new Float32Array(6 * most);
   const lo = Math.max(wMin, lines.maxOpening / 400, 1e-30);
   const span = Math.log(Math.max(lines.maxOpening, lo * 1.0001) / lo);
   const halfOf = (w: number) => halfMin + (halfMax - halfMin) * Math.min(1, Math.max(0, Math.log(Math.max(w, lo) / lo) / span));
-  for (let l = 0; l + 1 < lines.lineStart.length; l++) {
-    const rgb = FACE_RGB[lines.face[l]!];
-    for (let v = lines.lineStart[l]!; v + 1 < lines.lineStart[l + 1]!; v++) {
-      const a = [0, 1, 2].map((k) => at[3 * v + k]! + lines.lift[3 * v + k]!);
-      const b = [0, 1, 2].map((k) => at[3 * v + 3 + k]! + lines.lift[3 * v + 3 + k]!);
-      if (!a.every(Number.isFinite) || !b.every(Number.isFinite)) continue;
-      const d = [b[0]! - a[0]!, b[1]! - a[1]!, b[2]! - a[2]!];
-      const nl = Math.hypot(lines.lift[3 * v]!, lines.lift[3 * v + 1]!, lines.lift[3 * v + 2]!) || 1;
-      const nrm = [lines.lift[3 * v]! / nl, lines.lift[3 * v + 1]! / nl, lines.lift[3 * v + 2]! / nl];
-      const s = [nrm[1]! * d[2]! - nrm[2]! * d[1]!, nrm[2]! * d[0]! - nrm[0]! * d[2]!, nrm[0]! * d[1]! - nrm[1]! * d[0]!];
-      const sl = Math.hypot(s[0]!, s[1]!, s[2]!);
+  const put = (out: Float32Array, o: number, x: number, y: number, z: number): void => {
+    out[o] = x;
+    out[o + 1] = y;
+    out[o + 2] = z;
+  };
+  let n = 0;
+  for (let l = 0; l + 1 < lineStart.length; l++) {
+    const rgb = FACE_RGB[face[l]!];
+    for (let v = lineStart[l]!; v + 1 < lineStart[l + 1]!; v++) {
+      const o = 3 * v;
+      const ax = at[o]! + lift[o]!, ay = at[o + 1]! + lift[o + 1]!, az = at[o + 2]! + lift[o + 2]!;
+      const bx = at[o + 3]! + lift[o + 3]!, by = at[o + 4]! + lift[o + 4]!, bz = at[o + 5]! + lift[o + 5]!;
+      // Not finite: an end that could not be placed (the sum of the six is finite iff each is).
+      if (!Number.isFinite(ax + ay + az + bx + by + bz)) continue;
+      const dx = bx - ax, dy = by - ay, dz = bz - az;
+      const nl = Math.hypot(lift[o]!, lift[o + 1]!, lift[o + 2]!) || 1;
+      const nx = lift[o]! / nl, ny = lift[o + 1]! / nl, nz = lift[o + 2]! / nl;
+      const sx = ny * dz - nz * dy, sy = nz * dx - nx * dz, sz = nx * dy - ny * dx;
+      const sl = Math.hypot(sx, sy, sz);
       if (!(sl > 0)) continue;
-      const ha = halfOf(lines.w[v]!) / sl, hb = halfOf(lines.w[v + 1]!) / sl;
-      const a0 = a.map((x, k) => x - ha * s[k]!), a1 = a.map((x, k) => x + ha * s[k]!);
-      const b0 = b.map((x, k) => x - hb * s[k]!), b1 = b.map((x, k) => x + hb * s[k]!);
-      pos.push(...a0, ...b0, ...b1, ...a0, ...b1, ...a1);
-      for (let k = 0; k < 6; k++) col.push(...rgb);
-      core.push(...a, ...b);
-      coreCol.push(...rgb, ...rgb);
+      const ha = halfOf(w[v]!) / sl, hb = halfOf(w[v + 1]!) / sl;
+      const p = 18 * n;
+      put(pos, p, ax - ha * sx, ay - ha * sy, az - ha * sz);
+      put(pos, p + 3, bx - hb * sx, by - hb * sy, bz - hb * sz);
+      put(pos, p + 6, bx + hb * sx, by + hb * sy, bz + hb * sz);
+      put(pos, p + 9, pos[p]!, pos[p + 1]!, pos[p + 2]!);
+      put(pos, p + 12, pos[p + 6]!, pos[p + 7]!, pos[p + 8]!);
+      put(pos, p + 15, ax + ha * sx, ay + ha * sy, az + ha * sz);
+      for (let k = 0; k < 6; k++) put(col, p + 3 * k, rgb[0]!, rgb[1]!, rgb[2]!);
+      put(core, 6 * n, ax, ay, az);
+      put(core, 6 * n + 3, bx, by, bz);
+      for (let k = 0; k < 2; k++) put(coreCol, 6 * n + 3 * k, rgb[0]!, rgb[1]!, rgb[2]!);
+      n++;
     }
   }
-  return {
-    positions: Float32Array.from(pos),
-    colours: Float32Array.from(col),
-    segments: pos.length / 18,
-    core: Float32Array.from(core),
-    coreColours: Float32Array.from(coreCol),
-  };
+  return { positions: pos.slice(0, 18 * n), colours: col.slice(0, 18 * n), segments: n, core: core.slice(0, 6 * n), coreColours: coreCol.slice(0, 6 * n) };
 }

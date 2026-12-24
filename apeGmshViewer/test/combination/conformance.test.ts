@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { CombinationRefused, CombinationTable, deformedShape, evaluate, EVAL_REASONS, isSigned, makeCase, NotADeformedShape, readState, SUPERPOSITION_BADGE, type Case, type Combined, type Source } from "../../src/combination/evaluate.ts";
+import { CombinationRefused, CombinationTable, evaluate, EVAL_REASONS, isSigned, makeCase, readState, SUPERPOSITION_BADGE, unsignedShapeRefusal, type Case, type Combined, type Source } from "../../src/combination/evaluate.ts";
 import { makeField, type Field, type Key } from "../../src/combination/field.ts";
 import { userResultSource } from "../../src/combination/userSource.ts";
 import type { Combination, StateAddress } from "../../src/reader/userRules.ts";
@@ -184,21 +184,30 @@ test("sign is derived from the rule and the terms, as the goldens record it", ()
   assert.equal(isSigned(t, "plus"), false, "linear over an unsigned term is unsigned");
 });
 
-test("an unsigned result is refused as a deformed shape; a signed one gives its field", () => {
+// `unsignedShapeRefusal` is the refusal the app shows: state/selectors.ts
+// `deformOf` returns its sentence (test/state/combination.test.ts reads it there).
+test("an unsigned result is refused as a deformed shape, with the sentence the app shows; a signed one is not refused", () => {
   let unsigned = 0;
+  const t = table();
   for (const [quantity, name, want] of GOLDENS) {
     if ("refused" in want) continue;
-    const got = evaluate(table(), name, sourceOf(quantity));
-    if (got.signed) assert.equal(deformedShape(got), got.field, name);
+    const got = evaluate(t, name, sourceOf(quantity));
+    const rule = t.row(name, name).rule;
+    const why = unsignedShapeRefusal(name, rule, got.signed);
+    if (got.signed) assert.equal(why, null, name);
     else {
       unsigned += 1;
-      assert.throws(() => deformedShape(got), NotADeformedShape, name);
+      assert.equal(why, `User Combination ${JSON.stringify(name)} (${rule}) is unsigned, so it is shown as a contour only, never as a deformed shape (ADR 0130 D4, A3)`, name);
     }
   }
   assert.ok(unsigned >= 20, `${unsigned} unsigned goldens`);
   // A stored row keeps its descriptor's sign: an unsigned envelope stays a contour.
-  const env = evaluate(table(), "env_unit", sourceOf("wood_armer_top"));
-  assert.throws(() => deformedShape(env), NotADeformedShape);
+  const env = evaluate(t, "env_unit", sourceOf("wood_armer_top"));
+  assert.equal(env.signed, false);
+  assert.equal(
+    unsignedShapeRefusal("env_unit", t.row("env_unit", "env_unit").rule, env.signed),
+    'User Combination "env_unit" (envelope) is unsigned, so it is shown as a contour only, never as a deformed shape (ADR 0130 D4, A3)',
+  );
 });
 
 test("the superposition badge is on a linear over a stage only", () => {
@@ -355,7 +364,7 @@ test("a stored linear row over another linear combination stays signed (Python)"
   const got = evaluate(t, "twice_ULS", new Literal({}, {}, { twice_ULS: makeField(["id"], [[1]], ["ux"], [7]) }));
   assert.equal(got.signed, true);
   assert.deepEqual([...got.field.values], [7]);
-  assert.equal(deformedShape(got), got.field);
+  assert.equal(unsignedShapeRefusal("twice_ULS", "linear", got.signed), null);
 });
 
 test("an unknown evaluation reason is a bug, not a refusal", () => {

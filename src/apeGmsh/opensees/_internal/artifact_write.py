@@ -97,8 +97,8 @@ def _declaration_digest(bridge: "_ProcedureHost", name: str) -> str:
     """One digest of everything the write depends on (P5): the name, the
     snapshot's ``session_id`` (a re-run of the session in one process, a
     notebook cell run again, is a new run whose file must carry its id)
-    and content hash (``snapshot_id``, the stored ``fem_hash``), the
-    registered primitives with their full contents (a frozen primitive's
+    and content hash (``snapshot_id``, the stored ``fem_hash``), its
+    building registration (no hash covers it), the registered primitives with their full contents (a frozen primitive's
     fields and a pattern's private accumulators alike), the name
     aliases, every record list and the model flags.  Pickled, not
     ``repr``'d, so a long array is never truncated into a collision; an
@@ -108,6 +108,11 @@ def _declaration_digest(bridge: "_ProcedureHost", name: str) -> str:
         name,
         bridge._fem.session_id,
         bridge._fem.snapshot_id,
+        # The building registration (ADR 0143 Amendment 1) is in no hash
+        # (invariant 2), so ``fem`` and ``fem.with_building(reg)`` share
+        # ``snapshot_id``: the memo carries it itself (``None`` pickles to
+        # one fixed token), or the registered copy's file is never written.
+        bridge._fem.building,
         bridge._ndm,
         bridge._ndf,
         bridge._element_tags,
@@ -240,7 +245,13 @@ class BridgeArtifactWriter:
             from ..._core import default_artifact_dir
             from ..emitter.h5 import H5FeatureDeferredWarning
             from .build.ownership import is_partitioned
-            from .schema_version import NEUTRAL, OPENSEES, PROVENANCE, SEQUENCE
+            from .schema_version import (
+                BUILDING,
+                NEUTRAL,
+                OPENSEES,
+                PROVENANCE,
+                SEQUENCE,
+            )
 
             # P3: under MPI only rank 0 writes automatically.
             if mpi_rank() not in (None, 0):
@@ -292,6 +303,9 @@ class BridgeArtifactWriter:
             writes = frozenset({NEUTRAL, OPENSEES, SEQUENCE})
             if fem.provenance is not None or bridge_prov.records:
                 writes |= {PROVENANCE}
+            # ADR 0143 Amendment 1: ``/building`` when the snapshot has one.
+            if fem.building is not None:
+                writes |= {BUILDING}
             scripts = provenance_scripts(fem.provenance) | provenance_scripts(
                 bridge_prov,
             )

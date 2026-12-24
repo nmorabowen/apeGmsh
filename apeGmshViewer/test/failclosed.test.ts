@@ -4,13 +4,15 @@
 // (a floor per zone; the app opens a newer same-major minor with one banner).
 
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import * as h5wasm from "h5wasm/node";
-import { MESH_ONLY_FIELD, resolveChain } from "../src/chain/resolve.ts";
-import { elementFields, elementLinks } from "../src/state/decls.ts";
+import { MESH_ONLY_FIELD, type Chain } from "../src/chain/resolve.ts";
+import { BlobStore } from "../src/state/blobs.ts";
+import { cellPath, elementFields, elementLinks } from "../src/state/decls.ts";
+import { loadModel } from "../src/state/load.ts";
+import { chainOf } from "../src/state/selectors.ts";
+import { initialState, reduce } from "../src/state/store.ts";
 import { buildMesh } from "../src/mesh/build.ts";
 import type { ElementMeta, ModelFile, OpsObject, Param } from "../src/model/types.ts";
 import { parseRefusal } from "../src/effects.ts";
@@ -28,6 +30,7 @@ import {
   ZONE_FLOOR,
   type H5Module,
 } from "../src/reader/read.ts";
+import { tempDir } from "./tmpdir.ts";
 
 function obj(family: OpsObject["family"], dir: string, type: string, tag: number, params: Param[] = [], tables: OpsObject["tables"] = {}): OpsObject {
   const groupName = `${type}_${tag}`;
@@ -58,13 +61,18 @@ function model(objects: OpsObject[], elementMeta: ElementMeta[]): ModelFile {
     labels: [],
     opensees: { version: "2.21.0", objects, elementMeta, names: [], definitions: emptyDefinitions() },
     sequence: { status: "absent" },
+    building: { status: "absent" },
     warnings: [],
     readMs: 0,
   };
 }
 
 const T = "/opensees/transforms", BI = "/opensees/beam_integration", S = "/opensees/sections", U = "/opensees/materials/uniaxial";
-const ref = { kind: "fem", blockIndex: 0, row: 0 } as const;
+/** The chain the inspector shows for the model's one line cell (FEM id 1): loaded into the store, read through the selector. */
+function chainFor(m: ModelFile): Chain {
+  const s = reduce(initialState, { type: "fileLoaded", artifact: "model", load: loadModel(m, new BlobStore()) });
+  return chainOf(s, cellPath(1), [1, 2])!;
+}
 
 const fiber = (matPath: string) =>
   obj("section", S, "Fiber", 1, [], {
@@ -79,7 +87,7 @@ const complete = () => [
 ];
 
 test("a complete synthetic chain resolves with no problems", () => {
-  const c = resolveChain(model(complete(), [meta("forceBeamColumn", [1, 1])]), ref);
+  const c = chainFor(model(complete(), [meta("forceBeamColumn", [1, 1])]));
   assert.deepEqual(c.problems, []);
   assert.equal(c.root.children.length, 2);
 });
@@ -88,13 +96,13 @@ test("LadrunoQuad (kr3pb's element): `matTag -formulation ssp -thick t` resolves
   // kr3pb.h5 /opensees/element_meta/LadrunoQuad row 0, verbatim: args
   // [1, NaN, NaN, NaN, 0.1] with args_str ['', '-formulation', 'ssp', '-thick', ''].
   const nd = obj("nDMaterial", "/opensees/materials/nd", "LadrunoConcrete3D", 1, [2e10, 0.2]);
-  const c = resolveChain(model([nd], [meta("LadrunoQuad", [1, "-formulation", "ssp", "-thick", 0.1])]), ref);
+  const c = chainFor(model([nd], [meta("LadrunoQuad", [1, "-formulation", "ssp", "-thick", 0.1])]));
   assert.deepEqual(c.problems, []);
   assert.deepEqual(c.root.children.map((n) => [n.role, n.path, n.via?.label, n.via?.interpreted]), [["nDMaterial", "/opensees/materials/nd/LadrunoConcrete3D_1", "matTag", true]]);
 });
 
 test("an element type outside the syntax table is reported, not guessed", () => {
-  const c = resolveChain(model(complete(), [meta("FooBeam", [1, 1])]), ref);
+  const c = chainFor(model(complete(), [meta("FooBeam", [1, 1])]));
   assert.deepEqual(c.root.children, []);
   assert.deepEqual(c.problems, [
     "/opensees/element_meta/FooBeam[0]: FooBeam args not decoded: element type FooBeam is not in the syntax table",
@@ -102,28 +110,28 @@ test("an element type outside the syntax table is reported, not guessed", () => 
 });
 
 test("a tag that matches no object, or two, is reported", () => {
-  const none = resolveChain(model(complete(), [meta("forceBeamColumn", [9, 1])]), ref);
+  const none = chainFor(model(complete(), [meta("forceBeamColumn", [9, 1])]));
   assert.ok(none.problems.some((p) => p.includes("transfTag 9 matches 0 objects in /opensees/transforms")));
-  const two = resolveChain(model([...complete(), obj("geomTransf", T, "PDelta", 1)], [meta("forceBeamColumn", [1, 1])]), ref);
+  const two = chainFor(model([...complete(), obj("geomTransf", T, "PDelta", 1)], [meta("forceBeamColumn", [1, 1])]));
   assert.ok(two.problems.some((p) => p.includes("transfTag 1 matches 2 objects")));
 });
 
 test("an unknown beamIntegration type is reported", () => {
   const objs = complete();
   objs[1] = obj("beamIntegration", BI, "UserHinge", 1, [1, 2, 3]);
-  const c = resolveChain(model(objs, [meta("forceBeamColumn", [1, 1])]), ref);
+  const c = chainFor(model(objs, [meta("forceBeamColumn", [1, 1])]));
   assert.ok(c.problems.some((p) => p.includes("beamIntegration type UserHinge is not in the syntax table")));
 });
 
 test("a dangling material_ref is reported", () => {
   const objs = complete();
   objs[2] = fiber(`${U}/Missing_9`);
-  const c = resolveChain(model(objs, [meta("forceBeamColumn", [1, 1])]), ref);
+  const c = chainFor(model(objs, [meta("forceBeamColumn", [1, 1])]));
   assert.ok(c.problems.some((p) => p.includes(`material_ref ${U}/Missing_9 does not exist`)));
 });
 
 test("a mesh cell without an element_meta row is shown as mesh only, not as a problem (#2672)", () => {
-  const c = resolveChain(model(complete(), []), ref);
+  const c = chainFor(model(complete(), []));
   assert.deepEqual(c.problems, []);
   assert.equal(c.root.type, "(mesh only)");
   assert.deepEqual(c.root.fields.find((f) => f.label === "OpenSees element"), MESH_ONLY_FIELD);
@@ -165,7 +173,7 @@ test("mesh: two hexes sharing a face draw 10 boundary quads and 20 outline edges
 // --- reader: schema versions and required children, on files written by h5wasm
 
 await h5wasm.ready;
-const dir = mkdtempSync(join(tmpdir(), "agv-test-"));
+const dir = tempDir("agv-test-");
 
 function writeFile(name: string, neutral: string, withNodes = true, opensees: string | null = null): string {
   const path = join(dir, name);
@@ -186,18 +194,39 @@ function writeFile(name: string, neutral: string, withNodes = true, opensees: st
 }
 
 const read = (p: string) => readModel(h5wasm as unknown as H5Module, p, 0);
+
+/** A `/opensees/geometry_nodes` group (opensees 2.41.0): node 2 held by `rows`, one diaphragm (master 1, perp 3). */
+function geometryNodes(ops: h5wasm.Group, rows: number[]): void {
+  const gn = ops.create_group("geometry_nodes");
+  gn.create_dataset({ name: "tags", data: new BigInt64Array([2n]) });
+  gn.create_dataset({ name: "diaphragm", data: BigInt64Array.from(rows, BigInt) });
+  const d = gn.create_group("diaphragms");
+  d.create_dataset({ name: "master", data: new BigInt64Array([1n]) });
+  d.create_dataset({ name: "perp_dirn", data: new Int8Array([3]) });
+  d.create_dataset({ name: "nodes_ptr", data: new BigInt64Array([0n, 1n]) });
+  d.create_dataset({ name: "nodes", data: new BigInt64Array([1n]) });
+}
+
 const v = (t: { major: number }, minor: number) => `${t.major}.${minor}.0`;
+
+test("a geometry_nodes row that names no diaphragm refuses the file, naming the row", () => {
+  const path = writeFile("o-geo-bad.h5", v(NEUTRAL_TARGET, NEUTRAL_TARGET.minor), true, v(OPENSEES_TARGET, OPENSEES_TARGET.minor));
+  const f = new h5wasm.File(path, "a");
+  geometryNodes(f.get("opensees") as h5wasm.Group, [1]);
+  f.close();
+  assert.throws(() => read(path), /geometry_nodes\/diaphragm\[0\] = 1 names no diaphragm of 1/);
+});
 
 // ADR 0113 D7, per zone: another major is refused; a minor below the floor is
 // refused, naming the floor, and reads as "written by an older apeGmsh"; from
 // the floor to the target opens with no banner; a newer minor of the same
 // major opens with exactly one banner naming the file's stamp and the target.
 
-test("ADR 0113 floors: the app's table (neutral 2.10, opensees 2.12, geometry 1.0, provenance 1.0, sequence 1.0, and the .user.h5 zones at 1.0)", () => {
-  assert.deepEqual(ZONE_FLOOR, { neutral: 10, opensees: 12, geometry: 0, provenance: 0, sequence: 0, user_meta: 0, combinations: 0, user_results: 0, modes: 0, spectra: 0, entities: 0 });
+test("ADR 0113 floors: the app's table (neutral 2.10, opensees 2.12, geometry 1.0, provenance 1.0, sequence 1.0, the .user.h5 zones and building at 1.0)", () => {
+  assert.deepEqual(ZONE_FLOOR, { neutral: 10, opensees: 12, geometry: 0, provenance: 0, sequence: 0, user_meta: 0, combinations: 0, user_results: 0, modes: 0, spectra: 0, entities: 0, building: 0 });
 });
 
-test("opensees 2.40.0 is the target: a 2.40 file with a 2.29 embeddedRebar, a 2.35 equationConstraint store, a 2.36 @target_mode, a 2.37 transform jnt_offset and a 2.40 stage equationConstraint store opens with no banner", () => {
+test("opensees 2.41.0 is the target: a 2.41 file with a 2.29 embeddedRebar, a 2.35 equationConstraint store, a 2.36 @target_mode, a 2.37 transform jnt_offset, a 2.40 stage equationConstraint store and a 2.41 geometry_nodes group opens with no banner", () => {
   // h5-schema.md: 2.28 adds decl_params `label`, 2.29 the optional
   // /opensees/constraints/embeddedRebar group (replay data the app does not
   // read), 2.30 decl_params `precision`, 2.31 /opensees/program's `decl`
@@ -213,11 +242,12 @@ test("opensees 2.40.0 is the target: a 2.40 file with a 2.29 embeddedRebar, a 2.
   // here), 2.39 the optional /opensees/combinations group (not read here),
   // 2.40 a stage block's equationConstraint rows and
   // equationConstraint_emit_index (inside the stage's `constraints`, which
-  // the app lists by name only). A file at the target opens silently;
+  // the app lists by name only), 2.41 the optional /opensees/geometry_nodes
+  // group (read: the deformed shape places those nodes). A file at the target opens silently;
   // tests/test_app_target_drift.py holds the target equal to the Python
   // writer's SCHEMA_VERSION.
-  assert.deepEqual(OPENSEES_TARGET, { major: 2, minor: 40 });
-  const path = writeFile("o-240.h5", v(NEUTRAL_TARGET, NEUTRAL_TARGET.minor), true, "2.40.0");
+  assert.deepEqual(OPENSEES_TARGET, { major: 2, minor: 41 });
+  const path = writeFile("o-241.h5", v(NEUTRAL_TARGET, NEUTRAL_TARGET.minor), true, "2.41.0");
   const f = new h5wasm.File(path, "a");
   const ops = f.get("opensees") as h5wasm.Group;
   ops.create_attribute("target_mode", "fork");
@@ -254,9 +284,12 @@ test("opensees 2.40.0 is the target: a 2.40 file with a 2.29 embeddedRebar, a 2.
   tr.create_dataset({ name: "per_element_vecxz", data: new Float64Array([0, 0, 1]), shape: [1, 3] });
   tr.create_dataset({ name: "per_element_emitted_tag", data: new BigInt64Array([1n]) });
   tr.create_dataset({ name: "jnt_offset", data: new Float64Array([0, 0, -0.3, 0, 0, -0.3]), shape: [1, 6] });
+  geometryNodes(ops, [0]);
   f.close();
   const m = read(path);
-  assert.equal(m.opensees?.version, "2.40.0");
+  assert.equal(m.opensees?.version, "2.41.0");
+  assert.deepEqual(Array.from(m.opensees?.geometryNodes?.tags ?? []), [2]);
+  assert.deepEqual(m.opensees?.geometryNodes?.diaphragms.map((d) => [d.master, d.perp, Array.from(d.nodes)]), [[1, 3, [1]]]);
   assert.deepEqual(m.warnings, []);
   const geom = m.opensees?.objects.find((o) => o.family === "geomTransf");
   assert.ok(geom !== undefined && "jnt_offset" in geom.tables);

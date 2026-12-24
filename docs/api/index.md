@@ -18,8 +18,7 @@ session object's layout:
 | [OpenSees](opensees.md)        | `apeSees(fem)` | OpenSees bridge — post-session explicit-constructor (`nDMaterial`, `element`, `fix`, `mass`, `pattern`, recorders, `tcl`/`py`/`h5`/`run`) |
 | [Results](results.md)          | `Results`      | Post-processing container |
 | [Selection](selection.md)      | `.select()`    | Unified daisy-chainable selection idiom across all four levels |
-| [Viewers](viewers.md)          |                | Qt/PyVista model and mesh viewers |
-| [Viz](viz.md)                  | `g.plot`, etc. | Matplotlib, selection, VTK export |
+| [Viz](viz.md)                  | `g.plot`, etc. | Matplotlib, inspection, VTK export |
 
 !!! note
     Private members (names starting with `_`) are filtered out by
@@ -33,6 +32,7 @@ Top-level helpers re-exported from `apeGmsh` that don't have a
 dedicated composite page:
 
 - `apeGmsh.workdir` — context manager for the working directory.
-- `apeGmsh.settings`, `apeGmsh.theme_editor` — viewer preferences and
-  theme editor (see [Viewers](viewers.md)).
-- `SelectionPicker` is a back-compat alias for `ModelViewer`.
+- `apeGmsh.agent_view` — stills drawn by apeGmshViewer from a view spec
+  (`render_stills`); the methods that open the app are on their owners
+  (`g.mesh.viewer()`, `FEMData.viewer()`, `Results.viewer()`). See
+  [Open a model or a run in apeGmshViewer](../how-to/view-in-apegmshviewer.md).

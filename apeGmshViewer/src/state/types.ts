@@ -22,6 +22,8 @@ export type { Chain, ChainNode, Field } from "../chain/resolve.ts";
 export type { AnalysisDef, DeclParams, DeclRecord, DeclValue, Definitions, DefObject, NeutralLoads, OpsFamily, ProgramDecls, SectionProfile, SequenceZone, StageDef, Table } from "../model/types.ts";
 
 export * from "./types/model.ts";
+export * from "./types/building.ts";
+export * from "./types/aem.ts";
 export * from "./types/results.ts";
 export * from "./types/user.ts";
 export * from "./types/variants.ts";
@@ -35,6 +37,8 @@ export * from "./types/windows.ts";
 export * from "./types/offers.ts";
 export * from "./types/camera.ts";
 export * from "./types/materialTest.ts";
+export * from "./types/bug.ts";
 export * from "./types/tools.ts";
+export * from "./types/jobs.ts";
 export * from "./types/state.ts";
 export * from "./types/event.ts";

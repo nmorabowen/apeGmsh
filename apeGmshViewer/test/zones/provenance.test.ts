@@ -15,10 +15,10 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as h5wasm from "h5wasm/node";
-import { openProvenance } from "../../src/main/zones.ts";
+import { openProvenance } from "../../src/main/loader/zones.ts";
 import type { ModelFile } from "../../src/model/types.ts";
 import { openModel } from "../../src/reader/node.ts";
-import { isRecorded, readProvenance, sourceOf, type ProvenanceZone, type SourceSite } from "../../src/reader/provenance.ts";
+import { isRecorded, readProvenance, sourceOfRow, type ProvenanceZone, type SourceSite } from "../../src/reader/provenance.ts";
 import { SchemaError, type H5Module } from "../../src/reader/read.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
 import { loadModel } from "../../src/state/load.ts";
@@ -39,6 +39,11 @@ const script = join(repo, "examples", "shoebuckle_arch.py");
 const scriptLines = readFileSync(script, "utf8").split(/\r?\n/);
 // The fixture hashes the script with LF line ends; see make_zone_fixtures.py.
 const scriptSha = createHash("sha256").update(readFileSync(script, "utf8").replace(/\r\n/g, "\n")).digest("hex");
+/** The declaration at `declPath` (`<zone>/<family>/<name|#k>`), found by a search over the records, then read as `sourceOfRow` reads a row. */
+const sourceOf = (zone: ProvenanceZone, declPath: string): ReturnType<typeof sourceOfRow> => {
+  const i = zone.records.path.indexOf(declPath);
+  return i < 0 ? { ok: false, reason: `no provenance record for ${declPath}` } : sourceOfRow(zone, i);
+};
 const site = (r: ReturnType<typeof sourceOf>): SourceSite => {
   assert.ok(r.ok, JSON.stringify(r));
   return (r as { site: SourceSite }).site;

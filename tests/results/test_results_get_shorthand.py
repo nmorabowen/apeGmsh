@@ -239,32 +239,6 @@ def test_ladruno_known_name_on_empty_selection_stays_empty() -> None:
     assert slab.values.shape[1] == 0
 
 
-def test_two_d_vector_field_loop_is_silent() -> None:
-    """A 2-D model's x/y/z loop (the viewers' ``read_nodal_vector_field``)
-    asks for ``displacement_z``, which the stage does not record. That
-    canonical absence is silent: no ComponentNotRecordedWarning (#2357
-    review F1), and the x/y columns are the explicit reads."""
-    from types import SimpleNamespace
-
-    from apeGmsh.viewers._pump_set import read_nodal_vector_field
-
-    r = Results.from_ladruno(LADRUNO / "truss2d.ladruno")
-    assert "displacement_z" not in r.nodes.available_components()
-    step = r.nodes.get(component="displacement_x").values.shape[0] - 1
-    sx = r.nodes.get(component="displacement_x", time=[step])
-    sy = r.nodes.get(component="displacement_y", time=[step])
-    assert np.abs(sx.values).max() > 0.0       # a loaded step, not zeros
-    scene = SimpleNamespace(node_ids=sx.node_ids)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", ComponentNotRecordedWarning)
-        field = read_nodal_vector_field(r, scene, "displacement", step)
-        z = r.nodes.get(component="displacement_z")
-    assert z.values.shape[1] == 0
-    np.testing.assert_allclose(field[:, 0], sx.values[0], rtol=1e-12)
-    np.testing.assert_allclose(field[:, 1], sy.values[0], rtol=1e-12)
-    np.testing.assert_array_equal(field[:, 2], 0.0)
-
-
 def test_ladruno_typo_warns_once_and_stays_empty() -> None:
     r = Results.from_ladruno(LADRUNO / "beam3d.ladruno")
     slab, texts = _warned(

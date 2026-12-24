@@ -55,6 +55,16 @@ class _H5ModelVerbsMixin(_H5Host):
         # ``H5Emitter.__init__`` makes it (opensees 2.35.0).
         _equation_constraints: list[EquationConstraintRecordRO]
 
+    #: The element-record index ``add_oriented_elements`` refuses against,
+    #: made on its first call: ``(records, n_read, oriented fem_eids,
+    #: tag -> (fem_eid, type_token))``.  Each call reads only the records
+    #: appended since the last one; a replaced or shortened ``_elements``
+    #: rebuilds it.
+    _oriented_index: (
+        "tuple[list[_ElementRecord], int, set[int], dict[int, tuple[int, str]]]"
+        " | None"
+    ) = None
+
     # =====================================================================
     # Protocol — Model
     # =====================================================================
@@ -161,7 +171,8 @@ class _H5ModelVerbsMixin(_H5Host):
         P5.0a (ADR 0055 Phase 5 groundwork): the partitioned global
         pass replicates fix / mass / MP-constraint / pattern-line
         emission across owning ranks (ADR 0027 INV-1/INV-4); the flat
-        H5 capture must record each logical record once.  Outside a
+        H5 capture must record each logical record once.  :meth:`load`
+        is the exception: no rank replicates one.  Outside a
         partition bracket this never reports a duplicate — flat-build
         capture (including genuine user duplicates) is unchanged.
 
@@ -229,16 +240,22 @@ class _H5ModelVerbsMixin(_H5Host):
             tag=int(tag), values=tuple(float(v) for v in values),
         )
         blk = self._stage_current
+        # The key carries the line's occurrence on its rank
+        # (:meth:`_rank_occurrence`), so a rank's second equal line is a
+        # row of its own. The declaration is noted and claimed under the
+        # same key, which joins it to that row.
         if blk is not None:
-            key: "tuple[Any, ...]" = (
+            line: "tuple[Any, ...]" = (
                 "stage_mass", blk.name, rec.tag, rec.values)
+            key = (*line, self._rank_occurrence(line))
             if self._partition_dup(key):
                 self._decl_claim(key)
                 return
             self._decl_note(key, blk.mass_decls)
             blk.masses.append(rec)
             return
-        key = ("mass", rec.tag, rec.values)
+        line = ("mass", rec.tag, rec.values)
+        key = (*line, self._rank_occurrence(line))
         if self._partition_dup(key):
             self._decl_claim(key)
             return
@@ -256,22 +273,24 @@ class _H5ModelVerbsMixin(_H5Host):
             dofs=tuple(int(d) for d in dofs),
             name=name,
         )
+        # The dedupe keys of the MP verbs carry the line's occurrence on
+        # its rank (:meth:`_rank_occurrence`): a replica on another rank
+        # repeats ``(line, n)``, a rank's second equal line does not.
         if self._stage_current is not None:
             blk = self._stage_current
             # P5.1: stage-claimed constraint replicated per rank —
             # capture once, and skip the emit_index stamp with it.
-            if self._partition_dup(
-                ("stage_equalDOF", blk.name,
-                 rec.master, rec.slave, rec.dofs, rec.name),
-            ):
+            line: "tuple[Any, ...]" = (
+                "stage_equalDOF", blk.name,
+                rec.master, rec.slave, rec.dofs, rec.name)
+            if self._partition_dup((*line, self._rank_occurrence(line))):
                 return
             blk.equal_dof_seq.append(blk.next_emit_index())
             blk.equal_dofs.append(rec)
         else:
             # P5.0a: cross-rank replication (ADR 0027 INV-1) captures once.
-            if self._partition_dup(
-                ("equalDOF", rec.master, rec.slave, rec.dofs, rec.name),
-            ):
+            line = ("equalDOF", rec.master, rec.slave, rec.dofs, rec.name)
+            if self._partition_dup((*line, self._rank_occurrence(line))):
                 return
             self._equal_dofs.append(rec)
 
@@ -305,18 +324,17 @@ class _H5ModelVerbsMixin(_H5Host):
         )
         if self._stage_current is not None:
             blk = self._stage_current
-            if self._partition_dup(
-                ("stage_rigidLink", blk.name,
-                 rec.kind, rec.master, rec.slave, rec.name),
-            ):
+            line: "tuple[Any, ...]" = (
+                "stage_rigidLink", blk.name,
+                rec.kind, rec.master, rec.slave, rec.name)
+            if self._partition_dup((*line, self._rank_occurrence(line))):
                 return
             blk.rigid_link_seq.append(blk.next_emit_index())
             blk.rigid_links.append(rec)
         else:
             # P5.0a: cross-rank replication (ADR 0027 INV-1) captures once.
-            if self._partition_dup(
-                ("rigidLink", rec.kind, rec.master, rec.slave, rec.name),
-            ):
+            line = ("rigidLink", rec.kind, rec.master, rec.slave, rec.name)
+            if self._partition_dup((*line, self._rank_occurrence(line))):
                 return
             self._rigid_links.append(rec)
 
@@ -332,22 +350,19 @@ class _H5ModelVerbsMixin(_H5Host):
         )
         if self._stage_current is not None:
             blk = self._stage_current
-            if self._partition_dup(
-                ("stage_rigidDiaphragm", blk.name,
-                 rec.perp_dir, rec.master, rec.slaves, rec.name),
-            ):
+            line: "tuple[Any, ...]" = (
+                "stage_rigidDiaphragm", blk.name,
+                rec.perp_dir, rec.master, rec.slaves, rec.name)
+            if self._partition_dup((*line, self._rank_occurrence(line))):
                 return
             blk.rigid_diaphragm_seq.append(blk.next_emit_index())
             blk.rigid_diaphragms.append(rec)
         else:
             # P5.0a: a diaphragm replicates on every rank owning any
             # slave node (ADR 0027); capture the full line once.
-            if self._partition_dup(
-                (
-                    "rigidDiaphragm", rec.perp_dir, rec.master,
-                    rec.slaves, rec.name,
-                ),
-            ):
+            line = ("rigidDiaphragm", rec.perp_dir, rec.master,
+                    rec.slaves, rec.name)
+            if self._partition_dup((*line, self._rank_occurrence(line))):
                 return
             self._rigid_diaphragms.append(rec)
 
@@ -752,11 +767,13 @@ class _H5ModelVerbsMixin(_H5Host):
         per-element ``_ElementRecord`` instances directly, stamping a
         real positive ``fem_eid`` (ADR 0018 INV-6).
 
-        Tag values are file-internal — ``model.h5`` only needs the
-        transf record's ``tag`` to match the value stored at the
-        registry-defined slot of each element's ``args``.  The reader
-        join (h5_reader.py:336-363) never cross-checks against a live
-        OpenSees domain.
+        Each element's tag (``element_meta/ids``) is its ``fem_eid``,
+        the deck tag under ADR 0018's ``tag == fem_eid`` contract: a
+        results read through this archive translates the recorder's ops
+        tags with these ids.  The transform tag is file-internal,
+        numbered by ``_orientation_tag_counter`` in the transform
+        namespace only; it need only match the value stored at the
+        registry-defined slot of each element's ``args``.
 
         Parameters
         ----------
@@ -780,7 +797,9 @@ class _H5ModelVerbsMixin(_H5Host):
         ValueError
             If ``ndm`` is not in ``{2, 3}``, ``vecxz`` lacks 3
             components, ``type_token`` is unknown / has no transf
-            slot, or any ``fem_eid`` is ``<= 0``.
+            slot, or any ``fem_eid`` is ``<= 0``; a ``fem_eid`` already
+            carries an orientation record (here or in an earlier call);
+            or its tag is already held by another element record.
         """
         import math
 
@@ -818,9 +837,47 @@ class _H5ModelVerbsMixin(_H5Host):
                     f"for a declarative inject), got {fem_eid!r}."
                 )
 
-        # Allocate file-internal tags.  Counter is monotonic on this
-        # emitter; do not mix with bridge-driven ``element()`` calls
-        # on the same instance.
+        # The element tag is the deck's tag, which ADR 0018 fixes as
+        # ``tag == fem_eid``: a results read through this archive
+        # translates the recorder's ops tags with ``element_meta/ids``.
+        # One element carries one orientation record, and no other record
+        # may already hold its tag; both refuse by name.
+        records = self._elements
+        index = self._oriented_index
+        if index is None or index[0] is not records or index[1] > len(records):
+            index = (records, 0, set(), {})
+        _, n_read, oriented, tag_owner = index
+        for r in records[n_read:]:
+            if int(r.fem_eid) > 0:
+                oriented.add(int(r.fem_eid))
+            tag_owner[int(r.tag)] = (int(r.fem_eid), str(r.type_token))
+        self._oriented_index = (records, len(records), oriented, tag_owner)
+        seen: set[int] = set()
+        for fem_eid, _ in items:
+            eid = int(fem_eid)
+            if eid in oriented or eid in seen:
+                raise ValueError(
+                    f"H5Emitter.add_oriented_elements: fem_eid {eid} "
+                    f"already has an element record in this archive; one "
+                    f"element takes one orientation record (oriented twice, "
+                    f"or listed twice in one physical group)."
+                )
+            if eid in tag_owner:
+                owner_eid, owner_type = tag_owner[eid]
+                raise ValueError(
+                    f"H5Emitter.add_oriented_elements: element tag {eid} "
+                    f"(the deck tag of fem_eid {eid}, ADR 0018 tag == "
+                    f"fem_eid) is already held by the {owner_type} record "
+                    f"of fem_eid {owner_eid}: this archive numbers that "
+                    f"element with a tag other than its fem_eid. Orient "
+                    f"fem_eid {eid} in an archive whose element tags are "
+                    f"the deck tags, e.g. a fresh "
+                    f"ModelData(fem).oriented_elements(...)."
+                )
+            seen.add(eid)
+
+        # Transform tags are their own OpenSees namespace: the counter
+        # numbers transforms only, never elements.
         self._orientation_tag_counter += 1
         transf_tag = self._orientation_tag_counter
         self._transforms.append(
@@ -843,8 +900,7 @@ class _H5ModelVerbsMixin(_H5Host):
         # tail = args[arity:].
         for fem_eid, conn in items:
             conn_t = tuple(int(c) for c in conn)
-            self._orientation_tag_counter += 1
-            ops_tag = self._orientation_tag_counter
+            ops_tag = int(fem_eid)
             tail: list[float] = [math.nan] * (idx + 1)
             tail[idx] = float(transf_tag)
             self._elements.append(
@@ -988,21 +1044,12 @@ class _H5ModelVerbsMixin(_H5Host):
         rec = _LoadRecord(
             target=int(tag), forces=tuple(float(f) for f in forces),
         )
-        pat = self._active_pattern("load")
-        # P5.0a/P5.1: a load on a cross-rank SHARED node emits inside
-        # every owning rank's copy of the pattern (global AND stage
-        # patterns); the merged capture keeps one row.  The scope slot
-        # keeps a stage-pattern line distinct from a same-shaped
-        # global-pattern line.
-        scope = (
-            self._stage_current.name
-            if self._stage_current is not None else None
-        )
-        if self._partition_dup(
-            ("load", scope, pat.tag, rec.target, rec.forces),
-        ):
-            return
-        pat.loads.append(rec)
+        # Never deduped across ranks: a load adds up, so the partitioned
+        # emit writes no replica of one. A nodal load comes from its node's
+        # primary rank, a line load's rigid end-zone share from its
+        # element's rank. An equal line on another rank is the share of
+        # another element that meets at the node.
+        self._active_pattern("load").loads.append(rec)
 
     def eleLoad(self, *args: int | float | str) -> None:
         pat = self._active_pattern("eleLoad")
@@ -1013,21 +1060,26 @@ class _H5ModelVerbsMixin(_H5Host):
             self._stage_current.name
             if self._stage_current is not None else None
         )
-        if self._partition_dup(("eleLoad", scope, pat.tag, args_tuple)):
+        line = ("eleLoad", scope, pat.tag, args_tuple)
+        if self._partition_dup((*line, self._rank_occurrence(line))):
             return
         pat.ele_loads.append(_EleLoadRecord(args=args_tuple))
 
     def sp(self, tag: int, dof: int, value: float) -> None:
         rec = _SPRecord(target=int(tag), dof=int(dof), value=float(value))
         pat = self._active_pattern("sp")
-        # P5.0a/P5.1: mirror of :meth:`load` — shared-node sp captures once.
+        # P5.0a/P5.1: an sp on a cross-rank SHARED node emits inside every
+        # owning rank's copy of the pattern (global AND stage patterns);
+        # the merged capture keeps one row.  The scope slot keeps a
+        # stage-pattern line distinct from a same-shaped global-pattern
+        # line, and the line's occurrence on its rank keeps a rank's
+        # second equal line.
         scope = (
             self._stage_current.name
             if self._stage_current is not None else None
         )
-        if self._partition_dup(
-            ("sp", scope, pat.tag, rec.target, rec.dof, rec.value),
-        ):
+        line = ("sp", scope, pat.tag, rec.target, rec.dof, rec.value)
+        if self._partition_dup((*line, self._rank_occurrence(line))):
             return
         pat.sps.append(rec)
 

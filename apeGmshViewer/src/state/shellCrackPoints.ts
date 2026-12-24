@@ -3,7 +3,8 @@
 // which imports the field, never reaches state/gaussPoints.ts (it imports the selectors).
 
 import type { BlobStore } from "./blobs.ts";
-import { cellOfDecl, GaussLayoutBuilder, shownElementOf, type GaussLayout } from "./gaussPoints.ts";
+import { cellOfDecl, GaussLayoutBuilder, type GaussLayout } from "./gaussPoints.ts";
+import type { ShownRule } from "./shownRule.ts";
 import type { ShellCrackField, ShellPointIndex } from "./shellCracks.ts";
 import type { State } from "./types.ts";
 
@@ -13,11 +14,11 @@ export interface ShellCrackPoints extends ShellPointIndex {
 }
 
 /** Place the field's Gauss points on the mesh (as the Principal card's points: state/principal.ts `principalPointsOf`). */
-export function shellCrackPointsOf(s: State, blobs: BlobStore, field: ShellCrackField): ShellCrackPoints | null {
+export function shellCrackPointsOf(s: State, blobs: BlobStore, field: ShellCrackField, shown: ShownRule): ShellCrackPoints | null {
   const at = s.phase.at;
   const stage = at?.kind === "results" ? s.results?.stages[at.stage] : undefined;
   if (!stage || !s.mesh) return null;
-  const b = new GaussLayoutBuilder(cellOfDecl(s.decls, s.blocks, blobs), shownElementOf(s));
+  const b = new GaussLayoutBuilder(cellOfDecl(s.decls, s.blocks, blobs), (p) => shown.has(p));
   const group: number[] = [], element: number[] = [], gauss: number[] = [];
   field.groups.forEach((fg, gi) => {
     const g = stage.layers?.find((x) => x.id === fg.id);
@@ -93,10 +94,13 @@ export function shellPitchOf(elementIds: Iterable<ArrayLike<number>>, corners: (
 export function lineVertexLayoutOf(s: State, blobs: BlobStore, elementId: Float64Array, xi: Float64Array): { layout: GaussLayout; placed: Int32Array } {
   const b = new GaussLayoutBuilder(cellOfDecl(s.decls, s.blocks, blobs), () => true);
   const placed = new Int32Array(elementId.length).fill(-1);
-  for (let v = 0; v < elementId.length; v++) {
+  // A line crosses an element in several vertices, one after the other: the element is looked up once for them.
+  for (let v = 0, end = 0; v < elementId.length; v = end) {
+    const at: [number, number][] = [];
+    for (; end < elementId.length && elementId[end] === elementId[v]; end++) at.push([xi[2 * end]!, xi[2 * end + 1]!]);
     const n0 = b.count;
-    b.add(`mesh/element/${elementId[v]}`, [[xi[2 * v]!, xi[2 * v + 1]!]]);
-    if (b.count > n0) placed[v] = n0;
+    b.add(`mesh/element/${elementId[v]}`, at);
+    if (b.count > n0) for (let k = v; k < end; k++) placed[k] = n0 + k - v;
   }
   return { layout: b.build(), placed };
 }

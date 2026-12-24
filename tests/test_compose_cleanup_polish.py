@@ -2,9 +2,8 @@
 
 Three items, all minor:
 
-1. ``_phys_group_idle`` uses ``zlib.crc32`` for cross-process color
-   determinism (matches the fix applied to ``_module_idle`` in
-   #374). Pre-existing wart from before compose work.
+1. (``_phys_group_idle``'s crc32 colour determinism left with the Qt
+   viewers in V5.)
 
 2. H5 group-name collision (``"a/b"`` vs ``"a_b"``) is cosmetic-only
    per the inline comment now in ``_write_composed_from``; the
@@ -17,7 +16,6 @@ Three items, all minor:
 """
 from __future__ import annotations
 
-import zlib
 from pathlib import Path
 
 import numpy as np
@@ -34,52 +32,6 @@ from apeGmsh.mesh.FEMData import (
     NodeComposite,
 )
 from apeGmsh.opensees import apeSees
-from apeGmsh.viewers.core.color_mode_controller import (
-    _FALLBACK_RGB,
-    _GROUP_PALETTE_RGB,
-    ColorModeController,
-)
-
-
-# =====================================================================
-# Item 1: _phys_group_idle determinism — uses crc32 not hash()
-# =====================================================================
-
-
-class _FakeSceneForPhysGroup:
-    def __init__(self, brep_to_group: dict) -> None:
-        self.brep_to_group = brep_to_group
-
-
-def _make_phys_group_controller(brep_to_group: dict) -> ColorModeController:
-    ctrl = ColorModeController.__new__(ColorModeController)
-    ctrl._scene = _FakeSceneForPhysGroup(brep_to_group)  # type: ignore[attr-defined]
-    return ctrl
-
-
-def test_phys_group_idle_uses_crc32_not_hash() -> None:
-    """The callback must compute palette index via zlib.crc32(name)
-    not abs(hash(name)). Anchors the implementation choice so a
-    regression to hash() (which is PYTHONHASHSEED-randomized) is
-    caught at unit-test time, not on a CI flake."""
-    ctrl = _make_phys_group_controller({(2, 10): "wall_steel"})
-    rgb = ctrl._phys_group_idle((2, 10))
-    expected_idx = zlib.crc32(b"wall_steel") % len(_GROUP_PALETTE_RGB)
-    np.testing.assert_array_equal(rgb, _GROUP_PALETTE_RGB[expected_idx])
-
-
-def test_phys_group_idle_none_returns_fallback() -> None:
-    """Group not in mapping -> fallback (unchanged behavior)."""
-    ctrl = _make_phys_group_controller({})
-    np.testing.assert_array_equal(ctrl._phys_group_idle((2, 10)), _FALLBACK_RGB)
-
-
-def test_phys_group_idle_deterministic_across_calls() -> None:
-    """Same name -> same color, repeated calls."""
-    ctrl = _make_phys_group_controller({(2, 10): "wall_steel"})
-    rgb_first = ctrl._phys_group_idle((2, 10))
-    rgb_again = ctrl._phys_group_idle((2, 10))
-    np.testing.assert_array_equal(rgb_first, rgb_again)
 
 
 # =====================================================================

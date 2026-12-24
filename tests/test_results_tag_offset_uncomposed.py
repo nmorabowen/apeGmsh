@@ -50,6 +50,90 @@ from tests.test_results_mpco_element_mock import (
 FEM_EID_A = 501
 FEM_EID_B = 502
 
+#: The ops tag the unpaired stub's one element is moved to: no mock or
+#: fixture result file records it.
+UNPAIRED_STUB_OPS_TAG = 987_654_321
+
+
+def _unpaired_stub_model_h5_path() -> Path:
+    """The session stub ``model.h5`` with its one element moved to ops tag
+    :data:`UNPAIRED_STUB_OPS_TAG`, so it pairs none of a file's recorded
+    ops tags (#2925).
+
+    ``tests.conftest._stub_model_h5_path`` pairs fem 1 with ops tag 2. A
+    file that records tag 2 beside others meets an archive that knows
+    some of its elements, not all, and every element read refuses
+    (:class:`ElementArchivePartial`). This stub knows none of them, so
+    reads pass through untranslated, the unrelated-stub contract the
+    tests that use it assert. Built once beside the session stub.
+    """
+    import os
+    import shutil
+
+    from tests.conftest import _stub_model_h5_path
+
+    src = _stub_model_h5_path()
+    path = src.with_name(f"stub_model_unpaired_{UNPAIRED_STUB_OPS_TAG}.h5")
+    if path.is_file():
+        return path
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp")
+    shutil.copy(src, tmp)
+    with h5py.File(tmp, "r+") as f:
+        meta = f["/opensees/element_meta"]
+        assert sum(len(g["ids"]) for g in meta.values()) == 1, (
+            "the session stub is expected to emit one element"
+        )
+        for grp in meta.values():
+            grp["ids"][...] = UNPAIRED_STUB_OPS_TAG
+    try:
+        os.replace(tmp, path)
+    except OSError:
+        # Cold cache, two pytest processes: the other one published the
+        # stub first and holds it open, and Windows refuses to replace an
+        # open file (WinError 5). Its copy is the same stub; use it.
+        if not path.is_file():
+            raise
+        tmp.unlink()
+    return path
+
+
+def test_unpaired_stub_tolerates_a_rival_holding_the_target_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#2925 review F2: on a cold cache another pytest process can
+    publish the unpaired stub while this one builds it, and hold it open
+    in an h5py reader; ``os.replace`` onto an open file then raises
+    ``PermissionError`` (WinError 5) on Windows. The helper must return
+    the rival's stub and drop its own temp copy."""
+    import shutil
+
+    import tests.conftest as conftest
+
+    src = tmp_path / "stub_model.h5"
+    shutil.copy(conftest._stub_model_h5_path(), src)
+    monkeypatch.setattr(conftest, "_stub_model_h5_path", lambda: src)
+    target = src.with_name(f"stub_model_unpaired_{UNPAIRED_STUB_OPS_TAG}.h5")
+    rival: list[h5py.File] = []
+    real_copy = shutil.copy
+
+    def copy_while_a_rival_publishes(a, b, *args, **kwargs):
+        # The rival wins the race: it publishes the stub between this
+        # process's is_file() check and its os.replace, and keeps it open.
+        out = real_copy(a, b, *args, **kwargs)
+        real_copy(a, target)
+        rival.append(h5py.File(target, "r"))
+        return out
+
+    monkeypatch.setattr(shutil, "copy", copy_while_a_rival_publishes)
+    try:
+        got = _unpaired_stub_model_h5_path()
+    finally:
+        for f in rival:
+            f.close()
+    assert rival, "the race was not staged"
+    assert got == target and target.is_file()
+    assert not list(tmp_path.glob("*.tmp")), "the temp copy was left behind"
+
 
 def _build_offset_uncomposed_model_h5(
     tmp_path: Path,
@@ -286,12 +370,14 @@ class TestAttachedButNonCoveringPairingWarns:
     )
 
     def _open(self) -> Results:
-        from tests.conftest import _stub_model_h5_path
         if not self._MPCO.exists():
             pytest.skip(f"Missing fixture: {self._MPCO}")
-        # The session stub's one element pairs fem 1 <-> ops 2 — a
-        # non-empty pairing that covers none of elasticFrame's ids.
-        return Results.from_mpco(self._MPCO, model_h5=_stub_model_h5_path())
+        # The unpaired stub's one element pairs fem 1 <-> ops
+        # UNPAIRED_STUB_OPS_TAG — a non-empty pairing that covers none
+        # of elasticFrame's ids.
+        return Results.from_mpco(
+            self._MPCO, model_h5=_unpaired_stub_model_h5_path(),
+        )
 
     def test_element_read_with_external_fem_warns(self) -> None:
         r = self._open().bind(_external_stub_fem())

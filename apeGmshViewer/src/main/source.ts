@@ -27,9 +27,9 @@
 import { spawn } from "node:child_process";
 import { existsSync, lstatSync, statSync } from "node:fs";
 import { delimiter, extname, isAbsolute, join } from "node:path";
-import { inspect } from "node:util";
 import { filePath, isPseudoFile, type ProvenanceZone } from "../reader/provenance.ts";
 import { samePath } from "./pairing.ts";
+import { inspectAt } from "./partialWrite.ts";
 
 export type SourceResult = { ok: true } | { ok: false; reason: string };
 
@@ -75,13 +75,7 @@ function xdgSafe(file: string): boolean {
 }
 
 /** A request as a log line, whatever the IPC carried (a BigInt, a cycle): never throws, unlike `JSON.stringify` (main.ts `shown`, VU11). */
-function shown(x: unknown): string {
-  try {
-    return inspect(x, { depth: 3, breakLength: Infinity, maxArrayLength: 10, maxStringLength: 300 });
-  } catch {
-    return Object.prototype.toString.call(x);
-  }
-}
+const shown = inspectAt(3);
 
 /** What decides the editor; `sourceEnv()` reads it from this process. */
 export interface SourceEnv {

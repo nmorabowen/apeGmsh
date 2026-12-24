@@ -1,0 +1,7 @@
+{
+  "about": "Read by tests/app_capture/test_app_golden_stills.py: the X2 block-averaged comparison (tests/viewers/golden_stills/manifest.json). The PNGs here are the app-capture job's windows-latest frames, downsampled by `downsample`.",
+  "downsample": 4,
+  "max_delta": 48,
+  "bad_delta": 16,
+  "max_bad_fraction": 0.01
+}

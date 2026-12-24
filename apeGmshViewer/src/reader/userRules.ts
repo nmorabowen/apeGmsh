@@ -12,11 +12,11 @@
 // UTF-8 before they become text. h5wasm has already decoded them (with U+FFFD for
 // a bad byte), so this port cannot see that case.
 
-export const RULES = ["linear", "srss", "cqc", "abs_sum", "directional", "envelope"] as const;
-export const ENVELOPES = ["max", "min", "absmax"] as const;
-export const KINDS = ["stage", "mode", "spectrum", "reference", "combination"] as const;
-export const REASONS = ["empty-name", "duplicate", "clash", "unknown-rule", "no-terms", "bad-param", "bad-term", "unresolved", "cycle"] as const;
-export type Reason = (typeof REASONS)[number];
+import { ENVELOPES, KINDS, RULES, type Reason } from "../schema/combinations.ts";
+
+// The vocabulary is src/schema/combinations.ts (VR3-f, #3191), which the state
+// imports too; this path keeps every name.
+export { ENVELOPES, KINDS, REASONS, RULES, type Reason } from "../schema/combinations.ts";
 export type Origin = "user" | "model";
 
 /** One source address of `terms` and `STATES` (h5-schema.md "Source address"). */
