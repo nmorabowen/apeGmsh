@@ -163,6 +163,8 @@ class LoadsComposite(_DeclarationsMixin):
     def __init__(self, parent: "_ApeGmshSession") -> None:
         self._parent = parent
         self.load_defs: list[LoadDef] = []
+        # Said once per definition: the autosave of end() resolves again.
+        self._direction_warned: list[tuple[LoadDef, str]] = []
         self.load_records: list[LoadRecord] = []
         self._active_case: str = "default"
         # Dimension-indexed verb namespaces (ADR 0050).
@@ -1152,20 +1154,21 @@ class LoadsComposite(_DeclarationsMixin):
             why.append(f"{n_solids_turn} have their solid on the opposite "
                        f"side to that of a neighbouring face")
         if why:
-            import warnings
-            warnings.warn(
+            text = (
                 f"surface.pressure on target {defn.target!r} "
                 f"({defn.reduction} reduction): the direction is not clear. "
                 f"Of its {len(faces)} faces, {'; '.join(why)}. The load is "
                 f"applied with the same result as in earlier versions. Check "
                 f"the direction of its resultant. If the target is flat, "
                 f"g.loads.surface.traction on the same target, with "
-                f"vector=(tx, ty, tz), lets you give the direction.",
-                PressureDirectionWarning,
+                f"vector=(tx, ty, tz), lets you give the direction.")
+            if not any(d is defn and t == text
+                       for d, t in self._direction_warned):
+                import warnings
                 # user -> get_fem_data -> from_gmsh -> _from_gmsh -> resolve
                 # -> _resolve_surface_* -> here
-                stacklevel=7,
-            )
+                warnings.warn(text, PressureDirectionWarning, stacklevel=7)
+                self._direction_warned.append((defn, text))
         return used
 
     @staticmethod
@@ -1237,7 +1240,8 @@ class LoadsComposite(_DeclarationsMixin):
     def _n_opposed(faces, vector_areas, outwards) -> int:
         """How many faces are pushed from the opposite side to a neighbour.
 
-        Neighbours share an edge that exactly two of *faces* use.  They run
+        Neighbours share an edge that exactly two of *faces* use, other
+        than one face that the target names twice.  They run
         through it in opposite directions when their connectivity normals
         are on the same side of the surface, also around a fold such as a
         crack front.  *outwards* ``None`` is the connectivity.
@@ -1252,7 +1256,9 @@ class LoadsComposite(_DeclarationsMixin):
         opposed: set[int] = set()
         for pair in edges.values():
             if len(pair) == 2 and pair[0][1] == pair[1][1]:
-                opposed.update((pair[0][0], pair[1][0]))
+                i, j = pair[0][0], pair[1][0]
+                if set(faces[i]) != set(faces[j]):
+                    opposed.update((i, j))
         return len(opposed)
 
     def _target_elements(self, target, source: str = "auto"):
