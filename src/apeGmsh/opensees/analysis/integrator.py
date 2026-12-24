@@ -37,9 +37,11 @@ the dataclasses reject "min/max set but num_iter unset" at
 construction.
 
 Seven integrators are **fork-only** — they require the OpenSees *Ladruno
-fork* build to *run*. Emission works on any build (it's just an
-``integrator <Type> ...`` line); the fork requirement bites only at
-``ops.analyze(...)`` / ``ops.run()``:
+fork* build to *run*, which ``ops.analyze(...)`` / ``ops.run()`` check.
+Writing their deck needs no fork, but the deck starts by checking for it
+and stops on stock (a streamed deck checks just before the ``integrator``
+line). With ``OpenSeesTarget(mode="stock")`` ``ops.tcl`` / ``ops.py``
+raise ``BridgeError`` and write no deck:
 
 * The three *explicit* schemes :class:`ExplicitBathe`,
   :class:`ExplicitBatheLNVD` and :class:`CentralDifferenceLadruno` share
@@ -452,8 +454,9 @@ class ExplicitBathe(Integrator):
     """``integrator ExplicitBathe p [flags...]`` — **fork-only**.
 
     The Noh-Bathe two-sub-step explicit scheme (2nd order, controllable
-    high-frequency dissipation via ``p``). Requires the OpenSees
-    *Ladruno fork* build to run; emission works on any build.
+    high-frequency dissipation via ``p``). Requires the OpenSees *Ladruno
+    fork* build to run. Its deck needs the fork too (see the module
+    docstring).
 
     ``p`` is the sub-step parameter ``∈(0,1)`` (default ``0.54``). The
     option flags enable + tune the critical-time-step (``dt_cr``)
@@ -641,8 +644,8 @@ class LadrunoArcLength(Integrator):
     The *Ladruno fork*'s adaptive / stabilized arc-length integrator — a
     strict superset of upstream :class:`ArcLength`. With no flags it is
     bit-identical to stock ``ArcLength``; the flags add a Ramm adaptive
-    radius and a viscous stabilization path. Emission works on any build;
-    the fork is required only to *run*.
+    radius and a viscous stabilization path. The fork is required to *run*
+    it. Its deck needs the fork too (see the module docstring).
 
     ``s`` is the arc-length increment (> 0), ``alpha`` weights the load
     contribution to the constraint norm.
@@ -806,8 +809,9 @@ class LadrunoDynamicRelaxation(Integrator):
     transient to rest, never assembling or factorizing the tangent — so it
     sails through the limit points and indefinite tangents that defeat
     implicit Newton. Drive it with ``ops.system.Diagonal()`` +
-    ``ops.algorithm.Linear()`` + ``ops.analysis.Transient()``. Emission
-    works on any build; the fork is required only to *run*.
+    ``ops.algorithm.Linear()`` + ``ops.analysis.Transient()``. The fork is
+    required to *run* it. Its deck needs the fork too (see the module
+    docstring).
 
     Takes no positional parameter. Options:
 
@@ -941,8 +945,8 @@ class LadrunoIndirectControl(Integrator):
     generalizes upstream ``DisplacementControl`` from a single nodal DOF
     to a **weighted multi-DOF control quantity** ``zeta = c^T U`` that
     stays monotone through snap-back even when individual DOFs reverse
-    (e.g. crack-mouth-opening ``u_A - u_B``). Emission works on any build;
-    the fork is required only to *run*.
+    (e.g. crack-mouth-opening ``u_A - u_B``). The fork is required to *run*
+    it. Its deck needs the fork too (see the module docstring).
 
     ``incr`` is the control-quantity increment per step. ``controls`` is a
     non-empty sequence of ``(node, dof, coef)`` participation entries (the
@@ -1052,9 +1056,9 @@ class LadrunoLoadControl(Integrator):
     The fork refuses to compose the two (different increment origins
     would double-count), so setting ``extrapolate`` requires
     ``tangent_predictor=False``. With ``tangent_predictor=False`` and no
-    ``extrapolate`` the integrator is stock ``LoadControl``. Emission works
-    on any build; the fork (``-tangentPredictor`` since 2026-09-04) is
-    required only to *run*.
+    ``extrapolate`` the integrator is stock ``LoadControl``. The fork
+    (``-tangentPredictor`` since 2026-09-04) is required to *run* it. A deck
+    that names the fork-only type needs it too (see the module docstring).
     """
 
     static_step_field: ClassVar[str | None] = "dlam"
@@ -1141,8 +1145,8 @@ class LadrunoHHT(Integrator):
     consistent direct-differentiation (DDM) sensitivity methods for
     reliability / optimization. Supply both ``gamma`` and ``beta`` or
     neither — omitted, the fork derives ``gamma = 1.5 - alpha`` and
-    ``beta = (2 - alpha)^2 / 4``. Emission works on any build; the fork is
-    required only to *run*.
+    ``beta = (2 - alpha)^2 / 4``. The fork is required to *run* it. Its deck
+    needs the fork too (see the module docstring).
     """
 
     alpha: float
@@ -1184,8 +1188,8 @@ class LadrunoGeneralizedAlpha(Integrator):
     inconsistent ``alphaM*c3*M`` Jacobian the sensitivity residual can't
     match). Supply both ``gamma`` and ``beta`` or neither — omitted, the fork
     derives ``gamma = 0.5 + alphaM - alphaF`` and
-    ``beta = (1 + alphaM - alphaF)^2 / 4``. Emission works on any build; the
-    fork is required only to *run*.
+    ``beta = (1 + alphaM - alphaF)^2 / 4``. The fork is required to *run*
+    it. Its deck needs the fork too (see the module docstring).
     """
 
     alpha_m: float
@@ -1312,8 +1316,8 @@ class CentralDifferenceSMS(Integrator):
     the nodal mass so the explicit critical step reaches ``dt_target``,
     capping the added mass at ``max_added_mass``. ``consistent=True`` selects
     the consistent (PCG mass-solve) variant and unlocks ``pcg_tol`` /
-    ``pcg_max_it``. Emission works on any build; the fork is required only to
-    *run*.
+    ``pcg_max_it``. The fork is required to *run* it. Its deck needs the
+    fork too (see the module docstring).
 
     Parameters
     ----------

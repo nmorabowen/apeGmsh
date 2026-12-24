@@ -50,7 +50,7 @@ The two-stage model keeps both at their own layer:
 
 ```mermaid
 flowchart LR
-    UI["g.loads.surface.pressure('slab', -3e3)"] --> DEF["LoadDef
+    UI["g.loads.surface.pressure('slab', 3e3)"] --> DEF["LoadDef
 (pre-mesh, intent)"]
     DEF --> STORE["LoadsComposite.load_defs[]
 (list, ordered)"]
@@ -293,7 +293,7 @@ with g.loads.case("dead"):
     g.loads.line("beams", magnitude=-2e3, direction="z")
 
 with g.loads.case("live"):
-    g.loads.surface.pressure("slabs", -3e3)
+    g.loads.surface.pressure("slabs", 3e3)   # into the face; shells: follows normals
 ```
 
 `_active_pattern` is a single string attribute on the composite. Each
@@ -408,7 +408,7 @@ with ape.apeGmsh("bridge.geo") as g:
         g.loads.gravity("pier2", g=(0, 0, -9.81), density=2400)
 
     with g.loads.case("live"):
-        g.loads.surface.pressure(label="deck_top", magnitude=-5e3,
+        g.loads.surface.pressure(label="deck_top", magnitude=5e3,
                         reduction="consistent")
 
     g.mesh.generate(size=0.5)

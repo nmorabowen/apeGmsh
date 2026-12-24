@@ -513,8 +513,8 @@ def test_live_build_of_a_fork_chain_archive_refuses_on_stock(
     one an earlier bridge wrote with ``requires=()``, refuses on stock
     naming ``'fork'`` and builds on the fork (#2430). A subprocess runs it,
     so this process never imports openseespy. The oracle is the refusal,
-    not a deck that ran: on stock a fork-only integrator's deck runs to its
-    end with the default integrator."""
+    not a deck that ran: a deck carries its own fork check (#3511) and says
+    nothing about the archive's live route."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         ops = model.build()

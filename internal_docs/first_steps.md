@@ -2156,7 +2156,7 @@ into OpenSees-compatible load patterns.
 ```python
 # Stage 1 — declare against named targets
 g.loads.gravity("Concrete", g=(0, 0, -9.81), density=2400)
-g.loads.surface.pressure("RoofSlab", -3e3)
+g.loads.surface.pressure("RoofSlab", 3e3)
 
 # Stage 2 — at broker build, definitions become resolved records
 fem = g.mesh.queries.get_fem_data(dim=3)
@@ -2176,10 +2176,10 @@ wind, seismic, …). apeGmsh exposes this with a context manager:
 ```python
 with g.loads.case("Dead"):
     g.loads.gravity("Concrete", density=2400)
-    g.loads.line("Beams", magnitude=-2e3, direction=(0, 0, -1))
+    g.loads.line("Beams", magnitude=2e3, direction=(0, 0, -1))
 
 with g.loads.case("Live"):
-    g.loads.surface.pressure("Slabs", -3e3)
+    g.loads.surface.pressure("Slabs", 3e3)
 ```
 
 Every load declaration inside the `with` block is tagged with the
@@ -2215,10 +2215,11 @@ Concrete shapes:
 g.loads.point.force("TopAnchor", (0, 0, -50e3))
 
 # 2 kN/m downward on "Beams"
-g.loads.line("Beams", magnitude=-2e3, direction=(0, 0, -1))
+g.loads.line("Beams", magnitude=2e3, direction=(0, 0, -1))
 
-# 3 kN/m² normal-inward on "RoofSlab"
-g.loads.surface.pressure("RoofSlab", -3e3)
+# 3 kN/m² into the face of "RoofSlab": downwards on the top of a solid.
+# On a shell the sign follows the normal of its elements.
+g.loads.surface.pressure("RoofSlab", 3e3)
 
 # Self-weight of a concrete volume
 g.loads.gravity("Concrete", g=(0, 0, -9.81), density=2400)
@@ -2340,7 +2341,7 @@ with apeGmsh(model_name="building") as g:
         g.loads.gravity("Steel",    g=(0, 0, -9.81), density=7850)
 
     with g.loads.case("Live"):
-        g.loads.surface.pressure("FloorSlabs", -2.4e3)
+        g.loads.surface.pressure("FloorSlabs", 2.4e3)
 
     with g.loads.case("Wind"):
         g.loads.surface.pressure("Facade", 1.5e3)
@@ -2373,15 +2374,15 @@ was never declared on `g.loads`.
 
 ### 13.8  Pitfalls
 
-- **`surface` with `normal=True` vs `direction=`.** If
-  `normal=True` (default), `magnitude` is a scalar pressure
-  applied in the outward-normal direction. If `normal=False`,
-  pass `direction=(dx, dy, dz)` for the traction axis. Don't mix
-  — pick one.
+- **`surface.pressure` vs `surface.traction`.** `pressure` takes a
+  scalar `magnitude` that follows each face normal. `traction` takes
+  a global `vector=(tx, ty, tz)` per unit area, whatever the face
+  orientation.
 - **Sign convention.** apeGmsh doesn't flip signs for you.
-  Gravity with `g=(0, 0, -9.81)` is downward; a negative
-  `magnitude` on `surface` is inward (opposite the outward
-  normal). Write it as you'd expect to see it in equilibrium.
+  Gravity with `g=(0, 0, -9.81)` is downward. A positive
+  `magnitude` on `surface.pressure` pushes into the face (into the
+  solid behind it), so a snow load on the top of a solid roof is
+  positive. On a shell the sign follows the normal of its elements.
 - **Loads declared outside a `pattern` go to the default
   pattern.** Fine for quick tests, surprising in a multi-case
   analysis. When in doubt, always open a
@@ -2545,21 +2546,30 @@ probably picked the wrong density units (kg/m³ vs t/m³).
 
 ### 14.7  Emission template for OpenSees
 
-```python
-for m in fem.nodes.masses:
-    # 6-DOF — pass the full tuple, OpenSees slices as needed
-    ops.mass(m.node_id, *m.mass)
-```
-
-That's it. No pattern grouping, no ordering concerns, no
-reduction choice. The broker has done the accumulation. The
-`apeSees` bridge does **not** ingest `fem.nodes.masses`, so to
-put mass in the runnable deck you re-declare it explicitly per
-physical group:
+On the typed bridge, ask for the broker's masses with one call.
+Masses are **opt-in**, like loads:
 
 ```python
-ops.mass(pg="Concrete", values=(m, m, m))   # ndf-length tuple
+ops = apeSees(fem)
+ops.model(ndm=3, ndf=3)
+ops.mass_from_model()    # every fem.nodes.masses record, at emit
 ```
+
+By hand, against a raw openseespy domain that already holds the
+nodes (here `ndf=3`):
+
+```python
+import openseespy.opensees as ops
+
+for rec in fem.nodes.masses:
+    ops.mass(rec.node_id, *rec.mass[:3])   # first ndf components
+```
+
+No pattern grouping, no ordering concerns, no reduction choice.
+The broker has done the accumulation. To put a mass in the deck
+that the session did not declare, use
+`ops.mass(pg=..., values=(mx, my, mz))`: an `ndf`-length tuple,
+applied to **each** node of the group.
 
 ### 14.8  The typical full declaration
 
@@ -2583,11 +2593,10 @@ with apeGmsh(model_name="tower") as g:
 
     print(f"Total mass: {fem.nodes.masses.total_mass():,.0f} kg")
 
-# Solver side — re-declare the mass explicitly on apeSees(fem):
+# Solver side — masses are opt-in on apeSees(fem):
 ops = apeSees(fem)
 ops.model(ndm=3, ndf=3)
-ops.mass(pg="Concrete", values=(m, m, m))
-ops.mass(pg="Steel",    values=(m, m, m))
+ops.mass_from_model()   # the records resolved above
 ```
 
 ### 14.9  Pitfalls

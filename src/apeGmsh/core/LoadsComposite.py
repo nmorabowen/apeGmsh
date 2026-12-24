@@ -215,7 +215,7 @@ class LoadsComposite(_DeclarationsMixin):
                 g.loads.line("beams", magnitude=-2e3, direction="z")
 
             with g.loads.case("live"):
-                g.loads.surface.pressure("slabs", magnitude=-3e3)
+                g.loads.surface.pressure("slabs", magnitude=3e3)
         """
         prev = self._active_case
         self._active_case = name
@@ -391,7 +391,7 @@ class LoadsComposite(_DeclarationsMixin):
 
             g.loads.line(
                 "BeamEdge",
-                magnitude=-15e3,
+                magnitude=15e3,
                 direction=(0, 0, -1),
             )
 
@@ -409,7 +409,7 @@ class LoadsComposite(_DeclarationsMixin):
 
             g.loads.line(
                 "Girder",
-                magnitude=-25e3,
+                magnitude=25e3,
                 direction=(0, 0, -1),
                 target_form="element",
             )
@@ -676,8 +676,8 @@ class LoadsComposite(_DeclarationsMixin):
             ``direction`` to produce the equivalent ``force_xyz``.
         normal : bool, default False
             When ``True``, the area-weighted average face normal
-            supplies the direction; positive ``magnitude`` pushes into
-            the face.
+            supplies the direction; positive ``magnitude`` points along
+            it, so a negative one pushes into the face.
         direction : (dx, dy, dz), optional
             Explicit unit-direction override (auto-normalised) for the
             ``magnitude`` path; mutually exclusive with ``normal=True``.
