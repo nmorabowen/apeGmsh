@@ -38,7 +38,8 @@ import gmsh
 import numpy as np
 
 from ._parts_fragmentation import (
-    PartShapeChangedWarning, _Entities, _PartsFragmentationMixin, _Shape)
+    PartShapeChangedWarning, _Entities, _PartsFragmentationMixin, _Shape,
+    _top_shapes)
 from ._target_mesh import _NOUN, TargetMesh
 
 if TYPE_CHECKING:
@@ -147,18 +148,6 @@ class _InstanceLabels:
         inst = object.__getattribute__(self, '_inst')
         names = [n.split('.', 1)[1] for n in inst.label_names if '.' in n]
         return f"InstanceLabels({names})"
-
-
-def _top_shapes(entities: list[DimTag]) -> list[DimTag]:
-    """Those of *entities* that bound no other of them."""
-    from ._model_boolean import _boundary_closure
-
-    low: set[DimTag] = set()
-    dims = {d for d, _ in entities}
-    for dim in sorted(dims)[1:]:
-        low |= {e for e in _boundary_closure(
-            [e for e in entities if e[0] == dim]) if e[0] < dim}
-    return [e for e in entities if e not in low]
 
 
 class _PartMap(dict[str, Any]):

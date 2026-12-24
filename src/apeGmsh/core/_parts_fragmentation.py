@@ -1,6 +1,7 @@
 """Fragmentation mixin for PartsRegistry — fragment_all, fragment_pair, fuse_group."""
 from __future__ import annotations
 
+import itertools
 import warnings
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -105,6 +106,8 @@ class _Shape:
     lost: bool = False
     #: the operation that replaced it with it is not known what
     replaced_by: str = ""
+    #: a point in it, for the fuse that comes
+    point: list[float] | None = None
 
 
 @dataclass(eq=False)
@@ -173,6 +176,28 @@ def _left_of(entity: DimTag, sides: dict[DimTag, list[DimTag]],
         for e in ([side] if side not in gone else _left_of(side, sides, gone))))
 
 
+def _point_in(entity: DimTag, form: _Form) -> list[float] | None:
+    """A point in *entity*: its centre, or for a bent one another of its box."""
+    grid = itertools.product((.13, .31, .47, .59, .73, .89), repeat=3)
+    low, size = form.box[:3], form.box[3:] - form.box[:3]
+    for p in itertools.chain([form.centre], (low + size * g for g in grid)):
+        if gmsh.model.isInside(*entity, p.tolist()):
+            return [float(x) for x in p]
+    return None
+
+
+def _top_shapes(entities: list[DimTag]) -> list[DimTag]:
+    """Those of *entities* that bound no other of them."""
+    from ._model_boolean import _boundary_closure
+
+    low: set[DimTag] = set()
+    dims = {d for d, _ in entities}
+    for dim in sorted(dims)[1:]:
+        low |= {e for e in _boundary_closure(
+            [e for e in entities if e[0] == dim]) if e[0] < dim}
+    return [e for e in entities if e not in low]
+
+
 class _PartsFragmentationMixin:
     """Mixin providing fragment/fuse operations on tracked instances.
 
@@ -212,6 +237,11 @@ class _PartsFragmentationMixin:
         model = _Entities()
         for s in near:
             s.lost = not model.has(s)
+        if op == "fuse":
+            gmsh.model.occ.synchronize()
+            for s in near:
+                if s.entity in reach and s.form is not None and not s.lost:
+                    s.point = _point_in(s.entity, s.form)
         return [s for s in near if not s.lost]
 
     def _remap_from_result(
@@ -274,6 +304,14 @@ class _PartsFragmentationMixin:
                     known = new_shape.lost or new_shape.replaced_by
                     shapes.setdefault(
                         (new_shape.entity, bool(known)), new_shape)
+            if op == "remove":
+                # what is left of a solid can bound another one of the part
+                now = [s for s in shapes.values()
+                       if not (s.lost or s.replaced_by)]
+                low = ({s.entity for s in now}
+                       - set(_top_shapes([s.entity for s in now])))
+                shapes = {k: s for k, s in shapes.items()
+                          if s not in now or s.entity not in low}
             if inst._shapes and not shapes:
                 inst._emptied_by = by
             inst._shapes = list(shapes.values())
@@ -291,17 +329,27 @@ class _PartsFragmentationMixin:
         now = model.form(e)
         if form is None or op not in ("cut", "intersect", "fuse"):
             return
-        if op == "fuse" and (e[0] == 3 or not table[e]):
-            # a fused solid holds all of each input
-            into = [e] if model.has(shape) else [
-                r for r in dict.fromkeys((int(d), int(t)) for d, t in result)
-                if r[0] == e[0] and (f := model.form(r)) and f.holds(form)]
-            if len(into) == 1:
-                table[e] = into
+        if op != "fuse":
+            if e in table[e] and now is not None and not form.holds(now):
+                table[e].remove(e)
+        elif model.has(shape):
+            table[e] = [e]
+        else:
+            every = [(r, f) for r in dict.fromkeys(
+                (int(d), int(t)) for d, t in result)
+                if r[0] == e[0] and (f := model.form(r))]
+            into = [r for r, f in every if f.holds(form)]
+            if len(into) > 1 and shape.point is not None:
+                into = [r for r in into if gmsh.model.isInside(*r, shape.point)]
+            # surfaces and curves that are fused can stay apart
+            pieces = [(r, f) for r, f in every
+                      if r in table[e] and form.holds(f)]
+            if abs(sum(f.size for _, f in pieces) - form.size
+                   ) <= 1e-4 * form.size:
+                into = [r for r, _ in pieces]
             else:
-                shape.lost = True
-        elif e in table[e] and now is not None and not form.holds(now):
-            table[e].remove(e)
+                shape.lost = len(into) != 1
+            table[e] = into
 
     @staticmethod
     def _remap_entities(entities: dict[int, list[int]],
