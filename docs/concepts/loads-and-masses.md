@@ -122,8 +122,12 @@ with g.loads.case("dead"):
     g.loads.line("beams", magnitude=-2e3, direction="z")
 
 with g.loads.case("live"):
-    g.loads.surface.pressure("slabs", -3.0e3)
+    g.loads.surface.pressure("slabs", 3.0e3)
 ```
+
+A positive pressure pushes into the face. On solid slabs that is downwards on
+the top face. On shell slabs the sign follows the normal of the elements: with
+normals up, a positive pressure acts downwards.
 
 A case is a grouping label and nothing more. It has no time series, no
 analysis stage, no temporal meaning — those are properties of an OpenSees
