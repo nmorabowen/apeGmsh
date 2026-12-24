@@ -588,6 +588,40 @@ def _direction_warnings(caught):
             if issubclass(w.category, PressureDirectionWarning)]
 
 
+@pytest.mark.parametrize("how, name, saved", [
+    ("to_h5", "other.h5", -8.0),
+    ("to_h5", "own.h5", 8.0),
+    ("g.save", "other.h5", 8.0),
+])
+def test_which_file_holds_the_analysed_shell_load(tmp_path, how, name, saved):
+    """The changelog and ``docs/how-to/face-pressure.md`` say how to save the
+    analysed load (P * A = 8, -z): ``fem.to_h5`` on a file that the session
+    does not write.  ``end()`` replaces the session's own file, and
+    ``g.save()`` writes the volume too, both without a warning.  If a row
+    changes, correct both texts."""
+    path = tmp_path / name
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with apeGmsh(model_name="shell", save_to=tmp_path / "own.h5") as g:
+            _extruded_base(g, 2, 1)
+            g.loads.surface.pressure(
+                "Base", magnitude=P, reduction="consistent")
+            fem = g.mesh.queries.get_fem_data(dim=2)
+            np.testing.assert_allclose(
+                _total(_records(fem)), [0.0, 0.0, -8.0], atol=1e-9)
+            if how == "to_h5":
+                fem.to_h5(str(path))
+                np.testing.assert_allclose(
+                    _total(_records(FEMData.from_h5(str(path)))),
+                    [0.0, 0.0, -8.0], atol=1e-9)
+            else:
+                g.save(path)
+    np.testing.assert_allclose(
+        _total(_records(FEMData.from_h5(str(path)))),
+        [0.0, 0.0, saved], atol=1e-9)
+    assert _direction_warnings(caught) == []
+
+
 @pytest.mark.parametrize("extracted", [True, False])
 def test_autosave_warns_only_of_a_pressure_not_yet_resolved(
         tmp_path, extracted):

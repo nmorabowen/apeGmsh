@@ -47,12 +47,19 @@ target lets you give the direction as a vector.
 count, and a model extracted with `get_fem_data(dim=2)` has none, so its loads
 do not change. If the volumes are meshed, the default reduction still pushes
 into the CAD volume, and `consistent` pushes against the normal of the shell
-elements: the two can have opposite signs, without a warning. The `model.h5`
-that `g.end()` writes on its own does change. It holds every dimension, volumes
-included, so there `consistent` pushes into the volume, and its load can have
-the opposite sign to the one you analysed. `g.end()` does not warn about a
-pressure that your script has already extracted. To save the analysed model,
-call `fem.to_h5(path)`.
+elements: the two can have opposite signs, without a warning.
+
+The files that the session writes do change: the `model.h5` that `g.end()`
+writes on its own, and any file you write with `g.save()`. They hold every
+dimension, volumes included, so there `consistent` pushes into the volume, and
+the load can have the opposite sign to the one you analysed. `g.end()` does not
+warn about a pressure that your script has already extracted, and `g.save()`
+does not warn when the volumes make the direction clear.
+
+To save the analysed model, call `fem.to_h5(path)` with a file name that the
+session does not use. The session's own file is the one in `save_to=`, or
+`<model_name>.h5` beside the script when you give none. `g.end()` replaces what
+you saved there before it, without a message.
 
 The rule is for the default nodal form, and `target_form="element"` does not
 change. Neither do
