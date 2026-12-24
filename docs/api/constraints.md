@@ -211,6 +211,12 @@ non-simplex and higher-order hosts into linear sub-tris / sub-tets
 using corner nodes only, then dispatches to the existing C++
 `ASDEmbeddedNodeElement` (which accepts 3- or 4-node retained sets).
 
+A node embedded in a face that is not horizontal gets a fourth retained
+node, a corner of the solid behind the face, because the element's
+three-node form uses wrong weights there. A shell host has no such
+corner: the build stops and names the constraint. Use
+`g.constraints.tie(..., enforce="equation")` instead.
+
 | Gmsh etype       | Code  | Host-side decomposition                                  |
 | ---------------- | ----- | -------------------------------------------------------- |
 | tri3 (CST)       | 2     | identity (1 tri per host)                                |

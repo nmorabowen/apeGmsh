@@ -109,7 +109,7 @@ def blocks(
     joint: str, tie: str | None, *, master: str = "tet4",
     slave: str | None = None, n: tuple[int, int] = (2, 3), gap: float = 0.0,
     load: tuple[float, float, float] = (0.0, 0.0, 1.0),
-    partitions: int = 0, **options: Any,
+    split: bool = False, **options: Any,
 ) -> Any:
     """The FEM of the two blocks.
 
@@ -117,7 +117,9 @@ def blocks(
     ``"tied_contact"``, ``"embedded"``) and ``options`` its keywords; with
     ``None`` both blocks are swept from one face, which gives the
     conformal model (``n[0]`` divisions). ``load`` is the traction on the
-    far face of ``V2`` (``Tip``) before the turn.
+    far face of ``V2`` (``Tip``) before the turn. ``split`` puts the
+    solids of ``V1`` on rank 1 and everything else, its faces included, on
+    rank 0: rank 0 writes the ties and holds no solid behind the joint.
     """
     rot = turn(JOINTS[joint])
     slave = master if slave is None else slave
@@ -154,8 +156,13 @@ def blocks(
             gmsh.model.mesh.affineTransform(
                 [1, 0, 0, way[0], 0, 1, 0, way[1], 0, 0, 1, way[2]],
                 _hull(v2))
-        if partitions:
-            g.mesh.partitioning.partition(partitions)
+        if split:
+            cells = [(int(t), 2 if (dim, tag) == (3, v1) else 1)
+                     for dim, tag in gmsh.model.getEntities()
+                     for block in gmsh.model.mesh.getElements(dim, tag)[1]
+                     for t in block]
+            g.mesh.partitioning.partition_explicit(
+                2, [t for t, _p in cells], [p for _t, p in cells])
         return g.mesh.queries.get_fem_data()
 
 

@@ -103,6 +103,10 @@ tie never silently resolves to nothing.
   cheaper and exact. If they don't, `equal_dof` finds no pairs — use
   `tie`. For large or doubly non-matching interfaces, escalate to
   `g.constraints.tied_contact` (bidirectional projection).
+- **A tie onto a shell that is not horizontal** needs
+  `enforce="equation"`. The default penalty element takes a fourth node from
+  the solid behind the master face, and a shell has none, so the build stops
+  and names the tie ([why](../concepts/constraints.md)).
 - **DOFs are 1-based** (`1=ux, 2=uy, 3=uz, 4=rx, 5=ry, 6=rz`). On a
   3-DOF solid model only `1–3` exist; omit `dofs` to tie all available.
 - **Don't re-emit it.** The bridge auto-emits MP constraints from the

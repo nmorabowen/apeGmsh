@@ -246,8 +246,8 @@ def _shape(xyz: np.ndarray, ids: dict[int, int], nodes: list[int]) -> float:
 
 
 def _cube(order: slice = slice(None)) -> Any:
-    """One brick, two elements thick, its face x = 0 tied to one slave.
-    ``order`` reorders the elements."""
+    """One brick, two elements thick, and one slave tied to the face between
+    the two, x = 1. ``order`` reorders the elements."""
     xyz = [(x, y, z) for x in (0.0, 1.0, 2.0)
            for z in (0.0, 1.0) for y in (0.0, 1.0)]
     lay = [[4 * k + 1, 4 * k + 2, 4 * k + 4, 4 * k + 3] for k in range(3)]
@@ -256,7 +256,7 @@ def _cube(order: slice = slice(None)) -> Any:
         dim=3, type_code=5, type_name="hex8", npe=8,
         ids=np.array([1, 2])[order], connectivity=conn)
     rec = InterpolationRecord(
-        kind="embedded", name="emb", slave_node=13, master_nodes=[1, 2, 3],
+        kind="embedded", name="emb", slave_node=13, master_nodes=[5, 6, 7],
         weights=np.array([0.4, 0.3, 0.3]), dofs=[1, 2, 3], stiffness=1e9)
 
     class _Elements:
@@ -269,14 +269,14 @@ def _cube(order: slice = slice(None)) -> Any:
         elements=_Elements(), rec=rec,
         nodes=SimpleNamespace(
             ids=np.arange(1, 14),
-            coords=np.array([*xyz, (0.0, 0.3, 0.3)])))
+            coords=np.array([*xyz, (1.0, 0.3, 0.3)])))
 
 
 def test_equal_corners_give_the_lowest_node_whatever_the_order():
-    # The corner of the cube over node 1 is the best one, not the lowest.
-    got = [_hosts(f).retained(f.rec, lambda n: 3)
-           for f in (_cube(), _cube(slice(None, None, -1)))]
-    assert got[0] == got[1] == [1, 3, 2, 5] or got[0] == got[1] == [1, 2, 3, 5]
+    # Nodes 1 and 9, on either side of node 5, give the same shape.
+    for fem in (_cube(), _cube(slice(None, None, -1))):
+        nodes = _hosts(fem).retained(fem.rec, lambda n: 3)
+        assert sorted(nodes[:3]) == [5, 6, 7] and nodes[3] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -286,7 +286,7 @@ def test_equal_corners_give_the_lowest_node_whatever_the_order():
 def test_rot_on_a_six_dof_slave_keeps_its_three_nodes():
     fem = _cube()
     fem.rec.rotational = True
-    assert _hosts(fem).retained(fem.rec, lambda n: 6) == [1, 2, 3]
+    assert _hosts(fem).retained(fem.rec, lambda n: 6) == [5, 6, 7]
 
 
 def test_rot_on_a_slave_with_fewer_dofs_is_repaired():
@@ -464,21 +464,21 @@ def _check_ranks(ops: Any) -> tuple[int, dict[int, list[int]]]:
 
 @pytest.mark.parametrize("plan", ["flat", "claimed"])
 def test_the_ranks_hold_the_fourth_node(plan):
-    fem = blocks("vertical", "tie", n=(3, 4), partitions=6, stiffness=1e9)
+    fem = blocks("vertical", "tie", n=(3, 4), split=True, stiffness=1e9)
     ops = bridge(fem) if plan == "flat" else _staged(fem, plan)
     ghosts, lines = _check_ranks(ops)
     assert ghosts, "no line needed a ghost: the test shows nothing"
     _check_lines(fem, [(s, n, {}) for s, n in lines.items()])
     # The same nodes as the model on one rank.
     whole = blocks("vertical", "tie", n=(3, 4), stiffness=1e9)
-    if [*whole.nodes.ids] == [*fem.nodes.ids]:
-        assert lines == {s: n for s, n, _k in _lines(bridge(whole))}
+    assert [*whole.nodes.ids] == [*fem.nodes.ids]
+    assert lines == {s: n for s, n, _k in _lines(bridge(whole))}
 
 
 def test_two_stages_do_not_declare_a_ghost_twice():
-    # Each half of the joint is claimed by its own stage; the halves share
-    # fourth nodes.
-    fem = blocks("vertical", "tie", n=(3, 4), partitions=6, stiffness=1e9)
+    # Each half of the joint is claimed by its own stage. The slave mesh is
+    # fine, so nodes of both halves lie on one face and share its fourth.
+    fem = blocks("vertical", "tie", n=(2, 5), split=True, stiffness=1e9)
     for i, rec in enumerate(fem.elements.constraints.interpolations()):
         rec.name = f"half{i % 2}"
     from apeGmsh.opensees import apeSees
@@ -494,7 +494,7 @@ def test_two_stages_do_not_declare_a_ghost_twice():
             st.tie(name=f"half{i}")
             _run(ops, st)
     ghosts, lines = _check_ranks(ops)
-    assert ghosts and len(lines) == 25
+    assert ghosts and len(lines) == 36
 
 
 # ---------------------------------------------------------------------------

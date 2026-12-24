@@ -630,6 +630,23 @@ The `ASDEmbeddedNodeElement` options (`stiffness`, `stiffness_p`,
 `g.constraints.embedded/tie/tied_contact(...)` (ADR 0035, opensees
 schema 2.12.0).
 
+**A penalty tie on a face that is not horizontal needs a solid behind the
+face (#3547).** `ASDEmbeddedNodeElement` with 3 retained nodes uses wrong
+weights on every non-horizontal triangle (stock and fork), so the bridge
+adds a 4th one, a corner of the solid behind the master face; horizontal
+faces keep their 3 nodes, and so does `rotational=True` on a 6-DOF slave,
+which the element gets right. With no such solid (shell or membrane master,
+a solid that a stage removes, or one activated after the tie) the build
+raises `BridgeError` naming the tie: use `enforce="equation"`. For a node
+`embedded` in a shell, declare a `tie(..., enforce="equation")` instead. With a
+gap the 4-node line follows the solid's linear field at the slave's true
+position, where `"equation"` projects: up to 0.06 / 0.6 / 6 % apart at gaps of
+0.1 / 1 / 10 % of the face size. A `model.h5` written before this fix replays
+its old lines and warns `ArchivedTieWeightsWarning`; build the model again and
+rerun it.
+
+<!-- verified: tests/opensees/integration/test_embedded_fourth_node.py, tests/opensees/live/test_tie_planes_live.py -->
+
 **Tied-interface `enforce=` routes (ADR 0068) and fork contact/embed
 (ADR 0073).** `g.constraints.tie` / `tied_contact` take `enforce=`:
 `"penalty"` (default → `ASDEmbeddedNodeElement`), `"penalty_al"`
