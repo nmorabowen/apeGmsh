@@ -31,9 +31,11 @@ SOLIDS: dict[str, tuple[bool, bool, int]] = {
     "prism15": (False, True, 2),
 }
 
-#: Solid type -> the primitive that emits it on stock OpenSees.
+#: Solid type -> the primitive that emits it. The bridge refuses the tet10
+#: one on stock OpenSees, the hex20 one is of the fork, and no primitive
+#: takes a prism.
 ELEMENTS = {"tet4": "FourNodeTetrahedron", "tet10": "TenNodeTetrahedron",
-            "hex8": "stdBrick"}
+            "hex8": "stdBrick", "hex20": "LadrunoBrick20"}
 
 #: Joint -> the turn about y, in degrees.
 JOINTS = {"vertical": 0.0, "inclined": 40.0, "horizontal": -90.0}

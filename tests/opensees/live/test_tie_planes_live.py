@@ -262,15 +262,15 @@ def test_blocks_of_two_sizes_move_like_the_equation(
 
 @pytest.mark.parametrize("verb, solid", [
     ("tie", "hex8"), ("embedded", "tet4"), ("embedded", "hex8"),
-    ("embedded", "tet10"),
+    ("embedded", "tet10"), ("embedded", "hex20"),
 ])
 def test_a_turned_model_moves_the_same(verb, solid):
     """Against the horizontal joint, whose lines the fix does not touch.
     ``embedded`` and a quadrilateral face interpolate over a triangle of
     corners, so ``"equation"`` is not their answer."""
-    if solid == "tet10" and get_backend_info().kind == "stock":
-        pytest.skip("the bridge refuses TenNodeTetrahedron on stock; the "
-                    "lines of a tet10 master are in "
+    if SOLIDS[solid][2] == 2 and get_backend_info().kind == "stock":
+        pytest.skip(f"no {solid} runs on stock; the lines of such a "
+                    "master are in "
                     "test_every_line_passes_a_linear_field")
     want = _tied("horizontal", verb, solid, (2, 3), SHEAR)
     for joint in ("vertical", "inclined"):
