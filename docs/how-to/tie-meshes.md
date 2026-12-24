@@ -99,8 +99,15 @@ tie never silently resolves to nothing.
 
 - **Target names, never raw tags.** Both factories take part / PG labels
   so the constraint survives a remesh — don't pass node or entity tags.
-- **`tie` vs `equal_dof`.** If the meshes share nodes, `equal_dof` is
-  cheaper and exact. If they don't, `equal_dof` finds no pairs — use
+- **A part as slave gives the nodes of its surface.** The nodes inside its
+  solids are not tied. A small `tolerance` keeps out those of its other faces;
+  a physical group of the joint face says it without a tolerance.
+- **Sides that share nodes.** After `fragment_all()` or
+  `remove_duplicate_nodes()` the mesh joins the two sides itself. Nodes that
+  both sides use are left out with a warning, and the constraint raises if no
+  others are left. Remove it then.
+- **`tie` vs `equal_dof`.** If the nodes of the two meshes coincide, `equal_dof`
+  is cheaper and exact. If they don't, `equal_dof` finds no pairs — use
   `tie`. For large or doubly non-matching interfaces, escalate to
   `g.constraints.tied_contact` (bidirectional projection).
 - **DOFs are 1-based** (`1=ux, 2=uy, 3=uz, 4=rx, 5=ry, 6=rz`). On a
@@ -110,7 +117,9 @@ tie never silently resolves to nothing.
   `ops.rigidLink` on top double-constrains the interface.
 - **Tune `tolerance`.** Too tight and no pairs/projections are found;
   too loose and you couple nodes that shouldn't be. `equal_dof` defaults
-  to `1e-6` (geometric match); `tie` defaults to `1.0` (projection gap).
+  to `1e-6` (geometric match); `tie` and `tied_contact` default to `1.0`
+  (projection gap). In a model in metres that reaches through a part 1 m thick:
+  its far face is tied as well.
 
 ## See also
 

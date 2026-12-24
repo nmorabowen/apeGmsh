@@ -150,7 +150,12 @@ one interface needs stitching, `g.parts.fragment_pair("beam_top", "col_1")`
 does the same thing between two named instances and leaves the rest alone.
 
 Fragmenting keeps the parts *distinct* — separate bodies that share nodes at
-their interfaces, each still addressable by its own label. Sometimes that's
+their interfaces, each still addressable by its own label. A label names the
+nodes of the part's own elements, so the nodes of an interface belong to both
+parts: a support or load on either one acts on them. Nodes of another part that
+only lie in the same bounding box are never included. The mesh has joined the
+parts, so do not tie them as well; a `tie` or `equal_dof` between two parts that
+share all the nodes of their joint raises. Sometimes that's
 wrong: two placed volumes are really one continuous body, and the boundary
 between them is an artifact of how you modeled it. Then you **fuse**:
 

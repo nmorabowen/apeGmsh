@@ -356,7 +356,7 @@ def test_the_part_nodes_in_a_file_and_in_a_composition(g, tmp_path, n_parts):
     ops.h5(str(path))
     both = Assembly("two").instance("A", path).instance(
         "B", path, translate=(10., 0., 0.)).bridge(ndm=3, ndf=3).fem
-    for name, nodes in want.items():
+    for name in want:
         own = fem.nodes.select(name).coords
         for copy, x in (("A", 0.), ("B", 10.)):
             got = both.nodes.select(f"{copy}.{name}").coords

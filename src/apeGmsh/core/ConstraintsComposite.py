@@ -2089,7 +2089,9 @@ class ConstraintsComposite(_DeclarationsMixin):
         curves alike, so as a slave they miss a node that it puts on
         another entity: an end, in a mesh that does not record the ends
         (a ``.msh`` file of version 2.2, the STKO import), and a node
-        that ``remove_duplicate_nodes()`` merged or ``crack()`` added.
+        that ``remove_duplicate_nodes()`` merged or ``crack()`` moved: the
+        tip for a lip, and the mouth for an edge that starts there.  A
+        warning names each node that is left out.
         A master keeps them all, as the targets of the other verbs do.
         """
         nodes = mesh.nodes(entities, f"{kind} {role} {label!r}",
