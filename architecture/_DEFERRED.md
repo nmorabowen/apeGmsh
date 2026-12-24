@@ -253,14 +253,14 @@ measured problem under MP. Results are already correct. Today's
 call sites use whole-model MPCO
 (no filter) or filtered MPCO at global scope only.
 
-### `s.tied_contact` / `s.mortar` stage-bound claim
+### `s.tied_contact` / mortar contact-tie stage-bound claim
 
 The Phase SSI-2.D extension (ADR 0034 §5a) ships nine claim-by-
 name methods on `_StageBuilder` (`s.embedded`, `s.equal_dof`,
 `s.rigid_link`, `s.rigid_diaphragm`, `s.kinematic_coupling`,
 `s.tie`, `s.distributing`, `s.node_to_surface`,
-`s.node_to_surface_spring`) — but `s.tied_contact` and `s.mortar`
-are intentionally omitted:
+`s.node_to_surface_spring`) — but `s.tied_contact` and a claim for
+the mortar contact-tie are intentionally omitted:
 
 - **`s.tied_contact`** — `tied_contact` records resolve to a
   `SurfaceCouplingRecord` whose nested `slave_records: list[
@@ -273,8 +273,8 @@ are intentionally omitted:
   slave interpolations emitting in BOTH the global pre-stage pass
   AND the stage block — double emission, which crashes OpenSees
   with duplicate element tag.
-- **`s.mortar`** — as of ADR 0073 `g.constraints.mortar(...)` is a deprecated
-  alias delegating to the fork contact-tie, so it now resolves to a
+- **Mortar contact-tie** — `g.constraints.contact(formulation="mortar",
+  tie=True)` (ADR 0073) resolves to a
   `ContactRecord` on `fem.elements.contacts` (a serial-only subsystem emitted
   by `emit_contacts`), NOT a claimable MP `SurfaceCouplingRecord`. The
   stage-bound claim version stays deferred — the claim model targets MP

@@ -45,7 +45,8 @@ authors = [
 ]
 
 dependencies = [
-    "gmsh",
+    # Capped: gmsh 5.0 is not supported yet (#3483).
+    "gmsh<5",
     "h5py",
     "numpy",
     "pandas",

@@ -7,7 +7,7 @@ import unittest
 
 import numpy as np
 
-from apeGmsh.core.masses.defs import (
+from apeGmsh.core.masses import (
     LineMassDef,
     PointMassDef,
     SurfaceMassDef,

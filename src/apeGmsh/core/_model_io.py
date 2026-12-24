@@ -10,6 +10,7 @@ import gmsh
 
 from ._helpers import Tag, TagsLike
 from ._geometry_errors import WarnGeomHealSkipsSewing, WarnGeomImportHealth
+from .Labels import pg_preserved
 
 if TYPE_CHECKING:
     from .Model import Model
@@ -169,84 +170,73 @@ class WarnDxfLayerMismatch(UserWarning):
     """Advisory: :meth:`_IO.load_dxf` could not map every DXF curve to
     exactly one layer after OCC's duplicate removal (#1532).
 
-    Two cases, one warning each: a DXF entity that no surviving OCC
-    curve matched (its layer PG is short one curve, or absent when the
-    layer lost every curve), and a surviving curve that matched entities
-    on several layers (an exact duplicate drawn on two layers: the curve
-    joins every such layer PG).  The geometry itself is imported either
-    way, so this is a warning and not an error: raising here would leave
-    the OCC writes already made in the model with no layer PGs at all.
+    Three cases, one warning each: a DXF curve that left no curve in the
+    model (its layer PG is short one curve, or absent when the layer
+    lost every curve); a surviving curve that descends from entities on
+    several layers (drawn twice, or overlapping, on two layers: the curve
+    joins every such layer PG); and a curve whose origin is unknown (it
+    joins the ``_unmatched`` PG).  The geometry itself is imported
+    either way, so this is a warning and not an error: raising here would
+    leave the OCC writes already made in the model with no layer PGs at
+    all.
 
     Subclass of :class:`UserWarning` so it can be silenced with
     ``warnings.simplefilter('ignore', WarnDxfLayerMismatch)``.
     """
 
 
-#: ``gmsh.model.getBoundingBox`` pads an OCC curve's box by OCC's
-#: ``Precision::Confusion`` (1e-7) on every side; the endpoint
-#: coordinates ``gmsh.model.getValue`` returns are not padded.  A
-#: matching tolerance below this pad matches no box.
-_OCC_BBOX_PAD: float = 1e-7
+class WarnDxfEntitySkipped(UserWarning):
+    """Advisory: the DXF holds entities :meth:`_IO.load_dxf` did not
+    import (#3487).
 
-_Point3 = tuple[float, float, float]
-_Bbox = tuple[float, float, float, float, float, float]
+    One warning per entity kind, naming the kind, how many and their
+    layers.  Annotation and block references (:data:`_DXF_ANNOTATION`)
+    share a single warning.
 
-
-def _bbox_of(points: list[_Point3]) -> _Bbox:
-    xs, ys, zs = zip(*points)
-    return (min(xs), min(ys), min(zs), max(xs), max(ys), max(zs))
-
-
-def _distinct_points(points: tuple[_Point3, ...], tol: float) -> tuple[_Point3, ...]:
-    """*points* with those within *tol* (per axis) of an earlier one dropped."""
-    out: list[_Point3] = []
-    for p in points:
-        if not any(_points_close(p, q, tol) for q in out):
-            out.append(p)
-    return tuple(out)
-
-
-def _points_close(p: _Point3, q: _Point3, tol: float) -> bool:
-    return all(abs(a - b) <= tol for a, b in zip(p, q))
-
-
-@dataclass(frozen=True)
-class _DxfCurveRecord:
-    """One OCC curve a DXF converter created, as :meth:`_DXFImporter.
-    _rebuild_layers` recognises it after ``removeAllDuplicates``
-    renumbered the tags.
-
-    ``kind`` is the curve type as ``gmsh.model.getType`` names it
-    (``Line``, ``Circle`` for arcs and circles, ``BSpline``).  ``ends``
-    are the curve's endpoint coordinates (a full circle holds its OCC
-    seam vertex, ``centre + (r, 0, 0)``: gmsh builds the circle on the
-    global X axis).  ``bbox`` is the curve's exact axis-aligned box when
-    ``bbox_exact``; for a B-spline it is the control-polygon hull, which
-    OCC's own box lies within but does not equal, so the kind is what
-    keeps a line inside that hull from matching the spline.
+    Subclass of :class:`UserWarning` so it can be silenced with
+    ``warnings.simplefilter('ignore', WarnDxfEntitySkipped)``.
     """
 
-    layer: str
-    kind: str
-    ends: tuple[_Point3, ...]
-    bbox: _Bbox
-    bbox_exact: bool
 
-    def matches(
-        self, kind: str, ends: tuple[_Point3, ...], bbox: _Bbox, tol: float,
-    ) -> bool:
-        if kind != self.kind:
-            return False
-        mine = _distinct_points(self.ends, tol)
-        if len(mine) != len(ends):
-            return False
-        if not all(any(_points_close(p, q, tol) for q in mine) for p in ends):
-            return False
-        if self.bbox_exact:
-            return all(abs(a - b) <= tol for a, b in zip(self.bbox, bbox))
-        lo_ok = all(a - tol <= b for a, b in zip(self.bbox[:3], bbox[:3]))
-        hi_ok = all(b <= a + tol for a, b in zip(self.bbox[3:], bbox[3:]))
-        return lo_ok and hi_ok
+class WarnDxfFarFromOrigin(UserWarning):
+    """Advisory: after :meth:`_IO.load_dxf` the model reaches so far from
+    the origin that OCC may leave crossing curves unjoined (#3487).
+
+    The limit is :data:`_MAX_COORDINATE`.  The curves themselves are
+    placed as well as a double allows; what is unreliable is the merge
+    that splits them where they meet.
+
+    Subclass of :class:`UserWarning` so it can be silenced with
+    ``warnings.simplefilter('ignore', WarnDxfFarFromOrigin)``.
+    """
+
+
+#: DXF entity types that carry no geometry of their own to import, or
+#: refer to a block.  ``load_dxf`` reports them in one summary warning.
+_DXF_ANNOTATION: frozenset[str] = frozenset({
+    'TEXT', 'MTEXT', 'ATTDEF', 'ATTRIB', 'DIMENSION', 'ARC_DIMENSION',
+    'LARGE_RADIAL_DIMENSION', 'LEADER', 'MULTILEADER', 'MLEADER',
+    'TOLERANCE', 'HATCH', 'MPOLYGON', 'INSERT', 'ACAD_TABLE', 'SHAPE',
+    'IMAGE', 'WIPEOUT', 'PDFUNDERLAY', 'DWFUNDERLAY', 'DGNUNDERLAY',
+    'OLEFRAME', 'OLE2FRAME', 'VIEWPORT', 'LIGHT', 'SUN',
+})
+
+#: A bulge below this is a straight segment, as in ezdxf: the arc leaves
+#: its chord by under 5e-7 of the chord's length.
+_MIN_BULGE: float = 1e-6
+
+#: Largest radius at which a bulge becomes an OCC circle.  OCC wants the
+#: ends of an edge within 1e-7 of its curve, whatever the drawing's unit,
+#: and a double no longer places a circle that well from about 2e8.  A
+#: nearly straight segment (radius chord / (4 bulge)) gets there.
+_MAX_CIRCLE_RADIUS: float = 1e8
+
+#: Largest coordinate at which rounding to a double (half a unit in the
+#: last place) stays within OCC's 1e-7.  Farther out, as in a plan in UTM
+#: millimetres, the merge misses some crossings and reports none of them.
+_MAX_COORDINATE: float = 2.0 ** 30
+
+_Point3 = tuple[float, float, float]
 
 
 class _DXFImporter:
@@ -260,7 +250,11 @@ class _DXFImporter:
         self._model = model
         self._tol = tol
         self._pt_cache: dict[tuple[int, int, int], Tag] = {}
-        self._records: list[_DxfCurveRecord] = []
+        self._pt_xyz: dict[Tag, _Point3] = {}
+        #: ``(layer, tag)`` of every curve a converter created.
+        self._records: list[tuple[str, Tag]] = []
+        #: ``{kind: {layer: count}}`` of the entities not imported.
+        self._skipped: dict[str, dict[str, int]] = {}
         self._pt_to_layer: dict[tuple[int, int, int], str] = {}
 
     # -- helpers ----------------------------------------------------------
@@ -275,16 +269,93 @@ class _DXFImporter:
             return self._pt_cache[key]
         tag = gmsh.model.occ.addPoint(x, y, z)
         self._pt_cache[key] = tag
+        self._pt_xyz[tag] = (x, y, z)
         self._model._register(0, tag, None, 'dxf_point')
         return tag
 
-    def _record_segment(self, layer: str, s: _Point3, e: _Point3) -> None:
-        self._records.append(_DxfCurveRecord(
-            layer=layer, kind="Line", ends=(s, e), bbox=_bbox_of([s, e]),
-            bbox_exact=True,
-        ))
+    def _skip(self, kind: str, entity) -> None:
+        per_layer = self._skipped.setdefault(kind, {})
+        layer = entity.dxf.layer
+        per_layer[layer] = per_layer.get(layer, 0) + 1
+
+    @staticmethod
+    def _ocs_axes(ocs) -> dict[str, list[float]]:
+        """The ``zAxis`` / ``xAxis`` arguments that place an
+        ``addCircle`` in *ocs*; none when it is the world system."""
+        if not ocs.transform:
+            return {}
+        return {'zAxis': list(ocs.uz), 'xAxis': list(ocs.ux)}
+
+    def _add_bulge_arc(
+        self, p1: Tag, p2: Tag, bulge: float, normal: _Point3,
+    ) -> Tag:
+        """The arc of a polyline segment, from *p1* to *p2* about
+        *normal*: a circle, or where OCC cannot build one the same arc as
+        a rational B-spline, whose ends are the points themselves."""
+        # From the points, not the vertices they stand for: the tolerance
+        # may have moved them, by more than a flat arc leaves its chord.
+        a, b = self._pt_xyz[p1], self._pt_xyz[p2]
+        chord = [v - u for u, v in zip(a, b)]
+        right = [
+            chord[1] * normal[2] - chord[2] * normal[1],
+            chord[2] * normal[0] - chord[0] * normal[2],
+            chord[0] * normal[1] - chord[1] * normal[0],
+        ]
+        half = [0.5 * (u + v) for u, v in zip(a, b)]
+        # The bulge is the tangent of a quarter of the arc's angle,
+        # positive counter-clockwise: the arc's midpoint is half the
+        # bulge times the chord to the right of it.
+        mid = [h + 0.5 * bulge * w for h, w in zip(half, right)]
+        square = 1.0 + bulge * bulge
+        radius = math.hypot(*chord) * square / (4.0 * abs(bulge))
+        occ = gmsh.model.occ
+        scaffold = [occ.addPoint(*mid)]
+        tag: Tag | None = None
+        if radius <= _MAX_CIRCLE_RADIUS:
+            try:
+                tag = occ.addCircleArc(p1, scaffold[0], p2, center=False)
+            except Exception:
+                # Coordinates from about 1e9 (UTM in millimetres) round
+                # by more than the 1e-7 too, so OCC refuses some circles.
+                pass
+        if tag is None and abs(bulge) < 0.5:
+            # One quadratic span.  The tangents at the ends meet
+            # bulge / (1 - bulge^2) chords to the right of the chord's
+            # middle; the weight there is the cosine of half the arc's
+            # angle.  Not two spans for every arc: OCC's merge misses a
+            # line that crosses a flat one at the joint between them.
+            rest = 1.0 - bulge * bulge
+            scaffold.append(occ.addPoint(
+                *(h + bulge / rest * w for h, w in zip(half, right))))
+            tag = occ.addBSpline(
+                [p1, scaffold[1], p2],
+                degree=2, weights=[1.0, rest / square, 1.0],
+                knots=[0.0, 1.0], multiplicities=[3, 3],
+            )
+        elif tag is None:
+            # Near a half circle and past it those tangents meet far away
+            # or not at all: one span per half.  The tangents at a half's
+            # ends meet on the line through the midpoint parallel to the
+            # chord, (1 + bulge^2) / 4 chords from it; the weight there
+            # is the cosine of a quarter of the arc's angle.
+            for k in (-0.25 * square, 0.25 * square):
+                scaffold.append(
+                    occ.addPoint(*(m + k * c for m, c in zip(mid, chord))))
+            w = 1.0 / math.sqrt(square)
+            tag = occ.addBSpline(
+                [p1, scaffold[1], scaffold[0], scaffold[2], p2],
+                degree=2, weights=[1.0, w, 1.0, w, 1.0],
+                knots=[0.0, 0.5, 1.0], multiplicities=[3, 2, 3],
+            )
+        occ.remove([(0, p) for p in scaffold])
+        return tag
 
     # -- per-entity-type converters ---------------------------------------
+    #
+    # LINE, POINT, SPLINE, ELLIPSE and 3-D POLYLINE hold world
+    # coordinates.  ARC, CIRCLE, LWPOLYLINE and 2-D POLYLINE hold
+    # coordinates of the object coordinate system (OCS) their extrusion
+    # vector defines; ``entity.ocs()`` maps them to the world.
 
     def _convert_point(self, entity) -> None:
         pt = entity.dxf.location
@@ -295,95 +366,182 @@ class _DXFImporter:
         s, e = entity.dxf.start, entity.dxf.end
         p1 = self._get_or_add_point(s.x, s.y, s.z)
         p2 = self._get_or_add_point(e.x, e.y, e.z)
-        gmsh.model.occ.addLine(p1, p2)
-        self._record_segment(entity.dxf.layer, (s.x, s.y, s.z), (e.x, e.y, e.z))
+        self._records.append((entity.dxf.layer, gmsh.model.occ.addLine(p1, p2)))
 
     def _convert_arc(self, entity) -> None:
-        c = entity.dxf.center
-        r = entity.dxf.radius
+        ocs = entity.ocs()
+        c = ocs.to_wcs(entity.dxf.center)
         a1 = math.radians(entity.dxf.start_angle)
         a2 = math.radians(entity.dxf.end_angle)
         if a2 <= a1:
             a2 += 2.0 * math.pi
-        gmsh.model.occ.addCircle(c.x, c.y, c.z, r, angle1=a1, angle2=a2)
-        start = (c.x + r * math.cos(a1), c.y + r * math.sin(a1), c.z)
-        end = (c.x + r * math.cos(a2), c.y + r * math.sin(a2), c.z)
-        # The arc's box spans its endpoints and every axis extreme
-        # (angles k*pi/2) the arc passes through.
-        extremes = [start, end]
-        quarter = 0.5 * math.pi
-        k = math.ceil(a1 / quarter)
-        while k * quarter <= a2:
-            extremes.append((
-                c.x + r * math.cos(k * quarter), c.y + r * math.sin(k * quarter), c.z,
-            ))
-            k += 1
-        self._records.append(_DxfCurveRecord(
-            layer=entity.dxf.layer, kind="Circle", ends=(start, end),
-            bbox=_bbox_of(extremes), bbox_exact=True,
-        ))
+        tag = gmsh.model.occ.addCircle(
+            c.x, c.y, c.z, entity.dxf.radius, angle1=a1, angle2=a2,
+            **self._ocs_axes(ocs),
+        )
+        self._records.append((entity.dxf.layer, tag))
 
     def _convert_circle(self, entity) -> None:
-        c = entity.dxf.center
-        r = entity.dxf.radius
-        gmsh.model.occ.addCircle(c.x, c.y, c.z, r)
-        self._records.append(_DxfCurveRecord(
-            layer=entity.dxf.layer, kind="Circle", ends=((c.x + r, c.y, c.z),),
-            bbox=(c.x - r, c.y - r, c.z, c.x + r, c.y + r, c.z), bbox_exact=True,
-        ))
+        ocs = entity.ocs()
+        c = ocs.to_wcs(entity.dxf.center)
+        tag = gmsh.model.occ.addCircle(
+            c.x, c.y, c.z, entity.dxf.radius, **self._ocs_axes(ocs),
+        )
+        self._records.append((entity.dxf.layer, tag))
+
+    def _convert_ellipse(self, entity) -> None:
+        try:
+            tool = entity.construction_tool()
+        except ValueError:  # ezdxf: a major axis of zero length
+            self._skip("ELLIPSE (invalid definition)", entity)
+            return
+        span = tool.param_span
+        if span < 1e-9:
+            self._skip("ELLIPSE (zero length)", entity)
+            return
+        full = math.isclose(span, 2.0 * math.pi, abs_tol=1e-9)
+        if tool.ratio < 0 and not full:
+            # ezdxf itself places such an arc on either half, depending
+            # on the call.
+            self._skip("ELLIPSE (arc with a negative axis ratio)", entity)
+            return
+        major = tool.major_axis
+        c = tool.center
+        r1 = major.magnitude
+        try:
+            tag = gmsh.model.occ.addEllipse(
+                c.x, c.y, c.z, r1, r1 * abs(tool.ratio),
+                angle1=tool.start_param, angle2=tool.start_param + span,
+                zAxis=list(tool.extrusion), xAxis=list(major),
+            )
+        except Exception:  # an axis ratio of 0, or above 1
+            self._skip("ELLIPSE (invalid definition)", entity)
+            return
+        self._records.append((entity.dxf.layer, tag))
 
     def _convert_polyline(self, entity) -> None:
-        etype = entity.dxftype()
-        layer = entity.dxf.layer
-        if etype == 'LWPOLYLINE':
+        # Vertices in world coordinates, and the bulge of the segment
+        # that starts at each.
+        vertices: list[_Point3]
+        if entity.dxftype() == 'LWPOLYLINE':
             # A lightweight polyline is planar: 2-D vertices at one
-            # elevation.  ezdxf has no 'z' format code: 'xyz' yields
-            # pairs.
+            # elevation.
             z = float(entity.dxf.elevation)
-            vertices = [
-                (x, y, z)
-                for x, y in entity.get_points(format='xy')  # type: ignore[attr-defined]
-            ]
+            raw = entity.get_points(format='xyb')
+            local = [(x, y, z) for x, y, _ in raw]
+            bulges = [b for _, _, b in raw]
+            closed = entity.closed
+            planar = True
         else:
-            vertices = [
-                (v.dxf.location.x, v.dxf.location.y, v.dxf.location.z)
-                for v in entity.vertices  # type: ignore[attr-defined]
+            if entity.is_polygon_mesh or entity.is_poly_face_mesh:
+                self._skip("POLYLINE (mesh)", entity)
+                return
+            planar = entity.is_2d_polyline
+            # The elevation of a 2-D polyline overrides its vertices' z.
+            z = float(entity.dxf.elevation.z) if planar else 0.0
+            local = [
+                (v.dxf.location.x, v.dxf.location.y, z or v.dxf.location.z)
+                for v in entity.vertices
             ]
-        pts = [self._get_or_add_point(vx, vy, vz) for vx, vy, vz in vertices]
+            bulges = [v.dxf.bulge if planar else 0.0 for v in entity.vertices]
+            closed = entity.is_closed
+        bulges = [b if abs(b) >= _MIN_BULGE else 0.0 for b in bulges]
+        ocs = entity.ocs() if planar else None
 
-        is_closed = (
-            getattr(entity.dxf, 'flags', 0) & 1
-            if etype == 'POLYLINE' else entity.closed  # type: ignore[attr-defined]
-        )
-        vert_pairs = list(zip(vertices, vertices[1:]))
-        if is_closed and len(vertices) > 2:
-            vert_pairs.append((vertices[-1], vertices[0]))
+        def to_wcs(p: _Point3) -> _Point3:
+            if ocs is None or not ocs.transform:
+                return p
+            w = ocs.to_wcs(p)
+            return (w.x, w.y, w.z)
 
-        pt_pairs = list(zip(pts, pts[1:]))
-        if is_closed and len(pts) > 2:
-            pt_pairs.append((pts[-1], pts[0]))
+        normal: _Point3 = (0.0, 0.0, 1.0)
+        if ocs is not None and ocs.transform:
+            normal = (ocs.uz.x, ocs.uz.y, ocs.uz.z)
+        vertices = [to_wcs(p) for p in local]
+        pts = [self._get_or_add_point(*v) for v in vertices]
 
-        for (v_s, v_e), (p1, p2) in zip(vert_pairs, pt_pairs):
-            gmsh.model.occ.addLine(p1, p2)
-            self._record_segment(
-                layer, (v_s[0], v_s[1], v_s[2]), (v_e[0], v_e[1], v_e[2]),
-            )
+        n = len(pts)
+        segments = [(i, i + 1) for i in range(n - 1)]
+        # Two vertices close only when a bulge keeps the way back off
+        # the way out.
+        if closed and (n > 2 or (n == 2 and any(bulges))):
+            segments.append((n - 1, 0))
+
+        for i, j in segments:
+            # A segment of zero length has no arc; addLine refuses it.
+            if bulges[i] and pts[i] != pts[j]:
+                tag = self._add_bulge_arc(pts[i], pts[j], bulges[i], normal)
+            else:
+                tag = gmsh.model.occ.addLine(pts[i], pts[j])
+            self._records.append((entity.dxf.layer, tag))
 
     def _convert_spline(self, entity) -> None:
-        cps: list[_Point3] = [
-            (cp[0], cp[1], cp[2] if len(cp) > 2 else 0.0)
-            for cp in entity.control_points  # type: ignore[attr-defined]
-        ]
-        ctrl_pts = [self._get_or_add_point(*cp) for cp in cps]
-        if len(ctrl_pts) < 2:
+        by_fit_points = entity.control_point_count() == 0
+        if by_fit_points:
+            # ezdxf interpolates fit points as CAD does (cubic, chord
+            # parameters, the given end tangents or free ends).  It does
+            # not close the curve smoothly, nor use a lone tangent.
+            if entity.closed:
+                self._skip("SPLINE (closed, given by fit points only)", entity)
+                return
+            if entity.dxf.hasattr("start_tangent") != entity.dxf.hasattr("end_tangent"):
+                self._skip("SPLINE (fit points with one end tangent)", entity)
+                return
+        try:
+            tool = entity.construction_tool()
+            degree = tool.degree
+            knots = [float(k) for k in tool.knots()]
+            if knots != sorted(knots):
+                raise ValueError("a knot is less than the one before it")
+            cps: list[_Point3] = [(p.x, p.y, p.z) for p in tool.control_points]
+            # The curve runs over [knots[degree], knots[-degree - 1]].  A
+            # clamped one starts and ends at its end control points.
+            clamped = knots[0] == knots[degree] and knots[-1] == knots[-degree - 1]
+            start, end = (
+                (cps[0], cps[-1]) if clamped
+                else (tuple(tool.point(knots[degree])),
+                      tuple(tool.point(knots[-degree - 1])))
+            )
+        except (ArithmeticError, LookupError, ValueError):
+            # ezdxf refuses too few points or a wrong knot or weight
+            # count; it divides by zero on a fit point given twice in a
+            # row and on some repeated knots.
+            self._skip("SPLINE (invalid definition)", entity)
             return
-        gmsh.model.occ.addBSpline(ctrl_pts)
-        # A clamped B-spline ends at its first and last control points;
-        # OCC bounds it inside the control-polygon hull, not on it.
-        self._records.append(_DxfCurveRecord(
-            layer=entity.dxf.layer, kind="BSpline", ends=(cps[0], cps[-1]),
-            bbox=_bbox_of(cps), bbox_exact=False,
-        ))
+        returns = self._point_key(*start) == self._point_key(*end)
+        if entity.closed and not returns:
+            self._skip("SPLINE (closed, but its ends do not meet)", entity)
+            return
+        if clamped and returns:
+            cps[-1] = cps[0]
+
+        # A clamped open spline shares its end points with the other
+        # curves.  The rest are scaffolding: they are not in the drawing,
+        # and OCC gives a closed or unclamped curve its own end vertices.
+        shared = {0, len(cps) - 1} if clamped and not returns else set()
+        fresh = [i for i in shared if self._point_key(*cps[i]) not in self._pt_cache]
+        pts = [
+            self._get_or_add_point(*p) if i in shared else gmsh.model.occ.addPoint(*p)
+            for i, p in enumerate(cps)
+        ]
+        distinct = sorted(set(knots))
+        scaffold = [(0, p) for i, p in enumerate(pts) if i not in shared]
+        try:
+            tag = gmsh.model.occ.addBSpline(
+                pts, degree=degree, weights=[float(w) for w in tool.weights()],
+                knots=distinct, multiplicities=[knots.count(k) for k in distinct],
+            )
+        except Exception:
+            # gmsh or OCC refuses the numbers (a weight of zero, an inner
+            # knot repeated more than degree times).  Nothing of the
+            # spline may stay behind.
+            for i in fresh:
+                del self._pt_cache[self._point_key(*cps[i])]
+            gmsh.model.occ.remove(scaffold + [(0, pts[i]) for i in fresh])
+            self._skip("SPLINE (invalid definition)", entity)
+            return
+        gmsh.model.occ.remove(scaffold)
+        self._records.append((entity.dxf.layer, tag))
 
     # -- dispatch table ---------------------------------------------------
 
@@ -392,6 +550,7 @@ class _DXFImporter:
         'LINE': '_convert_line',
         'ARC': '_convert_arc',
         'CIRCLE': '_convert_circle',
+        'ELLIPSE': '_convert_ellipse',
         'LWPOLYLINE': '_convert_polyline',
         'POLYLINE': '_convert_polyline',
         'SPLINE': '_convert_spline',
@@ -422,13 +581,19 @@ class _DXFImporter:
         # Refuse a layer name the layer PGs cannot take before any
         # gmsh write, so a refused load imports nothing.  The set holds
         # every name _rebuild_layers can produce: the file's layers,
-        # plus ``_unmatched`` for any curve whose layer it cannot match
-        # (curves already in the model included).
+        # plus ``_unmatched`` for a curve of unknown origin.
         if create_physical_groups:
             self._refuse_layer_pg_names({
                 entity.dxf.layer for entity in msp
                 if entity.dxftype() in self._CONVERTERS
             } | {"_unmatched"})
+
+        # Both lists: the kernel's may be ahead of the last synchronize,
+        # and an imported mesh is in the model's only.
+        before = {
+            dt for dt in gmsh.model.occ.getEntities() + gmsh.model.getEntities()
+            if dt[0] < 2
+        }
 
         # Convert entities
         for entity in msp:
@@ -437,17 +602,13 @@ class _DXFImporter:
             if method_name:
                 getattr(self, method_name)(entity)
             else:
-                self._model._log(
-                    f"DXF: skipped unsupported entity {etype} "
-                    f"on layer '{entity.dxf.layer}'"
-                )
+                self._skip(etype, entity)
 
-        # Merge duplicates & synchronise
-        gmsh.model.occ.removeAllDuplicates()
-        gmsh.model.occ.synchronize()
+        reach = self._reach()
 
-        # Rebuild layer mapping from surviving entities
-        layers = self._rebuild_layers()
+        # Merge duplicates & synchronise, then rebuild the layer mapping
+        # from the surviving entities
+        layers = self._rebuild_layers(before, self._merge_duplicates())
 
         if create_physical_groups:
             # Through g.physical.add, never a raw addPhysicalGroup: add()
@@ -464,6 +625,8 @@ class _DXFImporter:
             for name, ents in layers.items()
         }
         self._model._log(f"loaded DXF <- {file_path.name}  layers={layer_summary}")
+        self._warn_skipped()
+        self._warn_far(reach)
         return layers
 
     def _refuse_layer_pg_names(self, names: set[str]) -> None:
@@ -498,101 +661,130 @@ class _DXFImporter:
                 f"create_physical_groups=False."
             )
 
-    def _match_tolerance(self) -> float:
-        """Per-axis distance under which two coordinates are the same.
-
-        Floored at ten times OCC's bbox pad (below it nothing matches,
-        #1532) and at the user's ``point_tolerance`` (closer points were
-        merged into one gmsh point), plus a round-off term at large
-        coordinates: double precision carries ~1e-16 relative, so 1e-12
-        of the extent is 4e-6 at UTM (4e6) and keeps two lines a
-        centimetre apart distinct.
-        """
-        extent = max(
-            (abs(c) for rec in self._records for c in rec.bbox), default=0.0,
+    def _reach(self) -> float:
+        """Largest coordinate, in size, of the curves about to be merged:
+        the model's own too, but 0 when the drawing added none."""
+        occ = gmsh.model.occ
+        curves = occ.getEntities(1) if self._records else []
+        return max(
+            (abs(v) for dt in curves for v in occ.getBoundingBox(*dt)),
+            default=0.0,
         )
-        return max(10.0 * _OCC_BBOX_PAD, self._tol, 1e-12 * extent)
-
-    def _rebuild_layers(self) -> dict[str, dict[int, list[Tag]]]:
-        """Map every curve now in the model to the layer(s) of the DXF
-        entities it came from, or to ``_unmatched``.
-
-        ``removeAllDuplicates`` renumbers tags, so the match is geometric:
-        endpoint coordinates (exact) and the bounding box (padded by OCC,
-        hence the tolerance) against the records the converters kept.
-        Records are bucketed by endpoint cell so a curve checks only the
-        records sharing one endpoint cell or a neighbour.
-        """
-        tol = self._match_tolerance()
-        cells: dict[tuple[int, int, int], list[int]] = {}
-        for i, rec in enumerate(self._records):
-            for p in rec.ends:
-                cells.setdefault(self._cell(p, tol), []).append(i)
-        offsets = [(dx, dy, dz) for dx in (-1, 0, 1) for dy in (-1, 0, 1) for dz in (-1, 0, 1)]
-
-        hits_per_record = [0] * len(self._records)
-        multi_layer: list[tuple[Tag, list[str]]] = []
-        layers: dict[str, dict[int, list[Tag]]] = {}
-        for dim, tag in gmsh.model.getEntities(1):
-            x0, y0, z0, x1, y1, z1 = (float(c) for c in gmsh.model.getBoundingBox(dim, tag))
-            bbox: _Bbox = (x0, y0, z0, x1, y1, z1)
-            bnd = gmsh.model.getBoundary([(dim, tag)], combined=False, oriented=False)
-            raw_ends: list[_Point3] = []
-            for _, ptag in bnd:
-                px, py, pz = (float(c) for c in gmsh.model.getValue(0, ptag, []))
-                raw_ends.append((px, py, pz))
-            ends = _distinct_points(tuple(raw_ends), tol)
-            kind = gmsh.model.getType(dim, tag)
-            candidates: set[int] = set()
-            if ends:
-                cx, cy, cz = self._cell(ends[0], tol)
-                for dx, dy, dz in offsets:
-                    candidates.update(cells.get((cx + dx, cy + dy, cz + dz), ()))
-            hits = sorted(
-                i for i in candidates
-                if self._records[i].matches(kind, ends, bbox, tol)
-            )
-            for i in hits:
-                hits_per_record[i] += 1
-            names = sorted({self._records[i].layer for i in hits}) or ["_unmatched"]
-            if len(names) > 1:
-                multi_layer.append((tag, names))
-            self._model._register(dim, tag, None, 'dxf')
-            for name in names:
-                layers.setdefault(name, {}).setdefault(1, []).append(tag)
-        for dim, tag in gmsh.model.getEntities(0):
-            self._model._register(dim, tag, None, 'dxf_point')
-
-        self._warn_mismatches(hits_per_record, multi_layer, layers)
-        return layers
 
     @staticmethod
-    def _cell(p: _Point3, tol: float) -> tuple[int, int, int]:
-        # Two points within tol per axis differ by at most one cell per axis.
-        return (round(p[0] / tol), round(p[1] / tol), round(p[2] / tol))
+    def _merge_duplicates() -> dict[Tag, list[Tag]] | None:
+        """Merge coincident entities and split curves where they meet.
+
+        The same operation as ``gmsh.model.occ.removeAllDuplicates``
+        (fragment every entity of the highest dimension), which does not
+        say what became of each entity.  The fragment does, so layers and
+        the physical groups already in the model follow their curves.
+
+        Returns ``{curve: [curves it became]}``, or ``None`` when the
+        model holds surfaces or volumes: gmsh then fragments those only,
+        and curves that bound none of them keep their tags.
+        """
+        occ = gmsh.model.occ
+        top = max((dim for dim, _ in occ.getEntities()), default=0)
+        inputs = occ.getEntities(top)
+        with pg_preserved() as pg:
+            images = [[dt] for dt in inputs]
+            if len(inputs) > 1:  # gmsh fragments nothing below two entities
+                result, images = occ.fragment(inputs, [])
+                pg.set_result(inputs, images, result=result)
+            occ.synchronize()
+        if top > 1:
+            return None
+        return {
+            tag: [t for d, t in new if d == 1]
+            for (dim, tag), new in zip(inputs, images) if dim == 1
+        }
+
+    def _rebuild_layers(
+        self,
+        before: set[tuple[int, int]],
+        images: dict[Tag, list[Tag]] | None,
+    ) -> dict[str, dict[int, list[Tag]]]:
+        """Map every curve this import left in the model to the layer(s)
+        of the DXF entities it came from.
+
+        *before* holds the curves and points that were in the model
+        before the import; they, and their pieces, are in no layer.
+        *images* is :meth:`_merge_duplicates`'s answer.
+        """
+        live = {(int(d), int(t)) for d, t in gmsh.model.getEntities()}
+        meta = self._model._metadata
+
+        parents: dict[Tag, set[str]] = {}
+        unknown: list[Tag] = []
+        lost: dict[str, int] = {}
+        for layer, tag in self._records:
+            pieces = [
+                t for t in ([tag] if images is None else images.get(tag, []))
+                if (1, t) in live
+            ]
+            for t in pieces:
+                parents.setdefault(t, set()).add(layer)
+            if not pieces:
+                lost[layer] = lost.get(layer, 0) + 1
+
+        # A curve that was in the model keeps its registration; so do its
+        # pieces.  All old keys go first: OCC reuses freed tags.
+        prior: set[Tag] = set()
+        inherited: dict[tuple[int, int], dict] = {}
+        for tag in (t for d, t in before if d == 1 and images is not None):
+            old_meta = meta.pop((1, tag), None)
+            for t in images.get(tag, [tag]):
+                prior.add(t)
+                if old_meta is not None:
+                    inherited[(1, t)] = old_meta
+        meta.update(inherited)
+
+        if images is not None:
+            for d, t in live:
+                if d == 1 and t not in parents and t not in prior:
+                    parents[t] = {"_unmatched"}
+                    unknown.append(t)
+
+        layers: dict[str, dict[int, list[Tag]]] = {}
+        multi_layer: list[tuple[Tag, list[str]]] = []
+        for tag in sorted(parents):
+            names = sorted(parents[tag])
+            if len(names) > 1:
+                multi_layer.append((tag, names))
+            self._model._register(1, tag, None, 'dxf')
+            for name in names:
+                layers.setdefault(name, {}).setdefault(1, []).append(tag)
+        for dim, tag in sorted(live - before):
+            if dim == 0:
+                self._model._register(dim, tag, None, 'dxf_point')
+        # The merge renumbers points and curves: a key whose tag is gone
+        # would fail the check ``generate()`` runs.
+        for dt in [dt for dt in meta if dt[0] < 2 and dt not in live]:
+            del meta[dt]
+
+        self._warn_mismatches(lost, multi_layer, sorted(unknown), layers)
+        return layers
 
     def _warn_mismatches(
         self,
-        hits_per_record: list[int],
+        lost: dict[str, int],
         multi_layer: list[tuple[Tag, list[str]]],
+        unknown: list[Tag],
         layers: dict[str, dict[int, list[Tag]]],
     ) -> None:
-        lost: dict[str, int] = {}
-        for rec, n in zip(self._records, hits_per_record):
-            if n == 0:
-                lost[rec.layer] = lost.get(rec.layer, 0) + 1
         if lost:
             empty = sorted(name for name in lost if name not in layers)
             warnings.warn(WarnDxfLayerMismatch(
-                f"load_dxf: {sum(lost.values())} DXF curve(s) matched none "
-                f"of the imported curves, per layer {lost}; layer(s) "
-                f"{empty} matched nothing and get no physical group.  "
-                f"OCC's duplicate removal also splits curves at crossings "
-                f"and T-junctions, and a closed spline's pieces or seam do "
-                f"not match its record; such curves are imported but sit "
-                f"in the '_unmatched' group.  Join them to a layer group "
-                f"by hand, or split the drawing at those nodes before "
-                f"importing."
+                f"load_dxf: {sum(lost.values())} DXF curve(s) left no curve "
+                f"in the model, per layer {lost}; layer(s) {empty} matched "
+                f"nothing and get no physical group."
+            ), stacklevel=5)
+        if unknown:  # not ``layers``: a drawing may name a layer that way
+            warnings.warn(WarnDxfLayerMismatch(
+                f"load_dxf: curve(s) {unknown} descend from "
+                f"no DXF entity and from no curve that was in the model; "
+                f"they are in the '_unmatched' group."
             ), stacklevel=5)
         if multi_layer:
             shown = ", ".join(f"curve {t} -> {names}" for t, names in multi_layer[:5])
@@ -602,6 +794,38 @@ class _DXFImporter:
                 f"entities on several layers (duplicates drawn on more than "
                 f"one layer); each joins every such layer group: {shown}{more}."
             ), stacklevel=5)
+
+    def _warn_far(self, reach: float) -> None:
+        if reach > _MAX_COORDINATE:
+            warnings.warn(WarnDxfFarFromOrigin(
+                f"load_dxf: the curves reach coordinate {reach:.4g}.  Past "
+                f"{_MAX_COORDINATE:.4g} drawing units a double cannot hold "
+                f"the 1e-7 OCC works to, so curves that cross or meet may "
+                f"be left unjoined, sharing no node.  Move the drawing near "
+                f"the origin, or draw it in a larger unit, and import again."
+            ), stacklevel=4)
+
+    def _warn_skipped(self) -> None:
+        annotation: list[str] = []
+        annotation_layers: set[str] = set()
+        for kind, per_layer in sorted(self._skipped.items()):
+            count = sum(per_layer.values())
+            if kind in _DXF_ANNOTATION:
+                annotation.append(f"{count} {kind}")
+                annotation_layers.update(per_layer)
+                continue
+            warnings.warn(WarnDxfEntitySkipped(
+                f"load_dxf: {count} {kind} not imported, per layer "
+                f"{per_layer}.  load_dxf cannot convert this kind; redraw "
+                f"it as lines, arcs or polylines if it is part of the model."
+            ), stacklevel=4)
+        if annotation:
+            warnings.warn(WarnDxfEntitySkipped(
+                f"load_dxf: annotation and block references not imported: "
+                f"{', '.join(annotation)}, on layer(s) "
+                f"{sorted(annotation_layers)}.  Explode an INSERT in the CAD "
+                f"tool if its block holds geometry of the model."
+            ), stacklevel=4)
 
 
 class _IO:
@@ -1148,7 +1372,23 @@ class _IO:
         automatically.
 
         Supported DXF entity types: ``LINE``, ``ARC``, ``CIRCLE``,
-        ``LWPOLYLINE``, ``POLYLINE``, ``SPLINE``, ``POINT``.
+        ``ELLIPSE``, ``LWPOLYLINE`` and ``POLYLINE`` (arc segments
+        included), ``SPLINE``, ``POINT``.  Curves are placed by their
+        extrusion vector, so a mirrored drawing imports where CAD shows
+        it.  A spline given by fit points only is interpolated the way
+        ``ezdxf`` reproduces CAD's.
+
+        Anything else in the drawing is not imported, and a
+        ``WarnDxfEntitySkipped`` names it: one warning per entity type
+        with its count and layers, and one for all text, dimensions,
+        hatches and block references together.  Blocks are not expanded.
+
+        Curves that cross or meet are split there.  Each piece stays on
+        its parent's layer, and a physical group the model already had
+        follows the pieces of its curves.  At coordinates past about 1e9
+        drawing units (a plan in UTM millimetres) crossings can be missed,
+        and a ``WarnDxfFarFromOrigin`` says so: move the drawing near the
+        origin.
 
         Parameters
         ----------
@@ -1170,7 +1410,8 @@ class _IO:
             ``{layer_name: {dim: [tag, ...]}}``
 
             Each key is a DXF layer name.  Values map entity dimension
-            to lists of Gmsh tags created from that layer.
+            to lists of Gmsh tags created from that layer.  Curves that
+            were in the model before the import are not listed.
 
         Example
         -------

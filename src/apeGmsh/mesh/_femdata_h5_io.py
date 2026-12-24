@@ -262,7 +262,7 @@ __all__ = [
 #:
 #: v2.21.0 (June 2026, ADR 0073 follow-up — fork contact persistence): additive
 #: — persists ``fem.elements.contacts`` (a list of :class:`ContactRecord`, the
-#: g.constraints.contact / g.constraints.mortar fork NTS/mortar interactions)
+#: g.constraints.contact fork NTS/mortar interactions)
 #: into a NEW dedicated ``/contacts`` group via ``contact_payload_dtype``.
 #: Previously these were dropped on the OpenSees deck zone with a one-time
 #: ``H5FeatureDeferredWarning`` and had NO neutral persistence, so a contact

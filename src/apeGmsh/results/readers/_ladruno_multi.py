@@ -16,6 +16,7 @@ files (reactions sum across partitions, kinematics keep one copy).
 """
 from __future__ import annotations
 
+import glob
 import re
 import warnings
 from pathlib import Path
@@ -85,7 +86,7 @@ def discover_partition_files(path: str | Path) -> list[Path]:
         return [p]
     stem = m.group("stem")
     matches: list[tuple[int, Path]] = []
-    for sib in p.parent.glob(f"{stem}.part-*.ladruno"):
+    for sib in p.parent.glob(f"{glob.escape(stem)}.part-*.ladruno"):
         sm = _PARTITION_FILENAME_RE.match(sib.name)
         if sm is None or sm.group("stem") != stem:
             continue

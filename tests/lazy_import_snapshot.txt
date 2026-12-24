@@ -53,13 +53,10 @@ apeGmsh/assess/_results.py | _check_u_vs_diag | apeGmsh.results._geometry
 apeGmsh/assess/_results.py | assess_results | apeGmsh.results.Results
 apeGmsh/core/ConstraintsComposite.py | ConstraintsComposite._add_def | apeGmsh._kernel.resolvers._source
 apeGmsh/core/ConstraintsComposite.py | ConstraintsComposite._chain_2d_segments | apeGmsh._kernel.geometry._boundary_chain
-apeGmsh/core/ConstraintsComposite.py | ConstraintsComposite.resolve | apeGmsh._kernel.resolvers._constraint_resolver
 apeGmsh/core/ConstraintsComposite.py | ConstraintsComposite.resolve_bcs | apeGmsh._kernel.records._loads
 apeGmsh/core/ConstraintsComposite.py | ConstraintsComposite.resolve_contacts | apeGmsh._kernel.geometry._boundary_chain
 apeGmsh/core/ConstraintsComposite.py | ConstraintsComposite.resolve_contacts | apeGmsh._kernel.geometry._boundary_chain
-apeGmsh/core/ConstraintsComposite.py | ConstraintsComposite.resolve_interfaces | apeGmsh._kernel.resolvers._interface_resolver
 apeGmsh/core/ConstraintsComposite.py | _as_role_label | apeGmsh._kernel.defs.decoupled
-apeGmsh/core/ConstraintsComposite.py | _footprint_polygon | apeGmsh._kernel.resolvers._constraint_resolver._footprint
 apeGmsh/core/EmbedmentsComposite.py | EmbedmentsComposite._collect_hosts | apeGmsh.mesh._element_types
 apeGmsh/core/Labels.py | Labels._add_bound | apeGmsh._internal.provenance
 apeGmsh/core/Labels.py | Labels.add | apeGmsh._internal.provenance

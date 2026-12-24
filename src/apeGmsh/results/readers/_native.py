@@ -19,8 +19,15 @@ import numpy as np
 from numpy import ndarray
 
 from ...opensees._internal.schema_version import (
+    NEUTRAL,
+    OPENSEES,
+    RESULTS,
     SchemaVersion,
     SchemaVersionError,
+    read_zone_version,
+    reader_floor,
+    reader_version,
+    validate_zone_version,
 )
 from ...opensees._response_catalog import RESPONSE_CATALOG
 from .._slabs import (
@@ -539,14 +546,6 @@ class NativeReader:
         reader still refuses (INV-4, D2), as does the results zone
         itself in either direction.
         """
-        from ...opensees._internal.schema_version import (
-            NEUTRAL,
-            OPENSEES,
-            RESULTS,
-            read_zone_version,
-            reader_version,
-            validate_zone_version,
-        )
 
         h5 = self._h5
         # Results — always present.
@@ -593,12 +592,6 @@ class NativeReader:
         check, so a newer zone refuses the whole file (INV-4).
         """
         import warnings
-
-        from ...opensees._internal.schema_version import (
-            reader_floor,
-            reader_version,
-            validate_zone_version,
-        )
 
         floor = reader_floor(zone)
         below = (version.major, version.minor) < (floor.major, floor.minor)
@@ -785,7 +778,6 @@ class NativeReader:
     def fem(self) -> "Optional[FEMData]":
         if _native.MODEL_GROUP[1:] not in self._h5:
             return None
-        from ...opensees._internal.schema_version import NEUTRAL
 
         self._require_zone(NEUTRAL)
         from ...mesh.FEMData import FEMData
@@ -817,7 +809,6 @@ class NativeReader:
         """
         if "opensees" not in self._h5:
             return None
-        from ...opensees._internal.schema_version import NEUTRAL, OPENSEES
 
         # The broker pairs /opensees with /model: both must be inside
         # their floors (ADR 0113 D9).

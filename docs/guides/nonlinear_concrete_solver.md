@@ -317,7 +317,9 @@ with ops.pattern.Plain(series=proto) as pat:
 # keep the unsymmetric solver + the Ladder; LadrunoArcLength helps through the cyclic snap-backs.
 ```
 > ⚠️ `LadrunoRCConcrete`'s aggregate-interlock block is **SI-only** (`fc` in MPa, `w`/`a_g` in mm) — a
-> US-units model silently mis-scales the crack-shear cap.
+> US-units model silently mis-scales the crack-shear cap. It also needs a crack spacing:
+> `interlock=True` without `crack_spacing=` (or `lch=`) raises `ValueError`, because the fork
+> would assume 1.0 length unit.
 
 ---
 

@@ -177,9 +177,11 @@ those before relying on exact kwargs.
 `LadrunoJ2` (:890, combined Voce+Chaboche von Mises, `-iso`/`-kin`/`-damage`/
 `-autoRegularization`/`-implex`), `LadrunoJ2Finite` (:996, finite-strain
 J2 — no damage/regularization), `LadrunoConcrete3D` (:1290, plastic-damage
-concrete, `E`/`nu`/`fc`/`ft`/`Gf`/`Gc` + regularization + `-implex`),
+concrete, `E`/`nu`/`fc`/`ft`/`Gf`/`Gc` + regularization + `-implex`;
+defaults `Df=0.85`, `hardening=(0.3, 0.01)`, the fork's own),
 `LadrunoRCConcrete` / `LadrunoRCFiniteStrain` (:1807/:1833, RC plastic-damage
-+ MCFT), `LadrunoCohesiveHingeBiaxial` (:1861, `-pm` steel P-M coupling or
++ MCFT; aggregate interlock needs `crack_spacing=` or `lch=`),
+`LadrunoCohesiveHingeBiaxial` (:1861, `-pm` steel P-M coupling or
 `pm_bal=(P0c, P0t, Pbal, Mbal_ratio)` → `-pmBal` asymmetric RC P-M envelope,
 `-implex`).
 These follow the ASDConcrete "apeGmsh owns the curve, always

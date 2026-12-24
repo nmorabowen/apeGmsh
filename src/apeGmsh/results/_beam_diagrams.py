@@ -18,6 +18,7 @@ from numpy import ndarray
 
 if TYPE_CHECKING:
     from ..opensees.opensees_model import OpenSeesModel
+    from .readers._protocol import StageInfo
     from .Results import Results
 
 __all__ = [
@@ -42,6 +43,12 @@ _BEAM_NODAL_3D_LOCAL: tuple[str, ...] = (
     "nodal_resisting_moment_local_y",
     "nodal_resisting_moment_local_z",
 )
+_LINE_STATION_2D: frozenset[str] = frozenset(
+    {"axial_force", "shear_y", "bending_moment_z"},
+)
+_LINE_STATION_3D: frozenset[str] = _LINE_STATION_2D | {
+    "shear_z", "torsion", "bending_moment_y",
+}
 
 
 @dataclass(frozen=True)
@@ -554,10 +561,8 @@ def _extract_beam_local_forces(
     # 1. Check results.elements
     elems = getattr(results, "elements", None)
     if elems is not None:
-        try:
-            avail = set(elems.available_components())
-        except Exception:  # noqa: BLE001
-            avail = set()
+        # A refusal (an unreadable file, no single stage) is the caller's to see.
+        avail = set(elems.available_components())
 
         if "localForce" in avail:
             slab = elems.get(component="localForce", time=step)
@@ -626,16 +631,8 @@ def _extract_beam_local_forces(
         # 2. Fallback: check results.elements.line_stations
         line_st = getattr(elems, "line_stations", None)
         if line_st is not None:
-            try:
-                ls_avail = set(line_st.available_components())
-            except Exception:  # noqa: BLE001
-                ls_avail = set()
-            req_3d = {
-                "axial_force", "shear_y", "shear_z",
-                "torsion", "bending_moment_y", "bending_moment_z",
-            }
-            req_2d = {"axial_force", "shear_y", "bending_moment_z"}
-            if req_3d.issubset(ls_avail):
+            ls_avail = set(line_st.available_components())
+            if _LINE_STATION_3D.issubset(ls_avail):
                 s_n = line_st.get(component="axial_force", time=step)
                 s_vy = line_st.get(component="shear_y", time=step)
                 s_vz = line_st.get(component="shear_z", time=step)
@@ -673,7 +670,7 @@ def _extract_beam_local_forces(
                     )
                 if out:
                     return out
-            elif req_2d.issubset(ls_avail):
+            elif _LINE_STATION_2D.issubset(ls_avail):
                 s_n = line_st.get(component="axial_force", time=step)
                 s_vy = line_st.get(component="shear_y", time=step)
                 s_mz = line_st.get(component="bending_moment_z", time=step)
@@ -701,6 +698,21 @@ def _extract_beam_local_forces(
                     return out
 
     return out
+
+
+def _stage_holds_beam_forces(results: Results, stage: StageInfo) -> bool:
+    """Whether the extraction finds beam end forces in ``stage``.
+
+    Its listing cannot tell: a spring records ``localForce`` too. The last step
+    is read, because the caller's ``step`` may not exist in every stage.
+    """
+    picked = results.stage(stage.id)
+    if stage.n_steps == 0:
+        # Nothing to read, but a listing that refuses is still the caller's to see.
+        picked.elements.available_components()
+        picked.elements.line_stations.available_components()
+        return False
+    return bool(_extract_beam_local_forces(picked, step=-1))
 
 
 def _call_or_attr(obj: Any, name: str, default: Any = ()) -> Any:
@@ -795,17 +807,27 @@ def reconstruct_beam_span_diagrams(
         Time step index to evaluate (default ``-1``, the final step).
     n_sub
         Number of uniform subdivisions inside each critical sub-interval.
+
+    Returns
+    -------
+    dict
+        One :class:`BeamSpanDiagram` per beam element; empty when no stage of
+        the results holds beam end forces, which includes a file with no stages.
+        A file the reader refuses raises the reader's own error instead. With
+        several stages and none picked, it raises when at least one of them
+        holds beam end forces.
     """
-    resolved_model = model
-    if resolved_model is None:
-        try:
-            resolved_model = results.model
-        except Exception:  # noqa: BLE001
-            resolved_model = None
+    resolved_model = model if model is not None else results.model
 
     ndm = 3
     if resolved_model is not None and getattr(resolved_model, "ndm", None) is not None:
         ndm = int(resolved_model.ndm)  # type: ignore[arg-type]
+
+    # Without a single stage to read, the read below raises. That is wrong when
+    # no stage holds beam end forces: the answer is empty whichever is picked.
+    if results._stage_id is None and len(results.stages) != 1:
+        if not any(_stage_holds_beam_forces(results, s) for s in results.stages):
+            return {}
 
     local_forces = _extract_beam_local_forces(results, step=step)
     if not local_forces:

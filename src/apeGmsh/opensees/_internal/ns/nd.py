@@ -1110,10 +1110,10 @@ class _NDMaterialNS(_BridgeNamespace):
         Gc: float,
         e: float | None = None,
         kupfer: float = 1.16,
-        Df: float = 1.0,
+        Df: float = 0.85,
         As: float = 2.0,
         rho: float = 0.0,
-        hardening: tuple[float, float] = (0.3, 0.5),
+        hardening: tuple[float, float] = (0.3, 0.01),
         ductility: tuple[float, float, float, float] = (
             0.08, 0.003, 2.0, 1.0e-6),
         lch: float = 1.0,
@@ -1216,7 +1216,8 @@ class _NDMaterialNS(_BridgeNamespace):
         ``-autoRegularization`` wired when ``regularize`` (default). The full
         MCFT aggregate-interlock / tension-stiffening / IMPL-EX flag surface
         is exposed here; construct :class:`LadrunoRCConcrete` directly only to
-        supply raw (non-``from_fc``) backbone points.
+        supply raw (non-``from_fc``) backbone points. Aggregate interlock
+        needs ``crack_spacing`` (or ``lch``) or it raises ``ValueError``.
 
         ``tens_stiff_c``/``beta_c``/``cracked_nu`` default to ``None``
         (emit nothing, build default applies) — see :class:`_LadrunoRC`.

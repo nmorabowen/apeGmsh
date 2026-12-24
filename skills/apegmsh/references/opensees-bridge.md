@@ -982,9 +982,8 @@ LAST in the stage block (after `s.reset()`, immediately before `analyze`).
   convention), not OpenSees ops tags — the bridge translates at emit.
 - **`s.tied_contact(name=)` IS a stage verb** (claim-by-name; the stage
   adapter expands the nested slaves on emit and the global pass skips
-  them — no double emission). **`s.mortar` is intentionally NOT one**:
-  since ADR 0073 `g.constraints.mortar` delegates to the fork
-  contact-tie and resolves to a `ContactRecord` on
+  them — no double emission). **A mortar contact-tie has none**:
+  `contact(formulation="mortar", tie=True)` resolves to a `ContactRecord` on
   `fem.elements.contacts` (the serial-only `emit_contacts` subsystem),
   not a claimable MP record.
   <!-- verified: tests/opensees/unit/test_stage_tied_contact_claim.py::test_tied_contact_claim_populates_stage_pool -->

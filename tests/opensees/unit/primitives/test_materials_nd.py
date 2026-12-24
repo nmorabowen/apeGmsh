@@ -675,13 +675,13 @@ class TestLadrunoConcrete3D:
         m = self._base()
         assert (m.fc, m.ft, m.Gf, m.Gc) == (30e6, 3e6, 120.0, 12000.0)
         assert m.e is None and m.kupfer == 1.16
-        assert m.Df == 1.0 and m.As == 2.0 and m.rho == 0.0
+        assert m.Df == 0.85 and m.As == 2.0 and m.rho == 0.0
         assert m.ct_temper == "none" and m.auto_regularize is False
 
     # -Df / -hardening are always emitted (the deck runs what Python
     # reports, whatever the fork's constructor default); the rest only
     # when they differ from it.
-    _ALWAYS = ("-Df", 1.0, "-hardening", 0.3, 0.5)
+    _ALWAYS = ("-Df", 0.85, "-hardening", 0.3, 0.01)
 
     def test_emit_minimal_is_required_plus_df_and_hardening(self) -> None:
         rec = RecordingEmitter()
@@ -825,15 +825,34 @@ class TestLadrunoRCConcrete:
         rec = RecordingEmitter()
         LadrunoRCConcrete(
             **_RC_RAW, rho=2400.0, tangent="secant",  # type: ignore[arg-type]
-            interlock=True, tens_stiff="vc", auto_regularization=0.1,
+            interlock=True, crack_spacing=0.2, tens_stiff="vc",
+            auto_regularization=0.1,
         )._emit(rec, tag=2)
         assert rec.calls[0][1] == (
             "LadrunoRCConcrete", 2, 30e9, 0.2,
             "-Ce", 0.0, -1e-3, "-Cs", 0.0, -30e6,
             "-Te", 0.0, 1e-4, "-Ts", 0.0, 3e6,
-            "-rho", 2400.0, "-secant", "-interlock",
+            "-rho", 2400.0, "-secant", "-interlock", "-crackSpacing", 0.2,
             "-tensStiff", "vc", "-autoRegularization", 0.1,
         )
+
+    @pytest.mark.parametrize("cls", [LadrunoRCConcrete, LadrunoRCFiniteStrain])
+    @pytest.mark.parametrize("flags", [
+        {"interlock": True},
+        {"cyclic": True},
+        {"xcrack": True},
+        {"shear_retention": "const"},
+        {"shear_retention": "dsfm"},
+    ])
+    def test_interlock_without_crack_spacing_raises(self, cls, flags) -> None:
+        with pytest.raises(ValueError, match="needs a crack spacing"):
+            cls(**_RC_RAW, **flags)
+        cls(**_RC_RAW, **flags, crack_spacing=200.0)
+        cls(**_RC_RAW, **flags, lch=50.0)
+
+    def test_rots_needs_no_crack_spacing(self) -> None:
+        LadrunoRCConcrete(
+            **_RC_RAW, interlock=True, shear_retention="rots")  # type: ignore[arg-type]
 
     def test_emit_damage_lists_when_given(self) -> None:
         rec = RecordingEmitter()
@@ -1118,6 +1137,7 @@ class TestNDMaterialNamespace:
         # Exercise a deep flag (agg) to confirm the full surface forwards.
         m = ops.nDMaterial.LadrunoRCConcrete(
             E=30e9, nu=0.2, fc=30e6, interlock=True, agg=20.0,
+            crack_spacing=0.2,
             implex_control=(0.05, 0.01))
         assert isinstance(m, LadrunoRCConcrete)
         assert len(m.Ce) >= 2 and m.interlock is True

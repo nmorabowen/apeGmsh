@@ -960,12 +960,6 @@
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.constraints.list_records"
     },
-    "g.constraints.mortar": {
-      "doc": "Deprecated alias for a fork segment-to-segment mortar mesh-tie.",
-      "signature": "mortar(master_label, slave_label, *, eps_n='auto', outward, master_entities=None, slave_entities=None, name=None) -> 'ContactDef'",
-      "skill": "references/api-cheatsheet.md",
-      "symbol": "g.constraints.mortar"
-    },
     "g.constraints.node_to_surface": {
       "doc": "6-DOF node to 3-DOF surface coupling via phantom nodes.",
       "signature": "node_to_surface(master, slave, *, dofs=None, tolerance=1e-06, name=None)",
@@ -1398,6 +1392,36 @@
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.masses.volume"
     },
+    "g.mesh.adapt.apply": {
+      "doc": "Make *field* the background size of this session's next mesh.",
+      "signature": "apply(field: 'Union[SizeField, int]') -> 'int'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.mesh.adapt.apply"
+    },
+    "g.mesh.adapt.check_quality": {
+      "doc": "Raise if any mesh-dimension element is below ``floor`` (``minSICN``).",
+      "signature": "check_quality(floor: 'float' = 0.1) -> 'float'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.mesh.adapt.check_quality"
+    },
+    "g.mesh.adapt.check_straight_order2": {
+      "doc": "Verify an order-2 simplex mesh is straight-sided (ADR 0136 R5).",
+      "signature": "check_straight_order2() -> 'int'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.mesh.adapt.check_straight_order2"
+    },
+    "g.mesh.adapt.optimize_slivers": {
+      "doc": "Optimise flat tetrahedra away before a field is read.",
+      "signature": "optimize_slivers(*, niter: 'int' = 5) -> \"'_Adapt'\"",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.mesh.adapt.optimize_slivers"
+    },
+    "g.mesh.adapt.size_field": {
+      "doc": "Build the next mesh's size field from per-element estimates.",
+      "signature": "size_field(eta, *, p: 'float', budget: 'int', h_min: 'float', h_max: 'float', r_min: 'float', r_max: 'float', grade: 'float', eta_target: 'float | None' = None, f: 'float' = 0.45) -> 'SizeField'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.mesh.adapt.size_field"
+    },
     "g.mesh.editing.affine_transform": {
       "doc": "Apply an affine transformation to mesh nodes (12 coefficients,",
       "signature": "affine_transform(matrix: 'list[float]', dim_tags=None) -> \"'_Editing'\"",
@@ -1512,6 +1536,12 @@
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.mesh.field.minimum"
     },
+    "g.mesh.field.post_view": {
+      "doc": "Create a ``PostView`` field that sizes from a gmsh view.",
+      "signature": "post_view(view_tag: 'int') -> 'int'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.mesh.field.post_view"
+    },
     "g.mesh.field.set_background": {
       "doc": "Register a field as the global background mesh size.",
       "signature": "set_background(tag: 'int') -> \"'FieldHelper'\"",
@@ -1571,12 +1601,6 @@
       "signature": "set_algorithm(tag, algorithm, *, dim: 'int' = 2) -> \"'_Generation'\"",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.mesh.generation.set_algorithm"
-    },
-    "g.mesh.generation.set_algorithm_by_physical": {
-      "doc": "Deprecated.  ``set_algorithm`` accepts a PG name directly.",
-      "signature": "set_algorithm_by_physical(name: 'str', algorithm, *, dim: 'int' = 2) -> \"'_Generation'\"",
-      "skill": "references/api-cheatsheet.md",
-      "symbol": "g.mesh.generation.set_algorithm_by_physical"
     },
     "g.mesh.generation.set_order": {
       "doc": "Elevate elements to high order.",
@@ -1842,23 +1866,11 @@
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.mesh.structured.set_recombine"
     },
-    "g.mesh.structured.set_recombine_by_physical": {
-      "doc": "Deprecated.  ``set_recombine`` accepts a PG name directly.",
-      "signature": "set_recombine_by_physical(name: 'str', *, dim: 'int' = 2, angle: 'float' = 45.0) -> \"'_Structured'\"",
-      "skill": "references/api-cheatsheet.md",
-      "symbol": "g.mesh.structured.set_recombine_by_physical"
-    },
     "g.mesh.structured.set_smoothing": {
       "doc": "Set smoothing passes. ``tag`` accepts int, label, or PG name.",
       "signature": "set_smoothing(tag, val: 'int', *, dim: 'int' = 2) -> \"'_Structured'\"",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.mesh.structured.set_smoothing"
-    },
-    "g.mesh.structured.set_smoothing_by_physical": {
-      "doc": "Deprecated.  ``set_smoothing`` accepts a PG name directly.",
-      "signature": "set_smoothing_by_physical(name: 'str', val: 'int', *, dim: 'int' = 2) -> \"'_Structured'\"",
-      "skill": "references/api-cheatsheet.md",
-      "symbol": "g.mesh.structured.set_smoothing_by_physical"
     },
     "g.mesh.structured.set_transfinite": {
       "doc": "Apply transfinite (+ optional recombine) to one entity, many, or the whole model.",
@@ -1877,12 +1889,6 @@
       "signature": "set_transfinite_box(vol, *, size: 'float | None' = None, n: 'int | None' = None, recombine: 'bool' = True) -> \"'_Structured'\"",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.mesh.structured.set_transfinite_box"
-    },
-    "g.mesh.structured.set_transfinite_by_physical": {
-      "doc": "Deprecated.  ``set_transfinite_curve/surface/volume`` already",
-      "signature": "set_transfinite_by_physical(name: 'str', *, dim: 'int', **kwargs) -> \"'_Structured'\"",
-      "skill": "references/api-cheatsheet.md",
-      "symbol": "g.mesh.structured.set_transfinite_by_physical"
     },
     "g.mesh.structured.set_transfinite_curve": {
       "doc": "Force a curve to be meshed with a deterministic node count and distribution.",
@@ -3156,6 +3162,18 @@
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.view.add_element_vector"
     },
+    "g.view.add_list_scalar": {
+      "doc": "Add a list-data scalar view on simplices.",
+      "signature": "add_list_scalar(name: 'str', points: 'ndarray', simplices: 'ndarray', values: 'ndarray') -> 'Tag'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.view.add_list_scalar"
+    },
+    "g.view.add_list_tensor": {
+      "doc": "Add a list-data tensor view (``\"TT\"``) on triangles.",
+      "signature": "add_list_tensor(name: 'str', points: 'ndarray', triangles: 'ndarray', tensors: 'ndarray') -> 'Tag'",
+      "skill": "references/api-cheatsheet.md",
+      "symbol": "g.view.add_list_tensor"
+    },
     "g.view.add_node_scalar": {
       "doc": "Add a scalar field with one value per node.",
       "signature": "add_node_scalar(name: 'str', node_tags: 'list[int] | ndarray', values: 'list[float] | ndarray', *, step: 'int' = 0, time: 'float' = 0.0) -> 'Tag'",
@@ -4100,7 +4118,7 @@
     },
     "ops.nDMaterial.LadrunoConcrete3D": {
       "doc": "Register a :class:`LadrunoConcrete3D` CDPM2-grade solid concrete.",
-      "signature": "LadrunoConcrete3D(*, E: 'float', nu: 'float', fc: 'float', ft: 'float', Gf: 'float', Gc: 'float', e: 'float | None' = None, kupfer: 'float' = 1.16, Df: 'float' = 1.0, As: 'float' = 2.0, rho: 'float' = 0.0, hardening: 'tuple[float, float]' = (0.3, 0.5), ductility: 'tuple[float, float, float, float]' = (0.08, 0.003, 2.0, 1e-06), lch: 'float' = 1.0, auto_regularize: 'bool' = False, implex: 'bool' = False, eta: 'float' = 0.0, ct_temper: 'str' = 'none', hoop_k: 'float' = 0.0, hoop_fy: 'float' = 1e+30, tension_law: 'str | None' = None, eps_fc: 'float | None' = None, gc_legacy: 'bool' = False, flow_potential: 'str | None' = None, ec: 'float | None' = None, name: 'str | None' = None) -> 'LadrunoConcrete3D'",
+      "signature": "LadrunoConcrete3D(*, E: 'float', nu: 'float', fc: 'float', ft: 'float', Gf: 'float', Gc: 'float', e: 'float | None' = None, kupfer: 'float' = 1.16, Df: 'float' = 0.85, As: 'float' = 2.0, rho: 'float' = 0.0, hardening: 'tuple[float, float]' = (0.3, 0.01), ductility: 'tuple[float, float, float, float]' = (0.08, 0.003, 2.0, 1e-06), lch: 'float' = 1.0, auto_regularize: 'bool' = False, implex: 'bool' = False, eta: 'float' = 0.0, ct_temper: 'str' = 'none', hoop_k: 'float' = 0.0, hoop_fy: 'float' = 1e+30, tension_law: 'str | None' = None, eps_fc: 'float | None' = None, gc_legacy: 'bool' = False, flow_potential: 'str | None' = None, ec: 'float | None' = None, name: 'str | None' = None) -> 'LadrunoConcrete3D'",
       "skill": "references/opensees-bridge.md",
       "symbol": "ops.nDMaterial.LadrunoConcrete3D"
     },
