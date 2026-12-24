@@ -86,6 +86,12 @@ class Instance:
     label_names: list[str] = field(default_factory=list)
     labels: "_InstanceLabels" = field(init=False, repr=False)
     edit: "InstanceEdit" = field(init=False, repr=False, default=None)  # type: ignore[assignment]
+    #: Those of ``entities`` that bound no other of them, and ``entities``
+    #: when that was recorded: see ``PartsRegistry._made_of``.
+    _shapes: dict[int, list[int]] | None = field(
+        init=False, repr=False, compare=False, default=None)
+    _shapes_when: dict[int, list[int]] | None = field(
+        init=False, repr=False, compare=False, default=None)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, 'labels', _InstanceLabels(self))
@@ -142,6 +148,40 @@ class _InstanceLabels:
         return f"InstanceLabels({names})"
 
 
+def _top_shapes(entities: dict[int, list[int]]) -> dict[int, list[int]]:
+    """Those of *entities* that bound no other of them."""
+    from ._model_boolean import _boundary_closure
+
+    low: set[DimTag] = set()
+    for dim in (3, 2, 1):
+        above = [(dim, t) for t in entities.get(dim, [])]
+        low |= {e for e in _boundary_closure(above) if e[0] < dim}
+    return {d: [t for t in ts if (d, t) not in low]
+            for d, ts in entities.items()}
+
+
+class _PartMap(dict[str, Any]):
+    """``{part label: nodes or faces}``.
+
+    A part whose nodes or faces are not known is in :attr:`refused`, with the
+    reason.  ``map[label]`` raises it, and ``label in map`` is true, so that no
+    verb goes on to look for another target of that name.  Iteration and
+    ``get`` leave the part out: a model that does not use it is right.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.refused: dict[str, str] = {}
+
+    def __contains__(self, label: object) -> bool:
+        return super().__contains__(label) or label in self.refused
+
+    def __missing__(self, label: str) -> Any:
+        if label in self.refused:
+            raise ValueError(self.refused[label])
+        raise KeyError(label)
+
+
 # ---------------------------------------------------------------------------
 # PartsRegistry composite
 # ---------------------------------------------------------------------------
@@ -185,6 +225,7 @@ class PartsRegistry(_PartsFragmentationMixin):
 
         self._instances[inst.label] = inst
         object.__setattr__(inst, 'edit', InstanceEdit(inst, self))
+        self._record_shapes(inst, _top_shapes(inst.entities))
         return inst
 
     # ------------------------------------------------------------------
@@ -1321,29 +1362,130 @@ class PartsRegistry(_PartsFragmentationMixin):
     # Node / face maps (for constraint resolution)
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _record_shapes(inst: Instance, shapes: dict[int, list[int]]) -> None:
+        inst._shapes = shapes
+        inst._shapes_when = {d: list(ts) for d, ts in inst.entities.items()}
+
+    def _made_of(self, inst: Instance) -> list[DimTag]:
+        """The entities that *inst* is made of: those that bound no other of
+        its entities.  A box is its volume, a frame its curves.
+
+        Only they can be trusted.  A boolean and a move give new tags to what
+        bounds a shape, and ``inst.entities`` then keeps old ones, which can
+        belong to an entity of another part.  So the shapes are recorded when
+        the part is registered, and every boolean updates them.
+
+        ``g.model.queries.make_conformal()`` rewrites ``inst.entities`` by
+        itself.  The highest dimension is right then too.  A part that also
+        has shapes of a lower dimension gets every entity of that dimension
+        that is in the model and in the part's bounding box.
+        """
+        shapes = inst._shapes
+        if shapes is not None and inst.entities == inst._shapes_when:
+            return [(d, t) for d, ts in shapes.items() for t in ts]
+        before = inst._shapes_when or {}
+        dims = [d for d, ts in inst.entities.items() if ts and (
+            shapes is None or shapes.get(d) or not before.get(d))]
+        return [(d, t) for d in dims for t in inst.entities[d]
+                if d == max(dims) or self._in_box((d, t), inst.bbox)]
+
+    def _in_box(self, entity: DimTag, box: Any) -> bool:
+        """Whether *entity* is an entity of the model, and in *box*."""
+        from apeGmsh.mesh._fem_extract import _source_entity
+
+        if entity not in gmsh.model.getEntities(entity[0]):
+            return False
+        if _source_entity(*entity) != entity[1]:
+            return False        # partition() made it, with the old tag
+        own = self._compute_bbox([entity])
+        if box is None or own is None:
+            return True
+        tol = 1e-6 * max(1.0, *(box[i + 3] - box[i] for i in range(3)))
+        return all(own[i] >= box[i] - tol and own[i + 3] <= box[i + 3] + tol
+                   for i in range(3))
+
+    def _own_entities(self, inst: Instance) -> list[DimTag]:
+        """``inst.entities`` without the old tags of :meth:`_made_of`."""
+        made_of = self._made_of(inst)
+        own = self._bounded_by(made_of, TargetMesh(), inst.label).union(made_of)
+        return list(dict.fromkeys(
+            (int(d), int(t)) for d, ts in inst.entities.items() for t in ts
+            if (d, t) in own))
+
+    @staticmethod
+    def _bounded_by(shapes: list[DimTag], mesh: TargetMesh,
+                    label: str) -> set[DimTag]:
+        """*shapes* and all that bounds them, as entities of the model: never
+        the cuts between partitions."""
+        from ._model_boolean import _boundary_closure
+        return _boundary_closure(mesh.sources(shapes, f"Part {label!r}"))
+
+    def _remap_from_result(self, input_ents: list[DimTag],
+                           result_map: list[list[DimTag]],
+                           **how: Any) -> None:
+        """Update the entities of every part after a boolean, and the shapes
+        it is made of in the same way."""
+        parts = self._instances
+        shapes: dict[str, Instance] = {}
+        for label, inst in parts.items():
+            made_of: dict[int, list[int]] = {}
+            for d, t in self._made_of(inst):
+                made_of.setdefault(d, []).append(t)
+            shapes[label] = Instance(label, label, entities=made_of)
+        super()._remap_from_result(input_ents, result_map, **how)
+        self._instances = shapes
+        try:
+            super()._remap_from_result(input_ents, result_map, **how)
+        finally:
+            self._instances = parts
+        for label, inst in parts.items():
+            self._record_shapes(inst, shapes[label].entities)
+
     def build_node_map(
         self,
         node_tags: np.ndarray,
         node_coords: np.ndarray,
     ) -> dict[str, set[int]]:
-        """Partition mesh nodes by instance bounding box.
+        """The mesh nodes of each part: ``{label: {node_tag, ...}}``.
 
-        Returns ``{label: {node_tag, ...}}``.
+        They are the nodes of the elements of the part's own entities, kept
+        to *node_tags*, on a plain mesh and on a partitioned one.  Parts that
+        share nodes, as after ``fragment_all()``, both give them.
+        *node_coords* is not used.
+
+        An entity of a part can have no elements.  On a plain mesh this takes
+        the nodes that Gmsh has for it and warns
+        (``TargetWithoutElementsWarning``).  A part whose nodes are not known,
+        such as one with that entity in a partitioned mesh, is not in the
+        items of the map; ``map[label]`` raises ``ValueError`` with the
+        reason.
         """
         tags = np.asarray(node_tags)
-        coords = np.asarray(node_coords).reshape(-1, 3)
-        return {
-            label: self._nodes_in_bbox(tags, coords, inst.bbox)
-            for label, inst in self._instances.items()
-        }
+        mesh = TargetMesh()
+        out = _PartMap()
+        for label, inst in self._instances.items():
+            shapes = self._made_of(inst)
+            try:
+                if not shapes:
+                    raise ValueError(f"Part {label!r} has no entities.")
+                own = mesh.nodes(shapes, f"Part {label!r}")
+            except ValueError as why:
+                out.refused[label] = str(why)
+                continue
+            out[label] = set(int(t) for t in tags[np.isin(tags, own)])
+        return out
 
     def build_face_map(
         self,
         node_map: dict[str, set[int]],
     ) -> dict[str, np.ndarray]:
-        """Partition surface elements by instance node ownership.
+        """The surface elements of each part of *node_map*.
 
-        Returns ``{label: face_connectivity_array}``.
+        They are those of the surfaces that the part is made of or that bound
+        its solids, and all their nodes are in *node_map*.  Returns
+        ``{label: face_connectivity_array}``.  A part whose faces are not
+        known is left out as in :meth:`build_node_map`.
         """
         from ._compose_errors import raise_if_no_live_kernel
         raise_if_no_live_kernel(
@@ -1354,18 +1496,20 @@ class PartsRegistry(_PartsFragmentationMixin):
                 "in the broker"
             ),
         )
-        faces = self._collect_surface_faces()
-        if faces.size == 0:
-            return {label: np.empty((0, 0), dtype=int)
-                    for label in self._instances}
-
-        out: dict[str, np.ndarray] = {}
+        surfaces = gmsh.model.getEntities(2)
+        mesh = TargetMesh()
+        out = _PartMap()
+        if isinstance(node_map, _PartMap):
+            out.refused.update(node_map.refused)
         for label, nodes in node_map.items():
-            if not nodes:
-                out[label] = np.empty((0, faces.shape[1]), dtype=int)
+            own = self._bounded_by(self._made_of(self.get(label)), mesh, label)
+            try:
+                faces = self._collect_surface_faces(
+                    [e for e in surfaces if e in own], mesh, f"Part {label!r}")
+            except ValueError as why:
+                out.refused[label] = str(why)
                 continue
-            mask = np.all(np.isin(faces, list(nodes)), axis=1)
-            out[label] = faces[mask]
+            out[label] = faces[np.all(np.isin(faces, list(nodes)), axis=1)]
         return out
 
     # ------------------------------------------------------------------
@@ -1696,25 +1840,6 @@ class PartsRegistry(_PartsFragmentationMixin):
         if xmin == float("inf"):
             return None
         return (xmin, ymin, zmin, xmax, ymax, zmax)
-
-    @staticmethod
-    def _nodes_in_bbox(
-        node_tags: np.ndarray,
-        node_coords: np.ndarray,
-        bbox: tuple[float, float, float, float, float, float] | None,
-    ) -> set[int]:
-        """Return node tags inside a bounding box (with tolerance)."""
-        if bbox is None or len(node_tags) == 0:
-            return set(int(t) for t in node_tags)
-        mins = np.array(bbox[:3], dtype=float)
-        maxs = np.array(bbox[3:], dtype=float)
-        span = max(float((maxs - mins).max()), 1.0)
-        tol = 1e-6 * span
-        mask = np.all(
-            (node_coords >= (mins - tol)) & (node_coords <= (maxs + tol)),
-            axis=1,
-        )
-        return set(int(t) for t in node_tags[mask])
 
     def _collect_surface_faces(
         self,
