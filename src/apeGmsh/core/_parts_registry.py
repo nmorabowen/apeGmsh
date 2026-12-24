@@ -102,8 +102,9 @@ class Instance:
         of it: the shapes are read again in their new place."""
         object.__setattr__(self, name, value)
         if name == "bbox" and self._shapes is not None:
+            model = _Entities()
             for shape in self._shapes.shapes:
-                now = _Form.of(shape.dim, shape.tag)
+                now = model.form(shape.dim, shape.tag)
                 if now is not None and shape.form is not None:
                     shape.form = now
 
@@ -142,18 +143,15 @@ class _Form:
     inertia: np.ndarray     # principal values, about the centre
 
     @classmethod
-    def of(cls, dim: int, tag: int) -> "_Form | None":
+    def of(cls, dim: int, tag: int) -> "_Form":
         occ = gmsh.model.occ
-        try:
-            box = np.array(occ.getBoundingBox(dim, tag))
-            if dim == 0:
-                return cls(1., (box[:3] + box[3:]) / 2, box, np.zeros(3))
-            return cls(occ.getMass(dim, tag),
-                       np.array(occ.getCenterOfMass(dim, tag)), box,
-                       np.linalg.eigvalsh(np.reshape(
-                           occ.getMatrixOfInertia(dim, tag), (3, 3))))
-        except Exception:   # not an entity of the kernel: Gmsh has no query
-            return None
+        box = np.array(occ.getBoundingBox(dim, tag))
+        if dim == 0:
+            return cls(1., (box[:3] + box[3:]) / 2, box, np.zeros(3))
+        return cls(occ.getMass(dim, tag),
+                   np.array(occ.getCenterOfMass(dim, tag)), box,
+                   np.linalg.eigvalsh(np.reshape(
+                       occ.getMatrixOfInertia(dim, tag), (3, 3))))
 
     @property
     def length(self) -> float:
@@ -194,19 +192,31 @@ class _Form:
 
 
 class _Entities:
-    """The OCC entities of the model with their forms, read when needed."""
+    """The OCC entities of the model with their forms, each read once."""
 
     def __init__(self) -> None:
-        self._read: dict[int, tuple[np.ndarray, list[_Form]]] = {}
+        self._forms: dict[int, dict[int, _Form | None]] = {}
 
-    def of(self, dim: int) -> tuple[np.ndarray, list[_Form]]:
-        if dim not in self._read:
-            forms = [(t, _Form.of(dim, t))
-                     for _, t in gmsh.model.occ.getEntities(dim)]
-            known = [(t, f) for t, f in forms if f is not None]
-            self._read[dim] = (np.array([t for t, _ in known], dtype=np.int64),
-                               [f for _, f in known])
-        return self._read[dim]
+    def form(self, dim: int, tag: int) -> _Form | None:
+        """None for an entity that the OCC kernel does not have."""
+        if dim not in self._forms:
+            self._forms[dim] = dict.fromkeys(
+                t for _, t in gmsh.model.occ.getEntities(dim))
+        known = self._forms[dim]
+        if tag not in known:
+            return None
+        form = known[tag]
+        if form is None:
+            form = known[tag] = _Form.of(dim, tag)
+        return form
+
+    def all(self, dim: int) -> dict[int, _Form]:
+        out: dict[int, _Form] = {}
+        for _, tag in gmsh.model.occ.getEntities(dim):
+            form = self.form(dim, tag)
+            assert form is not None
+            out[tag] = form
+        return out
 
 
 class _InstanceLabels:
@@ -359,8 +369,9 @@ class PartsRegistry(_PartsFragmentationMixin):
 
         self._instances[inst.label] = inst
         object.__setattr__(inst, 'edit', InstanceEdit(inst, self))
+        model = _Entities()
         self._record_shapes(inst, [
-            self._shape(d, t) for d, ts in _top_shapes(inst.entities).items()
+            self._shape(d, t, model) for d, ts in _top_shapes(inst.entities).items()
             for t in ts])
         return inst
 
@@ -1498,8 +1509,8 @@ class PartsRegistry(_PartsFragmentationMixin):
     # Node / face maps (for constraint resolution)
     # ------------------------------------------------------------------
 
-    def _shape(self, dim: int, tag: int) -> _Shape:
-        return _Shape(int(dim), int(tag), _Form.of(dim, tag),
+    def _shape(self, dim: int, tag: int, model: _Entities) -> _Shape:
+        return _Shape(int(dim), int(tag), model.form(dim, tag),
                       self._entry(dim, tag))
 
     def _entry(self, dim: int, tag: int) -> dict[str, Any] | None:
@@ -1546,18 +1557,37 @@ class PartsRegistry(_PartsFragmentationMixin):
         model = _Entities()
         found = {label: [self._find(inst, s, model) for s in _shapes_of(inst)]
                  for label, inst in self._instances.items()}
+        # One shape can stand in the box of another, as a post in the corner
+        # of an L: what is known of the others is left out.
+        again = True
+        while again:
+            again = False
+            taken = {e for fs in found.values() for f in fs
+                     for e in f.entities or ()}
+            for label, inst in self._instances.items():
+                for i, f in enumerate(found[label]):
+                    if f.entities is None and not f.gone:
+                        found[label][i] = f = self._find(
+                            inst, _shapes_of(inst)[i], model, taken=taken)
+                        again |= f.entities is not None
         # A shape that g.model.transforms moved, and that was cut there, is
-        # lost.  It may be what stands in the place of another shape.
+        # lost.  It may be what now stands in the place of another shape.
+        # Then the model has entities that no part accounts for.
         every = [(s, f) for label, inst in self._instances.items()
                  for s, f in zip(_shapes_of(inst), found[label])]
-        placed = [s for s, f in every if f.by_place]
+        doubtful: set[int] = set()
+        for dim in {s.dim for s, f in every if f.by_place}:
+            own = {t for _, f in every for d, t in f.entities or () if d == dim}
+            rest = sum(form.size for t, form in model.all(dim).items()
+                       if t not in own)
+            forms = [(s, s.form, f) for s, f in every
+                     if s.dim == dim and s.form is not None]
+            doubtful |= {id(s) for s, form, f in forms if f.by_place and any(
+                other is not s and form.same_kind(its)
+                and rest >= its.size * (1 - 1e-3)
+                and (g.gone or form.filled_by(its.size, its.centre, 1e-6))
+                for other, its, g in forms)}
         out: dict[str, list[DimTag] | str] = {}
-        doubtful = {id(s) for s in placed if any(
-            other is not s and other.form is not None and s.form is not None
-            and other.dim == s.dim and s.form.same_kind(other.form)
-            and (f.gone or s.form.filled_by(
-                other.form.size, other.form.centre, 1e-6))
-            for other, f in every)}
         for label, inst in self._instances.items():
             shapes = _shapes_of(inst)
             lost = [s for s, f in zip(shapes, found[label])
@@ -1582,46 +1612,58 @@ class PartsRegistry(_PartsFragmentationMixin):
         return out
 
     def _find(self, inst: Instance, shape: _Shape, model: _Entities, *,
-              cut: bool = False) -> "_Found":
+              cut: bool = False,
+              taken: Iterable[DimTag] = ()) -> "_Found":
         """Where *shape* is now.  With *cut*, a boolean may have taken some of
-        it away, and then a part with nothing near it has what is left."""
+        it away, and then a part with nothing near it has what is left.
+        *taken* are entities of other shapes."""
         dim, tag, form = shape.dim, shape.tag, shape.form
         if form is None:
             return _Found([(dim, tag)])
-        now = _Form.of(dim, tag)
+        now = model.form(dim, tag)
         if now is not None and form.filled_by(now.size, now.centre, 1e-6):
             return _Found([(dim, tag)])
         moved = now if not self._replaced(shape) else None
 
-        tags, forms = model.of(dim)
-        if not len(tags):
+        known = model.all(dim)
+        if not known:
             return _Found(None, gone=True)
-        boxes = np.array([f.box for f in forms])
-        sizes = np.array([f.size for f in forms])
-        centres = np.array([f.centre for f in forms])
+        tags = np.array(list(known), dtype=np.int64)
+        boxes = np.array([f.box for f in known.values()])
+        sizes = np.array([f.size for f in known.values()])
+        centres = np.array([f.centre for f in known.values()])
         inside = form.holds(boxes)
         others = [s.form.box for other in self._instances.values()
                   if other is not inst for s in _shapes_of(other)
                   if s.form is not None]
         apart = not others or not form.meets(np.array(others)).any()
-        fill: np.ndarray | None = None
-        for some in (inside, inside & np.array([
-                not len(gmsh.model.getAdjacencies(dim, int(t))[0])
-                if ok else False for t, ok in zip(tags, inside)]),
-                inside & np.isin(tags, inst.entities.get(dim, []))):
-            if not some.any():
-                continue
+
+        def fills(some: np.ndarray) -> bool:
             size = float(sizes[some].sum())
+            if not size:
+                return False
             centre = sizes[some] @ centres[some] / size
             if form.filled_by(size, centre, 1e-6) and (
                     apart or sizes[some].min() > 1e-5 * form.size):
+                return True
+            # Gmsh integrates free-form shapes roughly
+            return apart and (form.filled_by(size, centre, 1e-3) or bool(
+                cut and size <= form.size
+                and not (form.overlaps(boxes) & ~inside).any()))
+
+        def free() -> np.ndarray:
+            """Those that bound nothing: not the face of a solid beside it."""
+            return np.array([
+                ok and not len(gmsh.model.getAdjacencies(dim, int(t))[0])
+                for t, ok in zip(tags, inside)], dtype=bool)
+
+        fill: np.ndarray | None = None
+        for choice in (lambda: inside, free, lambda: inside & np.isin(
+                tags, inst.entities.get(dim, [])), lambda: inside & ~np.isin(
+                tags, [t for d, t in taken if d == dim])):
+            some = choice()
+            if fills(some):
                 fill = some
-            elif apart and form.filled_by(size, centre, 1e-3):
-                fill = some     # Gmsh integrates free-form shapes roughly
-            elif cut and apart and size <= form.size and not (
-                    form.overlaps(boxes) & ~inside).any():
-                fill = some
-            if fill is not None:
                 break
         here = [] if fill is None else [(dim, int(t)) for t in tags[fill]]
         if moved is not None:
@@ -1654,18 +1696,15 @@ class PartsRegistry(_PartsFragmentationMixin):
         parts = self._instances
         given = {(int(d), int(t)) for d, t in input_ents}
         model = _Entities()
-        # one stand-in for each shape that the boolean replaced
+        # one stand-in for each shape that the boolean had as input
         stand_ins: dict[tuple[str, int], Instance] = {}
-        lost: dict[tuple[str, int], list[DimTag]] = {}
+        wrong: set[tuple[str, int]] = set()     # before this boolean
         for label, inst in parts.items():
             renamed = (inst._shapes is not None
                        and inst.entities != inst._shapes.when)
             for i, s in enumerate(_shapes_of(inst)):
                 if s.form is not None and (renamed or self._replaced(s)):
-                    # the tag was wrong before this boolean
-                    here = self._find(inst, s, model, cut=True)
-                    if here.by_place and here.entities is not None:
-                        lost[label, i] = here.entities
+                    wrong.add((label, i))
                 elif (s.dim, s.tag) in given:
                     stand_ins[label, i] = Instance(
                         label, label, entities={s.dim: [s.tag]})
@@ -1675,30 +1714,28 @@ class PartsRegistry(_PartsFragmentationMixin):
             super()._remap_from_result(input_ents, result_map, **how)
         finally:
             self._instances = parts
+        now: dict[str, list[_Shape]] = {}
         for label, inst in parts.items():
-            shapes: list[_Shape] = []
+            now[label] = []
             for i, s in enumerate(_shapes_of(inst)):
+                became = [s]
                 if (label, i) in stand_ins:
-                    became = [(s.dim, t) for t in
+                    became = [self._shape(s.dim, t, model) for t in
                               stand_ins[label, i].entities[s.dim]]
-                elif (label, i) in lost:
-                    became = lost[label, i]
-                else:
-                    shapes.append(s)
-                    continue
-                shapes += [self._shape(*e) for e in became]
+                    # g.parts.fragment_all() and fragment_pair(), which give
+                    # no keywords, take nothing away
+                    if s.form is not None and not how and abs(sum(
+                            c.form.size for c in became if c.form is not None)
+                            - s.form.size) > 1e-3 * s.form.size:
+                        wrong.add((label, i))
+                if (label, i) in wrong:
+                    found = self._find(inst, s, model, cut=bool(how))
+                    became = [s] if found.entities is None else [
+                        self._shape(*e, model) for e in found.entities]
+                now[label] += became
+        for label, inst in parts.items():
             self._record_shapes(inst, list(
-                {(s.dim, s.tag): s for s in shapes}.values()))
-
-    def _fragment_dims(self, dims: list[int]) -> list[int]:
-        """The shapes are looked for while they are what they were: after the
-        boolean only their place is left of them."""
-        found = self._find_shapes()
-        for label, inst in self._instances.items():
-            now = found[label]
-            if inst._shapes is not None and not isinstance(now, str):
-                self._record_shapes(inst, [self._shape(*e) for e in now])
-        return super()._fragment_dims(dims)
+                {(s.dim, s.tag): s for s in now[label]}.values()))
 
     def build_node_map(
         self,
