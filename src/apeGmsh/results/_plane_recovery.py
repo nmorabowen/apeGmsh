@@ -30,7 +30,7 @@ wrong-but-confident σ_zz corrupts every invariant built on it.
 from __future__ import annotations
 
 import warnings
-from collections import OrderedDict
+import weakref
 from typing import Any, Optional
 
 import numpy as np
@@ -65,11 +65,14 @@ _CACHE: dict[object, dict[int, tuple[Optional[str], Optional[float]]]] = {}
 # Warning dedupe: inject_out_of_plane runs per frame in the viewer, so a
 # raw warnings.warn would fire once per redraw.
 _WARNED: set[tuple] = set()
-# Models keyed by identity (no model_hash), held here so CPython cannot
-# hand their id() to a later model while a _CACHE or _WARNED entry still
-# names it. Bounded: an evicted model takes its entries with it.
-_PINNED: "OrderedDict[tuple, Any]" = OrderedDict()
-_PIN_LIMIT = 8
+# Models keyed by identity (no model_hash): one weakref.finalize per live
+# model, which purges the model's _CACHE and _WARNED entries when it is
+# collected, so a later model handed the same id() starts clean. Nothing
+# here holds the model itself.
+_FINALIZERS: dict[tuple, weakref.finalize] = {}
+# The key of a model that cannot be weakly referenced: no entry is filed
+# under it, so its map is rebuilt and its warnings re-fire on every read.
+_UNCACHED = ("uncached",)
 
 
 class OutOfPlaneRecoveryWarning(UserWarning):
@@ -97,8 +100,15 @@ def _cache_key(model: Any) -> tuple:
 
     A model with no ``model_hash`` (no lineage, ``None``, or the in-memory
     compose path where it is the ``snapshot_id`` itself) is keyed by
-    ``id(model)`` and pinned in :data:`_PINNED`, so a recycled ``id``
-    after garbage collection can never return another model's map. O(1).
+    ``id(model)``. On first sight one ``weakref.finalize`` is registered
+    for it, which purges the key when the model is collected: the entry
+    lives exactly as long as the model, and a later model handed the same
+    ``id`` never sees it. O(1), and the module never holds the model.
+
+    A model that cannot be weakly referenced gets :data:`_UNCACHED`:
+    nothing is filed for it, so its map is rebuilt and its warnings fire
+    on every read. Every broker apeGmsh builds (``OpenSeesModel``,
+    ``FEMData``) is weakly referenceable.
     """
     sid = getattr(model, "snapshot_id", None) or ""
     lineage = getattr(model, "lineage", None)
@@ -106,22 +116,52 @@ def _cache_key(model: Any) -> tuple:
     if mhash and mhash != sid:
         return ("model_hash", sid, mhash)
     key = ("id", id(model))
-    if _PINNED.get(key) is not model:
-        # Not pinned (first sight, or pins cleared): nothing cached under
-        # this id can belong to this model.
-        _purge(key)
-    _PINNED[key] = model
-    _PINNED.move_to_end(key)
-    while len(_PINNED) > _PIN_LIMIT:
-        old, _ = _PINNED.popitem(last=False)
-        _purge(old)
+    tracked = _FINALIZERS.get(key)
+    if tracked is not None and tracked.alive:
+        # A live finalizer under this id tracks a live object, and two
+        # live objects never share an id: it is this model's.
+        return key
+    try:
+        tracked = weakref.finalize(model, _purge, key)
+    except TypeError:
+        return _UNCACHED
+    # First sight: nothing filed under this id can belong to this model.
+    _purge(key)
+    _FINALIZERS[key] = tracked
     return key
 
 
 def _purge(key: tuple) -> None:
-    """Drop every cache and warning entry filed under ``key``."""
+    """Drop every cache, warning and finalizer entry filed under ``key``.
+
+    Also a ``weakref.finalize`` callback, so it can run at any garbage
+    collection, including one an allocation triggers inside another
+    ``_purge``. It iterates ``_WARNED.copy()``, never the live set:
+    ``set.copy`` copies the table in C with no allocation that can start
+    a collection mid-copy. ``tuple(_WARNED)`` is not that: on CPython
+    3.10/3.11 it can grow its result mid-iteration, the collection that
+    growth starts runs a finalizer that shrinks ``_WARNED``, and the copy
+    raises ``RuntimeError: Set changed size during iteration`` (#2931).
+    ``_CACHE`` and ``_FINALIZERS`` are only ever indexed, never iterated.
+    """
     _CACHE.pop(key, None)
-    _WARNED.difference_update([w for w in _WARNED if w[0] == key])
+    _FINALIZERS.pop(key, None)
+    _WARNED.difference_update([w for w in _WARNED.copy() if w[0] == key])
+
+
+def _first_warning(situation: tuple) -> bool:
+    """Whether a warning situation is new for its model, filing it if so.
+
+    ``situation[0]`` is the model's :func:`_cache_key`. A model filed
+    under :data:`_UNCACHED` has no identity to dedupe on, so every one of
+    its situations is new.
+    """
+    if situation[0] is _UNCACHED:
+        return True
+    if situation in _WARNED:
+        return False
+    _WARNED.add(situation)
+    return True
 
 
 def _as_float(value: Any) -> Optional[float]:
@@ -247,7 +287,8 @@ def plane_recovery_map(
         nu = nu_by_tag.get(int(mat_tag)) if mat_tag is not None else None
         out[int(fem_eid)] = (plane, nu)
 
-    _CACHE[key] = out
+    if key is not _UNCACHED:
+        _CACHE[key] = out
     return out
 
 
@@ -297,9 +338,8 @@ def _warn_unrecovered(
 
     tokens = _element_tokens(model, uniq[unknown]) if n_unknown else ()
     key = (_cache_key(model), prefix, n_unknown, n_no_nu, tokens)
-    if key in _WARNED:
+    if not _first_warning(key):
         return
-    _WARNED.add(key)
 
     zz = f"{prefix}_zz"
     parts: list[str] = []
@@ -341,9 +381,8 @@ def _warn_nan_recorded(
     """
     n_nan = int((~np.isfinite(stored_zz)).sum())
     key = (_cache_key(model), prefix, "nan_recorded", n_nan)
-    if key in _WARNED:
+    if not _first_warning(key):
         return
-    _WARNED.add(key)
 
     zz = f"{prefix}_zz"
     warnings.warn(

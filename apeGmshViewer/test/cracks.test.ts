@@ -9,6 +9,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { renderCracks } from "../src/panels/cracks.ts";
 import { CracksLayer } from "../src/renderer/cracks.ts";
+import { synced } from "./sceneFeed.ts";
 import { buildCracks3D, crackHalfSize, crackSlotsOf, planeBasis } from "../src/state/cracks.ts";
 import { initialCracks } from "../src/state/reduce.ts";
 import { crackFieldOf } from "../src/state/selectors.ts";
@@ -95,7 +96,7 @@ test("buildCracks3D: a disc per opening > 0 and >= the threshold, in its crack p
 
 test("setCracks: defaults, a change, and refusals of a bad value", () => {
   assert.deepEqual(initialState.cracks, initialCracks);
-  assert.deepEqual(initialCracks, { on: false, minOpening: 0, cmap: "turbo", scale: 1, face: "both", style: "lines" });
+  assert.deepEqual(initialCracks, { on: false, minOpening: 0, minDamage: 0, aemField: "damage", cmap: "turbo", scale: 1, face: "both", style: "lines", notice: null });
   const s = reduce(initialState, { type: "setCracks", on: true, minOpening: 1e-3 });
   assert.deepEqual([s.cracks.on, s.cracks.minOpening], [true, 1e-3]);
   assert.equal(reduce(s, { type: "setCracks", minOpening: 1e-3 }), s, "the same value: no change");
@@ -121,8 +122,9 @@ test("the layer: the third brick's eight x-normal cracks lie in their Gauss plan
   h.store.dispatch({ type: "setCracks", on: true, minOpening: 1e-3 });
   const d = await atStep(LAST, true);
   const layer = new CracksLayer();
+  const sync = synced(layer);
   try {
-    assert.equal(layer.sync(h.store.get(), h.blobs, null, d), true);
+    assert.equal(sync(h.store.get(), h.blobs, null, d), true);
     assert.equal(layer.root.visible, true);
     assert.equal(layer.drawn.discs, 8, "one primary crack per Gauss point of brick 3; the secondary ones are under 1e-3");
     assert.equal(layer.drawn.points, 8);
@@ -131,18 +133,18 @@ test("the layer: the third brick's eight x-normal cracks lie in their Gauss plan
     const g = 1 / Math.sqrt(3);
     const planes = [2.5 - 0.5 * g, 2.5 + 0.5 * g];
     for (let i = 0; i < pos.length / 3; i++) assert.ok(planes.some((x) => Math.abs(pos[3 * i]! - x) < 1e-3), `vertex x ${pos[3 * i]}`);
-    assert.equal(layer.sync(h.store.get(), h.blobs, null, d), false, "the same step draws nothing new");
+    assert.equal(sync(h.store.get(), h.blobs, null, d), false, "the same step draws nothing new");
     h.store.dispatch({ type: "setCracks", minOpening: 0 });
-    assert.equal(layer.sync(h.store.get(), h.blobs, null, d), true);
+    assert.equal(sync(h.store.get(), h.blobs, null, d), true);
     assert.deepEqual([layer.drawn.discs, layer.drawn.points], [24, 8], "the two secondary cracks of each point too");
     // Step 0: brick 3 has opened 5.3e-4, under the 1e-3 threshold: nothing is drawn.
     h.store.dispatch({ type: "setCracks", minOpening: 1e-3 });
     const d0 = await atStep(0, true);
-    layer.sync(h.store.get(), h.blobs, null, d0);
+    sync(h.store.get(), h.blobs, null, d0);
     assert.equal(layer.drawn.discs, 0);
     assert.equal(layer.root.visible, false);
     h.store.dispatch({ type: "setCracks", on: false });
-    layer.sync(h.store.get(), h.blobs, null, d0);
+    sync(h.store.get(), h.blobs, null, d0);
     assert.equal(layer.root.visible, false);
   } finally {
     layer.dispose();
@@ -154,15 +156,16 @@ test("a deformed step moves the discs with the Gauss points", async () => {
   h.store.dispatch({ type: "setCracks", on: true, minOpening: 1e-3 });
   const d = await atStep(LAST, true);
   const layer = new CracksLayer();
+  const sync = synced(layer);
   try {
     const xs = () => Array.from((layer.root.children[0] as unknown as { geometry: { getAttribute(n: string): { array: Float32Array } } }).geometry.getAttribute("position").array).filter((_, i) => i % 3 === 0);
-    layer.sync(h.store.get(), h.blobs, null, d);
+    sync(h.store.get(), h.blobs, null, d);
     const before = xs();
     const ids = h.blobs.get(h.store.get().mesh!.nodes!.ids) as Float64Array;
     const column = new Map([...ids].map((id, i) => [id, i]));
     const one = new Float64Array(ids.length).fill(1), zero = new Float64Array(ids.length);
     h.store.dispatch({ type: "setDeformScale", scale: 2 } as never);
-    layer.sync(h.store.get(), h.blobs, { key: "probe", disp: { nodal: { column, rows: [one, zero, null] } } } as never, d);
+    sync(h.store.get(), h.blobs, { key: "probe", scale: 2, disp: { nodal: { column, rows: [one, zero, null] } } } as never, d);
     const k = h.store.get().deform.scale;
     xs().forEach((x, i) => assert.ok(Math.abs(x - (before[i]! + k)) < 1e-5, `${x} vs ${before[i]} + ${k}`));
   } finally {

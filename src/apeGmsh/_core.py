@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from .core.DisplacementsComposite import DisplacementsComposite
     from .core.MassesComposite import MassesComposite
     from .core.DecoupledNodesComposite import DecoupledNodesComposite
+    from .core.BuildingComposite import BuildingComposite
     from .core._parts_registry import PartsRegistry
     from .sections._builder import SectionsBuilder
     from .mesh.Mesh import Mesh
@@ -109,6 +110,7 @@ class apeGmsh(_SessionBase):
         ("displacements",   ".core.DisplacementsComposite", "DisplacementsComposite", False),
         ("masses",          ".core.MassesComposite",       "MassesComposite",       False),
         ("decoupled_nodes", ".core.DecoupledNodesComposite", "DecoupledNodesComposite", False),
+        ("building",        ".core.BuildingComposite",     "BuildingComposite",     False),
         ("mesh",            ".mesh.Mesh",                  "Mesh",                  False),
         ("loader",          ".mesh.MshLoader",             "MshLoader",             False),
         ("physical",        ".mesh.PhysicalGroups",        "PhysicalGroups",        False),
@@ -138,6 +140,7 @@ class apeGmsh(_SessionBase):
     displacements: DisplacementsComposite
     masses: MassesComposite
     decoupled_nodes: DecoupledNodesComposite
+    building: BuildingComposite
     mesh: Mesh
     loader: MshLoader
     physical: PhysicalGroups
@@ -284,7 +287,9 @@ class apeGmsh(_SessionBase):
           ``FEMData.with_*``: ``g.constraints.bc`` / ``tie`` /
           ``embedded`` / ``tied_contact`` / ``equalDOF`` /
           ``rigid_link`` / ``rigid_diaphragm``, plus point
-          ``g.loads.X`` / ``g.masses.X``.
+          ``g.loads.X`` / ``g.masses.X``, and ``g.building.levels`` /
+          ``grid`` / ``grid_lines``, which add to the registration the
+          file carries (ADR 0143 S2b).
         * Kernel-free helpers: ``g.model.queries.plane`` /
           ``registry``, ``g.view.list_views`` / ``count``,
           ``g.plot.show`` / ``savefig`` / ``clear`` / ``figsize`` /

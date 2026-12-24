@@ -227,6 +227,9 @@ class _SessionBase:
         # subclass that turns it on must define ``_resolve_save_target``
         # and ``_do_save``.
         self._writes_artifacts: bool = False
+        # True while ``end()`` writes them: a resolve that the user did
+        # not ask for (``LoadsComposite._pressure_outwards`` reads it).
+        self._autosaving: bool = False
         # ``overwrite=False`` on the constructor is honoured by the
         # automatic write as well as by ``g.save()``.
         self._overwrite: bool = True
@@ -326,8 +329,10 @@ class _SessionBase:
                 from .core.Labels import release_held_labels
                 release_held_labels(self)
                 if self._writes_artifacts:
+                    self._autosaving = True
                     self._write_artifacts()
             finally:
+                self._autosaving = False
                 # A KeyboardInterrupt during the write must not leak the
                 # acquire: release runs whatever happened above.
                 _gmsh_release()
@@ -374,7 +379,12 @@ class _SessionBase:
             geometry_sibling_path,
             write_geometry_h5,
         )
-        from .opensees._internal.schema_version import GEOMETRY, NEUTRAL, PROVENANCE
+        from .opensees._internal.schema_version import (
+            BUILDING,
+            GEOMETRY,
+            NEUTRAL,
+            PROVENANCE,
+        )
 
         target: "Path | None" = None
         explicit = self._save_to is not None
@@ -408,6 +418,10 @@ class _SessionBase:
             # snapshot would drop is refused like any other zone.
             model_zones = frozenset({NEUTRAL}) | (
                 frozenset({PROVENANCE}) if fem.provenance is not None else frozenset()
+            ) | (
+                # ADR 0143 Amendment 1: and ``/building`` only when the
+                # snapshot carries a registration.
+                frozenset({BUILDING}) if fem.building is not None else frozenset()
             )
             scripts = provenance_scripts(fem.provenance)
             # P4 compares like with like: when this run's bridge wrote

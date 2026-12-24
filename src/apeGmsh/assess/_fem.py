@@ -68,7 +68,7 @@ def _fem_figures(
 ) -> tuple[tuple[Path, ...], str | None]:
     if not figures:
         return (), None
-    # Broker method — lazy-imports viewers.render (INV-1).
+    # Broker method — drawn by apeGmshViewer (results._app_stills, INV-1).
     written = fem.render(resolve_out_dir(out_dir) / "mesh.png")
     if written is None:
         return (), NO_STILLS

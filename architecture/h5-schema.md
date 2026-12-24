@@ -139,6 +139,9 @@ model.h5
 ├── /assembly                              (optional; Assembly.h5 only, see /assembly below)
 │     ├── /instances                       one row per instance
 │     └── /ties                            one row per tie, coupling or reference node
+├── /building                              (optional, ADR 0143 A1; see /building below)
+│     ├── /levels                          one row per level, base first
+│     └── /grids                           one row per grid line
 │
 └── /opensees/                             ── OpenSees zone (bridge-owned) ──
       │   @will_solve, @solve_refusals,      the solve stamp (optional attrs,
@@ -213,6 +216,7 @@ Attributes only.
 | `session_id` | string | the writing session's uuid4, canonical 36-character form; pairs the file with its geometry sibling and is **never hashed** (see [`/meta/session_id`](#metasession_id-and-the-geometry-sibling)). **Optional**: absent in files at neutral ≤ 2.34.0, and read **without a version gate**: an additive `/meta` attr bumps no zone, older readers ignore it (ADR 0023 INV-2), and a reader that finds none mints a fresh id |
 | `geometry_schema_version` | string | per-zone version of `/geometry`; present only in a `<stem>.geometry.h5` sibling |
 | `provenance_schema_version` | string | per-zone version of `/provenance`; present only when the file carries `/provenance` |
+| `building_schema_version` | string | per-zone version of `/building`; present if and only if the file carries `/building` (ADR 0143 Amendment 1) |
 | `model_name` | string | user-provided model name |
 | `units` | string | canonical consistent unit system ID (`"N_m_s"`, `"kN_m_s"`, `"tf_m_s"`, `"kgf_m_s"`, `"N_mm_s"`, `"kip_in_s"`, `"dyne_cm_s"`). **Optional**: written when the session or `FEMData` declares `units=`; absent when undeclared, and read without a version gate (ADR 0023 INV-2) |
 | `tag_span_max` | int | `max(max_node,max_elem) - min(min_node,min_elem) + 1`; sizes compose tag-offset reservations (ADR 0038) |
@@ -569,6 +573,14 @@ are attribute-only, like materials. Every section group is named
 `"/opensees/materials/uniaxial/Steel_S420"`.  Readers resolve by
 `f[material_ref]`.
 
+`coords` and `line` are fixed-width, so every kind shorter than the
+field carries trailing `NaN` padding: `rect` takes 4 coords, `circ` 6
+(`yC zC intRad extRad startAng endAng`), `quad` all 8; a `straight`
+layer takes 4 line floats and a `circ` layer 4 or 6 (its angles are
+optional). A reader that replays a section drops the trailing `NaN`s,
+but never below the kind's count: a `NaN` among the real coordinates is
+a bad value, not padding, and the deck emitters refuse it.
+
 ### Plate / shell section
 
 ```
@@ -691,7 +703,7 @@ consumer for this zone (and for `/opensees/cuts`).  Explicit
 auto-resolves `results._path` itself when it was opened from disk via
 `Results.from_native` AND the file probes positive for both
 `/opensees/transforms` and `/opensees/element_meta`
-(`viewers/data/_h5_probe.py::has_opensees_orientation`).
+(viewers/data/_h5_probe.py::has_opensees_orientation (deleted in V5)).
 `ViewerData.from_h5` then carries per-element `vecxz` into the scene
 via `view.elements.vecxz_for(eid)`.  Producer-agnostic — INV-16's
 byte-equivalent output means the consumer needs zero `ModelData`
@@ -1312,7 +1324,12 @@ Everything else is an explicit **`-1`**:
   holds (an element a side pass mints with no declaration); and a tagless
   call with no declaration open, such as a ghost replay (ADR 0027 INV-2),
   whose row the `/opensees/decls/rows` column claims afterwards;
-- the `ledger` verbs' dropped calls, which write no row.
+- the `ledger` verbs' dropped calls (`contact`, `contact_plane`,
+  `contact_surface`, `embedded_node`), which write no row. A `refuse` verb
+  has no run at all, because its call raises `H5RefusedVerb`:
+  `equalDOF_mixed`, and from #1841 `modal_properties`, `eigen_feast`,
+  `modal_response_history` and `response_spectrum_analysis`, whose output is
+  a run-time result and not part of the model.
 
 A node that two `s.zero_velocities` records of one stage name is zeroed
 once, so its `set_node_vel` / `set_node_accel` calls are the first
@@ -1892,6 +1909,46 @@ exists; hashed.
   equation ties' calls stay unlinked, since the source stores no line,
   and the rewritten file still refuses them.
 
+## `/opensees/nodes_ndf` and `/opensees/geometry_nodes` (opensees 2.41.0)
+
+`/opensees/nodes_ndf` (2.14.0) holds the effective ndf of each node the
+deck declares: `tags` (N,) int64 and `ndf` (N,) int8, in broker node order.
+From 2.41.0 it lists **exactly** the declared nodes. A mesh node the deck
+leaves out is a *geometry node*: it carries geometry or load but no DOFs,
+so no recorder can hold a result for it. Today that is the interior of each
+`LadrunoMembrane(pg=...)` panel (`membrane_interior_nodes`): the membrane is
+one macro-element on the panel's boundary loop, and a tributary slab adds
+no stiffness, so its interior grid points never become OpenSees nodes.
+Below 2.41.0 `nodes_ndf` listed every broker node, those included, with
+the envelope ndf.
+
+`/opensees/geometry_nodes` (optional, 2.41.0) lists the geometry nodes,
+written only when the deck leaves a node out:
+
+```
+/opensees/geometry_nodes/
+├── tags        (G,) int64   the geometry nodes, in broker node order
+├── diaphragm   (G,) int64   row of diaphragms/ whose plane holds the node, -1 for none
+└── diaphragms/              only when the broker has a rigid_diaphragm
+    ├── master     (D,)   int64   the retained node
+    ├── perp_dirn  (D,)   int8    1|2|3, the axis normal to the plane (the deck's perpDirn)
+    ├── nodes_ptr  (D+1,) int64   offsets into nodes
+    └── nodes      (sum,) int64   per diaphragm, the master then its slaves
+```
+
+A geometry node is held by a diaphragm when it lies on the plane through
+the master (normal along `perp_dirn`) and inside the in-plane bounding box
+of the diaphragm's nodes, within 1e-6 of the model's extent; of several,
+the one whose master is nearest in plane. Only the global
+`rigid_diaphragm` records of the broker are read. A reader places a
+geometry node from the analysis nodes instead of reporting it unrecorded:
+the app (apeGmshViewer, `state/geometryNodes.ts`) gives a held node the
+diaphragm's rigid in-plane motion, fitted to the master's and slaves'
+recorded translations, and fills every other component by interpolation
+over the mesh graph from the recorded nodes. The group is derived from the
+hashed broker zone and element stores, so it is excluded from `model_hash`
+(`MODEL_HASH_EXCLUDED_CHILDREN`); `nodes_ndf` is hashed.
+
 ## `/meta/session_id` and the geometry sibling
 
 ADR 0112 D1 makes geometry an artifact of its own, and the V0
@@ -2031,7 +2088,10 @@ equal-length column datasets.
     `<family>` is one of `constraints`, `bcs`, `contacts`,
     `contact_planes`, `interfaces`, `decoupled_nodes`, `displacements`,
     `embeds`, `loads`, `masses`, `rebar`, `rebar_members` or
-    `reinforcements` (`core/_declarations.py::_PROVENANCE_FAMILY`).
+    `reinforcements` (`core/_declarations.py::_PROVENANCE_FAMILY`);
+  * `building/levels/#1` and `building/grids/<name>` from
+    `g.building.levels` / `grid` / `grid_lines` (ADR 0143 S2b; the
+    composite's `_PROVENANCE_ZONE`). `grid_lines` records its first line.
 
   A named path keeps its first record. A later call that merges into a
   label or appends to a physical group adds no record.
@@ -2270,6 +2330,117 @@ of equal-length column datasets.
   the zone. A chain attribute the zone has no column for refuses
   (`SequenceError`).
 * No hash reads `/sequence`, and no model reader reads it.
+
+## `/building`
+
+Version key: `/meta/building_schema_version` (current `1.0.0`, floor
+`1.0.0`; ADR 0143, Amendment 1). The building registration of the snapshot, `FEMData.building`:
+the levels and grid lines a reader navigates by (stories, grid planes). It
+is a declaration, not model content. Its own zone and key, not a neutral
+bump (ADR 0112 D2), so the neutral and `/opensees` versions do not move,
+and an older apeGmsh that does not know the zone ignores it. The writer and
+reader are [`mesh/_building_h5.py`](../src/apeGmsh/mesh/_building_h5.py);
+the registration and its rules are
+[`_kernel/building.py`](../src/apeGmsh/_kernel/building.py), which the story
+extractors of `opensees/building.py` share. Each table is a group of
+equal-length column datasets.
+
+```
+/meta      @building_schema_version "1.0.0"     present iff /building is
+/building  @up str ("+z") · @tol f8 (finite, > 0)
+  /levels  name str (L,) · elevation f8 (L,)     L = 0 or L >= 2
+  /grids   name str (G,) · family str (G,) · p0 f8 (G,2) · p1 f8 (G,2)
+```
+
+* **Strings** are variable-length UTF-8; **there is no integer** under
+  `/building`, so a browser reader (h5wasm) never meets a BigInt.
+* **`@up`** is `"+z"`, the only value in 1.0: `opensees/building.py` reads
+  elevation as `coords[:, 2]`, so any other axis would make the viewer and
+  the story tables disagree. Widening the set is a later minor.
+* **`@tol`** is resolved when the snapshot freezes and stored, so the
+  viewer's story band and the story extractors read one number.
+* **Levels** are elevations along `up`, base first, strictly increasing,
+  every spacing above `tol`; one `name` per level. A registration holds no
+  level, or at least two.
+* **Grid lines.** A row is the vertical plane through the plan points `p0`
+  and `p1` (`(x, y)` while `up` is `+z`); `p0 -> p1` is kept as written
+  (ADR 0143 D3's normal is `up x (p1 - p0)`). `family` is required: the
+  lines a reader steps through and labels together. Row order is
+  declaration order and navigation order; families order by first
+  appearance. Grid names are unique across families.
+* **Both tables are always written**, zero-length when empty; a
+  registration with neither a level nor a grid line is never written.
+  **Absent** means no group and no key: a snapshot without a registration
+  writes the file it wrote before the zone existed, byte for byte. Any
+  root link named `building` counts as the zone, as h5py's `in` lists it
+  (a dataset, a named datatype, a dangling link): it is refused,
+  `version` without the key and `columns` with it.
+* **Who writes it.** `write_fem_h5` (`fem.to_h5`) and `_compose_model_h5`
+  (`apeSees(fem).h5`, `ModelData.write`, the `OpenSeesModel.to_h5` replay)
+  write it from `fem.building`; `read_fem_h5` (`FEMData.from_h5`) restores
+  it, so a replay carries it. The `results.h5 /model` embed does not carry
+  it.
+* **No hash reads it.** `read_fem_h5` reads the zone, never
+  `read_neutral_zone_from_group`, so `snapshot_id`, `fem_hash` and
+  `model_hash` cannot see it: adding, editing or removing a registration
+  moves none of them. The artifact policy's P4 content hash does read it
+  (`_artifact_policy.content_hash` writes the zone too), so a registration
+  changed after the bridge's write is seen as a change.
+* **An automatic write never drops it.** `artifact_zones` counts
+  `/building` as the `building` zone, and the session's `end()` and the
+  bridge list it among the zones they write only when their snapshot holds
+  a registration; a target that holds the zone otherwise is refused with
+  one warning, never replaced.
+
+**Refusals** take the whole zone, never a row: dropping one level would
+renumber every story above it. One list of reasons, spelled the same in
+Python and the app (`_kernel/building.py::REASONS`,
+[`tests/fixtures/building_cases.json`](../tests/fixtures/building_cases.json),
+one case per reason). A zone with several faults names the first in this
+order: `version`, `columns`, then the two attributes as stored (`@up`
+missing or not a string: `bad-up`; `@tol` missing or not a float64 scalar:
+`bad-tol`), then `@up`'s value (`bad-up`) and `@tol`'s value (`bad-tol`),
+`empty`, the levels rules, the level names (the name rule, then
+`duplicate`), then each grid line in row order (name, family, points,
+`duplicate`, `zero-length`). So `@up = "+y"` with an int32 `@tol` is
+`bad-tol`: a stored `tol` that is not a float is refused as stored, never
+read as a number. The writer, handed a registration rather than a file,
+starts at `@up`'s value. The reader and the writer otherwise check in the
+same order, and the `order-*` cases pin it:
+
+| Reason | Refused when |
+|---|---|
+| `version` | the key without the group or the reverse, a key that is not a version, another major, a version below the floor; Python also refuses a newer minor (INV-4) |
+| `columns` | a missing table or column, a wrong dtype or shape (an integer elevation, a `(G,3)` point), columns of unequal length, a string column that is not variable-length UTF-8 or holds bytes that are not UTF-8 |
+| `empty` | neither a level nor a grid line |
+| `bad-up` | `@up` missing, or not `"+z"` |
+| `bad-tol` | `@tol` missing, not a float64, not finite, or not above 0 |
+| `levels-count` | exactly one level |
+| `levels-order` | a level that is not finite, levels not strictly increasing, or a spacing of `tol` or less |
+| `levels-redeclared` | a second `g.building.levels()` call (the verb) |
+| `names-count` | names and levels differ in number (when the registration is built; on disk it is `columns`) |
+| `empty-name` | a level name, grid name or family that breaks the `.user.h5` name rule (empty, not NFC, a control character, outer whitespace) |
+| `duplicate` | two levels, or two grid lines, with one name |
+| `bad-point` | a grid point that is not two finite numbers |
+| `zero-length` | a grid line whose `p0` and `p1` lie `tol` or less apart |
+
+The writer raises `BuildingError(reason)` before it opens the file, so a
+refused registration leaves nothing written. `FEMData.from_h5` raises
+`SchemaVersionError` for a version outside the range and `MalformedH5Error`
+for every other reason; each names the reason (`/building refused
+(<reason>)`) and chains the `BuildingError` that carries it, so a broken
+zone never disappears silently on a replay. The app (ADR 0143 S2c) reports
+`absent | ready | refused{reason}`, warns once and still opens the model.
+
+**Forward compatibility.** A later minor never changes what a 1.0 row
+means: a new property of a row is a new column whose absence reads as 1.0,
+and a new shape (arcs, towers) is a new table, leaving the root tables a
+valid 1.0 registration.
+
+**Known limit.** An older apeGmsh that rewrites the file drops `/building`
+(it reads the file without the zone and writes what it read); this is
+accepted, not guarded (ADR 0143 Amendment 1, pick 10). Rewrite a file that
+carries a registration with an apeGmsh that knows the zone.
 
 ## `results.h5`: the native results file
 
@@ -2670,7 +2841,7 @@ in. Nothing in `results.h5` or `/model` records that system.
   are written once, at open. A stage does not record which elements were
   active. The stage `name` is the only link to a staged build's program
   stages, and the viewer pairs the two by name
-  (`viewers/data/_stage_activation.py::pair_capture_to_program`). That
+  (viewers/data/_stage_activation.py::pair_capture_to_program (deleted in V5)). That
   pairing is a viewer convention, not a stored reference.
 * **No element-level `_ids`.** `NativeWriter.write_element_ids` can write
   `elements/_ids`, but no writer in `src/` calls it and no reader reads
@@ -3376,7 +3547,7 @@ call `validate_zone_version(...)` for each zone before reading it.
 | Zone | `/meta` key | Root paths | Writer constant (source of truth) | Current | Floor |
 |---|---|---|---|---|---|
 | neutral (broker) | `neutral_schema_version` | `/nodes`, `/elements`, `/physical_groups`, `/labels`, `/mesh_selections`, `/partitions`, `/parts`, `/constraints`, `/reinforce_ties`, `/embed_ties`, `/rebar_elements`, `/contacts`, `/contact_planes`, `/interfaces`, `/loads`, `/masses`, `/composed_from` | [`mesh/_femdata_h5_io.py`](../src/apeGmsh/mesh/_femdata_h5_io.py) `NEUTRAL_SCHEMA_VERSION` | **2.36.0** | **2.10.0** |
-| opensees (bridge) | `opensees_schema_version` | `/opensees/*` | [`opensees/emitter/h5.py`](../src/apeGmsh/opensees/emitter/h5.py) `SCHEMA_VERSION` | **2.40.0** | **2.12.0** |
+| opensees (bridge) | `opensees_schema_version` | `/opensees/*` | [`opensees/emitter/h5.py`](../src/apeGmsh/opensees/emitter/h5.py) `SCHEMA_VERSION` | **2.41.0** | **2.12.0** |
 | results | `results_schema_version` | `/stages/*` (composed `results.h5`, at file root; layout in [`results.h5`](#resultsh5-the-native-results-file)) | [`results/schema/_versions.py`](../src/apeGmsh/results/schema/_versions.py) `RESULTS_SCHEMA_VERSION` | **1.2.0** | **1.0.0** |
 | cuts (sub-zone of opensees) | — (no own key; rides the opensees zone) | `/opensees/cuts`, `/opensees/sweeps` | [`cuts/_h5_io.py`](../src/apeGmsh/cuts/_h5_io.py) `V4_SCHEMA_VERSION` | 2.5.0 | none of its own: it rides the opensees floor |
 | geometry (ADR 0112 D2) | `geometry_schema_version` | `/geometry` (sibling `<stem>.geometry.h5` only) | [`opensees/_internal/schema_version.py`](../src/apeGmsh/opensees/_internal/schema_version.py) `GEOMETRY_SCHEMA_VERSION` | **1.0.0** | **1.0.0** |
@@ -3389,8 +3560,9 @@ call `validate_zone_version(...)` for each zone before reading it.
 | modes (ADR 0130) | `modes_schema_version` | `/modes` (`<stem>.user.h5` only) | [`opensees/_internal/schema_version.py`](../src/apeGmsh/opensees/_internal/schema_version.py) `MODES_SCHEMA_VERSION` | **1.0.0** | **1.0.0** |
 | spectra (ADR 0130) | `spectra_schema_version` | `/spectra` (`<stem>.user.h5` only) | [`opensees/_internal/schema_version.py`](../src/apeGmsh/opensees/_internal/schema_version.py) `SPECTRA_SCHEMA_VERSION` | **1.0.0** | **1.0.0** |
 | entities (ADR 0130) | `entities_schema_version` | `/entities` (`<stem>.user.h5` only) | [`opensees/_internal/schema_version.py`](../src/apeGmsh/opensees/_internal/schema_version.py) `ENTITIES_SCHEMA_VERSION` | **1.0.0** | **1.0.0** |
+| building (ADR 0143 A1) | `building_schema_version` | `/building` | [`opensees/_internal/schema_version.py`](../src/apeGmsh/opensees/_internal/schema_version.py) `BUILDING_SCHEMA_VERSION` | **1.0.0** | **1.0.0** |
 
-> The geometry, provenance, assembly and sequence keys never fall back to the legacy
+> The geometry, provenance, assembly, sequence and building keys never fall back to the legacy
 > envelope: they postdate it, so an absent key means the zone was not
 > written (`read_zone_version` returns `None`). Their writers import the
 > version constants from `schema_version.py` until they have modules of
@@ -3968,6 +4140,16 @@ detail lives in the `SCHEMA_VERSION` docstring in
   other archive keeps its bytes and hash. A 2.39 reader refuses the stage
   group by name, hence the minor. Additive minor (a 2.39.x reader refuses
   a 2.40.x file, INV-4).
+- `2.41.0` — geometry nodes: `/opensees/nodes_ndf` lists only the nodes
+  the deck declares, and the optional hash-excluded
+  [`/opensees/geometry_nodes`](#opensees-nodes_ndf-and-opensees-geometry_nodes-opensees-2410)
+  lists the mesh nodes it leaves out (a `LadrunoMembrane(pg=...)`
+  interior) with the rigid diaphragm whose plane holds each. Written only
+  when the deck leaves a node out, so every other archive keeps its bytes
+  and hash; a pg= membrane model re-emitted at 2.41 has a new
+  `model_hash` (its `nodes_ndf` shrank). On an older file every broker node
+  is in `nodes_ndf` and none is a geometry node. Additive minor (a 2.40.x
+  reader refuses a 2.41.x file, INV-4).
 
 This is the **current** opensees-zone version (`SCHEMA_VERSION` in
 [`opensees/emitter/h5.py`](../src/apeGmsh/opensees/emitter/h5.py)); check that constant

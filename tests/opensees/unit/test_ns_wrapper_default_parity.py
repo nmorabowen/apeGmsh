@@ -8,7 +8,7 @@ value, and the primitive's default is never reached.  Nothing compared the
 two until this file.
 
 That is not hypothetical.  On 2026-09-05 ``LadrunoSANISAND.tan_type`` moved
-``0 -> 2`` in ``material/nd.py`` and had **zero** effect through
+``0 -> 2`` in ``material/nd/_soil.py`` and had **zero** effect through
 ``ops.nDMaterial.LadrunoSANISAND(...)``; it was caught only because the
 committed ``studio/_api_index.json`` (which harvests the WRAPPER signature)
 refused to change after a rebuild.

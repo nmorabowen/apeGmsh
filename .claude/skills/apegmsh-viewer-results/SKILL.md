@@ -74,6 +74,6 @@ the quoted heading. `decisions/` is
       cards).
 - [ ] Never construct a real `QtInteractor`/`ViewerWindow` in the shared
       pytest process: under offscreen Qt on Windows it killed the run, so
-      `viewers/ui/viewer_window.py` now raises there instead. Use a
+      viewers/ui/viewer_window.py (deleted in V5) now raises there instead. Use a
       subprocess or skip (3165568c, 06f82f9a: Linux CI segfaults,
       2026-08-17; AGENTS.md "Build and test" holds the general rule).

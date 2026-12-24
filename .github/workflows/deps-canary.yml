@@ -23,7 +23,6 @@ permissions:
   issues: write
 
 env:
-  QT_QPA_PLATFORM: offscreen
   LADRUNO_OPENSEES_QUIET: "1"
   # Deliberately no PIP_CONSTRAINT: this workflow tests the latest releases.
 
@@ -33,8 +32,6 @@ jobs:
     # 25 was cancelled 7 nights out of 7 (#2544): the run is tests.yml's
     # suite selection, ~30 min on a slow runner, so it takes the same 40.
     timeout-minutes: 40
-    env:
-      APEGMSH_EXPECT_GL: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,17 +41,16 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install apt deps for Qt/VTK
+      - name: Install apt deps for gmsh
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libgl1 libegl1 libxkbcommon0 libdbus-1-3 \
-            libfontconfig1 libxcb-cursor0 libglu1-mesa
+            libgl1 libglu1-mesa libfontconfig1
 
       - name: Install package, latest releases (same extras as tests.yml suite)
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[plot,viewer,dxf,partition-pymetis,section-oracle]" pytest
+          pip install -e ".[plot,dxf,partition-pymetis,section-oracle]" pytest
 
       - name: Record installed versions
         run: pip freeze --exclude-editable > freeze-suite.txt
@@ -64,10 +60,16 @@ jobs:
           name: freeze-suite
           path: freeze-suite.txt
 
+      # A hung test must fail the run with its stacks, not run into
+      # timeout-minutes, which leaves neither (#3449). 300 s is about 4x
+      # the slowest healthy test seen on a runner (~72 s,
+      # test_purge_survives_a_finalizer_firing_mid_snapshot).
       - name: Run curated suite (same selection as tests.yml)
         run: |
           pytest tests -q -p no:cacheprovider \
-            -m "not live and not subprocess and not bench and not qt"
+            -m "not live and not subprocess and not bench" \
+            -o faulthandler_timeout=300 \
+            -o faulthandler_exit_on_timeout=true
 
   # Python 3.12 + stock openseespy, as tests.yml live-stock. Records the
   # versions only (openseespy needs the Python 3.12 wheel); the live tests
@@ -85,7 +87,7 @@ jobs:
       - name: Install package + stock openseespy, latest releases
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[plot,viewer,dxf]" openseespy pytest
+          pip install -e ".[plot,dxf]" openseespy pytest
           pip freeze --exclude-editable > freeze-live-stock.txt
 
       - uses: actions/upload-artifact@v4
@@ -95,7 +97,10 @@ jobs:
 
   report:
     needs: [suite, freeze-live-stock]
-    if: always() && needs.suite.result == 'failure' && github.event_name != 'pull_request'
+    # A job stopped by timeout-minutes ends `cancelled`, not `failure`.
+    if: >-
+      always() && github.event_name != 'pull_request' &&
+      (needs.suite.result == 'failure' || needs.suite.result == 'cancelled')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -112,17 +117,28 @@ jobs:
       - name: Open or update the tracking issue
         env:
           GH_TOKEN: ${{ github.token }}
+          SUITE_RESULT: ${{ needs.suite.result }}
         run: |
           title='[Deps canary] latest dependencies break the suite'
-          files=(--freeze freeze-suite.txt)
-          [ -f freeze-live-stock.txt ] && files+=(--freeze freeze-live-stock.txt)
-          python scripts/update_constraints.py "${files[@]}" --diff > drift.md
+          if [ "$SUITE_RESULT" = cancelled ]; then
+            what="The \`suite\` job was **cancelled** before it finished (its 40 minute \`timeout-minutes\`, or by hand), so it has no test result: look for a hang."
+          else
+            what="The \`suite\` job **failed** against the latest releases (a hung test prints its stacks in the log)."
+          fi
+          # A job cancelled early may have uploaded no freeze.
+          if [ -f freeze-suite.txt ]; then
+            files=(--freeze freeze-suite.txt)
+            [ -f freeze-live-stock.txt ] && files+=(--freeze freeze-live-stock.txt)
+            python scripts/update_constraints.py "${files[@]}" --diff > drift.md
+          else
+            echo "(no freeze file: the run stopped before it recorded its versions)" > drift.md
+          fi
           number=$(gh issue list --state open --search "\"$title\" in:title" \
             --json number,title --jq "map(select(.title == \"$title\"))[0].number // empty")
           {
             echo "Nightly run $(date -u +%F): ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo
-            echo "The \`suite\` selection fails against the latest releases. \`main\` is unaffected: CI installs from \`.github/ci-constraints.txt\`."
+            echo "$what \`main\` is unaffected: CI installs from \`.github/ci-constraints.txt\`."
             echo
             echo "Packages whose latest version differs from the constraints file:"
             echo

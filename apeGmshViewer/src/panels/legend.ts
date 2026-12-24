@@ -14,16 +14,17 @@
 // holds the colour range controls.
 
 import {
-  CMAP_NAMES,
+  activeAemStage,
   contourFieldsOf,
   contourView,
   deformOf,
   deformView,
   fmtValue,
   GHOST_OPACITY,
-  isHidden,
   legendEntryColour,
   legendOf,
+  legendRowDecls,
+  legendRowHidden,
   NO_DATA_RGB,
   gaussNotesOf,
   gaussUnavailable,
@@ -31,6 +32,7 @@ import {
   NODE_SIZE_MIN,
   fixedRangeFrom,
   rampCss,
+  rampParts,
   rangeKindOf,
   rangeOptionsOf,
   resolveFieldUnits,
@@ -40,10 +42,11 @@ import {
   type ContourView,
 } from "../state/selectors.ts";
 import type { State, Store } from "../state/store.ts";
-import type { ColourBy, ContourCmap, ContourRange, ContourSource, GaussMode, LegendEntry, UserResult } from "../state/types.ts";
+import type { AemBlockField, ColourBy, ContourRange, ContourSource, GaussMode, LegendEntry, UserResult } from "../state/types.ts";
 import { isHeadingToggleTarget, toggleCardCollapse } from "../ui/collapse.ts";
 import { byId, el, listen } from "../ui/dom.ts";
 import { fillScale, mountScaleChrome, type ScaleChrome } from "../ui/scaleChrome.ts";
+import { mountColormaps } from "./legend/colormaps.ts";
 
 export { fmtValue, rampCss } from "../state/selectors.ts";
 
@@ -61,6 +64,22 @@ const css = (rgb: readonly number[]): string => `rgb(${rgb.map((c) => Math.round
  * Qt name and the averaging in words) and, when the component's name says so,
  * that its axes are local.
  */
+/** The most intervals between ticks the scale's width holds (9 ticks). */
+export const MAX_TICK_INTERVALS = 8;
+
+/**
+ * Where the scale's ticks sit, as fractions of the range. Banded: on band
+ * edges, every edge while they fit, else every s-th edge for the smallest s
+ * that divides the levels into at most MAX_TICK_INTERVALS steps (12 levels:
+ * every second). Levels no such s divides, and a continuous ramp: the quarters.
+ */
+export function tickFractions(levels: number): number[] {
+  for (let s = 1; levels >= 2 && s < levels; s++) {
+    if (levels % s === 0 && levels / s <= MAX_TICK_INTERVALS) return Array.from({ length: levels / s + 1 }, (_, k) => (k * s) / levels);
+  }
+  return [0, 0.25, 0.5, 0.75, 1];
+}
+
 export function contourLines(
   s: State,
   v: Extract<ContourView, { state: "ready" | "element" | "combination" | "difference" | "user" }>,
@@ -77,12 +96,13 @@ export function contourLines(
   // VU7b-2: a User Combination's scale names the combination, and says when it can be no deformed shape.
   // VU10: a difference's scale names the window variant and the compare variant it subtracts.
   const what = v.state === "combination" ? `${v.name} · ` : v.state === "difference" ? `${v.window} − ${v.compare} · ` : "";
+  const at = tickFractions(rampParts(v.cmap).levels);
   return {
     title: `${what}${v.field} · ${v.component.label}${unitSuffix}`,
     min: c.min === null ? "no finite value" : fmtValue(c.min * u.factor),
     max: c.max === null ? "" : constant ? "(constant)" : fmtValue(c.max * u.factor),
     // The scale is the only colour bar, so it also says when there is no range to show.
-    ticks: c.min === null || c.max === null ? ["no finite value"] : constant ? [fmtValue(c.min * u.factor), "(constant)"] : [0, 0.25, 0.5, 0.75, 1].map((f) => fmtValue((c.min! + (c.max! - c.min!) * f) * u.factor)),
+    ticks: c.min === null || c.max === null ? ["no finite value"] : constant ? [fmtValue(c.min * u.factor), "(constant)"] : at.map((f) => fmtValue((c.min! + (c.max! - c.min!) * f) * u.factor)),
     range: c.label,
     units: u.note,
     state:
@@ -94,10 +114,13 @@ export function contourLines(
         ? v.signed
           ? "User Combination: signed"
           : "User Combination: unsigned, shown as a contour only (ADR 0130 D4)"
-        : !v.stepMeasured
+        : v.stepFailed !== null
+          ? `step ${s.phase.at?.kind === "results" ? s.phase.at.step + 1 : "?"}: its range could not be measured (${v.stepFailed})`
+          : !v.stepMeasured
           ? `step ${s.phase.at?.kind === "results" ? s.phase.at.step + 1 : "?"} loading`
           : null,
-    loading: v.state !== "user" && v.state !== "difference" && v.state !== "combination" && !v.stepMeasured,
+    // VR5-j8: a step whose range failed is not loading: the legend states the failure as a note.
+    loading: v.state !== "user" && v.state !== "difference" && v.state !== "combination" && !v.stepMeasured && v.stepFailed === null,
     topology: v.state === "element" ? v.topologyLabel : null,
     axes: v.state === "element" && v.component.local ? "Axes: local (the component's name says so)." : null,
   };
@@ -129,12 +152,14 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
   const viewportScale = byId("viewport-scale");
   const contourCard = byId("contour");
   let scaleChrome: ScaleChrome | null = null;
+  const colormaps = mountColormaps(store);
   let refusalsOpen = false;
   let unlisten: (() => void)[] = [];
   // The Contour card and the scale have their own listeners: they rebuild on every step, the other cards do not.
   let contourUnlisten: (() => void)[] = [];
   // Turning contour off returns to the mode it was turned on from.
   let lastBy: "group" | "role" = "group";
+  let lastAemColour: AemBlockField = "|u|";
   let contourHead: HTMLElement | null = null;
   // The Deformed card too: its state changes without the group rows changing.
   let deformUnlisten: (() => void)[] = [];
@@ -143,6 +168,18 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
   let lastContour = "";
   let lastDeform = "";
   let lastTheme = "";
+  let lastAemStruct = "";
+  let aemNoteEl: HTMLElement | null = null;
+  const aemStructSig = (x: State): string => (x.aem ? `${x.aem.path}|${x.aem.status}|${x.aem.stage}|${x.aem.on}` : "");
+  const syncAemNote = (x: State): void => {
+    if (!aemNoteEl) return;
+    const st = activeAemStage(x);
+    if (!st || !x.aem) return;
+    const f = x.aem.frame;
+    const debris = f?.status === "ready" && f.debrisBlocks > 0 ? ` · ${f.debrisBlocks.toLocaleString()} debris` : "";
+    const text = `${st.numBlocks.toLocaleString()} rigid blocks${debris}`;
+    if (aemNoteEl.textContent !== text) aemNoteEl.textContent = text;
+  };
   type SizeControls = { slider: HTMLInputElement; label: HTMLElement; auto: HTMLElement; of: (s: State) => { size: number | null; auto: boolean } };
   let sizeControls: SizeControls[] = [];
   // Updated in place: rebuilding the card under a dragged slider would drop the drag.
@@ -173,26 +210,33 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
       s.visibility.showOffsets === prev.visibility.showOffsets &&
       s.nodes.on === prev.nodes.on &&
       s.supports === prev.supports &&
-      s.contour.cmap === prev.contour.cmap &&
+      aemStructSig(s) === lastAemStruct &&
       gaussSig === lastGauss
     ) {
       // (V4d) The cards follow the deformed shape's state in every mode, and the Contour card alone follows
       // the pick, the step and the ranges: a step rebuilds it, never the group rows under the pointer.
-      const resultsOn = (x: State) => x.phase.axis.some((k) => k.kind === "results");
+      const resultsOn = (x: State) => x.phase.axis.some((k) => k.kind === "results") || activeAemStage(x) !== null;
       if (resultsOn(s) === resultsOn(prev)) {
         if (deformSignature(s) !== lastDeform) {
           lastDeform = deformSignature(s);
           renderDeform(s);
         } else syncDeformLoading(s);
-        if (contour && contourSignature(s) !== lastContour) renderContourCard(s);
+        if ((contour || (s.mesh === null && activeAemStage(s) !== null)) && contourSignature(s) !== lastContour) {
+          renderContourCard(s);
+        } else {
+          syncAemNote(s);
+        }
         return;
       }
     }
     lastTheme = theme;
     lastGauss = gaussSig;
+    lastAemStruct = aemStructSig(s);
     lastDeform = deformSignature(s);
     for (const u of unlisten) u();
     unlisten = [];
+    const aem = activeAemStage(s);
+    if (s.aem?.colour) lastAemColour = s.aem.colour;
     legend.hidden = s.mesh === null;
     viewportScale.hidden = true;
     const byRole = s.visibility.colourBy === "role";
@@ -211,7 +255,7 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
       modes.append(b);
     }
     legend.append(modes);
-    display.hidden = s.mesh === null;
+    display.hidden = s.mesh === null && aem === null;
     display.replaceChildren(el("h3", undefined, "Display"));
     const labelled = (label: string, row: HTMLElement) => {
       const line = el("div", "display-row");
@@ -224,12 +268,19 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
       b.title = why;
       return b;
     };
-    if (s.mesh && (s.mesh.counts.faceCells > 0 || s.mesh.counts.solidCells > 0)) {
+    if ((s.mesh && (s.mesh.counts.faceCells > 0 || s.mesh.counts.solidCells > 0)) || (s.mesh === null && aem !== null)) {
       const surfacesOn = s.visibility.opacity > 0;
       const meshRow = el("div", "legend-mode legend-mesh");
       const edgesBtn = el("button", "mesh-edges" + (s.visibility.edges && surfacesOn ? " on" : ""), "edges");
       edgesBtn.disabled = !surfacesOn;
-      edgesBtn.title = surfacesOn ? "toggle mesh outline edges (E)" : "mesh outline edges are hidden while 2-D/3-D surfaces are off";
+      edgesBtn.title =
+        s.mesh === null && aem !== null
+          ? surfacesOn
+            ? "toggle block outline edges (E)"
+            : "block outline edges are hidden while blocks are off"
+          : surfacesOn
+            ? "toggle mesh outline edges (E)"
+            : "mesh outline edges are hidden while 2-D/3-D surfaces are off";
       unlisten.push(listen(edgesBtn, "click", () => store.dispatch({ type: "setEdges", on: !store.get().visibility.edges })));
       meshRow.append(edgesBtn);
       for (const p of SURFACE_OPACITY_PRESETS) {
@@ -239,96 +290,92 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
         unlisten.push(listen(b, "click", () => store.dispatch({ type: "setOpacity", value: p.opacity })));
         meshRow.append(b);
       }
-      labelled("Mesh", meshRow);
+      labelled(s.mesh === null && aem !== null ? "Blocks" : "Mesh", meshRow);
     }
-    const fe = s.mesh?.frameExtrusion;
-    const frameRow = el("div", "legend-mode legend-frames");
-    const extrudeBtn = el("button", "frame-extrude" + (s.visibility.extrudeFrames ? " on" : ""), "extrude");
-    // One toggle for both: frames by their cross-section, shells and membranes by their section thickness.
-    const frames = Boolean(fe?.hasExtrudableFrames), shells = Boolean(s.mesh?.shellThickness);
-    extrudeBtn.disabled = !frames && !shells;
-    extrudeBtn.title =
-      frames && shells ? "toggle 3-D extrusion: frame cross-sections and shell / membrane thickness"
-      : frames ? "toggle 3-D frame cross-section extrusion"
-      : shells ? "toggle shell / membrane thickness extrusion"
-      : "this model has no frames with a recorded section and no shells or membranes with a recorded thickness to extrude";
-    unlisten.push(listen(extrudeBtn, "click", () => store.dispatch({ type: "toggleExtrudeFrames" })));
-    const offsetsBtn = el("button", "frame-offsets" + (s.visibility.showOffsets ? " on" : ""), "offsets");
-    offsetsBtn.disabled = !fe?.hasJointOffsets;
-    offsetsBtn.title = fe?.hasJointOffsets ? "toggle rigid joint-offset links (-jntOffset / InsertionPoint / -endZones)" : "this model records no rigid joint offsets";
-    unlisten.push(listen(offsetsBtn, "click", () => store.dispatch({ type: "toggleShowOffsets" })));
-    frameRow.append(extrudeBtn, offsetsBtn);
-    labelled("Frames", frameRow);
-    if (fe && s.visibility.extrudeFrames && fe.extrusionSkippedUnoriented > 0) {
-      const n = fe.extrusionSkippedUnoriented;
-      display.append(
-        el(
-          "div",
-          "legend-note",
-          `${n.toLocaleString()} frame ${n === 1 ? "element" : "elements"} drawn as 1-D ${n === 1 ? "line" : "lines"} (no 3-D section orientation / vecxz recorded).`,
-        ),
-      );
+    if (s.mesh !== null) {
+      const fe = s.mesh?.frameExtrusion;
+      const frameRow = el("div", "legend-mode legend-frames");
+      const extrudeBtn = el("button", "frame-extrude" + (s.visibility.extrudeFrames ? " on" : ""), "extrude");
+      // One toggle for both: frames by their cross-section, shells and membranes by their section thickness.
+      const frames = Boolean(fe?.hasExtrudableFrames), shells = Boolean(s.mesh?.shellThickness);
+      extrudeBtn.disabled = !frames && !shells;
+      extrudeBtn.title =
+        frames && shells ? "toggle 3-D extrusion: frame cross-sections and shell / membrane thickness"
+        : frames ? "toggle 3-D frame cross-section extrusion"
+        : shells ? "toggle shell / membrane thickness extrusion"
+        : "this model has no frames with a recorded section and no shells or membranes with a recorded thickness to extrude";
+      unlisten.push(listen(extrudeBtn, "click", () => store.dispatch({ type: "toggleExtrudeFrames" })));
+      const offsetsBtn = el("button", "frame-offsets" + (s.visibility.showOffsets ? " on" : ""), "offsets");
+      offsetsBtn.disabled = !fe?.hasJointOffsets;
+      offsetsBtn.title = fe?.hasJointOffsets ? "toggle rigid joint-offset links (-jntOffset / InsertionPoint / -endZones)" : "this model records no rigid joint offsets";
+      unlisten.push(listen(offsetsBtn, "click", () => store.dispatch({ type: "toggleShowOffsets" })));
+      frameRow.append(extrudeBtn, offsetsBtn);
+      labelled("Frames", frameRow);
+      if (fe && s.visibility.extrudeFrames && fe.extrusionSkippedUnoriented > 0) {
+        const n = fe.extrusionSkippedUnoriented;
+        display.append(
+          el(
+            "div",
+            "legend-note",
+            `${n.toLocaleString()} frame ${n === 1 ? "element" : "elements"} drawn as 1-D ${n === 1 ? "line" : "lines"} (no 3-D section orientation / vecxz recorded).`,
+          ),
+        );
+      }
+      const nodesRow = el("div", "legend-mode");
+      const nodesOn = s.nodes.on;
+      const showNodes = el("button", "node-show" + (nodesOn ? " on" : ""), "show");
+      showNodes.title = "toggle the node markers";
+      unlisten.push(listen(showNodes, "click", () => store.dispatch({ type: "setNodes", on: !store.get().nodes.on })));
+      nodesRow.append(showNodes, pendingBtn("numbers", "not built yet"));
+      labelled("Nodes", nodesRow);
+      sizeControls = [];
+      const sizeRow = (what: string, of: SizeControls["of"], set: (size: number | null) => void) => {
+        const row = el("div", "node-size-row");
+        const slider = el("input", "node-size");
+        slider.type = "range";
+        slider.min = String(NODE_SIZE_MIN);
+        slider.max = String(NODE_SIZE_MAX);
+        slider.step = "1";
+        slider.title = `${what} marker size on screen`;
+        unlisten.push(listen(slider, "input", () => set(Number(slider.value))));
+        const label = el("span", "node-size-label");
+        const auto = el("button", "node-auto", "auto");
+        auto.title = "let the app choose the size for this model";
+        unlisten.push(listen(auto, "click", () => set(null)));
+        row.append(slider, label, auto);
+        labelled("Size", row);
+        sizeControls.push({ slider, label, auto, of });
+      };
+      if (nodesOn) sizeRow("node", (x) => x.nodes, (size) => store.dispatch({ type: "setNodeSize", size }));
+      // Gauss points and beam stations: results data, so the row says why it cannot when no stage records them.
+      const gaussOn = s.gaussPoints.on;
+      const why = gaussUnavailable(s);
+      const gaussRow = el("div", "legend-mode");
+      const showGauss = el("button", "gauss-show" + (gaussOn ? " on" : ""), "show");
+      showGauss.disabled = why !== null && !gaussOn;
+      showGauss.title = why ?? "toggle the Gauss point and beam station markers";
+      unlisten.push(listen(showGauss, "click", () => store.dispatch({ type: "setGaussPoints", on: !store.get().gaussPoints.on })));
+      gaussRow.append(showGauss);
+      labelled("Gauss", gaussRow);
+      if (gaussOn) {
+        sizeRow("Gauss point", (x) => x.gaussPoints, (size) => store.dispatch({ type: "setGaussSize", size }));
+        if (why) display.append(el("div", "legend-note", `${why}.`));
+        for (const n of gaussNotesOf(s)) display.append(el("div", "legend-note", n));
+      }
+      syncSizeControls(s);
+      const supportsRow = el("div", "legend-mode");
+      // BC: the restraint glyphs at the supports (renderer/loads.ts SupportsLayer), from the model alone.
+      const bc = el("button", "supports-show" + (s.supports.on ? " on" : ""), "BC");
+      bc.title = "draw the supports: an arrow into the node per restrained translation, a half circle per restrained rotation";
+      unlisten.push(listen(bc, "click", () => store.dispatch({ type: "setSupports", on: !store.get().supports.on })));
+      supportsRow.append(bc);
+      labelled("Supports", supportsRow);
+    } else {
+      sizeControls = [];
     }
-    const nodesRow = el("div", "legend-mode");
-    const nodesOn = s.nodes.on;
-    const showNodes = el("button", "node-show" + (nodesOn ? " on" : ""), "show");
-    showNodes.title = "toggle the node markers";
-    unlisten.push(listen(showNodes, "click", () => store.dispatch({ type: "setNodes", on: !store.get().nodes.on })));
-    nodesRow.append(showNodes, pendingBtn("numbers", "not built yet"));
-    labelled("Nodes", nodesRow);
-    sizeControls = [];
-    const sizeRow = (what: string, of: SizeControls["of"], set: (size: number | null) => void) => {
-      const row = el("div", "node-size-row");
-      const slider = el("input", "node-size");
-      slider.type = "range";
-      slider.min = String(NODE_SIZE_MIN);
-      slider.max = String(NODE_SIZE_MAX);
-      slider.step = "1";
-      slider.title = `${what} marker size on screen`;
-      unlisten.push(listen(slider, "input", () => set(Number(slider.value))));
-      const label = el("span", "node-size-label");
-      const auto = el("button", "node-auto", "auto");
-      auto.title = "let the app choose the size for this model";
-      unlisten.push(listen(auto, "click", () => set(null)));
-      row.append(slider, label, auto);
-      labelled("Size", row);
-      sizeControls.push({ slider, label, auto, of });
-    };
-    if (nodesOn) sizeRow("node", (x) => x.nodes, (size) => store.dispatch({ type: "setNodeSize", size }));
-    // Gauss points and beam stations: results data, so the row says why it cannot when no stage records them.
-    const gaussOn = s.gaussPoints.on;
-    const why = gaussUnavailable(s);
-    const gaussRow = el("div", "legend-mode");
-    const showGauss = el("button", "gauss-show" + (gaussOn ? " on" : ""), "show");
-    showGauss.disabled = why !== null && !gaussOn;
-    showGauss.title = why ?? "toggle the Gauss point and beam station markers";
-    unlisten.push(listen(showGauss, "click", () => store.dispatch({ type: "setGaussPoints", on: !store.get().gaussPoints.on })));
-    gaussRow.append(showGauss);
-    labelled("Gauss", gaussRow);
-    if (gaussOn) {
-      sizeRow("Gauss point", (x) => x.gaussPoints, (size) => store.dispatch({ type: "setGaussSize", size }));
-      if (why) display.append(el("div", "legend-note", `${why}.`));
-      for (const n of gaussNotesOf(s)) display.append(el("div", "legend-note", n));
-    }
-    syncSizeControls(s);
-    const supportsRow = el("div", "legend-mode");
-    // BC: the restraint glyphs at the supports (renderer/loads.ts SupportsLayer), from the model alone.
-    const bc = el("button", "supports-show" + (s.supports.on ? " on" : ""), "BC");
-    bc.title = "draw the supports: an arrow into the node per restrained translation, a half circle per restrained rotation";
-    unlisten.push(listen(bc, "click", () => store.dispatch({ type: "setSupports", on: !store.get().supports.on })));
-    supportsRow.append(bc);
-    labelled("Supports", supportsRow);
-    const cm = el("select", "contour-cmap");
-    cm.title = "contour colormap";
-    for (const name of CMAP_NAMES) {
-      const o = el("option", undefined, name);
-      o.value = name;
-      o.selected = name === s.contour.cmap;
-      cm.append(o);
-    }
-    unlisten.push(listen(cm, "change", () => store.dispatch({ type: "setContourCmap", cmap: cm.value as ContourCmap })));
-    labelled("Contour", cm);
-    deformCard.hidden = !s.phase.axis.some((k) => k.kind === "results");
+    // The colormap control is mounted once and moved here on each rebuild, so an editor in use survives it.
+    labelled("Contour", colormaps.root);
+    deformCard.hidden = !s.phase.axis.some((k) => k.kind === "results") && aem === null;
     renderContourCard(s);
     let rows: LegendEntry[];
     if (byRole) {
@@ -339,16 +386,15 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
       }
     } else rows = legendOf(s);
     for (const e of rows) {
-      const hidden = !byRole && isHidden(s, e.decl);
-      const row = el("div", "legend-row" + (hidden ? " hidden-group" : "") + (!byRole && e.decl ? " clickable" : ""));
+      const hidden = !byRole && legendRowHidden(s, e);
+      const row = el("div", "legend-row" + (hidden ? " hidden-group" : "") + (!byRole ? " clickable" : ""));
       const chip = el("span", "chip" + (e.cue ? ` ${e.cue}` : ""));
       const rgb = legendEntryColour(e, theme);
       chip.style.backgroundColor = css(rgb);
       row.append(chip, el("span", undefined, e.name), el("span", "legend-count", e.elements.toLocaleString()));
-      if (!byRole && e.decl) {
-        const decl = e.decl;
+      if (!byRole) {
         row.title = "click to hide or show";
-        unlisten.push(listen(row, "click", () => store.dispatch({ type: "setHidden", decls: [decl], hidden: !isHidden(store.get(), decl) })));
+        unlisten.push(listen(row, "click", () => store.dispatch({ type: "setHidden", decls: legendRowDecls(store.get(), e), hidden: !legendRowHidden(store.get(), e) })));
       }
       legend.append(row);
     }
@@ -362,7 +408,7 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
    * left undeformed. Shown once results are on the phase axis.
    */
   const renderDeform = (s: State) => {
-    if (!s.phase.axis.some((k) => k.kind === "results")) return;
+    if (!s.phase.axis.some((k) => k.kind === "results") && activeAemStage(s) === null) return;
     for (const u of deformUnlisten) u();
     deformUnlisten = [];
     const lines = deformLines(s);
@@ -423,11 +469,61 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
   const renderContourCard = (s: State) => {
     for (const u of contourUnlisten) u();
     contourUnlisten = [];
+    const aem = activeAemStage(s);
     const contour = s.visibility.colourBy === "contour";
     viewportScale.hidden = true;
-    contourCard.hidden = s.mesh === null;
+    contourCard.hidden = s.mesh === null && aem === null;
     contourHead = el("h3", undefined, "Contour");
     contourCard.replaceChildren(contourHead);
+    if (s.mesh === null && aem !== null && s.aem) {
+      const aemOn = s.aem.colour !== null;
+      const contourRow = el("div", "legend-mode");
+      const contourBtn = el("button", "contour-toggle" + (aemOn ? " on" : ""), "contour");
+      contourBtn.title = aemOn ? "draw AEM blocks in plain concrete tint" : "colour AEM blocks by a block scalar field";
+      contourUnlisten.push(
+        listen(contourBtn, "click", () => {
+          const cur = store.get().aem;
+          if (!cur) return;
+          if (cur.colour !== null) {
+            lastAemColour = cur.colour;
+            store.dispatch({ type: "setAemColour", colour: null });
+          } else {
+            const st = cur.stages[cur.stage];
+            const pick = st?.fields.some((f) => f.id === lastAemColour) ? lastAemColour : "|u|";
+            store.dispatch({ type: "setAemColour", colour: pick });
+          }
+        }),
+      );
+      contourRow.append(contourBtn);
+      contourCard.append(contourRow);
+      if (aemOn) {
+        const row = el("div", "contour-pick");
+        const field = el("select", "contour-field aem-contour-field");
+        field.title = "AEM rigid-block scalar field";
+        for (const f of aem.fields) {
+          const o = el("option", undefined, f.label);
+          o.value = f.id;
+          o.selected = f.id === s.aem.colour;
+          field.append(o);
+        }
+        contourUnlisten.push(
+          listen(field, "change", () => {
+            const val = field.value as AemBlockField;
+            lastAemColour = val;
+            store.dispatch({ type: "setAemColour", colour: val });
+          }),
+        );
+        row.append(field);
+        contourCard.append(row);
+      }
+      aemNoteEl = el("div", "legend-note", "");
+      syncAemNote(s);
+      contourCard.append(aemNoteEl);
+      lastContour = contourSignature(s);
+      scaleChrome?.clamp();
+      return;
+    }
+    aemNoteEl = null;
     const contourRow = el("div", "legend-mode");
     const contourBtn = el("button", "contour-toggle" + (contour ? " on" : ""), "contour");
     contourBtn.title = contour ? `colour ${lastBy === "role" ? "by structural role" : "by physical group"} again` : "colour the model by a result field";
@@ -595,6 +691,11 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
     // A step on its way is said in the heading, which every step leaves the same height: a line here would move the cards below.
     if (lines.state && lines.loading) contourHead?.append(el("span", "step-pending", lines.state));
     else if (lines.state) contourCard.append(el("div", "legend-note", lines.state));
+    // VR5-j8: a failed step range is said in the heading too, which a collapsed card still shows (renderer/style.css);
+    // the note above gives why.
+    if ((v.state === "ready" || v.state === "element") && v.stepFailed !== null) {
+      contourHead?.append(el("span", "step-pending refused-field", `step ${s.phase.at?.kind === "results" ? s.phase.at.step + 1 : "?"}: range failed`));
+    }
     contourCard.append(noDataRow());
 
     const modes = el("div", "legend-mode contour-modes");
@@ -660,6 +761,7 @@ export function mountLegend(store: Store, subscribeTheme?: (fn: () => void) => (
     for (const u of contourUnlisten) u();
     for (const u of deformUnlisten) u();
     scaleChrome?.dispose();
+    colormaps.dispose();
     for (const u of unlisten) u();
   };
 }
@@ -691,6 +793,25 @@ export function deformLines(s: State): {
   loading: string | null;
   partial: string | null;
 } {
+  const aem = activeAemStage(s);
+  if (s.mesh === null && aem !== null) {
+    return {
+      available: true,
+      why: null,
+      scale: scaleLabel(s.deform.scale),
+      notes: [
+        {
+          text:
+            aem.ndm === 3
+              ? "3-D rigid blocks: scale applies before Rodrigues SO(3) rotation."
+              : "2-D rigid blocks: x0 + scale · u + R(scale · rz) · v.",
+          refused: false,
+        },
+      ],
+      loading: s.aem?.frame?.status === "loading" ? `step ${(s.aem.output ?? 0) + 1} loading` : null,
+      partial: null,
+    };
+  }
   const a = deformOf(s);
   const v = deformView(s);
   const notes: { text: string; refused: boolean }[] = [];
@@ -711,7 +832,8 @@ export function deformLines(s: State): {
 
 /** What the deformed-shape section shows, as one string (the step's keys left out, so a scrub does not rebuild it). */
 function deformSignature(s: State): string {
-  return JSON.stringify([s.phase.axis.some((k) => k.kind === "results"), s.deform.on, s.deform.scale, s.deform.ghost, { ...deformLines(s), loading: null }]);
+  const aem = activeAemStage(s);
+  return JSON.stringify([s.phase.axis.some((k) => k.kind === "results"), aem?.id ?? null, aem?.ndm ?? null, s.deform.on, s.deform.scale, s.deform.ghost, { ...deformLines(s), loading: null }]);
 }
 
 const TARGET_WORD: Readonly<Record<UserResult["target"], string>> = { nodes: "nodal", elements: "element", entities: "entity", domain: "whole model" };
@@ -760,6 +882,10 @@ export function userResultsGroup(s: State): { label: string; rows: UserResultRow
 
 /** What the contour legend shows, as one string: it is rebuilt only when this changes. */
 function contourSignature(s: State): string {
+  const aem = activeAemStage(s);
+  if (s.mesh === null && aem !== null && s.aem) {
+    return JSON.stringify(["aem", aem.id, s.aem.colour, s.contour.cmap]);
+  }
   const v = contourView(s);
   const picker = contourFieldsOf(s);
   return JSON.stringify([

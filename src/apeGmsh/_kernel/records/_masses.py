@@ -6,7 +6,7 @@ after meshing.  Records are solver-agnostic — any adapter (OpenSees,
 Abaqus, Code_Aster, …) can consume them.
 
 The corresponding pre-mesh :class:`MassDef` definitions live in
-:mod:`apeGmsh.core.masses.defs`.
+:mod:`apeGmsh._kernel.defs.masses`.
 
 Columnar note (ADR 0065 v2 / plan_emit_memory_columnar.md C1–C3)
 ---------------------------------------------------------------

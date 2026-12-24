@@ -1,0 +1,50 @@
+[
+  {
+    "name": "the second node of a zero-length spring stays on the ground",
+    "file": "src/renderer/deform.ts",
+    "from": "|| collapsed.has(id)",
+    "to": ""
+  },
+  {
+    "name": "springs do not follow the deformed shape",
+    "file": "src/renderer/springs.ts",
+    "from": "{ theme: this.theme, ...overlayInputs(full, s.mesh, blobs) }, drawn.shown",
+    "to": "{ theme: this.theme }, drawn.shown"
+  },
+  {
+    "name": "hinges do not follow the deformed shape",
+    "file": "src/renderer/hinges.ts",
+    "from": "idOf, overlayInputs(full, s.mesh, blobs), drawn.elements",
+    "to": "idOf, {}, drawn.elements"
+  },
+  {
+    "name": "overlays on undrawn nodes do not follow the deformed shape",
+    "file": "src/renderer/deform.ts",
+    "from": "...(nodes ? { deformedNodeCoords: nodes } : {}) };",
+    "to": "};"
+  },
+  {
+    "name": "hinges are drawn on a storey not built yet",
+    "file": "src/renderer/hinges.ts",
+    "from": "blobs), drawn.elements)",
+    "to": "blobs), \"every site\")"
+  },
+  {
+    "name": "overlays on undrawn nodes stay at the first step",
+    "file": "src/renderer/deform.ts",
+    "from": "if (cached.full === full) return cached.at;",
+    "to": "if (cached.full) return cached.at;"
+  },
+  {
+    "name": "a force diagram is scaled by the deformed beam length",
+    "file": "src/state/lineDiagram3D.ts",
+    "from": "const baseLine = opts.baseLinePositions ?? opts.drawnLinePositions;",
+    "to": "const baseLine = opts.drawnLinePositions;"
+  },
+  {
+    "name": "isolating a group hides the elements it shares with a smaller one",
+    "file": "src/state/search.ts",
+    "from": "if (own.some((e) => drawn.has(e))) for",
+    "to": "if (false) for"
+  }
+]

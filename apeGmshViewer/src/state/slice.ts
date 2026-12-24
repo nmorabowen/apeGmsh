@@ -22,7 +22,7 @@
 // No data is never 0.
 
 import { GMSH_SHAPE } from "../mesh/build.ts";
-import type { Cut } from "./clip.ts";
+import type { HalfSpace } from "./clip.ts";
 
 export type SolidShape = "tet" | "hex" | "prism" | "pyramid";
 
@@ -78,7 +78,7 @@ const lerp = (a: Pt, b: Pt, t: number): Pt => {
   return [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2]), a[3] + t * (b[3] - a[3])];
 };
 
-const dist = (c: Cut, p: Pt | readonly number[]): number => c.normal[0] * p[0]! + c.normal[1] * p[1]! + c.normal[2] * p[2]! + c.constant;
+const dist = (c: HalfSpace, p: Pt | readonly number[]): number => c.normal[0] * p[0]! + c.normal[1] * p[1]! + c.normal[2] * p[2]! + c.constant;
 
 /** Two unit axes spanning the plane of `n` (n unit). */
 function planeAxes(n: readonly [number, number, number]): [[number, number, number], [number, number, number]] {
@@ -93,7 +93,7 @@ function planeAxes(n: readonly [number, number, number]): [[number, number, numb
 }
 
 /** Keep the part of a convex polygon in `c`'s kept half-space (`d >= 0`), values carried linearly. */
-export function trimPolygon(poly: readonly Pt[], c: Cut): Pt[] {
+export function trimPolygon(poly: readonly Pt[], c: HalfSpace): Pt[] {
   const out: Pt[] = [];
   const n = poly.length;
   for (let i = 0; i < n; i++) {
@@ -113,7 +113,7 @@ export function trimPolygon(poly: readonly Pt[], c: Cut): Pt[] {
  * is carried as drawn), or null for a cut with no field. Null when the
  * plane cuts no cell: never an empty or degenerate slice.
  */
-export function sliceSolids(solids: Solids, xyz: Float64Array, values: Float64Array | null, cut: Cut, trims: readonly Cut[] = []): Slice | null {
+export function sliceSolids(solids: Solids, xyz: Float64Array, values: Float64Array | null, cut: HalfSpace, trims: readonly HalfSpace[] = []): Slice | null {
   if (values && values.length !== solids.slot.length) throw new RangeError(`sliceSolids: ${values.length} values for ${solids.slot.length} corners`);
   const [u, v] = planeAxes(cut.normal);
   const pos: number[] = [], val: number[] = [], cells: number[] = [];

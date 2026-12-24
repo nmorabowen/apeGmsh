@@ -11,9 +11,7 @@ tools: Read, Grep, Glob, Bash
 
 Compute exactly the measurements the orchestrator asks for.
 
-- **Tools:** use `git`, `gh` or python one-liners, or the scripts in
-  `internal_docs/program/prototypes/` (for example `prstats2.py` for PR and
-  fix-share statistics).
+- **Tools:** use `git`, `gh` or python one-liners.
 - **Python:** use `C:\Users\nmora\venv\opensees_venv\Scripts\python.exe`. Never
   import apeGmsh.
 - **No writes:** never write to the repository or to GitHub.

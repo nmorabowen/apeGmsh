@@ -9,8 +9,7 @@
 // - Reducer notice on setPhase / resultsLoaded when selected component is absent in the new stage
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -30,6 +29,8 @@ import { reduce } from "../../src/state/reduce.ts";
 import { contourView, resultsPairing } from "../../src/state/selectors.ts";
 import type { Decl, DeclPath, ResultsInfo, ResultsStage, State } from "../../src/state/types.ts";
 import { opened, until } from "../contour/harness.ts";
+import { over, touched } from "../sceneFeed.ts";
+import { tempDir } from "../tmpdir.ts";
 
 await h5wasm.ready;
 const H5 = h5wasm as unknown as ResultsH5;
@@ -344,6 +345,7 @@ test("H1: buildLineDiagram3D reports zero-beams-drawn, non-finite/out-of-range s
   const geomDefRef = buildLineDiagram3D({
     ...scene,
     deformed: true,
+    baseLinePositions: scene.drawnLinePositions,
     stepData: {
       component: "Mz",
       elementIndex: new Float64Array([10, 10]),
@@ -367,6 +369,7 @@ test("H1: buildLineDiagram3D reports zero-beams-drawn, non-finite/out-of-range s
   const geomDefStep = buildLineDiagram3D({
     ...scene,
     deformed: true,
+    baseLinePositions: scene.drawnLinePositions,
     stepData: {
       component: "Mz",
       elementIndex: new Float64Array([10, 10]),
@@ -387,7 +390,7 @@ test("H1: buildLineDiagram3D reports zero-beams-drawn, non-finite/out-of-range s
 // -- 3. H1: Unreadable bucket warnings across all 5 line-station tokens --------
 
 test("H1: availableLineStations and readLineStations emit unreadable bucket warnings for section.force, section.deformation, basicForce, axialForce, and localForce", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-h1-buckets-"));
+  const dir = tempDir("agv-h1-buckets-");
   const p = join(dir, "corrupt_buckets.ladruno");
   copyFileSync(LOBATTO_LADRUNO, p);
 
@@ -456,7 +459,7 @@ test("H1: availableLineStations and readLineStations emit unreadable bucket warn
 // -- 4. H1: Effects isolates step line-diagram refusal from nodal contour/deform --
 
 test("H1: Effects keeps nodal contour and deformed shape ready when readLineStationStep throws, surfacing lineDiagramError on s.lineDiagram.notice", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-h1-effects-"));
+  const dir = tempDir("agv-h1-effects-");
   const badLadruno = join(dir, "bad_lobatto.ladruno");
   copyFileSync(LOBATTO_LADRUNO, badLadruno);
   const f = new h5wasm.File(badLadruno, "a");
@@ -504,7 +507,7 @@ test("H1: Effects keeps nodal contour and deformed shape ready when readLineStat
 
 // -- 5. H1: LineDiagramLayer hides when s.deform.on is true and deform is missing/mismatched --
 
-test("H1: LineDiagramLayer.sync hides the diagram when s.deform.on is true and deformed positions are missing, stale, or wrong length", async () => {
+test("H1: LineDiagramLayer.sync hides the diagram when s.deform.on is true and the positions it is handed are not the step's deformed ones (missing, stale or undeformed)", async () => {
   const h = await opened(FRAME3D_MODEL, FRAME3D_LADRUNO);
   try {
     h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 2 } });
@@ -522,62 +525,37 @@ test("H1: LineDiagramLayer.sync hides the diagram when s.deform.on is true and d
     camera.updateMatrixWorld();
 
     const layer = new LineDiagramLayer(camera);
-    const stepData = h.effects.currentLineDiagram()!;
+    const scene = over(h.effects);
 
     // Undeformed: layer is visible
-    assert.equal(layer.sync(h.store.get(), h.blobs, stepData, null), true);
+    assert.equal(touched(layer, () => layer.sync(h.store.get(), h.blobs, scene(h.store.get(), h.blobs))), true);
     assert.equal(layer.root.visible, true);
 
     // Enable s.deform.on:
     h.store.dispatch({ type: "setDeform", on: true });
     await until(() => h.effects.currentDisplacement() !== null, "displacement ready");
     const sDef = h.store.get();
-    const validDisp = h.effects.currentDisplacement()!;
+    const x = scene(sDef, h.blobs);
+    const valid = x.positions!;
+    assert.notEqual(valid.key, "base", "the displacement is here: SceneInputs.positions is the deformed shape");
 
-    // 1. Passing null deform while s.deform.on is true hides the layer:
-    assert.equal(layer.sync(sDef, h.blobs, stepData, null), true);
-    assert.equal(layer.root.visible, false);
-
-    // 2. Passing valid deform shows the layer:
-    assert.equal(layer.sync(sDef, h.blobs, stepData, validDisp), true);
+    // 1. Valid positions show the layer:
+    assert.equal(touched(layer, () => layer.sync(sDef, h.blobs, x)), true);
     assert.equal(layer.root.visible, true);
 
-    // 3a. Passing stale key with non-zero coordinates hides the layer:
-    const nonZeroLine = h.blobs.f32(sDef.mesh!.linePositions);
-    assert.equal(
-      layer.sync(sDef, h.blobs, stepData, { key: "stale-key", line: nonZeroLine }),
-      true,
-    );
+    // 2. The undeformed mesh (the displacement is not here yet) while s.deform.on is true hides the layer:
+    assert.equal(touched(layer, () => layer.sync(sDef, h.blobs, { ...x, positions: basePositions(sDef.mesh!, h.blobs) })), true);
     assert.equal(layer.root.visible, false);
 
-    // 3b. Passing basePositions (key: "base") while s.deform.on is true hides the layer:
-    assert.equal(layer.sync(sDef, h.blobs, stepData, validDisp), true);
+    // 3. Positions of another displacement (a scrub: the held shape of the step before) hide it:
+    assert.equal(touched(layer, () => layer.sync(sDef, h.blobs, x)), true);
     assert.equal(layer.root.visible, true);
-    assert.equal(
-      layer.sync(sDef, h.blobs, stepData, basePositions(sDef.mesh!, h.blobs)),
-      true,
-    );
+    const stale = { ...valid, key: "stale-key", disp: { ...valid.disp!, key: "stale-key" } };
+    assert.equal(touched(layer, () => layer.sync(sDef, h.blobs, { ...x, positions: stale })), true);
     assert.equal(layer.root.visible, false);
 
-    // 3c. Passing FullPositions with valid `${dv.keys.disp}|scale ${s.deform.scale}` shows the layer:
-    assert.equal(
-      layer.sync(sDef, h.blobs, stepData, {
-        key: `${validDisp.key}|scale ${sDef.deform.scale}`,
-        line: nonZeroLine,
-      }),
-      true,
-    );
-    assert.equal(layer.root.visible, true);
-
-    // 4. Passing wrong-length array hides the layer:
-    assert.equal(
-      layer.sync(sDef, h.blobs, stepData, { dispKey: validDisp.key, line: new Float32Array(3) }),
-      true,
-    );
-    assert.equal(layer.root.visible, false);
-
-    // 5. When dv.state is unavailable/refused while s.deform.on is true, layer hides even with undefined or validDisp:
-    assert.equal(layer.sync(sDef, h.blobs, stepData, validDisp), true);
+    // 4. When dv.state is unavailable/refused while s.deform.on is true, layer hides even with the deformed positions of before:
+    assert.equal(touched(layer, () => layer.sync(sDef, h.blobs, x)), true);
     assert.equal(layer.root.visible, true);
     const sNoDisp: State = {
       ...sDef,
@@ -586,14 +564,14 @@ test("H1: LineDiagramLayer.sync hides the diagram when s.deform.on is true and d
         stages: sDef.results!.stages.map((st, idx) => (idx === 0 ? { ...st, nodal: [] } : st)),
       },
     };
-    assert.equal(layer.sync(sNoDisp, h.blobs, stepData, undefined), true);
+    assert.equal(touched(layer, () => layer.sync(sNoDisp, h.blobs, over(h.effects)(sNoDisp, h.blobs))), true);
     assert.equal(layer.root.visible, false);
-    assert.equal(layer.sync(sDef, h.blobs, stepData, validDisp), true);
+    assert.equal(touched(layer, () => layer.sync(sDef, h.blobs, x)), true);
     assert.equal(layer.root.visible, true);
-    assert.equal(layer.sync(sNoDisp, h.blobs, stepData, validDisp), true);
+    assert.equal(touched(layer, () => layer.sync(sNoDisp, h.blobs, { ...over(h.effects)(sNoDisp, h.blobs), positions: valid })), true);
     assert.equal(layer.root.visible, false);
 
-    // 6. Effects.syncLineDiagram also hides the diagram (min/max null) and emits notice when s.deform.on && dv.state is unavailable:
+    // 5. Effects.syncLineDiagram also hides the diagram (min/max null) and emits notice when s.deform.on && dv.state is unavailable:
     h.store.dispatch({
       type: "resultsLoaded",
       info: sNoDisp.results!,
@@ -844,7 +822,7 @@ test("P0-2: neutral-zone model.h5 (inlineNodes === []) cross-checks cell corner 
 test("H1: missing PARAM_DOMAIN on a section bucket's MODEL/ELEMENTS group warns at open and isolates step refusal without failing nodal contour", async () => {
   const legendreModel = fileURLToPath(new URL("../../fixtures/line_oracle_fbc_legendre.h5", import.meta.url));
   const legendreLadruno = fileURLToPath(new URL("../../fixtures/line_oracle_fbc_legendre.ladruno", import.meta.url));
-  const dir = mkdtempSync(join(tmpdir(), "agv-h1-legendre-"));
+  const dir = tempDir("agv-h1-legendre-");
   const badLadruno = join(dir, "no_param_domain.ladruno");
   copyFileSync(legendreLadruno, badLadruno);
   const f = new h5wasm.File(badLadruno, "a");

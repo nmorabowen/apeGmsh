@@ -50,8 +50,6 @@ st.plot_mohrs_circle(at=(0.0, 600.0))      # beam state at the top flange
 sec.plot_warping()                         # Saint-Venant omega contour
 sec.plot()                                 # one-call overview figure
 print(sec.summary())                       # plain-text report
-# sec.viewer()                             # Qt inspector (notebooks:
-                                           #   sec.viewer(blocking=False))
 
 # 5. OpenSees handoff — the frame model references the DECLARATION;
 #    properties resolve at emit time into a plain `section Elastic` line.

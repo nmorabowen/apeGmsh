@@ -26,7 +26,7 @@ import numpy as np
 if TYPE_CHECKING:
     from apeGmsh._core import apeGmsh as _ApeGmshSession
 
-from apeGmsh.core.loads.defs import (
+from apeGmsh._kernel.defs.loads import (
     BodyLoadDef,
     FaceLoadDef,
     GravityLoadDef,
@@ -36,7 +36,7 @@ from apeGmsh.core.loads.defs import (
     PointLoadDef,
     SurfaceLoadDef,
 )
-from apeGmsh._kernel.resolvers._load_resolver import LoadResolver
+from apeGmsh._kernel.resolvers._load_resolver import LoadResolver, _direction_vec
 from apeGmsh._kernel.record_sets import NodalLoadSet as LoadSet
 from apeGmsh._kernel.records._loads import LoadRecord
 
@@ -85,6 +85,18 @@ _DISPATCH: dict[type, dict[tuple[str, str], str]] = {
 _LoadT = TypeVar("_LoadT", bound=LoadDef)
 
 
+class PressureDirectionWarning(UserWarning):
+    """The mesh does not say clearly which way a surface pressure pushes.
+
+    One per :meth:`g.loads.surface.pressure <_SurfaceLoads.pressure>` in
+    nodal form whose target has a face with a solid on both sides, has
+    faces with a solid behind them and others without, or has neighbouring
+    faces that are pushed from opposite sides.  The load is applied all the
+    same.  Once its direction is checked, silence it with
+    ``warnings.filterwarnings("ignore", category=PressureDirectionWarning)``.
+    """
+
+
 class LoadsComposite(_DeclarationsMixin):
     """Loads composite — define + resolve loads.
 
@@ -129,6 +141,11 @@ class LoadsComposite(_DeclarationsMixin):
     keyword form: ``pg=`` skips straight to step 4, ``label=`` to step
     3, ``tag=`` to step 1.
 
+    Line, surface and body loads, and any normal magnitude, do not read
+    mesh selections, neither node sets nor element sets: a target that
+    matches at step 2 raises a ``ValueError``.  Point loads, and face
+    resultants without a normal magnitude, accept one.
+
     A ``KeyError`` is raised if auto resolution exhausts all five
     sources without finding the name.
 
@@ -146,6 +163,9 @@ class LoadsComposite(_DeclarationsMixin):
     def __init__(self, parent: "_ApeGmshSession") -> None:
         self._parent = parent
         self.load_defs: list[LoadDef] = []
+        # What each resolved pressure was told about its direction
+        # (``None``: nothing), so that the same text is not repeated.
+        self._direction_said: list[tuple[LoadDef, str | None]] = []
         self.load_records: list[LoadRecord] = []
         self._active_case: str = "default"
         # Dimension-indexed verb namespaces (ADR 0050).
@@ -812,6 +832,31 @@ class LoadsComposite(_DeclarationsMixin):
             noun="load",
         )
 
+    def _resolve_entities(self, target, source: str = "auto", *,
+                          expected_dim: int | None = None) -> list:
+        """:meth:`_resolve_target`, refusing a mesh selection.
+
+        For the loads that integrate over elements.  They read the mesh
+        of geometric entities and do not read selections, whether node
+        sets or element sets (which do store connectivity).
+        """
+        dts = self._resolve_target(target, source=source,
+                                   expected_dim=expected_dim)
+        if dts and dts[0][0] == "__ms__":
+            _, dim, tag = dts[0]
+            raise ValueError(
+                f"Target {target!r} is a mesh selection. Line, surface "
+                f"and body loads (and normal magnitudes) do not read "
+                f"mesh selections, neither node sets nor element sets. "
+                f"Target a physical group, a label or a part. If "
+                f"{target!r} also names one of those, the selection "
+                f"shadows it: reach a physical group with pg={target!r} "
+                f"and a label with label={target!r}; for a part, rename "
+                f"the selection with g.mesh_selection.set_name({dim}, "
+                f"{tag}, ...). g.loads.point accepts a mesh selection."
+            )
+        return dts
+
     def _target_nodes(self, target, node_map, all_nodes,
                       source: str = "auto", *,
                       expected_dim: int | None = None) -> set[int]:
@@ -864,9 +909,7 @@ class LoadsComposite(_DeclarationsMixin):
 
     def _target_edges(self, target, source: str = "auto") -> list[tuple[int, int]]:
         """Resolve target to a list of (n1, n2) line edges."""
-        dts = self._resolve_target(target, source=source, expected_dim=1)
-        if dts and dts[0][0] == "__ms__":
-            return []  # mesh selections don't expose edge connectivity
+        dts = self._resolve_entities(target, source=source, expected_dim=1)
         import gmsh
         from apeGmsh.mesh._element_types import element_topology
         edges: list[tuple[int, int]] = []
@@ -889,9 +932,7 @@ class LoadsComposite(_DeclarationsMixin):
 
     def _target_faces(self, target, source: str = "auto") -> list[list[int]]:
         """Resolve target to a list of node-id lists (one per face element)."""
-        dts = self._resolve_target(target, source=source, expected_dim=2)
-        if dts and dts[0][0] == "__ms__":
-            return []
+        dts = self._resolve_entities(target, source=source, expected_dim=2)
         import gmsh
         from apeGmsh.mesh._element_types import element_topology
         faces: list[list[int]] = []
@@ -918,9 +959,7 @@ class LoadsComposite(_DeclarationsMixin):
         (line2) or 3 (line3) depending on the mesh order.  Used for the
         consistent-reduction path where midside nodes participate.
         """
-        dts = self._resolve_target(target, source=source, expected_dim=1)
-        if dts and dts[0][0] == "__ms__":
-            return []
+        dts = self._resolve_entities(target, source=source, expected_dim=1)
         import gmsh
         from apeGmsh.mesh._element_types import element_topology
         edges: list[list[int]] = []
@@ -948,9 +987,7 @@ class LoadsComposite(_DeclarationsMixin):
         for tri3/quad4/tri6/quad8/quad9.  Used for the
         consistent-reduction path.
         """
-        dts = self._resolve_target(target, source=source, expected_dim=2)
-        if dts and dts[0][0] == "__ms__":
-            return []
+        dts = self._resolve_entities(target, source=source, expected_dim=2)
         import gmsh
         from apeGmsh.mesh._element_types import element_topology
         faces: list[list[int]] = []
@@ -1095,6 +1132,163 @@ class LoadsComposite(_DeclarationsMixin):
 
         return outwards
 
+    def _pressure_outwards(self, resolver, defn) -> list[np.ndarray] | None:
+        """Unit normal of each target face that ``+P`` pushes against.
+
+        A target is *clear* when every face has an analysed solid behind
+        it, on one side only, and no two neighbouring faces are pushed from
+        opposite sides.  Its normals point away from those solids.  Any
+        other target keeps the normals it always had:
+        :meth:`_face_outward_normals` for the tributary reduction, and the
+        connectivity (``None``) for the consistent one.  A
+        :class:`PressureDirectionWarning` says so, except for a shell with
+        no solid behind it whose faces are all pushed the same way.
+
+        The autosave of ``end()`` takes every dimension, so a shell model
+        cut from CAD volumes has solids there that were not analysed.  It
+        does not warn about a pressure that an extraction of the user has
+        already resolved.
+        """
+        faces = self._target_faces(
+            defn.target, source=getattr(defn, "target_source", "auto"))
+        vector_areas, normals, sides = self._solid_sides(
+            faces, resolver.elem_tags)
+        n_both = sum(len(s) == 2 for s in sides)
+        n_none = sum(not s for s in sides)
+
+        if not n_both and not n_none:
+            outwards = [n * s for n, (s,) in zip(normals, sides)]
+            n_solids_turn = self._n_opposed(faces, vector_areas, outwards)
+            if not n_solids_turn:
+                self._direction_said.append((defn, None))
+                return outwards
+
+        used = (self._face_outward_normals(faces)
+                if defn.reduction == "tributary" else None)
+        n_turn = self._n_opposed(faces, vector_areas, used)
+
+        why = []
+        if n_both:
+            why.append(f"{n_both} have a solid on both sides")
+        if 0 < n_none < len(faces):
+            why.append(f"{n_none} have no solid behind them, and others do")
+        if n_turn:
+            why.append(f"{n_turn} are pushed from the opposite side to a "
+                       f"neighbouring face, so the load partly cancels")
+        elif not n_both and not n_none:
+            why.append(f"{n_solids_turn} have their solid on the opposite "
+                       f"side to that of a neighbouring face")
+        text = None
+        if why:
+            named = f" {defn.name!r}" if defn.name else ""
+            text = (
+                f"surface.pressure{named} of magnitude {defn.magnitude} on "
+                f"target {defn.target!r} in case {defn.pattern!r} "
+                f"({defn.reduction} reduction): the direction is not clear. "
+                f"Of its {len(faces)} faces, {'; '.join(why)}. The load is "
+                f"applied with the same result as in earlier versions. Check "
+                f"the direction of its resultant. If the target is flat, "
+                f"g.loads.surface.traction on the same target, with "
+                f"vector=(tx, ty, tz), lets you give the direction.")
+            said = [t for d, t in self._direction_said if d is defn]
+            if text not in said and not (said and self._parent._autosaving):
+                import warnings
+                # user -> get_fem_data -> from_gmsh -> _from_gmsh -> resolve
+                # -> _resolve_surface_* -> here
+                warnings.warn(text, PressureDirectionWarning, stacklevel=7)
+        self._direction_said.append((defn, text))
+        return used
+
+    @staticmethod
+    def _solid_sides(faces, elem_tags):
+        """Which sides of each corner-node face have a solid.
+
+        A solid is behind a face when one of the element's own faces has
+        all its corners among the corners of that face.  Three shared
+        corners are not enough: at a crack front, the hexahedron across the
+        crack has them.  *elem_tags* are the elements of the FEMData being
+        built; ``None`` stands for the whole mesh.
+
+        Returns the vector areas along the connectivity, the unit normals
+        of :meth:`_face_outward_normals`, and per face the set of signs
+        that turn that normal away from a solid: empty, ``{1.0}``,
+        ``{-1.0}`` or both.
+        """
+        import gmsh
+
+        tags, xyz, _ = gmsh.model.mesh.getNodes()
+        size = int(max(tags, default=0)) + 1
+        pos = np.zeros((size, 3))
+        pos[np.asarray(tags, dtype=np.int64)] = np.reshape(xyz, (-1, 3))
+
+        loaded = np.zeros(size, dtype=bool)
+        vector_areas, normals = [], []
+        sides: list[set[float]] = [set() for _ in faces]
+        # corners of a face, or of half of a quad -> the faces they lie on
+        users: dict[frozenset[int], list[int]] = {}
+        for k, face in enumerate(faces):
+            loaded[face] = True
+            corners = frozenset(face)
+            for part in {corners} | {corners - {n} for n in face
+                                     if len(corners) == 4}:
+                users.setdefault(part, []).append(k)
+            p = pos[face]
+            fan = np.cross(p[1:-1] - p[0], p[2:] - p[0])
+            vector_areas.append(0.5 * fan.sum(axis=0))
+            length = float(np.linalg.norm(fan[0]))
+            normals.append(fan[0] / length if length > 1e-12
+                           else np.array([0.0, 0.0, 1.0]))
+
+        for etype in gmsh.model.mesh.getElementTypes(3):
+            _, _, _, npe, _, n_corner = (
+                gmsh.model.mesh.getElementProperties(etype))
+            etags, conn = gmsh.model.mesh.getElementsByType(etype)
+            analysed = (np.ones(len(etags), dtype=bool) if elem_tags is None
+                        else np.isin(etags, elem_tags))
+            solids = np.reshape(conn, (-1, npe))[:, :n_corner].astype(np.int64)
+            for n in (3, 4):
+                own = np.reshape(
+                    gmsh.model.mesh.getElementFaceNodes(
+                        etype, n, primary=True), (-1, n)).astype(np.int64)
+                if not len(own):
+                    continue
+                per = len(own) // len(solids)
+                hits = np.flatnonzero(
+                    loaded[own].all(axis=1) & np.repeat(analysed, per))
+                for i in hits:
+                    for k in users.get(frozenset(own[i].tolist()), ()):
+                        p0 = pos[faces[k][0]]
+                        away = ((pos[own[i]] - p0).mean(axis=0)
+                                - (pos[solids[i // per]] - p0).mean(axis=0))
+                        sides[k].add(
+                            1.0 if float(normals[k] @ away) >= 0.0 else -1.0)
+        return vector_areas, normals, sides
+
+    @staticmethod
+    def _n_opposed(faces, vector_areas, outwards) -> int:
+        """How many faces are pushed from the opposite side to a neighbour.
+
+        Neighbours share an edge that exactly two of *faces* use, other
+        than one face that the target names twice.  They run
+        through it in opposite directions when their connectivity normals
+        are on the same side of the surface, also around a fold such as a
+        crack front.  *outwards* ``None`` is the connectivity.
+        """
+        along = [outwards is None or float(a @ outwards[k]) >= 0.0
+                 for k, a in enumerate(vector_areas)]
+        edges: dict[tuple[int, int], list[tuple[int, bool]]] = {}
+        for k, face in enumerate(faces):
+            for a, b in zip(face, face[1:] + face[:1]):
+                edges.setdefault((min(a, b), max(a, b)), []).append(
+                    (k, (a < b) == along[k]))
+        opposed: set[int] = set()
+        for pair in edges.values():
+            if len(pair) == 2 and pair[0][1] == pair[1][1]:
+                i, j = pair[0][0], pair[1][0]
+                if set(faces[i]) != set(faces[j]):
+                    opposed.update((i, j))
+        return len(opposed)
+
     def _target_elements(self, target, source: str = "auto"):
         """Resolve *target* to ``(element_ids, connectivity_rows, dim)``.
 
@@ -1105,9 +1299,7 @@ class LoadsComposite(_DeclarationsMixin):
         per-volume (3D) or per-area (2D); a 3D target therefore keeps
         the volume path unchanged.
         """
-        dts = self._resolve_target(target, source=source, expected_dim=None)
-        if dts and dts[0][0] == "__ms__":
-            return [], [], None
+        dts = self._resolve_entities(target, source=source, expected_dim=None)
         cont = sorted({d for d, _ in dts if d in (2, 3)})
         if not cont:
             found = sorted({d for d, _ in dts})
@@ -1452,9 +1644,7 @@ class LoadsComposite(_DeclarationsMixin):
         """
         import gmsh
         from apeGmsh.mesh._element_types import element_topology
-        dts = self._resolve_target(defn.target, source=src, expected_dim=1)
-        if dts and dts[0] and dts[0][0] == "__ms__":
-            return
+        dts = self._resolve_entities(defn.target, source=src, expected_dim=1)
         for d, t in dts:
             if d != 1:
                 continue
@@ -1552,7 +1742,6 @@ class LoadsComposite(_DeclarationsMixin):
         ``(node_seq, dvec, scalar_fn)`` so the resolver can Gauss-sample
         the field rather than use a single midpoint value.
         """
-        from .._kernel.resolvers._load_resolver import _direction_vec
         dvec = _direction_vec(defn.direction)
         mag_fn = (lambda p: self._eval_magnitude(defn.magnitude, p))
         items: list = []
@@ -1572,7 +1761,6 @@ class LoadsComposite(_DeclarationsMixin):
     def _resolve_line_element(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')
         if callable(defn.magnitude) and defn.q_xyz is None:
-            from .._kernel.resolvers._load_resolver import _direction_vec
             dvec = _direction_vec(defn.direction)
             items: list = []
             for eid, _row, _nf, _nl, p1, p2, _ct in \
@@ -1583,7 +1771,7 @@ class LoadsComposite(_DeclarationsMixin):
                 items.append(
                     (eid, (float(q[0]), float(q[1]), float(q[2]))))
             return resolver.resolve_line_element_varying(defn, items)
-        dts = self._resolve_target(defn.target, source=src, expected_dim=1)
+        dts = self._resolve_entities(defn.target, source=src, expected_dim=1)
         import gmsh
         eids: list[int] = []
         for d, t in dts:
@@ -1604,7 +1792,7 @@ class LoadsComposite(_DeclarationsMixin):
         # projects against the (sign-independent) connectivity normal in
         # the resolver, and traction is orientation-free.
         outwards = (
-            self._face_outward_normals(faces)
+            self._pressure_outwards(resolver, defn)
             if defn.mode == "pressure" else None
         )
         return resolver.resolve_surface_tributary(
@@ -1614,11 +1802,17 @@ class LoadsComposite(_DeclarationsMixin):
     def _resolve_surface_consistent(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')
         faces = self._target_faces_full(defn.target, source=src)
-        return resolver.resolve_surface_consistent(defn, faces)
+        outwards = (
+            self._pressure_outwards(resolver, defn)
+            if defn.mode == "pressure" else None
+        )
+        return resolver.resolve_surface_consistent(
+            defn, faces, outwards=outwards,
+        )
 
     def _resolve_surface_element(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')
-        dts = self._resolve_target(defn.target, source=src, expected_dim=2)
+        dts = self._resolve_entities(defn.target, source=src, expected_dim=2)
         import gmsh
         eids: list[int] = []
         for d, t in dts:
@@ -1832,9 +2026,27 @@ class _SurfaceLoads:
                  basis="lagrange", name=None) -> SurfaceLoadDef:
         """Scalar pressure normal to each face.
 
-        Positive ``magnitude`` pushes *into* the face (opposite the
-        outward normal).  The normal is computed from the mesh at
-        resolution time.
+        Positive ``magnitude`` pushes into the solid behind the face, in
+        both reductions.  The mesh gives the side at resolution time.
+
+        The direction is not clear when a face has a solid on both sides,
+        when only some of the faces have a solid behind them, or when
+        neighbouring faces are pushed from opposite sides (shells whose
+        normals disagree, for example).  The load is then applied with
+        the direction it always had, which depends on the mesh, and a
+        :class:`PressureDirectionWarning` asks you to check the resultant.
+        For a flat target, :meth:`traction` takes the direction from its
+        vector.
+
+        Only the solids in the analysis count.  A shell with none behind it
+        is pushed against the normal of its elements, with one exception:
+        if the shell is a face of a CAD volume that is meshed but not
+        analysed (``get_fem_data(dim=2)``), the tributary reduction pushes
+        into that volume.  The two reductions can then have opposite signs,
+        without a warning.
+
+        This holds for the nodal form.  ``target_form="element"`` records
+        the magnitude on each face element and does not look at the solids.
 
         With ``reduction="consistent"``, ``basis`` selects the shape
         functions the pressure is integrated against (ADR 0091): pass

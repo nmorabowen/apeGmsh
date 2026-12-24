@@ -14,7 +14,7 @@ import unittest
 import numpy as np
 import pytest
 
-from apeGmsh.core.constraints.defs import (
+from apeGmsh.core.constraints import (
     DistributingCouplingDef,
     EmbeddedDef,
     EqualDOFDef,
@@ -166,7 +166,7 @@ class TestRigidBodyAsElementDef(unittest.TestCase):
 class TestResolveEqualDOFMixed(unittest.TestCase):
 
     def test_carries_separate_retained_and_constrained_dofs(self):
-        from apeGmsh.core.constraints.defs import EqualDOFMixedDef
+        from apeGmsh.core.constraints import EqualDOFMixedDef
 
         # Two co-located pairs; tie master ux→slave rz and master uy→slave uy.
         coords = {
@@ -192,7 +192,7 @@ class TestResolveEqualDOFMixed(unittest.TestCase):
             self.assertEqual(rec.dofs, [6, 2])          # constrained (CDOF)
 
     def test_tolerance_excludes_far_nodes(self):
-        from apeGmsh.core.constraints.defs import EqualDOFMixedDef
+        from apeGmsh.core.constraints import EqualDOFMixedDef
 
         coords = {1: (0, 0, 0), 11: (0, 0, 0), 12: (5, 0, 0)}
         r = _make_resolver(coords)
@@ -204,7 +204,7 @@ class TestResolveEqualDOFMixed(unittest.TestCase):
         self.assertEqual({rec.slave_node for rec in records}, {11})
 
     def test_empty_inputs(self):
-        from apeGmsh.core.constraints.defs import EqualDOFMixedDef
+        from apeGmsh.core.constraints import EqualDOFMixedDef
 
         r = _make_resolver({1: (0, 0, 0)})
         defn = EqualDOFMixedDef(
@@ -891,6 +891,32 @@ class TestResolveEmbedded(unittest.TestCase):
         self.assertEqual(records[0].master_nodes, [2, 4, 3])
         # Weights must be non-negative (point is inside).
         self.assertTrue((records[0].weights >= -1e-12).all())
+
+    def test_elongated_tri3_host_picks_the_nearest_containing_wall(self):
+        # Two parallel walls, z = 5 (listed first) and z = 0, each 40
+        # rows of 100 x 1 quads split in two. The node sits 0.5 off the
+        # z = 0 wall, inside a triangle whose centroid is not among the
+        # 16 nearest; the same triangle of the other wall also contains
+        # its projection.
+        coords: dict[int, tuple[float, float, float]] = {}
+        host = []
+        for z in (5.0, 0.0):
+            for row in range(41):
+                coords[len(coords) + 1] = (0.0, float(row), z)
+                coords[len(coords) + 1] = (100.0, float(row), z)
+            base = len(coords) - 82
+            for row in range(40):
+                a, b, d, c = (base + 2 * row + k for k in (1, 2, 3, 4))
+                host += [[a, b, c], [a, c, d]]
+        coords[999] = (1.0, 20.005, 0.5)
+        r = _make_resolver(coords)
+        records = r.resolve_embedded(
+            EmbeddedDef(master_label="h", slave_label="e"),
+            np.array(host, dtype=int), {999})
+        self.assertEqual(len(records), 1)
+        corners = np.array([coords[n] for n in records[0].master_nodes])
+        np.testing.assert_allclose(
+            records[0].weights @ corners, [1.0, 20.005, 0.0], atol=1e-9)
 
 
 # ---------------------------------------------------------------------

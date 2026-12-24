@@ -3,6 +3,7 @@
 // panels import it from there. A slice file imports sibling files, never the barrel.
 
 import type { Field } from "../../chain/resolve.ts";
+import type { BuildingState } from "./building.ts";
 import type { Definitions, NeutralLoads, OpsFamily, Param, SectionProfile, SequenceZone } from "../../model/types.ts";
 
 /**
@@ -168,6 +169,11 @@ export interface ArtifactInfo {
   error: string | null;
   /** the file changed on disk after it was read (fileChanged); the effects reload it */
   stale: boolean;
+  /**
+   * A read of this path is asked for (`fileOpened`) and has not landed: what a re-read of the same path says, where `status`
+   * stays `ready` and the data read is kept until the new read lands. The results read is a job over it (ADR 0145 S9j).
+   */
+  reading?: boolean;
   sizeBytes: number;
   readMs: number;
   zones: Record<string, ZoneStatus>;
@@ -256,6 +262,14 @@ export interface MeshInfo {
    * was built without it, and then the cut face says so instead of a cap.
    */
   nodes?: { ids: BlobRef; xyz: BlobRef };
+  /**
+   * `/opensees/geometry_nodes` (opensees 2.41.0): the mesh nodes the deck
+   * does not declare, put with `nodes` (state/geometryNodes.ts places them in
+   * the deformed shape): `tags` and `diaphragm` (f64, one per node), and each
+   * rigid diaphragm's plane axis and nodes (master first). Absent when the
+   * file lists none.
+   */
+  geometryNodes?: { tags: BlobRef; diaphragm: BlobRef; diaphragms: { perp: 1 | 2 | 3; nodes: BlobRef }[] };
   /** 3-D cross-section prism extrusion and rigid joint-offset geometry blobs for 1-D frame elements. */
   frameExtrusion?: FrameExtrusionBlobs;
   /**
@@ -403,6 +417,8 @@ export interface ModelLoad {
   /** neutral `/loads/{nodal,element,sp}/{case}` tables; null when the file has none */
   neutralLoads?: NeutralLoads | null;
   sequence: SequenceZone;
+  /** ADR 0143: the `/building` slice derived from the zone (state/building.ts) */
+  building: BuildingState;
   lineage: Lineage | null;
   stageElements: StageElements;
   /** V4d: the model's spatial dimension; absent means not read (nothing is taken to be 2-D) */
@@ -415,4 +431,12 @@ export interface ModelLoad {
 export interface GeometryLoad {
   info: ArtifactInfo;
   geometry: GeometryInfo;
+}
+
+/** #3471: a layer that is not drawn because drawing it threw (renderer/layers/registry.ts). */
+export interface LayerFailure {
+  /** what the user calls it */
+  readonly layer: string;
+  /** the error's message */
+  readonly why: string;
 }

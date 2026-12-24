@@ -10,7 +10,11 @@ description: >-
 model: opus
 effort: high
 isolation: worktree
+skills:
+  - apegmsh-helper
 ---
+
+If the slice writes or reviews code that USES apeGmsh (a model script, an example, a docs snippet), the `apegmsh-helper` skill is preloaded: follow it (`skills/apegmsh/SKILL.md`). Models that will be analysed go through `apeSees(fem)`, and apeGmshViewer is the only viewer.
 
 You are a program worker for **semantic** slices. The slice card is your
 contract.

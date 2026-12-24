@@ -2,7 +2,7 @@
 
 ``make_demo_results()`` (also :meth:`Results.demo`) builds a small
 cantilever-column model and a synthetic pushover so the viewer
-(:meth:`Results.show_web`, :meth:`Results.viewer`) and the docs/tests
+(:meth:`Results.viewer`), the stills and the docs/tests
 have *something* to render without the caller supplying an ``.mpco`` +
 ``model.h5`` pair.
 
@@ -57,8 +57,7 @@ def make_demo_results(
     n_elements
         Number of line elements along the column (more = smoother bend).
     n_steps
-        Number of pushover steps; the step slider in
-        :meth:`Results.show_web` spans ``0 .. n_steps - 1``.
+        Number of pushover steps (``0 .. n_steps - 1``).
     tip_drift
         Final lateral tip displacement (along ``+x``) at the last step.
     path
@@ -70,12 +69,8 @@ def make_demo_results(
     -------
     Results
         :meth:`Results.from_ladruno` of ``demo_results.ladruno``, bound to
-        ``demo_model.h5`` (``model_h5=``); ``.show_web()`` /
-        ``.viewer()`` render it immediately. Turn deformation on for the
-        boot geometry (Geometry settings → Deformation, or
-        ``geometries.set_deformation(geom_id, enabled=True,
-        field="displacement", scale=1.0)``) to see the bend animate
-        across steps; add a reference ghost for an undeformed overlay.
+        ``demo_model.h5`` (``model_h5=``); ``.viewer()`` opens it in
+        apeGmshViewer and ``.render(path)`` draws a still.
     """
     if n_elements < 1:
         raise ValueError("n_elements must be >= 1")

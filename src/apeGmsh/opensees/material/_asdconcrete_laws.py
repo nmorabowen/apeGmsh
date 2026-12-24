@@ -208,9 +208,8 @@ def fib_mc2010_concrete_params(
       at 2.8 per mille: EN 1992-1-1 Table 3.1; floored at ``1.6 fc/E`` so the
       pre-peak branch stays above the elastic line.
     * ``Df = 0.85``, ``hardening = (0.3, 0.01)``, ``As = 15``: the CDPM2
-      calibration of Grassl et al. (2013). These are **not** the fork's
-      constructor defaults (``Df = 1.0``, ``Hp = 0.5``); LadrunoConcrete3D
-      always emits ``-Df`` / ``-hardening`` so the deck runs these values.
+      calibration of Grassl et al. (2013). ``Df`` and ``hardening`` equal
+      the fork's parser defaults; ``As`` does not (the fork's is 2.0).
 
     ``units`` is an explicit preset from :data:`UNIT_PRESETS`; nothing is
     inferred from the magnitude of ``fc``.

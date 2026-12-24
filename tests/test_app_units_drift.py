@@ -15,7 +15,7 @@ from apeGmsh.units import UNIT_SYSTEM_IDS, UNIT_SYSTEMS, UnitSystemSpec
 
 UNITS_TS = (
     Path(__file__).resolve().parents[1]
-    / "apeGmshViewer" / "src" / "state" / "units.ts"
+    / "apeGmshViewer" / "src" / "schema" / "units.ts"
 )
 
 _IDS_RE = re.compile(

@@ -5,11 +5,9 @@
 import type { ContourCmap, ContourRange, ContourScan } from "./contour.ts";
 import type { DeclPath } from "./model.ts";
 
-export const LINE_STATION_COMPONENTS = [
-  "N", "Vy", "Vz", "T", "My", "Mz",
-  "eps", "gammaY", "gammaZ", "theta", "kappaY", "kappaZ",
-] as const;
-export type LineStationComponent = (typeof LINE_STATION_COMPONENTS)[number];
+// The one copy is src/schema/lineStation.ts (VR3-e, #3190).
+import type { LineStationComponent } from "../../schema/lineStation.ts";
+export { LINE_STATION_COMPONENTS, type LineStationComponent } from "../../schema/lineStation.ts";
 
 export type LineDiagramCmap = "sign" | ContourCmap;
 export type LineDiagramPlane = "local" | "screen";
@@ -121,7 +119,12 @@ export interface LineDiagramState {
   flipSign: boolean | null;
   range: ContourRange;
   fixed: { min: number; max: number } | null;
-  stepRange: { key: string; min: number | null; max: number | null } | null;
+  /**
+   * The range measured for the step on screen. `key` is the step's; `context` (ADR 0145 S9e) is the full key it was measured
+   * on (the step, the plane, the deformed shape, the beams drawn, the colour range ...), the line range job's status key;
+   * `error` is why measuring it threw, with no range.
+   */
+  stepRange: { key: string; min: number | null; max: number | null; context?: string; error?: string } | null;
   scan: ContourScan | null;
   notice: string | null;
   /** Drawn 1-D beam spans for the current step (plain data). */

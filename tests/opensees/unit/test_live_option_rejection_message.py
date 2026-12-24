@@ -158,6 +158,9 @@ PIN_REJECTIONS = [
      "WARNING element LadrunoMembrane 5: unknown option '-foo'\n"),
     ("LadrunoKinematicCoupling",
      "WARNING LadrunoKinematicCoupling: unknown option '-foo'\n"),
+    # OPS_LadrunoAEMInterface2D.cpp, for one: ``-gridShear`` before OpenSees#1430.
+    ("LadrunoAEMInterface2D",
+     "WARNING LadrunoAEMInterface2D 5: unknown option '-foo'\n"),
 ]
 
 

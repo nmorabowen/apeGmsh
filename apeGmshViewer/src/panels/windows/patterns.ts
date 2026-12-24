@@ -22,7 +22,7 @@ import { archivedSamples, sampleSeries, seriesSvg, type SeriesPlot } from "./plo
 import type { WindowView } from "./view.ts";
 
 /** A referenced declaration: its key, and whether go-to-source can reach it (else why not). */
-export interface RefLink {
+interface RefLink {
   key: string;
   /** the declaration's handle: its name, or the key after `opensees/<family>/` */
   label: string;
@@ -32,14 +32,14 @@ export interface RefLink {
 }
 
 /** One parameter of a declaration, by field name. */
-export interface ParamLine {
+interface ParamLine {
   field: string;
   text: string;
   /** set when the value is a `{$decl}` ref */
   ref: RefLink | null;
 }
 
-export interface PatternCard {
+interface PatternCard {
   h5: string;
   /** the stage that adds the pattern (`stage 0 · gravity`), or `global` */
   stage: string;
@@ -65,7 +65,7 @@ export interface PatternCard {
   paramsNote: string | null;
 }
 
-export interface SeriesCard {
+interface SeriesCard {
   h5: string;
   title: string;
   self: RefLink | null;
@@ -79,7 +79,7 @@ export interface SeriesCard {
   usedBy: string[];
 }
 
-export interface PatternsModel {
+interface PatternsModel {
   /** a sentence when there is nothing (or something missing) to say why */
   note: string | null;
   sections: { name: string; patterns: PatternCard[] }[];
@@ -87,7 +87,7 @@ export interface PatternsModel {
 }
 
 /** The handle of a declaration key: `opensees/pattern/#1` -> `#1`, `opensees/timeSeries/support:gravity/hold` -> `support:gravity/hold`. */
-export const handleOf = (key: string): string => key.split("/").slice(2).join("/") || key;
+const handleOf = (key: string): string => key.split("/").slice(2).join("/") || key;
 
 function refOf(s: State, defs: Definitions, key: string): RefLink {
   const rec = defs.decls?.records.find((r) => r.key === key);

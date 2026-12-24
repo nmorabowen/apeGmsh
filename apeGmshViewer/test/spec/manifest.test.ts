@@ -17,9 +17,11 @@ import { manifestEntry, refusedEntry, type ManifestEntry } from "../../src/spec/
 import { validateSpec, type SpecShot } from "../../src/spec/spec.ts";
 import { viewVerdict } from "../../src/spec/verdict.ts";
 import { takeShots, type RenderDeps } from "../../src/renderer/agentRender.ts";
+import { meshFemIds } from "../../src/state/contour.ts";
 import { autoDeformScale } from "../../src/state/deform.ts";
 import { deformView } from "../../src/state/selectors.ts";
 import { opened, until } from "../contour/harness.ts";
+import { deactivated } from "./deactivated.ts";
 import { caseShot, ORACLE, sameAsOracle } from "./manifestOracle.ts";
 
 const fx = (name: string) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
@@ -164,6 +166,7 @@ test("G3: the render mode draws a shot with no deform scale at the auto scale, a
   const frame = globalThis.requestAnimationFrame;
   globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => setTimeout(() => cb(0), 0)) as unknown as typeof requestAnimationFrame;
   const canvas = { width: 640, height: 480, getBoundingClientRect: () => ({ x: 0, y: 0, width: 640, height: 480 }) };
+  const failures: { layer: string; why: string }[] = [];
   const deps = {
     store: h.store,
     blobs: h.blobs,
@@ -171,6 +174,7 @@ test("G3: the render mode draws a shot with no deform scale at the auto scale, a
     viewport: {
       renderer: { domElement: canvas },
       camera: {},
+      layers: { failures },
       renderNow: () => {},
       currentPose: () => ({ eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1] }),
       // The viewport applies the displacement on hand at the state's scale (renderer/agentRender.ts `deformOnScreen`).
@@ -180,7 +184,7 @@ test("G3: the render mode draws a shot with no deform scale at the auto scale, a
     },
     bridge: { renderCapture: async (name: string) => ({ path: name, width: 640, height: 480 }) },
     layout: { apply: () => {}, inLayout: () => [] },
-    combination: () => null,
+    columns: () => ({ combination: null, userResult: null, difference: null }),
   } as unknown as RenderDeps;
   try {
     const v = validateSpec({ spec: "apegmsh-view/1", files: { model: "m.h5" }, size: [640, 480], shots: [{ name: "big", stage: "erect", step: 1, deform: { scale: 10 } }, { name: "auto", stage: "erect", step: 1, deform: {} }] });
@@ -191,6 +195,11 @@ test("G3: the render mode draws a shot with no deform scale at the auto scale, a
     assert.ok(d?.state === "ready");
     assert.equal(d.scale_auto, true, "the manifest says the scale was automatic");
     assert.ok(Math.abs(d.scale - PY_AUTO_ERECT_1) <= 1e-12 * PY_AUTO_ERECT_1, `drawn at ${d.scale}; Python's auto scale is ${PY_AUTO_ERECT_1}`);
+    // #3471: a layer that is not drawn refuses the shot.
+    failures.push({ layer: "hinges", why: "planted" });
+    const [without] = await takeShots(deps, v.spec, describeSet(h.store.get(), []), null);
+    assert.equal(without!.entry.status, "refused");
+    assert.match(without!.entry.reason!, /hinges \(planted\)/);
   } finally {
     globalThis.requestAnimationFrame = frame;
   }
@@ -249,7 +258,7 @@ test("INV-6: a section plane cutting the view: `drawn` is null with its reason, 
   const k = manifestEntry(h.store.get(), inputs).contour;
   assert.ok(k?.drawn);
   assert.equal(k.extrema.drawn, null, "no number from a part the still has cut away stands as drawn");
-  assert.match(k.extrema.drawn_reason!, /section planes are cutting/);
+  assert.match(k.extrema.drawn_reason!, /section planes or a building view's cut are cutting/);
   assert.deepEqual(k.extrema.recorded, whole.extrema.recorded, "the recorded field does not depend on the cut");
   assert.match(k.no_data.limit!, /counted before the section planes/);
   assert.equal(k.no_data.count, whole.no_data.count);
@@ -309,7 +318,7 @@ test("INV-6: a shot that throws is refused and the run reaches its manifest, so 
     store: h.store,
     blobs: h.blobs,
     effects: h.effects,
-    viewport: { renderer: { domElement: canvas }, camera: {}, renderNow: () => {}, currentPose: () => ({ eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1] }) },
+    viewport: { renderer: { domElement: canvas }, camera: {}, layers: { failures: [] }, renderNow: () => {}, currentPose: () => ({ eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1] }) },
     bridge: { renderCapture: async (name: string) => (written.push(name), { path: name, width: 640, height: 480 }) },
     layout: {
       apply: () => {
@@ -321,7 +330,7 @@ test("INV-6: a shot that throws is refused and the run reaches its manifest, so 
       inLayout: () => [],
     },
     // VU7b-2: the User Combination column on screen; none here.
-    combination: () => null,
+    columns: () => ({ combination: null, userResult: null, difference: null }),
   } as unknown as RenderDeps;
   let boomed = false;
   try {
@@ -379,3 +388,56 @@ test("VF #2940 (#2924 item 2): a gauss_node shot on a group with no natural coor
     h.host.close();
   }
 });
+
+// #3408: a step that deactivates elements (`ON_ELEMENTS/ACTIVE`): the manifest measures what the mesh still draws.
+for (const name of ["nodal_axis", "element_mean"]) {
+  test(`#3408: ${name} on a step that deactivates elements states the values of SceneInputs.drawn only`, async () => {
+    const c = ORACLE.cases.find((x) => x.name === name)!;
+    const h = await setOf(c.set);
+    const shot = shotOf(caseShot(c));
+    const { entry } = await entryOf(h, shot);
+    const whole = entry.contour;
+    assert.ok(whole?.drawn);
+    const s = h.store.get();
+    const step = h.effects.currentStep()!;
+    const at = (dead: (femId: number) => boolean) => {
+      const off = deactivated(s, h.blobs, step, dead);
+      const k = manifestEntry(s, { shot, png: "s.png", image: [1, 1], camera: entry.camera!, layout: null, blobs: h.blobs, step: off.step }).contour;
+      assert.ok(k?.drawn, JSON.stringify(k));
+      return { ...off, k };
+    };
+    // Deactivate the element (a nodal field: every element of the node) holding the drawn maximum.
+    const max = whole.extrema.drawn!.max;
+    const holders = new Set<number>();
+    if (max.element !== null) holders.add(max.element);
+    else {
+      const mesh = s.mesh!;
+      const femIds = meshFemIds(mesh.elements, s.decls);
+      for (const [per, vertices, owner] of [
+        [2, h.blobs.get(mesh.vertexNodes.line), h.blobs.i32(mesh.lineElement)],
+        [3, h.blobs.get(mesh.vertexNodes.tri), h.blobs.i32(mesh.triElement)],
+      ] as const) {
+        for (let k = 0; k < vertices.length; k++) if (vertices[k] === max.node) holders.add(femIds[owner[Math.floor(k / per)]!]!);
+      }
+    }
+    const part = at((id) => holders.has(id));
+    assert.ok(part.elements.size > 0, "some elements are still drawn");
+    assert.equal(part.k.no_data.of, part.k.no_data.kind === "nodes" ? part.nodes.size : part.elements.size);
+    const drawn = part.k.extrema.drawn!;
+    if (part.k.no_data.kind === "cells") {
+      for (const end of [drawn.min, drawn.max]) assert.ok(part.elements.has(end.element!), `element ${end.element} is not drawn`);
+      assert.notEqual(drawn.max.element, max.element);
+    } else {
+      const ids = h.blobs.get(s.results!.stages[entry.stage!.index]!.nodeIds!) as Float64Array;
+      const row = step.nodal[whole.component]!;
+      const values = [...ids.keys()].filter((i) => part.nodes.has(ids[i]!) && Number.isFinite(row[i]!)).map((i) => row[i]!);
+      assert.deepEqual([drawn.min.value, drawn.max.value], [Math.min(...values), Math.max(...values)]);
+      assert.notEqual(drawn.max.node, max.node);
+    }
+    assert.deepEqual(part.k.extrema.recorded, whole.extrema.recorded, "the recorded field does not depend on what is drawn");
+    // Every element deactivated: nothing is drawn.
+    const none = at(() => true);
+    assert.equal(none.k.extrema.drawn, null);
+    assert.equal(none.k.no_data.of, 0);
+  });
+}

@@ -236,6 +236,62 @@ small node numbers — call `g.mesh.partitioning.renumber(method="rcm")`
 reads what Gmsh hands it). Note: bandwidth is for dense 1-based tags,
 **not** solver bandwidth — OpenSees' numberer handles that.
 
+## `fem.building` — levels and grid lines (`g.building`, ADR 0143)
+
+`g.building` declares a building's level ladder and grid lines during the
+session. The next snapshot carries them as `fem.building`, which is a
+`BuildingRegistration` (`apeGmsh._kernel.building`) or `None` when nothing
+was declared. Both `fem.to_h5` and `apeSees(fem).h5` store it in the
+`/building` zone of `model.h5`, and `FEMData.from_h5` reads it back with the
+row order unchanged. Nothing here resolves against the mesh: it is a
+declaration, not a selection.
+
+```python
+# verified: tests/test_building_verb.py, tests/test_building_zone.py
+g.building.levels([0.0, 3.5, 7.0], names=["Base", "L1", "Roof"])  # once per session
+g.building.grid_lines(["A", "B", "C"], [0.0, 6.0, 12.0], family="letters",
+                      axis="x", extent=(-1.0, 13.0))   # x = 0, 6, 12, y from -1 to 13
+g.building.grid_lines(["S1", "S2"], [0.0, 5.0], family="skew",
+                      axis="x", extent=(0.0, 10.0), angle=30.0)  # skewed family
+g.building.grid("D", (0.0, 0.0), (12.0, 12.0), family="diag")  # one line, two plan points
+fem = g.mesh.queries.get_fem_data(dim=3)
+fem.building.names           # ('Base', 'L1', 'Roof')
+fem.building.tol             # resolved when the snapshot froze (below)
+```
+
+- **`grid_lines` is how a grid is read off a drawing.** It works in the plan
+  frame turned `angle` degrees about `+z` at `origin`. `axis="x"` puts line
+  `k` at `x' = offsets[k]`, drawn from `y' = extent[0]` to `extent[1]`, and
+  `axis="y"` swaps the roles. It stores plain `(p0, p1)` rows, as `grid`
+  would, so with `angle=30` the line `S1` above runs from `(0, 0)` to
+  `(-5, 8.66)`. It declares every line or none. `family` is required: a
+  reader steps through and labels lines by family.
+- **Refusals** are `BuildingError` with a `reason` (`levels-redeclared`,
+  `duplicate`, `levels-order`, `zero-length`, ...), the same reason a stored
+  zone would be refused with. A second `levels()` is refused, and
+  `g.building.clear()` forgets every declaration in a live session.
+- **`tol`** is `levels(..., tol=)`, or else `1e-6 * max(d, 1)`, where `d` is
+  the diagonal of the mesh's bounding box. It is resolved and stored when
+  the snapshot freezes, so the viewer and the story extractors read one
+  number. `up` is always `"+z"` in 1.0.
+- **What it moves.** The registration is not model content: `snapshot_id`,
+  `fem_hash` and the bridge's `model_hash` are the same with or without it,
+  and `fem.with_building(reg)` (or `None`) returns a copy with the same
+  `snapshot_id`. The artifact content hash does move, because the file's
+  `/building` zone changes, so a session that changes its registration
+  after the bridge wrote `model.h5` finds that file stale at `end()`.
+- **The viewer reads it.** apeGmshViewer reads `/building` when it opens
+  `model.h5` and keeps the levels, stories and grid families in its state.
+  A malformed zone is one banner, and the model still opens. The Building
+  card and the overlay that draw it are still to come, so nothing extra
+  shows on screen yet.
+- **Assembly carries the host's only.** A hosted `Assembly(host=fem)` keeps
+  the host's registration on `asm.fem()`. Each instance whose file carries
+  its own drops it, with one `ComposeDroppedStreamWarning` per instance,
+  and an assembly without a host carries none (`references/compose.md`).
+- **Older apeGmsh drops it.** A version before the zone existed rewrites a
+  file without `/building`; this is an accepted limit with no guard.
+
 ## Common traps (Part A)
 
 - `fem.elements.connectivity` raises `TypeError` on multi-type meshes.

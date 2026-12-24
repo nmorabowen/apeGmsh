@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { columnOf } from "../src/state/contour.ts";
-import { gaussBasePositions, gaussDisplacements, GaussLayoutBuilder } from "../src/state/gaussPoints.ts";
+import { shownRuleOf } from "../src/state/kernels/visible.ts";
+import { gaussBasePositions, GaussLayoutBuilder, layoutSlots, placeGauss, slotDisplacements, type GaussLayout } from "../src/state/gaussPoints.ts";
 import { Store } from "../src/state/store.ts";
 
 // A 2 x 1 quad (gmsh 3) on nodes 1-4, a beam (gmsh 1) on nodes 4-5, and a 10-node tet (gmsh 11, placed on its corners).
@@ -16,6 +17,9 @@ const cells: Record<string, { code: number; nodes: number[] }> = {
   "mesh/element/30": { code: 11, nodes: [1, 6, 7, 8, 0, 0, 0, 0, 0, 0] },
   "mesh/element/40": { code: 99, nodes: [1] },
 };
+/** Each point's displacement: where it is placed from the origin, at scale 1. */
+const moved = (layout: GaussLayout, rows: Parameters<typeof slotDisplacements>[0]): number[] =>
+  [...placeGauss(layout, layoutSlots(layout, columnOf(ids)), slotDisplacements(rows), 1, new Float32Array(3 * layout.count), new Float32Array(3 * layout.count))];
 const builder = (hidden: string[] = []) =>
   new GaussLayoutBuilder(
     (p) => cells[p] ?? null,
@@ -71,12 +75,11 @@ test("a point moves by the same weights over its corners' displacements, and sta
   b.add("mesh/element/20", [[0]]);
   b.add("mesh/element/10", [[0, 0]]);
   const layout = b.build();
-  const column = columnOf(ids);
   const ux = Float64Array.from([0, 0, 0, 2, 4, 0, 0, 0]);
   const zero = new Float64Array(8);
-  assert.deepEqual([...gaussDisplacements(layout, column, [ux, zero, null])], [3, 0, 0, 0.5, 0, 0]);
+  assert.deepEqual(moved(layout, [ux, zero, null]), [3, 0, 0, 0.5, 0, 0]);
   const withNaN = Float64Array.from([NaN, 0, 0, 2, 4, 0, 0, 0]);
-  assert.deepEqual([...gaussDisplacements(layout, column, [withNaN, zero, null])], [3, 0, 0, 0, 0, 0], "node 1 has none: the quad's point stays");
+  assert.deepEqual(moved(layout, [withNaN, zero, null]), [3, 0, 0, 0, 0, 0], "node 1 has none: the quad's point stays");
 });
 
 test("setGaussPoints and setGaussSize follow the node markers' size rules, separately from them", () => {
@@ -110,7 +113,7 @@ test("a staged model: elements the stage does not have get no point, interior so
       const eids = h.blobs.get(g.elementIds!) as Float64Array;
       const active = [...eids].filter((id) => !(s.decls[`mesh/element/${id}`]?.element?.metas ?? []).some((m) => tags.has(m.tag))).length;
       if (active === eids.length) continue;
-      const layout = gaussLayoutOf(s, h.blobs, null)!;
+      const layout = gaussLayoutOf(s, h.blobs, null, shownRuleOf(s))!;
       assert.equal(layout.count, active * g.nGauss, `stage ${stage}: one point per Gauss point of each active element only`);
       checked++;
     }
@@ -136,7 +139,7 @@ test("a beam's points shift to the clear span between its joint offsets; the shi
   const p = gaussBasePositions(layout, ids, xyz);
   assert.deepEqual([...p], [0, 1, 0.5, 0, 1, 1.75, 0, 1, 3], "node 4 at z 0 + 0.5, node 5 at z 4 - 1, mid-span between them");
   const zero = new Float64Array(8);
-  assert.deepEqual([...gaussDisplacements(layout, columnOf(ids), [zero, zero, null])], new Array(9).fill(0));
+  assert.deepEqual(moved(layout, [zero, zero, null]), new Array(9).fill(0));
 });
 
 test("dropUnplaced: a point whose corner is not in the node table is dropped and counted, never drawn at NaN", async () => {
@@ -164,4 +167,32 @@ test("gaussMeasured: the Display row lists what the viewport could not place, by
     "Beam stations not read: boom",
   ]);
   assert.throws(() => reduce(s, { type: "gaussMeasured", stage: "st", count: -1, refused: [], notes: [] }), RangeError);
+});
+
+test("hiding an interior solid element (no primitive of its own) is a new drawn set: the shown rule is compared, not only the maps (ADR 0145 S3)", async () => {
+  const { gaussLayoutOf } = await import("../src/state/gaussPoints.ts");
+  const { nextSceneInputs, noHeldSources } = await import("../src/renderer/sceneInputs.ts");
+  const { opened, STAGED } = await import("./contour/harness.ts");
+  const { fileURLToPath } = await import("node:url");
+  const h = await opened(STAGED, fileURLToPath(new URL("../fixtures/elem_staged.results.h5", import.meta.url)));
+  try {
+    h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
+    const s0 = h.store.get();
+    const x0 = nextSceneInputs(null, s0, h.blobs, noHeldSources());
+    const g = s0.results!.stages[0]!.gauss.find((q) => q.elementIds);
+    assert.ok(g, "stage 0 has a Gauss group with verified element ids");
+    const eids = h.blobs.get(g.elementIds!) as Float64Array;
+    const interior = [...eids].map((id) => `mesh/element/${id}` as const).find((p) => x0.drawn!.shown.has(p) && !x0.drawn!.elements.has(p));
+    assert.ok(interior, "an element the rule shows that no drawn primitive belongs to (the fixture's interior solid)");
+    const before = gaussLayoutOf(s0, h.blobs, null, x0.drawn!.shown)!.count;
+    h.store.dispatch({ type: "setHidden", hidden: true, decls: [interior] });
+    const s1 = h.store.get();
+    const x1 = nextSceneInputs(x0, s1, h.blobs, noHeldSources());
+    assert.notEqual(x1.drawn, x0.drawn, "an interior element hidden: a new drawn set, though no primitive map changed");
+    assert.equal(x1.drawn!.shown.has(interior), false);
+    assert.equal(gaussLayoutOf(s1, h.blobs, null, x1.drawn!.shown)!.count, before - g.nGauss, "its Gauss points go");
+  } finally {
+    h.effects.dispose();
+    h.host.close();
+  }
 });

@@ -24,6 +24,16 @@ if TYPE_CHECKING:
     from .h5_reader import EquationConstraintRecordRO
 
 
+def _runtime_result(command: str, live: str) -> str:
+    """The refusal text of a modal verb whose output is a run-time result."""
+    return (
+        f"OpenSees {command!r} computes a run-time result; it is not part of "
+        f"the model, so the archive has no store for it. Call {live} on a "
+        "live domain, or write a deck of the modal solve with "
+        "apeSees.modal_deck(...)."
+    )
+
+
 class _H5StagesMixin(_H5Host):
     """Mixin: holds no state, no ``__init__``; see the module docstring."""
 
@@ -513,36 +523,37 @@ class _H5StagesMixin(_H5Host):
         self, *, unorm: bool = False, out: str | None = None,
     ) -> dict[str, list[float]]:
         # Runtime one-shot retrieval — nothing in the model definition
-        # to archive.  No-op, mirroring ``eigen`` above.
+        # to archive, so it refuses. ``apeSees.modal_properties``
+        # drives a LiveOpsEmitter, never H5.
         del unorm, out
-        self._ledger("modal_properties")
-        return {}
+        self._refuse("modal_properties", _runtime_result(
+            "modalProperties", "apeSees.modal_properties(...)"))
 
     def eigen_feast(
         self, f_min: float, f_max: float, *, certify: bool = False,
         trace_stop: bool = False,
     ) -> list[float]:
-        # Runtime one-shot retrieval — no-op, mirroring ``eigen`` above
-        # (ADR 0075 INV-2).
+        # Runtime one-shot retrieval — refuses, as ``modal_properties``.
         del f_min, f_max, certify, trace_stop
-        self._ledger("eigen_feast")
-        return []
+        self._refuse("eigen_feast", _runtime_result(
+            "eigen -feast", "apeSees.eigen_feast(...)"))
 
     def modal_response_history(
         self, *args: int | float | str,
     ) -> None:
-        # Runtime analysis command — not model definition.  No-op,
-        # mirroring ``eigen`` above (ADR 0075 INV-2).
+        # Runtime analysis command — refuses, as ``modal_properties``.
         del args
-        self._ledger("modal_response_history")
+        self._refuse("modal_response_history", _runtime_result(
+            "modalResponseHistory", "apeSees.modal_response_history(...)"))
 
     def response_spectrum_analysis(
         self, direction: int, *args: int | float | str,
     ) -> None:
-        # Runtime analysis command — not model definition.  No-op,
-        # mirroring ``eigen`` above (ADR 0075 INV-2).
+        # Runtime analysis command — refuses, as ``modal_properties``.
         del direction, args
-        self._ledger("response_spectrum_analysis")
+        self._refuse("response_spectrum_analysis", _runtime_result(
+            "responseSpectrumAnalysis",
+            "apeSees.response_spectrum_analysis(...)"))
 
     def profiler(self, *args: int | float | str) -> None:
         # A stage's ``s.profile`` bracket (TIMs A8): ``profiler start``

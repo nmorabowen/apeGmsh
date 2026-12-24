@@ -451,9 +451,10 @@ def test_each_chain_deck_runs_iff_its_stamp_says_so(
         model: Model, tmp_path: Path, backend_kind: str) -> None:
     """A chain member's bridge deck and its replay run on this build
     exactly when the stamp names nothing it lacks (#2430). One that does not
-    run stops at its own command: stock refuses the fork-only numberer,
-    test and handler, and accepts a fork-only integrator only to fall back
-    to its default one, which :func:`_verdict` counts as not running."""
+    run stops for its own type: stock refuses the fork-only numberer, test
+    and handler at their command. It would accept a fork-only integrator and
+    solve with its default one, so that deck checks for the fork at its
+    start and stops itself, naming the integrator and the fork (#3511)."""
     kw = dict(model.kwargs)
     family, row = kw["family"], kw["row"]
     bridge, replay, requires, flat = _decks_and_replay_needs(model, tmp_path)
@@ -470,12 +471,15 @@ def test_each_chain_deck_runs_iff_its_stamp_says_so(
         if ran:
             continue
         where = _failure(log)
-        stopped = (where.startswith(f"WARNING unknown integrator type {command}")
+        # ``\w*``: a ``[consistent]`` row's type is ``<command>Consistent``.
+        # Read from the log: the Linux wheel prints a line after the message.
+        stopped = (re.search(rf"^integrator {command}\w* requires the Ladruno "
+                             "fork build of OpenSees", log, re.M) is not None
                    if family == "integrator" else
                    f"ops.{family}({command!r}" in where)
         assert stopped, (
-            f"{model.id}: the {deck.stem} deck did not stop at its {family} "
-            f"command ({where!r}):\n{log}")
+            f"{model.id}: the {deck.stem} deck did not stop for its {family} "
+            f"({where!r}):\n{log}")
 
 
 #: The global (unstaged) archive of every fork-only chain member, the

@@ -221,6 +221,80 @@ class TestTangent:
         assert m.tangent == "numerical"
 
 
+class TestCrackPlanes:
+    """``-crackPlanes $nct $ncc $smoothingAngle`` (OPS_GetInt, OPS_GetInt,
+    OPS_GetDouble in the parser)."""
+
+    @staticmethod
+    def _args(m: ASDConcrete3D) -> tuple:
+        em = RecordingEmitter()
+        m._emit(em, tag=1)
+        (_, args, _), = em.calls
+        return args
+
+    def test_default_none_emits_nothing(self) -> None:
+        m = ASDConcrete3D.from_fc(E=E, v=V, fc=FC, lch_ref=50.0)
+        assert m.crack_planes is None
+        assert "-crackPlanes" not in self._args(m)
+
+    def test_emits_the_three_values_after_implex(self) -> None:
+        # The OZIEL wall-layer deck: ... -cdf 0 -crackPlanes 4 4 45 -implex ...
+        m = ASDConcrete3D.from_fc(
+            E=E, v=V, fc=FC, lch_ref=50.0, implex=True, crack_planes=(4, 4, 45),
+        )
+        args = self._args(m)
+        i = args.index("-crackPlanes")
+        assert args[i:i + 4] == ("-crackPlanes", 4, 4, 45.0)
+        assert type(args[i + 1]) is int and type(args[i + 3]) is float
+        assert args.index("-implex") < i < args.index("-autoRegularization")
+
+    def test_numpy_scalars_are_accepted_and_emitted_as_python_numbers(self) -> None:
+        np = pytest.importorskip("numpy")
+        m = ASDConcrete3D.from_fc(E=E, v=V, fc=FC, lch_ref=50.0,
+                                  crack_planes=(np.int64(4), np.int32(2),
+                                                np.float64(30.0)))
+        args = self._args(m)
+        i = args.index("-crackPlanes")
+        assert args[i + 1:i + 4] == (4, 2, 30.0)
+        assert [type(x) for x in args[i + 1:i + 4]] == [int, int, float]
+
+    def test_zero_counts_are_accepted(self) -> None:
+        # 0 per side is the parser default (isotropic on that side).
+        m = ASDConcrete3D.from_fc(E=E, v=V, fc=FC, lch_ref=50.0,
+                                  crack_planes=(0, 4, 0.0))
+        args = self._args(m)
+        i = args.index("-crackPlanes")
+        assert args[i + 1:i + 4] == (0, 4, 0.0)
+
+    @pytest.mark.parametrize("bad, msg", [
+        ((4, 4), "must be a tuple"),
+        ([4, 4, 45.0], "must be a tuple"),
+        ((4, 4, 45.0, 1), "must be a tuple"),
+        ((-1, 4, 45.0), "nct must be an int >= 0"),
+        ((4, -2, 45.0), "ncc must be an int >= 0"),
+        ((4.0, 4, 45.0), "nct must be an int"),
+        ((True, 4, 45.0), "nct must be an int"),
+        ((4, 4, -45.0), "smoothing_angle must be a finite"),
+        ((4, 4, float("nan")), "smoothing_angle must be a finite"),
+        ((4, 4, "45"), "smoothing_angle must be a finite"),
+    ])
+    def test_validation(self, bad: object, msg: str) -> None:
+        with pytest.raises(ValueError, match=msg):
+            ASDConcrete3D.from_fc(E=E, v=V, fc=FC, lch_ref=50.0,
+                                  crack_planes=bad)  # type: ignore[arg-type]
+
+    def test_bridge_namespaces_forward_it(self) -> None:
+        ops = apeSees(cast("object", MagicMock()))  # type: ignore[arg-type]
+        m = ops.nDMaterial.ASDConcrete3D(
+            E=E, v=V, fc=FC, lch_ref=50.0, crack_planes=(4, 4, 45.0),
+        )
+        assert m.crack_planes == (4, 4, 45.0)
+        m2 = ops.nDMaterial.ASDConcrete3DSTKO(
+            E=E, v=V, fcp=FC, crack_planes=(2, 0, 30.0),
+        )
+        assert m2.crack_planes == (2, 0, 30.0)
+
+
 # ---------------------------------------------------------------------------
 # l_max element-size guard (warn, never raise)
 # ---------------------------------------------------------------------------

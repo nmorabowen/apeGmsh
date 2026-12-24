@@ -6,9 +6,14 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import * as h5wasm from "h5wasm/node";
-import { resolveChain, walk, type ElementRef } from "../src/chain/resolve.ts";
+import type { Chain, ChainNode } from "../src/chain/resolve.ts";
 import { buildMesh, colourGroups } from "../src/mesh/build.ts";
 import { openModel } from "../src/reader/node.ts";
+import { BlobStore } from "../src/state/blobs.ts";
+import { cellPath } from "../src/state/decls.ts";
+import { loadModel } from "../src/state/load.ts";
+import { chainOf } from "../src/state/selectors.ts";
+import { initialState, reduce } from "../src/state/store.ts";
 
 const FIXTURE = fileURLToPath(new URL("../fixtures/shoebuckle.h5", import.meta.url));
 
@@ -92,17 +97,28 @@ test("physical groups and the most-specific colour group", () => {
   );
 });
 
-function archElementRef(): ElementRef {
-  const blockIndex = model.blocks.findIndex((b) => b.alias === "line2");
+const loaded = reduce(initialState, { type: "fileLoaded", artifact: "model", load: loadModel(model, new BlobStore()) });
+
+/** The chain the inspector shows for the 11th arch element, picked: read through the store's selector. */
+function archChain(): Chain {
+  const b = model.blocks.find((x) => x.alias === "line2")!;
   const arch = model.physicalGroups.find((g) => g.name === "Arch")!;
-  const row = Array.from(model.blocks[blockIndex]!.ids).indexOf(arch.elementIds[10]!);
-  return { kind: "fem", blockIndex, row };
+  const row = Array.from(b.ids).indexOf(arch.elementIds[10]!);
+  const nodes = Array.from(b.connectivity.subarray(row * b.npe, (row + 1) * b.npe));
+  return chainOf(loaded, cellPath(b.ids[row]!), nodes)!;
+}
+
+/** The chain depth-first, each node with its depth. */
+function walkChain(n: ChainNode, depth = 0, out: { node: ChainNode; depth: number }[] = []) {
+  out.push({ node: n, depth });
+  for (const c of n.children) walkChain(c, depth + 1, out);
+  return out;
 }
 
 test("beam definition chain: element -> geomTransf -> beamIntegration -> section -> material", () => {
-  const chain = resolveChain(model, archElementRef());
+  const chain = archChain();
   assert.deepEqual(chain.problems, []);
-  const flat = walk(chain.root).map(({ node, depth }) => [depth, node.role, node.type]);
+  const flat = walkChain(chain.root).map(({ node, depth }) => [depth, node.role, node.type]);
   assert.deepEqual(flat, [
     [0, "element", "dispBeamColumn"],
     [1, "geomTransf", "Linear"],
@@ -113,7 +129,7 @@ test("beam definition chain: element -> geomTransf -> beamIntegration -> section
 });
 
 test("each link records its source and whether it was interpreted", () => {
-  const chain = resolveChain(model, archElementRef());
+  const chain = archChain();
   const [transf, integ] = chain.root.children;
   assert.equal(transf!.via!.label, "transfTag");
   assert.equal(transf!.via!.interpreted, true);
@@ -130,7 +146,7 @@ test("each link records its source and whether it was interpreted", () => {
 });
 
 test("parameters come through verbatim (closed form from the generator)", () => {
-  const chain = resolveChain(model, archElementRef());
+  const chain = archChain();
   const integ = chain.root.children[1]!;
   const val = (n: typeof integ, label: string) => n.fields.find((f) => f.label === label)?.value;
   assert.equal(val(integ, "params[1]"), "2"); // n_ip=2

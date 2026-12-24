@@ -24,6 +24,7 @@
 // be compared is stale, so nothing is drawn as current on no proof.
 
 import { openH5 } from "./h5open.ts";
+import { H5T_FLOAT, H5T_INTEGER, H5T_STRING, isDataset, isGroup, resolves } from "./h5util.ts";
 import { checkZoneVersion, COMBINATIONS_TARGET, ENTITIES_TARGET, MODES_TARGET, OPENSEES_TARGET, SchemaError, SPECTRA_TARGET, USER_META_TARGET, USER_RESULTS_TARGET, ZONE_FLOOR } from "./read.ts";
 import { byCodePoint, FingerprintRefused, resultsFingerprint, type FpDataset, type FpFile, type FpGroup, type FpH5, type H5Meta } from "./rf1.ts";
 import { LambdasRefused, modeTableProblem, recordedLambdas, rowVerdicts, type ModeRow, type ModeTable, type RowVerdict } from "./userModes.ts";
@@ -144,9 +145,6 @@ export interface Staleness {
 /** What `user:read` answers: the file and its staleness against the set, or why it cannot be read. */
 export type UserRead = { ok: true; user: UserIndex; staleness: Staleness } | { ok: false; error: string };
 
-const H5T_INTEGER = 0;
-const H5T_FLOAT = 1;
-const H5T_STRING = 3;
 const TARGETS = ["nodes", "elements", "entities", "domain"] as const;
 const BASES = ["results", "model"] as const;
 const ON: Record<ResultEntry["target"], string> = { nodes: "ON_NODES", elements: "ON_ELEMENTS", entities: "ON_ENTITIES", domain: "ON_DOMAIN" };
@@ -166,34 +164,19 @@ class Tree {
   constructor(h5: UserH5) {
     this.h5 = h5;
   }
-  isGroup(x: unknown): x is FpGroup {
-    return x instanceof (this.h5.Group as unknown as abstract new () => unknown);
-  }
-  isDataset(x: unknown): x is FpDataset {
-    return x instanceof (this.h5.Dataset as unknown as abstract new () => unknown);
-  }
   /** h5py's `name in group`: a link that resolves (a path may have several parts). */
   has(g: FpGroup, path: string): boolean {
-    let at: FpGroup = g;
-    const parts = path.split("/");
-    for (let i = 0; i < parts.length; i++) {
-      if (!at.keys().includes(parts[i]!)) return false;
-      const x = at.get(parts[i]!);
-      if (i === parts.length - 1) return this.isGroup(x) || this.isDataset(x);
-      if (!this.isGroup(x)) return false;
-      at = x;
-    }
-    return false;
+    return resolves(this.h5, g, path);
   }
   group(g: FpGroup, path: string): FpGroup | null {
     if (!this.has(g, path)) return null;
     const x = g.get(path);
-    return this.isGroup(x) ? x : null;
+    return isGroup(this.h5, x) ? x : null;
   }
   dataset(g: FpGroup, path: string): FpDataset | null {
     if (!this.has(g, path)) return null;
     const x = g.get(path);
-    return this.isDataset(x) ? x : null;
+    return isDataset(this.h5, x) ? x : null;
   }
 }
 

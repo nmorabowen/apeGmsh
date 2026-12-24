@@ -17,11 +17,12 @@ returns a chain whose spatial verbs (`in_box`, `in_sphere`, `on_plane`,
     backward-compat). `.select()` is now the *only* idiom. See
     [Migration](#migration-from-the-legacy-surface-v2-breaking) and
     [pending v2 successors](#incomplete-unification-pending-v2-successors)
-    below. The classes
-    `core._selection.Selection` and `viz.Selection` are **retained by
-    architecture** (terminal-payload / viewer-pick-result types) — but
-    only as internal payloads, **not** user entry points; their package
-    exports were dropped.
+    below. The class
+    `core._selection.Selection` is **retained by architecture** (the
+    terminal-payload type) — but only as an internal payload, **not** a
+    user entry point; its package export was dropped. The viewer
+    pick-result type `viz.Selection` was deleted with the Qt viewers in
+    V5 (ADR 0144).
 
 ## Entry points
 
@@ -275,9 +276,9 @@ removal). Map every old call to its v2 successor:
 | `g.model.queries.select(...).result().to_label/.to_physical` | `g.model.select(...).to_label(name)` / `.to_physical(name)` / `.to_dataframe()` / `.result()` |
 | `results.<level>.select(...).values()` chain path / `ResultChain.get` | the **retained** typed reader `results.<level>.get(component=, ids=, pg=, label=, selection=)` — the chain's `.values(component=)` now forwards onto it |
 | `g.mesh_selection.add_nodes(in_box=/on_plane=/…, name=)` / `add_elements(...)` | `g.mesh_selection.select(...).<spatial>.save_as(name)` (live-mesh engine only) **or** the retained explicit-ids registrar `g.mesh_selection.add(dim, ids, name=)` |
-| `g.model.selection` / `SelectionComposite`; the `Selection` / `SelectionComposite` package exports | `g.model.select(...) → EntitySelection`. The `core._selection.Selection` (`.result()` payload) and `viz.Selection` (viewer pick-result) **classes are retained by architecture** — internal payload types, not user entry points; only their exports were dropped. |
+| `g.model.selection` / `SelectionComposite`; the `Selection` / `SelectionComposite` package exports | `g.model.select(...) → EntitySelection`. The `core._selection.Selection` (`.result()` payload) **class is retained by architecture** — an internal payload type, not a user entry point; only its export was dropped. `viz.Selection` (viewer pick-result) was deleted in V5 (ADR 0144). |
 | `fem.nodes.get(...)` `for nid, xyz in …` iteration | `for nid, xyz in fem.nodes.select(...):` (the `MeshSelection` iterates `(id, payload)`); `.result()` preserves the documented terminal shape |
-| Retained (NOT removed — do not migrate) | `g.mesh_selection.add` / `from_physical` / `filter_set` / `sort_set` / `union` / `intersection` / `difference`; the typed `results.<sub>.get(component=)` reader; the `core._selection.Selection` / `viz.Selection` classes |
+| Retained (NOT removed — do not migrate) | `g.mesh_selection.add` / `from_physical` / `filter_set` / `sort_set` / `union` / `intersection` / `difference`; the typed `results.<sub>.get(component=)` reader; the `core._selection.Selection` class |
 
 ## Incomplete unification — pending v2 successors
 
@@ -311,8 +312,8 @@ decision (2026-05-19).
    `EntitySelection` (`g.model.select(...)`) exposes only spatial verbs
    + set algebra + `to_label`/`to_physical`/`to_dataframe`/`result` and
    has **no** declarative entity-attribute filter equivalent. The filter
-   *engine* still exists (`viz.Selection.filter()`), but only on the
-   *viewer pick-result* path — that programmatic-vs-interactive
+   *engine* lived on (`viz.Selection.filter()`) only on the
+   *viewer pick-result* path until V5 deleted it (ADR 0144) — that programmatic-vs-interactive
    asymmetry **is itself the kind of inconsistency v2 exists to
    eliminate**, so a v2-native successor on `EntitySelection`
    (composing with the existing verbs/set-algebra; **not** a resurrected

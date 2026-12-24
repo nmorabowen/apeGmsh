@@ -8,8 +8,9 @@ import { buildMesh, colourGroups, type MeshBuffers } from "../mesh/build.ts";
 import { opsOnlyNodes } from "../mesh/membrane.ts";
 import type { Group, ModelFile, OpsFamily, OpsObject, Param, SequenceZone } from "../model/types.ts";
 import { runOfTag } from "../model/tagRuns.ts";
-import { sourceOfRow, type ProvenanceZone } from "../reader/provenance.ts";
+import { sourceOfRow, type ProvenanceZone } from "../schema/provenance.ts";
 import type { BlobStore } from "./blobs.ts";
+import { buildingState } from "./building.ts";
 import { cellPath, elementLinks, objectDecl, objectPaths, opsRowPath, type Lookup } from "./decls.ts";
 import { buildFrameExtrusion } from "./frameExtrusion.ts";
 import { shellThicknessOf } from "./shellThickness.ts";
@@ -462,6 +463,7 @@ export function loadModel(
     definitions: model.opensees ? model.opensees.definitions : null,
     ...(model.loads ? { neutralLoads: model.loads } : {}),
     sequence: model.sequence,
+    building: buildingState(model.building),
     lineage: results.lineage,
     stageElements: results.stageElements,
     units: parseDeclaredUnits(model.meta["units"]),

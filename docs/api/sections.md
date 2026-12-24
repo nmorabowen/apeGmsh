@@ -44,14 +44,12 @@ Mid-surface geometry for shell elements (dim=2).
 ## Section documents
 
 Declarative, versioned JSON descriptions of a cross-section — the source of
-truth the Qt builder edits. See
+truth a script writes, saves and builds from. See
 [Author a section document](../how-to/author-a-section-document.md).
 
 ::: apeGmsh.sections._document.SectionDocument
 
 ::: apeGmsh.sections._document.FiberRecipe
-
-::: apeGmsh.sections._builder_gui.launch_builder
 
 ::: apeGmsh.sections._handoff.handoff_snippet
 

@@ -8,12 +8,12 @@
 // whose whole-history range could not be read is refused, never drawn at
 // the step's range under the history's name.
 
-import { combinationRequestOf, contourView, deformView, userResultRequestOf } from "../state/selectors.ts";
-import type { State } from "../state/types.ts";
+import { combinationRequestOf, contourView, deformView, layerFailureLine, userResultRequestOf } from "../state/selectors.ts";
+import type { LayerFailure, State } from "../state/types.ts";
 import type { ShotPlan } from "./compile.ts";
 import type { SpecShot } from "./spec.ts";
 
-export type Verdict =
+type Verdict =
   | { kind: "shown" }
   /** not on screen yet; `why` is the app's sentence when the view says it cannot be drawn (it may still be loading) */
   | { kind: "waiting"; why: string | null; loading: boolean }
@@ -23,6 +23,8 @@ export type Verdict =
 export interface OnScreen {
   contour: boolean;
   deform: boolean;
+  /** #3471: the layers that threw and are hidden; absent for none */
+  failures?: readonly LayerFailure[];
 }
 
 export function viewVerdict(s: State, shot: SpecShot, plan: ShotPlan, on: OnScreen): Verdict {
@@ -38,6 +40,8 @@ export function viewVerdict(s: State, shot: SpecShot, plan: ShotPlan, on: OnScre
   if (plan.stage && s.resultStep?.status === "failed") {
     return { kind: "refused", reason: `step ${plan.step} of stage ${JSON.stringify(plan.stage.name)} could not be read: ${s.resultStep.error ?? "unknown error"}` };
   }
+  const failure = on.failures?.[0];
+  if (failure) return { kind: "refused", reason: layerFailureLine(failure) };
   if (s.clip.notice) return { kind: "refused", reason: `the section planes were refused: ${s.clip.notice}` };
   // #2664: over translucent surfaces the ghost lies under the mesh's own blended triangles,
   // which differ from frame to frame (renderer/deform.ts), so a still of it is not reproducible.
@@ -52,6 +56,8 @@ export function viewVerdict(s: State, shot: SpecShot, plan: ShotPlan, on: OnScre
       why = `the contour is not drawn: ${v.reason}`;
       ready = false;
     } else if (v.state === "ready" || v.state === "element") {
+      // VR5-j8: the step's range could not be measured, so its colours never come (the legend's sentence, with why).
+      if (v.stepFailed !== null) return { kind: "refused", reason: `the contour's step range could not be measured: ${v.stepFailed}` };
       const scan = s.contour.scan;
       if (shot.contour?.range.mode === "history") {
         if (scan?.key === v.keys.scan && scan.status === "failed") {

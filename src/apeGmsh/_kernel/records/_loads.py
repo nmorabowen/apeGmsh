@@ -6,7 +6,7 @@ Records are solver-agnostic — any adapter (OpenSees, Abaqus,
 Code_Aster, …) can consume them.
 
 The corresponding pre-mesh :class:`LoadDef` definitions live in
-:mod:`apeGmsh.core.loads.defs`.
+:mod:`apeGmsh._kernel.defs.loads`.
 """
 from __future__ import annotations
 

@@ -19,6 +19,7 @@ Code elsewhere that talks to the same domain calls :func:`get_ops`.
 from __future__ import annotations
 
 import io
+import math
 import os
 import re
 import sys
@@ -30,7 +31,15 @@ from typing import (
     cast,
 )
 
+import numpy as np
+
 from .._internal.analyze_rc import check_analyze_rc
+from .._internal.build.errors import BridgeError
+from .._internal.build.fork_types import (
+    TET10_STOCK_MESSAGE,
+    UNSTAMPED_FORK_NOTE,
+    integrator_stock_message,
+)
 from .._internal.build.stage_emit import (
     ASDSHELL_PDELTA_MESSAGE,
     BEAM3D_PARTIAL_LOAD_GUARD,
@@ -59,6 +68,7 @@ from .base import DroppedAxisGuard, StrategySpec, command_row, plain_scalar
 from .caps import CHAIN_ATTRS, TargetCaps, is_fork_chain
 
 if TYPE_CHECKING:
+    from .._internal.aem_file import AEMFile
     from types import ModuleType
 
 
@@ -195,7 +205,7 @@ _FORK_ONLY_ELEMENTS = frozenset(
      "LadrunoKinematicCoupling", "LadrunoDistributingCoupling",
      "LadrunoEmbeddedNode", "LadrunoRigidBody",
      "LadrunoDispBeamColumn", "LadrunoForceBeamColumn", "LadrunoIMKBeam",
-     "LadrunoMembrane"})
+     "LadrunoMembrane", "LadrunoAEMInterface2D"})
 
 #: The fork-only integrator *members* (bridge class names), the inventory
 #: the capability map (``docs/concepts/backend-capabilities.md``) and the
@@ -530,24 +540,12 @@ def _fork_element_required(ele_type: str) -> str:
     )
 
 
-def _fork_integrator_required(i_type: str) -> str:
-    return (
-        f"integrator {i_type} requires the Ladruno fork build of OpenSees "
-        f"(fork-only) — the live build is stock openseespy, whose "
-        f"'integrator' command accepts an unknown type without error and "
-        f"leaves the previous integrator in place. Deck emission via "
-        f"ops.tcl(...) / ops.py(...) works on any build; only running the "
-        f"deck in-process needs the fork. On a stock build use Newmark / "
-        f"HHT / CentralDifference / ExplicitDifference instead."
-    )
-
-
 def _fork_chain_message(family: str, c_type: str) -> str:
     """The refusal of fork-only chain type ``c_type`` on a stock build."""
     if family == "constraints" and c_type == "LadrunoProjection":
         return _LADRUNO_PROJECTION_FORK_REQUIRED
     if family == "integrator":
-        return _fork_integrator_required(c_type)
+        return integrator_stock_message(c_type)
     return _fork_chain_required(family, c_type)
 
 
@@ -697,32 +695,11 @@ _STOCK_EQ_ROWS_LIVE = False
 #: Appended to every "needs the fork" refusal the live gates raise, since
 #: the gates read :class:`~apeGmsh.opensees._target.BackendInfo` (one
 #: signal, ``ladrunoBuild()``) and an older fork build fails it.
-_UNSTAMPED_FORK_NOTE = (
-    " A Ladruno fork build predating the ladrunoBuild stamp (fork PR #718, "
-    "2026-08-10) reads as stock here: rebuild the fork."
-)
+_UNSTAMPED_FORK_NOTE = UNSTAMPED_FORK_NOTE
 
-
-#: Raised by :meth:`LiveOpsEmitter.element` for ``TenNodeTetrahedron`` on a
-#: stock build. Upstream ``TenNodeTetrahedron::shp3d`` sets ``xsj = Jdet``
-#: where ``Jdet`` already carries the tetrahedral 1/6 (it is the element
-#: volume), and the Gauss weights sum to 1/6 again — so every volume
-#: integral, stiffness, mass, body force and hence every reaction, is exactly
-#: 6x too small. Every stock release through openseespy 3.8.0 has it, as does
-#: upstream master 93f7e8e58 (2026-09-25); the fork fixed it in PR #520
-#: (``ee942546c``, ``xsj = 6.0*Jdet``, 2026-07-07). Stock accepts the element
-#: and converges, so nothing else says so.
-_TET10_STOCK_DEFECT = (
-    "TenNodeTetrahedron is refused on stock OpenSees: upstream's element "
-    "applies the tetrahedral 1/6 volume factor twice, so its stiffness, "
-    "mass, body force and reactions are all exactly 6x too small (every "
-    "stock release through openseespy 3.8.0; upstream master as of "
-    "2026-09-25). It converges to that answer without a warning. The "
-    "Ladruno fork carries the fix (fork PR #520). On stock, mesh tet4 "
-    "(FourNodeTetrahedron) or hexahedra (stdBrick). "
-    "Deck emission via ops.tcl(...) / ops.py(...) works on any build."
-    + _UNSTAMPED_FORK_NOTE
-)
+#: The refusal text a deck's check prints too; the divergence roster cites it
+#: under this name.
+_TET10_STOCK_DEFECT = TET10_STOCK_MESSAGE
 
 
 def _tet10_volume_fixed(ops: Any) -> bool:
@@ -793,6 +770,52 @@ class _NoOpOps:
 _PLAIN_ARG_TYPES: frozenset[type] = frozenset({int, float, str, bool})
 
 
+class _NonFiniteArg(BridgeError):
+    """A ``nan`` / ``inf`` reached :func:`_coerce_args` (#1356).
+
+    :func:`_coerce_args` has no verb name, so it raises this with the
+    arguments it scanned; the :class:`_CoercingOps` wrapper, which knows
+    the verb, re-raises :func:`_nonfinite_error` in its place.
+    """
+
+    def __init__(self, args: tuple[Any, ...]) -> None:
+        super().__init__("non-finite float argument")
+        self.args_scanned = args
+
+
+def _is_nonfinite(v: Any) -> bool:
+    """True for a ``nan`` / ``inf`` float (Python or numpy), or a list or
+    tuple holding one at any depth: openseespy reads a list argument
+    item by item (``getDoubleList``), as the decks' formatters do."""
+    if isinstance(v, (list, tuple)):
+        return any(_is_nonfinite(x) for x in v)
+    return isinstance(v, (float, np.floating)) and not math.isfinite(v)
+
+
+def _ops_head(verb: str, args: tuple[Any, ...]) -> str:
+    """``ops.<verb>('<first word>', ...)``, the py deck's name for a call."""
+    if args and isinstance(args[0], str):
+        return f"ops.{verb}({args[0]!r}, ...)"
+    return f"ops.{verb}(...)"
+
+
+def _nonfinite_error(head: str, args: Sequence[Any]) -> BridgeError:
+    """The live refusal of a non-finite float (#1356), worded as the py
+    deck's: ``head`` (the call, or a ladder rung), then the offender's
+    0-based position in ``args``. Error path only, so it re-scans
+    ``args``."""
+    where = "an argument is non-finite"
+    for i, a in enumerate(args):
+        if _is_nonfinite(a):
+            where = f"argument {i} is {a!r}"
+            break
+    return BridgeError(
+        f"{head}: {where}; openseespy passes a non-finite float (nan/inf) "
+        "to the engine unchecked, and the engine can then end the Python "
+        "process with no exception. Fix the value at its source (#1356)."
+    )
+
+
 def _coerce_args(args: tuple[Any, ...]) -> tuple[Any, ...]:
     """``args`` with every numpy scalar replaced by its Python value.
 
@@ -801,11 +824,26 @@ def _coerce_args(args: tuple[Any, ...]) -> tuple[Any, ...]:
     ``TypeError`` here, before any openseespy call runs
     (:func:`plain_scalar`). Everything that is not numpy (``str``,
     ``None``, a list, a tuple) passes through unchanged; containers are
-    not walked, because no live call site passes one.
+    not coerced, because no live call site passes one.
+
+    A non-finite float raises :class:`_NonFiniteArg`, before any
+    openseespy call runs (#1356): the decks refuse one at their
+    formatters, and openseespy hands it to the engine, which can end the
+    process. A plain ``float`` is checked inline with ``a - a``: ``0.0``
+    (falsy) for every finite float, ``nan`` (truthy) for ``nan`` and
+    ``+-inf``, one float op. The coerced arguments, and the items of a
+    list or tuple, are checked on the path that rebuilds the tuple.
     """
     for a in args:
-        if type(a) not in _PLAIN_ARG_TYPES:
-            return tuple(plain_scalar(a) for a in args)
+        c = a.__class__
+        if c is float:
+            if a - a:
+                raise _NonFiniteArg(args)
+        elif c not in _PLAIN_ARG_TYPES:
+            plain = tuple(plain_scalar(a) for a in args)
+            if any(_is_nonfinite(p) for p in plain):
+                raise _NonFiniteArg(plain)
+            return plain
     return args
 
 
@@ -821,6 +859,9 @@ class _CoercingOps:
     the same rule. :class:`LiveOpsEmitter` binds it as ``self._ops``, so
     every ``self._ops.X(...)`` call, in every verb, has its positional
     arguments passed through :func:`plain_scalar` before the real call.
+    The same seam refuses a non-finite float with :class:`BridgeError`
+    naming the verb and the argument (:func:`_nonfinite_error`, #1356),
+    before openseespy sees it.
 
     Attribute access forwards to the module: a missing verb raises
     ``AttributeError`` as the module would, so a capability probe
@@ -857,7 +898,12 @@ class _CoercingOps:
             return cached[1]
 
         def call(*args: Any, **kwargs: Any) -> Any:
-            return attr(*_coerce_args(args), **kwargs)
+            try:
+                plain = _coerce_args(args)
+            except _NonFiniteArg as exc:
+                bad = exc.args_scanned
+                raise _nonfinite_error(_ops_head(name, bad), bad) from None
+            return attr(*plain, **kwargs)
 
         call.__name__ = name
         call.__qualname__ = f"_CoercingOps.{name}"
@@ -1769,7 +1815,19 @@ class LiveOpsEmitter:
                 from .._internal.build.errors import BridgeError
 
                 raise BridgeError(LADRUNO_NODE_REGION_GUARD.message)
+        if kind == "ladruno" and self._aem_file is not None:
+            if self._aem_file.path is None:
+                from .._internal.aem_file import file_for
+
+                self._aem_file.place(file_for(str(args[0])))
+                # Once: a second write would give the file a new SET_ID while
+                # an earlier recorder still names it.
+                self._aem_file.write()
+            args = (args[0], "-aemModel", str(self._aem_file.path), *args[1:])
         self._ops.recorder(kind, *args)
+
+    #: The model file of an emit with AEM blocks (ADR 0146 D4).
+    _aem_file: "AEMFile | None" = None
 
     def recorder_declaration_begin(
         self,
@@ -1848,6 +1906,14 @@ class LiveOpsEmitter:
         # ``label`` names the loop in the DECK emitters' fail-loud
         # banners; live runs in-process and reports failure through the
         # returned rc instead (the staged orchestrator raises on it).
+        if strategy is not None:
+            # Every rung now, as the decks refuse one before the loop: the
+            # proxy would catch a rung only when an increment escalates
+            # to it, mid-analysis.
+            for k, rung in enumerate(strategy.rungs):
+                if any(_is_nonfinite(a) for a in rung):
+                    raise _nonfinite_error(
+                        f"analyze strategy {strategy.name!r} rung {k}", rung)
         self._write_stage_zero()
         if strategy is not None:
             return self._analyze_ladder(
@@ -2613,6 +2679,23 @@ class LiveOpsEmitter:
         otherwise observable from the closure — the live dispatch does
         not need a global name lookup.
         """
+        # 0. Refuse a non-finite ramp constant now, as the decks do before
+        # any hook line. The proxy would refuse the first
+        # ``updateParameter`` anyway, but only once the analysis is
+        # under way (and an ``inf`` divisor never ramps at all).
+        bad: list[str] = []
+        if not math.isfinite(float(n_steps_to_full)):
+            bad.append(f"n_steps_to_full is {float(n_steps_to_full)!r}")
+        bad += [
+            f"target of parameter {int(tag)} is {float(t)!r}"
+            for tag, t in targets if not math.isfinite(float(t))
+        ]
+        if bad:
+            raise BridgeError(
+                f"step hook ramp {name!r}: {'; '.join(bad)}; openseespy "
+                "passes a non-finite float (nan/inf) to the engine "
+                "unchecked. Fix the value at its source (#1356)."
+            )
         del name  # diagnostics-only; live dispatch is by reference.
 
         # 1. Declare the parameters in the live domain.

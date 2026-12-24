@@ -77,13 +77,11 @@ class SurfaceMassDef(MassDef):
 
     ``rotational`` (optional) attaches a fixed rotational inertia
     triple ``(Ixx, Iyy, Izz)`` to **every** node receiving mass from
-    this def.  apeGmsh does not derive rotational inertia from
-    ``areal_density`` — the user supplies the value.
+    this def; the user supplies the value.
     """
     kind: str = field(init=False, default="surface")
     areal_density: float = 0.0
     rotational: tuple[float, float, float] | None = None
-    derive_rotational: bool = False
 
 
 @dataclass
@@ -96,22 +94,7 @@ class VolumeMassDef(MassDef):
 
     ``rotational`` (optional) attaches a fixed rotational inertia
     triple ``(Ixx, Iyy, Izz)`` to **every** node receiving mass from
-    this def.  apeGmsh does not derive rotational inertia from
-    ``density × volume`` — that would need a moment-of-inertia
-    integration over the element, which is element-shape aware.
-    Until that's implemented, this kwarg lets the user attach a
-    pre-computed rotational inertia uniformly.
-
-    ``derive_rotational`` (optional, default ``False``) instead
-    *computes* per-node rotational inertia from the element shape
-    functions: ``I_xx^(I) = ∫ρ N_I (y²+z²) dV − M_I (y_I²+z_I²)``
-    (and cyclic), the about-node parallel-axis form whose assembled
-    sum reproduces the continuum rigid-rotation kinetic energy
-    exactly.  Requires ``reduction='consistent'`` and is mutually
-    exclusive with a fixed ``rotational=`` tuple.  Per-node emitted
-    values may be negative (they are parallel-axis corrections, not
-    standalone inertias); the physical guarantee is on the assembled
-    total.
+    this def; the user supplies the value.
 
     Note
     ----
@@ -123,7 +106,6 @@ class VolumeMassDef(MassDef):
     kind: str = field(init=False, default="volume")
     density: float = 0.0
     rotational: tuple[float, float, float] | None = None
-    derive_rotational: bool = False
 
 
 __all__ = [

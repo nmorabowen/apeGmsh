@@ -54,10 +54,17 @@ export interface PrincipalState {
  * `crackPattern`, a disc in each crack plane, coloured by the opening
  * (state/cracks.ts).
  */
+/** AEM interface field driving the unified Cracks card (ADR 0142 D5 / Slice 5). */
+export type AemCrackField = "damage" | "crack_width" | "state_code";
+
 export interface CracksState {
   readonly on: boolean;
   /** an opening below this is not drawn (>= 0; default 0: every crack that opened) */
   readonly minOpening: number;
+  /** AEM interface damage threshold in [0, 1] (ADR 0142 D5; separate from FE minOpening length) */
+  readonly minDamage: number;
+  /** AEM interface field on the unified Cracks card: damage (minor >= 3), crack_width or state_code (minor >= 4). */
+  readonly aemField: AemCrackField;
   /** the map of the opening, over minOpening..the largest opening on screen (default turbo) */
   readonly cmap: ContourCmap;
   /** the disc size multiplier on 0.4 x the Gauss spacing (default 1, > 0) */
@@ -72,6 +79,8 @@ export interface CracksState {
    * CRACK_PLOTS_SPEC.md §3.3) or one tick per crack at each Gauss point (`ticks`, §3.2)
    */
   readonly style: "lines" | "ticks";
+  /** Why the step on screen draws no shell cracks though they are on (their build failed; the viewport reports it), or null */
+  readonly notice: string | null;
 }
 
 /** `axis`: two heads, one each way from the point (a direction is an axis); `arrow`: one along the sign-canonical direction (Qt). */
@@ -115,6 +124,8 @@ export interface SpringsState {
   readonly component: ReactionComponent;
   /** Why the step on screen draws no spring arrows (its springs' read failed), or null */
   readonly notice: string | null;
+  /** How many springs of the step on screen the results file's ids could not join to an element: drawn, as nothing says they are not shown (the viewport reports it after each build) */
+  readonly unjoined: number;
 }
 
 export type HingeEnd = "i" | "j";

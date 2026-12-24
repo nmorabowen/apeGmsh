@@ -34,6 +34,11 @@ from __future__ import annotations
 
 from .._internal.analyze_rc import COMMIT_ABORT_MESSAGE, COMMIT_ABORT_RC
 from .._internal.build.errors import BridgeError
+from .._internal.build.fork_types import (
+    TET10_FORK_GUARD,
+    fork_type_guards,
+    integrator_fork_guard,
+)
 from .._internal.build.stage_emit import (
     ASDSHELL_PDELTA_GUARD,
     LADRUNO_NODE_REGION_GUARD,
@@ -53,10 +58,11 @@ from .._target import BackendInfo, OpenSeesTarget
 import math
 import os
 from typing import (
+    TYPE_CHECKING,
     IO, Any, Callable, Literal, NamedTuple, Sequence, SupportsIndex,
 )
 
-from .caps import TargetCaps
+from .caps import TargetCaps, is_fork_chain
 from .base import SUBDIVIDE_TOKEN
 from .base import (
     NUMPY_VALUE_TYPES,
@@ -66,6 +72,9 @@ from .base import (
     plain_scalar,
 )
 
+
+if TYPE_CHECKING:
+    from .._internal.aem_file import AEMFile
 
 __all__ = [
     "DECK_BANNER",
@@ -444,6 +453,10 @@ def _refuse_nonfinite_ramp(
         )
 
 
+#: Stands for the AEM model file until the line is rendered.
+_AEM_PATH = "@aem-model@"
+
+
 def _join(*parts: Any) -> str:
     """Render a Tcl line from ``parts`` separated by single spaces.
 
@@ -518,6 +531,9 @@ class TclEmitter:
     )
 
     def __init__(self, *, backend: BackendInfo | None = None) -> None:
+        # The build the deck is for, None for any: a pinned stock deck
+        # refuses a type stock gets wrong (``fork_type_guards``).
+        self._backend = backend
         # ``_lines`` is a :class:`_LineBuf` so ``partition_open`` can
         # toggle a per-rank indent without every ``append`` call site
         # needing to know. All existing primitives keep calling
@@ -1036,6 +1052,9 @@ class TclEmitter:
             self._require_fork_floors((ASDSHELL_PDELTA_GUARD,))
         if is_membrane_wp208(ele_type, args):
             self._require_fork_floors((MEMBRANE_WP208_GUARD,))
+        if ele_type == "TenNodeTetrahedron":
+            self._require_fork_floors(
+                fork_type_guards(TET10_FORK_GUARD, self._backend))
         self._lines.append(_join("element", ele_type, tag, *args))
 
     # -- Time series --------------------------------------------------------
@@ -1075,6 +1094,25 @@ class TclEmitter:
         if beam3d_guard is not None:
             self._require_fork_floors((beam3d_guard,))
         prefix = "    " if self._open_block_pattern else ""
+        if beam3d_guard is not None:
+            # Classic OpenSees.exe reads the end values of a 3-D
+            # ``-beamUniform wy wz wx aL bL wyb wzb wxb`` only when
+            # ``aL > 0 || bL < 1`` (TclModelBuilder.cpp, eleLoad): a
+            # full-span trapezoid is applied as its start values.
+            # Two half-span lines that meet at the midspan value are the
+            # same load. An end value left out is the start value.
+            at = args.index("-beamUniform") + 1
+            head, w = args[:at], args[at:]
+            if len(w) > 5 and w[3] == 0.0 and w[4] == 1.0:
+                start, end = w[:3], w[5:8] + w[len(w) - 5:3]
+                if end != start:
+                    mid = tuple(0.5 * (float(a) + float(b))
+                                for a, b in zip(start, end))
+                    for half in ((*start, 0.0, 0.5, *mid),
+                                 (*mid, 0.5, 1.0, *end)):
+                        self._lines.append(
+                            prefix + _join("eleLoad", *head, *half))
+                    return
         self._lines.append(prefix + _join("eleLoad", *args))
 
     def sp(self, tag: int, dof: int, value: float) -> None:
@@ -1104,7 +1142,17 @@ class TclEmitter:
 
             for line in deck_run_unlink("tcl", str(args[0])):
                 self._lines.append(line)
+        if kind == "ladruno" and self._aem_file is not None and self._aem_file.path:
+            # Beside the deck, whatever the working directory (ADR 0146 D4).
+            args = (args[0], "-aemModel", _AEM_PATH, *args[1:])
+            self._lines.append(_join("recorder", kind, *args).replace(
+                _AEM_PATH, "[file join [file dirname [info script]] "
+                           f"{{{self._aem_file.path.name}}}]"))
+            return
         self._lines.append(_join("recorder", kind, *args))
+
+    #: The model file of an emit with AEM blocks (ADR 0146 D4).
+    _aem_file: "AEMFile | None" = None
 
     def recorder_declaration_begin(
         self,
@@ -1149,6 +1197,9 @@ class TclEmitter:
         self._lines.append(_join("algorithm", a_type, *args))
 
     def integrator(self, i_type: str, *args: int | float | str) -> None:
+        if is_fork_chain("integrator", i_type):
+            self._require_fork_floors(
+                fork_type_guards(integrator_fork_guard(i_type), self._backend))
         self._lines.append(_join("integrator", i_type, *args))
 
     def analysis(self, a_type: str) -> None:

@@ -46,6 +46,12 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from ._building_h5 import (
+    building_of,
+    read_building,
+    write_building,
+    write_building_tables,
+)
 from ._record_h5 import (
     element_load_payload_dtype,
     interpolation_payload_dtype,
@@ -75,8 +81,12 @@ __all__ = [
     "COMPOSED_FROM_SCHEMA_VERSION",
     "NEUTRAL_SCHEMA_FLOOR",
     "NEUTRAL_SCHEMA_VERSION",
+    "building_of",
+    "read_building",
     "read_fem_h5",
     "read_neutral_zone_from_group",
+    "write_building",
+    "write_building_tables",
     "write_fem_h5",
     "write_meta",
     "write_neutral_zone",
@@ -252,7 +262,7 @@ __all__ = [
 #:
 #: v2.21.0 (June 2026, ADR 0073 follow-up — fork contact persistence): additive
 #: — persists ``fem.elements.contacts`` (a list of :class:`ContactRecord`, the
-#: g.constraints.contact / g.constraints.mortar fork NTS/mortar interactions)
+#: g.constraints.contact fork NTS/mortar interactions)
 #: into a NEW dedicated ``/contacts`` group via ``contact_payload_dtype``.
 #: Previously these were dropped on the OpenSees deck zone with a one-time
 #: ``H5FeatureDeferredWarning`` and had NO neutral persistence, so a contact
@@ -523,6 +533,9 @@ def write_fem_h5(
     # before the file is opened, so an int32 overflow refuses before
     # anything is written (h5-schema.md, "Integer policy").
     provenance = _encode_provenance(fem, path)
+    # ADR 0143 Amendment 1: the building registration, checked before the
+    # file is opened, so a refused one leaves nothing written.
+    building = building_of(fem)
 
     with h5py.File(path, "w") as f:
         write_meta(
@@ -535,6 +548,8 @@ def write_fem_h5(
         write_neutral_zone(fem, f)
         if provenance is not None:
             _write_provenance(f, *provenance)
+        if building is not None:
+            write_building(f, building)
         # ADR 0021 lineage — broker-only files carry just ``fem_hash``
         # (no ``/opensees/`` ⇒ no ``model_hash``).  The fem snapshot
         # is authoritative; recompute happens at read time per the
@@ -2743,6 +2758,9 @@ def read_fem_h5(path: str, *, root: str = "/") -> "FEMData":
         fem = read_neutral_zone_from_group(parent, label=label)
         # ADR 0112 D3: the provenance the writing session captured.
         fem.provenance = _read_provenance(parent, label)
+        # ADR 0143 Amendment 1: the building registration.  Read here and
+        # never by read_neutral_zone_from_group, so no hash can see it.
+        fem.building = read_building(parent, label)
         return fem
 
 

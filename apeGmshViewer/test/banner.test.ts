@@ -20,7 +20,7 @@ import { validateSpec, type SpecShot } from "../src/spec/spec.ts";
 import { contourFieldsOf, contourView, derivedPlaneOf } from "../src/state/selectors.ts";
 import { Store } from "../src/state/store.ts";
 import type { Event } from "../src/state/types.ts";
-import { opened, until } from "./contour/harness.ts";
+import { harness, opened, until } from "./contour/harness.ts";
 import * as h5wasm from "h5wasm/node";
 import { metaOf } from "../src/main/results.ts";
 import { openLadruno } from "../src/reader/ladruno.ts";
@@ -140,6 +140,19 @@ const shown = (h: Opened, component: string, step: number) => () => {
   return v.state === "element" && v.component.key === component && at?.kind === "results" && at.step === step && h.effects.currentStep()?.step === step;
 };
 
+test("#3471: a layer that could not be drawn is a refusal on the banner, and leaves it when it is drawn again", () => {
+  const store = new Store();
+  const b = mounted(store);
+  try {
+    store.dispatch({ type: "layerFailures", failures: [{ layer: "hinges", why: "planted" }] });
+    assert.deepEqual(b.lines(), ["Not drawn, because of an error in the app: hinges (planted). The rest of the picture is up to date."]);
+    store.dispatch({ type: "layerFailures", failures: [] });
+    assert.deepEqual(b.lines(), []);
+  } finally {
+    b.close();
+  }
+});
+
 test("VF2: a derived contour on unclassified elements puts the manifest's plane line on the banner; a stored component, another step and contours off follow", async () => {
   const h = await openSet("extrap_plane");
   const b = mounted(h.store, (s) => derivedPlaneOf(s, h.blobs)?.warning ?? null);
@@ -200,12 +213,13 @@ test("VF3 (#2959): a shot refused after its view was drawn states the same banne
         return v.state === "element" ? elementContourKey(v) : null;
       },
       deformApplied: null,
+      layers: { failures: [] },
       renderNow: () => {},
       currentPose: () => ({ eye: [1, 1, 1], target: [0, 0, 0], up: [0, 0, 1] }),
     },
     bridge: { renderCapture: async (name: string) => ({ path: name, width: 640, height: 480 }) },
     layout: { apply: () => {}, inLayout: () => [] },
-    combination: () => null,
+    columns: () => ({ combination: null, userResult: null, difference: null }),
   } as unknown as RenderDeps;
   try {
     const vm = { stage: "load", step: 1, camera: "top", contour: { field: "stress", component: "von_mises_stress", gauss: "node" } };
@@ -360,6 +374,46 @@ test("M2-S4: a particle set opened alone is drawn with its banner line, never an
   }
 });
 
+// VR5-u7 (#3275): a results file the results host refused reached only the header's "(not read)".
+// The case-mismatch part refusal (#3171) is read through the app's own path (the Effects over
+// main's ResultsHost): the banner shows the reader's reason verbatim as a refused row, closed and
+// open, and --describe's banner lists it once. The path is typed in another case than the disk's,
+// and the listing names the parts, so the refusal is the same on a folding and a non-folding disk.
+test("VR5-u7: a refused results file puts its reason on the banner as a refused line, and --describe lists it once", async () => {
+  const model = fx("ladruno_parts2d.h5");
+  const typed = fx("LADRUNO_PARTS2D.part-1.ladruno");
+  const h = harness();
+  sets.push(h);
+  const banner = new FakeEl();
+  const prevDoc = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = { getElementById: () => banner, createElement: () => new FakeEl() };
+  try {
+    assert.ok(await h.effects.open(model), h.store.get().artifacts.model?.error ?? "");
+    const unmount = mountBanner(h.store as never);
+    const refusedRows = () => banner.children.filter((c) => c.className === "refused").map((c) => c.textContent);
+    assert.deepEqual(refusedRows(), [], "the model alone: no refused row");
+    assert.equal(await h.effects.openResults(typed), false, "the case-mismatched part is refused");
+    const reason = h.store.get().artifacts.results?.error;
+    assert.equal(h.store.get().artifacts.results?.status, "failed");
+    assert.match(reason ?? "", /^LADRUNO_PARTS2D\.part-1\.ladruno: the directory holds this set's parts as ladruno_parts2d\.part-0\.ladruno, ladruno_parts2d\.part-1\.ladruno, not under this spelling/);
+    const line = `results file LADRUNO_PARTS2D.part-1.ladruno was not read: ${reason}`;
+    assert.deepEqual(refusedRows(), [line], "one refused row, the reader's reason verbatim");
+    assert.equal(banner.hidden, false);
+    const summary = () => banner.children[0]!;
+    assert.equal(summary().className, "banner-summary refused", "closed: the summary is drawn refused");
+    if (banner.children.length === 2) assert.equal(summary().textContent, line, "closed, alone: the summary is the line");
+    for (const fn of summary().listeners) fn();
+    assert.equal(banner.dataset["open"], "true");
+    assert.deepEqual(refusedRows(), [line], "open: the same row");
+    const d = describeSet(h.store.get(), []);
+    assert.deepEqual(d.banner.filter((l) => l === line), [line], "--describe's banner lists it once");
+    assert.equal(d.banner[0], line, "a refusal leads the banner, as in the panel");
+    unmount();
+  } finally {
+    (globalThis as { document?: unknown }).document = prevDoc;
+  }
+});
+
 test("ADR 0137: the banner follows a memory reading and a tool window's status when nothing else changes", () => {
   const store = new Store();
   store.dispatch({ type: "fileOpened", artifact: "model", path: "/m/s.h5" });
@@ -381,6 +435,28 @@ test("ADR 0137: the banner follows a memory reading and a tool window's status w
     assert.ok(b.lines().some((l) => l.startsWith('Tool window 1 stopped: its renderer crashed.')), JSON.stringify(b.lines()));
     store.dispatch({ type: "toolsPaused", paused: true });
     assert.ok(b.lines().some((l) => l.startsWith("Tool windows are paused")));
+  } finally {
+    b.close();
+  }
+});
+
+test("#3412: the banner says why the deformed shape is not drawn when the step read fails, which changes nothing else", async () => {
+  const h = await openSet("contour_staged");
+  h.store.dispatch({ type: "setDeform", on: true });
+  h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
+  await until(() => h.store.get().resultStep?.status === "ready", "the step");
+  const real = h.host.readStep.bind(h.host);
+  type Req = Parameters<typeof real>[0];
+  h.host.readStep = ((req: Req) => ({ ok: false, seq: req.seq, error: "the step is truncated" })) as unknown as typeof real;
+  const b = mounted(h.store);
+  try {
+    h.store.dispatch({ type: "setResultStep", step: 1 });
+    await until(() => h.store.get().resultStep?.status === "failed", "the step read to fail");
+    assert.ok(b.lines().includes("Deformed shape not drawn: the step is truncated."), JSON.stringify(b.lines()));
+    h.host.readStep = real;
+    h.store.dispatch({ type: "setResultStep", step: 2 });
+    await until(() => h.store.get().resultStep?.status === "ready", "the next step");
+    assert.ok(!b.lines().some((l) => l.startsWith("Deformed shape not drawn")), JSON.stringify(b.lines()));
   } finally {
     b.close();
   }
