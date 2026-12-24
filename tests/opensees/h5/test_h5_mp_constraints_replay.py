@@ -144,6 +144,9 @@ def _mp_lines(deck: str) -> "list[str]":
 
 #: One FEMData-side constraint per MP kind the bridge fans out to a deck
 #: line, between the two column tops (nodes 2 and 4).
+#: The face of ``embedded`` stands upright and has no solid behind it, so
+#: the penalty record needs ``rotational=True`` (#3547): on a 6-DOF node
+#: that is the branch of the element that is right on every plane.
 _KINDS: "dict[str, dict[str, list[Any]]]" = {
     "equal_dof": {"node_constraints": [NodePairRecord(
         kind="equal_dof", master_node=2, slave_node=4, dofs=[1, 2, 3])]},
@@ -158,7 +161,8 @@ _KINDS: "dict[str, dict[str, list[Any]]]" = {
         kind="rigid_body", master_node=2, slave_nodes=[4])]},
     "embedded": {"surface_constraints": [InterpolationRecord(
         kind="embedded", slave_node=4, master_nodes=[1, 2, 3],
-        weights=np.array([0.0, 1.0, 0.0]), dofs=[1, 2, 3])]},
+        weights=np.array([0.0, 1.0, 0.0]), dofs=[1, 2, 3],
+        rotational=True)]},
     "named_equal_dof": {"node_constraints": [NodePairRecord(
         kind="equal_dof", name="tops", master_node=2, slave_node=4,
         dofs=[1, 2])]},
@@ -558,10 +562,12 @@ def _staged_and_global_embedded(tmp_path: Path) -> "tuple[str, Path]":
 
     glob = InterpolationRecord(
         kind="embedded", slave_node=4, master_nodes=[1, 2, 3],
-        weights=np.array([0.2, 0.5, 0.3]), dofs=[1, 2, 3])
+        weights=np.array([0.2, 0.5, 0.3]), dofs=[1, 2, 3],
+        rotational=True)
     staged = InterpolationRecord(
         kind="embedded", name="st", slave_node=4, master_nodes=[3, 1, 2],
-        weights=np.array([0.3, 0.2, 0.5]), dofs=[1, 2, 3])
+        weights=np.array([0.3, 0.2, 0.5]), dofs=[1, 2, 3],
+        rotational=True)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         ops = _bridge(_fem(partitioned=False,
@@ -653,7 +659,8 @@ def _mixed_equation_bridge() -> apeSees:
             eq("tie", "eq_tie", [0.25, 0.5, 0.25], [1, 2]),
             InterpolationRecord(
                 kind="embedded", slave_node=4, master_nodes=[1, 2, 3],
-                weights=np.array([0.0, 1.0, 0.0]), dofs=[1, 2, 3]),
+                weights=np.array([0.0, 1.0, 0.0]), dofs=[1, 2, 3],
+        rotational=True),
             eq("distributing", "", [0.0, 1.0, 0.0], [1, 2, 3]),
         ])
     ops = _bridge(fem)
@@ -927,7 +934,8 @@ _STAGE_CLAIMS: "dict[str, tuple[str, str, Any]]" = {
     "pen_embedded": ("embedded", "surface_constraints", InterpolationRecord(
         kind="embedded", name="st_pen", slave_node=2,
         master_nodes=[1, 3, 4], weights=np.array([0.2, 0.4, 0.4]),
-        dofs=[1, 2, 3])),
+        dofs=[1, 2, 3],
+        rotational=True)),
     "tie_fixed_master": ("tie", "surface_constraints", InterpolationRecord(
         kind="tie", name="st_tg", slave_node=4, master_nodes=[1, 2],
         weights=np.array([0.5, 0.5]), dofs=[1], enforce="equation")),

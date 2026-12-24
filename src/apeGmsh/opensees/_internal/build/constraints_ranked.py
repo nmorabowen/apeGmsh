@@ -39,6 +39,7 @@ from .constraints import (
     _write_one_interpolation,
 )
 from .element_emit import _node_coords_safe
+from .embedded_host import embedded_hosts, planned_stage_records
 from .stage_emit import GhostSPOp, emit_ghost_sp_ops
 
 
@@ -307,6 +308,8 @@ class StageConstraintRankPlan:
     phantom_coords: "dict[int, tuple[float, float, float]]"
     plan: "_RankConstraintPlan"
     partition_rank: int
+    node_owners: "NodePartitionOwners"
+    element_owner: "SortedIntToInt"
 
 
 def plan_stage_mp_constraints_partitioned(
@@ -350,7 +353,8 @@ def plan_stage_mp_constraints_partitioned(
     if not plan.any():
         return None
     return StageConstraintRankPlan(
-        adapter, phantom_coords, plan, partition_rank)
+        adapter, phantom_coords, plan, partition_rank, node_owners,
+        element_owner)
 
 
 def emit_stage_mp_constraints_partitioned(
@@ -388,16 +392,13 @@ def emit_stage_mp_constraints_partitioned(
     adapter = rank_plan.adapter
     phantom_coords = rank_plan.phantom_coords
     staged = fixed_dofs.in_stage() if fixed_dofs is not None else None
-    # The global pass left its own ghosts on this rank already.
-    mp_plan = _mp_plan(tag_plan, fem)
-    held: "frozenset[int]" = frozenset()
-    if mp_plan.rank_plans:
-        held = _with_host_ghosts(
-            mp_plan.rank_constraints(rank_plan.partition_rank)[1], fem,
-            rank_plan.partition_rank, tag_plan, fixed_dofs).foreign_node_tags
-    plan = rank_plan.plan = _with_host_ghosts(
-        rank_plan.plan, fem, rank_plan.partition_rank, tag_plan, staged,
-        held=held)
+    plan = rank_plan.plan
+    if embedded_hosts(tag_plan).any_wrong:
+        held = _ghosts_before(rank_plan, fem, tag_plan, fixed_dofs)
+        plan = _with_host_ghosts(
+            plan, fem, rank_plan.partition_rank, tag_plan, staged)
+        plan = rank_plan.plan = replace(
+            plan, foreign_node_tags=plan.foreign_node_tags - held)
 
     if phantom_coords:
         existing: frozenset[int] = getattr(emitter, ATTR_PHANTOM_NODE_TAGS, frozenset())
@@ -769,18 +770,18 @@ class _RankConstraintPlan:
 def _with_host_ghosts(
     plan: _RankConstraintPlan, fem: "FEMData", rank: int,
     tag_plan: "TagPlan", fixed_dofs: "FixedDofs | None",
-    *, held: "frozenset[int]" = frozenset(),
 ) -> _RankConstraintPlan:
     """``plan`` with the fourth nodes of its ``ASDEmbeddedNodeElement``
     lines among the foreign nodes the rank declares.
 
     The rank that writes such a line holds the corners of the face, but
     not always the solid behind it, whose corner is the fourth node
-    (:meth:`~.embedded_host.EmbeddedHosts.retained`). ``held`` are the
-    ghosts the rank has from an earlier pass.
+    (:meth:`~.embedded_host.EmbeddedHosts.retained`).
     """
     from apeGmsh._kernel.records._constraints import InterpolationRecord
 
+    if not embedded_hosts(tag_plan).any_wrong:
+        return plan
     retained_of = _retained_nodes_of(tag_plan, fixed_dofs)
     fourth: set[int] = set()
     for rec in plan.embedded_records:
@@ -788,7 +789,6 @@ def _with_host_ghosts(
                 and _interpolation_route(rec) == "embedded"):
             fourth.update(set(retained_of(rec)) - {
                 int(n) for n in rec.master_nodes})
-    fourth -= held | plan.foreign_node_tags
     if not fourth:
         return plan
     owned = next(
@@ -797,6 +797,38 @@ def _with_host_ghosts(
         if runtime_rank_from_partition_record(part, i) == rank)
     return replace(plan, foreign_node_tags=(
         plan.foreign_node_tags | (fourth - owned)))
+
+
+def _ghosts_before(
+    rank_plan: StageConstraintRankPlan, fem: "FEMData",
+    tag_plan: "TagPlan", fixed_dofs: "FixedDofs | None",
+) -> "frozenset[int]":
+    """The ghosts the constraints of the model and of the earlier stages
+    left on this rank: a second ``node`` line for one of them stops the
+    run."""
+    rank = rank_plan.partition_rank
+    held: "frozenset[int]" = frozenset()
+    mp_plan = _mp_plan(tag_plan, fem)
+    if mp_plan.rank_plans:
+        held = _with_host_ghosts(
+            mp_plan.rank_constraints(rank)[1], fem, rank, tag_plan,
+            fixed_dofs).foreign_node_tags
+    staged = fixed_dofs.in_stage() if fixed_dofs is not None else None
+    mine = {id(rec) for rec in rank_plan.adapter._records}
+    for stage in planned_stage_records(tag_plan):
+        if any(id(rec) in mine for rec in stage.stage_constraint_records):
+            return held
+        earlier = plan_stage_mp_constraints_partitioned(
+            stage.stage_constraint_records, partition_rank=rank,
+            node_owners=rank_plan.node_owners,
+            element_owner=rank_plan.element_owner)
+        if earlier is not None:
+            held |= _with_host_ghosts(
+                earlier.plan, fem, rank, tag_plan, staged).foreign_node_tags
+    raise BridgeError(
+        "the tag plan holds no stage with the constraints this emit "
+        "writes: the plan was not made for this emit."
+    )
 
 
 def _constraint_node_ids(rec: object) -> "Iterator[int]":

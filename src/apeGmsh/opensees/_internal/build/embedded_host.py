@@ -160,7 +160,7 @@ class _Solids:
     at_node: "dict[int, set[int]]"
 
 
-def _stage_records(tag_plan: "TagPlan") -> "Sequence[Any]":
+def planned_stage_records(tag_plan: "TagPlan") -> "Sequence[Any]":
     """The stage records of the model ``tag_plan`` was made for."""
     import dataclasses
 
@@ -183,7 +183,7 @@ def _solids_behind(
     tag_plan: "TagPlan", fem: "FEMData", face_nodes: "Iterable[int]",
 ) -> _Solids:
     """The emitted solids that hold three or more of ``face_nodes``."""
-    stages = _stage_records(tag_plan)
+    stages = planned_stage_records(tag_plan)
     stage_of_pg = {str(pg): i for i, st in enumerate(stages)
                    for pg in st.activated_pgs}
     born: dict[int, int] = {}
@@ -261,6 +261,11 @@ class EmbeddedHosts:
         for i in np.flatnonzero(~(err <= WEIGHT_TOL)).tolist():
             self._wrong[id(recs[i])] = (recs[i], tris[i])
 
+    @property
+    def any_wrong(self) -> bool:
+        """True when the triangle branch would get a line wrong."""
+        return bool(self._wrong)
+
     def retained(
         self, rec: "InterpolationRecord",
         ndf_of: "Callable[[int], int] | None",
@@ -336,7 +341,7 @@ class EmbeddedHosts:
     def _stage_of(self, rec: "InterpolationRecord") -> int:
         """The stage that claims ``rec``; -1 when it is written before
         the stages."""
-        for i, st in enumerate(_stage_records(self._tag_plan)):
+        for i, st in enumerate(planned_stage_records(self._tag_plan)):
             for own in st.stage_constraint_records:
                 if own is rec or any(
                         s is rec for s in getattr(own, "slave_records", ())):
@@ -351,7 +356,7 @@ class EmbeddedHosts:
         if not name:
             pools: list[Any] = list(
                 getattr(self._fem.elements, "constraints", None) or ())
-            for st in _stage_records(self._tag_plan):
+            for st in planned_stage_records(self._tag_plan):
                 pools += st.stage_constraint_records
             for own in pools:
                 if any(s is rec for s in getattr(own, "slave_records", ())):
