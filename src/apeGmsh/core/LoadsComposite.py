@@ -1379,12 +1379,6 @@ class LoadsComposite(_DeclarationsMixin):
         face_map=None,
     ) -> LoadSet:
         """Resolve all stored LoadDefs into a :class:`LoadSet`."""
-        with self._one_target_mesh():
-            return self._resolve_all(
-                node_tags, node_coords, elem_tags, connectivity, node_map)
-
-    def _resolve_all(self, node_tags, node_coords, elem_tags, connectivity,
-                     node_map) -> LoadSet:
         resolver = LoadResolver(
             node_tags, node_coords, elem_tags, connectivity,
         )

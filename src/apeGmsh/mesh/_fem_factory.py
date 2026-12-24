@@ -445,8 +445,10 @@ def _from_gmsh(
         loads_comp = getattr(session, "loads", None)
         if (loads_comp is not None
                 and getattr(loads_comp, "load_defs", None)):
-            all_loads = loads_comp.resolve(
-                node_ids, node_coords_all, **resolve_kw)
+            # Opened here because resolve() warns at a fixed stack depth.
+            with loads_comp._one_target_mesh():
+                all_loads = loads_comp.resolve(
+                    node_ids, node_coords_all, **resolve_kw)
             nodal_loads, element_loads, sp_records = _split_loads(all_loads)
 
         # Single-point constraints declared via g.constraints.bc().
