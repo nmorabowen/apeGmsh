@@ -1984,7 +1984,9 @@ class LiveOpsEmitter:
         # failed ``analyze(1)``, restore rung 0 after a rescue.  Every
         # escalation prints a loud provenance line and is appended to
         # ``self.strategy_events`` (the live harvest); exhaustion
-        # returns the failing rc (the orchestrator raises on it).
+        # restores rung 0 too, for a caller that retries with a smaller
+        # step, and returns the failing rc (the orchestrator raises on
+        # it).  The decks abort there, so they have nothing to restore.
         where = f" of stage '{label}'" if label else ""
         rungs = strategy.rungs
         for i in range(steps):
@@ -2020,6 +2022,7 @@ class LiveOpsEmitter:
                     carried = r
                     break
             if carried < 0:
+                self._ops.algorithm(*rungs[0])
                 return last_rc
             if carried > 0:
                 self._ops.algorithm(*rungs[0])
