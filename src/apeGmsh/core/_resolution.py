@@ -164,3 +164,30 @@ def resolve_target(parent, target, source: str = "auto", *,
         return scoped
 
     return out
+
+
+def refuse_mesh_selection(dts: list, target, *, subject: str,
+                          readers: str, accepts: str) -> None:
+    """Raise ``ValueError`` if *dts* is the mesh-selection sentinel.
+
+    For the loads and masses that integrate over elements.  They read
+    the mesh of geometric entities and do not read selections, whether
+    node sets or element sets (which do store connectivity).
+
+    ``subject`` opens the message (``"Target"`` / ``"Mass target"``),
+    ``readers`` names the declarations that refuse, and ``accepts`` is
+    the closing sentence on the verb that takes a selection.
+    """
+    if not dts or dts[0][0] != "__ms__":
+        return
+    _, dim, tag = dts[0]
+    raise ValueError(
+        f"{subject} {target!r} is a mesh selection. {readers} do not read "
+        f"mesh selections, neither node sets nor element sets. "
+        f"Target a physical group, a label or a part. If "
+        f"{target!r} also names one of those, the selection "
+        f"shadows it: reach a physical group with pg={target!r} "
+        f"and a label with label={target!r}; for a part, rename "
+        f"the selection with g.mesh_selection.set_name({dim}, "
+        f"{tag}, ...). {accepts}"
+    )

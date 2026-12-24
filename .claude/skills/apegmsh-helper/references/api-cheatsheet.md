@@ -852,10 +852,16 @@ case(name)   by_case(name)   cases()
 ## `g.masses` — mass definitions (resolved into `fem.nodes.masses`)
 
 ```
-point(target, *, mass, pg=None, label=None, tag=None, name=None)
-line(target, *, mass_per_length, density, ...)
-surface(target, *, density, thickness=None, ...)     volume(target, *, density, ...)
+point(target, *, mass, rotational=None, dofs=None, reduction="lumped", name=None)   # mass at EACH node of the target
+line(target, *, linear_density, ...)      # mass per unit length
+surface(target, *, areal_density, ...)    # mass per unit area: rho * t for a shell
+volume(target, *, density, ...)           # mass per unit volume
+# all four take pg= / label= / tag= in place of target; line / surface / volume also take point's other keywords
 ```
+
+`line`, `surface` and `volume` refuse a mesh selection, node set or element set
+(`ValueError` at `get_fem_data`). `point` accepts one.
+<!-- verified: tests/test_masses_mesh_selection_refuse.py::test_a_distributed_mass_refuses_a_selection -->
 
 **The mass of a rigid part whose nodes have six DOFs** (shells, not solids).
 Give the part no distributed mass and no `rho`. One node at its centre of mass

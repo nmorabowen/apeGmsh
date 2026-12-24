@@ -16,7 +16,7 @@ Targets accept any of:
     * a list of ``(dim, tag)`` tuples
     * a part label (``g.parts.instances[label]``)
     * a physical group name (``g.physical``)
-    * a mesh selection name (``g.mesh_selection``)
+    * a mesh selection name (``g.mesh_selection``), for ``point`` only
 """
 from __future__ import annotations
 
@@ -38,7 +38,9 @@ from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
 from apeGmsh._kernel.record_sets import MassSet
 from apeGmsh._kernel.records._masses import MassRecord
 
+from ._compose_errors import is_kernelless_session
 from ._declarations import _DeclarationsMixin
+from ._target_mesh import TargetMesh
 
 
 # (MassDefType, reduction) -> method name on MassesComposite
@@ -183,16 +185,41 @@ class MassesComposite(_DeclarationsMixin):
 
     Target identification
     ---------------------
-    Targets follow the same flexible scheme as :class:`LoadsComposite`:
+    Targets follow the same flexible scheme as :class:`LoadsComposite`.
+    A positional ``target`` is tried in this order, and the first match
+    wins:
 
-    * a list of ``(dim, tag)`` tuples
-    * a part label (``g.parts.instances[label]``)
-    * a physical group name (``g.physical``)
-    * a mesh-selection name (``g.mesh_selection``)
-    * a Tier 1 internal label
+    ===  ========================  =============================
+    #    Source                    Provided by
+    ===  ========================  =============================
+    1    raw ``list[(dim, tag)]``  the caller
+    2    mesh selection name       ``g.mesh_selection``
+    3    label (Tier 1, prefixed)  ``_label:`` physical groups
+    4    physical group (Tier 2)   user-authored PGs
+    5    part label                ``g.parts._instances``
+    ===  ========================  =============================
 
     Pass ``pg=`` / ``label=`` / ``tag=`` to bypass auto-resolution
     and pin a specific source.
+
+    :meth:`line`, :meth:`surface` and :meth:`volume` do not read mesh
+    selections, neither node sets nor element sets: a target that
+    matches at step 2 raises a ``ValueError``.  :meth:`point` accepts
+    one, and puts its whole ``mass`` at every node.
+
+    A ``KeyError`` is raised if no source has the name, and a
+    ``ValueError`` if the target has no mesh nodes or elements to take
+    the mass, if a raw tag is not in the model, or if one of the
+    entities has no elements although the mesh has its dimension (never
+    meshed, or not in the ``.msh`` file that was read).  In that last
+    case :meth:`point` raises only on a partitioned mesh, or for a point
+    without a node.  Otherwise it takes the nodes that Gmsh gives and
+    warns with ``TargetWithoutElementsWarning`` that some may be missing,
+    but not for a point that has its node, which is complete.
+    Both errors come from :meth:`Mesh.queries.get_fem_data`; an unknown name
+    also stops :meth:`Mesh.generation.generate`.  In a session loaded
+    with ``apeGmsh.from_h5`` the mesh already exists, so :meth:`point`
+    raises both at the call.
 
     Examples
     --------
@@ -256,6 +283,15 @@ class MassesComposite(_DeclarationsMixin):
         name: str | None = None,
     ) -> PointMassDef:
         """Concentrated mass at every node of *target*.
+
+        On a physical group, a label or a raw tag these are the nodes of
+        the target's elements: on its boundary, inside, and on lines or
+        points embedded in it.  An entity without elements gives the nodes
+        that Gmsh knows, with a ``TargetWithoutElementsWarning`` unless it is
+        a point, which is complete with its node; on a partitioned mesh it
+        raises, and so does a point without a node on any mesh.
+        On a part given by name they are the mesh nodes in its bounding box,
+        and elements are not checked.
 
         The same scalar ``mass`` (and optional rotational inertia
         triple) is applied to every targeted node. Useful for
@@ -616,7 +652,42 @@ class MassesComposite(_DeclarationsMixin):
                 f"{type(defn).__name__} does not support "
                 f"reduction={defn.reduction!r}.  Supported: {list(cfg.keys())}"
             )
+        if isinstance(defn, PointMassDef) \
+                and is_kernelless_session(self._parent):
+            self._refuse_massless_point(defn)
         return self._declare(defn)
+
+    def _refuse_massless_point(self, defn: PointMassDef) -> None:
+        """Refuse a point mass on no node of a ``from_h5`` session's mesh.
+
+        The chain-phase router applies the mass at the call and
+        :meth:`resolve` never runs, so the check cannot wait for it.
+        """
+        from apeGmsh._kernel.resolvers._chain_phase_router import (
+            _resolve_target_to_node_ids,
+            _UnroutableTarget,
+        )
+        from apeGmsh._kernel.resolvers._source import FEMDataSource
+
+        source = FEMDataSource(self._parent._fem)
+        try:
+            nodes = _resolve_target_to_node_ids(source, defn.target)
+        except _UnroutableTarget:
+            return  # _declare refuses it, with the router's own message
+        if len(nodes) == 0:
+            raise ValueError(
+                f"Mass target {defn.target!r} gives no mass: "
+                f"g.masses.point found no mesh nodes on it. Check the "
+                f"target, and that the saved mesh has elements of its "
+                f"dimension."
+            )
+        missing = nodes[~np.isin(nodes, source.node_ids())]
+        if len(missing):
+            raise ValueError(
+                f"Mass target {defn.target!r} names nodes that are not in "
+                f"the mesh: {missing[:10].tolist()}. In a from_h5 session "
+                f"a number, or the tag of a (0, tag) pair, is a node id."
+            )
 
     def validate_pre_mesh(self) -> None:
         """Validate every registered mass's target can be resolved.
@@ -659,8 +730,29 @@ class MassesComposite(_DeclarationsMixin):
             noun="mass",
         )
 
+    def _resolve_entities(self, target, source: str, mesh: TargetMesh | None,
+                          *, expected_dim: int) -> list[tuple]:
+        """The entities whose elements carry a distributed mass on *target*.
+
+        A mesh selection is refused (same rule as
+        :meth:`LoadsComposite._resolve_entities`).
+        """
+        from apeGmsh.core._resolution import refuse_mesh_selection
+
+        dts = self._resolve_target(target, source=source,
+                                   expected_dim=expected_dim)
+        refuse_mesh_selection(
+            dts, target, subject="Mass target",
+            readers="Line, surface and volume masses",
+            accepts="g.masses.point accepts a mesh selection, and puts "
+                    "its whole mass at every node.",
+        )
+        return (mesh or TargetMesh()).entities(
+            dts, f"Mass target {target!r}", expected_dim)
+
     def _target_nodes(self, target, node_map, all_nodes,
-                      source: str = "auto") -> set[int]:
+                      source: str = "auto", *,
+                      mesh: TargetMesh | None = None) -> set[int]:
         dts = self._resolve_target(target, source=source)
         if dts and dts[0][0] == "__ms__":
             _, dim, tag = dts[0]
@@ -684,33 +776,19 @@ class MassesComposite(_DeclarationsMixin):
                 if node_map is not None and target in node_map:
                     return set(node_map[target])
 
-        import gmsh
-        nodes: set[int] = set()
-        for d, t in dts:
-            try:
-                nt, _, _ = gmsh.model.mesh.getNodes(
-                    dim=int(d), tag=int(t),
-                    includeBoundary=True, returnParametricCoord=False,
-                )
-                nodes.update(int(n) for n in nt)
-            except Exception:
-                pass
-        return nodes
+        nodes = (mesh or TargetMesh()).nodes(dts, f"Mass target {target!r}")
+        return set(nodes.tolist())
 
-    def _target_edges(self, target, source: str = "auto") -> list[tuple[int, int]]:
-        dts = self._resolve_target(target, source=source, expected_dim=1)
-        if dts and dts[0][0] == "__ms__":
-            return []
+    def _target_edges(self, target, source: str = "auto", *,
+                      mesh: TargetMesh | None = None) -> list[tuple[int, int]]:
+        dts = self._resolve_entities(target, source, mesh, expected_dim=1)
         import gmsh
         from apeGmsh.mesh._element_types import element_topology
         edges: list[tuple[int, int]] = []
         for d, t in dts:
             if d != 1:
                 continue
-            try:
-                etypes, _, enodes_list = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
+            etypes, _, enodes_list = gmsh.model.mesh.getElements(d, t)
             for etype, enodes in zip(etypes, enodes_list):
                 topo = element_topology(etype, dim=1,
                                         context=f"mass target {target!r}")
@@ -720,20 +798,16 @@ class MassesComposite(_DeclarationsMixin):
                     edges.append((int(row[0]), int(row[1])))
         return edges
 
-    def _target_faces(self, target, source: str = "auto") -> list[list[int]]:
-        dts = self._resolve_target(target, source=source, expected_dim=2)
-        if dts and dts[0][0] == "__ms__":
-            return []
+    def _target_faces(self, target, source: str = "auto", *,
+                      mesh: TargetMesh | None = None) -> list[list[int]]:
+        dts = self._resolve_entities(target, source, mesh, expected_dim=2)
         import gmsh
         from apeGmsh.mesh._element_types import element_topology
         faces: list[list[int]] = []
         for d, t in dts:
             if d != 2:
                 continue
-            try:
-                etypes, _, enodes_list = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
+            etypes, _, enodes_list = gmsh.model.mesh.getElements(d, t)
             for etype, enodes in zip(etypes, enodes_list):
                 topo = element_topology(etype, dim=2,
                                         context=f"mass target {target!r}")
@@ -742,20 +816,16 @@ class MassesComposite(_DeclarationsMixin):
                     faces.append([int(n) for n in row[:topo.n_corner]])
         return faces
 
-    def _target_elements(self, target, source: str = "auto"):
-        dts = self._resolve_target(target, source=source, expected_dim=3)
-        if dts and dts[0][0] == "__ms__":
-            return []
+    def _target_elements(self, target, source: str = "auto", *,
+                         mesh: TargetMesh | None = None):
+        dts = self._resolve_entities(target, source, mesh, expected_dim=3)
         import gmsh
         from apeGmsh.mesh._element_types import element_topology
         conns: list[np.ndarray] = []
         for d, t in dts:
             if d != 3:
                 continue
-            try:
-                etypes, _, enodes_list = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
+            etypes, _, enodes_list = gmsh.model.mesh.getElements(d, t)
             for etype, enodes in zip(etypes, enodes_list):
                 topo = element_topology(etype, dim=3, integrable=True,
                                         context=f"mass target {target!r}")
@@ -788,6 +858,7 @@ class MassesComposite(_DeclarationsMixin):
             node_tags, node_coords, elem_tags, connectivity,
         )
         all_nodes = set(int(t) for t in node_tags)
+        mesh = TargetMesh()
 
         # Per-node accumulator across all defs
         accum: dict[int, np.ndarray] = {}
@@ -801,7 +872,20 @@ class MassesComposite(_DeclarationsMixin):
                     f"reduction={defn.reduction!r}"
                 )
             method = getattr(self, method_name)
-            raw_records = method(resolver, defn, node_map, all_nodes)
+            raw_records = method(resolver, defn, node_map, all_nodes, mesh)
+            if not raw_records:
+                found = {
+                    "point": "nodes",
+                    "line": "line elements",
+                    "surface": "surface elements",
+                    "volume": "volume elements",
+                }[defn.kind]
+                raise ValueError(
+                    f"Mass target {defn.target!r} gives no mass: "
+                    f"g.masses.{defn.kind} found no mesh {found} on it. "
+                    f"Check the target, its dimension, and that the mesh "
+                    f"was generated at that dimension."
+                )
             for r in raw_records:
                 vec = np.asarray(r.mass, dtype=float)
                 if r.node_id in accum:
@@ -831,39 +915,40 @@ class MassesComposite(_DeclarationsMixin):
     # Private dispatch methods
     # ------------------------------------------------------------------
 
-    def _resolve_point(self, resolver, defn, node_map, all_nodes):
+    def _resolve_point(self, resolver, defn, node_map, all_nodes, mesh):
         src = getattr(defn, 'target_source', 'auto')
-        nodes = self._target_nodes(defn.target, node_map, all_nodes, source=src)
+        nodes = self._target_nodes(
+            defn.target, node_map, all_nodes, source=src, mesh=mesh)
         return resolver.resolve_point_lumped(defn, nodes)
 
-    def _resolve_line_lumped(self, resolver, defn, node_map, all_nodes):
+    def _resolve_line_lumped(self, resolver, defn, node_map, all_nodes, mesh):
         src = getattr(defn, 'target_source', 'auto')
-        edges = self._target_edges(defn.target, source=src)
+        edges = self._target_edges(defn.target, source=src, mesh=mesh)
         return resolver.resolve_line_lumped(defn, edges)
 
-    def _resolve_line_consistent(self, resolver, defn, node_map, all_nodes):
+    def _resolve_line_consistent(self, resolver, defn, node_map, all_nodes, mesh):
         src = getattr(defn, 'target_source', 'auto')
-        edges = self._target_edges(defn.target, source=src)
+        edges = self._target_edges(defn.target, source=src, mesh=mesh)
         return resolver.resolve_line_consistent(defn, edges)
 
-    def _resolve_surface_lumped(self, resolver, defn, node_map, all_nodes):
+    def _resolve_surface_lumped(self, resolver, defn, node_map, all_nodes, mesh):
         src = getattr(defn, 'target_source', 'auto')
-        faces = self._target_faces(defn.target, source=src)
+        faces = self._target_faces(defn.target, source=src, mesh=mesh)
         return resolver.resolve_surface_lumped(defn, faces)
 
-    def _resolve_surface_consistent(self, resolver, defn, node_map, all_nodes):
+    def _resolve_surface_consistent(self, resolver, defn, node_map, all_nodes, mesh):
         src = getattr(defn, 'target_source', 'auto')
-        faces = self._target_faces(defn.target, source=src)
+        faces = self._target_faces(defn.target, source=src, mesh=mesh)
         return resolver.resolve_surface_consistent(defn, faces)
 
-    def _resolve_volume_lumped(self, resolver, defn, node_map, all_nodes):
+    def _resolve_volume_lumped(self, resolver, defn, node_map, all_nodes, mesh):
         src = getattr(defn, 'target_source', 'auto')
-        elements = self._target_elements(defn.target, source=src)
+        elements = self._target_elements(defn.target, source=src, mesh=mesh)
         return resolver.resolve_volume_lumped(defn, elements)
 
-    def _resolve_volume_consistent(self, resolver, defn, node_map, all_nodes):
+    def _resolve_volume_consistent(self, resolver, defn, node_map, all_nodes, mesh):
         src = getattr(defn, 'target_source', 'auto')
-        elements = self._target_elements(defn.target, source=src)
+        elements = self._target_elements(defn.target, source=src, mesh=mesh)
         return resolver.resolve_volume_consistent(defn, elements)
 
     # ------------------------------------------------------------------

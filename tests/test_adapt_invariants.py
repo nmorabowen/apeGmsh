@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import warnings
 from types import SimpleNamespace
 from typing import Any, Optional
 
@@ -37,6 +38,7 @@ from apeGmsh._kernel.defs.constraints import EqualDOFDef
 from apeGmsh._kernel.records._constraints import NormalLaw, TangentialLaw
 from apeGmsh.adapt import AdaptRefused, InvariantBroken, converge
 from apeGmsh.adapt._invariants import (
+    _MASS_KINDS,
     _ROLES,
     STORES,
     Declaration,
@@ -45,6 +47,7 @@ from apeGmsh.adapt._invariants import (
     census,
     compare,
 )
+from apeGmsh.core._target_mesh import TargetWithoutElementsWarning
 
 
 class KeepHook:
@@ -1219,6 +1222,111 @@ def test_two_masses_inv2_cannot_tell_apart_are_refused(session) -> None:
     with pytest.raises(AdaptRefused) as info:
         census(session, session.mesh.queries.get_fem_data())
     assert info.value.reason == "ambiguous-declaration"
+
+
+@pytest.mark.parametrize("reduction", ["lumped", "consistent"])
+def test_an_iteration_with_every_mass_kind(tmp_path, taken, reduction) -> None:
+    """The driver takes one adaptive iteration (3, then 5 nodes per side) with
+    a point, a line, a surface and a volume mass. The census calls the private
+    resolvers of ``MassesComposite`` (``_DISPATCH``), so a change of their
+    signature fails here. By hand: 5 at a corner, 4 per length on a unit edge,
+    3 per area on a unit face and 2 per volume in a unit cube."""
+    totals = {"point": 5.0, "line": 4.0, "surface": 3.0, "volume": 2.0}
+    assert {f"{kind}_mass" for kind in totals} == _MASS_KINDS
+
+    def declare(g: Any, k: int) -> None:
+        eps = 1e-6
+        ((_, edge),) = gmsh.model.getEntitiesInBoundingBox(
+            -eps, -eps, -eps, 1 + eps, eps, eps, dim=1)
+        g.physical.add(0, [_point(0, 0, 0)], name="corner")
+        g.physical.add(1, [edge], name="edge")
+        g.masses.point("corner", mass=5.0, name="M", reduction=reduction)
+        g.masses.line("edge", linear_density=4.0, name="M", reduction=reduction)
+        g.masses.surface("base", areal_density=3.0, name="M", reduction=reduction)
+        g.masses.volume("soil", density=2.0, name="M", reduction=reduction)
+
+    study, fems = drive(tmp_path, _masses(declare, lambda k: 3 + 2 * k), max_iter=2,
+                        study="mass")
+    assert len(study.history) == 2
+    for c, fem, records in zip(taken, fems, [(1, 3, 9, 27), (1, 5, 25, 125)]):
+        for (kind, total), n in zip(totals.items(), records):
+            decl = c.declarations[_key(f"{kind}_mass", "M")]
+            assert decl.force == pytest.approx((total,) * 3), kind
+            assert decl.records == n, kind
+        broker = np.sum([r.mass for r in fem.nodes.masses], axis=0)
+        assert broker[:3] == pytest.approx((sum(totals.values()),) * 3)
+
+
+def _bare_edges(g: Any) -> tuple[int, int]:
+    """Mesh a unit box, and take the elements off two of its edges."""
+    box = g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    g.model.sync()
+    g.mesh.structured.set_transfinite([(3, box)], n=3)
+    g.mesh.generation.generate(3)
+    one, two = (tag for _, tag in gmsh.model.getEntities(1)[:2])
+    for tag in (one, two):
+        gmsh.model.mesh.removeElements(1, tag)
+    return one, two
+
+
+def _may_miss(caught: Any) -> list[str]:
+    """The targets the caught ``TargetWithoutElementsWarning`` s name."""
+    return [str(w.message).split(":")[0] for w in caught
+            if w.category is TargetWithoutElementsWarning]
+
+
+def test_a_mass_that_may_miss_nodes_warns_once_per_iteration(tmp_path) -> None:
+    """The broker resolves the masses and the census does so again: the user
+    reads each warning once per mesh, not twice."""
+    names: list[str] = []
+
+    def build(g: Any, field: Any) -> None:
+        for tag in _bare_edges(g):
+            g.masses.point(tag=[(1, tag)], mass=1.0, name=f"M{tag}")
+            names.append(f"Mass target [(1, {tag})]")
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        drive(tmp_path, build, max_iter=2, study="mass")
+    assert len(names) == 4 and _may_miss(caught) == names
+
+
+def test_a_warning_only_the_census_gives_is_not_lost(session, monkeypatch) -> None:
+    """A warning of another category passes, as an error under an ``error``
+    filter. So does the missing-nodes warning of a mass declared after the
+    broker was built, which the census alone resolves (and refuses)."""
+    one, two = _bare_edges(session)
+    masses = session.masses
+    masses.point(tag=[(1, one)], mass=1.0, name="M1")
+    with pytest.warns(TargetWithoutElementsWarning):
+        fem = session.mesh.queries.get_fem_data()
+
+    resolve = type(masses)._resolve_point
+
+    def noisy(self: Any, *args: Any) -> Any:
+        warnings.warn("only here", RuntimeWarning)
+        return resolve(self, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(masses), "_resolve_point", noisy)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            census(session, fem)
+        assert [(w.category, str(w.message)) for w in caught] == [
+            (RuntimeWarning, "only here")]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            with pytest.raises(RuntimeWarning, match="only here"):
+                census(session, fem)
+
+    masses.mass_defs.append(dataclasses.replace(
+        masses.mass_defs[0], target=[(1, two)], name="M2"))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with pytest.raises(AdaptRefused) as info:
+            census(session, fem)
+    assert info.value.reason == "mass-census"
+    assert f"Mass target [(1, {two})]" in _may_miss(caught)
 
 
 # -- g.building: levels and grid lines (card amendment 6) ------------------------

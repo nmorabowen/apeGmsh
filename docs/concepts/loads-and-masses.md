@@ -215,6 +215,11 @@ g.masses.line("Cladding", linear_density=120.0)
 g.masses.point("tip_node", mass=500.0, rotational=(10.0, 10.0, 50.0))
 ```
 
+Mesh selections follow the same rule as for loads. `g.masses.point` reads one,
+and puts its whole mass at every node. The line, surface and volume verbs do
+not, whether it is a node set or an element set, and refuse it by name: give
+those a physical group, a label or a part.
+
 Resolution mirrors the loads pipeline with mass in place of force. The
 default reduction is `"lumped"` — each element's mass splits equally
 among its nodes, giving the diagonal mass matrix explicit dynamics
