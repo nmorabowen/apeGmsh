@@ -1210,14 +1210,16 @@ class LoadsComposite(_DeclarationsMixin):
                 f"({defn.reduction} reduction)")
 
     def _note_directions(self, resolver, defn, faces, directions) -> None:
+        # A triangle repeats its first node; its "centre" is then not the
+        # centroid, but still a point fixed to the face.
+        rows = [[*face, face[0]][:4] for face in faces]
+        centres = np.reshape(
+            [resolver.coords_of(n) for row in rows for n in row],
+            (-1, 4, 3)).mean(axis=1)
         self._noted[id(defn)] = (
             weakref.ref(defn),
-            # A triangle repeats its first node.
-            np.array([[*face, face[0]][:4] for face in faces],
-                     dtype=np.int64).reshape(-1, 4),
-            np.array([
-                [*np.mean([resolver.coords_of(n) for n in face], axis=0), *way]
-                for face, way in zip(faces, directions)]).reshape(-1, 6))
+            np.array(rows, dtype=np.int64).reshape(-1, 4),
+            np.hstack([centres, np.reshape(directions, (-1, 3))]))
 
     def _settle_directions(self, pressed: _Pressed | None = None) -> None:
         """Remember *pressed* as the user's last extraction.
