@@ -150,6 +150,13 @@ class LoadsComposite(_DeclarationsMixin):
     A ``KeyError`` is raised if auto resolution exhausts all five
     sources without finding the name.
 
+    The nodes and elements of the target are those of its own elements,
+    also on a partitioned mesh.  A target that has none raises a
+    ``ValueError`` at resolution.  If only some of its entities have no
+    elements, a load that integrates over elements raises and names them; one
+    that needs only nodes warns (``TargetWithoutElementsWarning``), and
+    raises on a partitioned mesh.
+
     Load cases
     ----------
     All load definitions inherit the ``pattern`` field of the active

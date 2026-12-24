@@ -1,0 +1,34 @@
+### FIXED — loads and prescribed displacements reach all of their target, on a partitioned mesh too (#3537)
+
+`g.loads`, `g.displacements` and the `fem` selections by raw `(dim, tag)` now take the nodes and elements that belong to
+the target. Masses do so since #3520. **Results change for these models. Run them again:**
+
+- **A point load, a face resultant or a prescribed displacement on a target with embedded geometry**, on a mesh without
+  partitions too. The nodes of a line, a wall foot or a point embedded in the target were left out. A point load is
+  applied at every node, so its total goes up. A face resultant keeps its total and is shared by more nodes.
+  `g.loads.point.force_closest(within=...)` can now find those nodes.
+- **The same verbs on a mesh that does not record its boundaries**: a `.msh` file of version 2.2 or a mesh from the STKO
+  import. On a beam of two lines, 4 of the 7 nodes had the load.
+- **Every load on a raw `(dim, tag)` of a partitioned mesh, and every line, surface and body load on a part.** After
+  `g.mesh.partitioning.partition()`, even into one partition, they gave **zero load** without a word. So did a prescribed
+  displacement on a raw tag.
+- **The same node verbs on a physical group or a label of a partitioned mesh.** They could miss nodes where partitions
+  meet, and with a scattered `partition_explicit` also add nodes of the neighbour.
+- **`g.constraints.bc`** finds its nodes through the same lookup, so a support on a face with embedded geometry now holds
+  the embedded nodes too, and one on a partitioned mesh holds all of its nodes.
+
+On any other mesh the records are the same as before, in the same order.
+
+- `g.loads.line(normal=True)` works on a partitioned mesh, where it could stop with "bounds 2 surfaces". A curve that does
+  lie between two surfaces still raises.
+- `fem.nodes.select((dim, tag))` and `fem.elements.select((dim, tag))` gave nothing on a partitioned mesh, and
+  `fem.elements.select("part")` did not find the part.
+- **A target with no mesh nodes or elements to take the load now raises** a `ValueError` that names it, for example a
+  gravity load on a volume when only the 2-D mesh was generated. It gave zero load before. If a session with such a load
+  ends without a mesh, `g.end()` warns that it did not write the model file.
+- **An entity of the target may have no elements, although the mesh has its dimension**: it was never meshed, or it comes
+  from a `.msh` file saved without them. Line, surface and body loads now raise and name it; they left out its share
+  before. Point loads, face resultants and displacements take the nodes that Gmsh gives, as before, and now warn with
+  `TargetWithoutElementsWarning`. On a partitioned mesh they raise.
+- The docstrings of `g.mesh.queries.get_nodes`, `get_elements` and `g.plot.label_nodes` now say that they give what Gmsh
+  gives for a raw tag, which is not always the target's own mesh.

@@ -593,7 +593,7 @@ class NodeComposite:
             return [target]
         return list(target)
 
-    def _resolve_one_target(self, t, mesh: "TargetMesh", *, dim=None):
+    def _resolve_one_target(self, t, mesh: TargetMesh, *, dim=None):
         """Resolve one item (string name or ``(dim, tag)``) to (ids, coords)."""
         # Raw DimTag — query the live Gmsh session for the mesh nodes
         # on that geometry entity. Matches ``LoadsComposite`` semantics.
@@ -636,7 +636,7 @@ class NodeComposite:
             f"parts: {list(self._part_node_map)}"
         )
 
-    def _nodes_on_dimtag(self, dim: int, tag: int, mesh: "TargetMesh"):
+    def _nodes_on_dimtag(self, dim: int, tag: int, mesh: TargetMesh):
         """Mesh nodes on a raw geometry entity via live Gmsh.
 
         They are the nodes of the entity's own elements, on a partitioned
@@ -651,8 +651,6 @@ class NodeComposite:
         _require_live_source(getattr(self, "_gmsh_source", None), dim, tag)
         try:
             nodes = mesh.nodes([(dim, tag)], f"Target ({dim}, {tag})")
-            if not len(nodes):
-                raise ValueError(f"Target ({dim}, {tag}) has no mesh nodes.")
         except ValueError as e:
             raise RuntimeError(
                 f"could not resolve raw DimTag ({dim}, {tag}) in the "
@@ -1264,10 +1262,14 @@ class ElementComposite:
             combined: set[int] = set()
             for t in items:
                 combined.update(self._resolve_one_elem_target(t, mesh))
+            # Not per item: the pole of a sphere has none, and is complete.
+            if not combined and any(
+                    NodeComposite._is_dimtag_tuple(t) for t in items):
+                raise ValueError(f"Target {target!r} has no mesh elements.")
             return combined
         return None
 
-    def _resolve_one_elem_target(self, t, mesh: "TargetMesh") -> set[int]:
+    def _resolve_one_elem_target(self, t, mesh: TargetMesh) -> set[int]:
         """Resolve one target item to an element-ID set."""
         # Raw DimTag — query live Gmsh
         if NodeComposite._is_dimtag_tuple(t):
@@ -1299,7 +1301,7 @@ class ElementComposite:
         )
 
     def _elements_on_dimtag(self, dim: int, tag: int,
-                            mesh: "TargetMesh") -> set[int]:
+                            mesh: TargetMesh) -> set[int]:
         """Element IDs on a raw geometry entity via live Gmsh, on a
         partitioned mesh too.
 
@@ -1310,20 +1312,15 @@ class ElementComposite:
         import gmsh
         _require_live_source(getattr(self, "_gmsh_source", None), dim, tag)
         try:
-            out = {
-                int(x)
-                for d, t in mesh.entities(
-                    [(dim, tag)], f"Target ({dim}, {tag})", dim)
-                for arr in gmsh.model.mesh.getElements(d, t)[1] for x in arr}
-            if not out:
-                raise ValueError(
-                    f"Target ({dim}, {tag}) has no mesh elements.")
+            entities = mesh.entities(
+                [(dim, tag)], f"Target ({dim}, {tag})", dim)
         except ValueError as e:
             raise RuntimeError(
                 f"could not resolve raw DimTag ({dim}, {tag}) in the "
                 f"Gmsh model this FEMData was extracted from: {e}"
             ) from e
-        return out
+        return {int(x) for d, t in entities
+                for arr in gmsh.model.mesh.getElements(d, t)[1] for x in arr}
 
     @staticmethod
     def _union_elem_ids(selector, id_fn) -> set[int]:

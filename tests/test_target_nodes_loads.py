@@ -492,8 +492,33 @@ def test_a_target_without_elements_of_the_loads_dimension_refuses(g, n_parts):
             _resolve(g, name, target, dim=2)
     g.loads.load_defs.clear()
     fem = g.mesh.queries.get_fem_data(dim=2)
-    with pytest.raises(RuntimeError, match=r"Target \(3, 1\) has no mesh el"):
+    with pytest.raises(ValueError, match=r"Target \(3, 1\) has no mesh elem"):
         fem.elements.select((3, 1))
+
+
+@pytest.mark.parametrize("n_parts", (0, 3))
+def test_the_poles_of_a_sphere_are_not_a_gap(g, n_parts):
+    """Gmsh never meshes these two curves, so the target is complete."""
+    g.model.geometry.add_sphere(0, 0, 0, 1)
+    curves = gmsh.model.getEntities(1)
+    g.physical.add_curve([t for _, t in curves], name="Meridian")
+    g.mesh.sizing.set_global_size(0.4)
+    g.mesh.generation.generate(dim=3)
+    arc, nodes = _gmsh_elements(curves), _element_nodes(curves)
+    assert [bool(_gmsh_elements([dt])) for dt in curves] == [
+        False, True, False]
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+    for target in ({"pg": "Meridian"}, {"tag": curves}):
+        got, _ = _resolve(g, "point.force", target)
+        assert set(got) == nodes
+        got, _ = _resolve(g, "line-tributary", target)
+        assert set(got) == nodes
+        assert sum(got.values())[2] == pytest.approx(-np.pi, rel=0.02)
+        assert set(_resolve(g, "line-element", target)[1]) == arc
+    fem = g.mesh.queries.get_fem_data(dim=None)
+    assert set(fem.elements.select(curves).ids) == arc
+    assert set(fem.nodes.select(curves).ids) == nodes
 
 
 @pytest.mark.parametrize("name", (

@@ -78,6 +78,32 @@ sets) and raise a `ValueError` on one. See the
 [`LoadsComposite`][apeGmsh.core.LoadsComposite.LoadsComposite]
 class docstring for the full disambiguation rules.
 
+A load takes the nodes and elements that belong to its target, and the same
+ones after `g.mesh.partitioning.partition()`. The nodes are those of the
+target's own elements, so lines and points embedded in it count too. This
+holds for `g.displacements` and for `fem.nodes.select` and
+`fem.elements.select` as well. A part given by its name is different for the
+verbs that need only nodes: they take all mesh nodes in the part's bounding
+box.
+
+A target with no mesh nodes or elements to take the load raises a
+`ValueError` in `get_fem_data`: a volume when only the 2-D mesh was generated,
+for example, or a line load on a surface tag.
+
+An entity of the target may have no elements, although the mesh has its
+dimension: it was never meshed, or it was read from a `.msh` file that does not
+have them. If the model has physical groups, Gmsh writes only their elements,
+unless `Mesh.SaveAll` is set. Then:
+
+- Line, surface and body loads, and any normal magnitude, raise a `ValueError`
+  that names the entity, because its share of the load would be lost.
+- Point loads, face resultants and prescribed displacements take the nodes that
+  Gmsh gives and warn (`TargetWithoutElementsWarning`) that nodes may be
+  missing. On a partitioned mesh they raise instead.
+
+[Masses](masses.md#target-identification) follow the same rule, and that page
+has the details for points and for the poles of a sphere.
+
 ## Worked example
 
 ```python
