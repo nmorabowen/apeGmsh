@@ -25,7 +25,15 @@ against whatever mesh exists now — which is also why load targets are
 names (labels, physical groups, part labels, mesh selections), never raw
 Gmsh tags. Point loads read a mesh selection; line, surface and body loads do
 not, whether it is a node set or an element set, and refuse it by name. Give
-those a physical group, a label or a part. A typo in a target name doesn't wait until resolution to bite:
+those a physical group, a label or a part.
+
+A target means the same after `g.mesh.partitioning.partition()` as before it:
+the load goes to the nodes and elements of the target, and lines and points
+embedded in a face belong to that face. Only the direction of a normal load can
+change, in [two cases](../api/loads.md#target-identification). A target that
+has no mesh to take the load raises an error; it does not give a zero load.
+
+A typo in a target name doesn't wait until resolution to bite:
 targets are validated when `g.mesh.generation.generate(...)` runs, before
 any expensive mesh work.
 
@@ -159,10 +167,10 @@ Self-weight is common enough to get its own verb. Instead of computing
 g.loads.gravity("concrete_columns", density=2400)   # g defaults to (0, 0, -9.81)
 ```
 
-Two things about it are easy to trip on. First, gravity targets must be
-**volumes** — aimed at a surface or curve it resolves to zero records,
-because self-weight of a shell belongs on the shell section's thickness
-and density, not on a load. Second, both `g` and `density` are
+Two things about it are easy to trip on. First, gravity targets are
+**volumes**, or the surfaces of a plane model, where the load is per unit
+area. Aimed at a curve it raises an error. For a shell, include the thickness
+in `density`. Second, both `g` and `density` are
 unit-sensitive: a kg-mm-s model wants `g=(0, 0, -9810)`, and a density in
 g/cm³ instead of kg/m³ is a silent factor-of-a-thousand error. The cheap
 insurance against both is the same sanity check tributary reduction makes

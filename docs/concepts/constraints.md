@@ -235,6 +235,51 @@ It runs in-process on openseespy ≥ 3.8.0 or the fork. On stock, that means
 one tied model per process, because stock `wipe()` keeps the rows
 ([Backend capabilities](backend-capabilities.md)).
 
+A penalty tie on a face that is not horizontal needs a solid behind that
+face, unless it sets `rotational=True` and its slave nodes have 6 DOFs. On such
+a face `ASDEmbeddedNodeElement` uses wrong weights when it holds three face
+nodes, in OpenSees 3.8.0 and in older fork builds
+([Backend capabilities](backend-capabilities.md#stock-engine-defects)), so the
+bridge gives it a fourth: another corner of the solid. The fourth node is one
+your mesh already has, and
+nothing in the model is added or renumbered. A tie onto a shell or a membrane has no such corner; unless the face is
+horizontal the build stops and names the tie. The same holds for `tied_contact`
+and for `embedded` in a surface.
+
+`rotational=True` on a slave with 6 DOFs is right without a solid, on any
+plane: the element then works in the axes of the triangle, and the line keeps
+its three nodes. It is the tie to use between two shells, because it ties the
+rotations too. `enforce="equation"` ties translations only. That is all a solid
+slave has, but the edge of a slab tied that way is a hinge. Between shells,
+`rotational=True` has a limit: with master elements smaller than the shell
+thickness the joint gets softer at each refinement (a slab tied to a wall,
+both 0.1 thick, deflected about 7 % more than in one mesh with elements of
+0.0625, 20 to 23 % with about 0.03 and 43 to 46 % with about 0.016).
+
+The fourth node also decides what a small gap between the two faces does.
+`"equation"` ties the slave to the foot of its projection. With four nodes the
+penalty tie follows the solid's linear field out to where the slave really is,
+so a rigid motion of the solid passes exactly at any gap. A projection passes
+the translation but misses the rotation times the gap. On a horizontal joint
+the default tie projects too, and the two agree. So does `rotational=True` on a
+slave with 6 DOFs, on any plane: its displacement is the one of its foot on the
+face.
+
+With four nodes the two part in proportion to the gap, and by how much
+depends on the mesh and the load. As an example, the tip of two unit blocks,
+tied across a vertical or an inclined joint and meshed with tetrahedra, moved
+this much more with the penalty tie than with the equation:
+
+| Gap, over the size of a master element face | Difference |
+| --- | --- |
+| 0.1 % | 0.03 to 0.2 % |
+| 1 % | 0.3 to 2 % |
+| 10 % | 3 to 21 % |
+
+The low end is a master face with four elements a side and the high end one
+with a single element. These are measured examples, not a limit. If the
+difference matters in your model, close the gap or refine the master mesh.
+
 How the tie's *weights* are computed is a third, orthogonal choice —
 `method=`. The default `"collocation"` is the projection described above:
 each slave node pinned to the master field at one point. That is the right

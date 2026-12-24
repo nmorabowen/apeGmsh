@@ -898,6 +898,10 @@ class Plot(_HasLogging):
         """
         Annotate mesh nodes with their tag ids.
 
+        For one ``(dim, tag)`` it labels what ``gmsh.model.mesh.getNodes``
+        gives with its boundary, which can miss nodes of embedded geometry,
+        and of any entity after ``partition()``.
+
         Parameters
         ----------
         dim, tag : restrict to nodes on the given entity

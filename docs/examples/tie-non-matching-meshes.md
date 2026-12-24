@@ -236,6 +236,8 @@ into one `InterpolationRecord` per projected slave node (the 20 above). Then
 — and this is the part that used to be manual — **`apeSees(fem)` emits those
 records into the runnable model automatically**, as `ASDEmbeddedNodeElement`
 coupling elements, slotted in after the solid elements and before the loads.
+The joint here is horizontal. On any other plane each element also holds a
+corner of the solid behind the master face, which the bridge picks.
 There is no `ops.equalDOF`, no hand-written constraint, nothing about the tie
 on the `ops` side. (Contrast the loads and supports, which you *do* re-declare
 on `ops`; multi-point constraints are the thing the bridge carries over for

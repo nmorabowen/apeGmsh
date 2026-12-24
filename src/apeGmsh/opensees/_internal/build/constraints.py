@@ -21,6 +21,7 @@ from .records import EquationConstraintRecord, StiffnessResolver, _emit_name
 from .pg_expand import expand_pg_to_nodes
 from .ndf import _perp_dirn_from_normal, node_coords_as_floats
 from .ownership import FemToOpsTagMap
+from .embedded_host import embedded_hosts
 from .constraints_plan import (
     MPElementEntry,
     _INTERPOLATION_VERBS,
@@ -138,6 +139,10 @@ class FixedDofs:
     def in_stage(self) -> "FixedDofs":
         """This map for a stage-claimed tie (``rewrite=False``)."""
         return replace(self, rewrite=False)
+
+    def ndf_of(self, node: int) -> int:
+        """The DOF count of ``node``."""
+        return int(self.ndf.get(node, self.default_ndf))
 
 
 def fixed_dof_map(built: Any, inferred_ndf: "Mapping[int, int] | None") -> FixedDofs:
@@ -479,7 +484,7 @@ def emit_mp_constraints(
         _emit_surface_couplings(
             emitter, surface_constraints, tag_plan,
             fem_eid_to_ops_tag=fem_eid_to_ops_tag,
-            stiffness_resolver=stiffness_resolver,
+            stiffness_resolver=stiffness_resolver, fixed_dofs=fixed_dofs,
         )
 
 
@@ -1268,6 +1273,7 @@ def _emit_surface_couplings(
     emitter: "Emitter", surface_constraints: object, tag_plan: "TagPlan",
     *, fem_eid_to_ops_tag: "FemToOpsTagMap | None" = None,
     stiffness_resolver: "StiffnessResolver | None" = None,
+    fixed_dofs: "FixedDofs | None" = None,
 ) -> None:
     """Emit ``element ASDEmbeddedNodeElement`` per
     :class:`InterpolationRecord` row (covers ``tie`` / ``distributing``
@@ -1278,7 +1284,8 @@ def _emit_surface_couplings(
     slave) node — the ``$Cnode`` slot in the OpenSees signature
     ``element ASDEmbeddedNodeElement $tag $Cnode $Rnode1 ...``.  The
     variadic tail carries the host element's corner node tags
-    ($Rnode1..$RnodeN); ASDEmbeddedNodeElement uses isoparametric
+    ($Rnode1..$RnodeN, :meth:`EmbeddedHosts.retained`);
+    ASDEmbeddedNodeElement uses isoparametric
     interpolation over those corners internally, so the per-record
     weights from :class:`InterpolationRecord` are NOT emitted here
     (they survive in the FEM record for round-tripping).  Each emitted
@@ -1289,23 +1296,41 @@ def _emit_surface_couplings(
     :func:`plan_mp_elements` (:func:`_mp_element_tagger`).
     """
     tag_of = _mp_element_tagger(tag_plan)
+    retained_of = _retained_nodes_of(tag_plan, fixed_dofs)
     for rec in interpolation_records(surface_constraints):
         _write_one_interpolation(
-            emitter, rec, tag_of, fem_eid_to_ops_tag=fem_eid_to_ops_tag,
+            emitter, rec, tag_of, retained_of,
+            fem_eid_to_ops_tag=fem_eid_to_ops_tag,
             stiffness_resolver=stiffness_resolver,
         )
+
+
+def _retained_nodes_of(
+    tag_plan: "TagPlan", fixed_dofs: "FixedDofs | None",
+) -> "Callable[[InterpolationRecord], list[int]]":
+    """How a writer gets the retained nodes of one
+    ``ASDEmbeddedNodeElement`` (:meth:`EmbeddedHosts.retained`), the DOF
+    counts read from ``fixed_dofs``."""
+    ndf_of = None if fixed_dofs is None else fixed_dofs.ndf_of
+
+    def retained(rec: "InterpolationRecord") -> list[int]:
+        return embedded_hosts(tag_plan).retained(rec, ndf_of)
+
+    return retained
 
 
 def _emit_one_interpolation(
     emitter: "Emitter", rec: "InterpolationRecord", tag_plan: "TagPlan",
     *, fem_eid_to_ops_tag: "FemToOpsTagMap | None" = None,
     stiffness_resolver: "StiffnessResolver | None" = None,
+    fixed_dofs: "FixedDofs | None" = None,
 ) -> None:
     """Emit one :class:`InterpolationRecord` row
     (:func:`_write_one_interpolation`), its element tag read through
     :func:`_mp_element_tagger`."""
     _write_one_interpolation(
         emitter, rec, _mp_element_tagger(tag_plan),
+        _retained_nodes_of(tag_plan, fixed_dofs),
         fem_eid_to_ops_tag=fem_eid_to_ops_tag,
         stiffness_resolver=stiffness_resolver,
     )
@@ -1314,6 +1339,7 @@ def _emit_one_interpolation(
 def _write_one_interpolation(
     emitter: "Emitter", rec: "InterpolationRecord",
     tag_of: "Callable[[MPElementEntry], int]",
+    retained_of: "Callable[[InterpolationRecord], list[int]]",
     *, fem_eid_to_ops_tag: "FemToOpsTagMap | None" = None,
     stiffness_resolver: "StiffnessResolver | None" = None,
 ) -> None:
@@ -1330,7 +1356,8 @@ def _write_one_interpolation(
       ``_FORK_ONLY_ELEMENTS`` in the live emitter.
     * ``tie`` / ``embedded`` → ``element ASDEmbeddedNodeElement $tag $Cnode
       $Rnode1..`` via ``emitter.embeddedNode`` ($Cnode = the constrained
-      node; $Rnode* = the host element's 3/4 corner nodes — weights survive
+      node; $Rnode* = the 3/4 nodes ``retained_of`` gives, corners of the
+      host element — weights survive
       in the FEM record but aren't emitted, the element interpolates
       isoparametrically over the corners).
 
@@ -1398,7 +1425,7 @@ def _write_one_interpolation(
             stacklevel=2,
         )
     cnode = int(rec.slave_node)
-    master_nodes = _embedded_retained_nodes(rec)
+    master_nodes = retained_of(rec)
     emitter.embeddedNode(
         ele_tag, cnode, *master_nodes,
         stiffness=stiffness,
@@ -1518,41 +1545,6 @@ def _emit_penalty_al_tie(
     ]
     args += _coupling_control_flags(rec, fem_eid_to_ops_tag)
     emitter.element("LadrunoEmbeddedNode", ele_tag, *args)
-
-
-def _embedded_retained_nodes(rec: "InterpolationRecord") -> list[int]:
-    """The ``$Rnode`` list of the ``ASDEmbeddedNodeElement`` for ``rec``.
-
-    ``ASDEmbeddedNodeElement`` reads 3 retained nodes as a triangle and
-    4 as a **tetrahedron**. A tie record carries the corners of the
-    master *face* it projected onto, so a quad4 face gives 4 coplanar
-    corners, which the element takes for a zero-volume tet: the
-    stiffness is singular and the analysis fails at the first solve
-    (measured on the fork). A quad4 tie is therefore written on the
-    triangle of the face's (0, 2) diagonal split that holds the
-    projected point, the split ``embedded`` applies to quad hosts. The
-    bilinear weights decide the side: ``w1 - w3 = (xi - eta) / 2``, so
-    the point is in triangle (0, 1, 2) when ``w1 >= w3``, else in
-    (0, 2, 3). The record keeps the four corners and their weights (the
-    ``equation`` route uses them exactly); only the element changes.
-    An ``embedded`` record with 4 nodes is a tet4 host and passes.
-    """
-    from apeGmsh._kernel.records._kinds import ConstraintKind
-
-    nodes = [int(mn) for mn in rec.master_nodes]
-    if rec.kind != ConstraintKind.TIE or len(nodes) != 4:
-        return nodes
-    w = rec.weights
-    if w is None or len(w) != 4:
-        raise ValueError(
-            f"tie (slave={rec.slave_node}) on a quad4 master face has no "
-            f"4 shape-function weights to choose the triangle of the "
-            f"ASDEmbeddedNodeElement from; got {w!r}."
-        )
-    n0, n1, n2, n3 = nodes
-    if float(w[1]) >= float(w[3]):
-        return [n0, n1, n2]
-    return [n0, n2, n3]
 
 
 def _check_embedded_rnode_count(rec: object) -> None:
@@ -1696,5 +1688,5 @@ def emit_stage_mp_constraints(
     )
     _emit_surface_couplings(
         emitter, adapter, tag_plan, fem_eid_to_ops_tag=fem_eid_to_ops_tag,
-        stiffness_resolver=stiffness_resolver,
+        stiffness_resolver=stiffness_resolver, fixed_dofs=fixed_dofs,
     )

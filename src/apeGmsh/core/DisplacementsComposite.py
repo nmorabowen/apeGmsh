@@ -178,25 +178,29 @@ class DisplacementsComposite(_DeclarationsMixin):
         all_nodes = set(int(t) for t in node_tags)
         loads = self._parent.loads
         records: list[SPRecord] = []
-        for defn in self.disp_defs:
-            src = getattr(defn, "target_source", "auto")
-            if defn.kind == "face_sp":
-                nodes = loads._target_nodes(
-                    defn.target, node_map, all_nodes,
-                    source=src, expected_dim=2)
-                faces = outwards = None
-                if defn.magnitude != 0.0 and defn.normal:
-                    faces = loads._target_faces(defn.target, source=src)
-                    outwards = loads._face_outward_normals(faces)
-                records.extend(resolver.resolve_face_sp(
-                    defn, sorted(nodes), faces=faces, outwards=outwards))
-            elif defn.kind == "point_sp":
-                nodes = loads._target_nodes(
-                    defn.target, node_map, all_nodes, source=src)
-                records.extend(resolver.resolve_point_sp(defn, sorted(nodes)))
-            else:
-                raise ValueError(
-                    f"DisplacementsComposite: unknown def kind {defn.kind!r}")
+        with loads._one_target_mesh():
+            for defn in self.disp_defs:
+                src = getattr(defn, "target_source", "auto")
+                if defn.kind == "face_sp":
+                    nodes = loads._require_nodes(loads._target_nodes(
+                        defn.target, node_map, all_nodes,
+                        source=src, expected_dim=2), defn.target)
+                    faces = outwards = None
+                    if defn.magnitude != 0.0 and defn.normal:
+                        faces = loads._target_faces(defn.target, source=src)
+                        outwards = loads._face_outward_normals(faces)
+                    records.extend(resolver.resolve_face_sp(
+                        defn, sorted(nodes), faces=faces, outwards=outwards))
+                elif defn.kind == "point_sp":
+                    nodes = loads._require_nodes(loads._target_nodes(
+                        defn.target, node_map, all_nodes, source=src),
+                        defn.target)
+                    records.extend(
+                        resolver.resolve_point_sp(defn, sorted(nodes)))
+                else:
+                    raise ValueError(
+                        f"DisplacementsComposite: unknown def kind "
+                        f"{defn.kind!r}")
         self.disp_records = records
         return records
 

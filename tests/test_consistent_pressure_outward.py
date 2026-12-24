@@ -1057,11 +1057,12 @@ def test_warning_as_an_error_leaves_both_files(tmp_path):
     ids=["list", "none", "two-values"])
 def test_a_pressure_with_no_faces_does_not_read_its_magnitude(g, magnitude):
     """A ``dim=1`` extraction of a ``dim=1`` mesh holds no face of the target:
-    no load, and no error from a magnitude that nothing uses."""
+    the error names the target and its missing faces, not the magnitude."""
     face = gmsh.model.occ.addRectangle(0, 0, 0, 1, 1)
     gmsh.model.occ.synchronize()
     gmsh.model.addPhysicalGroup(2, [face], name="Face")
     g.mesh.generation.generate(dim=1)
     g.loads.surface.pressure("Face", magnitude)
-    fem = g.mesh.queries.get_fem_data(dim=1)
-    assert _records(fem) == []
+    with pytest.raises(ValueError, match=(
+            "^Target 'Face' has no mesh surface elements to take the load")):
+        g.mesh.queries.get_fem_data(dim=1)
