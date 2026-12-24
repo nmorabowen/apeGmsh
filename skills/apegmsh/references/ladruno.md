@@ -180,7 +180,10 @@ J2 — no damage/regularization), `LadrunoConcrete3D` (:1290, plastic-damage
 concrete, `E`/`nu`/`fc`/`ft`/`Gf`/`Gc` + regularization + `-implex`;
 defaults `Df=0.85`, `hardening=(0.3, 0.01)`, the fork's own),
 `LadrunoRCConcrete` / `LadrunoRCFiniteStrain` (:1807/:1833, RC plastic-damage
-+ MCFT; aggregate interlock needs `crack_spacing=` or `lch=`),
++ MCFT; aggregate interlock needs `crack_spacing=` or `lch=`; for walls
+and panels pass `beta=True, beta_c=C, lubliner_reduced=True,
+cracked_nu=0.0, crack_gate="damage", tangent="dual"`, with or without
+`tens_stiff="vc", tens_stiff_c=200.0`, solved with an unsymmetric system),
 `LadrunoCohesiveHingeBiaxial` (:1861, `-pm` steel P-M coupling or
 `pm_bal=(P0c, P0t, Pbal, Mbal_ratio)` → `-pmBal` asymmetric RC P-M envelope,
 `-implex`).

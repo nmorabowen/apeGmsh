@@ -57,7 +57,7 @@ from .._internal.build.stage_emit import (
     is_membrane_wp208,
 )
 from .._internal.build.stage_validate import StageZeroLedger
-from .._rc_c2_flags import rc_c2_flags, rc_c2_live_refusal
+from .._rc_c2_flags import rc_gated_flags, rc_live_refusal, warn_rc_deck
 from .._target import BackendInfo, backend_info_of
 from .base import DroppedAxisGuard, StrategySpec, command_row, plain_scalar
 from .caps import CHAIN_ATTRS, TargetCaps, is_fork_chain
@@ -1490,14 +1490,19 @@ class LiveOpsEmitter:
     def nDMaterial(
         self, mat_type: str, tag: int, *params: float | str,
     ) -> None:
-        # LadrunoRC -betaC / -crackedNu: a build without them silently
-        # discards them (no error), so refuse before the call.
-        if rc_c2_flags(mat_type, params):
-            refusal = rc_c2_live_refusal(
-                mat_type, params, self._backend().build,
+        # LadrunoRC options with a build floor: an old build discards them
+        # without an error, so refuse before the call.
+        if rc_gated_flags(mat_type, params):
+            info = self._backend()
+            engine = self._real_ops if self._in_partition else self._ops
+            refusal = rc_live_refusal(
+                mat_type, params, info,
+                has_schema=hasattr(engine, "ladrunoSchema"),  # apegmsh-lint: getattr-undefined-ok fork-only OpenSees command that lists the parsed options
             )
             if refusal is not None:
                 raise RuntimeError(refusal)
+            if info.schema is None:   # a list this apeGmsh cannot read
+                warn_rc_deck(mat_type, params)
         self._stage_zero_ledger().material(mat_type, tag)
         self._swept_reach().note_material(mat_type, tag, params)
         if self._reaches_engine():

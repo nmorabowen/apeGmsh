@@ -924,12 +924,12 @@ class TestLadrunoRCConcrete:
             LadrunoRCConcrete(
                 **_RC_RAW, auto_regularization=0.0)  # type: ignore[arg-type]
 
-    # -- Ladruno fork C2: -crackedNu / -betaC / vc tens_stiff_c 500->200 --
+    # -- Ladruno fork: -betaC / -crackedNu / -crackGate, vc default 200 --
 
     def test_tens_stiff_c_none_emits_nothing(self) -> None:
         # tens_stiff_c=None (the apeGmsh default) must NOT emit -tensStiffC,
-        # so the build's own "vc" default applies (200 on the C2 fork,
-        # was 500 pre-C2 — see class docstring).
+        # so the build's own "vc" default applies (200 since fork PR #877,
+        # 500 before it — see class docstring).
         rec = RecordingEmitter()
         LadrunoRCConcrete(
             **_RC_RAW, tens_stiff="vc")._emit(rec, tag=1)  # type: ignore[arg-type]
@@ -973,6 +973,36 @@ class TestLadrunoRCConcrete:
         # 0.0 is the MCFT hand-solution value (PV20 finding) and the lower
         # bound of the valid range — must not raise.
         LadrunoRCConcrete(**_RC_RAW, cracked_nu=0.0)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("cls", [LadrunoRCConcrete, LadrunoRCFiniteStrain])
+    @pytest.mark.parametrize("gate", ["strain", "damage"])
+    def test_emit_crack_gate(self, cls: type, gate: str) -> None:
+        rec = RecordingEmitter()
+        cls(**_RC_RAW, cracked_nu=0.0, crack_gate=gate)._emit(rec, tag=1)
+        assert rec.calls[0][1][-4:] == ("-crackedNu", 0.0, "-crackGate", gate)
+
+    @pytest.mark.parametrize("cls", [LadrunoRCConcrete, LadrunoRCFiniteStrain])
+    def test_emit_dual_tangent(self, cls: type) -> None:
+        rec = RecordingEmitter()
+        cls(**_RC_RAW, tangent="dual")._emit(rec, tag=1)
+        assert rec.calls[0][1][-1] == "-dualTangent"
+
+    def test_crack_gate_defaults_to_none_and_emits_nothing(self) -> None:
+        # What the fork takes without the flag depends on the build.
+        rec = RecordingEmitter()
+        LadrunoRCConcrete(
+            **_RC_RAW, tens_stiff="vc")._emit(rec, tag=1)  # type: ignore[arg-type]
+        assert "-crackGate" not in rec.calls[0][1]
+
+    def test_rejects_bad_crack_gate(self) -> None:
+        with pytest.raises(ValueError, match="crack_gate must be one of"):
+            LadrunoRCConcrete(**_RC_RAW, crack_gate="stress")  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("cls", [LadrunoRCConcrete, LadrunoRCFiniteStrain])
+    def test_from_fc_forwards_the_wall_options(self, cls: type) -> None:
+        m = cls.from_fc(38.0, calibration="mc2010", crack_gate="damage",
+                        tangent="dual", cracked_nu=0.0, beta_c=170.0)
+        assert (m.crack_gate, m.tangent) == ("damage", "dual")
 
 
 class TestLadrunoRCFiniteStrain:
@@ -1137,20 +1167,23 @@ class TestNDMaterialNamespace:
         # Exercise a deep flag (agg) to confirm the full surface forwards.
         m = ops.nDMaterial.LadrunoRCConcrete(
             E=30e9, nu=0.2, fc=30e6, interlock=True, agg=20.0,
-            crack_spacing=0.2,
+            crack_spacing=0.2, crack_gate="damage", tangent="dual",
             implex_control=(0.05, 0.01))
         assert isinstance(m, LadrunoRCConcrete)
         assert len(m.Ce) >= 2 and m.interlock is True
         assert m.agg == 20.0 and m.implex_control == (0.05, 0.01)
+        assert (m.crack_gate, m.tangent) == ("damage", "dual")
         assert ops.tag_for(m) == 1
 
     def test_LadrunoRCFiniteStrain_via_namespace_returns_typed_instance(
         self,
     ) -> None:
         ops = _stub_bridge()
-        m = ops.nDMaterial.LadrunoRCFiniteStrain(E=30e9, nu=0.2, fc=30e6)
+        m = ops.nDMaterial.LadrunoRCFiniteStrain(
+            E=30e9, nu=0.2, fc=30e6, crack_gate="damage", tangent="dual")
         assert isinstance(m, LadrunoRCFiniteStrain)
         assert m.is_finite_strain is True
+        assert (m.crack_gate, m.tangent) == ("damage", "dual")
         assert ops.tag_for(m) == 1
 
     def test_LadrunoCohesiveHingeBiaxial_via_namespace(self) -> None:

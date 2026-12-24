@@ -50,8 +50,13 @@ from . import _ladruno_j2 as _lj2
 from .._internal.tag_resolution import resolve_tag
 from .._internal.types import NDMaterial, Primitive, UniaxialMaterial
 # Defined in a leaf module so the emitters can share them; re-exported here
-# beside the other build floors. Set the floor in ``_rc_c2_flags``.
-from .._rc_c2_flags import LADRUNO_RC_C2_MIN_BUILD, LadrunoRCBuildWarning
+# beside the other build floors. Set the floors in ``_rc_c2_flags``.
+from .._rc_c2_flags import (
+    LADRUNO_RC_C2_MIN_BUILD,
+    LADRUNO_RC_CRACK_GATE_MIN_BUILD,
+    LADRUNO_RC_DUAL_TANGENT_MIN_BUILD,
+    LadrunoRCBuildWarning,
+)
 from ..emitter.base import Emitter
 # The site-response soil family lives in its own module; re-exported here
 # so ``material.nd`` stays the one import path for nD materials.
@@ -93,6 +98,8 @@ __all__ = [
     "LADRUNO_CONCRETE3D_TENSION_LAW_MIN_BUILD",
     "LADRUNO_CONCRETE3D_FLOW_POTENTIAL_MIN_BUILD",
     "LADRUNO_RC_C2_MIN_BUILD",
+    "LADRUNO_RC_CRACK_GATE_MIN_BUILD",
+    "LADRUNO_RC_DUAL_TANGENT_MIN_BUILD",
     "LadrunoRCBuildWarning",
     "asdp_parameter_schema",
     "LadrunoJ2",
@@ -4185,7 +4192,9 @@ _TANGENT_MODES: dict[str, str | None] = {
     "consistent": None,
     "secant": "-secant",
     "numerical": "-numericalTangent",
+    "dual": "-dualTangent",
 }
+_CRACK_GATE: frozenset[str] = frozenset({"strain", "damage"})
 _SHEAR_RETENTION: frozenset[str] = frozenset({"mcft", "const", "dsfm", "rots"})
 _TENS_STIFF: frozenset[str] = frozenset({"off", "vc", "cm"})
 
@@ -4222,7 +4231,11 @@ class _LadrunoRC(NDMaterial):
         Emit ``-lublinerReduced`` (reduced tension/compression coupling).
     tangent
         Tangent operator: ``"consistent"`` (default), ``"secant"``
-        (``-secant``) or ``"numerical"`` (``-numericalTangent``).
+        (``-secant``), ``"numerical"`` (``-numericalTangent``) or ``"dual"``
+        (``-dualTangent``, the exact derivative of the return map, from fork
+        build :data:`LADRUNO_RC_DUAL_TANGENT_MIN_BUILD` on). ``"dual"``
+        changes the number of iterations, not the stress at a given strain.
+        It is non-symmetric: pair it with an unsymmetric solver.
     interlock, cyclic, xcrack
         Aggregate-interlock shear-retention toggles (``-interlock`` /
         ``-cyclic`` / ``-xcrack``). The fork implies the weaker flags from
@@ -4250,21 +4263,19 @@ class _LadrunoRC(NDMaterial):
         "cm" (Collins-Mitchell)}`` (``-tensStiff``) with its coefficient
         (``-tensStiffC``; ``> 0`` in ``vc`` mode) and exponent
         (``-tensStiffAlpha``; default 1.0). ``tens_stiff_c=None`` (default)
-        emits nothing, so the build's own ``vc`` default applies. That is
-        500 (Collins-Mitchell 1991) on every build of the fork's
-        ``ladruno`` branch. Fork PR #877 (unmerged; it re-lands the closed
-        #873) changes it to 200 (Vecchio-Collins 1986), so a flag-free deck
-        will mean different things either side of that merge. Pass
-        ``tens_stiff_c`` explicitly to pin the curve.
+        emits nothing, so the build's own ``vc`` default applies: 200
+        (Vecchio-Collins 1986) from fork build
+        :data:`LADRUNO_RC_C2_MIN_BUILD` on, 500 (Collins-Mitchell 1991)
+        before it. Pass ``tens_stiff_c`` explicitly to pin the curve.
     beta_c
         MCFT compression-softening coefficient ``beta = 1/(0.8 + C eps1)``
         (``-betaC``; ``> 0``). ``None`` (default) emits nothing, so the
         hard-wired ``C = 170`` applies (Vecchio & Collins 1986 use
-        ``0.34/|eps'c|``, i.e. ``C=189`` for the PV20 panel). **Not on
-        the fork's ``ladruno`` branch yet** (see
-        :data:`LADRUNO_RC_C2_MIN_BUILD`): a build without it silently
-        discards the flag, so the live route refuses it and the Tcl /
-        openseespy emitters warn (:class:`LadrunoRCBuildWarning`).
+        ``0.34/|eps'c|``, i.e. ``C=189`` for the PV20 panel). Needs fork
+        build :data:`LADRUNO_RC_C2_MIN_BUILD` or later: the live route
+        refuses an engine without it, and the Tcl / openseespy emitters warn
+        (:class:`LadrunoRCBuildWarning`), because an engine before fork PR
+        #923 discards an unknown option without an error.
     cracked_nu
         Poisson's ratio used once the in-plane principal tensile strain
         reaches the cracking strain (``-crackedNu``; ``[0, 0.5)``). ``None``
@@ -4272,7 +4283,20 @@ class _LadrunoRC(NDMaterial):
         cracking (pre-C2 behaviour). PV20 finding (measured on a fork
         PR #873 build): keeping the elastic ``nu`` after cracking
         overstates shear strength by 8-10 %; ``cracked_nu=0`` reproduces
-        the MCFT hand solution. Same build gate as ``beta_c``.
+        the MCFT hand solution. Same build gate as ``beta_c``. When it acts
+        is decided by ``crack_gate``.
+    crack_gate
+        What counts as cracked (``-crackGate``), for ``cracked_nu`` and for
+        the tension stiffening: ``"strain"``, the principal tensile strain
+        reaches the cracking strain, or ``"damage"``, tensile damage has
+        started. Under ``"strain"`` the Poisson expansion of a compressed
+        point also counts. ``None`` (default) emits nothing, and what the
+        fork then takes depends on the build: ``"strain"``, except that
+        ``LadrunoRCConcrete`` takes ``"damage"`` in a beam fibre and, from
+        fork PR #1431 on, whenever ``tens_stiff`` is on. Pass it explicitly
+        to pin the material. Needs fork build
+        :data:`LADRUNO_RC_CRACK_GATE_MIN_BUILD` or later, gated like
+        ``beta_c``.
     auto_regularization
         Crack-band (Bazant-Oh) reference length (``-autoRegularization
         $lch_ref``; ``> 0``). ``None`` (default) = off / baseline-identical.
@@ -4318,6 +4342,7 @@ class _LadrunoRC(NDMaterial):
     tens_stiff_alpha: float = 1.0
     beta_c: float | None = None
     cracked_nu: float | None = None
+    crack_gate: str | None = None
     auto_regularization: float | None = None
     fc: float | None = None
     ft: float | None = None
@@ -4506,6 +4531,11 @@ class _LadrunoRC(NDMaterial):
                 f"{self._type}: cracked_nu must be in [0, 0.5), got "
                 f"{self.cracked_nu!r}"
             )
+        if self.crack_gate is not None and self.crack_gate not in _CRACK_GATE:
+            raise ValueError(
+                f"{self._type}: crack_gate must be one of "
+                f"{sorted(_CRACK_GATE)} or None, got {self.crack_gate!r}"
+            )
         if self.implex_control is not None and len(self.implex_control) != 2:
             raise ValueError(
                 f"{self._type}: implex_control must be (err_tol, "
@@ -4627,6 +4657,8 @@ class _LadrunoRC(NDMaterial):
             args += ["-betaC", self.beta_c]
         if self.cracked_nu is not None:
             args += ["-crackedNu", self.cracked_nu]
+        if self.crack_gate is not None:
+            args += ["-crackGate", self.crack_gate]
         if self.auto_regularization is not None:
             args += ["-autoRegularization", self.auto_regularization]
         emitter.nDMaterial(self._type, tag, *args)
@@ -4644,8 +4676,9 @@ class LadrunoRCConcrete(_LadrunoRC):
         nDMaterial LadrunoRCConcrete tag E nu \
             -Ce {..} -Cs {..} [-Cd {..}] -Te {..} -Ts {..} [-Td {..}] \
             [-Kc Kc] [-beta] [-betaFloor f] [-lublinerReduced] [-rho rho] \
-            [-secant | -numericalTangent] [interlock/MCFT flags...] \
-            [-tensStiff vc|cm ...] [-betaC C] [-crackedNu nu] \
+            [-secant | -numericalTangent | -dualTangent] \
+            [interlock/MCFT flags...] [-tensStiff vc|cm ...] \
+            [-betaC C] [-crackedNu nu] [-crackGate strain|damage] \
             [-autoRegularization lch_ref]
 
     A small-strain solid-concrete plastic-damage material with MCFT-style

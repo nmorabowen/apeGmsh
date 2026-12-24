@@ -21,6 +21,7 @@ Every gate reads ``BackendInfo`` (F2-b, #1498), whose one fork signal is
 """
 from __future__ import annotations
 
+import json
 import warnings
 
 import pytest
@@ -216,6 +217,14 @@ def test_ladruno_projection_passes_on_the_fork() -> None:
 # -- partition blocks read the real build ------------------------------------
 
 class _RCForkOps(_ForkOps):
+    def ladrunoSchema(self) -> str:  # noqa: N802
+        return json.dumps({
+            "schema_version": 0, "build": "0" * 40, "engine": "dl",
+            "commands": [],
+            "options": {
+                "LadrunoRCConcrete": {"-betaC": {"nargs": 1, "since": "x"}}},
+        })
+
     def nDMaterial(self, *args: object) -> None:  # noqa: N802
         self.calls.append(("nDMaterial", *args))
 
@@ -227,9 +236,6 @@ def test_rc_c2_gate_classifies_the_real_build_inside_a_partition(
     # Inside a non-zero partition block ``_ops`` is the ``_NoOpOps``
     # stand-in; the gate must classify the bound module, not the stand-in,
     # so a stamped fork is not refused as stock there.
-    from apeGmsh.opensees import _rc_c2_flags
-
-    monkeypatch.setattr(_rc_c2_flags, "LADRUNO_RC_C2_MIN_BUILD", "c" * 40)
     ops = _RCForkOps()
     le = _new_model(monkeypatch, ops)
     with warnings.catch_warnings():

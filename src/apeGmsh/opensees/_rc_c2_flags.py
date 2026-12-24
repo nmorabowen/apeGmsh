@@ -1,114 +1,148 @@
-"""``LadrunoRCConcrete`` / ``LadrunoRCFiniteStrain`` C2 flags vs. the bound build.
+"""``LadrunoRCConcrete`` / ``LadrunoRCFiniteStrain`` options vs. the bound build.
 
-``-betaC`` and ``-crackedNu`` (``_LadrunoRC.beta_c`` / ``cracked_nu``) were
-written against fork PR #873, which was closed UNMERGED on 2026-09-27 and is
-being re-landed as fork PR #877. No build of the fork's ``ladruno`` line
-carries them yet (verified at ``891978c9e``, 2026-09-28), and that parser's
-option loop ends in ``// unknown tokens are ignored (forward-compat)``: a
-build without the flags accepts ``-crackedNu 0.2 -betaC 189`` and runs the
-elastic Poisson ratio after cracking and ``C = 170``. No error is raised.
-The result is a wrong model.
+Some options of these two materials exist only from a given build of the
+fork's ``ladruno`` branch on. An engine that lacks one fails in one of two
+ways. From fork PR #923 (``8572e8118``, 2026-10-05) on, its parser refuses the
+option by name. Before that it discarded the option without an error and ran
+another material.
 
-This leaf module (no apeGmsh imports) is shared by the live emitter, which
-refuses the flags, and the Tcl / openseespy emitters, which warn.
-:mod:`apeGmsh.opensees.material.nd` re-exports the public names beside its
-other build floors.
+:data:`_FLOORS` names the first build of each such option. This leaf module
+(no apeGmsh imports at run time) is shared by the live emitter, which refuses
+a build that lacks an option, and the Tcl / openseespy emitters, which cannot
+see the engine and warn. :mod:`apeGmsh.opensees.material.nd` re-exports the
+public names beside its other build floors.
+
+Before fork PR #877 merged, no ``ladruno`` build carried ``-betaC`` /
+``-crackedNu`` (the "C2" options this file is named after): they were written
+against fork PR #873, which was closed unmerged.
 """
 from __future__ import annotations
 
 import warnings
+from typing import TYPE_CHECKING, NamedTuple
+
+if TYPE_CHECKING:
+    from ._target import BackendInfo
 
 __all__ = [
     "LADRUNO_RC_C2_MIN_BUILD",
+    "LADRUNO_RC_CRACK_GATE_MIN_BUILD",
+    "LADRUNO_RC_DUAL_TANGENT_MIN_BUILD",
     "LadrunoRCBuildWarning",
-    "rc_c2_flags",
-    "rc_c2_live_refusal",
-    "warn_rc_c2_deck",
+    "rc_gated_flags",
+    "rc_live_refusal",
+    "warn_rc_deck",
 ]
 
-#: Minimum fork build (``ops.ladrunoBuild()``) that parses ``-betaC`` /
-#: ``-crackedNu`` on ``LadrunoRCConcrete`` / ``LadrunoRCFiniteStrain``.
-#: ``None`` while fork PR #877 is unmerged: no build on the ``ladruno`` line
-#: carries them, so the live route refuses them outright. Set it to #877's
-#: merge SHA when that PR lands. From then on, the live route refuses only a
-#: build with no stamp (stock openseespy, or a fork build that predates
-#: ``ladrunoBuild``, fork PR #718). It cannot check that a stamped build
-#: descends from the floor, because a bare hash cannot prove ancestry (the
-#: ``ASDP_MIN_FORK_BUILD`` convention, ADR 0107 D4).
-LADRUNO_RC_C2_MIN_BUILD: str | None = None
+#: Minimum fork build (``ops.ladrunoBuild()``) that parses ``-betaC`` and
+#: ``-crackedNu``. ``-tensStiff vc`` without ``-tensStiffC`` takes 200 from
+#: this build on and 500 on an older one.
+LADRUNO_RC_C2_MIN_BUILD = "0175755f9"
+
+#: Minimum fork build that parses ``-crackGate``.
+LADRUNO_RC_CRACK_GATE_MIN_BUILD = "dcfc0567d"
+
+#: Minimum fork build that parses ``-dualTangent``.
+LADRUNO_RC_DUAL_TANGENT_MIN_BUILD = "dc4ec9e38"
+
+
+class _Floor(NamedTuple):
+    """Where one option starts, and the apeGmsh keyword that emits it."""
+
+    keyword: str
+    min_build: str
+    fork_pr: int
+
+
+_FLOORS: dict[str, _Floor] = {
+    "-betaC": _Floor("beta_c", LADRUNO_RC_C2_MIN_BUILD, 877),
+    "-crackedNu": _Floor("cracked_nu", LADRUNO_RC_C2_MIN_BUILD, 877),
+    "-crackGate": _Floor("crack_gate", LADRUNO_RC_CRACK_GATE_MIN_BUILD, 1132),
+    "-dualTangent": _Floor(
+        "tangent='dual'", LADRUNO_RC_DUAL_TANGENT_MIN_BUILD, 1181),
+}
 
 _RC_MATERIALS = frozenset({"LadrunoRCConcrete", "LadrunoRCFiniteStrain"})
-_C2_FLAGS = ("-betaC", "-crackedNu")
 
 
 class LadrunoRCBuildWarning(UserWarning):
-    """A Tcl / openseespy deck carries ``-betaC`` / ``-crackedNu``.
+    """An option with a build floor goes to an engine that is not known to have it.
 
-    Only a fork build that carries fork PR #877 reads them. Every other
-    build silently discards them and runs the pre-C2 law.
+    A Tcl / openseespy deck does not know which engine will run it. An engine
+    older than the floor refuses the option, or, before fork PR #923, discards
+    it without an error and runs another material.
     """
 
 
-def rc_c2_flags(
+def rc_gated_flags(
     mat_type: str, params: "tuple[object, ...]",
 ) -> tuple[str, ...]:
-    """The C2 flag tokens among ``params`` of an RC ``nDMaterial`` line."""
+    """The options with a build floor among ``params`` of an ``nDMaterial`` line."""
     if mat_type not in _RC_MATERIALS:
         return ()
     return tuple(
-        f for f in _C2_FLAGS
+        f for f in _FLOORS
         if any(isinstance(p, str) and p == f for p in params)
     )
 
 
-def _floor_text() -> str:
-    if LADRUNO_RC_C2_MIN_BUILD is None:
-        return (
-            "no build of the fork's ladruno branch carries them yet (fork "
-            "PR #873 was closed unmerged; they are being re-landed as fork "
-            "PR #877)"
-        )
-    return (
-        f"only fork builds at or after {LADRUNO_RC_C2_MIN_BUILD} "
-        f"(LADRUNO_RC_C2_MIN_BUILD) carry them"
+def _floor_text(flags: tuple[str, ...]) -> str:
+    return ", ".join(
+        f"{f} needs fork build {_FLOORS[f].min_build} or later "
+        f"(fork PR #{_FLOORS[f].fork_pr})"
+        for f in flags
     )
 
 
-def warn_rc_c2_deck(mat_type: str, params: "tuple[object, ...]") -> None:
-    """Warn when a deck line carries C2 flags (Tcl / openseespy emitters)."""
-    flags = rc_c2_flags(mat_type, params)
+def warn_rc_deck(mat_type: str, params: "tuple[object, ...]") -> None:
+    """Warn that a line carries a gated option and the engine is not known to.
+
+    Tcl / openseespy emitters, and the live one on a build whose option list
+    is unknown.
+    """
+    flags = rc_gated_flags(mat_type, params)
     if not flags:
         return
     warnings.warn(
-        f"nDMaterial {mat_type} emits {' '.join(flags)}: {_floor_text()}. "
-        f"A build without them silently discards the flags and runs the "
-        f"pre-C2 law (elastic nu after cracking, betaC 170). Run this deck "
-        f"only on a build that carries them.",
+        f"nDMaterial {mat_type} emits {' '.join(flags)}: "
+        f"{_floor_text(flags)}. An older engine refuses the option, or, "
+        f"before fork PR #923 (2026-10-05), discards it without an error and "
+        f"runs another material. Check ladrunoBuild() of the engine that runs "
+        f"it.",
         LadrunoRCBuildWarning,
         stacklevel=3,
     )
 
 
-def rc_c2_live_refusal(
-    mat_type: str, params: "tuple[object, ...]", build: str | None,
+def rc_live_refusal(
+    mat_type: str,
+    params: "tuple[object, ...]",
+    info: "BackendInfo",
+    *,
+    has_schema: bool,
 ) -> str | None:
     """The live route's refusal message, or ``None`` when the line may run.
 
-    ``build`` is the bound backend's ``ladrunoBuild()`` stamp (``None`` when
-    the backend has no such command).
+    ``info`` describes the bound engine, and ``has_schema`` says whether it
+    has the ``ladrunoSchema`` command, which lists the options it parses. The
+    list is believed. An engine without the command is refused: the command
+    (fork PR #972) is older than every floor here, so no such engine carries a
+    gated option. A list in a schema version that this apeGmsh does not read
+    decides nothing; the live emitter then warns as the deck emitters do.
     """
-    flags = rc_c2_flags(mat_type, params)
-    if not flags:
+    missing = tuple(
+        f for f in rc_gated_flags(mat_type, params)
+        if not has_schema or info.supports_option(mat_type, f) is False
+    )
+    if not missing:
         return None
-    if LADRUNO_RC_C2_MIN_BUILD is not None and build is not None:
-        return None
+    keywords = ", ".join(_FLOORS[f].keyword for f in missing)
     return (
-        f"nDMaterial {mat_type} with {' '.join(flags)} refused on the live "
-        f"route: {_floor_text()}, and the bound build "
-        f"(ladrunoBuild() = {build!r}) cannot be shown to carry them. A "
-        f"build without them does not error: it silently discards the "
-        f"flags and runs the pre-C2 law (elastic nu after cracking, betaC "
-        f"170). Drop beta_c / cracked_nu, or emit the deck with "
-        f"ops.tcl(...) / ops.py(...) and run it on a build that carries "
-        f"them."
+        f"nDMaterial {mat_type} with {' '.join(missing)} refused on the live "
+        f"route: {_floor_text(missing)}, and the bound engine "
+        f"(ladrunoBuild() = {info.build!r}) does not carry it. An engine "
+        f"before fork PR #923 would discard the option without an error and "
+        f"run another material. Use a newer build, drop {keywords}, or emit "
+        f"the deck with ops.tcl(...) / ops.py(...) and run it on a build that "
+        f"carries it."
     )

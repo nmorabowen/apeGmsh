@@ -1207,6 +1207,7 @@ class _NDMaterialNS(_BridgeNamespace):
         tens_stiff_alpha: float = 1.0,
         beta_c: float | None = None,
         cracked_nu: float | None = None,
+        crack_gate: str | None = None,
         name: str | None = None,
     ) -> LadrunoRCConcrete:
         """Register a :class:`LadrunoRCConcrete` RC plastic-damage + MCFT material.
@@ -1219,11 +1220,15 @@ class _NDMaterialNS(_BridgeNamespace):
         supply raw (non-``from_fc``) backbone points. Aggregate interlock
         needs ``crack_spacing`` (or ``lch``) or it raises ``ValueError``.
 
-        ``tens_stiff_c``/``beta_c``/``cracked_nu`` default to ``None``
-        (emit nothing, build default applies) — see :class:`_LadrunoRC`.
-        ``beta_c``/``cracked_nu`` are not on the fork's ``ladruno`` branch
-        yet (fork PR #877): the live route refuses them and Tcl / py
-        emission warns (``LADRUNO_RC_C2_MIN_BUILD``).
+        ``tens_stiff_c``/``beta_c``/``cracked_nu``/``crack_gate`` default to
+        ``None`` (emit nothing, build default applies) — see
+        :class:`_LadrunoRC`. ``crack_gate`` is ``"strain"`` or ``"damage"``,
+        and ``tangent="dual"`` selects the exact tangent of the return map.
+        ``beta_c``, ``cracked_nu``, ``crack_gate`` and ``tangent="dual"``
+        need a fork build that carries them (``LADRUNO_RC_C2_MIN_BUILD``,
+        ``LADRUNO_RC_CRACK_GATE_MIN_BUILD``,
+        ``LADRUNO_RC_DUAL_TANGENT_MIN_BUILD``): the live route refuses an
+        older engine and Tcl / py emission warns.
 
         Fork-only: emits on any build, errors at ``ops.run()`` on stock
         ``openseespy``.
@@ -1241,7 +1246,7 @@ class _NDMaterialNS(_BridgeNamespace):
             shear_retention=shear_retention, shear_ret_factor=shear_ret_factor,
             tens_stiff=tens_stiff, tens_stiff_c=tens_stiff_c,
             tens_stiff_alpha=tens_stiff_alpha,
-            beta_c=beta_c, cracked_nu=cracked_nu,
+            beta_c=beta_c, cracked_nu=cracked_nu, crack_gate=crack_gate,
         )
 
     def LadrunoRCFiniteStrain(
@@ -1282,6 +1287,7 @@ class _NDMaterialNS(_BridgeNamespace):
         tens_stiff_alpha: float = 1.0,
         beta_c: float | None = None,
         cracked_nu: float | None = None,
+        crack_gate: str | None = None,
         name: str | None = None,
     ) -> LadrunoRCFiniteStrain:
         """Register a :class:`LadrunoRCFiniteStrain` finite-strain RC material.
@@ -1291,9 +1297,8 @@ class _NDMaterialNS(_BridgeNamespace):
         rotation / strain. A ``FiniteStrainNDMaterial`` consumed by
         ``LadrunoBrick ... -geom finite``. Same full flag surface as
         :meth:`LadrunoRCConcrete`, including ``tens_stiff_c``/``beta_c``/
-        ``cracked_nu`` (``None`` default = emit nothing, build default
-        applies; ``beta_c``/``cracked_nu`` are refused on the live route
-        until a fork build carries them, ``LADRUNO_RC_C2_MIN_BUILD``).
+        ``cracked_nu``/``crack_gate`` (``None`` default = emit nothing, build
+        default applies) and ``tangent="dual"``, with the same build floors.
 
         Fork-only: emits on any build, errors at ``ops.run()`` on stock
         ``openseespy``.
@@ -1311,7 +1316,7 @@ class _NDMaterialNS(_BridgeNamespace):
             shear_retention=shear_retention, shear_ret_factor=shear_ret_factor,
             tens_stiff=tens_stiff, tens_stiff_c=tens_stiff_c,
             tens_stiff_alpha=tens_stiff_alpha,
-            beta_c=beta_c, cracked_nu=cracked_nu,
+            beta_c=beta_c, cracked_nu=cracked_nu, crack_gate=crack_gate,
         )
 
     def LadrunoCohesiveHingeBiaxial(

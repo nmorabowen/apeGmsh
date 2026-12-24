@@ -316,6 +316,19 @@ with ops.pattern.Plain(series=proto) as pat:
     pat.sp(node=ctrl_id, dof=1, value=1.0)     # unit-scaled cyclic drift history
 # keep the unsymmetric solver + the Ladder; LadrunoArcLength helps through the cyclic snap-backs.
 ```
+
+For walls and panels, give `LadrunoRCConcrete` the options that the fork's own reinforced-panel tests use.
+`beta`, `beta_c` and `lubliner_reduced` are the compression softening of the MCFT, `cracked_nu=0.0` drops
+the Poisson effect of a cracked point, `crack_gate="damage"` counts a point as cracked when its tensile
+damage starts and not when it expands under compression, and `tangent="dual"` gives the exact,
+non-symmetric tangent.
+```python
+conc = ops.nDMaterial.LadrunoRCConcrete(
+    E=E, nu=0.2, fc=fc, ft=ft, Gf=Gf, Gc=Gc,
+    beta=True, beta_c=0.34 / eps_c0, lubliner_reduced=True,   # eps_c0: strain at fc
+    cracked_nu=0.0, crack_gate="damage", tangent="dual",
+    tens_stiff="vc", tens_stiff_c=200.0)        # tension stiffening is optional
+```
 > ⚠️ `LadrunoRCConcrete`'s aggregate-interlock block is **SI-only** (`fc` in MPa, `w`/`a_g` in mm) — a
 > US-units model silently mis-scales the crack-shear cap. It also needs a crack spacing:
 > `interlock=True` without `crack_spacing=` (or `lch=`) raises `ValueError`, because the fork
