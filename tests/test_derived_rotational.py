@@ -1,7 +1,7 @@
 """
 Derived rotational inertia — parallel-axis form.
 
-`derive_rotational=True` on a Volume/Surface mass def computes per-node
+`derive_rotational="rigid_body"` on a Volume/Surface mass def computes per-node
 rotational inertia from the element shape functions:
 
     I_xx^(I) = ρ ∫ N_I (y²+z²) dΩ − M_I (y_I²+z_I²)        (cyclic)
@@ -22,7 +22,9 @@ its centre of mass.
 
 Individual per-node I values may be negative — they are parallel-axis
 corrections, not standalone inertias. Tests assert the assembled
-identity, never per-node positivity.
+identity, never per-node positivity.  On a part that deforms they make
+the mass matrix indefinite, so ``True`` is refused and the user opts in
+with ``"rigid_body"`` (#3491).
 """
 from __future__ import annotations
 
@@ -78,7 +80,7 @@ class TestKineticEnergyConsistency(unittest.TestCase):
         tags = np.arange(1, 9, dtype=np.int64)
         r = MassResolver(tags, _CUBE)
         recs = r.resolve_volume_consistent(
-            VolumeMassDef(target="c", density=1.0, derive_rotational=True),
+            VolumeMassDef(target="c", density=1.0, derive_rotational="rigid_body"),
             [tags],
         )
         cmap = {i + 1: _CUBE[i] for i in range(8)}
@@ -96,7 +98,7 @@ class TestKineticEnergyConsistency(unittest.TestCase):
         tags = np.arange(1, 9, dtype=np.int64)
         r = MassResolver(tags, coords)
         recs = r.resolve_volume_consistent(
-            VolumeMassDef(target="c", density=1.0, derive_rotational=True),
+            VolumeMassDef(target="c", density=1.0, derive_rotational="rigid_body"),
             [tags],
         )
         cmap = {i + 1: coords[i] for i in range(8)}
@@ -109,7 +111,7 @@ class TestKineticEnergyConsistency(unittest.TestCase):
         tags = np.array([1, 2, 3, 4], dtype=np.int64)
         r = MassResolver(tags, _TET)
         recs = r.resolve_volume_consistent(
-            VolumeMassDef(target="t", density=1.0, derive_rotational=True),
+            VolumeMassDef(target="t", density=1.0, derive_rotational="rigid_body"),
             [tags],
         )
         cmap = {i + 1: _TET[i] for i in range(4)}
@@ -121,7 +123,7 @@ class TestKineticEnergyConsistency(unittest.TestCase):
         tags = np.arange(1, 9, dtype=np.int64)
         r = MassResolver(tags, _CUBE)
         recs = r.resolve_volume_consistent(
-            VolumeMassDef(target="c", density=7.0, derive_rotational=True),
+            VolumeMassDef(target="c", density=7.0, derive_rotational="rigid_body"),
             [tags],
         )
         self.assertAlmostEqual(
@@ -144,7 +146,7 @@ class TestPerNodeValuesAreCorrections(unittest.TestCase):
         tags = np.arange(1, 9, dtype=np.int64)
         r = MassResolver(tags, _CUBE)
         recs = r.resolve_volume_consistent(
-            VolumeMassDef(target="c", density=1.0, derive_rotational=True),
+            VolumeMassDef(target="c", density=1.0, derive_rotational="rigid_body"),
             [tags],
         )
         rot = np.array([x.mass[3:] for x in recs])
@@ -162,7 +164,7 @@ class TestSurfaceDerivedRotational(unittest.TestCase):
         r = MassResolver(tags, _QUAD)
         recs = r.resolve_surface_consistent(
             SurfaceMassDef(
-                target="p", areal_density=1.0, derive_rotational=True,
+                target="p", areal_density=1.0, derive_rotational="rigid_body",
             ),
             [[1, 2, 3, 4]],
         )
@@ -184,7 +186,7 @@ class TestComposesWithDofs(unittest.TestCase):
         recs = r.resolve_volume_consistent(
             VolumeMassDef(
                 target="c", density=1.0,
-                derive_rotational=True, dofs=[1, 2],
+                derive_rotational="rigid_body", dofs=[1, 2],
             ),
             [tags],
         )
@@ -206,21 +208,21 @@ class TestValidator(unittest.TestCase):
         ))
 
     def test_ok_on_consistent(self):
-        self.assertTrue(_validate_derive_rotational(
-            True, rotational=None, reduction="consistent",
-        ))
+        self.assertEqual(_validate_derive_rotational(
+            "rigid_body", rotational=None, reduction="consistent",
+        ), "rigid_body")
 
     def test_raises_with_explicit_rotational(self):
         with self.assertRaises(ValueError) as ctx:
             _validate_derive_rotational(
-                True, rotational=(1, 2, 3), reduction="consistent",
+                "rigid_body", rotational=(1, 2, 3), reduction="consistent",
             )
         self.assertIn("mutually exclusive", str(ctx.exception))
 
     def test_raises_on_lumped(self):
         with self.assertRaises(ValueError) as ctx:
             _validate_derive_rotational(
-                True, rotational=None, reduction="lumped",
+                "rigid_body", rotational=None, reduction="lumped",
             )
         self.assertIn("consistent", str(ctx.exception))
 
@@ -271,7 +273,7 @@ def _nodal(coords, conns, dim, **kw):
     """``(n, 6)`` nodal masses of unit density, in the order of *coords*."""
     tags = np.arange(1, len(coords) + 1, dtype=np.int64)
     r = MassResolver(tags, coords)
-    kw.setdefault("derive_rotational", True)
+    kw.setdefault("derive_rotational", "rigid_body")
     if dim == 2:
         recs = r.resolve_surface_consistent(
             SurfaceMassDef(target="b", areal_density=1.0, **kw),
@@ -428,7 +430,7 @@ def test_holed_plate_total_at_every_shift(g):
     g.physical.add_surface(cut, name="Plate")
     g.masses.surface(
         "Plate", areal_density=1.0, reduction="consistent",
-        derive_rotational=True,
+        derive_rotational="rigid_body",
     )
     g.mesh.sizing.set_global_size(0.12)
     g.mesh.structured.set_recombine("Plate")
@@ -455,6 +457,211 @@ def test_holed_plate_total_at_every_shift(g):
         nodal = _nodal(coords + shift * _DIRECTION, faces, 2)
         got = _total_about(nodal, coords, centre)[2]
         assert abs(got / J - 1.0) < 5e-3, (shift, got, J)
+
+
+# =====================================================================
+# Refused unless the part is a rigid body (#3491)
+# =====================================================================
+
+_REFUSED = [True, np.True_, 1, 0, None, "rigid", "RIGID_BODY", ""]
+
+
+def _assert_refusal(exc, value):
+    text = str(exc.value)
+    assert text.startswith(f"derive_rotational={value!r} is not accepted")
+    for part in ("negative at the nodes", "eigen and transient",
+                 "rigid diaphragm is not enough", "Leave the option off",
+                 'derive_rotational="rigid_body"', "all six DOFs"):
+        assert part in text
+
+
+@pytest.mark.parametrize("value", _REFUSED, ids=repr)
+@pytest.mark.parametrize("verb", ["surface", "volume"])
+def test_verb_refuses_everything_but_the_opt_in(g, verb, value):
+    density = {"surface": "areal_density", "volume": "density"}[verb]
+    with pytest.raises(ValueError) as exc:
+        getattr(g.masses, verb)(
+            "Part", reduction="consistent", derive_rotational=value,
+            **{density: 1.0},
+        )
+    _assert_refusal(exc, value)
+    assert g.masses.mass_defs == []
+
+
+@pytest.mark.parametrize("value", _REFUSED, ids=repr)
+@pytest.mark.parametrize("cls", [SurfaceMassDef, VolumeMassDef])
+def test_definition_refuses_everything_but_the_opt_in(cls, value):
+    with pytest.raises(ValueError) as exc:
+        cls(target="b", derive_rotational=value)
+    _assert_refusal(exc, value)
+
+
+@pytest.mark.parametrize("cls", [SurfaceMassDef, VolumeMassDef])
+def test_resolver_refuses_true_set_on_a_built_definition(cls):
+    """A definition is a mutable dataclass, so the resolver checks again."""
+    defn = cls(target="b", reduction="consistent")
+    defn.derive_rotational = True
+    r = MassResolver(np.arange(1, 9), _CUBE)
+    resolve = (r.resolve_surface_consistent if cls is SurfaceMassDef
+               else r.resolve_volume_consistent)
+    with pytest.raises(ValueError) as exc:
+        resolve(defn, [])
+    _assert_refusal(exc, True)
+
+
+@pytest.mark.parametrize("cls", [SurfaceMassDef, VolumeMassDef])
+def test_definition_keeps_the_two_accepted_values(cls):
+    assert cls(target="b").derive_rotational is False
+    assert cls(target="b", derive_rotational=np.False_).derive_rotational is False
+    opted = cls(target="b", derive_rotational="rigid_body")
+    assert opted.derive_rotational == "rigid_body"
+
+
+# Nodal (Ixx, Iyy, Izz) that ``derive_rotational=True`` gave at f311a6de919d,
+# the last commit that accepted it, for the elements in ``_ELEMENTS``.
+_BEFORE = {
+    "quad4": [
+        [-0.06631944444444443, -0.24253269675925926, -0.30885214120370375],
+        [-0.06631944444444443, -0.34995630787037024, -0.41627575231481473],
+        [-0.07118055555555554, -0.06116869212962958, -0.13234924768518513],
+        [-0.07118055555555555, -0.13490480324074075, -0.2060853587962963],
+    ],
+    "tri6": [
+        [-0.016327858318313404, -0.060170230405886316, -0.07627796486611033],
+        [-0.016313059951028205, -0.11023778674114348, -0.12641521706432313],
+        [-0.02865356055437284, -0.05981117555089726, -0.08831647118199937],
+        [-0.05746627597320031, 0.038027738297668714, -0.01961333215430923],
+        [-0.036990860446484294, -0.02174503816372257, -0.05250683155398472],
+        [0.012145719025905692, -0.2104758194916408, -0.19849720386569628],
+    ],
+    "hex8": [
+        [-0.19959490740740732, -0.1775752314814814, -0.29036458333333315],
+        [-0.19959490740740732, -0.32271412037037017, -0.4355034722222219],
+        [-0.2963541666666665, -0.32271412037037017, -0.5322627314814811],
+        [-0.29635416666666664, -0.1775752314814814, -0.3871238425925926],
+        [-0.11737268518518512, -0.1344155092592592, -0.14414930555555547],
+        [-0.11737268518518508, -0.04830439814814804, -0.0580381944444443],
+        [-0.059965277777777735, -0.048304398148148055, -0.0006307870370369922],
+        [-0.05996527777777778, -0.13441550925925919, -0.08674189814814813],
+    ],
+    "tet10": [
+        [-0.010263984912795952, -0.02076099621139219, -0.01733848846894687],
+        [-0.009595587270940328, -0.02979818510251222, -0.026828798615099552],
+        [-0.015025680618288937, -0.020541633591650295, -0.022283434013792455],
+        [-0.023228559593980166, -0.033764556636115745, -0.017244181604247538],
+        [-0.010022257942305492, -0.000628359878811921, 0.0029724178585690333],
+        [-0.01720791336233211, -0.01495959816769056, -0.01913916981174369],
+        [-0.007018751633825692, -0.02144136041014351, -0.012738009160885369],
+        [-0.005075871335503558, -0.015046267664251461, -0.017645514447438546],
+        [8.489618578938485e-06, -0.014079720617448103, -0.012203487707522706],
+        [-0.015139071779793935, -0.015104687234642755, -0.006197608703941475],
+    ],
+}
+
+
+@pytest.mark.parametrize("name", list(_ELEMENTS))
+def test_opt_in_gives_the_values_true_gave(name):
+    coords, dim = _ELEMENTS[name]
+    got = _nodal(coords, [np.arange(1, len(coords) + 1)], dim)
+    np.testing.assert_allclose(got[:, 3:], _BEFORE[name], rtol=0, atol=1e-14)
+
+
+def test_volume_verb_opt_in(g):
+    """One 2 x 1 x 0.5 brick, off the origin.  Each corner carries M/8 and
+    ``M/8 [(b² + h²)/12 − (b² + h²)/4]`` about x (cyclic)."""
+    a, b, h, rho = 2.0, 1.0, 0.5, 3.0
+    g.model.geometry.add_box(7.0, -4.0, 2.0, a, b, h, label="Block")
+    g.mesh.structured.set_transfinite_box("Block", n=2)
+    defn = g.masses.volume(
+        "Block", density=rho, reduction="consistent",
+        derive_rotational="rigid_body",
+    )
+    assert defn.derive_rotational == "rigid_body"
+    g.mesh.generation.generate(dim=3)
+    fem = g.mesh.queries.get_fem_data(dim=3)
+
+    got = np.array([m.mass for m in fem.nodes.masses])
+    share = rho * a * b * h / 8
+    inertia = -share / 6 * np.array(
+        [b * b + h * h, a * a + h * h, a * a + b * b])
+    np.testing.assert_allclose(
+        got, np.tile([share, share, share, *inertia], (8, 1)), rtol=1e-12)
+
+
+@pytest.mark.live
+def test_rigid_plate_frequencies_match_the_closed_form(g):
+    """A 4 x 4 plate of 8 x 8 shells, every node tied to its centre by
+    ``rigidLink beam``, on six springs.  As one rigid body its modes are
+    three translations ``sqrt(k/M)``, two rockings ``sqrt(kr/(M L²/12))``
+    and one torsion ``sqrt(kr/(M L²/6))``.
+
+    Plain lumping overestimates both inertias by the factor ``1 + 2/n²``,
+    3.1 % here, so with the option off the rotations are 1.5 % low.
+    """
+    ops = pytest.importorskip("openseespy.opensees")
+    L, n, rho, k, kr = 4.0, 8, 480.0, 4.0e6, 2.0e7
+    centre = np.array([12.0, -3.0, 5.0])
+
+    plate = g.model.geometry.add_rectangle(
+        centre[0] - L / 2, centre[1] - L / 2, centre[2], L, L)
+    g.physical.add_surface(plate, name="Plate")
+    g.mesh.structured.set_transfinite("Plate", n=n + 1, dim=2)
+    opted = g.masses.surface(
+        "Plate", areal_density=rho, reduction="consistent",
+        derive_rotational="rigid_body",
+    )
+    assert opted.derive_rotational == "rigid_body"
+    g.mesh.generation.generate(dim=2)
+    fem = g.mesh.queries.get_fem_data(dim=2)
+    nodes = {int(t): x for t, x in zip(fem.nodes.ids, fem.nodes.coords)}
+    quads = [[int(t) for t in c] for grp in fem.elements
+             for c in grp.connectivity]
+    assert (len(nodes), len(quads)) == ((n + 1) ** 2, n * n)
+    masses = {int(m.node_id): np.array(m.mass) for m in fem.nodes.masses}
+
+    def frequencies(rotary):
+        hub = max(nodes) + 1
+        ops.wipe()
+        try:
+            ops.model("basic", "-ndm", 3, "-ndf", 6)
+            for t, x in nodes.items():
+                ops.node(t, *map(float, x))
+            for t in (hub, hub + 1):
+                ops.node(t, *map(float, centre))
+            ops.fix(hub + 1, 1, 1, 1, 1, 1, 1)
+            ops.section("ElasticMembranePlateSection", 1, 30e9, 0.2, 0.2, 0.0)
+            for e, c in enumerate(quads, start=1):
+                ops.element("ShellMITC4", e, *c, 1)
+            for dof in range(1, 7):
+                ops.uniaxialMaterial("Elastic", dof, k if dof < 4 else kr)
+            ops.element("zeroLength", len(quads) + 1, hub + 1, hub,
+                        "-mat", *range(1, 7), "-dir", *range(1, 7))
+            for t, m in masses.items():
+                ops.rigidLink("beam", hub, t)
+                ops.mass(t, *map(float, m[:3]), *map(float, rotary * m[3:]))
+            ops.constraints("Transformation")
+            ops.numberer("RCM")
+            ops.system("UmfPack")
+            ops.algorithm("Linear")
+            ops.integrator("LoadControl", 0.0)
+            ops.analysis("Static")
+            return np.sqrt(ops.eigen("-fullGenLapack", 6))
+        finally:
+            ops.wipe()
+
+    M = rho * L * L
+    shift, torsion, rocking = (
+        np.sqrt(k / M), np.sqrt(kr / (M * L * L / 6)),
+        np.sqrt(kr / (M * L * L / 12)))
+    exact = np.array([shift] * 3 + [torsion] + [rocking] * 2)
+    rtol = 1e-6
+    np.testing.assert_allclose(frequencies(1.0), exact, rtol=rtol)
+
+    plain = frequencies(0.0) / exact
+    np.testing.assert_allclose(plain[:3], 1.0, rtol=rtol)
+    np.testing.assert_allclose(
+        plain[3:], (1 + 2 / n**2) ** -0.5, rtol=rtol)
+    assert (1 - plain[3:] > 1000 * rtol).all()
 
 
 if __name__ == "__main__":

@@ -12,6 +12,33 @@ factory methods — pure data containers consumed by the resolver.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any, Literal
+
+import numpy as np
+
+
+def check_derive_rotational(value: Any) -> Literal[False, "rigid_body"]:
+    """Return *value* if it is ``False`` or ``"rigid_body"``, else raise.
+
+    ``numpy.False_`` counts as ``False``.  Everything else is refused,
+    ``True``, ``1`` and ``None`` included: the opt-in is a statement about
+    the structure, so the user has to write it out.
+    """
+    if isinstance(value, (bool, np.bool_)) and not value:
+        return False
+    if isinstance(value, str) and value == "rigid_body":
+        return "rigid_body"
+    raise ValueError(
+        f"derive_rotational={value!r} is not accepted: the option takes "
+        f"False or \"rigid_body\". The derived rotary inertias are negative "
+        f"at the nodes: they are corrections to the nodal masses, and only "
+        f"their sum over a rigid body is right. On a part that deforms, "
+        f"eigen and transient results are wrong. A rigid diaphragm is not "
+        f"enough: it ties the in-plane motion only. Leave the option off "
+        f"(the error of plain lumping falls as the mesh is refined), or pass "
+        f"derive_rotational=\"rigid_body\" if every node that carries this "
+        f"mass is tied to one rigid body in all six DOFs."
+    )
 
 
 @dataclass
@@ -79,14 +106,21 @@ class SurfaceMassDef(MassDef):
     triple ``(Ixx, Iyy, Izz)`` to **every** node receiving mass from
     this def; the user supplies the value.
 
-    ``derive_rotational`` (optional, default ``False``) computes the
-    per-node values from the element shape functions instead.  See
-    :class:`VolumeMassDef` for the formula and what it guarantees.
+    ``derive_rotational="rigid_body"`` (default ``False``) computes the
+    per-node values from the element shape functions instead.  It is
+    right only when every node that carries the mass is tied to one
+    rigid body in all six DOFs; a rigid diaphragm is not enough.  See
+    :class:`VolumeMassDef` for the reason, the formula and what it
+    guarantees.
     """
     kind: str = field(init=False, default="surface")
     areal_density: float = 0.0
     rotational: tuple[float, float, float] | None = None
-    derive_rotational: bool = False
+    derive_rotational: Literal[False, "rigid_body"] = False
+
+    def __post_init__(self) -> None:
+        self.derive_rotational = check_derive_rotational(
+            self.derive_rotational)
 
 
 @dataclass
@@ -101,9 +135,21 @@ class VolumeMassDef(MassDef):
     triple ``(Ixx, Iyy, Izz)`` to **every** node receiving mass from
     this def; the user supplies the value.
 
-    ``derive_rotational`` (optional, default ``False``) instead
+    ``derive_rotational="rigid_body"`` (default ``False``) instead
     *computes* per-node rotational inertia from the element shape
-    functions: ``I_xx^(I) = ∫ρ N_I (y²+z²) dV − M_I (y_I²+z_I²)``
+    functions.  Use it for a part that moves as one rigid body: a
+    machine or a block whose nodes are all tied to one point in all
+    six DOFs.  Plain lumping overestimates the rotary inertia of such
+    a part, and the derived values take the excess off, so they are
+    usually negative at the nodes and only their total is physical.
+    On a part that deforms, the negative values stay on free
+    rotations and give false modes and wrong eigen and transient
+    results.  A rigid diaphragm is not enough: it ties the in-plane
+    motion and leaves the bending rotations free.  For a part that
+    deforms, leave the option off and refine the mesh: the error of
+    plain lumping falls with the element size.  ``True`` is refused.
+
+    The formula is ``I_xx^(I) = ∫ρ N_I (y²+z²) dV − M_I (y_I²+z_I²)``
     (and cyclic), with ``x, y, z`` measured from the mean of the
     element's node coordinates.  The values do not depend on where the
     model sits relative to the global origin.  Together with the nodal
@@ -112,10 +158,7 @@ class VolumeMassDef(MassDef):
     parallelograms, parallelepipeds).  On other quads and hexes, and on
     curved order-2 elements, a small error remains; it falls as the
     mesh is refined.  Requires ``reduction='consistent'`` and is
-    mutually exclusive with a fixed ``rotational=`` tuple.  Per-node
-    values are usually negative (they are parallel-axis corrections,
-    not standalone inertias); the physical guarantee is on the
-    assembled total.
+    mutually exclusive with a fixed ``rotational=`` tuple.
 
     Note
     ----
@@ -127,7 +170,11 @@ class VolumeMassDef(MassDef):
     kind: str = field(init=False, default="volume")
     density: float = 0.0
     rotational: tuple[float, float, float] | None = None
-    derive_rotational: bool = False
+    derive_rotational: Literal[False, "rigid_body"] = False
+
+    def __post_init__(self) -> None:
+        self.derive_rotational = check_derive_rotational(
+            self.derive_rotational)
 
 
 __all__ = [

@@ -20,7 +20,7 @@ Targets accept any of:
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, Literal, TypeVar
 
 import numpy as np
 
@@ -34,6 +34,7 @@ from apeGmsh.core.masses.defs import (
     SurfaceMassDef,
     VolumeMassDef,
 )
+from apeGmsh._kernel.defs.masses import check_derive_rotational
 from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
 from apeGmsh._kernel.record_sets import MassSet
 from apeGmsh._kernel.records._masses import MassRecord
@@ -104,28 +105,30 @@ def _validate_rotational(rot):
 
 
 def _validate_derive_rotational(derive, *, rotational, reduction):
-    """Guard the derive_rotational opt-in.
+    """Guard the derive_rotational opt-in and return the checked value.
 
+    Only ``False`` and ``"rigid_body"`` pass.  With the opt-in,
     derive_rotational *computes* per-node rotational inertia from the
     element shape functions; it is mutually exclusive with a fixed
     ``rotational=`` tuple and requires the integrating
     ``reduction='consistent'`` path.
     """
+    derive = check_derive_rotational(derive)
     if not derive:
         return False
     if rotational is not None:
         raise ValueError(
-            "derive_rotational=True computes rotational inertia from "
+            'derive_rotational="rigid_body" computes rotational inertia from '
             "the element; it is mutually exclusive with an explicit "
             "rotational=(Ixx, Iyy, Izz). Pass one or the other."
         )
     if reduction != "consistent":
         raise ValueError(
-            "derive_rotational=True requires reduction='consistent' "
+            "derive_rotational=\"rigid_body\" requires reduction='consistent' "
             f"(the shape-function integration path); got "
             f"reduction={reduction!r}."
         )
-    return True
+    return derive
 
 
 class MassesComposite(_DeclarationsMixin):
@@ -411,7 +414,7 @@ class MassesComposite(_DeclarationsMixin):
         pg=None, label=None, tag=None,
         areal_density: float,
         rotational: tuple | None = None,
-        derive_rotational: bool = False,
+        derive_rotational: Literal[False, "rigid_body"] = False,
         dofs: list[int] | None = None,
         reduction: str = "lumped",
         name: str | None = None,
@@ -446,14 +449,26 @@ class MassesComposite(_DeclarationsMixin):
         rotational : (Ixx, Iyy, Izz), optional
             Fixed rotational inertia attached to every node receiving
             mass from this def. Default ``None`` (no rotational mass).
-        derive_rotational : bool, default ``False``
-            Compute the nodal rotational inertia from the element shape
-            functions. Needs ``reduction="consistent"`` and excludes
-            ``rotational``. The values do not depend on the position of
-            the global origin. The assembled inertia is exact about any
-            point on triangles and parallelograms; on others a small error
-            remains and falls as the mesh is refined. Nodal values are
-            usually negative; only the assembled total is physical.
+        derive_rotational : ``False`` or ``"rigid_body"``, default ``False``
+            ``"rigid_body"`` computes the nodal rotational inertia from
+            the element shape functions. Use it only when every node
+            that carries this mass is tied to one rigid body in all six
+            DOFs, for example a stiff plate tied to one point by
+            ``rigidLink beam``. The nodal values are usually negative:
+            plain lumping overestimates the rotary inertia of a rigid
+            part, and they take the excess off. On a part that deforms
+            they give false modes and wrong eigen and transient results.
+            A rigid diaphragm is not enough: it ties the in-plane motion
+            and leaves the bending rotations free. For a part that
+            deforms, keep ``False`` and refine the mesh: the error of
+            plain lumping falls with the element size. ``True`` is
+            refused.
+
+            Needs ``reduction="consistent"`` and excludes ``rotational``.
+            The values do not depend on the position of the global
+            origin. The assembled inertia is exact about any point on
+            triangles and parallelograms; on others a small error
+            remains and falls as the mesh is refined.
         dofs : list[int], optional
             Translational DOF mask (subset of ``{1, 2, 3}``). Default
             ``None`` applies to all three.
@@ -466,6 +481,13 @@ class MassesComposite(_DeclarationsMixin):
         Returns
         -------
         SurfaceMassDef
+
+        Raises
+        ------
+        ValueError
+            If ``derive_rotational`` is neither ``False`` nor
+            ``"rigid_body"``, or if it is ``"rigid_body"`` with
+            ``rotational=`` or without ``reduction="consistent"``.
 
         Examples
         --------
@@ -495,7 +517,7 @@ class MassesComposite(_DeclarationsMixin):
         pg=None, label=None, tag=None,
         density: float,
         rotational: tuple | None = None,
-        derive_rotational: bool = False,
+        derive_rotational: Literal[False, "rigid_body"] = False,
         dofs: list[int] | None = None,
         reduction: str = "lumped",
         name: str | None = None,
@@ -531,14 +553,26 @@ class MassesComposite(_DeclarationsMixin):
         rotational : (Ixx, Iyy, Izz), optional
             Fixed rotational inertia attached to every node receiving
             mass from this def. Default ``None``.
-        derive_rotational : bool, default ``False``
-            Compute the nodal rotational inertia from the element shape
-            functions. Needs ``reduction="consistent"`` and excludes
-            ``rotational``. The values do not depend on the position of
-            the global origin. The assembled inertia is exact about any
-            point on straight tets and parallelepipeds; on others a small error
-            remains and falls as the mesh is refined. Nodal values are
-            usually negative; only the assembled total is physical.
+        derive_rotational : ``False`` or ``"rigid_body"``, default ``False``
+            ``"rigid_body"`` computes the nodal rotational inertia from
+            the element shape functions. Use it only when every node
+            that carries this mass is tied to one rigid body in all six
+            DOFs, for example a machine block tied to one point by
+            ``rigidLink beam``. The nodal values are usually negative:
+            plain lumping overestimates the rotary inertia of a rigid
+            part, and they take the excess off. On a part that deforms
+            they give false modes and wrong eigen and transient results.
+            A rigid diaphragm is not enough: it ties the in-plane motion
+            and leaves the bending rotations free. For a part that
+            deforms, keep ``False`` and refine the mesh: the error of
+            plain lumping falls with the element size. ``True`` is
+            refused.
+
+            Needs ``reduction="consistent"`` and excludes ``rotational``.
+            The values do not depend on the position of the global
+            origin. The assembled inertia is exact about any point on
+            straight tets and parallelepipeds; on others a small error
+            remains and falls as the mesh is refined.
         dofs : list[int], optional
             Translational DOF mask (subset of ``{1, 2, 3}``). Default
             ``None`` applies to all three (1=ux, 2=uy, 3=uz).
@@ -551,6 +585,13 @@ class MassesComposite(_DeclarationsMixin):
         Returns
         -------
         VolumeMassDef
+
+        Raises
+        ------
+        ValueError
+            If ``derive_rotational`` is neither ``False`` nor
+            ``"rigid_body"``, or if it is ``"rigid_body"`` with
+            ``rotational=`` or without ``reduction="consistent"``.
 
         See Also
         --------

@@ -1382,7 +1382,7 @@
     },
     "g.masses.surface": {
       "doc": "Distributed surface mass on the face(s) of *target*.",
-      "signature": "surface(target=None, *, pg=None, label=None, tag=None, areal_density: 'float', rotational: 'tuple | None' = None, derive_rotational: 'bool' = False, dofs: 'list[int] | None' = None, reduction: 'str' = 'lumped', name: 'str | None' = None) -> 'SurfaceMassDef'",
+      "signature": "surface(target=None, *, pg=None, label=None, tag=None, areal_density: 'float', rotational: 'tuple | None' = None, derive_rotational: \"Literal[False, 'rigid_body']\" = False, dofs: 'list[int] | None' = None, reduction: 'str' = 'lumped', name: 'str | None' = None) -> 'SurfaceMassDef'",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.masses.surface"
     },
@@ -1394,7 +1394,7 @@
     },
     "g.masses.volume": {
       "doc": "Distributed mass from material density over the volume(s)",
-      "signature": "volume(target=None, *, pg=None, label=None, tag=None, density: 'float', rotational: 'tuple | None' = None, derive_rotational: 'bool' = False, dofs: 'list[int] | None' = None, reduction: 'str' = 'lumped', name: 'str | None' = None) -> 'VolumeMassDef'",
+      "signature": "volume(target=None, *, pg=None, label=None, tag=None, density: 'float', rotational: 'tuple | None' = None, derive_rotational: \"Literal[False, 'rigid_body']\" = False, dofs: 'list[int] | None' = None, reduction: 'str' = 'lumped', name: 'str | None' = None) -> 'VolumeMassDef'",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.masses.volume"
     },

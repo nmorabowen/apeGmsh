@@ -856,6 +856,11 @@ line(target, *, mass_per_length, density, ...)
 surface(target, *, density, thickness=None, ...)     volume(target, *, density, ...)
 ```
 
+`surface` and `volume` also take `derive_rotational="rigid_body"` (with `reduction="consistent"`):
+nodal rotary inertias from the shape functions, negative at the nodes. Use it only when every node
+that carries the mass is tied to one rigid body in all six DOFs. On a part that deforms, or under a
+rigid diaphragm alone, the frequencies are wrong: leave the option off. `True` raises.
+
 ## `g.mesh_selection` — post-mesh selection sets
 
 Named node/element subsets built **after** meshing (recorders,
