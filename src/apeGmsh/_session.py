@@ -227,6 +227,9 @@ class _SessionBase:
         # subclass that turns it on must define ``_resolve_save_target``
         # and ``_do_save``.
         self._writes_artifacts: bool = False
+        # True while ``end()`` writes them: a resolve that the user did
+        # not ask for (``LoadsComposite._pressure_outwards`` reads it).
+        self._autosaving: bool = False
         # ``overwrite=False`` on the constructor is honoured by the
         # automatic write as well as by ``g.save()``.
         self._overwrite: bool = True
@@ -326,8 +329,10 @@ class _SessionBase:
                 from .core.Labels import release_held_labels
                 release_held_labels(self)
                 if self._writes_artifacts:
+                    self._autosaving = True
                     self._write_artifacts()
             finally:
+                self._autosaving = False
                 # A KeyboardInterrupt during the write must not leak the
                 # acquire: release runs whatever happened above.
                 _gmsh_release()
