@@ -279,7 +279,7 @@ like the fork coupling elements, the deck emits on any build but runs only on
 the fork.
 
 One historical note, since older material mentions it: the old
-`g.constraints.mortar()` has been removed. Call
+`mortar()` verb on `g.constraints` has been removed. Call
 `contact(master, slave, formulation="mortar", tie=True, eps_n="auto",
 outward=...)`.
 

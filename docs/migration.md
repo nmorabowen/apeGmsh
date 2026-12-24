@@ -681,8 +681,8 @@ it and are shown for the complete picture.
 ```diff
  # 2. A load bound to a mesh-selection name whose set is missing
  #    (the __ms__ consumer in LoadsComposite — THE CHANGE IN THIS RELEASE)
--g.loads.point("missing_ms_name", force_xyz=(0,0,-1))  # silently bound to 0 nodes
-+g.loads.point("missing_ms_name", force_xyz=(0,0,-1))  # KeyError: the mesh-
+-g.loads.point.force("missing_ms_name", (0,0,-1))  # silently bound to 0 nodes
++g.loads.point.force("missing_ms_name", (0,0,-1))  # KeyError: the mesh-
 +                                                      # selection set is empty/missing
 ```
 
