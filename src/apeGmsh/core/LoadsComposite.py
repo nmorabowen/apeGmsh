@@ -85,137 +85,16 @@ _DISPATCH: dict[type, dict[tuple[str, str], str]] = {
 _LoadT = TypeVar("_LoadT", bound=LoadDef)
 
 
-def _continue_face_sides(
-    corners: list[list[int]],
-    points: list[np.ndarray],
-    sides: list[tuple[set[int], set[int]]],
-) -> tuple[list[int], tuple[int, int] | None]:
-    """Sign of each face's outward against its connectivity normal.
+class PressureDirectionWarning(UserWarning):
+    """The mesh does not say clearly which way a surface pressure pushes.
 
-    *corners* are the faces' corner cycles, *points* the coordinates of
-    those corners, and *sides* the volumes behind and ahead of each face
-    along its connectivity normal.  The rule is documented in
-    :meth:`LoadsComposite._face_outward_normals`.
-
-    Sides are continued over edges shared by exactly two faces.  Two
-    faces that run through their common edge in opposite directions have
-    connectivity normals on the same side of the surface; this also
-    holds around a fold, such as the front of a crack.
-
-    Returns the signs and one edge where two different sides met, or
-    ``None``.
+    One per :meth:`g.loads.surface.pressure <_SurfaceLoads.pressure>` in
+    nodal form whose target has a face with a solid on both sides, has
+    faces with a solid behind them and others without, or has neighbouring
+    faces that are pushed from opposite sides.  The load is applied all the
+    same.  Once its direction is checked, silence it with
+    ``warnings.filterwarnings("ignore", category=PressureDirectionWarning)``.
     """
-    edges: dict[tuple[int, int], list[tuple[int, bool]]] = {}
-    for k, cn in enumerate(corners):
-        for a, b in zip(cn, cn[1:] + cn[:1]):
-            edges.setdefault((min(a, b), max(a, b)), []).append((k, a < b))
-    links: list[list[tuple[int, int]]] = [[] for _ in corners]
-    for users in edges.values():
-        if len(users) == 2:
-            (i, up_i), (j, up_j) = users
-            same = -1 if up_i == up_j else 1
-            links[i].append((j, same))
-            links[j].append((i, same))
-
-    out = [bool(behind) - bool(ahead) for behind, ahead in sides]
-
-    def spread(front: list[int]) -> list[int]:
-        """Continue the sides of *front*; return every face covered."""
-        covered = list(front)
-        for k in covered:       # grows while it is walked
-            for j, same in links[k]:
-                if out[j] == 0:
-                    out[j] = out[k] * same
-                    covered.append(j)
-        return covered
-
-    one_sided = [k for k, s in enumerate(out) if s]
-    spread(one_sided)
-
-    # Faces between two different volumes: ``between[k]`` is the volume
-    # behind and the one ahead.
-    between = {
-        k: (min(behind), min(ahead)) for k, (behind, ahead) in enumerate(sides)
-        if len(behind) == len(ahead) == 1 and behind != ahead
-    }
-    # The target bounds one of the two elsewhere: same side of it here.
-    bounded = {v for k in one_sided for side in sides[k] for v in side}
-    seeds = []
-    for k, (vb, va) in between.items():
-        if out[k] == 0 and (vb in bounded) != (va in bounded):
-            out[k] = 1 if vb in bounded else -1
-            seeds.append(k)
-    spread(seeds)
-
-    # What is left has no side of its own.  Separate parts of the
-    # interface between the same two volumes go together.
-    first: dict[tuple[int, int], int] = {}
-    for k, (vb, va) in between.items():
-        if out[k] == 0:
-            j = first.setdefault((min(vb, va), max(vb, va)), k)
-            if j != k:
-                same = 1 if between[j] == (vb, va) else -1
-                links[j].append((k, same))
-                links[k].append((j, same))
-    for k in range(len(out)):
-        if out[k] == 0:
-            out[k] = 1
-            group = spread([k])
-            if _faces_inside_out([corners[j] for j in group],
-                                 [points[j] for j in group],
-                                 [out[j] for j in group]):
-                for j in group:
-                    out[j] = -out[j]
-
-    for edge, users in edges.items():
-        if len(users) == 2:
-            (i, up_i), (j, up_j) = users
-            if out[i] * out[j] * (-1 if up_i == up_j else 1) < 0:
-                return out, edge
-    return out, None
-
-
-def _faces_inside_out(
-    corners: list[list[int]],
-    points: list[np.ndarray],
-    signs: list[int],
-) -> bool:
-    """Whether faces oriented by *signs* point into what they wrap around.
-
-    ``False`` for a sheet (every face within 90 degrees of the mean
-    direction) whose connectivity normals agree, and for a flat one.
-    """
-    # Fan triangles, each with the sign of its face.
-    tri = np.array([
-        (p[0], p[i], p[i + 1]) for p in points for i in range(1, len(p) - 1)])
-    sign = np.array([
-        s for p, s in zip(points, signs) for _ in range(len(p) - 2)])
-    area = 0.5 * sign[:, None] * np.cross(
-        tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-    size = np.linalg.norm(area, axis=1)
-    mean = area.sum(axis=0)
-    if len(set(signs)) == 1 and np.all(
-            area @ mean > 1e-6 * size * np.linalg.norm(mean)):
-        return False
-
-    # Volume between the faces and the centre of their rim: what they
-    # enclose, or with a flat rim what they and a flat lid enclose.
-    rim: dict[tuple[int, int], int] = {}
-    ends: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
-    for cn, p, s in zip(corners, points, signs):
-        for i, a in enumerate(cn):
-            b = cn[i - 1]
-            edge = (min(a, b), max(a, b))
-            rim[edge] = rim.get(edge, 0) + (s if a < b else -s)
-            ends[edge] = (p[i], p[i - 1])
-    free = np.array([ends[e] for e, net in rim.items() if net])
-    if len(free):
-        weight = np.linalg.norm(free[:, 1] - free[:, 0], axis=1)
-        centre = np.average(free.mean(axis=1), axis=0, weights=weight)
-    else:
-        centre = tri[0, 0]
-    volume = float(np.sum(area * (tri[:, 0] - centre))) / 3.0
-    return volume < -1e-6 * float(size.sum()) ** 1.5
 
 
 class LoadsComposite(_DeclarationsMixin):
@@ -1112,35 +991,10 @@ class LoadsComposite(_DeclarationsMixin):
     ) -> list[np.ndarray] | None:
         """Per-face physical outward unit normals.
 
-        For each face element (a list of node IDs), find the adjacent
-        3-D elements — those sharing at least 3 of the face's nodes.
-        With volume on **one side only** (outer boundary, cavity wall,
-        crack side), return the face's unit normal on the side pointing
-        **from the volume centroid toward the face centroid**, i.e. out
-        of the bonded body.  Both centroids use corner nodes only: a curved
-        face's midside nodes can lie beyond the centroid of a flat
-        element, which would reverse the answer.
-
-        A face with volume on both sides (a plate or joint plane inside
-        a solid, an interface) or on none (a free part of a plate) has
-        no outward of its own.  So that one surface is loaded one way:
-
-        1. It continues the side of the one-sided faces it is connected
-           to within *faces*, across the edges that exactly two of them
-           share.
-        2. A face between two volumes, only one of which has one-sided
-           faces in *faces*, points away from that volume.
-        3. The remaining faces are oriented together, per connected
-           surface, and per pair of volumes where they are separate
-           parts of one interface.  A surface that wraps around
-           something points **away from what it encloses**, whatever the
-           connectivity or the volume numbering: all of the interface of
-           an inclusion, or its base and sides, or its base and top.
-           "Wraps" means that some face turns 90 degrees or more from the
-           mean direction, or that the connectivity normals disagree.
-           Any other surface (a plate, the interface between two layers)
-           keeps its connectivity normal.  A flat one whose connectivity
-           normals disagree takes the first face's.
+        For each face element (a list of node IDs), find an adjacent
+        3-D element — one sharing at least 3 of the face's nodes — and
+        return the unit vector pointing **from the volume centroid
+        toward the face centroid**, i.e. out of the bonded body.
 
         This is the "physical outward" used by
         :meth:`apeGmsh.mesh._mesh_editing._Editing._classify_face_side`
@@ -1162,12 +1016,11 @@ class LoadsComposite(_DeclarationsMixin):
             Length-``len(faces)`` list of length-3 unit vectors, or
             ``None`` when there are no 3-D elements in the model
             (caller should fall back to the connectivity normal).
-            Warns when neighbouring faces end up on opposite sides of
-            the surface, as connected one-sided faces do when their
-            volumes are: each still takes its own side, so a uniform
-            pressure on them partly cancels.
+            For any face whose adjacent volume can't be located the
+            connectivity normal is returned in that slot.
         """
         import gmsh
+        from apeGmsh.mesh._element_types import TOPOLOGY_BY_CODE
 
         vol_ents = list(gmsh.model.getEntities(3))
         if not vol_ents:
@@ -1185,79 +1038,222 @@ class LoadsComposite(_DeclarationsMixin):
                 node_coord_cache[nid] = v
             return v
 
-        # node_id -> list of (centroid, corner_node_set, volume tag)
-        adjacency: dict[
-            int, list[tuple[np.ndarray, frozenset[int], int]]] = {}
+        # node_id -> list of (centroid, corner_node_set)
+        adjacency: dict[int, list[tuple[np.ndarray, frozenset[int]]]] = {}
+        warned_types: set[int] = set()
         for vd, vt in vol_ents:
             try:
                 etypes, _, enodes_list = gmsh.model.mesh.getElements(vd, vt)
             except Exception:
                 continue
             for etype, enodes in zip(etypes, enodes_list):
+                etype_i = int(etype)
                 # Only the corner nodes matter for the "≥ 3 shared" test
-                # and the centroid; gmsh lists them first.  Ask gmsh for
-                # the counts: every 3-D type counts here, prism18 too,
-                # not only those the element table knows.
-                _, _, _, npe, _, n_corner = (
-                    gmsh.model.mesh.getElementProperties(int(etype)))
-                arr = np.asarray(enodes, dtype=np.int64).reshape(-1, npe)
+                # and the centroid; gmsh lists them first.
+                topo = TOPOLOGY_BY_CODE.get(etype_i)
+                if topo is None or topo.dim != 3:
+                    if etype_i not in warned_types:
+                        import warnings
+                        warnings.warn(
+                            f"_face_outward_normals: unsupported 3-D "
+                            f"element type {etype_i}; skipping for "
+                            f"adjacency.",
+                            stacklevel=3,
+                        )
+                        warned_types.add(etype_i)
+                    continue
+                arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
                 for row in arr:
-                    corner_ids = [int(n) for n in row[:n_corner]]
+                    corner_ids = [int(n) for n in row[:topo.n_corner]]
                     pts = np.array([_coord(nid) for nid in corner_ids])
                     centroid = pts.mean(axis=0)
                     cset = frozenset(corner_ids)
-                    entry = (centroid, cset, int(vt))
+                    entry = (centroid, cset)
                     for nid in corner_ids:
                         adjacency.setdefault(nid, []).append(entry)
 
-        normals: list[np.ndarray] = []
-        corners: list[list[int]] = []
-        # Volumes behind and ahead of each face, along that normal.
-        sides: list[tuple[set[int], set[int]]] = []
+        outwards: list[np.ndarray] = []
         for face in faces:
-            # tri3/tri6 or quad4/quad8/quad9 (see _target_faces_full)
-            cn = [int(n) for n in face[:3 if len(face) in (3, 6) else 4]]
-            face_set = set(cn)
-            p0, p1, p2 = (_coord(n) for n in cn[:3])
+            face_nodes = [int(n) for n in face]
+            face_set = set(face_nodes)
+            face_pts = np.array([_coord(n) for n in face_nodes])
+            face_centroid = face_pts.mean(axis=0)
+            # Connectivity normal — fallback when adjacency is missing
+            # and reference for the sign-flip check below.
+            p0, p1, p2 = face_pts[0], face_pts[1], face_pts[2]
             n_conn = np.cross(p1 - p0, p2 - p0)
             nn = float(np.linalg.norm(n_conn))
             n_conn = n_conn / nn if nn > 1e-12 else np.array([0.0, 0.0, 1.0])
 
-            behind: set[int] = set()
-            ahead: set[int] = set()
+            outward = n_conn  # default
+            # Probe candidate volumes via any node of the face
             seen: set[frozenset[int]] = set()
-            for nid in cn:
-                for centroid, cset, vol in adjacency.get(nid, []):
+            for nid in face_nodes:
+                for centroid, cset in adjacency.get(nid, []):
                     if cset in seen:
                         continue
                     seen.add(cset)
-                    shared = cset & face_set
-                    if len(shared) >= 3:
-                        d = np.mean(
-                            [_coord(n) for n in shared], axis=0) - centroid
-                        if float(np.linalg.norm(d)) < 1e-30:
+                    if len(cset & face_set) >= 3:
+                        d = face_centroid - centroid
+                        d_norm = float(np.linalg.norm(d))
+                        if d_norm < 1e-30:
                             continue
-                        (behind if float(np.dot(n_conn, d)) >= 0.0
-                         else ahead).add(vol)
-            normals.append(n_conn)
-            corners.append(cn)
-            sides.append((behind, ahead))
+                        outward = (
+                            n_conn
+                            if float(np.dot(n_conn, d)) >= 0.0
+                            else -n_conn
+                        )
+                        break
+                else:
+                    continue
+                break
+            outwards.append(outward)
 
-        points = [np.array([_coord(n) for n in cn]) for cn in corners]
-        signs, clash = _continue_face_sides(corners, points, sides)
-        if clash is not None:
+        return outwards
+
+    def _pressure_outwards(self, resolver, defn) -> list[np.ndarray] | None:
+        """Unit normal of each target face that ``+P`` pushes against.
+
+        A target is *clear* when every face has an analysed solid behind
+        it, on one side only, and no two neighbouring faces are pushed from
+        opposite sides.  Its normals point away from those solids.  Any
+        other target keeps the normals it always had:
+        :meth:`_face_outward_normals` for the tributary reduction, and the
+        connectivity (``None``) for the consistent one.  A
+        :class:`PressureDirectionWarning` says so, except for a shell with
+        no solid behind it whose faces are all pushed the same way.
+        """
+        faces = self._target_faces(
+            defn.target, source=getattr(defn, "target_source", "auto"))
+        vector_areas, normals, sides = self._solid_sides(
+            faces, resolver.elem_tags)
+        n_both = sum(len(s) == 2 for s in sides)
+        n_none = sum(not s for s in sides)
+
+        if not n_both and not n_none:
+            outwards = [n * s for n, (s,) in zip(normals, sides)]
+            n_solids_turn = self._n_opposed(faces, vector_areas, outwards)
+            if not n_solids_turn:
+                return outwards
+
+        used = (self._face_outward_normals(faces)
+                if defn.reduction == "tributary" else None)
+        n_turn = self._n_opposed(faces, vector_areas, used)
+
+        why = []
+        if n_both:
+            why.append(f"{n_both} have a solid on both sides")
+        if 0 < n_none < len(faces):
+            why.append(f"{n_none} have no solid behind them, and others do")
+        if n_turn:
+            why.append(f"{n_turn} are pushed from the opposite side to a "
+                       f"neighbouring face, so the load partly cancels")
+        elif not n_both and not n_none:
+            why.append(f"{n_solids_turn} have their solid on the opposite "
+                       f"side to that of a neighbouring face")
+        if why:
             import warnings
-            where = np.mean([_coord(n) for n in clash], axis=0)
             warnings.warn(
-                f"A surface target joins faces whose volumes lie on opposite "
-                f"sides of it, near ({where[0]:g}, {where[1]:g}, "
-                f"{where[2]:g}). Each face is loaded relative to its own "
-                f"volume's outward normal, so a uniform normal load on this "
-                f"target partly cancels. Split the target by side, or use "
-                f"a traction with an explicit direction.",
-                stacklevel=3,
+                f"surface.pressure on target {defn.target!r} "
+                f"({defn.reduction} reduction): the direction is not clear. "
+                f"Of its {len(faces)} faces, {'; '.join(why)}. The load is "
+                f"applied with the same result as in earlier versions. Check "
+                f"the direction of its resultant. If the target is flat, "
+                f"g.loads.surface.traction on the same target, with "
+                f"vector=(tx, ty, tz), lets you give the direction.",
+                PressureDirectionWarning,
+                # user -> get_fem_data -> from_gmsh -> _from_gmsh -> resolve
+                # -> _resolve_surface_* -> here
+                stacklevel=7,
             )
-        return [n if s > 0 else -n for n, s in zip(normals, signs)]
+        return used
+
+    @staticmethod
+    def _solid_sides(faces, elem_tags):
+        """Which sides of each corner-node face have a solid.
+
+        A solid is behind a face when one of the element's own faces has
+        all its corners among the corners of that face.  Three shared
+        corners are not enough: at a crack front, the hexahedron across the
+        crack has them.  *elem_tags* are the elements of the FEMData being
+        built; ``None`` stands for the whole mesh.
+
+        Returns the vector areas along the connectivity, the unit normals
+        of :meth:`_face_outward_normals`, and per face the set of signs
+        that turn that normal away from a solid: empty, ``{1.0}``,
+        ``{-1.0}`` or both.
+        """
+        import gmsh
+
+        tags, xyz, _ = gmsh.model.mesh.getNodes()
+        size = int(max(tags, default=0)) + 1
+        pos = np.zeros((size, 3))
+        pos[np.asarray(tags, dtype=np.int64)] = np.reshape(xyz, (-1, 3))
+
+        loaded = np.zeros(size, dtype=bool)
+        vector_areas, normals = [], []
+        sides: list[set[float]] = [set() for _ in faces]
+        # corners of a face, or of half of a quad -> the faces they lie on
+        users: dict[frozenset[int], list[int]] = {}
+        for k, face in enumerate(faces):
+            loaded[face] = True
+            corners = frozenset(face)
+            for part in {corners} | {corners - {n} for n in face
+                                     if len(corners) == 4}:
+                users.setdefault(part, []).append(k)
+            p = pos[face]
+            fan = np.cross(p[1:-1] - p[0], p[2:] - p[0])
+            vector_areas.append(0.5 * fan.sum(axis=0))
+            length = float(np.linalg.norm(fan[0]))
+            normals.append(fan[0] / length if length > 1e-12
+                           else np.array([0.0, 0.0, 1.0]))
+
+        for etype in gmsh.model.mesh.getElementTypes(3):
+            _, _, _, npe, _, n_corner = (
+                gmsh.model.mesh.getElementProperties(etype))
+            etags, conn = gmsh.model.mesh.getElementsByType(etype)
+            analysed = (np.ones(len(etags), dtype=bool) if elem_tags is None
+                        else np.isin(etags, elem_tags))
+            solids = np.reshape(conn, (-1, npe))[:, :n_corner].astype(np.int64)
+            for n in (3, 4):
+                own = np.reshape(
+                    gmsh.model.mesh.getElementFaceNodes(
+                        etype, n, primary=True), (-1, n)).astype(np.int64)
+                if not len(own):
+                    continue
+                per = len(own) // len(solids)
+                hits = np.flatnonzero(
+                    loaded[own].all(axis=1) & np.repeat(analysed, per))
+                for i in hits:
+                    for k in users.get(frozenset(own[i].tolist()), ()):
+                        p0 = pos[faces[k][0]]
+                        away = ((pos[own[i]] - p0).mean(axis=0)
+                                - (pos[solids[i // per]] - p0).mean(axis=0))
+                        sides[k].add(
+                            1.0 if float(normals[k] @ away) >= 0.0 else -1.0)
+        return vector_areas, normals, sides
+
+    @staticmethod
+    def _n_opposed(faces, vector_areas, outwards) -> int:
+        """How many faces are pushed from the opposite side to a neighbour.
+
+        Neighbours share an edge that exactly two of *faces* use.  They run
+        through it in opposite directions when their connectivity normals
+        are on the same side of the surface, also around a fold such as a
+        crack front.  *outwards* ``None`` is the connectivity.
+        """
+        along = [outwards is None or float(a @ outwards[k]) >= 0.0
+                 for k, a in enumerate(vector_areas)]
+        edges: dict[tuple[int, int], list[tuple[int, bool]]] = {}
+        for k, face in enumerate(faces):
+            for a, b in zip(face, face[1:] + face[:1]):
+                edges.setdefault((min(a, b), max(a, b)), []).append(
+                    (k, (a < b) == along[k]))
+        opposed: set[int] = set()
+        for pair in edges.values():
+            if len(pair) == 2 and pair[0][1] == pair[1][1]:
+                opposed.update((pair[0][0], pair[1][0]))
+        return len(opposed)
 
     def _target_elements(self, target, source: str = "auto"):
         """Resolve *target* to ``(element_ids, connectivity_rows, dim)``.
@@ -1762,7 +1758,7 @@ class LoadsComposite(_DeclarationsMixin):
         # projects against the (sign-independent) connectivity normal in
         # the resolver, and traction is orientation-free.
         outwards = (
-            self._face_outward_normals(faces)
+            self._pressure_outwards(resolver, defn)
             if defn.mode == "pressure" else None
         )
         return resolver.resolve_surface_tributary(
@@ -1772,9 +1768,8 @@ class LoadsComposite(_DeclarationsMixin):
     def _resolve_surface_consistent(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')
         faces = self._target_faces_full(defn.target, source=src)
-        # Same orientation rule as the tributary path above.
         outwards = (
-            self._face_outward_normals(faces)
+            self._pressure_outwards(resolver, defn)
             if defn.mode == "pressure" else None
         )
         return resolver.resolve_surface_consistent(
@@ -1992,14 +1987,21 @@ class _SurfaceLoads:
                  basis="lagrange", name=None) -> SurfaceLoadDef:
         """Scalar pressure normal to each face.
 
-        Positive ``magnitude`` pushes *into* the face (opposite the
-        outward normal).  The normal is computed from the mesh at
-        resolution time, and *outward* is away from the volume element
-        the face bounds, in both reductions.  A face with volume on both
-        sides or on none (a plate inside a solid, the free part of a
-        plate) follows the connected faces of the target that do bound a
-        volume; if there are none, *outward* is the face's connectivity
-        normal.
+        Positive ``magnitude`` pushes into the solid behind the face, in
+        both reductions.  The mesh gives the side at resolution time.
+
+        The direction is not clear when a face has a solid on both sides,
+        when only some of the faces have a solid behind them, or when
+        neighbouring faces are pushed from opposite sides (shells whose
+        normals disagree, for example).  The load is then applied with
+        the direction it always had, which depends on the mesh, and a
+        :class:`PressureDirectionWarning` asks you to check the resultant.
+        For a flat target, :meth:`traction` takes the direction from its
+        vector.  A shell with no solid behind it is pushed against the
+        normal of its elements.
+
+        This holds for the nodal form.  ``target_form="element"`` records
+        the magnitude on each face element and does not look at the solids.
 
         With ``reduction="consistent"``, ``basis`` selects the shape
         functions the pressure is integrated against (ADR 0091): pass
