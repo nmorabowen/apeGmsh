@@ -560,9 +560,12 @@ _BEFORE = {
 
 
 @pytest.mark.parametrize("name", list(_ELEMENTS))
-def test_opt_in_gives_the_values_true_gave(name):
+def test_opt_in_replaces_true_with_the_same_values(name):
     coords, dim = _ELEMENTS[name]
-    got = _nodal(coords, [np.arange(1, len(coords) + 1)], dim)
+    conn = [np.arange(1, len(coords) + 1)]
+    with pytest.raises(ValueError, match="rigid_body"):
+        _nodal(coords, conn, dim, derive_rotational=True)
+    got = _nodal(coords, conn, dim, derive_rotational="rigid_body")
     np.testing.assert_allclose(got[:, 3:], _BEFORE[name], rtol=0, atol=1e-14)
 
 
