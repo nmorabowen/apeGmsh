@@ -289,14 +289,22 @@ def _two_solids(g):
 
 
 def _hexahedra(g):
-    """A block of 3 x 3 x 3 hexahedra."""
-    g.model.geometry.add_box(0, 0, 0, 1, 1, 1, label="b")
-    for _, t in gmsh.model.getEntities(1):
+    """Two stacked blocks, and a small one and a bar inside the lower one,
+    not joined.  Each block has 3 x 3 x 3 hexahedra."""
+    add = g.model.geometry
+    add.add_box(0, 0, 0, 1, 1, 1, label="b")
+    add.add_box(0, 0, 1, 1, 1, 1)
+    add.add_box(.21, .22, .23, .3, .3, .3)
+    add.add_line(add.add_point(.13, .17, .11), add.add_point(.81, .77, .89))
+    g.mesh.sizing.set_global_size(1 / 3)
+    for _, t in gmsh.model.getBoundary(
+            gmsh.model.getEntities(2), combined=False, oriented=False):
         gmsh.model.mesh.setTransfiniteCurve(t, 4)
     for _, t in gmsh.model.getEntities(2):
         gmsh.model.mesh.setTransfiniteSurface(t)
         gmsh.model.mesh.setRecombine(2, t)
-    gmsh.model.mesh.setTransfiniteVolume(1)
+    for _, t in gmsh.model.getEntities(3):
+        gmsh.model.mesh.setTransfiniteVolume(t)
 
 
 def _element_nodes(dts, meshdim):
@@ -331,15 +339,17 @@ def test_a_point_mass_takes_the_nodes_of_the_targets_elements(
     build(g)
     solids, faces, curves, points = (
         gmsh.model.getEntities(d) for d in (3, 2, 1, 0))
-    for name, dts in (("V", solids), ("F", faces), ("C", curves)):
+    base = [(2, _face(2, 0))]
+    for name, dts in (("V", solids), ("F", faces), ("C", curves),
+                      ("Base", base)):
         g.physical.add(dts[0][0], [t for _, t in dts], name=name)
         g.labels.add(dts[0][0], [t for _, t in dts], name.lower())
     g.mesh.generation.generate(dim=meshdim)
     targets = [
-        ({"tag": solids}, solids), ({"tag": faces}, faces),
-        ({"tag": curves}, curves), ({"tag": points}, points),
-        ({"tag": [faces[0], curves[-1]]}, None),
         ({"pg": "V"}, solids), ({"pg": "F"}, faces), ({"pg": "C"}, curves),
+        ({"pg": "Base"}, base), ({"tag": points}, points),
+        ({"tag": solids}, solids), ({"tag": faces}, faces),
+        ({"tag": curves}, curves), ({"tag": [faces[0], curves[-1]]}, None),
         ({"label": "v"}, solids), ({"label": "f"}, faces),
         ({"label": "c"}, curves), ({"label": "b"}, solids[:1]),
         *(({"tag": [dt]}, [dt]) for dt in solids + faces + curves),
