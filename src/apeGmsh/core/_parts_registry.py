@@ -1459,9 +1459,14 @@ class PartsRegistry(_PartsFragmentationMixin):
         cut = set() if inst._shapes is None else inst._shapes.cut
         other = [e for e in self._cuts(made_of, known) if e not in cut]
         if other:
+            names = " and ".join(
+                f"{noun} {sorted(t for d, t in other if d == dim)}"
+                for dim, noun in enumerate(
+                    ("Points", "Curves", "Surfaces", "Volumes"))
+                if any(d == dim for d, _ in other))
             raise ValueError(
-                f"Target {inst.label!r}: the entities {other} (dim, tag) come "
-                f"from partition(), and the part was not registered with them. "
+                f"Target {inst.label!r}: {names} come from partition(), and "
+                f"the part was not registered with them. "
                 f"A boolean can replace a curve or a face, for example "
                 f"fragment_all(dim=3), and partition() can then give its tag "
                 f"to an entity somewhere else. Use a physical group or a "

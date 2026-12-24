@@ -322,7 +322,7 @@ def test_a_part_of_a_face_that_a_boolean_replaced_raises(g, verb, n_parts):
         assert (2, 12) in gmsh.model.getEntities()
     verb(g.constraints)
     with pytest.raises(ValueError, match=(
-            r"\(2, 12\).*come from partition" if n_parts
+            r"^Target 'roof': Surfaces \[12\] come from partition" if n_parts
             else "Surface 12 is not in the model")):
         g.mesh.queries.get_fem_data()
 
