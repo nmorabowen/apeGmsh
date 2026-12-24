@@ -188,7 +188,7 @@ class to `ALL_UNIAXIAL` in
 **Reference:** mirror parameter shapes from `apeSees/materials/`
 (Steel02, Concrete02 already have validated typed classes there).
 
-### 1B — `material/nd.py`
+### 1B — `material/nd/`
 
 **Classes:** `ElasticIsotropic`, `J2Plasticity`, `DruckerPrager`,
 `PressureIndepMultiYield`, `PM4Sand`, `ASDConcrete3D`.

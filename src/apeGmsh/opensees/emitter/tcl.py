@@ -34,6 +34,11 @@ from __future__ import annotations
 
 from .._internal.analyze_rc import COMMIT_ABORT_MESSAGE, COMMIT_ABORT_RC
 from .._internal.build.errors import BridgeError
+from .._internal.build.fork_types import (
+    TET10_FORK_GUARD,
+    fork_type_guards,
+    integrator_fork_guard,
+)
 from .._internal.build.stage_emit import (
     ASDSHELL_PDELTA_GUARD,
     LADRUNO_NODE_REGION_GUARD,
@@ -57,7 +62,7 @@ from typing import (
     IO, Any, Callable, Literal, NamedTuple, Sequence, SupportsIndex,
 )
 
-from .caps import TargetCaps
+from .caps import TargetCaps, is_fork_chain
 from .base import SUBDIVIDE_TOKEN
 from .base import (
     NUMPY_VALUE_TYPES,
@@ -526,6 +531,9 @@ class TclEmitter:
     )
 
     def __init__(self, *, backend: BackendInfo | None = None) -> None:
+        # The build the deck is for, None for any: a pinned stock deck
+        # refuses a type stock gets wrong (``fork_type_guards``).
+        self._backend = backend
         # ``_lines`` is a :class:`_LineBuf` so ``partition_open`` can
         # toggle a per-rank indent without every ``append`` call site
         # needing to know. All existing primitives keep calling
@@ -1044,6 +1052,9 @@ class TclEmitter:
             self._require_fork_floors((ASDSHELL_PDELTA_GUARD,))
         if is_membrane_wp208(ele_type, args):
             self._require_fork_floors((MEMBRANE_WP208_GUARD,))
+        if ele_type == "TenNodeTetrahedron":
+            self._require_fork_floors(
+                fork_type_guards(TET10_FORK_GUARD, self._backend))
         self._lines.append(_join("element", ele_type, tag, *args))
 
     # -- Time series --------------------------------------------------------
@@ -1186,6 +1197,9 @@ class TclEmitter:
         self._lines.append(_join("algorithm", a_type, *args))
 
     def integrator(self, i_type: str, *args: int | float | str) -> None:
+        if is_fork_chain("integrator", i_type):
+            self._require_fork_floors(
+                fork_type_guards(integrator_fork_guard(i_type), self._backend))
         self._lines.append(_join("integrator", i_type, *args))
 
     def analysis(self, a_type: str) -> None:

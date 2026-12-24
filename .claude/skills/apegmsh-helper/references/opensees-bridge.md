@@ -373,7 +373,7 @@ ops.mass(pg="Roof", values=(m, m, m, 0.0, 0.0, 0.0))
 ops.mass_from_model()   # verified: tests/opensees/integration/test_mass_from_model.py::test_mass_from_model_byte_identical_to_explicit_loop
 # In 2-D the broker (mx, my, mz, Ixx, Iyy, Izz) maps by (ndm, ndf): ndf=2 -> (mx, my),
 # ndf=3 frame -> (mx, my, Izz); a default-filled mz is dropped, but a z-only
-# mass (dofs=[3]) or a non-zero Ixx/Iyy raises (so derive_rotational on a 2-D solid raises).
+# mass (dofs=[3]) or a non-zero Ixx/Iyy (from rotational=) raises.
 # verified: tests/opensees/integration/test_mass_from_model_2d.py::test_2d_frame_mass_lands_on_translations_not_rz
 
 # Nodal + element loads + prescribed (non-zero) SP — pattern-scoped.
@@ -1391,6 +1391,14 @@ ops.run()
 # RuntimeError: OpenSeesTarget(require_fork=True) but the in-process
 # openseespy build does not look like the Ladruno fork ...
 ```
+
+**`mode="stock"` refuses what stock gets wrong.** `OpenSeesTarget(mode="stock")`
+says the decks are for stock OpenSees: `ops.tcl` / `ops.py` then raise
+`BridgeError`, with no file written, for `TenNodeTetrahedron` (6x too soft on
+stock; mesh tet4 or hexahedra) and for every fork-only integrator (stock
+openseespy warns and solves with another one; `OpenSees.exe` stops). With any other target the deck is written and
+checks for the fork at its start, so on a stock binary it stops with that same
+message.
 
 **A target is not a fork switch.** Pointing `binary=` at the fork build
 does *not* tell apeGmsh the build has `BezierTet10` — fork-only features

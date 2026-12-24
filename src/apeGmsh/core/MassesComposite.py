@@ -103,29 +103,19 @@ def _validate_rotational(rot):
     return tuple(float(v) for v in rot)
 
 
-def _validate_derive_rotational(derive, *, rotational, reduction):
-    """Guard the derive_rotational opt-in.
-
-    derive_rotational *computes* per-node rotational inertia from the
-    element shape functions; it is mutually exclusive with a fixed
-    ``rotational=`` tuple and requires the integrating
-    ``reduction='consistent'`` path.
-    """
-    if not derive:
-        return False
-    if rotational is not None:
-        raise ValueError(
-            "derive_rotational=True computes rotational inertia from "
-            "the element; it is mutually exclusive with an explicit "
-            "rotational=(Ixx, Iyy, Izz). Pass one or the other."
-        )
-    if reduction != "consistent":
-        raise ValueError(
-            "derive_rotational=True requires reduction='consistent' "
-            f"(the shape-function integration path); got "
-            f"reduction={reduction!r}."
-        )
-    return True
+def _refuse_derive_rotational(value) -> None:
+    """Refuse the removed ``derive_rotational`` option (#3491)."""
+    if value is False:
+        return
+    raise ValueError(
+        f"derive_rotational={value!r}: this option is removed, because its "
+        f"nodal rotary inertias were negative and gave wrong modes. Leave it "
+        f"off: the error of plain lumping falls as the mesh is refined. If "
+        f"the part is rigid and its nodes have six DOFs (shells, not solids), "
+        f"give it no distributed mass and put its mass and inertia on the "
+        f"rigid body's own node, with g.masses.point(..., mass=, "
+        f"rotational=); its docstring shows how."
+    )
 
 
 class MassesComposite(_DeclarationsMixin):
@@ -322,6 +312,32 @@ class MassesComposite(_DeclarationsMixin):
                 "Equipment", mass=2500.0,
                 rotational=(800.0, 800.0, 1200.0),
             )
+
+        The mass of a rigid part whose nodes have six DOFs, such as a
+        slab of shells. The part carries no distributed mass and no
+        ``rho``. One node at its centre of mass carries its mass and
+        inertia, and its nodes are tied to that node in all six DOFs::
+
+            g.model.geometry.add_point(xc, yc, zc, label="Hub")
+            g.constraints.rigid_body("Hub", "Slab")
+            g.masses.point("Hub", mass=M, rotational=(Ixx, Iyy, Izz))
+            ...
+            ops.model(ndm=3, ndf=6)     # gives the hub its six DOFs
+            ops.mass_from_model()
+
+        This is not for solid elements, whose nodes have three DOFs:
+        the bridge refuses ``rigid_body`` on them, and
+        ``node_to_surface`` leaves the hub loose from the part, because
+        it ties in two steps and the default ``Transformation`` handler
+        does not carry the second. Give a solid part its mass with
+        :meth:`volume`. On a rigid block of ``n`` equal hexahedra along
+        each side that makes the rotary inertia ``1 + 2/n**2`` times the
+        exact one, so with ``n = 8`` a rotation frequency is 1.5 % low.
+
+        ``rotational`` holds ``Ixx``, ``Iyy`` and ``Izz`` about the
+        global axes through the node. A part turned away from those
+        axes also has products of inertia, which a nodal mass cannot
+        carry: its rotation frequencies are then not exact.
         """
         t, src = self._coalesce_target(target, pg=pg, label=label, tag=tag)
         return self._add_def(PointMassDef(
@@ -447,13 +463,8 @@ class MassesComposite(_DeclarationsMixin):
             Fixed rotational inertia attached to every node receiving
             mass from this def. Default ``None`` (no rotational mass).
         derive_rotational : bool, default ``False``
-            Compute the nodal rotational inertia from the element shape
-            functions. Needs ``reduction="consistent"`` and excludes
-            ``rotational``. The values do not depend on the position of
-            the global origin. The assembled inertia is exact about any
-            point on triangles and parallelograms; on others a small error
-            remains and falls as the mesh is refined. Nodal values are
-            usually negative; only the assembled total is physical.
+            Removed: any value other than ``False`` raises
+            ``ValueError``. For a part that is rigid, see :meth:`point`.
         dofs : list[int], optional
             Translational DOF mask (subset of ``{1, 2, 3}``). Default
             ``None`` applies to all three.
@@ -476,16 +487,13 @@ class MassesComposite(_DeclarationsMixin):
                 areal_density=2400.0 * 0.20,   # ρ·t (kg/m²)
             )
         """
+        _refuse_derive_rotational(derive_rotational)
         t, src = self._coalesce_target(target, pg=pg, label=label, tag=tag)
         return self._add_def(SurfaceMassDef(
             target=t, target_source=src, name=name, reduction=reduction,
             dofs=_validate_translational_dofs(dofs),
             areal_density=areal_density,
             rotational=_validate_rotational(rotational),
-            derive_rotational=_validate_derive_rotational(
-                derive_rotational, rotational=rotational,
-                reduction=reduction,
-            ),
         ))
 
     def volume(
@@ -532,13 +540,8 @@ class MassesComposite(_DeclarationsMixin):
             Fixed rotational inertia attached to every node receiving
             mass from this def. Default ``None``.
         derive_rotational : bool, default ``False``
-            Compute the nodal rotational inertia from the element shape
-            functions. Needs ``reduction="consistent"`` and excludes
-            ``rotational``. The values do not depend on the position of
-            the global origin. The assembled inertia is exact about any
-            point on straight tets and parallelepipeds; on others a small error
-            remains and falls as the mesh is refined. Nodal values are
-            usually negative; only the assembled total is physical.
+            Removed: any value other than ``False`` raises
+            ``ValueError``. For a part that is rigid, see :meth:`point`.
         dofs : list[int], optional
             Translational DOF mask (subset of ``{1, 2, 3}``). Default
             ``None`` applies to all three (1=ux, 2=uy, 3=uz).
@@ -562,16 +565,13 @@ class MassesComposite(_DeclarationsMixin):
 
             g.masses.volume("Columns", density=7850.0)
         """
+        _refuse_derive_rotational(derive_rotational)
         t, src = self._coalesce_target(target, pg=pg, label=label, tag=tag)
         return self._add_def(VolumeMassDef(
             target=t, target_source=src, name=name, reduction=reduction,
             dofs=_validate_translational_dofs(dofs),
             density=density,
             rotational=_validate_rotational(rotational),
-            derive_rotational=_validate_derive_rotational(
-                derive_rotational, rotational=rotational,
-                reduction=reduction,
-            ),
         ))
 
     @staticmethod

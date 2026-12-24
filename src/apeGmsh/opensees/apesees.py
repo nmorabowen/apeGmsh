@@ -125,6 +125,7 @@ from ._internal.build.contacts import (
     PlannedContact,
     write_planned_contact,
 )
+from ._internal.build.fork_types import TET10_FORK_GUARD, fork_type_guards
 from ._internal.build.interfaces import (
     emit_interfaces,
     emit_stage_interfaces,
@@ -193,6 +194,7 @@ from ._internal.tag_resolution import (
 )
 from ._internal.frame_modifier_copies import ModifiedCopies, register_frame_modifier_copies
 from .element.shell import LadrunoMembrane
+from .element.solid import TenNodeTetrahedron
 from ._internal.compose import _compose_model_h5, _path_stem
 from .._internal.provenance import ProvenanceStore
 from ._internal.ns import (
@@ -10328,6 +10330,13 @@ class apeSees(
             emitter.caps = replace(emitter.caps, supports_partitions=False)
         pre_prof, post_prof = self._split_profiler_records()
         if stream:
+            if any(isinstance(p, TenNodeTetrahedron) for p in bm.primitives):
+                # Checked at the deck's start, while it is still in memory:
+                # written later, the check would sit in the blocks of the
+                # ranks that own a tet10, and a rank that owns none would
+                # go on and wait for them in MPI.
+                emitter._require_fork_floors(
+                    fork_type_guards(TET10_FORK_GUARD, emitter._backend))
             # ADR 0065 Tier 2: write-through sink; per-rank
             # fragment files are live-routed by
             # partition_open/partition_close.

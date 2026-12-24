@@ -212,7 +212,7 @@ class H5RefusedVerb(NotImplementedError):
     silently lacks the call. ``verb`` is the Protocol verb and ``row`` its
     ``VERBS`` row; ``detail`` says what the call carried and what to use
     instead. A ``NotImplementedError`` subclass: the refusal means "no
-    store yet", and the existing ``except NotImplementedError`` sites keep
+    store", and the existing ``except NotImplementedError`` sites keep
     catching it.
     """
 
