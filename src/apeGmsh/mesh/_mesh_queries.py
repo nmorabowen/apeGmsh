@@ -8,6 +8,7 @@ get_element_qualities, quality_report.
 from __future__ import annotations
 
 import sys
+from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
 import gmsh
@@ -205,8 +206,9 @@ class _Queries:
             "__name__", "").startswith("apeGmsh.")
         if is_default and has_cache and parent._fem_is_fresh():
             cached = parent._fem
-            parent.loads._keep_directions(
-                full=True, by_user=by_user, cached=True)
+            parent.loads._settle_directions()
+            if by_user:
+                parent.loads._settle_directions(parent.loads._pressed_full)
             self._mesh._log(
                 f"get_fem_data(dim={dim}) -> cached "
                 f"{cached.info.n_nodes} nodes, "
@@ -245,8 +247,10 @@ class _Queries:
             )
             return base_fem
 
-        result = FEMData.from_gmsh(
-            dim=dim, session=parent, remove_orphans=remove_orphans)
+        with (parent.loads._claimed_directions(full=is_default, by_user=by_user)
+              if has_cache else nullcontext()):
+            result = FEMData.from_gmsh(
+                dim=dim, session=parent, remove_orphans=remove_orphans)
 
         self._mesh._log(
             f"get_fem_data(dim={dim}) -> "
@@ -254,9 +258,6 @@ class _Queries:
             f"{result.info.n_elems} elements, "
             f"bw={result.info.bandwidth}"
         )
-
-        if has_cache:
-            parent.loads._keep_directions(full=is_default, by_user=by_user)
 
         # Only the canonical extraction populates the cache; variant
         # calls (dim=, remove_orphans=) are returned uncached.

@@ -18,6 +18,7 @@ Targets accept any of:
 """
 from __future__ import annotations
 
+import weakref
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Iterator, TypeVar
 
@@ -83,8 +84,7 @@ _DISPATCH: dict[type, dict[tuple[str, str], str]] = {
 }
 
 _LoadT = TypeVar("_LoadT", bound=LoadDef)
-_Pressed = dict[
-    int, tuple[LoadDef, dict[frozenset[int], tuple[np.ndarray, np.ndarray]]]]
+_Pressed = dict[int, tuple["weakref.ref[LoadDef]", np.ndarray, np.ndarray]]
 
 
 class PressureDirectionWarning(UserWarning):
@@ -173,11 +173,16 @@ class LoadsComposite(_DeclarationsMixin):
         self.load_defs: list[LoadDef] = []
         # What each resolved pressure was told about its direction
         # (``None``: nothing), so that the same text is not repeated.
-        self._direction_said: list[tuple[LoadDef, str | None]] = []
-        # Which way each pressure pushes on each face (corner nodes ->
-        # centre, direction), by ``id`` of its definition: in the last
-        # resolve, in the full model that a save writes, and in the last
-        # extraction of the user that resolved it.
+        self._direction_said: list[
+            tuple[weakref.ref[LoadDef], str | None]] = []
+        # Which way each pressure pushes on each face, by ``id`` of its
+        # definition: the definition, the corner nodes (n, 4) and, in one
+        # (n, 6) array, the centres and the directions.  In turn: of the
+        # resolve that is running, of the last one while nobody has claimed
+        # it, of the full model that a save writes, and of the last
+        # extraction of the user that resolved it.  The references are weak,
+        # so that a definition that was replaced does not keep its arrays.
+        self._noted: _Pressed = {}
         self._pressed: _Pressed = {}
         self._pressed_full: _Pressed = {}
         self._pressed_by_user: _Pressed = {}
@@ -1158,7 +1163,7 @@ class LoadsComposite(_DeclarationsMixin):
             outwards = [n * s for n, (s,) in zip(normals, sides)]
             n_solids_turn = self._n_opposed(faces, vector_areas, outwards)
             if not n_solids_turn:
-                self._direction_said.append((defn, None))
+                self._direction_said.append((weakref.ref(defn), None))
                 self._note_directions(resolver, defn, faces, outwards)
                 return outwards
 
@@ -1186,13 +1191,13 @@ class LoadsComposite(_DeclarationsMixin):
                 f"the direction of its resultant. If the target is flat, "
                 f"g.loads.surface.traction on the same target, with "
                 f"vector=(tx, ty, tz), lets you give the direction.")
-            said = [t for d, t in self._direction_said if d is defn]
+            said = [t for d, t in self._direction_said if d() is defn]
             if text not in said and not (said and self._parent._autosaving):
                 import warnings
                 # user -> get_fem_data -> from_gmsh -> _from_gmsh -> resolve
                 # -> _resolve_surface_* -> here
                 warnings.warn(text, PressureDirectionWarning, stacklevel=7)
-        self._direction_said.append((defn, text))
+        self._direction_said.append((weakref.ref(defn), text))
         self._note_directions(
             resolver, defn, faces, vector_areas if used is None else used)
         return used
@@ -1205,53 +1210,92 @@ class LoadsComposite(_DeclarationsMixin):
                 f"({defn.reduction} reduction)")
 
     def _note_directions(self, resolver, defn, faces, directions) -> None:
-        self._pressed[id(defn)] = (defn, {
-            frozenset(face): (
-                np.mean([resolver.coords_of(n) for n in face], axis=0), way)
-            for face, way in zip(faces, directions)})
+        self._noted[id(defn)] = (
+            weakref.ref(defn),
+            # A triangle repeats its first node.
+            np.array([[*face, face[0]][:4] for face in faces],
+                     dtype=np.int64).reshape(-1, 4),
+            np.array([
+                [*np.mean([resolver.coords_of(n) for n in face], axis=0), *way]
+                for face, way in zip(faces, directions)]).reshape(-1, 6))
 
-    def _keep_directions(
-        self, *, full: bool, by_user: bool, cached: bool = False,
-    ) -> None:
-        """Remember the directions of the extraction that just ended.
+    def _settle_directions(self, pressed: _Pressed | None = None) -> None:
+        """Remember *pressed* as the user's last extraction.
 
-        *full* is the default ``get_fem_data()``, the one a save writes;
-        *cached* says that it returned the snapshot it already had.
+        By default it is the last resolve, if :meth:`_claimed_directions`
+        did not claim it: the user called ``FEMData.from_gmsh`` directly.
         """
-        if cached:
-            self._pressed = self._pressed_full
-        elif full:
-            self._pressed_full = self._pressed
-        if by_user:
-            self._pressed_by_user.update(self._pressed)
+        seen = self._pressed_by_user
+        seen.update(self._pressed if pressed is None else pressed)
+        for key in [k for k, (ref, *_) in seen.items() if ref() is None]:
+            del seen[key]
+        self._pressed = {}
 
-    def _warn_saved_directions(self, path, stacklevel: int) -> None:
-        """Warn of each pressure that the file just written at *path*
-        holds with another direction than the user's last extraction.
+    @contextmanager
+    def _claimed_directions(
+        self, *, full: bool, by_user: bool,
+    ) -> Iterator[None]:
+        """Around the extraction that ``get_fem_data`` makes.
+
+        *full* is the default ``get_fem_data()``, the one a save writes.
+        An extraction that fails is not remembered.
+        """
+        self._settle_directions()
+        try:
+            yield
+            if full:
+                self._pressed_full = self._pressed
+            if by_user:
+                self._settle_directions()
+        finally:
+            self._pressed = {}
+
+    def _n_turned(self, defn) -> tuple[int, int]:
+        """How many faces of *defn* the full model pushes the other way
+        than the user's last extraction, and how many it has.
 
         Face by face: over a closed surface the resultant is zero either
         way.  A face counts only while it is in the same place, so a mesh
         renumbered since then is not compared with other faces.
         """
+        saved = self._pressed_full.get(id(defn))
+        seen = self._pressed_by_user.get(id(defn))
+        if (saved is None or seen is None or saved is seen
+                or saved[0]() is not defn or seen[0]() is not defn):
+            return 0, 0
+        row_of = {frozenset(f): i for i, f in enumerate(seen[1].tolist())}
+        rows = np.array([row_of.get(frozenset(f), -1)
+                         for f in saved[1].tolist()], dtype=np.int64)
+        ours, theirs = seen[2][rows[rows >= 0]], saved[2][rows >= 0]
+        turned = ((ours[:, :3] == theirs[:, :3]).all(axis=1)
+                  & ((ours[:, 3:] * theirs[:, 3:]).sum(axis=1) < 0.0))
+        return int(turned.sum()), len(rows)
+
+    def _warn_saved_directions(self, path, stacklevel: int) -> None:
+        """Warn of each pressure that the file just written at *path*
+        holds with another direction than the user's last extraction."""
         import warnings
+        said: list[str] = []
         for defn in self.load_defs:
-            _, saved = self._pressed_full.get(id(defn), (defn, {}))
-            _, seen = self._pressed_by_user.get(id(defn), (defn, {}))
-            n = sum(
-                np.array_equal(centre, seen[face][0])
-                and float(way @ seen[face][1]) < 0.0
-                for face, (centre, way) in saved.items() if face in seen)
-            if n:
-                warnings.warn(
-                    f"{self._describe_pressure(defn)}: {path} holds this load "
-                    f"with the opposite direction to the model you extracted "
-                    f"last, on {n} of its {len(saved)} faces. The file holds "
-                    f"the whole meshed model, so it also has solids that were "
-                    f"not in that model, and there the pressure pushes into "
-                    f"them. The model you extracted is not changed. To save "
-                    f"that one, call its fem.to_h5(path) with a file "
-                    f"name that the session does not use.",
-                    PressureDirectionWarning, stacklevel=stacklevel + 1)
+            n, n_faces = self._n_turned(defn)
+            if not n:
+                continue
+            text = (
+                f"{self._describe_pressure(defn)}: {path} holds this load "
+                f"with the opposite direction to the model you extracted "
+                f"last, on {n} of its {n_faces} faces. The file holds "
+                f"the whole meshed model, so it also has solids that were "
+                f"not in that model, and there the pressure pushes into "
+                f"them. The model you extracted is not changed. To save "
+                f"that one, call its fem.to_h5(path) with a file "
+                f"name that the session does not use.")
+            said.append(text)
+            # Python's default filter shows one text only once.
+            if said.count(text) > 1:
+                text += (f" This is load number {said.count(text)} with "
+                         f"this same description.")
+            warnings.warn(
+                text, PressureDirectionWarning, stacklevel=stacklevel + 1)
 
     @staticmethod
     def _solid_sides(faces, elem_tags):
@@ -1405,7 +1449,8 @@ class LoadsComposite(_DeclarationsMixin):
         )
         all_nodes = set(int(t) for t in node_tags)
         records: list = []
-        self._pressed = {}
+        self._settle_directions()
+        self._noted = {}
         for defn in self.load_defs:
             cfg = _DISPATCH[type(defn)]
             key = (defn.reduction, defn.target_form)
@@ -1419,6 +1464,7 @@ class LoadsComposite(_DeclarationsMixin):
             result = method(resolver, defn, node_map, all_nodes)
             records.extend(result)
         self.load_records = records
+        self._pressed, self._noted = self._noted, {}
         return LoadSet(records)
 
     # ------------------------------------------------------------------

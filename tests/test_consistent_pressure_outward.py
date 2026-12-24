@@ -12,6 +12,7 @@ Every other target keeps the result it had before, and
 """
 from __future__ import annotations
 
+import gc
 import warnings
 
 import gmsh
@@ -730,6 +731,103 @@ def test_save_is_compared_with_the_last_extraction(tmp_path, dims, n):
     assert len(_session(script, tmp_path / "m.h5")) == n
 
 
+@pytest.mark.parametrize("steps, last, n", [
+    (["factory 2"], -8.0, 1),
+    (["factory 3"], 8.0, 0),
+    (["get 3", "factory 2"], -8.0, 1),
+    (["get 2", "factory 3"], 8.0, 0),
+    (["factory 3", "get 2"], -8.0, 1),
+    (["factory 2", "get 3"], 8.0, 0),
+    (["get None", "factory 2"], -8.0, 1),   # the save returns the cached one
+    (["factory 2", "get None"], 8.0, 0),
+    (["factory 2", "factory 3"], 8.0, 0),
+    (["factory 3", "factory 2"], -8.0, 1),
+])
+def test_direct_factory_call_is_an_extraction(tmp_path, steps, last, n):
+    """``FEMData.from_gmsh(session=g)`` is documented as equivalent to
+    ``get_fem_data``.  By hand, P * A = 8: -z as a shell, +z in the file."""
+    fems = []
+
+    def script(g):
+        _base_pressure(g)
+        for step in steps:
+            how, dim = step.split()
+            dim = None if dim == "None" else int(dim)
+            fems.append(g.mesh.queries.get_fem_data(dim=dim) if how == "get"
+                        else FEMData.from_gmsh(session=g, dim=dim))
+    said = _session(script, tmp_path / "m.h5")
+    saved = FEMData.from_h5(str(tmp_path / "m.h5"))
+    for fem, fz in ((fems[-1], last), (saved, 8.0)):
+        np.testing.assert_allclose(
+            _total(_records(fem)), [0.0, 0.0, fz], atol=1e-9)
+    assert len(said) == n, said
+
+
+@pytest.mark.parametrize("fails_in", ["loads", "masses"])
+def test_failed_extraction_is_not_remembered(tmp_path, fails_in):
+    """The masses are resolved after the loads, so there the directions of
+    the failed dim=2 model were already known."""
+    def script(g):
+        _base_pressure(g)
+        g.mesh.queries.get_fem_data(dim=3)
+        if fails_in == "loads":
+            g.loads.surface.pressure("no such group", magnitude=P)
+            defs = g.loads.load_defs
+        else:
+            g.masses.point("no such group", mass=1.0)
+            defs = g.masses.mass_defs
+        with pytest.raises((KeyError, ValueError), match="no such group"):
+            g.mesh.queries.get_fem_data(dim=2)
+        defs.pop()
+    assert _session(script, tmp_path / "m.h5") == []
+
+
+def test_failed_factory_call_is_not_remembered(tmp_path):
+    def script(g):
+        _base_pressure(g)
+        g.mesh.queries.get_fem_data(dim=3)
+        g.loads.surface.pressure("no such group", magnitude=P)
+        with pytest.raises((KeyError, ValueError), match="no such group"):
+            FEMData.from_gmsh(session=g, dim=2)
+        g.loads.load_defs.pop()
+    assert _session(script, tmp_path / "m.h5") == []
+
+
+def test_save_after_end_still_warns(tmp_path):
+    """``g.save()`` works after ``end()``, from the snapshot it kept, so the
+    directions must outlive the session."""
+    with pytest.warns(PressureDirectionWarning):
+        with apeGmsh(model_name="m", save_to=tmp_path / "m.h5") as g:
+            _base_pressure(g)
+            g.mesh.queries.get_fem_data(dim=2)
+    with pytest.warns(PressureDirectionWarning, match="late.h5 holds this"):
+        g.save(tmp_path / "late.h5")
+
+
+def test_replaced_definitions_do_not_keep_their_directions(g):
+    _extruded_base(g, 2, 1)
+    for k in range(4):
+        g.loads.load_defs.clear()
+        g.loads.surface.pressure("Base", magnitude=1.0 + k)
+        g.mesh.queries.get_fem_data(dim=2)
+    gc.collect()
+    g.mesh.queries.get_fem_data(dim=2)
+    assert len(g.loads._pressed_by_user) == 1
+
+
+def test_definition_set_aside_and_put_back_is_still_compared(tmp_path):
+    """One case per extraction, then every case in the file."""
+    def script(g):
+        _base_pressure(g)
+        g.loads.surface.pressure("Base", magnitude=3.0, reduction="consistent")
+        both = list(g.loads.load_defs)
+        for defn in both:
+            g.loads.load_defs[:] = [defn]
+            g.mesh.queries.get_fem_data(dim=2)
+        g.loads.load_defs[:] = both
+    assert len(_session(script, tmp_path / "m.h5")) == 2
+
+
 def test_helper_view_of_a_solid_that_agrees_is_silent(tmp_path):
     """The outer faces of ``add_box`` have their connectivity outwards, so
     a dim=2 view after the solid pushes the same way."""
@@ -863,6 +961,19 @@ def test_each_definition_has_its_own_warning_under_the_default_filter(
     assert len(said) == 2, said
     for text, magnitude in zip(said, (P, 3.0)):
         assert f"surface.pressure 'wind' of magnitude {magnitude} " in text
+
+
+def test_equal_definitions_have_a_warning_each_under_the_default_filter(
+        tmp_path):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("default")
+        with apeGmsh(model_name="m", save_to=tmp_path / "m.h5") as g:
+            _base_pressure(g)
+            g.loads.surface.pressure(
+                "Base", magnitude=P, reduction="consistent")
+            g.mesh.queries.get_fem_data(dim=2)
+    first, second = _direction_warnings(caught)
+    assert second == f"{first} This is load number 2 with this same description."
 
 
 def test_warning_as_an_error_leaves_both_files(tmp_path):
